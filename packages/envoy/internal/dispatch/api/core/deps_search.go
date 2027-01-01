@@ -32,7 +32,11 @@ type SearchDeps struct {
 	// SearchOneKeywordList, a restricted member's search that names no project ranks the one list
 	// too. Where it is false, the default, that search keeps the lists of each kind.
 	SearchOneListRestricted bool
-	SearchLiveMean          bool
+	// SearchMeaningDeep is DISPATCH_SEARCH_MEANING_DEPTH=deep: a search without a filter walks the
+	// meaning graphs of documents and comments as deep as a filtered one. Where it is false, the
+	// default, it walks them to store.MeaningNearDepth.
+	SearchMeaningDeep bool
+	SearchLiveMean    bool
 	// SearchItemsWorkerRuns says a worker process runs the search items worker (cmd/dispatch,
 	// RunSearchItemsWorker, woken by each commit that queued a row), this process or another of
 	// the same database, so a write reaches search_items within about a second of its commit.

@@ -48,6 +48,7 @@ var searchPipelineChanges = map[string]func(*search.SearchPipelineInputsForTest)
 	"RerankEverySearch": func(inputs *search.SearchPipelineInputsForTest) { inputs.RerankEverySearch = true },
 	"OneKeywordList":    func(inputs *search.SearchPipelineInputsForTest) { inputs.OneKeywordList = true },
 	"OneListRestricted": func(inputs *search.SearchPipelineInputsForTest) { inputs.OneListRestricted = true },
+	"MeaningDeep":       func(inputs *search.SearchPipelineInputsForTest) { inputs.MeaningDeep = true },
 }
 
 func TestEachPipelineInputChangesTheVersion(t *testing.T) {

@@ -22,12 +22,13 @@ type searchPipelineInputs struct {
 	RerankEverySearch   bool          `json:",omitempty"`
 	OneKeywordList      bool          `json:",omitempty"`
 	OneListRestricted   bool          `json:",omitempty"`
+	MeaningDeep         bool          `json:",omitempty"`
 	LiveMean            bool          `json:",omitempty"`
 }
 
 func SearchPipelineInputsOf(deps core.Deps) searchPipelineInputs {
 	inputs := searchPipelineInputs{BuildCommit: deps.BuildCommit, EmbeddedTextVersion: refs.EmbeddedTextVersion,
-		OneKeywordList: deps.SearchOneKeywordList, OneListRestricted: deps.SearchOneListRestricted, LiveMean: deps.SearchLiveMean}
+		OneKeywordList: deps.SearchOneKeywordList, OneListRestricted: deps.SearchOneListRestricted, MeaningDeep: deps.SearchMeaningDeep, LiveMean: deps.SearchLiveMean}
 	if deps.Embedder != nil {
 		inputs.EmbedderIdentity = deps.Embedder.Identity()
 	}

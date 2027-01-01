@@ -16,9 +16,21 @@ type MeaningGraphKind struct {
 	BytesPerRow          int
 	L, D                 int
 	OneProjectDepth      int
+	Near                 *MeaningNearDepth
 	FilteredExactWindows int64
 	FilteredPassRows     int64
 	FilteredScanTuples   int
+}
+
+// MeaningNearDepth is the depth of a kind's walks in a search of the present without a status, author
+// or date, where DISPATCH_SEARCH_MEANING_DEPTH is near: L and OneProjectDepth are the rows that a walk
+// hands up over several projects and over one, D the rows of several walks that are read again, and
+// Batch the walk's hnsw.ef_search. A batch a little above the depth keeps one refused row from costing
+// a whole second batch. A kind without one, and every other search, walks to L, D and OneProjectDepth
+// of MeaningGraphKind.
+type MeaningNearDepth struct {
+	L, D, OneProjectDepth int
+	Batch                 int
 }
 
 // MeaningGraphKinds lists the graph kinds in the order the meaning arms run: issue, ask, message,

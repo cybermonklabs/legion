@@ -511,6 +511,9 @@ With the setting on, a search of the present finds comments and documents by mea
 The header `Dispatch-Meaning-Vector-Arms: on` does for its own search of the present what the setting does for every search.
 Neither changes a search at a past time: it compares every embedded text of `embeddings`, because a walk of a graph can miss a text, and it finds comments and documents by their words alone.
 The related-item check does not read the header.
+`DISPATCH_SEARCH_MEANING_DEPTH` sets how many of the nearest documents' and comments' texts a search takes from a graph before it compares them by their full vectors.
+Its default, `near`, takes fewer than `deep` and was measured to find the same first hits about as often; set `deep` if searches miss texts that they should find by meaning.
+A search filtered by status, author or date is as deep with both.
 Each arm then reads only the vectors of the projects that the reader may read, so a row that the reader may not read changes no result by meaning.
 The vectors of a private project stand in the default partition, beside those of other projects: no arm walks a graph there, and each read of it names the projects' keys.
 Where the fill's record cannot be read, a search of the present leaves its meaning half out and does not turn to the graphs of `embeddings`, because they hold every project's vectors.

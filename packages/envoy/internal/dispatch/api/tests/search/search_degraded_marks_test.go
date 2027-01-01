@@ -280,7 +280,7 @@ func TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter(t *testing.T) {
 			case "filter budget":
 				(*searchkit.SearchParametersTextForTest(&parameters)), (*searchkit.SearchParametersAuthorForTest(&parameters)) = filteredQuery, filteredAuthor
 				served.MeaningGraphTuning = func(kind store.MeaningGraphKind) store.MeaningGraphKind {
-					kind.L, kind.OneProjectDepth, kind.D = filteredDepth, filteredDepth, filteredMergeDepth
+					kind.L, kind.OneProjectDepth, kind.D, kind.Near = filteredDepth, filteredDepth, filteredMergeDepth, nil
 					return kind
 				}
 				served.MeaningFilteredTuning = func(graph string, budget core.MeaningFilteredBudgetForTest) core.MeaningFilteredBudgetForTest {

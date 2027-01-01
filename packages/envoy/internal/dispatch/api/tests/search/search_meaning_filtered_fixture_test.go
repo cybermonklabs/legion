@@ -497,7 +497,7 @@ func newFilteredWorld(t *testing.T) *filteredWorld {
 	w.served.MeaningGraphTuning = func(kind store.MeaningGraphKind) store.MeaningGraphKind {
 		w.mu.Lock()
 		defer w.mu.Unlock()
-		kind.L, kind.OneProjectDepth, kind.D = w.depth, w.depth, filteredMergeDepth
+		kind.L, kind.OneProjectDepth, kind.D, kind.Near = w.depth, w.depth, filteredMergeDepth, nil
 		return kind
 	}
 	w.served.MeaningFilteredTuning = func(_ string, budget core.MeaningFilteredBudgetForTest) core.MeaningFilteredBudgetForTest {

@@ -836,6 +836,8 @@ func MeaningQueueWaitForTest(v *meaningQueue) *duty.Work { return &v.wait }
 
 var MeaningQueueWalkDepthForTest = (*meaningQueue).walkDepth
 
+var MeaningQueueMergeDepthForTest = (*meaningQueue).mergeDepth
+
 var MeaningQueueWalkSearchForTest = (*meaningQueue).walkSearch
 
 func MeaningSessionReadBlocksForTest(v *meaningSessionRead) int64 { return v.blocks }

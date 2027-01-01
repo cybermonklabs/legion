@@ -178,8 +178,18 @@ func (q *meaningQueue) cost(item *meaningItem) float64 {
 	return float64(item.copies) / 1000 * meaningExactCostPer1000
 }
 
+func (q *meaningQueue) nearDepth(arm *meaningVectorArmKind) *store.MeaningNearDepth {
+	if q.s.Deps.SearchMeaningDeep || q.parameters.filtered() {
+		return nil
+	}
+	return Of(q.s).meaningGraphKindOf(arm).Near
+}
+
 func (q *meaningQueue) walkDepth(arm *meaningVectorArmKind) int {
 	kind := Of(q.s).meaningGraphKindOf(arm)
+	if near := q.nearDepth(arm); near != nil {
+		kind.L, kind.OneProjectDepth = near.L, near.OneProjectDepth
+	}
 	if q.onePro {
 		return kind.OneProjectDepth
 	}
@@ -188,6 +198,9 @@ func (q *meaningQueue) walkDepth(arm *meaningVectorArmKind) int {
 
 func (q *meaningQueue) mergeDepth(arm *meaningVectorArmKind) int {
 	kind := Of(q.s).meaningGraphKindOf(arm)
+	if near := q.nearDepth(arm); near != nil {
+		kind.D, kind.OneProjectDepth = near.D, near.OneProjectDepth
+	}
 	if q.onePro {
 		return kind.OneProjectDepth
 	}
@@ -195,7 +208,11 @@ func (q *meaningQueue) mergeDepth(arm *meaningVectorArmKind) int {
 }
 
 func (q *meaningQueue) walkSearch(arm *meaningVectorArmKind) string {
-	return strconv.Itoa(min(q.walkDepth(arm), meaningWalkSearchTop))
+	batch := q.walkDepth(arm)
+	if near := q.nearDepth(arm); near != nil {
+		batch = near.Batch
+	}
+	return strconv.Itoa(min(batch, meaningWalkSearchTop))
 }
 
 const meaningWalkSearchTop = 1000

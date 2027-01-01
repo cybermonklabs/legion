@@ -17,6 +17,7 @@ const (
 	searchKeywordListSetting           = "DISPATCH_SEARCH_KEYWORD_LIST"
 	searchKeywordListRestrictedSetting = "DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED"
 	searchKeywordMeanSetting           = "DISPATCH_SEARCH_KEYWORD_MEAN"
+	searchMeaningDepthSetting          = "DISPATCH_SEARCH_MEANING_DEPTH"
 )
 
 var _ = declareSettingGroup(settingGroup{
@@ -32,6 +33,8 @@ var _ = declareSettingGroup(settingGroup{
 				"Related-item checks use at most all but one of the slots, so with a single slot none of them could search by meaning. "+
 				"The holder of a slot can have %d connections of the shared pool at once, so a process whose roles include `api` refuses to start where this setting times %[2]d is above `DISPATCH_POOL_SIZE_SHARED`, less the %[3]d connections of the background index builds where they also include `worker`. "+
 				"With this setting unset, such a process starts and logs a warning. Any other value refuses startup. Read once at boot.", core.MinMeaningSlots, searchkit.MeaningSlotConnections, store.IndexBuildConnections)},
+		{Name: searchMeaningDepthSetting, Default: "`near`", Required: "no",
+			Description: searchMeaningDepthDescription()},
 		{Name: "DISPATCH_SEARCH_ADDED_ISSUES", Default: "`off`", Required: "no",
 			Description: "`on` makes a search of the present add, directly above its highest-ranked matching document, an issue that is not itself a hit, as a row of kind `issue` that shows that document's passage, where the search includes issues, the issue meets the status, author and date filters, the query writes no phrase, exclusion or `OR`, and the search did not broaden the query; `off` adds no such row. Either way an issue that is itself a hit ranks directly above its highest-ranked matching document unless it already ranks higher. Read once at boot; any value but `on` or `off` stops the boot."},
 		{Name: "DISPATCH_FILE_SEARCH", Default: "`off`", Required: "no",
@@ -68,6 +71,27 @@ func searchLiveMean(env settingValues) (bool, error) {
 		return true, nil
 	default:
 		return false, fmt.Errorf("%s=%q (expected index or live)", searchKeywordMeanSetting, value)
+	}
+}
+
+func searchMeaningDepthDescription() string {
+	text := "How many of the nearest texts a search of the present takes from the graph of a project's documents and of its comments, before it compares them by their full vectors. `near` takes as many as found the first hits of a full comparison as well as `deep` did, in less time; `deep` takes more."
+	for _, kind := range store.MeaningGraphKinds {
+		if near := kind.Near; near != nil {
+			text += fmt.Sprintf(" For %ss, `near` takes %d in a search of one project and %d of each of several projects, and `deep` takes %d and %d.", kind.Key, near.OneProjectDepth, near.L, kind.OneProjectDepth, kind.L)
+		}
+	}
+	return text + " A search filtered by status, author or date is always as deep as with `deep`. Set `deep` if searches miss texts that they should find by meaning. Without `DISPATCH_MEANING_VECTOR_ARMS` this setting does nothing. Read once at boot; any other value stops the boot."
+}
+
+func searchMeaningDeep(env settingValues) (bool, error) {
+	switch value := env.get(searchMeaningDepthSetting); value {
+	case "", "near":
+		return false, nil
+	case "deep":
+		return true, nil
+	default:
+		return false, fmt.Errorf("%s=%q (expected near or deep)", searchMeaningDepthSetting, value)
 	}
 }
 

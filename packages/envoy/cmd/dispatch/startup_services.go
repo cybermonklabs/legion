@@ -322,6 +322,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.SearchReranking = boot.Reranker
 	built.SearchOneKeywordList = boot.SearchOneKeywordList
 	built.SearchOneListRestricted = boot.SearchOneListRestricted
+	built.SearchMeaningDeep = boot.SearchMeaningDeep
 	built.SearchLiveMean = boot.SearchLiveMean
 	built.SearchItemsWorkerRuns = true
 	appTestHooks(boot, &built)

@@ -25,6 +25,7 @@ type searchBootConfig struct {
 	FileSearch               store.FileSearch
 	SearchOneKeywordList     bool
 	SearchOneListRestricted  bool
+	SearchMeaningDeep        bool
 	SearchLiveMean           bool
 	MeaningVectorsFillPacing duty.FillPacing
 	MeaningGraphBuild        store.GraphBuildBudget
@@ -41,6 +42,8 @@ func collectBootSearchMeaning(env settingValues, boot bootConfig, problems *sett
 	problems.invalid(meaningSlotsSetting, err)
 	boot.MeaningSlots = int(slots)
 	checkMeaningSlotConnections(boot, problems)
+	boot.SearchMeaningDeep, err = searchMeaningDeep(env)
+	problems.invalid(searchMeaningDepthSetting, err)
 	return boot
 }
 

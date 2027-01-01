@@ -93,6 +93,17 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			refusedWith(t, map[string]string{"DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED": value}, `DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED="`+value+`" (expected one or kinds)`)
 		}
 	},
+	"DISPATCH_SEARCH_MEANING_DEPTH": func(t *testing.T) {
+		for value, deep := range map[string]bool{"": false, "near": false, "deep": true} {
+			boot := resolveWith(t, map[string]string{"DISPATCH_SEARCH_MEANING_DEPTH": value})
+			if options := appContextOptions(boot, routes.AppContextOptions{}); boot.SearchMeaningDeep != deep || options.SearchMeaningDeep != deep {
+				t.Errorf("DISPATCH_SEARCH_MEANING_DEPTH=%q: SearchMeaningDeep = %v, and the router is handed %v, want %v", value, boot.SearchMeaningDeep, options.SearchMeaningDeep, deep)
+			}
+		}
+		for _, value := range []string{"Deep", " near", "on", "1700"} {
+			refusedWith(t, map[string]string{"DISPATCH_SEARCH_MEANING_DEPTH": value}, `DISPATCH_SEARCH_MEANING_DEPTH="`+value+`" (expected near or deep)`)
+		}
+	},
 	"DISPATCH_SEARCH_KEYWORD_MEAN": func(t *testing.T) {
 		for value, live := range map[string]bool{"": false, "index": false, "live": true} {
 			boot := resolveWith(t, map[string]string{"DISPATCH_SEARCH_KEYWORD_MEAN": value})

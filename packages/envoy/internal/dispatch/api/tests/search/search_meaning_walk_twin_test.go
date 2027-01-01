@@ -238,7 +238,7 @@ const (
 var walkTwinWalkLowered = []core.MeaningSettingForTest{*core.NewMeaningSettingForTest(core.MeaningSettingFieldsForTest{Name: "hnsw.ef_search", Value: "1", Restore: "400"}), *core.NewMeaningSettingForTest(core.MeaningSettingFieldsForTest{Name: "hnsw.max_scan_tuples", Value: "20", Restore: "20000"})}
 
 func walkTwinTuning(kind store.MeaningGraphKind) store.MeaningGraphKind {
-	kind.L, kind.D, kind.OneProjectDepth = walkTwinWalkDepth, walkTwinMergeDepth, walkTwinWalkDepth
+	kind.L, kind.D, kind.OneProjectDepth, kind.Near = walkTwinWalkDepth, walkTwinMergeDepth, walkTwinWalkDepth, nil
 	return kind
 }
 
