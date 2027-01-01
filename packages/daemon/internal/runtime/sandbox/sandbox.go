@@ -35,7 +35,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fault"
-	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
@@ -115,7 +114,6 @@ type Runtime struct {
 	launchedMu                               sync.Mutex
 	slotFences                               map[slotKey]*slotFence
 	testPostgresDisk                         *resource.Quantity
-	prepushRepositories                      string
 	keptVolumeBound                          time.Duration
 	cacheStartBound                          time.Duration
 	renames                                  ghrepo.Renames
@@ -411,7 +409,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		launchTakes: opts.LaunchTakes, launchTook: opts.LaunchTook, launchMarkRefused: opts.LaunchMarkRefused,
 		launchAfterTemplate: opts.LaunchAfterTemplate, launchBeforeRunning: opts.LaunchBeforeRunning,
 		memoryGuard: opts.MemoryGuard, earlierMemoryGuard: earlierMemoryGuard, controllerMemoryGuard: opts.ControllerMemoryGuard, volumeTrim: opts.VolumeTrim,
-		tokens: opts.Tokens, newGitHubBundles: opts.GitHubBundles, githubRepositoryCredential: opts.GitHubRepositoryCredential, controllerCredential: opts.ControllerCredential, prepushRepositories: ghconfig.RenderPrepushRepositories(opts.PrepushRepositories),
+		tokens: opts.Tokens, newGitHubBundles: opts.GitHubBundles, githubRepositoryCredential: opts.GitHubRepositoryCredential, controllerCredential: opts.ControllerCredential,
 		gitHubDirs: opts.GitHubDirs,
 		store:      opts.Store, conns: opts.Conns, projectReleaseHolds: opts.ProjectReleaseHolds, now: opts.Now, log: opts.Log, marks: opts.MarkClient,
 		changed: make(chan struct{}), launcherChanged: make(chan struct{}), watch: map[claim.Token]runtime.Locator{}, podTurns: map[string]chan struct{}{}, stranded: map[string]string{},

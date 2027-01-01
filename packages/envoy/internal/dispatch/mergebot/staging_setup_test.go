@@ -234,7 +234,6 @@ func TestStagingSetupUsesWorkflowStepIdentityNotMessageWords(t *testing.T) {
 		{"Write the build graph for this leg's tests that read it", true},
 		{"Read the service's settings back", true},
 		{"Check the service allows the tests' Dispatch processes", true},
-		{"Install the prepush strace recorder", true},
 		{"Stop when the queue no longer holds this run's group", true},
 		{"Run ./.github/actions/install-elan", true},
 		{"Stop containers", true},

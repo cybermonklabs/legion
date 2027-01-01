@@ -293,10 +293,7 @@ daemon's own state, never one read from the pane's directory. Each token reaches
 its owner's installation holds. The bundle's root also holds one file
 of its own, `renames.txt`, the configured renames the project's pairs resolve to, which both
 wrappers route a repository a rename moved by and read from there and from nowhere else
-(`ghconfig.PairsFile`). A pod's bundle holds one more, `prepush-repositories.txt`, the
-deployment's `prepush_repositories` list, read-only to every role ([Anatomy of a Sandbox
-pod](kubernetes/anatomy-of-a-sandbox-pod.md#anatomy-of-a-sandbox-pod)); a pane's bundle holds none, since no pre-push hook
-runs in a pane. `legion gh` runs the real gh with the token from
+(`ghconfig.PairsFile`). `legion gh` runs the real gh with the token from
 the one directory every repository the command targets is routed to: its
 owner's, or for a repository a configured rename moved, the directory of the owner it moved to,
 each repository routed on its own and an owner the command names alone routed to its own
@@ -664,7 +661,7 @@ The refusal of a repository a configured rename moved to an owner the bundle hol
 Where GitHub refuses the guard's REST visibility read for a spent rate limit, the guard waits for the reset GitHub names, at most 2 minutes, and reads again, but only where that wait and the reads after it end before the deadline the guard runs under; otherwise it reads the visibility another way at once, through GraphQL for a spent core limit.
 A caller with a bound of its own gives `legion gh` that deadline in `LEGION_GH_DEADLINE`, in Unix milliseconds (one that is unset, does not parse or has passed is no deadline, and gh is never handed it), and the capability report's `github` row gives it the end of its own 8 s.
 Where the real gh of a call whose output is the caller's, or the leak guard's own gh read, fails with `net/http: TLS handshake timeout`, `legion gh` writes one record line on its standard error, `legion-gh: tls handshake timeout recorded: host=<host> event=handshake_timeout …`, naming the host alone with a fresh Go and a `curl` handshake's phases to it (each probe bounded at 5 s), the process's CPU, gh's CPU for the call's real gh alone (the guard's read's record has none), and the cgroup's CPU quota, usage and process count, at most once a minute and, for the guard's read, once the call is over, changing neither the call's status nor what the guard allows; a role's command's standard error stays in the role's transcript and does not reach Cloud Logging (docs/kubernetes/the-deployments-capability-report.md, the capability report's `github` row, has every field).
-The leak guard's own gh read is recorded the same way, with `event=guard_bound`, where the guard's 8 s bound, and not a shorter one a caller's deadline made, stops it before GitHub sent any answer, since the real gh prints its timeout only at net/http's 10 s; `legion leak-check pre-push` records the guard's read as `legion gh` does, after its answer.
+The leak guard's own gh read is recorded the same way, with `event=guard_bound`, where the guard's 8 s bound, and not a shorter one a caller's deadline made, stops it before GitHub sent any answer, since the real gh prints its timeout only at net/http's 10 s.
 That read goes on to `curl` after either event, so a record of it, a `guard_bound` one among them, can follow a call or a push that succeeded.
 Outside a terminal, gh's standard error reaches the caller through a pipe `legion gh` copies on at once, so where gh's standard output and standard error are one file, a line gh writes to its standard error can come out in another order against its standard output.
 The real gh runs with `GH_PATH`
@@ -1024,15 +1021,7 @@ command in a pane fails until the operator deletes it.
 So before you start the older daemon, remove `<state_dir>/bin/jj`. Before you run an older
 `legion controller start`, remove the `bin/jj` of its state directory too.
 
-No leak guard runs in a pane's `git` or `jj`.
-In a pod, the worker image's pre-push hook clears with no check a push that can only write to a
-local path, and runs the leak guard over every other push.
-Legion's leak-guard wrappers and its pre-push hook are the worker image's, root-owned under
-`/opt/legion` in a filesystem no role can write ([Worker image](kubernetes/worker-image.md#worker-image)), and
-a shared box has no such boundary: the daemon, its panes and the operator are one Unix user, so a
-wrapper put first on a pane's `PATH` would be one the pane can replace, and a `core.hooksPath`
-pinned for it one the pane can override.
-A copy of them here would read as a guard and hold nothing.
+No leak guard runs in a `git push` or a `jj git push`, in a pane or in a pod.
 What a pane does run the guard in is `legion gh`, the same binary, which resolves the shared
 public leak check from the pane's own `PUBLIC_LEAK_CHECK`.
 The daemon resolves the shared check once per launch in its own
@@ -1104,8 +1093,7 @@ the pane's wrapper, or that is another `legion gh` wrapper script, exits 2 befor
 every real gh it runs carries `LEGION_GH_RUN_BY_REAL_GH`, under which a `legion gh` that gh leads
 back to exits 2 and runs nothing.
 The leak guard blanks that variable for every child it runs but the real gh of its own visibility
-read, which carries it again, so a push the real gh makes still passes the pre-push hook's
-visibility read. Its help read of the real gh runs in a process group of its own, which a read past
+read, which carries it again. Its help read of the real gh runs in a process group of its own, which a read past
 its timeout stops whole, and a SIGINT, SIGTERM or SIGHUP that comes before the real gh starts stops
 that group and the leak guard's children whole.
 
@@ -2074,14 +2062,9 @@ A name in no row of this table is the pane's as the daemon holds it.
   `runtime.kubernetes.pod.env` are each refused for setting it.
   The loader refuses a name that is no `owner/name`, and a repository the list names twice,
   compared without case and through `repository_renames`.
-- **`prepush_repositories`**, a top-level list of repository URLs, names the repositories a push
-  from a Kubernetes pod runs the push step for, and a pane reads nothing of it: no pre-push hook
-  runs in a pane, and a pane's gh bundle holds no `prepush-repositories.txt`. A file that names no
-  key trusts no repository, as `prepush_repositories: []` does, so no push runs the step until a
-  repository is listed. The loader refuses an entry that is no repository URL, or that holds a
-  credential, under either runtime, naming the key and the entry's index and never the entry
-  (`docs/kubernetes/anatomy-of-a-sandbox-pod.md`, "Anatomy of a Sandbox pod", says what a URL is, which credential it
-  refuses and how a push's URL matches one).
+- **`prepush_repositories`** is retired: no push runs a push step, and the daemon hands no pod
+  the list. A `legion.yaml` that still sets it loads with one warning, whatever its value, and the
+  daemon reads nothing from it; remove the key.
 - **`take_over: kubernetes`** lets this daemon take over the claims a daemon running the project
   under `runtime: kubernetes` recorded on the same store ([Moving a project onto
   tmux](#moving-a-project-onto-tmux)). `kubernetes` is the only accepted value. Without the key, a

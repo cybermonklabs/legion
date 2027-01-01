@@ -42,18 +42,18 @@ func TestAWritesNameAndASetupFailureWriteNoControlByteRaw(t *testing.T) {
 	}
 }
 
-func TestNoAnswerPrintsACredentialThePushsNameCarries(t *testing.T) {
+func TestNoAnswerPrintsACredentialTheWritesNameCarries(t *testing.T) {
 	t.Parallel()
 	const token = "FAKEtok3nZQ9x"
 	for _, tc := range []struct {
 		name, remote, shown string
 	}{
-		{name: "in the userinfo", remote: "https://x-access-token:" + token + "@github.com/acme/widgets.git", shown: "the push to https://" + redact.URLWithCredentials + "/acme/widgets.git"},
-		{name: "as the userinfo, with no password", remote: "https://" + token + "@github.com/acme/widgets.git", shown: "the push to https://" + redact.URLWithCredentials + "/acme/widgets.git"},
-		{name: "in the query", remote: "https://github.com/acme/widgets.git?access_token=" + token, shown: "the push to https://github.com/acme/widgets.git"},
-		{name: "a remote's name", remote: "origin", shown: "the push to origin"},
+		{name: "in the userinfo", remote: "https://x-access-token:" + token + "@github.com/acme/widgets.git", shown: "the write to https://" + redact.URLWithCredentials + "/acme/widgets.git"},
+		{name: "as the userinfo, with no password", remote: "https://" + token + "@github.com/acme/widgets.git", shown: "the write to https://" + redact.URLWithCredentials + "/acme/widgets.git"},
+		{name: "in the query", remote: "https://github.com/acme/widgets.git?access_token=" + token, shown: "the write to https://github.com/acme/widgets.git"},
+		{name: "a remote's name", remote: "origin", shown: "the write to origin"},
 	} {
-		what := PushName(tc.remote)
+		what := "the write to " + tc.remote
 		for _, answer := range []error{
 			&Refusal{What: what, By: bySharedCheck, Lines: []string{"the remote " + tc.remote + " refused"}},
 			&SetupFailure{What: what, Why: "--body-file " + tc.remote + " could not be read", Err: errors.New("fatal: unable to access '" + tc.remote + "/'")},
@@ -74,7 +74,7 @@ func TestNoAnswerPrintsACredentialThePushsNameCarries(t *testing.T) {
 func TestAnAnswerWritesNeitherACredentialNorAControlByte(t *testing.T) {
 	t.Parallel()
 	const token = "FAKEtok3nZQ9x"
-	what := PushName("https://x-access-token:" + token + "@github.com/acme/wid\x1b[2Kgets.git")
+	what := "the write to https://x-access-token:" + token + "@github.com/acme/wid\x1b[2Kgets.git"
 	for _, answer := range []error{
 		&Refusal{What: what, By: bySharedCheck, Lines: []string{"LEAK CHECK: refusing: one of ours"}},
 		&SetupFailure{What: what, Why: "the read failed", Err: errors.New("fatal: unable to access 'https://u:" + token + "@github.com/x\x07y/'")},
@@ -84,8 +84,8 @@ func TestAnAnswerWritesNeitherACredentialNorAControlByte(t *testing.T) {
 			if strings.Contains(printed, token) {
 				t.Errorf("Error() holds the token: %s", strings.ReplaceAll(printed, token, "<the token>"))
 			}
-			if want := "the push to https://" + redact.URLWithCredentials + "/acme/wid\\x1b[2Kgets.git: "; !strings.Contains(printed, want) {
-				t.Errorf("Error() = %q, want the push named by its URL, its userinfo the mark and its control byte escaped", strings.ReplaceAll(printed, token, "<the token>"))
+			if want := "the write to https://" + redact.URLWithCredentials + "/acme/wid\\x1b[2Kgets.git: "; !strings.Contains(printed, want) {
+				t.Errorf("Error() = %q, want the write named by its URL, its userinfo the mark and its control byte escaped", strings.ReplaceAll(printed, token, "<the token>"))
 			}
 			for _, r := range printed {
 				if r != '\n' && !unicode.IsPrint(r) {

@@ -24,7 +24,7 @@ import (
 // handshake timeout (TLSTimeoutRecorder): its curl, the directory of its rate limit's stamps and the
 // bound of its probes. Each is zero in a released binary, where the record runs /usr/bin/curl,
 // keeps its stamps under the system's temporary directory and bounds each probe at 5 s
-// (tlstimeout.Recorder). Tests set them in cmd/legion's TestMain, legiontest.Hermetic, or the pre-push fixture;
+// (tlstimeout.Recorder). Tests set them in cmd/legion's TestMain or legiontest.Hermetic;
 // cmd/legion/BUILD.bazel links the first two by this package's import path.
 var (
 	TLSTimeoutCurl     string

@@ -420,13 +420,6 @@ postgres_snapshot_host = use_repo_rule("//bazel/postgres:snapshot_host.bzl", "po
 
 postgres_snapshot_host(name = "postgres_snapshot_host")
 
-prepush_strace_source = use_repo_rule("//bazel/tools:prepush_strace.bzl", "prepush_strace_source")
-
-prepush_strace_source(
-    name = "prepush_strace_source",
-    pin = "//bazel/tools:prepush-strace/source.json",
-)
-
 chromium = use_extension("//bazel:chromium.bzl", "chromium")
 use_repo(chromium, "playwright_chromium_linux_amd64")
 

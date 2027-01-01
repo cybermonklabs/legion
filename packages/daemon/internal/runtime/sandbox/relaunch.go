@@ -2071,10 +2071,10 @@ func (r *Runtime) writeLauncherSecrets(ctx context.Context, s *sandbox, l *launc
 		}
 		bundle := bundles[role]
 		data := map[string][]byte{
-			LauncherTokenFile:      []byte(token),
-			GitHubDefaultKey:       []byte(bundle.Default),
-			GitHubPairsKey:         []byte(ghconfig.RenderPairs(bundle.Pairs)),
-			PrepushRepositoriesKey: []byte(r.prepushRepositories),
+			LauncherTokenFile:                 []byte(token),
+			GitHubDefaultKey:                  []byte(bundle.Default),
+			GitHubPairsKey:                    []byte(ghconfig.RenderPairs(bundle.Pairs)),
+			earlierPodsPrepushRepositoriesKey: {},
 		}
 		for _, dir := range bundle.DirNames() {
 			rendered := bundle.Dirs[dir]

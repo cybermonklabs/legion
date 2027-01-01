@@ -15,7 +15,7 @@ export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.invalid
 
 repo=$work/repo
 bin=$work/bin
-mkdir -p "$bin" "$repo/scripts/e2e/lib" "$repo/scripts/e2e/docs" "$repo/.github/scripts" "$repo/bazel/tools/prepush-strace"
+mkdir -p "$bin" "$repo/scripts/e2e/lib" "$repo/scripts/e2e/docs" "$repo/.github/scripts"
 cp "$root/scripts/e2e/daemon-go-job.sh" "$root/scripts/e2e/daemon-go-job.yaml" "$repo/scripts/e2e/"
 cp "$lib/daemon-go-job-bazel.py" "$lib/daemon-go-ci-only-report.jq" "$repo/scripts/e2e/lib/"
 printf 'exit 0\n' >"$repo/scripts/e2e/step.sh"
@@ -24,7 +24,6 @@ printf 'Tools: `bash`\nCases: `a-case`\n' >"$repo/scripts/e2e/docs/step.md"
 printf 'tools: []\n' >"$repo/.github/ci-tools.yaml"
 printf 'ci_tools_digest() { printf %%064d 0; }\nci_tools_field() { echo 1; }\n' >"$repo/.github/scripts/ci-tools.sh"
 printf '#!/usr/bin/env bash\necho postgres -c fsync=off\n' >"$repo/.github/scripts/postgres-service-settings.sh"
-printf 'printf "inputs=%%064d\\n" 0\n' >"$repo/bazel/tools/prepush-strace/install.sh"
 chmod +x "$repo/.github/scripts/postgres-service-settings.sh"
 git init -q --template= -b main "$repo"
 git -C "$repo" add -A
@@ -35,11 +34,9 @@ cat >"$bin/gcloud" <<'BASH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$GCLOUD_CALLS"
 case "$*" in
-  *' objects list '*) echo '[{}]' ;;
   *'/legion-snapshot/'*custom_fields.sha256*) ! grep -q ' cp .*/legion-snapshot/' "$GCLOUD_CALLS" || printf '1 %064d\n' 0 ;;
   *custom_fields.sha256*) printf '1 %064d\n' 0 ;;
   *' objects describe '*) echo 1 ;;
-  *' cp '*/install-identity.json*) printf '{"inputs_sha256": "%064d", "binary_sha256": "%064d"}\n' 0 0 >"$4" ;;
   *' cp gs://'*/verdict.tsv*) printf '1\tscripts/e2e/step.sh\tPASS\tscript\n' >"$4" ;;
   *' cp gs://'*/run.json*) echo '{"step_exit_codes": [0], "build_dispatch": []}' >"$4" ;;
   *' cp gs://'*) : >"$4" ;;
