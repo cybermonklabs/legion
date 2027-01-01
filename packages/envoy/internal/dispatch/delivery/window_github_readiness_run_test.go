@@ -225,6 +225,7 @@ func TestReadinessBackstopShortensReservationAfterCancellation(t *testing.T) {
 	r, fake := newReadinessTestReconcile(t)
 	ctx := t.Context()
 	seedWindowRepository(t, ctx, r.pool)
+	clearReadinessCoverage(t, r)
 	readCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	fake.beforeList = cancel
@@ -327,8 +328,8 @@ func TestRunReadinessPacesInvalidatedTerminalHeads(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.native {
-				if next.IsZero() || next.Before(rig.run.clock.Now().Add(4*time.Minute)) {
-					t.Errorf("unverified native identity should stay due after a delay, next deadline %s", next)
+				if next.IsZero() || next.Before(rig.run.clock.Now().Add(windowReadinessRetryAfter-5*time.Second)) {
+					t.Errorf("unverified native identity should stay due after a minute, next deadline %s", next)
 				}
 			} else if !next.IsZero() {
 				t.Errorf("a verified merged pull request still has a readiness deadline %s", next)
@@ -688,8 +689,8 @@ func TestReadinessPacesAPullWithAnUnansweredDismissal(t *testing.T) {
 	if _, err := r.refreshGitHubReadiness(ctx); err != nil {
 		t.Fatalf("another wake immediately retried the fenced dismissal: %v", err)
 	}
-	if at, err := r.nextPendingGitHubReadiness(ctx); err != nil || at.Before(r.clock.Now().Add(4*time.Minute)) {
-		t.Errorf("the unanswered dismissal should have its own five-minute retry, got %s, %v", at, err)
+	if at, err := r.nextPendingGitHubReadiness(ctx); err != nil || at.Before(r.clock.Now().Add(windowReadinessRetryAfter-5*time.Second)) {
+		t.Errorf("the unanswered dismissal should have its own one-minute retry, got %s, %v", at, err)
 	}
 }
 

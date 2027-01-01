@@ -51,9 +51,9 @@ func readinessAnchorsFor(r *WindowReconcile) *readinessAnchors {
 	return &readinessAnchors{}
 }
 
-func readinessRefresh(t *testing.T, r *WindowReconcile) (time.Time, error) {
+func readinessRefresh(ctx context.Context, t *testing.T, r *WindowReconcile) (time.Time, error) {
 	t.Helper()
-	next, err := r.refreshGitHubReadiness(t.Context())
+	next, err := r.refreshGitHubReadiness(ctx)
 	type dueRow struct {
 		number int
 		due    *time.Time
@@ -178,7 +178,7 @@ func TestReadinessRepairReadsAgainAfterAWakesReadAnsweredAnotherCommitsChecks(t 
 	fake.mu.Lock()
 	pull["statusCheckRollup"] = readinessCheckRollup("head-6", "ci-ok", "COMPLETED", "SUCCESS", 1)
 	fake.mu.Unlock()
-	next, _ := readinessRefresh(t, r)
+	next, _ := readinessRefresh(ctx, t, r)
 	if required := readinessRequired(t, r); !slices.Equal(required, []string{"ci-ok"}) {
 		t.Fatalf("setup: the read whose check rollup answered another commit stored the rules %v, want [ci-ok]", required)
 	}
@@ -229,7 +229,7 @@ func TestReadinessRepairWaitsLongerAfterEachUncoveredReadInARow(t *testing.T) {
 	for run := range want {
 		readinessPassTime(t, r, clk, due.Sub(clk.Now()))
 		reads := readinessReadsOfSeven(fake)
-		next, _ := readinessRefresh(t, r)
+		next, _ := readinessRefresh(ctx, t, r)
 		if readinessReadsOfSeven(fake) == reads {
 			t.Fatalf("run %d of the repair, at %v, did not read #7, whose facts stay owed", run+1, due)
 		}
@@ -296,7 +296,7 @@ func TestReadinessRepairAsksForARetryTimeThatFallsDuringItsRun(t *testing.T) {
 	}
 	fake.mu.Unlock()
 	reads := readinessReadsOfSeven(fake)
-	next, _ := readinessRefresh(t, r)
+	next, _ := readinessRefresh(ctx, t, r)
 	if readinessReadsOfSeven(fake) == reads {
 		t.Fatalf("setup: the repair at %v did not read #7, due then", now)
 	}
@@ -326,7 +326,7 @@ func TestReadinessRepairAsksAgainAfterAnOwedReadThatStoredNothing(t *testing.T) 
 	fake.mu.Unlock()
 	reads := readinessReadsOfSeven(fake)
 	before := clk.Now()
-	next, err := readinessRefresh(t, r)
+	next, err := readinessRefresh(ctx, t, r)
 	if readinessReadsOfSeven(fake) == reads {
 		t.Fatalf("setup: the repair at %v did not ask GitHub for #7, owed by the wake", before)
 	}
@@ -357,7 +357,7 @@ func TestReadinessRepairAsksAgainAMinuteAfterTheUnansweredBatchEnds(t *testing.T
 	}
 	fake.mu.Unlock()
 	reads := readinessReadsOfSeven(fake)
-	next, err := readinessRefresh(t, r)
+	next, err := readinessRefresh(t.Context(), t, r)
 	if readinessReadsOfSeven(fake) == reads {
 		t.Fatal("setup: the repair did not ask GitHub for #7, owed by the wake")
 	}
@@ -369,7 +369,7 @@ func TestReadinessRepairAsksAgainAMinuteAfterTheUnansweredBatchEnds(t *testing.T
 
 func readinessConflictAsked(t *testing.T, r *WindowReconcile, clk *clocktest.Fake) time.Duration {
 	t.Helper()
-	next, err := readinessRefresh(t, r)
+	next, err := readinessRefresh(t.Context(), t, r)
 	if err != nil {
 		t.Fatal(err)
 	}

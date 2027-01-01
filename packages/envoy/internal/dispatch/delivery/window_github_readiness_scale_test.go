@@ -394,8 +394,8 @@ func TestGitHubReadinessBackstopKeepsOnlyCompleteCoverage(t *testing.T) {
 	clock := startReadinessLoop(t, r, windowReadinessSweepLease, func(ctx context.Context, leases duty.Leases) {
 		go r.runGitHubReadinessSweep(ctx, leases, wake)
 	})
-	if got := waitForSweep(1); got != nil {
-		t.Fatalf("a census with a missing alias stamped coverage at %v", got)
+	if got := waitForSweep(1); got == nil {
+		t.Fatal("the first census, which listed every open pull request, recorded no coverage")
 	}
 	fake.mu.Lock()
 	delete(fake.omitDirect, 7)
@@ -655,10 +655,10 @@ func TestReadinessBackstopSharesFailedCensusRetryAcrossReplicas(t *testing.T) {
 	}
 	clock.Set(retry)
 	testwait.Until(t, "the sibling to complete the census at its deadline", func() (any, bool) {
-		var covered bool
-		err := first.pool.QueryRow(ctx, `select github_readiness_complete_at is not null
-			from merge_window_repositories where repo = $1`, repo).Scan(&covered)
-		return err, err == nil && covered
+		var completed bool
+		err := first.pool.QueryRow(ctx, `select github_readiness_retry_at is null
+			from merge_window_repositories where repo = $1`, repo).Scan(&completed)
+		return err, err == nil && completed
 	})
 	if got := listReads(); got != before+2 {
 		t.Fatalf("the replicas made %d listings through one retry, want 2", got-before)
@@ -1166,7 +1166,7 @@ func TestReadinessRepairStoresSecondBatchWhenResponsePacingExpires(t *testing.T)
 	}
 }
 
-func TestReadinessRepairKeepsRulesDueWhenLandingBatchExpires(t *testing.T) {
+func TestReadinessRepairKeepsRulesReadBeforeAnExpiredLandingBatch(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	clock := &readinessPacingDeadlineClock{Fake: clocktest.New(windowTestStart), deadline: windowTestStart.Add(windowPassTimeout)}
@@ -1188,8 +1188,8 @@ func TestReadinessRepairKeepsRulesDueWhenLandingBatchExpires(t *testing.T) {
 	if _, err := r.refreshGitHubReadiness(ctx); err != nil && !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("the landing batch's response pacing was interrupted: %v", err)
 	}
-	if !clock.expired.Load() || readinessByNumberReads(fake, 7) != 1 || ruleReads.Load() != 0 {
-		t.Fatalf("control: want one landing batch to expire in response pacing before asking for rules, expired=%t batches=%d rules=%d",
+	if !clock.expired.Load() || readinessByNumberReads(fake, 7) != 1 || ruleReads.Load() != 1 {
+		t.Fatalf("control: want the trunk's rules read first and then one landing batch to expire in response pacing, expired=%t batches=%d rules=%d",
 			clock.expired.Load(), readinessByNumberReads(fake, 7), ruleReads.Load())
 	}
 	var base, review *string
@@ -1199,17 +1199,14 @@ func TestReadinessRepairKeepsRulesDueWhenLandingBatchExpires(t *testing.T) {
 		from pull_request_window_facts where repo = 'acme/widgets' and number = 7`).Scan(&base, &review, &rules); err != nil {
 		t.Fatal(err)
 	}
-	if base == nil || *base != "base" || review == nil || *review != "APPROVED" || rules {
-		t.Errorf("the expired pass must retain the answered base and approval with rules still due: base=%v review=%v rules=%t", base, review, rules)
-	}
-	if next, err := r.nextPendingGitHubReadiness(ctx); err != nil || !next.Equal(clock.Now().Add(windowWakeGap)) {
-		t.Errorf("the request for missing rules is due at %s, want the next wake gap: %v", next, err)
+	if base == nil || *base != "base" || review == nil || *review != "APPROVED" || !rules {
+		t.Errorf("the expired pass must retain the answered base, approval and the rules read before the batch: base=%v review=%v rules=%t", base, review, rules)
 	}
 	if _, err := r.refreshGitHubReadiness(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if got := readGitHubReadinessTest(t, r); got["rules"] == nil || ruleReads.Load() != 1 || readinessByNumberReads(fake, 7) != 2 {
-		t.Errorf("the fresh pass must complete the rules read once: readiness=%v by-number=%d rules=%d", got, readinessByNumberReads(fake, 7), ruleReads.Load())
+	if ruleReads.Load() != 1 || readinessByNumberReads(fake, 7) != 1 {
+		t.Errorf("a fresh pass read the stored landing pull again: by-number=%d rules=%d", readinessByNumberReads(fake, 7), ruleReads.Load())
 	}
 }
 
@@ -1259,15 +1256,16 @@ func TestReadinessRepairRetriesConfirmationAfterExpiryBeforeSend(t *testing.T) {
 			attempts = append(attempts, counts...)
 		}
 	}
-	if len(attempts) != 1 {
-		t.Fatalf("want one observed transport attempt for the expired pass, got %v", attempts)
+	if len(attempts) != 2 {
+		t.Fatalf("want the trunk's rules read and one GraphQL transport attempt for the expired pass, got %v", attempts)
 	}
-	attempt, _ := attempts[0].(map[string]any)
-	if attempt["endpoint"] != "POST /graphql" || attempt["count"] != float64(1) {
-		t.Fatalf("want one GraphQL transport attempt and no REST attempts, got %v", attempt)
+	for i, endpoint := range []string{"GET /repos/{owner}/{repo}/rules/branches/{branch}", "POST /graphql"} {
+		if attempt, _ := attempts[i].(map[string]any); attempt["endpoint"] != endpoint || attempt["count"] != float64(1) {
+			t.Fatalf("want the rules read and one GraphQL attempt and no REST pull attempts, got %v", attempts)
+		}
 	}
-	if got := fake.requests.Load() - before; got != 1 {
-		t.Fatalf("the warmed client sent %d requests during the expired pass, want just the by-number query", got)
+	if got := fake.requests.Load() - before; got != 2 {
+		t.Fatalf("the warmed client sent %d requests during the expired pass, want the trunk's rules and the by-number query", got)
 	}
 	if got := windowRESTReads(fake)["acme/widgets#7"]; got != 0 {
 		t.Fatalf("the expired pass sent %d confirming REST requests, want zero", got)
