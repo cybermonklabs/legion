@@ -894,7 +894,7 @@ func TestMergeBotTakesEachRepositorysOwnProfiles(t *testing.T) {
 				}
 			}
 		}
-		bot := newMergeBot(boot, nil, nil, core.Deps{}, nil, writer)
+		bot := newMergeBot(boot, nil, nil, core.Deps{}, nil, writer, nil)
 		head := fmt.Sprintf("%040d", 7)
 		for _, repo := range []string{brokerBotRepo, brokerScratchRepo} {
 			for _, workflows := range []bool{false, true} {
