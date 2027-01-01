@@ -84,7 +84,7 @@ GAZELLE_INPUTS = (
 
 DEMOTION_EXCEPTIONS = {
     f'//packages/envoy/internal/dispatch/api/tests/access:sight_walk_{part}_test' for part in range(1, 13)
-}
+} | {'//packages/dispatch:lint'}
 
 DISPATCH = 'packages/envoy/internal/dispatch'
 DISPATCH_API = DISPATCH + '/api'
@@ -197,7 +197,10 @@ API_DOCUMENT_READERS = {
 }
 MIGRATION = re.compile(DISPATCH + '/store/migrations/.+')
 MIGRATION_READERS = {ENVOY + '/cmd/dispatch': {'dispatch_previous_schema_test'}, CENSUS: {'source_guards_test'}}
-PATH_READERS = {API_DOCUMENT: API_DOCUMENT_READERS, MIGRATION: MIGRATION_READERS}
+# scripts/e2e has no BUILD file of its own, and the type check one package below compiles its files.
+E2E_PROGRAM = re.compile(r'scripts/e2e/[^/]+\.ts')
+E2E_PROGRAM_READERS = {'scripts/e2e/lib': TYPECHECK}
+PATH_READERS = {API_DOCUMENT: API_DOCUMENT_READERS, MIGRATION: MIGRATION_READERS, E2E_PROGRAM: E2E_PROGRAM_READERS}
 # What the server's operations are declared in, and the versions of the modules that render them.
 PATH_READERS[re.compile(ENVOY + r'/go\.mod|' + API + r'/.+(?<!_test)\.go')] = {
     ENVOY + '/cmd/dispatch': API_DOCUMENT_READERS[ENVOY + '/cmd/dispatch']}
@@ -219,6 +222,7 @@ RELATED_TESTS = {
     SIGHT_WALK: {f'sight_walk_{part}_test' for part in range(1, 13)},
     DEAD_CODE: {'deadcode_test', 'unused_test'},
     **API_DOCUMENT_READERS,
+    **E2E_PROGRAM_READERS,
     **{plugin: SCHEMAS_AT_IMPORT | TYPECHECK | API_DOCUMENT_READERS.get(plugin, set()) for plugin in PLUGINS},
     ENVOY + '/cmd/dispatch': set().union(*(readers[ENVOY + '/cmd/dispatch'] for readers in (
         API_DOCUMENT_READERS, MIGRATION_READERS, REMOVED_ROUTE_READERS))),
@@ -773,7 +777,7 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=(), go_sui
         rules += ' union kind("^test_suite rule$", $pool)'
     query = f'let pool = {pool} in {rules} ' + r'union filter(":BUILD(\.bazel)?$", $pool)'
     query_flags = ['--lockfile_mode=error'] if mode == 'medium' else []
-    attrs = 'tags,tests' if mode == 'required' else 'tags'
+    attrs = 'tags,tests,$implicit_tests' if mode == 'required' else 'tags'
     named_patterns = [name for name in related if '*' in name]
     loaded, labels, skipped = set(), set(), {}
     suites, small_go, legacy_shards = {}, set(), {}
@@ -795,11 +799,14 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=(), go_sui
         elif entry['type'] == 'RULE' and rule['ruleClass'] == 'test_suite' and mode == 'required':
             attributes = {attr['name']: attr.get('stringListValue', []) for attr in rule.get('attribute', [])}
             members = attributes.get('tests', [])
-            numbered = {f'{label}_shard_{index}' for index in range(1, len(members) + 1)}
-            if attributes.get('tags') == ['manual'] and len(members) >= 2 and set(members) == numbered:
-                suites[label] = numbered
-            else:
-                suites[label] = set()
+            tags = attributes.get('tags', [])
+            shards = members if tags == ['manual'] else []
+            if not members and set(tags) == {'manual', f'part-of:{target}'}:
+                members = attributes.get('$implicit_tests', [])
+                prefix = f'{label}_shard_'
+                shards = [member for member in members if member.startswith(prefix) and member[len(prefix):].isdigit()]
+            numbered = {f'{label}_shard_{index}' for index in range(1, len(shards) + 1)}
+            suites[label] = set(members) if len(shards) >= 2 and set(shards) == numbered else set()
         elif entry['type'] == 'RULE' and rule['ruleClass'].endswith('_test'):
             tags = {tag for attr in rule.get('attribute', []) if attr['name'] == 'tags'
                     for tag in attr.get('stringListValue', [])}
@@ -1502,8 +1509,9 @@ def select(base, head, mode='required'):
                 print(f'Tests of the Bazel graph that read a changed file: {len(reached)}', file=sys.stderr)
             compared |= reached
         if macros_changed(base, head):
-            compared |= labels_in(RELATED_TESTS, old_tree)
-            guarded = {label for label in labels_in(RELATED_TESTS, new_tree) - related - reached
+            compared |= labels_in(RELATED_TESTS, old_tree) | labels_in(MUTANT_READERS, old_tree)
+            macro_readers = labels_in(RELATED_TESTS, new_tree) | labels_in(MUTANT_READERS, new_tree)
+            guarded = {label for label in macro_readers - related - reached
                        if label[2:].partition(':')[0] not in packages | whole}
         previous = base_tests(base, before | whole | (order & old_tree.keys()), compared, extra_tests,
                               triggered.keys())
@@ -1539,9 +1547,13 @@ def select(base, head, mode='required'):
         check_demotions({label: names[label] for label in missing_previous if names[label] not in labels},
                         tests_before, new_tree.keys(), triggered.keys())
         unlisted = {label for label in missing_related - DEMOTION_EXCEPTIONS if names[label] not in labels}
+        unlisted.update(pattern for pattern in patterns
+                        if pattern not in DEMOTION_EXCEPTIONS and pattern[2:].partition(':')[0] in new_tree
+                        and fnmatch.filter(previous, pattern) and not fnmatch.filter(labels, pattern))
         if unlisted:
             sys.exit(f'Bazel lists no small nonmanual test at {", ".join(sorted(unlisted))}')
         guard_checks = expand_test_families(guarded, labels, go_suites)
+        guard_checks.update(label for name in guarded if '*' in name for label in fnmatch.filter(labels, name))
         needed = expand_test_families(related | reached | extra_tests, labels, go_suites)
         needed.update(names[label] for label in missing_related if names[label] in labels)
         needed.update(label for matches in matched_patterns.values() for label in matches)

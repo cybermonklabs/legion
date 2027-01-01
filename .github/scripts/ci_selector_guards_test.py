@@ -103,6 +103,11 @@ emit() {
 case "$*" in
     *'let held = '*) ./rule-bazel "$@" ;;
     *'attr(size,'*)
+        if [ -f require-implicit-tests ] &&
+            ! printf '%s\n' "$@" | grep -Eq '^--proto:output_rule_attrs=([^,]+,)*\$implicit_tests(,|$)'; then
+            echo "query omitted the implicit suite members" >&2
+            exit 2
+        fi
         emit results
         case "$*" in
             *'//bazel/go:check_go_'*)
@@ -185,7 +190,7 @@ exit "${STATUS:-0}"
         self.results(rows, tags, path=workspace / 'results')
         return workspace
 
-    def results(self, rows, tags=None, *, path='results', members=None):
+    def results(self, rows, tags=None, *, path='results', members=None, implicit_members=None):
         entries = []
         for line in rows.splitlines():
             kind, _, label = line.rpartition(' ')
@@ -193,14 +198,18 @@ exit "${STATUS:-0}"
                 entry = {'type': 'SOURCE_FILE', 'sourceFile': {'name': label}}
             else:
                 attrs = [{'name': 'tags', 'stringListValue': (tags or {}).get(label, [])}]
-                if members and label in members:
-                    attrs.append({'name': 'tests', 'stringListValue': members[label]})
+                if implicit_members and label in implicit_members and not (members and label in members):
+                    attrs.append({'name': 'tests', 'explicitlySpecified': False})
+                for attr, suites in (('tests', members), ('$implicit_tests', implicit_members)):
+                    if suites and label in suites:
+                        attrs.append({'name': attr, 'stringListValue': suites[label]})
                 entry = {'type': 'RULE', 'rule': {'name': label, 'ruleClass': kind.removesuffix(' rule'), 'attribute': attrs}}
             entries.append(json.dumps(entry))
         self.write(path, '\n'.join(entries))
 
-    def select(self, head, rows='', *, fails=False, tags=None, mode=(), pass_fds=(), members=None):
-        self.results(rows, tags, members=members)
+    def select(self, head, rows='', *, fails=False, tags=None, mode=(), pass_fds=(),
+               members=None, implicit_members=None):
+        self.results(rows, tags, members=members, implicit_members=implicit_members)
         script = Path(self.env.get('GITHUB_WORKSPACE', SCRIPT.parents[2])) / '.github/scripts/ci-required.py'
         result = subprocess.run([sys.executable, '-I', script, self.base, head, *mode], env=self.env,
                                 cwd=self.root, capture_output=True, text=True, pass_fds=pass_fds)
@@ -243,6 +252,46 @@ class RequiredTest(RequiredFixture):
                      path=workspace / 'results')
         result = self.select(head, rows, fails=True, tags=tags, members={family: numbered})
         self.assertIn(f'Required test is no longer small and nonmanual: {family}', result.stderr)
+
+    def test_a_natsgrant_change_selects_the_tagged_members_of_an_implicit_go_suite(self):
+        grant, core, gcp = 'packages/envoy/natsgrant', 'packages/envoy/infra/core', 'packages/envoy/infra/gcp'
+        for package in (grant, core, gcp):
+            self.write(package + '/BUILD.bazel')
+        self.write('require-implicit-tests')
+        self.write(grant + '/fixture')
+        self.base = self.commit()
+        self.write(grant + '/fixture', 'changed')
+        head = self.commit()
+        family, core_test = f'//{gcp}:gcp_test', f'//{core}:core_test'
+        shards = [f'{family}_shard_{index}' for index in range(1, 5)]
+        tagged, unrelated = f'{family}_tagged', f'{family}_shard_5'
+        part = 'part-of:gcp_test'
+        tags = {family: ['manual', part], unrelated: ['go-case-cap'],
+                **{label: ['go-case-cap', part] for label in [*shards, tagged]}}
+        rows = '\n'.join([
+            *(f'source file //{package}:BUILD.bazel' for package in (grant, core, gcp)),
+            f'test_suite rule {family}',
+            *(f'sh_test rule {label}' for label in (core_test, *shards, tagged, unrelated)),
+        ])
+        workspace = self.comparison('')
+        members = {family: [*shards, tagged]}
+        self.results(rows, tags, path=workspace / 'results', implicit_members=members)
+        result = self.select(head, rows, tags=tags, implicit_members=members)
+        self.assertEqual([core_test, *shards, tagged, *self.ENVOY_VETS], result.stdout.splitlines())
+
+        result = self.select(head, rows, tags=tags | {shards[0]: ['go-case-cap']},
+                             implicit_members={family: [*shards[1:], tagged]}, fails=True)
+        self.assertIn(f'Required test is no longer small and nonmanual: {family}', result.stderr.splitlines())
+
+        large = f'{family}_large'
+        self.results(f'{rows}\nsh_test rule {large}', tags | {large: ['go-case-cap', part]}, path='present')
+        result = self.select(head, rows, tags=tags, implicit_members={family: [*shards, tagged, large]}, fails=True)
+        self.assertIn(f'Required test is no longer small and nonmanual: {family}', result.stderr.splitlines())
+
+        zero = f'{family}_shard_0'
+        result = self.select(head, f'{rows}\nsh_test rule {zero}', tags=tags | {zero: ['go-case-cap', part]},
+                             implicit_members={family: [zero, *shards, tagged]}, fails=True)
+        self.assertIn(f'Required test is no longer small and nonmanual: {family}', result.stderr.splitlines())
 
     def test_the_first_shards_of_a_small_test_preserve_its_required_coverage(self):
         family = '//pkg:fixture_test'
@@ -701,6 +750,33 @@ class RequiredTest(RequiredFixture):
             with self.subTest(package=package):
                 self.assertEqual(expected, related({package}, definitions, set(), False))
 
+    def test_a_program_of_scripts_e2e_selects_the_type_check_that_compiles_it(self):
+        self.write('.git/info/exclude', '/base\n/query\n/results\n')
+        self.write('scripts/e2e/lib/BUILD.bazel')
+        for name in ('program.ts', 'program.sh', 'testdata/program.ts'):
+            self.write('scripts/e2e/' + name)
+        self.base = self.commit()
+        own = 'source file //scripts:BUILD\nsh_test rule //scripts:bun_test\n'
+        compiled = own + 'source file //scripts/e2e/lib:BUILD.bazel\n'
+        compiled += ''.join(f'sh_test rule //scripts/e2e/lib:{name}\n' for name in ('bun_test', 'typecheck'))
+        workspace = self.comparison('')
+        for name, text, rows, checks in (
+            ('program.ts', 'changed', compiled, ['//scripts/e2e/lib:typecheck']),
+            ('program.ts', None, compiled, ['//scripts/e2e/lib:typecheck']),
+            ('added.ts', 'new', compiled, ['//scripts/e2e/lib:typecheck']),
+            ('program.sh', 'changed', own, []),
+            ('testdata/program.ts', 'changed', own, []),
+        ):
+            with self.subTest(name=name, text=text):
+                self.git('checkout', '-q', '--detach', self.base)
+                if text is None:
+                    (self.root / 'scripts/e2e' / name).unlink()
+                else:
+                    self.write('scripts/e2e/' + name, text)
+                self.results(rows, path=workspace / 'results')
+                self.assertEqual(checks + ['//scripts:bun_test'],
+                                 self.select(self.commit(), rows).stdout.splitlines())
+
     def test_a_change_of_an_api_handler_selects_the_two_tests_that_render_the_documents_from_it(self):
         handlers = 'packages/envoy/internal/dispatch/api/checks'
         census, server = 'packages/envoy/internal/dispatch/api/tests/issues', 'packages/envoy/cmd/dispatch'
@@ -850,6 +926,35 @@ class RequiredTest(RequiredFixture):
                 self.results(base_rows, path=workspace / 'results')
                 result = self.select(revision, selected, fails=True, tags=tags, members={family: members})
                 self.assertIn(f'Required test is no longer small and nonmanual: {family}', result.stderr)
+
+    def test_a_macro_change_preserves_wildcard_mutant_coverage(self):
+        scripts = 'packages/envoy/scripts'
+        name = 'airlock_mutants_apply_part_5_test'
+        sibling = 'airlock_mutants_apply_part_4_test'
+        self.write(f'{scripts}/BUILD.bazel')
+        self.write('pkg/macros.bzl')
+        self.write('bazel', QUERY_BAZEL)
+        self.write('bazel-rules.json', json.dumps({scripts: [['sh_test', name, []], ['sh_test', sibling, []]]}))
+        self.base = self.commit()
+        self.write('pkg/macros.bzl', 'changed')
+        head = self.commit()
+        self.comparison('')
+        self.assertEqual(['//:gazelle_test'], self.select(head).stdout.splitlines())
+
+        self.write('bazel-rules.json', json.dumps({scripts: [
+            ['test_suite', name, ['manual']], ['sh_test', sibling, []],
+            *[['sh_test', f'{name}_shard_{index}', ['go-case-cap']] for index in (1, 2)],
+        ]}))
+        result = self.select(head, fails=True)
+        self.assertIn(f'Required test is no longer small and nonmanual: //{scripts}:{name}', result.stderr.splitlines())
+
+        self.write('bazel-rules.json', json.dumps({scripts: [['sh_test', sibling, []]]}))
+        self.assertEqual(['//:gazelle_test'], self.select(head).stdout.splitlines())
+
+        self.write('bazel-rules.json', json.dumps({scripts: []}))
+        result = self.select(head, fails=True)
+        self.assertIn(f'Bazel lists no small nonmanual test at //{scripts}:airlock_mutants_apply*_test',
+                      result.stderr.splitlines())
 
     def test_a_named_file_changes_in_a_tree_without_the_apply_test(self):
         scripts = 'packages/envoy/scripts'

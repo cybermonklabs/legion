@@ -91,7 +91,7 @@ class EveryChangeOfASplitTestsNames(unittest.TestCase):
             'workspace_changed': False, 'comparison_workspace': 'base', 'gazelle_changed': False,
             'vet_native_modules': None, 'build_service': False, 'quarantined': set(), 'check_kept': None,
         }
-        tables = {'RELATED_TESTS': {'pkg': {'x_test'}}, 'NAMED_LABELS': {NAME}} if named else {}
+        tables = {'RELATED_TESTS': {'pkg': {'x_test'}}, 'MUTANT_READERS': {}, 'NAMED_LABELS': {NAME}} if named else {}
         wrong = []
         with mock.patch.multiple(SELECTOR, **{name: mock.Mock(return_value=value) for name, value in answers.items()},
                                  **tables):
