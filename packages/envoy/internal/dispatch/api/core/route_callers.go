@@ -256,7 +256,7 @@ func CallerKindFactsOf(kind CallerKind) CallerKindFacts {
 			Message: ReportDaemonRefusal, LateGate: (*Server).gateRunReport}
 	case CallerNamedSessionForAPI:
 		return CallerKindFacts{Name: "callerNamedSession", Auth: "bearer", code: apicode.SessionScope, BrowserLate: true, Path: "session_id",
-			Message: "only the session itself reads its unsubscribe requests and reports them", LateGate: (*Server).gateNamedSession}
+			Message: "only the session itself reads and reports its unsubscribe requests and reports the messages it holds", LateGate: (*Server).gateNamedSession}
 	case CallerIssuePlanForAPI:
 		return CallerKindFacts{Name: "callerIssuePlan", Auth: "any", code: apicode.StepWriter, Path: "key", Record: true,
 			refuse: (*Server).refuseNotTheDaemon, Refuses: refusesAPerson, LateGate: (*Server).gateIssuePlan}

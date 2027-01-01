@@ -149,9 +149,7 @@ func (s *Server) gateNamedSession(route ApiRoute, next http.HandlerFunc) http.Ha
 			if !ok {
 				return
 			}
-			if supplied != nil && supplied.Kind == "session" && strings.TrimSpace(supplied.ID) != "" {
-				acting = supplied.ID
-			}
+			acting = WritingSession(caller, supplied, addressed)
 		}
 		if acting != addressed {
 			s.RefuseCaller(w, r, rule)
@@ -159,6 +157,19 @@ func (s *Server) gateNamedSession(route ApiRoute, next http.HandlerFunc) http.Ha
 		}
 		next(w, r)
 	}
+}
+
+// WritingSession is the session that a write from a credential that is no person's acts as, where
+// the write names the session addressed: the session that the credential proves, else the session
+// that the write's actor (supplied) names, else addressed.
+func WritingSession(caller model.Actor, supplied *model.Actor, addressed string) string {
+	switch {
+	case CredentialProvesSession(caller):
+		return caller.ID
+	case supplied != nil && supplied.Kind == "session" && strings.TrimSpace(supplied.ID) != "":
+		return supplied.ID
+	}
+	return addressed
 }
 
 func ActsForAnySession(caller model.Actor, human bool) bool {

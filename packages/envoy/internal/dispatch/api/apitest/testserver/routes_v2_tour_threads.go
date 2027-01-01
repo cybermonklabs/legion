@@ -292,7 +292,7 @@ func threadsTourSteps() []TourStep {
 			},
 		},
 		{
-			Method: http.MethodPatch, Pattern: "/agents/{session_id}", Status: http.StatusOK,
+			Method: http.MethodPatch, Pattern: "/agents/{session_id}", Name: "its model, by a person", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				return TourRequest{
 					Path: map[string]string{"session_id": apitest.InterruptTestSession},

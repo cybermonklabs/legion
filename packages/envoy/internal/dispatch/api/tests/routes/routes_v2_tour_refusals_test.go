@@ -316,12 +316,14 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 		{Name: "a person-scoped broker token naming another session", Change: refusalAnotherSession, Code: apicode.ActorSessionMismatch},
 	},
 	"PATCH /api/v2/agents/{session_id}": {
-		{Name: "an id that is no uuid", Change: refusalPath("session_id", "not-a-uuid"), Code: apicode.SessionIDInput},
-		{Name: "both model and thinking", Change: refusalBody("thinking", "high"), Code: apicode.InvalidBody},
-		{Name: "an empty model", Change: refusalBody("model", ""), Code: apicode.InvalidBody},
-		{Name: "a member that is no setting", Change: refusalBody("effort", "high"), Code: apicode.InvalidBody},
-		{Name: "no session answers", Change: refusalPath("session_id", "cccccccc-cccc-4ccc-accc-cccccccccccc"), Code: apicode.AgentNoAnswer},
-		{Name: "a person-scoped broker token naming another session", Change: refusalAnotherSession, Code: apicode.ActorSessionMismatch},
+		{Name: "an id that is no uuid", Change: refusalOfASetting(refusalPath("session_id", "not-a-uuid")), Code: apicode.SessionIDInput},
+		{Name: "both model and thinking", Change: refusalOfASetting(refusalBody("thinking", "high")), Code: apicode.InvalidBody},
+		{Name: "an empty model", Change: refusalOfASetting(refusalBody("model", "")), Code: apicode.InvalidBody},
+		{Name: "a member that is no change", Change: refusalOfASetting(refusalBody("effort", "high")), Code: apicode.InvalidBody},
+		{Name: "an actor beside the model", Change: refusalOfASetting(refusalBody("actor", map[string]any{"kind": "session", "id": apitest.InterruptTestSession})), Code: apicode.InvalidBody},
+		{Name: "no session answers", Change: refusalOfASetting(refusalPath("session_id", "cccccccc-cccc-4ccc-accc-cccccccccccc")), Code: apicode.AgentNoAnswer},
+		{Name: "the broker token of another session", Change: refusalOfASetting(refusalAnotherSession), Code: apicode.SessionScope},
+		{Name: "the shared token changing the model", Change: refusalOfASetting(refusalBySharedToken), Code: apicode.OAuthScopeRequired},
 	},
 	"GET /api/v2/credential-grants": {
 		{Name: "the broker's refusal of the approver", Change: brokerRefuses(http.MethodGet, "/v1/grants", "APPROVER_REQUIRED", http.StatusBadRequest), Code: apicode.ApproverRequired},
@@ -609,6 +611,18 @@ func refusalWindowOverADay(t *testing.T, tour *testserver.RouteTour, request tes
 	request.Query.Set("from", to.Add(-search.SearchRecordsWindowMaxForTest-time.Second).Format(time.RFC3339))
 	request.Query.Set("to", to.Format(time.RFC3339))
 	return request
+}
+
+// refusalOfASetting changes a request that gives the agent a new model in alice's name: the route's first step is a
+// session's report of its held messages.
+func refusalOfASetting(change func(*testing.T, *testserver.RouteTour, testserver.TourRequest) testserver.TourRequest) func(*testing.T, *testserver.RouteTour, testserver.TourRequest) testserver.TourRequest {
+	return func(t *testing.T, tour *testserver.RouteTour, _ testserver.TourRequest) testserver.TourRequest {
+		t.Helper()
+		return change(t, tour, testserver.TourRequest{
+			Path: map[string]string{"session_id": apitest.InterruptTestSession},
+			Body: map[string]any{"model": "opus"}, As: testserver.TourPerson("alice"),
+		})
+	}
 }
 
 func refusalByAlice(_ *testing.T, _ *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {

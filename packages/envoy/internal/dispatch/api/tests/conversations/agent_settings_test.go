@@ -47,7 +47,7 @@ func TestAChangeOfASettingGoesToTheAgentInTheCallersName(t *testing.T) {
 	token := apitest.MintPersonalToken(t, handler, "alice", apitest.ActingTokenName, nil).Token
 
 	model := pick(t, handler, "model", "opus")
-	if got := apitest.DecodeBody[conversations.AgentSettingResponseForTest](t, model); model.Code != http.StatusOK || got != (conversations.AgentSettingResponseForTest{Setting: "model", Value: "opus", Outcome: "set"}) {
+	if got := apitest.DecodeBody[conversations.AgentSettingResponseForTest](t, model); model.Code != http.StatusOK || got != (conversations.AgentSettingResponseForTest{Model: "opus", Outcome: "set"}) {
 		t.Errorf("the change of the model answered %d %s", model.Code, model.Body)
 	}
 	if recipients := apitest.DecodeBody[core.WriteRecipientFieldsForTest](t, model).Recipients; recipients == nil || recipients.Known {
@@ -73,7 +73,7 @@ func TestAChangeThatTheAgentRefusesSaysWhy(t *testing.T) {
 	stream.SetAnswer(apitest.InterruptTestSession, fmt.Errorf("over the relay: %w", &agentstream.Refused{Reason: "Unknown model"}))
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: stream})
 	response := pick(t, handler, "model", "gpt-9")
-	want := conversations.AgentSettingResponseForTest{Setting: "model", Value: "gpt-9", Outcome: "refused", Reason: "Unknown model"}
+	want := conversations.AgentSettingResponseForTest{Outcome: "refused", Reason: "Unknown model"}
 	if got := apitest.DecodeBody[conversations.AgentSettingResponseForTest](t, response); response.Code != http.StatusOK || got != want {
 		t.Errorf("the change answered %d %s, want %+v", response.Code, response.Body, want)
 	}
@@ -137,8 +137,10 @@ func TestAChangeThatNamesNotExactlyOneSettingReachesNoAgent(t *testing.T) {
 		body  any
 		words string
 	}{
-		{map[string]any{}, "names no setting"},
+		{map[string]any{}, "names no change"},
 		{map[string]any{"model": "opus", "thinking": "high"}, "names both model and thinking"},
+		{map[string]any{"held_messages": map[string]any{"count": 0}, "model": "opus"}, "names both held_messages and model"},
+		{map[string]any{"actor": nil, "model": "opus"}, "names actor beside model"},
 		{map[string]any{"model": ""}, "new value of model is empty"},
 		{map[string]any{"thinking": nil}, "new value of thinking is empty"},
 		{json.RawMessage(`{"thinking":"high","thinking":null}`), "new value of thinking is empty"},
@@ -188,20 +190,42 @@ func TestTheLogOfAChangeLeavesOutTheValue(t *testing.T) {
 	}
 }
 
-// The change of an agent has the sight of the stop of its turn, whatever member a later release adds to it.
-func TestTheChangeOfAnAgentHasTheSightOfItsStop(t *testing.T) {
+// The route also takes a session's report of its held messages, from a session of a restricted member too. So the
+// change of a setting itself refuses who may not make it.
+func TestOnlyAFullMemberInPersonChangesASetting(t *testing.T) {
 	t.Parallel()
-	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
-	sights := map[string]core.SightClassForTest{}
-	for _, route := range api.ServerRoutesForTest(served) {
-		sights[route.Method+" "+route.Pattern] = route.Sight
+	stream := agentstream.NewMemory()
+	stream.SetAnswer(apitest.InterruptTestSession, nil)
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{AgentStream: stream})
+	apitest.CreateTestProject(t, rig.Handler, apitest.BrokerTestProject)
+	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.AccessRestricted, "restricted", apitest.BrokerTestProject)
+	as := func(login string) apitest.Sender {
+		return func(method, path string, body any) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, rig.Handler, method, path, body, login)
+		}
 	}
-	stop, stopMounted := sights["POST /api/v2/agents/{session_id}/interrupts"]
-	change, changeMounted := sights["PATCH /api/v2/agents/{session_id}"]
-	if !stopMounted || !changeMounted {
-		t.Fatalf("the server mounts the stop: %t, the change: %t; want both", stopMounted, changeMounted)
+	for _, row := range []struct {
+		who  string
+		send apitest.Sender
+		code string
+	}{
+		{"a restricted member", as(apitest.AccessRestricted), "RESTRICTED_MEMBER"},
+		{"the shared token", func(method, path string, body any) *httptest.ResponseRecorder {
+			return apitest.AgentRequest(t, rig.Handler, method, path, body, "agent-token")
+		}, "OAUTH_SCOPE_REQUIRED"},
+		{"another session of the person", rig.Agent(t, "ses-another-agent", "alice", "another-session's-token"), "SESSION_SCOPE"},
+	} {
+		for _, setting := range []string{"model", "thinking"} {
+			if response := row.send(http.MethodPatch, agentPath, map[string]string{setting: "high"}); response.Code != http.StatusForbidden || apitest.DecodeBody[apitest.RefusalAnswer](t, response).Code != row.code {
+				t.Errorf("%s changes the %s: %d %s, want 403 %s", row.who, setting, response.Code, response.Body, row.code)
+			}
+		}
 	}
-	if stop != core.SightOpenOnlyForTest || change != stop {
-		t.Errorf("the change of an agent is classed %v and the stop %v, want both %v", change, stop, core.SightOpenOnlyForTest)
+	if got := stream.Sets(apitest.InterruptTestSession); len(got) != 0 {
+		t.Errorf("the agent was asked for %+v", got)
+	}
+	apitest.RequireTaken(t, "a full member's change", as("alice")(http.MethodPatch, agentPath, map[string]string{"model": "opus"}), http.StatusOK)
+	if got := stream.Sets(apitest.InterruptTestSession); len(got) != 1 {
+		t.Errorf("the agent was asked for %+v, want the full member's change", got)
 	}
 }
