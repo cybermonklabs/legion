@@ -10,8 +10,9 @@ import (
 )
 
 // TestAWriteOfEachBuildReachesALiveReaderOfTheOther: while a release rolls, the previous release's
-// server and this build's serve one database, whose triggers still notify. An issue that either of
-// them creates reaches a live reader of each within a second of the write's answer.
+// server and this build's serve one database, where no write notifies and each server reads the event
+// log for itself (events.LogWaker). An issue that either of them creates reaches a live reader of each
+// within a second of the write's answer.
 func TestAWriteOfEachBuildReachesALiveReaderOfTheOther(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
