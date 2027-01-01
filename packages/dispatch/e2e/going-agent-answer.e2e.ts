@@ -20,14 +20,29 @@ import { searchable } from "./search";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
-async function toPanel(page: Page, words: string, how: "Open in panel" | "Enter on Ask") {
+async function toPanel(
+  page: Page,
+  words: string,
+  how: "Open in panel" | "Enter on Ask",
+  pageFont?: string
+) {
   await openBar(page);
   await box(page).fill(words);
+  if (pageFont !== undefined) {
+    expect(await familyOf(box(page)), "the font of the box").toBe(pageFont);
+    const inTheBox = await widthsIn(box(page));
+    expect(inTheBox.narrow, "“iiiiii” in the box's font, against “MMMMMM”").toBeLessThan(
+      inTheBox.wide
+    );
+  }
   if (how === "Open in panel") {
     const card = bar(page).getByTestId("going-answer");
     await expect(card, "the card's answer").toHaveAttribute("data-state", "ended", {
       timeout: 8000,
     });
+    if (pageFont !== undefined) {
+      expect(await familyOf(card), "the font of the answer card").toBe(pageFont);
+    }
     await card.getByRole("button", { name: "Open in panel" }).click();
   } else {
     await expect(bar(page).getByRole("option").first(), "the Ask row on top").toHaveId(
@@ -41,10 +56,13 @@ async function toPanel(page: Page, words: string, how: "Open in panel" | "Enter 
   }
   await expect(bar(page), `the bar after ${how}`).toBeHidden();
   await expect(panel(page), "the conversation at the side").toBeVisible();
+  if (pageFont !== undefined) {
+    expect(await familyOf(panel(page)), "the font of the panel").toBe(pageFont);
+  }
 }
 
 for (const how of ["Open in panel", "Enter on Ask"] as const) {
-  test(`${how} starts one run in the panel, whose steps show while it works and whose long answer links what it read and ends whole`, async ({
+  test(`${how} starts one run in the panel, in the page's font, whose steps are words while it works and whose long answer grows without taking back its words, links what it read once and ends whole`, async ({
     page,
   }) => {
     needsStandIns();
@@ -58,20 +76,37 @@ for (const how of ["Open in panel", "Enter on Ask"] as const) {
       {
         contains: `Question: ${words}\n`,
         reply: {
+          chunkMs: 10,
           held: true,
           text: `${"The quasar log is ready. ".repeat(24)}[${quasar}](1) holds the final entry.`,
         },
       },
     ]);
+    await page.addInitScript(() => {
+      const seen: string[] = [];
+      Reflect.set(window, "answerTexts", seen);
+      new MutationObserver(() => {
+        for (const words of document.querySelectorAll("[data-plan-words]")) {
+          const copy = words.cloneNode(true) as Element;
+          for (const link of copy.querySelectorAll("a")) link.remove();
+          const text = (copy.textContent ?? "").replace(/\s+/gu, " ").trim();
+          if (text !== "" && seen.at(-1) !== text) seen.push(text);
+        }
+      }).observe(document, { characterData: true, childList: true, subtree: true });
+    });
     const started = startedRuns(page);
     await page.goto("/projects/CORE/issues");
     await expect(page.getByRole("link", { name: /Quasar sightings log/u })).toBeVisible();
 
-    await toPanel(page, words, how);
+    await toPanel(page, words, how, await familyOf(page.getByRole("main")));
     const run = panel(page).getByTestId("plan-run");
     await expect(run, "a step of the run while it works").toContainText(
       `Searched Dispatch for “${words}”`
     );
+    expect(
+      await run.locator("[data-plan-steps]").innerText(),
+      "the live steps, in words"
+    ).not.toMatch(NOT_WORDS);
     await expect(run, "the run before its writer answers").not.toContainText(
       "holds the final entry"
     );
@@ -86,9 +121,21 @@ for (const how of ["Open in panel", "Enter on Ask"] as const) {
       "the sentences of the long answer, none cut"
     ).toBe(24);
     await expect(
-      drawn.getByRole("link", { name: new RegExp(quasar, "u") }).first(),
-      "the link to the item the answer read"
-    ).toBeVisible();
+      drawn.getByRole("link", { name: new RegExp(quasar, "u") }),
+      "the one link to the item the answer read"
+    ).toHaveCount(1);
+    expect(
+      ((await drawn.textContent()) ?? "").split("Quasar sightings log").length - 1,
+      "the item's title, drawn once at most"
+    ).toBeLessThanOrEqual(1);
+    const texts = (await page.evaluate(() => Reflect.get(window, "answerTexts"))) as string[];
+    const whole = texts.at(-1) ?? "";
+    expect(texts.length, "the answer, drawn in more than one piece").toBeGreaterThan(1);
+    expect(
+      texts.filter((text) => !whole.startsWith(text.slice(0, Math.max(0, text.length - 20)))),
+      "a drawn answer whose words a later one took back"
+    ).toEqual([]);
+    expect(await openedSteps(run), "the answer run's steps, in words").not.toMatch(NOT_WORDS);
     await expect(bar(page), "the bar after the answer").toBeHidden();
     expect(started, "the runs the bar started").toHaveLength(1);
     expect(started[0], "the run's line and words").toMatchObject({ line: "ask", words });
@@ -240,41 +287,6 @@ async function widthsIn(what: Locator): Promise<{ narrow: number; wide: number }
   });
 }
 
-test("the box, the answer card and the panel draw in the page's own font, and the box in no monospace face", async ({
-  page,
-}) => {
-  needsStandIns();
-  await page.setViewportSize({ height: 900, width: 1_440 });
-  await createProject({ key: "CORE", name: "Core" });
-  const quasar = (await createIssue({ project: "CORE", title: "Quasar sightings log" })).key;
-  const words = "quasar sightings";
-  await searchable(words, "issue", quasar);
-  await setDecisions({ picks: {}, yes: ["asks"] });
-  await setModelRules([
-    { contains: CARD_ASKED, reply: { text: cardReply("The log holds the sightings.") } },
-    { contains: `Question: ${words}\n`, reply: { text: "The quasar log is ready." } },
-  ]);
-  await page.goto("/projects/CORE/issues");
-  await expect(page.getByRole("link", { name: /Quasar sightings log/u })).toBeVisible();
-  const pageFont = await familyOf(page.getByRole("main"));
-
-  await openBar(page);
-  await box(page).fill(words);
-  expect(await familyOf(box(page)), "the font of the box").toBe(pageFont);
-  const inTheBox = await widthsIn(box(page));
-  expect(inTheBox.narrow, "“iiiiii” in the box's font, against “MMMMMM”").toBeLessThan(
-    inTheBox.wide
-  );
-  const card = bar(page).getByTestId("going-answer");
-  await expect(card, "the card's answer").toHaveAttribute("data-state", "ended", {
-    timeout: 8000,
-  });
-  expect(await familyOf(card), "the font of the answer card").toBe(pageFont);
-  await card.getByRole("button", { name: "Open in panel" }).click();
-  await expect(panel(page), "the conversation at the side").toBeVisible();
-  expect(await familyOf(panel(page)), "the font of the panel").toBe(pageFont);
-});
-
 test("a chart of the project's issues by status draws with its answer in the panel, and its steps are words", async ({
   page,
 }) => {
@@ -295,7 +307,7 @@ test("a chart of the project's issues by status draws with its answer in the pan
     { contains: `Question: ${words}\n`, reply: { text: "Most of the issues are still open." } },
   ]);
   await page.goto("/projects/CORE/issues");
-  await expect(page.getByRole("link", { name: /Mast varnish/u })).toBeVisible();
+  await expect(page.getByRole("link", { name: /Hull plating survey/u })).toBeVisible();
 
   await toPanel(page, words, "Open in panel");
   const run = panel(page).getByTestId("plan-run");
@@ -379,69 +391,4 @@ test("a change of an issue's labels and priority asked in the panel is planned t
     await openedSteps(panel(page).getByTestId("plan-run").last()),
     "the plan run's steps, in words"
   ).not.toMatch(NOT_WORDS);
-});
-
-test("an answer in the panel grows without taking back its words, names its item once, and its steps are words", async ({
-  page,
-}) => {
-  needsStandIns();
-  await createProject({ key: "CORE", name: "Core" });
-  const title = "Quasar sightings log";
-  const quasar = (await createIssue({ project: "CORE", title })).key;
-  const words = "quasar sightings";
-  await searchable(words, "issue", quasar);
-  await setDecisions({ picks: {}, yes: ["asks"] });
-  await setModelRules([
-    { contains: CARD_ASKED, reply: { text: cardReply("The log holds the sightings.") } },
-    {
-      contains: `Question: ${words}\n`,
-      reply: {
-        chunkMs: 60,
-        held: true,
-        text: `The sightings are in [${quasar}](1). The log lists each night in turn, and it holds the final entry.`,
-      },
-    },
-  ]);
-  await page.addInitScript(() => {
-    const seen: string[] = [];
-    Reflect.set(window, "answerTexts", seen);
-    new MutationObserver(() => {
-      for (const words of document.querySelectorAll("[data-plan-words]")) {
-        const copy = words.cloneNode(true) as Element;
-        for (const link of copy.querySelectorAll("a")) link.remove();
-        const text = (copy.textContent ?? "").replace(/\s+/gu, " ").trim();
-        if (text !== "" && seen.at(-1) !== text) seen.push(text);
-      }
-    }).observe(document, { characterData: true, childList: true, subtree: true });
-  });
-  await page.goto("/projects/CORE/issues");
-  await expect(page.getByRole("link", { name: /Quasar sightings log/u })).toBeVisible();
-
-  await toPanel(page, words, "Enter on Ask");
-  const run = panel(page).getByTestId("plan-run");
-  const live = run.locator("[data-plan-steps]");
-  await expect(live, "a step of the run while it works").toContainText("Searched Dispatch");
-  expect(await live.innerText(), "the live steps, in words").not.toMatch(NOT_WORDS);
-  await expect
-    .poll(async () => (await writerCalls(words)).length, { message: "the writer's call, held" })
-    .toBe(1);
-  expect(await releaseModelCalls(), "the writer's calls the row let go").toBe(1);
-  const drawn = run.locator("[data-plan-answer]");
-  await expect(drawn, "the end of the answer").toHaveText(/holds the final entry\.$/u);
-  await expect(
-    drawn.getByRole("link", { name: new RegExp(quasar, "u") }),
-    "the one link to the item the answer read"
-  ).toHaveCount(1);
-  expect(
-    ((await drawn.textContent()) ?? "").split(title).length - 1,
-    "the item's title, drawn once at most"
-  ).toBeLessThanOrEqual(1);
-  const texts = (await page.evaluate(() => Reflect.get(window, "answerTexts"))) as string[];
-  const whole = texts.at(-1) ?? "";
-  expect(texts.length, "the answer, drawn in more than one piece").toBeGreaterThan(1);
-  expect(
-    texts.filter((text) => !whole.startsWith(text.slice(0, Math.max(0, text.length - 20)))),
-    "a drawn answer whose words a later one took back"
-  ).toEqual([]);
-  expect(await openedSteps(run), "the answer run's steps, in words").not.toMatch(NOT_WORDS);
 });
