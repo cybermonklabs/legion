@@ -344,7 +344,7 @@ export class UnwrittenFrames {
     const cards = this.#host.recordsAnswer() ? [...this.#cards] : [];
     for (const card of cards) {
       if (card.sessionID !== sessionID) continue;
-      if (card.handedAt !== undefined && card.handedAt >= since) continue;
+      if (card.handedAt !== undefined) continue;
       try {
         this.#hand(card);
       } catch (error) {
