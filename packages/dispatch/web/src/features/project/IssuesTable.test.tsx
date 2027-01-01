@@ -510,7 +510,7 @@ test("Start next refused after its first step keeps the selection, marks the iss
   await user.click(screen.getByRole("checkbox", { name: "Select CORE-3" }));
   await user.click(barStartNext());
   expect((await screen.findByRole("alert")).textContent).toBe(
-    "Did not move up: CORE-2. 0 of 1 changes saved. Changes not saved: CORE-2. Moves are closed for CORE. Retry each failed change in Pending changes."
+    "Did not move up: CORE-2. Changes not saved: CORE-2. Moves are closed for CORE. Retry it in Pending changes."
   );
   for (const key of ["CORE-2", "CORE-3"])
     expect(screen.getByRole("checkbox", { name: `Select ${key}` })).toBeChecked();
@@ -791,7 +791,7 @@ test("Start next names a stopped step as unconfirmed, not as an issue that did n
   await user.click(within(screen.getByRole("toolbar")).getByRole("button", { name: "Start next" }));
   const said = (await screen.findByRole("alert")).textContent;
   expect(said).toContain(
-    `Did not move up: CORE-2. 0 of 1 changes saved. ${stoppedStep("CORE-3")} Retry each failed change in Pending changes.`
+    `Did not move up: CORE-2. ${stoppedStep("CORE-3")} Retry it in Pending changes.`
   );
   expect(said).not.toContain("CORE-3, CORE-2");
 });
@@ -2893,6 +2893,85 @@ test("Finish of a start next whose rank write was refused sends it again, with n
   expect(sent.slice(before)).toEqual([["PATCH", "CORE-2", { rank: { before: "CORE-3" } }]]);
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(refusedWrites(client)).toEqual([]);
+});
+
+test("Finish sends each refused write of its action again", async () => {
+  const user = userEvent.setup();
+  const rows = ["CORE-3", "CORE-1", "CORE-2"].map((key, at) =>
+    issue(key, { labels: ["legion"], rank: `a${at}` })
+  );
+  let refuse = true;
+  const patches = answerIssuePatches().mockImplementation(async (key) => {
+    if (refuse) throw new ApiError(400, { code: "REFUSED_ONCE", error: "refused once" });
+    rewrite(rows, key, { rank: `0-${key}` });
+    return savedIssue(key);
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const writes: Record<string, string> = {};
+  for (const [key, before] of [
+    ["CORE-2", "CORE-3"],
+    ["CORE-1", "CORE-2"],
+  ] as const) {
+    const write = newSendKey();
+    writes[key] = write;
+    const sent = writesOf(client).run({
+      detail: null,
+      key: write,
+      kind: plainWrite,
+      label: `Update ${key} from the issues table`,
+      presentation: "indicator",
+      request: issuePatchRequest(key, { rank: { before } }),
+      target: `issue:${key}`,
+    });
+    await expect(sent).rejects.toThrow("refused once");
+  }
+  expect(refusedWrites(client)).toHaveLength(2);
+  interruptedBy({
+    id: "both",
+    keys: ["CORE-1", "CORE-2"],
+    kind: "startNext",
+    project: "CORE",
+    startedAt: Date.now(),
+    writes,
+  });
+  table(rows, "", { client });
+  refuse = false;
+  patches.mockClear();
+  await pressFinish(user);
+  await noticeOnceDone("Finished the interrupted action.");
+  expect(patches.mock.calls.map(([key]) => key)).toEqual(["CORE-2", "CORE-1"]);
+  expect(refusedWrites(client)).toEqual([]);
+});
+
+test("a Finish whose table leaves the page while it reads the list writes nothing over a newer interrupted action", async () => {
+  const user = userEvent.setup();
+  const interrupted = (id: string, key: string) => ({
+    id,
+    keys: [key],
+    kind: "startNext",
+    project: "CORE",
+    startedAt: Date.now(),
+    writes: {},
+  });
+  const patches = answerIssuePatches();
+  interruptedBy(interrupted("first", "CORE-3"));
+  const rows = queuedIssues(3);
+  const { listing, view } = table(rows);
+  await screen.findByRole("region", { name: "Interrupted table action" });
+  const read = Promise.withResolvers<IssueSummary[]>();
+  const reads = listing.mock.calls.length;
+  listing.mockImplementation(() => read.promise);
+  await pressFinish(user);
+  await waitFor(() => expect(listing.mock.calls.length).toBeGreaterThan(reads));
+  view.unmount();
+  const newer = interrupted("second", "CORE-2");
+  interruptedBy(newer);
+  await act(async () => read.resolve(rows));
+  await afterFrameAndTasks();
+  expect(JSON.parse(localStorage.getItem("dispatch.project-table.CORE") ?? "{}").action).toEqual(
+    newer
+  );
+  expect(patches).not.toHaveBeenCalled();
 });
 
 test("a page that fails while Finish reads the whole list ends Finish in an error with no write but the retry, and Finish again sends the rest", async () => {
