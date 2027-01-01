@@ -3,6 +3,7 @@ package dispatch
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -95,6 +96,58 @@ func TestConfirmTaskLaunchRequiresMarkedReportBinding(t *testing.T) {
 				t.Fatalf("incompatible confirmation = %+v (%v), want refusal before delivery", got, err)
 			}
 		})
+	}
+}
+
+func TestTheDurableReportCheckRereadsTheCatalogueOnlyWhenItsTagMoved(t *testing.T) {
+	const durable = `{"paths":{"/api/v2/issues/{key}/runs/{run}/reports":{"put":{}}}}`
+	const prior = `{"paths":{"/api/v2/issues/{key}/runs/{run}/report":{"put":{}}}}`
+	tagOf := func(body string) string { return fmt.Sprintf(`"%x"`, sha256.Sum256([]byte(body))) }
+	var mu sync.Mutex
+	served, tagged := durable, true
+	var asked []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assertBearer(t, r)
+		mu.Lock()
+		body, withTag := served, tagged
+		asked = append(asked, r.Method+" "+r.URL.Path+" If-None-Match "+strings.Join(r.Header.Values("If-None-Match"), ","))
+		mu.Unlock()
+		if withTag {
+			w.Header().Set("ETag", tagOf(body))
+			if r.Header.Get("If-None-Match") == tagOf(body) {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+		}
+		writeJSON(t, w, json.RawMessage(body))
+	}))
+	defer server.Close()
+	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
+	for _, step := range []struct {
+		name, served string
+		tagged       bool
+		sent         string
+		refused      bool
+	}{
+		{"the first check reads the whole catalogue", durable, true, "", false},
+		{"an unchanged catalogue answers 304 and still confirms the route", durable, true, tagOf(durable), false},
+		{"a moved catalogue without the route refuses though a tag was held", prior, true, tagOf(durable), true},
+		{"a refusal keeps no tag, so the next check reads whole", prior, true, "", true},
+		{"the route back is read whole and confirmed", durable, true, "", false},
+		{"a Dispatch that stops tagging answers whole", durable, false, tagOf(durable), false},
+		{"an untagged answer keeps no tag", durable, false, "", false},
+	} {
+		mu.Lock()
+		served, tagged, asked = step.served, step.tagged, nil
+		mu.Unlock()
+		err := client.requireDurableReportRoute(t.Context())
+		mu.Lock()
+		got := slices.Clone(asked)
+		mu.Unlock()
+		want := []string{"GET /api/v2/openapi If-None-Match " + step.sent}
+		if (err != nil) != step.refused || !slices.Equal(got, want) {
+			t.Fatalf("%s: the check answered %v after the requests %q; want a refusal: %v, after %q", step.name, err, got, step.refused, want)
+		}
 	}
 }
 

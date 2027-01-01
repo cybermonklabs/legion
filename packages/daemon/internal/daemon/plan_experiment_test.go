@@ -553,6 +553,15 @@ func tenIssuesUnder(t *testing.T, experiments []config.Experiment) []drawnIssue 
 	probeReportOwnPostgres(t, func(sql string, args ...any) func(...any) error {
 		return r.pool.QueryRow(t.Context(), sql, args...).Scan
 	}, r.cfg.PostgresDSN, r.scratch.database)
+	if strings.HasSuffix(t.Name(), "/shares") {
+		var kept []string
+		for line := range strings.SplitSeq(r.logs.String(), "\n") {
+			if strings.Contains(line, `"`+issues[3].key+`"`) || strings.Contains(line, issues[4].key+`"`) || strings.Contains(line, issues[3].key+" ") {
+				kept = append(kept, line)
+			}
+		}
+		t.Logf("DAEMONLOG %d of %d lines\n%s", len(kept), strings.Count(r.logs.String(), "\n"), strings.Join(kept, "\n"))
+	}
 	t.Logf("the ten issues came to %+v", issues)
 	return issues
 }
