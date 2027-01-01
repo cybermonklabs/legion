@@ -372,12 +372,60 @@ test("a target statement is focused and put at the top once, with the filter bac
     });
     const target = page.container.querySelector(inRow("requirement", 2));
     expect(target, "the filter hid the target statement").not.toBeNull();
-    expect(scrolled).toEqual([target as Element]);
-    expect(document.activeElement).toBe(target?.querySelector("[data-view-open]") ?? null);
+    expect(scrolled.map((each) => each === target)).toEqual([true]);
+    expect(document.activeElement === target?.querySelector("[data-view-open]")).toBe(true);
     await act(async () => {
       page.rerender(drawn({ checks: [...checks], target: { key: "k1", statement: uuid(2) } }));
     });
     expect(scrolled.length, "the same landing scrolled twice").toBe(1);
+  } finally {
+    page.unmount();
+    Element.prototype.scrollIntoView = scroll;
+  }
+});
+
+test("a target statement lands in Verification, not on the same statement in the hidden Spec panel before it", async () => {
+  const nodes = [
+    statement(1, "Met here."),
+    statement(2, "Unknown here."),
+    checkNode(11, [address("requirement", uuid(1))], "Passes."),
+  ];
+  const checks = [
+    block(11, [result("a", "pass", COMMIT, "2026-12-22T10:00:00Z")], { answer: "yes" }),
+  ];
+  const scrolled: Element[] = [];
+  const scroll = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = function (this: Element) {
+    scrolled.push(this);
+  };
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const tree = assembleTree(nodes);
+  const page = render(
+    <QueryClientProvider client={client}>
+      <div data-panel="spec" hidden>
+        <VerificationProvider value={{ checks }}>
+          <TreeView issueKey={KEY} maySettle onOpen={() => {}} tree={tree} view="spec" />
+        </VerificationProvider>
+      </div>
+      <div data-panel="verification">
+        <VerificationProvider value={{ checks, target: { key: "k1", statement: uuid(2) } }}>
+          <TreeView issueKey={KEY} maySettle onOpen={() => {}} tree={tree} view="verification" />
+        </VerificationProvider>
+      </div>
+    </QueryClientProvider>
+  );
+  try {
+    const hidden = page.container.querySelector(`[data-panel="spec"] ${inRow("requirement", 2)}`);
+    expect(hidden, "the hidden Spec panel draws the same statement").not.toBeNull();
+    const target = page.container.querySelector(
+      `[data-panel="verification"] ${inRow("requirement", 2)}`
+    );
+    expect(target).not.toBeNull();
+    expect(
+      scrolled.map((each) => each.closest("[data-panel]")?.getAttribute("data-panel")),
+      "the panel of the statement the landing scrolled to"
+    ).toEqual(["verification"]);
+    expect(target?.contains(document.activeElement), "the focus is on the statement").toBe(true);
   } finally {
     page.unmount();
     Element.prototype.scrollIntoView = scroll;

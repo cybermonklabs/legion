@@ -1,5 +1,5 @@
 import { PaletteScope } from "@legion/design/ui";
-import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { shortCommit } from "../../../lib/commits";
 import type { StatementState } from "../../verification/check-state";
@@ -114,8 +114,14 @@ function Check({
   );
 }
 
-function useLanding(only: Only, setOnly: (only: Only) => void): void {
+interface Landing {
+  readonly row: string | undefined;
+  readonly at: RefObject<HTMLDivElement | null>;
+}
+
+function useLanding(only: Only, setOnly: (only: Only) => void): Landing {
   const { target } = useVerificationHands();
+  const at = useRef<HTMLDivElement>(null);
   const landed = useRef<string | undefined>(undefined);
   const [reset, setReset] = useState<string>();
   if (target !== undefined && reset !== target.key) {
@@ -123,16 +129,14 @@ function useLanding(only: Only, setOnly: (only: Only) => void): void {
     if (only !== "all") setOnly("all");
   }
   useLayoutEffect(() => {
+    const found = at.current;
     if (target === undefined || landed.current === target.key) return;
-    const row = rowIdOf("requirement", target.statement);
-    const found = document.querySelector<HTMLElement>(
-      `[data-view-requirement="${CSS.escape(row)}"]`
-    );
-    if (found === null) return;
+    if (found === null || found.closest("[hidden]") !== null) return;
     landed.current = target.key;
     found.querySelector<HTMLElement>("[data-view-open]")?.focus({ preventScroll: true });
     found.scrollIntoView({ block: "start" });
   });
+  return { at, row: target === undefined ? undefined : rowIdOf("requirement", target.statement) };
 }
 
 export function VerificationView(): ReactNode {
@@ -140,7 +144,7 @@ export function VerificationView(): ReactNode {
   const { checks: blocks, unread } = useVerificationHands();
   const reading = useMemo(() => verificationEntries(tree, blocks ?? NO_BLOCKS), [tree, blocks]);
   const [only, setOnly] = useState<Only>("all");
-  useLanding(only, setOnly);
+  const landing = useLanding(only, setOnly);
   const told = unread !== true;
   if (reading.statements.length === 0 && reading.loose.length === 0) {
     return <Empty words={VIEW_WORDS.noRequirements} />;
@@ -193,6 +197,7 @@ export function VerificationView(): ReactNode {
             data-view-requirement={row.id}
             data-view-statement-state={told ? entry.state : ""}
             key={row.id}
+            ref={row.id === landing.row ? landing.at : undefined}
           >
             <Item row={row}>
               <Words row={row} tone="text-page-muted" />

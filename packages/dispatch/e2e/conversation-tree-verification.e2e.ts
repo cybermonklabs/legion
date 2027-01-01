@@ -242,11 +242,22 @@ test("Spec's check count opens Verification at its statement, Verification draws
     const landed = verification.locator(`[data-view-requirement="${tabs}"]`);
     await expect(landed).toBeVisible();
     await page.waitForTimeout(1500);
-    await soft
-      .poll(() => landed.evaluate((each) => Math.round(each.getBoundingClientRect().top)), {
-        message: `${width}: the statement stands at the top of the window`,
-      })
-      .toBeLessThanOrEqual(40);
+    const place = await landed.evaluate((each) => {
+      const scrolls = (box: HTMLElement): boolean =>
+        box.scrollHeight > box.clientHeight && /auto|scroll/.test(getComputedStyle(box).overflowY);
+      let box = each.parentElement;
+      while (box !== null && !scrolls(box)) box = box.parentElement;
+      const scroller = box ?? document.documentElement;
+      const edge = box === null ? 0 : box.getBoundingClientRect().top;
+      return {
+        left: Math.round(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop),
+        top: Math.round(each.getBoundingClientRect().top - edge),
+      };
+    });
+    soft(
+      place.top >= 0 && (place.top <= 40 || place.left <= 1),
+      `${width}: the statement stands at the top of the window, or the page is scrolled to its end (top ${place.top} px, ${place.left} px left to scroll)`
+    ).toBe(true);
     soft(
       await landed.evaluate((each) => each.contains(document.activeElement)),
       `${width}: the focus is on the statement`
