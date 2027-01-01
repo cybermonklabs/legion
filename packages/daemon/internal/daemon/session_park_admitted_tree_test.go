@@ -863,7 +863,7 @@ func (g *admittedParkTakes) ownTakeOfHeld(req *http.Request) (string, bool) {
 func (g *admittedParkTakes) holdFor(t *testing.T, issue string, do func()) {
 	t.Helper()
 	g.mu.Lock()
-	g.held[issue], g.refused[issue] = true, 0
+	g.refused[issue] = 0 // CONTROL: the rig does not keep held from the issue's own team
 	g.mu.Unlock()
 	defer func() {
 		g.mu.Lock()
