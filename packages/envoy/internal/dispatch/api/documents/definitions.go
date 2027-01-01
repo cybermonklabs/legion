@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type myDefinitionsQuery struct {
@@ -22,5 +23,5 @@ func (s *Server) listMyDefinitions(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.NewPage(items, total, query))
+	routing.WriteJSON(w, http.StatusOK, core.NewPage(items, total, query))
 }

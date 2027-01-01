@@ -80,7 +80,7 @@ var (
 )
 
 var (
-	AnswerNotFound = v1Only("ANSWER_NOT_FOUND", http.StatusConflict)
+	AnswerNotFound = restatused("ANSWER_NOT_FOUND", http.StatusConflict, http.StatusNotFound, "The ask holds no answer the caller can see under the id the request names.")
 	// AnswerNotCurrent refuses a mark on an answer the ask no longer holds: a person agrees with
 	// the answer that stands, and a changed answer is the mark of their disagreement.
 	AnswerNotCurrent = v1Only("ANSWER_NOT_CURRENT", http.StatusConflict)
