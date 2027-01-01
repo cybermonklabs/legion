@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
 	"net"
 	"slices"
 	"strconv"
@@ -25,9 +26,10 @@ import (
 // DefiniteOn's own whose nats.go connection lock a writer takes as the ask's flush returns and holds to
 // the end, as a write to a server that stopped reading holds it. The responder answers only once that
 // lock is held, and the reply comes in all the same, since nats.go reads messages without that lock.
-// DefiniteOn must give that reply well before the end of its context. It catches an ask that reads the connection's last error before the reply, or unsubscribes
-// its reply subject before it returns, and a DefiniteOn that waits for the connection's close: each
-// waits for the lock, and DefiniteOn gives no answer, or the answer only at the caller's deadline.
+// DefiniteOn must give that reply well before the end of its context. It catches an ask that reads the
+// connection's last error before the reply, or unsubscribes its reply subject before it returns, and a
+// DefiniteOn that waits for the connection's close: each waits for the lock, and DefiniteOn gives no
+// answer, or the answer only at the caller's deadline.
 func TestADefiniteAskWhoseConnectionLockIsHeldAfterItsFlushGivesItsReplyAtOnce(t *testing.T) {
 	got := askWithTheLockHeldAfterItsFlush(t, "definite.held", true)
 	if got.err != nil || got.reply == nil || string(got.reply.Data) != "answered" || got.took >= connectBudget/2 {
@@ -35,11 +37,13 @@ func TestADefiniteAskWhoseConnectionLockIsHeldAfterItsFlushGivesItsReplyAtOnce(t
 	}
 }
 
-// TestADefiniteAskWhoseConnectionLockIsHeldAfterItsFlushGivesItsNoRespondersAnswerAtOnce asks a subject
-// that nobody serves on a connection of DefiniteOn's own whose nats.go connection lock a writer takes as
-// the ask's flush returns and holds to the end. The server's no-responders answer comes in all the same.
-// DefiniteOn must give nats.ErrNoResponders well before the end of its context. It catches an ask that
-// waits for the connection's last error, which waits for the lock, before it gives that answer.
+// TestADefiniteAskWhoseConnectionLockIsHeldAfterItsFlushGivesItsNoRespondersAnswerAtOnce asks on a
+// connection of DefiniteOn's own whose nats.go connection lock a writer takes as the ask's flush returns
+// and holds to the end. The responder answers with the no-responders status only once that lock is held,
+// since the server's own no-responders answer comes before the answer to the flush's PING, and the
+// answer comes in all the same. DefiniteOn must give nats.ErrNoResponders well before the end of its
+// context. It catches an ask that waits for the connection's last error, which waits for the lock,
+// before it gives that answer.
 func TestADefiniteAskWhoseConnectionLockIsHeldAfterItsFlushGivesItsNoRespondersAnswerAtOnce(t *testing.T) {
 	got := askWithTheLockHeldAfterItsFlush(t, "definite.nobody", false)
 	if !errors.Is(got.err, nats.ErrNoResponders) || errors.Is(got.err, ErrNoDefiniteAnswer) || got.took >= connectBudget/2 {
@@ -51,9 +55,11 @@ func askWithTheLockHeldAfterItsFlush(t *testing.T, subject string, served bool) 
 	t.Helper()
 	_, url := testnats.Start(t)
 	held := make(chan struct{})
+	answer := &nats.Msg{Header: nats.Header{"Status": []string{"503"}}}
 	if served {
-		serveAfter(t, url, subject, held)
+		answer = &nats.Msg{Data: []byte("answered")}
 	}
+	serveAfter(t, url, subject, held, answer)
 	return askOnWithTheLockHeldAfterItsFlush(t, url, subject, held)
 }
 
@@ -137,8 +143,10 @@ func ownConn(dialed chan *nats.Conn, conn *nats.Conn) bool {
 // TestARefusedPublishIsTheAnswerWhereTheConnectionIsLostAfterTheFlushsAnswer asks on a connection of
 // DefiniteOn's own whose user may not publish to the ask's subject, and cuts the connection right after
 // the server's refusal of the publish: in one case after the answer to the PING behind the publish, in
-// the other before it. The ask's read of the connection's last error waits until nats.go has taken the
-// loss, which replaces that last error. DefiniteOn must give ErrPublishDenied where the PING's answer
+// the other before it. Where the cut comes after that answer, nats.go's report of the refusal is held
+// until the ask's flush has its answer, so that no flush of DefiniteOn's own can take the only answer.
+// The ask's read of the connection's last error waits until nats.go has taken the loss, which replaces
+// that last error. DefiniteOn must give ErrPublishDenied where the PING's answer
 // came, and no definite answer where it did not. It catches an ask that drops a refusal the PING's
 // answer confirmed once the connection is lost, and one that takes a refusal as the publish's own with
 // no PING's answer behind it.
@@ -157,18 +165,33 @@ func TestARefusedPublishIsTheAnswerWhereTheConnectionIsLostAfterTheFlushsAnswer(
 			definite := DialWith(url, testnats.SeedOption(t, seed), nats.SetCustomDialer(dialer))
 			dialed := make(chan *nats.Conn, 1)
 			lost := make(chan bool, 1)
+			answered := make(chan struct{})
 			flushed := func(conn *nats.Conn) {
 				if !ownConn(dialed, conn) {
 					return
 				}
+				close(answered)
 				deadline := time.Now().Add(connectBudget / 2)
 				for !conn.IsClosed() && time.Now().Before(deadline) {
 					time.Sleep(time.Millisecond)
 				}
 				lost <- conn.IsClosed()
 			}
+			heard := func(_ *nats.Conn, err error) {
+				if _, refused := publishRefusalOf(err); !refused || !tc.afterItsAnswer {
+					return
+				}
+				select {
+				case <-answered:
+				case <-time.After(connectBudget / 4):
+				}
+			}
 			definiteAskFlushAnswered.Store(&flushed)
-			t.Cleanup(func() { definiteAskFlushAnswered.Store(nil) })
+			definiteRefusalHeard.Store(&heard)
+			t.Cleanup(func() {
+				definiteAskFlushAnswered.Store(nil)
+				definiteRefusalHeard.Store(nil)
+			})
 			dial := func(ctx context.Context, settings nats.Option) (*nats.Conn, error) {
 				nc, err := definite(ctx, settings)
 				if err == nil {
@@ -372,6 +395,60 @@ func TestARefusedPublishIsTheAnswerWhereItsReplySubscriptionWasRefusedToo(t *tes
 	}
 }
 
+// TestADefiniteAskCountsItsFlushBehindTheSubjectItSentWhereItsCallerReusesItsMessage asks on a
+// connection of DefiniteOn's own and holds the ask's flush as the answer to its PING comes in, until the
+// reply has come in, the ask has returned, and DefiniteOn's call has given the message that it asked with
+// another subject. The connection must count that flush behind the subject that the ask sent, and never
+// behind the new one. It catches an ask whose flush reads the caller's message after the ask returned.
+func TestADefiniteAskCountsItsFlushBehindTheSubjectItSentWhereItsCallerReusesItsMessage(t *testing.T) {
+	_, url := testnats.Start(t)
+	serveAnswered(t, url, "definite.asked")
+	var own atomic.Pointer[nats.Conn]
+	reused := make(chan struct{})
+	flushed := func(conn *nats.Conn) {
+		if conn != own.Load() {
+			return
+		}
+		select {
+		case <-reused:
+		case <-time.After(connectBudget / 2):
+		}
+	}
+	definiteAskFlushAnswered.Store(&flushed)
+	t.Cleanup(func() { definiteAskFlushAnswered.Store(nil) })
+	counted := make(chan []string, 1)
+	got := definiteWithin(t, connectBudget, ownDial(&own, DialWith(url)), func(ctx context.Context, nc *nats.Conn) (*nats.Msg, error) {
+		msg := &nats.Msg{Subject: "definite.asked"}
+		reply, err := AskDefinitely(ctx, nc, msg)
+		msg.Subject = "definite.other"
+		close(reused)
+		counted <- flushedOn(ctx, nc)
+		return reply, err
+	})
+	var subjects []string
+	select {
+	case subjects = <-counted:
+	case <-time.After(connectBudget):
+		t.Fatal("DefiniteOn's call did not return")
+	}
+	if got.err != nil || got.reply == nil || !slices.Equal(subjects, []string{"definite.asked"}) {
+		t.Fatalf("the ask whose caller gave its message another subject once it returned answered %v, %v, and its connection counted a flush behind %v, want the reply and a flush behind [definite.asked]", got.reply, got.err, subjects)
+	}
+}
+
+func flushedOn(ctx context.Context, nc *nats.Conn) []string {
+	refusals := askRefusalsOf(nc)
+	for {
+		refusals.mu.Lock()
+		subjects := slices.Sorted(maps.Keys(refusals.flushed))
+		refusals.mu.Unlock()
+		if len(subjects) > 0 || ctx.Err() != nil {
+			return subjects
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 func ownDial(own *atomic.Pointer[nats.Conn], dial DefiniteDial) DefiniteDial {
 	return func(ctx context.Context, settings nats.Option) (*nats.Conn, error) {
 		nc, err := dial(ctx, settings)
@@ -428,7 +505,7 @@ func TestADefiniteAskGivesTheAnswerThatCameInBeforeItsConnectionWasLost(t *testi
 			_, url := testnats.Start(t)
 			flushAnswered := make(chan struct{})
 			if tc.served {
-				serveAfter(t, url, "definite.lost", flushAnswered)
+				serveAfter(t, url, "definite.lost", flushAnswered, &nats.Msg{Data: []byte("answered")})
 			}
 			dialer := &replyCutDialer{}
 			var own atomic.Pointer[nats.Conn]
@@ -470,7 +547,7 @@ func TestADefiniteAskGivesTheAnswerThatCameInBeforeItsConnectionWasLost(t *testi
 	}
 }
 
-func serveAfter(t *testing.T, url, subject string, gate <-chan struct{}) {
+func serveAfter(t *testing.T, url, subject string, gate <-chan struct{}, answer *nats.Msg) {
 	t.Helper()
 	responder := testnats.Connect(t, url)
 	if _, err := responder.Subscribe(subject, func(m *nats.Msg) {
@@ -478,7 +555,7 @@ func serveAfter(t *testing.T, url, subject string, gate <-chan struct{}) {
 		case <-gate:
 		case <-time.After(connectBudget):
 		}
-		_ = m.Respond([]byte("answered"))
+		_ = m.RespondMsg(&nats.Msg{Header: answer.Header, Data: answer.Data})
 	}); err != nil {
 		t.Fatal(err)
 	}
