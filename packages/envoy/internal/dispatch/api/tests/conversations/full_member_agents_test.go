@@ -277,7 +277,7 @@ func TestAFullMemberSeesTheAgentsThatNeverUsedAPrivateProject(t *testing.T) {
 		{"a read of its direct conversation", readDirect, "/api/v1/messages/" + conversations[readDirect] + "?session=" + readDirect, agentForBoth},
 		{"a read of its answers", readAnswers, "/api/v1/agents/" + readAnswers + "/answers", agentForBoth},
 		{"a read of what changed in its answers", readChanges, "/api/v1/agents/" + readChanges + "/answers?after=" + url.QueryEscape(cursor), agentForBoth},
-		{"a read of its answers in v2", readAnswersV2, "/api/v2/agents/" + readAnswersV2 + "/answers", personForBoth},
+		{"a read of its answers in v2", readAnswersV2, "/api/v2/agents/" + readAnswersV2 + "/answers", personal},
 		{"a read of its direct conversation with the person scope", readAsPerson, "/api/v2/messages/" + conversations[readAsPerson] + "?session=" + readAsPerson, personForBoth},
 		{"a read of its message on an issue", readOnIssue, "/api/v1/messages/" + onIssue + "?session=" + readOnIssue, agentForBoth},
 		{"a read of another agent's message on an issue", readOthersOnIssue, "/api/v1/messages/" + onIssue + "?session=" + readOthersOnIssue, agentForBoth},
