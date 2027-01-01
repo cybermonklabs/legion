@@ -240,6 +240,7 @@ test.each(["a stop", "a new session", "a change to another role"] as const)(
     if (end === "a new session") await first.move(`${first.A}_x`, "new");
     if (end === "a change to another role") await first.role(OTHER_ROLE);
     if (end !== "a stop") await first.beat();
+    const beforeTheStop = end === "a stop" ? undefined : first.holder(ROLE);
     await first.stop();
     const givesBack = names("unsubscribe", `notifications.role.${ROLE}`);
     const back = first.listener
@@ -247,9 +248,15 @@ test.each(["a stop", "a new session", "a change to another role"] as const)(
       .filter((arrival) => arrival.index >= since && givesBack(arrival));
     expect({
       landed,
+      beforeTheStop,
       left: first.holder(ROLE),
       back: back.map(({ session }) => session).sort(),
-    }).toEqual({ landed: fork, left: undefined, back: [first.A, fork] });
+    }).toEqual({
+      landed: fork,
+      beforeTheStop: undefined,
+      left: undefined,
+      back: [first.A, fork],
+    });
   }
 );
 

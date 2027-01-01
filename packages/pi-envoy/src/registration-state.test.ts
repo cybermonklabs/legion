@@ -1651,10 +1651,11 @@ describe("claimRole", () => {
   test.each([
     { named: "at the time 0", last_seen: 0, isOurs: true, isWaiting: true },
     { named: "at a later time and without a process", last_seen: 9, isWaiting: true },
+    { named: "once given back", last_seen: 5, isOurs: true, isGiven: true, isWaiting: true },
     { named: "in a new process", last_seen: 5, isOurs: false, isWaiting: false },
   ])(
     "a role that a left session still holds after a failed hand-back is claimed again until another process has it: $named",
-    async ({ last_seen, isOurs, isWaiting }) => {
+    async ({ last_seen, isOurs, isGiven, isWaiting }) => {
       const { state, control } = createHarness();
       control.open = "ses_a";
       control.unsubscribe = async () => {
@@ -1666,13 +1667,14 @@ describe("claimRole", () => {
         return handle.settleEndedHolds(undefined);
       });
       control.setRole = async () => ({ claimed: false, holder: "ses_old" });
-      const refusalWhere = async (seen: number, holding: string | undefined) => {
+      const refusalWhere = async (seen: number, holding: string | undefined, given = false) => {
         control.getRole = async (role) => ({
           role,
           holder: "ses_old",
           last_seen: seen,
           state: "live",
           ...(holding === undefined ? {} : { client_instance_id: holding }),
+          ...(given ? { handed_back: true } : {}),
         });
         await state.roleMoves.run(async (handle) => {
           handle.actFor("ses_a");
@@ -1682,7 +1684,7 @@ describe("claimRole", () => {
       };
       const own = state.clientInstanceID;
       const then = isOurs === undefined ? undefined : isOurs ? own : "another-process";
-      expect([await refusalWhere(5, own), await refusalWhere(last_seen, then)]).toEqual([
+      expect([await refusalWhere(5, own), await refusalWhere(last_seen, then, isGiven)]).toEqual([
         undefined,
         isWaiting ? undefined : "alpha",
       ]);
