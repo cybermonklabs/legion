@@ -107,6 +107,7 @@ export function FocusedNodeFacts({
       <h2 className={`text-sm font-semibold ${pageInkText}`} {...pageChrome}>
         {PROPERTY_LABELS.focused_node}
       </h2>
+      <p className="text-sm font-semibold">{PROPERTY_LABELS.focused_node}</p>
       <dl className="mt-1 flex min-w-0 flex-col gap-1 text-sm">
         {node.type === "issue" ? (
           <Fact label={sentenceCase(NODE_TYPE_NAMES.issue)} value={issueTitle} />
