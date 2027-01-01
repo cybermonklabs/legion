@@ -1,7 +1,7 @@
 // Command baseline makes, judges and proves the baseline of Dispatch's migration set: the file
 // from which an empty database builds the schema and rows of the files it covers
 // (pgmigrate.Baseline). The set can lack those files: cut then reads them from Git history, and
-// stops at any other migration that main deleted.
+// stops at any other ordinary migration that main deleted.
 //
 //	baseline cut [--database-url <server> --recorded <name>=<file> ...] [--calibrate] [--calibration <directory>]
 //	baseline inventory --recorded <file> [--migrations <dir>] [--label <name>]
@@ -18,7 +18,9 @@
 //
 // inventory judges a deployed database's schema_migrations, read as the COPY text of its version,
 // name, checksum and applied_checksum, with the runner's own judgment and plan against this
-// binary's embedded set or the set in --migrations (inventory.go).
+// binary's embedded set or the set in --migrations (inventory.go). Where the set lacks the file of a
+// row, inventory compares the row with what the newest baseline names for that version, and a row
+// that differs is not eligible. The runner leaves such a row as it is.
 //
 // prove compares a database each baseline of this binary's set builds with one the runner of the
 // commit it was cut from built, and a database the newest baseline's release migrated and this
@@ -163,17 +165,23 @@
 // the list in TestEachDeclaredStatementStandsInItsFileAndTheCutNeedsIt, and to the names after roles
 // in that test's call of declaredForNothing, because the cut does not ask for this declaration.
 //
-// It reads names alone, so four more forms mislead it. It takes a temporary table for the table of
-// that name in public. It does not ask about a DO block whose object has a name with a hyphen or a
-// point in quotes. After a later file renames the type of an argument, it repeats the REVOKE on the
-// function with the old type, and does not know the function in a DROP that gives the new one. And
-// it does not read a block that dumpedBlocks or guards holds, so it misses a rename there.
+// It reads names alone, so three more forms mislead it. It takes a temporary table for the table of
+// that name in public. After a later file renames the type of an argument, it repeats the REVOKE on
+// the function with the old type, and does not know the function in a DROP that gives the new one.
+// And it does not read a block that dumpedBlocks or guards holds, so it misses a rename there.
 //
 // The proof finds a lost REVOKE on a table or a sequence from the rights in two databases, one built
 // by the source commit's set and one by the baseline, where new tables and sequences are open to
 // PUBLIC and to each role that the baseline makes: the baseline may give no right that the set does
-// not. It refuses a lost one on a function too, but where a newer file names the function, it only
-// prints the REVOKE for the reviewer of the cut.
+// not. Where the newest baseline holds a REVOKE from another role, the proof asks the new one for the
+// same text. It refuses a lost REVOKE on a function too, but where a newer file names the function, it
+// only prints the REVOKE for the reviewer of the cut.
+//
+// The proof misses two losses. One is a REVOKE on a function where both its file and a later file
+// that hides it are newer than the newest baseline: the proof asks for it through plainRevokes, which
+// also writes it, so one fault there is in both. The other is a statement that a person declares
+// later for a file that the newest baseline covers: where the source commit lacks that file, the
+// proof asks only for what that baseline holds.
 //
 // refuseWhatNoBaselineCarries refuses a replay that made what no baseline carries: each line that
 // lostWithRunnerTables found (lost), a change of schema public's owner or comment, and what

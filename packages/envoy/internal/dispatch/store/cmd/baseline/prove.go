@@ -275,11 +275,6 @@ func (p *proof) upgrade(ctx context.Context, newest pgmigrate.Migration) ([]find
 	if err != nil {
 		return nil, err
 	}
-	from := newest.Baseline.From
-	_, source, built, err := p.readSourceSet(ctx, from, filepath.Join(dir, "source"))
-	if err != nil {
-		return nil, err
-	}
 	c, drop, err := p.database(ctx)
 	if err != nil {
 		return nil, err
@@ -292,6 +287,11 @@ func (p *proof) upgrade(ctx context.Context, newest pgmigrate.Migration) ([]find
 	if err == nil && slices.ContainsFunc(newest.Baseline.Covers, func(covered pgmigrate.Covered) bool {
 		return !holdsVersion(p.head.migrations, covered.Version) && !slices.Contains(c0.versions, strconv.Itoa(covered.Version))
 	}) {
+		from := newest.Baseline.From
+		_, _, built, failed := p.readSourceSet(ctx, from, filepath.Join(dir, "source"))
+		if failed != nil {
+			return nil, failed
+		}
 		if err := p.drive(ctx, built.driver, c, "C, by the runner of "+from+", because this set lacks a file that the release did not run"); err != nil {
 			return nil, err
 		}
@@ -326,14 +326,14 @@ func (p *proof) upgrade(ctx context.Context, newest pgmigrate.Migration) ([]find
 		}
 		fresh[i] = database.URL()
 	}
-	o, err := compareUpgrade(ctx, p.log, c.URL(), c0, cMigrated, fresh[0], fresh[1], source, newest, p.head.migrations, p.lists)
+	o, err := compareUpgrade(ctx, p.log, c.URL(), c0, cMigrated, fresh[0], fresh[1], p.head.migrations)
 	p.report("the upgrade from "+release, upgradeChecks, o, err)
 	return o.findings, err
 }
 
 var (
 	historyChecks = []string{"coverage", "migration", "varying", "kind", "assertion", "rows", "schema", "extensions", "indexes", "sequences", "settings", "version rights", "rights", "versions"}
-	upgradeChecks = []string{"coverage", "plan", "migration", "versions", "varying", "kind", "assertion", "rows", "schema", "extensions", "indexes", "sequences", "settings", "version rights", "pending"}
+	upgradeChecks = []string{"plan", "migration", "versions", "varying", "kind", "assertion", "rows", "schema", "extensions", "indexes", "sequences", "settings", "version rights", "pending"}
 )
 
 func (p *proof) report(half string, checks []string, o outcome, err error) {

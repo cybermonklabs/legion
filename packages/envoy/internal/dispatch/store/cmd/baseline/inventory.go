@@ -122,7 +122,7 @@ func writeInventory(w io.Writer, label string, set []pgmigrate.Migration, record
 			baselines = append(baselines, m)
 		}
 	}
-	eligible := len(check.Refusals) == 0
+	eligible, failsAt := len(check.Refusals) == 0, ""
 	line("%d rows", len(recorded))
 	for _, baseline := range baselines {
 		line("baseline %s names %d files", baseline.Name, len(baseline.Baseline.Covers))
@@ -133,6 +133,9 @@ func writeInventory(w io.Writer, label string, set []pgmigrate.Migration, record
 			if !versions[c.Version] {
 				line("MISSING version %d (%s), which baseline %s names", c.Version, c.Identity.Name, baseline.Name)
 				eligible = false
+				if !versions[baseline.Version] && !holdsVersion(set, c.Version) {
+					failsAt = baseline.Name
+				}
 			}
 		}
 	}
@@ -157,9 +160,12 @@ func writeInventory(w io.Writer, label string, set []pgmigrate.Migration, record
 	if asNamed > 0 {
 		line("%d rows have no file in this set, and baseline %s names each as it is recorded", asNamed, newest.Name)
 	}
-	if len(check.Refusals) > 0 {
+	switch {
+	case len(check.Refusals) > 0:
 		line("the next run refuses this table, so it applies and records nothing")
-	} else {
+	case failsAt != "":
+		line("the next run fails: baseline %s covers a version that has no row and no file in this set", failsAt)
+	default:
 		writeNextRun(line, set, versions, baselines)
 	}
 	if eligible {

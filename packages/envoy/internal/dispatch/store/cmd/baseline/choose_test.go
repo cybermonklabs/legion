@@ -139,9 +139,16 @@ func TestTheSourceIsTheNewestCommitOfMainThatEveryDatabaseRanInFull(t *testing.T
 	namedLikeOne := third.with(crafted{named: "select 6;\n"})
 	alike := newScratchRepo(t)
 	alike.commit(second)
-	commit := alike.commit(namedLikeOne)
-	if chosen, err := chooseSource(context.Background(), alike.dir, commit, namedLikeOne.load(t), []deployed{ranFiles(t, "production", namedLikeOne, a, b, c, named)}); err != nil || chosen.commit != commit || chosen.cut != 6 || chosen.files != 4 {
-		t.Errorf("where an ordinary migration has the name of a baseline, the choice is %+v, %v; want commit %s, cut 6 and 4 files", chosen, err, commit)
+	withoutIt := alike.commit(third)
+	withIt := alike.commit(namedLikeOne)
+	for _, row := range []struct {
+		ran        []string
+		commit     string
+		cut, files int
+	}{{[]string{a, b, c, named}, withIt, 6, 4}, {[]string{a, b, c}, withoutIt, 5, 3}} {
+		if chosen, err := chooseSource(context.Background(), alike.dir, withIt, namedLikeOne.load(t), []deployed{ranFiles(t, "production", namedLikeOne, row.ran...)}); err != nil || chosen.commit != row.commit || chosen.cut != row.cut || chosen.files != row.files {
+			t.Errorf("where an ordinary migration has the name of a baseline and production ran %q, the choice is %+v, %v; want commit %s, cut %d and %d files", row.ran, chosen, err, row.commit, row.cut, row.files)
+		}
 	}
 	for _, row := range []struct {
 		name      string

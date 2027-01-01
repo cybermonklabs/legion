@@ -181,22 +181,13 @@ func TestTheReplayedFilesKeepTheNewestBaselineAndEachFileThroughTheCut(t *testin
 	}
 }
 
-func TestTheShippedListsNameWhatTheNewestBaselineHolds(t *testing.T) {
+func TestTheNewestBaselineMakesTheRolesOfDispatch(t *testing.T) {
 	t.Parallel()
 	set, err := store.EmbeddedMigrations()
 	if err != nil {
 		t.Fatal(err)
 	}
 	newest, _ := pgmigrate.NewestBaseline(set)
-	for name, migrations := range map[string][]pgmigrate.Migration{"the shipped set": set, "the shipped set without its covered files": withoutCoveredFiles(set)} {
-		for _, g := range shipped.all() {
-			held := slices.ContainsFunc(migrations, func(m pgmigrate.Migration) bool { return m.Baseline == nil && m.Name == g.file })
-			named := slices.ContainsFunc(newest.Baseline.Covers, func(c pgmigrate.Covered) bool { return c.Identity.Name == g.file })
-			if !held && !named {
-				t.Errorf("%s declares a statement, %s does not hold it, and %s does not name it", g.file, name, newest.Name)
-			}
-		}
-	}
 	roles := rolesMadeBy(newest, guards)
 	for _, role := range []string{"dispatch_app", "dispatch_reader", "dispatch_row_limited"} {
 		if !slices.Contains(roles, role) {

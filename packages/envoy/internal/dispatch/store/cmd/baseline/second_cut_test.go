@@ -229,7 +229,7 @@ func TestTheProofFindsWhatASecondCutLoses(t *testing.T) {
 			}
 			var log strings.Builder
 			loaded := head.load(t)
-			o, err := compareUpgrade(context.Background(), &log, c.URL(), released, nil, b.URL(), migrated(t, server, head).URL(), withoutCoveredFiles(cut.source), migration(t, loaded, baselineName(cutVersion)), loaded, lists)
+			o, err := compareUpgrade(context.Background(), &log, c.URL(), released, nil, b.URL(), migrated(t, server, head).URL(), loaded)
 			if err != nil || len(o.findings) > 0 {
 				t.Errorf("the upgrade half answers %v:%s", err, findingsOf(o.findings))
 			}

@@ -157,10 +157,9 @@ func compareHistory(ctx context.Context, log io.Writer, a1, a2, b, b2 string, mi
 	return o, err
 }
 
-func compareUpgrade(ctx context.Context, log io.Writer, c string, c0 versionRows, cMigrated error, fresh1, fresh2 string, source []pgmigrate.Migration, baseline pgmigrate.Migration, head []pgmigrate.Migration, lists declarations) (outcome, error) {
+func compareUpgrade(ctx context.Context, log io.Writer, c string, c0 versionRows, cMigrated error, fresh1, fresh2 string, head []pgmigrate.Migration) (outcome, error) {
 	cells, kinds := varyingAndKinds(ctx, log, fresh1, fresh2, head)
 	steps := append([]step{
-		{"coverage", func() ([]finding, error) { return checkCoverage(io.Discard, source, baseline, lists), nil }},
 		{"plan", func() ([]finding, error) {
 			recorded := map[int]bool{}
 			for _, version := range c0.versions {

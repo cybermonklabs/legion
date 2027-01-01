@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"math"
@@ -91,9 +90,8 @@ func TestTheBaselineCarriesRightsAndRoleSettings(t *testing.T) {
 	t.Parallel()
 	server := testServer(t)
 	ctx := context.Background()
-	reader := "baseline_reader_" + strings.ToLower(rand.Text()[:12])
-	app := "baseline_app_" + strings.ToLower(rand.Text()[:12])
-	t.Cleanup(func() { execOn(t, server, "drop role if exists "+reader+", "+app) })
+	roles := scratchRoles(t, server, "reader", "app")
+	reader, app := roles[0], roles[1]
 	set, lists := rightsSet(reader, app)
 	const cut = 7
 	repo := newScratchRepo(t)
@@ -139,7 +137,7 @@ func TestTheBaselineCarriesRightsAndRoleSettings(t *testing.T) {
 	upgrade := func(t *testing.T, fresh testdb.Scratch, baseline string) []finding {
 		t.Helper()
 		head := set.with(crafted{name: baseline})
-		o, err := compareUpgrade(ctx, &testLog{t: t}, a2.URL(), released, nil, fresh.URL(), migrated(t, server, head).URL(), source, migration(t, head.load(t), name), head.load(t), lists)
+		o, err := compareUpgrade(ctx, &testLog{t: t}, a2.URL(), released, nil, fresh.URL(), migrated(t, server, head).URL(), head.load(t))
 		if err != nil {
 			t.Fatalf("the upgrade half has no answer: %v", err)
 		}
@@ -223,7 +221,7 @@ func TestTheBaselineCarriesRightsAndRoleSettings(t *testing.T) {
 	if len(revokes) != 3 {
 		t.Errorf("the baseline repeats the plain revokes %q; want the 3 of %s", revokes, "0007_rights_of_the_second_role.up.sql")
 	}
-	for _, statement := range slices.Concat(repeated, revokes, []string{""}) {
+	for _, statement := range slices.Concat(repeated, statementsOf(revokes), []string{""}) {
 		held := strings.Replace(text, statement+";\n", "", 1)
 		if statement == "" {
 			held = text
