@@ -6,10 +6,10 @@ import { hasErrnoCode, messageFor, reachedNothing } from "@legion/envoy-client/e
 import { z } from "zod"
 import {
   MOD_APPEND_DOORS,
-  MOD_BATCH_HEADER,
   MOD_EVENT_BUFFER,
   MOD_HEALTH_MARKER,
   MOD_INSTANCE_HEADER,
+  MOD_NUMBER_HEADER,
   MOD_POLL_HOLD_MS,
   MOD_ROUTE_EVENTS,
   MOD_ROUTE_HEALTH,
@@ -315,6 +315,9 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
   })
   const refusedMods = new Set<string>()
   const takenBatches = new Map<string, number>()
+  let handedOut:
+    | { readonly mod: string; readonly poll: number; readonly requests: readonly ModRequest[] }
+    | undefined
   let turnEndedAt = Number.NEGATIVE_INFINITY
   let closed = false
 
@@ -500,14 +503,6 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
     response.end(text)
   }
 
-  const isNewBatch = (mod: string | undefined, named: string | string[] | undefined): boolean => {
-    const batch = Number(named)
-    if (mod === undefined || !Number.isSafeInteger(batch)) return true
-    if (batch <= (takenBatches.get(mod) ?? 0)) return false
-    takenBatches.set(mod, batch)
-    return true
-  }
-
   const readBody = (incoming: IncomingMessage): Promise<string> => {
     const { promise, resolve, reject } = Promise.withResolvers<string>()
     let body = ""
@@ -571,6 +566,11 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
       return
     }
     const events = route === MOD_ROUTE_EVENTS ? readEvents(body) : undefined
+    const number = Number(incoming.headers[MOD_NUMBER_HEADER])
+    if (mod !== undefined && events !== undefined && number <= (takenBatches.get(mod) ?? 0)) {
+      answerJson(response, 200, { ok: true } satisfies ModAckBody)
+      return
+    }
     const isFree = route === MOD_ROUTE_ROW_ATTRIBUTION && seat.holder.name === undefined
     if (mod !== undefined && route !== MOD_ROUTE_RESULTS && !isFree) {
       const namesSession = events?.some(({ kind }) => kind === "hello" || kind === "session-id")
@@ -598,8 +598,8 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
         answerJson(response, 400, { error: "the body carries no events" })
         return
       }
-      const isNew = isNewBatch(mod, incoming.headers[MOD_BATCH_HEADER])
-      for (const event of isNew ? events : []) {
+      if (mod !== undefined && Number.isSafeInteger(number)) takenBatches.set(mod, number)
+      for (const event of events) {
         if (event.kind === "session-id" && event.sessionId === seat.holder.session) continue
         if (event.kind === "hello" || event.kind === "session-id") reportSessionId(event.sessionId)
         if (event.kind === "turn-complete") turnEnded()
@@ -626,11 +626,19 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
       return
     }
     heard()
-    const answer = (requests: readonly ModRequest[]): void =>
+    seat.answersPolls()
+    const again = (): readonly ModRequest[] =>
+      handedOut?.mod === mod && handedOut?.poll === number
+        ? handedOut.requests.filter(({ id }) => pending.has(id))
+        : []
+    const answer = (taken: readonly ModRequest[]): void => {
+      const requests = [...again(), ...taken]
+      if (mod !== undefined) handedOut = { mod, poll: number, requests }
       answerJson(response, 200, {
         requests,
         ...(present === undefined || path === present.path ? {} : { socketPath: present.path }),
       } satisfies ModRequestsBody)
+    }
     if (path !== present?.path) {
       answer([])
       return
@@ -639,6 +647,10 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
     const { apartSince, polls } = seat.holder
     if (queued.length > 0 && apartSince === undefined) {
       answer(takeQueued())
+      return
+    }
+    if (again().length > 0) {
+      answer([])
       return
     }
     const afterTurn = Date.now() - turnEndedAt < TURN_END_MS
