@@ -391,6 +391,7 @@ type Health struct {
 type RenewRequest struct {
 	Instance string  `json:"instance"`
 	Leases   []Lease `json:"leases"`
+	Given    []Lease `json:"given,omitempty"`
 	Health   Health  `json:"health"`
 }
 

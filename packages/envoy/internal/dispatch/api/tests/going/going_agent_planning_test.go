@@ -209,6 +209,19 @@ func TestTheStopsOfARunAgreeThatTheThirdEndsIt(t *testing.T) {
 				t.Fatalf("the agent exits: %v", err)
 			}
 		}},
+		{"its lease given up after a model call passed its deadline", func(t *testing.T, _ testserver.CommandWitness, listener *core.AgentListener, run agentwire.ClaimedRun) {
+			giving, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			if _, refusal := core.AgentListenerRenewForTest(listener, giving, agentwire.RenewRequest{Instance: "lease-witness",
+				Given: []agentwire.Lease{{Run: run.ID, LeaseToken: run.LeaseToken}}}); refusal != nil {
+				t.Fatalf("give up the lease: %v", refusal)
+			}
+			claiming, stop := context.WithTimeout(t.Context(), 5*time.Second)
+			defer stop()
+			if _, refusal := core.AgentListenerClaimForTest(listener, claiming, agentwire.ClaimRequest{Instance: "lease-witness-again"}); refusal != nil {
+				t.Fatalf("claim again: %v", refusal)
+			}
+		}},
 	} {
 		for kills := range 3 {
 			t.Run(fmt.Sprintf("%s after %d stops", stop.name, kills), func(t *testing.T) {
