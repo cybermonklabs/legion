@@ -236,7 +236,7 @@ func TestTaskMutationWakesDependentIssues(t *testing.T) {
 		publisher.Mu.Lock()
 		items := slices.Clone(publisher.Items)
 		publisher.Mu.Unlock()
-		wants := []string{contracts.LegacyDispatchIssueSubject(child, kind), contracts.DispatchIssueSubject(project, child, kind)}
+		wants := []string{contracts.DispatchIssueSubject(project, child, kind)}
 		for topic := range waitingIssues {
 			wants = append(wants, topic)
 		}

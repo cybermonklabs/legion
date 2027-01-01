@@ -740,6 +740,7 @@ var defaultDurables = map[string][]string{
 	"ENVOY_CI_EVENTS":   {"clickhouse-ci"},
 	"ENVOY_CI_COPIES":   {"dispatch-ci"},
 	"ENVOY_CI_RECEIPTS": {"dispatch-ci-receipts"},
+	"ENVOY_MAILBOXES":   {"catchup-old-mail"},
 	intakeStream:        {githubDurable, slackDurable},
 	"KV_envoy_fanout": {
 		"fanout-rows-0", "fanout-rows-1", "fanout-rows-2", "fanout-rows-3",
