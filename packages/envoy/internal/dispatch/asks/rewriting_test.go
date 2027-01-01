@@ -246,3 +246,33 @@ func TestARunWhoseHeartbeatLapsedWritesNothing(t *testing.T) {
 		}
 	}
 }
+
+// A run's start and first heartbeat are the time of the statement that starts it, not the start of
+// its transaction: a press may wait for the run's row (LockRewrite) after its transaction began,
+// and a heartbeat dated back past that wait could lapse before the run's first write. The
+// transaction here waits a moment between its start and the run's start.
+func TestARunStartsAtItsStatementNotItsTransaction(t *testing.T) {
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seedIssues(t, database)
+	id := seedAsk(t, database, question("Who follows the start?"))
+	run := Rewriting{AskID: id, Run: "11111111-1111-4111-8111-111111111111"}
+	tx := beginLocked(t, database)
+	defer func() { _ = tx.Rollback(ctx) }()
+	var began time.Time
+	if err := tx.QueryRow(ctx, `select now() from pg_sleep(0.2)`).Scan(&began); err != nil {
+		t.Fatalf("wait in the run's transaction: %v", err)
+	}
+	startedAt, err := run.Start(ctx, tx, NewRewriting{AskedBy: alice, Original: model.TextWording{}, Bound: time.Hour})
+	if err != nil {
+		t.Fatalf("start run %s: %v", run.Run, err)
+	}
+	var heartbeatAt time.Time
+	if err := tx.QueryRow(ctx, `select heartbeat_at from ask_rewrites where ask_id = $1`, id).Scan(&heartbeatAt); err != nil {
+		t.Fatalf("read run %s's heartbeat: %v", run.Run, err)
+	}
+	if wait := startedAt.Sub(began); wait < 200*time.Millisecond || !heartbeatAt.Equal(startedAt) {
+		t.Fatalf("run %s started %v after its transaction began, with its heartbeat at %v and its start at %v; want at least 200ms, both the same",
+			run.Run, wait, heartbeatAt, startedAt)
+	}
+}

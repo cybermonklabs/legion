@@ -32,7 +32,9 @@ type NewRewriting struct {
 }
 
 // Start stores the run and returns when it started. It returns pgx.ErrNoRows while another run of
-// the ask goes on.
+// the ask goes on. The run's start and first heartbeat are the time of this statement, not of its
+// transaction's start: the transaction may have waited for the row's lock (LockRewrite), and a
+// heartbeat dated back past that wait could lapse before the run's first write (rows.LiveRewrite).
 func (r Rewriting) Start(ctx context.Context, tx pgx.Tx, start NewRewriting) (time.Time, error) {
 	askedBy, err := json.Marshal(start.AskedBy)
 	if err != nil {
@@ -44,13 +46,13 @@ func (r Rewriting) Start(ctx context.Context, tx pgx.Tx, start NewRewriting) (ti
 	}
 	var startedAt time.Time
 	err = tx.QueryRow(ctx, `
-		insert into ask_rewrites (ask_id, run, state, asked_by, original, instructions, question_message, heartbeat_at)
-		values ($1, $2, 'rewriting', $3, $4, nullif($5::text, ''), $6, now())
+		insert into ask_rewrites (ask_id, run, state, asked_by, original, instructions, question_message, started_at, heartbeat_at)
+		values ($1, $2, 'rewriting', $3, $4, nullif($5::text, ''), $6, statement_timestamp(), statement_timestamp())
 		on conflict (ask_id) do update
 		set run = excluded.run, state = 'rewriting', asked_by = excluded.asked_by, original = excluded.original,
 			instructions = excluded.instructions,
-			question_message = excluded.question_message, reason = null, calls = '[]', started_at = now(), finished_at = null,
-			first_text_at = null, refined_at = null, draft = null, heartbeat_at = now()
+			question_message = excluded.question_message, reason = null, calls = '[]', started_at = excluded.started_at, finished_at = null,
+			first_text_at = null, refined_at = null, draft = null, heartbeat_at = excluded.heartbeat_at
 		where ask_rewrites.state <> 'rewriting' or `+rows.StoppedRewrite("ask_rewrites", rows.Interval(start.Bound))+`
 		returning started_at`,
 		r.AskID, r.Run, askedBy, original, start.Instructions, start.Question).Scan(&startedAt)
