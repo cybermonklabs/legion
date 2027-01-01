@@ -163,9 +163,9 @@ A listener with `ENVOY_STREAMS_OPERATOR_MADE=1` creates and raises none of them:
 Give every shared listener the same count.
 JetStream's stream update has no compare-and-swap, so a concurrent start can write back the count it read before another listener raised it.
 Dispatch requires the notification stream to be provisioned and uses `ENVOY_NATS_REPLICAS` only for its webhook redelivery bucket.
-More than 1 needs a clustered NATS: a single server, which is what `aws:NatsService` and
-`gcp:NatsHub` deploy, refuses it: the listener stays up, not ready, and logs
-`start refused by the NATS cluster's state; retrying` with `ENVOY_NATS_REPLICAS=<n>` at each try.
+More than one replica requires clustered NATS.
+Use `aws:NatsService` with three members or `gcp:ClusteredNatsHub`.
+On a single server, the listener stays unready and logs `start refused by the NATS cluster's state; retrying` with the requested replica count.
 
 The operator-managed key-value buckets are `envoy_interests`, `envoy_roles`, `envoy_sessions`, `envoy_known_sessions`, and `envoy_ci_state`.
 Deployments with automatic provisioning run `envoy-infra buckets create` before starting the listener.
@@ -199,12 +199,13 @@ Missing required buckets affect startup, writes, and health checks.
 
 ## First deployment, replacement and restore
 
-- **A first deployment with `aws:WebhookListener` or a `gcp:ClusteredNatsHub` without `privateProjects`:** configure the
+- **A first deployment with `aws:WebhookListener` or a `gcp:ClusteredNatsHub` that allows the static
+  bucket operator:** configure the
   [bucket operator for the Pulumi update](../README.md#start-the-message-server-listener-and-dispatch-in-one-update).
   The update runs `envoy-infra buckets create` and waits for it to succeed before starting the listener.
-- **A first deployment with `privateProjects`:** such a hub refuses the bucket operator, as it refuses every static user but the auth service's and the daemons' shared login, and `create` refuses a platform token, so `create` cannot run there.
-  Deploy first without `privateProjects`, as above, so that the update makes the buckets.
-  Then take `bucketProvisioning` and the bucket operator's entry in the hub's `users` out in the update that sets `privateProjects`.
+- **A first deployment of a private-project or held hub:** such a hub leaves the bucket operator, a static user, no way to create the buckets, and `create` refuses a platform token, so `create` cannot run there.
+  Deploy first without `privateProjects` and `authorization.heldRender`, as above, so that the update makes the buckets.
+  Then, in the update that sets either of them, take out `bucketProvisioning`, or `bucketsSeedSecretArn` on `aws:WebhookListener`, and the bucket operator's entry in the hub's `users`.
 - **Other first deployments:** run `envoy-infra buckets create` once the NATS server is up, with
   `--replicas` or `ENVOY_NATS_REPLICAS` set to the deployment's count.
   A listener that starts first waits for the buckets and serves once they exist.

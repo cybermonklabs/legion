@@ -404,7 +404,7 @@
    takes the floor's minimum back wherever the floor is; outside such a label the button keeps the
    floor. */
 label > button[data-design-checkbox],
-label:has(input[type="checkbox"]) button:is([role="checkbox"], [role="switch"]),
+label:has(input[type="checkbox"]) button[role="switch"],
 label:has(input[type="radio"]) button[role="radio"],
 button[role="checkbox"][data-checkbox-alone] {
   min-width: revert-layer;

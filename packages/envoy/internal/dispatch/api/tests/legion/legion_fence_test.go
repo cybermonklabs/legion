@@ -1836,9 +1836,9 @@ func TestARaiseBetweenTwoTransactionsKeepsTheFirst(t *testing.T) {
 }
 
 // TestEveryBookkeepingTransactionOfADaemonWriteIsFenced: each bookkeeping transaction below, which
-// a daemon write opens with the commit mark taken off (store.WithoutBeforeCommit), still runs the
-// fence's step, and one that wrote is refused under a raise with the fence's STALE_EPOCH and stores
-// nothing.
+// a daemon write opens aside from the request (store.AsideFromRequest) or whose record holds no
+// write, still runs the fence's step, and one that wrote is refused under a raise with the fence's
+// STALE_EPOCH and stores nothing.
 //
 //   - writeNearCopyCheckApart's, insertRelatedChecks' and persistSuggestions', the records of the
 //     near-copy gate, of the related-item check and of the items the check offered, that an issue
