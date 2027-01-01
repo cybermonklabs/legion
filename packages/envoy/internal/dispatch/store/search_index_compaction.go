@@ -212,9 +212,9 @@ func (s *Store) CompactSearchIndex(ctx context.Context, index string) (step Sear
 
 func (s *Store) beginSearchIndexStep(ctx context.Context, index string) (tx pgx.Tx, lockTimeout time.Duration, err error) {
 	lockTimeout = cmp.Or(s.searchIndexStepLockTimeout, SearchIndexStepLockTimeout)
-	tx, err = s.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: "begin; set local application_name = " + QuoteLiteral(SearchIndexStepApplicationName) +
-		"; " + StatementTimeoutSetting(cmp.Or(s.searchIndexStepTimeout, SearchIndexStepTimeout)) +
-		"; set local lock_timeout = " + strconv.FormatInt(AtLeastMilliseconds(lockTimeout), 10)})
+	tx, err = s.Pool.BeginSet(ctx, pgx.TxOptions{}, "set local application_name = "+QuoteLiteral(SearchIndexStepApplicationName)+
+		"; "+StatementTimeoutSetting(cmp.Or(s.searchIndexStepTimeout, SearchIndexStepTimeout))+
+		"; set local lock_timeout = "+strconv.FormatInt(AtLeastMilliseconds(lockTimeout), 10))
 	if err != nil {
 		return nil, lockTimeout, fmt.Errorf("begin a step of %s: %w", index, err)
 	}
