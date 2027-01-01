@@ -37,6 +37,7 @@ go_test(
     tools = ["go_stdlib"],  # keep
     deps = [
         "//packages/daemon/internal/store/migrations",
+        "//packages/daemon/internal/store/migrationtest",
         "//packages/envoy/testexec",
         "//packages/envoy/testgo",
     ],

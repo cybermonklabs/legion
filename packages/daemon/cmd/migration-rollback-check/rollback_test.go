@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/envoy/testgo"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/store/migrationtest"
 )
 
 func TestRollbackColumnReads(t *testing.T) {
@@ -2052,6 +2053,74 @@ func TestTheReplayReadsOnlyTheDatabaseNamesTheHookWrites(t *testing.T) {
 	}
 	if err := readReplayDatabases(filepath.Join(dir, "missing"), map[string]bool{}); err == nil {
 		t.Error("readReplayDatabases read a file that does not exist")
+	}
+}
+
+// TestTheReplayGivesThePreviousStoreTestsTheChangeBaseOfThePreviousRelease writes the change base for
+// a previous release whose store migrations are those this commit embeds, below a candidate that adds
+// one. migrationtest.LoadBase, which the previous release's store tests call, reads it through the
+// two variables that runReplayPackage sets, and finds each migration of the previous release and not
+// the candidate's. A stand-in test binary of the store package, which passes only when the state file
+// says base and files.tar lies beside it, passes on the untouched and on the candidate-migrated schema,
+// and fails once the state file is gone.
+func TestTheReplayGivesThePreviousStoreTestsTheChangeBaseOfThePreviousRelease(t *testing.T) {
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := map[string]string{daemon + "/internal/store/migrations/embed.go": "package migrations\n"}
+	for _, m := range all {
+		previous[daemon+"/internal/store/migrations/"+m.Name] = m.SQL
+	}
+	gitRepository(t, previous, map[string]string{daemon + "/internal/store/migrations/29991231000000_replay_probe.up.sql": "create table replay_probe (id integer);\n"})
+	build := t.TempDir()
+	if err := writeReplayMigrationBase(build, commitAt(t, "HEAD~1")); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("LoadBase reads the previous release's migrations", func(t *testing.T) {
+		t.Setenv("RUNFILES_DIR", filepath.Join(build, replayRunfiles))
+		t.Setenv("DAEMON_MIGRATION_BASE_STATE", replayMigrationBase)
+		base := migrationtest.LoadBase(t)
+		if len(base) != len(all) || base[0].Name != all[0].Name || base[len(base)-1].Name != all[len(all)-1].Name {
+			t.Errorf("LoadBase read %d migrations, want the %d of the previous release, from %s to %s", len(base), len(all), all[0].Name, all[len(all)-1].Name)
+		}
+	})
+	const test = "TestADatabaseMainMigratedTakesThisBranchsMigrationsLast"
+	store := replayModule + "internal/store"
+	tree := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(tree, "internal/store"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\necho '=== RUN   " + test + "'\n" +
+		`state=$RUNFILES_DIR/$DAEMON_MIGRATION_BASE_STATE` + "\n" +
+		`if [ -n "$RUNFILES_DIR" ] && [ -n "$DAEMON_MIGRATION_BASE_STATE" ] && [ "$(cat "$state")" = base ] && [ -s "$(dirname "$state")/files.tar" ]; then` + "\n" +
+		"  echo '--- PASS: " + test + " (0.00s)'\n  echo PASS\nelse\n" +
+		"  echo '    migration_deployed_order_test.go:13: no change base at '\"$state\"\n" +
+		"  echo '--- FAIL: " + test + " (0.00s)'\n  echo FAIL\n  exit 1\nfi\n"
+	if err := testexec.WriteFile(filepath.Join(build, "store.test"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	result := func(migrationsDir string) string {
+		t.Helper()
+		suite, err := runReplayPackage(io.Discard, tree, build, "", migrationsDir, store, 0)
+		if err != nil {
+			t.Fatalf("runReplayPackage with migrations %q = %v", migrationsDir, err)
+		}
+		if suite.cases[store+"/"+test] == nil {
+			t.Fatalf("runReplayPackage with migrations %q read no %s", migrationsDir, test)
+		}
+		return suite.cases[store+"/"+test].result
+	}
+	for schema, migrationsDir := range map[string]string{"untouched": "", "candidate-migrated": t.TempDir()} {
+		if got := result(migrationsDir); got != "pass" {
+			t.Errorf("%s on the %s schema: %s, want pass", test, schema, got)
+		}
+	}
+	if err := os.Remove(filepath.Join(build, replayRunfiles, filepath.FromSlash(replayMigrationBase))); err != nil {
+		t.Fatal(err)
+	}
+	if got := result(""); got != "fail" {
+		t.Errorf("control: %s with no state file: %s, want fail", test, got)
 	}
 }
 
