@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch refuses a plan edit that removes the last `attests` check of a task whose role the plan gives no type when that task's launch recorded the type implementation. The refusal applies both while the task runs and after it reports, through the architect's own request and through the daemon relay. The refusal names the task and the check to add. Before, Dispatch judged such a task only by its plan definition and accepted the edit. A task whose launch recorded another type can still lose its check.
+time: 2027-01-01T10:55:17Z
+custom:
+  Issue: INFRA-3570
