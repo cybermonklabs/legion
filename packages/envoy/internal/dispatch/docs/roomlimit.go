@@ -99,16 +99,20 @@ func (s *Service) makeSpace(ctx context.Context, ended <-chan struct{}, room str
 		select {
 		case s.limitTurn <- struct{}{}:
 		case <-ended:
+			if ctx.Err() != nil {
+				return false, nil
+			}
 			return s.takeSocket(room, charge)
 		}
 	}
 	defer func() { <-s.limitTurn }()
-	for {
+	for ctx.Err() == nil {
 		fits, loads := s.takeSocket(room, charge)
-		if fits || ctx.Err() != nil || !s.closeUnusedRoom() {
+		if fits || !s.closeUnusedRoom() {
 			return fits, loads
 		}
 	}
+	return false, nil
 }
 
 func (s *Service) awaitRoomRetirement(ctx context.Context, room string) error {
