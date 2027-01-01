@@ -427,6 +427,9 @@ func (r *reader) project(project string, read *storedKeys) {
 		{"PublicationIssues", func(ctx context.Context, tx pgx.Tx) error { return got(s.PublicationIssues(ctx, tx, project)) }},
 		{"IssuesOf", func(ctx context.Context, tx pgx.Tx) error { return got(s.IssuesOf(ctx, tx, project, keys)) }},
 		{"AncestorsOf", func(ctx context.Context, tx pgx.Tx) error { return got(s.AncestorsOf(ctx, tx, project, keys)) }},
+		{"IssuesTheNativeImportOwns", func(ctx context.Context, tx pgx.Tx) error {
+			return got(s.IssuesTheNativeImportOwns(ctx, tx, project, keys))
+		}},
 		{"SlottedIssues", func(ctx context.Context, tx pgx.Tx) error { return got(s.SlottedIssues(ctx, tx, project)) }},
 		{"UnfilledIssues", func(ctx context.Context, tx pgx.Tx) error { return got(s.UnfilledIssues(ctx, tx, project)) }},
 		{"UnnamedIssues", func(ctx context.Context, tx pgx.Tx) error { return got(s.UnnamedIssues(ctx, tx, project)) }},

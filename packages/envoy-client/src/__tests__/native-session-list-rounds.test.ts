@@ -213,10 +213,10 @@ describe("rule 11: a list that goes only for newer removals waits longer each ti
 });
 
 describe("rule 11: a removal of a newer list that each stored leaves standing", () => {
-  const heardOf = (listSeq: bigint, hasChange: boolean): Rig => {
+  const heardOf = (listSeq: bigint, hasChange: boolean, topics = ["T"]): Rig => {
     const rig = hasChange ? following() : idle();
     saveAll(rig);
-    hostDoesAll(beat(rig, { ...known(), list_seq: listSeq, ...off("T") }));
+    hostDoesAll(beat(rig, { ...known(), list_seq: listSeq, ...off(...topics) }));
     return rig;
   };
   test.each([true, false])(
@@ -227,6 +227,11 @@ describe("rule 11: a removal of a newer list that each stored leaves standing", 
       expect(times.length).toBeLessThanOrEqual(7);
     }
   );
+
+  test("also where the same save told another removal, which the first answer ends", () => {
+    const times = rounds(heardOf(3n, false, ["T", "U"]), () => stored(2, off("T")));
+    expect(times).toEqual([0, 0, 5, 15, 35, 65, 95]);
+  });
 
   test("it ends with the first stored of the list that named the removal", () => {
     const said: (readonly string[])[] = [];

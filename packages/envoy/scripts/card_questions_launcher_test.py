@@ -16,6 +16,17 @@ RUNTIME_SWITCH = "DISPATCH_TEST_HOOKS"
 EMBEDDER_OFF = "DISPATCH_TEST_EMBEDDER_OFF"
 FROZEN_SEARCH = "DISPATCH_TEST_GOING_FROZEN_SEARCH"
 FROZEN_SEARCH_FILE = "DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE"
+FIXTURE_DATABASE = "postgres://127.0.0.1/card_questions_fixture"
+FACTS = "/packages/envoy/internal/dispatch/store/storetest/facts/hand_written_rows.sql"
+ACCESSOR_READ = (
+    "select (to_regprocedure('public.artifact_version_text(uuid, integer)') "
+    "is not null)::text"
+)
+ONE_SOURCE_READ = (
+    "select t.name from unnest(array['refs_one_source_owed', "
+    "'refs_one_source_seed_owed', 'refs_one_source_seed_cursor']) as t(name)\n"
+    "       where to_regclass('public.' || t.name) is not null"
+)
 UNKNOWN_SETTINGS = (
     'envoy-dispatch: unknown subcommand "settings"; the subcommands are census, migrate, '
     "and envoy-dispatch with no argument serves\n"
@@ -57,7 +68,8 @@ PSQL = """\
 #!/bin/sh
 : >"${0%/*}/queried"
 [ -e "${0%/*}/accessor" ] || exit 1
-printf '%s\n' "$*" >>"${0%/*}/statements"
+printf '%s\\037' "$@" >>"${0%/*}/statements"
+printf '\\036' >>"${0%/*}/statements"
 case "$*" in *to_regprocedure*) echo true ;; esac
 """
 
@@ -143,7 +155,7 @@ class SuppliedBinaryTest(unittest.TestCase):
                 "PATH": os.pathsep.join([str(scratch), os.environ["PATH"]]),
                 "HOME": str(scratch),
                 "TMPDIR": str(scratch),
-                "DATABASE_URL": "postgres://127.0.0.1/card_questions_fixture",
+                "DATABASE_URL": FIXTURE_DATABASE,
             },
             cwd=scratch,
             stdin=subprocess.DEVNULL,
@@ -166,7 +178,13 @@ class SuppliedBinaryTest(unittest.TestCase):
             probed=environment("probed"),
             queried=(scratch / "queried").exists(),
             served=environment("served"),
-            statements=(scratch / "statements").read_text(encoding="utf-8").splitlines()
+            statements=[
+                call.split("\x1f")[:-1]
+                for call in (scratch / "statements")
+                .read_bytes()
+                .decode("utf-8")
+                .split("\x1e")[:-1]
+            ]
             if accessor
             else [],
             stdout=done.stdout,
@@ -255,9 +273,13 @@ class SuppliedBinaryTest(unittest.TestCase):
         )
         self.assertEqual(launched.code, 2, launched.output)
         self.assertIn("the corpus could not be loaded", launched.stdout)
-        *_, prepared, removed = launched.statements
-        self.assertIn("hand_written_rows.sql", prepared)
-        self.assertIn("drop schema by_hand cascade", removed)
+        one_source, accessor, prepared, removed = launched.statements
+        self.assertEqual({call[0] for call in launched.statements}, {FIXTURE_DATABASE})
+        self.assertEqual(one_source[-2:], ["-c", ONE_SOURCE_READ])
+        self.assertEqual(accessor[-2:], ["-c", ACCESSOR_READ])
+        self.assertEqual(prepared[-2], "-f")
+        self.assertTrue(prepared[-1].endswith(FACTS), prepared)
+        self.assertEqual(removed[-2:], ["-c", "drop schema by_hand cascade"])
 
     def test_a_running_server_is_asked_without_a_look_at_the_binary(self):
         asked = []

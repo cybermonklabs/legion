@@ -79,7 +79,7 @@ func layoutsEqual(a, b *Layout) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
-	return a.incremental == b.incremental && sameSlice(a.ends, b.ends) && sameSlice(a.flags, b.flags) &&
+	return a.reading == b.reading && a.incremental == b.incremental && sameSlice(a.ends, b.ends) && sameSlice(a.flags, b.flags) &&
 		sameSlice(a.charges, b.charges) && labelsEqual(a.labels, b.labels) && footnotesEqual(a.footnotes, b.footnotes)
 }
 
