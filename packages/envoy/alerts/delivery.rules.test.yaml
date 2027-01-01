@@ -1969,18 +1969,27 @@ tests:
         values: '0x40'
     promql_expr_test:
       - expr: 'sum(increase(envoy_catchup_calls_total{call="list"}[5m]))'
-        eval_time: 10m
+        eval_time: 5m
         exp_samples:
           - labels: '{}'
             value: 420
       - expr: 'sum(last_over_time(envoy_catchup_calls_total{call="list",outcome!~"ended|end_unavailable"}[5m]) unless envoy_catchup_calls_total{call="list",outcome!~"ended|end_unavailable"} offset 5m or increase(envoy_catchup_calls_total{call="list",outcome!~"ended|end_unavailable"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m]))'
-        eval_time: 10m
+        eval_time: 5m
         exp_samples:
           - labels: '{}'
             value: 20
     alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_catchup_lists_failed, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_catchup_lists_failed, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_catchup_lists_failed, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_catchup_lists_failed, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_catchup_lists_failed, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_catchup_lists_failed, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_catchup_lists_failed, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_catchup_lists_failed, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_catchup_lists_failed, exp_alerts: []}
       - {eval_time: 4m30s, alertname: envoy_catchup_lists_failed, exp_alerts: []}
-      - eval_time: 10m
+      - eval_time: 5m
         alertname: envoy_catchup_lists_failed
         exp_alerts:
           - exp_labels: {}
