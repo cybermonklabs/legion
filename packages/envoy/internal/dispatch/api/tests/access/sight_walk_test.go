@@ -68,7 +68,7 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v2/me/push":                                      "whether the caller's own browser takes pushes, no project's row",
 	"GET /api/v2/me/signins":                                   "the caller's own sign-ins and devices, no project's row",
 	"GET /api/v2/members":                                      "an administrator's alone: every other person, the control viewer among them, is refused 403 ADMIN_REQUIRED before anything is read, and a member is a person, no project's row",
-	"GET /api/v2/merge-bot/first-readiness":                    "the merge bot's first readiness of pull requests, which the walk's server does not record; TestMergeBotFirstReadinessPreservesTheFirstRankAndExpiredHistory holds that bob, who does not see PRIV, reads no rank of PRIV's issue",
+	"GET /api/internal/merges":                                 "the merge bot's first readiness of pull requests, which the walk's server does not record; TestMergeBotFirstReadinessPreservesTheFirstRankAndExpiredHistory holds that bob, who does not see PRIV, reads no rank of PRIV's issue",
 	"GET /api/v2/merge-bot/groups":                             "the merge bot's queue of pull requests, which the walk's server does not record; TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages holds it",
 	"GET /api/v2/merge-bot/journal":                            "the merge bot's journal of the units it landed, which the walk's server does not record; TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages holds it",
 	"GET /api/v2/merge-bot/shadow":                             "the merge bot's shadow queue of pull requests, which the walk's server does not record; TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages holds it",

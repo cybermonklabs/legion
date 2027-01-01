@@ -263,7 +263,7 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 					}
 				}
 				_ = json.NewEncoder(w).Encode(pulls)
-			case path == "/api/v2/merge-bot/first-readiness":
+			case path == "/api/internal/merges" && r.URL.Query().Get("kind") == "first_readiness":
 				query := r.URL.Query()
 				answer := map[string]any{"first_group_at": fixture.Groups[0].PassAt, "first_readiness": []any{}, "active_stagings": []any{}}
 				if query.Get("at") != "" {

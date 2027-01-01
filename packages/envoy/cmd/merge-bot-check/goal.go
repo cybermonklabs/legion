@@ -259,8 +259,8 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 		Group          *groupRecord  `json:"group_at"`
 		ActiveStagings []stagingRead `json:"active_stagings"`
 	}
-	if err := c.dispatchRead(ctx, "merge-bot/first-readiness", url.Values{
-		"repo": {o.repo}, "at": {r.From.Format(time.RFC3339Nano)},
+	if err := c.dispatchInternalRead(ctx, "merges", url.Values{
+		"kind": {"first_readiness"}, "repo": {o.repo}, "at": {r.From.Format(time.RFC3339Nano)},
 	}, &boundary); err != nil {
 		return err
 	}
@@ -320,8 +320,8 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 				goalFirstReadiness
 			} `json:"first_readiness"`
 		}
-		if err := c.dispatchRead(ctx, "merge-bot/first-readiness", url.Values{
-			"repo": {o.repo}, "numbers": {strings.Join(numbers, ",")},
+		if err := c.dispatchInternalRead(ctx, "merges", url.Values{
+			"kind": {"first_readiness"}, "repo": {o.repo}, "numbers": {strings.Join(numbers, ",")},
 		}, &answer); err != nil {
 			return err
 		}

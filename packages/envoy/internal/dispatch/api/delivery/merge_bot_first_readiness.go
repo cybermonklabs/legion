@@ -13,10 +13,30 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-type mergeBotFirstReadinessQuery struct {
+// MergesKindFirstReadiness is the kind of GET /api/internal/merges that reads the merge bot's record of
+// first readiness.
+const MergesKindFirstReadiness = "first_readiness"
+
+// MergesQuery is the query of GET /api/internal/merges. Kind names the record that the read answers;
+// each kind is one case of Merges.
+type MergesQuery struct {
+	Kind    string `query:"kind" required:"true" enum:"first_readiness"`
 	Repo    string `query:"repo" required:"true"`
 	Numbers string `query:"numbers"`
 	At      string `query:"at"`
+}
+
+// Merges is the handler of GET /api/internal/merges: it reads the kind of record that the query names.
+func Merges(s *core.Server) http.HandlerFunc {
+	server := &Server{Server: s}
+	return func(w http.ResponseWriter, r *http.Request) {
+		switch kind := core.V2Query[MergesQuery](r).Kind; kind {
+		case MergesKindFirstReadiness:
+			server.getMergeBotFirstReadiness(w, r)
+		default:
+			core.WriteError(w, r, apicode.InvalidQuery, "kind must be "+MergesKindFirstReadiness+", not "+strconv.Quote(kind))
+		}
+	}
 }
 
 type mergeBotFirstReadinessV2 struct {
@@ -32,7 +52,8 @@ type mergeBotFirstReadinessV2 struct {
 	HistoryIncomplete  bool            `json:"history_incomplete"`
 }
 
-type mergeBotFirstReadinessReportV2 struct {
+// MergeBotFirstReadinessReportV2 is the answer of GET /api/internal/merges?kind=first_readiness.
+type MergeBotFirstReadinessReportV2 struct {
 	FirstGroupAt   *time.Time                 `json:"first_group_at"`
 	FirstReadiness []mergeBotFirstReadinessV2 `json:"first_readiness" nullable:"false"`
 	GroupAt        *mergeBotGroupV2           `json:"group_at"`
@@ -48,7 +69,7 @@ func (s *Server) getMergeBotFirstReadiness(w http.ResponseWriter, r *http.Reques
 		core.WriteError(w, r, apicode.FeatureOff, "this Dispatch holds no merge bot records")
 		return
 	}
-	q := core.V2Query[mergeBotFirstReadinessQuery](r)
+	q := core.V2Query[MergesQuery](r)
 	repo, ok := parseReportRepo(w, r, q.Repo)
 	if !ok {
 		return
@@ -119,7 +140,7 @@ func (s *Server) getMergeBotFirstReadiness(w http.ResponseWriter, r *http.Reques
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	answer := mergeBotFirstReadinessReportV2{FirstGroupAt: firstAt, FirstReadiness: make([]mergeBotFirstReadinessV2, 0, len(rows)), ActiveStagings: []mergeBotStagingV2{}}
+	answer := MergeBotFirstReadinessReportV2{FirstGroupAt: firstAt, FirstReadiness: make([]mergeBotFirstReadinessV2, 0, len(rows)), ActiveStagings: []mergeBotStagingV2{}}
 	visibleRank := func(number int, rank *mergewindow.DeliveryRank) *mergeBotRankV2 {
 		if rank == nil {
 			return nil

@@ -15,9 +15,6 @@ func mergeBotTourSteps() []TourStep {
 	day := func(*testing.T, *RouteTour) TourRequest {
 		return TourRequest{Query: url.Values{"repo": {"cybermonklabs/legion"}, "day": {time.Now().UTC().Format(time.DateOnly)}}, As: TourPerson("alice")}
 	}
-	readiness := func(*testing.T, *RouteTour) TourRequest {
-		return TourRequest{Query: url.Values{"repo": {"cybermonklabs/legion"}, "numbers": {"1"}}, As: TourPerson("alice")}
-	}
 	shadow := func(t *testing.T, tour *RouteTour) TourRequest {
 		serveTourWindow(t, tour)
 		return day(t, tour)
@@ -28,7 +25,6 @@ func mergeBotTourSteps() []TourStep {
 		return request
 	}
 	return []TourStep{
-		{Method: http.MethodGet, Pattern: "/merge-bot/first-readiness", Status: http.StatusOK, Setup: readiness},
 		{Method: http.MethodGet, Pattern: "/merge-bot/groups", Status: http.StatusOK, Setup: day},
 		{Method: http.MethodGet, Pattern: "/merge-bot/staging", Status: http.StatusOK, Setup: day},
 		{Method: http.MethodGet, Pattern: "/merge-bot/journal", Status: http.StatusOK, Setup: day},
