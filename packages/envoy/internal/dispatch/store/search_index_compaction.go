@@ -20,10 +20,16 @@ import (
 // SearchIndexStepTimeout is the statement_timeout of a step of the search index compaction
 // (CompactSearchIndex), its lock waits included, in place of the role's default
 // (RoleStatementTimeout), which would end a long join. A join that is ended starts again from the
-// beginning. The limit stays under pgmigrate.IndexBuildLockTimeout, because a step holds a
-// snapshot and a concurrent index build of any table waits for every older snapshot no longer than
-// that. The minute between the two is for the clean-up: a step that its limit ends gives back the
-// pages it wrote before its transaction ends.
+// beginning.
+//
+// The limit is a minute shorter than pgmigrate.IndexBuildLockTimeout, because a step holds a snapshot,
+// a concurrent index build of any table waits for every older snapshot, and most builds give up after
+// that time. The minute is for the clean-up: a step that its limit ends gives back the pages it wrote
+// before its transaction ends. README.md ("Joins of the bm25 indexes' segments") says how long each
+// kind of build waits, and why a whole step can last longer than this limit.
+//
+// A step has no transaction_timeout, which would end a session inside a join too, and the pages that
+// the join had written would be lost to the index until a REINDEX.
 const SearchIndexStepTimeout = 4 * time.Minute
 
 // SearchIndexStepLockTimeout bounds each lock wait of a step, of which two matter.
@@ -40,14 +46,6 @@ const SearchIndexStepTimeout = 4 * time.Minute
 // an ANALYZE spills too as it cleans the index up, and an automatic one that a step waits for there
 // can be ended: no look can see it coming when the step begins.
 const SearchIndexStepLockTimeout = 40 * time.Second
-
-// SearchIndexStepIdleTimeout is how long a step's session may sit idle inside its transaction,
-// between two of its statements, before PostgreSQL ends the session. A process that freezes there,
-// or loses its network, would otherwise keep the lease of the steps, and no process could join. It
-// covers those gaps alone: a session that joins, or waits for a lock, is not idle. A
-// transaction_timeout would end a session inside a join too, and the pages that the join had
-// written would be lost to the index until a REINDEX.
-const SearchIndexStepIdleTimeout = 30 * time.Second
 
 // SearchIndexStepApplicationName is the application_name of a step's transaction, and of nothing
 // else. pg_stat_activity shows a running step by it, and the reads that wait for the open
@@ -76,34 +74,43 @@ var ErrSearchIndexStepBesideVacuum = errors.New("a VACUUM of search_items works 
 // than a quarter past its lock timeout had worked before it waited.
 var ErrSearchIndexStepCut = errors.New("a search index compaction step was cut off and lost its join")
 
-// SearchIndexLevels is one bm25 index of search_items: its name, and its segments at each level (nil
-// for an index that is not valid, ready and live).
+// SearchIndexLevels is one bm25 index of search_items: its name, and its segments at each level.
 type SearchIndexLevels struct {
 	Index  string
 	Levels []int32
 }
 
-const searchIndexLevelsQuery = `
-	select c.relname,
-	       case when ` + searchIndexReadable + ` then bm25_level_counts(c.oid::regclass) end
+const searchIndexNamesQuery = `
+	select c.relname
 	  from pg_index i
 	  join pg_class c on c.oid = i.indexrelid
 	  join pg_am a on a.oid = c.relam
-	 where i.indrelid = 'search_items'::regclass and a.amname = 'bm25'
+	 where i.indrelid = 'search_items'::regclass and a.amname = 'bm25' and ` + searchIndexReadable + `
 	 order by c.relname`
 
-// SearchIndexLevels reads every bm25 index of search_items, in the order of their names. It reads one
-// page of each. It needs the extension pg_textsearch (RankerBM25).
-func (s *Store) SearchIndexLevels(ctx context.Context) ([]SearchIndexLevels, error) {
-	rows, err := s.Pool.Query(ctx, searchIndexLevelsQuery)
+// SearchIndexNames reads the names of the bm25 indexes of search_items that are valid, ready and live,
+// in their order.
+func (s *Store) SearchIndexNames(ctx context.Context) ([]string, error) {
+	rows, err := s.Pool.Query(ctx, searchIndexNamesQuery)
 	if err != nil {
 		return nil, fmt.Errorf("read the bm25 indexes of search_items: %w", err)
 	}
-	levels, err := pgx.CollectRows(rows, pgx.RowToStructByPos[SearchIndexLevels])
+	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
 		return nil, fmt.Errorf("read the bm25 indexes of search_items: %w", err)
 	}
-	return levels, nil
+	return names, nil
+}
+
+// SearchIndexLevels counts the segments of the bm25 index of search_items named index. It reads one
+// page of the index. Each index has a statement of its own, so one that cannot be counted hides the
+// counts of no other.
+func (s *Store) SearchIndexLevels(ctx context.Context, index string) (SearchIndexLevels, error) {
+	read := SearchIndexLevels{Index: index}
+	if err := s.Pool.QueryRow(ctx, searchIndexLevelCountsQuery, index).Scan(&read.Levels); err != nil {
+		return read, fmt.Errorf("count the segments of %s: %w", index, err)
+	}
+	return read, nil
 }
 
 // SearchIndexOwesJoin is whether a step would join segments of the bm25 index of search_items named
@@ -209,10 +216,8 @@ func (s *Store) CompactSearchIndex(ctx context.Context, index string) (step Sear
 
 func (s *Store) beginSearchIndexStep(ctx context.Context, index string) (tx pgx.Tx, lockTimeout time.Duration, err error) {
 	lockTimeout = cmp.Or(s.searchIndexStepLockTimeout, SearchIndexStepLockTimeout)
-	idleTimeout := cmp.Or(s.searchIndexStepIdleTimeout, SearchIndexStepIdleTimeout)
 	tx, err = s.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: "begin; set local application_name = " + QuoteLiteral(SearchIndexStepApplicationName) +
 		"; " + StatementTimeoutSetting(cmp.Or(s.searchIndexStepTimeout, SearchIndexStepTimeout)) +
-		"; set local " + idleTransactionSetting + " = " + strconv.FormatInt(AtLeastMilliseconds(idleTimeout), 10) +
 		"; set local lock_timeout = " + strconv.FormatInt(AtLeastMilliseconds(lockTimeout), 10)})
 	if err != nil {
 		return nil, lockTimeout, fmt.Errorf("begin a step of %s: %w", index, err)

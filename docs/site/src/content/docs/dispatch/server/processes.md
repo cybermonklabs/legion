@@ -63,7 +63,9 @@ Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messa
   The same job writes the keyword indexes out of their memory under that lease, and then clears `search_items_unwritten`, the notes of the rows that were only there ([the rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
   A process that finds the lease held waits for its next poll, so no process has to stop for another to take over.
   A process that stops in order ends its step, whose join then starts again from the beginning.
-  If a process is killed in a step, PostgreSQL runs the step to its end, at most 4 minutes, and the join stands.
+  A process that is killed in a step before it has sent the join to PostgreSQL leaves nothing joined.
+  If it is killed after that, PostgreSQL goes on with the join, which stands only if PostgreSQL finishes it within the step's 4 minutes.
+  Otherwise the join starts again from the beginning.
 
 - With `DISPATCH_SEARCH_KEYWORD_LIST=one`, one `worker` process reads the pages of `search_items` into the memory of the database's machine after each start of the database (`search pages warm-up`), under the lease `search-pages-warm`.
   It holds one connection of the shared pool while it reads.

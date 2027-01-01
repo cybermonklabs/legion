@@ -284,9 +284,8 @@ var WritingClientBackend = ClientBackend + `
           and (a.application_name = '` + MaintenanceIndexBuildApplication + `' and k.objsubid = 1
                and k.classid = ` + strconv.FormatInt(MeaningGraphBuildsKey>>32, 10) + `::oid
                and k.objid = ` + strconv.FormatInt(MeaningGraphBuildsKey&0xffffffff, 10) + `::oid
-            or a.application_name = '` + SearchIndexStepApplicationName + `' and k.objsubid = 2
-               and k.classid = ` + strconv.Itoa(int(duty.LeaseNamespace)) + `::oid
-               and k.objid = hashtext('` + searchIndexCompactionLease + `')::oid))`
+            or a.application_name = '` + SearchIndexStepApplicationName + `'
+               and ` + duty.LeaseHeldCondition("k", QuoteLiteral(searchIndexCompactionLease)) + `))`
 
 // textVersionsOpenWritersQuery reads, over the other backends of this database that can write an
 // event, the oldest start of a transaction whose start it can read, and whether one is in a
