@@ -17,11 +17,11 @@ var RoutePatchV1MessagesId = core.DeclareRoute(core.RouteDecl{
 		"\n\n" +
 		"PATCH /api/v2/messages/{id} succeeds this route and uses the same edit. The v2 route gives 404 " +
 		"MESSAGE_NOT_FOUND for a missing message.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).editMessage(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).editMessage(arg0, arg1)
 	},
-	Reread: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 string, arg3 int, arg4 []byte) {
-		(&Server{Server: apiMoveServer}).rereadMessage(arg0, arg1, arg2, arg3, arg4)
+	Reread: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 string, arg3 int, arg4 []byte) {
+		(&Server{Server: s}).rereadMessage(arg0, arg1, arg2, arg3, arg4)
 	},
 	Successor:  core.SuccessorIs(http.MethodPatch, "/messages/{id}"),
 	WriteClass: core.ScopeProjectForAPI,
