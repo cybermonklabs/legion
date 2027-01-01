@@ -127,7 +127,7 @@ func TestAnInstalledParentsPullRequestIsReadFromTheParentWithItsToken(t *testing
 	if head := pulls.Heads[0]; head.Repo != forkRepo || creditedTo(head.IssueKey) != issue || head.AttributionSource != string(sourceCommitMessage) || !head.AttributionComplete {
 		t.Fatalf("the head read for the restricted reader = %+v; want a complete head under %s, %s's by its commit trailer", head, forkRepo, issue)
 	}
-	if written, err := StoreCommitPulls(requestCtx, requests, events.NewBroker(), pulls); err != nil || written != 1 {
+	if written, err := StoreCommitPulls(requestCtx, requests, events.NewBroker(), pulls, StoredCommitPulls{}); err != nil || written != 1 {
 		t.Fatalf("store the restricted reader's pull request: %d rows, %v; want one and no error", written, err)
 	}
 	storedHead, stored := readParentRow(t, ctx, pool, forkRepo, 22416)

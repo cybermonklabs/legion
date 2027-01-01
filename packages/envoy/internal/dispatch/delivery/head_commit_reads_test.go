@@ -321,10 +321,10 @@ func TestARequestAnswersAndStoresTheOwnersAttribution(t *testing.T) {
 			if head := pulls.Heads[0]; creditedTo(head.IssueKey) != row.issue || head.AttributionSource != string(row.source) || head.AttributionComplete != row.complete {
 				t.Fatalf("the head the request answers with = %+v; want issue %q by %s, complete %v", head, row.issue, row.source, row.complete)
 			}
-			if written, err := StoreCommitPulls(readCtx, requests, events.NewBroker(), pulls); !errors.Is(err, store.ErrOwnerRuleNotDeclared) || written != 0 {
+			if written, err := StoreCommitPulls(readCtx, requests, events.NewBroker(), pulls, StoredCommitPulls{}); !errors.Is(err, store.ErrOwnerRuleNotDeclared) || written != 0 {
 				t.Fatalf("store the head under the attribution read's rule alone: %d rows, %v; want none and %v", written, err, store.ErrOwnerRuleNotDeclared)
 			}
-			if written, err := StoreCommitPulls(storeCtx, requests, events.NewBroker(), pulls); err != nil || written != 1 {
+			if written, err := StoreCommitPulls(storeCtx, requests, events.NewBroker(), pulls, StoredCommitPulls{}); err != nil || written != 1 {
 				t.Fatalf("store the owner's head: %d rows, %v; want one and no error", written, err)
 			}
 			head := readHead(t, ctx, pool, gadgetsRepo, number)
