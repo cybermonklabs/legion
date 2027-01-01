@@ -100,6 +100,7 @@ function pressesIn(queryClient: QueryClient): Presses {
   const note = (act: Act): void => {
     const { run } = presses;
     presses.down = act;
+    if ("x" in act) presses.fading = presses.held !== undefined;
     if (run?.acts.some((known) => isSameAct(known, act)) === true) {
       run.acts = [act, ...run.acts];
       return;
@@ -108,8 +109,6 @@ function pressesIn(queryClient: QueryClient): Presses {
     presses.sent = undefined;
     presses.fading = presses.held !== undefined;
   };
-  // A press elsewhere ends the held line only after the press's own handlers ran: a press that
-  // is held again keeps the same words, so the line neither blinks nor is read out twice.
   const settle = (): void => {
     if (presses.fading === true) showHeld(presses, undefined);
   };
@@ -228,7 +227,12 @@ function useItemPresses(item: string, held = false, version?: string | null) {
         run !== undefined && run === by && now - at < SECOND_PRESS_MS;
       if (within(came.current) || within(freed.current)) return "came";
       if (sent === undefined || now - sent.at >= SECOND_PRESS_MS) return undefined;
-      return namesIt && sent.item === item && sent.version !== named.current ? "version" : "came";
+      return namesIt &&
+        sent.action !== undefined &&
+        sent.item === item &&
+        sent.version !== named.current
+        ? "version"
+        : "came";
     };
     const isSecond = (action?: PressAction): boolean => {
       const because = heldBecause(action);

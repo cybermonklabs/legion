@@ -280,6 +280,41 @@ test("a key or another item in the card takes the held words away", async () => 
   expect(heldWords("third").textContent).toBe("");
 });
 
+test("a tap beside a held tap takes the line away, and the held tap repeated keeps it in the page", async () => {
+  const { show } = onePlace();
+  await tap("Answer first");
+  show("second");
+  await tick(300);
+  await tap("Answer second");
+  expect(heldWords("second")).toHaveTextContent("answer came");
+  const shown: string[] = [];
+  const watch = new MutationObserver(() => shown.push(heldWords("second").textContent ?? ""));
+  watch.observe(heldWords("second"), { characterData: true, childList: true, subtree: true });
+  await tick(100);
+  await tap("Answer second");
+  watch.disconnect();
+  expect(shown).toEqual([]);
+  expect(heldWords("second")).toHaveTextContent("answer came");
+
+  await tapNear();
+  expect(heldWords("second").textContent).toBe("");
+});
+
+test("a press held in the second after a send lands on an item opened again does not claim a new version", async () => {
+  const { landing, sent, show } = onePlace(undefined, "v4");
+  await press("Answer first");
+  show(undefined);
+  await tick(1_500);
+  await pressBeside(SPOT.clientX + 10);
+  show("first");
+  await tick(1_200);
+  act(() => landing.get("first")?.());
+  await tick(300);
+  await press("Answer first");
+  expect(sent).toEqual(["first v4"]);
+  expect(heldWords("first")).toHaveTextContent("answer came");
+});
+
 test.each([
   ["appeared", "mouse", press],
   ["appeared", "Enter key", enterOn],
