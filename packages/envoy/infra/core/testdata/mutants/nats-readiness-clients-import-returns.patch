@@ -5,11 +5,11 @@
 # must fail: TestTheDeclaredStepsPass
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -271,6 +271,7 @@
+@@ -277,6 +277,7 @@
  				}
  			}
  		}
 +		b.service(holder(kvStream+native.FanoutBucket), ClientsAccount, jsAPI+"DIRECT.GET."+kvStream+native.FanoutBucket+"."+kvKeys+native.FanoutBucket+"."+bus.FanoutReadinessKey, Response{})
- 		for _, read := range natsgrant.DispatchControlReads() {
- 			b.service(holder(topology.ControlStream), ClientsAccount, read, Response{})
+ 		for _, read := range natsgrant.KVRead(native.PresenceBucket) {
+ 			b.service(holder(kvStream+native.PresenceBucket), ClientsAccount, read, Response{})
  		}
