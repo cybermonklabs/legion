@@ -183,11 +183,6 @@ func probeEach(ctx context.Context, ids []string, probe func(ctx context.Context
 }
 
 func listedWithoutEntry(ctx context.Context, d *listenerDeps, records session.KnownLook, hold *privateHold, held map[string][]string, query listenerwire.SessionsQuery, gone []session.ListEntry, listed []listenerwire.SessionInfo) ([]listenerwire.SessionInfo, error) {
-	type candidate struct {
-		info     listenerwire.StoppedSessionInfo
-		roles    []string
-		unjudged error
-	}
 	shownRecords := map[string]session.KnownSession{}
 	entries := map[string]session.SessionEntry{}
 	probed := make([]string, 0, len(gone))
@@ -212,18 +207,10 @@ func listedWithoutEntry(ctx context.Context, d *listenerDeps, records session.Kn
 	if err != nil {
 		return nil, err
 	}
-	candidates := map[string]candidate{}
 	probed = slices.DeleteFunc(probed, func(id string) bool {
-		record := shownRecords[id]
-		if query.Dir != "" || !strings.Contains(record.Title, query.Title) {
-			return true
-		}
-		var each candidate
-		if each.info, each.unjudged = recordedSession(hold, id, entries[id], record, ""); each.unjudged == nil {
-			each.roles, each.unjudged = hold.roles(held[id])
-		}
-		candidates[id] = each
-		return each.unjudged == nil && !sessionSelected(query, session.ListEntry{SessionID: id, SessionEntry: session.SessionEntry{Title: record.Title}})
+		title := shownRecords[id].Title
+		return query.Dir != "" || !strings.Contains(title, query.Title) ||
+			!sessionSelected(query, session.ListEntry{SessionID: id, SessionEntry: session.SessionEntry{Title: title}})
 	})
 	probeCtx, cancel := d.clk().WithTimeout(ctx, connectionProbeTimeout)
 	defer cancel()
@@ -233,10 +220,7 @@ func listedWithoutEntry(ctx context.Context, d *listenerDeps, records session.Kn
 	rows := listed
 	for i, id := range probed {
 		verdict := judgeSession(sessionReading{heard: heard[i]})
-		if verdict == sessionUnread {
-			return nil, &sessionUnreadError{sessionID: id, err: errs[i]}
-		}
-		if heard[i] != relayUnprobed && !verdict.runs() {
+		if verdict != sessionUnread && heard[i] != relayUnprobed && !verdict.runs() {
 			continue
 		}
 		hidden, err := hold.hidesSession(d.sessions, d.known, id)
@@ -246,18 +230,25 @@ func listedWithoutEntry(ctx context.Context, d *listenerDeps, records session.Kn
 		if hidden {
 			continue
 		}
-		each := candidates[id]
-		if each.unjudged != nil {
-			return nil, each.unjudged
+		if verdict == sessionUnread {
+			return nil, &sessionUnreadError{sessionID: id, err: errs[i]}
+		}
+		info, err := recordedSession(hold, id, entries[id], shownRecords[id], "")
+		if err != nil {
+			return nil, err
+		}
+		roles, err := hold.roles(held[id])
+		if err != nil {
+			return nil, err
 		}
 		rows = append(rows, listenerwire.SessionInfo{
 			SessionID:    id,
 			State:        session.Unresponsive,
-			Title:        each.info.Title,
-			Capabilities: each.info.Capabilities,
-			Topics:       each.info.Topics,
-			Roles:        append([]string{}, each.roles...),
-			LastSeen:     each.info.LastSeen,
+			Title:        info.Title,
+			Capabilities: info.Capabilities,
+			Topics:       info.Topics,
+			Roles:        append([]string{}, roles...),
+			LastSeen:     info.LastSeen,
 			FromRecord:   true,
 		})
 	}
