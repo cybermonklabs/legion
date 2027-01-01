@@ -96,8 +96,8 @@ type KeptToken struct {
 // At most identityCacheEntries entries are held, the least recently used dropped first. Every
 // method takes the cache's lock, so one cache serves every goroutine of a process. A nil *Cache
 // keeps nothing: every lookup misses, every keep and drop does nothing, every take of a token's
-// use is true and every read runs on its own, which is a server built with
-// api.DepsInput.IdentityCacheOff, and an identity built with no Cache.
+// use is true and every read runs on its own, which is a server whose Deps.IdentityCache is nil,
+// and an identity built with no Cache.
 type Cache struct {
 	clock clock.Clock
 	log   *slog.Logger

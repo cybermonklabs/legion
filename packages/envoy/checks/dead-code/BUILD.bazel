@@ -51,22 +51,14 @@ _PENDING = [
     "internal/dispatch/store",
     "internal/dispatch/store/advisorystore",
     "internal/dispatch/store/internal/sqlclass",
-    "internal/dispatch/store/sqlstate",
     # keep: pmdoc
     # keep: refs
-    "internal/dispatch/graphcensus",
-    "internal/dispatch/inbox",
     "internal/dispatch/model",
-    "internal/dispatch/refs",
     # keep: mergewindow
     "internal/dispatch/mergebot",
-    "internal/dispatch/mergewindow",
-    "internal/dispatch/mergewindow/conflicts",
     # keep: server-command
     "cmd/dispatch",
     "internal/dispatch/routes",
-    # keep: docs
-    "internal/dispatch/docs",
     # keep: api
     "internal/dispatch/api",
     "internal/dispatch/api/access",

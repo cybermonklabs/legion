@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -136,7 +137,7 @@ func TestTaskBootReadsAnIssueThatArrivedAfterTheRosterCut(t *testing.T) {
 	defer release()
 	cutoverBoard(r, func(w http.ResponseWriter, req *http.Request) bool {
 		switch {
-		case req.Method == http.MethodGet && req.URL.Path == "/api/v1/issues":
+		case req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues":
 			listOnce.Do(func() { close(listEntered) })
 			select {
 			case <-releaseList:
@@ -144,7 +145,7 @@ func TestTaskBootReadsAnIssueThatArrivedAfterTheRosterCut(t *testing.T) {
 				return true
 			}
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte("[]"))
+			_ = json.NewEncoder(w).Encode(dispatchtest.Page(req.URL.Query(), []any{}))
 			return true
 		case cutoverSnapshot(req, key):
 			writeCutoverSnapshot(t, w, r.cfg.Project, key, arrived.Seq)

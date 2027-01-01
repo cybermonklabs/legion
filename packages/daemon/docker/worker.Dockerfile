@@ -7,7 +7,7 @@ ARG JJ_TOOL=github:sjawhar/jj@0.48.0-sami.20261222-110855
 
 ARG GH_TOOL=gh@2.98.0
 ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
-ARG OMP_SHA256=8d360dad86906b95c3c19adfc39e4a98e7cbf365f27d0772e519df52598585b6
+ARG OMP_SHA256=fbc9e0361cd3f8f0b3223b0420b06d8a1fdaeafe11d29387d7432ac82fff7fc7
 
 ARG JJ_SHA256=2928a06abb81dbb1924b992792789f3b6851dd2d191fadba4852a9b05c1bdd3f
 
@@ -159,8 +159,9 @@ RUN contract="$(bash /repo/scripts/daemon-contract.sh)" \
     && rm -f ./*.tgz && bun pm pack \
     && mkdir -p /out/pi-legion \
     && tar xzf ./*.tgz -C /out/pi-legion --strip-components=1
+ARG PI_DISPATCH_VERSION
 WORKDIR /repo/plugins/pi-dispatch
-RUN jq '.omp.extensions = ["dist/extension.js"]' package.json > tmp.json \
+RUN jq --arg v "$PI_DISPATCH_VERSION" '(if $v != "" then .version = $v else . end) | .omp.extensions = ["dist/extension.js"]' package.json > tmp.json \
     && mv tmp.json package.json \
     && rm -f ./*.tgz && bun pm pack \
     && mkdir -p /out/pi-dispatch \
@@ -313,6 +314,7 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
 FROM go-base AS go-modules
 ENV GOMODCACHE=/gomodcache
 COPY go.work go.work.sum ./
+COPY packages/atefake/go.mod packages/atefake/go.sum packages/atefake/
 COPY packages/daemon/go.mod packages/daemon/go.sum packages/daemon/
 COPY packages/envoy/go.mod packages/envoy/go.sum packages/envoy/
 COPY packages/daemon/stockgit/go.mod packages/daemon/stockgit/
@@ -731,9 +733,14 @@ RUN sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/debian.s
     && apt-get -o APT::Update::Error-Mode=any update \
     && apt-get install -y --no-install-recommends build-essential dpkg-dev gettext \
       libcurl4-gnutls-dev libexpat1-dev libpcre2-dev zlib1g-dev
-RUN --mount=type=bind,source=packages/daemon/docker/virtual-git,target=/tmp/virtual-git \
+RUN --mount=type=bind,source=packages/daemon/docker/virtual-git/build.sh,target=/tmp/virtual-git/build.sh \
+    --mount=type=bind,source=packages/daemon/docker/virtual-git/promised-cache-tree.patch,target=/tmp/virtual-git/promised-cache-tree.patch \
     sh /tmp/virtual-git/build.sh /tmp/virtual-git/promised-cache-tree.patch /out \
     && rm -rf /build/virtual-git /var/lib/apt/lists/*
+WORKDIR /
+ARG LEGION_REVISION
+RUN --mount=type=bind,source=packages/daemon/docker/virtual-git/source.sh,target=/tmp/virtual-git-source.sh \
+    sh /tmp/virtual-git-source.sh "$LEGION_REVISION" /out
 
 FROM tar-checked AS tar-stressed
 RUN --mount=type=bind,from=runtime-base,source=/var/lib/dpkg/status,target=/tmp/debian-status \
@@ -820,6 +827,7 @@ ARG AZURE_CLI_PYTHON_VERSION
 ARG TAR_VERSION
 ARG TAR_ORIG_SHA256
 ARG TAR_DEBIAN_SHA256
+ARG LEGION_REVISION
 COPY packages/daemon/docker/azure-cli/requirements.in packages/daemon/docker/azure-cli/requirements.txt /in/azure-cli/
 COPY scripts/assemble-third-party-notices.sh /usr/local/bin/
 COPY --from=debian-packages /debian-packages /in/debian-packages
@@ -865,8 +873,8 @@ RUN set -eu; mkdir -p /out; . /in/tags.env; \
     set -- /in/tar-licenses/libacl-*-COPYING.LGPL; \
     [ "$#" -eq 1 ] || { echo "notices: /in/tar-licenses holds $# libacl licences, not one" >&2; exit 1; }; \
     acl_license=$1; acl_version=${1##*/libacl-}; acl_version=${acl_version%-COPYING.LGPL}; \
-    printf '/usr/bin/tar is GNU tar, which this image builds from the Ubuntu tar source package %s\n(https://launchpad.net/ubuntu/+source/tar/%s) and these two files of it, each checked against its SHA-256:\n\n  tar_%s.orig.tar.xz  %s\n  tar_%s.debian.tar.xz  %s\n\nLaunchpad serves each at https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/tar/%s/<file>. The build\napplies the patches that debian/patches/series of that source lists, in its order, then the patches under\npackages/daemon/docker/tar/patches, and builds tar as the tar stage of packages/daemon/docker/worker.Dockerfile\nsays, linked statically with musl and libacl, whose sections follow this one. The patches and that Dockerfile\nare in https://github.com/cybermonklabs/legion at the commit that the org.opencontainers.image.revision label of\nthis image names. GNU tar is under the GNU General Public License, version 3 or later; the COPYING of that\nsource follows.\n\n' \
-      "$TAR_VERSION" "$TAR_VERSION" "${TAR_VERSION%-*}" "$TAR_ORIG_SHA256" "$TAR_VERSION" "$TAR_DEBIAN_SHA256" "$TAR_VERSION" > /in/tar-source; \
+    printf '/usr/bin/tar is GNU tar, which this image builds from the Ubuntu tar source package %s\n(https://launchpad.net/ubuntu/+source/tar/%s) and these two files of it, each checked against its SHA-256:\n\n  tar_%s.orig.tar.xz  %s\n  tar_%s.debian.tar.xz  %s\n\nLaunchpad serves each at https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/tar/%s/<file>. The build\napplies the patches that debian/patches/series of that source lists, in its order, then the patches under\npackages/daemon/docker/tar/patches, and builds tar as the tar stage of packages/daemon/docker/worker.Dockerfile\nsays, linked statically with musl and libacl, whose sections follow this one. The patches and that Dockerfile\nare in https://github.com/cybermonklabs/legion at commit %s.\nGNU tar is under the GNU General Public License, version 3 or later; the COPYING of that source follows.\n\n' \
+      "$TAR_VERSION" "$TAR_VERSION" "${TAR_VERSION%-*}" "$TAR_ORIG_SHA256" "$TAR_VERSION" "$TAR_DEBIAN_SHA256" "$TAR_VERSION" "$LEGION_REVISION" > /in/tar-source; \
     cat "/in/tar-licenses/tar-${TAR_VERSION}-COPYING" >> /in/tar-source; \
     assemble-third-party-notices.sh /out/THIRD_PARTY_NOTICES \
       "Third-party software in the Legion worker image, with the license of each piece. Legion's own code is under the Apache License 2.0. The Debian packages the image installs, listed in the first section below, carry their terms in /usr/share/doc/<package>/copyright. /usr/bin/tar is not the binary of the Debian package tar, which that list still names: it is GNU tar, which this image builds from Ubuntu's tar source package and links statically with musl and libacl. Its section and theirs, next after that list, give their licenses and where that source is. The image ships only a chromium launcher and a download pin, not Chrome: a running pod fetches Chrome for Testing on first browser use. The downloaded browser's ABOUT and chrome://credits page stay with that runtime installation, not in these image notices. The CodeGraph plugin is patched (the patch is in /opt/omp-plugins/patches) and keeps its MIT license at /opt/omp-plugins/node_modules/@bopstack/pi-codegraph/LICENSE. npm packages installed unmodified carry their own license files beside them: the plugin's dependencies under /opt/omp-plugins/node_modules, the CodeGraph CLI's dependencies under /opt/codegraph/lib/node_modules, and the language servers under /opt/language-servers/node_modules, and the ACP adapter for Claude Code with the SDKs it runs under /opt/legion/claude-code-acp/node_modules (their sections below). azure-cli's Python distributions carry their own license files in their *.dist-info directories under /opt/azure-cli/env, where a wheel ships one (azure-cli's sections below)." \
@@ -939,7 +947,13 @@ RUN set -eu; mkdir -p /out; . /in/tags.env; \
       "pyright: the LICENSE of the typeshed stubs it bundles, /opt/language-servers/node_modules/pyright/dist/typeshed-fallback" /in/pyright-typeshed-LICENSE \
       "claude-agent-acp ${acp_version}, /opt/legion/claude-code-acp/node_modules/@agentclientprotocol/claude-agent-acp: the LICENSE its npm package ships" /in/claude-agent-acp-LICENSE \
       "Agent Client Protocol SDK, /opt/legion/claude-code-acp/node_modules/@agentclientprotocol/sdk, which that adapter speaks: the LICENSE its npm package ships" /in/acp-sdk-LICENSE \
-      "Claude Agent SDK, /opt/legion/claude-code-acp/node_modules/@anthropic-ai/claude-agent-sdk, which that adapter runs Claude Code through: the LICENSE.md its npm package ships" /in/claude-agent-sdk-LICENSE.md
+      "Claude Agent SDK, /opt/legion/claude-code-acp/node_modules/@anthropic-ai/claude-agent-sdk, which that adapter runs Claude Code through: the LICENSE.md its npm package ships" /in/claude-agent-sdk-LICENSE.md; \
+    for line in "https://github.com/cybermonklabs/legion at commit ${LEGION_REVISION}." "are in https://github.com/cybermonklabs/legion at commit ${LEGION_REVISION}."; do \
+      grep -Fqx "$line" /out/THIRD_PARTY_NOTICES || { echo "notices: no line of /out/THIRD_PARTY_NOTICES reads: $line" >&2; exit 1; }; \
+    done; \
+    if grep -Fn org.opencontainers.image.revision /out/THIRD_PARTY_NOTICES >&2; then \
+      echo "notices: name the Legion commit, not a label of this image, which an image built FROM it replaces" >&2; exit 1; \
+    fi
 
 FROM runtime-base AS webkit-check
 RUN install -d -m 0755 -o 1000 -g 1000 /out
@@ -1113,7 +1127,8 @@ RUN install -m 0444 -o root -g root /dev/null /var/run/legion/testpg.log
 RUN /usr/bin/git config --system core.packedGitWindowSize 32m \
     && /usr/bin/git config --system core.packedGitLimit 256m \
     && /usr/bin/git config --system pack.windowMemory 64m \
-    && /usr/bin/git config --system core.deltaBaseCacheLimit 64m
+    && /usr/bin/git config --system core.deltaBaseCacheLimit 64m \
+    && /usr/bin/git config --system core.preloadIndex false
 RUN rm -f /opt/codegraph/node \
     && ln -s /opt/node/bin/node /opt/codegraph/node
 ENV OMP_PROFILE=legion \
@@ -1201,7 +1216,6 @@ RUN --mount=type=bind,from=webkit-check,source=/out,target=/tmp/webkit-check \
       "webkit: Playwright "*) ;; \
       *) echo "the webkit-check stage's marker does not start with 'webkit: Playwright '" >&2; exit 1 ;; \
     esac
-COPY --from=notices /out/THIRD_PARTY_NOTICES /usr/share/doc/legion/THIRD_PARTY_NOTICES
 COPY --from=plugin /out/pi-envoy /opt/legion/pi-envoy
 COPY --from=plugin /out/pi-dispatch /opt/legion/pi-dispatch
 COPY --from=plugin /out/pi-legion /opt/legion/pi-legion
@@ -1254,6 +1268,7 @@ COPY --from=go /out/agent-secrets /opt/legion/bin/agent-secrets
 COPY --from=go /out/legion-carry /opt/legion/bin/legion-carry
 COPY --from=go-tools /out/buildozer /out/buildifier /opt/legion/bin/
 COPY --from=plugin-deps --chmod=0755 /out/biome /opt/legion/bin/biome
+COPY --from=notices /out/THIRD_PARTY_NOTICES /usr/share/doc/legion/THIRD_PARTY_NOTICES
 COPY --from=virtual-git /out/opt/legion/virtual-git /opt/legion/virtual-git
 RUN --mount=type=bind,source=packages/daemon/docker/virtual-git/check.sh,target=/tmp/virtual-git-check.sh \
     set -eu; \
@@ -1286,14 +1301,14 @@ RUN --mount=type=bind,source=packages/daemon/docker/legion-carry-check/check.sh,
 ARG BAZEL_VERSION
 ARG LEGION_REVISION
 ARG LEGION_CONTRACT_ORDER
+ARG ROLE_RULES=2
+LABEL org.cybermonklabs.envoy.role-rules=${ROLE_RULES}
 ARG PI_LEGION_VERSION
 ARG PI_ENVOY_VERSION
 USER root
-RUN if printf '%s\n' "$LEGION_REVISION" | grep -Eqx '[0-9a-f]{40}'; then \
-      for dir in /opt/legion/pi-envoy/dist /opt/legion/claude-envoy/dist; do \
-        printf '%s\n' "$LEGION_REVISION" > "$dir/build-commit" && chmod 0444 "$dir/build-commit"; \
-      done; \
-    fi
+RUN for dir in /opt/legion/pi-envoy/dist /opt/legion/claude-envoy/dist; do \
+      printf '%s\n' "$LEGION_REVISION" > "$dir/build-commit" && chmod 0444 "$dir/build-commit"; \
+    done
 USER 1000:1000
 ARG JJ_TOOL
 RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/pi-envoy.json \
@@ -1329,7 +1344,7 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     stat -c '%a %n' /usr/lib/openssh/ssh-keysign /usr/bin/ssh-agent; \
     setid="$(find /usr/lib/openssh /usr/bin/ssh-agent -perm /6000)"; echo "set-id bits: ${setid:-none}"; test -z "$setid"; \
     git="$(command -v git)"; echo "git: $git"; test "$git" = /opt/legion/bin/git; /usr/bin/git --version; \
-    for setting in core.packedGitWindowSize=32m core.packedGitLimit=256m pack.windowMemory=64m core.deltaBaseCacheLimit=64m; do \
+    for setting in core.packedGitWindowSize=32m core.packedGitLimit=256m pack.windowMemory=64m core.deltaBaseCacheLimit=64m core.preloadIndex=false; do \
       key="${setting%%=*}"; value="$(/usr/bin/git config --system --get "$key" || true)"; \
       echo "gitconfig: $key=$value"; test "$key=$value" = "$setting"; \
     done; \
@@ -1397,6 +1412,8 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     test "$version" = "$expected"; \
     daemon_version="$(legiond version)"; echo "$daemon_version"; \
     test "$daemon_version" = "legiond${expected#legion}"; \
+    role_rules="$(legion version --role-rules)"; echo "role rules: $role_rules, the image's label $ROLE_RULES"; \
+    test "$role_rules" = "$ROLE_RULES"; \
     contracts="$(legion version --contracts)"; echo "$contracts"; \
     last="$(jq -e max /tmp/source/released-contracts.json)"; \
     expected="$(printf '%s\n' "${LEGION_CONTRACT_ORDER:-}" | awk -F, -v l="$last" 'sub(/^v1:/, "") { print "contract", l + NF; print "order stamped"; for (k = 1; k <= NF; k++) print $k, l + k }')"; \

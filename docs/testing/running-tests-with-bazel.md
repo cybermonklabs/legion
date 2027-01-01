@@ -18,7 +18,7 @@ For a named Dispatch API test with its Bazel PostgreSQL fixture, use [the launch
 The GitHub `ci` job runs on pull requests and on the merge bot's staging pushes.
 On a pull request it tests the head merged into its base branch, and runs the small, non-manual tests of each changed Bazel package that the comparison base's `.github/scripts/ci-required.py` selects.
 On a staging push it builds affected targets and runs affected small tests, using Bazel's target graph and Sky Query's build-file loading edges.
-On a pull request that is not a draft, when the workflow receives the `build-service` environment's `BUILD_SERVICE` secret, it also runs `//docs/site:typecheck`, the medium `//docs/site:build` and `//docs/site:build_keeps_no_remote_test`.
+On a pull request, the selector also lists the checks that `CONTRIBUTING.md`, under "Pull requests and merging", says it adds to every pull request.
 Separately, the deployment runs `bazel test //...` and publishes `legion/full-suite` on the tested commit.
 Bazel reuses results where every declared input matches.
 By default, `linux-sandbox` passes through the machine's `/etc/hosts` and `/etc/resolv.conf` without including their contents in the test's cache key, so machines with different copies can share a cached result.
@@ -102,6 +102,12 @@ For a `legion-remote-test.sh --bazel` run of about 200 labels, pass `--work-disk
 A build that fills the default 48 GiB loses the pod and every result in it.
 To cancel a run, send SIGTERM to the tool's own process and wait for its line `deleted job`: without that line the Job can go on in the cluster.
 
+A `legion-remote-test.sh --bazel` Job does not set `GITHUB_ACTIONS`, and some rows skip, or want another result, where it is not `true`.
+So a target can pass in a Job and fail in `ci`.
+For a few labels, use `test-target.yaml` ([Run exact Bazel test labels at a fixed commit](../deployment.md#run-exact-bazel-test-labels-at-a-fixed-commit)).
+For many, run the Job on a scratch commit whose `.bazelrc` says `--test_env=CI=true` and `--test_env=GITHUB_ACTIONS=true` in `build:ci-test-env`; push it to a backup ref, and never merge it.
+A row that then fails and names a missing program or kernel feature shows what the Job lacks, not a fault of the change.
+
 ## How many tests an edit reruns
 
 [List the tests an edit reaches and find their measured durations](bazel-edit-impact.md).
@@ -120,9 +126,13 @@ The check names the public target, case, measured seconds, cap and its source.
 A target that fails by a cap alone has no `--- FAIL` line: look for `; cap <cap> s` in the last lines of its log.
 Before you call the case the change's or `main`'s, run its whole shard at both commits on the same kind of machine.
 The case can be in another shard at the other commit: "A case can be in another shard at another commit" below says how to find it.
-A case of a `medium` or larger target can be over its cap on `main` while the `ci` and `main-cache` jobs pass, since both run `small` tests alone, apart from `ci`'s `//docs/site:build` on a pull request when the workflow receives the `BUILD_SERVICE` secret.
-The exception is the daemon test's shards (`RUNNER_BOUND` in `.github/scripts/ci-larger-parts.py`): `main-cache` runs them, caps included, in its `runner-bound-K` jobs.
+A case of a `medium` or larger target can be over its cap on `main` while the `ci` and `main-cache` jobs pass, since both run `small` tests alone, apart from `ci`'s `//docs/site:build` on a pull request when the step has the `BUILD_SERVICE` secret and an OIDC token.
+`main-cache` has an exception too: the daemon test's shards (`RUNNER_BOUND` in `.github/scripts/ci-larger-parts.py`), which it runs, caps included, in its `runner-bound-K` jobs.
 A missing or incomplete runner report fails instead of appearing as a fast test.
+
+Judge a test that asserts a time of its own by repeated runs of its target alone: eight at the head and eight at `main`, on the same Job class and CPU count, with every value reported.
+If both are fast, run the set of targets beside which it was red once on `main` too, since a run alone hides a slowdown that needs load.
+
 If a new case exceeds the cap, shorten its work or split independent assertions; do not add an exception.
 Existing exceptions can only tighten.
 For a rename or move, remove the old row and use `from` to name `[old_public_target, old_runner, old_case_id]` in the new row, without increasing the cap.

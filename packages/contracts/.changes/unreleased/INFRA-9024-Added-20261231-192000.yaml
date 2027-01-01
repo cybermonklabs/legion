@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `fixtures/native-session-grant.json`, the NATS rights of a session on the path `native`, gains the
+  publish of the four calls of session mail, `list`, `mail`, `receipt` and `refuse`, on the session's own
+  subjects at the read service.
+time: 2026-12-31T19:20:00Z
+custom:
+  Issue: INFRA-9024

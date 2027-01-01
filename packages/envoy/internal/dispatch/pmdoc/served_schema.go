@@ -4,6 +4,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"maps"
+	"slices"
 	"sync/atomic"
 )
 
@@ -73,3 +75,60 @@ func UnderOneSchema[T any](work func(Schema) (T, error)) (T, Schema, error) {
 }
 
 var manifestSerials atomic.Uint64
+
+// AsServed is value, the store's block schema, as this build serves it once Install has made it the
+// installed manifest: read at this build's version where value's is higher, with this build's own
+// nodes and marks, and with each typed block, attribute, enum choice and issue-tree reference
+// created from the later of value's version and the embedded manifest's, but for the plan fields that
+// CreateHeldPlanFields opens, which are created from value's. It changes nothing of value.
+func AsServed(value BlockSchema) BlockSchema {
+	if built := embedded.schema.Version; value.Version > built {
+		value = asOfVersion(value, built)
+	}
+	value.Nodes, value.Marks = embeddedElements(value.Version)
+	value.Types = slices.Clone(value.Types)
+	for index := range value.Types {
+		typ := &value.Types[index]
+		own, declared := embedded.types[typ.Name]
+		if !declared {
+			continue
+		}
+		typ.CreatableSince = laterCreation(typ.CreatableSince, own.CreatableSince)
+		typ.Attributes = slices.Clone(typ.Attributes)
+		for index := range typ.Attributes {
+			attribute := &typ.Attributes[index]
+			if ownAttribute, declared := own.Attributes.Lookup(attribute.Name); declared && !createsHeldPlanField(typ.Name, attribute.Name) {
+				holdBackAttribute(&attribute.BlockAttributeSchema, ownAttribute)
+			}
+		}
+	}
+	return value
+}
+
+func holdBackAttribute(attr *BlockAttributeSchema, own BlockAttributeSchema) {
+	attr.CreatableSince = laterCreation(attr.CreatableSince, own.CreatableSince)
+	if attr.IssueTreeCreatableSince > 0 {
+		attr.IssueTreeCreatableSince = max(attr.IssueTreeCreatableSince, own.IssueTreeCreatableSince)
+	}
+	versions := maps.Clone(attr.ChoiceVersions)
+	for _, choice := range attr.Choices {
+		held := versions[choice]
+		created := laterCreation(held.CreatableSince, own.ChoiceVersions[choice].CreatableSince)
+		if created == held.CreatableSince {
+			continue
+		}
+		if versions == nil {
+			versions = make(map[string]BlockElementVersions, 1)
+		}
+		held.CreatableSince = created
+		versions[choice] = held
+	}
+	attr.ChoiceVersions = versions
+}
+
+func laterCreation(stored, own int) int {
+	if own > max(stored, 1) {
+		return own
+	}
+	return stored
+}

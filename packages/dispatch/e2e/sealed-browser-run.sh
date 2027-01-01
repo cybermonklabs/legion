@@ -14,11 +14,11 @@ case ${1:-} in
   embedder)
     exec bun run e2e:embedder:run -- --output "$output"
     ;;
-  chromium-alone|chromium-bus|firefox-alone|iphone-alone|webkit-alone)
+  chromium-alone|chromium-bus|firefox-alone|webkit-alone)
     projects=()
     for project in "$@"; do
       case $project in
-        chromium-alone|chromium-bus|firefox-alone|iphone-alone|webkit-alone)
+        chromium-alone|chromium-bus|firefox-alone|webkit-alone)
           projects+=("--project=$project")
           ;;
         *)
@@ -58,7 +58,7 @@ case ${1:-} in
     exit "$status"
     ;;
   *)
-    echo 'usage: e2e/sealed-browser-run.sh <embedder | chromium-alone|chromium-bus|firefox-alone|iphone-alone|webkit-alone ...>' >&2
+    echo 'usage: e2e/sealed-browser-run.sh <embedder | chromium-alone|chromium-bus|firefox-alone|webkit-alone ...>' >&2
     exit 2
     ;;
 esac

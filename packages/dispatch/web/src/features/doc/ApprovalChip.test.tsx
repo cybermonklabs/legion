@@ -9,6 +9,7 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pauseRead, resumeReads } from "../../__tests__/paused-read";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import {
   keptBeforeReload,
   keptWriteOf,
@@ -46,6 +47,8 @@ import {
   takeFormRefusalFocus,
   useRefusalSurface,
 } from "./form-refusals";
+
+pressEachControlAtItsOwnPlace();
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -147,12 +150,65 @@ test("renders each approval state's label", () => {
   }
 });
 
+test("an approval stays the same chip in every state, so that the focus on it holds, and has the page's colours on the issue page", () => {
+  const client = new QueryClient();
+  const states: UncarriedApproval[] = [
+    { latest_version: 3, state: "awaiting" },
+    { latest_version: 3, state: "approved", version: 3 },
+    { latest_version: 4, state: "stale", version: 3 },
+    { latest_version: 4, state: "changes_requested", version: 4 },
+  ];
+  const drawn = (approval: UncarriedApproval) => (
+    <QueryClientProvider client={client}>
+      <NoTooltips>
+        <ApprovalChip artifact={artifact(approval)} variant="list" />
+      </NoTooltips>
+    </QueryClientProvider>
+  );
+  const [first, ...rest] = states;
+  if (first === undefined) throw new Error("no state");
+  const view = render(drawn(first));
+  try {
+    const chip = screen.getByRole("button");
+    expect(chip).toHaveAttribute("data-design-focus");
+    expect(chip).toHaveAttribute("data-palette", "page");
+    act(() => chip.focus());
+    const looks = new Set([chip.className]);
+    for (const state of rest) {
+      view.rerender(drawn(state));
+      expect(screen.getByRole("button")).toBe(chip);
+      expect(chip).toHaveFocus();
+      looks.add(chip.className);
+    }
+    expect(looks.size).toBe(3);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("Approve and Request changes are the package's buttons, in the page's colours on the issue page", () => {
+  const awaiting = artifact({ latest_version: 3, state: "awaiting" });
+  for (const page of [false, true]) {
+    const view = renderChip(awaiting, "header", { page });
+    try {
+      for (const name of ["Approve", "Request changes"]) {
+        const button = screen.getByRole("button", { name });
+        expect(button).toHaveAttribute("data-design-focus");
+        expect(button.getAttribute("data-palette")).toBe(page ? "page" : null);
+      }
+    } finally {
+      view.unmount();
+    }
+  }
+});
+
 test("a stale approval's label and title carry both the approved and latest version", () => {
   const view = renderChip(artifact({ latest_version: 5, state: "stale", version: 2 }), "list");
   try {
     const chip = screen.getByRole("button", { name: "Approved v2 · changed since" });
-    expect(chip.title).toContain("version 2");
-    expect(chip.title).toContain("is 5");
+    const versions = "Approved at version 2; the latest version is 5";
+    expect(chip).toHaveAccessibleDescription(versions);
+    expect(within(chip).getByTitle(versions)).toHaveTextContent("Approved v2 · changed since");
   } finally {
     view.unmount();
   }
@@ -174,7 +230,8 @@ test("the longest awaiting label is the chip's whole text, with no title standin
     const label = "Awaiting approval of spec.md v1 and verification.md v1";
     const chip = screen.getByRole("button", { name: label });
     expect(chip.textContent).toBe(label);
-    expect(chip.title).toBe("");
+    expect(chip.querySelector("[title]")).toBeNull();
+    expect(chip).toHaveAccessibleDescription("");
   } finally {
     view.unmount();
   }
@@ -189,6 +246,7 @@ test("the issue page names the latest version in a stale chip's label without a 
     const chip = screen.getByRole("button", { name: label });
     expect(chip.textContent).toBe(label);
     expect(chip).not.toHaveAttribute("title");
+    expect(chip.querySelector("[title]")).toBeNull();
   } finally {
     view.unmount();
   }
@@ -2399,7 +2457,7 @@ for (const moved of [false, true]) {
     const doc = artifact({ latest_version: 3, state: "awaiting" });
     const { key, kept } = await keptBeforeReload({
       label: "Approval on Design notes",
-      request: createArtifactReviewRequest(doc.id, { state: "approved" }),
+      request: createArtifactReviewRequest(doc.id, { state: "approved", version: 3 }),
       subject: `review:${doc.id}`,
     });
     const retried = Promise.withResolvers<ArtifactReview>();

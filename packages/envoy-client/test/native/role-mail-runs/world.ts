@@ -1720,6 +1720,9 @@ class World {
       }
     }
     if (role.asked !== "hard" || claims === "hard") role.askSent = true;
+    if (claims === "hard" && role.askedOf > 0n && ifEpoch !== role.askedOf) {
+      this.#fail("epoch", `a claim of ${l} by force names another epoch than the try before it`);
+    }
     if (claims === "hard") role.askedOf = ifEpoch ?? 0n;
     role.claimed = claims;
     role.causes += 1;

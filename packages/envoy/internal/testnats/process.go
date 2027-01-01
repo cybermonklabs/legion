@@ -338,8 +338,10 @@ func StartCalloutHubProcess(t testing.TB, binary string, keys CalloutKeys, stati
 
 // StartCalloutHubProcesses starts a hub of three servers, n1 to n3, each a process of its own that also
 // takes WebSocket clients. Each server dials those after it, at the address that through makes of the
-// one where the other listens for its routes, so a relay there carries every route of n3. Each also has
-// a route to itself, which it drops: JetStream starts in no cluster whose server has none.
+// one where the other listens for its routes, so a relay there carries every route of n3. A server also
+// tells the others of each new route, and they dial the address that it gives: each gives one where
+// nothing listens, since a route made that way would pass by the relay. Each also has a route to itself,
+// which it drops: JetStream starts in no cluster whose server has none.
 func StartCalloutHubProcesses(t testing.TB, binary string, keys CalloutKeys, through func(server, address string) string, static ...StaticUser) []*HubProcess {
 	t.Helper()
 	hubs := make([]*HubProcess, 3)
@@ -351,7 +353,7 @@ func StartCalloutHubProcesses(t testing.TB, binary string, keys CalloutKeys, thr
 		routes[i] = fmt.Sprintf("%q", "nats-route://"+through(hubs[i].name, listens[i]))
 	}
 	for i, h := range hubs {
-		h.launch(t, fmt.Sprintf("server_name: %q\ndebug: true\ncluster { name: \"envoy-test\", listen: %q, no_advertise: true, routes: [ %s ] }\nwebsocket { listen: %q, no_tls: true }\n%s",
+		h.launch(t, fmt.Sprintf("server_name: %q\ndebug: true\ncluster { name: \"envoy-test\", listen: %q, no_advertise: true, advertise: \"127.0.0.1:1\", routes: [ %s ] }\nwebsocket { listen: %q, no_tls: true }\n%s",
 			h.name, listens[i], strings.Join(routes[i:], ", "), strings.TrimPrefix(h.webSocketURL, "ws://"), CalloutConfig(keys, static...)))
 	}
 	for _, h := range hubs {

@@ -94,10 +94,10 @@ func TestAKeptMessageEndsPastItsHourOnlyWithARefusal(t *testing.T) {
 			line    string
 			refusal string
 		}{
-			{serviceUnclaimed, gone, ""},
-			{serviceGone, gone, ""},
-			{serviceMode, refused, "forbidden_mode"},
-			{serviceKeyTaken, refused, "key_taken"},
+			{serviceUnclaimed(), gone, ""},
+			{serviceGone(), gone, ""},
+			{serviceMode(), refused, "forbidden_mode"},
+			{serviceKeyTaken(), refused, "key_taken"},
 		} {
 			t.Run(name+", the role service's "+tc.reply.Name, func(t *testing.T) {
 				t.Parallel()
@@ -143,10 +143,10 @@ func TestAKeptMessageThatIsRefusedForWhatItHoldsIsDroppedAtAnyAge(t *testing.T) 
 					dropped(t, r, func() { service.answer(answer) })
 				})
 			}
-			t.Run(fmt.Sprintf("%s, after %s, the role service's %s", name, after, serviceTooLarge.Name), func(t *testing.T) {
+			t.Run(fmt.Sprintf("%s, after %s, the role service's %s", name, after, serviceTooLarge().Name), func(t *testing.T) {
 				t.Parallel()
-				r := rowNamed(t, name).served(t, serviceUnavailable)
-				dropped(t, r, func() { r.service.Answers(serviceTooLarge) })
+				r := rowNamed(t, name).served(t, serviceUnavailable())
+				dropped(t, r, func() { r.service.Answers(serviceTooLarge()) })
 			})
 		}
 	}
@@ -271,7 +271,7 @@ func TestAMessagePastItsHourThatTheListenerDecidesNothingAboutOpensOneAlert(t *t
 	} {
 		started := func(t *testing.T) (*servedRow, *roleService, *alertRig, *heldClock, *supervise.Machine) {
 			t.Helper()
-			r := rowNamed(t, keptHookPrompt).served(t, serviceUnavailable)
+			r := rowNamed(t, keptHookPrompt).served(t, serviceUnavailable())
 			clock := &heldClock{at: time.Now().UTC()}
 			r.runner.supervisor.deps.Clock, r.runner.supervisor.deps.WakePace = clock, parkedFor(clock, 66*time.Minute)
 			machine := recordedQueuedClaim(t, r.runner, claim.RoleImplementer)
@@ -433,7 +433,7 @@ func TestAMessageWhoseAttemptGotNoDecisionEndsWithNoWordOfItsDelivery(t *testing
 		{name: "after it a fault of the setup with the role service, then a refusal with the listener again", to: keptMessages, then: func(t *testing.T, r *servedRow, listener *roleService) {
 			r.runner = restarted(r.runner)
 			r.runner.notices = r.service.Client()
-			r.service.Answers(serviceCaller)
+			r.service.Answers(serviceCaller())
 			r.run(t, 5*time.Minute)
 			r.runner = restarted(r.runner)
 			r.runner.notices, r.runner.sendAlerts = r.listener.publisher, r.alerting(t).alerts

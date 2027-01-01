@@ -11,6 +11,7 @@ import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
 import { reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { statesOf } from "../../__tests__/registry-states";
 import { signedInClient } from "../../__tests__/reloaded-write";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -38,6 +39,8 @@ import { eventDescription } from "./event-description";
 import { idlePriorityWrite, mockHeaderReads } from "./header-fixture";
 import { IssueHeader } from "./IssueHeader";
 import { stateForIssue } from "./pins";
+
+pressEachControlAtItsOwnPlace();
 
 const AGENT = "0123456789abcdef";
 
@@ -182,6 +185,7 @@ async function openHeader(): Promise<OpenPlace> {
     client,
     <IssueHeader
       documentArtifact={undefined}
+      documentPageVersion={undefined}
       isClosed={false}
       issue={ISSUE}
       priorityWrite={idlePriorityWrite}
@@ -405,7 +409,7 @@ async function confirmUnsubscribe(page: OpenPlace, user: UserEvent): Promise<voi
   const place = within(page.container);
   await user.click(place.getByRole("button", { name: "Unsubscribe" }));
   await user.click(
-    within(place.getByRole("dialog", { name: "Unsubscribe" })).getByRole("button", {
+    within(screen.getByRole("dialog", { name: "Unsubscribe" })).getByRole("button", {
       name: "Confirm",
     })
   );
@@ -422,7 +426,7 @@ const isHeld = (button: HTMLElement) => button.getAttribute("aria-disabled") ===
 async function unsubscribeAgent(page: OpenPlace, title: string): Promise<void> {
   const user = userEvent.setup();
   await user.click(buttonIn(page, title));
-  const dialog = within(page.container).getByRole("dialog", { name: "Unsubscribe" });
+  const dialog = screen.getByRole("dialog", { name: "Unsubscribe" });
   await user.click(within(dialog).getByRole("button", { name: "Confirm" }));
 }
 
@@ -458,7 +462,8 @@ async function retryInPending({ client }: OpenPlace, title = "Planner"): Promise
     .getAllByRole("listitem")
     .find((item) => item.textContent.includes(` for ${title} from `));
   if (row === undefined) throw new Error(`Pending changes has no row for ${title}`);
-  await press(within(row).getByRole("button", { name: "Retry" }));
+  const user = userEvent.setup({ delay: null });
+  await user.click(within(row).getByRole("button", { name: "Retry" }));
   pending.unmount();
 }
 
@@ -490,7 +495,7 @@ test.each(LISTS)(
     try {
       expect(drawnPlace.queryByText(NOTE)).toBeNull();
       await user.click(drawnPlace.getByRole("button", { name: "Unsubscribe" }));
-      const dialog = drawnPlace.getByRole("dialog", { name: "Unsubscribe" });
+      const dialog = screen.getByRole("dialog", { name: "Unsubscribe" });
       expect(dialog.querySelector("p")?.textContent).toBe(
         `Unsubscribe Planner from ${place.from}? ${WHAT_A_REQUEST_DOES}`
       );
@@ -556,7 +561,7 @@ test.each(LISTS)(
     };
     try {
       await user.click(rowOf("Planner").getByRole("button", { name: "Unsubscribe" }));
-      const dialog = within(page.container).getByRole("dialog", { name: "Unsubscribe" });
+      const dialog = screen.getByRole("dialog", { name: "Unsubscribe" });
       await user.click(within(dialog).getByRole("button", { name: "Confirm" }));
       expect(await rowOf("Planner").findByRole("button", { name: "Requesting…" })).toHaveAttribute(
         "aria-disabled",
@@ -567,7 +572,7 @@ test.each(LISTS)(
       expect(other()).toHaveAttribute("aria-disabled", "true");
       for (const title of ["Tester", "Planner"]) {
         await user.click(rowOf(title).getByRole("button"));
-        expect(within(page.container).queryByRole("dialog", { name: "Unsubscribe" })).toBeNull();
+        expect(screen.queryByRole("dialog", { name: "Unsubscribe" })).toBeNull();
       }
 
       listed = [TESTER];
@@ -1170,7 +1175,7 @@ test.each(LISTS.filter(({ open }) => open === openHeader || open === openDocumen
       const user = userOnFakeClock();
       act(() => button.focus());
       await user.keyboard("{Enter}");
-      const dialog = drawnPlace.getByRole("dialog", { name: "Unsubscribe" });
+      const dialog = screen.getByRole("dialog", { name: "Unsubscribe" });
       act(() => within(dialog).getByRole("button", { name: "Confirm" }).focus());
       mocks.push(
         spyOn(api, "getIssueSubscribers").mockImplementation(() => read.promise),
@@ -1317,7 +1322,7 @@ function keepUnsentPress({ owner, path, saved }: ListPlace): void {
     made: "saved",
     presentation: "indicator",
     pressedAt: Date.now() - KEPT_SEND_RESUME_MS - 1,
-    request: { method: "DELETE", path, underKey: true },
+    request: { method: "DELETE", path },
     sent: false,
     state: { status: "sending" },
     subject: `subscribers:${owner.issue_key ?? owner.artifact_id}`,

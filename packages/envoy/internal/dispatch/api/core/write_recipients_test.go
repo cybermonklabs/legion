@@ -30,3 +30,13 @@ func TestAFailedReadOfWriteDestinationsNamesItsEventsInTheLog(t *testing.T) {
 		t.Errorf("the log holds %q, want one line with the error and both events", logs)
 	}
 }
+
+func TestAWriteNamesNobodyWhereItsCallersSightIsNotRead(t *testing.T) {
+	t.Parallel()
+	server := &Server{Deps: Deps{Store: &store.Store{}, ResolveWriteDestinations: func(context.Context, func() context.Context, []int64) ([]model.WriteEventDestinations, error) {
+		return []model.WriteEventDestinations{{Items: []model.WriteRecipient{{Kind: "session", ID: "agent", State: "routed"}}}}, nil
+	}}}
+	if answer := server.WriteRecipients(t.Context(), []int64{41}); answer.Known || len(answer.Items) != 0 {
+		t.Errorf("write recipients = %+v, want nobody and an audience that is not known", answer)
+	}
+}

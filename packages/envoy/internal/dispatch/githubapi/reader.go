@@ -76,10 +76,6 @@ func answeredSightOfNumber(ctx context.Context, reader Reader, repository string
 	return reader.Titled(ctx, named.Title, named.Head.Ref)
 }
 
-func answerNamesNoTitle(context.Context, Reader, string, proxyResponse) (Sight, error) {
-	return Seen, nil
-}
-
 func answeredUnseen(w http.ResponseWriter, r *http.Request, read kind, repository string, match []string, sight Sight, err error) bool {
 	if err != nil {
 		if !accesslog.ClosedByClient(w, err) {

@@ -42,7 +42,7 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 	logCopiesOwedBeforeIntents(ctx, database)
 	outboxPublishFailures := met.NewCounter(
 		"envoy_dispatch_outbox_publish_failures_total",
-		"Destinations of an outbox publish attempt that were not reached, by reason: denied (the server refused the send under the connection's own publish permissions), refused (NATS refuses it however often it is retried), unanswered (NATS took the forward and the stream did not acknowledge the copy it stored, which is the whole of a forward's answer) or failed (every other failure)",
+		"Destinations of an outbox publish attempt that were not reached, by reason: denied (the server refused the send under the connection's own publish permissions), refused (NATS refuses it however often it is retried), unanswered (NATS took the forward and the stream did not acknowledge the copy it stored, which is the whole of a forward's answer), role_service (the role service did not take the copy, which waits and is sent again) or failed (every other failure)",
 	)
 	outboxRoleForwardsHeld := met.NewCounter(
 		"envoy_dispatch_outbox_role_forwards_held_total",
@@ -55,7 +55,8 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 	outboxSendTimes := outbox.NewSendTimes(met)
 	outboxEventsPublished := met.NewCounter(outbox.EventsPublishedMetric,
 		"Events the outbox's batch records moved from unpublished to published: each unique Envoy message, whatever number of destinations it was sent to")
-	deps := outbox.Deps{Store: &store.Store{Pool: outboxPool}, Broker: broker, SessionCopyForm: startup.boot.SessionCopyForm, Events: startup.wakes.outboxEvents}
+	deps := outbox.Deps{Store: &store.Store{Pool: outboxPool}, Instance: database.Pool.Identity(), Broker: broker,
+		SessionCopyForm: startup.boot.SessionCopyForm, Events: startup.wakes.outboxEvents}
 	deps.Listen = func(ctx context.Context) (*pgx.Conn, error) {
 		return database.Pool.Dedicated(ctx, store.OutboxListenerApplicationName)
 	}
@@ -78,6 +79,7 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 		deps.Windows = outboxWindows
 		deps.EventsPublished = outboxEventsPublished
 		deps.Metrics = met
+		deps.RoleSender = startup.roleSender
 	}
 	running := outbox.New(deps)
 	if replyPath != nil {

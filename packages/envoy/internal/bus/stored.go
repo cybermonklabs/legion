@@ -27,9 +27,14 @@ const storedMessageAPI = "$JS.API.STREAM.MSG.GET." + Stream
 
 const storedMessageWait = 10 * time.Second
 
-const (
-	leaderReadTry = time.Second
-	searchReadTry = 5 * time.Second
+type readTry struct {
+	again time.Duration
+	turn  chan struct{}
+}
+
+var (
+	leaderReadTry = readTry{again: time.Second}
+	searchReadTry = readTry{again: 5 * time.Second}
 )
 
 // ErrStreamWentBack is a read whose answer shows a stream without a message that the reader knows of:
@@ -98,13 +103,17 @@ func WithStoredReadOwner(ctx context.Context, kind StoredReadOwnerKind, id strin
 //
 // The server holds the stream's publishes back while it searches, the longer the further the
 // message lies from seq. A read of the kept lanes whose message can lie far goes through
-// NextKeptMessage.
+// NextKeptMessage, and a read of the kept messages of every role through NextKeptOfAnyRole.
 func (c *Client) NextStoredMessage(ctx context.Context, subject string, seq uint64) (StoredMessage, error) {
+	return c.nextStoredMessage(ctx, subject, seq, searchReadTry)
+}
+
+func (c *Client) nextStoredMessage(ctx context.Context, subject string, seq uint64, try readTry) (StoredMessage, error) {
 	return c.storedPastMiss(ctx, storedRead{subject: subject, read: "next", from: seq}, func() (StoredMessage, error) {
 		return c.storedMessage(ctx, struct {
 			Seq     uint64 `json:"seq"`
 			NextFor string `json:"next_by_subj"`
-		}{Seq: seq, NextFor: subject}, searchReadTry)
+		}{Seq: seq, NextFor: subject}, try)
 	}, func(end storedEnd) bool { return end.seq != 0 && end.seq >= seq })
 }
 
@@ -241,15 +250,18 @@ func (c *Client) StoredSubjects(ctx context.Context, filter string) ([]string, S
 }
 
 type leaderStreamInfo struct {
-	Type   string `json:"type"`
-	Config *struct {
-		Name     string `json:"name"`
-		Replicas int    `json:"num_replicas"`
-	} `json:"config"`
+	Type    string                 `json:"type"`
+	Config  *leaderStreamConfig    `json:"config"`
 	Total   *int                   `json:"total"`
 	State   *streamState           `json:"state"`
 	Cluster *jetstream.ClusterInfo `json:"cluster"`
 	Error   *nats.APIError         `json:"error"`
+}
+
+type leaderStreamConfig struct {
+	Name     string            `json:"name"`
+	Replicas int               `json:"num_replicas"`
+	Metadata map[string]string `json:"metadata"`
 }
 
 type streamState struct {
@@ -369,7 +381,7 @@ func (c *Client) leaderStreamInfo(ctx context.Context, what string, request any)
 		return leaderStreamInfo{}, fmt.Errorf("bus: read %s of %s: %w", what, Stream, info.Error)
 	}
 	if info.Type != "io.nats.jetstream.api.v1.stream_info_response" || info.Config == nil || info.Config.Name != Stream {
-		return leaderStreamInfo{}, fmt.Errorf("bus: read %s of %s: the answer has another type or names another stream", what, Stream)
+		return leaderStreamInfo{}, fmt.Errorf("bus: read %s of %s: %w: it has another type or names another stream", what, Stream, ErrOtherAnswer)
 	}
 	if err := answeredByLeader(info.Cluster, info.Config.Replicas); err != nil {
 		return leaderStreamInfo{}, fmt.Errorf("bus: read %s of %s: %w", what, Stream, err)
@@ -532,7 +544,7 @@ func (c *Client) StoredMessageAt(ctx context.Context, subject string, seq uint64
 		}{Seq: seq}, leaderReadTry)
 		switch {
 		case err == nil && stored.Sequence != seq:
-			return StoredMessage{}, fmt.Errorf("bus: the stored-message answer from %s for sequence %d names sequence %d", Stream, seq, stored.Sequence)
+			return StoredMessage{}, otherSequence(seq, stored.Sequence)
 		case !LeaderReturnedNoMessage(err):
 			return stored, err
 		}
@@ -548,26 +560,40 @@ func (c *Client) StoredMessageAt(ctx context.Context, subject string, seq uint64
 	}
 }
 
+type removedRequest struct {
+	Listed bool `json:"deleted_details"`
+}
+
 func (c *Client) holdsSequence(ctx context.Context, seq uint64) (bool, error) {
-	type stateRequest struct {
-		Deleted bool `json:"deleted_details"`
-	}
-	info, err := c.leaderStreamInfo(ctx, "state info", stateRequest{})
+	return holdsSequence(seq, func(removed removedRequest) (jetstream.StreamState, error) {
+		info, err := c.leaderStreamInfo(ctx, "state info", removed)
+		if err != nil {
+			return jetstream.StreamState{}, err
+		}
+		return jetstream.StreamState{FirstSeq: info.State.FirstSeq, LastSeq: info.State.LastSeq, NumDeleted: int(info.State.NumDeleted), Deleted: info.State.Deleted}, nil
+	}, func() (uint64, error) {
+		first, err := c.NextStoredMessage(ctx, ">", 1)
+		return first.Sequence, err
+	})
+}
+
+func holdsSequence(seq uint64, read func(removedRequest) (jetstream.StreamState, error), firstReadable func() (uint64, error)) (bool, error) {
+	state, err := read(removedRequest{})
 	if err != nil {
 		return false, err
 	}
-	inside := func() bool { return seq >= info.State.FirstSeq && seq <= info.State.LastSeq }
+	inside := func() bool { return seq >= state.FirstSeq && seq <= state.LastSeq }
 	switch {
-	case !inside() || info.State.NumDeleted == 0 || seq == info.State.FirstSeq:
+	case !inside() || state.NumDeleted == 0 || seq == state.FirstSeq:
 		return inside(), nil
-	case info.State.NumDeleted > listedDeletedMax:
-		first, err := c.NextStoredMessage(ctx, ">", 1)
-		return err == nil && first.Sequence <= seq, err
+	case state.NumDeleted > listedDeletedMax:
+		first, err := firstReadable()
+		return err == nil && first <= seq, err
 	}
-	if info, err = c.leaderStreamInfo(ctx, "state info", stateRequest{Deleted: true}); err != nil {
+	if state, err = read(removedRequest{Listed: true}); err != nil {
 		return false, err
 	}
-	return inside() && !slices.Contains(info.State.Deleted, seq), nil
+	return inside() && !slices.Contains(state.Deleted, seq), nil
 }
 
 // StoredReadsAtOnce is how many reads by number a client has open on the server at once, all its callers together, with
@@ -725,7 +751,7 @@ func (c *Client) StoredMessageExists(ctx context.Context, seq uint64) (bool, err
 }
 
 func otherSequence(asked, answered uint64) error {
-	return fmt.Errorf("bus: the stored-message answer from %s for sequence %d names sequence %d", Stream, asked, answered)
+	return fmt.Errorf("bus: %w: the stored-message answer from %s for sequence %d names sequence %d", ErrOtherAnswer, Stream, asked, answered)
 }
 
 // ResumeStoredReads lets reads by number start again after one got no answer. Until this call every such read answers
@@ -781,7 +807,7 @@ func sentUnanswered(sent context.Context, err error) bool {
 		return false
 	}
 	var lost *connectionLost
-	return sent.Err() != nil || (errors.As(err, &lost) && !lost.unsent)
+	return sent.Err() != nil || mayHaveGoneOut(err) || (errors.As(err, &lost) && !lost.unsent)
 }
 
 type storedReadGate struct {
@@ -971,8 +997,8 @@ type storedAnswer struct {
 	Time     time.Time `json:"time"`
 }
 
-func (c *Client) storedMessage(ctx context.Context, request any, again time.Duration) (StoredMessage, error) {
-	message, err := requestStoredMessage[storedAnswer](ctx, c, request, again)
+func (c *Client) storedMessage(ctx context.Context, request any, try readTry) (StoredMessage, error) {
+	message, err := requestStoredMessage[storedAnswer](ctx, c, request, try)
 	if err != nil {
 		return StoredMessage{}, err
 	}
@@ -987,28 +1013,23 @@ func (message *storedAnswer) stored() StoredMessage {
 		Data:        message.Data,
 		HeaderBlock: message.Header,
 	}
-	var header nats.Header
-	if len(message.Header) > 0 {
-		if decoded, err := nats.DecodeHeadersMsg(message.Header); err == nil {
-			header = decoded
-			stored.MsgID = header.Get(nats.MsgIdHdr)
-			stored.TTL = header.Get(nats.MsgTTLHdr)
-			if strings.HasPrefix(message.Subject, DirectSendReceiptPrefix) {
-				stored.serverWritten = serverWroteHeaders(header)
-			}
-		}
+	header, servers := readStoredHeaders(message.Header)
+	stored.MsgID = header.Get(nats.MsgIdHdr)
+	stored.TTL = header.Get(nats.MsgTTLHdr)
+	if strings.HasPrefix(message.Subject, DirectSendReceiptPrefix) {
+		stored.serverWritten = servers
 	}
 	stored.Keep = KeepOf(message.Subject, header)
 	recoverOmittedKeepKey(&stored, header)
 	return stored
 }
 
-func requestStoredMessage[T any](ctx context.Context, c *Client, request any, again time.Duration) (*T, error) {
+func requestStoredMessage[T any](ctx context.Context, c *Client, request any, try readTry) (*T, error) {
 	body, err := json.Marshal(request)
 	if err != nil {
 		return nil, err
 	}
-	reply, err := c.requestRead(ctx, storedMessageAPI, body, again)
+	reply, err := c.requestRead(ctx, storedMessageAPI, body, try)
 	if err != nil {
 		return nil, err
 	}
@@ -1029,13 +1050,17 @@ func readStoredMessage[T any](stream string, answer []byte) (*T, error) {
 		return nil, response.Error
 	}
 	if response.Message == nil {
-		return nil, fmt.Errorf("bus: the stored-message answer from %s holds no message", stream)
+		return nil, fmt.Errorf("%w: the stored-message answer from %s holds no message", jetstream.ErrInvalidJetStreamResponse, stream)
 	}
 	return response.Message, nil
 }
 
-func (c *Client) requestRead(ctx context.Context, subject string, data []byte, again time.Duration) (*nats.Msg, error) {
-	return c.request(ctx, &nats.Msg{Subject: subject, Data: data}, false, again)
+func (c *Client) requestRead(ctx context.Context, subject string, data []byte, try readTry) (*nats.Msg, error) {
+	msg := &nats.Msg{Subject: subject, Data: data}
+	if try.turn != nil {
+		return c.requestInTurn(ctx, msg, try.turn)
+	}
+	return c.request(ctx, msg, false, try.again)
 }
 
 func (c *Client) requestConfirmed(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
@@ -1051,23 +1076,78 @@ func (c *Client) requestGated(ctx context.Context, msg *nats.Msg) (*nats.Msg, er
 }
 
 func (c *Client) request(ctx context.Context, msg *nats.Msg, gated bool, again time.Duration) (*nats.Msg, error) {
-	if _, ok := ctx.Deadline(); !ok {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, c.confirmedWait())
-		defer cancel()
-	}
+	ctx, cancel := c.withinConfirmedWait(ctx)
+	defer cancel()
 	for {
 		watch, err := c.watchForSend(ctx)
 		if err != nil {
 			return nil, err
 		}
-		reply, err := refusedByContext(c, ctx, func() []string { return []string{msg.Subject} }, func(sends context.Context) (*nats.Msg, error) {
-			return c.requestConfirmedOn(sends, watch, msg, gated, again)
-		})
-		if !sentNothingWhileDown(ctx, err) {
-			return reply, namedHeldOn(ctx, c.lockHeld(ctx), watch.conn, err)
+		if reply, unsent, err := c.requestOnce(ctx, watch, msg, gated, again); !unsent {
+			return reply, err
 		}
 	}
+}
+
+func (c *Client) requestOnce(ctx context.Context, watch connWatch, msg *nats.Msg, gated bool, again time.Duration) (reply *nats.Msg, unsent bool, err error) {
+	reply, err = refusedByContext(c, ctx, func() []string { return []string{msg.Subject} }, func(sends context.Context) (*nats.Msg, error) {
+		return c.requestConfirmedOn(sends, watch, msg, gated, again)
+	})
+	if sentNothingWhileDown(ctx, err) {
+		return nil, true, err
+	}
+	return reply, false, namedHeldOn(ctx, c.lockHeld(ctx), watch.conn, err)
+}
+
+func (c *Client) requestInTurn(ctx context.Context, msg *nats.Msg, turn chan struct{}) (*nats.Msg, error) {
+	type answer struct {
+		reply  *nats.Msg
+		err    error
+		unsent bool
+	}
+	for {
+		connecting, cancel := c.withinConfirmedWait(ctx)
+		watch, err := c.watchForSend(connecting)
+		cancel()
+		if err != nil {
+			return nil, err
+		}
+		if !watch.takesTurn(ctx, turn) {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		answered := make(chan answer, 1)
+		go func() {
+			defer func() { <-turn }()
+			asked, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.confirmedWait())
+			defer cancel()
+			reply, unsent, err := c.requestOnce(asked, watch, msg, false, 0)
+			answered <- answer{reply, err, unsent}
+			if errors.Is(err, ErrRequestLostWithConnection) && !RequestUnsent(err) {
+				select {
+				case <-asked.Done():
+				case <-c.stopCh:
+				}
+			}
+		}()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case got := <-answered:
+			if !got.unsent {
+				return got.reply, got.err
+			}
+		}
+	}
+}
+
+func (c *Client) withinConfirmedWait(ctx context.Context) (context.Context, context.CancelFunc) {
+	if _, ok := ctx.Deadline(); ok {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, c.confirmedWait())
 }
 
 func (c *Client) watchForSend(ctx context.Context) (connWatch, error) {
@@ -1082,10 +1162,14 @@ func (c *Client) watchForSend(ctx context.Context) (connWatch, error) {
 	return watch, nil
 }
 
+// RequestConfirmedOnConn is RequestConfirmedMsgOnConn for data alone.
 func RequestConfirmedOnConn(ctx context.Context, conn *nats.Conn, subject string, data []byte) (*nats.Msg, error) {
 	return RequestConfirmedMsgOnConn(ctx, conn, &nats.Msg{Subject: subject, Data: data})
 }
 
+// RequestConfirmedMsgOnConn sends msg on conn and returns the first answer. It ends with ctx, or at
+// the loss of conn, even while nats.go holds its connection lock. A publish that waits for that lock
+// then can still go out, so the caller never changes msg.
 func RequestConfirmedMsgOnConn(ctx context.Context, conn *nats.Conn, msg *nats.Msg) (*nats.Msg, error) {
 	var unowned *Client
 	if _, ok := ctx.Deadline(); !ok {
@@ -1127,16 +1211,22 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 		if err := c.markerUnreadWithin(ctx, conn); err != nil {
 			return nil, err
 		}
+		if !lifeCurrent(life) {
+			return nil, c.unsentAtLoss(ctx, conn, msg.Subject)
+		}
 	}
+	requestCtx, stopWatching := watch.bound(ctx)
+	defer stopWatching()
 	inbox := conn.NewInbox()
-	replies, err := conn.SubscribeSync(inbox)
+	replies, subscribed, err := subscribedWithin(requestCtx, func() (*nats.Subscription, error) { return conn.SubscribeSync(inbox) })
+	if !subscribed {
+		return nil, c.endedBeforeSend(ctx, conn, msg.Subject)
+	}
 	if err != nil {
 		return nil, c.refusedAtSend(msg.Subject, err)
 	}
 	replied := false
 	defer func() { endReplies(replies, replied && lifeCurrent(life)) }()
-	requestCtx, stopWatching := watch.bound(ctx)
-	defer stopWatching()
 	request := &nats.Msg{Subject: msg.Subject, Reply: inbox, Header: msg.Header, Data: msg.Data}
 	for wait := again; ; wait *= 2 {
 		err = c.publishConfirmedOn(ctx, requestCtx, watch, request)
@@ -1148,7 +1238,13 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 		if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 			return nil, err
 		}
-		reply, unanswered, waitErr := c.nextReply(requestCtx, replies, wait)
+		replyCtx, stopHearing := endedByRefusal(requestCtx, conn, err)
+		reply, unanswered, waitErr := c.nextReply(replyCtx, replies, wait)
+		refused := refusalThatEnded(replyCtx)
+		stopHearing()
+		if waitErr != nil && refused != nil {
+			return nil, refused
+		}
 		if unanswered {
 			if reply, waitErr = readyReply(replies); reply == nil && waitErr == nil {
 				continue
@@ -1156,11 +1252,14 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 		}
 		if waitErr != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
-				return nil, cmp.Or(err, ctxErr)
+				return nil, maybeSent{cmp.Or(err, ctxErr)}
 			}
 			lost, named := watch.lossOf(ctx, requestCtx, waitErr)
-			if !named {
+			if !named && errors.Is(waitErr, nats.ErrNoResponders) {
 				return nil, waitErr
+			}
+			if !named {
+				return nil, maybeSent{waitErr}
 			}
 			if reply, err = readyReply(replies); reply == nil {
 				return nil, cmp.Or(err, fmt.Errorf("bus: request to %q: %w", msg.Subject, lost))
@@ -1192,6 +1291,14 @@ func readyReply(replies *nats.Subscription) (*nats.Msg, error) {
 	return reply, nil
 }
 
+// ErrNoReply is wrapped, with ctx's error, by RequestCore's answer to a request the server
+// accepted whose ctx ended before any reply came: published, and unanswered. No other answer
+// carries it: not a request that was never published (a window that ended before the publish,
+// ErrWindowEndedBeforePublish, or a connection that was reconnecting, ErrReconnecting), not one
+// whose publish is not known to have been accepted (ErrPublishUnconfirmed), and not one whose
+// connection was lost before its reply came (ErrRequestLostWithConnection).
+var ErrNoReply = errors.New("the request was published and no reply came")
+
 func (c *Client) RequestCore(ctx context.Context, subject, reply string, header nats.Header) (*nats.Msg, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
@@ -1215,15 +1322,18 @@ func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, subject, re
 	if !lifeCurrent(life) {
 		return nil, c.unsentAtLoss(ctx, conn, subject)
 	}
+	requestCtx, stopWatching := watch.bound(ctx)
+	defer stopWatching()
 	replies := make(chan *nats.Msg, nats.RequestChanLen)
-	subscription, err := conn.ChanSubscribe(reply, replies)
+	subscription, subscribed, err := subscribedWithin(requestCtx, func() (*nats.Subscription, error) { return conn.ChanSubscribe(reply, replies) })
+	if !subscribed {
+		return nil, c.endedBeforeSend(ctx, conn, subject)
+	}
 	if err != nil {
 		return nil, c.refusedAtSend(subject, err)
 	}
 	replied := false
 	defer func() { endReplies(subscription, replied && lifeCurrent(life)) }()
-	requestCtx, stopWatching := watch.bound(ctx)
-	defer stopWatching()
 	err = c.publishConfirmedOn(ctx, requestCtx, watch, &nats.Msg{Subject: subject, Reply: reply, Header: header})
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 		if errors.Is(err, ErrRequestLostWithConnection) {
@@ -1239,20 +1349,29 @@ func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, subject, re
 		return nil, err
 	}
 	c.replyWaitBeginsForTest()
+	replyCtx, stopHearing := endedByRefusal(requestCtx, watch.conn, err)
+	defer stopHearing()
 	var answer *nats.Msg
 	select {
 	case answer = <-replies:
-	case <-requestCtx.Done():
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, cmp.Or(err, ctxErr)
-		}
-		if !lostWithConnection(requestCtx) {
-			return nil, requestCtx.Err()
-		}
+	case <-replyCtx.Done():
+		lost := lostWithConnection(requestCtx)
 		select {
 		case answer = <-replies:
 		default:
-			return nil, fmt.Errorf("bus: request to %q: %w", subject, c.lostOrClosed(nil, false))
+			if refused := refusalThatEnded(replyCtx); refused != nil {
+				return nil, refused
+			}
+			if lost {
+				return nil, fmt.Errorf("bus: request to %q: %w", subject, c.lostOrClosed(nil, false))
+			}
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				if err == nil {
+					return nil, fmt.Errorf("bus: request to %q: %w: %w", subject, ErrNoReply, ctxErr)
+				}
+				return nil, err
+			}
+			return nil, requestCtx.Err()
 		}
 	}
 	replied = true

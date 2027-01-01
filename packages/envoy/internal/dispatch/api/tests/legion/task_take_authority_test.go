@@ -5,16 +5,19 @@ package legion_test
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
@@ -26,9 +29,9 @@ func TestUnplannedIssueOffersOneStablePlanTask(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
 	apitest.SetIssueStatus(t, rig.Handler, rig.Issue.Key, "backlog")
 	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), "acme/source")
-	read := func() core.IssueWorkflowSnapshotForTest {
+	read := func() legionkit.IssueWorkflowSnapshotForTest {
 		t.Helper()
-		return apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the backlogged source workflow",
+		return apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the backlogged source workflow",
 			rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 	}
 	start := read()
@@ -383,8 +386,14 @@ func TestOutsideTaskOpenRequiresRecordedEndAfterOrdinaryRetirement(t *testing.T)
 				retire()
 			}
 			open := map[string]any{"team_run": team, "release_id": closed.ReleaseID, "ended": []workflowstore.LaunchEnd{}}
-			apitest.WantStatus(t, "ordinary retirement alone cannot Open the outside grant",
-				source.Call(t, http.MethodPost, taskPath+"/release/open", taker.Daemon, open), http.StatusConflict)
+			openUnder := func(key string) *httptest.ResponseRecorder {
+				t.Helper()
+				request := source.RequestFor(t, http.MethodPost, taskPath+"/release/open", taker.Daemon, open)
+				request.Header.Set(contracts.IdempotencyKeyHeader, key)
+				return source.Serve(request)
+			}
+			refusedKey := uuid.NewString()
+			refused := apitest.WantStatus(t, "ordinary retirement alone cannot Open the outside grant", openUnder(refusedKey), http.StatusConflict)
 			other, otherTeam := testserver.ActiveTaskTeam(t, source.RouteTour)
 			apitest.WantStatus(t, "the other team cannot take the task while its work still runs", source.Call(t, http.MethodPost, taskPath+"/take",
 				other.Daemon, apitest.OutsideTaskTakeBody(other.Issue.Key, otherTeam, source.Revision(t, "work"), "acme/source", "implementer")), http.StatusConflict)
@@ -483,13 +492,25 @@ func TestOutsideTaskOpenRequiresRecordedEndAfterOrdinaryRetirement(t *testing.T)
 				launch.ScopeEndedAt == nil || !launch.ScopeEndedAt.Equal(proofAt) {
 				t.Fatalf("upgrading scope proof must retain the original execution timestamp: %+v", launch)
 			}
-			apitest.WantStatus(t, "Open the same release after recording the retired launch end",
-				source.Call(t, http.MethodPost, taskPath+"/release/open", taker.Daemon, open), http.StatusOK)
+			holding := source.Snapshot(t).Revision
+			retried := apitest.WantStatus(t, "a retry of the refused Open after the job ends gets its original refusal", openUnder(refusedKey), http.StatusConflict)
+			if !apitest.Replayed(retried) || retried.Body.String() != refused.Body.String() {
+				t.Fatalf("the retried Open was decided again: replayed %t, %s, want %s", apitest.Replayed(retried), retried.Body, refused.Body)
+			}
+			if kept := apitest.TaskSlotIn(t, *testserver.ReadDependencyWorkflow(t, source).TaskWorkflow, "work"); kept.Attempt != grant.Attempt ||
+				kept.TeamRun != team || kept.ClosedAt == nil || kept.ReleaseID != closed.ReleaseID || source.Snapshot(t).Revision != holding {
+				t.Fatalf("the retried Open changed custody: %+v", kept)
+			}
+			freshKey := uuid.NewString()
+			apitest.WantStatus(t, "a fresh Open after recording the retired launch end", openUnder(freshKey), http.StatusOK)
 			openedRevision := source.Snapshot(t).Revision
-			apitest.WantStatus(t, "replay the same Open after losing the response",
+			if again := apitest.WantStatus(t, "retry the fresh Open after losing the response", openUnder(freshKey), http.StatusOK); !apitest.Replayed(again) {
+				t.Fatalf("the retried fresh Open was decided again: %s", again.Body)
+			}
+			apitest.WantStatus(t, "the same Open without a key after losing the response, as the daemon sends it",
 				source.Call(t, http.MethodPost, taskPath+"/release/open", taker.Daemon, open), http.StatusOK)
 			if got := source.Snapshot(t).Revision; got != openedRevision {
-				t.Fatalf("replaying Open changed the source revision: %d to %d", openedRevision, got)
+				t.Fatalf("repeating Open changed the source revision: %d to %d", openedRevision, got)
 			}
 			opened := apitest.TaskSlotIn(t, *testserver.ReadDependencyWorkflow(t, source).TaskWorkflow, "work")
 			if opened.Attempt != "" || opened.ClosedAt != nil || opened.ReleaseID != closed.ReleaseID {
@@ -804,7 +825,7 @@ func TestPlanSelectionRequiresTheHoldingTeamsCurrentArchitect(t *testing.T) {
 	source.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
 	holder, team := testserver.ActiveTaskTeam(t, source.RouteTour)
 	contributor, contributes := testserver.ActiveTaskTeam(t, source.RouteTour)
-	workflow := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the original source plan",
+	workflow := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the original source plan",
 		source.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 	if workflow.Plan == nil || workflow.PlanCustody == nil {
 		t.Fatalf("missing original plan and custody: %+v", workflow)
@@ -815,7 +836,7 @@ func TestPlanSelectionRequiresTheHoldingTeamsCurrentArchitect(t *testing.T) {
 	if grant.Attempt == "" || grant.TeamRun != team {
 		t.Fatalf("plan grant %+v does not identify the holding team", grant)
 	}
-	held := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the plan grant with the original plan still selected",
+	held := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the plan grant with the original plan still selected",
 		source.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 	if held.PlanCustody == nil || held.PlanCustody.Attempt != grant.Attempt {
 		t.Fatalf("selected plan lost custody: %+v", held.TaskWorkflow)
@@ -850,7 +871,7 @@ func TestPlanSelectionRequiresTheHoldingTeamsCurrentArchitect(t *testing.T) {
 	propose(previous, "", "replaced-architect", http.StatusForbidden)
 	current := holder.Worker(t, "session-architect-new")
 	propose(current, "", "current-architect", http.StatusOK)
-	answer := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the source after its current architect selects a plan",
+	answer := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the source after its current architect selects a plan",
 		source.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 	if answer.Plan == nil || len(answer.Plan.Tasks) != 2 || answer.Plan.Tasks[1].ID != "current-architect" ||
 		answer.PlanCustody == nil || answer.PlanCustody.Attempt != grant.Attempt {
@@ -865,7 +886,7 @@ func TestPlanSelectionRequiresTheHoldingTeamsCurrentArchitect(t *testing.T) {
 	apitest.WantStatus(t, "the plan had no planner launch still to end", source.Call(t, http.MethodPost, "/tasks/@plan/release/open", testserver.TourPerson("alice"),
 		map[string]any{"team_run": team, "release_id": release.ID, "ended": []any{}, "verified_team_stop": true}), http.StatusOK)
 	propose(source.Daemon, "", "released-local-fallback", http.StatusConflict)
-	opened := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the released plan task",
+	opened := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the released plan task",
 		source.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 	if opened.PlanCustody == nil || !opened.PlanCustody.Ready {
 		t.Fatalf("released plan was not available for a fresh authorized take: %+v", opened.TaskWorkflow)
@@ -896,7 +917,7 @@ func TestSameProjectOutsideTakeRequiresTheExecutingIssue(t *testing.T) {
 	grant := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "the daemon names its active same-project team issue",
 		source.Call(t, http.MethodPost, "/tasks/work/take", taker.Daemon,
 			apitest.OutsideTaskTakeBody(teamIssue, team, revision, "acme/source", "implementer")), http.StatusOK))
-	answer := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the task's original workflow",
+	answer := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the task's original workflow",
 		source.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 	if len(answer.Attempts) != 1 || answer.Attempts[0].ID != grant.Attempt || answer.Attempts[0].TeamIssue != teamIssue ||
 		answer.Attempts[0].TeamRun != team || answer.Issue != source.Issue.Key {
@@ -937,7 +958,7 @@ func checkOutsideReportAfterSourceParks(t *testing.T, revoke bool) {
 	apitest.SetIssueStatus(t, source.Handler, source.Issue.Key, "backlog")
 	apitest.WantStatus(t, "the original outside launch remains eligible while its source is parked", source.Serve(request(binding)), http.StatusOK)
 	if revoke {
-		takingWorkflow := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the taking team's native plan grant",
+		takingWorkflow := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the taking team's native plan grant",
 			taker.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 		if takingWorkflow.PlanCustody == nil || takingWorkflow.PlanCustody.TeamRun != team || takingWorkflow.PlanCustody.Attempt == "" {
 			t.Fatalf("outside worker's original plan grant is missing: %+v", takingWorkflow.TaskWorkflow)
@@ -1122,9 +1143,9 @@ func TestOutsideTaskTakeCommitsNativePlanAndOriginalTaskTogether(t *testing.T) {
 	}), http.StatusOK)
 	apitest.WantStatus(t, "publish the team's architect without acquiring a plan", taker.Call(t, http.MethodPut, "/role-holder-session-set", taker.Daemon,
 		map[string]any{"holders": []map[string]any{{"role": "architect", "session": "session-architect"}}}), http.StatusOK)
-	readTeam := func() core.IssueWorkflowSnapshotForTest {
+	readTeam := func() legionkit.IssueWorkflowSnapshotForTest {
 		t.Helper()
-		return apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the executing team's own plan", taker.Call(t, http.MethodGet,
+		return apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the executing team's own plan", taker.Call(t, http.MethodGet,
 			"/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 	}
 	before := readTeam()
@@ -1146,7 +1167,7 @@ func TestOutsideTaskTakeCommitsNativePlanAndOriginalTaskTogether(t *testing.T) {
 	grant := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "valid source take commits both grants", source.Call(t, http.MethodPost,
 		path, taker.Daemon, body), http.StatusOK))
 	after := readTeam()
-	original := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the original source grant", source.Call(t, http.MethodGet,
+	original := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the original source grant", source.Call(t, http.MethodGet,
 		"/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 	if after.PlanCustody == nil || after.PlanCustody.Attempt == "" || after.PlanCustody.TeamRun != run ||
 		len(original.Attempts) != 1 || original.Attempts[0].ID != grant.Attempt || original.Attempts[0].TeamRun != run ||

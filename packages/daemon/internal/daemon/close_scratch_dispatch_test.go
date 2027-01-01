@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -147,7 +146,7 @@ func TestAReopenedIssueKeepsTheStatusThePersonGaveItAndTheCloseAsksNothing(t *te
 		t.Fatalf("status rows after the reopen = %d, want the stale close finished having asked nothing", rows)
 	}
 
-	recordScratchProtectedMerge(t, board.database, issue)
+	recordScratchProtectedMerges(t, board.database, scratchProtectedMerge{issue: issue})
 	applied := recordOf(t, pool, records, issue).LastDispatchSeq
 	architectClosesTheCurrentRoot(t, pool, engine, issue)
 	if err := runner.RunOnce(context.Background()); err != nil {
@@ -239,10 +238,13 @@ func architectClosesTheCurrentRoot(t *testing.T, pool *store.Pool, engine *workf
 	}
 }
 
-// recordScratchProtectedMerge records on scratch Dispatch a merge of the issue's own pull request
-// into its repository's protected default branch, the delivery Dispatch's verified close of an
-// issue with no planned task reads.
-func recordScratchProtectedMerge(t *testing.T, database, issue string) {
+type scratchProtectedMerge struct {
+	issue   string
+	taskKey string
+}
+
+// recordScratchProtectedMerges records attributed delivery and the owning task for native pulls.
+func recordScratchProtectedMerges(t *testing.T, database string, merges ...scratchProtectedMerge) {
 	t.Helper()
 	ctx := t.Context()
 	conn, err := pgx.Connect(ctx, database)
@@ -250,16 +252,39 @@ func recordScratchProtectedMerge(t *testing.T, database, issue string) {
 		t.Fatalf("open scratch Dispatch's database: %v", err)
 	}
 	defer conn.Close(ctx)
-	merge, head := strings.Repeat("b", 40), strings.Repeat("a", 40)
-	if _, err := conn.Exec(ctx, `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ('acme/widgets', 'main', $1, '{}', now())`, merge); err != nil {
-		t.Fatalf("record the default branch of acme/widgets on scratch Dispatch: %v", err)
-	}
-	if _, err := conn.Exec(ctx, `insert into pull_request_heads
-		(repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at, merge_commit_sha, merged_at, attribution_complete)
-		values ('acme/widgets', 42, $1, $2, 'main', 'merged', $3, now(), now(), $4, now(), true)`,
-		head, claim.IssueBranch(issue), issue, merge); err != nil {
-		t.Fatalf("record the merge of %s on scratch Dispatch: %v", issue, err)
+	const repositoryID, firstPullID = 1, 1000
+	branchHead := fmt.Sprintf("%040x", firstPullID+len(merges)-1)
+	if err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+			values ('acme/widgets', 'main', $1, '{}', now())`, branchHead); err != nil {
+			return fmt.Errorf("record the default branch of acme/widgets: %w", err)
+		}
+		for i, work := range merges {
+			number, pullID := 42+i, firstPullID+i
+			head, merge := fmt.Sprintf("%040x", number), fmt.Sprintf("%040x", pullID)
+			branch := claim.IssueBranch(work.issue)
+			if _, err := tx.Exec(ctx, `insert into pull_request_heads
+				(repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at, merge_commit_sha, merged_at,
+				attribution_complete, verified_head_repository, verified_repository_head_sha, verified_repository_event_at,
+				pull_repository_id, pull_request_id)
+				values ('acme/widgets', $1, $2, $3, 'main', 'merged', $4, now(), now(), $5, now(), true,
+				        'acme/widgets', $2, now(), $6, $7)`,
+				number, head, branch, work.issue, merge, repositoryID, pullID); err != nil {
+				return fmt.Errorf("record the merge of %s: %w", work.issue, err)
+			}
+			if work.taskKey == "" {
+				continue
+			}
+			if _, err := tx.Exec(ctx, `insert into workflow_task_pull_requests
+				(repo, number, issue_key, task_key, original_branch, original_repository_id, original_pull_request_id)
+				values ('acme/widgets', $1, $2, $3, $4, $5, $6)`,
+				number, work.issue, work.taskKey, branch, repositoryID, pullID); err != nil {
+				return fmt.Errorf("bind the merge of %s to task %s: %w", work.issue, work.taskKey, err)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("record the protected merges on scratch Dispatch: %v", err)
 	}
 }
 

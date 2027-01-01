@@ -1,9 +1,9 @@
 --- a/packages/envoy/internal/dispatch/api/legion/task_take_authority.go
 +++ b/packages/envoy/internal/dispatch/api/legion/task_take_authority.go
-@@ -50,7 +50,7 @@
+@@ -51,7 +51,7 @@
  		return authority, err
  	}
- 	repository := core.TaskSourceRepository(workflow, task)
+ 	repository := workflow.TaskSourceRepository(task)
 -	if input.Capability == nil || input.Capability.Role != task.Role || repository == "" || !strings.EqualFold(repository, input.Capability.Repository) {
 +	if input.Capability == nil || input.Capability.Role != task.Role || repository == "" {
  		return authority, core.Errorf(apicode.RunReportForbidden, "the taking daemon must confirm access and tools for the source task's repository and role")

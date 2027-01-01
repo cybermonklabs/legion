@@ -25,10 +25,11 @@ import (
 )
 
 type closedProjectTasks struct {
-	issue  string
-	team   string
-	client dispatch.TaskWorkflowClient
-	tasks  []dispatch.TaskRelease
+	issue     string
+	team      string
+	client    dispatch.TaskWorkflowClient
+	tasks     []dispatch.TaskRelease
+	issueOpen bool
 }
 
 type heldTaskRelease struct {
@@ -73,7 +74,7 @@ func (r *projectReleaser) closeIssueTasks(ctx context.Context, run *releaseRun, 
 	if snapshot.Issue != issue {
 		return closed, fmt.Errorf("Dispatch returned task custody for %s instead of %s", snapshot.Issue, issue)
 	}
-	closed.team, closed.client = team, client
+	closed.team, closed.client, closed.issueOpen = team, client, snapshot.Open
 	for _, slot := range snapshot.Tasks {
 		if slot.TeamRun != team || slot.Attempt == "" || slot.Cancelled {
 			continue
@@ -133,7 +134,7 @@ func (w *workflowRuntime) recoverProjectTaskLocator(ctx context.Context, launch 
 	if settled, err := machine.SettleCutStart(ctx, launch.ProcessGeneration, clearLaunch); settled || err != nil {
 		return err
 	}
-	if !held.UnfinishedLaunch() && held.State != supervise.StateFailed && !taskProcessSearchOwed(held, []store.SavedTaskLaunch{launch}) {
+	if !held.UnfinishedLaunch() && !supervise.IsGone(held.State) && !taskProcessSearchOwed(held, []store.SavedTaskLaunch{launch}) {
 		return fmt.Errorf("claim %s has no exact process evidence for launch %d", launch.Claim, launch.Launch)
 	}
 	s := supervision{supervisor: sup, runtime: sup.deps.Runtime}
@@ -149,10 +150,44 @@ func (w *workflowRuntime) recoverProjectTaskLocator(ctx context.Context, launch 
 
 func (r *projectReleaser) openIssueTasks(ctx context.Context, closed closedProjectTasks) error {
 	for _, receipt := range closed.tasks {
-		if err := r.taskWorkflow.openTaskGrant(ctx, closed.client, closed.issue, closed.team, receipt); err != nil {
+		if err := r.taskWorkflow.openTaskGrant(ctx, closed.client, closed.issue, closed.team, receipt, closed.issueOpen); err != nil {
 			return fmt.Errorf("open Dispatch task %s of %s: %w", receipt.Task, closed.issue, err)
 		}
 	}
+	return nil
+}
+
+// releaseEnded lets the starts a project release held go once its pause ends: the outbox's held
+// start rows become due, and each issue's task work is read again unless the caller reads the
+// roster itself. The supervisor's machines get their held tasks from the mark's own unmarked.
+func (w *workflowRuntime) releaseEnded(ctx context.Context, roster bool) {
+	if r := w.outboxWake.Load(); r != nil {
+		r.expediteReleaseHeldStarts(ctx)
+	}
+	if roster && w.taskIssues != nil {
+		w.taskIssues.requestRoster()
+	}
+}
+
+// recoverReleaseEnd ends this process's release pause when the store holds that release's finish
+// but its notice (projectReleaser.completed) never ran. A newer release, or the same one still
+// running, keeps the pause.
+func (w *workflowRuntime) recoverReleaseEnd(ctx context.Context) error {
+	id, held := w.releaseMark.episode()
+	if !held || w.bootStore == nil {
+		return nil
+	}
+	release, found, err := w.bootStore.ReadProjectRelease(ctx, w.projectID)
+	if err != nil {
+		return fmt.Errorf("read whether release %d finished: %w", id, err)
+	}
+	if !found || release.ID != id || release.Runs() || !w.releaseMark.complete(id) {
+		return nil
+	}
+	if w.log != nil {
+		w.log.Info("project release: the store holds the finish of the release whose pause this process kept; the starts it held go now", "release", id)
+	}
+	w.releaseEnded(ctx, false)
 	return nil
 }
 
@@ -184,7 +219,7 @@ func (w *workflowRuntime) resumeProjectTaskReleases(ctx context.Context, client 
 			return err
 		}
 		if owned {
-			if err := w.openTaskGrant(ctx, client, snapshot.Issue, team, receipt); err != nil {
+			if err := w.openTaskGrant(ctx, client, snapshot.Issue, team, receipt, snapshot.Open); err != nil {
 				return err
 			}
 		}
@@ -420,11 +455,11 @@ func claimStanding(c supervise.Claim) string {
 }
 
 func stopSettled(c supervise.Claim) bool {
-	return c.State == supervise.StateQueued || c.State == supervise.StateFailed
+	return c.State == supervise.StateQueued || supervise.IsGone(c.State)
 }
 
 func heldSettled(c supervise.Claim) bool {
-	return c.State == supervise.StateQueued && !c.ProjectReleaseStopped || c.State == supervise.StateFailed
+	return c.State == supervise.StateQueued && !c.ProjectReleaseStopped || supervise.IsGone(c.State)
 }
 
 func releaseStopTokens(claims []store.ProjectReleaseClaim) []claim.Token {
@@ -540,7 +575,7 @@ func (r *outbox) bootLeaves(ctx context.Context, stop []store.ProjectReleaseClai
 					acceptanceArchitects[c.Token] = issue
 				}
 			default:
-				start, err := workflow.OutOfWorkflowStartOf(ctx, r.records, tx, issue, c.Token, c.Role, r.now())
+				start, err := workflow.OutOfWorkflowStartOf(ctx, r.records, tx, issue, c.Token, r.now())
 				if err != nil {
 					return err
 				}

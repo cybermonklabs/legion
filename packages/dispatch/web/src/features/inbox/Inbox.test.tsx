@@ -28,7 +28,7 @@ import {
   recordCommits,
 } from "../../__tests__/commits";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
-import { realClock, tick } from "../../__tests__/fake-clock";
+import { jump, onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import {
@@ -50,6 +50,8 @@ import {
   pickNamed,
   textBoxes,
 } from "../../__tests__/list-picks";
+import { answerMyInbox } from "../../__tests__/network";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { statesOf } from "../../__tests__/registry-states";
 import { keptBeforeReload, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { endWindowScroll, type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
@@ -171,6 +173,8 @@ import { buildInboxPath, type InboxRoute } from "./inbox-route";
 import { dismissedId, dismissedThreads, layDismissedRows } from "./inbox-window-fixture";
 import { MARK_ALL_STOPPED_TEXT } from "./mark-all";
 import { SnoozeControl } from "./SnoozeControl";
+
+pressEachControlAtItsOwnPlace();
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -2149,7 +2153,6 @@ test("a priority pick that moves the row under the reader's hand out of a band i
     const trigger = within(row).getByRole("button", { name: pickNamed("Priority of CORE-1") });
     await user.click(trigger);
     await user.keyboard("p0");
-    await user.keyboard("{Enter}");
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { priority: 0 }, keyedAttempt)
     );
@@ -2273,7 +2276,7 @@ test("Priority hands the focus on at its press", async () => {
 async function pickP2FromKeys(user: UserEvent, priority: HTMLElement): Promise<void> {
   act(() => priority.focus());
   await user.keyboard("{Enter}");
-  await user.keyboard("P2");
+  await user.keyboard("{ArrowDown}");
   await user.keyboard("{Enter}");
 }
 
@@ -4833,14 +4836,16 @@ test("Blocked on you counts the reader's own questions, and does not move when t
   } finally {
     everyone.unmount();
   }
-  const waitingCount = spyOn(api, "getAsksWaitingCount").mockResolvedValue({ count: 1 });
+  const getMyInbox = spyOn(api, "getMyInbox").mockImplementation((query) =>
+    answerMyInbox(query, 1)
+  );
   const narrowed = renderInbox(`/?assignee=${FIXTURE_PROJECT_DEFAULT}`);
   try {
     await within(await screen.findByTestId("inbox-list")).findByText("Orphan question?");
     expect(await screen.findByRole("button", { name: /Blocked on you: 1 item/ })).toBeTruthy();
   } finally {
     narrowed.unmount();
-    waitingCount.mockRestore();
+    getMyInbox.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
   }
@@ -8480,6 +8485,10 @@ test("an Escape inside the View menu closes it and clears nothing, and the next 
   }
 });
 
+function countReadsOf(getMyInbox: Mock<typeof api.getMyInbox>): number {
+  return getMyInbox.mock.calls.filter(([query]) => query?.shape === "counts").length;
+}
+
 test("the reader's own answer takes its row off the list and selects the next one", async () => {
   const user = userEvent.setup();
   const narrow = widenToReadingPane();
@@ -8491,7 +8500,9 @@ test("the reader's own answer takes its row off the list and selects the next on
   const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
   const getAsk = mockAskReads([first, second]);
   const getIssue = mockIssueReads();
-  const getAsksWaitingCount = spyOn(api, "getAsksWaitingCount").mockResolvedValue({ count: 1 });
+  const getMyInbox = spyOn(api, "getMyInbox").mockImplementation((query) =>
+    answerMyInbox(query, 1)
+  );
   const answerAsk = answerAskAnswers().mockImplementation(async () => {
     served = [second];
     return {
@@ -8505,8 +8516,8 @@ test("the reader's own answer takes its row off the list and selects the next on
 
   try {
     const pane = await screen.findByTestId("inbox-pane");
-    await waitFor(() => expect(getAsksWaitingCount).toHaveBeenCalled());
-    const countReads = getAsksWaitingCount.mock.calls.length;
+    await waitFor(() => expect(getMyInbox).toHaveBeenCalledWith({ shape: "counts" }));
+    const countReads = countReadsOf(getMyInbox);
     await user.click(await within(pane).findByRole("radio", { name: "Ship" }));
     await user.click(within(pane).getByRole("button", { name: "Answer" }));
 
@@ -8515,13 +8526,13 @@ test("the reader's own answer takes its row off the list and selects the next on
     expect(address()).toBe("/?item=ask-b");
     expect(within(screen.getByTestId("inbox-pane")).getByTestId("ask-ask-b")).toBeTruthy();
     expect(answerAsk).toHaveBeenCalledTimes(1);
-    await waitFor(() => expect(getAsksWaitingCount.mock.calls.length).toBeGreaterThan(countReads));
+    await waitFor(() => expect(countReadsOf(getMyInbox)).toBeGreaterThan(countReads));
   } finally {
     stopCountReader();
     unmount();
     narrow();
     answerAsk.mockRestore();
-    getAsksWaitingCount.mockRestore();
+    getMyInbox.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
     getIssue.mockRestore();
@@ -8614,14 +8625,16 @@ test("an answer the server refuses keeps its question in the column, and a retry
   const getIssue = mockIssueReads();
   const refusal = Promise.withResolvers<never>();
   const answerAsk = answerAskAnswers().mockImplementation(() => refusal.promise);
-  const getAsksWaitingCount = spyOn(api, "getAsksWaitingCount").mockResolvedValue({ count: 1 });
+  const getMyInbox = spyOn(api, "getMyInbox").mockImplementation((query) =>
+    answerMyInbox(query, 1)
+  );
   const { queryClient, unmount } = renderInbox();
   const stopCountReader = new QueryObserver(queryClient, myInboxCountQuery()).subscribe(() => {});
 
   try {
     const pane = await screen.findByTestId("inbox-pane");
-    await waitFor(() => expect(getAsksWaitingCount).toHaveBeenCalled());
-    const countReads = getAsksWaitingCount.mock.calls.length;
+    await waitFor(() => expect(getMyInbox).toHaveBeenCalledWith({ shape: "counts" }));
+    const countReads = countReadsOf(getMyInbox);
     await user.click(await within(pane).findByRole("radio", { name: "Ship" }));
     await user.click(within(pane).getByRole("button", { name: "Answer" }));
 
@@ -8649,7 +8662,7 @@ test("an answer the server refuses keeps its question in the column, and a retry
     await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b"]));
     expect(selectedIds()).toEqual(["ask-a"]);
     expect(address()).toBe("/?item=ask-a");
-    await waitFor(() => expect(getAsksWaitingCount.mock.calls.length).toBeGreaterThan(countReads));
+    await waitFor(() => expect(countReadsOf(getMyInbox)).toBeGreaterThan(countReads));
 
     answerAsk.mockImplementation(async () => {
       served = [second];
@@ -8673,7 +8686,7 @@ test("an answer the server refuses keeps its question in the column, and a retry
     unmount();
     narrow();
     answerAsk.mockRestore();
-    getAsksWaitingCount.mockRestore();
+    getMyInbox.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
     getIssue.mockRestore();
@@ -11349,13 +11362,28 @@ test("a pending bulk Snooze does not advance the reading view when another devic
     const view = await screen.findByTestId("inbox-reading-view");
     expect(within(view).getByTestId("ask-ask-c")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "More selection actions" }));
-    await pickIn(user, () => screen.getByLabelText("Snooze selected asks"), "Tomorrow");
-    await waitFor(() => expect(snoozeAsk).toHaveBeenCalledTimes(2));
-    await screen.findByText("Snoozing 2…");
+    await onFakeClock(async () => {
+      await pickIn(
+        userOnFakeClock(),
+        () => screen.getByLabelText("Snooze selected asks"),
+        "Tomorrow"
+      );
+      await waitFor(() => expect(snoozeAsk).toHaveBeenCalledTimes(2));
+      await screen.findByText("Snoozing 2…");
 
-    getInbox.mockResolvedValue(remaining);
-    await act(async () => {
-      await queryClient.refetchQueries({ queryKey: ["inbox"] });
+      getInbox.mockResolvedValue(remaining);
+      await act(async () => {
+        const beforeHeldRead = getInbox.mock.calls.length;
+        const read = queryClient.refetchQueries({ queryKey: ["inbox"] });
+        await jump(0);
+        expect(getInbox.mock.calls.length, "the Inbox read is still held").toBe(beforeHeldRead);
+        await jump(SEND_DEADLINE_MS);
+        expect(
+          getInbox.mock.calls.length,
+          "the held Inbox read starts when the send deadline passes"
+        ).toBeGreaterThan(beforeHeldRead);
+        await read;
+      });
     });
     expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument();
     expect(screen.getByText("This item left your Inbox.")).toHaveAttribute("role", "status");
@@ -13913,6 +13941,7 @@ describe("the approval mark", () => {
           <MarginProvider>
             <IssueHeader
               documentArtifact={spec}
+              documentPageVersion={undefined}
               isClosed={false}
               issue={issue}
               priorityWrite={idlePriorityWrite}

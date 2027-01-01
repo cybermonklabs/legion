@@ -1,5 +1,6 @@
 import { decodeBlockId } from "@legion/contracts/dispatch-block-ref";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
+import { Button, IconButton, PaletteScope, TextButton } from "@legion/design/ui";
 import type { AnchoredBlockHost } from "@legion/proof-editor";
 import { quoteAnchor } from "@legion/proof-editor/display";
 import { createEditingSession, type EditingSession } from "@legion/proof-editor/editing-session";
@@ -23,11 +24,12 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { createPortal } from "react-dom";
 import { Link, useLocation } from "react-router-dom";
 import {
   api,
   isArtifactDeleted,
+  isDocumentLive,
+  isDocumentLoads,
   isDocumentNewerContent,
   isDocumentRemoved,
   isDocumentSchemaError,
@@ -41,24 +43,27 @@ import {
 } from "../../api/queries";
 import { invalidateWaitingForPaused, replaceQueryData } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
-import type { Artifact, Ask, AskWithTrees, RequirementCoverage, Version } from "../../api/types";
+import type {
+  Artifact,
+  ArtifactText,
+  Ask,
+  AskWithTrees,
+  RequirementCoverage,
+  Version,
+} from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
-import { heldPress } from "../../components/held-press";
+import { armHeldClick } from "../../components/held-press";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { copyText } from "../../lib/clipboard";
-import { badgeMed, pageFailedText, pageLabelChip, pagePaperBg } from "../../theme/classes";
+import { badgeMed, pageFailedText, pageLabelChip } from "../../theme/classes";
 import {
   dangerText,
   linkHoverText,
   linkText,
   pageInkText,
-  pageLineBorder,
   pageMutedText,
-  secondaryButtonBorder,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
@@ -69,6 +74,7 @@ import {
   useArtifactUpload,
 } from "../artifacts/ArtifactUpload";
 import type { AskAnswered } from "../ask-body/ask-writes";
+import { editorPlacement, markAnchor } from "../conversation/composer-model";
 import { AskCard } from "../inbox/AskCard";
 import { DefinePopover } from "../inbox/DefinePopover";
 import { KeptEditsPanel } from "../kept-edits/KeptEdits";
@@ -97,6 +103,7 @@ import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { AnchoredThread } from "./AnchoredThread";
 import { AskBlockCard } from "./AskBlockCard";
 import { aDialogIsOpen, afterTheLastDialog } from "./after-dialogs";
 import type { RequirementBlockHost } from "./ask-block";
@@ -110,6 +117,7 @@ import {
   SCHEMA_REFUSAL_DELAYS_MS,
   type ShownPending,
 } from "./connection";
+import { DispatchBusy } from "./DispatchBusy";
 import { DocumentInsertions } from "./DocumentInsertions";
 import { DocumentRefPicker } from "./DocumentRefPicker";
 import { defineKey, documentPlace, useDocumentDefine } from "./document-define";
@@ -248,6 +256,7 @@ export interface ProofDocumentProps {
   owner: MarginOwner;
   showDiff: boolean;
   onAskAnswered?: AskAnswered;
+  onBusy?(): void;
   onEditorConstructed?(editor: Pick<EditorHandle, "view">): void;
   onEditorHandle?(handle: EditorHandle | undefined): void;
   onToolbarChange?(toolbar: DocumentToolbar | undefined): void;
@@ -340,6 +349,7 @@ export function ProofDocument({
   isClosed,
   owner,
   onAskAnswered,
+  onBusy,
   onEditorConstructed,
   onEditorHandle,
   onToolbarChange,
@@ -380,7 +390,10 @@ export function ProofDocument({
   onEditorConstructedRef.current = onEditorConstructed;
   const onEditorHandleRef = useRef(onEditorHandle);
   onEditorHandleRef.current = onEditorHandle;
+  const onBusyRef = useRef(onBusy);
+  onBusyRef.current = onBusy;
   const [connection, setConnection] = useState<ConnectionState>("connecting");
+  const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState<PendingState | undefined>(undefined);
   const [refusedEdits, setRefusedEdits] = useState<
     Pick<RefusalOutcome, "dropped" | "kept" | "keptInTab"> | undefined
@@ -419,8 +432,8 @@ export function ProofDocument({
   const documentRef = buildDispatchReference(documentRoute(artifact));
   const tooltips = useTooltips();
   const failedText = tooltips ? dangerText : pageFailedText;
-  const countChip = tooltips ? `${badgeMed.bg} ${badgeMed.text}` : pageLabelChip;
-  const controlOnPage = `${pageLineBorder} ${pagePaperBg} ${pageMutedText}`;
+  const palette = tooltips ? null : "page";
+  const countPill = `flex h-6 shrink-0 items-center rounded-full px-2 text-xs font-semibold ${tooltips ? `${badgeMed.bg} ${badgeMed.text}` : pageLabelChip}`;
   const versionCount =
     "version_count" in artifact && typeof artifact.version_count === "number"
       ? artifact.version_count
@@ -492,6 +505,10 @@ export function ProofDocument({
       ),
       press
     );
+  const readRebuilt = (press: WritePress | undefined) =>
+    press === undefined
+      ? queryClient.invalidateQueries({ queryKey: ["artifact", artifact.id] })
+      : recoverAfterWrite(press);
   const repairUpload = useArtifactUpload(uploadOwner, {
     name: artifact.name,
     refusal: isClosed ? CLOSED_ISSUE_UPLOAD_REFUSAL : null,
@@ -597,10 +614,9 @@ export function ProofDocument({
     method: "POST",
     write: (_variables, bounds) => api.rebuildArtifact(artifact.id, undefined, bounds),
     onMutate: tooltips ? pressOfWrite : undefined,
-    onSuccess: (_result, _variables, press) =>
-      tooltips
-        ? recoverAfterWrite(press)
-        : queryClient.invalidateQueries({ queryKey: ["artifact", artifact.id] }),
+    onError: (error, _variables, press) =>
+      isDocumentLoads(error) || isDocumentLive(error) ? readRebuilt(press) : undefined,
+    onSuccess: (_result, _variables, press) => readRebuilt(press),
   });
   const liveMarkdown = liveTextQuery.data?.markdown ?? "";
   const versionMarkdown =
@@ -963,7 +979,7 @@ export function ProofDocument({
         marginRef.current.registerDocument({
           artifactId: artifact.id,
           focusComment: (anchor) => {
-            if (bound) handle.focusComment(anchor);
+            if (bound) handle.focusComment({ ...anchor, placement: editorPlacement(anchor) });
           },
           focusBlock: (blockId) => {
             requestAnimationFrame(() => {
@@ -1057,11 +1073,10 @@ export function ProofDocument({
       );
       refusals += 1;
     };
+    let openedText: ArtifactText | undefined;
     const admit = (reopening = false) => {
       let deleteCount: number | undefined;
-      let anotherText = false;
-      const textQueryKey = liveTextQueryOptions(artifact.id).queryKey;
-      const shownToken = queryClient.getQueryData(textQueryKey)?.token;
+      let cachedText: ArtifactText | undefined;
       const textRead = (
         reopening
           ? readLiveTextAnew(queryClient, artifact.id)
@@ -1069,7 +1084,7 @@ export function ProofDocument({
       ).then(
         (text) => {
           deleteCount = typeof text.delete_count === "number" ? text.delete_count : undefined;
-          anotherText = text.token !== shownToken;
+          cachedText = queryClient.getQueryData(liveTextQueryOptions(artifact.id).queryKey);
           return undefined;
         },
         (error: unknown) => admissionBlock(error)
@@ -1103,9 +1118,11 @@ export function ProofDocument({
           }
           newerReads = 0;
           setAdmission(undefined);
-          if (reopening && anotherText) {
+          setBusy(false);
+          if (reopening && cachedText !== openedText) {
             refreshReadsBesideText(queryClient, artifactRef.current);
           }
+          openedText = cachedText;
           const sync = { synced: false };
           currentSync = sync;
           if (syncWaitOver) setSyncGivenUp(true);
@@ -1118,6 +1135,14 @@ export function ProofDocument({
               setSchemaReadOnly(readOnly);
               if (readOnly) leaveTheCursor();
               construction?.setAccess(liveAccess(connection, isClosedRef.current));
+            },
+            onBusy: (refused) => {
+              if (!mounted || currentSync !== sync) return;
+              if (refused && !page && editor === undefined) {
+                onBusyRef.current?.();
+                return;
+              }
+              setBusy(refused);
             },
             onOutsideSchema: () => readAfterRefusal(sync),
             onDeletedSinceOpened: () => readAfterRefusal(sync),
@@ -1200,12 +1225,7 @@ export function ProofDocument({
                     case "suggest":
                     case "ask":
                       return marginRef.current.composeForMark({
-                        anchor: {
-                          artifact: artifact.id,
-                          mark_id: action.markId,
-                          placement: action.placement ?? undefined,
-                          quote: action.quote,
-                        },
+                        anchor: markAnchor(artifact.id, action),
                         kind: composerKindFor(action.kind),
                       });
                     case "quote-comment": {
@@ -1427,6 +1447,7 @@ export function ProofDocument({
           minute.
         </p>
       ) : null}
+      {busy ? <DispatchBusy /> : null}
       {rebuild.data?.source === "saved_version" ? (
         <p role="status">
           Dispatch rebuilt this document from version {rebuild.data.source_version}, its latest
@@ -1465,17 +1486,19 @@ export function ProofDocument({
             to its text, if its stored updates still give a document that Dispatch can read and
             store. If not, it restores the latest saved version, and later edits are gone.
           </p>
-          <button
-            className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${tooltips ? `${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}` : controlOnPage}`}
-            {...heldPress(rebuild.isPending, () => {
-              if (window.confirm("Rebuild this document? This replaces its stored history.")) {
-                rebuild.mutate();
-              }
-            })}
-            type="button"
-          >
-            {rebuild.isPending ? "Rebuilding…" : "Rebuild this document"}
-          </button>
+          <PaletteScope name={palette}>
+            <Button
+              onClick={(event) => {
+                armHeldClick(event);
+                if (window.confirm("Rebuild this document? This replaces its stored history.")) {
+                  rebuild.mutate();
+                }
+              }}
+              pending={rebuild.isPending}
+            >
+              {rebuild.isPending ? "Rebuilding…" : "Rebuild this document"}
+            </Button>
+          </PaletteScope>
           {rebuild.isError ? (
             <p className={failedText}>
               {}
@@ -1498,9 +1521,7 @@ export function ProofDocument({
           aria-label="Open decisions"
           className={`flex min-h-11 items-center gap-2 ${tooltips ? "md:h-7 md:min-h-0" : "md:min-h-7"}`}
         >
-          <span
-            className={`inline-flex h-6 shrink-0 items-center rounded-full px-2 text-xs font-semibold ${countChip}`}
-          >
+          <span className={countPill}>
             {openBlockAsks.length === 1
               ? "1 open decision"
               : `${openBlockAsks.length} open decisions`}
@@ -1537,18 +1558,17 @@ export function ProofDocument({
             )}
           </PlainText>
           {openBlockAsks.length > 1 ? (
-            <button
-              aria-label="Next open decision"
-              className={`ml-auto flex min-h-11 min-w-11 items-center justify-center rounded-full md:min-h-7 md:min-w-7 ${tooltips ? `${secondaryButtonBorder} ${secondaryButtonHoverBorder} ${secondaryButtonText}` : controlOnPage}`}
-              onClick={() =>
-                setOpenDecisionIndex((current) => (current + 1) % openBlockAsks.length)
-              }
-              type="button"
-            >
-              <svg aria-hidden="true" className="h-3 w-3" fill="none" viewBox="0 0 16 16">
-                <path d="m6 3 5 5-5 5" stroke="currentColor" strokeWidth="1.5" />
-              </svg>
-            </button>
+            <span className="ml-auto flex">
+              <PaletteScope name={palette}>
+                <IconButton
+                  icon="chevron-right"
+                  label="Next open decision"
+                  onClick={() =>
+                    setOpenDecisionIndex((current) => (current + 1) % openBlockAsks.length)
+                  }
+                />
+              </PaletteScope>
+            </span>
           ) : null}
         </nav>
       ) : null}
@@ -1571,15 +1591,18 @@ export function ProofDocument({
       ) : null}
       <article
         aria-label="Document"
-        className={`dispatch-doc relative${hasBlockReferences ? " pr-12" : ""}`}
+        // biome-ignore lint/plugin/literal-style: not a gap: the room of a block count, a button 44 px wide with 4 px before it
+        className={`dispatch-doc relative${!page || hasBlockReferences ? " pr-12" : ""}`}
         {...{ [DOCUMENT_DRAWN_ATTRIBUTE]: editorHandle !== undefined || undefined }}
         data-read-only={isClosed || schemaReadOnly}
         hidden={version !== undefined || admissionHidesEditor}
       >
         <div ref={root} />
-        {anchoredThread === undefined || anchoredHost === undefined
-          ? null
-          : createPortal(anchoredThread.children, anchoredHost.slot, String(anchoredHost.key))}
+        {anchoredThread === undefined ? null : (
+          <AnchoredThread key={anchoredThread.blockId} slot={anchoredHost?.slot}>
+            {anchoredThread.children}
+          </AnchoredThread>
+        )}
         {version === undefined && requirementCoverage !== undefined ? (
           <RequirementMarks
             hosts={requirementHosts}
@@ -1623,35 +1646,45 @@ export function ProofDocument({
         {hasBlockReferences && blockReferencesQuery.data !== undefined ? (
           <aside
             aria-label="Block references"
-            className="pointer-events-none absolute top-0 right-0 z-10 w-8"
+            className="pointer-events-none absolute top-0 right-0 w-12"
           >
             {}
-            <ul>
-              {blockReferencesQuery.data
-                .filter((block) => block.references.comments + block.references.asks > 0)
-                .map((block) => {
-                  const count = block.references.comments + block.references.asks;
-                  return (
-                    <li key={block.id}>
-                      <button
-                        aria-label={`${count} references on block`}
-                        className={`pointer-events-auto absolute right-0 flex min-h-11 min-w-11 items-center justify-center rounded-full text-xs font-semibold ${countChip}${tooltips ? "" : " border"}`}
-                        data-block-references={block.id}
-                        onClick={() => {
-                          marginRef.current.filterToBlock(block.id);
-                          focusInEditor((reveal) =>
-                            editorRef.current?.focusBlock(block.id, { reveal })
-                          );
-                        }}
+            <PaletteScope name={palette}>
+              <ul>
+                {blockReferencesQuery.data
+                  .filter((block) => block.references.comments + block.references.asks > 0)
+                  .map((block) => {
+                    const count = block.references.comments + block.references.asks;
+                    return (
+                      <li
+                        className="pointer-events-auto absolute right-0 flex any-pointer-coarse:-mt-2"
+                        key={block.id}
                         style={{ top: `${blockPlacements.get(block.id)?.top ?? 0}px` }}
-                        type="button"
                       >
-                        {count}
-                      </button>
-                    </li>
-                  );
-                })}
-            </ul>
+                        <TextButton
+                          aria-label={`${count} references on block`}
+                          corner="full"
+                          data-block-references={block.id}
+                          onClick={() => {
+                            marginRef.current.filterToBlock(block.id);
+                            focusInEditor((reveal) =>
+                              editorRef.current?.focusBlock(block.id, { reveal })
+                            );
+                          }}
+                          tone="inherit"
+                          wrap
+                        >
+                          <span className="flex items-center justify-center any-pointer-coarse:size-11">
+                            <span className={`${countPill}${tooltips ? "" : " border"}`}>
+                              {count}
+                            </span>
+                          </span>
+                        </TextButton>
+                      </li>
+                    );
+                  })}
+              </ul>
+            </PaletteScope>
           </aside>
         ) : null}
       </article>

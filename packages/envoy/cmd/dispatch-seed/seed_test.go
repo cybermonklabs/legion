@@ -647,7 +647,9 @@ func TestSeedOnTheSchemaBeforeTheVersionForm(t *testing.T) {
 		t.Fatalf("dispatch-seed --no-migrate answered %d: %s", status, stderr.String())
 	}
 	requireBeforeTheVersionForm(t, database, "after the seed")
+	requireNoLaterObject(t, database)
 	assertNoOwedWork(t, database, staleExcerptCounts)
+	storeAQuestionAgain(t, database)
 
 	report := stdout.String()
 	if settled := "\n  search items queue rows "; !strings.Contains(report, settled) {
@@ -678,6 +680,28 @@ func TestSeedOnTheSchemaBeforeTheVersionForm(t *testing.T) {
 }
 
 var reportCountLine = regexp.MustCompile(`(?m)^  (\S+) +(\d+)$`)
+
+func storeAQuestionAgain(t *testing.T, database *store.Store) {
+	t.Helper()
+	var line storedQuestion
+	if err := database.Pool.QueryRow(t.Context(), `select id::text, question || ' Written before the cap.' from asks a
+		where question !~ '[#@]|[A-Z]-[0-9]|://' and exists (select from events e where e.type = 'ask.opened' and e.payload->>'id' = a.id::text)
+		  and not exists (select from events e where e.type = 'ask.edited' and e.payload->>'id' = a.id::text)
+		order by id limit 1`).Scan(&line.ID, &line.Question); err != nil {
+		t.Fatalf("find an ask of the seed whose question can be stored again: %v", err)
+	}
+	encoded, err := json.Marshal(line)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored, err := StoreQuestions(t.Context(), databaseURLOf(t, database), bytes.NewReader(encoded)); err != nil || stored != 1 {
+		t.Fatalf("store the question of ask %s = %d, %v", line.ID, stored, err)
+	}
+	var question string
+	if err := database.Pool.QueryRow(t.Context(), `select question from asks where id = $1::uuid`, line.ID).Scan(&question); err != nil || question != line.Question {
+		t.Errorf("ask %s holds %q (%v), want the stored question %q", line.ID, question, err, line.Question)
+	}
+}
 
 func requireBeforeTheVersionForm(t *testing.T, database *store.Store, when string) {
 	t.Helper()
@@ -949,7 +973,7 @@ func TestSeedReplyPlansInheritTheirOwnersAndAskThreads(t *testing.T) {
 //
 // Each case reads schema_migrations before and after, whole and in order. A database with no
 // Dispatch schema carries no such table, so "it did not change" is "it is still not there": a
-// migrate-first run creates schema_migrations before it applies anything (store.prepareVersionTable),
+// migrate-first run creates schema_migrations before it applies anything (store.prepareVersionTableWith),
 // so it shows there whichever migration it then fails on.
 func TestSeedRefusesAFilledDatabaseWithoutMigratingIt(t *testing.T) {
 	t.Parallel()
@@ -1443,12 +1467,10 @@ func TestTheSeedsBulkStepsRunPastTheRolesDefault(t *testing.T) {
 	if _, err := holder.Exec(ctx, `lock table search_items_queue in access exclusive mode`); err != nil {
 		t.Fatalf("hold the search items queue: %v", err)
 	}
-	connection, err := run.database.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("take the settle's connection: %v", err)
+	var pid uint32
+	if err := run.database.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatalf("read the backend of the settle's connection: %v", err)
 	}
-	pid := connection.Conn().PgConn().PID()
-	connection.Release()
 	drained := make(chan error, 1)
 	go func() { drained <- run.settleSearchItems(ctx) }()
 	if answer, early := storetest.WaitForQueuedBehind(t, holder, pid, drained); early {
@@ -2216,4 +2238,38 @@ func documentsMatching(t *testing.T, database *store.Store, query, word string) 
 		t.Fatalf("find the documents holding %q: %v", word, err)
 	}
 	return found
+}
+
+func requireNoLaterObject(t *testing.T, database *store.Store) {
+	t.Helper()
+	for _, object := range laterObjects {
+		if held, err := object.held(t.Context(), database); err != nil || held {
+			t.Errorf("the schema lacked the %s %s before the seed, and holds it afterwards: %t, %v", object.kind, object.name, held, err)
+		}
+	}
+}
+
+func TestTheFunctionThatTheSeedMakesIsClosedToPublic(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, `drop function public.embedding_windows_dequeue(text, text, text[])`); err != nil {
+		t.Fatal(err)
+	}
+	if err := withLaterObjects(ctx, database, func() error {
+		var open bool
+		if err := database.Pool.QueryRow(ctx, `select has_function_privilege('public'::name, 'public.embedding_windows_dequeue(text, text, text[])', 'EXECUTE')`).Scan(&open); err != nil {
+			return err
+		}
+		if open {
+			t.Error("while the seed runs, PUBLIC may execute the function that deletes from embedding_queue as the owner")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var left bool
+	if err := database.Pool.QueryRow(ctx, `select to_regprocedure('public.embedding_windows_dequeue(text, text, text[])') is not null`).Scan(&left); err != nil || left {
+		t.Errorf("the function that the seed made stands after it: %t, %v", left, err)
+	}
 }

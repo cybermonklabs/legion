@@ -1,3 +1,4 @@
+import { PaletteScope, TextButton } from "@legion/design/ui";
 import {
   type ReactNode,
   type Ref,
@@ -139,18 +140,28 @@ export function PropertySection({
   }, [drawerBox, name]);
   return (
     <section data-margin-section={name}>
-      <h2>
-        <button
-          aria-expanded={open}
-          className={`flex min-h-11 w-full items-center justify-between gap-2 text-xs leading-4 font-semibold tracking-[0.08em] uppercase md:min-h-8 ${pageQuietText}`}
-          onClick={() => sections.toggle(name)}
-          ref={headingRef}
-          type="button"
+      <h2
+        className={`relative flex min-h-11 text-xs font-semibold md:min-h-8 any-pointer-coarse:min-h-11 ${pageQuietText}`}
+      >
+        <PaletteScope name="page">
+          <TextButton
+            aria-expanded={open}
+            onClick={() => sections.toggle(name)}
+            ref={headingRef}
+            tone="inherit"
+            wrap
+            {...pageChrome}
+          >
+            <span className="block pr-4">{MARGIN_SECTION_NAMES[name]}</span>
+          </TextButton>
+        </PaletteScope>
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute top-1/2 right-0 -translate-y-1/2"
           {...pageChrome}
         >
-          <span>{MARGIN_SECTION_NAMES[name]}</span>
-          <span aria-hidden="true">{open ? "−" : "+"}</span>
-        </button>
+          {open ? "−" : "+"}
+        </span>
       </h2>
       <div className="flex min-w-0 flex-col" hidden={!open}>
         {children}
@@ -164,6 +175,7 @@ export const STATUS_ROW_GLYPH = <StatusGlyph decorative status="in_progress" tes
 export function Row({
   children,
   clearsPresses = false,
+  count,
   glyph,
   label,
   row,
@@ -173,8 +185,9 @@ export function Row({
 }: {
   children: ReactNode;
   clearsPresses?: boolean;
+  count?: number;
   glyph?: ReactNode;
-  label?: ReactNode;
+  label?: string;
   row?: DetailsRow;
   testId?: string;
   valueRef?: Ref<HTMLDivElement>;
@@ -182,10 +195,10 @@ export function Row({
 }): ReactNode {
   return (
     <div
-      className={`grid min-w-0 gap-2.5 border-b py-2 text-sm leading-5 ${
+      className={`grid min-w-0 gap-2 border-b py-2 text-sm ${
         wide ? "grid-cols-1" : "grid-cols-[112px_minmax(0,1fr)]"
       } ${clearsPresses ? `${pressClearanceRow} ` : ""}${pageRowBorder}`}
-      data-details-property={typeof label === "string" ? label : (row ?? testId)}
+      data-details-property={label ?? row ?? testId}
       data-testid={testId}
       {...(row === undefined ? {} : { [DETAILS_ROW_ATTRIBUTE]: row })}
     >
@@ -196,6 +209,12 @@ export function Row({
           </span>
           <span className="min-w-0" {...pageChrome}>
             {label}
+            {count === undefined ? null : (
+              <>
+                {" · "}
+                <span {...authorText}>{count}</span>
+              </>
+            )}
           </span>
         </div>
       )}
