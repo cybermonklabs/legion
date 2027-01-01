@@ -82,6 +82,7 @@ func TestADirectMessageReachesASessionOnTheNewPath(t *testing.T) {
 		moved, back, movedAgain             = "ses_agent_moved", "ses_agent_back", "ses_agent_moved_again"
 		unreadable, unreadableAgent         = "ses_unreadable", "ses_unreadable_agent"
 		hidden, marked, markedRuns          = "ses_priv_there", "ses_marked_there", "ses_marked_runs_there"
+		movedAlone                          = "ses_agent_known_by_its_move"
 	)
 	rig := newPrivateRig(t)
 	rig.readsListEntries(t)
@@ -93,9 +94,11 @@ func TestADirectMessageReachesASessionOnTheNewPath(t *testing.T) {
 	putLegionAgent(t, agents, legionAgentEntry(moved, "INFRA-305", "implementer"))
 	putLegionAgent(t, agents, legionAgentEntry(back, "INFRA-306", "implementer"))
 	putLegionAgent(t, agents, legionAgentEntry(movedAgain, "INFRA-307", "implementer"))
+	putLegionAgent(t, agents, legionAgentEntry(movedAlone, "INFRA-308", "implementer"))
 	registerScoped(t, rig.deps.known, "named:INFRA:fleet@example.com", []string{"INFRA"}, agent, returned, unreadableAgent, moved, back, movedAgain)
 	records := followMoves(t, rig.sessionConsumerRig)
 	records.put(t, moved, moveEnded(native.SideNative, false))
+	records.put(t, movedAlone, moveEnded(native.SideNative, false))
 	records.put(t, back, moveEnded(native.SideLegacy, true))
 	records.put(t, movedAgain, moveEnded(native.SideLegacy, true))
 	records.look(t)
@@ -256,8 +259,13 @@ func TestADirectMessageReachesASessionOnTheNewPath(t *testing.T) {
 		return answer.Code, strings.ReplaceAll(answer.Body.String(), target, "<id>")
 	}
 	missingStatus, missing := send(outsider, noTarget)
-	if status, answer := send(outsider, hidden); status != missingStatus || answer != missing {
-		t.Errorf("a message to a session that its sender may not see is answered %d %s, want the answer of an unknown one, %d %s", status, answer, missingStatus, missing)
+	for _, target := range []string{hidden, movedAlone} {
+		if status, answer := send(outsider, target); status != missingStatus || answer != missing {
+			t.Errorf("a message to %s, which its sender may not see or nobody can place, is answered %d %s, want the answer of an unknown one, %d %s", target, status, answer, missingStatus, missing)
+		}
+	}
+	if handed, _ := handoffs(t, rig.harness.client, movedAlone); handed != 0 {
+		t.Errorf("the daemon was handed %d messages for an agent that the record of its move places on the new path, want none", handed)
 	}
 	if status, answer := send(insider, hidden); status != http.StatusOK {
 		t.Errorf("a message to the same session from a sender that may see it is answered %d %s, want 200", status, answer)
