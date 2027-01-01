@@ -451,6 +451,14 @@ func sweepAgain(t *testing.T, cfg listenerDeliveryHandlerConfig, sweep *keptRole
 	sweepPassEnded(testwait.Context(t), cfg, sweep)
 }
 
+func sweepUntil(t *testing.T, cfg listenerDeliveryHandlerConfig, sweep *keptRoleSweep, what string, done func() bool) {
+	t.Helper()
+	testwait.Eventually(t, what, func() bool {
+		sweepAgain(t, cfg, sweep)
+		return done()
+	})
+}
+
 func sweepPassEnded(ctx context.Context, cfg listenerDeliveryHandlerConfig, sweep *keptRoleSweep) {
 	sweepKeptRoleLanes(ctx, cfg, sweep)
 	for range roleKeepSweepHandovers {
