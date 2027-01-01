@@ -673,6 +673,7 @@ func runLoad(t *testing.T, row loadRow) loadResult {
 		if !row.unknown {
 			running.Go(func() { load.listener.Run(ctx) })
 		}
+		running.Go(func() { load.listener.RunPushes(ctx) })
 		shared := &loadShared{}
 		for _, process := range load.processes {
 			ctx, stop := context.WithCancel(ctx)

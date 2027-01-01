@@ -35,7 +35,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"an id tells a caller nothing it did not already know. While a project is private, a run is also another caller's "+
 			"for each other personal token of the person who asked, and for a caller who does not see the run's project. "+
 			"A run of no project is another caller's then for a credential that lists a private project which it doesn't see, "+
-			"because the answer can hold that project's words.", contracts.GoingEventText, contracts.GoingEventItem,
+			"because the answer can hold that project's words. A limited member "+
+			"is held to this while every project is public too.", contracts.GoingEventText, contracts.GoingEventItem,
 			contracts.GoingEventCut, contracts.GoingEventChanged, contracts.GoingEventNone, contracts.GoingEventReplace,
 			contracts.GoingEventWait, contracts.GoingEventEnd, contracts.GoingEventError, contracts.GoingEventEnd,
 			contracts.GoingEventError, contracts.GoingEventReplace, contracts.GoingErrorAnswerWithdrawn,
