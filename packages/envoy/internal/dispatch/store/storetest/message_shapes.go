@@ -349,24 +349,13 @@ func (w *shapeWriter) id(what, sql string, args ...any) string {
 	return id
 }
 
-// goingRequest writes a going request as the database's own release does: with its facts in the graph
-// where the release holds the row to them, and the row alone on a schema before that.
 func (w *shapeWriter) goingRequest() string {
 	w.t.Helper()
-	const insert = `
-		insert into going_requests (author, project, words, ends_at)
-		values ($1::jsonb, (select project_key from issues where key = $2), 'seed words', now() + interval '1 day') returning id::text`
-	var held bool
-	if err := w.database.Pool.QueryRow(w.ctx, `
-		select exists (select from pg_trigger where tgrelid = 'going_requests'::regclass and tgname = 'item_guard_insert')
-	`).Scan(&held); err != nil {
-		w.t.Fatalf("read whether the database holds a going request to its facts: %v", err)
-	}
-	if !held {
-		return w.id("the going request", insert, w.person, w.on.IssueKey)
-	}
 	var request string
-	facts.Row(w.t, w.database.Pool, &request, insert, w.person, w.on.IssueKey)
+	facts.Row(w.t, w.database.Pool, &request, `
+		insert into going_requests (author, project, words, ends_at)
+		values ($1::jsonb, (select project_key from issues where key = $2), 'seed words', now() + interval '1 day') returning id::text`,
+		w.person, w.on.IssueKey)
 	return request
 }
 

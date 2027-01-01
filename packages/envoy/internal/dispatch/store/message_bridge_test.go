@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -289,7 +290,7 @@ func TestARowThatNamesAMessageNamesItsComment(t *testing.T) {
 	b.want("the key of the send", "send-1", `select send_request_key from comment_send_request_keys where comment_id = $1`, id)
 	b.exec(`insert into item_person_mentions (message_id, login, writer) values ($1, 'alice', '{"kind":"session","id":"s1"}')`, id)
 	b.want("the person it names", "alice", `select login from item_person_mentions where comment_id = $1`, id)
-	b.exec(`with request as (insert into going_requests (author, project, words, ends_at)
+	facts.Exec(t, b.database.Pool, `with request as (insert into going_requests (author, project, words, ends_at)
 			values ('{"kind":"user","id":"alice"}', 'BRIDGE', 'words', now() + interval '1 day') returning id)
 		insert into going_request_posts (request_id, message_id) select id, $1 from request`, id)
 	b.want("the source of a side question", "true",
