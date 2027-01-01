@@ -1,10 +1,12 @@
 package clikit
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -230,7 +232,12 @@ func (p *Program) flagError(cmd *cobra.Command, err error) error {
 	}
 }
 
-// Check validates that each product leaf has a command declaration and valid grammar.
+// Check validates that each product leaf has a command declaration and valid grammar. It also
+// refuses the capability check that INFRA-2946's route table (version 23) deletes: no member of the
+// catalogue (help --json) and no declared request template (the operation, steps and client checks of
+// each declaration, hidden commands included) may hold a step verdict allowed, denied or at-call, as
+// a whole value or a member name, or refer to POST /me/capability-checks, with or without /api/v2.
+// A catalogue with no declared command, or declarations with no request template, fail as UNKNOWN.
 func (p *Program) Check() error {
 	p.Prepare()
 	var problems []error
@@ -245,7 +252,127 @@ func (p *Program) Check() error {
 		}
 		problems = append(problems, validatePath(cmd), d.validate(cmd))
 	})
+	problems = append(problems, p.removedCheckProblems()...)
 	return errors.Join(problems...)
+}
+
+var removedVerdicts = []string{"allowed", "denied", "at-call"}
+
+const removedRoute = "/me/capability-checks"
+
+func (p *Program) removedCheckProblems() []error {
+	var problems []error
+	declared := map[string]bool{}
+	templates := 0
+	walk(p.Root, func(cmd *cobra.Command) {
+		d, ok := p.decls[cmd]
+		if !ok {
+			return
+		}
+		if !cmd.Hidden {
+			declared[strings.Join(pathOf(cmd), " ")] = true
+		}
+		templates += len(d.Steps) + len(d.Checks)
+		if d.Operation != "" {
+			templates++
+		}
+		request, err := jsonValue(struct {
+			Operation string        `json:"operation,omitempty"`
+			Steps     []WriteStep   `json:"steps,omitempty"`
+			Checks    []ClientCheck `json:"checks,omitempty"`
+		}{d.Operation, d.Steps, d.Checks})
+		if err != nil {
+			problems = append(problems, fmt.Errorf("%s: read the declared request templates: %w", cmd.CommandPath(), err))
+			return
+		}
+		removedCheckRefs(request, "", func(pointer, found string) {
+			problems = append(problems, fmt.Errorf("%s: declared request template %s holds %s", cmd.CommandPath(), pointer, found))
+		})
+	})
+	var printed bytes.Buffer
+	if err := p.printCatalogue(&printed, nil); err != nil {
+		return append(problems, fmt.Errorf("%s help --json: %w", p.Root.Name(), err))
+	}
+	var catalogue map[string]any
+	if err := json.Unmarshal(printed.Bytes(), &catalogue); err != nil {
+		return append(problems, fmt.Errorf("%s help --json: %w", p.Root.Name(), err))
+	}
+	entries := 0
+	for _, member := range slices.Sorted(maps.Keys(catalogue)) {
+		commands, ok := catalogue[member].([]any)
+		if member != "commands" || !ok {
+			removedCheckRefs(map[string]any{member: catalogue[member]}, "", func(pointer, found string) {
+				problems = append(problems, fmt.Errorf("%s help --json: catalogue member %s holds %s", p.Root.Name(), pointer, found))
+			})
+			continue
+		}
+		for i, command := range commands {
+			name := fmt.Sprintf("%s help --json: commands/%d", p.Root.Name(), i)
+			if row, ok := command.(map[string]any); ok {
+				if path, ok := row["path"].([]any); ok {
+					words := make([]string, 0, len(path))
+					for _, word := range path {
+						words = append(words, fmt.Sprint(word))
+					}
+					name = p.Root.Name() + " " + strings.Join(words, " ")
+					if declared[strings.Join(words, " ")] {
+						entries++
+					}
+				}
+			}
+			removedCheckRefs(command, "", func(pointer, found string) {
+				problems = append(problems, fmt.Errorf("%s: catalogue entry member %s holds %s", name, pointer, found))
+			})
+		}
+	}
+	if entries == 0 {
+		problems = append(problems, fmt.Errorf("%s help --json lists no declared command, so no catalogue entry was read for the removed capability check: UNKNOWN", p.Root.Name()))
+	}
+	if templates == 0 {
+		problems = append(problems, fmt.Errorf("%s: the declarations hold no request template (operation, step or client check), so none was read for the removed capability check: UNKNOWN", p.Root.Name()))
+	}
+	return problems
+}
+
+func jsonValue(v any) (any, error) {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	var value any
+	err = json.Unmarshal(data, &value)
+	return value, err
+}
+
+func removedCheckRefs(value any, pointer string, found func(pointer, what string)) {
+	switch v := value.(type) {
+	case string:
+		if what := removedCheckRef(v); what != "" {
+			found(pointer, what)
+		}
+	case []any:
+		for i, item := range v {
+			removedCheckRefs(item, fmt.Sprintf("%s/%d", pointer, i), found)
+		}
+	case map[string]any:
+		for _, key := range slices.Sorted(maps.Keys(v)) {
+			child := pointer + "/" + strings.NewReplacer("~", "~0", "/", "~1").Replace(key)
+			if what := removedCheckRef(key); what != "" {
+				found(child, "as a member name "+what)
+			}
+			removedCheckRefs(v[key], child, found)
+		}
+	}
+}
+
+func removedCheckRef(text string) string {
+	if slices.Contains(removedVerdicts, strings.ToLower(strings.TrimSpace(text))) {
+		return fmt.Sprintf("the verdict %q of the removed capability check", text)
+	}
+	if strings.Contains(strings.ToLower(text), removedRoute) {
+		return fmt.Sprintf("a reference to POST %s, the route that INFRA-2946's route table deletes: %q", removedRoute, text)
+	}
+	return ""
 }
 
 // Paths lists registered command paths, split into visible and hidden lists.

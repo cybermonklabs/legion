@@ -35,7 +35,7 @@ func TestCheckRefusesTheVerdictsAndRouteOfTheRemovedCapabilityCheck(t *testing.T
 		{"verdict in another case", func(d *clikit.Declaration) { d.Checks = []clikit.ClientCheck{{Description: "At-Call", Step: "send"}} },
 			[]string{"/checks/0/description holds the verdict \"At-Call\""}},
 		{"verdict as a member name", func(d *clikit.Declaration) { d.Marks.Going = json.RawMessage(`{"at-call":["item view"]}`) },
-			[]string{"tool item send: catalogue entry member /going/at-call holds the verdict \"at-call\" as a member name"}},
+			[]string{"tool item send: catalogue entry member /going/at-call holds as a member name the verdict \"at-call\""}},
 		{"route with its prefix in the operation", func(d *clikit.Declaration) { d.Operation = "POST /api/v2/me/capability-checks" }, []string{
 			"tool item send: catalogue entry member /operation holds a reference to POST /me/capability-checks",
 			"tool item send: declared request template /operation holds a reference to POST /me/capability-checks",
