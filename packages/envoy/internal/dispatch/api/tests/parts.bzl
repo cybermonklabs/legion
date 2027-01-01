@@ -96,17 +96,6 @@ _LISTENER_BINARY = {
     "command": "envoy-listener",
 }
 
-_CIPHERD_BINARY = {
-    "binaries": [{
-        "flags": [
-            "-tags",
-            "cipher_test_time_unit",
-        ],
-        "path": "$(rlocationpath //packages/envoy/cmd/cipherd:cipherd_test_time_unit)",
-    }],
-    "command": "cipherd-test-time-unit",
-}
-
 def _limit(size, timeout, deadline):
     return struct(size = size, timeout = timeout, deadline = deadline)
 
@@ -247,14 +236,6 @@ _PARTS = {
         limit = _SHORT,
         check = _SKIPS_CHECK,
     ),
-    # A change of cmd/cipherd runs this part and no shard.
-    "broker_program_test": _part(
-        ["broker_program"],
-        limit = _SHORT,
-        check = _SKIPS_CHECK,
-        data = ["//packages/envoy/cmd/cipherd:cipherd_test_time_unit"],
-        env = {"ENVOY_TEST_BINARIES": json.encode(_CIPHERD_BINARY)},
-    ),
     "capability_checks_test": _part(
         ["capability_checks"],
         check = _SKIPS_CHECK,
@@ -347,6 +328,26 @@ _PARTS = {
             "git",
         ],
     ),
+    "hidden_full_answers_test": _part(
+        ["hidden_full_answers"],
+        check = _SKIPS_CHECK,
+    ),
+    "hidden_full_route_answers_test": _part(
+        ["hidden_full_route_answers"],
+        check = _SKIPS_CHECK,
+    ),
+    "hidden_full_worker_stopped_test": _part(
+        ["hidden_full_worker_stopped"],
+        check = _SKIPS_CHECK,
+    ),
+    "hidden_meaning_answers_test": _part(
+        ["hidden_meaning_answers"],
+        check = _SKIPS_CHECK,
+    ),
+    "hidden_other_answers_test": _part(
+        ["hidden_other_answers"],
+        check = _SKIPS_CHECK,
+    ),
     "hidden_targets_test": _part(
         ["hidden_targets"],
         check = _SKIPS_CHECK,
@@ -432,6 +433,10 @@ _PARTS = {
     ),
     "private_projects_lists_test": _part(
         ["private_projects_lists"],
+        check = _SKIPS_CHECK,
+    ),
+    "reader_cost_test": _part(
+        ["reader_cost"],
         check = _SKIPS_CHECK,
     ),
     "reads_rest_on_test": _part(
@@ -713,6 +718,8 @@ _PARTS = {
             "DISPATCH_READS_QUERY_SALT",
             "DISPATCH_SEARCH_BACKLOG_MEASURE",
             "DISPATCH_SEARCH_WORKERS_MEASURE",
+            "LEGION_TEST_FAILED_HISTORY_ARTIFACTS",
+            "LEGION_TEST_FAILED_HISTORY_PRODUCER",
             "V1_ANSWERS_CHANGE_REPLY",
             "V1_ANSWERS_DATABASE_URL",
             "V1_ANSWERS_OUT",
@@ -808,7 +815,7 @@ def skipped_tests():
     left = [test for group, tests in _groups().items() if group not in _KEPT_BY_THE_GO_TEST for test in tests]
     return ["-test.skip", anchored(left)] if left else []
 
-def _declare(name, part, pattern, plain, long, capped, groups):
+def _declare(name, part, pattern, plain, long, capped, groups, extra_tools):
     """Declares one part. `plain` names the plain part that the package already has, if any."""
     limit = part.limit if long else _SHORT
     own_build = part.plain and not plain
@@ -835,16 +842,17 @@ def _declare(name, part, pattern, plain, long, capped, groups):
         shared = not own_build,
         shared_inner = own_build,
         tags = part.tags,
-        tools = part.tools,
+        tools = part.tools + extra_tools,
     )
 
-def test_parts(long_parts = [], capped_parts = []):
+def test_parts(long_parts = [], capped_parts = [], part_tools = {}):
     """Declares the package's parts, after its go_test.
 
     Args:
       long_parts: the parts that keep the longer limit of _PARTS; bazel/test-size-exceptions.tsv
         has a row for each.
       capped_parts: the parts that have rows in bazel/test-case-exceptions.tsv.
+      part_tools: additional tools by part target name.
     """
     groups = _groups()
     plain = None
@@ -855,10 +863,19 @@ def test_parts(long_parts = [], capped_parts = []):
             tests = [part.pattern]
         if not tests:
             continue
-        _declare(name, part, part.pattern or anchored(tests), plain, name in long_parts, name in capped_parts, groups)
+        _declare(
+            name,
+            part,
+            part.pattern or anchored(tests),
+            plain,
+            name in long_parts,
+            name in capped_parts,
+            groups,
+            part_tools.get(name, []),
+        )
         declared.append(name)
         if part.plain and not plain:
             plain = name
-    unknown = [name for name in long_parts + capped_parts if name not in declared]
+    unknown = [name for name in long_parts + capped_parts + part_tools.keys() if name not in declared]
     if unknown:
         fail("//%s: test_parts names %s, which has no test in this package" % (native.package_name(), ", ".join(unknown)))
