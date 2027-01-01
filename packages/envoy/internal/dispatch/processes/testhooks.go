@@ -23,7 +23,7 @@ func (h instanceHooks) afterFenceRowWritten() {
 
 func (h instanceHooks) afterBeatBegun(tx pgx.Tx) {
 	if h.AfterBeatBegin != nil {
-		h.AfterBeatBegin(store.BackendPID(tx))
+		h.AfterBeatBegin(store.ConnForTest(tx).PgConn().PID())
 	}
 }
 
