@@ -26,7 +26,6 @@ go_library(
         "bridge_shared_testhooks.go",
         "broker_token.go",
         "capability_judges_issues.go",
-        "capability_judges_records.go",
         "close_checks.go",
         "constraint_routes.go",
         "coverage.go",
