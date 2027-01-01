@@ -796,6 +796,18 @@ test("Finished clears an idle page when the owner removes its direct grant", asy
     });
     const heading = page.getByRole("heading", { name: "Directly shared work" });
     const plansPath = "/api/v2/projects/DIRECT/plans";
+    const deniedBodies = new WeakMap<Request, string>();
+    await page.route(
+      (url) => url.pathname === plansPath,
+      async (route) => {
+        const request = route.request();
+        if (request.method() !== "GET") return route.fallback();
+        const response = await route.fetch({ maxRedirects: 0 });
+        // Save the body before the browser receives the denial and can discard its copy.
+        if (response.status() === 404) deniedBodies.set(request, await response.text());
+        await route.fulfill({ response });
+      }
+    );
     await page.goto("/projects/DIRECT/finished");
     await expect(heading).toBeVisible();
     await expect(
@@ -805,7 +817,10 @@ test("Finished clears an idle page when the owner removes its direct grant", asy
     ).toBeVisible();
     await expect.poll(() => signals).toContain("events_start");
     const denied = page.waitForResponse(
-      (response) => new URL(response.url()).pathname === plansPath && response.status() === 404
+      (response) =>
+        response.request().method() === "GET" &&
+        new URL(response.url()).pathname === plansPath &&
+        response.status() === 404
     );
     const origin = new URL(page.url()).origin;
     const removed = await owner.request.delete(
@@ -814,7 +829,10 @@ test("Finished clears an idle page when the owner removes its direct grant", asy
     );
     expect(removed.status(), await removed.text()).toBe(200);
     await expect.poll(() => signals).toContain("told");
-    expect(await (await denied).text()).not.toContain(issue.title);
+    const deniedBody = deniedBodies.get((await denied).request());
+    await page.unrouteAll({ behavior: "wait" });
+    expect(deniedBody).toBeDefined();
+    expect(deniedBody).not.toContain(issue.title);
     await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
     await expect(heading).toHaveCount(0);
     await expect(page.getByRole("table", { name: "Finished issues" })).toHaveCount(0);

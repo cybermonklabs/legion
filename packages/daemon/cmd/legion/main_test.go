@@ -643,11 +643,11 @@ const tmuxCapabilityGaps = "capability secrets is open: the tmux runtime enrolls
 	"capability resource-limits is open: the tmux runtime sets no requests or limits on a pane; to record a decision, add to legion.yaml: capabilities.decided.resource-limits: \"<reason>\"\n"
 
 func productionCheckTesterLine(key string) string {
-	return "projects." + key + ".production_check: tester — a merge that closes one of its issues opens a production check the tester works\n"
+	return "projects." + key + ".production_check: tester — Legion opens no production check, and names the tester as the production check role of the plans it sends Dispatch: where an issue's Verification configures work after the merge (an after_merge or default_branch check without ci_check), Dispatch's generated production task of each merged task needs its own report on that merge, whatever the Verification's checks report\n"
 }
 
 func defaultStepsTodayLine(key string) string {
-	return "projects." + key + ".default_steps: [planner, implementer, tester, reviewer, acceptance:owner] — a task whose plan block names neither steps nor a sub-owner runs these steps, and the plan Legion selects itself for an admitted issue that holds no plan runs them as one task each, then Legion's merge, with its retro beside it; that plan leaves out the planning and implementation steps for an issue opened from a pull request, and an issue whose experiment's group is owner-alone, if it was not opened from a pull request, runs its owner's implementer and acceptance tasks instead\n"
+	return "projects." + key + ".default_steps: [planner, implementer, tester, reviewer, acceptance:owner] — a task whose plan block names neither steps nor a sub-owner runs these steps, and the plan Legion selects itself for an admitted issue that holds no plan runs them as one task each, then Legion's merge, with its retro beside it; that plan leaves out the planning and implementation steps for an issue opened from a pull request, and an issue whose experiment's group is owner-alone, if it was not opened from a pull request, runs its owner's implementer and acceptance tasks instead, and one opened from a pull request gets only its owner's acceptance, which merges that pull request\n"
 }
 
 func projectLines(key string) string {
@@ -745,7 +745,7 @@ func TestConfigCheckPrintsEachProjectsProductionCheck(t *testing.T) {
 	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 	want := "Config OK: project=DEMO design-gate-steps=spec\n" + demoProjectLines +
-		"projects.OTHER.production_check: off — a merge that closes one of its issues opens no production check\n" + defaultStepsTodayLine("OTHER") +
+		"projects.OTHER.production_check: off — Legion opens no production check, and names no production check role in the plans it sends Dispatch, so Dispatch generates no production task\n" + defaultStepsTodayLine("OTHER") +
 		modelsNoneLine + tmuxCapabilityGaps
 	if code != 0 || out.String() != want || errb.Len() != 0 {
 		t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
@@ -760,7 +760,7 @@ func TestConfigCheckPrintsEachProjectsDefaultSteps(t *testing.T) {
 	var out, errb bytes.Buffer
 	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
-	const runs = " — a task whose plan block names neither steps nor a sub-owner runs these steps, and the plan Legion selects itself for an admitted issue that holds no plan runs them as one task each, then Legion's merge, with its retro beside it; that plan leaves out the planning and implementation steps for an issue opened from a pull request, and an issue whose experiment's group is owner-alone, if it was not opened from a pull request, runs its owner's implementer and acceptance tasks instead\n"
+	const runs = " — a task whose plan block names neither steps nor a sub-owner runs these steps, and the plan Legion selects itself for an admitted issue that holds no plan runs them as one task each, then Legion's merge, with its retro beside it; that plan leaves out the planning and implementation steps for an issue opened from a pull request, and an issue whose experiment's group is owner-alone, if it was not opened from a pull request, runs its owner's implementer and acceptance tasks instead, and one opened from a pull request gets only its owner's acceptance, which merges that pull request\n"
 	want := "Config OK: project=DEMO design-gate-steps=spec\n" +
 		productionCheckTesterLine("DEMO") + "projects.DEMO.default_steps: [planner, implementer, tester, reviewer, acceptance:owner]" + runs +
 		productionCheckTesterLine("OTHER") + "projects.OTHER.default_steps: [implementer, reviewer, tester]" + runs +
@@ -1163,9 +1163,9 @@ func TestConfigCheckRefusesWhatTheSandboxRuntimeRefuses(t *testing.T) {
 	}{
 		{"an operator pod colliding with Legion's", `    pod:
       volumes: [{name: creds, secret: {name: legion-creds}}]
-      volume_mounts: [{volume: creds, mount_path: /var/run/legion/launcher}]
+      volume_mounts: [{volume: creds, mount_path: /var/run/legion/state}]
 `, func(string) string {
-			return "legion config check: runtime.kubernetes.pod.volume_mounts[0].mount_path /var/run/legion/launcher overlaps /var/run/legion/launcher, which Legion mounts in every pod: a mount may be neither at, under, nor above one of Legion's\n"
+			return "legion config check: runtime.kubernetes.pod.volume_mounts[0].mount_path /var/run/legion/state overlaps /var/run/legion/state, which Legion mounts in every pod: a mount may be neither at, under, nor above one of Legion's\n"
 		}},
 		{"an operator mount reaching Legion's roles directory through the image's /var/run link", `    pod:
       volumes: [{name: creds, secret: {name: legion-creds}}]

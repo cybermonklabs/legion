@@ -145,6 +145,35 @@ func TestARewriteStreamIsRefusedToACallerWhoCannotReadTheAsk(t *testing.T) {
 	}
 }
 
+// While a Rewrite runs, its stream carries the words of the ask. A caller who does not read the
+// ask's project gets what an ask that does not exist answers, and the project's owner gets the draft.
+func TestARunningRewriteStreamIsRefusedToACallerWhoCannotReadTheAsk(t *testing.T) {
+	t.Parallel()
+	rest, release := apitest.HeldReply(t)
+	rig := testserver.NewRewriteRig(t, []string{"steer"}, modeltest.Rule{
+		Contains: apitest.RewriteMarker, Reply: modeltest.Reply{Text: apitest.KeptRewrite(t), ChunkDelay: 250 * time.Millisecond, Rest: rest},
+	})
+	id := rig.Ask(apitest.RewriteQuestion)
+	rig.Rewrite(id)
+	if _, err := rig.Database.Pool.Exec(context.Background(), `
+		update projects set owner = 'alice', visibility = 'private' where key = (select project_key from issues where key = $1)`,
+		rig.Issue); err != nil {
+		t.Fatalf("make the ask's project private: %v", err)
+	}
+	const missing = "00000000-0000-4000-8000-000000000001"
+	absent := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/asks/"+missing+"/rewrites/stream", nil, "bob")
+	hidden := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/asks/"+id+"/rewrites/stream", nil, "bob")
+	if want := strings.ReplaceAll(absent.Body.String(), missing, id); absent.Code != http.StatusNotFound ||
+		hidden.Code != absent.Code || hidden.Body.String() != want {
+		t.Errorf("the running stream of an ask bob cannot read: %d %s, want what a missing ask answers: %d %s",
+			hidden.Code, hidden.Body.String(), absent.Code, want)
+	}
+	owner := apitest.StreamUntilDrafted(t, rig.Handler, "/api/v2/asks/"+id+"/rewrites/stream", "alice", release)
+	if frames := apitest.StreamFrames(owner.Body.String()); owner.Code != http.StatusOK || len(frames) < 2 || !strings.HasPrefix(frames[0], "draft ") {
+		t.Fatalf("the owner's running stream answered %d with frames %q, want a draft first", owner.Code, frames)
+	}
+}
+
 // A Rewrite records when its first words were stored for the page: its first draft's time, which
 // comes before the whole rewrite while the model still writes it. Its run record says when the
 // model's own first piece came, at or before those first words, so a reader of the records sees
@@ -193,11 +222,11 @@ func TestARewriteKilledRightAfterItsCommitReadsFailedWithinTwentySeconds(t *test
 	id := rig.Ask(apitest.RewriteQuestion)
 	rig.PressStopped(id)
 	rig.AgeHeartbeat(id, 14*time.Second)
-	if rewrite := apitest.RewriteOf(t, rig.Handler, "/api/v1/asks/"+id, "alice", id); rewrite == nil || rewrite.State != model.RewriteRewriting {
+	if rewrite := apitest.RewriteOf(t, rig.Handler, "/api/v2/asks/"+id, "alice", id); rewrite == nil || rewrite.State != model.RewriteRewriting {
 		t.Fatalf("14 s after the commit the ask's read carries %+v, want rewriting", rewrite)
 	}
 	rig.AgeHeartbeat(id, 20*time.Second)
-	if rewrite := apitest.RewriteOf(t, rig.Handler, "/api/v1/asks/"+id, "alice", id); rewrite == nil ||
+	if rewrite := apitest.RewriteOf(t, rig.Handler, "/api/v2/asks/"+id, "alice", id); rewrite == nil ||
 		rewrite.State != model.RewriteFailed || rewrite.Reason != apitest.AskRewriteStopped {
 		t.Fatalf("20 s after the commit the ask's read carries %+v, want failed with %q", rewrite, apitest.AskRewriteStopped)
 	}
@@ -300,7 +329,7 @@ func TestARunOfTheBuildBeforeStillReadsByItsAge(t *testing.T) {
 		update ask_rewrites set heartbeat_at = null where ask_id = $1::uuid`, id); err != nil {
 		t.Fatalf("write the row as the build before writes it: %v", err)
 	}
-	if rewrite := apitest.RewriteOf(t, rig.Handler, "/api/v1/asks/"+id, "alice", id); rewrite == nil || rewrite.State != model.RewriteRewriting {
+	if rewrite := apitest.RewriteOf(t, rig.Handler, "/api/v2/asks/"+id, "alice", id); rewrite == nil || rewrite.State != model.RewriteRewriting {
 		t.Fatalf("the young run's read carries %+v, want rewriting", rewrite)
 	}
 	if early := rig.Rewrite(id); early.Started {
@@ -311,7 +340,7 @@ func TestARunOfTheBuildBeforeStillReadsByItsAge(t *testing.T) {
 		id, core.IntervalOfForTest(core.AskRewriteBoundForTest()+time.Minute)); err != nil {
 		t.Fatalf("date the run back: %v", err)
 	}
-	if rewrite := apitest.RewriteOf(t, rig.Handler, "/api/v1/asks/"+id, "alice", id); rewrite == nil ||
+	if rewrite := apitest.RewriteOf(t, rig.Handler, "/api/v2/asks/"+id, "alice", id); rewrite == nil ||
 		rewrite.State != model.RewriteFailed || rewrite.Reason != apitest.AskRewriteStopped {
 		t.Fatalf("the read of a run past its bound carries %+v, want failed with %q", rewrite, apitest.AskRewriteStopped)
 	}
@@ -359,7 +388,7 @@ func TestARunTheBuildBeforeStartsOnARowThisBuildFinishedReadsByItsAge(t *testing
 		id, uuid.NewString(), person, original, core.IntervalOfForTest(core.AskRewriteBoundForTest())); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("start a run as the build before starts one: %d rows, %v", tag.RowsAffected(), err)
 	}
-	if rewrite := apitest.RewriteOf(t, rig.Handler, "/api/v1/asks/"+id, "alice", id); rewrite == nil || rewrite.State != model.RewriteRewriting {
+	if rewrite := apitest.RewriteOf(t, rig.Handler, "/api/v2/asks/"+id, "alice", id); rewrite == nil || rewrite.State != model.RewriteRewriting {
 		t.Fatalf("the build before's new run reads %+v on this build, want rewriting", rewrite)
 	}
 	if again := rig.Rewrite(id); again.Started {
@@ -381,7 +410,7 @@ func TestARunTheBuildBeforeStartsOnARowThisBuildFinishedReadsByItsAge(t *testing
 		t.Fatalf("date the finished run's edit back with the run: %v", err)
 	}
 	want := startedAt.Add(core.AskRewriteBoundForTest())
-	if read := apitest.RewriteOf(t, rig.Handler, "/api/v1/asks/"+id, "alice", id); read == nil || read.State != model.RewriteFailed || !read.At.Equal(want) {
+	if read := apitest.RewriteOf(t, rig.Handler, "/api/v2/asks/"+id, "alice", id); read == nil || read.State != model.RewriteFailed || !read.At.Equal(want) {
 		t.Fatalf("the run that started at %v, with the heartbeat %v the run before left, reads %+v, want failed at its bound's end %v",
 			startedAt, heartbeatAt, read, want)
 	}

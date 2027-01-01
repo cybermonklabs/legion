@@ -6,7 +6,12 @@ import { createDecoder, readVarUint } from "lib0/decoding";
 import { ySyncPluginKey } from "y-prosemirror";
 import * as Y from "yjs";
 
-import { discardPendingEdits, listKeptDocuments, readKeptRows } from "../src/pending-edits";
+import {
+  discardPendingEdits,
+  listKeptForInbox,
+  listKeptRows,
+  readKeptRows,
+} from "../src/pending-edits";
 import {
   newFormKey,
   type PendingEdits,
@@ -21,6 +26,7 @@ import {
 } from "../src/pending-sync";
 import { createProofDoc } from "../src/proof-doc";
 import { readField } from "../src/sync-wire";
+import { failEveryTransaction } from "./failing-store";
 import { withFakeIndexedDB } from "./fake-indexeddb";
 import { holdWrite } from "./held-write";
 import { withMarksEditor } from "./marks-editor";
@@ -1965,7 +1971,7 @@ for (const { when, by } of [
         const read = (await readKeptRows(artifact, undefined)).filter(
           (row) => row.clientId === old.key[1]
         );
-        const listed = (await listKeptDocuments(undefined))
+        const listed = (await listKeptForInbox(undefined)).documents
           .filter((entry) => entry.artifactId === artifact)
           .flatMap((entry) => entry.rows)
           .filter((row) => row.clientId === old.key[1]);
@@ -2428,6 +2434,35 @@ test("a restored row the server refuses as it closes the socket as rebuilt parks
   await eventually("the report of the kept row", () => expect(page.states.at(-1)?.kept).toBe(1));
 });
 
+test("a restored row the server refuses as rebuilt stays kept in this tab and is not sent again where the browser cannot store that it parks", async () => {
+  const logged = quietConsoleError();
+  const artifact = artifactId();
+  const typed = changeOf(browserDoc(8211, new Y.Doc()), (doc) => typeInto(doc, "typed first"));
+  const key = await storedRow(artifact, 8211, typed);
+  const rebuilt = Y.encodeStateAsUpdate(serverWith("shared", 200));
+  const page = await scripted(artifact, rebuilt);
+  await admit(page.sync, false);
+  expect(page.sent).toEqual([typed]);
+  page.sync.socketOpened();
+  page.sync.frameWritten(updateFrame(typed));
+  await page.sync.frameReceived(syncStatusFrame(false));
+  const failing = failEveryTransaction();
+  try {
+    await page.sync.rebuilt();
+    const { rows, storageFailed } = await listKeptRows(artifact, undefined);
+    expect(storageFailed).toBe(true);
+    expect(rows.map((row) => [row.key, row.parked])).toEqual([[key, true]]);
+  } finally {
+    failing.mockRestore();
+    logged.mockRestore();
+  }
+
+  const next = await scripted(artifact, rebuilt);
+  await admit(next.sync, false);
+  expect(next.sent).toEqual([]);
+  expect(await rowsOf(artifact)).toEqual([key]);
+});
+
 test("the document keeps what the page's own unanswered edit deleted, and lets it go once the server answers 1", async () => {
   const artifact = artifactId();
   const server = serverWith("shared", 100);
@@ -2740,7 +2775,7 @@ test("a refused local edit whose write failed is kept in this tab's memory as a 
       [keptKey, keptWriter.login, keptWriter.document, true],
     ]);
     expect(parked.every((row) => carries(row.update, client, refusedAt))).toBe(true);
-    const listed = (await listKeptDocuments(keptWriter.login)).find(
+    const listed = (await listKeptForInbox(keptWriter.login)).documents.find(
       (entry) => entry.artifactId === artifact
     );
     expect(listed?.rows.filter((row) => row.parked).map((row) => row.key)).toEqual([keptKey]);
@@ -2874,7 +2909,7 @@ test("a refused edit typed after the store's connection closed is kept in this t
     const read = await readKeptRows(artifact, keptWriter.login);
     expect(read.map((row) => [row.key, row.parked, row.tabOnly])).toEqual([[key, true, true]]);
     expect(read.every((row) => carries(row.update, client, refusedAt))).toBe(true);
-    const listed = (await listKeptDocuments(keptWriter.login)).find(
+    const listed = (await listKeptForInbox(keptWriter.login)).documents.find(
       (entry) => entry.artifactId === artifact
     );
     expect(listed?.rows.map((row) => [row.key, row.parked])).toEqual([[key, true]]);

@@ -147,6 +147,7 @@ export interface IssueThreadList {
   readonly loadingMore: boolean;
   readonly moreFailed: boolean;
   readonly more: (() => Promise<unknown>) | undefined;
+  readonly handoffsWaiting: boolean;
   readonly pending: boolean;
   readonly refreshFailed: boolean;
   readonly retry: () => Promise<unknown>;
@@ -363,6 +364,7 @@ export function useIssueThreads(
     readState === undefined ? undefined : stateForIssue(readState, key).last_read_seq;
   const handoffsLost = section === "agents" && lostRead(handoffs);
   const handoffsWaiting = section === "agents" && unanswered(handoffs);
+  const handoffsFirstRead = handoffsWaiting && !handoffs.isFetched;
   const streams = streamed?.streams;
   const merged = useMemo(():
     | {
@@ -374,7 +376,7 @@ export function useIssueThreads(
     if (section === "waiting") {
       return waiting === undefined ? undefined : { next: [], rows: waiting, unreached: 0 };
     }
-    if (streams === undefined || handoffsWaiting) return undefined;
+    if (streams === undefined || handoffsFirstRead) return undefined;
     const unread = new Map((markRows ?? []).map((row) => [row.thread_id, row]));
     const threads = mergeIssueThreads(issue, streams, unread);
     const marked = issueEventMarks(streams, eventPage, lastRead, viewer);
@@ -406,7 +408,7 @@ export function useIssueThreads(
     askRows,
     eventPage,
     handoffRows,
-    handoffsWaiting,
+    handoffsFirstRead,
     issue,
     lastRead,
     markRows,
@@ -461,7 +463,13 @@ export function useIssueThreads(
   const view = `${key} ${section} ${mine ?? ""}`;
   const busy = loadingMore || moreFailed || reads.some((read) => read.isFetching);
   const holding = useRefill(view, reach, busy, fetchNext);
-  const steady = useSteadyEntries(merged?.rows, holding, view, open);
+  const steady = useSteadyEntries(
+    merged?.rows,
+    holding,
+    view,
+    open,
+    handoffsWaiting || handoffsLost
+  );
   const paged = usePagedEntries(view, steady, merged !== undefined, next.length > 0, {
     busy,
     failed: moreFailed,
@@ -481,6 +489,7 @@ export function useIssueThreads(
       (olderUnread || drawnLeft > 0) && (!paged.wanting || moreFailed) ? paged.showMore : undefined,
     partFailed: !failed && lost > 0,
     refreshFailed: !failed && lost === 0 && stale,
+    handoffsWaiting,
     pending: merged === undefined && !failed,
     retry: () =>
       Promise.all(
@@ -615,7 +624,8 @@ function useSteadyEntries(
   rows: readonly IssueThreadsEntry[] | undefined,
   holding: boolean,
   view: string,
-  open: string | undefined
+  open: string | undefined,
+  handoffsUnread: boolean
 ): readonly IssueThreadsEntry[] {
   const held = useRef(new Map<string, IssueThreadsEntry>());
   const drawn = useRef<{ readonly entries: readonly IssueThreadsEntry[]; readonly view: string }>({
@@ -638,13 +648,14 @@ function useSteadyEntries(
     for (const entry of was) {
       const id = `${entry.row.kind} ${entryRecord(entry)}`;
       if (kept.has(id) || (!holding && entryRecord(entry) !== open)) continue;
+      if (handoffsUnread && isHandoffEntry(entry)) continue;
       kept.set(id, entry);
       steady.push(entry);
     }
     held.current = kept;
     drawn.current = { entries: steady, view };
     return steady;
-  }, [holding, open, rows, view]);
+  }, [handoffsUnread, holding, open, rows, view]);
 }
 
 function useSteadyClosed(

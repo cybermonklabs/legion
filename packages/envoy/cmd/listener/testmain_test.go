@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/lossdispatchtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -20,7 +21,7 @@ func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(listenerTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	os.Exit(cmdtest.Run(func() int { return failOnCodelessRefusals(testwait.Run(m)) }))
+	os.Exit(cmdtest.Run(func() int { return lossdispatchtest.Run(func() int { return failOnCodelessRefusals(testwait.Run(m)) }) }))
 }
 
 // failOnCodelessRefusals fails a run in which any test drove the listener to a 503 refusal that

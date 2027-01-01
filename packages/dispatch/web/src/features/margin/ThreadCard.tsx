@@ -1,4 +1,4 @@
-import { Button } from "@legion/design/ui";
+import { Button, TextButton } from "@legion/design/ui";
 import { hashKey, type MutationKey, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useRef, useState } from "react";
 import { Link } from "react-router-dom";
@@ -544,6 +544,8 @@ export function ThreadCard({
         mutationKey={replyMutationKey}
       />
     );
+  const roomBelow =
+    keptReply === null ? "xl:any-pointer-coarse:not-last:pb-1" : "xl:any-pointer-coarse:pb-3";
   const articleRef = useRef<HTMLElement>(null);
   const { sending: replySending } = useSending(replyMutationKey ?? NO_REPLY_SEND);
   useQuoteTarget(
@@ -569,7 +571,7 @@ export function ThreadCard({
         aria-current={active ? "true" : undefined}
         aria-busy={pendingAction || undefined}
         aria-expanded={expanded}
-        className={`rounded-xl border p-3 text-sm shadow-sm ${
+        className={`rounded-lg border p-3 text-sm shadow-sm ${
           active || hovered ? `${selectedCardBorder} ${selectedCardBg}` : card
         } ${className ?? ""}`}
         data-hovered={hovered ? "true" : undefined}
@@ -788,76 +790,82 @@ export function ThreadCard({
             )}
           </>
         ) : (
-          <button
-            aria-expanded={false}
-            className={`block w-full text-left ${textPrimaryOnSurface}`}
-            onClick={(event) => {
-              if (event.target instanceof Element && event.target.closest("a") !== null) return;
-              if (
-                pulseOrphanBlock &&
-                thread.anchor?.orphaned &&
-                typeof thread.anchor.block_id === "string"
-              ) {
-                focusBlock(thread.anchor.block_id);
-              }
-              onToggle();
-            }}
-            ref={expandButton}
-            type="button"
-          >
-            {}
-            <span className="block w-full">
-              {showSuggestionDiff ? (
-                <>
-                  {root.anchor?.orphaned ? (
-                    <p className={`mb-2 text-xs font-medium ${inlineWarningText}`}>Text changed.</p>
-                  ) : null}
-                  <span className="block space-y-1 font-mono text-xs">
-                    <SuggestionDiff
-                      clamp
-                      firstText={!proseHasWords}
-                      quote={root.anchor?.quote}
-                      suggestion={rootSuggestion}
-                    />
-                  </span>
-                </>
-              ) : root.anchor === null ? null : (
-                <blockquote
-                  className={`mb-2 border-l-2 pl-2 ${quoteAccentBorder} ${quoteBodyText}`}
-                >
-                  {}
-                  {root.anchor.quote}
-                </blockquote>
-              )}
-              {showProsePreview ? (
-                <CollapsedRootPreview
-                  className={
-                    showSuggestionDiff ? `mt-2 text-xs ${textSecondaryOnSurface}` : undefined
-                  }
-                  comment={root}
-                  deleted={rootDeleted}
-                  elementTiming={elementtiming}
-                  lines={showSuggestionDiff ? 1 : 2}
-                  onTextPaint={onTextPaint}
-                />
-              ) : null}
-              {proseHasWords || showSuggestionDiff ? null : (
-                <CommentByline
-                  comment={root}
-                  deleted={rootDeleted}
-                  elementTiming={elementtiming}
-                  staticActor
-                />
-              )}
-              {thread.replies.length === 0 ? null : (
-                <p className={`mt-2 text-xs ${textMutedOnSurfaceMuted}`}>
-                  {thread.replies.length} {thread.replies.length === 1 ? "reply" : "replies"} · last
-                  reply{" "}
-                  {thread.lastReplyAt === undefined ? null : <Timestamp at={thread.lastReplyAt} />}
-                </p>
-              )}
-            </span>
-          </button>
+          <div className={`flex ${textPrimaryOnSurface} ${roomBelow}`}>
+            <TextButton
+              aria-expanded={false}
+              onClick={(event) => {
+                if (event.target instanceof Element && event.target.closest("a") !== null) return;
+                if (
+                  pulseOrphanBlock &&
+                  thread.anchor?.orphaned &&
+                  typeof thread.anchor.block_id === "string"
+                ) {
+                  focusBlock(thread.anchor.block_id);
+                }
+                onToggle();
+              }}
+              ref={expandButton}
+              tone="inherit"
+              wrap
+            >
+              {}
+              <span className="block">
+                {showSuggestionDiff ? (
+                  <>
+                    {root.anchor?.orphaned ? (
+                      <p className={`mb-2 text-xs font-medium ${inlineWarningText}`}>
+                        Text changed.
+                      </p>
+                    ) : null}
+                    <span className="block space-y-1 font-mono text-xs">
+                      <SuggestionDiff
+                        clamp
+                        firstText={!proseHasWords}
+                        quote={root.anchor?.quote}
+                        suggestion={rootSuggestion}
+                      />
+                    </span>
+                  </>
+                ) : root.anchor === null ? null : (
+                  <blockquote
+                    className={`mb-2 border-l-2 pl-2 ${quoteAccentBorder} ${quoteBodyText}`}
+                  >
+                    {}
+                    {root.anchor.quote}
+                  </blockquote>
+                )}
+                {showProsePreview ? (
+                  <CollapsedRootPreview
+                    className={
+                      showSuggestionDiff ? `mt-2 text-xs ${textSecondaryOnSurface}` : undefined
+                    }
+                    comment={root}
+                    deleted={rootDeleted}
+                    elementTiming={elementtiming}
+                    lines={showSuggestionDiff ? 1 : 2}
+                    onTextPaint={onTextPaint}
+                  />
+                ) : null}
+                {proseHasWords || showSuggestionDiff ? null : (
+                  <CommentByline
+                    comment={root}
+                    deleted={rootDeleted}
+                    elementTiming={elementtiming}
+                    staticActor
+                  />
+                )}
+                {thread.replies.length === 0 ? null : (
+                  <p className={`mt-2 text-xs ${textMutedOnSurfaceMuted}`}>
+                    {thread.replies.length} {thread.replies.length === 1 ? "reply" : "replies"} ·
+                    last reply{" "}
+                    {thread.lastReplyAt === undefined ? null : (
+                      <Timestamp at={thread.lastReplyAt} />
+                    )}
+                  </p>
+                )}
+              </span>
+            </TextButton>
+          </div>
         )}
         {keptReply}
         {keptReplyToDeleted}

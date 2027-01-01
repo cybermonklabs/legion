@@ -2,8 +2,11 @@ package core
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"slices"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -49,17 +52,43 @@ func withholdUnseenResults(ctx context.Context, check *displaymodel.CheckBlock, 
 // WithholdUnseenSupersession drops what result says of an earlier result whose issue the request's viewer
 // does not see.
 func WithholdUnseenSupersession(ctx context.Context, q Queryer, result *displaymodel.CheckResult) error {
-	if result.Supersession == nil || !ViewerHidesRows(ctx) {
+	if result.Supersession == nil {
 		return nil
 	}
-	var issue string
-	if err := q.QueryRow(ctx, `select issue_key from check_results where id = $1`, result.Supersession.Supersedes).Scan(&issue); err != nil {
-		return err
-	}
-	if !IssueKeySeen(ctx)(issue) {
+	seen, err := SeesResult(ctx, q, result.Supersession.Supersedes)
+	if err == nil && !seen {
 		result.Supersession = nil
 	}
-	return nil
+	return err
+}
+
+// SeesResult is whether the request's viewer sees the issue that the result with this id is recorded on.
+func SeesResult(ctx context.Context, q Queryer, id string) (bool, error) {
+	if !ViewerHidesRows(ctx) {
+		return true, nil
+	}
+	defer AuthTimeOf(ctx).Span()()
+	var issue string
+	if err := q.QueryRow(ctx, `select issue_key from check_results where id = $1`, id).Scan(&issue); err != nil {
+		return false, err
+	}
+	return IssueKeySeen(ctx)(issue), nil
+}
+
+// ProjectKeptResult is a kept answer that is a check result, less what it says of an earlier result whose issue the
+// request's viewer does not see.
+func ProjectKeptResult(ctx context.Context, q Queryer, body []byte) ([]byte, error) {
+	var result displaymodel.CheckResult
+	if err := json.Unmarshal(body, &result); err != nil {
+		return nil, fmt.Errorf("decode a kept result: %w", err)
+	}
+	if result.Supersession == nil {
+		return body, nil
+	}
+	if err := WithholdUnseenSupersession(ctx, q, &result); err != nil || result.Supersession != nil {
+		return body, err
+	}
+	return contracts.WithoutMembers(body, "supersession")
 }
 
 func wholeSubject(stands displaymodel.CheckPassStands) model.PassStandsSubject {

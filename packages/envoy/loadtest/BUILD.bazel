@@ -525,6 +525,10 @@ go_test(
     env = LOADTEST_ENV,  # keep
     services = ["postgres_dispatch"],
     shared_inner = True,
+    tools = [
+        "tar",
+        "yq",
+    ],  # keep
     deps = [
         "//packages/envoy/agentloop",
         "//packages/envoy/agentloop/protocols",
@@ -1113,6 +1117,12 @@ go_test(
     embed = [":loadtest_lib"],
     tools = ["jq"],
     deps = ["//packages/envoy/internal/dispatch/text/fencecases"],
+)
+
+# keep
+exports_files(
+    ["open-docs-2026-11-30.json"],
+    visibility = ["//packages/envoy/internal/dispatch/docs:__pkg__"],
 )
 
 # keep

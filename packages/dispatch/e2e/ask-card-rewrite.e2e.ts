@@ -42,6 +42,8 @@ import { settledValue } from "./settled";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
+const AFTER_A_NEW_VERSION_MS = 1_100;
+
 const REWRITE_TALK = /rewrote|rewritten at|at your request|record alone|agent's answer|Escape/i;
 
 const ORIGINAL_DESCRIPTION = OPTIONS[0]?.description ?? "";
@@ -539,6 +541,7 @@ test("an answer typed to the first rewrite is refused once the refine lands, and
     const [question] = await sideQuestions();
     const refused = answerResponse();
     await hand.card.locator("[data-ask-option]").first().check();
+    await page.waitForTimeout(AFTER_A_NEW_VERSION_MS);
     await hand.card.locator("[data-ask-action]").click();
     await firstSent.promise;
     expect(sent[0]).toMatchObject({ expected_edited_at: firstRewrite.edited_at });
@@ -556,6 +559,7 @@ test("an answer typed to the first rewrite is refused once the refine lands, and
 
     const taken = answerResponse();
     await hand.card.locator("[data-ask-option]").first().check();
+    await page.waitForTimeout(AFTER_A_NEW_VERSION_MS);
     await hand.card.locator("[data-ask-action]").click();
     const second = await taken;
     expect(second.status(), await second.text()).toBe(200);

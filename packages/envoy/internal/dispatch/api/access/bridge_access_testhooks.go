@@ -9,6 +9,8 @@ var BrokerCallsForTest = brokerCalls
 
 type SessionMoveAnswerForTest = sessionMoveAnswer
 
+type SessionMoveAssignedForTest = sessionMoveAssigned
+
 type SessionMoveConsumedForTest = sessionMoveConsumed
 
 var TokenScopesForTest = tokenScopes

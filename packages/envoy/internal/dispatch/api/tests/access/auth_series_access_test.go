@@ -80,11 +80,6 @@ func TestAReadOfACallersGrantsIsTimedByTheContextItIsGiven(t *testing.T) {
 	}
 }
 
-func inARequest(ctx context.Context, _ *pgx.Conn) bool {
-	_, taken := ctx.Value(core.AuthTimeKeyForTest{}).(*core.AuthTimeForTest)
-	return taken
-}
-
 // The one observation of a request, and of each socket's upgrade, holds the reads that decide what
 // its caller may see, and none of the work behind them. Each row holds one statement as its own
 // request sends it, found by the timer the request's context carries, which none of the server's
@@ -145,7 +140,7 @@ func TestAnObservedAuthTimeHoldsTheAccessReadsAndNoOther(t *testing.T) {
 			t.Parallel()
 			registry := metrics.New()
 			held := apitest.NewHeldStatement(t, row.statement)
-			held.When = inARequest
+			held.When = testserver.InARequest
 			rig := newAuthSocketRig(t, time.Hour, clocktest.New(time.Now()), registry, held)
 			rig.CreateSpec(t)
 			apitest.PublishBuild(t, api.ServerDepsForTest(rig.Served).Store, "build-live", entry)
@@ -532,5 +527,52 @@ func TestABrokerWritersFreshAuthorityIsInItsRequestsObservedAuthTime(t *testing.
 	testserver.RequireAuthMoved(t, "the fresh broker writer check", before, testserver.AuthCounts(t, registry), map[core.AuthCredentialForTest]int64{core.AuthBrokerTokenForTest: 1})
 	if observed := testserver.AuthSum(t, registry, core.AuthBrokerTokenForTest) - sum; observed < apitest.AccessHeld.Seconds() {
 		t.Errorf("the fresh writer check was observed with %.3f s, want at least %s", observed, apitest.AccessHeld)
+	}
+}
+
+// TestTheQuestionBeforeACommitIsInItsRequestsObservedAuthTime catches a write that waited for a lock
+// and then asked the broker about its token again without counting that ask as authentication, and
+// one that counts the wait for the lock. The lock is held three times as long as the broker, so a
+// time that holds the wait for the lock and not the ask is over the bound too.
+//
+// Control: Server.CredentialStandsOn without its span is observed under the hold.
+func TestTheQuestionBeforeACommitIsInItsRequestsObservedAuthTime(t *testing.T) {
+	t.Parallel()
+	registry := metrics.New()
+	fake := clocktest.New(time.Now())
+	transport := &slowIntrospectTransport{}
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Clock: fake, Metrics: registry, Tracer: apitest.RequestTracer{}}, func(options *ciphertoken.Options) {
+		options.Now, options.HTTP = fake.Now, &http.Client{Transport: transport}
+	})
+	caller := testserver.NewBrokerCaller(t)
+	const token = "a-token-asked-about-before-a-commit"
+	rig.Broker.Says(token, apitest.PersonScopedTokenAnswer(caller.Jkt))
+	issue := testserver.SeedProject(t, rig, apitest.BrokerTestProject, "Behind a lock").Issue
+	before, sum := testserver.AuthCounts(t, registry), testserver.AuthSum(t, registry, core.AuthBrokerTokenForTest)
+
+	lock := apitest.HoldIssueElsewhere(t, rig.Database, issue)
+	began := time.Now()
+	answered := apitest.StartBehind(t, rig.Handler, caller.Presenting(t, http.MethodPost, "/api/v2/issues/"+issue+"/comments", token, map[string]any{"body": "Behind a lock."}), lock)
+	waiting := time.Now()
+	testwait.Span(t, 3*apitest.AccessHeld, "authTime reads the real clock, which no fake clock moves, so the write waits for its issue that long on it for the observation to show whether it holds the wait")
+	fake.Advance(apitest.RevokedWithin)
+	asked, answer := transport.Hold(t)
+	waited := time.Since(waiting)
+	lock.Release()
+	testwait.Receive(t, "the broker to be asked again before the commit", asked)
+	testwait.Span(t, apitest.AccessHeld, apitest.WhyAccessIsHeld)
+	answer()
+	response := testwait.Receive(t, "the comment's answer", answered)
+	took := time.Since(began)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("the live token's comment: %d %s, want 201", response.Code, response.Body.String())
+	}
+	testserver.RequireAuthMoved(t, "the comment that waited for its issue", before, testserver.AuthCounts(t, registry), map[core.AuthCredentialForTest]int64{core.AuthBrokerTokenForTest: 1})
+	observed := testserver.AuthSum(t, registry, core.AuthBrokerTokenForTest) - sum
+	if observed < apitest.AccessHeld.Seconds() {
+		t.Errorf("the comment was observed with %.3f s, want at least the %s the broker held the question before the commit", observed, apitest.AccessHeld)
+	}
+	if most := (took - waited).Seconds(); observed > most {
+		t.Errorf("the comment was observed with %.3f s, want at most %.3f s: it took %s, and waited %s of that for its issue", observed, most, took, waited)
 	}
 }

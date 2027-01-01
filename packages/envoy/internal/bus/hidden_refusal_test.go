@@ -67,25 +67,7 @@ func refusedPublish(t *testing.T, conn *nats.Conn) {
 
 func slowConsumer(t *testing.T, conn *nats.Conn) {
 	t.Helper()
-	subject := conn.NewInbox()
-	sub, err := conn.SubscribeSync(subject)
-	if err != nil {
-		t.Fatalf("subscribe the slow consumer: %v", err)
-	}
-	if err := sub.SetPendingLimits(1, -1); err != nil {
-		t.Fatalf("limit the slow consumer: %v", err)
-	}
-	for range 3 {
-		if err := conn.Publish(subject, nil); err != nil {
-			t.Fatalf("publish past the slow consumer's limit: %v", err)
-		}
-	}
-	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
-		t.Fatalf("flush past the slow consumer's limit: %v", err)
-	}
-	if last := conn.LastError(); !errors.Is(last, nats.ErrSlowConsumer) {
-		t.Fatalf("the connection's last error is %v, want the slow consumer's", last)
-	}
+	testnats.SlowConsumer(t, conn)
 }
 
 func brokenHeaders(t *testing.T, conn *nats.Conn) {
@@ -388,6 +370,34 @@ func TestAReadOfTheStreamsSubjectsIsNotRefusedByAnOlderRefusal(t *testing.T) {
 	}
 }
 
+func TestADiscardedConnectionIsForgottenOnceItIsClosed(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.StartConfig(t, "jetstream {}\n", []string{"-js"}, true)
+	client, err := Connect([]string{uri})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	discarded := testnats.Connect(t, uri)
+	keeps := func() (errors, report bool) {
+		client.heard.mu.Lock()
+		_, errors = client.heard.handled[discarded]
+		client.heard.mu.Unlock()
+		client.connFlagMu.Lock()
+		defer client.connFlagMu.Unlock()
+		_, report = client.connReports[discarded]
+		return errors, report
+	}
+	client.noteConnection(discarded, true)
+	client.heard.hear(discarded, nats.ErrPermissionViolation)
+	if errors, report := keeps(); !errors || !report {
+		t.Fatalf("the client keeps the errors of a connection that it heard: %t, its report: %t, want both", errors, report)
+	}
+	client.discard(discarded)
+	testwait.Eventually(t, "the client to forget the discarded connection's errors", func() bool { errors, _ := keeps(); return !errors })
+	testwait.Eventually(t, "the client to forget the discarded connection's report", func() bool { _, report := keeps(); return !report })
+}
+
 type storedPublisher struct {
 	client  *Client
 	server  *testnats.Granted
@@ -621,4 +631,16 @@ func TestARefusedStoredPublishAfterASlowConsumerWaitsOnceForAnAnswer(t *testing.
 		t.Fatalf("the refused publish at its limit = %v, want ErrUnacknowledged", got.Err)
 	}
 	requireDenied(t, p.publishRefused(t))
+}
+
+func TestAClientRefusesTheOptionThatHidesRefusedSubscriptions(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.StartConfig(t, "", nil, true)
+	client, err := Connect([]string{uri}, WithRefusedSubscriptions())
+	if err == nil {
+		client.Close()
+	}
+	if !errors.Is(err, errRefusalsNeedDial) {
+		t.Fatalf("a client that hides refused subscriptions from itself connects: %v, want %v", err, errRefusalsNeedDial)
+	}
 }

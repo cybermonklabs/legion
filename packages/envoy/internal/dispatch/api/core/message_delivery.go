@@ -104,6 +104,7 @@ var messageDeliveriesQuery = withheldAttemptsSQL + `
 // AttemptsWithheld tells whether the caller gets the attempts of the message id only as they were committed
 // (access.AttemptClause).
 func AttemptsWithheld(ctx context.Context, q Queryer, id string) (bool, error) {
+	defer AuthTimeOf(ctx).Span()()
 	credential, err := CredentialArgumentIn(ctx)
 	if err != nil {
 		return false, err

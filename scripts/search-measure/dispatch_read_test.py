@@ -1,6 +1,8 @@
 """The client's two routes: through a stand-in `dispatch proxy` socket with no bearer, and with a
 bearer to a stand-in Dispatch on loopback, each stand-in recording what it was sent."""
 
+import http.client
+import io
 import json
 import os
 import re
@@ -8,6 +10,7 @@ import socketserver
 import tempfile
 import threading
 import unittest
+import urllib.error
 from pathlib import Path
 import unittest.mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -194,6 +197,85 @@ class ReadOnlyDispatchTest(unittest.TestCase):
             self.assertEqual(client.get(ISSUE_PATH), ISSUE)
         self.assertEqual(len(self.proxy.requests), 3)
         self.assertEqual(self.sleep.call_args_list, [call(3.0), call(1.0), call(2.0)])
+
+    def test_an_error_body_cut_short_is_tried_again_in_turn_and_every_error_body_is_closed(self):
+        now, sent, bodies = [100.0], [], []
+        self.sleep.side_effect = lambda seconds: now.__setitem__(0, now[0] + seconds)
+
+        class CutShort(io.BytesIO):
+            def read(self, *size):
+                raise http.client.IncompleteRead(b"bu", 2)
+
+        def send(path, headers, decode):
+            sent.append(path)
+            if len(sent) in (2, 4):
+                bodies.append(CutShort() if len(sent) == 2 else io.BytesIO(b'{"code": "ISSUE_NOT_FOUND"}'))
+                raise urllib.error.HTTPError(path, 503 if len(sent) == 2 else 404, "", {}, bodies[-1])
+            return decode(io.BytesIO(ISSUE_BODY))
+
+        with self.environment(), patch("dispatch_read.time.monotonic", lambda: now[0]):
+            client = ReadOnlyDispatch(pace=3.0)
+            client._send_proxied = send
+            self.assertEqual(client.get(ISSUE_PATH), ISSUE)
+            self.assertEqual(client.get(ISSUE_PATH), ISSUE)
+            with self.assertRaises(DispatchRefused) as refused:
+                client.get(ISSUE_PATH)
+        self.assertEqual((refused.exception.status, refused.exception.code), (404, "ISSUE_NOT_FOUND"))
+        self.assertEqual(len(sent), 4)
+        self.assertEqual(self.sleep.call_args_list, [call(3.0), call(1.0), call(2.0), call(3.0)])
+        self.assertEqual([body.closed for body in bodies], [True, True])
+
+    def test_a_paced_client_sends_one_try_at_a_time_from_several_threads_error_bodies_included(self):
+        for pace in (3.0, 0.0):
+            with self.subTest(pace=pace):
+                now, guard, overlap, flight = [100.0], threading.Lock(), threading.Event(), {"active": 0, "most": 0}
+                answers = []
+                self.sleep.side_effect = lambda seconds: now.__setitem__(0, now[0] + seconds)
+
+                def enter():
+                    with guard:
+                        flight["active"] += 1
+                        flight["most"] = max(flight["most"], flight["active"])
+                        if flight["active"] > 1:
+                            overlap.set()
+
+                def leave():
+                    overlap.wait(0.2)
+                    with guard:
+                        flight["active"] -= 1
+
+                class SlowBody(io.BytesIO):
+                    def read(self, *size):
+                        leave()
+                        return b'{"code": "ISSUE_NOT_FOUND"}'
+
+                def send(path, headers, decode):
+                    enter()
+                    if path == "/api/v2/issues/ACME-404":
+                        raise urllib.error.HTTPError(path, 404, "Not Found", {}, SlowBody())
+                    leave()
+                    return decode(io.BytesIO(ISSUE_BODY))
+
+                def read(client, path):
+                    try:
+                        answers.append(client.get(path))
+                    except DispatchRefused as error:
+                        answers.append(error.status)
+
+                with self.environment(), patch("dispatch_read.time.monotonic", lambda: now[0]):
+                    client = ReadOnlyDispatch(pace=pace)
+                    client._send_proxied = send
+                    threads = [threading.Thread(target=read, args=(client, path))
+                               for path in ("/api/v2/issues/ACME-404", ISSUE_PATH, ISSUE_PATH, ISSUE_PATH)]
+                    for thread in threads:
+                        thread.start()
+                    for thread in threads:
+                        thread.join()
+                self.assertCountEqual(answers, [404, ISSUE, ISSUE, ISSUE])
+                if pace:
+                    self.assertEqual(flight["most"], 1)
+                else:
+                    self.assertGreater(flight["most"], 1)
 
     def test_five_5xx_answers_leave_the_read_unanswered(self):
         self.proxy.answers = [(503, b"busy")] * 5

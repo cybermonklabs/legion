@@ -95,6 +95,13 @@ func (s *Server) AgentRosterVisibility(ctx context.Context, ids []string, withPo
 	return result, nil
 }
 
+// SeesAgent is whether the caller of ctx sees session, by the rule of the list of agents
+// (AgentRosterVisibility).
+func (s *Server) SeesAgent(ctx context.Context, session string) (bool, error) {
+	visibility, err := s.AgentRosterVisibility(ctx, []string{session}, false)
+	return visibility.Seen[session], err
+}
+
 const ownedPodSessionsStatement = `select listed.id
 	from unnest($1::text[], $2::text[]) as listed (id, pod_owner)
 	where not exists (select from session_projects where session_id = listed.id)

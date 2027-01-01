@@ -351,8 +351,11 @@ func TestPlanDependencyRemovalKeepsPrivateArchitectOutOfPublicNotice(t *testing.
 				Recipients *model.WriteRecipients `json:"write_recipients"`
 			}](t, remove()).Recipients
 			remove()
-			if told == nil || !told.Known || len(told.EventIDs) < 2 {
-				t.Fatalf("the removal answers the recipients %+v, want those of the plan and of its notice", told)
+			if told == nil || !told.Known || len(told.EventIDs) == 0 {
+				t.Fatalf("the removal answers the recipients %+v, want those of the plan", told)
+			}
+			if ofTeam := apitest.CountRows(t, database, `select count(*) from events where id = any($1) and issue_key = $2`, told.EventIDs, taker.Issue.Key); ofTeam != 0 {
+				t.Errorf("the removal's answer names %d events of the private team's issue, want none: %v", ofTeam, told.EventIDs)
 			}
 			for _, item := range told.Items {
 				if item.ID == role || item.ID == architect {
@@ -952,7 +955,7 @@ func TestPlanDependencyRequiresCurrentVerifiedClose(t *testing.T) {
 // read as main, and two waiters on the producer's whole delivery: whole holds the producer in
 // blocked_by and is queued for Legion admission, and the one task of qualified needs
 // dispatch://<producer>. The cutover from the done-only blocker rule is on from the start, so
-// whole's admission is judged by the planned-merge rule (store.IssueBlockerDeliveryJoin) at every
+// whole's admission is judged by the planned-merge rule (store.IssueBlockerDecisionJoin) at every
 // read, and each hold can fail for the evidence it names. newMergeWaiters with no branch builds the
 // same issues before any read has recorded the default branch of protectedDeliveryRepo.
 type protectedMergeWaiters struct {
@@ -1589,7 +1592,7 @@ func (w protectedMergeWaiters) passWithoutCommit(t *testing.T, task string) {
 
 // R40: a planned merge whose task passes with no commit and names no pull request merges nothing,
 // and needs no protected write. Task readiness (workflowstore's issueDelivery) and whole-issue
-// admission (store.IssueBlockerDeliveryJoin) both take that pass as the task's delivery, so both
+// admission (store.IssueBlockerDecisionJoin) both take that pass as the task's delivery, so both
 // waiters start on the other planned merge alone, once both have settled, in either order: until
 // the writer reports, its merge is unfinished, not unchanged, and holds both. The unchanged task
 // leaves no pull request on the producer. The first task is a writer that merges: a task that
@@ -1634,7 +1637,7 @@ func TestPlanDependencyAMergingPassWithNoCommitReleasesReadinessAndAdmission(t *
 // R40 takes an unchanged pass as delivery only while the inputs it ran on stand. Each blocker of
 // an issue is an input of every one of its tasks, so a blocker the producer gains after the
 // writer's pass takes the pass back, even a verified-closed one: task readiness holds the writer's
-// merge again, and whole-issue admission (store.IssueBlockerDeliveryJoin) holds with it.
+// merge again, and whole-issue admission (store.IssueBlockerDecisionJoin) holds with it.
 func TestPlanDependencyAnUnchangedPassHoldsAgainWhenItsIssueGainsABlocker(t *testing.T) {
 	tour := testserver.NewRouteTour(t)
 	w := newProtectedMergeWaiters(t, tour)

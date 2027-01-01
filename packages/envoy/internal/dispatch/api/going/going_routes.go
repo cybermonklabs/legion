@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
@@ -100,17 +99,17 @@ func (s *Server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	if project != "" {
+		// What is about a hidden project isn't there for its own asker, so a project that nobody made is refused too, or a
+		// caller who asked about both could tell which of them exists. The list of a token limited to one project counts while
+		// its person sees that project. A private project's daemon alone goes by its list whoever its person is.
 		viewer, err := s.ViewerAt(r.Context(), caller)
+		unseen := viewer.AnyPrivate && !viewer.Reads(project)
 		if err == nil && covers.Tied() {
-			private, found, readErr := core.ProjectVisibility(r.Context(), s.Deps.Store.Pool, project)
-			err = readErr
-			if err == nil && (!found || !access.CredentialCovers(covers.Credential(viewer, caller.Credential), project, private)) {
-				err = core.ErrProjectNotFound()
-			}
-		} else if err == nil {
-			err = goingrun.RequireSeen(r.Context(), s.Deps.Store.Pool, viewer, project, "")
+			var private, found bool
+			private, found, err = core.ProjectVisibility(r.Context(), s.Deps.Store.Pool, project)
+			unseen = !found || !access.CredentialCovers(covers.Credential(viewer, caller.Credential), project, private)
 		}
-		if errors.Is(err, goingrun.ErrProjectUnseen) {
+		if err == nil && unseen {
 			err = core.ErrProjectNotFound()
 		}
 		if err != nil {

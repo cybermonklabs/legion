@@ -38,7 +38,7 @@ func priorityPageRequest(query url.Values, ids []string, none, some bool) (strin
 
 func (s *Server) servesPriorityPage(ctx context.Context) bool {
 	_, atCut := asof.CutFrom(ctx)
-	return !atCut && !s.PriorityPageOff
+	return !atCut && !s.Hooks.PriorityPageIsOff()
 }
 
 const (

@@ -236,7 +236,8 @@ func repeatedObservations(ctx context.Context, tx pgx.Tx, reader model.Viewer, w
 
 func holdObservationsToSight(ctx context.Context, q store.Queryer, reader model.Viewer, items []legionObservationItem) error {
 	admissions, waits := make([]*legion.Admission, len(items)), make([]*legion.WaitDetail, len(items))
-	var keys, asks []string
+	var keys []string
+	var named []*legion.WaitDetail
 	for index, item := range items {
 		if observedNothing(item.Value) {
 			continue
@@ -249,7 +250,7 @@ func holdObservationsToSight(ctx context.Context, q store.Queryer, reader model.
 			keys = append(keys, legion.JSONString(item.Value))
 		case legion.FieldWaitingOn:
 			if waits[index] = core.DaemonWaitOf(item.Issue, item.Value); waits[index] != nil {
-				asks = append(asks, waits[index].Ask)
+				named = append(named, waits[index])
 			}
 		}
 	}
@@ -257,7 +258,7 @@ func holdObservationsToSight(ctx context.Context, q store.Queryer, reader model.
 	if err != nil {
 		return err
 	}
-	seenAsks, err := core.AsksSeen(ctx, q, reader, asks)
+	waitSeen, err := core.LegionWaitsSeen(ctx, q, reader, named)
 	if err != nil {
 		return err
 	}
@@ -272,7 +273,7 @@ func holdObservationsToSight(ctx context.Context, q store.Queryer, reader model.
 			core.FilterLegionAdmission(admissions[index], seenKeys, nil)
 			item.Value, shown = legion.AdmissionValue(admissions[index]), true
 		case field == legion.FieldWaitingOn:
-			if wait := waits[index]; wait != nil && (wait.Ask == "" || seenAsks[wait.Ask]) {
+			if wait := waits[index]; wait != nil && waitSeen(wait) {
 				if item.Value, err = json.Marshal(wait); err != nil {
 					return err
 				}

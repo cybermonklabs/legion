@@ -296,7 +296,7 @@ func (r *dispatchBrokerRig) setUp() {
 
 func (r *dispatchBrokerRig) createProject(key, name string) {
 	r.t.Helper()
-	r.call(http.MethodPost, "/api/v1/projects", false, map[string]any{
+	r.call(http.MethodPost, "/api/v2/projects", false, map[string]any{
 		"key": key, "name": name, "default_assignee": r.broker.Operator, "actor": rigSetupActor,
 	}, http.StatusCreated, nil)
 }
@@ -2091,6 +2091,7 @@ func (r *dispatchBrokerRig) daemonTaskScript(client *dispatch.HTTPClient, daemon
 		})
 		return err
 	})
+	call("IssuePullRequests", true, func() error { _, err := client.IssuePullRequests(ctx, refs.issue); return err })
 	slot := func(name string) dispatch.WorkflowTaskSlot {
 		r.t.Helper()
 		var snapshot dispatch.WorkflowSnapshot

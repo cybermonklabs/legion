@@ -22,6 +22,11 @@ import (
 
 const TaskFixFindingIntentPrefix = "task-ci-finding:"
 
+// taskTesterUntracedPrefix begins the dedupe id of the one message that tells the architect a
+// tester report's failure returns no task. The delivery intent under that id is also the record
+// that the message was sent.
+const taskTesterUntracedPrefix = "task-tester-untraced:"
+
 type TaskNoticeMessage struct {
 	Session   string `json:"-" dispatch:"private"`
 	Body      string `json:"-" dispatch:"private"`
@@ -54,6 +59,11 @@ func AppendTaskDependentNotices(ctx context.Context, tx pgx.Tx, broker *events.B
 		return nil, err
 	}
 	messages = append(messages, defects...)
+	untraced, err := TaskUntracedTestNotices(ctx, tx, issue, workflow)
+	if err != nil {
+		return nil, err
+	}
+	messages = append(messages, untraced...)
 	for _, finding := range findings {
 		receipt := finding.Receipt
 		for _, fix := range workflow.ActiveCIFixTargets(receipt.Run, receipt.ID) {
@@ -121,6 +131,46 @@ func TaskDefectNotices(ctx context.Context, tx pgx.Tx, issue string, workflow *w
 	return messages, nil
 }
 
+// TaskUntracedTestNotices tells the issue's architect once per report about each current tester
+// report whose failure returns no task (workflowstore.UntracedTestFailures): its checks failed
+// where no attested input owns the failure, and it names no failed task.
+func TaskUntracedTestNotices(ctx context.Context, tx pgx.Tx, issue string, workflow *workflowstore.TaskWorkflow) ([]TaskNoticeMessage, error) {
+	failures := workflow.UntracedTestFailures()
+	if len(failures) == 0 {
+		return nil, nil
+	}
+	keys := make([]string, len(failures))
+	for i, failure := range failures {
+		keys[i] = taskTesterUntracedPrefix + failure.Attempt.Report.ID
+	}
+	var sent []string
+	if err := tx.QueryRow(ctx, `select coalesce(array_agg(distinct dedupe_id), '{}') from delivery_intents where dedupe_id = any($1)`, keys).Scan(&sent); err != nil {
+		return nil, err
+	}
+	if len(sent) == len(keys) {
+		return nil, nil
+	}
+	architect, err := CurrentTaskArchitect(ctx, tx, issue)
+	if err != nil || architect == "" {
+		return nil, err
+	}
+	messages := make([]TaskNoticeMessage, 0, len(failures))
+	for i, failure := range failures {
+		if slices.Contains(sent, keys[i]) {
+			continue
+		}
+		a := failure.Attempt
+		body := fmt.Sprintf("Tester report `%s` for task `%s` (attempt `%s`) failed at revision `%s`, and no attested task's pull request holds the failure.",
+			a.Report.ID, a.Task, a.ID, failure.Head)
+		if len(failure.Checks) > 0 {
+			body += fmt.Sprintf(" Checks that did not pass: `%s`.", strings.Join(failure.Checks, "`, `"))
+		}
+		body += " The report names no failed task, so no task returns. The task stays in testing until its checks change or a new report names the tasks it failed."
+		messages = append(messages, TaskNoticeMessage{Session: architect, Body: body, DedupeID: keys[i]})
+	}
+	return messages, nil
+}
+
 // SettleCheckDefectsOf reads the issue's checks as its verified close compares them and settles the
 // notices of their defects (settleCheckDefects). A failed read or write leaves the notices owed: the
 // next settlement, at the issue's next after_merge failure or verified close request, sends them.
@@ -144,7 +194,7 @@ func (s *Server) settleCheckDefectsOf(ctx context.Context, issue string, checks 
 // leaves the notice owed, and the next settlement sends it.
 const checkDefectSettleBound = 2 * time.Second
 
-// settleCheckDefects tells the issue architect once of each defect that OpenCheckDefectIDs judges
+// settleCheckDefects tells the issue architect once of each defect that OpenCheckDefects judges
 // from checks. The comparison behind checks reads the pool and GitHub, so it cannot run in the
 // transaction that records a result. This transaction reads under the issue's owner lock which
 // defects are still owed a notice, so a repeated or concurrent settlement sends each notice once.
@@ -214,15 +264,19 @@ func (s *Server) settleCheckDefects(ctx context.Context, issue string, checks []
 }
 
 func owedCheckDefectNotices(ctx context.Context, q Queryer, issue string, checks []displaymodel.CheckBlock) ([]string, error) {
-	defects, err := OpenCheckDefectIDs(ctx, q, issue, checks, nil, false)
+	defects, err := OpenCheckDefects(ctx, q, issue, checks, nil, false)
 	if err != nil || len(defects) == 0 {
 		return nil, err
+	}
+	results := make([]string, 0, len(defects))
+	for _, defect := range defects {
+		results = append(results, defect.Key)
 	}
 	var owed []string
 	if err := q.QueryRow(ctx, `select coalesce(array_agg(defect order by position), '{}')
 		from unnest($1::text[]) with ordinality as owed(defect, position)
 		where not exists (select 1 from delivery_intents notice where notice.dedupe_id = $2 || defect)`,
-		defects, CheckDefectNoticeKeyPrefix).Scan(&owed); err != nil {
+		results, CheckDefectNoticeKeyPrefix).Scan(&owed); err != nil {
 		return nil, fmt.Errorf("read the check defects of %s owed a notice: %w", issue, err)
 	}
 	return owed, nil

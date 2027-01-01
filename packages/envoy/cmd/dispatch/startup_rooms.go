@@ -27,11 +27,11 @@ func (state *startupState) closeRooms() {
 	if state.rooms == nil {
 		return
 	}
-	closeNATSOnExit(clock.Real(), "rooms", func() {
+	closeNATSOnExit(clock.Real(), natsExitClient{"rooms", func() {
 		if err := state.rooms.Close(); err != nil {
 			slog.Warn("dispatch: close the room bus", "error", err)
 		}
-	})
+	}})
 }
 
 func closeTogether(closes ...func()) {

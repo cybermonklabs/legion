@@ -19,6 +19,7 @@ import (
 
 type DocumentTestHooks interface {
 	ResidentRooms() []string
+	HoldRoomLimit(full bool) error
 	AskBlockAttributes(ctx context.Context, artifactID string) (map[string]pmdoc.BlockValues, error)
 	RoomCounters(artifactID string) (docs.RoomCounters, error)
 	HoldVerdicts(artifactID string) ([]docs.HoldVerdict, error)

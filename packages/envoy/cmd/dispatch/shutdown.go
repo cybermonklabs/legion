@@ -28,23 +28,32 @@ const natsExitCloseBound = 2 * time.Second
 
 const shutdownExitReserve = 2*natsExitCloseBound + time.Second
 
-func closeNATSOnExit(clk clock.Clock, client string, closeClient func()) {
-	timer := clk.NewTimer(natsExitCloseBound)
-	defer timer.Stop()
-	closed := make(chan struct{})
-	go func() {
-		closeClient()
-		close(closed)
-	}()
-	select {
-	case <-closed:
-	case <-timer.C():
+type natsExitClient struct {
+	name  string
+	close func()
+}
+
+func closeNATSOnExit(clk clock.Clock, clients ...natsExitClient) {
+	bound, cancel := clk.WithTimeout(context.Background(), natsExitCloseBound)
+	defer cancel()
+	closed := make([]chan struct{}, len(clients))
+	for i, client := range clients {
+		closed[i] = make(chan struct{})
+		go func() {
+			client.close()
+			close(closed[i])
+		}()
+	}
+	for i, client := range clients {
 		select {
-		case <-closed:
-			return
-		default:
+		case <-closed[i]:
+		case <-bound.Done():
+			select {
+			case <-closed[i]:
+			default:
+				slog.Warn("dispatch: NATS close timed out at exit", "client", client.name, "bound", natsExitCloseBound)
+			}
 		}
-		slog.Warn("dispatch: NATS close timed out at exit", "client", client, "bound", natsExitCloseBound)
 	}
 }
 
@@ -283,20 +292,26 @@ func waitForOutbox(c clock.Clock, outboxStopped <-chan struct{}, by time.Time) {
 }
 
 func waitUntilIdle(drained <-chan struct{}, pool *store.Pool, bounds silenceBounds) bool {
+	idle := func() bool {
+		select {
+		case <-drained:
+			return pool.Use().InUse == 0
+		default:
+			return false
+		}
+	}
 	silent := silence{bounds: bounds}
 	for {
 		before := pool.Use()
-		select {
-		case <-drained:
-			if before.InUse == 0 {
-				return true
-			}
-		default:
+		if idle() {
+			return true
 		}
-		if silent.probe(pool, before) {
+		if silent.probe(pool, before, idle) {
 			return false
 		}
-		<-bounds.clock.After(bounds.pause)
+		if !idle() {
+			<-bounds.clock.After(bounds.pause)
+		}
 	}
 }
 
@@ -306,6 +321,7 @@ func closePool(pool *store.Pool, bounds silenceBounds) {
 		defer close(closed)
 		pool.Close()
 	}()
+	allButHealth := func() bool { return closedButHealth(pool) }
 	silent := silence{bounds: bounds}
 	for {
 		before := pool.Use()
@@ -314,10 +330,17 @@ func closePool(pool *store.Pool, bounds silenceBounds) {
 			return
 		case <-bounds.clock.After(bounds.pause):
 		}
-		if silent.probe(pool, before) {
+		if silent.probe(pool, before, allButHealth) || allButHealth() {
 			return
 		}
 	}
+}
+
+func closedButHealth(pool *store.Pool) bool {
+	ended, end := context.WithCancel(context.Background())
+	end()
+	_, err := pool.HealthyOn(ended, nil)
+	return errors.Is(err, store.ErrPoolClosed)
 }
 
 type silence struct {
@@ -325,12 +348,16 @@ type silence struct {
 	bounds silenceBounds
 }
 
-func (s *silence) probe(pool *store.Pool, before store.ConnectionUse) bool {
-	probing, cancel := s.bounds.clock.WithTimeout(context.Background(), s.bounds.probeTimeout)
-	defer cancel()
+func (s *silence) probe(pool *store.Pool, before store.ConnectionUse, done func() bool) bool {
+	began := s.bounds.clock.Now()
+	probing, end := s.bounds.clock.WithTimeout(context.Background(), s.bounds.probeTimeout)
+	ended := make(chan bool, 1)
+	go func() { ended <- s.bounds.endOnce(probing, end, began, done) }()
 	_, err := pool.HealthyOn(probing, s.bounds.clock)
+	end()
+	over := <-ended || done()
 	after := pool.Use()
-	if err == nil || after.Returned > before.Returned {
+	if err == nil || over || after.Returned > before.Returned {
 		s.failed = 0
 		return false
 	}
@@ -339,5 +366,22 @@ func (s *silence) probe(pool *store.Pool, before store.ConnectionUse) bool {
 	}
 	slog.Warn("dispatch: exit with database connections still in use once the database stopped answering",
 		"in_use", after.InUse, "failed_probes", s.failed, "error", err)
+	return true
+}
+
+func (b silenceBounds) endOnce(probing context.Context, end context.CancelFunc, began time.Time, done func() bool) bool {
+	for at := began.Add(b.pause); !done(); at = at.Add(b.pause) {
+		if !at.Before(began.Add(b.probeTimeout)) {
+			return false
+		}
+		next := b.clock.NewTimerAt(at)
+		select {
+		case <-probing.Done():
+			next.Stop()
+			return false
+		case <-next.C():
+		}
+	}
+	end()
 	return true
 }

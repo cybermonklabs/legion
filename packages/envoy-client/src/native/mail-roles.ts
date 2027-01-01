@@ -108,7 +108,7 @@ export class MailRoles {
       moved: () => this.waiters.look(),
       line: (line) => this.#line(line, name),
       failed: (what, error) =>
-        this.log("error", `${titleOf(name)}: ${what} failed: ${failureText(error, String)}`),
+        this.log("error", `${titleOf(name)}: ${what} failed: ${failureText(error)}`),
     });
     this.#actors.set(key, actor);
     if (this.#over) actor.end();

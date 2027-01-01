@@ -144,8 +144,12 @@ func TestASearchNarrowedByMoreThanItsProjectsReadsNarrow(t *testing.T) {
 		{"BIG and MID, for a restricted member who sees only SMALL", with(pathSearch("", "BIG", "MID"), func(p *core.SearchParametersForTest) { (*core.SearchParametersViewerForTest(p)) = restricted }), core.SearchBM25NarrowForTest},
 		{"BIG and SMALL, for a restricted member who sees only BIG", with(pathSearch("", "BIG", "SMALL"), func(p *core.SearchParametersForTest) { (*core.SearchParametersViewerForTest(p)) = seesBig }), core.SearchBM25WideForTest},
 	} {
-		if got := testserver.SearchPathOf(t, database, row.parameters); got != row.want {
-			t.Errorf("a search of %s reads on path %d, want %d (shares %v)", row.name, got, row.want, shares)
+		for _, lists := range []core.SearchKeywordListsForTest{kindLists, oneList} {
+			parameters := row.parameters
+			*core.SearchParametersListsForTest(&parameters), *core.SearchParametersWideRowsForTest(&parameters) = lists, 1
+			if got := testserver.SearchPathOf(t, database, parameters); got != row.want {
+				t.Errorf("a search of %s, on one list: %t, reads on path %d, want %d (shares %v)", row.name, lists == oneList, got, row.want, shares)
+			}
 		}
 	}
 }
@@ -248,7 +252,7 @@ func TestTheProjectShareIsReadForTheSearchItemsTheReadNames(t *testing.T) {
 	if err := tx.QueryRow(ctx, "select current_schema()").Scan(&current); err != nil || current != "path_shadow" {
 		t.Fatalf("current_schema() is %q (%v), want path_shadow, which holds no search_items", current, err)
 	}
-	path, err := core.SearchBM25PathForForTest(ctx, tx, pathSearch("BIG"), *core.NewSearchEngineForTest(core.SearchEngineFieldsForTest{Ranked: "sextant"}), nil)
+	path, err := core.SearchBM25PathForForTest(ctx, tx, pathSearch("BIG"), *core.NewSearchEngineForTest(core.SearchEngineFieldsForTest{Ranked: "sextant"}), nil, time.Now().Add(time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}

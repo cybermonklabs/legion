@@ -26,8 +26,8 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-file <path> | --seed-file <path> | --google-audience <audience>) [--admit-wait <duration>] [--placement-wait <duration>]
-       envoy-infra topology check --servers <urls> (--token-file <path> | --seed-file <path>) [--admit-wait <duration>]
+const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-file <path> | --seed-file <path> | --google-audience <audience>) [--stores <names>] [--admit-wait <duration>] [--placement-wait <duration>]
+       envoy-infra topology check --servers <urls> (--token-file <path> | --seed-file <path>) [--stores <names>] [--admit-wait <duration>]
        envoy-infra topology list --json
   apply makes missing stores and their declared consumers, and updates toward the declared
     settings without deleting anything or lowering a limit. While every failure of a run is a
@@ -49,8 +49,10 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
   list prints the declared table as one JSON object without connecting: fileStore (the bytes
     each hub member's file store needs: the byte limits of the stores that have one, with a tenth
     more for Raft; an unbounded bucket adds nothing), and each store's name, kind, owner, byte and
-    message limits, age, copies and durables.
+    message limits, age, copies, durables and subjects.
   --servers is the hub's NATS URLs, comma-separated.
+  --stores selects comma-separated stream names from topology list, including KV_ and OBJ_ prefixes.
+    Without it, apply and check use the entire declaration.
   --token-file holds the topology service's token for the auth service. --seed-file instead
     holds a static topology user's nkey seed. apply also takes --google-audience for a Google
     service identity token from the metadata server. Choose exactly one credential.
@@ -110,6 +112,7 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 	servers := flags.String("servers", "", "the hub's NATS URLs, comma-separated")
 	tokenFile := flags.String("token-file", "", "the topology service's token file")
 	seedFile := flags.String("seed-file", "", "the static topology user's nkey seed file")
+	stores := flags.String("stores", "", "comma-separated declared stream names")
 	var googleAudience string
 	if word == "apply" {
 		flags.StringVar(&googleAudience, "google-audience", "", "the topology service's Google identity token audience")
@@ -160,6 +163,16 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 			return usage("--placement-wait is a flag of apply alone")
 		}
 	}
+	rows := topology.Declared()
+	var selected bool
+	flags.Visit(func(f *flag.Flag) { selected = selected || f.Name == "stores" })
+	if selected {
+		var err error
+		rows, err = SelectStores(strings.Split(*stores, ","))
+		if err != nil {
+			return usage(err.Error())
+		}
+	}
 
 	readToken := func(ctx context.Context, bounded bool) (string, error) {
 		if googleAudience != "" {
@@ -175,7 +188,7 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 		return admitted(ctx, c, *servers, *seedFile, readToken, *admitWait, end, stderr, bounded)
 	}
 	if word == "apply" {
-		wait := &grantWait{admit: admit, clock: c, bound: *admitWait, end: end, stderr: stderr}
+		wait := &grantWait{admit: admit, clock: c, bound: *admitWait, end: end, stderr: stderr, stores: rows}
 		defer wait.close()
 		changes, err := applyWhileMomentary(ctx, c, stderr, *placementWait, wait.apply)
 		var printErr error
@@ -197,7 +210,7 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 		return 1
 	}
 	defer held.close()
-	differences, err := reconcile.Check(held.work, held, topology.Declared())
+	differences, err := reconcile.Check(held.work, held, rows)
 	var printErr error
 	for _, difference := range differences {
 		if _, printErr = fmt.Fprintln(stdout, difference.String()); printErr != nil {
@@ -320,9 +333,14 @@ type grantWait struct {
 	held        *attempt
 	lastSubject string
 	lastRefusal error
+	stores      []topology.Store
 }
 
 func (g *grantWait) apply(ctx context.Context) ([]reconcile.Change, error) {
+	stores := g.stores
+	if stores == nil {
+		stores = topology.Declared()
+	}
 	var made []reconcile.Change
 	for {
 		if g.held == nil {
@@ -340,7 +358,7 @@ func (g *grantWait) apply(ctx context.Context) ([]reconcile.Change, error) {
 			}
 			g.held = held
 		}
-		changes, err := reconcile.Apply(g.held.work, g.held, topology.Declared())
+		changes, err := reconcile.Apply(g.held.work, g.held, stores)
 		made = append(made, changes...)
 		subject, refused := g.held.refused()
 		if err == nil || !refused {

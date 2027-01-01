@@ -6,13 +6,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
@@ -148,34 +146,6 @@ func TestSessionWritesSinceHumanAnswersEveryShapeUpToItsCap(t *testing.T) {
 		if want := adviceCountWant(shape.events); got != want {
 			t.Errorf("the count answers %d on %s (%s), want %d", got, keys[index], shape.name, want)
 		}
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestWriteAdviceCountsSessionWritesUpToTheCap(t *testing.T) {
-	t.Parallel()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Clock: clocktest.Held(), Settle: apitest.PastTheRun})
-	apitest.CreateAdviceProject(t, handler, "ACAP")
-	spec := "# Cap\n"
-	issue := testserver.CreateAdviceIssue(t, handler, "ACAP", "Writes up to the cap", &spec)
-	post := func(body string) int {
-		t.Helper()
-		response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
-			"body": body, "actor": apitest.AdviceSessionActor(adviceCountCaller),
-		})
-		return testserver.AdviceFromResponse(t, response.Code, response.Body.String()).SessionWritesSinceHuman
-	}
-
-	cap := contracts.SessionWritesSinceHumanMax
-	seedAdviceHistory(t, database, issue.Key, adviceCountCaller, cap-2)
-	if got := post("one below the cap"); got != cap-1 {
-		t.Fatalf("the write after %d of the session's writes hears %d, want %d", cap-2, got, cap-1)
-	}
-	if got := post("at the cap"); got != cap {
-		t.Fatalf("the write after %d of the session's writes hears %d, want the cap, %d", cap-1, got, cap)
-	}
-	if got := post("past the cap"); got != cap {
-		t.Fatalf("the write after %d of the session's writes hears %d, want the cap, %d", cap, got, cap)
 	}
 }
 

@@ -28,10 +28,7 @@ func (s *Server) commitRetryIntent(
 	if inserted {
 		committed.write.IntentIDs = []string{id}
 	}
-	if s.BeforeDeliveryCommit == nil {
-		return committed, nil
-	}
-	return committed, s.BeforeDeliveryCommit(ctx, tx, committed.write)
+	return committed, s.Hooks.RunBeforeDeliveryCommit(ctx, tx, committed.write)
 }
 
 func (s *Server) loadMentionRetryEvent(ctx context.Context, q core.Queryer, comment model.Comment, target string) (*int64, int64, error) {

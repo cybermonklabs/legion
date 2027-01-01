@@ -14,11 +14,13 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -89,12 +91,34 @@ func plantQuestion(t *testing.T, database *store.Store, person, project, words s
 		graphstore.KindInteraction, id, graphstore.TupleAuthoredBy, graphstore.KindPerson, person)
 }
 
+// plantDeliveryOfAHiddenAgentsMessage gives the person an agent in SEEN that got a direct message from an agent of HIDDEN.
+// That one writes as its person, so the parties of the message don't name it.
+func plantDeliveryOfAHiddenAgentsMessage(t *testing.T, database *store.Store, person string) {
+	t.Helper()
+	agent := "session-of-SEEN-" + uuid.NewString()
+	apitest.SeedExec(t, database, "place an agent in SEEN", `insert into session_projects (session_id, project_key) values ($1, $2)`, agent, apitest.SightSeen)
+	author := model.Actor{Kind: "user", ID: apitest.SightControl, Act: &model.ActorAct{Session: apitest.SightHiddenSession}}
+	message := apitest.SeedConversationMessage(t, database, author, "A note on HIDDEN", graphstore.PartySession(agent))
+	apitest.SeedMessageParties(t, database, message, "person:"+apitest.SightControl, graphstore.PartySession(agent))
+	apitest.SeedExec(t, database, "its delivery to the person's agent", `
+		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+		values ('session', $1::text, 'alias_of', 'person', $2::text, now(), '{"kind":"user","id":"alice"}', 0),
+		       ('message', $3::text, 'delivered_to', 'session', $1::text, now(), '{"kind":"user","id":"alice"}', 0)`, agent, person, message)
+}
+
 type listReader struct {
 	name string
 	// session is false for a person at the sign-in and for a personal token.
 	session bool
 	get     func(t *testing.T, target string) *httptest.ResponseRecorder
 	send    func(t *testing.T, method, target string, body any) *httptest.ResponseRecorder
+}
+
+func signedIn(rig *testserver.BrokerTokenRig, login string) listReader {
+	return listReader{name: login + " at the sign-in", get: func(t *testing.T, target string) *httptest.ResponseRecorder {
+		t.Helper()
+		return apitest.DispatchRequest(t, rig.Handler, http.MethodGet, target, nil, login)
+	}}
 }
 
 func agentReading(t *testing.T, rig *testserver.BrokerTokenRig, name, person string, projects ...string) listReader {
@@ -133,21 +157,15 @@ func TestTheseListsGiveAPrivateProjectToItsMembersAlone(t *testing.T) {
 			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 			select 'session', $1::text, 'alias_of', 'person', $2::text, now(), jsonb_build_object('kind', 'user', 'id', $2::text), 0
 			union all select 'comment', id::text, 'delivered_to', 'session', $1::text, now(), jsonb_build_object('kind', 'user', 'id', $2::text), 0
-				from comments where body = any($3)`, "ses-of-the-reader", apitest.SightControl, []string{"A remark on SEEN.", "A remark on HIDDEN."})
+				from comments where body like any($3)`, "ses-of-the-reader", apitest.SightControl, []string{"A remark on SEEN.%", "A remark on HIDDEN.%"})
 		deleted := testserver.SeededID(t, rig, "comment", "/api/v1/issues/"+f.Seen.Issue+"/comments", map[string]any{"body": "A remark to delete."})
 		apitest.SeedExec(t, rig.Database, "HIDDEN's agent deletes it", `update comments set body = '', deleted_at = now(), deleted_by = $2 where id = $1`, deleted, hiddenAgent)
 		apitest.RequireTaken(t, "name HIDDEN's session in the new-issue settings", apitest.DispatchRequest(t, rig.Handler, http.MethodPut,
 			"/api/v2/settings/new-issue", map[string]any{"label": "filed-by-hand", "session": apitest.SightHiddenSession}, apitest.BrokerTestPerson), http.StatusOK)
 	})
-	atSignIn := func(login string) listReader {
-		return listReader{name: login + " at the sign-in", get: func(t *testing.T, target string) *httptest.ResponseRecorder {
-			t.Helper()
-			return apitest.DispatchRequest(t, rig.Handler, http.MethodGet, target, nil, login)
-		}}
-	}
-	members := []listReader{atSignIn(apitest.SightControl),
+	members := []listReader{signedIn(rig, apitest.SightControl),
 		agentReading(t, rig, "the project's agent", apitest.SightControl, apitest.SightHidden, apitest.SightSeen)}
-	others := []listReader{atSignIn(apitest.SightOutsider),
+	others := []listReader{signedIn(rig, apitest.SightOutsider),
 		agentReading(t, rig, "an outsider's agent", apitest.SightOutsider),
 		agentReading(t, rig, "a member's agent with a token for another project", apitest.SightControl, apitest.SightSeen)}
 	written := func(of string) []string {
@@ -387,10 +405,13 @@ func TestAnAgentReadsNoWordThatWasAskedAboutInAHiddenProject(t *testing.T) {
 		}
 	})
 	seen := []string{"seen-in-a-document", "seen-in-a-question"}
-	every := append([]string{"document-with-its-project", "document-without-its-project", "question-without-its-project", "without-a-definition"}, seen...)
-	readers := []listReader{agentReading(t, rig, "an outsider's agent", apitest.SightOutsider, apitest.SightSeen),
+	ofBoth := append([]string{"document-with-its-project", "document-without-its-project", "question-without-its-project"}, seen...)
+	every := append([]string{"without-a-definition"}, ofBoth...)
+	others := []listReader{agentReading(t, rig, "an outsider's agent", apitest.SightOutsider, apitest.SightSeen),
 		agentReading(t, rig, "the reader's own agent with a token for another project", apitest.SightControl, apitest.SightSeen)}
-	require := func(when string, want []string) {
+	members := []listReader{signedIn(rig, apitest.SightControl),
+		agentReading(t, rig, "the reader's own agent with a token for both projects", apitest.SightControl, apitest.SightHidden, apitest.SightSeen)}
+	require := func(when string, readers []listReader, want []string) {
 		t.Helper()
 		target := "/api/v2/words?reader=" + url.QueryEscape(apitest.SightControl)
 		for _, page := range []struct {
@@ -414,20 +435,21 @@ func TestAnAgentReadsNoWordThatWasAskedAboutInAHiddenProject(t *testing.T) {
 			}
 		}
 	}
-	require("while HIDDEN is private", seen)
+	require("while HIDDEN is private", others, seen)
+	require("while HIDDEN is private", members, ofBoth)
 	refused := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/words?reader="+url.QueryEscape(apitest.SightControl), nil, apitest.SightOutsider)
 	if refused.Code != http.StatusForbidden || !strings.Contains(refused.Body.String(), "READER_WORDS_FORBIDDEN") || strings.Contains(refused.Body.String(), "in-a-document") {
 		t.Errorf("%s asks for another person's words: %d %s, want 403 READER_WORDS_FORBIDDEN", apitest.SightOutsider, refused.Code, refused.Body.String())
 	}
 	f.HiddenNoLonger(t)
-	require("while every project is public", every)
+	require("while every project is public", slices.Concat(others, members), every)
 }
 
 func TestTheseListsReadAsBeforeWhileNoProjectIsPrivate(t *testing.T) {
 	t.Parallel()
 	trace := &apitest.ListReadStatements{}
 	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, Tracer: trace}), nil)
-	statements := func(target string) (judged, all int) {
+	statements := func(target, condition string) (judged, all int) {
 		t.Helper()
 		for range 2 {
 			trace.Take()
@@ -440,26 +462,120 @@ func TestTheseListsReadAsBeforeWhileNoProjectIsPrivate(t *testing.T) {
 		}
 		for _, sent := range trace.Take() {
 			all++
-			if strings.Contains(sent.Sql, "->'sees'") {
+			if strings.Contains(sent.Sql, condition) {
 				judged++
 			}
 		}
 		return judged, all
 	}
-	targets := []string{"/api/v1/settings/project-default-assignees", "/api/v1/settings/architecture-sources",
-		"/api/v2/words?reader=" + url.QueryEscape(apitest.SightOutsider)}
+	// A person's nodes are always held to the project of a check's result, so only the rule for a node tells their hiding
+	// form. Whether the page is shown is a statement of its own.
+	const ofAProject, ofANode = "->'sees'", access.Marker + "StoreNodeClause"
+	lists := []struct {
+		target, condition string
+		judged            int
+	}{
+		{"/api/v1/settings/project-default-assignees", ofAProject, 1},
+		{"/api/v1/settings/architecture-sources", ofAProject, 1},
+		{"/api/v2/words?reader=" + url.QueryEscape(apitest.SightOutsider), ofAProject, 1},
+		{"/api/v1/people/" + apitest.BrokerTestPerson + "/nodes", ofANode, 2},
+		{"/api/v2/nodes?person=" + apitest.BrokerTestPerson, ofANode, 2},
+	}
 	private := map[string]int{}
-	for _, target := range targets {
-		judged, all := statements(target)
-		if judged != 1 {
-			t.Errorf("%s judges %d statements while a project is private, want its list alone", target, judged)
+	for _, list := range lists {
+		judged, all := statements(list.target, list.condition)
+		if judged != list.judged {
+			t.Errorf("%s judges %d statements while a project is private, want %d", list.target, judged, list.judged)
 		}
-		private[target] = all
+		private[list.target] = all
 	}
 	f.HiddenNoLonger(t)
-	for _, target := range targets {
-		if judged, all := statements(target); judged != 0 || all != private[target] {
-			t.Errorf("%s sends %d statements and judges %d while every project is public, want %d and none", target, all, judged, private[target])
+	for _, list := range lists {
+		if judged, all := statements(list.target, list.condition); judged != 0 || all != private[list.target] {
+			t.Errorf("%s sends %d statements and judges %d while every project is public, want %d and none", list.target, all, judged, private[list.target])
 		}
+	}
+}
+
+func TestAPersonWhoWroteOnlyInAHiddenProjectAnswersAsNobody(t *testing.T) {
+	t.Parallel()
+	const (
+		remarks, reasons = "remarks-on-hidden@example.com", "reasons-in-hidden@example.com"
+		unplaced, asks   = "reasons-that-name-no-project@example.com", "asks-in-hidden@example.com"
+		hears            = "hears-from-hidden@example.com"
+		idle, nobody     = "idle@example.com", "nobody-at-all@example.com"
+		remark           = "A remark on HIDDEN by one who writes nowhere else."
+	)
+	writers := []string{remarks, reasons, unplaced, asks}
+	hidden := append([]string{hears}, writers...)
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true})
+	f := testserver.SightFixtureOn(t, rig, func(f *testserver.SightFixture) {
+		apitest.RequireTaken(t, "a remark on HIDDEN", apitest.DispatchRequest(t, rig.Handler, http.MethodPost,
+			"/api/v1/issues/"+f.Hidden.Issue+"/comments", map[string]any{"body": remark}, remarks), http.StatusCreated)
+		apitest.SeedExec(t, rig.Database, "a person who never wrote", `insert into people (email) values ($1) on conflict do nothing`, idle)
+		plantReasoning(t, rig.Database, reasons, apitest.SightHidden, f.Hidden.Issue, apitest.SightHidden)
+		plantReasoning(t, rig.Database, unplaced, apitest.SightHidden, f.Hidden.Issue, apitest.SightHidden)
+		plantQuestion(t, rig.Database, asks, apitest.SightHidden, "What is HIDDEN for?")
+		plantDeliveryOfAHiddenAgentsMessage(t, rig.Database, hears)
+		apitest.SeedExec(t, rig.Database, "nodes that name no project", `update graph_nodes set project_key = null where made_by->>'id' = $1`, unplaced)
+		apitest.SeedExec(t, rig.Database, "the writers' own nodes", `
+			insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+			select 'person', login, 'person', 'project', 'live', '{}', now(), jsonb_build_object('kind', 'user', 'id', login), 0
+			from unnest($1::text[]) login on conflict do nothing`, hidden)
+	})
+	outsider := signedIn(rig, apitest.SightOutsider)
+	others := []listReader{outsider, agentReading(t, rig, "an outsider's agent", apitest.SightOutsider),
+		agentReading(t, rig, "a member's agent with a token for another project", apitest.SightControl, apitest.SightSeen)}
+	page := func(reader listReader, person, query string) (v1, v2 string) {
+		t.Helper()
+		said := func(target string) string {
+			answer := reader.get(t, target)
+			return strings.ReplaceAll(fmt.Sprintf("%d %s", answer.Code, answer.Body.String()), person, "THE-LOGIN")
+		}
+		return said("/api/v1/people/" + person + "/nodes?" + query), said("/api/v2/nodes?person=" + person + "&" + query)
+	}
+	for _, query := range []string{"limit=20", "limit=20&offset=50"} {
+		for _, reader := range others {
+			wantV1, wantV2 := page(reader, nobody, query)
+			if !strings.HasPrefix(wantV1, "404 ") || !strings.HasPrefix(wantV2, "200 ") {
+				t.Fatalf("the nodes of nobody as %s: %s and %s, want 404 and 200", reader.name, wantV1, wantV2)
+			}
+			for _, person := range append([]string{idle}, hidden...) {
+				if v1, v2 := page(reader, person, query); v1 != wantV1 || v2 != wantV2 {
+					t.Errorf("the nodes of %s (%s) as %s: %s and %s, want what nobody's answer: %s and %s", person, query, reader.name, v1, v2, wantV1, wantV2)
+				}
+			}
+		}
+	}
+	member := signedIn(rig, apitest.SightControl)
+	for _, person := range writers {
+		if v1, v2 := page(member, person, "limit=20"); !strings.HasPrefix(v1, "200 ") || !strings.Contains(v1, "HIDDEN") || !strings.Contains(v2, "HIDDEN") {
+			t.Errorf("the nodes of %s as a member: %s and %s, want what they wrote", person, v1, v2)
+		}
+		if v1, _ := page(member, person, "limit=20&offset=50"); !strings.HasPrefix(v1, "200 ") {
+			t.Errorf("a page behind the last node of %s as a member: %s, want 200", person, v1)
+		}
+	}
+	if v1, _ := page(member, hears, "limit=20"); !strings.HasPrefix(v1, "200 ") {
+		t.Errorf("the nodes of %s, whose agent got a message that the member may read, as a member: %s, want 200", hears, v1)
+	}
+	token := testserver.PersonalTokenOwnedBy(t, rig.Database, remarks, model.ScopePerson)
+	for _, reader := range []listReader{
+		signedIn(rig, remarks),
+		agentReading(t, rig, "the writer's agent", remarks, apitest.SightSeen),
+		{name: "the writer's personal token", get: func(t *testing.T, target string) *httptest.ResponseRecorder {
+			t.Helper()
+			request := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, "")
+			request.Header.Set("Authorization", "Bearer "+token)
+			return rig.Serve(request)
+		}},
+	} {
+		if v1, v2 := page(reader, remarks, "limit=20"); !strings.HasPrefix(v1, "200 ") || !strings.HasPrefix(v2, "200 ") || strings.Contains(v1+v2, "HIDDEN") {
+			t.Errorf("the page of the writer, who isn't in HIDDEN, as %s: %s and %s, want 200 without the remark", reader.name, v1, v2)
+		}
+	}
+	f.HiddenNoLonger(t)
+	if v1, v2 := page(outsider, remarks, "limit=20"); !strings.HasPrefix(v1, "200 ") || !strings.Contains(v1, remark) || !strings.Contains(v2, remark) {
+		t.Errorf("the writer's nodes as an outsider while every project is public: %s and %s, want the remark", v1, v2)
 	}
 }

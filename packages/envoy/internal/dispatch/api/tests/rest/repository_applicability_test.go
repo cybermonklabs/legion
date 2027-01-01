@@ -142,7 +142,7 @@ func TestCheckRepositoryApplicabilityRoundTrips(t *testing.T) {
 		sideResult := testserver.RecordStored(t, handler, issue.Key, "after", applicabilityMerge)
 		read := apitest.ReadResults(t, handler, issue.Key)
 		apitest.ComparedNothing(t, read, "after", model.ReasonNotMerged, model.PassStandsNo)
-		apitest.StandsAt(t, read, "after", sideResult.ID, "a source result at a side merge", model.CommitOtherCommit, false)
+		apitest.StandsAt(t, read, "after", sideResult.ID, "a source result at a side merge", model.CommitAtBasis, false)
 		apitest.WriteKnownMergeOnBase(t, database, applicabilitySource, 10, applicabilityLive, "", "main", applicabilityOther)
 		if _, err := database.Pool.Exec(context.Background(), `update pull_request_heads set head_ref = 'source-release' where repo = $1 and number = 10`, applicabilitySource); err != nil {
 			t.Fatal(err)

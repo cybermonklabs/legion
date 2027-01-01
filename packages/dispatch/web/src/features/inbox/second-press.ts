@@ -1,12 +1,34 @@
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useLayoutEffect, useMemo, useRef } from "react";
 
-import { type SubmitGuard, useSubmitGuard } from "../../hooks/useSubmitGuard";
+import {
+  type RetryableMutation,
+  type SubmitGuard,
+  useSubmitGuard,
+} from "../../hooks/useSubmitGuard";
 import { MODIFIER_KEYS } from "../shell/keymap";
 
 const SECOND_PRESS_MS = 1_000;
 const SAME_SPOT_PX = 24;
 const SAME_TOUCH_PX = 100;
+const DICTATED_IN_WEBKIT = "";
+const PUT_IN_WITHOUT_A_KEY: ReadonlySet<string> = new Set([
+  DICTATED_IN_WEBKIT,
+  "insertFromDrop",
+  "insertFromPaste",
+  "insertReplacementText",
+]);
+
+type PressAction = "answer" | "approve" | "ask back" | "decline" | "reply" | "retry";
+
+const NAMES_THE_VERSION: Record<PressAction, boolean> = {
+  answer: true,
+  approve: true,
+  "ask back": false,
+  decline: false,
+  reply: false,
+  retry: false,
+};
 
 type Act =
   | { readonly ctrl: boolean; readonly key: string }
@@ -16,10 +38,23 @@ interface Run {
   acts: readonly [Act, ...Act[]];
 }
 
+interface Seen {
+  readonly at: number;
+  readonly by: Run | undefined;
+}
+
 interface Presses {
-  run?: Run;
+  down?: Act | undefined;
+  run?: Run | undefined;
   sent?:
-    | { readonly item: string; left?: Act | undefined; readonly repeats: boolean; at: number }
+    | {
+        readonly action?: PressAction | undefined;
+        at: number;
+        heldFrom?: Act | undefined;
+        readonly item: string;
+        left?: Act | undefined;
+        readonly version?: string | null | undefined;
+      }
     | undefined;
 }
 
@@ -41,6 +76,7 @@ function pressesIn(queryClient: QueryClient): Presses {
   pressesOf.set(queryClient, presses);
   const note = (act: Act): void => {
     const { run } = presses;
+    presses.down = act;
     if (run?.acts.some((known) => isSameAct(known, act)) === true) {
       run.acts = [act, ...run.acts];
       return;
@@ -71,6 +107,33 @@ function pressesIn(queryClient: QueryClient): Presses {
     },
     true
   );
+  const lift = ({ isPrimary }: PointerEvent): void => {
+    if (isPrimary && presses.down !== undefined && "x" in presses.down) presses.down = undefined;
+  };
+  window.addEventListener("pointerup", lift, true);
+  window.addEventListener("pointercancel", lift, true);
+  window.addEventListener(
+    "keyup",
+    ({ key }) => {
+      if (presses.down !== undefined && "key" in presses.down && presses.down.key === key) {
+        presses.down = undefined;
+      }
+    },
+    true
+  );
+  window.addEventListener("blur", () => {
+    presses.down = undefined;
+  });
+  window.addEventListener(
+    "input",
+    (event) => {
+      if (!event.isTrusted || !(event instanceof InputEvent)) return;
+      if (!PUT_IN_WITHOUT_A_KEY.has(event.inputType)) return;
+      presses.run = undefined;
+      presses.sent = undefined;
+    },
+    true
+  );
   return presses;
 }
 
@@ -81,66 +144,99 @@ export function useNotedPresses(): void {
   }, [queryClient]);
 }
 
-function useItemPresses(item: string) {
+function useItemPresses(item: string, held = false, version?: string | null) {
   const queryClient = useQueryClient();
-  const came = useRef<{ readonly at: number; readonly by: Run | undefined }>({
-    at: 0,
-    by: undefined,
-  });
+  const came = useRef<Seen>({ at: 0, by: undefined });
+  const freed = useRef<Seen>({ at: 0, by: undefined });
+  const moved = useRef(Number.NEGATIVE_INFINITY);
+  const named = useRef(version);
+  const namedFor = useRef(item);
+  const lastNamed = useRef(version);
+  const downAtMove = useRef<Act | undefined>(undefined);
+  const heldFrom = useRef<Act | undefined>(undefined);
+  const heldBefore = useRef(false);
   const press = useMemo(() => {
     const presses = pressesIn(queryClient);
-    const start = (repeats: boolean): void => {
+    const pressedSince = (mark: Act | undefined): boolean =>
+      presses.run !== undefined && presses.run.acts[0] !== mark && presses.run.acts.length > 1;
+    const start = (action?: PressAction): void => {
       const { run } = presses;
       if (run !== undefined) run.acts = [run.acts[0]];
-      presses.sent = { at: performance.now(), item, repeats };
+      presses.sent = { action, at: performance.now(), item, version: named.current };
     };
-    const isSecond = (repeats: boolean): boolean => {
+    const isSecond = (action?: PressAction): boolean => {
       const { run, sent } = presses;
-      if (repeats && sent?.repeats === true && sent.item === item) return false;
       const now = performance.now();
-      if (run !== undefined && run === came.current.by && now - came.current.at < SECOND_PRESS_MS) {
+      const namesIt = action !== undefined && NAMES_THE_VERSION[action];
+      if (namesIt && now - moved.current < SECOND_PRESS_MS) return true;
+      if (namesIt && run !== undefined && run.acts[0] === downAtMove.current) return true;
+      if (
+        action !== undefined &&
+        sent?.action === action &&
+        sent.item === item &&
+        (!namesIt || sent.version === named.current)
+      ) {
+        return false;
+      }
+      if (
+        [came.current, freed.current].some(
+          ({ at, by }) => run !== undefined && run === by && now - at < SECOND_PRESS_MS
+        )
+      ) {
         return true;
       }
       return sent !== undefined && now - sent.at < SECOND_PRESS_MS;
     };
+    const seen = (mark: Act | undefined): Seen => {
+      const { run, sent } = presses;
+      const at = performance.now();
+      if (sent?.item === item && mark !== undefined && pressedSince(mark)) {
+        presses.sent = { at, item };
+      }
+      return { at, by: run };
+    };
     return {
       came: () => {
-        const { run, sent } = presses;
-        const at = performance.now();
-        const left = sent?.left;
-        if (
-          sent?.item === item &&
-          left !== undefined &&
-          run !== undefined &&
-          run.acts[0] !== left
-        ) {
-          presses.sent = { at, item, repeats: false };
-        }
-        came.current = { at, by: run };
+        const { sent } = presses;
+        came.current = seen(sent?.heldFrom ?? sent?.left);
+        if (sent?.item !== item) return;
+        sent.heldFrom = undefined;
+        sent.left = undefined;
       },
       cancel: (fn: () => void) => {
-        if (isSecond(false)) return;
-        start(false);
+        if (isSecond()) return;
+        start();
         fn();
       },
-      cancelled: () => start(false),
-      isSecond: () => isSecond(true),
+      cancelled: () => start(),
+      freed: () => {
+        freed.current = seen(heldFrom.current);
+      },
+      held: () => {
+        heldFrom.current = presses.run?.acts[0];
+      },
+      isSecond: (action: PressAction) => isSecond(action),
       leave: () => {
         const { run, sent } = presses;
         if (sent?.item !== item) return;
         sent.at = performance.now();
         sent.left = run?.acts[0];
+        if (heldBefore.current) sent.heldFrom = heldFrom.current;
       },
-      press: (fn: () => void) => {
-        if (isSecond(true)) return;
-        start(true);
+      moved: () => {
+        moved.current = performance.now();
+        downAtMove.current = presses.down;
+      },
+      press: (action: PressAction, fn: () => void) => {
+        if (isSecond(action)) return;
+        start(action);
         fn();
       },
       restart: () => {
         if (presses.sent?.item === item) presses.sent.at = performance.now();
       },
-      send: (fn: () => void) => {
-        start(true);
+      send: (action: PressAction, fn: () => void) => {
+        start(action);
         fn();
       },
     };
@@ -149,28 +245,53 @@ function useItemPresses(item: string) {
     press.came();
     return press.leave;
   }, [press]);
+  useLayoutEffect(() => {
+    if (!heldBefore.current && held) press.held();
+    if (heldBefore.current && !held) press.freed();
+    heldBefore.current = held;
+  }, [held, press]);
+  useLayoutEffect(() => {
+    named.current = version;
+    if (namedFor.current !== item) {
+      namedFor.current = item;
+      lastNamed.current = version;
+      moved.current = Number.NEGATIVE_INFINITY;
+      downAtMove.current = undefined;
+      return;
+    }
+    if (version === undefined || version === lastNamed.current) return;
+    lastNamed.current = version;
+    press.moved();
+  }, [item, press, version]);
   return press;
 }
 
 interface ItemPress {
   readonly cancel: (fn: () => void) => void;
-  readonly press: (fn: () => void) => void;
+  readonly press: (action: PressAction, fn: () => void) => void;
 }
 
 export function useItemPress(item: string): ItemPress {
   return useItemPresses(item);
 }
 
-export interface AskSubmitGuard extends SubmitGuard {
+export interface AskSubmitGuard extends Omit<SubmitGuard, "guard" | "retryLast"> {
   cancelled: () => void;
-  press: (fn: () => void) => void;
+  guard: (action: PressAction, fn: () => void) => boolean;
+  press: (action: PressAction, fn: () => void) => void;
+  retryLast: (action: PressAction, mutation: RetryableMutation) => boolean;
 }
 
-export function useAskSubmitGuard(askId: string): AskSubmitGuard {
+export function useAskSubmitGuard(
+  askId: string,
+  held = false,
+  version?: string | null
+): AskSubmitGuard {
   const submitGuard = useSubmitGuard();
-  const press = useItemPresses(askId);
+  const press = useItemPresses(askId, held, version);
   return useMemo(() => {
-    const guard = (fn: () => void) => !press.isSecond() && submitGuard.guard(() => press.send(fn));
+    const guard = (action: PressAction, fn: () => void) =>
+      !press.isSecond(action) && submitGuard.guard(() => press.send(action, fn));
     return {
       guard,
       held: submitGuard.held,
@@ -180,7 +301,7 @@ export function useAskSubmitGuard(askId: string): AskSubmitGuard {
       },
       press: press.press,
       cancelled: press.cancelled,
-      retryLast: ({ retry, variables }) => variables !== undefined && guard(retry),
+      retryLast: (action, { retry, variables }) => variables !== undefined && guard(action, retry),
     };
   }, [press, submitGuard]);
 }

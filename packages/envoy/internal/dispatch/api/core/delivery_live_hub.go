@@ -149,6 +149,7 @@ func (h *DeliveryHub) dropLocked(conn deliveryLiveConn, id string) {
 	delete(subs, id)
 	if len(subs) == 0 {
 		delete(g.conns, conn)
+		delete(g.seenUnfetchable, conn)
 	}
 	g.leaveLocked(sub)
 	if len(g.conns) == 0 {
@@ -172,7 +173,7 @@ type DeliveryHub struct {
 	Clock    HubClock        `json:"-" dispatch:"private"`
 	Lifetime context.Context `json:"-" dispatch:"private"`
 
-	hubTestHooks
+	hooks hubTestHooks
 
 	running duty.Work
 	inbox   atomic.Pointer[hubInbox]
@@ -193,6 +194,8 @@ type hubGeneration struct {
 	conns map[deliveryLiveConn]map[string]*deliverySub
 	reads int
 
+	seenUnfetchable map[deliveryLiveConn]unfetchableCount
+
 	change               delivery.ChangeCursor
 	waiting              map[int64]struct{}
 	epoch                int64
@@ -203,7 +206,7 @@ type hubGeneration struct {
 	known                bool
 	heard                int64
 
-	generationTestHooks
+	hooks generationTestHooks
 }
 
 type HubClock interface {
@@ -234,6 +237,7 @@ type deliveryView struct {
 	seq                   int64
 	readingSeq            int64
 	changedAt             *time.Time
+	unfetchable           unfetchableCount
 	from, at              time.Time
 	expiry                time.Time
 	issues, ancestors     map[string]struct{}
@@ -376,7 +380,7 @@ func (h *DeliveryHub) holdSubs(g *hubGeneration, views ...*deliveryView) error {
 	if err != nil {
 		return err
 	}
-	h.note(deliveryHubNote{what: "readers read"})
+	h.hooks.note(deliveryHubNote{what: "readers read"})
 	now := h.Clock.Now()
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -406,6 +410,7 @@ func (h *DeliveryHub) holdSubsLocked(g *hubGeneration, view *deliveryView, check
 		case view.spec.readAs(sub.caller, reader.viewer).key != view.spec.key:
 			checked.readers[h.moveSubLocked(g, sub, reader, checked.epoch, now)] = reader
 		default:
+			sub.needsVerdict = sub.needsVerdict || sub.missesProject != reader.missesProject
 			sub.epoch, sub.missesProject = checked.epoch, reader.missesProject
 		}
 	}
@@ -420,6 +425,7 @@ func (h *DeliveryHub) moveSubLocked(g *hubGeneration, sub *deliverySub, reader s
 	}
 	view.subs[moved] = struct{}{}
 	g.conns[sub.conn][sub.id] = moved
+	delete(g.seenUnfetchable, sub.conn)
 	h.answerJoinedLocked(g, moved, now)
 	return moved
 }
@@ -495,6 +501,8 @@ func (h *DeliveryHub) startLocked() *hubGeneration {
 		views:    map[string]*deliveryView{},
 		conns:    map[deliveryLiveConn]map[string]*deliverySub{},
 		p0:       map[string]struct{}{},
+
+		seenUnfetchable: map[deliveryLiveConn]unfetchableCount{},
 	}
 	h.inbox.Store(g.inbox)
 	go func() { defer h.running.Done(); h.intake(g) }()

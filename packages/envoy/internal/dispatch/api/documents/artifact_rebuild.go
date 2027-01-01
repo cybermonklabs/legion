@@ -54,7 +54,10 @@ func (s *Server) rebuildDocument(w http.ResponseWriter, r *http.Request, actor m
 		if err := store.LockOwner(ctx, tx, *store.OwnerOf(eventOwner.IssueKey, eventOwner.ArtifactID)); err != nil {
 			return err
 		}
-		if _, err := core.LoadArtifactRowByID(ctx, tx, artifact.ID); err != nil || input.Markdown == nil {
+		if _, err := core.LoadArtifactRowByID(ctx, tx, artifact.ID); err != nil {
+			return err
+		}
+		if err := core.ClaimDocument(tx, artifact); err != nil || input.Markdown == nil {
 			return err
 		}
 		return s.RequirePlanDocumentWrite(r, tx, artifact, actor)

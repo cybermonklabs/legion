@@ -54,7 +54,7 @@ import {
 import { usePageReadsPending } from "../refs/reference-reads-together";
 import { buildReferencePath, documentRoute } from "../refs/routes";
 import { KeptPanel, KeptView } from "../shell/KeptPanel";
-import { type KeyBinding, useKeymap, useKeymapScope } from "../shell/keymap";
+import { type KeyBinding, takesPageKeys, useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { useSelectionBarKeys } from "../threads/quote-reply";
@@ -174,7 +174,7 @@ function usableControl(selector: string): HTMLElement | null {
 }
 
 function outsideInputsAndAskCards(): boolean {
-  return !(document.activeElement instanceof HTMLInputElement) && outsideAskCard();
+  return !takesPageKeys(document.activeElement) && outsideAskCard();
 }
 
 const viewChords: readonly { keys: KeyBinding["keys"]; label: string; tab: IssueTab }[] = [

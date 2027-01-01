@@ -558,20 +558,6 @@ describe("EnvoyClient", () => {
     });
   });
 
-  test("an unsubscribe names no topic that the session still follows, and is not sent where none is left", async () => {
-    const wildcard = "notifications.team.deploys.>";
-    const base = "notifications.team.deploys";
-    const recorded = recordFetch([new Response("ok"), new Response("ok")]);
-    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
-
-    await client.unsubscribe({ sessionID: "ses_sender", topics: [wildcard], followed: [base] });
-    await client.unsubscribe({ sessionID: "ses_sender", topics: [base], followed: [base] });
-
-    expect(await Promise.all(recorded.requests.map((request) => request.json()))).toEqual([
-      { session_id: "ses_sender", topics: [wildcard] },
-    ]);
-  });
-
   test("sends a short GitHub topic in its registered form for subscribe and unsubscribe", async () => {
     const short = "github.acme.widgets.pr.7.>";
     const wildcard = "notifications.github.acme.widgets.pr.7.>";

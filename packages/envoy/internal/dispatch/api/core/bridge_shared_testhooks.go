@@ -121,7 +121,11 @@ const AuthServiceTokenForTest = authServiceToken
 
 const AuthSharedTokenForTest = authSharedToken
 
+func AuthTimeCredentialForTest(v *AuthTime) authCredential { return v.credential }
+
 type AuthTimeForTest = AuthTime
+
+type AuthTimeKeyForTest = AuthTimeKey
 
 func AuthTimeMuForTest(v *AuthTime) *sync.Mutex { return &v.mu }
 
@@ -305,8 +309,6 @@ const CloseOutcomeClosedForTest = closeOutcomeClosed
 
 const CloseOutcomeRefusedForTest = closeOutcomeRefused
 
-var CollectDeclaredMembersForTest = collectDeclaredMembers
-
 type CommentInputForTest = CommentInput
 
 type CommentReadForTest = CommentRead
@@ -409,7 +411,7 @@ func DeliveryHubNoteViewForTest(v *deliveryHubNote) string { return v.view }
 
 func DeliveryHubNoteWhatForTest(v *deliveryHubNote) string { return v.what }
 
-func DeliveryHubObserveForTest(v *DeliveryHub) *func(deliveryHubNote) { return &v.observe }
+func DeliveryHubObserveForTest(v *DeliveryHub) *func(deliveryHubNote) { return &v.hooks.observe }
 
 func DeliveryHubWaitFuncForTest(v *DeliveryHub) func() { return v.Wait }
 
@@ -908,7 +910,7 @@ func NewRuleStepForTest(f RuleStepFieldsForTest) *RuleStep {
 }
 
 func NewSearchParametersForTest(f SearchParametersFieldsForTest) *SearchParameters {
-	return &SearchParameters{Author: f.Author, KeywordsOnly: f.KeywordsOnly, Kinds: f.Kinds, Limit: f.Limit, missingIndexes: f.MissingIndexes, NumberProject: f.NumberProject, Offset: f.Offset, ownKeys: f.OwnKeys, Project: f.Project, Projects: f.Projects, Reading: f.Reading, Since: f.Since, Status: f.Status, Text: f.Text, Trees: f.Trees, Until: f.Until, Versions: f.Versions, Viewer: f.Viewer, Who: f.Who}
+	return &SearchParameters{Author: f.Author, KeywordsOnly: f.KeywordsOnly, lists: f.Lists, Kinds: f.Kinds, Limit: f.Limit, missingIndexes: f.MissingIndexes, NumberProject: f.NumberProject, Offset: f.Offset, ownKeys: f.OwnKeys, Project: f.Project, Projects: f.Projects, Reading: f.Reading, Since: f.Since, Status: f.Status, Text: f.Text, Trees: f.Trees, Until: f.Until, Versions: f.Versions, Viewer: f.Viewer, Who: f.Who, wideRows: f.WideRows}
 }
 
 func NewSpecFormDocumentForTest(f SpecFormDocumentFieldsForTest) *specFormDocument {
@@ -1073,6 +1075,8 @@ const ProjectPathSessionForTest = ProjectPathSessionForAPI
 const ProjectPrivacyAckPatternForTest = ProjectPrivacyAckPattern
 
 const ProjectPrivacyStatePatternForTest = ProjectPrivacyStatePattern
+
+const PullRequestIssuesSQLForTest = pullRequestIssuesSQL
 
 type QueryerForTest = Queryer
 
@@ -1353,7 +1357,11 @@ var SearchKindsCandidateKindsForTest = SearchKinds.candidateKinds
 
 type SearchKindsForTest = SearchKinds
 
-var SearchKindsStatementsForTest = SearchKinds.statements
+func SearchKindsStatementsForTest(kinds SearchKinds) *searchStatements {
+	return kinds.statements(searchKindLists)
+}
+
+var SearchKindsStatementsOfForTest = SearchKinds.statements
 
 const SearchMeaningFloorForTest = searchMeaningFloor
 
@@ -1367,15 +1375,24 @@ const SearchMeaningSeenParamForTest = searchMeaningSeenParam
 
 var SearchParametersBm25CountForTest = SearchParameters.bm25Count
 
-var SearchParametersBm25ReadForTest = SearchParameters.bm25Read
+func SearchParametersBm25ReadForTest(p SearchParameters, path searchBM25Path) (read string, names bool) {
+	parts := searchWordsAlone
+	if p.Engine != nil {
+		parts = p.Engine.parts()
+	}
+	return p.bm25Read(path, parts)
+}
 
 func SearchParametersBuiltinForTest(v *SearchParameters) *bool { return &v.builtin }
 
-var SearchParametersCountScanForTest = SearchParameters.countScan
+func SearchParametersCountScanForTest(parameters SearchParameters) (set, reset []string) {
+	return parameters.countScan("")
+}
 
 type SearchParametersFieldsForTest struct {
 	Author         string
 	KeywordsOnly   bool
+	Lists          searchKeywordLists
 	Kinds          SearchKinds
 	Limit          int
 	MissingIndexes store.SearchIndexSet
@@ -1392,10 +1409,15 @@ type SearchParametersFieldsForTest struct {
 	Until          *time.Time
 	Versions       *store.TextVersions
 	Viewer         model.Viewer
+	WideRows       int
 	Who            model.Actor
 }
 
 type SearchParametersForTest = SearchParameters
+
+func SearchParametersListsForTest(v *SearchParameters) *searchKeywordLists { return &v.lists }
+
+func SearchParametersWideRowsForTest(v *SearchParameters) *int { return &v.wideRows }
 
 func SearchParametersKindsForTest(v *SearchParameters) *SearchKinds { return &v.Kinds }
 
@@ -1659,3 +1681,6 @@ type TaskNoticeMessageFieldsForTest struct {
 }
 
 type TaskNoticeMessageForTest = TaskNoticeMessage
+
+// Ref is the reference of the declaration the route was mounted from.
+func (r Route) Ref() RouteRef { return r.Route.Ref }

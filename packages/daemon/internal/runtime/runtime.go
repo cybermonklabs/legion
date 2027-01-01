@@ -367,6 +367,12 @@ type IssueVolumeRecovery struct {
 	BlockedBy string
 }
 
+// IssueDiskReader reads whether an issue's disk is known to end with its pod: the runtime read
+// the issue's pod record and found no kept volume. It answers false where it could not read one.
+type IssueDiskReader interface {
+	IssueDiskEndsWithPod(issue string) bool
+}
+
 type GatewayClassWriter interface {
 	WriteGatewayClass(ctx context.Context, target GatewayClassTarget) (GatewayClassWrite, error)
 	SetGatewayClassBoot(bootID int64) error

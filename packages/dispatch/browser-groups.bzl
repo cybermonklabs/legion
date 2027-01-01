@@ -538,6 +538,7 @@ BROWSER_REAL_GROUPS = [
     {
         "seconds": 35,
         "specs": [
+            "e2e/busy-server.e2e.ts",
             "e2e/gated-step-approvals.e2e.ts",
             "e2e/offline-edits.e2e.ts",
         ],

@@ -179,18 +179,8 @@ type finishedPasses struct {
 
 func (p *finishedPasses) Handle(ctx context.Context, record slog.Record) error {
 	if record.Message == passEndLine {
-		var started time.Time
-		failed := false
-		record.Attrs(func(attr slog.Attr) bool {
-			switch attr.Key {
-			case "started":
-				started = attr.Value.Time()
-			case "failed":
-				failed = attr.Value.Bool()
-			}
-			return true
-		})
-		if !failed {
+		if line := lineAttrs(record); !line["failed"].Bool() {
+			started := line["started"].Time()
 			p.newest.Store(&started)
 		}
 	}

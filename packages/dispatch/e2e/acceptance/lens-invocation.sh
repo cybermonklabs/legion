@@ -31,7 +31,6 @@ readonly session="lens-invocation-$stamp"
 readonly unheld_kind="unheld-kind-$stamp"
 
 work_dir
-printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 
 key=""
 child_key=""

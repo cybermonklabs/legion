@@ -36,24 +36,31 @@ func (s *Server) QueueUndelivered(ctx context.Context, tx pgx.Tx, end rolesend.E
 	} else {
 		attrs = append(attrs, "post_kind", end.Post.Kind, "post_id", end.Post.ID, "attempts", end.Attempts)
 	}
-	untold := func(why string) (model.CommitComment, error) {
-		slog.Error("dispatch: a delivery to a role ended, and no comment tells of it", append(attrs, "why", why)...)
-		return nil, nil
+	// untold logs the end once it is stored, since the transaction of one that is not can run again.
+	untold := func(level slog.Level, why string) (model.CommitComment, error) {
+		return func(ctx context.Context, last func(context.Context, pgx.Tx) error) error {
+			if err := last(ctx, tx); err != nil {
+				return err
+			}
+			if err := tx.Commit(ctx); err != nil {
+				return err
+			}
+			slog.Log(ctx, level, "dispatch: a delivery to a role ended, and no comment tells of it", append(attrs, "why", why)...)
+			return nil
+		}, nil
 	}
 	sent, owed, err := readUndelivered(ctx, tx, end)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		return untold("the row of what was sent is gone")
+		return untold(slog.LevelError, "the row of what was sent is gone")
 	case errors.Is(err, errLeftToLaterRelease):
-		slog.Info("dispatch: a delivery to a role ended, and no comment tells of it",
-			append(attrs, "why", "a later release still sends the post to this role")...)
-		return nil, nil
+		return untold(slog.LevelInfo, "a later release still sends the post to this role")
 	case err != nil:
 		return nil, fmt.Errorf("read what was undelivered to role %s: %w", end.Role, err)
 	case !owed:
 		return nil, nil
 	case sent.owner == core.Owner{}:
-		return untold("what was sent is of neither an issue nor a document")
+		return untold(slog.LevelError, "what was sent is of neither an issue nor a document")
 	}
 	told := rolesend.UndeliveredSend{
 		What: sent.what, Role: end.Role, Arrival: end.Known.Arrival,
@@ -69,7 +76,7 @@ func (s *Server) QueueUndelivered(ctx context.Context, tx pgx.Tx, end rolesend.E
 		IssueKey: sent.owner.IssueKey, ArtifactID: sent.owner.ArtifactID, Body: told.Comment(),
 	})
 	if errors.Is(err, model.ErrCommentDocumentDeleted) {
-		return untold(err.Error())
+		return untold(slog.LevelError, err.Error())
 	}
 	if err != nil {
 		return nil, fmt.Errorf("comment on what was undelivered to role %s: %w", end.Role, err)

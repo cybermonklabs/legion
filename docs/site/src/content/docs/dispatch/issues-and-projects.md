@@ -541,15 +541,26 @@ again, or the Conversation tab, to return to **All**.
   repository in `ci_repo` gives this reason only where the issue has a pull request in that
   repository, and one of the others where it has none); Dispatch could not read the repository; a
   read Dispatch made did not answer; or, for an after-merge check, the issue's work has not
-  reached a repository's default branch through a merge. After-merge checks use the newest such
-  merge in each repository. A newer merge into a side branch does not change the comparison until
-  a pull request lands that work on the default branch. Each result carries the whole commit, the
-  reading its role recorded, whether that commit is one of the compared commits, and whether the
-  check's words moved after the result was recorded. Adding, changing or removing only the check's
-  `branches` does not move its words.
+  reached a repository's default branch through a merge. After-merge and default-branch checks
+  keep the newest default-branch landing in each repository when a later merge goes to a side
+  branch. They use that later work once a pull request lands it on the default branch.
+  If a complete read finds no landing, an after-merge result can be current at the newest
+  recorded merge or a descendant on its base or the default branch. After a verified landing,
+  the original merges and their descendants on the recorded bases of the landing's proven
+  sources can still read current. The exact recorded merge can also stay current when its base
+  has been deleted, including after a squash. An after-merge pass still needs the issue's work
+  to land on the default branch.
+  Each result carries the whole commit, the reading its role recorded, where the commit stands,
+  and whether the check's words moved after the result was recorded. Adding, changing or
+  removing only the check's `branches` does not move its words.
   A retracted result shows as retracted with its reason, and counts as no evidence.
+  A result can name the request its attempt answered (`dispatch result --request-id step/<id>` or
+  `delivery/<id>`); Dispatch then numbers the attempt under that request and check
+  (`attempt_id`, `<request id>/<check issue>/<check block id>/<n>`). A result recorded with
+  `--no-ran` says the check did not run: its verdict is fail and it carries `ran: false`.
+  `result.recorded` carries each of these where the result has it.
   If the project requires approval and Verification has an approved version, the list uses the latest approved version. Checks in a later draft count only after approval.
-  These same answers decide whether an issue with merged work can [close](#statuses).
+  The check verdict helps decide whether an issue with merged work can [close](#statuses).
 
   The results routes and the check-state settler compare the check's words in the same way. If
   neither the result's digest nor its version matches and Dispatch has no record of the earlier

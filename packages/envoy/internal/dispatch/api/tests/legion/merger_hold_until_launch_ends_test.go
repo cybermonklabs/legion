@@ -281,8 +281,8 @@ func TestAMergerRetiredWhileItsIssueIsClosedReleasesTheFailureAtTheReopen(t *tes
 // while the merger holds the work. The parent's architect then cancels the issue, and the daemon
 // stops the issue as it does: it closes every task the team holds, the producer's and the
 // merger's, and opens each with the end proof of its launch after a person reopens the issue. Each
-// row closes and opens the two tasks in one order. The failure the merger held is not lost: the
-// producer's task is ready, and its next take is the fix of that check.
+// row closes and opens the two tasks in one order. The failure the merger held is not lost: it
+// starts the work's one fix, which the release leaves to the next take (requireReadyForOneFix).
 func TestAFailureAMergerHeldLeadsToItsFixAfterAStopReleasesEveryTask(t *testing.T) {
 	t.Parallel()
 	for _, first := range []string{"producer", "merger"} {
@@ -295,46 +295,20 @@ func TestAFailureAMergerHeldLeadsToItsFixAfterAStopReleasesEveryTask(t *testing.
 			m.publish("no", "fail", "failure")
 			m.requireHeldFailure(t)
 			cancel()
-			launches := []report.LaunchEnd{{Attempt: m.work, Number: 1, BindingID: m.workBinding}, {Attempt: m.merger, Number: 1, BindingID: m.binding}}
+			attempts := []string{m.work, m.merger}
 			if first == "merger" {
-				slices.Reverse(launches)
+				slices.Reverse(attempts)
 			}
-			releases := make([]string, len(launches))
-			for i, launch := range launches {
-				releases[i] = m.closeTask(t, launch.Attempt)
+			releases := make([]workflowstore.TaskRelease, len(attempts))
+			for i, attempt := range attempts {
+				releases[i] = m.closeTask(t, attempt)
 			}
-			if closed := m.Workflow(t); len(closed.CIFailures) != 0 {
-				t.Fatalf("the closed issue started a fix: %+v", closed.CIFailures)
-			}
+			m.requireNoFix(t, "while the issue is closed")
 			reopen()
-			for i, launch := range launches {
-				m.openTask(t, releases[i], launch)
+			for _, closed := range releases {
+				m.openTask(t, closed)
 			}
-			w := m.Workflow(t)
-			if slot := apitest.TaskSlotIn(t, w, "work"); !slot.Ready {
-				t.Fatalf("the producer's task is not ready after the stop lost the failure its merger held: slot=%+v failures=%+v", slot, w.CIFailures)
-			}
-			fix := m.Take(t, "work", uuid.NewString())
-			w = m.Workflow(t)
-			if taken := apitest.TaskAttemptIn(t, w, fix); taken.Previous != m.work || taken.FixCheck != "startup" ||
-				len(w.CIFailures) != 1 || w.CIFailures[0].Source != m.work || w.CIFailures[0].Fix != fix || w.CIFailures[0].Check != "startup" {
-				t.Fatalf("the producer's next take is %+v with CI failures %+v; want the fix of startup from %s", taken, w.CIFailures, m.work)
-			}
+			m.requireReadyForOneFix(t)
 		})
 	}
-}
-
-func (m boundMergerFixture) closeTask(t *testing.T, attempt string) string {
-	t.Helper()
-	task := "/tasks/" + url.PathEscape(apitest.TaskAttemptIn(t, m.Workflow(t), attempt).TaskKey)
-	closed := apitest.DecodeBody[workflowstore.TaskRelease](t, apitest.WantStatus(t, "the daemon closes a task of the stopped issue",
-		m.Call(t, http.MethodPost, task+"/release/close", m.Daemon, report.TaskCloseInput{TeamRun: m.Team, Attempt: attempt}), http.StatusOK))
-	return closed.ReleaseID
-}
-
-func (m boundMergerFixture) openTask(t *testing.T, release string, launch report.LaunchEnd) {
-	t.Helper()
-	task := "/tasks/" + url.PathEscape(apitest.TaskAttemptIn(t, m.Workflow(t), launch.Attempt).TaskKey)
-	apitest.WantStatus(t, "the daemon opens a task of the reopened issue with the end proof of its launch", m.Call(t, http.MethodPost,
-		task+"/release/open", m.Daemon, report.TaskOpenInput{TeamRun: m.Team, ReleaseID: release, Ended: []report.LaunchEnd{launch}}), http.StatusOK)
 }

@@ -31,7 +31,7 @@ import { controlBar } from "../../__tests__/chips-line";
 import { COMPOSITION_MARKS } from "../../__tests__/composition-marks";
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { pressHeld } from "../../__tests__/held-press";
+import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { pickIn } from "../../__tests__/issue-picks";
 import { reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
 import { listOf, panelOf, pickNamed, textBoxes } from "../../__tests__/list-picks";
@@ -1766,9 +1766,9 @@ test("Agents retain targeted-message retries and attempt history", async () => {
     const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
     await expand(user, planner, "Planner");
     const retry = await within(planner).findByRole("button", { name: "Use Send instead" });
-    expect(retry).not.toHaveAttribute("disabled");
+    expect(retry).not.toHaveAttribute("aria-disabled");
     const sameMode = within(planner).getByRole("button", { name: "Retry" });
-    expect(sameMode).not.toHaveAttribute("disabled");
+    expect(sameMode).not.toHaveAttribute("aria-disabled");
     await user.click(retry);
     await waitFor(() =>
       expect(page.createMessageDelivery).toHaveBeenCalledWith("message-1", "steer", keyedAttempt)
@@ -1933,7 +1933,7 @@ test.each([
   }
 );
 
-test("Use Send instead is disabled when the target does not advertise steer", async () => {
+test("Use Send instead is refused when the target does not advertise steer", async () => {
   const user = userEvent.setup();
   const root = message("Can this ship?", {
     deliveries: [failedAttempt("message-1", "btw")],
@@ -1943,11 +1943,17 @@ test("Use Send instead is disabled when the target does not advertise steer", as
   try {
     const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
     await expand(user, planner, "Planner");
-    const retry = await within(planner).findByRole("button", { name: "Use Send instead" });
-    expect(retry.hasAttribute("disabled")).toBe(true);
-    expect(retry).not.toHaveAttribute("title");
-    await within(planner).findByText(wholeText("Planner does not support Send — use BTW."));
-    expect(within(planner).getByRole("button", { name: "Retry" })).not.toHaveAttribute("disabled");
+    const retry = await within(planner).findByRole<HTMLButtonElement>("button", {
+      name: "Use Send instead",
+    });
+    const reason = "Planner does not support Send — use BTW.";
+    expect(heldNotDisabled(retry, "Use Send instead")).toBe(true);
+    expect(retry).toHaveAccessibleDescription(reason);
+    expect(retry).toHaveAttribute("title", reason);
+    await within(planner).findByText(wholeText(reason));
+    expect(within(planner).getByRole("button", { name: "Retry" })).not.toHaveAttribute(
+      "aria-disabled"
+    );
   } finally {
     page.view.unmount();
     page.restore();
@@ -2211,6 +2217,29 @@ test("an agent's unread reply shows on its row until its conversation is opened,
   }
 });
 
+test("an Enter held down on an agent's row or on a group's heading presses it once", async () => {
+  const user = userEvent.setup();
+  const page = renderAgents({});
+  try {
+    const region = await screen.findByRole("region", { name: "Agents" });
+    const row = card(region, "Planner").querySelector<HTMLElement>("[data-agent-toggle]");
+    if (row === null) throw new Error("the Planner row has no toggle");
+    const group = groupToggle(region, "needs-you");
+    for (const [toggle, before, after] of [
+      [row, "false", "true"],
+      [group, "true", "false"],
+    ] as const) {
+      expect(toggle).toHaveAttribute("aria-expanded", before);
+      act(() => toggle.focus());
+      await user.keyboard("{Enter>2/}");
+      expect(toggle).toHaveAttribute("aria-expanded", after);
+    }
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
 test("the New replies pill is held while its row is open, and a press on it then changes nothing", async () => {
   const user = userEvent.setup();
   const page = renderAgents({
@@ -2234,6 +2263,8 @@ test("the New replies pill is held while its row is open, and a press on it then
     const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
     const toggle = planner.querySelector("[data-agent-toggle]");
     const pill = await within(planner).findByRole("button", { name: "New reply 1 from Planner" });
+    expect(pill).toHaveAttribute("data-design-focus");
+    expect(pill).toHaveAccessibleDescription("Replies from Planner you have not read");
     expect(pill).not.toHaveAttribute("aria-disabled");
     act(() => pill.focus());
     await user.keyboard("{Enter}");
@@ -2241,6 +2272,7 @@ test("the New replies pill is held while its row is open, and a press on it then
     await waitFor(() => expect(page.putAgentState).toHaveBeenCalledTimes(1));
     expect(toggle).toHaveAttribute("aria-expanded", "true");
     expect(pill).toHaveAttribute("aria-disabled", "true");
+    expect(pill).toHaveAccessibleDescription("This conversation is open.");
 
     await user.keyboard("{Enter}");
     expect(pill).toHaveFocus();
@@ -2906,11 +2938,13 @@ test("a root targeted-message retry on the Agents page checks the role's current
       "New reviewer"
     );
     await expand(user, reviewerCard, "New reviewer");
-    const sendNormally = await within(reviewerCard).findByRole("button", { name: "Retry" });
-    expect(sendNormally.hasAttribute("disabled")).toBe(true);
+    const sendNormally = await within(reviewerCard).findByRole<HTMLButtonElement>("button", {
+      name: "Retry",
+    });
+    expect(heldNotDisabled(sendNormally, "Retry")).toBe(true);
     expect(
       within(reviewerCard).getByRole("button", { name: "Use BTW instead" })
-    ).not.toHaveAttribute("disabled");
+    ).not.toHaveAttribute("aria-disabled");
   } finally {
     page.view.unmount();
     page.restore();
@@ -2984,11 +3018,13 @@ test("a reply's targeted-message retry on the Agents page checks the thread's cu
       "New reviewer"
     );
     await expand(user, reviewerCard, "New reviewer");
-    const sendNormally = await within(reviewerCard).findByRole("button", { name: "Retry" });
-    expect(sendNormally.hasAttribute("disabled")).toBe(true);
+    const sendNormally = await within(reviewerCard).findByRole<HTMLButtonElement>("button", {
+      name: "Retry",
+    });
+    expect(heldNotDisabled(sendNormally, "Retry")).toBe(true);
     expect(
       within(reviewerCard).getByRole("button", { name: "Use BTW instead" })
-    ).not.toHaveAttribute("disabled");
+    ).not.toHaveAttribute("aria-disabled");
   } finally {
     page.view.unmount();
     page.restore();

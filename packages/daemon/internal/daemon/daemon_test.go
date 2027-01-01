@@ -2183,13 +2183,13 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 				board.answerWorkflow(key, r, w)
 				return
 			}
-			if r.Method == http.MethodPatch && r.URL.Path == "/api/v1/issues/"+key {
+			if r.Method == http.MethodPatch && r.URL.Path == "/api/v2/issues/"+key {
 				w.Header().Set("Content-Type", "application/json")
 				board.takeStatusWrite(key, r, w)
 				return
 			}
 			if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues" {
-				if !strings.HasPrefix(r.URL.Path, "/api/v1/issues/"+project+"-") && !strings.HasPrefix(r.URL.Path, "/api/v2/issues/"+project+"-") {
+				if !strings.HasPrefix(r.URL.Path, "/api/v2/issues/"+project+"-") {
 					t.Errorf("Dispatch request = %s %s", r.Method, r.URL.Path)
 				}
 				http.Error(w, "unavailable", http.StatusServiceUnavailable)
@@ -2502,8 +2502,7 @@ func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, projec
 	if serveFixtureRank(t, w, r, project, nil) {
 		return true
 	}
-	if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v1/projects/") &&
-		strings.HasSuffix(r.URL.Path, "/gated-steps") {
+	if r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/api/v2/projects/") {
 		w.WriteHeader(http.StatusNoContent)
 		return true
 	}

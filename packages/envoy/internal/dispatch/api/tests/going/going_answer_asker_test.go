@@ -10,7 +10,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -28,6 +31,12 @@ func (w goingWorld) ask(t *testing.T, asker goingCaller, project string) string 
 	t.Helper()
 	asked := asker.send(t, w.rig.Handler, http.MethodPost, goingQuestions, map[string]any{"words": "What is due?", "project": project})
 	apitest.RequireTaken(t, asker.name+" asks", asked, http.StatusCreated)
+	return w.answered(t, asked)
+}
+
+// answered is the id of a question that was taken, once its answer has ended.
+func (w goingWorld) answered(t *testing.T, asked *httptest.ResponseRecorder) string {
+	t.Helper()
 	id := apitest.DecodeBody[struct{ ID string }](t, asked).ID
 	testwait.Until(t, "the answer's end", func() (int, bool) {
 		ended := w.count(t, `select count(*) from going_events where request_id = $1::uuid and name = 'end'`, id)
@@ -117,6 +126,72 @@ func TestAnAnswerGoesToTheCredentialThatAskedForIt(t *testing.T) {
 	walk("once a project is private", true, func(at int) []goingCaller { return questions[at].after })
 	w.takeTheMemberOff(t)
 	walk("once the member left the project", true, func(at int) []goingCaller { return questions[at].left })
+}
+
+func TestARepeatedQuestionGivesItsAskerTheirWordsAndNoAnswer(t *testing.T) {
+	t.Parallel()
+	w := newGoingWorld(t, testserver.TestServerOptions{Answerer: &fakeAnswerer{frames: answerOfTheVault()}})
+	w.rig.MakePrivate(t)
+	question := map[string]any{"words": "What is due outside any project?"}
+	questions := []struct {
+		asker   goingCaller
+		key, id string
+		first   *httptest.ResponseRecorder
+	}{{asker: w.hidden}, {asker: w.agents[0]}}
+	for at := range questions {
+		asked := &questions[at]
+		asked.key = uuid.NewString()
+		asked.first = w.keyed(t, asked.asker, http.MethodPost, goingQuestions, asked.key, question)
+		apitest.RequireTaken(t, asked.asker.name+" asks", asked.first, http.StatusCreated)
+		asked.id = w.answered(t, asked.first)
+	}
+	w.takeTheMemberOff(t)
+	for _, asked := range questions {
+		again := w.keyed(t, asked.asker, http.MethodPost, goingQuestions, asked.key, question)
+		if body := again.Body.String(); again.Code != http.StatusCreated || !apitest.Replayed(again) || body != asked.first.Body.String() ||
+			!strings.Contains(body, question["words"].(string)) || strings.Contains(body, privateWords) {
+			t.Errorf("%s, whose person left the project, repeats their question: %d (replayed %t) %s, want the kept answer %s", asked.asker.name, again.Code, apitest.Replayed(again), body, asked.first.Body)
+		}
+		w.requireAsMissing(t, asked.asker, "GET /stream", "their question", asked.id, "GOING_REQUEST_NOT_FOUND", func(id string) *httptest.ResponseRecorder {
+			return asked.asker.send(t, w.rig.Handler, http.MethodGet, questionPath(id)+"/stream", nil)
+		})
+	}
+}
+
+// givenAnswerer reads the text of an issue before it answers, as a model is given one, and cites nothing.
+type givenAnswerer struct{ issue string }
+
+func (g *givenAnswerer) Run(ctx context.Context, request going.Request, emit func(going.Event) error) error {
+	if _, err := request.Bodies(ctx, []going.Hit{{Kind: "issue", ID: g.issue}}); err != nil {
+		return err
+	}
+	for _, event := range answerOfTheVault() {
+		if err := emit(event); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func TestAnAnswerThatWasGivenAHiddenItemIsWithdrawnOnceItsAskerLeft(t *testing.T) {
+	t.Parallel()
+	answerer := &givenAnswerer{}
+	w := newGoingWorld(t, testserver.TestServerOptions{Answerer: answerer})
+	answerer.issue = w.hiddenIssue
+	w.rig.MakePrivate(t)
+	question := w.ask(t, w.member, "")
+	targets := []string{questionPath(question) + "/stream", "/api/v1/references?from=dispatch://interaction/" + question, "/api/v2/references?from=dispatch://interaction/" + question}
+	for _, target := range targets {
+		requireSaying(t, "the member at the sign-in reads "+target, privateWords, w.member.send(t, w.rig.Handler, http.MethodGet, target, nil))
+	}
+	w.takeTheMemberOff(t)
+	for _, target := range targets {
+		answer := w.member.send(t, w.rig.Handler, http.MethodGet, target, nil)
+		requireSaying(t, "who left the project reads "+target+" at the sign-in", contracts.GoingErrorAnswerWithdrawn, answer)
+		if strings.Contains(answer.Body.String(), privateWords) {
+			t.Errorf("who left the project reads the answer at %s: %s", target, answer.Body)
+		}
+	}
 }
 
 type pausingAnswerer struct{ goOn chan struct{} }

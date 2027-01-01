@@ -200,7 +200,7 @@ func TestASlashRequeueEndsAtOneBoundForAllItsStatements(t *testing.T) {
 	}
 	receipts := hold(`lock table release_pass_receipts in access exclusive mode`)
 	queue := hold(`lock table search_items_queue in share mode`)
-	receiptsHolder := receipts.Conn().PgConn().PID()
+	receiptsHolder := BackendPID(receipts)
 	released, returned := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(released)

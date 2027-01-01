@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/dispatchwire/invocations"
 	"github.com/sjawhar/envoy/dispatchwire/issues"
+	legionwire "github.com/sjawhar/envoy/dispatchwire/legion"
 	"github.com/sjawhar/envoy/internal/contracts"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
@@ -35,6 +36,11 @@ import (
 )
 
 var schemaNames = map[reflect.Type]string{
+	reflect.TypeOf(issues.RankBand{}):    "BandEntries",
+	reflect.TypeOf(issues.RankHolder{}):  "Holder",
+	reflect.TypeOf(issues.RankReadSet{}): "ReadSet",
+	reflect.TypeOf(issues.RankUnread{}):  "Unread",
+
 	reflect.TypeOf(core.IssueSummary{}):                  "IssueReferenceSummary",
 	reflect.TypeOf(askroutes.OpenAskOwner{}):             "OpenAskItemOwner",
 	reflect.TypeOf(displaymodel.MyAnswerV2{}):            "MyAnswerRow",
@@ -72,12 +78,14 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(displaymodel.AskEditRead{}):              "AskEditWithTrees",
 	reflect.TypeOf(displaymodel.AskEditPreviousRead{}):      "AskEditPreviousWithTrees",
 	reflect.TypeOf(displaymodel.ShapedComment{}):            "CommentWithTrees",
+	reflect.TypeOf(displaymodel.SuggestionRead{}):           "SuggestionWithTrees",
 	reflect.TypeOf(core.ShapedMessage{}):                    "MessageWithTrees",
 	reflect.TypeOf(displaymodel.ReplyBlockRead{}):           "ReplyBlockWithTrees",
 	reflect.TypeOf(core.ArtifactRead{}):                     "ArtifactWithTrees",
 	reflect.TypeOf(displaymodel.ArtifactApprovalWithTree{}): "ArtifactApprovalWithTrees",
 	reflect.TypeOf(core.GraphExcerptRead{}):                 "GraphExcerptWithTrees",
 	reflect.TypeOf(core.GraphEdgeRead{}):                    "GraphEdgeWithTrees",
+	reflect.TypeOf(displaymodel.GraphNodeWithTree{}):        "GraphNodeWithTrees",
 	reflect.TypeOf(core.RunReportRead{}):                    "ReceiptWithTrees",
 	reflect.TypeOf(displaymodel.AskRewriteRead{}):           "TextRewriteWithTrees",
 	reflect.TypeOf(displaymodel.RewriteWordingRead{}):       "TextWordingWithTrees",
@@ -195,8 +203,8 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 	{reflect.TypeOf(core.UpdateIssueInput{}), "blocked_by"}:                  rawField{Fragment: openAPIUpdateIssueDependencies},
 	{reflect.TypeOf(core.CreateIssueInput{}), "needs"}:                       rawField{Fragment: openAPICreateIssueDependencies},
 	{reflect.TypeOf(core.UpdateIssueInput{}), "needs"}:                       rawField{Fragment: openAPIUpdateIssueDependencies},
-	{reflect.TypeOf(core.ProjectControllerInput{}), "session"}:               rawField{Fragment: map[string]any{"type": "string", "minLength": 1}, Nullable: true},
-	{reflect.TypeOf(core.ProjectControllerInput{}), "revision"}:              rawField{Fragment: map[string]any{"type": "integer", "minimum": 0}},
+	{reflect.TypeOf(legionwire.ProjectControllerWrite{}), "session"}:         rawField{Fragment: map[string]any{"type": "string", "minLength": 1}, Nullable: true},
+	{reflect.TypeOf(legionwire.ProjectControllerWrite{}), "revision"}:        rawField{Fragment: map[string]any{"type": "integer", "minimum": 0}},
 	{reflect.TypeOf(core.JsonArtifactUpload{}), "primary"}:                   uploadPrimaryField,
 	{reflect.TypeOf(core.JsonAgentArtifactUpload{}), "primary"}:              uploadPrimaryField,
 	{reflect.TypeOf(conversations.CreateBroadcastInput{}), "idempotency_key"}: rawField{Fragment: map[string]any{

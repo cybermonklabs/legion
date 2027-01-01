@@ -436,7 +436,7 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 		warmConnections(t, pool.pool, 1)
 		const marker = "abort row e, the cancel caught"
 		request := aborttest.Serve(t, func(ctx context.Context) error {
-			_, err := pool.Exec(ctx, "do $do$ begin perform pg_sleep(30) /* "+marker+" */; exception when query_canceled then perform pg_sleep(30); end $do$")
+			_, err := pool.pool.Exec(ctx, "do $do$ begin perform pg_sleep(30) /* "+marker+" */; exception when query_canceled then perform pg_sleep(30); end $do$")
 			return err
 		})
 		backend := awaitRunning(t, watch, marker, false, 1, request)[0]
@@ -1008,7 +1008,7 @@ func TestAnErrorAfterTheTagCommitLeavesTheTransactionStored(t *testing.T) {
 				defer func() { _ = tx.Rollback(context.Background()) }()
 				fault.Arm(commitfaulttest.ErrorAfter, "insert into answered_commit_probe")
 				for _, statement := range []string{`savepoint probe`, `rollback to savepoint probe`} {
-					if _, err := tx.Exec(ctx, statement); err != nil {
+					if _, err := pgxConnOf(tx).Exec(ctx, statement); err != nil {
 						return err
 					}
 				}
@@ -1588,7 +1588,7 @@ func TestADroppedStatementCountsOnTheRequestPoolItRanOn(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	system := servingPool(t, database)
-	requests, err := OpenRequestPool(context.Background(), system)
+	requests, err := openRequestPoolAtItsShare(context.Background(), system)
 	if err != nil {
 		t.Fatalf("open the request pool: %v", err)
 	}
@@ -1884,9 +1884,13 @@ func pooledByName(t *testing.T, pool *Pool, name string) *pgxpool.Pool {
 	case "requests":
 		opened = pool.pool
 	case "rooms":
-		opened, err = pool.Rooms()
+		var rooms SeparatePool
+		rooms, err = pool.Rooms()
+		opened = rooms.pool
 	case "document-checks":
-		opened, err = pool.DocumentChecks()
+		var checks SeparatePool
+		checks, err = pool.DocumentChecks()
+		opened = checks.pool
 	case "horizon":
 		opened, err = pool.Horizon()
 	case "room-appends":

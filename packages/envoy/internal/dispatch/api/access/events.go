@@ -10,7 +10,6 @@ import (
 	"net/http"
 
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -120,10 +119,6 @@ func eventLogRecordVisibility(ctx context.Context, caller model.Actor, arguments
 // reply the first line of what it answers), and the others what became of a message: its deletion,
 // delivery, acceptance or withdrawal.
 const directConversationEventSQL = `(e.issue_key is null and (e.type like 'message.%' or e.artifact_id is null and e.type like 'comment.%'))`
-
-func directConversationEvent(event model.Event) bool {
-	return event.IssueKey == nil && (strings.HasPrefix(event.Type, "message.") || event.ArtifactID == nil && strings.HasPrefix(event.Type, "comment."))
-}
 
 // directConversationEventsText is what the event log's routes say of the person rule they hold a
 // reader to (directConversationEventVisibleSQL).

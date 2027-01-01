@@ -54,7 +54,11 @@ func ReadStreamInfo(ctx context.Context, api JetStreamAPI, stream string) (Strea
 }
 
 // ErrWrongSequence means that a server returned another number instead of the requested message.
-var ErrWrongSequence = errors.New("bus: the stream returned a different sequence")
+var ErrWrongSequence = fmt.Errorf("bus: the stream returned a different sequence: %w", ErrOtherAnswer)
+
+// ErrBrokenHeader says that nats.go cannot decode the header of a stored message. NATS stores such a message from any
+// client, and nats.go gives it to a subscriber without a header.
+var ErrBrokenHeader = errors.New("bus: the header of a stored message cannot be decoded")
 
 // ErrStreamIdentityChanged means that a read spanned two different stores.
 var ErrStreamIdentityChanged = errors.New("bus: the stream identity changed during the read")
@@ -69,6 +73,7 @@ type ExactReading struct {
 
 // ReadExactValue requests only seq, without a search or an identity reading. Its caller must
 // validate the store's identity and bounds around the read before using the returned value.
+// A message with a broken header comes together with ErrBrokenHeader.
 func ReadExactValue(ctx context.Context, api JetStreamAPI, stream string, seq uint64) (ExactReading, error) {
 	if seq == 0 {
 		return ExactReading{}, errors.New("bus: an exact read needs a sequence above zero")
@@ -76,16 +81,16 @@ func ReadExactValue(ctx context.Context, api JetStreamAPI, stream string, seq ui
 	value, err := storedValue(ctx, api, stream, struct {
 		Seq uint64 `json:"seq"`
 	}{seq})
-	if errors.Is(err, jetstream.ErrMsgNotFound) {
+	if LeaderReturnedNoMessage(err) {
 		return ExactReading{}, ErrNoMessage
 	}
-	if err != nil {
+	if err != nil && !errors.Is(err, ErrBrokenHeader) {
 		return ExactReading{}, err
 	}
 	if value.Seq != seq {
 		return ExactReading{ReturnedSequence: value.Seq}, ErrWrongSequence
 	}
-	return ExactReading{Value: value}, nil
+	return ExactReading{Value: value}, err
 }
 
 // StreamValue is one stored message of a key-value stream. Marker reports a deleted key, whose Data is
@@ -262,13 +267,10 @@ func leaderInfo(ctx context.Context, api JetStreamAPI, stream string, request an
 	if err != nil {
 		return leaderAnswer{}, err
 	}
-	page, err := decodeSubjectsPage(answer.Data)
+	page, err := decodeSubjectsPage(answer.Data, stream)
 	eventline.APIError("leaderInfo", "STREAM.INFO", err)
 	if err != nil {
 		return leaderAnswer{}, err
-	}
-	if page.Type != "io.nats.jetstream.api.v1.stream_info_response" || page.Config.Name != stream {
-		return leaderAnswer{}, fmt.Errorf("%w: the question for stream %s was answered with %q of %q", ErrOtherAnswer, stream, page.Type, page.Config.Name)
 	}
 	if err := answeredByLeader(page.Cluster, page.Config.Replicas); err != nil {
 		return leaderAnswer{}, err
@@ -303,17 +305,18 @@ func storedValue(ctx context.Context, api JetStreamAPI, stream string, request a
 		return StreamValue{}, got.Error
 	}
 	if got.Message == nil {
-		return StreamValue{}, fmt.Errorf("%w: the stream's answer holds no message", jetstream.ErrInvalidJetStreamResponse)
+		return StreamValue{}, fmt.Errorf("%w: %w: the stream's answer holds no message", ErrOtherAnswer, jetstream.ErrInvalidJetStreamResponse)
 	}
 	value := StreamValue{
 		Subject: got.Message.Subject, Seq: got.Message.Sequence,
 		Header: got.Message.Header, StoredAt: got.Message.StoredAt,
 	}
+	var broken error
 	if len(got.Message.Header) > 0 {
 		value.FromServer = !WrittenByClient(got.Message.Header)
 		header, err := nats.DecodeHeadersMsg(got.Message.Header)
 		if err != nil {
-			return StreamValue{}, fmt.Errorf("decode the headers of message %d: %w", got.Message.Sequence, err)
+			broken = fmt.Errorf("%w: message %d: %w", ErrBrokenHeader, got.Message.Sequence, err)
 		}
 		value.Marker = kvOperation(header) != nats.KeyValuePut
 	}
@@ -323,5 +326,5 @@ func storedValue(ctx context.Context, api JetStreamAPI, stream string, request a
 			value.Data = []byte{}
 		}
 	}
-	return value, nil
+	return value, broken
 }

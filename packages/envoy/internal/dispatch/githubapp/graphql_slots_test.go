@@ -127,9 +127,7 @@ func TestGraphQLWaitersOnOneInstallationDoNotFillItsLanePool(t *testing.T) {
 	testwait.Until(t, "the second A reader to wait at this process's guard, or to queue in Postgres", func() (int, bool) {
 		waiting := queuedInPostgres()
 		return waiting, waiting == 2 || slices.ContainsFunc(goroutinetest.Traces(), func(trace string) bool {
-			header, stack, _ := strings.Cut(trace, "\n")
-			frame, _, _ := strings.Cut(stack, "\n")
-			return strings.Contains(header, "[select") && strings.Contains(frame, takeSlotFrame)
+			return goroutinetest.ParkedAt(trace, "select", takeSlotFrame)
 		})
 	})
 	waiting := queuedInPostgres()

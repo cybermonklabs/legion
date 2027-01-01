@@ -163,7 +163,8 @@ func TestASearchReadsNoDeadRowThatAnOpenTransactionKept(t *testing.T) {
 	}
 	var search sidebyside.SearchOrder
 	const target = "/api/v2/search-results?q=toured+issue"
-	if err := search.Before(t.Context(), database.Pool, target); err != nil {
+	own := apitest.ConnectOwn(t, database)
+	if err := search.Before(t.Context(), own, target); err != nil {
 		t.Fatal(err)
 	}
 	stored := func() (file, size int64) {
@@ -188,7 +189,7 @@ func TestASearchReadsNoDeadRowThatAnOpenTransactionKept(t *testing.T) {
 	}
 	search.Wrote("search_items")
 	readied := make(chan error, 1)
-	go func() { readied <- search.Before(t.Context(), database.Pool, target) }()
+	go func() { readied <- search.Before(t.Context(), own, target) }()
 	testwait.Until(t, "the search items to be rewritten while the transaction is open", func() (string, bool) {
 		file, size := stored()
 		return fmt.Sprintf("file %d of %d bytes", file, size), file != first
