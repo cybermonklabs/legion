@@ -1,7 +1,8 @@
 import { expect, spyOn, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { z } from "zod";
 import { type Coverage, pageSize, type Selection } from "../shared/contract";
 import { openModel, openReadModel, type SurfacePreparation, surfacePreparation } from "./model";
@@ -21,9 +22,12 @@ import { TimelineRead } from "./surfaces/timeline/read";
 
 // Each row migrates and publishes a SQLite file, so a busy shared disk would set its time;
 // one row holds about 200 KB.
-const temp = temporaryDirectories("activity-selection", {
+// Each row makes its folders in one folder of the file, which is removed once after the last
+// row: a removal starts a process, and one after each row took much of this file's time.
+const tempRoot = temporaryDirectory("activity-selection", {
   root: memoryRoot({ need: 1024 * 1024 }),
 });
+const temp = (suffix?: string) => mkdtempSync(join(tempRoot, `${suffix ?? "row"}-`));
 const selection: Selection = {
   scope: { kind: "roots", roots: ["DEMO-1"] },
   window: { from: "1970-01-01T00:00:00.010Z", to: "1970-01-01T00:00:00.090Z" },

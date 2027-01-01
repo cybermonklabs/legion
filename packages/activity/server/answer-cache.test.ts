@@ -1,13 +1,17 @@
 import { Database } from "bun:sqlite";
 import { expect, spyOn, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { type AnswerLimits, openAnswerCache, resetAnswerCache } from "./answer-cache";
 
-const directories = temporaryDirectories("activity-answers", {
+// Each row makes its folders in one folder of the file, which is removed once after the last
+// row: a removal starts a process, and one after each row took much of this file's time.
+const directoriesRoot = temporaryDirectory("activity-answers", {
   root: memoryRoot({ need: 1024 * 1024 }),
 });
+const directories = (suffix?: string) => mkdtempSync(join(directoriesRoot, `${suffix ?? "row"}-`));
 const roomy: AnswerLimits = { answers: 100, bytes: 1_000_000, wanted: 100, wantedMs: 1_000_000 };
 const cacheFile = async () => join(await directories(), "model.sqlite.answers");
 
