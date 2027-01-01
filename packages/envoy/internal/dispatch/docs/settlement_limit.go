@@ -39,6 +39,7 @@ const (
 	settlementStopsLogged  = 3
 	settlementStopsDoubled = 6
 	settlementStopTimeout  = 10 * time.Second
+	settlementStep         = "settlement"
 )
 
 var (
@@ -193,7 +194,7 @@ func (st *settlement) noteHold() {
 	l.locked = time.Time{}
 	l.mu.Unlock()
 	if !locked.IsZero() {
-		st.service.store.Pool.NoteHold(store.BackgroundStep{Name: "settlement", Subject: st.room, Hold: hold}, l.clock.Now().Sub(locked))
+		st.service.store.Pool.NoteHold(store.BackgroundStep{Name: settlementStep, Subject: st.room, Hold: hold}, l.clock.Now().Sub(locked))
 	}
 }
 
@@ -315,6 +316,7 @@ func (st *settlement) noteStop(cause error) {
 		s.log().Warn("dispatch: store that a document's settlement was stopped", "room", st.room, "error", LoggedError(err))
 	}
 	st.setNext(next)
+	s.store.Pool.NoteStopped(settlementStep, stops)
 	level, message := slog.LevelWarn, "dispatch: a document's settlement was stopped at its time limit; it runs again later with more time"
 	if stops >= settlementStopsLogged {
 		level, message = slog.LevelError, "dispatch: a document does not get its settlement; each try was stopped at its time limit"

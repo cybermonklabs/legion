@@ -17,16 +17,16 @@ import (
 	"github.com/sjawhar/envoy/clock"
 )
 
-// BackgroundStepNames are the steps that run with Pool.InBackground or tell of a long hold with
-// Pool.NoteHold, as the counts name them.
+// BackgroundStepNames are the steps that run with Pool.InBackground, or tell of a long hold with
+// Pool.NoteHold and of a stop with Pool.NoteStopped, as the counts name them.
 // InBackground refuses each other name, since the counts could not tell which step it is.
 var BackgroundStepNames = []string{
-	"block-index", "check-states", "deleted-room", "delivery-sweep", "deploy-fan-out", "deployed-event",
-	"edit-notices", "event-cursor", "graph-repair", "issue-ask-repair", "item-blocks", "item-windows",
-	"meaning-graph-first-try", "meaning-vector-attach", "merge-bot-tell", "parent-pull-request-move", "parent-statuses",
-	"project-order", "pull-request-close", "pull-request-heads", "reference-excerpts", "references", "repository-branch",
-	"role-copies", "search-windows", "settlement", "stale-excerpts",
-	"stored-attribution", "tester-wait-notices",
+	"block-index", "check-states", "ci-head-records", "deleted-room", "delivery-sweep", "deploy-fan-out",
+	"deployed-event", "edit-notices", "event-cursor", "graph-repair", "issue-ask-repair", "item-blocks",
+	"item-windows", "link-read-parking", "meaning-graph-first-try", "meaning-vector-attach", "merge-bot-tell",
+	"parent-pull-request-move", "parent-statuses", "project-order", "pull-request-close", "pull-request-heads",
+	"reference-excerpts", "references", "repository-branch", "role-copies", "search-windows", "settlement",
+	"staging-half-retirement", "stale-excerpts", "stored-attribution", "tester-wait-notices",
 }
 
 // BackgroundStep is one transaction of the server's own work that locks owners (Pool.InBackground).
@@ -482,6 +482,14 @@ func (p *Pool) NoteHold(step BackgroundStep, held time.Duration) {
 	if usual := p.TurnLimits().Hold; held > usual {
 		p.turns.noteHoldPassed(step, held, usual)
 	}
+}
+
+// NoteStopped counts that step, work of the server that does not run with InBackground, was stopped at
+// a limit of its own. inARow says how often in a row that happened to the same item, this stop included.
+func (p *Pool) NoteStopped(step string, inARow int) {
+	p.turns.mu.Lock()
+	defer p.turns.mu.Unlock()
+	p.turns.metrics.holdEnded(step, inARow, time.Now())
 }
 
 func (q *turnQueue) noteHoldPassed(step BackgroundStep, held, usual time.Duration) {

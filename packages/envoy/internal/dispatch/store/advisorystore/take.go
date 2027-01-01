@@ -325,24 +325,11 @@ func distinctKeys(keys []string) []string {
 	return slices.Compact(keys)
 }
 
-// LockPullRequestLinkReads takes the link-read locks of numbers of repo in one statement, each key
-// once and in the order of the keys, as the park of owed link reads does before it locks any of
-// their rows.
-func LockPullRequestLinkReads(repo string, numbers []int64) Take {
-	t := Take{row: &PullRequestLinkRead, statement: PullRequestLinkRead.Statements[1], args: []any{repo, numbers}}
-	t.keys = make([]string, 0, len(numbers))
-	for _, number := range numbers {
-		t.keys = append(t.keys, linkReadIdentity(repo, number))
-	}
-	t.keys = distinctKeys(t.keys)
-	return t
-}
-
 // LockPullRequestLinkReadPairs takes the link-read locks of the pull requests numbers[i] of
 // repos[i] in one statement, each key once and in the order of the keys, as a plan that binds its
 // tasks to pull requests does before it reads them.
 func LockPullRequestLinkReadPairs(repos []string, numbers []int) Take {
-	t := Take{row: &PullRequestLinkRead, statement: PullRequestLinkRead.Statements[2], args: []any{repos, numbers}}
+	t := Take{row: &PullRequestLinkRead, statement: PullRequestLinkRead.Statements[1], args: []any{repos, numbers}}
 	t.keys = make([]string, 0, len(numbers))
 	for i, number := range numbers {
 		t.keys = append(t.keys, linkReadIdentity(repos[i], int64(number)))
