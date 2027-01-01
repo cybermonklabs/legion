@@ -590,7 +590,7 @@ test.each(PICK_WAYS)(
       throw savedBefore;
     });
     try {
-      const status = await screen.findByLabelText("Status");
+      const status = await screen.findByRole("combobox", { name: "Status Todo" });
       await pickBy(how, user, status, "In progress");
       await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
       const landing = await screen.findByRole("link", { name: "Back to inbox" });
@@ -605,7 +605,7 @@ test.each(PICK_WAYS)(
 );
 
 const HEADER_SAVES = {
-  "Close issue": { from: { ...issue, status: "todo" }, by: "the menu", to: { status: "done" } },
+  "Close issue": { from: { ...issue, status: "todo" }, by: "Close issue", to: { status: "done" } },
   Release: {
     from: {
       ...issue,
@@ -617,7 +617,7 @@ const HEADER_SAVES = {
   },
   "Reopen into Backlog": {
     from: { ...issue, closed_at: "2026-10-02T09:00:00Z", status: "done" },
-    by: "the menu",
+    by: "Reopen into Backlog",
     to: { closed_at: null, status: "backlog" },
   },
   "The key 2 for a priority": {
@@ -629,20 +629,14 @@ const HEADER_SAVES = {
 
 async function saveFromHeader(name: keyof typeof HEADER_SAVES, user: UserEvent) {
   const { by, from, to } = HEADER_SAVES[name];
-  const inMenu = by === "the menu";
   const page = openOutlinePage({ details: name === "Release", of: from });
   const answer = Promise.withResolvers<IssueDetails>();
   const patchIssue = answerIssuePatches().mockReturnValue(answer.promise);
   const release = spyOn(api, "releaseIssueClaim").mockReturnValue(answer.promise);
   const control = await screen.findByRole("button", {
-    name: name === "Release" ? by : "Issue actions",
+    name: by === "2" ? "Issue actions" : by,
   });
   act(() => control.focus());
-  if (inMenu) {
-    await user.keyboard("{Enter}");
-    const item = await screen.findByRole("menuitem", { name });
-    act(() => item.focus());
-  }
   await user.keyboard(by === "2" ? "2" : "{Enter}");
   await waitFor(() => expect(patchIssue.mock.calls.length + release.mock.calls.length).toBe(1));
   const opener = document.activeElement;
