@@ -230,6 +230,8 @@ func TestAWaitForAPodRoundTellsItsReasonAgainWhenItChanges(t *testing.T) {
 
 // podRoundAsks records what a machine asks of the daemon about its pod's update round.
 type podRoundAsks struct {
+	landed func() bool
+	then   func()
 	mu     sync.Mutex
 	wanted []string
 	due    int
@@ -238,11 +240,31 @@ type podRoundAsks struct {
 }
 
 func watchPodRoundAsks(h *harness) *podRoundAsks {
-	asks := &podRoundAsks{}
+	asks := &podRoundAsks{landed: func() bool { return true }}
 	h.deps.PodRoundWanted = func(issue string) {
 		asks.mu.Lock()
-		defer asks.mu.Unlock()
 		asks.wanted = append(asks.wanted, issue)
+		first := len(asks.wanted) == 1
+		asks.mu.Unlock()
+		if want := h.m.View().Claim.Issue; issue != want {
+			h.t.Errorf("the wake asked for the round of %q, want %q", issue, want)
+		}
+		if decision := h.m.Deciding(); decision != nil {
+			h.t.Errorf("the wake saw the machine deciding %T, want no decision", decision)
+		}
+		if !h.m.mu.TryLock() {
+			h.t.Error("the wake ran while the machine still held its lock")
+			return
+		}
+		h.m.mu.Unlock()
+		if !asks.landed() {
+			stored := h.store.load(h.token)
+			h.t.Errorf("the wake came before the machine held what the walk reads: published round %q, published wait %+v, claim writes %d, stored round %q, stored answer %q",
+				h.m.View().Claim.UpdateRound, h.m.View().AwaitsPod, len(h.store.history()), stored.UpdateRound, stored.UpdateHead)
+		}
+		if first && asks.then != nil {
+			asks.then()
+		}
 	}
 	h.deps.TaskStartDue = func(Claim) {
 		asks.mu.Lock()
@@ -253,6 +275,15 @@ func watchPodRoundAsks(h *harness) *podRoundAsks {
 		}
 	}
 	return asks
+}
+
+func (a *podRoundAsks) wantWakes(t *testing.T, n int, when string) {
+	t.Helper()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(a.wanted) != n {
+		t.Fatalf("%s the machine woke the pod round walk %d times, want %d", when, len(a.wanted), n)
+	}
 }
 
 func (a *podRoundAsks) want(t *testing.T, wanted, due int, when string) {
