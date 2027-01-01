@@ -63,8 +63,8 @@ func TestMergeBotTargetReportsRouteAnswersAnEmptyCommit(t *testing.T) {
 
 // TestTheTargetReportsAnswerOnlyAtTheirInternalAddress: merge-bot-check reads the target reports at
 // GET /api/internal/merges with kind=target_reports. Another kind, the kind in capitals, an empty
-// kind and no kind are refused 400 INVALID_QUERY, and GET /api/v2/merge-bot/target-reports is not
-// served.
+// kind and no kind are refused 400 INVALID_QUERY, and GET /api/v2/merge-bot/target-reports has ended:
+// it answers 410 API_ROUTE_ENDED, which names the internal address.
 func TestTheTargetReportsAnswerOnlyAtTheirInternalAddress(t *testing.T) {
 	t.Parallel()
 	handler, _ := testserver.NewTestHandlerWithStore(t)
@@ -75,8 +75,10 @@ func TestTheTargetReportsAnswerOnlyAtTheirInternalAddress(t *testing.T) {
 			apitest.RequireRefused(t, response, http.StatusBadRequest, "INVALID_QUERY")
 		})
 	}
-	if old := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/target-reports?"+commit, nil, "alice"); old.Code != http.StatusNotFound {
-		t.Fatalf("GET /api/v2/merge-bot/target-reports = %d %s; want 404, since the reports are read at /api/internal/merges", old.Code, old.Body.String())
+	old := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/target-reports?"+commit, nil, "alice")
+	apitest.RequireRefused(t, old, http.StatusGone, "API_ROUTE_ENDED")
+	if !strings.Contains(old.Body.String(), "/api/internal/merges") {
+		t.Fatalf("GET /api/v2/merge-bot/target-reports answers %s; want its text to name /api/internal/merges", old.Body.String())
 	}
 }
 
