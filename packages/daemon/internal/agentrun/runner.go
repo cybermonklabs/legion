@@ -43,7 +43,7 @@ import (
 
 const (
 	retryDelay   = 5 * time.Second
-	killTimeout  = 10 * time.Second
+	killTimeout  = 20 * time.Second // more than the launcher gives a program to end by itself
 	drainTimeout = 2 * time.Second
 	closeTimeout = 10 * time.Second
 	savedTimeout = 4 * time.Second
@@ -266,6 +266,7 @@ func (r *runner) run(ctx context.Context, listener, clients net.Listener) error 
 	if err := r.recover(ctx); err != nil {
 		return err
 	}
+	r.takeUp()
 	telling, stopTelling := context.WithCancel(life)
 	defer stopTelling()
 	work.Go(func() { r.tell(telling) })

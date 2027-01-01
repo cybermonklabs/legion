@@ -54,6 +54,9 @@ Run each command from `packages/envoy`, unless it names another directory.
 - In a listener test whose rows run in parallel, make the list of private projects (`listedCopy`) in the row.
   A row can wait so long for its turn that the listener takes an older list as unread.
 
+- A program that stores messages in the log sends a new form of message name or text on a stack only once fan-out runs there with a release that reads that form.
+  Fan-out writes a gap instead of the copy for a message it cannot read, and never tries that message again.
+
 - See [The Dispatch server](ARCHITECTURE.md#the-dispatch-server) for listener reads, event locks and credential-bearing responses.
 
 - No check asks these questions about a change to the Dispatch server, and a wrong answer gives no caller an error.
