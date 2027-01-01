@@ -416,6 +416,7 @@ func (c *apiClient) pullRequest(ctx context.Context, repo string, number int) (p
 		MergeCommitSHA string     `json:"merge_commit_sha"`
 		Head           struct {
 			SHA string `json:"sha"`
+			Ref string `json:"ref"`
 		} `json:"head"`
 		Base struct {
 			Ref string `json:"ref"`
@@ -426,7 +427,7 @@ func (c *apiClient) pullRequest(ctx context.Context, repo string, number int) (p
 		} `json:"merged_by"`
 	}
 	err := c.get(ctx, fmt.Sprintf("/repos/%s/pulls/%d", repo, number), &raw)
-	return pullRequest{Number: raw.Number, NodeID: raw.NodeID, Head: raw.Head.SHA, Base: raw.Base.Ref, MergedBy: raw.MergedBy.Login, MergedByType: raw.MergedBy.Type,
+	return pullRequest{Number: raw.Number, NodeID: raw.NodeID, Head: raw.Head.SHA, HeadRef: raw.Head.Ref, Base: raw.Base.Ref, MergedBy: raw.MergedBy.Login, MergedByType: raw.MergedBy.Type,
 		CreatedAt: raw.CreatedAt, MergedAt: raw.MergedAt, MergeCommitSHA: raw.MergeCommitSHA}, err
 }
 

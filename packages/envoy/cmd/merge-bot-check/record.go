@@ -144,6 +144,7 @@ type pullRequest struct {
 	Number         int        `json:"number"`
 	NodeID         string     `json:"node_id"`
 	Head           string     `json:"head"`
+	HeadRef        string     `json:"head_ref,omitempty"`
 	Base           string     `json:"base,omitempty"`
 	Stack          *goalStack `json:"stack,omitempty"`
 	StackRead      bool       `json:"stack_read,omitempty"`

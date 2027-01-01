@@ -37,6 +37,7 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	fixture.PullRequests = append(fixture.PullRequests, pullRequest{Number: 4, Head: goalHead(4), Base: "legion/ACME-0", Stack: &goalStack{Number: 41, Trunk: "main"}, CreatedAt: time.Date(2026, 12, 7, 3, 0, 0, 0, time.UTC)})
 	stackedAt := fixture.From.Add(4 * time.Hour)
 	fixture.PullRequests = append(fixture.PullRequests, pullRequest{Number: 6, Head: goalHead(6), Base: "legion/ACME-1", CreatedAt: fixture.From.Add(-time.Hour), MergedAt: &stackedAt, MergeCommitSHA: "elsewhere-6"})
+	fixture.PullRequests[0].HeadRef = "legion/ACME-1"
 	waiting := goalLeftOut{Number: 4, Head: goalHead(4), Reason: "beyond_size", Rank: goalRankOf(4, 3, "a3")}
 	for i := range fixture.Groups {
 		fixture.Groups[i].LeftOut = append(fixture.Groups[i].LeftOut, waiting)
@@ -211,7 +212,7 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 						if pr.MergedBy != "" {
 							mergedBy = map[string]string{"login": pr.MergedBy, "type": pr.MergedByType}
 						}
-						_ = json.NewEncoder(w).Encode(map[string]any{"number": pr.Number, "head": map[string]string{"sha": pr.Head}, "base": map[string]string{"ref": pr.Base}, "merged_by": mergedBy, "created_at": pr.CreatedAt, "merged_at": mergedAt, "merge_commit_sha": pr.MergeCommitSHA})
+						_ = json.NewEncoder(w).Encode(map[string]any{"number": pr.Number, "head": map[string]string{"sha": pr.Head, "ref": pr.HeadRef}, "base": map[string]string{"ref": pr.Base}, "merged_by": mergedBy, "created_at": pr.CreatedAt, "merged_at": mergedAt, "merge_commit_sha": pr.MergeCommitSHA})
 						return
 					}
 				}
@@ -382,8 +383,8 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		}
 		for _, pr := range collected.PullRequests {
 			i := slices.IndexFunc(fixture.PullRequests, func(f pullRequest) bool { return f.Number == pr.Number })
-			if i < 0 || pr.MergedBy != fixture.PullRequests[i].MergedBy || pr.MergedByType != fixture.PullRequests[i].MergedByType {
-				t.Fatalf("#%d recorded merged_by %q of type %q; GitHub's facts give %+v", pr.Number, pr.MergedBy, pr.MergedByType, fixture.PullRequests[max(i, 0)])
+			if i < 0 || pr.MergedBy != fixture.PullRequests[i].MergedBy || pr.MergedByType != fixture.PullRequests[i].MergedByType || pr.HeadRef != fixture.PullRequests[i].HeadRef {
+				t.Fatalf("#%d recorded merged_by %q of type %q and head_ref %q; GitHub's facts give %+v", pr.Number, pr.MergedBy, pr.MergedByType, pr.HeadRef, fixture.PullRequests[max(i, 0)])
 			}
 		}
 		if len(collected.Journal) != len(fixture.Journal) || len(collected.Landed) != 1 || collected.Landed[0].Staging != fixture.Stagings[0].ID || collected.Landed[0].Commit != landedC {

@@ -398,16 +398,12 @@ func TestGoalCountsALeftOutPullRequestReadyOnlyForItsReadyReasons(t *testing.T) 
 		{"waits_for_layer", "not ready"},
 		{"fact_not_read", "unknown"},
 		{"not_judged", "unknown"},
-		{"stack_not_proven", "unknown"},
+		{"stack_not_proven", "past left-out"},
 	} {
 		t.Run(tc.reason, func(t *testing.T) {
 			t.Parallel()
 			r := goalWeekRecord(t)
 			goalWaiting(r)
-			if tc.reason == string(leftOutRetiredStackNotProven) {
-				pr := &r.PullRequests[len(r.PullRequests)-1]
-				pr.Base, pr.Stack, pr.StackRead = "lower-layer", &goalStack{Number: 4, Trunk: "main"}, true
-			}
 			r.Groups[1].LeftOut[0].Reason = tc.reason
 			g := replayGoal(t, r, nil)
 			failures, unknowns := g.faults("FAIL: "), g.faults("UNKNOWN: ")
@@ -416,9 +412,11 @@ func TestGoalCountsALeftOutPullRequestReadyOnlyForItsReadyReasons(t *testing.T) 
 				if len(unknowns) != 0 || len(failures) != 1 || !strings.Contains(failures[0], "1 at the end") || !strings.Contains(g.stdout, "4 ready pull requests") {
 					t.Fatalf("#4 left out %s is not ready: failures %q, unknown %q, report %s", tc.reason, failures, unknowns, g.stdout)
 				}
-			case "not ready":
+			case "not ready", "past left-out":
+				// A past left-out, a row with the retired reason stack_not_proven, neither proves nor
+				// denies readiness: no more than a not-ready row does it make #4 ready or unknown.
 				if len(unknowns)+len(failures) != 0 || !strings.Contains(g.stdout, "3 ready pull requests") {
-					t.Fatalf("#4 left out %s counts as ready: failures %q, unknown %q, report %s", tc.reason, failures, unknowns, g.stdout)
+					t.Fatalf("#4 left out %s counts as ready or unknown: failures %q, unknown %q, report %s", tc.reason, failures, unknowns, g.stdout)
 				}
 			case "unknown":
 				want := "#4's readiness at 2026-12-09T06:00:00Z is unknown: the latest group left it out " + tc.reason
