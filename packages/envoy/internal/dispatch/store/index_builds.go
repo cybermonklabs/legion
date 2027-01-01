@@ -55,7 +55,8 @@ const IndexBuildApplication = "dispatch-index-build"
 // WithIndexBuildBudget gives each migration run of the store budget for its marked builds of tables
 // at or below the store's bound. An open that migrates a deployed database passes
 // SmallIndexBuildBudget; every other open, and a Store literal, builds each such build in the step
-// with no budget. A budget that is not positive is refused.
+// with no budget, so under CI's load a test never finds a small index owed after such an open, and
+// an open that a test adds needs no option. A budget that is not positive is refused.
 func WithIndexBuildBudget(budget time.Duration) OpenOption {
 	return func(options *openOptions) {
 		options.indexBuildBudget = budget
@@ -67,13 +68,6 @@ func WithIndexBuildBudget(budget time.Duration) OpenOption {
 // release path.
 func (s *Store) LargeTableBytes() int64 {
 	return s.largeTable(LargeTableBytes)
-}
-
-// IndexBuildBudget is the budget each migration run of the store gives its marked builds of tables
-// at or below the store's bound: the one WithIndexBuildBudget gave Open, or none, 0, as in a store
-// opened without it and in a Store literal.
-func (s *Store) IndexBuildBudget() time.Duration {
-	return s.budget
 }
 
 func tableSize(ctx context.Context, q pgmigrate.Querier, table string) (bytes int64, kind string, err error) {
@@ -140,7 +134,7 @@ func (o OwableIndex) elsewhereRefusal(elsewhere string) error {
 // version order: the marked builds of the set Migrate applies, less those whose index
 // RetiredIndexes retires. Nothing else takes an index out of the owed set,
 // and the store reads no later migration's SQL to find a drop. It reads once per store
-// and answers a copy of that reading. A run of MigrateSet over a set of its own declares that
+// and answers a copy of that reading. A run of MigrateLoaded over a set of its own declares that
 // set's builds by the same rule (applyMarkedBuild); the store's owed set stays this one.
 func (s *Store) OwableIndexes() ([]OwableIndex, error) {
 	s.owable.once.Do(func() {

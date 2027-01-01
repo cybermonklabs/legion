@@ -10,7 +10,6 @@ import (
 	"weak"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
@@ -20,7 +19,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-type remoteUpdateOrigin struct{ slot *suppressSlot }
+type remoteUpdateOrigin struct {
+	slot    *suppressSlot
+	through int64
+}
 
 type catchUpOutcome int
 
@@ -150,7 +152,7 @@ func caughtUp(ctx context.Context, q store.Queryer, room string, stand roomStand
 	return bounds, err == nil && eligibleEditDocument(doc, maxItems), err
 }
 
-func (s *Service) catchUpRoomFromPool(ctx context.Context, rooms *pgxpool.Pool, room string, live *crdt.Doc) (catchUpOutcome, error) {
+func (s *Service) catchUpRoomFromPool(ctx context.Context, rooms store.SeparatePool, room string, live *crdt.Doc) (catchUpOutcome, error) {
 	instance := s.instanceOf(live)
 	if instance == nil {
 		return catchUpGone, nil
@@ -160,7 +162,7 @@ func (s *Service) catchUpRoomFromPool(ctx context.Context, rooms *pgxpool.Pool, 
 	}
 	defer instance.catchUpTurn.Release(1)
 	for {
-		conn, err := rooms.Acquire(ctx)
+		conn, err := rooms.AcquireJudged(ctx)
 		if err != nil {
 			return 0, fmt.Errorf("take a connection to read the document's stored updates past its room: %w", err)
 		}
@@ -226,9 +228,11 @@ func (s *Service) applyStoredRows(ctx context.Context, room string, live *crdt.D
 	if len(rows) == 0 {
 		return catchUpCurrent, nil
 	}
+	var stored int64
 	versions := make([]int64, 0, len(rows))
 	for _, row := range rows {
 		versions = append(versions, row.version)
+		stored += int64(len(row.update))
 	}
 	batch, guarded, err := cutStoredRows(rows)
 	if err != nil {
@@ -236,14 +240,21 @@ func (s *Service) applyStoredRows(ctx context.Context, room string, live *crdt.D
 		s.failRoom(room, err)
 		return 0, err
 	}
-	applied, open, err := s.applyRemoteBatch(room, live, batch, guarded)
+	applied, open, err := s.applyRemoteBatch(room, live, batch, guarded, slices.Max(versions))
 	if !open {
 		return catchUpGone, nil
 	}
+	s.countTakenBytes(instance.resident, stored)
 	if err != nil {
 		err = fmt.Errorf("apply the stored updates: %w", err)
 		s.failRoom(room, err)
 		return 0, err
+	}
+	taken := slices.Max(versions)
+	instance.cursor.othersTaken.Store(taken)
+	if applied == nil {
+		s.observeRoomDoc(room, live)
+		instance.cursor.othersMeasured.Store(taken)
 	}
 	for _, version := range versions {
 		instance.hold.add(version)
@@ -266,14 +277,14 @@ func (s *Service) applyStoredRows(ctx context.Context, room string, live *crdt.D
 	return catchUpApplied, nil
 }
 
-func (s *Service) applyRemoteBatch(room string, live *crdt.Doc, batch, guarded []byte) (applied []byte, open bool, err error) {
+func (s *Service) applyRemoteBatch(room string, live *crdt.Doc, batch, guarded []byte, through int64) (applied []byte, open bool, err error) {
 	release, open := s.srv.holdOpen(room, live)
 	if !open {
 		return nil, false, nil
 	}
 	defer release()
 	slot := s.prepareSuppressedPersistence(room)
-	origin := &remoteUpdateOrigin{slot: slot}
+	origin := &remoteUpdateOrigin{slot: slot, through: through}
 	unsubscribe := live.OnUpdate(func(update []byte, updateOrigin any) {
 		if updateOrigin == origin {
 			applied = append([]byte(nil), update...)

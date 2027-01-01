@@ -159,8 +159,9 @@ test("a return with no handoff to read takes the pull request's commits", async 
   expect(await headAtReturn({})).toBe(PULL_HEAD);
 });
 
+const scratch = temporaryDirectories("forward-count");
+
 describe("collect and resolve with local readers", () => {
-  const scratch = temporaryDirectories("forward-count");
   const ISSUE = "ACME-9";
   const DEFECT = "health.sh prints warming";
   const REQUIRED = "required-health";
@@ -259,7 +260,7 @@ describe("collect and resolve with local readers", () => {
             body: `Legion moved this issue from ${from} back to implementing at the ${record.role}'s request: ${reason}`,
           }))
         );
-      case `/api/v2/issues/${ISSUE}/coverage`:
+      case `/api/v1/issues/${ISSUE}/coverage`:
         return Response.json({ requirements: [] });
       case `/api/v1/issues/${ISSUE}/results`:
         return Response.json({
@@ -416,8 +417,6 @@ function taskWithFailedRetro(task: string) {
   };
 }
 
-const outDirectory = temporaryDirectories("forward-count");
-
 async function collected(tasksOfRead: (read: number) => readonly object[]) {
   const stepReads: string[] = [];
   using server = Bun.serve({
@@ -427,8 +426,6 @@ async function collected(tasksOfRead: (read: number) => readonly object[]) {
       const { pathname, search, searchParams } = new URL(request.url);
       if (pathname === "/api/v1/issues") return Response.json([{ key: "DEMO-1" }]);
       if (pathname === "/api/v1/issues/DEMO-1/events") return Response.json([]);
-      if (pathname === "/api/v2/issues/DEMO-1/coverage")
-        return Response.json({ issue: "DEMO-1", requirements: [], gaps: [] });
       if (pathname === "/api/v2/issues/DEMO-1/step-tasks") {
         const tasks = tasksOfRead(stepReads.length);
         stepReads.push(search);
@@ -440,7 +437,7 @@ async function collected(tasksOfRead: (read: number) => readonly object[]) {
       return Response.json({ code: "NO_ROUTE", error: "no such route" }, { status: 404 });
     },
   });
-  const out = outDirectory();
+  const out = scratch();
   await collect({
     dispatchUrl: server.url.origin,
     token: "stand-in",
@@ -456,27 +453,24 @@ async function collected(tasksOfRead: (read: number) => readonly object[]) {
     sleep: async () => {},
   });
   const read = (name: string) => readFileSync(path.join(out, name), "utf8");
-  const lines = read("returns.jsonl")
-    .split("\n")
-    .filter((line) => line !== "")
-    .map((line) => JSON.parse(line) as { task: string; sources: { coverage: string } });
   return {
     stepReads,
-    returns: lines.map(({ task }) => task),
-    coverage: lines.map(({ sources }) => sources.coverage),
+    returns: read("returns.jsonl")
+      .split("\n")
+      .filter((line) => line !== "")
+      .map((line) => (JSON.parse(line) as { task: string }).task),
     unknown: (JSON.parse(read("batch.json")) as { unknown: unknown }).unknown,
   };
 }
 
 const RETURNED = Array.from({ length: 201 }, (_, index) => taskWithFailedRetro(`t${index + 1}`));
 
-test("a return of a task past the first page of an issue's tasks is counted, with the issue's coverage", async () => {
+test("a return of a task past the first page of an issue's tasks is counted", async () => {
   const quiet = RETURNED.slice(0, 200).map((task) => ({ ...task, steps: [] }));
 
   expect(await collected(() => [...quiet, taskWithFailedRetro("t201")])).toEqual({
     stepReads: ["?limit=200&offset=0", "?limit=200&offset=199"],
     returns: ["t201"],
-    coverage: ["read"],
     unknown: [],
   });
 });

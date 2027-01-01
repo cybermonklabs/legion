@@ -12,7 +12,7 @@ func TestRequestWritesResolveHiddenAncestorsAndDescendants(t *testing.T) {
 	system := openTestStore(t)
 	seedIssuePolicy(t, system)
 	execFixture(t, ctx, system, "seed hidden inheritance", `update issues set parent_key = null, priority = 1, repo = 'example/hidden' where key = 'PRIV-1'; insert into issues (key, project_key, number, title, parent_key, created_by, rank) values ('PRIV-2', 'PRIV', 2, 'Hidden descendant', 'PUB-1', '{"kind":"user","id":"alice"}', '00000003')`)
-	request, err := OpenRequestPool(ctx, system.Pool)
+	request, err := openRequestPoolAtItsShare(ctx, system.Pool)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +41,7 @@ func TestRequestPriorityWritesKeepHiddenMemberships(t *testing.T) {
 	system := openTestStore(t)
 	seedIssuePolicy(t, system)
 	execFixture(t, ctx, system, "seed inherited priority", `update issues set parent_key = null where key = 'PRIV-1'; update issues set parent_key = 'PRIV-1' where key = 'PUB-1'; insert into issues (key, project_key, number, title, parent_key, created_by, rank) values ('PRIV-2', 'PRIV', 2, 'Hidden descendant', 'PUB-1', '{"kind":"user","id":"alice"}', '00000003'); insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted) values ('issue', 'PRIV-1', 'advances', 'priority', 'inherited', now(), '{"kind":"user","id":"alice"}', 0, true)`)
-	request, err := OpenRequestPool(ctx, system.Pool)
+	request, err := openRequestPoolAtItsShare(ctx, system.Pool)
 	if err != nil {
 		t.Fatal(err)
 	}

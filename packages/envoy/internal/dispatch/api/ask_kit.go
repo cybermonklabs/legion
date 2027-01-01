@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
@@ -29,7 +30,15 @@ type askKit struct {
 	server *server
 }
 
-func (k askKit) RunRewrite(ctx context.Context, person model.Actor, route string, requested asking.RunRequested, with reviewer.Model) {
+func (k askKit) ReserveRewrite() (*duty.Reservation, error) {
+	worker, admitted := k.Detached.Reserve()
+	if !admitted {
+		return nil, core.ErrShuttingDown
+	}
+	return worker, nil
+}
+
+func (k askKit) RunRewrite(ctx context.Context, worker *duty.Reservation, person model.Actor, route string, requested asking.RunRequested, with reviewer.Model) {
 	if run := requested.Run; run != nil {
 		k.Publish(ctx, requested.Events...)
 		core.PartialWriteRecipients(ctx)
@@ -37,7 +46,7 @@ func (k askKit) RunRewrite(ctx context.Context, person model.Actor, route string
 		if asked := run.Waiting; asked != nil {
 			started.waiting = &waitingSideQuestion{message: asked.Message, question: asked.Question, deadline: asked.Until}
 		}
-		k.Detached.Go(func() { k.server.runAskRewrite(k.PostContext(), started) })
+		worker.Go(func() { k.server.runAskRewrite(k.PostContext(), started) })
 	}
 	k.server.recordRewriteRequest(person, requested.Project, route)
 }
@@ -109,9 +118,9 @@ func (s *server) replayDocumentAskV2(w http.ResponseWriter, r *http.Request, poi
 }
 
 func (s *server) listIssueAsksV2(w http.ResponseWriter, r *http.Request) {
-	owner := s.askIssue(r)
-	owner.Held = func(b *pgx.Batch) error { return queueIssueHeldV2(r.Context(), b, r.PathValue("key")) }
-	s.askRoutes().ListOfOwnerV2(w, r, owner, core.V2Query[askroutes.IssueAsksV2Query](r))
+	key := r.PathValue("key")
+	held := func(b *pgx.Batch) error { return queueIssueHeldV2(r.Context(), b, key) }
+	s.askRoutes().ListOfIssueV2(w, r, key, held, core.V2Query[askroutes.AsksOfIssueV2Query](r))
 }
 
 func (s *server) listDocumentAsksV2(w http.ResponseWriter, r *http.Request) {
@@ -123,12 +132,11 @@ func (s *server) listDocumentAsksV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	owner := s.AskOwner(core.DocumentOwner(id))
-	owner.Held = func(b *pgx.Batch) error {
+	held := func(b *pgx.Batch) error {
 		_, err := documents.QueueDocumentAskOwner(b, r)
 		return err
 	}
-	s.askRoutes().ListOfOwnerV2(w, r, owner, core.V2Query[askroutes.IssueAsksV2Query](r))
+	s.askRoutes().ListOfDocumentV2(w, r, id, held, core.V2Query[askroutes.AskPageV2Query](r))
 }
 
 func (s *server) rewriteAskWithInstructions(w http.ResponseWriter, r *http.Request) {

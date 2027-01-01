@@ -8,8 +8,8 @@ import {
 } from "@legion/contracts";
 import type { paths as HookPaths } from "@legion/contracts/dispatch-api-test-hooks";
 import { DISPATCH_ASK_QUESTION_MAX_UNITS } from "@legion/contracts/dispatch-tools";
+import { everyRow } from "@legion/contracts/whole-list";
 import type { Cookie } from "@playwright/test";
-import { everyRow } from "../web/src/api/every-row";
 import {
   type Answer,
   type Body,
@@ -1283,10 +1283,10 @@ export function putStep(
 
 export function putIssueRoleHolders(
   key: string,
-  holders: NonNullable<Body<"/api/v1/issues/{key}/role-holders", "put">["holders"]>
+  holders: NonNullable<Body<"/api/v2/issues/{key}/role-holder-set", "put">["holders"]>
 ) {
   return put(
-    "/api/v1/issues/{key}/role-holders",
+    "/api/v2/issues/{key}/role-holder-set",
     { body: { holders }, params: { key } },
     { actor: legionDaemonOf(key), as: "agent" }
   );
@@ -1334,6 +1334,17 @@ export function rotateLiveSockets(options: ApiOptions = {}) {
 
 export function quiesceDocuments(options: ApiOptions = {}) {
   return postHook("/api/v1/artifacts/_test/quiesce", {}, { as: "agent", ...options });
+}
+
+export function holdRoomLimit(full: boolean, options: ApiOptions = {}) {
+  const pattern = "/api/v1/artifacts/_test/room-limit" satisfies HookPathsOf<"put">;
+  const body: HookBody<typeof pattern, "put"> = { full };
+  return send<Answer<HookOp<typeof pattern, "put">>>(pattern, "PUT", { body }, options);
+}
+
+export function listOpenRooms(options: ApiOptions = {}) {
+  const pattern = "/api/v1/artifacts/_test/rooms" satisfies HookPathsOf<"get">;
+  return send<Answer<HookOp<typeof pattern, "get">>>(pattern, "GET", {}, options);
 }
 
 export function forgetDatabase(options: ApiOptions = {}) {
@@ -1393,12 +1404,11 @@ export function putProjectDefaultAssignee(
 }
 
 export async function listProjectDefaultAssignees(options: ApiOptions = {}) {
-  const rows = await everyRow((offset) =>
-    get(
-      "/api/v2/projects",
-      { query: { include: ["default_assignee"], limit: 200, offset } },
-      options
-    )
+  const rows = await everyRow(
+    (page) =>
+      get("/api/v2/projects", { query: { include: ["default_assignee"], ...page } }, options),
+    (row) => row.key,
+    "This list kept changing while it was read. Try again."
   );
   return rows.map((row) => ({ assignee: row.default_assignee, project: row.key }));
 }

@@ -54,12 +54,21 @@ const OLDER_FORMS: ReadonlySet<string> = new Set([
 ]);
 
 const SUCCEEDED_ON_V2: Readonly<Record<string, string>> = {
+  "POST /api/v1/issues": "POST /api/v2/issues",
+  "PATCH /api/v1/issues/{key}": "PATCH /api/v2/issues/{key}",
+  "POST /api/v1/issues/{key}/status-change": "PATCH /api/v2/issues/{key}",
+  "POST /api/v1/issues/{key}/claim": "PUT /api/v2/issues/{key}/claim",
+  "DELETE /api/v1/issues/{key}/claim": "DELETE /api/v2/issues/{key}/claim",
   "POST /api/v1/issues/{key}/asks": "POST /api/v2/issues/{key}/asks",
   "PATCH /api/v1/asks/{id}": "PATCH /api/v2/asks/{id}",
   "POST /api/v1/asks/{id}/resolve": "PUT /api/v2/asks/{id}/state",
   "POST /api/v1/asks/{id}/answer": "PUT /api/v2/asks/{id}/state",
   "PUT /api/v1/asks/{id}/followers/{session}": "PUT /api/v2/asks/{id}/followers/{session}",
   "DELETE /api/v1/asks/{id}/followers/{session}": "DELETE /api/v2/asks/{id}/followers/{session}",
+  "POST /api/v1/issues/{key}/messages": "POST /api/v2/issues/{key}/messages",
+  "POST /api/v1/agents/{session}/messages": "POST /api/v2/agents/{session}/messages",
+  "PATCH /api/v1/messages/{id}": "PATCH /api/v2/messages/{id}",
+  "DELETE /api/v1/messages/{id}": "DELETE /api/v2/messages/{id}",
 };
 
 // If this test fails because it is brittle, delete it.
@@ -155,8 +164,6 @@ test.each([
   ["POST", "/issues/CORE-1/status-change", ["issue-update"]],
   ["POST", "/issues/CORE-1/claim", ["claim"]],
   ["DELETE", "/issues/CORE-1/claim", ["claim"]],
-  ["POST", "/delivery-rank", ["delivery-rank", "next-issue"]],
-  ["POST", "/projects/CORE/delivery-rank", ["delivery-rank"]],
 ])("%s /api/v1%s names the command that makes the write", (method, path, commands) => {
   expect(writeRoute(method, `/api/v1${path}`)?.commands).toEqual(commands);
 });
@@ -167,6 +174,18 @@ test.each(UNSENT_V1_PROJECT_WRITES)(
     expect(writeRoute("POST", path)).toEqual({ method: "POST", pattern, commands: [command] });
   }
 );
+
+test("a message write at its old address names the command that sends it at /api/v2", () => {
+  for (const [method, path, commands] of [
+    ["POST", "/api/v1/issues/CORE-1/messages", ["message", "issue-update"]],
+    ["POST", "/api/v1/agents/session-1/messages", ["send-to-agent"]],
+    ["PATCH", "/api/v1/messages/m-1", ["edit-message"]],
+    ["DELETE", "/api/v1/messages/m-1", ["delete-message"]],
+  ] as const) {
+    const named = writeRoute(method, path)?.commands;
+    expect({ method, path, commands: named }).toEqual({ method, path, commands: [...commands] });
+  }
+});
 
 test("settings write routes name dispatch config", () => {
   expect(writeRoute("PUT", "/api/v2/projects/CORE/legion/daemon")?.commands).toContain("config");

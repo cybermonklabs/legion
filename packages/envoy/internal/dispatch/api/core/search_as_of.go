@@ -6,7 +6,6 @@ import (
 	"fmt"
 
 	"slices"
-	"strconv"
 
 	"github.com/jackc/pgx/v5"
 
@@ -580,11 +579,7 @@ var searchAskBlocksMovedStatement = `select k.id::text from ` + askrows.Judged(a
 	  and (select max(n.number) from artifact_versions n where n.artifact_id = k.block_artifact_id)
 	      is distinct from (select max(p.number) from public.artifact_versions p where p.artifact_id = k.block_artifact_id)`
 
-// searchAsksAtTheCut leaves out of a page at a past time what no read gives as it stood then: the
-// link of an ask whose block's document changed since, and the text of an ask whose wording then is
-// not known. asks are the page's asks that the reads after it found. Any other is an ask of a project
-// that the reader lost while the search ran, so neither is known of it and both are left out.
-func (s *Server) searchAsksAtTheCut(ctx context.Context, reads store.Queryer, results []displaymodel.SearchResult, asks []string, trees bool) error {
+func (s *Server) searchAsksAtTheCut(ctx context.Context, reads store.Queryer, results []displaymodel.SearchResult, asks []string, hitsPointer string, trees bool) error {
 	cut, atCut := asof.CutFrom(ctx)
 	if !atCut {
 		return nil
@@ -603,11 +598,12 @@ func (s *Server) searchAsksAtTheCut(ctx context.Context, reads store.Queryer, re
 			return fmt.Errorf("read which asks of a search have no wording at the cut: %w", err)
 		}
 	}
+	at := asof.ElementsOf(hitsPointer)
 	for index, result := range results {
 		if result.Kind != "ask" {
 			continue
 		}
-		place := "/results/" + strconv.Itoa(index)
+		place := at(index)
 		lost := !slices.Contains(asks, result.ID)
 		if lost || slices.Contains(moved, result.ID) {
 			asof.LeaveOut(ctx, place+"/href")

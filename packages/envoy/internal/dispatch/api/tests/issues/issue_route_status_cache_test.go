@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -67,8 +68,6 @@ func receiveRoster(t *testing.T, what string, answer <-chan rosterRead) core.Rou
 	return read.roster
 }
 
-var rosterTestStart = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
-
 func heldRosterServer(t *testing.T) (served *api.ServerForTest, calls *atomic.Int32, release func()) {
 	t.Helper()
 	return heldRosterServerOn(t, testserver.TestServerOptions{Clock: clocktest.Held()})
@@ -80,17 +79,6 @@ func heldRosterServerOn(t *testing.T, options testserver.TestServerOptions) (ser
 	_, _, _, served = testserver.NewRegisteredTestServer(t, options)
 	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))) = apitest.PastTheRun
 	return served, calls, release
-}
-
-func awaitRosterWaits(t *testing.T, served *api.ServerForTest, calls *atomic.Int32, want int32) {
-	t.Helper()
-	testwait.Until(t, fmt.Sprintf("%d reads to wait on the fetch in flight (the reads waiting)", want), func() (int32, bool) {
-		if seen := calls.Load(); seen > 1 {
-			t.Fatalf("the listener saw %d calls while it held the first, want 1: a read started a fetch of its own rather than wait on the one in flight", seen)
-		}
-		waiting := core.RosterCacheWaitingForTest(api.ServerRostersForTest(served)).Load()
-		return waiting, waiting == want
-	})
 }
 
 func storedRosterTimes(t *testing.T, served *api.ServerForTest) (sent, expires time.Time) {
@@ -213,10 +201,10 @@ func TestAListenerThatFailedIsAskedAgainOnceItsSilenceWindowPasses(t *testing.T)
 
 func TestAListenerThatDoesNotAnswerHoldsAReadOnlyForTheFetchBound(t *testing.T) {
 	t.Parallel()
-	fake := clocktest.New(rosterTestStart)
+	fake := clocktest.New(issuestest.RosterTestStart)
 	served, calls, _ := heldRosterServerOn(t, testserver.TestServerOptions{Clock: fake})
 	(*core.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))) = apitest.PastTheRun
-	bound := rosterTestStart.Add(core.RouteRosterTimeoutForTest)
+	bound := issuestest.RosterTestStart.Add(core.RouteRosterTimeoutForTest)
 
 	answer := startRosterRead(served)
 	fake.AwaitArmedAt(t, "the fetch's bound", bound)
@@ -241,7 +229,7 @@ func TestAListenerThatDoesNotAnswerHoldsAReadOnlyForTheFetchBound(t *testing.T) 
 
 func TestAFetchThatCannotReadTheStoredAnswerAsksTheListener(t *testing.T) {
 	t.Parallel()
-	fake, gate, roster := clocktest.New(rosterTestStart), storetest.NewStatementGate(), &apitest.FakeRoster{}
+	fake, gate, roster := clocktest.New(issuestest.RosterTestStart), storetest.NewStatementGate(), &apitest.FakeRoster{}
 	roster.Set("ses-sre", "sre")
 	_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: testserver.RosterListenerURL(t, roster), Clock: fake, Tracer: gate})
 	served.Rosters.Ttl = apitest.PastTheRun
@@ -259,7 +247,7 @@ func TestAFetchThatCannotReadTheStoredAnswerAsksTheListener(t *testing.T) {
 	held := apitest.HoldGateRow(t, database, "the table of the stored answer", `lock table route_roster in access exclusive mode`)
 	proceed()
 	storetest.WaitForStatementBehind(t, database, held.Tx, core.RouteRosterStateQueryForTest)
-	bound := rosterTestStart.Add(core.RouteRosterTimeoutForTest)
+	bound := issuestest.RosterTestStart.Add(core.RouteRosterTimeoutForTest)
 	fake.AwaitArmedAt(t, "the limit of the fetch's read of the stored answer", bound)
 	if calls := roster.Lookups.Load(); calls != 0 {
 		t.Fatalf("the fetch made %d listener calls before its read of the stored answer ended, want none", calls)
@@ -281,7 +269,7 @@ func TestAFetchThatCannotReadTheStoredAnswerAsksTheListener(t *testing.T) {
 
 func TestAStoreOfAnAnswerThatDoesNotEndIsGivenUpAtItsLimit(t *testing.T) {
 	t.Parallel()
-	fake, roster := clocktest.New(rosterTestStart), &apitest.FakeRoster{}
+	fake, roster := clocktest.New(issuestest.RosterTestStart), &apitest.FakeRoster{}
 	roster.Set("ses-sre", "sre")
 	_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: testserver.RosterListenerURL(t, roster), Clock: fake})
 	served.Rosters.Ttl = apitest.PastTheRun
@@ -291,7 +279,7 @@ func TestAStoreOfAnAnswerThatDoesNotEndIsGivenUpAtItsLimit(t *testing.T) {
 
 	waiting := startRosterRead(served)
 	storing := storetest.WaitForStatementBehind(t, database, held.Tx, core.StoreRouteRosterQueryForTest)
-	bound := rosterTestStart.Add(core.RouteRosterStoreTimeoutForTest)
+	bound := issuestest.RosterTestStart.Add(core.RouteRosterStoreTimeoutForTest)
 	fake.AwaitArmedAt(t, "the limit of the store", bound)
 	fake.Set(bound)
 	if got := sreReach(receiveRoster(t, "the read that waits for the store to answer", waiting)); got != "live ses-sre" {
@@ -354,7 +342,7 @@ func TestAnAskListAnswersNoKeptRouteThatExpiredWhileItHeldItsSnapshot(t *testing
 		{"the kept answer has expired", false, true, model.RouteNoHolder, 2},
 		{"another server's answer still holds", true, false, model.RouteLive, 1},
 	} {
-		for index, list := range []string{"the Inbox", "the ask list"} {
+		for _, list := range apitest.RoutedListTargets {
 			t.Run(kept.name+"/"+list, func(t *testing.T) {
 				t.Parallel()
 				roster, snapshot := &apitest.FakeRoster{}, &testserver.HeldSnapshot{}
@@ -377,10 +365,10 @@ func TestAnAskListAnswersNoKeptRouteThatExpiredWhileItHeldItsSnapshot(t *testing
 					}
 				}
 				snapshot.Armed.Store(true)
-				read := apitest.DispatchRequest(t, handler, http.MethodGet, apitest.RoutedListTargets[index], nil, "alice")
+				read := apitest.DispatchRequest(t, handler, http.MethodGet, list, nil, "alice")
 				apitest.RequireRoundTripSeedResponse(t, read, http.StatusOK, "read "+list)
 				if snapshot.Armed.Load() {
-					t.Fatalf("%s never read its rows in a batch, so nothing was refreshed behind its snapshot", list)
+					t.Fatalf("%s never read its rows, so nothing was refreshed behind its snapshot", list)
 				}
 				calls := roster.Lookups.Load() - before
 				if want := `"route_status":"` + kept.wantRoute + `"`; !strings.Contains(read.Body.String(), want) || calls != kept.wantCalls {
@@ -393,10 +381,10 @@ func TestAnAskListAnswersNoKeptRouteThatExpiredWhileItHeldItsSnapshot(t *testing
 
 func TestAFailuresWindowCountsFromWhenTheFailureIsKnown(t *testing.T) {
 	t.Parallel()
-	fake := clocktest.New(rosterTestStart)
+	fake := clocktest.New(issuestest.RosterTestStart)
 	served, calls, _ := heldRosterServerOn(t, testserver.TestServerOptions{Clock: fake})
 	(*core.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))) = apitest.PastTheRun
-	bound := rosterTestStart.Add(core.RouteRosterTimeoutForTest)
+	bound := issuestest.RosterTestStart.Add(core.RouteRosterTimeoutForTest)
 
 	answer := startRosterRead(served)
 	fake.AwaitArmedAt(t, "the fetch's bound", bound)
@@ -452,7 +440,7 @@ func TestConcurrentReadsOnAColdCacheMakeOneListenerCall(t *testing.T) {
 		answers[index] = startRosterRead(served)
 	}
 	apitest.AwaitCalls(t, calls, 1)
-	awaitRosterWaits(t, served, calls, readers)
+	issuestest.AwaitRosterWaits(t, served, calls, readers)
 	release()
 	what := fmt.Sprintf("the %d reads to answer once the listener answered its one call", readers)
 	results := make([]core.RouteRosterForTest, readers)
@@ -486,7 +474,7 @@ func TestAReadWhoseRequestEndsWhileItWaitsReturnsPromptly(t *testing.T) {
 	joinerCtx, cancelJoiner := context.WithCancel(context.Background())
 	joiner := read(joinerCtx)
 	patient := read(context.Background())
-	awaitRosterWaits(t, served, calls, 3)
+	issuestest.AwaitRosterWaits(t, served, calls, 3)
 
 	cancelLeader()
 	cancelJoiner()
@@ -805,7 +793,7 @@ func TestAnEarlyFetchThatFailsAfterTheAnswerExpiredStoresNoSilence(t *testing.T)
 			testserver.ExpireStoredRoster(t, served)
 			joined := make(chan core.RouteRosterForTest, 1)
 			go func() { joined <- readRoster(t, served, context.Background()) }()
-			awaitRosterWaits(t, served, &calls, 1)
+			issuestest.AwaitRosterWaits(t, served, &calls, 1)
 			release()
 			if got := sreReach(testwait.Receive(t, "the read that joined the early fetch to answer", joined)); got != "live ses-sre" {
 				t.Fatalf("the read that found the answer expired and joined the early fetch read %s once that fetch's call failed, want the recovered listener's live ses-sre", got)
@@ -938,7 +926,7 @@ func TestAnEarlySuccessfulFetchThatExpiredBeforeTheReadIsFetchedAgain(t *testing
 				release()
 				testwait.ReceiveInCleanup(t, "the reader past the expired answer to stop", done)
 			})
-			awaitRosterWaits(t, served, &calls, 1)
+			issuestest.AwaitRosterWaits(t, served, &calls, 1)
 			if row.blockedStore {
 				unblockStore()
 			} else {
@@ -970,7 +958,7 @@ func TestAReadThatJoinsAFreshEarlyFetchTakesItsAnswer(t *testing.T) {
 	apitest.AwaitCalls(t, calls, 1)
 	testserver.ExpireStoredRoster(t, served)
 	joined := startRosterRead(served)
-	awaitRosterWaits(t, served, calls, 1)
+	issuestest.AwaitRosterWaits(t, served, calls, 1)
 	release()
 	if got := sreReach(receiveRoster(t, "the read that joined the early fetch to answer", joined)); got != "live ses-sre" {
 		t.Fatalf("the read that joined the early fetch read %s, want that fetch's live ses-sre", got)
@@ -1034,7 +1022,7 @@ func TestTheAskReadsAnswerWhileALockHoldsTheStorageOfTheListenersAnswer(t *testi
 		bodies[index] = start(target)
 	}
 	apitest.AwaitCalls(t, calls, 1)
-	awaitRosterWaits(t, served, calls, int32(len(targets)))
+	issuestest.AwaitRosterWaits(t, served, calls, int32(len(targets)))
 	answer()
 	for index, target := range targets {
 		requireLive(target, bodies[index])
@@ -1064,11 +1052,11 @@ func TestTheAskReadsAnswerWhileALockHoldsTheStorageOfTheListenersAnswer(t *testi
 	apitest.HoldLock(t, database, lockTheRow)
 	requireLive(targets[0], start(targets[0]))
 	requireOneStorageHeld("before the shutdown")
-	if !apitest.WorkRunning(&served.Detached) {
+	if !apitest.WorkRunning(&served.ReadWork) {
 		t.Fatal("the storage of a listener answer is no part of the server's background work")
 	}
 	shutdown()
-	testwait.Returns(t, "the shutdown to end the storage that the lock holds", served.Detached.Wait)
+	testwait.Returns(t, "the shutdown to end the storage that the lock holds", served.ReadWork.Wait)
 }
 
 func startRosterRequest(t *testing.T, handler http.Handler, ctx context.Context, target string) <-chan *httptest.ResponseRecorder {
@@ -1126,7 +1114,7 @@ func TestAgentsReadsBeforeAndAfterTheListenerAnswerWaitForItsStorage(t *testing.
 		roster, err := core.QueuedRouteRosterFinishForTest(core.ServerSendRouteRosterForTest(served.Server, t.Context()), t.Context(), served.Server, false)
 		state <- rosterRead{roster, err}
 	}()
-	awaitRosterWaits(t, served, calls, 2)
+	issuestest.AwaitRosterWaits(t, served, calls, 2)
 	releaseListener()
 	if got := sreReach(receiveRoster(t, "the live listener answer before its storage", state)); got != "live ses-sre" {
 		t.Fatalf("the state read answered %s, want live ses-sre", got)
@@ -1433,7 +1421,7 @@ func TestQueuedRosterAnswersShareOneStoreAndReadersFollowTheNewest(t *testing.T)
 			} else {
 				release()
 			}
-			testwait.Returns(t, "all roster storage work to end", served.Detached.Wait)
+			testwait.Returns(t, "all roster storage work to end", served.ReadWork.Wait)
 			testwait.Receive(t, "the superseded answer's storage to end", core.RosterStorageStoredForTest(superseded))
 			requireWholeRoster(t, testwait.Receive(t, "the read behind the superseded answer", first), "ses-6")
 			requireWholeRoster(t, testwait.Receive(t, "the read behind the newest answer", second), "ses-6")
@@ -1560,7 +1548,7 @@ func TestAStateReadThatJoinsAFetchAheadReadsTheStoredAnswerOnce(t *testing.T) {
 	testserver.ExpireStoredRoster(t, served)
 	before := sent.StatementCount()
 	joined := startStateRead(served)
-	awaitRosterWaits(t, served, calls, 1)
+	issuestest.AwaitRosterWaits(t, served, calls, 1)
 	release()
 	if got := sreReach(receiveRoster(t, "the state read that joined the fetch ahead to answer", joined)); got != "live ses-sre" {
 		t.Fatalf("the state read that joined the fetch ahead read %s, want that fetch's live ses-sre", got)
@@ -1815,7 +1803,7 @@ func TestAStateReadTakesTheNewestAnswerTheProcessHolds(t *testing.T) {
 			first := start()
 			apitest.AwaitCalls(t, &calls, 1)
 			joined := start()
-			awaitRosterWaits(t, served, &calls, 2)
+			issuestest.AwaitRosterWaits(t, served, &calls, 2)
 			_, other := secondRouteStatusServer(t, served)
 			storeAnswer(t, other, core.BuildRouteRosterForTest([]envoy.Session{
 				{SessionID: "ses-new", Title: "worker", Roles: []string{"sre"}, State: envoy.StateLive},

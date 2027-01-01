@@ -79,6 +79,7 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 	})
 	apitest.RequireAgentWrite(t, "the agent's decisions", decisions, http.StatusCreated)
 	choices := apitest.DecodeBody[apitest.UploadedArtifact](t, decisions).Artifact
+	keptSum := decisionread.TextSum(":::decision{#d1 replaced=\"false\"}\n" + apitest.KeptWords + "\n:::\n")
 	questionBlocks := func(blocks ...string) string {
 		markdown := "# Questions\n"
 		for _, block := range blocks {
@@ -90,7 +91,7 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 	questions := apitest.UploadDocument(t, handler, owner, "questions.md", questionBlocks(
 		"answered", "declined", "resolved", "handed_on", "followed_v1", "followed_v2", "moved_v2", "snoozed")).Artifact
 	rewrites := apitest.UploadDocument(t, handler, owner, "rewrites.md",
-		questionBlocks("rewritten_v1", "rewritten_v2", "instructed_v1", "instructed_v2")).Artifact
+		questionBlocks("rewritten_v2", "instructed_v1", "instructed_v2")).Artifact
 	threads := apitest.UploadDocument(t, handler, owner, "threads.md", "Threads.\n\nA passage the comments quote.\n").Artifact
 	testserver.AwaitSettled(t, tour.Database, removedV1.ID, removedV2.ID, reviewed.ID, plan.ID, premortem.ID, choices.ID, questions.ID, rewrites.ID, threads.ID)
 	question := func(block string) string { return askOfBlock(t, handler, owner+"/asks", questions.ID, block) }
@@ -238,9 +239,11 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 		{"DELETE /api/v2/artifacts/{id}/subscribers/{session_id}", projectNotes.ID, http.StatusAccepted, func(t *testing.T) *httptest.ResponseRecorder {
 			return apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/artifacts/"+projectNotes.ID+"/subscribers/"+tour.SubscribeToDocument(t, projectNotes.ID), nil, "alice")
 		}},
+		{"PUT /api/v2/artifacts/{id}/decisions/{block_id}/state", choices.ID, http.StatusOK,
+			request(http.MethodPut, "/api/v2/artifacts/"+choices.ID+"/decisions/d1/state",
+				map[string]any{"state": "kept", "text_sha256": keptSum})},
 		{"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep", choices.ID, http.StatusOK,
-			request(http.MethodPost, "/api/v1/artifacts/"+choices.ID+"/blocks/d1/keep",
-				map[string]any{"text_sha256": decisionread.TextSum(":::decision{#d1 replaced=\"false\"}\n" + apitest.KeptWords + "\n:::\n")})},
+			request(http.MethodPost, "/api/v1/artifacts/"+choices.ID+"/blocks/d1/keep", map[string]any{"text_sha256": keptSum})},
 		{"POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert", premortem.ID, http.StatusOK,
 			request(http.MethodPost, owner+"/artifacts/"+premortem.Slug+"/premortem-convert", map[string]any{"prevented_by": risks, "dry_run": false})},
 
@@ -275,14 +278,10 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 			request(http.MethodDelete, "/api/v2/asks/"+followedV2+"/followers/"+askFollowerV2, nil)},
 		{"PUT /api/v2/asks/{id}/state", questions.ID, http.StatusOK,
 			request(http.MethodPut, "/api/v2/asks/"+question("moved_v2")+"/state", map[string]any{"state": "answered", "selected": []string{"Postgres"}, "expected_edited_at": nil})},
-		{"PUT /api/v1/me/asks/{id}/snooze", questions.ID, http.StatusOK,
-			request(http.MethodPut, "/api/v1/me/asks/"+snoozed+"/snooze", map[string]any{"snoozed_until": snoozedUntil})},
-		{"DELETE /api/v1/me/asks/{id}/snooze", questions.ID, http.StatusNoContent,
-			request(http.MethodDelete, "/api/v1/me/asks/"+snoozed+"/snooze", nil)},
 		{"PATCH /api/v2/me/marks/{kind}/{id}", questions.ID, http.StatusOK,
 			request(http.MethodPatch, "/api/v2/me/marks/ask/"+snoozed, map[string]any{"snoozed_until": snoozedUntil})},
-		{"POST /api/v1/asks/{id}/rewrites", rewrites.ID, http.StatusAccepted,
-			request(http.MethodPost, "/api/v1/asks/"+rewritten("rewritten_v1")+"/rewrites", nil)},
+		{"PATCH /api/v2/me/marks/{kind}/{id}", questions.ID, http.StatusOK,
+			request(http.MethodPatch, "/api/v2/me/marks/ask/"+snoozed, map[string]any{"snoozed_until": nil})},
 		{"POST /api/v2/asks/{id}/rewrites", rewrites.ID, http.StatusAccepted,
 			request(http.MethodPost, "/api/v2/asks/"+rewritten("rewritten_v2")+"/rewrites", nil)},
 		{"POST /api/v1/asks/{id}/instructed-rewrites", rewrites.ID, http.StatusAccepted,

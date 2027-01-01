@@ -20,6 +20,7 @@ export const CREDENTIAL_ROUTES = [
   ["DELETE", "/api/v1/me/agent-tokens/{id}"],
   ["PATCH", "/api/v1/me/agent-tokens/{id}"],
   ["POST", "/api/v1/signins/{id}/revoke"],
+  ["DELETE", "/api/v2/agent-tokens/{id}"],
   ["DELETE", "/api/v2/credential-grants/{id}"],
   ["PUT", "/api/v2/credential-requests/{id}/state"],
   ["POST", "/api/v2/machine-login-lookups"],
@@ -87,11 +88,6 @@ const BOTH_API_TEXT_FIELDS = [
   ["POST", "/issues/{key}/lenses", ["findings.[]", "verdict"]],
   ["POST", "/issues/{key}/nodes/{id}/findings", ["text"]],
   ["PUT", "/issues/{key}/plans/{id}", ["tasks.[].block_id", "cancellations.[].reason"]],
-  [
-    "PUT",
-    "/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
-    ["attester_block_id", "task_block_id"],
-  ],
   ["POST", "/issues/{key}/result-carries", ["reason"]],
   ["POST", "/issues/{key}/results", ["negative_control", "observed", "run", "surface"]],
   ["POST", "/issues/{key}/risks", ["early_warning", "heading", "prevention"]],
@@ -129,6 +125,12 @@ const OTHER_TEXT_ROUTES: readonly TextRoute[] = [
   ["POST", "/api/v2/artifacts/{id}/rebuilds", "none", ["markdown"]],
   ["POST", "/api/v2/asks/{id}/instructed-rewrites", "none", ["instructions"]],
   ["PUT", "/api/v2/asks/{id}/state", "none", ["reason", "text"]],
+  [
+    "PUT",
+    "/api/v2/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
+    "none",
+    ["attester_block_id", "task_block_id"],
+  ],
   ["PUT", "/api/v2/issues/{key}/state", "none", ["reason"]],
   ["POST", "/api/v2/going-requests", "none", ["words"]],
   ["POST", "/api/v2/going-runs", "none", ["words"]],
@@ -164,6 +166,7 @@ const OTHER_TEXT_ROUTES: readonly TextRoute[] = [
     "none",
     [
       "attempts.[].report.body",
+      "attempts.[].report.notice",
       "attempts.[].report.rating_reason",
       "attempts.[].report.reason",
       "attempts.[].report.summary",
@@ -181,6 +184,7 @@ const OTHER_TEXT_ROUTES: readonly TextRoute[] = [
     "none",
     [
       "attempt.report.body",
+      "attempt.report.notice",
       "attempt.report.rating_reason",
       "attempt.report.reason",
       "attempt.report.summary",

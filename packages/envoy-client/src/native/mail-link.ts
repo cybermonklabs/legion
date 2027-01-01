@@ -230,7 +230,7 @@ export class MailLink {
       if (this.#refused.has(refused)) return;
       this.#refused.add(refused);
     }
-    this.#options.warn(`the role connection has an error: ${natsFailureReason(error)}`);
+    this.#options.warn(`the connection has an error: ${natsFailureReason(error)}`);
   }
 }
 

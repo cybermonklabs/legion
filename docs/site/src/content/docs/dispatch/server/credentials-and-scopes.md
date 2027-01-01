@@ -38,7 +38,7 @@ On a broker that serves the approve capability with the credential-request route
 A machine token that names no person and is of no job, deploy or personless-account grant cannot write, because nobody stands behind the write.
 Dispatch checks that before it compares the session or the project, so that such a caller learns that it can make no write at all.
 
-A decision's Keep (`POST /api/v1/artifacts/{id}/blocks/{block_id}/keep`, and `PUT /api/v2/issues/{key}/decisions/{block_id}/state` with `kept`) needs `approve` because it records that the person agreed with the decision and takes it out of what waits on their review, so a personal token holding `person` alone is refused it too.
+A decision's Keep (`PUT /api/v2/artifacts/{id}/decisions/{block_id}/state` and `PUT /api/v2/issues/{key}/decisions/{block_id}/state`, both with `kept`, and `POST /api/v1/artifacts/{id}/blocks/{block_id}/keep`) needs `approve` because it records that the person agreed with the decision and takes it out of what waits on their review, so a personal token holding `person` alone is refused it too.
 The token of a person's pod cannot answer, decline or hand over an ask, because the pod's agent acts for the person but is not the person deciding.
 It can change the issue's assignee, which moves each ask that names no person.
 
@@ -52,9 +52,14 @@ A poll every N seconds of an issue whose read makes R charged reads costs R × 3
 Use the measured per-poll request count when caches or issue state change it.
 Repeated results reads can exhaust that budget and hold its other callers off GitHub.
 The undo is to end the poll, or to end the read-only token, by its kind.
-The person whose token, sign-in or login it is has to send each of the first three revokes:
+The person whose token, sign-in or login it is has to send each of the first three revokes, but an administrator can revoke any personal token:
 
-- Revoke a personal token with `DELETE /api/v2/me/agent-tokens/{id}`.
+- Revoke a personal token with `DELETE /api/v2/me/agent-tokens/{id}`, or, as a person `DISPATCH_ADMINS` names, anyone's with `DELETE /api/v2/agent-tokens/{id}`.
+  That second route refuses a credential that lists projects, an administrator's own included.
+  The token's owner then sees in Settings who revoked it and when.
+  The read role finds the id by the token's first characters after `dsp_`: `select id, owner, name from agent_tokens where prefix = '<8 characters>'`, and the same on `agent_read_tokens`.
+  A personal token that lists projects cannot make itself one that the second route takes: it makes no writing token without `projects`, and gives a token that lists none no new scope.
+  Both answer `400 PROJECTS_REQUIRED`.
 
 - One the broker narrowed from a person's sign-in: the sign-in's revoke (`DELETE /api/v2/me/signins/{id}`).
 

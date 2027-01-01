@@ -218,7 +218,7 @@ describe("DispatchClient's unkeyed read-only POST", () => {
     const error = await failure(client(fetchImpl, retry, signal).deliveryRank("DSP", input));
 
     expect(sent.map((request) => `${request.method} ${request.url}`)).toEqual(
-      answers.map(() => "POST http://dispatch.test/api/v2/projects/DSP/delivery-rank")
+      answers.map(() => "POST http://dispatch.test/api/v1/projects/DSP/delivery-rank")
     );
     expect(sent.map((request) => request.body)).toEqual(answers.map(() => JSON.stringify(input)));
     for (const request of sent) expect(request.headers).not.toHaveProperty("Idempotency-Key");
@@ -315,7 +315,7 @@ describe("DispatchClient's unkeyed read-only POST", () => {
         status,
       });
       expect(error.message).toStartWith(
-        "POST http://dispatch.test/api/v2/projects/DSP/delivery-rank answered"
+        "POST http://dispatch.test/api/v1/projects/DSP/delivery-rank answered"
       );
     }
   );
@@ -408,6 +408,7 @@ describe("DispatchClient's writes", () => {
       "answerAsk",
       "claimIssue",
       "deleteArtifact",
+      "deleteMessage",
       "followAsk",
       "releaseIssueClaim",
       "reportUnsubscribeRequest",

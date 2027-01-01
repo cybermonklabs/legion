@@ -10,7 +10,7 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 from dispatch_read import DispatchRefused, DispatchUnanswered
 from quality_gate import GATE_RECORD, case_wordings, compare, fold_query, leave_out_queries
@@ -24,7 +24,7 @@ from quality_score_test import answer, request
 from quality_set import REFERENCE_SET_ISSUE, ClassRule, classify, read_set
 from quality_set_test import CLASS_RULE, ISSUE, ITEM, agent, context, data, header, held_out, person, sourced
 from score_set import main
-from stand_in_dispatch import file_id, file_path, file_row
+from stand_in_dispatch import V2Reads, file_id, file_path, file_row
 
 BAD = "issue:ACME-2"
 COMMIT = "a" * 40
@@ -385,6 +385,36 @@ class LeaveOutGateTest(unittest.TestCase):
         self.assertIn("over 1 pairs", out)
         self.assertNotIn("/api/v2/issues/ACME-900", self.client.reads)
 
+    def test_a_judged_gate_reads_every_item_with_the_one_client_made_with_the_read_pace(self):
+        routes = self.client.routes
+        routes[f"/api/v2/issues/{ISSUE}/artifacts"].append(
+            {"kind": "doc", "name": "judge-prompt.md", "id": "parcel-rubric"})
+        routes["/api/v2/artifacts/parcel-rubric"] = {"markdown": PROMPT}
+        routes["/api/v2/comments/c1"] = {"id": "c1", "issue_key": "ACME-50", "created_at": "2026-11-01T00:00:00Z",
+                                         "author": {"kind": "user"}, "body": "a parcel note"}
+        routes["/api/v2/issues/ACME-50"] = {"status": "todo", "title": "Owner"}
+        for (side, mode), path in self.paths.items():
+            self.write_run(path, mode, 2, side, [answer(qid, ITEM, "comment:c1") for qid in self.ids])
+        gateway_token = self.root / "gateway-token"
+        gateway_token.write_text("fixture-token", encoding="utf-8")
+        made = []
+
+        def client(**options):
+            made.append((options.get("pace"), V2Reads(routes)))
+            return made[-1][1]
+
+        with (patch("score_set.ReadOnlyDispatch", client),
+              patch("quality_judge._gateway_grade", return_value=({"grade": 0}, 1)) as grade):
+            self.gate("--read-pace", "3", "--gateway-url", "http://127.0.0.1:1",
+                      "--gateway-token-file", str(gateway_token), no_judge=False)
+        self.assertGreater(grade.call_count, 0)
+        self.assertEqual([pace for pace, _ in made], [3.0])
+        self.assertIn("/api/v2/issues/ACME-50", made[0][1].reads)
+        issue_reads = [parts for parts in map(urlsplit, made[0][1].targets)
+                       if parts.path.startswith("/api/v2/issues/") and "/" not in parts.path[len("/api/v2/issues/"):]]
+        self.assertGreaterEqual(len(issue_reads), 3)
+        self.assertTrue(all(("exclude", "artifacts") in parse_qsl(parts.query) for parts in issue_reads), issue_reads)
+
     def test_v3_gate_judges_the_first_matched_block_from_a_digest(self):
         self.version_three()
         kept = self.tuning[-1]
@@ -595,17 +625,17 @@ class LeaveOutGateTest(unittest.TestCase):
     def test_v3_gate_names_the_default_cases_pin_when_the_artifact_index_cannot_be_read(self):
         self.version_three()
         read = self.client.get
+        for status, why in ((503, "HTTP 503"), (200, "cut short")):
+            def get(path, status=status):
+                if urlsplit(path).path == RULING_INDEX:
+                    raise DispatchUnanswered(path, status, "unavailable")
+                return read(path)
 
-        def get(path):
-            if urlsplit(path).path == RULING_INDEX:
-                raise DispatchUnanswered(path, 503, "unavailable")
-            return read(path)
-
-        with patch.object(self.client, "get", side_effect=get):
-            out, err = self.gate(status=1)
-        self.assertEqual(out, "")
-        self.assertIn(f"{RULING_CASES}: required cases file (HTTP 503)", err)
-        self.assertEqual(self.records, {})
+            with self.subTest(status=status), patch.object(self.client, "get", side_effect=get):
+                out, err = self.gate(status=1)
+                self.assertEqual(out, "")
+                self.assertIn(f"{RULING_CASES}: required cases file ({why})", err)
+                self.assertEqual(self.records, {})
 
     def test_v3_gate_masks_artifact_lookup_input_and_response_before_loading_the_set(self):
         hidden = "SYNTHETIC-900"

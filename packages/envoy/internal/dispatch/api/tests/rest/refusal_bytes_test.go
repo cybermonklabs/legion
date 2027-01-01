@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -566,14 +567,14 @@ func apiArchitectureSourceRefusalRows(t *testing.T, rows apiRefusalRows, databas
 	options.Store = database
 	architecture, _, _ := testserver.NewTestServer(t, options)
 	apitest.CreateTestProject(t, architecture, "CORE")
-	rows.Record(t, "v1/architecture-source-access", "SOURCE_ACCESS", http.StatusConflict,
+	rows.Record(t, "v2/architecture-source-access", "SOURCE_ACCESS", http.StatusConflict,
 		apitest.DispatchRequest(t, architecture, http.MethodPut, apitest.SourcePath("CORE", "legion/missing"), map[string]string{"branch": "main"}, "alice"))
 	testserver.PutSource(t, architecture, "CORE", "legion/arch", "main")
 	sources.Repos["legion/arch"].BranchMissing = true
 	rows.Record(t, "v1/architecture-source-sync-access", "SOURCE_ACCESS", http.StatusConflict,
-		apitest.DispatchRequest(t, architecture, http.MethodPost, apitest.SourcePath("CORE", "legion/arch")+"/sync", nil, "alice"))
+		apitest.DispatchRequest(t, architecture, http.MethodPost, apitest.SourceSyncPath("CORE", "legion/arch"), nil, "alice"))
 	syncKept := func() *httptest.ResponseRecorder {
-		return apitest.KeyedRequest(t, architecture, http.MethodPost, apitest.SourcePath("CORE", "legion/arch")+"/sync", nil, "alice", "fixed-kept-source-sync")
+		return apitest.KeyedRequest(t, architecture, http.MethodPost, apitest.SourceSyncPath("CORE", "legion/arch"), nil, "alice", "fixed-kept-source-sync")
 	}
 	first, again := syncKept(), syncKept()
 	if !apitest.Replayed(again) || again.Body.String() != first.Body.String() {
@@ -591,8 +592,8 @@ func apiArchitectureSourceRefusalRows(t *testing.T, rows apiRefusalRows, databas
 func apiCheckRunRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Store) {
 	t.Helper()
 	rig := testserver.NewSpecResultsRigOn(t, testserver.TestServerOptions{Store: database})
-	rig.Github.CheckRunStatus = http.StatusNotFound
-	rows.Record(t, "v1/result-check-run-not-shown", "CHECK_RUN_NOT_SHOWN", http.StatusForbidden, rig.Post(t, apitest.SpecResultsProject, rig.Token(nil), apitest.PassOf(apitest.BuildCheck)))
+	unrecorded := rig.Token(func(answer *ciphertoken.Introspection) { answer.CI.CheckRunID = "98" })
+	rows.Record(t, "v1/result-check-run-unreadable", "CHECK_RUN_UNREADABLE", http.StatusServiceUnavailable, rig.Post(t, apitest.SpecResultsProject, unrecorded, apitest.PassOf(apitest.BuildCheck)))
 }
 
 func refusalListenerOutage(w http.ResponseWriter) {
@@ -646,9 +647,9 @@ func apiSubscriberRefusalRows(t *testing.T, rows apiRefusalRows, database *store
 	key := testserver.CreateTestIssue(t, subscribers, "TEST", "Remove a subscription")
 	subscription := "notifications.dispatch.issue." + key + ".>"
 	topic.Store(&subscription)
-	removal := apitest.NewDispatchRequest(t, http.MethodDelete, "/api/v1/issues/"+key+"/subscribers/planner", nil, "alice")
+	removal := apitest.NewDispatchRequest(t, http.MethodDelete, "/api/v2/issues/"+key+"/subscribers/planner", nil, "alice")
 	removal.Header.Set(contracts.DispatchWebBuildHeader, apitest.EarlierPageBuild)
-	rows.Record(t, "v1/unsubscribe-earlier-page", "EARLIER_PAGE_REFUSED", http.StatusConflict, serveRefusalRequest(subscribers, removal))
+	rows.Record(t, "v2/unsubscribe-earlier-page", "EARLIER_PAGE_REFUSED", http.StatusConflict, serveRefusalRequest(subscribers, removal))
 	rows.Record(t, "v1/agents-envoy-unavailable", "ENVOY_UNAVAILABLE", http.StatusServiceUnavailable,
 		apitest.DispatchRequest(t, testserver.AgentsHandlerWithStore(t, listener.URL, database), http.MethodGet, "/api/v1/agents", nil, "alice"))
 }

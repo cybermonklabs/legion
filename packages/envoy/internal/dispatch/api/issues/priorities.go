@@ -501,18 +501,6 @@ func priorityChangedQuote(value string) string {
 	return fmt.Sprintf("%q", head)
 }
 
-func (s *Server) deletePriority(w http.ResponseWriter, r *http.Request) {
-	var input core.ActorInput
-	if !s.DecodeOptionalJSON(w, r, &input) {
-		return
-	}
-	actor, ok := s.RequireActor(w, r, input.Actor)
-	if !ok {
-		return
-	}
-	s.deletePriorityAs(w, r, actor)
-}
-
 func (s *Server) deletePriorityAs(w http.ResponseWriter, r *http.Request, actor model.Actor) {
 	id := r.PathValue("id")
 	tx, err := s.Begin(r.Context())

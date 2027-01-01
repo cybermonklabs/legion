@@ -4,9 +4,20 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
+
+const issueChecksAtACut = "At a cut the route reads the checks of the version of the Verification document that was approved by the cut, " +
+	"or of its newest version at the cut where none was approved or where the issue needs no approval of it (a root issue in a project with no gated step), with the results and the retractions recorded by then. It reads nothing from GitHub and writes nothing. " +
+	"So it leaves out the GitHub currency of each check and result, and the result that CI derives (ci-run:...). " +
+	"results=standing keeps the newest result of each check, and each other result that the stored records do not refuse, " +
+	"because which of them counts is a read of the present. " +
+	"At a cut at is 400 " + contracts.DispatchAsOfNotServed + ". An issue made after the cut is 404 ISSUE_NOT_FOUND. " +
+	"A version so read that stores no markdown, no bytes and no hash is refused as GET /api/v2/artifacts/{id}/versions/{number} refuses it: " +
+	"500 FILE_MISSING, or 503 FILE_STORE_UNCONFIGURED where no file store is configured."
 
 var (
 	issueChecksAtRefusal    = apicode.Refusal{Condition: apicode.IssueChecksAtNotCommit, Code: apicode.InvalidQuery}
@@ -17,14 +28,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/checks", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
-		Read:  core.ReadNoHistoryNoted(core.IssueResultsWriteNote),
+		Read:  core.AnswersAtACut(core.ReadNoHistoryNoted(core.IssueResultsWriteNote), issueChecksAtACut),
 		Description: "The checks of the issue's Verification document in document order, each with its attributes " +
 			"(ci_repo, repository applicability for ordinary and CI-derived checks, owner/repo, served as written and absent " +
 			"where the block names none), serves (the references of the statements its " +
 			"block's serves attribute names, each as the block writes it, in the block's order; absent where the block " +
 			"names none), its text - a link's text, never its target, and each dispatch:// address as written - the version " +
 			"its words last changed in and their digest, and results, the results recorded against it from any issue, " +
-			"newest first by insertion time, or created_at for older rows. The result and its recorded event share created_at. " +
+			"newest first by insertion time, or created_at for older rows, then by id, descending. The result and its recorded event share created_at. " +
 			"A read leaves out the results of the issues that its caller does not see; pass_stands is judged on every result, and names its evidence among the results shown. " +
 			"Each check carries compared_with, the commits and " +
 			"branches its results are compared with: for a before_merge check the pull request heads Dispatch holds " +
@@ -67,29 +78,41 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"pass_and_fail; each subject keeps its own state and each result no basis names is unknown for " +
 			"read_failed, except a result of an unreadable linked repository keeps repository_unreadable. " +
 			"For a branch check with no known eligible merge, a failed discovery in a repository used for " +
-			"merge selection leaves every result and pass_stands unknown for read_failed, except that " +
-			"an unreadable linked repository keeps repository_unreadable. An after_merge check gives " +
+			"merge selection leaves its results and pass_stands unknown for read_failed. The exact stored merge can still read " +
+			"at_basis as described below. An unreadable linked repository keeps repository_unreadable. An after_merge check gives " +
 			"compared_nothing read_failed instead of not_merged in this case. An after_merge check scoped " +
 			"with ci_repo uses only its named repository. A default_branch check scoped to the issue's own " +
 			"repository counts only that repository's merges and failed discoveries. " +
-			"With a known merge, only results of a repository whose discovery failed become unknown for " +
-			"read_failed, while other repositories' results and checks with none in the failed repository keep " +
+			"With a known merge, the same exact-result exception applies. Other results of a repository whose discovery failed become " +
+			"unknown for read_failed, while other repositories' results and checks with none in the failed repository keep " +
 			"their answers. For a branch check that does not read a live deploy, a pass and a fail at the newest eligible " +
 			"commit give unknown for pass_and_fail. A supersession replaces the earlier result it names while the later result " +
 			"counts on that branch. A newest unplaced result gives unknown for not_placed. Equally recent candidates without a " +
-			"conflicting verdict give unknown for same_recorded_time. A result left unknown for read_failed by a failed discovery names a linked " +
+			"conflicting verdict give unknown for same_recorded_time. " +
+			"A production or graph check whose when is after_merge or default_branch reads the current deploy of its program, in its ci_repo or else the issue's repository. " +
+			"The program is the one the check names, or else the only program deployed there: with several deployed, pass_stands is unknown for program_not_named, " +
+			"and with none, or with no current deploy of the program, for no_deploy. A deploy that does not hold the required merge gives unknown for deploy_not_merged. " +
+			"Only a result at the deploy's commit, recorded at or after its deploy time, counts, and with none pass_stands is unknown for no_result_from_deploy. " +
+			"pass_stands.deploy names the program, the commit and the deploy time, and not_counted on a result says why it does not count, " +
+			"as one of another build or from before that deploy does not. With at, no deploy is read. " +
+			"A result left unknown for read_failed by a failed discovery names a linked " +
 			"repository in repo only where the result is of that repository and its discovery failed, " +
 			"and names none for the issue's own repository. " +
 			"Where Dispatch holds no GitHub reader, it makes no discovery read, so no discovery fails, and a " +
 			"linked repository it could not read gives no_github_reader in place of repository_unreadable. " +
 			"Each result carries commit_stands " +
-			"(at_basis, other_commit, or unknown with a reason: repository_unreadable, no_github_reader or read_failed). A result whose commit the record took to be of a linked " +
+			"(at_basis, other_commit, or unknown with a reason: repository_unreadable, no_github_reader or read_failed). GitHub's 422 not_available to a compare read, a diff too long to generate, means that the branch does not carry the commit, " +
+			"so the result reads other_commit, and not unknown. A result whose commit the record took to be of a linked " +
 			"repository is decided by that repository: a before_merge one by the pull request heads compared with, and " +
-			"an after_merge or default_branch one by that repository's default branch and required merge. " +
+			"an after_merge or default_branch one by that repository's branches and required merge. " +
+			"An after_merge pass requires a merge that brought the work to the repository's default branch. " +
+			core.AfterMergeCurrencyText +
 			"A linked basis, or an other_commit or unknown answer decided there, names that repository as repo, so a reader can " +
 			"tell it from the issue's own repository, which carries none. The basis of a pull request of a fork's " +
 			"parent that Dispatch read through the fork names the parent as repo, while its commit is the fork's, so a " +
 			"result recorded at that commit stands at it. Each result also carries check_words_moved, " +
+			"true where neither its check_sha256 nor its check_version is the check's now, and the check's block differs from the block recorded at that version " +
+			"in more than its branches attribute, or no block is recorded there, " +
 			"retracted where a retraction stands against it, which makes it no evidence, and supersession where " +
 			"an explanation names an earlier measurement. Both measurements remain readable. A check CI proves carries ci, " +
 			"read from that check run in legacy mode and from Dispatch's CI record in event mode, at the head of each open pull request of " +
@@ -103,7 +126,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"it has no ci member at that head, and a later counted run takes precedence. ci is the read " +
 			"of the open pull request of the highest number among its heads, each subject carries " +
 			"the read at its own head, and a result is derived from the run at each head on every read, standing at " +
-			"the head it was read at. ci_unread is true on a check while its ci, or the read at any of its subjects, " +
+			"the head it was read at. Dispatch stores no such result. Its id is ci-run:<check run id>, with the ids joined by + where runs of several names decide the check, " +
+			"its role is ci, its actor is {kind: github_app, id: <the App's slug>} and its session is empty. run names the run, commit_sha is the head and created_at the run's completion. " +
+			"observed gives the conclusion, the first " + core.RouteDescriptionNumbers.Sprintf("%d", core.CiObservedOutputRunes) + " runes of the output's title and summary, and the run's URL, one per line. The counts are 0, screenshots is empty and there is no event_seq. " +
+			"ci_unread is true on a check while its ci, or the read at any of its subjects, " +
 			"has state unread, whatever pass_stands answers; with at, the CI of that commit counts in each repository, and that of another commit does not. Any " +
 			"other check carries no ci_unread. One selection decides each check at each head, as the check-state settler " +
 			"and the merge bot gate decide it: in legacy mode from the listener's CI record, and in event mode from " +
@@ -197,9 +223,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"404 ISSUE_NOT_FOUND.",
 		Handler:  (&Server{Server: s}).listIssueChecksV2,
 		Resource: "checks", Kind: core.KindCollectionForAPI,
-		Query:       issueChecksV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: issueChecksV2{}},
-		Refusals:    core.DocumentRefusals(core.SelectedPlanRefusals(core.ListRefusals(core.IssueMissingRefusal, issueChecksAtRefusal, issueChecksFormsRefusal)...)...),
+		Query:        issueChecksV2Query{},
+		Shape:        core.RouteShape{Status: http.StatusOK, Response: issueChecksV2{}},
+		AbsentFields: asof.CheckFields("/items/*"),
+		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(core.ListRefusals(core.IssueMissingRefusal, issueChecksAtRefusal, issueChecksFormsRefusal, core.FormNotServedAtACutRefusal,
+			apicode.Refusal{Condition: apicode.FileBytesMissing, Code: apicode.FileMissing},
+			apicode.Refusal{Condition: apicode.FileStoreNotConfigured, Code: apicode.FileStoreUnconfigured})...)...),
 		RefusalForm: core.RefusalProblem,
 	}
 })

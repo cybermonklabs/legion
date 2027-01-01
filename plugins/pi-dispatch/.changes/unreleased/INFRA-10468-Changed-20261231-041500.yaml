@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  `dispatch issue`, `issue-update`, `issue blocker`, `claim`, `delivery-rank` and `next-issue`, and the coverage check that other commands print, ask `/api/v2` in place of
+  `dispatch issue`, `issue-update`, `issue blocker` and `claim` ask `/api/v2` in place of
   `/api/v1`. What they print stays the same, except the code of some refusals: an issue that
   does not exist answers `ISSUE_NOT_FOUND`, and blockers that would close a loop answer
   `ISSUE_CYCLE`.

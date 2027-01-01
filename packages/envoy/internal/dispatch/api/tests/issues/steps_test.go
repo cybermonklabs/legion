@@ -31,6 +31,7 @@ import (
 	apiMoveAccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
@@ -212,7 +213,7 @@ func TestStepsWithholdRosterOnlyConversation(t *testing.T) {
 func checkStepsWithholdPrivateExecutingTeamConversation(t *testing.T) {
 	t.Helper()
 	source := testserver.NewTaskWorkflowRig(t)
-	executor, team, attempt := takeNativeStepFromPrivateTeam(t, source)
+	executor, team, attempt := issuestest.TakeNativeStepFromPrivateTeam(t, source)
 	apitest.SeedSnapshotReader(t, source.Database)
 	const session = "private-executing-team-conversation"
 	const unknown = "unknown-executing-team-conversation"
@@ -1139,7 +1140,7 @@ func issueRecordWrites() []issueRecordWrite {
 		},
 		{
 			name: "the role holders", refusal: "ROLE_HOLDER_FORBIDDEN",
-			path: func(issue string) string { return "/api/v1/issues/" + issue + "/role-holders" },
+			path: func(issue string) string { return "/api/v2/issues/" + issue + "/role-holder-set" },
 			body: func(actor map[string]any) map[string]any { return map[string]any{"holders": holders, "actor": actor} },
 			landed: func(t *testing.T, handler http.Handler, issue string) {
 				t.Helper()
@@ -1154,7 +1155,7 @@ func issueRecordWrites() []issueRecordWrite {
 
 func expectNoRecordWritten(t *testing.T, database *store.Store, write issueRecordWrite, send func() *httptest.ResponseRecorder) {
 	t.Helper()
-	workflow, holders := workflowRows(t, database), countRoleHolders(t, database)
+	workflow, holders := workflowRows(t, database), issuestest.CountRoleHolders(t, database)
 	refused := send()
 	if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusForbidden || code != write.refusal {
 		t.Errorf("%s: status=%d body=%s, want 403 %s", write.name, refused.Code, refused.Body.String(), write.refusal)
@@ -1162,7 +1163,7 @@ func expectNoRecordWritten(t *testing.T, database *store.Store, write issueRecor
 	if after := workflowRows(t, database); after != workflow {
 		t.Errorf("the refused write took the workflow store from %d rows to %d, want none written", workflow, after)
 	}
-	if after := countRoleHolders(t, database); after != holders {
+	if after := issuestest.CountRoleHolders(t, database); after != holders {
 		t.Errorf("the refused write took the role holders from %d rows to %d, want none written", holders, after)
 	}
 }

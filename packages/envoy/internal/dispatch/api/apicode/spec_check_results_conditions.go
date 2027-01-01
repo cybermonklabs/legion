@@ -12,10 +12,10 @@ var (
 	ResultCommitNotTheRuns = Condition{"result commit is not the run's"}
 	// RunRepositoryNotTheProjects is a run of a repository that is not the project's default one.
 	RunRepositoryNotTheProjects = Condition{"run repository is not the project's default"}
-	// CheckRunOfAnotherCommit is a token whose check run GitHub names at another commit.
+	// CheckRunOfAnotherCommit is a token whose check run Dispatch recorded at another commit.
 	CheckRunOfAnotherCommit = Condition{"check run is of another commit than the run's"}
-	// CheckRunUnshown is a check run whose read GitHub answers 403 or 404.
-	CheckRunUnshown = Condition{"check run not shown to the App"}
+	// CheckRunUnrecorded is a token whose check run Dispatch holds no readable record of.
+	CheckRunUnrecorded = Condition{"check run has no readable record"}
 	// SpecFilesProblematic is a commit whose spec files the graph logic refuses.
 	SpecFilesProblematic = Condition{"spec files hold problems"}
 	// CheckNotInSpecFiles is a check the spec files at the run's commit do not hold.

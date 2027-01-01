@@ -5,8 +5,24 @@ import (
 
 	"fmt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
+
+func (s *Server) eventLogEnd(ctx context.Context) (int64, error) {
+	through, err := s.SinceHorizon(asof.WithoutCut(ctx), core.ReferencesSinceWait)
+	if err != nil {
+		return 0, err
+	}
+	if _, atCut := asof.CutFrom(ctx); !atCut {
+		return through, nil
+	}
+	newest, err := s.newestEventIDAtTheCut(ctx)
+	if err != nil {
+		return 0, err
+	}
+	return min(through, newest), nil
+}
 
 func (s *Server) newestEventIDAtTheCut(ctx context.Context) (int64, error) {
 	var newest *int64

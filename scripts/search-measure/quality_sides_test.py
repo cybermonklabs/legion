@@ -13,6 +13,7 @@ import threading
 import unittest
 import uuid
 from collections import Counter, namedtuple
+from concurrent.futures import Future
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -21,7 +22,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from unittest.mock import patch
 
-from dispatch_read import DispatchRefused
+from dispatch_read import DispatchRefused, DispatchUnanswered
 from measure_test import FakeClock
 from quality_dispatch import ItemReads
 from quality_gate import DRY_RECORD, GATE_RECORD
@@ -158,6 +159,7 @@ class Site:
                 "client": headers.get("User-Agent"), "shape": shape, "fallback_reason": fallback, "steps": steps,
                 "embedder": EMBEDDER, "pipeline_version": self.pipeline}))
         body["items"] = [hit(key) for key in self.results(text, keywords, arms)]
+        body["total"] = len(body["items"])
         if self.search_ids:
             body["search_id"] = search_id
         if self.after_search is not None:
@@ -386,6 +388,20 @@ class PairedRunTest(SidesTest):
                     for line in read_saved_run(self.root / "unavailable.gz").lines]
         self.assertEqual(statuses.count([503, 503]), 1)
         self.assertEqual(statuses.count([200]), len(self.ids) - 1)
+
+    def test_a_search_through_dispatch_proxy_that_says_the_program_is_wrong_ends_the_run_at_its_first_answer(self):
+        environment = self.proxy()
+        for status, code in ((404, "NO_ROUTE"), (400, "QUERY_KEY_UNKNOWN")):
+            with self.subTest(code=code):
+                self.site.arrivals.clear()
+                self.site.proxy_fault = lambda path, _query: (
+                    (status, problem(status, code)) if path == RESULTS else None)
+                out = self.root / f"{code}.gz"
+                with environment:
+                    _, err = self.run_command(out=out, bearer=False, status=1)
+                self.assertRegex(err, r"^search row 1 query \S+: invalid response\n$")
+                self.assertEqual([path for _, path, _ in self.site.arrivals].count(RESULTS), 1)
+                self.assertFalse(out.exists())
 
     def test_a_run_without_a_bearer_file_goes_through_dispatch_proxy_and_reads_healthz_from_the_server(self):
         with self.proxy():
@@ -651,6 +667,15 @@ class GateSidesTest(SidesTest):
         means = self.means(DRY_RECORD, DRY_ISSUE)
         self.assertLess(means["full"]["failed_as_misses"], 0)
         self.assertEqual(means["keywords_only"]["failed_as_misses"], 0.0)
+
+    def test_a_dry_run_that_records_on_the_change_issue_checks_and_lists_it_once(self):
+        paths = self.paired_runs()
+        self.client.reads.clear()
+        self.gate(paths, "--dry-run", "--record-issue", CHANGE, "--mark", ARMS_MARK, "--no-mark", NO_MARK)
+        self.assertEqual([self.client.reads.count(f"/api/v2/issues/{CHANGE}{part}") for part in ("", "/artifacts")],
+                         [1, 1])
+        self.assertIn((CHANGE, DRY_RECORD), self.records)
+        self.assertNotIn((CHANGE, GATE_RECORD), self.records)
 
     def test_rerank_records_pass_with_a_step_mark_and_list_the_queries_without_its_sign(self):
         outcomes = {self.text(self.ids[0]): "timed_out", self.text(self.ids[1]): None}
@@ -950,17 +975,18 @@ class MarkStateTest(unittest.TestCase):
 
 class GoneTest(unittest.TestCase):
     def test_an_item_is_gone_when_dispatch_no_longer_returns_it(self):
+        issue = "/api/v2/issues/ACME-{}?exclude=artifacts".format
+
         class Client:
             base = "https://example.invalid"
             answers = {
-                "/api/v2/issues/ACME-1": {"key": "ACME-1", "deleted_at": None},
+                issue(1): {"key": "ACME-1", "deleted_at": None},
                 "/api/v2/comments/c1": {"id": "c1", "deleted_at": None},
                 "/api/v2/comments/c2": {"id": "c2", "deleted_at": "2026-12-01T00:00:00Z"},
                 "/api/v2/messages/m1": {"id": "m0", "replies": []},
-                "/api/v2/issues/ACME-2": (403, None), "/api/v2/issues/ACME-3": (404, "ISSUE_NOT_FOUND"),
-                "/api/v2/issues/ACME-4": (410, "ARTIFACT_DELETED"), "/api/v2/issues/ACME-5": (404, "NO_ROUTE"),
-                "/api/v2/issues/ACME-6": (500, "INTERNAL"), "/api/v2/issues/ACME-7": (410, "PAGE_TOKEN_EXPIRED"),
-                "/api/v2/issues/ACME-8": (410, None),
+                issue(2): (403, None), issue(3): (404, "ISSUE_NOT_FOUND"), issue(4): (410, "ARTIFACT_DELETED"),
+                issue(5): (404, "NO_ROUTE"), issue(6): (500, "INTERNAL"), issue(7): (410, "PAGE_TOKEN_EXPIRED"),
+                issue(8): (410, None),
             }
 
             def get(self, path):
@@ -995,15 +1021,16 @@ class GoneTest(unittest.TestCase):
             def get(self, path):
                 with self.lock:
                     self.reads.append(path)
-                if path.endswith("ACME-6"):
+                if path.endswith("ACME-6?exclude=artifacts"):
                     raise DispatchRefused(500, "refused")
-                return {"key": path.rsplit("/", 1)[1], "created_at": "2026-11-01T00:00:00Z"}
+                return {"key": urlsplit(path).path.rsplit("/", 1)[1], "created_at": "2026-11-01T00:00:00Z"}
 
         client = Client()
         items = ItemReads(client, Path(self.enterContext(tempfile.TemporaryDirectory())))
         keys = [f"issue:ACME-{n}" for n in range(1, 7)]
         items.prefetch([*keys, *keys])
-        self.assertEqual(sorted(client.reads), [f"/api/v2/issues/{key.split(':')[1]}" for key in keys])
+        self.assertEqual(sorted(client.reads), [f"/api/v2/issues/{key.split(':')[1]}?exclude=artifacts"
+                                                for key in keys])
         self.assertEqual([items.gone(key) for key in keys[:5]], [None] * 5)
         self.assertEqual(len(client.reads), 6)
         with self.assertRaises(DispatchRefused):
@@ -1026,7 +1053,7 @@ class GoneTest(unittest.TestCase):
                 threading.Event().wait(0.05)
                 with self.lock:
                     self.active -= 1
-                return {"key": path.rsplit("/", 1)[1], "created_at": "2026-11-01T00:00:00Z"}
+                return {"key": urlsplit(path).path.rsplit("/", 1)[1], "created_at": "2026-11-01T00:00:00Z"}
 
         keys = [f"issue:ACME-{n}" for n in range(1, 7)]
         for pace in (3.0, 0.0):
@@ -1035,12 +1062,122 @@ class GoneTest(unittest.TestCase):
                 ItemReads(client, Path(self.enterContext(tempfile.TemporaryDirectory()))).prefetch(keys)
                 if pace:
                     self.assertEqual(client.most, 1)
-                    self.assertEqual(client.reads, [f"/api/v2/issues/{key.split(':')[1]}" for key in keys])
+                    self.assertEqual(client.reads, [f"/api/v2/issues/{key.split(':')[1]}?exclude=artifacts"
+                                                    for key in keys])
                 else:
                     self.assertGreater(client.most, 1)
 
+    def test_one_run_reads_each_item_path_once_with_refusals_and_threads(self):
+        class Client:
+            base = "https://example.invalid"
+
+            def __init__(self):
+                self.reads, self.lock = [], threading.Lock()
+
+            def get(self, path):
+                with self.lock:
+                    self.reads.append(path)
+                threading.Event().wait(0.05)
+                refusals = {"/api/v2/issues/ACME-404?exclude=artifacts": (404, "ISSUE_NOT_FOUND"),
+                            "/api/v2/issues/ACME-410?exclude=artifacts": (410, "ARTIFACT_DELETED")}
+                if path in refusals:
+                    raise DispatchRefused(refusals[path][0], "refused", refusals[path][1])
+                return {"key": "ACME-50", "status": "todo", "title": "Owner"}
+
+        client = Client()
+        items = ItemReads(client, Path(self.enterContext(tempfile.TemporaryDirectory())))
+        for key, reason in (("issue:ACME-404", "not found"), ("issue:ACME-410", "deleted")):
+            with self.subTest(key=key):
+                self.assertEqual(items.gone(key), reason)
+                self.assertIsNone(items.metadata(key).created_at)
+                self.assertIsNone(items.text(key))
+        titles = []
+        threads = [threading.Thread(target=lambda: titles.append(items._issue_title("ACME-50"))) for _ in range(4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(titles, ["ACME-50 [todo]: Owner"] * 4)
+        self.assertEqual(client.reads, [f"/api/v2/issues/{key}?exclude=artifacts"
+                                        for key in ("ACME-404", "ACME-410", "ACME-50")])
+
+    def test_threads_waiting_for_one_read_share_its_failure_and_the_next_caller_reads_again(self):
+        waiting, everyone = [], threading.Event()
+
+        class Counted(Future):
+            def exception(self, timeout=None):
+                if not self.done():
+                    waiting.append(self)
+                    if len(waiting) == 3:
+                        everyone.set()
+                return super().exception(timeout)
+
+        class Client:
+            base = "https://example.invalid"
+
+            def __init__(self):
+                self.reads = []
+
+            def get(self, path):
+                self.reads.append(path)
+                everyone.wait(5)
+                raise DispatchUnanswered(path, 503, "busy")
+
+        client = Client()
+        items = ItemReads(client, Path(self.enterContext(tempfile.TemporaryDirectory())))
+        failures, lock = [], threading.Lock()
+
+        def ask():
+            try:
+                items._issue_title("ACME-50")
+            except DispatchUnanswered as error:
+                with lock:
+                    failures.append(error.status)
+
+        with patch("quality_dispatch.Future", Counted):
+            threads = [threading.Thread(target=ask) for _ in range(4)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+        self.assertTrue(everyone.is_set())
+        self.assertEqual(failures, [503] * 4)
+        self.assertEqual(client.reads, ["/api/v2/issues/ACME-50?exclude=artifacts"])
+        with self.assertRaises(DispatchUnanswered):
+            items._issue_title("ACME-50")
+        self.assertEqual(client.reads, ["/api/v2/issues/ACME-50?exclude=artifacts"] * 2)
+
+    def test_a_refusal_is_kept_only_when_it_says_the_item_is_unavailable(self):
+        class Client:
+            base = "https://example.invalid"
+
+            def __init__(self, status, code):
+                self.status, self.code, self.reads = status, code, 0
+
+            def get(self, path):
+                self.reads += 1
+                raise DispatchRefused(self.status, "refused", self.code)
+
+        for status, code, reads in ((403, None, 1), (404, "ISSUE_NOT_FOUND", 1), (410, "ARTIFACT_DELETED", 1),
+                                    (404, "NO_ROUTE", 2), (410, "PAGE_TOKEN_EXPIRED", 2), (500, "INTERNAL", 2)):
+            with self.subTest(status=status, code=code):
+                client = Client(status, code)
+                items = ItemReads(client, Path(self.enterContext(tempfile.TemporaryDirectory())))
+                for _ in range(2):
+                    with self.assertRaises(DispatchRefused) as refused:
+                        items._row("/api/v2/issues/ACME-1")
+                    self.assertEqual((refused.exception.status, refused.exception.code), (status, code))
+                self.assertEqual(client.reads, reads)
+
 
 class ReadPaceTest(unittest.TestCase):
+    def commands(self):
+        paths = [str(Path(self.enterContext(tempfile.TemporaryDirectory())) / name) for name in "abcd"]
+        return (["outcome", "--later-full", paths[0], "--later-keywords", paths[1], "--model-under-test", "none"],
+                ["gate", "--dry-run", "--issue", CHANGE, "--record-issue", DRY_ISSUE, "--commit", "a" * 40,
+                 "--aim", "short", "--main-full", paths[0], "--main-keywords", paths[1], "--change-full", paths[2],
+                 "--change-keywords", paths[3], "--no-mark", "a test", "--model-under-test", "none"])
+
     def test_read_pace_reaches_the_client_of_gate_and_outcome(self):
         made = []
 
@@ -1048,17 +1185,22 @@ class ReadPaceTest(unittest.TestCase):
             made.append(options.get("pace"))
             raise RuntimeError("no Dispatch in this test")
 
-        paths = [str(Path(self.enterContext(tempfile.TemporaryDirectory())) / name) for name in "abcd"]
-        commands = (["outcome", "--later-full", paths[0], "--later-keywords", paths[1], "--model-under-test", "none"],
-                    ["gate", "--dry-run", "--issue", CHANGE, "--record-issue", DRY_ISSUE, "--commit", "a" * 40,
-                     "--aim", "short", "--main-full", paths[0], "--main-keywords", paths[1], "--change-full", paths[2],
-                     "--change-keywords", paths[3], "--no-mark", "a test", "--model-under-test", "none"])
         with patch("score_set.ReadOnlyDispatch", client), redirect_stderr(io.StringIO()):
-            for command in commands:
+            for command in self.commands():
                 with self.subTest(command=command[0]):
                     made.clear()
                     self.assertEqual(main([*command, "--read-pace", "3"]), 1)
                     self.assertEqual(made[:1], [3.0])
+
+    def test_read_pace_must_be_finite_nonnegative_seconds(self):
+        made = []
+        with patch("score_set.ReadOnlyDispatch", lambda **options: made.append(options)):
+            for command in self.commands():
+                for pace in ("-3", "nan", "inf"):
+                    with self.subTest(command=command[0], pace=pace), redirect_stderr(io.StringIO()) as stderr:
+                        self.assertEqual(main([*command, "--read-pace", pace]), 1)
+                        self.assertIn("--read-pace", stderr.getvalue())
+        self.assertEqual(made, [])
 
 
 if __name__ == "__main__":

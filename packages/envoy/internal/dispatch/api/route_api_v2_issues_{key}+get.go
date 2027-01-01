@@ -3,7 +3,6 @@ package api
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
@@ -13,7 +12,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
-		Read:  core.ReadNoHistory,
+		Read:  core.AnswersAtACut(core.ReadNoHistory, apiissues.IssueReadAtACutText),
 		Judge: &core.JudgeAdmission{Queries: []string{"", "exclude=artifacts"}},
 		Description: "Read one issue: its own fields, and artifacts, its documents, files and images in " +
 			"creation order as GET /api/v2/issues/{key}/artifacts lists them. exclude=artifacts leaves artifacts " +
@@ -41,6 +40,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"claim is in, read from the Envoy listener, each null where there is none; where the listener did not " +
 			"answer, a route's route_status is unknown with route_status_reason unreachable or refilling, a session " +
 			"holder's holder_state is unknown, and route_holder, last_seen and takeable_at are null; " +
+			"a route whose holder the caller may not see reads no_holder, and where they may not see the session that " +
+			"holds the claim, last_seen is null, holder_state is gone and takeable_at is now if the claim can be taken " +
+			"now, and else holder_state is unknown; " +
 			"referenced_by_count, how many references to it stand; pull_request, one pull request that Dispatch " +
 			"attributes to it, as {repo, number, state, url}: the open one with the highest number, else the one that " +
 			"merged last, else the closed one with the highest number, left out when it has none (GET " +
@@ -54,7 +56,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"its Legion state from what the Legion intake recorded of the daemon of its project, the body a " +
 			"/ws/live legion_issue view of it carries. In legion, configured is whether that project names a Legion " +
 			"daemon, state is null where the daemon does not record the issue, waiting_on in the shape GET " +
-			"/api/v1/issues/{key}/legion answers it, read is the newest read of the daemon " +
+			"/api/v1/issues/{key}/legion answers it, read is the newest read of the daemon, " +
+			"for a caller who does not see every project the newest one about projects they see, " +
 			"or null where none was recorded, and runs_revision counts the tuples of its runs, 0 with no " +
 			"run, and grows with each write of a run that stores something new. A project that names no daemon is not " +
 			"refused: its issue answers configured false, state null and read null. 404 ISSUE_NOT_FOUND for an issue " +
@@ -78,14 +81,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"includes cancelled_close_seq from its latest close event. This read does not query documents, versions, asks, " +
 			"comments or children. If Dispatch-Trees: 1 is set " +
 			"and the components attachment has mode none, the response also has the stored reason tree in " +
-			"components_reason_tree. The Legion daemon uses exclude=artifacts for its IssueRow read. This route " +
-			"does not read at a past cut. A read-only token that carries a cut receives 403 " +
-			contracts.DispatchAsOfTokenNotServed + ". This route rejects undeclared query keys with 400 QUERY_KEY_UNKNOWN " +
+			"components_reason_tree. The Legion daemon uses exclude=artifacts for its IssueRow read. This route rejects undeclared query keys with 400 QUERY_KEY_UNKNOWN " +
 			"before any issue lookup. A server that predates exclude names that key in the refusal.",
 		Handler:  (&server{Server: s}).getIssueV2,
 		Resource: "issues", Kind: core.KindItemForAPI, Key: "{key}",
-		Query:    apiissues.IssueReadV2Query{},
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: apiissues.IssueReadV2{}},
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.IssueMissingRefusal},
+		Query:        apiissues.IssueReadV2Query{},
+		Shape:        core.RouteShape{Status: http.StatusOK, Response: apiissues.IssueReadV2{}},
+		AbsentFields: apiissues.IssueReadAbsentFields(),
+		Refusals:     []apicode.Refusal{core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.FormNotServedAtACutRefusal},
 	}
 })

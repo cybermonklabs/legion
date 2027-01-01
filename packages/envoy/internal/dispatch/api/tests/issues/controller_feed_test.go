@@ -308,7 +308,7 @@ func TestDispatchWritesOneControllerFeedPerAffectedProjectForEachCreationCloseAn
 	}
 
 	since = newestEventID(t, database)
-	priority("a deletion", http.MethodDelete, "/api/v1/priorities/board", nil, http.StatusNoContent)
+	priority("a deletion", http.MethodDelete, "/api/v2/priorities/board", nil, http.StatusNoContent)
 	deleted := requireOneFeedEach(t, database, "a priority deletion", since, "priority.updated", priorityWrite(), "priority", servingProjects)
 	requirePriorityChange(t, "a priority deletion", deleted, "deleted", "false", "true")
 
@@ -395,7 +395,7 @@ func TestAFeedToAnotherProjectAndACreateInItCommitAtOnce(t *testing.T) {
 		}
 		written <- err
 	}()
-	if answer, early := storetest.WaitForQueuedBehind(t, made, write.Conn().PgConn().PID(), written); early {
+	if answer, early := storetest.WaitForQueuedBehind(t, made, store.BackendPID(write), written); early {
 		t.Fatalf("the write ended before the create committed, without waiting for TEAM's row: %v", answer)
 	}
 	if err := made.Commit(ctx); err != nil {

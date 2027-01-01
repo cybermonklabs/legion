@@ -20,10 +20,10 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
 const uploadFilePart = "file"
@@ -434,7 +434,7 @@ func (d *v2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 	declared := core.MembersDeclaredBy(d.bodyType)
 	var ignored []string
 	for name := range form.Value {
-		if _, ok := declared[name]; !ok {
+		if _, ok := declared[name]; !ok && name != contracts.DispatchUploadSourceField {
 			ignored = append(ignored, name)
 		}
 	}
@@ -465,7 +465,10 @@ func (d *v2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 	if err != nil {
 		return fmt.Errorf("read an upload's spooled file: %w", err)
 	}
-	decoded.File = &core.UploadFile{Name: files[0].Filename, ContentType: files[0].Header.Get("Content-Type"), Content: content}
+	decoded.File = &core.UploadFile{
+		Name: files[0].Filename, ContentType: files[0].Header.Get("Content-Type"), Content: content,
+		FilePicker: core.MarksFilePicker(form),
+	}
 	return nil
 }
 
@@ -488,16 +491,10 @@ func decodeUploadForm(typ reflect.Type, values map[string][]string) (any, error)
 }
 
 func uploadFields(typ reflect.Type, values map[string][]string) ([]byte, error) {
+	members := map[string]reflect.Type{}
+	core.EachDeclaredMember(typ, func(name string, member reflect.Type) { members[name] = member })
 	object := map[string]json.RawMessage{}
-	for index := range typ.NumField() {
-		field := typ.Field(index)
-		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
-		if !apiform.OnWire(field) || name == "-" {
-			continue
-		}
-		if name == "" {
-			name = field.Name
-		}
+	for _, name := range slices.Sorted(maps.Keys(members)) {
 		given, ok := values[name]
 		if !ok {
 			continue
@@ -505,7 +502,7 @@ func uploadFields(typ reflect.Type, values map[string][]string) ([]byte, error) 
 		if len(given) != 1 {
 			return nil, core.Errorf(apicode.InvalidBody, "the upload's field %s is given %d times; it takes one value", name, len(given))
 		}
-		member := field.Type
+		member := members[name]
 		if member.Kind() == reflect.Pointer {
 			member = member.Elem()
 		}

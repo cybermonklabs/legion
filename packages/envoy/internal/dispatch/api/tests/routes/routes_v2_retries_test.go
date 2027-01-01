@@ -161,12 +161,20 @@ func TestV2Retries(t *testing.T) {
 		if relayed := approvals(); relayed != 0 {
 			t.Fatalf("the approval its approver already made was relayed %d times, want never", relayed)
 		}
+		withScopes := decide
+		withScopes.Body = map[string]any{"state": "approved", "code": "ABCD-1234", "scopes": []string{"person"}}
+		if named := tour.Send(t, route, withScopes, ""); named.Code != http.StatusOK {
+			t.Fatalf("the approval with scopes of a request its approver approved: %d %s, want the broker's answer relayed", named.Code, named.Body.String())
+		}
+		if relayed := approvals(); relayed != 1 {
+			t.Fatalf("the approval with scopes was relayed %d times, want once: the lookup does not say which scopes were approved", relayed)
+		}
 		decide.As = bob
 		if other := tour.Send(t, route, decide, ""); other.Code != http.StatusOK {
 			t.Fatalf("bob's approval of alice's request: %d %s, want the broker's answer relayed", other.Code, other.Body.String())
 		}
-		if relayed := approvals(); relayed != 1 {
-			t.Fatalf("bob's approval was relayed %d times, want once: he is not the request's approver", relayed)
+		if relayed := approvals(); relayed != 2 {
+			t.Fatalf("the approvals were relayed %d times after bob's, want his too: he is not the request's approver", relayed)
 		}
 	})
 
@@ -184,6 +192,12 @@ func TestV2Retries(t *testing.T) {
 			return testserver.TourRequest{Path: map[string]string{"id": tour.Comment(t, tour.Issue(t)), "session_id": apitest.TourSession}, As: alice}, bob
 		}},
 		{"an architecture source by any caller", "/projects/{key}/architecture-sources/{owner}/{repo}", func(t *testing.T) (testserver.TourRequest, testserver.TourCaller) {
+			owner, name, _ := strings.Cut(tour.ArchitectureRepo(t), "/")
+			return testserver.TourRequest{
+				Path: map[string]string{"key": tour.Project(t), "owner": owner, "repo": name}, Body: map[string]any{"branch": "main"}, As: alice,
+			}, bob
+		}},
+		{"a spec source by any caller", "/projects/{key}/spec-sources/{owner}/{repo}", func(t *testing.T) (testserver.TourRequest, testserver.TourCaller) {
 			owner, name, _ := strings.Cut(tour.ArchitectureRepo(t), "/")
 			return testserver.TourRequest{
 				Path: map[string]string{"key": tour.Project(t), "owner": owner, "repo": name}, Body: map[string]any{"branch": "main"}, As: alice,
@@ -207,6 +221,12 @@ func TestV2Retries(t *testing.T) {
 			block, sum := tour.Decision(t, issue)
 			return testserver.TourRequest{
 				Path: map[string]string{"key": issue.Key, "block_id": block}, Body: map[string]any{"state": "kept", "text_sha256": sum}, As: alice,
+			}, alice
+		}},
+		{"a document's decision's keep by the person who kept it", "/artifacts/{id}/decisions/{block_id}/state", func(t *testing.T) (testserver.TourRequest, testserver.TourCaller) {
+			document, block, sum := tour.DocumentDecision(t, tour.Issue(t))
+			return testserver.TourRequest{
+				Path: map[string]string{"id": document, "block_id": block}, Body: map[string]any{"state": "kept", "text_sha256": sum}, As: alice,
 			}, alice
 		}},
 		{"a result's retraction by the caller who retracted it", "/results/{id}/state", func(t *testing.T) (testserver.TourRequest, testserver.TourCaller) {

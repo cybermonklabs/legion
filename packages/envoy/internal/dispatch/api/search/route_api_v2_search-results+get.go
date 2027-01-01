@@ -3,15 +3,20 @@ package search
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
+
+const requiredBySearchHit = "The web app's command bar and reference picker draw each hit from it, and every hit of an answer at the present has it."
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/search-results", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight:       core.SightFilteredForAPI,
-		Read:        s.DeclaredRead("GET /api/v1/search/results"),
+		Sight: core.SightFilteredForAPI,
+		Read: core.AnswersAtACut(s.DeclaredRead("GET /api/v1/search/results"), asOfSearchAtACut+
+			" At a cut to and a second project are each 400 "+contracts.DispatchAsOfNotServed+"."),
 		Description: searchResultsV2Description,
 		Handler:     (&Server{Server: s}).searchResultsV2,
 		Resource:    "search-results", Kind: core.KindCollectionForAPI,
@@ -26,6 +31,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		List: core.ListBoundsForAPI{Default: core.SearchDefaultLimit, Max: searchMaxLimit},
 		Refusals: core.ListRefusals(core.QueryProjectMalformedRefusal, numberProjectMalformedRefusal, core.IssueStatusInvalidRefusal,
 			searchAuthorInvalidRefusal, core.ValuePastBoundRefusal, searchTimedOutRefusal, searchBusyRefusal,
+			core.FormNotServedAtACutRefusal, searchNotFilledRefusal,
 			apicode.Refusal{Condition: apicode.SearchResultsQueryInvalid, Code: apicode.InvalidQuery}),
+		AbsentFields: asof.StillRequiring(requiredBySearchHit, asof.SearchFields("/items/*"), "/items/*/href", "/items/*/snippet"),
 	}
 })

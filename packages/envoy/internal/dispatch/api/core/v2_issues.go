@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -102,7 +102,10 @@ var IssueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"its route's reach (route_status, route_holder, "+
 	"route_status_reason), closed_at, null while it is open, open_asks, how many open asks it has, and progress "+
 	"{tasks, children}, tasks and children each null when it has none. To its reader a row's parent is null where "+
-	"the reader may not see it, so the row reads as a root; blocked_by and needs list only the blockers the reader may "+
+	"the reader may not see it, so the row reads as a root; its route reads no_holder where the reader may not see "+
+	"the session that it reaches, which route_status= reads alike; of such a session that holds its claim, last_seen "+
+	"is null, holder_state is gone and takeable_at is now if the claim can be taken now, and else holder_state is "+
+	"unknown; blocked_by and needs list only the blockers the reader may "+
 	"see; progress counts only the children it may see; resolved_priority is the priority the row resolves to "+
 	"whatever project the issue it comes from, or any issue between, is in, which priority= reads alike, and "+
 	"priority_from is null where the reader may not see the project of the issue it names; and advances lists no "+
@@ -124,9 +127,7 @@ var IssueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	IssuePriorityFields, MaxListLimitForAPI, MaxListLimitForAPI, MaxListLimitForAPI, MaxListLimitForAPI, MaxListLimitForAPI, 2*MaxListLimitForAPI,
 	MaxListLimitForAPI, DefaultListLimitForAPI)
 
-const IssueListTotalText = " total counting every readable issue the filters match (null under changed_after). This " +
-	"route does not read at a past cut: it refuses an undeclared query key, as_of among them, with 400 " +
-	"QUERY_KEY_UNKNOWN, and a read-only token that carries a cut with 403 " + contracts.DispatchAsOfTokenNotServed + "."
+const IssueListTotalText = " total counting every readable issue the filters match (null under changed_after)."
 
 const IssueListContinuationText = " continuation=true on a first page keeps the keys of the whole filtered list in its order for 15 minutes and " +
 	`answers Link: <...>; rel="next" where rows stay after the page; a first page without it, or one that holds ` +
@@ -318,6 +319,16 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	filterSet.ChangedAfter = filters.ChangedAfter != nil
 	if !steps && filterSet.Key && len(keySet) == 0 && !filterSet.ChangedAfter {
 		WriteJSON(w, http.StatusOK, newIssueListPageV2(nil, 0, filters.PageQuery))
+		return
+	}
+	if cut, atCut := asof.CutFrom(r.Context()); atCut {
+		shared := []any{
+			projects, statuses, parent, store.MicrosecondCeiling(filters.UpdatedFrom), labels, open, priorities, unsetPriority,
+			store.MicrosecondCeiling(filters.ClosedFrom), store.MicrosecondCeiling(filters.ClosedTo),
+			advances, noAdvances, anyAdvances, filters.Moved, filters.Own, labelsFrom, labelsTo,
+			store.MicrosecondCeiling(filters.UpdatedTo), viewerArg,
+		}
+		s.answerIssueListV2AtCut(w, r, cut, order, shared, keySet, filters.PageQuery)
 		return
 	}
 	noProjectSeen := false

@@ -637,12 +637,13 @@ func TestTheJudgeIsRefusedEveryOtherQueryOfItsV2Reads(t *testing.T) {
 		{issuePath, "?exclude=artifacts&include=legion", served},
 		{issuePath, "?exclude=artifacts&%69nclude=legion", served},
 		{issuePath, "?include=", malformed},
-		{issuePath, "?as_of=2026-01-01T00:00:00Z", malformed},
+		{issuePath, "?as_of=2026-01-01T00:00:00Z", http.StatusNotFound},
+		{issuePath, "?as_of=no-time", malformed},
 		{askPath, "?session=example-reader", served},
 		{askPath, "?include=thread", served},
 		{askPath, "?include=mark", http.StatusForbidden},
 		{askPath, "?include=thread,mark", http.StatusForbidden},
-		{askPath, "?as_of=2026-01-01T00:00:00Z", malformed},
+		{askPath, "?as_of=2026-01-01T00:00:00Z", http.StatusNotFound},
 		{askPath, "?as_of=no-time", malformed},
 	} {
 		target := row.path + row.query

@@ -45,6 +45,7 @@ go_test(
     srcs = [
         "checkvalue_test.go",
         "configuration_test.go",
+        "confirmed_version_test.go",
         "containers_test.go",
         "current_test.go",
         "duplicate_name_test.go",

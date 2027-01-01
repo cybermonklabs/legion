@@ -125,6 +125,22 @@ func approveVersion(t *testing.T, p *dispatchProcess, login, artifactID string, 
 	}
 }
 
+func execPastDeadlocks(t *testing.T, database *store.Store, statement string, args ...any) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	for {
+		_, err := database.Pool.Exec(ctx, statement, args...)
+		if store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) {
+			t.Logf("sending again a statement that lost a deadlock to a server's own work: %v", err)
+			continue
+		}
+		if err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+		return
+	}
+}
+
 func seedFileUnderRoleName(t *testing.T, database *store.Store, issueKey, name, contentType string, content []byte) string {
 	t.Helper()
 	ctx := context.Background()
@@ -136,12 +152,10 @@ func seedFileUnderRoleName(t *testing.T, database *store.Store, issueKey, name, 
 		t.Fatalf("store %s on %s as a file: %v", name, issueKey, err)
 	}
 	sum := sha256.Sum256(content)
-	if _, err := database.Pool.Exec(ctx, `
+	execPastDeadlocks(t, database, `
 		insert into artifact_versions (artifact_id, number, content, mime, size, sha256, authors)
 		values ($1::uuid, 1, $2, $3, $4, $5, jsonb_build_array(jsonb_build_object('kind', 'user', 'id', $6::text)))`,
-		id, content, contentType, len(content), hex.EncodeToString(sum[:]), dispatchTestLogin); err != nil {
-		t.Fatalf("store version 1 of the file %s: %v", name, err)
-	}
+		id, content, contentType, len(content), hex.EncodeToString(sum[:]), dispatchTestLogin)
 	return id
 }
 
@@ -698,7 +712,14 @@ func planTaskIdentities(answer versionAnswer) (map[string]string, error) {
 	return identities, nil
 }
 
-func (w *previousWorld) requirePlanTaskIdentities(t *testing.T, label string, reading versionManifest) {
+type asOfOnV2 bool
+
+const (
+	servesAsOfOnV2  asOfOnV2 = true
+	mayLackAsOfOnV2 asOfOnV2 = false
+)
+
+func (w *previousWorld) requirePlanTaskIdentities(t *testing.T, label string, reading versionManifest, asOf asOfOnV2) {
 	t.Helper()
 	refKey := w.issue + "/plan-md"
 	for _, version := range []struct {
@@ -731,16 +752,7 @@ func (w *previousWorld) requirePlanTaskIdentities(t *testing.T, label string, re
 					t.Errorf("%s: the manifest holds no plan task identity request GET %s", label, read.target)
 					continue
 				}
-				if atCut && route.v2 {
-					var refusal struct {
-						Code string `json:"code"`
-						Key  string `json:"key"`
-					}
-					if err := json.Unmarshal(answer.body, &refusal); err != nil || answer.status != http.StatusBadRequest ||
-						refusal.Code != queryKeyUnknownCode || refusal.Key != "as_of" {
-						t.Errorf("%s: GET %s answered %d %s, want 400 %s naming the key as_of, which the /api/v2 version route does not declare: %v",
-							label, read.target, answer.status, abbreviatedBody(answer.body), queryKeyUnknownCode, err)
-					}
+				if route.v2 && asOf == mayLackAsOfOnV2 && unknownQueryKey(read, answer) == "as_of" {
 					continue
 				}
 				if atCut && version.number > 2 {
@@ -836,7 +848,7 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	reads := world.reads(t)
 	releasePlanIndex := world.holdPlanIndexGap(t, builds.database, previous)
 	manifest := recordManifest(t, reads, world.readThroughPlanIndexGap(t, builds.database, previous))
-	world.requirePlanTaskIdentities(t, "the previous build before the pass", manifest)
+	world.requirePlanTaskIdentities(t, "the previous build before the pass", manifest, mayLackAsOfOnV2)
 	releasePlanIndex()
 
 	type versionFact struct {
@@ -913,8 +925,8 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	requireSuccessesNameTheirCaller(t, builds.currentName(), currentReading)
 	currentReading = manifest.withoutNewAbsentMarkers(builds.build.commit, currentReading)
 	previousReading := readEvery(reads, world.readThroughPlanIndexGap(t, builds.database, previous))
-	world.requirePlanTaskIdentities(t, "the current build after the pass", currentReading)
-	world.requirePlanTaskIdentities(t, "the previous build beside it after the pass", previousReading)
+	world.requirePlanTaskIdentities(t, "the current build after the pass", currentReading, servesAsOfOnV2)
+	world.requirePlanTaskIdentities(t, "the previous build beside it after the pass", previousReading, mayLackAsOfOnV2)
 	t.Run("the plan's task identities read through deltas without saved starts", func(t *testing.T) {
 		if _, err := builds.database.Pool.Exec(ctx, `
 			update artifact_version_forms f set task_run_starts = null
@@ -941,7 +953,7 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 		requireNoStarts()
 		for _, reader := range []*dispatchProcess{current, previous} {
 			reading := readEvery(identities, world.readThroughPlanIndexGap(t, builds.database, reader))
-			world.requirePlanTaskIdentities(t, "the "+builds.buildName(reader)+" without saved task run starts", reading)
+			world.requirePlanTaskIdentities(t, "the "+builds.buildName(reader)+" without saved task run starts", reading, asOfOnV2(reader == current))
 			requireNoStarts()
 		}
 	})
@@ -1676,7 +1688,7 @@ func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.Clients, w
 	world.requirePlanPredecessorDeltas(t, builds.database)
 	releasePlanIndex := world.holdPlanIndexGap(t, builds.database, builds.previous(), builds.current())
 	dumped := readEvery(reads, world.readThroughPlanIndexGap(t, builds.database, builds.current()))
-	world.requirePlanTaskIdentities(t, "the current build before the dump", dumped)
+	world.requirePlanTaskIdentities(t, "the current build before the dump", dumped, servesAsOfOnV2)
 	releasePlanIndex()
 	planTaskRuns := world.storedPlanTaskRuns(t, builds.database)
 	const wantPlanTaskRuns = `{"1": null, "2": {"steady": 2, "returning": 2}, "3": {"steady": 2}, "4": {"steady": 2, "returning": 4}, "5": {"steady": 2, "returning": 4}}`
@@ -1701,7 +1713,7 @@ func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.Clients, w
 		releasePlanIndex := world.holdPlanIndexGap(t, restored, process)
 		defer releasePlanIndex()
 		reading := readEvery(reads, world.readThroughPlanIndexGap(t, restored, process))
-		world.requirePlanTaskIdentities(t, "the current build on the restored database", reading)
+		world.requirePlanTaskIdentities(t, "the current build on the restored database", reading, servesAsOfOnV2)
 		lines, _ := dumped.differences(reading, oneBuild)
 		for _, line := range lines {
 			t.Errorf("the %s on the restored database, against its own reading just before the dump: %s", builds.currentName(), line)

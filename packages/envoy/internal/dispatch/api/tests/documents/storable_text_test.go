@@ -152,8 +152,8 @@ func TestEveryStoringRouteRefusesANulInItsText(t *testing.T) {
 	}{
 		{"create project: name", nulRequest{method: http.MethodPost, target: "/api/v1/projects", body: map[string]any{"key": "NUL", "name": nulText}}, "name"},
 		{"mint agent token: name", nulRequest{method: http.MethodPost, target: "/api/v1/me/agent-tokens", body: map[string]any{"name": nulText}}, "name"},
-		{"set default repository: repo", nulRequest{method: http.MethodPut, target: "/api/v1/projects/TEST/default-repository", body: map[string]any{"repo": nulText}}, "repo"},
-		{"set architecture source: branch", nulRequest{method: http.MethodPut, target: "/api/v1/projects/TEST/architecture-sources/acme/widgets", body: map[string]any{"branch": nulText}}, "branch"},
+		{"set default repository: default_repository", nulRequest{method: http.MethodPatch, target: "/api/v2/projects/TEST", body: map[string]any{"default_repository": nulText}}, "default_repository"},
+		{"set architecture source: branch", nulRequest{method: http.MethodPut, target: "/api/v2/projects/TEST/architecture-sources/acme/widgets", body: map[string]any{"branch": nulText}}, "branch"},
 
 		{"create issue: title", nulRequest{method: http.MethodPost, target: "/api/v1/issues", body: map[string]any{"project": "TEST", "title": nulText}}, "title"},
 		{"create issue: spec", nulRequest{method: http.MethodPost, target: "/api/v1/issues", body: map[string]any{"project": "TEST", "title": "Spec with a NUL", "spec": nulText}}, "spec"},
@@ -168,7 +168,7 @@ func TestEveryStoringRouteRefusesANulInItsText(t *testing.T) {
 		{"update issue: external link", nulRequest{method: http.MethodPatch, target: issue, body: map[string]any{"external_links": []map[string]any{{"url": "https://example.com/" + nulText}}}}, "external_links[0].url"},
 		{"update issue: components reason", nulRequest{method: http.MethodPatch, target: issue, body: map[string]any{"components": map[string]any{"mode": "none", "reason": nulText}}}, "components.reason"},
 		{"claim issue: actor id", nulRequest{method: http.MethodPost, target: issue + "/claim", bearer: true, body: map[string]any{"actor": session(nulText)}}, "actor.id"},
-		{"unsubscribe session: session id", nulRequest{method: http.MethodDelete, target: issue + "/subscribers/" + nulPath}, "path parameter session_id"},
+		{"unsubscribe session: session id", nulRequest{method: http.MethodDelete, target: "/api/v2/issues/" + f.issue + "/subscribers/" + nulPath}, "path parameter session_id"},
 		{"read state: dismissed", nulRequest{method: http.MethodPut, target: "/api/v1/me/issues/" + f.issue + "/state", body: map[string]any{"dismissed": []string{nulText}}}, "dismissed[0]"},
 
 		{"post message: body", nulRequest{method: http.MethodPost, target: issue + "/messages", body: map[string]any{"body": nulText}}, "body"},

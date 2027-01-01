@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-: "${work:=}" "${status:=}" "${base:=}" "${database_url:=}"
+: "${work:=}" "${status:=}" "${base:=}" "${database_url:=}" "${token:=}"
 : "${driver:=}" "${session:=}" "${stamp:=}" "${login:=}" "${key:=}" "${cli_entry:=}"
 
 require_env() {
@@ -78,6 +78,8 @@ read_bearer() {
   }
   unset DISPATCH_TOKEN DISPATCH_TOKEN_FILE
 }
+
+bearer() { printf 'Authorization: Bearer %s\n' "$token"; }
 
 work_dir() {
   umask 077
@@ -191,12 +193,12 @@ request() {
       auth=(-b "$work/jar.${1#cookie:}" -H "Origin: ${base%%://*}://${host%%/*}")
       ;;
     token:*) auth=(-H "@$work/auth.${1#token:}") ;;
-    *) auth=(-H "@$work/auth") ;;
+    *) auth=(-H @-) ;;
   esac
   [[ $# -lt 4 ]] || data=(-H 'Content-Type: application/json' --data-binary "$4")
   [[ $# -lt 5 ]] || run=(-H "Dispatch-Going-Run: $5")
   if answer="$(curl -sS --max-time "${max_time:-60}" -X "$2" -o "$work/body" -w '%{http_code} %{content_type}' \
-    "${auth[@]}" "${data[@]}" "${run[@]}" "$base$3" 2>"$work/curl")"; then
+    "${auth[@]}" "${data[@]}" "${run[@]}" "$base$3" 2>"$work/curl" < <(bearer))"; then
     status="${answer%% *}" content_type="${answer#* }"
   else
     status="curl failed: $(<"$work/curl")" content_type=""
@@ -297,7 +299,7 @@ another_project() {
 hold_roles() {
   local section="$1" issue="$2"
   shift 2
-  send PUT "/api/v1/issues/$issue/role-holders" "$(jq -nc --arg d "legion-daemon:${issue%%-*}" \
+  send PUT "/api/v2/issues/$issue/role-holder-set" "$(jq -nc --arg d "legion-daemon:${issue%%-*}" \
     '{actor: {kind: "session", id: $d},
       holders: [$ARGS.positional[] | split("=") | {role: .[0], session: (.[1:] | join("="))}]}' \
     --args "$@")"
@@ -346,7 +348,7 @@ fetch() {
   local out="$1" url="$2" total=''
   shift 2
   curl --compressed --max-time "$max_time_s" -sS -o "$out" -w '%{http_code} %{time_total}\n' \
-    "$@" "$url" >"$work/written" 2>"$work/curl" </dev/null || true
+    "$@" "$url" >"$work/written" 2>"$work/curl" || true
   read -r code total <"$work/written" || true
   [[ "$code" =~ ^[0-9]{3}$ ]] || code=000
   if [[ "$total" =~ ^([0-9]+)\.([0-9]+)$ ]]; then
@@ -549,7 +551,7 @@ probe_replays() {
 # shellcheck disable=SC2154 # what this reads the look sets, as the probe's steps above say
 fleet_serves_merge() {
   local now_s
-  fetch "$work/healthz" "$base/healthz"
+  fetch "$work/healthz" "$base/healthz" </dev/null
   fleet_commit "$code"
   carries "$fleet"
   if [[ "$carried" != "$wanted" ]]; then
@@ -575,7 +577,7 @@ fleet_serves_merge() {
 # shellcheck disable=SC2034 # $priority and $open_issues are this function's answer
 largest_priority() {
   local largest
-  fetch "$work/priorities" "$base/api/v2/priorities?limit=200" -H "@$work/auth"
+  fetch "$work/priorities" "$base/api/v2/priorities?limit=200" -H @- < <(bearer)
   [[ "$code" == 200 ]] ||
     cannot_measure "GET /api/v2/priorities answered HTTP $code: $(head -c 300 "$work/priorities" 2>/dev/null)"
   jq -e '.total == (.items | length)' "$work/priorities" >/dev/null 2>&1 ||
@@ -610,7 +612,7 @@ send_probe() {
     slow=0
     : >"$work/client-$form"
     for ((i = 1; i <= reads_per_form; i++)); do
-      fetch "$work/body" "$base${probe_path[$form]}" -H "@$work/auth" -A "$agent_prefix/$probe_id/$form"
+      fetch "$work/body" "$base${probe_path[$form]}" -H @- -A "$agent_prefix/$probe_id/$form" < <(bearer)
       client_reads[$form]=$i
       if ((i == 1)); then
         [[ "$code" == 200 ]] ||

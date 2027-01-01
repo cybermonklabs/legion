@@ -47,7 +47,7 @@ type ListAnswerCache struct {
 	// Forget moves the generation on and drops every answer, each holding keeping.
 	keeping sync.Mutex
 
-	listAnswersTestHooks
+	hooks listAnswersTestHooks
 }
 
 func (c *ListAnswerCache) Answer(w http.ResponseWriter, key ListAnswerKey) bool {
@@ -59,7 +59,7 @@ func (c *ListAnswerCache) Answer(w http.ResponseWriter, key ListAnswerKey) bool 
 		return false
 	}
 	writeListAnswerBytes(w, key.gzip, kept)
-	c.afterKeptAnswer()
+	c.hooks.afterKeptAnswer()
 	return true
 }
 
@@ -150,6 +150,21 @@ func (s *Server) writeKeptListAnswer(w http.ResponseWriter, key ListAnswerKey, b
 		s.ListAnswers.keep(key, body)
 	}
 	writeListAnswerBytes(w, gzipped, body)
+}
+
+// AnswerPastList answers the list that read gives at cut, under an ETag over the cut and the list's bytes.
+func (s *Server) AnswerPastList(w http.ResponseWriter, r *http.Request, cut asof.Cut, trees bool, read func() (any, error)) {
+	list, err := read()
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	encoded, err := EncodeListAnswer(list)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	s.WritePastListAnswer(w, r, cut, encoded, trees)
 }
 
 func (s *Server) WritePastListAnswer(w http.ResponseWriter, r *http.Request, cut asof.Cut, encoded ListAnswerBytes, trees bool) {

@@ -66,11 +66,11 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
   },
   { method: "PATCH", pattern: "/api/v1/comments/{id}", commands: ["edit-comment"] },
   { method: "DELETE", pattern: "/api/v1/comments/{id}", commands: ["delete-comment"] },
-  { method: "PATCH", pattern: "/api/v1/messages/{id}", commands: ["edit-message"] },
-  { method: "DELETE", pattern: "/api/v1/messages/{id}", commands: ["delete-message"] },
+  { method: "PATCH", pattern: "/api/v2/messages/{id}", commands: ["edit-message"] },
+  { method: "DELETE", pattern: "/api/v2/messages/{id}", commands: ["delete-message"] },
   {
     method: "POST",
-    pattern: "/api/v1/issues/{key}/messages",
+    pattern: "/api/v2/issues/{key}/messages",
     commands: ["message", "issue-update"],
   },
   { method: "POST", pattern: "/api/v1/messages/{id}/reply", commands: ["message"] },
@@ -85,7 +85,7 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
     commands: ["message", "comment"],
   },
   { method: "POST", pattern: "/api/v1/comments/{id}/direct-replies", commands: ["comment"] },
-  { method: "POST", pattern: "/api/v1/agents/{session}/messages", commands: ["send-to-agent"] },
+  { method: "POST", pattern: "/api/v2/agents/{session}/messages", commands: ["send-to-agent"] },
   { method: "POST", pattern: "/api/v1/artifacts/{id}/edits", commands: ["doc-edit"] },
   { method: "PATCH", pattern: "/api/v1/artifacts/{id}", commands: ["artifact-rename"] },
   { method: "PATCH", pattern: "/api/v2/artifacts/{id}", commands: ["artifact-rename"] },
@@ -143,8 +143,8 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "POST", pattern: "/api/v2/markdown-round-trips", commands: ["artifact"] },
   { method: "POST", pattern: "/api/v2/markdown-file-round-trips", commands: ["artifact"] },
   { method: "POST", pattern: "/api/v1/projects/{key}/related", commands: ["related"] },
-  { method: "POST", pattern: "/api/v2/delivery-rank", commands: ["delivery-rank", "next-issue"] },
-  { method: "POST", pattern: "/api/v2/projects/{key}/delivery-rank", commands: ["delivery-rank"] },
+  { method: "POST", pattern: "/api/v1/delivery-rank", commands: ["delivery-rank", "next-issue"] },
+  { method: "POST", pattern: "/api/v1/projects/{key}/delivery-rank", commands: ["delivery-rank"] },
   {
     method: "POST",
     pattern: "/api/v2/projects/{key}/architecture-syncs",
@@ -182,7 +182,16 @@ const V1_SETTING_WRITE_ROUTES: readonly WriteRoute[] = (
   methods.map((method) => ({ method, pattern, commands: ["config"] }))
 );
 
-const V1_PROJECT_WRITE_ROUTES: readonly WriteRoute[] = [
+const V1_WRITE_ROUTES: readonly WriteRoute[] = [
+  { method: "POST", pattern: "/api/v1/issues", commands: ["issue"] },
+  {
+    method: "PATCH",
+    pattern: "/api/v1/issues/{key}",
+    commands: ["issue-update", "issue blocker add", "issue blocker remove"],
+  },
+  { method: "POST", pattern: "/api/v1/issues/{key}/status-change", commands: ["issue-update"] },
+  { method: "POST", pattern: "/api/v1/issues/{key}/claim", commands: ["claim"] },
+  { method: "DELETE", pattern: "/api/v1/issues/{key}/claim", commands: ["claim"] },
   { method: "POST", pattern: "/api/v1/projects", commands: ["project"] },
   {
     method: "POST",
@@ -199,33 +208,24 @@ const V1_PROJECT_WRITE_ROUTES: readonly WriteRoute[] = [
     pattern: "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync",
     commands: ["architecture-sync"],
   },
+  {
+    method: "POST",
+    pattern: "/api/v1/issues/{key}/messages",
+    commands: ["message", "issue-update"],
+  },
+  { method: "PATCH", pattern: "/api/v1/messages/{id}", commands: ["edit-message"] },
+  { method: "DELETE", pattern: "/api/v1/messages/{id}", commands: ["delete-message"] },
+  { method: "POST", pattern: "/api/v1/agents/{session}/messages", commands: ["send-to-agent"] },
 ];
 
 export const WRITE_ROUTES: readonly WriteRoute[] = [
   ...SETTING_WRITE_ROUTES,
   ...V1_SETTING_WRITE_ROUTES,
-  ...V1_PROJECT_WRITE_ROUTES,
+  ...V1_WRITE_ROUTES,
   ...NAMED_WRITE_ROUTES,
 ];
 
-const REPLACED_WRITE_ROUTES: readonly WriteRoute[] = [
-  { method: "POST", pattern: "/api/v1/issues", commands: ["issue"] },
-  {
-    method: "PATCH",
-    pattern: "/api/v1/issues/{key}",
-    commands: ["issue-update", "issue blocker add", "issue blocker remove"],
-  },
-  { method: "POST", pattern: "/api/v1/issues/{key}/status-change", commands: ["issue-update"] },
-  { method: "POST", pattern: "/api/v1/issues/{key}/claim", commands: ["claim"] },
-  { method: "DELETE", pattern: "/api/v1/issues/{key}/claim", commands: ["claim"] },
-  { method: "POST", pattern: "/api/v1/delivery-rank", commands: ["delivery-rank", "next-issue"] },
-  { method: "POST", pattern: "/api/v1/projects/{key}/delivery-rank", commands: ["delivery-rank"] },
-];
-
-const WRITE_ROUTE_SEGMENTS = [...WRITE_ROUTES, ...REPLACED_WRITE_ROUTES].map((row) => ({
-  row,
-  segments: row.pattern.split("/"),
-}));
+const WRITE_ROUTE_SEGMENTS = WRITE_ROUTES.map((row) => ({ row, segments: row.pattern.split("/") }));
 
 export function writeRoute(method: string, path: string): WriteRoute | undefined {
   const segments = path.split("/");

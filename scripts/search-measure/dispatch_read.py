@@ -16,13 +16,14 @@ routes, so no URL and no token is ever written into this repository:
   standard error, which this client raises as DispatchRefused with the status the command names.
   A session whose Dispatch credential is neither a bearer nor a broker token reaches Dispatch
   this way and no other. Of the paths with a query it takes only those whose query names an
-  include or a page.
+  include, an exclude or a page.
 - With a bearer, in every other case: the token the caller names, else the trimmed contents of
   the file DISPATCH_TOKEN_FILE names (DISPATCH_TOKEN is read when the file is not set). A server
   other than DISPATCH_URL is always read this way, since the proxy sends to the session's
   Dispatch alone.
 """
 
+import contextlib
 import functools
 import http.client
 import io
@@ -153,30 +154,40 @@ class ReadOnlyDispatch:
         for attempt in range(tries):
             if attempt:
                 time.sleep(1.0 * attempt)
-            try:
-                return self._send_in_turn(send, path, headers, decode)
-            except DispatchRefused:
-                raise
-            except urllib.error.HTTPError as error:
-                whole = error.read()
-                body = whole[:400].decode("utf-8", "replace")
-                last, status = f"{error.code} {body}", error.code
-                if error.code < 500:
-                    raise DispatchRefused(error.code, body, _problem_code(whole)) from error
-            except Exception as error:  # noqa: BLE001 - a transport error is worth another try
-                last, status = repr(error), None
+            with self._in_turn():
+                try:
+                    return send(path, headers, decode)
+                except DispatchRefused:
+                    raise
+                except urllib.error.HTTPError as error:
+                    try:
+                        whole = error.read()
+                    except Exception as unread:  # noqa: BLE001 - a body cut short is worth another try
+                        last, status = f"{error.code} {unread!r}", error.code
+                        continue
+                    finally:
+                        error.close()
+                    body = whole[:400].decode("utf-8", "replace")
+                    last, status = f"{error.code} {body}", error.code
+                    if error.code < 500:
+                        raise DispatchRefused(error.code, body, _problem_code(whole)) from error
+                except Exception as error:  # noqa: BLE001 - a transport error is worth another try
+                    last, status = repr(error), None
         raise DispatchUnanswered(path, status, last)
 
-    def _send_in_turn(self, send, path, headers, decode):
-        """With a pace, one GET at a time, each try starting at least pace seconds after the one before."""
+    @contextlib.contextmanager
+    def _in_turn(self):
+        """With a pace, one try at a time, the read of an error body included, each starting at least
+        pace seconds after the one before."""
         if self.pace <= 0:
-            return send(path, headers, decode)
+            yield
+            return
         with self._turn:
             wait = self._next_start - time.monotonic()
             if wait > 0:
                 time.sleep(wait)
             self._next_start = time.monotonic() + self.pace
-            return send(path, headers, decode)
+            yield
 
     def _send(self, path, headers, decode):
         request = urllib.request.Request(self.base + path, headers=headers, method="GET")
@@ -204,8 +215,8 @@ class ReadOnlyDispatch:
             # `dispatch api` records each path it sends in the session's own results.jsonl, so a
             # query that can hold a person's or an agent's search words does not go this way.
             # This refusal names no path, so the query reaches no message of this client either.
-            raise DispatchRefused(None, "a path whose query names more than an include or a page does "
-                                        "not go through the dispatch command; name a token for this read")
+            raise DispatchRefused(None, "a path whose query names more than an include, an exclude or a page "
+                                        "does not go through the dispatch command; name a token for this read")
         done = subprocess.run(["dispatch", "api", "--path", path], capture_output=True,
                               timeout=self.timeout, check=False)
         if done.returncode == 0:
@@ -260,7 +271,7 @@ class ReadOnlyDispatch:
                                      io.BytesIO(body))
 
 
-_CLI_QUERY_KEYS = frozenset({"include", "limit", "offset"})
+_CLI_QUERY_KEYS = frozenset({"include", "exclude", "limit", "offset"})
 
 # What `dispatch api` prints for each answer it refuses: its first word is Dispatch's own code,
 # and the command exposes no status of its own, so the code word is the only machine-readable
@@ -418,13 +429,22 @@ def _cli_status(text):
 def _problem_code(body):
     try:
         code = json.loads(body)["code"]
-    except (ValueError, TypeError, KeyError):
+    except (ValueError, TypeError, KeyError, RecursionError):
         return None
     return code if isinstance(code, str) else None
 
 
+def refusal_of(error):
+    """The DispatchRefused that error, an answer urllib raised, stands for. It closes the answer."""
+    with error:
+        try:
+            whole = error.read()
+        except (OSError, http.client.HTTPException):
+            whole = b""
+    return DispatchRefused(error.code, whole[:400].decode("utf-8", "replace"), _problem_code(whole))
+
+
 def _next_target(headers):
-    # A proxy may join an answer's Link headers with commas into one value.
     for value in headers.get_all("Link") or ():
         for target, parameters in re.findall(r'<([^>]*)>((?:[^",]|"[^"]*")*)', value):
             named = dict(re.findall(r';\s*([\w*-]+)=("[^"]*"|[^";\s]+)', parameters))

@@ -1,12 +1,19 @@
 {
   "get": {
-    "description": "Read one ask, as the lists of asks answer it, with the block position of its anchor. The ask's own fields at top level, ref (its dispatch:// address, \"\" for an ask no address names); include=thread adds its thread and include=mark (the person scope) the caller's mark on it. Its thread's claimant is the session holding its issue's claim and route its issue's route, whom a person's answer and replies also reach, and route_holder the session that route reaches now, live or one that has missed its heartbeats (route_status holder_unresponsive): the session itself or the role's holder; each is null when absent, route_holder also when nobody holds the route or the Envoy listener did not answer, and all are null on a project document's ask. 404 ASK_NOT_FOUND for an id no ask has.",
+    "description": "Read one ask, as the lists of asks answer it, with the block position of its anchor. The ask's own fields at top level, ref (its dispatch:// address, \"\" for an ask no address names). priority is the issue's own, and resolved_priority the one it resolves to: its own, else that of the nearest issue above it that has one, whose key priority_from is; it is null where the priority is the issue's own or none, and where the caller does not read that issue; all three are null for an ask on a project document. include=thread adds its thread and include=mark (the person scope) the caller's mark on it. Its thread's claimant is the session holding its issue's claim and route its issue's route, whom a person's answer and replies also reach, and route_holder the session that route reaches now, live or one that has missed its heartbeats (route_status holder_unresponsive): the session itself or the role's holder; each is null when absent, route_holder also when nobody holds the route or the caller may not see who does, or when the Envoy listener did not answer, and all are null on a project document's ask. 404 ASK_NOT_FOUND for an id no ask has. At a cut the route reads the ask at its newest state event at or before the cut, with its newest reply then, and include=thread the replies, the edits, the answers and the followers that it had then. An ask opened after the cut is 404 ASK_NOT_FOUND. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer can leave out these members, because the records at the cut do not give them: /referenced_by_count, /revision, /options/*/id, /answer/id, /waiting_on_person, /approval/documents, /anchor/block_id, /rewrite, /question, /options, /multiple, /urgency, /question_tree, /thread/route_status, /thread/route_holder, /thread/route_status_reason, /thread/replies/*/body, /thread/replies/*/reply_block/text, /thread/replies/*/reply_block/removed, /thread/replies/*/reply_block/text_tree, /thread/replies/*/deliveries/*/state, /thread/replies/*/deliveries/*/reply_id, /thread/replies/*/deliveries/*/envelope_id, /thread/replies/*/deliveries/*/resolve_error, /thread/replies/*/deliveries/*/created_at, /thread/replies/*/deliveries/*/delivery, /thread/replies/*/deliveries/*/session_id, /thread/replies/*/anchor/orphaned, /thread/replies/*/anchor/block_id, /mark/snoozed_until, /anchor_block. The answer names each member that it leaves out in the Dispatch-As-Of-Absent header, as RFC 6901 JSON Pointers in which * stands for each member of an array. It never writes such a member as null. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
     "operationId": "getApiV2AsksById",
     "parameters": [
       {
         "name": "id",
         "in": "path",
         "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "as_of",
+        "in": "query",
         "schema": {
           "type": "string"
         }
@@ -154,7 +161,6 @@
       "ACTOR_SESSION_MISMATCH": 403,
       "APPROVE_ONLY_TOKEN": 403,
       "ASK_NOT_FOUND": 404,
-      "AS_OF_TOKEN_NOT_SERVED": 403,
       "BROKER_TOKEN_KEY_MISMATCH": 401,
       "BROKER_TOKEN_NOT_ACTIVE": 401,
       "BROKER_TOKEN_NOT_A_SESSION": 401,
@@ -165,6 +171,7 @@
       "IDENTITY_ERROR": 500,
       "ID_AMBIGUOUS": 409,
       "INTERNAL": 500,
+      "INVALID_AS_OF": 400,
       "INVALID_QUERY": 400,
       "INVALID_UTF8": 400,
       "NO_IDENTITY": 401,
@@ -184,7 +191,7 @@
     }
   },
   "patch": {
-    "description": "Change an open ask: reword it, its author or a credential holding the person scope (another session's ask is 403 NOT_AUTHOR otherwise), a block ask's `:::ask` block rewritten with it; or hand it to another person asked_of, the email of somebody who has signed in (400 ASSIGNEE_NOT_ALLOWED otherwise), which needs the person scope: the ask waits on them from now on, wherever its issue goes, and naming the assignee of its own issue empties the field instead, so the ask follows its issue again; either way the row records who handed it on and when (asked_of_by, asked_of_at). A limited member can name only themselves, the project owner, and people who wrote, acted, or were named on items the member can read in the project. Other emails are refused with 400 ASSIGNEE_NOT_ALLOWED. A body naming both, or neither, is 400 INVALID_ASK. A bearer names its session in actor on a reword; a hand-on is the person's act, recorded as the person the credential acts for, and a token the secrets broker minted for a person's pod, which acts for its person but is not the person, is refused it, 403 PERSON_POD_TOKEN. Answers the ask as GET /api/v2/asks/{id} reads it. An ask that is not open is 409 ASK_NOT_OPEN, an approval request's wording 409 ASK_KIND_FIXED, an ask on a closed issue 409 ISSUE_CLOSED. 404 ASK_NOT_FOUND for an id no ask has and, before every rule over what the stored ask holds, for an ask the caller may not read: one of a project it does not read, or of an agent's conversation that the conversation's rule does not let it read.",
+    "description": "Change an open ask: reword it, its author or a credential holding the person scope (another session's ask is 403 NOT_AUTHOR otherwise), a block ask's `:::ask` block rewritten with it; or hand it to another person asked_of, the email of somebody who has signed in (400 ASSIGNEE_NOT_ALLOWED otherwise), which needs the person scope: the ask waits on them from now on, wherever its issue goes, and naming the assignee of its own issue empties the field instead, so the ask follows its issue again; either way the row records who handed it on and when (asked_of_by, asked_of_at). A limited member can name only themselves, the project owner, and people who wrote, acted, or were named on items the member can read in the project. Other emails are refused with 400 ASSIGNEE_NOT_ALLOWED. A body naming both, or neither, is 400 INVALID_ASK. A bearer names its session in actor on a reword; a hand-on is the person's act, recorded as the person the credential acts for, and a token the secrets broker minted for a person's pod, which acts for its person but is not the person, is refused it, 403 PERSON_POD_TOKEN. Answers the ask as GET /api/v2/asks/{id} reads it, with the words_revision of its words. words_revision in the body of a reword names the revision of the words it was made over, as GET /api/v2/issues/{key}/tree?view=conversation or the last reword answered it: where the ask has another one now, the reword is 409 NODE_CHANGED with the ask's address in node and its words_revision now in current_words_revision, and nothing is written. Without it the reword is written over whatever the ask holds. A hand-on changes no words, so one that names words_revision is 400 INVALID_ASK. An ask that is not open is 409 ASK_NOT_OPEN, an approval request's wording 409 ASK_KIND_FIXED, an ask on a closed issue 409 ISSUE_CLOSED. 404 ASK_NOT_FOUND for an id no ask has and, before every rule over what the stored ask holds, for an ask the caller may not read: one of a project it does not read, or of an agent's conversation that the conversation's rule does not let it read.",
     "operationId": "patchApiV2AsksById",
     "parameters": [
       {
@@ -278,7 +285,7 @@
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/AskWriteV2"
+              "$ref": "#/components/schemas/AskEditV2"
             }
           },
           "application/problem+json": {
@@ -330,10 +337,13 @@
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/AmbiguousIDErrorProblemWithInvocationSteps"
+                  "$ref": "#/components/schemas/WordsChangedBodyProblemWithInvocationSteps"
                 },
                 {
                   "$ref": "#/components/schemas/ProblemWithInvocationSteps"
+                },
+                {
+                  "$ref": "#/components/schemas/AmbiguousIDErrorProblemWithInvocationSteps"
                 }
               ]
             }
@@ -424,6 +434,7 @@
       "KEY_IN_FLIGHT": 409,
       "KEY_REUSED": 422,
       "LOGIN_CHANGED": 409,
+      "NODE_CHANGED": 409,
       "NOT_AUTHOR": 403,
       "NO_IDENTITY": 401,
       "NUL_CHARACTER": 400,

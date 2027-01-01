@@ -9,7 +9,7 @@ import {
 } from "../dispatch-http";
 import type { Owner } from "../dispatch-owner";
 import { messageFor } from "../errors";
-import { optionalString } from "./context";
+import { type DryRunContext, optionalString } from "./context";
 import { withWriteRecipients } from "./results";
 
 export function refusalWithCode(error: unknown, ...clauses: string[]): unknown {
@@ -154,6 +154,16 @@ function nextSteps(
 
 export function endedSentence(text: string): string {
   return /[.!?]$/.test(text) ? text : `${text}.`;
+}
+
+export function unansweredDryRun(
+  { deadline, deadlineMs }: Pick<DryRunContext, "deadline" | "deadlineMs">,
+  tried: string,
+  failure: string,
+  then: string
+): string {
+  const why = deadline.aborted ? `Dispatch gave no answer within ${deadlineMs / 1000} s` : failure;
+  return `the dry run could not ${tried}: ${endedSentence(why)} ${then}`;
 }
 
 export function dispatchAnswered(error: unknown, status: number): error is DispatchServiceError {

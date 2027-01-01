@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 
@@ -26,6 +27,7 @@ var (
 	searchCoverageFoldBehindRefusal = apicode.Refusal{Condition: apicode.SearchCoverageCountsBehind, Code: apicode.SearchCoverageFoldBehind}
 	searchTimedOutRefusal           = apicode.Refusal{Condition: apicode.SearchTimedOut, Code: apicode.SearchTimeout}
 	searchBusyRefusal               = apicode.Refusal{Condition: apicode.SearchAtCapacity, Code: apicode.SearchBusy}
+	searchNotFilledRefusal          = apicode.Refusal{Condition: apicode.SearchIndexNotFilledToCut, Code: apicode.AsOfSearchNotFilled}
 )
 
 var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues, documents, asks, comments and "+
@@ -38,7 +40,7 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"of the name that its text does not hold as a word, as legion in Dispatch/Legion/Envoy or main in main.go), "+
 	"or a meaning hit, so total may exceed the cap (total_capped says "+
 	"the count stopped at its cap, so more match), and reachable, how many the pages can reach "+
-	"(each list's best %d of each kind, and each issue added above its own document). A search of the "+
+	"(%s, and each issue added above its own document). A search of the "+
 	"present, keywords_only=true too, ranks an issue directly above the highest-ranked of its own documents "+
 	"that are hits, unless it already ranks higher, and, where the server sets DISPATCH_SEARCH_ADDED_ISSUES=on "+
 	"(off by default), adds there, as a row of kind issue, an issue that is "+
@@ -80,19 +82,17 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"keywords_only=true runs the keyword leg alone and makes no embedding call, and its answer is not stamped "+
 	"degraded for leaving meaning out. Only a search index that is still being built stamps it (indexes_building), and it can then "+
 	"miss items. Without it a search also runs its available meaning legs wherever an embedder is configured. %s %s "+
-	"For a search at a past time, use GET /api/v1/search/results with as_of. "+
-	"That search finds comments and documents by their words alone, without own-window meaning scores or block_id. "+
-	"A past-time search of those kinds alone takes no meaning slot, makes no embedding call and answers with no degraded marker. "+
-	"Issues, asks and messages at a past time still match by words and meaning. degraded names why a search that wanted meaning answered "+
+	"degraded names why a search that wanted meaning answered "+
 	"by keywords alone, or says that a search index is still being built. Ordered by score, then "+
 	"recency, then id. limit 1 to %d (default %d) and offset. "+
 	"A q under 2 characters that is not a digit, or a from not before to, is 400 INVALID_QUERY. A q over "+
 	"%d characters is 400 CAP_EXCEEDED; a project or number_project that is not a project key is 400 INVALID_PROJECT or "+
 	"INVALID_NUMBER_PROJECT, and a status or an author that is none is 400 INVALID_STATUS or INVALID_AUTHOR. %s",
-	searchKeywordRankDescription, contracts.SearchTotalCap, contracts.SearchKindDepth, core.SearchOwnWindowBudgetDescription(core.SearchVectorArmsLead), core.SearchUnindexedSlotDescription("kind="), searchMaxLimit,
+	searchKeywordRankDescription, contracts.SearchTotalCap, searchListDepthDescription, core.SearchOwnWindowBudgetDescription(core.SearchVectorArmsLead), core.SearchUnindexedSlotDescription("kind="), searchMaxLimit,
 	core.SearchDefaultLimit, contracts.SearchQueryMax, searchRefusalDescription())
 
 type searchResultsV2Query struct {
+	core.AsOfQuery `dispatch:"private"`
 	core.PageQuery `dispatch:"private"`
 	Q              string     `query:"q"`
 	Project        []string   `query:"project"`
@@ -125,7 +125,10 @@ type searchResultsV2 struct {
 }
 
 func (s *Server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
-	record := s.startSearchRecord(w, r)
+	record, admitted := s.startSearchRecord(w, r)
+	if !admitted {
+		return
+	}
 	defer record.finish()
 	w, r = &record.writer, record.request
 	who, viewer, ok := s.ActingViewer(w, r)
@@ -139,7 +142,17 @@ func (s *Server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, problem)
 		return
 	}
-	parameters.Who, parameters.Viewer = who, viewer
+	if core.RefuseAtCut(w, r,
+		apiform.RefuseAtCut(r, "to", "a search at a past time reads each item as it stood then, and keeps those last written from a time on, not before one"),
+		apiform.RefuseFormAtCut(r.Context(), len(parameters.Projects) > 1, "second project",
+			"a search at a past time reads one project, or every project that the caller may read")) {
+		return
+	}
+	parameters.Who, parameters.Viewer, parameters.HitsPointer = who, viewer, "/items"
+	parameters, started := s.startSearchAtItsTime(w, r, parameters)
+	if !started {
+		return
+	}
 	parameters.LogKey = s.searchRequestKey(parameters)
 	response, err := s.searchAnswer(r, origin, parameters)
 	if err != nil {

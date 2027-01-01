@@ -3,6 +3,7 @@ package asking
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -31,8 +32,9 @@ type Showing struct {
 	// Held queues the refusal that the request reads before the asks in the same round trip. Its error
 	// wins over theirs. It may be nil.
 	Held Held
-	// first holds what else goes before them there.
-	first *store.ReadBatch
+	// AsOf takes the time that the asks are read at: the past time that the request reads, or the time
+	// of their round trip. It may be nil.
+	AsOf *time.Time
 	// Beside queues what else the request reads of the asks that were found. It may be nil.
 	Beside func(b *store.ReadBatch, answer *asks.Answer)
 	// Threads asks for what followed each ask, and Answers for every answer that it was given.
@@ -59,12 +61,12 @@ type Shown struct {
 // where tx is nil. However many asks there are, each stage is one round trip: their rows, what hangs
 // on them, and what else the replies to them show.
 func (a *Asks) Show(ctx context.Context, tx store.Tx, reader asks.Reader, c asks.Case, show Showing) (Shown, error) {
-	reads, first := a.Reads, show.first
+	reads, first := a.Reads, &store.ReadBatch{}
 	if tx != nil {
 		reads = reads.InRead(tx)
 	}
-	if first == nil {
-		first = &store.ReadBatch{}
+	if show.AsOf != nil {
+		queueAsOf(ctx, first, show.AsOf)
 	}
 	if show.Held != nil {
 		if err := show.Held(first); err != nil {
@@ -99,6 +101,14 @@ func (a *Asks) Show(ctx context.Context, tx store.Tx, reader asks.Reader, c asks
 		err = a.completeThreads(ctx, tx, Completing{Who: reader.Who, Viewer: shown.Viewer, OfOne: c.IsOne(), Trees: show.Trees}, shown.Threads, show)
 	}
 	return shown, err
+}
+
+func queueAsOf(ctx context.Context, first *store.ReadBatch, at *time.Time) {
+	if cut, past := asof.CutFrom(ctx); past {
+		*at = cut.Time()
+		return
+	}
+	asks.QueueSnapshotTime(first, at)
 }
 
 // Thread is what followed an ask: its history and the replies to it.

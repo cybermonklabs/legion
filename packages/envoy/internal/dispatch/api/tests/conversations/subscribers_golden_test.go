@@ -106,11 +106,11 @@ func (records subscriberRecords) Reads() []subscriberRead {
 		{"GET v2 issue of another stored project", http.MethodGet, issue("v2", subscriberRecordsDiffering), "GET /api/v2/issues/{key}/subscribers"},
 		{"GET v1 document", http.MethodGet, document("v1"), ""},
 		{"GET v2 document", http.MethodGet, document("v2"), "GET /api/v2/artifacts/{id}/subscribers"},
-		{"DELETE v1 issue: an exact topic", http.MethodDelete, issue("v1", records.issue) + "/legacy-exact", ""},
+		{"DELETE v2 issue: an exact topic", http.MethodDelete, issue("v2", records.issue) + "/legacy-exact", "DELETE /api/v2/issues/{key}/subscribers/{session_id}"},
 		{"DELETE v2 issue: notifications.dispatch.> alone", http.MethodDelete, issue("v2", records.issue) + "/dispatch-wide", "DELETE /api/v2/issues/{key}/subscribers/{session_id}"},
 		{"DELETE v2 document: no matching topic", http.MethodDelete, document("v2") + "/other-issue", "DELETE /api/v2/artifacts/{id}/subscribers/{session_id}"},
 		{"DELETE v2 issue: every issue of the project alone", http.MethodDelete, issue("v2", records.issue) + "/project-wide", "DELETE /api/v2/issues/{key}/subscribers/{session_id}"},
-		{"DELETE v1 issue of another stored project", http.MethodDelete, issue("v1", subscriberRecordsDiffering) + "/differing-project", ""},
+		{"DELETE v2 issue of another stored project", http.MethodDelete, issue("v2", subscriberRecordsDiffering) + "/differing-project", "DELETE /api/v2/issues/{key}/subscribers/{session_id}"},
 		{"DELETE v2 document: an exact topic", http.MethodDelete, document("v2") + "/document-exact", "DELETE /api/v2/artifacts/{id}/subscribers/{session_id}"},
 	}
 }

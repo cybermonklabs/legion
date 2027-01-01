@@ -10,6 +10,8 @@ import (
 // PositionField names the two parts of a thread's position in a log of an issue's threads.
 const PositionField = "last_activity_at,id"
 
+const authorForm = "one non-empty login or session ID"
+
 // LogQuery is what the query of every log of an issue's threads takes.
 type LogQuery struct {
 	routing.PageQuery
@@ -39,7 +41,7 @@ func (q LogQuery) Page() (Page, error) {
 	}
 	if q.Author != nil {
 		if *q.Author == "" {
-			return Page{}, apicode.Refuse(apicode.InvalidQuery, "author must be %s", fixedValues["author"])
+			return Page{}, apicode.Refuse(apicode.InvalidQuery, "author must be "+authorForm)
 		}
 		page.Author = *q.Author
 	}

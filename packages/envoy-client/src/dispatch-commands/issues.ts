@@ -50,9 +50,9 @@ import {
   type ClosingNote,
   closeAccount,
   dispatchAnswered,
-  endedSentence,
   refusalWithCode,
   searchNotRun,
+  unansweredDryRun,
   unsettledWithAccount,
   withAccount,
   writeMayHaveLanded,
@@ -90,10 +90,12 @@ function ownRepoLabel(issue: Pick<IssueDetails, "labels" | "external_links">): s
   return (issue.labels ?? []).map(labelKey).find((label) => linked.includes(label));
 }
 
-function labelProblems(labels: readonly string[], own: string | undefined): string[] {
+const isRepoLabel = (key: string) => key.startsWith(REPO_LABEL);
+
+function labelProblems(labels: readonly string[], isExempt: (key: string) => boolean): string[] {
   const flag = fieldFlag("dispatch_issue_update", "labels");
   const others = labels.flatMap((label, index) =>
-    labelKey(label) === own ? [] : [{ text: goTrimSpace(label), item: `${flag}[${index}]` }]
+    isExempt(labelKey(label)) ? [] : [{ text: goTrimSpace(label), item: `${flag}[${index}]` }]
   );
   return [
     ...others.flatMap(({ text, item }) => {
@@ -107,29 +109,46 @@ function labelProblems(labels: readonly string[], own: string | undefined): stri
   ];
 }
 
+function unreadIssueVerdict(
+  context: DryRunContext,
+  labels: readonly string[],
+  error: unknown
+): DryRunVerdict {
+  const unread = (then: string) =>
+    unansweredDryRun(context, `read ${stringArg(context.args, "issue")}`, messageFor(error), then);
+  const refused = (problems: readonly string[]): DryRunVerdict => ({
+    kind: "refused",
+    refusal: new ToolInputError(context.tool, problems),
+  });
+  const certain = labelProblems(labels, isRepoLabel);
+  if (certain.length > 0) {
+    return refused([
+      ...certain,
+      unread("It checked no repo: label, since the issue's own is exempt from the limits."),
+    ]);
+  }
+  const fitsAsOwn = labels
+    .map(labelKey)
+    .find((own) => isRepoLabel(own) && labelProblems(labels, (key) => key === own).length === 0);
+  return fitsAsOwn === undefined
+    ? refused([unread("The call refuses these labels, since it exempts one repo: label at most.")])
+    : {
+        kind: "passed",
+        warning: `dispatch: warning: ${unread(`The call refuses these labels unless ${fitsAsOwn} is the issue's own repository label.`)}`,
+      };
+}
+
 export async function issueUpdateDryRun(context: DryRunContext): Promise<DryRunVerdict> {
-  const { tool, args, client, deadline, deadlineMs } = context;
+  const { tool, args, client } = context;
   const labels = optionalStringArray(args, "labels") ?? [];
-  if (labelProblems(labels, undefined).length === 0) return { kind: "passed" };
-  const issueKey = stringArg(args, "issue");
+  if (labelProblems(labels, () => false).length === 0) return { kind: "passed" };
   let own: string | undefined;
   try {
-    own = ownRepoLabel(await client().getIssue(issueKey));
+    own = ownRepoLabel(await client().getIssue(stringArg(args, "issue")));
   } catch (error) {
-    const fitsAsOwn = labels
-      .map(labelKey)
-      .find((label) => label.startsWith(REPO_LABEL) && labelProblems(labels, label).length === 0);
-    if (fitsAsOwn !== undefined) {
-      const why = deadline.aborted
-        ? `Dispatch gave no answer within ${deadlineMs / 1000} s`
-        : messageFor(error);
-      return {
-        kind: "passed",
-        warning: `dispatch: warning: the dry run could not read ${issueKey}: ${endedSentence(why)} The call refuses these labels unless ${fitsAsOwn} is the issue's own repository label.`,
-      };
-    }
+    return unreadIssueVerdict(context, labels, error);
   }
-  const problems = labelProblems(labels, own);
+  const problems = labelProblems(labels, (key) => key === own);
   return problems.length === 0
     ? { kind: "passed" }
     : { kind: "refused", refusal: new ToolInputError(tool, problems) };
@@ -387,7 +406,8 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
       `${issueKey} closed at ${before.closed_at}, so the reason was not posted and the close was not sent`
     );
   }
-  const problems = labelProblems(labels ?? [], ownRepoLabel(before));
+  const own = ownRepoLabel(before);
+  const problems = labelProblems(labels ?? [], (key) => key === own);
   if (problems.length > 0) throw new ToolInputError("dispatch_issue_update", problems);
   const issuesBefore =
     options.length === 0 ? undefined : await issuesBeforeStatusChange(client, before, options);
