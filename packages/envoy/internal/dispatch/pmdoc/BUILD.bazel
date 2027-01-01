@@ -469,6 +469,7 @@ go_test(
     ],
     deadline = 300,  # keep
     embed = [":pmdoc"],
+    shards = 1,  # keep
     shared_inner = True,  # keep
     tags = ["resources:memory:1600"],  # keep
     visibility = ["//packages/envoy/internal/dispatch/pmdoc/gen:__pkg__"],  # keep
@@ -1001,7 +1002,7 @@ go_control_test(
 go_srcs(
     name = "counted_go_srcs",
     testonly = True,
-    deps = [":pmdoc_test"],
+    deps = [":pmdoc_test_shard_1"],
 )
 
 # keep
@@ -1009,7 +1010,7 @@ go_srcs(
     name = "differential_go_srcs",
     testonly = True,
     visibility = ["//packages/envoy/internal/dispatch/pmdoc/gen:__pkg__"],
-    deps = [":pmdoc_test"],
+    deps = [":pmdoc_test_shard_1"],
 )
 
 # keep
