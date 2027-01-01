@@ -549,6 +549,10 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - A whole-document Markdown upload uses one block alignment for id carry and anchor placement, so the identity a reference follows and the block that stands for a commented one come from the same comparison.
   It compares both texts as their Markdown reads back, so typed text that Markdown writes otherwise, such as a bare web address or a line break at the end of a paragraph, counts as unchanged.
+  So does a heading whose id an open page set, because Markdown has no place for that id.
+  Such a heading keeps both its block id, on which references and comments rest, and the page's id, which the next open page would otherwise write again.
+  The Markdown that proved that the upload reads back is the text that is stored, also where the document holds the marks of open comments, questions or suggestions, which Markdown does not show.
+  Only where the upload writes what the server owns, such as a question's state, is the document written again without it.
   Completed strict comparisons choose ids deterministically; a comment needs agreement across its deciding readings.
   Two changed neighbours can each stand in the other's place, so such readings never agree, and past its bound the comparison decides nothing for the blocks that are left.
   Where a comment's mark lies inside one block and no block stands for that one, for whatever reason, a second comparison looks for it by its words, and no block id moves with what it finds.
@@ -742,7 +746,6 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - An edit is stored only where the document's Markdown reads back as the document, or differs from it only in blocks that read back otherwise before the edit.
   The comparison leaves a heading's id out where it judges a block: a page sets it from the heading's words when a person opens the document, and Markdown has no place for it.
-  An upload keeps that id on each heading that continues, because the next open page would write it again.
   Where the stored text reads back as another number of blocks, the id counts in which block is paired with which, so that no heading is paired with the same words in front matter.
   A part that holds nothing but empty paragraphs is judged as one empty paragraph, because that is what its Markdown reads back as.
   The read that proves it also counts what the text makes, so a text that reads back is not parsed a second time for its size.

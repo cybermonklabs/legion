@@ -129,16 +129,11 @@ func carryID(next, live *Node, named map[string]int) {
 // carryHeadingID keeps the id that an open page gave a heading. Markdown writes no such id, so an
 // upload without it would clear the id, and the next open page would write it again.
 func carryHeadingID(next, live *Node) {
-	if next.Type != "heading" || live.Type != "heading" {
-		return
+	if held := attrsOf[HeadingAttrs](live.Attrs.Core).ID; held.Value() != "" {
+		attrs := attrsOf[HeadingAttrs](next.Attrs.Core)
+		attrs.ID = held
+		next.Attrs.Core = attrs
 	}
-	held := attrsOf[HeadingAttrs](live.Attrs.Core).ID
-	attrs := attrsOf[HeadingAttrs](next.Attrs.Core)
-	if held.Value() == "" || attrs.ID.Value() != "" {
-		return
-	}
-	attrs.ID = held
-	next.Attrs.Core = attrs
 }
 
 func UnchangedUploadedBlock(next, live *Node) bool {
@@ -283,9 +278,17 @@ func isUntypedContainer(nodeType string) bool {
 func unchangedAttrs(next, live *Node, matchWrittenID bool) bool {
 	typ, typed := typedBlock(next.Type)
 	if !typed {
-		return attrsEqualButBlockID(next.Attrs, live.Attrs)
+		return attrsEqualButBlockID(withoutHeadingID(next.Attrs), withoutHeadingID(live.Attrs))
 	}
 	return attrsEqualButServerState(next.Attrs, live.Attrs, typ.Attributes, !matchWrittenID || next.ID() == "")
+}
+
+func withoutHeadingID(attrs Attrs) Attrs {
+	if heading, ok := attrs.Core.(HeadingAttrs); ok {
+		heading.ID = Attr[string]{}
+		attrs.Core = heading
+	}
+	return attrs
 }
 
 func sameContainerAttrs(next, live *Node) bool {

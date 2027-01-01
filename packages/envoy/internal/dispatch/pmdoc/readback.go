@@ -45,11 +45,8 @@ func (r WrittenReadBack) AsStored(stored *RenderedDocument) (WrittenReadBack, Te
 	return r, written.ReadChanges(stored.Tree, stored.Markdown, stored.Layout, written.RunsTo(stored.Tree))
 }
 
-// RenderingOf is the rendering of tree that r read back. It is nil where r read back another tree.
-func (r WrittenReadBack) RenderingOf(tree *Node) *RenderedDocument {
-	if r.written == nil || r.written.Tree != tree {
-		return nil
-	}
+// Rendering is the rendering that r read back. It is nil in what AsStored answers.
+func (r WrittenReadBack) Rendering() *RenderedDocument {
 	return r.written
 }
 

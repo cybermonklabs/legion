@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  **An upload that replaces a document writes each of its two texts once.** The server wrote the uploaded document and the document before it as Markdown twice each. A heading that an upload leaves as it is also keeps the id that an open page gave it, so the page does not write that id again.
+  **An upload that replaces a document writes each of its two texts once, also where the document has an open comment, question or suggestion.** The server wrote the uploaded document and the document before it as Markdown twice each, and the uploaded one a third time beside such a mark. An upload that writes what the server owns, such as a question's `state`, still has its text written twice. A heading that an upload leaves as it is also keeps its block id and the id that an open page gave it. Before, each upload gave a heading that a page had named a new block id, so that a reference to it broke, and took the page's id off until the next page wrote it again.
 time: 2027-01-01T15:15:00Z
 custom:
   Issue: upload-renders-its-text-once
