@@ -18,9 +18,11 @@ import (
 )
 
 func TestTheRosterStartsTheOriginalTaskLaunchWhenIssueHistoryReturns(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	const task, issue = "build", custodyTestIssue
 	const localSeq, revision = 3, 8
+	const unavailable = "stored events unavailable"
 	definition := dispatch.WorkflowTask{ID: task, Role: "implementer", Repository: pacedLaunchRepo, PullRequest: pacedLaunchPull}
 	r := newPacedLaunchRig(t, definition, func(snapshot *dispatch.WorkflowSnapshot) {
 		snapshot.Revision = revision
@@ -58,7 +60,7 @@ func TestTheRosterStartsTheOriginalTaskLaunchWhenIssueHistoryReturns(t *testing.
 		events[i] = issueEvent(issue, int64(i+1), "workflow.task.changed", dispatch.Actor{Kind: "user", ID: "operator"}, nil)
 	}
 	history := &nativeRecoveryBoard{nativeStopBoard: &nativeStopBoard{}, snapshot: snapshot, log: map[string][]json.RawMessage{issue: events},
-		pageErr: &dispatch.Error{Status: http.StatusServiceUnavailable, Message: "stored events unavailable"}}
+		pageErr: &dispatch.Error{Status: http.StatusServiceUnavailable, Message: unavailable}}
 	r.dispatch.Client = history
 	q := r.w.taskIssues
 	q.apply = func(ctx context.Context, read dispatch.WorkflowSnapshot) error {
@@ -74,6 +76,9 @@ func TestTheRosterStartsTheOriginalTaskLaunchWhenIssueHistoryReturns(t *testing.
 	}
 	if got := readIssue(t, r.st.Pool(), issue); got.LastDispatchSeq != localSeq || got.StoppedBy != "" {
 		t.Fatalf("the failed read consumed a lifecycle fact: cursor %d, Stop %q", got.LastDispatchSeq, got.StoppedBy)
+	}
+	if warnings := loggedLines(t, r.logs.String(), unavailable); len(warnings) != 1 || warnings[0]["level"] != "WARN" || warnings[0]["issue"] != issue {
+		t.Fatalf("the roster retry did not follow this issue's unavailable history: %+v", warnings)
 	}
 
 	history.pageErr = nil
