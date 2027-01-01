@@ -109,8 +109,8 @@ func TestAnUnseenAskIsRefusedAsAMissingOne(t *testing.T) {
 	apitest.SeedSnapshotReader(t, rig.Database)
 	ask := rig.OpenAsk(t, rig.Issue(t, apitest.PrivateTestProject, "Asked behind the door", nil))
 	own := rig.OpenAsk(t, rig.Issue(t, apitest.BrokerTestProject, "Asked in the token's project", nil))
-	seen := apitest.DatabaseCut(t, rig.Database)
-	rig.MakePrivate(t)
+	reads := append(slices.Clone(oneAskReads), testserver.WithAsOf(t, "/api/v1/asks/{id}", apitest.DatabaseCut(t, rig.Database)))
+	forms := map[string]func(string) string{"a whole id": func(id string) string { return id }, "a prefix": func(id string) string { return id[:8] }}
 	person := func(path string) *httptest.ResponseRecorder {
 		return rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodGet, path, nil, "", ""), apitest.SnapshotReader))
 	}
@@ -118,13 +118,21 @@ func TestAnUnseenAskIsRefusedAsAMissingOne(t *testing.T) {
 		return rig.Send(t, apitest.ScopedToken, http.MethodGet, path, nil)
 	}
 	const none = "5d4a3b2c-1e0f-4a9b-8c7d-6e5f4a3b2c1e"
+	pathTo := func(read, id string) string {
+		return strings.NewReplacer("{id}", id, "%7Bid%7D", id).Replace(read)
+	}
+	words := map[string]string{}
+	for _, read := range reads {
+		for _, sent := range forms {
+			words[pathTo(read, sent(none))] = person(pathTo(read, sent(none))).Body.String()
+		}
+	}
+	rig.MakePrivate(t)
 	for name, send := range map[string]func(string) *httptest.ResponseRecorder{"a person": person, "a token of another project": token} {
-		for _, read := range append(slices.Clone(oneAskReads), testserver.WithAsOf(t, "/api/v1/asks/{id}", seen)) {
-			for named, sent := range map[string]func(string) string{"a whole id": func(id string) string { return id }, "a prefix": func(id string) string { return id[:8] }} {
+		for _, read := range reads {
+			for named, sent := range forms {
 				t.Run(name+" by "+named+" "+read, func(t *testing.T) {
-					path := func(id string) string {
-						return strings.NewReplacer("{id}", sent(id), "%7Bid%7D", sent(id)).Replace(read)
-					}
+					path := func(id string) string { return pathTo(read, sent(id)) }
 					hidden, missing, visible := send(path(ask)), send(path(none)), send(path(own))
 					refused, answered := http.StatusNotFound, http.StatusOK
 					if name != "a person" && strings.HasSuffix(read, "include=mark") {
@@ -134,8 +142,8 @@ func TestAnUnseenAskIsRefusedAsAMissingOne(t *testing.T) {
 						}
 					}
 					requireRefusedAsMissing(t, "an unseen ask", refused, hidden, missing, sent(ask), sent(none))
-					if member := rig.AsPerson(t, http.MethodGet, path(none), nil); name == "a person" && missing.Body.String() != member.Body.String() {
-						t.Errorf("a missing ask has other words for a reader of some projects: %s, want %s", missing.Body, member.Body)
+					if want := words[path(none)]; name == "a person" && missing.Body.String() != want {
+						t.Errorf("a missing ask has other words for a reader of some projects: %s, want %s", missing.Body, want)
 					}
 					if visible.Code != answered || answered == http.StatusOK && !strings.Contains(visible.Body.String(), own) {
 						t.Errorf("control: an ask that the caller may open: %d %s, want %d", visible.Code, visible.Body, answered)

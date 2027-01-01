@@ -408,6 +408,21 @@ func TestAShortIDLeavesTheViewerToTheSnapshotToo(t *testing.T) {
 	if !core.ProjectSeen(row.first)("WIDGET") {
 		t.Error("the layers around the gate lost the viewer that the short id was read by")
 	}
+	changed := newSnapshotRow(t)
+	read = core.WithRequestViewer(t.Context(), alice)
+	if viewer, err := changed.served.RequestViewer(read); err != nil || !viewer.Reads("WIDGET") {
+		t.Fatalf("the reading of the short id: %+v, %v", viewer, err)
+	}
+	testserver.MakeProjectPrivateFor(t, changed.database, changed.deps, "WIDGET", "bob")
+	refused := changed.serve("alice", changed.issue, read, func(w http.ResponseWriter, r *http.Request) {
+		changed.served.WriteHandlerError(w, r, changed.read(r))
+	})
+	if refused.Code != http.StatusNotFound {
+		t.Errorf("a change between the short id and the batch: %d %s, want 404", refused.Code, refused.Body)
+	}
+	if !core.ProjectSeen(changed.first)("WIDGET") {
+		t.Error("the batch changed the viewer that the layers around the gate read the short id by")
+	}
 }
 
 func TestATokenSeesTheProjectsThatItListsAfterAShortIDToo(t *testing.T) {
