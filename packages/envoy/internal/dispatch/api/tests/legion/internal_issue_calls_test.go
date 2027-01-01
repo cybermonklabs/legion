@@ -169,7 +169,7 @@ func TestTheMapReadsTheSameAtBothItsAddresses(t *testing.T) {
 
 func TestAWaitIsDeclaredTheSameAtBothItsAddresses(t *testing.T) {
 	t.Parallel()
-	f := newPeopleReviewFixture(t)
+	f := testserver.NewPeopleReviewFixture(t)
 	callers := newIssueCallers(t, f.Tour, f.Issue, f.Daemon)
 	ask := f.Open(t)
 	body := map[string]any{"ask_id": ask.ID, "ask_revision": testserver.PeopleAskEvent(t, f.Tour, f.Issue.Key, ask.ID, "ask.opened").Seq}
