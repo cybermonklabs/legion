@@ -179,6 +179,9 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 	dispatchSent := publish(t, admin, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
 	notice := expiredKeptNotice()
 	keptSent := publishKeptNotice(t, admin, keptNoticeOn(t, notice, spec.Project), notice.id, []byte(notice.body))
+	reportSent := publish(t, admin, "notifications.legion.CAPTURE.reports", []byte(`{"event_id":"a-take-receipt","source":"envoy","source_event_id":"a-take-receipt",`+
+		`"source_dedupe_key":"legion-outbox:1:1798800000000000","topic":"notifications.legion.CAPTURE.reports","dedupe_key":"envoy.receipt.legion-capture-capture-3-implementer.m1",`+
+		`"issued_at":1798800000000,"payload_summary":"Session s took a message that you published to the role.","payload":"text","trace_id":"t"}`))
 	wake := func(subject string) *jetstream.PubAck {
 		return publish(t, admin, subject, envelopeJSON(t, "wake-on-"+subject, "envoy",
 			fmt.Sprintf(`{"kind":%q,"session":"session-grant","at":%d}`, ListenerWakeAgent, time.Now().UnixMilli())))
@@ -220,8 +223,8 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 		return Result{}, nil
 	}))
 	defer stop()
-	testwait.Eventually(t, "the consumers naking the first fact and applying every fact", func() bool { return calls.Load() >= 6 })
-	for i, sent := range []*jetstream.PubAck{dispatchSent, wakeSent, keptSent, privateSent, ownSent} {
+	testwait.Eventually(t, "the consumers naking the first fact and applying every fact", func() bool { return calls.Load() >= 7 })
+	for i, sent := range []*jetstream.PubAck{dispatchSent, wakeSent, keptSent, reportSent, privateSent, ownSent} {
 		assertAcknowledgedThrough(t, stream, names[i], sent)
 	}
 
