@@ -18,7 +18,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A document is an output of a task when a version was written by its session during a run. " +
 			"Issue-level outputs have no task. An issue without tasks or runs answers with an empty tasks list. 404 ISSUE_NOT_FOUND.",
 		Handler: (&Server{Server: s}).getIssueTimeline, Resource: "timeline", Kind: core.KindSingletonForAPI,
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: issueTimeline{}},
+		Shape: core.RouteShape{Status: http.StatusOK, Response: issueTimeline{},
+			NoETag: "Its as_of is the time of the database snapshot taken for each read."},
 		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal},
 		RefusalForm: core.RefusalProblem,
 	}
