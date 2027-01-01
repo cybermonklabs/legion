@@ -7,7 +7,7 @@ import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { listedSession, setLiveSessions } from "./agents";
-import { createIssue, createProject, patchIssue } from "./api";
+import { claimIssue, createIssue, createProject, patchIssue } from "./api";
 import { setDefaultFont } from "./default-font";
 import { gotoIssue, marginShell, openDetails } from "./issue-page";
 import { detailsRow } from "./issue-page-h";
@@ -214,3 +214,33 @@ for (const { apart, hasTouch, pointer } of POINTERS) {
     });
   });
 }
+
+// SLOW(>=2s): it loads the page in two places with a large font.
+test("with a browser font of 32 px the buttons of Parent, Blocked by and Claimed by end inside Details", async ({
+  page,
+}) => {
+  const key = await seedIssue();
+  const parent = await createIssue({ project: "CORE", title: "Move every mirror" });
+  const blocker = await createIssue({ project: "CORE", title: "Agree on the store" });
+  await patchIssue(key, { blocked_by: [blocker.key], parent: parent.key });
+  await claimIssue(key);
+  const faults: string[] = [];
+  for (const place of [
+    { details: 280, font: 32, viewport: DESKTOP },
+    { details: 360, font: 32, viewport: PHONE },
+  ]) {
+    await openIssueWithDetails(page, key, place, false);
+    const details = marginShell(page);
+    const { right } = await detailsSheet(page);
+    for (const name of [
+      CONTROL_LABELS.edit_parent,
+      blockedByControlName(key, 1),
+      `Release the claim on ${key}`,
+    ]) {
+      const face = await boxOf(details.getByRole("button", { exact: true, name }));
+      const past = face.x + face.width - right;
+      if (past > 0) faults.push(`Details ${place.details}: ${name} ends ${past} px past the edge`);
+    }
+  }
+  expect(faults).toEqual([]);
+});
