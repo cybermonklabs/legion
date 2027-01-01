@@ -715,8 +715,8 @@ var (
 	}
 	OwedIndexBuild = Row{
 		Name: "owed-index-build", Key: single(literal(OwedIndexLockKey)), Modes: Tried, Scopes: Session, Extent: Deployment,
-		Guards:        "The background job's builds of the owed indexes, including the drop of an INVALID leftover before a build (store.BuildOwedIndexes).",
-		Why:           "Every worker process runs the job; a second one must neither race a build nor drop the INVALID index it is still building, even after its caller stops. A migration run cancels only a session that holds this key.",
+		Guards:        "The background job's builds of the owed indexes, including the drop of an INVALID leftover before a build (store.BuildOwedIndexes). A search index build and a meaning graph build read the key before they build and defer while a session holds it (store's deferToIndexBuildKeys).",
+		Why:           "Every worker process runs the job; a second one must neither race a build nor drop the INVALID index it is still building, even after its caller stops. A migration run cancels a background index session that holds this key or the key of another background index task (the search index build, the meaning vector index build, the meaning graph builds and the index retirement) and holds or waits for a lock on a table the run needs (pgmigrate.Locking.GiveWayKeys).",
 		KeyCapturedAt: "bcd5cc64",
 		Statements:    []Statement{{Tried, Session, owedIndexBuildSQL}}, unlockSQL: owedIndexBuildUnlock,
 	}
