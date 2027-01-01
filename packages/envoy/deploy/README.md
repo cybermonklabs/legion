@@ -160,6 +160,21 @@ Rely on the answer for a private project only once the hub is split into account
 Before that split, a listener or a host user can have the server store a value of its choice under the key ([Who can change the stored answer](../ARCHITECTURE.md#session-access)).
 Keep no project private while a listener of the hub runs under a host's user: give each listener a user of its own first.
 
+### Fan-out's stores
+
+`envoy-infra topology apply` also creates `envoy_fanout`, which keeps fan-out's rows, places, owners and behind marks, and `envoy_fanout_liveness`, whose keys end 7 seconds after their last write.
+It makes fan-out's 24 readers: eight of `envoy_fanout`, and sixteen of `ENVOY_NOTIFICATIONS`, whose configuration it leaves as it is.
+`envoy-infra topology list --json` names the readers of a declared store in its entry of `stores`, under `consumers`.
+It names the others under the top-level key `readers`, one entry `{"stream": …, "consumers": […]}` for each stream that the table does not declare and on which `apply` makes readers.
+A login that runs `apply` needs the create of each of these consumers, and no create or update of a stream that only `readers` names.
+No program of this release uses the two stores or the readers, so making them changes no delivery.
+
+`envoy_fanout` has a limit of 16,558 MiB on each of three servers.
+At the limit it refuses new writes and drops nothing.
+Update the hub configuration and the NATS auth service first, since the hub refuses the new stores and readers without their grants.
+Then make room on three servers: `fileStore` in the output of `envoy-infra topology list --json` is what the declared stores need on each.
+On a clustered hub, set `maxFileStoreGb` to hold it and expect the pods to roll one at a time; if the disks are too small, follow the [disk-growth order](../infra/docs/nats-hub.md#a-reload-not-a-replacement).
+
 ### Listener settings
 
 | Var | Required | Notes |
