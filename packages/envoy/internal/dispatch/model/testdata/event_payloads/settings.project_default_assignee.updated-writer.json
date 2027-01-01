@@ -3,9 +3,6 @@
   "payload": {
     "project": "ACME",
     "assignee": "alice@example.com",
-    "thread_logins": [
-      "alice@example.com",
-      "bob@example.com"
-    ]
+    "thread_logins": ["alice@example.com", "bob@example.com"]
   }
 }

@@ -465,12 +465,16 @@ class RequiredTest(RequiredFixture):
             'scripts/search-measure': ['unittest_measure_test'],
         }
         routes = contracts + '/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2F'
+        internal = contracts + '/schemas/dispatch-openapi-internal/paths/%2Fapi%2Finternal%2F'
         for package in (contracts, *readers):
             self.write(package + '/BUILD.bazel')
         self.write(routes + 'old.json')
         self.base = self.commit()
         self.write(routes + 'new.json')
         gained = self.commit()
+        self.git('checkout', '-q', '--detach', self.base)
+        self.write(internal + 'new.json')
+        gained_internal = self.commit()
         self.git('checkout', '-q', '--detach', self.base)
         (self.root / (routes + 'old.json')).unlink()
         lost = self.commit()
@@ -479,7 +483,7 @@ class RequiredTest(RequiredFixture):
         rows = ''.join(f'source file //{package}:BUILD.bazel\n' for package in (contracts, *readers))
         rows += ''.join(f'sh_test rule {label}\n' for label in (*tests, schemas, '//packages/pi-legion:other_test'))
         self.comparison(rows)
-        for change, head in (('gained', gained), ('lost', lost)):
+        for change, head in (('gained', gained), ('gained under /api/internal', gained_internal), ('lost', lost)):
             with self.subTest(change=change):
                 self.git('checkout', '-q', '--detach', head)
                 self.assertEqual(sorted([*tests, schemas]), self.select(head, rows).stdout.splitlines())
@@ -508,7 +512,10 @@ class RequiredTest(RequiredFixture):
         for package, expected in (
             (api, True), (api + '/core', True), (api + '/issues', True), (api + '/legion', True), (routes, True),
             ('packages/envoy/internal/dispatch/routes', True), (api + 'refusal', False),
-            ('packages/envoy/internal/dispatch', False), ('packages/envoy/cmd/dispatch', False),
+            ('packages/envoy/internal/dispatch', False), ('packages/envoy/cmd/dispatch', True),
+            ('packages/envoy/internal/dispatch/app', True), ('packages/envoy/internal/dispatch/platform/routing', True),
+            ('packages/envoy/internal/dispatch/platform', False),
+            ('packages/envoy/cmd/dispatch-seed', False),
         ):
             with self.subTest(package=package):
                 self.assertEqual({f'//{routes}:no_database_test'} if expected else set(),

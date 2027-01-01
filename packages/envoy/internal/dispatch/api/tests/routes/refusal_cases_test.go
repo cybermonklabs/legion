@@ -3,6 +3,7 @@
 package routes_test
 
 import (
+	"cmp"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -17,11 +18,12 @@ import (
 )
 
 const (
-	v2CodesBesideFile  = "../../testdata/v2-refusal-codes-beside.txt"
-	v2RefusalFaultsDir = "../../../routes/v2/refusalfaults"
-	followTheCases     = ". Declare the case's condition with the case's one code, as `shared` in internal/dispatch/api/apicode states them. " +
+	v2CodesBesideFile = "../../testdata/v2-refusal-codes-beside.txt"
+	followTheCases    = ". Declare the case's condition with the case's one code, as `shared` in internal/dispatch/api/apicode states them. " +
 		"For an old route alone, name each refusal, code and condition, on a line of internal/dispatch/routes/v2/refusalfaults/"
 )
+
+var v2RefusalFaults = routeList{dir: "../../../routes/v2/refusalfaults", root: "/api/v2"}
 
 func refusalLines(t *testing.T, file string) []string {
 	t.Helper()
@@ -41,8 +43,8 @@ func refusalLines(t *testing.T, file string) []string {
 func listedRefusalFaults(t *testing.T) map[string][]string {
 	t.Helper()
 	listed := map[string][]string{}
-	for _, route := range listedRoutes(t, v2RefusalFaultsDir) {
-		listed[route] = refusalLines(t, v2RefusalFaultsDir+"/"+url.PathEscape(route))
+	for _, route := range listedRoutes(t, v2RefusalFaults) {
+		listed[route] = refusalLines(t, v2RefusalFaults.dir+"/"+url.PathEscape(route))
 	}
 	return listed
 }
@@ -71,7 +73,7 @@ func refusalFaults(cases []apicode.Refusal, beside []string, listed map[string][
 	var faults []string
 	answered := map[apicode.Condition][]string{}
 	for _, route := range routes {
-		if route.Version != core.ApiV2ForTest {
+		if route.Version != core.ApiV2ForTest || route.AtInternal() {
 			continue
 		}
 		name := apptest.RouteName(route)
@@ -118,9 +120,11 @@ func refusalFaults(cases []apicode.Refusal, beside []string, listed map[string][
 // for each case that many routes meet (apicode.SharedRefusals), and every other condition to one
 // code. testdata/v2-refusal-codes-beside.txt names the codes that stand beside the cases. Each old
 // route that does not follow yet has a file in routes/v2/refusalfaults/, named as the files of
-// testdata/v2-routes/ are, with a line for each of those refusals: its code and its condition. A new
+// routes/v2/going/ are, with a line for each of those refusals: its code and its condition. A new
 // route gets none. A file whose route is no longer served is no fault, so a pull request that takes
-// a route away leaves the list alone.
+// a route away leaves the list alone. An address under /api/internal is left out: where its row has a
+// public address too, the refusals are judged there, and a call for our own programs alone promises
+// no other client anything.
 func TestEachRefusalOfAV2RouteFollowsTheCases(t *testing.T) {
 	t.Parallel()
 	for _, fault := range refusalFaults(apicode.SharedRefusals(), refusalLines(t, v2CodesBesideFile), listedRefusalFaults(t), apptest.Table(false)) {
@@ -131,6 +135,7 @@ func TestEachRefusalOfAV2RouteFollowsTheCases(t *testing.T) {
 	cases := []apicode.Refusal{{Condition: apicode.AskMissing, Code: apicode.AskNotFound}}
 	for _, control := range []struct {
 		name     string
+		pattern  string
 		refusals []apicode.Refusal
 		beside   []string
 		listed   map[string][]string
@@ -191,10 +196,15 @@ func TestEachRefusalOfAV2RouteFollowsTheCases(t *testing.T) {
 			refusals: []apicode.Refusal{{Condition: apicode.AskMissing, Code: apicode.AskNotFound}},
 			listed:   map[string][]string{"GET /api/v2/ended": {"NOT_FOUND ask missing"}},
 		},
+		{
+			name:     "a refusal at an address under /api/internal passes",
+			pattern:  core.InternalPrefix + "/scratch",
+			refusals: []apicode.Refusal{{Condition: apicode.AskMissing, Code: apicode.NotFound}},
+		},
 	} {
 		t.Run(control.name, func(t *testing.T) {
 			t.Parallel()
-			route := core.ApiRouteForTest{Method: http.MethodGet, Pattern: "/api/v2/scratch", Version: core.ApiV2ForTest, Refusals: control.refusals}
+			route := core.ApiRouteForTest{Method: http.MethodGet, Pattern: cmp.Or(control.pattern, "/api/v2/scratch"), Version: core.ApiV2ForTest, Refusals: control.refusals}
 			if faults := refusalFaults(cases, control.beside, control.listed, []core.ApiRouteForTest{route}); !slices.Equal(faults, control.want) {
 				t.Errorf("faults %q, want %q", faults, control.want)
 			}
