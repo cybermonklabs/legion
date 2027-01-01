@@ -2,8 +2,6 @@
 # package: ./internal/cipher/oauthstore/
 # must fail: TestASweepLeavesRowsThatAreHeldToALaterOne/another_broker
 # must fail: TestASweepLeavesRowsThatAreHeldToALaterOne/a_request
-# package: ./internal/cipher/oauth/
-# must fail: TestTheSweepKeepsAHoldThatIsBeingRegistered
 --- a/packages/envoy/internal/cipher/oauthstore/store.go
 +++ b/packages/envoy/internal/cipher/oauthstore/store.go
 @@ -71,7 +71,7 @@

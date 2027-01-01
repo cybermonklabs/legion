@@ -5,6 +5,7 @@ load("//bazel/go:required_cases.bzl", "required_cases_check")
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")
 load(":agentsession_targets.bzl", "AGENTSESSION_PART_IDS", "agentsession_targets")
+load(":publish_order_selection.bzl", "publish_order_selection")
 load(":way_a_legs.bzl", "WAY_A_LEGS", "WAY_A_TLC_LEGS")
 
 ci_tools_excerpt(
@@ -18,6 +19,7 @@ _CATALOG_READS = [
     "//:bazel_pins",
     "//packages/envoy/internal/ciphertoken/ciphertokentest:all_files",
     "//packages/envoy/internal/ciphertoken:all_files",
+    "//packages/envoy/internal/dispatch/outbox:publish_order_model",
     "//packages/envoy/internal/fold:go_files",
     "//packages/envoy/scripts:airlock-lean-axioms.sh",
     "//tools/models/cmd/models",
@@ -30,28 +32,9 @@ _CATALOG_VALIDATION_READS = _CATALOG_READS + [
     "//packages/envoy/internal/mergestate:go_files",
     "//packages/envoy/internal/store:go_files",
     "//packages/envoy/listenerwire/native:go_files",
-    "//packages/envoy/marks:go_files",
-    "//packages/envoy/marks/markstore:go_files",
     "//packages/envoy/modelreplay/roleepoch:go_import_files",
     "//packages/envoy/rolelease:go_files",
 ]
-
-# A group holds at most four faults: with the scripts on the model itself, they take two rounds on the four processors of
-# ci's runner.
-_SUSPENDED_MARKS_LEGS = {
-    "suspended-marks/checks": ["cpu:2"],
-    "suspended-marks/answer-faults": ["cpu:4"],
-    "suspended-marks/compare-faults": ["cpu:4"],
-    "suspended-marks/list-faults": ["cpu:4"],
-    "suspended-marks/own-end-faults": ["cpu:4"],
-    "suspended-marks/wake-faults": ["cpu:4"],
-    "suspended-marks-small/checks": ["cpu:2"],
-    "suspended-marks-small/mark-faults": ["cpu:4"],
-    "suspended-marks-small/end-faults": ["cpu:4"],
-    "suspended-marks-small/loss-faults": ["cpu:4"],
-    "suspended-marks-small/order-faults": ["cpu:4"],
-    "suspended-marks-small/owed-end-faults": ["cpu:4"],
-}
 
 # Their targets are in //packages/envoy/modelreplay/roleservice.
 _ROLE_SERVICE_LEGS = [
@@ -66,8 +49,6 @@ _MANIFEST_READS = _CATALOG_READS + [
     ":dispatch_fence_manifest_paths",
     "//packages/envoy/internal/store:all_files",
     "//packages/envoy/listenerwire/native:all_files",
-    "//packages/envoy/marks:all_files",
-    "//packages/envoy/marks/markstore:all_files",
     "//packages/envoy/modelreplay/roleepoch:tree",
     "//packages/envoy/rolelease:all_files",
     "//packages/envoy/scripts:nats-server-stamp.sh",
@@ -110,6 +91,20 @@ filegroup(
 
 # keep
 filegroup(
+    name = "publish_order_model_reads",
+    testonly = True,
+    srcs = _CATALOG_VALIDATION_READS + [
+        "matrix-leg.sh",
+        "publish-order-ci-targets.txt",
+    ],
+    visibility = [
+        "//packages/envoy/cmd/listener:__pkg__",
+        "//packages/envoy/internal/dispatch/outbox:__pkg__",
+    ],
+)
+
+# keep
+filegroup(
     name = "revocation_model_reads",
     testonly = True,
     srcs = _MANIFEST_READS + [
@@ -129,7 +124,7 @@ with_tools_test(
         "validate",
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "$${TEST_SRCDIR}/_main/$(rootpath :quint_pin_row)",
-    ] + AGENTSESSION_PART_IDS + list(_SUSPENDED_MARKS_LEGS) + _ROLE_SERVICE_LEGS + list(WAY_A_LEGS) + list(WAY_A_TLC_LEGS),
+    ] + AGENTSESSION_PART_IDS + _ROLE_SERVICE_LEGS + list(WAY_A_LEGS) + list(WAY_A_TLC_LEGS),
     data = _CATALOG_VALIDATION_READS + [
         "matrix-leg.sh",
         ":quint_pin_row",
@@ -175,7 +170,7 @@ agentsession_targets(_CATALOG_VALIDATION_READS)  # keep
             "source_tree",
         ],
     )
-    for leg, tags in (_SUSPENDED_MARKS_LEGS | WAY_A_LEGS).items()
+    for leg, tags in WAY_A_LEGS.items()
 ]
 
 # keep
@@ -408,6 +403,16 @@ exports_files(
 
 # keep
 filegroup(
+    name = "way_a",
+    srcs = [
+        "way-a/way_a.qnt",
+        "way-a/way_a_fault.qnt",
+    ],
+    visibility = ["//packages/envoy/internal/catchup/calls:__pkg__"],
+)
+
+# keep
+filegroup(
     name = "stall_notice_envoy",
     srcs = [
         "stall-notice-envoy/namespace_replay.qnt",
@@ -455,7 +460,6 @@ filegroup(
         "role-epoch/**",
         "role-service/**",
         "stall-notice-envoy/**",
-        "suspended-marks/**",
         "way-a/**",
     ]),
     visibility = ["//tools/models/internal/runner:__pkg__"],
@@ -474,3 +478,6 @@ filegroup(
         "//tools/models/internal/runner:__pkg__",
     ],
 )
+
+# keep
+publish_order_selection()

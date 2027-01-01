@@ -95,7 +95,7 @@ test("rule 11: a whole list that names a topic which has to wait again ends no r
     const later = { topics: ["T"], retry_after_ms: 30_000 };
     return stored(nth + 1, { topics: ["A"] }, { later });
   });
-  expect(times.slice(0, 12)).toEqual([0, 0, 0, 0, 0, 0, 5, 5, 15, 15, 35, 35]);
+  expect(times.slice(0, 11)).toEqual([0, 0, 0, 0, 0, 5, 10, 20, 30, 50, 70]);
 });
 
 describe("rule 11: a list that goes only for newer removals waits longer each time", () => {
@@ -154,14 +154,14 @@ describe("rule 11: a list that goes only for newer removals waits longer each ti
   ];
   for (const { start, begin } of STARTS)
     for (const { what, answer, goesAt, afterBeat = goesAt } of ROUNDS)
-      test(`after ${start}, where ${what}`, () => {
+      test(`FO35: after ${start}, where ${what}`, () => {
         const times = rounds(begin(), answer);
         const later = times.filter((time) => time > 0);
         expect(later).toEqual([...(begin === hearing ? afterBeat : goesAt)]);
         expect(times.length - later.length).toBeLessThanOrEqual(4);
       });
 
-  test("the same removal once more, or a new topic in added, brings no further list", () => {
+  test("FO35: the same removal once more, or a new topic in added, brings no further list", () => {
     for (const { begin } of STARTS) {
       const same = rounds(begin(), (_, nth) => stored(nth + 1, off("T")));
       expect(same.length).toBeLessThanOrEqual(2);
@@ -174,14 +174,16 @@ describe("rule 11: a list that goes only for newer removals waits longer each ti
   });
 
   test.each([
-    { what: "names no removal ends the row", added: [], times: [1] },
-    { what: "names a topic in added counts as well", added: ["Y"], times: [11] },
+    { what: "leaves nothing to save ends the row", added: [], times: [1] },
+    { what: "names a topic for the host to save ends no row", added: ["Y"], times: [6] },
   ])("a stored that $what", ({ added, times }) => {
     const rig = hearing();
     expect(rounds(rig, () => stored(2, off("U")), 0)).toEqual([0]);
     rig.advance(1_000);
     rig.event({ kind: "changes", changes: [{ id: "x", topic: "X", kind: "follow" }] }).run();
-    expect(rounds(rig, () => stored(3, {}, { added }), 1_000)).toEqual([1]);
+    expect(rounds(rig, () => stored(3, { topics: ["X", ...added] }, { added }), 1_000)).toEqual([
+      1,
+    ]);
     const standing = { list_seq: 3n, list_write: hexId("list", 3) };
     hostDoesAll(beat(rig, { ...known(), ...standing, ...off("V") }));
     expect(rounds(rig, () => stored(4))).toEqual([...times]);
@@ -212,15 +214,129 @@ describe("rule 11: a list that goes only for newer removals waits longer each ti
   });
 });
 
+describe("rule 11: a removal of a newer list that each stored leaves standing", () => {
+  const heardOf = (listSeq: bigint, hasChange: boolean, topics = ["T"]): Rig => {
+    const rig = hasChange ? following() : idle();
+    saveAll(rig);
+    hostDoesAll(beat(rig, { ...known(), list_seq: listSeq, ...off(...topics) }));
+    return rig;
+  };
+  test.each([true, false])(
+    "the list waits longer each time, with a change out: %p",
+    (hasChange) => {
+      const times = rounds(heardOf(3n, hasChange), () => stored(2, off("T")));
+      expect(times.filter((time) => time > 0)).toEqual([5, 15, 35, 65, 95]);
+      expect(times.length).toBeLessThanOrEqual(7);
+    }
+  );
+
+  test("also where the same save told another removal, which the first answer ends", () => {
+    const times = rounds(heardOf(3n, false, ["T", "U"]), () => stored(2, off("T")));
+    expect(times).toEqual([0, 0, 5, 15, 35, 65, 95]);
+  });
+
+  test("it ends with the first stored of the list that named the removal", () => {
+    const said: (readonly string[])[] = [];
+    const times = rounds(heardOf(3n, false), ({ saved }, nth) => {
+      said.push(saved);
+      return stored(nth < 3 ? 2 : 3, off("T"));
+    });
+    expect(said).toEqual([[], ["T"], ["T"]]);
+    expect(times).toEqual([0, 0, 5]);
+  });
+});
+
+test.each(["a heartbeat", "a list"])(
+  "a removal that %s names again after the answer to its own saved has left it standing is called saved again",
+  (by) => {
+    const rig = hearing();
+    const said: (readonly string[])[] = [];
+    const leaves =
+      (seq: number, ...topics: readonly string[]): Answer =>
+      ({ saved }) => {
+        said.push(saved);
+        return stored(seq, { topics, ...off("T") });
+      };
+    expect(rounds(rig, leaves(2), 60_000)).toEqual([0]);
+    expect(said.splice(0)).toEqual([["T"]]);
+    rig.advance(60_000);
+    if (by === "a heartbeat") {
+      const standing = { list_seq: 2n, list_write: hexId("list", 2) };
+      hostDoesAll(beat(rig, { ...known(), ...standing, ...off("T") }));
+      expect(rounds(rig, leaves(2), 60_000)).toEqual([60]);
+      expect(said).toEqual([["T"]]);
+      return;
+    }
+    rig.event({ kind: "changes", changes: [{ id: "x", topic: "X", kind: "follow" }] }).run();
+    expect(rounds(rig, leaves(3, "X"), 60_000)).toEqual([60, 60]);
+    expect(said).toEqual([[], ["T"]]);
+  }
+);
+
+test("a part of a list that was too long takes saved with it, and waits for no newer removal", () => {
+  const rig = idle();
+  saveAll(rig);
+  const changes = ["A", "B", "C"].map((topic) => ({ id: topic, topic, kind: "follow" as const }));
+  rig.event({ kind: "changes", changes }).run();
+  const added = new Map<string, number>();
+  const times = rounds(rig, ({ add }, nth) => {
+    if (nth === 1) return { code: "list_too_large" };
+    for (const topic of add) added.set(topic, rig.now / 1_000);
+    return stored(nth, { topics: [...added.keys()], ...off(`X${nth}`) });
+  });
+  expect([...added]).toEqual([
+    ["A", 0],
+    ["B", 0],
+    ["C", 0],
+  ]);
+  expect(times.filter((time) => time === 0).length).toBeLessThanOrEqual(5);
+});
+
+test("after a list that was too long the end of a topic goes at once, also where a removal that still stands has to wait", () => {
+  const rig = idle();
+  saveAll(rig);
+  hostDoesAll(beat(rig, { ...known(), list_seq: 30n, ...off("T") }));
+  rounds(rig, (_, nth) => stored(nth + 1, off("T")), 0);
+  rig.event({ kind: "changes", changes: [{ id: "x", topic: "X", kind: "unfollow" }] }).run();
+  const ended: number[] = [];
+  const times = rounds(
+    rig,
+    ({ remove, saved }, nth) => {
+      if (remove.length + saved.length > 1) return { code: "list_too_large" };
+      if (remove.length > 0) ended.push(rig.now / 1_000);
+      return stored(nth + 4, off("T"));
+    },
+    100_000,
+    12
+  );
+  expect(ended).toEqual([0]);
+  expect(times.filter((time) => time === 0).length).toBeLessThanOrEqual(4);
+});
+
+test("a part that is too long together with saved goes alone, and no list goes without a pause", () => {
+  const rig = idle();
+  saveAll(rig);
+  const changes = ["A", "B"].map((topic) => ({ id: topic, topic, kind: "follow" as const }));
+  rig.event({ kind: "changes", changes }).run();
+  const added: string[] = [];
+  const times = rounds(rig, ({ add, saved }, nth) => {
+    if (add.length + saved.length > 1) return { code: "list_too_large" };
+    added.push(...add);
+    return stored(nth, { topics: added, ...(nth < 8 ? off(`X${nth}`) : {}) });
+  });
+  expect(added).toEqual(["A", "B"]);
+  expect(times.filter((time) => time === 0).length).toBeLessThanOrEqual(6);
+});
+
 test.each(STARTS)(
-  "rule 11: ended to each list, after $start, lets the next one wait longer each time",
+  "FO35 and rule 11: ended to each list, after $start, lets the next one wait longer each time",
   ({ begin }) => {
     expect(rounds(begin(), () => ({ status: "ended" }))).toEqual([0, 5, 15, 35, 65, 95]);
   }
 );
 
 test.each(STARTS)(
-  "rule 11: a refusal that no list gets, after $start, is one list until the next heartbeat",
+  "FO35 and rule 11: a refusal that no list gets, after $start, is one list until the next heartbeat",
   ({ begin }) => {
     for (const code of ["no_list", "other_mailbox", "too_large"])
       expect(rounds(begin(), () => ({ code }))).toEqual([0]);

@@ -48,11 +48,31 @@ func TestAgentStreamHistoryProbeRequiresARelay(t *testing.T) {
 
 type historyTestSource struct {
 	*agentstream.Memory
-	history func(context.Context, string, string) (agentstream.Frame, error)
+	history   func(context.Context, string, string) (agentstream.Frame, error)
+	interrupt func(turnID string) (agentstream.Frame, error)
+	leaving   func()
+}
+
+func (s *historyTestSource) Subscribe(sessionID string, deliver func(agentstream.Frame)) (func(), error) {
+	unsubscribe, err := s.Memory.Subscribe(sessionID, deliver)
+	if s.leaving == nil {
+		return unsubscribe, err
+	}
+	return func() {
+		s.leaving()
+		unsubscribe()
+	}, err
 }
 
 func (s *historyTestSource) History(ctx context.Context, sessionID, before string) (agentstream.Frame, error) {
 	return s.history(ctx, sessionID, before)
+}
+
+func (s *historyTestSource) Interrupt(send, reply context.Context, sessionID, turnID string) (agentstream.Frame, error) {
+	if s.interrupt == nil {
+		return s.Memory.Interrupt(send, reply, sessionID, turnID)
+	}
+	return s.interrupt(turnID)
 }
 
 // The probe header changes only a probe's answer: a read of any other cursor that carries it

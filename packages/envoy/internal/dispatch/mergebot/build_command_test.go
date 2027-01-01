@@ -15,6 +15,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/partcommandtest"
 )
 
+// fakeBazel stands in for Bazel in the plan's command. It logs each call to FAKE_LOG where that is
+// set, and like Bazel it refuses a --platforms label that provides no PlatformInfo, such as one of
+// rules_go's go/platform config settings. Like Bazel on the repository, its cquery runs out of
+// memory (exit 33) unless a startup option gives the server a heap of 4 GiB or more: the
+// workspace's .bazelrc gives 1 GiB. In the alias fixture, like Bazel on the repository, its
+// cquery gives an alias's target.label as the label of the target the alias names, here in an
+// external repository, and prints a file label beside a go_control_run_test target; str(target)
+// names the alias itself ("<alias target //t:tool of ...>").
 const fakeBazel = `#!/usr/bin/env bash
 [[ -z ${FAKE_LOG:-} ]] || printf '%s\n' "$*" >>"$FAKE_LOG"
 heap=1g

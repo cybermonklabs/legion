@@ -50,7 +50,7 @@ func startHubRuns(t testing.TB, p process, accounts []*cluster) {
 	t.Helper()
 	whole := grantOf(t, p)
 	var outcomes []outcome
-	for i, grant := range []natsgrant.Permissions{whole, less(whole, startStores)} {
+	for i, grant := range []natsgrant.Permissions{whole, less(whole)} {
 		accounts[i].fillStart(t)
 		outcomes = append(outcomes, accounts[i].judge(t, p, run{hub: hubStart, grant: grant, starts: 1, window: mergeWindow}))
 	}

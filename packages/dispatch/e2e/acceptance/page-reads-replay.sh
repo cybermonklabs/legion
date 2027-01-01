@@ -18,18 +18,16 @@ trap 'rm -rf "$work"' EXIT
 if [[ -z "${DISPATCH_PROXY_SOCKET:-}" ]]; then
   require_env DISPATCH_URL
   read_bearer
-  printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
-  unset token
 fi
 
 replay_get() {
   local -a headers=()
   [[ "$3" == false ]] || headers=(-H 'Dispatch-Trees: 1')
   if [[ -n "${DISPATCH_PROXY_SOCKET:-}" ]]; then
-    fetch "$2" "http://dispatch$1" --unix-socket "$DISPATCH_PROXY_SOCKET" "${headers[@]}"
+    fetch "$2" "http://dispatch$1" --unix-socket "$DISPATCH_PROXY_SOCKET" "${headers[@]}" </dev/null
   else
     # shellcheck disable=SC2031 # DISPATCH_URL is the caller's; lib.sh's `cli` changes it in its own subshell
-    fetch "$2" "${DISPATCH_URL%/}$1" -H "@$work/auth" "${headers[@]}"
+    fetch "$2" "${DISPATCH_URL%/}$1" -H @- "${headers[@]}" < <(bearer)
   fi
 }
 

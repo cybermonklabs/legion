@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -194,7 +195,7 @@ func TestANoticeToAnArchitectStoppedWithItsFinishedTreeIsNotSentAgain(t *testing
 	}
 }
 
-func TestAStoppedTreesSpecDecisionGoesToTheControllerOnce(t *testing.T) {
+func TestAStoppedTreesSpecDecisionIsKeptOnceForItsNextArchitect(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
@@ -216,16 +217,6 @@ func TestAStoppedTreesSpecDecisionGoesToTheControllerOnce(t *testing.T) {
 		}
 		return n
 	}
-	to := func(topic string) int {
-		_, delivered := publisher.snapshot()
-		n := 0
-		for _, published := range delivered {
-			if published.topic == topic {
-				n++
-			}
-		}
-		return n
-	}
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-1", notice, time.Now()))
 	id := noticeRowID(t, pool)
 	key := rowKey(t, pool, id)
@@ -235,14 +226,27 @@ func TestAStoppedTreesSpecDecisionGoesToTheControllerOnce(t *testing.T) {
 	if got := queuedNotices(t, pool); len(got) != 0 || relayed(id) != 1 {
 		t.Fatalf("after the notice: queued %v, %d relays; want the notice finished and one relay", got, relayed(id))
 	}
+	if got := controllerNoticeRows(t, pool); got != 0 {
+		t.Fatalf("queued %d notices for the controller, want none", got)
+	}
+	if !strings.Contains(logged.String(), `msg="outbox parked decision kept for its tree's next start"`) {
+		t.Fatalf("log %q, want the approval kept for the tree's next start", logged.String())
+	}
 	earlierCopy{issue: "LEGION-1", sent: notice, key: key, of: id, due: time.Now()}.besideItsNotice(t, pool, records)
 	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("run the copy queued before the close and the controller row: %v", err)
+		t.Fatalf("run the copy queued before the close: %v", err)
 	}
-	if relayed(id) != 1 || to(controllerRoleTopic) != 1 || to(architectTopic(t, "LEGION-1")) != 0 ||
+	_, delivered := publisher.snapshot()
+	relays, queued := relayed(id), controllerNoticeRows(t, pool)
+	if relays != 1 || queued != 0 || len(delivered) != 0 ||
 		!strings.Contains(logged.String(), `msg="outbox parked decision handled before under this key"`) || !strings.Contains(logged.String(), "key="+record.OutboxKey(id)) {
-		t.Fatalf("%d relays, %d to the controller, %d to the architect, log %q; want one relay told to the controller once, none to the architect, and the copy logged as handled before",
-			relayed(id), to(controllerRoleTopic), to(architectTopic(t, "LEGION-1")), logged.String())
+		t.Fatalf("%d relays, %d queued controller notices, published %+v, log %q; want one relay, no controller notices, no publishes, and the copy logged as handled before",
+			relays, queued, delivered, logged.String())
+	}
+	kept := keptDecisions(t, pool, records, "LEGION-1")
+	if len(kept) != 1 || kept[0].Decision != record.DecisionDesignApproved || kept[0].Ref != notice.Ref ||
+		kept[0].Actor != notice.Actor || kept[0].Version != notice.Version {
+		t.Fatalf("kept %+v, want the approval of %s version %d by %s once", kept, notice.Ref, notice.Version, notice.Actor)
 	}
 }
 
@@ -375,38 +379,59 @@ func TestAReadyArchitectReleasesOnlyItsOwnNotices(t *testing.T) {
 
 func TestAReadyArchitectsNoticesAreReleasedOffTheReadyRoute(t *testing.T) {
 	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	noticeTree(t, pool, records, false)
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	architectClaimOn(t, sup, "LEGION-1", supervise.StateRegistered, "ses_arch")
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-1", record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Resends: 1}, time.Now().Add(2*time.Minute)))
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-	w := &workflowRuntime{outbox: runner, log: quietLogger(), readied: newWakeSet[claim.Token]()}
-	due := func() bool {
-		t.Helper()
-		var due bool
-		if err := pool.QueryRow(context.Background(), "select next_at <= $1 from outbox where "+notStateRows, time.Now()).Scan(&due); err != nil {
-			t.Fatalf("read the waiting notice: %v", err)
-		}
-		return due
+	now := func(w *workflowRuntime, c supervise.Claim) error { w.claimReady(c); return nil }
+	boot := func(w *workflowRuntime, c supervise.Claim) error {
+		return w.replayTerminal(context.Background(), []supervise.Claim{c}, bootTimeout)
 	}
+	for _, row := range []struct {
+		name  string
+		says  func(*workflowRuntime, supervise.Claim) error
+		state supervise.ClaimState
+	}{
+		{"the architect is ready now", now, supervise.StateReady},
+		{"the daemon ended after it stored the ready", boot, supervise.StateReady},
+		{"and a turn began before it ended", boot, supervise.StateWorking},
+		{"and that turn was over", boot, supervise.StateIdle},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			noticeTree(t, pool, records, false)
+			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			architectClaimOn(t, sup, "LEGION-1", supervise.StateRegistered, "ses_arch")
+			enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-1", record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Resends: 1}, time.Now().Add(time.Hour)))
+			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+			w := &workflowRuntime{pool: pool, handlers: []intake.Handler{&outboxFactHandler{}}, outbox: runner, log: quietLogger(), readied: newWakeSet[claim.Token]()}
+			due := func() bool {
+				t.Helper()
+				var due bool
+				if err := pool.QueryRow(context.Background(), "select next_at <= $1 from outbox where "+notStateRows, time.Now()).Scan(&due); err != nil {
+					t.Fatalf("read the waiting notice: %v", err)
+				}
+				return due
+			}
 
-	w.claimReady(supervise.Claim{Token: architectTopicToken(t, "LEGION-1"), Role: claim.RoleArchitect})
-	if due() {
-		t.Fatalf("the hook released the notice itself, so the ready route waited on the release")
+			if err := row.says(w, supervise.Claim{Token: architectTopicToken(t, "LEGION-1"), Project: "legion", Tree: "LEGION-1", Issue: "LEGION-1",
+				Role: claim.RoleArchitect, Generation: 1, State: row.state}); err != nil {
+				t.Fatal(err)
+			}
+			if due() {
+				t.Fatalf("the hook released the notice itself, so the ready route waited on the release")
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			stopped := make(chan struct{})
+			go func() {
+				w.releaseReadied(ctx)
+				close(stopped)
+			}()
+			defer func() {
+				cancel()
+				testwait.Receive(t, "the readied release loop to end", stopped)
+			}()
+			testwait.Eventually(t, "the release loop to release the ready architect's waiting notice", due)
+		})
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	stopped := make(chan struct{})
-	go func() {
-		w.releaseReadied(ctx)
-		close(stopped)
-	}()
-	defer func() {
-		cancel()
-		testwait.Receive(t, "the readied release loop to end", stopped)
-	}()
-	testwait.Eventually(t, "the release loop to release the ready architect's waiting notice", due)
 }
 
 func TestAReheldCatchUpNeverFollowsANewerOne(t *testing.T) {

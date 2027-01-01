@@ -18,8 +18,17 @@ const personPodOwner = "theorem-session"
 // token, which no exchange decided, and for an owner, an OnBehalfOf or a Member outside the form, whose
 // text the error does not hold.
 //
+// The scope is the token's project_scope without a narrowing: named for read-named and for a
+// delegated token, person for read-person and for consented, none for read-none. It is not the
+// scope at the top of the answer, which is OAuth's. read_only is whether the token holds the OAuth
+// scope read, and approve_only whether it holds approve without person.
+//
 // The owner is LegionOwner for a session whose name a Legion daemon holds, theorem-session for a
 // person's pod, the binding's for an actor, and absent for every other token.
+//
+// binding_generation is 0 for every token this broker mints. The member stays in the object
+// because Envoy's native contract (native.TokenAnswer) names it, and a reader refuses an object
+// without it.
 func Authority(claims Claims, scopes []string) (json.RawMessage, error) {
 	if claims.BindingGeneration < 0 {
 		return nil, fmt.Errorf("oauthwire: binding generation %d is negative", claims.BindingGeneration)

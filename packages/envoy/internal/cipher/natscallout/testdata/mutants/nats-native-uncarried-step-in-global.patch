@@ -1,0 +1,19 @@
+# nats-native-uncarried-step-in-global: an auth service that does not carry the step answers as if the server had none, so everybody stands in one account.
+# package: ./internal/cipher/natscallout/
+# must fail: TestAStepThatIsNotCarriedIsRefused
+--- a/packages/envoy/internal/cipher/natscallout/placement.go
++++ b/packages/envoy/internal/cipher/natscallout/placement.go
+@@ -106,11 +106,8 @@
+ }
+ 
+ func carriedLayout(layouts map[natslayout.Step]natslayout.Layout, step natslayout.Step) (natslayout.Layout, *Refusal) {
+-	layout, carried := layouts[step]
+-	if !carried {
+-		return natslayout.Layout{}, refuse(labelLayoutUnknown, layoutUnknownReason).because(fmt.Errorf("this release does not carry the layout step %q", step))
+-	}
+-	return layout, nil
++	_ = fmt.Errorf
++	return layouts[step], nil
+ }
+ 
+ // placeOf is the account that layout gives occupant, and false where the step is StepNative and has none for

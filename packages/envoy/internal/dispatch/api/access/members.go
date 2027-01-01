@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type memberInput struct {
@@ -28,7 +29,7 @@ func (s *Server) listMembers(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.NewPage(members, total, query))
+	routing.WriteJSON(w, http.StatusOK, core.NewPage(members, total, query))
 }
 
 func (s *Server) putMember(w http.ResponseWriter, r *http.Request) {
@@ -68,7 +69,7 @@ func (s *Server) putMember(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, member)
+	routing.WriteJSON(w, http.StatusOK, member)
 }
 
 func (s *Server) WriteMemberOwns(w http.ResponseWriter, r *http.Request, owns *access.MemberOwns) {

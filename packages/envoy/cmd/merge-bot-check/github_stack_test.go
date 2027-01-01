@@ -34,7 +34,9 @@ func standLogin(auth string) string {
 	return map[string]string{"Bearer " + standToken: standBot, "Bearer " + standReviewToken: standBot, "Bearer " + standAuthorToken: standAuthor}[auth]
 }
 
-var stackReplayFlags = []string{"--layers", "2"}
+// stackReplayFlags judge the recorded fixtures, which hold no target, under the settings of the
+// run that recorded them: legion's.
+var stackReplayFlags = append([]string{"--layers", "2"}, standTarget.flags()...)
 
 func checkStackReplay(t *testing.T, path string, flags []string, code int, names ...string) {
 	t.Helper()
@@ -113,6 +115,87 @@ func TestGithubStackFromFile(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			checkStackReplay(t, filepath.Join("testdata", "github-stack", tc.name+".json"), stackReplayFlags, tc.code, tc.names...)
+		})
+	}
+}
+
+func TestGithubStackConfiguredReplay(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		edit       func(map[string]any)
+		flags      []string
+		code       int
+		diagnostic string
+	}{
+		{name: "configured identity", code: 0, diagnostic: "example-bot[bot]"},
+		{name: "requested other App", flags: []string{"--merge-bot-app-id", "987655"}, code: 3, diagnostic: "--merge-bot-app-id 987655 does not match the record's 987654"},
+		{name: "requested other check", flags: []string{"--merge-bot-check", "other-check"}, code: 3, diagnostic: "--merge-bot-check other-check does not match the record's stack gate"},
+		{name: "requested other branch", flags: []string{"--main-ref", "main"}, code: 3, diagnostic: "--main-ref main does not match the record's trunk"},
+		{name: "explicitly empty main ref", flags: []string{"--main-ref="}, code: 2, diagnostic: "--main-ref"},
+		{name: "explicitly empty bot check", flags: []string{"--merge-bot-check="}, code: 2, diagnostic: "--merge-bot-check"},
+		{name: "explicitly zero bot App ID", flags: []string{"--merge-bot-app-id=0"}, code: 2, diagnostic: "--merge-bot-app-id"},
+		{name: "same production repository in uppercase", flags: []string{"--production-repo", "EXAMPLE-ORG/PRODUCTION"}, code: 0, diagnostic: "PASS: github-stack"},
+		{name: "explicitly empty production repository", flags: []string{"--production-repo="}, code: 2, diagnostic: "--production-repo"},
+		{name: "requested other production repository", flags: []string{"--production-repo", "example-org/other"}, code: 3, diagnostic: `UNKNOWN: --production-repo="example-org/other" differs from recorded "example-org/production"`},
+		{name: "the record's repository is the production repository", edit: func(r map[string]any) {
+			r["repo"] = "example-org/production"
+		}, code: 1, diagnostic: "the record is of example-org/production, not a scratch repository"},
+		{name: "a target with no production repository", edit: func(r map[string]any) {
+			delete(r["target"].(map[string]any), "production_repo")
+		}, code: 3, diagnostic: "--production-repo must name the operator's production repository"},
+		{name: "a target with no production repository, named by its flag", edit: func(r map[string]any) {
+			delete(r["target"].(map[string]any), "production_repo")
+		}, flags: []string{"--production-repo", "example-org/production"}, code: 0, diagnostic: "example-bot[bot]"},
+		{name: "rules from the main branch", edit: func(r map[string]any) {
+			stackSet(r, "main", "group", "stack", 0, "stack", "base", "ref")
+		}, code: 3, diagnostic: "stack 46 on trunk"},
+		{name: "rules require another App", edit: func(r map[string]any) {
+			stackSet(r, 987655, "main_rules", 1, "parameters", "required_status_checks", 0, "integration_id")
+		}, code: 3, diagnostic: "App 987655"},
+		{name: "post under another name", edit: func(r map[string]any) {
+			stackSet(r, "other-check", "group", "posts", 0, "check", "name")
+		}, code: 1, diagnostic: "stack gate success from App 987654"},
+		{name: "partial merge history", edit: func(r map[string]any) {
+			stackDrop(r, 1, "group", "merge_commits")
+		}, code: 3, diagnostic: "merge commit is unread"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := os.ReadFile(filepath.Join("testdata", "github-stack", "pass.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			renamed := strings.NewReplacer(
+				"cybermonklabs/merge-queue-spike", "example-org/stack-sandbox",
+				"legion-implementer", "example-bot",
+				`"merge-bot"`, `"stack gate"`,
+				`\"merge-bot\"`, `\"stack gate\"`,
+				"5341240", "987654",
+				`"ref": "main"`, `"ref": "trunk"`,
+			).Replace(string(raw))
+			var record map[string]any
+			if err := json.Unmarshal([]byte(renamed), &record); err != nil {
+				t.Fatal(err)
+			}
+			record["target"] = map[string]any{"app_id": 987654, "check_name": "stack gate", "main_ref": "trunk", "production_repo": "example-org/production"}
+			if tc.edit != nil {
+				tc.edit(record)
+			}
+			b, err := json.Marshal(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(t.TempDir(), "alternate-stack.json")
+			if err := os.WriteFile(path, b, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if tc.code == 2 {
+				var stdout, stderr bytes.Buffer
+				code := run(t.Context(), append([]string{"github-stack", "--from-file", path}, tc.flags...), &stdout, &stderr)
+				checkReplayUsage(t, tc.diagnostic, code, stdout.String()+stderr.String())
+				return
+			}
+			checkStackReplay(t, path, append([]string{"--layers", "2"}, tc.flags...), tc.code, tc.diagnostic)
 		})
 	}
 }
@@ -227,7 +310,7 @@ func TestGithubStackFromChangedPass(t *testing.T) {
 		{"a ruleset that applies none of the route's rules to main needs no bypass read", func(r map[string]any) {
 			stackSet(r, append(stackValue(r, "main_rules").([]any), map[string]any{"type": "deletion", "ruleset_id": 31000002}), "main_rules")
 		}, nil, 0, nil},
-		{"replayed with --layers 3", func(map[string]any) {}, []string{"--layers", "3"}, 1, []string{"record does not match --layers"}},
+		{"replayed with --layers 3", func(map[string]any) {}, []string{"--layers", "3"}, 3, []string{"--layers 3 differs from the recorded 2"}},
 		{"a record that names no repository", func(r map[string]any) { stackSet(r, "", "repo") }, nil, 3, []string{"names no repository"}},
 		{"the App's login unread", func(r map[string]any) { stackSet(r, nil, "app") }, nil, 3, []string{"the App's login is unread"}},
 		{"checks from another App", func(r map[string]any) { stackSet(r, 15368, "app", "id") }, nil, 3, []string{"App 15368, not App 5341240"}},

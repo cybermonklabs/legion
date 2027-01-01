@@ -2,14 +2,10 @@ import { hashKey, type QueryKey, type QueryState, useQueryClient } from "@tansta
 import { useEffect, useRef } from "react";
 
 import { readOut } from "../api/query-client";
+import { backgroundRead, readingAs } from "../api/read-purpose";
 
 const errored = (state: QueryState): boolean => state.status === "error";
 
-/**
- * While `watches`, a window focus reads the query again where its last read failed or the place
- * says that it `failed`. A read that is out can have started before the change that the focus is
- * about, so a focus then asks for one more read, and only once that read has failed.
- */
 export function useReadAgainOnFocus({
   failed = false,
   failedRead = errored,
@@ -34,7 +30,9 @@ export function useReadAgainOnFocus({
       if (query === undefined) return;
       const { queryKey } = query;
       const readAgain = () =>
-        void queryClient.refetchQueries({ exact: true, queryKey }, { cancelRefetch: false });
+        void readingAs(backgroundRead(), () =>
+          queryClient.refetchQueries({ exact: true, queryKey }, { cancelRefetch: false })
+        );
       const out = readOut(queryClient, queryKey);
       if (out === undefined) {
         if (shown.current.failed || shown.current.failedRead(query.state)) readAgain();

@@ -1,0 +1,18 @@
+# nats-cut-right-legacy-move-without-its-rows: a legacy move ends the legacy account's tokens under the name and leaves no ended right, so their connections stay until their logins end.
+# package: ./internal/cipher/oauthstore/
+# must fail: TestALegacyMoveEndsTheLegacyAccountsTokensUnderTheMovedName
+# package: ./cmd/cipherd/
+# must fail: TestALegacyMoveCutsTheLegacyAccountsConnectionsUnderTheMovedName
+--- a/packages/envoy/internal/cipher/oauthstore/session_bindings.go
++++ b/packages/envoy/internal/cipher/oauthstore/session_bindings.go
+@@ -326,9 +326,7 @@
+ 		narrowed as materialized (select signature from oauth_narrowed_access_tokens
+ 			where active and ` + legacyHolderTokenWhere + ` order by signature for no key update),
+ 		ended_narrowed as (update oauth_narrowed_access_tokens t set active = false from narrowed where t.signature = narrowed.signature returning t.request_id)
+-	insert into ended_rights (kind, record, cause)
+-		select 'token', request_id, 'session_moved' from (select request_id from ended_access union select request_id from ended_narrowed) ended
+-		order by request_id`
++	select 1`
+ 
+ func (s *Store) AdmittingHolder(ctx context.Context, session string) (string, error) {
+ 	if _, reserved := s.Reserved[session]; reserved {

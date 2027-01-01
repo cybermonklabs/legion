@@ -34,11 +34,7 @@
       }
     ],
     "references_changed_truncated": true,
-    "references_changed_truncated_kinds": [
-      "block"
-    ],
-    "thread_logins": [
-      "alice@example.com"
-    ]
+    "references_changed_truncated_kinds": ["block"],
+    "thread_logins": ["alice@example.com"]
   }
 }

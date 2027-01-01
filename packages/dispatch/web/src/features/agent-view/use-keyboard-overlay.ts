@@ -1,7 +1,7 @@
 import type { RefObject } from "react";
+import { type KeyboardWrites, useKeyboardFrame } from "../../hooks/useKeyboardFit";
 import { putTheBoxAt } from "../doc/readers-place";
 import { PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
-import { type KeyboardWrites, useKeyboardFrame } from "../shell/useKeyboardFit";
 import { atLiveEnd, restoreKeyboardLiveEnd } from "./use-live-follow";
 
 const KEYBOARD_MIN_HEIGHT = 150;

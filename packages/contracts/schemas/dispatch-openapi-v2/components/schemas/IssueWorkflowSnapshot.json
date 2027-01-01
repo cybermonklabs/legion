@@ -15,7 +15,7 @@
     },
     "attempts": {
       "items": {
-        "$ref": "#/components/schemas/TaskAttempt"
+        "$ref": "#/components/schemas/WorkflowAttemptRead"
       },
       "type": "array"
     },
@@ -61,6 +61,9 @@
       },
       "type": "array"
     },
+    "lifecycle": {
+      "$ref": "#/components/schemas/TaskLifecycle"
+    },
     "open": {
       "type": "boolean"
     },
@@ -93,7 +96,7 @@
     "plan": {
       "anyOf": [
         {
-          "$ref": "#/components/schemas/PlanRecord"
+          "$ref": "#/components/schemas/PlanRecordWithTrees"
         },
         {
           "type": "null"
@@ -148,6 +151,7 @@
     }
   },
   "required": [
+    "attempts",
     "status",
     "labeled",
     "parent",

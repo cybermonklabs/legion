@@ -1,6 +1,12 @@
 import type { ComponentPropsWithRef } from "react";
 import { CountMark } from "./Count";
-import { type BarSize, CHOSEN_EDGE, CONTROL_FACE, CONTROL_TARGET } from "./control-size";
+import {
+  APP_HEIGHT_FLOOR_OFF,
+  type BarSize,
+  CHOSEN_EDGE,
+  CONTROL_FACE,
+  CONTROL_TARGET,
+} from "./control-size";
 import { Icon } from "./Icon";
 import type { IconName } from "./icons";
 import { pressOnce } from "./press-once";
@@ -52,8 +58,6 @@ const GLYPH_PADDING: Readonly<Record<BarSize, string>> = {
 
 const CORNERS = { left: "rounded-l-md", none: "rounded-md", right: "rounded-r-md" } as const;
 
-const APP_HEIGHT_FLOOR_OFF = "min-h-0!";
-
 export type ToolbarButtonProps = Omit<
   ComponentPropsWithRef<"button">,
   "children" | "className" | "disabled" | "style" | "type"
@@ -65,6 +69,7 @@ export type ToolbarButtonProps = Omit<
   readonly joined?: "left" | "right";
   readonly size?: BarSize;
   readonly tone?: ToolbarButtonTone;
+  readonly trailingGlyph?: IconName;
 };
 
 export function ToolbarButton({
@@ -75,6 +80,7 @@ export function ToolbarButton({
   joined,
   size = "comfortable",
   tone = "quiet",
+  trailingGlyph,
   "aria-label": ariaLabel,
   onKeyDown,
   title,
@@ -103,6 +109,7 @@ export function ToolbarButton({
           <ToolbarGlyph glyph={glyph} />
           {label}
           {counted}
+          {trailingGlyph === undefined ? null : <Icon name={trailingGlyph} />}
         </>
       )}
     </button>

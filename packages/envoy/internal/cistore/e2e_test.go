@@ -203,6 +203,7 @@ func TestEndToEndACheckRunWithNoPullRequestIsAttributedByItsSuiteHeadBranch(t *t
 	postEvent("check_run", fmt.Sprintf(`{
 		"action": "completed",
 		"check_run": {"id": 126934155799, "name": "ci-ok", "status": "completed", "conclusion": "failure",
+			"html_url": "https://github.com/example-org/example-repo/actions/runs/70/job/126934155799",
 			"completed_at": "2026-09-07T03:01:00Z", "head_sha": %q, "app": {"id": 15368},
 			"check_suite": {"id": 900, "head_branch": "refs/pull/42/head"},
 			"pull_requests": []},
@@ -394,7 +395,8 @@ func (r *heldE2E) postUnattributed(name, sha string, runID int, delivery string)
 	r.post("check_run", fmt.Sprintf(`{
 		"action": "completed",
 		"check_run": {"id": %d, "name": %q, "status": "completed", "conclusion": "failure",
-			"completed_at": "2026-09-07T03:02:00Z", "head_sha": %q, "app": {"id": 15368},
+			"html_url": "https://github.com/example-org/example-repo/actions/runs/70/job/%[1]d",
+			"completed_at": "2026-09-07T03:02:00Z", "head_sha": %[3]q, "app": {"id": 15368},
 			"check_suite": {"id": 901, "head_branch": "feature/x"},
 			"pull_requests": []},
 		"sender": {"login": "ci", "type": "Bot"},

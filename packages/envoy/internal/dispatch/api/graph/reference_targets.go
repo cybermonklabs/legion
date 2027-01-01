@@ -12,9 +12,11 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
@@ -25,7 +27,7 @@ func (s *Server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
-	targets, err := s.ReferenceTargets(r.Context(), actor, actor.Reader(), r.URL.Query()["ref"], trees)
+	targets, err := graphkit.Of(s.Server).ReferenceTargets(r.Context(), actor, actor.Reader(), r.URL.Query()["ref"], trees)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -35,7 +37,7 @@ func (s *Server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 	if core.AnswerNotModified(w, r, etag) {
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, displaymodel.ReferenceTargets{Targets: targets})
+	routing.WriteJSON(w, http.StatusOK, displaymodel.ReferenceTargets{Targets: targets})
 }
 
 func referenceTargetsETag(targets []displaymodel.ReferenceTarget) string {
@@ -46,8 +48,8 @@ func referenceTargetsETag(targets []displaymodel.ReferenceTarget) string {
 
 func hashReferenceTargets(hash io.Writer, targets []displaymodel.ReferenceTarget) {
 	for _, target := range targets {
-		_, _ = fmt.Fprintf(hash, "%s %s %t %t %s %s %s %s %d %s %d %s %d %s %d %s %d %s %d %s\n", target.Ref, target.Kind, target.Gone,
-			target.Ambiguous, etagTime(target.EditedAt), etagTime(target.DeletedAt), etagActor(target.DeletedBy),
+		_, _ = fmt.Fprintf(hash, "%s %s %t %t %t %s %s %s %s %d %s %d %s %d %s %d %s %d %s %d %s\n", target.Ref, target.Kind, target.Gone,
+			target.IndexOwed, target.Ambiguous, etagTime(target.EditedAt), etagTime(target.DeletedAt), etagActor(target.DeletedBy),
 			etagActor(target.Author), len(target.AskPart), target.AskPart, len(target.DocumentName), target.DocumentName,
 			len(target.Name), target.Name, len(target.Status), target.Status, len(target.TextTree), target.TextTree,
 			len(target.NameTree), target.NameTree)

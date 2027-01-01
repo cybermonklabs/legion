@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  Each `dispatch: HNSW freeze` run line now carries `lock_timeout`: the value the pass's own session reported for its `lock_timeout` when it set it for the VACUUM (`set_config`'s own result), in the server's own rendering (`30s` in a deployment).
+  It is empty only where the pass failed before or at the statement that sets that timeout. The freeze's scenario cases read it, so a case judges the wait a deployment's wiring gives the freeze without waiting that wait out.
+time: 2026-12-29T21:54:15Z
+custom:
+  Issue: INFRA-9347

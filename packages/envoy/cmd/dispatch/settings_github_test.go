@@ -15,6 +15,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
@@ -121,8 +122,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		github := githubtest.NewWebhook(t, &key.PublicKey, "Iv1.other", nil)
 		github.Limit(http.MethodGet, http.StatusTooManyRequests, http.Header{"Retry-After": {"600"}})
 		var stdout logtest.Buffer
-		var stderr bytes.Buffer
-		runSubcommand(context.Background(), []string{"redeliver-webhooks", "--since", "1h"}, envGetter(map[string]string{
+		redeliverWebhooks(t.Context(), []string{"--since", "1h"}, envGetter(map[string]string{
 			"NATS_URLS":                url,
 			"DATABASE_URL":             database.Pool.Config().ConnString(),
 			"XDG_CONFIG_HOME":          t.TempDir(),
@@ -130,22 +130,22 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			"DISPATCH_APP_PEM_B64":     pemText,
 			"DISPATCH_APP_ID":          "4242",
 			"DISPATCH_GITHUB_API_BASE": github.URL(),
-		}), &stdout, &stderr)
+		}), &stdout, envoybustest.Logger(t))
 		limits := ratelimit.New(database.Pool)
 		own, _, ownErr := limits.Wait(t.Context(), githubapp.AppIDScope(4242))
 		primary, _, primaryErr := limits.Wait(t.Context(), githubapp.AppScope)
 		if ownErr != nil || primaryErr != nil || own == 0 || primary != 0 {
-			t.Errorf("redeliver-webhooks rate-limited as App 4242 recorded %s under its own scope and %s under the primary App's (%v, %v); want GitHub's wait under its own alone\nstdout %q\nstderr %q",
-				own, primary, ownErr, primaryErr, stdout.String(), stderr.String())
+			t.Errorf("redeliver-webhooks rate-limited as App 4242 recorded %s under its own scope and %s under the primary App's (%v, %v); want GitHub's wait under its own alone\noutput %q",
+				own, primary, ownErr, primaryErr, stdout.String())
 		}
 		t.Setenv("HOME", t.TempDir())
 		var noApp bytes.Buffer
-		code := runSubcommand(context.Background(), []string{"redeliver-webhooks", "--since", "1h"}, envGetter(map[string]string{
+		code := redeliverWebhooks(t.Context(), []string{"--since", "1h"}, envGetter(map[string]string{
 			"NATS_URLS":       url,
 			"DATABASE_URL":    database.Pool.Config().ConnString(),
 			"XDG_CONFIG_HOME": t.TempDir(),
 			"DISPATCH_APP_ID": "4242",
-		}), &noApp, &stderr)
+		}), &noApp, envoybustest.Logger(t))
 		if prefix := "redeliver-webhooks: no GitHub App private key"; code != 1 || !strings.HasPrefix(noApp.String(), prefix) {
 			t.Errorf("redeliver-webhooks with no App: exit %d, stdout %q; want 1 and a refusal starting with %q", code, noApp.String(), prefix)
 		}
@@ -266,11 +266,10 @@ func TestRedeliverWebhooksNamesBothSettingsOfAMissingAppKey(t *testing.T) {
 			settings := map[string]string{"NATS_URLS": url, "DATABASE_URL": databaseURL, "XDG_CONFIG_HOME": t.TempDir()}
 			maps.Copy(settings, app)
 			var stdout logtest.Buffer
-			var stderr bytes.Buffer
-			code := runSubcommand(t.Context(), []string{"redeliver-webhooks", "--since", "1h", "--dry-run"}, envGetter(settings), &stdout, &stderr)
+			code := redeliverWebhooks(t.Context(), []string{"--since", "1h", "--dry-run"}, envGetter(settings), &stdout, envoybustest.Logger(t))
 			want := "redeliver-webhooks: no GitHub App private key to sign with: set DISPATCH_APP_CLIENT_ID and DISPATCH_APP_PEM_B64\n"
 			if code != 1 || stdout.String() != want {
-				t.Errorf("exit %d, stdout %q, stderr %q; want 1 and %q", code, stdout.String(), stderr.String(), want)
+				t.Errorf("exit %d, output %q; want 1 and %q", code, stdout.String(), want)
 			}
 		})
 	}

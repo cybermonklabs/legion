@@ -21,28 +21,78 @@ func TestACPRolesNamesNoRoleByDefault(t *testing.T) {
 	}
 }
 
-func TestACPRolesNamesTheImplementerOfAClaudeKubernetesDeployment(t *testing.T) {
-	cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile+claudeImplementer+"acp_roles: [implementer]\n"), noEnv)
-	if err != nil {
-		t.Fatalf("LoadForValidation: %v", err)
+func TestACPRolesNamesTheImplementerOfAClaudeDeployment(t *testing.T) {
+	for name, file := range map[string]string{"Kubernetes": kubernetesFile, "tmux": minimalFile} {
+		cfg, err := LoadForValidation(writeConfigFile(t, file+claudeImplementer+"acp_roles: [implementer]\n"), noEnv)
+		if err != nil {
+			t.Fatalf("under %s: %v", name, err)
+		}
+		if !cfg.ACPRole(claim.RoleImplementer) {
+			t.Errorf("under %s ACPRole(implementer) = false, want true", name)
+		}
+		if cfg.ACPRole(claim.RoleReviewer) {
+			t.Errorf("under %s ACPRole(reviewer) = true, want false: the setting names the implementer alone", name)
+		}
 	}
-	if !cfg.ACPRole(claim.RoleImplementer) {
-		t.Errorf("ACPRole(implementer) = false, want true")
-	}
-	if cfg.ACPRole(claim.RoleReviewer) {
-		t.Errorf("ACPRole(reviewer) = true, want false: the setting names the implementer alone")
+}
+
+func TestACPRolesTakesEachRoleWhoseTextsNameOnlyCommands(t *testing.T) {
+	for _, role := range []string{"planner", "implementer", "tester", "reviewer", "merger"} {
+		for name, file := range map[string]string{"Kubernetes": kubernetesFile, "tmux": minimalFile} {
+			cfg, err := LoadForValidation(writeConfigFile(t, file+"worker_backends: {"+role+": claude}\nacp_roles: ["+role+"]\n"), noEnv)
+			if err != nil {
+				t.Errorf("under %s, with the %s: %v", name, role, err)
+				continue
+			}
+			for _, other := range claim.Roles {
+				if cfg.ACPRole(other) != (string(other) == role) {
+					t.Errorf("under %s, acp_roles: [%s] gives ACPRole(%s) = %t", name, role, other, cfg.ACPRole(other))
+				}
+			}
+		}
 	}
 }
 
 func TestACPRolesTakesAModelKeyFromACommand(t *testing.T) {
 	const command = "cat /etc/model-key"
-	file := kubernetesFile + claudeImplementer + "acp_roles: [implementer]\nmodel_key_command: " + command + "\n"
-	cfg, err := LoadForValidation(writeConfigFile(t, file), noEnv)
-	if err != nil {
-		t.Fatalf("LoadForValidation: %v", err)
+	for name, file := range map[string]string{"Kubernetes": kubernetesFile, "tmux": minimalFile} {
+		cfg, err := LoadForValidation(writeConfigFile(t, file+claudeImplementer+"acp_roles: [implementer]\nmodel_key_command: "+command+"\n"), noEnv)
+		if err != nil {
+			t.Fatalf("under %s: %v", name, err)
+		}
+		if !cfg.ACPRole(claim.RoleImplementer) || cfg.ModelKeyCommand != command {
+			t.Errorf("under %s ACPRole(implementer) = %t with the command %q, want true with %q", name, cfg.ACPRole(claim.RoleImplementer), cfg.ModelKeyCommand, command)
+		}
 	}
-	if !cfg.ACPRole(claim.RoleImplementer) || cfg.ModelKeyCommand != command {
-		t.Errorf("ACPRole(implementer) = %t with the command %q, want true with %q", cfg.ACPRole(claim.RoleImplementer), cfg.ModelKeyCommand, command)
+}
+
+func TestACPRolesRefusesASelectedVirtualWorkspace(t *testing.T) {
+	const cache = "git_cache: 'https://git-cache.example.test'}\n"
+	for name, tc := range map[string]struct {
+		virtual string
+		refused bool
+	}{
+		"an issue":           {"      virtual: {issues: [LEGSMOKE-9], " + cache, true},
+		"a repository":       {"      virtual: {repositories: [acme/widgets], " + cache, true},
+		"an empty selection": {"      virtual: {" + cache, false},
+		"no virtual block":   {"", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			file := kubernetesFile + microVMProjectBlock + tc.virtual + claudeImplementer
+			if _, err := LoadForValidation(writeConfigFile(t, file), noEnv); err != nil {
+				t.Fatalf("control: without acp_roles, LoadForValidation = %v, want the file loaded", err)
+			}
+			_, err := LoadForValidation(writeConfigFile(t, file+"acp_roles: [implementer]\n"), noEnv)
+			if !tc.refused {
+				if err != nil {
+					t.Errorf("LoadForValidation = %v, want the file loaded", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "acp_roles") || !strings.Contains(err.Error(), "runtime.kubernetes.sandbox.virtual") {
+				t.Errorf("LoadForValidation = %v, want a refusal that names both settings", err)
+			}
+		})
 	}
 }
 
@@ -52,13 +102,9 @@ func TestACPRolesRefusesWhatTheFirstVersionCannotRun(t *testing.T) {
 			kubernetesFile + "acp_roles: [implementer]\n",
 			"worker_backends.implementer",
 		},
-		"a role beside the implementer": {
-			kubernetesFile + claudeImplementer + "acp_roles: [reviewer]\n",
-			"implementer",
-		},
-		"a deployment that is not Kubernetes": {
-			minimalFile + claudeImplementer + "acp_roles: [implementer]\n",
-			"kubernetes",
+		"a role whose text is not ready": {
+			kubernetesFile + "acp_roles: [architect]\n",
+			"only these roles",
 		},
 		"a name that is no issue role": {
 			kubernetesFile + claudeImplementer + "acp_roles: [cook]\n",

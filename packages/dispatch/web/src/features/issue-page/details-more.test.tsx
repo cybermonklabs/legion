@@ -8,15 +8,33 @@ import {
   spyOn,
   test,
 } from "bun:test";
+import type {
+  AskRead,
+  AskThread,
+  Comment,
+  CommentDelivery,
+  DispatchEvent,
+  HandoffSummary,
+  IssueAskRow,
+  IssueCoverage,
+  IssueDetails,
+  IssueSteps,
+  LegionIssueResponse,
+  MessageDelivery,
+  MessageRead,
+  StepRecord,
+  Subscriber,
+  UserState,
+} from "@legion/contracts";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { nextFrame } from "../../__tests__/frames";
+import { enterPresses, ONCE } from "../../__tests__/held-enter";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
@@ -37,25 +55,8 @@ import {
   userStateQuery,
 } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
-import type {
-  AskRead,
-  AskThread,
-  Comment,
-  CommentDelivery,
-  DispatchEvent,
-  HandoffSummary,
-  IssueAskRow,
-  IssueCoverage,
-  IssueDetails,
-  IssueSteps,
-  LegionIssueResponse,
-  MessageDelivery,
-  MessageRead,
-  StepRecord,
-  Subscriber,
-  UserState,
-} from "../../api/types";
 import { abortOnReaderAct } from "../../components/reader-acts";
+import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture";
 import {
   answeredWithErrorGuidance,
@@ -77,7 +78,6 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
 import { focusPageMain } from "../shell/roving";
 import { dialogOpen } from "../shell/useDialog";
-import { userPreferenceStorageKey } from "../shell/userPreference";
 import { stepRecord } from "../steps/step-record-fixture";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
@@ -413,6 +413,7 @@ test("a failed read of the subscribed agents says so, with Retry", async () => {
     expect(screen.queryByRole("alert")).toBeNull();
     expect(document.activeElement, "the focus fell to the page with Retry").toBe(subscribers);
 
+    expect(enterPresses(subscribers), "Enter held on Subscribers").toEqual(ONCE);
     await userEvent.click(subscribers);
     await screen.findByRole("button", { name: "Unsubscribe" });
     getIssueSubscribers.mockRejectedValueOnce(
@@ -849,7 +850,7 @@ test.each([
       async () => subscribed
     );
     const unsubscribeIssueSession = spyOn(api, "unsubscribeIssueSession").mockRejectedValue(
-      new NetworkError(`/api/v1/issues/${KEY}/subscribers/tester`, new TypeError("Failed"))
+      new NetworkError(`/api/v2/issues/${KEY}/subscribers/tester`, new TypeError("Failed"))
     );
     const view = renderPeople();
     try {
@@ -1112,6 +1113,7 @@ test("each following of the collaborators' address opens their list, though the 
   try {
     const collaborators = screen.getByRole("button", { name: PROPERTY_LABELS.collaborators });
     expect(collaborators.getAttribute("aria-expanded")).toBe("true");
+    expect(enterPresses(collaborators), "Enter held on Collaborators").toEqual(ONCE);
     await userEvent.click(collaborators);
     expect(collaborators.getAttribute("aria-expanded")).toBe("false");
 
@@ -1363,6 +1365,7 @@ test("a focused question's facts draw its edit history, its recipients and its c
     expect(drawnHandles(), "the handles were open before the asker's name was pressed").toEqual([]);
     const asker = within(facts).getByRole("button", { name: "Planner" });
     expect(asker.getAttribute("aria-expanded")).toBe("false");
+    expect(enterPresses(asker), "Enter held on the asker's name").toEqual(ONCE);
     await userEvent.click(asker);
     expect(asker.getAttribute("aria-expanded")).toBe("true");
     expect(drawnHandles()).toEqual(handles);
@@ -4027,7 +4030,11 @@ function fullPageOfFewEntries(entries: number): DispatchEvent[] {
   const left = Array.from(
     { length: 199 - entries },
     (_, index) =>
-      ({ ...claimMade(1000 + index, 1), payload: {}, type: "child.status" }) as DispatchEvent
+      ({
+        ...claimMade(1000 + index, 1),
+        payload: { id: "c" },
+        type: "comment.edited",
+      }) as DispatchEvent
   );
   return [...left, ...claimsNewestFirst(entries), claimMade(0, (entries + 1) * 9)];
 }
@@ -4497,7 +4504,15 @@ test("a pending collaborators reveal from an unmounted page cannot reopen the ne
       <DetailsHistory issue={issue} state={READ_THROUGH_TWO} />
     ) : (
       <>
-        <IssueIdentityRow actions={[]} issueKey={KEY} parent={null} project={drawerIssue.project} />
+        <IssueIdentityRow
+          actions={[]}
+          ancestors={[]}
+          issueKey={KEY}
+          note={null}
+          project={drawerIssue.project}
+          title={drawerIssue.title}
+          titleGone={false}
+        />
         <DetailsDrawerPane>
           <PeopleSection of={issue} />
           <DetailsHistory issue={issue} state={READ_THROUGH_TWO} />

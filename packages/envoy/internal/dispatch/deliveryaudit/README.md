@@ -8,8 +8,12 @@ sessions they were owed to (sjawhar/legion#2366):
   addressed to: one row per (comment, target). Its output, `comments.csv`, is the input of
   `tq receipts` (example-org/deployment `transcript-store/`).
 - `trace.sql` shows everything Dispatch recorded about one comment's delivery. Its
-  `transaction_events` rows give each event's `published_destinations`, the subjects the outbox
-  sent it to, and `refused_destinations`, the subjects it could not send to, each with its reason.
+  `transaction_events` rows give each event's `published_destinations`, the destinations recorded as
+  reached when the outbox published it, and `refused_destinations`, the subjects it could not send
+  to, each with its reason.
+
+Delivery values come from `event_delivery`, which selects the keyed state row when present and the legacy event columns during seeding.
+The output columns stay the same across rollout phases.
 
 Neither script writes. Each run below is one read-only transaction anyway, so a mistake cannot
 write. `envoy-dispatch delivery-audit` runs the scripts this binary embeds; psql runs the files
@@ -39,9 +43,8 @@ It migrates nothing and holds one connection. It exits 2 on a usage error (`--he
 usage), and 1 when `DATABASE_URL` is missing or the database cannot be reached or read, saying why
 on stderr with no password.
 
-With psql, from this directory. A psql runner, example-org/deployment's
-`transcript-store/comment-delivery/run.sh` included, must pass `-q`, as these commands do: without
-it, each script's `set local statement_timeout = 0` writes a leading `SET` line into the output.
+With psql, from this directory. A psql runner must pass `-q`, as these commands do: without it,
+each script's `set local statement_timeout = 0` writes a leading `SET` line into the output.
 
 ```bash
 psql "$DATABASE_URL" --single-transaction -q -X -v ON_ERROR_STOP=1 --csv \

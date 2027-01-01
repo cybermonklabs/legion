@@ -11,14 +11,12 @@ import type {
   HandoffSummary,
   IssueSteps,
   MessageRead,
-} from "../../api/types";
+} from "@legion/contracts";
 import { compareTimestamps } from "../../lib/timestamps";
-import { activityDescription, dateKey, dayLabel } from "../activity/activity-model";
+import { dateKey, dayLabel, type EventLine, eventLines } from "../activity/activity-model";
 import type { SentencePart } from "../activity/SentenceParts";
-import { keptForRole } from "../conversation/delivery";
 import type { AgentPart } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
-import { sessionOfAddress } from "../refs/party-mention";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { parseNodeReference, referenceHref } from "../refs/routes";
 import { documentSourceOf, type TextSource, textSourceOf } from "../refs/text-references";
@@ -26,7 +24,7 @@ import type { StepRow } from "../steps/steps-model";
 import { historyIds } from "./agents-only";
 import { comparePlaces, type HistoryPlace } from "./history-place";
 import { addressedEntry, runsOf } from "./history-runs";
-import { CONTROL_LABELS, issueStatusWord, NODE_TYPE_NAMES } from "./page-words";
+import { CONTROL_LABELS, NODE_TYPE_NAMES } from "./page-words";
 
 export interface HistoryDay {
   readonly date: string;
@@ -193,33 +191,6 @@ const POST_WRITES: ReadonlySet<string> = new Set([...POST_WRITE_TYPES, "message.
 
 export const HISTORY_EXCLUDED_TYPES = POST_WRITE_TYPES.join(",");
 
-const OUTLINE_EVENTS: Readonly<Record<string, true>> = {
-  "ask.anchor_refreshed": true,
-  "ask.answered": true,
-  "ask.asked_of": true,
-  "ask.edited": true,
-  "ask.follower_added": true,
-  "ask.follower_removed": true,
-  "ask.handed_back": true,
-  "ask.opened": true,
-  "ask.resolved": true,
-  "check.state_changed": true,
-  "child.added": true,
-  "child.status": true,
-  "comment.anchor_refreshed": true,
-  "comment.delivery": true,
-  "comment.reopened": true,
-  "comment.resolved": true,
-  "decision.kept": true,
-  "message.delivery": true,
-  "result.recorded": true,
-  "result.retracted": true,
-  "suggestion.accepted": true,
-  "suggestion.rejected": true,
-  "thread.follower_added": true,
-  "thread.follower_removed": true,
-};
-
 export type Dated = Exclude<HistoryEntry, { kind: "unread" }>;
 
 type HistoryLine = Pick<Extract<Dated, { kind: "event" }>, "block" | "description">;
@@ -227,32 +198,18 @@ type HistoryLine = Pick<Extract<Dated, { kind: "event" }>, "block" | "descriptio
 export function buildHistory(input: HistoryInput): HistoryDay[] {
   const artifacts = new Map(input.artifacts.map((artifact) => [artifact.id, artifact]));
   const history = historyIds(input.comments, input.messages, input.asks);
-  const approvals = new Set(input.asks.flatMap((ask) => (ask.kind === "approval" ? [ask.id] : [])));
   const entries: Dated[] = [];
-  let previousStatus: string | undefined;
   const uploads: { event: DispatchEvent; file: UploadedFile }[] = [];
-  const ordered = [...input.events].sort((left, right) => left.seq - right.seq);
   const recorded = new Map<string, DispatchEvent>();
-  for (const event of ordered) {
+  const lines = eventLines(input.events);
+  const drawn = drawnByConversation(lines);
+  for (const { description, event } of lines) {
     if (event.type === "handoff.recorded") {
       recorded.set(event.payload.handoff_id, event);
       continue;
     }
-    const status =
-      event.type === "issue.created" ||
-      event.type === "issue.updated" ||
-      event.type === "issue.closed"
-        ? event.payload.status
-        : undefined;
+    if (POST_WRITES.has(event.type) || drawn.has(event)) continue;
     const upload = uploadOf(event, artifacts);
-    if (
-      POST_WRITES.has(event.type) ||
-      ofOutlineRow(event, history, approvals) ||
-      isDocumentVersion(event, artifacts)
-    ) {
-      if (status !== undefined) previousStatus = status;
-      continue;
-    }
     if (upload !== undefined) {
       uploads.push({ event, file: upload });
       continue;
@@ -260,13 +217,12 @@ export function buildHistory(input: HistoryInput): HistoryDay[] {
     entries.push({
       at: event.created_at,
       author: event.actor,
-      ...historyLine(event, previousStatus, input.blocks),
+      ...historyLine(event, description, input.blocks),
       event,
       id: `event:${event.id}`,
       kind: "event",
       seq: event.seq,
     });
-    if (status !== undefined) previousStatus = status;
   }
   entries.push(
     ...uploadRuns(uploads.reverse()),
@@ -297,18 +253,10 @@ export function buildHistory(input: HistoryInput): HistoryDay[] {
     }
     day.entries.push(entry);
   }
-  const noon = new Date(`${input.today}T12:00:00`);
-  noon.setDate(noon.getDate() - 1);
-  const yesterday = dateKey(noon.toISOString());
   return days.map((day) => ({
     date: day.date,
     entries: day.entries,
-    label:
-      day.date === input.today
-        ? CONTROL_LABELS.history_today
-        : day.date === yesterday
-          ? CONTROL_LABELS.history_yesterday
-          : dayLabel(day.date, input.today),
+    label: dayLabel(day.date, input.today),
   }));
 }
 
@@ -468,49 +416,25 @@ function threadEntry(
   };
 }
 
+function drawnByConversation(lines: readonly EventLine[]): ReadonlySet<DispatchEvent> {
+  const drawn = new Set<DispatchEvent>();
+  const answers = new Map<string, DispatchEvent>();
+  for (const { event } of lines) {
+    if (event.type !== "ask.opened" && event.type !== "ask.answered") continue;
+    if (event.payload.kind !== "question") continue;
+    if (event.type === "ask.opened") drawn.add(event);
+    else answers.set(event.payload.id, event);
+  }
+  for (const answer of answers.values()) drawn.add(answer);
+  return drawn;
+}
+
 function historyLine(
   event: DispatchEvent,
-  previousStatus: string | undefined,
+  line: SentencePart[],
   blocks: ReadonlyMap<string, HistoryBlock> | undefined
 ): HistoryLine {
-  const line = activityDescription(event, previousStatus);
   switch (event.type) {
-    case "comment.delivery":
-      return {
-        description: withPart(
-          line,
-          event.payload.target,
-          deliveredTo(
-            event.payload.state,
-            event.payload.session_id,
-            undefined,
-            event.payload.target
-          )
-        ),
-      };
-    case "message.delivery":
-      return {
-        description:
-          event.payload.state !== "failed"
-            ? withPart(
-                line,
-                event.payload.target ?? `session:${event.payload.session_id}`,
-                deliveredTo(
-                  event.payload.state,
-                  event.payload.session_id,
-                  event.payload.title,
-                  event.payload.target
-                )
-              )
-            : line,
-      };
-    case "issue.updated":
-      return {
-        description:
-          previousStatus === "done" && event.payload.status !== "done"
-            ? withPart(line, event.payload.status, issueStatusWord(event.payload.status))
-            : line,
-      };
     case "block.repaired":
       return withBlock(line, "block", event.payload.block_id, blocks);
     case "block.invalid":
@@ -576,31 +500,6 @@ function withBlock(
     : { block: { block, part: named.at + 1 }, description: named.line };
 }
 
-function deliveredTo(
-  state: string,
-  sessionId: string | null,
-  title: string | undefined,
-  target: string | undefined
-): AgentPart {
-  return state === "queued" && target !== undefined && keptForRole(target, sessionId)
-    ? target
-    : recipient(sessionId, title, target);
-}
-
-export function recipient(
-  sessionId: string | null,
-  title: string | undefined,
-  target: string | undefined
-): AgentPart {
-  const reached = sessionId === null || sessionId === "" ? undefined : sessionId;
-  const session = reached ?? (target === undefined ? undefined : sessionOfAddress(target));
-  if (session === undefined || session === "") return CONTROL_LABELS.unnamed_recipient;
-  return {
-    sessionId: session,
-    storedTitle: reached === undefined || title === undefined || title === "" ? undefined : title,
-  };
-}
-
 function commentTurn(
   comment: Comment & Pick<CommentWithTrees, "body_tree" | "question_document">
 ): HistoryTurn {
@@ -629,54 +528,6 @@ function messageTurn(message: MessageRead["message"]): HistoryTurn {
     kind: "message",
     questionDocument: message.question_document,
   };
-}
-
-function turnOf(event: DispatchEvent): string | undefined {
-  switch (event.type) {
-    case "comment.delivery":
-    case "thread.follower_added":
-    case "thread.follower_removed":
-      return event.payload.comment_id;
-    case "message.delivery":
-      return event.payload.message_id;
-    case "comment.anchor_refreshed":
-    case "comment.reopened":
-    case "comment.resolved":
-      return event.payload.id;
-    default:
-      return undefined;
-  }
-}
-
-function ofOutlineRow(
-  event: DispatchEvent,
-  history: ReadonlySet<string>,
-  approvals: ReadonlySet<string>
-): boolean {
-  if (OUTLINE_EVENTS[event.type] !== true) return false;
-  const turn = turnOf(event);
-  if (turn !== undefined && history.has(turn)) return false;
-  if (event.type === "ask.follower_added" || event.type === "ask.follower_removed") {
-    return !approvals.has(event.payload.ask_id);
-  }
-  const payload: unknown = event.payload;
-  return !(
-    event.type.startsWith("ask.") &&
-    typeof payload === "object" &&
-    payload !== null &&
-    "kind" in payload &&
-    payload.kind === "approval"
-  );
-}
-
-function isDocumentVersion(
-  event: DispatchEvent,
-  artifacts: ReadonlyMap<string, Artifact>
-): boolean {
-  if (event.type === "artifact.human_edited") return true;
-  return (
-    event.type === "artifact.version" && artifacts.get(event.payload.artifact_id)?.kind === "doc"
-  );
 }
 
 function uploadOf(
