@@ -313,6 +313,7 @@ func (c *cluster) observe(t testing.TB, l *launch, r run, i int, conn *nats.Conn
 	s := l.start(t, name)
 	got := start{Began: s.began}
 	var served, active, named, sampled time.Time
+	var settling, sending, sampling time.Duration
 	var servedAt, cutAt, answeredAt, read int
 	var events []sent
 	var faults []string
@@ -363,9 +364,11 @@ func (c *cluster) observe(t testing.TB, l *launch, r run, i int, conn *nats.Conn
 			if i == 0 {
 				if r.hub != hubMissing {
 					testwait.Holds(settleWait, eventPoll, settled)
+					settling = time.Since(served)
 				}
 				cutAt = len(s.Output.String())
 				events = c.send(t, l, s, p.events)
+				sending = time.Since(served) - settling
 			}
 			active, answeredAt = time.Now(), len(s.Output.String())
 		}
@@ -383,6 +386,7 @@ func (c *cluster) observe(t testing.TB, l *launch, r run, i int, conn *nats.Conn
 		}
 		if !served.IsZero() && !s.exited() && time.Since(sampled) >= sampleEvery {
 			sample()
+			sampling += time.Since(sampled)
 		}
 	}
 	if !served.IsZero() {
@@ -398,6 +402,8 @@ func (c *cluster) observe(t testing.TB, l *launch, r run, i int, conn *nats.Conn
 	}
 	got.Named, got.Logged = readOutput(output, servedAt, cutAt, answeredAt, p)
 	got.Subscribed = slices.Sorted(maps.Keys(subscribed))
+	t.Logf("store audit phase: process=%s account=%s hub=%s window=%s settle=%s send=%s ready_samples=%s subscribed=%v",
+		p.name, c.account, r.hub, r.window, settling, sending, sampling, got.Subscribed)
 	processhub.KeepOutput(t, name+".log", []byte(s.Output.String()))
 	t.Logf("%s, its output's last lines:\n%s", name, processhub.LastLines(s.Output.String(), 60))
 	return got, events, faults
