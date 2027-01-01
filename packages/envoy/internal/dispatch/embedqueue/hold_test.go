@@ -512,6 +512,29 @@ func (c *commitAnswerLoser) Read(p []byte) (int, error) {
 
 // An error of the write that records a failure does not say whether the write stands. Without its record the text goes to
 // the model again at once. With a second record it would wait longer, and reach the dead letter sooner, than it should.
+func TestAFailureIsRecordedWhenTheWriteOfAnotherTextFails(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	activateTestQueue(t, db)
+	queueTestWindow(t, db, "failed#1", "A text that the model refuses")
+	queueTestWindow(t, db, "stored#1", "A text whose vector cannot be written")
+	mustExec(t, db.Pool, `alter table embeddings add constraint test_no_vector check (embedding is null)`)
+	model := &sequencedEmbedder{results: []bool{false, false, true, true}}
+	deps, _ := takeTestQueue(t, Deps{Store: db, Embedder: model, Clock: newQueueClock(t, db)})
+	if _, _, _, _, err := ProcessBatch(t.Context(), deps); err == nil || model.calls != 4 {
+		t.Fatalf("the pass made %d model calls and answered %v, want both texts, each one, the canary, and the refused write", model.calls, err)
+	}
+	var failed, stored int
+	if err := db.Pool.QueryRow(t.Context(), `select
+		(select confirmed_failures from embedding_queue where id = 'failed#1'),
+		(select attempt_count from embedding_queue where id = 'stored#1')`).Scan(&failed, &stored); err != nil {
+		t.Fatal(err)
+	}
+	if failed != 1 || stored != 0 {
+		t.Errorf("the queue holds %d confirmed failures of the refused text and %d attempts of the other, want 1 and 0", failed, stored)
+	}
+}
+
 func TestAFailureWhoseWriteFailsIsCountedOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
