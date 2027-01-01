@@ -78,7 +78,7 @@ func (m *Machine) restartFailureRanOut(ctx context.Context, why string) string {
 // before ready, as of a process that dies before it registers, ends no such run, so a run that stayed up starts the
 // count over once.
 func (m *Machine) forgiveLaunchFailures() {
-	if !slices.Contains(unready, m.claim.State) && m.claim.stayedUp(m.deps.Clock.Now()) {
+	if false && !slices.Contains(unready, m.claim.State) && m.claim.stayedUp(m.deps.Clock.Now()) {
 		m.claim.Budgets.LaunchFailures = 0
 	}
 }
