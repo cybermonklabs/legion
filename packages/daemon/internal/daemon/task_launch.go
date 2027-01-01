@@ -842,13 +842,19 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				return fmt.Errorf("outside launch %s/%d still has no scope end", launch.Attempt, launch.Launch)
 			}
 		}
-		if why := w.awaitsReport(launch, moves); why != "" {
+		endedByCommand := moves
+		if !claim.IsBuiltin(role) {
+			if endedByCommand, err = w.ranByCommand(ctx, launch); err != nil {
+				return err
+			}
+		}
+		if why := w.awaitsReport(launch, endedByCommand); why != "" {
 			w.log.Info("an ended task launch stays open in Dispatch", "issue", launch.Issue, "task", launch.Task,
 				"attempt", launch.Attempt, "launch", launch.Launch, "reason", why)
 			if w.taskIssues != nil {
 				w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
 				// A state that the launcher told before the read was owed brought none.
-				if w.awaitsReport(launch, moves) == "" {
+				if w.awaitsReport(launch, endedByCommand) == "" {
 					w.taskIssues.retryNow(snapshot.Issue)
 				}
 			}
@@ -944,7 +950,16 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if adoptQueued {
 		serving.Pending = nil
 	}
-	way := nextAgentWay(w.agentProgramRole, sup.deps.Runtime, c.Token, role)
+	binding, bindingErr := taskLaunchBinding(snapshot, attempt, slot, launch, agent)
+	var served claimRole
+	programRole := role
+	if w.agentProgramRole != nil && !claim.IsBuiltin(role) {
+		if served, err = w.servedTaskRole(ctx, sup.deps.Specs, serving, role, snapshot, attempt, issue, binding.Repository); err != nil {
+			return err
+		}
+		programRole = served.typeServes
+	}
+	way := nextAgentWay(w.agentProgramRole, sup.deps.Runtime, c.Token, programRole)
 	byCommand := supervise.TaskByCommand(serving, way.program != "", processByCommand)
 	noDelivery := byCommand
 	if noDelivery && c.Pending != nil && c.Pending.Relaunch() && c.Pending.TaskLaunch == nil {
@@ -972,7 +987,6 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	running := c.Locator != nil && c.ProcessEndedAt().IsZero()
 	readyProcess := running && (c.State == supervise.StateReady || c.State == supervise.StateIdle)
-	binding, bindingErr := taskLaunchBinding(snapshot, attempt, slot, launch, agent)
 	expected := taskSessionPlacement(snapshot, launch, attempt)
 	expected.Repository = cmp.Or(expected.Repository, binding.Repository)
 	var sandboxWorktree *string
@@ -1036,7 +1050,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		} else if outsideTask || isOutsideTaskLaunch(launch) || !c.Pending.Relaunch() ||
 			c.Pending.TaskLaunch != nil || launch.Launch <= 1 || launch.EndedAt != nil {
 			if !noDelivery && c.Pending.TaskLaunch == nil && !c.Pending.Relaunch() &&
-				(c.Locator == nil || !c.ProcessEndedAt().IsZero()) && w.agentProgramRole != nil && w.agentProgramRole(c.Role) {
+				(c.Locator == nil || !c.ProcessEndedAt().IsZero()) && configuredByCommand(w.agentProgramRole, c) {
 				err := m.StartTaskProcess(ctx, "", nil)
 				if w.waitsForFailedPod(snapshot, err) {
 					return nil
@@ -1161,6 +1175,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		if err != nil {
 			return err
 		}
+		launchSpec.Way = &way
 		replaceSession, reuseRoleType, err = taskSessionMismatch(ctx, sup.deps.Specs, c, role, launchSpec, m.LastAnswer().Model)
 		if err != nil {
 			return err
@@ -1277,9 +1292,12 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if err != nil {
 		return err
 	}
+	roleType := cmp.Or(reuseRoleType, c.SessionRun.RoleType)
+	if byCommand {
+		roleType = string(served.def.Type)
+	}
 	text, err := renderTaskLaunchBrief(snapshot, attempt, launch, confirmed,
-		taskTextOptions{CommentReviews: sup.deps.CommentReviews, TaskByCommand: byCommand, Branch: branch,
-			RoleType: cmp.Or(reuseRoleType, c.SessionRun.RoleType)})
+		taskTextOptions{CommentReviews: sup.deps.CommentReviews, TaskByCommand: byCommand, ServesAs: served.typeServes, RoleType: roleType, Branch: branch})
 	if err != nil {
 		return err
 	}
@@ -1835,34 +1853,60 @@ func (w *workflowRuntime) revisionlessImportedPull(ctx context.Context, snapshot
 	return false, nil
 }
 
+// servedTaskRole is the role of a task that the plan or the repository defines, with the built-in role
+// that it serves as. A role that nothing defines is refused later, where the start of its agent is built.
+func (w *workflowRuntime) servedTaskRole(ctx context.Context, builder supervise.Specs, worker supervise.Claim, role claim.Role,
+	snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, issue, repository string) (claimRole, error) {
+	launch, err := w.selectedTaskLaunchSpec(ctx, snapshot, attempt, issue, report.Placement{Repository: repository})
+	if err != nil {
+		return claimRole{}, err
+	}
+	resolved, _, err := resolvedTaskRole(ctx, builder, worker, role, launch)
+	if undefined := (undefinedTaskRoleError{}); errors.As(err, &undefined) {
+		return claimRole{}, nil
+	}
+	return resolved, err
+}
+
+// resolvedTaskRole asks the builder of the starts for the role of a task. It answers false where the
+// builder resolves none.
+func resolvedTaskRole(ctx context.Context, builder supervise.Specs, worker supervise.Claim, role claim.Role, launch taskLaunchSpec) (claimRole, bool, error) {
+	resolver, ok := builder.(interface {
+		resolveTaskRole(context.Context, supervise.Claim, taskLaunchSpec, ghrepo.Repository, string) (claimRole, error)
+	})
+	if !ok {
+		return claimRole{}, false, nil
+	}
+	var repo ghrepo.Repository
+	branch := launch.DefaultBranch
+	if source, ok := builder.(specs); ok && !claim.IsBuiltin(role) && launch.Definition.RolePrompt == nil &&
+		source.repository != nil && !launch.Outside {
+		read, err := source.repository(ctx, worker.Issue)
+		if err != nil {
+			return claimRole{}, false, err
+		}
+		repo, branch = read.Repo, read.DefaultBranch
+	}
+	if launch.Placement.Repository != "" {
+		var err error
+		repo, err = ghrepo.Parse("task placement repository", launch.Placement.Repository)
+		if err != nil {
+			return claimRole{}, false, err
+		}
+	}
+	worker.Role = role
+	resolved, err := resolver.resolveTaskRole(ctx, worker, launch, repo, branch)
+	return resolved, err == nil, err
+}
+
 func taskSessionMismatch(ctx context.Context, builder supervise.Specs, worker supervise.Claim, role claim.Role, launch taskLaunchSpec, answeredModel string) (reason, roleType string, err error) {
 	requestedModel := launch.Definition.Model
 	var requestedBackend runtime.Backend
-	if resolver, ok := builder.(interface {
-		resolveTaskRole(context.Context, supervise.Claim, taskLaunchSpec, ghrepo.Repository, string) (claimRole, error)
-	}); ok {
-		var repo ghrepo.Repository
-		branch := launch.DefaultBranch
-		if source, ok := builder.(specs); ok && !claim.IsBuiltin(role) && launch.Definition.RolePrompt == nil &&
-			source.repository != nil && !launch.Outside {
-			read, err := source.repository(ctx, worker.Issue)
-			if err != nil {
-				return "", "", err
-			}
-			repo, branch = read.Repo, read.DefaultBranch
-		}
-		if launch.Placement.Repository != "" {
-			var err error
-			repo, err = ghrepo.Parse("task placement repository", launch.Placement.Repository)
-			if err != nil {
-				return "", "", err
-			}
-		}
-		worker.Role = role
-		resolved, err := resolver.resolveTaskRole(ctx, worker, launch, repo, branch)
-		if err != nil {
-			return "", "", err
-		}
+	resolved, ok, err := resolvedTaskRole(ctx, builder, worker, role, launch)
+	if err != nil {
+		return "", "", err
+	}
+	if ok {
 		requestedModel, requestedBackend = resolved.def.Model, runtime.Backend(resolved.def.Backend)
 		if len(launch.Definition.Attests) != 0 || !claim.IsBuiltin(role) && launch.Definition.RolePrompt == nil {
 			roleType = string(resolved.def.Type)

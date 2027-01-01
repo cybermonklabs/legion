@@ -1136,6 +1136,13 @@ It starts a new conversation, and the daemon reports once that the old one is lo
 A transcript with nothing of the conversation, for example an empty one, counts as missing, because Claude Code ends when it is told to resume it.
 When the session database or a folder cannot be read, the daemon keeps the conversation and tries the start again.
 
+A role that a plan or a repository defines follows the built-in role of its type: `planning` the planner, `implementation` the implementer, `testing` the tester and `review` the reviewer.
+Where that role is in `acp_roles`, the role's agent has the same program, skills and way to get its task.
+In a pod whose launcher is too old for that program, its agent runs on Oh My Pi, and it moves in a new conversation with its first task in a newer pod.
+The retro that Dispatch adds follows the implementer.
+A retro that a plan defines follows the role of its type.
+A role of the type `design`, or of a type that the deployment defines, runs on Oh My Pi.
+
 ## The full run of `main`
 
 GitHub runs no full suite.
