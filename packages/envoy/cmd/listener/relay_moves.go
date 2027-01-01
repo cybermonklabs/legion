@@ -280,6 +280,9 @@ func (a *bindAcquisition) read(info *nats.ConsumerInfo, at time.Time, own string
 	read := &bindRead{found: true, pushBound: info.PushBound, deliverSubject: info.Config.DeliverSubject, created: info.Created, readAt: at, source: bindReadConsumerInfo}
 	a.holder.mu.Lock()
 	defer a.holder.mu.Unlock()
+	if a.holder.acquiring != a {
+		return
+	}
 	a.last = read
 	if heldElsewhere(info, own) {
 		a.holder.epoch++
@@ -296,7 +299,21 @@ func (a *bindAcquisition) readMissing(at time.Time) {
 	}
 	a.holder.mu.Lock()
 	defer a.holder.mu.Unlock()
-	a.last = &bindRead{readAt: at, source: bindReadStreamInfo}
+	if a.holder.acquiring == a {
+		a.last = &bindRead{readAt: at, source: bindReadStreamInfo}
+	}
+}
+
+func (a *bindAcquisition) discard() {
+	if a == nil {
+		return
+	}
+	h := a.holder
+	h.mu.Lock()
+	if h.acquiring == a {
+		h.acquiring = nil
+	}
+	h.mu.Unlock()
 }
 
 func (a *bindAcquisition) bound(own string) {
@@ -305,6 +322,10 @@ func (a *bindAcquisition) bound(own string) {
 	}
 	h := a.holder
 	h.mu.Lock()
+	if h.acquiring != a {
+		h.mu.Unlock()
+		return
+	}
 	read := a.held
 	if read == nil {
 		read = a.last

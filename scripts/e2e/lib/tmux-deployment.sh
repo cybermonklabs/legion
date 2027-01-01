@@ -120,7 +120,7 @@ read_role_apps() {
 
 write_role_apps() {
   case $github_route in
-    key) write_github_apps --key-dir "$work/app-key" implement review ;;
+    key) write_github_apps --key-dir "$secrets/app-key" implement review ;;
     proxy) write_github_apps --proxy "$repo" implement review ;;
     *) fail "write_role_apps: read_role_apps has chosen no GitHub route" ;;
   esac
@@ -135,6 +135,12 @@ note_github_route() {
     *) roles="the implement role acts as $implement_app_login (app id $implement_app_id) through the broker's release of its github-app secret $implement_app_secret (${implement_app_secret}_READ for a read-only request), the review role as $review_app_login (app id $review_app_id) through its private key from LEGION_E2E_REVIEW_APP_KEY_COMMAND" ;;
   esac
   note "GitHub, on the $github_route route: $roles; the proof human $proof_human acts $human"
+}
+
+make_state_dir() {
+  (umask 077 && mkdir -p "$state" "$secrets/daemon")
+  chmod 0700 "$state"
+  ln -s "$secrets/daemon" "$state/secrets"
 }
 
 start_listener() {
@@ -250,10 +256,9 @@ endpoint_mismatch() {
   local agent=$1 name want
   local -A env=()
   read_environ "$agent" env || return 2
-  for name in DISPATCH_URL DISPATCH_TOKEN_FILE ENVOY_URL ENVOY_NATS_URL; do
+  for name in DISPATCH_URL ENVOY_URL ENVOY_NATS_URL; do
     case "$name" in
       DISPATCH_URL) want="http://127.0.0.1:$port_dispatch" ;;
-      DISPATCH_TOKEN_FILE) want="$state/secrets/dispatch-token" ;;
       ENVOY_URL) want="http://127.0.0.1:$port_listener" ;;
       ENVOY_NATS_URL) want="nats://$nats_host:$port_nats" ;;
     esac
@@ -262,7 +267,41 @@ endpoint_mismatch() {
       return 0
     fi
   done
-  for name in ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_OAUTH_TOKEN ANTHROPIC_FOUNDRY_API_KEY CLAUDE_CODE_OAUTH_TOKEN; do
+  want="$state/secrets/dispatch-token"
+  if [ -n "${env[DISPATCH_TOKEN_FILE]+set}" ] && [ "${env[DISPATCH_TOKEN_FILE]}" != "$want" ]; then
+    printf 'DISPATCH_TOKEN_FILE=%s, want %s\n' "${env[DISPATCH_TOKEN_FILE]}" "$want"
+    return 0
+  fi
+  case "${env[DISPATCH_TOKEN_BROKER]-}" in
+    1)
+      if [ -z "${dispatch_broker_url-}" ] || [ "${env[AGENT_SECRETS_URL]-<unset>}" != "$dispatch_broker_url" ]; then
+        printf 'DISPATCH_TOKEN_BROKER=1 with AGENT_SECRETS_URL=%s, want the run'\''s secrets broker %s\n' \
+          "${env[AGENT_SECRETS_URL]-<unset>}" "${dispatch_broker_url:-<none started>}"
+        return 0
+      fi
+      if [ "${env[AGENT_SECRETS_MACHINE_IDENTITY]-<unset>}" != pane ]; then
+        printf 'DISPATCH_TOKEN_BROKER=1 with AGENT_SECRETS_MACHINE_IDENTITY=%s, want pane\n' \
+          "${env[AGENT_SECRETS_MACHINE_IDENTITY]-<unset>}"
+        return 0
+      fi
+      ;;
+    '')
+      if [ -z "${env[DISPATCH_TOKEN_FILE]+set}" ]; then
+        printf 'DISPATCH_TOKEN_FILE=<unset> and DISPATCH_TOKEN_BROKER=<unset>, want %s or the run'\''s secrets broker\n' "$want"
+        return 0
+      fi
+      if [ "${env[AGENT_SECRETS_MACHINE_IDENTITY]-}" = token-file ]; then
+        printf 'AGENT_SECRETS_MACHINE_IDENTITY=token-file, want the bearer in %s\n' "$want"
+        return 0
+      fi
+      ;;
+    *)
+      printf 'DISPATCH_TOKEN_BROKER=%s, want 1 or unset\n' "${env[DISPATCH_TOKEN_BROKER]}"
+      return 0
+      ;;
+  esac
+  for name in DISPATCH_TOKEN DISPATCH_TOKEN_BROKER_READ DISPATCH_BROKER_TOKEN_FILE DISPATCH_BROKER_DPOP_KEY_FILE \
+    ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_OAUTH_TOKEN ANTHROPIC_FOUNDRY_API_KEY CLAUDE_CODE_OAUTH_TOKEN; do
     if [ -n "${env[$name]+set}" ]; then
       printf '%s set, want unset\n' "$name"
       return 0

@@ -26,6 +26,7 @@ import {
   focusedOutOfSight,
   useFocusPlace,
 } from "../../components/focus-place";
+import { useReadPress } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { IssueRow } from "../../components/list/IssueRow";
 import { HAND_OFF_CONTAINER, HAND_OFF_CONTAINER_ATTRIBUTE } from "../../components/list/ListFrame";
@@ -42,7 +43,13 @@ import {
   usePageAddress,
 } from "../../lib/page-address";
 import { textMutedOnCanvas } from "../../theme/classes";
-import { dangerText, textSecondaryOnCanvas } from "../../theme/shell-classes";
+import {
+  dangerText,
+  pressClearance,
+  pressClearanceAbove,
+  pressClearanceStack,
+  textSecondaryOnCanvas,
+} from "../../theme/shell-classes";
 import { setSelectedIssues } from "../search/bar-scope";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -116,7 +123,7 @@ const fuzzy: FilterFn<Item> = (row, _id, query: string) => matchesSearch(row.ori
 
 /** The checkbox a row draws for its selection (`issues-table-columns.tsx`'s select column), the
  *  one checkbox every row has. */
-const ROW_CHECKBOX = 'input[type="checkbox"]';
+const ROW_CHECKBOX = '[role="checkbox"]';
 
 const ERROR_LINE = `flex flex-wrap items-center gap-x-2 ${dangerText} xl:any-pointer-coarse:min-h-11`;
 
@@ -315,6 +322,7 @@ export function IssuesTable({
   // (`viewAnsweredByRead`) draws no row. Nothing counts the rows after the whole read failed
   // either: it would count part of the listing as the whole.
   const loadingRest = paged && loaded && !issues.allIn;
+  const unread = loadingRest && issues.isError ? ISSUES_NOT_LOADED : undefined;
   const rowsIn = issues.data?.length ?? 0;
   const waitingForRows =
     loadingRest &&
@@ -324,6 +332,15 @@ export function IssuesTable({
   // issues where the whole read of a listing read in pages failed, whose missing rows are open
   // issues as well.
   const closedMissing = wantsDone && listingError?.data === undefined;
+  const listingPress = useReadPress(false, () => listingError?.refetch());
+  const epicsPress = useReadPress(false, () => ancestry.refetch());
+  const firstPress = useReadPress(false, () =>
+    Promise.all([
+      issues.refetch(),
+      userState.refetch(),
+      missingParents.length > 0 ? ancestry.refetch() : undefined,
+    ])
+  );
   // The issues an address names with `only=`, which the table shows alone until its chip is
   // removed. The narrowing is the reader's, so it outranks nothing: every other filter still
   // applies to what is left.
@@ -702,7 +719,7 @@ export function IssuesTable({
       onFocusCapture={notePriorityFocus}
       ref={sectionRef}
     >
-      <div className="space-y-3" ref={attachAbove}>
+      <div className={`space-y-3 ${pressClearanceStack}`} ref={attachAbove}>
         {loaded ? (
           <>
             {listingError ? (
@@ -712,7 +729,7 @@ export function IssuesTable({
                   aria-label={
                     closedMissing ? "Retry loading closed issues" : "Retry loading issues"
                   }
-                  onClick={() => void listingError.refetch()}
+                  onClick={listingPress.onClick}
                   variant="link"
                 >
                   Retry
@@ -724,7 +741,7 @@ export function IssuesTable({
                 Could not load {unreadableAncestors}{" "}
                 {unreadableAncestors === 1 ? "ancestor" : "ancestors"}; affected rows show Unknown
                 epic.{" "}
-                <Button onClick={() => void ancestry.refetch()} variant="link">
+                <Button onClick={epicsPress.onClick} variant="link">
                   Retry loading ancestors
                 </Button>
               </p>
@@ -764,7 +781,7 @@ export function IssuesTable({
         />
 
         {loaded ? (
-          <div className="space-y-3" ref={noticesRef}>
+          <div className={`space-y-3 ${pressClearanceStack}`} ref={noticesRef}>
             <p
               aria-live="polite"
               role={notice ? (notice.kind === "error" ? "alert" : "status") : undefined}
@@ -780,7 +797,7 @@ export function IssuesTable({
                 {...HAND_OFF_CONTAINER}
               >
                 <p>{interruptedDescription}</p>
-                <div className="flex gap-2">
+                <div className={`flex gap-2 ${pressClearanceAbove}`}>
                   <Button onClick={finish}>Finish</Button>
                   <Button onClick={dismiss}>Dismiss</Button>
                 </div>
@@ -800,7 +817,9 @@ export function IssuesTable({
             {duplicateEpic && newEpic ? (
               <div role="alert" className={textSecondaryOnCanvas} {...HAND_OFF_CONTAINER}>
                 <p>{duplicateEpic.message}</p>
-                <div className="flex flex-wrap items-center gap-x-3 xl:any-pointer-coarse:min-h-11">
+                <div
+                  className={`flex flex-wrap items-center gap-x-3 xl:any-pointer-coarse:min-h-11 ${pressClearance}`}
+                >
                   <Button
                     onClick={() =>
                       void newEpic(duplicateEpic.keys, { force: true, title: duplicateEpic.title })
@@ -824,14 +843,7 @@ export function IssuesTable({
       {failed ? (
         <p className={ERROR_LINE} role="alert">
           {ISSUES_NOT_LOADED}{" "}
-          <Button
-            onClick={() => {
-              void issues.refetch();
-              void userState.refetch();
-              if (missingParents.length) void ancestry.refetch();
-            }}
-            variant="link"
-          >
+          <Button onClick={firstPress.onClick} variant="link">
             Retry loading issues
           </Button>
         </p>
@@ -859,44 +871,49 @@ export function IssuesTable({
               onOpenFilterChange={setOpenFilter}
               openFilter={openFilter}
               pager={ISSUE_TABLE_PAGER}
-              renderGroup={({ entry, index, measure }) => (
-                <GroupRow
-                  busy={busy}
-                  columns={visibleColumns}
-                  viewportWidth={boxWidth}
-                  continued={entry.continued}
-                  epics={epics}
-                  grouping={grouping[0] ?? ""}
-                  index={index}
-                  measure={measure}
-                  onMerge={mergeEpic === undefined ? undefined : askMerge}
-                  shown={entry.shown}
-                  onRename={renameEpic}
-                  onStartAll={(key) =>
-                    startNext(
-                      allItems.filter((item) => item.epicKey === key).map((item) => item.issue.key)
-                    )
-                  }
-                  row={entry.row}
-                />
-              )}
-              renderRow={({ row, index, measure }) => (
-                <IssueRow
-                  allIn={issues.allIn}
-                  busy={busy}
-                  index={index}
-                  measure={measure}
-                  moved={moved}
-                  onStartNext={rowActions ? (key) => startNext([key]) : undefined}
-                  row={row}
-                />
-              )}
               scrollTestId="issues-table-scroll"
               size="compact"
               stackColumn="title"
               trailingWidth={actions}
+              unread={unread}
               waits={loadingRest ? ISSUE_ROWS_WAIT : undefined}
-            />
+            >
+              {({ group, index, measure, row }) =>
+                row === undefined ? (
+                  <GroupRow
+                    busy={busy}
+                    columns={visibleColumns}
+                    viewportWidth={boxWidth}
+                    continued={group.continued}
+                    epics={epics}
+                    grouping={grouping[0] ?? ""}
+                    index={index}
+                    measure={measure}
+                    onMerge={mergeEpic === undefined ? undefined : askMerge}
+                    shown={group.shown}
+                    onRename={renameEpic}
+                    onStartAll={(key) =>
+                      startNext(
+                        allItems
+                          .filter((item) => item.epicKey === key)
+                          .map((item) => item.issue.key)
+                      )
+                    }
+                    row={group.row}
+                  />
+                ) : (
+                  <IssueRow
+                    allIn={issues.allIn}
+                    busy={busy}
+                    index={index}
+                    measure={measure}
+                    moved={moved}
+                    onStartNext={rowActions ? (key) => startNext([key]) : undefined}
+                    row={row}
+                  />
+                )
+              }
+            </DataTable>
           </OpenedLabelsContext.Provider>
 
           <IssueTableSelection
@@ -916,6 +933,7 @@ export function IssuesTable({
             epics={epics}
             busy={busy}
             unansweredEpic={unansweredEpic}
+            unread={unread}
             startNext={startNext}
             moveTo={moveTo}
             newEpic={newEpic}

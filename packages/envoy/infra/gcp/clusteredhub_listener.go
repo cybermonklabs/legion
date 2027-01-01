@@ -1,7 +1,6 @@
 package gcp
 
 import (
-	"strconv"
 	"strings"
 
 	appsv1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/apps/v1"
@@ -18,8 +17,6 @@ const (
 	clusteredHubListenerPreStopSeconds  = 5
 	clusteredHubListenerShutdownSeconds = 10 + 5 + 13
 	clusteredHubListenerGraceSeconds    = clusteredHubListenerPreStopSeconds + clusteredHubListenerShutdownSeconds + 7
-
-	clusteredHubListenerServedGauge = "envoy_active_interests"
 
 	clusteredHubListenerSeedMode = 0o440
 )
@@ -63,14 +60,6 @@ func clusteredHubListenerName(release string) string {
 	return release + "-listener"
 }
 
-func clusteredHubListenerStartupProbe(port int) *corev1.ProbeArgs {
-	script := "curl -fsS --max-time 5 http://127.0.0.1:" + strconv.Itoa(port) + "/metrics | grep -q '^" + clusteredHubListenerServedGauge + " '"
-	return &corev1.ProbeArgs{
-		Exec:          &corev1.ExecActionArgs{Command: pulumi.StringArray{pulumi.String("/bin/sh"), pulumi.String("-c"), pulumi.String(script)}},
-		PeriodSeconds: pulumi.Int(10), TimeoutSeconds: pulumi.Int(6), FailureThreshold: pulumi.Int(60),
-	}
-}
-
 func clusteredHubListenerPod(s clusteredHubSettings) corev1.PodSpecArgs {
 	l := s.listener
 	natsCredential, mount, volume := clusteredHubListenerNATSCredential(l)
@@ -80,9 +69,9 @@ func clusteredHubListenerPod(s clusteredHubSettings) corev1.PodSpecArgs {
 		Resources:       resources(l.cpu, l.memory),
 		VolumeMounts:    corev1.VolumeMountArray{mount},
 		Lifecycle:       sleepPreStop(clusteredHubListenerPreStopSeconds),
-		StartupProbe:    clusteredHubListenerStartupProbe(core.DefaultListenerPort),
+		StartupProbe:    answersProbe(core.DefaultListenerPort, 5, 24),
 		LivenessProbe:   answersProbe(core.DefaultListenerPort, 10, 6),
-		ReadinessProbe:  answersProbe(core.DefaultListenerPort, 10, 3),
+		ReadinessProbe:  readyProbe(core.DefaultListenerPort, 5, 6, 2),
 		SecurityContext: restrictedContainerSecurity(),
 	}
 	security := restrictedPodSecurity(clusteredHubTailnetUID)
@@ -104,16 +93,23 @@ func clusteredHubListenerPod(s clusteredHubSettings) corev1.PodSpecArgs {
 	return pod
 }
 
-func newClusteredHubListener(ctx *pulumi.Context, s clusteredHubSettings, classRead []pulumi.Resource, opts ...pulumi.ResourceOption) error {
+func newClusteredHubListener(ctx *pulumi.Context, comp *ClusteredNatsHub, s clusteredHubSettings, waits []pulumi.Resource, opts ...pulumi.ResourceOption) (*appsv1.Deployment, error) {
 	name := clusteredHubListenerName(s.name)
+	labels := clusteredHubListenerSelector(s.name)
+	alarmWaits, err := newListenerAlarms(ctx, comp, s.listenerAlarms, listenerAlarmWorkload{
+		namespace: s.namespace, deployment: name, container: "listener", labels: labels,
+	})
+	if err != nil {
+		return nil, err
+	}
 	account, err := corev1.NewServiceAccount(ctx, name, &corev1.ServiceAccountArgs{
 		Metadata:                     objectMeta(name, s.namespace),
 		AutomountServiceAccountToken: pulumi.Bool(false),
 	}, opts...)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	pods := pulumi.ToStringMap(clusteredHubListenerSelector(s.name))
+	pods := pulumi.ToStringMap(labels)
 	meta := objectMeta(name, s.namespace)
 	strategy := dispatchStrategy{
 		strategyType:  dispatchStrategyRollingUpdate,
@@ -122,7 +118,9 @@ func newClusteredHubListener(ctx *pulumi.Context, s clusteredHubSettings, classR
 	if s.listener.replaceUnderHold {
 		strategy = heldReplacement(meta)
 	}
-	if _, err := appsv1.NewDeployment(ctx, name, &appsv1.DeploymentArgs{
+	waits = append([]pulumi.Resource{account}, waits...)
+	waits = append(waits, alarmWaits...)
+	deployment, err := appsv1.NewDeployment(ctx, name, &appsv1.DeploymentArgs{
 		Metadata: meta,
 		Spec: appsv1.DeploymentSpecArgs{
 			Replicas: pulumi.Int(1),
@@ -133,8 +131,9 @@ func newClusteredHubListener(ctx *pulumi.Context, s clusteredHubSettings, classR
 				Spec:     clusteredHubListenerPod(s),
 			},
 		},
-	}, append(opts, pulumi.DependsOn(append([]pulumi.Resource{account}, classRead...)))...); err != nil {
-		return err
+	}, append(opts, pulumi.DependsOn(waits))...)
+	if err != nil {
+		return nil, err
 	}
 	if _, err := corev1.NewService(ctx, name, &corev1.ServiceArgs{
 		Metadata: objectMeta(name, s.namespace),
@@ -145,7 +144,7 @@ func newClusteredHubListener(ctx *pulumi.Context, s clusteredHubSettings, classR
 			}},
 		},
 	}, opts...); err != nil {
-		return err
+		return nil, err
 	}
 	var ingress networkingv1.NetworkPolicyIngressRuleArray
 	if s.tailnet != nil {
@@ -155,7 +154,7 @@ func newClusteredHubListener(ctx *pulumi.Context, s clusteredHubSettings, classR
 		ingress = append(ingress, ingressFrom(core.DefaultListenerPort, namespacePeers(namespaces)))
 	}
 	if _, err := networkPolicy(ctx, name, s.namespace, clusteredHubListenerSelector(s.name), ingress, opts...); err != nil {
-		return err
+		return nil, err
 	}
 	_, err = policyv1.NewPodDisruptionBudget(ctx, name, &policyv1.PodDisruptionBudgetArgs{
 		Metadata: objectMeta(name, s.namespace),
@@ -164,5 +163,5 @@ func newClusteredHubListener(ctx *pulumi.Context, s clusteredHubSettings, classR
 			Selector:       &metav1.LabelSelectorArgs{MatchLabels: pods},
 		},
 	}, opts...)
-	return err
+	return deployment, err
 }

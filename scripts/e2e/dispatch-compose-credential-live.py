@@ -35,39 +35,57 @@ def require(condition, message):
         raise ProofFailure(message)
 
 
-def prove_admitted(proof):
-    before = proof.dispatch_connections()
-    container, rendered = proof.start_dispatch("admitted", proof.token_directory)
-    health = proof.wait_dispatch(container, "admitted", True)
-    proof.check_runtime(container, rendered, "admitted", True)
+def check_unset_directory_runtime(proof):
+    unset = proof.unset
+    proof.until(
+        "the unset-directory Dispatch's first log record",
+        lambda: proof.logs[unset.container].event("logged"),
+        containers=[unset.container, proof.admitted.container, proof.broker, proof.nats, proof.issuer],
+    )
+    proof.check_runtime(unset)
+
+
+def prove_admitted(proof, before):
+    admitted = proof.admitted
+    containers = [admitted.container, proof.unset.container, proof.broker, proof.nats, proof.issuer]
+    health = proof.wait_dispatch(admitted, True, containers)
+    proof.check_runtime(admitted)
     after = proof.until(
         "a new authenticated Dispatch connection",
         lambda: proof.new_dispatch_connections(before),
-        containers=[container, proof.broker, proof.nats, proof.issuer],
+        containers=containers,
     )
     require(health.get("missing_streams") == [], "admitted Dispatch reports missing notification streams")
     require(after, "the hub lists no new authenticated Dispatch connection")
     proof.record("admitted", {"health": proof.health_summary(health), "new_dispatch_connections": after})
-    proof.check_running(container)
-    proof.stop_dispatch("admitted")
+    proof.check_running(admitted.container)
+    # Dispatch opens its connections one after the other, so the first look can miss some.
+    after += proof.new_dispatch_connections(before)
+    log = proof.stop_dispatch(admitted)
+    require("authorization violation" not in log.lower(), "the admitted Dispatch logged a NATS authorization violation")
+    return {connection["cid"] for connection in after}
 
 
-def prove_unset_directory(proof):
-    mark = proof.logs[proof.broker].mark()
-    require(not proof.logs[proof.broker].no_credential, "the broker refused an earlier credential-less connection")
-    container, rendered = proof.start_dispatch("unset-directory", "")
-    health = proof.wait_dispatch(container, "unset-directory", False)
-    proof.check_runtime(container, rendered, "unset-directory", False)
+def prove_unset_directory(proof, admitted):
+    unset = proof.unset
+    containers = [unset.container, proof.broker, proof.nats, proof.issuer]
+    proof.wait_dispatch(unset, False, containers)
     refusal = proof.until(
-        "the first new broker no_credential refusal and Dispatch authorization error",
-        lambda: proof.refusal_after(mark, container),
-        containers=[container, proof.broker, proof.nats, proof.issuer],
+        "the first broker no_credential refusal and Dispatch authorization error",
+        lambda: proof.refusal(unset.container),
+        containers=containers,
     )
-    health = proof.wait_dispatch(container, "unset-directory", False)
-    require(not proof.dispatch_connections(), "the credential-less start has an authenticated Dispatch connection")
+    health = proof.wait_dispatch(unset, False, containers)
+
+    def admitted_gone():
+        listed = proof.dispatch_connections().keys()
+        require(not listed - admitted, "the credential-less start has an authenticated Dispatch connection")
+        return not listed & admitted
+
+    proof.until("the hub to drop the connections that appeared while the admitted start came up", admitted_gone, containers=containers)
     require(health.get("nats") is False, "unset-directory Dispatch reports a NATS connection")
     proof.record("unset-directory", {"health": proof.health_summary(health), "refusal": refusal})
-    proof.check_running(container)
+    proof.check_running(unset.container)
 
 
 def main():
@@ -82,8 +100,11 @@ def main():
             Path(os.environ["TEST_SHARD_STATUS_FILE"]).touch()
         proof = CredentialProof()
         proof.prepare()
-        prove_admitted(proof)
-        prove_unset_directory(proof)
+        before = proof.dispatch_connections()
+        proof.start_dispatch(proof.admitted)
+        check_unset_directory_runtime(proof)
+        admitted = prove_admitted(proof, before)
+        prove_unset_directory(proof, admitted)
     except Exception as error:
         failure = error
     finally:
@@ -109,7 +130,7 @@ def main():
         return 1
     proof.record("result", {"passed": True, "elapsed_seconds": round(time.monotonic() - proof.started, 3)})
     print("PASS admitted: HTTP, token-file setting, authenticated dispatch/ connection, literal-dollar DSN and limits")
-    print("PASS unset-directory: HTTP, absent token-file setting, disconnected NATS and new no_credential refusal")
+    print("PASS unset-directory: HTTP, absent token-file setting, disconnected NATS and no_credential refusal")
     print("dispatch-compose-credential-live: sanitized evidence in " + str(proof.evidence))
     return 0
 
@@ -119,10 +140,8 @@ class ContainerLogs:
         self.proof = proof
         self.lock = threading.Lock()
         self.lines = collections.deque(maxlen=384)
-        self.sequence = 0
         self.events = {}
         self.no_credential = 0
-        self.refusals = collections.deque(maxlen=16)
         self.process = subprocess.Popen(
             bounded_argv(proof.remaining(), ["docker", "logs", "--follow", container]),
             stdout=subprocess.PIPE,
@@ -139,13 +158,11 @@ class ContainerLogs:
         for line in iter(lambda: self.process.stdout.readline(16384), ""):
             line = self.proof.sanitize(line.rstrip())
             with self.lock:
-                self.sequence += 1
                 self.lines.append(line)
                 for key, pattern in (
                     ("issuer_url", r"issuer listening url=(http://\S+)"),
                     ("nats_address", r"Listening for client connections on (\S+:\d+)"),
                     ("monitor_address", r"Starting http monitor on (\S+:\d+)"),
-                    ("dispatch_address", r'msg="dispatch: listening" addr=(\S+)'),
                 ):
                     match = re.search(pattern, line)
                     if match:
@@ -162,30 +179,31 @@ class ContainerLogs:
                     continue
                 if not isinstance(record, dict):
                     continue
+                self.events["logged"] = True
                 message = record.get("message")
                 if message == "broker listening":
                     self.events.setdefault("broker_address", record.get("addr"))
+                elif message == "dispatch: listening":
+                    self.events.setdefault("dispatch_address", record.get("addr"))
                 elif message == "broker: the NATS auth service is answering":
                     self.events["callout_ready"] = True
                 elif isinstance(message, str) and message.startswith("natscallout: refused NATS connections"):
                     count = record.get("no_credential", 0)
                     if isinstance(count, int) and count > 0:
                         self.no_credential += count
-                        self.refusals.append((self.sequence, count))
 
     def event(self, key):
         with self.lock:
             return self.events.get(key)
 
-    def mark(self):
-        with self.lock:
-            return self.sequence
+    def ended(self):
+        return self.process.poll() is not None
 
-    def refusal_after(self, mark):
+    def refusal(self):
         with self.lock:
-            counts = [count for sequence, count in self.refusals if sequence > mark]
-        if counts:
-            return {"message": "natscallout: refused NATS connections", "no_credential": sum(counts)}
+            count = self.no_credential
+        if count:
+            return {"message": "natscallout: refused NATS connections", "no_credential": count}
         return None
 
     def snapshot(self):
@@ -199,9 +217,27 @@ class ContainerLogs:
             self.process.wait(timeout=0.6)
         except subprocess.TimeoutExpired:
             self.process.kill()
-            self.process.wait(timeout=0.2)
+            # A slow machine can need longer to end a killed process; the cleanup's own time is the bound.
+            self.process.wait(timeout=max(0, self.proof.final_deadline - time.monotonic()))
         self.thread.join(timeout=0.2)
         self.process.stdout.close()
+
+
+class DispatchStart:
+    def __init__(self, proof, name, token_present):
+        self.name = name
+        self.token_present = token_present
+        self.project = proof.project + "-" + name
+        self.container = self.project + "-dispatch-1"
+        self.volume = self.project + "_dispatch-data"
+        self.database = "dcc_" + name.replace("-", "_") + "_" + proof.run_id
+        self.environment_file = proof.work / (name + ".env")
+        self.image_file = proof.work / (name + "-image.yml")
+        self.dsn = None
+        self.host = None
+        self.port = None
+        self.url = None
+        self.rendered = None
 
 
 class CredentialProof:
@@ -214,6 +250,7 @@ class CredentialProof:
         self.deadline = self.started + timeout - 13.0
         self.final_deadline = self.started + min(55.0, timeout - 3.0)
         self.cleaning = False
+        self.stopping = threading.Event()
         self.cleanup_errors = []
         self.containers = []
         self.container_ids = {}
@@ -238,7 +275,6 @@ class CredentialProof:
         self.token_directory = self.stage_parent + "/nats-token"
         self.listener_token_file = self.stage_parent + "/listener-identity/token"
         self.nats_volume = self.project + "-nats-store"
-        self.dispatch_volume = self.project + "_dispatch-data"
         self.environment = {
             key: value for key, value in os.environ.items()
             if not key.startswith((
@@ -256,9 +292,10 @@ class CredentialProof:
         outputs = Path(os.environ.get("TEST_UNDECLARED_OUTPUTS_DIR", temporary_root))
         self.evidence = outputs / "dispatch-compose-credential-live"
         self.evidence.mkdir(parents=True, exist_ok=True)
-        self.compose_env = self.work / "compose.env"
         self.limits_file = self.work / "limits.yml"
-        self.image_file = self.work / "image.yml"
+        self.unset = DispatchStart(self, "unset-directory", False)
+        self.admitted = DispatchStart(self, "admitted", True)
+        self.starts = (self.unset, self.admitted)
         self.previous_signals = {}
         for number in (signal.SIGINT, signal.SIGTERM):
             self.previous_signals[number] = signal.signal(number, self.interrupted)
@@ -267,11 +304,40 @@ class CredentialProof:
         raise ProofFailure("received termination signal")
 
     def remaining(self):
+        require(self.cleaning or not self.stopping.is_set(), "stopped beside a failed chain")
         end = self.final_deadline if self.cleaning else self.deadline
         left = end - time.monotonic()
         if left <= 0:
             raise ProofFailure("the bounded live-proof budget expired")
         return left
+
+    def side_by_side(self, chains):
+        failures = []
+
+        def run(name, chain):
+            try:
+                chain()
+            except BaseException as error:
+                failures.append((name, error))
+                self.stopping.set()
+
+        threads = [threading.Thread(target=run, args=chain, daemon=True) for chain in chains]
+        try:
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+        finally:
+            running = [thread for thread in threads if thread.is_alive()]
+            if running:
+                self.stopping.set()
+                for thread in running:
+                    thread.join()
+            self.stopping.clear()
+        if failures:
+            name, error = failures[0]
+            detail = str(error) if isinstance(error, ProofFailure) else type(error).__name__
+            raise ProofFailure("the " + name + " chain failed: " + detail)
 
     def sanitize(self, text):
         for value in tuple(self.secrets):
@@ -357,10 +423,12 @@ class CredentialProof:
         while True:
             require(time.monotonic() < self.deadline, "timed out waiting for " + what)
             self.remaining()
-            if containers:
+            if any(self.logs[container].ended() for container in containers):
                 self.check_running(*containers)
             result = predicate()
             if result:
+                if containers:
+                    self.check_running(*containers)
                 return result
             threading.Event().wait(min(0.075, self.remaining()))
 
@@ -480,7 +548,7 @@ class CredentialProof:
         require(valid and port is not None and self.port_low <= port <= self.port_high, "a fixture reported no allowed loopback TCP address")
         return parsed
 
-    def choose_dispatch_address(self):
+    def choose_address(self):
         for attempt in range(32):
             host = "127." + ".".join(str(secrets.randbelow(254) + 1) for _ in range(3))
             port = self.port_low + secrets.randbelow(self.port_high - self.port_low + 1)
@@ -490,13 +558,12 @@ class CredentialProof:
             except OSError:
                 continue
             return host, port
-        raise ProofFailure("no per-run Dispatch loopback address was available")
+        raise ProofFailure("no per-run loopback address was available")
 
     def prepare(self):
         self.record("driver-start", {"elapsed_seconds": round(time.monotonic() - self.started, 3)})
         self.dispatch_image = os.environ.get("LEGION_TEST_DISPATCH_IMAGE", "")
-        self.busybox_image = os.environ.get("LEGION_TEST_BUSYBOX_IMAGE", "")
-        require(self.dispatch_image and self.busybox_image, "Bazel must supply both declared image tags")
+        require(self.dispatch_image, "Bazel must supply the declared Dispatch image tag")
         require(shutil.which("docker") and shutil.which("bash"), "the keyed platform must supply Docker and Bash")
         self.compose_binary = self.runfile(os.environ.get("DOCKER_COMPOSE_2_40_3", ""))
         self.binary_directory = self.runfile(os.environ.get("LEGION_CALLOUT_BIN", ""))
@@ -511,43 +578,65 @@ class CredentialProof:
         require(0 < self.port_low <= self.port_high < 65536, "the host local-port range is unusable")
         self.database_server = self.address(os.environ.get("LEGION_TEST_PG_DSN", ""))
         self.database_address = self.database_server.netloc.rpartition("@")[2]
-        self.listen_host, self.port = self.choose_dispatch_address()
-        self.dispatch_url = "http://" + self.listen_host + ":" + str(self.port)
-        self.image_file.write_text(json.dumps({
-            "services": {"dispatch": {
-                "image": self.dispatch_image, "labels": {self.owner_label: self.owner_marker},
-            }},
-            "volumes": {"dispatch-data": {"external": True, "name": self.dispatch_volume}},
-        }), encoding="utf-8")
-        self.create_volume(self.nats_volume)
-        self.create_volume(self.dispatch_volume)
-        self.create_databases()
-        self.start_issuer()
-        self.start_nats()
+        for start in self.starts:
+            start.host, start.port = self.choose_address()
+            start.url = "http://" + start.host + ":" + str(start.port)
+            start.image_file.write_text(json.dumps({
+                "services": {"dispatch": {
+                    "image": self.dispatch_image, "labels": {self.owner_label: self.owner_marker},
+                }},
+                "volumes": {"dispatch-data": {"external": True, "name": start.volume}},
+            }), encoding="utf-8")
+        self.listen_host = self.admitted.host
+        self.nats_host, self.nats_port = self.choose_address()
+        self.nats_url = "nats://" + self.nats_host + ":" + str(self.nats_port)
+        self.side_by_side((("Dispatch inputs", self.prepare_dispatch_inputs), ("NATS store", self.provision_nats_store)))
+        self.start_callout_hub()
         self.start_broker()
-        self.stage_tokens()
         self.record("readiness", {
             "postgres": self.database_address, "issuer": self.issuer_url, "nats": self.nats_url,
             "broker": self.broker_url, "auth_service_answering": True,
-            "dispatch_address": self.listen_host + ":" + str(self.port),
+            "dispatch_addresses": {start.name: start.host + ":" + str(start.port) for start in self.starts},
         })
+
+    def prepare_dispatch_inputs(self):
+        for start in self.starts:
+            self.create_volume(start.volume)
+        self.create_databases()
+        self.start_issuer()
+        self.stage_tokens()
+        self.start_dispatch(self.unset)
+        self.record("dispatch-inputs", {"unset_directory_started": True})
 
     def create_databases(self):
         server = self.database_server
         login = server._replace(netloc=server.username + "@" + self.database_address)
         broker_database = "dcc_broker_" + self.run_id
-        dispatch_database = "dcc_dispatch_" + self.run_id
+        psql = ["psql", "-Xq", "-v", "ON_ERROR_STOP=1", "-d", login.geturl()]
+        environment = self.environment | {"PGPASSWORD": urllib.parse.unquote(server.password)}
+        template = self.run(
+            "finding the prepared Dispatch template",
+            [*psql, "-At", "-c",
+             "SELECT datname FROM pg_database WHERE NOT datallowconn AND starts_with(datname, 'dispatch_shared_v1_')"],
+            environment=environment,
+        ).stdout.strip()
+        require(
+            re.fullmatch(r"dispatch_shared_v1_[0-9a-f]{16}_[0-9a-f]{12}", template),
+            "PostgreSQL has no unique prepared Dispatch template",
+        )
         self.run(
             "creating run-owned databases",
-            ["psql", "-Xq", "-v", "ON_ERROR_STOP=1", "-d", login.geturl(),
-             "-c", 'CREATE DATABASE "' + broker_database + '"',
-             "-c", 'CREATE DATABASE "' + dispatch_database + '"'],
-            environment=self.environment | {"PGPASSWORD": urllib.parse.unquote(server.password)},
+            [*psql, "-c", 'CREATE DATABASE "' + broker_database + '"',
+             *[argument for start in self.starts for argument in (
+                 "-c", 'CREATE DATABASE "' + start.database + '" TEMPLATE "' + template + '" STRATEGY FILE_COPY',
+             )]],
+            environment=environment,
         )
         self.broker_dsn = server._replace(path="/" + broker_database).geturl()
         self.dollar_marker = "credential-proof$DCC_LITERAL"
         query = server.query + "&" + urllib.parse.urlencode({"application_name": self.dollar_marker}, safe="$")
-        self.dispatch_dsn = server._replace(path="/" + dispatch_database, query=query).geturl()
+        for start in self.starts:
+            start.dsn = server._replace(path="/" + start.database, query=query).geturl()
 
     def start_issuer(self):
         account = "system:serviceaccount:example-ns:example-dispatch"
@@ -568,10 +657,14 @@ class CredentialProof:
             containers=[self.issuer],
         )
 
-    def start_nats(self):
+    def nats_helper(self, role, host, port, *extra):
         mount = ["--mount", "type=volume,source=" + self.nats_volume + ",target=/tmp/nats-store"]
-        arguments = ["-a", self.listen_host, "-p", "-1", "-m", "-1", "-store_dir", "/tmp/nats-store"]
-        bootstrap = self.helper("nats-bootstrap", "natsd", [*arguments, "-envoy-stream"], mounts=mount)
+        arguments = ["-a", host, "-p", port, "-m", "-1", "-store_dir", "/tmp/nats-store", *extra]
+        return self.helper(role, "natsd", arguments, mounts=mount)
+
+    def provision_nats_store(self):
+        self.create_volume(self.nats_volume)
+        bootstrap = self.nats_helper("nats-bootstrap", self.listen_host, "-1", "-envoy-stream")
         self.start(bootstrap)
         self.until(
             "the bootstrap notification stream",
@@ -586,7 +679,10 @@ class CredentialProof:
         status = self.docker("waiting for bucket provisioning", "wait", fixture).stdout.strip()
         require(status == "0", "fixturebuckets did not provision the real hub")
         self.docker("stopping bootstrap NATS", "stop", "--time", "1", bootstrap)
-        self.nats = self.helper("nats", "natsd", [*arguments, "-callout-keys", "/tmp/nats-keys"], mounts=mount)
+        self.record("nats-store", {"buckets_provisioned": True})
+
+    def start_callout_hub(self):
+        self.nats = self.nats_helper("nats", self.nats_host, str(self.nats_port), "-callout-keys", "/tmp/nats-keys")
         self.start(self.nats)
         self.until(
             "the callout hub's readiness records",
@@ -597,9 +693,9 @@ class CredentialProof:
         )
         nats_address = self.logs[self.nats].event("nats_address")
         monitor_address = self.logs[self.nats].event("monitor_address")
+        require(nats_address == self.nats_host + ":" + str(self.nats_port), "the callout hub did not listen on the address the proof chose")
         self.address(nats_address)
         self.address(monitor_address)
-        self.nats_url = "nats://" + nats_address
         self.monitor_url = "http://" + monitor_address
 
     def start_broker(self):
@@ -649,7 +745,7 @@ class CredentialProof:
 
     def stage_tokens(self):
         self.stage = self.create(
-            "stage", self.busybox_image, "--entrypoint", "/bin/sh",
+            "stage", self.dispatch_image, "--user", "0:0", "--entrypoint", "/bin/sh",
             "--mount", "type=bind,source=/tmp,target=/stage", command=["-c", "exec sleep 60"],
         )
         self.start(self.stage)
@@ -683,19 +779,20 @@ class CredentialProof:
         require(modes == ["700", "755", "644", "755", "644"], "daemon-side token staging has incorrect mode bits")
         self.record("staging-modes", {"parent": modes[0], "nats_directory": modes[1], "nats_token": modes[2], "listener_directory": modes[3], "listener_token": modes[4]})
 
-    def compose(self, what, *arguments, **kwargs):
+    def compose(self, start, what, *arguments, **kwargs):
         return self.run(
-            what, [self.compose_binary, "--project-name", self.project, "--project-directory", self.work,
-                   "--env-file", self.compose_env, "-f", self.compose_file, "-f", self.limits_file,
-                   "-f", self.image_file, *arguments],
+            what, [self.compose_binary, "--project-name", start.project, "--project-directory", self.work,
+                   "--env-file", start.environment_file, "-f", self.compose_file, "-f", self.limits_file,
+                   "-f", start.image_file, *arguments],
             **kwargs,
         )
 
-    def start_dispatch(self, name, directory):
+    def start_dispatch(self, start):
+        directory = self.token_directory if start.token_present else ""
         environment = dict(self.environment)
         environment.update({
-            "image_tag": self.project, "database_url": self.dispatch_dsn, "agent_token": self.agent_token,
-            "listen_host": self.listen_host, "port": str(self.port), "NATS_URLS": self.nats_url,
+            "image_tag": self.project, "database_url": start.dsn, "agent_token": self.agent_token,
+            "listen_host": start.host, "port": str(start.port), "NATS_URLS": self.nats_url,
             "ENVOY_URL": "http://127.0.0.1:9020", "ENVOY_TOKEN": "",
             "listener_token_file": self.listener_token_file, "nats_token_dir": directory,
         })
@@ -703,23 +800,23 @@ class CredentialProof:
             "writing shared Compose inputs",
             ["bash", "--noprofile", "--norc", "-c",
              'source "$1" && dispatch_credential_write_env "$2" && dispatch_credential_write_limits "$3"',
-             "credential-writer", self.writer, self.compose_env, self.limits_file],
+             "credential-writer", self.writer, start.environment_file, self.limits_file],
             environment=environment, private=True,
         )
-        rendered = json.loads(self.compose("resolving the production Compose service", "config", "--format", "json", private=True).stdout)["services"]["dispatch"]
+        rendered = json.loads(self.compose(start, "resolving the production Compose service", "config", "--format", "json", private=True).stdout)["services"]["dispatch"]
         expected_source = directory or "/dev/null"
         self.check_resolved_bind(rendered, expected_source)
-        container = self.register_container(name, self.project + "-dispatch-1")
+        start.rendered = rendered
+        container = self.register_container(start.name, start.container)
         require(not self.inspect_resources("container", [container]), "the Compose container name already exists")
         result = self.compose(
-            "starting production Compose Dispatch", "up", "-d", "--no-build", "--pull", "never",
+            start, "starting production Compose Dispatch", "up", "-d", "--no-build", "--pull", "never",
             "--no-deps", "--scale", "dispatch=1", "dispatch", check=False,
         )
         owned = self.owned_resources("container", self.inspect_resources("container", [container]))
         require(len(owned) == 1, "Compose did not acquire a run-owned Dispatch container")
         self.logs[container] = ContainerLogs(self, container)
-        require(result.returncode == 0, "Compose Dispatch failed to start (" + name + ")")
-        return container, rendered
+        require(result.returncode == 0, "Compose Dispatch failed to start (" + start.name + ")")
 
     def check_resolved_bind(self, service, source):
         bindings = [volume for volume in service.get("volumes", []) if volume.get("target") == "/run/dispatch-nats"]
@@ -750,55 +847,52 @@ class CredentialProof:
     def health_summary(health):
         return {key: health.get(key) for key in ("ok", "db", "nats", "missing_streams")}
 
-    def wait_dispatch(self, container, name, connected):
+    def wait_dispatch(self, start, connected, containers):
         def ready():
-            address = self.logs[container].event("dispatch_address")
+            address = self.logs[start.container].event("dispatch_address")
             if not address:
                 return None
-            require(address == self.listen_host + ":" + str(self.port), "Dispatch listened on another run's address")
-            health = self.get_json(self.dispatch_url + "/healthz")
+            require(address == start.host + ":" + str(start.port), "Dispatch listened on another run's address")
+            health = self.get_json(start.url + "/healthz")
             if isinstance(health, dict):
-                self.record("health-" + name, self.health_summary(health))
+                self.record("health-" + start.name, self.health_summary(health))
                 if health.get("ok") is True and health.get("db") is True and health.get("nats") is connected:
                     if not connected or health.get("missing_streams") == []:
                         return health
             return None
-        return self.until(
-            "Dispatch HTTP and NATS health (" + name + ")", ready,
-            containers=[container, self.broker, self.nats, self.issuer],
-        )
+        return self.until("Dispatch HTTP and NATS health (" + start.name + ")", ready, containers=containers)
 
-    def check_runtime(self, container, rendered, name, token_present):
-        inspected = json.loads(self.docker("inspecting runtime Dispatch privately", "inspect", container, private=True).stdout)[0]
+    def check_runtime(self, start):
+        inspected = json.loads(self.docker("inspecting runtime Dispatch privately", "inspect", start.container, private=True).stdout)[0]
         host = inspected["HostConfig"]
         require(host.get("NanoCpus") == 2_000_000_000 and host.get("Memory") == 2_147_483_648, "Dispatch's runtime CPU or memory cap differs from the shared proof limits")
         require(host.get("NetworkMode") == "host", "Dispatch did not join the daemon host network")
         require(inspected["Config"].get("User") == "envoy", "Dispatch no longer runs as the production non-root Envoy user")
-        entrypoint = [part.replace("$$", "$") for part in rendered["entrypoint"]]
+        entrypoint = [part.replace("$$", "$") for part in start.rendered["entrypoint"]]
         require(inspected["Config"].get("Entrypoint") == entrypoint, "Dispatch bypassed the production entrypoint")
-        source = self.token_directory if token_present else "/dev/null"
+        source = self.token_directory if start.token_present else "/dev/null"
         mounts = [mount for mount in inspected.get("Mounts", []) if mount.get("Destination") == "/run/dispatch-nats"]
         require(len(mounts) == 1 and mounts[0].get("Type") == "bind" and mounts[0].get("Source") == source and mounts[0].get("RW") is False, "Docker did not install the resolved read-only NATS bind")
         listener_mounts = [mount for mount in inspected.get("Mounts", []) if mount.get("Destination") == "/run/envoy-listener/token"]
         require(len(listener_mounts) == 1 and listener_mounts[0].get("Source") == self.listener_token_file and listener_mounts[0].get("RW") is False, "Docker did not install the separate listener-identity file bind")
-        self.docker("running a command in Dispatch's container", "exec", container, "/bin/true")
-        raw = self.docker("reading PID 1's private environment", "exec", container, "/bin/cat", "/proc/1/environ", private=True).stdout
+        self.docker("running a command in Dispatch's container", "exec", start.container, "/bin/true")
+        raw = self.docker("reading PID 1's private environment", "exec", start.container, "/bin/cat", "/proc/1/environ", private=True).stdout
         environment = dict(entry.split("=", 1) for entry in raw.split("\0") if "=" in entry)
-        require(environment.get("DATABASE_URL") == self.dispatch_dsn, "the real Compose env-file reader changed the effective Dispatch DSN")
+        require(environment.get("DATABASE_URL") == start.dsn, "the real Compose env-file reader changed the effective Dispatch DSN")
         marker = urllib.parse.parse_qs(urllib.parse.urlsplit(environment["DATABASE_URL"]).query).get("application_name")
         require(marker == [self.dollar_marker], "the literal-dollar application-name marker changed")
-        require(environment.get("DISPATCH_SERVER_URL") == self.dispatch_url, "PID 1 names another Dispatch server URL")
+        require(environment.get("DISPATCH_SERVER_URL") == start.url, "PID 1 names another Dispatch server URL")
         require(environment.get("ENVOY_ACCOUNT_TOKEN_FILE") == "/run/envoy-listener/token", "PID 1 has no separate listener-identity file")
-        if token_present:
+        if start.token_present:
             require(environment.get("NATS_SERVICE_TOKEN_FILE") == "/run/dispatch-nats/token", "admitted PID 1 has no production NATS token-file setting")
         else:
             require("NATS_SERVICE_TOKEN_FILE" not in environment, "unset-directory PID 1 retains a token-file setting")
         require(not environment.get("DISPATCH_NATS_DISABLED"), "Dispatch's NATS client was disabled")
-        self.record("runtime-" + name, {
+        self.record("runtime-" + start.name, {
             "nano_cpus": host["NanoCpus"], "memory_bytes": host["Memory"],
             "network": host["NetworkMode"], "user": "envoy", "production_entrypoint": True,
             "read_only_production_bind": True, "literal_dollar_dsn_preserved": True,
-            "pid_1_token_file_setting": "/run/dispatch-nats/token" if token_present else None,
+            "pid_1_token_file_setting": "/run/dispatch-nats/token" if start.token_present else None,
         })
 
     def dispatch_connections(self):
@@ -822,21 +916,23 @@ class CredentialProof:
         after = self.dispatch_connections()
         return [connection for cid, connection in after.items() if cid not in before]
 
-    def refusal_after(self, mark, container):
-        refusal = self.logs[self.broker].refusal_after(mark)
+    def refusal(self, container):
+        refusal = self.logs[self.broker].refusal()
         if refusal and self.logs[container].event("authorization_violation"):
             return refusal
         return None
 
-    def stop_dispatch(self, name):
-        container = self.project + "-dispatch-1"
-        (self.evidence / ("dispatch-" + name + ".log")).write_text(self.logs[container].snapshot(), encoding="utf-8")
-        self.logs[container].close()
+    def stop_dispatch(self, start):
+        container = start.container
         identity = self.container_ids[container]
         self.docker("stopping owned Compose Dispatch", "stop", "--time", "1", identity)
-        self.docker("removing owned Compose Dispatch", "rm", "--force", "--volumes", identity)
+        output = self.docker("reading the stopped Dispatch's whole log", "logs", identity)
+        log = self.sanitize(output.stdout + output.stderr)
+        (self.evidence / ("dispatch-" + start.name + ".log")).write_text(log, encoding="utf-8")
+        self.docker("removing owned Compose Dispatch", "rm", "--volumes", identity)
         del self.container_ids[container]
-        del self.logs[container]
+        self.record("stopped-" + start.name, {"removed": True})
+        return log
 
     def cleanup_command(self, what, arguments, *, cap=2, missing_ok=False):
         try:
@@ -883,9 +979,12 @@ class CredentialProof:
             identities.update(self.container_ids)
             remaining = [identity for name, identity in identities.items() if name != self.stage]
             if remaining:
+                # Allow the batch to use spare time before the four bounded volume and staging calls.
+                removal_cap = max(2, self.final_deadline - time.monotonic() - 8)
                 self.cleanup_command(
                     "removing Compose Dispatch and fixture containers",
-                    ["docker", "rm", "--force", "--volumes", *remaining], missing_ok=True,
+                    ["docker", "rm", "--force", "--volumes", *remaining],
+                    cap=removal_cap, missing_ok=True,
                 )
             if self.volumes:
                 try:

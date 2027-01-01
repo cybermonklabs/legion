@@ -14,7 +14,7 @@
 # and listseed.ID("document", 2), the list seed's small one. An issue's spec filter is the spec's
 # own id ({artifact_id}), since the filter matches the anchor's artifact id.
 #
-# Format, one route per line (README.md, "Route mix"):
+# Format, one route per line (README.md, "Run a step"):
 #   <weight> <caller> <identity: person|agent|token> GET <path template> [trees]
 # person sends X-Dispatch-User: person-<0..6>; agent the stack's shared bearer; token one of those
 # people's own agent tokens (tokens.json, which loadgen seed-lists mints). {event_head} is the
@@ -72,14 +72,11 @@
 0.25 pod agent GET /api/v1/artifacts/640f0a95-16f8-02d7-93df-597761621bad/comments
 0.25 pod-trees agent GET /api/v1/artifacts/640f0a95-16f8-02d7-93df-597761621bad/comments trees
 
-# GET /api/v2/agents: 1.0, limit=200 at the head and after two time-only positions.
-# {roster_middle} is the request's time less 45 s. {roster_end} is less 414.695 s,
-# including the fixture's 324.695 s lag and the 90 s heartbeat cycle.
-# Over a stored roster's five-second age, the latter is a terminal band, not an
-# exact final page: it can be empty. See README.md, "Route mix".
+# GET /api/v2/agents: 1.0, limit=200 at the head, in the middle and at the last full page.
+# The two positions name sessions of the roster front, which lists 22,890 with the step's 1,000.
 0.34 browser person GET /api/v2/agents?limit=200
-0.33 browser person GET /api/v2/agents?limit=200&after={roster_middle}
-0.33 browser person GET /api/v2/agents?limit=200&after={roster_end}
+0.33 browser person GET /api/v2/agents?limit=200&sort=session_id&after=ses-list-10944
+0.33 browser person GET /api/v2/agents?limit=200&sort=session_id&after=ses-list-21689
 
 # GET /api/v2/me/marks: 1.0, no kind, kind=agent and kind=issue
 0.34 browser person GET /api/v2/me/marks

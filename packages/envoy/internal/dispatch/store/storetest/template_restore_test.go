@@ -18,7 +18,7 @@ import (
 // TestATemplateBuildOutlastsTheRunnersOneSecondRestoreBound builds Open's template as
 // migrateWithThisTree does, on a database whose first restore of the session settings after a
 // non-transactional migration is held past pgmigrate's one-second cleanup bound of wall time.
-// The traced store takes the build deadline that throughStore gives a template, so the runner
+// The store takes the Deadline that the build gives a template (templateLocking), so the runner
 // arms its guarded restore bound and the build succeeds after the delayed restore.
 func TestATemplateBuildOutlastsTheRunnersOneSecondRestoreBound(t *testing.T) {
 	t.Parallel()
@@ -38,17 +38,16 @@ func TestATemplateBuildOutlastsTheRunnersOneSecondRestoreBound(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the traced pool: %v", err)
 	}
-	database := WithBuildDeadline(&store.Store{Pool: store.NewPool(pool)})
-	closeThroughTheSharedWait(t, "the traced template pool", database.Pool)
+	traced := &store.Store{Pool: store.NewPool(pool)}
+	closeThroughTheSharedWait(t, "the traced template pool", traced.Pool)
+	end, bounded := testwait.GiveUpAt(t)
+	database := underLocking(t, traced, templateLocking(end, bounded))
 	release := sync.OnceFunc(func() { close(gate.release) })
 	defer release()
 
 	result := make(chan error, 1)
-	end, bounded := testwait.GiveUpAt(t)
-	c := templateClock(end, bounded)
-	lockTimeout, statementTimeout := templateBounds(end, bounded)
 	go func() {
-		result <- migrateTemplate(ctx, database, c, lockTimeout, statementTimeout)
+		result <- migrateTemplate(ctx, database)
 		reachFirst()
 	}()
 	testwait.Receive(t, "the first session restore after a non-transactional migration to start, or the template migration to return before it", first)

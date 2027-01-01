@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -112,7 +113,7 @@ func TestTheGateRetirementAndARetiredBuildReadBothFinish(t *testing.T) {
 	migrationDone, migrationErr := awaitGateRetirementOrLock(t, ctx, database, "dashboard_builds", migrated)
 
 	read := make(chan error, 1)
-	readerPID := reader.Conn().PgConn().PID()
+	readerPID := BackendPID(reader)
 	readerCtx, cancelReader := context.WithCancel(ctx)
 	readFinished := make(chan struct{})
 	readerHandedOff = true
@@ -150,7 +151,7 @@ func TestTheGateRetirementAndARetiredBuildReadBothFinish(t *testing.T) {
 	}
 	state := func(err error) string {
 		if err == nil {
-			return "00000"
+			return pgerrcode.SuccessfulCompletion
 		}
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) {

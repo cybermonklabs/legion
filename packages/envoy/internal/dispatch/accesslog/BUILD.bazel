@@ -1,12 +1,19 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "accesslog",
     srcs = [
         "accesslog.go",
+        "edit.go",
         "lines.go",
         "metrics.go",
+        "request_start_nohooks.go",
+        "request_start_testhooks.go",
         "shares.go",
+        "shares_nohooks.go",
+        "shares_testhooks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/accesslog",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -14,10 +21,13 @@ go_library(
         "//packages/envoy/clock",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/credentialform",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/metrics",
         "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
+        "@com_github_jackc_pgx_v5//pgconn",
     ],
 )
 
@@ -25,10 +35,14 @@ go_test(
     name = "accesslog_test",
     srcs = [
         "accesslog_test.go",
+        "edit_test.go",
         "github_calls_test.go",
         "lines_test.go",
         "metrics_test.go",
+        "refusal_code_test.go",
+        "request_start_hooks_test.go",
         "sample_line_test.go",
+        "shares_hooks_test.go",
         "shares_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/accesslog/accesslog_test.tsv",
@@ -41,6 +55,8 @@ go_test(
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/credentialform",
+        "//packages/envoy/internal/credentialform/credentialformtest",
         "//packages/envoy/internal/dispatch/accesslog/accesslogtest",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/githubapp",
@@ -52,5 +68,7 @@ go_test(
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testwait",
         "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
+        "@com_github_jackc_pgx_v5//pgconn",
     ],
 )

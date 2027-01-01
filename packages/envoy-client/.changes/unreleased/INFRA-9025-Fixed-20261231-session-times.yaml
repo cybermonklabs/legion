@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Session mail's step asks again for a message of which only an unreadable or skipped live copy has come, also after the connection breaks and while a server that is behind sends shorter pages. The time up to which nothing is missing moves on while a live message is open at the host, and after the session moves to another mailbox. It stands still while a number that came live, also that of a gap, is still unread. A heartbeat counts a message under the highest number that the mailbox has shown for it, and one that the host has put off counts until it is finished. A program that ends asks once more for a receipt whose answer it could not read, so the next program does not get a message that this one has handled. A token that a list under other rights needs is asked for at once, also while the list waits for its pause. A session that moves away and back no longer follows a topic again that its agent has ended in between. Nothing uses session mail yet.
+time: 2026-12-31T03:08:00Z
+custom:
+  Issue: INFRA-9025

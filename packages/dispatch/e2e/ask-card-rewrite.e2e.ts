@@ -60,7 +60,7 @@ async function pressRewrite(page: Page, hand: Hand, askId: string): Promise<void
   const answered = page.waitForResponse(
     (response) =>
       response.request().method() === "POST" &&
-      new URL(response.url()).pathname === `/api/v1/asks/${askId}/rewrites`
+      new URL(response.url()).pathname === `/api/v2/asks/${askId}/rewrites`
   );
   await page.keyboard.press("r");
   const response = await answered;
@@ -325,6 +325,7 @@ test("a rewrite that breaks what a rewrite keeps leaves the ask as it was and sa
     ]);
     let hand = await openSurface(page, "reading pane", first.seeded);
     await badgeOf(hand.frame).click();
+    await page.locator("[data-ask-rewrite-act]").click();
     await expect(badgeOf(hand.frame)).toHaveText("Rewritten", { timeout: 20_000 });
     expect(
       ((await askNow(first.seeded.askId)).options ?? []).map((option) => option.id ?? "")
@@ -600,7 +601,11 @@ const PIECE_MS = 400;
 function drawnFirstLine(drawn: string): string {
   return drawn.split("\n")[0] ?? "";
 }
-function questionText(hand: Hand): Promise<string> {
+async function questionText(hand: Hand): Promise<string> {
+  await expect(hand.question).toContainText(QUESTION);
+  await expect(hand.question, "the question's link shows its label").not.toContainText(
+    "dispatch://"
+  );
   return settledValue("the card's question", () => hand.question.innerText());
 }
 
@@ -715,7 +720,7 @@ test("rewrite draft that loses its stream shows the final rewrite from the ask's
   try {
     const page = await alice.newPage();
     let refused = 0;
-    await page.route(`**/api/v1/asks/*/rewrites/stream`, (route) => {
+    await page.route(`**/api/v2/asks/*/rewrites/stream`, (route) => {
       refused += 1;
       return route.fulfill({
         body: JSON.stringify({ code: "NOT_FOUND", error: "no route" }),

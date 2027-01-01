@@ -14,10 +14,13 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/commitfaulttest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
@@ -140,6 +143,88 @@ func TestTheHandlingOfAHolderThatLostItsFencedHoldWritesNothingOnceASuccessorBou
 	}
 }
 
+func TestAFoundDurablesSavedFloorControlsItsGapAndAFailedGapWriteKeepsThatFloor(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		start uint64
+		fails bool
+	}{
+		{name: "no saved floor"},
+		{name: "saved floor at first", start: 11},
+		{name: "saved floor above first", start: 12},
+		{name: "a failed gap write below first", start: 10, fails: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			logs := captureIntakeLogs(t)
+			pool, ctx := deliveryTestPool(t)
+			if row.start == 0 {
+				if _, err := pool.Exec(ctx, `insert into merge_window_event_positions (repo, stream_seq, applied_at) values ('acme/widgets', 1, clock_timestamp())`); err != nil {
+					t.Fatalf("record a position before the durable with no saved start: %v", err)
+				}
+			}
+			client := intakeTestClient(t)
+			for range 9 {
+				if _, err := client.JS().Publish(envoybustest.DispatchTopicPrefix+"prior-floor", []byte(`{}`)); err != nil {
+					t.Fatalf("publish before the saved start: %v", err)
+				}
+			}
+			config := startingAt(deliveryConsumerConfig(tuningFor(t)), 10)
+			created, err := client.JS().AddConsumer(testnatsstream.NotificationsStream, &config)
+			if err != nil {
+				t.Fatalf("create the unbound durable at 10: %v", err)
+			}
+			publishWindowBody(t, client, "pr.8", "pull_request", windowPullRequestBody("opened", 8, "head-8", "2026-09-03T12:02:00Z", 1, 3, 0))
+			if err := client.JS().PurgeStream(testnatsstream.NotificationsStream); err != nil {
+				t.Fatalf("purge through sequence 10: %v", err)
+			}
+			stream, err := client.JS().StreamInfo(testnatsstream.NotificationsStream)
+			if err != nil || stream.State.FirstSeq != 11 {
+				t.Fatalf("control: stream %+v (%v), want first 11", stream, err)
+			}
+			saved := intakeHoldToken{subject: config.DeliverSubject, start: row.start}
+			holdName := intakeHoldName(consumernames.DispatchDeliveryDurable)
+			if _, err := pool.Exec(ctx, `insert into duty_holds (name, holder, token, expires_at) values ($1, gen_random_uuid(), $2, now())`, holdName, saved.String()); err != nil {
+				t.Fatalf("save the previous floor: %v", err)
+			}
+			fault := commitfaulttest.New()
+			faulty := storetest.Reopened(t, &store.Store{Pool: pool}, fault.Configure).Pool
+			in := newIntake(tuningFor(t), client, faulty, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+			in.windowRepos, in.holdClock = []string{"acme/widgets"}, fakeIntakeClock()
+			t.Cleanup(func() { in.stop(context.Background()) })
+			if in.takeHold(ctx); !in.holds() {
+				t.Fatal("control: the intake did not take its saved hold")
+			}
+			if row.fails {
+				fault.Arm(commitfaulttest.Unsent, "insert into merge_window_event_gaps")
+			}
+			in.takeOver(ctx)
+			if got := windowGapsRecorded(t, ctx, pool); got != 0 {
+				t.Errorf("the found durable recorded %d gaps, want none for an absent or at/above-first floor, or a failed gap write", got)
+			}
+			if !row.fails {
+				if in.subject == "" {
+					t.Fatalf("the at/above-first takeover bound nothing: %v", logs())
+				}
+				return
+			}
+			token, _, err := duty.HoldToken(ctx, pool, holdName)
+			if err != nil || token != saved.String() || in.recorded != saved || in.subject != "" {
+				t.Fatalf("the failed gap write changed the old start: token=%q local=%+v subject=%q error=%v, want %q unchanged and unbound", token, in.recorded, in.subject, err, saved.String())
+			}
+			unchanged, err := client.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
+			if err != nil || !unchanged.Created.Equal(created.Created) || unchanged.Config.DeliverSubject != config.DeliverSubject {
+				t.Fatalf("the failed gap write replaced the durable before recording its loss: consumer=%+v error=%v", unchanged, err)
+			}
+			in.takeOver(ctx)
+			if got := windowGapsRecorded(t, ctx, pool); got == 0 || in.subject == "" {
+				t.Errorf("the retry after the unsent gap write left %d gaps and subject %q, want a recorded gap and a bound durable", got, in.subject)
+			}
+		})
+	}
+}
+
 func TestAFormerHoldersWriteOfADeliveryIsRefusedAndItsSuccessorsLands(t *testing.T) {
 	t.Parallel()
 	created := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -157,8 +242,8 @@ func TestAFormerHoldersWriteOfADeliveryIsRefusedAndItsSuccessorsLands(t *testing
 			in := newIntake(tuningFor(t), nil, pool, nil, nil, events.NewBroker(), nil, NewAttributor())
 			in.windowRepos = windowRepos
 			return func(ctx context.Context) error {
-				_, err := in.route(ctx, nil, &envelope)
-				return err
+				_, failures := in.route(ctx, nil, &envelope)
+				return joined(failures)
 			}
 		}
 	}
@@ -168,6 +253,10 @@ func TestAFormerHoldersWriteOfADeliveryIsRefusedAndItsSuccessorsLands(t *testing
 		t.Fatalf("a revocation is %d envelopes, want 1", len(revoked))
 	}
 	const mergedRows = `select coalesce(string_agg(number::text, ','), 'none') from delivery_pull_requests`
+	const keptEvents = `select coalesce(string_agg(format('%s tried %s times', delivery_guid, attempts), ', '), 'none') from delivery_owed_envelopes`
+	oweOne := func(t *testing.T, ctx context.Context, pool *store.Pool) {
+		oweEnvelope(t, ctx, pool, "owed", "a subject", `{"kind":"push"}`, "refused")
+	}
 	for _, row := range []struct {
 		name   string
 		seed   func(t *testing.T, ctx context.Context, pool *store.Pool)
@@ -200,7 +289,10 @@ func TestAFormerHoldersWriteOfADeliveryIsRefusedAndItsSuccessorsLands(t *testing
 				t.Fatal(err)
 			}
 		}, func(_ *testing.T, pool *store.Pool) func(context.Context) error {
-			return func(ctx context.Context) error { return DeletePullRequest(ctx, pool, deliveryRepo, 42) }
+			return func(ctx context.Context) error {
+				_, err := DeletePullRequest(ctx, pool, DeliverySettings{}, deliveryRepo, 42, time.Now().Add(time.Hour))
+				return err
+			}
 		}, mergedRows},
 		{"the end of a person's GitHub connection", func(t *testing.T, ctx context.Context, pool *store.Pool) {
 			exec(t, ctx, pool, `insert into github_connections (issuer, subject, state, github_user_id, github_login, access_token, connection_generation)
@@ -213,12 +305,16 @@ func TestAFormerHoldersWriteOfADeliveryIsRefusedAndItsSuccessorsLands(t *testing
 			Payload: settlementPayload(deliveryRepo, 7, "h1")}), `select case when unread then 'unread' else 'read' end from pull_request_window_checks`},
 		{"a parked event of the merge window", nil, func(_ *testing.T, pool *store.Pool) func(context.Context) error {
 			return func(ctx context.Context) error {
-				return parkWindowEvent(ctx, pool, deliveryRepo, 0, windowRepairMalformed, errWindowMalformed, "")
+				_, err := parkWindowEvent(ctx, pool, deliveryRepo, 0, windowRepairMalformed, errWindowMalformed, "")
+				return err
 			}
 		}, `select count(*)::text from merge_window_event_gaps`},
 		{"an issue.deployed event", func(t *testing.T, ctx context.Context, pool *store.Pool) {
+			settings := seedDeliverySettings(t, ctx, pool)
 			seedDeployedIssues(t, ctx, pool)
 			seedMergedPullRequest(t, ctx, pool, deliveryRepo, 42, merged, deployedIssue)
+			seedDeployRun(t, ctx, pool, 900, merged.Add(30*time.Minute), merged.Add(time.Hour), DeliveryJobConclusionSuccess)
+			attributeLinearHistory(t, ctx, pool, deliveryRepo, settings.Production())
 		}, func(_ *testing.T, pool *store.Pool) func(context.Context) error {
 			return func(ctx context.Context) error {
 				_, err := recordDeployedEvent(ctx, pool, events.NewBroker(), shippedPullRequest{Repo: deliveryRepo, Number: 42, IssueKey: deployedIssue, RunID: 900, CompletedAt: merged})
@@ -247,6 +343,31 @@ func TestAFormerHoldersWriteOfADeliveryIsRefusedAndItsSuccessorsLands(t *testing
 				return err
 			}
 		}, `select string_agg(repo, ',') from pull_request_heads`},
+		{"a kept event", nil, func(_ *testing.T, pool *store.Pool) func(context.Context) error {
+			return func(ctx context.Context) error {
+				_, err := saveOwedEnvelope(ctx, pool, "late", "a subject", `{"kind":"push"}`, "refused", time.Time{})
+				return err
+			}
+		}, keptEvents},
+		{"the next attempt of a kept event", oweOne, func(_ *testing.T, pool *store.Pool) func(context.Context) error {
+			reconcile := NewReconcile(pool, nil, events.NewBroker(), NewAttributor())
+			return func(ctx context.Context) error {
+				return reconcile.oweAgain(ctx, owedAttempt{delivery: owedDelivery{GUID: "owed"}, err: errors.New("refused")})
+			}
+		}, keptEvents},
+		{"the delete of a replayed event", oweOne, func(_ *testing.T, pool *store.Pool) func(context.Context) error {
+			reconcile := NewReconcile(pool, nil, events.NewBroker(), NewAttributor())
+			return func(ctx context.Context) error {
+				_, err := reconcile.replayOwedDeliveries(ctx, nil, []string{"push"}, time.Now().Add(time.Minute), false, nil)
+				return err
+			}
+		}, keptEvents},
+		{"the expiry of a kept event", oweOne, func(_ *testing.T, pool *store.Pool) func(context.Context) error {
+			reconcile := NewReconcile(pool, nil, events.NewBroker(), NewAttributor())
+			return func(ctx context.Context) error {
+				return reconcile.expireOwedDeliveries(ctx, time.Now().Add(time.Minute))
+			}
+		}, keptEvents},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

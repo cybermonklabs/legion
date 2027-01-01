@@ -5,29 +5,34 @@ package main
 import (
 	"net/http"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+var searchRanksBM25Want = logLine(searchRanksBM25Line).where("pg_textsearch", func(line dispatchlog.Line) bool {
+	_, ok := line.Field("pg_textsearch")
+	return ok
+})
+
 func (p *dispatchProcess) requireBM25BeforeListening(t *testing.T) {
 	t.Helper()
-	output := p.Output.String()
-	ranks, listens := strings.Index(output, `msg="`+searchRanksBM25Line+`" pg_textsearch=`), strings.Index(output, p.listeningLine())
+	ranks, listens := p.logIndex(searchRanksBM25Want), p.logIndex(p.listeningWant())
 	if ranks < 0 || listens < 0 || ranks > listens {
-		t.Errorf("the line %q stands at %d of the boot's output and its listening line at %d; want BM25 before it listens:\n%s", searchRanksBM25Line, ranks, listens, output)
+		t.Errorf("the line %q stands at %d of the boot's output and its listening line at %d; want BM25 before it listens:\n%s", searchRanksBM25Line, ranks, listens, p.Output)
 	}
 }
 
 func (p *dispatchProcess) requireNoBuiltinRanking(t *testing.T) {
 	t.Helper()
-	if lines := p.logLines(searchRanksBuiltinLine); len(lines) != 0 {
+	p.awaitLinesQueuedSoFar(t)
+	if lines := p.linesMatching(logLine(searchRanksBuiltinLine)); len(lines) != 0 {
 		t.Errorf("the boot logged %q; want no line of the built-in ranking", lines)
 	}
 }
@@ -60,6 +65,11 @@ func TestABootOnADatabaseWithBM25IndexesRanksWithBM25AtOnce(t *testing.T) {
 	requireReadPath(t, session, process.awaitRankedItems(t, "/api/v1/search", rankedKeywords, "", items), "wide", "narrow")
 	process.requireNoBuiltinRanking(t)
 	process.stopped(t)
+
+	oneList := startDispatchProcessWith(t, databaseURL, dispatchOptions{SigningKey: multiprocessSigningKey, Env: map[string]string{searchKeywordListSetting: "one"}})
+	oneList.waitHealthy(t)
+	requireReadPath(t, session, oneList.awaitRankedItems(t, "/api/v1/search", rankedKeywords, "", items), "one-wide", "one-narrow")
+	oneList.stopped(t)
 
 	execForTest(t, session, "drop index search_items_bm25_comment")
 	holdKey(t, session, store.SearchIndexLockKey)

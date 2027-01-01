@@ -14,13 +14,6 @@ type Tie struct {
 	Known bool     `input:"zero: a tie that is not known, which limits no planted fault (R18); Input.check refuses one that holds a path"`
 }
 
-func NewTie(paths []string) (Tie, error) {
-	if err := tiePathsFault(paths); err != nil {
-		return Tie{}, err
-	}
-	return Tie{Paths: slices.Compact(slices.Sorted(slices.Values(paths))), Known: true}, nil
-}
-
 func tiePathsFault(paths []string) error {
 	if len(paths) == 0 {
 		return errors.New("specgraph: a tie holds no path")

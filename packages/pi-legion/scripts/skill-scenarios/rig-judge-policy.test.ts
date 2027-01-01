@@ -104,6 +104,9 @@ describe("judge-omp command policy", () => {
     throw new Error("docker run has no image operand");
   }
 
+  const keyDirectory = (args: string[]) =>
+    args.find((word) => word.endsWith(":/opt/key:ro"))?.replace(/:\/opt\/key:ro$/, "") ?? "";
+
   const SHORT = {
     SKILL_SCENARIOS_DOCKER_TIMEOUT: "2",
     SKILL_SCENARIOS_TIMEOUT: "1",
@@ -133,7 +136,9 @@ describe("judge-omp command policy", () => {
       ["run", "--rm", judgeImage],
     ]);
     expect(readFileSync(path.join(dir, "out.txt"), "utf8")).toBe("exit=137\n");
-    expect(existsSync(`${dir}.key`)).toBe(false);
+    const keys = keyDirectory(docker.calls().find(([command]) => command === "run") ?? []);
+    expect(keys).toStartWith("/dev/shm/skill-scenarios-judge.");
+    expect(existsSync(keys)).toBe(false);
   });
 
   function recordingDocker({ stallOnRun = false } = {}) {
@@ -193,7 +198,7 @@ describe("judge-omp command policy", () => {
     expect(args.flatMap((word, at) => (word === "-v" ? [args[at + 1]] : []))).toEqual([
       `${path.dirname(omp)}:/opt/omp:ro`,
       `${work}/judge-profiles/bare/home/.omp/profiles/judge-bare/agent:/opt/profile:ro`,
-      `${dir}.key:/opt/key:ro`,
+      expect.stringMatching(/^\/dev\/shm\/skill-scenarios-judge\.\w+:\/opt\/key:ro$/),
       `${key}:${key}:ro`,
       `${dir}:${dir}:ro`,
       `${dir}/sessions:${dir}/sessions`,

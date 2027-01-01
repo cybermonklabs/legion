@@ -12,6 +12,8 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/natsconn"
 )
 
 type CIMessage struct {
@@ -30,8 +32,6 @@ func (m CIMessage) Ack() error { return m.msg.Ack() }
 func (m CIMessage) Nak() error { return m.msg.Nak() }
 
 func (m CIMessage) NakWithDelay(delay time.Duration) error { return m.msg.NakWithDelay(delay) }
-
-func (m CIMessage) InProgress() error { return m.msg.InProgress() }
 
 type CIConsumerState struct {
 	Exists             bool
@@ -61,6 +61,7 @@ func (c *Client) CIConsumerInfoOn(ctx context.Context, stream, durable string) (
 		return CIConsumerState{}, fmt.Errorf("bus: read the info of %s's %s: %w", stream, durable, err)
 	}
 	if response.Error != nil {
+		eventline.APIErrorCode("Client.CIConsumerInfoOn", "CONSUMER.INFO", int(response.Error.ErrorCode))
 		switch response.Error.ErrorCode {
 		case jetstream.JSErrCodeConsumerNotFound:
 			return CIConsumerState{}, nil
@@ -80,11 +81,23 @@ func (c *Client) CIConsumerInfoOn(ctx context.Context, stream, durable string) (
 	}, nil
 }
 
-var ErrCIPullRefused = errors.New("bus: the server refused the CI durable's pull")
-
 var errCINotConnected = errors.New("bus: no NATS connection to pull the CI durable on")
 
-const ciPullMargin = time.Second
+const (
+	pullMargin    = time.Second
+	pullReplyRoom = 64
+)
+
+type pulledConsumer struct{ stream, durable string }
+
+func (c *Client) ownDeliveries(stream, durable string) *natsconn.OwnDeliveries {
+	key := pulledConsumer{stream, durable}
+	if own, ok := c.ciDeliveries.Load(key); ok {
+		return own.(*natsconn.OwnDeliveries)
+	}
+	own, _ := c.ciDeliveries.LoadOrStore(key, natsconn.NewOwnDeliveries(stream, durable, c.log(), c.ownClock()))
+	return own.(*natsconn.OwnDeliveries)
+}
 
 func (c *Client) FetchCI(ctx context.Context, durable string, max int, wait time.Duration) ([]CIMessage, error) {
 	return c.FetchCIFrom(ctx, Stream, durable, max, wait)
@@ -95,55 +108,85 @@ func (c *Client) FetchCIFrom(ctx context.Context, stream, durable string, max in
 	if conn == nil {
 		return nil, errCINotConnected
 	}
-	inbox := conn.NewInbox()
-	sub, err := conn.SubscribeSync(inbox)
-	if err != nil {
-		return nil, fmt.Errorf("bus: subscribe the CI pull's inbox: %w", err)
-	}
-	defer func() { _ = sub.Unsubscribe() }()
-	request, err := json.Marshal(struct {
-		Batch   int   `json:"batch"`
-		Expires int64 `json:"expires"`
-		NoWait  bool  `json:"no_wait"`
-	}{Batch: max, Expires: wait.Nanoseconds(), NoWait: true})
-	if err != nil {
-		return nil, err
-	}
-	subject := "$JS.API.CONSUMER.MSG.NEXT." + stream + "." + durable
-	if err := conn.PublishRequest(subject, inbox, request); err != nil {
-		return nil, fmt.Errorf("bus: send the CI durable's pull: %w", err)
-	}
-	bounded, cancel := cmp.Or(c.pullClock, clock.Real()).WithTimeout(ctx, wait+ciPullMargin)
-	defer cancel()
 	messages := make([]CIMessage, 0, max)
-	for len(messages) < max {
-		msg, err := sub.NextMsgWithContext(bounded)
-		if err != nil {
-			if bounded.Err() != nil && ctx.Err() == nil {
-				return messages, nil
-			}
-			return messages, err
-		}
-		if status := msg.Header.Get("Status"); status != "" && len(msg.Data) == 0 {
-			switch status {
-			case "100":
-				continue
-			case "404", "408":
-				return messages, nil
-			default:
-				return messages, fmt.Errorf("%w: %s %s", ErrCIPullRefused, status, msg.Header.Get("Description"))
-			}
-		}
-		meta, err := msg.Metadata()
-		if err != nil {
-			return messages, fmt.Errorf("bus: read a CI message's metadata: %w", err)
-		}
+	err := PullOwn(ctx, conn, cmp.Or(c.pullClock, clock.Real()), c.ownDeliveries(stream, durable), max, wait, func(msg *nats.Msg, meta *nats.MsgMetadata) {
 		messages = append(messages, CIMessage{
 			Subject: msg.Subject, Data: msg.Data, Header: msg.Header,
 			StreamSeq: meta.Sequence.Stream, ConsumerSeq: meta.Sequence.Consumer, Published: meta.Timestamp,
 			NumDelivered: meta.NumDelivered,
 			msg:          msg,
 		})
+	})
+	return messages, err
+}
+
+// PullOwn sends one pull for up to most messages of own's consumer, which the server answers within
+// wait, and hands each to take. It returns once most came, the server ended the pull or wait ran out,
+// none of which is an error. A context that has ended sends no pull, since nobody would read the
+// message that it brings. It leaves what another consumer delivered as it is and waits on.
+//
+// A message with a reply address is a stored one and goes to take, whatever its headers say. PullOwn
+// reads the inbox through a channel to tell it from the server's own answers.
+//
+// The server ends the pull before ctx does, since a message that it sends to an inbox that is gone
+// waits out the consumer's acknowledgement wait. A pull for one message has no no_wait: with that the
+// server refuses it at once while other pulls wait for more messages than the consumer has pending.
+func PullOwn(ctx context.Context, conn *nats.Conn, clk clock.Clock, own *natsconn.OwnDeliveries, most int, wait time.Duration, take func(*nats.Msg, *nats.MsgMetadata)) error {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	return messages, nil
+	if deadline, ok := ctx.Deadline(); ok {
+		left := time.Until(deadline)
+		wait = max(min(wait, left-min(pullMargin, left/2)), time.Nanosecond)
+	}
+	stream, consumer := own.Reader()
+	inbox := conn.NewInbox()
+	replies := make(chan *nats.Msg, most+pullReplyRoom)
+	sub, err := conn.ChanSubscribe(inbox, replies)
+	if err != nil {
+		return fmt.Errorf("bus: subscribe the inbox of a pull of %s on %s: %w", consumer, stream, err)
+	}
+	defer func() { _ = sub.Unsubscribe() }()
+	closed := conn.StatusChanged(nats.CLOSED)
+	defer conn.RemoveStatusListener(closed)
+	request, err := json.Marshal(struct {
+		Batch   int   `json:"batch"`
+		Expires int64 `json:"expires"`
+		NoWait  bool  `json:"no_wait,omitempty"`
+	}{Batch: most, Expires: wait.Nanoseconds(), NoWait: most > 1})
+	if err != nil {
+		return err
+	}
+	if err := conn.PublishRequest("$JS.API.CONSUMER.MSG.NEXT."+stream+"."+consumer, inbox, request); err != nil {
+		return fmt.Errorf("bus: send a pull of %s on %s: %w", consumer, stream, err)
+	}
+	bounded, cancel := clk.WithTimeout(ctx, wait+pullMargin)
+	defer cancel()
+	for taken := 0; taken < most; {
+		var msg *nats.Msg
+		select {
+		case msg = <-replies:
+		case <-closed:
+			return nats.ErrConnectionClosed
+		case <-bounded.Done():
+			return ctx.Err()
+		}
+		if status, description := pullStatus(msg); status != "" && len(msg.Data) == 0 {
+			switch status {
+			case pullStatusHeartbeat:
+				continue
+			case "404", pullStatusExpired:
+				return nil
+			case pullStatusNoResponders:
+				return nats.ErrNoResponders
+			default:
+				return fmt.Errorf("bus: the server refused a pull of %s on %s: %s %s", consumer, stream, status, description)
+			}
+		}
+		if meta, delivered := own.Of(msg); delivered {
+			take(msg, meta)
+			taken++
+		}
+	}
+	return nil
 }

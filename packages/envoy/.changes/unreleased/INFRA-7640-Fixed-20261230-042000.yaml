@@ -1,0 +1,18 @@
+kind: Fixed
+body: |-
+  The rule that `POST /api/v2/me/capability-checks` applies to `PATCH /api/v2/issues/{key}` now holds
+  two more refusals of that call. No tool declares `check_admission` or `design_gates` today, so the
+  check still answers `at-call` with `INPUT_NOT_DECLARED` for them. If a tool declares one of them, the
+  check gives the answer of the call.
+
+  - For `check_admission`, that is `at-call` with `STATUS_WRITE_INPUT` if the call sends no
+    `expected_sequence`, `STATUS_WRITE_NOT_PERMITTED` for a caller that is not the daemon of the
+    issue's project, and `ISSUE_CHANGED` for an issue that cannot take a slot.
+  - For a fold that also sends `design_gates`, that is `INVALID_ISSUE`.
+
+  Where a Dispatch server has no database, a request whose check needs the database no longer
+  makes it panic. It gives the refusal that rests on the request alone, or `503 DATABASE_UNAVAILABLE`
+  where it must read, with an `Idempotency-Key` too. Production always has a database.
+time: 2026-12-30T04:20:00Z
+custom:
+  Issue: INFRA-7640

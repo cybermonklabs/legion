@@ -25,9 +25,13 @@ import (
 )
 
 const stagingRepo = "acme/widgets"
+const stagingTestLeg = "test-arm64 (1)"
 
 func greenStagingJobs() []mergebot.RunJob {
-	return []mergebot.RunJob{{Name: mergebot.CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "success"}, {Name: mergebot.PrivateNamesCheck, HeadSHA: "sha", Status: "completed", Conclusion: "success"}, {Name: "test-arm64 (1)", HeadSHA: "sha", Status: "completed", Conclusion: "success"}}
+	return []mergebot.RunJob{
+		{Name: mergebot.CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "success"},
+		{Name: stagingTestLeg, HeadSHA: "sha", Status: "completed", Conclusion: "success"},
+	}
 }
 
 func (g *stagingReads) everyRun(jobs []mergebot.RunJob) {
@@ -39,10 +43,11 @@ func (g *stagingReads) everyRun(jobs []mergebot.RunJob) {
 }
 func redStagingJobs() []mergebot.RunJob {
 	jobs := greenStagingJobs()
-	jobs[0].Conclusion = "failure"
-	jobs[2].Conclusion = "failure"
-	jobs[0].Steps, jobs[0].FailedSteps = 1, 1
-	jobs[2].Steps, jobs[2].FailedSteps, jobs[2].FailedInGroupsStep = 1, 1, true
+	for i := range jobs {
+		job := &jobs[i]
+		job.Conclusion, job.Steps, job.FailedSteps = "failure", 1, 1
+		job.FailedInGroupsStep = job.Name == stagingTestLeg
+	}
 	return jobs
 }
 
@@ -612,8 +617,8 @@ func TestMergeBotStagingReadsMemberFilesOnlyForAttributableFailures(t *testing.T
 	t.Parallel()
 	const label = "//tools/tagged-tests:ci_acceptance_failure"
 	// The failed summary and finish are from https://github.com/cybermonklabs/legion/actions/runs/50950708441.
-	const bep = `{"id":{"started":{}},"started":{"uuid":"d6250b80-231d-4d24-9bd9-f634c58ce028","command":"test"}}
-{"id":{"testSummary":{"label":"//tools/tagged-tests:ci_acceptance_failure","configuration":{"id":"575949d5cf8d54b80183e22518946a8576bc4690d3fa6356c97be416ca2b54a8"}}},"testSummary":{"overallStatus":"FAILED","totalRunCount":1,"runCount":1,"attemptCount":1}}
+	const failed = `{"id":{"testSummary":{"label":"//tools/tagged-tests:ci_acceptance_failure","configuration":{"id":"575949d5cf8d54b80183e22518946a8576bc4690d3fa6356c97be416ca2b54a8"}}},"testSummary":{"overallStatus":"FAILED","totalRunCount":1,"runCount":1,"attemptCount":1}}`
+	const bep = `{"id":{"started":{}},"started":{"uuid":"d6250b80-231d-4d24-9bd9-f634c58ce028","command":"test"}}` + "\n" + failed + `
 {"id":{"buildFinished":{}},"children":[{"buildMetrics":{}}],"finished":{"exitCode":{"name":"TESTS_FAILED","code":3}}}
 {"id":{"buildMetrics":{}},"buildMetrics":{},"lastMessage":true}`
 	const graph = `{"version":2,"complete":true,"packages":["","pkg"],"global_names":["MODULE.bazel"],"targets":[{"label":"//pkg:x_test","status":"FAILED","inputs":["pkg/BUILD.bazel","pkg/x.go"]}]}`
@@ -629,9 +634,9 @@ func TestMergeBotStagingReadsMemberFilesOnlyForAttributableFailures(t *testing.T
 {"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"BUILD_FAILURE","code":1}}}
 {"id":{"buildMetrics":{}},"buildMetrics":{},"lastMessage":true}`
 	for _, row := range []struct {
-		name, artifact, stream, wantLabel string
-		oneJob, single, counted           bool
-		wantVerdict                       mergebot.StagingVerdict
+		name, artifact, stream, wantLabel, duplicateStatus string
+		oneJob, single, counted                            bool
+		wantVerdict                                        mergebot.StagingVerdict
 	}{
 		{name: "missing artifact", wantVerdict: mergebot.StagingSplits},
 		{name: "malformed legacy JSON", artifact: "{", wantVerdict: mergebot.StagingSplits},
@@ -640,6 +645,9 @@ func TestMergeBotStagingReadsMemberFilesOnlyForAttributableFailures(t *testing.T
 		{name: "a singleton with no artifact", single: true, wantVerdict: mergebot.StagingUnknown},
 		{name: "a singleton with labels and counts", oneJob: true, single: true, counted: true, wantLabel: label, wantVerdict: mergebot.StagingLeaves},
 		{name: "a singleton without OOM counts", oneJob: true, single: true, wantLabel: label, wantVerdict: mergebot.StagingUnknown},
+		{name: "a singleton with identical summaries", oneJob: true, single: true, counted: true, duplicateStatus: "FAILED", wantLabel: label, wantVerdict: mergebot.StagingLeaves},
+		{name: "a singleton with conflicting timeout summary", oneJob: true, single: true, counted: true, duplicateStatus: "TIMEOUT", wantLabel: label, wantVerdict: mergebot.StagingUnknown},
+		{name: "a singleton with conflicting passing summary", oneJob: true, single: true, counted: true, duplicateStatus: "PASSED", wantLabel: label, wantVerdict: mergebot.StagingUnknown},
 		{name: "a singleton whose untagged vet fails to build", stream: vetBEP, oneJob: true, single: true, counted: true, wantLabel: vetLabel, wantVerdict: mergebot.StagingLeaves},
 		{name: "legacy graph needs member files", artifact: graph},
 	} {
@@ -655,6 +663,9 @@ func TestMergeBotStagingReadsMemberFilesOnlyForAttributableFailures(t *testing.T
 				stream := bep
 				if row.stream != "" {
 					stream = row.stream
+				} else if row.duplicateStatus != "" {
+					duplicate := strings.Replace(failed, `"overallStatus":"FAILED"`, `"overallStatus":"`+row.duplicateStatus+`"`, 1)
+					stream = strings.Replace(bep, failed, failed+"\n"+duplicate, 1)
 				}
 				file, err := mergebot.FailedTargetsFromBEP(strings.NewReader(stream))
 				if err != nil || file == nil {
@@ -691,7 +702,7 @@ func TestMergeBotStagingReadsMemberFilesOnlyForAttributableFailures(t *testing.T
 			wantRecord := "unknown"
 			var wantTests []string
 			if row.wantLabel != "" {
-				if row.counted {
+				if row.counted && row.wantVerdict != mergebot.StagingUnknown {
 					wantRecord = "splits"
 				}
 				wantTests = []string{row.wantLabel}
@@ -701,8 +712,8 @@ func TestMergeBotStagingReadsMemberFilesOnlyForAttributableFailures(t *testing.T
 			}
 			left := recoveryLeft(t, r)
 			if row.wantVerdict == mergebot.StagingLeaves {
-				if len(left) != 1 || left[0].Number != 1 || left[0].Reason != mergebot.LeftFailedAlone || left[0].Test != row.wantLabel {
-					t.Fatalf("singleton left = %+v, want failed alone with %s", left, row.wantLabel)
+				if len(left) != 1 || left[0].Number != 1 || left[0].Reason != mergebot.LeftFailedAlone || left[0].Test != row.wantLabel || left[0].Named != nil {
+					t.Fatalf("singleton left = %+v, want failed alone with %s and names not known", left, row.wantLabel)
 				}
 			} else if len(left) != 0 {
 				t.Fatalf("unattributed failures left members: %+v", left)

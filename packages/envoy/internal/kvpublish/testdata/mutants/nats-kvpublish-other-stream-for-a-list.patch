@@ -1,0 +1,14 @@
+# nats-kvpublish-other-stream-for-a-list: the write of a list, whose stream its caller names, takes the confirmation of another stream.
+# package: ./internal/catchup/stores/
+# must fail: TestAFirstListTakesOnlyAConfirmationOfTheLog/ENVOY_MAILBOXES
+--- a/packages/envoy/internal/kvpublish/kvpublish.go
++++ b/packages/envoy/internal/kvpublish/kvpublish.go
+@@ -117,7 +117,7 @@
+ 		return 0, &outage{err: fmt.Errorf("publish to %s: %w", subject, ack.Error)}
+ 	case ack.Error != nil:
+ 		return 0, fmt.Errorf("publish to %s: %w", subject, ack.Error)
+-	case ack.Stream == "", ack.Sequence <= revision, stream != "" && ack.Stream != stream:
++	case ack.Stream == "", ack.Sequence <= revision, strings.HasPrefix(subject, "$KV.") && ack.Stream != stream:
+ 		return 0, &outage{err: fmt.Errorf("publish to %s: %w: %q", subject, jetstream.ErrInvalidJSAck, data)}
+ 	}
+ 	return ack.Sequence, nil

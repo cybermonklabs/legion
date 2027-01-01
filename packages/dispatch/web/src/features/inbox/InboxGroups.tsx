@@ -1,9 +1,8 @@
+import { Button } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
 import { ListGroupRow } from "../../components/list/ListFrame";
-import { borderDefault, linkHoverText, linkText } from "../../theme/shell-classes";
 import type { InboxGroup } from "./grouping";
-import type { InboxListRow } from "./list-row";
 
 export const GROUP_PAGE = 50;
 
@@ -13,7 +12,6 @@ export function groupItems({
   held,
   onShowMore,
   onToggleFold,
-  renderRow,
   rows,
 }: {
   folded: boolean;
@@ -21,8 +19,7 @@ export function groupItems({
   held: number;
   onShowMore: (key: string) => void;
   onToggleFold: (key: string) => void;
-  renderRow: (row: InboxListRow) => ReactNode;
-  rows: readonly InboxListRow[];
+  rows: readonly ReactNode[];
 }): ReactNode[] {
   const heading =
     group.label === undefined ? null : (
@@ -36,18 +33,12 @@ export function groupItems({
     );
   return [
     heading,
-    ...rows.map((row) => renderRow(row)),
+    ...rows,
     held > 0 && !folded ? (
       <li key={`more-${group.key}`}>
-        <button
-          className={`min-h-11 rounded-lg border px-3 py-1.5 text-sm font-medium ${borderDefault} ${linkText} ${linkHoverText}`}
-          data-inbox-show-more={group.key}
-          onClick={() => onShowMore(group.key)}
-          type="button"
-        >
-          Show {Math.min(held, GROUP_PAGE)} more
-          {group.label === undefined ? "" : ` in ${group.label}`}
-        </button>
+        <Button data-inbox-show-more={group.key} onClick={() => onShowMore(group.key)}>
+          {`Show ${Math.min(held, GROUP_PAGE)} more${group.label === undefined ? "" : ` in ${group.label}`}`}
+        </Button>
       </li>
     ) : null,
   ];

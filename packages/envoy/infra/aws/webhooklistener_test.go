@@ -209,7 +209,7 @@ func listenerChildren(t *testing.T, golden string, seed bool) map[string]child {
 			"deploymentMinimumHealthyPercent": float64(100),
 			"deploymentCircuitBreaker":        map[string]any{"enable": true, "rollback": true},
 			"waitForSteadyState":              true,
-			"healthCheckGracePeriodSeconds":   float64(120),
+			"healthCheckGracePeriodSeconds":   float64(300),
 			"enableExecuteCommand":            true,
 			"networkConfiguration": map[string]any{
 				"subnets":        []any{"example-subnet-a", "example-subnet-b"},
@@ -425,6 +425,11 @@ func TestWebhookListenerCIRefusalFilterMatchesEmittedLines(t *testing.T) {
 		{"P6 ci suite record refused, no reason", "2026/12/09 18:00:00 github ci suite record refused", true},
 		{"P7 ci record refused*, longer word", "2026/12/09 18:00:00 github ci record refusedX: y", true},
 		{"P8 ci suite record refused, no space after colon", "2026/12/09 18:00:00 github ci suite record refused:x", true},
+		{"P9 ci record refused past its bound, the delivery answered 200", `2026/12/28 20:00:00 github ci record refused: too large to publish whole: head example-org.example-repo.pr223.5e1d4c3b2a1908f7e6d5c4b3a2918f7e6d5c4b3a's record would be 393217 bytes, past its 393216-byte bound delivery="d-1" event="check_run"`, true},
+		{"P10 ci suite event record refused", "2026/12/28 20:00:00 github ci suite event record refused: too large to publish whole", true},
+		{"P11 ci status record refused", "2026/12/28 20:00:00 github ci status record refused: too large to publish whole", true},
+		{"P12 CI job attempt refused", "2026/12/28 20:00:00 github CI job attempt refused: record already overflowed", true},
+		{"P13 dropped CI run note refused", "2026/12/28 20:00:00 github dropped CI run note refused: record already overflowed", true},
 		{"N1 INFO slog JSON quoting ci record refused", `{"time":"2026-12-09T18:00:00Z","level":"INFO","msg":"github ci record refused: quoted"}`, false},
 		{"N2 INFO slog JSON quoting ci suite record refused", `{"time":"2026-12-09T18:00:00Z","level":"INFO","msg":"forwarded","text":"2026/12/09 18:00:00 github ci suite record refused: x"}`, false},
 		{"N3 plain INFO quoting ci record refused", "2026/12/09 18:00:00 INFO github ci record refused: quoted", false},
@@ -452,6 +457,14 @@ func TestWebhookListenerCIRefusalFilterMatchesEmittedLines(t *testing.T) {
 		{"N25 shorter result: refuse", "2026/12/09 18:00:00 github ci record refuse: x", false},
 		{"N26 case: GitHub", "2026/12/09 18:00:00 GitHub ci record refused: x", false},
 		{"N27 case: Refused", "2026/12/09 18:00:00 github ci suite record Refused: x", false},
+		{"N28 crossed shape: ci suite event refused", "2026/12/09 18:00:00 github ci suite event refused: x", false},
+		{"N29 crossed shape: ci event record refused", "2026/12/09 18:00:00 github ci event record refused: x", false},
+		{"N30 crossed shape: ci status refused", "2026/12/09 18:00:00 github ci status refused: x", false},
+		{"N31 failed, not refused: ci suite event record failed", "2026/12/09 18:00:00 github ci suite event record failed: x", false},
+		{"N32 failed, not refused: CI job attempt failed", "2026/12/09 18:00:00 github CI job attempt failed: x", false},
+		{"N33 failed, not refused: dropped CI run note failed", "2026/12/09 18:00:00 github dropped CI run note failed: x", false},
+		{"N34 redelivery prefix: CI job attempt refused", "2026/12/09 18:00:00 redelivery 1234: github CI job attempt refused: x", false},
+		{"N35 crossed shape: dropped CI run refused", "2026/12/09 18:00:00 github dropped CI run refused: x", false},
 		{"E1 leading space", " 2026/12/09 18:00:00 github ci record refused: x", true},
 		{"E2 double space after the date", "2026/12/09  18:00:00 github ci record refused: x", true},
 		{"E3 tabs between the fields", "2026/12/09\t18:00:00\tgithub\tci\trecord\trefused: x", true},
@@ -564,11 +577,11 @@ func TestWebhookListenerValidate(t *testing.T) {
 			err: `slackSigningSecretArn is given for webhook "slack", which webhooks does not list`,
 		},
 		{
-			name: "a webhooks list this version does not take",
+			name: "a webhook listed twice",
 			mutate: func(a *envoyaws.WebhookListenerArgs) {
-				a.Webhooks, a.SlackSigningSecretArn = []string{"github"}, nil
+				a.Webhooks = []string{"github", "slack", "github"}
 			},
-			err: `webhooks ["github"] is not supported: this version takes [] or ["github" "slack"]`,
+			err: `webhooks lists "github" more than once`,
 		},
 		{
 			name:   "no subnet",
@@ -674,17 +687,14 @@ func TestListenerContainerDefinitionsWriteEachWebhookOnlyWhenListed(t *testing.T
 		slackOnlyVar  = `{"name": "ENVOY_WEBHOOKS", "value": "slack"}`
 	)
 	container := func(webhooks []string, arns map[string]string) rendering.ListenerContainer {
-		appID, trigger := "1234567", "@legion"
-		return rendering.ListenerContainer{
+		config := rendering.ListenerContainer{
 			Image: "example.registry/envoy@sha256:" + strings.Repeat("0", 64),
 			Env: rendering.ListenerEnv{
-				MachineID:      "example-machine",
-				NatsUrls:       []string{"nats://example-bus.example-namespace.internal.example:4222"},
-				ListenHost:     "0.0.0.0",
-				NatsReplicas:   1,
-				Webhooks:       webhooks,
-				ReviewerAppId:  &appID,
-				MentionTrigger: &trigger,
+				MachineID:    "example-machine",
+				NatsUrls:     []string{"nats://example-bus.example-namespace.internal.example:4222"},
+				ListenHost:   "0.0.0.0",
+				NatsReplicas: 1,
+				Webhooks:     webhooks,
 			},
 			WebhookSecretArns: arns,
 			ApiTokenSecretArn: listenerSecretArn + "api-token",
@@ -692,6 +702,11 @@ func TestListenerContainerDefinitionsWriteEachWebhookOnlyWhenListed(t *testing.T
 			Region:            "example-region-1",
 			EcsExec:           true,
 		}
+		if slices.Contains(webhooks, "github") {
+			config.Env.ReviewerAppId = pulumi.StringRef("1234567")
+			config.Env.MentionTrigger = pulumi.StringRef("@legion")
+		}
+		return config
 	}
 	both := map[string]string{"github": listenerSecretArn + "github-webhook", "slack": listenerSecretArn + "slack-signing"}
 	for _, row := range []struct {

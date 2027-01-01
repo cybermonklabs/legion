@@ -3,12 +3,14 @@ load("//bazel/go:required_cases.bzl", "required_cases_check")  # keep
 
 # gazelle:build_tags e2e
 # gazelle:build_tags sandbox_retained_role_init
+# gazelle:build_tags sandbox_runtime_suite
 
 go_library(
     name = "sandbox",
     srcs = [
         "addresses.go",
         "busy.go",
+        "callers.go",
         "claude_plugins.go",
         "cleanup.go",
         "clients.go",
@@ -44,6 +46,7 @@ go_library(
         "retire_rules.go",
         "sandbox.go",
         "types.go",
+        "unsent_reports.go",
         "warmpool.go",
         "watch.go",
     ],
@@ -60,6 +63,7 @@ go_library(
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/launcher",
+        "//packages/daemon/internal/launcherconn",
         "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/ompdirs",
         "//packages/daemon/internal/ompsessions",
@@ -68,6 +72,8 @@ go_library(
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/repocache",
         "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/runtime/omprules",
+        "//packages/daemon/internal/runtime/rolestart",
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/store/storetext",
@@ -75,6 +81,7 @@ go_library(
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/workspace",
         "//packages/envoy/clock",
+        "//packages/envoy/commitid",
         "//packages/envoy/githubrate",
         "//packages/envoy/natsurl",
         "@com_github_google_uuid//:uuid",
@@ -133,6 +140,7 @@ go_test(
         "agent_dirs_test.go",
         "boundary_test.go",
         "busy_test.go",
+        "callers_test.go",
         "claims_reads_test.go",
         "claude_plugins_test.go",
         "cleanup_test.go",
@@ -180,8 +188,12 @@ go_test(
         "launch_replacement_reads_nothing_test.go",
         "launch_session_test.go",
         "launch_took_test.go",
+        "launcher_agent_order_test.go",
+        "launcher_agents_test.go",
+        "launcher_optional_agent_test.go",
         "launcher_rebind_test.go",
         "launcher_reconnect_test.go",
+        "launcher_start_golden_test.go",
         "launcher_state_test.go",
         "launcher_test.go",
         "launcher_wait_test.go",
@@ -215,10 +227,13 @@ go_test(
         "memory_guard_test.go",
         "memory_kill_queue_test.go",
         "memory_test.go",
+        "merged_head_retry_test.go",
         "merged_heads_pod_test.go",
         "model_omp_test.go",
         "names_test.go",
+        "no_process_started_test.go",
         "observe_test.go",
+        "omp_rules_test.go",
         "omp_session_test.go",
         "one_container_test.go",
         "operatorpod_test.go",
@@ -236,6 +251,7 @@ go_test(
         "pod_wait_test.go",
         "podcontract_test.go",
         "podimage_test.go",
+        "probe_result_test.go",
         "probe_test.go",
         "probe_virtual_test.go",
         "prober_test.go",
@@ -266,10 +282,13 @@ go_test(
         "slot_owner_drift_test.go",
         "slot_test.go",
         "spendattrs_test.go",
+        "start_script_output_test.go",
+        "suite_test.go",
         "suspend_unconnected_test.go",
         "task_launch_recovery_test.go",
         "testpg_disk_test.go",
         "trimmer_lists_test.go",
+        "unsent_reports_test.go",
         "uv_link_mode_uv_test.go",
         "virtual_test.go",
         "volume_report_test.go",
@@ -289,7 +308,6 @@ go_test(
         "//packages/contracts:fixtures/dispatch-public-url.json",  # keep
         "//packages/daemon:docker/bazel.bazelrc",  # keep
         "//packages/daemon:docker/worker.Dockerfile",  # keep
-        "//packages/daemon:files_docker_claude_code_all",  # keep
         "//packages/daemon/cmd/legion",  # keep
         "//packages/daemon/internal/daemon:launch_adapter_frames",  # keep
     ],
@@ -328,6 +346,7 @@ go_test(
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/githubrest",
         "//packages/daemon/internal/launcher",
+        "//packages/daemon/internal/launcherconn",
         "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/modelfake",
         "//packages/daemon/internal/ompsessions",
@@ -341,6 +360,9 @@ go_test(
         "//packages/daemon/internal/repocache",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/fake",
+        "//packages/daemon/internal/runtime/omprules",
+        "//packages/daemon/internal/runtime/rolestart",
+        "//packages/daemon/internal/runtime/runtimetest",
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/shim",
         "//packages/daemon/internal/shimwire",
@@ -350,6 +372,7 @@ go_test(
         "//packages/daemon/internal/supervise/supervisetest",
         "//packages/daemon/internal/testbin",
         "//packages/daemon/internal/testbuild",
+        "//packages/daemon/internal/testcapture",
         "//packages/daemon/internal/testlaunch",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testpg",
@@ -475,6 +498,23 @@ go_tagged_test(
         "requires-userns",
         "x86_64",
     ],
+    tools = [
+        "git",
+        "jj",
+    ],
+)
+
+# keep
+go_tagged_test(
+    name = "sandbox_runtime_suite_test",
+    size = "small",
+    timeout = "short",
+    of = "sandbox_test",
+    deadline = 60,
+    services = [],
+    shards = 6,
+    tag = "sandbox_runtime_suite",
+    tags = ["x86_64"],
     tools = [
         "git",
         "jj",

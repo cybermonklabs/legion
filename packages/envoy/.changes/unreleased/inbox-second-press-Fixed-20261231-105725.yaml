@@ -1,0 +1,5 @@
+kind: Fixed
+body: In Dispatch's Inbox, a second press right after an answer or an approval was sent no longer sends the item that took the place of the first. A double click could send that item's saved choice, or approve it. This holds for a click, a tap, Enter and Ctrl+Enter.
+time: 2026-12-31T10:57:25Z
+custom:
+  Issue: INFRA-6758

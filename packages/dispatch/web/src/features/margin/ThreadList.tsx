@@ -1,10 +1,15 @@
-import { type ReactNode, useMemo } from "react";
+import { DisclosureButton } from "@legion/design/ui";
+import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
 
+import { ownStopOf } from "../../components/focus-place";
+import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import type { SaveCommentEdit } from "../conversation/send-request";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
+import { placeInView } from "../doc/readers-place";
 import { useCardStack } from "./card-stack";
 import { marginReplySendKey } from "./margin-context";
 import { ThreadCard } from "./ThreadCard";
+import { cardInMargin } from "./useCardHold";
 import type { CommentActionFailure } from "./useCommentActionQueue";
 import {
   type MarginItemAction,
@@ -15,7 +20,7 @@ import {
 } from "./useMarginItems";
 
 interface ThreadListProps {
-  actionFailure: CommentActionFailure | undefined;
+  actionFailures: ReadonlyMap<string, CommentActionFailure>;
   artifactSlug: string;
   expandedThreadKey: string | undefined;
   editingCommentId: string | undefined;
@@ -82,7 +87,7 @@ function anchorElementFor(thread: Thread): HTMLElement | null {
 const threadKey = (thread: Thread): string => thread.key;
 
 export function ThreadList({
-  actionFailure,
+  actionFailures,
   artifactSlug,
   expandedThreadKey,
   editingCommentId,
@@ -123,9 +128,23 @@ export function ThreadList({
     anchorElementFor
   );
 
+  const list = useRef<HTMLDivElement>(null);
+  const [arrived, setArrived] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    if (arrived !== null) placeInView(arrived, { block: "nearest" });
+  }, [arrived]);
+  const cardMoved = useFocusHandOff((left) => {
+    const key = left.dataset.threadPlace;
+    const moved =
+      list.current === null || key === undefined ? null : cardInMargin(list.current, key);
+    if (moved === null) return undefined;
+    setArrived(moved);
+    return ownStopOf(moved);
+  });
+
   const card = (thread: Thread, composerClassName?: string) => (
     <ThreadCard
-      actionFailure={actionFailure?.id === thread.key ? actionFailure : undefined}
+      actionFailure={actionFailures.get(thread.key)}
       artifactSlug={artifactSlug}
       composerClassName={composerClassName}
       expanded={expandedThreadKey === thread.key}
@@ -149,8 +168,14 @@ export function ThreadList({
     />
   );
 
+  const inPlace = (thread: Thread, drawn: ReactNode = card(thread)) => (
+    <div data-thread-place={thread.key} key={thread.key} ref={cardMoved}>
+      {drawn}
+    </div>
+  );
+
   return (
-    <div className="space-y-3">
+    <div className="space-y-3" ref={list}>
       {anchored.length === 0 ? null : (
         <section
           aria-label="Anchored comments"
@@ -160,42 +185,43 @@ export function ThreadList({
             minHeight: height,
           }}
         >
-          {anchored.map((thread) => (
-            <div
-              key={thread.key}
-              ref={cardRef(thread.key)}
-              style={{
-                left: 0,
-                position: "absolute",
-                right: 0,
-                top: topOf(thread.key),
-              }}
-            >
-              {card(thread)}
-            </div>
-          ))}
+          {anchored.map((thread) =>
+            inPlace(
+              thread,
+              <div
+                ref={cardRef(thread.key)}
+                style={{
+                  left: 0,
+                  position: "absolute",
+                  right: 0,
+                  top: topOf(thread.key),
+                }}
+              >
+                {card(thread)}
+              </div>
+            )
+          )}
         </section>
       )}
       {discussion.length === 0 ? null : (
         <section aria-label="Discussion" className="space-y-3">
-          {discussion.map((thread) => card(thread))}
+          {discussion.map((thread) => inPlace(thread))}
         </section>
       )}
       {resolvedThreads.length + foldedAskCount === 0 ? null : (
         <>
-          <button
-            aria-expanded={showResolved}
-            className="min-h-11 text-sm font-medium"
-            onClick={onToggleResolved}
-            type="button"
-          >
-            Resolved ({resolvedThreads.length + foldedAskCount})
-          </button>
+          <DisclosureButton onClick={onToggleResolved} open={showResolved}>
+            {`Resolved (${resolvedThreads.length + foldedAskCount})`}
+          </DisclosureButton>
           {showResolved ? (
             <section aria-label="Resolved" className="space-y-3">
-              {resolvedThreads.map((thread) => card(thread))}
+              {resolvedThreads.map((thread) => inPlace(thread))}
             </section>
-          ) : null}
+          ) : (
+            resolvedThreads
+              .filter((thread) => actionFailures.has(thread.key))
+              .map((thread) => inPlace(thread))
+          )}
         </>
       )}
     </div>

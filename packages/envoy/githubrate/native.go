@@ -18,7 +18,6 @@ import (
 
 const (
 	ReceiptSchema   = "github-native-cost-receipt/v1"
-	ManifestSchema  = "github-native-cost-manifest/v1"
 	ReceiptMsg      = "github_native_cost_receipt"
 	RESTRequests    = "rest_requests"
 	GraphQLPoints   = "graphql_primary_points"
@@ -81,6 +80,8 @@ type ReceiptStream struct {
 	closed   bool
 }
 
+// NewReceiptStream writes each receipt as a record of log.
+// The log handler that writes a record adds its own envelope: logging.NewCloudHandler, which Dispatch writes receipts through, adds time, severity and message, and slog's JSON handler, which the daemon writes them through, adds time, level and msg.
 func NewReceiptStream(identity ProcessIdentity, log *slog.Logger, now func() time.Time) *ReceiptStream {
 	if identity.Instance == "" {
 		identity.Instance = rand.Text()
@@ -97,6 +98,9 @@ func NewReceiptStream(identity ProcessIdentity, log *slog.Logger, now func() tim
 }
 
 func (s *ReceiptStream) emit(r Receipt) {
+	if s.closed {
+		return
+	}
 	s.sequence++
 	r.Schema, r.ProcessIdentity, r.Sequence = ReceiptSchema, s.identity, s.sequence
 	if r.At.IsZero() {
@@ -137,9 +141,7 @@ func (s *ReceiptStream) emit(r Receipt) {
 func (s *ReceiptStream) Checkpoint() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.closed {
-		s.emit(Receipt{Kind: "checkpoint", Open: &s.open})
-	}
+	s.emit(Receipt{Kind: "checkpoint", Open: &s.open})
 }
 
 func (s *ReceiptStream) Run(ctx context.Context) {
@@ -158,10 +160,8 @@ func (s *ReceiptStream) Run(ctx context.Context) {
 func (s *ReceiptStream) Close() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.closed {
-		s.emit(Receipt{Kind: "close", Open: &s.open})
-		s.closed = true
-	}
+	s.emit(Receipt{Kind: "close", Open: &s.open})
+	s.closed = true
 }
 
 func (c *Counter) SetReceiptStream(stream *ReceiptStream) {

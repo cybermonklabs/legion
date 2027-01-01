@@ -118,7 +118,6 @@ for (const driver of [
   "claude-backend-tmux",
   "multi-task-release",
   "single-node-acceptance",
-  "workflow-production",
 ]) {
   test(`${driver} guards Docker in the driver and its scratch Dispatch child`, () => {
     const dir = scene("printf 'Docker stand-in reached\\n'");
@@ -178,8 +177,6 @@ trap 'if [[ $BASH_COMMAND == "$startup_command" ]]; then at_startup; fi' DEBUG
       const source = path.join(dir, "selected");
       mkdirSync(path.join(source, "packages", "daemon"), { recursive: true });
       args = ["--scenario", "counter-control", "--source", source];
-    } else if (driver === "workflow-production") {
-      args = ["--controls"];
     }
     const log = path.join(dir, "calls.log");
     const ran = Bun.spawnSync(["/bin/bash", script, ...args], {
@@ -224,7 +221,6 @@ for (const [driver, evidenceVar, args] of [
   ["claude-backend-tmux", "CLAUDE_E2E_EVIDENCE_DIR", []],
   ["multi-task-release", "MULTI_TASK_EVIDENCE_DIR", []],
   ["single-node-acceptance", "SINGLE_NODE_EVIDENCE_DIR", ["--scenario", "counter-control"]],
-  ["workflow-production", "WORKFLOW_PRODUCTION_EVIDENCE_DIR", ["--operation", "take-in"]],
 ] as const) {
   test(`${driver} reaches its proof with the requested model route and removes its helper on failure`, () => {
     const dir = scene("");
@@ -342,7 +338,6 @@ set -T
           FIXTURE: dir,
           [evidenceVar]: evidence,
           MULTI_TASK_RELEASE_TREE: release,
-          WORKFLOW_PRODUCTION_RELEASE_TREE: release,
           LEGION_E2E_MODEL_ROUTE: "key-file",
           LEGION_E2E_MODEL: "anthropic/fixture-model",
           LEGION_E2E_ANTHROPIC_KEY_FILE: key,
@@ -361,7 +356,7 @@ set -T
     const work = readFileSync(path.join(dir, "work-path"), "utf8").trim();
     const profile = readFileSync(path.join(dir, "profile"), "utf8").trim();
     const installer = path.join(root, "scripts/e2e/lib/install-key-file-model-route.sh");
-    const fromShared = driver === "multi-task-release" || driver === "workflow-production";
+    const fromShared = driver === "multi-task-release";
     const helper = path.join(work, "model-gateway-key/anthropic-key");
     if (driver === "single-node-acceptance") {
       expect(readFileSync(path.join(dir, "built-argv"), "utf8").split("\0").slice(0, -1)).toEqual([

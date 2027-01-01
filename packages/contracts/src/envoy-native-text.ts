@@ -37,13 +37,15 @@ export function textBytes(text: string): Uint8Array {
 
 const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
-/** Go orders strings by their bytes, and `<` orders them by their UTF-16 units. */
-export function compareBytes(a: Uint8Array, b: Uint8Array): number {
-  for (let i = 0; i < a.length && i < b.length; i++) {
-    const difference = (a[i] as number) - (b[i] as number);
+/** The order of two texts by their UTF-8 bytes, which is Go's. `<` orders them by their UTF-16 units. */
+export function compareUtf8(a: string, b: string): number {
+  const left = textBytes(a);
+  const right = textBytes(b);
+  for (let i = 0; i < left.length && i < right.length; i++) {
+    const difference = (left[i] as number) - (right[i] as number);
     if (difference !== 0) return difference;
   }
-  return a.length - b.length;
+  return left.length - right.length;
 }
 
 export function wireText(value: string | Uint8Array, what: string): string {
@@ -92,6 +94,11 @@ export function wholeNumberText(value: bigint | number, max: number): string {
     throw new RangeError(`${value} is not a whole number from 0 to ${max}`);
   }
   return big.toString();
+}
+
+/** The text of a JSON object: its fields in this order, each with the text of its value. */
+export function objectText(fields: readonly (readonly [name: string, text: string])[]): string {
+  return `{${fields.map(([name, text]) => `${JSON.stringify(name)}:${text}`).join(",")}}`;
 }
 
 export const BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -260,4 +267,13 @@ export function pageTake(
     taken += 1;
   }
   return taken;
+}
+
+export const JSON_SEQUENCE_MAX = 2 ** 53 - 1;
+export const quoted = (value: string): string => JSON.stringify(value);
+export const number = (value: bigint | number): string => wholeNumberText(value, JSON_SEQUENCE_MAX);
+
+export function checked(text: string, decode: (body: string) => unknown): string {
+  decode(text);
+  return text;
 }

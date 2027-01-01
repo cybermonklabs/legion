@@ -26,6 +26,7 @@ import {
   selectEditorText,
 } from "./editor";
 import { nextFrames, scrollOffsets, withAnimationFramesHeld } from "./frames";
+import { expectView, viewPanel } from "./issue-views";
 import { issueReferenceName } from "./reference-surfaces";
 import { searchable } from "./search";
 import { navigateInApp } from "./sends";
@@ -288,7 +289,7 @@ test("a document link followed while the page before it is still downloading its
   try {
     const page = await context.newPage();
     const transportCode = await holdFirstRequest(page, /\/assets\/transport-[^/]+\.js$/u);
-    await page.goto(`/issues/${issue.key}/spec?comment=${comments[0].id}`);
+    await page.goto(`/issues/${issue.key}/spec?comment=${comments[0].id}`, { waitUntil: "commit" });
     const held = await transportCode.held;
 
     const link = `/issues/${issue.key}/artifacts/${secondarySlug}?comment=${comments[1].id}`;
@@ -479,10 +480,7 @@ for (const state of crossDocumentLandingStates) {
       await (await searchHit(page, "must show its quote")).click();
       await expect(page).toHaveURL(`/issues/${issue.key}/spec?comment=${comment.id}`);
       if (!state.holdIssuePageCode) {
-        await expect(page.getByRole("tab", { name: "Spec" })).toHaveAttribute(
-          "aria-selected",
-          "true"
-        );
+        await expectView(page, "Spec");
       }
 
       const sheet = page.getByTestId("margin-sheet");
@@ -511,11 +509,11 @@ const hiddenEditorJourneys = [
     namedVersion: false,
     async hide(page: Page): Promise<() => Promise<void>> {
       await page.getByRole("tab", { name: "Conversation" }).click();
-      const conversation = page.getByRole("tabpanel", { name: "Conversation" });
+      const conversation = viewPanel(page, "All");
       await expect(conversation).toBeVisible();
       return async () => {
         await conversation.getByRole("link", { name: "Open in document" }).click();
-        await expect(page.getByRole("tabpanel", { name: "Spec" })).toBeVisible();
+        await expect(viewPanel(page, "Spec")).toBeVisible();
       };
     },
   },
@@ -701,7 +699,9 @@ test("a resolving reference above a linked card does not end the hold", async ({
 test("the margin stops holding a landed card once the reader works the document", async ({
   browser,
 }) => {
-  const { comment, issue, markId } = await seedLongDocument("Paragraph 1: surrounding context");
+  const commented = "Paragraph 1: surrounding context";
+  const uncommented = "Paragraph 2: surrounding context";
+  const { comment, issue, markId } = await seedLongDocument(commented);
   const context = await asUser(browser, "alice");
 
   try {
@@ -716,9 +716,7 @@ test("the margin stops holding a landed card once the reader works the document"
     const landed = await landingSettled(sheet);
     expect(landed.scrollTop).toBe(0);
 
-    for (const offset of [0, 40, 80]) {
-      await page.mouse.click(400, 300 + offset);
-    }
+    await documentEditor(page).getByText(uncommented).click();
     await selectEditorText(page, "Paragraph 4: surrounding context");
 
     await seedAsks(issue.key, 3, async (askId) => {
@@ -1020,7 +1018,7 @@ test("every item link lands on exactly one marked card, and a reply link marks i
     await expect(marked(page)).toHaveAttribute("data-turn", `comment:${resolvedRoot.id}`);
 
     const hits = await search("quadrant");
-    const hit = (hits.results ?? []).find((result) => result.id === found.id);
+    const hit = (hits.items ?? []).find((result) => result.id === found.id);
     expect(hit?.href).toBe(`/issues/${issue.key}/comments/${found.id}`);
     await navigateInApp(page, hit?.href ?? "");
     if (isPhone) {
@@ -1059,12 +1057,15 @@ test("a past version's comment link marks its quote where the answer carried no 
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    await serveWithoutDisplayTrees(page);
+    const taken = await serveWithoutDisplayTrees(page);
     await page.goto(
       `/issues/${issue.key}/artifact/spec?v=1&comment=${encodeURIComponent(comment.id)}`
     );
     const versionView = page.getByRole("region", { name: "Document version 1" });
     await expect(versionView.locator(`[data-id="${comment.id}"]`)).toHaveText("quoted words");
+    expect([...taken], "the version's reading was taken out").toContain(
+      `/api/v1/artifacts/${issue.primary_artifact_id}/versions/1 markdown_tree`
+    );
     await expect(
       page.getByText("Text changed. The selected range no longer exists in this document.")
     ).toHaveCount(0);

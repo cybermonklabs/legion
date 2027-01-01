@@ -98,22 +98,34 @@ var nativeManagingPark = nativeParkMove(2, dispatch.Actor{Kind: "session", ID: n
 // (rerun_child, CHILD_STOPPED). An earlier stop of another source keeps its own mark, and neither
 // the root nor a sibling stops.
 //
-// The person's backlog is the control that the rig can see a hold at all; the session's backlog
-// that Dispatch does not attribute to the managing parent is the control that only that park
-// holds, not any session's move.
+// The person's backlog is the control that the rig can see a mark at all, and a mark on the parked
+// child itself. A session's backlog that Dispatch does not attribute to the managing parent is still
+// a park Dispatch accepted (R36: Dispatch decides who may park an issue, so each park it accepted
+// stops work, a session's too), so the custody write marks the open grandchild as a person's does.
+// It marks the child itself, and the stop keeps that session as its actor, which decides who may
+// clear it: so the child is spared only on Dispatch's managing_parent attribution, not because a
+// session parked it. The rig checks the marks and the actor only: it has no workflow handler, so it
+// shows nothing about whether the park ends the running work beneath the child. A session's move of
+// the child that is not a park (to needs_review) is the control that the rig can see no mark: it
+// marks nothing.
 func TestANativeManagingParentsParkHoldsTheOpenIssuesBeneathTheChild(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name      string
-		move      json.RawMessage
-		holds     bool
-		childStop string
+		name       string
+		move       json.RawMessage
+		status     string
+		holds      bool
+		childStop  string
+		childActor string
 	}{
-		{name: "the managing parent parks the child", move: nativeManagingPark, holds: true},
-		{name: "control: a person moves the child to backlog", holds: true, childStop: nativeParkChild,
+		{name: "the managing parent parks the child", move: nativeManagingPark, status: "backlog", holds: true},
+		{name: "control: a person moves the child to backlog", status: "backlog", holds: true, childStop: nativeParkChild, childActor: "user:smoke",
 			move: nativeParkMove(2, dispatch.Actor{Kind: "user", ID: "smoke"}, "backlog", "")},
-		{name: "control: a session's backlog that Dispatch does not attribute to the managing parent",
+		{name: "a session's backlog that Dispatch does not attribute to the managing parent", status: "backlog", holds: true,
+			childStop: nativeParkChild, childActor: "session:" + nativeParkArch,
 			move: nativeParkMove(2, dispatch.Actor{Kind: "session", ID: nativeParkArch}, "backlog", "")},
+		{name: "control: a session's move of the child that is not a park", status: "needs_review",
+			move: nativeParkMove(2, dispatch.Actor{Kind: "session", ID: nativeParkArch}, "needs_review", "")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -121,7 +133,7 @@ func TestANativeManagingParentsParkHoldsTheOpenIssuesBeneathTheChild(t *testing.
 			pool, records := isolatedOutboxPool(t), record.NewStore()
 			seedNativeParkTree(t, pool, records)
 			queue := nativeStopQueue(t, pool, records, nativeParkBoard(map[int64]json.RawMessage{1002: tc.move}))
-			if _, err := queue.applyLifecycle(ctx, nativeParkSnapshot("backlog", 2), nativeLifecycleHint(nativeParkChild, 2)); err != nil {
+			if _, err := queue.applyLifecycle(ctx, nativeParkSnapshot(tc.status, 2), nativeLifecycleHint(nativeParkChild, 2), queue.work.dispatch.IssueEvent); err != nil {
 				t.Fatal(err)
 			}
 
@@ -138,6 +150,9 @@ func TestANativeManagingParentsParkHoldsTheOpenIssuesBeneathTheChild(t *testing.
 			}
 			if got := readIssue(t, pool, nativeParkChild).StoppedBy; got != tc.childStop {
 				t.Errorf("the parked %s is stopped by %q, want %q", nativeParkChild, got, tc.childStop)
+			}
+			if got := backlogStopActor(t, pool, nativeParkChild); got != tc.childActor {
+				t.Errorf("the stop of the parked %s keeps the actor %q, want %q", nativeParkChild, got, tc.childActor)
 			}
 			if got := readIssue(t, pool, nativeParkEarlier).StoppedBy; got != nativeParkOther {
 				t.Errorf("%s, held by the earlier stop of %s, is stopped by %q after the backlog of %s; want %s kept",
@@ -176,14 +191,14 @@ func TestTheChildsOwnTodoOnTheNativeRouteResumesOnlyTheChild(t *testing.T) {
 				1002: nativeManagingPark,
 				1003: nativeParkMove(3, tc.actor, "todo", ""),
 			}))
-			if _, err := queue.applyLifecycle(ctx, nativeParkSnapshot("backlog", 2), nativeLifecycleHint(nativeParkChild, 2)); err != nil {
+			if _, err := queue.applyLifecycle(ctx, nativeParkSnapshot("backlog", 2), nativeLifecycleHint(nativeParkChild, 2), queue.work.dispatch.IssueEvent); err != nil {
 				t.Fatal(err)
 			}
 			if got := readIssue(t, pool, nativeParkGrandchild).StoppedBy; got != nativeParkChild {
 				t.Fatalf("premise: the managing parent's park left %s stopped by %q, want %s", nativeParkGrandchild, got, nativeParkChild)
 			}
 
-			if _, err := queue.applyLifecycle(ctx, nativeParkSnapshot("todo", 3), nativeLifecycleHint(nativeParkChild, 3)); err != nil {
+			if _, err := queue.applyLifecycle(ctx, nativeParkSnapshot("todo", 3), nativeLifecycleHint(nativeParkChild, 3), queue.work.dispatch.IssueEvent); err != nil {
 				t.Fatal(err)
 			}
 

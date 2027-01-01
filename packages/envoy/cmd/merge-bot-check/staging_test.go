@@ -6,11 +6,179 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 )
+
+func stagingPackageJobs(ci job, head string) []job {
+	ci.HeadSHA = head
+	return []job{
+		{ID: ci.ID + 1, Name: "package-part", Status: "completed", Conclusion: "skipped", HeadSHA: head},
+		ci,
+		{ID: ci.ID + 2, Name: "prepare-packages", Status: "completed", Conclusion: "skipped", HeadSHA: head},
+	}
+}
+
+func TestStagingPackageJobsInRunAndWindow(t *testing.T) {
+	t.Parallel()
+	ciOK := job{ID: 80000, Name: "ci-ok", Status: "completed", Conclusion: "success", HeadSHA: windowSHA}
+	for _, tc := range []struct {
+		name string
+		edit func(*windowRun)
+	}{
+		{"both-skipped", nil},
+		{"only-prepare", func(run *windowRun) { run.Jobs = run.Jobs[1:] }},
+		{"only-part", func(run *windowRun) { run.Jobs = run.Jobs[:2] }},
+		{"no-ci", func(run *windowRun) { run.Jobs = slices.Delete(run.Jobs, 1, 2) }},
+		{"duplicate-ci", func(run *windowRun) { run.Jobs = append(run.Jobs, run.Jobs[1]) }},
+		{"duplicate-helper", func(run *windowRun) { run.Jobs[0].Name = run.Jobs[2].Name }},
+		{"extra-job", func(run *windowRun) {
+			run.Jobs = append(run.Jobs, job{Name: "other", Status: "completed", Conclusion: "skipped", HeadSHA: windowSHA})
+		}},
+		{"wrong-name", func(run *windowRun) { run.Jobs[0].Name = "package-part (1)" }},
+		{"ci-ok-mixed", func(run *windowRun) { run.Jobs = append(run.Jobs, ciOK) }},
+		{"ci-ok-not-ci", func(run *windowRun) { run.Jobs[1] = ciOK }},
+		{"ci-ok-with-ci", func(run *windowRun) { run.Jobs = []job{ciOK, run.Jobs[1]} }},
+		{"ci-ok-with-one-helper", func(run *windowRun) { run.Jobs = []job{ciOK, run.Jobs[0]} }},
+		{"helper-ran", func(run *windowRun) { run.Jobs[0].Conclusion = "success" }},
+		{"helper-running", func(run *windowRun) { run.Jobs[2].Status = "in_progress" }},
+		{"helper-cancelled", func(run *windowRun) { run.Jobs[2].Conclusion = "cancelled" }},
+		{"helper-no-conclusion", func(run *windowRun) { run.Jobs[0].Conclusion = "" }},
+		{"helper-has-steps", func(run *windowRun) { run.Jobs[2].Steps = run.Jobs[1].Steps[:1] }},
+		{"helper-no-head", func(run *windowRun) { run.Jobs[0].HeadSHA = "" }},
+		{"helper-other-head", func(run *windowRun) { run.Jobs[2].HeadSHA = otherSHA }},
+		{"ci-other-head", func(run *windowRun) { run.Jobs[1].HeadSHA = otherSHA }},
+		{"all-no-head", func(run *windowRun) { run.Jobs = stagingPackageJobs(run.Jobs[1], "") }},
+		{"all-other-head", func(run *windowRun) { run.Jobs = stagingPackageJobs(run.Jobs[1], otherSHA) }},
+		{"ci-skipped", func(run *windowRun) { run.Jobs[1].Conclusion = "skipped" }},
+		{"ci-cancelled", func(run *windowRun) { run.Jobs[1].Conclusion = "cancelled" }},
+		{"ci-failed", func(run *windowRun) { run.Jobs[1].Conclusion = "failure" }},
+		{"ci-running", func(run *windowRun) { run.Jobs[1].Status = "in_progress" }},
+		{"ci-no-conclusion", func(run *windowRun) { run.Jobs[1].Conclusion = "" }},
+		{"stopped-run", func(run *windowRun) { run.Run.Conclusion = "cancelled" }},
+		{"extra-invocation", func(run *windowRun) {
+			run.BazelBEP.Invocations = append(run.BazelBEP.Invocations, run.BazelBEP.Invocations[1])
+		}},
+		{"empty-part", func(run *windowRun) { run.BazelBEP.EmptyPart = true }},
+		{"build-writes-disabled", func(run *windowRun) {
+			run.BazelBEP.Invocations[0].Options["remote_upload_local_results"] = "false"
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			window := readFixture[stagingWindowRecord](t, "staging", "window-pass")
+			entry := windowRunOf(t, &window, 9001)
+			addWindowPackageJobs(entry)
+			if tc.edit != nil {
+				tc.edit(entry)
+			}
+			entry.JobsTotal = new(len(entry.Jobs))
+			cache := *entry.BazelBEP
+			record := stagingRecord{
+				Run: entry.Run, ExpectedSHA: windowSHA, LatestAttempt: 1,
+				Caches: map[string]stagingCache{"bazel-bep": cache, "bazel-bep-test-1": cache},
+				Jobs:   entry.Jobs,
+			}
+			for path, out := range map[string]result{"run": checkStaging(&record, options{}), "window": checkStagingWindow(&window)} {
+				if passed := len(out.failures)+len(out.unknown) == 0; passed != (tc.edit == nil) {
+					t.Errorf("%s: passed=%v, failures=%q, unknown=%q", path, passed, out.failures, out.unknown)
+				}
+			}
+		})
+	}
+}
+
+func TestStagingPackageJobArtifactsAndReplay(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []fixtureCase{
+		{"complete", 0, "PASS: staging"},
+		{"suffixed-only", 3, "uploaded no bazel-bep artifact"},
+		{"duplicate", 3, "multiple bazel-bep artifacts"},
+		{"wrong-head", 3, "not this run's"},
+		{"missing-build", 3, "no build invocation in build.json"},
+		{"build-only", 3, "no test invocation in bep.json"},
+		{"swapped-files", 3, "no build invocation in build.json"},
+		{"incomplete-build", 3, "incomplete Bazel invocation evidence"},
+		{"incomplete-test", 3, "incomplete Bazel invocation evidence"},
+		{"build-without-cache", 1, "invocation build-invocation has no remote cache"},
+		{"partial-jobs", 3, "total_count"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := readFixture[stagingRecord](t, "staging", "synthetic-pass")
+			jobs := stagingPackageJobs(job{ID: 1, Name: "ci", Status: "completed", Conclusion: "success"}, fixture.Run.HeadSHA)
+			total := len(jobs)
+			if tc.name == "partial-jobs" {
+				total++
+			}
+			cache := fixture.Caches["bazel-bep-test-arm64-1"]
+			test := cache.Invocations[0]
+			test.BEPComplete = tc.name != "incomplete-test"
+			build := cacheInvocation{ID: "build-invocation", Command: "build", Options: test.Options, BEPComplete: tc.name != "incomplete-build"}
+			cache.Invocations = []cacheInvocation{build, test}
+			switch tc.name {
+			case "missing-build":
+				cache.Invocations = []cacheInvocation{test}
+			case "build-only":
+				cache.Invocations = []cacheInvocation{build}
+			case "swapped-files":
+				cache.Invocations = []cacheInvocation{test, build}
+			}
+			bep := artifact{ID: 600, Name: "bazel-bep"}
+			bep.WorkflowRun.ID, bep.WorkflowRun.HeadSHA = fixture.Run.ID, fixture.Run.HeadSHA
+			if tc.name == "wrong-head" {
+				bep.WorkflowRun.HeadSHA = otherSHA
+			}
+			leg := bep
+			leg.ID, leg.Name = 601, "bazel-bep-test-1"
+			artifacts := []artifact{leg, bep}
+			switch tc.name {
+			case "suffixed-only":
+				artifacts = artifacts[:1]
+			case "duplicate":
+				artifacts[0].Name = bep.Name
+			}
+			live := stagingLiveHandler(t, fixture)
+			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				switch request.URL.Path {
+				case "/repos/acme/widgets/actions/runs/101/attempts/1/jobs":
+					_ = json.NewEncoder(writer).Encode(map[string]any{"total_count": total, "jobs": jobs})
+				case "/repos/acme/widgets/actions/runs/101/artifacts":
+					_ = json.NewEncoder(writer).Encode(map[string]any{"total_count": len(artifacts), "artifacts": artifacts})
+				case "/repos/acme/widgets/actions/artifacts/600/zip", "/repos/acme/widgets/actions/artifacts/601/zip":
+					windowBEPArchive(t, writer, cache, tc.name == "build-without-cache")
+				default:
+					live(writer, request)
+				}
+			}))
+			defer server.Close()
+			path := filepath.Join(t.TempDir(), "staging.json")
+			for _, args := range [][]string{
+				{"staging", "--repo", fixture.Repo, "--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL, "--record", path},
+				{"staging", "--from-file", path},
+			} {
+				var output bytes.Buffer
+				code := run(t.Context(), args, &output, &output)
+				checkResult(t, tc, code, output.String())
+			}
+			if tc.code == 0 {
+				data, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var recorded stagingRecord
+				if err := json.Unmarshal(data, &recorded); err != nil || len(recorded.Jobs) != 3 || recorded.Jobs[0].HeadSHA != fixture.Run.HeadSHA || len(recorded.Caches) != 1 {
+					t.Fatalf("recorded jobs or artifact changed: %s, %v", data, err)
+				}
+				invocations := recorded.Caches["bazel-bep"].Invocations
+				if len(invocations) != 2 || invocations[0].ID != build.ID || invocations[1].ID != test.ID {
+					t.Fatalf("expected the build and test in the recording, got %+v", invocations)
+				}
+			}
+		})
+	}
+}
 
 func TestStagingNamedFixtures(t *testing.T) {
 	for _, tc := range []fixtureCase{
@@ -20,10 +188,8 @@ func TestStagingNamedFixtures(t *testing.T) {
 		{"actor-missing", 3, "run 101 actor is missing or unreadable"},
 		{"empty", 3, "jobs"},
 		{"dispatch-verdict-name", 1, "ci-ok (dispatch)"},
-		{"dispatch-private-names", 1, "private-names (dispatch)"},
 		{"title-beside-verdict", 1, "pr-title"},
 		{"verdict-missing", 1, "missing job ci-ok"},
-		{"private-names-failed", 1, "completed with failure"},
 		{"required-job-cancelled", 1, "cancelled"},
 		{"required-job-failed", 1, "failure"},
 		{"required-job-no-conclusion", 3, "completed"},

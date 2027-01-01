@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/procchildren"
 	"github.com/sjawhar/legion/daemon/internal/memoryguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -391,7 +392,7 @@ func (r *controllerLiveRun) prepare() string {
 		return err.Error()
 	}
 	page := uint64(os.Getpagesize())
-	r.settings = memoryguard.ControllerDefaults()
+	r.settings = memoryguard.ControllerStart()
 	r.limit = limit
 	r.mark = controllerLiveShare(limit, r.settings.ActPercent)
 	r.hold = int(limit / 4 / page * page)
@@ -466,13 +467,12 @@ func (r *controllerLiveRun) startGeneration() string {
 	listener := listenForLauncher(r.t, token)
 	ctx, cancel := context.WithCancel(context.Background())
 	result := make(chan error, 1)
-	cfg := Config{
-		Connect: "tcp://" + listener.Addr().String(), Token: token, Sandbox: "legion-legion-controller",
-		Role: "controller", PodUID: "pod-live", PrivateDir: shortTempDir(r.t),
+	cfg := oneRole(r.t, Config{
+		Connect: "tcp://" + listener.Addr().String(), Sandbox: "legion-legion-controller", PodUID: "pod-live",
 		Stdout:    &controllerLiveLines{out: r.out, name: "stdout"},
 		Stderr:    &controllerLiveLines{out: r.out, name: "stderr", onLine: r.noteLine},
 		StopGrace: controllerLiveStopGrace,
-	}
+	}, "controller", token)
 	cfg.newMemoryGuard = func(guard memoryguard.Config) *memoryguard.Guard {
 		guard.Observe = r.watch.observe
 		sink := guard.Sink
@@ -3006,31 +3006,21 @@ func (r *issueLiveRun) issueLiveChild(parent int, exe, argument, pidFile string)
 	if err != nil {
 		return 0, err
 	}
-	tasks, err := filepath.Glob(filepath.Join(controllerLiveProc, strconv.Itoa(parent), "task", "*", "children"))
-	if err != nil || len(tasks) == 0 {
-		return 0, fmt.Errorf("no task children files for parent pid=%d: %v", parent, err)
+	children, err := procchildren.Of(parent)
+	if err != nil {
+		return 0, fmt.Errorf("the children of parent pid=%d: %w", parent, err)
 	}
 	groups := map[int][]int{}
-	for _, task := range tasks {
-		children, err := os.ReadFile(task)
+	for _, id := range children {
+		group, _, err := issueLiveThreadGroup(id)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
 		if err != nil {
 			return 0, err
 		}
-		for _, child := range strings.Fields(string(children)) {
-			id, err := strconv.Atoi(child)
-			if err != nil {
-				return 0, fmt.Errorf("%s holds child %q: %w", task, child, err)
-			}
-			group, _, err := issueLiveThreadGroup(id)
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-			if err != nil {
-				return 0, err
-			}
-			if !slices.Contains(groups[group], id) {
-				groups[group] = append(groups[group], id)
-			}
+		if !slices.Contains(groups[group], id) {
+			groups[group] = append(groups[group], id)
 		}
 	}
 	matched := map[int][]int{}

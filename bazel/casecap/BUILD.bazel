@@ -79,7 +79,8 @@ tool_harness_test(
     tools = ["bun"],
 )
 
-# Graph controls using the pinned TypeScript syntax tree reader.
+# Graph controls using the pinned TypeScript syntax tree reader; the flag tables held to the pinned
+# Bun's help and to bazel/bun/case-timeout.sh.
 tool_harness_test(
     name = "bun_timeouts_test",
     size = "small",
@@ -93,6 +94,35 @@ tool_harness_test(
         "bun_timeouts.py",
         "bun_timeouts_test.py",
         "graph.py",
+        "//:.bun-version",
+        "//bazel:bazel_patterns.py",
+        "//bazel:ratchet_moves.py",
+        "//bazel/bun:case-timeout.sh",
+        "//bazel/bun:typescript",
+    ],
+    env = {
+        "BUN_TIMEOUT_TYPESCRIPT_RUNFILE": "$(rlocationpath //bazel/bun:typescript)",
+    },
+    tools = [
+        "bun",
+        "git",
+        "node",
+    ],
+)
+
+tool_harness_test(
+    name = "bun_timeouts_moves_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel",
+        "casecap.bun_timeouts_moves_test",
+    ],
+    data = [
+        "bun-timeout-ast.cjs",
+        "bun_timeouts.py",
+        "bun_timeouts_moves_test.py",
+        "graph.py",
         "//bazel:bazel_patterns.py",
         "//bazel:ratchet_moves.py",
         "//bazel/bun:typescript",
@@ -103,5 +133,35 @@ tool_harness_test(
     tools = [
         "git",
         "node",
+    ],
+)
+
+# bazel/test-inventory.sh itself on a repository of one Bun target with a saved graph: it names the
+# target of a command that files_run does not judge.
+tool_harness_test(
+    name = "inventory_unjudged_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel",
+        "casecap.inventory_unjudged_test",
+    ],
+    data = [
+        "bun_timeouts.py",
+        "graph.py",
+        "inventory_unjudged_test.py",
+        "stale.py",
+        "//bazel:bazel_patterns.py",
+        "//bazel:ratchet_moves.py",
+        "//bazel:size_ratchet.py",
+        "//bazel:slow_tests.py",
+        "//bazel:test-inventory.sh",
+        "//bazel/go:go_build_tags.py",
+        "//bazel/go:go_name_lists.py",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "git",
+        "jq",
     ],
 )

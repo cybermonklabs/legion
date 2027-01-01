@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -29,7 +30,7 @@ func TestAStaleIndexPassKeepsTheTuplesAnotherWriterStatesOutOfAKeptBlock(t *test
 	requirement := "Every read is cached for a minute.\n"
 	versionOf := func(paragraph string) blockDoc {
 		markdown := requirement + paragraph
-		return blockDoc{markdown: markdown, blocks: []model.ArtifactBlock{
+		return blockDoc{markdown: markdown, blocks: []pmdoc.BlockOffset{
 			{ID: "r1", Type: "requirement", From: 0, To: len(requirement)},
 			{ID: "p1", Type: "paragraph", From: len(requirement), To: len(markdown)},
 		}}

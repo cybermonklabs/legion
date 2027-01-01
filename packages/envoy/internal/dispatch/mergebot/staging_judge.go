@@ -17,10 +17,51 @@ const (
 
 const StagingRunEvent = "push"
 
+const (
+	preparePackagesJob = "prepare-packages"
+	packagePartJob     = "package-part"
+)
+
+// StagingCIIndex returns the index of the native ci job, alone or with both
+// skipped package jobs, or -1 for any other layout. The caller judges ci itself.
+func StagingCIIndex(jobs []RunJob) int {
+	if len(jobs) == 1 && jobs[0].Name == CICheck {
+		return 0
+	}
+	if len(jobs) != 3 || jobs[0].HeadSHA == "" {
+		return -1
+	}
+	ci := -1
+	var prepare, part bool
+	for index, job := range jobs {
+		if job.HeadSHA != jobs[0].HeadSHA {
+			return -1
+		}
+		switch job.Name {
+		case CICheck:
+			ci = index
+			continue
+		case preparePackagesJob:
+			prepare = true
+		case packagePartJob:
+			part = true
+		default:
+			return -1
+		}
+		if job.Status != "completed" || !cievidence.Conclusion(job.Conclusion).RanNothing() || job.Steps != 0 {
+			return -1
+		}
+	}
+	if !prepare || !part {
+		return -1
+	}
+	return ci
+}
+
 func judgeRun(jobs []RunJob, head string) RunState {
 	verdict := VerdictJobName(
 		slices.ContainsFunc(jobs, func(j RunJob) bool { return j.Name == CIOKCheck }),
-		len(jobs) == 1 && jobs[0].Name == CICheck,
+		StagingCIIndex(jobs) >= 0,
 	)
 	if verdict == "" {
 		return RunIncomplete
@@ -30,8 +71,8 @@ func judgeRun(jobs []RunJob, head string) RunState {
 		if job.Status != "completed" {
 			return RunIncomplete
 		}
-		if job.Name == PrivateNamesCheck {
-			continue
+		if verdict == CIOKCheck && (job.Name == CICheck || job.Name == preparePackagesJob || job.Name == packagePartJob) {
+			return RunIncomplete
 		}
 		class := cievidence.Conclusion(job.Conclusion).Class()
 		switch class {
@@ -56,7 +97,7 @@ func judgeRun(jobs []RunJob, head string) RunState {
 }
 
 type causeCache struct {
-	failures map[runKey]RunFailures
+	failures map[stagingEvidenceKey]RunFailures
 	changes  map[headKey]MemberChange
 	change   func(context.Context, QueueEntry) (MemberChange, error)
 }
@@ -95,9 +136,9 @@ func (f RunFailures) StagingCause(changes []MemberChange, base []BaseFile) Cause
 
 func readRunFailures(ctx context.Context, reads CauseReads, repo string, run GroupRun, cache *causeCache) (RunFailures, error) {
 	if cache.failures == nil {
-		cache.failures = map[runKey]RunFailures{}
+		cache.failures = map[stagingEvidenceKey]RunFailures{}
 	}
-	key := runKey{run.ID, max(run.Attempt, 1)}
+	key := stagingEvidenceKey{run: runKey{run.ID, max(run.Attempt, 1)}, head: run.HeadSHA, base: run.BaseSHA}
 	failures, held := cache.failures[key]
 	if !held {
 		var err error
@@ -155,4 +196,9 @@ func causeMemberChanges(ctx context.Context, reads CauseReads, repo string, memb
 		changes = append(changes, change)
 	}
 	return changes, nil
+}
+
+type stagingEvidenceKey struct {
+	run        runKey
+	head, base string
 }

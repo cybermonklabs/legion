@@ -124,6 +124,41 @@ function withParagraphs(doc: Y.Doc, count: number): void {
   );
 }
 
+test("ProofDocument builds its editor once its connection has the whole document, not while the document still arrives", async () => {
+  const fake = fakeDocumentRuntime();
+  let builds = 0;
+  const counted: CreateEditor = (root, options) => {
+    builds += 1;
+    return createEditor(root, options);
+  };
+  const { callbacks, connections, view } = renderProofDocument({
+    fake: { ...fake, runtime: { ...fake.runtime, createEditor: counted } },
+  });
+
+  try {
+    await waitFor(() => expect(connections).toHaveLength(1));
+    const arriving = connections[0];
+    if (arriving === undefined) throw new Error("the document opened no connection");
+    withParagraphs(arriving.doc, 3);
+    await act(async () => {
+      callbacks[0]?.onAdmission(false);
+      callbacks[0]?.onStatus("connected");
+      await settle();
+    });
+    const article = within(view.container).getByRole("article");
+    expect(builds, "the editors built before the whole document is there").toBe(0);
+    expect(article.querySelectorAll(".ProseMirror")).toHaveLength(0);
+
+    act(() => callbacks[0]?.onSynced());
+    await waitFor(() => expect(article.getAttribute(DOCUMENT_DRAWN_ATTRIBUTE)).toBe("true"));
+    expect(builds, "the editors built once it is there").toBe(1);
+    expect(article.querySelectorAll(".ProseMirror")).toHaveLength(1);
+    expect(article.textContent).toContain("Paragraph 2.");
+  } finally {
+    view.unmount();
+  }
+});
+
 test("ProofDocument tears down an editor still building: the parent holds one editor, and the torn-down document takes no edit", async () => {
   const fake = fakeDocumentRuntime();
   const firstBatch = Promise.withResolvers<void>();
@@ -993,8 +1028,8 @@ test("a selection-bar action opens the margin composer for the mark and settles 
           from: 11,
           kind: "ask",
           markId: "m-11",
-          placement: null,
-          quote: "brown",
+          placement: "apart",
+          quote: "brown\nfox",
           to: 16,
         })
       );
@@ -1003,25 +1038,44 @@ test("a selection-bar action opens the margin composer for the mark and settles 
     if (ask === undefined) {
       throw new Error("The ask action did not return a promise.");
     }
-    expect(margin.current?.composes.get(artifact.id)?.open?.kind).toBe("ask");
+    const asked = margin.current?.composes.get(artifact.id)?.open;
+    expect(asked?.kind).toBe("ask");
+    expect(asked?.anchor).toEqual({
+      apart: true,
+      artifact: artifact.id,
+      mark_id: "m-11",
+      quote: "brown\nfox",
+    });
     act(() => margin.current?.cancelCompose(artifact.id, openCompose().seq));
     await expect(ask).rejects.toThrow("composer closed");
-
-    let unsupported: unknown;
-    try {
-      const outcome = onMarkAction({ kind: "resolve", markId: "m-9" });
-      if (outcome instanceof Promise) {
-        void outcome.catch(() => {});
-      }
-    } catch (error) {
-      unsupported = error;
-    }
-    expect(unsupported).toEqual(
-      new Error("Dispatch renders mark threads in the margin; popover action resolve cannot fire")
-    );
   } finally {
     view.unmount();
     createComment.mockRestore();
+  }
+});
+
+test("the caret of a comment on several cells goes back by its mark alone, and that of another comment by its place", async () => {
+  const fake = fakeDocumentRuntime({ text: "brown fox" });
+  const createEditor = fake.runtime.createEditor;
+  const placements: unknown[] = [];
+  fake.runtime.createEditor = async (root, options) => {
+    const handle = await createEditor(root, options);
+    handle.focusComment = ({ placement }) => void placements.push(placement);
+    return handle;
+  };
+  const { editors, margin, sync, view } = renderProofDocument({ fake });
+  const placement = { blockId: "b-1", prefix: "", readings: 1, suffix: " fox" };
+
+  try {
+    await sync();
+    await waitFor(() => expect(editors).toHaveLength(1));
+    const bridge = margin.current?.documentBridge;
+    const at = { artifact: artifact.id, mark_id: "m-9", quote: "brown" };
+    bridge?.focusComment?.({ ...at, apart: true });
+    bridge?.focusComment?.({ ...at, placement });
+    expect(placements).toEqual(["apart", placement]);
+  } finally {
+    view.unmount();
   }
 });
 
@@ -1547,7 +1601,7 @@ function runtimeWithBlocks(blockIds: readonly string[]): FakeDocumentRuntime {
 
 test("ProofDocument focuses the whole block a hash names short and replaces the address with it", async () => {
   const originalHash = window.location.hash;
-  window.history.replaceState(null, "", `#b-${SHORT_BLOCK}`);
+  window.history.replaceState({ idx: 3 }, "", `#b-${SHORT_BLOCK}`);
   const entries = window.history.length;
   const { editors, sync, view } = renderProofDocument({ fake: runtimeWithBlocks([WHOLE_BLOCK]) });
 
@@ -1556,6 +1610,7 @@ test("ProofDocument focuses the whole block a hash names short and replaces the 
     await waitFor(() => expect(editors[0]?.focusedBlocks).toEqual([WHOLE_BLOCK]));
     expect(window.location.hash).toBe(`#b-${WHOLE_BLOCK}`);
     expect(window.history.length).toBe(entries);
+    expect(window.history.state, "the router's own record of the entry").toEqual({ idx: 3 });
   } finally {
     window.history.replaceState(null, "", originalHash || "/");
     view.unmount();

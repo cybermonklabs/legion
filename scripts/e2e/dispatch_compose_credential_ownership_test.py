@@ -31,6 +31,7 @@ class DockerTransport:
         self.sequence = 0
         self.queries = []
         self.fail_psql = False
+        self.dispatch_template = "dispatch_shared_v1_0123456789abcdef_0123456789ab\n"
         self.uncertain_create = set()
         self.uncertain_volume = set()
         self.fail_start = set()
@@ -39,6 +40,8 @@ class DockerTransport:
         self.exec_error = None
         self.uncertain_stage = False
         self.fail_inspect = False
+        self.stop_leaves_running = False
+        self.stop_times_out = False
         self.fail_compose = False
         self.uncertain_compose = False
         self.fail_remove = set()
@@ -80,6 +83,8 @@ class DockerTransport:
             return self.compose(arguments[1:])
         if arguments[0] == "psql":
             self.queries.append((arguments, kwargs["env"]))
+            if "-At" in arguments:
+                return self.result(arguments, stdout=self.dispatch_template)
             return self.result(arguments, 2 if self.fail_psql else 0, stderr="psql: error: Connection refused\n" if self.fail_psql else "")
         return REAL_RUN(arguments, **kwargs)
 
@@ -131,8 +136,13 @@ class DockerTransport:
             value = self.find(arguments[-1])
             if value is None:
                 return self.result(arguments, 1, stderr="No such container\n")
-            value["State"]["Running"] = False
+            if self.stop_times_out:
+                raise subprocess.TimeoutExpired(arguments, 1)
+            if not self.stop_leaves_running:
+                value["State"]["Running"] = False
             return self.result(arguments)
+        if operation == "logs":
+            return self.result(arguments, int(self.find(arguments[-1]) is None))
         if operation == "rm":
             missing = False
             for reference in arguments[1:]:
@@ -144,6 +154,8 @@ class DockerTransport:
                     continue
                 if reference in self.fail_remove:
                     return self.result(arguments, 1, stderr="fixture removal failed\n")
+                if value["State"]["Running"] and "--force" not in arguments:
+                    return self.result(arguments, 1, stderr="cannot remove a running container\n")
                 if value["Name"].lstrip("/") == self.proof.stage:
                     self.stage_present_at_removal.append(Path(self.proof.stage_path).exists())
                 self.removed_containers.append(reference)
@@ -211,14 +223,16 @@ class DockerTransport:
                              "target": "/run/dispatch-nats", "read_only": True,
                              "bind": {"create_host_path": False}}],
             }}}))
-        name = self.proof.project + "-dispatch-1"
+        project = arguments[arguments.index("--project-name") + 1]
+        name = project + "-dispatch-1"
         if "up" in arguments:
-            overlay = json.loads(self.proof.image_file.read_text())
+            files = [arguments[index + 1] for index, argument in enumerate(arguments) if argument == "-f"]
+            overlay = json.loads(Path(files[-1]).read_text())
             labels = overlay["services"]["dispatch"].get("labels", {})
             if name not in self.containers:
                 self.container(name, labels)["State"]["Running"] = True
             for volume, settings in overlay.get("volumes", {}).items():
-                volume_name = settings.get("name", self.proof.project + "_" + volume)
+                volume_name = settings.get("name", project + "_" + volume)
                 if not settings.get("external"):
                     self.volumes.setdefault(volume_name, {"Name": volume_name, "Labels": settings.get("labels", {})})
             if self.uncertain_compose:
@@ -243,7 +257,7 @@ class CredentialOwnershipTest(unittest.TestCase):
             "TEST_TMPDIR": str(self.root), "TEST_SRCDIR": str(self.root),
             "TEST_UNDECLARED_OUTPUTS_DIR": str(self.root / "outputs"),
             "LEGION_TEST_DISPATCH_IMAGE": "dispatch-fixture", "LEGION_TEST_PG_DSN": self.server_url,
-            "LEGION_TEST_BUSYBOX_IMAGE": "busybox-fixture", "LEGION_CALLOUT_BIN": str(self.root),
+            "LEGION_CALLOUT_BIN": str(self.root),
             "DOCKER_COMPOSE_2_40_3": str(self.root / "compose"),
             "PATH": str(self.root) + os.pathsep + os.environ["PATH"],
         }).start()
@@ -262,7 +276,6 @@ class CredentialOwnershipTest(unittest.TestCase):
         self.proof.listener_token_file = self.proof.stage_parent + "/listener-identity/token"
         self.proof.issuer = "issuer-fixture"
         self.proof.dispatch_image = "dispatch-fixture"
-        self.proof.busybox_image = "busybox-fixture"
         self.proof.binary_directory = self.root
         self.cleaned = False
         self.addCleanup(self.cleanup)
@@ -278,14 +291,19 @@ class CredentialOwnershipTest(unittest.TestCase):
             yield
         self.assertEqual(str(raised.exception), reason)
 
+    def hold(self, chain):
+        mock.patch.object(self.proof, chain, side_effect=lambda: self.proof.until("the other chain", lambda: None)).start()
+
     def prepare_until_databases(self):
         self.backend.fail_psql = True
-        with self.refused("creating run-owned databases exited with status 2"):
+        self.hold("provision_nats_store")
+        with self.refused("the Dispatch inputs chain failed: creating run-owned databases exited with status 2"):
             self.proof.prepare()
 
     def configure_compose(self):
         self.prepare_until_databases()
-        self.proof.dispatch_dsn = "postgres://postgres:synthetic@127.0.0.1:5432/dispatch"
+        for start in self.proof.starts:
+            start.dsn = "postgres://postgres:synthetic@127.0.0.1:5432/" + start.database
         self.proof.nats_url = "nats://127.0.0.1:4222"
 
     def test_docker_and_compose_run_under_the_bounded_supervisor(self):
@@ -315,20 +333,53 @@ class CredentialOwnershipTest(unittest.TestCase):
         name = self.proof.nats_volume
         foreign = {"Name": name, "Labels": {"foreign": "sentinel"}}
         self.backend.volumes[name] = foreign
-        with self.refused("the requested volume belongs to another run"):
+        self.hold("prepare_dispatch_inputs")
+        with self.refused("the NATS store chain failed: the requested volume belongs to another run"):
             self.proof.prepare()
         self.cleanup()
         self.assertIs(self.backend.volumes.get(name), foreign)
 
     def test_acquired_volumes_are_removed(self):
         self.prepare_until_databases()
-        self.assertIn(self.proof.nats_volume, self.backend.volumes)
+        self.assertIn(self.proof.unset.volume, self.backend.volumes)
+        self.assertIn(self.proof.admitted.volume, self.backend.volumes)
         self.cleanup()
         self.assertEqual(self.backend.volumes, {})
 
+    def test_delayed_container_removal_allows_owned_volume_and_staging_cleanup(self):
+        volume = self.proof.nats_volume
+        self.proof.create_volume(volume)
+        container = self.proof.create("nats", "fixture", "--mount", f"type=volume,source={volume},target=/data")
+        self.proof.start(container)
+        self.proof.stage_tokens()
+        identity = self.proof.container_ids[container]
+        clock = self.proof.started + 36
+
+        def run(arguments, **kwargs):
+            nonlocal clock
+            if arguments[:4] == ["docker", "rm", "--force", "--volumes"] and identity in arguments:
+                delay = 3
+                timeout = kwargs["timeout"]
+                clock += min(delay, timeout)
+                if timeout < delay:
+                    raise subprocess.TimeoutExpired(arguments, timeout)
+            if arguments[:3] == ["docker", "volume", "rm"] and volume in arguments and container in self.backend.containers:
+                return self.backend.result(arguments, 1, stderr="volume is in use\n")
+            return self.backend.run(arguments, **kwargs)
+
+        with mock.patch.object(LIVE.time, "monotonic", side_effect=lambda: clock), \
+                mock.patch.object(LIVE.subprocess, "run", side_effect=run):
+            self.cleanup()
+
+        self.assertEqual(self.proof.cleanup_errors, [])
+        self.assertEqual(self.backend.containers, {})
+        self.assertEqual(self.backend.volumes, {})
+        self.assertFalse(Path(self.proof.stage_path).exists())
+
     def test_uncertain_volume_acquisition_reconciles_marker(self):
         self.backend.uncertain_volume.add(self.proof.nats_volume)
-        with self.refused("creating a run-owned volume exceeded the remaining budget"):
+        self.hold("prepare_dispatch_inputs")
+        with self.refused("the NATS store chain failed: creating a run-owned volume exceeded the remaining budget"):
             self.proof.prepare()
         self.assertIn(self.proof.nats_volume, self.backend.volumes)
         self.cleanup()
@@ -336,7 +387,8 @@ class CredentialOwnershipTest(unittest.TestCase):
 
     def test_unavailable_uncertain_volume_ownership_preserves_volume(self):
         self.backend.uncertain_volume.add(self.proof.nats_volume)
-        with self.refused("creating a run-owned volume exceeded the remaining budget"):
+        self.hold("prepare_dispatch_inputs")
+        with self.refused("the NATS store chain failed: creating a run-owned volume exceeded the remaining budget"):
             self.proof.prepare()
         self.backend.fail_inspect = True
         self.cleanup()
@@ -571,19 +623,19 @@ class CredentialOwnershipTest(unittest.TestCase):
 
     def test_conflicting_compose_container_survives_cleanup(self):
         self.configure_compose()
-        name = self.proof.project + "-dispatch-1"
-        foreign = self.backend.container(name, {"com.docker.compose.project": self.proof.project})
+        name = self.proof.admitted.container
+        foreign = self.backend.container(name, {"com.docker.compose.project": self.proof.admitted.project})
         with self.refused("the Compose container name already exists"):
-            self.proof.start_dispatch("admitted", self.proof.token_directory)
+            self.proof.start_dispatch(self.proof.admitted)
         self.cleanup()
         self.assertIs(self.backend.containers.get(name), foreign)
 
     def test_partially_started_compose_container_is_removed_by_id(self):
         self.configure_compose()
         self.backend.fail_compose = True
-        name = self.proof.project + "-dispatch-1"
+        name = self.proof.admitted.container
         with self.refused("Compose Dispatch failed to start (admitted)"):
-            self.proof.start_dispatch("admitted", self.proof.token_directory)
+            self.proof.start_dispatch(self.proof.admitted)
         identity = self.backend.containers[name]["Id"]
         self.cleanup()
         self.assertNotIn(name, self.backend.containers)
@@ -593,9 +645,9 @@ class CredentialOwnershipTest(unittest.TestCase):
     def test_uncertain_compose_acquisition_is_removed_by_id(self):
         self.configure_compose()
         self.backend.uncertain_compose = True
-        name = self.proof.project + "-dispatch-1"
+        name = self.proof.admitted.container
         with self.refused("starting production Compose Dispatch exceeded the remaining budget"):
-            self.proof.start_dispatch("admitted", self.proof.token_directory)
+            self.proof.start_dispatch(self.proof.admitted)
         identity = self.backend.containers[name]["Id"]
         self.cleanup()
         self.assertNotIn(name, self.backend.containers)
@@ -604,64 +656,143 @@ class CredentialOwnershipTest(unittest.TestCase):
 
     def test_confirmed_compose_container_is_removed_when_only_inspect_fails(self):
         self.configure_compose()
-        name, _ = self.proof.start_dispatch("admitted", self.proof.token_directory)
+        self.proof.start_dispatch(self.proof.admitted)
+        name = self.proof.admitted.container
         identity = self.proof.container_ids[name]
         self.backend.fail_inspect = True
         self.cleanup()
         self.assertNotIn(name, self.backend.containers)
         self.assertIn(identity, self.backend.removed_containers)
         self.assertTrue(self.proof.cleanup_errors)
-        self.assertIn(self.proof.dispatch_volume, self.backend.volumes)
+        self.assertIn(self.proof.admitted.volume, self.backend.volumes)
 
     def test_unreadable_uncertain_compose_container_is_preserved(self):
         self.configure_compose()
         self.backend.uncertain_compose = True
-        name = self.proof.project + "-dispatch-1"
+        name = self.proof.admitted.container
         with self.refused("starting production Compose Dispatch exceeded the remaining budget"):
-            self.proof.start_dispatch("admitted", self.proof.token_directory)
+            self.proof.start_dispatch(self.proof.admitted)
         self.backend.fail_inspect = True
         self.cleanup()
         self.assertIn(name, self.backend.containers)
         self.assertNotIn(name, self.proof.container_ids)
         self.assertTrue(self.proof.cleanup_errors)
 
-    def test_sequential_compose_starts_remove_only_owned_ids(self):
+    def test_both_compose_starts_have_their_own_project_volume_and_database_and_remove_only_owned_ids(self):
         self.configure_compose()
         foreign_name = self.proof.project + "-orphan"
         foreign = self.backend.container(foreign_name, {"com.docker.compose.project": self.proof.project})
-        first, _ = self.proof.start_dispatch("admitted", self.proof.token_directory)
-        first_id = self.backend.containers[first]["Id"]
-        self.proof.stop_dispatch("admitted")
-        self.assertNotIn(first, self.backend.containers)
-        second, _ = self.proof.start_dispatch("unset-directory", "")
-        second_id = self.backend.containers[second]["Id"]
+        unset, admitted = self.proof.unset, self.proof.admitted
+        self.proof.start_dispatch(unset)
+        self.proof.start_dispatch(admitted)
+        self.assertEqual(len({start.project for start in (unset, admitted)}), 2)
+        self.assertEqual(len({start.volume for start in (unset, admitted)}), 2)
+        self.assertEqual(len({start.database for start in (unset, admitted)}), 2)
+        self.assertEqual(len({start.url for start in (unset, admitted)}), 2)
+        unset_id = self.backend.containers[unset.container]["Id"]
+        admitted_id = self.backend.containers[admitted.container]["Id"]
+        self.proof.stop_dispatch(admitted)
+        self.assertNotIn(admitted.container, self.backend.containers)
+        self.assertTrue(self.backend.containers[unset.container]["State"]["Running"])
         self.cleanup()
-        self.assertNotEqual(first_id, second_id)
-        self.assertIn(first_id, self.backend.removed_containers)
-        self.assertIn(second_id, self.backend.removed_containers)
+        self.assertEqual(self.proof.cleanup_errors, [])
+        self.assertIn(admitted_id, self.backend.removed_containers)
+        self.assertIn(unset_id, self.backend.removed_containers)
         self.assertIs(self.backend.containers.get(foreign_name), foreign)
+        self.assertEqual(self.backend.volumes, {})
 
-    def test_databases_are_created_with_the_password_only_in_the_environment(self):
+    def test_stop_refuses_removal_while_owned_dispatch_is_running(self):
+        self.configure_compose()
+        self.proof.start_dispatch(self.proof.admitted)
+        name = self.proof.admitted.container
+        identity = self.proof.container_ids[name]
+        self.backend.stop_leaves_running = True
+
+        with self.refused("removing owned Compose Dispatch exited with status 1"):
+            self.proof.stop_dispatch(self.proof.admitted)
+
+        self.assertTrue(self.backend.containers[name]["State"]["Running"])
+        self.assertEqual(self.proof.container_ids[name], identity)
+        self.cleanup()
+        self.assertNotIn(name, self.backend.containers)
+        self.assertEqual(self.backend.removed_containers, [identity])
+
+    def test_expired_stop_budget_preserves_owned_dispatch_for_cleanup(self):
+        self.configure_compose()
+        self.proof.start_dispatch(self.proof.admitted)
+        name = self.proof.admitted.container
+        identity = self.proof.container_ids[name]
+        with mock.patch.object(LIVE.time, "monotonic", return_value=self.proof.deadline):
+            with self.refused("the bounded live-proof budget expired"):
+                self.proof.stop_dispatch(self.proof.admitted)
+        self.assertTrue(self.backend.containers[name]["State"]["Running"])
+        self.assertEqual(self.proof.container_ids[name], identity)
+        self.cleanup()
+        self.assertNotIn(name, self.backend.containers)
+        self.assertEqual(self.proof.cleanup_errors, [])
+
+    def test_timed_out_stop_preserves_owned_dispatch_for_cleanup(self):
+        self.configure_compose()
+        self.proof.start_dispatch(self.proof.admitted)
+        name = self.proof.admitted.container
+        identity = self.proof.container_ids[name]
+        foreign_name = self.proof.project + "-unowned"
+        foreign = self.backend.container(foreign_name, {"com.docker.compose.project": self.proof.project})
+        foreign["State"]["Running"] = True
+        self.backend.stop_times_out = True
+
+        with self.refused("stopping owned Compose Dispatch exceeded the remaining budget"):
+            self.proof.stop_dispatch(self.proof.admitted)
+
+        self.assertEqual(self.proof.container_ids[name], identity)
+        self.assertTrue(self.backend.containers[name]["State"]["Running"])
+        self.assertNotIn("stopped-admitted", self.proof.summaries)
+        self.cleanup()
+        self.assertNotIn(name, self.backend.containers)
+        self.assertEqual(self.backend.removed_containers, [identity])
+        self.assertIs(self.backend.containers.get(foreign_name), foreign)
+        self.assertTrue(foreign["State"]["Running"])
+        self.assertEqual(self.proof.cleanup_errors, [])
+
+    def test_databases_clone_each_dispatch_start_and_keep_the_password_in_the_environment(self):
         self.prepare_until_databases()
         self.backend.fail_psql = False
         self.proof.create_databases()
-        arguments, environment = self.backend.queries[-1]
-        broker, dispatch = ("dcc_" + owner + "_" + self.proof.run_id for owner in ("broker", "dispatch"))
+        lookup, (arguments, environment) = self.backend.queries[-2:]
+        broker, unset, admitted = ("dcc_" + owner + "_" + self.proof.run_id for owner in ("broker", "unset_directory", "admitted"))
         self.assertEqual(
             [value for option, value in zip(arguments, arguments[1:]) if option == "-c"],
-            ['CREATE DATABASE "' + broker + '"', 'CREATE DATABASE "' + dispatch + '"'],
+            [
+                'CREATE DATABASE "' + broker + '"',
+                'CREATE DATABASE "' + unset + '" TEMPLATE "dispatch_shared_v1_0123456789abcdef_0123456789ab" STRATEGY FILE_COPY',
+                'CREATE DATABASE "' + admitted + '" TEMPLATE "dispatch_shared_v1_0123456789abcdef_0123456789ab" STRATEGY FILE_COPY',
+            ],
         )
-        self.assertIn(self.server_url.replace(":ci@", "@"), arguments)
-        self.assertFalse([argument for argument in arguments if argument == "ci" or ":ci@" in argument])
-        self.assertEqual(environment["PGPASSWORD"], "ci")
+        for command, command_env in (lookup, (arguments, environment)):
+            self.assertIn(self.server_url.replace(":ci@", "@"), command)
+            self.assertFalse([argument for argument in command if argument == "ci" or ":ci@" in argument])
+            self.assertEqual(command_env["PGPASSWORD"], "ci")
         self.assertEqual(self.proof.broker_dsn, self.server_url.replace("/postgres?", "/" + broker + "?"))
-        self.assertEqual(
-            self.proof.dispatch_dsn,
-            self.server_url.replace("/postgres?", "/" + dispatch + "?") + "&application_name=credential-proof$DCC_LITERAL",
-        )
+        for start, database in ((self.proof.unset, unset), (self.proof.admitted, admitted)):
+            self.assertEqual(
+                start.dsn,
+                self.server_url.replace("/postgres?", "/" + database + "?") + "&application_name=credential-proof$DCC_LITERAL",
+            )
+
+    def test_missing_or_ambiguous_snapshot_refuses_before_database_creation(self):
+        self.prepare_until_databases()
+        self.backend.fail_psql = False
+        for output in ("", self.backend.dispatch_template * 2, "not-a-prepared-template\n"):
+            with self.subTest(output=output):
+                self.backend.dispatch_template = output
+                self.backend.queries.clear()
+                with self.refused("PostgreSQL has no unique prepared Dispatch template"):
+                    self.proof.create_databases()
+                self.assertEqual(len(self.backend.queries), 1)
+                self.assertIn("-At", self.backend.queries[0][0])
 
     def test_recorded_runtime_error_is_kept_when_docker_cannot_run_a_command_in_dispatch(self):
-        name = self.proof.project + "-dispatch-1"
+        name = self.proof.admitted.container
         container = self.backend.container(name)
         container["State"]["Running"] = True
         container["Config"].update(User="envoy", Entrypoint=["/entrypoint"])
@@ -674,8 +805,9 @@ class CredentialOwnershipTest(unittest.TestCase):
             )
         ]
         self.backend.exec_error = RECORDED_EXEC_ERROR
+        self.proof.admitted.rendered = {"entrypoint": ["/entrypoint"]}
         with self.refused("running a command in Dispatch's container exited with status 128"):
-            self.proof.check_runtime(name, {"entrypoint": ["/entrypoint"]}, "admitted", True)
+            self.proof.check_runtime(self.proof.admitted)
         self.assertEqual((self.proof.evidence / "command-failure.log").read_text(encoding="utf-8"), RECORDED_EXEC_ERROR)
         self.assertEqual(
             [command for command in self.backend.commands if command[0] == "exec"],

@@ -39,7 +39,7 @@ async function handOnTo(container: HTMLElement, person: string) {
   await user.click(await within(container).findByRole("button", { name: "More actions" }));
   const page = within(document.body);
   await user.click(await page.findByRole("menuitem", { name: /^Hand this question to/ }));
-  const pick = await page.findByRole("button", { name: person });
+  const pick = await page.findByRole("option", { name: person });
   jest.useFakeTimers();
   await userOnFakeClock().click(pick);
 }
@@ -207,9 +207,13 @@ function nextQuestion(overrides: Partial<Ask> = {}): Ask {
 }
 
 async function retryTheRefusal() {
-  await userOnFakeClock().click(
-    within(screen.getByRole("alert")).getByRole("button", { name: "Retry" })
-  );
+  await userOnFakeClock().pointer([
+    {
+      coords: { clientX: 300, clientY: 200 },
+      keys: "[MouseLeft]",
+      target: within(screen.getByRole("alert")).getByRole("button", { name: "Retry" }),
+    },
+  ]);
   await tick(1_000);
 }
 

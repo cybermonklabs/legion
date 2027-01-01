@@ -56,28 +56,32 @@ Green creates a disposable App key for only scratch Dispatch and passes it throu
 ## The scenarios
 
 - `two-merges`: `left` and `right` have no plan dependency on one another.
-  Each independently changes one file, gets reviewed and merges its own pull request into the repository's default branch.
+  Each is an `implementer` task with `merges="true"` that independently changes one file, and `left-review` and `right-review`, `reviewer` tasks that each need and attest one of them, review it before it merges its own pull request into the repository's default branch.
   The fixture keeps the right implementation step open until left merges and Dispatch records the start of `follow`.
-  `follow` needs only `left`; after left merges, it reads left's delivered file without writing a commit or opening a pull request.
+  `follow` is a `follow-check` task (the plan's `plan_role`) with `merges="false"` that needs only `left`; after left merges, it reads left's delivered file without writing a commit or opening a pull request.
+  Dispatch's steps read names each merge and retro run by the generated task it serves, `generated/<role>/<generation>/<block_id>`, whose block id ends `#<task>@<version>`; the driver and the judge read the task from it.
   `--expect refused` passes when the real architect's `register_plan` refuses the two merging tasks and no plan is selected.
+  It is the control of a release that refuses two merging tasks, which predates the task model and reads only positional plans, so its plan gives the same work in positional form (`left` and `right` each `implementer reviewer` with `merges`, and `follow` `follow-check`).
   [`lib/plan-answer.ts`](lib/plan-answer.md) reads the result of the architect's own tool call.
   In `--expect two-merges`, the driver then signals and reaps only the original daemon process.
   It reuses the same binary, configuration, Postgres database, NATS JetStream and Envoy listener.
   The port keeper holds the same daemon socket throughout.
   The driver releases the right implementation handoff only after the new process owns that socket and answers `/healthz`.
   [`several-merges-judge.ts`](several-merges-judge.md) confirms the two merges, the dependent start, the restart, the required checks and the automatic close.
+  It reads the panes' Oh My Pi session files under the profile's `agent/sessions` to learn when the right worker began, since a step's `started_at` is the time of its grant.
   The driver also runs the judge with one merge omitted from the same evidence and requires it to reject the result for seeing one merge.
   The run notes the daemon's writes as [`daemon-writes.ts`](daemon-writes.md) counts them, and judges nothing by them.
 
 - `counter-control`: [the counter's controls on the live rig](daemon-writes.md#controls).
   The idle issue shows the difference between no observation and observed zero.
-  A separate issue supplies a disposable pull request for the role and daemon review writes;
+  A separate issue supplies a disposable pull request for the role and daemon review writes, on a source whose `legion` tool still has `submit_review`;
   a source without the daemon review route uses its branch creation on admission instead.
+  A source of the task model has neither: its run shows UNKNOWN and ZERO, then fails `control-positive` as UNKNOWN, since it counted no daemon write.
 
 - `tree-stop`: a person's move of a child out from under a root, followed by the late first delivery of the event that first put it there, must leave the child out of that root's stop.
   [The tree-stop scenario](#the-tree-stop-scenario) says how the run shows it.
 
-In `two-merges` and the review control, the plan is the issue's document `plan-md`, version 1, and the deployment's `instructions` tell the architect to register it unchanged.
+In `two-merges` and the review control, the plan is the issue's document `plan-md`, version 1: in task form for `--expect two-merges`, and in positional form for `--expect refused` and the review control; the deployment's `instructions` tell the architect to register it unchanged.
 The design gate is off, so `register_gate` opens the issue's work at once.
 The driver fails when the relay has ended before a runner call or ends while the runner waits, with the relay's last line.
 `two-merges` also fails if the architect's claim fails before its plan answer.

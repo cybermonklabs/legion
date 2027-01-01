@@ -98,7 +98,7 @@ func (r *WindowReconcile) readWindowQueue(ctx context.Context, repo windowRepo, 
 			} `json:"repository"`
 		}
 		started, err := r.query(ctx, repo, `query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){nameWithOwner isPrivate defaultBranchRef{name target{oid}} mergeQueue{entries(first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{headCommit{oid} position state pullRequest{number headRefOid}}}}}rateLimit{cost}}`,
-			map[string]any{"owner": repo.owner, "name": repo.name, "cursor": cursor}, &data, cost)
+			windowPageVariables{Owner: repo.owner, Name: repo.name, Cursor: cursor}, &data, cost)
 		if err != nil {
 			return read, err
 		}
@@ -238,7 +238,7 @@ func (r *WindowReconcile) readWindowQueue(ctx context.Context, repo windowRepo, 
 		repo.full, read.started, windowReplayHorizon); err != nil {
 		return read, err
 	}
-	if err := recordWindowQueue(ctx, tx, repo.full, read.started, recorded); err != nil {
+	if err := carryAgainstHeld(ctx, tx, repo.full, recorded); err != nil {
 		return read, err
 	}
 	if err := recordQueueRead(ctx, tx, repo.full, read.started, recorded); err != nil {
@@ -256,9 +256,11 @@ type windowQueueEntry struct {
 	AgainstHeld bool   `json:"against_held,omitempty"`
 }
 
-func recordWindowQueue(ctx context.Context, tx pgx.Tx, repo string, started time.Time, entries []windowQueueEntry) error {
+const newestWindowQueue = `select read_at, entries from merge_bot_queue_reads where repo = $1 and entries is not null order by read_at desc limit 1`
+
+func carryAgainstHeld(ctx context.Context, tx pgx.Tx, repo string, entries []windowQueueEntry) error {
 	var last []windowQueueEntry
-	if err := tx.QueryRow(ctx, `select entries from merge_window_queues where repo = $1`, repo).Scan(&last); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	if err := tx.QueryRow(ctx, newestWindowQueue, repo).Scan(nil, &last); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
 	var found []int
@@ -277,7 +279,9 @@ func recordWindowQueue(ctx context.Context, tx pgx.Tx, repo string, started time
 	if len(found) > 0 {
 		rows, err := tx.Query(ctx, `
 			select head_sha from merge_window_verdicts
-			where repo = $1 and conclusion = 'failure' and head_sha = any($2::text[])`, repo, heads)
+			where repo = $1 and conclusion = 'failure' and head_sha = any($2::text[])
+				and not starts_with(title, 'Not judged:')
+				and not starts_with(title, 'Could not judge')`, repo, heads)
 		if err != nil {
 			return err
 		}
@@ -291,10 +295,7 @@ func recordWindowQueue(ctx context.Context, tx pgx.Tx, repo string, started time
 			}
 		}
 	}
-	_, err := tx.Exec(ctx, `
-		insert into merge_window_queues (repo, read_at, entries) values ($1, $2, $3)
-		on conflict (repo) do update set read_at = excluded.read_at, entries = excluded.entries`, repo, started, entries)
-	return err
+	return nil
 }
 
 type windowQueueReadGroup struct {
@@ -323,8 +324,8 @@ func recordQueueRead(ctx context.Context, tx pgx.Tx, repo string, started time.T
 		groups[k].Entries = append(groups[k].Entries, windowQueueReadEntry{Number: entry.Number, Head: entry.Head, Position: entry.Position})
 	}
 	if _, err := tx.Exec(ctx, `
-		insert into merge_bot_queue_reads (repo, read_at, groups) values ($1, $2, $3)
-		on conflict (repo, read_at) do update set groups = excluded.groups`, repo, started, groups); err != nil {
+		insert into merge_bot_queue_reads (repo, read_at, groups, entries) values ($1, $2, $3, $4)
+		on conflict (repo, read_at) do update set groups = excluded.groups, entries = excluded.entries`, repo, started, groups, entries); err != nil {
 		return err
 	}
 	_, err := tx.Exec(ctx, `delete from merge_bot_queue_reads where repo = $1 and read_at < $2::timestamptz - $3::interval`,

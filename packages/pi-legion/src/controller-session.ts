@@ -13,9 +13,9 @@ import {
   type StateReader,
 } from "@legion/pi-shared/daemon-client";
 import {
+  claimAgainReason,
   claimRoleAgainOnBusy,
   claimStandsWithoutHandover,
-  listenerAskedToClaimAgain,
   roleClaimWords,
 } from "@legion/pi-shared/legion-claim-core";
 import type { CommandContext, PiApi, SessionContext } from "@legion/pi-shared/pi-types";
@@ -268,12 +268,13 @@ export function createControllerSession(
     };
     try {
       await claimRoleAgainOnBusy(
-        () =>
+        (retryState) =>
           claimEnvoyRole(
             sessionID,
             registration.claimToken,
             envoyContext,
-            registration.replaces
+            registration.replaces,
+            retryState
           ).catch(heardStop),
         roleClaimWords(registration.claimToken),
         supervised && startedBy === "daemon"
@@ -303,7 +304,7 @@ export function createControllerSession(
         claimWidget.clear();
         claimWidget = undefined;
       }
-      if (error instanceof Error && listenerAskedToClaimAgain(error)) {
+      if (error instanceof Error && claimAgainReason(error) !== undefined) {
         const gaveUp = claimStandsWithoutHandover(error)
           ? new Error(
               `this controller holds its Envoy role ${registration.claimToken}; only the handover of the session it replaces is missing, still not recorded after ${CONTROLLER_CLAIM_BUSY_ATTEMPTS} claims: ${messageFor(error)}`,
