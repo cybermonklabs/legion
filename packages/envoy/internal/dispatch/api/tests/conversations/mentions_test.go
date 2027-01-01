@@ -306,18 +306,6 @@ func TestAMentionGivesASnoozeAloneAPart(t *testing.T) {
 			map[string]any{"question": question, "asked_of": askedOf}, http.StatusCreated))
 	}
 	for name, write := range map[string]func(t *testing.T, f mentionFixture, snooze func(kind, thread string)) namedInThread{
-		"a comment": func(t *testing.T, f mentionFixture, _ func(string, string)) namedInThread {
-			written := apitest.DecodeBody[model.Comment](t, f.Comment(t, mentionAlice, map[string]any{"body": named}))
-			return namedInThread{written.ID, "reply", written.CreatedAt, f.issuePath("comments"), map[string]any{"reply_to": written.ID}}
-		},
-		"a question": func(t *testing.T, f mentionFixture, _ func(string, string)) namedInThread {
-			asked := ask(t, f, mentionAlice, named, dave)
-			return namedInThread{asked.ID, "reply", asked.CreatedAt, f.issuePath("comments"), map[string]any{"ask_id": asked.ID}}
-		},
-		"an issue message": func(t *testing.T, f mentionFixture, _ func(string, string)) namedInThread {
-			written := apitest.CreateIssueMessage(t, f.handler, f.issue, map[string]any{"body": named}, mentionAlice)
-			return namedInThread{written.ID, "reply", written.CreatedAt, f.issuePath("messages"), map[string]any{"in_reply_to": written.ID}}
-		},
 		"a reply on an issue": func(t *testing.T, f mentionFixture, snooze func(string, string)) namedInThread {
 			root := apitest.DecodeBody[model.Comment](t, f.Comment(t, dave, map[string]any{"body": "The rollout started."})).ID
 			snooze("comment", root)

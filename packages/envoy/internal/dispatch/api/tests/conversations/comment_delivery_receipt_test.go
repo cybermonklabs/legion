@@ -468,7 +468,12 @@ func TestTheReceiptOfAReplyStaysTheOnlyOneWhenAnEarlierReleaseSettlesItsSend(t *
 			})
 			handler, database = testserver.NewTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
 			id := postTo(t, handler, post.kind, "Answered before the send returned")
-			intents := testserver.AwaitIntentsSettled(t, database, id)
+			testserver.AwaitIntentsSettled(t, database, id)
+			testwait.Until(t, "the earlier release to settle its send", func() (int32, bool) {
+				sends := settled.Load()
+				return sends, sends > 0
+			})
+			intents := testserver.IntentsOf(t, database, id)
 			if settled.Load() != 1 || len(intents) != 1 || intents[0].State != model.IntentSent {
 				t.Fatalf("the earlier release settled %d sends and the intents read %+v, want one intent, sent", settled.Load(), intents)
 			}

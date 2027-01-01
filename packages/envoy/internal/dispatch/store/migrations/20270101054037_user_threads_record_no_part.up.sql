@@ -1,6 +1,6 @@
--- A row of user_threads without read_through is a person's snooze of a question and nothing more: the person neither
--- wrote in the thread nor was mentioned there, so a reply is no news to them. The reply leaves that row as it is. A
--- write of the person's own still gives it a read_through, and the replies after that write mark it unread.
+-- A row of user_threads without read_through is a person's snooze of a question and nothing more: it gives the person
+-- no part in the thread, so a reply is no news to them, and the reply leaves that row as it is. A write of the person's
+-- own still gives it a read_through, and the replies after that write mark it unread.
 create or replace function public.user_threads_record(
   p_thread uuid, p_kind text, p_author_kind text, p_author_id text, p_at timestamptz,
   p_write uuid, p_reply boolean, p_issue text, p_artifact uuid

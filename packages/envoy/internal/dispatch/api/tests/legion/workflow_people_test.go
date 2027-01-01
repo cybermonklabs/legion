@@ -36,22 +36,26 @@ func TestWorkflowPeopleLeaveOutAPersonWhoOnlySnoozed(t *testing.T) {
 	issue := tour.Issue(t)
 	storetest.LetThreadRowsLackAPart(t, tour.Database)
 	root := apitest.CreateThreadComment(t, tour.Handler, issue.Key, map[string]any{"body": "Which canary gets it?"}, "alice").ID
-	storetest.PlantSnoozeAlone(t, tour.Database, "bob", "comment", root)
+	apitest.SeedPeople(t, tour.Database, apitest.MentionBob)
+	storetest.PlantSnoozeAlone(t, tour.Database, apitest.MentionBob, "comment", root)
 	session := testserver.PeopleSession(t, tour, issue, apitest.TourSession)
-	apitest.WantStatus(t, "the session's reply", testserver.PeopleRequest(t, tour, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", session, map[string]any{
-		"body": "The first one.", "reply_to": root, "actor": map[string]string{"kind": "session", "id": apitest.TourSession},
-	}), http.StatusCreated)
-	resp := apitest.WantStatus(t, "read the issue's workflow", testserver.PeopleRequest(t, tour, http.MethodGet,
-		"/api/v2/issues/"+issue.Key+"/workflow", testserver.TourPerson("alice"), nil), http.StatusOK)
-	var owed []string
-	for _, notice := range apitest.DecodeBody[legion.IssueWorkflowReadForTest](t, resp).People.Notices {
-		if notice.Kind == "thread" && notice.ID == root {
-			owed = append(owed, notice.Recipient)
+	requireOwed := func(body string, want map[string]bool) {
+		t.Helper()
+		apitest.WantStatus(t, "the session's reply", testserver.PeopleRequest(t, tour, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", session, map[string]any{
+			"body": body, "reply_to": root, "actor": map[string]string{"kind": "session", "id": apitest.TourSession},
+		}), http.StatusCreated)
+		for login, owed := range want {
+			got := false
+			for _, notice := range testserver.ReadPeopleSnapshot(t, tour, issue, testserver.TourPerson(login)).People.Notices {
+				got = got || notice.ID == root && notice.Recipient == "user:"+login
+			}
+			if got != owed {
+				t.Errorf("the reply %q is owed to %s: %t, want %t", body, login, got, owed)
+			}
 		}
 	}
-	if !slices.Equal(owed, []string{"user:alice"}) {
-		t.Errorf("the session's reply is owed to %v, want alice alone", owed)
-	}
+	requireOwed("The first one.", map[string]bool{"alice": true, apitest.MentionBob: false})
+	requireOwed("The second one, "+apitest.BobLink+".", map[string]bool{"alice": true, apitest.MentionBob: true})
 }
 
 func TestWorkflowPeopleKeepsAnsweredWaitWhileAnotherAskOpens(t *testing.T) {

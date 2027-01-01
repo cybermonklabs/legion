@@ -3,6 +3,7 @@
 package inbox_test
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -97,6 +98,7 @@ func TestAReplyAfterASnoozeAloneChangesNoInbox(t *testing.T) {
 
 type partlessRig struct {
 	seenRig
+	threadsOn               string
 	snoozed, commented      string
 	unread, read, dismissed string
 	dismissedAt             time.Time
@@ -107,6 +109,7 @@ func newPartlessRig(t *testing.T, limit func(*testing.T, seenRig)) partlessRig {
 	rig := partlessRig{seenRig: newSeenRig(t)}
 	storetest.LetThreadRowsLackAPart(t, rig.database)
 	issue, hidden := rig.issue(t, countsPublicProject), rig.issue(t, countsPrivateProject)
+	rig.threadsOn = issue
 	rig.snoozed = rig.ask(t, "issues/"+issue, "Who snuffs it?", "alice")
 	apitest.WantStatus(t, "snooze the ask", rig.send(t, http.MethodPatch, "/api/v2/me/marks/ask/"+rig.snoozed,
 		map[string]any{"snoozed_until": "2126-01-07T00:00:00Z"}), http.StatusOK)
@@ -269,18 +272,20 @@ func TestARowWithoutAPartIsNoThreadOfItsPerson(t *testing.T) {
 				}
 			}
 			requireSameAnswers(t, "with rows without a part", rig.answers(t, reads...), before)
-			project := lockstep.HoldOwner(t, rig.database, &lockstep.Hold{Name: "the project's lock"}, store.ProjectOwner(countsPublicProject))
-			if err := store.AllowIdle(t.Context(), project.Tx, time.Minute); err != nil {
-				t.Fatal(err)
+			held := &lockstep.Hold{Name: "the locks of the issue and its project"}
+			lockstep.Begin(t, rig.database, held)
+			if err := errors.Join(store.AllowIdle(t.Context(), held.Tx, 2*time.Minute),
+				store.LockOwners(t.Context(), held.Tx, store.IssueOwner(rig.threadsOn), store.ProjectOwner(countsPublicProject))); err != nil {
+				t.Fatalf("hold %s: %v", held.Name, err)
 			}
 			for index, request := range requests {
 				if got := rig.answer(t, request); got != answered[index] {
-					t.Errorf("with rows without a part, while another transaction holds the project's lock, %s answers %s, want %s", request, got, answered[index])
+					t.Errorf("with rows without a part, while another transaction holds %s, %s answers %s, want %s", held.Name, request, got, answered[index])
 				}
 				requirePlanted(request)
 			}
-			if err := project.Tx.Commit(t.Context()); err != nil {
-				t.Errorf("the project's lock ended before the requests did: %v", err)
+			if err := held.Tx.Commit(t.Context()); err != nil {
+				t.Errorf("%s ended before the requests did: %v", held.Name, err)
 			}
 
 			elsewhere := without.requestsByFilter(t)
