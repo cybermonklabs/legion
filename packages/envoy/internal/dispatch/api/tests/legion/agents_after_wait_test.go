@@ -49,6 +49,8 @@ func newAgainRig(t *testing.T, reader *eventfulPodReader, database *store.Store)
 	testserver.CreateTestIssue(t, f.Rig.Handler, "OTHER", "An issue of another project")
 	for id, project := range map[string]string{againLeaves: apitest.SightSeen, againStays: "OTHER"} {
 		apitest.SeedExec(t, f.Rig.Database, "place a session in "+project, `insert into session_projects (session_id, project_key) values ($1, $2)`, id, project)
+	}
+	for _, id := range []string{againLeaves, againStays, againUnplaced} {
 		apitest.SeedExec(t, f.Rig.Database, "a file of a session, which makes it a known one", fileOfSession, id)
 	}
 	read = func(target string) string {
