@@ -1,0 +1,5 @@
+-- parent-clear.sql: takes away the statistics of the partitioned table meaning_vectors as a whole, as in production, where nothing ever analysed it: autovacuum analyses its parts alone. The parts keep theirs.
+select 'BEFORE', c.reltuples::bigint, (select count(*) from pg_stats s where s.schemaname = 'public' and s.tablename = 'meaning_vectors') from pg_class c where c.oid = 'public.meaning_vectors'::regclass;
+select count(pg_clear_attribute_stats('public', 'meaning_vectors', attname, true)::text) from (select attname from pg_stats where schemaname = 'public' and tablename = 'meaning_vectors' order by attname) a;
+select pg_clear_relation_stats('public', 'meaning_vectors');
+select 'AFTER', c.reltuples::bigint, (select count(*) from pg_stats s where s.schemaname = 'public' and s.tablename = 'meaning_vectors'), 'parts with statistics', (select count(distinct s.tablename) from pg_stats s where s.schemaname = 'public' and s.tablename like 'meaning\_vectors\_%') from pg_class c where c.oid = 'public.meaning_vectors'::regclass;
