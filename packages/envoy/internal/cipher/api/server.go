@@ -393,6 +393,7 @@ func Register(mux *http.ServeMux, deps Deps) {
 	if s.holdRowFloor == nil {
 		s.holdRowFloor = &signedrecord.Floor{}
 	}
+	native := s.onNewServersHold()
 	if deps.OAuth != nil {
 		s.verificationURI = deps.OAuth.VerificationURL()
 	}
@@ -406,8 +407,25 @@ func Register(mux *http.ServeMux, deps Deps) {
 		if deps.Approval == nil && (strings.HasPrefix(route.Pattern, approvalRoutes) || strings.HasPrefix(route.Pattern, signInRoutes)) {
 			continue
 		}
-		mux.HandleFunc(route.Method+" "+route.Pattern, s.handle(route))
+		serves := s
+		if strings.HasPrefix(route.Pattern, nativeHoldRoutes) {
+			serves = native
+		}
+		mux.HandleFunc(route.Method+" "+route.Pattern, serves.handle(route))
 	}
+}
+
+// onNewServersHold is s for the routes of the new servers' stop. No handler of it can reach a table or a floor
+// of today's.
+func (s *server) onNewServersHold() *server {
+	native := *s
+	hold := s.deps.NATSHold
+	hold.Store.Set, hold.HoldRead = signedrecord.Native, hold.Native.HoldRead
+	native.deps.NATSHold, native.holdFloors, native.holdRowFloor = hold, newRecordFloors(), hold.Native.RowFloor
+	if native.holdRowFloor == nil {
+		native.holdRowFloor = &signedrecord.Floor{}
+	}
+	return &native
 }
 
 // handle is route as a handler of s's listener: the caller authenticated as the row's class
