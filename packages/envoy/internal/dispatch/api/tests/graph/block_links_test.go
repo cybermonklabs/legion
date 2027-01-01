@@ -168,7 +168,7 @@ func TestBlockLinksRefuseAnEndThatIsNotADocument(t *testing.T) {
 		if response.Code != row.status {
 			t.Fatalf("GET /api/v1/block-links?%s: status=%d body=%s, want %d", row.query.Encode(), response.Code, response.Body.String(), row.status)
 		}
-		if body := apitest.DecodeBody[apitest.ApiErrorBody](t, response); body.Code != row.code || body.Error != row.message {
+		if body := apitest.DecodeBody[apitest.RefusalAnswer](t, response); body.Code != row.code || body.Error != row.message {
 			t.Fatalf("GET /api/v1/block-links?%s = %#v, want %s %q", row.query.Encode(), body, row.code, row.message)
 		}
 	}

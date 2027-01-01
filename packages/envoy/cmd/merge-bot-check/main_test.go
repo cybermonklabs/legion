@@ -17,6 +17,9 @@ type fixtureCase struct {
 func checkFixture(t *testing.T, sub string, tc fixtureCase) {
 	t.Helper()
 	args := []string{sub, "--from-file", filepath.Join("testdata", sub, tc.name+".json")}
+	if sub == "staging" {
+		args = append(args, "--actions-config", "testdata/staging/actions.json", "--forbid-job", "pr-title")
+	}
 	var stdout, stderr bytes.Buffer
 	code := run(t.Context(), args, &stdout, &stderr)
 	checkResult(t, tc, code, stdout.String()+stderr.String())
@@ -55,12 +58,18 @@ func TestRecordedInputCanBeRecordedAgain(t *testing.T) {
 	t.Parallel()
 	for _, sub := range []string{"staging", "required-set", "writer", "goal"} {
 		t.Run(sub, func(t *testing.T) {
-			names := map[string]string{"staging": "synthetic-pass", "required-set": "cutover", "writer": "day-pass", "goal": "week"}
+			names := map[string]string{"staging": "bot-actor", "required-set": "cutover", "writer": "day-pass", "goal": "week"}
 			path := filepath.Join(t.TempDir(), "record.json")
 			var stdout, stderr bytes.Buffer
 			args := []string{sub, "--from-file", filepath.Join("testdata", sub, names[sub]+".json"), "--record", path}
 			if sub == "required-set" {
 				args = append(args, legionRequiredSetFlags()...)
+			}
+			if sub == "staging" {
+				args = append(args, "--actions-config", "testdata/staging/actions.json")
+			}
+			if sub == "goal" {
+				args = append(args, "--actions-config", "testdata/staging/actions.json", "--main-record-workflow", ".github/workflows/ci-main-record.yaml")
 			}
 			code := run(t.Context(), args, &stdout, &stderr)
 			if code != 0 {
@@ -68,6 +77,14 @@ func TestRecordedInputCanBeRecordedAgain(t *testing.T) {
 			}
 			if data, err := os.ReadFile(path); err != nil || len(data) == 0 {
 				t.Fatalf("no recording: %s %v", data, err)
+			}
+			if sub == "staging" || sub == "goal" {
+				recordedOutput := stdout.String() + stderr.String()
+				stdout.Reset()
+				stderr.Reset()
+				if code := run(t.Context(), []string{sub, "--from-file", path}, &stdout, &stderr); code != 0 || stdout.String()+stderr.String() != recordedOutput || !strings.Contains(recordedOutput, "PASS: "+sub) {
+					t.Fatalf("new record: exit=%d %s%s; replay must give the same verdict as %q", code, &stdout, &stderr, recordedOutput)
+				}
 			}
 		})
 	}
@@ -134,8 +151,8 @@ func TestRunArgumentErrorOrder(t *testing.T) {
 		},
 		{
 			name: "cutover time before main ref",
-			args: []string{"goal", "--main-ref=-bad"},
-			want: "--from must be the cutover's time, RFC 3339 (2026-12-09T05:00:00Z)\n",
+			args: []string{"goal", "--repo", "acme/widgets", "--main-ref=-bad"},
+			want: "--from must be the time the window starts, RFC 3339 (2026-01-02T15:04:05Z)\n",
 		},
 	}
 	for _, tt := range tests {

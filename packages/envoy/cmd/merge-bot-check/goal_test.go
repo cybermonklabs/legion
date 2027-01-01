@@ -31,7 +31,7 @@ func (g goalReplay) faults(prefix string) []string {
 	return faults
 }
 
-func replayGoal(t *testing.T, r *goalRecord, raw func(map[string]any)) goalReplay {
+func replayGoal(t *testing.T, r *goalRecord, raw func(map[string]any), extra ...string) goalReplay {
 	t.Helper()
 	b, err := json.Marshal(r)
 	if err != nil {
@@ -52,7 +52,8 @@ func replayGoal(t *testing.T, r *goalRecord, raw func(map[string]any)) goalRepla
 		t.Fatal(err)
 	}
 	var stdout, stderr bytes.Buffer
-	code := run(t.Context(), []string{"goal", "--from-file", path}, &stdout, &stderr)
+	args := []string{"goal", "--actions-config", "testdata/staging/actions.json", "--main-record-workflow", ".github/workflows/ci-main-record.yaml", "--from-file", path}
+	code := run(t.Context(), append(args, extra...), &stdout, &stderr)
 	return goalReplay{code: code, stdout: stdout.String(), stderr: stderr.String()}
 }
 
@@ -109,7 +110,7 @@ func TestGoalFromFile(t *testing.T) {
 		{"backlog-grew", goalWeekRecord, goalWaiting, 1, "ready and not merged: 1 at the end, more than the 0 at the start"},
 		{"cancelled-20pct", goalWeekRecord, func(r *goalRecord) {
 			for i, conclusion := range []string{"success", "success", "cancelled"} {
-				r.Runs = append(r.Runs, workflowRun{ID: int64(203 + i), Event: "push", HeadSHA: "staged-c", Attempt: 1, Status: "completed", Conclusion: conclusion, CreatedAt: goalAt(time.Duration(4+24*i) * h)})
+				r.Runs = append(r.Runs, workflowRun{ID: int64(203 + i), Event: "push", Path: ".github/workflows/ci.yaml", HeadSHA: "staged-c", Attempt: 1, Status: "completed", Conclusion: conclusion, CreatedAt: goalAt(time.Duration(4+24*i) * h)})
 			}
 		}, 1, "1 of 5 group runs cancelled"},
 		{"new-failed-test", goalWeekRecord, goalFailedTest, 1, "added failed target //tests:new"},
@@ -307,7 +308,7 @@ func TestGoalFromIsTheCutoverTime(t *testing.T) {
 		t.Run(tc.from, func(t *testing.T) {
 			t.Parallel()
 			var stdout, stderr bytes.Buffer
-			code := run(t.Context(), []string{"goal", "--repo", "acme/widgets", "--from", tc.from, "--github-api", "http://127.0.0.1:1"}, &stdout, &stderr)
+			code := run(t.Context(), []string{"goal", "--actions-config", "testdata/staging/actions.json", "--main-record-workflow", ".github/workflows/ci-main-record.yaml", "--repo", "acme/widgets", "--branch", goalMainBranch, "--bot-login", goalBotMerger, "--from", tc.from, "--github-api", "http://127.0.0.1:1"}, &stdout, &stderr)
 			if code != tc.code {
 				t.Fatalf("--from %s exit=%d, want %d: %s%s", tc.from, code, tc.code, &stdout, &stderr)
 			}
@@ -322,7 +323,7 @@ func TestGoalMainRefRefusesAnOption(t *testing.T) {
 	t.Parallel()
 	for _, ref := range []string{"-x", "--output=written"} {
 		var stdout, stderr bytes.Buffer
-		code := run(t.Context(), []string{"goal", "--repo", "acme/widgets", "--from", "2026-12-09T05:00:00Z", "--main-ref", ref, "--github-api", "http://127.0.0.1:1"}, &stdout, &stderr)
+		code := run(t.Context(), []string{"goal", "--actions-config", "testdata/staging/actions.json", "--main-record-workflow", ".github/workflows/ci-main-record.yaml", "--repo", "acme/widgets", "--branch", goalMainBranch, "--bot-login", goalBotMerger, "--from", "2026-12-09T05:00:00Z", "--main-ref", ref, "--github-api", "http://127.0.0.1:1"}, &stdout, &stderr)
 		if code != 2 || !strings.Contains(stderr.String(), "--main-ref") {
 			t.Errorf("--main-ref %s exit=%d, want 2 naming --main-ref: %s%s", ref, code, &stdout, &stderr)
 		}
@@ -463,4 +464,99 @@ func TestGoalReadsTheJobMinutesFile(t *testing.T) {
 			t.Errorf("%q read %q with reason %q; want %q and %q", tc.path, content, reason, tc.content, tc.reason)
 		}
 	}
+}
+
+// goalForOperator remakes a week for a second operator: another branch to merge into and another
+// merge bot. Every expected string in the tests below is built from these two values.
+func goalForOperator(r *goalRecord, branch, bot string) *goalRecord {
+	for i := range r.PullRequests {
+		pr := &r.PullRequests[i]
+		if pr.Base == goalMainBranch {
+			pr.Base = branch
+		}
+		if pr.MergedBy == goalBotMerger {
+			pr.MergedBy = bot
+		}
+		if pr.Stack != nil && pr.Stack.Trunk == goalMainBranch {
+			pr.Stack.Trunk = branch
+		}
+	}
+	for i := range r.MainHistory.Commits {
+		for j := range r.MainHistory.Commits[i].Pulls {
+			if pull := &r.MainHistory.Commits[i].Pulls[j]; pull.Base == goalMainBranch {
+				pull.Base = branch
+			}
+		}
+	}
+	r.MainHistory.Ref = "origin/" + branch
+	r.Branch, r.BotLogin = branch, bot
+	return r
+}
+
+// goalWithoutOperator is a record taken before the checker recorded the branch and the bot.
+func goalWithoutOperator(m map[string]any) {
+	delete(m, "branch")
+	delete(m, "bot_login")
+}
+
+func TestGoalJudgesTheOperatorsBranchAndMergeBot(t *testing.T) {
+	t.Parallel()
+	const branch, bot = "release/stable", "widget-delivery[bot]"
+	const otherBranch, otherBot = "trunk", "acme-release[bot]"
+	week := func(t *testing.T) *goalRecord { return goalForOperator(goalWeekRecord(t), branch, bot) }
+	t.Run("the week passes and the report names the branch", func(t *testing.T) {
+		t.Parallel()
+		g := replayGoal(t, week(t), nil)
+		want := "merges into " + branch + " on " + branch + "'s first-parent history at origin/" + branch + ": 2 in the week before, 3 in the window"
+		checkGoalReplay(t, g, fixtureCase{"second operator", 0, want})
+	})
+	t.Run("a merge the bot does not hold is unknown", func(t *testing.T) {
+		t.Parallel()
+		r := week(t)
+		goalWithoutReceipt(2)(r)
+		want := "#2 merged into " + branch + " at 2026-12-09T07:00:00Z as commit landed-2 by " + bot + ", and no receipt of the merge bot holds it"
+		checkGoalReplay(t, replayGoal(t, r, nil), fixtureCase{"no receipt", 3, want})
+	})
+	t.Run("a flag that differs from the record is unknown", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name, want string
+			extra      []string
+		}{
+			{name: "branch", want: "--branch", extra: []string{"--branch", otherBranch}},
+			{name: "bot login", want: "--bot-login", extra: []string{"--bot-login", otherBot}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				g := replayGoal(t, week(t), nil, tc.extra...)
+				if g.code != 3 || !strings.Contains(g.stderr, tc.want) || strings.Contains(g.stdout, "PASS") {
+					t.Fatalf("exit %d: %s; want exit 3 naming %s", g.code, g.report(), tc.want)
+				}
+			})
+		}
+	})
+	t.Run("a record without them", func(t *testing.T) {
+		t.Parallel()
+		t.Run("takes the flags", func(t *testing.T) {
+			t.Parallel()
+			g := replayGoal(t, week(t), goalWithoutOperator, "--branch", branch, "--bot-login", bot)
+			checkGoalReplay(t, g, fixtureCase{"flags alone", 0, "merges into " + branch + " on " + branch + "'s first-parent history"})
+		})
+		for _, tc := range []struct {
+			name, want string
+			extra      []string
+		}{
+			{name: "with no flag at all", want: "--branch"},
+			{name: "with the branch alone", want: "--bot-login", extra: []string{"--branch", branch}},
+			{name: "with the bot alone", want: "--branch", extra: []string{"--bot-login", bot}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				g := replayGoal(t, week(t), goalWithoutOperator, tc.extra...)
+				if g.code != 3 || !strings.Contains(g.stderr, tc.want) || strings.Contains(g.stdout, "PASS") {
+					t.Fatalf("exit %d: %s; want exit 3 naming %s", g.code, g.report(), tc.want)
+				}
+			})
+		}
+	})
 }

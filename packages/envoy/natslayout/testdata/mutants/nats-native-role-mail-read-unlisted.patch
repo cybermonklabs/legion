@@ -1,0 +1,13 @@
+# nats-native-role-mail-read-unlisted: the role service reads a stream of its mail, and the list by hand still says that the right is missing.
+# package: ./natslayout/
+# must fail: TestTheRoleServiceReadsItsMailAtNative
+--- a/packages/envoy/natslayout/native.go
++++ b/packages/envoy/natslayout/native.go
+@@ -131,6 +131,7 @@
+ 	n.right(RoleAccount, natsgrant.RoleStorage().Publish)
+ 	n.right(TopologyAccount, natsgrant.Topology().Publish)
+ 	n.right(StepDownAccount, natsgrant.StepDown().Publish)
++	n.right(RoleAccount, []string{jsAPI + "STREAM.INFO." + topology.RoleMailStream(0).Name()})
+ 	n.right(FanoutAccount, natsgrant.Fanout().Publish)
+ 	for _, account := range nativeStoreAccounts {
+ 		for _, read := range natsgrant.JSRead().Publish {
