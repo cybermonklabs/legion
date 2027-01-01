@@ -23,7 +23,8 @@ go run ./cmd/merge-bot-check staging --repo OWNER/REPO --actions-config actions.
   --bot-login "$BOT_LOGIN" --bot-user-id "$BOT_USER_ID" \
   --ref-prefix "$STAGING_REF_PREFIX" --since "$window_start" --until "$window_end" [--shared-cache required|none]
 go build -o "$TMPDIR/merge-bot-check" ./cmd/merge-bot-check && "$TMPDIR/merge-bot-check" rehearsal --repo OWNER/REPO \
-  --since "$window_start" --until "$window_end" --record rehearsal.json
+  --since "$window_start" --until "$window_end" --log-project "$LOG_PROJECT" --log-cluster "$LOG_CLUSTER" \
+  --log-namespace "$LOG_NAMESPACE" --log-container "$LOG_CONTAINER" --log-app "$LOG_APP" --record rehearsal.json
 ```
 
 These commands only read. Every live run needs `--repo owner/name`: it has no default, and no
@@ -39,11 +40,12 @@ An alert of the policy that was open at the line reads UNKNOWN, as Cloud Monitor
 An alert that names the repository from a policy whose condition does not match the line now also reads UNKNOWN, as the policy can have changed since the line.
 The check finds a line has no page only where `read_at` is 10 minutes or more after the line.
 From the bot's log it reads each process's start, its `dispatch: merge window on` and `dispatch: shutting down` lines, the merge window's pass lines, the two lines that page, and each member's departure line.
-The API pods share the bot's container: a process whose lines carry a pod label `app` (`k8s-pod/app` in Cloud Logging) other than `--log-app` (default `dispatch-worker`) is not one of the bot's, and a process whose lines carry no `app` counts as the bot's.
+The API pods share the bot's container: a process whose lines carry a pod label `app` (`k8s-pod/app` in Cloud Logging) other than the worker pods' `app` (`--log-app`) is not one of the bot's, and a process whose lines carry no `app` counts as the bot's.
 A journal row that two days give differently, or a staging that the lists by start day and by end day give differently, is left out, and the steps read UNKNOWN for it.
 From Dispatch it reads the stagings by the day each started, from the day before the window, and by the day each ended (`by=ended`).
 From GitHub it reads each staging's chain of commits and their trees for the planted file, and each pull request's issue events (base branch changes) and comments.
-`--log-project`, `--log-cluster`, `--log-namespace` and `--log-container` name the bot's log (defaults `theorem-agent-infra`, `dispatch`, `dispatch`, `envoy-dispatch`), and `--log-app` its worker pods.
+`--log-project`, `--log-cluster`, `--log-namespace` and `--log-container` name the bot's log, and `--log-app` the `app` label of its worker pods: a live run needs each of them, and none has a default.
+The record holds them with `--repo`, `--since` and `--until`, and the replay rule below holds for each.
 Run `rehearsal` as a built binary: `go run` exits 1 where the binary exits 3, so it cannot tell UNKNOWN from FAIL.
 Where a live read stops on an error, `rehearsal` records the error (`read_error`) and still judges the reads it made: a FAIL exits 1, and otherwise the command exits 3.
 GitHub reads use `GH_TOKEN` when set.

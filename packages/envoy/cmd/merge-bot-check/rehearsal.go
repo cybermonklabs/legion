@@ -75,11 +75,13 @@ t-second-run's record of the runs; GitHub's unknown answer before the 405, and h
 the silent member unanswered while it answered the others (the fault proxy's log); and whether a
 page reached Slack past the channel's Pub/Sub topic (the alert sink's log).
 A live run reads what the steps ask for until they ask for nothing new: --record writes each read,
-answer or error, and --from-file judges that record again; --repo, where given with --from-file,
-must name the record's repository. Where a live run stops on a read, the record holds the error, and
-the steps still judge the reads made: a FAIL exits 1, and otherwise the run exits 3. A live run needs
-DISPATCH_URL and DISPATCH_TOKEN, GH_TOKEN, and a Google token for the logs, the alert policies and the
-alerts.
+answer or error, and --from-file judges that record again. A live run needs --repo, --since, --until
+and the five --log-* flags, none of which has a default. Beside --from-file, each of them that is
+given must name the record's value, or the replay reads UNKNOWN and names the flag; an empty value,
+or a time that is not RFC 3339, exits 2; a record that holds no app takes --log-app. Where a live run
+stops on a read, the record holds the error, and the steps still judge the reads made: a FAIL exits
+1, and otherwise the run exits 3. A live run needs DISPATCH_URL and DISPATCH_TOKEN, GH_TOKEN, and a
+Google token for the logs, the alert policies and the alerts.
 Build the command and run the binary: "go run" does not pass on its exit status 3.`
 
 const rehearsalRounds = 64
@@ -128,24 +130,42 @@ func rehearsalCommand() subcommand {
 		fs.StringVar(&o.googleTokenCommand, "google-token-command", "gcloud auth print-access-token", "a shell command that prints a Google access token for the log, alert policy, alert and delivery reads")
 		fs.StringVar(&o.loggingAPI, "logging-api", "https://logging.googleapis.com", "Cloud Logging API base URL")
 		fs.StringVar(&o.monitoringAPI, "monitoring-api", "https://monitoring.googleapis.com", "Cloud Monitoring API base URL")
-		fs.StringVar(&o.logProject, "log-project", "theorem-agent-infra", "the Google Cloud project that holds the bot's log, its alert policies and their alerts")
-		fs.StringVar(&o.logCluster, "log-cluster", "dispatch", "the cluster of the bot's Dispatch container")
-		fs.StringVar(&o.logNamespace, "log-namespace", "dispatch", "the namespace of the bot's Dispatch container")
-		fs.StringVar(&o.logContainer, "log-container", "envoy-dispatch", "the bot's Dispatch container, whose lines the log read keeps")
-		fs.StringVar(&o.logApp, "log-app", "dispatch-worker", "the pod label app of the bot's worker pods; a process whose lines carry another app (an API pod) is not the bot's")
+		fs.StringVar(&o.logProject, "log-project", "", "the Google Cloud project that holds the bot's log, its alert policies and their alerts; required for a live run")
+		fs.StringVar(&o.logCluster, "log-cluster", "", "the cluster of the bot's Dispatch container; required for a live run")
+		fs.StringVar(&o.logNamespace, "log-namespace", "", "the namespace of the bot's Dispatch container; required for a live run")
+		fs.StringVar(&o.logContainer, "log-container", "", "the bot's Dispatch container, whose lines the log read keeps; required for a live run")
+		fs.StringVar(&o.logApp, "log-app", "", "the pod label app of the bot's worker pods, where a process whose lines carry another app (an API pod) is not the bot's; required for a live run")
 	}
 	command.args = func(o *options) error {
 		if o.fromFile != "" {
-			if o.since != "" || o.until != "" {
-				return errors.New("--since and --until name a live run's window: a record holds its own")
-			}
 			return nil
 		}
-		if o.logProject == "" || o.logCluster == "" || o.logNamespace == "" || o.logContainer == "" {
-			return errors.New("--log-project, --log-cluster, --log-namespace and --log-container must name the bot's log")
+		if o.logProject == "" || o.logCluster == "" || o.logNamespace == "" || o.logContainer == "" || o.logApp == "" {
+			return errors.New("--log-project, --log-cluster, --log-namespace, --log-container and --log-app must name the bot's log and its worker pods")
 		}
 		_, _, err := rehearsalWindow(o.since, o.until)
 		return err
+	}
+	command.replayArgs = func(_ *options, fs *flag.FlagSet) error {
+		for _, name := range rehearsalReplayFlags {
+			if !suppliedFlag(fs, name) {
+				continue
+			}
+			value := fs.Lookup(name).Value.String()
+			if value == "" {
+				return fmt.Errorf("--%s is empty: name a value, or leave the flag out to take the record's", name)
+			}
+			if name == "since" || name == "until" {
+				if _, err := time.Parse(time.RFC3339, value); err != nil {
+					return fmt.Errorf("--%s must be an RFC 3339 time", name)
+				}
+			}
+		}
+		return nil
+	}
+	command.prepare = func(data any, o options, _ *flag.FlagSet) error {
+		data.(*rehearsalRecord).takeLogFlags(o)
+		return nil
 	}
 	command.decodeReplay = func(b []byte, data any) (string, error) {
 		file, g := decodeStrict[rehearsalFile]("the rehearsal record", b, true)
@@ -157,6 +177,64 @@ func rehearsalCommand() subcommand {
 	}
 	command.judgePartial = true
 	return failingFirst(command)
+}
+
+var rehearsalReplayFlags = []string{"since", "until", "log-project", "log-cluster", "log-namespace", "log-container", "log-app"}
+
+type rehearsalSetting struct {
+	flag, supplied string
+	recorded       *string
+}
+
+func (r *rehearsalRecord) logSettings(o options) []rehearsalSetting {
+	return []rehearsalSetting{
+		{"log-project", o.logProject, &r.Log.Project},
+		{"log-cluster", o.logCluster, &r.Log.Cluster},
+		{"log-namespace", o.logNamespace, &r.Log.Namespace},
+		{"log-container", o.logContainer, &r.Log.Container},
+		{"log-app", o.logApp, &r.Log.App},
+	}
+}
+
+func (r *rehearsalRecord) takeLogFlags(o options) {
+	if o.fromFile == "" {
+		return
+	}
+	for _, setting := range r.logSettings(o) {
+		if *setting.recorded == "" {
+			*setting.recorded = setting.supplied
+		}
+	}
+}
+
+func (r *rehearsalRecord) replayDiffers(o options) error {
+	if o.fromFile == "" {
+		return nil
+	}
+	r.takeLogFlags(o)
+	if err := replayRepo(r.Repo, o); err != nil {
+		return err
+	}
+	for _, window := range []struct {
+		flag, supplied string
+		recorded       time.Time
+	}{{"--since", o.since, r.Since}, {"--until", o.until, r.Until}} {
+		if window.supplied == "" {
+			continue
+		}
+		if err := matchReplayTime(window.flag, window.supplied, window.recorded); err != nil {
+			return err
+		}
+	}
+	for _, setting := range r.logSettings(o) {
+		if setting.supplied != "" && setting.supplied != *setting.recorded {
+			return fmt.Errorf("--%s=%q differs from recorded %q", setting.flag, setting.supplied, *setting.recorded)
+		}
+	}
+	if r.Log.App == "" {
+		return errors.New("the record holds no app label of the bot's worker pods, so its replay needs --log-app")
+	}
+	return nil
 }
 
 func rehearsalWindow(since, until string) (time.Time, time.Time, error) {

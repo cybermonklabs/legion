@@ -531,6 +531,7 @@ func TestRehearsalLiveReadsRecordWhatTheStepsAsk(t *testing.T) {
 			recordPath := filepath.Join(t.TempDir(), "rehearsal.json")
 			var stdout, stderr bytes.Buffer
 			code := run(t.Context(), []string{"rehearsal", "--repo", want.Repo, "--since", want.Since.Format(time.RFC3339), "--until", want.Until.Format(time.RFC3339),
+				"--log-project", want.Log.Project, "--log-cluster", want.Log.Cluster, "--log-namespace", want.Log.Namespace, "--log-container", want.Log.Container, "--log-app", want.Log.App,
 				"--github-api", server.URL, "--logging-api", server.URL, "--monitoring-api", server.URL,
 				"--google-token-command", "echo 'stand-in token'", "--record", recordPath}, &stdout, &stderr)
 			if code != tc.code {
@@ -610,7 +611,7 @@ func TestRehearsalReplayOfAnotherRepositoryIsUnknown(t *testing.T) {
 		want string
 	}{
 		{"cybermonklabs/merge-queue-spike", 1, "FAIL: merge-405:"},
-		{"acme/other", 3, "UNKNOWN: the record is of cybermonklabs/merge-queue-spike, and --repo names acme/other"},
+		{"acme/other", 3, `UNKNOWN: --repo="acme/other" differs from recorded "cybermonklabs/merge-queue-spike"`},
 	} {
 		var stdout, stderr bytes.Buffer
 		code := run(t.Context(), []string{"rehearsal", "--from-file", path, "--repo", tc.repo}, &stdout, &stderr)
@@ -620,6 +621,70 @@ func TestRehearsalReplayOfAnotherRepositoryIsUnknown(t *testing.T) {
 		if tc.code == 3 && strings.Contains(stderr.String(), "FAIL:") {
 			t.Errorf("--repo %s prints a failure of the record's repository:\n%s", tc.repo, stderr.String())
 		}
+	}
+}
+
+func TestRehearsalReplayFlagsMustNameTheRecord(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join("testdata", "rehearsal", "missing-405.json")
+	r := readRehearsalCase(t, "missing-405")
+	since, until := r.Since.Format(time.RFC3339), r.Until.Format(time.RFC3339)
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record, source map[string]json.RawMessage
+	if err := json.Unmarshal(b, &record); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(record["log"], &source); err != nil || source["app"] == nil {
+		t.Fatalf("UNKNOWN: missing-405's log source names no app to remove (%v): %s", err, record["log"])
+	}
+	delete(source, "app")
+	if record["log"], err = json.Marshal(source); err != nil {
+		t.Fatal(err)
+	}
+	noApp := filepath.Join(t.TempDir(), "no-app.json")
+	if b, err = json.Marshal(record); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(noApp, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		args []string
+		code int
+		want string
+	}{
+		{"own values", []string{"--from-file", path, "--since", since, "--until", until, "--log-project", r.Log.Project, "--log-cluster", r.Log.Cluster,
+			"--log-namespace", r.Log.Namespace, "--log-container", r.Log.Container, "--log-app", r.Log.App}, 1, "FAIL: merge-405:"},
+		{"another since", []string{"--from-file", path, "--since", r.Since.Add(time.Hour).Format(time.RFC3339)}, 3, "UNKNOWN: --since="},
+		{"another until", []string{"--from-file", path, "--until", r.Until.Add(-time.Hour).Format(time.RFC3339)}, 3, "UNKNOWN: --until="},
+		{"another project", []string{"--from-file", path, "--log-project", "other-project"}, 3, `UNKNOWN: --log-project="other-project" differs from recorded`},
+		{"another cluster", []string{"--from-file", path, "--log-cluster", "other-cluster"}, 3, `UNKNOWN: --log-cluster="other-cluster" differs from recorded`},
+		{"another namespace", []string{"--from-file", path, "--log-namespace", "other-namespace"}, 3, `UNKNOWN: --log-namespace="other-namespace" differs from recorded`},
+		{"another container", []string{"--from-file", path, "--log-container", "other-container"}, 3, `UNKNOWN: --log-container="other-container" differs from recorded`},
+		{"another app", []string{"--from-file", path, "--log-app", "dispatch"}, 3, `UNKNOWN: --log-app="dispatch" differs from recorded`},
+		{"an empty app", []string{"--from-file", path, "--log-app="}, 2, "--log-app is empty"},
+		{"an empty since", []string{"--from-file", path, "--since="}, 2, "--since is empty"},
+		{"a since that is no time", []string{"--from-file", path, "--since", "yesterday"}, 2, "--since must be an RFC 3339 time"},
+		{"a record with no app", []string{"--from-file", noApp}, 3, "UNKNOWN: the record holds no app label of the bot's worker pods, so its replay needs --log-app"},
+		{"a record with no app, given its app", []string{"--from-file", noApp, "--log-app", r.Log.App}, 1, "FAIL: merge-405:"},
+		{"a live run with no log flags", []string{"--repo", r.Repo, "--since", since, "--until", until}, 2,
+			"--log-project, --log-cluster, --log-namespace, --log-container and --log-app must name the bot's log and its worker pods"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), append([]string{"rehearsal"}, tc.args...), &stdout, &stderr)
+			if code != tc.code || !strings.Contains(stderr.String(), tc.want) {
+				t.Errorf("exit %d, want %d with %q:\n%s%s", code, tc.code, tc.want, stdout.String(), stderr.String())
+			}
+			if tc.code != 1 && strings.Contains(stderr.String(), "FAIL:") {
+				t.Errorf("a replay that does not judge the record prints a failure:\n%s", stderr.String())
+			}
+		})
 	}
 }
 

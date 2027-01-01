@@ -35,9 +35,9 @@ const (
 var unansweredMember = regexp.MustCompile(`GitHub does not answer the merge bot's read of (?:the merge of )?#(\d+)`)
 
 func checkRehearsal(r *rehearsalRecord, o options) result {
-	if o.repo != "" && !strings.EqualFold(o.repo, r.Repo) {
+	if err := r.replayDiffers(o); err != nil {
 		var out result
-		out.unread("the record is of %s, and --repo names %s", r.Repo, o.repo)
+		out.unread("%v", err)
 		return out
 	}
 	out, _ := judgeRehearsal(r)
