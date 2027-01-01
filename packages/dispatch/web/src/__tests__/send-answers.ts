@@ -106,11 +106,21 @@ export function answerRoute<F extends RouteAnswer>(
       bounds: WriteBounds,
       timingRoute?: Parameters<typeof api.send>[2]
     ) => {
-      for (const { accepts: takes, answer: answered, given: gives, method: on, path: at } of routes) {
+      for (const {
+        accepts: takes,
+        answer: answered,
+        given: gives,
+        method: on,
+        path: at,
+      } of routes) {
         const matched = request.method === on && takes(request.body) ? at.exec(request.path) : null;
         if (matched === null) continue;
         bounds.sent?.(request);
-        return answered(...matched.slice(1).map(decodeURIComponent), ...gives(request.body), bounds);
+        return answered(
+          ...matched.slice(1).map(decodeURIComponent),
+          ...gives(request.body),
+          bounds
+        );
       }
       return real(request, bounds, timingRoute);
     }) as typeof api.send);
@@ -152,7 +162,7 @@ export function namesStored(
 
 const MARKS = "/api/v2/me/marks";
 
-export type MarksAnswered = MarkUpdatesV2 | undefined;
+export type MarksAnswered = MarkUpdatesV2;
 
 function markItems(body: unknown): readonly MarkItemV2[] {
   return (body as MarksPatchV2Input | undefined)?.items ?? [];

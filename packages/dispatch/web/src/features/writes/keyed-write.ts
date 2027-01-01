@@ -78,10 +78,10 @@ export class SendStoppedError extends Error {
 const UNCONFIRMED_CHANGE = notConfirmedText(UNKEYED_CHANGE_WORDS.what, UNKEYED_CHANGE_WORDS.made);
 
 export function stoppedErrorFor(request: SentRequest | null): SendStoppedError {
-  if (request === null || alwaysUnderKey(request.method)) return new SendStoppedError();
-  if (!goesUnderKey(request)) {
+  if (request !== null && (request.repeatSetsTheSame === true || !goesUnderKey(request))) {
     return new SendStoppedError(`${UNCONFIRMED_CHANGE} ${UNKEYED_RETRY_NOTE}`);
   }
+  if (request === null || alwaysUnderKey(request.method)) return new SendStoppedError();
   return new SendStoppedError(`${UNCONFIRMED_CHANGE} ${SAME_KEY_CHANGE_NOTE}`);
 }
 
@@ -138,6 +138,7 @@ export type Unseen = "elsewhere" | "under-key";
 
 const unseenBefore = new WeakMap<Error, Unseen>();
 const endedUnderKey = new WeakSet<Error>();
+const endedRepeatable = new WeakSet<Error>();
 
 export function isKeyOfAnotherRequest(error: unknown): boolean {
   return error instanceof ApiError && error.code === IDEMPOTENCY_KEY_REUSED;
@@ -177,6 +178,7 @@ export function endingOf<E>(ending: E, unseen: Unseen | undefined, request: Sent
 
 export function endingOfRequest<E extends Error>(ending: E, request: SentRequest | null): E {
   if (request !== null && goesUnderKey(request)) endedUnderKey.add(ending);
+  if (request?.repeatSetsTheSame === true) endedRepeatable.add(ending);
   return ending;
 }
 
@@ -227,7 +229,7 @@ export function retryNote(
   words?: RetryWords,
   change = false
 ): string {
-  if (!keyed) return UNKEYED_RETRY_NOTE;
+  if (!keyed || endedRepeatable.has(refusal)) return UNKEYED_RETRY_NOTE;
   const [sameKey, expired, second] =
     change && words === undefined
       ? [SAME_KEY_CHANGE_NOTE, EXPIRED_CHANGE_NOTE, SECOND_CHANGE_NOTE]
@@ -493,7 +495,7 @@ export async function writeUnderKey<T>(
   try {
     for (;;) {
       if (keySpent(underKey, key, Date.now()))
-        throw endingOf(new SendExpiredError(underKey), unseen, underKey);
+        throw endingOf(new SendExpiredError(underKey), unseen, first ?? underKey);
       try {
         return await attempt({
           deadlineMs: KEYED_SEND_ATTEMPT_MS,

@@ -619,7 +619,7 @@ const unpinnedState = stateForIssue(undefined, issue.key);
 
 const unpinned: UserState = { [issue.key]: unpinnedState };
 
-const pinnedState: UserIssueState = { ...unpinnedState, pinned: true, seq: 1 };
+const pinnedState: UserIssueState = { ...unpinnedState, pinned: true };
 
 function Header({
   state,

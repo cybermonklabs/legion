@@ -4,13 +4,39 @@ import type { MyRepliesResponse } from "../web/src/api/types";
 import { GROUP_PAGE } from "../web/src/features/inbox/InboxGroups";
 
 import { setLiveSessions } from "./agents";
-import { createAsk, createComment, createIssue, createProject, listMyReplies, patchIssue } from "./api";
+import {
+  createAsk,
+  createComment,
+  createIssue,
+  createProject,
+  listMyReplies,
+  patchIssue,
+} from "./api";
 import { isDismissedPage } from "./dismissed-seed";
 import { row } from "./dismissed-view";
 import { controlRow } from "./filters";
 import { pressDone, typeFilterCount } from "./inbox-filter";
-import { inboxList, inboxPane, paneScroller, readingView, selectedRow, selectRow } from "./inbox-pane";
-import { agentRowId, asSession, COMPACT_VIEWPORT_WIDTH, expectSidebarInboxCount, holdReadMarks, replyRowId, seedAgentThread, seedBulkReplyThreads, seedCommentThread, THREAD_SESSION, unreadThreadRows } from "./inbox-threads";
+import {
+  inboxList,
+  inboxPane,
+  paneScroller,
+  readingView,
+  selectedRow,
+  selectRow,
+} from "./inbox-pane";
+import {
+  agentRowId,
+  asSession,
+  COMPACT_VIEWPORT_WIDTH,
+  expectSidebarInboxCount,
+  holdReadMarks,
+  replyRowId,
+  seedAgentThread,
+  seedBulkReplyThreads,
+  seedCommentThread,
+  THREAD_SESSION,
+  unreadThreadRows,
+} from "./inbox-threads";
 import { distinctKeys, watchWrites } from "./keyed-writes";
 import { commentWithBody } from "./margin-helpers";
 import { dismissedRows, dismisses, MARKS_ROUTE } from "./mark-requests";

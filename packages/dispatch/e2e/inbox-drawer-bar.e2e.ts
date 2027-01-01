@@ -62,9 +62,7 @@ for (const hasTouch of [false, true]) {
       try {
         const page = await context.newPage();
         await holdReadMarks(page);
-        const readMark = threadId
-          ? answerTo(page, "PATCH", writesMark("thread", threadId))
-          : null;
+        const readMark = threadId ? answerTo(page, "PATCH", writesMark("thread", threadId)) : null;
         await page.setViewportSize({ height: 900, width: 640 + BESIDE_THE_BAR });
         await page.goto(`/issues/${issueKey}`);
         await openInboxDrawer(page);

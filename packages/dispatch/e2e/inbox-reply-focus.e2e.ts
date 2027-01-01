@@ -2,12 +2,30 @@
  *  reopen, and the page reads its Inbox back live */
 import { inboxThreadRow } from "@legion/contracts";
 import { setLiveSessions } from "./agents";
-import { createAsk, createComment, createIssue, createProject, getAsk, listComments, listMyReplies, patchIssue, patchMarks } from "./api";
+import {
+  createAsk,
+  createComment,
+  createIssue,
+  createProject,
+  getAsk,
+  listComments,
+  listMyReplies,
+  patchIssue,
+  patchMarks,
+} from "./api";
 import { row } from "./dismissed-view";
 import { holdFirstRequest } from "./editor";
 import { frameAndTask, tabWalk } from "./focus";
 import { expectStillOnBody, scrollOffsets } from "./frames";
-import { inboxList, inboxPane, paneScroller, readingView, readingViewOf, selectedRow, selectRow } from "./inbox-pane";
+import {
+  inboxList,
+  inboxPane,
+  paneScroller,
+  readingView,
+  readingViewOf,
+  selectedRow,
+  selectRow,
+} from "./inbox-pane";
 import { asSession, replyRowId, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import { inboxRead } from "./pick-writes";
 import { PHONE_LAYOUT_WIDTH } from "./reading-pane";

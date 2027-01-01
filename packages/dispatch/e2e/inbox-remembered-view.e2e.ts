@@ -3,11 +3,33 @@ import { INBOX_DISMISSED_PAGE } from "@legion/contracts";
 import type { Page } from "@playwright/test";
 
 import { openAgents, setLiveSessions } from "./agents";
-import { createAsk, createIssue, createProject, devSignInPath, dismissThreadsOn, patchIssue, resolveAsk } from "./api";
+import {
+  createAsk,
+  createIssue,
+  createProject,
+  devSignInPath,
+  dismissThreadsOn,
+  patchIssue,
+  resolveAsk,
+} from "./api";
 import { barAction, openFilterPanel, shutDisplayMenu } from "./filters";
-import { clearAssigneeFilter, closeAssigneeFilter, doneControl, hidePhoneOptions, inboxSearchBox, openFilterFields, pressDone, showPhoneOptions } from "./inbox-filter";
+import {
+  clearAssigneeFilter,
+  closeAssigneeFilter,
+  doneControl,
+  hidePhoneOptions,
+  inboxSearchBox,
+  openFilterFields,
+  pressDone,
+  showPhoneOptions,
+} from "./inbox-filter";
 import { inboxRow } from "./inbox-pane";
-import { asSession, seedBulkReplyThreads, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
+import {
+  asSession,
+  seedBulkReplyThreads,
+  seedCommentThread,
+  THREAD_SESSION,
+} from "./inbox-threads";
 import { chooseView, drawnIds, openField } from "./inbox-view";
 import { pressOnceTheShellListens } from "./keyboard";
 import { inboxRead } from "./pick-writes";

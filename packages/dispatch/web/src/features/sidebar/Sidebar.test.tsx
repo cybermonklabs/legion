@@ -84,7 +84,7 @@ function renderRail({
   listed?: Agent[];
 } = {}): {
   getMyAgentState: Mock<typeof api.getMyAgentState>;
-  putAgentState: Mock<typeof api.putAgentState>;
+  putAgentState: ReturnType<typeof answerAgentStates>;
   queryClient: QueryClient;
 } {
   const getMyAgentState = spyOn(api, "getMyAgentState");

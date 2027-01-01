@@ -590,7 +590,10 @@ export function listMyReplies(
 }
 
 export function markThreadRead(threadId: string, readThrough: string, options: ApiOptions = {}) {
-  return patchMarks({ items: [{ id: threadId, kind: "thread", read_through: readThrough }] }, options);
+  return patchMarks(
+    { items: [{ id: threadId, kind: "thread", read_through: readThrough }] },
+    options
+  );
 }
 
 export function patchMarks(body: Body<"/api/v2/me/marks", "patch">, options: ApiOptions = {}) {
@@ -1331,7 +1334,7 @@ export function getMyState(login = "alice") {
 }
 
 export async function getAgreements(answerEventIds: readonly number[]): Promise<MarkV2[]> {
-  return Object.values(await marksOfKind("answer", { ids: answerEventIds.join(",") }));
+  return Object.values(await marksOfKind("answer", { ids: [answerEventIds.join(",")] }));
 }
 
 /** Pins are written whole, one over the write number that the mark holds. */

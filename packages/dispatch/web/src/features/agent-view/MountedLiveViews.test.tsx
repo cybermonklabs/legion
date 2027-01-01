@@ -171,7 +171,7 @@ afterEach(() => {
   window.__dispatchLiveViews = undefined;
 });
 
-function mockDispatch(agentState: UserAgentStates = {}): Mock<typeof api.putAgentState> {
+function mockDispatch(agentState: UserAgentStates = {}): ReturnType<typeof answerAgentStates> {
   const putAgentState = answerAgentStates().mockResolvedValue({ updated: 1 });
   const { listAgentStates, listAgents } = answerRegistry(() => registry);
   spies.push(
@@ -321,7 +321,7 @@ function setWindowWidth(width: number): () => void {
 }
 
 function readMarks(
-  putAgentState: Mock<typeof api.putAgentState>
+  putAgentState: ReturnType<typeof answerAgentStates>
 ): [string, string | null | undefined][] {
   return putAgentState.mock.calls.map(([session, input]) => [session, input.read_through]);
 }

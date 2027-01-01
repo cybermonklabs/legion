@@ -1,7 +1,21 @@
 {
   "items": [
-    { "kind": "issue", "id": "PDFD720CB-1", "last_read_seq": 81, "pinned": false, "pinned_items": [], "seq": 0 },
-    { "kind": "issue", "id": "PDFD720CB-2", "last_read_seq": 2, "pinned": false, "pinned_items": [], "seq": 0 }
+    {
+      "kind": "issue",
+      "id": "PDFD720CB-1",
+      "last_read_seq": 81,
+      "pinned": false,
+      "pinned_items": [],
+      "seq": 0
+    },
+    {
+      "kind": "issue",
+      "id": "PDFD720CB-2",
+      "last_read_seq": 2,
+      "pinned": false,
+      "pinned_items": [],
+      "seq": 0
+    }
   ],
   "total": 2,
   "limit": 200,

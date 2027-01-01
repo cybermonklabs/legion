@@ -31,6 +31,7 @@ import type {
   MessageDeliveryMode,
   MessageRead,
   MessageWithTrees,
+  UserAgentState,
 } from "../../api/types";
 import { CappedGroup, useOpenedGroups } from "../../components/CappedGroup";
 import { ChevronIcon, DisclosureToggle } from "../../components/DisclosureToggle";
@@ -437,9 +438,11 @@ function AgentMessageList({
     write: (cutoff: string, bounds) =>
       api.putAgentState(agent.session_id, { cleared_before: cutoff }, bounds),
     label: () => `Conversation with ${label} cleared`,
-    onSuccess: (_updated, cutoff) => {
+    // A landing with no answer to give has the store read every query again.
+    onSuccess: (updated, cutoff) => {
       setShowCleared(false);
-      replaceQueryData(queryClient, agentStateQuery(agent.session_id).queryKey, (state) => ({
+      if (updated === null) return;
+      replaceQueryData(queryClient, agentStateQuery(agent.session_id).queryKey, (state: UserAgentState | undefined) => ({
         ...state,
         cleared_before: cutoff,
       }));

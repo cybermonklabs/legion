@@ -1,7 +1,59 @@
-import { answerAsk, claimIssue, createAsk, createComment, createIssue, createIssueArtifact, createMessage, createPriority, createProject, declineAsk, editArtifact, getIssue, getIssueDecisions, getIssueEvents, keepDecision, patchIssue, putIssueState, replyToMessageBlock, resolveAsk, uploadIssueFile } from "./api";
+import {
+  answerAsk,
+  claimIssue,
+  createAsk,
+  createComment,
+  createIssue,
+  createIssueArtifact,
+  createMessage,
+  createPriority,
+  createProject,
+  declineAsk,
+  editArtifact,
+  getIssue,
+  getIssueDecisions,
+  getIssueEvents,
+  keepDecision,
+  patchIssue,
+  putIssueState,
+  replyToMessageBlock,
+  resolveAsk,
+  uploadIssueFile,
+} from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
-import { asPlanner, awaitBlockAsk, awaitSeededCheckStates, BASELINE_REPO, PLANNER, PROJECT, REVIEWER, seedIssueWithDocuments, seedSessions, WHOLE_REPO } from "./issue-layout-seed-support";
-import { checkBlockId, CITATION_BLOCK_ID, citationRequirement, OPEN_QUESTION_BLOCK_ID, PLAN_ORDER_TASKS, planOrderDocument, planTaskBlockId, requirementBlockId, requirementText, specBlockRef, specDocument, SPINE_ANSWERED_QUESTION, SPINE_CHECK_BLOCK_ID, SPINE_DECISION_BLOCK_ID, SPINE_REQUIREMENTS, SPINE_SPEC, spineDecisionsPart, spineVerificationDocument, SUMMARY_BLOCK_ID } from "./issue-layout-seed-text";
+import {
+  asPlanner,
+  awaitBlockAsk,
+  awaitSeededCheckStates,
+  BASELINE_REPO,
+  PLANNER,
+  PROJECT,
+  REVIEWER,
+  seedIssueWithDocuments,
+  seedSessions,
+  WHOLE_REPO,
+} from "./issue-layout-seed-support";
+import {
+  CITATION_BLOCK_ID,
+  checkBlockId,
+  citationRequirement,
+  OPEN_QUESTION_BLOCK_ID,
+  PLAN_ORDER_TASKS,
+  planOrderDocument,
+  planTaskBlockId,
+  requirementBlockId,
+  requirementText,
+  SPINE_ANSWERED_QUESTION,
+  SPINE_CHECK_BLOCK_ID,
+  SPINE_DECISION_BLOCK_ID,
+  SPINE_REQUIREMENTS,
+  SPINE_SPEC,
+  SUMMARY_BLOCK_ID,
+  specBlockRef,
+  specDocument,
+  spineDecisionsPart,
+  spineVerificationDocument,
+} from "./issue-layout-seed-text";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 
 export interface WholeIssueSeed {

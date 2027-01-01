@@ -11,22 +11,67 @@ import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import { KEPT_SEND_RESUME_MS, type KeptWrite } from "../web/src/features/writes/write-storage";
 
 import { plannerSession, setInterests, setLiveSessions, setSessionSendStatus } from "./agents";
-import { changeIssueStatus, claimIssue, createAsk, createComment, createIssue, createMessage, createProject, editArtifact, getArtifact, getIssueDecisions, listComments, markThreadRead, mintAgentToken, patchIssue, putArchitectureSource, requestApproval, snoozeAsk, syncArchitectureSource } from "./api";
+import {
+  changeIssueStatus,
+  claimIssue,
+  createAsk,
+  createComment,
+  createIssue,
+  createMessage,
+  createProject,
+  editArtifact,
+  getArtifact,
+  getIssueDecisions,
+  listComments,
+  markThreadRead,
+  mintAgentToken,
+  patchIssue,
+  putArchitectureSource,
+  requestApproval,
+  snoozeAsk,
+  syncArchitectureSource,
+} from "./api";
 import { openCardRecipients } from "./ask-card";
 import { openBoardPages } from "./board-seed";
 import { blockId } from "./editor";
-import { expiredCredentialRequest, setMachineLogins, setPendingCredentialRequests } from "./fake-broker-helpers";
+import {
+  expiredCredentialRequest,
+  setMachineLogins,
+  setPendingCredentialRequests,
+} from "./fake-broker-helpers";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { listOf, listTrigger } from "./filters";
-import { afterPress, captureControl, expectFocus, expectHeld, expectRetainedFocus, holdRequests, pressHeld, untilRoutesSeeRequests } from "./held-press";
+import {
+  afterPress,
+  captureControl,
+  expectFocus,
+  expectHeld,
+  expectRetainedFocus,
+  holdRequests,
+  pressHeld,
+  untilRoutesSeeRequests,
+} from "./held-press";
 import { drawer } from "./inbox-drawer";
 import { askCard, askControls, assignInMore, inboxPane, inboxRow, selectRow } from "./inbox-pane";
-import { asSession, replyRowId, seedAskThread, seedBulkReplyThreads, THREAD_SESSION } from "./inbox-threads";
+import {
+  asSession,
+  replyRowId,
+  seedAskThread,
+  seedBulkReplyThreads,
+  THREAD_SESSION,
+} from "./inbox-threads";
 import { openIssueDetails } from "./issue-details";
 import { nodeRow } from "./issue-page-g";
 import { openPreset } from "./issue-page-i";
 import { withIssuePage } from "./issue-page-option";
-import { keptAges, keptWrites, outage, runClockUntil, tabEntries, watchWrites } from "./keyed-writes";
+import {
+  keptAges,
+  keptWrites,
+  outage,
+  runClockUntil,
+  tabEntries,
+  watchWrites,
+} from "./keyed-writes";
 import { MARKS_URL, writesMark } from "./mark-requests";
 import { openInboxDrawer } from "./pick-writes";
 import { sql } from "./psql";
@@ -384,14 +429,10 @@ for (const label of ["Close issue", "Reopen issue", "Status select", "Release", 
         issueURL(issue.key, "/claim")
       );
     } else if (label === "Pin") {
-      await checkPress(
-        button(page, "Pin issue"),
-        label,
-        /Pinning/,
-        "PATCH",
-        MARKS_URL,
-        { busyIn: "description", matches: writesMark("issue", issue.key) }
-      );
+      await checkPress(button(page, "Pin issue"), label, /Pinning/, "PATCH", MARKS_URL, {
+        busyIn: "description",
+        matches: writesMark("issue", issue.key),
+      });
     } else {
       await checkPress(
         button(page, label),
@@ -579,14 +620,9 @@ test("Thread card Mark read keeps keyboard focus during its write", async ({ pag
   await openInboxDrawer(page);
   const card = drawer(page).locator("[data-inbox-thread-card]");
   await expect(card, "Mark read: one seeded thread card").toHaveCount(1);
-  await checkPress(
-    button(card, "Mark read"),
-    "Mark read",
-    /Marking read/,
-    "PATCH",
-    MARKS_URL,
-    { matches: writesMark("thread", head.id) }
-  );
+  await checkPress(button(card, "Mark read"), "Mark read", /Marking read/, "PATCH", MARKS_URL, {
+    matches: writesMark("thread", head.id),
+  });
 });
 
 test("Un-snooze keeps keyboard focus during its write", async ({ page }) => {

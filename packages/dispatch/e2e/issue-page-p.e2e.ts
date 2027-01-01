@@ -5,20 +5,91 @@ import { ACTION_WORDS } from "../web/src/features/issue-page/approval-chip-box";
 import { CONTROL_LABELS, STATE_LINES } from "../web/src/features/issue-page/page-words";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import { COPY_FALLBACK_ATTRIBUTE } from "../web/src/lib/clipboard";
-import { createAsk, createIssue, createIssueArtifact, createProject, editArtifact, getArtifact, getArtifactVersion, getAsk, getIssue, getIssueDecisions, patchIssue, requestApproval, reviewArtifact, setGatedSteps } from "./api";
+import {
+  createAsk,
+  createIssue,
+  createIssueArtifact,
+  createProject,
+  editArtifact,
+  getArtifact,
+  getArtifactVersion,
+  getAsk,
+  getIssue,
+  getIssueDecisions,
+  patchIssue,
+  requestApproval,
+  reviewArtifact,
+  setGatedSteps,
+} from "./api";
 import { setDefaultFont } from "./default-font";
 import { listOf, pickFromList } from "./filters";
 import { openWithFloats, routeFloats, seedRefusedMove } from "./foot-floats";
-import { acrossABreakpoint, expectStillOnBody, nextFrames, openAt, resizeTo, scrollOffsets } from "./frames";
-import { closeDetails, detailsControl, filterRow, gotoIssue, openDetails, phase } from "./issue-page";
+import {
+  acrossABreakpoint,
+  expectStillOnBody,
+  nextFrames,
+  openAt,
+  resizeTo,
+  scrollOffsets,
+} from "./frames";
+import {
+  closeDetails,
+  detailsControl,
+  filterRow,
+  gotoIssue,
+  openDetails,
+  phase,
+} from "./issue-page";
 import { expectOpeningLanded, focusThePage } from "./issue-page-g";
 import { liveUpdateTakesTheParentLink } from "./issue-page-h";
 import { withIssuePage } from "./issue-page-option";
-import { actionsControl, actionsMenu, approvalChip, approvalEntry, asAgent, assigneeTrigger, closeOpenChildren, DESKTOP, details, editTitleButton, expectHeaderDrawn, HEADER_PROJECT, headerLabels, holdClipboard, holdFrames, holdLabelsAtTheirChips, holdReviewReads, identityBand, IPHONE_13, issueHeader, labelFillingTheRoom, labelsAgainstTheCount, labelsLeft, labelsReading, LONGEST_LABEL, MEASURED_TITLE, priorityTrigger, propertiesLine, seedHeader, shortControls, stickyReading, timesDrawn, titleOfLines, titlesOfLines, TWENTY_LABELS, TYPEFACE, typefaceAddress, typefaceStatuses, undersizedTargets, viewportAt, waitingCount } from "./issue-page-p";
+import {
+  actionsControl,
+  actionsMenu,
+  approvalChip,
+  approvalEntry,
+  asAgent,
+  assigneeTrigger,
+  closeOpenChildren,
+  DESKTOP,
+  details,
+  editTitleButton,
+  expectHeaderDrawn,
+  HEADER_PROJECT,
+  headerLabels,
+  holdClipboard,
+  holdFrames,
+  holdLabelsAtTheirChips,
+  holdReviewReads,
+  IPHONE_13,
+  identityBand,
+  issueHeader,
+  LONGEST_LABEL,
+  labelFillingTheRoom,
+  labelsAgainstTheCount,
+  labelsLeft,
+  labelsReading,
+  MEASURED_TITLE,
+  priorityTrigger,
+  propertiesLine,
+  seedHeader,
+  shortControls,
+  stickyReading,
+  TWENTY_LABELS,
+  TYPEFACE,
+  timesDrawn,
+  titleOfLines,
+  titlesOfLines,
+  typefaceAddress,
+  typefaceStatuses,
+  undersizedTargets,
+  viewportAt,
+  waitingCount,
+} from "./issue-page-p";
 import { onBody } from "./keyboard-issue";
 import { modKey } from "./keyboard-palette";
 import { pendingWrites } from "./keyed-writes";
-import { markFields, MARKS_ROUTE, writesMark } from "./mark-requests";
+import { MARKS_ROUTE, markFields, writesMark } from "./mark-requests";
 import { COLUMN_WIDTHS, columnProblems } from "./page-column";
 import { spendPageClock } from "./round-trips";
 import { safariPress } from "./safari-press";
@@ -1288,9 +1359,7 @@ test("the header's keys and the palette reach their controls", async ({ browser 
     await expect(priority).toHaveText("P2");
     await expect.poll(() => getIssue(key)).toMatchObject({ priority: 2 });
     await focusThePage(page);
-    const pinned = page.waitForResponse(
-      (response) => writesMark("issue", key)(response.request())
-    );
+    const pinned = page.waitForResponse((response) => writesMark("issue", key)(response.request()));
     await page.keyboard.press("Shift+P");
     expect((await pinned).ok()).toBe(true);
     await gotoIssue(page, `/issues/${key}/conversation`);
@@ -3873,8 +3942,8 @@ test("Shift+P pins and unpins and leaves the focus where it was", async ({ brows
     await expectPinWords(page, CONTROL_LABELS.pin_issue);
     await focusThePage(page);
     const pressed = async (pinned: boolean) => {
-      const write = page.waitForResponse(
-        (response) => writesMark("issue", seeded.key)(response.request())
+      const write = page.waitForResponse((response) =>
+        writesMark("issue", seeded.key)(response.request())
       );
       await page.keyboard.press("Shift+P");
       expect(markFields((await write).request())).toEqual({ pinned });

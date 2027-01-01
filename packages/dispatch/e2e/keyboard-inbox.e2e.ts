@@ -11,10 +11,32 @@ import { listTrigger, pickFromList } from "./filters";
 import { clearAssigneeFilter, closeAssigneeFilter, pickAssignee } from "./inbox-filter";
 import { inboxList, inboxPane, inboxRow, paneScroller, selectedRow, selectRow } from "./inbox-pane";
 import { decisionBlock } from "./inbox-reading-pane";
-import { agentRowId, replyRowId, seedAgentThread, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
+import {
+  agentRowId,
+  replyRowId,
+  seedAgentThread,
+  seedCommentThread,
+  THREAD_SESSION,
+} from "./inbox-threads";
 import { pressOnceTheShellListens } from "./keyboard";
-import { askIdOf, goToRow, markFromKeyboard, openInbox, openPane, rowSnooze, seedInbox, seedPane, session } from "./keyboard-inbox";
-import { answerTo, distinctKeys, dropFirstAnswer, runClockUntil } from "./keyed-writes";
+import {
+  askIdOf,
+  goToRow,
+  markFromKeyboard,
+  openInbox,
+  openPane,
+  rowSnooze,
+  seedInbox,
+  seedPane,
+  session,
+} from "./keyboard-inbox";
+import {
+  answerTo,
+  distinctKeys,
+  dropFirstAnswer,
+  runClockUntil,
+  watchWrites,
+} from "./keyed-writes";
 import { MARKS_ROUTE, routeMarkWrites, writesMark } from "./mark-requests";
 import { inboxRead } from "./pick-writes";
 import { hasReadingPane } from "./reading-pane";

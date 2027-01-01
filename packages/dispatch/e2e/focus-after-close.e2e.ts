@@ -10,7 +10,15 @@ import { setLiveSessions } from "./agents";
 import { createIssue, createProject, listMyReplies, patchMarks } from "./api";
 import { tabTo } from "./focus";
 import { holdRequests } from "./held-press";
-import { headControls, inboxList, inboxPane, inboxRow, paneScroller, readingView, selectRow } from "./inbox-pane";
+import {
+  headControls,
+  inboxList,
+  inboxPane,
+  inboxRow,
+  paneScroller,
+  readingView,
+  selectRow,
+} from "./inbox-pane";
 import { replyRowId, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import { openIssueDetails } from "./issue-details";
 import { gotoIssue, marginShell, openDetails } from "./issue-page";

@@ -56,6 +56,7 @@ import type {
   Issue,
   IssueSummary,
   StatusChangeAnswer,
+  UserIssueState,
   UserState,
 } from "../../api/types";
 import { pressLive, pressOfWrite } from "../../components/focus-place";
@@ -276,7 +277,7 @@ interface MembershipCase {
   readonly inside: Partial<IssueSummary>;
   readonly lanes?: boolean;
   readonly enters: (card: IssueSummary) => DispatchEvent;
-  readonly leaves: (card: IssueSummary, state: UserState) => DispatchEvent;
+  readonly leaves: (card: IssueSummary, state: Record<string, UserIssueState>) => DispatchEvent;
 }
 
 const membership: readonly MembershipCase[] = [
@@ -387,7 +388,7 @@ for (const dimension of membership) {
       const target = issue({ ...common, ...dimension.before });
       const slot = offPage ? fillers.length : 0;
       const rows = offPage ? [...fillers, target] : [target, ...fillers];
-      const state: UserState = {};
+      const state: Record<string, UserIssueState> = {};
       const { cleanup, queryClient } = renderBoard(
         state,
         false,

@@ -44,8 +44,7 @@ function covered(box: Locator): Promise<string[]> {
   });
 }
 
-const PINNED_AGENTS =
-  "/api/v2/me/marks?has=pinned%2Cunread_replies&kind=agent&limit=200&offset=0";
+const PINNED_AGENTS = "/api/v2/me/marks?has=pinned%2Cunread_replies&kind=agent&limit=200&offset=0";
 
 const sections = [
   { label: "Projects", retry: "projects", path: "/api/v1/projects", links: 4 },

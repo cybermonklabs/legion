@@ -3,7 +3,12 @@ import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants
 
 import { keptTab, keyMinted } from "../../__tests__/kept-sends-harness";
 import { refusedBeforeKey } from "../../__tests__/refused-before-key";
-import { ApiError, type SentRequest, type WriteMethod } from "../../api/client";
+import {
+  ApiError,
+  issueStateRequest,
+  type SentRequest,
+  type WriteMethod,
+} from "../../api/client";
 import {
   endedWithoutVerdict,
   endingOf,
@@ -339,6 +344,18 @@ test("unknown outcome: a write a reload interrupted after its PUT went out may h
     `${unsure} A Retry sends the same change again, which is the same however often it is made.`
   );
   expect(notConfirmedRowNote({ ...row, repeatActsAgain: true }, refusal)).toBe(unsure);
+});
+
+test("unknown outcome: a mark a reload interrupted after it went out says that a repeat sets the same, and so does one whose key is spent", () => {
+  const { method, path, repeatSetsTheSame } = issueStateRequest("CORE-2", { pinned: true });
+  for (const now of [READ_BACK_AT, PRESSED_AT + IDEMPOTENCY_KEY_TTL_MS]) {
+    const refusal = refusalFrom(keptRefusal(new SendInterruptedError()), KEY, { method, path, repeatSetsTheSame }, now);
+    expect(
+      notConfirmedRowNote({ keyed: true, label: "CORE-2 pinned", made: "saved" }, refusal)
+    ).toBe(
+      "Not confirmed: CORE-2 pinned — it may have been saved. A Retry sends the same change again, which is the same however often it is made."
+    );
+  }
 });
 
 test("unknown outcome: a write a reload interrupted after its request went out comes back expired once its key is spent", () => {

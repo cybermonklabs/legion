@@ -7,7 +7,7 @@ import { nextFrames } from "./frames";
 import { focusThePage } from "./issue-page-g";
 import { expectView, type IssueView, openView, viewPanel } from "./issue-views";
 import { onBody, openIssue } from "./keyboard-issue";
-import { markFields, MARKS_ROUTE, writesMark } from "./mark-requests";
+import { MARKS_ROUTE, markFields, writesMark } from "./mark-requests";
 import { expect, type Request, test } from "./test";
 import { asUser } from "./users";
 
@@ -52,8 +52,8 @@ test("the issue scope reaches the header controls and the tab chords, and ? list
     await expect.poll(() => getIssue(issue.key)).toMatchObject({ priority: 2 });
     await focusThePage(page);
 
-    const pinned = page.waitForResponse(
-      (response) => writesMark("issue", issue.key)(response.request())
+    const pinned = page.waitForResponse((response) =>
+      writesMark("issue", issue.key)(response.request())
     );
     await page.keyboard.press("Shift+P");
     await expect(header.getByRole("button", { name: "Unpin issue" })).toBeVisible();

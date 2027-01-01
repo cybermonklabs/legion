@@ -5,29 +5,172 @@ import { KEPT_SCROLLER } from "../web/src/components/scroll-box-names";
 import { SCROLLER_LABELS, STAGED_DOCUMENT_LABEL } from "../web/src/components/scroller-labels";
 import { ownWords } from "../web/src/features/issue/decision-words";
 import { firstLineOf } from "../web/src/features/issue-page/first-line";
-import { FOOT_HEIGHT_PROPERTY, IDENTITY_HEIGHT_PROPERTY } from "../web/src/features/issue-page/identity-block";
+import {
+  FOOT_HEIGHT_PROPERTY,
+  IDENTITY_HEIGHT_PROPERTY,
+} from "../web/src/features/issue-page/identity-block";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { KEY_REPORTS } from "../web/src/features/issue-page/page-structure";
-import { CONTROL_LABELS, DASHBOARD_WORDS, DECLARED_WORDS, GLYPH_NAMES, GLYPH_TOKENS, NODE_TYPE_NAMES, nodeStateWords, type NodeType, PRESET_NAMES, PRESET_ORDER, wordsIn } from "../web/src/features/issue-page/page-words";
+import {
+  CONTROL_LABELS,
+  DASHBOARD_WORDS,
+  DECLARED_WORDS,
+  GLYPH_NAMES,
+  GLYPH_TOKENS,
+  NODE_TYPE_NAMES,
+  type NodeType,
+  nodeStateWords,
+  PRESET_NAMES,
+  PRESET_ORDER,
+  wordsIn,
+} from "../web/src/features/issue-page/page-words";
 import { blockNodeId, checkStanding } from "../web/src/features/issue-page/statement-rules";
 import { DRAWN_LEVELS } from "../web/src/features/issue-page/tree-fold";
 import { REF_PREVIEW_OPEN_DELAY_MS } from "../web/src/features/refs/ref-preview-timing";
 import { DWELL_MS } from "../web/src/features/shell/useDwell";
 import { pageFocusedRow } from "../web/src/theme/classes";
-import { answerAsk, claimIssue, createAsk, createComment, createIssue, createIssueArtifact, createMessage, createProject, createProjectDocument, getArtifact, getArtifactText, getAsk, getIssue, getIssueCoverage, getIssueDecisions, getIssueResults, listComments, listIssueAsks, listIssueMessages, listMyReplies, patchIssue, recordCheckResult, renameArtifact, resolveComment, retractCheckResult } from "./api";
+import {
+  answerAsk,
+  claimIssue,
+  createAsk,
+  createComment,
+  createIssue,
+  createIssueArtifact,
+  createMessage,
+  createProject,
+  createProjectDocument,
+  getArtifact,
+  getArtifactText,
+  getAsk,
+  getIssue,
+  getIssueCoverage,
+  getIssueDecisions,
+  getIssueResults,
+  listComments,
+  listIssueAsks,
+  listIssueMessages,
+  listMyReplies,
+  patchIssue,
+  recordCheckResult,
+  renameArtifact,
+  resolveComment,
+  retractCheckResult,
+} from "./api";
 import { PRESS_SQUARE } from "./design-audits";
-import { barAction, composer, countDocumentSockets, cursorLabel, holdFirstRequest, selectEditorText } from "./editor";
-import { expectStillOnBody, nextFrames, openAt, paintedBox, scrollOffsets, settledPageHeight, settledScrollTop } from "./frames";
+import {
+  barAction,
+  composer,
+  countDocumentSockets,
+  cursorLabel,
+  holdFirstRequest,
+  selectEditorText,
+} from "./editor";
+import {
+  expectStillOnBody,
+  nextFrames,
+  openAt,
+  paintedBox,
+  scrollOffsets,
+  settledPageHeight,
+  settledScrollTop,
+} from "./frames";
 import { heldFrameCount, holdFrames, releaseFrames } from "./held-frames";
 import { afterPress, holdEnter } from "./held-press";
 import { asSession } from "./inbox-threads";
-import { seedNoChildren, seedReplyNesting, seedSpineCases, seedUnbrokenChildTitle, seedUnbrokenWords, seedWholeIssue, seedWideCode, UNBROKEN_PATH, type WholeIssueSeed } from "./issue-layout-seed";
+import {
+  seedNoChildren,
+  seedReplyNesting,
+  seedSpineCases,
+  seedUnbrokenChildTitle,
+  seedUnbrokenWords,
+  seedWholeIssue,
+  seedWideCode,
+  UNBROKEN_PATH,
+  type WholeIssueSeed,
+} from "./issue-layout-seed";
 import { asPlanner, HEAD_SHA, PROJECT, recorderActor } from "./issue-layout-seed-support";
-import { CITATION_BLOCK_ID, decisionClosingWords, OPEN_QUESTION_BLOCK_ID, planTaskBlockId, requirementBlockId, requirementText, specBlockRef, SPINE_ANSWERED_QUESTION, SPINE_CHECK_BLOCK_ID, SPINE_REQUIREMENTS, SPINE_SPEC } from "./issue-layout-seed-text";
-import { detailsClose, filterRow, gotoIssue, issuePage, openDetails, phase, presetToggle } from "./issue-page";
-import { DESKTOP, type DrawnRow, drawnRows, expectIssuePageDrawn, expectOpeningLanded, expectViewDrawn, focusRow, focusThePage, longWords, nodeRow, nodeRows, parentOfRow, PHONE, rowBody, rowLayouts, rowOf, rowWords, tree, unfoldEveryBranch, unfoldInPage } from "./issue-page-g";
+import {
+  CITATION_BLOCK_ID,
+  decisionClosingWords,
+  OPEN_QUESTION_BLOCK_ID,
+  planTaskBlockId,
+  requirementBlockId,
+  requirementText,
+  SPINE_ANSWERED_QUESTION,
+  SPINE_CHECK_BLOCK_ID,
+  SPINE_REQUIREMENTS,
+  SPINE_SPEC,
+  specBlockRef,
+} from "./issue-layout-seed-text";
+import {
+  detailsClose,
+  filterRow,
+  gotoIssue,
+  issuePage,
+  openDetails,
+  phase,
+  presetToggle,
+} from "./issue-page";
+import {
+  DESKTOP,
+  type DrawnRow,
+  drawnRows,
+  expectIssuePageDrawn,
+  expectOpeningLanded,
+  expectViewDrawn,
+  focusRow,
+  focusThePage,
+  longWords,
+  nodeRow,
+  nodeRows,
+  PHONE,
+  parentOfRow,
+  rowBody,
+  rowLayouts,
+  rowOf,
+  rowWords,
+  tree,
+  unfoldEveryBranch,
+  unfoldInPage,
+} from "./issue-page-g";
 import { detailsRow, liveUpdateTakesTheParentLink } from "./issue-page-h";
-import { branchMoreIndents, branchMoreRows, bulletBoxes, caretInNode, caretInRowBlock, childrenSection, childRow, childRows, drawnItems, FALLBACK_LINES, focusedNodeId, focusInside, gapKinds, GONE_COMMENT, identityBlockBottom, idsOf, keysListLines, nodeBodies, onScreen, outlineRows, pageStatus, pickPreset, pinnedBodies, placeInStage, rowGaps, rowReference, rowTags, SHAPE_CONTRAST, shapesPainted, standInControlBelow, standInFootBox, tabStopRow, tooltipTexts, treeActiveDescendant, treeText } from "./issue-page-i";
+import {
+  branchMoreIndents,
+  branchMoreRows,
+  bulletBoxes,
+  caretInNode,
+  caretInRowBlock,
+  childRow,
+  childRows,
+  childrenSection,
+  drawnItems,
+  FALLBACK_LINES,
+  focusedNodeId,
+  focusInside,
+  GONE_COMMENT,
+  gapKinds,
+  identityBlockBottom,
+  idsOf,
+  keysListLines,
+  nodeBodies,
+  onScreen,
+  outlineRows,
+  pageStatus,
+  pickPreset,
+  pinnedBodies,
+  placeInStage,
+  rowGaps,
+  rowReference,
+  rowTags,
+  SHAPE_CONTRAST,
+  shapesPainted,
+  standInControlBelow,
+  standInFootBox,
+  tabStopRow,
+  tooltipTexts,
+  treeActiveDescendant,
+  treeText,
+} from "./issue-page-i";
 import { composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
 import { actionsControl, actionsMenu } from "./issue-page-p";
@@ -36,9 +179,20 @@ import { markFields, writesMark } from "./mark-requests";
 import { expectIssueReference } from "./reference-surfaces";
 import { rewriteScripts } from "./rewrite-scripts";
 import { spendPageClock } from "./round-trips";
-import { expectMarkedBoxIsNamedStop, expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
+import {
+  expectMarkedBoxIsNamedStop,
+  expectNoUnnamedScrollStop,
+  expectRunsPast,
+  walkTabStops,
+} from "./scroll-box-stops";
 import { expect, test } from "./test";
-import { type ApiRequests, expectNothingLater, expectQueriesSettled, watchApiRequests, watchLoad } from "./traffic";
+import {
+  type ApiRequests,
+  expectNothingLater,
+  expectQueriesSettled,
+  watchApiRequests,
+  watchLoad,
+} from "./traffic";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
 

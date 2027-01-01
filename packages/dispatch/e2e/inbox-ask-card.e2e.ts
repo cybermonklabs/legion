@@ -1,7 +1,26 @@
 /** @stack real the card draws the server's ask, its thread, its issue and its approval request */
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { type FakeSession, setLiveSessions, setSessionSendState } from "./agents";
-import { answerAsk, createAsk, createComment, createIssue, createIssueArtifact, createMessage, createProject, editArtifact, getInbox, getIssue, latestVersion, patchIssue, renameArtifact, requestApproval, reviewArtifact, rewriteAsk, snoozeAsk, withOpenedAsk } from "./api";
+import {
+  answerAsk,
+  createAsk,
+  createComment,
+  createIssue,
+  createIssueArtifact,
+  createMessage,
+  createProject,
+  editArtifact,
+  getInbox,
+  getIssue,
+  latestVersion,
+  patchIssue,
+  renameArtifact,
+  requestApproval,
+  reviewArtifact,
+  rewriteAsk,
+  snoozeAsk,
+  withOpenedAsk,
+} from "./api";
 import { badgeOf, rewriteRule, rewriteText } from "./ask-card";
 import { CARD_PARTS, drawnParts, expectOnePlaceEach, settledParts, watchParts } from "./card-parts";
 import { recordClipboard } from "./clipboard";
@@ -9,8 +28,26 @@ import { releaseModelCalls, setModelRules } from "./fake-model-helpers";
 import { listOf, listTrigger, pickFromList } from "./filters";
 import { expectNoteOverTheHead, expectWholeReason, headBand } from "./head-note";
 import { attachShot, drawer } from "./inbox-drawer";
-import { DONE, dragDividerTo, firstWordPlace, headControls, inboxPane, inboxRow, openCardMore, readingView, selectRow } from "./inbox-pane";
-import { agentRowId, asSession, holdReadMarks, replyRowId, seedAgentThread, seedAskThread, THREAD_SESSION } from "./inbox-threads";
+import {
+  DONE,
+  dragDividerTo,
+  firstWordPlace,
+  headControls,
+  inboxPane,
+  inboxRow,
+  openCardMore,
+  readingView,
+  selectRow,
+} from "./inbox-pane";
+import {
+  agentRowId,
+  asSession,
+  holdReadMarks,
+  replyRowId,
+  seedAgentThread,
+  seedAskThread,
+  THREAD_SESSION,
+} from "./inbox-threads";
 import { TYPEFACE } from "./issue-page-typeface";
 import { routeMarkWrites, writesMark } from "./mark-requests";
 import { inboxRead, openInboxDrawer } from "./pick-writes";

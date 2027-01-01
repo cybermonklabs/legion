@@ -1,8 +1,4 @@
-import type {
-  MarkItemV2,
-  MarksPatchV2Input,
-  MarkV2,
-} from "@legion/contracts/dispatch-api-v2";
+import type { MarkItemV2, MarksPatchV2Input, MarkV2 } from "@legion/contracts/dispatch-api-v2";
 import type { Page, Request, Route } from "@playwright/test";
 
 export const MARKS = "/api/v2/me/marks";

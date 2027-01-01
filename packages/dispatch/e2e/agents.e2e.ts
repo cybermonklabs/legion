@@ -2,8 +2,41 @@
  *  reload; needs a session reply delivered live */
 import type { CreateBroadcastInput, Message } from "../web/src/api/types";
 import { COMPOSER_WORDS } from "../web/src/features/conversation/composer-words";
-import { agentFilter, agentGroupToggle, agentRow, BROADCAST_REFUSED, broadcastSends, type FakeSession, getSentMessages, isBroadcastInput, openAgentFilter, openAgentFilters, pickAgentFilter, postedBroadcasts, QUEUED, refuseBroadcasts, setLiveSessions, setSessionLive, setSessionRecord, shownAgentRows, toggleAgentGroup } from "./agents";
-import { createAgentMessage, createAsk, createComment, createIssue, createMessage, createProject, disconnectLiveSockets, getAgentStates, listAgentMessages, putAgentState, queuedEnvelopesOf, replyToMessageDelivery } from "./api";
+import {
+  agentFilter,
+  agentGroupToggle,
+  agentRow,
+  BROADCAST_REFUSED,
+  broadcastSends,
+  type FakeSession,
+  getSentMessages,
+  isBroadcastInput,
+  openAgentFilter,
+  openAgentFilters,
+  pickAgentFilter,
+  postedBroadcasts,
+  QUEUED,
+  refuseBroadcasts,
+  setLiveSessions,
+  setSessionLive,
+  setSessionRecord,
+  shownAgentRows,
+  toggleAgentGroup,
+} from "./agents";
+import {
+  createAgentMessage,
+  createAsk,
+  createComment,
+  createIssue,
+  createMessage,
+  createProject,
+  disconnectLiveSockets,
+  getAgentStates,
+  listAgentMessages,
+  putAgentState,
+  queuedEnvelopesOf,
+  replyToMessageDelivery,
+} from "./api";
 import { recordClipboard } from "./clipboard";
 import { setDefaultFont } from "./default-font";
 import { coveredPresses, pressFaults } from "./design-audits";
@@ -403,8 +436,7 @@ test("Agents shows the newest exchange, folds the older ones, and lets the viewe
 
     const clearButton = plannerCard.getByRole("button", { name: "Clear conversation" });
     const saved = page.waitForResponse(
-      (response) =>
-        writesMark("agent", planner.session_id)(response.request()) && response.ok()
+      (response) => writesMark("agent", planner.session_id)(response.request()) && response.ok()
     );
     await clearButton.click();
     const cleared = String(markFields((await saved).request()).cleared_before);

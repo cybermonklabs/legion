@@ -156,7 +156,7 @@ test("contracting a range does not restore a successfully snoozed ask that stays
     if (id === refused.id) {
       throw new ApiError(400, { code: "SNOOZE_INPUT", error: "snoozed_until is too far" });
     }
-    return { snoozed_until: UNTIL };
+    return { updated: 1 };
   });
   const { hook, marked } = renderSelection(list);
   try {
@@ -189,7 +189,7 @@ test("a successfully snoozed anchor still drawn in Snoozed cannot extend the nex
   const anchor = issueAsk({ id: "ask-1" });
   list.listed.splice(2, 0, { ask: anchor, kind: "ask" });
   list.drawn = list.listed.map(rowId);
-  answerAskSnoozes().mockResolvedValue({ snoozed_until: UNTIL });
+  answerAskSnoozes().mockResolvedValue({ updated: 1 });
   const { hook, marked } = renderSelection(list);
   try {
     act(() => hook.result.current.onMark(anchor.id));

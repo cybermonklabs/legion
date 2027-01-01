@@ -1,11 +1,33 @@
 /** @stack real a thread row's type is the server's ask_type, and Mark all read by type is a server write */
 import { setLiveSessions } from "./agents";
-import { answerAsk, createComment, createIssue, createIssueArtifact, createProject, getInbox, listMyReplies, patchIssue, patchMarks, requestApproval, reviewArtifact, withOpenedAsk } from "./api";
+import {
+  answerAsk,
+  createComment,
+  createIssue,
+  createIssueArtifact,
+  createProject,
+  getInbox,
+  listMyReplies,
+  patchIssue,
+  patchMarks,
+  requestApproval,
+  reviewArtifact,
+  withOpenedAsk,
+} from "./api";
 import { controlRow } from "./filters";
 import { blankPlaces, withFontlessPage } from "./fontless";
 import { typeFilterCount } from "./inbox-filter";
 import { decisionBlock } from "./inbox-reading-pane";
-import { agentRowId, asSession, replyRowId, seedAgentThread, seedAskThread, seedCommentThread, seedMessageThread, THREAD_SESSION } from "./inbox-threads";
+import {
+  agentRowId,
+  asSession,
+  replyRowId,
+  seedAgentThread,
+  seedAskThread,
+  seedCommentThread,
+  seedMessageThread,
+  THREAD_SESSION,
+} from "./inbox-threads";
 import { bandHeadings } from "./inbox-view";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";

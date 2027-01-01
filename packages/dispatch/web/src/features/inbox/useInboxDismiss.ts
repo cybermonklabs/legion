@@ -4,7 +4,6 @@ import {
 } from "@legion/contracts/dispatch-api-constants";
 import type {
   MarkItemV2,
-  MarksPatchV2Input,
   MarkUpdatesV2,
   MeInboxCounts,
 } from "@legion/contracts/dispatch-api-v2";
@@ -142,18 +141,19 @@ export function dismissStoppedText(
   });
 }
 
-interface EarlierDismissBody {
+interface KeptDismissBody {
+  readonly items?: readonly { readonly dismissed?: boolean | null; readonly id?: string }[] | null;
   readonly restore?: boolean;
+  readonly set?: { readonly dismissed?: boolean | null } | null;
   readonly threads?: readonly string[];
 }
 
 export function dismissKeptText(
-  body: (MarksPatchV2Input & EarlierDismissBody) | undefined,
+  body: KeptDismissBody | undefined,
   kept: KeptEnding
 ): string {
   const count = body?.items?.length ?? body?.threads?.length;
-  const restore =
-    body?.restore === true || (body?.set ?? body?.items?.[0])?.dismissed === false;
+  const restore = body?.restore === true || (body?.set ?? body?.items?.[0])?.dismissed === false;
   return keptNote(kept, dismissalOf(count, restore), DISMISS_MADE);
 }
 

@@ -6,14 +6,27 @@ import type { Locator, Page } from "@playwright/test";
 import { CONTROL } from "../web/src/components/control-names";
 import { assigneeControlName } from "../web/src/features/issue/AssigneeControl";
 import { issueOption, issueSearchIn, setLiveSessions, shownAgentRows } from "./agents";
-import { createAsk, createIssue, createProject, createProjectDocument, patchIssue, userHeaders } from "./api";
+import {
+  createAsk,
+  createIssue,
+  createProject,
+  createProjectDocument,
+  patchIssue,
+  userHeaders,
+} from "./api";
 import { defineRule, selectWords } from "./ask-card";
 import { documentEditor, openSpec, placeCaretIn } from "./editor";
 import { setModelRules } from "./fake-model-helpers";
 import { control, controlRow, filterPicker } from "./filters";
 import { nextFrames } from "./frames";
 import { paneScroller, selectRow } from "./inbox-pane";
-import { agentRowId, holdReadMarks, seedAgentThread, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
+import {
+  agentRowId,
+  holdReadMarks,
+  seedAgentThread,
+  seedCommentThread,
+  THREAD_SESSION,
+} from "./inbox-threads";
 import { issueRead, presetChooser, presetMenu } from "./issue-page";
 import { expectOpeningLanded, focusThePage } from "./issue-page-g";
 import { composerField } from "./issue-page-l";

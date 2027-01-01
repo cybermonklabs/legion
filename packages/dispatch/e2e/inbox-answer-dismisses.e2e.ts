@@ -5,12 +5,40 @@
 import { inboxThreadRow } from "@legion/contracts";
 import type { MyRepliesResponse } from "../web/src/api/types";
 import { setLiveSessions } from "./agents";
-import { createAsk, createComment, createIssue, createProject, listMyReplies, patchMarks, replyToMessageDelivery, requestApproval, withOpenedAsk } from "./api";
+import {
+  createAsk,
+  createComment,
+  createIssue,
+  createProject,
+  listMyReplies,
+  patchMarks,
+  replyToMessageDelivery,
+  requestApproval,
+  withOpenedAsk,
+} from "./api";
 import { isDismissedPage, pageIds } from "./dismissed-seed";
 import { row } from "./dismissed-view";
 import { describeFocus, frameAndTask, holdsFocus, tabWalk } from "./focus";
-import { backToList, headControls, inboxList, inboxPane, listScrollTop, paneScroller, readingViewOf, selectedRow, selectRow } from "./inbox-pane";
-import { agentRowId, asSession, replyRowId, seedAgentThread, seedCommentThread, sessionActor, THREAD_SESSION } from "./inbox-threads";
+import {
+  backToList,
+  headControls,
+  inboxList,
+  inboxPane,
+  listScrollTop,
+  paneScroller,
+  readingViewOf,
+  selectedRow,
+  selectRow,
+} from "./inbox-pane";
+import {
+  agentRowId,
+  asSession,
+  replyRowId,
+  seedAgentThread,
+  seedCommentThread,
+  sessionActor,
+  THREAD_SESSION,
+} from "./inbox-threads";
 import { dismisses } from "./mark-requests";
 import { inboxAnswerAsks, inboxRead } from "./pick-writes";
 import { sql } from "./psql";
@@ -19,7 +47,6 @@ import { spendPageClock } from "./round-trips";
 import { type BrowserContext, expect, type Locator, type Page, type Request, test } from "./test";
 import { isLiveSocket } from "./traffic";
 import { asUser } from "./users";
-
 
 function watchDismisses(page: Page): Request[] {
   const posted: Request[] = [];

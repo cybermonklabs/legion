@@ -299,7 +299,7 @@ test.each([
 
 test("Mark read keeps the focus while the mark is sent", async () => {
   const user = userEvent.setup();
-  const answer = Promise.withResolvers<void>();
+  const answer = Promise.withResolvers<MarksAnswered>();
   const mark = answerThreadReads().mockReturnValue(answer.promise);
   mockCommentReads();
   const client = seeded([]);
@@ -316,7 +316,7 @@ test("Mark read keeps the focus while the mark is sent", async () => {
     await pressHeld(user, button, { name: "Mark read", sent: () => mark.mock.calls.length });
     expect(button).toHaveTextContent("Marking read…");
   } finally {
-    await act(async () => answer.resolve());
+    await act(async () => answer.resolve({ updated: 1 }));
     view.unmount();
   }
 });

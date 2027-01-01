@@ -7,12 +7,7 @@ import type { ComponentProps, ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { api } from "../api/client";
-import type {
-  Artifact,
-  ArtifactText,
-  IssueAskRow,
-  IssueDecisions,
-} from "../api/types";
+import type { Artifact, ArtifactText, IssueAskRow, IssueDecisions } from "../api/types";
 import type { ComposerAnchor } from "../features/conversation/composer-model";
 import { type DocumentToolbar, ProofDocument } from "../features/doc/ProofDocument";
 import { DocumentRuntime } from "../features/doc/runtime";
@@ -53,9 +48,7 @@ export function decisionsAndReadMarkHandlers(): RequestHandler[] {
         open_questions: [],
       } satisfies IssueDecisions)
     ),
-    http.patch("/api/v2/me/marks", () =>
-      Response.json({ updated: 1 } satisfies MarkUpdatesV2)
-    ),
+    http.patch("/api/v2/me/marks", () => Response.json({ updated: 1 } satisfies MarkUpdatesV2)),
   ];
 }
 

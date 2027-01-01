@@ -7,7 +7,12 @@ import { dirname, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
-import { DISPATCH_WEB_CAPABILITIES_HEADER, NO_ROUTE_RETRY_DELAYS_MS, WEB_CAPABILITIES_PARAM, WEB_CAPABILITY_DOCUMENT_DELETE } from "@legion/contracts";
+import {
+  DISPATCH_WEB_CAPABILITIES_HEADER,
+  NO_ROUTE_RETRY_DELAYS_MS,
+  WEB_CAPABILITIES_PARAM,
+  WEB_CAPABILITY_DOCUMENT_DELETE,
+} from "@legion/contracts";
 import { MessageType, Y } from "@legion/proof-editor/sync-wire";
 import { writeVarUint, writeVarUint8Array } from "lib0/encoding";
 
@@ -16,26 +21,98 @@ import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import type { BlockSchema, LiveClientFrame, LiveServerFrame } from "../web/src/api/types";
 import { schemaCreatable } from "../web/src/features/doc/schema-creatable";
 import { plannerMention, plannerSession, reviewerSession, setLiveSessions } from "./agents";
-import { answerAsk, baseUrl, changePins, createAsk, createComment, createIssue, createIssueArtifact, createProject, getAsk, getComment, getCommentBlocks, getIssueArtifactText, getIssueEvents, listComments, rotateLiveSockets, userHeaders } from "./api";
+import {
+  answerAsk,
+  baseUrl,
+  changePins,
+  createAsk,
+  createComment,
+  createIssue,
+  createIssueArtifact,
+  createProject,
+  getAsk,
+  getComment,
+  getCommentBlocks,
+  getIssueArtifactText,
+  getIssueEvents,
+  listComments,
+  rotateLiveSockets,
+  userHeaders,
+} from "./api";
 import { measureBrowserLoad } from "./browser-consumption";
 import { sameBuildStoreSuffix } from "./configurations";
 import { waitingOf } from "./dashboard-support";
 import { connectedDot, documentEditor, documentTransport, typeAtEnd } from "./editor";
 import { expectTimeout } from "./expect-timeout";
-import { apiPinCookie, binaryB, type DispatchProcess, dispatchProcesses, entryChunkOf, pagePinCookie, pinnedTo, processPinCookie, responseAttributionHeader, webDistOf } from "./harness-processes";
+import {
+  apiPinCookie,
+  binaryB,
+  type DispatchProcess,
+  dispatchProcesses,
+  entryChunkOf,
+  pagePinCookie,
+  pinnedTo,
+  processPinCookie,
+  responseAttributionHeader,
+  webDistOf,
+} from "./harness-processes";
 import { withIssuePage } from "./issue-page-option";
-import { keptEditsPanel, rowName, rowsStay, type SavedEditDocument, seedRows, type StoredEditRow, storedRows } from "./kept-edits";
-import { answerTo, keptEntry, keptWrites, type KeyedAnswer, outage, pendingWrites, tabEntries, watchAnswers, watchRoutedAnswers, watchWrites } from "./keyed-writes";
+import {
+  keptEditsPanel,
+  rowName,
+  rowsStay,
+  type SavedEditDocument,
+  type StoredEditRow,
+  seedRows,
+  storedRows,
+} from "./kept-edits";
+import {
+  answerTo,
+  type KeyedAnswer,
+  keptEntry,
+  keptWrites,
+  outage,
+  pendingWrites,
+  tabEntries,
+  watchAnswers,
+  watchRoutedAnswers,
+  watchWrites,
+} from "./keyed-writes";
 import { connect, isLiveSocketUrl, watchLiveSockets } from "./live-socket-watch";
-import { processLogLines, restoreAfterTerminalCase, restoreProcesses, startProcess, stopProcess } from "./process-control";
+import {
+  processLogLines,
+  restoreAfterTerminalCase,
+  restoreProcesses,
+  startProcess,
+  stopProcess,
+} from "./process-control";
 import { sql } from "./psql";
 import { refuseLabelSave } from "./refused-label-write";
 import type { ProxiedRequest, ProxiedSocket, RefusedUpgradeRecord } from "./round-robin-proxy";
-import { deleteDocument, documentText, newestVersionMarkdown, restoreDocument, seedUnknownIssueEvent, setSafeDeleteSwitches, storedHolds, storedText } from "./safe-delete";
+import {
+  deleteDocument,
+  documentText,
+  newestVersionMarkdown,
+  restoreDocument,
+  seedUnknownIssueEvent,
+  setSafeDeleteSwitches,
+  storedHolds,
+  storedText,
+} from "./safe-delete";
 import { liveWindowSeconds, restoreRetiredBuilds, retireTheStoppedBuild, sqlLiteral } from "./seed";
 import { navigateInApp } from "./sends";
 import { tearDown } from "./teardown-errors";
-import { type APIResponse, type Browser, type BrowserContext, expect, type Locator, type Page, type Request, test, type WebSocket } from "./test";
+import {
+  type APIResponse,
+  type Browser,
+  type BrowserContext,
+  expect,
+  type Locator,
+  type Page,
+  type Request,
+  test,
+  type WebSocket,
+} from "./test";
 import { type Dist, pairVerdict, readDist } from "./two-builds-pair";
 import { signIn } from "./users";
 import { decodeFrame } from "./witness/doc-wire";

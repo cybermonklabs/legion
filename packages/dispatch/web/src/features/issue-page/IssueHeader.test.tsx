@@ -27,7 +27,11 @@ import {
   decisionsAndReadMarkHandlers,
 } from "../../__tests__/proof-document";
 import { installResizeObserver } from "../../__tests__/scroll-box";
-import { answerArtifactReviews, answerIssuePatches } from "../../__tests__/send-answers";
+import {
+  answerArtifactReviews,
+  answerIssuePatches,
+  answerIssueStates,
+} from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
@@ -754,8 +758,8 @@ test("a title save the reader stopped says it may have been saved, not that it f
 test("a pin the reader stopped says it may have been saved, not that it failed", async () => {
   const restore = stubHeader(issue);
   const state = spyOn(api, "getMyState").mockResolvedValue({});
-  const putIssueState = spyOn(api, "putIssueState").mockRejectedValue(
-    new NetworkError("/api/v1/me/issues/CORE-1/state", new TypeError("Failed to fetch"))
+  const putIssueState = answerIssueStates().mockRejectedValue(
+    new NetworkError("/api/v2/me/marks", new TypeError("Failed to fetch"))
   );
   const queryClient = headerClient();
   const view = renderHeader("/issues/CORE-1", queryClient);
@@ -860,7 +864,7 @@ async function retryLandsOnIssueActions(
 test("a keyboard Retry of the refused pin leaves the focus on Issue actions once its write lands", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
-  const landing = Promise.withResolvers<UserIssueState>();
+  const landing = Promise.withResolvers<MarkUpdatesV2>();
   const putIssueState = spyOn(api, "putIssueState")
     .mockRejectedValueOnce(new ApiError(400, { code: "INVALID_INPUT", error: "refused" }))
     .mockReturnValueOnce(landing.promise);
@@ -3071,7 +3075,7 @@ test.each([
   async (_key, held) => {
     const user = userEvent.setup();
     const restore = stubHeader(issue);
-      const putIssueState = spyOn(api, "putIssueState").mockResolvedValue({ updated: 1 });
+    const putIssueState = spyOn(api, "putIssueState").mockResolvedValue({ updated: 1 });
     const view = renderHeader();
 
     try {

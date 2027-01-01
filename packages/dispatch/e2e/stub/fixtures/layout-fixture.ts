@@ -10,13 +10,7 @@ import type {
   IssueDetails,
 } from "../../../web/src/api/types";
 import { keepTodaysConversation } from "../../conversation-option";
-import {
-  type Ask,
-  answers,
-  type Endpoint,
-  UnmodelledQuery,
-  UnmodelledRequest,
-} from "./endpoint";
+import { type Ask, answers, type Endpoint, UnmodelledQuery, UnmodelledRequest } from "./endpoint";
 import { marksEndpoint, shellEndpoints } from "./endpoints/shell";
 import { fixtured } from "./fixtured";
 import type { Project, World } from "./world";

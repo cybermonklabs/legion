@@ -4908,7 +4908,7 @@ test("Un-snooze keeps the focus while the un-snooze runs", async () => {
   const ask = issueAsk({ snoozed_until: new Date(Date.now() + 60_000).toISOString() });
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([ask]);
   const getAsk = mockAskReads([ask]);
-  const answer = Promise.withResolvers<void>();
+  const answer = Promise.withResolvers<MarksAnswered>();
   const unsnooze = answerAskUnsnoozes().mockReturnValue(answer.promise);
   const view = renderInbox("/?group=waiting-on", { pane: false });
   try {
@@ -4919,7 +4919,7 @@ test("Un-snooze keeps the focus while the un-snooze runs", async () => {
     expect(button).toHaveTextContent("Un-snoozing…");
   } finally {
     getInbox.mockResolvedValue([{ ...ask, snoozed_until: null }]);
-    await act(async () => answer.resolve());
+    await act(async () => answer.resolve({ updated: 1 }));
     view.unmount();
     getAsk.mockRestore();
     getInbox.mockRestore();
@@ -5299,7 +5299,7 @@ test("a snooze's Retry is of the ask its press was of, under its key, from the c
 
 test("a snooze out when the control is drawn for another ask holds the row of the ask it was pressed on", async () => {
   const user = userEvent.setup();
-  const landing = Promise.withResolvers<{ snoozed_until: string }>();
+  const landing = Promise.withResolvers<MarksAnswered>();
   const snoozeAsk = answerAskSnoozes().mockImplementation(() => landing.promise);
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -6697,10 +6697,10 @@ test("a snooze whose write never answers keeps its row where it was, and the sto
   ];
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
   const snoozeAsk = answerAskSnoozes().mockImplementation(() => {
-    const silent = Promise.withResolvers<{ snoozed_until: string }>();
+    const silent = Promise.withResolvers<MarksAnswered>();
     setTimeout(
       () =>
-        silent.reject(new RequestTimeoutError("/api/v2/me/marks/ask/ask-b", KEYED_SEND_ATTEMPT_MS)),
+        silent.reject(new RequestTimeoutError("/api/v2/me/marks", KEYED_SEND_ATTEMPT_MS)),
       KEYED_SEND_ATTEMPT_MS
     );
     return silent.promise;
@@ -6872,9 +6872,9 @@ test("a refused snooze holds nothing, so a read that turns the row to an agent d
 
 test("a snooze or an un-snooze out says so in the control's status, which says nothing once the write lands", async () => {
   const user = userEvent.setup();
-  const snoozed = Promise.withResolvers<{ snoozed_until: string }>();
+  const snoozed = Promise.withResolvers<MarksAnswered>();
   const snoozeAsk = answerAskSnoozes().mockImplementation(() => snoozed.promise);
-  const unsnoozed = Promise.withResolvers<void>();
+  const unsnoozed = Promise.withResolvers<MarksAnswered>();
   const unsnoozeAsk = answerAskUnsnoozes().mockImplementation(() => unsnoozed.promise);
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -6902,7 +6902,7 @@ test("a snooze or an un-snooze out says so in the control's status, which says n
     await user.click(screen.getByRole("button", { name: "Un-snooze CORE-1" }));
     await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Un-snoozing CORE-1…"));
     await act(async () => {
-      unsnoozed.resolve();
+      unsnoozed.resolve({ updated: 1 });
       await unsnoozed.promise;
     });
     await waitFor(() => expect(screen.getByRole("status").textContent).toBe(""));
@@ -6915,9 +6915,7 @@ test("a snooze or an un-snooze out says so in the control's status, which says n
 
 test("a row's Snooze list opens with a text box, a typed word narrows the presets, and a pick snoozes the row", async () => {
   const user = userEvent.setup();
-  const snoozeAsk = answerAskSnoozes().mockImplementation(async (_id, { snoozed_until }) => ({
-    snoozed_until,
-  }));
+  const snoozeAsk = answerAskSnoozes().mockResolvedValue({ updated: 1 });
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
@@ -8158,7 +8156,7 @@ test("pointer Dismiss writes the displayed thread while the next pane has not co
       button.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
     });
     await waitFor(() => expect(dismiss).toHaveBeenCalledTimes(1));
-    expect(dismiss.mock.calls[0]?.[0].threads).toEqual(["reply:c1"]);
+    expect(dismiss.mock.calls[0]?.[0].items?.map(({ id }) => `reply:${id}`)).toEqual(["reply:c1"]);
   } finally {
     unmount();
     dismiss.mockRestore();
@@ -8187,7 +8185,7 @@ test("Dismiss pressed from the keyboard on the drawn pane before a j move's pane
     act(() => drawn.focus());
     await user.keyboard("{Enter}");
     await waitFor(() => expect(dismiss).toHaveBeenCalledTimes(1));
-    expect(dismiss.mock.calls[0]?.[0].threads).toEqual(["reply:c1"]);
+    expect(dismiss.mock.calls[0]?.[0].items?.map(({ id }) => `reply:${id}`)).toEqual(["reply:c1"]);
     act(() => {
       for (const task of posted) if (!task.signal.aborted) task.run();
     });
@@ -8402,7 +8400,7 @@ test.each(["Enter", "o", "e", "x"] as const)(
         expect(within(shortRow(second)).getByRole("checkbox")).toBeChecked();
         expect(within(shortRow(first)).getByRole("checkbox")).not.toBeChecked();
       } else {
-        await waitFor(() => expect(dismiss?.mock.calls[0]?.[0].threads).toEqual([second]));
+        await waitFor(() => expect(dismiss?.mock.calls[0]?.[0].items?.map(({ id }) => `reply:${id}`)).toEqual([second]));
       }
     } finally {
       unmount();

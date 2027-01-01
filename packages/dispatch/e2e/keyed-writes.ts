@@ -31,16 +31,10 @@ type WriteTarget = string | ((request: Request) => boolean);
 
 function aimsAt(request: Request, method: string, target: WriteTarget): boolean {
   if (request.method() !== method) return false;
-  return typeof target === "string"
-    ? new URL(request.url()).pathname === target
-    : target(request);
+  return typeof target === "string" ? new URL(request.url()).pathname === target : target(request);
 }
 
-export function watchWrites(
-  page: Page,
-  method: string,
-  target: WriteTarget
-): KeyedWrite<unknown>[];
+export function watchWrites(page: Page, method: string, target: WriteTarget): KeyedWrite<unknown>[];
 export function watchWrites<T>(
   page: Page,
   method: string,

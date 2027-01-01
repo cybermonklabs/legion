@@ -89,8 +89,6 @@ import {
 import { reachable, routeOf, unreachable } from "./reachability";
 import { readContext, sameRead } from "./read-purpose";
 import { type WebRead, webRequestHeaders } from "./request-context";
-import { wholeList } from "./whole-list";
-
 import type {
   Actor,
   Agent,
@@ -123,6 +121,7 @@ import type {
   UserIssueState,
   UserState,
 } from "./types";
+import { wholeList } from "./whole-list";
 
 type IssueReferenceRoute = "/api/v1/issues/{key}/references";
 export type IssueReferenceShape = Omit<Query<IssueReferenceRoute, "get">, "versions">;
@@ -324,10 +323,11 @@ export interface WriteRequest<T = unknown> {
   readonly ifMatch?: string;
   readonly messageSource?: AgentMessageSource;
   readonly repeatActsAgain?: true;
+  readonly repeatSetsTheSame?: true;
   readonly [answeredWith]?: T;
 }
 
-export type SentRequest = Pick<WriteRequest, "method" | "path">;
+export type SentRequest = Pick<WriteRequest, "method" | "path" | "repeatSetsTheSame">;
 
 export interface WriteBounds extends RequestBounds {
   readonly key: string;
@@ -706,8 +706,13 @@ const marksPath = "/api/v2/me/marks";
 
 export function markItemsRequest(items: MarkItemV2[]) {
   const nameless = items.find(({ id }) => id === "");
-  if (nameless !== undefined) throw new Error(`${marksPath} has no id for the ${nameless.kind} mark`);
+  if (nameless !== undefined)
+    throw new Error(`${marksPath} has no id for the ${nameless.kind} mark`);
   return writeRequest("patch", marksPath, {}, { items });
+}
+
+function repeatableMarkRequest(item: MarkItemV2) {
+  return { ...markItemsRequest([item]), repeatSetsTheSame: true as const };
 }
 
 export function inboxMarksRequest(
@@ -725,7 +730,7 @@ export function askSnoozeRequest(id: string, snoozedUntil: string | null) {
 }
 
 export function agreementRequest(answerEventId: number, agreed: boolean) {
-  return markItemsRequest([{ agreed, id: String(answerEventId), kind: "answer" }]);
+  return repeatableMarkRequest({ agreed, id: String(answerEventId), kind: "answer" });
 }
 
 export function unsubscribeIssueRequest(key: string, sessionId: string): WriteRequest<void> {
@@ -793,19 +798,19 @@ export function deleteCommentRequest(id: string) {
 }
 
 export function threadReadRequest(threadId: string, readThrough: string) {
-  return markItemsRequest([{ id: threadId, kind: "thread", read_through: readThrough }]);
+  return repeatableMarkRequest({ id: threadId, kind: "thread", read_through: readThrough });
 }
 
 export function documentReadRequest(id: string, version: number) {
-  return markItemsRequest([{ id, kind: "artifact", read_version: version }]);
+  return repeatableMarkRequest({ id, kind: "artifact", read_version: version });
 }
 
 export function issueStateRequest(key: string, input: IssueMarkV2Input) {
-  return markItemsRequest([{ ...input, id: key, kind: "issue" }]);
+  return repeatableMarkRequest({ ...input, id: key, kind: "issue" });
 }
 
 export function agentStateRequest(sessionID: string, input: AgentMarkV2Input) {
-  return markItemsRequest([{ ...input, id: sessionID, kind: "agent" }]);
+  return repeatableMarkRequest({ ...input, id: sessionID, kind: "agent" });
 }
 
 export function commentBodyRequest(

@@ -244,7 +244,7 @@ function mockDispatch({
   agentState: UserAgentStates;
   agents: Agent[] | Error;
   messages: () => AgentConversationRead[] | Promise<AgentConversationRead[]>;
-  putAgentState: Mock<typeof api.putAgentState>;
+  putAgentState: ReturnType<typeof answerAgentStates>;
 }): void {
   const { listAgentStates, listAgents } = answerRegistry(agents);
   spies.push(
@@ -368,7 +368,7 @@ function renderLiveView({
   inMain?: boolean;
   messages: AgentConversationRead[] | Promise<AgentConversationRead[]>;
   other?: { replay?: AgentStreamFrame[] };
-  putAgentState: Mock<typeof api.putAgentState>;
+  putAgentState: ReturnType<typeof answerAgentStates>;
   replay?: AgentStreamFrame[];
   responding?: boolean;
 }): QueryClient & LiveView {

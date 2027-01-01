@@ -1,4 +1,3 @@
-import type { MarksPatchV2Input } from "@legion/contracts/dispatch-api-v2";
 import {
   partialMatchKey,
   type Query,
@@ -134,14 +133,17 @@ export function snoozeSubject(askId: string): string {
   return `snooze:${askId}`;
 }
 
+interface KeptSnooze {
+  readonly snoozed_until?: unknown;
+}
+
 function keptSnoozeUntil({
   body,
   method,
 }: Pick<WriteRequest, "body" | "method">): string | null | undefined {
   if (method === "DELETE") return null;
-  const sent = body as (MarksPatchV2Input & { readonly snoozed_until?: unknown }) | undefined;
-  const mark: { readonly snoozed_until?: unknown } | undefined = sent?.items?.[0] ?? sent;
-  const until = mark?.snoozed_until;
+  const sent = body as (KeptSnooze & { readonly items?: readonly KeptSnooze[] }) | undefined;
+  const until = (sent?.items?.[0] ?? sent)?.snoozed_until;
   return typeof until === "string" || until === null ? until : undefined;
 }
 

@@ -3,7 +3,17 @@ import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
 import { PHONE_VIEWPORT_QUERY } from "../web/src/features/shell/useDialog";
 import { DWELL_MS } from "../web/src/features/shell/useDwell";
-import { createComment, createIssue, createMessage, createProject, getComment, getIssue, getMyState, patchIssue, resolveComment } from "./api";
+import {
+  createComment,
+  createIssue,
+  createMessage,
+  createProject,
+  getComment,
+  getIssue,
+  getMyState,
+  patchIssue,
+  resolveComment,
+} from "./api";
 import { setDefaultFont } from "./default-font";
 import { expectUncovered } from "./layout";
 import { isLiveSocketUrl } from "./live-socket-watch";
@@ -1006,8 +1016,8 @@ test("on a phone, a comment link to the newest conversation marks the issue read
     await expect(thread.getByText("Newest comment", { exact: true })).toBeVisible();
     expect(await mark()).toBe(0);
 
-    const written = page.waitForResponse(
-      (response) => writesMark("issue", issue.key)(response.request())
+    const written = page.waitForResponse((response) =>
+      writesMark("issue", issue.key)(response.request())
     );
     await expect
       .poll(async () => {
@@ -1053,8 +1063,8 @@ test("on a phone, the newest conversation's read mark moves nothing under a pres
     if (before === null) throw new Error("the thread's Reply has no box");
     await page.mouse.move(before.x + before.width / 2, before.y + before.height / 2);
     await page.mouse.down();
-    const written = page.waitForResponse(
-      (response) => writesMark("issue", issue.key)(response.request())
+    const written = page.waitForResponse((response) =>
+      writesMark("issue", issue.key)(response.request())
     );
     release();
     await written;

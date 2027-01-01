@@ -9,6 +9,7 @@ import { realClock, tick } from "../../__tests__/fake-clock";
 import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { statesOf } from "../../__tests__/registry-states";
+import { answerIssueStates } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
@@ -421,7 +422,7 @@ test("a release the reader stopped says that it may have been made, and not that
 test("a pin the reader stopped says Retry sends it again, not that it failed", async () => {
   const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
   const agents = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
-  const pin = spyOn(api, "putIssueState").mockRejectedValue(dropped());
+  const pin = answerIssueStates().mockRejectedValue(dropped());
   const state = spyOn(api, "getMyState").mockResolvedValue({});
   const view = header(base);
   try {

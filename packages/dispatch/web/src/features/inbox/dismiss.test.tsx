@@ -59,7 +59,7 @@ beforeAll(async () => {
 inPhoneLayoutByDefault();
 
 function dismissal(id: string) {
-  return { dismissed: true, id, kind: "thread", version: replyRow("c1").version };
+  return { dismissed: true, id, kind: "thread" as const, version: replyRow("c1").version };
 }
 
 const restores: { mockRestore: () => void }[] = [];
@@ -352,9 +352,7 @@ test("a double click on a row's Dismiss sends one dismiss, though its second cli
     });
     await afterFrameAndTasks();
     await afterFrameAndTasks();
-    expect(dismissed.mock.calls.map((call) => call[0])).toEqual([
-      { items: [dismissal("c1")] },
-    ]);
+    expect(dismissed.mock.calls.map((call) => call[0])).toEqual([{ items: [dismissal("c1")] }]);
   } finally {
     clicks.stop();
   }

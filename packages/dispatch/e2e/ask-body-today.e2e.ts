@@ -6,23 +6,52 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { DECISION_KIND_WORDS } from "../web/src/features/decision-card/decision-card-words";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
-import { answerAsk, createAsk, createIssue, createProject, getAsk, getInbox, getIssueDecisions, listComments, listMyAnswers, mintAgentToken } from "./api";
+import {
+  answerAsk,
+  createAsk,
+  createIssue,
+  createProject,
+  getAsk,
+  getInbox,
+  getIssueDecisions,
+  listComments,
+  listMyAnswers,
+  mintAgentToken,
+} from "./api";
 import { pressMenuItem } from "./ask-card";
-import { ASK_TODAY, type AskTodayDecision, type AskTodaySeed, awaitDecisions, READER, seedAskToday, writeDecision } from "./dashboard-seed";
+import {
+  ASK_TODAY,
+  type AskTodayDecision,
+  type AskTodaySeed,
+  awaitDecisions,
+  READER,
+  seedAskToday,
+  writeDecision,
+} from "./dashboard-seed";
 import { countOf, literal, nextFive, waitingOf } from "./dashboard-support";
 import { documentEditor, setSheet } from "./editor";
 import { openFilterPanel } from "./filters";
 import { focusLabel } from "./focus";
 import { nextFrames } from "./frames";
 import { drawer, peekTrigger } from "./inbox-drawer";
-import { answerEntries, backToList, DONE, inboxPane, inboxRow, pressChangeAnswer, readingView, selectedRow, selectRow } from "./inbox-pane";
+import {
+  answerEntries,
+  backToList,
+  DONE,
+  inboxPane,
+  inboxRow,
+  pressChangeAnswer,
+  readingView,
+  selectedRow,
+  selectRow,
+} from "./inbox-pane";
 import { inboxAt } from "./inbox-pane-scroll";
 import { holdReadMarks, replyRowId } from "./inbox-threads";
 import { specBlockRef } from "./issue-layout-seed-text";
 import { viewportAt } from "./issue-page";
 import { openedRecord, threadsPath } from "./issue-page-threads";
 import { viewPanel } from "./issue-views";
-import { readsMarks, routeMarkWrites, writesMark } from "./mark-requests";
+import { MARKS, readsMarks, routeMarkWrites, writesMark } from "./mark-requests";
 import { isPhone, PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { navigateInApp } from "./sends";
 import { standingValue } from "./settled";
@@ -1387,7 +1416,6 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     `${api}/agents/states`,
     `${api}/credential-requests`,
     `${api}/issues`,
-    `${marks}?kind=agent&has=pinned%2Cunread_replies&limit=200&offset=0`,
     `${api}/projects`,
     `${issue}/subscribers`,
     "/api/v2/me/inbox",
@@ -1399,7 +1427,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     issueRead,
     `${issue}/asks?state=all&document=${data.specArtifactId}&include_issue_open=1`,
     `${issue}/comments?artifact=${data.specArtifactId}&limit=100&order=activity`,
-    `${marks}?kind=issue&limit=200&offset=0`,
+    `${MARKS}?kind=issue&limit=200&offset=0`,
     `${api}/projects/${project}/architecture-sources`,
   ]);
   const document = new Set([
@@ -1408,7 +1436,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     `${specArtifact}/text`,
     `${specArtifact}/blocks`,
     `${issue}/coverage`,
-    `${marks}?kind=artifact&ids=${data.specArtifactId}&limit=200`,
+    `${MARKS}?ids=${data.specArtifactId}&kind=artifact&limit=200`,
   ]);
   const askReads = new Set(
     [
@@ -1444,7 +1472,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
       !sent.searchParams.has("kind"));
   const allowed = (path: string): boolean => {
     const sent = new URL(path, "http://ask-body.test");
-    if (shell.has(sent.pathname)) return true;
+    if (shell.has(sent.pathname) || readsMarks("agent")(sent)) return true;
     if (sent.pathname === referenceReads) {
       const reads = sent.searchParams.getAll("read");
       return reads.length > 0 && reads.every((read) => allowed(read));

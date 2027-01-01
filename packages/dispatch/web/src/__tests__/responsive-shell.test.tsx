@@ -5,7 +5,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { ApiError, api } from "../api/client";
-import type { Agent, InboxRow, IssueDetails, UserAgentStates } from "../api/types";
+import type { Agent, InboxRow, IssueDetails, UserAgentState } from "../api/types";
 import { AuthGate } from "../app";
 import { CONTROL } from "../components/control-names";
 import { armHeldControl, pressArmed, pressOfWrite, pressWriteOut } from "../components/focus-place";
@@ -324,9 +324,7 @@ const PINS_KEY = "dispatch.agents.pinned:alice";
 test("the shell writes the browser's old pins one at a time and forgets the key once they land", async () => {
   const planner = Promise.withResolvers<MarksAnswered>();
   const putAgentState = answerAgentStates().mockImplementation(async (session) =>
-    session === "planner-session"
-      ? planner.promise
-      : { updated: 1 }
+    session === "planner-session" ? planner.promise : { updated: 1 }
   );
   window.localStorage.setItem(PINS_KEY, JSON.stringify(["planner-session", "reviewer-session"]));
   api.getMyAgentState = async () => ({});
@@ -385,7 +383,7 @@ test("a pin write Dispatch refuses leaves the browser's old key as it was", asyn
 
 test("the shell leaves out an old pin whose id cannot be marked, says nothing of it, and moves the others once", async () => {
   const user = userEvent.setup();
-  const states: UserAgentStates = {};
+  const states: Record<string, UserAgentState> = {};
   const putAgentState = answerAgentStates().mockImplementation(async (session, { pinned }) => {
     if (session === "hidden-session" || pinned !== true) {
       throw new ApiError(400, { code: "INVALID_STATE", error: "this id cannot be marked" });
@@ -507,9 +505,7 @@ for (const [name, left, asked] of [
   test(name, async () => {
     const planner = Promise.withResolvers<MarksAnswered>();
     const putAgentState = answerAgentStates().mockImplementation(async (session) =>
-      session === "planner-session"
-        ? planner.promise
-        : { updated: 1 }
+      session === "planner-session" ? planner.promise : { updated: 1 }
     );
     window.localStorage.setItem(
       PINS_KEY,

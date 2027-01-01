@@ -21,13 +21,13 @@ import { watchMoves } from "../../__tests__/laid-out-rows";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import {
-  type MarksAnswered,
   answerAskAnswers,
   answerAskHandOns,
   answerAskSnoozes,
   answerAskUnsnoozes,
   answerIssueComments,
   answerIssuePatches,
+  type MarksAnswered,
 } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
@@ -1099,12 +1099,12 @@ const LIVE_PRESSES: Record<LivePressKind, (ys: readonly InboxRow[]) => LivePress
   },
   "an Un-snooze out in the head": (ys) => {
     const x = askX({ snoozed_until: soon() });
-    const unsnoozed = Promise.withResolvers<void>();
+    const unsnoozed = Promise.withResolvers<MarksAnswered>();
     const unsnoozeAsk = answerAskUnsnoozes().mockReturnValue(unsnoozed.promise);
     const getAsk = mockAskReads([x, ...ys]);
     return {
       answer: async () => {
-        unsnoozed.resolve();
+        unsnoozed.resolve({ updated: 1 });
         await unsnoozed.promise;
       },
       asks: [x, ...ys],

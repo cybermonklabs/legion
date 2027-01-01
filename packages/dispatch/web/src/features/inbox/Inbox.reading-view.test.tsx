@@ -677,7 +677,7 @@ test("below the split width a snooze from the reading view's head reads the next
   const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
   const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
     served = served.map((row) => (row.id === id ? { ...row, snoozed_until: until } : row));
-    return { snoozed_until: until };
+    return { updated: 1 };
   });
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
@@ -831,7 +831,7 @@ function serveHeldSnoozes(rows: readonly InboxRow[]) {
   const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
     await landed.promise;
     served = served.map((row) => (row.id === id ? { ...row, snoozed_until: until } : row));
-    return { snoozed_until: until };
+    return { updated: 1 };
   });
   return {
     land: () =>

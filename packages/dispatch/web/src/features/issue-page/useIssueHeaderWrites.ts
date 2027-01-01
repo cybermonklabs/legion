@@ -1,3 +1,4 @@
+import type { MarkUpdatesV2 } from "@legion/contracts/dispatch-api-v2";
 import { useQueryClient } from "@tanstack/react-query";
 
 import {
@@ -10,13 +11,14 @@ import {
 import { landIssueWrite, mergeIssue } from "../../api/issue-cache";
 import { useKeyedMutationState } from "../../api/pending-writes";
 import { userStateQuery } from "../../api/queries";
-import type { Issue, IssueDetails } from "../../api/types";
+import { replaceQueryData } from "../../api/query-client";
+import type { Issue, IssueDetails, UserIssueState, UserState } from "../../api/types";
 import { type SubmitGuard, useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
   type IssueStatusMove,
   useIssueStatusMove,
 } from "../issue/parent-status/useIssueStatusMove";
-import { stateForIssue } from "../issue/pins";
+import { stateForIssue, withIssueState } from "../issue/pins";
 import { type IssueDrafts, type IssueUpdateInput, useIssueDrafts } from "../issue/useIssueDrafts";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import {
@@ -171,6 +173,10 @@ export function useIssueHeaderWrites(
         [issueKey]: stateForIssue(context?.previous, issueKey),
       }));
     },
+    onSuccess: (_updated, { issueKey, pinned }) =>
+      replaceQueryData<UserState>(queryClient, userStateQuery().queryKey, (current) =>
+        withIssueState(current, issueKey, { pinned })
+      ),
   });
 
   const pendingStatuses = useKeyedMutationState({

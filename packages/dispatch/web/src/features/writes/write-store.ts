@@ -995,7 +995,11 @@ export class Writes {
       if (held.has(loaded.key)) continue;
       const kept = adoptedByItsKind(loaded);
       if (kept.carried !== null) {
-        this.#carried.set(kept.key, { method: kept.carried, path: kept.request?.path ?? "" });
+        this.#carried.set(kept.key, {
+          method: kept.carried,
+          path: kept.request?.path ?? "",
+          repeatSetsTheSame: kept.request?.repeatSetsTheSame,
+        });
       }
       const kind = kinds.get(kept.kind);
       if (kind === undefined || !kind.kept(kept.detail)) {
@@ -1212,8 +1216,8 @@ export class Writes {
         },
         planned: entry.request ?? undefined,
         sent: (request) => {
-          const { method, path } = request;
-          this.#carried.set(entry.write.key, { method, path });
+          const { method, path, repeatSetsTheSame } = request;
+          this.#carried.set(entry.write.key, { method, path, repeatSetsTheSame });
           if (!current()) return;
           entry.request = request;
           const issue = entry.write.issue ?? issueOfPath(request.path);

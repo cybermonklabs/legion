@@ -4,8 +4,25 @@ import { writeFile } from "node:fs/promises";
 
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { setLiveSessions } from "./agents";
-import { baseUrl, createComment, createIssue, createProject, disconnectLiveSockets, getComment, getIssue, listMyReplies, putProjectAccessPerson, userHeaders } from "./api";
-import { asSession, replyRowId, seedCommentThread, seedMessageThread, THREAD_SESSION } from "./inbox-threads";
+import {
+  baseUrl,
+  createComment,
+  createIssue,
+  createProject,
+  disconnectLiveSockets,
+  getComment,
+  getIssue,
+  listMyReplies,
+  putProjectAccessPerson,
+  userHeaders,
+} from "./api";
+import {
+  asSession,
+  replyRowId,
+  seedCommentThread,
+  seedMessageThread,
+  THREAD_SESSION,
+} from "./inbox-threads";
 import { gotoIssue } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
 import { headerLabels, issueHeader, priorityTrigger } from "./issue-page-p";
@@ -187,8 +204,8 @@ for (const { after, before, crossTab, outcome, state } of cases) {
       let unreadRead: { body: unknown; status: number; url: string } | undefined;
       if (inbox !== undefined) {
         const marked = inbox.waitForResponse((response) =>
-      writesMark("thread", thread)(response.request())
-    );
+          writesMark("thread", thread)(response.request())
+        );
         const refreshed = dashboard.waitForResponse((response) => {
           const url = new URL(response.url());
           return (

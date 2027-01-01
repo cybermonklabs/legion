@@ -39,13 +39,13 @@ import { buildDispatchReference, type DispatchReferenceRoute } from "../refs/rou
 import { appKeymap } from "../shell/keymap";
 import { replyRow } from "../threads/replies-fixture";
 import {
-  SHIP_ANSWER,
   agreementMark,
   answerEntry,
   answeredAsk,
   answersPage,
   dismissedAskThread,
   replyEntry,
+  SHIP_ANSWER,
   throughToken,
 } from "./done-fixture";
 import { installInboxApiMocks, mockCommentThreadReads, selectWords } from "./inbox-fixture";
@@ -417,7 +417,9 @@ test("in Done, e on the issue link of an answered ask's thread moves the thread 
     act(() => link.focus());
     await user.keyboard("e");
     await waitFor(() => expect(moved).toHaveBeenCalledTimes(1));
-    expect(moved.mock.calls[0]?.[0]).toMatchObject({ restore: true, threads: ["reply:ask-1"] });
+    expect(moved.mock.calls[0]?.[0]).toEqual({
+      items: [{ dismissed: false, id: "ask-1", kind: "thread" }],
+    });
   } finally {
     unmount();
     widthWas();

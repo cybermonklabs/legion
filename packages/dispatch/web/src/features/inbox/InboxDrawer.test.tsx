@@ -196,7 +196,7 @@ test("Snooze inside the drawer folds the row into Snoozed, same as the Inbox pag
   const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
   const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
     served = served.map((row) => (row.id === id ? { ...row, snoozed_until: until } : row));
-    return { snoozed_until: until };
+    return { updated: 1 };
   });
   const getAsk = mockAskReads([issueAsk()]);
   const view = renderDrawer();

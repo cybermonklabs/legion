@@ -1,6 +1,13 @@
 /** @stack real a failed pin's retry, one comment from a double Submit, and a pin removed from
  *  Pinned */
-import { changePins, createComment, createIssue, createProject, getIssueEvents, listComments } from "./api";
+import {
+  changePins,
+  createComment,
+  createIssue,
+  createProject,
+  getIssueEvents,
+  listComments,
+} from "./api";
 import { barAction, selectEditorText } from "./editor";
 import { openView } from "./issue-views";
 import { routeMarkWrites, writesMark } from "./mark-requests";
@@ -49,8 +56,7 @@ test("a failed pin shows a retryable error, never lies to the sidebar, and recov
   await expect(page.getByRole("heading", { name: "Pinned", exact: true })).toHaveCount(0);
 
   const retryResponse = page.waitForResponse(
-    (response) =>
-      writesMark("issue", issue.key)(response.request()) && response.ok()
+    (response) => writesMark("issue", issue.key)(response.request()) && response.ok()
   );
   await retry.evaluate((button: HTMLButtonElement) => {
     button.click();

@@ -7,7 +7,13 @@ import type { APIResponse, Locator, Page, Route } from "@playwright/test";
 import type { Actor, IssueCoverage, IssueDecisions, ReferenceTargets } from "../web/src/api/types";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { chipWords } from "../web/src/features/issue-page/node-row-chip";
-import { CONTROL_LABELS, GLYPH_TOKENS, issueStatusWord, NODE_STATE_WORDS, NODE_TYPE_NAMES } from "../web/src/features/issue-page/page-words";
+import {
+  CONTROL_LABELS,
+  GLYPH_TOKENS,
+  issueStatusWord,
+  NODE_STATE_WORDS,
+  NODE_TYPE_NAMES,
+} from "../web/src/features/issue-page/page-words";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import { buildDispatchReference } from "../web/src/features/refs/routes";
@@ -16,7 +22,39 @@ import { setLiveSessions } from "./agents";
 import { createComment, deleteComment, getAsk, getIssue, listComments } from "./api";
 import { nextFrames } from "./frames";
 import { seedReviewList } from "./issue-layout-seed";
-import { DESKTOP, type DrawnRow, drawnRows, expectRowGroups, expectRowLayouts, expectSeedDrawn, focusRow, focusThePage, LONG_ROWS, nodeRow, nodeRows, ONE_LINE_WORDS, openIssue, parentOfRow, phase, PHONE, PLANNER_TITLE, READER, rowAct, rowBody, rowGroups, rowLayouts, rowMore, rowOf, type RowSeed, rowWords, seedLongRows, seedRows, seedWideNote, unfoldEveryBranch, WIDE_NOTE_COLUMNS } from "./issue-page-g";
+import {
+  DESKTOP,
+  type DrawnRow,
+  drawnRows,
+  expectRowGroups,
+  expectRowLayouts,
+  expectSeedDrawn,
+  focusRow,
+  focusThePage,
+  LONG_ROWS,
+  nodeRow,
+  nodeRows,
+  ONE_LINE_WORDS,
+  openIssue,
+  PHONE,
+  PLANNER_TITLE,
+  parentOfRow,
+  phase,
+  READER,
+  type RowSeed,
+  rowAct,
+  rowBody,
+  rowGroups,
+  rowLayouts,
+  rowMore,
+  rowOf,
+  rowWords,
+  seedLongRows,
+  seedRows,
+  seedWideNote,
+  unfoldEveryBranch,
+  WIDE_NOTE_COLUMNS,
+} from "./issue-page-g";
 import { answerTo } from "./keyed-writes";
 import { MARKS } from "./mark-requests";
 import { expectIssueReference } from "./reference-surfaces";
@@ -883,9 +921,7 @@ test("a row's Reply and Answer set the page's writer, and a decision asked to ch
 
     expect(
       writes.requests.filter(
-        (request) =>
-          ["PATCH", "POST", "PUT"].includes(request.method) &&
-          request.path !== MARKS
+        (request) => ["PATCH", "POST", "PUT"].includes(request.method) && request.path !== MARKS
       ),
       "a press on a row's act wrote something"
     ).toEqual([]);

@@ -326,8 +326,8 @@ test("an empty Pinned list offers Retry when pinning an issue fails to refresh i
   await expect(pin).toBeVisible();
   await expect(nav.getByRole("region", { name: "Pinned", exact: true })).toHaveCount(0);
   fail = true;
-  const write = page.waitForResponse(
-    (response) => writesMark("issue", issue.key)(response.request())
+  const write = page.waitForResponse((response) =>
+    writesMark("issue", issue.key)(response.request())
   );
   const refresh = page.waitForResponse(pinned);
   await pin.click();

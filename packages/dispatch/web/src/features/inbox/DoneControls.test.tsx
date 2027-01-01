@@ -25,13 +25,7 @@ import {
   useDoneView,
 } from "./DoneControls";
 import { REQUEST_CHANGES } from "./done";
-import {
-  agreementMark,
-  answerEntry,
-  answeredAsk,
-  replyEntry,
-  throughToken,
-} from "./done-fixture";
+import { agreementMark, answerEntry, answeredAsk, replyEntry, throughToken } from "./done-fixture";
 import type { AnsweredAsk } from "./list-row";
 import type { DoneMarks } from "./useInboxThreadRows";
 

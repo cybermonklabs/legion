@@ -8,7 +8,14 @@ import { listTrigger, openFilterPanel, pickFromList } from "./filters";
 import { drawnBox, expectNoteOverTheHead } from "./head-note";
 import { headControls, inboxPane, inboxRow, paneScroller, selectRow } from "./inbox-pane";
 import { decisionBlock } from "./inbox-reading-pane";
-import { asSession, replyRowId, seedAskThread, seedCommentThread, seedThirteen, THREAD_SESSION } from "./inbox-threads";
+import {
+  asSession,
+  replyRowId,
+  seedAskThread,
+  seedCommentThread,
+  seedThirteen,
+  THREAD_SESSION,
+} from "./inbox-threads";
 import { pressOnceTheShellListens } from "./keyboard";
 import { routeMarkWrites, writesMark } from "./mark-requests";
 import { expect, type Locator, test } from "./test";

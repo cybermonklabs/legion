@@ -478,7 +478,7 @@ test("two callers of useIssueHeaderWrites read the status either one is saving",
 
 const unpinned: UserState = { [issue.key]: state };
 
-const pinnedState: UserIssueState = { ...state, pinned: true, seq: 1 };
+const pinnedState: UserIssueState = { ...state, pinned: true };
 
 function holdStateReads() {
   const reads: ReturnType<typeof Promise.withResolvers<UserState>>[] = [];

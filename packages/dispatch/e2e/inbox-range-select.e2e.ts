@@ -3,22 +3,48 @@
  *  page */
 import type { MyRepliesResponse } from "../web/src/api/types";
 import { setLiveSessions } from "./agents";
-import { createAsk, createComment, createIssue, createProject, dismissThreadsOn, patchIssue } from "./api";
+import {
+  createAsk,
+  createComment,
+  createIssue,
+  createProject,
+  dismissThreadsOn,
+  patchIssue,
+} from "./api";
 import { isDismissedPage, pageIds, seedDismissedThreads } from "./dismissed-seed";
 import { barAction, listTrigger, openFilterPanel, pickFromList } from "./filters";
 import { describeFocus, frameAndTask, holdsFocus, tabTo } from "./focus";
 import { drawer } from "./inbox-drawer";
 import { pressDone } from "./inbox-filter";
-import { DONE, inboxList, inboxPane, paneScroller, readingView, selectedRow, selectRow } from "./inbox-pane";
-import { asSession, COMPACT_VIEWPORT_WIDTH, replyRowId, seedBulkReplyThreads, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
+import {
+  DONE,
+  inboxList,
+  inboxPane,
+  paneScroller,
+  readingView,
+  selectedRow,
+  selectRow,
+} from "./inbox-pane";
+import {
+  asSession,
+  COMPACT_VIEWPORT_WIDTH,
+  replyRowId,
+  seedBulkReplyThreads,
+  seedCommentThread,
+  THREAD_SESSION,
+} from "./inbox-threads";
 import { bandHeadings, drawnIds } from "./inbox-view";
 import { showLoadedRow } from "./inbox-window";
-import { dismissedRows, dismisses, routeMarkWrites, writesMark } from "./mark-requests";
+import {
+  dismissedRows,
+  dismisses,
+  routeMarkWrites,
+  writesMark,
+  writtenIds,
+} from "./mark-requests";
 import { SPLIT_WIDTH } from "./reading-pane";
 import { type BrowserContext, expect, type Locator, type Page, type Request, test } from "./test";
 import { asUser } from "./users";
-
-
 
 async function inboxPage(
   context: BrowserContext,
@@ -1702,17 +1728,13 @@ test("beside the reading column, j from the focused selected row that the Dismis
   const blockId = root.anchor?.block_id;
   expect(blockId).toBeTruthy();
   await createComment(issue.key, { body: "The last one.", reply_to: root.id }, asSession());
-  expect(
-    await dismissThreadsOn(issue.key)
-  ).toBe(1);
+  expect(await dismissThreadsOn(issue.key)).toBe(1);
   await Promise.all(
     Array.from({ length: 40 }, (_, at) =>
       seedCommentThread(bulk.key, `Recent window ${at + 1}`, "The lease is kept.")
     )
   );
-  expect(
-    await dismissThreadsOn(bulk.key)
-  ).toBe(40);
+  expect(await dismissThreadsOn(bulk.key)).toBe(40);
 
   const reader = await asUser(browser, "alice");
   try {
@@ -1826,9 +1848,7 @@ test("Escape then a step before the Dismissed window draws keeps the latest row 
   const blockId = root.anchor?.block_id;
   expect(blockId).toBeTruthy();
   await createComment(issue.key, { body: "The last one.", reply_to: root.id }, asSession());
-  expect(
-    await dismissThreadsOn(issue.key)
-  ).toBe(1);
+  expect(await dismissThreadsOn(issue.key)).toBe(1);
 
   const reader = await asUser(browser, "alice");
   try {

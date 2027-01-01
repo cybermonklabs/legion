@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import type { MarksPatchV2Input } from "@legion/contracts/dispatch-api-v2";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -11,10 +12,7 @@ import {
   reloadWith,
   signedInClient,
 } from "../../__tests__/reloaded-write";
-import {
-  answerInboxDismisses,
-  type MarksAnswered,
-} from "../../__tests__/send-answers";
+import { answerInboxDismisses, type MarksAnswered } from "../../__tests__/send-answers";
 import { KEPT_ORDERS, walkKeptRefusals } from "../../__tests__/walk-kept-refusals";
 import { ApiError, api } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -117,7 +115,7 @@ test("nothing went out: a dismissal a reload interrupted before its request went
     dismissed.mockImplementation(() => landed.promise);
     await userEvent.setup().click(within(line).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(1));
-    expect(dismissed.mock.calls[0]?.[0]).toEqual(DISMISS_C1.body);
+    expect(dismissed.mock.calls[0]?.[0]).toEqual(DISMISS_C1.body as MarksPatchV2Input);
     expect(dismissed.mock.calls[0]?.[1].key).toBe(key);
     await act(async () => landed.resolve({ updated: 1 }));
     await waitFor(() => expect(document.querySelector("[data-inbox-dismiss-kept]")).toBeNull());
@@ -279,8 +277,8 @@ test("a Dismiss of another thread while a kept dismissal is out waits behind it 
     await act(async () => keptLanded.resolve({ updated: 1 }));
     await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(3));
     expect(dismissed.mock.calls.slice(1).map(([body]) => body)).toEqual([
-      DISMISS_C1.body,
-      inboxDismissRequest({ rows: [press] }).body,
+      DISMISS_C1.body as MarksPatchV2Input,
+      inboxDismissRequest({ rows: [press] }).body as MarksPatchV2Input,
     ]);
     expect(dismissed.mock.calls[2]?.[1].key).not.toBe(key);
     expect(hook.result.current.pending).toEqual(new Set(["reply:c9"]));

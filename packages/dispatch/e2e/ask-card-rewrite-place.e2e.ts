@@ -2,12 +2,37 @@
 
 import type { Ask, AskOption, AskRewriteAnswer } from "../web/src/api/types";
 import { createIssue, getArtifactText, latestVersion, resolveAsk } from "./api";
-import { askNow, asTester, badgeOf, BLOCK, DEFINING_PARAGRAPH, FIRST_LINE, fixtureQuestion, keptRewrite, openSurface, OPTIONS, PICTURE_LINE, PROJECT, REF_LINE, rewriteRule, rewriteText, RUN_LINK, type Seeded, seedProject, seedSurface } from "./ask-card";
-import { type HeightMotion, heightTransitionFrames, movementWithHeightTransition, observeAskHeight } from "./ask-card-height";
+import {
+  askNow,
+  asTester,
+  BLOCK,
+  badgeOf,
+  DEFINING_PARAGRAPH,
+  FIRST_LINE,
+  fixtureQuestion,
+  keptRewrite,
+  OPTIONS,
+  openSurface,
+  PICTURE_LINE,
+  PROJECT,
+  REF_LINE,
+  RUN_LINK,
+  rewriteRule,
+  rewriteText,
+  type Seeded,
+  seedProject,
+  seedSurface,
+} from "./ask-card";
+import {
+  type HeightMotion,
+  heightTransitionFrames,
+  movementWithHeightTransition,
+  observeAskHeight,
+} from "./ask-card-height";
 import { indexedBlockAsk, selectEditorQuote } from "./editor";
 import { releaseModelCalls, resetFakeModel, setModelRules } from "./fake-model-helpers";
 import { holdRequests } from "./held-press";
-import { markFields, writesMark } from "./mark-requests";
+import { markFields, readsMarks, writesMark } from "./mark-requests";
 import { settledValue } from "./settled";
 import { expect, type Locator, type Page, type Request, type Response, test } from "./test";
 import { asUser } from "./users";
@@ -2508,20 +2533,19 @@ for (const { action, place, fits } of [
         const [marked] = await Promise.all([
           waitOnReload(
             (response) =>
-              response.request().method() === "PUT" &&
-              new URL(response.url()).pathname === readPath &&
-              response.request().postDataJSON().version === version
+              writesMark("artifact", seeded.artifactId)(response.request()) &&
+              markFields(response.request()).read_version === version
           ),
           page.reload(),
         ]);
         expect(marked.ok(), "the settled version was marked as read").toBe(true);
-        expect(await marked.json()).toMatchObject({ version });
+        expect(await marked.json()).toEqual({ updated: 1 });
         const afterReload = (matches: (url: URL) => boolean) =>
           waitOnReload(
             (response) => response.request().method() === "GET" && matches(new URL(response.url()))
           );
         const [read, blocks, parts] = await Promise.all([
-          afterReload((url) => url.pathname === readPath),
+          afterReload(readsMarks("artifact")),
           afterReload((url) => url.pathname === `/api/v1/artifacts/${seeded.artifactId}/blocks`),
           afterReload(
             (url) =>
@@ -2532,7 +2556,7 @@ for (const { action, place, fits } of [
           page.reload(),
         ]);
         expect(read.ok() && blocks.ok() && parts.ok()).toBe(true);
-        expect(await read.json()).toMatchObject({ version });
+        expect(await read.json()).toMatchObject({ items: [{ read_version: version }] });
         await Promise.all([blocks.body(), parts.body()]);
       } else {
         await page.reload();

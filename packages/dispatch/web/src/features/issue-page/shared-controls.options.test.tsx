@@ -189,7 +189,9 @@ beforeEach(() => {
       token: "sha256:spec-text",
       version: null,
     } as never),
-    getDocumentRead: spyOn(api, "getDocumentRead").mockImplementation(async () => ({ version: null })),
+    getDocumentRead: spyOn(api, "getDocumentRead").mockImplementation(async () => ({
+      version: null,
+    })),
     getIssueDecisions: spyOn(api, "getIssueDecisions").mockResolvedValue({
       decisions: [],
       document: null,

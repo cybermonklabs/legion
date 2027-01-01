@@ -4,10 +4,37 @@ import type { Frame } from "@playwright/test";
 
 import { answerAsk, createAsk, createIssue, createProject, getAsk, listMyReplies } from "./api";
 import { coveredPresses } from "./design-audits";
-import { answerEvents, type DoneItems, HOLD, type Mark, marksOn, PROXY_SESSION, seedCensus, seedDoneItems, seedDoneMembers, SHIP } from "./done-seed";
+import {
+  answerEvents,
+  type DoneItems,
+  HOLD,
+  type Mark,
+  marksOn,
+  PROXY_SESSION,
+  SHIP,
+  seedCensus,
+  seedDoneItems,
+  seedDoneMembers,
+} from "./done-seed";
 import { blankPlaces, withFontlessPage } from "./fontless";
-import { closeAssigneeFilter, hidePhoneOptions, openAssigneeFilter, pickAssignee, searchInbox, showPhoneOptions } from "./inbox-filter";
-import { backToList, centreRow, inboxList, inboxPane, listScrollTop, paneScroller, readingView, selectRow } from "./inbox-pane";
+import {
+  closeAssigneeFilter,
+  hidePhoneOptions,
+  openAssigneeFilter,
+  pickAssignee,
+  searchInbox,
+  showPhoneOptions,
+} from "./inbox-filter";
+import {
+  backToList,
+  centreRow,
+  inboxList,
+  inboxPane,
+  listScrollTop,
+  paneScroller,
+  readingView,
+  selectRow,
+} from "./inbox-pane";
 import { drawnIds, openField } from "./inbox-view";
 import { loadedDoneIds, showLoadedRow } from "./inbox-window";
 import { readsMarks } from "./mark-requests";
@@ -567,9 +594,8 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
       `${at}: after the changes Done draws no mark of disagreement`
     ).toHaveCount(0);
 
-    await page.route(
-      readsMarks("answer"),
-      (route) => route.fulfill({ body: "{}", contentType: "application/json", status: 500 })
+    await page.route(readsMarks("answer"), (route) =>
+      route.fulfill({ body: "{}", contentType: "application/json", status: 500 })
     );
     await page.reload();
     await expect(

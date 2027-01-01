@@ -64,7 +64,7 @@ export type KeptField =
 
 export type KeptRequest = Pick<
   WriteRequest,
-  "ifMatch" | "messageSource" | "method" | "path" | "repeatActsAgain"
+  "ifMatch" | "messageSource" | "method" | "path" | "repeatActsAgain" | "repeatSetsTheSame"
 > &
   ({ readonly body?: unknown } | { readonly form: readonly KeptField[] });
 
@@ -122,6 +122,7 @@ const keptRequestFields = {
   method: shape.oneOf(...WRITE_METHODS),
   path: shape.string,
   repeatActsAgain: shape.optional(shape.oneOf(true)),
+  repeatSetsTheSame: shape.optional(shape.oneOf(true)),
 };
 
 const keptRequestShape = shape.either(

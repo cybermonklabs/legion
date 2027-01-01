@@ -460,7 +460,8 @@ export function useMarginItems(
     issueKey !== undefined && tab === "pinned" && !(comments.isPending && comments.isFetching);
   const pinnedMessages = useQuery({
     enabled:
-      readsPins && pinnedItems.some(({ id, kind }) => kind === "comment" && !scopedComments.has(id)),
+      readsPins &&
+      pinnedItems.some(({ id, kind }) => kind === "comment" && !scopedComments.has(id)),
     queryFn: issueKey === undefined ? skipToken : () => api.listIssueMessages(issueKey),
     queryKey: ["issue-messages", issueKey],
   });

@@ -1,5 +1,16 @@
 /** @stack real sends, uploads and read marks in flight across the pin */
-import { agentRow, type FakeSession, issueOption, openAgents, pickAgentFilter, plannerSession, reviewerSession, seedAgents, setLiveSessions, shownAgentRows } from "./agents";
+import {
+  agentRow,
+  type FakeSession,
+  issueOption,
+  openAgents,
+  pickAgentFilter,
+  plannerSession,
+  reviewerSession,
+  seedAgents,
+  setLiveSessions,
+  shownAgentRows,
+} from "./agents";
 import { createAgentMessage, createMessage, getAgentStates, replyToMessageDelivery } from "./api";
 import { writesMark } from "./mark-requests";
 import { holdPosts, MESSAGE_REFUSED, pasteFile, refusePosts } from "./sends";
@@ -441,8 +452,7 @@ test.describe("agents page pins", () => {
       await openAgents(page);
       const staleRow = agentRow(page, stale.session_id);
       const conversation = staleRow.getByRole("list", { name: "Conversation with Stale" });
-      const unread = async () =>
-        (await getAgentStates())[stale.session_id]?.unread_replies ?? 0;
+      const unread = async () => (await getAgentStates())[stale.session_id]?.unread_replies ?? 0;
 
       await staleRow.getByRole("button", { exact: true, name: "Stale" }).click();
       await expect(conversation).toContainText("First answer");
@@ -498,8 +508,7 @@ test.describe("agents page pins", () => {
       await page.clock.install();
       await openAgents(page);
       const staleRow = agentRow(page, stale.session_id);
-      const unread = async () =>
-        (await getAgentStates())[stale.session_id]?.unread_replies ?? 0;
+      const unread = async () => (await getAgentStates())[stale.session_id]?.unread_replies ?? 0;
 
       await staleRow.getByRole("button", { exact: true, name: "Stale" }).click();
       await expect(staleRow.getByRole("textbox", { name: "Comment" })).toBeVisible();

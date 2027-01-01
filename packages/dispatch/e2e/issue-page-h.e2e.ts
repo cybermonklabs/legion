@@ -1,25 +1,64 @@
 /** @stack real the seed's approvals, claim, blockers and pins are the server's own, and one row
  *  writes each control's value through Dispatch and reads it back after a reload */
-import type { PinnedItemV2 } from "@legion/contracts/dispatch-api-v2";
+
 import AxeBuilder from "@axe-core/playwright";
-import { dueDateControlName, dueDateTextControlName } from "../web/src/features/issue/DueDateControl";
+import type { PinnedItemV2 } from "@legion/contracts/dispatch-api-v2";
+import {
+  dueDateControlName,
+  dueDateTextControlName,
+} from "../web/src/features/issue/DueDateControl";
 import { labelsControlName } from "../web/src/features/issue/IssueLabels";
 import { repoControlName, repoTextControlName } from "../web/src/features/issue/RepoControl";
-import { blockedByControlName, referencedByControlName } from "../web/src/features/issue-page/details-names";
+import {
+  blockedByControlName,
+  referencedByControlName,
+} from "../web/src/features/issue-page/details-names";
 import { DETAILS_ROW_REQUEST_EVENT } from "../web/src/features/issue-page/details-rows";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { MARGIN_SECTION_ORDER } from "../web/src/features/issue-page/page-structure";
-import { ANSWER_LINES, CONTROL_LABELS, PHASE_WORDS, PROGRESS_NOUNS, ROLE_STATE_WORDS, STATE_LINES } from "../web/src/features/issue-page/page-words";
+import {
+  ANSWER_LINES,
+  CONTROL_LABELS,
+  PHASE_WORDS,
+  PROGRESS_NOUNS,
+  ROLE_STATE_WORDS,
+  STATE_LINES,
+} from "../web/src/features/issue-page/page-words";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import { PAGE_SIZE, showMoreName } from "../web/src/features/issue-page/show-more-fixture";
-import { priorityTriggerName, savingPriorityTriggerName } from "../web/src/features/priorities/IssuePriorityLine";
+import {
+  priorityTriggerName,
+  savingPriorityTriggerName,
+} from "../web/src/features/priorities/IssuePriorityLine";
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { buildDispatchReference } from "../web/src/features/refs/routes";
 import { setLiveSessions } from "./agents";
-import { changePins, createComment, createIssue, createPriority, createProject, getIssue, getIssueLegion, patchIssue, putProjectDefaultRepository } from "./api";
+import {
+  changePins,
+  createComment,
+  createIssue,
+  createPriority,
+  createProject,
+  getIssue,
+  getIssueLegion,
+  patchIssue,
+  putProjectDefaultRepository,
+} from "./api";
 import { listOf } from "./filters";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
-import { closeDetails, filterRow, gotoIssue, issuePage, issueRead, marginShell, openDetails, openMenu, phase, presetToggle, viewportAt } from "./issue-page";
+import {
+  closeDetails,
+  filterRow,
+  gotoIssue,
+  issuePage,
+  issueRead,
+  marginShell,
+  openDetails,
+  openMenu,
+  phase,
+  presetToggle,
+  viewportAt,
+} from "./issue-page";
 import {
   addControl,
   asPlanner,

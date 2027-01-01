@@ -11,7 +11,7 @@ import { expect, type Locator, type Page } from "./test";
 import { at, commentBox, liveComposer, SELECT_ALL, shownNewMarks } from "./undo-reading";
 import { longestPause, RUN_PAUSE, settled, typeWhileLanding } from "./undo-timing";
 import { type LandedRun, type TypedRun, typeThroughList } from "./undo-writing";
-import { seedWritingBoxes, SESSION } from "./writing-boxes";
+import { SESSION, seedWritingBoxes } from "./writing-boxes";
 
 interface Hold {
   readonly held: () => number;
@@ -206,8 +206,8 @@ export async function citingConversation(page: Page): Promise<{
   const citing = await createComment(world.host, {
     body: `Blocked on dispatch://${world.target}.`,
   });
-  const readMark = page.waitForResponse(
-    (response) => writesMark("issue", world.host)(response.request())
+  const readMark = page.waitForResponse((response) =>
+    writesMark("issue", world.host)(response.request())
   );
   await page.goto(`/issues/${world.host}/conversation`);
   const field = commentBox(page);

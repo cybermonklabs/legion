@@ -17,10 +17,10 @@ import {
   signedInClient,
 } from "../../__tests__/reloaded-write";
 import {
-  type MarksAnswered,
   answerAskSnoozes,
   answerAskUnsnoozes,
   answerRoute,
+  type MarksAnswered,
 } from "../../__tests__/send-answers";
 import { ApiError, api, askSnoozeRequest, type MyInboxRead, NetworkError } from "../../api/client";
 import { inboxKey, inboxQuery, myInboxCountQuery, whoAmIQuery } from "../../api/queries";
@@ -328,8 +328,8 @@ test("one snooze event ends the hold of one of two snoozes out, and a read of th
     await waitFor(() => expect(hook.result.current.inbox).toEqual(served.rows));
 
     await act(async () => {
-      answers.get("ask-1")?.({ snoozed_until: UNTIL });
-      answers.get("ask-2")?.({ snoozed_until: UNTIL });
+      answers.get("ask-1")?.({ updated: 1 });
+      answers.get("ask-2")?.({ updated: 1 });
       await settle();
     });
     await waitFor(() => expect(hook.result.current.write.first.pending).toBe(false));
@@ -360,7 +360,7 @@ test("a snooze answered before the one pressed ahead of it takes the next snooze
 
     served.rows = [issueAsk({ id: "ask-1" }), issueAsk({ id: "ask-2", snoozed_until: UNTIL })];
     await act(async () => {
-      answers.get("ask-2")?.({ snoozed_until: UNTIL });
+      answers.get("ask-2")?.({ updated: 1 });
       await settle();
     });
     await waitFor(() => expect(hook.result.current.write.second.pending).toBe(false));
@@ -389,7 +389,7 @@ test("a snooze answered before the one pressed ahead of it takes the next snooze
     await waitFor(() => expect(hook.result.current.inbox).toEqual(served.rows));
 
     await act(async () => {
-      answers.get("ask-1")?.({ snoozed_until: UNTIL });
+      answers.get("ask-1")?.({ updated: 1 });
       await settle();
     });
     await waitFor(() => expect(hook.result.current.write.first.pending).toBe(false));
@@ -450,7 +450,7 @@ test("a bulk snooze of two asks and a snooze pressed after it hold the Inbox unt
     await waitFor(() => expect(hook.result.current.inbox).toEqual(served.rows));
 
     await act(async () => {
-      for (const answer of answers.values()) answer({ snoozed_until: UNTIL });
+      for (const answer of answers.values()) answer({ updated: 1 });
       await settle();
     });
     expect(await submitted).toEqual({ failed: [] });
@@ -485,7 +485,7 @@ async function snoozePastDeadlineThenAnother(eventAfterAnswer: number): Promise<
 
     served.rows = [issueAsk({ id: "ask-1", snoozed_until: UNTIL }), issueAsk({ id: "ask-2" })];
     await act(async () => {
-      answers.get("ask-1")?.({ snoozed_until: UNTIL });
+      answers.get("ask-1")?.({ updated: 1 });
       await settle();
     });
     await waitFor(() => expect(hook.result.current.write.first.pending).toBe(false));
@@ -514,7 +514,7 @@ async function snoozePastDeadlineThenAnother(eventAfterAnswer: number): Promise<
     await waitFor(() => expect(hook.result.current.inbox).toEqual(served.rows));
 
     await act(async () => {
-      answers.get("ask-2")?.({ snoozed_until: UNTIL });
+      answers.get("ask-2")?.({ updated: 1 });
       await settle();
     });
     await waitFor(() => expect(hook.result.current.write.second.pending).toBe(false));
@@ -900,7 +900,9 @@ test("nothing went out: a snooze a reload interrupted before its request went ou
     const row = beforeWrites.rows()[0];
     key = row?.key ?? "";
     asked = row === undefined ? undefined : beforeWrites.requestOf(row.id)?.body;
-    expect(asked).toEqual({ snoozed_until: expect.any(String) });
+    expect(asked).toEqual({
+      items: [{ id: "ask-1", kind: "ask", snoozed_until: expect.any(String) }],
+    });
     kept = keptWriteOf(key);
     expect(kept.carried).toBeNull();
     expect(kept.subject).toBe("snooze:ask-1");
@@ -1065,7 +1067,7 @@ test("a kept un-snooze a reload made again on its own is an un-snooze while it i
     ...SNOOZE_SAVE,
     request: askSnoozeRequest("ask-1", null),
   });
-  const resent = Promise.withResolvers<void>();
+  const resent = Promise.withResolvers<MarksAnswered>();
   unsnoozed.mockImplementation(() => resent.promise);
   window.sessionStorage.setItem(`dispatch.write:${key}`, JSON.stringify(kept));
   const client = signedInClient();
@@ -1077,7 +1079,7 @@ test("a kept un-snooze a reload made again on its own is an un-snooze while it i
     expect(writes.rows()).toMatchObject([{ key, resumed: true }]);
     expect(hook.result.current.pending).toBe(true);
     expect(hook.result.current.pendingUntil).toBeNull();
-    await act(async () => resent.resolve());
+    await act(async () => resent.resolve({ updated: 1 }));
     await waitFor(() => expect(hook.result.current.pending).toBe(false));
     expect(hook.result.current.pendingUntil).toBeUndefined();
   } finally {
@@ -1142,12 +1144,12 @@ test("a kept snooze made again after a kept un-snooze is a snooze to its own mom
   const hook = renderSnoozeOver(client);
   try {
     await waitFor(() => expect(hook.result.current.kept?.note).toContain("the un-snooze"));
-    const landed = Promise.withResolvers<void>();
+    const landed = Promise.withResolvers<MarksAnswered>();
     unsnoozed.mockImplementation(() => landed.promise);
     act(() => hook.result.current.kept?.retry?.());
     await waitFor(() => expect(unsnoozed).toHaveBeenCalledTimes(2));
     expect(hook.result.current.pendingUntil).toBeNull();
-    await act(async () => landed.resolve());
+    await act(async () => landed.resolve({ updated: 1 }));
     await waitFor(() => expect(hook.result.current.kept?.note).toContain("the snooze"));
     expect(hook.result.current.pending).toBe(false);
 

@@ -13,6 +13,7 @@ import {
 } from "../../api/client";
 import { mergeIssue } from "../../api/issue-cache";
 import { userStateQuery } from "../../api/queries";
+import { replaceQueryData } from "../../api/query-client";
 import { readWithinBound } from "../../api/read-bound";
 import type {
   Artifact,
@@ -81,7 +82,7 @@ import { IssueLabels } from "./IssueLabels";
 import { ProgressChips } from "./ProgressChips";
 import { IssueStatusNotes } from "./parent-status/IssueStatusNotes";
 import { useIssueStatusMove } from "./parent-status/useIssueStatusMove";
-import { stateForIssue } from "./pins";
+import { stateForIssue, withIssueState } from "./pins";
 import { RepoControl } from "./RepoControl";
 import {
   RouteReachUnknownMarker,
@@ -306,6 +307,10 @@ export function IssueHeader({
         [issue.key]: stateForIssue(context?.previous, issue.key),
       }));
     },
+    onSuccess: (_updated, pinned) =>
+      replaceQueryData<UserState>(queryClient, userStateQuery().queryKey, (current) =>
+        withIssueState(current, issue.key, { pinned })
+      ),
   });
   const saveTitle = () => {
     drafts.requestTitleSubmit();

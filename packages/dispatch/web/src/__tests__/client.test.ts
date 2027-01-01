@@ -25,8 +25,8 @@ import {
   isReferencesTimeout,
   isRetryableQueryError,
   isSearchTimeout,
-  isUnauthorized,
   issueStateRequest,
+  isUnauthorized,
   NetworkError,
   REQUEST_DEADLINE_MS,
   RequestTimeoutError,
@@ -2178,6 +2178,9 @@ test("API client reaches every remaining documented endpoint", async () => {
         replies: [],
       });
     }
+    if (request.path.startsWith("/api/v2/me/marks?")) {
+      return Response.json({ items: null, limit: 200, offset: 0, total: 0 });
+    }
     return Response.json({});
   });
   const api = createApiClient(stub.fetch);
@@ -2755,7 +2758,7 @@ test("each write of a mark is one PATCH that names the mark's kind and id, or it
     agreementRequest(41, true),
     askSnoozeRequest("ask-1", null),
     inboxMarksRequest(filter, { read_through: at }),
-    inboxMarksRequest({ ...filter, type: ["reply", "ask"] }, { dismissed_through: at }),
+    inboxMarksRequest({ ...filter, type: ["comment", "question"] }, { dismissed_through: at }),
   ];
   for (const write of writes) await api.send(write, keyed("press-1"));
 
@@ -2764,7 +2767,11 @@ test("each write of a mark is one PATCH that names the mark's kind and id, or it
     path,
     JSON.parse(String(init?.body)),
   ]);
-  const item = (fields: Record<string, unknown>) => ["PATCH", "/api/v2/me/marks", { items: [fields] }];
+  const item = (fields: Record<string, unknown>) => [
+    "PATCH",
+    "/api/v2/me/marks",
+    { items: [fields] },
+  ];
   expect(sent).toEqual([
     item({ id: "comment-1", kind: "thread", read_through: at }),
     item({ id: "artifact-1", kind: "artifact", read_version: 3 }),
@@ -2775,7 +2782,7 @@ test("each write of a mark is one PATCH that names the mark's kind and id, or it
     ["PATCH", "/api/v2/me/marks", { filter, set: { read_through: at } }],
     [
       "PATCH",
-      "/api/v2/me/marks?type=reply%2Cask",
+      "/api/v2/me/marks?type=comment%2Cquestion",
       { filter, set: { dismissed_through: at } },
     ],
   ]);

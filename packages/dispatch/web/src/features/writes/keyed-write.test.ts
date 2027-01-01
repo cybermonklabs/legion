@@ -6,7 +6,19 @@ import {
 } from "@legion/contracts/dispatch-api-constants";
 import { settle } from "../../__tests__/fake-clock";
 import { keyMinted } from "../../__tests__/kept-sends-harness";
-import { ApiError, NetworkError, type SentRequest, type WriteRequest } from "../../api/client";
+import {
+  ApiError,
+  agentStateRequest,
+  agreementRequest,
+  askSnoozeRequest,
+  documentReadRequest,
+  issueStateRequest,
+  markItemsRequest,
+  NetworkError,
+  type SentRequest,
+  threadReadRequest,
+  type WriteRequest,
+} from "../../api/client";
 import {
   FIRST_BACKOFF_MS,
   keyExpired,
@@ -491,6 +503,41 @@ test("a stopped PUT or DELETE promises one change only where it went under its k
     "a setting whose route reads no key": noPromise.replace("the change", "this change"),
     "an access row": oneChange.replace("the change", "this change"),
   });
+});
+
+test("a stopped mark says that a repeat sets the same, and a stopped snooze or dismissal says how long its key holds", async () => {
+  const sameAgain =
+    "Dispatch has not confirmed the change: it may have been saved. A Retry sends the same change " +
+    "again, which is the same however often it is made.";
+  const underItsKey =
+    "Dispatch has not confirmed the change: it may have been saved. Retry sends it again. If you " +
+    "retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry " +
+    "is a new write, and it can be saved twice.";
+  const noteOf = async (request: WriteRequest) =>
+    stoppedWriteNote("the change", "saved", {
+      method: request.method,
+      stopped: await stoppedAfterALostAnswer(request),
+    });
+  expect({
+    "a pin": await noteOf(issueStateRequest("CORE-1", { pinned: true })),
+    "a thread's read mark": await noteOf(threadReadRequest("ask-1", "2026-09-09T00:00:00Z")),
+    "a document's read mark": await noteOf(documentReadRequest("artifact-1", 4)),
+    "an agent's mark": await noteOf(agentStateRequest("session-1", { pinned: true })),
+    "an agreement": await noteOf(agreementRequest(7, true)),
+    "a snooze": await noteOf(askSnoozeRequest("ask-1", null)),
+    "a dismissal": await noteOf(markItemsRequest([{ dismissed: false, id: "ask-1", kind: "thread" }])),
+  }).toEqual({
+    "a pin": sameAgain,
+    "a thread's read mark": sameAgain,
+    "a document's read mark": sameAgain,
+    "an agent's mark": sameAgain,
+    "an agreement": sameAgain,
+    "a snooze": underItsKey,
+    "a dismissal": underItsKey,
+  });
+  expect((await stoppedAfterALostAnswer(agreementRequest(7, true))).message).toBe(
+    sameAgain.replace("the change: it may have been saved", "this change: it may have been made")
+  );
 });
 
 test("each kind of stopped write's sentence, and each Retry's promise, reads as written here", () => {

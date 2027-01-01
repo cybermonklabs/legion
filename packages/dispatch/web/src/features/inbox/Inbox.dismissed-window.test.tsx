@@ -9,10 +9,7 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { rest, travel } from "../../__tests__/inbox-send-fixture";
 import { watchMoves } from "../../__tests__/laid-out-rows";
 import { endWindowScroll } from "../../__tests__/scroll-box";
-import {
-  answerInboxDismisses,
-  type MarksAnswered,
-} from "../../__tests__/send-answers";
+import { answerInboxDismisses, type MarksAnswered } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { dismissedThreadsQuery } from "../../api/queries";
 import type { Comment, MyReplyRow } from "../../api/types";

@@ -287,14 +287,17 @@ function renderAgents({
     session_id: "planner-session",
     state: "sent",
   });
-  const served: UserAgentStates = { ...agentState };
+  const served: Record<string, UserAgentState> = { ...agentState };
   let heldReads: (() => void)[] | undefined;
-  const getMyAgentState = spyOn(api, "getMyAgentState").mockImplementation(() => {
-    if (heldReads === undefined) return Promise.resolve({ ...served });
-    const { promise, resolve } = Promise.withResolvers<UserAgentStates>();
-    heldReads.push(() => resolve({ ...served }));
+  const answeredOnceReadsGo = <T,>(answer: () => T): Promise<T> => {
+    if (heldReads === undefined) return Promise.resolve(answer());
+    const { promise, resolve } = Promise.withResolvers<T>();
+    heldReads.push(() => resolve(answer()));
     return promise;
-  });
+  };
+  const getMyAgentState = spyOn(api, "getMyAgentState").mockImplementation(() =>
+    answeredOnceReadsGo<UserAgentStates>(() => ({ ...served }))
+  );
   const putAgentState = answerAgentStates().mockImplementation(async (session, input) => {
     const { cleared_before: cleared, pinned, read_through: read } = input;
     const { pinned_at: held, ...rest } = served[session] ?? {};
@@ -309,8 +312,8 @@ function renderAgents({
     served[session] = state;
     return { updated: 1 };
   });
-  const getAgentState = spyOn(api, "getAgentState").mockImplementation(
-    async (session) => served[session] ?? {}
+  const getAgentState = spyOn(api, "getAgentState").mockImplementation((session) =>
+    answeredOnceReadsGo<UserAgentState>(() => ({ ...served[session] }))
   );
   const view = render(
     <MemoryRouter initialEntries={[initialEntry]}>
@@ -354,6 +357,7 @@ function renderAgents({
     restore: () => {
       getBroadcast.mockRestore();
       getMyAgentState.mockRestore();
+      getAgentState.mockRestore();
       createComment.mockRestore();
       createMessage.mockRestore();
       createAgentMessage.mockRestore();
@@ -1155,12 +1159,9 @@ test("Agents keeps a pinned session in its own group, first among its rows", asy
     await user.click(within(region).getByRole("button", { name: "Unpin Silent" }));
     await waitFor(() => expect(titles(region)).toEqual(["Planner", "Reviewer", "Silent"]));
     expect(groupCount(region, "idle")).toBe("(2)");
-    await waitFor(() =>
-      expect(storedState(page.queryClient, "silent-session")?.cleared_before).toBe(
-        "2026-09-14T00:30:00Z"
-      )
-    );
+    await waitFor(() => expect(page.putAgentState).toHaveBeenCalledTimes(1));
     await releaseReads();
+    expect(titles(region)).toEqual(["Planner", "Reviewer", "Silent"]);
     expect(page.putAgentState.mock.calls.map(([session, input]) => [session, input])).toEqual([
       ["silent-session", { pinned: false }],
     ]);
@@ -1267,10 +1268,10 @@ test("Agents pins a card by writing the person's agent state, not a browser pref
     await user.click(pin);
 
     const unpin = await screen.findByRole("button", { name: "Unpin Planner" });
-    await waitFor(() =>
-      expect(storedState(first.queryClient, "planner-session")?.pinned_at).toBe(ANSWERED_PIN_AT)
-    );
+    await waitFor(() => expect(first.putAgentState).toHaveBeenCalledTimes(1));
     await releaseReads();
+    await act(() => first.queryClient.refetchQueries({ queryKey: userAgentStateQuery().queryKey }));
+    expect(storedState(first.queryClient, "planner-session")?.pinned_at).toBe(ANSWERED_PIN_AT);
     expect(within(unpin.closest("article") ?? unpin).getByRole("heading").textContent).toBe(
       "Planner"
     );

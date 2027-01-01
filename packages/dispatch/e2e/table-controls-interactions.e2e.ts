@@ -4,24 +4,63 @@
  *  @stack real seeds enough live rows to fill and scroll the lists and their pickers, then checks
  *  focus and layout as writes, held reads, and live updates change the rows and controls the
  *  reader can reach */
-import type { PinnedItemV2 } from "@legion/contracts/dispatch-api-v2";
+
 import { IDEMPOTENCY_KEY_COMMITTED, ISSUE_STATUSES } from "@legion/contracts";
+import type { PinnedItemV2 } from "@legion/contracts/dispatch-api-v2";
 import type { JSHandle, Locator, Request, Route } from "@playwright/test";
 import { CONTROL, NARROW_BELOW } from "../web/src/components/control-names";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { agentRow, plannerSession, seedAgents, setInterests, setLiveSessions } from "./agents";
-import { answerAsk, changePins, createAsk, createComment, createIssue, createIssueArtifact, createMessage, createPriority, createProject, editArtifact, getArtifact, patchIssue, putProjectDefaultRepository, resolveAsk, resolveComment } from "./api";
+import {
+  answerAsk,
+  changePins,
+  createAsk,
+  createComment,
+  createIssue,
+  createIssueArtifact,
+  createMessage,
+  createPriority,
+  createProject,
+  editArtifact,
+  getArtifact,
+  patchIssue,
+  putProjectDefaultRepository,
+  resolveAsk,
+  resolveComment,
+} from "./api";
 import { openCardRecipients, pressMenuItem } from "./ask-card";
 import { seedDeliverySettings } from "./delivery-seed";
 import { connectedDot, documentEditor } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
-import { control, controlRow, displayTrigger, filterPicker, listOf, listTrigger, openFilterPanel, pickFromList, rowControls } from "./filters";
+import {
+  control,
+  controlRow,
+  displayTrigger,
+  filterPicker,
+  listOf,
+  listTrigger,
+  openFilterPanel,
+  pickFromList,
+  rowControls,
+} from "./filters";
 import { focusHolder } from "./focus";
 import { nextFrames, resizeTo, settledScrollTop } from "./frames";
 import { functionInPage } from "./function-in-page";
 import { drawer, peekTrigger, seedAsk } from "./inbox-drawer";
 import { hidePhoneOptions, showPhoneOptions } from "./inbox-filter";
-import { askCard, askControls, backToList, headControls, inboxList, inboxPane, inboxRow, paneScroller, readingView, selectedRow, selectRow } from "./inbox-pane";
+import {
+  askCard,
+  askControls,
+  backToList,
+  headControls,
+  inboxList,
+  inboxPane,
+  inboxRow,
+  paneScroller,
+  readingView,
+  selectedRow,
+  selectRow,
+} from "./inbox-pane";
 import { asSession, isThreadRow, seedCommentThread } from "./inbox-threads";
 import { drawnIds } from "./inbox-view";
 import { openIssueDetails } from "./issue-details";
@@ -34,8 +73,30 @@ import { inboxRead } from "./pick-writes";
 import { hasReadingPane, isPhone } from "./reading-pane";
 import { navigateInApp } from "./sends";
 import { expandedState, settledState, settledValue } from "./settled";
-import { closeControlPanel, MORE_CHIPS, openIssuesTab, openSurface, REMOVE_CHIP, resetScroll, seedPhoneBar, seedSurfaces, setBoardLanes, SURFACE_SESSION, topOf } from "./table-controls";
-import { chipNames, chipsInLineAndPanel, cutInChipsLine, focusOutcome, focusPlace, settledChipsLine, shownOf, sidewaysScrollers, WHEEL_STILL_FRAMES } from "./table-controls-real";
+import {
+  closeControlPanel,
+  MORE_CHIPS,
+  openIssuesTab,
+  openSurface,
+  REMOVE_CHIP,
+  resetScroll,
+  SURFACE_SESSION,
+  seedPhoneBar,
+  seedSurfaces,
+  setBoardLanes,
+  topOf,
+} from "./table-controls";
+import {
+  chipNames,
+  chipsInLineAndPanel,
+  cutInChipsLine,
+  focusOutcome,
+  focusPlace,
+  settledChipsLine,
+  shownOf,
+  sidewaysScrollers,
+  WHEEL_STILL_FRAMES,
+} from "./table-controls-real";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -5289,9 +5350,7 @@ test("after the Inbox bar's Snooze lands with the pointer travelling over the li
   const [writes] = await Promise.all([
     Promise.all(
       [upper, lower].map((id) =>
-        page.waitForResponse(
-          (response) => writesMark("ask", id)(response.request())
-        )
+        page.waitForResponse((response) => writesMark("ask", id)(response.request()))
       )
     ),
     page.keyboard.press("Enter"),

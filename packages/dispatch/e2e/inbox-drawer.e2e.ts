@@ -1,19 +1,52 @@
 /** @stack real answers an ask in the drawer */
 import { CONTROL } from "../web/src/components/control-names";
 import { setLiveSessions } from "./agents";
-import { createAsk, createComment, createIssue, createProject, getAsk, getInbox, getIssue, patchIssue, setAgentStreamResponder } from "./api";
+import {
+  createAsk,
+  createComment,
+  createIssue,
+  createProject,
+  getAsk,
+  getInbox,
+  getIssue,
+  patchIssue,
+  setAgentStreamResponder,
+} from "./api";
 import { control, controlRow, listOf, listTrigger, pickFromList, shutMore } from "./filters";
 import { nextFrames } from "./frames";
 import { handTo } from "./hand-on";
 import { attachShot, drawer, seedAsk, session } from "./inbox-drawer";
-import { agentRowId, asSession, holdReadMarks, replyRowId, seedAgentThread, seedCommentThread, THREAD_SESSION, unreadThreadRows } from "./inbox-threads";
+import {
+  agentRowId,
+  asSession,
+  holdReadMarks,
+  replyRowId,
+  seedAgentThread,
+  seedCommentThread,
+  THREAD_SESSION,
+  unreadThreadRows,
+} from "./inbox-threads";
 import { answerTo } from "./keyed-writes";
 import { writesMark } from "./mark-requests";
-import { closeInboxDrawer, detailRead, expectReadWhileHeld, holdIssuePatches, lastEventSeq, logReads, openInboxDrawer, pagePicker, readAnsweredSince, savesEnded, storedValues, watchShown, watchText } from "./pick-writes";
+import {
+  closeInboxDrawer,
+  detailRead,
+  expectReadWhileHeld,
+  holdIssuePatches,
+  lastEventSeq,
+  logReads,
+  openInboxDrawer,
+  pagePicker,
+  readAnsweredSince,
+  savesEnded,
+  storedValues,
+  watchShown,
+  watchText,
+} from "./pick-writes";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 import { pickInboxField } from "./table-controls";
-import { expect, type Page, test, type TestInfo } from "./test";
+import { expect, type Page, type TestInfo, test } from "./test";
 import { expectLoadSettled, watchTraffic } from "./traffic";
 import { asUser } from "./users";
 
