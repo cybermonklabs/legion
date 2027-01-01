@@ -979,7 +979,7 @@ func (b *Bot) cancelStaging(ctx context.Context, s Staging, push StagingPush, wo
 	works = slices.Clone(works)
 	slices.Sort(works)
 	works = slices.Compact(works)
-	_, ok, err := b.Stagings.ObserveCancels(ctx, s.Repo, s.ID, push.N, push.Run, works, named, reason)
+	_, ok, err := b.Stagings.ObserveCancels(ctx, s.Repo, s.ID, push.N, push.Run, works, named, reason, 0)
 	if err != nil {
 		return false, err
 	}

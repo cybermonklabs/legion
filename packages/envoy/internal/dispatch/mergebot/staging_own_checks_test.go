@@ -2,9 +2,12 @@ package mergebot_test
 
 import (
 	"context"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
@@ -268,6 +271,106 @@ func TestStagingTheCheckWaitRunsFromTheRunsOwnCompletion(t *testing.T) {
 				t.Fatalf("staging = %+v; want no result naming %s, both waits over since the run's own completion", s, mergebot.CIOKCheck)
 			}
 		})
+	}
+}
+
+// checkWaitsSeen records the wait for a listed check that each store of lost work passes.
+type checkWaitsSeen struct {
+	mergebot.StagingStore
+	mu    sync.Mutex
+	waits []time.Duration
+}
+
+func (s *checkWaitsSeen) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string, named []int, reason string, checkWait time.Duration) (map[string]int, bool, error) {
+	s.mu.Lock()
+	s.waits = append(s.waits, checkWait)
+	s.mu.Unlock()
+	return s.StagingStore.ObserveCancels(ctx, repo, id, n, run, works, named, reason, checkWait)
+}
+
+func (s *checkWaitsSeen) seen() []time.Duration {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.waits)
+}
+
+// A push that the bot gives up keeps the wait for a listed check that the bot was under: the
+// deployment's DISPATCH_MERGE_BOT_CHECK_WAIT (Bot.CheckWait), or CheckWait where that is zero. A
+// reader can then judge whether both waits ended before the bot gave the push up. Here the push's
+// run ended 25 minutes ago and ci-ok still runs, so both waits are over under either wait.
+func TestStagingAGivenUpPushKeepsTheBotsCheckWait(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name       string
+		wait, want time.Duration
+	}{
+		{name: "set", wait: 4 * time.Minute, want: 4 * time.Minute},
+		{name: "zero", want: mergebot.CheckWait},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newStagingRig(t)
+			r.b.CheckWait = row.wait
+			seen := &checkWaitsSeen{StagingStore: r.s}
+			r.b.Stagings = seen
+			r.atStagingCommit(stillRunningChecks(), verdictStatus)
+			s := r.steps(t, 1)
+			sentAgo(t, r, s, 40)
+			r.d.ended = map[int64]string{100: "success"}
+			r.d.endedAt = map[int64]time.Time{100: time.Now().Add(-25 * time.Minute)}
+			s = r.steps(t, 3)
+			if s.Verdict != "" || len(s.Pushes) < 2 || s.Cancels[mergebot.CIOKCheck] != 1 {
+				t.Fatalf("staging = %+v; want the first push given up, naming %s", s, mergebot.CIOKCheck)
+			}
+			if waits := seen.seen(); len(waits) == 0 || slices.ContainsFunc(waits, func(w time.Duration) bool { return w != row.want }) {
+				t.Errorf("the bot stored its lost work under check waits %v; want %s", waits, row.want)
+			}
+			if got := s.Pushes[0].CancelCheckWait; got != row.want {
+				t.Errorf("the given-up push reads check wait %s; want %s", got, row.want)
+			}
+			if got := s.Pushes[1].CancelCheckWait; got != 0 {
+				t.Errorf("the next push, with no lost work, reads check wait %s; want none", got)
+			}
+		})
+	}
+}
+
+// A recovery that stopped after it stored its lost work is no new cancel when the next step
+// resumes it: the push keeps the wait it was stored under, though the deployment changed the wait
+// in between and the resume passes the new one.
+func TestStagingAResumedRecoveryKeepsItsFirstCheckWait(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	r.b.CheckWait = 4 * time.Minute
+	r.g.jobs[200] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"}}
+	r.d.ended = map[int64]string{100: "startup_failure"}
+	r.g.jobs[100] = []mergebot.RunJob{}
+	stop := &stagingStop{at: "after_observe_cancels"}
+	seen := &checkWaitsSeen{StagingStore: &stoppingStagingStore{StagingStore: r.s, stop: stop}}
+	r.b.Stagings = seen
+	for range 3 {
+		if r.step(t); stop.hit {
+			break
+		}
+	}
+	if s := r.first(t); !stop.hit || len(s.Pushes) != 1 || s.Pushes[0].CancelCheckWait != 4*time.Minute {
+		t.Fatalf("the recovery did not stop after it stored its work under 4m0s: hit=%t %+v", stop.hit, s)
+	}
+	r.b.CheckWait = 7 * time.Minute
+	r.g.noRuns = true
+	if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set sent_at=now()-interval '11 minutes'`); err != nil {
+		t.Fatal(err)
+	}
+	r.step(t)
+	s := r.first(t)
+	if s.Verdict != "" || len(s.Pushes) != 2 || s.Pushes[1].Reason != mergebot.PushOutsideCancel {
+		t.Fatalf("the next step did not finish the stored recovery: %+v", s)
+	}
+	if waits := seen.seen(); !slices.Equal(waits, []time.Duration{4 * time.Minute, 7 * time.Minute}) {
+		t.Errorf("control: the stores passed check waits %v; want the first store's 4m0s, then the resume's 7m0s", waits)
+	}
+	if got := s.Pushes[0].CancelCheckWait; got != 4*time.Minute {
+		t.Errorf("the resumed recovery's push reads check wait %s; want the first store's 4m0s", got)
 	}
 }
 
