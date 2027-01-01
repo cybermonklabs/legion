@@ -269,8 +269,17 @@ export function warmingHandler(
   }
 }
 
+// z.toJSONSchema takes milliseconds for a large schema, and each handler documents every route it
+// serves: a schema's document is made once and shared, as errorContent is.
+const contents = new WeakMap<z.ZodType, { "application/json": { schema: unknown } }>();
+
 function content(schema: z.ZodType) {
-  return { "application/json": { schema: z.toJSONSchema(schema, { target: "draft-2020-12" }) } };
+  let made = contents.get(schema);
+  if (!made) {
+    made = { "application/json": { schema: z.toJSONSchema(schema, { target: "draft-2020-12" }) } };
+    contents.set(schema, made);
+  }
+  return made;
 }
 
 const errorContent = content(errorSchema);
