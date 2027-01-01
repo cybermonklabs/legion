@@ -8,6 +8,7 @@ import { Icon } from "@legion/design/ui";
 import type { MouseEventHandler, ReactNode } from "react";
 
 import type { Actor } from "../../api/types";
+import { useTickedReading } from "../../components/list/age";
 import { relativeTimeLabel } from "../../components/list/relative-time";
 import { type PageWords, usePageWords, useTooltips } from "../../components/tooltips";
 import {
@@ -147,10 +148,12 @@ function AgentStateMark({
   words?: AgentStateWords;
 }): ReactNode {
   const tooltips = useTooltips();
-  const seen =
-    (state === "running" || state === "unresponsive") && lastSeen !== undefined
-      ? relativeTimeLabel(new Date(lastSeen), Date.now())
-      : undefined;
+  const live = state === "running" || state === "unresponsive";
+  const seen = useTickedReading(
+    (now) =>
+      live && lastSeen !== undefined ? relativeTimeLabel(new Date(lastSeen), now) : undefined,
+    live && lastSeen !== undefined
+  );
   const reading = `${words.labels[state]}${seen === undefined ? "" : `${words.seen}${seen}`}${words.notes[state]}`;
   return (
     <span
