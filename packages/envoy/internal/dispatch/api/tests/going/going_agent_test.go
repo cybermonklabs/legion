@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -1089,7 +1090,7 @@ func TestAgentSocketReplaysRosterAcrossHeartbeatsButNotLostRows(t *testing.T) {
 		rows[1] = newSecond
 		roster.Store("[" + strings.Join(rows, ",") + "]")
 		testserver.ExpireStoredRoster(t, served)
-		live := apitest.DispatchRequest(t, mux, http.MethodGet, "/api/v2/agents?limit=200", nil, "alice")
+		live := apitest.DispatchRequest(t, mux, http.MethodGet, "/api/v2/agents?limit=200&sort=-last_seen", nil, "alice")
 		var public core.PageForTest[core.AgentResponseForTest]
 		if err := json.Unmarshal(live.Body.Bytes(), &public); live.Code != http.StatusOK || err != nil ||
 			len(public.Items) != 51 || public.Items[49].SessionID != "ses-second" || public.Items[50].SessionID != "ses-first" {
@@ -1199,6 +1200,60 @@ func TestAgentSocketRosterReadsEveryPageOfAgents(t *testing.T) {
 				t.Fatalf("the roster counts %d sessions and tells of %s live with its claim %d times, want %d and once: %s", told.Total, last, live, want, answer.Body)
 			}
 		})
+	}
+}
+
+func TestTheCommandBarReadsNoPodAndNoAskCountInTheListOfAgents(t *testing.T) {
+	t.Parallel()
+	listenerURL, _ := testserver.NewFakeListener(t, nil, []map[string]any{
+		apitest.StatesSession("ses-a-older", apitest.StatesSeen), apitest.StatesSession("ses-b-newer", apitest.StatesSeen+1)})
+	reader := &apitest.FakePodReader{BindingsField: map[string]podview.Binding{"ses-a-older": {Pod: "example-pod-a"}}}
+	mux, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listenerURL, PodView: reader})
+	get := func(handler http.Handler, query string) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/agents?"+query, nil, "alice")
+	}
+	bar := *api.ServerAgentReadsForTest(served)
+	for _, query := range []string{"include=pod&ids=ses-a-older", "include=asks", "include=asks,pod&ids=ses-a-older", "include="} {
+		if code, _ := testserver.RefusalOf(t, get(bar, query)); code != apicode.InvalidQuery.Name() {
+			t.Errorf("the command bar reads GET /api/v2/agents?%s: %s, want INVALID_QUERY", query, get(bar, query).Body)
+		}
+	}
+	if response := get(bar, "ids=ses-a-older"); response.Code != http.StatusOK || strings.Contains(response.Body.String(), "example-pod-a") {
+		t.Errorf("the command bar reads the plain list as %d %s, want 200 without a pod", response.Code, response.Body)
+	}
+	if response := get(mux, "include=pod,asks&ids=ses-a-older"); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "example-pod-a") {
+		t.Errorf("a person reads the pod as %d %s, want 200 with it, or the bar's refusal proves nothing", response.Code, response.Body)
+	}
+
+	var asked []string
+	*api.ServerAgentReadsForTest(served) = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked = append(asked, r.URL.RawQuery)
+		bar.ServeHTTP(w, r)
+	})
+	listener, err := api.ServerListenAgentAtItsDirectoryForTest(served, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	testcleanup.Add(t, func() { listener.Close(clock.Real(), time.Now().Add(time.Second)) })
+	client := agentwire.Client{Path: listener.Path(), Secret: listener.Secret()}
+	run := apitest.StartCommandBarRun(t, mux, "alice")
+	claim, err := client.Claim(t.Context(), agentwire.ClaimRequest{Instance: "no-include"})
+	if err != nil || claim.Run == nil {
+		t.Fatalf("claim = %+v, %v", claim, err)
+	}
+	answer, err := client.Call(t.Context(), agentwire.CallRequest{Run: run, LeaseToken: claim.Run.LeaseToken, Kind: agentwire.KindRoute,
+		Tool: agentwire.ReadRoster, Arguments: json.RawMessage(`{"include":"pod"}`)})
+	var told going.GoingRosterForTest
+	if err != nil || json.Unmarshal(answer.Body, &told) != nil || len(told.Sessions) != 2 || told.Sessions[0].SessionID != "ses-b-newer" {
+		t.Errorf("the command bar is told %d %s, %v, want both sessions, the newest heartbeat first", answer.Status, answer.Body, err)
+	}
+	for _, query := range asked {
+		if strings.Contains(query, "include") {
+			t.Errorf("the command bar's roster asked for GET /api/v2/agents?%s, want no include", query)
+		}
+	}
+	if len(asked) == 0 {
+		t.Error("the command bar's roster read no list of agents, so its queries prove nothing")
 	}
 }
 
