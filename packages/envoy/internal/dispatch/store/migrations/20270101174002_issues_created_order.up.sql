@@ -1,5 +1,5 @@
 -- pgmigrate:non-transactional
--- 20270101144502_issues_created_order.up.sql
+-- 20270101174002_issues_created_order.up.sql
 --
 -- The index behind a page of every project's issues in the order in which they were made
 -- (GET /api/v2/issues with sort=created): created_at, then key in the C collation. Neither column of a

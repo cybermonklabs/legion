@@ -22,7 +22,7 @@ import (
 
 // The indexes of issues in a listing's order, each in one form for every project and in one for a
 // single project. The /api/v2 page by status reads its keys through the pair of migrations
-// 20270101144500_issues_status_list_order and 20270101144501_issues_project_status_list_order, and so
+// 20270101174000_issues_status_list_order and 20270101174001_issues_project_status_list_order, and so
 // does the key statement of a continued list: their last key column is key in the C collation, in
 // which a page is cut. The list of /api/v1 reads in the order of the pair of migrations
 // 20261204123440_issues_list_order and 20261204123441_issues_project_list_order, which hold key in the

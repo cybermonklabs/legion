@@ -1,12 +1,12 @@
 -- pgmigrate:non-transactional
--- 20270101144501_issues_project_status_list_order.up.sql
+-- 20270101174001_issues_project_status_list_order.up.sql
 --
 -- The index behind a page of one project's issues by status (GET /api/v2/projects/{key}/issues): the
 -- columns and the include columns of issues_project_list_order (20261204123441), and key in the C collation
--- as in issues_status_list_order (20270101144500).
+-- as in issues_status_list_order (20270101174000).
 --
 -- issues_project_list_order stays, and this index is built `concurrently`, and owed on a large table, for
--- the reasons that 20270101144500 gives.
+-- the reasons that 20270101174000 gives.
 create index concurrently if not exists issues_project_status_list_order on issues (
     project_key,
     (case status

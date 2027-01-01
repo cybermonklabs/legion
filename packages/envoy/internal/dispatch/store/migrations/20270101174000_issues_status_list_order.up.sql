@@ -1,5 +1,5 @@
 -- pgmigrate:non-transactional
--- 20270101144500_issues_status_list_order.up.sql
+-- 20270101174000_issues_status_list_order.up.sql
 --
 -- The index behind a page of every project's issues by status (GET /api/v2/issues): the columns and the
 -- include columns of issues_list_order (20261204123440), and key in the C collation. The page that
