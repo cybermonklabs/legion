@@ -4553,7 +4553,6 @@ function installRoleRecord(
     await moveToRole(role, options.clientInstanceID, true)
     if (isNew) vars.registrationFailed = false
     vars.roleTransferFrom = undefined
-    await endRoleWait()
     await giveBackLeft()
   }
 
@@ -4780,7 +4779,7 @@ function installRoleRecord(
 
   const waitForRole = (role: string, from: string): "awaited" => {
     const { since, isTold } = vars.roleAwaited ?? { since: Date.now(), isTold: false }
-    const isToBeTold = !isTold && Date.now() - since > ROLE_CLAIM_WAIT_MS
+    const isToBeTold = Date.now() - since > ROLE_CLAIM_WAIT_MS
     if (isToBeTold) tellOfRole(role, lostRoleText(role, from), identity.id)
     vars.roleAwaited = { role, from, since, isTold: isTold || isToBeTold }
     return "awaited"
@@ -4901,7 +4900,6 @@ function installRoleRecord(
   const leftSession = async (): Promise<string | undefined> => {
     if (leftRoleHandoff === undefined) return undefined
     if (vars.heldRole !== undefined) {
-      await endRoleWait()
       return undefined
     }
     const left = await readSessionHandoff(leftSessionFile(leftRoleHandoff, identity.id))
