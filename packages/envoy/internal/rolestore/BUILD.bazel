@@ -73,6 +73,7 @@ go_test(
         "seen_test.go",
         "split_test.go",
         "spoiled_test.go",
+        "unreadable_lease_test.go",
         "write_group_test.go",
     ],
     args = [
@@ -88,6 +89,8 @@ go_test(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/kvwatch",
+        "//packages/envoy/internal/kvwatch/kvwatchtest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/roles",
@@ -101,6 +104,7 @@ go_test(
         "//packages/envoy/rolelease",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
     ],
 )
 
