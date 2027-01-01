@@ -32,7 +32,7 @@ program_in() {
     | if index("claude-code") then "claude-code" else unique | join(", ") end'
 }
 got_task() {
-  jq -e '[.[] | select(.kind == "call" and (.text | test("\\bdispatch (task start|start-task)\\b"))) | .id] as $starts
+  jq -e '[.[] | select(.kind == "call" and (.text | fromjson | .command? // "" | tostring | test("\\bdispatch (task start|start-task)\\b"))) | .id] as $starts
     | any(.[]; .kind == "result" and (.id | IN($starts[])) and (.text | test("^dispatch (task start|start-task):") | not))' >/dev/null
 }
 told_in() {
@@ -326,6 +326,7 @@ self_test() {
   start() { if got_task <<<"[$1]"; then echo yes; else echo no; fi; }
   same "a task" "$(start "$ask,$(said result 1 'Do it.')")" yes
   same "a refused start" "$(start "$ask,$(said result 1 'dispatch task start: wait: x')")" no
+  same "a file with the command in it" "$(start "$(said call 1 '{"content":"dispatch task start"}'),$(said result 1 'Written.')")" no
   same "the result of another command" "$(start "$ask,$(said result 2 'Do it.')")" no
   same "what the worker was told" \
     "$(told_in <<<"[$(said message 1 "$refusal"),$(said answer 2 "$refusal"),$(said result 3 "$first$no"),$(said result 4 'dispatch report: saved')]" | jq -c .)" \

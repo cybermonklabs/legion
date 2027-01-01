@@ -4,7 +4,7 @@ The program puts faults into the network of a staging deployment of Legion, for 
 The scripts that judge agents on staging, such as [`agent-report.sh`](agent-report.md), use it and hold no second copy.
 A script finds it in `AGENT_STAGING`.
 
-Each call names an issue, and the program refuses one that `staging-run.ts` did not make in this run (`STAGING_RUN_MANIFEST`).
+Each call names an issue, and the program refuses one that `staging-run.ts` did not make on staging in this run (`STAGING_RUN_MANIFEST`).
 It prints JSON or nothing and exits 0, or it exits 2 with the reason.
 Each call first asks the pass-through, and ends when it does not run or does not stand before the Dispatch of staging.
 
@@ -34,13 +34,13 @@ The door `daemon` takes `count` and `refuse` alone.
 A `refuse` there also cuts the connections that are open.
 
 `--from pod` and `--from daemon` take only one of the two sides; `daemon` is every sender but the issue's pod.
-`--match REGEX` is compared with the method, a space and the path with its query, and `--body REGEX` with the body.
+`--match REGEX` is compared with the method, a space and the decoded path with its query, and `--body REGEX` with the body.
 `--times N` ends the effect after N requests.
-`--instead KEY` puts the fault on another issue, for a control that must meet nothing.
+`--instead NOBODY-1` puts the fault on that issue, which does not exist, for a control that must meet nothing.
 
 `met ISSUE` prints for each fault, in the order of their start, `requests`, `same` and `most`.
 `same` is how often one idempotency key came, and `most` is how often `--body` was found in one request.
-A fault that met no request shows nothing, so a run with one is unknown and not passed.
+A fault with 0 `requests` shows nothing about the agents, so the result of such a run is unknown and not passed.
 
 ## The orders
 
@@ -66,7 +66,8 @@ Times are in Unix seconds.
 - `pod`: `name`, `uid`, `node`, `phase`, and `ready` and `restarts` of the launcher's container, or null without a pod.
 
 - `agents`: for each agent that runs, `role`, `agent`, `program`, `pids`, `generation` of its claim, `conversation` and the number of its `processes`.
-  `conversation` is its session in Envoy, or null when its processes do not show it.
+  `conversation` is its session in Envoy as Dispatch has it, or null.
+  The reading fails when the owner of one process is hidden from it.
 
 - `conversation`: the saved conversation of the role, as `at`, `id`, `kind`, `name` and `text`.
   `kind` is `message`, `call`, `result` or `answer`.
@@ -81,7 +82,7 @@ Times are in Unix seconds.
 
 - `log`: the lines of the daemon's log that name the issue or its pod, from the daemon that runs now.
 
-- `setting`: the daemon's configuration.
+- `setting`: the daemon's configuration, without each setting whose name is that of an address, a key or another secret.
 
 ## The pass-through
 
@@ -94,6 +95,7 @@ Dispatch must accept requests that the daemon signed for that address (`DISPATCH
 
 While a fault stands at a door, the pass-through reads which pod has which address.
 When it cannot, it refuses what comes through that door, and the senders try again.
+It reads that again each second, so for about a second it can take a new pod for the ended one that had the same address.
 It does not see Envoy's NATS connections, so messages between the pods and Envoy are not cut.
 It does not hand on an upgrade of an HTTP connection.
 

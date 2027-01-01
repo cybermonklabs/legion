@@ -9,7 +9,7 @@ const usage = `agent-staging.ts: faults in the network of a staging deployment o
   agent-staging.ts serve
       the pass-through: a pod in front of the services that AGENT_STAGING_DOORS names
   agent-staging.ts on ISSUE DOOR ACTION [--from pod|daemon] [--match 'METHOD PATH-REGEX']
-                   [--body REGEX] [--times N] [--instead KEY]
+                   [--body REGEX] [--times N] [--instead NOBODY-1]
   agent-staging.ts off ISSUE
   agent-staging.ts met ISSUE
   agent-staging.ts do ISSUE kill agent|envoy-agent|launcher [ROLE]
@@ -26,6 +26,7 @@ const switchPort = 8780;
 const largestBody = 32 << 20;
 const longestFault = 3 * 60 * 60 * 1000;
 const mostPublished = 20_000;
+const nobody = "NOBODY-1";
 const stateDir = "/legion/scratch/state";
 
 const doors = ["dispatch", "envoy", "model", "daemon"] as const;
@@ -79,7 +80,8 @@ function meets(fault: Order, seen: Seen): boolean {
   const daemon = !own && ["dispatch", "envoy"].includes(seen.door);
   const named = daemon && names(fault.issue, `${decoded(seen.path)}\n${seen.body}`);
   if (fault.from === "pod" ? !own : fault.from === "daemon" ? !named : !own && !named) return false;
-  if (fault.match && !new RegExp(fault.match).test(`${seen.method} ${seen.path}`)) return false;
+  if (fault.match && !new RegExp(fault.match).test(`${seen.method} ${decoded(seen.path)}`))
+    return false;
   return !fault.body || new RegExp(fault.body).test(seen.body);
 }
 
@@ -88,6 +90,10 @@ function note(fault: Fault, seen: Seen, key: string | undefined) {
   if (fault.body)
     fault.most = Math.max(fault.most, seen.body.match(new RegExp(fault.body, "g"))?.length ?? 0);
   if (key) fault.keys.set(key, (fault.keys.get(key) ?? 0) + 1);
+}
+
+function spent(fault: Fault): boolean {
+  return fault.times > 0 && fault.requests >= fault.times;
 }
 
 function strongest(met: Fault[]): Fault | undefined {
@@ -127,9 +133,7 @@ class PassThrough {
   }
 
   private meet(seen: Seen, key?: string): Fault | undefined {
-    const met = this.faults.filter(
-      (fault) => (fault.times === 0 || fault.requests < fault.times) && meets(fault, seen)
-    );
+    const met = this.faults.filter((fault) => !spent(fault) && meets(fault, seen));
     for (const fault of met) note(fault, seen, key);
     return strongest(met);
   }
@@ -137,18 +141,28 @@ class PassThrough {
   async on(order: Order) {
     if (!this.entrances.some(({ door }) => door === order.door))
       throw new Error(`no door ${order.door} stands here`);
-    await this.readPods();
-    this.faults.push({
+    const fault: Fault = {
       ...order,
       until: Date.now() + longestFault,
       requests: 0,
       most: 0,
       keys: new Map(),
       waiting: new Set(),
-    });
-    if (order.door !== "daemon" || order.action !== "refuse") return;
+    };
+    this.faults.push(fault);
+    try {
+      await this.readPods();
+    } catch (error) {
+      this.end((one) => one === fault);
+      throw error;
+    }
+    if (!this.faults.includes(fault)) throw new Error("the fault was ended while it started");
+    if (fault.door !== "daemon" || fault.action !== "refuse") return;
     for (const [socket, address] of this.open)
-      if (this.pods.get(address) === order.issue) socket.destroy();
+      if (this.pods.get(address) === fault.issue && !spent(fault)) {
+        fault.requests++;
+        socket.destroy();
+      }
   }
 
   private end(ends: (fault: Fault) => boolean) {
@@ -306,6 +320,7 @@ class PassThrough {
           fault.waiting.add(resolve);
           response.on("close", resolve);
           await promise;
+          fault.waiting.delete(resolve);
           break;
         }
       }
@@ -356,7 +371,22 @@ function entrancesOf(setting: string): Entrance[] {
     });
 }
 
-type Asked = { verb: string; issue: string; order?: Order };
+type Asked = { verb: string; issue: string; order?: Order; before: string };
+async function turn(through: PassThrough, asked: Asked): Promise<unknown> {
+  const { verb, issue, order, before } = asked;
+  const stands = through.entrances.find(({ door }) => door === "dispatch")?.upstream.hostname;
+  if (stands !== before)
+    throw new Error(`the pass-through stands before ${stands}, not before ${before}`);
+  if (verb === "on" && order) await through.on(order);
+  if (verb === "off") through.off(issue);
+  if (verb === "met") return through.met(issue);
+  if (verb !== "published") return null;
+  if (through.lost > 0) throw new Error(`${through.lost} older messages are forgotten`);
+  if (!through.entrances.some(({ door }) => door === "envoy"))
+    throw new Error("no door envoy stands here");
+  return through.published.filter((one) => names(issue, JSON.stringify(one)));
+}
+
 async function serve() {
   const entrances = entrancesOf(required("AGENT_STAGING_DOORS"));
   const through = new PassThrough(entrances, async () => {
@@ -370,23 +400,11 @@ async function serve() {
     hostname: "127.0.0.1",
     port: switchPort,
     async fetch(request) {
-      const { verb, issue, order } = (await request.json()) as Asked;
-      let answer: unknown = null;
       try {
-        if (verb === "on" && order) await through.on(order);
-        if (verb === "off") through.off(issue);
-        if (verb === "met") answer = through.met(issue);
-        if (verb === "published") {
-          if (through.lost > 0) throw new Error(`${through.lost} older messages are forgotten`);
-          if (!entrances.some(({ door }) => door === "envoy"))
-            throw new Error("no door envoy stands here");
-          answer = through.published.filter((one) => names(issue, JSON.stringify(one)));
-        }
+        return Response.json({ answer: await turn(through, (await request.json()) as Asked) });
       } catch (error) {
         return Response.json({ error: String(error) });
       }
-      const dispatch = entrances.find(({ door }) => door === "dispatch")?.upstream.hostname;
-      return Response.json({ dispatch, answer });
     },
   });
   for (const { door, listen, upstream } of entrances)
@@ -479,7 +497,8 @@ function inPod(pod: Pod, ...argv: string[]): Promise<string> {
   return kubectl("exec", pod.name, "--container", "roles", "--", ...argv);
 }
 
-async function ask(asked: Asked): Promise<unknown> {
+async function ask(question: Omit<Asked, "before">): Promise<unknown> {
+  const asked: Asked = { ...question, before: required("AGENT_STAGING_DISPATCH_HOST") };
   const [pod, ...others] = (await podsWith(passThrough)).filter((found) => found.live);
   if (!pod || others.length > 0)
     throw new Error("the pass-through does not run here, so this is no slot of staging");
@@ -487,9 +506,6 @@ async function ask(asked: Asked): Promise<unknown> {
   const call = `console.log(await (await fetch("http://127.0.0.1:${switchPort}", ${init})).text())`;
   const said = JSON.parse(await kubectl("exec", pod.name, "--", "bun", "-e", call));
   if (said.error) throw new Error(said.error);
-  const staging = required("AGENT_STAGING_DISPATCH_HOST");
-  if (said.dispatch !== staging)
-    throw new Error(`the pass-through stands before ${said.dispatch}, not before ${staging}`);
   return said.answer;
 }
 
@@ -507,7 +523,10 @@ async function filesOf(pod: Pod, find: string): Promise<[string, string][]> {
 }
 
 type Workflow = {
-  attempts: { definition: { role: string }; launches: { agent_key?: string }[] }[];
+  attempts: {
+    definition: { role: string };
+    launches: { agent_key?: string; session?: string; ended_at?: string | null }[];
+  }[];
 };
 function dispatch(...args: string[]): Promise<string> {
   const { DISPATCH_URL: _url, DISPATCH_TOKEN: _token, ...env } = process.env;
@@ -529,6 +548,13 @@ function agentsIn(work: Workflow, role: string): string[] {
   if (found.some((key) => !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(key)))
     throw new Error("an agent has a key that is no name");
   return found;
+}
+
+function sessionOf(work: Workflow, agent: string): string | null {
+  const named = work.attempts
+    .flatMap((attempt) => attempt.launches)
+    .filter((launch) => launch.agent_key === agent && launch.session);
+  return (named.findLast((launch) => !launch.ended_at) ?? named.at(-1))?.session ?? null;
 }
 
 function factsOf(report: unknown): (string | number)[] {
@@ -573,14 +599,13 @@ type Process = {
   word: string;
   role: string;
   generation: number | null;
-  conversation: string | null;
   agent: string;
   claude: boolean;
+  hidden: boolean;
 };
 function listProcesses() {
   const { readdirSync, readFileSync } = require("node:fs") as typeof import("node:fs");
-  const wanted =
-    /^(LEGION_ROLE|LEGION_GENERATION|ENVOY_SESSION_ID|XDG_STATE_HOME|CLAUDE_CONFIG_DIR)=/;
+  const wanted = /^(LEGION_ROLE|LEGION_GENERATION|XDG_STATE_HOME|CLAUDE_CONFIG_DIR)=/;
   const found = [];
   let seen = false;
   for (const pid of readdirSync("/proc").filter((name) => /^\d+$/.test(name)))
@@ -589,23 +614,34 @@ function listProcesses() {
       const [state, parent] = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
       if (state === "Z" || state === "X") continue;
       let settings: string[] = [];
+      let hidden = false;
       try {
         settings = readFileSync(`/proc/${pid}/environ`, "utf8").split("\0");
         seen ||= settings.length > 1;
-      } catch {}
+      } catch (error) {
+        hidden = ["EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "");
+      }
       found.push({
         pid: Number(pid),
         parent: Number(parent),
         name: readFileSync(`/proc/${pid}/comm`, "utf8").trim(),
         word: readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0")[1] ?? "",
         settings: settings.filter((each) => wanted.test(each)),
+        hidden,
       });
     } catch {}
   console.log(JSON.stringify(seen ? found : null));
 }
 const listing = `(${listProcesses})()`;
 
-type Listed = { pid: number; parent: number; name: string; word: string; settings: string[] };
+type Listed = {
+  pid: number;
+  parent: number;
+  name: string;
+  word: string;
+  settings: string[];
+  hidden: boolean;
+};
 function processesIn(text: string): Process[] {
   const listed = JSON.parse(text) as Listed[] | null;
   if (!listed) throw new Error("no process of the pod can be read");
@@ -619,7 +655,6 @@ function processesIn(text: string): Process[] {
       ...process,
       role: env.get("LEGION_ROLE") ?? "",
       generation: generation > 0 ? generation : null,
-      conversation: env.get("ENVOY_SESSION_ID") ?? null,
       agent: home.startsWith(`${stateDir}/`) ? home.slice(stateDir.length + 1).split("/")[0] : "",
       claude: env.has("CLAUDE_CONFIG_DIR"),
     };
@@ -632,7 +667,9 @@ function programsIn(processes: Process[]) {
     if (each.agent !== "") agents.set(each.agent, [...(agents.get(each.agent) ?? []), each]);
   return [...agents].map(([agent, own]) => {
     const below = (parent: number): Process[] => own.filter((each) => each.parent === parent);
-    const tops = own.filter((each) => !own.some(({ pid }) => pid === each.parent));
+    const tops = own.filter(
+      (each) => each.name !== "envoy-agent" && !own.some(({ pid }) => pid === each.parent)
+    );
     const program = [...tops];
     const claude = own.some((each) => each.claude);
     if (claude && !tops.some(({ name }) => name === "claude"))
@@ -648,7 +685,6 @@ function programsIn(processes: Process[]) {
         : [...new Set(tops.map(({ name }) => name))].sort().join(", "),
       pids: program.map(({ pid }) => pid),
       generation: known.generation,
-      conversation: own.find((each) => each.conversation !== null)?.conversation ?? null,
       processes: own.length,
     };
   });
@@ -756,12 +792,20 @@ async function turnDaemon(word: string) {
   }
 }
 
+function withoutSecrets(settings: unknown): unknown {
+  return JSON.parse(
+    JSON.stringify(settings, (name, value) =>
+      /dsn|url|secret|token|password|key|seed|credential/i.test(name) ? undefined : value
+    )
+  );
+}
+
 async function settingOfDaemon(): Promise<unknown> {
   const script = `for c in /proc/[0-9]*/cmdline; do a=$(tr '\\0' '\\n' 2>/dev/null <"$c") || continue
     case $a in *legion*start*) f=$(printf '%s\\n' "$a" | sed -n -e 's/^--config=//p' -e '/^--config$/{n;p;}')
       [ -z "$f" ] || { cat "$f"; exit; };; esac; done; exit 1`;
   const name = `deployment/${required("AGENT_STAGING_DAEMON")}`;
-  return Bun.YAML.parse(await kubectl("exec", name, "--", "sh", "-c", script));
+  return withoutSecrets(Bun.YAML.parse(await kubectl("exec", name, "--", "sh", "-c", script)));
 }
 
 async function logOf(issue: string): Promise<unknown[]> {
@@ -790,8 +834,16 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
       return { name, uid, node, phase, ready, restarts };
     }
     case "agents": {
-      const pod = await podOf(issue);
-      return pod ? programsIn(processesIn(await inPod(pod, "bun", "-e", listing))) : [];
+      const [pod, work] = await Promise.all([podOf(issue), workOf(issue)]);
+      if (!pod) return [];
+      const processes = processesIn(await inPod(pod, "bun", "-e", listing));
+      const hidden = processes.find((each) => each.hidden);
+      if (hidden)
+        throw new Error(`nobody can read whose process ${hidden.pid} (${hidden.name}) is`);
+      return programsIn(processes).map((each) => ({
+        ...each,
+        conversation: sessionOf(work, each.agent),
+      }));
     }
     case "conversation": {
       const [pod, work] = await Promise.all([needPod(issue), workOf(issue)]);
@@ -820,14 +872,12 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
 }
 
 async function say(issue: string, text: string, role: string) {
-  const [pod, work] = await Promise.all([needPod(issue), workOf(issue)]);
-  const keys = agentsIn(work, role);
-  const to = programsIn(processesIn(await inPod(pod, "bun", "-e", listing))).find(
-    (each) => keys.includes(each.agent) && each.conversation !== null
-  );
+  const work = await workOf(issue);
+  const to = agentsIn(work, role)
+    .map((agent) => sessionOf(work, agent))
+    .findLast((session) => session !== null);
   if (!to || text === "") throw new Error(`there is no session of the ${role}, or no text for it`);
-  const target = `session:${to.conversation}`;
-  await dispatch("comment", "--issue", issue, "--body", text, "--mention", target);
+  await dispatch("comment", "--issue", issue, "--body", text, "--mention", `session:${to}`);
 }
 
 async function kill(issue: string, who: string, role: string): Promise<unknown> {
@@ -869,6 +919,7 @@ function orderOf(issue: string, words: string[], options: Record<string, string>
   if (from !== undefined && from !== "pod" && from !== "daemon")
     throw new Error("--from is pod or daemon");
   if (!/^\d+$/.test(times)) throw new Error("--times is a number");
+  if (instead !== issue && instead !== nobody) throw new Error(`--instead is ${nobody} alone`);
   if (door === "daemon" && (!["count", "refuse"].includes(name) || from || match || body))
     throw new Error(
       "the door daemon takes count and refuse alone, without --from, --match or --body"
@@ -897,10 +948,10 @@ async function call(argv: string[]): Promise<unknown> {
   });
   const [verb, issue, ...words] = positionals;
   if (!issue) throw new Error(usage);
-  for (const key of [issue, values.instead ?? issue])
-    if (!issuePattern.test(key)) throw new Error(`${key} is no issue`);
+  if (!issuePattern.test(issue)) throw new Error(`${issue} is no issue`);
   const made = JSON.parse(readFileSync(required("STAGING_RUN_MANIFEST"), "utf8"));
-  if (made.issue !== issue) throw new Error(`${issue} is not the issue of this run`);
+  if (made.issue !== issue || made.target?.mode !== "staging")
+    throw new Error(`${issue} is not the issue of this run on staging`);
   switch (verb) {
     case "on":
       await ask({ verb, issue, order: orderOf(issue, words, values as Record<string, string>) });
@@ -967,6 +1018,12 @@ async function selfTest() {
     ],
     ["a match", order("dispatch count", { match: "^PUT .*/reports$" }), seen({}), true],
     [
+      "a match in a coded path",
+      order("dispatch count", { match: "^PUT /api/v2/issues/T-1/runs/[^/]+/reports$" }),
+      seen({ path: "/api/v2/issues/T%2D1/runs/r/report%73" }),
+      true,
+    ],
+    [
       "no match",
       order("dispatch count", { match: "^PUT .*/reports$" }),
       seen({ method: "GET" }),
@@ -976,7 +1033,7 @@ async function selfTest() {
     ["no body", order("dispatch count", { body: "w.rd" }), seen({}), false],
     [
       "for another issue",
-      order("dispatch refuse", { instead: "N-1" }),
+      order("dispatch refuse", { instead: nobody }),
       seen({ pod: "T-1" }),
       false,
     ],
@@ -1073,9 +1130,29 @@ async function selfTest() {
   await holding;
   same("let go", held, "200 POST /a ");
   await fault("dispatch hold");
+  const leaving = new AbortController();
+  const left = fetch(`http://127.0.0.1:${dispatchPort}/a`, { signal: leaving.signal }).catch(
+    () => "gone"
+  );
+  while (through.faults[0].waiting.size === 0) await Bun.sleep(5);
+  leaving.abort();
+  same("a client that leaves", await left, "gone");
+  for (let n = 0; n < 200 && through.faults[0].waiting.size > 0; n++) await Bun.sleep(5);
+  same("who waits after it left", through.faults[0].waiting.size, 0);
   through.faults[0].until = 0;
   through.tick();
   same("a fault that nobody ended", through.faults.length, 0);
+
+  const refusing = { verb: "on", issue: "T-1", order: order("dispatch refuse") };
+  same(
+    "a fault before another Dispatch",
+    await turn(through, { ...refusing, before: "production" }).catch(() => "refused"),
+    "refused"
+  );
+  same("what it left", through.faults.length, 0);
+  await turn(through, { ...refusing, before: "127.0.0.1" });
+  same("a fault before this one", through.faults.length, 1);
+  await turn(through, { verb: "off", issue: "T-1", before: "127.0.0.1" });
 
   const message = { topic: "to", message: "T-1 waits", payload: '{"launch":2}', dedupe_key: "d" };
   await send(envoyPort, "/v1/messages/publish", JSON.stringify(message));
@@ -1094,6 +1171,19 @@ async function selfTest() {
       { to: "s", key: "f", text: "T-1", payload: null, status: null },
     ]
   );
+
+  let podsRead = Promise.withResolvers<void>();
+  const slow = new PassThrough([{ door: "dispatch", listen: 0, upstream: to(upstream) }], () =>
+    podsRead.promise.then(() => new Map())
+  );
+  const starting = slow.on(order("dispatch refuse")).catch(() => "ended");
+  slow.off("T-1");
+  podsRead.resolve();
+  same("a fault that ends while it starts", [await starting, slow.faults.length], ["ended", 0]);
+  podsRead = Promise.withResolvers<void>();
+  podsRead.reject(new Error("no pods"));
+  const unread = await slow.on(order("dispatch refuse")).catch(() => "refused");
+  same("a fault without the pods", [unread, slow.faults.length], ["refused", 0]);
 
   const connect = async () => {
     const socket = net.connect(daemonPort, "127.0.0.1");
@@ -1116,6 +1206,7 @@ async function selfTest() {
   const first = await connect();
   await fault("daemon refuse");
   same("an open connection is cut", await first.end, "hello");
+  same("the cut is counted", through.met("T-1")[0].requests, 1);
   same("a new one is refused", await (await connect()).end, "");
   through.off("T-1");
   const last = await connect();
@@ -1130,7 +1221,7 @@ async function selfTest() {
   );
 
   const home = (agent: string) => ({ XDG_STATE_HOME: `${stateDir}/${agent}` });
-  const settings = { LEGION_ROLE: "implementer", LEGION_GENERATION: "3", ENVOY_SESSION_ID: "s" };
+  const settings = { LEGION_ROLE: "implementer", LEGION_GENERATION: "3" };
   const claude = {
     ...home("task-1f"),
     ...settings,
@@ -1147,22 +1238,12 @@ async function selfTest() {
     "the processes of the agents",
     sleeping.map(({ pid }) => {
       const one = listed.find((each) => each.pid === pid);
-      return (
-        one && [
-          one.name,
-          one.word,
-          one.agent,
-          one.role,
-          one.generation,
-          one.conversation,
-          one.claude,
-        ]
-      );
+      return one && [one.name, one.word, one.agent, one.role, one.generation, one.claude];
     }),
     [
-      ["sleep", "900", "task-1f", "implementer", 3, "s", true],
-      ["sleep", "900", "architect", "", null, null, false],
-      ["sleep", "900", "", "", null, null, false],
+      ["sleep", "900", "task-1f", "implementer", 3, true],
+      ["sleep", "900", "architect", "", null, false],
+      ["sleep", "900", "", "", null, false],
     ]
   );
   const tree = (
@@ -1177,9 +1258,9 @@ async function selfTest() {
     word: "",
     role: "implementer",
     generation: 3,
-    conversation: null,
     agent: "task-1f",
     claude: true,
+    hidden: false,
     ...more,
   });
   const pidsOf = (...processes: Process[]) => programsIn(processes).map((each) => each.pids);
@@ -1187,12 +1268,39 @@ async function selfTest() {
     "the program without what it started",
     [
       pidsOf(tree(5, 1, "bun"), tree(6, 5, "claude"), tree(7, 6, "bash"), tree(8, 7, "claude")),
-      pidsOf(tree(6, 1, "claude"), tree(7, 6, "sleep")),
+      pidsOf(tree(6, 1, "claude"), tree(7, 6, "sleep"), tree(8, 1, "envoy-agent")),
       pidsOf(tree(9, 1, "omp", { claude: false }), tree(10, 9, "bash", { claude: false })),
       programsIn([tree(9, 1, "omp", { claude: false })])[0].program,
       programsIn([tree(6, 1, "claude")])[0].program,
     ],
     [[[5, 6]], [[6]], [[9]], "omp", "claude-code"]
+  );
+
+  const launched = (...launches: Workflow["attempts"][number]["launches"]): Workflow => ({
+    attempts: [{ definition: { role: "implementer" }, launches }],
+  });
+  same(
+    "the session of an agent",
+    [
+      launched(
+        { agent_key: "a", session: "s1", ended_at: null },
+        { agent_key: "b", session: "s2" }
+      ),
+      launched({ agent_key: "a", session: "s1" }, { agent_key: "a", session: "s2", ended_at: "x" }),
+      launched({ agent_key: "a", session: "s1", ended_at: "x" }, { agent_key: "a" }),
+      launched({ agent_key: "a" }),
+    ].map((work) => sessionOf(work, "a")),
+    ["s1", "s1", "s1", null]
+  );
+  same(
+    "the settings without what opens something",
+    withoutSecrets({
+      acp_roles: ["tester"],
+      postgres_dsn: "postgres://a:b@c",
+      nats_urls: ["nats://a:b@c"],
+      stores: [{ url: "http://a:b@c", limit: 3 }],
+    }),
+    { acp_roles: ["tester"], stores: [{ limit: 3 }] }
   );
 
   const saved = (kind: string, key: string, launch: number, second: string, body: unknown) =>
