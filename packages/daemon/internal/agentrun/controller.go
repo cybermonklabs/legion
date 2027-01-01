@@ -19,7 +19,7 @@ import (
 var (
 	// ErrStale refuses an order for a conversation that is not open here. Nothing changed.
 	ErrStale = errors.New("this agent does not have that conversation open")
-	// ErrBusy refuses a compaction while a turn runs. Nothing changed.
+	// ErrBusy refuses a compaction while a turn runs, or while turn admission is closed. Nothing changed.
 	ErrBusy = errors.New("the agent is not idle")
 	// ErrNotKnown says that the program did not confirm an order in time, and can still follow it.
 	ErrNotKnown = errors.New("the agent program did not confirm it in time")
@@ -35,10 +35,12 @@ var (
 // and the compaction goes on.
 //
 // Taken says whether an order is taken at all before ctx ends. It gives none.
+// TurnAdmission closes and opens the agent's turn admission, and reads it. It names no conversation.
 type Orders interface {
 	CancelTurn(ctx context.Context, conversation, turn string) (cancelled bool, err error)
 	Compact(ctx context.Context, conversation, instructions string) (Compaction, error)
 	Taken(ctx context.Context) bool
+	TurnAdmission
 }
 
 // Compaction is what became of a compaction. Done is true only when the program said that the
@@ -113,7 +115,10 @@ func (r *runner) beginCompaction(conversation, instructions string) (*turn, erro
 	case !r.free() || r.owes():
 		return nil, fmt.Errorf("%w: a turn is about to start", ErrBusy)
 	}
-	if err := r.begin(journal.KindCompact, "", compactPrompt(instructions)); err != nil {
+	switch err := r.begin(journal.KindCompact, "", compactPrompt(instructions)); {
+	case errors.Is(err, ErrAdmissionClosed):
+		return nil, fmt.Errorf("%w: %w", ErrBusy, err)
+	case err != nil:
 		return nil, err
 	}
 	return r.turn, nil
