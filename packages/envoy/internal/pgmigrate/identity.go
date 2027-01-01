@@ -299,8 +299,7 @@ func recheckAll(ctx context.Context, q versionTable, table string, migrations []
 		}
 		identity := migration.RecordedIdentity()
 		return string(name) == identity.Name && string(checksum) == identity.Checksum &&
-			string(applied) == migration.AppliedChecksum() &&
-			(len(applied) == 0 || migration.acceptsText(string(applied)))
+			string(applied) == migration.AppliedChecksum()
 	}
 	if err := walkRecorded(ctx, q, table, IdentityColumnNames, judge, matchesWrite); err != nil {
 		return nil, err
