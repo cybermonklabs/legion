@@ -3,6 +3,7 @@
 package delivery_test
 
 import (
+	"context"
 	"fmt"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 func TestFinishedTaskWindowPrefix(t *testing.T) {
@@ -89,6 +91,72 @@ func TestFinishedTaskWindowPrefix(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestFinishedTaskWindowBoundsLookupsAcrossProjects(t *testing.T) {
+	q := openFinishedWindowPrefixWRG(t)
+	seedFinishedWindowPrefixIssues(t, q, 1, 1000, 1)
+	seedFinishedWindowPrefixLegion(t, q, 1, 1000, 1)
+	windowExec(t, q, `insert into projects (key, name, default_assignee)
+		select 'OTHER' || n, 'Unrelated project', 'alice' from generate_series(1, 32) n`)
+	windowFixtureExec(t, q, `insert into issues (key, project_key, number, title, status, closed_at, created_at, rank, created_by)
+		select p.key || '-' || i.number, p.key, i.number, i.title, i.status, i.closed_at, i.created_at, i.rank, i.created_by
+		from issues i cross join projects p where i.project_key = 'WRG' and p.key like 'OTHER%'`)
+	windowFixtureExec(t, q, `insert into workflow_nodes (id, kind, supertag, state, visibility, attributes, made_at, made_by, source_event)
+		select gen_random_uuid()::text, n.kind, n.supertag, n.state, n.visibility,
+			jsonb_set(n.attributes, '{issue}', to_jsonb(p.key || '-' || split_part(n.attributes->>'issue', '-', 2))),
+			n.made_at, jsonb_build_object('kind', 'session', 'id', 'legion-daemon:' || p.key), n.source_event
+		from workflow_nodes n cross join projects p
+		where n.kind = 'step' and split_part(n.attributes->>'issue', '-', 1) = 'WRG' and p.key like 'OTHER%'`)
+	windowExec(t, q, `insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+		select kind, id, 'part_of', 'issue', attributes->>'issue', made_at, made_by, 0
+		from workflow_nodes where kind = 'step' and attributes->>'issue' like 'OTHER%'`)
+	windowExec(t, q, `analyze issues; analyze workflow_step_order; analyze workflow_nodes`)
+	var foreignProjects, foreignRows int
+	if err := q.QueryRow(t.Context(), `select count(distinct split_part(issue, '-', 1)), count(*)
+		from workflow_step_order where split_part(issue, '-', 1) <> 'WRG'`).Scan(&foreignProjects, &foreignRows); err != nil {
+		t.Fatal(err)
+	}
+	if foreignProjects != 32 || foreignRows != 32*2000 {
+		t.Fatalf("added %d step rows across %d unrelated projects, want %d rows across 32 projects", foreignRows, foreignProjects, 32*2000)
+	}
+	tx, err := q.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.WithoutCancel(t.Context()))
+	read := &explaintest.RecordedTx{Tx: tx}
+	window, err := core.ReadFinishedTaskWindow(t.Context(), read, *model.ServerViewer, "WRG", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(window) != 200 || window[0].IssueKey != "WRG-1" || window[len(window)-1].IssueKey != "WRG-200" {
+		t.Fatalf("want 200 tasks from WRG-1 through WRG-200, got %s", finishedWindowPrefixBounds(window))
+	}
+	statement := read.Holding(t, "select issue, task, finished_at from selected")
+	if _, err := tx.Exec(t.Context(), `drop index workflow_step_order_task`); err != nil {
+		t.Fatalf("isolate the project-history index in the plan test: %v", err)
+	}
+	for _, mode := range explaintest.PlanCacheModes {
+		plan := explaintest.ExplainBuffered(t, t.Context(), tx, statement, mode, "json")
+		var lookups float64
+		for _, scan := range explaintest.ScanReads(t, plan) {
+			if scan.Relation != "workflow_step_order" || scan.Node.Loops <= 1 {
+				continue
+			}
+			if scan.Node.Index == "workflow_step_order_project_history" {
+				lookups += scan.Node.Loops
+			}
+			blocks := (scan.Node.SharedHitBlocks + scan.Node.SharedReadBlocks) / scan.Node.Loops
+			t.Logf("%s %s used %.1f shared buffers per lookup across %.0f lookups", mode, scan.Node, blocks, scan.Node.Loops)
+			if blocks > 16 {
+				t.Errorf("%s %s used %.1f shared buffers per lookup, want at most 16:\n%s", mode, scan.Node, blocks, explaintest.Outline(t, plan))
+			}
+		}
+		if lookups == 0 {
+			t.Errorf("%s performed no repeated lookups through the project-history index:\n%s", mode, explaintest.Outline(t, plan))
+		}
+	}
 }
 
 func readFinishedWindowPrefix(t *testing.T, q *store.Pool, viewer model.Viewer, project string) []core.FinishedTask {

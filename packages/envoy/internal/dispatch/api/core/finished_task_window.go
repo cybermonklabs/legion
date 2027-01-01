@@ -102,17 +102,18 @@ var finishedTaskWindowSQL = `
 		select * from slot_rows where (select slots from small_sources)
 		union all
 		select s.issue_key, s.task_key, s.closed_at, s.cancelled from workflow_task_slots s
-		where not (select slots from small_sources)
+		where not (select slots from small_sources) and split_part(s.issue_key, '-', 1) = $1
 	), history_steps as not materialized (
 		select * from step_rows where (select steps from small_sources)
 		union all
 		select o.issue, o.task, o.generation, o.started, o.id, o.writer_projects from workflow_step_order o
-		where not (select steps from small_sources)
+		where not (select steps from small_sources) and split_part(o.issue, '-', 1) = $1
 	), history_attempts as not materialized (
 		select * from attempt_rows where (select complete from small_attempts)
 		union all
 		select a.issue_key, a.id, a.task_key, a.task_id, a.team_project, a.task, a.started_at
-		from workflow_task_attempts a where not (select complete from small_attempts)
+		from workflow_task_attempts a
+		where not (select complete from small_attempts) and split_part(a.issue_key, '-', 1) = $1
 	), closed_slot_prefix as materialized (
 		select issue_key, task_key, closed_at from workflow_task_slots s
 		where split_part(s.issue_key, '-', 1) = $1 and s.closed_at <= $2 and not s.cancelled
