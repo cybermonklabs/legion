@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/jackc/pgerrcode"
@@ -171,6 +172,25 @@ var errFirstTryNoConnection = errors.New("no connection of the shared pool came 
 
 func (s *Store) recordMeaningGraphFirstTry(ctx context.Context, project, partition, graph string) (recorded bool, err error) {
 	var opened bool
+	var openingTimes []time.Duration
+	var openingErrors []error
+	started := time.Now()
+	probe := graph == "meaning_vectors_p_mvanl_issue_hnsw"
+	var sample *time.Timer
+	if probe {
+		sample = time.AfterFunc(400*time.Millisecond, func() {
+			reading, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+			defer cancel()
+			var live string
+			err := s.Pool.QueryRow(reading, `select coalesce(jsonb_agg(jsonb_build_object(
+				'pid', a.pid, 'state', a.state, 'event_type', a.wait_event_type, 'event', a.wait_event,
+				'blockers', pg_blocking_pids(a.pid), 'advisories', (select jsonb_agg(jsonb_build_array(l.classid, l.objid, l.objsubid, l.granted))
+				  from pg_locks l where l.pid = a.pid and l.locktype = 'advisory'), 'taking_advisory', a.query like '%advisory%'))::text, '[]')
+				from pg_stat_activity a where a.datname = current_database() and a.pid <> pg_backend_pid()`).Scan(&live)
+			slog.Info("graph give-way opening sample", "graph", graph, "elapsed", time.Since(started), "activity", live, "error", err)
+		})
+		defer sample.Stop()
+	}
 	err = s.Pool.InBackground(ctx, BackgroundStep{
 		Name: "meaning-graph-first-try", Subject: graph, GiveWay: meaningVectorGiveWay, Wait: meaningGraphFirstTryWait,
 		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
@@ -178,13 +198,22 @@ func (s *Store) recordMeaningGraphFirstTry(ctx context.Context, project, partiti
 			if project == "" {
 				return nil
 			}
-			return LockOwner(ctx, tx, ProjectOwner(project))
+			err := LockOwner(ctx, tx, ProjectOwner(project))
+			if probe {
+				openingTimes = append(openingTimes, time.Since(started))
+				openingErrors = append(openingErrors, err)
+			}
+			return err
 		},
 		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
 			recorded, err = recordMeaningGraphFirstTryInTx(ctx, tx, project, partition, graph)
 			return err
 		},
 	})
+	if probe {
+		slog.Info("graph give-way opening result", "graph", graph, "project", project, "elapsed", time.Since(started),
+			"opening_times", openingTimes, "opening_errors", openingErrors, "opened", opened, "error", err)
+	}
 	switch {
 	case errors.Is(err, ErrStepWaited) && !opened:
 		return false, errFirstTryNoConnection
