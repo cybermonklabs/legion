@@ -30,7 +30,7 @@ func (c call) String() string {
 
 var (
 	notifyCall      = regexp.MustCompile(`(?i)pg_notify"?\s*\(`)
-	notifyStatement = regexp.MustCompile(`(?im)(?:^|[;'$]|\b(?:begin|then|else|loop)\b)\s*(notify\s+(?:"[^"\n]+"|\{[^;\n]*?\}|[\w%$\[\]]+)?)\s*(?:[,;'$]|$)`)
+	notifyStatement = regexp.MustCompile(`(?im)(?:^|[;'$]|\b(?:begin|then|else|loop)\b)\s*(notify\s+(?:"[^"\n]+"|\{[^;\n]*?\}|[\w%$\[\]]+)*)\s*(?:[,;'$]|$)`)
 	sqlParameter    = regexp.MustCompile(`\$(\d+)`)
 	sqlLiteral      = regexp.MustCompile(`^'([a-z_0-9]*)'$`)
 	castLiteral     = regexp.MustCompile(`^('[^']*')::text$`)

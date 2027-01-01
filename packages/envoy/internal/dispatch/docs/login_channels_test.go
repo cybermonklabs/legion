@@ -129,9 +129,11 @@ func TestALoginHearsNoTypedTextAndNoSessionTitle(t *testing.T) {
 	runRoomSync(t, newRoomSync(service))
 	other, otherServer := newTestServiceInstance(t, storetest.SecondProcess(t, database))
 	runRoomSync(t, newRoomSync(other))
-	reader := connectWithScope(t, otherServer.URL, artifactID, "bob", "read-write", lostEditDocument)
-	setAwareness(t, reader, bobClient, cursorOf("bob", 1))
-	testwait.Eventually(t, "the other process to hold bob's cursor before this one has a page that asks for it", func() bool {
+	// Sealed awareness is random base64, in which a name of three letters stands by chance.
+	const readerLogin = "bartholomew"
+	reader := connectWithScope(t, otherServer.URL, artifactID, readerLogin, "read-write", lostEditDocument)
+	setAwareness(t, reader, bobClient, cursorOf(readerLogin, 1))
+	testwait.Eventually(t, "the other process to hold its reader's cursor before this one has a page that asks for it", func() bool {
 		return relayedClients(other, artifactID) == 1
 	})
 
@@ -156,7 +158,7 @@ func TestALoginHearsNoTypedTextAndNoSessionTitle(t *testing.T) {
 	carolState := map[string]any{"user": map[string]any{"name": "carol"}, "cursor": map[string]any{"anchor": 1, "head": 1}, "note": "Tansy whispers"}
 	setAwareness(t, page, carolClient, carolState)
 	requireAwareness(t, reader, holdsAwareness(carolClient, carolState), "carol's state reaching the other process on Postgres, with both room buses down")
-	requireAwareness(t, page, holdsAwareness(bobClient, cursorOf("bob", 1)), "bob's cursor, with which the other process answered the first page's question")
+	requireAwareness(t, page, holdsAwareness(bobClient, cursorOf(readerLogin, 1)), "the reader's cursor, with which the other process answered the first page's question")
 	gate.release()
 	settleCurrentGeneration(t, service, artifactID)
 	if stored := storedMarkdown(t, database, artifactID); !strings.Contains(stored, "Quillfeather marmalade") || !strings.Contains(stored, "thistledown-gooseberry") {
@@ -170,7 +172,7 @@ func TestALoginHearsNoTypedTextAndNoSessionTitle(t *testing.T) {
 	awareness := 0
 	for _, notification := range login.heard {
 		readable := readableIn(notification.Payload)
-		for _, text := range []string{"Quillfeather", "marmalade", "Alpha", "juniper", "thistledown", "gooseberry", title, "Moonlit", "Wexcombe", "Tansy", "carol", "bob"} {
+		for _, text := range []string{"Quillfeather", "marmalade", "Alpha", "juniper", "thistledown", "gooseberry", title, "Moonlit", "Wexcombe", "Tansy", "carol", readerLogin} {
 			if strings.Contains(readable, text) {
 				t.Errorf("a login with no right in the database hears %q on %s: %.700q", text, notification.Channel, readable)
 			}

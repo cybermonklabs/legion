@@ -1459,7 +1459,8 @@ The four share one module, which pins their dependency versions, and one image; 
   `TestEachChannelCarriesOnlyWhatItsEntryAllows` (`internal/dispatch/pgchannels`) holds an entry for each channel, with the reason for each message that says more.
   `delivery_freshness` says more: two times and a fixed sentence.
   `dispatch_doc_awareness` carries who has which document open while a server has lost NATS, under the seal of the room bus.
-  A server also takes the message that the build before sends, which can hold a key.
+  A server drops a message there that has no seal.
+  On the other channels it also takes the message that the build before sends, which can hold a key.
 
 - A process's live event readers and relay share one safe horizon and one set of observation marks, so they can reuse proof that earlier event writers have ended.
   The API supplies that shared state to the relay in `internal/dispatch/events`.
