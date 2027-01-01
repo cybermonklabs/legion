@@ -5,13 +5,12 @@
 # must fail: TestTheConnectUserCheckTakesTheServiceUsers
 --- a/packages/envoy/natscred/service.go
 +++ b/packages/envoy/natscred/service.go
-@@ -85,6 +85,9 @@
- // IsServiceUser reports whether user is a CONNECT user that a service presents beside its
- // platform identity token: ServiceUser, StepDownUser, CaptureReadUser, RoleServiceUser,
- // RoleStorageUser, AuditDrillUser, AuditDrillControlUser, CatchupStoreUser, CatchupAnswerUser,
+@@ -55,5 +55,8 @@
+ 		return true
+ 	}
++	if strings.HasPrefix(user, "catchup") {
 +		return true
 +	}
-+	if strings.HasPrefix(user, "catchup") {
- // FanoutUser, FanoutAnswerUser, HoldCensusUser, ConnectionCutUser, or OperatorUserPrefix or
- // ReaderUserPrefix and one account word of lower-case letters, digits and '_'. Every other user is no
- // service's, so the auth service reads no platform token beside it. Which entry a user asks for, and
+ 	word, operator := strings.CutPrefix(user, OperatorUserPrefix)
+ 	return operator && word != "" && !strings.ContainsFunc(word, func(r rune) bool {
+ 		return (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '_'
