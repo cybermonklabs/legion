@@ -52,8 +52,6 @@ func newTesterWait(t *testing.T, publish bool) testerWait {
 
 var testerWaitPlan = []map[string]any{{"id": "test", "role": "tester"}, {"id": "next", "role": "reviewer", "needs": []string{"test"}}}
 
-// besideAnotherIssue records a waiting tester report on another issue of w's project, which takes the
-// pull request over from w's issue.
 func (w testerWait) besideAnotherIssue(t *testing.T) testerWait {
 	t.Helper()
 	f := w.f
