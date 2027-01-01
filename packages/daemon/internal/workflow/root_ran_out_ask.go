@@ -44,7 +44,6 @@ func (e *Engine) askRootRanOut(ctx context.Context, tx pgx.Tx, issue record.Issu
 func rootRanOutQuestion(root string, token claim.Token, cause string) string {
 	return fmt.Sprintf("The architect of %[1]s stopped, and Legion does not start it again: its claim spent a failure budget. "+
 		"%[1]s has no architect until you choose one of these two:\n\n"+
-		"- Retry the claim after you fix the cause: `legion claims retry --claim %[2]s`\n"+
 		"- Park the root: move %[1]s to backlog or icebox, for example `dispatch issue-update --issue %[1]s --status backlog`\n\n"+
 		"Claim: `%[2]s`\n\n"+
 		"Cause: %[3]s", root, token, cause)
