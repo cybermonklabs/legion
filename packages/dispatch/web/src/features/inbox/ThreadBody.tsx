@@ -40,6 +40,7 @@ import { ownStopOf } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
 import { usePaintMark } from "../../components/list/paint-mark";
+import { UnreadDot } from "../../components/list/UnreadDot";
 import { PANE_SCROLLER_SELECTOR } from "../../components/list-pane/ReadingView";
 import { QueryError } from "../../components/QueryError";
 import { stopUnlessPressed, useFocusHandOff } from "../../hooks/useFocusHandOff";
@@ -131,7 +132,6 @@ import { replyDraft } from "./reply-drafts";
 import { threadMentionFailures } from "./ThreadMentionFailures";
 import { ThreadOn } from "./ThreadOn";
 import { ThreadLine, threadSubjectSource } from "./ThreadTitle";
-import { UnreadDot } from "./UnreadDot";
 
 type TurnNote =
   | { readonly live: ComponentProps<typeof LiveTurnNote> }

@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 
 import type { InboxRow } from "../../api/types";
 import { ShortRowFrame } from "../../components/list/InboxRowFrame";
+import { UnreadDot } from "../../components/list/UnreadDot";
 import { UrgencyBadge } from "../../components/list/urgency";
 import { AskHandOn } from "../ask-body/AskHandOn";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
@@ -39,7 +40,6 @@ import {
   shortRowMark,
   shortRowMarks,
 } from "./ThreadShortRow";
-import { UnreadDot } from "./ThreadTitle";
 import { answerSubject, formRefusalVersionsOf } from "./useAskAnswerForm";
 import { AskHandOnWritesContext, handOnSubject } from "./useAskHandOn";
 import { AskSnoozeContext, snoozeSubject, useAskSnooze } from "./useAskSnooze";
