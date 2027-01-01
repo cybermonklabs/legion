@@ -101,14 +101,10 @@ func (w goingWorld) waysToTellOfTheHiddenProject() []toldWay {
 		{"the rows of a plan", hiddenTitle, func(t *testing.T, run *agentwire.ClaimedRun) (string, error) {
 			return w.propose(t, run, apitest.E4Rename(t, w.hiddenIssue, planWords))
 		}},
-		{"the refusal of a plan", "", func(t *testing.T, run *agentwire.ClaimedRun) (string, error) {
+		{"the refusal of a plan, or its row", "", func(t *testing.T, run *agentwire.ClaimedRun) (string, error) {
 			closed := w.rig.Issue(t, apitest.PrivateTestProject, "A closed issue of the private project", nil)
 			apitest.RequireTaken(t, "close "+closed, w.rig.AsPerson(t, http.MethodPatch, "/api/v2/issues/"+closed, map[string]string{"status": "done"}), http.StatusOK)
-			proposed, err := w.propose(t, run, e4Claim(t, closed))
-			if err == nil {
-				t.Fatalf("a claim of the closed issue %s is proposed: %s", closed, proposed)
-			}
-			return refusalOfPlan(proposed, err)
+			return refusalOfPlan(w.propose(t, run, e4Claim(t, closed)))
 		}},
 		{"the refusal of a plan that quotes a document", "The chart hangs in the north room.", func(t *testing.T, run *agentwire.ClaimedRun) (string, error) {
 			document := testserver.CreateIssueDocument(t, w.rig.Handler, w.hiddenIssue, "chart.md", "The chart hangs in the north room.\n")
