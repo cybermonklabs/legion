@@ -2,6 +2,7 @@ import { afterEach, beforeAll, beforeEach, expect, jest, spyOn, test } from "bun
 import { act, screen, within } from "@testing-library/react";
 
 import { realClock } from "../../../__tests__/fake-clock";
+import { ApiError } from "../../../api/client";
 import { BLOCK_ID_ATTRIBUTE, DOCUMENT_REF_ATTRIBUTE } from "../../doc/block-id";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { openGoingRun } from "../open-ask";
@@ -478,6 +479,54 @@ test("waiting words from two pages go as two follow-ups in the order typed, each
     const third = startsSent(shell).at(-1) as Started;
     expect(startsSent(shell)).toHaveLength(3);
     expect([third.words, third.context.issue]).toEqual(["and close this one", "DEMO-7"]);
+  } finally {
+    shell.restore();
+  }
+});
+
+async function waitOnTwoPages(shell: Shell): Promise<void> {
+  await askAtTheSide();
+  await followUp(shell, "set this issue to P1");
+  await toAnotherPage(shell);
+  await followUp(shell, "and close this one");
+}
+
+test("when the stop before the waiting words fails, every waiting line comes back to the box", async () => {
+  const shell = openShell();
+  try {
+    await waitOnTwoPages(shell);
+    shell.answers.set("PUT /api/v2/going-runs/run-1/state", () => {
+      throw new ApiError(500, { code: "INTERNAL", error: "down" });
+    });
+    await planned(shell, "run-1", changePlan([planRow(0)]));
+    await flush();
+    expect(startsSent(shell)).toHaveLength(1);
+    expect(panelBox().value).toBe("set this issue to P1\nand close this one");
+  } finally {
+    shell.restore();
+  }
+});
+
+test("waiting lines of another page outlive a failed start of the line before them and go after its Try again", async () => {
+  const shell = openShell();
+  try {
+    await waitOnTwoPages(shell);
+    const makes = shell.answers.get("POST /api/v2/going-runs");
+    let posts = 0;
+    shell.answers.set("POST /api/v2/going-runs", (body) => {
+      posts += 1;
+      if (posts === 1) throw new TypeError("Failed to fetch");
+      return makes?.(body);
+    });
+    await answered(shell, "run-1", "Two are open: DEMO-7 and DEMO-10.");
+    await flush();
+    await shell.user.click(within(panel()).getByRole("button", { name: /^(Retry|Try again)$/u }));
+    await flush();
+    await answered(shell, "run-2", "DEMO-1 is P1 now.");
+    await flush();
+    const last = startsSent(shell).at(-1) as Started;
+    expect(startsSent(shell)).toHaveLength(4);
+    expect([last.words, last.context.issue]).toEqual(["and close this one", "DEMO-7"]);
   } finally {
     shell.restore();
   }
