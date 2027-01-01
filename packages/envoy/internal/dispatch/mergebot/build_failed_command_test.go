@@ -54,10 +54,12 @@ func TestBuildFailedPartUsesPinnedWriter(t *testing.T) {
 		logFault     string
 		noHook       bool
 		cache        bool
+		named        bool
 	}{
 		{name: "verified_archive", digest: digest, usable: true, attempts: single},
 		{name: "without_base_hook_or_tree_target", digest: digest, usable: true, attempts: single, noHook: true},
 		{name: "with_shared_cache", digest: digest, usable: true, attempts: single, cache: true},
+		{name: "named_second_run", digest: digest, usable: true, attempts: single, named: true},
 		{name: "two_failed_shards", digest: digest, usable: true, attempts: shards},
 		{name: "unreadable_shard_log", digest: digest, usable: true, attempts: shards, logFault: "missing"},
 		{name: "bytestream_single_log", digest: digest, usable: true, attempts: single, bytestream: true},
@@ -120,6 +122,9 @@ func TestBuildFailedPartUsesPinnedWriter(t *testing.T) {
 				settings.CacheCredentialHelper = helper
 			}
 			req := buildJobRequest{Name: "mbb-1-part", Role: BuildRolePart, Arch: "amd64", Part: 1, Parts: 1, Commit: specimenCommit, Base: strings.Repeat("b", 40)}
+			if tc.named {
+				req.Named = []string{"//:gazelle_test"}
+			}
 			cmd := exec.CommandContext(t.Context(), "bash", "-c", settings.command(req))
 			cmd.Dir = specimen
 			cmd.Env = append(partcommandtest.GitEnv(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+tmp, "FAKE_UPLOADS="+uploads,
@@ -138,6 +143,9 @@ func TestBuildFailedPartUsesPinnedWriter(t *testing.T) {
 				t.Fatalf("read target Bazel invocation: %v", err)
 			}
 			actual := strings.Split(string(args), "\n")
+			if slices.Contains(actual, "--nocache_test_results") != tc.named {
+				t.Fatalf("Bazel test arguments %q; want --nocache_test_results exactly in a named run", actual)
+			}
 			if tc.cache {
 				for _, want := range []string{"--remote_cache=" + cache, "--credential_helper=" + helper, "--remote_accept_cached=true", "--remote_upload_local_results=true"} {
 					if !slices.Contains(actual, want) {

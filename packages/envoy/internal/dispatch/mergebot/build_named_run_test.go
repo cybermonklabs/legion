@@ -440,16 +440,17 @@ func TestBuildSecondRunStartsBeforeAnyCause(t *testing.T) {
 		stagings.pushes = nil
 		r.draftInWindow(b, 2)
 		r.stepBot(b)
-		if !slices.Equal(stagings.ended, []StagingVerdict{StagingLeaves}) || len(stagings.left) != 1 ||
-			!slices.ContainsFunc(stagings.left[0], func(l StagingLeft) bool { return l.Number == 1 && l.Reason != LeftNotReady }) {
-			t.Fatalf("ends %v, departures %+v; want #1 to leave by the first run's cause once #2 is not ready and no second run follows",
-				stagings.ended, stagings.left)
+		if len(stagings.ended)+len(stagings.unknown) != 0 || len(stagings.pushes) != 1 || stagings.pushes[0].Reason != PushSecondRun ||
+			!slices.Equal(stagings.pushes[0].Named, []string{"//a:a_test"}) || reads != 0 {
+			t.Fatalf("ends %v %v, pushes %+v, member reads %d; want the second run started again, also with #2 not ready",
+				stagings.ended, stagings.unknown, stagings.pushes, reads)
 		}
 	})
 }
 
 // A first run whose failed tests would run once more, beside a test with missing output outside
-// them, runs again in full: a passing second run cannot stand for the missing output.
+// them, runs a full second run: a passing run of the named tests alone cannot stand for the
+// missing output.
 func TestBuildMissingOutputOutsideTheSecondRunRunsAgain(t *testing.T) {
 	t.Parallel()
 	r := newBuildRig(t)
@@ -460,13 +461,13 @@ func TestBuildMissingOutputOutsideTheSecondRunRunsAgain(t *testing.T) {
 	r.run(parts[1], jobRun{objects: other})
 	b, stagings := r.bot()
 	r.stepBot(b)
-	if !ranAgainInFull(stagings) {
-		t.Fatalf("ends %v %v, pushes %+v; want a full run again for the missing output of //b:b_test", stagings.ended, stagings.unknown, stagings.pushes)
+	if !fullSecondRun(stagings) {
+		t.Fatalf("ends %v %v, pushes %+v; want a full second run for the missing output of //b:b_test", stagings.ended, stagings.unknown, stagings.pushes)
 	}
 }
 
 // A run with missing output of two failed tests, one of them a failure that the base already has,
-// runs again in full: the base's failure leaves the second run, and its missing output must not
+// runs a full second run: the base's failure leaves the second run, and its missing output must not
 // leave with it, also when the missing output first in target order is of the other test, which
 // the second run covers.
 func TestBuildMissingOutputOfABaseFailureRunsAgain(t *testing.T) {
@@ -510,8 +511,8 @@ func TestBuildMissingOutputOfABaseFailureRunsAgain(t *testing.T) {
 			if !omitted {
 				t.Fatalf("the first run's cause does not leave out %s, the base's failure: %+v", row.base, r.jr.kinds(BuildEvidence))
 			}
-			if !ranAgainInFull(stagings) {
-				t.Fatalf("ends %v %v, pushes %+v; want a full run again for the missing output of %s", stagings.ended, stagings.unknown, stagings.pushes, row.base)
+			if !fullSecondRun(stagings) {
+				t.Fatalf("ends %v %v, pushes %+v; want a full second run for the missing output of %s", stagings.ended, stagings.unknown, stagings.pushes, row.base)
 			}
 		})
 	}

@@ -122,18 +122,22 @@ func (r *buildRig) draftInWindow(b *Bot, number int) {
 	b.latest[r.s.Repo] = seen
 }
 
+// TestMergeBotBuildServiceReadsReadinessAtTheRunsEnd: a member that is not ready at a run's end
+// leaves, not ready. After a failed first run it leaves at the end of the second run, which the
+// others still take.
 func TestMergeBotBuildServiceReadsReadinessAtTheRunsEnd(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		end  func(r *buildRig)
-		want StagingVerdict
+		name   string
+		end    func(r *buildRig)
+		second bool
+		want   StagingVerdict
 	}{
-		{"passed", func(r *buildRig) { r.partsRun(nil) }, StagingPassed},
+		{"passed", func(r *buildRig) { r.partsRun(nil) }, false, StagingPassed},
 		{"failed", func(r *buildRig) {
 			r.partsRun(map[int]jobRun{1: {objects: r.partObjects(1, 3, map[string]string{"//a:a_test": "failed"})}})
-		}, StagingNotReady},
-		{"no_result", func(r *buildRig) { r.lostRun(jobRun{end: "failed:DeadlineExceeded"}) }, StagingNotReady},
+		}, true, StagingPassed},
+		{"no_result", func(r *buildRig) { r.lostRun(jobRun{end: "failed:DeadlineExceeded"}) }, false, StagingNotReady},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -142,8 +146,13 @@ func TestMergeBotBuildServiceReadsReadinessAtTheRunsEnd(t *testing.T) {
 			b, stagings := r.bot()
 			r.draftInWindow(b, 1)
 			r.stepBot(b)
-			if !slices.Equal(stagings.ended, []StagingVerdict{tc.want}) || len(stagings.unknown) != 0 || len(stagings.pushes) != 0 || len(stagings.cancels) != 0 {
-				t.Fatalf("ends %v %v, pushes %v, cancels %v; want the staging to end %s with no new push", stagings.ended, stagings.unknown, stagings.pushes, stagings.cancels, tc.want)
+			pushes := 0
+			if tc.second {
+				r.finishSecondRun(b, stagings, func() { r.partsRun(nil) }, "//a:a_test")
+				pushes = 1
+			}
+			if !slices.Equal(stagings.ended, []StagingVerdict{tc.want}) || len(stagings.unknown) != 0 || len(stagings.pushes) != pushes || len(stagings.cancels) != 0 {
+				t.Fatalf("ends %v %v, pushes %v, cancels %v; want the staging to end %s after %d further pushes", stagings.ended, stagings.unknown, stagings.pushes, stagings.cancels, tc.want, pushes)
 			}
 			if left := stagings.left[0]; len(left) != 1 || left[0].Number != 1 || left[0].Reason != LeftNotReady || left[0].Test != string(LeftOutDraft) {
 				t.Fatalf("departures %+v; want #1 alone, not ready as a draft at the run's end", left)

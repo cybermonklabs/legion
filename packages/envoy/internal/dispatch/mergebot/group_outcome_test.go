@@ -1,6 +1,7 @@
 package mergebot
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -250,39 +251,55 @@ func TestMergeBotEndsAStalledOrThriceCancelledOrNotReadyRunOnlyAsDecideGroupOutc
 // tests once more at the same commit before the bot judges a cause, less each failure that the
 // group's base already has (Cause.Omitted). The second run's failures are judged, and a failure
 // of the build service itself runs the whole group again as before. A member not ready at the
-// run's end leaves as before, and the run takes no second run.
+// run's end does not take the second run from the others: it leaves at the second run's end. The
+// second run is a full run when a list of targets cannot stand for it: the failure list is
+// incomplete, a test outside the list has missing output, or the list is too long for the Job's
+// command.
 func TestMergeBotDecidesASecondRunOfTheFailedTestsFirst(t *testing.T) {
 	t.Parallel()
 	group := outcomeStaging(Member{Number: 1, Head: "h1"}, Member{Number: 2, Head: "h2", Lower: 1}, Member{Number: 3, Head: "h3"})
 	push := StagingPush{N: 1, Run: 84}
 	proven := Cause{Complete: true, Targets: []CauseTarget{{Label: "//a:test", Status: "FAILED", Members: []int{1}}},
 		Omitted: []OmittedTarget{{Job: "part-1", Label: "//b:test"}}}
+	var long []string
+	for i := 0; len(namedTargetsValue(long)) <= maxNamedTargetsBytes; i++ {
+		long = append(long, fmt.Sprintf("//packages/p%05d/a/long/package/path:target_number_%05d_test", i, i))
+	}
 	for _, tc := range []struct {
 		name        string
 		r           GroupResult
 		wantSecond  []string
+		wantFull    bool
 		wantVerdict StagingVerdict
 	}{
 		{"first_run_runs_failed_tests_again", GroupResult{Push: push, Cause: proven, Failed: []string{"//b:test", "//a:test", "//a:test"}},
-			[]string{"//a:test"}, ""},
+			[]string{"//a:test"}, false, ""},
 		{"second_run_is_judged", GroupResult{Push: StagingPush{N: 2, Run: 85, Named: []string{"//a:test"}, NamedOf: 1}, Cause: proven, Failed: []string{"//a:test"}, SecondRun: true},
-			nil, StagingLeaves},
+			nil, false, StagingLeaves},
 		{"unknown_cause_runs_again_first", GroupResult{Push: push, Cause: Cause{Unknown: "the run has no failed-target file"}, Failed: []string{"//c:test"}},
-			[]string{"//c:test"}, ""},
+			[]string{"//c:test"}, false, ""},
 		{"base_failure_alone_is_judged", GroupResult{Push: push, Cause: Cause{Complete: true, Omitted: []OmittedTarget{{Job: "part-1", Label: "//b:test"}}}, Failed: []string{"//b:test"}},
-			nil, StagingLands},
-		{"not_ready_member_skips_second_run", GroupResult{Push: push, Cause: proven, Failed: []string{"//a:test"},
-			NotReady: []StagingLeft{{Number: 3, Head: "h3", Reason: LeftNotReady}}}, nil, StagingLeaves},
+			nil, false, StagingLands},
+		{"not_ready_member_keeps_the_second_run", GroupResult{Push: push, Cause: proven, Failed: []string{"//a:test"},
+			NotReady: []StagingLeft{{Number: 3, Head: "h3", Reason: LeftNotReady}}}, []string{"//a:test"}, false, ""},
+		{"missing_output_outside_the_list_runs_a_full_second_run", GroupResult{Push: push, Cause: proven, Failed: []string{"//a:test"},
+			MissingOutput: []string{"//c:test"}}, nil, true, ""},
+		{"incomplete_list_runs_a_full_second_run", GroupResult{Push: push, Cause: proven, Failed: []string{"//a:test"}, TargetsUnlisted: true},
+			nil, true, ""},
+		{"list_too_long_for_the_command_runs_a_full_second_run", GroupResult{Push: push, Cause: proven, Failed: long},
+			nil, true, ""},
+		{"full_second_run_is_judged", GroupResult{Push: StagingPush{N: 2, Run: 85, NamedOf: 1}, Cause: proven, Failed: []string{"//a:test"},
+			MissingOutput: []string{"//c:test"}, SecondRun: true}, nil, false, StagingLeaves},
 		{"github_result_has_no_second_run", GroupResult{Push: push, Cause: proven},
-			nil, StagingLeaves},
+			nil, false, StagingLeaves},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			o := DecideGroupOutcome(group, tc.r)
-			if !slices.Equal(o.SecondRun, tc.wantSecond) || o.Verdict != tc.wantVerdict {
-				t.Fatalf("outcome %+v; want second run %v and verdict %q", o, tc.wantSecond, tc.wantVerdict)
+			if !slices.Equal(o.SecondRun, tc.wantSecond) || o.FullSecondRun != tc.wantFull || o.Verdict != tc.wantVerdict {
+				t.Fatalf("outcome %+v; want second run %v, full %t and verdict %q", o, tc.wantSecond, tc.wantFull, tc.wantVerdict)
 			}
-			if len(tc.wantSecond) > 0 && (len(o.Left) != 0 || len(o.Halves) != 0 || len(o.RunAgain) != 0) {
-				t.Fatalf("outcome %+v; want no departure, split or full run before the second run", o)
+			if (len(tc.wantSecond) > 0 || tc.wantFull) && (len(o.Left) != 0 || len(o.Halves) != 0 || len(o.RunAgain) != 0) {
+				t.Fatalf("outcome %+v; want no departure, split or run again before the second run", o)
 			}
 		})
 	}

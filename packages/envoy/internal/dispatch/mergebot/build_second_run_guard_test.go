@@ -2,6 +2,9 @@ package mergebot
 
 import (
 	"context"
+	"fmt"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -82,5 +85,96 @@ func TestBuildFlakyTestsNeedTheSecondRunsListedTargets(t *testing.T) {
 	r.jr.mu.Unlock()
 	if flaky := r.writeFlakyTests(second); len(flaky) != 0 {
 		t.Fatalf("flaky tests = %v; want none from a result that lists no failed part", flaky)
+	}
+}
+
+// TestBuildSecondRunDespiteAMemberNotReady: a member that is not ready at the first run's end
+// does not take the second run from the others. A test that fails once and then passes removes no
+// pull request; the member that is not ready leaves at the second run's end, and the rest take its
+// result.
+func TestBuildSecondRunDespiteAMemberNotReady(t *testing.T) {
+	t.Parallel()
+	r := newBuildRig(t)
+	r.failA()
+	b, stagings := r.bot()
+	b.StagingGitHub = memberChanges{changes: map[int]MemberChange{1: {Number: 1, Files: []string{"a/a.go"}}, 2: {Number: 2, Files: []string{"other.txt"}}}}
+	r.draftInWindow(b, 2)
+	r.stepBot(b)
+	r.finishSecondRun(b, stagings, func() { r.partsRun(nil) }, "//a:a_test")
+	if !slices.Equal(stagings.ended, []StagingVerdict{StagingPassed}) || len(stagings.left) != 1 || len(stagings.left[0]) != 1 ||
+		stagings.left[0][0].Number != 2 || stagings.left[0][0].Reason != LeftNotReady {
+		t.Fatalf("ends %v, departures %+v; want the group to pass with #2 alone leaving, not ready", stagings.ended, stagings.left)
+	}
+}
+
+// TestBuildFullSecondRunIsTheSecondRun: a first run with missing output outside its failed tests
+// runs its second run in full, with the reason second_run and the first run in named_of. That run
+// is judged: a test that fails again there runs no third time.
+func TestBuildFullSecondRunIsTheSecondRun(t *testing.T) {
+	t.Parallel()
+	r := newBuildRig(t)
+	parts := r.toParts(jobRun{})
+	r.run(parts[0], jobRun{objects: r.partObjects(1, 3, map[string]string{"//a:a_test": "failed"})})
+	other := r.partObjects(2, 0, nil)
+	delete(other, "testlogs/b/b_test/test.xml")
+	r.run(parts[1], jobRun{objects: other})
+	b, stagings := r.bot()
+	b.StagingGitHub = memberChanges{changes: map[int]MemberChange{1: {Number: 1, Files: []string{"a/a.go"}}, 2: {Number: 2, Files: []string{"other.txt"}}}}
+	r.stepBot(b)
+	if !fullSecondRun(stagings) {
+		t.Fatalf("ends %v %v, pushes %+v; want a full second run after push 1", stagings.ended, stagings.unknown, stagings.pushes)
+	}
+	r.push = stagings.pushes[0]
+	if read := r.partsRun(map[int]jobRun{1: {objects: r.partObjects(1, 3, map[string]string{"//a:a_test": "failed"})}}); read.State != BuildFailed {
+		t.Fatalf("full second run: state %v (%s); want a failure", read.State, read.Reason)
+	}
+	r.stepBot(b)
+	if len(stagings.pushes) != 1 || !slices.Equal(stagings.ended, []StagingVerdict{StagingLeaves}) || len(stagings.left[0]) != 1 || stagings.left[0][0].Number != 1 {
+		t.Fatalf("pushes %+v, ends %v %v, departures %+v; want #1 to leave by the full second run's cause, with no third run",
+			stagings.pushes, stagings.ended, stagings.unknown, stagings.left)
+	}
+}
+
+// TestBuildFullSecondRunWritesFlakyTests: the flaky tests of a full second run are the first run's
+// failed tests that pass in it.
+func TestBuildFullSecondRunWritesFlakyTests(t *testing.T) {
+	t.Parallel()
+	r := newBuildRig(t)
+	r.recordRun(r.push, map[int]jobRun{1: {objects: r.partObjects(1, 3, map[string]string{"//a:a_test": "failed"})}}, BuildFailed)
+	second := StagingPush{N: 2, Ref: "automation/merge-bot-build/x/2", Reason: PushSecondRun, NamedOf: 1}
+	r.recordRun(second, nil, BuildPassed)
+	if flaky := r.writeFlakyTests(second); len(flaky) != 1 || flaky["//a:a_test"] == "" {
+		t.Fatalf("flaky tests = %v; want //a:a_test from the full second run", flaky)
+	}
+}
+
+// TestBuildNamedTargetsFitTheJobCommand: the longest list of targets that a named-test run takes
+// keeps a native Job's command, one environment variable (RT_CMD), under the 128 KiB that Linux
+// allows an environment string, for the plan and for a part.
+func TestBuildNamedTargetsFitTheJobCommand(t *testing.T) {
+	t.Parallel()
+	var named []string
+	for i, size := 0, 2; ; i++ {
+		label := fmt.Sprintf("//p%06x/q%07x:t_%05x_test", i*7919%0xffffff, i*104729%0xfffffff, i)
+		if size+len(label)+1 > maxNamedTargetsBytes {
+			break
+		}
+		named, size = append(named, label), size+len(label)+1
+	}
+	if value := len(namedTargetsValue(named)); value > maxNamedTargetsBytes || value < maxNamedTargetsBytes-100 {
+		t.Fatalf("the named list takes %d bytes; want it just under %d", value, maxNamedTargetsBytes)
+	}
+	settings := newBuildRig(t).tester.Settings
+	settings.RemoteCache = "grpcs://remote-cache.example.invalid:443"
+	settings.CacheCredentialHelper = "remote-cache.example.invalid=/usr/local/bin/bazel-cache-credential"
+	settings.WriterPin = map[string]WriterPin{BuildArchNative: {URL: "https://storage.googleapis.com/bucket/writer/failed-target-writer.tar.gz",
+		SHA256: strings.Repeat("a", 64)}}
+	settings.BazelOptions = []string{"--config=ci", "--remote_download_minimal", "--test_output=errors", "--keep_going"}
+	for _, role := range []string{BuildRolePlan, BuildRolePart} {
+		req := buildJobRequest{Name: "mbb-0194abcd-2-abcdef-plan", Role: role, Arch: BuildArchNative, Part: 20, Parts: 20,
+			Commit: strings.Repeat("c", 40), Base: strings.Repeat("b", 40), PlanJob: "mbb-0194abcd-2-abcdef-plan", Named: named}
+		if size := len("RT_CMD=") + len(settings.command(req)) + 1; size >= 128<<10 {
+			t.Fatalf("a %s Job's RT_CMD takes %d bytes; Linux refuses an environment string of %d bytes or more", role, size, 128<<10)
+		}
 	}
 }

@@ -236,6 +236,12 @@ func (s BuildSettings) bindJobRequest(staging Staging, push int, req *buildJobRe
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
+const maxNamedTargetsBytes = 64 << 10
+
+func namedTargetsValue(named []string) string {
+	return shellQuote(strings.Join(slices.Sorted(slices.Values(named)), " "))
+}
+
 func (s BuildSettings) command(req buildJobRequest) string {
 	vars := [][2]string{
 		{"MB_ROLE", req.Role}, {"MB_JOB", req.Name}, {"MB_COMMIT", req.Commit}, {"MB_BASE", req.Base},

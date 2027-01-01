@@ -155,33 +155,63 @@ func TestIntendPushRefusesANumberOtherThanTheNext(t *testing.T) {
 	}
 }
 
-// The store refuses a named-test push without targets or without an earlier push of the staging
-// before it, and a second run that names no targets. It keeps a second run's targets and first push.
+// The store refuses a second run, or a named-test push, that names no earlier push of the staging,
+// and a named-test push with targets and no such push. It keeps a second run's targets and first
+// push, and a full second run's first push with no targets.
 func TestIntendPushRefusesAMalformedNamedRun(t *testing.T) {
 	t.Parallel()
 	s, p, g := pushStaging(t)
-	push := func(named []string, of int) mergebot.StagingPush {
+	push := func(g mergebot.Staging, named []string, of int) mergebot.StagingPush {
 		return mergebot.StagingPush{N: 2, Ref: "automation/merge-bot/" + g.ID.String() + "/2", Reason: mergebot.PushSecondRun, Named: named, NamedOf: of}
 	}
 	for _, bad := range []mergebot.StagingPush{
-		push(nil, 0),
-		push(nil, 1),
-		push([]string{"//a:a_test"}, 0),
-		push([]string{"//a:a_test"}, -1),
-		push([]string{"//a:a_test"}, 2),
+		push(g, nil, 0),
+		push(g, nil, -1),
+		push(g, nil, 2),
+		push(g, []string{"//a:a_test"}, 0),
+		push(g, []string{"//a:a_test"}, -1),
+		push(g, []string{"//a:a_test"}, 2),
 	} {
-		if ok, err := s.IntendPush(t.Context(), g.Repo, g.ID, 1, 101, bad); ok || err == nil || !strings.Contains(err.Error(), "a named-test run names its targets") {
+		if ok, err := s.IntendPush(t.Context(), g.Repo, g.ID, 1, 101, bad); ok || err == nil || !strings.Contains(err.Error(), "an earlier push of the staging") {
 			t.Fatalf("intent of %v after push %d = %t, %v; want the store's refusal", bad.Named, bad.NamedOf, ok, err)
 		}
 	}
-	if ok, err := s.IntendPush(t.Context(), g.Repo, g.ID, 1, 101, push([]string{"//a:a_test"}, 1)); !ok || err != nil {
-		t.Fatalf("second run of //a:a_test after push 1 = %t, %v", ok, err)
+	kept := func(s *mergebotstore.Store, p *store.Pool, g mergebot.Staging, named []string) {
+		t.Helper()
+		if ok, err := s.IntendPush(t.Context(), g.Repo, g.ID, 1, 101, push(g, named, 1)); !ok || err != nil {
+			t.Fatalf("second run of %v after push 1 = %t, %v", named, ok, err)
+		}
+		var got []string
+		var of int
+		if err := p.QueryRow(t.Context(), `select named,named_of from merge_bot_staging_pushes where repo=$1 and staging=$2 and n=2`, g.Repo, g.ID).Scan(&got, &of); err != nil ||
+			!reflect.DeepEqual(got, named) || of != 1 {
+			t.Fatalf("push 2 keeps named %v of push %d (%v); want %v of push 1", got, of, err, named)
+		}
 	}
-	var named []string
-	var of int
-	if err := p.QueryRow(t.Context(), `select named,named_of from merge_bot_staging_pushes where repo=$1 and staging=$2 and n=2`, g.Repo, g.ID).Scan(&named, &of); err != nil ||
-		!reflect.DeepEqual(named, []string{"//a:a_test"}) || of != 1 {
-		t.Fatalf("push 2 keeps named %v of push %d (%v); want //a:a_test of push 1", named, of, err)
+	kept(s, p, g, []string{"//a:a_test"})
+	full, fullPool, fullStaging := pushStaging(t)
+	kept(full, fullPool, fullStaging, nil)
+}
+
+// TestFlakyTestsAreOwedForAFullSecondRun: main's failure document owes the flaky tests of each
+// accepted second run of a build-service staging, also of a full second run, which names no
+// targets.
+func TestFlakyTestsAreOwedForAFullSecondRun(t *testing.T) {
+	t.Parallel()
+	s, p, g := pushStaging(t)
+	if _, err := p.Exec(t.Context(), `update merge_bot_stagings set tester='build' where repo=$1 and id=$2`, g.Repo, g.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Exec(t.Context(), `insert into merge_bot_staging_pushes(repo,staging,n,ref,reason,named_of) values($1,$2,2,$3,$4,1)`,
+		g.Repo, g.ID, "automation/merge-bot-build/"+g.ID.String()+"/2", mergebot.PushSecondRun); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AppendBuildEvent(t.Context(), mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: 2, Kind: mergebot.BuildResult, Result: "passed", Bound: true}); err != nil {
+		t.Fatal(err)
+	}
+	batches, err := s.PendingMainFailureRecords(t.Context(), g.Repo, 0, 5)
+	if err != nil || len(batches) != 1 || !batches[0].Flaky || batches[0].Run.Push != 2 || batches[0].FirstRun != 1 || len(batches[0].Named) != 0 {
+		t.Fatalf("PendingMainFailureRecords = %+v, %v; want the flaky tests of the full second run after push 1", batches, err)
 	}
 }
 

@@ -51,7 +51,7 @@ type GroupResult struct {
 // names the works of a run with no result, which a new run at the same commit follows, or which
 // ends the group as StagingCancelledThrice; RunAgainNamed, OutsideCancel and Stalled are those of
 // GroupResult. SecondRun names the failed tests that run once more at the same commit before the
-// bot judges a cause.
+// bot judges a cause; FullSecondRun marks a second run of the full list instead.
 type GroupOutcome struct {
 	Verdict                 StagingVerdict
 	Left                    []StagingLeft
@@ -64,6 +64,7 @@ type GroupOutcome struct {
 	Record                  RunCause
 	Stalled                 string
 	SecondRun               []string
+	FullSecondRun           bool
 }
 
 // DecideGroupOutcome decides what follows one ended run of s. A stalled run ends the group. A

@@ -68,9 +68,9 @@ func (r *buildRig) failWithEditedFiles(edit func(label string, f *FailedTargetsF
 	}
 }
 
-func ranAgainInFull(stagings *buildStagings) bool {
-	return len(stagings.ended)+len(stagings.unknown) == 0 && len(stagings.pushes) == 1 && stagings.pushes[0].Reason == PushRunsAgain &&
-		len(stagings.pushes[0].Named) == 0
+func fullSecondRun(stagings *buildStagings) bool {
+	return len(stagings.ended)+len(stagings.unknown) == 0 && len(stagings.pushes) == 1 && stagings.pushes[0].Reason == PushSecondRun &&
+		len(stagings.pushes[0].Named) == 0 && stagings.pushes[0].NamedOf == 1
 }
 
 // With second runs off, as DISPATCH_MERGE_BOT_SECOND_RUN leaves them by default, the bot judges
@@ -121,8 +121,8 @@ func TestBuildLegacyFailureWithoutCompleteTargetListRunsAgain(t *testing.T) {
 	}
 	b, stagings := r.bot()
 	r.stepBot(b)
-	if !ranAgainInFull(stagings) {
-		t.Fatalf("ends %v %v, pushes %+v; want a full run that covers the second part's unlisted failures", stagings.ended, stagings.unknown, stagings.pushes)
+	if !fullSecondRun(stagings) {
+		t.Fatalf("ends %v %v, pushes %+v; want a full second run that covers the second part's unlisted failures", stagings.ended, stagings.unknown, stagings.pushes)
 	}
 }
 
@@ -333,7 +333,7 @@ func TestBuildRestartStallsWithoutThePinnedBase(t *testing.T) {
 }
 
 // A first run whose only failure the base already has, beside a test with missing output, runs
-// again in full: no second run is due, and the missing output cannot be judged as a pass.
+// a full second run: no named test is left, and the missing output cannot be judged as a pass.
 func TestBuildMissingOutputBesideOnlyBaseFailuresRunsAgain(t *testing.T) {
 	t.Parallel()
 	r := newBuildRig(t)
@@ -348,13 +348,13 @@ func TestBuildMissingOutputBesideOnlyBaseFailuresRunsAgain(t *testing.T) {
 	b, stagings := r.bot()
 	b.StagingGitHub = memberChanges{changes: map[int]MemberChange{1: {Number: 1, Files: []string{"a/a.go"}}, 2: {Number: 2, Files: []string{"b/b.go"}}}}
 	r.stepBot(b)
-	if !ranAgainInFull(stagings) {
-		t.Fatalf("ends %v %v, pushes %+v; want a full run again for the missing output of //b:b_test", stagings.ended, stagings.unknown, stagings.pushes)
+	if !fullSecondRun(stagings) {
+		t.Fatalf("ends %v %v, pushes %+v; want a full second run for the missing output of //b:b_test", stagings.ended, stagings.unknown, stagings.pushes)
 	}
 }
 
 // A failed first run that an earlier release recorded with one missing output, and no list of
-// them, runs again in full: the record cannot say which other tests lack output, also when the one
+// them, runs a full second run: the record cannot say which other tests lack output, also when the one
 // it names is a failed test that the second run would cover.
 func TestBuildLegacyMissingOutputRunsAgain(t *testing.T) {
 	t.Parallel()
@@ -385,8 +385,8 @@ func TestBuildLegacyMissingOutputRunsAgain(t *testing.T) {
 			}
 			b, stagings := r.bot()
 			r.stepBot(b)
-			if !ranAgainInFull(stagings) {
-				t.Fatalf("ends %v %v, pushes %+v; want a full run again for a result that does not list its missing outputs", stagings.ended, stagings.unknown, stagings.pushes)
+			if !fullSecondRun(stagings) {
+				t.Fatalf("ends %v %v, pushes %+v; want a full second run for a result that does not list its missing outputs", stagings.ended, stagings.unknown, stagings.pushes)
 			}
 		})
 	}
