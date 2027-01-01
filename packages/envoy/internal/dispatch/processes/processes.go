@@ -20,8 +20,7 @@
 // and the owner lock protocol it serialises an owner's writers by (migration 20261115100924).
 // The database refuses registrations at protocol 0 (migration 20261221082654). The row also
 // records that the process takes the Legion daemons' observations from their state events
-// (LegionStateIntake, migration 20261118212431), and the cutoff of a process with an enabled merge
-// bot (Instance.MergeableReadSince, migration 20270101033000), which the delivery readers take.
+// (LegionStateIntake, migration 20261118212431).
 //
 // What a build must know of the builds beside it is a column of server_processes, and the question
 // ends when the rollback floor passes the release that added the column. Two such facts still have a
@@ -112,17 +111,16 @@ var ErrNotYet = errors.New("this server process is not ready to register")
 // the clock its own timers in the registry run on and the bound of each heartbeat (heartbeatTimeout
 // where it is zero).
 type Instance struct {
-	Commit             string
-	DashboardBuild     string
-	SigningKeys        []string
-	SchemaVersion      int
-	SchemaCreatable    int
-	EmbedderIdentity   string
-	FileStore          bool
-	GoingRunShape      int
-	MergeableReadSince time.Time
-	Clock              clock.Clock
-	HeartbeatTimeout   time.Duration
+	Commit           string
+	DashboardBuild   string
+	SigningKeys      []string
+	SchemaVersion    int
+	SchemaCreatable  int
+	EmbedderIdentity string
+	FileStore        bool
+	GoingRunShape    int
+	Clock            clock.Clock
+	HeartbeatTimeout time.Duration
 }
 
 // Process is one row of the registry.
@@ -412,21 +410,17 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 			return err, nil
 		}
 	}
-	var mergeableReadSince *time.Time
-	if !instance.MergeableReadSince.IsZero() {
-		mergeableReadSince = &instance.MergeableReadSince
-	}
 	if _, err := tx.Exec(ctx, `
 		with registered as (
 			insert into server_processes (instance, commit, dashboard_build, signing_keys,
 				schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
-				legion_state_intake, going_run_shape, mergeable_read_since)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, nullif($11::integer, 0), $12)
-			on conflict (instance) do update set heartbeat_at = now(), mergeable_read_since = excluded.mergeable_read_since
+				legion_state_intake, going_run_shape)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, nullif($11::integer, 0))
+			on conflict (instance) do update set heartbeat_at = now()
 			returning instance
 		), recording as (
 			insert into server_process_session_recording (instance, session_recording)
-			select instance, $13::bigint from registered
+			select instance, $12::bigint from registered
 			on conflict (instance) do nothing
 		)
 		insert into server_process_search_upkeep (instance)
@@ -434,7 +428,7 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 		on conflict (instance) do nothing`,
 		id, instance.Commit, instance.DashboardBuild, instance.SigningKeys,
 		instance.SchemaVersion, instance.SchemaCreatable, instance.EmbedderIdentity, instance.FileStore,
-		store.OwnerLockProtocol, LegionStateIntake, instance.GoingRunShape, mergeableReadSince, SessionRecording); err != nil {
+		store.OwnerLockProtocol, LegionStateIntake, instance.GoingRunShape, SessionRecording); err != nil {
 		return nil, err
 	}
 	return nil, nil

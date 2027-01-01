@@ -153,7 +153,7 @@ type factTables struct {
 	process                     bool
 	rank, keyword, forms, fence int
 	excerpts                    bool
-	barrier, cutoff             *time.Time
+	barrier                     *time.Time
 }
 
 func readFactTables(t *testing.T, q store.Queryer, id string) factTables {
@@ -166,34 +166,27 @@ func readFactTables(t *testing.T, q store.Queryer, id string) factTables {
 			coalesce((select version_forms from server_process_version_forms where instance = $1), 0),
 			coalesce((select fence_protocol from server_process_fence_protocols where instance = $1), 0),
 			exists (select from server_process_excerpts_owed_by_document where instance = $1),
-			(select read_since from server_process_mergeable_barriers where instance = $1),
-			(select mergeable_read_since from server_processes where instance = $1)`, id).Scan(
-		&held.process, &held.rank, &held.keyword, &held.forms, &held.fence, &held.excerpts, &held.barrier, &held.cutoff); err != nil {
+			(select read_since from server_process_mergeable_barriers where instance = $1)`, id).Scan(
+		&held.process, &held.rank, &held.keyword, &held.forms, &held.fence, &held.excerpts, &held.barrier); err != nil {
 		t.Fatalf("read the fact tables of process %s: %v", id, err)
 	}
 	return held
 }
 
 // requireFactTables reads id's rows through q: with a process, the value of each fact that every
-// build from the rollback floor on registers, and the cutoff since in both of its places; without
-// one, no row at all.
-func requireFactTables(t *testing.T, q store.Queryer, id, what string, process bool, since *time.Time) {
+// build from the rollback floor on registers, and the cutoff that an older build registered for it,
+// if any; without one, no row at all.
+func requireFactTables(t *testing.T, q store.Queryer, id, what string, process bool, cutoff *time.Time) {
 	t.Helper()
 	held := readFactTables(t, q, id)
 	want := factTables{}
 	if process {
 		want = factTables{process: true, rank: 1, keyword: 1, forms: 2, fence: 1, excerpts: true}
 	}
-	same := func(at *time.Time) bool {
-		if since == nil || !process {
-			return at == nil
-		}
-		return at != nil && at.Equal(*since)
+	if (held.barrier == nil) != (cutoff == nil) || cutoff != nil && !held.barrier.Equal(*cutoff) {
+		t.Errorf("%s: process %s holds the cutoff %v in server_process_mergeable_barriers, want %v", what, id, held.barrier, cutoff)
 	}
-	if !same(held.barrier) || !same(held.cutoff) {
-		t.Errorf("%s: process %s holds the cutoff %v in server_process_mergeable_barriers and %v in its column, want %v in both", what, id, held.barrier, held.cutoff, since)
-	}
-	held.barrier, held.cutoff = nil, nil
+	held.barrier = nil
 	if held != want {
 		t.Errorf("%s: process %s holds %+v, want %+v", what, id, held, want)
 	}
@@ -221,47 +214,35 @@ func readClock(t *testing.T, database *store.Store) time.Time {
 	return at
 }
 
-// This build writes server_processes alone, and the database keeps the six fact tables of the process
-// for the builds that still read them (migration 20270101033000): they come and go with the
+// This build writes server_processes alone, and the database keeps the five fact tables of the
+// process for the builds that still read them (migration 20270101033000): they come and go with the
 // process's row, through an admission, a readmission, a deregistration and a prune, whether the
 // change commits or rolls back, and no question of an older build finds the process wanting.
 //
 // Negative control: without the trigger server_process_facts_kept, the first committed
-// registration holds no row in any of the six.
+// registration holds no row in any of the five.
 func TestTheDatabaseKeepsTheFactTablesOfAProcessForOlderBuilds(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
-	since := readClock(t, database)
 	held := clocktest.New(time.Now())
-	register := func(commit string) *Registration {
-		t.Helper()
-		instance := instanceHolding(t, commit, "K0", held)
-		instance.DashboardBuild, instance.MergeableReadSince = "", since
-		registration, err := Register(ctx, database.Pool, instance, nil)
-		if err != nil {
-			t.Fatalf("register %s: %v", commit, err)
-		}
-		t.Cleanup(func() { _ = registration.Deregister(context.Background()) })
-		return registration
-	}
 
 	unstored := uuid.NewString()
 	rolledBack(t, database, func(tx pgx.Tx) {
-		if refusal, err := admit(ctx, tx, unstored, Instance{SigningKeys: fingerprints(t, "K0"), MergeableReadSince: since}); refusal != nil || err != nil {
+		if refusal, err := admit(ctx, tx, unstored, Instance{SigningKeys: fingerprints(t, "K0")}); refusal != nil || err != nil {
 			t.Fatalf("admit in the transaction to roll back: refusal=%v err=%v", refusal, err)
 		}
-		requireFactTables(t, tx, unstored, "inside an uncommitted admission", true, &since)
+		requireFactTables(t, tx, unstored, "inside an uncommitted admission", true, nil)
 	})
 	requireFactTables(t, database.Pool, unstored, "after a rolled-back admission", false, nil)
 
-	gone, pruned, kept := register("gone"), register("pruned"), register("kept")
+	gone := mustRegisterHolding(t, database, "gone", "K0", held)
+	pruned := mustRegisterHolding(t, database, "pruned", "K0", held)
+	kept := mustRegisterHolding(t, database, "kept", "K0", held)
 	for _, registration := range []*Registration{gone, pruned, kept} {
-		requireFactTables(t, database.Pool, registration.ID, "after a registration", true, &since)
+		requireFactTables(t, database.Pool, registration.ID, "after a registration", true, nil)
 	}
-	without := mustRegisterHolding(t, database, "without-a-bot", "K0", held)
-	requireFactTables(t, database.Pool, without.ID, "after the registration of a process with no merge bot", true, nil)
-	requireNoOlderQuestionNamesAProcess(t, database, "beside four processes of this build")
+	requireNoOlderQuestionNamesAProcess(t, database, "beside three processes of this build")
 
 	rolledBack(t, database, func(tx pgx.Tx) {
 		if err := deregister(ctx, tx, gone.ID); err != nil {
@@ -269,13 +250,13 @@ func TestTheDatabaseKeepsTheFactTablesOfAProcessForOlderBuilds(t *testing.T) {
 		}
 		requireFactTables(t, tx, gone.ID, "inside an uncommitted deregistration", false, nil)
 	})
-	requireFactTables(t, database.Pool, gone.ID, "after a rolled-back deregistration", true, &since)
+	requireFactTables(t, database.Pool, gone.ID, "after a rolled-back deregistration", true, nil)
 	underRegistryLock(t, database, func(tx pgx.Tx) { prunedRow(t, tx, gone.ID) })
 	requireFactTables(t, database.Pool, gone.ID, "after a deregistration", false, nil)
 	if refusal, err := gone.renew(ctx); refusal != nil || err != nil {
 		t.Fatalf("admit the process again: refusal=%v err=%v", refusal, err)
 	}
-	requireFactTables(t, database.Pool, gone.ID, "after its readmission", true, &since)
+	requireFactTables(t, database.Pool, gone.ID, "after its readmission", true, nil)
 
 	processestest.AgeHeartbeat(t, database, pruned.ID, PruneAge+time.Second)
 	processestest.AgeHeartbeat(t, database, kept.ID, PruneAge-time.Minute)
@@ -283,37 +264,17 @@ func TestTheDatabaseKeepsTheFactTablesOfAProcessForOlderBuilds(t *testing.T) {
 		t.Fatalf("prune = %d, %v; want the one process silent past PruneAge", count, err)
 	}
 	requireFactTables(t, database.Pool, pruned.ID, "after a prune", false, nil)
-	requireFactTables(t, database.Pool, kept.ID, "after a prune, of a process silent for less than PruneAge", true, &since)
+	requireFactTables(t, database.Pool, kept.ID, "after a prune, of a process silent for less than PruneAge", true, nil)
 }
 
-// The migration 20270101033000 copies the cutoff of each process that already runs into its column,
-// so this build's merge bot reads it before that process registers again.
+// A process of an older build keeps its own rows of the fact tables, its merge bot's cutoff among
+// them, and each build's deregistration and prune leave no row of a process of the other
+// (migration 20270101033000).
 //
-// Negative control: without the migration's last update, the running process's column holds no
-// cutoff.
-func TestTheFactsMigrationCopiesTheCutoffOfAProcessThatAlreadyRuns(t *testing.T) {
-	t.Parallel()
-	const serverProcessFacts = 20270101033000
-	database := storetest.OpenThrough(t, storetest.MigrationBefore(t, serverProcessFacts))
-	since := readClock(t, database)
-	withABot, without := uuid.NewString(), uuid.NewString()
-	registerOlder(t, database, withABot, &since)
-	registerOlder(t, database, without, nil)
-	if err := storetest.MigrateThrough(context.Background(), database, serverProcessFacts); err != nil {
-		t.Fatalf("migrate beside two processes that run: %v", err)
-	}
-	requireFactTables(t, database.Pool, withABot, "after the migration", true, &since)
-	requireFactTables(t, database.Pool, without, "after the migration of a process with no merge bot", true, nil)
-	requireNoOlderQuestionNamesAProcess(t, database, "after the migration beside two older processes")
-}
-
-// A process of an older build keeps its own rows of the fact tables, and the database copies its
-// cutoff into server_processes, where this build reads it (migration 20270101033000). Each build's
-// deregistration and prune leave no row of a process of the other.
-//
-// Negative control: without the trigger server_process_barrier_copied, the older process's column
-// holds no cutoff.
-func TestAnOlderBuildsProcessHasItsCutoffInItsColumn(t *testing.T) {
+// Negative control: where server_process_facts_kept deletes no row of
+// server_process_mergeable_barriers, this build's deregistration and prune of an older process leave
+// its cutoff.
+func TestEachBuildRemovesEveryFactRowOfAProcessOfTheOther(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -340,6 +301,9 @@ func TestAnOlderBuildsProcessHasItsCutoffInItsColumn(t *testing.T) {
 	}
 	requireFactTables(t, database.Pool, mine.ID, "after the older build's prune of it", false, nil)
 
+	underRegistryLock(t, database, func(tx pgx.Tx) { prunedRow(t, tx, older) })
+	requireFactTables(t, database.Pool, older, "after this build's deregistration of it", false, nil)
+	registerOlder(t, database, older, &second)
 	processestest.AgeHeartbeat(t, database, older, PruneAge+time.Second)
 	if count, err := prune(ctx, database.Pool); err != nil || count != 1 {
 		t.Fatalf("prune = %d, %v; want the older build's one lapsed process", count, err)
