@@ -1056,6 +1056,71 @@ func TestReplayCostWithTwoUnreadStacksInLargeWindowsUnderACap(t *testing.T) {
 	}
 }
 
+// TestReplayCostWithManyUnreadReviewsUnderACap: under cap 5, pull requests whose reviews are unread
+// give the replay of almost every head more facts than it tries, so no replay runs there, and the
+// tie check of an unread readiness runs only where a replay runs. Rows: 400 pull requests, each with
+// its reviews unread; 400 in chains of 3, the reviews of each bottom layer unread; 200 in chains of
+// 10, all at one rank, the reviews of each bottom layer unread, where the window also checks for
+// each peer of each layer whether it could rank above the run, for Needed too.
+//
+//nolint:paralleltest // Evaluate's time against each row's limit
+func TestReplayCostWithManyUnreadReviewsUnderACap(t *testing.T) {
+	for _, row := range []struct {
+		name          string
+		count, depth  int
+		oneRank       bool
+		limit, needed time.Duration
+	}{
+		{"400 pull requests, each with its reviews unread", 400, 1, false, 6 * time.Second, 2 * time.Second},
+		{"400 in chains of 3, the reviews of each bottom layer unread", 400, 3, false, 6 * time.Second, 2 * time.Second},
+		{"200 in chains of 10 at one rank, the reviews of each bottom layer unread", 200, 10, true, 3 * time.Second, 2 * time.Second},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var prs []mergewindow.PullRequest
+			for n := 1; n <= row.count; n++ {
+				rank := issueAt("ACME", n)
+				if row.oneRank {
+					rank = issueAt("ACME", 1)
+				}
+				var edit []func(*mergewindow.PullRequest)
+				if row.depth > 1 {
+					base := "main"
+					if (n-1)%row.depth != 0 {
+						base = fmt.Sprintf("b%d", n-1)
+					}
+					edit = append(edit, layerOf(1000+(n-1)/row.depth, base))
+				}
+				if (n-1)%row.depth == 0 {
+					edit = append(edit, capReviewsUnread.apply)
+				}
+				prs = append(prs, pull(n, rank, edit...))
+			}
+			s := capped(5, nil, prs...)
+			start := time.Now()
+			asked := len(mergewindow.Needed(s))
+			needed := time.Since(start)
+			answers := answer(s)
+			best := time.Duration(1<<63 - 1)
+			var e mergewindow.Evaluation
+			for range 3 {
+				start := time.Now()
+				e = mergewindow.Evaluate(s, answers)
+				best = min(best, time.Since(start))
+				if best < row.limit || best > 2*row.limit {
+					break
+				}
+			}
+			t.Logf("%s: Needed took %s for %d questions (limit %s), Evaluate took %s for %d heads (limit %s)", row.name, needed, asked, row.needed, best, len(e.Heads), row.limit)
+			if needed >= row.needed {
+				t.Errorf("Needed takes %s, limit %s", needed, row.needed)
+			}
+			if best >= row.limit {
+				t.Errorf("Evaluate takes %s, limit %s", best, row.limit)
+			}
+		})
+	}
+}
+
 type capPlaceTrial struct {
 	snapshot           mergewindow.Snapshot
 	edges              []edge
