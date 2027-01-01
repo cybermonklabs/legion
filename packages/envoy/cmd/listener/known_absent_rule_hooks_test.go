@@ -523,11 +523,6 @@ func TestAnEdgePassKeepsATopicThatARegistrationAllowsMeanwhile(t *testing.T) {
 	}
 }
 
-// TestARegistrationHeldBehindAnEdgesPassIsSentAgain: acme/two leaves PRIV and is INFRA's now. An edge
-// listener's pass has removed the topic from a session of PRIV. The session registers with INFRA as well
-// and does not ask for the topic, so it stores its row without it, and is about to write its record. The
-// pass stores the topic again. The registration then answers a 503 that it may retry, since its record
-// is of a row that has changed since, and its retry records the topic.
 func TestARegistrationHeldBehindAnEdgesPassIsSentAgain(t *testing.T) {
 	t.Parallel()
 	c, _ := newClaimCase(t, true)

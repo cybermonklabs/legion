@@ -72,11 +72,6 @@ func TestAnInterestChangeOnlyTakesTopicsOffARecordWithNoScope(t *testing.T) {
 	}
 }
 
-// TestARecordTakesBackTheTopicsThatItAllows: a topic was taken out of a session's row and stored there
-// again, and the session's record lacks it. The record's completion asks, for the record that it read,
-// which of those topics the record may name, and never whether the session's entry names them: here there
-// is none. The record takes back the topics of the answer that the row holds, and no other topic of the
-// row. Where another registration writes the record first, the completion asks again for that one.
 func TestARecordTakesBackTheTopicsThatItAllows(t *testing.T) {
 	t.Parallel()
 	const kept, returned, added = "notifications.team.kept", "notifications.team.returned", "notifications.team.added"
@@ -147,11 +142,6 @@ func TestARecordTakesBackTheTopicsThatItAllows(t *testing.T) {
 	}
 }
 
-// TestATopicThatComesBackKeepsTheStartThatItHad: the record names a topic with the point from which the
-// session follows it. The topic was taken out of the session's row and stored there again, and another
-// write of the record has left it out in between, which drops that point. The record names the topic
-// again from the same point, so the session is owed no message from before it. A point that the record
-// holds by then stands, as does a stream that was made again.
 func TestATopicThatComesBackKeepsTheStartThatItHad(t *testing.T) {
 	t.Parallel()
 	const stream, kept, returned = "stream-a", "notifications.team.kept", "notifications.team.returned"
@@ -212,9 +202,6 @@ func TestATopicThatComesBackKeepsTheStartThatItHad(t *testing.T) {
 	}
 }
 
-// TestADamagedRecordTakesNoTopicBack: a chunk of the record is gone, and this store still holds its copy
-// of it whole. The write that replaces the damaged record names the topics that the copy held, and no
-// topic that was stored again.
 func TestADamagedRecordTakesNoTopicBack(t *testing.T) {
 	t.Parallel()
 	const sessionID, returned = "ses_topics_stored_again_damaged", "notifications.team.returned"

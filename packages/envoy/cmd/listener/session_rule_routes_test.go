@@ -583,11 +583,6 @@ func TestASessionWithNoEntryRunsWhileItsPluginAnswersTheProbe(t *testing.T) {
 	}
 }
 
-// The list probes listProbeConcurrency sessions with no entry at once, all within one second. Where
-// something holds every relay subject and keeps silent, as an operator's tail on notifications.>
-// does, the first of them take the whole second, and nobody asks the others. Each of those is listed
-// unresponsive, since nobody knows that it stopped. One whose probe met silence for the whole second
-// stopped, and is no row.
 func TestTheListNamesASessionItHadNoTimeToProbeUnresponsive(t *testing.T) {
 	t.Parallel()
 	rig := keyedRig(t)

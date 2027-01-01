@@ -374,15 +374,6 @@ func (c *accessCase) requireRowFollowsPriv(t *testing.T, want bool) {
 	}
 }
 
-// TestATopicStoredAgainReturnsToARecordThatWasCompletedWithoutIt: a refused registration removes
-// PRIV's topic from the session's row while a newer registration, whose token names PRIV too, is about
-// to write its record. The newer one completes its record from the row without the topic, and the
-// refused one then stores the topic again. The record names it again, also where the session stops
-// before the refused registration completes the record, since a stopped session sends no heartbeat that
-// would repair it, and where another listener stored the newer registration and the stop, and this
-// one's copy of the session's entry shows neither. The row keeps the topic where the session stops before
-// the refused registration judges the stored topic once more: no entry refuses it then. The topic keeps
-// the point from which the session follows it.
 func TestATopicStoredAgainReturnsToARecordThatWasCompletedWithoutIt(t *testing.T) {
 	t.Parallel()
 	both, own := []string{"INFRA", "PRIV"}, []string{"INFRA"}
@@ -488,12 +479,6 @@ func TestATopicStoredAgainReturnsToARecordThatWasCompletedWithoutIt(t *testing.T
 	}
 }
 
-// TestATopicStoredAgainReturnsToTheRecordOfARegistrationThatNoJudgementSaw: a refused registration has
-// removed PRIV's topic from the session's row. A newer registration, whose token names PRIV too and
-// which does not ask for the topic, ends meanwhile, and a third one, whose token names one more project,
-// has stored its row and not yet its entry. The refused one stores the topic again, since the second
-// one's entry allows it. The third one then ends too, and its record lacks the topic, which was not on
-// the row that it stored. The refused one gives the topic back to that record.
 func TestATopicStoredAgainReturnsToTheRecordOfARegistrationThatNoJudgementSaw(t *testing.T) {
 	t.Parallel()
 	both, own, more := []string{"INFRA", "PRIV"}, []string{"INFRA"}, []string{"INFRA", "PRIV", "PUB"}
@@ -549,11 +534,6 @@ func TestATopicStoredAgainReturnsToTheRecordOfARegistrationThatNoJudgementSaw(t 
 	c.requireRecordFollowsPriv(t, true)
 }
 
-// TestATopicKeptByACautiousRuleReturnsOnlyToARecordThatAllowsIt: a refused registration has removed
-// topics of PRIV from the session's row, and the session's record was completed without them. The refused
-// one stores a topic again that no token's projects decide: the session's newer entry is of a
-// registration with no token of its own, or the topic is the lane of a role that the session holds. The
-// record names the topic only where its own projects hold PRIV.
 func TestATopicKeptByACautiousRuleReturnsOnlyToARecordThatAllowsIt(t *testing.T) {
 	t.Parallel()
 	const records, lane = contracts.DispatchRecordTopicPrefix + "PRIV.>", contracts.RoleTopicPrefix + accessRole
@@ -636,11 +616,6 @@ func TestATopicKeptByACautiousRuleReturnsOnlyToARecordThatAllowsIt(t *testing.T)
 	}
 }
 
-// TestARegistrationHeldBehindATopicStoredAgainIsSentAgain: a newer registration, whose token names PRIV
-// too, is about to write its record while a refused one takes PRIV's topic out of the session's row and
-// stores it again. The newer one has either asked for that topic before the removal, or it names one more
-// project, does not ask for the topic and has stored its row without it. It then answers a 503 that it may
-// retry, since its record is of a row that has changed since, and its retry records the topic.
 func TestARegistrationHeldBehindATopicStoredAgainIsSentAgain(t *testing.T) {
 	t.Parallel()
 	both, own, more := []string{"INFRA", "PRIV"}, []string{"INFRA"}, []string{"INFRA", "PRIV", "PUB"}
@@ -710,11 +685,6 @@ func TestARegistrationHeldBehindATopicStoredAgainIsSentAgain(t *testing.T) {
 	}
 }
 
-// TestACompletionTakesOffNoTopicThatWasStoredAgain: a newer registration, whose token names PRIV too,
-// has written its record with PRIV's topic when a refused one takes the topic out of the session's row. The
-// newer one reads the row without the topic and is about to take the topic off its record. The refused one
-// stores the topic again and answers. The newer one's write then finds the record written since, reads
-// the row again and leaves the topic on the record.
 func TestACompletionTakesOffNoTopicThatWasStoredAgain(t *testing.T) {
 	t.Parallel()
 	both, own := []string{"INFRA", "PRIV"}, []string{"INFRA"}
@@ -772,10 +742,6 @@ func TestACompletionTakesOffNoTopicThatWasStoredAgain(t *testing.T) {
 	c.requireRecordFollowsPriv(t, true)
 }
 
-// TestARefusalThatCannotReadTheEntryLeavesTheRecordAsItsRow: a refused registration has removed PRIV's
-// topic and cannot read the session's entry, so it stores the topic again, and the row can refuse that
-// write. It answers 503. The session's record names what it named before and the row holds: where a
-// newer registration has left PRIV in between, it does not name PRIV's topic.
 func TestARefusalThatCannotReadTheEntryLeavesTheRecordAsItsRow(t *testing.T) {
 	t.Parallel()
 	both, own := []string{"INFRA", "PRIV"}, []string{"INFRA"}
@@ -891,9 +857,6 @@ func stoppedWithPrivOnItsRowAlone(t *testing.T, reaped bool) *accessCase {
 	return c
 }
 
-// TestAStoppedSessionIsNotWokenForATopicOnItsRowAlone: a message of PRIV on the topic that the row still
-// holds wakes nobody, since the wake goes by the projects that the session's record names. One of INFRA
-// wakes the session.
 func TestAStoppedSessionIsNotWokenForATopicOnItsRowAlone(t *testing.T) {
 	t.Parallel()
 	for _, reaped := range []bool{false, true} {
@@ -913,9 +876,6 @@ func TestAStoppedSessionIsNotWokenForATopicOnItsRowAlone(t *testing.T) {
 	}
 }
 
-// TestTheNextRegistrationJudgesATopicOnTheRowAlone: the stopped session registers again and asks for
-// INFRA's records alone. Its row loses PRIV's topic where its token still does not name PRIV, and keeps
-// it where the token does.
 func TestTheNextRegistrationJudgesATopicOnTheRowAlone(t *testing.T) {
 	t.Parallel()
 	for _, reaped := range []bool{false, true} {

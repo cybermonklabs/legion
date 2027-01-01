@@ -69,6 +69,9 @@ Run each command from `packages/envoy`, unless it names another directory.
 - Open a copied bucket in tests with `bus.EnsureKeyValue` on a connection from `internal/bus/bustest`.
   See [Envoy's copied-bucket rules](ARCHITECTURE.md#invariants) and the [bucket command guide](infra/docs/buckets.md) for creation and recovery.
 
+- In a listener test whose rows run in parallel, make the list of private projects (`listedCopy`) in the row.
+  A row can wait so long for its turn that the listener takes an older list as unread.
+
 - See [The Dispatch server](ARCHITECTURE.md#the-dispatch-server) for listener reads, event locks and credential-bearing responses.
 
 - No check asks these questions about a change to the Dispatch server, and a wrong answer gives no caller an error.

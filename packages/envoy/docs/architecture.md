@@ -2730,6 +2730,7 @@ A cause marked fault-only is one no listener process makes without a fault: a te
   A session with no known-session record registers as a first registration, whatever registration its token names.
   While that record names a move that is not complete, a registration whose token names no registration to replace is refused so too.
   The stored value under the session's own key says all of this, so the answer is 403 also while a chunk of a large record gets no answer.
+  Where that value gets no answer either, the answer is the 503 `known_record_unreadable`: the listener's own copy of it can be older than the move.
 
 - `known_record_unreadable` (`subscribeHandler`): the session's known-session record could not be read or cleared before the registration (`session.KnownSessions.AdmitRegistration`), not read before a registration that is refused for a topic changes the session (`JudgeRegistration`), or not read before a registration that would remove stored private scope, or else no such record names the session's key and the session's entry does not name the caller (`entryRule`), answered 503 with `Retry-After: 1`.
 

@@ -86,10 +86,6 @@ func (r *unansweredReads) NewestFromLeader(ctx context.Context, key string) (nat
 	return r.base.NewestFromLeader(ctx, key)
 }
 
-// The head of a record says alone whether its session moves and to which Sandbox, so everyone but that
-// Sandbox is refused for good, also while a chunk of the record gets no answer. Only the destination
-// waits for the whole record. Where the head gets no answer either, this listener's copy of it says
-// nothing of who moves now.
 func TestAnOpenMoveIsRefusedByItsHeadWhereAChunkGetsNoAnswer(t *testing.T) {
 	t.Parallel()
 	const person = "person:ada@example.com"

@@ -30,11 +30,6 @@ func (a afterClaimWrite) Update(ctx context.Context, key string, value []byte, r
 	return written, err
 }
 
-// TestALateClaimGivesNoTopicToTheRecordOfAnotherProject: a claim of INFRA has read the entry of a session
-// that follows two topics under PRIV, and a newer registration then stores its own entry. The claim's write
-// takes the topics off the record, and its second look gives the record the newer scope. The topics come
-// back where that scope is PRIV's and the session left none in between, and never where it is another
-// project's.
 func TestALateClaimGivesNoTopicToTheRecordOfAnotherProject(t *testing.T) {
 	t.Parallel()
 	const left = "notifications.team.two"

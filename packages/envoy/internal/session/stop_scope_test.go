@@ -374,12 +374,6 @@ func (s stopScopeRig) losesAnswers(t *testing.T, then func(), lands ...bool) *at
 	return writes
 }
 
-// TestAClaimPutsBackOnlyTheTopicsThatItsOwnWriteTookOff: a claim has read the session's entry, and its
-// write on the record can take the topics off. A registration of PRIV then stores its own entry and finds
-// no need to write the record, so the claim gives the record that scope, with the topics that its own write
-// replaced, however many answers are lost. Where another write of the record came after the claim's, or in
-// its place, the record keeps what that write left. A topic that the session left does not come back, also
-// where the answer to the claim's write did not come and its next try finds the other write.
 func TestAClaimPutsBackOnlyTheTopicsThatItsOwnWriteTookOff(t *testing.T) {
 	t.Parallel()
 	both := []string{stopScopeTopic, stopScopeLeft}
@@ -466,11 +460,6 @@ func TestAClaimPutsBackOnlyTheTopicsThatItsOwnWriteTookOff(t *testing.T) {
 	}
 }
 
-// TestAnExpiryWriteBetweenAClaimsTwoLooksLeavesTheRecordItsTopics: a claim has read the session's entry, and
-// a registration that finds its record right then stores its own entry and writes no record. The claim's
-// write takes the topics off the record, and its second look puts the registration's scope back with
-// them, also where the expiry walk has written the record in between, whose notice stays, and where the
-// answer to the claim's write did not come.
 func TestAnExpiryWriteBetweenAClaimsTwoLooksLeavesTheRecordItsTopics(t *testing.T) {
 	t.Parallel()
 	const stream = "the-stream"

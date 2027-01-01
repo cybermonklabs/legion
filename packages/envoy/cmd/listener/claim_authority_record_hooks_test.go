@@ -158,14 +158,6 @@ func TestAClaimsKnownScopeKeepsTheAuthorityOfTheRecordItsAdmissionJudged(t *test
 	}
 }
 
-// TestAHeartbeatGivesTheRecordTheTopicThatTheSessionStillFollows: a role claim with a token for INFRA is
-// about to write the scope of a session that follows two topics, and a newer registration has stored its
-// entry. The claim's write lands, and the session unsubscribes from one topic before the claim looks at the
-// entry again. The record then has the registration's scope and no topic, whether the answer to the claim's
-// write came or not. A registration of PRIV with a broker token has a key, so it writes the record itself:
-// it loses that write to the claim and is answered 503. One with the hosts' shared login has none. It was
-// admitted before the claim was recorded on the entry, finds the record right, leaves it and is answered
-// 200. The session's next request takes the full path, and the record holds the row's topics.
 func TestAHeartbeatGivesTheRecordTheTopicThatTheSessionStillFollows(t *testing.T) {
 	t.Parallel()
 	const kept, left = "notifications.team.one", "notifications.team.two"

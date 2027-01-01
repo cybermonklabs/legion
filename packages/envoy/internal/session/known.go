@@ -799,8 +799,6 @@ func (s *KnownSessions) RecordStopScopeWithin(ctx context.Context, sessionID str
 	return err
 }
 
-// scopeUnanswered is a scope write whose answer did not come: the record that it was written over, with its
-// revision, and the one that it stored if it landed.
 type scopeUnanswered struct {
 	replaced, stored KnownSession
 	over             uint64
@@ -815,10 +813,6 @@ func (u *scopeUnanswered) last(held knownHeld) bool {
 	return u.stands(held.record) && held.over == u.over && slices.Equal(held.record.Topics, u.stored.Topics)
 }
 
-// rewriteScopeWithin answers the record that its write replaced and the revision that it wrote. A write
-// whose answer did not come and that a later try finds stored is not written again while the scope to
-// write is the same. Where another write than an expiry write came after it and there is nothing more to
-// write, it answers the record and the revision that this one left.
 func (s *KnownSessions) rewriteScopeWithin(ctx context.Context, sessionID, what string, live func(context.Context) (SessionEntry, bool, error), build func(held *knownHeld, entry SessionEntry, found bool) (knownWrite, bool), sent kvchunk.Sent) (replaced KnownSession, written uint64, err error) {
 	watcher := s.watch()
 	if watcher == nil {

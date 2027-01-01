@@ -445,10 +445,6 @@ func TestAnUnreadKnownRecordCannotAuthorizePrivateCleanup(t *testing.T) {
 	}
 }
 
-// TestASessionWithNoTokenIsGrantedNoPrivateTopicWhileTheKnownStoreIsClosed: a session that registered with
-// the shared credential asks for a topic of a private project, and the known-session store is gone or not
-// open. The session has no token to judge the topic by, so the registration is answered a 503 that it may
-// retry, and the session's stored state and its consumer stay as they were.
 func TestASessionWithNoTokenIsGrantedNoPrivateTopicWhileTheKnownStoreIsClosed(t *testing.T) {
 	t.Parallel()
 	const open, followed = "ses_shared_while_the_store_is_closed", "notifications.team.open"

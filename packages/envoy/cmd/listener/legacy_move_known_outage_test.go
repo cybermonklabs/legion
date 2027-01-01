@@ -18,8 +18,6 @@ import (
 // A pod whose token still states a legacy move registers through a known-session outage as a
 // session that never moved does, once the session's entry names it. While the session's entry
 // names the source, or the session has no entry, the listener cannot judge the move and answers 503.
-// A move that it admitted, and whose record then finds the bucket gone, is refused 503 too: counted
-// and logged, as every other refusal of a registration is.
 func TestAMovedPodRegistersThroughAKnownSessionOutageOnceItsMoveIsDone(t *testing.T) {
 	for _, row := range []struct {
 		name     string

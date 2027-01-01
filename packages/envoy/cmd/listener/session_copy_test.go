@@ -254,8 +254,6 @@ func TestEachPublisherWritesItsOwnSessionForm(t *testing.T) {
 	}
 }
 
-// TestADirectSendIsEnrolledWhileItsProbeWaits proves that the listener makes the reads of the enrolment
-// while the session has not answered its probe yet, so that a slow answer takes none of their time.
 func TestADirectSendIsEnrolledWhileItsProbeWaits(t *testing.T) {
 	t.Parallel()
 	rig := newDispatchSendRig(t, natsgrant.Dispatch("form-slow-probe", storeWords))

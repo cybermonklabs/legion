@@ -1065,10 +1065,6 @@ func TestARefusedReadOfThePrivateProjectsIsAskedAgainOnlyAfterAMinute(t *testing
 	}
 }
 
-// TestARecordAllowsOnlyTheTopicsOfItsOwnProjects: a listener took topics out of a session's row and stored
-// them again, and the session's record may name those that its own projects allow. A topic that the
-// listener cannot judge by them does not come back, and one of the others still does. Each row makes its
-// listener as it runs, since a list that waited too long for its turn counts as unread.
 func TestARecordAllowsOnlyTheTopicsOfItsOwnProjects(t *testing.T) {
 	t.Parallel()
 	const team, infra, private = "notifications.team.authorization", contracts.DispatchRecordTopicPrefix + "INFRA.>", contracts.DispatchRecordTopicPrefix + "PRIV.>"
@@ -1119,9 +1115,6 @@ func TestARecordAllowsOnlyTheTopicsOfItsOwnProjects(t *testing.T) {
 	}
 }
 
-// TestARecordIsJudgedByTheListOfPrivateProjectsAtEachLook: a write of the record that found another write
-// before it reads the record again and asks once more which of the restored topics it may name. A project
-// that became private between the two looks gives its topic to the first record alone.
 func TestARecordIsJudgedByTheListOfPrivateProjectsAtEachLook(t *testing.T) {
 	t.Parallel()
 	infra, priv := contracts.DispatchRecordTopicPrefix+"INFRA.>", contracts.DispatchRecordTopicPrefix+"PRIV.>"

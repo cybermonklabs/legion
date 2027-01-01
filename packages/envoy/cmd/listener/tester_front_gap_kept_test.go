@@ -13,11 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestTesterAReturningSessionThatGetsNoMailIsToldItsRelaysFrontGapAtItsNextRegistration: a returning
-// session is owed an expired message, and the relay its registration starts records its front gap
-// before the registration's answer, which tells the expired message alone. No mail comes, so the
-// relay sends no first frame to tell the front gap. The session's next registration tells it, and
-// where the host confirms no gap, the relay's first frame after that tells it no second time.
 func TestTesterAReturningSessionThatGetsNoMailIsToldItsRelaysFrontGapAtItsNextRegistration(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
