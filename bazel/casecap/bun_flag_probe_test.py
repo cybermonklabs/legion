@@ -97,6 +97,28 @@ def loaded_files(bun, words):
         return code, frozenset(log.read_text().split())
 
 
+READERS = "both readers (bazel/casecap/bun_timeouts.py and bazel/bun/case-timeout.sh)"
+
+
+def advice(want, error, code, loaded):
+    """What a wrong run of a case says to change. A run that took DASH as a value loads every test
+    file; one that read DASH as a flag leaves out pkg/sub2."""
+    if code == "timeout":
+        return f"it did not end within {RUN_SECONDS} s, so the probe cannot tell how Bun reads the word: run it by hand"
+    if error:
+        if TESTS <= loaded:
+            return ("CHECKED_VALUES says it exits with an error, but Bun took the word as a value it does not "
+                    "check: take the flag out of CHECKED_VALUES in this file")
+        return (f"CHECKED_VALUES says it exits with an error, but Bun read the word as a flag: change how {READERS} "
+                "take a word that starts with -")
+    if code != 0:
+        return (f"the tables say it loads {sorted(want)}. Where Bun refused the next word as the flag's value, the "
+                "flag takes a value that Bun checks: it belongs in VALUE_FLAGS and in CHECKED_VALUES in this file. "
+                "Where Bun says the flag takes no value, move it to the table the pinned Bun reads it as")
+    return (f"the tables say it loads {sorted(want)}: move the flag to the table the pinned Bun reads it as, or "
+            f"change how {READERS} take a word that starts with -")
+
+
 class BunFlagProbeTest(TestCase):
     def cases(self):
         """(name, words, want, error) for each probed flag. Where `error` is true, only an error exit is
@@ -133,15 +155,11 @@ class BunFlagProbeTest(TestCase):
                          - len((EQUALS_FLAGS | PLAIN_FLAGS) & UNREAD_FLAGS) - len(UNPROBED))
         with ThreadPoolExecutor(max_workers=4) as pool:
             runs = list(pool.map(lambda case: loaded_files(bun, case[1]), cases))
-        wrong = [f"{name}: `bun test {' '.join(words)}` exited {code} and loaded {sorted(loaded)}, where "
-                 + ("CHECKED_VALUES says it exits with an error" if error
-                    else f"the tables say it loads {sorted(want)}")
+        wrong = [f"{name}: `bun test {' '.join(words)}` exited {code} and loaded {sorted(loaded)}; "
+                 + advice(want, error, code, loaded)
                  for (name, words, want, error), (code, loaded) in zip(cases, runs, strict=True)
                  if not (code not in (0, "timeout") if error else code == 0 and loaded == want)]
-        self.assertEqual(wrong, [], "for a line that names CHECKED_VALUES, take that flag out of CHECKED_VALUES in "
-                         "this file: the pinned Bun does not check its value; for any other line, move the flag to the "
-                         "table the pinned Bun reads it as, or change how both readers take a word that starts with "
-                         "-, in bazel/casecap/bun_timeouts.py and bazel/bun/case-timeout.sh")
+        self.assertEqual(wrong, [], "each line ends with what to change")
 
 
 if __name__ == "__main__":
