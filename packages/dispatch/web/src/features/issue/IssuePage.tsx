@@ -419,7 +419,6 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     issuePriority(issue.data ?? { priority: null })
   );
   useKeymapScope("issue");
-  useKeymapScope(activeTab === "threads" ? "threads" : null);
   useSelectionBarKeys("issue");
   useKeymap("issue", [
     {
