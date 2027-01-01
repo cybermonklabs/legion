@@ -6361,3 +6361,24 @@ func TestBoundTextsKeepsMaxStringsOfTextsAndPaths(t *testing.T) {
 		t.Errorf("read again beside the %d strings it holds, the node takes %d values; want them and the unknown", maxStrings, len(again))
 	}
 }
+
+// TestSoftMemoryLimitIsNineTenthsOfTheContainers: the scan's heap gets a soft limit under the
+// container's, and none when the container sets none.
+func TestSoftMemoryLimitIsNineTenthsOfTheContainers(t *testing.T) {
+	for _, c := range []struct {
+		text  string
+		limit int64
+		ok    bool
+	}{
+		{text: "12884901888\n", limit: 11596411692, ok: true},
+		{text: "max\n"},
+		{text: "9223372036854771712\n"},
+		{text: "0\n"},
+		{text: ""},
+	} {
+		limit, ok := softMemoryLimit(c.text)
+		if limit != c.limit || ok != c.ok {
+			t.Errorf("softMemoryLimit(%q) = %d, %v; want %d, %v", c.text, limit, ok, c.limit, c.ok)
+		}
+	}
+}

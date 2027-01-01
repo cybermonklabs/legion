@@ -8,7 +8,9 @@ import (
 	"go/types"
 	"os"
 	"runtime"
+	"runtime/metrics"
 	"runtime/pprof"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -58,6 +60,7 @@ var partTargets = []partTarget{
 // expression of partTargets with the place that makes it.
 func TestPR1sParts2(t *testing.T) {
 	t.Chdir("../../../..")
+	limitMemory() // as the checker's main does
 	go func() {
 		for i, at := range []time.Duration{4 * time.Minute, 10 * time.Minute, 20 * time.Minute} {
 			time.Sleep(time.Until(debugStarted.Add(at)))
@@ -83,7 +86,6 @@ func TestPR1sParts2(t *testing.T) {
 			pprof.StopCPUProfile()
 			f.Close()
 			os.WriteFile(fmt.Sprintf("/tmp/cpu%d.done", i+1), nil, 0o644)
-			runtime.GC()
 			if h, err := os.Create(fmt.Sprintf("/tmp/heap%d.prof", i+1)); err == nil {
 				_ = pprof.Lookup("heap").WriteTo(h, 0)
 				h.Close()
@@ -96,7 +98,17 @@ func TestPR1sParts2(t *testing.T) {
 			time.Sleep(10 * time.Second)
 			var m runtime.MemStats
 			runtime.ReadMemStats(&m)
-			fmt.Printf("MEM round=%d heap=%dMiB sys=%dMiB gc=%d goroutines=%d at %v\n", debugRoundNow.Load(), m.HeapAlloc>>20, m.Sys>>20, m.NumGC, runtime.NumGoroutine(), time.Since(debugStarted).Round(time.Second))
+			s := []metrics.Sample{{Name: "/gc/heap/live:bytes"}, {Name: "/memory/classes/total:bytes"}, {Name: "/memory/classes/heap/released:bytes"}, {Name: "/gc/gomemlimit:bytes"}}
+			metrics.Read(s)
+			var cgroup, peak int64
+			if data, err := os.ReadFile("/sys/fs/cgroup/memory.current"); err == nil {
+				cgroup, _ = strconv.ParseInt(strings.TrimSpace(string(data)), 10, 64)
+			}
+			if data, err := os.ReadFile("/sys/fs/cgroup/memory.peak"); err == nil {
+				peak, _ = strconv.ParseInt(strings.TrimSpace(string(data)), 10, 64)
+			}
+			fmt.Printf("MEM round=%d heap=%dMiB sys=%dMiB gc=%d goroutines=%d at %v live=%dMiB held=%dMiB limit=%dMiB cgroup=%dMiB peak=%dMiB\n", debugRoundNow.Load(), m.HeapAlloc>>20, m.Sys>>20, m.NumGC, runtime.NumGoroutine(), time.Since(debugStarted).Round(time.Second),
+				s[0].Value.Uint64()>>20, (s[1].Value.Uint64()-s[2].Value.Uint64())>>20, s[3].Value.Uint64()>>20, cgroup>>20, peak>>20)
 		}
 	}()
 	ref := "0c57b675965561b91e42ff321f980efc17e5c50f"

@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,6 +25,7 @@ const daemon = "packages/daemon"
 const migrationFiles = ":(glob)" + daemon + "/internal/store/migrations/*.up.sql"
 
 func main() {
+	limitMemory()
 	replay := flag.Bool("replay", false, "run previous daemon storage tests after applying the candidate migrations")
 	apply := flag.String("apply-migrations", "", "apply candidate migrations to the isolated test template given by the replay")
 	records := flag.Bool("records", false, "check only that the candidate has the file of each accepted-migration record")
@@ -51,6 +53,35 @@ func main() {
 		os.Exit(2)
 	}
 	exitOnError(check(os.Stdout, flag.Arg(0), flag.Arg(1), *replay))
+}
+
+// limitMemory gives the Go heap a soft limit of nine tenths of the container's memory limit, when
+// GOMEMLIMIT sets none. Without a limit the collector lets the heap grow to twice what is live, and
+// the scan of a release's Go code holds several GiB live, so the kernel would kill the check first.
+func limitMemory() {
+	if os.Getenv("GOMEMLIMIT") != "" {
+		return
+	}
+	for _, file := range []string{"/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"} {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			continue
+		}
+		if limit, ok := softMemoryLimit(string(data)); ok {
+			debug.SetMemoryLimit(limit)
+		}
+		return
+	}
+}
+
+// softMemoryLimit gives nine tenths of a cgroup's memory limit; false when it sets none ("max", or
+// cgroup v1's value for no limit) or is no number.
+func softMemoryLimit(text string) (int64, bool) {
+	limit, err := strconv.ParseInt(strings.TrimSpace(text), 10, 64)
+	if err != nil || limit <= 0 || limit >= 1<<60 {
+		return 0, false
+	}
+	return limit / 10 * 9, true
 }
 
 func exitOnError(err error) {

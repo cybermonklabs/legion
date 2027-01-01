@@ -16,6 +16,7 @@ import (
 	"maps"
 	"path"
 	"runtime"
+	"runtime/metrics"
 	"runtime/pprof"
 	"slices"
 	"strconv"
@@ -4834,6 +4835,9 @@ func shellWords(text string) []string {
 	})
 }
 
+// paramOf gives the parameter of fn that expr names, when the parameter holds only what the calls
+// of fn give it: a parameter fn assigns, or whose address or elements it writes, or a builder, also
+// holds what those give it, which no call's argument does; nil for those and for any other expr.
 func (flow *goFlow) paramOf(expr ast.Expr, fn ast.Node) *types.Var {
 	ident, ok := ast.Unparen(expr).(*ast.Ident)
 	if !ok {
@@ -4843,8 +4847,9 @@ func (flow *goFlow) paramOf(expr ast.Expr, fn ast.Node) *types.Var {
 	if !ok {
 		return nil
 	}
-	if site, ok := flow.params[v.Origin()]; ok && site.fn == fn {
-		return v.Origin()
+	v = v.Origin()
+	if site, ok := flow.params[v]; ok && site.fn == fn && len(flow.assigns[v]) == 0 && !flow.builders[v] {
+		return v
 	}
 	return nil
 }
@@ -5317,9 +5322,11 @@ func debugCensus(flow *goFlow, label string, heap bool) {
 	if !heap {
 		return
 	}
-	runtime.GC()
-	runtime.ReadMemStats(&m)
-	fmt.Printf("CENSUS %s live heap=%dMiB sys=%dMiB objects=%d at %v\n", label, m.HeapAlloc>>20, m.Sys>>20, m.HeapObjects, time.Since(debugStarted).Round(time.Second))
+	// The live heap as of the last collection, with no forced collection: runtime.GC() here upset
+	// the pacer, and the next cycle let the heap grow past twice the live heap (probe24).
+	live := []metrics.Sample{{Name: "/gc/heap/live:bytes"}}
+	metrics.Read(live)
+	fmt.Printf("CENSUS %s live heap=%dMiB sys=%dMiB objects=%d at %v\n", label, live[0].Value.Uint64()>>20, m.Sys>>20, m.HeapObjects, time.Since(debugStarted).Round(time.Second))
 	var buf bytes.Buffer
 	if err := pprof.Lookup("heap").WriteTo(&buf, 1); err != nil {
 		fmt.Printf("PROFERR %v\n", err)
