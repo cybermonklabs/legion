@@ -16,7 +16,7 @@ import {
   useSyncExternalStore,
 } from "react";
 
-import { api, isAgentHistoryNoAnswer } from "../../api/client";
+import { api, canReadAgain, isAgentHistoryNoAnswer } from "../../api/client";
 import { type LiveSocketConnection, liveSocketFor } from "../../api/live-socket";
 import {
   backgroundRead,
@@ -79,6 +79,7 @@ export type GapControl =
       disabled: boolean;
       error: boolean;
       load: () => Promise<void>;
+      refused?: boolean;
     };
 
 export interface AgentHistoryView {
@@ -120,6 +121,7 @@ interface Heard {
   readonly responding: boolean | undefined;
   readonly answered: boolean;
   readonly refused: boolean;
+  readonly refusedPages: ReadonlySet<string>;
   readonly history: AgentHistory;
 }
 
@@ -130,11 +132,24 @@ const NOTHING_HEARD: Heard = {
   history: EMPTY_HISTORY,
   replayedIds: new Set<string>(),
   refused: false,
+  refusedPages: new Set<string>(),
   replayedThrough: undefined,
   replays: 0,
   responding: undefined,
   restored: { plan: undefined, subagents: undefined },
 };
+
+function pagesRefused(
+  pages: ReadonlySet<string>,
+  before: string,
+  refused: boolean
+): ReadonlySet<string> {
+  if (pages.has(before) === refused) return pages;
+  const next = new Set(pages);
+  if (refused) next.add(before);
+  else next.delete(before);
+  return next;
+}
 
 function restoredBy(
   frame: AgentStreamFrame | undefined,
@@ -523,14 +538,18 @@ export function useAgentStream(sessionID: string): AgentStreamState {
         update((previous) => ({
           ...previous,
           ...acceptHistoryPage(previous, read, page.frames, earlier, previous.replays),
+          refusedPages: pagesRefused(previous.refusedPages, read.cursor.before, false),
         }));
         if (pageNeedsReplay(begun, read, earlier)) current.restart(true);
       } catch (error) {
         if (current.request !== request) return;
-        const failure = rejectHistoryPage(history, read, isAgentHistoryNoAnswer(error), replays);
+        const noAnswer = isAgentHistoryNoAnswer(error);
+        const refused = !noAnswer && !canReadAgain(error);
+        const failure = rejectHistoryPage(history, read, noAnswer, replays);
         update((previous) => ({
           ...previous,
           history: anchorPendingGap(failure.history, previous.conversation),
+          refusedPages: pagesRefused(previous.refusedPages, read.cursor.before, refused),
         }));
         if (failure.resubscribe) current.restart(true);
       } finally {
@@ -605,11 +624,12 @@ export function useAgentStream(sessionID: string): AgentStreamState {
               error: gap.error,
               kind: "gap",
               load: () => loadGap(gap, "line"),
+              refused: gap.error && heard.refusedPages.has(gap.before),
             }
       );
     }
     return controls;
-  }, [disabled, history.gaps, loadGap]);
+  }, [disabled, heard.refusedPages, history.gaps, loadGap]);
   const target = historyTopControl(history, heard.conversation.messages.length > 0);
   const control: AgentHistoryView["control"] =
     target?.kind === "page"
