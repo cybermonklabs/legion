@@ -18,10 +18,14 @@ import sys
 from pathlib import Path
 
 rules = json.loads(Path(__file__).with_name('bazel-rules.json').read_text())
-args = [Path(arg.partition('=')[2]).read_text().strip() if arg.startswith('--query_file=') else arg
-        for arg in sys.argv[1:]]
+files = [arg for arg in sys.argv[1:] if arg.startswith('--query_file=')]
+args = [Path(arg.partition('=')[2]).read_text().strip() if arg in files else arg for arg in sys.argv[1:]]
 Path('query').write_text('\n'.join(args) + '\n')
 query = args[-1]
+# A query of labels comes in one file and in no argument beside it, as Bazel takes a --query_file.
+if 'let pool' in query and (len(files) != 1 or sys.argv[-1] != files[0] or
+                            any('let pool' in arg for arg in sys.argv[1:-1])):
+    sys.exit('A query of labels must come in one --query_file and in no argument')
 if query == '//... + buildfiles(//...:*)':
     for build in sorted(Path().rglob('BUILD*')):
         if build.name in ('BUILD', 'BUILD.bazel') and build.is_file():
@@ -75,10 +79,19 @@ class RequiredFixture(unittest.TestCase):
         self.git('config', 'user.name', 'test')
         self.write('bazel', r'''#!/bin/sh
 set -eu
-# The selector passes a query in a file: read it as the last argument.
+# The selector passes a query of labels in a file, and in no argument beside it: read it as the last argument.
+query_files=0
 for arg do
-    case $arg in --query_file=*) set -- "$@" "$(cat "${arg#--query_file=}")" ;; esac
+    case $arg in --query_file=*) query_files=$((query_files + 1)); set -- "$@" "$(cat "${arg#--query_file=}")" ;; esac
 done
+case "$*" in
+    *'let pool'*)
+        if [ "$query_files" != 1 ] || [ "$(printf '%s\n' "$@" | grep -c 'let pool')" != 1 ]; then
+            echo 'A query of labels must come in one --query_file and in no argument' >&2
+            exit 2
+        fi
+        ;;
+esac
 printf "%s\n" "$@" > query
 emit() {
     rows=$(cat "$1")
@@ -86,7 +99,9 @@ emit() {
 }
 case "$*" in
     *'buildfiles(//...:*)')
+        printf "%s\n" "$@" > graph-query
         if [ -f graph ]; then emit graph; else emit results; fi
+        exit "${GRAPH_STATUS:-${STATUS:-0}}"
         ;;
     *'attr(size,'*)
         emit results
@@ -655,6 +670,22 @@ class RequiredTest(RequiredFixture):
                 # quotes.
                 for tree in (workspace, self.root) if found else ():
                     self.assertIn(f'"//{table}:*"', (tree / 'query').read_text())
+                # The graph's rows hold each rule's inputs, outputs, size and tags, and a package that Bazel cannot
+                # load does not stop the query.
+                graph_query = (workspace / 'graph-query').read_text().splitlines()
+                for flag in ('--keep_going', '--proto:rule_inputs_and_outputs', '--proto:output_rule_attrs=size,tags',
+                             '//... + buildfiles(//...:*)'):
+                    self.assertIn(flag, graph_query)
+        # Bazel exits 3 where it could not load a package that the change does not touch: the selection goes on with
+        # the rest of the graph. Any other failure of the query fails the selection.
+        self.git('checkout', '-q', '--detach', heads['changed'])
+        self.env['GRAPH_STATUS'] = '3'
+        result = self.select(heads['changed'], own, tags=manual)
+        self.assertEqual(sorted(['//:gazelle_test', *readers, *tested]), result.stdout.splitlines())
+        self.assertIn("::warning::Bazel could not load every package of the comparison base's graph", result.stderr)
+        self.env['GRAPH_STATUS'] = '2'
+        self.select(heads['changed'], own, tags=manual, fails=True)
+        del self.env['GRAPH_STATUS']
         # A reader that the tested commit makes manual is a demotion of a required test, as in its own package.
         self.git('checkout', '-q', '--detach', heads['changed'])
         self.results(reader_rows, {**manual, readers[0]: ['manual']}, path='readers')
@@ -672,6 +703,14 @@ class RequiredTest(RequiredFixture):
         result = self.select(heads['changed'], f'source file //{topology}:BUILD.bazel\n', fails=True)
         self.assertIn(f"Bazel's graph of the comparison base holds no BUILD file of the changed packages "
                       f"['{topology}']", result.stderr)
+
+    def test_a_target_pattern_is_one_word_of_a_query(self):
+        word = runpy.run_path(str(SCRIPT))['query_word']
+        self.assertEqual('//a/b-c_d.e:*', word('//a/b-c_d.e:*'))
+        self.assertEqual('"//a+b:*"', word('//a+b:*'))
+        self.assertEqual("'//read\"er:*'", word('//read"er:*'))
+        with self.assertRaises(SystemExit):
+            word('//a"b\'c:*')
 
 
 class SelectionGuardTest(RequiredFixture):
@@ -692,6 +731,7 @@ class SelectionGuardTest(RequiredFixture):
         query = (self.root / 'query').read_text()
         self.assertIn('attr(size, "^medium$"', query)
         self.assertIn(f'set(//{package}:*)', query)
+        self.assertIn('--lockfile_mode=error', query.splitlines())
 
     def test_medium_reports_each_target_the_train_pod_cannot_run(self):
         self.write('pkg/changed.go')

@@ -34,8 +34,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   An added file counts as a change to each target of its package, a changed, added or deleted `BUILD` file as a change to each target of the package that holds its directory before the change and of the one that holds it after, and a changelog entry as no change.
   A path through a target of another repository is no path here, and a file that only a repository rule or a module file reads selects no test this way.
   A `.bzl` file is an input only where a rule names it: a package that only loads a changed `.bzl` file does not select its tests this way, though the graph of the `packages/dispatch` tests below does.
-  The step's log names each test that this adds (`Reads a changed input:`).
-  Such a test is required as a test of a changed package is: the selection fails if the tested merge keeps its label but not as a small, non-manual test.
+  The step's log names each test of the base that reads a changed input (`Reads a changed input:`), before `KNOWN_FAILURES` leaves out the known failures.
+  Such a test is required as a test of a changed package is: unless `DEMOTION_EXCEPTIONS` names it, the selection fails if the tested merge keeps its label but not as a small, non-manual test.
+  Where Bazel cannot load a package that the change does not touch, the step warns and selects no test of that package this way.
   The selection fails if the graph holds no `BUILD` file of a changed package that the base has.
 
 - The selector also lists `//packages/envoy:edited_migrations` and `//packages/envoy:squawk_migrations` once each on every pull request, even when the changed packages already select them.

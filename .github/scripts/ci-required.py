@@ -577,9 +577,11 @@ def query_word(pattern):
     """The target pattern as one word of Bazel's query language, quoted where an unquoted word cannot hold it."""
     if re.fullmatch(r'[A-Za-z0-9*/@.\-_:$~\[\]]+', pattern):
         return pattern
-    if '"' in pattern:
-        sys.exit(f'Cannot query {pattern!r} safely')
-    return f'"{pattern}"'
+    if '"' not in pattern:
+        return f'"{pattern}"'
+    if "'" not in pattern:
+        return f"'{pattern}'"
+    sys.exit(f'Cannot query {pattern!r} safely')
 
 
 def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
@@ -656,7 +658,7 @@ def base_readers(base, inputs, before, changed):
     left to Main cache, which runs each affected small test after the merge; a path through another repository's
     target is no path here, and a .bzl file that a package loads is an input only of the rules that name it."""
     bazel = os.environ.get('LEGION_TARGET_BAZEL') or os.environ.get('BAZEL') or 'bazel'
-    command = [bazel, 'query', '--package_path=%workspace%', '--nokeep_going', '--order_output=no',
+    command = [bazel, 'query', '--package_path=%workspace%', '--keep_going', '--order_output=no',
                '--output=streamed_jsonproto', '--noproto:locations', '--proto:rule_inputs_and_outputs',
                '--proto:output_rule_attrs=size,tags', READER_GRAPH]
     readers, members, tests, loaded, rules = {}, {}, set(), set(), 0
@@ -685,7 +687,12 @@ def base_readers(base, inputs, before, changed):
                 readers.setdefault(name, set()).add(label)
             for name in rule.get('ruleOutput', []):
                 readers.setdefault(label, set()).add(name)
-    if process.returncode:
+    # With --keep_going, Bazel exits 3 when it could not load some packages: the graph lacks their rules, and the guard
+    # below still fails when one of them is a changed package.
+    if process.returncode == 3:
+        print("::warning::Bazel could not load every package of the comparison base's graph, so this selects no test "
+              'of those packages by the graph', file=sys.stderr)
+    elif process.returncode:
         raise subprocess.CalledProcessError(process.returncode, command)
     if missing := sorted(before - loaded):
         sys.exit(f"Bazel's graph of the comparison base holds no BUILD file of the changed packages {missing}, so it "
