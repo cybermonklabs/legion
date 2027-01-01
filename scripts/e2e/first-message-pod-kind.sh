@@ -99,7 +99,7 @@ host=$kind_sandbox_captured
 [ -n "$host" ] || { echo 'the isolated PostgreSQL container has no kind-network address' >&2; exit 1; }
 driver_status=0
 kind_sandbox_deadline 7200 docker run --rm --name "$kind_cluster-driver" --network "container:$pg" --user "$(id -u):$(id -g)" \
-  --cpus 4 --memory 8g -v "$root:$root" -v "$work:$work" -v "$evidence:$evidence" \
+  --cpus 4 --memory 12g -v "$root:$root" -v "$work:$work" -v "$evidence:$evidence" \
   -v "$kubectl_bin:/usr/local/bin/kubectl:ro" -w "$root" \
   -e HOME="$work" -e TMPDIR="$work/tmp" \
   -e FIRST_MESSAGE_POD_EVIDENCE_DIR="$evidence" -e LEGION_OMP_PATH=/opt/omp/bin/omp \

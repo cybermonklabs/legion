@@ -507,6 +507,9 @@ func (w *callerWorld) Send(t *testing.T, mount callerMount, request *http.Reques
 		t.Fatalf("the upgrade of %s got no answer: %v", mount.Name(), err)
 	}
 	testwait.Receive(t, "the handler of "+mount.Name()+" to return", w.upgradeDone)
+	if w.socketServed != nil {
+		w.socketServed(t)
+	}
 	return callerReplyOf(t, sent, response.StatusCode, response.Header, response.Body, key)
 }
 

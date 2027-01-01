@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -985,7 +986,7 @@ func TestAnEdgeRegistrationRelaysTheBrokersRetryAfter(t *testing.T) {
 			const sessionID = "ses_edge_retry_after"
 			rig.repositories.replay(keySetOutage(t, row.retryAfter))
 			recorder := rig.subscribe(t, rig.personToken(sessionID, "PRIV"), sessionID, "notifications.github.acme.pub.>")
-			requireEdgeRefusal(t, recorder, http.StatusServiceUnavailable, edgeRepositoriesUnknown, "a registration naming acme/pub while the broker answers 503 asking "+row.retryAfter+" s")
+			requireEdgeRefusal(t, recorder, http.StatusServiceUnavailable, refusal.RepositoriesUnknown.String(), "a registration naming acme/pub while the broker answers 503 asking "+row.retryAfter+" s")
 			if got := recorder.Header().Get("Retry-After"); got != row.retryAfter {
 				t.Fatalf("the registration's 503 carries Retry-After %q, want the broker's %s", got, row.retryAfter)
 			}
@@ -1257,6 +1258,51 @@ func TestAnEdgePruneLogsARunOfFailedRemovalsOnce(t *testing.T) {
 	}
 	if row := bucketInterestRow(t, rig.harness.client, sessionID); slices.Contains(row.Topics, two) {
 		t.Fatalf("the pass that logged the removal left %s on %s's row: %v", two, sessionID, row.Topics)
+	}
+}
+
+func TestAnEdgePruneCompletesReconciliationAfterItsRowAnswerIsLost(t *testing.T) {
+	t.Parallel()
+	const target, kept, removed = "ses_prune_unknown", "notifications.github.acme.pub.>", "notifications.github.acme.two.>"
+	rig := newEdgeRigServing(t, []string{"PRIV"})
+	rig.relays.setOwned(false)
+	if rig.deps.known != nil {
+		rig.deps.known.StopWatch()
+	}
+	rig.deps.known = openKnownSessionsOn(t, rig.harness.client.Conn, time.Now)
+	token := rig.personToken(target, "PRIV")
+	requireStatus(t, rig.subscribe(t, token, target, kept, removed), http.StatusOK, "the registration before its repository leaves")
+	rig.tick(t)
+	rig.repositories.answer("PRIV", "acme/pub")
+	rig.reader.refresh(testwait.Context(t))
+	rows := &rowReads{}
+	var committed, attempted atomic.Bool
+	var armed atomic.Bool
+	armed.Store(true)
+	probe := &bucketWriteProbe{answer: func(w observedBucketWrite) error {
+		if w.key == target && w.kind != "Delete" && armed.CompareAndSwap(true, false) {
+			committed.Store(w.revision != 0)
+			rows.arm(target, func(context.Context) { attempted.Store(true) }, nil, nil)
+			return natsgo.ErrTimeout
+		}
+		return nil
+	}}
+	var base bus.KeyValue
+	swapRegistryInterestHandle(t, rig.deps.registry, func(current bus.KeyValue) bus.KeyValue {
+		base = current
+		return rows.wrap(probe.wrap(current))
+	})
+	t.Cleanup(func() {
+		swapRegistryInterestHandle(t, rig.deps.registry, func(bus.KeyValue) bus.KeyValue { return base })
+	})
+	pruneEdgeInterests(testwait.Context(t), rig.deps, "test-machine")
+	if !committed.Load() || !attempted.Load() {
+		t.Errorf("the pruning pass committed its row %t and attempted required reconciliation %t", committed.Load(), attempted.Load())
+	}
+	interest, _, err := rig.deps.registry.RefreshAtLeader(testwait.Context(t), target)
+	record, found, readErr := rig.deps.known.Read(testwait.Context(t), target)
+	if err != nil || readErr != nil || !found || slices.Contains(interest.Topics, removed) || slices.Contains(record.Topics, removed) || !slices.Contains(record.Topics, kept) {
+		t.Errorf("the completed prune left row %v and record %v, found %t, errors %v/%v", interest.Topics, record.Topics, found, err, readErr)
 	}
 }
 
