@@ -376,6 +376,7 @@
           "^packages/dispatch/web/src/features/refs/asked-references\\.ts$",
           "^packages/dispatch/web/src/features/refs/block-reference\\.ts$",
           "^packages/dispatch/web/src/features/refs/code-highlighting\\.ts$",
+          "^packages/dispatch/web/src/features/refs/code-languages\\.ts$",
           "^packages/dispatch/web/src/features/refs/code-ranges\\.ts$",
           "^packages/dispatch/web/src/features/refs/copy-references\\.ts$",
           "^packages/dispatch/web/src/features/refs/date-mention\\.ts$",

@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `DISPATCH_SEARCH_PAGES_WARM_BYTES` sets how many bytes of the pages of `search_items` are read into the
+  memory of the database's machine after each start of the database, at most
+  (`DISPATCH_SEARCH_KEYWORD_LIST=one`). Without it the limit stays PostgreSQL's `effective_cache_size`,
+  which can be more than the machine has free. It needs no migration.
+time: 2027-01-01T18:00:00Z
+custom:
+  Issue: INFRA-7302

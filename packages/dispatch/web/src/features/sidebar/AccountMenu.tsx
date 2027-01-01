@@ -155,7 +155,6 @@ export function AccountMenu({
           />
         ) : account.kind === "menu" ? (
           <account.Actions
-            container={compact ? area : undefined}
             identity={identity}
             login={login}
             onClose={onClose}
