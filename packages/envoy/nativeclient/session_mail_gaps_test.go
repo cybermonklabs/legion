@@ -150,7 +150,7 @@ func (r *mailRig) losesTheLastMessage(hasPage bool, how mailboxLoss) (isSettled 
 	}
 }
 
-func (r *mailRig) hearsOfTheLoss(how mailboxLoss, isSettled func() bool, had int) {
+func (r *mailRig) hearsOfTheLoss(how mailboxLoss, isSettled func() bool, had, want int) {
 	r.t.Helper()
 	count := func() (n int) {
 		for _, got := range r.host.texts() {
@@ -171,10 +171,6 @@ func (r *mailRig) hearsOfTheLoss(how mailboxLoss, isSettled func() bool, had int
 	after(4 * time.Minute)
 	r.svc.stores("later", withID(200))
 	after(time.Minute)
-	want := had
-	if how.wants == "one" {
-		want++
-	}
 	got := r.host.texts()
 	if n := count(); n != want || !slices.Contains(got, how.wants) || !slices.Contains(got, "later") {
 		r.t.Errorf("the host got %q, want the lost message %d times, %q and the later message", got, want, how.wants)
@@ -198,7 +194,7 @@ func (r *mailRig) putsOffWhileItReadsAnew(how mailboxLoss) {
 	r.host.got("one")
 	r.host.answersWith(handlesMail)
 	r.host.nth(1).answer(nativeclient.NotNow)
-	r.hearsOfTheLoss(how, isSettled, 1)
+	r.hearsOfTheLoss(how, isSettled, 1, 2)
 }
 
 func (r *mailRig) dropsThePageThatWasOnItsWay(how mailboxLoss) {
@@ -216,11 +212,21 @@ func (r *mailRig) dropsThePageThatWasOnItsWay(how mailboxLoss) {
 	r.svc.stores("beside it")
 	r.svc.stores("one")
 	r.svc.with(func() { r.svc.liveDead = false })
-	r.hearsOfTheLoss(how, isSettled, 0)
+	want := 0
+	if how.wants == "one" {
+		want++
+	}
+	r.hearsOfTheLoss(how, isSettled, 0, want)
 }
 
 func TestSessionMail_RD3_WhatTheMailboxAloneHasLostComesAgainOrIsTold(t *testing.T) {
 	t.Parallel()
+	playsMail(t, "the host puts it off while the library reads anew, and the service has lost it for good", func(t *testing.T, r *mailRig) {
+		r.putsOffWhileItReadsAnew(mailboxLoss{settles: func(*readService, native.SessionMailCopy) {}, wants: "one"})
+	})
+	playsMail(t, "its page is dropped since a newer message came live, and the service has lost it for good", func(t *testing.T, r *mailRig) {
+		r.dropsThePageThatWasOnItsWay(mailboxLoss{settles: func(*readService, native.SessionMailCopy) {}, wants: "one"})
+	})
 	for name, how := range lossesOfTheMailboxAlone() {
 		playsMail(t, "the host puts it off while the library reads anew, and the service "+name, func(t *testing.T, r *mailRig) { r.putsOffWhileItReadsAnew(how) })
 		playsMail(t, "its page is dropped since a newer message came live, and the service "+name, func(t *testing.T, r *mailRig) { r.dropsThePageThatWasOnItsWay(how) })

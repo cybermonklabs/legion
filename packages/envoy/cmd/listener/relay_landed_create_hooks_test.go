@@ -631,14 +631,18 @@ func TestTheGapOfAReplacementFinishedForAnotherProcessWaitsForAStart(t *testing.
 
 // The server moves a consumer created below the stream's first message up to it, so the relay
 // alone remembers that messages went missing. It does so from the start that found it until a
-// frame says so, whether the pull after that start failed to open or ended with no frame.
+// frame says so, whether the pull after that start failed to open or ended with no frame, and also
+// where the server puts back the message of that pull too late for the relay's next start.
 func TestAStartsGapIsHeldUntilAFrameCarriesIt(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		mode   consumernames.Mode
-		opened bool
-	}{{consumernames.ModeFixed, true}, {consumernames.ModeFixed, false}, {consumernames.ModeFresh, true}, {consumernames.ModeFresh, false}} {
-		t.Run(fmt.Sprintf("names %s, the pull after the start opened: %t", row.mode, row.opened), func(t *testing.T) {
+		mode         consumernames.Mode
+		opened, late bool
+	}{
+		{mode: consumernames.ModeFixed, opened: true}, {mode: consumernames.ModeFixed, opened: true, late: true}, {mode: consumernames.ModeFixed},
+		{mode: consumernames.ModeFresh, opened: true}, {mode: consumernames.ModeFresh, opened: true, late: true}, {mode: consumernames.ModeFresh},
+	} {
+		t.Run(fmt.Sprintf("names %s, the pull after the start opened: %t, its message put back late: %t", row.mode, row.opened, row.late), func(t *testing.T) {
 			t.Parallel()
 			r, replaced := newLandedCreateRig(t, row.mode)
 			later := r.leaveStartBelowFirst(t)
@@ -651,24 +655,38 @@ func TestAStartsGapIsHeldUntilAFrameCarriesIt(t *testing.T) {
 			if view, _ := r.relayOf(landedCreateSession); (pull != nil) != row.opened || !view.started || r.info(t).Created.Equal(replaced.Created) {
 				t.Fatalf("the plant did not take: the restart below the stream's first message = %+v, a pull %t and the relay %+v; want a created consumer, a started relay and a pull %t", start, pull != nil, view, row.opened)
 			}
-			if pull != nil {
+			switch {
+			case row.late:
+				r.takeUnanswered(t, pull)
+				consumers := r.deps.consumers.consumers
+				consumers.SetRequeueFault(func() bool { consumers.SetRequeueFault(nil); return true })
+			case pull != nil:
 				pull.Stop()
 			}
 
+			r.relays.owned.Store(true)
 			standIn := startSessionStandIn(t, r.url, landedCreateSession, nil)
 			for _, want := range []string{"true", ""} {
 				ctx, end := context.WithCancel(testwait.Context(t))
-				ended := make(chan struct{})
-				go func() {
-					defer close(ended)
-					r.relays.relayNATS(ctx, r.run)
-				}()
-				frame := standIn.next(t, later)
+				ended := make(chan relayCancelReason, 1)
+				go func() { ended <- r.relays.relay(ctx, r.run) }()
+				frame := testwait.UntilBeforeAnswer(t, "a frame for the session", "the relay", ended, func() (frame relayedFrame, came bool) {
+					select {
+					case frame = <-standIn.frames:
+						return frame, true
+					default:
+						return frame, false
+					}
+				})
+				requireFrames(t, []relayedFrame{frame}, later)
 				if got := frame.msg.Header.Get(bus.RelayHeaderGap); got != want {
 					t.Errorf("the frame carries %s %q, want %q", bus.RelayHeaderGap, got, want)
 				}
 				end()
-				testwait.Receive(t, "the relay's pass to end", ended)
+				testwait.Receive(t, "the relay to end", ended)
+			}
+			if again := linesIn(r.harness.logs.String(), volumeRestartsAgain, nil); row.late && len(again) == 0 {
+				t.Error("the plant did not take: no start of the relay missed the message that the server put back late")
 			}
 		})
 	}

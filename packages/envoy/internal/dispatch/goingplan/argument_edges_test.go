@@ -67,7 +67,7 @@ func TestProposedArgumentValuesKeepDeltaBytes(t *testing.T) {
 		if len(calls) != 1 || string(calls[0].Body) != tc.body {
 			t.Fatalf("%s: calls = %+v; want %s", tc.input, calls, tc.body)
 		}
-		shown, err := Observe(e3Context(t), newE3Lookups(t, e3ReadFixtures()), row, nil)
+		shown, err := Observe(e3Context(t), newE3Lookups(t, e3ReadFixtures()), row)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -67,7 +67,7 @@ func (p sightPlanter) plantNearCopy() {
 func (p sightPlanter) plantPriority() {
 	p.t.Helper()
 	const id = "a-visible-priority"
-	if _, wrote := p.wrote("a priority", p.as("alice", http.MethodPost, "/api/v1/priorities", map[string]any{"id": id, "title": "A priority every member may read"}), http.StatusCreated); !wrote {
+	if _, wrote := p.wrote("a priority", p.as("alice", http.MethodPost, "/api/v2/priorities", map[string]any{"id": id, "title": "A priority every member may read"}), http.StatusCreated); !wrote {
 		return
 	}
 	p.f.DriveValues["priority"] = id
@@ -151,8 +151,8 @@ func (p sightPlanter) plantWindow() {
 		p.f.PlantOf("repository", "planted59holder", "the head of the pull request that holds it", "merge_window_events")
 	}
 	p.call("GET /api/v2/merge-window/decisions", "/api/v2/merge-window/decisions", url.Values{"repo": {sightWindowRepo}, "day": {"2026-12-07"}})
-	p.exec("the main branch of HIDDEN's repository", `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ($1, 'main', $2, $3, now() + interval '1 hour')`, sightWindowRepo, apitest.HeadCommit, []string{checknames.MergeWindowCheck})
+	p.exec("the main branch of HIDDEN's repository", `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at, github_readiness_complete_at)
+		values ($1, 'main', $2, $3, now() + interval '1 hour', now() + interval '1 hour')`, sightWindowRepo, apitest.HeadCommit, []string{checknames.MergeWindowCheck})
 	if p.exec("the merge queue of HIDDEN's repository", `insert into merge_window_queues (repo, read_at, entries) values ($1, now() + interval '1 hour', $2::jsonb)`, sightWindowRepo,
 		`[{"number":17,"position":1,"head":"planted59queued","group":"planted59group","state":"AWAITING_CHECKS"}]`) {
 		p.f.PlantOf("repository", "planted59queued", "the head of a pull request in the merge queue of HIDDEN's repository", "merge_window_queues")

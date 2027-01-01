@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Define works from the menu of a question in the conversation tree. A Rewrite on a Dispatch with no model for it
+  says why after one request.
+time: 2027-01-01T12:15:26Z
+custom:
+    Issue: INFRA-1253

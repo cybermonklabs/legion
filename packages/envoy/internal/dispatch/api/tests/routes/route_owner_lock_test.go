@@ -53,6 +53,13 @@ var routeOwnerLockTable = []routeOwnerLockCase{
 	{name: "the project file upload route", route: "POST /api/v1/projects/{key}/artifacts on a file it has (storeArtifact)", ready: readyProjectFileUpload},
 	{name: "the ask follow route", route: "PUT /api/v1/asks/{id}/followers/{session_id}", ready: readyAskFollow},
 	{name: "the comment thread follow route", route: "PUT /api/v2/comments/{id}/followers/{session_id}", ready: readyThreadFollow},
+	{name: "the architecture source route on a new repository", route: "PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo} (putArchitectureSourceV2)", ready: architectureSourceWindow.adds},
+	{name: "the architecture source route on a repository it has", route: "PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo} (putArchitectureSourceV2)", ready: architectureSourceWindow.moves},
+	{name: "the architecture source removal route", route: "DELETE /api/v2/projects/{key}/architecture-sources/{owner}/{repo} (deleteArchitectureSourceV2)", ready: architectureSourceWindow.removes},
+	{name: "the spec source route on a new repository", route: "PUT /api/v2/projects/{key}/spec-sources/{owner}/{repo} (putSpecSourceV2)", ready: specSourceWindow.adds},
+	{name: "the spec source route on a repository it has", route: "PUT /api/v2/projects/{key}/spec-sources/{owner}/{repo} (putSpecSourceV2)", ready: specSourceWindow.moves},
+	{name: "the spec source removal route", route: "DELETE /api/v2/projects/{key}/spec-sources/{owner}/{repo} (deleteSpecSourceV2)", ready: specSourceWindow.removes},
+	{name: "the decision keep route", route: "POST /api/v1/artifacts/{id}/blocks/{block_id}/keep (WriteDecisionKeep)", ready: readyDecisionKeep},
 }
 
 // TestEveryRouteOnTheRouteTableWaitsForItsOwnerLockHoldingNoTransactionID holds the owner lock
@@ -365,7 +372,7 @@ func roleHolderRouteWrite(t *testing.T, base testserver.RouteFixture, path strin
 				t.Fatalf("publish the role holders once the lock was released: status=%d body=%s",
 					answer.Code, answer.Body.String())
 			}
-			if holders := fixture.RowCount(t, `select count(*) from issue_role_holders where issue_key = $1`, fixture.IssueKey); holders != 1 {
+			if holders := fixture.RowCount(t, `select count(*) from issue_role_session_holders where issue_key = $1`, fixture.IssueKey); holders != 1 {
 				t.Fatalf("the issue holds %d role holders, want the one the route published", holders)
 			}
 			testserver.RequireHeldRole(t, fixture.Database, fixture.IssueKey, "ses-b", "tester")
@@ -472,6 +479,8 @@ func readyThreadFollow(t *testing.T, base testserver.RouteFixture) apitest.Locke
 func readyProjectGatedSteps(t *testing.T, base testserver.RouteFixture) apitest.LockedItemWrite {
 	t.Helper()
 	fixture := base.Issue(t, "Gated steps")
+	testserver.AwaitSettledDocuments(t, fixture.Database)
+	after := apitest.LastEventID(t, fixture.Database)
 	write := fixture.RouteWrite(t, "the project's gated steps",
 		func(handler http.Handler) *httptest.ResponseRecorder {
 			return apitest.AgentRequest(t, handler, http.MethodPut, "/api/v1/projects/LOCK/gated-steps",
@@ -485,6 +494,8 @@ func readyProjectGatedSteps(t *testing.T, base testserver.RouteFixture) apitest.
 			if set := fixture.RowCount(t, `select count(*) from projects where key = $1 and gated_steps = array['spec']`, "LOCK"); set != 1 {
 				t.Fatal("the project gates nothing after the route answered 200")
 			}
+			apitest.RequireOnlyEvent(t, fixture.Database, after, "project.updated", store.ProjectOwner("LOCK"),
+				map[string]any{"key": "LOCK", "gated_steps": []string{"spec"}})
 		})
 	write.Owner = store.ProjectOwner("LOCK")
 	return write

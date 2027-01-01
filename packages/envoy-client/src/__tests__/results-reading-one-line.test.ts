@@ -21,7 +21,7 @@ async function read(...flags: string[]): Promise<string[]> {
     cwd: home,
     env: {
       ...bunCacheOff,
-      PATH: process.env.PATH ?? "",
+      PATH: process.env["PATH"] ?? "",
       HOME: home,
       DISPATCH_STATE_DIR: home,
       DISPATCH_URL: `http://127.0.0.1:${dispatch.port}`,

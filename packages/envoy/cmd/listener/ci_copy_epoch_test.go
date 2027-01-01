@@ -168,7 +168,7 @@ func TestAStaleAnswerToARepeatedQuestionIsReported(t *testing.T) {
 		} else if questions > 2 {
 			created = newer
 		}
-		_ = question.Respond([]byte(`{"created":"` + created.Format(time.RFC3339Nano) + `","cluster":` + cluster + `}`))
+		_ = question.Respond([]byte(`{"created":"` + created.Format(time.RFC3339Nano) + `","config":{"name":"ENVOY_CI_COPIES"},"cluster":` + cluster + `}`))
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -275,7 +275,7 @@ func TestCICopyEpochStartWaitsForTheLeadersAnswer(t *testing.T) {
 		current   = int64(1798493818123456)
 	)
 	info := func(created, cluster string) string {
-		return `{"type":"io.nats.jetstream.api.v1.stream_info_response","created":"` + created + `","cluster":` + cluster + `}`
+		return `{"type":"io.nats.jetstream.api.v1.stream_info_response","created":"` + created + `","config":{"name":"ENVOY_CI_COPIES"},"cluster":` + cluster + `}`
 	}
 	for _, row := range []struct{ name, cluster string }{
 		{name: "the first answer names no leader",

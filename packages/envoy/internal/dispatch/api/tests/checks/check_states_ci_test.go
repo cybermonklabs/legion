@@ -669,7 +669,7 @@ func newCheckStatesIntakeRig(t *testing.T, verification string) *checkStatesInta
 	t.Helper()
 	rig := testserver.NewCheckStatesRig(t, verification)
 	_, uri := testnats.Start(t)
-	publisher, err := envoybustest.ConnectOwningStream([]string{uri}, envoybustest.WithName("listener-publisher"))
+	publisher, err := envoybustest.ConnectOwningStream([]string{uri}, envoybustest.WithName("listener-publisher"), envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the listener's publisher: %v", err)
 	}
@@ -703,9 +703,10 @@ func (r *checkStatesIntakeRig) runIntake(t *testing.T) {
 		t.Fatalf("reserve the intakes' callers of the lease pool: %v", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	intakeLog := envoybustest.Logger(t)
 	stop, err := delivery.StartIntakes(ctx, delivery.IntakeDeps{
 		Connect: func(name string) (*envoybustest.Client, error) {
-			return envoybustest.Connect([]string{r.uri}, envoybustest.WithName(name))
+			return envoybustest.Connect([]string{r.uri}, envoybustest.WithName(name), envoybustest.WithLogger(intakeLog))
 		},
 		Pool:       r.Database.Pool,
 		Leases:     leases,
@@ -1437,7 +1438,7 @@ func TestOneAuthorityThatFailsLeavesTheOtherChecksSuperseded(t *testing.T) {
 	rig.Ci.Webhook(apitest.CiJobRepository, apitest.EachHeadH1, "lint", 901, "completed", "success", apitest.CiRunCompletedAt)
 	fallback := map[string]string{}
 	for _, check := range []string{"k3", "k4"} {
-		response := testserver.RecordResult(t, rig.Handler, rig.Issue, apitest.ResultBody(check, "pass", apitest.EachHeadH1, map[string]any{"role": "tester"}))
+		response := testserver.RecordResultAsRole(t, rig.Handler, rig.Issue, "tester", apitest.ResultBody(check, "pass", apitest.EachHeadH1, nil))
 		if response.Code != http.StatusCreated {
 			t.Fatalf("record %s's result while its job is absent: %d %s", check, response.Code, response.Body.String())
 		}
@@ -1510,7 +1511,7 @@ func TestACISupersessionOfAHolderThatLostItsLeaseIsNotStored(t *testing.T) {
 
 func recordCheckStatesFallback(t *testing.T, handler http.Handler, rig *testserver.CheckStatesRig) string {
 	t.Helper()
-	response := testserver.RecordResult(t, handler, rig.Issue, apitest.ResultBody("k4", "pass", apitest.EachHeadH1, map[string]any{"role": "tester"}))
+	response := testserver.RecordResultAsRole(t, handler, rig.Issue, "tester", apitest.ResultBody("k4", "pass", apitest.EachHeadH1, nil))
 	if response.Code != http.StatusCreated {
 		t.Fatalf("record the result while job B is absent: %d %s", response.Code, response.Body.String())
 	}
@@ -2306,7 +2307,7 @@ func newCISettlementRig(t *testing.T, verification string) *ciSettlementRig {
 func newCISettlementRigWith(t *testing.T, verification string, options apitest.CheckStatesRigOptions) *ciSettlementRig {
 	t.Helper()
 	rig := newCheckStatesRigWith(t, verification, options)
-	publisher, err := envoybustest.ConnectOwningStream([]string{rig.Listener.Uri}, envoybustest.WithName("listener-publisher"))
+	publisher, err := envoybustest.ConnectOwningStream([]string{rig.Listener.Uri}, envoybustest.WithName("listener-publisher"), envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the listener's publisher: %v", err)
 	}
@@ -3675,9 +3676,10 @@ func (r *ciSettlementRig) runWatchOnly(t *testing.T, url string) (clients func()
 	var mu sync.Mutex
 	var connected []*envoybustest.Client
 	ctx, cancel := context.WithCancel(context.Background())
+	intakeLog := envoybustest.Logger(t)
 	stop, err := delivery.StartIntakes(ctx, delivery.IntakeDeps{
 		Connect: func(name string) (*envoybustest.Client, error) {
-			client, err := envoybustest.Connect([]string{url}, envoybustest.WithName(name))
+			client, err := envoybustest.Connect([]string{url}, envoybustest.WithName(name), envoybustest.WithLogger(intakeLog))
 			if err == nil {
 				mu.Lock()
 				connected = append(connected, client)

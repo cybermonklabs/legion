@@ -87,7 +87,7 @@ func (verdict frameVerdict) data(data []byte) []byte {
 func lastFrameStep(verdict frameVerdict, data []byte, toSession bool, sessionID string, logger *logging.Logger) frameVerdict {
 	if verdict.action == framePass && toSession {
 		passed := verdict.data(data)
-		shown, err := frameprojects.WithoutListenerFields(passed)
+		shown, _, err := frameprojects.WithoutListenerFields(passed)
 		if err != nil {
 			verdict = frameUnread(err)
 		} else if !bytes.Equal(shown, passed) {
@@ -125,6 +125,9 @@ func edgeFrameVerdict(repositories *edgeRepositories, projects []string, scope c
 			return frameUnread(name.Err)
 		case !slices.Contains(projects, name.Project):
 			return frameDrops(withheldProjectNotHeld)
+		}
+		if verdict := edgeRulesVerdict(repositories, projects, edgeLoginRules(scope.copied.Login)); verdict.action != framePass {
+			return verdict
 		}
 		return cutForProjects(scope, projects)
 	}
@@ -165,6 +168,10 @@ func edgeRulesVerdict(repositories *edgeRepositories, projects []string, rules [
 				return verdict
 			}
 			passed = verdict
+		case rule.Login != "":
+			if !rule.Login.FulfilledBy(func(project string) bool { return slices.Contains(projects, project) }) {
+				return frameDrops(rule.Reason)
+			}
 		case rule.Project == "":
 			return frameDrops(rule.Reason)
 		case !slices.Contains(projects, rule.Project):

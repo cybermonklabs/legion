@@ -1,5 +1,5 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
-import { CLEARANCE_FOR_28 } from "@legion/design/ui";
+import { XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
 import { type MutationKey, useQuery } from "@tanstack/react-query";
 import {
   type ComponentProps,
@@ -73,10 +73,9 @@ import { heldPressWords } from "../inbox/held-press-words";
 import { ASK_OPTION_KEYS } from "../inbox/option-digits";
 import { RewriteBadge, RewriteBadgeSizes } from "../inbox/RewriteBadge";
 import { ReadingViewSlotsContext } from "../inbox/reading-view-slots";
-import { useHeldPress } from "../inbox/second-press";
 import { handOffFocus, useAnswerFormFocus } from "../inbox/useAnswerFormFocus";
 import { type AskAnswerForm, useAnswerWords } from "../inbox/useAskAnswerForm";
-import { AgentName, useAgentText } from "../refs/AgentName";
+import { AgentName, Avatar, useAgentText } from "../refs/AgentName";
 import { REF_PICKER_ASK_ANSWER_WORDS } from "../refs/ref-picker";
 import type { DocumentOwner } from "../refs/routes";
 import { askTextSource } from "../refs/text-references";
@@ -86,6 +85,7 @@ import type { QuoteRef } from "../threads/quote-reply";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { retryCanHelp } from "../writes/keyed-write";
 import { LateStatus } from "../writes/LateStatus";
+import { useHeldPress } from "../writes/second-press";
 import { keptNote } from "../writes/useKeyedWrite";
 import { AskAnchorHeader } from "./AskAnchorLink";
 import { AskApprovalLink } from "./AskApprovalLink";
@@ -95,7 +95,8 @@ import { AskCompletionCard, type AskFrame, OrphanedAnchorNotice } from "./AskCom
 import { CardAskHeader } from "./AskHeader";
 import { AskChoiceRow } from "./AskOptionRow";
 import { AskTurnLine } from "./AskTurnLine";
-import { AskAgent, AskAvatar, BYLINE_NAME } from "./ask-agent";
+import { AnswerActionsSlot } from "./answer-actions-slot";
+import { AskAgent, BYLINE_NAME } from "./ask-agent";
 import {
   ASK_APPROVAL_WORDS,
   ASK_CARD_WORDS,
@@ -201,13 +202,13 @@ function AskByline({
     );
   return (
     <div
-      className={`${inReadingView ? "ds-press-down" : ""} @container/ask-body grid min-h-(--byline-box) min-w-0 items-start gap-x-2 text-xs [--byline-box:1.75rem] max-md:[--byline-box:2.25rem] max-md:first:-mt-2 touch-floor:[--byline-box:44px] ${author.id === "" ? "grid-cols-1" : "grid-cols-[20px_minmax(0,1fr)]"} ${tooltips ? textSecondaryOnSurface : pageQuietText}`}
+      className={`${inReadingView ? "ds-press-down" : ""} @container/ask-body grid min-h-(--byline-box) min-w-0 items-start gap-x-2 text-xs [--byline-box:1.75rem] max-md:[--byline-box:2.25rem] max-md:first:-mt-2 touch-floor:[--byline-box:44px] ${author.id === "" ? "grid-cols-1" : "grid-cols-[1.25rem_minmax(0,1fr)]"} ${tooltips ? textSecondaryOnSurface : pageQuietText}`}
       data-ask-byline=""
       data-quote-skip=""
     >
       {author.id === "" ? null : (
         <span className="flex h-(--byline-box) items-center">
-          <AskAvatar actor={author} />
+          <Avatar actor={author} size="small" />
         </span>
       )}
       <span
@@ -478,6 +479,7 @@ export function AskBody({
   const { draft, original, shownRewrite } = rewriting;
   const boxSlot = useContext(BlockInstructionsSlot);
   const blockQuestionSlot = useContext(BlockQuestionSlot);
+  const actionsSlot = useContext(AnswerActionsSlot);
   const instructionsBox =
     rewriting.instructions === undefined ? null : (
       <RewriteInstructionsBox
@@ -719,7 +721,7 @@ export function AskBody({
           <ReplySent className={tooltips ? textSecondaryOnSurface : pageMutedText} />
         ) : null}
         <div
-          className={`ml-auto flex flex-wrap items-center gap-2 @max-[30rem]/ask-foot:gap-1 @max-[30rem]/ask-foot:[&_button]:px-2 ${CLEARANCE_FOR_28}`}
+          className={`ml-auto flex flex-wrap items-center gap-2 @max-[30rem]/ask-foot:gap-1 @max-[30rem]/ask-foot:[&_button]:px-2 ${XL_CLEARANCE_FOR_28}`}
         >
           {approvalFoot !== undefined && reasonRequired ? (
             <>
@@ -816,7 +818,9 @@ export function AskBody({
       </div>
     ) : (
       <div className="flex gap-2">
+        {/* The tree draws these buttons outside the form (AnswerActionsSlot), so the action names it. */}
         <AskMenuButton
+          form={formId}
           menu={menu}
           onRefusedPress={menu.asksBack ? refusedPress.askBack : refusedPress.answer}
           reasonId={menu.asksBack ? reasonId.askBack : reasonId.answer}
@@ -895,7 +899,11 @@ export function AskBody({
                 writing={dispatchWritingBox("ask-answer", "ask-answer")}
               />
               <AskAnswerNotes {...notes} />
-              {answerClosed ? null : answerActions({ reasonId, refusedPress })}
+              {answerClosed
+                ? null
+                : outline && !changing && actionsSlot !== null
+                  ? createPortal(answerActions({ reasonId, refusedPress }), actionsSlot)
+                  : answerActions({ reasonId, refusedPress })}
             </>
           )}
         </AskAnswerArea>

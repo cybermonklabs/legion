@@ -45,12 +45,17 @@ func TestNoOwnerRunFunctionIsOpenToTheReadLogin(t *testing.T) {
 		{"public.dispatch_issue_search_keys(tsquery,text,bigint)", true},
 		{"public.dispatch_privacy_active()", true},
 		{"public.dispatch_viewer_projects()", true},
+		{"public.dispatch_event_actor(bigint)", true},
+		{"public.dispatch_conversation_first(text,uuid)", true},
+		{"public.dispatch_session_of_another(text,text)", true},
+		{"public.dispatch_session_hidden(text,jsonb)", true},
 		{"public.embedding_windows_enqueue(text,text,jsonb)", true},
 		{"public.embedding_windows_dequeue(text,text,text[])", true},
 		{"public.search_upkeep_touch_slots(integer[])", true},
 		{"public.search_upkeep_slot(text,text)", true},
 		{"public.search_upkeep_issue_classes(text[])", true},
 		{"public.search_upkeep_kept_triggers_stand()", true},
+		{"public.document_version_words_may_wait()", true},
 		{"public.events_session_title()", false},
 	} {
 		var public, reader, request bool
@@ -99,7 +104,7 @@ func TestNoOwnerRunFunctionIsOpenToTheReadLogin(t *testing.T) {
 func TestEveryViewReadsAsItsCaller(t *testing.T) {
 	t.Parallel()
 	system := openTestStore(t)
-	rows, err := system.Pool.Query(context.Background(), `select c.relname::text, coalesce(c.reloptions && array['security_invoker=on', 'security_invoker=true'], false) from pg_catalog.pg_class c where c.relnamespace = 'public'::regnamespace and c.relkind = 'v' and not exists (select from pg_catalog.pg_depend d where d.classid = 'pg_catalog.pg_class'::regclass and d.objid = c.oid and d.deptype = 'e') order by 1`)
+	rows, err := system.Pool.Query(context.Background(), `select c.oid::regclass::text, coalesce(c.reloptions && array['security_invoker=on', 'security_invoker=true'], false) from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace where n.nspname <> 'information_schema' and n.nspname !~ '^pg_' and c.relkind = 'v' and not exists (select from pg_catalog.pg_depend d where d.classid = 'pg_catalog.pg_class'::regclass and d.objid = c.oid and d.deptype = 'e') order by 1`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -289,7 +294,7 @@ func TestTheViewerFunctionsReadTheViewerAndFailClosed(t *testing.T) {
 		}
 		if i == 0 {
 			viewed := WithViewer(ctx, Viewer{Sees: []string{"A", "B"}, Person: "person@example.com", Session: "s", HeldTo: "B", Open: true})
-			const want = `{"open": true, "person": "person@example.com", "parties": ["person:person@example.com"], "project": "B", "request": true, "session": "s", "projects": ["A", "B"]}`
+			const want = `{"open": true, "person": "person@example.com", "parties": ["person:person@example.com", "conversation:session:s", "conversation:project:A", "conversation:project:B"], "project": "B", "request": true, "session": "s", "projects": ["A", "B"]}`
 			if err := request.QueryRow(viewed, read).Scan(&got); err != nil || got != want {
 				t.Fatalf("viewer settings=%s: %v", got, err)
 			}

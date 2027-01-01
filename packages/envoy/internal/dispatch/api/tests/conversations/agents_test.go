@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -83,6 +84,38 @@ func TestAgentsCarryTheListenersMachineLabelWhereItNamesOne(t *testing.T) {
 	}
 	if label, named := rows[1]["machine_label"]; named {
 		t.Fatalf("unlabelled row carries machine_label %v, want the key left out", label)
+	}
+}
+
+// Each agents list says which sessions the listener knows by their records alone, both the list whose
+// read fetched the listener's answer and a later one that reads the stored copy of it.
+func TestAgentsSayWhichSessionsTheListenerKnowsByTheirRecordsAlone(t *testing.T) {
+	t.Parallel()
+	listenerURL, calls := apitest.SessionsListener(t, `[
+		{"session_id":"recorded","title":"planner","machine_id":"box-a","state":"unresponsive","capabilities":[],"from_record":true,"last_seen":200},
+		{"session_id":"registered","title":"reviewer","machine_id":"box-b","state":"unresponsive","capabilities":[],"last_seen":100}
+	]`)
+	var database *store.Store
+	for _, reader := range []string{"the server that fetched the list", "a server that reads the stored list"} {
+		handler, opened, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+			Store: database, EnvoyURL: listenerURL, Clock: clocktest.Held(),
+		})
+		database = opened
+		(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))) = apitest.PastTheRun
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/agents", nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: status %d: %s", reader, response.Code, response.Body.String())
+		}
+		rows := apitest.DecodeBody[[]map[string]any](t, response)
+		if len(rows) != 2 || rows[0]["session_id"] != "recorded" || rows[0]["from_record"] != true {
+			t.Fatalf("%s: rows = %v, want the recorded session first with from_record true", reader, rows)
+		}
+		if told, named := rows[1]["from_record"]; named {
+			t.Fatalf("%s: the registered row carries from_record %v, want the key left out", reader, told)
+		}
+	}
+	if asked := calls.Load(); asked != 1 {
+		t.Fatalf("the two servers asked the listener %d times, want 1", asked)
 	}
 }
 
@@ -195,13 +228,13 @@ func TestAPageOfAgentsReadsTheValuesOfItsOwnSessionsAlone(t *testing.T) {
 		name, query string
 		want        []string
 	}{
-		{"the first page", "limit=2", []string{"a", "d"}},
-		{"the second page", "limit=2&offset=2", []string{"c", "b"}},
+		{"the first page", "sort=-last_seen&limit=2", []string{"a", "d"}},
+		{"the second page", "sort=-last_seen&limit=2&offset=2", []string{"c", "b"}},
 		{"the oldest heartbeats", "sort=last_seen&limit=2", []string{"e", "b"}},
 		{"the page after b", "sort=session_id&limit=2&after=b", []string{"c", "d"}},
 		{"the last ids", "sort=-session_id&limit=2", []string{"e", "d"}},
 		{"the page after the last id", "sort=session_id&limit=2&after=e", nil},
-		{"the first page, once the shared list was read in other orders", "limit=2", []string{"a", "d"}},
+		{"the first page, once the shared list was read in other orders", "sort=-last_seen&limit=2", []string{"a", "d"}},
 		{"the first ids, once the shared list was read reversed and cut", "sort=session_id&limit=2", []string{"a", "b"}},
 	} {
 		before := sent.StatementCount()
@@ -400,7 +433,7 @@ func TestAgentsAnswer503ThroughTheSilenceWindow(t *testing.T) {
 	if calls := lookups.Load() - before; calls != 1 {
 		t.Fatalf("two agents lists inside the silence window made %d listener calls, want 1", calls)
 	}
-	apitest.RequireConversionLog(t, &logs, canary, "dispatch: the Envoy listener did not answer", "ENVOY_UNAVAILABLE", []string{"GET /api/v1/agents"})
+	apitest.RequireConversionLog(t, logs.String(), canary, "dispatch: the Envoy listener did not answer", "ENVOY_UNAVAILABLE", []string{"GET /api/v1/agents"})
 }
 
 // Every read the cache serves shares one session list and its two orders, so agents lists, their

@@ -210,12 +210,22 @@ func goalGitRepo(t *testing.T, commits []goalGitCommit) string {
 
 func goalGitRepoFormat(t *testing.T, format string, commits []goalGitCommit) string {
 	t.Helper()
+	return goalGitRepoOnFormat(t, "main", format, commits)
+}
+
+func goalGitRepoOn(t *testing.T, branch string, commits []goalGitCommit) string {
+	t.Helper()
+	return goalGitRepoOnFormat(t, branch, "sha1", commits)
+}
+
+func goalGitRepoOnFormat(t *testing.T, branch, format string, commits []goalGitCommit) string {
+	t.Helper()
 	dir := t.TempDir()
-	goalGit(t, dir, nil, "init", "-q", "-b", "main", "--object-format="+format)
+	goalGit(t, dir, nil, "init", "-q", "-b", branch, "--object-format="+format)
 	for _, c := range commits {
 		goalGit(t, dir, goalGitDate(c.at), "commit", "-q", "--allow-empty", "-m", c.subject)
 	}
-	goalGit(t, dir, nil, "update-ref", "refs/remotes/origin/main", "HEAD")
+	goalGit(t, dir, nil, "update-ref", "refs/remotes/origin/"+branch, "HEAD")
 	return dir
 }
 

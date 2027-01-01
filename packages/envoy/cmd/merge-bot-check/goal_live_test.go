@@ -92,6 +92,9 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	}
 	fixture.Journal[0].IntendedAt = fixture.Journal[0].IntendedAt.Add(-8 * time.Hour)
 	runs := append(append(slices.Clone(fixture.Runs), weekBeforeRun), otherRuns...)
+	for i := range runs {
+		runs[i].Path = ".github/workflows/ci.yaml"
+	}
 	jobs := slices.Clone(fixture.Landed[0].Evidence.Jobs)
 	jobs[0].CheckRunURL = "https://api.github.com/repos/acme/widgets/check-runs/99"
 
@@ -334,7 +337,7 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		defer server.Close()
 		t.Setenv("DISPATCH_URL", server.URL)
 		var stdout, stderr bytes.Buffer
-		args := []string{"goal", "--repo", "acme/widgets", "--from", fixture.From.Format(time.RFC3339), "--days", "2", "--github-api", server.URL}
+		args := []string{"goal", "--actions-config", "testdata/staging/actions.json", "--main-record-workflow", ".github/workflows/ci-main-record.yaml", "--repo", "acme/widgets", "--branch", goalMainBranch, "--bot-login", goalBotMerger, "--from", fixture.From.Format(time.RFC3339), "--days", "2", "--github-api", server.URL}
 		previous := requestClock
 		requestClock = clk
 		defer func() { requestClock = previous }()
@@ -419,7 +422,7 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 			t.Fatalf("recorded job-minutes %s, stdout %s; want the file whole and each week's figure", collected.JobMinutes, g.stdout)
 		}
 		var stdout, stderr bytes.Buffer
-		if code := run(t.Context(), []string{"goal", "--from-file", record}, &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), weekBeforeMinutes) || !strings.Contains(stdout.String(), windowMinutes) {
+		if code := run(t.Context(), []string{"goal", "--actions-config", "testdata/staging/actions.json", "--main-record-workflow", ".github/workflows/ci-main-record.yaml", "--from-file", record}, &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), weekBeforeMinutes) || !strings.Contains(stdout.String(), windowMinutes) {
 			t.Fatalf("replay exit %d: %s%s; want each week's figure from the recorded file", code, &stdout, &stderr)
 		}
 	})
@@ -437,7 +440,7 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 			t.Fatalf("an unknown main ref: exit %d: %s; want exit 3 naming origin/nothing", g.code, g.report())
 		}
 		var stdout, stderr bytes.Buffer
-		if code := run(t.Context(), []string{"goal", "--from-file", noRef}, &stdout, &stderr); code != 3 || !strings.Contains(stderr.String(), "origin/nothing cannot be read") {
+		if code := run(t.Context(), []string{"goal", "--actions-config", "testdata/staging/actions.json", "--main-record-workflow", ".github/workflows/ci-main-record.yaml", "--from-file", noRef}, &stdout, &stderr); code != 3 || !strings.Contains(stderr.String(), "origin/nothing cannot be read") {
 			t.Fatalf("its replay: exit %d: %s%s; want the same UNKNOWN", code, &stdout, &stderr)
 		}
 	})
@@ -593,4 +596,67 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 				g.code, err, tokenRuns(), g.expired, goalTokenValue.Match(recorded), g.report())
 		}
 	})
+}
+
+// A live run for a second operator: another repository, another branch and another merge bot.
+// The record must carry the settings its flags named, and the history it reads must be the ref
+// the branch names, not a ref the checker holds.
+func TestGoalLiveRecordsTheConfiguredBranchAndBot(t *testing.T) {
+	const branch, bot = "release/stable", "widget-delivery[bot]"
+	from := time.Date(2026, 12, 9, 5, 0, 0, 0, time.UTC)
+	dir := goalGitRepoOn(t, branch, []struct {
+		subject string
+		at      time.Time
+	}{{"the repository's start (#1)", from.Add(-30 * 24 * time.Hour)}, {"work (#2)", from.Add(time.Hour)}})
+	t.Setenv("BUILD_WORKSPACE_DIRECTORY", dir)
+	refused := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, `{"message":"Forbidden"}`, http.StatusForbidden)
+	}))
+	defer refused.Close()
+	t.Setenv("DISPATCH_URL", refused.URL)
+	base := []string{"goal", "--actions-config", "testdata/staging/actions.json", "--main-record-workflow", ".github/workflows/ci-main-record.yaml",
+		"--repo", "acme/widgets", "--from", from.Format(time.RFC3339), "--days", "2", "--github-api", refused.URL}
+	record := filepath.Join(t.TempDir(), "goal.json")
+	minutes := filepath.Join(t.TempDir(), "job-minutes.json")
+	if err := os.WriteFile(minutes, []byte(`{"repo":"acme/widgets","windows":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const fixtureToken = "fixture-token"
+	base = append(base, "--job-minutes-file", minutes, "--github-token-command", "printf "+fixtureToken)
+	var stdout, stderr bytes.Buffer
+	code := run(t.Context(), append(slices.Clone(base), "--branch", branch, "--bot-login", bot, "--record", record), &stdout, &stderr)
+	if code != 3 || strings.Contains(stdout.String(), "PASS") {
+		t.Fatalf("exit %d: %s%s; want exit 3, the stand-in refusing every GitHub read", code, &stdout, &stderr)
+	}
+	m := recordedJSON(t, record)
+	if m["job_minutes_file"] != minutes || m["job_minutes"] == nil {
+		t.Errorf("live recording omitted the path %q or its captured data: job_minutes_file=%v, job_minutes=%v",
+			minutes, m["job_minutes_file"], m["job_minutes"])
+	}
+	recordBytes, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(recordBytes, []byte(fixtureToken)) {
+		t.Error("live recording contains the credential command or its output")
+	}
+	history, _ := m["main_history"].(map[string]any)
+	if m["branch"] != branch || m["bot_login"] != bot || history == nil || history["ref"] != "origin/"+branch {
+		t.Fatalf("the record holds branch %v, bot %v and history %v; want %s, %s and the ref origin/%s its flags named",
+			m["branch"], m["bot_login"], m["main_history"], branch, bot, branch)
+	}
+	for _, tc := range []struct {
+		name, want string
+		extra      []string
+	}{
+		{name: "no branch", want: "--branch", extra: []string{"--bot-login", bot}},
+		{name: "no bot login", want: "--bot-login", extra: []string{"--branch", branch}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			if code := run(t.Context(), append(slices.Clone(base), tc.extra...), &stdout, &stderr); code != 2 || !strings.Contains(stderr.String(), tc.want) {
+				t.Fatalf("exit %d: %s%s; want exit 2 naming %s", code, &stdout, &stderr, tc.want)
+			}
+		})
+	}
 }

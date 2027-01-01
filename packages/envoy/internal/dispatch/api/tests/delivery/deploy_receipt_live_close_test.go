@@ -56,71 +56,66 @@ func (r *receiptRig) closeDecision(t *testing.T, issue string) string {
 
 func TestARowThatIsNotCurrentChangesNoLiveResultAndNoCloseDecision(t *testing.T) {
 	t.Parallel()
-	for _, version := range deployVersions {
-		t.Run(version, func(t *testing.T) {
-			t.Parallel()
-			rig, issue := newLiveReceiptRig(t)
-			applied := appliedHoursAgo(6)
-			proved := receiptBody(receiptProgram, apitest.AfterMergeC1, "live-current", applied)
-			current := rig.post(version, receiptSession, proved, http.StatusCreated)
-			if current.OrderOutcome != "current" {
-				t.Fatalf("the receipt of the running build answered %s, want current", current.OrderOutcome)
-			}
-			pass := testserver.RecordAfterMerge(t, rig.Handler, issue, "live", "tester", "pass", apitest.AfterMergeC1)
-			basis := apitest.ObservedDeploy{Program: receiptProgram, Commit: apitest.AfterMergeC1, DeployedAt: current.DeployedAt}
-			apitest.RequireLiveDecision(t, "the receipt-backed build's live result",
-				apitest.ReadLiveCheck(t, rig.Handler, issue, ""), "yes", "", apitest.AfterMergeC1, &basis)
-			decided := rig.closeDecision(t, issue)
-			confirmed, err := issuekit.Of(rig.Served.Server).ReadCloseChecks(t.Context(), issue, nil, false)
-			if err != nil || confirmed == nil || confirmed.Refusal != nil {
-				t.Fatalf("the close of %s read %+v, %v; want a close that confirms", issue, confirmed, err)
-			}
-			snapshot := core.CloseDeploysForTest(confirmed, receiptRepo).Deploys
-			if len(snapshot) != 1 || snapshot[0].ID != current.ID {
-				t.Fatalf("the close snapshot holds %+v, want deploy %d alone", snapshot, current.ID)
-			}
-			unchanged := func(what string) {
-				t.Helper()
-				read := apitest.ReadLiveCheck(t, rig.Handler, issue, "")
-				apitest.RequireLiveDecision(t, "after "+what+", the live result", read, "yes", "", apitest.AfterMergeC1, &basis)
-				apitest.RequireNotCounted(t, read, pass, "")
-				if _, err := issuekit.Of(rig.Served.Server).ConfirmCloseCheckRead(t.Context(), rig.Database.Pool, issue, confirmed); err != nil {
-					t.Fatalf("after %s, the close no longer confirms on deploy %d: %v", what, current.ID, err)
-				}
-				if now := rig.closeDecision(t, issue); now != decided {
-					t.Fatalf("after %s, the close decision is %s, want %s", what, now, decided)
-				}
-			}
-			unchanged("the receipt-backed build")
-
-			earlier := receiptBody(receiptProgram, apitest.AfterMergeC2, "live-earlier", applied.Add(-time.Hour))
-			tied := receiptBody(receiptProgram, apitest.AfterMergeC2, "live-tied", applied)
-			legacy := apitest.DeployBody(receiptProgram, apitest.AfterMergeC2)
-			legacy["repo"] = receiptRepo
-			legacy["deployed_at"] = applied.Add(time.Hour).Format(time.RFC3339Nano)
-			for _, post := range []struct {
-				what    string
-				body    map[string]any
-				status  int
-				outcome string
-			}{
-				{"a receipt that completed earlier", earlier, http.StatusCreated, "superseded"},
-				{"a receipt at the same stored microsecond", tied, http.StatusCreated, "same_clock"},
-				{"a five-field post at a pair that holds a receipt", legacy, http.StatusCreated, "order_unresolved"},
-				{"a retry of the earlier receipt", earlier, http.StatusOK, "superseded"},
-				{"a retry of the tied receipt", tied, http.StatusOK, "same_clock"},
-				{"a retry of the five-field post", legacy, http.StatusCreated, "order_unresolved"},
-				{"a retry of the receipt-backed build", proved, http.StatusOK, "current"},
-			} {
-				if answer := rig.post(version, receiptSession, post.body, post.status); answer.OrderOutcome != post.outcome {
-					t.Fatalf("%s answered %s, want %s", post.what, answer.OrderOutcome, post.outcome)
-				}
-				unchanged(post.what)
-			}
-
-			testserver.WantClosed(t, apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues/"+issue+"/close", map[string]any{
-				"request_id": uuid.NewString(), "expected_revision": apitest.ReadMarkedIssueState(t, rig.Database, issue).LastSeq,
-			}, "alice"), core.CloseOutcomeClosedForTest)
-		})
+	rig, issue := newLiveReceiptRig(t)
+	applied := appliedHoursAgo(6)
+	proved := receiptBody(receiptProgram, apitest.AfterMergeC1, "live-current", applied)
+	current := rig.post(receiptSession, proved, http.StatusCreated)
+	if current.OrderOutcome != "current" {
+		t.Fatalf("the receipt of the running build answered %s, want current", current.OrderOutcome)
 	}
+	pass := testserver.RecordAfterMerge(t, rig.Handler, issue, "live", "tester", "pass", apitest.AfterMergeC1)
+	basis := apitest.ObservedDeploy{Program: receiptProgram, Commit: apitest.AfterMergeC1, DeployedAt: current.DeployedAt}
+	apitest.RequireLiveDecision(t, "the receipt-backed build's live result",
+		apitest.ReadLiveCheck(t, rig.Handler, issue, ""), "yes", "", apitest.AfterMergeC1, &basis)
+	decided := rig.closeDecision(t, issue)
+	confirmed, err := issuekit.Of(rig.Served.Server).ReadCloseChecks(t.Context(), issue, nil, false)
+	if err != nil || confirmed == nil || confirmed.Refusal != nil {
+		t.Fatalf("the close of %s read %+v, %v; want a close that confirms", issue, confirmed, err)
+	}
+	snapshot := core.CloseDeploysForTest(confirmed, receiptRepo).Deploys
+	if len(snapshot) != 1 || snapshot[0].ID != current.ID {
+		t.Fatalf("the close snapshot holds %+v, want deploy %d alone", snapshot, current.ID)
+	}
+	unchanged := func(what string) {
+		t.Helper()
+		read := apitest.ReadLiveCheck(t, rig.Handler, issue, "")
+		apitest.RequireLiveDecision(t, "after "+what+", the live result", read, "yes", "", apitest.AfterMergeC1, &basis)
+		apitest.RequireNotCounted(t, read, pass, "")
+		if _, err := issuekit.Of(rig.Served.Server).ConfirmCloseCheckRead(t.Context(), rig.Database.Pool, issue, confirmed); err != nil {
+			t.Fatalf("after %s, the close no longer confirms on deploy %d: %v", what, current.ID, err)
+		}
+		if now := rig.closeDecision(t, issue); now != decided {
+			t.Fatalf("after %s, the close decision is %s, want %s", what, now, decided)
+		}
+	}
+	unchanged("the receipt-backed build")
+
+	earlier := receiptBody(receiptProgram, apitest.AfterMergeC2, "live-earlier", applied.Add(-time.Hour))
+	tied := receiptBody(receiptProgram, apitest.AfterMergeC2, "live-tied", applied)
+	legacy := apitest.DeployBody(receiptProgram, apitest.AfterMergeC2)
+	legacy["repo"] = receiptRepo
+	legacy["deployed_at"] = applied.Add(time.Hour).Format(time.RFC3339Nano)
+	for _, post := range []struct {
+		what    string
+		body    map[string]any
+		status  int
+		outcome string
+	}{
+		{"a receipt that completed earlier", earlier, http.StatusCreated, "superseded"},
+		{"a receipt at the same stored microsecond", tied, http.StatusCreated, "same_clock"},
+		{"a five-field post at a pair that holds a receipt", legacy, http.StatusCreated, "order_unresolved"},
+		{"a retry of the earlier receipt", earlier, http.StatusOK, "superseded"},
+		{"a retry of the tied receipt", tied, http.StatusOK, "same_clock"},
+		{"a retry of the five-field post", legacy, http.StatusCreated, "order_unresolved"},
+		{"a retry of the receipt-backed build", proved, http.StatusOK, "current"},
+	} {
+		if answer := rig.post(receiptSession, post.body, post.status); answer.OrderOutcome != post.outcome {
+			t.Fatalf("%s answered %s, want %s", post.what, answer.OrderOutcome, post.outcome)
+		}
+		unchanged(post.what)
+	}
+
+	testserver.WantClosed(t, apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues/"+issue+"/close", map[string]any{
+		"request_id": uuid.NewString(), "expected_revision": apitest.ReadMarkedIssueState(t, rig.Database, issue).LastSeq,
+	}, "alice"), core.CloseOutcomeClosedForTest)
 }

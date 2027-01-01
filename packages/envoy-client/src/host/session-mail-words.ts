@@ -1,9 +1,9 @@
 import type { SessionMailPageGap, SessionTopicGap } from "@legion/contracts/envoy-native";
 import { inboundTimestamp as at } from "../delivery";
-import type { RoleName, RoleNotice } from "../native/host";
+import type { CiWithoutText, RoleName, RoleNotice } from "../native/host";
 import type { SessionMailNotice } from "../native/session-state";
 import type { MissingSince, ReplacedAnswer } from "./records-native";
-import type { CiWithoutText, SessionItem, SessionNews, SessionWord } from "./session-mail";
+import type { SessionItem, SessionNews, SessionWord } from "./session-mail";
 
 export const RECORD_LOST =
   "This session's record of the messages that it handled was lost. A message can come again, and then says so. Commands from before do not run.";
@@ -41,6 +41,8 @@ const NOT_BROUGHT: Readonly<Record<string, string>> = {
     "messages outside this session's projects (another public project, teams, meetings, a Slack channel)",
   ci_events: "the CI events of a repository",
   direct_mail: "messages addressed to one session, to a role or to Envoy itself",
+  not_stored:
+    "any message, because Envoy stores none under a name that it matches. Agents publish under notifications.team.<name>, which a session gets only if it works for a full member",
 };
 
 type SignInDiffers = NonNullable<

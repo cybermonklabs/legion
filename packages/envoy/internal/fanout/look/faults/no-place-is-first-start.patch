@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/fanout/look/look.go b/packages/envoy/internal/fanout/look/look.go
+--- a/packages/envoy/internal/fanout/look/look.go
++++ b/packages/envoy/internal/fanout/look/look.go
+@@ -193,8 +193,8 @@
+ 	if err != nil {
+ 		return Start{}, err
+ 	}
+-	hadPlace, err := entries.AnyEntry(ctx)
+-	if err != nil {
++	hadPlace := false
++	if _, err := entries.AnyEntry(ctx); err != nil {
+ 		return Start{}, err
+ 	}
+ 	if hadPlace || before.Last <= l.cfg.Backlog {
