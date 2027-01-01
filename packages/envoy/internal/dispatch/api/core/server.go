@@ -248,7 +248,7 @@ type Deps struct {
 	BodyDrainClock clock.Clock
 	// PollClock is what the server's polls and the retries of its background reads wait on: the
 	// event feed head's waits and the bound they run to (eventFeedHead), and the delivery hub's
-	// waits before it reads where the change log or the event log stands again (untilRead). The
+	// waits before it reads where the event log stands again (untilSeeded). The
 	// event stream relay's waits run on the relay's own clock
 	// (events.EventStreamRelay). Nil is clock.Real(), as a deployment leaves it; only a test sets
 	// another, a clocktest fake it moves to each wait armed on it. It is not Clock, so a test that
@@ -306,8 +306,7 @@ type Deps struct {
 	// and the slow-write hook's delay (slowedByTestHook). It runs the related-item check's meaning
 	// deadline (relatedMeaningAllowance) and cross-project grace (crossProjectGrace), its record
 	// and retry bounds (relatedRecordTimeout, relatedRecordRetryTimeout), the bound on embedQuery
-	// (searchEmbedTimeout), a hedged search's hedge and its keyword read's deadline
-	// (runHedgedMeaningSearch), and the near-copy gate and record bounds (DuplicateGate,
+	// (searchEmbedTimeout), and the near-copy gate and record bounds (DuplicateGate,
 	// nearCopyRecordTimeout). Every bound this package puts on a listener lookup runs on it, as
 	// the listener client's own window does. POST /api/v2/deploys judges a deploy's deployed_at,
 	// and stamps a deploy that names none, at Clock's now (recordDeploy), and each route that takes an
@@ -441,13 +440,9 @@ func DetachedFrom(ctx context.Context) context.Context {
 }
 
 func OnContextEnd(ctx context.Context, callback func()) func() {
-	return JoinedCallback(func(run func()) func() bool { return context.AfterFunc(ctx, run) }, callback)
-}
-
-func JoinedCallback(schedule func(run func()) (stop func() bool), callback func()) func() {
 	var running duty.Work
 	running.Begin(1)
-	stop := schedule(func() {
+	stop := context.AfterFunc(ctx, func() {
 		defer running.Done()
 		callback()
 	})
@@ -1717,10 +1712,10 @@ func encodeJSONLine(out io.Writer, body any) error {
 type ErrorBody = refusalform.ErrorBody
 
 // writeError is the error writer of both API versions: it answers code in the refusal form of the
-// request's route (requestRefusalForm), with its v1 name and status on a /api/v1 route and its v2
-// ones on a /api/v2 route, as {code, error} or as the problem the route declares. A code the
-// version does not answer - the zero Code, a code of the other version alone, or AnswerNotKept,
-// whose status is the call's (writeErrorAt) - is the server's own mistake, answered 500 INTERNAL
+// request's route (RequestRefusalForm), with its v1 name and status on a /api/v1 route and its v2
+// ones on a /api/v2 route, as {code, error} or as a problem. A code the
+// version does not answer - the zero Code, a code of the other version alone, or a code whose
+// status is the call's (writeErrorAt) - is the server's own mistake, answered 500 INTERNAL
 // with the site that wrote it logged (apirefusal.RenderCode). So a v2-only code written on a
 // /api/v1 route answers 500: a handler or helper both versions share must never return or write a
 // v2-only code (one /api/v1 alone answers likewise on /api/v2); a refusal only /api/v2 gives is
@@ -1733,7 +1728,7 @@ func WriteError(w http.ResponseWriter, r *http.Request, code apicode.Code, messa
 	apirefusal.Write(w, r, RequestRefusalForm(r), code, message)
 }
 
-// writeErrorAt is writeError for the code whose status is the call's (apicode.AnswerNotKept,
+// writeErrorAt is writeError for a code whose status is the call's (apicode.AnswerNotKept takes
 // the status of the first answer a keyed write could not keep): it answers that code at status,
 // and any other code as writeError answers a code the version does not answer.
 func writeErrorAt(w http.ResponseWriter, r *http.Request, code apicode.Code, status int, message string) {
@@ -1786,7 +1781,11 @@ func (s *Server) AppendCausingEvent(ctx context.Context, tx pgx.Tx, event model.
 // stores nothing, and loses no tree by it: such an event carries a text its own write already
 // stored.
 func (s *Server) Publish(ctx context.Context, committed ...model.Event) {
-	s.PublishUnnamed(ctx, committed...)
+	s.PublishAt(ctx, time.Time{}, committed...)
+}
+
+func (s *Server) PublishAt(ctx context.Context, at time.Time, committed ...model.Event) {
+	s.publishUnnamedAt(ctx, at, committed)
 	events.ObserveCommitted(ctx, committed...)
 }
 
@@ -1794,16 +1793,18 @@ func (s *Server) Publish(ctx context.Context, committed ...model.Event) {
 // lists neither their ids nor whom they reach. A reply publishes so the receipt of the attempt it
 // answers, since its answer names whom the reply itself reaches.
 func (s *Server) PublishUnnamed(ctx context.Context, committed ...model.Event) {
-	for _, event := range committed {
-		s.Deps.Events.Publish(event)
-	}
+	s.publishUnnamedAt(ctx, time.Time{}, committed)
+}
+
+func (s *Server) publishUnnamedAt(ctx context.Context, at time.Time, committed []model.Event) {
+	s.Deps.Events.PublishAt(at, committed...)
 	s.StoreEventDisplayTrees(ctx, committed)
 }
 
 // PublishFirst has ledger publish the events of a write before the write gives its owner back
 // (docs.Ledger.AfterPublish).
 func (s *Server) PublishFirst(ctx context.Context, ledger *docs.Ledger, written ...*model.Event) {
-	ledger.AfterPublish(func() { s.Publish(ctx, AppendedEvents(written...)...) })
+	ledger.AfterPublish(func() { s.PublishAt(ctx, ledger.CommittedAt(), AppendedEvents(written...)...) })
 }
 
 // clock is the clock the server's timers run on and the write of a deploy and every route that judges

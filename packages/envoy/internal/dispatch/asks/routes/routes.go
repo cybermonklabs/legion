@@ -73,9 +73,7 @@ type Kit interface {
 	// SignedIn returns the canonical login of a person who has signed in, and refuses any other.
 	SignedIn(ctx context.Context, login string) (string, error)
 
-	// Wrote publishes the events of a committed write, and stores the display trees of the texts
-	// that it gave an ask.
-	Wrote(ctx context.Context, askID string, texts []string, events ...model.Event)
+	Wrote(ctx context.Context, askID string, texts []string, committed time.Time, events ...model.Event)
 	// Trees reads the display trees of an answer, or none where wanted is false.
 	Trees(ctx context.Context, wanted bool) *texttrees.Reader
 	// Offer starts the search for what is related to a question that the caller is about to ask. offered

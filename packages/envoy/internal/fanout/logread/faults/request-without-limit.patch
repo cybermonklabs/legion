@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/logread/log.go b/packages/envoy/internal/fanout/logread/log.go
 --- a/packages/envoy/internal/fanout/logread/log.go
 +++ b/packages/envoy/internal/fanout/logread/log.go
-@@ -387,14 +387,7 @@
+@@ -441,14 +441,7 @@
  }
  
  func ask[T any](ctx context.Context, r *Reader, request func(context.Context) (T, error), again func(context.Context, *nats.Conn, *nats.Msg) (*nats.Msg, error), subject string, data []byte, parse func(*nats.Msg) (T, error)) (T, error) {

@@ -143,7 +143,10 @@ func TestAReadThatWasSentHoldsTheOthersWhereItEndsInAReconnect(t *testing.T) {
 
 func TestAReadByNumberThatHeardARefusalIsNotSentAgain(t *testing.T) {
 	t.Parallel()
-	client, requests := readsInHand(t)
+	relayed, requests := readsInHandAt(t)
+	hold := testnats.StartReplyHold(t, relayed)
+	client := serverClient(t, hold.URL())
+	flush := hold.HoldFlush(storedMessageAPI)
 	dials := make(chan struct{}, 8)
 	dialIn := func(context.Context) { dials <- struct{}{} }
 	client.definiteDialIn.Store(&dialIn)
@@ -152,6 +155,7 @@ func TestAReadByNumberThatHeardARefusalIsNotSentAgain(t *testing.T) {
 	if number := askedNumber(t, request); number != 1 {
 		t.Fatalf("the read asked for %d, want 1", number)
 	}
+	testwait.Receive(t, "the flush after the read's publish to be withheld", flush.Withheld())
 	hearPublishRefusal(client.Connection(), permissionsViolationOf(storedMessageAPI))
 	testwait.Quiet(t, "a second copy of the read by number", requests, 3*time.Second,
 		"a read by number is sent once, since the server can still work on the first copy that the refusal may not be about")

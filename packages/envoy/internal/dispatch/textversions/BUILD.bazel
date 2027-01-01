@@ -53,6 +53,7 @@ go_test(
     srcs = [
         "ask_scope_payload_test.go",
         "bodies_test.go",
+        "both_kinds_test.go",
         "corrections_test.go",
         "ends_test.go",
         "entries_test.go",
@@ -103,6 +104,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/textversions/filltest/passloop",
         "//packages/envoy/internal/dispatch/textversions/textversionstest",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/explaintest",

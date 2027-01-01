@@ -10,7 +10,7 @@
         "kind": "turn",
         "conversation": "7a0c1b52-6a0e-4a86-8d5c-1f0c6d1f3e11",
         "message": "01JG5XWQ0V7T1N3H8Y2M4K6P9R",
-        "blocks": [{ "type": "text", "text": "A task waits for you.\nRun `dispatch start-task`." }]
+        "blocks": [{ "type": "text", "text": "A task waits for you.\nRun `dispatch task start`." }]
       }
     },
     {
@@ -169,12 +169,6 @@
       "reader": "Request",
       "is": "AgentRequest",
       "line": { "v": 1, "id": "r-8", "kind": "agent" }
-    },
-    {
-      "name": "may I start",
-      "reader": "Request",
-      "is": "StartTaskRequest",
-      "line": { "v": 1, "id": "r-9", "kind": "start-task" }
     },
     {
       "name": "I have saved a wait",
@@ -345,26 +339,7 @@
       "line": { "id": "r-7", "state": "refused", "code": "version", "supported": [1] }
     },
     {
-      "name": "an agent with a task of another issue than its own",
-      "reader": "AgentAnswer",
-      "is": "AgentIdentity",
-      "line": {
-        "id": "r-8",
-        "state": "ok",
-        "issue": "LEGION-208",
-        "role": "implementer",
-        "session": "f2a7a0a4-6c55-4f0e-8a3a-0f3b9f0e2d61",
-        "task_issue": "LEGION-311",
-        "task_key": "build-api",
-        "team_run": "5e6f7a8b-9c0d-4e1f-a2b3-c4d5e6f7a8b9",
-        "attempt": "3f1c0c9e-3d1d-4f35-9f63-7f1a5a1b2c3d",
-        "launch": 2,
-        "binding_id": "c1d2e3f4-0516-4728-8394-a5b6c7d8e9f0",
-        "saved": "/work/.legion/saved"
-      }
-    },
-    {
-      "name": "an agent between two tasks",
+      "name": "an agent of an issue",
       "reader": "AgentAnswer",
       "is": "AgentIdentity",
       "line": {
@@ -395,58 +370,6 @@
       "line": { "id": "r-8", "state": "refused", "code": "version", "supported": [1] }
     },
     {
-      "name": "the agent may start its task",
-      "reader": "StartTaskAnswer",
-      "is": "MayStart",
-      "line": {
-        "id": "r-9",
-        "state": "may-start",
-        "issue": "LEGION-311",
-        "task": "build-api",
-        "attempt": "3f1c0c9e-3d1d-4f35-9f63-7f1a5a1b2c3d",
-        "launch": 2,
-        "binding_id": "c1d2e3f4-0516-4728-8394-a5b6c7d8e9f0"
-      }
-    },
-    {
-      "name": "the agent may start, and an earlier launch left a report and a wait that do not count",
-      "reader": "StartTaskAnswer",
-      "is": "MayStart",
-      "line": {
-        "id": "r-9",
-        "state": "may-start",
-        "issue": "LEGION-311",
-        "task": "build-api",
-        "attempt": "3f1c0c9e-3d1d-4f35-9f63-7f1a5a1b2c3d",
-        "launch": 2,
-        "binding_id": "c1d2e3f4-0516-4728-8394-a5b6c7d8e9f0",
-        "earlier_report": "/legion/saved/8e6bf817-2eff-481a-a548-19e2b661c673.json",
-        "earlier_wait": "/legion/saved/0b9f3c0e-52f5-4f0b-8f5a-2d8f6a3b7c10.json"
-      }
-    },
-    {
-      "name": "the agent has nothing to do now",
-      "reader": "StartTaskAnswer",
-      "is": "MustWait",
-      "line": {
-        "id": "r-9",
-        "state": "wait",
-        "reason": "The project is paused. You get a message when your task can start."
-      }
-    },
-    {
-      "name": "no task waits",
-      "reader": "StartTaskAnswer",
-      "is": "NoTask",
-      "line": { "id": "r-9", "state": "none" }
-    },
-    {
-      "name": "may I start, in a version that the launcher does not know",
-      "reader": "StartTaskAnswer",
-      "is": "VersionRefused",
-      "line": { "id": "r-9", "state": "refused", "code": "version", "supported": [1] }
-    },
-    {
       "name": "the launcher has read the saved wait",
       "reader": "DeclareWaitAnswer",
       "is": "WaitSaved",
@@ -463,6 +386,50 @@
       "reader": "DeclareWaitAnswer",
       "is": "VersionRefused",
       "line": { "id": "r-10", "state": "refused", "code": "version", "supported": [1] }
+    },
+    {
+      "name": "the agent has started a task of another issue than its own",
+      "reader": "TaskState",
+      "is": "TaskStarted",
+      "line": {
+        "state": "started",
+        "issue": "LEGION-311",
+        "task_key": "build-api",
+        "attempt": "3f1c0c9e-3d1d-4f35-9f63-7f1a5a1b2c3d",
+        "launch": 2,
+        "binding_id": "c1d2e3f4-0516-4728-8394-a5b6c7d8e9f0",
+        "team_run": "5e6f7a8b-9c0d-4e1f-a2b3-c4d5e6f7a8b9",
+        "session": "f2a7a0a4-6c55-4f0e-8a3a-0f3b9f0e2d61",
+        "at": "2026-12-28T06:52:42.318Z"
+      }
+    },
+    {
+      "name": "Dispatch did not answer the start",
+      "reader": "TaskState",
+      "is": "TaskFailed",
+      "line": {
+        "state": "failed",
+        "reason": "Dispatch did not answer for 90 seconds.",
+        "session": "f2a7a0a4-6c55-4f0e-8a3a-0f3b9f0e2d61",
+        "at": "2026-12-28T06:52:42.318Z"
+      }
+    },
+    {
+      "name": "the launch was taken from the agent",
+      "reader": "TaskState",
+      "is": "TaskFailed",
+      "line": {
+        "state": "failed",
+        "reason": "The plan cancelled this task.",
+        "issue": "LEGION-311",
+        "task_key": "build-api",
+        "attempt": "3f1c0c9e-3d1d-4f35-9f63-7f1a5a1b2c3d",
+        "launch": 2,
+        "binding_id": "c1d2e3f4-0516-4728-8394-a5b6c7d8e9f0",
+        "team_run": "5e6f7a8b-9c0d-4e1f-a2b3-c4d5e6f7a8b9",
+        "session": "f2a7a0a4-6c55-4f0e-8a3a-0f3b9f0e2d61",
+        "at": "2026-12-28T06:52:42.318Z"
+      }
     },
     {
       "name": "the file of a report",
@@ -851,35 +818,32 @@
       "line": { "id": "r-5", "state": "open", "conversation": "c", "cwd": "/", "turn": null }
     },
     {
-      "name": "may-start with no launch, so the task could be read for an older one",
-      "reader": "StartTaskAnswer",
-      "line": { "id": "r-9", "state": "may-start", "issue": "LEGION-208", "task": "build-api" }
-    },
-    {
-      "name": "may-start with a launch that is not from 1",
-      "reader": "StartTaskAnswer",
+      "name": "a started task without its launch",
+      "reader": "TaskState",
       "line": {
-        "id": "r-9",
-        "state": "may-start",
-        "issue": "LEGION-208",
-        "task": "build-api",
+        "state": "started",
+        "issue": "LEGION-311",
+        "task_key": "build-api",
         "attempt": "a",
-        "launch": 0,
-        "binding_id": "b"
+        "binding_id": "b",
+        "team_run": "t",
+        "session": "s",
+        "at": "2026-12-28T06:52:42.318Z"
       }
     },
     {
-      "name": "a launch that is not from 1",
-      "reader": "AgentAnswer",
+      "name": "a started task with a launch that is not from 1",
+      "reader": "TaskState",
       "line": {
-        "id": "r-8",
-        "state": "ok",
-        "role": "tester",
-        "session": "s",
+        "state": "started",
+        "issue": "LEGION-311",
+        "task_key": "build-api",
         "attempt": "a",
         "launch": 0,
         "binding_id": "b",
-        "saved": "/s"
+        "team_run": "t",
+        "session": "s",
+        "at": "2026-12-28T06:52:42.318Z"
       }
     },
     {

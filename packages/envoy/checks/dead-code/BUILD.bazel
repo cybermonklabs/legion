@@ -10,40 +10,21 @@ _PENDING = [
     "internal/dispatch/access",
     "internal/dispatch/rank",
     # keep: dead-only-legion
-    "internal/dispatch/lanerepair",
     "internal/dispatch/legion",
-    "internal/dispatch/legion/statetoken",
-    "internal/dispatch/processes",
     "internal/dispatch/roles",
     "internal/dispatch/rolesend",
     # keep: dead-only-search
-    "internal/dispatch/asof",
-    "internal/dispatch/embed",
-    "internal/dispatch/evals/independent",
     "internal/dispatch/graphstore",
-    "internal/dispatch/prioritystore",
-    "internal/dispatch/searchorigin",
-    "internal/dispatch/specform/ste",
-    "internal/dispatch/specgraph",
-    "internal/dispatch/telemetry",
     "internal/dispatch/text",
-    "internal/dispatch/text/mentions",
     "internal/dispatch/versions",
     # keep: dead-only-platform
     "internal/dispatch/asks",
     "internal/dispatch/envoy",
-    "internal/dispatch/goingplan",
-    "internal/dispatch/goingtools",
     "internal/dispatch/subjectnames",
     # keep: delivery
     "internal/dispatch/delivery",
     # keep: embedqueue
-    "internal/dispatch/embedqueue",
-    "internal/dispatch/textversions",
     # keep: outbox
-    "internal/dispatch/cievents",
-    "internal/dispatch/cireconcile",
-    "internal/dispatch/outbox",
     # keep: store
     "internal/dispatch/store",
     "internal/dispatch/store/advisorystore",
@@ -54,8 +35,6 @@ _PENDING = [
     # keep: mergewindow
     "internal/dispatch/mergebot",
     # keep: server-command
-    "cmd/dispatch",
-    "internal/dispatch/routes",
     # keep: api
     # keep: what only the capability check called; the next changes delete it, so do not edit it unless it stops the build
     "internal/dispatch/api/core",
@@ -73,6 +52,7 @@ _PROGRAMS = [
     "cmd/merge-groups",
     "cmd/merge-window",
     "cmd/merge-window-replay",
+    "cmd/outbox-oldest-sampler",
     "cmd/spec-check",
     "internal/dispatch/evals/independent/cmd",
     "internal/dispatch/store/cmd/sqlfunctions",

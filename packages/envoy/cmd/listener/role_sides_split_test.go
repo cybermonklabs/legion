@@ -52,9 +52,17 @@ type splitHub struct {
 
 func startSplitHub(t *testing.T, services ...string) *splitHub {
 	t.Helper()
+	return startSplitHubWithout(t, func(string) bool { return false }, services...)
+}
+
+func startSplitHubWithout(t *testing.T, missing func(subject string) bool, services ...string) *splitHub {
+	t.Helper()
 	layout, err := natslayout.Declared(natslayout.StepContainment, natslayout.Inputs{})
 	if err != nil {
 		t.Fatal(err)
+	}
+	for i := range layout.Accounts {
+		layout.Accounts[i].ServiceImports = slices.DeleteFunc(layout.Accounts[i].ServiceImports, func(imported natslayout.ServiceImport) bool { return missing(imported.Subject) })
 	}
 	keys, seeds, users := testnats.NewCalloutKeys(t), map[string]string{}, map[string]string{}
 	for _, store := range layout.StoreAccounts() {
@@ -216,20 +224,25 @@ func splitRig(t *testing.T, hub *splitHub) *sidesRig {
 	rig := &sidesRig{
 		privateRig: newPrivateRigWith(t, privateRigOptions{url: url}), serviceLogs: &logtest.Buffer{}, admin: hub.adminOf("KV_" + bus.RoleGroupsBucket),
 	}
-	settings := map[string]string{bus.ServiceTokenFileEnvVar: hub.tokens[splitListener], bus.AllowRemoteEnvVar: "1"}
-	client, err := bus.Connect([]string{hub.url}, bustest.Answered(t, bus.WithEnvironment(func(name string) (string, bool) {
+	watched := rig.harness.client
+	rig.harness.client = hub.signIn(t)
+	rig.followSides(t)
+	rig.harness.client = watched
+	return rig
+}
+
+func (h *splitHub) signIn(t *testing.T) *bus.Client {
+	t.Helper()
+	settings := map[string]string{bus.ServiceTokenFileEnvVar: h.tokens[splitListener], bus.AllowRemoteEnvVar: "1"}
+	client, err := bus.Connect([]string{h.url}, bustest.Answered(t, bus.WithEnvironment(func(name string) (string, bool) {
 		value, set := settings[name]
 		return value, set
 	}))...)
 	if err != nil {
-		t.Fatalf("sign in as the listener: %v\n%s", err, hub.logs)
+		t.Fatalf("sign in as the listener: %v\n%s", err, h.logs)
 	}
 	t.Cleanup(client.Close)
-	watched := rig.harness.client
-	rig.harness.client = client
-	rig.followSides(t)
-	rig.harness.client = watched
-	return rig
+	return client
 }
 
 func (h *splitHub) serveRoles(t *testing.T, logs *logtest.Buffer) {

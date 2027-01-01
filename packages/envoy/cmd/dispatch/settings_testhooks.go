@@ -33,7 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-const testSettingsTaken = true
+func refusedTestSettings([]string) []string { return nil }
 
 type bootTestSettings struct {
 	BlockIndexTestWake        bool
@@ -41,6 +41,8 @@ type bootTestSettings struct {
 	ExtraLeaseCaller          string
 	MigrateTestRetryBudget    time.Duration
 	DeliveryShortHolds        bool
+	IntakeTakeDeadline        clock.Deadline
+	CIRepairPassLimit         time.Duration
 	DeliveryStandbyReports    bool
 	CIOverdueAfter            time.Duration
 	SafeDeleteHooks           *safedeletehooks.Switches
@@ -501,6 +503,17 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		testHookBool(env, setting.name, setting.target)
 	}
 	return boot
+}
+
+func aroundRUMConfig(env settingValues, localFixture bool, config *routes.RUMConfig) (*routes.RUMConfig, error) {
+	override, err := rumIntakeOverride(env, localFixture)
+	if err != nil {
+		return nil, err
+	}
+	if config != nil && override.Host != "" {
+		config.IntakeOrigin = override
+	}
+	return config, nil
 }
 
 func rumIntakeOverride(env settingValues, localFixture bool) (url.URL, error) {

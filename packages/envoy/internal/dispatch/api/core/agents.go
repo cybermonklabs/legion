@@ -18,9 +18,23 @@ import (
 
 type AgentResponse struct {
 	envoy.Session
-	OpenAsks     int     `json:"open_asks"`
-	LastActivity *string `json:"last_activity"`
+	OpenAsks     int           `json:"open_asks"`
+	LastActivity *string       `json:"last_activity"`
+	HeldMessages *HeldMessages `json:"held_messages,omitempty"`
 }
+
+// HeldMessages is what a session reported it holds because its own message records do not answer
+// (PATCH /api/v2/agents/{session_id}): how many, and why. A count of 0 holds nothing and has no
+// reason.
+type HeldMessages struct {
+	Count  int    `json:"count" required:"true" minimum:"0"`
+	Reason string `json:"reason,omitempty" closedset:"held_reason,v1"`
+}
+
+// SessionHeldText tells the reader of a list of sessions what HeldMessages adds to each row.
+const SessionHeldText = "held_messages: {count, reason}, the number of messages the session holds because its own " +
+	"message records do not answer, and why, as the session last reported them (PATCH " +
+	"/api/v2/agents/{session_id}); left out while it holds none, and while the session is not live."
 
 // AnsweredRoster returns the listener's answer with every session, whoever asks, or answers the request
 // with why there is none. Its callers leave out the sessions that the caller of r may not see.

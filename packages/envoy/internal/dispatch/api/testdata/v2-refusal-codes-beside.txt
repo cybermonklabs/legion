@@ -199,3 +199,6 @@ STEP_OTHER_ISSUE
 TARGET_AMBIGUOUS
 THREAD_ROOTLESS
 WORKFLOW_NOT_SHOWN
+
+# The request did not arrive whole: the same request can succeed when it is sent again.
+REQUEST_BODY_UNREADABLE

@@ -1,10 +1,9 @@
 import { afterEach, beforeEach, expect, jest, test } from "bun:test";
+import type { DispatchEvent } from "@legion/contracts";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
-
 import { ApiError } from "./client";
 import { eventRefreshTargets } from "./event-refresh";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries, trackQueryFetches } from "./query-refresh";
-import type { DispatchEvent } from "./types";
 
 beforeEach(() => {
   jest.useFakeTimers();

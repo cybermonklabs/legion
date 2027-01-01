@@ -295,6 +295,22 @@ harness_test(
 
 # keep
 harness_test(
+    name = "ci_rerun_failures_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "ci_rerun_failures_test",
+    ],
+    data = [
+        ".github/scripts/ci-rerun-failures.py",
+        ".github/scripts/ci_rerun_failures_test.py",
+    ],
+    tags = ["block-network"],
+)
+
+# keep
+harness_test(
     name = "ci_failed_targets_test",
     size = "small",
     src = ".github/scripts/ci-failed-targets.test.sh",
@@ -397,6 +413,23 @@ tool_harness_test(
         ".github/scripts/ci-package-parts.py",
         ".github/scripts/ci-required.py",
         ".github/scripts/ci_package_parts_test.py",
+    ],
+    tags = ["block-network"],
+    tools = ["git"],
+)
+
+# keep
+tool_harness_test(
+    name = "train_medium_pr_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "train_medium_pr_test",
+    ],
+    data = [
+        ".github/scripts/train-medium-pr.py",
+        ".github/scripts/train_medium_pr_test.py",
     ],
     tags = ["block-network"],
     tools = ["git"],
@@ -586,7 +619,10 @@ tool_harness_test(
     ],
     data = [".github/scripts/ci_concurrency_test.py"] + glob([".github/workflows/*.y*ml"]),
     tags = ["block-network"],
-    tools = ["pyyaml"],
+    tools = [
+        "jq",
+        "pyyaml",
+    ],
 )
 
 # keep
@@ -1183,7 +1219,6 @@ filegroup(
     srcs = [
         "AGENTS.md",
         "CONTRIBUTING.md",
-        "docs/kubernetes.md",
         "docs/testing.md",
     ] + glob([
         "docs/kubernetes/*.md",

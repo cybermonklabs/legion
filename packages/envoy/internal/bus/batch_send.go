@@ -274,7 +274,7 @@ func (b *batchSend) commit(msg *nats.Msg) error {
 func (b *batchSend) store(stored int) {
 	b.outcome.Stored = max(b.outcome.Stored, stored)
 	if covered := min(b.outcome.Stored, len(b.answers)); covered > b.covered {
-		b.w.answers.cover(b.answers[b.covered:covered])
+		b.w.answers.cover(b.answers[b.covered:covered], b.w.client.windowClock.Now())
 		b.covered = covered
 	}
 }

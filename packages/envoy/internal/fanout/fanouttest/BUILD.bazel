@@ -1,6 +1,7 @@
 load("@rules_go//go:def.bzl", "go_test_binary")  # keep
 load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
+load("//bazel/go:test_pipeline.bzl", "part_of")  # keep
 
 # gazelle:build_tags natslive
 
@@ -195,6 +196,7 @@ go_test_part(
     ],
     deadline = 60,
     gotags = ["natslive"],
+    tags = part_of("fanouttest_natslive_test"),
     target_compatible_with = ["@platforms//os:linux"],
 )
 

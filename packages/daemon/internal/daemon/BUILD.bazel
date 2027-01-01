@@ -607,7 +607,7 @@ go_srcs(
     name = "test_go_srcs",
     testonly = True,
     visibility = ["//packages/pi-legion:__pkg__"],
-    deps = [":daemon_test"],
+    deps = [":daemon_test_shard_1"],
 )
 
 # keep

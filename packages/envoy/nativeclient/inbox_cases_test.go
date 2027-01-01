@@ -21,6 +21,7 @@ func inboxForCase(t *testing.T, slots int) *inbox {
 	b := newInbox(me, limits)
 	b.connect(boxStart)
 	b.opens(1, listNumber{logOne, 1})
+	b.isSignedIn = true
 	b.next(boxStart)
 	return b
 }
@@ -3226,8 +3227,8 @@ func TestInbox_RD3_APageOfAFullRecordHasItsGapsAlone(t *testing.T) {
 				t.Errorf("the reading is %+v, %d, %d after the page, want %+v, %d, %d as before it", w.b.number, w.b.reading, w.b.reach, number, reading, reach)
 			}
 			w.saysKey(gapKey(g.GapID), boxHandled)
-			if first && (w.receipt != nil || w.b.isReadToTheEnd()) {
-				t.Fatalf("before the first page the receipt %+v goes, or the record counts as read to its end %t", w.receipt, w.b.isReadToTheEnd())
+			if first && (w.receipt == nil || len(w.receipt.Places) != 0 || len(w.receipt.Gaps) != 1 || w.b.isReadToTheEnd()) {
+				t.Fatalf("before the first page the receipt is %+v, or the record counts as read to its end %t, want the gap alone", w.receipt, w.b.isReadToTheEnd())
 			}
 			w.after(7*time.Second - time.Nanosecond)
 			if w.mail != nil {

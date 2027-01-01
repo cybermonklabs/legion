@@ -87,7 +87,7 @@ Each `package-part` job that passes also publishes `ci-report-part-<attempt>-<pa
 It holds the same `part.json` and, for a nonempty list, a `bep.json` with only the events and fields that `.github/scripts/ci-package-results.py` reads.
 That `bep.json` has no command-line event, and of Bazel's options it keeps only the commit metadata and whether a target file was given.
 The `ci` job saves its own selection as `required-targets.txt` in `bazel-bep` and checks it against the parts from that attempt.
-To retry, choose **Re-run all jobs** so that every part reports for the same attempt.
+When retrying a split run, choose **Re-run all jobs** so that every part reports for the same attempt.
 For a push to `main`, each `main-cache` job publishes the record of its part of the targets as `bazel-bep-<part>`.
 In the `selection` artifact, `parts/` names each part's targets.
 Its `run.env` names the comparison base as `LEGION_BASE_SHA`, the start of the selection as `LEGION_SELECTION_BASE_SHA`, the attempt of `select` that published it as `LEGION_SELECTION_ATTEMPT`, and the parts as `LEGION_PARTS`.
@@ -164,6 +164,8 @@ When a test needs only a few rows of `.github/ci-tools.yaml`, it can declare a `
 Changing an unrelated row can still make bazel-diff select the test, but Bazel can reuse its result if the excerpt and other inputs are unchanged.
 The fixed system path and `LEGION_PLATFORM` identify permitted host programs for cacheable host tests.
 Declared tools enter the key through their runfiles.
+
+See [the rerun behavior in the contributing guide](../../CONTRIBUTING.md#pull-requests-and-merging) for how `ci` reads earlier attempts and handles interrupted results.
 
 To rerun particular targets from the checked-out commit without using cached test results:
 

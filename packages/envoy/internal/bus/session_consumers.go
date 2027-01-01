@@ -810,16 +810,11 @@ func keepFailed(startSeq uint64, err error) (SessionConsumerStart, recreateCause
 
 func (s *SessionConsumers) requeueUnacked(ctx context.Context, name string, config jetstream.ConsumerConfig) (updateAnswer, error) {
 	short, hooks := config, s.requeueHooksNow()
-	if !hooks.faulted() {
-		short.AckWait = requeueAckWait
-	}
+	short.AckWait = hooks.afterShortAckWait(requeueAckWait, config.AckWait)
 	shortened, err := s.sendUpdate(ctx, name, short)
-	waits := err == nil && shortened.info.NumWaiting == 0
-	if waits || errors.Is(err, jetstream.ErrConsumerDoesNotExist) {
-		held, holdErr := hooks.held(ctx)
-		if err = cmp.Or(holdErr, err); waits && !held {
-			err = clock.Real().Sleep(ctx, requeueWait)
-		}
+	err = hooks.afterShortUpdate(ctx, err)
+	if err == nil && shortened.info.NumWaiting == 0 {
+		err = hooks.aroundWait(ctx, func() error { return clock.Real().Sleep(ctx, requeueWait) })()
 	}
 	restore, cancel := clock.WithShownTimeout(s.client.ownClock(), context.WithoutCancel(ctx), SessionConsumerCallTimeout)
 	defer cancel()

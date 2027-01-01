@@ -80,9 +80,7 @@ func (st *settlement) commitVersion(ctx context.Context) settleOutcome {
 	}
 	st.finishSlots()
 	st.letClose()
-	for _, event := range st.published {
-		s.events.Publish(event)
-	}
+	s.events.PublishAt(ledger.committedAt, st.published...)
 	st.reconciliation.logWritten(s, room)
 	for _, copy := range st.reconciliation.owedCopies {
 		s.scheduleSettle(copy)
@@ -160,10 +158,7 @@ func (st *settlement) queueVersion(ctx context.Context) (bool, error) {
 		if writeErr != nil {
 			return false, writeErr
 		}
-		if err := deleteCapturedPendingAuthors(ctx, tx, room, st.credit.capture); err != nil {
-			return false, err
-		}
-		if err := s.settleSeams.afterVersionWrite(room); err != nil {
+		if err := s.serviceSeams.runAfterSettleVersionWrite(room, deleteCapturedPendingAuthors(ctx, tx, room, st.credit.capture)); err != nil {
 			return false, err
 		}
 		if err := s.settledEditNotice(ctx, tx, room, st.issueClosed, result.version.Number, st.credit.authors, st.credit.capture.latest); err != nil {

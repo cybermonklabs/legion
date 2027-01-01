@@ -19,6 +19,12 @@ import (
 // readsInHand connects a client whose reads by number reach the test in the server's place.
 func readsInHand(t *testing.T, options ...ConnectOption) (*Client, <-chan *nats.Msg) {
 	t.Helper()
+	url, requests := readsInHandAt(t)
+	return serverClient(t, url, options...), requests
+}
+
+func readsInHandAt(t *testing.T) (string, <-chan *nats.Msg) {
+	t.Helper()
 	const standIn = "test.reads-by-number"
 	url := testnats.URL(t)
 	conn := testnats.Connect(t, url)
@@ -31,7 +37,7 @@ func readsInHand(t *testing.T, options ...ConnectOption) (*Client, <-chan *nats.
 	}
 	relay := testnats.StartUnansweredRelayOn(t, url, storedMessageAPI)
 	relay.Misdirect(0, math.MaxInt, standIn)
-	return serverClient(t, relay.URL(), options...), requests
+	return relay.URL(), requests
 }
 
 func askedNumber(t *testing.T, request *nats.Msg) uint64 {

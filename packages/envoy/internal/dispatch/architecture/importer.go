@@ -573,9 +573,10 @@ func (i *Importer) project(
 	if err := tx.Commit(ctx); err != nil {
 		return model.ArchitectureSource{}, fmt.Errorf("commit architecture import: %w", err)
 	}
+	committed := i.events.CommitReturned()
 	logStoredCIChecksMap(mapWrite, mapMoved, mapAdded)
 	if changed {
-		i.events.Publish(event)
+		i.events.PublishAt(committed, event)
 		flight.eventID = event.ID
 	}
 	i.storeComponentTrees(ctx, source.Project, parsed)
@@ -734,9 +735,10 @@ func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failu
 	if err := tx.Commit(ctx); err != nil {
 		return model.ArchitectureSource{}, fmt.Errorf("commit architecture failure record: %w", err)
 	}
+	committed := i.events.CommitReturned()
 	logStoredCIChecksMap(mapWrite, mapMoved, mapAdded)
 	if changed {
-		i.events.Publish(event)
+		i.events.PublishAt(committed, event)
 		flight.eventID = event.ID
 	}
 	return updated, nil

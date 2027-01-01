@@ -297,8 +297,8 @@ func blockRefCarries(fromKind, alias string) string {
 // would reach writes that arm's kinds as tuples too. A child that moves another relation into the
 // store adds its kinds here, so the arm and the announcement read one list; a relation the view
 // answers from the tuples alone goes into graphstore's pointerRules instead: a pointer there
-// alone, which storeArmPointers (graph.go) reads from graphstore.PointerKinds, and a placement
-// there and then in storeArmPlacements (graph.go). A kind with no pointer
+// alone, which storeArmPointers (edge_statement.go) reads from graphstore.PointerKinds, and a placement
+// there and then in storeArmPlacements (edge_statement.go). A kind with no pointer
 // rule, such as changed_by_run, goes into storeArmPointers itself.
 //
 // The announcement names a kind alone, and part_of in it is no claim about every part_of the store

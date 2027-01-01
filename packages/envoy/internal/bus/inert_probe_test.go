@@ -881,3 +881,50 @@ func TestADefiniteCallWhoseAnswerIsInHandAtTheEndOfItsBudgetKeepsWhatItsConnecti
 		}
 	}
 }
+
+func TestADefiniteCallKeepsTheDenialInHandWhenItsBudgetEndsAfterARefusal(t *testing.T) {
+	t.Parallel()
+	const wait, rounds = 10 * time.Second, 32
+	const stream = "DEFINITE_DENIAL_IN_HAND"
+	refused := jsAPI("STREAM.INFO", stream)
+	client := connectRefused(t, probedGrant(refused))
+	var end context.CancelFunc
+	var reading *atomic.Bool
+	var inHand, waiting bool
+	selecting := func(ctx context.Context, queued func() bool) {
+		for !queued() && ctx.Err() == nil {
+			time.Sleep(time.Millisecond)
+		}
+		if ctx.Err() == nil {
+			inHand, waiting = true, reading.Load()
+			end()
+		}
+		<-ctx.Done()
+	}
+	client.definiteRefusedSelect.Store(&selecting)
+	for round := range rounds {
+		ctx, cancel := context.WithTimeout(t.Context(), wait)
+		read := new(atomic.Bool)
+		end, reading, inHand, waiting = cancel, read, false, false
+		_, err := answeredDefinitely(ctx, client, (*nats.StreamInfo)(nil), probeUncertainty(refused), func(ctx context.Context, nc *nats.Conn) (*nats.StreamInfo, error) {
+			js, err := jetStreamOn(nc, 0)
+			if err != nil {
+				return nil, err
+			}
+			read.Store(true)
+			info, err := js.StreamInfo(stream, nats.Context(ctx))
+			read.Store(false)
+			return info, err
+		})
+		cancel()
+		if !inHand {
+			t.Fatalf("round %d: the flush after the refusal of %s queued no verdict before the budget ended, so the round held no denial in hand", round, refused)
+		}
+		if !waiting {
+			t.Fatalf("round %d: the typed read of %s was not waiting for its reply when the budget ended, so the round tested no call that waits", round, stream)
+		}
+		if !errors.Is(err, ErrPublishDenied) || errors.Is(err, ErrPublishUncertain) || !strings.Contains(err.Error(), `denied the publish to "`+refused+`"`) {
+			t.Fatalf("round %d: a definite call whose denial of %s was in hand when its budget ended answered %v, want ErrPublishDenied naming it", round, refused, err)
+		}
+	}
+}

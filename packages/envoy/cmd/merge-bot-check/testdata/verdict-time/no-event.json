@@ -1,6 +1,8 @@
 {
   "repo": "acme/widgets",
   "day": "2026-12-07",
+  "branch": "main",
+  "merge_bot_app_id": 5341240,
   "decisions": [],
   "label_writes": [],
   "design_gate_changes": [],
