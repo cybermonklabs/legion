@@ -232,9 +232,7 @@ func (st *settlement) run() (settleStep, settleOutcome) {
 
 func lockSettlementFence(ctx context.Context, tx pgx.Tx, artifactID string) error {
 	return write(ctx, tx, func(b *store.WriteBatch) error {
-		b.QueueLockWait(fmt.Sprintf("take the revision fence of document %s", artifactID), `
-		select 1 from document_block_versions where artifact_id = $1 for no key update
-	`, artifactID)
+		b.QueueLockWait(fmt.Sprintf("take the revision fence of document %s", artifactID), refs.RevisionFenceLock, artifactID)
 		return nil
 	})
 }
@@ -248,8 +246,13 @@ func (st *settlement) take(mayLoad bool) (settleStep, settleOutcome) {
 	if s.srv.GetDoc(room) == nil {
 		state.mu.Lock()
 		state.settleWarming++
+		reopens := state.opened
 		s.unlockState(room, state)
 		warmCtx := withOwnerVerified(st.parent)
+		// The document closed with this settlement still due. A first load by a write stays open for the writes after it.
+		if reopens {
+			warmCtx = withSettlementLoad(warmCtx)
+		}
 		if shuttingDown {
 			warmCtx = withShutdownLoad(warmCtx)
 		}

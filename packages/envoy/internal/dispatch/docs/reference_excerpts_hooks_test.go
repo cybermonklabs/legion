@@ -104,6 +104,35 @@ func observeExcerptLoop(t *testing.T, service *Service) <-chan excerptWait {
 	return waits
 }
 
+func TestAFailedWalkForStaleExcerptsIsMadeAgainWithoutAWake(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	createDocument(t, database, "# First")
+	fake := clocktest.New(time.Date(2026, time.December, 1, 9, 0, 0, 0, time.UTC))
+	deps := testServiceDeps(database)
+	deps.Clock = fake
+	service := newSeamService(t, deps)
+	rename := func(from, to string) {
+		t.Helper()
+		if _, err := database.Pool.Exec(t.Context(), `alter table `+from+` rename to `+to); err != nil {
+			t.Fatalf("rename %s, which the walk alone reads, to %s: %v", from, to, err)
+		}
+	}
+	rename("artifacts", "artifacts_away")
+	waits := observeExcerptLoop(t, service)
+	retry := fake.Now().Add(referenceExcerptSchedule.retryBase)
+	failed := testwait.Receive(t, "the wait after the failed walk", waits)
+	rename("artifacts_away", "artifacts")
+	if !failed.armed || !failed.at.Equal(retry) {
+		t.Fatalf("after a failed walk the excerpt loop waits at %+v, want its next try at %v", failed, retry)
+	}
+	requireDueAt(t, fake, "the next try of the walk", retry)
+	fake.Advance(time.Nanosecond)
+	if done := testwait.Receive(t, "the wait after the walk's next try", waits); done.armed {
+		t.Errorf("after a walk that ended the excerpt loop waits at %+v, want no remaining work", done)
+	}
+}
+
 func TestADocumentTheExcerptReconciliationCannotDeferIsTriedAgain(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)

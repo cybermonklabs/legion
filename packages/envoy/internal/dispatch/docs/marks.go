@@ -29,10 +29,11 @@ const (
 )
 
 type MarkSpec struct {
-	Kind  MarkKind
-	ID    string
-	By    model.Actor
-	Attrs *pmdoc.MarkAttrs
+	Kind       MarkKind
+	ID         string
+	By         model.Actor
+	Attrs      *pmdoc.MarkAttrs
+	BlockRange *model.AnchorBlockRange
 }
 
 type MarkReply struct {
@@ -87,6 +88,26 @@ func (m MarkSpec) pmMark() pmdoc.Mark {
 	return pmdoc.Mark{Type: string(m.Kind), Attrs: pmdoc.MarkAttrs{Core: core}}
 }
 
+func (s *Service) VerifyQuoteSnapshot(ctx context.Context, artifactID string, encoded []byte) error {
+	ctx = commentMarkOperation(ctx)
+	stale := fmt.Errorf("%w: the document changed. Select the text again to quote it", ErrAnchorOrphaned)
+	expected, err := crdt.DecodeSnapshot(encoded)
+	if err != nil {
+		return stale
+	}
+	if err := s.JoinWrite(ctx, artifactID); err != nil {
+		return err
+	}
+	doc, err := s.joinRead(ctx, artifactID)
+	if err != nil {
+		return err
+	}
+	if !crdt.EqualSnapshots(expected, crdt.CaptureSnapshot(doc)) {
+		return stale
+	}
+	return nil
+}
+
 // Anchored is what an anchor stores of a mark. VerifyMark's answer also names, for JoinMark, the room that it read the mark
 // in, and no room where it read the store.
 type Anchored struct {
@@ -108,12 +129,23 @@ func (s *Service) MarkQuote(ctx context.Context, artifactID string, mark MarkSpe
 			return err
 		}
 		tree := valid.Node()
-		if err := checkReviewedDocument(ctx, cmp.Or(asRead, tree)); err != nil {
+		if err := checkReviewedDocument(ctx, cmp.Or(asRead, tree), ""); err != nil {
 			return err
 		}
 
 		var markErr error
 		transact(func(txn *crdt.Transaction) {
+			if selected := mark.BlockRange; selected != nil {
+				r, err := valid.BlockQuoteRange(selected.BlockID, selected.From, selected.To, selected.Quote)
+				if errors.Is(err, pmdoc.ErrTargetNotFound) {
+					markErr = fmt.Errorf("%w: the selected text changed. Select it again to comment", ErrAnchorOrphaned)
+				} else if err != nil {
+					markErr = err
+				} else if err := pmdoc.MarkRange(txn, fragment, r, mark.pmMark()); err != nil {
+					markErr = documentSchemaError(err)
+				}
+				return
+			}
 			_, markErr = markQuoteInTxn(txn, fragment, tree, quote, occurrence, nil, mark)
 		})
 		return markErr

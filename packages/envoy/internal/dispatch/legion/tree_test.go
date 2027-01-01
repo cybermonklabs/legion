@@ -15,6 +15,7 @@ func TestTreeRootWalksWhileTheIssueAboveIsLegions(t *testing.T) {
 		"ACME-12": {Parent: "ACME-11", Legion: true},
 		"ACME-9":  {Parent: "ACME-404", Legion: true},
 		"ACME-20": {Tree: "ACME-1", Legion: true},
+		"ACME-21": {Tree: "ACME-1", Parent: "ACME-10", Legion: true},
 	}
 	lookup := func(key string) (TreeNode, bool) {
 		node, known := population[key]
@@ -28,6 +29,7 @@ func TestTreeRootWalksWhileTheIssueAboveIsLegions(t *testing.T) {
 		{"ACME-12", "ACME-12"},
 		{"ACME-9", "ACME-9"},
 		{"ACME-20", "ACME-1"},
+		{"ACME-21", "ACME-1"},
 		{"ACME-404", "ACME-404"},
 	} {
 		if root := TreeRoot(want.key, lookup); root != want.root {

@@ -35,6 +35,8 @@ export class SavedListJudge {
   readonly #restoring = new Set<string>();
   readonly #unproved = new Map<string, number>();
   #untold: readonly string[] = [];
+  /** @internal The topics that a list after a move has brought without a word. A later answer can still say that they are of the old path. */
+  readonly #silent = new Set<string>();
   #tries: readonly ListCall[] = [];
   /** @internal The wishes that a start found: a try from before it can have carried each of them. */
   readonly #ofBefore = new Set<string>();
@@ -112,6 +114,10 @@ export class SavedListJudge {
     return this.#known?.topics.includes(topic) === true;
   }
 
+  isSilent(topic: string): boolean {
+    return this.#silent.has(topic);
+  }
+
   comesBack(topic: string, isUnknown: boolean): void {
     if (isUnknown || this.#restoring.has(topic)) return;
     if (this.#wishes.newest(topic)?.kind !== "follow") return;
@@ -159,6 +165,13 @@ export class SavedListJudge {
             list.topics.includes(topic) !== had.has(topic) &&
             this.#wishes.newest(topic) === undefined
         );
+    const { moved, added, restored } = this.#due;
+    const hasWord = (topic: string): boolean =>
+      [moved, added, restored].some((told) => told.has(topic)) ||
+      this.#wishes.newest(topic)?.kind === "follow";
+    if (!this.#isCompared && list.came_by !== undefined)
+      for (const topic of list.topics)
+        if (!this.has(topic) && !hasWord(topic)) this.#silent.add(topic);
     this.#gone = undefined;
     this.#known = {
       ...heldAs(list),
@@ -254,7 +267,10 @@ export class SavedListJudge {
   }
 
   saved(back: readonly string[]): void {
-    for (const topic of back) this.#restoring.delete(topic);
+    for (const topic of back) {
+      this.#restoring.delete(topic);
+      this.#silent.delete(topic);
+    }
   }
 
   agrees(

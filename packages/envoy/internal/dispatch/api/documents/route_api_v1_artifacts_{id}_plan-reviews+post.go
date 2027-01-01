@@ -22,8 +22,8 @@ var RoutePostV1ArtifactsIdPlanReviews = core.DeclareRoute(core.RouteDecl{
 		"range returns 400 INVALID_REVIEW. A carried review keeps the original kind. If an eligible later " +
 		"version restores the approved text, its carried approval is still of kind plan_review, not a " +
 		"person's review.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).createArtifactPlanReview(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).createArtifactPlanReview(arg0, arg1)
 	},
 	Successor:  core.SuccessorIs(http.MethodPost, "/artifacts/{id}/plan-reviews"),
 	WriteClass: core.ScopeProjectForAPI,

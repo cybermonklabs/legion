@@ -1,5 +1,5 @@
 // Package nativeclient lets a Go program take part in Envoy as an agent's session does: it stays
-// present, holds roles, gets their mail over NATS and confirms it.
+// present, holds roles, gets their mail and the session's own over NATS and confirms it.
 //
 // # The parts
 //
@@ -14,6 +14,10 @@
 // copy. Nothing is stored here. After a restart the mailbox says what is unread, and the host's own record
 // says what it has handled. Only a role that the host has heard is lost waits for the host to ask for it
 // again.
+//
+// The session's own mail has one loop more, where Config.Mail asks for it. It says what the session follows,
+// takes each message from the text that comes live or from a page, and confirms with one number how far all is
+// handled. The host stores what the session has to know after a restart, and gives it back in Config.Mail.
 //
 // The library shows nothing, stores nothing for its host, and does not choose between the listener's path
 // and the native one.
@@ -37,20 +41,43 @@
 //     the number. It keeps a refusal for good too, and the same item gets the same answer when it comes
 //     again.
 //   - It returns from Give and from Tell at once. While it does not, the role gets nothing more, and hears
-//     no word either, and End and Close wait for it. While
+//     no word either, and Stop, End and Close wait for it. While
 //     Config.Presence does not return, no heartbeat goes out, and the session soon looks gone.
 //   - It forgets the number that answers gave it when it starts a new Session, which counts from 0.
 //   - It answers a gap that it has shown before with Handled, and so a message that cannot be read.
 //   - It keeps the last word of each role itself. The last Claim of a role is answered with a word of its own, also
 //     where the session holds the role already, so a second WordHeld is no new hold: RoleStatus.HeldSince tells that.
-//   - It gives End the time at which its program has to be gone as a deadline. Without one the session
+//   - It gives Stop and End the time at which its program has to be gone as a deadline. Without one the session
 //     takes its own bound.
+//   - Where its program goes on in a new session, as at a /clear, it ends the old one only once the new one has had
+//     a word on each role that it moves, or after 5 seconds. As soon as the old session no longer counts as live, a
+//     claim of any other session gets the role, also without force.
 //   - Once it hears WordLost or WordNotAllowed it shows no more of the role's mail, and answers NotNow for
 //     what it has not shown.
+//   - For the session's own mail it stores each SessionNews in one write, and hands on every change that it
+//     stored before that write before it answers it. A message that it knows it answers as it did before, also
+//     where it comes under another number. It signs in anew once it hears WordRightsWanted. It calls Stop where
+//     its program ends and the session goes on later, and End only where the session is over for good.
 //   - It names the native path for an agent only in a build whose library carries both parts of session
 //     mail. The second part is the mail of a replaced session, a project that is taken away, CI events that
 //     come as references, and the move. For a role's agent the library has to carry role mail as well. This
-//     package carries role mail, and neither part of session mail yet.
+//     package carries role mail and the first part of session mail, and not the second.
+//
+// # What a host stores for the session's own mail
+//
+// Each step is one durable write, and SessionMail gives back at the next start what these writes have left:
+//
+//   - The agent follows a topic or ends it. The host stores the TopicChange and then hands it on. The change stays
+//     until a Save names it in Answered.
+//   - A Save names a topic in TakenOff, with another reason than "changed_elsewhere". The same write strikes every
+//     waiting follow of the topic with WasFollowed, also one that the host has not handed on yet. The other follows
+//     of the topic and its ends stay. From then on WholeList leaves the topic out, unless a follow of it without
+//     WasFollowed waits, and a new follow of it has no WasFollowed.
+//   - A Save brings ListWasAsked: the service has no list of the session. If the session then calls WholeList, the
+//     host stores each topic as a change without an answer before it answers. The mark stays, over every restart
+//     between, until a Save brings ListAskIsOver.
+//
+// # Who may import this package
 //
 // The package's Bazel target names each package that may import it. A program enters that list only with a
 // build that carries the commit it is made from (buildversion.commit), since operators find a program by

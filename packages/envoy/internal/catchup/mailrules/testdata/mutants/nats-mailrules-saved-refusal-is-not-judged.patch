@@ -1,0 +1,14 @@
+# nats-mailrules-saved-refusal-is-not-judged: a number that a refusal has saved is refused although its copy has ended or may not be seen any more.
+# package: ./internal/catchup/mailrules/
+# must fail: TestASavedRefusalIsJudgedByItsCopyAgain
+--- a/packages/envoy/internal/catchup/mailrules/refusal.go
++++ b/packages/envoy/internal/catchup/mailrules/refusal.go
+@@ -62,7 +62,7 @@
+ 	if f.CopyState == "unread" && at < 0 {
+ 		return RefusalDecision{Status: "read"}
+ 	}
+-	if f.CopyState == "unread" {
++	if at >= 0 {
+ 		return RefusalDecision{Status: "reserved", Notice: f.Reservations[at].Notice, Reservations: slices.Clone(f.Reservations)}
+ 	}
+ 	if f.CopyState == "ended" {

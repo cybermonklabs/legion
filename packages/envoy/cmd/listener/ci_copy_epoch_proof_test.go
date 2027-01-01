@@ -122,7 +122,7 @@ func testCICopyEpochAnswer(t *testing.T, row ciCopyEpochAnswer) {
 	unreadable.Store(true)
 	client := startSessionStandIn(t, rig.url, follower, answerDone)
 	rig.subscribe(t, consumerRegistration(follower, "resume", contracts.LegacyAgentSubject(follower), kind))
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	frames := client.receive(t, 2)
 	if frames[0].seq != receiptSeq || frames[0].item.EventID != receipt.EventID || frames[1].seq != fenceSeq {
 		t.Fatalf("UNKNOWN: the reference reached the session before the message behind it, so its exact GET did not answer not-found: %+v", frames)

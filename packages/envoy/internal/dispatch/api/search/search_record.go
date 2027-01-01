@@ -78,8 +78,11 @@ func (rec *searchRouteRecord) finish() {
 	if status == 0 {
 		status = http.StatusOK
 	}
-	if accesslog.MarkedClosedByClient(rec.request.Context()) {
+	switch {
+	case accesslog.MarkedClosedByClient(rec.request.Context()):
 		status = accesslog.StatusClientClosed
+	case accesslog.EndedByReadDeadline(rec.request.Context()):
+		status = http.StatusServiceUnavailable
 	}
 	trace.HttpStatus = &status
 	searchkit.Of(rec.server).StoreSearchRecord(rec.request.Context(), trace)
