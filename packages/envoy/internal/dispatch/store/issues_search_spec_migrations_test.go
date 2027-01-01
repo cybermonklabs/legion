@@ -92,6 +92,9 @@ func TestIssuesSearchSpecMigrationReindexesTheIssuesStoredBeforeIt(t *testing.T)
 		t.Fatalf("apply the issue-spec search migrations: %v", err)
 	}
 
+	if _, err := store.Pool.Exec(ctx, `update issues set search = issue_search_vector(key, title, '') where key = $1`, key); err != nil {
+		t.Fatalf("leave the migrated issue indexed without its spec: %v", err)
+	}
 	if !matchesIssue(t, ctx, store, key, "Tyrrhenian") {
 		t.Error("the re-index did not give the issue the words of its primary document")
 	}
