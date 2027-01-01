@@ -150,8 +150,23 @@ type Grant = natsgrant.Permissions
 func Placements(step string) []Placement { return slices.Clone(loaded().placements[step]) }
 
 // Families are the rows of the protected family table.
-func Families() []Family {
-	families := slices.Clone(loaded().families)
+func Families() []Family { return cloneFamilies(loaded().families) }
+
+// FamiliesAt are the rows that step is judged by: those of Families, and at NativeStep also the rows and the
+// exceptions that hold there alone.
+func FamiliesAt(step string) []Family {
+	families := Families()
+	if step != NativeStep {
+		return families
+	}
+	for index, family := range families {
+		families[index].Except = append(family.Except, loaded().nativeExcept[family.Pattern]...)
+	}
+	return append(families, cloneFamilies(loaded().nativeFamilies)...)
+}
+
+func cloneFamilies(rows []Family) []Family {
+	families := slices.Clone(rows)
 	for index, family := range families {
 		families[index].Writers = slices.Clone(family.Writers)
 		families[index].Except = slices.Clone(family.Except)
@@ -225,6 +240,8 @@ type reviewedData struct {
 	placements      map[string][]Placement
 	families        []Family
 	native          NativeLayout
+	nativeFamilies  []Family
+	nativeExcept    map[string][]string
 	closed          []string
 	legionLanes     []string
 	routeExclusions []string
@@ -329,6 +346,8 @@ var identities = []string{
 	IdentityRoleMove, IdentitySessionMove, IdentityTopology,
 }
 
+var classes = []Class{ClassNeverJoins, ClassMayJoin, ClassNoCrossing}
+
 func decodeFamilies(raw []byte, into *reviewedData) error {
 	var rows []familyRow
 	if err := decodeStrict(raw, &rows); err != nil {
@@ -342,7 +361,7 @@ func decodeFamilies(raw []byte, into *reviewedData) error {
 		if slices.ContainsFunc(into.families, func(f Family) bool { return f.Pattern == row.Pattern }) {
 			return fmt.Errorf("the family %s has two rows", row.Pattern)
 		}
-		if !slices.Contains([]Class{ClassNeverJoins, ClassMayJoin, ClassNoCrossing}, row.Class) {
+		if !slices.Contains(classes, row.Class) {
 			return fmt.Errorf("the family %s has the class %q, which is none of the three", row.Pattern, row.Class)
 		}
 		if err := knownOnce(row.Writers); err != nil {

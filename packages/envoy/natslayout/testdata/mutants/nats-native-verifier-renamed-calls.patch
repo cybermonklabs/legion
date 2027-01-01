@@ -1,0 +1,14 @@
+# nats-native-verifier-renamed-calls: a call on a store may cross under another name.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefusesEachHoleAtNative/a-call-under-another-name
+# must fail: TestTheVerifierRefusesEachHoleAtNative/a-service-under-a-calls-name
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -65,7 +65,6 @@
+ 	rightWithoutCrossing,
+ 	crossingWithoutRight,
+ 	exactCrossing,
+-	serverCallAlias,
+ 	callerShared,
+ 	writesAndAnswers,
+ 	sessionServerCall,

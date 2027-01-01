@@ -2436,6 +2436,7 @@ A step needs `authCallout`, since it places every client the callout admits.
 A step refuses a `clickHouse` user, naming `accountLayout`, the step and the user's index (`users[<i>]`), never its name: the step would write it into `CLIENTS`, where its subscription of every reply inbox would receive every other client's replies, so at a step the event store's reader connects through the auth service, which places it.
 A step also refuses, naming the user, a static user whose publish rules admit catch-up's session subjects, `envoy.catchup.v1.*.session.>`, which only a session's own native user, outside `CLIENTS`, may publish on.
 So before the first hold, a `permissions` user that publishes `>` needs a deny of these subjects beside the four denies every hub requires; a hub with no step asks for no such deny.
+`native` is a third step, for servers that start with it ([The layout of new servers](#the-layout-of-new-servers)); what the rest of this section says of a step is about the other two.
 
 Every store sits in `JETSTREAM` at the first hold, and the containment cut moves each into its store account; `envoy_merge_state` and `envoy_private_projects` move into `CISTATE` beside `envoy_ci_state`, and `envoy_consumer_repairs`, the claims of a session consumer's repair, into `STORE` beside `envoy_session_consumers`, where `CLIENTS` imports its key writes and calls but no create of its stream.
 From `CISTATE`, `CLIENTS` imports the private-projects bucket's key writes, which Dispatch makes, the `STREAM.INFO` and `STREAM.MSG.GET` calls of each listing of it, and the create and delete of the consumer that a listing makes where the stream's leader cannot read a key.
@@ -2508,6 +2509,56 @@ At the containment step the verifier judges `natslayout/reviewed`'s cut writer s
 From the first step on, each change of the file rolls the pods ([A file with accounts comes by a restart](#a-file-with-accounts-comes-by-a-restart)).
 `envoy-infra step-read` runs first in each step's apply (`envoy-infra barrier-read` and `step-read`).
 A `gcp:NatsHub` has no `accountLayout`: no layout step and no barrier capture runs on a VM hub.
+
+#### The layout of new servers
+
+`accountLayout: native` is for a hub of its own, with new servers that hold the mail of sessions and roles, the role stores, fan-out's state, and the session records.
+The notification stream and the listeners stay on the servers with one of the other layouts.
+Never set it on a hub that has stores: nats-server keeps a stream under the name of its account, so a store in another account would not be found.
+
+Everybody connects through the auth service, whose user is the one user of the file, in nats-server's global account.
+The render refuses each other user, a right of that user beyond the auth service's own, and `accountLayoutEdgeMachines`.
+The servers carry the tag `envoy-layout-native`, and an auth service whose release does not carry that layout refuses each sign-in there with `layout_unknown`.
+
+Four accounts have stores, and no program stands in them:
+
+| Account | Stores |
+| --- | --- |
+| `MAILBOXES` | `ENVOY_MAILBOXES`, `ENVOY_ROLE_MAILBOXES_0` to `ENVOY_ROLE_MAILBOXES_3` |
+| `ROLELEASES` | `KV_envoy_role_leases` |
+| `ROLESUCCESSION` | `KV_envoy_role_succession` |
+| `STORE` | `KV_envoy_fanout`, `KV_envoy_fanout_liveness`, `KV_envoy_session_records`, `KV_envoy_role_outcomes` |
+
+Role mail stands in the four numbered streams alone.
+The role service's storage login can store mail in them there, and it cannot read or clear it yet: `natsgrant.RoleStorage` still names `ENVOY_ROLE_MAILBOXES`, which stands on no new server.
+Do not run the role service on such servers before that right names the four.
+
+Each of them also holds its operator user and a place for the login of its backup, `backup-<account>`, and has a reader account, `READER_<account>`.
+
+The logins stand in seven accounts without stores:
+
+| Account | Who stands there |
+| --- | --- |
+| `SESSION` | every session |
+| `CLIENTS` | `catchup-answer`, `role-service`, Dispatch, the operator's `service`, the audit reader |
+| `CATCHUP_STORE` | `catchup-store` |
+| `ROLE` | `role-storage` |
+| `FANOUT` | fan-out |
+| `TOPOLOGY` | the job that makes the stores |
+| `STEPDOWN` | the login that moves a store's leader |
+
+A kind of login without a row has no place on these servers, and the auth service refuses it there.
+
+What a session hears from a program crosses from `CLIENTS` to `SESSION` as a service that `SESSION` offers.
+nats-server carries no answer of its own through a service import, so nobody can have the answer to a question delivered to a session by naming the session's subject as its reply address.
+The copies of a session's stored mail cross as a stream from `MAILBOXES`, where no program stands.
+A session can send no call that the server itself answers.
+
+A call on a store crosses by the name that the login's right gives it.
+An import of a call carries `share: true`, so the server's report on the call names the login that made it.
+The reports of each account with stores reach the audit reader in `CLIENTS` as `envoy.audit.<account>`, with the account's name in lower case.
+
+A login that moves to another account of this layout needs a new name of the layout and a new login level, because servers and auth services of two releases run side by side while they are replaced.
 
 ### The held render
 

@@ -85,7 +85,7 @@ func TestTheClusteredHubRendersTheLayoutOfNewServers(t *testing.T) {
 	requireInputError(t, err, "accountLayout")
 	require.ErrorContains(t, err, "is the only user")
 
-	args.Users = []gcp.NATSUserArgs{authServiceUser()}
+	args.Users, args.SessionUser = []gcp.NATSUserArgs{authServiceUser()}, nil
 	hub, err := gcp.ResolveClusteredNatsHub(args)
 	require.NoError(t, err)
 	require.Contains(t, hub.AuthConf, `server_tags: ["envoy-layout-native"]`+"\n")

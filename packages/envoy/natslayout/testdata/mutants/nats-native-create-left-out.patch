@@ -3,7 +3,7 @@
 # must fail: TestTheJobReachesEachNewStoreThatHasARow
 --- a/packages/envoy/natslayout/native.go
 +++ b/packages/envoy/natslayout/native.go
-@@ -223,6 +223,9 @@
+@@ -221,6 +221,9 @@
  	takesInfo := false
  	for _, entry := range publish {
  		stream := calledStream(entry)

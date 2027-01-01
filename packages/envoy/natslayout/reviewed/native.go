@@ -79,6 +79,9 @@ type nativeStreamRow struct {
 
 type nativeFamilyRow struct {
 	Pattern        string   `json:"pattern"`
+	Writers        []string `json:"writers"`
+	Except         []string `json:"except"`
+	Class          Class    `json:"class"`
 	WriterAccounts []string `json:"writer_accounts"`
 	CaptureAccount string   `json:"capture_account"`
 }
@@ -112,7 +115,7 @@ func decodeNative(raw []byte, into *reviewedData) error {
 		return err
 	}
 	into.native = NativeLayout{Accounts: file.Accounts, Absent: file.Absent, Crossings: crossings}
-	return addNativeFamilies(file, accounts, into.families)
+	return addNativeFamilies(file, accounts, into)
 }
 
 func checkNativePlacements(file nativeFile, accounts []string, placements []Placement) error {
@@ -153,7 +156,8 @@ func nativeCrossings(file nativeFile, accounts []string) ([]NativeCrossing, erro
 	return crossings, nil
 }
 
-func addNativeFamilies(file nativeFile, accounts []string, families []Family) error {
+func addNativeFamilies(file nativeFile, accounts []string, into *reviewedData) error {
+	into.nativeExcept, into.nativeFamilies = map[string][]string{}, nil
 	var patterns []string
 	for _, row := range file.Families {
 		if row.Pattern == "" || slices.Contains(patterns, row.Pattern) {
@@ -168,9 +172,29 @@ func addNativeFamilies(file nativeFile, accounts []string, families []Family) er
 				return fmt.Errorf("a writer of the family %s stands in %q, which is no account", row.Pattern, account)
 			}
 		}
-		if index := slices.IndexFunc(families, func(f Family) bool { return f.Pattern == row.Pattern }); index >= 0 {
-			families[index].WriterAccounts[NativeStep] = row.WriterAccounts
-			families[index].CaptureAccount[NativeStep] = row.CaptureAccount
+		if slices.Contains(row.Except, "") {
+			return fmt.Errorf("the family %s names an empty exception", row.Pattern)
+		}
+		index := slices.IndexFunc(into.families, func(f Family) bool { return f.Pattern == row.Pattern })
+		switch {
+		case index >= 0 && (row.Writers != nil || row.Class != ""):
+			return fmt.Errorf("the family %s has its writers and its class in another file", row.Pattern)
+		case index >= 0:
+			into.families[index].WriterAccounts[NativeStep] = row.WriterAccounts
+			into.families[index].CaptureAccount[NativeStep] = row.CaptureAccount
+			into.nativeExcept[row.Pattern] = row.Except
+		case row.Writers != nil:
+			if err := knownOnce(row.Writers); err != nil {
+				return fmt.Errorf("the family %s: %w", row.Pattern, err)
+			}
+			if !slices.Contains(classes, row.Class) {
+				return fmt.Errorf("the family %s has the class %q, which is none of the three", row.Pattern, row.Class)
+			}
+			into.nativeFamilies = append(into.nativeFamilies, Family{
+				Pattern: row.Pattern, Writers: row.Writers, Except: row.Except, Class: row.Class,
+				WriterAccounts: map[string][]string{NativeStep: row.WriterAccounts},
+				CaptureAccount: map[string]string{NativeStep: row.CaptureAccount},
+			})
 		}
 	}
 	return nil

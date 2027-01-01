@@ -1,0 +1,17 @@
+# nats-native-numbered-barriers-of-the-role-service: the row of the numbered barriers lets the role service write them.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefusesEachHoleAtNative/role-mail-without-its-number
+--- a/packages/envoy/natslayout/reviewed/native.json
++++ b/packages/envoy/natslayout/reviewed/native.json
+@@ -627,9 +627,9 @@
+     },
+     {
+       "pattern": "notifications.envoy.mailbox.role.*.hold.barrier",
+-      "writers": ["held-operator"],
++      "writers": ["held-operator", "role-storage"],
+       "class": "never-joins",
+-      "writer_accounts": ["MAILBOXES"],
++      "writer_accounts": ["MAILBOXES", "ROLE"],
+       "capture_account": "MAILBOXES"
+     },
+     {

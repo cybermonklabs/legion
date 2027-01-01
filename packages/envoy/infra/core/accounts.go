@@ -262,7 +262,7 @@ func deliveryInputs(in verify.Input) checkInputs {
 		Streams:   map[string][]string{},
 		Consumers: map[string][]string{},
 		Captures:  map[string][]string{},
-		Families:  reviewed.Families(),
+		Families:  reviewed.FamiliesAt(string(in.Layout.Step)),
 	}
 	for _, a := range in.Layout.Accounts {
 		if a.JetStream == nil {
