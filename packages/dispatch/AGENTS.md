@@ -8,34 +8,14 @@ The Go server's guide: `packages/envoy/cmd/dispatch/AGENTS.md`.
 `e2e/stub/README.md` has the stubbed layer.
 Read [ARCHITECTURE.md](ARCHITECTURE.md) for the shared modules, layout and page design, editor boundary, and build and release.
 
-## Reuse what exists
+## Clean up as you go
 
-Before you write a component, hook, helper or server handler, look for one that does the same job:
-
-- a button, menu, dialog, field, chip or icon: `packages/design/src/ui/index.ts`
-- a part that several pages show: `web/src/components/`
-- a hook or a plain function: `web/src/hooks/` and `web/src/lib/`
-- a server query or handler: `packages/envoy/internal/dispatch/`
-- anything else: `git grep` for the words on the screen, the route, or the data it reads
-
-If one is close but lacks something, add that to it.
-Do not write a second one.
-
-To redesign a page, change that page's files.
-Do not build the new page beside the old one.
-
-When you replace something, delete the code, tests and instructions that only the old version used.
-Keep each test of behavior that stays.
-
-If you edit code that exists twice, leave one copy in the same pull request:
-
-1. Keep the copy in the folders above, or else the one with more callers.
-2. Change every caller to it.
-3. Move over each test that only the other copy has.
-4. Delete the other copy.
-
-Do not delete a copy that a server of the previous release, a browser tab opened before the release, or stored data still uses.
-Say in the pull request what still uses it, and leave the issue open until it is deleted.
+This codebase is messy and has a lot of duplication.
+Treat every feature as an opportunity to fix a mistake, and be ruthless about cleanup.
+When you spot duplicate components, consolidate them.
+When an existing component almost fits, generalize it for re-use instead of making a duplicate.
+When you add something new, delete the old thing that it replaces.
+Do not just do your task and leave a mess behind.
 
 ## Code (paths under `web/src/`)
 
