@@ -85,8 +85,8 @@ var (
 // The conditions of the revision a write is made over.
 var (
 	// RevisionMissing is a write that takes effect only over the state its caller read, sent without
-	// the revision of that state: an If-Match left out, empty or `*`, or an answer to an ask with no
-	// expected_edited_at.
+	// the revision of that state: an If-Match left out, empty or `*`, an answer to an ask with no
+	// expected_edited_at, or an upload with no precondition that replaces a document Dispatch can read.
 	RevisionMissing = shared("revision missing", PreconditionRequired)
 	// RevisionMoved is such a write with a revision that what it changes no longer stands at, or a
 	// revision of what does not exist yet.
