@@ -1125,7 +1125,9 @@ var IssueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"entry inherited from, or through, an issue the reader may not see, which advances= and own= read alike (none "+
 	"answers a row whose every entry is dropped so, and own=true counts a priority as carried from above only where "+
 	"the reader may see the issue that states it and each issue between), while what a row takes from the issues "+
-	"the reader may see below the first one it may not stays. include=steps adds steps and step_count to "+
+	"the reader may see below the first one it may not stays. To a limited member advances is empty and "+
+	"advances_revision 0 on every row, so advances=none keeps every issue and any other advances value none. "+
+	"include=steps adds steps and step_count to "+
 	"each row: steps holds the issue's runs as GET /api/v2/issues/{key}/steps?limit=%d answers them, the first "+
 	"%d in that route's order, [] for an issue no step ran on, and step_count counts every run of the issue, as "+
 	"that route's total does. Where step_count is more than steps holds, read the rest from that route a page "+
@@ -1295,6 +1297,9 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		return
 	}
 	accesslog.NoteAdvancesForm(r.Context(), len(advances), noAdvances || anyAdvances)
+	if !viewer.Open {
+		advances, noAdvances, anyAdvances = AdvancesFilterWithoutPriorities(advances, noAdvances, anyAdvances, filters.Own)
+	}
 	routeStatus := filters.RouteStatus
 	takeable := filters.Claim == "takeable"
 	unclaimed := filters.Claim == "unclaimed"

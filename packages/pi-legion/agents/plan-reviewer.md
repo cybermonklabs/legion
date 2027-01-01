@@ -5,7 +5,7 @@ description: |
   Check whether a capable engineer can execute it as written and whether it serves the goal
   and every requirement. Reject only for a blocker with evidence. Change nothing.
 # @review is the deployment's `review` model role. The daemon refuses to start unless the operator
-# configures a model for this agent (docs/kubernetes/operator-configuration.md, "Operator configuration").
+# configures a model for this agent.
 model: ["@review"]
 # bash lets the agent check live state. Follow this prompt's read-only rule:
 # Oh My Pi cannot restrict bash to read-only commands for this agent.

@@ -76,6 +76,9 @@ func (s *Server) writeIssueListPageV2(w http.ResponseWriter, r *http.Request, pa
 			return
 		}
 	}
+	for index := range page.Items {
+		core.WithholdPriorities(r.Context(), &page.Items[index].Advances, &page.Items[index].AdvancesRevision)
+	}
 	if link != "" {
 		w.Header().Add("Link", link)
 		target, _, _ := strings.Cut(strings.TrimPrefix(link, "<"), ">")
