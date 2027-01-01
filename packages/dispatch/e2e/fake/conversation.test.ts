@@ -113,6 +113,51 @@ test("the Conversation holds each row of the seed in tree order", async () => {
   heldTheContract(running, 1);
 });
 
+test("CORE-12 holds its own Conversation: its seeded question and the reply under it, apart from CORE-40's", async () => {
+  const running = launch();
+  const lease = "CORE-12";
+  const question = "019a2c01-0000-7000-8000-000000000101";
+  const reply = "019a2c01-0000-7000-8000-000000000111";
+  const tree = async (key: string) => {
+    const response = await read(running, `/api/v2/issues/${key}/tree?view=conversation`);
+    expect({ key, status: response.status }).toEqual({ key, status: 200 });
+    return ((await response.json()) as { nodes: Node[] }).nodes.map((each) => [
+      each.kind,
+      each.id,
+      each.state,
+      each.parent.id,
+      each.text,
+    ]);
+  };
+
+  expect(await tree(lease)).toEqual([
+    [
+      "ask",
+      question,
+      "live",
+      lease,
+      "The lease handover passed its checks. Ship it to the merge queue now?",
+    ],
+    ["comment", reply, "live", question, "CI is green on the final head."],
+  ]);
+  const post = await send(running, "POST", `/api/v2/issues/${lease}/comments`, {
+    body: "Hand it over after the restart.",
+    under: `dispatch://${lease}`,
+  });
+  expect(post.status).toBe(201);
+  const { id } = (await post.json()) as { id: string };
+  expect((await tree(lease)).map(([, each]) => each)).toEqual([question, reply, id]);
+  expect((await nodes(running)).map((each) => each.id)).not.toContain(id);
+  expect(await nodes(running)).toHaveLength(9);
+  expect((await read(running, "/api/v2/issues/CORE-999999/tree?view=conversation")).status).toBe(
+    501
+  );
+  expect(running.fake.unanswered).toEqual([
+    "GET /api/v2/issues/CORE-999999/tree?view=conversation: no endpoint takes this request",
+  ]);
+  expect(running.fake.offContract).toEqual([]);
+});
+
 test("each read the issue's tabs make holds the contract", async () => {
   const running = launch();
   const paths = [
@@ -123,7 +168,7 @@ test("each read the issue's tabs make holds the contract", async () => {
     `/api/v1/asks/${IDS.answered}`,
     `/api/v1/asks/${IDS.open}`,
     `/api/v1/comments/${IDS.personPost}`,
-    `/api/v1/issues/${KEY}/subscribers`,
+    `/api/v2/issues/${KEY}/subscribers`,
     `/api/v1/issues/${KEY}/handoffs`,
     `/api/v1/issues/${KEY}/results?results=standing&comparisons=none`,
     `/api/v1/issues/${KEY}/coverage`,

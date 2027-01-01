@@ -32,7 +32,7 @@ function actor(who: Actor): Actor {
   return who.kind === "user" ? { ...who, proven: true } : who;
 }
 
-function answeredAt(thread: AskThread): string {
+export function answeredAt(thread: AskThread): string {
   return new Date(Date.parse(thread.at) + 500).toISOString();
 }
 

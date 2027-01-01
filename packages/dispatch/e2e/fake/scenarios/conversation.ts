@@ -1,14 +1,20 @@
 import type { Actor } from "../../../web/src/api/types";
 import type { Endpoint } from "../endpoint";
-import { type ConversationSeed, conversationEndpoints } from "../endpoints/conversation";
+import {
+  type ConversationRow,
+  type ConversationSeed,
+  conversationEndpoints,
+} from "../endpoints/conversation";
 import { referenceReads } from "../endpoints/reference-reads";
-import type { Issue, World } from "../world";
+import { answeredAt } from "../endpoints/threads";
+import type { AskThread, Issue, World } from "../world";
 import type { Scenario } from "./scenario";
 import { shellScenario } from "./shell";
 
 export const CONVERSATION_KEY = "CORE-40";
 export const CONVERSATION_TITLE = "Readable sync log";
 export const CONVERSATION_SPEC = "019a2c02-0000-7000-8000-0000000000aa";
+const THREAD_CONVERSATION_KEY = "CORE-12";
 
 const ID = (n: number) => `019a2c02-0000-7000-8000-${String(n).padStart(12, "0")}`;
 
@@ -153,12 +159,53 @@ export function withConversationIssue(world: World): World {
   return { ...world, issues: [...world.issues, CONVERSATION_ISSUE] };
 }
 
+export function threadSeed(thread: AskThread): ConversationSeed {
+  const { key, title } = thread.issue;
+  const question: ConversationRow = {
+    at: thread.at,
+    author: thread.author,
+    id: thread.id,
+    kind: "ask",
+    options: [...thread.options],
+    text: thread.question,
+    under: `dispatch://${key}`,
+    ...(thread.answer === null
+      ? {}
+      : {
+          answer: {
+            at: answeredAt(thread),
+            by: thread.answer.by,
+            selected: [...thread.answer.selected],
+            text: null,
+          },
+        }),
+  };
+  return {
+    issue: { key, title },
+    rows: [
+      question,
+      ...thread.replies.map(
+        (reply): ConversationRow => ({
+          at: reply.at,
+          author: reply.author,
+          id: reply.id,
+          kind: "comment",
+          text: reply.body,
+          under: `dispatch://${key}/ask/${thread.id}`,
+        })
+      ),
+    ],
+  };
+}
+
 export function conversationIssue(world: World, rest: readonly Endpoint[]): readonly Endpoint[] {
   const agent = world.agentSessions[0];
   if (agent === undefined) throw new Error("the world holds no agent session");
   const seed = conversationSeed(world.signedInAs.login, agent.session_id, Date.parse(world.at));
+  const lease = world.threads.find((thread) => thread.issue.key === THREAD_CONVERSATION_KEY);
+  const shared = lease === undefined ? rest : conversationEndpoints(threadSeed(lease), rest);
   const endpoints: readonly Endpoint[] = conversationEndpoints(seed, [
-    ...rest,
+    ...shared,
     referenceReads(() => endpoints),
   ]);
   return endpoints;
