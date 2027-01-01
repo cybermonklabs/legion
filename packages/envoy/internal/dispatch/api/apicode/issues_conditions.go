@@ -25,7 +25,10 @@ var (
 
 // The conditions of an issue's tree.
 var (
-	TreeQueryInvalid        = Condition{"invalid issue tree query or continuation"}
+	TreeQueryInvalid = Condition{"invalid issue tree query or continuation"}
+	// TreeBranchMissing is a branch named by its node's address, which an issue, an ask, a comment or
+	// a document's block can be.
+	TreeBranchMissing       = Condition{"no visible issue tree branch of that identity"}
 	TreeNodeTooLargeForPage = Condition{"first issue tree node exceeds the page bounds"}
 )
 

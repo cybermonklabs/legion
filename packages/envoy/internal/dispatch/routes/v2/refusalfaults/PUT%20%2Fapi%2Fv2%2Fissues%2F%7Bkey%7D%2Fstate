@@ -4,5 +4,5 @@ INVALID_MESSAGE message input invalid
 INVALID_STATUS issue status invalid
 ISSUE_CHANGED issue sequence moved
 MESSAGE_INPUT message target or delivery refused
-NOT_FOUND version missing
+NOT_FOUND the selected plan version has no row
 STATUS_CHANGE_INPUT status change options or fields invalid

@@ -29,7 +29,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.UndeclaredKeyRefusal,
 			core.DocumentDeletedRefusal,
 			{Condition: apicode.IssueMissing, Code: apicode.IssueNotFound},
-			{Condition: apicode.ThingMissing, Code: apicode.NotFound},
+			{Condition: apicode.ReferenceNodeMissing, Code: apicode.NotFound},
 			{Condition: apicode.ReferencedBlockIndexOwed, Code: apicode.BlockIndexOwed},
 			{Condition: apicode.LensInputInvalid, Code: apicode.LensInput},
 			{Condition: apicode.LensKindMissing, Code: apicode.LensKindRequired},

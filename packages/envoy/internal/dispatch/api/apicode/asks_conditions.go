@@ -27,6 +27,12 @@ var (
 )
 
 var (
+	// QuestionSourceWithoutDocument is an ask list's source (a document, an ask, a comment or a
+	// message) whose text belongs to no document that the caller may see.
+	QuestionSourceWithoutDocument = Condition{"question source on no document"}
+)
+
+var (
 	// SessionNotFollowing is the unfollow of an ask by a session that does not follow it.
 	SessionNotFollowing = Condition{"session not following"}
 )

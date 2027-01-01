@@ -57,7 +57,7 @@ var (
 // DocumentNewerContentRefusal and DocumentOutsideSchemaRefusal, which the same read answers.
 func SelectedPlanRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append(more,
-		apicode.Refusal{Condition: apicode.VersionMissing, Code: apicode.NotFound},
+		apicode.Refusal{Condition: apicode.SelectedPlanVersionMissing, Code: apicode.NotFound},
 		apicode.Refusal{Condition: apicode.SelectedPlanMalformed, Code: apicode.InvalidMarkdown},
 	)
 }

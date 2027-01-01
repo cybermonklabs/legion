@@ -51,7 +51,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Authorities: []core.AuthorityRuleForAPI{askWaitingOnMeAuthority, conversationkit.AskMarkAuthority},
 		Refusals: core.ListRefusals(
 			core.ActingSessionMismatchRefusal, core.AssigneeNotSignedInRefusal, core.RefPrefixAmbiguousRefusal, core.DocumentDeletedRefusal,
-			apicode.Refusal{Condition: apicode.DocumentMissing, Code: apicode.NotFound},
+			apicode.Refusal{Condition: apicode.QuestionSourceWithoutDocument, Code: apicode.NotFound},
 			apicode.Refusal{Condition: apicode.AskListSourceMalformed, Code: apicode.InvalidQuery},
 		),
 	}

@@ -43,7 +43,6 @@ var (
 	definitionInputRefusal   = apicode.Refusal{Condition: apicode.DefinitionInvalid, Code: apicode.DefinitionInput}
 	definitionMissingRefusal = apicode.Refusal{Condition: apicode.DefinitionMissing, Code: apicode.DefinitionNotFound}
 	definedAskRefusal        = apicode.Refusal{Condition: apicode.AskMissing, Code: apicode.NotFound}
-	definedDocumentRefusal   = apicode.Refusal{Condition: apicode.DocumentMissing, Code: apicode.ArtifactNotFound}
 )
 
 func (s *Server) createDefinition(w http.ResponseWriter, r *http.Request) {

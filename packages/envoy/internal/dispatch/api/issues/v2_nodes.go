@@ -15,7 +15,7 @@ const nodeIDText = "{id} is the node's store address under the issue (`<ref_key>
 var nodeIDRoute = core.IdRoute{Reason: "a node's store address under the issue, which FindNodeUnderIssue decodes and no prefix shortens"}
 
 var (
-	nodeMissingRefusal          = apicode.Refusal{Condition: apicode.ThingMissing, Code: apicode.NotFound}
+	nodeMissingRefusal          = apicode.Refusal{Condition: apicode.ReferenceNodeMissing, Code: apicode.NotFound}
 	writtenNodeGoneRefusal      = apicode.Refusal{Condition: apicode.WrittenNodeGone, Code: apicode.NodeGone}
 	nodeBlockIndexOwedRefusal   = apicode.Refusal{Condition: apicode.ReferencedBlockIndexOwed, Code: apicode.BlockIndexOwed}
 	pointerRuleRefusal          = apicode.Refusal{Condition: apicode.PointerRuleBroken, Code: apicode.InvalidPointer}

@@ -49,11 +49,16 @@ func listedRefusalFaults(t *testing.T) map[string][]string {
 	return listed
 }
 
+func followsNoCase(status int) bool {
+	return status == http.StatusUnauthorized || status == http.StatusUnsupportedMediaType ||
+		status == http.StatusTooManyRequests || status >= http.StatusInternalServerError
+}
+
 func refusalFaults(cases []apicode.Refusal, beside []string, listed map[string][]string, routes []core.ApiRouteForTest) []string {
-	codeOf, conditionOf, statuses := map[apicode.Condition]string{}, map[string]apicode.Condition{}, map[int]bool{}
+	codeOf, conditionOf := map[apicode.Condition]string{}, map[string]apicode.Condition{}
 	for _, held := range cases {
 		code := held.Code.Name()
-		codeOf[held.Condition], conditionOf[code], statuses[held.Code.Status()] = code, held.Condition, true
+		codeOf[held.Condition], conditionOf[code] = code, held.Condition
 	}
 	why := func(refusal apicode.Refusal) string {
 		condition, code := refusal.Condition, refusal.Code.Name()
@@ -64,7 +69,7 @@ func refusalFaults(cases []apicode.Refusal, beside []string, listed map[string][
 			return "the one code of this condition is " + codeOf[condition]
 		case conditionOf[code].String() != "":
 			return fmt.Sprintf("the one condition of this code is %q", conditionOf[code])
-		case !statuses[refusal.Code.Status()] || slices.Contains(beside, code):
+		case followsNoCase(refusal.Code.Status()) || slices.Contains(beside, code):
 			return ""
 		}
 		return "this is the code of no case, and testdata/v2-refusal-codes-beside.txt does not name it"
@@ -118,13 +123,14 @@ func refusalFaults(cases []apicode.Refusal, beside []string, listed map[string][
 
 // TestEachRefusalOfAV2RouteFollowsTheCases holds every /api/v2 route to one condition and one code
 // for each case that many routes meet (apicode.SharedRefusals), and every other condition to one
-// code. testdata/v2-refusal-codes-beside.txt names the codes that stand beside the cases. Each old
-// route that does not follow yet has a file in routes/v2/refusalfaults/, named as the files of
-// routes/v2/going/ are, with a line for each of those refusals: its code and its condition. A new
-// route gets none. A file whose route is no longer served is no fault, so a pull request that takes
-// a route away leaves the list alone. An address under /api/internal is left out: where its row has a
-// public address too, the refusals are judged there, and a call for our own programs alone promises
-// no other client anything.
+// code. testdata/v2-refusal-codes-beside.txt names the codes that stand beside the cases; a code of
+// 401, 415, 429 or a 5xx status, which says who calls, in which form, how often or what failed on the
+// server's side, needs no line there. Each old route that does not follow yet has a file in
+// routes/v2/refusalfaults/, named as the files of routes/v2/going/ are, with a line for each of those
+// refusals: its code and its condition. A new route gets none. A file whose route is no longer served
+// is no fault, so a pull request that takes a route away leaves the list alone. An address under
+// /api/internal is left out: where its row has a public address too, the refusals are judged there,
+// and a call for our own programs alone promises no other client anything.
 func TestEachRefusalOfAV2RouteFollowsTheCases(t *testing.T) {
 	t.Parallel()
 	for _, fault := range refusalFaults(apicode.SharedRefusals(), refusalLines(t, v2CodesBesideFile), listedRefusalFaults(t), apptest.Table(false)) {
@@ -172,6 +178,22 @@ func TestEachRefusalOfAV2RouteFollowsTheCases(t *testing.T) {
 			want: []string{"GET /api/v2/scratch has refusals of its own for the cases that many routes meet: " +
 				"FEATURE_OFF merge bot unconfigured (this is the code of no case, and testdata/v2-refusal-codes-beside.txt does not name it)" +
 				followTheCases + scratch},
+		},
+		{
+			name:     "a code of its own under a status that no case has fails",
+			refusals: []apicode.Refusal{{Condition: apicode.MergeBotUnconfigured, Code: apicode.MapTooLarge}},
+			want: []string{"GET /api/v2/scratch has refusals of its own for the cases that many routes meet: " +
+				"MAP_TOO_LARGE merge bot unconfigured (this is the code of no case, and testdata/v2-refusal-codes-beside.txt does not name it)" +
+				followTheCases + scratch},
+		},
+		{
+			name: "a code of a status that follows no case passes",
+			refusals: []apicode.Refusal{
+				{Condition: apicode.MergeBotUnconfigured, Code: apicode.NoIdentity},
+				{Condition: apicode.JSONBodyInvalid, Code: apicode.JSONContentType},
+				{Condition: apicode.ProjectKeyHeld, Code: apicode.EditQueueFull},
+				{Condition: apicode.NodePostMissing, Code: apicode.InternalError},
+			},
 		},
 		{
 			name:     "a refusal that the route's file names passes",

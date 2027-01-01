@@ -3,4 +3,4 @@ DECISION_BLOCK_IN_BODY decision block in a body
 INVALID_BODY legion outage input invalid
 INVALID_MARKDOWN the selected plan version is no valid document
 INVALID_PROJECT project input invalid
-NOT_FOUND version missing
+NOT_FOUND the selected plan version has no row

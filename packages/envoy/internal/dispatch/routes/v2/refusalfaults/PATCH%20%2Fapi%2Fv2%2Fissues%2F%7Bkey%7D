@@ -12,7 +12,7 @@ INVALID_URL external url invalid
 ISSUE_CHANGED issue sequence moved
 LABELS_INPUT labels invalid
 NEEDS_INPUT needs invalid
-NOT_FOUND version missing
+NOT_FOUND the selected plan version has no row
 PARENT_INPUT parent invalid
 RANK_INPUT rank invalid
 ROUTE_INVALID issue route invalid

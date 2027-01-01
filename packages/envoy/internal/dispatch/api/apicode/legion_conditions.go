@@ -18,7 +18,9 @@ var (
 // The conditions of the plan version an issue's workflow selected, which a close, a check read and
 // an approval each read.
 var (
-	SelectedPlanMalformed = Condition{"the selected plan version is no valid document"}
+	// SelectedPlanVersionMissing is that version with no row: the workflow names it, not the request.
+	SelectedPlanVersionMissing = Condition{"the selected plan version has no row"}
+	SelectedPlanMalformed      = Condition{"the selected plan version is no valid document"}
 )
 
 var (

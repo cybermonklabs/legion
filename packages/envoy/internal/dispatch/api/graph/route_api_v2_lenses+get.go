@@ -24,7 +24,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal,
 			{Condition: apicode.LensReadSelectorInvalid, Code: apicode.InvalidQuery},
-			{Condition: apicode.ThingMissing, Code: apicode.NotFound},
+			{Condition: apicode.ReferenceNodeMissing, Code: apicode.NotFound},
 			{Condition: apicode.ReferencedBlockIndexOwed, Code: apicode.BlockIndexOwed},
 		},
 	}

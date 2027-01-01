@@ -1,6 +1,9 @@
 package apicode
 
 var (
+	// ReferenceNodeMissing is a node named by its address, under which an issue, an ask, a comment, a
+	// document's block or a lens can stand, that nothing holds or that the caller may not see.
+	ReferenceNodeMissing = Condition{"reference node missing"}
 	// ReferencedBlockIndexOwed is a reference read that needs an owed block index, a document write
 	// whose new pointer needs a target or type an owed index may provide, or a pinned result request
 	// whose check cannot yet be stamped with its current words.
@@ -63,10 +66,12 @@ var (
 	NodeCheckControlMissing   = Condition{"before_merge check without negative control"}
 	RequirementChecksStranded = Condition{"checks left serving no requirement"}
 	NodeUnderItsOwnTree       = Condition{"move under the node itself or a node beneath it"}
-	NodePostDeleted           = Condition{"comment deleted"}
-	NodePostNotMovable        = Condition{"op other than move on an ask or a comment, or a move of a reply or of a post on a document's text"}
-	NodeCommentUnderMessage   = Condition{"comment moved under a message"}
-	NodeInformedByUnreadable  = Condition{"informed_by names no node of the issue the writer reads"}
+	// NodePostMissing is the ask or the comment that a move places, named by its address.
+	NodePostMissing          = Condition{"ask or comment missing"}
+	NodePostDeleted          = Condition{"comment deleted"}
+	NodePostNotMovable       = Condition{"op other than move on an ask or a comment, or a move of a reply or of a post on a document's text"}
+	NodeCommentUnderMessage  = Condition{"comment moved under a message"}
+	NodeInformedByUnreadable = Condition{"informed_by names no node of the issue the writer reads"}
 )
 
 // Conditions specific to the writes of an issue's constraints, risks, findings, pointers and node

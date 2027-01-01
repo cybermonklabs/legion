@@ -35,7 +35,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal,
 			{Condition: apicode.CIVerificationQueryInvalid, Code: apicode.InvalidQuery},
-			{Condition: apicode.ThingMissing, Code: apicode.NotFound},
+			{Condition: apicode.CIVerificationNotFound, Code: apicode.NotFound},
 		},
 	}
 })

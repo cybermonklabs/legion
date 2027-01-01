@@ -5,5 +5,5 @@ INVALID_COMMENT comment input invalid
 INVALID_MARKDOWN markdown refused
 INVALID_OP accept refused
 INVALID_SUGGESTION suggestion action invalid
-NOT_FOUND document missing
+NOT_FOUND document of the comment's anchor missing
 POST_DELETED post deleted

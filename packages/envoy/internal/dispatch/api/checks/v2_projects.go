@@ -19,9 +19,8 @@ import (
 )
 
 var (
-	architectureSourceMissingRefusal = apicode.Refusal{Condition: apicode.SourceMissing, Code: apicode.SourceNotFound}
-	specSourceMissingRefusal         = apicode.Refusal{Condition: apicode.SourceMissing, Code: apicode.SourceNotFound}
-	projectHasNoSourceRefusal        = apicode.Refusal{Condition: apicode.ProjectHasNoSource, Code: apicode.SourceNotFound}
+	sourceMissingRefusal      = apicode.Refusal{Condition: apicode.SourceMissing, Code: apicode.SourceNotFound}
+	projectHasNoSourceRefusal = apicode.Refusal{Condition: apicode.ProjectHasNoSource, Code: apicode.SourceNotFound}
 
 	specReadCommitInvalidRefusal = apicode.Refusal{Condition: apicode.SpecReadCommitInvalid, Code: apicode.InvalidQuery}
 

@@ -4,3 +4,4 @@ LENS_INPUT lens input invalid
 LENS_KIND_REQUIRED lens kind missing
 NODE_GONE lens target gone
 VISIBILITY_WIDER_THAN_PARENT lens visibility wider than parent
+NOT_FOUND reference node missing

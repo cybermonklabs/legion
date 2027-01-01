@@ -107,6 +107,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.NodeRevisionMoved, Code: apicode.NodeChanged},
 			{Condition: apicode.NodeHeadSuperseded, Code: apicode.SupersessionExists},
 			{Condition: apicode.ThingMissing, Code: apicode.NotFound},
+			{Condition: apicode.NodePostMissing, Code: apicode.NotFound},
 			{Condition: apicode.NodeHeldGone, Code: apicode.NodeGone},
 			{Condition: apicode.NodeHeldNotProposed, Code: apicode.NodeNotProposed},
 			{Condition: apicode.NodeHeldNotSettled, Code: apicode.NodeNotSettled},

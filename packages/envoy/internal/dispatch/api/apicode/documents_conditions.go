@@ -137,6 +137,9 @@ var (
 	// AnchorMarkMissing is an anchor's mark_id that its document does not hold when the wait for
 	// it ends.
 	AnchorMarkMissing = Condition{"anchor mark missing"}
+	// CommentDocumentMissing is the document of the anchor a comment stores, which has no row left,
+	// under a write that names the comment alone.
+	CommentDocumentMissing = Condition{"document of the comment's anchor missing"}
 )
 
 var (

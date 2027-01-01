@@ -3,3 +3,4 @@ INVALID_ATTRIBUTE_VALUE node state or visibility outside its values
 INVALID_POINTER pointer outside the rule of its kind
 NODE_GONE written node or its parent gone
 VISIBILITY_WIDER_THAN_PARENT visibility wider than the lens
+NOT_FOUND reference node missing
