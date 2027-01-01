@@ -98,10 +98,9 @@ hung_judge='
       (if .call.cancelled == null then "the call was not cancelled"
         elif .call.cancelled < .call.began + $limit or .call.cancelled > .call.began + $limit + 60
         then "the call was cancelled after \(.call.cancelled - .call.began) seconds, want \($limit) to \($limit + 60)" else empty end),
-      ([.prompts[] | select(contains("was cancelled"))]) as $new |
-      (if $new | length != 1 then "\($new | length) new turns say that the turn was cancelled, want one" else empty end),
-      ($new[0] // empty | if contains($name) | not then "the new turn does not name the call \($name)" else empty end),
-      (if any(.prompts[]; contains("was interrupted")) then "a new turn says that a turn was interrupted, want only the one that names the call" else empty end),
+      (if .prompts | length != 1 then "\(.prompts | length) new turns began after the call, want one: \(.prompts)" else empty end),
+      (.prompts[0] // empty | if contains("was cancelled") | not then "the new turn does not say that a turn was cancelled"
+        elif contains($name) | not then "the new turn does not name the call \($name)" else empty end),
       (if $run == "architect-hangs" then
         (if .architect != [] then "the architect was told of its own call: \(.architect[0])" else empty end)
       elif .architect | length != 1 then "the architect was told \(.architect | length) times, want once"
@@ -123,7 +122,7 @@ self_test_hung() {
       if $run | endswith("-hangs") then
         (if $run == "model-call-hangs" then .call.name = "model" else . end) |
         .call.cancelled = 1005 + (if $run == "model-call-hangs" then .limits.model elif $run == "subagent-hangs" then .limits.wait else .limits.tool end) |
-        .prompts = ["Your last turn was cancelled: \(if .call.name == "model" then "a call of the model" else .call.name end)"] |
+        .prompts = ["A turn of yours was cancelled: \(if .call.name == "model" then "a call of the model" else .call.name end)"] |
         if $run == "architect-hangs" then . else .architect = ["cancelled, because \(if .call.name == "model" then "a call of its model" else "a call of its tool " + .call.name end)"] end
       else .call.answered = 1301 end;
     def says($want; $run; change):
@@ -137,11 +136,13 @@ self_test_hung() {
     says("after 125 seconds"; "subagent-hangs"; .call.cancelled = 1125),
     says("0 new turns"; "tool-call-hangs"; .prompts = []),
     says("2 new turns"; "tool-call-hangs"; .prompts += .prompts),
-    says("does not name the call Bash"; "tool-call-hangs"; .prompts = ["Your last turn was cancelled"]),
-    says("says that a turn was interrupted"; "tool-call-hangs"; .prompts += ["A turn of yours was interrupted"]),
+    says("does not name the call Bash"; "tool-call-hangs"; .prompts = ["A turn of yours was cancelled"]),
+    says("2 new turns"; "tool-call-hangs"; .prompts += ["Continue the task again."]),
+    says("2 new turns"; "tool-call-hangs"; .prompts |= ["Continue the task again."] + .),
+    says("does not say that a turn was cancelled"; "tool-call-hangs"; .prompts = ["A turn of yours was interrupted: Bash"]),
     says("does not name Bash"; "tool-call-hangs"; .architect = ["cancelled"]),
     says("does not name a call of its model"; "model-call-hangs"; .architect = ["cancelled"]),
-    says("a new turn says that a turn was cancelled"; "slow-model"; .prompts = ["Your last turn was cancelled"]),
+    says("a new turn says that a turn was cancelled"; "slow-model"; .prompts = ["A turn of yours was cancelled"]),
     says("told 0 times"; "tool-call-hangs"; .architect = []),
     says("told 2 times"; "subagent-hangs"; .architect += .architect),
     says("told of its own call"; "architect-hangs"; .architect = ["cancelled"]),
