@@ -221,6 +221,25 @@ func TestBuildSecondRunIntentNamesTheBaseBuild(t *testing.T) {
 	}
 }
 
+// A first run whose part ends with an infrastructure mark outside the build service's exits starts
+// its second run without a read of the members' changes: such a mark gives the same cause whatever
+// they change, so a member read that fails does not hold the second run back.
+func TestBuildSecondRunReadsNoMembersForAnInfrastructureMark(t *testing.T) {
+	t.Parallel()
+	r := newBuildRig(t)
+	r.failWithEditedFiles(func(label string, f *FailedTargetsFile) {
+		if label == "//b:b_test" {
+			f.Infrastructure, f.InfrastructureExit = "the worker lost its disk", 1
+		}
+	}, "//a:a_test", "//b:b_test")
+	b, stagings := r.bot()
+	b.StagingGitHub = memberChanges{err: errors.New("GitHub answered 502")}
+	if err := r.stepBotErr(b); err != nil || len(stagings.pushes) != 1 || stagings.pushes[0].Reason != PushSecondRun ||
+		!slices.Equal(stagings.pushes[0].Named, []string{"//a:a_test", "//b:b_test"}) {
+		t.Fatalf("step: %v, pushes %+v; want the second run of both tests with no member read", err, stagings.pushes)
+	}
+}
+
 // A placeholder cause that a restart finds with no second run due is completed with the base that
 // the first run was compared with: a failure of the base that the cause left out stays out, also
 // when the base's builds on main can no longer be listed.
@@ -272,7 +291,7 @@ func TestBuildRestartStallsWithoutThePinnedBase(t *testing.T) {
 			r.baseFails("//a:a_test")
 			r.failWithEditedFiles(func(label string, f *FailedTargetsFile) {
 				if row.readsMembers && label == "//b:b_test" {
-					f.Infrastructure, f.InfrastructureExit = "the worker lost its disk", 1
+					f.Infrastructure, f.InfrastructureExit, f.ExecutedFiles = "the build service lost the worker", 32, &[]string{"b/b.go"}
 				}
 			}, "//a:a_test", "//b:b_test")
 			b, stagings := r.bot()

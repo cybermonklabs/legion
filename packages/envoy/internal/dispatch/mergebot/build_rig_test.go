@@ -1318,8 +1318,11 @@ func (r *buildRig) partObjects(i int, exit int, results map[string]string) map[s
 		pkg, name, _ := strings.Cut(strings.TrimPrefix(label, "//"), ":")
 		output := path.Join("testlogs", pkg, name, "test.xml")
 		status, testCase := "PASSED", passingRigCase
-		if result == "failed" || result == "failed_beside_build_failed" {
+		switch result {
+		case "failed", "failed_beside_build_failed":
 			status, testCase = "FAILED", failingRigCase
+		case "timeout":
+			status, testCase = "TIMEOUT", failingRigCase
 		}
 		bep.WriteString(bepAttempt(label, config, status, output))
 		bep.WriteString(bepSummary(label, config, status))

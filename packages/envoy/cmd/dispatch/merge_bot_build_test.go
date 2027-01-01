@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
 	"os"
@@ -171,6 +172,23 @@ func TestMergeBotGetsTheBuildTesterOfItsSettings(t *testing.T) {
 	}
 	if second := newMergeBot(on, db.Pool, nil, core.Deps{}, nil, mergeBotWriter{}, nil); second.BuildTester == nil || !second.BuildTester.SecondRuns {
 		t.Fatal("the build tester does not run failed tests a second time with DISPATCH_MERGE_BOT_SECOND_RUN on")
+	}
+	withDocument, err := resolveBootConfig(bootEnvironment(map[string]string{
+		"DISPATCH_MERGE_BOT_BUILD_TESTER_FILE": buildTesterFile(t), "DISPATCH_MERGE_BOT_NEW_STAGING_TESTER": "build",
+		"DISPATCH_MERGE_BOT_MAIN_FAILURE_DOCUMENT": uuid.NewString(),
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	flakyRecords, ok := newMergeBot(withDocument, db.Pool, nil, core.Deps{}, nil, mergeBotWriter{}, nil).Stagings.(interface {
+		RecordFlakyTests(context.Context, mergebot.Staging, int, string, map[string]string) error
+	})
+	if !ok {
+		t.Fatal("the configured bot cannot record flaky tests")
+	}
+	if err := flakyRecords.RecordFlakyTests(t.Context(), mergebot.Staging{Repo: "acme/widgets", ID: uuid.Must(uuid.NewV7())}, 2, "staged-sha",
+		map[string]string{"//a:a_test": "https://example.invalid/evidence"}); err == nil || !strings.Contains(err.Error(), "needs the staging's base") {
+		t.Fatalf("a flaky test through the configured bot: %v; want the document writer's refusal of a staging with no base", err)
 	}
 	const repo = "acme/widgets"
 	const landed = "627f62a5d6c7b2c7c4eca5d3fea748c2180d0859"

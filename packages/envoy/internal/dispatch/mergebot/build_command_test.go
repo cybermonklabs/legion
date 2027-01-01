@@ -113,10 +113,7 @@ test)
 			--build_metadata=BASE_SHA=*) base=${arg#--build_metadata=BASE_SHA=} ;;
 		esac
 	done
-	if [[ $nocache != "$FAKE_WANT_NOCACHE" ]]; then
-		echo "--nocache_test_results given: $nocache, want $FAKE_WANT_NOCACHE" >&2
-		exit 2
-	fi
+	printf '%s\n' "$nocache" >>"$FAKE_NOCACHE_LOG"
 	[[ ${*: -1} == //:sample_test ]]
 	jq -cn --arg commit "$commit" --arg base "$base" '
 		{"id":{"buildMetadata":{}},"buildMetadata":{"metadata":{"COMMIT_SHA":$commit,"BASE_SHA":$base}}},
@@ -149,7 +146,7 @@ func TestBuildServiceGivesVerdictWithoutBaseHook(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			checkout, bin := t.TempDir(), t.TempDir()
+			checkout, bin, nocacheLog := t.TempDir(), t.TempDir(), filepath.Join(t.TempDir(), "nocache")
 			partcommandtest.Write(t, checkout, "BUILD.bazel", "sh_test(name = \"sample_test\", srcs = [\"test.sh\"])\n")
 			partcommandtest.Write(t, checkout, "test.sh", "#!/usr/bin/env bash\nexit 0\n")
 			partcommandtest.Run(t, checkout, "git", "init", "-q")
@@ -180,7 +177,7 @@ func TestBuildServiceGivesVerdictWithoutBaseHook(t *testing.T) {
 					cmd := exec.CommandContext(t.Context(), "bash", "-c", strings.ReplaceAll(script, "$$", "$"))
 					cmd.Dir = checkout
 					cmd.Env = append(partcommandtest.GitEnv(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+temp, "FAKE_UPLOADS="+uploads,
-						"FAKE_WANT_NOCACHE="+row.nocache)
+						"FAKE_NOCACHE_LOG="+nocacheLog)
 					cmd.Env = append(cmd.Env, rigPodProofEnv(pod, workerUID)...)
 					if out, err := cmd.CombinedOutput(); err != nil {
 						t.Fatalf("Job %s in a repository without the base hook: %v\n%s", job, err, out)
@@ -218,6 +215,9 @@ func TestBuildServiceGivesVerdictWithoutBaseHook(t *testing.T) {
 				t.Fatalf("completed plan: state %v (%s) and %d part Jobs, want pending with one part", read.State, read.Reason, len(parts))
 			}
 			r.run(parts[0], run(parts[0]))
+			if given, err := os.ReadFile(nocacheLog); err != nil || strings.TrimSpace(string(given)) != row.nocache {
+				t.Fatalf("--nocache_test_results given: %q (%v), want %s", given, err, row.nocache)
+			}
 			if read := r.read(); read.State != BuildPassed {
 				t.Fatalf("completed part: state %v (%s), want passed", read.State, read.Reason)
 			}

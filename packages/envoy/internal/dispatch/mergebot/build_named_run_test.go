@@ -561,6 +561,17 @@ func TestBuildFlakyTestSurvivesMissingOutputOfAnotherTest(t *testing.T) {
 	}
 }
 
+func TestBuildFlakyTestTimedOutInTheFirstRun(t *testing.T) {
+	t.Parallel()
+	r := newBuildRig(t)
+	r.recordRun(r.push, map[int]jobRun{1: {objects: r.partObjects(1, 3, map[string]string{"//a:a_test": "timeout"})}}, BuildFailed)
+	second := namedSecondRun("//a:a_test")
+	r.recordRun(second, nil, BuildPassed)
+	if flaky := r.writeFlakyTests(second); len(flaky) != 1 || flaky["//a:a_test"] == "" {
+		t.Fatalf("flaky tests = %v; want //a:a_test, whose first-run attempt timed out", flaky)
+	}
+}
+
 // A flaky test needs a pass of the second run's own plan: a result of a plan Job that a release
 // before named runs started for the full list under the named push writes no flaky test.
 func TestBuildFlakyTestsNeedTheSecondRunsOwnPlan(t *testing.T) {
