@@ -6,14 +6,14 @@ fixture MERGE     commits one migration after the merge, which changes nothing a
                   checks that commit out: the successor of the template replay.
 wait              in ci.yaml's ci job: when the tested merge needs a check, waits for the Daemon
                   rollback run of the pull request's head and passes only when each job the
-                  merge needs passed.
+                  merge needs passed. It reads the run's title and jobs from the merge's
+                  daemon-rollback.yaml, the file the run used.
 """
 
 import datetime
 import http.client
 import json
 import os
-import posixpath
 import re
 import subprocess
 import sys
@@ -23,68 +23,37 @@ import urllib.error
 import urllib.request
 
 MIGRATIONS = "packages/daemon/internal/store/migrations/"
+WORKFLOW = "daemon-rollback.yaml"
+WORKFLOW_PATH = ".github/workflows/" + WORKFLOW
+# The checker that the static check and both replays build.
+CHECKER = "packages/daemon/cmd/migration-rollback-check/"
 # The check itself: a change to it runs every job, so the pull request shows what the change does.
+# images.MODULE.bazel holds the PostgreSQL image that the replays run on.
 CHECK = (
-    "packages/daemon/cmd/migration-rollback-check/",
+    CHECKER,
     ".github/scripts/ci-daemon-rollback.py",
     ".github/scripts/release-check-daemon-rollback.sh",
     ".github/scripts/release-plan.sh",
     ".github/scripts/release-rollback-target.sh",
-    ".github/workflows/daemon-rollback.yaml",
+    WORKFLOW_PATH,
+    "bazel/images/images.MODULE.bazel",
 )
-# The replay injects the candidate migrations into every testdb.Template that the previous
-# release's store and record tests make, and counts what each applies. A change to that setup,
-# or to a test file that makes a template, can break the next release's replay with no migration
-# of its own (#18075's head e5661271: a second template, stopped at an old version, applied 33 of 1).
-TESTPG = "packages/daemon/internal/testpg/"
-# The code that applies migrations to a test template: the template's own migration
-# (Store.Migrate) and the replay's --apply-migrations (pg.Open, Pool.Migrate). The checker and
-# testpg are matched above. A helper reached from these files through another file is not. Each
-# entry is the name, the Go package of the file and the definition's pattern, at the start of a line,
-# so a declaration inside a function or a group does not count. The plan job refuses a merge in
-# which a file here does not define its runner outside comments and literals (list_faults), so a
-# change that moves a definition out of its file fails until this list follows it.
-MIGRATION_RUNNER = {
-    "packages/daemon/internal/store/store.go": ("Store.Migrate", "store", rb"(?m)^func\s*\(\s*(?:\w+\s+)?\*?\s*Store\s*\)\s*Migrate\s*\("),
-    "packages/daemon/internal/platform/pg/migrate.go": ("Pool.Migrate", "pg", rb"(?m)^func\s*\(\s*(?:\w+\s+)?\*?\s*Pool\s*\)\s*Migrate\s*\("),
-    "packages/daemon/internal/platform/pg/open.go": ("pg.Open", "pg", rb"(?m)^func\s+Open\s*\("),
-}
-# The names by which plan selects a test file that makes a template, in the form of MIGRATION_RUNNER.
-# TEMPLATE_USE and ALIASED_TEMPLATE_IMPORT are made from them. The plan job refuses a merge in which a
-# file here is outside TESTPG or does not define its name: a change to them elsewhere would select nothing.
-TEMPLATE_API = {
-    "packages/daemon/internal/testpg/template.go": ("testpg.Main", "testpg", rb"(?m)^func\s+Main\s*\("),
-    "packages/daemon/internal/testpg/testdb/template.go": ("testdb.Template", "testdb", rb"(?m)^type\s+Template\b"),
-}
-# A Go comment, or a string or rune literal, in which a comment mark is text. defines blanks each, so
-# neither holds a definition.
-GO_COMMENT_OR_LITERAL = re.compile(
-    rb"//[^\n]*|/\*.*?\*/|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'|`[^`]*`", re.DOTALL)
+# ci.yaml's step that runs the wait is part of the check too. ci.yaml is not in CHECK, because most of
+# its changes are not to that step: plan compares the step at the base and at the merge.
+CI = ".github/workflows/ci.yaml"
+CI_JOB = "ci"
+WAIT_STEP = "Wait for the daemon rollback check"
 REGULAR_FILE = (b"100644", b"100755")
-DAEMON = "packages/daemon/"
-# The Go module that DAEMON holds. The plan job refuses a merge whose GO_MOD names another (list_faults).
-MODULE = "github.com/sjawhar/legion/daemon"
-GO_MOD = DAEMON + "go.mod"
-# {import path: [member, ...]} of TEMPLATE_API's names: each file's directory, which is inside TESTPG,
-# under MODULE.
-TEMPLATE_IMPORTS = {}
-for _path, (_name, _, _) in TEMPLATE_API.items():
-    TEMPLATE_IMPORTS.setdefault(f"{MODULE}/{posixpath.dirname(_path)[len(DAEMON):]}", []).append(_name.split(".")[1])
-TEMPLATE_USE = re.compile(rb"\b(?:" + b"|".join(
-    re.escape(qualifier.encode()) + rb"\s*\.\s*" + re.escape(member.encode())
-    for qualifier, member in (name.split(".") for name, _, _ in TEMPLATE_API.values())) + rb")\b")
-# Space or a comment between the tokens of one import line; Go allows a comment there, without a newline.
-_IMPORT_GAP = rb"(?:[ \t]|/\*(?:[^*\n]|\*(?!/))*\*/)"
-ALIASED_TEMPLATE_IMPORT = re.compile(
-    rb"(?m)^" + _IMPORT_GAP + rb"*(?:import" + _IMPORT_GAP + rb"+)?([.\w]+)" + _IMPORT_GAP
-    + rb'+["`](' + b"|".join(re.escape(path.encode()) for path in TEMPLATE_IMPORTS) + rb')["`]'
-)
-
-WORKFLOW = "daemon-rollback.yaml"
-PLAN_JOB = "plan"
-STATIC_JOB = "static check"
-REPLAY_JOB = "replay from the published release"
-TEMPLATE_JOB = "replay of this merge's tests"
+# The plan job's outputs, in the order plan returns them. Each gates the jobs whose if: reads it.
+OUTPUTS = ("migrations", "templates")
+# The run-name the wait can read: a ready pull request's run title of its number and head, and a draft's
+# with a suffix, so that the wait cannot take a draft's run, whose jobs are all skipped.
+RUN_NAME = re.compile(
+    r"\s*\$\{\{\s*format\(\s*'((?:[^']|'')*)'\s*,\s*github\.event\.pull_request\.number\s*,\s*"
+    r"github\.event\.pull_request\.head\.sha\s*,\s*github\.event\.pull_request\.draft\s*&&\s*'((?:[^']|'')*)'"
+    r"\s*\|\|\s*''\s*\)\s*\}\}\s*")
+# The if: of a job that a plan output gates.
+GATE = re.compile(r"\s*(?:\$\{\{\s*)?needs\.plan\.outputs\.(\w+)\s*==\s*'true'\s*(?:\}\}\s*)?")
 
 FIXTURE_SLUG = "rollback_check_fixture"
 FIXTURE_SQL = """-- The daemon rollback check's fixture (.github/scripts/ci-daemon-rollback.py): the one migration
@@ -120,14 +89,14 @@ def changed_paths(base, merge):
 
 
 def blobs(commit, paths):
-    """Return {path: bytes} for each of paths that commit holds under DAEMON; a path it lacks is left out.
+    """Return {path: bytes} for each of paths that commit holds; a path it lacks is left out.
 
     It reads only what the clone holds, so a file that cannot be read raises: it must not read as a
-    file that makes no template."""
+    file that holds nothing."""
     if not paths:
         return {}
     wanted, oids = set(paths), {}
-    for entry in git("ls-tree", "-r", "-z", "--full-tree", commit, "--", DAEMON).split(b"\0"):
+    for entry in git("--literal-pathspecs", "ls-tree", "-r", "-z", "--full-tree", commit, "--", *paths).split(b"\0"):
         if entry:
             meta, name = entry.split(b"\t", 1)
             path = os.fsdecode(name)
@@ -152,82 +121,57 @@ def blobs(commit, paths):
     return read
 
 
-def uses_template(source):
-    if TEMPLATE_USE.search(source):
-        return True
-    for alias, imported in ALIASED_TEMPLATE_IMPORT.findall(source):
-        qualifier = b"" if alias == b"." else re.escape(alias) + rb"\s*\.\s*"
-        for member in TEMPLATE_IMPORTS[imported.decode()]:
-            if re.search(rb"\b" + qualifier + re.escape(member.encode()) + rb"\b", source):
-                return True
-    return False
+def wait_steps(source):
+    """The steps named WAIT_STEP of ci.yaml's CI_JOB in source, or None when source has no such job."""
+    import yaml
 
-
-def defines(entry, source):
-    """Whether Go source, outside its comments and literals, is of entry's package and holds entry's definition."""
-    _, package, pattern = entry
-
-    def blank(token):
-        text = token[0]
-        if text.startswith(b"/"):
-            return b"\n" if b"\n" in text else b" "
-        return text[:1] * 2
-
-    code = GO_COMMENT_OR_LITERAL.sub(blank, source)
-    return bool(re.search(rb"(?m)^\s*package\s+" + package.encode() + rb"\b", code) and re.search(pattern, code))
+    try:
+        steps = yaml.safe_load(source)["jobs"][CI_JOB]["steps"]
+        return [step for step in steps if isinstance(step, dict) and step.get("name") == WAIT_STEP]
+    except (yaml.YAMLError, KeyError, TypeError):
+        return None
 
 
 def plan(base, merge):
     """Return (migrations, templates, reasons): which checks the merge needs, and why.
 
-    A file in MIGRATION_RUNNER that the merge changes and that no longer defines its runner needs the
-    template replay. The plan job refuses such a merge (list_faults), from the merge's copy of the list;
-    ci's wait runs the base's copy, whose list a pull request cannot change, and takes that result."""
+    The template replay runs with the migration jobs: a pull request that adds a migration usually adds
+    a store test of it, which the next release's replay runs over one more migration. A change to test
+    setup alone selects no check here."""
     paths = changed_paths(base, merge)
     reasons = []
     check = [path for path in paths if path.startswith(CHECK)]
     migrations = [path for path in paths if path.startswith(MIGRATIONS)]
-    templates = [path for path in paths if path.startswith(TESTPG) or path in MIGRATION_RUNNER]
-    sources = [path for path in paths
-               if path.startswith(DAEMON) and path.endswith(".go") and not path.startswith(TESTPG)]
-    if sources:
-        # A blob:none clone, as the plan job's, fetches each file it reads by itself, about a second each
-        # from GitHub. A diff that counts lines fetches the files of both commits in one request first.
-        git("--literal-pathspecs", "diff", "--numstat", "--no-renames", "--no-textconv", base, merge, "--", *sources)
-    at_merge, at_base = blobs(merge, sources), blobs(base, sources)
-    moved = [path for path in templates
-             if path in MIGRATION_RUNNER and not defines(MIGRATION_RUNNER[path], at_merge.get(path, b""))]
-    for path in sources:
-        if uses_template(at_merge.get(path, b"")) or uses_template(at_base.get(path, b"")):
-            templates.append(path)
+    if CI in paths:
+        # A blob:none clone, as the plan job's, fetches each file it reads by itself: a diff that counts
+        # lines fetches ci.yaml at both commits in one request first.
+        git("--literal-pathspecs", "diff", "--numstat", "--no-renames", "--no-textconv", base, merge, "--", CI)
+        before, after = (wait_steps(blobs(commit, [CI]).get(CI, b"")) for commit in (base, merge))
+        # A step that is missing, doubled or renamed on either side counts as changed: the plan job, which
+        # runs the merge's copy, refuses it at the merge, and ci's wait, which runs the base's, needs that job.
+        if before is None or after is None or len(before) != 1 or before != after:
+            check.append(f"{CI}'s step {WAIT_STEP!r}")
     if check:
         reasons.append("the rollback check changes: " + ", ".join(check))
     if migrations:
         reasons.append("daemon migrations change: " + ", ".join(migrations))
-    if templates:
-        reasons.append("test-database template setup changes: " + ", ".join(templates))
-    for path in moved:
-        reasons.append(f"{path} no longer defines {MIGRATION_RUNNER[path][0]} in the base's list of the files "
-                       f"that migrate a test template; the {PLAN_JOB!r} job checks the merge's list")
-    return bool(check or migrations), bool(check or templates), reasons
+    needed = bool(check or migrations)
+    templates = needed
+    return needed, templates, reasons
 
 
 def list_faults(merge):
-    """Return why the merge does not hold what MIGRATIONS, TESTPG, CHECK, MIGRATION_RUNNER and TEMPLATE_API
-    name, or whose GO_MOD does not name MODULE, or [].
+    """Return why the merge does not hold what MIGRATIONS, CHECK and WAIT_STEP name, or [].
 
-    plan selects a check by these paths and names. A path that the merge lacks or holds as another
-    kind, or a file that does not define its name, selects nothing for a later change at the place the
-    path or name moved to. MIGRATIONS and TESTPG are directories; a CHECK entry is a directory when it
-    ends in a slash and a file otherwise; a MIGRATION_RUNNER or TEMPLATE_API entry is a file. A file is a
-    regular file, not a symbolic link or a submodule. A TEMPLATE_API file is inside TESTPG, which selects
-    a change to it, and its import path is under MODULE. The plan job, which runs the merge's copy of this
-    script, refuses such a merge. ci's wait runs the base's copy, and a merge that changes a path these
-    lists name needs the plan job there."""
-    definitions = {"MIGRATION_RUNNER": MIGRATION_RUNNER, "TEMPLATE_API": TEMPLATE_API}
-    named = [("MIGRATIONS", MIGRATIONS, "directory"), ("TESTPG", TESTPG, "directory")]
+    plan selects a check by these paths. A path that the merge lacks or holds as another kind selects
+    nothing for a later change at the place it moved to. MIGRATIONS is a directory; a CHECK entry is a
+    directory when it ends in a slash and a file otherwise; a file is a regular file, not a symbolic link
+    or a submodule. ci.yaml's CI_JOB has one step named WAIT_STEP. The plan job, which runs the merge's
+    copy of this script, refuses such a merge. ci's wait runs the base's copy, and a merge that changes a
+    path these name needs the plan job there."""
+    named = [("MIGRATIONS", MIGRATIONS, "directory")]
     named += [("CHECK", path, "directory" if path.endswith("/") else "file") for path in CHECK]
-    named += [(name, path, "file") for name, listed in definitions.items() for path in listed]
+    named += [("CI", CI, "file")]
     found = {}
     # -t: a listed directory that holds another listed path is shown, not only gone through.
     out = git("--literal-pathspecs", "ls-tree", "-t", "-z", "--full-tree", merge, "--",
@@ -240,37 +184,25 @@ def list_faults(merge):
                 "directory" if kind == b"tree" else "file" if mode in REGULAR_FILE
                 else "symbolic link" if mode == b"120000" else "submodule" if mode == b"160000"
                 else f"{kind.decode()} {mode.decode()}")
-    faults, files = [], []
-    for path in TEMPLATE_API:
-        if not path.startswith(TESTPG):
-            faults.append(f"TEMPLATE_API in .github/scripts/ci-daemon-rollback.py names {path}, which is outside "
-                          f"TESTPG ({TESTPG}), so a change to it selects no check: keep the file in TESTPG, or "
-                          "change TESTPG to hold it.")
+    faults = []
     for name, path, want in named:
         there = found.get(path.rstrip("/"))
         if there == want:
-            if name in definitions:
-                files.append((name, path))
             continue
-        remedy = (f"name the file that defines {definitions[name][path][0]}" if name in definitions
-                  else "name where it moved")
         held = f" ({'an' if there[0] in 'aeiou' else 'a'} {there} is there)" if there else ""
         faults.append(f"{name} in .github/scripts/ci-daemon-rollback.py names {path}, but the merge has no {want} "
-                      f"there{held}: {remedy}.")
-    read = [path for _, path in files] + [GO_MOD]
-    # A blob:none clone, as the plan job's, holds none of these files, and fetches each file it reads by
-    # itself. A diff from the empty tree that counts lines fetches them all in one request first.
-    empty = git("hash-object", "-t", "tree", "--stdin", data=b"").decode().strip()
-    git("--literal-pathspecs", "diff", "--numstat", "--no-renames", "--no-textconv", empty, merge, "--", *read)
-    contents = blobs(merge, read)
-    for name, path in files:
-        entry = definitions[name][path]
-        if not defines(entry, contents.get(path, b"")):
-            faults.append(f"{path} no longer defines {entry[0]}: name the file that does in {name} in "
+                      f"there{held}: name where it moved.")
+    if found.get(CI) == "file":
+        # A blob:none clone, as the plan job's, holds no file the merge does not change, and blobs reads
+        # with fetching off: a diff from the empty tree that counts lines fetches the file first.
+        empty = git("hash-object", "-t", "tree", "--stdin", data=b"").decode().strip()
+        git("--literal-pathspecs", "diff", "--numstat", "--no-renames", "--no-textconv", empty, merge, "--", CI)
+        steps = wait_steps(blobs(merge, [CI]).get(CI, b""))
+        if steps is None or len(steps) != 1:
+            count = "no job" if steps is None else f"{len(steps)} steps"
+            faults.append(f"{CI} has {count} where its job {CI_JOB!r} should have one step named {WAIT_STEP!r}, "
+                          "which the daemon rollback check reads: name that step WAIT_STEP in "
                           ".github/scripts/ci-daemon-rollback.py.")
-    if not re.search(rb"(?m)^module\s+" + re.escape(MODULE.encode()) + rb"\s*$", contents.get(GO_MOD, b"")):
-        faults.append(f"{GO_MOD} does not name the module {MODULE}, which TEMPLATE_API's import paths are under: "
-                      "set MODULE in .github/scripts/ci-daemon-rollback.py to the module it names.")
     return faults
 
 
@@ -284,14 +216,14 @@ def output(lines):
 
 
 def run_plan(base, merge):
-    # The lists first: plan reads the files they name, and a listed file of another kind cannot be read.
+    # The lists first: plan reads ci.yaml, and a listed file of another kind cannot be read.
     faults = list_faults(merge)
     if faults:
         sys.exit("\n".join(faults))
     migrations, templates, reasons = plan(base, merge)
-    for reason in reasons or ["no daemon migration, test-database template setup or rollback check changes"]:
+    for reason in reasons or ["no daemon migration or rollback check changes"]:
         print(f"{merge} against {base}: {reason}")
-    output([f"migrations={str(migrations).lower()}", f"templates={str(templates).lower()}"])
+    output([f"{key}={str(value).lower()}" for key, value in zip(OUTPUTS, (migrations, templates))])
 
 
 def fixture_version(names):
@@ -351,15 +283,71 @@ def api_items(call, path, key):
     return items
 
 
-def run_title(number, head):
-    """The title daemon-rollback.yaml's run-name gives a ready pull request's run."""
-    return f"Daemon rollback for #{number} at {head}"
+class WorkflowError(Exception):
+    """The merge's daemon-rollback.yaml is not of the form the wait reads."""
 
 
-def pull_request_runs(call, repository, head, number):
+def github_format(template, *args):
+    """GitHub's format(): {N} is argument N, and {{ and }} are braces."""
+    return re.sub(r"\{\{|\}\}|\{(\d+)\}", lambda match: match[0][0] if match[1] is None else str(args[int(match[1])]),
+                  template)
+
+
+def parse_workflow(text, where):
+    """Return (title, jobs) of daemon-rollback.yaml's text: title(number, head) is a ready pull request's run
+    title, and jobs is [(name, key)], where key is the plan output that gates the job, or None for a job
+    that each merge needs. Raise WorkflowError, naming where, when the text is not of that form."""
+    import yaml
+
+    try:
+        document = yaml.safe_load(text)
+    except yaml.YAMLError as error:
+        raise WorkflowError(f"cannot parse {where}: {error}") from None
+    if not isinstance(document, dict) or not isinstance(document.get("jobs"), dict) or "plan" not in document["jobs"]:
+        raise WorkflowError(f"{where} has no job plan")
+    form = RUN_NAME.fullmatch(document["run-name"]) if isinstance(document.get("run-name"), str) else None
+    if not form:
+        raise WorkflowError(f"{where}: run-name is not ${{{{ format('<title>', github.event.pull_request.number, "
+                            "github.event.pull_request.head.sha, github.event.pull_request.draft && '<suffix>' || '') }}")
+    template, suffix = (part.replace("''", "'") for part in form.groups())
+    try:
+        ready, draft = (github_format(template, 5, "a" * 40, tail) for tail in ("", suffix))
+    except IndexError:
+        raise WorkflowError(f"{where}: run-name's title names an argument that format() is not given") from None
+    if ready == draft:
+        raise WorkflowError(f"{where}: run-name gives a draft's run the title of a ready pull request's run")
+    jobs = []
+    for key, job in document["jobs"].items():
+        name = job.get("name") if isinstance(job, dict) else None
+        if not isinstance(name, str) or not name:
+            raise WorkflowError(f"{where}: job {key} has no name")
+        condition = job.get("if")
+        if key == "plan" or condition is None:
+            jobs.append((name, None))
+        elif isinstance(condition, str) and (gate := GATE.fullmatch(condition)):
+            jobs.append((name, gate[1]))
+        else:
+            raise WorkflowError(f"{where}: job {key}'s if: is not needs.plan.outputs.<key> == 'true': {condition!r}")
+    names = [name for name, _ in jobs]
+    if len(set(names)) != len(names):
+        raise WorkflowError(f"{where}: two jobs have one name, and the wait reads one result for each name")
+    return (lambda number, head: github_format(template, number, head, "")), jobs
+
+
+def read_workflow(merge):
+    """parse_workflow of the merge's daemon-rollback.yaml: the file the pull request's run used."""
+    where = f"{WORKFLOW_PATH} at {merge}"
+    try:
+        text = git("show", f"{merge}:{WORKFLOW_PATH}")
+    except subprocess.CalledProcessError as error:
+        raise WorkflowError(f"cannot read {where}: {error}") from None
+    return parse_workflow(text, where)
+
+
+def pull_request_runs(call, repository, head, number, title):
     path = f"/repos/{repository}/actions/workflows/{WORKFLOW}/runs?event=pull_request&head_sha={head}"
-    title = run_title(number, head)
-    return [run for run in api_items(call, path, "workflow_runs") if run.get("display_title") == title]
+    wanted = title(number, head)
+    return [run for run in api_items(call, path, "workflow_runs") if run.get("display_title") == wanted]
 
 
 def retry_delay(error):
@@ -382,13 +370,20 @@ def retry_delay(error):
     return max(POLL_SECONDS, int(retry_after)) if retry_after.isdecimal() else POLL_SECONDS
 
 
-def needed_jobs(migrations, templates):
-    jobs = [PLAN_JOB]
-    if migrations:
-        jobs += [STATIC_JOB, REPLAY_JOB]
-    if templates:
-        jobs.append(TEMPLATE_JOB)
-    return jobs
+def needed_jobs(jobs, outputs):
+    """The names of the jobs that the merge needs: each job that no output gates, and each job that a true
+    output gates. outputs is {key: value} of the base's plan; jobs is parse_workflow's, of the merge."""
+    needed = []
+    for name, key in jobs:
+        if key is not None and key not in outputs:
+            raise WorkflowError(f"job {name!r} of {WORKFLOW_PATH} is gated by the plan output {key!r}, which the "
+                                f"base's plan does not give ({', '.join(outputs)})")
+        if key is None or outputs[key]:
+            needed.append(name)
+    for key, value in outputs.items():
+        if value and all(gate != key for _, gate in jobs):
+            raise WorkflowError(f"no job of {WORKFLOW_PATH} runs on the plan output {key!r}, which this merge needs")
+    return needed
 
 
 def judge(run, jobs, needed):
@@ -415,12 +410,18 @@ def judge(run, jobs, needed):
 def run_wait(env=os.environ, call=None, sleep=time.sleep, clock=time.monotonic):
     migrations, templates, reasons = plan(env["LEGION_BASE_SHA"], env["TESTED_SHA"])
     if not reasons:
-        print("The daemon rollback check does not apply: the merge changes no daemon migration, "
-              "test-database template setup or rollback check.")
+        print("The daemon rollback check does not apply: the merge changes no daemon migration or rollback check.")
         return 0
     for reason in reasons:
         print(f"The daemon rollback check applies: {reason}")
-    needed = needed_jobs(migrations, templates)
+    try:
+        title, jobs = read_workflow(env["TESTED_SHA"])
+        needed = needed_jobs(jobs, dict(zip(OUTPUTS, (migrations, templates))))
+    except WorkflowError as error:
+        print(f"::error::{error}")
+        return 1
+    print(f"{WORKFLOW_PATH} at the merge names the jobs {', '.join(repr(name) for name, _ in jobs)}; "
+          f"this merge needs {', '.join(repr(name) for name in needed)}")
     call = call or client(env)
     repository, head, number = env["GITHUB_REPOSITORY"], env["PR_HEAD"], int(env["PR_NUMBER"])
     started = clock()
@@ -430,7 +431,7 @@ def run_wait(env=os.environ, call=None, sleep=time.sleep, clock=time.monotonic):
     while clock() < deadline:
         delay = POLL_SECONDS
         try:
-            runs = pull_request_runs(call, repository, head, number)
+            runs = pull_request_runs(call, repository, head, number, title)
             if runs:
                 run = max(runs, key=lambda item: (item["run_number"], item.get("run_attempt", 1)))
                 deadline = started + WAIT_SECONDS

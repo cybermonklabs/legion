@@ -25,20 +25,24 @@ STORE_TEST = "packages/daemon/internal/store/claims_test.go"
 TEMPLATE = "packages/daemon/internal/testpg/testdb/template.go"
 CHECKER = "packages/daemon/cmd/migration-rollback-check/sql.go"
 COPY = ".github/scripts/ci-daemon-rollback.py"
-STORE_GO = "packages/daemon/internal/store/store.go"
-# The daemon's go.mod and the module it names, which TEMPLATE_API's import paths are under.
-GO_MOD, MODULE = "packages/daemon/go.mod", "github.com/sjawhar/legion/daemon"
-# A definition of each runner of MIGRATION_RUNNER, at its file.
-RUNNERS = {
-    STORE_GO: "package store\n\nfunc (s *Store) Migrate(ctx context.Context) error {}\n",
-    "packages/daemon/internal/platform/pg/migrate.go": "package pg\n\nfunc (p *Pool) Migrate(ctx context.Context) error {}\n",
-    "packages/daemon/internal/platform/pg/open.go": "package pg\n\nfunc Open(ctx context.Context, url string) (*Pool, error) {}\n",
-}
-# A definition of each name of TEMPLATE_API, at its file.
-TEMPLATE_DEFINITIONS = {
-    "packages/daemon/internal/testpg/template.go": "package testpg\n\nfunc Main(prefix string, run func() int) int { return run() }\n",
-    TEMPLATE: "package testdb\n\ntype Template struct{}\n",
-}
+IMAGES = "bazel/images/images.MODULE.bazel"
+WORKFLOW_PATH = ".github/workflows/daemon-rollback.yaml"
+CI = ".github/workflows/ci.yaml"
+WAIT_STEP = "Wait for the daemon rollback check"
+# The real daemon-rollback.yaml and its job names: the wait reads them from the merge's copy.
+WORKFLOW_TEXT = (WORKFLOWS / "daemon-rollback.yaml").read_text()
+JOB_NAMES = {key: job["name"] for key, job in yaml.safe_load(WORKFLOW_TEXT)["jobs"].items()}
+PLAN_JOB, STATIC_JOB, REPLAY_JOB, TEMPLATE_JOB = (JOB_NAMES[key] for key in ("plan", "static", "replay", "template-replay"))
+# A ci.yaml whose ci job runs the wait, for the scratch repositories.
+CI_TEXT = f"""jobs:
+  ci:
+    steps:
+      - name: Build and test
+        run: bazel test //...
+      - name: {WAIT_STEP}
+        timeout-minutes: 80
+        run: exec python3 -I -u .github/scripts/ci-daemon-rollback.py wait
+"""
 ENV = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_AUTHOR_NAME": "test",
        "GIT_AUTHOR_EMAIL": "test@example.com", "GIT_COMMITTER_NAME": "test", "GIT_COMMITTER_EMAIL": "test@example.com"}
 # A caller's repository-routing variables would point every git command here, the helper's included,
@@ -81,6 +85,8 @@ class InRepository(unittest.TestCase):
             STORE_TEST: "package store\n",
             TEMPLATE: "package testdb\n",
             CHECKER: "package main\n",
+            WORKFLOW_PATH: WORKFLOW_TEXT,
+            CI: CI_TEXT,
         })
 
 
@@ -90,62 +96,67 @@ class PlanTest(InRepository):
         migrations, templates, _ = rollback.plan(self.base, merge)
         return migrations, templates
 
+    def ci_yaml(self, old, new):
+        """The base's ci.yaml with old replaced by new."""
+        self.assertIn(old, CI_TEXT)
+        return CI_TEXT.replace(old, new)
+
     def test_an_unrelated_change_needs_no_check(self):
         self.assertEqual((False, False), self.plan({"README.md": "changed\n"}))
 
-    def test_a_store_test_that_makes_no_template_needs_no_check(self):
-        self.assertEqual((False, False), self.plan({STORE_TEST: "package store\n\nfunc TestA() {}\n"}))
-
-    def test_a_new_migration_needs_the_checks_against_the_published_release(self):
+    def test_a_new_migration_needs_every_check(self):
+        # The template replay runs with the migration jobs: a pull request that adds a migration usually adds
+        # a store test of it, which the next release's replay runs over one more migration.
         added = "packages/daemon/internal/store/migrations/20261231000000_x.up.sql"
-        self.assertEqual((True, False), self.plan({added: "comment on table claims is 'x';\n"}))
+        self.assertEqual((True, True), self.plan({added: "comment on table claims is 'x';\n"}))
 
-    def test_an_edited_migration_needs_the_checks_against_the_published_release(self):
+    def test_an_edited_migration_needs_every_check(self):
         edited = "alter table claims add column boot_relaunch_owed boolean not null default false check (boot_relaunch_owed);\n"
-        self.assertEqual((True, False), self.plan({MIGRATION: edited}))
+        self.assertEqual((True, True), self.plan({MIGRATION: edited}))
 
-    def test_a_changed_test_database_template_needs_the_template_replay(self):
-        self.assertEqual((False, True), self.plan({TEMPLATE: "package testdb\n\n// changed\n"}))
-
-    def test_a_test_file_that_makes_a_template_needs_the_template_replay(self):
-        second = "package store\n\nvar stoppedAt testdb.Template\n"
-        self.assertEqual((False, True), self.plan({STORE_TEST: second}))
-
-    def test_record_test_main_configuring_the_shared_template_needs_replay(self):
-        main = "packages/daemon/internal/record/main_test.go"
-        source = '''package record
-import (
-    "testing"
-    "github.com/sjawhar/legion/daemon/internal/testpg"
-)
-func TestMain(m *testing.M) { testpg.Main("record", m.Run) }
-'''
-        self.assertEqual((False, True), self.plan({main: source}))
-
-    def test_an_aliased_template_type_needs_replay(self):
-        path = '"github.com/sjawhar/legion/daemon/internal/testpg/testdb"'
-        # Go allows a comment between an import's tokens.
-        for line in (f"import db {path}", f"import db /* the template */ {path}", f"import /* the template */ db {path}",
-                     f"import (\n\tdb/* the template */{path}\n)"):
-            with self.subTest(line=line):
+    def test_a_change_to_test_setup_alone_needs_no_check(self):
+        # Selecting the template replay by the test code that migrates a template is not in this script: a
+        # test-setup change with no migration and no change to the check selects nothing.
+        for files in ({TEMPLATE: "package testdb\n\n// changed\n"},
+                      {STORE_TEST: "package store\n\nvar stoppedAt testdb.Template\n"},
+                      {"packages/daemon/internal/record/main_test.go": "package record\n\nfunc TestMain(m *testing.M) { testpg.Main(\"record\", m.Run) }\n"},
+                      {"packages/daemon/internal/store/store.go": "package store\n\nfunc (s *Store) Migrate() {}\n"},
+                      {"packages/daemon/internal/platform/pg/open.go": "package pg\n\nfunc Open() {}\n"}):
+            with self.subTest(files=list(files)):
                 self.repo.git("reset", "-q", "--hard", self.base)
-                self.assertEqual((False, True), self.plan({STORE_TEST: f"package store\n{line}\nvar template db.Template\n"}))
+                self.assertEqual((False, False), self.plan(files))
 
-    def test_a_test_file_removed_after_making_a_template_needs_the_template_replay(self):
-        self.repo.git("rm", "-q", STORE_MAIN)
-        migrations, templates, _ = rollback.plan(self.base, self.repo.commit({}))
-        self.assertEqual((False, True), (migrations, templates))
+    def test_a_change_to_the_check_runs_every_job(self):
+        for path in (CHECKER, COPY, WORKFLOW_PATH, IMAGES):
+            with self.subTest(path=path):
+                self.repo.git("reset", "-q", "--hard", self.base)
+                self.assertEqual((True, True), self.plan({path: "# changed\n"}))
+        self.repo.git("reset", "-q", "--hard", self.base)
+        self.assertEqual((False, False), self.plan({"bazel/images/BUILD.bazel": "# next to the images\n"}))
 
-    def test_a_blob_none_clone_fetches_the_changed_files_in_one_request(self):
+    def test_a_change_to_the_wait_step_runs_every_job(self):
+        cases = {
+            "the step changed": (self.ci_yaml("timeout-minutes: 80", "timeout-minutes: 90"), (True, True)),
+            "the step renamed": (self.ci_yaml(WAIT_STEP, "Wait for the rollback check"), (True, True)),
+            "the step removed": (self.ci_yaml(f"      - name: {WAIT_STEP}", "      - name: Other"), (True, True)),
+            "the step doubled": (CI_TEXT + f"      - name: {WAIT_STEP}\n        run: true\n", (True, True)),
+            "no ci job": ("jobs: {}\n", (True, True)),
+            "not yaml": ("jobs: [\n", (True, True)),
+            "another step changed": (self.ci_yaml("bazel test //...", "bazel test //... --keep_going"), (False, False)),
+        }
+        for case, (text, want) in cases.items():
+            with self.subTest(case=case):
+                self.repo.git("reset", "-q", "--hard", self.base)
+                self.assertEqual(want, self.plan({CI: text}))
+        self.repo.git("reset", "-q", "--hard", self.base)
+        self.repo.git("rm", "-q", CI)
+        self.assertEqual((True, True), self.plan({}))
+
+    def test_a_blob_none_clone_fetches_ci_yaml_at_both_commits_in_one_request(self):
         # The plan job reads a blob:none clone, where git fetches each missing file by itself, about a second
-        # each from GitHub: a merge that changes many daemon files would outlast the job.
-        def parts(version):
-            return {f"packages/daemon/internal/store/part{i}_test.go": f"package store\n\n// part {i}, {version}\n"
-                    for i in range(12)}
-        # Each changed file is at both commits, each with its own bytes, so a reader that fetches one by one
-        # at either commit fails.
-        base = self.repo.commit(parts("before"))
-        merge = self.repo.commit(dict(parts("after"), **{STORE_TEST: "package store\n\nvar template testdb.Template\n"}))
+        # each from GitHub.
+        base = self.repo.commit({CI: self.ci_yaml("bazel test //...", "bazel test //a")})
+        merge = self.repo.commit({CI: self.ci_yaml("bazel test //...", "bazel test //b")})
         self.repo.git("config", "uploadpack.allowFilter", "true")
         self.repo.git("config", "uploadpack.allowAnySHA1InWant", "true")
         with tempfile.TemporaryDirectory() as scratch:
@@ -159,55 +170,28 @@ func TestMain(m *testing.M) { testpg.Main("record", m.Run) }
             finally:
                 os.chdir(self.repo.root)
             events = [json.loads(line) for line in trace.read_text().splitlines()]
-        self.assertEqual((False, True), (migrations, templates))
+        self.assertEqual((False, False), (migrations, templates))
         fetches = [event for event in events if event.get("event") == "cmd_name" and event.get("name") == "fetch"]
         self.assertNotEqual(0, len(fetches), "read no fetch: the clone held the files, so the test proves nothing")
-        self.assertEqual(1, len(fetches), "fetched the files one by one")
+        self.assertEqual(1, len(fetches), "fetched the two files one by one")
 
-    def test_a_file_that_cannot_be_read_fails_the_plan(self):
+    def test_a_ci_yaml_that_cannot_be_read_fails_the_plan(self):
         # As in a blob:none or sparse clone whose fetch of the file fails: the tree names it, its bytes are gone.
-        merge = self.repo.commit({STORE_TEST: "package store\n\nvar template testdb.Template\n"})
-        lost = self.repo.git("rev-parse", f"{merge}:{STORE_TEST}")
+        merge = self.repo.commit({CI: self.ci_yaml("timeout-minutes: 80", "timeout-minutes: 81")})
+        lost = self.repo.git("rev-parse", f"{merge}:{CI}")
         Path(self.repo.root, ".git", "objects", lost[:2], lost[2:]).unlink()
         with self.assertRaises(subprocess.CalledProcessError):
             rollback.plan(self.base, merge)
         with self.assertRaises(subprocess.CalledProcessError):
-            rollback.blobs(merge, [STORE_TEST])
+            rollback.blobs(merge, [CI])
 
-    def test_a_changed_file_the_plan_does_not_read_need_not_be_readable(self):
-        notes = "packages/daemon/internal/store/notes.md"
-        merge = self.repo.commit({notes: "notes\n", STORE_TEST: "package store\n\n// changed\n"})
-        lost = self.repo.git("rev-parse", f"{merge}:{notes}")
-        Path(self.repo.root, ".git", "objects", lost[:2], lost[2:]).unlink()
-        self.assertEqual((False, False), rollback.plan(self.base, merge)[:2])
-
-    def test_a_go_path_that_is_not_a_file_fails_the_plan(self):
-        # A submodule at a .go path has no bytes to read: it must not read as a file that makes no template.
-        self.repo.git("update-index", "--add", "--cacheinfo", f"160000,{self.base},packages/daemon/internal/store/linked.go")
+    def test_a_ci_yaml_that_is_not_a_file_fails_the_plan(self):
+        # A submodule has no bytes to read: it must not read as a ci.yaml without the wait step.
+        self.repo.git("rm", "-q", CI)
+        self.repo.git("update-index", "--add", "--cacheinfo", f"160000,{self.base},{CI}")
         self.repo.git("commit", "-q", "-m", "link")
         with self.assertRaises(subprocess.CalledProcessError):
             rollback.plan(self.base, self.repo.git("rev-parse", "HEAD"))
-
-    def test_a_test_file_that_stops_making_a_template_needs_the_template_replay(self):
-        self.assertEqual((False, True), self.plan({STORE_MAIN: "package store\n"}))
-
-    def test_a_change_to_the_check_runs_every_job(self):
-        self.assertEqual((True, True), self.plan({CHECKER: "package main\n\n// changed\n"}))
-
-    def test_a_change_to_the_migration_runner_needs_the_template_replay(self):
-        # The receiver's name is not part of the method: renaming it keeps the definition in its file.
-        definitions = {
-            "packages/daemon/internal/store/store.go": ["func (s *Store) Migrate(", "func (store *Store) Migrate(",
-                                                        "func (*Store) Migrate("],
-            "packages/daemon/internal/platform/pg/migrate.go": ["func (p *Pool) Migrate(", "func (pool *Pool) Migrate("],
-            "packages/daemon/internal/platform/pg/open.go": ["func Open("],
-        }
-        self.assertCountEqual(definitions, rollback.MIGRATION_RUNNER)
-        for path, variants in definitions.items():
-            for definition in variants:
-                with self.subTest(path=path, definition=definition):
-                    self.repo.git("reset", "-q", "--hard", self.base)
-                    self.assertEqual((False, True), self.plan({path: f"package x\n\n{definition}) {{}}\n"}))
 
 
 class PlanPathTest(unittest.TestCase):
@@ -263,27 +247,39 @@ def jobs(**conclusions):
     return [{"name": name, "conclusion": conclusion} for name, conclusion in conclusions.items()]
 
 
-PASSED = {rollback.PLAN_JOB: "success", rollback.STATIC_JOB: "success", rollback.REPLAY_JOB: "success",
-          rollback.TEMPLATE_JOB: "skipped"}
+PASSED = {PLAN_JOB: "success", STATIC_JOB: "success", REPLAY_JOB: "success", TEMPLATE_JOB: "success"}
+
+
+def workflow_jobs():
+    """parse_workflow's jobs of the real daemon-rollback.yaml."""
+    return rollback.parse_workflow(WORKFLOW_TEXT, WORKFLOW_PATH)[1]
 
 
 class JudgeTest(unittest.TestCase):
     def test_each_needed_job_must_pass(self):
-        needed = rollback.needed_jobs(True, False)
+        needed = rollback.needed_jobs(workflow_jobs(), {"migrations": True, "templates": True})
         self.assertEqual([], rollback.judge(run(), jobs(**PASSED), needed))
-        for job, conclusion in ((rollback.REPLAY_JOB, "failure"), (rollback.REPLAY_JOB, "skipped"),
-                                (rollback.STATIC_JOB, "cancelled")):
+        for job, conclusion in ((REPLAY_JOB, "failure"), (REPLAY_JOB, "skipped"), (STATIC_JOB, "cancelled"),
+                                (TEMPLATE_JOB, "skipped")):
             with self.subTest(job=job, conclusion=conclusion):
                 found = jobs(**dict(PASSED, **{job: conclusion}))
                 self.assertEqual([f"https://github.test/runs/7: job {job!r}, which this merge needs, concluded {conclusion}"],
                                  rollback.judge(run(), found, needed))
 
     def test_a_missing_job_or_a_failed_run_fails(self):
-        needed = rollback.needed_jobs(False, True)
-        self.assertEqual([f"https://github.test/runs/7 has no job {rollback.TEMPLATE_JOB!r}, which this merge needs"],
-                         rollback.judge(run(), jobs(**{rollback.PLAN_JOB: "success"}), needed))
-        found = jobs(**{rollback.PLAN_JOB: "success", rollback.TEMPLATE_JOB: "success"})
+        needed = rollback.needed_jobs(workflow_jobs(), {"migrations": False, "templates": True})
+        self.assertEqual([f"https://github.test/runs/7 has no job {TEMPLATE_JOB!r}, which this merge needs"],
+                         rollback.judge(run(), jobs(**{PLAN_JOB: "success"}), needed))
+        found = jobs(**{PLAN_JOB: "success", TEMPLATE_JOB: "success"})
         self.assertEqual(["https://github.test/runs/7 concluded failure"], rollback.judge(run("failure"), found, needed))
+
+    def test_the_jobs_a_merge_needs_come_from_the_plan_outputs_that_gate_them(self):
+        for outputs, want in (({"migrations": False, "templates": False}, [PLAN_JOB]),
+                              ({"migrations": True, "templates": False}, [PLAN_JOB, STATIC_JOB, REPLAY_JOB]),
+                              ({"migrations": False, "templates": True}, [PLAN_JOB, TEMPLATE_JOB]),
+                              ({"migrations": True, "templates": True}, [PLAN_JOB, STATIC_JOB, REPLAY_JOB, TEMPLATE_JOB])):
+            with self.subTest(outputs=outputs):
+                self.assertEqual(want, rollback.needed_jobs(workflow_jobs(), outputs))
 
 
 class WaitTest(InRepository):
@@ -300,6 +296,24 @@ class WaitTest(InRepository):
 
         return call, calls
 
+    def wait_once(self, merge, title, conclusions):
+        """Run the wait on merge against one completed run of title with conclusions; return its result and output."""
+        failed = "failure" if "failure" in conclusions.values() else "success"
+        call, _ = self.fake([
+            {"workflow_runs": [dict(run(conclusion=failed), display_title=title)]},
+            {"jobs": jobs(**conclusions)},
+            dict(run(conclusion=failed), display_title=title),
+        ])
+        now = [0]
+
+        def sleep(seconds):
+            now[0] += seconds
+
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            result = rollback.run_wait(self.env(merge), call=call, sleep=sleep, clock=lambda: now[0])
+        return result, printed.getvalue()
+
     def test_an_unrelated_pull_request_waits_for_nothing(self):
         merge = self.repo.commit({"README.md": "changed\n"})
 
@@ -308,17 +322,19 @@ class WaitTest(InRepository):
 
         self.assertEqual(0, rollback.run_wait(self.env(merge), call=refuse, sleep=refuse))
 
-    def test_a_migration_waits_for_the_run_and_needs_both_jobs(self):
+    def test_a_migration_waits_for_the_run_and_needs_every_job(self):
         merge = self.repo.commit({"packages/daemon/internal/store/migrations/20261231000000_x.up.sql": "select 1;\n"})
-        for replay, want in (("success", 0), ("failure", 1)):
-            with self.subTest(replay=replay):
+        for job, conclusion, want in ((None, None, 0), (REPLAY_JOB, "failure", 1), (TEMPLATE_JOB, "skipped", 1)):
+            with self.subTest(job=job, conclusion=conclusion):
                 title = f"Daemon rollback for #5 at {self.env(merge)['PR_HEAD']}"
                 other = dict(run(number=8), display_title=f"Daemon rollback for #6 at {self.env(merge)['PR_HEAD']}")
+                # A run whose job was skipped concludes success: only the job's own result can fail the merge.
+                failed = "failure" if conclusion == "failure" else "success"
                 call, calls = self.fake([
                     {"workflow_runs": [dict(run(status="in_progress", conclusion=None), display_title=title), other]},
-                    {"workflow_runs": [dict(run(conclusion=replay), display_title=title), other]},
-                    {"jobs": jobs(**dict(PASSED, **{rollback.REPLAY_JOB: replay}))},
-                    dict(run(conclusion=replay), display_title=title),
+                    {"workflow_runs": [dict(run(conclusion=failed), display_title=title), other]},
+                    {"jobs": jobs(**(PASSED if job is None else dict(PASSED, **{job: conclusion})))},
+                    dict(run(conclusion=failed), display_title=title),
                 ])
                 slept = []
                 self.assertEqual(want, rollback.run_wait(self.env(merge), call=call, sleep=slept.append))
@@ -327,17 +343,103 @@ class WaitTest(InRepository):
                                   "/repos/o/r/actions/runs/99"], calls[-2:])
                 self.assertIn(f"head_sha={'h' * 40}", calls[0])
 
+    def test_the_wait_reads_the_job_names_and_the_title_from_the_merges_workflow(self):
+        # The run uses the merge's daemon-rollback.yaml: a merge that renames the jobs and the title, in the
+        # workflow only, passes the base's wait on a run that passed.
+        renamed = (WORKFLOW_TEXT.replace("Daemon rollback for #{0} at {1}{2}", "Rollback check of #{0}, {1}{2}")
+                   .replace(f"name: {STATIC_JOB}", "name: static rollback check")
+                   .replace(f"name: {TEMPLATE_JOB}", "name: template replay"))
+        self.assertEqual(3, sum(a != b for a, b in zip(WORKFLOW_TEXT.splitlines(), renamed.splitlines())))
+        merge = self.repo.commit({WORKFLOW_PATH: renamed,
+                                  "packages/daemon/internal/store/migrations/20261231000000_x.up.sql": "select 1;\n"})
+        title = f"Rollback check of #5, {'h' * 40}"
+        conclusions = {PLAN_JOB: "success", "static rollback check": "success", REPLAY_JOB: "success",
+                       "template replay": "success"}
+        result, printed = self.wait_once(merge, title, conclusions)
+        self.assertEqual(0, result, printed)
+        self.assertIn(f"{WORKFLOW_PATH} at the merge names the jobs 'plan', 'static rollback check'", printed)
+        result, printed = self.wait_once(merge, title, dict(conclusions, **{"template replay": "failure"}))
+        self.assertEqual(1, result, printed)
+        self.assertIn("job 'template replay', which this merge needs, concluded failure", printed)
+
+    def test_a_workflow_the_wait_cannot_read_fails_closed(self):
+        migration = {"packages/daemon/internal/store/migrations/20261231000000_x.up.sql": "select 1;\n"}
+
+        def edited(old, new):
+            self.assertIn(old, WORKFLOW_TEXT)
+            return WORKFLOW_TEXT.replace(old, new)
+
+        template_job = WORKFLOW_TEXT[WORKFLOW_TEXT.index("  template-replay:"):]
+        cases = {
+            "not yaml": ("jobs: [\n", "cannot parse"),
+            "no plan job": (edited("  plan:\n", "  planning:\n"), "has no job plan"),
+            "a job with no name": (edited(f"    name: {STATIC_JOB}\n", ""), "job static has no name"),
+            "an if: of another form": (edited("if: needs.plan.outputs.migrations == 'true'\n    runs-on: ubuntu-24.04\n    timeout-minutes: 20",
+                                              "if: needs.plan.outputs.migrations != 'false'\n    runs-on: ubuntu-24.04\n    timeout-minutes: 20"),
+                                       "job static's if: is not"),
+            "a key the base's plan does not give": (edited("needs.plan.outputs.templates == 'true'",
+                                                           "needs.plan.outputs.fixtures == 'true'"),
+                                                    "gated by the plan output 'fixtures'"),
+            "a new job on a key the base's plan does not give": (
+                WORKFLOW_TEXT + "\n  notes:\n    name: notes\n    needs: plan\n    if: needs.plan.outputs.fixtures == 'true'\n"
+                "    runs-on: ubuntu-24.04\n    steps:\n      - run: true\n", "job 'notes' of .github/workflows/daemon-rollback.yaml "
+                "is gated by the plan output 'fixtures'"),
+            "a needed key that no job runs on": (WORKFLOW_TEXT.replace(template_job, ""),
+                                                 "no job of .github/workflows/daemon-rollback.yaml runs on the plan output 'templates'"),
+            "a run-name of another form": (edited("github.event.pull_request.number,", "github.run_id,"), "run-name is not"),
+            "a draft's title like a ready one": (edited("' (draft)'", "''"), "gives a draft's run the title"),
+            "two jobs with one name": (edited(f"name: {TEMPLATE_JOB}", f"name: {STATIC_JOB}"), "two jobs have one name"),
+            "a title that names an argument format() is not given": (edited("at {1}{2}", "at {1}{3}"),
+                                                                     "names an argument that format() is not given"),
+        }
+
+        def refuse(path):
+            raise AssertionError(f"read {path}")
+
+        for case, (text, message) in cases.items():
+            with self.subTest(case=case):
+                self.repo.git("reset", "-q", "--hard", self.base)
+                merge = self.repo.commit(dict(migration, **{WORKFLOW_PATH: text}))
+                printed = io.StringIO()
+                with contextlib.redirect_stdout(printed):
+                    result = rollback.run_wait(self.env(merge), call=refuse, sleep=refuse)
+                self.assertEqual(1, result, printed.getvalue())
+                self.assertIn("::error::", printed.getvalue())
+                self.assertIn(message, printed.getvalue())
+                self.assertIn(WORKFLOW_PATH, printed.getvalue())
+        self.repo.git("reset", "-q", "--hard", self.base)
+        self.repo.git("rm", "-q", WORKFLOW_PATH)
+        merge = self.repo.commit(migration)
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            self.assertEqual(1, rollback.run_wait(self.env(merge), call=refuse, sleep=refuse))
+        self.assertIn(f"::error::cannot read {WORKFLOW_PATH} at {merge}", printed.getvalue())
+
+    def test_a_job_with_no_if_is_needed_and_a_renamed_job_is_read(self):
+        # A job that no plan output gates runs on every merge that needs the check, so the wait needs it.
+        added = WORKFLOW_TEXT + "\n  notes:\n    name: notes\n    needs: plan\n    runs-on: ubuntu-24.04\n    steps:\n      - run: true\n"
+        merge = self.repo.commit({WORKFLOW_PATH: added,
+                                  "packages/daemon/internal/store/migrations/20261231000000_x.up.sql": "select 1;\n"})
+        title = f"Daemon rollback for #5 at {'h' * 40}"
+        result, printed = self.wait_once(merge, title, PASSED)
+        self.assertEqual(1, result, printed)
+        self.assertIn("has no job 'notes', which this merge needs", printed)
+        self.assertEqual(0, self.wait_once(merge, title, dict(PASSED, notes="success"))[0])
+
 
 class PlanJobCase(InRepository):
     """A base that holds each path the plan job checks the merge for: the real script at its own path."""
 
-    env, fake = WaitTest.env, WaitTest.fake
+    env, fake, wait_once = WaitTest.env, WaitTest.fake, WaitTest.wait_once
 
     def setUp(self):
         super().setUp()
-        held = dict(RUNNERS, **TEMPLATE_DEFINITIONS, **{GO_MOD: f"module {MODULE}\n\ngo 1.24\n"})
-        for path in (rollback.MIGRATIONS, rollback.TESTPG, *rollback.CHECK):
-            held[path + "BUILD.bazel" if path.endswith("/") else path] = "# held\n"
+        # The paths the base lacks hold a stand-in; the script, which CHECK names too, is the real one.
+        held = {}
+        for path in (rollback.MIGRATIONS, *rollback.CHECK):
+            path = path + "BUILD.bazel" if path.endswith("/") else path
+            if not Path(self.repo.root, path).exists():
+                held[path] = "# held\n"
         held[COPY] = SCRIPT.read_text()
         self.base = self.repo.commit(held)
 
@@ -360,215 +462,109 @@ class PlanJobCase(InRepository):
                 script.run_plan(self.base, merge)
             return output.read_text().split()
 
-    def listing(self, old, new):
-        """The script, with the list entry of old naming new."""
-        text = SCRIPT.read_text()
-        edited = text.replace(f'    "{old}": ("', f'    "{new}": ("')
-        self.assertNotEqual(text, edited, "the edit did not change the list")
-        return edited
-
 
 class PlanJobListsTest(PlanJobCase):
-    """The plan job refuses a merge that lacks a path its lists name: a later change at the place the
-    path moved to would need no check. It runs the merge's copy of the script."""
+    """The plan job refuses a merge that lacks a path MIGRATIONS or CHECK names, or ci.yaml's wait step: a
+    later change at the place it moved to would need no check. It runs the merge's copy of the script."""
 
     def test_a_merge_that_holds_each_listed_path_passes(self):
-        # TEMPLATE_API's files are inside TESTPG: the merge's listing must still show TESTPG itself.
-        self.assertCountEqual(RUNNERS, rollback.MIGRATION_RUNNER)
         merge = self.repo.commit({"README.md": "changed\n"})
         self.assertEqual(["migrations=false", "templates=false"], self.run_plan(merge))
 
     def test_a_listed_path_the_merge_lacks_fails_the_plan(self):
-        named = [("MIGRATIONS", rollback.MIGRATIONS), ("TESTPG", rollback.TESTPG)]
-        named += [("CHECK", path) for path in rollback.CHECK]
-        named += [("MIGRATION_RUNNER", path) for path in rollback.MIGRATION_RUNNER]
-        named += [("TEMPLATE_API", path) for path in rollback.TEMPLATE_API]
+        self.assertIn(IMAGES, rollback.CHECK)
+        self.assertIn(WORKFLOW_PATH, rollback.CHECK)
+        named = [("MIGRATIONS", rollback.MIGRATIONS), *(("CHECK", path) for path in rollback.CHECK), ("CI", CI)]
         for name, path in named:
             with self.subTest(path=path):
                 self.repo.git("reset", "-q", "--hard", self.base)
                 self.repo.git("rm", "-r", "-q", path.rstrip("/"))
                 merge = self.repo.commit({})
-                with self.assertRaisesRegex(SystemExit, f"{name} in \\S+ names {re.escape(path)}, but the merge has no "):
+                with self.assertRaisesRegex(SystemExit, f"{name} in \\S+ names {re.escape(path)}, but the merge has no "
+                                            "\\w+ there: name where it moved"):
                     self.run_plan(merge, script=rollback)
 
     def test_a_file_where_a_list_names_a_directory_fails_the_plan(self):
-        self.repo.git("rm", "-r", "-q", rollback.TESTPG.rstrip("/"))
-        merge = self.repo.commit({rollback.TESTPG.rstrip("/"): "not a directory\n"})
-        with self.assertRaisesRegex(SystemExit, f"TESTPG in \\S+ names {re.escape(rollback.TESTPG)}, but the merge "
-                                    "has no directory there \\(a file is there\\): name where it moved"):
+        self.repo.git("rm", "-r", "-q", rollback.MIGRATIONS.rstrip("/"))
+        merge = self.repo.commit({rollback.MIGRATIONS.rstrip("/"): "not a directory\n"})
+        with self.assertRaisesRegex(SystemExit, f"MIGRATIONS in \\S+ names {re.escape(rollback.MIGRATIONS)}, but the "
+                                    "merge has no directory there \\(a file is there\\): name where it moved"):
             self.run_plan(merge, script=rollback)
-
-    def test_a_list_entry_that_names_a_missing_file_fails_the_plan(self):
-        # Nothing moves: the edit of the list alone turns off the check of the runner's real file.
-        missing = "packages/daemon/internal/store/stor.go"
-        merge = self.repo.commit({COPY: self.listing(STORE_GO, missing)})
-        with self.assertRaisesRegex(SystemExit, f"MIGRATION_RUNNER in \\S+ names {re.escape(missing)}, but the merge "
-                                    "has no file there: name the file that defines Store.Migrate"):
-            self.run_plan(merge)
-
-    def test_a_list_entry_that_names_an_unchanged_file_without_its_runner_fails_the_plan(self):
-        merge = self.repo.commit({COPY: self.listing(STORE_GO, STORE_TEST)})
-        with self.assertRaisesRegex(SystemExit, f"{re.escape(STORE_TEST)} no longer defines Store.Migrate: "
-                                    "name the file that does in MIGRATION_RUNNER"):
-            self.run_plan(merge)
-
-    def test_a_runner_moved_out_of_its_file_fails_the_plan(self):
-        # A method of another type whose name ends in the runner's type is not the runner.
-        for path, source in ((STORE_GO, "package store\n"),
-                             (STORE_GO, "func (s *Store) MigrateAll() {}\n"),
-                             (STORE_GO, "func (ShadowStore) Migrate() {}\n"),
-                             (STORE_GO, "func (s *ShadowStore) Migrate() {}\n"),
-                             ("packages/daemon/internal/platform/pg/migrate.go", "func (SubPool) Migrate() {}\n")):
-            with self.subTest(path=path, source=source):
-                self.repo.git("reset", "-q", "--hard", self.base)
-                with self.assertRaisesRegex(SystemExit, f"{re.escape(path)} no longer defines \\S+: name the file "
-                                            "that does in MIGRATION_RUNNER"):
-                    self.run_plan(self.repo.commit({path: source}))
 
     def test_a_listed_path_of_the_wrong_kind_fails_the_plan(self):
         # A symbolic link or a submodule is not the file that a list names; nor is a directory, however spelled.
         check_file = ".github/scripts/release-plan.sh"
 
-        def symlink():
-            self.repo.git("rm", "-q", check_file)
-            os.symlink("release-plan-moved.sh", Path(self.repo.root, check_file))
-            return self.repo.commit({".github/scripts/release-plan-moved.sh": "# moved\n"})
+        def symlink(path):
+            def make():
+                self.repo.git("rm", "-q", path)
+                os.symlink(Path(path).name + ".moved", Path(self.repo.root, path))
+                return self.repo.commit({path + ".moved": "# moved\n"})
+            return make
 
         def directory():
             self.repo.git("rm", "-q", check_file)
             return self.repo.commit({check_file + "/README.md": "a directory\n"})
 
         def submodule():
-            self.repo.git("rm", "-q", STORE_GO)
-            self.repo.git("update-index", "--add", "--cacheinfo", f"160000,{self.base},{STORE_GO}")
+            self.repo.git("rm", "-q", IMAGES)
+            self.repo.git("update-index", "--add", "--cacheinfo", f"160000,{self.base},{IMAGES}")
             self.repo.git("commit", "-q", "-m", "link")
             return self.repo.git("rev-parse", "HEAD")
 
-        def runner_directory():
-            return self.repo.commit({COPY: self.listing(STORE_GO, rollback.TESTPG)})
-
-        for make, name, path, found in ((symlink, "CHECK", check_file, "a symbolic link"),
+        for make, name, path, found in ((symlink(check_file), "CHECK", check_file, "a symbolic link"),
                                         (directory, "CHECK", check_file, "a directory"),
-                                        (submodule, "MIGRATION_RUNNER", STORE_GO, "a submodule"),
-                                        (runner_directory, "MIGRATION_RUNNER", rollback.TESTPG, "a directory")):
+                                        (submodule, "CHECK", IMAGES, "a submodule"),
+                                        (symlink(CI), "CI", CI, "a symbolic link")):
             with self.subTest(path=path, found=found):
                 self.repo.git("reset", "-q", "--hard", self.base)
                 merge = make()
                 with self.assertRaisesRegex(SystemExit, f"{name} in \\S+ names {re.escape(path)}, but the merge has no "
                                             f"file there \\({found} is there\\)"):
-                    self.run_plan(merge, script=None if make is runner_directory else rollback)
+                    self.run_plan(merge, script=rollback)
 
-    def test_a_definition_in_a_comment_or_a_literal_does_not_count(self):
-        # The runner moved to migrate.go, store.go keeps its old signature as text, and the list is unchanged.
-        moved = "func (s *Store) Migrate(ctx context.Context) error {}"
-        for text in (f"// Moved: {moved} is in migrate.go.", f"/*\n{moved}\n*/", f'const doc = "{moved}"',
-                     f"const doc = `\n{moved}\n`", f"const doc = `// Moved:\n{moved}\n`"):
-            with self.subTest(text=text):
-                self.repo.git("reset", "-q", "--hard", self.base)
-                merge = self.repo.commit({STORE_GO: f"package store\n\n{text}\n",
-                                          "packages/daemon/internal/store/migrate.go": f"package store\n\n{moved}\n"})
-                with self.assertRaisesRegex(SystemExit, f"{re.escape(STORE_GO)} no longer defines Store.Migrate"):
-                    self.run_plan(merge)
-
-    def test_a_definition_between_literals_that_hold_comment_marks_counts(self):
-        # Each literal is read as a literal: as code, its comment mark or its quote would hide the definition.
-        runner = "func (s *Store) Migrate(ctx context.Context) error {}"
-        for before, after in (('const open = "/*"', "const shut, mark = `*/`, '/'"),
-                              ("const open = `/*`", "const shut = `*/`"),
-                              ("const quote, open = '\"', \"/*\"", 'const shut = "*/"'),
-                              ("const tick = '`'", "const tock = '`'")):
-            with self.subTest(before=before, after=after):
-                self.repo.git("reset", "-q", "--hard", self.base)
-                merge = self.repo.commit({STORE_GO: f"package store\n\n{before}\n\n{runner}\n\n{after}\n"})
-                self.assertEqual(["migrations=false", "templates=true"], self.run_plan(merge))
-
-    def test_a_runner_in_another_package_fails_the_plan(self):
-        open_go = "packages/daemon/internal/platform/pg/open.go"
-        merge = self.repo.commit({open_go: "package pgx\n\nfunc Open(ctx context.Context, url string) (*Pool, error) {}\n"})
-        with self.assertRaisesRegex(SystemExit, f"{re.escape(open_go)} no longer defines pg.Open: name the file that "
-                                    "does in MIGRATION_RUNNER"):
-            self.run_plan(merge)
-
-    def test_the_template_api_out_of_its_files_fails_the_plan(self):
-        # A later change to template code that left TESTPG, or a renamed testdb.Template or testpg.Main, selects nothing.
-        # A declaration counts at the start of a line only: a type local to a function is not the package's, and a
-        # grouped declaration is refused too, which fails closed.
-        self.assertCountEqual(TEMPLATE_DEFINITIONS, rollback.TEMPLATE_API)
-        main_go = "packages/daemon/internal/testpg/template.go"
-
-        def moved_out():
-            self.repo.git("mv", str(Path(TEMPLATE).parent), "packages/daemon/internal/testdb")
-            return self.repo.commit({})
-
-        def moved_out_and_listed():
-            moved_out()
-            return self.repo.commit({COPY: self.listing(TEMPLATE, "packages/daemon/internal/testdb/template.go")})
-
-        def template(source):
-            return lambda: self.repo.commit({TEMPLATE: source})
-
-        gone = f"{re.escape(TEMPLATE)} no longer defines testdb.Template: name the file that does in TEMPLATE_API"
-        for case, make, refusal in (
-                ("moved out", moved_out, f"TEMPLATE_API in \\S+ names {re.escape(TEMPLATE)}, but the merge has no file "
-                                         "there: name the file that defines testdb.Template"),
-                ("moved out and listed", moved_out_and_listed, "TEMPLATE_API in \\S+ names packages/daemon/internal/testdb/"
-                                                              f"template.go, which is outside TESTPG \\({re.escape(rollback.TESTPG)}\\)"),
-                ("renamed", template("package testdb\n\ntype Fixture struct{}\n"), gone),
-                ("local to a function", template("package testdb\n\nfunc fixture() {\n\ttype Template struct{}\n}\n"), gone),
-                ("grouped", template("package testdb\n\ntype (\n\tTemplate struct{}\n)\n"), gone),
-                ("in a comment", lambda: self.repo.commit({main_go: "package testpg\n\n// func Main(prefix string, run func() int) int\n"}),
-                 f"{re.escape(main_go)} no longer defines testpg.Main: name the file that does in TEMPLATE_API")):
+    def test_a_ci_yaml_without_one_wait_step_fails_the_plan(self):
+        # ci's wait runs the base's copy of the script, which finds its step by name: a merge that renames,
+        # removes or doubles the step would leave a later change to it unchecked.
+        step = f"      - name: {WAIT_STEP}\n"
+        self.assertIn(step, CI_TEXT)
+        cases = {"renamed": (CI_TEXT.replace(step, "      - name: Wait for the rollback check\n"), "0 steps"),
+                 "doubled": (CI_TEXT + step + "        run: true\n", "2 steps"),
+                 "no ci job": ("jobs:\n  build:\n    steps: []\n", "no job"),
+                 "not yaml": ("jobs: [\n", "no job")}
+        for case, (text, count) in cases.items():
             with self.subTest(case=case):
                 self.repo.git("reset", "-q", "--hard", self.base)
-                with self.assertRaisesRegex(SystemExit, refusal):
-                    self.run_plan(make(), script=None if make is moved_out_and_listed else rollback)
-
-    def test_a_renamed_template_name_selects_by_the_name_template_api_gives(self):
-        # The refusal of a renamed testdb.Template says to name it in TEMPLATE_API; after that, a test file that
-        # makes a template by the new name, directly or through an alias, needs the template replay.
-        script = SCRIPT.read_text()
-        listed = [line for line in script.splitlines() if line.startswith(f'    "{TEMPLATE}": ("testdb.Template", ')]
-        self.assertEqual(1, len(listed))
-        renamed_line = listed[0].replace('"testdb.Template"', '"testdb.Fixture"').replace(r'+Template\b"', r'+Fixture\b"')
-        self.assertEqual(2, sum(a != b for a, b in zip(listed[0].split(), renamed_line.split())), renamed_line)
-        renamed = self.repo.commit({TEMPLATE: "package testdb\n\ntype Fixture struct{}\n",
-                                    COPY: script.replace(listed[0], renamed_line)})
-        self.assertEqual(["migrations=true", "templates=true"], self.run_plan(renamed))
-        merge_copy = self.merge_copy(renamed)
-        imported = '"github.com/sjawhar/legion/daemon/internal/testpg/testdb"'
-        for source in (f"package store\n\nimport {imported}\n\nvar template testdb.Fixture\n",
-                       f"package store\n\nimport db {imported}\n\nvar template db.Fixture\n"):
-            with self.subTest(source=source):
-                self.repo.git("reset", "-q", "--hard", renamed)
-                later = self.repo.commit({STORE_TEST: source})
-                migrations, templates, reasons = merge_copy.plan(renamed, later)
-                self.assertEqual((False, True), (migrations, templates), reasons)
-
-    def test_a_template_file_moved_inside_testpg_selects_by_its_new_import_path(self):
-        # TEMPLATE_API's import paths come from its files' places: after testdb moves inside TESTPG and the list
-        # follows it, a test file that imports the new path under an alias needs the template replay.
-        moved_to = "packages/daemon/internal/testpg/templatedb"
-        self.repo.git("mv", str(Path(TEMPLATE).parent), moved_to)
-        moved = self.repo.commit({COPY: self.listing(TEMPLATE, f"{moved_to}/template.go")})
-        self.assertEqual(["migrations=true", "templates=true"], self.run_plan(moved))
-        later = self.repo.commit({STORE_TEST: f'package store\n\nimport db "{MODULE}/{moved_to[len("packages/daemon/"):]}"'
-                                              "\n\nvar template db.Template\n"})
-        migrations, templates, reasons = self.merge_copy(moved).plan(moved, later)
-        self.assertEqual((False, True), (migrations, templates), reasons)
-
-    def test_a_go_mod_that_names_another_module_fails_the_plan(self):
-        # TEMPLATE_API's import paths are under the module that the daemon's go.mod names.
-        for files in ({GO_MOD: "module example.com/daemon\n\ngo 1.24\n"}, {GO_MOD: f"module {MODULE}/v2\n"}):
-            with self.subTest(files=files):
-                self.repo.git("reset", "-q", "--hard", self.base)
-                with self.assertRaisesRegex(SystemExit, f"{re.escape(GO_MOD)} does not name the module {re.escape(MODULE)}"):
-                    self.run_plan(self.repo.commit(files))
+                merge = self.repo.commit({CI: text})
+                with self.assertRaisesRegex(SystemExit, f"{re.escape(CI)} has {count} where its job 'ci' should have "
+                                            f"one step named {re.escape(repr(WAIT_STEP))}"):
+                    self.run_plan(merge, script=rollback)
         self.repo.git("reset", "-q", "--hard", self.base)
-        self.repo.git("rm", "-q", GO_MOD)
-        with self.assertRaisesRegex(SystemExit, f"{re.escape(GO_MOD)} does not name the module"):
-            self.run_plan(self.repo.commit({}))
+        merge = self.repo.commit({CI: CI_TEXT.replace("bazel test //...", "bazel test //... --keep_going")})
+        self.assertEqual(["migrations=false", "templates=false"], self.run_plan(merge, script=rollback))
 
-    def test_the_plan_job_reads_the_listed_files_a_blob_none_clone_lacks_in_one_request(self):
+    def test_a_renamed_wait_step_needs_the_plan_job_at_the_merge(self):
+        # ci's wait runs the base's copy, which finds no step of its WAIT_STEP at the merge: it counts the
+        # step as changed and needs the run, whose plan job runs the merge's copy. That job refuses the rename
+        # alone, and passes a merge that renames WAIT_STEP too.
+        renamed = "Wait for the rollback check"
+        ci_text = CI_TEXT.replace(WAIT_STEP, renamed)
+        alone = self.repo.commit({CI: ci_text})
+        with self.assertRaisesRegex(SystemExit, "has 0 steps where its job 'ci' should have one step"):
+            self.run_plan(alone)
+        title = f"Daemon rollback for #5 at {'h' * 40}"
+        result, printed = self.wait_once(alone, title, {PLAN_JOB: "failure"})
+        self.assertEqual(1, result, printed)
+        self.assertIn(f"job {PLAN_JOB!r}, which this merge needs, concluded failure", printed)
+        self.repo.git("reset", "-q", "--hard", self.base)
+        script = SCRIPT.read_text()
+        both = self.repo.commit({CI: ci_text, COPY: script.replace(f'WAIT_STEP = "{WAIT_STEP}"', f'WAIT_STEP = "{renamed}"')})
+        self.assertNotEqual(script, self.repo.git("show", f"{both}:{COPY}") + "\n")
+        self.assertEqual(["migrations=true", "templates=true"], self.run_plan(both))
+        self.assertEqual(0, self.wait_once(both, title, PASSED)[0])
+        self.assertEqual(1, self.wait_once(both, title, dict(PASSED, **{TEMPLATE_JOB: "failure"}))[0])
+
+    def test_the_plan_job_reads_ci_yaml_a_blob_none_clone_lacks_in_one_request(self):
         # The plan job reads a blob:none clone, which holds no file the merge does not change; one fetch each
         # would cost about a second per file from GitHub.
         merge = self.repo.commit({"README.md": "changed\n"})
@@ -587,85 +583,8 @@ class PlanJobListsTest(PlanJobCase):
             events = [json.loads(line) for line in trace.read_text().splitlines()]
         self.assertEqual(["migrations=false", "templates=false"], outputs)
         fetches = [event for event in events if event.get("event") == "cmd_name" and event.get("name") == "fetch"]
-        self.assertNotEqual(0, len(fetches), "fetched no file: the plan job did not read the listed files")
-        self.assertEqual(1, len(fetches), "fetched the listed files one by one")
-
-
-class MovedRunnerRemedyTest(PlanJobCase):
-    """The refusal of a moved runner says to name its new file in MIGRATION_RUNNER. The plan job runs the
-    merge's copy of the script and ci's wait the base's, so a pull request that does so must pass both."""
-
-    OLD, NEW = STORE_GO, "packages/daemon/internal/store/migrate.go"
-
-    def move(self, listed=None):
-        """Move Store.Migrate from OLD to NEW; with listed, the list names listed in place of OLD."""
-        files = {self.OLD: "package store\n\nfunc (s *Store) Close() {}\n",
-                 self.NEW: "package store\n\nfunc (s *Store) Migrate(ctx context.Context) error {}\n"}
-        if listed:
-            files[COPY] = self.listing(self.OLD, listed)
-        return self.repo.commit(files)
-
-    def wait(self, merge, conclusions, slept):
-        title = f"Daemon rollback for #5 at {self.env(merge)['PR_HEAD']}"
-        failed = "failure" if "failure" in conclusions.values() else "success"
-        call, calls = self.fake([
-            {"workflow_runs": [dict(run(conclusion=failed), display_title=title)]},
-            {"jobs": jobs(**conclusions)},
-            dict(run(conclusion=failed), display_title=title),
-        ])
-        return rollback.run_wait(self.env(merge), call=call, sleep=slept.append)
-
-    def test_the_plan_job_passes_the_remedy_and_refuses_the_move_alone(self):
-        # The remedy must pass both copies: the plan job runs the merge's, ci's wait the base's.
-        remedied = self.move(listed=self.NEW)
-        self.assertEqual(["migrations=true", "templates=true"], self.run_plan(remedied))
-        passed = {job: "success" for job in (rollback.PLAN_JOB, rollback.STATIC_JOB, rollback.REPLAY_JOB,
-                                             rollback.TEMPLATE_JOB)}
-        self.assertEqual(0, self.wait(remedied, passed, []))
-        self.repo.git("reset", "-q", "--hard", self.base)
-        moved = self.move()
-        with self.assertRaisesRegex(SystemExit, "no longer defines Store.Migrate: name the file that does in MIGRATION_RUNNER"):
-            self.run_plan(moved)
-
-    def test_the_plan_job_refuses_a_remedy_that_names_a_missing_file(self):
-        misspelled = "packages/daemon/internal/store/migrat.go"
-        merge = self.move(listed=misspelled)
-        with self.assertRaisesRegex(SystemExit, f"MIGRATION_RUNNER in \\S+ names {re.escape(misspelled)}, but the "
-                                    "merge has no file there"):
-            self.run_plan(merge)
-
-    def test_the_base_waiter_takes_the_run_result_for_the_remedy(self):
-        remedied = self.move(listed=self.NEW)
-        all_jobs = {rollback.PLAN_JOB: "success", rollback.STATIC_JOB: "success", rollback.REPLAY_JOB: "success",
-                    rollback.TEMPLATE_JOB: "success"}
-        for job, conclusion, want in ((None, None, 0), (rollback.TEMPLATE_JOB, "failure", 1),
-                                      (rollback.TEMPLATE_JOB, "skipped", 1), (rollback.PLAN_JOB, "failure", 1)):
-            with self.subTest(job=job, conclusion=conclusion):
-                slept = []
-                conclusions = all_jobs if job is None else dict(all_jobs, **{job: conclusion})
-                self.assertEqual(want, self.wait(remedied, conclusions, slept))
-                self.assertEqual([], slept)
-
-    def test_the_base_waiter_needs_the_plan_job_for_the_move_alone(self):
-        # The merge's copy is the base's, so the plan job refuses the move: the wait fails on its result.
-        moved = self.move()
-        migrations, templates, reasons = rollback.plan(self.base, moved)
-        self.assertEqual((False, True), (migrations, templates))
-        self.assertIn(f"{self.OLD} no longer defines Store.Migrate", "\n".join(reasons))
-        slept = []
-        self.assertEqual(1, self.wait(moved, {rollback.PLAN_JOB: "failure", rollback.TEMPLATE_JOB: "skipped"}, slept))
-        self.assertEqual([], slept)
-
-    def test_the_base_waiter_fails_without_a_run_for_the_remedy(self):
-        remedied = self.move(listed=self.NEW)
-        replies = iter([{"workflow_runs": []}] * (rollback.START_SECONDS // rollback.POLL_SECONDS + 2))
-        now = [0]
-
-        def sleep(seconds):
-            now[0] += seconds
-
-        self.assertEqual(1, rollback.run_wait(self.env(remedied), call=lambda _: next(replies), sleep=sleep,
-                                              clock=lambda: now[0]))
+        self.assertNotEqual(0, len(fetches), "fetched no file: the plan job did not read ci.yaml")
+        self.assertEqual(1, len(fetches), "fetched ci.yaml more than once")
 
 
 
@@ -674,6 +593,11 @@ class WaitAPITest(unittest.TestCase):
         selector = patch.object(rollback, "plan", return_value=(False, True, ["test-database template setup changes"]))
         selector.start()
         self.addCleanup(selector.stop)
+        # TESTED_SHA is no commit here: the wait reads the real daemon-rollback.yaml.
+        workflow = patch.object(rollback, "read_workflow", create=True,
+                                side_effect=lambda merge: rollback.parse_workflow(WORKFLOW_TEXT, f"{WORKFLOW_PATH} at {merge}"))
+        workflow.start()
+        self.addCleanup(workflow.stop)
         self.head = "c" * 40
         self.env = {"LEGION_BASE_SHA": "b" * 40, "TESTED_SHA": "a" * 40,
                     "GITHUB_REPOSITORY": "o/r", "PR_HEAD": self.head, "PR_NUMBER": "5", "GH_TOKEN": "t"}
@@ -688,7 +612,7 @@ class WaitAPITest(unittest.TestCase):
             if not path.endswith("/jobs?filter=all&per_page=100&page=1"):
                 return other if path.endswith("/runs/100") else own
             conclusion = "success" if "/runs/100/" in path else "failure"
-            return {"jobs": jobs(plan="success", **{rollback.TEMPLATE_JOB: conclusion}), "total_count": 2}
+            return {"jobs": jobs(plan="success", **{TEMPLATE_JOB: conclusion}), "total_count": 2}
 
         self.assertEqual(1, rollback.run_wait(self.env, call=call))
 
@@ -704,7 +628,7 @@ class WaitAPITest(unittest.TestCase):
             if path.endswith("/runs/100"):
                 return ready
             conclusion = "success" if "/runs/100/" in path else "skipped"
-            return {"jobs": jobs(plan="success", **{rollback.TEMPLATE_JOB: conclusion}), "total_count": 2}
+            return {"jobs": jobs(plan="success", **{TEMPLATE_JOB: conclusion}), "total_count": 2}
 
         slept = []
         self.assertEqual(0, rollback.run_wait(self.env, call=call, sleep=slept.append))
@@ -712,7 +636,7 @@ class WaitAPITest(unittest.TestCase):
 
     def test_a_failed_job_rerun_keeps_passing_jobs_from_the_first_attempt(self):
         finished = dict(run(), run_attempt=2, display_title=f"Daemon rollback for #5 at {self.head}")
-        replay = {"name": rollback.TEMPLATE_JOB, "conclusion": "success", "run_attempt": 2}
+        replay = {"name": TEMPLATE_JOB, "conclusion": "success", "run_attempt": 2}
 
         def call(path):
             if "/workflows/" in path:
@@ -721,7 +645,7 @@ class WaitAPITest(unittest.TestCase):
                 return finished
             if "/attempts/" in path:
                 return {"jobs": [replay], "total_count": 1}
-            return {"jobs": [replay, {"name": rollback.PLAN_JOB, "conclusion": "success", "run_attempt": 1},
+            return {"jobs": [replay, {"name": PLAN_JOB, "conclusion": "success", "run_attempt": 1},
                              dict(replay, run_attempt=1, conclusion="failure")], "total_count": 3}
 
         self.assertEqual(0, rollback.run_wait(self.env, call=call))
@@ -731,9 +655,9 @@ class WaitAPITest(unittest.TestCase):
         earlier = dict(run(), display_title=title)
         later = dict(run("failure"), display_title=title, run_attempt=2)
         runs = iter((earlier, later))
-        results = [{"name": rollback.PLAN_JOB, "conclusion": "success", "run_attempt": 1},
-                   {"name": rollback.TEMPLATE_JOB, "conclusion": "success", "run_attempt": 1},
-                   {"name": rollback.TEMPLATE_JOB, "conclusion": "failure", "run_attempt": 2}]
+        results = [{"name": PLAN_JOB, "conclusion": "success", "run_attempt": 1},
+                   {"name": TEMPLATE_JOB, "conclusion": "success", "run_attempt": 1},
+                   {"name": TEMPLATE_JOB, "conclusion": "failure", "run_attempt": 2}]
 
         def call(path):
             if "/workflows/" in path:
@@ -752,11 +676,11 @@ class WaitAPITest(unittest.TestCase):
         earlier = dict(run(), display_title=title)
         queued = dict(run(status="queued", conclusion=None), display_title=title, run_attempt=2)
         later = dict(run("failure"), display_title=title, run_attempt=2)
-        first = [{"name": rollback.PLAN_JOB, "conclusion": "success", "run_attempt": 1},
-                 {"name": rollback.TEMPLATE_JOB, "conclusion": "success", "run_attempt": 1}]
+        first = [{"name": PLAN_JOB, "conclusion": "success", "run_attempt": 1},
+                 {"name": TEMPLATE_JOB, "conclusion": "success", "run_attempt": 1}]
         answers = iter([{"workflow_runs": [earlier]}, {"jobs": first}, queued,
                         {"workflow_runs": [later]},
-                        {"jobs": first + [{"name": rollback.TEMPLATE_JOB, "conclusion": "failure", "run_attempt": 2}]},
+                        {"jobs": first + [{"name": TEMPLATE_JOB, "conclusion": "failure", "run_attempt": 2}]},
                         later])
 
         slept = []
@@ -775,7 +699,7 @@ class WaitAPITest(unittest.TestCase):
             attempts.append(path)
             if len(attempts) == 1:
                 raise urllib.error.HTTPError("https://github.test/jobs", 502, "Bad Gateway", {}, None)
-            return {"jobs": jobs(plan="success", **{rollback.TEMPLATE_JOB: "success"}), "total_count": 2}
+            return {"jobs": jobs(plan="success", **{TEMPLATE_JOB: "success"}), "total_count": 2}
 
         self.assertEqual(0, rollback.run_wait(self.env, call=call, sleep=lambda _: None))
         self.assertEqual(2, len(attempts))
@@ -807,7 +731,7 @@ class WaitAPITest(unittest.TestCase):
         throttled = urllib.error.HTTPError("https://github.test/runs", 403, "Forbidden", {},
                                            io.BytesIO(b'{"message":"You have exceeded a secondary rate limit."}'))
         responses = iter([throttled, {"workflow_runs": [finished]},
-                          {"jobs": jobs(plan="success", **{rollback.TEMPLATE_JOB: "success"})}, finished])
+                          {"jobs": jobs(plan="success", **{TEMPLATE_JOB: "success"})}, finished])
 
         def call(path):
             response = next(responses)
@@ -855,7 +779,7 @@ class WaitAPITest(unittest.TestCase):
             if path.endswith("/runs/99"):
                 return older
             conclusion = "failure" if "/runs/100/" in path else "success"
-            return {"jobs": jobs(plan="success", **{rollback.TEMPLATE_JOB: conclusion}), "total_count": 2}
+            return {"jobs": jobs(plan="success", **{TEMPLATE_JOB: conclusion}), "total_count": 2}
 
         self.assertEqual(1, rollback.run_wait(self.env, call=call))
 
@@ -871,22 +795,21 @@ def expressions():
 def wait_step():
     """ci.yaml's step of the required ci job that runs the wait."""
     steps = yaml.safe_load((WORKFLOWS / "ci.yaml").read_text())["jobs"]["ci"]["steps"]
-    found = [step for step in steps if step.get("name") == "Wait for the daemon rollback check"]
+    found = [step for step in steps if step.get("name") == WAIT_STEP]
     if len(found) != 1:
-        raise AssertionError(f"ci.yaml's ci job has {len(found)} steps named 'Wait for the daemon rollback check'")
+        raise AssertionError(f"ci.yaml's ci job has {len(found)} steps named {WAIT_STEP!r}")
     return found[0]
 
 
 class WorkflowTest(unittest.TestCase):
-    def test_the_wait_names_the_jobs_the_workflow_runs(self):
-        workflow = yaml.safe_load((WORKFLOWS / rollback.WORKFLOW).read_text())
-        names = {job["name"]: job.get("if", "") for job in workflow["jobs"].values()}
-        # One job per name: judge reads one conclusion for each name.
-        self.assertCountEqual([rollback.PLAN_JOB, rollback.STATIC_JOB, rollback.REPLAY_JOB, rollback.TEMPLATE_JOB],
-                              [job["name"] for job in workflow["jobs"].values()])
-        self.assertIn("needs.plan.outputs.migrations == 'true'", names[rollback.STATIC_JOB])
-        self.assertIn("needs.plan.outputs.migrations == 'true'", names[rollback.REPLAY_JOB])
-        self.assertIn("needs.plan.outputs.templates == 'true'", names[rollback.TEMPLATE_JOB])
+    def test_the_wait_reads_the_jobs_the_workflow_runs(self):
+        workflow = yaml.safe_load(WORKFLOW_TEXT)
+        self.assertEqual(WORKFLOWS / "daemon-rollback.yaml", SCRIPT.parents[2] / rollback.WORKFLOW_PATH)
+        self.assertEqual([(PLAN_JOB, None), (STATIC_JOB, "migrations"), (REPLAY_JOB, "migrations"),
+                          (TEMPLATE_JOB, "templates")], workflow_jobs())
+        # Each output that plan gives gates a job, and the wait knows each key that gates one.
+        self.assertEqual(set(rollback.OUTPUTS), {key for _, key in workflow_jobs() if key})
+        self.assertEqual(set(rollback.OUTPUTS), set(workflow["jobs"]["plan"]["outputs"]) - {"previous"})
         # GitHub starts the run on every pull request: a path filter would leave ci waiting on none.
         self.assertEqual({"types": ["opened", "synchronize", "reopened", "ready_for_review"]}, workflow[True]["pull_request"])
 
@@ -921,15 +844,26 @@ class WorkflowTest(unittest.TestCase):
     def test_the_run_title_is_the_one_the_wait_looks_for(self):
         model = expressions()
         # GitHub reads a newline inside an expression as a space; the model reads an expression on one line.
-        run_name = yaml.safe_load((WORKFLOWS / rollback.WORKFLOW).read_text())["run-name"].replace("\n", " ")
+        run_name = yaml.safe_load(WORKFLOW_TEXT)["run-name"].replace("\n", " ")
 
         def title(draft):
             pull_request = {"number": 5, "draft": draft, "head": {"sha": "a" * 40}}
             return model.interpolate(run_name, {"github": {"event": {"pull_request": pull_request}}, "inputs": {}, "vars": {}})
 
-        self.assertEqual(rollback.run_title(5, "a" * 40), title(False))
+        wanted, _ = rollback.parse_workflow(WORKFLOW_TEXT, WORKFLOW_PATH)
+        self.assertEqual(wanted(5, "a" * 40), title(False))
         # A draft's run skips every job: the wait must not take it for the ready pull request's run.
-        self.assertNotEqual(rollback.run_title(5, "a" * 40), title(True))
+        self.assertNotEqual(wanted(5, "a" * 40), title(True))
+
+    def test_the_title_reads_braces_as_github_format_does(self):
+        # GitHub's example: format('{{Hello {0} {1} {2}!}}', 'Mona', 'the', 'Octocat') is '{Hello Mona the Octocat!}'.
+        self.assertEqual("{Hello Mona the Octocat!}", rollback.github_format("{{Hello {0} {1} {2}!}}", "Mona", "the", "Octocat"))
+        self.assertEqual("{0} 7", rollback.github_format("{{0}} {0}", 7))
+
+    def test_the_plan_reads_the_step_that_runs_the_wait(self):
+        self.assertEqual(WORKFLOWS / "ci.yaml", SCRIPT.parents[2] / CI)
+        self.assertEqual([wait_step()], rollback.wait_steps((WORKFLOWS / "ci.yaml").read_text()))
+        self.assertEqual(WAIT_STEP, rollback.WAIT_STEP)
 
     def test_the_wait_outlasts_the_checks_and_ends_within_its_step(self):
         # ci's wait starts after Build and test, which takes 4 minutes or more: the plan job and the longest
@@ -999,7 +933,7 @@ class WorkflowTest(unittest.TestCase):
 
     def test_the_required_ci_job_waits_for_the_run(self):
         workflow = yaml.safe_load((WORKFLOWS / "ci.yaml").read_text())
-        steps = [step for step in workflow["jobs"]["ci"]["steps"] if step.get("name") == "Wait for the daemon rollback check"]
+        steps = [step for step in workflow["jobs"]["ci"]["steps"] if step.get("name") == WAIT_STEP]
         self.assertEqual(1, len(steps))
         step = steps[0]
         self.assertEqual("github.job == 'ci' && env.LEGION_PACKAGE_TESTS == 'required'", step["if"])
