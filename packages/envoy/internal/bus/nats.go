@@ -2945,6 +2945,7 @@ func (c *Client) startStoredForward(ctx context.Context, subject string, item co
 		if queued, _, pendingErr := replies.Pending(); errors.Is(err, ErrRequestLostWithConnection) && pendingErr == nil && queued > 0 {
 			return pending, nil
 		}
+		err = outcomeBeside(sent, err)
 		sent.close()
 		endReplies(replies, false)
 		return nil, err

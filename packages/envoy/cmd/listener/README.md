@@ -278,6 +278,7 @@ with `MaxDeliver` set it fails with messages missing on v2.10.29.
   That refusal does not count as a lost receive connection.
   A refusal heard on the client's shared connection can be another send's, so the bus settles each refused create, policy correction or move on a connection of its own.
   The holder sends its create with the action `create`, which the bus sends once more there (`bus.Client.CreateConsumer`) when that server reads the action (2.10 or later); a correction or a move is an update, which the bus does not send twice, so the bus sends there an empty request on the durable's create subject, which changes no consumer, and takes its refusal for the update's (`bus.ErrPublishDenied`).
+  In a cluster the metadata leader acts on the create and the bus reads only the version of the server its connection reaches, so the second copy is safe only where each server of the cluster runs 2.10 or later, as the listener's floor (v2.15.0, above) requires: a leader before 2.10 reads no action and applies the copy as an update.
   Where that connection gives no verdict, the outcome stays `bus.ErrPublishUncertain`.
   So the NATS server logs two refusals for each refused try.
 
