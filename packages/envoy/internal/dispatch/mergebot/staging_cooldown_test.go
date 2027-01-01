@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -264,6 +265,8 @@ func TestStagingANewHeadEndsTheWaitOfItsPullRequest(t *testing.T) {
 			checks.Commit = head
 			readiness.Head, readiness.HeadChecks = head, &checks
 			pr.GitHubReadiness = &readiness
+			// The window's pass asks the git worker again at the new head.
+			mergewindowtest.SetGitClean(&pr, readiness.Base)
 			r.readiness.Snapshot.PullRequests[i] = pr
 		}
 	}
