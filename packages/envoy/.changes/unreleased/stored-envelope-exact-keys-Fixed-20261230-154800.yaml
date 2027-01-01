@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  The listener's last five reads of a stored message that ignored letter case take its fields by
+  their exact keys, as delivery does: the answers of CI repairs, the stored message that answers a
+  repeated GitHub publish, the search for a GitHub body copy that is already stored, the key of a
+  kept role message whose header lacks it, and the hand-off to a stopped agent that answers its
+  repeat. A second key such as `Topic` or `Payload` no longer replaces the field, so such a repair
+  answer is recorded, and such a repeat gets the stored message's answer. The guides now say
+  that a session with 1,024 Slack mentions waiting for the list of private projects gets no other
+  mail until some expire. The help of `envoy_private_projects_absent` and of
+  `envoy_private_projects_unknown` says what each reads while Dispatch has not finished its first
+  list.
+time: 2026-12-30T15:48:00Z
+custom:
+    Issue: INFRA-8633

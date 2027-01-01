@@ -210,6 +210,7 @@ func TestAPointerNoIndexCanMakeValidIsRefusedForGoodWhileItsTargetIsOwed(t *test
 	}
 	absent := refs.BlockRef("dispatch://"+rig.Issue+"/artifact/absent-md", "r1")
 	foreign := refs.BlockRef("dispatch://"+apart.Key+"/spec", "r1")
+	treeRequirement := "dispatch://requirement/44444444-4444-4444-8444-444444444444"
 	foreignAsk := "dispatch://" + apart.Key + "/ask/33333333-3333-4333-8333-333333333333"
 	besideOwed := func(attribute, value string) func() *httptest.ResponseRecorder {
 		return func() *httptest.ResponseRecorder {
@@ -292,6 +293,11 @@ func TestAPointerNoIndexCanMakeValidIsRefusedForGoodWhileItsTargetIsOwed(t *test
 				return upload("issues/"+rig.Issue, apitest.CheckServing("c1", requirement)+"\n"+apitest.CheckServing("c2", absent))
 			},
 			[]string{`"serves"`, absent, "which no document holds"}},
+		{"an owed pointer beside a requirement of a conversation tree, which this build does not create yet", "INVALID_MARKDOWN",
+			func() *httptest.ResponseRecorder {
+				return upload("issues/"+rig.Issue, apitest.CheckServing("c1", requirement)+"\n"+apitest.PlanTaskServing("t1", treeRequirement))
+			},
+			[]string{`"serves"`, treeRequirement, "cannot introduce a requirement of a conversation tree"}},
 		{"an owed pointer beside a decision shaped by another issue", "INVALID_MARKDOWN",
 			besideOwed("shaped", foreign), []string{`"shaped"`, foreign, "its own issue"}},
 		{"an owed pointer beside a decision from another issue's ask", "INVALID_MARKDOWN",

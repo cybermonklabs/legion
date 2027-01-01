@@ -386,8 +386,8 @@ func TestAFirstSessionUseWaitsPastTheRolesDefault(t *testing.T) {
 	if before := lockWaitTimeoutIn(t, waiter); before != lockWaitRoleDefault {
 		t.Fatalf("the first use starts at statement_timeout %s, want the role's default %s, or this test reads nothing", before, lockWaitRoleDefault)
 	}
-	tie := sessionWriter{name: "the tie", tx: holder, pid: holder.Conn().PgConn().PID()}
-	use := sessionWriter{name: "the first use", tx: waiter, pid: waiter.Conn().PgConn().PID(), write: write}
+	tie := sessionWriter{name: "the tie", tx: holder, pid: BackendPID(holder)}
+	use := sessionWriter{name: "the first use", tx: waiter, pid: BackendPID(waiter), write: write}
 	finish := use.writeBehind(t, ctx, database, tie)
 	testwait.Span(t, lockWaitPastTheDefault, lockWaitSpanWhy)
 	tie.commit(t, ctx)

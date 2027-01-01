@@ -128,7 +128,7 @@ func (s *Service) readStorableVersionTree(ctx context.Context, artifactID string
 	if err != nil {
 		return nil, err
 	}
-	tx, err := rooms.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	tx, err := rooms.Snapshot(ctx, 0)
 	if err != nil {
 		return nil, fmt.Errorf("begin the read of a version's asks: %w", err)
 	}

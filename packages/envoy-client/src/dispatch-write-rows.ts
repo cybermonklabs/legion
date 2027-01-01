@@ -425,6 +425,9 @@ export const WRITE_ROWS = {
   editMessage: /* @__PURE__ */ lazySchema("WRITE_ROWS.editMessage", () =>
     writeObject({ id: messageFields.id, issue_key: messageFields.issue_key })
   ),
+  deleteMessage: /* @__PURE__ */ lazySchema("WRITE_ROWS.deleteMessage", () =>
+    writeObject({ id: messageFields.id, issue_key: messageFields.issue_key })
+  ),
   agentMessage: /* @__PURE__ */ lazySchema("WRITE_ROWS.agentMessage", () =>
     writeObject({
       id: messageFields.id,

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -118,7 +120,7 @@ func (s *Service) repairWindowOwner(ctx context.Context, kind, id string) (bool,
 		return s.repairDocumentWindowMembership(ctx, id)
 	}
 	schema := pmdoc.ServedSchema()
-	tx, err := s.store.Pool.BeginTx(ctx, refs.WindowMembershipTransaction)
+	tx, err := s.store.Pool.BeginSet(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, refs.WindowMembershipSettings)
 	if err != nil {
 		return false, err
 	}
@@ -135,7 +137,7 @@ func (s *Service) repairWindowOwner(ctx context.Context, kind, id string) (bool,
 
 // kept for one release: window-membership-repair
 func (s *Service) repairDocumentWindowMembership(ctx context.Context, id string) (bool, error) {
-	source, err := s.lockWindowSource(ctx, id, refs.WindowMembershipTransaction, true)
+	source, err := s.lockWindowSource(ctx, id, refs.WindowMembershipSettings, true)
 	if errors.Is(err, ErrSchemaChangedDuringRead) {
 		return false, nil
 	}

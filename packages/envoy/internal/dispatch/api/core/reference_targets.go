@@ -55,6 +55,7 @@ func (s *Server) ReferenceTargets(ctx context.Context, caller, who model.Actor, 
 	named := make([]refs.Target, len(raw))
 	documents := make([]string, len(raw))
 	var holding []string
+	pieces := make([]bool, len(raw))
 	for index, ref := range parsed {
 		answers[index] = displaymodel.ReferenceTarget{Ref: raw[index], Kind: ref.Kind, Gone: true}
 		if ambiguous != nil && ambiguous[index] {
@@ -92,6 +93,7 @@ func (s *Server) ReferenceTargets(ctx context.Context, caller, who model.Actor, 
 			answer.Name, answer.Status, answer.Gone = name.Name, name.Status, name.Gone
 			answer.EditedAt, answer.DeletedAt, answer.DeletedBy = name.EditedAt, name.DeletedAt, name.DeletedBy
 			answer.Author, answer.AskPart, answer.DocumentName = name.Author, name.AskPart, name.DocumentName
+			pieces[index] = name.Piece
 			continue
 		}
 		if target.Kind == "block" {
@@ -117,7 +119,7 @@ func (s *Server) ReferenceTargets(ctx context.Context, caller, who model.Actor, 
 			answers[index].Gone, answers[index].IndexOwed = false, true
 		}
 	}
-	referenceTargetNameTrees(answers, trees != nil)
+	referenceTargetNameTrees(answers, pieces, trees != nil)
 	return answers, nil
 }
 
@@ -149,14 +151,15 @@ func (s *Server) namePinnedDocumentBlock(ctx context.Context, who model.Actor, t
 }
 
 var nameTreeKinds = []string{
+	graphstore.KindAsk, graphstore.KindComment, graphstore.KindMessage, refs.ResultNodeKind,
 	graphstore.KindInteraction, graphstore.KindLens, graphstore.KindRisk, graphstore.KindConstraint, graphstore.KindLensKind,
 }
 
-func referenceTargetNameTrees(answers []displaymodel.ReferenceTarget, trees bool) {
+func referenceTargetNameTrees(answers []displaymodel.ReferenceTarget, pieces []bool, trees bool) {
 	texttrees.ShapeBuilt(trees, func(reader *texttrees.Reader) {
 		for index := range answers {
 			if answer := &answers[index]; !answer.Gone && slices.Contains(nameTreeKinds, answer.Kind) {
-				reader.TextIn(texttrees.ModeOfKind(answer.Kind), &answer.NameTree, answer.Name)
+				reader.FirstLineIn(texttrees.ModeOfKind(answer.Kind), &answer.NameTree, answer.Name, pieces[index])
 			}
 		}
 	})

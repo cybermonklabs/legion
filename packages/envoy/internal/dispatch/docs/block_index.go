@@ -532,7 +532,7 @@ func (s *Service) overtaken(owner string, schema pmdoc.Schema) bool {
 }
 
 func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, error) {
-	source, err := s.lockWindowSource(ctx, artifactID, pgx.TxOptions{}, false)
+	source, err := s.lockWindowSource(ctx, artifactID, "", false)
 	if errors.Is(err, ErrSchemaChangedDuringRead) {
 		return false, nil
 	}

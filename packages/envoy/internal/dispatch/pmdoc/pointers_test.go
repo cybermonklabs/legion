@@ -46,12 +46,12 @@ func TestABlockPointerAttributeDecidesTheSharedCorpus(t *testing.T) {
 	t.Parallel()
 	attr := BlockAttributeSchema{Kind: "block[]", Targets: []string{"requirement"}}
 	for _, row := range sharedPointerRows(t) {
-		parsed, err := ParseBlockPointerValue(row.Value)
+		parsed, err := parseBlockPointerValue(row.Value, false, false)
 		name := row.Attribute
 		if name == "" {
 			name = "serves"
 			if (err == nil) != row.OK {
-				t.Errorf("ParseBlockPointerValue(%q) (%s) = %v, want accepted %t", row.Value, row.Why, err, row.OK)
+				t.Errorf("parseBlockPointerValue(%q) (%s) = %v, want accepted %t", row.Value, row.Why, err, row.OK)
 			}
 			if err != nil {
 				// The refusal names what is wrong: the whole value, or the reference in it that is.
@@ -60,20 +60,20 @@ func TestABlockPointerAttributeDecidesTheSharedCorpus(t *testing.T) {
 					named = named || part != "" && strings.Contains(err.Error(), strconv.Quote(part))
 				}
 				if !named {
-					t.Errorf("ParseBlockPointerValue(%q) (%s) = %v, want the refusal to name the value", row.Value, row.Why, err)
+					t.Errorf("parseBlockPointerValue(%q) (%s) = %v, want the refusal to name the value", row.Value, row.Why, err)
 				}
 				if !strings.Contains(err.Error(), row.Problem) {
-					t.Errorf("ParseBlockPointerValue(%q) (%s) = %v, want the refusal to say %q", row.Value, row.Why, err, row.Problem)
+					t.Errorf("parseBlockPointerValue(%q) (%s) = %v, want the refusal to say %q", row.Value, row.Why, err, row.Problem)
 				}
 			}
 			if row.OK && strings.Join(parsed, " ") != row.Value {
-				t.Errorf("ParseBlockPointerValue(%q) = %q, want the references as written", row.Value, parsed)
+				t.Errorf("parseBlockPointerValue(%q) = %q, want the references as written", row.Value, parsed)
 			}
 		} else if err != nil {
-			t.Errorf("ParseBlockPointerValue(%q) (%s) = %v; a row of %s's own rule holds a well-formed value", row.Value, row.Why, err, name)
+			t.Errorf("parseBlockPointerValue(%q) (%s) = %v; a row of %s's own rule holds a well-formed value", row.Value, row.Why, err, name)
 		}
 		// Each row of an attribute's own rule is refused with its problem by every path; the other
-		// rows' problems are ParseBlockPointerValue's words, held above.
+		// rows' problems are parseBlockPointerValue's words, held above.
 		problem := ""
 		if row.Attribute != "" {
 			problem = row.Problem
@@ -253,6 +253,109 @@ func TestCheckBlockPointersAsksForARetryOnlyWhereNoPointerIsRefusedForGood(t *te
 				}
 			}
 		})
+	}
+}
+
+// A plan task's serves names a requirement of an issue's conversation tree by its address,
+// dispatch://requirement/<uuid> with the uuid as the store writes it, beside requirement blocks. No
+// other attribute takes the address, and neither does a reading that names no attribute.
+func TestAPlanTasksServesNamesARequirementOfAConversationTree(t *testing.T) {
+	t.Parallel()
+	attr := BlockAttributeSchema{Kind: BlockAttributeBlockList, Targets: []string{"requirement"}}
+	node := "dispatch://requirement/0b7e2a52-4c4f-4f3e-9d55-2f1a8f6f0c10"
+	for _, row := range []struct {
+		why, blockType, name, value string
+		ok                          bool
+	}{
+		{"a requirement of a conversation tree", "plan_task", "serves", node, true},
+		{"a requirement block and a requirement node", "plan_task", "serves", "dispatch://CORE-1/spec#b-r1 " + node, true},
+		{"a uuid in upper case", "plan_task", "serves", "dispatch://requirement/0B7E2A52-4C4F-4F3E-9D55-2F1A8F6F0C10", false},
+		{"a uuid without its hyphens", "plan_task", "serves", "dispatch://requirement/0b7e2a524c4f4f3e9d552f1a8f6f0c10", false},
+		{"a uuid in braces", "plan_task", "serves", "dispatch://requirement/{0b7e2a52-4c4f-4f3e-9d55-2f1a8f6f0c10}", false},
+		{"no uuid", "plan_task", "serves", "dispatch://requirement/r1", false},
+		{"a check node", "plan_task", "serves", "dispatch://check/0b7e2a52-4c4f-4f3e-9d55-2f1a8f6f0c10", false},
+		{"one node twice", "plan_task", "serves", node + " " + node, false},
+		{"a check block's serves", "check", "serves", node, false},
+		{"a plan task's needs", "plan_task", "needs", node, false},
+	} {
+		if _, err := parseTypedAttributeValue(row.blockType, row.name, attr, row.value); (err == nil) != row.ok {
+			t.Errorf("parseTypedAttributeValue(%s, %s, %q) (%s) = %v, want accepted %t", row.blockType, row.name, row.value, row.why, err, row.ok)
+		}
+		items := []any{}
+		for _, item := range strings.Split(row.value, " ") {
+			items = append(items, item)
+		}
+		if err := validateAttributeValue(row.blockType, row.name, attr, items); (err == nil) != row.ok {
+			t.Errorf("validateAttributeValue(%s, %s, %q) (%s) = %v, want accepted %t", row.blockType, row.name, items, row.why, err, row.ok)
+		}
+	}
+	if _, err := parseBlockPointerValue(node, false, false); err == nil {
+		t.Errorf("parseBlockPointerValue(%q) took the address of a node; a reading that names no attribute takes block references alone", node)
+	}
+	if parsed, err := ParseTypedBlockPointerValue("plan_task", "serves", "dispatch://CORE-1/spec#b-r1 "+node); err != nil || len(parsed) != 2 {
+		t.Errorf("ParseTypedBlockPointerValue(plan_task, serves) = %q, %v; want the block and the node", parsed, err)
+	}
+	_, err := parseTypedAttributeValue("plan_task", "serves", attr, "dispatch://requirement/r1")
+	if err == nil || !strings.Contains(err.Error(), "dispatch://requirement/<uuid>") || !strings.Contains(err.Error(), "dispatch://<ISSUE>/spec#b-<id>") {
+		t.Errorf("a plan task's serves naming no requirement is refused with %v, want both forms it takes named", err)
+	}
+}
+
+const (
+	firstRequirementNode  = "dispatch://requirement/0b7e2a52-4c4f-4f3e-9d55-2f1a8f6f0c10"
+	secondRequirementNode = "dispatch://requirement/5d1c9f0e-8a2b-4c3d-9e4f-a0b1c2d3e4f5"
+)
+
+func parsedPlan(t *testing.T, markdown string) *Node {
+	t.Helper()
+	tree, err := Parse(LineFeeds(markdown))
+	if err != nil {
+		t.Fatalf("Parse(%q): %v", markdown, err)
+	}
+	return tree
+}
+
+func servingTask(id, serves string) string {
+	return ":::plan_task{#" + id + " serves=\"" + serves + "\"}\nDo the work.\n:::\n"
+}
+
+// This build reads a requirement node in a plan task's serves and refuses every write that adds
+// one, even a node of the document's own issue, until the next release lets a write add it. A node
+// the same task already named stays. Neither case asks the resolver anything.
+func TestThisBuildReadsARequirementNodeAndRefusesAWriteThatAddsOne(t *testing.T) {
+	t.Parallel()
+	asked := 0
+	resolve := func(ids []string) (string, map[string]bool, error) {
+		asked++
+		held := map[string]bool{}
+		for _, id := range ids {
+			held[id] = true
+		}
+		return "CORE-1", held, nil
+	}
+	prior := parsedPlan(t, servingTask("t1", firstRequirementNode))
+	for _, row := range []struct {
+		why     string
+		tree    *Node
+		refused string
+	}{
+		{"a node the task adds beside the one it names", parsedPlan(t, servingTask("t1", firstRequirementNode+" "+secondRequirementNode)), secondRequirementNode},
+		{"the same node under another task", parsedPlan(t, servingTask("t2", firstRequirementNode)), firstRequirementNode},
+		{"the node the same task named", prior, ""},
+	} {
+		err := CheckRequirementNodes(row.tree, prior, resolve)
+		if row.refused == "" {
+			if err != nil {
+				t.Errorf("%s: %v, want it kept", row.why, err)
+			}
+			continue
+		}
+		if !errors.Is(err, ErrBlockPointer) || !strings.Contains(err.Error(), row.refused) || !strings.Contains(err.Error(), "this Dispatch build reads but cannot introduce") {
+			t.Errorf("%s: %v, want a block pointer refusal that names %s and says this build reads but cannot introduce it", row.why, err, row.refused)
+		}
+	}
+	if asked != 0 {
+		t.Errorf("the resolver was asked %d times, want none", asked)
 	}
 }
 

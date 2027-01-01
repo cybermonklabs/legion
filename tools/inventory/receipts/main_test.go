@@ -1818,3 +1818,44 @@ func TestReceiptRejectsSelfPinnedArchiveOnThePublicCommand(t *testing.T) {
 		t.Fatalf("self-pinned archive covering %s was accepted: exit %d, output %q, error %q", files[0], code, &out, &stderr)
 	}
 }
+
+func TestReceiptRequiresTheTopLevelTestToEncloseTheLeaf(t *testing.T) {
+	const (
+		pkg      = "command-line-arguments"
+		leaf     = "TestGate/group/leaf"
+		selector = "^TestGate$/^group$/^leaf$|^TestLater$"
+	)
+	for _, tc := range []struct {
+		fixture, verdict, status string
+	}{
+		{"leaf-after-root-failure.jsonl", "UNKNOWN", "ambiguous-observation"},
+		{"leaf-enclosed-by-root.jsonl", "PASS", "passed"},
+	} {
+		t.Run(tc.fixture, func(t *testing.T) {
+			stream, err := os.ReadFile(filepath.Join("testdata", tc.fixture))
+			if err != nil {
+				t.Fatal(err)
+			}
+			args, files := comparisonArgs(t, []map[string]string{mappingRow(failedCase, pkg, leaf)}, string(stream))
+			approval := writeFixture(t, filepath.Dir(files[0]), "approval.json", `[
+				{"baseline_package":"example.org/project/internal/api","baseline_test":"TestRecordsResult",
+				 "current_package":"command-line-arguments","current_test":"TestGate/group/leaf",
+				 "baseline_revision":"`+testBaselineRevision+`","current_revision":"`+testCurrentRevision+`",
+				 "equivalence":"https://example.org/reviews/gate","required_current_tests":["TestGate/group/leaf"]}
+			]`)
+			args = append(args, "--replacement-evidence", approval, "--baseline-revision", testBaselineRevision)
+			args, records := fixtureRunEvidence(t, args, []string{"go", "test", "-json", "-count=1", "-run", selector, "."})
+			rows, _ := invokeRaw(t, 2, withRunEvidence(t, args, records)...)
+			wantOutcomes(t, rows, tc.verdict, tc.status, "UNKNOWN", "absent-mapping")
+			if tc.verdict == "UNKNOWN" {
+				want := []any{
+					map[string]any{"test": "TestGate", "file": files[0], "line": float64(9), "verdict": "FAIL"},
+					map[string]any{"test": "TestGate/group/leaf", "file": files[0], "line": float64(15), "verdict": "PASS"},
+				}
+				if got := rows[0]["observed_current_terminals"]; !reflect.DeepEqual(got, want) {
+					t.Fatalf("terminal evidence = %v, want %v", got, want)
+				}
+			}
+		})
+	}
+}

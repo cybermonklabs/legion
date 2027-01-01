@@ -181,8 +181,6 @@ func (s *Service) owesBlockIndex(ctx context.Context, q store.Queryer, artifactI
 	return owed, nil
 }
 
-var wholeVersionBeginQuery = "begin; " + store.StatementTimeoutSetting(wholeVersionStatementTimeout)
-
 const wholeVersionStatementTimeout = versionInsertStatementTimeout
 
 func withWholeVersionBound(ctx context.Context) context.Context {

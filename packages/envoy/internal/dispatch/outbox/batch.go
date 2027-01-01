@@ -27,6 +27,7 @@ type destination struct {
 	subject  string
 	topic    string
 	unnamed  error
+	unjudged error
 	label    string
 	id       string
 	role     string
@@ -85,7 +86,7 @@ func recordedKeyLane(key string) string {
 // is reached for good, so a retry of its event skips the forward even when the role has moved to
 // another holder since, and the role topic is the one subject every later read of the event knows
 // that route by (planChains, resolveRoleHolders). A role route with no holder known - its claim
-// could not be read, or churned - is keyed on its role topic.
+// could not be read, or churned - is keyed on the old form of its role topic, which names no project.
 func (d destination) key() string {
 	if d.intent != nil {
 		return intentKey(*d.intent, d.intentHolder)
@@ -270,7 +271,7 @@ func (s *chainSend) sent() bool {
 	if !answerSaysSent(s.err) {
 		return false
 	}
-	if s.dest.forward != nil && s.dest.forward.skip != "" || s.heldByHolder() != nil {
+	if s.dest.forward != nil && s.dest.forward.skip != "" || s.heldByHolder() != nil || s.dest.unjudged != nil {
 		return false
 	}
 	if errors.Is(s.err, errIntentLeftToLaterRelease) {
@@ -517,6 +518,8 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		}
 		routed := routedEnvelope(send)
 		switch forward := send.dest.forward; {
+		case send.dest.unjudged != nil:
+			send.answer = failedAnswer(send.dest.unjudged)
 		case forward == nil:
 			send.answer, send.published = publishCopy(sender, send.dest.subject, routed), plainSendKind(send.dest.subject)
 		case forward.err != nil:

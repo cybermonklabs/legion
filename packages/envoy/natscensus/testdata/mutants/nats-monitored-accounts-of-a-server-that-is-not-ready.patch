@@ -1,0 +1,25 @@
+# nats-monitored-accounts-of-a-server-that-is-not-ready: a server is not asked whether it is ready, so one that still restores its stores counts with the accounts that it has so far.
+# package: ./natscensus/
+# must fail: TestLiveAccountsOfAServerThatIsNotReadyAreRefused
+# package: ./infra/accountgate/
+# must fail: TestAccountGateCompareWaitsForAServerThatStillLoadsItsStores
+--- a/packages/envoy/natscensus/accounts_monitor.go
++++ b/packages/envoy/natscensus/accounts_monitor.go
+@@ -111,16 +111,13 @@
+ }
+ 
+ func (m monitor) whileReady(ctx context.Context) (accounts map[string]json.RawMessage, peers []peer, err error) {
+-	if err = m.ready(ctx); err != nil {
+-		return nil, nil, err
+-	}
+ 	if accounts, err = m.details(ctx); err != nil {
+ 		return nil, nil, err
+ 	}
+ 	if peers, err = m.peers(ctx); err != nil {
+ 		return nil, nil, err
+ 	}
+-	return accounts, peers, m.ready(ctx)
++	return accounts, peers, nil
+ }
+ 
+ func (m monitor) ready(ctx context.Context) error {

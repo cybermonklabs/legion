@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 // unplacedBranch answers a branch that the tree of the issue does not hold. While a document owes its index, that can be
@@ -71,7 +72,7 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -79,7 +80,7 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback(ctx)
 	source := issuetree.NewStoreSource(tx, key, who, viewer)
 	if asked.View == "plan" {
-		(&apiissues.Server{Server: s.Server}).WriteIssuePlan(w, r, key, source, asked)
+		(&apiissues.Server{Server: s.Server}).WriteIssuePlan(w, r, key, source, asked, tx)
 		return
 	}
 	if asked.View == conversationView {
@@ -148,8 +149,9 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 		c := apiissues.TreeCursor{Issue: key, Branch: p.ID, Reader: asked.Reader, Source: p.After}
 		if p.Kind == "issue" && p.ID == key {
 			c.Before, c.Window = before, window
+			return c.Encode(source.ArtifactOrderID)
 		}
-		return c.Encode()
+		return c.Encode(nil)
 	}
 	if window != nil && window.HasOlder {
 		value := window.Oldest.MadeAt.UTC().Format(threadpage.ActivityTime) + "," + window.Oldest.ID
@@ -174,7 +176,9 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	answer, err = issuetree.Page(ctx, source, position, root, answer, cursor, issuetree.MaxChildren)
+	trees := texttrees.Wanted(r)
+	pageSource := &apiissues.IssueTreeTextSource{Rows: source, Query: tx, Trees: trees}
+	answer, err = issuetree.Page(ctx, pageSource, position, root, answer, cursor, issuetree.MaxChildren)
 	if errors.Is(err, issuetree.ErrNodeTooLarge) {
 		err = core.Errorf(apicode.TreeNodeTooLarge, "a tree node cannot fit on a page")
 	}

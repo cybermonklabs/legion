@@ -360,6 +360,13 @@ func CheckBlocksOf(ctx context.Context, q Queryer, documents docs.API, artifact 
 	return readVerificationChecks(ctx, q, documents, artifact, trees, false)
 }
 
+// RequiredCheckBlocksOf reads the checks that verified close requires: those of the Verification's
+// approved version, or of its live text while it needs no approval. A draft that waits for
+// approval gives none.
+func RequiredCheckBlocksOf(ctx context.Context, q Queryer, documents docs.API, artifact model.Artifact) ([]displaymodel.CheckBlock, error) {
+	return readVerificationChecks(ctx, q, documents, artifact, nil, true)
+}
+
 func readVerificationChecks(ctx context.Context, q Queryer, documents docs.API, artifact model.Artifact, trees *texttrees.Reader, requireApproval bool) ([]displaymodel.CheckBlock, error) {
 	version, required, err := ReadVerificationApproval(ctx, q, artifact.ID)
 	if err != nil {

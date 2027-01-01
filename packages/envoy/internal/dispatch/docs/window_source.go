@@ -130,7 +130,7 @@ func (source windowSource) windowText() (string, []pmdoc.BlockOffset, error) {
 // lockWindowSource answers a document's source with the text of its windows made, under the lock of the
 // document's owner. The match of a large text with its index takes too long to hold that lock, so all of it is
 // read and made before, and replaced says that the document no longer stands as it was read.
-func (s *Service) lockWindowSource(ctx context.Context, artifactID string, options pgx.TxOptions, liveIDs bool) (source windowSource, err error) {
+func (s *Service) lockWindowSource(ctx context.Context, artifactID, settings string, liveIDs bool) (source windowSource, err error) {
 	schema := pmdoc.ServedSchema()
 	retired, err := documentRetired(ctx, s.store.Pool, artifactID)
 	gone := errors.Is(err, pgx.ErrNoRows)
@@ -138,7 +138,7 @@ func (s *Service) lockWindowSource(ctx context.Context, artifactID string, optio
 		return windowSource{}, err
 	}
 	if gone || retired {
-		source, err := s.lockWindowOwner(ctx, artifactID, options)
+		source, err := s.lockWindowOwner(ctx, artifactID, settings)
 		source.schema = schema
 		if err != nil || source.windowless {
 			return source, err
@@ -151,7 +151,7 @@ func (s *Service) lockWindowSource(ctx context.Context, artifactID string, optio
 	if err != nil {
 		return windowSource{}, err
 	}
-	locked, err := s.lockWindowOwner(ctx, artifactID, options)
+	locked, err := s.lockWindowOwner(ctx, artifactID, settings)
 	source.schema, source.tx, source.owner, source.windowless = schema, locked.tx, locked.owner, locked.windowless
 	if err != nil || source.windowless {
 		return source, err
@@ -211,8 +211,8 @@ func (s *Service) readWindowSource(ctx context.Context, artifactID string, liveI
 	return source, nil
 }
 
-func (s *Service) lockWindowOwner(ctx context.Context, artifactID string, options pgx.TxOptions) (source windowSource, err error) {
-	source.tx, err = s.store.Pool.BeginTx(ctx, options)
+func (s *Service) lockWindowOwner(ctx context.Context, artifactID, settings string) (source windowSource, err error) {
+	source.tx, err = s.store.Pool.BeginSet(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, settings)
 	if err != nil {
 		return windowSource{}, err
 	}

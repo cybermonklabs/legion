@@ -6,15 +6,18 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-func (s *Server) WriteIssuePlan(w http.ResponseWriter, r *http.Request, key string, source *issuetree.StoreSource, query TreeQuery) {
-	answer, err := issuePlanPage(r, source, key, query)
+func (s *Server) WriteIssuePlan(w http.ResponseWriter, r *http.Request, key string, source *issuetree.StoreSource, query TreeQuery, tx store.Queryer) {
+	answer, err := s.issuePlanPage(r, source, key, query, tx)
 	if errors.Is(err, issuetree.ErrDocumentOrderOwed) {
 		refusal := core.Errorf(apicode.BlockIndexOwed, "the Plan's document order is still being indexed")
 		refusal.RetryAfter = core.BlockIndexOwedRetryAfter
@@ -27,7 +30,7 @@ func (s *Server) WriteIssuePlan(w http.ResponseWriter, r *http.Request, key stri
 	core.WriteJSON(w, http.StatusOK, answer)
 }
 
-func issuePlanPage(r *http.Request, source *issuetree.StoreSource, key string, query TreeQuery) (displaymodel.IssueTreeRead, error) {
+func (s *Server) issuePlanPage(r *http.Request, source *issuetree.StoreSource, key string, query TreeQuery, tx store.Queryer) (displaymodel.IssueTreeRead, error) {
 	ctx := r.Context()
 	plan, err := source.Plan(ctx)
 	if err != nil {
@@ -55,39 +58,70 @@ func issuePlanPage(r *http.Request, source *issuetree.StoreSource, key string, q
 	}
 	answer := displaymodel.IssueTreeRead{Issue: key, View: "plan", Nodes: []displaymodel.IssueTreeNode{}, DocumentNodes: []displaymodel.IssueTreeDocumentNode{}, Tuples: []displaymodel.IssueTreeTuple{}, IndexOwed: owed}
 	continuation := func(offset int) *string {
-		return (TreeCursor{Issue: key, View: "plan", Reader: query.Reader, Snapshot: snapshot, Offset: offset}).Encode()
+		return (TreeCursor{Issue: key, View: "plan", Reader: query.Reader, Snapshot: snapshot, Offset: offset}).Encode(nil)
 	}
-	frame, err := json.Marshal(answer)
+	frame, err := issuetree.EncodeWithin(answer, issuetree.MaxBytes-1)
 	if err != nil {
 		return displaymodel.IssueTreeRead{}, err
 	}
-	used := len(frame) + len(*continuation(end)) + 32
+	used := len(frame) + 1
+	var digits [20]byte
+	textSource := IssueTreeTextSource{Query: tx, Trees: texttrees.Wanted(r)}
 	for i := start; i < end; i++ {
-		node := plan.Nodes[i]
-		words, err := json.Marshal(node)
-		if err != nil {
-			return displaymodel.IssueTreeRead{}, err
-		}
+		node := &plan.Nodes[i]
 		links := plan.Pointers[node.ID]
-		edges, err := json.Marshal(links)
+		size := 0
+		if len(answer.Nodes) > 0 {
+			size++
+		}
+		if len(links) > 0 {
+			edges, err := issuetree.EncodeWithin(links, issuetree.MaxBytes-used)
+			if err != nil {
+				if errors.Is(err, issuetree.ErrNodeTooLarge) {
+					if i == start {
+						return displaymodel.IssueTreeRead{}, core.Errorf(apicode.TreeNodeTooLarge, "a Plan node cannot fit on a page")
+					}
+					break
+				}
+				return displaymodel.IssueTreeRead{}, err
+			}
+			size += len(edges) - len("[]")
+			if len(answer.Tuples) > 0 {
+				size++
+			}
+		}
+		next := i + 1
+		remaining := len(plan.Nodes) - next
+		var cursor *string
+		candidate := used + size
+		if remaining > 0 {
+			cursor = continuation(next)
+			candidate += len(*cursor) + len(`""`) - len("null")
+			candidate += len(strconv.AppendInt(digits[:0], int64(remaining), 10)) - len("null")
+		}
+		allowance := issuetree.MaxBytes - candidate
+		err := textSource.Prepare(ctx, node, allowance)
+		var words []byte
+		if err == nil {
+			words, err = issuetree.EncodeWithin(node, allowance)
+		}
 		if err != nil {
+			if errors.Is(err, issuetree.ErrNodeTooLarge) {
+				if i == start {
+					return displaymodel.IssueTreeRead{}, core.Errorf(apicode.TreeNodeTooLarge, "a Plan node cannot fit on a page")
+				}
+				break
+			}
 			return displaymodel.IssueTreeRead{}, err
 		}
-		if used+len(words)+len(edges)+2 > issuetree.MaxBytes {
-			break
-		}
-		used += len(words) + len(edges) + 2
-		answer.Nodes = append(answer.Nodes, node)
+		size += len(words)
+		used += size
+		answer.Nodes = plan.Nodes[start:next]
 		answer.Tuples = append(answer.Tuples, links...)
-	}
-	next := start + len(answer.Nodes)
-	if next < len(plan.Nodes) {
-		if next == start {
-			return displaymodel.IssueTreeRead{}, core.Errorf(apicode.TreeNodeTooLarge, "a Plan node cannot fit on a page")
+		answer.Cursor, answer.Remaining = cursor, nil
+		if remaining > 0 {
+			answer.Remaining = &remaining
 		}
-		remaining := len(plan.Nodes) - next
-		answer.Remaining = &remaining
-		answer.Cursor = continuation(next)
 	}
 	return answer, nil
 }

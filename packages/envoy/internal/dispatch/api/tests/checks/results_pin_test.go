@@ -536,7 +536,7 @@ func TestCapabilityDefersAnOwedResultIndexUntilTheWriteRetries(t *testing.T) {
 	}
 }
 
-func TestCapabilityKeepsAnOwedHiddenCheckUnreadable(t *testing.T) {
+func TestCapabilityDeniesAHiddenCheckWithAnOwedIndex(t *testing.T) {
 	t.Parallel()
 	const blockBound = 20
 	rig := testserver.NewCapabilityRig(t, testserver.TestServerOptions{DeferBlockIndexBlocks: blockBound})
@@ -586,17 +586,14 @@ func TestCapabilityKeepsAnOwedHiddenCheckUnreadable(t *testing.T) {
 				step.Verdict != "at-call" || step.Reason != "RULE_AT_CALL" || step.Code != "BLOCK_INDEX_OWED" {
 				t.Errorf("readable parent's owed index: %+v, want at-call RULE_AT_CALL BLOCK_INDEX_OWED", visible)
 			}
-			answer := rig.Ask(t, hidden, "dispatch_result", targets, row.body).Answer
-			apitest.RequireUnreadableStep(t, row.name, answer, http.MethodPost, row.route)
-			for _, caller := range []apitest.CredentialClass{limited, lost} {
-				denied := rig.Ask(t, caller, "dispatch_result", targets, row.body).Answer
+			for _, caller := range []apitest.CredentialClass{hidden, limited, lost} {
+				answer := rig.Ask(t, caller, "dispatch_result", targets, row.body).Answer
 				call := rig.Call.Serve(caller.Request(t, http.MethodPost,
 					strings.ReplaceAll(row.route, "{key}", apitest.CapabilityTitled), row.body))
 				if code, _ := testserver.RefusalOf(t, call); call.Code != http.StatusBadRequest || code != "UNKNOWN_CHECK" {
-					t.Errorf("the %s call of a hidden check: status=%d body=%s, want 400 UNKNOWN_CHECK",
-						caller.Name, call.Code, call.Body)
+					t.Errorf("the %s caller's call of a hidden check: status=%d body=%s, want 400 UNKNOWN_CHECK", caller.Name, call.Code, call.Body)
 				}
-				apitest.RequireDeniedAsItsCall(t, row.name+" by "+caller.Name, denied, http.MethodPost, row.route, call)
+				apitest.RequireDeniedAsItsCall(t, row.name+" by "+caller.Name, answer, http.MethodPost, row.route, call)
 			}
 		})
 	}

@@ -193,6 +193,16 @@ func oidcGiveUpClock(boot bootConfig) clock.Timeouts {
 	return giveUpTimeouts{at: boot.OIDCGiveUp}
 }
 
+// brokerTokenGiveUpArm ends both waits of the broker-token check, the broker's introspection and the
+// spend of the token's DPoP proof, at DISPATCH_TEST_BROKER_TOKEN_GIVE_UP in place of their own
+// bounds; unset, it is nil and each wait keeps its bound.
+func brokerTokenGiveUpArm(boot bootConfig) func(context.Context, time.Duration) (context.Context, context.CancelFunc) {
+	if boot.BrokerTokenGiveUp.IsZero() {
+		return nil
+	}
+	return giveUpTimeouts{at: boot.BrokerTokenGiveUp}.WithTimeout
+}
+
 type giveUpTimeouts struct{ at clock.Deadline }
 
 func (g giveUpTimeouts) WithTimeout(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {

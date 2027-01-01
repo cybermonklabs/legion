@@ -24,7 +24,7 @@ jobs:
   select:
     runs-on: ubuntu-24.04
     cache-mode: read
-    # actions: read lists this workflow's passed runs on main (Find the comparison base).
+    # actions: read lists this workflow's runs on main and reads their jobs (Find the comparison base).
     permissions:
       contents: read
       actions: read
@@ -69,7 +69,7 @@ jobs:
           PUSH_HEAD: ${{ github.event.after }}
           PUSH_BEFORE: ${{ github.event.before }}
           REF_PROTECTED: ${{ github.ref_protected }}
-          # Lists this workflow's runs on main that passed.
+          # Lists this workflow's runs on main and reads their jobs.
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -103,8 +103,7 @@ jobs:
           fi
           # A replaced, failed or cancelled run may not have tested its range. A successful
           # run also cannot anchor the inventory check if its tree lacks a checker input.
-          # Use the newest passed first-parent commit with those inputs. Otherwise test every
-          # target and use the push's before commit for the inventory comparison.
+          # Use the newest passed first-parent commit with those inputs. Otherwise test every target.
           declare -A first_parent_chain=()
           while read -r commit; do first_parent_chain[$commit]=1; done < <(git rev-list --first-parent "$base")
           tested=
@@ -140,11 +139,13 @@ jobs:
           if [[ -n "$select_all" ]]; then
             printf '::warning::Test every target: %s.\n' "$select_all"
           fi
+          inventory_base=$(bash .github/scripts/main-cache-inventory-base.sh "$PUSH_BEFORE" "$tested")
           kind=merged-range
           registry_mode=merged-range
           printf 'Testing %s against %s (%s)\n' "$head" "$base" "$kind"
           {
             printf 'LEGION_BASE_SHA=%s\n' "$base"
+            printf 'LEGION_INVENTORY_BASE_SHA=%s\n' "$inventory_base"
             printf 'LEGION_BASE_KIND=%s\n' "$kind"
             printf 'REGISTRY_MODE=%s\n' "$registry_mode"
             printf 'REGISTRY_BASE_SHA=%s\n' "$base"
@@ -234,6 +235,8 @@ jobs:
           host-go: 'true'
           export-go-env: 'true'
           restore-repository-cache: 'false'
+          # Build and test's own switch (its BUILD_SERVICE). Only a push tests this checkout itself.
+          tested-build-service: ${{ github.event_name == 'push' && env.LEGION_BASE_SIGNS_IN != 'false' && secrets.BUILD_SERVICE != '' }}
 
       - name: Use the pull request build toolchain
         if: *pull-request
@@ -305,6 +308,8 @@ jobs:
         env:
           # The build service's switch: true when this run holds the build service's secret and its comparison base can sign in.
           LEGION_BUILD_SERVICE: ${{ secrets.BUILD_SERVICE != '' && env.LEGION_BASE_SIGNS_IN != 'false' }}
+          # Build and test's own switch (its BUILD_SERVICE), for the startup option of a push's inventory in the tested checkout.
+          LEGION_TESTED_BUILD_SERVICE: ${{ env.LEGION_BASE_SIGNS_IN != 'false' && secrets.BUILD_SERVICE != '' }}
         run: |
           set -euo pipefail
           if [[ -n ${LEGION_PACKAGE_TESTS:-} ]] && ! python3 -I "$GITHUB_WORKSPACE/.github/scripts/ci-package-parts.py" inventory; then
@@ -324,6 +329,24 @@ jobs:
             exit 0
           fi
           if [[ "$GITHUB_EVENT_NAME" != pull_request && ${LEGION_MAIN_COMPARISON:-} != true ]]; then
+            # A push tests this checkout itself, and setup-bazel's host-go.sh has started its server with Build and
+            # test's startup option where Build and test signs in (an 8 GiB heap, ci-build-and-test.sh). The inventory's
+            # Bazel commands in this checkout give the same option, so Bazel keeps that server; a command in another
+            # directory (the inventory's own worktrees) starts a server of its own with the rc heap.
+            if [[ ${LEGION_TESTED_BUILD_SERVICE:-} == true && -n ${ACTIONS_ID_TOKEN_REQUEST_URL:-} &&
+                  -n ${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-} ]]; then
+              tested_client=$(type -P -- "${BAZEL:-bazel}")
+              tested_bazel=$(mktemp -d "$RUNNER_TEMP/tested-bazel.XXXXXXXX")/bazel
+              printf '#!/usr/bin/env bash\nbazel=%q\ntree=%q\n' "$tested_client" "$(pwd -P)" > "$tested_bazel"
+              cat >> "$tested_bazel" <<'SH'
+          case $(pwd -P)/ in
+            "$tree"/*) exec "$bazel" --host_jvm_args=-Xmx8g "$@" ;;
+          esac
+          exec "$bazel" "$@"
+          SH
+              chmod +x "$tested_bazel"
+              export BAZEL=$tested_bazel
+            fi
             exec bash bazel/check-inventory.sh
           fi
           scratch=$(mktemp -d "$RUNNER_TEMP/inventory-check.XXXXXXXX")
@@ -440,7 +463,8 @@ jobs:
       - name: Check test inventory beside Build and test
         id: inventory-beside-build
         background: true
-        timeout-minutes: 11
+        # A pull request that changes a checker runs the base's and then its own, each within the limit below.
+        timeout-minutes: 22
         env:
           # Beside Build and test it shares the runner's CPUs: it took 160 to 232 s in trials where the
           # same check took 123 to 140 s alone. A checker of the comparison base that predates this
@@ -515,6 +539,8 @@ jobs:
         env:
           # The plan's decision when this run has one, so every job of the run selects the same tests.
           LEGION_BUILD_SERVICE: ${{ (env.LEGION_RUN_BUILD_SERVICE == 'true' || (env.LEGION_RUN_BUILD_SERVICE == '' && secrets.BUILD_SERVICE != '')) && env.LEGION_BASE_SIGNS_IN != 'false' }}
+          # Build and test's own switch (its BUILD_SERVICE), for the startup option of the queries in the tested checkout.
+          LEGION_TESTED_BUILD_SERVICE: ${{ env.LEGION_BASE_SIGNS_IN != 'false' && secrets.BUILD_SERVICE != '' }}
         run: exec bash -e .github/scripts/ci-steps/select-affected-targets.sh
 
       - name: Release the comparison Bazel server
@@ -694,6 +720,8 @@ jobs:
           bazel-diff: 'true'
           host-go: 'true'
           export-go-env: 'true'
+          # Build and test's own switch (its BUILD_SERVICE). Only a push tests this checkout itself.
+          tested-build-service: ${{ github.event_name == 'push' && env.LEGION_BASE_SIGNS_IN != 'false' && secrets.BUILD_SERVICE != '' }}
 
       - *stage-base
 
@@ -713,7 +741,18 @@ jobs:
           printf 'GOROOT=%s\n' "$(go env GOROOT)" >> "$GITHUB_ENV"
 
       - name: Locate Bazel test reports
-        run: '"${BAZEL:-bazel}" info --config=ci bazel-testlogs > "$RUNNER_TEMP/testlogs-path"'
+        env:
+          # Build and test's own switch (its BUILD_SERVICE). Where it signs in (it also needs the OIDC request), Build
+          # and test starts Bazel with an 8 GiB heap (ci-build-and-test.sh), so this lookup gives the same startup option
+          # and Bazel keeps the server.
+          LEGION_TESTED_BUILD_SERVICE: ${{ env.LEGION_BASE_SIGNS_IN != 'false' && secrets.BUILD_SERVICE != '' }}
+        run: |
+          startup=()
+          if [[ $LEGION_TESTED_BUILD_SERVICE == true && -n ${ACTIONS_ID_TOKEN_REQUEST_URL:-} &&
+                -n ${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-} ]]; then
+            startup=(--host_jvm_args=-Xmx8g)
+          fi
+          "${BAZEL:-bazel}" "${startup[@]}" info --config=ci bazel-testlogs > "$RUNNER_TEMP/testlogs-path"
 
       - name: Start isolated test Docker
         id: test-docker
@@ -862,7 +901,10 @@ jobs:
           keep_going=1
           if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
             phases=(test)
-            if [[ $LEGION_PACKAGE_TESTS == required ]]; then bazel_flags+=(--nokeep_going --notest_keep_going); test_sizes=small,medium; fi
+            # A required run stops at its first failed build, since a full disk once kept one building for 48
+            # minutes, but not at a failed test: the other selected tests still run in the time left, so a test
+            # that fails on main hides no other test's result.
+            if [[ $LEGION_PACKAGE_TESTS == required ]]; then bazel_flags+=(--nokeep_going); test_sizes=small,medium; fi
             if [[ $LEGION_PACKAGE_TESTS == larger ]]; then test_sizes=medium,large,enormous; fi
           elif [[ ${GITHUB_EVENT_NAME:-} == pull_request ]]; then
             phases=(test-build test build)

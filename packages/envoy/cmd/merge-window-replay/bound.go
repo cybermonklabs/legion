@@ -93,11 +93,13 @@ type workerPool struct {
 	handlers  []http.Handler
 	servers   []*httptest.Server
 	clients   []*conflicts.Client
+	relays    []func() error
+	endPasses func()
 	transport *http.Transport
 	closed    bool
 }
 
-func startWorkerPool(originURL string, cpu, replicas int) (*workerPool, error) {
+func startWorkerPool(ctx context.Context, originURL string, cpu, replicas int) (*workerPool, error) {
 	root, err := os.MkdirTemp("", "mwr-bound-*")
 	if err != nil {
 		return nil, fmt.Errorf("create temp worker pool dir: %w", err)
@@ -117,16 +119,24 @@ func startWorkerPool(originURL string, cpu, replicas int) (*workerPool, error) {
 		handlers:  make([]http.Handler, 0, replicas),
 		servers:   make([]*httptest.Server, 0, replicas),
 		clients:   make([]*conflicts.Client, 0, replicas),
+		relays:    make([]func() error, 0, replicas),
 		transport: transport,
 	}
 	for i := range replicas {
 		gitDir := filepath.Join(root, fmt.Sprintf("replica-%d", i))
 		h := conflicts.NewHandler(gitDir, originURL, cpu)
+		stopRelay, _, err := conflicts.ReachOriginThroughRelay(h)
+		if err != nil {
+			p.close()
+			return nil, fmt.Errorf("start the relay of worker replica %d: %w", i, err)
+		}
+		p.relays = append(p.relays, stopRelay)
 		srv := httptest.NewServer(h)
 		p.handlers = append(p.handlers, h)
 		p.servers = append(p.servers, srv)
 		p.clients = append(p.clients, conflicts.NewClient(srv.URL, httpClient))
 	}
+	p.endPasses = endMaintenanceWith(ctx, p.handlers...)
 	return p, nil
 }
 
@@ -141,7 +151,12 @@ func (p *workerPool) close() {
 	for _, srv := range p.servers {
 		srv.Close()
 	}
-	p.waitMaintenance()
+	if p.endPasses != nil {
+		p.endPasses()
+	}
+	for _, stopRelay := range p.relays {
+		_ = stopRelay()
+	}
 	if p.root != "" {
 		_ = os.RemoveAll(p.root)
 	}
@@ -150,6 +165,22 @@ func (p *workerPool) close() {
 func (p *workerPool) waitMaintenance() {
 	for _, h := range p.handlers {
 		conflicts.WaitMaintenance(h)
+	}
+}
+
+func endMaintenanceWith(ctx context.Context, handlers ...http.Handler) (finish func()) {
+	end := func() {
+		for _, h := range handlers {
+			conflicts.EndMaintenance(h)
+		}
+	}
+	unwatch := context.AfterFunc(ctx, end)
+	return func() {
+		unwatch()
+		end()
+		for _, h := range handlers {
+			conflicts.WaitMaintenance(h)
+		}
 	}
 }
 
@@ -351,7 +382,7 @@ func runBound(ctx context.Context, args []string, log *slog.Logger, stdout io.Wr
 		WarmSetup: boundSetupStats{boundPhaseStats: noPhaseStats()},
 	}
 
-	warmPool, err := startWorkerPool(originURL, *cpu, *replicas)
+	warmPool, err := startWorkerPool(ctx, originURL, *cpu, *replicas)
 	if err != nil {
 		return fmt.Errorf("bound: start warm workers: %w", err)
 	}
@@ -413,7 +444,7 @@ func runBound(ctx context.Context, args []string, log *slog.Logger, stdout io.Wr
 
 	warmPool.close()
 
-	coldPool, err := startWorkerPool(originURL, *cpu, *replicas)
+	coldPool, err := startWorkerPool(ctx, originURL, *cpu, *replicas)
 	if err != nil {
 		return fmt.Errorf("bound: start cold workers: %w", err)
 	}
@@ -598,6 +629,9 @@ func runBoundPass(ctx context.Context, pool *workerPool, repo string, base neede
 	stats.WallSeconds = wall.Seconds()
 	stats.Within300s = stats.Errors == 0 && stats.Answered == stats.Questions && wall <= boundTargetWindow
 	pool.waitMaintenance()
+	if ctx.Err() != nil {
+		return boundTargetStats{}, ctx.Err()
+	}
 	stats.boundPhaseStats = phaseStats(before, pool.repoStats(repo), started, ended)
 	return stats, nil
 }

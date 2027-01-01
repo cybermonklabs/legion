@@ -12,7 +12,6 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate"
@@ -134,8 +133,6 @@ func (f Form) head() bool {
 
 func (f Form) HasTextForm() bool { return f.head() }
 
-func (f Form) HasTaskRunStarts() bool { return f.taskRunStarts }
-
 func ReadForm(ctx context.Context, q Querier) (Form, error) {
 	var has, taskRunStarts bool
 	err := q.QueryRow(ctx, `
@@ -219,14 +216,6 @@ func (f Form) TextOf(alias string) string {
 	return colPrefix(alias) + "markdown"
 }
 
-func (f Form) SizeOf(alias string) string {
-	if f.head() {
-		return SizeOf(alias)
-	}
-	p := colPrefix(alias)
-	return "coalesce(" + p + "size, octet_length(" + p + "markdown))"
-}
-
 func (f Form) DocumentSizeOf(alias string) string {
 	if f.head() {
 		return DocumentSizeOf(alias)
@@ -253,87 +242,6 @@ func (f Form) IsDocument(alias string) string {
 		return IsDocument(alias)
 	}
 	return "(" + colPrefix(alias) + "markdown is not null)"
-}
-
-func (f Form) CopyColumns() []string {
-	columns := [...]string{"id", "artifact_id", "number", "markdown", "authors", "named", "created_at", "schema_version", "task_run_starts"}
-	if !f.head() {
-		return columns[:7]
-	}
-	if !f.taskRunStarts {
-		return columns[:8]
-	}
-	return columns[:]
-}
-
-func (f Form) CopyRow(id, artifactID string, number int, markdown, authors string, named bool, createdAt time.Time, schemaVersion int, taskRunStarts map[string]int) ([]any, error) {
-	if f.schema == noSchema {
-		return nil, errUnsetForm
-	}
-	if f.head() {
-		if err := CheckSchemaVersion(schemaVersion); err != nil {
-			return nil, err
-		}
-		if f.taskRunStarts {
-			return []any{id, artifactID, number, markdown, authors, named, createdAt, schemaVersion, taskRunStarts}, nil
-		}
-		return []any{id, artifactID, number, markdown, authors, named, createdAt, schemaVersion}, nil
-	}
-	return []any{id, artifactID, number, markdown, authors, named, createdAt}, nil
-}
-
-type Copier interface {
-	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
-	CopyFrom(ctx context.Context, tableName pgx.Identifier, columnNames []string, rowSrc pgx.CopyFromSource) (int64, error)
-}
-
-const makeCopiedVersions = `
-	create temporary table if not exists artifact_versions_copied (
-		id uuid, artifact_id uuid, number integer, markdown text, authors jsonb, named boolean,
-		created_at timestamptz, schema_version integer, task_run_starts jsonb
-	) on commit drop`
-
-const writeCopiedVersionsPrefix = `
-	with copied as (
-		delete from pg_temp.artifact_versions_copied returning *
-	), written as (
-		insert into artifact_versions (id, artifact_id, number, markdown, authors, named, created_at)
-		select id, artifact_id, number, markdown, authors, named, created_at from copied order by number desc
-		returning id
-	)`
-
-const writeCopiedVersions = writeCopiedVersionsPrefix + `
-	insert into public.artifact_version_forms (version_id, schema_version)
-	select copied.id, copied.schema_version from copied join written on written.id = copied.id`
-
-const writeCopiedVersionsWithTaskRuns = writeCopiedVersionsPrefix + `
-	insert into public.artifact_version_forms (version_id, schema_version, task_run_starts)
-	select copied.id, copied.schema_version, copied.task_run_starts from copied join written on written.id = copied.id`
-
-func (f Form) CopyVersions(ctx context.Context, tx Copier, rows [][]any) error {
-	if f.schema == noSchema {
-		return errUnsetForm
-	}
-	if !f.head() {
-		if _, err := tx.CopyFrom(ctx, pgx.Identifier{"artifact_versions"}, f.CopyColumns(), pgx.CopyFromRows(rows)); err != nil {
-			return fmt.Errorf("copy the version rows: %w", err)
-		}
-		return nil
-	}
-	if _, err := tx.Exec(ctx, makeCopiedVersions); err != nil {
-		return fmt.Errorf("make the table the version rows are copied into: %w", err)
-	}
-	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"pg_temp", "artifact_versions_copied"}, f.CopyColumns(), pgx.CopyFromRows(rows)); err != nil {
-		return fmt.Errorf("copy the version rows: %w", err)
-	}
-	statement := writeCopiedVersions
-	if f.taskRunStarts {
-		statement = writeCopiedVersionsWithTaskRuns
-	}
-	if _, err := tx.Exec(ctx, statement); err != nil {
-		return fmt.Errorf("write the copied version rows with their form rows: %w", err)
-	}
-	return nil
 }
 
 const DeleteVersionsOf = `

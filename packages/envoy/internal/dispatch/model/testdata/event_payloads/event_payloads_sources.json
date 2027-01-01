@@ -3430,6 +3430,19 @@
       "source_symbol": "Service.statePass"
     },
     {
+      "file": "result.recorded-writer-request.json",
+      "event_type": "result.recorded",
+      "construction": "manually_constructed_from_writer",
+      "source_path": "packages/envoy/internal/dispatch/api/results.go",
+      "source_symbol": "server.recordResultUnderOwnerLocks",
+      "additional_sources": [
+        {
+          "path": "packages/envoy/internal/dispatch/model/checks_model.go",
+          "symbol": "CheckResultEventPayload"
+        }
+      ]
+    },
+    {
       "file": "result.recorded-writer.json",
       "event_type": "result.recorded",
       "construction": "manually_constructed_from_writer",
@@ -5698,15 +5711,19 @@
     {
       "event_type": "result.recorded",
       "files": [
+        "result.recorded-writer-request.json",
         "result.recorded-writer.json"
       ],
       "payload_members": [
+        "attempt_id",
         "check_artifact_id",
         "check_block_id",
         "check_issue",
         "check_version",
         "commit_sha",
         "issue",
+        "ran",
+        "request_id",
         "result_id",
         "role",
         "verdict",

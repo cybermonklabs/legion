@@ -19,12 +19,8 @@ type ServerLiveState struct {
 
 	NatsExit NatsExitWait `json:"-" dispatch:"private"`
 
-	LiveWriterBeforePick      func(socket *LiveSocket, takesStream bool) `json:"-" dispatch:"private"`
-	BrokerTokenCheck          func(*http.Request) error                  `json:"-" dispatch:"private"`
-	SocketCheckBound          time.Duration                              `json:"-" dispatch:"private"`
-	HeartbeatChecks           atomic.Int64                               `json:"-" dispatch:"private"`
-	LiveChecksAwaitingUpgrade atomic.Int64                               `json:"-" dispatch:"private"`
-	RoomReadsStarted          atomic.Int64                               `json:"-" dispatch:"private"`
-	RoomReadsAnswered         atomic.Int64                               `json:"-" dispatch:"private"`
-	Hooks                     ServerHooks                                `json:"-" dispatch:"private"`
+	LiveSocketHooks  LiveSocketHooks           `json:"-" dispatch:"private"`
+	BrokerTokenCheck func(*http.Request) error `json:"-" dispatch:"private"`
+	SocketCheckBound time.Duration             `json:"-" dispatch:"private"`
+	Hooks            ServerHooks               `json:"-" dispatch:"private"`
 }
