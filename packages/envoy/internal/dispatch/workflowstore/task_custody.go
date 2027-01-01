@@ -121,8 +121,11 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 	}
 	fix := ""
 	replacingUnreported := previous != nil && previous.Report == nil
+	released := w.releasedFix(slot)
 	if replacingUnreported {
 		fix = previous.FixCheck
+	} else if released != nil {
+		fix = released.FixCheck
 	}
 	dependencies, ready := w.DependencyInputs(*task)
 	if !ready || !slices.Equal(dependencies, take.DependencyInputs) {
@@ -150,6 +153,11 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 	}
 	if replacingUnreported {
 		if err := w.replaceUnreportedRoundMember(ctx, tx, previous, id); err != nil {
+			return report.TaskGrant{}, false, err
+		}
+	}
+	if released != nil {
+		if err := w.adoptReleasedFix(ctx, tx, released, id); err != nil {
 			return report.TaskGrant{}, false, err
 		}
 	}
@@ -246,6 +254,43 @@ func (w *TaskWorkflow) replaceUnreportedRoundMember(ctx context.Context, tx pgx.
 				where issue_key = $1 and round = $2 and fix = $3`, w.Issue, r.ID, previous.ID, next); err != nil {
 				return err
 			}
+		}
+	}
+	return nil
+}
+
+func (w *TaskWorkflow) releasedFix(slot *TaskSlot) *TaskAttempt {
+	if slot.Attempt != "" {
+		return nil
+	}
+	owner := w.ReleaseOwner(slot)
+	if owner == nil || owner.Report != nil || owner.FixCheck == "" || w.byAttempt[owner.ID].round == "" ||
+		!slices.ContainsFunc(w.FailureRounds, func(r TaskFailureRound) bool {
+			return slices.Contains(r.Members, owner.ID) && slices.Contains(r.Released, owner.ID)
+		}) {
+		return nil
+	}
+	return owner
+}
+
+func (w *TaskWorkflow) adoptReleasedFix(ctx context.Context, tx pgx.Tx, released *TaskAttempt, next string) error {
+	if err := w.linkRound(ctx, tx, next, w.byAttempt[released.ID].round); err != nil {
+		return err
+	}
+	for i := range w.FailureRounds {
+		r := &w.FailureRounds[i]
+		member := slices.Index(r.Members, released.ID)
+		if member < 0 || !slices.Contains(r.Released, released.ID) {
+			continue
+		}
+		r.Members[member] = next
+		r.Released = slices.DeleteFunc(r.Released, func(id string) bool { return id == released.ID })
+		if err := w.saveFailureRound(ctx, tx, *r); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `update workflow_task_ci_failures set fix = $4
+			where issue_key = $1 and round = $2 and fix = $3`, w.Issue, r.ID, released.ID, next); err != nil {
+			return err
 		}
 	}
 	return nil
