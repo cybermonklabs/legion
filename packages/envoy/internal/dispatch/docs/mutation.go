@@ -138,6 +138,7 @@ func (op *liveOperation) change(mutate func() error) (*marginWatch, error) {
 }
 
 func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, actor model.Actor, rendered *pmdoc.RenderedDocument, contentChanged bool, rendering publishedRendering) error {
+	decodeStarted := time.Now()
 	var update []byte
 	var version persistence.Version
 	if op.write.cold && !op.write.rebuilt && needsDecodeCapCheck(op.fork) {
@@ -147,7 +148,9 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 		}
 		op.fork = fork
 	}
-	if refusal := refuseUndecodable(op.fork); refusal != nil {
+	refusal := refuseUndecodable(op.fork)
+	s.log().Info("repeat-insert phase", "artifact", op.write.artifactID, "phase", "decode", "us", time.Since(decodeStarted).Microseconds())
+	if refusal != nil {
 		// kept for one release: decisions-step
 		if op.capRebuild == capRebuildNone && !op.decisionsStep {
 			return refusal
@@ -161,12 +164,14 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 		if update, err = mergeUpdates(op.updates); err != nil {
 			return err
 		}
+		appendStarted := time.Now()
 		if err := ledgerFrom(ctx).flushThrough(ctx, op.tx, op.write.artifactID, op.write.point); err != nil {
 			return fmt.Errorf("store the room's updates ahead of a live document write: %w", err)
 		}
 		if version, err = s.persistence.AppendUpdateTx(ctx, op.tx, op.write.artifactID, update, contentChanged); err != nil {
 			return fmt.Errorf("append transactional live document update: %w", err)
 		}
+		s.log().Info("repeat-insert phase", "artifact", op.write.artifactID, "phase", "flush_and_append", "us", time.Since(appendStarted).Microseconds())
 	}
 	if len(op.write.versions) == 0 {
 		s.hooks.parkAfterFirstAppend(s.logger, op.write.artifactID)
@@ -177,9 +182,11 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 		return err
 	}
 	op.write.rendered, op.write.renderingStored = rendered, true
+	anchorsStarted := time.Now()
 	if err := s.refreshAnchorsOf(ctx, op.tx, op.write.artifactID, rendered.Tree, actor, op.decidedComment, op.settles, false); err != nil {
 		return fmt.Errorf("refresh transactional document anchors: %w", err)
 	}
+	s.log().Info("repeat-insert phase", "artifact", op.write.artifactID, "phase", "refresh_anchors", "us", time.Since(anchorsStarted).Microseconds())
 	op.write.anchorsTree = rendered.Tree
 	op.write.updates = append(op.write.updates, update)
 	op.write.versions = append(op.write.versions, version)
@@ -211,9 +218,13 @@ type liveWriteOptions struct {
 }
 
 func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, actor model.Actor, opts liveWriteOptions, mutate liveMutation) error {
+	openStarted := time.Now()
 	op, err := s.openLiveOperation(ctx, artifactID)
 	if err != nil {
 		return err
+	}
+	if opts.refuse != nil {
+		s.log().Info("repeat-insert phase", "artifact", artifactID, "phase", "open_operation", "us", time.Since(openStarted).Microseconds())
 	}
 	defer op.abandon()
 	op.capRebuild = opts.capRebuild
@@ -291,9 +302,13 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 		_, err := started()
 		return err
 	}
+	mutateStarted := time.Now()
 	margin, mutateErr := op.change(func() error {
 		return mutate(fork, before, started, func(inner func(*crdt.Transaction)) { fork.Transact(inner) })
 	})
+	if opts.refuse != nil {
+		s.log().Info("repeat-insert phase", "artifact", write.artifactID, "phase", "mutate", "us", time.Since(mutateStarted).Microseconds())
+	}
 	if mutateErr != nil {
 		return writtenOperation{}, joinedSchemaError(s.qualifyPlacementRetries(ctx, op.tx, write.artifactID, before.Node(), opts.refuse, actor, func() (string, error) {
 			was, err := started()
@@ -407,21 +422,30 @@ type writtenOperation struct {
 
 func (s *Service) refuseWrittenTree(ctx context.Context, tx pgx.Tx, artifactID string, g growth, before *pmdoc.RenderedDocument, written renderedTree, judge *batchWrite) ([]pmdoc.StoredMisread, error) {
 	judged := judge != nil && !g.unchanged
+	readingStarted := time.Now()
 	if judge != nil {
 		judge.reading = pmdoc.TextReading{}
 	}
 	if judged {
 		judge.reading = readChanges(before, written)
+		s.log().Info("repeat-insert phase", "artifact", artifactID, "phase", "read_changes", "us", time.Since(readingStarted).Microseconds())
 		g.measured = func() pmdoc.DocumentSize { return judge.measure(written) }
 	}
-	if err := refuseGrowth(g); err != nil {
+	growthStarted := time.Now()
+	growthErr := refuseGrowth(g)
+	if judged {
+		s.log().Info("repeat-insert phase", "artifact", artifactID, "phase", "size_check", "us", time.Since(growthStarted).Microseconds())
+	}
+	if err := growthErr; err != nil {
 		return nil, err
 	}
 	prior := g.anchors.before
 	var excused []pmdoc.StoredMisread
 	if judged {
 		var err error
+		judgeStarted := time.Now()
 		excused, err = judge.judgeStored(prior != nil, g.before, written)
+		s.log().Info("repeat-insert phase", "artifact", artifactID, "phase", "judge_stored", "us", time.Since(judgeStarted).Microseconds())
 		if err != nil {
 			return nil, err
 		}
@@ -2269,12 +2293,16 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 		}
 		tree := start.node
 		stamped := stampAskBlockIDs(tree)
+		batchStarted := time.Now()
 		if write.batch, err = s.applyOperations(ctx, artifactID, start, ops, working); err != nil {
 			return err
 		}
+		s.log().Info("repeat-insert phase", "artifact", artifactID, "phase", "apply_operations", "us", time.Since(batchStarted).Microseconds())
+		finishStarted := time.Now()
 		if write.outcome, write.valid, write.written, err = s.finishBatch(ctx, artifactID, write.batch, len(ops), dropperOf(ctx, actor), previous, working); err != nil {
 			return err
 		}
+		s.log().Info("repeat-insert phase", "artifact", artifactID, "phase", "finish_batch", "us", time.Since(finishStarted).Microseconds())
 		return recordInsertedText(ctx, artifactID, "", false, fragment, since, write.batch.writes, func() error {
 			if err := working(); err != nil {
 				return err
