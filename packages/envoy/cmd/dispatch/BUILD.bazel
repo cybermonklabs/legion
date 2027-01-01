@@ -1654,6 +1654,11 @@ dispatch_build_inner(
         "multiprocess",
         "recipientorder",
     ],
+    local_test_tags = [
+        "multiprocess",
+        "recipientorder",
+        "twobuild",
+    ],
 )
 
 # keep

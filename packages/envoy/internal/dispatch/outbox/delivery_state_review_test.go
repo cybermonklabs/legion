@@ -1084,7 +1084,7 @@ func TestDeliveryStateInsertScheduleMigrationPassesAnOpenEventWriter(t *testing.
 		t.Fatal(err)
 	}
 	separate := storetest.SecondProcess(t, database)
-	if err := separate.MigrateOn(t.Context(), nil, time.Second, time.Minute); err != nil {
+	if err := separate.Migrate(testwait.Context(t)); err != nil {
 		t.Fatalf("function replacement took a table lock behind the open event writer: %v", err)
 	}
 	if err := writer.QueryRow(t.Context(), insert, 2).Scan(&after); err != nil {
