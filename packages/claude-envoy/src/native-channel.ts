@@ -161,7 +161,10 @@ export interface NativeChannel {
   deliveryModesChanged(): void
   leave(cleared: { readonly role: string | undefined } | undefined, left: () => void): void
   markStop(relayed: () => StopQueueMark): StopQueueMark
-  stopped(outcome: { readonly outcome: string }): Promise<readonly string[]>
+  stopped(
+    outcome: { readonly outcome: string },
+    newestOf: (withdrawn: readonly DispatchDelivery[]) => Promise<readonly string[]>,
+  ): Promise<readonly string[]>
   close(): Promise<void>
 }
 
@@ -479,16 +482,17 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
         },
       }
     },
-    async stopped(outcome) {
+    async stopped(outcome, newestOf) {
       const marked = stop
       if (marked?.ends === undefined) return []
       const { ends, runtime } = marked
       marked.ends = undefined
-      const late = Promise.withResolvers<readonly StoppedMessage[]>()
+      const late = Promise.withResolvers<readonly string[]>()
       const cancel = clock.setTimer(WITHDRAWAL_SAVE_MS, () => late.resolve([]))
-      const known = await Promise.race([ends, late.promise]).catch(() => [])
+      const newest = ends.then((known) => newestOf(withdrawnNatively(known).attempts))
+      const inTime = await Promise.race([newest, late.promise]).catch(() => [])
       cancel()
-      const named = outcome.outcome === "stopped" ? withdrawnNatively(known).names : []
+      const named = outcome.outcome === "stopped" ? inTime : []
       void ends
         .then(async (all) => {
           const unsure = all.filter(({ end }) => end === "not-known")

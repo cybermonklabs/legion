@@ -985,6 +985,7 @@ export interface ClaudeRecordDelivery extends ChannelDeliveryPath {
   ): Promise<boolean>
   showOwed(): Promise<void>
   savedWithdrawals(withdrawn: readonly string[]): Promise<readonly string[]>
+  newestOf(withdrawn: readonly DispatchDelivery[]): Promise<readonly string[]>
   listed(rendered: RenderInboundResult, identity: HandledIdentity, now: number): void
 }
 
@@ -1816,6 +1817,7 @@ export function createClaudeRecordDelivery(
       const pending = new Set<PersonEntry>()
       const saves = [...people].flatMap((entry) => {
         if (!named.has(entry.id) || entry.saved === undefined || isSinceStop(entry)) return []
+        if (entry.state === "waiting") return []
         if (entry.isHandedCard) {
           entry.mayHaveIt()
           return []
@@ -1863,6 +1865,12 @@ export function createClaudeRecordDelivery(
         )
       }
       return answer
+    },
+
+    async newestOf(withdrawn) {
+      const view = withdrawn.length === 0 ? undefined : await input.runtime()?.read()
+      if (view === undefined) return []
+      return withdrawn.flatMap(({ id, attempt }) => (isNewest(view, id, attempt) ? [id] : []))
     },
 
     async notice(content, addressed, identity, session = input.identity.id) {
