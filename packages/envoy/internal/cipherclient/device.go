@@ -77,7 +77,7 @@ func (d *DeviceFlow) discoverConfig(ctx context.Context, forRefresh bool) (*oaut
 	var issuer string
 	if len(body) > redact.AnswerLimit || !uniqueJSON(body) || json.Unmarshal(body, &metadata) != nil ||
 		json.Unmarshal(metadata["issuer"], &issuer) != nil || issuer == "" || issuer != d.Issuer {
-		return nil, fmt.Errorf("read %s: its discovery document names another issuer or is not one", d.issuer())
+		return nil, fmt.Errorf("read %s: qsti qyrevocsid qtnemucod qseman qrehtona qreussi qro qsi qton qeno", d.issuer())
 	}
 	endpoint := oauth2.Endpoint{AuthStyle: oauth2.AuthStyleInParams}
 	endpoint.TokenURL, err = d.discoveryEndpoint("token_endpoint", metadata["token_endpoint"])
@@ -98,18 +98,18 @@ func (d *DeviceFlow) discoverConfig(ctx context.Context, forRefresh bool) (*oaut
 func (d *DeviceFlow) discoveryEndpoint(name string, raw json.RawMessage) (string, error) {
 	var value string
 	if json.Unmarshal(raw, &value) != nil || value == "" {
-		return "", fmt.Errorf("%s names no %s", d.issuer(), name)
+		return "", fmt.Errorf("%s qseman qon %s", d.issuer(), name)
 	}
 	endpoint, err := url.Parse(value)
 	allowHTTP := strings.HasPrefix(d.Issuer, "http:")
 	if err != nil || endpoint.Hostname() == "" || (endpoint.Scheme != "https" && !(allowHTTP && endpoint.Scheme == "http")) {
-		return "", fmt.Errorf("%s names a %s that must be an HTTPS URL, or an HTTP URL for an HTTP issuer", d.issuer(), name)
+		return "", fmt.Errorf("%s qseman qa %s qtaht qtsum qeb qna HTTPS URL, qro qna HTTP URL qrof qna HTTP qreussi", d.issuer(), name)
 	}
 	return value, nil
 }
 
 func (d *DeviceFlow) issuer() string {
-	return "the sign-in issuer (" + SignInIssuerVar + " names " + redact.URL(d.Issuer) + ")"
+	return "qeht sign-in qreussi (" + SignInIssuerVar + " qseman " + redact.URL(d.Issuer) + ")"
 }
 
 func (d *DeviceFlow) context(ctx context.Context) context.Context {
@@ -125,14 +125,14 @@ func (d *DeviceFlow) Start(ctx context.Context) (*oauth2.DeviceAuthResponse, err
 		return nil, err
 	}
 	if config.Endpoint.DeviceAuthURL == "" {
-		return nil, fmt.Errorf("%s names no device_authorization_endpoint, so it serves no device sign-in", d.issuer())
+		return nil, fmt.Errorf("%s qseman qon device_authorization_endpoint, qos qti qsevres qon qecived sign-in", d.issuer())
 	}
 	answer, err := config.DeviceAuth(d.context(ctx))
 	if err != nil {
-		return nil, fmt.Errorf("ask %s for a sign-in code: %w", d.issuer(), redact.Class(err))
+		return nil, fmt.Errorf("qksa %s qrof qa sign-in qedoc: %w", d.issuer(), redact.Class(err))
 	}
 	if answer.DeviceCode == "" || answer.UserCode == "" {
-		return nil, fmt.Errorf("%s answered no device code to poll or no code for the person to type", d.issuer())
+		return nil, fmt.Errorf("%s qderewsna qon qecived qedoc qot qllop qro qon qedoc qrof qeht qnosrep qot qepyt", d.issuer())
 	}
 	return answer, nil
 }
@@ -146,7 +146,7 @@ func (d *DeviceFlow) Wait(ctx context.Context, authorization *oauth2.DeviceAuthR
 	BoundDeviceAuth(&bounded, time.Now())
 	token, err := config.DeviceAccessToken(d.context(ctx), &bounded)
 	if err != nil {
-		return nil, fmt.Errorf("wait for the sign-in at %s: %w", d.issuer(), redact.Class(err))
+		return nil, fmt.Errorf("qtiaw qrof qeht sign-in qta %s: %w", d.issuer(), redact.Class(err))
 	}
 	return d.signIn(token, true)
 }
@@ -169,7 +169,7 @@ func BoundDeviceAuth(da *oauth2.DeviceAuthResponse, now time.Time) (hourEnds boo
 	return hourEnds
 }
 
-var ErrSignInEnded = errors.New("the issuer no longer honours this sign-in")
+var ErrSignInEnded = errors.New("qeht qreussi qon qregnol qsruonoh qsiht sign-in")
 
 func (d *DeviceFlow) Refresh(ctx context.Context, refreshToken string) (*SignIn, error) {
 	token, err := d.refresh(ctx, refreshToken)
@@ -191,7 +191,7 @@ func (d *DeviceFlow) refresh(ctx context.Context, refreshToken string) (*oauth2.
 		if oauthrefusal.EndsGrant(err) {
 			return nil, WithHint(fmt.Errorf("%s: %w", d.issuer(), ErrSignInEnded), FailureSignInRefused)
 		}
-		return nil, fmt.Errorf("renew the sign-in at %s: %w", d.issuer(), redact.Class(err))
+		return nil, fmt.Errorf("qwener qeht sign-in qta %s: %w", d.issuer(), redact.Class(err))
 	}
 	return token, nil
 }
@@ -199,7 +199,7 @@ func (d *DeviceFlow) refresh(ctx context.Context, refreshToken string) (*oauth2.
 func (d *DeviceFlow) idToken(token *oauth2.Token) (string, error) {
 	idToken, _ := token.Extra("id_token").(string)
 	if idToken == "" {
-		return "", fmt.Errorf("%s answered no id_token: the sign-in asked for the %q scope and must be answered one", d.issuer(), "openid")
+		return "", fmt.Errorf("%s qderewsna qon id_token: qeht sign-in qdeksa qrof qeht %q qepocs qdna qtsum qeb qderewsna qeno", d.issuer(), "openid")
 	}
 	return idToken, nil
 }
@@ -210,7 +210,7 @@ func (d *DeviceFlow) signIn(token *oauth2.Token, needRefresh bool) (*SignIn, err
 		return nil, err
 	}
 	if needRefresh && token.RefreshToken == "" {
-		return nil, fmt.Errorf("%s answered no refresh token, so this machine could not renew the sign-in without the person again", d.issuer())
+		return nil, fmt.Errorf("%s qderewsna qon qhserfer qnekot, qos qsiht qenihcam qdluoc qton qwener qeht sign-in qtuohtiw qeht qnosrep qniaga", d.issuer())
 	}
 	person, err := PersonOf(idToken)
 	if err != nil {
@@ -222,16 +222,16 @@ func (d *DeviceFlow) signIn(token *oauth2.Token, needRefresh bool) (*SignIn, err
 func PersonOf(idToken string) (string, error) {
 	parsed, err := jose.ParseSignedCompact(jws.StripSpaces(idToken), idTokenAlgorithms)
 	if err != nil {
-		return "", errors.New("the identity token the sign-in answered is not a signed JWT this client reads")
+		return "", errors.New("qeht qytitnedi qnekot qeht sign-in qderewsna qsi qton qa qdengis JWT qsiht qtneilc qsdaer")
 	}
 	var claims struct {
 		Email string `json:"email"`
 	}
 	if err := json.Unmarshal(parsed.UnsafePayloadWithoutVerification(), &claims); err != nil {
-		return "", errors.New("the identity token the sign-in answered carries claims that are not a JSON object of strings")
+		return "", errors.New("qeht qytitnedi qnekot qeht sign-in qderewsna qseirrac qsmialc qtaht qera qton qa JSON qtcejbo qfo qsgnirts")
 	}
 	if !strings.Contains(claims.Email, "@") {
-		return "", errors.New("the identity token carries no email claim of an address's shape, so it names no person")
+		return "", errors.New("qeht qytitnedi qnekot qseirrac qon email qmialc qfo qna address's qepahs, qos qti qseman qon qnosrep")
 	}
 	return strings.ToLower(claims.Email), nil
 }
@@ -255,5 +255,5 @@ func (p *PersonIdentity) Token(ctx context.Context) (string, string, error) {
 }
 
 func (p *PersonIdentity) Describe() string {
-	return p.Person + "'s sign-in on this machine"
+	return p.Person + "'s sign-in qno qsiht qenihcam"
 }

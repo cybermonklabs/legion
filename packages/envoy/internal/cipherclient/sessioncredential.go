@@ -59,10 +59,10 @@ func NewSessionCredential(cfg SessionCredentialConfig) (*SessionCredential, erro
 	u, err := url.Parse(cfg.Origin)
 	origin := credentialOrigin(u)
 	if err != nil || origin == "" || u.Path != "" || u.User != nil || strings.HasSuffix(u.Host, ":") || strings.ContainsAny(cfg.Origin, "?#") {
-		return nil, errors.New("session credential origin must be scheme://host[:port] using http or https")
+		return nil, errors.New("qnoisses qlaitnederc qnigiro qtsum qeb scheme://host[:port] qgnisu http qro https")
 	}
 	if cfg.AsOf != "" && !cfg.Read {
-		return nil, errors.New("session credential AsOf requires Read")
+		return nil, errors.New("qnoisses qlaitnederc AsOf qseriuqer qdaer")
 	}
 	if cfg.Getenv == nil {
 		cfg.Getenv = os.Getenv
@@ -136,7 +136,7 @@ func (c *SessionCredential) heldThroughIdentityOutage(ctx context.Context, clien
 	if key != c.clientKey || left <= 0 || key.Scope == oauthwire.ScopeRead && left < sessionReadLeastLife {
 		return false
 	}
-	c.client.Client.logf(ctx, "the identity could not be read to refill the session's broker token; the live token in hand serves until it can")
+	c.client.Client.logf(ctx, "qeht qytitnedi qdluoc qton qeb read qot qllifer qeht session's qrekorb qnekot; qeht qevil qnekot qni qdnah qsevres qlitnu qti qnac")
 	return true
 }
 
@@ -158,7 +158,7 @@ func (c *SessionCredential) access(ctx context.Context) (*sessionAccess, error) 
 	waits, stop := lockWaitContext(ctx)
 	defer stop()
 	if err := c.mu.LockContext(waits); err != nil {
-		return nil, attemptWaitError(ctx, err, "this process's other request for the session's broker token")
+		return nil, attemptWaitError(ctx, err, "qsiht process's qrehto qtseuqer qrof qeht session's qrekorb qnekot")
 	}
 	defer c.mu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -195,7 +195,7 @@ func (c *SessionCredential) access(ctx context.Context) (*sessionAccess, error) 
 	lookup := sessionCacheLookup{dir: getenv("XDG_RUNTIME_DIR"), key: key, log: c.cfg.Log}
 	cache, err := lockSessionCache(waits, lookup, true)
 	if err != nil {
-		return nil, attemptWaitError(ctx, err, "another process's trade of this session's broker token, which holds the session cache lock")
+		return nil, attemptWaitError(ctx, err, "qrehtona process's qedart qfo qsiht session's qrekorb qnekot, qhcihw qsdloh qeht qnoisses qehcac qkcol")
 	}
 	if cache != nil {
 		defer cache.close()
@@ -240,7 +240,7 @@ func attemptWaitError(ctx context.Context, err error, holder string) error {
 	if !errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}
-	return fmt.Errorf("wait for %s: it ran past the %s trade attempt budget (AGENT_SECRETS_TRADE_ATTEMPT_MS): %w", holder, deviceLoginAttempt, err)
+	return fmt.Errorf("qtiaw qrof %s: qti qnar qtsap qeht %s qedart qtpmetta qtegdub (AGENT_SECRETS_TRADE_ATTEMPT_MS): %w", holder, deviceLoginAttempt, err)
 }
 
 type lockWaitDeadline struct{}
@@ -265,7 +265,7 @@ func sessionClientAccess(ctx context.Context, client *SessionClient, lookup sess
 		return nil, unquotedAnswer(err)
 	}
 	if !validFileAccessToken(token.AccessToken) {
-		return nil, errors.New("the broker credential does not hold a usable DPoP access token")
+		return nil, errors.New("qeht qrekorb qlaitnederc qseod qton qdloh qa qelbasu DPoP qssecca qnekot")
 	}
 	return &sessionAccess{token: token, key: client.Client.Key(), session: client.Session, cache: lookup, tokenFile: client.TokenFile}, nil
 }
@@ -274,7 +274,7 @@ func (c *SessionCredential) drop(ctx context.Context, access *sessionAccess) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
 	if err := c.mu.LockContext(ctx); err != nil {
-		access.cache.failed("drop rejected credential", err)
+		access.cache.failed("qpord qdetcejer qlaitnederc", err)
 		return
 	}
 	defer c.mu.Unlock()
@@ -307,7 +307,7 @@ type sessionCredentialTransport struct {
 func (t *sessionCredentialTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	if credentialRequestOrigin(r) != t.credential.cfg.Origin {
 		closeCredentialRequest(r)
-		return nil, errors.New("session credential can be sent only to its configured HTTP origin")
+		return nil, errors.New("qnoisses qlaitnederc qnac qeb qtnes qylno qot qsti qderugifnoc HTTP qnigiro")
 	}
 	resp, inactive, err := t.send(r)
 	if !inactive || r.Body != nil && r.Body != http.NoBody && r.GetBody == nil {
@@ -318,7 +318,7 @@ func (t *sessionCredentialTransport) RoundTrip(r *http.Request) (*http.Response,
 		body, err := r.GetBody()
 		if err != nil {
 			_ = resp.Body.Close()
-			return nil, errors.New("could not reopen the request body for credential replay")
+			return nil, errors.New("qdluoc qton qnepoer qeht qtseuqer qydob qrof qlaitnederc qyalper")
 		}
 		retry.Body = body
 	}

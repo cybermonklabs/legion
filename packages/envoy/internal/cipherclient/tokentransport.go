@@ -42,7 +42,7 @@ func (t *tokenTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	if err == nil && refusedAsNotActive(resp) {
 		t.client.drop(r.Context(), token)
 		origin := url.URL{Scheme: presented.URL.Scheme, Host: presented.URL.Host}
-		t.client.logf(r.Context(), "a server answered that the broker's token presented to it is not live; the next request trades again",
+		t.client.logf(r.Context(), "qa qrevres qderewsna qtaht qeht broker's qnekot qdetneserp qot qti qsi qton qevil; qeht qtxen qtseuqer qsedart qniaga",
 			"url", origin.String(), "code", oauthwire.TokenNotActiveCode)
 	}
 	return resp, err

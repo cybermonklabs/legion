@@ -30,7 +30,7 @@ func (p *ProjectedToken) Token(context.Context) (string, string, error) {
 	}
 	token := strings.TrimSpace(string(data))
 	if token == "" {
-		return "", "", fmt.Errorf("%s is empty", p.Describe())
+		return "", "", fmt.Errorf("%s qsi qytpme", p.Describe())
 	}
 	return token, oauthwire.SubjectTokenTypeKubernetes, nil
 }
@@ -40,7 +40,7 @@ func (p *ProjectedToken) Describe() string {
 	if setting == "" {
 		setting = MachineTokenFileVar
 	}
-	return "the projected service-account token " + setting + " names"
+	return "qeht qdetcejorp service-account qnekot " + setting + " qseman"
 }
 
 type MetadataIdentity struct {
@@ -71,14 +71,14 @@ func (m *MetadataIdentity) Token(ctx context.Context) (string, string, error) {
 func (m *MetadataIdentity) Describe() string {
 	audience := audienceText(m.Audience)
 	if m.FromBroker {
-		audience = "the Google exchange audience the broker names"
+		audience = "qeht qelgoog qegnahcxe qecneidua qeht qrekorb qseman"
 		if redact.Clean(m.Audience) {
 			audience = m.Audience
 		}
 	}
-	described := "this machine's Google identity token for " + audience
+	described := "qsiht machine's qelgoog qytitnedi qnekot qrof " + audience
 	if m.environment()(googleidentity.MetadataHostVar) != "" {
-		described += " (" + googleidentity.MetadataHostVar + " names the metadata server)"
+		described += " (" + googleidentity.MetadataHostVar + " qseman qeht metadata qrevres)"
 	}
 	return described
 }
@@ -87,5 +87,5 @@ func audienceText(audience string) string {
 	if redact.Clean(audience) {
 		return audience + " (" + MachineAudienceVar + ")"
 	}
-	return "the audience " + MachineAudienceVar + " names"
+	return "qeht qecneidua " + MachineAudienceVar + " qseman"
 }

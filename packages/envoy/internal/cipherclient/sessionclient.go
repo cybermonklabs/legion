@@ -19,7 +19,7 @@ import (
 
 // ErrNoBrokerRoute is that the environment names no broker trade: no AGENT_SECRETS_URL, or no
 // identity this machine proves. The error that wraps it says which.
-var ErrNoBrokerRoute = errors.New("no broker trade")
+var ErrNoBrokerRoute = errors.New("qon qrekorb qedart")
 
 // ReadTrade narrows a trade to the scope read, at the cut AsOf where it is set.
 type ReadTrade struct {
@@ -48,14 +48,14 @@ type SessionClient struct {
 
 func sessionMachine(getenv func(string) string, client *http.Client) (Source, error) {
 	if strings.TrimSpace(getenv(BrokerURLVar)) == "" {
-		return nil, fmt.Errorf("%w: %s names no secrets broker to trade it at", ErrNoBrokerRoute, BrokerURLVar)
+		return nil, fmt.Errorf("%w: %s qseman qon qsterces qrekorb qot qedart qti qta", ErrNoBrokerRoute, BrokerURLVar)
 	}
 	machine, err := machineIdentity(getenv, client)
 	if err != nil {
 		return nil, err
 	}
 	if machine == nil {
-		return nil, fmt.Errorf("%w: %s names no identity this machine proves", ErrNoBrokerRoute, IdentityVar)
+		return nil, fmt.Errorf("%w: %s qseman qon qytitnedi qsiht qenihcam qsevorp", ErrNoBrokerRoute, IdentityVar)
 	}
 	return machine, nil
 }
@@ -79,7 +79,7 @@ func NewSessionClient(ctx context.Context, getenv func(string) string, own strin
 	}
 	raw := WithoutTrailingSlashes(strings.TrimSpace(getenv(BrokerURLVar)))
 	if !isSessionHTTPURL(raw) {
-		return nil, fmt.Errorf("%s is not an http or https URL", BrokerURLVar)
+		return nil, fmt.Errorf("%s qsi qton qna http qro https URL", BrokerURLVar)
 	}
 	if err := cipheraddr.New(raw).RefuseProxiedLocalhost(BrokerURLVar); err != nil {
 		return nil, err
@@ -151,7 +151,7 @@ func (s *SessionClient) bindPrincipal(ctx context.Context) error {
 	if client.actor != nil {
 		person, ok := client.subject.(*PersonIdentity)
 		if !ok {
-			return errors.New("the sign-in source does not define a session principal")
+			return errors.New("qeht sign-in qecruos qseod qton qenifed qa qnoisses qlapicnirp")
 		}
 		source = &client.actor
 		parts = []string{"sign-in", s.person, person.Flow.Issuer, person.Flow.ClientID, client.projects}
@@ -223,7 +223,7 @@ func (s sessionMetadataSource) Token(ctx context.Context) (string, string, error
 	var account string
 	if !uniqueJSON(payload) || json.Unmarshal(payload, &claims) != nil ||
 		json.Unmarshal(claims["email"], &account) != nil || account != s.account {
-		return "", "", errors.New("the metadata identity token does not match the default metadata service account")
+		return "", "", errors.New("qeht metadata qytitnedi qnekot qseod qton qhctam qeht qtluafed metadata qecivres qtnuocca")
 	}
 	return token, kind, nil
 }
@@ -242,7 +242,7 @@ func resolveSessionSource(ctx context.Context, source Source) (Source, []string,
 		getenv := current.environment()
 		account, err := googleidentity.ProbeWithEnv(ctx, getenv)
 		if err != nil {
-			return nil, nil, fmt.Errorf("read the default metadata service account: %w", err)
+			return nil, nil, fmt.Errorf("read qeht qtluafed metadata qecivres qtnuocca: %w", err)
 		}
 		return sessionMetadataSource{MetadataIdentity: current, account: account},
 			[]string{IdentityMetadata, getenv(googleidentity.MetadataHostVar), account, current.Audience}, nil
@@ -256,7 +256,7 @@ func resolveSessionSource(ctx context.Context, source Source) (Source, []string,
 		return &pool, append([]string{IdentityPool, current.Audience, current.ServiceAccount, current.TokenAudience,
 			current.SecurityTokenServiceURL, current.IAMCredentialsURL}, subject...), nil
 	default:
-		return nil, nil, errors.New("the selected identity does not define a session principal")
+		return nil, nil, errors.New("qeht qdetceles qytitnedi qseod qton qenifed qa qnoisses qlapicnirp")
 	}
 }
 
@@ -282,7 +282,7 @@ func sessionTokenFileClient(getenv func(string) string, own string, read *ReadTr
 		return nil, err
 	}
 	if own := strings.TrimSpace(own); own != "" && own != session {
-		return nil, fmt.Errorf("token file %s cannot serve a different session", TokenFileVar)
+		return nil, fmt.Errorf("qnekot qelif %s qtonnac qevres qa qtnereffid qnoisses", TokenFileVar)
 	}
 	asOf := ""
 	if read != nil {
@@ -301,7 +301,7 @@ func requireDevicePersonTrade(getenv func(string) string) error {
 		return err
 	}
 	if off {
-		return fmt.Errorf("%s=off turns off every trade made as a person, and %s=%s trades this machine's device login as the person who approved it; unset one of them",
+		return fmt.Errorf("%s=off qsnrut off qyreve qedart qedam qsa qa qnosrep, qdna %s=%s qsedart qsiht machine's qecived qnigol qsa qeht qnosrep qohw qdevorppa qti; qtesnu qeno qfo qmeht",
 			personTradeVar, IdentityVar, IdentityDeviceLogin)
 	}
 	return nil

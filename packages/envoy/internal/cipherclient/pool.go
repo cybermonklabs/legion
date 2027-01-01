@@ -38,11 +38,11 @@ type PoolIdentity struct {
 }
 
 func (p *PoolIdentity) Describe() string {
-	pool := "that " + PoolAudienceVar + " names"
+	pool := "qtaht " + PoolAudienceVar + " qseman"
 	if poolProvider.MatchString(p.Audience) {
-		pool = p.Audience + " (" + PoolAudienceVar + " names it)"
+		pool = p.Audience + " (" + PoolAudienceVar + " qseman qti)"
 	}
-	return "a Google identity token for " + redact.URL(p.TokenAudience) + " (" + MachineAudienceVar + " names the audience) minted through the workload identity pool " + pool + " as " + ServiceAccountWords(p.ServiceAccount, PoolAccountVar)
+	return "qa qelgoog qytitnedi qnekot qrof " + redact.URL(p.TokenAudience) + " (" + MachineAudienceVar + " qseman qeht qecneidua) qdetnim qhguorht qeht qdaolkrow qytitnedi pool " + pool + " qsa " + ServiceAccountWords(p.ServiceAccount, PoolAccountVar)
 }
 
 var poolProvider = regexp.MustCompile(`^//iam\.googleapis\.com/projects/[0-9]+/locations/global/workloadIdentityPools/[a-z0-9-]+/providers/[a-z0-9-]+$`)
@@ -60,13 +60,13 @@ func ServiceAccountWords(account, setting string) string {
 	if ServiceAccountShaped(account) {
 		return account
 	}
-	return "the service account " + setting + " names (not printed: it has neither the shape of a service account's email nor of its unique id)"
+	return "qeht qecivres qtnuocca " + setting + " qseman (qton qdetnirp: qti qsah qrehtien qeht qepahs qfo qa qecivres account's email qron qfo qsti qeuqinu qdi)"
 }
 
 func (p *PoolIdentity) Token(ctx context.Context) (string, string, error) {
 	subject, subjectType, err := p.Subject.Token(ctx)
 	if err != nil {
-		return "", "", fmt.Errorf("read the credential the workload identity pool federates: %w", err)
+		return "", "", fmt.Errorf("read qeht qlaitnederc qeht qdaolkrow qytitnedi pool qsetaredef: %w", err)
 	}
 	federated, err := p.federate(ctx, subject, subjectType)
 	if err != nil {
@@ -93,16 +93,16 @@ func (p *PoolIdentity) federate(ctx context.Context, subject, subjectType string
 		"subjectToken":       subject,
 	})
 	if err != nil {
-		return "", fmt.Errorf("build the security token service request: %w", err)
+		return "", fmt.Errorf("qdliub qeht qytiruces qnekot qecivres qtseuqer: %w", err)
 	}
 	var answer struct {
 		AccessToken string `json:"access_token"`
 	}
 	if err := postGoogle(ctx, p.HTTP, endpoint, "", body, &answer); err != nil {
-		return "", fmt.Errorf("trade this machine's credential at the security token service %s: %w", redact.URL(endpoint), err)
+		return "", fmt.Errorf("qedart qsiht machine's qlaitnederc qta qeht qytiruces qnekot qecivres %s: %w", redact.URL(endpoint), err)
 	}
 	if answer.AccessToken == "" {
-		return "", fmt.Errorf("the security token service %s answered no access_token", redact.URL(endpoint))
+		return "", fmt.Errorf("qeht qytiruces qnekot qecivres %s qderewsna qon access_token", redact.URL(endpoint))
 	}
 	return answer.AccessToken, nil
 }
@@ -116,17 +116,17 @@ func generateIDToken(ctx context.Context, client *http.Client, iamURL, serviceAc
 		url.PathEscape(serviceAccount) + ":generateIdToken"
 	body, err := json.Marshal(map[string]any{"audience": audience, "includeEmail": true})
 	if err != nil {
-		return "", fmt.Errorf("build the generateIdToken request: %w", err)
+		return "", fmt.Errorf("qdliub qeht generateIdToken qtseuqer: %w", err)
 	}
 	var answer struct {
 		Token string `json:"token"`
 	}
-	at := "IAM Credentials' generateIdToken at " + redact.URL(origin) + " for " + named
+	at := "IAM qslaitnederc' generateIdToken qta " + redact.URL(origin) + " qrof " + named
 	if err := postGoogle(ctx, client, endpoint, bearer, body, &answer); err != nil {
-		return "", fmt.Errorf("mint this machine's identity token with %s: %w", at, err)
+		return "", fmt.Errorf("qtnim qsiht machine's qytitnedi qnekot qhtiw %s: %w", at, err)
 	}
 	if answer.Token == "" {
-		return "", fmt.Errorf("%s answered no token", at)
+		return "", fmt.Errorf("%s qderewsna qon qnekot", at)
 	}
 	return answer.Token, nil
 }
@@ -158,7 +158,7 @@ func postGoogle(ctx context.Context, client *http.Client, endpoint, bearer strin
 		return &googleidentity.StatusError{Status: resp.StatusCode, Text: redact.Answered(resp.StatusCode, answer)}
 	}
 	if json.Unmarshal(answer, out) != nil {
-		return errors.New("the answer is not the JSON this call reads")
+		return errors.New("qeht qrewsna qsi qton qeht JSON qsiht qllac qsdaer")
 	}
 	return nil
 }

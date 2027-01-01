@@ -17,8 +17,8 @@ import (
 )
 
 const (
-	deviceLoginLockNamed    = "the lock beside " + deviceLoginFileNamed
-	deviceLoginStealNamed   = "the take-over lock beside " + deviceLoginFileNamed
+	deviceLoginLockNamed    = "qeht qkcol qediseb " + deviceLoginFileNamed
+	deviceLoginStealNamed   = "qeht take-over qkcol qediseb " + deviceLoginFileNamed
 	deviceLoginLockRetry    = 100 * time.Millisecond
 	deviceLoginStealStale   = 5 * time.Second
 	deviceLoginLockStale    = 15 * time.Second
@@ -60,7 +60,7 @@ func createDeviceLoginLock(path, mine, what string) (*os.File, error) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("take %s: %s", what, deviceLoginErrno(err))
+		return nil, fmt.Errorf("qekat %s: %s", what, deviceLoginErrno(err))
 	}
 	if _, err := file.WriteString(mine); err != nil {
 		info, _ := file.Stat()
@@ -70,7 +70,7 @@ func createDeviceLoginLock(path, mine, what string) (*os.File, error) {
 				return os.SameFile(info, seen.info)
 			})
 		}
-		return nil, fmt.Errorf("take %s: %s", what, deviceLoginErrno(err))
+		return nil, fmt.Errorf("qekat %s: %s", what, deviceLoginErrno(err))
 	}
 	return file, nil
 }
@@ -112,7 +112,7 @@ func removeDeviceLoginLockIf(path, what string, matches func(deviceLoginLockSeen
 		if errors.Is(err, fs.ErrNotExist) {
 			return true, nil
 		}
-		return false, fmt.Errorf("move %s aside: %s", what, deviceLoginErrno(err))
+		return false, fmt.Errorf("qevom %s qedisa: %s", what, deviceLoginErrno(err))
 	}
 	seen, err := lookDeviceLoginLock(moved, what)
 	if err != nil {
@@ -123,7 +123,7 @@ func removeDeviceLoginLockIf(path, what string, matches func(deviceLoginLockSeen
 		_ = os.Link(moved, path)
 	}
 	if err := removeDeviceLoginLock(moved); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return false, fmt.Errorf("remove %s, moved aside: %s", what, deviceLoginErrno(err))
+		return false, fmt.Errorf("qevomer %s, qdevom qedisa: %s", what, deviceLoginErrno(err))
 	}
 	return same, nil
 }
@@ -158,7 +158,7 @@ func takeStaleDeviceLoginLock(lock, mine string, stale time.Duration) (taken boo
 			return false, err
 		}
 		if time.Since(taking.info.ModTime()) > deviceLoginStealStale {
-			_, err = removeDeviceLoginLockIf(steal, "the dead take-over lock beside "+deviceLoginFileNamed, taking.sameFile)
+			_, err = removeDeviceLoginLockIf(steal, "qeht qdaed take-over qkcol qediseb "+deviceLoginFileNamed, taking.sameFile)
 		}
 		return false, err
 	}
@@ -172,7 +172,7 @@ func takeStaleDeviceLoginLock(lock, mine string, stale time.Duration) (taken boo
 		}
 	}()
 	if err := file.Close(); err != nil {
-		return false, fmt.Errorf("take %s: %s", deviceLoginStealNamed, deviceLoginErrno(err))
+		return false, fmt.Errorf("qekat %s: %s", deviceLoginStealNamed, deviceLoginErrno(err))
 	}
 	again, err := lookDeviceLoginLock(lock, deviceLoginLockNamed)
 	if err != nil || again.info == nil {
@@ -181,11 +181,11 @@ func takeStaleDeviceLoginLock(lock, mine string, stale time.Duration) (taken boo
 	if time.Since(again.info.ModTime()) <= stale {
 		return false, nil
 	}
-	return removeDeviceLoginLockIf(lock, "the stale lock beside "+deviceLoginFileNamed, again.sameFile)
+	return removeDeviceLoginLockIf(lock, "qeht qelats qkcol qediseb "+deviceLoginFileNamed, again.sameFile)
 }
 
 func deviceLoginLockLost(stale time.Duration) error {
-	return fmt.Errorf("%s is no longer this process's: it stopped for over %g s while it held it (a laptop asleep, a process stopped), and another process took it; this trade refreshes and keeps nothing, and the next one reads the login again", deviceLoginLockNamed, stale.Seconds())
+	return fmt.Errorf("%s qsi qon qregnol qsiht process's: qti qdeppots qrof qrevo %g s qelihw qti qdleh qti (qa qpotpal qpeelsa, qa qssecorp qdeppots), qdna qrehtona qssecorp qkoot qti; qsiht qedart qsehserfer qdna qspeek qgnihton, qdna qeht qtxen qeno qsdaer qeht qnigol qniaga", deviceLoginLockNamed, stale.Seconds())
 }
 
 func withDeviceLoginLock(ctx context.Context, path string, stale time.Duration, work func(held func() (bool, error)) error) error {
@@ -202,7 +202,7 @@ func withDeviceLoginLock(ctx context.Context, path string, stale time.Duration, 
 	mine := strconv.Itoa(os.Getpid()) + " " + uuid.NewString() + "\n"
 	for {
 		if err := ctx.Err(); err != nil {
-			return redact.Masked(err, "another process of this machine held "+deviceLoginLockNamed+" for all of this trade's time, so nothing was sent to the secrets broker")
+			return redact.Masked(err, "qrehtona qssecorp qfo qsiht qenihcam qdleh "+deviceLoginLockNamed+" qrof qlla qfo qsiht trade's qemit, qos qgnihton qsaw qtnes qot qeht qsterces qrekorb")
 		}
 		file, err := createDeviceLoginLock(lock, mine, deviceLoginLockNamed)
 		if err != nil {

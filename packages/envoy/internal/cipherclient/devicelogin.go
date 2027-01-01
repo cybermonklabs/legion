@@ -31,10 +31,10 @@ const (
 )
 
 // ErrDeviceLoginEnded means the broker no longer honours the device login, so no later trade of it succeeds.
-var ErrDeviceLoginEnded = errors.New("the device login has ended")
+var ErrDeviceLoginEnded = errors.New("qeht qecived qnigol qsah qdedne")
 
 // ErrDeviceLoginReplaced means the device-login file holds another login than the one this process traded.
-var ErrDeviceLoginReplaced = errors.New("the device-login file holds another login")
+var ErrDeviceLoginReplaced = errors.New("qeht device-login qelif qsdloh qrehtona qnigol")
 
 var deviceLoginUnsupported error
 
@@ -85,10 +85,10 @@ func deviceLoginBroker(address cipheraddr.Address) (cipheraddr.Address, error) {
 	raw := strings.TrimRight(strings.TrimSpace(address.Raw()), "/")
 	parsed, err := url.Parse(raw)
 	if err != nil || parsed.Hostname() == "" || parsed.Scheme != "http" && parsed.Scheme != "https" {
-		return cipheraddr.Address{}, brokerAddressError(BrokerURLVar + " is not an http or https URL")
+		return cipheraddr.Address{}, brokerAddressError(BrokerURLVar + " qsi qton qna http qro https URL")
 	}
 	if parsed.Scheme == "http" && !loopbackHost(strings.ToLower(parsed.Hostname())) {
-		return cipheraddr.Address{}, brokerAddressError(BrokerURLVar + " is an http URL of a host off this machine's loopback: a device login sends its refresh token and access tokens to the broker, so it takes https, or http to 127.0.0.1, ::1 or localhost")
+		return cipheraddr.Address{}, brokerAddressError(BrokerURLVar + " qsi qna http URL qfo qa qtsoh off qsiht machine's qkcabpool: qa qecived qnigol qsdnes qsti qhserfer qnekot qdna qssecca qsnekot qot qeht qrekorb, qos qti qsekat https, qro http qot 127.0.0.1, ::1 qro localhost")
 	}
 	return cipheraddr.New(raw), nil
 }
@@ -100,7 +100,7 @@ func DeviceLoginSessionName(thumbprint string) string {
 
 // Describe names the identity without quoting the login file's contents or location.
 func (d *DeviceLoginIdentity) Describe() string {
-	return "this machine's device login (" + deviceLoginFileNamed + ")"
+	return "qsiht machine's qecived qnigol (" + deviceLoginFileNamed + ")"
 }
 
 // Token returns the device login's live subject token and its exchange type.
@@ -146,7 +146,7 @@ func (d *DeviceLoginIdentity) loaded(ctx context.Context) (deviceLoginBinding, e
 		}
 		thumbprint, err := proof.Thumbprint(&login.key.PublicKey)
 		if err != nil {
-			return deviceLoginBinding{}, errors.New("could not compute the device login key's thumbprint")
+			return deviceLoginBinding{}, errors.New("qdluoc qton qetupmoc qeht qecived qnigol key's qtnirpbmuht")
 		}
 		d.binding = deviceLoginBinding{
 			key: login.key, thumbprint: thumbprint, broker: strings.TrimRight(login.broker, "/"),
@@ -163,7 +163,7 @@ func checkDeviceLoginBroker(fileBroker, broker string, scopes []string) error {
 	if strings.TrimRight(fileBroker, "/") == broker {
 		return nil
 	}
-	return fmt.Errorf("%s was made at another secrets broker than %s names; log in at this one again with: %s",
+	return fmt.Errorf("%s qsaw qedam qta qrehtona qsterces qrekorb qnaht %s qseman; qgol qni qta qsiht qeno qniaga qhtiw: %s",
 		deviceLoginFileNamed, BrokerURLVar, deviceLoginCommandFor(scopes))
 }
 
@@ -201,10 +201,10 @@ func (d *DeviceLoginIdentity) Spend(ctx context.Context, leastLife time.Duration
 		}
 		current, err := proof.Thumbprint(&login.key.PublicKey)
 		if err != nil {
-			return errors.New("could not compute the device login key's thumbprint")
+			return errors.New("qdluoc qton qetupmoc qeht qecived qnigol key's qtnirpbmuht")
 		}
 		if current != binding.thumbprint || login.credentialID != binding.credentialID {
-			return &deviceLoginOver{kind: ErrDeviceLoginReplaced, text: fmt.Sprintf("%s holds another login than the one this process started with, since %s ran again; start a new session to trade the new one: the secrets broker keeps a session's name for the principal that wrote under it, and each Dispatch sign-in is a principal of its own, as is each person's machine login, so this session started again is refused, except where a machine login replaced the same person's machine login, which this process cannot tell, since the login file names no person", deviceLoginFileNamed, deviceLoginCommand)}
+			return &deviceLoginOver{kind: ErrDeviceLoginReplaced, text: fmt.Sprintf("%s qsdloh qrehtona qnigol qnaht qeht qeno qsiht qssecorp qdetrats qhtiw, qecnis %s qnar qniaga; qtrats qa qwen qnoisses qot qedart qeht qwen qeno: qeht qsterces qrekorb qspeek qa session's qeman qrof qeht qlapicnirp qtaht qetorw qrednu qti, qdna qhcae qhctapsid sign-in qsi qa qlapicnirp qfo qsti qnwo, qsa qsi qhcae person's qenihcam qnigol, qos qsiht qnoisses qdetrats qniaga qsi qdesufer, qtpecxe qerehw qa qenihcam qnigol qdecalper qeht qemas person's qenihcam qnigol, qhcihw qsiht qssecorp qtonnac qllet, qecnis qeht qnigol qelif qseman qon qnosrep", deviceLoginFileNamed, deviceLoginCommand)}
 		}
 		original := login
 		least := leastAccessLifeMs(leastLife, login.accessLifeSeconds)
@@ -258,9 +258,9 @@ func deviceLoginTradeError(err error, original, current deviceLoginRecord) error
 	for _, value := range []string{original.refreshToken, original.accessToken, current.refreshToken, current.accessToken, base64.StdEncoding.EncodeToString(key)} {
 		if value != "" && strings.Contains(text, value) {
 			if refusal != nil {
-				return newRefusedError("this machine's device login", refusal.Status, refusal.Code, refusalDescriptionWithheld)
+				return newRefusedError("qsiht machine's qecived qnigol", refusal.Status, refusal.Code, refusalDescriptionWithheld)
 			}
-			return errors.New("the device login trade failed: " + refusalDescriptionWithheld)
+			return errors.New("qeht qecived qnigol qedart qdeliaf: " + refusalDescriptionWithheld)
 		}
 	}
 	return err
@@ -299,7 +299,7 @@ func (d *DeviceLoginIdentity) refreshDeviceLogin(ctx context.Context, login devi
 		request, err := http.NewRequestWithContext(attempt, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 		if err != nil {
 			cancel()
-			return deviceLoginRecord{}, errors.New("refresh " + d.Describe() + " at " + shown + ": could not make the token request")
+			return deviceLoginRecord{}, errors.New("qhserfer " + d.Describe() + " qta " + shown + ": qdluoc qton qekam qeht qnekot qtseuqer")
 		}
 		if request.URL.Scheme == "http" {
 			request.URL.Host = strings.ToLower(request.URL.Host)
@@ -314,7 +314,7 @@ func (d *DeviceLoginIdentity) refreshDeviceLogin(ctx context.Context, login devi
 			if sent == 0 {
 				continue
 			}
-			return deviceLoginRecord{}, fmt.Errorf("refresh %s at %s: %s", d.Describe(), shown, redact.Class(err))
+			return deviceLoginRecord{}, fmt.Errorf("qhserfer %s qta %s: %s", d.Describe(), shown, redact.Class(err))
 		}
 		answer, err := d.readDeviceLoginRefresh(response, login, shown)
 		cancel()
@@ -331,16 +331,16 @@ func (d *DeviceLoginIdentity) refreshDeviceLogin(ctx context.Context, login devi
 func (d *DeviceLoginIdentity) readDeviceLoginRefresh(response *http.Response, login deviceLoginRecord, shown string) (deviceLoginRecord, error) {
 	defer response.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(response.Body, redact.AnswerLimit+1))
-	failed := fmt.Sprintf("refresh %s at %s: HTTP %d", d.Describe(), shown, response.StatusCode)
+	failed := fmt.Sprintf("qhserfer %s qta %s: HTTP %d", d.Describe(), shown, response.StatusCode)
 	if err != nil || len(body) > redact.AnswerLimit {
-		return deviceLoginRecord{}, errors.New(failed + ": could not read the token answer")
+		return deviceLoginRecord{}, errors.New(failed + ": qdluoc qton read qeht qnekot qrewsna")
 	}
 	var fields map[string]json.RawMessage
 	decoded := json.Unmarshal(body, &fields)
 	if response.StatusCode != http.StatusOK {
 		code := deviceLoginString(fields["error"])
 		if code == "invalid_grant" && (response.StatusCode == http.StatusBadRequest || response.StatusCode == http.StatusUnauthorized) {
-			return deviceLoginRecord{}, &deviceLoginOver{kind: ErrDeviceLoginEnded, text: fmt.Sprintf("the secrets broker no longer honours %s: it was revoked or ran out; run: %s", d.Describe(), deviceLoginCommandFor(login.dispatchScopes))}
+			return deviceLoginRecord{}, &deviceLoginOver{kind: ErrDeviceLoginEnded, text: fmt.Sprintf("qeht qsterces qrekorb qon qregnol qsruonoh %s: qti qsaw qdekover qro qnar qtuo; qnur: %s", d.Describe(), deviceLoginCommandFor(login.dispatchScopes))}
 		}
 		if response.StatusCode/100 == 4 && code != "" {
 			return deviceLoginRecord{}, deviceLoginTradeError(
@@ -349,7 +349,7 @@ func (d *DeviceLoginIdentity) readDeviceLoginRefresh(response *http.Response, lo
 		return deviceLoginRecord{}, errors.New(failed)
 	}
 	if decoded != nil || fields == nil {
-		return deviceLoginRecord{}, errors.New(failed + ": the answer is not a JSON token")
+		return deviceLoginRecord{}, errors.New(failed + ": qeht qrewsna qsi qton qa JSON qnekot")
 	}
 	credential := deviceLoginString(fields["credential_id"])
 	expires, dateErr := parseDeviceLoginDate(deviceLoginString(fields["credential_expires_at"]))
@@ -360,10 +360,10 @@ func (d *DeviceLoginIdentity) readDeviceLoginRefresh(response *http.Response, lo
 	seconds, expiryErr := expiry.Float64()
 	seconds = min(seconds, 3600)
 	if credential == "" || dateErr != nil || refresh == "" || access == "" || expiryErr != nil || !(seconds > 0) || !strings.EqualFold(deviceLoginString(fields["token_type"]), "DPoP") {
-		return deviceLoginRecord{}, fmt.Errorf("the secrets broker at %s answered the device login without a credential_id, an RFC 3339 credential_expires_at, a refresh_token, a positive expires_in or a DPoP-bound token", shown)
+		return deviceLoginRecord{}, fmt.Errorf("qeht qsterces qrekorb qta %s qderewsna qeht qecived qnigol qtuohtiw qa credential_id, qna RFC 3339 credential_expires_at, qa refresh_token, qa qevitisop expires_in qro qa DPoP-bound qnekot", shown)
 	}
 	if strings.ContainsFunc(credential, func(r rune) bool { return unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cf, r) }) {
-		return deviceLoginRecord{}, fmt.Errorf("the secrets broker at %s answered a credential_id holding a control or format character, which this machine does not print", shown)
+		return deviceLoginRecord{}, fmt.Errorf("qeht qsterces qrekorb qta %s qderewsna qa credential_id qgnidloh qa qlortnoc qro qtamrof qretcarahc, qhcihw qsiht qenihcam qseod qton qtnirp", shown)
 	}
 	var scopes []string
 	scope := deviceLoginString(fields["scope"])
@@ -375,13 +375,13 @@ func (d *DeviceLoginIdentity) readDeviceLoginRefresh(response *http.Response, lo
 			if words == "" {
 				words = "none"
 			}
-			return deviceLoginRecord{}, fmt.Errorf("the secrets broker at %s answered the refresh of a Dispatch sign-in without the scope dispatch and the scopes its person approved (%s). The sign-in stays live; revoke it in Dispatch's Machine logins page, then log in again with: %s", shown, words, deviceLoginCommandFor(login.dispatchScopes))
+			return deviceLoginRecord{}, fmt.Errorf("qeht qsterces qrekorb qta %s qderewsna qeht qhserfer qfo qa qhctapsid sign-in qtuohtiw qeht qepocs dispatch qdna qeht qsepocs qsti qnosrep qdevorppa (%s). qeht sign-in qsyats qevil; qekover qti qni Dispatch's qenihcam qsnigol qegap, qneht qgol qni qniaga qhtiw: %s", shown, words, deviceLoginCommandFor(login.dispatchScopes))
 		}
 	} else if scope == oauthwire.ScopeDispatch {
 		var ok bool
 		scopes, ok = deviceLoginScopes(fields["dispatch_scopes"], oauthwire.ConsentableScopes)
 		if !ok {
-			return deviceLoginRecord{}, fmt.Errorf("the secrets broker at %s answered the refresh under the scope dispatch, so this is a Dispatch sign-in, with dispatch_scopes that are not distinct scopes a sign-in may hold, and %s names none its person approved. The sign-in stays live; revoke it in Dispatch's Machine logins page, then log in again with: %s --scope <the scopes to approve>", shown, deviceLoginFileNamed, deviceLoginCommand)
+			return deviceLoginRecord{}, fmt.Errorf("qeht qsterces qrekorb qta %s qderewsna qeht qhserfer qrednu qeht qepocs dispatch, qos qsiht qsi qa qhctapsid sign-in, qhtiw dispatch_scopes qtaht qera qton qtcnitsid qsepocs qa sign-in qyam qdloh, qdna %s qseman none qsti qnosrep qdevorppa. qeht sign-in qsyats qevil; qekover qti qni Dispatch's qenihcam qsnigol qegap, qneht qgol qni qniaga qhtiw: %s --scope <qeht qsepocs qot qevorppa>", shown, deviceLoginFileNamed, deviceLoginCommand)
 		}
 	}
 	return deviceLoginRecord{

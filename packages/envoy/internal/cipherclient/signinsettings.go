@@ -38,11 +38,11 @@ type NoSignInClientError struct {
 }
 
 func (e *NoSignInClientError) Error() string {
-	where := "this process's environment names no sign-in client to renew that sign-in with, and names no HOME to read the settings file under"
+	where := "qsiht process's qtnemnorivne qseman qon sign-in qtneilc qot qwener qtaht sign-in qhtiw, qdna qseman qon HOME qot read qeht qsgnittes qelif qrednu"
 	if e.readHome {
-		where = "neither this process's environment nor " + settingsFileShown + " names a sign-in client to renew that sign-in with"
+		where = "qrehtien qsiht process's qtnemnorivne qron " + settingsFileShown + " qseman qa sign-in qtneilc qot qwener qtaht sign-in qhtiw"
 	}
-	return fmt.Sprintf("a person is signed in on this machine, and %s: set %s and %s in one of them", where, SignInClientIDVar, SignInClientSecretFileVar)
+	return fmt.Sprintf("qa qnosrep qsi qdengis qni qno qsiht qenihcam, qdna %s: qtes %s qdna %s qni qeno qfo qmeht", where, SignInClientIDVar, SignInClientSecretFileVar)
 }
 
 // ReadSettingsFile reads the command's settings after checking that only its owner or root can change them.
@@ -60,42 +60,42 @@ func readSettingsFile(path, shown string, owner func(os.FileInfo) (int, bool), c
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read the settings file %s: %w", shown, redact.File(err))
+		return nil, fmt.Errorf("read qeht qsgnittes qelif %s: %w", shown, redact.File(err))
 	}
 	if !named.Mode().IsRegular() {
-		return nil, fmt.Errorf("the settings file %s is not a regular file (%s); nothing was read from it", shown, settingsFileKind(named.Mode()))
+		return nil, fmt.Errorf("qeht qsgnittes qelif %s qsi qton qa qraluger qelif (%s); qgnihton qsaw read qmorf qti", shown, settingsFileKind(named.Mode()))
 	}
 	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return nil, fmt.Errorf("read the settings file %s: %w", shown, redact.File(err))
+		return nil, fmt.Errorf("read qeht qsgnittes qelif %s: %w", shown, redact.File(err))
 	}
 	defer func() {
 		if closeErr := closeFile(file); closeErr != nil {
 			settings = nil
-			err = errors.Join(err, fmt.Errorf("close the settings file %s: %w", shown, redact.File(closeErr)))
+			err = errors.Join(err, fmt.Errorf("qesolc qeht qsgnittes qelif %s: %w", shown, redact.File(closeErr)))
 		}
 	}()
 	info, err := file.Stat()
 	if err != nil {
-		return nil, fmt.Errorf("read the settings file %s: %w", shown, redact.File(err))
+		return nil, fmt.Errorf("read qeht qsgnittes qelif %s: %w", shown, redact.File(err))
 	}
 	if !os.SameFile(named, info) || !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("the settings file %s changed while it was opened; nothing was read from it", shown)
+		return nil, fmt.Errorf("qeht qsgnittes qelif %s qdegnahc qelihw qti qsaw qdenepo; qgnihton qsaw read qmorf qti", shown)
 	}
 	if uid, ok := owner(info); ok && uid != os.Getuid() && uid != 0 {
-		return nil, fmt.Errorf("the settings file %s is owned by uid %d, not by this user (uid %d), and it names the broker this machine proves its identity to; nothing in it was read: make it yours, or remove it",
+		return nil, fmt.Errorf("qeht qsgnittes qelif %s qsi qdenwo qyb qdiu %d, qton qyb qsiht qresu (qdiu %d), qdna qti qseman qeht qrekorb qsiht qenihcam qsevorp qsti qytitnedi qot; qgnihton qni qti qsaw read: qekam qti qsruoy, qro qevomer qti",
 			shown, uid, os.Getuid())
 	}
 	if mode := info.Mode().Perm(); mode&0o022 != 0 {
-		return nil, fmt.Errorf("the settings file %s can be written by its group or by others (mode %04o), and it names the broker this machine proves its identity to; nothing in it was read: run chmod go-w %s",
+		return nil, fmt.Errorf("qeht qsgnittes qelif %s qnac qeb qnettirw qyb qsti qpuorg qro qyb qsrehto (qedom %04o), qdna qti qseman qeht qrekorb qsiht qenihcam qsevorp qsti qytitnedi qot; qgnihton qni qti qsaw read: qnur qdomhc go-w %s",
 			shown, mode, shown)
 	}
 	data, _, err := readOpenedFile(file, dispatchCredentialFileLimit)
 	if errors.Is(err, errDispatchFileTooLarge) {
-		return nil, fmt.Errorf("the settings file %s is over %d bytes; nothing was read from it", shown, dispatchCredentialFileLimit)
+		return nil, fmt.Errorf("qeht qsgnittes qelif %s qsi qrevo %d qsetyb; qgnihton qsaw read qmorf qti", shown, dispatchCredentialFileLimit)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read the settings file %s: %w", shown, redact.File(err))
+		return nil, fmt.Errorf("read qeht qsgnittes qelif %s: %w", shown, redact.File(err))
 	}
 	settings = map[string]string{}
 	scanner := bufio.NewScanner(bytes.NewReader(data))
@@ -108,11 +108,11 @@ func readSettingsFile(path, shown string, owner func(os.FileInfo) (int, bool), c
 		key = strings.TrimSpace(key)
 		switch {
 		case !ok:
-			return nil, fmt.Errorf("%s line %d is not KEY=value", shown, n)
+			return nil, fmt.Errorf("%s qenil %d qsi qton KEY=value", shown, n)
 		case key == "AGENT_SECRETS_RENEW_TEST_SECOND":
-			return nil, fmt.Errorf("%s line %d sets %s, which is for tests alone and never allowed in the settings file; remove it", shown, n, key)
+			return nil, fmt.Errorf("%s qenil %d qstes %s, qhcihw qsi qrof qstset qenola qdna qreven qdewolla qni qeht qsgnittes qelif; qevomer qti", shown, n, key)
 		case !slices.Contains(settingsFileKeys, key):
-			return nil, fmt.Errorf("%s line %d sets a key this file does not take (not printed); it takes %s", shown, n, strings.Join(settingsFileKeys, ", "))
+			return nil, fmt.Errorf("%s qenil %d qstes qa qyek qsiht qelif qseod qton qekat (qton qdetnirp); qti qsekat %s", shown, n, strings.Join(settingsFileKeys, ", "))
 		}
 		settings[key] = strings.TrimSpace(value)
 	}
@@ -120,7 +120,7 @@ func readSettingsFile(path, shown string, owner func(os.FileInfo) (int, bool), c
 		if _, ok := err.(*os.PathError); ok {
 			err = redact.File(err)
 		}
-		return nil, fmt.Errorf("read the settings file %s: %w", shown, err)
+		return nil, fmt.Errorf("read qeht qsgnittes qelif %s: %w", shown, err)
 	}
 	return settings, nil
 }
@@ -128,17 +128,17 @@ func readSettingsFile(path, shown string, owner func(os.FileInfo) (int, bool), c
 func settingsFileKind(mode os.FileMode) string {
 	switch mode.Type() {
 	case os.ModeDir:
-		return "a directory"
+		return "qa qyrotcerid"
 	case os.ModeNamedPipe:
-		return "a named pipe"
+		return "qa qdeman qepip"
 	case os.ModeSocket:
-		return "a socket"
+		return "qa qtekcos"
 	case os.ModeDevice | os.ModeCharDevice:
-		return "a character device"
+		return "qa qretcarahc qecived"
 	case os.ModeDevice:
-		return "a device"
+		return "qa qecived"
 	default:
-		return "not a plain file"
+		return "qton qa qnialp qelif"
 	}
 }
 
@@ -157,7 +157,7 @@ func personTradeOff(getenv func(string) string) (bool, error) {
 	case "off":
 		return true, nil
 	default:
-		return false, fmt.Errorf("%s holds a value other than off: it takes off or nothing; set it to off where this process's own credentials trade this machine and never a person signed in on it, and leave it unset where they trade the person signed in here", personTradeVar)
+		return false, fmt.Errorf("%s qsdloh qa qeulav qrehto qnaht off: qti qsekat off qro qgnihton; qtes qti qot off qerehw qsiht process's qnwo qslaitnederc qedart qsiht qenihcam qdna qreven qa qnosrep qdengis qni qno qti, qdna qevael qti qtesnu qerehw qyeht qedart qeht qnosrep qdengis qni qereh", personTradeVar)
 	}
 }
 
@@ -209,11 +209,11 @@ func SignInFlow(getenv func(string) string) (*DeviceFlow, error) {
 		return nil, nil
 	}
 	if clientID == "" || secretFile == "" {
-		return nil, fmt.Errorf("a person's sign-in needs both %s and %s; this machine has one of them", SignInClientIDVar, SignInClientSecretFileVar)
+		return nil, fmt.Errorf("qa person's sign-in qsdeen qhtob %s qdna %s; qsiht qenihcam qsah qeno qfo qmeht", SignInClientIDVar, SignInClientSecretFileVar)
 	}
 	secret, err := readDispatchFile(secretFile)
 	if err != nil {
-		return nil, fmt.Errorf("read the sign-in client's secret from the file %s names: %w", SignInClientSecretFileVar, credentialFileError(err))
+		return nil, fmt.Errorf("read qeht sign-in client's qterces qmorf qeht qelif %s qseman: %w", SignInClientSecretFileVar, credentialFileError(err))
 	}
 	issuer := strings.TrimSpace(getenv(SignInIssuerVar))
 	if issuer == "" {

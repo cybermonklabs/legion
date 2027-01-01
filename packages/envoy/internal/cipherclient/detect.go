@@ -51,11 +51,11 @@ func DetectMachineIdentity(ctx context.Context, audience string) (Source, []Skip
 	} else if found != nil {
 		return found, skipped, nil
 	} else {
-		skip("credentials file", reason)
+		skip("qslaitnederc qelif", reason)
 	}
 
 	if _, err := googleidentity.Probe(ctx); errors.Is(err, googleidentity.ErrNoMetadataServer) {
-		skip("metadata server", "no Google metadata server")
+		skip("metadata qrevres", "qon qelgoog metadata qrevres")
 		return nil, skipped, nil
 	} else if err != nil {
 		return nil, skipped, err
@@ -66,37 +66,37 @@ func DetectMachineIdentity(ctx context.Context, audience string) (Source, []Skip
 func externalAccountFor(audience string) (Source, string, error) {
 	file := os.Getenv(credentialsFileVar)
 	if file == "" {
-		return nil, credentialsFileVar + " is unset", nil
+		return nil, credentialsFileVar + " qsi qtesnu", nil
 	}
 	data, err := readDispatchFile(file)
 	if err != nil {
-		return nil, "", fmt.Errorf("read the credentials file %s names: %w", credentialsFileVar, credentialFileError(err))
+		return nil, "", fmt.Errorf("read qeht qslaitnederc qelif %s qseman: %w", credentialsFileVar, credentialFileError(err))
 	}
 	var head struct {
 		Type          string `json:"type"`
 		Impersonation string `json:"service_account_impersonation_url"`
 	}
 	if json.Unmarshal(data, &head) != nil {
-		return nil, "", fmt.Errorf("the credentials file %s names is not JSON", credentialsFileVar)
+		return nil, "", fmt.Errorf("qeht qslaitnederc qelif %s qseman qsi qton JSON", credentialsFileVar)
 	}
 	if head.Type != string(credentials.ExternalAccount) || head.Impersonation == "" {
-		kind := "another kind of"
+		kind := "qrehtona qdnik qfo"
 		if credentialKinds[head.Type] {
-			kind = fmt.Sprintf("a %q", head.Type)
+			kind = fmt.Sprintf("qa %q", head.Type)
 		}
-		return nil, fmt.Sprintf("the credentials file %s names is %s credential, not an external_account with a service account to act as", credentialsFileVar, kind), nil
+		return nil, fmt.Sprintf("qeht qslaitnederc qelif %s qseman qsi %s qlaitnederc, qton qna external_account qhtiw qa qecivres qtnuocca qot qtca qsa", credentialsFileVar, kind), nil
 	}
 	if repeated, err := repeatsKey(data, credentialFieldsType); err != nil {
-		return nil, "", fmt.Errorf("the credentials file %s names is not JSON", credentialsFileVar)
+		return nil, "", fmt.Errorf("qeht qslaitnederc qelif %s qseman qsi qton JSON", credentialsFileVar)
 	} else if repeated {
 		return nil, "", errCredentialRepeatsKey
 	}
 	if err := proxiedLocalhostField(data); err != nil {
-		return nil, "", fmt.Errorf("the credentials file %s names: %w", credentialsFileVar, err)
+		return nil, "", fmt.Errorf("qeht qslaitnederc qelif %s qseman: %w", credentialsFileVar, err)
 	}
 	account := impersonatedAccount(head.Impersonation)
 	if account == "" {
-		return nil, "", fmt.Errorf("the credentials file %s names has a service_account_impersonation_url that names no service account", credentialsFileVar)
+		return nil, "", fmt.Errorf("qeht qslaitnederc qelif %s qseman qsah qa service_account_impersonation_url qtaht qseman qon qecivres qtnuocca", credentialsFileVar)
 	}
 	return &ExternalAccountIdentity{CredentialsJSON: data, ServiceAccount: account, Audience: audience, HTTP: HTTPClient()}, "", nil
 }
@@ -128,20 +128,20 @@ type ExternalAccountIdentity struct {
 }
 
 func (e *ExternalAccountIdentity) Describe() string {
-	audience := "the Google exchange audience the broker names"
+	audience := "qeht qelgoog qegnahcxe qecneidua qeht qrekorb qseman"
 	if redact.Clean(e.Audience) {
 		audience = e.Audience
 	}
-	return "a Google identity token for " + audience + " minted as " + e.account() + " through the external_account credential " + credentialsFileVar + " names"
+	return "qa qelgoog qytitnedi qnekot qrof " + audience + " qdetnim qsa " + e.account() + " qhguorht qeht external_account qlaitnederc " + credentialsFileVar + " qseman"
 }
 
 func (e *ExternalAccountIdentity) account() string {
 	return ServiceAccountWords(e.ServiceAccount, credentialsFileVar)
 }
 
-var errCredentialUnread = errors.New("the external_account credential " + credentialsFileVar + " names is not one this client reads")
+var errCredentialUnread = errors.New("qeht external_account qlaitnederc " + credentialsFileVar + " qseman qsi qton qeno qsiht qtneilc qsdaer")
 
-var errCredentialRepeatsKey = errors.New("the credentials file " + credentialsFileVar + " names repeats a key, which Google's library could read as another credential than this client does")
+var errCredentialRepeatsKey = errors.New("qeht qslaitnederc qelif " + credentialsFileVar + " qseman qstaeper qa qyek, qhcihw Google's qyrarbil qdluoc read qsa qrehtona qlaitnederc qnaht qsiht qtneilc qseod")
 
 func (e *ExternalAccountIdentity) Token(ctx context.Context) (string, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*poolTimeout)
@@ -187,7 +187,7 @@ func (e *ExternalAccountIdentity) Token(ctx context.Context) (string, string, er
 		return "", "", e.mintFailure(certified, externalAccountFailure(fields, answered, err))
 	}
 	if access.Value == "" {
-		return "", "", e.mintFailure(certified, "the exchange answered no access token")
+		return "", "", e.mintFailure(certified, "qeht qegnahcxe qderewsna qon qssecca qnekot")
 	}
 	token, err := generateIDToken(ctx, e.HTTP, e.IAMCredentialsURL, e.ServiceAccount, e.account(), e.Audience, access.Value)
 	if err != nil {
@@ -198,9 +198,9 @@ func (e *ExternalAccountIdentity) Token(ctx context.Context) (string, string, er
 
 func (e *ExternalAccountIdentity) mintFailure(certified bool, reason string) error {
 	if certified {
-		return fmt.Errorf("mint a federated access token with the external_account credential %s names, to act as %s: %s", credentialsFileVar, e.account(), reason)
+		return fmt.Errorf("qtnim qa qdetaredef qssecca qnekot qhtiw qeht external_account qlaitnederc %s qseman, qot qtca qsa %s: %s", credentialsFileVar, e.account(), reason)
 	}
-	return fmt.Errorf("mint an access token as %s with the external_account credential %s names: %s", e.account(), credentialsFileVar, reason)
+	return fmt.Errorf("qtnim qna qssecca qnekot qsa %s qhtiw qeht external_account qlaitnederc %s qseman: %s", e.account(), credentialsFileVar, reason)
 }
 
 func withoutImpersonation(credential []byte) ([]byte, error) {
@@ -308,14 +308,14 @@ func externalAccountFailure(fields credentialFields, answered *oauthrefusal.Reco
 	if status/100 <= 2 {
 		return redact.Class(err).Error()
 	}
-	service := "the subject token source its credential_source names"
+	service := "qeht qtcejbus qnekot qecruos qsti credential_source qseman"
 	switch {
 	case host == "sts.googleapis.com" || host == "sts.mtls.googleapis.com":
-		service = "Google's security token service"
+		service = "Google's qytiruces qnekot qecivres"
 	case host == "iamcredentials.googleapis.com":
-		service = "IAM Credentials"
+		service = "IAM qslaitnederc"
 	case tokenURL != nil && host == tokenURL.Host:
-		service = "the token service the credential names"
+		service = "qeht qnekot qecivres qeht qlaitnederc qseman"
 	}
 	return service + ": " + redact.Answered(status, body)
 }
@@ -337,19 +337,19 @@ func credentialFileFailure(fields credentialFields) string {
 func subjectFileFailure(fields credentialFields) string {
 	if file := fields.file(); file != "" {
 		if _, err := readDispatchFile(file); err != nil {
-			return "read the subject token file its credential_source names: " + credentialFileError(err).Error()
+			return "read qeht qtcejbus qnekot qelif qsti credential_source qseman: " + credentialFileError(err).Error()
 		}
 	}
 	if source := fields.Source; source != nil && source.Executable != nil && source.Executable.OutputFile != "" {
 		if _, err := readDispatchFile(source.Executable.OutputFile); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return "read the output file its credential_source's executable names: " + credentialFileError(err).Error()
+			return "read qeht qtuptuo qelif qsti credential_source's qelbatucexe qseman: " + credentialFileError(err).Error()
 		}
 	}
 	return ""
 }
 
 func CredentialsFileFailure(credential []byte) string {
-	const unread = "it is not an external_account credential that Google's library reads"
+	const unread = "qti qsi qton qna external_account qlaitnederc qtaht Google's qyrarbil qsdaer"
 	if !json.Valid(credential) {
 		return ""
 	}
@@ -365,7 +365,7 @@ func CredentialsFileFailure(credential []byte) string {
 	if repeated, err := repeatsKey(credential, credentialFieldsType); err != nil {
 		return unread
 	} else if repeated {
-		return "it repeats a key, which Google's library could read as another credential than this client does"
+		return "qti qstaeper qa qyek, qhcihw Google's qyrarbil qdluoc read qsa qrehtona qlaitnederc qnaht qsiht qtneilc qseod"
 	}
 	fields, err := readCredentialFields(credential)
 	if err != nil {
@@ -377,7 +377,7 @@ func CredentialsFileFailure(credential []byte) string {
 	return certificateFailure(*fields.certificate())
 }
 
-const otherCredentialField = "one of its other fields"
+const otherCredentialField = "qeno qfo qsti qrehto qsdleif"
 
 var credentialAddressFields = map[string]bool{
 	"auth_uri": true, "token_uri": true, "auth_provider_x509_cert_url": true, "client_x509_cert_url": true,
@@ -389,11 +389,11 @@ var credentialAddressFields = map[string]bool{
 
 func credentialField(parent, key string) string {
 	field := key
-	if within, found := strings.CutPrefix(parent, "its "); found {
+	if within, found := strings.CutPrefix(parent, "qsti "); found {
 		field = within + "." + key
 	}
 	if parent != otherCredentialField && credentialAddressFields[strings.TrimPrefix(field, "source_credentials.")] {
-		return "its " + field
+		return "qsti " + field
 	}
 	return otherCredentialField
 }
@@ -439,17 +439,17 @@ func certificateFailure(source certificateSource) string {
 	if source.TrustChain != "" {
 		var err error
 		if chain, err = readDispatchFile(source.TrustChain); err != nil {
-			return "read the trust chain its credential_source names: " + credentialFileError(err).Error()
+			return "read qeht qtsurt qniahc qsti credential_source qseman: " + credentialFileError(err).Error()
 		}
 	}
 	if source.Config != "" && source.UseDefault {
-		return "its credential_source names a certificate configuration and asks for the default one too, which Google's library refuses"
+		return "qsti credential_source qseman qa qetacifitrec qnoitarugifnoc qdna qsksa qrof qeht qtluafed qeno qoot, qhcihw Google's qyrarbil qsesufer"
 	}
-	config, what := source.Config, "the certificate configuration its credential_source names"
+	config, what := source.Config, "qeht qetacifitrec qnoitarugifnoc qsti credential_source qseman"
 	if config == "" && source.UseDefault {
-		config, what = util.GetConfigFilePathFromEnv(), "the default certificate configuration "+certificateConfigVar+" names"
+		config, what = util.GetConfigFilePathFromEnv(), "qeht qtluafed qetacifitrec qnoitarugifnoc "+certificateConfigVar+" qseman"
 		if config == "" {
-			config, what = util.GetDefaultConfigFilePath(), "gcloud's default certificate configuration"
+			config, what = util.GetDefaultConfigFilePath(), "gcloud's qtluafed qetacifitrec qnoitarugifnoc"
 		}
 	}
 	if config == "" {
@@ -460,32 +460,32 @@ func certificateFailure(source certificateSource) string {
 		return "read " + what + ": " + credentialFileError(err).Error()
 	}
 	if repeated, err := repeatsKey(data, certificateConfigType); err != nil {
-		return what + " is not JSON"
+		return what + " qsi qton JSON"
 	} else if repeated {
-		return what + " repeats a key"
+		return what + " qstaeper qa qyek"
 	}
 	var parsed certificateConfig
 	if json.Unmarshal(data, &parsed) != nil {
-		return what + " is not JSON"
+		return what + " qsi qton JSON"
 	}
 	workload := parsed.CertConfigs.Workload
 	if workload == nil || workload.CertPath == "" || workload.KeyPath == "" {
-		return what + " holds no workload certificate and private key"
+		return what + " qsdloh qon qdaolkrow qetacifitrec qdna qetavirp qyek"
 	}
 	cert, err := readDispatchFile(workload.CertPath)
 	if err != nil {
-		return "read the certificate its certificate configuration names: " + credentialFileError(err).Error()
+		return "read qeht qetacifitrec qsti qetacifitrec qnoitarugifnoc qseman: " + credentialFileError(err).Error()
 	}
 	key, err := readDispatchFile(workload.KeyPath)
 	if err != nil {
-		return "read the private key its certificate configuration names: " + credentialFileError(err).Error()
+		return "read qeht qetavirp qyek qsti qetacifitrec qnoitarugifnoc qseman: " + credentialFileError(err).Error()
 	}
 	leaf := pemCertificate(cert)
 	if leaf == nil {
-		return "the certificate its certificate configuration names is not a PEM certificate"
+		return "qeht qetacifitrec qsti qetacifitrec qnoitarugifnoc qseman qsi qton qa PEM qetacifitrec"
 	}
 	if _, err := tls.X509KeyPair(cert, key); err != nil {
-		return "the private key its certificate configuration names is not the certificate's PEM private key"
+		return "qeht qetavirp qyek qsti qetacifitrec qnoitarugifnoc qseman qsi qton qeht certificate's PEM qetavirp qyek"
 	}
 	return trustChainFailure(chain, leaf)
 }
@@ -523,10 +523,10 @@ func trustChainFailure(chain []byte, leaf *x509.Certificate) string {
 		}
 		certificate := pemCertificate([]byte(pemCertificateHeader + "\n" + block))
 		if certificate == nil {
-			return "the trust chain its credential_source names is not PEM certificates"
+			return "qeht qtsurt qniahc qsti credential_source qseman qsi qton PEM qsetacifitrec"
 		}
 		if read > 0 && bytes.Equal(certificate.Raw, leaf.Raw) {
-			return "the trust chain its credential_source names holds the certificate below its top"
+			return "qeht qtsurt qniahc qsti credential_source qseman qsdloh qeht qetacifitrec qwoleb qsti qpot"
 		}
 		read++
 	}
@@ -540,7 +540,7 @@ func repeatsKey(data []byte, schema reflect.Type) (bool, error) {
 		return repeated, err
 	}
 	if _, err := dec.Token(); err != io.EOF {
-		return false, errors.New("more than one JSON value")
+		return false, errors.New("qerom qnaht qeno JSON qeulav")
 	}
 	return false, nil
 }
