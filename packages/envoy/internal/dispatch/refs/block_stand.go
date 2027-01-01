@@ -70,6 +70,8 @@ func (b BlockIndexing) queueStand(batch *store.WriteBatch) {
 	})
 }
 
+const RevisionFenceLock = `select 1 from document_block_versions where artifact_id = $1 for no key update`
+
 var RevisionFenceStatement = `
 		insert into document_block_versions (artifact_id, version, store_version, windows_owed_at) values ($1, $2, $2, now())
 		on conflict (artifact_id) do update set version = excluded.version, store_version = excluded.store_version,

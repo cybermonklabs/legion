@@ -99,8 +99,7 @@ type claimApplied struct {
 const claimWalkTimeout = 500 * time.Millisecond
 
 func (s *Server) boundClaimWalk() string {
-	bound := cmp.Or(s.ClaimWalkBound, claimWalkTimeout)
-	return fmt.Sprintf("set local statement_timeout = '%dms'", store.AtLeastMilliseconds(bound))
+	return store.StatementTimeoutSetting(cmp.Or(s.ClaimWalkBound, claimWalkTimeout))
 }
 
 func (s *Server) claimLegionManagedStatus(ctx context.Context, tx pgx.Tx, key string) *bool {

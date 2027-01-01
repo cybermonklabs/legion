@@ -22,7 +22,7 @@ var searchAuthorCountScan, searchAuthorCountReset = func() (set, reset []string)
 		set = append(set, "set local "+setting.name+" to default")
 		reset = append(reset, "set local "+setting.name+" = "+setting.value)
 	}
-	return append(set, searchCountWorkMem, searchCustomPlans), reset
+	return append(set, searchCountWorkMem, SearchCustomPlans), reset
 }()
 
 func (p SearchParameters) countsAuthorFirst() bool {

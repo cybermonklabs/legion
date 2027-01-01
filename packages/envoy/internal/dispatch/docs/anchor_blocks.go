@@ -155,10 +155,9 @@ func (s *Service) AnchorArtifactSpellingFillDone(ctx context.Context) (bool, err
 }
 
 func (s *Service) FillAnchorArtifactSpellings(ctx context.Context) (int64, error) {
-	var done bool
-	if err := s.store.Pool.QueryRow(ctx, `select done from anchor_artifact_spelling_fill`).Scan(&done); err != nil {
-		return 0, fmt.Errorf("read the anchor artifact spelling fill's record: %w",
-			store.ProgressRowGone(ErrAnchorArtifactSpellingFillGone, err))
+	done, err := s.AnchorArtifactSpellingFillDone(ctx)
+	if err != nil {
+		return 0, err
 	}
 	if done {
 		slog.Info("dispatch: the anchor artifact spelling fill has nothing to do: every anchor names its document in the canonical spelling")

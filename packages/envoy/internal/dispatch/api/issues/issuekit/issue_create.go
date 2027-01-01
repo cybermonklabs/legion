@@ -254,7 +254,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 				s.WriteHandlerError(w, r, err)
 				return
 			}
-			_, err := externalIssueForImport(r.Context(), tx, input.External, input.Project, referenceRepo, referenceNumber)
+			_, err := externalIssueForImport(r.Context(), tx, input.External, input.Project, external.reference)
 			switch {
 			case err == nil:
 				s.answerExternalCreateRace(w, r, tx, input, external, actor)
@@ -806,14 +806,8 @@ func (outcome nearCopyOutcome) unrecorded() nearCopyOutcome {
 
 // externalIssueForImport finds an existing import and checks that it belongs to the destination
 // project before its key can be returned to the caller.
-func externalIssueForImport(ctx context.Context, q core.Queryer, ref, project, repo, number string) (string, error) {
-	rows, err := q.Query(ctx, `
-		select distinct issue_key from issue_external_links where lower(url) = any($1) order by issue_key
-	`, externalURLs(repo, number))
-	if err != nil {
-		return "", fmt.Errorf("read the issues that hold %s: %w", ref, err)
-	}
-	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+func externalIssueForImport(ctx context.Context, q core.Queryer, ref, project, reference string) (string, error) {
+	keys, err := IssueRefKeysOn(ctx, q, reference)
 	if err != nil {
 		return "", fmt.Errorf("read the issues that hold %s: %w", ref, err)
 	}

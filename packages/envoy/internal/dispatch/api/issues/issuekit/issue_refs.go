@@ -70,20 +70,7 @@ func IssueRefKeysOn(ctx context.Context, q core.Queryer, ref string) ([]string, 
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-
-	keys := []string{}
-	for rows.Next() {
-		var key string
-		if err := rows.Scan(&key); err != nil {
-			return nil, err
-		}
-		keys = append(keys, key)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return keys, nil
+	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
 func validateExternalURL(raw string) error {

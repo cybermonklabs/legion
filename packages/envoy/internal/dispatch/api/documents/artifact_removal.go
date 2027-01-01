@@ -328,9 +328,9 @@ func artifactRemovalClears(artifact model.Artifact) []artifactClear {
 	id := []any{artifact.ID}
 	return []artifactClear{
 		{what: "versions", statement: versions.DeleteVersionsOf, args: id},
-		{what: "stored updates", statement: `delete from doc_updates where artifact_id = $1`, args: id},
-		{what: "snapshots", statement: `delete from doc_snapshots where artifact_id = $1`, args: id},
-		{what: "checkpoints", statement: `delete from doc_checkpoints where artifact_id = $1`, args: id},
+		{what: "stored updates", statement: docs.DeleteUpdatesStatement, args: id},
+		{what: "snapshots", statement: docs.DeleteSnapshotsStatement, args: id},
+		{what: "checkpoints", statement: docs.DeleteCheckpointStatement, args: id},
 		{what: "search rows", statement: `delete from document_search where artifact_id = $1`, args: id},
 		{what: "compaction owed", statement: docs.DeleteCompactionOwedStatement, args: id},
 		{what: "inbox threads", statement: `delete from user_threads where artifact_id = $1`, args: id},
