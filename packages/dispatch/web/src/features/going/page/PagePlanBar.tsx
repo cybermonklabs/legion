@@ -1,7 +1,7 @@
 import { Button } from "@legion/design/ui";
-import type { ReactNode } from "react";
+import { type ReactNode, useId } from "react";
 
-import { textPrimaryOnSurface } from "../../../theme/classes";
+import { inlineWarningText, textPrimaryOnSurface } from "../../../theme/classes";
 import {
   borderDefault,
   surfaceBg,
@@ -18,7 +18,7 @@ import {
   type Ticks,
 } from "../plan-card/plan-review";
 import { planCount, type RowEdits } from "../plan-card/plan-rows";
-import { resultWords, undoneWords } from "../plan-card/result-words";
+import { PRESSED_EARLY, resultWords, undoneWords } from "../plan-card/result-words";
 import type { ChangePlan, UndoAnswer } from "../plan-card/run-api";
 import { drawnWords } from "./going-words";
 
@@ -30,6 +30,7 @@ export interface PageBarModel {
   readonly onOpen: () => void;
   readonly phase: RunPhase;
   readonly plan: ChangePlan;
+  readonly pressedEarly: boolean;
   readonly readable: boolean;
   readonly reject: () => void;
   readonly undo: (() => void) | undefined;
@@ -41,6 +42,16 @@ function Waiting({ model }: { readonly model: PageBarModel }): ReactNode {
   const rows = (model.plan.rows ?? []).filter(inReview);
   const ticked = rows.filter((row) => isTicked(model.ticks, row.row));
   const busy = model.busy !== undefined;
+  const earlyId = useId();
+  const refused =
+    busy && model.busy !== "approve"
+      ? "Dispatch is answering."
+      : (approveHeld(rows, model.ticks, model.edits) ??
+        (model.readable
+          ? undefined
+          : model.pressedEarly
+            ? { id: earlyId, words: PRESSED_EARLY }
+            : "Read the plan first."));
   return (
     <>
       <span className="flex min-w-0 flex-col">
@@ -53,13 +64,9 @@ function Waiting({ model }: { readonly model: PageBarModel }): ReactNode {
       </span>
       <Button
         onClick={model.approve}
+        onClickCapture={refused === undefined ? undefined : model.approve}
         pending={busy && model.busy === "approve"}
-        refused={
-          busy && model.busy !== "approve"
-            ? "Dispatch is answering."
-            : (approveHeld(rows, model.ticks, model.edits) ??
-              (model.readable ? undefined : "Read the plan first."))
-        }
+        refused={refused}
         variant="primary"
       >
         {approveWords(rows, model.ticks)}
@@ -72,6 +79,9 @@ function Waiting({ model }: { readonly model: PageBarModel }): ReactNode {
       >
         Discard
       </Button>
+      <span aria-live="polite" className={`min-w-0 text-xs ${inlineWarningText}`} id={earlyId}>
+        {model.pressedEarly ? PRESSED_EARLY : null}
+      </span>
     </>
   );
 }

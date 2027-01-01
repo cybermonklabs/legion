@@ -309,8 +309,9 @@ test("opening a waiting plan shows its plan card, and approving it sends the ver
     await flush();
     expect(reviews(page, "run-1")).toEqual([]);
     expect(within(card).getByRole("button", { name: /^Approve/u })).toHaveAccessibleDescription(
-      "Read the plan first."
+      "New changes came into view. Press Approve again."
     );
+    expect(within(card).getByText("New changes came into view. Press Approve again.")).toBeTruthy();
     await planSeen();
     await user.click(within(card).getByRole("button", { name: /^Approve/u }));
     await flush();
