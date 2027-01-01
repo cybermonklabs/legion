@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -47,6 +48,7 @@ type indexRead struct {
 func TestTheRequirementCheckIndexAloneServesItsReads(t *testing.T) {
 	ctx := context.Background()
 	pool := storetest.Open(t).Pool
+	facts.LetRowsDiffer(t, pool)
 	seedAnIssueOfManyTuples(t, ctx, pool)
 	reads := []indexRead{
 		{name: "into requirement", arm: "edge",

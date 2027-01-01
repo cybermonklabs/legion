@@ -274,6 +274,7 @@ func TestTheFirstTurnEndOfAFreshShimEndsItsTurnAfterARelaunchTheTurnsOwnEndCause
 		t.Fatal("no relaunch waits for the turn's end")
 	}
 	ran := h.generation()
+	h.oweNextTask()
 
 	h.must(StreamTurnEnd{Claim: h.token, Number: 1, Generation: ran})
 
@@ -302,6 +303,7 @@ func TestAFreshRunsTurnEndsAfterAStaleEndOfAnEarlierRunWasTakenUnderThatEarlierR
 	h.m.deps.PluginContract = podUpdateContract
 	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 	ran := h.generation()
+	h.oweNextTask()
 	h.must(StreamTurnEnd{Claim: h.token, Number: 1, Generation: ran})
 	fresh := h.generation()
 	h.connect()
@@ -332,6 +334,7 @@ func TestAnUnseenTurnEndOfARunTheClaimHasLeftEndsNoTurnOfTheRunItRunsNow(t *test
 	h.m.deps.PluginContract = podUpdateContract
 	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 	ran := h.generation()
+	h.oweNextTask()
 	h.must(StreamTurnEnd{Claim: h.token, Number: 1, Generation: ran})
 	fresh := h.generation()
 	h.connect()

@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The repository's own smokes (`scripts/smoke-btw.sh` and `scripts/smoke-registration-stall.sh`, not
+  shipped in the package) no longer write a bearer below `/tmp` or `TMPDIR`: the first keeps it in a
+  private directory in `/dev/shm` that goes with the run, the second gives it to `curl` on standard
+  input.
+time: 2026-12-31T17:15:00Z
+custom:
+  Issue: INFRA-5857

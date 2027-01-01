@@ -12,7 +12,7 @@ var sessionAnswersWindowRefusal = apicode.Refusal{Condition: apicode.SessionAnsw
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/agents/{session_id}/answers", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightUntilPrivateForAPI,
+		Sight: core.SightOpenOnlyForAPI,
 		Read:  s.DeclaredRead("GET /api/v1/agents/{session_id}/answers"),
 		Description: "What people wrote that Dispatch delivered to one session, newest first by at, then by id: " +
 			"each ask's current answer (replaced when it changed an earlier answer), each comment at its current body " +
@@ -43,7 +43,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 				"and its window's from defaults to 72 hours before the clock " +
 				"(sessionAnswersWindow, listSessionAnswersV2).",
 		},
-		Refusals:    core.ListRefusals(core.SessionIDMalformedRefusal, core.ActingSessionMismatchRefusal, sessionAnswersWindowRefusal),
-		RefusalForm: core.RefusalProblem,
+		Refusals: core.ListRefusals(core.SessionIDMalformedRefusal, core.ActingSessionMismatchRefusal, sessionAnswersWindowRefusal),
 	}
 })

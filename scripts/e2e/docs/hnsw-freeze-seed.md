@@ -44,7 +44,8 @@ The completion barrier requires all of these facts:
 
 - All five reference queues are empty: `refs_forms_owed`, `refs_decisions_forms_owed`, `refs_decisions_forms_seed_owed`, `refs_store_forms_owed` and `refs_result_forms_owed`.
 
-- `search_coverage_deltas` and `search_items_queue` are empty.
+- `search_items_queue` is empty, and so is `search_coverage_deltas` while `search_upkeep_kept_triggers_stand()` answers true.
+  Once the database has switched to search upkeep it answers false and no server folds `search_coverage_deltas`, so a row left there is no debt.
 
 - No document owes this build a block index, as read through `refs.OwedBlockIndexDebts` at `refs.BlockIndexMarkingRule`.
   Retired documents and higher-rule marks whose store stand is current are not this build's debt.
@@ -56,8 +57,8 @@ The completion barrier requires all of these facts:
 - `refs.DocumentsOwedWindows` and `refs.ItemsOwedWindows` find no owner owed embedding windows.
   The item reads cover comments, messages and asks with the window consumer's own predicates.
 
-- `MeaningVectorWorkSettled` returns true, recorded as `meaning_vector_graphs`: every project has its `meaning_vectors` partition, except one that is private or whose privacy preparation stands, which has none; and the meaning vector fill is paused, or it is done and every partition's `_hnsw` graph is valid, ready and live.
-  The seed copies its vectors into the partitions as it writes them, so the fill is done from the start, and the first server builds each partition's graph on its own.
+- `MeaningVectorWorkSettled` returns true, recorded as `meaning_vector_graphs`: every project has its `meaning_vectors` partition, except one that is private or whose privacy preparation stands, which has none; and the meaning vector fill is paused, or it is done and every graph of every partition is valid, ready and live.
+  The seed copies its vectors into the partitions as it writes them, so the fill is done from the start, and the first server builds each partition's graphs on its own.
   A graph built while a control runs would add an HNSW heap to the set the control compares.
 
 - `/healthz` includes a non-null numeric `decisions_step_owed` equal to zero.

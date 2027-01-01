@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { withDatabase } from "@legion/dispatch-e2e/pg-url";
 import type { NatsConnection } from "@nats-io/nats-core";
 import { connect } from "@nats-io/transport-node";
-import { dispatchRequestLine, requestNumber } from "./lib/dispatch-request-line";
+import { wholeNumber } from "./lib/dispatch-log-line";
+import { dispatchRequestLine } from "./lib/dispatch-request-line";
 import {
   awaitDeliveryIntake,
   type DispatchRun,
@@ -607,7 +608,7 @@ async function seed(stack: Stack): Promise<void> {
       throw new Error(`initial GitHub repo ${repo} has ID ${seeded.id}, want ${repositoryID}`);
     }
   }
-  await asPerson("POST", "/api/v1/projects", {
+  await asPerson("POST", "/api/v2/projects", {
     key: project,
     name: "Ten heads in three repositories",
   });
@@ -722,7 +723,7 @@ async function seed(stack: Stack): Promise<void> {
   for (const [index, result] of planned.entries()) {
     const answer = await asSession(
       "POST",
-      issuePath(result.issue === "main" ? key : mergedOnlyKey, "/results"),
+      `/api/v2/issues/${encodeURIComponent(result.issue === "main" ? key : mergedOnlyKey)}/results`,
       {
         check: result.check,
         commit: result.commit,
@@ -738,8 +739,9 @@ async function seed(stack: Stack): Promise<void> {
   }
   for (const [index, result] of planned.entries()) {
     if (result.retract !== true) continue;
-    await asSession("POST", `/api/v1/results/${encodeURIComponent(ids[index] ?? "")}/retract`, {
+    await asSession("PUT", `/api/v2/results/${encodeURIComponent(ids[index] ?? "")}/state`, {
       reason: "The run it records read the wrong head.",
+      state: "retracted",
     });
   }
   for (const pull of pulls.filter((each) => !each.announced)) {
@@ -815,15 +817,15 @@ function accessLinesOf(log: string, from: number): AccessLine[] {
     if (typeof request?.route !== "string" || !results.test(request.route)) return [];
     return [
       {
-        bytes: requestNumber(request.bytes) ?? null,
-        db_calls: requestNumber(request.db_calls) ?? null,
+        bytes: wholeNumber(request.bytes) ?? null,
+        db_calls: wholeNumber(request.db_calls) ?? null,
         exchange:
           Number(
             /(?:^| )results-exchange\/(\d+)(?: |$)/.exec(String(request.user_agent ?? ""))?.[1]
           ) || null,
-        elapsed_ms: requestNumber(request.elapsed_ms) ?? null,
+        elapsed_ms: wholeNumber(request.elapsed_ms) ?? null,
         line,
-        status: requestNumber(request.status) ?? null,
+        status: wholeNumber(request.status) ?? null,
       },
     ];
   });
@@ -1054,8 +1056,7 @@ async function runReads(
     access: access.filter(
       (line) =>
         !answers.some(
-          (answer) =>
-            answer.exchange === line.exchange && belongs.has(answer.logical_read ?? "")
+          (answer) => answer.exchange === line.exchange && belongs.has(answer.logical_read ?? "")
         )
     ),
     answers: answers.filter((answer) => !belongs.has(answer.logical_read ?? "")),
@@ -1191,13 +1192,13 @@ async function credentialRows(stack: Stack, manifest: Manifest): Promise<Credent
   const asPerson = (method: string, path: string, body?: Json) =>
     callJson(base, method, path, { Cookie: cookie, Origin: origin }, body);
   const mint = async (name: string, scopes: string[]) => {
-    const minted = await asPerson("POST", "/api/v1/me/agent-tokens", { name, scopes });
+    const minted = await asPerson("POST", "/api/v2/me/agent-tokens", { name, scopes });
     return { id: textOf(minted.id), token: textOf(minted.token) };
   };
   const writer = await mint("results-many-heads-person", ["person"]);
   const reader = await mint("results-many-heads-read", ["read"]);
   const revoked = await mint("results-many-heads-revoked", ["person"]);
-  await asPerson("DELETE", `/api/v1/me/agent-tokens/${encodeURIComponent(revoked.id)}`);
+  await asPerson("DELETE", `/api/v2/me/agent-tokens/${encodeURIComponent(revoked.id)}`);
   const counts = async () => {
     const [heads = 0, branches = 0, events = 0] = (
       await psql(

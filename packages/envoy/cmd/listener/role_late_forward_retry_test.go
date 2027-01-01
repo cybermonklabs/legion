@@ -204,7 +204,7 @@ func TestARetryOfALateForwardATakeoverCopiedFirstForwardsNothingMore(t *testing.
 	}})
 	held, release := rig.holdForward(message)
 	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() { answered <- rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body) }()
+	go func() { answered <- rig.serve(rig.mux, http.MethodPost, "/v1/messages/publish", body) }()
 	testwait.Receive(t, "the publish's forward to "+a+" passing its fence and waiting", held)
 	rig.claim(rig.mux, b, role)
 	rig.idle(rig.cfg(), role)
@@ -477,7 +477,7 @@ func TestALateSendDoesNotWithdrawAFrameAnotherRequestStoredInTime(t *testing.T) 
 			another := rig.routesOf(listenerURL, "another-machine")
 			held, release := rig.holdForward(message)
 			answered := make(chan *httptest.ResponseRecorder, 1)
-			go func() { answered <- rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body) }()
+			go func() { answered <- rig.serve(rig.mux, http.MethodPost, "/v1/messages/publish", body) }()
 			testwait.Receive(t, "the first publish's forward to "+a+" passing its fence and waiting", held)
 			rig.clock.advance(56 * time.Minute)
 			var frameEvent string
@@ -642,7 +642,7 @@ func TestALateForwardPastAWithdrawnFrameIsWithdrawnInItsTurn(t *testing.T) {
 
 	arrived, open := rig.holdTwoForwards(message)
 	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() { answered <- rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body) }()
+	go func() { answered <- rig.serve(rig.mux, http.MethodPost, "/v1/messages/publish", body) }()
 	testwait.Receive(t, "the forward to "+a+" waiting", arrived)
 	rig.claim(rig.away, b, role)
 	rig.idle(rig.cfg(), role)
@@ -678,9 +678,9 @@ func TestASecondLateSendOfOneFrameForwardsPastItsWithdrawal(t *testing.T) {
 
 	arrived, open := rig.holdTwoForwards(message)
 	firstAnswered, secondAnswered := make(chan *httptest.ResponseRecorder, 1), make(chan *httptest.ResponseRecorder, 1)
-	go func() { firstAnswered <- rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body) }()
+	go func() { firstAnswered <- rig.serve(rig.mux, http.MethodPost, "/v1/messages/publish", body) }()
 	testwait.Receive(t, "the first send's forward to "+a+" waiting", arrived)
-	go func() { secondAnswered <- rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body) }()
+	go func() { secondAnswered <- rig.serve(rig.mux, http.MethodPost, "/v1/messages/publish", body) }()
 	testwait.Receive(t, "the second send's forward to "+a+" waiting", arrived)
 	rig.claim(rig.mux, b, role)
 	rig.idle(rig.cfg(), role)
@@ -763,7 +763,7 @@ func TestAForwardTheStreamStoredInTimeAndAcknowledgedLateIsNotWithdrawn(t *testi
 	})
 	setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{skipClaimHandover: func(r string) bool { return r == role }})
 	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() { answered <- rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body) }()
+	go func() { answered <- rig.serve(rig.mux, http.MethodPost, "/v1/messages/publish", body) }()
 	testwait.Receive(t, "the publish's forward to "+a+" stored and its acknowledgement held", stored)
 	rig.claim(rig.mux, b, role)
 	rig.clock.advance(56 * time.Minute)
@@ -819,6 +819,42 @@ func TestAnEdgeListenerMeetingALateFrameAnswersItUnsettled(t *testing.T) {
 	}
 }
 
+// TestAMentionMetByALateForwardIsNotWithdrawn has a role's forward sent twice and answered with the
+// mention its holder has under the same key. No role sent the mention, so the forward writes no mark
+// for it, though the role has a new holder.
+func TestAMentionMetByALateForwardIsNotWithdrawn(t *testing.T) {
+	t.Parallel()
+	rig, _ := newLateForwardRig(t)
+	const a, b, role = "ses_lateretry_mention_a", "ses_lateretry_mention_b", "lateretry-mention"
+	rig.relayed(b, answerDone)
+	rig.claim(rig.mux, b, role)
+	agent, resolvedAt := contracts.LegacyAgentSubject(a), time.Now().Add(-2*lateFrameAge)
+	mention := listenerTestEnvelope(agent, contracts.AgentSendDedupeKey(a, "comment:steer"))
+	mention.IssuedAt = resolvedAt.UnixMilli()
+	msgID := bus.StoredMsgID(mention)
+	if err := rig.harness.client.PublishStoredAs(testwait.Context(t), agent, mention, msgID); err != nil {
+		t.Fatal(err)
+	}
+	stored := rig.stored(agent)
+	if len(stored) != 1 {
+		t.Fatalf("%s holds %d messages, want the mention alone", agent, len(stored))
+	}
+	forward := mention
+	forward.Topic = contracts.RoleTopicPrefix + role
+	recorder := httptest.NewRecorder()
+	send := &roleSend{w: recorder, record: &requestRecord{logger: rig.cfg().logger, line: "listener publish", laneKey: "topic", item: &forward},
+		d: rig.deps, ctx: t.Context(), item: forward, role: role, arrived: time.Now()}
+	send.hold(roles.Resolution{State: roles.Live, Holder: a})
+	answered, past := send.answeredLateForward(t.Context(), resolvedAt, forward, msgID, bus.Keep{},
+		bus.StoredAck{Sequence: stored[0].seq, Duplicate: true, Resent: true})
+	if answered || past != nil {
+		t.Errorf("the forward was answered (%t, %d %s) or goes past a withdrawal (%+v), want neither: the mention stands", answered, recorder.Code, recorder.Body, past)
+	}
+	if kept := rig.kept(role); len(kept) != 0 {
+		t.Errorf("role %s's kept lane holds %v, want nothing", role, kept)
+	}
+}
+
 func TestARetryAfterTheHourLeavesACopyAnotherSessionReceivedStanding(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -840,7 +876,7 @@ func TestARetryAfterTheHourLeavesACopyAnotherSessionReceivedStanding(t *testing.
 			if row.late {
 				held, release := rig.holdForward(message)
 				answered := make(chan *httptest.ResponseRecorder, 1)
-				go func() { answered <- rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body) }()
+				go func() { answered <- rig.serve(rig.mux, http.MethodPost, "/v1/messages/publish", body) }()
 				testwait.Receive(t, "the publish's forward to "+h+" passing its fence and waiting", held)
 				rig.clock.advance(56 * time.Minute)
 				release()
@@ -895,7 +931,7 @@ func TestADeadLetterNamesTheMessagesKeyAndAsksForANewOne(t *testing.T) {
 		msgID string
 	}{
 		{"a copy the publish route kept", item, bus.KeptMsgID(bus.MsgIDKey(item).String(), role)},
-		{"a takeover's copy of a frame the publish route forwarded", copied, takenFrameMsgID(item.DedupeKey, role, frameSeq)},
+		{"a takeover's copy of a frame the publish route forwarded", copied, bus.TakenFrameMsgID(item.DedupeKey, role, frameSeq)},
 	} {
 		at := stored
 		at.MsgID = tc.msgID

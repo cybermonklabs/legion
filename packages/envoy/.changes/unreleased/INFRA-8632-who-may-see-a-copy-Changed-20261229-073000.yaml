@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  `internal/visible` judges whether a session may see a copy of a message now, and cuts out what the session may not see: what the text says of hidden projects, their agents and other sessions, and what an event holds for the servers alone.
+  The record does not say whether a mention that has to be hidden can be cut out, so it counts as one that can.
+  What the listener relays, withholds or gives back stays as before, with four exceptions.
+  A copy is no longer stored without its origin header where the header names a GitHub, Slack, team or meeting event and the topic is not of that kind, or where the header names the daemon's input to a session, and only that header takes the copy past the server's max payload.
+  While the listener cannot tell which projects are private, it gives back a check's event that holds a result of another project that the session's token does not name, and a notice that an event of such a project reached no session; before, it cut the result out and dropped the notice.
+  A message whose topic names a Slack channel waits until the listener has the list of private projects, also where the message was stored without its origin header; before, only the origin counted. So does a message whose topic cannot be read, since it can be one of Slack.
+  A stopped session is no longer woken for a record under the private name of a project that its last credential does not name; before, it was woken where the list of private projects did not hold that project, and the message was given back where the list was unread.
+  A copy with the private name of a project is judged there too: only a session whose rights name that project may see it, whatever the list of private projects says, and nobody may where the text is not the event that the name tells.
+  `internal/visible` also decides what a Legion daemon may get in the place of a stopped session: the whole text, or nothing where it holds anything of a private project.
+  The Slack rule above holds for the daemon too: a message whose topic names a Slack channel, or cannot be read, waits for the list of private projects before the daemon gets it.
+  The function also covers what no program asks it yet: a list of private projects that is not whole, members who see only some projects, the mail of a session's own subagents, the projects of a Slack channel, a team or a meeting, and the mail of a session that was replaced.
+  Rights that are read-only or approve-only, or whose scope word opens no mail, get nothing.
+time: 2026-12-29T07:30:00Z
+custom:
+  Issue: INFRA-8632

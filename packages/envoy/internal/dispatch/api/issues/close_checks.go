@@ -5,6 +5,9 @@ import (
 	"errors"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 const closeBasisPreviewText = " A status change to done may carry external_links, repo or parent only with dry_run: true. " +
@@ -13,7 +16,7 @@ const closeBasisPreviewText = " A status change to done may carry external_links
 
 func (run *StatusChangeRun) readClosingChecks(ctx context.Context, steps []core.StatusChangeStep) error {
 	for key, edit := range run.Change.ClosingSteps(run.Key, steps) {
-		read, err := run.Server.ReadCloseChecks(ctx, key, edit, run.Change.DryRun)
+		read, err := issuekit.Of(run.Server).ReadCloseChecks(ctx, key, edit, run.Change.DryRun)
 		if err != nil {
 			return err
 		}
@@ -39,7 +42,9 @@ func (run *StatusChangeRun) settleClosingChecks(ctx context.Context, steps []cor
 	}
 	for _, step := range steps {
 		if run.CloseReads[step.Key] != nil {
-			s.SettleIssueBeforeClose(run.Outliving, step.Key)
+			if err := issuekit.Of(s).SettleIssueBeforeClose(run.Outliving, step.Key); err != nil {
+				return err
+			}
 		}
 	}
 	for _, step := range steps {
@@ -47,9 +52,13 @@ func (run *StatusChangeRun) settleClosingChecks(ctx context.Context, steps []cor
 		if read == nil {
 			continue
 		}
-		_, err := s.ConfirmCloseCheckRead(ctx, pool, step.Key, read)
+		readCtx := ctx
+		_, err := issuekit.Of(s).ConfirmCloseCheckRead(ctx, pool, step.Key, read)
+		if err == nil && read.Schema != pmdoc.ServedSchema() {
+			readCtx, err = checkkit.WithGitHubFacts(ctx, read.Facts), core.ErrStaleCloseChecks
+		}
 		if errors.Is(err, core.ErrStaleCloseChecks) {
-			read, err = s.ReadCloseChecks(ctx, step.Key, read.Edit, false)
+			read, err = issuekit.Of(s).ReadCloseChecks(readCtx, step.Key, read.Edit, false)
 			if err == nil && read != nil {
 				err = read.Refusal
 			}

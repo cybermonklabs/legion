@@ -34,10 +34,15 @@ type fileRenderer struct {
 	file      *file
 	positions *token.File
 	edits     []textEdit
+	// own is what the import path of each package of this repository begins with.
+	own string
 }
 
 func renderFile(fset *token.FileSet, f *file, packageName string, decls []renderedDecl) ([]byte, error) {
 	r := fileRenderer{file: f, positions: fset.File(f.ast.Package)}
+	if f.pkg != nil {
+		r.own = repositoryPath(f.pkg.path)
+	}
 	out, err := r.render(packageName, decls)
 	if err != nil {
 		return nil, fmt.Errorf("%s to package %s: %w", f.name, packageName, err)
@@ -196,7 +201,7 @@ func (r *fileRenderer) selectImports(wanted map[renderImport]bool, embeds bool) 
 		added = append(added, key)
 	}
 	slices.SortFunc(added, func(a, b renderImport) int {
-		return cmp.Or(cmp.Compare(renderImportGroup(a.path), renderImportGroup(b.path)), cmp.Compare(a.path, b.path), cmp.Compare(a.alias, b.alias))
+		return cmp.Or(cmp.Compare(r.importGroup(a.path), r.importGroup(b.path)), cmp.Compare(a.path, b.path), cmp.Compare(a.alias, b.alias))
 	})
 	if len(added) > 0 {
 		r.addImports(host, hostSpecs, original, added)
@@ -216,8 +221,16 @@ func (r *fileRenderer) importAlias(spec *ast.ImportSpec, p string) string {
 	return path.Base(p)
 }
 
-func renderImportGroup(p string) int {
-	if p == "github.com/sjawhar/envoy" || strings.HasPrefix(p, "github.com/sjawhar/envoy/") {
+// repositoryPath gives the host, the owner and the repository of an import path.
+func repositoryPath(p string) string {
+	parts := strings.SplitN(p, "/", 4)
+	return strings.Join(parts[:min(len(parts), 3)], "/")
+}
+
+// importGroup is the place of an import among the groups: the standard library, other modules, this
+// repository.
+func (r *fileRenderer) importGroup(p string) int {
+	if r.own != "" && (p == r.own || strings.HasPrefix(p, r.own+"/")) {
 		return 2
 	}
 	first, _, _ := strings.Cut(p, "/")
@@ -227,13 +240,13 @@ func renderImportGroup(p string) int {
 	return 0
 }
 
-func renderNewImports(imports []renderImport) string {
+func (r *fileRenderer) newImports(imports []renderImport) string {
 	var out strings.Builder
 	for i, spec := range imports {
-		if i > 0 && renderImportGroup(imports[i-1].path) != renderImportGroup(spec.path) {
+		if i > 0 && r.importGroup(imports[i-1].path) != r.importGroup(spec.path) {
 			out.WriteByte('\n')
 		}
-		if spec.alias != path.Base(spec.path) || renderImportGroup(spec.path) == 1 {
+		if spec.alias != path.Base(spec.path) || r.importGroup(spec.path) == 1 {
 			out.WriteString(spec.alias)
 			out.WriteByte(' ')
 		}
@@ -247,30 +260,30 @@ func (r *fileRenderer) addImports(host *ast.GenDecl, kept []ast.Spec, original m
 	if host == nil {
 		start := r.offset(r.file.ast.Name.End())
 		end, _ := r.trailing(r.file.ast.Name.End())
-		r.replace(start, end, string(r.file.src[start:end])+"\n\nimport (\n"+renderNewImports(added)+")\n")
+		r.replace(start, end, string(r.file.src[start:end])+"\n\nimport (\n"+r.newImports(added)+")\n")
 		return
 	}
 	groupOf := func(spec ast.Spec) int {
-		return renderImportGroup(original[spec.(*ast.ImportSpec)].path)
+		return r.importGroup(original[spec.(*ast.ImportSpec)].path)
 	}
 	if !host.Lparen.IsValid() {
 		start := r.offset(host.Pos()) + len("import")
 		end, _ := r.trailing(r.syntaxEnd(host))
 		group := groupOf(kept[0])
-		first := sort.Search(len(added), func(i int) bool { return renderImportGroup(added[i].path) >= group })
-		last := sort.Search(len(added), func(i int) bool { return renderImportGroup(added[i].path) > group })
+		first := sort.Search(len(added), func(i int) bool { return r.importGroup(added[i].path) >= group })
+		last := sort.Search(len(added), func(i int) bool { return r.importGroup(added[i].path) > group })
 		var text strings.Builder
 		text.WriteString(" (\n")
 		if first > 0 {
-			text.WriteString(renderNewImports(added[:first]))
+			text.WriteString(r.newImports(added[:first]))
 			text.WriteByte('\n')
 		}
-		text.WriteString(renderNewImports(added[first:last]))
+		text.WriteString(r.newImports(added[first:last]))
 		text.WriteString(strings.TrimSpace(string(r.file.src[start:end])))
 		text.WriteByte('\n')
 		if last < len(added) {
 			text.WriteByte('\n')
-			text.WriteString(renderNewImports(added[last:]))
+			text.WriteString(r.newImports(added[last:]))
 		}
 		text.WriteString(")\n")
 		r.replace(start, end, text.String())
@@ -279,7 +292,7 @@ func (r *fileRenderer) addImports(host *ast.GenDecl, kept []ast.Spec, original m
 
 	before := make([][]renderImport, len(kept)+1)
 	for _, spec := range added {
-		group := renderImportGroup(spec.path)
+		group := r.importGroup(spec.path)
 		index := slices.IndexFunc(kept, func(s ast.Spec) bool { return groupOf(s) == group })
 		if index < 0 {
 			index = slices.IndexFunc(kept, func(s ast.Spec) bool { return groupOf(s) > group })
@@ -304,13 +317,13 @@ func (r *fileRenderer) addImports(host *ast.GenDecl, kept []ast.Spec, original m
 		} else {
 			prefix = "\n"
 		}
-		if i > 0 && groupOf(kept[i-1]) != renderImportGroup(imports[0].path) {
+		if i > 0 && groupOf(kept[i-1]) != r.importGroup(imports[0].path) {
 			prefix += "\n"
 		}
-		if i < len(kept) && groupOf(kept[i]) != renderImportGroup(imports[len(imports)-1].path) {
+		if i < len(kept) && groupOf(kept[i]) != r.importGroup(imports[len(imports)-1].path) {
 			suffix = "\n"
 		}
-		r.replace(at, at, prefix+renderNewImports(imports)+suffix)
+		r.replace(at, at, prefix+r.newImports(imports)+suffix)
 	}
 }
 

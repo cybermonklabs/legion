@@ -441,18 +441,22 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 // (delivery.UpsertPullRequestHead), as the walk of stored merged pull requests takes its
 // repositories' and then its pull requests' (delivery.AttributePullRequests), and a write of a
 // repository's default branch takes that lock exclusive before the owner locks of the finalized
-// pull requests it corrects (delivery.RefreshRepositoryBranches); the lens catalogue's add
+// pull requests it corrects (delivery's refreshRepositoryBranches); the lens catalogue's add
 // takes a kind's lock first in its own transaction (graphstore.AddLensKind); the meaning vectors'
 // owner lock comes after every lock a writer of embeddings holds, since the triggers of that write
 // take it, shared, and the fill's batch, a move of a project's vectors, which holds the partition
-// attach's lock, and the owner repair, which has locked its queue entry before, only try it; a merge
-// bot staging's start, the snippet
+// attach's lock, the stale sweep, the owner repair, which has locked its queue entry before, and the
+// marking of repeats, which can have deleted its queue rows before, only try it; a merge bot
+// staging's start, the snippet
 // cache's publication, the write of a merged head's kept CI runs, a session move's reservation,
 // consumption and assignment, a CI lane control's apply, a receipt debt's claim, the push waits'
 // comparison and an enrollment's seed of them (pushstore.LockWaits), a storetest binary's claim of
 // its run and a sweep's try of an ended run's key (storetest's claimRun, sweepOrphans), the display
-// tree partitions' ensure and repair, the meaning vector index build, the index retirement, the
-// optional index builds and the ClickHouse migration runner take their lock with no other; a step of
+// tree partitions' ensure and repair, the index retirement, the
+// owed index job, the migration run's shared-key session, the index builds of a release before that
+// job and the ClickHouse migration runner take their lock with no other; the meaning vector index
+// build only tries its lock, and holds it while it takes a project's owner lock to record a graph's
+// first try; a step of
 // a meaning vector partition only tries the partition attach's lock, and the step that attaches takes
 // the project's owner lock before it; the kept backlink counts' worker tries the expansion's key, or the
 // keys of the asks it
@@ -542,6 +546,7 @@ var Order = []string{
 	SearchIndexBuild.Name,
 	MeaningVectorIndexBuild.Name,
 	IndexRetirement.Name,
+	OwedIndexBuild.Name,
 	MeaningVectorPartition.Name,
 	TextTreePartition.Name,
 	MergeWindowPostBudget.Name,
@@ -565,5 +570,6 @@ var Order = []string{
 	PriorityMembers.Name,
 	ClickHouseMigration.Name,
 	DeferredIndexBuild.Name,
+	MigrationRun.Name,
 	GitHubGraphQLSlot.Name,
 }

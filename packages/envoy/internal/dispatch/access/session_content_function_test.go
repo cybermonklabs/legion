@@ -14,7 +14,6 @@ import (
 
 func sessionContentFunctionBody() string {
 	held := `(select listener.projects from public.route_roster_session_projects listener join public.route_roster roster on roster.id = listener.id where listener.id = true and roster.expires_at > now())`
-	open := ViewerFlag("$2", "open")
 	ownOnly := fmt.Sprintf(`(exists (
 				select 1 from public.session_owners tied
 				where tied.session_id = $1 and tied.login = %[1]s
@@ -29,7 +28,9 @@ func sessionContentFunctionBody() string {
 				where not (($2->'sees') ? seen.key) and %[2]s
 				offset 0)`,
 		ViewerPerson("$2"), accessrule.PersonSeesProjectSQLIn("public.", ViewerPerson("$2"), "viewer_person.member_kind", "seen"))
-	return fmt.Sprintf(`select coalesce(not exists (
+	return fmt.Sprintf(`select case when %[1]s then
+				public.session_clause_visible($1, $2, exists (select 1 from public.session_projects_filled offset 0))
+			else coalesce(not exists (
 				select 1 from public.session_projects unseen
 				where unseen.session_id = $1 and not (($2->'sees') ? unseen.project_key)
 				offset 0)
@@ -38,25 +39,11 @@ func sessionContentFunctionBody() string {
 				where reached.session_id = $1 and not (($2->'sees') ? reached.project_key)
 				offset 0)
 			and case when coalesce(%[2]s ? $1, false) then
-				(%[2]s->$1) <@ ($2->'sees')
-				and ((%[1]s
-						and exists (select 1 from public.session_projects_filled offset 0)
-						and (jsonb_array_length(%[2]s->$1) > 0
-							or exists (select 1 from public.session_projects acted where acted.session_id = $1 offset 0)))
-					or (not %[1]s and %[4]s))
+				(%[2]s->$1) <@ ($2->'sees') and %[3]s
 			else
-				(%[1]s
-					and exists (select 1 from public.session_projects_filled offset 0)
-					and exists (select 1 from public.session_owners tied where tied.session_id = $1 offset 0)
-					and not exists (
-						select 1 from public.session_owners tied
-						join public.projects hidden on hidden.visibility = 'private' and not (($2->'sees') ? hidden.key)
-						left join public.people tied_person on tied_person.email = tied.login
-						where tied.session_id = $1 and %[3]s
-						offset 0))
-				or (not %[1]s and %[4]s and %[5]s)
-			end, false)`,
-		open, held, accessrule.PersonSeesProjectSQLIn("public.", "tied.login", "tied_person.member_kind", "hidden"), ownOnly, coversItsPerson)
+				%[3]s and %[4]s
+			end, false) end`,
+		ViewerFlag("$2", "open"), held, ownOnly, coversItsPerson)
 }
 
 func TestTheContentFunctionIsTheBodyGoRenders(t *testing.T) {
@@ -193,22 +180,22 @@ func TestTheListenerTriggerWritesPublicsTablesWhateverTheWritersSearchPath(t *te
 	}
 }
 
-func TestAnExpiredListenerRecordListsNoProjectsForTheContentRule(t *testing.T) {
+func TestAnExpiredListenerRecordListsNoProjectsForALimitedMembersContentRule(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
 	if _, err := database.Pool.Exec(ctx, `
 		insert into session_projects_filled default values;
-		insert into session_owners (session_id, login) values ('ses_stale', '`+carol+`');
+		insert into session_owners (session_id, login) values ('ses_stale', '`+bob+`');
 		insert into route_roster (answered, sessions, sent_at, expires_at)
-		values (true, '[{"session_id":"ses_stale","projects":["PUB"]}]', now() - interval '2 hours', now() - interval '1 hour');
+		values (true, '[{"session_id":"ses_stale","projects":["PRIV"]}]', now() - interval '2 hours', now() - interval '1 hour');
 	`); err != nil {
 		t.Fatalf("seed ses_stale's tie and its expired listener record: %v", err)
 	}
-	watches := func(state string) bool {
+	watches := func(state string, caller model.Actor) bool {
 		t.Helper()
-		viewer, err := Resolve(ctx, database.Pool, cookie(alice))
+		viewer, err := Resolve(ctx, database.Pool, caller)
 		if err != nil {
-			t.Fatalf("%s: alice: Resolve: %v", state, err)
+			t.Fatalf("%s: Resolve: %v", state, err)
 		}
 		var passes bool
 		if err := database.Pool.QueryRow(ctx, `select `+SessionContentClause("$2", "$1"), viewerArg(t, viewer), "ses_stale").Scan(&passes); err != nil {
@@ -216,14 +203,15 @@ func TestAnExpiredListenerRecordListsNoProjectsForTheContentRule(t *testing.T) {
 		}
 		return passes
 	}
-	if watches("the record expired, PRIV private") {
-		t.Error("with the listener record past its expires_at and PRIV private, alice may watch ses_stale, tied to carol, who sees PRIV: an expired record must list nothing")
+	ofPriv := personalToken(bob, "PRIV")
+	if watches("the record expired, PRIV private", ofPriv) {
+		t.Error("with the listener record past its expires_at, bob's token for PRIV may watch ses_stale, whose person sees OTHER too: an expired record must list nothing")
 	}
 	if _, err := database.Pool.Exec(ctx, `update route_roster set expires_at = now() + interval '1 hour'`); err != nil {
 		t.Fatalf("make the record fresh: %v", err)
 	}
-	if !watches("the record fresh, PRIV private") {
-		t.Error("with the listener record fresh, listing PUB alone, alice may not watch ses_stale, want her to: the fresh list is trusted")
+	if !watches("the record fresh, PRIV private", ofPriv) {
+		t.Error("with the listener record fresh, listing PRIV alone, bob's token for PRIV may not watch ses_stale, want it to: the fresh list is trusted")
 	}
 	if _, err := database.Pool.Exec(ctx, `
 		update route_roster set expires_at = now() - interval '1 hour';
@@ -231,7 +219,7 @@ func TestAnExpiredListenerRecordListsNoProjectsForTheContentRule(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("expire the record and make every project public: %v", err)
 	}
-	if !watches("the record expired, no private project") {
+	if !watches("the record expired, no private project", cookie(alice)) {
 		t.Error("with no private project alice may not watch ses_stale, want her to (R9)")
 	}
 }
@@ -241,6 +229,7 @@ func TestAnExpiredListenerRecordStillRecordsTheProjectsItReached(t *testing.T) {
 	database := seedAccess(t)
 	if _, err := database.Pool.Exec(ctx, `
 		insert into session_projects_filled default values;
+		insert into session_owners (session_id, login) values ('ses_late', '`+alice+`');
 		insert into route_roster (answered, sessions, sent_at, expires_at)
 		values (true, '[{"session_id":"ses_late","projects":["PRIV"]}]', now() - interval '2 hours', now() - interval '1 hour');
 	`); err != nil {
@@ -278,6 +267,7 @@ func TestTheContentRuleAsksItsFunctionOncePerSessionAndNeverUnderR9(t *testing.T
 		t.Fatalf("fill session_projects: %v", err)
 	}
 	read := `select count(*) from generate_series(1, 50) as n where ` + SessionContentClause("'ses_' || n", "$1")
+	conversations := `select count(*) from generate_series(1, 50) as n where ` + PartyClause("array['session:ses_' || n]", "$1")
 	resolve := func(person string) model.Viewer {
 		t.Helper()
 		viewer, err := Resolve(ctx, database.Pool, cookie(person))
@@ -286,14 +276,16 @@ func TestTheContentRuleAsksItsFunctionOncePerSessionAndNeverUnderR9(t *testing.T
 		}
 		return viewer
 	}
-	for _, person := range []string{alice, bob} {
+	for person, asked := range map[string]int{alice: 2, bob: 1} {
 		viewer := resolve(person)
 		if !viewer.AnyPrivate {
 			t.Fatalf("%s resolves as %+v, want a deployment that holds a private project", person, viewer)
 		}
 		for _, mode := range planModes {
-			if calls := functionCalls(t, database, mode, read, viewerArg(t, viewer)); len(calls) != 50 {
-				t.Errorf("under %s, %s's read over fifty sessions made %d calls of session_content_visible, want one a session", mode, person, len(calls))
+			for what, statement := range map[string]string{"sessions": read, "conversations of one agent each": conversations} {
+				if calls := functionCalls(t, database, mode, statement, viewerArg(t, viewer)); len(calls) != 50*asked {
+					t.Errorf("under %s, %s's read over fifty %s made %d calls, want %d for each: session_content_visible, which asks session_clause_visible for a full member", mode, person, what, len(calls), asked)
+				}
 			}
 		}
 	}

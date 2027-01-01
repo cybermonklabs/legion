@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  The brief of a task that produces work names its branch, `legion/<KEY>.<task id>`, with
+  `.<generation>` added from plan generation 2 on, so the order in which tasks start no longer
+  changes a branch. In the issue's working copy the brief gives the `legion working-copy --branch`
+  command, and the report identity names the branch. A task keeps a branch it already holds: an
+  imported branch, the pull request its placement assigns, an open pull request an earlier attempt
+  reported, or the branch recorded for its first launch in the plan, so a renamed task keeps its
+  branch. A task whose launch ran before this release is told to stay on the branch that holds its
+  pushed work. Migration `20261231044700` adds the nullable column `task_agent_launches.branch`.
+time: 2026-12-31T05:24:38Z
+custom:
+  Issue: INFRA-3570

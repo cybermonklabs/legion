@@ -7,6 +7,8 @@ import (
 
 func BaseAttributes() []string { return []string{"visibility", "state", "project", "parties"} }
 
+func NodeStates() []string { return []string{"live", "gone", "proposed", "settled", "overtaken"} }
+
 func NamesAsAWord(text string, names ...string) bool {
 	spaced := spacedWords(text)
 	for _, name := range names {
