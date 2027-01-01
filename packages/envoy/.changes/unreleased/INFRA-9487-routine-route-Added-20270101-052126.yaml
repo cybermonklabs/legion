@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The listener serves `POST /v1/messages/send/routine-v1` and `POST /v1/messages/publish/routine-v1`, which take only routine Dispatch copies and set `Envoy-Routine-Delivery: 1` on every answer. Dispatch sends routine copies to these routes alone. When no listener that serves them answers (a refused or timed-out connection, or a 3xx, 404, 405, 502, 503 or 504 without the header), the send fails as controller delivery unavailable and a side question stays owed. The old send and publish routes are unchanged.
+time: 2027-01-01T05:21:26Z
+custom:
+  Issue: INFRA-9487
