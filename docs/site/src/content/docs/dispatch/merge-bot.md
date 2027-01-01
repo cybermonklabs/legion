@@ -808,6 +808,8 @@ each unit not merged yet it:
    no push. A member that it finds in conflict leaves before its merge call (see "Members that
    leave"). GitHub's own conflict result decides nothing here: where the worker merges cleanly, the
    merge call goes out, also while GitHub reports a conflict.
+   The bot then judges the member by the checks at its head,
+   so the merge window reads the rules and head checks of a conflicting pull request too.
 4. Starts the unit only with at least 30 seconds of the merge-window lease left; the lease ends the
    step a minute after it starts, and a unit the bot does not start waits for the next step. A
    unit it starts runs from here to its merge, or to the reset of its `merge-bot` success, on a
