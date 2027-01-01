@@ -1,6 +1,9 @@
 package api
 
-import "github.com/sjawhar/legion/daemon/internal/config"
+import (
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+)
 
 // 20270101132254 actor-runtime: the daemon runs its roles and its controller in Agent Substrate
 // actors. `runtime: {actors: ...}` no longer refuses to start; it needs `tls_cert_file` and
@@ -19,6 +22,19 @@ import "github.com/sjawhar/legion/daemon/internal/config"
 // issue volume is mounted at /legion, and the daemon holds the actor and its volume on that error.
 // No daemon before this entry takes an actor link: such a daemon refuses `runtime: actors`, so no
 // launcher of this entry meets one that lacks the frame.
+//
+// A claim that runs in an actor has a locator of the runtime `actors` (runtime.RuntimeActors) with
+// the key `actor`: its atespace, name, UID, role and role generation (runtime.ActorLocator). It is
+// the locator of each claim view of `GET /legion/v1/state` and of `GET /legion/v1/issues/{key}/record`
+// (`api.ClaimView.Locator`), and of the claim the operator's claim routes answer
+// (`api.OperatorClaim.Locator`). A reader before this entry parses a locator as a union of a `tmux`
+// and a `sandbox` member (packages/contracts' legionLocator) and refuses the whole body for another,
+// so a caller whose contract is below this entry is served each claim view of both state routes
+// without the locator of a claim in an actor (the entry's band, `withoutActorLocators`), and the
+// operator's claim routes leave that locator out for a caller that states no contract or one below
+// this entry (`operatorClaimLocator`). A claim view with no locator is one those readers take already:
+// the daemon leaves the locator out until a claim is launched. legionLocator gains the `actors`
+// member.
 //
 // `controllerLocator.runtime` of `GET /legion/v1/state` gains `actors` (config.RuntimeActors), the
 // runtime name of a daemon whose controller runs in an actor. A reader before this entry parses the
@@ -45,6 +61,10 @@ const actorRuntimeContract = 20270101132254
 func init() {
 	registerEntry(contractEntry{
 		id: actorRuntimeContract, slug: "actor-runtime",
+		bands: []stateNarrowing{{
+			contract: actorRuntimeContract, issue: withoutActorLocators,
+			dropped: "the claim views' locator of a claim that runs in an Agent Substrate actor",
+		}},
 		valueStrips: []valueStrip{{state: withoutUnadmittedControllerRuntime, dropped: droppedControllerRuntime}},
 		enumeratedValues: []enumeratedValues{
 			{answer: AnswerState, keyPath: "controllerLocator.runtime", values: []EnumeratedValue{
@@ -62,4 +82,21 @@ func withoutUnadmittedControllerRuntime(state State, restore int) (State, bool) 
 	}
 	state.ControllerLocator = nil
 	return state, true
+}
+
+func withoutActorLocators(issue Issue) (Issue, bool) {
+	return withEachClaimView(issue, func(view ClaimView) ClaimView {
+		view.Locator = locatorWithoutActor(view.Locator)
+		return view
+	})
+}
+
+// locatorWithoutActor leaves out the locator of a claim that runs in an actor: an older reader's
+// schema admits only a `tmux` or a `sandbox` locator and refuses the whole body for another, and no
+// older runtime stands for an actor.
+func locatorWithoutActor(locator *runtime.Locator) *runtime.Locator {
+	if locator == nil || (locator.Runtime != runtime.RuntimeActors && locator.Actor == nil) {
+		return locator
+	}
+	return nil
 }

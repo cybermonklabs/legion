@@ -1,7 +1,9 @@
 kind: Added
 body: |-
   The state's `controllerLocator.runtime` takes `actors`, the runtime of a daemon whose controller
-  runs in an Agent Substrate actor (daemon contract entry 20270101132254 actor-runtime).
+  runs in an Agent Substrate actor (daemon contract entry 20270101132254 actor-runtime). A claim
+  locator may be of the runtime `actors`, with the key `actor` (atespace, name, uid, role and
+  roleGeneration).
 time: 2027-01-01T13:28:27Z
 custom:
   Issue: INFRA-9380

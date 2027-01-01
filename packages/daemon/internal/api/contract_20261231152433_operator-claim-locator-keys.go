@@ -27,6 +27,10 @@ func init() {
 	registerEntry(contractEntry{id: operatorClaimLocatorKeysContract, slug: "operator-claim-locator-keys"})
 }
 
+// operatorClaimLocator is the locator a caller of the operator's claim routes is served: it leaves
+// out each key, and the locator of a claim in an actor (entry 20270101132254, actor-runtime), that
+// arrived at an entry above the caller's stated contract, and all of them for a caller that states
+// none.
 func operatorClaimLocator(r *http.Request, locator *runtime.Locator) *runtime.Locator {
 	contract, stated := statedContract(r)
 	if !stated || contract < entryNumber(locatorTaskRepositoryContract) {
@@ -34,6 +38,9 @@ func operatorClaimLocator(r *http.Request, locator *runtime.Locator) *runtime.Lo
 	}
 	if !stated || contract < entryNumber(locatorOutsideTaskContract) {
 		locator = locatorWithoutOutsideTask(locator)
+	}
+	if !stated || contract < entryNumber(actorRuntimeContract) {
+		locator = locatorWithoutActor(locator)
 	}
 	return locator
 }
