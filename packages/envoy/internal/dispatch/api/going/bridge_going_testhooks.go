@@ -236,6 +236,8 @@ var GoingRunIsTheCallersForTest = GoingRunIsTheCallers
 
 const GoingRunLeaseForTest = goingRunLease
 
+const GoingRunWindowForTest = goingRunWindow
+
 var GoingRunLiveForTest = goingRunLive
 
 var GoingRunRenewalForTest = goingRunRenewal

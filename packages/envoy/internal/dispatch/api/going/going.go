@@ -70,8 +70,9 @@ func (s *Server) RecordGoingRequest(ctx context.Context, author model.Actor, pro
 		return GoingRequest{}, err
 	}
 	defer tx.Rollback(ctx)
-	if err := tx.QueryRow(ctx, `select gen_random_uuid()::text, now(), now() + make_interval(secs => $1)`,
-		s.runLease().Seconds()).Scan(&run.ID, &run.At, &run.EndsAt); err != nil {
+	var leaseEnd time.Time
+	if err := tx.QueryRow(ctx, `select gen_random_uuid()::text, now(), now() + make_interval(secs => $1), now() + make_interval(secs => $2)`,
+		goingRunWindow.Seconds(), s.runLease().Seconds()).Scan(&run.ID, &run.At, &run.EndsAt, &leaseEnd); err != nil {
 		return GoingRequest{}, err
 	}
 	nodes, tuples := graphstore.InteractionFacts(run)
@@ -79,15 +80,15 @@ func (s *Server) RecordGoingRequest(ctx context.Context, author model.Actor, pro
 		return GoingRequest{}, fmt.Errorf("write the interaction node of run %s: %w", run.ID, err)
 	}
 	if _, err := tx.Exec(ctx, `
-		insert into going_requests (id, author, project, words, created_at, ends_at, card_person, asked_by)
-		values ($1::uuid, null, null, $2::text, $3, $4, $5, nullif($6, ''))
-	`, run.ID, words, run.At, run.EndsAt, shortCardPerson(run.Author), access.WriterMark(author)); err != nil {
+		insert into going_requests (id, author, project, words, created_at, ends_at, lease_ends_at, card_person, asked_by)
+		values ($1::uuid, null, null, $2::text, $3, $4, $5, $6, nullif($7, ''))
+	`, run.ID, words, run.At, run.EndsAt, leaseEnd, shortCardPerson(run.Author), access.WriterMark(author)); err != nil {
 		return GoingRequest{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return GoingRequest{}, err
 	}
-	return GoingRequest{ID: run.ID, Author: run.Author, Project: project, Words: words, CreatedAt: run.At, EndsAt: run.EndsAt}, nil
+	return GoingRequest{ID: run.ID, Author: run.Author, Project: project, Words: words, CreatedAt: run.At, EndsAt: leaseEnd}, nil
 }
 
 var goingRequestHeld = `id = $1::uuid::text and not ` + graphstore.RunRowGoneSQL("$1::uuid")
@@ -288,6 +289,8 @@ const goingEventsAfter = `
 const goingRunEndingGrace = time.Second
 
 const goingRunLease = 30 * time.Second
+
+const goingRunWindow = 20 * time.Minute
 
 func (s *Server) runLease() time.Duration {
 	return cmp.Or(s.Deps.GoingRunLease, goingRunLease)
