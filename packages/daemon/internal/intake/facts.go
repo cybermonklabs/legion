@@ -211,7 +211,7 @@ func (i DispatchIssue) UnderParentOfItsProject() bool {
 }
 
 func (i DispatchIssue) AdmissionBound() bool {
-	return i.Status == "todo" && (i.HandedOver || i.UnderParentOfItsProject()) || i.AncestorReopened()
+	return i.Status == "todo" && (i.HandedOver || i.UnderParentOfItsProject())
 }
 
 // AncestorReopened reports whether Dispatch's parent-status rule reopened the fact's issue to an active
