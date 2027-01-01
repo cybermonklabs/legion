@@ -32,6 +32,7 @@ type task struct {
 	cause     Copy
 	list      native.FanoutListID
 	messageID string
+	accepted  []string
 	hasEnded  bool
 }
 
