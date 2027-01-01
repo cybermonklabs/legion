@@ -174,14 +174,10 @@ func (l *lateCopies) nameSessions(ctx context.Context, kept map[lateCopyKey]late
 			select n.event as id, array_agg(n.subject order by n.subject) as subjects
 			from unnest($1::bigint[], $2::text[]) as n(event, subject)
 			group by n.event
-		), legacy as (
-			update events e set published_destinations = e.published_destinations || n.subjects
-			from named n
-			where e.id = n.id and (select legacy_writes from event_delivery_rollout where one)
 		)
 		update event_delivery_state s set published_destinations = s.published_destinations || n.subjects
 		from named n
-		where s.id = n.id and not (select legacy_writes from event_delivery_rollout where one)
+		where s.id = n.id
 	`, named, subjects); err != nil {
 		return nil, err
 	}

@@ -1258,6 +1258,11 @@ func applyAboveWith(ctx context.Context, store *Store, migrations []pgmigrate.Mi
 		if migration.Version > maxVersion {
 			break
 		}
+		if migration.Version == facts.DeliveryStateOnlyVersion {
+			if err := facts.CopyDeliveryState(ctx, store.Pool); err != nil {
+				return fmt.Errorf("copy the delivery state of the older events: %w", err)
+			}
+		}
 		if err := apply(store, ctx, migrations, migration); err != nil {
 			return fmt.Errorf("apply %s: %w", migration.Name, err)
 		}
