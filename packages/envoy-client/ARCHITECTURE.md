@@ -305,6 +305,8 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   It reads the row, saves the list and then marks the file with `taken_over`, in this order.
   The list names the state of the file that it was made from (its words and its time), and a second list from the same state counts for nothing.
   So a process that ends before the mark, or a second one that is late, takes back nothing that the agent did since.
+  A topic that the new list lacks and does not name as left is no leave for another running process of the session: that one keeps it, and saves it again at its next read.
+  Where that process ends before this read, the saved list has lost the topic for the next start.
   A file that names another session is left alone, and where its words are damaged, all of the row stays.
   The mark takes only the topics out of the file, since `envoy-agent` still needs the rest, and `envoy-agent` drops the mark when it writes the file again.
   Where the listener does not answer, nothing changes, and the session tries again as for each other failure of its opening.

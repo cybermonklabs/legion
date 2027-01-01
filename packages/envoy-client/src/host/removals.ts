@@ -541,7 +541,7 @@ export interface FollowRecords {
 export interface SavedChanges {
   readonly added: FollowLists;
   readonly left: readonly string[];
-  readonly leftAt: ReadonlyMap<string, number>;
+  readonly leftAt: ReadonlyMap<string, number | undefined>;
   readonly since: ReadonlyMap<string, number>;
   readonly dated: readonly string[];
 }

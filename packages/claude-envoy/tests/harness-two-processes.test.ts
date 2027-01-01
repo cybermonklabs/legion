@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test"
+import { writeFileSync } from "node:fs"
+import { join } from "node:path"
 import { FOLLOW_NOT_SAVED } from "@legion/envoy-client/delivery-ledger"
 import {
   mockScheduledFileSystem,
@@ -982,5 +984,118 @@ describe("a topic that one process leaves and the other one is asked for", () =>
       session: SESSION,
       end: { row: false, followed: [false, false] },
     })
+  })
+})
+
+describe("a start after envoy-agent, which saves its whole new list while another process follows a topic", () => {
+  async function startAfterEnvoyAgent(leaving: readonly string[] = []) {
+    const world = await twoProcesses()
+    const { scheduler, stateDirectory, listener, start, kill, first, one, second, pass } = world
+    const { begin, follow, bring, firstNotifier, isOnRow, saved } = world
+    await follow(OTHER_TEAM)
+    kill(second)
+    await scheduler.advance(5_000)
+    const askedFile = join(stateDirectory, "envoy-asked.json")
+    writeFileSync(askedFile, JSON.stringify({ session: SESSION, topics: [], leaving }))
+    const third = start("p3", { offset: 3_000 })
+    const reads = listener.holdNext(
+      ({ process, op }) => process === "p3" && op === "read",
+      "before-apply",
+    )
+    let askedAt = 0
+    return {
+      ...world,
+      ask() {
+        askedAt = first.process.now()
+        return begin(first, "follow-team", () => one.follow([TEAM]))
+      },
+      async reachRow() {
+        const { pending } = await act(scheduler, third, "start", () =>
+          third.start(stateDirectory, SESSION, { notifier: new FakeNotifier(), askedFile }),
+        )
+        await reads.reached
+        return async () => {
+          await scheduler.advance(5_000)
+          reads.release()
+          const three = await scheduler.drive("p3's start", pending, choicesOf("p3", "write"))
+          await scheduler.settle()
+          return three
+        }
+      },
+      async end(three: Awaited<ReturnType<ClaudeProcess["start"]>>) {
+        const storedAt = first.process.now()
+        for (let beat = 0; beat < 2; beat += 1) await pass(HEARTBEAT_MS, first, third)
+        await bring(first, storedAt)
+        const since = saved(SESSION).position?.follows[TEAM]
+        return {
+          row: isOnRow(TEAM),
+          followed: [one, three].map((session) => session.topics().includes(TEAM)),
+          shown: shownBy(firstNotifier) > 0,
+          hasOwnTime: since === askedAt,
+        }
+      },
+    }
+  }
+
+  const STAYS = { row: true, followed: [true, true], shown: true, hasOwnTime: true }
+  const ENDS = { row: false, followed: [false, false], shown: false, hasOwnTime: false }
+
+  test("leaves the topic in both where the other process was asked for it after the start read the saved list", async () => {
+    const { ask, reachRow, end, saved } = await startAfterEnvoyAgent()
+    const answerRow = await reachRow()
+    await (await ask())()
+    const three = await answerRow()
+    expect(saved(SESSION).state?.topics).toEqual([OTHER_TEAM])
+    expect(await end(three)).toEqual(STAYS)
+  })
+
+  test("leaves the topic in both where it was saved before that, and the listener's row does not hold it yet", async () => {
+    const { ask, reachRow, end, listener, saved } = await startAfterEnvoyAgent()
+    const registers = listener.holdNext(
+      ({ process, op }) => process === "p1" && op === "subscribe",
+      "before-apply",
+    )
+    const followed = await ask()
+    await registers.reached
+    expect(saved(SESSION).state?.topics).toEqual([OTHER_TEAM, TEAM])
+    const three = await (await reachRow())()
+    registers.release()
+    await followed()
+    expect(saved(SESSION).state?.topics).toEqual([OTHER_TEAM])
+    expect(await end(three)).toEqual(STAYS)
+  })
+
+  test("leaves the topic in both, with each message since its follow, where the running process has it from one that ended", async () => {
+    const world = await startAfterEnvoyAgent()
+    const { scheduler, first, start, open, kill, pass, reachRow, end, saved, bring } = world
+    const fourth = start("p4", { offset: 4_000 })
+    const four = await open(fourth, new FakeNotifier())
+    const storedAt = fourth.process.now() + 1_000
+    await acted(scheduler, fourth, "follow", () => four.follow([TEAM]))
+    await pass(HEARTBEAT_MS, first)
+    const since = saved(SESSION).position?.follows[TEAM]
+    await acted(scheduler, fourth, "take off the row", () =>
+      fourth.client.unsubscribe({ sessionID: SESSION, topics: [TEAM] }),
+    )
+    kill(fourth)
+    const three = await (await reachRow())()
+    await pass(HEARTBEAT_MS, first)
+    await bring(first, storedAt, "since-the-follow")
+    expect({
+      ...(await end(three)),
+      hasOwnTime: saved(SESSION).position?.follows[TEAM] === since,
+      shown: shownBy(world.firstNotifier, "since-the-follow"),
+    }).toEqual({ ...STAYS, shown: 1 })
+  })
+
+  test.each([
+    ["ends the topic in both where the agent left it there after", true, ENDS],
+    ["leaves the topic in both where the agent left it there before", false, STAYS],
+  ])("%s the other process was asked for it", async (_what, isAskedBefore, ends) => {
+    const { ask, reachRow, end } = await startAfterEnvoyAgent([TEAM])
+    if (isAskedBefore) await (await ask())()
+    const three = await (await reachRow())()
+    if (!isAskedBefore) await (await ask())()
+    expect(await end(three)).toEqual(ends)
   })
 })

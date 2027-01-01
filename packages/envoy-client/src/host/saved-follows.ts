@@ -26,7 +26,7 @@ export interface SavedFollows {
   readonly asked: readonly string[];
   readonly position: ConsumerDeliverySnapshot | undefined;
   readonly addedAt: ReadonlyMap<string, number>;
-  readonly leftAt: ReadonlyMap<string, number>;
+  readonly leftAt: ReadonlyMap<string, number | undefined>;
 }
 
 function setsOf(
@@ -91,13 +91,19 @@ export function withoutEmptyTopics<Saved extends object>(saved: Saved, leftOut: 
   return named;
 }
 
+function leaveTime(change: FollowPayload, topic: string, savedAt: number): number | undefined {
+  if (change.operation === "change" || change.takenFrom === undefined) return savedAt;
+  const forms = topicForms(normalizeSubscriptionTopic(topic));
+  return change.unfollowed?.some((left) => forms.includes(left)) ? savedAt : change.ended?.[topic];
+}
+
 export function savedFollows({ records }: Pick<RecordView, "records">): SavedFollows {
   let sets: FollowSets | undefined;
   let isListed = false;
   let position: ConsumerDeliverySnapshot | undefined;
   const timesAtEnd = new Map<string, number>();
   const addedAt = new Map<string, number>();
-  const leftAt = new Map<string, number>();
+  const leftAt = new Map<string, number | undefined>();
   const takenFrom = new Set<string>();
   for (const { record } of records) {
     if (record?.kind === "follow-change") {
@@ -113,7 +119,7 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
         if (before?.topics.has(topic) !== true) addedAt.set(topic, record.recordedAt);
       }
       for (const topic of before?.topics ?? []) {
-        if (!sets.topics.has(topic)) leftAt.set(topic, record.recordedAt);
+        if (!sets.topics.has(topic)) leftAt.set(topic, leaveTime(change, topic, record.recordedAt));
         const since = timesAtEnd.get(topic) ?? position?.follows[topic];
         if (since !== undefined && !sets.topics.has(topic)) timesAtEnd.set(topic, since);
       }

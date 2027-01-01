@@ -685,6 +685,7 @@ test("a topic has the time of the line that left it last", () => {
   const follow = { operation: "change", added: { topics: [T] }, removed: {} };
   const leave = { operation: "change", added: {}, removed: { topics: [T] } };
   const replace = { operation: "replace", topics: [] };
+  const made = (fields: object = {}) => ({ ...replace, takenFrom: "state", ...fields });
   const leftAt = (...payloads: readonly unknown[]) =>
     savedFollows(
       found(
@@ -709,7 +710,10 @@ test("a topic has the time of the line that left it last", () => {
     leftAt(follow, leave, leave),
     leftAt(follow, leave, follow, leave),
     leftAt(follow, replace),
-  ]).toEqual([undefined, T0 + 1, T0 + 3, T0 + 1]);
+    leftAt(follow, leave, follow, made()),
+    leftAt(follow, made({ unfollowed: [T] })),
+    leftAt(follow, made({ since: {}, ended: { [T]: T0 - HOUR } })),
+  ]).toEqual([undefined, T0 + 1, T0 + 3, T0 + 1, undefined, T0 + 1, T0 - HOUR]);
 });
 
 describe("the names that the agent asked for", () => {

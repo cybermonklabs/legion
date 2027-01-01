@@ -3764,10 +3764,11 @@ function installRelay(
           userTopics.has(topic) &&
           (topicTurns.isFollowedAgain(topic, began) ||
             (topicTurns.ownAskAt(topic) ?? Number.NEGATIVE_INFINITY) >=
-              (leftAt.get(topic) ?? Number.POSITIVE_INFINITY)),
+              (leftAt.get(topic) ?? Number.NEGATIVE_INFINITY)),
       )
-      relay?.unfollow(again)
-      for (const topic of again) {
+      const left = again.filter((topic) => leftAt.get(topic) !== undefined)
+      relay?.unfollow(left)
+      for (const topic of left) {
         relay?.adoptFollows([topic], Math.min(topicTurns.ownAskAt(topic) ?? askedAt, askedAt))
       }
       endFollows(gone.filter((topic) => !again.includes(topic)))
