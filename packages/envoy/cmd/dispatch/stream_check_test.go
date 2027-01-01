@@ -137,15 +137,23 @@ func TestAServerWhoseBusHandshakeHangsServesAfterTheBound(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
 	hold := testnats.StartHandshakeHold(t, url)
-	held := hold.Hold()
+	held, heldAt := hold.Hold(), make(chan time.Time, 1)
+	go func() {
+		<-held
+		heldAt <- time.Now()
+	}()
 	p := checkDispatchStartsWithoutNATS(t, hold.URL())
-	testwait.Receive(t, "the proxy to hold a NATS handshake", held)
+	began := testwait.Receive(t, "the proxy to hold a NATS handshake", heldAt)
 	hold.Release()
 	dialGaveUp := logLine("envoy nats reconnect attempt failed", "name", "dispatch-outbox")
 	p.awaitLoggedLine(t, dialGaveUp)
 	outbox := p.loggedLineAt(t, dialGaveUp)
-	if checked := p.loggedLineAt(t, logLineStarting("dispatch: NATS did not answer at start")); outbox.After(checked) {
-		t.Fatalf("the outbox's first dial gave up %s after the start's stream check: the start waited for the two one after the other", outbox.Sub(checked))
+	checked := p.loggedLineAt(t, logLineStarting("dispatch: NATS did not answer at start"))
+	// The start's own dial and its stream check each take one dial's bound. Side by side with them, the
+	// outbox's dial ends with the check at the latest, give or take a little; after them, it ends one
+	// bound later, which is half of what the two took.
+	if late, took := outbox.Sub(checked), checked.Sub(began); late >= took/4 {
+		t.Fatalf("the outbox's first dial gave up %s after the start's stream check, which ended %s after the first dial began: the start waited for the two one after the other", late, took)
 	}
 }
 
@@ -247,7 +255,7 @@ func TestALostStreamShowsByNameAndItsEventWaitsInTheOutbox(t *testing.T) {
 	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	waitForStreamHealthAndMetric(t, p, []string{}, 0)
 	waitForStreamCheckSettlement(t, database, key, "issue.created")
-	wantBothIssueStreamCopies(t, js, key, issue.id)
+	wantOneIssueStreamCopy(t, js, key, issue.id)
 	waitForStreamCheckSettlement(t, database, key, "subscription.remove_requested")
 }
 
@@ -276,7 +284,7 @@ func TestAnEventAnotherStreamWouldStoreStaysPending(t *testing.T) {
 	testnats.AwaitStreamDeleteCleanups(t)
 	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	waitForStreamCheckSettlement(t, database, key, "issue.created")
-	wantBothIssueStreamCopies(t, js, key, issue.id)
+	wantOneIssueStreamCopy(t, js, key, issue.id)
 }
 
 func streamCheckBus(t *testing.T, url string) (*natsgo.Conn, natsgo.JetStreamContext) {
@@ -365,9 +373,9 @@ func waitForStreamCheckSettlement(t *testing.T, database *store.Store, issue, ki
 	return row
 }
 
-func wantBothIssueStreamCopies(t *testing.T, js natsgo.JetStreamContext, key string, id int64) {
+func wantOneIssueStreamCopy(t *testing.T, js natsgo.JetStreamContext, key string, id int64) {
 	t.Helper()
-	forms := contracts.TopicForms(contracts.LegacyDispatchIssueSubject(key, "issue.created"))
+	want := contracts.DispatchIssueSubject("STOP", key, "issue.created")
 	eventID := fmt.Sprintf("dispatch-%d", id)
 	var got []string
 	for _, msg := range readStreamMessagesFrom(t, js, 0) {
@@ -375,9 +383,7 @@ func wantBothIssueStreamCopies(t *testing.T, js natsgo.JetStreamContext, key str
 			got = append(got, msg.subject)
 		}
 	}
-	slices.Sort(got)
-	slices.Sort(forms)
-	if len(forms) != 2 || !slices.Equal(got, forms) {
-		t.Fatalf("issue event %d stored on %v, want exactly one copy on each issue subject %v", id, got, forms)
+	if !slices.Equal(got, []string{want}) {
+		t.Fatalf("issue event %d stored on %v, want exactly one copy, on %s", id, got, want)
 	}
 }

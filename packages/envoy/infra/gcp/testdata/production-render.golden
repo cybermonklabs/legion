@@ -8386,6 +8386,9 @@
             "transforms": [
               {
                 "acceptsByteString": true
+              },
+              {
+                "acceptsByteString": true
               }
             ],
             "type": "kubernetes:helm.sh/v4:Chart",
@@ -9888,6 +9891,9 @@
             "remote": true,
             "supportsResultReporting": true,
             "transforms": [
+              {
+                "acceptsByteString": true
+              },
               {
                 "acceptsByteString": true
               }
@@ -12262,6 +12268,9 @@
             "remote": true,
             "supportsResultReporting": true,
             "transforms": [
+              {
+                "acceptsByteString": true
+              },
               {
                 "acceptsByteString": true
               }

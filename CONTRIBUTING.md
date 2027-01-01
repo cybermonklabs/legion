@@ -16,6 +16,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   For a change in `packages/contracts`, `packages/envoy-client` or `packages/pi-shared`, which both Oh My Pi plugins bundle, it selects each plugin's `bun_test_schemas_at_import` too.
   A change in `packages/envoy-client` or a package below it also selects the `typecheck` of `packages/claude-envoy`, `packages/pi-envoy`, `packages/pi-legion` and `packages/pi-shared`: each compiles files of envoy-client with compiler options of its own, such as a `lib` without the DOM.
   A change in `scripts/e2e/lib` selects `//packages/envoy-client:typecheck`, which compiles `scripts/e2e/lib/dispatch-log-line.ts` with envoy-client's compiler options and with the files of envoy-client that import it.
+  A change to a `.ts` file directly in `scripts/e2e` selects `//scripts/e2e/lib:typecheck`, which compiles those files.
   For a change to `//packages/contracts:api_documents` or a file of it, from which Bazel builds the documents of Dispatch's API, it also selects the tests of other packages that `API_DOCUMENT_READERS` in that script names: each holds the documents to a list, a shape or a server of its own.
   A change to a Go file other than a test in `packages/envoy/internal/dispatch/api` or a directory below it, or to `packages/envoy/go.mod`, also selects `//packages/envoy/cmd/dispatch:openapi_check` and `//packages/envoy/cmd/dispatch:openapi_hooks_check`, which compare the committed documents of Dispatch's API with a fresh render by the server.
   If a route or an operation goes, it also selects the test that `REMOVED_ROUTE_READERS` in that script names, and each small, non-manual test that holds `//packages/contracts:api_documents` or `//packages/contracts:api_generated` itself or through one rule of its own package.
@@ -108,6 +109,11 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   To repeat a split run, rerun all jobs.
   Results from an earlier attempt cannot complete a later one.
   A rerun of all jobs tests the head merged into the target branch's current tip, unless that merge conflicts or changes `.github/workflows/ci.yaml`, whose first-attempt copy a rerun runs; `prepare-packages` names the merge it tests, and after a `ci.yaml` change it says to push a new head.
+  The `ci` job reads earlier test results in the same run.
+  Fix a failed test before rerunning on the same inputs.
+  If GitHub cancelled the test step or lost its runner, `ci` warns about an incomplete result and still counts any recorded test failures.
+  When a rerun tests a newer merge, `ci` reports removed targets and compares the inputs of the remaining failed tests.
+  If a completed test step lost its result, or a failed test's inputs cannot be checked, `ci` reports `UNKNOWN`.
 
 - A push to a pull request cancels the first attempt of `ci` on the head it replaced, also when the new head conflicts with the base and GitHub starts no run for it.
   A reopen or a ready for review of the same head starts a new first attempt and cancels the older one.

@@ -48,8 +48,8 @@ func openConfiguredStore(ctx context.Context, boot bootConfig, extra ...store.Op
 	return store.Open(ctx, boot.DatabaseURL, append(opts, extra...)...)
 }
 
-func openServerStore(ctx context.Context, boot bootConfig, leaseCallers *store.LeaseCallers, idleSessionEnded func(store.EndedSession)) (*store.Store, error) {
-	database, err := openConfiguredStore(ctx, boot, append(storeOpenOptions(boot), store.WithLeaseCallers(leaseCallers), store.WithDecorator(asof.Decorate),
+func openServerStore(ctx context.Context, boot bootConfig, leaseCallers *store.LeaseCallers, idleSessionEnded func(store.EndedSession), extra ...store.OpenOption) (*store.Store, error) {
+	database, err := openConfiguredStore(ctx, boot, append(append(storeOpenOptions(boot), extra...), store.WithLeaseCallers(leaseCallers), store.WithDecorator(asof.Decorate),
 		store.WithIdleSessionEnded(idleSessionEnded), store.WithIdentity(uuid.New()))...)
 	if err != nil {
 		return nil, err
@@ -74,7 +74,8 @@ func (startup *startupState) openDatabase() {
 	}
 
 	idleSessionEnded := registerIdleSessionMetric(startup.met, slog.Default())
-	database := openStepDatabase(ctx, boot, startup.leaseCallers, idleSessionEnded)
+	acquireWaits := store.WithAcquireWaits(startup.met)
+	database := openStepDatabase(ctx, boot, startup.leaseCallers, idleSessionEnded, acquireWaits)
 	if database == nil {
 		startup.exitBoot()
 	}
