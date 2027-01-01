@@ -186,8 +186,6 @@ func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (Re
 	kept := target
 	switch {
 	case c.throughRoleService:
-		// Dispatch's own refusal of a Legion role stays recorded here too: Dispatch refused the post
-		// before any send, so the role service never sees it (PrepareDeliveryAudience).
 		kept = target.naming(core.Deref(c.read.SessionID))
 		if !target.reachHeld {
 			resolveError = nil

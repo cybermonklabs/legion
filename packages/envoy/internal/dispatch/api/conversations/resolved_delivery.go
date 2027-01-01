@@ -87,10 +87,6 @@ func (s *Server) PrepareDeliveryAudience(ctx context.Context, d ResolvedDelivery
 	if failure := s.loginFailure(ctx, d); failure != "" {
 		return PreparedDelivery{}, SendOutcome{failure: failure}
 	}
-	// The role service takes a post whose target did not resolve, because it keeps what is for a
-	// role nobody holds. It does not take one Dispatch's own checks of a Legion role refused (the
-	// writer rule, or a role that is no Legion role Dispatch holds): that post reaches nobody of the
-	// role, and a read of those checks that did not answer leaves the attempt to the next pass.
 	if target.ResolveError != "" && (!d.throughRoleService || target.reachHeld) {
 		return PreparedDelivery{}, SendOutcome{failure: target.ResolveError}
 	}

@@ -87,9 +87,7 @@ func TestAKeptDeliverysExpirySettlesEveryAttemptItsCopyCarried(t *testing.T) {
 			name     string
 			attempts int
 			keepFor  time.Duration
-			// noticed is the keep time the notice names instead of the copy's own, or "".
-			noticed string
-			// keptFor is the keep time as the error spells it, or "" for an error that names none.
+			noticed  string
 			keptFor  string
 			recorded string
 		}{
@@ -196,7 +194,6 @@ func TestATimedPostsExpirySettlesItsDeliveryFromATakeoversCopy(t *testing.T) {
 
 			passExpiries(t, outbox)
 
-			// The takeover's copy is kept as long as the post's first copy, two hours, and the error names that.
 			failure := keptEndedFailure(role, "two hours")
 			checkKeptDeliverySettledWith(t, rig, subscription, post, role,
 				[]roleAttempt{expiredAttemptWith(carried, failure)}, []roleAttempt{carried}, failure)
@@ -640,8 +637,6 @@ func keptDeliveryEnds(t *testing.T, database *store.Store) map[string]keptDelive
 	return ends
 }
 
-// keptDeliveryKeepTimes is the keep time recorded with the end of each kept delivery's copy, by
-// the copy's envelope: sqlNull for a row that holds none.
 func keptDeliveryKeepTimes(t *testing.T, database *store.Store) map[string]string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `select envelope_id, keep_for from kept_delivery_expiries`)
@@ -673,11 +668,9 @@ func TestAKeptDeliverysNoticeSaysWhetherItsForwardMayHaveReachedAHolder(t *testi
 	for _, kind := range keptDeliveryKinds {
 		role := "kept-delivery-forward-" + kind.post
 		for _, keep := range []struct {
-			name    string
-			keepFor time.Duration
-			// noticed is the keep time the notice names instead of the copy's own, or "".
-			noticed string
-			// keptFor is the keep time as the error spells it, or "" for an error that names none.
+			name     string
+			keepFor  time.Duration
+			noticed  string
 			keptFor  string
 			recorded string
 		}{
@@ -689,10 +682,8 @@ func TestAKeptDeliverysNoticeSaysWhetherItsForwardMayHaveReachedAHolder(t *testi
 				name        string
 				forward     bool
 				cause, mode string
-				// failure is the attempt's error, or "" for the error of a copy no session took in its
-				// keep time (keptFailure).
-				failure string
-				why     string
+				failure     string
+				why         string
 			}{
 				{"the forward may have reached the holder", true, "expired", "",
 					"The listener deferred the message, and its forward to the holder of role:" + role + " was not confirmed. " + contracts.KeptForwardUnconfirmedCause,
@@ -847,11 +838,9 @@ func TestAKeptDeliverysNoticeWithTextPostgreSQLDoesNotStoreHoldsNoLaterNoticeBac
 		deliveryMode := "The listener deferred the message, and the session that is now the holder of role:" + role +
 			" does not advertise the delivery mode aside."
 		for _, tc := range []struct {
-			name                 string
-			keepFor, cause, mode string
-			failure              string
-			// storedCause, storedMode and storedKeepFor are what the copy's kept_delivery_expiries
-			// row holds.
+			name                                   string
+			keepFor, cause, mode                   string
+			failure                                string
 			storedCause, storedMode, storedKeepFor string
 		}{
 			{"its keep time holds a NUL", "2h0m0s\x00", "expired", "",
@@ -1025,9 +1014,6 @@ func TestAnExpiryNoticeWhoseEnvelopeIDOrKeyHoldsTextPostgreSQLDoesNotStoreIsRefu
 	}
 }
 
-// incompressible is n bytes of random text, which PostgreSQL's compression of a long index entry
-// does not shrink (a run of one letter it does), so an index entry that holds it is longer than a
-// btree entry may be: 2704 bytes (SQLSTATE 54000).
 func incompressible(t *testing.T, n int) string {
 	t.Helper()
 	random := make([]byte, n)
@@ -1037,15 +1023,10 @@ func incompressible(t *testing.T, n int) string {
 	return base64.RawURLEncoding.EncodeToString(random)[:n]
 }
 
-// nulAtEnd is text with its last byte made a NUL, so that an identity that holds a NUL keeps the
-// length of the one it forges and stays within its bound (keptEnvelopeIDMaxBytes).
 func nulAtEnd(text string) string {
 	return text[:len(text)-1] + "\x00"
 }
 
-// ageOutCopies purges the stream through the message at through, as the stream's limits remove a
-// copy that has aged out, so the check of a notice's copy (noticedCopy) passes a notice that names
-// one of the copies it removed.
 func ageOutCopies(t *testing.T, rig *roleRig, through uint64) {
 	t.Helper()
 	if err := rig.client.JS().PurgeStream(testnatsstream.NotificationsStream, &natsgo.StreamPurgeRequest{Sequence: through + 1}); err != nil {
@@ -1202,8 +1183,6 @@ func TestAForwardNoticeOfACopyTheStreamNoLongerHoldsWhoseIdentityPostgreSQLCanno
 	}
 }
 
-// randomRole is a role of n bytes of random text, which PostgreSQL's compression of a long index
-// entry does not shrink: a letter, then letters, digits, underscores and hyphens.
 func randomRole(t *testing.T, n int) string {
 	t.Helper()
 	const letters, others = "abcdefghijklmnopqrstuvwxyz", "0123456789_-"
@@ -1238,8 +1217,7 @@ func TestAKeptDeliverysNoticeOfARoleOrSessionAsLongAsTheWireAllowsSettlesItsAtte
 		longestRole := strings.Repeat(kind.post+"-", native.RoleMaxBytes)[:native.RoleMaxBytes]
 		for _, tc := range []struct {
 			name, role string
-			// session is the session a forward notice names, or "" for an expiry notice.
-			session string
+			session    string
 		}{
 			{"an expiry of a role of 513 bytes", randomRole(t, 513), ""},
 			{"an expiry of a role of the longest a role holds", longestRole, ""},
@@ -1296,9 +1274,6 @@ func TestAKeptDeliverysNoticeOfARoleOrSessionAsLongAsTheWireAllowsSettlesItsAtte
 	}
 }
 
-// refusesKeptDeliveryKey checks that PostgreSQL refuses the key of a kept_delivery_expiries row
-// of the copy envelope of post kept for role for an index entry longer than a btree entry holds
-// (SQLSTATE 54000). kept_delivery_forwards has the same key.
 func refusesKeptDeliveryKey(t *testing.T, database *store.Store, envelope, role string, post listenerwire.DispatchPost) {
 	t.Helper()
 	_, err := database.Pool.Exec(context.Background(), `
@@ -1310,8 +1285,6 @@ func refusesKeptDeliveryKey(t *testing.T, database *store.Store, envelope, role 
 	}
 }
 
-// keptRecordRoles is the role column of each row of kept_delivery_forwards where forwarded, and
-// of kept_delivery_expiries otherwise, by the row's envelope id.
 func keptRecordRoles(t *testing.T, database *store.Store, forwarded bool) map[string]string {
 	t.Helper()
 	query := `select envelope_id, role from kept_delivery_expiries`
@@ -1337,8 +1310,6 @@ func keptRecordRoles(t *testing.T, database *store.Store, forwarded bool) map[st
 	return roles
 }
 
-// roleDigest is the role column of the record of a copy kept for role where PostgreSQL refuses the
-// key that holds the whole role, written here apart from the store's.
 func roleDigest(role string) string {
 	sum := sha256.Sum256([]byte(role))
 	return "role-digest." + hex.EncodeToString(sum[:])
@@ -1365,11 +1336,9 @@ func TestAKeptDeliverysNoticeOfARoleOfAnyLengthIsRecordedUnderTheWholeRoleOrItsD
 	for _, kind := range keptDeliveryKinds {
 		for _, notice := range []string{"an expiry notice", "a forward notice"} {
 			for _, length := range []struct {
-				name  string
-				bytes int
-				// itself says the record holds the role as itself, not its digest.
-				itself bool
-				// refused says PostgreSQL refuses a key that holds the whole role.
+				name    string
+				bytes   int
+				itself  bool
 				refused bool
 			}{
 				{"a role of 1025 bytes", 1025, true, false},
@@ -1452,9 +1421,8 @@ func TestAKeptDeliverysNoticeOfARoleOfAnyLengthIsRecordedUnderTheWholeRoleOrItsD
 func TestAKeptDeliverysRecordKeepsItsFirstEndAndForwardUnderTheWholeRoleOrItsDigest(t *testing.T) {
 	ctx := context.Background()
 	for _, tc := range []struct {
-		name  string
-		bytes int
-		// refused says PostgreSQL refuses a key that holds the whole role.
+		name    string
+		bytes   int
 		refused bool
 	}{
 		{"a role whose whole key PostgreSQL takes", 1500, false},
@@ -1560,9 +1528,6 @@ func TestAKeptDeliverysRecordKeepsItsFirstEndAndForwardUnderTheWholeRoleOrItsDig
 	}
 }
 
-// refusesRoleCopyExpiryKey checks that PostgreSQL refuses the key of an outbox_role_copy_expiries
-// row of event eventID's copy kept for role for an index entry longer than a btree entry holds
-// (SQLSTATE 54000).
 func refusesRoleCopyExpiryKey(t *testing.T, database *store.Store, eventID int64, role string) {
 	t.Helper()
 	_, err := database.Pool.Exec(context.Background(), `
@@ -1733,8 +1698,7 @@ func TestAnExpiryNoticeWhoseKeepForIsEmptyOrNullIsWordedWithNoKeepTime(t *testin
 	for _, kind := range keptDeliveryKinds {
 		role := "kept-delivery-empty-keep-" + kind.post
 		for _, tc := range []struct {
-			name string
-			// keepFor is the keep_for the notice's JSON holds, or "" where it holds none.
+			name     string
 			keepFor  string
 			failure  string
 			recorded string

@@ -1952,10 +1952,6 @@ func reportKeptCopyEnd(cfg listenerDeliveryHandlerConfig, judged keptCopyVerdict
 	cfg.logger.Info(report.storedLine, report.attrs...)
 }
 
-// noticedCopyOf is the copy an expiry or forward notice names. Its dedupe key is the key the copy
-// was first kept under: the stored keep key where the copy has one, as a takeover's copy of a post
-// does under a dedupe key of its own (bus.TakenFrameDedupeKey), and else the copy's own key. The
-// outbox finds the copy by that key (laneCopyAt in internal/dispatch/outbox).
 func noticedCopyOf(role string, stored bus.StoredMessage, item contracts.Envelope) bus.NoticedCopy {
 	return bus.NoticedCopy{
 		EventID:       item.EventID,

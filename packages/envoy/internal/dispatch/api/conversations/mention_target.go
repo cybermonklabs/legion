@@ -19,9 +19,7 @@ type ResolvedMention struct {
 	holderEpoch      uint64
 	redirect         *handoffRedirect[ResolvedMention]
 	nobodyHolds      bool
-	// reachHeld carries deliveryTarget.reachHeld: Dispatch's own checks of a Legion role gave this
-	// ResolveError, so no path sends this post to the role.
-	reachHeld bool
+	reachHeld        bool
 	// namesExactly has the attempt name this session, or none, in place of the one it named before.
 	// Without it an attempt keeps the first session it named.
 	namesExactly bool

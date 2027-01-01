@@ -76,10 +76,6 @@ func keptDeliveryFailure(component, role string, keptFor time.Duration, forwardU
 		" in that time."
 }
 
-// keptForWords spells a keep time as KeptDeliveryFailure names it: a whole number of hours in hours
-// ("one hour", "two hours"), any other whole number of minutes in minutes ("90 minutes"). It
-// answers false for a keep time that is no positive whole number of minutes, which it does not
-// round.
 func keptForWords(keptFor time.Duration) (string, bool) {
 	switch {
 	case keptFor <= 0 || keptFor%time.Minute != 0:
@@ -90,8 +86,6 @@ func keptForWords(keptFor time.Duration) (string, bool) {
 	return countInWords(int(keptFor/time.Minute), "minute"), true
 }
 
-// countInWords spells a count of unit as core.CountInWords in internal/dispatch/api/core does, which
-// imports this package: in words up to thirteen, in digits above.
 func countInWords(n int, unit string) string {
 	if n != 1 {
 		unit += "s"

@@ -146,11 +146,9 @@ type Outbox struct {
 	// and writes it.
 	probeBeforeHold bool
 	unended         duty.ReplacedHold
-	// keptStream is the stream's identity as the notice reads last took it, and each notice subject's
-	// own search (readKeptNotices). Only the goroutine that runs the expiry pass reads and writes it.
-	keptStream keptStreamRead
-	unsent     *oldestUnsent
-	backlog    *backlog
+	keptStream      keptStreamRead
+	unsent          *oldestUnsent
+	backlog         *backlog
 	// keptDeliveriesPrunedAt is when the expiry pass last pruned kept_delivery_expiries
 	// (pruneKeptDeliveryRecords), zero before its first prune. Only the goroutine that runs the
 	// pass reads and writes it.

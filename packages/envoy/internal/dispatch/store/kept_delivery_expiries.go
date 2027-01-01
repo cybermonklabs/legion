@@ -24,39 +24,13 @@ type KeptDeliveryCopy struct {
 	PostID     string
 }
 
-// keptDeliveryRoleDigestPrefix begins the role column of a kept_delivery_expiries or
-// kept_delivery_forwards row whose key PostgreSQL refuses to hold with the whole role
-// (keptDeliveryRoleDigest). It holds a '.', which no role that the two tables record holds: the
-// outbox records a notice's role only where roles.Valid takes it (letters, digits, '_' and '-'),
-// and the API reads the role of a role route (model.RoleRoutePattern: letters, digits and '-'). So
-// no row's digest is another row's role.
 const keptDeliveryRoleDigestPrefix = "role-digest."
 
-// keptDeliveryRoleDigest is keptDeliveryRoleDigestPrefix and the hexadecimal SHA-256 of role, 76
-// bytes.
 func keptDeliveryRoleDigest(role string) string {
 	sum := sha256.Sum256([]byte(role))
 	return keptDeliveryRoleDigestPrefix + hex.EncodeToString(sum[:])
 }
 
-// recordUnderKeptDeliveryRole runs write, a write on tx of the kept_delivery_expiries or
-// kept_delivery_forwards row of a copy kept for role, with the row's role column, and answers what
-// write answers. It first writes the whole role, in a savepoint that tx.Begin opens, as the release
-// before this one writes every role. The key of either table holds the role beside the copy's
-// envelope id, its post kind and its post id, in one btree entry. A role holds up to
-// native.RoleMaxBytes, 3,997 bytes, and PostgreSQL refuses an entry longer than 2704 bytes (SQLSTATE
-// 54000), as it refuses the key of a role of more than about 2,630 bytes of random text, which its
-// compression does not shrink. Only on that refusal is the savepoint rolled back and released
-// (RollbackAndRelease) and write run again with the role's digest (keptDeliveryRoleDigest). write
-// writes on tx, not on the savepoint: a transaction of a Pool counts a write to the savepoint that is
-// open, so the rollback takes the refused write out of what tx wrote. The outbox passes over a notice
-// whose envelope id is longer than 32 bytes before its transaction (keptEnvelopeIDMaxBytes in
-// internal/dispatch/outbox), a post kind is comment or message, and a post id is a uuid of 16 bytes,
-// so a key that holds the digest is at most about 150 bytes. So a copy kept for a role whose key
-// PostgreSQL holds has one row, under the whole role, which both releases write and read during a
-// roll, and the first end that either records holds. A copy kept for a longer role, which the release
-// before cannot record at all, has one row, under the digest, since PostgreSQL refuses each write of
-// the whole role's key alike.
 func recordUnderKeptDeliveryRole[T any](ctx context.Context, tx pgx.Tx, role string, write func(role string) (T, error)) (T, error) {
 	var none T
 	savepoint, err := tx.Begin(ctx)
@@ -79,10 +53,6 @@ func recordUnderKeptDeliveryRole[T any](ctx context.Context, tx pgx.Tx, role str
 	return write(keptDeliveryRoleDigest(role))
 }
 
-// keptDeliveryRoleColumns is each role column under which a kept_delivery_expiries or
-// kept_delivery_forwards row of a copy kept for role can stand: the whole role, and its digest
-// (recordUnderKeptDeliveryRole). A read takes the row under the whole role where one stands, and
-// the row under the digest otherwise.
 func keptDeliveryRoleColumns(role string) []string {
 	return []string{role, keptDeliveryRoleDigest(role)}
 }
@@ -93,24 +63,9 @@ func keptDeliveryRoleColumns(role string) []string {
 // value is text PostgreSQL stores, and the outbox and the API word one copy's end the same.
 type KeptDeliveryEnd struct {
 	ForwardUnconfirmed bool
-	// Cause is the cause the expiry notice named (bus.KeptCopyExpiry.Cause): one of listenerwire's
-	// KeptExpiryCause values, listenerwire.ReasonRecipientRefused where the role service's notice
-	// named that final reason (bus.KeptCopyExpiry.FinalReason), "" where the notice named none, or
-	// KeptDeliveryUnknown where it named one this release does not know. RecordKeptDeliveryExpiry
-	// records "" as expired, the end of the copy's keep time, which such a notice means.
-	// ReadKeptDeliveryExpiry reads "" only for a row that an earlier release recorded, which holds
-	// no cause.
-	Cause string
-	// Mode is the delivery mode a delivery_mode notice named, or "" where it named none, or a mode
-	// PostgreSQL does not store.
-	Mode string
-	// KeepFor is how long the listener kept the copy, as time.Duration.String gives it: the keep
-	// time the notice named (bus.KeptCopyExpiry.KeepFor), or 1h0m0s, the listener's default window,
-	// where it named none. It is KeptDeliveryUnknown where the notice named a keep time that
-	// bus.ParseKeepFor does not read. ReadKeptDeliveryExpiry reads "" for a row recorded before
-	// Dispatch recorded keep times, whose keep time is unknown too, and RecordKeptDeliveryExpiry
-	// records "" as no keep time.
-	KeepFor string
+	Cause              string
+	Mode               string
+	KeepFor            string
 }
 
 // KeptDeliveryUnknown is what a kept_delivery_expiries row records for a keep time or a cause that
@@ -170,8 +125,6 @@ func ReadKeptDeliveryExpiry(ctx context.Context, tx pgx.Tx, expiry KeptDeliveryC
 	return end, true, nil
 }
 
-// scanKeptDeliveryEnd reads a row's forward_unconfirmed, cause, delivery_mode and keep_for, each
-// null as "".
 func scanKeptDeliveryEnd(row pgx.Row) (KeptDeliveryEnd, error) {
 	var end KeptDeliveryEnd
 	var cause, mode, keepFor *string

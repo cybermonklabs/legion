@@ -173,11 +173,6 @@ func (s *Server) MentionResolutionFor(
 	if pending.ResolveError != nil {
 		resumed.ResolveError = *pending.ResolveError
 	}
-	// A stored failure carries no mark of why it was given, and Dispatch's own refusals of a Legion
-	// role read like the role's own no-holder answer, so each check is asked again for a role whose
-	// attempt resumes with a failure and no session: an attempt that is resumed after its
-	// resolution was written and its send never recorded would otherwise reach the role service
-	// unmarked.
 	if pending.SessionID == nil && resumed.ResolveError != "" {
 		refused, denied, err := s.resumedRoleRefusal(ctx, writer, target.Target)
 		switch {

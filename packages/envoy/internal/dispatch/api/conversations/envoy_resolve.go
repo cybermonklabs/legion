@@ -83,11 +83,7 @@ type DeliveryTarget struct {
 	holderEpoch                    uint64
 	redirect                       *handoffRedirect[DeliveryTarget]
 	nobodyHolds                    bool
-	// reachHeld marks a resolveError that Dispatch's own checks of a Legion role gave before any
-	// send: the writer may not reach the role's project, the role is no Legion role that Dispatch
-	// holds, or a read one of those checks needs did not answer. Nothing of the post goes to the
-	// role, whichever path sends it (PrepareDeliveryAudience).
-	reachHeld bool
+	reachHeld                      bool
 }
 
 type handoffRedirect[A any] struct {
@@ -148,7 +144,6 @@ func init() {
 	apiasks.ReachAnswersWith(func(s *core.Server) asking.Reach { return answerReach{server: &Server{Server: s}} })
 }
 
-// answerReach is the writer rule of a Legion role for the parties that an answer names.
 type answerReach struct {
 	server *Server
 }
@@ -157,9 +152,6 @@ func (r answerReach) Reached(ctx context.Context, askID string, who model.Actor,
 	return r.server.answerPartiesReached(ctx, who, askID, targets)
 }
 
-// answerPartiesReached drops from named each Legion role whose project this answer's writer does
-// not see. A read it needs that fails drops nobody: the answer names the parties it named, as it
-// did before this rule, rather than taking a fault of one read for a refusal.
 func (s *Server) answerPartiesReached(ctx context.Context, actor model.Actor, askID string, named []string) []string {
 	if len(named) == 0 {
 		return named
@@ -191,8 +183,6 @@ func (s *Server) answerPartiesReached(ctx context.Context, actor model.Actor, as
 	return reached
 }
 
-// pinnedRoleRefusal judges a role target whose attempt already names a session, so a retry asks
-// again what the first send asked: may this writer reach the role's project.
 func (s *Server) pinnedRoleRefusal(ctx context.Context, writer PostWriter, target string) (string, bool, error) {
 	token, ok := strings.CutPrefix(target, "role:")
 	if !ok {
@@ -309,9 +299,6 @@ const listenerAnsweredPrefix = "envoy listener answered: "
 
 const listenerAccountTokenPrefix = "envoy listener account token: "
 
-// storeReadPrefix begins the failure of an attempt that a read of Dispatch's own store did not
-// answer, so nothing is known of the target yet: the next pass asks again
-// (retryableDeliveryFailure).
 const storeReadPrefix = "dispatch store: "
 
 func deliveryErrorText(err error) string {

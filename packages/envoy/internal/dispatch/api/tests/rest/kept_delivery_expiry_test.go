@@ -101,10 +101,8 @@ func TestAKeptDeliverysAttemptSettledAfterTheNoticeOfItsCopyWasReadEndsFailed(t 
 				name                       string
 				recordRole, recordEnvelope string
 				end                        store.KeptDeliveryEnd
-				// beforeKeepTimes clears the recorded keep time, as on a row recorded before Dispatch
-				// recorded keep times.
-				beforeKeepTimes bool
-				want            string
+				beforeKeepTimes            bool
+				want                       string
 			}{
 				{"the outbox has read no notice", "", "", store.KeptDeliveryEnd{}, false, ""},
 				{"the outbox read a notice that names no keep time, which it records as the listener's hour", role, envelope,
@@ -307,12 +305,6 @@ func forwardExpiredKeptAttempt(t *testing.T, deps core.Deps, client *envoybustes
 	})
 }
 
-// expireKeptAttemptThroughTheOutbox stores post's copy on role's kept lane under envelope and the
-// listener's notice that the copy ended, with the keep time and cause notice names, and runs the
-// outbox until its expiry cursor has passed the notice. The outbox records the end in the
-// transaction that settles the attempts the copy carried and moves the cursor, so an attempt queued
-// before the notice is settled once the cursor shows; an attempt still pending is left to the
-// relay's settle. It answers the keep time the copy's end holds after the read, "<null>" for none.
 func expireKeptAttemptThroughTheOutbox(t *testing.T, deps core.Deps, s *api.ServerForTest, client *envoybustest.Client, database *store.Store,
 	post listenerwire.DispatchPost, role, envelope string, notice envoybustest.KeptCopyExpiry,
 ) string {
@@ -350,8 +342,6 @@ func expireKeptAttemptThroughTheOutbox(t *testing.T, deps core.Deps, s *api.Serv
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		// Undelivered is the server's, as Dispatch wires it (api/server.go): the outbox queues through
-		// it the comment for the attempts it settles, which an attempt queued before the notice is.
 		outbox.New(outbox.Deps{
 			Store: deps.Store, Publisher: client, Broker: deps.Events,
 			Listen: deps.Store.Pool.Listener, KeptLanes: client,
@@ -413,10 +403,8 @@ func TestARepeatedNoticeOfAKeptDeliveryIsWordedByItsFirstRecordedEndInEitherOrde
 	keyConflict := "The listener deferred the message, and did not forward it to the holder of role:" + role + ": the Envoy hub already stores a message for another role under its id."
 	unconfirmed := "The listener deferred the message, and its forward to the holder of role:" + role + " was not confirmed. " + contracts.KeptForwardUnconfirmedCause
 	rows := []struct {
-		name  string
-		first store.KeptDeliveryEnd
-		// beforeKeepTimes clears the first end's keep time, as on a row recorded before Dispatch
-		// recorded keep times.
+		name            string
+		first           store.KeptDeliveryEnd
 		beforeKeepTimes bool
 		repeat          envoybustest.KeptCopyExpiry
 		recorded        string
@@ -449,9 +437,6 @@ func TestARepeatedNoticeOfAKeptDeliveryIsWordedByItsFirstRecordedEndInEitherOrde
 				t.Run(kind+", "+order+", "+tc.name, func(t *testing.T) {
 					ctx := context.Background()
 					attempt := testserver.SeedKeptAttempt(t, s, database, issue.Key, kind, "role:"+role)
-					// An envelope id is at most 32 bytes, as the id of every copy Dispatch answers for
-					// (keptEnvelopeIDMaxBytes in internal/dispatch/outbox), or the outbox passes the
-					// notice over.
 					envelope := fmt.Sprintf("kept-repeated-%s-%d-%d", kind, o, i)
 					reported := envelope
 					settle := func() string {
@@ -546,9 +531,7 @@ func TestARepeatedNoticeOfALongRolesKeptDeliveryKeepsTheEndRecordedUnderTheWhole
 	unconfirmed := "The listener deferred the message, and its forward to the holder of role:" + role + " was not confirmed. " + contracts.KeptForwardUnconfirmedCause
 	twoHours := "The listener deferred the message for two hours, and no live session was the holder of role:" + role + " in that time."
 	rows := []struct {
-		name string
-		// first records the copy's first end under the whole role, from $1 to $4: the envelope id,
-		// the role, the post kind and the post id.
+		name     string
 		first    string
 		repeat   envoybustest.KeptCopyExpiry
 		recorded string

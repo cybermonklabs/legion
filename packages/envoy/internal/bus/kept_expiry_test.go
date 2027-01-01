@@ -279,8 +279,6 @@ func TestAnExpiryNoticeTellsAnEmptyOrNullKeepForFromNone(t *testing.T) {
 				tc.name, notice, notice.NamesKeepFor(), tc.keepFor, tc.named)
 		}
 	}
-	// A key repeated in a JSON object is decoded in its last place, so each tail's key of the wrong
-	// type is the one decoded.
 	for _, tail := range []string{`,"attempt":"two"}`, `,"attempt":"two","keep_for":7200}`, `,"keep_for":"2h0m0s","sequence":"three"}`} {
 		var refused KeptCopyExpiry
 		if err := json.Unmarshal([]byte(head+tail), &refused); err == nil {

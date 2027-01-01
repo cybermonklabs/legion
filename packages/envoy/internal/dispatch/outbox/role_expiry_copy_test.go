@@ -297,7 +297,6 @@ func TestANoticeWhoseCopyTheServerCannotReadIsReadAgain(t *testing.T) {
 	for _, lane := range []struct {
 		name    string
 		keepFor time.Duration
-		// keptFor is the keep time the attempt's error names.
 		keptFor string
 	}{
 		{"a default post's copy", 0, "one hour"},

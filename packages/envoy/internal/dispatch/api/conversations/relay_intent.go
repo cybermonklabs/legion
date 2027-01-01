@@ -647,10 +647,6 @@ func keptDeliveryEnded(
 	if mode == "" {
 		mode = intent.Delivery
 	}
-	// The keep time the outbox recorded with the end, as it words its own settle of the copy's
-	// attempts (settleKeptDelivery in internal/dispatch/outbox): unknown for a row recorded before
-	// keep times were, whose error then names none. An earlier try that may have arrived stays the
-	// failure (rolesend.LastingCause).
 	keptFor, _ := bus.ParseKeepFor(end.KeepFor)
 	earlier := rolesend.EarlierCause(intent)
 	told := rolesend.KeptEnd{

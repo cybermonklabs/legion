@@ -181,54 +181,18 @@ func (r *keptStreamRead) refresh(ctx context.Context, reader KeptLaneReader, for
 	return nil
 }
 
-// The bounds on the identities that a notice of a kept copy names. A notice that names a longer
-// one names no copy, role or session that Dispatch answers for, so the outbox passes it over before
-// its transaction (keptIdentityPastItsBound):
-//
-//   - A role holds at most native.RoleMaxBytes, and a session id at most
-//     native.NativeSessionIDMaxBytes, the longer of the two paths' (native.LegacySessionIDMaxBytes).
-//   - keptEnvelopeIDMaxBytes is the longest envelope id of a copy that such a notice names: the 32
-//     hexadecimal digits of id.New, which contracts.MessageEnvelope gives the envelope of each
-//     delivery for a role (rolePostEnvelope in internal/dispatch/api/conversations, and the
-//     listener's publish route, publishMessage in cmd/listener), which is more than the 29 bytes at
-//     most of events.EnvelopeEventID, the envelope id of an outbox event's copy.
-//   - keptDedupeKeyMaxBytes is the longest dedupe key of such a copy: bus.PublishDedupePrefix and
-//     the idempotency key of a comment's mention of a role (model.CommentMentionIdempotencyKey),
-//     <comment id>:role:<role>:<mode>:<attempt>, for a role of native.RoleMaxBytes, a mode of the
-//     longest (steer and aside, 5 bytes) and an attempt of the most digits an int holds (19). The
-//     key of a message's delivery, <message id>:<mode> (model.MessageIdempotencyKey), and that of
-//     an outbox event's copy, its envelope id, are shorter. This bound is above the 2704 bytes of a
-//     btree entry, and may be: no index holds a dedupe key. The settle of a delivery writes none,
-//     and outbox_role_copy_expiries, where the expiry of an outbox event's copy records it, holds
-//     it in no index (TestNoIndexHoldsAKeptNoticesDedupeKey), so a key within the bound is never
-//     refused for its length (SQLSTATE 54000).
-//
-// TestTheBoundsOnAKeptNoticesIdentitiesAreTheLongestEnvoyMints holds both bounds to those mints.
-// The records of a delivery's copy, kept_delivery_expiries and kept_delivery_forwards, hold the
-// whole role, and the role's digest only where PostgreSQL refuses the whole role's key
-// (RecordKeptDeliveryExpiry and RecordKeptDeliveryForward in internal/dispatch/store), so each
-// such record is written for every role within its bound. outbox_role_copy_expiries, the record
-// of an outbox event's copy, keys the whole role, which its re-keep publishes to, and PostgreSQL
-// refuses that key for a role of random text whose entry is longer than 2704 bytes (SQLSTATE
-// 54000). The outbox writes the record of each notice in a savepoint (inKeptNoticeSavepoint), and
-// passes over a notice whose record PostgreSQL refuses so: the event is not kept again for that
-// role, and no attempt of Dispatch's waits on it.
 const (
 	keptEnvelopeIDMaxBytes = 32
 	keptDedupeKeyMaxBytes  = len(bus.PublishDedupePrefix) + len("00000000-0000-0000-0000-000000000000") +
 		len(":role:") + native.RoleMaxBytes + len(":steer") + len(":") + len("9223372036854775807")
 )
 
-// keptIdentity is one identity that a notice of a kept copy names, and the most bytes that any of
-// its kind that Dispatch answers for holds.
 type keptIdentity struct {
 	name  string
 	text  string
 	bound int
 }
 
-// keptIdentityPastItsBound is the refusal of a notice that names an identity longer than its
-// bound, or nil.
 func keptIdentityPastItsBound(identities ...keptIdentity) error {
 	for _, identity := range identities {
 		if len(identity.text) > identity.bound {
@@ -239,17 +203,6 @@ func keptIdentityPastItsBound(identities ...keptIdentity) error {
 	return nil
 }
 
-// inKeptNoticeSavepoint runs record, the writes of the record of a kept-lane notice on tx, in a
-// savepoint that tx.Begin opens. Where PostgreSQL refuses one of them for an index entry longer than
-// a btree entry holds (SQLSTATE 54000, program_limit_exceeded), as it refuses the key of
-// outbox_role_copy_expiries for a role of random text near native.RoleMaxBytes, the savepoint is
-// rolled back and released (store.RollbackAndRelease), which leaves tx open and as it was before
-// record, and the refusal is answered: the caller passes the notice over and moves its cursor past
-// it, so no notice stops the cursor at its record. record writes on tx itself, not on the savepoint,
-// since a write that it queues to the commit (a model.CommitComment) holds tx until then; a
-// transaction of a Pool counts a write to the savepoint that is open, so the rollback takes the
-// refused writes out of what tx wrote. Any other error of record is answered as err, on which the
-// transaction is rolled back and the notice is read again on the next pass.
 func inKeptNoticeSavepoint(ctx context.Context, tx pgx.Tx, record func() error) (refused, err error) {
 	savepoint, err := tx.Begin(ctx)
 	if err != nil {
@@ -304,8 +257,6 @@ func readExpiryNotice(ctx context.Context, reader KeptLaneReader, stored bus.Sto
 	case stored.Subject != bus.KeptExpiredSubject(notice.Role):
 		read.refusal = fmt.Errorf("it was stored on %s, not on role %s's expiry subject", stored.Subject, notice.Role)
 	case !text.Storable(notice.EventID) || !text.Storable(notice.DedupeKey):
-		// PostgreSQL refuses such text (SQLSTATE 22021), so no copy Dispatch recorded has it, and
-		// a write of it would stop the cursor at this notice.
 		read.refusal = fmt.Errorf("its envelope id %q or its dedupe key %q holds text PostgreSQL does not store, which no copy Dispatch answers for has",
 			notice.EventID, notice.DedupeKey)
 	default:
@@ -607,10 +558,6 @@ func settleKeptDelivery(ctx context.Context, deps Deps, tx pgx.Tx, post listener
 	if err := deps.Broker.LockOwners(ctx, tx, attempts.owner); err != nil {
 		return holderWrite{}, false, err
 	}
-	// The settle is worded by the end the row holds after the record, not by the notice: a repeated
-	// notice of the copy changes no cause, mode or keep time the row holds, and the API's settle of
-	// an attempt whose send reports later words it by that row too (keptDeliveryEnded in
-	// internal/dispatch/api), so both errors match.
 	if end, err = recordKeptDeliveryEnd(ctx, tx, post, notice, end); err != nil {
 		return holderWrite{}, false, err
 	}
@@ -663,24 +610,6 @@ func settleKeptDelivery(ctx context.Context, deps Deps, tx pgx.Tx, post listener
 	return written, true, nil
 }
 
-// keptDeliveryEndOf is the end of a copy that notice says, in the one form a kept_delivery_expiries
-// row holds (store.KeptDeliveryEnd). Each value is text PostgreSQL stores, so no notice stops the
-// expiry cursor at its record, and two notices that Dispatch reads alike are recorded alike:
-//
-//   - The keep time is the duration the notice names, as time.Duration.String gives it; 1h0m0s,
-//     the listener's default window (roleholder.KeptRoleWindow), where the notice holds no keep_for
-//     (bus.KeptCopyExpiry.NamesKeepFor); and store.KeptDeliveryUnknown where bus.ParseKeepFor does
-//     not read the keep_for it holds, also an empty one, null, or one that is no string.
-//   - The cause is the one the notice names where it is one the listener sends (listenerwire's
-//     KeptExpiryCause values); recipient_refused (listenerwire.ReasonRecipientRefused) where it
-//     names none and its final_reason, which Envoy's role service writes, is recipient_refused; ""
-//     where it names neither, which store.RecordKeptDeliveryExpiry records as expired; and
-//     store.KeptDeliveryUnknown otherwise, which model.KeptDeliveryFailure and
-//     rolesend.TellKeptEnd word as the end of the copy's keep time, as they word any cause they do
-//     not know.
-//   - The mode is the one the notice names where PostgreSQL stores it, and "" otherwise. The error
-//     of a delivery_mode cause then names the attempt's own delivery mode, as for a notice that
-//     names no mode.
 func keptDeliveryEndOf(notice bus.KeptCopyExpiry) store.KeptDeliveryEnd {
 	end := store.KeptDeliveryEnd{ForwardUnconfirmed: notice.ForwardUnconfirmed, Cause: notice.Cause, Mode: notice.Mode, KeepFor: store.KeptDeliveryUnknown}
 	if keptFor, read := bus.ParseKeepFor(notice.KeepFor); read {
@@ -704,8 +633,6 @@ func keptDeliveryEndOf(notice bus.KeptCopyExpiry) store.KeptDeliveryEnd {
 	return end
 }
 
-// recordKeptDeliveryEnd records end as the end of the copy notice names, and answers the end the
-// row holds after the write (store.RecordKeptDeliveryExpiry).
 func recordKeptDeliveryEnd(ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, notice bus.KeptCopyExpiry, end store.KeptDeliveryEnd) (store.KeptDeliveryEnd, error) {
 	copied := store.KeptDeliveryCopy{EnvelopeID: notice.EventID, Role: notice.Role, PostKind: post.Kind, PostID: post.ID}
 	stored, err := store.RecordKeptDeliveryExpiry(ctx, tx, copied, end)

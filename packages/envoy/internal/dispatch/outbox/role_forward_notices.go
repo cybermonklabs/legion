@@ -59,8 +59,6 @@ func recordKeptForward(ctx context.Context, deps Deps, instance uuid.UUID, store
 	case strings.TrimSpace(notice.Session) == "":
 		refusal = errors.New("it names no session")
 	case !text.Storable(notice.Session) || !text.Storable(notice.EventID):
-		// PostgreSQL refuses such text (SQLSTATE 22021), so no session or copy Dispatch recorded has
-		// it, and a write of it would stop the cursor at this notice.
 		refusal = fmt.Errorf("its session %q or its envelope id %q holds text PostgreSQL does not store", notice.Session, notice.EventID)
 	case stored.Subject != bus.KeptForwardedSubject(notice.Role):
 		refusal = fmt.Errorf("it was stored on %s, not on role %s's forward subject", stored.Subject, notice.Role)

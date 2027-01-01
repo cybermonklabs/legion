@@ -28,14 +28,11 @@ type Asks struct {
 	Events    *events.Broker
 	Origins   text.Origins
 	Server    Server
-	// Reach drops from the parties that an answer names each one that its writer may not reach. Nil
-	// leaves every party that the answer names.
-	Reach Reach
+	Reach     Reach
 }
 
 // Reach is the rule of the parties that the writer of an answer may name.
 type Reach interface {
-	// Reached returns targets without each one that who may not reach from an answer to the ask.
 	Reached(ctx context.Context, askID string, who model.Actor, targets []string) []string
 }
 

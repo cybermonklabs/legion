@@ -120,8 +120,7 @@ func TestANoticeOfALongRoleIsHandledWhereItsRowsFitAndHoldsNoOtherBack(t *testin
 	for _, tc := range []struct {
 		name  string
 		bytes int
-		// fits says the case requires PostgreSQL to take the key of the name's rows.
-		fits bool
+		fits  bool
 	}{
 		{"a name of 2600 bytes", 2600, true},
 		{"a name of 2601 bytes", 2601, true},
@@ -184,9 +183,6 @@ func TestANoticeOfALongRoleIsHandledWhereItsRowsFitAndHoldsNoOtherBack(t *testin
 	}
 }
 
-// roleCopyExpiryKeyRefused says whether PostgreSQL refuses the key of an outbox_role_copy_expiries
-// row of event eventID's copy kept for role for an index entry longer than a btree entry holds
-// (SQLSTATE 54000). It writes the row in a transaction that it rolls back.
 func roleCopyExpiryKeyRefused(t *testing.T, database *store.Store, eventID int64, role string) bool {
 	t.Helper()
 	ctx := context.Background()

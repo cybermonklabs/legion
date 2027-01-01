@@ -58,9 +58,6 @@ func setSendEndsTime(_ testing.TB, deps *Deps, limit time.Duration) {
 	deps.sendEndsTime = limit
 }
 
-// setStepsStandInLineAtOnce takes the give-way (store.TurnLimits.GiveWay) off each step of the
-// server's own work on pool: a step whose lock is busy stands in line for it at once, where
-// otherwise it tries again for up to half of the time its context has left.
 func setStepsStandInLineAtOnce(_ testing.TB, pool *store.Pool) {
 	limits := pool.TurnLimits()
 	limits.GiveWay = -1

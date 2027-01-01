@@ -4,11 +4,8 @@ package store
 
 import "strings"
 
-// keptDeliveryForwardsStamp is the stamp of kept_delivery_forwards, which 20270101184648_kept_delivery_forwards_keys makes
-// with onePlanSettings in its own text.
 const keptDeliveryForwardsStamp = keptDeliveryForwards + "_row_security_stamp()"
 
-// keptDeliveryForwardsKeysMigration is the file that gives kept_delivery_forwards its keys.
 const keptDeliveryForwardsKeysMigration = "20270101184648_kept_delivery_forwards_keys"
 
 const keptDeliveryForwardsKeysHead = `-- 20270101184648_kept_delivery_forwards_keys.up.sql: a row of kept_delivery_forwards takes the keys of its post, as a row

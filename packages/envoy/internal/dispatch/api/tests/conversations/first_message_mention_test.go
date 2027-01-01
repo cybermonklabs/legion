@@ -100,7 +100,6 @@ func TestAnUnheldRoleMentionWhoseKeepEndsWithNoHolderSettlesFailed(t *testing.T)
 	}); err != nil {
 		t.Fatalf("store the expiry notice of the kept copy: %v", err)
 	}
-	// The notice names no keep time, so the copy was kept for the listener's default hour.
 	failure := model.KeptDeliveryFailure(role, time.Hour, false, "", "")
 	testwait.Until(t, "the outbox to settle the mention's attempt failed at its copy's expiry", func() ([]model.CommentDelivery, bool) {
 		settled := testserver.SettledCommentDeliveries(t, database, comment.ID)
