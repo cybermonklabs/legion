@@ -1,8 +1,9 @@
 kind: Changed
 body: |-
   The skill for specs says that a change to a check's text, or to an attribute other than
-  `branches`, ends the pass that the check has. So an agent changes a passed check only where the
-  check has to run again anyway.
+  `branches`, ends each pass that was recorded for the check, but not the pass that CI gives a
+  `ci_check`. So an agent changes a check with a recorded pass only where the check has to run again
+  anyway.
 time: 2027-01-01T20:38:15Z
 custom:
   Issue: INFRA-7172

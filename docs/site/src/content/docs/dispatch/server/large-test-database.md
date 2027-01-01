@@ -52,7 +52,7 @@ Measure with durability on and memory pinned, and record these settings beside e
 With asynchronous commits, the closing vacuum can run before commit WAL is flushed and leave pages without all-visible bits, which changes index-only-scan costs.
 
 Take no row count and no size from a database on which you timed writes, because their rows are still there.
-Restore the database first, or compare the count with one that shares no code with the first.
+Restore the database first, or compare the count with one from a copy on which nobody timed writes.
 
 Give a time from disk as the number of pages that came from the disk and the time for each, because the total alone says nothing of another disk or another size.
 Empty the machine's file cache before the reading as well as PostgreSQL's shared buffers: PostgreSQL counts a page from that cache as read.

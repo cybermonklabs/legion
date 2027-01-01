@@ -13,5 +13,5 @@ Such a test passes wherever its data does not tell the two reads apart, so give 
 
 - **The largest offsets.**
   Ask for the page at the largest offset that the route takes, and at that offset minus the limit plus 1.
-  A statement that adds the limit and the offset in SQL fails at both, because the sum passes the largest `bigint`.
+  Where the route takes offsets up to the largest `bigint`, a statement that adds the limit and the offset in SQL fails at both, because the sum passes it.
   `packages/envoy/internal/dispatch/api/tests/issuelists/priority_page_test.go` asks at both.
