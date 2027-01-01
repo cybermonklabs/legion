@@ -135,7 +135,7 @@ func unstoredRelationshipSources() []unstoredSource {
 	} {
 		values := columnValues{column: "late"}
 		if table == "branch_commits" {
-			values["on_branch"], values["on_default_branch"] = false, false
+			values["on_branch"] = false
 		}
 		if table == "ci_workflow_runs" {
 			values["event"], values["on_default_branch"] = "pull_request", false
@@ -166,7 +166,7 @@ func unstoredRelationshipSources() []unstoredSource {
 		}
 	}
 	for _, source := range []tableRow{group, staging} {
-		repository("branch_commits", "its "+source.table, columnValues{"sha": "built", "on_branch": false, "on_default_branch": false}, source, knownHead)
+		repository("branch_commits", "its "+source.table, columnValues{"sha": "built", "on_branch": false}, source, knownHead)
 		repository("commit_pull_reads", "its "+source.table, columnValues{"sha": "built"}, source, knownHead)
 		for _, column := range []string{"commit_sha", "merge_sha"} {
 			values := columnValues{"commit_sha": "other", "merge_sha": "other"}

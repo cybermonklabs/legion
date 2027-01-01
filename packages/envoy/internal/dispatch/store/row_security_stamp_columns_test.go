@@ -178,6 +178,7 @@ func seedTargetSources(t *testing.T, database *Store) {
 		{"merge_window_repositories", map[string]any{"repo": repo, "default_branch": "main", "base_sha": "tip"}},
 		{"merge_window_merge_groups", map[string]any{"repo": repo, "head_ref": "refs/heads/gh-readonly-queue/main/pr-1-base", "head_sha": "none", "base_sha": "tip"}},
 		{"merge_window_merge_groups", map[string]any{"repo": repo, "head_ref": "refs/heads/gh-readonly-queue/main/pr-2-base", "head_sha": "dave", "base_sha": "tip"}},
+		{"merge_window_merge_groups", map[string]any{"repo": "acme/gadgets", "head_ref": "refs/heads/gh-readonly-queue/dave/pr-1-base", "head_sha": "none", "base_sha": "tip"}},
 		{"merge_bot_stagings", map[string]any{"repo": repo, "members": listed, "commits": []any{}, "sha": "none"}},
 		{"merge_bot_stagings", map[string]any{"repo": repo, "id": movedVersion, "members": listedOther, "commits": []any{}, "ended_at": "2026-01-01T00:00:00Z"}},
 		{"merge_bot_merges", map[string]any{"repo": repo, "layers": listed}},
@@ -230,7 +231,7 @@ const (
 	copiesMissingDeploy = `type = 'deploy.recorded', payload = '{"repo":"acme/widgets","program":"gone","commit":"gone"}'`
 )
 
-const ofUnknownCommit = `head_sha = 'gone'`
+const ofGroupCommit = `head_sha = 'none'`
 
 var stampStates = map[string][]string{
 	"agent_sessions": {`project_key = null`},
@@ -303,11 +304,10 @@ var stampStates = map[string][]string{
 		`from_kind = 'step', from_id = 'stamp-node', ` + namesOtherIssue,
 		`from_kind = 'step', from_id = 'missing-node', to_kind = 'step', to_id = 'missing-target', who = '{"kind":"user","id":"carol"}'`,
 	},
-	"ci_check_runs":         {ofUnknownCommit},
-	"ci_check_suites":       {ofUnknownCommit},
-	"ci_workflow_jobs":      {ofUnknownCommit},
-	"ci_workflow_runs":      {ofUnknownCommit + `, event = 'push', on_default_branch = false`, ofUnknownCommit + `, event = 'pull_request', on_default_branch = true`},
-	"deploys":               {`commit_sha = 'gone'`},
+	"ci_check_runs":         {ofGroupCommit},
+	"ci_check_suites":       {ofGroupCommit},
+	"ci_workflow_jobs":      {ofGroupCommit},
+	"ci_workflow_runs":      {ofGroupCommit + `, event = 'push', on_default_branch = false`, ofGroupCommit + `, event = 'pull_request', on_default_branch = true`},
 	"merge_bot_tree_checks": {`members = '[]'`},
 	"delivery_changes": {
 		`kind = 'pull_request', repo = 'acme/widgets', ref = '1', copied_owner_required = true`,
@@ -315,8 +315,8 @@ var stampStates = map[string][]string{
 		`kind = 'issue_facts', repo = 'SEEDB', ref = 'KEYCASE-1'`,
 	},
 	"delivery_pull_requests":         {`item_words_unread = false`},
-	"delivery_runs":                  {`pr_number = null`, `pr_number = null, head_sha = 'gone', head_branch = 'main', event = 'push'`},
-	"branch_commits":                 {`sha = 'gone', branch = 'main', on_branch = false`, `sha = 'gone', repo = 'acme/gadgets', branch = 'work', on_branch = true`},
+	"delivery_runs":                  {`pr_number = null`, `pr_number = null, head_sha = 'none', head_branch = 'main', event = 'push'`},
+	"branch_commits":                 {`sha = 'none', branch = 'main', on_branch = false`, `sha = 'none', repo = 'acme/gadgets', branch = 'work', on_branch = true`},
 	"merge_window_stack_lending":     {`lower_pr = 0, lender_pr = 0`, `lender_pr = 1, lower_issue = '', lender_issue = ''`},
 	"pull_request_attribution_moves": {`number = 0`, `from_key = '', to_key = ''`},
 	"pull_request_heads":             {`item_words_unread = false`},
@@ -416,17 +416,6 @@ func stampMetadata(t *testing.T, database *Store, table string) (metadata RowSec
 		protection = append(protection, column.Name)
 	}
 	return RowSecurityMetadata{Columns: RowSecurityColumns(RowSecurityClasses, table), ExpectedKeys: expected}, protection
-}
-
-func settlesLandingOf(ctx context.Context, tx pgx.Tx, held string) (bool, error) {
-	var settled bool
-	if err := tx.QueryRow(ctx, `select coalesce(bool_and(case when t.words_unread and exists (
-			select from public.landed_commits mark where mark.repo = t.repo and mark.commit_sha = t.sha
-		) then public.settle_landed_commit(t.repo, t.sha) else false end), false)
-		from public.branch_commits t where`+held).Scan(&settled); err != nil {
-		return false, fmt.Errorf("settle the landing of a commit: %v", err)
-	}
-	return settled, nil
 }
 
 func stampProblems(t *testing.T, database *Store, table string, everyColumn bool) (wrong, unmoved, putBack []string) {
@@ -538,17 +527,6 @@ func stampProblems(t *testing.T, database *Store, table string, everyColumn bool
 							if err != nil {
 								return err
 							}
-							if after.keys != after.want && table == "branch_commits" && column.name == "on_branch" {
-								settled, err := settlesLandingOf(ctx, try, held)
-								if err != nil {
-									return err
-								}
-								if settled {
-									if after, err = read(try, column.name, column.kind, value); err != nil {
-										return err
-									}
-								}
-							}
 							tried[column.name]++
 							moved[column.name] = moved[column.name] || after.want != now.want
 							stood[column.name] = stood[column.name] || after.value != now.value
@@ -627,8 +605,7 @@ var stampPartTests = [stampParts]func(*testing.T){
 // TestEveryWriteThatChangesARowsKeysStampsItInPartOne and the parts after it write one column at a time and compare the
 // row's keys with the expected ones. The checks, the foreign keys and the guards of the comment lists are off, because
 // they judge a whole row and would refuse most of these writes. An UPDATE OF trigger reads the statement and not what
-// another trigger set, so a table with such a trigger has every column written. A commit that a write puts on the default
-// branch stays unread and has a mark, and its keys are compared once that mark is settled.
+// another trigger set, so a table with such a trigger has every column written.
 func TestEveryWriteThatChangesARowsKeysStampsItInPartOne(t *testing.T) {
 	t.Parallel()
 	requireEveryWriteStamps(t, stampPart(0))

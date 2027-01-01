@@ -392,9 +392,8 @@ func markHeadNotStored(err error) error {
 // Every write, applied or refused by the event-time guard, ends the holds of its head commit, in
 // its own transaction: it deletes the commit_pull_reads rows of head.HeadSHA in head.Repo, the
 // repository compared without case (queueEndOfCommitPullReads). The delete comes after the locks
-// ahead of the head (queueLocksAheadOfHead), because a landing holds the lock on the commit while
-// it changes those rows. A refused write costs at most one more ask of GitHub, and a transaction
-// that fails rolls the delete back with the write.
+// ahead of the head (queueLocksAheadOfHead). A refused write costs at most one more ask of GitHub,
+// and a transaction that fails rolls the delete back with the write.
 //
 // A merged pull request's merge commit is recorded as on its base branch, for good, as soon as
 // this row is written: GitHub completing the merge is itself the proof that the branch held
@@ -1187,7 +1186,7 @@ func lockHeadWith(ctx context.Context, tx pgx.Tx, statement, repo string, number
 
 var pullRequestHeadWriteLocks = `
 	with repository_locked as materialized (
-		select pg_advisory_xact_lock_shared(` + store.RepositoryBranchLockKey + `)
+		select pg_advisory_xact_lock_shared(` + repositoryBranchLockKey + `)
 		from (values ($1::text)) named(repo)
 	)
 	select pg_advisory_xact_lock(` + refs.PullRequestHeadLockKey + `)

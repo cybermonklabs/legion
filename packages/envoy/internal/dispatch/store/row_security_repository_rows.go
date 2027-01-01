@@ -93,7 +93,7 @@ func ownRowOfDefaultBranch(name string) string {
 	case "delivery_runs":
 		return "(" + namesDefaultBranch("t.repo", "t.head_branch") + " and " + isRunOfPush("t") + ")"
 	case "branch_commits":
-		return "t.on_default_branch"
+		return "(t.on_branch and " + namesDefaultBranch("t.repo", "t.branch") + ")"
 	}
 	return "false"
 }
@@ -102,12 +102,10 @@ func isRunOfPush(run string) string {
 	return "not starts_with(coalesce(" + run + ".event, 'pull_request'), 'pull_request')"
 }
 
-const defaultBranchProof = "interval '1 hour'"
-
 func defaultBranchOf(repo string) string {
 	return "(select " + RepositoryDefaultBranch + " from (values (" + repo + ")) h(repo) " +
 		strings.ReplaceAll(PullRequestDefaultBranchJoins, "left join ", "left join public.") +
-		" where greatest(r.read_at, b.read_at) > statement_timestamp() - " + defaultBranchProof + ")"
+		" where greatest(r.read_at, b.read_at) > statement_timestamp() - interval '1 hour')"
 }
 
 func namesDefaultBranch(repo, branch string) string {
@@ -134,35 +132,21 @@ func commitsOfStaging(staging string) string {
 func onDefaultBranch(commit string) string {
 	return `(exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = ` + commit + `
 	and ` + runOfDefaultBranch("run_row") + ` offset 0)
-	or exists (select from public.branch_commits held where held.sha = ` + commit + ` and held.repo = lower(t.repo) and held.on_default_branch offset 0)
+	or exists (select from public.branch_commits held where held.sha = ` + commit + ` and held.repo = lower(t.repo) and held.on_branch
+		and ` + namesDefaultBranch("held.repo", "held.branch") + ` offset 0)
 	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.base_sha = nullif(` + commit + `, '')))`
 }
 
 func groupInFront() RowSecurityParent {
 	edge := secondProjectOf(lateRowOf("merge_window_merge_groups", "not "+onDefaultBranch("t.base_sha")+" and p.repo = t.repo and p.head_sha = t.base_sha"))
-	edge.Awaited, edge.Value = "not "+onDefaultBranch("t.base_sha"), "t.base_sha"
+	edge.Value = "t.base_sha"
 	return edge
 }
 
-func commitUnknown(name, commit string, joins from) string {
-	named := []string{ownRowOfDefaultBranch(name), onDefaultBranch(commit)}
-	for _, edge := range joins {
-		named = append(named, "exists (select from public."+edge.Table+" p where "+edge.On+")")
-	}
-	return "not (" + strings.Join(named, " or ") + ")"
-}
-
-func awaitedHeadTargetOf(name, commit string, joins ...RowSecurityParent) RowSecurityParent {
-	edge := headTargetOf(commit, "")
-	edge.Awaited = commitUnknown(name, commit, joins)
-	return edge
-}
-
-func awaitedCommitTargetsOf(name string, commits ...string) from {
+func commitTargetsOf(name string, commits ...string) from {
 	var targets from
 	for _, commit := range commits {
-		joins := joinsOfCommit(name, commit)
-		targets = append(append(targets, awaitedHeadTargetOf(name, commit, joins...)), joins...)
+		targets = append(append(targets, headTargetOf(commit, "")), joinsOfCommit(name, commit)...)
 	}
 	return targets
 }
@@ -193,34 +177,28 @@ func configureRepositoryRows(classes RowSecurityList) {
 		classes[name] = table
 	}
 	inStaging := stagingOf("p.id = t.staging")
-	groupHead := headTargetOf("t.head_sha", "")
-	groupHead.Awaited = queueBranchPullRequest("t.head_ref") + " is null"
 	runTargets := from{inStaging, listedTargetOf(runPullRequests, runsOfPullRequest), runHeadTarget()}
 	for name, targets := range map[string]from{
-		"branch_commits":     awaitedCommitTargetsOf("branch_commits", "t.sha"),
+		"branch_commits":     commitTargetsOf("branch_commits", "t.sha"),
 		"ci_check_map_heads": {headTargetOf("t.commit_sha", "")},
 		"ci_check_maps":      {headTargetOf("t.commit_sha", "")},
-		"commit_holds":       awaitedCommitTargetsOf("commit_holds", "t.commit_sha", "t.merge_sha"),
-		"commit_pull_reads":  awaitedCommitTargetsOf("commit_pull_reads", "t.sha"),
+		"commit_holds":       commitTargetsOf("commit_holds", "t.commit_sha", "t.merge_sha"),
+		"commit_pull_reads":  commitTargetsOf("commit_pull_reads", "t.sha"),
 		"merge_bot_merges":   {inStaging, listedTargetOf(mergePullRequests, arrayLists(mergePullRequests))},
-		"merge_bot_run_causes": append(awaitedCommitTargetsOf("merge_bot_run_causes", "t.group_sha"),
+		"merge_bot_run_causes": append(commitTargetsOf("merge_bot_run_causes", "t.group_sha"),
 			listedTargetOf(causePullRequests, "(t.named @> array[p.number] or "+runsOfPullRequest+")"), runHeadTarget()),
 		"merge_bot_staging_cancels": runTargets,
 		"merge_bot_staging_pushes":  runTargets,
 		"merge_bot_stagings":        {listedTargetOf(stagingPullRequests, arrayLists(stagingPullRequests)), headTargetOf("t.sha", "")},
-		"merge_window_merge_groups": {listedTargetOf(queueBranchNumbers("t.head_ref"), queueBranchPullRequest("t.head_ref")+" = p.number::text"), groupHead, groupInFront()},
+		"merge_window_merge_groups": {listedTargetOf(queueBranchNumbers("t.head_ref"), queueBranchPullRequest("t.head_ref")+" = p.number::text"), headTargetOf("t.head_sha", ""), groupInFront()},
 	} {
 		table := classes[name]
 		table.giveTargets(name, targets)
 		classes[name] = table
 	}
-	runHead := headTargetOf("t.head_sha", "t.pr_number is null")
-	runHead.Awaited = "t.pr_number is null and " + commitUnknown("delivery_runs", "t.head_sha", joinsOfCommit("delivery_runs", "t.head_sha"))
-	runOfDeploy := classes["deploys"].Targets[0]
-	runOfDeploy.On += " and p.head_sha = t.commit_sha and p.words_unread is false"
 	for name, more := range map[string]from{
-		"delivery_runs":                  append(from{runHead}, joinsOfCommit("delivery_runs", "t.head_sha")...),
-		"deploys":                        {awaitedHeadTargetOf("deploys", "t.commit_sha", runOfDeploy)},
+		"delivery_runs":                  append(from{headTargetOf("t.head_sha", "t.pr_number is null")}, joinsOfCommit("delivery_runs", "t.head_sha")...),
+		"deploys":                        {headTargetOf("t.commit_sha", "")},
 		"merge_window_stack_lending":     {itemOf(pullRequestOf("lower_pr")), itemOf(pullRequestOf("lender_pr"))},
 		"pull_request_attribution_moves": {itemOf(pullRequestOf("number"))},
 	} {
@@ -230,11 +208,6 @@ func configureRepositoryRows(classes RowSecurityList) {
 	}
 	for _, name := range ciRows {
 		table := classes[name]
-		for index, edge := range table.Targets {
-			if edge.Table == "pull_request_item_heads" {
-				table.Targets[index].Awaited = commitUnknown(name, "t.head_sha", joinsOfCommit(name, "t.head_sha"))
-			}
-		}
 		table.Targets = append(table.Targets, joinsOfCommit(name, "t.head_sha")...)
 		classes[name] = table
 	}
@@ -325,7 +298,6 @@ var repositoryRowIndexes = []struct{ table, name, on string }{
 	{"delivery_runs", "delivery_runs_pull_request", "(pr_number)"},
 	{"deploys", "deploys_commit", "(commit_sha)"},
 	{"delivery_runs", "delivery_runs_run", "(run_id)"},
-	{"delivery_runs", "delivery_runs_waiting", "(lower(repo), head_branch)\n    where words_unread"},
 	{"merge_bot_merges", "merge_bot_merges_pull_requests", indexedLists(mergePullRequests)},
 	{"merge_bot_run_causes", "merge_bot_run_causes_run", "(run)"},
 	{"merge_bot_run_causes", "merge_bot_run_causes_group_sha", "(group_sha)"},

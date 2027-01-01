@@ -1034,7 +1034,6 @@ var RowSecurityClasses = RowSecurityList{
 	"issue_facts_computed":                 {Class: RowSecurityServer, Holds: "a project", Requests: true},
 	"key_fill_control":                     {Class: RowSecurityServer, Holds: "whether the background key fill is paused, its pace, and how long it is watched", Requests: true, Surface: "content", Activated: true},
 	"key_fills":                            {Class: RowSecurityServer, Holds: "the row that a key fill reached", Requests: true},
-	"landed_commits":                       {Class: RowSecurityServer, Holds: "a repository, and a commit of its default branch whose rows are to be stamped again", Requests: false, Owes: true},
 	"meaning_vectors":                      {Class: RowSecurityServer, Holds: "the vector of an item's text", Requests: true, ClosedLater: "the search by meaning reads it"},
 	"meaning_vectors_default":              {Class: RowSecurityServer, Holds: "the vector of an item's text", Requests: true, PartitionOf: "meaning_vectors", ClosedLater: "the search by meaning reads it"},
 	"meaning_vectors_fill":                 {Class: RowSecurityServer, Holds: "the item that a fill reached", Requests: true, ClosedLater: "the search by meaning reads it"},

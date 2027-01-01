@@ -224,7 +224,6 @@ item_person_mentions link content
 kept_delivery_expiries link content
 key_fill_control server content
 key_fills server content
-landed_commits server repositories
 legion_current project content
 legion_event_cursors project content
 legion_event_parts project content

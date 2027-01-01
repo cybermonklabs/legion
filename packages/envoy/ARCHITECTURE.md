@@ -771,17 +771,13 @@ The three share one module, which pins their dependency versions, and one image;
   Stored claims without a mark count as the claims, so a release that raises `attributiontext.Version` marks every item in its migration.
   PL/pgSQL keeps the plan of a function's first call for the whole session, so the triggers compare the old and the new rows of a statement without a join: a nested loop that suits one row takes minutes for a thousand.
 
-- A stored row that knows only a commit, such as a deploy, a run or a CI check, counts as unread while Dispatch knows neither a pull request of the commit nor that it is on the default branch.
-  A head of the commit opens such rows in its own transaction.
-  A commit that reaches the default branch leaves a mark in `landed_commits`, whether a merge, a push, a comparison with GitHub or a run of that branch says so, and the worker of the item claims stamps the rows again.
-  The name of that branch is the one that `RepositoryDefaultBranch` gives, and it is proof for an hour after Dispatch read it.
-  `branch_commits.on_default_branch` keeps that a commit has landed, so a name that grows old later closes nothing, and the next read of the name marks the commits that came in between.
-  The worker decides a mark under the lock that a write of the name holds alone: neither a commit's record nor the write of the name sees the other while both are open.
-  Every stamp takes a shared lock on its commit before it looks, so the worker tries the same lock first: once it gets it, each write that could not see the landing has ended.
-  It holds that lock until its stamps are committed, so a write that names the commit waits for the landing and cannot come between its rows.
-  A commit whose stamps fail holds up no other: the worker goes on with the next one and tries the failed one again.
+- A stored row that knows only a commit, such as a deploy, a run or a CI check, follows the source rule of its repository until a pull request has the commit.
+  The first head with that commit gives the row its projects in its own transaction.
+  A merge group takes the projects of the groups in front of it, because it holds their pull requests too, and the walk ends at a commit of the default branch.
+  A push to that branch, a run of it or the tip that the merge window read says that a commit is there.
+  The name of the branch is the one that `RepositoryDefaultBranch` gives, and it is proof for an hour after Dispatch read it.
+  A group keeps what it took when the group in front of it lands later: it can hide too much and never too little.
   A merge group stays after it has ended, with the time of its end (`destroyed_at`), because the runs and deploys of its commit take their pull requests from it.
-  Where a write is still open, or holds a row of the commit for longer than 200 ms, it gives everything back and comes again a second later.
 
 - Direct head writes, stored-attribution passes, observed-word head stores, parent credit moves, default-branch corrections and task-plan saves take the shared delivery-evidence lock before repository, head or issue-owner locks.
   A transaction holding the graph lock exclusively already excludes checked admission.

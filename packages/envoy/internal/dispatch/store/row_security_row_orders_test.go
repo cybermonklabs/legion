@@ -136,7 +136,7 @@ func proveCommitRowOrder(t *testing.T, table string, rows [2]string, ordered boo
 	t.Helper()
 	const number = 900
 	ctx := testwait.Context(t)
-	database, commit := openUnknownCommits(t), commitNumber(number)
+	database, commit := openCIRows(t), commitNumber(number)
 	if !ordered {
 		var propagate string
 		if err := database.Pool.QueryRow(ctx, `select pg_get_functiondef('public.pull_request_item_heads_row_security_propagate'::regproc)`).Scan(&propagate); err != nil {

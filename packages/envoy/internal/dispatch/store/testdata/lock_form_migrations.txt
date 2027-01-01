@@ -142,6 +142,4 @@
 20261229080524_other_policies.up.sql
 20261229080759_staging_unknown_names.up.sql
 20261230064514_asks_turn.up.sql
-20261230220005_branch_commits_on_default_branch.up.sql
 20261230220008_repository_observations_closed.up.sql
-20261230220012_landed_commits.up.sql

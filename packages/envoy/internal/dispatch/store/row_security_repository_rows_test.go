@@ -257,7 +257,7 @@ func TestARowFollowsWhatItNamesAlsoWhereThatIsStoredLater(t *testing.T) {
 			"the queue's group on a base that nobody knows",
 			`insert into merge_bot_run_causes (repo, run, attempt, group_sha, at, verdict, named, tests, cancelled) values ('acme/free', 9, 1, 'queued', now(), 'unknown', '{}', '{}', false)`,
 			`insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha) values ('acme/free', 'queued', 'refs/heads/gh-readonly-queue/main/pr-11-base', 'base')`,
-			`merge_bot_run_causes`, "{HIDE} t",
+			`merge_bot_run_causes`, "{HIDE} f",
 		},
 		{
 			"the batch's staging",

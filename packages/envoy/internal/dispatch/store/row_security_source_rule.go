@@ -92,15 +92,7 @@ func (l RowSecurityList) sourceRuleOfRow(name string, read *stampSourceCache) (r
 			unread += " or " + unrecorded
 		}
 		if edge.Awaited != "" {
-			awaited := edge.Awaited
-			if read != nil {
-				for _, known := range table.Targets {
-					if known.Second && !known.Copy && l.gives(known) {
-						awaited = strings.ReplaceAll(awaited, "exists (select from public."+known.Table+" p where "+known.On+")", read.exists(known, ""))
-					}
-				}
-			}
-			unread += " or not " + sourceRuledRow(edge, "", read) + " and (" + awaited + ")"
+			unread += " or not " + sourceRuledRow(edge, "", read) + " and (" + edge.Awaited + ")"
 		}
 	}
 	protected := "not " + some("") + " or " + some("p.source_rule_required") + " or " + unread
