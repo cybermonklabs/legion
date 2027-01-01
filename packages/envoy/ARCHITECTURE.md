@@ -1664,7 +1664,7 @@ The four share one module, which pins their dependency versions, and one image; 
   A client that does not read its answer keeps the room until the write deadline of every answer ends it (`httpanswer.WholeBound`).
   So a handler reads its body to the end before it decodes any of it (`ReadWholeJSON`, `ReadPastForm`, `readUpload`, `ReadBounded`).
 
-- Each fact of a run stands in one place: the run itself in `workflow_task_attempts`, its start with the text in `workflow_run_launches`, the judgement in `workflow_run_reports`, the text of a report in `handoffs`, and the answer that a report got in `workflow_run_report_answers`.
+- Each fact of a run stands in one place: the run itself in `workflow_task_attempts`, its start with the text in `workflow_run_launches`, the judgement in `workflow_run_reports`, the text of a report in `handoffs` (or beside its judgement, for a historical report without a handoff), and the answer that a report got in `workflow_run_report_answers`.
   `workflowstore` creates each of these rows but the handoff, which `api/issues` creates, and each write of them holds the lock of the source issue.
   The kept answer lives as long as the run, not as long as the request key, and it is one row for each key: a receipt with the reply that its sender got, or a refusal.
   `workflow_launch_task_texts`, `workflow_run_report_refusals` and `workflow_run_report_acceptances` are views of these rows for an older build, and no statement of this one names them.

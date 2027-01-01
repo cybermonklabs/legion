@@ -2242,6 +2242,7 @@ What most of the release passes leave, and how some of them fail:
 - No release pass fills `workflow_task_attempt_keys`, and no server of this release reads it or waits for it.
   The issue lists of an earlier release read it, so the triggers on `workflow_task_attempts` still write it.
   If you go back to such a release, its own pass fills in the older attempts, and it starts only while those triggers are `ENABLE ALWAYS`.
+  After a data-only restore, run the `migrate` of that release before its servers start: they wait for that pass, and no server of this release runs it.
 
   On a logical replication publisher, include `workflow_task_attempts` and exclude `workflow_task_attempt_keys` and `workflow_task_attempt_keys_fill`.
   The subscriber's source triggers maintain its own projection, and the `migrate` of an earlier release fills any older attempts on that database.
@@ -2263,6 +2264,14 @@ What most of the release passes leave, and how some of them fail:
   ```
 
   Run `envoy-dispatch migrate` successfully before resuming replication apply and serving.
+
+- `workflow_launch_task_texts`, `workflow_run_report_refusals` and `workflow_run_report_acceptances` are views, and PostgreSQL restores or applies no rows into a view.
+  Restore a data-only backup that holds them as tables at the schema version it was taken from, then migrate the restored database.
+
+  A publication that names its tables one by one loses these three when the publisher migrates, and does not get `workflow_run_report_answers` by itself.
+  Migrate the publisher first, and each subscriber once it has applied everything up to that migration.
+  Then add `workflow_run_report_answers` to the publication, empty it on the subscriber and refresh the subscription, which copies it again.
+  Until then, the subscriber gets no new answers.
 
 - The [key fill](/legion/dispatch/server/backfills/#filling-the-keys-of-stored-rows) is no release pass, but a data-only restore with the triggers on needs it once more.
   Such a restore can store a row before the item whose project the row takes.
