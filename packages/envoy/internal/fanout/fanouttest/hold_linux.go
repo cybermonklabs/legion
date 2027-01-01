@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"runtime"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -40,7 +41,7 @@ func syncCalls() []unix.SockFilter {
 	const load, equal, anyOf, give = unix.BPF_LD | unix.BPF_W | unix.BPF_ABS, unix.BPF_JMP | unix.BPF_JEQ | unix.BPF_K, unix.BPF_JMP | unix.BPF_JSET | unix.BPF_K, unix.BPF_RET | unix.BPF_K
 	return []unix.SockFilter{
 		{Code: load, K: archAt},
-		{Code: equal, K: arch, Jf: 6},
+		{Code: equal, K: arch, Jf: 8},
 		{Code: load, K: numberAt},
 		{Code: equal, K: unix.SYS_FSYNC, Jt: 5},
 		{Code: equal, K: unix.SYS_FDATASYNC, Jt: 4},
@@ -49,6 +50,7 @@ func syncCalls() []unix.SockFilter {
 		{Code: anyOf, K: unix.O_SYNC, Jt: 1},
 		{Code: give, K: unix.SECCOMP_RET_ALLOW},
 		{Code: give, K: unix.SECCOMP_RET_USER_NOTIF},
+		{Code: give, K: unix.SECCOMP_RET_KILL_PROCESS},
 	}
 }
 
@@ -73,10 +75,14 @@ func (h *syncHold) take() error {
 
 type kernelWrites int
 
-func (w kernelWrites) next() (uint64, bool, error) {
-	const aSecond = 1000
+func (w kernelWrites) next(until time.Time) (uint64, bool, error) {
+	var within *unix.Timespec
+	if !until.IsZero() {
+		left := unix.NsecToTimespec(max(0, time.Until(until).Nanoseconds()))
+		within = &left
+	}
 	ready := []unix.PollFd{{Fd: int32(w), Events: unix.POLLIN}}
-	if n, err := unix.Poll(ready, aSecond); errors.Is(err, unix.EINTR) || err == nil && n == 0 {
+	if n, err := unix.Ppoll(ready, within, nil); errors.Is(err, unix.EINTR) || err == nil && n == 0 {
 		return 0, false, nil
 	} else if err != nil {
 		return 0, false, err

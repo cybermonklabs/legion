@@ -24,14 +24,18 @@ type writesOnAClock struct {
 	ran      map[uint64]time.Duration
 }
 
-func (w *writesOnAClock) next() (uint64, bool, error) {
+func (w *writesOnAClock) next(until time.Time) (uint64, bool, error) {
+	var late <-chan time.Time
+	if !until.IsZero() {
+		late = time.After(time.Until(until))
+	}
 	select {
 	case call, more := <-w.asked:
 		if !more {
 			return 0, false, io.EOF
 		}
 		return call, true, nil
-	case <-time.After(time.Second):
+	case <-late:
 		return 0, false, nil
 	}
 }
@@ -70,6 +74,7 @@ func TestAHeldWriteRunsOnceItWaitedAsLongAsItsServerIsSlowedBy(t *testing.T) {
 		ask(3, by)
 		ask(4, 0)
 		ask(5, 0)
+		time.Sleep(2 * by)
 		close(w.asked)
 		<-ended
 		if want := map[uint64]time.Duration{1: 0, 2: by, 3: by/2 + by, 4: by / 2}; !maps.Equal(w.ran, want) || h.failure() != nil {

@@ -162,6 +162,7 @@ func (r *Rig) askEachOf(ctx context.Context, what string, of func(i int) memberA
 			if what == askPorts {
 				ask.Name = r.member(i)
 			}
+			ask.Held = slices.Contains(r.held, r.member(i))
 			errs[i] = r.ask(ctx, i, what, ask, to)
 		})
 	}
@@ -169,18 +170,10 @@ func (r *Rig) askEachOf(ctx context.Context, what string, of func(i int) memberA
 	return errors.Join(errs...)
 }
 
-func (r *Rig) askHeld(ask memberAsk) func(i int) memberAsk {
-	return func(i int) memberAsk {
-		own := ask
-		own.Held = slices.Contains(r.held, r.member(i))
-		return own
-	}
-}
-
 // Slow makes each synced write of the servers that the rig was opened to hold, and each timed write on their
 // disks, wait for by before it starts. It is an error where the machine of one cannot make a write wait.
 func (r *Rig) Slow(ctx context.Context, by time.Duration) error {
-	return r.askEachOf(ctx, askSlow, r.askHeld(memberAsk{Wait: by}), nil)
+	return r.askEach(ctx, askSlow, memberAsk{Wait: by}, nil)
 }
 
 // Start starts three new servers on empty stores and returns once one JetStream meta leader holds the
@@ -225,7 +218,7 @@ func (r *Rig) launch(ctx context.Context) error {
 		r.URLs, r.Monitors = append(r.URLs, "nats://"+at.Client), append(r.Monitors, "http://"+at.Monitor)
 		start.Routes = append(start.Routes, at.Cluster)
 	}
-	if err := r.askEachOf(ctx, askStart, r.askHeld(start), nil); err != nil {
+	if err := r.askEach(ctx, askStart, start, nil); err != nil {
 		return err
 	}
 	for _, ready := range []func(context.Context) error{r.awaitReady, r.awaitRoutes, r.requireSettings, r.awaitPlacement} {
