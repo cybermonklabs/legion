@@ -1,12 +1,12 @@
 import { type RefObject, useLayoutEffect, useRef, useState } from "react";
 
-import { focusLost } from "../../components/focus-place";
+import { ROW_SELECTOR } from "../../features/inbox/inbox-row";
+import { askOptionForKey } from "../../features/inbox/option-digits";
+import { ROW_SNOOZE_SELECTOR } from "../../features/inbox/SnoozeControl";
+import { COPY_REF_SELECTOR } from "../../features/refs/CopyRefButton";
+import { closestMatching } from "../../features/shell/roving";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
-import { COPY_REF_SELECTOR } from "../refs/CopyRefButton";
-import { closestMatching } from "../shell/roving";
-import { ROW_SELECTOR } from "./inbox-row";
-import { askOptionForKey } from "./option-digits";
-import { ROW_SNOOZE_SELECTOR } from "./SnoozeControl";
+import { focusLost } from "../focus-place";
 
 export const PANE_SCROLLER_SELECTOR = '[data-testid="inbox-pane-scroller"]';
 

@@ -32,7 +32,6 @@ readonly bound=50
 readonly past_bound=60
 
 work_dir
-printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 
 issues=()
 cleanup() {
