@@ -3,6 +3,8 @@ import { POD_SESSION_NOT_REGISTERED, SESSION_NAME_NOT_THIS_REGISTRARS } from "./
 
 export const KNOWN_BROKER_REFUSALS: ReadonlySet<string> = new Set([
   "too many token requests; try again later",
+  "Token is not valid or has expired.",
+  "No live pane session registration admits this trade's session for this machine and the key this trade proved: a pane trades only under the session its box's daemon registered for its key.",
 ]);
 
 const PERSON_SLOT =
@@ -44,6 +46,8 @@ const SESSION_RULE =
   "a session name is printable, carries no whitespace, '\\*' or '>', and is at most [0-9]{1,4} bytes";
 const DAEMON_SESSION_RULE =
   "that opens legion-daemon:, which only a Legion daemon's own entry fixes, so no request names one for itself";
+const PERSON_POD_SESSION_RULE =
+  "that opens pod/, which the broker gives a person's pod alone, named for that pod's UID, so no caller states one for itself";
 
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -117,6 +121,12 @@ const POLICY_REFUSAL_PATTERNS: readonly string[] = [
     "the registration of %s names a session %s",
     K8S_ACCOUNT,
     DAEMON_SESSION_RULE
+  ),
+  policy(
+    "sessionInvalid",
+    "the registration of %s names a session %s",
+    K8S_ACCOUNT,
+    PERSON_POD_SESSION_RULE
   ),
   policy(
     "noEntry",
@@ -269,6 +279,7 @@ const POLICY_REFUSAL_PATTERNS: readonly string[] = [
   ),
   policy("sessionInvalid", "%s named a session of %d bytes; %s", IDENTITY, NUMBER, SESSION_RULE),
   policy("sessionInvalid", "%s named a session %s", IDENTITY, DAEMON_SESSION_RULE),
+  policy("sessionInvalid", "%s named a session %s", IDENTITY, PERSON_POD_SESSION_RULE),
   policy("claimMissing", "the subject token carries no %s claim", CLAIM),
   policy("claimMissing", "the subject token's %s claim is not a non-empty string", CLAIM),
   policy("claimMissing", "the subject token's %s claim is not %s", CLAIM, CLAIM_FORM),
@@ -427,7 +438,7 @@ function printableFixedSession(value: string): boolean {
 
 export function isKnownBrokerRefusal(text: string, context: RefusalContext = {}): boolean {
   const hint = brokerHint(text);
-  if (KNOWN_BROKER_REFUSALS.has(hint)) return true;
+  if (KNOWN_BROKER_REFUSALS.has(hint) || LIBRARY_DESCRIPTIONS.includes(hint)) return true;
   for (const pattern of KNOWN_BROKER_REFUSAL_PATTERNS) {
     const matched = pattern.exec(hint);
     if (matched === null || matched[0] !== hint) continue;
