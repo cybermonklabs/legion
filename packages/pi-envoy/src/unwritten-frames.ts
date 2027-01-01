@@ -453,7 +453,7 @@ export class UnwrittenFrames {
         continue;
       }
       try {
-        const isAsked = givesBack && turn.isCommand !== true;
+        const isAsked = givesBack;
         if (isAsked && this.#host.withdraw(messageID, false) === "taken") continue;
         this.releaseTurn(messageID);
       } catch (error) {
