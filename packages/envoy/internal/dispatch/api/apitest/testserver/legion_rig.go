@@ -11,10 +11,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -172,7 +173,7 @@ func (rig *LegionStatusRig) ManagedTree(t *testing.T, shape apitest.TreeShape) a
 	}
 	if shape.Whole {
 		apitest.RequireTaken(t, "the daemon publishes the child's task holder", rig.Credential(t, apitest.LegionDaemonToken).Send(t, http.MethodPut,
-			"/api/v2/issues/"+tree.Child+"/role-holder-session-set", map[string]any{"holders": []core.IssueRoleHolderSetEntryForTest{
+			"/api/v2/issues/"+tree.Child+"/role-holder-session-set", map[string]any{"holders": []legionkit.IssueRoleHolderSetEntryForTest{
 				{Role: "implementer", Session: apitest.TaskHolderOfTheChild, Claim: ClaimTokenOf(tree.Child, "implementer"), WorksStep: true},
 			}}), http.StatusOK)
 		tree.Sibling = rig.Issue(t, nil, tree.Root, "todo")

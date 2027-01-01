@@ -26,7 +26,8 @@ The comparison is off until you set its model group.
 
 4. Dispatch reads the named questions again, since the model can take seconds.
    One that is open again, or that the agent may no longer read, settles nothing.
-   Then it writes the record and answers.
+   When the agent may no longer read the issue or the document that the new question is for, Dispatch answers as it answers the creation of that question, and writes no record.
+   Otherwise it writes the record and answers.
 
 5. The command prints the refusal, or it creates the question.
    Dispatch ends each comparison 15 seconds after it arrived.

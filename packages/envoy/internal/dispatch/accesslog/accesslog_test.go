@@ -725,6 +725,21 @@ func TestALineNamesTheReadShapeItWasGiven(t *testing.T) {
 	}
 }
 
+func TestALineNamesEachRouteOfItsMembersOnceWithItsCount(t *testing.T) {
+	logged := capture(t)
+	Handler("/api/v2/reference-reads", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		var members sync.WaitGroup
+		for range 40 {
+			for _, route := range []string{"GET /api/v2/comments/{id}", "", "GET /api/v1/comments/{id}", "GET /api/v2/comments/{id}"} {
+				members.Go(func() { NoteMemberRoute(r.Context(), route) })
+			}
+		}
+		members.Wait()
+		NoteMemberRoute(Detached(r.Context()), "GET /api/v1/asks/{id}")
+	}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v2/reference-reads", nil))
+	carries(t, line(t, logged), "member_routes=GET /api/v1/comments/{id}=40,GET /api/v2/comments/{id}=80,unmatched=40")
+}
+
 func TestTheInboxFieldsAreWrittenOnlyOnAPersonsSuccessfulRequestThatSetThem(t *testing.T) {
 	const route = "/api/v1/asks/{id}"
 	const build = "/assets/index-inbox.js"
@@ -2063,7 +2078,7 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 	}
 	aborted := append(slices.Clip(every),
 		member{"access_check_ms", number}, member{"access_check_ns", number},
-		member{"read_shape", text}, member{"credential", text}, member{"message_id", text}, member{"envoy_envelope_id", text},
+		member{"read_shape", text}, member{"member_routes", text}, member{"credential", text}, member{"message_id", text}, member{"envoy_envelope_id", text},
 		member{"envoy_stored_at", text}, member{"plugin_receipt_to_accept_ms", number},
 		member{"search_key", text}, member{"search_shape", text}, member{"search_fallback", text},
 		member{"search_degraded", text}, member{"search_embedder_unavailable", text},
@@ -2149,6 +2164,7 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 				NoteCreateSteps(r.Context(), CreateStep{Step: CreateStepRan, MS: &gate},
 					CreateStep{Step: CreateStepRan, MS: &check, AnswerMS: &answer, EmbedMS: &embedding})
 				NoteReadShape(r.Context(), "exclude=artifacts")
+				NoteMemberRoute(r.Context(), "GET /api/v1/comments/{id}")
 				NoteCIHeads(r.Context(), CIHeads{Whole: 1, NotWhole: 2, Unknown: 3, Failed: 4})
 				LogID(r.Context())
 				NoteCut(r.Context(), CutFromAsOf)

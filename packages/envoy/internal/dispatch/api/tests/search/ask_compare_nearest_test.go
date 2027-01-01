@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asks/compare"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -164,7 +165,7 @@ func (w *nearestWorld) place(t *testing.T, ask string, window []float32) {
 }
 
 func nearestTo(ctx context.Context, server *core.Server, sought compare.Sought) ([]string, error) {
-	finder := core.NewNearestAsks(server)
+	finder := searchkit.NewNearestAsks(server)
 	vectors, err := finder.Vectors(ctx, sought)
 	if err != nil {
 		return nil, err
@@ -410,8 +411,8 @@ func TestTheNearestReadWalksNoSharedIndex(t *testing.T) {
 		"a walk of the shared index from a read of the project's own vectors", control, func(tb testing.TB) { walksNone(tb, control) })
 	for name, settings := range map[string][]string{"as the server plans it": nil, "with the walk made cheap": pushed} {
 		t.Run(name, func(t *testing.T) {
-			walksNone(t, explaintest.AnalyzedPlanUnder(t, t.Context(), w.database.Pool, core.NearestAsksSQLForTest, settings,
-				core.NearestAsksArgumentsForTest(w.windows, w.embedder.Identity(), w.sought)...))
+			walksNone(t, explaintest.AnalyzedPlanUnder(t, t.Context(), w.database.Pool, searchkit.NearestAsksSQLForTest, settings,
+				searchkit.NearestAsksArgumentsForTest(w.windows, w.embedder.Identity(), w.sought)...))
 		})
 	}
 }
@@ -460,20 +461,20 @@ func TestTheNearestReadsTakeTurns(t *testing.T) {
 		}()
 		return answer
 	}
-	done, err := core.ServerNearestTurnForTest(server, t.Context())
+	done, err := searchkit.ServerNearestTurnForTest(server, t.Context())
 	if err != nil {
 		t.Fatalf("take a turn that is free: %v", err)
 	}
 
 	late := read()
-	fake.AwaitArmedAt(t, "a read that waits for its turn", start.Add(core.NearestWaitForTest))
-	fake.Advance(core.NearestWaitForTest)
+	fake.AwaitArmedAt(t, "a read that waits for its turn", start.Add(searchkit.NearestWaitForTest))
+	fake.Advance(searchkit.NearestWaitForTest)
 	if got := testwait.Receive(t, "the answer of a read that gets no turn", late); !errors.Is(got.err, compare.ErrBusy) {
-		t.Errorf("a read that got no turn in %s gives %v and %v, want compare.ErrBusy", core.NearestWaitForTest, got.found, got.err)
+		t.Errorf("a read that got no turn in %s gives %v and %v, want compare.ErrBusy", searchkit.NearestWaitForTest, got.found, got.err)
 	}
 
 	next := read()
-	fake.AwaitArmedAt(t, "a second read that waits for its turn", start.Add(2*core.NearestWaitForTest))
+	fake.AwaitArmedAt(t, "a second read that waits for its turn", start.Add(2*searchkit.NearestWaitForTest))
 	done()
 	if got := testwait.Receive(t, "the answer of a read whose turn comes", next); got.err != nil || !slices.Equal(got.found, []string{near}) {
 		t.Errorf("a read whose turn came gives %v and %v, want %s", got.found, got.err, near)
