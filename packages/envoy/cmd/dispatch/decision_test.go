@@ -264,7 +264,7 @@ func TestDecisionModelBootServesLeasedSocketClient(t *testing.T) {
 	}
 	handler, background := routes.New(app, dispatchapp.MountAPI, dispatchroles.All)
 	t.Cleanup(background.Wait)
-	listener, err := background.ListenAgent("")
+	listener, err := background.ListenPlanner("")
 	if err != nil {
 		t.Fatal(err)
 	}

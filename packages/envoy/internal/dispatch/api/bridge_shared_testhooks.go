@@ -50,7 +50,6 @@ type AgentListenerFieldsForTest struct {
 	Closed       chan struct{}
 	Ctx          context.Context
 	DecisionTime time.Duration
-	Plans        bool
 	S            *server
 	Slots        chan struct{}
 }
@@ -164,7 +163,7 @@ var MountedPolicyForTest = mountedPolicy
 var MustV2DecoderForTest = mustV2Decoder
 
 func NewAgentListenerForTest(f AgentListenerFieldsForTest) *core.AgentListener {
-	return &core.AgentListener{Cancel: f.Cancel, Closed: f.Closed, Ctx: f.Ctx, DecisionTime: f.DecisionTime, Plans: f.Plans, S: f.S.Server, Slots: f.Slots}
+	return &core.AgentListener{Cancel: f.Cancel, Closed: f.Closed, Ctx: f.Ctx, DecisionTime: f.DecisionTime, S: f.S.Server, Slots: f.Slots}
 }
 
 func NewCommentRelayForTest(f CommentRelayFieldsForTest) *conversations.CommentRelay {
@@ -439,7 +438,7 @@ func ServerLifetimeForTest(v *server) *context.Context { return &v.Lifetime }
 func ServerListAnswersForTest(v *server) **core.ListAnswerCache { return &v.ListAnswers }
 
 var ServerListenAgentAtItsDirectoryForTest = func(apiMoveServer *server, arg0 string) (*apiMoveCore.AgentListener, error) {
-	return (&apigoing.Server{Server: apiMoveServer.Server}).ListenAgentAtItsDirectory(arg0)
+	return (&apigoing.Server{Server: apiMoveServer.Server}).ListenPlannerAtItsDirectory(arg0)
 }
 
 func ServerLiveKindsForTest(v *server) map[string]core.LiveKind { return v.LiveKinds }

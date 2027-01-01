@@ -399,7 +399,6 @@ func Register(mux RouteMux, lifetime context.Context, deps core.Deps) Background
 func (s *server) background() Background {
 	return Background{
 		Wait:                      s.waitBackground,
-		ListenAgent:               (&apigoing.Server{Server: s.Server}).ListenAgentAtItsDirectory,
 		ListenPlanner:             (&apigoing.Server{Server: s.Server}).ListenPlannerAtItsDirectory,
 		PlansChanges:              s.PlansChanges,
 		ArmExit:                   s.NatsExit.Arm,
@@ -436,8 +435,6 @@ func (s *server) background() Background {
 type Background struct {
 	// Wait is the wait Register describes, for shutdown.
 	Wait func()
-	// ListenAgent binds the private socket the worker supervisor uses.
-	ListenAgent func(runtime string) (*core.AgentListener, error)
 	// ListenPlanner binds the private socket of the agent process that plans the command bar's
 	// runs: its claims carry what planning a run needs, and the server keeps what each run read
 	// (listenPlannerAtItsDirectory).

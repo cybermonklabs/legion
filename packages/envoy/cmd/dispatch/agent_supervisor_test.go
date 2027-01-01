@@ -680,7 +680,7 @@ func TestTheServersAgentSocketIsInADirectoryOnlyThisUserOpens(t *testing.T) {
 	}
 	_, background := routes.New(app, dispatchapp.MountAPI, dispatchroles.All)
 	t.Cleanup(background.Wait)
-	listener, err := background.ListenAgent("")
+	listener, err := background.ListenPlanner("")
 	if err != nil {
 		t.Fatal(err)
 	}

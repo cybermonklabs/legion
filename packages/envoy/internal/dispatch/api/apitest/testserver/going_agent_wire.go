@@ -56,7 +56,7 @@ func (l listenerWire) End(ctx context.Context, request agentwire.EndRequest) err
 func AgentOf(s *api.ServerForTest, ctx context.Context) (*goingagent.Agent, *core.AgentListener) {
 	ctx, cancel := context.WithCancel(ctx)
 	listener := api.NewAgentListenerForTest(api.AgentListenerFieldsForTest{S: s, Ctx: ctx, Cancel: cancel, Closed: make(chan struct{}),
-		Slots: make(chan struct{}, core.GoingCallSlots), Plans: true, DecisionTime: apiMoveGoing.GoingPlannerDecisionTimeForTest})
+		Slots: make(chan struct{}, core.GoingCallSlots), DecisionTime: apiMoveGoing.GoingPlannerDecisionTimeForTest})
 	core.AgentListenerLeaseSlotsForTest(listener).Store(goingagent.RunSlots)
 	agent := &goingagent.Agent{Wire: listenerWire{a: listener}, Log: api.ServerLogForTest(s), Instance: "planner", Catalogue: &s.GoingAPI}
 	agent.Writer, agent.Proser = depsWriter{s}, depsProser{s}

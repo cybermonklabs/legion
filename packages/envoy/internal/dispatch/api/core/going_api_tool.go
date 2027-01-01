@@ -29,15 +29,3 @@ func (a *AgentListener) dispatchToolCall(
 	}
 	return a.plannerRead(ctx, request, caller, call.Target(operation))
 }
-
-func (a *AgentListener) unleasedRead(ctx context.Context, request agentwire.CallRequest, caller ResolvedCaller, path string) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
-	before, err := a.S.ViewerOf(ctx, caller.Actor)
-	if err != nil {
-		return agentwire.CallAnswer{}, a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)
-	}
-	answer := a.serveRead(withGoingReadViewer(ctx, before), caller, path)
-	if refusal := a.keepWorkerRead(ctx, request, caller.Actor, before, path, answer); refusal != nil {
-		return agentwire.CallAnswer{}, refusal
-	}
-	return answer, nil
-}

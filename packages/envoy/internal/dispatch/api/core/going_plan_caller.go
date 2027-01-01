@@ -102,16 +102,7 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 		return agentwire.CallAnswer{}, a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)
 	}
 	defer leave()
-	for {
-		var busy time.Duration
-		answer, refusal := a.tryApprovedRow(ctx, request, admitted, try, &busy)
-		if busy == 0 {
-			return answer, refusal
-		}
-		if err := a.S.Clock().Sleep(ctx, busy); err != nil {
-			return agentwire.CallAnswer{}, a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)
-		}
-	}
+	return a.tryApprovedRow(ctx, request, admitted, try)
 }
 
 type rowsInOrder struct {
@@ -153,7 +144,7 @@ func (o *rowsInOrder) enter(ctx context.Context, run string) (leave func(), err 
 	}, nil
 }
 
-func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.CallRequest, admitted ResolvedCaller, try goingTry, busy *time.Duration) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
+func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.CallRequest, admitted ResolvedCaller, try goingTry) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
 	var none agentwire.CallAnswer
 	denied := func(reason string) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
 		return none, GoingAgentRefusal(apicode.AgentWriteNotApproved, "%s", reason)
@@ -332,7 +323,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 		if worded {
 			guard = a.goingWordsGuard(caller.Actor, request.Run)
 		}
-		return a.carryOutCall(ctx, request, caller, try, plan.Number, resolved, call, backend.Lookups, busy, guard)
+		return a.carryOutCall(ctx, request, caller, try, plan.Number, resolved, call, backend.Lookups, guard)
 	}
 	mutation := &GoingRouteMutation{Item: row.Item, Fields: row.Fields, made: slices.Collect(maps.Values(created))}
 	if row.Issue != "" {
@@ -418,13 +409,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 	}
 	writing, written := goingWriteTime(WithoutAuthTime(writeCtx), try)
 	defer written()
-	answer, code, wait := a.S.ServeGoingWrite(writing, caller, calls[0], mutation)
-	if wait > 0 {
-		if !a.Plans {
-			*busy = wait
-			return none, nil
-		}
-	}
+	answer, code, _ := a.S.ServeGoingWrite(writing, caller, calls[0], mutation)
 	if lostInWrite {
 		return skip(goingRowWordsLost)
 	}

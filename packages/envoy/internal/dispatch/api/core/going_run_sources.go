@@ -16,7 +16,6 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -595,17 +594,6 @@ func (s *Server) projectsOfSessions(ctx context.Context, read goingSources) (goi
 		return nil, fmt.Errorf("read the projects of the listed sessions: %w", err)
 	}
 	return projects, nil
-}
-
-func (a *AgentListener) keepWorkerRead(ctx context.Context, request agentwire.CallRequest, reader model.Actor, before model.Viewer, path string, answer agentwire.CallAnswer) *apirefusal.AgentRefusal {
-	read, mentioned, err := a.readSources(ctx, reader, before, path, answer, nil)
-	if err != nil {
-		return a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)
-	}
-	if refusal := unnamedRefusal(read, path); refusal != nil {
-		return refusal
-	}
-	return a.S.GoingWorkerError(agentwire.CallCall, request.Run, a.keepReadRecord(ctx, request.Run, request.LeaseToken, read, mentioned))
 }
 
 // keepReadRecord adds what the server read for a run to the run's read record.

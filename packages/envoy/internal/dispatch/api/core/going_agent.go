@@ -59,7 +59,6 @@ type AgentListener struct {
 	callTime     time.Duration
 	renewed      atomic.Int64
 	health       atomic.Pointer[agentwire.Health]
-	Plans        bool `json:"-" dispatch:"private"`
 	leases       goingLeases
 	Web          GoingWebReader `json:"-" dispatch:"private"`
 }
@@ -319,14 +318,13 @@ func (a *AgentListener) claimOne(ctx context.Context, instance string) (*agentwi
 	for _, step := range run.History {
 		claimed.History = append(claimed.History, agentwire.SavedStep{Step: step.Number, Kind: step.Kind})
 	}
-	if a.Plans && len(rows) != 0 {
+	if len(rows) != 0 {
 		last, err := goingrun.ReleaseUnfinishedEnds(ctx, a.S.Deps.Store.Pool, run.ID)
 		if err != nil {
 			return nil, a.finishRefusedClaim(ctx, run, a.S.GoingAgentFailed(agentwire.CallClaim, err))
 		}
 		claimed.LastClaim = last
-	}
-	if a.Plans && len(rows) == 0 {
+	} else {
 		lease, err := a.planningContext(ctx, run, caller, claimed)
 		if err != nil {
 			return nil, a.finishRefusedClaim(ctx, run, a.S.GoingAgentFailed(agentwire.CallClaim, err))
@@ -391,7 +389,7 @@ func (a *AgentListener) step(ctx context.Context, req agentwire.StepRequest) (ag
 		return agentwire.StepAnswer{}, GoingAgentRefusal(apicode.AgentBadRequest, "a step needs a positive number, a kind, a JSON body and valid frames")
 	}
 	serverBody := false
-	if req.Kind == agentwire.StepModel && a.Plans {
+	if req.Kind == agentwire.StepModel {
 		if lease := a.leases.of(req.Run, req.LeaseToken); lease != nil {
 			if err := lease.sources.passOnFrames(req.Frames...); err != nil {
 				return agentwire.StepAnswer{}, a.S.GoingWorkerError(agentwire.CallStep, req.Run, err)

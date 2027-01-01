@@ -21,15 +21,7 @@ const (
 	goingPlannerDecisionTime = 10 * time.Second
 )
 
-func (s *Server) ListenAgentAtItsDirectory(runtime string) (*core.AgentListener, error) {
-	return s.listenAgentAt(runtime, false)
-}
-
 func (s *Server) ListenPlannerAtItsDirectory(runtime string) (*core.AgentListener, error) {
-	return s.listenAgentAt(runtime, true)
-}
-
-func (s *Server) listenAgentAt(runtime string, plans bool) (*core.AgentListener, error) {
 	if runtime == "" {
 		runtime = os.TempDir()
 	}
@@ -46,11 +38,8 @@ func (s *Server) listenAgentAt(runtime string, plans bool) (*core.AgentListener,
 	_, _ = rand.Read(secret)
 	ctx, cancel := context.WithCancel(context.WithoutCancel(s.Lifetime))
 	a := &core.AgentListener{S: s.Server, Dir: dir, Listener: listener, SecretForAPI: secret, Ctx: ctx,
-		Cancel: cancel, Closed: make(chan struct{}), Slots: make(chan struct{}, goingCallSlots), Plans: plans,
-		Web: core.NewGoingWebReader()}
-	if plans {
-		a.DecisionTime = goingPlannerDecisionTime
-	}
+		Cancel: cancel, Closed: make(chan struct{}), Slots: make(chan struct{}, goingCallSlots),
+		DecisionTime: goingPlannerDecisionTime, Web: core.NewGoingWebReader()}
 	go a.Accept()
 	return a, nil
 }

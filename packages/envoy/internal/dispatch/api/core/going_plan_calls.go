@@ -85,13 +85,14 @@ func goingCallRequestKey(run string, plan int, row goingplan.Row) string {
 	return fmt.Sprintf("going.%s.%d.%d.%s", run, plan, row.Number, hex.EncodeToString(digest[:8]))
 }
 
-func (s *Server) ServeGoingCall(ctx context.Context, caller ResolvedCaller, call goingplan.Call, key string, atCommit store.BeforeCommit) (agentwire.CallAnswer, apicode.Code, time.Duration) {
+func (s *Server) ServeGoingCall(ctx context.Context, caller ResolvedCaller, call goingplan.Call, key string, atCommit store.BeforeCommit) (agentwire.CallAnswer, apicode.Code) {
 	ctx = context.WithValue(ctx, goingCallKey{}, true)
 	header := http.Header{}
 	if call.Keyed {
 		header.Set(contracts.IdempotencyKeyHeader, key)
 	}
-	return s.sendGoingWrite(ctx, caller, call, header, atCommit)
+	answer, code, _ := s.serveGoingWrite(ctx, caller, call, header, atCommit)
+	return answer, code
 }
 
 const (
@@ -209,7 +210,6 @@ func (a *AgentListener) carryOutCall(
 	row goingplan.Row,
 	call goingplan.Call,
 	lookups goingplan.Lookups,
-	busy *time.Duration,
 	guard *goingWordsGuard,
 ) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
 	var none agentwire.CallAnswer
@@ -223,7 +223,7 @@ func (a *AgentListener) carryOutCall(
 	if guard != nil {
 		serving = store.WithBeforeCommit(ctx, guard.check)
 	}
-	answer, code, wait := a.S.ServeGoingCall(serving, caller, call, goingCallRequestKey(request.Run, plan, row), a.S.goingApprovalAtCommit(request.Run, plan, caller.Actor.ID))
+	answer, code := a.S.ServeGoingCall(serving, caller, call, goingCallRequestKey(request.Run, plan, row), a.S.goingApprovalAtCommit(request.Run, plan, caller.Actor.ID))
 	if guard != nil && guard.lost.Load() {
 		if guard.passed.Load() {
 			return a.finishUnknownCall(ctx, request, landing)
@@ -238,15 +238,6 @@ func (a *AgentListener) carryOutCall(
 			return none, a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)
 		}
 		return none, GoingAgentRefusal(apicode.AgentRowSkipped, "%s", goingRowWordsLost)
-	}
-	if wait > 0 && !a.Plans {
-		if !call.Keyed {
-			if err := a.markGoingCall(ctx, request, plan, row.Number, goingplan.ReturnSent); err != nil {
-				return none, a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)
-			}
-		}
-		*busy = wait
-		return none, nil
 	}
 	named := !code.IsZero() && code != apicode.InternalError
 	retry := func(agentCode apicode.Code, message string) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {

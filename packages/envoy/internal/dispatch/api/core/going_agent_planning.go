@@ -218,21 +218,14 @@ func (a *AgentListener) watchReader(ctx context.Context, run, token string, sour
 
 func (a *AgentListener) plannerRead(ctx context.Context, request agentwire.CallRequest, caller ResolvedCaller, path string) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
 	lease := a.leases.of(request.Run, request.LeaseToken)
-	var origin searchorigin.Origin
-	var err error
-	if lease != nil {
-		origin = lease.origin
-	} else if origin, err = goingrun.OriginOf(ctx, a.S.Deps.Store.Pool, request.Run); err != nil {
-		return agentwire.CallAnswer{}, a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)
-	}
 	if lease == nil {
-		return a.unleasedRead(searchorigin.WithAnswerer(ctx, origin), request, caller, path)
+		return agentwire.CallAnswer{}, goingStaleLease(request.Run)
 	}
 	before, err := a.S.ViewerOf(ctx, caller.Actor)
 	if err != nil {
 		return agentwire.CallAnswer{}, a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)
 	}
-	answer := a.serveRead(withGoingReadViewer(searchorigin.WithAnswerer(ctx, origin), before), caller, path)
+	answer := a.serveRead(withGoingReadViewer(searchorigin.WithAnswerer(ctx, lease.origin), before), caller, path)
 	read, mentioned, err := a.readSources(ctx, caller.Actor, before, path, answer, lease.sources.offer)
 	if err != nil {
 		return agentwire.CallAnswer{}, a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)
