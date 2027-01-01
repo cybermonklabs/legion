@@ -255,9 +255,6 @@ func TestTheStartOfAnOhMyPiRunOfTheNewWayOrdersOhMyPiItself(t *testing.T) {
 		t.Errorf("the start keeps its conversation in %q, from the file %q: only in the sessions database does the launcher read it",
 			env[ompsessions.StorageVariable], env[ompsessions.DSNFileVariable])
 	}
-	if value, set := env[runtime.SessionExclusiveVariable]; set {
-		t.Errorf("the start has %s=%s, and no session name for it", runtime.SessionExclusiveVariable, value)
-	}
 	if start.ResumeFile != "" || start.ResumeSession != "" || start.ResumeSessionID != "" || start.AgentExecutable != "" {
 		t.Errorf("the start names a session of the old way: %+v", start)
 	}
@@ -317,8 +314,13 @@ func TestAnOhMyPiRunOfTheNewWayGoesOnWithTheConversationOfItsClaim(t *testing.T)
 		t.Run(name, func(t *testing.T) {
 			spec := ohMyPiAgentSpec(t)
 			tc.resume(&spec)
-			if start := launcherCommand(launchOf(t, r, spec), r); start.Agent == nil || start.Agent.Conversation != tc.want {
+			start := launcherCommand(launchOf(t, r, spec), r)
+			if start.Agent == nil || start.Agent.Conversation != tc.want {
 				t.Errorf("the order is %+v, want the conversation %q", start.Agent, tc.want)
+			}
+			if got := startEnv(start)[runtime.SessionExclusiveVariable]; got != runtime.SessionExclusiveValue {
+				t.Errorf("the start has %s=%q, want %q: without it, an Oh My Pi that loses its conversation to another process goes on under a new ID, which nobody reads",
+					runtime.SessionExclusiveVariable, got, runtime.SessionExclusiveValue)
 			}
 		})
 	}

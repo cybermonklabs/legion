@@ -1347,7 +1347,8 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 		}
 		add(runtime.CodexWorkDirectoryVariable, l.codex.work)
 	}
-	if l.runsOMPBridge() && (l.resumesOMP() || l.omp.session != "") {
+	// Over ACP also for a new conversation: the launcher reads it by the ID that Oh My Pi gives it, so it must keep that ID.
+	if l.runsOMP() && (l.spec.AgentProgram != "" || l.resumesOMP() || l.omp.session != "") {
 		add(runtime.SessionExclusiveVariable, runtime.SessionExclusiveValue)
 	}
 	return env

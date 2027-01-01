@@ -42,7 +42,7 @@ Nothing else about the resume's path changes: the daemon already relaunches a de
 
 When an Oh My Pi resume finds another live process holding the session lease, it waits up to 35 seconds for the lease to become available.
 Every Oh My Pi launch that resumes a recorded session carries `OMP_SESSION_EXCLUSIVE=1`.
-A sandbox also sets it when the daemon assigns the ID for a fresh Oh My Pi session.
+A sandbox also sets it when the daemon assigns the ID for a fresh Oh My Pi session, and on each start of Oh My Pi over the Agent Client Protocol (`acp_roles`).
 The variable goes in the generation's start command, or in a `-e` pair for a tmux pane.
 With the variable set, Oh My Pi exits if the lease stays held at resume, if it loses its lease, or if another writer replaces its transcript.
 Once a role has registered its session, the supervisor can relaunch it with the recorded ID.
