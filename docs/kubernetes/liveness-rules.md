@@ -143,6 +143,17 @@ That role's next generation runs in the same issue pod, unless that pod is gone 
 Its Secret is `<sandbox>-<role>-boot`, holding its launcher token and gh bundle.
 The issue's release, close or pod replacement deletes the issue pod.
 
+A call that never ends leaves the agent alive by these rules, so for a role in `acp_roles` the launcher limits each call.
+The limits are `tool_call_limit_seconds` (1 hour), `wait_call_limit_seconds` (4 hours, for a call that waits for a subagent or a job) and `model_call_limit_seconds` (2 hours without an open tool call and without anything new from the model).
+A tool call with a longer time limit of its own gets that limit and five minutes more.
+At the limit the launcher cancels the turn as a person's stop does, and then starts one new turn in the same conversation, which names the call and the other calls that had no answer.
+An agent program that does not end the turn is ended, and the next generation starts that turn.
+A person's stop counts more: no new turn follows it.
+The launcher does this by itself, so it also works while the daemon is down.
+The end of the cancelled turn names the call, and for an agent other than the architect the daemon then queues one `message-refused` notice for the issue's architect.
+Nobody is told of a call of the architect or of the controller.
+An agent that runs already gets changed limits with its next start.
+
 A role that dies mid-task, a phase worker or an architect, is relaunched by the daemon itself.
 It starts again as the same agent one generation later, on the session it recorded.
 Its process dies when it exits, when the `roles` container ends, or when the pod is deleted.

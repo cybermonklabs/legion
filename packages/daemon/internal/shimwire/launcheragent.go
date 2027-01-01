@@ -22,9 +22,6 @@ const (
 	TypeLauncherSavedReport       = "launcher_saved_report"
 	TypeLauncherSavedReportAnswer = "launcher_saved_report_answer"
 
-	TypeLauncherMayGoOn       = "launcher_may_go_on"
-	TypeLauncherMayGoOnAnswer = "launcher_may_go_on_answer"
-
 	TypeLauncherCancelTurn       = "launcher_cancel_turn"
 	TypeLauncherCancelTurnAnswer = "launcher_cancel_turn_answer"
 	TypeLauncherCompact          = "launcher_compact"
@@ -38,12 +35,11 @@ const (
 	AgentProgramCodex      = "codex"
 )
 
-// The orders that LauncherHello.Orders names: LauncherCancelTurn, LauncherCompact, and a
-// LauncherCancelTurn that has a Call.
+// The orders of the controller, as LauncherHello.Orders names them: LauncherCancelTurn and
+// LauncherCompact.
 const (
 	LauncherOrderCancelTurn = "cancel-turn"
 	LauncherOrderCompact    = "compact"
-	LauncherOrderCancelCall = "cancel-call"
 )
 
 // LauncherExitConversationUnknown is the code of a run whose program did not know the conversation of
@@ -64,7 +60,7 @@ const LauncherExitConversationUnknown = -4
 // Beside are the commands of programs that run beside the agent and join it as ACP clients (package
 // legionacp). They run outside the role's namespaces, start again when they end, and end with the run.
 //
-// CallLimits says when a call of the agent is overdue. The launcher then names it in LauncherAgent.
+// CallLimits says when the launcher cancels a turn because of a call in it that has not ended.
 type LauncherAgentOrder struct {
 	Program        string               `json:"program"`
 	Issue          string               `json:"issue,omitempty"`
@@ -85,7 +81,7 @@ type LauncherAgentOrder struct {
 }
 
 // LauncherCallLimits is how long a tool call, a tool call that waits for a subagent or a job, and a call
-// of the model may take. A call without a limit is never overdue.
+// of the model may take. A kind of call without a limit is never cancelled.
 type LauncherCallLimits struct {
 	ToolSeconds  int `json:"toolSeconds,omitempty"`
 	WaitSeconds  int `json:"waitSeconds,omitempty"`
@@ -104,26 +100,21 @@ type LauncherToolServer struct {
 // WantsTask says that the agent's last question for a task that went to the daemon got no may-start. The
 // daemon then tells it again when a task waits, also a task whose text it read before. A launcher from
 // before this field leaves it out, and that says the same as false: no question is open.
-//
-// Overdue is the call of the open turn that has lasted longer than its limit. It is empty again when
-// the call ends.
 type LauncherAgent struct {
-	Session      string               `json:"session"`
-	Conversation string               `json:"conversation"`
-	Turn         string               `json:"turn,omitempty"`
-	WantsTask    bool                 `json:"wantsTask,omitempty"`
-	Overdue      *LauncherOverdueCall `json:"overdue,omitempty"`
+	Session      string `json:"session"`
+	Conversation string `json:"conversation"`
+	Turn         string `json:"turn,omitempty"`
+	WantsTask    bool   `json:"wantsTask,omitempty"`
 
 	Unsaved *LauncherUnsaved `json:"unsaved,omitempty"`
 }
 
-// LauncherModelCall is the ID and the name of a LauncherOverdueCall that is a call of the model.
+// LauncherModelCall is the name of a LauncherOverdueCall that is a call of the model.
 const LauncherModelCall = "model"
 
+// LauncherOverdueCall has no title of the call, which can be a whole command line.
 type LauncherOverdueCall struct {
-	ID           string    `json:"id"`
 	Name         string    `json:"name"`
-	Title        string    `json:"title,omitempty"`
 	Since        time.Time `json:"since"`
 	LimitSeconds int       `json:"limitSeconds"`
 }
@@ -173,7 +164,8 @@ type LauncherTurnEnded struct {
 // the agent had, and Saved has the keys of the reports and waits that it saved in the turn. NextTry is
 // when the launcher tries again by itself, which it does only after a failed turn that saved nothing.
 // LastTry says that a failed turn that saved nothing used up the launcher's new tries after a model
-// error: the launcher does not try again by itself.
+// error: the launcher does not try again by itself. Overdue is the call for which the launcher cancelled
+// the turn. It starts a new turn that names the call.
 type LauncherTurnEnd struct {
 	Turn    string                 `json:"turn"`
 	Number  uint64                 `json:"number"`
@@ -186,6 +178,7 @@ type LauncherTurnEnd struct {
 	Error   *LauncherTurnError     `json:"error,omitempty"`
 	NextTry time.Time              `json:"nextTry,omitzero"`
 	LastTry bool                   `json:"lastTry,omitempty"`
+	Overdue *LauncherOverdueCall   `json:"overdue,omitempty"`
 }
 
 // LauncherTurnError is why a turn failed. Code is empty when the agent program names none.
@@ -289,41 +282,17 @@ type LauncherSavedReportAnswer struct {
 	Error  string `json:"error,omitempty"`
 }
 
-// LauncherMayGoOn asks whether the agent may go on after Order cancelled Turn for its overdue Call. The
-// launcher starts no new turn for the cancelled one before the answer.
-type LauncherMayGoOn struct {
-	ID         string              `json:"id"`
-	Generation uint64              `json:"generation"`
-	Session    string              `json:"session"`
-	Turn       string              `json:"turn"`
-	Order      string              `json:"order"`
-	Call       LauncherOverdueCall `json:"call"`
-}
-
-// LauncherMayGoOnAnswer has one of its three fields. Refusal says why the agent may not go on. After an
-// Error the launcher asks again.
-type LauncherMayGoOnAnswer struct {
-	ID      string `json:"id"`
-	GoOn    bool   `json:"goOn,omitempty"`
-	Refusal string `json:"refusal,omitempty"`
-	Error   string `json:"error,omitempty"`
-}
-
 // LauncherCancelTurn orders the end of Turn, the open turn that the controller saw, and of no other.
 // The end of the turn comes as a LauncherTurnEnded with the reason stopped.
-//
-// With a Call it orders the end of Turn only while this call of it is overdue. The turn then ends as
-// interrupted, and the launcher asks with a LauncherMayGoOn whether the agent goes on.
 type LauncherCancelTurn struct {
 	ID         string `json:"id"`
 	Generation uint64 `json:"generation"`
 	Session    string `json:"session"`
 	Turn       string `json:"turn"`
-	Call       string `json:"call,omitempty"`
 }
 
-// LauncherCancelTurnAnswer has either Cancelled or an Error. Cancelled is false when the turn, or the
-// call of the order, had ended already.
+// LauncherCancelTurnAnswer has either Cancelled or an Error. Cancelled is false when the turn had ended
+// already.
 type LauncherCancelTurnAnswer struct {
 	ID        string              `json:"id"`
 	Cancelled *bool               `json:"cancelled,omitempty"`
@@ -364,19 +333,6 @@ const (
 	OrderBusy     LauncherOrderErrorCode = "busy"
 	OrderNotKnown LauncherOrderErrorCode = "not-known"
 )
-
-func (LauncherMayGoOn) FrameType() string       { return TypeLauncherMayGoOn }
-func (LauncherMayGoOnAnswer) FrameType() string { return TypeLauncherMayGoOnAnswer }
-
-func (f LauncherMayGoOn) MarshalJSON() ([]byte, error) {
-	type plain LauncherMayGoOn
-	return marshalFrame(TypeLauncherMayGoOn, plain(f))
-}
-
-func (f LauncherMayGoOnAnswer) MarshalJSON() ([]byte, error) {
-	type plain LauncherMayGoOnAnswer
-	return marshalFrame(TypeLauncherMayGoOnAnswer, plain(f))
-}
 
 func (LauncherCancelTurn) FrameType() string       { return TypeLauncherCancelTurn }
 func (LauncherCancelTurnAnswer) FrameType() string { return TypeLauncherCancelTurnAnswer }
@@ -554,35 +510,6 @@ func (f LauncherSavedReportAnswer) Validate() error {
 		return fmt.Errorf("%w: launcher_saved_report_answer carries no id", ErrMalformedFrame)
 	case (f.Status == 0) == (f.Error == ""):
 		return fmt.Errorf("%w: launcher_saved_report_answer status is %d with the error %q, want one of them", ErrMalformedFrame, f.Status, f.Error)
-	}
-	return nil
-}
-
-func (f LauncherMayGoOn) Validate() error {
-	if err := validateAgentRequest(TypeLauncherMayGoOn, f.ID, f.Generation, f.Session); err != nil {
-		return err
-	}
-	switch {
-	case f.Turn == "":
-		return fmt.Errorf("%w: launcher_may_go_on carries no turn", ErrMalformedFrame)
-	case f.Call.ID == "" || f.Call.Name == "":
-		return fmt.Errorf("%w: launcher_may_go_on carries no whole call", ErrMalformedFrame)
-	}
-	return nil
-}
-
-func (f LauncherMayGoOnAnswer) Validate() error {
-	if f.ID == "" {
-		return fmt.Errorf("%w: launcher_may_go_on_answer carries no id", ErrMalformedFrame)
-	}
-	given := 0
-	for _, has := range []bool{f.GoOn, f.Refusal != "", f.Error != ""} {
-		if has {
-			given++
-		}
-	}
-	if given != 1 {
-		return fmt.Errorf("%w: launcher_may_go_on_answer carries %d of goOn, refusal and error, want one", ErrMalformedFrame, given)
 	}
 	return nil
 }

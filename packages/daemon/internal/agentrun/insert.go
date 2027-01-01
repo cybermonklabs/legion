@@ -174,7 +174,7 @@ func (r *runner) stoppedFromOutside() bool {
 	if r.turn != nil {
 		return r.turn.stopped || r.turn.overdue != nil
 	}
-	if debt, _ := r.journal.Owed(); debt.Overdue != nil {
+	if debt, _ := r.journal.Owed(); debt.End.Overdue != nil {
 		return true
 	}
 	last, _ := r.journal.LastEnd()

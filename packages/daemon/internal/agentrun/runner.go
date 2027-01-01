@@ -203,9 +203,7 @@ type runner struct {
 	session      *acpclient.Session
 	calls        calls
 	moved        time.Time
-	over         journal.Overdue
 	owed         string
-	allowed      string
 	anew         bool
 	wantsTask    bool
 	closing      bool
@@ -262,7 +260,6 @@ func (r *runner) run(ctx context.Context, listener, clients net.Listener) error 
 	work.Go(func() { r.tellRefusals(life) })
 	work.Go(func() { r.keep(life) })
 	work.Go(func() { r.watchCalls(life) })
-	work.Go(func() { r.askToGoOn(life) })
 
 	process, conn, exited, err := r.start(ctx)
 	ran := err == nil
@@ -433,7 +430,7 @@ func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
 	for i := range r.calls {
 		r.calls[i].owed = true
 	}
-	if _, asks := r.asks(); asks || !r.owes() || !r.free() {
+	if !r.owes() || !r.free() {
 		r.announce()
 	}
 	return r.goOn()
@@ -443,14 +440,10 @@ func (r *runner) goOn() error {
 	if r.session == nil || r.closing || !r.free() || !r.owes() {
 		return nil
 	}
-	switch debt, asks := r.asks(); {
-	case asks:
-		return nil
-	case debt.Overdue != nil:
-		return r.begin(journal.KindWork, "", cancelledPrompt(*debt.Overdue, r.calls.open(), r.anew && r.hasTask()))
-	default:
-		return r.begin(journal.KindWork, "", interruptedPrompt(r.calls.open(), r.hasTask()))
+	if debt, _ := r.journal.Owed(); debt.End.Overdue != nil {
+		return r.begin(journal.KindWork, "", cancelledPrompt(*debt.End.Overdue, r.calls.open(), r.anew && r.hasTask()))
 	}
+	return r.begin(journal.KindWork, "", interruptedPrompt(r.calls.open(), r.hasTask()))
 }
 
 func (r *runner) hasTask() bool { return r.settings.Agent.Issue != "" }
@@ -513,7 +506,7 @@ func (r *runner) announce() {
 	}
 	state := State{Conversation: r.conversation, WantsTask: r.wantsTask}
 	if r.turn != nil {
-		state.Turn, state.Overdue = r.turn.id, r.over
+		state.Turn = r.turn.id
 	}
 	r.daemon.Changed(state)
 }

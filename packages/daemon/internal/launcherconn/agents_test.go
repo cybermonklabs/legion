@@ -235,6 +235,10 @@ func (a *tellingAgentRuns) SendReport(context.Context, claim.Token, json.RawMess
 	return 0, "", errReportsNotSent
 }
 
+func (a *tellingAgentRuns) CallLimits() shimwire.LauncherCallLimits {
+	return shimwire.LauncherCallLimits{}
+}
+
 func (a *tellingAgentRuns) AgentStateTold(_ claim.Token, _ string, _ uint64, child shimwire.LauncherChild) {
 	a.mu.Lock()
 	defer a.mu.Unlock()

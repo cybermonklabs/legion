@@ -23,24 +23,16 @@ var (
 	ErrNotKnown = errors.New("the agent program did not confirm it in time")
 )
 
-// Orders are the orders of the controller and the daemon to a running agent. Each names the conversation
-// that it is for.
+// Orders are the controller's orders to a running agent. Each names the conversation that it is for.
 //
 // CancelTurn stops this turn and no other, as a person's stop does. It returns false when the turn has
 // ended already, and ErrNotKnown when the turn has not ended after cancelTimeout.
-//
-// CancelCall ends this turn because of an overdue call that State.Overdue named, with the ID of that call,
-// which is empty for a call of the model. Order is the daemon's ID of the order. When Daemon.MayGoOn then
-// allows it, a new turn starts that names the call. It returns false when the call or the turn has ended
-// already or a person stopped the turn. After cancelTimeout it returns ErrNotKnown, and the runner ends the
-// program, so that the next run goes on in the same way.
 //
 // Compact compacts the conversation of an idle agent, in a turn of its own. Instructions say what the
 // summary must keep. It returns when that turn has ended. When ctx ends first, it returns ErrNotKnown,
 // and the compaction goes on.
 type Orders interface {
 	CancelTurn(ctx context.Context, conversation, turn string) (cancelled bool, err error)
-	CancelCall(ctx context.Context, conversation, turn, call, order string) (cancelled bool, err error)
 	Compact(ctx context.Context, conversation, instructions string) (Compaction, error)
 }
 

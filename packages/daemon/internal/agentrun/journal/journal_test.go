@@ -1556,7 +1556,7 @@ func TestATurnCancelledForAnOverdueCallIsOwedWithThatCall(t *testing.T) {
 		completed   = launcherwire.EndReasonCompleted
 		interrupted = launcherwire.EndReasonInterrupted
 	)
-	call := Overdue{ID: "toolu_1", Name: "Bash", Title: "sleep infinity", Since: start, Limit: time.Hour, Order: "order-1"}
+	call := Overdue{ID: "toolu_1", Name: "Bash", Title: "sleep infinity", Since: start, Limit: time.Hour}
 	for name, tc := range map[string]struct {
 		kind Kind
 		stop bool
@@ -1578,11 +1578,11 @@ func TestATurnCancelledForAnOverdueCallIsOwedWithThatCall(t *testing.T) {
 			r.must(err)
 			r.must(r.Cancel(turn.ID, call))
 			later := call
-			later.Order = "order-2"
+			later.ID = "toolu_2"
 			r.must(r.Cancel(turn.ID, later))
 			r.reopen()
 			if open, _ := r.OpenTurn(); open.Overdue == nil || *open.Overdue != call {
-				t.Fatalf("the open turn has the overdue call %+v, want the one of the first order", open.Overdue)
+				t.Fatalf("the open turn has the overdue call %+v, want the first one", open.Overdue)
 			}
 			if tc.stop {
 				r.must(r.Stop(turn.ID))
@@ -1590,15 +1590,15 @@ func TestATurnCancelledForAnOverdueCallIsOwedWithThatCall(t *testing.T) {
 			r.end(turn.ID, tc.end, tc.keys...)
 			r.reopen()
 			debt, owed := r.Owed()
-			if owed != tc.owed || owed && (debt.End.Turn != turn.ID || debt.Overdue == nil || *debt.Overdue != call) {
-				t.Errorf("Owed = %+v, %v with the call %+v, want owed %v", debt, owed, debt.Overdue, tc.owed)
+			if owed != tc.owed || owed && (debt.End.Turn != turn.ID || debt.End.Overdue == nil || *debt.End.Overdue != call) {
+				t.Errorf("Owed = %+v, %v with the call %+v, want owed %v", debt, owed, debt.End.Overdue, tc.owed)
 			}
 			if r.Halted() != tc.stop {
 				t.Errorf("Halted = %v, want %v", r.Halted(), tc.stop)
 			}
 			if owed {
-				debt.Overdue.Name = "changed through the answer"
-				if again, _ := r.Owed(); *again.Overdue != call {
+				debt.End.Overdue.Name = "changed through the answer"
+				if again, _ := r.Owed(); *again.End.Overdue != call {
 					t.Error("the caller changed the journal through the answer of Owed")
 				}
 			}
@@ -1615,33 +1615,6 @@ func TestACancelHoldsBackNoMessage(t *testing.T) {
 	r.end(turn, launcherwire.EndReasonInterrupted)
 	r.wantMessage("after the cancel", "message-1", Message{State: MessageOwed, Turn: turn})
 	r.wantMessage("after the cancel", "message-2", Message{State: MessageOwed})
-}
-
-func TestWaiveDropsTheDebtAndKeepsTheReason(t *testing.T) {
-	t.Parallel()
-	r := newRig(t)
-	plain := r.begin("")
-	r.end(plain, launcherwire.EndReasonInterrupted)
-	if err := r.Waive(plain, "the issue was stopped"); !errors.Is(err, ErrNotOwed) {
-		t.Errorf("Waive of a turn that was not cancelled = %v, want ErrNotOwed", err)
-	}
-	turn := r.begin("")
-	r.must(r.Cancel(turn, Overdue{ID: "toolu_1", Name: "Bash", Since: start, Limit: time.Hour}))
-	r.end(turn, launcherwire.EndReasonInterrupted)
-	if err := r.Waive(plain, "the issue was stopped"); !errors.Is(err, ErrNotOwed) {
-		t.Errorf("Waive of an earlier turn = %v, want ErrNotOwed", err)
-	}
-	r.must(r.Waive(turn, "the issue was stopped"))
-	r.reopen()
-	if debt, owed := r.Owed(); owed {
-		t.Errorf("Owed = %+v after Waive", debt)
-	}
-	if end, _ := r.End(turn); end.Waived != "the issue was stopped" {
-		t.Errorf("the end says %q, want the reason", end.Waived)
-	}
-	if err := r.Waive(turn, "again"); !errors.Is(err, ErrNotOwed) {
-		t.Errorf("a second Waive = %v, want ErrNotOwed", err)
-	}
 }
 
 func TestADebtBelongsToItsConversation(t *testing.T) {

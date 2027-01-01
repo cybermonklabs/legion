@@ -340,11 +340,11 @@ func (r *runner) saveEnd(t *turn) error {
 		}
 	}
 	r.ended = append(r.ended, end)
-	r.turn, r.over = nil, journal.Overdue{}
+	r.turn = nil
 	r.past++
 	if debt, _ := r.journal.Owed(); debt.End.Turn == t.id {
 		r.failed = t
-		if debt.Overdue != nil && !r.closing {
+		if debt.End.Overdue != nil && !r.closing {
 			r.owed, r.anew, r.calls = t.id, false, owedCalls(debt.Calls)
 		}
 	}

@@ -44,8 +44,8 @@ type Agent struct {
 // command that the runner itself starts: SkillInstaller, the path of activate-role, which installs the
 // skills of RoleType before each start of the program.
 //
-// NewTries is how many times in a row the runner tries again after a model error. Limits say when a call
-// that has not ended is overdue.
+// NewTries is how many times in a row the runner tries again after a model error. Limits say when the
+// runner cancels a turn because of a call in it that has not ended.
 //
 // Socket is the path of the agent's socket, of at most 107 bytes, in a directory that exists. Clients is
 // that of the socket on which more ACP clients join (package acphub), with the same limits. A process
@@ -124,13 +124,11 @@ type StartAnswer struct {
 
 // State is the conversation that is open and the turn that runs. Turn is empty when none runs.
 // WantsTask says that the agent's last question for a task that went to the daemon got no may-start, so
-// it waits for the message that a task is there. Overdue is a call of that turn that did not end within
-// its limit, and is zero when there is none.
+// it waits for the message that a task is there.
 type State struct {
 	Conversation string
 	Turn         string
 	WantsTask    bool
-	Overdue      journal.Overdue
 }
 
 // Daemon is the agent's daemon. A call can fail at any time, also for hours, and the runner then
@@ -157,10 +155,6 @@ type State struct {
 // is none. The error is ErrWaitNotTaken when this daemon takes no waits. The wait then stays saved,
 // and the runner passes it on again until a daemon takes it.
 //
-// MayGoOn asks whether the agent may go on after Orders.CancelCall ended this turn. The refusal says in
-// one sentence why not, and is empty when the agent may. The error says that the daemon cannot decide
-// yet, and the runner asks again.
-//
 // Opened gives the orders that the agent takes. It comes once, before the first Changed.
 //
 // Changed tells each change of the state, one at a time and in order. The first call comes when the
@@ -170,7 +164,6 @@ type Daemon interface {
 	TurnEnded(ctx context.Context, end journal.End) error
 	SendReport(ctx context.Context, key string, report json.RawMessage) (status int, body string, err error)
 	DeclareWait(ctx context.Context, wait launcherwire.SavedWait) (status int, body string, err error)
-	MayGoOn(ctx context.Context, turn string, call journal.Overdue) (refusal string, err error)
 	Opened(orders Orders)
 	Changed(state State)
 }

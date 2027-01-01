@@ -62,6 +62,8 @@ func (p *paneRuns) SendReport(context.Context, claim.Token, json.RawMessage) (in
 	return 0, "", errors.New("no report in this test")
 }
 
+func (p *paneRuns) CallLimits() shimwire.LauncherCallLimits { return shimwire.LauncherCallLimits{} }
+
 func (p *paneRuns) AgentStateTold(token claim.Token, _ string, _ uint64, child shimwire.LauncherChild) {
 	p.mu.Lock()
 	defer p.mu.Unlock()

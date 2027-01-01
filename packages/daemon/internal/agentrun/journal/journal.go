@@ -60,8 +60,6 @@ var (
 	ErrOtherMessage = errors.New("the turn was not started for this message")
 	// ErrUnknownTurn refuses to confirm the end of a turn that the journal does not have.
 	ErrUnknownTurn = errors.New("the journal has no end of this turn")
-	// ErrNotOwed says that the launcher owes nothing for this turn.
-	ErrNotOwed = errors.New("nothing is owed for this turn")
 	// ErrNoNewTry says that a turn saved a report or a wait, so its end is recorded without the new
 	// try that the caller asked for.
 	ErrNoNewTry = errors.New("no new try after a turn that saved a report or a wait")
@@ -139,14 +137,13 @@ const ModelCall = "model"
 
 // Overdue is a call that did not end within its limit. ID and Title are the ones of the tool call, and
 // Name is the name of its tool. A call of the model has no ID and no title. Limit is the one that the
-// call had, and Order is the daemon's order to cancel the turn.
+// call had.
 type Overdue struct {
 	ID    string        `json:"id,omitempty"`
 	Name  string        `json:"name"`
 	Title string        `json:"title,omitempty"`
 	Since time.Time     `json:"since"`
 	Limit time.Duration `json:"limit"`
-	Order string        `json:"order,omitempty"`
 }
 
 // TurnError is the error of a failed turn. Retryable is nil when the program did not say whether a
@@ -206,13 +203,10 @@ type Call struct {
 // Debt is the work that the launcher owes. End is the end of the turn that it takes up again: it goes
 // on with a turn that was interrupted, and tries a failed one again when Retry says so. Calls are the
 // tool calls without an answer that EndTurn got with an interrupted end: the last 20 of them, with
-// each title cut at 200 characters. Overdue is the call for which the launcher cancelled that turn.
-// The launcher goes on with such a turn only after the daemon said that the agent may, and Waive drops
-// the debt when it said no.
+// each title cut at 200 characters.
 type Debt struct {
-	End     End      `json:"end"`
-	Calls   []Call   `json:"calls,omitempty"`
-	Overdue *Overdue `json:"overdue,omitempty"`
+	End   End    `json:"end"`
+	Calls []Call `json:"calls,omitempty"`
 }
 
 const (
@@ -267,7 +261,8 @@ const (
 // agent has another conversation or run now. Number counts the ends of that conversation from 1.
 // Launch is the one that the agent had when the turn ended, and is zero when it had none. Saved has
 // the keys of the reports and waits that no earlier end has. Confirmed says that the daemon has
-// confirmed the end. Waived says why no turn followed a turn that was cancelled for an overdue call.
+// confirmed the end. Overdue is the call for which the launcher cancelled the turn and then starts a new one,
+// so a compaction has none.
 type End struct {
 	Turn         string `json:"turn"`
 	Number       uint64 `json:"number"`
@@ -278,7 +273,7 @@ type End struct {
 	Launch    Launch    `json:"launch,omitzero"`
 	Saved     []string  `json:"saved,omitempty"`
 	Confirmed bool      `json:"confirmed,omitempty"`
-	Waived    string    `json:"waived,omitempty"`
+	Overdue   *Overdue  `json:"overdue,omitempty"`
 }
 
 // Retry is what the launcher knows of its new tries after a model error. Failures is how many turns
@@ -828,22 +823,6 @@ func (j *Journal) Cancel(turn string, call Overdue) error {
 	})
 }
 
-// Waive drops what the launcher owes after the turn that it cancelled for an overdue call, because the
-// daemon said that the agent may not go on. The end of that turn keeps the reason. It returns
-// ErrNotOwed when the launcher owes nothing for that turn.
-func (j *Journal) Waive(turn, reason string) error {
-	return j.change(func(s *state, _ time.Time) error {
-		if s.Owed == nil || s.Owed.End.Turn != turn || s.Owed.Overdue == nil {
-			return ErrNotOwed
-		}
-		s.Owed = nil
-		if i := slices.IndexFunc(s.Ends, func(end End) bool { return end.Turn == turn }); i >= 0 {
-			s.Ends[i].Waived = reason
-		}
-		return nil
-	})
-}
-
 func (o *Overdue) copied() *Overdue {
 	if o == nil {
 		return nil
@@ -913,6 +892,9 @@ func (j *Journal) EndTurn(turn string, ending Ending, keys []string, calls ...Ca
 		s.Ended[open.Conversation] = number
 		end = End{Turn: turn, Number: number, Conversation: open.Conversation, Run: open.Run, Ending: ending,
 			At: now, Launch: s.Launch, Saved: saved}
+		if ending.Reason == launcherwire.EndReasonInterrupted && open.Kind != KindCompact {
+			end.Overdue = open.Overdue
+		}
 		s.Ends = append(s.Ends, end)
 		switch {
 		case ending.Reason == launcherwire.EndReasonCompleted:
@@ -930,7 +912,7 @@ func (j *Journal) EndTurn(turn string, ending Ending, keys []string, calls ...Ca
 			s.Halted = ending.halts()
 		}
 		s.ended(*open, ending.Reason, now)
-		s.owe(*open, end, calls)
+		s.owe(open.Kind, end, calls)
 		s.Open = nil
 		return nil
 	})
@@ -948,7 +930,7 @@ func (j *Journal) Owed() (Debt, bool) {
 	if debt == nil || debt.End.Conversation != j.state.Conversation.ID {
 		return Debt{}, false
 	}
-	return Debt{End: copied([]End{debt.End})[0], Calls: slices.Clone(debt.Calls), Overdue: debt.Overdue.copied()}, true
+	return Debt{End: copied([]End{debt.End})[0], Calls: slices.Clone(debt.Calls)}, true
 }
 
 // Given says whether an end already got the key of this report or wait, also after the journal has
@@ -1070,7 +1052,7 @@ func (j *Journal) Retry() (Retry, bool) {
 func copied(ends []End) []End {
 	ends = slices.Clone(ends)
 	for i := range ends {
-		ends[i].Saved = slices.Clone(ends[i].Saved)
+		ends[i].Saved, ends[i].Overdue = slices.Clone(ends[i].Saved), ends[i].Overdue.copied()
 		if retryable := ends[i].Error.Retryable; retryable != nil {
 			value := *retryable
 			ends[i].Error.Retryable = &value

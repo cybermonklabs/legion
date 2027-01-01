@@ -334,39 +334,6 @@ func (d *agentDaemon) StartTask(ctx context.Context) (agentrun.StartAnswer, erro
 	}
 }
 
-// MayGoOn asks the daemon whether the agent goes on after the cancel of an overdue call.
-func (d *agentDaemon) MayGoOn(ctx context.Context, turn string, call journal.Overdue) (string, error) {
-	d.m.mu.Lock()
-	up, takes := d.m.writer != nil, d.m.overdueCalls
-	d.m.mu.Unlock()
-	if up && !takes {
-		return "", nil
-	}
-	frame := shimwire.LauncherMayGoOn{ID: randomID(), Generation: d.generation, Session: d.session(), Turn: turn, Order: call.Order, Call: *overdueCall(call)}
-	answer, err := d.m.agentCall(ctx, frame.ID, frame)
-	if err != nil {
-		return "", err
-	}
-	said, ok := answer.(shimwire.LauncherMayGoOnAnswer)
-	if !ok {
-		return "", fmt.Errorf("the daemon answered %T, want a launcher_may_go_on_answer", answer)
-	}
-	if err := said.Validate(); err != nil {
-		return "", err
-	}
-	if said.Error != "" {
-		return "", fmt.Errorf("the daemon did not decide whether the agent goes on: %s", said.Error)
-	}
-	return said.Refusal, nil
-}
-
-func overdueCall(call journal.Overdue) *shimwire.LauncherOverdueCall {
-	if call.ID == "" {
-		return nil
-	}
-	return &shimwire.LauncherOverdueCall{ID: call.ID, Name: call.Name, Title: call.Title, Since: call.Since, LimitSeconds: int(call.Limit / time.Second)}
-}
-
 // TurnEnded tells the daemon the end of a turn, and returns when the daemon has saved it.
 func (d *agentDaemon) TurnEnded(ctx context.Context, end journal.End) error {
 	frame, err := turnEndedFrame(end)
@@ -411,6 +378,9 @@ func turnEndOf(end journal.End) shimwire.LauncherTurnEnd {
 	line := shimwire.LauncherTurnEnd{
 		Turn: end.Turn, Number: end.Number, Reason: end.Reason, At: end.At,
 		Saved: end.Saved, Model: end.Model, CostUSD: end.CostUSD,
+	}
+	if call := end.Overdue; call != nil {
+		line.Overdue = &shimwire.LauncherOverdueCall{Name: call.Name, Since: call.Since, LimitSeconds: int(call.Limit / time.Second)}
 	}
 	if end.Launch != (journal.Launch{}) {
 		line.Launch = &shimwire.LauncherTaskLaunch{BindingID: end.Launch.BindingID}
@@ -481,8 +451,7 @@ func (d *agentDaemon) Changed(state agentrun.State) {
 	if state.Conversation == "" {
 		d.active.agentRun = nil
 	} else {
-		d.active.agentRun = &shimwire.LauncherAgent{Session: state.Conversation, Conversation: state.Conversation, Turn: state.Turn, WantsTask: state.WantsTask,
-			Overdue: overdueCall(state.Overdue), Unsaved: d.active.unsaved}
+		d.active.agentRun = &shimwire.LauncherAgent{Session: state.Conversation, Conversation: state.Conversation, Turn: state.Turn, WantsTask: state.WantsTask, Unsaved: d.active.unsaved}
 	}
 	d.active.keeper.follow(state.Conversation)
 	d.active.agentOpened = true
@@ -591,8 +560,6 @@ func (m *manager) agentAnswerFrame(calls *agentCalls) func(shimwire.Frame) bool 
 		case shimwire.LauncherTurnEndedAnswer:
 			m.agentAnswer(calls, answer.ID, answer)
 		case shimwire.LauncherSavedReportAnswer:
-			m.agentAnswer(calls, answer.ID, answer)
-		case shimwire.LauncherMayGoOnAnswer:
 			m.agentAnswer(calls, answer.ID, answer)
 		default:
 			return false
