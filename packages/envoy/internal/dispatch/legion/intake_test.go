@@ -514,6 +514,8 @@ func (r *intakeRig) startHandingBackOnNATS() (delays func() []time.Duration) {
 	}
 }
 
+type stopBudgetSetter interface{ SetStopBudget(time.Duration) }
+
 // begin runs an intake on a NATS client of its own, with source as its clock (Intake.clock), until
 // the test ends or stop is called, and returns once its take-over has bound the durable on a deliver
 // subject of its own (runIntake). The intake tells the rig of each wake it handles (handledWake),
@@ -538,7 +540,7 @@ func (r *intakeRig) begin(source timeSource, set func(*Intake)) {
 		intake.firstRetry, intake.lastRetry = r.firstRetry, r.lastRetry
 	}
 	if r.stopBudget != 0 {
-		durable, tagged := any(intake.durable).(interface{ SetStopBudget(time.Duration) })
+		durable, tagged := any(intake.durable).(stopBudgetSetter)
 		if !tagged {
 			r.t.Fatal("this test sets the intake's stop budget: run it with -tags testhooks")
 		}

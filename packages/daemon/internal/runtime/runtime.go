@@ -179,6 +179,8 @@ func RoundReasons(reasons []string) string {
 	return strings.Join(ordered, ", ")
 }
 
+// TakenPod is a launch's own replacement of a live pod or of a kept volume, which the daemon
+// records before the runtime acts (`pod_replacements`).
 type TakenPod struct {
 	Operation  string
 	Claim      claim.Token

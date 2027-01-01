@@ -694,7 +694,7 @@ for (const kind of ["comment", "message", "agent"] as const) {
   });
 }
 
-test("an opened comment found gone by a later read, retried without a connection, hands the focus on once the read lands", async () => {
+test("an opened comment found gone by a later read offers no Retry, and once the server fails, Retry pressed without a connection hands the focus on when the read lands", async () => {
   const read = holdRead("comment");
   const stopFocusFixup = emulateChromiumFocusFixup();
   const { client, view } = renderThread(<main>{subjectTree(subjectRow("comment"))}</main>);
@@ -707,11 +707,18 @@ test("an opened comment found gone by a later read, retried without a connection
     });
     await waitFor(() => expect(read.calls()).toBe(2));
     await read.refuse(new ApiError(404, { code: "NOT_FOUND", error: "No comment comment-1." }));
-    const failure = await within(pane).findByRole("alert");
-    expect(failure).toHaveTextContent(FAILED.comment);
-    const retry = within(failure).getByRole("button", { name: "Retry" });
-    await pressWithoutConnection(userEvent.setup(), retry, "Retry");
+    const gone = await within(pane).findByRole("alert");
+    expect(gone).toHaveTextContent(FAILED.comment);
+    expect(within(gone).queryByRole("button")).toBeNull();
+    await act(async () => {
+      void client.refetchQueries({ predicate: ({ state }) => state.status === "error" });
+    });
     await waitFor(() => expect(read.calls()).toBe(3));
+    await read.refuse();
+    const retry = await within(pane).findByRole("button", { name: "Retry" });
+    expect(within(pane).getByRole("alert")).toHaveTextContent(FAILED.comment);
+    await pressWithoutConnection(userEvent.setup(), retry, "Retry");
+    await waitFor(() => expect(read.calls()).toBe(4));
     await read.answer(SUBJECT);
     expect(await within(pane).findByText(REPLY)).toBeVisible();
     await afterFrameAndTasks();

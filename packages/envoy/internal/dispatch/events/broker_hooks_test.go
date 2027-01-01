@@ -17,7 +17,7 @@ func TestPublishDisconnectsOverflowedSubscriber(t *testing.T) {
 	for sequence := 1; sequence <= 65; sequence++ {
 		broker.Publish(model.Event{Seq: sequence})
 	}
-	if count := broker.SubscriberCount(); count != 0 {
+	if count := broker.stream.SubscriberCount(); count != 0 {
 		t.Fatalf("subscriber count after overflow = %d, want 0", count)
 	}
 	for sequence := 1; sequence <= 64; sequence++ {
