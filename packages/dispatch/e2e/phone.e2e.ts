@@ -473,6 +473,13 @@ test("on a phone every button of the selection bar is in the window, and a tap o
         .poll(() => readTheBar(page), { message: `${screen.width} x ${screen.height}` })
         .toMatchObject({ buttons: everyButton, outOfReach: [] });
     }
+    const lines = await actionBar(page)
+      .getByRole("button")
+      .evaluateAll(
+        (buttons) =>
+          new Set(buttons.map((button) => Math.round(button.getBoundingClientRect().top))).size
+      );
+    expect(lines, "the lines of the bar at 390 px").toBe(2);
     await actionBar(page).getByRole("button", { exact: true, name: "Comment" }).tap();
     await expect(composer(page)).toBeInViewport();
   } finally {
