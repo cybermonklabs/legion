@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
@@ -1719,9 +1720,8 @@ func TestACodexConversationThatAStartBroughtIsSavedBeforeTheAgentRuns(t *testing
 		return errors.New("the database refuses the write")
 	}
 	k.appendRow, k.replaceRow = refuse, refuse
-	// The claim of the generation put one byte, a newline, in the row.
-	if err := k.saveBrought(t.Context()); err == nil || !strings.Contains(err.Error(), "the session database holds 1 bytes, and not each line of "+rollout) {
-		t.Errorf("the save of a conversation that the database does not take: %v, want a refusal that says what it holds", err)
+	if err := k.saveBrought(t.Context()); err == nil || err.Error() != "the database refuses the write" {
+		t.Errorf("the save of a conversation that the database does not take: %v, want its refusal", err)
 	}
 	k.appendRow, k.replaceRow = appendRow, replaceRow
 	if err := k.saveBrought(t.Context()); err != nil {
@@ -1729,10 +1729,15 @@ func TestACodexConversationThatAStartBroughtIsSavedBeforeTheAgentRuns(t *testing
 	}
 	r.wantRow(rollout, brought, "before the agent runs")
 	// What an earlier start saved can be longer, and not be this conversation.
+	loses := func(context.Context, *ompsessions.Conn, string, int64, []byte, time.Time) error { return nil }
 	k.appendRow, k.replaceRow = refuse, refuse
 	write(t, rollout, "{\"n\":3}\n", time.Now())
+	if err := k.saveBrought(t.Context()); err == nil {
+		t.Error("the save of a conversation while the database keeps another passed")
+	}
+	k.appendRow, k.replaceRow = loses, loses
 	if err := k.saveBrought(t.Context()); err == nil || !strings.Contains(err.Error(), "the session database holds 16 bytes, and not each line of "+rollout) {
-		t.Errorf("the save of a conversation while the database keeps another: %v, want a refusal", err)
+		t.Errorf("a save that left the row as it was: %v, want a refusal that says what the database holds", err)
 	}
 	k.appendRow, k.replaceRow = appendRow, replaceRow
 	write(t, rollout, brought, time.Now())
@@ -1745,6 +1750,58 @@ func TestACodexConversationThatAStartBroughtIsSavedBeforeTheAgentRuns(t *testing
 	r.wantRow(rollout, brought+"\n", "after the next generation claimed and saved")
 	if err := k.saveBrought(t.Context()); err == nil || !strings.Contains(err.Error(), "no longer holds its claim") {
 		t.Errorf("a keeper whose claim a later generation holds: %v, want a refusal that says so", err)
+	}
+}
+
+func TestAStartWaitsForADatabaseThatCannotTakeTheConversationItBrought(t *testing.T) {
+	t.Parallel()
+	answers := func(err error) func(*testing.T, *runKeeperRig, *claudeKeeper) {
+		return func(_ *testing.T, _ *runKeeperRig, k *claudeKeeper) {
+			refuse := func(context.Context, *ompsessions.Conn, string, int64, []byte, time.Time) error {
+				return fmt.Errorf("write the row: %w", err)
+			}
+			k.appendRow, k.replaceRow = refuse, refuse
+		}
+	}
+	for name, tc := range map[string]struct {
+		refuse func(*testing.T, *runKeeperRig, *claudeKeeper)
+		says   string
+		waits  bool
+	}{
+		"no connection opens": {func(_ *testing.T, r *runKeeperRig, k *claudeKeeper) {
+			closeSessions(k.conn)
+			k.sessions.dsnFile = filepath.Join(r.state, "no-such-file")
+		}, "it does not exist", true},
+		"the claim cannot be read": {func(t *testing.T, r *runKeeperRig, _ *claudeKeeper) {
+			dsn, err := os.ReadFile(r.dsnFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			admin, err := pgx.Connect(t.Context(), strings.TrimSpace(string(dsn)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = admin.Close(t.Context()) }()
+			if _, err := admin.Exec(t.Context(), "ALTER TABLE public.omp_session_files RENAME COLUMN content TO moved"); err != nil {
+				t.Fatal(err)
+			}
+		}, `column "content" does not exist`, true},
+		"the disk of the database is full":   {answers(&pgconn.PgError{Code: "53100", Message: "could not extend file"}), "could not extend file", true},
+		"the database does not answer":       {answers(context.DeadlineExceeded), "deadline exceeded", true},
+		"no column takes a line of the file": {answers(&pgconn.PgError{Code: "22021", Message: "invalid byte sequence"}), "invalid byte sequence", false},
+		"another writer has moved the row":   {answers(&ompsessions.MovedError{Path: "the row"}), "the row", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRunKeeperRig(t)
+			rollout := filepath.Join(r.state, codexHomeDir, "sessions", "2026", "12", "31", "rollout-2026-12-31T00-41-25-"+codexThread+".jsonl")
+			k := r.codexKeeper(codexThread, 1)
+			write(t, rollout, "{\"n\":1}\n", time.Now())
+			tc.refuse(t, r, k)
+			if err := k.saveBrought(t.Context()); err == nil || errors.Is(err, shimwire.SessionStoreUnreachable) != tc.waits || !strings.Contains(err.Error(), tc.says) {
+				t.Errorf("the save of the conversation that the start brought: %v, want an error that holds %q and is %q: %t", err, tc.says, shimwire.SessionStoreUnreachable, tc.waits)
+			}
+		})
 	}
 }
 

@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/codex"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -146,6 +147,7 @@ type claudeKeeper struct {
 	rewrites              uint64
 	reopened              int
 	stale                 bool
+	saveFailed            error
 	listener              net.Listener
 	requests              chan keeperCall
 	ctx                   context.Context
@@ -832,6 +834,7 @@ func (k *claudeKeeper) save(ctx context.Context) {
 				k.stale = true
 				k.logf("stops saving for the rest of the generation: %v; nothing of it is overwritten", err)
 			} else {
+				k.saveFailed = err
 				k.logf("could not read the claim of this generation: %v; its conversations are saved at the next save", err)
 			}
 			return
@@ -867,18 +870,35 @@ func (k *claudeKeeper) save(ctx context.Context) {
 
 // saveBrought saves at once the conversation that the start brought from another home of the program, before the
 // agent runs. The claim names the file that it came from until the agent registers, and only a running agent
-// registers: so the session database holds the conversation before the claim names no other copy of it.
+// registers: so the session database holds the conversation before the claim names no other copy of it. A database
+// that is away or has no room refuses as SessionStoreUnreachable, for which the start waits and costs the claim
+// nothing. What another try would not change, such as a line that no column takes, is a plain failure.
 func (k *claudeKeeper) saveBrought(parent context.Context) error {
 	if k == nil {
 		return errors.New("no keeper saves this start's conversation")
 	}
 	ctx, cancel := context.WithTimeout(parent, saveTimeout)
 	defer cancel()
+	if err := k.connect(ctx); err != nil {
+		return fmt.Errorf("%w: %v", shimwire.SessionStoreUnreachable, err)
+	}
 	k.save(ctx)
-	switch {
-	case k.stale:
+	if k.stale {
 		return errors.New("the keeper of this generation no longer holds its claim")
-	case k.transcript.path == "":
+	}
+	err := k.holdsTranscript(ctx)
+	if err == nil {
+		return nil
+	}
+	err = cmp.Or(k.saveFailed, err)
+	if fault.Postgres(fault.ClaimWrite, err).RecognizedTransient() {
+		return fmt.Errorf("%w: %v", shimwire.SessionStoreUnreachable, err)
+	}
+	return err
+}
+
+func (k *claudeKeeper) holdsTranscript(ctx context.Context) error {
+	if k.transcript.path == "" {
 		return errors.New("the keeper finds no file of the conversation")
 	}
 	file, err := rolefile.OpenFile(k.transcript.path, os.O_RDONLY, 0)
@@ -945,6 +965,9 @@ func (k *claudeKeeper) saveFailure(f *keptFile, err error) {
 	var moved *ompsessions.MovedError
 	logged := f.changed
 	f.changed = errors.Is(err, errRecordChanged)
+	if f == k.transcript {
+		k.saveFailed = err
+	}
 	if errors.Is(err, ompsessions.ErrStaleKeeper) {
 		k.stale = true
 		k.logf("stops saving for the rest of the generation: %v; nothing of it is overwritten", err)
