@@ -35,7 +35,8 @@ func TestMergeWindowTailAnswersTheOldRoutesBytes(t *testing.T) {
 	})
 	apitest.SeedPeople(t, db, "alice")
 	apitest.SeedExec(t, db, "the read of the repository", `insert into merge_window_repositories
-		(repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', 'base', $2, '2026-12-07T09:58:00Z')`,
+		(repo, default_branch, base_sha, required_checks, read_at, github_readiness_complete_at)
+		values ($1, 'main', 'base', $2, '2026-12-07T09:58:00Z', '2026-12-07T09:58:00Z')`,
 		tailRepo, []string{checknames.MergeWindowCheck})
 	apitest.SeedExec(t, db, "the read of its queue", `insert into merge_window_queues (repo, read_at, entries) values ($1, '2026-12-07T09:59:00Z',
 		'[{"number": 7, "head": "head-7", "group": "group-7", "position": 1, "state": "AWAITING_CHECKS"},
@@ -92,7 +93,7 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeWindowsTail(t *testing.
 	apitest.SeedPeople(t, rig.Database, "alice", "bob")
 	apitest.CreateTestProject(t, rig.Handler, "HUB", "VAULT")
 	apitest.SeedExec(t, rig.Database, "the repository the merge window serves", `insert into merge_window_repositories
-		(repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', 'base', '{}', now())`, tailRepo)
+		(repo, default_branch, base_sha, required_checks, read_at, github_readiness_complete_at) values ($1, 'main', 'base', '{}', now(), now())`, tailRepo)
 	for _, pull := range []struct {
 		number                int
 		project, issue, title string
