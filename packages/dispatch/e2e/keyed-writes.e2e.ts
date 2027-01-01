@@ -243,18 +243,18 @@ test("a write whose key has expired stops and offers a new write @webkit @firefo
 
     await page.clock.fastForward(IDEMPOTENCY_KEY_TTL_MS + 1_000);
     const spent = attempts.length;
-    await runClockUntil(
-      page,
-      expect(indicator).toContainText(
-        `Not confirmed: ${issue.key} set to todo — it may have been saved. ${expiredRetryNote("saved")}`
-      )
-    );
+    const expiredStatus = `Not confirmed: ${issue.key} set to todo — it may have been saved. ${expiredRetryNote("saved")}`;
+    await runClockUntil(page, expect(indicator).toContainText(expiredStatus));
 
     await expect(indicator.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
     await expect(indicator.getByRole("button", { exact: true, name: "Discard" })).toBeVisible();
     await expect(composer).toContainText(expiredRetryNote(SEND_KIND_WORDS.comment.made));
     await expect(composer.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
     await expect(composer.getByRole("button", { name: "Discard draft" })).toBeVisible();
+    await indicator.getByText(expiredStatus, { exact: true }).click();
+    await expect(indicator.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
+    await expect(composer.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
+    expect(attempts).toHaveLength(spent);
     await page.clock.runFor(60_000);
     expect(attempts).toHaveLength(spent);
     expect((await getIssue(issue.key)).status).toBe(before);
