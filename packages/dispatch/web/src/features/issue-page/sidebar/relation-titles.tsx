@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { referenceTargetsQuery } from "../../../api/queries";
 import { useFailedReadLine } from "../../conversation/failed-read-line";
-import { EVENT_FRESH } from "../../refs/reference-target";
+import { EVENT_FRESH } from "../../refs/reference-queries";
 import { buildDispatchReference } from "../../refs/routes";
 import { useTitlesRetry } from "../details-error";
 

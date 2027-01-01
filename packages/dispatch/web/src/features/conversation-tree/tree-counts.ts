@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 
-import { EVENT_FRESH } from "../refs/reference-target";
+import { EVENT_FRESH } from "../refs/reference-queries";
 import { assembleTree } from "./assemble";
 import type { ConversationNode } from "./conversation-wire";
 import type { TreeViewsDrawn } from "./tree-here";

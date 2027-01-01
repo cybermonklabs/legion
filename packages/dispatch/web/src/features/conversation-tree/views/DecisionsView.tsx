@@ -35,10 +35,12 @@ export function DecisionsView(): ReactNode {
     if (question === undefined || answer === undefined) return null;
     return (
       <div className={PAIR_WIDE_FIRST} data-view-decision={question.id} key={question.id}>
-        <Item opens={answer} row={question}>
+        <Item row={question}>
           <Words row={question} tone="text-page-words" />
-          <div className="mt-2" data-view-answer="">
-            <SaidWords row={answer} />
+          <div className="mt-2">
+            <Item data-view-answer="" row={answer}>
+              <SaidWords row={answer} />
+            </Item>
           </div>
         </Item>
         {entry.requirements.length === 0 ? null : (

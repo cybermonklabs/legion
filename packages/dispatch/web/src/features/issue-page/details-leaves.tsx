@@ -2,18 +2,13 @@ import type { ReactNode, RefObject } from "react";
 import { useCallback, useRef, useState } from "react";
 
 import { type ListMoreValue, ShowMoreLabel } from "../../components/ShowMore";
+import { SHOW_MORE_WORDS } from "../../components/show-more-words";
 import { usePressAndFocus } from "../../hooks/usePressAndFocus";
 import { authorText, pageChrome } from "./page-structure";
-import { CONTROL_LABELS } from "./page-words";
 
 const LIST_PAGE = 20;
 
-export const LIST_MORE_WORDS = {
-  authorText,
-  pageChrome,
-  show_more: CONTROL_LABELS.show_more,
-  show_more_left: CONTROL_LABELS.show_more_left,
-};
+const LIST_MORE_WORDS = { authorText, pageChrome, ...SHOW_MORE_WORDS };
 
 export interface ListPages<E extends Element> {
   readonly drawn: number;

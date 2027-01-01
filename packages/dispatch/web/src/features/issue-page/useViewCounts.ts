@@ -8,7 +8,7 @@ import { drawsWritten, entriesDrawn, useTreeCounts } from "../conversation-tree/
 import type { TreeViewsDrawn } from "../conversation-tree/tree-here";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import type { TabCounts } from "../issue/issue-tab-list";
-import { EVENT_FRESH } from "../refs/reference-target";
+import { EVENT_FRESH } from "../refs/reference-queries";
 
 const planTasksIn = (blocks: readonly ArtifactBlock[]): number =>
   blocks.filter((block) => block.type === "plan_task").length;

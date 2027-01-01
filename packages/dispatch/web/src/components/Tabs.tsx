@@ -26,7 +26,6 @@ export function Tabs<Id extends string>({
   onBeforeTabChange,
   offRow,
   onSelect,
-  oneLine = false,
   rowRef,
   subject = "",
   tabs,
@@ -40,7 +39,6 @@ export function Tabs<Id extends string>({
   offRow?: ReadonlySet<Id>;
   onBeforeTabChange?: (current: Id) => void;
   onSelect: (tab: Id) => void;
-  oneLine?: boolean;
   rowRef?: RefObject<HTMLDivElement | null>;
   /** What the tabs are of, such as an issue's key: a count that goes keeps its room as long as
    *  the subject stays, and a count shown for one subject keeps no room for another. */
@@ -67,7 +65,6 @@ export function Tabs<Id extends string>({
         className={offRow === undefined ? undefined : "flex-nowrap!"}
         inert={offRow?.size === tabs.length}
         lineBelow={false}
-        oneLine={oneLine}
       >
         {tabs.map((tab) => (
           <Tab

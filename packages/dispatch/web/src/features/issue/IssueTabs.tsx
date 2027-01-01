@@ -13,7 +13,6 @@ export function IssueTabs(row: IssueTabRowProps): ReactNode {
         idPrefix="issue"
         onBeforeTabChange={row.onBeforeTabChange}
         onSelect={row.onSelect}
-        oneLine
         subject={row.issue.key}
         tabs={useIssueTabs(row)}
       />
