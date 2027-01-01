@@ -171,13 +171,39 @@ func (w *workflowRuntime) bindTaskText(ctx context.Context, client dispatch.Task
 			binding.TaskText.PlanVersion = *snapshot.Plan.Version
 		}
 	}
+	saved := confirmed.TaskText
+	alreadyBound := saved != nil && saved.BoundAt != nil && saved.Text != ""
+	if alreadyBound {
+		binding.TaskText.Text = saved.Text
+	}
+	pool := w.bootStore.Pool()
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `update task_agent_launches set prepared_task_brief =
+			case when $3 then $2::jsonb else coalesce(prepared_task_brief, $2::jsonb) end
+			where binding_id = $1::uuid returning prepared_task_brief`, launch.BindingID, binding.TaskText, alreadyBound).Scan(&binding.TaskText)
+	}); err != nil {
+		return report.Confirmation{}, fmt.Errorf("reserve task text for launch %s: %w", launch.BindingID, err)
+	}
 	bound, err := client.ConfirmTaskLaunch(ctx, launch.Issue, launch.Attempt, launch.Launch, binding)
 	if err != nil {
+		var refused *dispatch.Error
+		if errors.As(err, &refused) && refused.Status == http.StatusConflict && refused.Code == "RUN_REPORT_CONFLICT" &&
+			refused.Message == report.TaskTextStale {
+			clearErr := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := tx.Exec(ctx, `update task_agent_launches set prepared_task_brief = null
+					where binding_id = $1::uuid and prepared_task_brief = $2::jsonb`, launch.BindingID, binding.TaskText)
+				return err
+			})
+			err = errors.Join(err, clearErr)
+		}
 		return report.Confirmation{}, err
 	}
 	if bound.TaskText == nil || bound.TaskText.BoundAt == nil {
 		return report.Confirmation{}, fmt.Errorf("Dispatch saved no task text for %s attempt %s launch %d, and its agent reads its task there",
 			launch.Issue, launch.Attempt, launch.Launch)
+	}
+	if bound.TaskText.Text == "" {
+		bound.TaskText.Text = binding.TaskText.Text
 	}
 	return bound, nil
 }
@@ -317,6 +343,61 @@ func taskAgentIdentity(key string) string {
 
 // taskSlotName names the pod slot of a task agent: its key, or a digest of a key that is no role name or that
 // names a slot of the pod's own.
+func taskAgentWroteCheckedWork(snapshot dispatch.WorkflowSnapshot, check dispatch.WorkflowAttempt, agent string) bool {
+	contributors := make(map[string]bool)
+	var collect func(string, bool)
+	collect = func(id string, directlyAttested bool) {
+		input, found := taskAttemptOf(snapshot, id)
+		if !found || contributors[input.TaskKey] {
+			return
+		}
+		d := input.Definition
+		_, produced := taskCheckedWorkLaunch(input)
+		if !directlyAttested && (input.Delivered || d.Merges != nil && *d.Merges || !produced) {
+			return
+		}
+		contributors[input.TaskKey] = true
+		for _, edge := range input.Inputs {
+			collect(edge.Attempt, false)
+		}
+	}
+	for _, input := range check.Inputs {
+		if input.Attests {
+			collect(input.Attempt, true)
+		}
+	}
+	if len(contributors) == 0 {
+		return false
+	}
+	return slices.ContainsFunc(snapshot.Attempts, func(input dispatch.WorkflowAttempt) bool {
+		if !contributors[input.TaskKey] || input.Report == nil {
+			return false
+		}
+		launch, produced := taskCheckedWorkLaunch(input)
+		return produced && launch != nil && taskAgentIdentity(launch.Agent) == agent
+	})
+}
+
+func taskCheckedWorkLaunch(input dispatch.WorkflowAttempt) (*dispatch.WorkflowLaunch, bool) {
+	d := input.Definition
+	var launch *dispatch.WorkflowLaunch
+	if input.Report != nil {
+		at := slices.IndexFunc(input.Launches, func(launch dispatch.WorkflowLaunch) bool {
+			return launch.Number == input.Report.Launch && launch.Session == input.Report.Session
+		})
+		if at >= 0 {
+			launch = &input.Launches[at]
+		}
+	} else if len(input.Launches) > 0 {
+		launch = &input.Launches[len(input.Launches)-1]
+	}
+	if launch == nil {
+		return nil, report.IsProducerTask(d.Role, cmp.Or(input.RoleType, d.Type), d.Attests)
+	}
+	return launch, report.IsLegacyProducerLaunch(d.Role, launch.RoleType) ||
+		report.IsProducerTask(d.Role, cmp.Or(launch.RoleType, d.Type), d.Attests)
+}
+
 func taskSlotName(agent string) string {
 	if !claim.IsRoleName(agent) || slices.Contains(claim.PodNames, claim.Role(agent)) {
 		sum := sha256.Sum256([]byte(agent))
@@ -357,6 +438,39 @@ func (w *workflowRuntime) expectPlanAgents(snapshot dispatch.WorkflowSnapshot) {
 		agents[claim.Agent(taskSlotName(agent))] = taskRuntimeRole(cmp.Or(attempt.Definition.Role, slot.Role))
 	}
 	w.bootStore.ExpectPlanAgents(snapshot.Issue, agents)
+	w.bootStore.ExpectPlanRoles(snapshot.Issue, definedRoles(snapshot))
+}
+
+func definedRoles(snapshot dispatch.WorkflowSnapshot) []store.PlannedRole {
+	if !snapshot.Open {
+		return nil
+	}
+	var roles []store.PlannedRole
+	define := func(issue string, d dispatch.WorkflowTask) {
+		if d.RolePrompt != nil {
+			roles = append(roles, store.PlannedRole{Issue: issue, Role: claim.Role(d.Role), Type: d.Type, Model: d.Model, Prompt: *d.RolePrompt})
+		}
+	}
+	if snapshot.Plan != nil {
+		for _, task := range snapshot.Plan.Tasks {
+			define(snapshot.Issue, task)
+		}
+	}
+	for _, attempt := range snapshot.Attempts {
+		if attempt.Current && attempt.Report == nil || slices.ContainsFunc(attempt.Launches, launchRuns) {
+			define(cmp.Or(attempt.TeamIssue, snapshot.Issue), attempt.Definition)
+		}
+		for _, launch := range attempt.Launches {
+			if launchRuns(launch) && (launch.RoleType != "" || attempt.Definition.RolePrompt == nil) {
+				roles = append(roles, store.PlannedRole{Issue: cmp.Or(attempt.TeamIssue, snapshot.Issue), Role: claim.Role(attempt.Definition.Role), Type: launch.RoleType, TypeOnly: true})
+			}
+		}
+	}
+	return roles
+}
+
+func launchRuns(launch dispatch.WorkflowLaunch) bool {
+	return launch.Session != "" && !launch.Retired && launch.EndedAt == nil
 }
 
 func taskAgentKey(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt) string {
@@ -375,16 +489,8 @@ func taskAgentKey(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowA
 		}
 		prior = a.Previous
 	}
-	if key != "" {
-		for _, input := range attempt.Inputs {
-			a, found := taskAttemptOf(snapshot, input.Attempt)
-			if found && input.Attests && slices.ContainsFunc(a.Launches, func(l dispatch.WorkflowLaunch) bool {
-				return taskAgentIdentity(l.Agent) == key && a.Report != nil && a.Report.Launch == l.Number
-			}) {
-				key = ""
-				break
-			}
-		}
+	if key != "" && taskAgentWroteCheckedWork(snapshot, attempt, key) {
+		key = ""
 	}
 	if key != "" {
 		return key
@@ -411,7 +517,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if attempt.Definition.Agent == "owner" && agent == string(claim.RoleArchitect) && podPlacement == nil {
 		role = claim.RoleArchitect
 	}
-	byCommand := w.agentProgramRole != nil && w.agentProgramRole(role)
+	moves := w.agentProgramRole != nil && w.agentProgramRole(role)
 	name = taskSlotName(agent)
 	issue, tree := snapshot.Issue, snapshot.Issue
 	if outside := attempt.TeamIssue; outside != "" && outside != snapshot.Issue {
@@ -729,13 +835,13 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				return fmt.Errorf("outside launch %s/%d still has no scope end", launch.Attempt, launch.Launch)
 			}
 		}
-		if why := w.awaitsReport(launch, byCommand); why != "" {
+		if why := w.awaitsReport(launch, moves); why != "" {
 			w.log.Info("an ended task launch stays open in Dispatch", "issue", launch.Issue, "task", launch.Task,
 				"attempt", launch.Attempt, "launch", launch.Launch, "reason", why)
 			if w.taskIssues != nil {
 				w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
 				// A state that the launcher told before the read was owed brought none.
-				if w.awaitsReport(launch, byCommand) == "" {
+				if w.awaitsReport(launch, moves) == "" {
 					w.taskIssues.retryNow(snapshot.Issue)
 				}
 			}
@@ -831,7 +937,8 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if adoptQueued {
 		serving.Pending = nil
 	}
-	byCommand = supervise.TaskByCommand(serving, byCommand, processByCommand)
+	way := nextAgentWay(w.agentProgramRole, sup.deps.Runtime, c.Token, role)
+	byCommand := supervise.TaskByCommand(serving, way.program != "", processByCommand)
 	noDelivery := byCommand
 	if noDelivery && c.Pending != nil && c.Pending.Relaunch() && c.Pending.TaskLaunch == nil {
 		if err := m.DropAgentRelaunch(ctx, noDelivery); err != nil {
@@ -1048,12 +1155,18 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			return err
 		}
 	}
+	d := attempt.Definition
+	attests := len(d.Attests) != 0
+	attestingProducerRole := attests && report.IsProducerTask(d.Role, cmp.Or(reuseRoleType, c.SessionRun.RoleType, d.Type), nil)
 	restartForPull := readyProcess && !outside && replaceSession == "" && heldSession == "" && launch.ProcessGeneration == 0 &&
-		binding.PullRequest > 0 && (reviewTask || renamePossible)
+		(binding.PullRequest > 0 && (reviewTask || renamePossible) || binding.Revision != "" && attestingProducerRole)
 	if readyProcess && replaceSession == "" && !restartForPull {
 		binding.Session = c.Session
 		if !claim.IsBuiltin(role) && attempt.Definition.RolePrompt == nil {
 			binding.RoleType = cmp.Or(reuseRoleType, c.SessionRun.RoleType)
+		}
+		if attests {
+			binding.RoleType = taskBindingRoleType(d, cmp.Or(reuseRoleType, c.SessionRun.RoleType))
 		}
 	}
 	if outsideTask && binding.Session == "" && (launch.ProcessGeneration != 0 || c.Locator != nil && c.ProcessEndedAt().IsZero()) {
@@ -1141,8 +1254,12 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				record.Notice{Kind: "pr-closed-unmerged", Role: claim.RoleArchitect, Reason: reason.Error()})
 		}
 	}
-	if attachToProcess || awaitingProcessSession {
+	switch {
+	case attachToProcess || awaitingProcessSession:
 		byCommand = processByCommand
+	case running:
+		serving.Locator = nil
+		byCommand = supervise.TaskByCommand(serving, way.program != "", processByCommand)
 	}
 	noDelivery = byCommand
 	branch, err := w.taskLaunchBranch(ctx, snapshot, attempt, launch, *confirmed.Placement)
@@ -1150,7 +1267,8 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		return err
 	}
 	text, err := renderTaskLaunchBrief(snapshot, attempt, launch, confirmed,
-		taskTextOptions{CommentReviews: sup.deps.CommentReviews, TaskByCommand: byCommand, Branch: branch})
+		taskTextOptions{CommentReviews: sup.deps.CommentReviews, TaskByCommand: byCommand, Branch: branch,
+			RoleType: cmp.Or(reuseRoleType, c.SessionRun.RoleType)})
 	if err != nil {
 		return err
 	}
@@ -1172,6 +1290,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			return store.ErrTaskCustodyChanged
 		}
 		confirmed = bound
+		text = bound.TaskText.Text
 	}
 	delivery := supervise.RequestDeliver{Claim: worker, ID: launch.BindingID, Task: text, PlanTask: slot.Key,
 		TaskLaunch: &launch.TaskLaunch, TaskLaunchProof: launch.TaskLaunchProof}
@@ -1236,6 +1355,10 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		launch.SandboxWorktree = launchSpec.taskWorktree(issue).Name
 	}
 	launchSpec.ReviewComparison = confirmed.ReviewComparison
+	if !byCommand {
+		way.program = ""
+	}
+	launchSpec.Way = &way
 	if replaceSession != "" || restartForPull {
 		if allowed, err := w.taskLaunchAllowed(ctx, issue); !allowed || err != nil {
 			return err
@@ -1262,7 +1385,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	confirm := func(ctx context.Context, roleType string) error {
 		actual := binding
-		actual.RoleType = roleType
+		actual.RoleType = taskBindingRoleType(d, roleType)
 		current, err := confirmTaskLaunch(ctx, client, launch.TaskLaunch, actual)
 		if err != nil {
 			return err
@@ -1346,6 +1469,11 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		if w.taskIssues != nil {
 			w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
 		}
+		return nil
+	}
+	if errors.Is(err, runtime.ErrProgramMissing) && w.taskIssues != nil {
+		w.log.Warn("the start of a task ordered a program that the launcher of its pod is too old to run; the task starts again the old way", "error", err)
+		w.taskIssues.readSoon(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
 		return nil
 	}
 	var refusal taskLaunchRefusal
@@ -1728,11 +1856,11 @@ func taskSessionMismatch(ctx context.Context, builder supervise.Specs, worker su
 			return "", "", err
 		}
 		requestedModel, requestedBackend = resolved.def.Model, runtime.Backend(resolved.def.Backend)
-		if !claim.IsBuiltin(role) && launch.Definition.RolePrompt == nil {
+		if len(launch.Definition.Attests) != 0 || !claim.IsBuiltin(role) && launch.Definition.RolePrompt == nil {
 			roleType = string(resolved.def.Type)
 		}
 	}
-	if roleType != "" && worker.SessionRun.RoleType != roleType {
+	if roleType != "" && worker.SessionRun.RoleType != roleType && !(claim.IsBuiltin(role) && worker.SessionRun.RoleType == "") {
 		return fmt.Sprintf("the task requires repository role type %q and the previous session recorded %q", roleType, worker.SessionRun.RoleType), "", nil
 	}
 	if now := worker.SessionRun.Backend; requestedBackend != "" && now != "" && runtime.Of(now) != runtime.Of(requestedBackend) {
@@ -1751,6 +1879,13 @@ func taskSessionMismatch(ctx context.Context, builder supervise.Specs, worker su
 		return fmt.Sprintf("the task requires model %s and the previous session has no matching model recorded", requestedModel), "", nil
 	}
 	return fmt.Sprintf("the task requires model %s and the previous session used %s", requestedModel, model), "", nil
+}
+
+func taskBindingRoleType(task dispatch.WorkflowTask, roleType string) string {
+	if len(task.Attests) != 0 && report.IsProducerTask(task.Role, roleType, nil) {
+		return "review"
+	}
+	return roleType
 }
 
 func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, slot dispatch.WorkflowTaskSlot, saved store.SavedTaskLaunch, agent string) (report.Binding, error) {
@@ -2123,7 +2258,7 @@ func openingPullForDefaultCheck(snapshot dispatch.WorkflowSnapshot, attempt disp
 		return nil
 	}
 	if slices.ContainsFunc(plan.Tasks, func(task dispatch.WorkflowTask) bool {
-		return task.Role == "implementer" || task.Role == "joiner" || task.Type == "implementation" || task.Type == "joining"
+		return report.IsProducerTask(task.Role, task.Type, task.Attests)
 	}) {
 		return nil
 	}

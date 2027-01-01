@@ -226,9 +226,41 @@ test("a reset ends the backend of a reset its row gave up on, then empties the d
       `1/2 at 1, stamped 1 ${taskProgressRule}`
     );
     let switchRecord: string | undefined;
+    let activatedBeforeReset = "";
     if ((await sql("select to_regclass('public.search_upkeep_switched') is not null")) === "t") {
       await sql("insert into search_upkeep_switched default values on conflict do nothing");
       switchRecord = await sql("select xmin from search_upkeep_switched");
+      await expect
+        .poll(() => sql("select activated_at is not null from search_upkeep_state where id"), {
+          message: "the real server activates search upkeep before the reset",
+        })
+        .toBe("t");
+      activatedBeforeReset = await sql(
+        "select activated_at::text from search_upkeep_state where id"
+      );
+      expect(
+        await sql("select not public.search_upkeep_kept_triggers_stand()"),
+        "the permanently switched fixture no longer depends on legacy coverage upkeep"
+      ).toBe("t");
+      expect(
+        await sql(`select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace
+          where n.nspname = 'public' and c.relname in (
+            'search_coverage_counts', 'search_coverage_deltas',
+            'search_coverage_issues', 'embedding_issue_sources')`),
+        "the browser stack starts without the older search upkeep's tables"
+      ).toBe("0");
+      await sql(
+        `insert into embedding_queue (kind, id, text_snapshot, content_hash, next_attempt_at)
+          values ('issue', '${pairsIssue}', 'Text the reset removes with its source',
+            'reset-queued-text', 'infinity')
+          on conflict (kind, id) do update set text_snapshot = excluded.text_snapshot,
+            content_hash = excluded.content_hash, next_attempt_at = excluded.next_attempt_at`
+      );
+      expect(
+        await sql(`select exists(select from embedding_queue where kind = 'issue' and id = '${pairsIssue}')
+          and exists(select from issues where key = '${pairsIssue}')`),
+        "the fixture holds queued text and the source that the reset must empty together"
+      ).toBe("t");
     }
     holder.stdin.write(`select pg_advisory_lock(${key});\n`);
     await expect
@@ -334,6 +366,24 @@ test("a reset ends the backend of a reset its row gave up on, then empties the d
         await sql("select xmin from search_upkeep_switched"),
         "the reset kept the row that records the switch to search upkeep, not one the server wrote again"
       ).toBe(switchRecord);
+      expect(
+        await sql("select marking from search_upkeep_state where id"),
+        "the reset keeps source marking enabled after physical removal"
+      ).toBe("t");
+      expect(
+        await sql(
+          `select count(*) from embedding_queue where kind = 'issue' and id = '${pairsIssue}'`
+        ),
+        "the reset removes queued text together with its deleted source"
+      ).toBe("0");
+      await expect
+        .poll(
+          () =>
+            sql(`select marking and activated_at > ${sqlLiteral(activatedBeforeReset)}::timestamptz
+              from search_upkeep_state where id`),
+          { message: "the real server reactivates search upkeep after the reset" }
+        )
+        .toBe("t");
     }
     expect(
       await sql(scenarioTablesHolding),

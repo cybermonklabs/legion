@@ -158,7 +158,8 @@ func (st *settlement) queueVersion(ctx context.Context) (bool, error) {
 		if writeErr != nil {
 			return false, writeErr
 		}
-		if err := s.serviceSeams.runAfterSettleVersionWrite(room, deleteCapturedPendingAuthors(ctx, tx, room, st.credit.capture)); err != nil {
+		err := deleteCapturedPendingAuthors(ctx, tx, room, st.credit.capture)
+		if err = s.serviceSeams.runAfterSettleVersionWrite(room, err); err != nil {
 			return false, err
 		}
 		if err := s.settledEditNotice(ctx, tx, room, st.issueClosed, result.version.Number, st.credit.authors, st.credit.capture.latest); err != nil {

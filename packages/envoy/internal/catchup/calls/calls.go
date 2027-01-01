@@ -115,7 +115,8 @@ func (e *Refused) Error() string {
 }
 
 // Wait is when the caller of a failed call may ask again, and whether the record has no room for a gap. The time is
-// drawn at random between Min and Max, and is shorter for a sign-in that waited behind others.
+// drawn at random between Min and Max. It is shorter for a sign-in that waited behind others, and shortest where the
+// list is being written, since that is soon over.
 func Wait(err error) (after time.Duration, gapsFull bool) {
 	var again *lists.TryAgain
 	if !errors.As(err, &again) {
@@ -123,6 +124,9 @@ func Wait(err error) (after time.Duration, gapsFull bool) {
 	}
 	if again.Crowded {
 		return between(SignInRetryMin, SignInRetryMax), again.GapsFull
+	}
+	if errors.Is(err, lists.ErrBeingWritten) {
+		return between(shortRetryMin, shortRetryMax), again.GapsFull
 	}
 	return between(RetryMin, RetryMax), again.GapsFull
 }

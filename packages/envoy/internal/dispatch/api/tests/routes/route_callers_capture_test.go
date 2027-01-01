@@ -57,8 +57,9 @@ type callerRun struct {
 	capture  bool
 	rules    []routing.Caller
 	moved    func(callerfixture.CallerSend) callerfixture.CallerSend
-	bodies   map[string]string
+	bodies   map[string]callerfixture.WalkedAnswer
 	beside   map[string]string
+	unkeyed  bool
 	switched bool
 	mu       sync.Mutex
 	got      []callerAnswer
@@ -91,7 +92,7 @@ func (run *callerRun) Answers(t *testing.T, w *callerfixture.CallerWorld, mount 
 	untouched := false
 	for _, kind := range callerfixture.CapturedCallers() {
 		_, beside := run.beside[kind.Id]
-		sent := callerSentTo(kind, w.Server, mount)
+		sent := callerSentTo(kind, w.Server, mount) && !run.unkeyed
 		if !sent && !beside {
 			continue
 		}
@@ -107,8 +108,11 @@ func (run *callerRun) Answers(t *testing.T, w *callerfixture.CallerWorld, mount 
 			call.Send = run.moved(call.Send)
 		}
 		request := kind.Present(t, selected, call.Send, call.Target)
+		if run.unkeyed {
+			request.Header.Del(contracts.IdempotencyKeyHeader)
+		}
 		call.SentKey = request.Header.Get(contracts.IdempotencyKeyHeader)
-		var body string
+		var body callerfixture.WalkedAnswer
 		send := func() (reply callerfixture.CallerReply) {
 			reply, body = selected.SendForBody(t, bound, request)
 			return reply
@@ -119,12 +123,14 @@ func (run *callerRun) Answers(t *testing.T, w *callerfixture.CallerWorld, mount 
 		} else {
 			reply = callerRuleChecks.observed(t, run, selected, bound, kind, send)
 		}
-		if run.bodies != nil && reply.Status < http.StatusBadRequest {
+		if run.bodies != nil {
 			run.bodies[kind.Id] = body
 		}
 		untouched = !mount.Writes() || callerReplyLeavesItsTarget(reply)
-		if !sent {
+		if beside {
 			run.beside[kind.Id] = reply.String()
+		}
+		if !sent {
 			continue
 		}
 		answer := callerAnswer{

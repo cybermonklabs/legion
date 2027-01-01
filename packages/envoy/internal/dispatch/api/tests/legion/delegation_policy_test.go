@@ -84,6 +84,8 @@ func delegationInventoryProbe(t *testing.T, caller *testserver.BrokerCaller, rou
 			body = json.RawMessage(`{"returned":[],"starting":[]}`)
 		case strings.HasSuffix(route.Pattern, "/results/dry-run"):
 			body = json.RawMessage(`{"check":"k1","commit":"` + apitest.HeadCommit + `","verdict":"pass"}`)
+		case route.Pattern == "/api/v2/markdown-round-trips":
+			body = json.RawMessage(`{"markdown":"Text alone."}`)
 		case delegationComputationRows[route.Method+" "+route.Pattern]:
 			body = json.RawMessage(`{}`)
 		default:

@@ -58,6 +58,49 @@ func TestSessionMail_MV1_AfterSixMinutesTheChangesOfTheOldSideGoOn(t *testing.T)
 	})
 }
 
+func TestSessionMail_MV1_WhatWaitedThroughTheMoveComesOnce(t *testing.T) {
+	t.Parallel()
+	for name, breaks := range map[string]bool{"the connection stands": false, "it breaks in the wait and between two messages": true} {
+		playsMail(t, name, func(t *testing.T, r *mailRig) {
+			r.host.follows = []string{topicOne}
+			var want []string
+			for n := range 25 {
+				want = append(want, fmt.Sprint("m", n+1))
+				r.svc.stores(want[n])
+			}
+			began := time.Now()
+			r.svc.treats(func(q mailRequest, _ int) *mailTreatment {
+				since := time.Since(began)
+				if q.Verb == native.SessionCallVerbList && since < 5*time.Minute || q.Verb == native.SessionCallVerbMail && since < 6*time.Minute {
+					return &mailTreatment{answer: tryAgain(20 * time.Second)}
+				}
+				return nil
+			})
+			r.host.answersWith(func(*mailItem) *nativeclient.Answer {
+				if breaks && len(r.host.texts()) == 10 {
+					r.breaks()
+				}
+				return &nativeclient.Handled
+			})
+			number := uint64(4)
+			r.config.Rights.PathChange = &number
+			r.start()
+			after(3 * time.Minute)
+			if breaks {
+				r.breaks()
+			}
+			after(3*time.Minute - time.Second)
+			r.host.got()
+			after(2 * time.Minute)
+			r.host.got(want...)
+			r.svc.stores("new")
+			after(time.Minute)
+			r.host.got(append(want, "new")...)
+			r.svc.placeIs(26)
+		})
+	}
+}
+
 func TestSessionMail_MV4_ANewerTokenBringsTheNumberOfTheLastMove(t *testing.T) {
 	t.Parallel()
 	playsMail(t, "the first token is from before the move", func(t *testing.T, r *mailRig) {
@@ -159,6 +202,41 @@ func TestSessionMail_MV5_BackOnTheOldPathTheConnectionIsTheLastOne(t *testing.T)
 			t.Errorf("the host has the changes %+v without an answer, want the end of the topic", disk.Changes)
 		}
 	})
+}
+
+func TestSessionMail_MV5_BackOnTheOldPathNothingMoreComesByThisOne(t *testing.T) {
+	t.Parallel()
+	for name, answer := range map[string]nativeclient.Answer{"the open ones are handled": nativeclient.Handled, "the open ones are put off": nativeclient.NotNow} {
+		playsMail(t, name, func(t *testing.T, r *mailRig) {
+			var isOld atomic.Bool
+			r.config.Dial = func(ctx context.Context, rights nativeclient.Rights, events nativeclient.Events) (nativeclient.Connection, error) {
+				if isOld.Load() {
+					return nil, nativeclient.ErrOldPath
+				}
+				return r.svc.dial(ctx, rights, events)
+			}
+			r.host.answersWith(func(*mailItem) *nativeclient.Answer { return nil })
+			var stored []string
+			for n := range 25 {
+				stored = append(stored, fmt.Sprint("m", n+1))
+				r.svc.stores(stored[n])
+			}
+			r.signedIn(topicOne)
+			r.host.got(stored[:16]...)
+			isOld.Store(true)
+			r.breaks()
+			after(10 * time.Second)
+			if told := r.host.hears(nativeclient.WordOldPath); len(told) != 1 {
+				t.Fatalf("the host hears %+v, want once that the session is on the old path", told)
+			}
+			for n := range 16 {
+				r.host.nth(n + 1).answer(answer)
+				after(time.Second)
+			}
+			after(time.Hour)
+			r.host.got(stored[:16]...)
+		})
+	}
 }
 
 func TestSessionMail_MV6_AnUnknownPathIsAskedForAgain(t *testing.T) {

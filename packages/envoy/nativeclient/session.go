@@ -354,7 +354,7 @@ func (s *Session) present() (Rights, int) {
 }
 
 func (s *Session) stayConnected() {
-	tries, unknown, given := 0, 0, true
+	tries, slow, refused, given := 0, 0, false, true
 	for s.ctx.Err() == nil {
 		rights, change := s.present()
 		if has := rights.Context != ""; has != given {
@@ -402,16 +402,21 @@ func (s *Session) stayConnected() {
 			if s.ctx.Err() == nil {
 				s.log.Warn("the session cannot connect", "error", err)
 			}
-			if errors.Is(err, ErrPathUnknown) {
-				s.await(nil, s.spread(doubled(s.times.Repeat, unknown, s.times.RepeatMost)))
-				unknown++
+			held, isHeld := errors.AsType[*ListHeldError](err)
+			if isHeld && !refused {
+				refused = true
+				s.tell(Word{Kind: WordSignInRefused, Reason: held.reason()})
+			}
+			if isHeld || errors.Is(err, ErrPathUnknown) {
+				s.await(nil, s.spread(doubled(s.times.Repeat, slow, s.times.RepeatMost)))
+				slow++
 				continue
 			}
 			s.await(nil, s.quickWait(tries))
 			tries++
 			continue
 		}
-		unknown = 0
+		slow, refused = 0, false
 		l.conn = conn
 		began, broken := s.clock.Now(), false
 		s.up(l)

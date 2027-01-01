@@ -347,7 +347,7 @@ export function DefinePopover({
             Dispatch could not define these words. Press {retryKey} to try again.
           </p>
         ) : shownDraft?.length ? (
-          <div aria-label={defining} className="space-y-1.5 py-0.5" role="status">
+          <div aria-label={defining} className="space-y-2" role="status">
             {shownDraft.map(({ meaning: text }, index) => (
               <p className={prose} data-definition-meaning="" key={draftKeys[index]}>
                 {text}

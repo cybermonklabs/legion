@@ -20,6 +20,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func init() {
+	spell = func(t Take, email string) Take {
+		t.spelled = email
+		return t
+	}
+}
+
 const heldAdvisoryLocks = `select locktype, classid, objid, objsubid, mode from pg_locks
 	where pid = pg_backend_pid() and locktype = 'advisory' and granted`
 

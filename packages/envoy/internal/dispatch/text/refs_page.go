@@ -89,7 +89,7 @@ func parseServer(raw string, origins Origins) (Ref, bool) {
 // (pageBlock), else the document. A `?comment=` or an `?ask=` names that item whatever the
 // fragment: the dashboard writes a document block's fragment beside it, so the fragment there is
 // never a block of the item. A version page (`versionParam` set) is the document whatever its
-// fragment: a version's stored markdown carries no block ids to land on. Extract holds what this
+// fragment: a version's stored markdown carries no block ids to land on. ExtractAt holds what this
 // names to the bounds in text (pageInBound): a block past them is the document, a document or
 // item past them nothing.
 func documentPage(document Ref, query url.Values, versionParam string, page *url.URL) (Ref, bool) {
