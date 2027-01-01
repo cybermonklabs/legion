@@ -258,6 +258,7 @@
           "^packages/dispatch/web/src/features/issue-page/check-facts\\.ts$",
           "^packages/dispatch/web/src/features/issue-page/choice\\.ts$",
           "^packages/dispatch/web/src/features/issue-page/decision-review\\.ts$",
+          "^packages/dispatch/web/src/features/issue-page/delivery-words\\.ts$",
           "^packages/dispatch/web/src/features/issue-page/first-line\\.ts$",
           "^packages/dispatch/web/src/features/issue-page/first-new-row\\.ts$",
           "^packages/dispatch/web/src/features/issue-page/focused-node\\.tsx$",

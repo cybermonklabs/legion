@@ -3,6 +3,7 @@ import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState 
 import { useLocation, useNavigate } from "react-router-dom";
 import { CountSignal, type CountSignalLine } from "../../components/CountSignal";
 import { DisplayMenu } from "../../components/DisplayMenu";
+import { useWrapWhenFull } from "../../components/list/wrap-when-full";
 import { pageHairBorder, pageInkBorder, pagePaperBg } from "../../theme/classes";
 import {
   borderTransparent,
@@ -52,7 +53,7 @@ export function IssuePresets({
   const navigate = useNavigate();
   const { pathname } = useLocation();
   const openKeys = useShortcutHelpOpener();
-  const menu = useMediaQuery(ONE_CONTROL_QUERY) || asMenu;
+  const oneControl = useMediaQuery(ONE_CONTROL_QUERY) || asMenu;
   const phone = useMediaQuery(HEADER_SCROLLS_QUERY);
   const detailsHere = useMediaQuery(DETAILS_IN_VIEW_ROW_QUERY);
   const [open, setOpen] = useState(false);
@@ -70,6 +71,13 @@ export function IssuePresets({
       : undefined;
   };
   const activeSignal = drawnSignal(active);
+  const row = useRef<HTMLDivElement>(null);
+  const full = useWrapWhenFull(
+    row,
+    !oneControl,
+    [active, ...PRESET_ORDER.map((preset) => JSON.stringify(drawnSignal(preset)?.signal))].join()
+  );
+  const menu = oneControl || full;
 
   const press = (preset: Preset) => {
     if (
@@ -116,7 +124,11 @@ export function IssuePresets({
       if (preset !== undefined) press(preset);
     };
     return (
-      <div className="flex min-w-0 items-center gap-2 py-2 max-[480px]:flex-wrap" {...filterRow}>
+      <div
+        className="flex min-w-0 items-center gap-2 py-2 max-[480px]:flex-wrap"
+        ref={row}
+        {...filterRow}
+      >
         {}
         {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handler only keeps a press on the control inside it from moving the focus, and the control is the keyboard's way in. */}
         <div
@@ -170,10 +182,10 @@ export function IssuePresets({
   }
 
   return (
-    <div className="flex min-w-0 items-end gap-x-2" {...filterRow}>
+    <div className="flex min-w-0 items-end gap-x-2" ref={row} {...filterRow}>
       <div
         aria-label={CONTROL_LABELS.presets}
-        className="flex min-w-0 items-end gap-1"
+        className="flex shrink-0 items-end gap-1"
         data-testid="issue-presets"
         role="toolbar"
       >
