@@ -328,9 +328,10 @@ func (h *heldProductionCheck) closeRig() testserver.CloseRig {
 }
 
 // closeOrdinarily closes the issue with a person's status write and no close request, an ordinary
-// close (api/core/issue_close.go:191-194). SAMI-1 (c7840af0) makes the setup upload a Verification, and a
-// status write to done of an issue with a merged pull request needs each check of that Verification to
-// pass (closeChecksRefusal, api/core/close_checks.go:428-466, since 9cdcbdc1, INFRA-4843), so k1 first passes at the merge, as passAfterMerge records it in
+// close (api/core/issue_close.go:191-194). SAMI-1 (c7840af0) makes the setup upload a Verification,
+// and a status write to done of an issue with a merged pull request needs each check of that
+// Verification to pass (closeChecksRefusal, api/core/close_checks.go:428-466, since 9cdcbdc1,
+// INFRA-4843). So k1 first passes at the merge, as passAfterMerge records it in
 // TestGeneratedProductionChecksTheVerifiedProtectedDelivery. The production task stays open: its report
 // is not k1's result.
 func (h *heldProductionCheck) closeOrdinarily(t *testing.T) {

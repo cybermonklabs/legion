@@ -264,8 +264,9 @@ func (w *TaskWorkflow) HeldRetro(attempt *TaskAttempt) bool {
 // closeProductionChecks (api/core/issue_close.go) holds a verified close until the configured check
 // has a standing pass (LEGION's v-done, dispatch://INFRA-3570/artifact/verification-md#b-v-done@v160),
 // so a verified close with the check still open came too early, and a relaunch must not hide it.
-// Without such work Dispatch does not hold the verified close, so such a close is not premature. A cancelled
-// close, a fold among them, is excluded as HeldRetro excludes it.
+// Without such work Dispatch does not hold the verified close, so such a close is not premature, and
+// it is still excluded: that close judged every configured check, so nothing is owed after it. A
+// cancelled close, a fold among them, is excluded as HeldRetro excludes it.
 //
 // Only an attempt whose TeamIssue names the issue holds the check after the close: the done issue's
 // daemon keeps the check's worker and relaunches it (INFRA-10393). A team of another issue holds the
