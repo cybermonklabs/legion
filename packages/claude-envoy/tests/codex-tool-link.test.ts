@@ -486,6 +486,36 @@ test("an owner whose every lock is refused makes no directory a sweep looks at",
   expect(socketDirectories(sockets)).toEqual([])
 })
 
+test("an owner whose exclusive locks are refused while shared locks are granted makes no directory a sweep looks at", async () => {
+  const sockets = makeSockets()
+  const refused = await pausedAt(sockets, "made", {
+    CODEX_TOOL_LINK_REFUSE_EXCLUSIVE: String(osConstants.errno.EBADF),
+  })
+  expect(refused.output()).toMatch(/^made \S+\/codex-envoy-[A-Za-z0-9]{6}\n/)
+  refused.owner.stdin.write("\n")
+  const live = await servedBy(refused)
+  expect(socketDirectories(sockets)).toEqual([basename(dirname(live.socket))])
+  expect(await closed(live.owner)).toBe(0)
+  expect(socketDirectories(sockets)).toEqual([])
+})
+
+test.skipIf(readsAnything)(
+  "an owner whose temporary directory it may write in but not read serves there, and removes its directory when it closes",
+  async () => {
+    const sockets = makeSockets()
+    chmodSync(sockets, 0o300)
+    try {
+      const live = await served(sockets)
+      expect(basename(dirname(live.socket))).toMatch(/^codex-envoy-tools-[A-Za-z0-9]{6}$/)
+      expect(await connects(live.socket)).toBe("connected")
+      expect(await closed(live.owner)).toBe(0)
+    } finally {
+      chmodSync(sockets, 0o700)
+    }
+    expect(socketDirectories(sockets)).toEqual([])
+  },
+)
+
 test.skipIf(!onLinux)(
   "an owner refused the lock on its new directory once leaves that directory where it is, to the sweep that holds it, and serves from one no sweep takes",
   async () => {

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import { z } from "zod"
-import { LOCK_EX, LOCK_NB, LOCK_SH, lockCalls, locksRefused, wouldBlock } from "../advisory-lock"
+import { LOCK_EX, LOCK_NB, lockCalls, locksRefused, wouldBlock } from "../advisory-lock"
 import { writeAtomicStateFile } from "../session-state"
 import { type CodexServerEntry, currentOwner } from "./codex-owner"
 import { threadIdShape } from "./codex-thread-id"
@@ -51,10 +51,16 @@ function lockedDirectory(directory: string): number | "refused" | undefined {
 }
 
 function locksHold(parent: string): boolean {
-  const fd = openSync(parent, PARENT)
+  let fd: number
+  try {
+    fd = openSync(parent, PARENT)
+  } catch (error) {
+    if (hasErrnoCode(error, "EACCES")) return true
+    throw error
+  }
   try {
     const system = lockCalls()
-    return system.flock(fd, LOCK_SH | LOCK_NB) === 0 || !locksRefused(system.errno())
+    return system.flock(fd, LOCK_EX | LOCK_NB) === 0 || !locksRefused(system.errno())
   } finally {
     closeSync(fd)
   }

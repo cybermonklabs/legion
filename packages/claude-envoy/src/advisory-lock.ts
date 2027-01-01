@@ -1,7 +1,6 @@
 import { dlopen, FFIType, read as ffiRead } from "bun:ffi"
 import { constants } from "node:os"
 
-export const LOCK_SH = 1
 export const LOCK_EX = 2
 export const LOCK_NB = 4
 

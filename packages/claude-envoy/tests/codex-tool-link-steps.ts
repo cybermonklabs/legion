@@ -6,7 +6,8 @@ import { basename, dirname, join } from "node:path"
 const [step, act] = (process.env["CODEX_TOOL_LINK_STEP"] ?? "").split(":")
 const every = process.env["CODEX_TOOL_LINK_REFUSE"] || ""
 const once = process.env["CODEX_TOOL_LINK_REFUSE_ONCE"] || ""
-const refusal = new Int32Array([Number(every || once || 0)])
+const exclusive = process.env["CODEX_TOOL_LINK_REFUSE_EXCLUSIVE"] || ""
+const refusal = new Int32Array([Number(every || once || exclusive || 0)])
 let failOpen = process.env["CODEX_TOOL_LINK_OPEN_FAILS"] === "EMFILE"
 let forcedName = process.env["CODEX_TOOL_LINK_NAME"] || ""
 const opened = new Map<number, string>()
@@ -39,7 +40,10 @@ function withSteps(path: string, symbols: ffi.Symbols) {
   const stepped = (fd: number, operation: number): number => {
     const tools = basename(opened.get(fd) ?? "").startsWith("codex-envoy-tools-")
     if (tools && locks === 0) reached("locking", String(fd))
-    refusing = every !== "" || (once !== "" && tools && !refusedOnce)
+    refusing =
+      every !== "" ||
+      (exclusive !== "" && (operation & 2) !== 0) ||
+      (once !== "" && tools && !refusedOnce)
     if (refusing) {
       refusedOnce = true
       return -1
