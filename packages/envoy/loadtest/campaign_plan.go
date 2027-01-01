@@ -30,6 +30,7 @@ const (
 	runLateOwnSteps          = "own_steps"
 	runLateForLoadRuling     = "for_load_ruling"
 	runLateForSearchIndexFix = "for_search_index_fix"
+	runLateForHold           = "for_hold"
 )
 
 func runLate(end, cloneAt, placeAt, ownReadyAt time.Time, clone time.Duration) string {
@@ -776,7 +777,8 @@ JSON fields:
   counts toward no hold), late_cause (for_load_ruling only where the campaign marked it late
   for INFRA-7170's architect's ruling on a database's load at the first dump's hour,
   for_search_index_fix only where it marked it late for INFRA-7302's fix of its copy's search
-  index build, each counting toward no stop and no hold),
+  index build, for_hold only where the word on the first run held it past its last start, each
+  counting toward no stop and no hold),
   instance_hours and instance_usd (null without -price); instance_hours and
   instance_usd, the runs' together; copies, each with copy, runs, ready (-copy, or for n4-48's
   move -move's end) and moved (-move).`)
