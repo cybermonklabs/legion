@@ -29,13 +29,14 @@ import type {
   RelayStart,
   Replacement,
   SessionTransportSetup,
+  TopicChange,
 } from "@legion/envoy-client/host/session-transport"
 import type { DeliveryModes } from "@legion/envoy-client/host/transport-path"
 import type { NativeClock } from "@legion/envoy-client/native/clock"
 import type { NatsTokenFunctions } from "@legion/envoy-client/nats-credential"
 import { listenerRoleKey } from "@legion/envoy-client/transport"
 import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
-import { tellUnmarkedWithdrawn } from "@legion/pi-shared/stop-told"
+import { tellUnmarkedWithdrawn, withdrawnNatively } from "@legion/pi-shared/stop-told"
 import type { ReopenConnection } from "./channel-connection"
 import type { ChannelConnection } from "./channel-topics"
 import { type ClaudeRecordRuntime, WITHDRAWAL_SAVE_MS } from "./claude-record-delivery"
@@ -128,6 +129,8 @@ interface LeftWay {
   readonly left: () => void
 }
 
+type FollowChange = Pick<TopicChange, "topic" | "kind">
+
 type StopOutcome = { readonly outcome: "stopped"; readonly withdrawn: readonly string[] }
 
 export interface NativeChannel {
@@ -146,7 +149,6 @@ export interface NativeChannel {
   answeredByListener(topics: readonly string[]): void
   saveFollows(runtime: ClaudeRecordRuntime): Promise<void>
   deliveryModesChanged(): void
-  stopTakingMail(): void
   leave(cleared: { readonly role: string | undefined } | undefined, left: () => void): void
   markStop(): StopQueueMark | undefined
   stopped<Outcome extends { readonly outcome: string }>(
@@ -162,8 +164,8 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
   const nativeSessions = new Set<string>()
   const unnamedStops = new Set<string>()
   const closing = new Map<string, Promise<void>>()
-  const unsent = new Map<string, "follow" | "unfollow">()
-  const unsaved = new Map<string, "follow" | "unfollow">()
+  const unsent = new Map<string, FollowChange>()
+  const unsaved = new Map<string, FollowChange>()
   let way: ClaudeSessionWay | undefined
   let mail: NativeMail | undefined
   let relay: NativeRelayLink | undefined
@@ -178,8 +180,18 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
   const standing = (): NativeMail | undefined =>
     mail !== undefined && mail.way === way && way.sessionId === host.session() ? mail : undefined
 
-  const saved = (topics: readonly string[], kind: "follow" | "unfollow"): void => {
-    for (const topic of topics) if (unsaved.get(topic) === kind) unsaved.delete(topic)
+  const waitingFor = (
+    topics: readonly string[],
+    kind: FollowChange["kind"],
+  ): readonly FollowChange[] =>
+    topics.flatMap((topic) => {
+      const change = unsaved.get(topic)
+      return change?.kind === kind ? [change] : []
+    })
+  const settle = (waiting: Map<string, FollowChange>, changes: readonly FollowChange[]): void => {
+    for (const change of changes) {
+      if (waiting.get(change.topic) === change) waiting.delete(change.topic)
+    }
   }
 
   const stopEnds = () => stop?.named.promise
@@ -219,8 +231,9 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
       registry: {
         ...registry,
         async unsubscribe(input) {
+          const changes = input.sessionID === sessionId ? waitingFor(input.topics, "unfollow") : []
           await registry.unsubscribe(input)
-          if (input.sessionID === sessionId) saved(input.topics, "unfollow")
+          settle(unsaved, changes)
         },
       },
     }
@@ -318,23 +331,22 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
       if (relay !== undefined) return
       const changes = standing() === undefined ? unsent : unsaved
       for (const topic of topics) {
-        if (!topic.startsWith(ROLE_TOPIC_PREFIX)) changes.set(topic, kind)
+        if (!topic.startsWith(ROLE_TOPIC_PREFIX)) changes.set(topic, { topic, kind })
       }
     },
     async register(topics) {
       const current = standing()
       if (current === undefined) return
-      const changes = [...unsent].map(([topic, kind]) => ({ topic, kind }))
+      const follows = waitingFor(topics, "follow")
+      const changes = [...unsent.values()]
       if (changes.length > 0) {
         await current.session.change(changes)
-        for (const { topic, kind } of changes) {
-          if (unsent.get(topic) === kind) unsent.delete(topic)
-        }
+        settle(unsent, changes)
       }
       await current.registry.sync()
       await current.registry.follow(topics)
       await current.session.saveAsked(host.asked())
-      saved(topics, "follow")
+      settle(unsaved, follows)
     },
     answeredByListener(topics) {
       if (relay === undefined || way === undefined) return
@@ -353,7 +365,7 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
         await runtime.savesSettled()
         const view = await runtime.read()
         const followed = savedFollows(view).state?.topics ?? unlistedWishes(view).follow
-        const wishes = Array.from(unsaved, ([topic, kind]) => ({ topic, kind })).filter(
+        const wishes = [...unsaved.values()].filter(
           ({ topic, kind }) => followed.includes(topic) !== (kind === "follow"),
         )
         if (wishes.length > 0) {
@@ -375,11 +387,9 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
         .setDeliveryModes(native.deliveryModes())
         .catch(failed("the session's delivery modes were not told to Envoy"))
     },
-    stopTakingMail() {
-      void way?.transport.leave().catch(failed("the session's mail was not put off"))
-    },
     leave(cleared, left) {
       const leaving = way
+      void leaving?.transport.leave().catch(failed("the session's mail was not put off"))
       way = undefined
       mail = undefined
       unsent.clear()
@@ -426,10 +436,7 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
       const cancel = clock.setTimer(WITHDRAWAL_SAVE_MS, () => late.resolve([]))
       const known = await Promise.race([ends, late.promise]).catch(() => [])
       cancel()
-      const notRun = (all: readonly StoppedMessage[]) =>
-        all.flatMap(({ delivery, end }) => (end === "not-run" ? [delivery] : []))
-      const named =
-        outcome.outcome === "stopped" ? [...new Set(notRun(known).map(({ id }) => id))] : []
+      const named = outcome.outcome === "stopped" ? withdrawnNatively(known).names : []
       void ends
         .then(async (all) => {
           const unsure = all.filter(({ end }) => end === "not-known")
@@ -443,7 +450,7 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
               failed: (messageId, error) =>
                 failed(`the person was not told what a Stop did to message ${messageId}`)(error),
             },
-            notRun(all),
+            withdrawnNatively(all).attempts,
             named,
           )
         })

@@ -163,6 +163,8 @@ const REFUSED_EVERY_TIME: ReadonlySet<string> = new Set([
   "INVALID_OP",
   "NOT_ANSWERER",
   "PROJECTS_REQUIRED",
+  // Dispatch has no model for Rewrite: its configuration's answer, never a model busy for a moment.
+  "REWRITE_NO_MODEL",
   "SNOOZE_INPUT",
   "SPEC_FORM",
   "TOKEN_PROJECTS_INPUT",
@@ -386,6 +388,7 @@ function retryAfter(
   if (
     !(error instanceof ApiError) ||
     (error.status === 503 && error.code === ISSUE_CHECKS_UNREADABLE) ||
+    REFUSED_EVERY_TIME.has(error.code ?? "") ||
     !retriesUnderKey(error.status, error.code)
   ) {
     return undefined;

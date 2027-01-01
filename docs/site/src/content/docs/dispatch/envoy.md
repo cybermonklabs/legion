@@ -56,8 +56,8 @@ notifications.github.<owner>.<repo>.pr.<n>.mention    comments that mention the 
 notifications.github.<owner>.<repo>.pr.<n>.checks     a commit's checks have all finished
 notifications.github.<owner>.<repo>.merge_group      queue group checks requested or destroyed
 notifications.github.<owner>.<repo>.repository       repository lifecycle or visibility
-notifications.github.unknown.unknown.installation   installation deleted or suspended
-notifications.github.unknown.unknown.installation_repositories  repositories removed
+notifications.github.unknown.unknown.installation   installation created, deleted, suspended, unsuspended or its new permissions accepted
+notifications.github.unknown.unknown.installation_repositories  repositories added or removed
 notifications.github.unknown.unknown.github_app_authorization   authorization revoked
 notifications.github.<owner>.<repo>.push.branch.<ref> a branch push
 notifications.github.<owner>.<repo>.workflow.<file>.<action>  a workflow run with no pull request
@@ -245,15 +245,15 @@ Repository authority events use numeric repository ids, not repository names, to
 The supported repository actions are `created`, `deleted`, `renamed`, `transferred`, `publicized`, `privatized`, `archived` and `unarchived`.
 The payload carries `kind`, `action`, `repository_id`, current `repo` and optional `installation_id`, all as strings.
 Installation events carry `installation_id` and the comma-separated `repository_ids` that GitHub lists.
-Their actions are `deleted`, `suspend` and, for `installation_repositories`, `removed`.
-If that list exceeds 2,048 characters, `repositories_truncated: "true"` replaces it and Dispatch invalidates every repository.
-The listener publishes no action that grants the App authority: `installation` `created`, `new_permissions_accepted` and `unsuspend`, and `installation_repositories` `added`.
-Dispatch ends no authority on such an event.
+Their actions are `deleted`, `suspend`, `created`, `new_permissions_accepted` and `unsuspend`, and, for `installation_repositories`, `removed` and `added`; `added` lists `repositories_added`.
+If that list exceeds 2,048 characters, `repositories_truncated: "true"` replaces it and the event names every repository of the installation.
+On such an event for an action that ends authority, Dispatch invalidates every repository.
+The actions `created`, `new_permissions_accepted`, `unsuspend` and `added` grant the App authority: on them Dispatch ends no authority, invalidates nothing and writes nothing.
 An authorization revocation carries the sender's numeric `github_user_id`.
 
 The listener publishes one envelope per delivery through the existing JetStream path.
 Unknown delivery fields do not change its meaning, and unsupported actions publish nothing.
-Dispatch records delivery deduplication and durable invalidation before it acknowledges the message.
+For an action that ends authority, Dispatch records delivery deduplication and durable invalidation before it acknowledges the message.
 A failed durable write is retried.
 Neither a publicized event nor a delayed event grants source access.
 The `dispatch_github_authority` notification prompts hot-cache eviction, with durable generation checks after a reconnect.
@@ -561,6 +561,7 @@ notifications.dispatch.project.<PROJECT>.<type>          project settings
 ```
 
 Dispatch publishes issue events, including events for documents owned by an issue, on both issue subjects.
+Only `check_in.changed` is not published there: it goes to the sessions it names (below).
 Both copies carry the same event ID and dedupe key, so a host that follows both shows the event once.
 If the stored event has no project, Dispatch publishes it only on the key-only issue subject.
 
@@ -589,11 +590,13 @@ A session receives the records as it receives an issue's events.
 A record can reach a reader twice, since the outbox sends a failed send again, and the records of one run can arrive out of order, since each write's record is sent on its own: keep one copy per event `id`, and take a run's newest write by event `id`, which rises with the order the run's writes committed in.
 An event past the largest message the bus takes, as a plan of thousands of tasks can be, goes out as Dispatch's stand-in: its payload holds only the payload's short fields (the record's `id`, `issue` and `changed` among them) and `payload_omitted: true`, and the event keeps its `id`.
 A reader that needs the rest uses `GET /api/v2/events?after=<id - 1>&limit=1` and checks that the `id` of the event in `items` matches the notification.
-The global event logs and the live and resumed WebSocket feeds omit step and plan records whose issues the reader cannot see when Dispatch queries the event.
+The global event logs and the live and resumed WebSocket feeds omit step and plan records, and check-in reminders, whose issues the reader cannot see when Dispatch queries the event.
 Step and plan record rows have a null `issue_key`. Their payload names the issue in `payload.issue`, regardless of whether the plan lists steps or tasks.
 An agent that wants a run's state reads `GET /api/v2/issues/<KEY>/steps`.
+A check-in reminder, `check_in.reminded`, is also a record of the issue and no event of the issue: its `issue_key` is null and `payload.issue` names the issue, so it moves no unread mark.
+Dispatch publishes it on no subject, so no session gets it; a reader of the issue's project sees it in the global event logs and the live and resumed WebSocket feeds.
 
-Each build says whether it publishes the records: its `notifications.dispatch.server.started` announcement carries `emits`, `["step.recorded", "plan.recorded"]` for a build with these events, and `emits_fields`, the fields the build adds to events that existed before it, each `<event type>:<field>`, and Dispatch stores both lists in the build's row of `server_build_announcements`.
+Each build says whether it publishes a Legion run's records: its `notifications.dispatch.server.started` announcement carries `emits`, `["step.recorded", "plan.recorded"]` for a build with these events, and `emits_fields`, the fields the build adds to events that existed before it, each `<event type>:<field>`, and Dispatch stores both lists in the build's row of `server_build_announcements`.
 A row without the lists is a build that publishes neither event and adds no field.
 While a release rolls, a process of the release before that holds the outbox reads a record row as a row with no owner and settles it unpublished, so the writes it settles reach no message; after a rollback it settles so every record row the newer build wrote and had not yet published.
 A build is announced only once every process with a current heartbeat serves it, so the writes of a roll forward come before the newer build's `announced_at`, and a rollback in the middle of a roll announces nothing; a process whose heartbeat has lapsed can still write after that time.
@@ -628,13 +631,17 @@ All of them are kept in the stream. Some are also delivered straight to an agent
   `dispatch unfollow --ask <id>` leaves it.
 - The session holding an issue's claim gets, on its own inbox topic, a person's answers,
   hand-backs and resolutions of asks, comments (new, edited, resolved or reopened) and messages on
-  that issue. A message a person sends to one session reaches only that session. Dispatch reads the
-  claim's holder and the route when it sends the copy. With `DISPATCH_RECIPIENTS_AT_COMMIT=on` the
-  write records both at the event's commit instead, so a copy sent after the claim or the route
-  changed hands still reaches the session the write recorded. A role route's copy reaches whoever
-  holds the role when the copy is delivered.
+  that issue. A message a person sends to one session reaches only that session.
+  Dispatch reads the claim's holder and the route when it sends the copy.
+  With `DISPATCH_RECIPIENTS_AT_COMMIT=on` the write instead records at the event's commit every session that the event goes to, whatever the reason.
+  A recorded session still gets that copy when, before Dispatch sends it, the session unfollowed the ask, left the comment's thread, or lost the issue's claim or its route.
+  With either value, an edit written while a mention of its comment is still being sent waits for that mention where the session left the thread, or only wrote the document of an issue that another session claims: the session gets the edit if the mention fails, and nothing more if it arrives.
+  A role route's copy reaches whoever holds the role when the copy is delivered.
+  In every case the listener withholds a private project's event from a session whose credential does not name that project.
 - On an issue with no route and no session holding its claim, a person's comment, and its edit,
   reach every session that wrote the issue's spec (its primary document), on its own inbox topic.
+- A `check_in.changed` event goes only to the sessions that its payload names, `session_id` and `previous_session_id`, on each one's own inbox topic, and on no topic of the issue.
+  It shows no card and starts no agent turn, also for a Legion controller.
 
 Following an ask or a comment thread returns `400 FOLLOWER_INPUT` if the trimmed session ID has more than 1,024 bytes, or contains a dot, a wildcard (`*` or `>`), whitespace, or a control character.
 Dispatch uses the ID as one UTF-8 token of its NATS address, so a slash is allowed.
@@ -690,18 +697,15 @@ The results routes report failures they encounter when they read CI, regardless 
 A reset of the event log publishes no state again: until a check's next event, only a change of its
 state counts as a change.
 
-A release of Dispatch that withheld the event still stored
-each state, and the first start of a release that appends it publishes one event for each of
-those stored states. None of them is a change anybody made then, so each such event carries
-`quiet: true` in its payload and its envelope, and a session subscribed to the issue's topic is not
-shown it. A check's state of no result (`state: no`, `reason: no_result`) before any CI run of the
-check ended at the head carries `quiet: true` the same way where the check held no state at the
-head, as each check of a push's new head does and as a check a version of the Verification
-document adds does at each open head, or where the check already held a state of no result there:
-it tells a session of no change it can act on. A state of no result that replaces a pass, a fail
-or `unknown`, or that follows a CI run that ended proving nothing (`neutral`, `skipped`,
-`cancelled`), is not quiet. The `yes` of a check new at a head that already holds states, as a
-check a version of the Verification document adds is, carries `quiet: true` too, since a check
+Some `check.state_changed` events carry `quiet: true` in the payload and the envelope, and a session
+subscribed to the issue's topic is not shown them. A check's state of no result (`state: no`,
+`reason: no_result`) before any CI run of the check ended at the head is quiet where the check
+held no state at the head, as each check of a push's new head does and as a check a version of the
+Verification document adds does at each open head, or where the check already held a state of no
+result there: it tells a session of no change it can act on. A state of no result that replaces a
+pass, a fail or `unknown`, or that follows a CI run that ended proving nothing (`neutral`,
+`skipped`, `cancelled`), is not quiet. The `yes` of a check new at a head that already holds states,
+as a check a version of the Verification document adds is, carries `quiet: true` too, since a check
 added alone makes no head ready; its fail and its `unknown` do not. Where a version removes a
 check and no check's own event at a head carries the head's new set, Dispatch publishes the set
 form (`check: null`) there. The form is quiet unless the removal can make the head ready.
@@ -870,7 +874,7 @@ forward to it, and answers `200` naming the holder and its `holder_state`. If no
 holds the role and no daemon takes a handoff, the listener can keep an eligible message for one
 hour. It answers `202` with `kept: true`, `kept_reason` and `kept_until`, the end of that hour in
 Unix milliseconds. The reason is `unclaimed` when nothing claims the role, or when the listener cannot confirm that the caller may see the claim. Otherwise, if the claim's holder is not `live`, the reason is `holder_lapsed`, and the answer also names the holder, its
-`holder_state` ([The session list](#the-session-list)) and its `last_seen` where it is known. That claim stands: the publish forwards nothing to the holder and does not release the claim, so a holder that is `unresponsive` keeps
+`holder_state` ([The session list](#the-session-list)) and its `last_seen` where it is known and the caller may see the registration it is of. That claim stands: the publish forwards nothing to the holder and does not release the claim, so a holder that is `unresponsive` keeps
 its role. Nothing is kept for a role that nobody holds and whose name is longer than 255 bytes, its
 project not counted, because no session can claim it: the publish is answered `404` with the reason
 `unclaimed`. The next session to hold the role live before `kept_until` is handed each kept message
@@ -2297,7 +2301,9 @@ every issue of project `TEST` in the project form, matches
 `notifications.dispatch.issue.TEST.TEST-2.marker` and not `notifications.dispatch.issue.TEST-2.marker`.
 `GET /v1/interests/<session_id>?subject=<subject>` answers one session's row with its topics
 narrowed the same way, and `topics` is `[]` when none matches. With no `subject`, or an empty one,
-both answer every topic. The list answers the same `refilling` `503` as the whole list, and an
+both answer every topic.
+Both leave a row's `last_seen` out where the caller may not see the registration it is of, and a caller that may not see every private project reads each row's `updated_at` as `0`.
+The list answers the same `refilling` `503` as the whole list, and an
 edge listener refuses it as it refuses the whole list; at the edge a session reads its own row
 alone, with the topics of its token's projects alone, before the narrowing.
 

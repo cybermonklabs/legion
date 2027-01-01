@@ -62,6 +62,11 @@ func (p *refusingPublisher) PublishAsync(item contracts.Envelope) <-chan error {
 	return answered(p.Publish(item))
 }
 
+func (p *refusingPublisher) PublishStoredAsync(subject string, item contracts.Envelope, _ string, _ *envoybustest.KeptCopyIdentity) <-chan error {
+	item.Topic = subject
+	return answered(p.Publish(item))
+}
+
 func (p *refusingPublisher) Request(_ string, item contracts.Envelope, _ envoybustest.RequestOptions) <-chan error {
 	return answered(p.Publish(item))
 }

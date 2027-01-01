@@ -413,7 +413,6 @@ describe("DispatchClient's writes", () => {
       [
         "PUT /api/v2/projects/{key}/legion/daemon",
         "DELETE /api/v2/projects/{key}/legion/daemon",
-        "PUT /api/v2/settings/delivery",
       ].map((route) => ({ by: "sendRoute", key: null, route }))
     );
   });
@@ -2052,7 +2051,7 @@ describe("DispatchClient's writes", () => {
       }).comment("DSP-1", comment)
     ).resolves.toEqual(posted);
 
-    expect(sent.map((request) => request.headers.Authorization)).toEqual([
+    expect(sent.map((request) => request.headers["Authorization"])).toEqual([
       "DPoP person-a-token",
       "DPoP person-b-token",
     ]);
@@ -2075,7 +2074,7 @@ describe("DispatchClient's writes", () => {
       }).comment("DSP-1", comment)
     ).resolves.toEqual(posted);
 
-    expect(sent.map((request) => request.headers.Authorization)).toEqual([
+    expect(sent.map((request) => request.headers["Authorization"])).toEqual([
       "DPoP person-a-token",
       "DPoP person-b-token",
       "DPoP person-b-token",
