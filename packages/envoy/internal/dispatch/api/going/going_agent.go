@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 
 	"bytes"
+	"cmp"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -269,7 +270,7 @@ func (a *AgentListener) claim(ctx context.Context, request agentwire.ClaimReques
 	if request.Instance == "" {
 		return agentwire.ClaimAnswer{}, GoingAgentRefusal(apicode.AgentBadRequest, "a claim names its instance")
 	}
-	wait := time.NewTimer(goingClaimWait)
+	wait := cmp.Or(a.S.Deps.GoingClaimClock, clock.Real()).NewTimer(goingClaimWait)
 	defer wait.Stop()
 	for {
 		woken, done := a.S.GoingRunEvents.Wait("")
@@ -288,7 +289,7 @@ func (a *AgentListener) claim(ctx context.Context, request agentwire.ClaimReques
 		select {
 		case <-woken:
 			done()
-		case <-wait.C:
+		case <-wait.C():
 			done()
 			return agentwire.ClaimAnswer{}, nil
 		case <-ctx.Done():
