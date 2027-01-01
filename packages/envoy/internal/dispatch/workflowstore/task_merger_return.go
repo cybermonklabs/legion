@@ -261,7 +261,7 @@ func (w *TaskWorkflow) mergerReturnChecks(merger *TaskAttempt) (*TaskAttempt, *T
 // hands the report to the checker's next attempt and records no CI fix (R7a).
 func (w *TaskWorkflow) startMergerReturn(ctx context.Context, tx pgx.Tx, merger *TaskAttempt, failed []string) error {
 	source, pull, checks := w.mergerReturnChecks(merger)
-	if len(checks) == 0 || !slices.Contains(failed, source.ID) || !PlanTask(source.Definition).ProducesWork() {
+	if len(checks) == 0 || !slices.Contains(failed, source.ID) || !w.TaskForAttempt(source).ProducesWork() {
 		return nil
 	}
 	slot := w.Slot(source.TaskKey)

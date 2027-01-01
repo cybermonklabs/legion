@@ -437,9 +437,10 @@ func TestEachReportKeepsItsAnswerWithoutTheOldNames(t *testing.T) {
 	pool := rig.Database.Pool
 	apitest.SeedExec(t, rig.Database, "drop the old names", `drop view workflow_launch_task_texts, workflow_run_report_refusals, workflow_run_report_acceptances`)
 
-	saved := rig.Saved(t, "the agent starts with its text", rig.Bound.Token, map[string]any{"text": taskTextWork, "plan_id": rig.PlanID(t)})
+	const text = "Implement the task."
+	saved := rig.Saved(t, "the agent starts with its text", rig.Bound.Token, map[string]any{"text": text, "plan_id": rig.PlanID(t)})
 	read := apitest.DecodeBody[report.AgentTask](t, apitest.WantStatus(t, "the agent reads its text", rig.AgentTask(t, rig.Bound.Token, rig.Bound), http.StatusOK))
-	if read.Text != taskTextWork {
+	if read.Text != text {
 		t.Errorf("the agent read %q, want the text of its start", read.Text)
 	}
 
@@ -459,7 +460,7 @@ func TestEachReportKeepsItsAnswerWithoutTheOldNames(t *testing.T) {
 		Scan(&start.Text, &start.BoundAt, &start.ReadAt); err != nil {
 		t.Fatalf("read the row of the start: %v", err)
 	}
-	if want := (startText{Text: taskTextWork, BoundAt: *saved.BoundAt, ReadAt: &read.ReadAt}); !start.is(want) {
+	if want := (startText{Text: text, BoundAt: *saved.BoundAt, ReadAt: &read.ReadAt}); !start.is(want) {
 		t.Errorf("the row of the start holds %+v, want %+v", start, want)
 	}
 

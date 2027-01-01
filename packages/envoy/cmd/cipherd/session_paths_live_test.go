@@ -110,6 +110,11 @@ func newPathStandAt(t *testing.T, databaseURL string, build cmdtest.Command, key
 
 func (s *pathStand) start(t *testing.T, settings ...[]string) {
 	t.Helper()
+	s.startUntilAnswering(t, s.hub, settings...)
+}
+
+func (s *pathStand) startUntilAnswering(t *testing.T, servers string, settings ...[]string) {
+	t.Helper()
 	for _, broker := range s.brokers {
 		stopBroker(t, broker)
 	}
@@ -118,7 +123,7 @@ func (s *pathStand) start(t *testing.T, settings ...[]string) {
 		s.brokers = append(s.brokers, startBroker(t, brokerOptions{Binary: s.binary, Env: slices.Concat(s.env, own)}))
 	}
 	for _, broker := range s.brokers {
-		broker.AwaitRecord(t, "broker: the NATS auth service is answering", map[string]any{"servers": s.hub})
+		broker.AwaitRecord(t, "broker: the NATS auth service is answering", map[string]any{"servers": servers})
 	}
 }
 

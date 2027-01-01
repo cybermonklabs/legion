@@ -61,7 +61,7 @@ broker_bin=${BROKER_BIN:-}
 web_dist=${WEB_DIST:-}
 chromium=${CHROMIUM:-}
 released_cli_tgz=${RELEASED_CLI_TGZ:-}
-base_commit=${BASE_COMMIT:-8d2eb38266121b187acf5710b430b5fb2e18a838}
+base_commit=${BASE_COMMIT:-$(sed -n 's/^PREVIOUS_RELEASE_COMMIT=//p' "$root/packages/envoy/scripts/dispatch-build-pins.txt")}
 mapfile -t inherited < <(compgen -e)
 for name in "${inherited[@]}"; do
   case "$name" in DISPATCH_* | ENVOY_* | NATS_* | BROKER_* | AGENT_SECRETS_* | PERSON_SIGNIN_* | ISSUE_CREATE_*) unset "$name" ;; esac
@@ -113,7 +113,7 @@ fi
 chromium=$(absolute_binary "$chromium") || fail 'resolve Chromium executable'
 stage=build
 if [ -z "$base_bin" ]; then
-  fetch_base_commit "$root" "$base_commit" || fail 'fetch compatible pre-migration producer'
+  fetch_base_commit "$root" "$base_commit" || fail 'fetch the previous release'
   mkdir "$work/base" || fail 'create producer tree'
   (set -o pipefail; git -C "$root" archive "$base_commit" | tar -x -C "$work/base") || fail 'archive producer'
   base_bin=$work/bin/dispatch-base

@@ -161,6 +161,7 @@ func TestOutsideTaskBundlePreservesAppAndLeaseMode(t *testing.T) {
 		{"authored retro", claim.RoleRetro, plan.TypeImplementation, Implement, ""},
 		{"generated retro", claim.RoleRetro, plan.TypeReview, Review, ""},
 		{"named implementation role", "builder", plan.TypeImplementation, Implement, "implementer"},
+		{"rolled-back repository attester", "source-checker", plan.TypeReview, Review, "architect"},
 		{"custom key-backed role", "auditor", "security", Review, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

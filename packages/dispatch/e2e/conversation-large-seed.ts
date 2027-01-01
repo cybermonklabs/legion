@@ -29,6 +29,8 @@ import { sqlLiteral } from "./seed";
 
 const PROJECT = "LARGE";
 
+const DISPLAY_SUM_DOMAIN = "dispatch.display-tree.schema.v1:";
+
 const READER = "alice";
 const READER_ACTOR: Actor = { id: READER, kind: "user" };
 
@@ -230,9 +232,13 @@ async function awaitBodyTrees(key: string): Promise<number> {
   const started = Date.now();
   for (;;) {
     const read = (
-      await sql(`select count(*) from comments c where c.issue_key = ${sqlLiteral(key)}
-                   and not exists (select 1 from text_trees t
-                                   where t.sum = sha256(convert_to(c.body, 'UTF8')))`)
+      await sql(`with schemas as materialized (
+                   select distinct schema_digest as digest from artifact_version_forms
+                   where schema_digest <> '')
+                 select count(*) from comments c where c.issue_key = ${sqlLiteral(key)}
+                   and not exists (select 1 from schemas s join text_trees t
+                                   on t.sum = sha256(convert_to(${sqlLiteral(DISPLAY_SUM_DOMAIN)} || s.digest, 'UTF8')
+                                                     || sha256(convert_to(c.body, 'UTF8'))))`)
     ).trim();
     if (!/^\d+$/u.test(read)) {
       throw new Error(`the comments with no stored tree read ${JSON.stringify(read)}, not a count`);

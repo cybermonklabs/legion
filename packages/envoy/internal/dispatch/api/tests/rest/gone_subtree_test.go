@@ -442,7 +442,7 @@ func aFindingAskedForProjectUnderAnAuthorOnlyLensIsRefusedOn(t *testing.T, route
 	lens := rig.Invoke(rig.Spec, "trade-off", "alice", map[string]any{"visibility": graphstore.VisibilityAuthor})
 	nodes, tuples := rig.Counts(refs.BlockNodeKind, graphstore.TuplePartOf)
 	asked := "a finding asked for project under alice's author-only lens " + lens.Address
-	answer := apitest.RequireRefusedNaming(t, asked, rig.Post(apitest.NodePath(lens.Address, "findings"), map[string]any{
+	answer := apitest.RequireRefused(t, rig.Post(apitest.NodePath(lens.Address, "findings"), map[string]any{
 		"text": "Every reader would see this.", "visibility": graphstore.VisibilityProject}, "alice"),
 		http.StatusBadRequest, apicode.VisibilityWiderThanParent.V1Name(), lens.Address)
 	if !strings.HasPrefix(answer.Error, lens.Address+"#b-") {
