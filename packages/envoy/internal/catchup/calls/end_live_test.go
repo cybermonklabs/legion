@@ -140,7 +140,7 @@ func TestNoOtherCallWaitsBehindTheSignIns(t *testing.T) {
 					return err
 				},
 				"an end":      func() error { _, err := p.try("ses_ends", ending(ends)); return err },
-				"a heartbeat": func() error { _, err := p.calls.MailStands(r.context(), p.conn, "ses_beats"); return err },
+				"a heartbeat": func() error { _, _, err := p.calls.MailStands(r.context(), p.conn, "ses_beats"); return err },
 			} {
 				go func() {
 					began := time.Now()

@@ -95,11 +95,11 @@ func TestTheRunTellsItsUsageOnceWhateverItEndsBy(t *testing.T) {
 		{name: "terminal write fails", replies: []goingtest.Reply{withUsage(answer("The route answers one question."), 1200, 40)},
 			setup: func(_ *going.Request, s *answerStream) { s.failName = contracts.GoingEventEnd }, wantErr: errStreamWriter, wantIn: 1200, wantOut: 40, calls: 1},
 		{name: "seeding search fails", replies: []goingtest.Reply{withUsage(answer("The route answers one question."), 1200, 40)},
-			reads: func() *reads { r := testReads(); r.err, r.served = errStoreRefused, 0; return r }, wantCode: contracts.GoingErrorAnswerFailed, calls: 0, noOutcome: true},
+			reads: func() *reads { r := testReads(); r.err, r.served = errStoreRefused, 0; return r }, wantCode: contracts.GoingErrorSearchFailed, calls: 0, noOutcome: true},
 		{name: "body read fails", replies: []goingtest.Reply{withUsage(answer("The route answers one question."), 2000, 200)},
 			setup: func(r *going.Request, _ *answerStream) {
 				r.Bodies = func(context.Context, []going.Hit) (map[string]going.Body, error) { return nil, errStoreRefused }
-			}, wantCode: contracts.GoingErrorAnswerFailed, calls: 0, noOutcome: true},
+			}, wantCode: contracts.GoingErrorSearchFailed, calls: 0, noOutcome: true},
 		{name: "context canceled while the second call is out", replies: []goingtest.Reply{withUsage(answer(noAnswer), 1000, 100), {Silent: true}}, ending: byCancel, wantIn: 1000, wantOut: 100, calls: 2},
 		{name: "window ends while the second call is out", replies: []goingtest.Reply{withUsage(answer(noAnswer), 1000, 100), {Silent: true}}, ending: byDeadline, wantCode: contracts.GoingErrorAnswerDidNotArrive, wantIn: 1000, wantOut: 100, calls: 2},
 		{name: "emit panics on the terminal frame", replies: []goingtest.Reply{withUsage(answer("The route answers one question."), 1200, 40)}, panicky: true, wantIn: 1200, wantOut: 40, calls: 1},
