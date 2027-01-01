@@ -44,6 +44,7 @@ test("follow waits for the saved ledger selection before settling a copied sendi
         owner: { email: "owner@example.com", github: "example-owner" },
         model: "fixture",
         ledger: to,
+        report_to: `file:${join(directory, "notices.jsonl")}`,
         kinds: {
           approvals: "off",
           questions: "off",
