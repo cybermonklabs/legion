@@ -364,8 +364,11 @@ func (d *mixDrawer) modeledQuery(r *rand.Rand, e *mixEntry, issueKey string, cor
 	s := d.s
 	q := mixReadQueries[e.Method+" "+e.Route]
 	query := q.Query
-	if browser && q.Browser != "" {
+	switch {
+	case browser && q.Browser != "":
 		query = q.Browser
+	case !browser && q.Agent != "" && r.Float64() < mixAgentQueryShare:
+		query = q.Agent
 	}
 	key := func() string {
 		if issueKey == "" {

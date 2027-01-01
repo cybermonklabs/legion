@@ -249,7 +249,13 @@ type mixReadQuery struct {
 	Subject []string
 	Query   string
 	Browser string
+	Agent   string
 }
+
+// mixAgentQueryShare is the share of an agent's reads that carry mixReadQuery.Agent: 3,440 of the
+// 3,926 issue reads of sessions and tokens that production logged on 31 December 2026 from 20:00Z
+// to 21:00Z named it in read_shape.
+const mixAgentQueryShare = 0.88
 
 func (q mixReadQuery) uses(d mixQueryDraw) bool {
 	return strings.Contains(q.Query, string(d))
@@ -379,7 +385,7 @@ var mixReadQueries = map[string]mixReadQuery{
 	"GET /api/v1/inbox":                                                  {},
 	"GET /api/v1/issues":                                                 {Query: "project={project}"},
 	"GET /api/v1/issues/resolve":                                         {Subject: []string{"ref"}, Query: "ref={key}"},
-	"GET /api/v1/issues/{key}":                                           {Browser: "artifacts=documents&versions=latest"},
+	"GET /api/v1/issues/{key}":                                           {Browser: "artifacts=documents&versions=latest", Agent: "referenced_by_count=none"},
 	"GET /api/v1/issues/{key}/artifacts":                                 {},
 	"GET /api/v1/issues/{key}/artifacts/{slug}/text":                     {},
 	"GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number}":        {},

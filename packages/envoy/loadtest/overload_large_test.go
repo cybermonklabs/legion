@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"math/rand/v2"
+	"net/http"
 	"strings"
 	"testing"
 )
@@ -140,5 +142,30 @@ func TestTheTextsOfADocumentCountForEachOfItsVersions(t *testing.T) {
 	}
 	if page := textsMarkdown(nil); !strings.Contains(page, "| all | 0 | 0.0 | 0 |") {
 		t.Errorf("without a new version the page says:\n%s", page)
+	}
+}
+
+func TestMostIssueReadsOfAgentsLeaveTheReferenceCountOut(t *testing.T) {
+	t.Parallel()
+	const reads, without = 20_000, "referenced_by_count=none"
+	d := &mixDrawer{s: &mixSetup{}}
+	r := rand.New(rand.NewPCG(1, 2))
+	sent := func(route string, browser bool) map[string]int {
+		got := map[string]int{}
+		e := &mixEntry{Method: http.MethodGet, Route: route}
+		for range reads {
+			got[d.modeledQuery(r, e, "LGE-1", nil, "session", browser)]++
+		}
+		return got
+	}
+	agents := sent("/api/v1/issues/{key}", false)
+	if share := float64(agents[without]) / reads; share < 0.87 || share > 0.89 || agents[without]+agents[""] != reads {
+		t.Fatalf("agents send %v, want %q in 0.88 of the reads and no query in the rest", agents, without)
+	}
+	if people := sent("/api/v1/issues/{key}", true); people["artifacts=documents&versions=latest"] != reads {
+		t.Fatalf("browsers send %v, want the browser's own query alone", people)
+	}
+	if other := sent("/api/v1/issues/{key}/comments", false); other[""] != reads {
+		t.Fatalf("another read sends %v, want no query", other)
 	}
 }
