@@ -59,15 +59,15 @@ func (e *OutsideSchemaError) NamingBlock() string {
 	return ErrDocSchema.Error() + ": block " + fault.Block + ": " + e.Cause.Error() + ". " + outsideSchemaRepair
 }
 
-type storedVersionFault struct{ cause error }
+type storedFault struct{ answer, cause error }
 
-func (e *storedVersionFault) Error() string { return e.cause.Error() }
+func (e *storedFault) Error() string { return e.answer.Error() }
 
-func (e *storedVersionFault) Unwrap() error { return e.cause }
+func (e *storedFault) Unwrap() error { return e.answer }
 
 // StoredVersionFault marks err, which the read of a stored version met, for StoredFault. The words
 // and the chain stay those of err.
-func StoredVersionFault(err error) error { return &storedVersionFault{cause: err} }
+func StoredVersionFault(err error) error { return &storedFault{answer: err, cause: err} }
 
 // StoredFault is why a stored document that err comes from is outside the schema, and nil where err
 // is anything else, such as a fault of what the request sent.
@@ -75,13 +75,13 @@ func StoredFault(err error) *OutsideSchemaError {
 	if outside, held := errors.AsType[*OutsideSchemaError](err); held {
 		return outside
 	}
-	var version error
+	var cause error
 	if fault, held := errors.AsType[*refs.UnreadableVersionError](err); held {
-		version = fault
-	} else if fault, held := errors.AsType[*storedVersionFault](err); held {
-		version = fault
+		cause = fault
+	} else if fault, held := errors.AsType[*storedFault](err); held {
+		cause = fault.cause
 	}
-	outside, _ := errors.AsType[*OutsideSchemaError](documentSchemaError(version))
+	outside, _ := errors.AsType[*OutsideSchemaError](documentSchemaError(cause))
 	return outside
 }
 

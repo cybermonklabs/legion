@@ -3,8 +3,12 @@
 package artifacts_test
 
 import (
+	"context"
+	"encoding/binary"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -17,6 +21,34 @@ import (
 // addresses, and not that the server itself failed.
 func TestAWriteThatFirstReadsItsDocumentNamesADocumentServiceThatIsDown(t *testing.T) {
 	t.Parallel()
+	requireEachWriteThatFirstReadsRefused(t, func(stored docs.VersionedStore) docs.VersionedStore {
+		return apitest.FailingLoadStore{VersionedStore: stored}
+	}, http.StatusServiceUnavailable, "DOC_SERVICE_UNAVAILABLE", "DOC_SERVICE_UNAVAILABLE", func(string) string { return docs.ErrServiceUnavailable.Error() })
+}
+
+// A document over the cap loads at no later time either, so each of those writes says that it is too
+// large, and not that the document service is down, which asks the caller to try again.
+func TestAWriteThatFirstReadsItsDocumentRefusesOneOverTheItemCap(t *testing.T) {
+	t.Parallel()
+	requireEachWriteThatFirstReadsRefused(t, func(stored docs.VersionedStore) docs.VersionedStore {
+		return overTheItemCapStore{VersionedStore: stored}
+	}, http.StatusRequestEntityTooLarge, "CAP_EXCEEDED", "REQUEST_TOO_LARGE", func(document string) string {
+		return fmt.Sprintf("loading room %q: document too large to store: its %d items exceed the %d one document update can hold",
+			document, docs.MaxUpdateItems()+1, docs.MaxUpdateItems())
+	})
+}
+
+type overTheItemCapStore struct{ docs.VersionedStore }
+
+func (store overTheItemCapStore) LoadRoom(ctx context.Context, room string) (docs.StoredLoad, error) {
+	loaded, err := store.VersionedStore.LoadRoom(ctx, room)
+	const clients = 1
+	loaded.Update = binary.AppendUvarint([]byte{clients}, uint64(docs.MaxUpdateItems()+1))
+	return loaded, err
+}
+
+func requireEachWriteThatFirstReadsRefused(t *testing.T, broken func(docs.VersionedStore) docs.VersionedStore, status int, old, current string, words func(document string) string) {
+	t.Helper()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: apitest.PastTheRun})
 	issue := apitest.CreateArtifactIssue(t, handler)
 	document := testserver.CreateIssueDocument(t, handler, issue.Key, "notes.md", "Before.\n")
@@ -24,10 +56,10 @@ func TestAWriteThatFirstReadsItsDocumentNamesADocumentServiceThatIsDown(t *testi
 		"body": "Say after.", "anchor": map[string]any{"artifact": document.ID, "quote": "Before."},
 		"suggestion": map[string]string{"replace_with": "After."},
 	}, "alice").ID
-	down := testserver.ReadingServer(t, database, apitest.FailingLoadStore{VersionedStore: docs.NewPgVersioned(database)}, nil)
+	reading := testserver.ReadingServer(t, database, broken(docs.NewPgVersioned(database)), nil)
 	ask := func(method, path string, body any) func() *httptest.ResponseRecorder {
 		return func() *httptest.ResponseRecorder {
-			return apitest.DispatchRequest(t, down, method, path, body, "alice")
+			return apitest.DispatchRequest(t, reading, method, path, body, "alice")
 		}
 	}
 	nothing, name := map[string]any{"ops": []any{}}, map[string]string{"summary": "A name"}
@@ -42,7 +74,10 @@ func TestAWriteThatFirstReadsItsDocumentNamesADocumentServiceThatIsDown(t *testi
 		{name: "the reject of a suggestion at v2", send: ask(http.MethodPut, "/api/v2/comments/"+suggestion+"/state", map[string]string{"state": "rejected"})},
 	}
 	for index := range rows {
-		rows[index].status, rows[index].code, rows[index].words = http.StatusServiceUnavailable, "DOC_SERVICE_UNAVAILABLE", docs.ErrServiceUnavailable.Error()
+		rows[index].status, rows[index].code, rows[index].words = status, old, words(document.ID)
+		if strings.HasSuffix(rows[index].name, "v2") {
+			rows[index].code = current
+		}
 	}
 	requireAnswers(t, rows)
 }

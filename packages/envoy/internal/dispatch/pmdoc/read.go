@@ -190,7 +190,7 @@ func readElement(e *crdt.YXmlElement, readText textReader, depth int, copyAttrs 
 	}
 	children, err := readChildren(&e.YXmlFragment, readText, depth+1, copyAttrs, inexact)
 	if err != nil {
-		return nil, err
+		return nil, faultOfBlock(n, err)
 	}
 	n.Children = children
 	if inexact.found > foundBefore {

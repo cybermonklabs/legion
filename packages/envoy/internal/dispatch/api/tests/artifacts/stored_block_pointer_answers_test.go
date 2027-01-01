@@ -3,10 +3,12 @@
 package artifacts_test
 
 import (
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/reearth/ygo/crdt"
@@ -16,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -179,6 +182,54 @@ func TestAStoredBlockPointerThatBreaksARuleIsNoFaultOfTheRequest(t *testing.T) {
 			{name: "the text", send: ask(http.MethodGet, "/api/v2/artifacts/"+broken.document.ID+"?include=text", nil), status: http.StatusOK},
 		})
 	})
+}
+
+// A page can store the mark of a suggestion with a kind that Dispatch does not know. The accept and the
+// reject of that suggestion read the kind, so under /api/v2 the stored document is at fault, and
+// /api/v1 keeps its 500.
+func TestASuggestionWhoseStoredMarkHasNoKnownKindIsNoFaultOfTheRequest(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: apitest.PastTheRun})
+	issue := apitest.CreateArtifactIssue(t, handler)
+	for _, stored := range []struct {
+		name string
+		kind any
+		says string
+	}{
+		{"true", true, "kind is bool"}, {"null", nil, "kind is <nil>"}, {"an unknown word", "rewrite", `has kind "rewrite"`},
+	} {
+		t.Run(stored.name, func(t *testing.T) {
+			document := testserver.CreateIssueDocument(t, handler, issue.Key, strings.ReplaceAll(stored.name, " ", "-")+".md", "Before.\n")
+			suggestion := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{
+				"body": "Say after.", "anchor": map[string]any{"artifact": document.ID, "quote": "Before."},
+				"suggestion": map[string]string{"replace_with": "After."},
+			}, "alice")
+			mark := suggestion.Anchor.MarkID
+			testserver.CorruptDocument(t, database, deps, document.ID, func(ctx context.Context, database *store.Store, artifactID string) error {
+				return docs.AppendStoredChangeForTest(ctx, database, artifactID, func(transaction *crdt.Transaction, fragment *crdt.YXmlFragment) error {
+					if err := pmdoc.Unmark(transaction, fragment, "proofSuggestion", mark); err != nil {
+						return err
+					}
+					crafted.FirstText(fragment).Format(transaction, 0, len("Before."), crdt.Attributes{
+						"proofSuggestion": map[string]any{"id": mark, "by": "user:alice", "kind": stored.kind},
+					})
+					return nil
+				})
+			})
+			words := fmt.Sprintf("suggestion mark %q %s", mark, stored.says)
+			var rows []answerRow
+			for _, decision := range []struct{ verb, state string }{{"accept", "accepted"}, {"reject", "rejected"}} {
+				rows = append(rows,
+					answerRow{"the " + decision.verb + " at v1", func() *httptest.ResponseRecorder {
+						return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+suggestion.ID+"/"+decision.verb, nil, "alice")
+					}, http.StatusInternalServerError, "DOC_SCHEMA", "document is outside the Proof schema: " + words},
+					answerRow{"the " + decision.verb + " at v2", func() *httptest.ResponseRecorder {
+						return apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/comments/"+suggestion.ID+"/state", map[string]string{"state": decision.state}, "alice")
+					}, http.StatusConflict, "DOC_SCHEMA", outsideSchema("outside Proof schema: " + words)})
+			}
+			requireAnswers(t, rows)
+		})
+	}
 }
 
 // The comparison of two versions reads each from its stored text. Under /api/v2 a text outside the

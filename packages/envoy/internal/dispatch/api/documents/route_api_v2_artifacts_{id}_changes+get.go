@@ -31,14 +31,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Query: artifactChangesV2Query{},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: documents.ArtifactChanges{}},
 		IDs:   documentkit.V2DocumentIDs(),
-		Refusals: []apicode.Refusal{
+		Refusals: core.StoredVersionRefusals([]apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, core.DocumentDeletedRefusal, core.ArtifactNotDocumentRefusal,
-			core.DocumentServiceDownRefusal, core.DocumentNewerContentRefusal, core.DocumentOutsideSchemaRefusal,
+			core.DocumentServiceDownRefusal,
 			{Condition: apicode.VersionMissing, Code: apicode.NotFound},
 			{Condition: apicode.QueryVersionStoresFile, Code: apicode.NotDocument},
 			{Condition: apicode.FileBytesMissing, Code: apicode.FileMissing},
 			{Condition: apicode.FileStoreNotConfigured, Code: apicode.FileStoreUnconfigured},
 			{Condition: apicode.ChangeSetVersionsInvalid, Code: apicode.InvalidQuery},
-		},
+		}...),
 	}
 })
