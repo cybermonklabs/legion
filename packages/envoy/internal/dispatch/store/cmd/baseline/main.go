@@ -80,8 +80,8 @@
 // forms. One is a block whose work the dump holds whole, where a repeat would do harm: the block of
 // 20261228210345_dispatch_reader_task_workflow_columns could give back a right that a later covered
 // file takes. One is a function or a procedure whose text holds a REVOKE, where no migration calls
-// it, or where a later migration on main makes the same REVOKE outside of it. One is a REVOKE on an
-// object that is gone under its old name in the end.
+// it, or where a new migration on main makes the same REVOKE outside of it and the cut comes after a
+// deploy of that migration. One is a REVOKE on an object that is gone under its old name in the end.
 //
 // refuseUnknownKinds refuses each statement of a covered file that no baseline is known to carry.
 // A clean server shows nothing of a statement that acts on what a server or a deployment had
@@ -176,9 +176,10 @@
 // policy, a trigger, an index or a setting of its own; it can miss a change in the order of a
 // table's columns, in its tablespace or in its access method.
 //
-// joinedRights writes the columns of one table with the same right and role as one GRANT, in the
-// order of the dump, where pg_dump writes one GRANT for each column, because each statement costs a
-// new database blocks.
+// joinedRights writes the columns of one table with the same right, role and grant option as one
+// GRANT, in the order of the dump, where pg_dump writes one GRANT for each column, because each
+// statement costs a new database blocks. A REVOKE ends the joining: a GRANT after it starts a new
+// statement, and a grant WITH GRANT OPTION stays apart from one without.
 //
 // dumpFlags leave schema_migrations and index_build_declarations out of each dump: the runner makes
 // them. The dump leaves out the rows of those two tables too. The proof finds a row that a covered
