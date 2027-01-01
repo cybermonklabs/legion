@@ -41,9 +41,27 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 	p := newFlowLive(t, url, "FP", "", clock)
 	initial := make([]int64, 0, 6)
 	for _, number := range []int{1, 2, 3, 4, 5, 6} {
+		if number == 1 {
+			p.tasks.refuseListings(true)
+			p.tasks.hideFromListings(true)
+			if _, err := p.js.Publish(t.Context(), "notifications.dispatch.issue.FP-900.issue.updated", []byte("{")); err != nil {
+				t.Fatalf("publish an invalid notification: %v", err)
+			}
+			testwait.Eventually(t, "the issue reconcile's refused relist", func() bool {
+				return strings.Contains(p.d.logs.String(), "the issue reconcile could not read Dispatch's listing")
+			})
+		}
 		p.move(number, "todo")
+		if number == 1 {
+			time.Sleep(2 * time.Second)
+			refused, reads := p.tasks.refuseListings(false)
+			t.Logf("CONTROL: the front refused %d listings and served %d reads of FP-1 until 2s after FP-1's move; the daemon logged a refused reconcile listing: %t", refused, reads, strings.Contains(p.d.logs.String(), "the issue reconcile could not read Dispatch's listing"))
+		}
 		key := fmt.Sprintf("FP-%d", number)
 		p.waitSlot(key)
+		if number == 1 {
+			t.Logf("CONTROL: FP-1 holds its slot; the front served %d listings without FP-1; the daemon logged that it reads an unlisted owed issue by key: %t", p.tasks.hideFromListings(false), strings.Contains(p.d.logs.String(), "listing holds no row of issues it owed a read"))
+		}
 		initial = append(initial, p.runID(key))
 		p.seedPhase(key, phase.Implementing)
 		p.pull(number, number, record.PullRequestOpen)
@@ -558,6 +576,12 @@ type flowTaskFront struct {
 	takes     []dispatch.TaskTake
 	dropped   *dispatch.WorkflowTaskSlot
 	taking    sync.WaitGroup
+	refusing  bool
+	listings  int
+	refused   int
+	reads     int
+	hiding    bool
+	hidden    int
 }
 
 func newFlowTaskFront(t *testing.T, board *liveDispatch) *flowTaskFront {
@@ -640,7 +664,74 @@ func (f *flowTaskFront) tookOnce(when string) {
 	f.t.Logf("the daemon read %s's workflow %d times and took its task %s %s: %+v", f.issue, shown, slot.Key, when, takes)
 }
 
+func (f *flowTaskFront) refuses(req *http.Request) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues/FP-1" {
+		f.reads++
+	}
+	if req.Method != http.MethodGet || req.URL.Path != "/api/v2/issues" || !req.URL.Query().Has("project") {
+		return false
+	}
+	f.listings++
+	if f.refusing && f.listings > 0 {
+		f.refused++
+		return true
+	}
+	return false
+}
+
+func (f *flowTaskFront) refuseListings(on bool) (int, int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.refusing = on
+	return f.refused, f.reads
+}
+
+func (f *flowTaskFront) hideFromListings(on bool) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.hiding = on
+	return f.hidden
+}
+
+func (f *flowTaskFront) hides(req *http.Request) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.hiding || req.Method != http.MethodGet || req.URL.Path != "/api/v2/issues" || !req.URL.Query().Has("project") {
+		return false
+	}
+	f.hidden++
+	return true
+}
+
+func (f *flowTaskFront) listWithout(w http.ResponseWriter, req *http.Request, key string) {
+	answer := httptest.NewRecorder()
+	f.board.ServeHTTP(answer, req)
+	var page map[string]any
+	if answer.Code != http.StatusOK || json.Unmarshal(answer.Body.Bytes(), &page) != nil {
+		w.WriteHeader(answer.Code)
+		_, _ = w.Write(answer.Body.Bytes())
+		return
+	}
+	items, _ := page["items"].([]any)
+	items = slices.DeleteFunc(items, func(item any) bool {
+		row, _ := item.(map[string]any)
+		return row["key"] == key
+	})
+	page["items"], page["total"] = items, len(items)
+	writeOutsideTaskTestJSON(f.t, w, page)
+}
+
 func (f *flowTaskFront) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	if f.refuses(req) {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if f.hides(req) {
+		f.listWithout(w, req, "FP-1")
+		return
+	}
 	f.mu.Lock()
 	issue, held, run := f.issue, f.slot != nil, ""
 	var slot dispatch.WorkflowTaskSlot
