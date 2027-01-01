@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -1336,6 +1337,7 @@ func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, recover
 			return nil, err
 		}
 		pulls := data.Repository.PullRequests
+		pageChecks := r.readOpenPageChecks(ctx, answered, pulls.Nodes, every)
 		if recovery != nil {
 			tip := data.Repository.DefaultBranch
 			if tip == nil || tip.Name != recovery.branch || tip.Target.OID != recovery.base {
@@ -1388,7 +1390,7 @@ func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, recover
 					continue
 				}
 			}
-			wrote, err := r.readPull(ctx, answered, pull, started, cost)
+			wrote, err := r.readPull(ctx, answered, pull, started, cost, pageChecks[pull.Head])
 			if !wrote && err == nil {
 				var marked bool
 				err = r.pool.QueryRow(ctx, `select coalesce(bool_or($3 = any(unread)), false) from pull_request_window_facts where repo = $1 and number = $2`,
@@ -1577,7 +1579,7 @@ func (r *WindowReconcile) readDirectWithRepairs(ctx context.Context, repo window
 				err := fmt.Errorf("the direct read of #%d answered #%d", number, pull.Number)
 				return errors.Join(append(failed, err, r.markReviewsUnread(ctx, repo, cost, err.Error(), numbers[start+i:]...))...)
 			}
-			if wrote, err := r.readPull(ctx, answered, *pull, started, cost); err != nil {
+			if wrote, err := r.readPull(ctx, answered, *pull, started, cost, nil); err != nil {
 				failed = append(failed, err)
 				if _, limited := githubapp.AsRateLimit(err); limited || ctx.Err() != nil {
 					return errors.Join(append(failed, r.markReviewsUnread(ctx, repo, cost, windowReadStopped(number, err), rest...))...)
@@ -1612,7 +1614,34 @@ func (r *WindowReconcile) markReviewsUnread(ctx context.Context, repo windowRepo
 	return err
 }
 
-func (r *WindowReconcile) readPull(ctx context.Context, repo windowRepo, p windowGitHubPull, started time.Time, cost *windowPassCost) (bool, error) {
+func (r *WindowReconcile) readOpenPageChecks(ctx context.Context, repo windowRepo, pulls []windowGitHubPull, every bool) map[string]*windowPageChecks {
+	reader, ok := r.ci.(cievents.HeadsReader)
+	if !ok {
+		return nil
+	}
+	seen := make(map[string]bool, len(pulls))
+	shas := make([]string, 0, len(pulls))
+	for _, pull := range pulls {
+		if pull.Refused != "" || pull.Number <= 0 || pull.Head == "" || seen[pull.Head] ||
+			(!every && !pull.approved() && !pull.Reviews.PageInfo.HasNextPage) {
+			continue
+		}
+		seen[pull.Head] = true
+		shas = append(shas, pull.Head)
+	}
+	if len(shas) < 2 {
+		return nil
+	}
+	if r.legacyCI != nil {
+		serving, err := cievents.Serving(ctx, r.pool)
+		if err != nil || !serving {
+			return nil
+		}
+	}
+	return readWindowPage(ctx, r.pool, reader, repo.full, shas, r.verdictAppID)
+}
+
+func (r *WindowReconcile) readPull(ctx context.Context, repo windowRepo, p windowGitHubPull, started time.Time, cost *windowPassCost, fromPage *windowPageChecks) (bool, error) {
 	failed := r.finishWindowReviews(ctx, repo, &p, "", cost)
 	open := p.State == "" || strings.EqualFold(p.State, "OPEN")
 	if p.Stack != nil && (p.Stack.Number <= 0 || p.Stack.BaseRef == "") {
@@ -1660,7 +1689,7 @@ func (r *WindowReconcile) readPull(ctx context.Context, repo windowRepo, p windo
 		return wrote, err
 	}
 	if wrote && (checkRun != nil || p.approved()) {
-		return true, r.readChecks(ctx, repo, p.Number, p.Head, cost)
+		return true, r.readChecksWithPage(ctx, repo, p.Number, p.Head, cost, fromPage)
 	}
 	return wrote, nil
 }
@@ -2139,6 +2168,10 @@ func (r *WindowReconcile) answerLinkRead(ctx context.Context, read windowLinkRea
 }
 
 func (r *WindowReconcile) readChecks(ctx context.Context, repo windowRepo, number int, head string, cost *windowPassCost) error {
+	return r.readChecksWithPage(ctx, repo, number, head, cost, nil)
+}
+
+func (r *WindowReconcile) readChecksWithPage(ctx context.Context, repo windowRepo, number int, head string, cost *windowPassCost, fromPage *windowPageChecks) error {
 	event := true
 	if r.legacyCI != nil {
 		var err error
@@ -2147,7 +2180,7 @@ func (r *WindowReconcile) readChecks(ctx context.Context, repo windowRepo, numbe
 			return err
 		}
 	}
-	held, err := r.windowChecksVersion(ctx, repo, number, head, event)
+	held, usePage, err := r.windowChecksVersion(ctx, repo, number, head, event, fromPage)
 	if err != nil {
 		return err
 	}
@@ -2172,11 +2205,16 @@ func (r *WindowReconcile) readChecks(ctx context.Context, repo windowRepo, numbe
 		cost.leftUnread(repo.full, number, cause, mergewindow.UnreadChecks)
 		return r.keepChecksFailure(ctx, repo, number, head, held, windowStoredCause(cause))
 	}
+	clear := func(tx pgx.Tx) error { return clearChecksReasons(ctx, tx, repo, number, false) }
+	if usePage {
+		_, err := writeWindowObservation(withWindowReadAt(ctx, r.clock.Now()), r.pool, repo.full, number, head, fromPage.view, false, clear)
+		if !errors.Is(err, errWindowPageEvidenceStale) {
+			return err
+		}
+	}
 	record, view, err := readWindowRecord(ctx, r.pool, r.ci, repo.full, head, r.verdictAppID)
 	if err == nil && record.Known {
-		_, err = recordWindowObservation(withWindowReadAt(ctx, r.clock.Now()), r.pool, repo.full, number, head, view, func(tx pgx.Tx) error {
-			return clearChecksReasons(ctx, tx, repo, number, false)
-		})
+		_, err = recordWindowObservation(withWindowReadAt(ctx, r.clock.Now()), r.pool, repo.full, number, head, view, clear)
 		return err
 	}
 	cause := "no CI record of the head"
@@ -2194,16 +2232,28 @@ type windowChecksRow struct {
 	legacy  bool
 }
 
-func (r *WindowReconcile) windowChecksVersion(ctx context.Context, repo windowRepo, number int, head string, event ...bool) (windowChecksRow, error) {
-	row := windowChecksRow{legacy: len(event) != 0 && !event[0]}
+func (r *WindowReconcile) windowChecksVersion(ctx context.Context, repo windowRepo, number int, head string, event bool, page *windowPageChecks) (windowChecksRow, bool, error) {
+	if event && page != nil && len(page.readState) != 0 {
+		var row windowChecksRow
+		var state json.RawMessage
+		err := r.pool.QueryRow(ctx, `select held.number is not null, held.version, `+windowPageReadState("$3")+`
+			from (select 1) anchor left join pull_request_event_window_checks held
+				on held.repo = $1 and held.number = $2 and held.head_sha = $3`,
+			repo.full, number, head).Scan(&row.found, &row.version, &state)
+		if err == nil {
+			return row, bytes.Equal(page.readState, state), nil
+		}
+		page = nil
+	}
+	row := windowChecksRow{legacy: !event}
 	err := r.pool.QueryRow(ctx, `
 		select version from `+row.table()+` where repo = $1 and number = $2 and head_sha = $3`,
 		repo.full, number, head).Scan(&row.version)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return row, nil
+		return row, page != nil, nil
 	}
 	row.found = err == nil
-	return row, err
+	return row, page != nil, err
 }
 
 func (row windowChecksRow) table() string {

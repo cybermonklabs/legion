@@ -77,6 +77,190 @@ var windowGreenRecord = cievents.Head{Known: true, Generation: 1, Runs: []cievid
 	{ID: 1, Name: "ci-ok", AppID: 15368, CheckSuiteID: 1, Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionSuccess, StartedAt: windowRunStart},
 	{ID: 2, Name: "CodeQL", AppID: 15368, CheckSuiteID: 2, Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionSuccess, StartedAt: windowRunStart}}}
 
+type windowTestPageCI struct {
+	read      func(string) (cievents.Head, error)
+	readHeads func([]cievents.HeadRef) ([]cievents.Head, error)
+}
+
+func (c windowTestPageCI) Read(_ context.Context, _ string, head string) (cievents.Head, error) {
+	return c.read(head)
+}
+
+func (c windowTestPageCI) ReadHeads(_ context.Context, heads []cievents.HeadRef) ([]cievents.Head, error) {
+	return c.readHeads(heads)
+}
+
+func TestWindowReconcileChecksEachOpenPageAndFallsBackForAnIncompleteRead(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	for _, tc := range []struct {
+		name      string
+		fallback  []string
+		wantCause string
+	}{
+		{name: "current"},
+		{name: "stale", fallback: []string{"head-7"}},
+		{name: "missing", fallback: []string{"head-7"}},
+		{name: "unreadable", fallback: []string{"head-7", "head-8"}, wantCause: "the read of its head's CI record failed: individual CI read refused"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			r, fake := newWindowTestReconcile(t, nil)
+			seedWindowHead(t, ctx, r.pool, repo, 8, "main")
+			fake.mu.Lock()
+			fake.pulls = append(fake.pulls, windowTestPull(8, "main"))
+			fake.mu.Unlock()
+			var individual []string
+			pages := 0
+			r.ci = windowTestPageCI{
+				read: func(head string) (cievents.Head, error) {
+					individual = append(individual, head)
+					if tc.name == "unreadable" && head == "head-7" {
+						return cievents.Head{}, errors.New("individual CI read refused")
+					}
+					return windowGreenRecord, nil
+				},
+				readHeads: func(heads []cievents.HeadRef) ([]cievents.Head, error) {
+					pages++
+					if want := []cievents.HeadRef{{Repo: repo, SHA: "head-7"}, {Repo: repo, SHA: "head-8"}}; !slices.Equal(heads, want) {
+						t.Fatalf("read page heads %+v, want %+v", heads, want)
+					}
+					first := windowGreenRecord
+					switch tc.name {
+					case "stale":
+						if _, err := r.pool.Exec(ctx, `insert into ci_head_evidence (repo, head_sha, generation) values ($1, 'head-7', 1)`, repo); err != nil {
+							t.Fatal(err)
+						}
+						first.Runs = slices.Clone(first.Runs)
+						first.Runs[0].Conclusion = cievidence.ConclusionFailure
+					case "missing":
+						first = cievents.Head{}
+					case "unreadable":
+						return nil, errors.New("page CI read refused")
+					}
+					return []cievents.Head{first, windowGreenRecord}, nil
+				},
+			}
+			if err := r.Pass(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if pages != 1 || !slices.Equal(individual, tc.fallback) {
+				t.Fatalf("read %d CI pages and individual heads %v, want one page and %v", pages, individual, tc.fallback)
+			}
+			for _, number := range []int{7, 8} {
+				var failed []string
+				var current bool
+				err := r.pool.QueryRow(ctx, `select failed_checks, ci_window_evidence_current(repo, head_sha, settlement)
+					from pull_request_event_window_checks where repo = $1 and number = $2`, repo, number).Scan(&failed, &current)
+				if number == 7 && tc.wantCause != "" {
+					if !errors.Is(err, pgx.ErrNoRows) {
+						t.Fatalf("the refused check read stored failed checks %v, error %v", failed, err)
+					}
+					cause := storedUnreadCause(t, r, number, "event-checks@head-7")
+					if cause == nil || *cause != tc.wantCause {
+						t.Fatalf("the stored check-read cause was %v, want %q", windowValue(cause), tc.wantCause)
+					}
+				} else if err != nil || len(failed) != 0 || !current {
+					t.Fatalf("pull request #%d stored failed checks %v, current %t, error %v, want a current green record", number, failed, current, err)
+				}
+			}
+		})
+	}
+}
+
+func TestWindowRereadsACurrentPageStampWhenRepairEvidenceChanges(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	const repo, head = "acme/widgets", "7777777777777777777777777777777777777777"
+	r, _ := newWindowTestReconcile(t, nil)
+	if err := UpsertPullRequestHead(ctx, r.pool, nil, PullRequestHead{
+		Repo: repo, Number: 7, HeadSHA: head, HeadRef: "branch-7", BaseRef: "main", State: "open",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reader := cievents.StoreReader{Queryer: r.pool}
+	r.ci = reader
+	cieventstest.New(t, r.pool).Head(cieventstest.Run{
+		Repo: repo, SHA: head, Name: "ci-ok", ID: 101, SuiteID: 201, Conclusion: "success",
+	})
+	page := readWindowPage(ctx, r.pool, reader, repo, []string{head, "head-8"}, "")[head]
+	if page == nil || page.view.Passed["ci-ok"] != "success" {
+		t.Fatalf("the page did not read a successful check for %s: %+v", head, page)
+	}
+	encoded, err := json.Marshal(page.view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(ctx, `update ci_check_runs
+		set body_omitted = true, last_delivery_at = now() - interval '25 hours', read_at = now()
+		where check_run_id = 101`); err != nil {
+		t.Fatal(err)
+	}
+	var stampCurrent, gaveUp bool
+	if err := r.pool.QueryRow(ctx, `select ci_window_evidence_current($1, $2, $3),
+		exists (select from ci_repair_needs where repo = $1 and head_sha = $2 and gave_up_at <= now())`,
+		repo, head, encoded).Scan(&stampCurrent, &gaveUp); err != nil {
+		t.Fatal(err)
+	}
+	if !stampCurrent || !gaveUp {
+		t.Fatalf("want a current evidence stamp and a repair that gave up, got %t and %t", stampCurrent, gaveUp)
+	}
+	parsed, err := settingRepo(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.readChecksWithPage(ctx, parsed, 7, head, &windowPassCost{}, page); err != nil {
+		t.Fatal(err)
+	}
+	var unread bool
+	if err := r.pool.QueryRow(ctx, `select settlement->'not_passed' ? 'ci-ok'
+		from pull_request_event_window_checks where repo = $1 and number = 7 and head_sha = $2`,
+		repo, head).Scan(&unread); err != nil {
+		t.Fatal(err)
+	}
+	if !unread {
+		t.Fatal("the page's formerly successful check was stored after its repair gave up")
+	}
+}
+
+func TestWindowRereadsAPageWhenAStatusHeadOpensAcrossALaneGap(t *testing.T) {
+	t.Parallel()
+	w := newEventWindowTest(t)
+	const repo = "acme/widgets"
+	oldHead, head := w.sha, repairSHA(812)
+	w.status(head, 100, "success", w.at.Add(-time.Minute))
+	w.exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at)
+		values ($1, 101, 101, $2, $3, $3)`, w.epoch, w.at.Add(160*time.Second), w.at.Add(161*time.Second))
+	reader := cievents.StoreReader{Queryer: w.pool}
+	page := readWindowPage(w.ctx, w.pool, reader, repo, []string{head, oldHead}, "")[head]
+	if page == nil || page.view.Passed[windowStatusName] != "success" {
+		t.Fatalf("the page did not read a successful status at the unopened head: %+v", page)
+	}
+	if err := UpsertPullRequestHead(w.ctx, w.pool, nil, PullRequestHead{
+		Repo: repo, Number: 7, HeadSHA: head, HeadRef: "branch-7", BaseRef: "main", State: "open",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := settingRepo(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := NewWindowReconcile(w.pool, nil, reader, nil, nil)
+	if err := r.readChecksWithPage(w.ctx, parsed, 7, head, &windowPassCost{}, page); err != nil {
+		t.Fatal(err)
+	}
+	var cause string
+	if err := w.pool.QueryRow(w.ctx, `select coalesce(settlement->'not_passed'->>$3, '')
+		from pull_request_event_window_checks where repo = $1 and number = 7 and head_sha = $2`,
+		repo, head, windowStatusName).Scan(&cause); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(cause, "older than a gap of the CI lane") {
+		t.Fatalf("status at the newly opened head has unread cause %q, want the lane gap", cause)
+	}
+}
+
 var windowRunStart = contracts.CIOKEvidenceEnd.Add(-time.Hour)
 
 func recordGreenChecks(t *testing.T, ctx context.Context, pool *store.Pool, number int, head string) {
