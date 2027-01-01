@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # gazelle:build_tags testhooks
 
@@ -27,9 +27,18 @@ go_library(
         "//packages/envoy/legionacp",
         "@com_github_coder_acp_go_sdk//:acp-go-sdk",
         "@com_github_pmezard_go_difflib//difflib",
-        "@org_golang_x_sync//singleflight",
     ],
 )
+
+LONG_READING_TESTS = [
+    "TestALoadedConversationIsReadFromItsNewestMessages",
+    "TestAPageDoesNotDependOnWhereItsReadingBegan",
+    "TestAReadingKeepsNoMoreThanItsPageNeeds",
+    "TestAViewKeepsNoMoreThanItsPagesNeed",
+    "TestAnyConversationIsTheSameLiveAfterAReloadAndInParts",
+    "TestPartsOfAConversationGiveTheWholeOne",
+    "TestTheLauncherDropsLinesWhileALongTurnIsRead",
+]
 
 go_test(
     name = "acpview_test",
@@ -41,10 +50,17 @@ go_test(
         "read_test.go",
         "tool_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(LONG_READING_TESTS),
+    ],  # keep
     data = ["//packages/contracts:fixtures/acp-tool-calls.json"],  # keep
+    deadline = 60,  # keep
     embed = [":acpview"],
     race = "on",
     shards = 6,  # keep
+    shared_inner = True,  # keep
+    tags = ["cpu:2"],
     deps = [
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/contracts",
@@ -54,6 +70,18 @@ go_test(
         "//packages/envoy/legionacp",
         "@com_github_coder_acp_go_sdk//:acp-go-sdk",
     ],
+)
+
+# keep
+go_test_part(
+    name = "acpview_long_reading_test",
+    size = "small",
+    of = "acpview_test",
+    args = [
+        "-test.run",
+        anchored(LONG_READING_TESTS),
+    ],
+    shared = True,
 )
 
 go_test(
