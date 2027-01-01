@@ -23,6 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/hubfile"
 	"github.com/sjawhar/envoy/natslayout"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 const (
@@ -606,10 +607,6 @@ func TestAMissingStatefulSetIsNamed(t *testing.T) {
 	}
 }
 
-type roundTrip func(*http.Request) (*http.Response, error)
-
-func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
 // An API that does not answer is named without its address, which can hold a credential.
 func TestAFailedReadGivesNoAddress(t *testing.T) {
 	t.Parallel()
@@ -625,7 +622,7 @@ func TestAFailedReadGivesNoAddress(t *testing.T) {
 			c.pod(0, flatTemplate())
 			server := httptest.NewServer(http.StripPrefix("/access/example-token", c))
 			t.Cleanup(server.Close)
-			client, err := kubernetes.NewForConfig(&rest.Config{Host: server.URL + "/access/example-token", Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+			client, err := kubernetes.NewForConfig(&rest.Config{Host: server.URL + "/access/example-token", Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 				if strings.Contains(r.URL.Path, "/"+kind+"/") {
 					return nil, errors.New("the test drops this read")
 				}

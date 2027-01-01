@@ -397,6 +397,8 @@ test.each([
   ["DELETE", "/api/v2/projects/CORE/access/persons/bob%40example.com", "PROJECT_NOT_FOUND", 404],
   ["DELETE", "/api/v1/artifacts/artifact-1/pins/pin-1", "ARTIFACT_NOT_FOUND", 404],
   ["PUT", "/api/v1/artifacts/artifact-1", "ARTIFACT_NOT_FOUND", 404],
+  ["DELETE", "/api/v2/artifacts/artifact-1", "ARTIFACT_NOT_FOUND", "done"],
+  ["PATCH", "/api/v2/artifacts/artifact-1", "ARTIFACT_NOT_FOUND", 404],
 ] as const)(
   "a %s %s sent again after a lost answer and answered 404 %s is decided by its route",
   async (method, path, code, expected) => {

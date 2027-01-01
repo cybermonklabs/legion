@@ -15,6 +15,7 @@ import (
 )
 
 func TestAFirstListTakesOnlyAConfirmationOfTheLog(t *testing.T) {
+	t.Parallel()
 	const missing = `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`
 	info := string(snapshotInfo(bus.Stream, "current", 9))
 	for stream, want := range map[string]Outcome{bus.Stream: Stored, native.MailboxStream: Unknown} {

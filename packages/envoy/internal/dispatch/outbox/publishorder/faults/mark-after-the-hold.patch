@@ -1,0 +1,12 @@
+# mark-after-the-hold: a record that counts a fast batch's answer after its take lost the hold violates nothingLost.
+--- a/packages/envoy/internal/dispatch/outbox/publishorder/publish_order.qnt
++++ b/packages/envoy/internal/dispatch/outbox/publishorder/publish_order.qnt
+@@ -345,7 +345,7 @@
+   /// only while this take has the hold, and a pass with a send that met the deadline records nothing.
+   def counted(p: str): Set[Copy] = {
+     val q = process.get(p)
+-    if (q.fenced) Set() else if (mine(p)) q.has else q.has.exclude(q.batched)
++    if (q.fenced) Set() else q.has
+   }
+ 
+   def recipientsIn(p: str, events: Set[int]): Set[Copy] =
