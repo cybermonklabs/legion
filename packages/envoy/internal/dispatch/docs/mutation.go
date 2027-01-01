@@ -105,6 +105,13 @@ func (op *liveOperation) change(mutate func() error) (*marginWatch, error) {
 	return margin, err
 }
 
+func (s *Service) treeAfterWrite(op *liveOperation, edited *pmdoc.ValidDocument, updates int) (pmdoc.ValidDocument, error) {
+	if edited != nil && edited.Node() != nil && updates == 1 {
+		return *edited, nil
+	}
+	return s.readForkTree(op.fork)
+}
+
 func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, actor model.Actor, rendered *pmdoc.RenderedDocument, contentChanged bool, rendering publishedRendering) error {
 	var update []byte
 	var version persistence.Version
@@ -186,6 +193,7 @@ type liveWriteOptions struct {
 	refuse         *batchWrite
 	decidedComment string
 	asRead         **pmdoc.Node
+	edited         *pmdoc.ValidDocument
 	marksAlone     *bool
 }
 
@@ -256,6 +264,9 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 	if opts.asRead != nil {
 		*opts.asRead = nil
 	}
+	if opts.edited != nil {
+		*opts.edited = pmdoc.ValidDocument{}
+	}
 	read := write.prepared
 	var startErr error
 	if read.tree.Node() == nil {
@@ -311,7 +322,7 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 	}
 	s.serviceSeams.runAfterLiveChange()
 	schema := pmdoc.ServedSchema()
-	tree, err := s.readForkTree(fork)
+	tree, err := s.treeAfterWrite(op, opts.edited, len(op.updates)-placed)
 	var markdown string
 	var offsets []pmdoc.BlockOffset
 	var layout *pmdoc.Layout
@@ -399,7 +410,7 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 	}
 	made := writtenOperation{rendered: &pmdoc.RenderedDocument{Tree: written.tree, Token: written.token, Markdown: written.markdown, Offsets: written.offsets, Layout: written.layout, Schema: schema}, droppedLinks: written.droppedLinks, contentChanged: contentChanged, added: added, newAsks: newAsks, excused: excused, readTree: readTree, places: places}
 	if op.read.warm() {
-		made.rendering = publishedRendering{forkReadMark: op.read, rendered: layoutRenderingWith(schema, written.markdown, written.offsets, written.layout), forkVector: fork.StateVector()}
+		made.rendering = publishedRendering{forkReadMark: op.read, tree: written.tree, rendered: layoutRenderingWith(schema, written.markdown, written.offsets, written.layout), forkVector: fork.StateVector()}
 	}
 	return made, nil
 }
