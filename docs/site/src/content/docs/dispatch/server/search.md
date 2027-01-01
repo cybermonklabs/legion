@@ -175,7 +175,7 @@ For documents that number is 250, because the exact score of a long text costs a
 A kind with more matches is scanned, and the scan compares the address of each row with those that were found, in place of testing its words again.
 Where more than 20,000 rows meet the condition (`searchConditionMetShare`), the lookup stops, each kind is scanned with the condition as its test, and the second statement counts up to 1,001.
 The rows of every project count towards those 20,000, but the search sends the same statements on both sides of that number, so they tell a reader nothing of other rows.
-A row that was saved a moment ago is noted in the table `search_items_unwritten` until the job `search index compaction` has written the keyword indexes out ([the rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
+A row that was saved a moment ago is noted in the table `search_items_unwritten` until the worker has written the keyword indexes out ([the rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
 Until then a search looks it up by its key and scores it itself, from its stored words where its text has more than 4,096 bytes, and from its text where it is shorter.
 The place among the hundred best of a kind is that of the kind's own index, so the same formula takes the weights of the words and the mean length from that index there (`searchKeywordListOwnProbes`).
 With `DISPATCH_SEARCH_KEYWORD_LIST=kinds`, the index is chosen by the share of the rows that the projects hold.
@@ -533,10 +533,10 @@ For these three names nothing is to be done: no statement reads the indexes then
 
 `DISPATCH_MEANING_VECTOR_ARMS` turns on reads alone: the copies in `meaning_vectors`, their repairs, the graph builds and the prewarm run either way, so that the graphs are ready before a search needs them.
 Turn it on only once the `meaning_vectors` fill is done and the graphs are built and recorded warm ([the store's rules for them](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#meaning-vectors)).
-Until the fill is done, a search reads `embeddings` whatever the setting says, because `meaning_vectors` lacks every vector written before it existed.
+Until the fill is done, a search of the present reads `embeddings` whatever the setting says, because `meaning_vectors` lacks every vector written before it existed.
 With the setting on, a search of the present finds comments and documents by meaning too.
 The header `Dispatch-Meaning-Vector-Arms: on` does for its own search of the present what the setting does for every search.
-Neither changes a search at a past time: it compares every embedded text of `embeddings`, because a walk of a graph can miss a text, and it finds comments and documents by their words alone.
+Neither changes a search at a past time: it compares every embedded text, because a walk of a graph can miss a text, and it finds comments and documents by their words alone.
 The related-item check does not read the header.
 Each arm then reads only the vectors of the projects that the reader may read, so a row that the reader may not read changes no result by meaning.
 The vectors of a private project stand in the default partition, beside those of other projects: no arm walks a graph there, and each read of it names the projects' keys.
@@ -703,6 +703,16 @@ The walk of a vector index is approximate and can miss a text, and PostgreSQL wo
 A text whose distance is not a number, as that of a zero vector, is left out, as a vector index leaves it out.
 The comparison is a function so that PostgreSQL plans it by itself and gives it up to two parallel workers: the search's own statement gets none, because it calls functions that no worker may run.
 The function lowers the planner's costs of a worker, because the planner does not count that each vector is read from outside its row, which is most of the work.
+Where the fill of `meaning_vectors` has left a kind (`meaning_vectors_kind_filled`), such a search first compares that kind by the half-precision vectors in the rows of `meaning_vectors` (`search_texts_copied`), and reads from `embeddings` only the vectors of the nearest texts.
+Half precision changes a distance by less than 0.00137, so the nearest texts up to a border are compared again exactly, and a text within that margin of the border counts as beyond it.
+The border stands a quarter and 100 places beyond the number of texts that the search needs, so that a few texts that the reader may not see, or that a filter drops, do not exhaust it.
+The first comparison lists 6,000 texts of a kind, or 1,500 issues, because each text within twice that margin behind this place is compared again too; where a full list ends sooner, its last text sets the border.
+If a reader needs more texts than stand before the border, the search goes on with the comparison of every full vector.
+A text whose copy is missing, stands in another project, is of another model or waits for its repair is compared by its vector in `embeddings`.
+So is a text whose copy stands in a partition that was attached after the search took its snapshot, because that copy can be an old one.
+So the answer is that of the exact comparison, whatever state the copies are in, and `DISPATCH_MEANING_VECTOR_ARMS` has no part in it.
+`search_texts_copied` turns index scans off for itself: a bitmap scan reads the pages of a kind ahead, where an index scan waits for each.
+Keep the `coalesce` around its distance: without it PostgreSQL works the distance out above the join, and the join's hash holds every vector.
 A search by meaning at a past time with no status, author or `updated_since` ranks the texts by their words in a statement of its own (`searchAsOfWordsQuery`), which it sends while its query is embedded.
 That statement alone runs with a `work_mem` of 64 MB (`SearchWordsMemory`): with less, the bitmap of the texts that hold a common word keeps whole pages, and PostgreSQL tests every text on them again.
 The page's statement takes that ranking as a parameter, and builds an issue only when its own rank, or that of a text on it, can reach the page.
@@ -879,6 +889,8 @@ So the near-copy check then refuses only a copy of an open issue with the same t
 Where there is none, and the text has at least `duplicateMinTerms` scored terms and more lexemes than that, it scores the project's issues for at most half a second (`DuplicateCutScoreBound`), with the words that the count did not reach as common ones after the counted ones, and the closest issue is only named.
 The related-item check leaves such words out, and takes three of them where it has no other word.
 Send the match of the chosen words and the read of the counts unnamed, so that no run takes a generic plan: one does not know the project, and the other makes the vector of the chosen words again for each row of the checked item.
+Both checks read the counts as the tables' owner, under `OwnerWeighsRelatedTerms`, which each route that runs either check declares, because no request may read `search_items` or the kept counts.
+The change of role wraps the whole read on the check's own transaction, so the counts come from one snapshot and both statements stay unnamed; it takes only the words of the caller's text in a project that the caller reads, and answers only their counts and the project's number of items.
 A term-statistics pass applies the queued changes where it can, because a count of every item again costs far more, so both must give the same counts.
 Count every queued change that a term-statistics pass's snapshot sees before the pass moves `refreshed_at`, because the related-item check of a release before the kept word counts takes each older item of its own issue or document as counted and subtracts it.
 The `missing` message remains beside `outcome` so older clients can still distinguish a check not made from a search that found nothing.
