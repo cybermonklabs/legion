@@ -24,6 +24,7 @@ const (
 	unsavedNoticeSource     = "conversation-unsaved"
 	unsavedBeganSource      = "conversation-unsaved-began"
 	unsavedControllerSource = "conversation-unsaved-controller"
+	unsavedRecoveredSource  = "conversation-unsaved-recovered"
 )
 
 const unsavedNoticesApart = time.Hour
@@ -39,38 +40,55 @@ type unsavedOfRun struct {
 }
 
 func (t *taskwayRuns) unsavedConversation(token claim.Token, run taskway.Run, agent *shimwire.LauncherAgent) {
+	if agent == nil {
+		return
+	}
 	t.mu.Lock()
-	runs, tell := t.runs, t.tellUnsaved
-	delete(t.unsaved, token)
-	if agent == nil || agent.Unsaved == nil {
+	tell := t.tellUnsaved
+	if tell != nil && !currentUnsavedRun(t.runs, token, run) {
 		t.mu.Unlock()
 		return
 	}
-	if runs == nil || tell == nil {
-		if t.unsaved == nil {
-			t.unsaved = map[claim.Token]unsavedOfRun{}
+	if agent.Unsaved == nil {
+		if held, ok := t.unsaved[token]; ok && held.run == run {
+			delete(t.unsaved, token)
+			if t.clearUnsaved != nil {
+				t.clearUnsaved(token, held.unsaved)
+			}
 		}
-		t.unsaved[token] = unsavedOfRun{run: run, unsaved: *agent.Unsaved}
 		t.mu.Unlock()
 		return
 	}
+	if t.unsaved == nil {
+		t.unsaved = map[claim.Token]unsavedOfRun{}
+	}
+	t.unsaved[token] = unsavedOfRun{run: run, unsaved: *agent.Unsaved}
 	t.mu.Unlock()
-	if ordered, ok := runs.AgentRun(token); ok && ordered == run {
+	if tell != nil {
 		tell(token, *agent.Unsaved)
 	}
 }
 
-func (t *taskwayRuns) tellsUnsaved(tell func(claim.Token, shimwire.LauncherUnsaved)) {
+func currentUnsavedRun(runs *taskway.Registry, token claim.Token, run taskway.Run) bool {
+	if runs == nil {
+		return false
+	}
+	ordered, ok := runs.AgentRun(token)
+	return ok && ordered == run
+}
+
+func (t *taskwayRuns) tellsUnsaved(tell, clear func(claim.Token, shimwire.LauncherUnsaved)) {
 	t.mu.Lock()
-	t.tellUnsaved = tell
+	t.tellUnsaved, t.clearUnsaved = tell, clear
 	held := slices.Collect(maps.Keys(t.unsaved))
 	t.mu.Unlock()
 	for _, token := range held {
 		t.mu.Lock()
 		one, still := t.unsaved[token]
+		runs := t.runs
 		t.mu.Unlock()
-		if still {
-			t.unsavedConversation(token, one.run, &shimwire.LauncherAgent{Unsaved: &one.unsaved})
+		if still && currentUnsavedRun(runs, token, one.run) {
+			tell(token, one.unsaved)
 		}
 	}
 }
@@ -83,15 +101,16 @@ type unsavedConversations struct {
 	wake    func(issue string, kind record.OutboxKind)
 	log     *slog.Logger
 
-	mu   sync.Mutex
-	told map[claim.Token]time.Time
+	mu         sync.Mutex
+	told       map[claim.Token]time.Time
+	recovering map[string]bool
 
 	keeping sync.Mutex
 }
 
 func (w *workflowRuntime) unsavedConversations(st *store.Store) *unsavedConversations {
 	return &unsavedConversations{life: w.lifetime(), pool: st.Pool(), records: record.NewStore(), now: w.clockNow,
-		wake: w.wakeOutbox, log: w.log, told: map[claim.Token]time.Time{}}
+		wake: w.wakeOutbox, log: w.log, told: map[claim.Token]time.Time{}, recovering: map[string]bool{}}
 }
 
 func (u *unsavedConversations) tell(token claim.Token, unsaved shimwire.LauncherUnsaved) {
@@ -120,6 +139,37 @@ func (u *unsavedConversations) tell(token claim.Token, unsaved shimwire.Launcher
 	})
 }
 
+func unsavedEvent(token claim.Token, since time.Time) string {
+	return string(token) + "/" + since.UTC().Format(time.RFC3339Nano)
+}
+
+func (u *unsavedConversations) recovered(token claim.Token, unsaved shimwire.LauncherUnsaved) {
+	if _, ofIssue := token.IssueKey(); !ofIssue {
+		return
+	}
+	event := unsavedEvent(token, unsaved.Since)
+	u.mu.Lock()
+	u.recovering[event] = true
+	u.mu.Unlock()
+	go retryUntilApplied(u.life, u.log, alertRetryFirst, alertRetryMost, "clear a saved conversation from the count", func(ctx context.Context) error {
+		u.keeping.Lock()
+		defer u.keeping.Unlock()
+		if err := store.Transact(ctx, u.pool, func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := u.records.MarkProcessed(ctx, tx, unsavedRecoveredSource, event); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `delete from processed_events where source = $1 and event_id = $2`, unsavedBeganSource, event)
+			return err
+		}); err != nil {
+			return err
+		}
+		u.mu.Lock()
+		delete(u.recovering, event)
+		u.mu.Unlock()
+		return nil
+	})
+}
+
 func (u *unsavedConversations) keep(ctx context.Context, issue string, token claim.Token, unsaved shimwire.LauncherUnsaved) (held bool, err error) {
 	slot, _ := token.Slot()
 	since := unsaved.Since.UTC()
@@ -135,15 +185,19 @@ func (u *unsavedConversations) keep(ctx context.Context, issue string, token cla
 	defer u.keeping.Unlock()
 	kept := false
 	kind := row.Kind
+	event := unsavedEvent(token, since)
 	if err := store.Transact(ctx, u.pool, func(ctx context.Context, tx pgx.Tx) error {
 		held, kept, kind = false, false, row.Kind
-		event := string(token) + "/" + since.Format(time.RFC3339Nano)
 		told, err := u.records.Processed(ctx, tx, unsavedNoticeSource, event)
 		if err != nil || told {
 			return err
 		}
-		together, err := u.failingTogether(ctx, tx, event, since)
-		if err != nil {
+		recovered, err := u.records.Processed(ctx, tx, unsavedRecoveredSource, event)
+		if err != nil || recovered {
+			return err
+		}
+		together, recovering, err := u.failingTogether(ctx, tx, event, since)
+		if err != nil || recovering {
 			return err
 		}
 		if len(together) > unsavedArchitectsHear {
@@ -176,11 +230,15 @@ func (u *unsavedConversations) keepForController(ctx context.Context, tx pgx.Tx,
 		unsavedControllerSource, together, unsavedNoticesApart).Scan(&told, &recent); err != nil {
 		return false, false, err
 	}
-	if recent && !told {
+	if told {
+		_, err := u.records.MarkProcessed(ctx, tx, unsavedNoticeSource, event)
+		return false, false, err
+	}
+	if recent {
 		return true, false, nil
 	}
 	if _, err := tx.Exec(ctx, `insert into processed_events (source, event_id) select $1::text, unnest($2::text[])
-		union all select $3::text, $4::text on conflict do nothing`, unsavedControllerSource, together, unsavedNoticeSource, event); err != nil || told {
+		union all select $3::text, $4::text on conflict do nothing`, unsavedControllerSource, together, unsavedNoticeSource, event); err != nil {
 		return false, false, err
 	}
 	row, err := record.NewOutboxRow(issue, record.ControllerNotice{Kind: record.ConversationsUnsavedNotice, Reason: fmt.Sprintf(
@@ -194,26 +252,30 @@ func (u *unsavedConversations) keepForController(ctx context.Context, tx pgx.Tx,
 	return false, true, u.records.Enqueue(ctx, tx, row)
 }
 
-func (u *unsavedConversations) failingTogether(ctx context.Context, tx pgx.Tx, event string, since time.Time) ([]string, error) {
+func (u *unsavedConversations) failingTogether(ctx context.Context, tx pgx.Tx, event string, since time.Time) ([]string, bool, error) {
 	since = since.Truncate(time.Microsecond)
 	if _, err := tx.Exec(ctx, `delete from processed_events where source = $1 and processed_at < $2`,
 		unsavedBeganSource, since.Add(-24*time.Hour)); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if _, err := tx.Exec(ctx, `insert into processed_events (source, event_id, processed_at) values ($1, $2, $3) on conflict do nothing`,
 		unsavedBeganSource, event, since); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	rows, err := tx.Query(ctx, `select event_id, processed_at from processed_events
 		where source = $1 and processed_at between $2 and $3 order by processed_at, event_id`,
 		unsavedBeganSource, since.Add(-unsavedTogether), since.Add(unsavedTogether))
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	began, err := pgx.CollectRows(rows, pgx.RowToStructByPos[unsavedBegan])
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
+	u.mu.Lock()
+	recovering := u.recovering[event]
+	began = slices.DeleteFunc(began, func(start unsavedBegan) bool { return u.recovering[start.Failure] })
+	u.mu.Unlock()
 	var most []string
 	for i, first := range began {
 		if first.At.After(since) {
@@ -234,7 +296,7 @@ func (u *unsavedConversations) failingTogether(ctx context.Context, tx pgx.Tx, e
 			most = failures
 		}
 	}
-	return most, nil
+	return most, recovering, nil
 }
 
 type unsavedBegan struct {

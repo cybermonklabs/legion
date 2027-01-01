@@ -37,7 +37,8 @@ func newUnsavedRig(t *testing.T, st *store.Store) *unsavedRig {
 }
 
 func (r *unsavedRig) decide() {
-	r.runs.tellsUnsaved((&workflowRuntime{life: r.t.Context(), log: quietLogger()}).unsavedConversations(r.st).tell)
+	unsaved := (&workflowRuntime{life: r.t.Context(), log: quietLogger()}).unsavedConversations(r.st)
+	r.runs.tellsUnsaved(unsaved.tell, unsaved.recovered)
 }
 
 func (r *unsavedRig) agent(issue string, role claim.Role) claim.Token {
@@ -250,6 +251,77 @@ func TestASecondGroupOfUnsavedConversationsWaitsAnHourForTheController(t *testin
 	told("after the hour", 2)
 }
 
+func TestAnUnsavedConversationNoticeDoesNotConsumeLaterGroups(t *testing.T) {
+	t.Parallel()
+	st := taskCustodyTestStore(t)
+	notices := (&workflowRuntime{life: t.Context(), log: quietLogger()}).unsavedConversations(st)
+	rig := newUnsavedRig(t, st)
+	fails := func(minute int) (issue string, held bool) {
+		t.Helper()
+		issue = fmt.Sprintf("LEGION-%d", 980+minute)
+		held, err := notices.keep(t.Context(), issue, mustClaimToken(t, issue, claim.RoleTester), shimwire.LauncherUnsaved{
+			Since: rig.since.Add(time.Duration(minute) * time.Minute), Error: "the store is away",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return issue, held
+	}
+	for minute := range 11 {
+		issue, held := fails(minute)
+		if held {
+			t.Fatalf("the failure at minute %d was held, want it handled with the first group or by its architect", minute)
+		}
+		if minute == 5 {
+			if got := controllerNoticesOf(t, st.Pool(), issue); got != 1 {
+				t.Fatalf("the first group queued %d controller notices, want one", got)
+			}
+		}
+	}
+
+	if _, held := fails(11); !held {
+		t.Error("the first group with no agent from the original notice was consumed instead of held until the hour")
+	}
+	rig.ages("61 minutes")
+	issue, held := fails(12)
+	if got := controllerNoticesOf(t, st.Pool(), issue); held || got != 1 {
+		t.Fatalf("after the hour: group held = %t, controller notices = %d, want one new notice", held, got)
+	}
+}
+
+func TestRecoveredConversationsDoNotCountInTheNextUnsavedGroup(t *testing.T) {
+	t.Parallel()
+	rig := newUnsavedRig(t, taskCustodyTestStore(t))
+	rig.decide()
+	var recovered []claim.Token
+	for n := range 5 {
+		issue := fmt.Sprintf("LEGION-%d", 980+n)
+		token := rig.agent(issue, claim.RoleTester)
+		recovered = append(recovered, token)
+		rig.says(token, unsavedPod, 8, rig.unsaved())
+		rig.heard(issue, 1)
+	}
+	for _, token := range recovered {
+		rig.says(token, unsavedPod, 8, nil)
+	}
+	testwait.Eventually(t, "the recovered conversations to leave the group count", func() bool {
+		var starts int
+		if err := rig.st.Pool().QueryRow(t.Context(), `select count(*) from processed_events where source = $1`,
+			unsavedBeganSource).Scan(&starts); err != nil {
+			t.Fatal(err)
+		}
+		return starts == 0
+	})
+
+	const sixth = "LEGION-985"
+	rig.since = rig.since.Add(time.Minute)
+	rig.says(rig.agent(sixth, claim.RoleTester), unsavedPod, 8, rig.unsaved())
+	rig.heard(sixth, 1)
+	if got := controllerNoticesOf(t, rig.st.Pool(), sixth); got != 0 {
+		t.Fatalf("the sixth failure queued %d controller notices, want none", got)
+	}
+}
+
 type marksThatMeet struct {
 	record.Store
 	first   sync.Once
@@ -313,7 +385,7 @@ func TestAConversationSavedWhileTheKeptStatesAreToldIsNotToldAsUnsaved(t *testin
 				rig.says(other, unsavedPod, 8, nil)
 			}
 		}
-	})
+	}, nil)
 	if len(told) != 1 {
 		t.Errorf("the launch told of %v, want only the agent whose conversation was still unsaved", told)
 	}
