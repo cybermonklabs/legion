@@ -193,9 +193,12 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 func (st *settlement) awaitRoomClosed() error {
 	for {
 		st.state.mu.Lock()
-		retiring := st.state.retiring
+		retiring, replaced := st.state.retiring, st.state.failed != nil || st.state.released
 		st.service.unlockState(st.room, st.state)
 		if retiring == nil {
+			if replaced {
+				return fmt.Errorf("wait for the room to settle to close: %w", errRoomReplaced)
+			}
 			return nil
 		}
 		if err := st.service.awaitRetirement(st.parent, st.room, retiring); err != nil {

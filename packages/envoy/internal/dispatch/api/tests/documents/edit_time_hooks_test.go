@@ -586,7 +586,6 @@ func TestAnEditOfAnOpenDocumentCopiesItBeforeItsLock(t *testing.T) {
 				again := apitest.ConnectBrowserPeer(t, b.rig.documents, b.document.id)
 				testcleanup.Add(t, func() { again.CloseAndWait(t) })
 			},
-			copies:  1,
 			authors: map[string][]string{changed: {agent}},
 		},
 		{

@@ -23,6 +23,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	ygsync "github.com/reearth/ygo/sync"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
@@ -260,38 +261,75 @@ func TestAPageThatComesWhileItsDocumentClosesIsHeldToTheLimit(t *testing.T) {
 	}
 }
 
-func TestAPageWaitsForTheSpaceOfADocumentThatCloses(t *testing.T) {
-	t.Parallel()
-	service, server := newTestServiceInstance(t, storetest.Open(t))
-	service.srv.RoomIdleTimeout = time.Hour
-	ids := denseDocuments(t, service, 2, 1)
-	closing, waiting, resume := make(chan struct{}, 1), make(chan struct{}, 1), make(chan struct{})
-	finishClose := sync.OnceFunc(func() { close(resume) })
-	testcleanup.Add(t, finishClose)
+type closingDocument struct {
+	waiting <-chan struct{}
+	closed  <-chan error
+	finish  func()
+}
+
+func holdClose(t *testing.T, service *Service, id string) closingDocument {
+	t.Helper()
+	closing, waiting, resume, closed := make(chan struct{}, 1), make(chan struct{}, 1), make(chan struct{}), make(chan error, 1)
+	finish := sync.OnceFunc(func() { close(resume) })
+	testcleanup.Add(t, finish)
 	service.afterRetireReserved = func(string) {
 		signal(closing)
 		<-resume
 	}
 	service.awaitingRetirement = func(string) { signal(waiting) }
-	openWithNoPage(t, service, ids[0])
-	closed := make(chan error, 1)
+	openWithNoPage(t, service, id)
 	go func() {
-		_, err := service.retireRoom(withRoomClose(context.Background()), ids[0], func(*roomState, *crdt.Doc) bool { return true }, retireOptions{})
+		_, err := service.retireRoom(withRoomClose(context.Background()), id, func(*roomState, *crdt.Doc) bool { return true }, retireOptions{})
 		closed <- err
 	}()
 	testwait.Receive(t, "the unused document to start its close", closing)
+	return closingDocument{waiting: waiting, closed: closed, finish: finish}
+}
+
+func TestAPageThatWaitsForACloseLeavesItsTurnAtTheEndOfItsWait(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Now())
+	service, server := newTestServiceInstanceOnClock(t, storetest.Open(t), nil, fake)
+	service.srv.RoomIdleTimeout = time.Hour
+	ids := denseDocuments(t, service, 2, 1)
+	document := holdClose(t, service, ids[0])
+
+	first := dialSocketAsync(t, server.URL, ids[1])
+	testwait.Receive(t, "the first page to wait for the close", document.waiting)
+	fake.Advance(loadWait)
+	if closed := pageOutcome(t, "the first page's answer while the close goes on", first); closed != contracts.DocumentBusyCloseCode {
+		t.Errorf("the first page's socket closed with %d, want %d (0 is an open document)", closed, contracts.DocumentBusyCloseCode)
+	}
+
+	next := dialSocketAsync(t, server.URL, ids[1])
+	testwait.Receive(t, "the next page to wait for the same close", document.waiting)
+	document.finish()
+	if closed := pageOutcome(t, "the next page's answer once the close ended", next); closed != 0 {
+		t.Errorf("the next page's socket closed with %d, want the document open", closed)
+	}
+	if refused := service.RoomFigures().RefusedPages; refused != 1 {
+		t.Errorf("%d pages are counted as refused, want the first one alone", refused)
+	}
+}
+
+func TestAPageWaitsForTheSpaceOfADocumentThatCloses(t *testing.T) {
+	t.Parallel()
+	service, server := newTestServiceInstance(t, storetest.Open(t))
+	service.srv.RoomIdleTimeout = time.Hour
+	ids := denseDocuments(t, service, 2, 1)
+	document := holdClose(t, service, ids[0])
 
 	page := dialSocketAsync(t, server.URL, ids[1])
 	testwait.UntilBeforeAnswer(t, "the page of the other document to wait for the close", "the page", page, func() (bool, bool) {
 		select {
-		case <-waiting:
+		case <-document.waiting:
 			return true, true
 		default:
 			return false, false
 		}
 	})
-	finishClose()
-	if err := testwait.Receive(t, "the close to end", closed); err != nil {
+	document.finish()
+	if err := testwait.Receive(t, "the close to end", document.closed); err != nil {
 		t.Fatalf("close the unused document: %v", err)
 	}
 	opened := testwait.Receive(t, "the page to open once the other document closed", page)

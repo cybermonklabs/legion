@@ -395,6 +395,7 @@ const (
 	fieldEditDocumentBytes = "edit_document_bytes"
 	fieldEditAgain         = "edit_again_under_lock"
 	fieldEditLoadedTwice   = "edit_loaded_twice"
+	fieldEditRuns          = "edit_runs"
 
 	fieldRequestID = "request_id"
 

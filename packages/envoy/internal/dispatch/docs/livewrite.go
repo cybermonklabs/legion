@@ -26,6 +26,7 @@ type liveWrite struct {
 	generation         int64
 	clientID           crdt.ClientID
 	fork               *crdt.Doc
+	copied             preloadedEdit
 	point              roomPoint
 	forkSeq            uint64
 	forkHold           *roomHold
@@ -426,7 +427,11 @@ func (s *Service) readFork(ctx context.Context, write *liveWrite) (*crdt.Doc, er
 		}
 	}
 	if live != nil {
-		return s.warmFork(ctx, write, live)
+		var copied preloadedEdit
+		if edit := preloadedEditOf(ctx, write.artifactID); edit != nil {
+			copied = edit.take()
+		}
+		return s.warmFork(ctx, write, live, copied)
 	}
 	return s.coldFork(ctx, write, stored, deletes)
 }
@@ -490,28 +495,29 @@ func (s *Service) roomBehindHead(ctx context.Context, room string, live *crdt.Do
 	return true, nil
 }
 
-func (s *Service) warmFork(ctx context.Context, write *liveWrite, live *crdt.Doc) (*crdt.Doc, error) {
+func (s *Service) warmFork(ctx context.Context, write *liveWrite, live *crdt.Doc, copied preloadedEdit) (*crdt.Doc, error) {
 	seq := write.state.creditSeq.Load()
 	s.serviceSeams.runAfterForkAuthorsTake(write.artifactID)
-	var copied preloadedEdit
-	if edit := preloadedEditOf(ctx, write.artifactID); edit != nil {
-		copied = edit.take()
-	}
 	point, read, err := s.catchUpOpen(&copied, live)
 	if err != nil {
 		return nil, err
 	}
-	fork := copied.loaded.Doc
-	if fork == nil {
+	var hold *roomHold
+	instance := s.instanceOf(live)
+	if copied.loaded.Doc == nil {
 		accesslog.EditOf(ctx).WorkedAgain(copied.again)
-		if fork, point, read, err = s.forkPoint(write.artifactID, live, write.clientID, nil); err != nil {
+		if instance != nil {
+			copied.loaded.Stamp, copied.loaded.Generation = DocumentStamp{Version: instance.cursor.heldInDocument()}, instance.cursor.historyGeneration()
+		}
+		if copied.loaded.Doc, point, read, err = s.forkPoint(write.artifactID, live, write.clientID, nil); err != nil {
 			return nil, err
 		}
+		copied.room, copied.seq = instance, point.seq
 	}
+	fork := copied.loaded.Doc
 	write.clientID = fork.ClientID()
-	var hold *roomHold
 	point.cursor = nil
-	if instance := s.instanceOf(live); instance != nil {
+	if instance != nil {
 		hold, point.cursor = &instance.hold, &instance.cursor
 	}
 	if point.cursor != nil {
@@ -523,6 +529,7 @@ func (s *Service) warmFork(ctx context.Context, write *liveWrite, live *crdt.Doc
 	if write.prepared, rendered = copied.prepared(); write.forkRendering == nil {
 		write.rendered = rendered
 	}
+	write.holdCopy(copied)
 	return fork, nil
 }
 
@@ -561,8 +568,7 @@ func (s *Service) coldFork(ctx context.Context, write *liveWrite, stored history
 		return nil, err
 	}
 	if live != nil {
-		accesslog.EditOf(ctx).WorkedAgain(accesslog.EditOpenedDocument)
-		return s.warmFork(ctx, write, live)
+		return s.warmFork(ctx, write, live, cold)
 	}
 	write.passedOpenRoom = s.srv.GetDoc(write.artifactID) != nil && !closedIssueCommentMark(ctx, write)
 	write.takeCold(cold)
@@ -601,6 +607,12 @@ func (w *liveWrite) takeCold(edit preloadedEdit) {
 	w.prepared, w.rendered = edit.prepared()
 	w.forkHold = &roomHold{loaded: edit.loaded.Stamp.Version}
 	w.generation = edit.loaded.Generation
+	w.holdCopy(edit)
+}
+
+func (w *liveWrite) holdCopy(copied preloadedEdit) {
+	copied.read, copied.rendered = markedTree{}, nil
+	w.copied = copied
 }
 
 func (w *liveWrite) reseatRebuilt(seed []byte, generation int64) (*crdt.Doc, error) {
@@ -710,7 +722,7 @@ func (s *Service) renderingBefore(write *liveWrite, before pmdoc.ValidDocument, 
 }
 
 func (w *liveWrite) releaseFork() {
-	w.fork, w.forkRendering, w.prepared = nil, nil, markedTree{}
+	w.fork, w.copied, w.forkRendering, w.prepared = nil, preloadedEdit{}, nil, markedTree{}
 	w.rendered, w.renderingStored, w.anchorsTree = nil, false, nil
 }
 
@@ -725,6 +737,7 @@ func (s *Service) releasePassedFork(ctx context.Context, write *liveWrite) {
 	} else if live := s.srv.GetDoc(write.artifactID); live != nil && !s.committedSince(write.artifactID, live, write.point) {
 		return
 	}
+	s.returnCopy(ctx, write)
 	write.releaseFork()
 }
 

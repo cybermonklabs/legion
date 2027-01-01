@@ -154,12 +154,11 @@ The line of a `POST` to a document's `edits` route also has these fields:
 
   - `unfit_update`: an update that was stored after the edit's load waits for a missing one, or takes the document past the number of items that an edit can hold.
 
-  - `many_changes`: this process has the document open, and other writes added more than 1 MiB of changes to it between the edit's copy of it and the lock.
-
-  - `opened_document`: this process opened the document, or closed it and opened it again, after the edit's load, or its open document lacked a stored write and got it while the edit had the lock.
-
 - `edit_loaded_twice`: `true` where the edit loaded its document two times or more under the lock.
   This happens where a second case or a second install follows the first, and after `replaced_history` or `compacted_history` where the new history itself holds an update that waits for a missing one, or too many items.
+
+- `edit_runs`: how many times the edit ran, where PostgreSQL ended its transaction for another write and the edit ran again.
+  `edit_document_bytes`, `edit_again_under_lock` and `edit_loaded_twice` are then those of the last run, and each time is the sum over all runs.
 
 A missing field is a step that the edit did not need or did not reach, so a `0` is a measured 0.
 An edit that ends before its transaction is open, such as one refused because its issue is closed, has no `edit_lock_held_ms`.

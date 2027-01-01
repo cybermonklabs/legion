@@ -20,6 +20,8 @@ func (*commitHooks) coldForkDecoded(string) {}
 
 func (*commitHooks) openCopyFollows(string) {}
 
+func (*commitHooks) differenceTaken(string) {}
+
 func (*commitHooks) readPointDrain(string) {}
 
 func (*commitHooks) residentBuildPublish(string) {}

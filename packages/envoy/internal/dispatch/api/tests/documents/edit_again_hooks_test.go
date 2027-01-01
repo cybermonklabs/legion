@@ -5,6 +5,7 @@ package documents_test
 import (
 	"context"
 	"errors"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -375,7 +376,7 @@ func TestAnEditThatWorksAgainUnderItsLockNamesItsCase(t *testing.T) {
 			name: "a page's waiting edit and a write since the copy of an open document", timeStops: true,
 			before:    []step{editAgainRig.opens},
 			meanwhile: []step{editAgainRig.sendsWaitingEditHere, editAgainRig.writesElsewhere},
-			want:      workUnderLock{again: accesslog.EditWaitingUpdate}, texts: []string{writtenElsewhere}, gone: []string{typedNext},
+			texts:     []string{writtenElsewhere}, gone: []string{typedNext},
 		},
 		{
 			name: "a waiting edit of another server's page and a write since the copy of an open document", timeStops: true,
@@ -386,12 +387,10 @@ func TestAnEditThatWorksAgainUnderItsLockNamesItsCase(t *testing.T) {
 		{
 			name: "a closed document opens after the load", timeStops: true,
 			meanwhile: []step{editAgainRig.opens},
-			want:      workUnderLock{again: accesslog.EditOpenedDocument},
 		},
 		{
 			name: "an open document closes and opens again after the copy", timeStops: true,
 			before: []step{editAgainRig.opens}, meanwhile: []step{editAgainRig.closes, editAgainRig.opens},
-			want: workUnderLock{again: accesslog.EditOpenedDocument},
 		},
 		{
 			name: "an open document that is busy holds a waiting update", timeStops: true,
@@ -448,7 +447,6 @@ func TestAnEditThatWorksAgainUnderItsLockNamesItsCase(t *testing.T) {
 		{
 			name: "more than 1 MiB of a page's changes since the copy of an open document", timeStops: true,
 			before: []step{editAgainRig.opens}, meanwhile: []step{editAgainRig.pastesMuch},
-			want:  workUnderLock{again: accesslog.EditManyChanges},
 			texts: []string{typedBeforeEdit}, gone: []string{"pasted"},
 		},
 		{
@@ -488,6 +486,46 @@ func TestAnEditThatWorksAgainUnderItsLockNamesItsCase(t *testing.T) {
 			}
 			rig.requireTexts(t, document, append(test.texts, editedAgain), append(test.gone, "The first place."))
 		})
+	}
+}
+
+func TestAnEditThatRunsAgainNamesOnlyTheCaseOfItsLastRun(t *testing.T) {
+	t.Parallel()
+	logged, logger := apitest.ServerLog()
+	server := newEditServer(t, storetest.Open(t), nil, func(options *testserver.TestServerOptions) {
+		options.DocumentTestHooks, options.TestHooks, options.Logger = true, true, logger
+	})
+	document := server.upload(t, "again.md", againText)
+	attempts := testserver.RefuseCommits(server.served, http.MethodPost+" /api/v2/artifacts/"+document.id+"/edits", 1)
+	if err := server.documents.ArmLiveWritePause(document.id, docs.PauseBeforeLock); err != nil {
+		t.Fatalf("arm the pause before the lock: %v", err)
+	}
+	testcleanup.Add(t, func() { _, _ = server.documents.ReleaseLiveWritePause(document.id, docs.PauseBeforeLock) })
+	answered := make(chan error, 1)
+	go func() {
+		answered <- server.send(t, t.Context(), document, replaces("The first place.", editedAgain), nil)
+	}()
+	if err := server.documents.AwaitLiveWriteParked(testwait.Context(t), document.id, docs.PauseBeforeLock); err != nil {
+		t.Fatalf("await the edit between its load and its lock: %v", err)
+	}
+	if err := docs.RebuildStoredHistoryForTest(t.Context(), server.database, document.id, rebuiltAgain); err != nil {
+		t.Fatal(err)
+	}
+	if released, err := server.documents.ReleaseLiveWritePause(document.id, docs.PauseBeforeLock); err != nil || !released {
+		t.Fatalf("let the edit take its lock: released=%t, %v", released, err)
+	}
+	if err := testwait.Receive(t, "the answer to the edit", answered); err != nil {
+		t.Fatal(err)
+	}
+	if ran := len(attempts()); ran != 2 {
+		t.Fatalf("the edit ran %d times, want twice: its first commit is refused", ran)
+	}
+	lines := apitest.AccessLines(t, logged)
+	line := lines[len(lines)-1]
+	for field, want := range map[string]string{"edit_runs": "2", "edit_again_under_lock": "", "edit_loaded_twice": ""} {
+		if got := accesslogtest.Field(line, field); got != want {
+			t.Errorf("%s = %q, want %q, since only the run that stored nothing met a replaced history:\n%s", field, got, want, line)
+		}
 	}
 }
 

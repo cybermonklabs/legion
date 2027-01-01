@@ -11,14 +11,15 @@ import (
 // a 0 is a measured 0, and a refused edit's line shows how far it came. The load and the wait for
 // another server are also in edit_lock_held_ms where the edit makes them under its lock, so the
 // fields do not add up to elapsed_ms. An edit that takes a step again, such as one that runs again in
-// a second transaction, shows the sum of that step's times. What the document service does once the
+// a second transaction, shows the sum of that step's times. What it did again under its lock, and the
+// size of its document, are those of its last run. What the document service does once the
 // edit's commit is through runs on a context of its own and shows in elapsed_ms alone. Each time is
 // read on the clock the request is timed on (HandlerOn). The zero Edit, which a context that carries
 // no edit gets, records nothing.
 type Edit struct{ rec *recorder }
 
 type editFacts struct {
-	started                                         bool
+	runs                                            int
 	queueWait, lockWait, lockHeld, load, serverWait *time.Duration
 	locked                                          *time.Time
 	documentOpen                                    *bool
@@ -49,17 +50,11 @@ const (
 	// EditUnfitUpdate: an update that was stored after the edit's load waits for a missing one, or takes
 	// the document past its limit of items.
 	EditUnfitUpdate EditCase = "unfit_update"
-	// EditManyChanges: other writes added more changes to the open document between the edit's copy of it
-	// and its lock than a copy follows, which is 1 MiB, so the edit copied and read the document again.
-	EditManyChanges EditCase = "many_changes"
-	// EditOpenedDocument: the document opened, or closed and opened again, after the edit's load, or the
-	// open document lacked a stored write and got it while the edit had the lock. The edit then copied
-	// the open document.
-	EditOpenedDocument EditCase = "opened_document"
 )
 
-// StartEdit says that ctx's request edits a document, and gives the edit its hand on the line. The
-// layers below the route reach the same hand with EditOf. A context that carries no line, or one
+// StartEdit says that a run of the document edit of ctx's request starts, and gives the run its hand on
+// the line. An edit whose transaction PostgreSQL ended for another write runs again from here, as
+// edit_runs. The layers below the route reach the same hand with EditOf. A context that carries no line, or one
 // Detached masks, gets the zero Edit.
 func StartEdit(ctx context.Context) Edit {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
@@ -67,7 +62,8 @@ func StartEdit(ctx context.Context) Edit {
 		return Edit{}
 	}
 	rec.mu.Lock()
-	rec.edit.started = true
+	rec.edit.runs++
+	rec.edit.again, rec.edit.loadsUnderLock, rec.edit.documentBytes = "", 0, nil
 	rec.mu.Unlock()
 	return Edit{rec: rec}
 }
@@ -81,7 +77,7 @@ func EditOf(ctx context.Context) Edit {
 	}
 	rec.mu.Lock()
 	defer rec.mu.Unlock()
-	if !rec.edit.started {
+	if rec.edit.runs == 0 {
 		return Edit{}
 	}
 	return Edit{rec: rec}
@@ -266,6 +262,9 @@ func (facts editFacts) attrs(attrs []slog.Attr) []slog.Attr {
 	}
 	if facts.again != "" {
 		attrs = append(attrs, slog.String(fieldEditAgain, string(facts.again)))
+	}
+	if facts.runs > 1 {
+		attrs = append(attrs, slog.Int(fieldEditRuns, facts.runs))
 	}
 	if facts.loadsUnderLock > 1 {
 		attrs = append(attrs, slog.Bool(fieldEditLoadedTwice, true))

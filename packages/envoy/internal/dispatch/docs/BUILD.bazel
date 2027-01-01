@@ -297,7 +297,6 @@ _LIMIT_HEAP = [
     "TestDocumentsThatOpenTogetherStayWithinTheLimit",
     "TestTheChargeCoversPastesThatArriveInOneRelay",
     "TestTheChargeOfAnOpenDocumentCoversItsHeap",
-    "TestWhatOneKeptDocumentTakes",
 ]
 
 # keep
