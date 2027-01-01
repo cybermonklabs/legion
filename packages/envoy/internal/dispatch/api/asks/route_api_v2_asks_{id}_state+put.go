@@ -25,7 +25,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"one the answer has moved past 409 ASK_ANSWER_CHANGED, an approval's 409 ASK_APPROVAL_REVIEW). The answer's " +
 			"ask.answered event also reaches each agent and role its text names, recorded on the event as named_targets: " +
 			"a reference inside code names nobody, and an approve-only token's answer names nobody. " +
-			issuekit.ProjectNamesDescription + issuekit.LimitedLinkMentionDescription + "state: resolved " +
+			issuekit.ProjectNamesDescription + issuekit.LimitedLinkMentionDescription +
+			"state: open takes back the caller's current answer and reopens the ask, which needs the person scope. " +
+			"expected_answer_at names that answer's at (absent is 400 ASK_REVISION_REQUIRED, a stale answer or an " +
+			"open ask without a matching take-back is 409 ASK_ANSWER_CHANGED, another person's answer is 403 " +
+			"NOT_ANSWERER, and an approval request is 409 ASK_APPROVAL_REVIEW). It emits ask.opened with " +
+			"withdrawn_answer. A repeat by the same person for the same answer returns 200 and writes nothing. " +
+			"state: resolved " +
 			"or retracted closes it without an answer, a bearer naming its session in actor: an approval request only by " +
 			"the session that asked for it or a credential holding the person scope (any other session is 403 NOT_AUTHOR), " +
 			"and any other ask by any caller. " +
@@ -40,9 +46,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"decline of one, is 409 ASK_ANSWERED, and a resolved ask 409 ASK_RESOLVED. An approve-only token (the secrets broker's " +
 			"proxy for a person's approvals) may send state answered of an approval request and no other declared " +
 			"state: its answer of any other ask, a saved answer under an Idempotency-Key and a repeat of the person's " +
-			"own answer included, and each other state this route declares (resolved, retracted, declined) are 403 " +
+			"own answer included, and each other state this route declares (open, resolved, retracted, declined) are 403 " +
 			"APPROVE_ONLY_TOKEN. A token the secrets broker minted for a person's pod acts for its person but makes " +
-			"none of the person's decisions: its state answered or declined, and its state resolved or retracted of an " +
+			"none of the person's decisions: its state open, answered or declined, and its state resolved or retracted of an " +
 			"approval request another session asked for, are 403 PERSON_POD_TOKEN, and write nothing. " +
 			"Answers the ask as GET /api/v2/asks/{id} reads it; an Approve of an approval request is 409 SPEC_FORM when " +
 			"a text of a covered document breaks the form of The Spec (DISPATCH_SPEC_ROOTS), its body naming each text " +
@@ -61,12 +67,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"resolved":  reflect.TypeFor[askroutes.ResolveAskStateInput](),
 			"retracted": reflect.TypeFor[askroutes.ResolveAskStateInput](),
 			"declined":  reflect.TypeFor[askroutes.DeclineAskStateInput](),
+			"open":      reflect.TypeFor[askroutes.WithdrawAskAnswerStateInput](),
 		}},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: displaymodel.AskWriteV2{},
 			Refusals: []routing.StatusBody{{Status: http.StatusConflict, Body: core.SpecFormError{}}},
 		},
-		Authorities: []routing.AuthorityRule{askAnsweredAuthority, askDeclinedAuthority},
+		Authorities: []routing.AuthorityRule{askAnsweredAuthority, askDeclinedAuthority, askWithdrawAnswerAuthority},
 		ApproveOnly: true, ApproveStates: []string{"answered"}, ApproveApprovalAsks: true,
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathAsk, HidesRow: missingAskV2,
 		IDs: v2AskIDs(),

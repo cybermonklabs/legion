@@ -333,6 +333,11 @@ type (
 		ExpectedEditedAt json.RawMessage `json:"expected_edited_at"`
 		Actor            *model.Actor    `json:"actor"`
 	}
+	// WithdrawAskAnswerStateInput takes back the answer at ExpectedAnswerAt.
+	WithdrawAskAnswerStateInput struct {
+		State            string `json:"state"`
+		ExpectedAnswerAt string `json:"expected_answer_at" required:"true"`
+	}
 )
 
 // PutStateV2 answers, closes or declines an ask on /api/v2, by the type of body. A body that says

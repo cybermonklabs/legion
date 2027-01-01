@@ -135,6 +135,24 @@ describe("an ask event reads the same with and without the document of its quest
     by: { kind: "user", id: "alice" },
   };
 
+  test("the written ask.opened event includes the complete withdrawn answer", () => {
+    const payload = { ...opened, withdrawn_answer: answered.answer };
+    expect(WrittenAskEventPayloadSchema.parse(payload)).toEqual(payload);
+  });
+
+  test("the inbound ask.opened event preserves the complete withdrawn answer", () => {
+    const payload = { ...opened, withdrawn_answer: answered.answer };
+    expect(AskEventPayloadSchema.parse(payload)).toMatchObject({
+      withdrawn_answer: answered.answer,
+    });
+  });
+
+  test("a historical answer accepts its withdrawal time", () => {
+    const { thread_logins: _, ...ask } = answered;
+    const answer = { ...ask.answer, withdrawn_at: "2026-11-29T11:00:00Z" };
+    expect(AskSchema.parse({ ...ask, answer })).toMatchObject({ answer });
+  });
+
   test("an ask read preserves a question document, null, or its absence", () => {
     const { thread_logins: _, ...ask } = opened;
     for (const named of [{}, { question_document: null }, { question_document: scope }]) {

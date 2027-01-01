@@ -33,6 +33,9 @@ var (
 	askDeclinedAuthority = routing.AuthorityRule{
 		Where: routing.AuthorityWhere{In: routing.PartBody, Name: "state"}, Value: "declined", Scopes: routing.Scopes{model.ScopePerson},
 	}
+	askWithdrawAnswerAuthority = routing.AuthorityRule{
+		Where: routing.AuthorityWhere{In: routing.PartBody, Name: "state"}, Value: "open", Scopes: routing.Scopes{model.ScopePerson},
+	}
 )
 
 var (
