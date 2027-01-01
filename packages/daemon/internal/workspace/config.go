@@ -229,10 +229,7 @@ func (r execRunner) runOnce(ctx context.Context, command Command, env []string) 
 	if err != nil {
 		return Result{}, err
 	}
-	traced, err := traceTransfer(child, command.Argv)
-	if err != nil {
-		return Result{}, err
-	}
+	traced := traceTransfer(child, command.Argv)
 	defer traced.close()
 	if command.Stdin != "" {
 		child.Stdin = strings.NewReader(command.Stdin)

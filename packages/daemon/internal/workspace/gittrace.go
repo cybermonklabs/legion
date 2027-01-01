@@ -2,7 +2,6 @@ package workspace
 
 import (
 	"encoding/json"
-	"fmt"
 	"os"
 	"os/exec"
 	"regexp"
@@ -15,24 +14,25 @@ type gitTraceFile struct {
 }
 
 // traceTransfer has git write a transfer's Trace2 events to a file of the runner's. A transfer whose environment
-// already names a Trace2 event target keeps that target, and its failure is read from stderr.
-func traceTransfer(child *exec.Cmd, argv []string) (*gitTraceFile, error) {
+// already names a Trace2 event target keeps that target, and its failure is read from stderr. So is the failure
+// of a transfer whose trace file the runner cannot make: git runs as it would without the trace.
+func traceTransfer(child *exec.Cmd, argv []string) *gitTraceFile {
 	if _, _, ok := gitTransfer(argv); !ok || environValue(child.Env, "GIT_TRACE2_EVENT") != "" {
-		return nil, nil
+		return nil
 	}
 	read, err := os.CreateTemp("", "git-trace2-")
 	if err != nil {
-		return nil, fmt.Errorf("make the file git writes its transfer's events to: %w", err)
+		return nil
 	}
 	defer func() { _ = os.Remove(read.Name()) }()
 	write, err := os.OpenFile(read.Name(), os.O_WRONLY|os.O_APPEND, 0)
 	if err != nil {
 		_ = read.Close()
-		return nil, fmt.Errorf("open the file git writes its transfer's events to: %w", err)
+		return nil
 	}
 	child.ExtraFiles = []*os.File{write}
 	child.Env = merge(child.Env, []string{"GIT_TRACE2_EVENT=3"})
-	return &gitTraceFile{read: read, write: write}, nil
+	return &gitTraceFile{read: read, write: write}
 }
 
 func (f *gitTraceFile) close() {

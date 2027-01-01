@@ -93,13 +93,14 @@ func fetchWithGit(t *testing.T, url string) Result {
 	t.Helper()
 	into := filepath.Join(t.TempDir(), "into.git")
 	runSetup(t, filepath.Dir(into), "git", "init", "--quiet", "--bare", into)
+	// An empty GIT_TRACE2_EVENT clears a target the test's own environment names, so the runner traces the fetch.
 	env := merge(os.Environ(), []string{"no_proxy=127.0.0.1", "NO_PROXY=127.0.0.1", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull,
-		"LC_ALL=C", "GIT_TERMINAL_PROMPT=0"})
+		"LC_ALL=C", "GIT_TERMINAL_PROMPT=0", "GIT_TRACE2_EVENT="})
 	result, err := NewRunnerIn(procgroup.NoReaper, env, testTimeout, testTools(t)).Run(t.Context(), Command{
 		Argv: []string{"git", "--git-dir=" + into, "fetch", "--no-tags", url, "refs/heads/main"}, Dir: t.TempDir(), Timeout: time.Minute,
 		Env: []string{"GIT_ALLOW_PROTOCOL=http:https"}})
-	if err != nil || result.ExitCode != gitFatalExit {
-		t.Fatalf("git fetch = exit %d, stderr %q, %v; want git's fatal exit", result.ExitCode, result.Stderr, err)
+	if err != nil || result.ExitCode != gitFatalExit || result.trace == nil {
+		t.Fatalf("git fetch = exit %d, stderr %q, traced %t, %v; want git's fatal exit and its trace", result.ExitCode, result.Stderr, result.trace != nil, err)
 	}
 	return result
 }
@@ -220,4 +221,21 @@ func TestARealResetAndAServersCopyOfItsWordsAreToldApart(t *testing.T) {
 	if got := readTransport(copied); got != (transportReading{}) {
 		t.Fatalf("the server's copy %q reads as transient %t, outside the volume %t, review %t; want none", copied.Stderr, got.transient, got.outside, got.review)
 	}
+}
+
+func TestATransferWhoseTraceFileTheRunnerCannotMakeStillRuns(t *testing.T) {
+	origin := filepath.Join(t.TempDir(), "origin.git")
+	runSetup(t, filepath.Dir(origin), "git", "init", "--quiet", "--bare", origin)
+	dir, tools := t.TempDir(), testTools(t)
+	t.Setenv("TMPDIR", os.DevNull)
+	result, err := NewRunnerIn(procgroup.NoReaper, os.Environ(), testTimeout, tools).Run(t.Context(), Command{
+		Argv: []string{"git", "ls-remote", origin}, Dir: dir, Timeout: time.Minute})
+	if err != nil || result.ExitCode != 0 || result.trace != nil {
+		t.Fatalf("git ls-remote with TMPDIR=%s = exit %d, stderr %q, traced %t, %v; want git to run untraced", os.DevNull, result.ExitCode, result.Stderr, result.trace != nil, err)
+	}
+}
+
+func TestAFixtureFetchIsTracedWhateverTraceTargetTheTestsEnvironmentNames(t *testing.T) {
+	t.Setenv("GIT_TRACE2_EVENT", "0")
+	fetchWithGit(t, "http://"+testport.Refused(t)+"/acme/widgets")
 }
