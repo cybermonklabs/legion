@@ -103,8 +103,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"there the final head of the one that merged last there; those heads alone are what it is compared " +
 			"with and its subjects, and Dispatch reads no check run of another repository for it. " +
 			checkkit.WholeCIJobAbsentText +
-			"An agent's record for a verified absent job counts only at the repository and commit Dispatch verified; " +
-			"it has no ci member at that head, and a later counted run takes precedence. ci is the read " +
+			"An agent's result for a check that names a CI job counts only at the repository and commit it was taken at, and " +
+			"only where the settled CI record shows that the job did not run there; it has no ci member at that head, and a " +
+			"counted run of the job, stored with the result or arriving later, takes precedence. ci is the read " +
 			"of the open pull request of the highest number among its heads, each subject carries " +
 			"the read at its own head, and a result is derived from the run at each head on every read, standing at " +
 			"the head it was read at. ci_unread is true on a check while its ci, or the read at any of its subjects, " +

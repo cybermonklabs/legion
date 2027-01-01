@@ -77,8 +77,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"With no ?at=, results also carry legacy currency (current or older) where applicable, for clients older than pi-envoy " + resultsCurrencyClientVersion + ". Use commit_stands, check_words_moved and retracted instead. " +
 		"A before_merge check can name a CI job in ci_check. A counted run of that job takes precedence at that head. " +
 		checkkit.WholeCIJobAbsentText +
-		"A recorded result for a verified absent job counts only at the repository and commit Dispatch verified and contributes no ci member there. " +
-		"A counted CI run that arrives later permanently supersedes the agent's record at that head. " +
+		"An agent's result for a check that names a CI job counts only at the repository and commit it was taken at, only where the settled CI record shows that the job did not run there, and contributes no ci member there. " +
+		"A counted run of the job, stored with the result when Dispatch took it or arriving later, permanently supersedes the agent's result at that head. " +
 		"Without ?at=, Dispatch reads that run at each subject in the pull request's own repository. " +
 		"A check that carries ci_repo is read at the heads of the issue's pull requests in that repository alone, compared without case, narrowed to the pull requests it applies to without ?at=: the head of each open one in scope, or with none open in scope the final head of the one that merged last in scope. " +
 		"Those heads alone are what it is compared with and its subjects, and Dispatch reads no check run of another repository for it. " +
@@ -379,7 +379,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"stores no derived result. The same comparison rules determine commit_stands and pass_stands for " +
 		"recorded and derived results.\n\n" +
 		"A check with ci_check that does not meet the CI rules, or already has an ordinary result, reads as an " +
-		"ordinary check. An agent's record for a verified absent job does not make the check ordinary.\n\n" +
+		"ordinary check. An agent's result for a check that names a CI job does not make the check ordinary.\n\n" +
 		"Comparison uses the check's issue, not the recording issue. A child's pull request does not become a " +
 		"basis for a parent's check because the child recorded a result. A push does not rewrite a recorded " +
 		"result. The old head ceases to be its basis when the pull request advances, unless another eligible " +

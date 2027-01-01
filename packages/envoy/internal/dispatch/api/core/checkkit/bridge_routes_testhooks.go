@@ -12,8 +12,8 @@ type CiSupersedingRunFieldsForTest struct {
 
 var MarkCISupersessionForTest = markCISupersession
 
-func NewCiSupersedingRunForTest(f CiSupersedingRunFieldsForTest) *ciSupersedingRun {
-	return &ciSupersedingRun{Id: f.Id, outcome: f.Outcome}
+func NewCiSupersedingRunForTest(f CiSupersedingRunFieldsForTest) *CiSupersedingRun {
+	return &CiSupersedingRun{Id: f.Id, outcome: f.Outcome}
 }
 
 const NotCIResultRoleForTest = notCIResultRole

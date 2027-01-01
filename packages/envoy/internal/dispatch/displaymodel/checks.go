@@ -138,8 +138,8 @@ type CheckResultSupersession struct {
 // stored, spaces included. A blank value is served as stored, not as "", so CICheck is "" only
 // where the block stores no `ci_check` or an empty one. CIRepo is the block's `ci_repo` as
 // written: the repository, owner/repo, whose heads and branches the check applies to, and ""
-// where the block names none. CI describes the selected run of `ci_check`, if any; an agent result
-// for a verified absent job is a recorded result, not a derived CI result. CIUnread is true while
+// where the block names none. CI describes the selected run of `ci_check`, if any; an agent's
+// result for a check that names a CI job is a recorded result, not a derived CI result. CIUnread is true while
 // CI, or the CI of any of the check's heads, has state unread. It says so whatever PassStands
 // answers, since a fail at another head, or an answer that leaves Subjects out, hides that head. In
 // a read at a named commit, the CI of another commit does not count. It is absent where no CI read

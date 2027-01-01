@@ -100,28 +100,7 @@ func (s *Server) judgeResultRecord(ctx context.Context, q core.Queryer, caller c
 		return nil, ciErr
 	}
 	if ci {
-		tested, subjectErr := (&apiissues.Server{Server: s.Server}).ResultCISubject(ctx, q, check, input.Commit)
-		if subjectErr != nil {
-			return nil, subjectErr
-		}
-		event, modeErr := s.Deps.EventCIServing(ctx, q)
-		if modeErr != nil {
-			return nil, modeErr
-		}
-		if !event {
-			_, _, problem := checkkit.CiRecordReadInput(s.Deps.CIRecords,
-				checkkit.CheckStateHead{Repo: tested.Repo, Sha: tested.Head, PullRequests: tested.PullRequests})
-			if problem != "" {
-				if err := (&apiissues.Server{Server: s.Server}).RequireListenerCIAbsence(ctx, q, check, tested, checkkit.HeadCIRecords{Problem: problem}); err != nil {
-					return nil, err
-				}
-			}
-		}
-		if !event || !s.Deps.StoredCIEvidence() {
-			return core.RuleAtCallOf(apicode.CheckProvedByCI,
-				"the call verifies the CI job's absence through the listener's CI record or the configured external CI reader"), nil
-		}
-		if err := apiissues.Of(s.Server).RequireStoredCIAbsence(ctx, q, check, tested); err != nil {
+		if _, err := (&apiissues.Server{Server: s.Server}).ResultCISubject(ctx, q, check, input.Commit); err != nil {
 			return nil, err
 		}
 	}

@@ -18,14 +18,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"of one of its ancestors', by block id or, where a block id is not unique in that set, by its canonical " +
 			"reference (409 CHECK_AMBIGUOUS); any other is 400 UNKNOWN_CHECK. " +
 			"For a check with a named CI job, Dispatch takes an agent's result at the tested repository and commit, " +
-			"a current or former pull request head of the issue, once its CI record of that commit is settled, whether or not " +
-			"the job ran there: where the job had no runs or only skipped runs, the result decides the check at that commit, " +
-			"and where a counted run of the job ended, Dispatch keeps the result beside it and the run decides the check. " +
+			"a current or former pull request head of the issue, whatever its CI record of that commit holds. The result " +
+			"decides the check at that commit only where the settled record shows that the job had no runs or only skipped " +
+			"runs there. Where a counted run of the job ended there, Dispatch keeps the result with that run, and the run " +
+			"decides the check. While the job's run is pending, or while the record is missing, unsettled or unreadable, " +
+			"the result is kept and decides nothing. " +
 			checkkit.WholeCIJobAbsentText +
-			"Dispatch returns 409 CHECK_PROVED_BY_CI while the job's run at that commit is pending, or while its CI record " +
-			"of that commit is missing, unsettled or unreadable, because the record cannot yet show whether a run decides " +
-			"the check; it takes the result once that record is settled. It also returns 409 CHECK_PROVED_BY_CI where no " +
-			"current or former pull request head of the issue is at that commit. " +
+			"Dispatch returns 409 CHECK_PROVED_BY_CI only where no current or former pull request head of the issue is at " +
+			"that commit, or where the commit is a head in two repositories and the check names no ci_repo. " +
 			"role is optional and never stored: the stored role is the role the recording session " +
 			"holds on {key}, as the Legion daemon last published it (GET /api/v2/issues/{key}/role-holder-session-set), and " +
 			"the empty string for a session that holds none and for a person. While the project of {key} records " +
