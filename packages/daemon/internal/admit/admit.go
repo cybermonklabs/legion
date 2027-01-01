@@ -2679,6 +2679,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	if err := a.tellStalledTrees(ctx, tx, judgement, gate); err != nil {
 		return 0, released, err
 	}
+	a.log.Info("DBG rank", "current", facts.RankCurrent, "refresh", facts.RankRefresh, "fallback", facts.RankFallback, "reason", fmt.Sprint(facts.RankReason), "state", fmt.Sprintf("%+v", facts.RankState), "decision", fmt.Sprintf("%+v", facts.RankState.Decision), "line", len(line))
 	if !facts.RankCurrent {
 		if err := a.needRank(ctx, tx, judgement); err != nil {
 			return 0, released, err

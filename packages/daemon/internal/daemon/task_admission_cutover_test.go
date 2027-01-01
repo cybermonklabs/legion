@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -514,5 +516,8 @@ func TestTaskAdmissionReadsGatedRootAndChildWithoutPositionalWriter(t *testing.T
 	if architectStarts != 1 || positionalStarts != 0 {
 		t.Fatalf("admission queued %d current architect starts and %d positional workers for %s, want one architect and one separate typed implementation",
 			architectStarts, positionalStarts, child)
+	}
+	if os.Getenv("LEGION_DBG_SHOW") != "" || strings.HasSuffix(os.Args[0], "_shard_1") {
+		t.Errorf("DBG shown on purpose")
 	}
 }

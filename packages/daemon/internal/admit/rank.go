@@ -357,6 +357,7 @@ func (a *operation) applyRankRead(ctx context.Context, tx pgx.Tx, fact intake.Ra
 			}
 		}
 	}
+	a.log.Info("DBG rank read", "ask", fmt.Sprintf("%+v", ask), "refused", refused, "stale", stale, "answer", fmt.Sprintf("%+v", answer), "journal", fmt.Sprintf("%+v", journal))
 	switch {
 	case refused != "":
 		if err := a.putRankUnread(ctx, tx, state, refused); err != nil {
