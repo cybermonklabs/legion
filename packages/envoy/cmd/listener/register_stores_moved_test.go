@@ -57,21 +57,23 @@ func TestARegistrationWaitsForItsStoresToMoveBeforeItPlansAgain(t *testing.T) {
 		answers <- answer{recorder.Code, recorder.Body.String()}
 	}()
 	registration := testwait.Receive(t, "the registration's goroutine to start", ids)
-	testwait.Receive(t, "the hold to withhold the answer to the registration's write of its interest row", held.Withheld())
+	testwait.UntilBeforeAnswer(t, "the hold withheld the answer to its write of its interest row", "the registration", answers, func() (withheld, _ bool) {
+		select {
+		case <-held.Withheld():
+			return true, true
+		default:
+			return false, false
+		}
+	})
 	old := client.Connection()
 	old.Close()
 	hold.Release()
 
 	const again = "listener registers the session again: a store request lost its NATS connection, which is back"
 	passes := func() int { return strings.Count(rig.harness.logs.String(), again) }
-	stands := testwait.Until(t, "the registration to wait in the bus for its stores to move, to answer, or to log a pass made again", func() (string, bool) {
+	stands := testwait.UntilBeforeAnswer(t, "its wait in the bus for its stores to move, or a pass that it logs as made again", "the registration", answers, func() (string, bool) {
 		if made := passes(); made > 0 {
 			return fmt.Sprintf("%d passes made again", made), true
-		}
-		select {
-		case got := <-answers:
-			return fmt.Sprintf("it answered %d %s", got.status, got.body), true
-		default:
 		}
 		return goroutinetest.WaitsIn(registration, "select", ".(*Client).awaitHandleMoved")
 	})
@@ -79,8 +81,8 @@ func TestARegistrationWaitsForItsStoresToMoveBeforeItPlansAgain(t *testing.T) {
 		t.Fatalf("the registration made %d passes again while the reconnect hook had not moved its stores off the closed connection, want none before the move", made)
 	}
 	if !strings.Contains(stands, ".registersAgain(") {
-		t.Fatalf("the registration is past the wait for its stores to move before it plans again, and nobody saw it there. What the listener logged of the session:\n%s\nThe registration now: %s",
-			strings.Join(loggedWith(rig, sessionID), "\n"), stands)
+		t.Fatalf("the registration is past the wait for its stores to move before it plans again, and nobody saw it there. What the listener logged of the session:\n%sThe registration now: %s",
+			strings.Join(logLines(rig.harness.logs.String(), sessionID), ""), stands)
 	}
 	if client.Connection() == old || rewatched.Load() {
 		t.Fatal("the registration waited with the client still on the closed connection or the stores already moved; the row needs the stores on the closed one and the client on another")
