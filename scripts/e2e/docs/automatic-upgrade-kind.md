@@ -28,7 +28,7 @@ It reads the origin repository directly to check which commits are published.
 The Dispatch stand-in records a question from the implementer's session in the issue's event history and publishes its `ask.opened` notification.
 The model stand-in directs the implementer to commit work, then to read the workspace after the daemon restarts.
 
-The script gives the driver container a route to the pods' addresses through the kind node.
+The script gives the driver container a route to the pods' addresses through the kind node and allows the Docker client 30 seconds to finish that command.
 
 The model stand-in holds the implementer's turn after it commits work.
 After the new daemon boots, the driver answers the original model request with a tool call that reads the implementer's workspace.
@@ -59,7 +59,7 @@ Each control runs the driver again on the same cluster with `LEGION_E2E_UPGRADE_
 |`discard-task`|the operator asks the current implementer to retry with a fresh session|`the-task-resumes-in-its-session-with-its-unpushed-work`|
 |`discard-work`|the implementer abandons its local commit before the workspace read|`the-task-resumes-in-its-session-with-its-unpushed-work`|
 
-It runs on an amd64 (x86_64) Linux host with `docker`, `go`, `git`, `bun`, `openssl`, `jq`, `kubectl`, `curl`, `zstd`, a tar with `--zstd`, `awk`, `sha256sum` and `sha512sum`.
+It runs on an amd64 (x86_64) Linux host with `docker`, `go`, `git`, `bun`, `openssl`, `jq`, `kubectl`, `curl`, `zstd`, a tar with `--zstd`, `awk`, `sha256sum`, `sha512sum` and `python3`.
 The daemon is on `dispatch_token_broker`: its `runtime.kubernetes.agent_secrets` is [`lib/kind-broker.sh`](./lib/kind-broker.md#libkind-brokersh)'s fake broker, which `bun` bundles and the cluster serves over https under a CA `openssl` makes, and the `broker-registrations` check fails a run in which the daemon registered no role's session there.
 It installs kind and takes its node image as `shared-clone-kind.sh` does.
 The cluster, the containers, the image it built and the work directory are deleted on any exit, and each run first deletes what an earlier run left in the `legion` namespace.

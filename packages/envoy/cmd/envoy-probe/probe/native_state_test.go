@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/nativeclient"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 const (
@@ -44,16 +45,6 @@ const (
 	otherAuthority  = `{"scope":"named","read_only":false,"approve_only":false,"projects":["ACME","OTHER"],"binding_generation":1,"on_behalf_of":"service:probe"}`
 	tokenLasts      = time.Hour
 )
-
-type handlerTransport struct{ handler http.Handler }
-
-func (h handlerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	recorder := httptest.NewRecorder()
-	h.handler.ServeHTTP(recorder, r)
-	response := recorder.Result()
-	response.Request = r
-	return response, nil
-}
 
 type stubBroker struct {
 	mu     sync.Mutex
@@ -277,7 +268,7 @@ func newNativeRig(t *testing.T, listener *stubListener) *nativeRig {
 		t.Fatal(err)
 	}
 	r := &nativeRig{
-		stateRig: newStateRigOn(t, listener, handlerTransport{listener.server.Config.Handler}),
+		stateRig: newStateRigOn(t, listener, roundtrip.Handler(listener.server.Config.Handler)),
 		t:        t, broker: &stubBroker{status: http.StatusOK, answer: offeredNative()}, hub: &stubHub{t: t, answer: standing},
 		start: stateStart, logs: &logtest.Buffer{},
 	}
@@ -287,7 +278,7 @@ func newNativeRig(t *testing.T, listener *stubListener) *nativeRig {
 	}
 	r.client, err = cipherclient.New(cipherclient.Config{
 		BrokerURL: cipheraddr.New("http://broker.example"), Key: key, Subject: cipherclient.NewProjectedToken(token), Session: nativeID,
-		NoLauncherCredential: true, Paths: []string{"native"}, HTTP: &http.Client{Transport: handlerTransport{r.broker}},
+		NoLauncherCredential: true, Paths: []string{"native"}, HTTP: &http.Client{Transport: roundtrip.Handler(r.broker)},
 	})
 	if err != nil {
 		t.Fatal(err)
