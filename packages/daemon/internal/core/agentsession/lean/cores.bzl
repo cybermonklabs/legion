@@ -1,16 +1,16 @@
-"""Build the agent-session Lake project with the pinned Bazel Lean toolchain.
+"""Build a Lake project that copies a core of the daemon, with the pinned Bazel Lean toolchain.
 
 Each Lean module builds from its declared imports. The test runner links only
-the session archive and checks every named test and checked-in fuzz input.
+the archive of the project's entry and checks every named test and checked-in fuzz input.
 """
 
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes", "with_tools_test")
-load(":modules.bzl", "ENTRIES", "MODULES")
 
 _PACKAGE = "//packages/daemon/internal/core/agentsession/lean"
 _LINK_FLAG = _PACKAGE + ":link"
 _LEANCORES = _PACKAGE + "/leancores"
+_ENTRY_TEST = _PACKAGE + ":entry-test.sh"
 _GO_TAGS = "@rules_go//go/config:tags"
 _GC_GOOPTS = "@rules_go//go/config:gc_goopts"
 
@@ -304,8 +304,10 @@ lean_fuzz_binary = rule(
     ),
 )
 
-def _entry_tests(name, entry, modules, archive, go_tests, compare_test):
+def _entry_tests(id, modules, archive, go_tests, compare_test, seed_test):
     """Build the linked entry tests and the comparison binaries."""
+    name = id.replace("-", "_")
+    entry = "entries/%s.json" % id
     lean_archive(
         name = name + "_archive",
         module = ":" + archive,
@@ -340,18 +342,19 @@ def _entry_tests(name, entry, modules, archive, go_tests, compare_test):
         test = compare_test,
     )
 
-    linked = [":%s_archive" % name] + native.glob(["replay/step-agentsession/*"], allow_empty = True)
+    linked = [":%s_archive" % name] + native.glob(["replay/%s/*" % id], allow_empty = True)
     _runner(name + "_test", ["entry", str(_ENTRY_DEADLINE)], entry, linked + [":" + module for module in modules], name + "_go_tests", _ENTRY_DEADLINE)
     go_binary = name + "_compare_go_tests"
-    _runner(
-        name + "_fixed_seed_test",
-        ["fixed-seed", "9756", "600", "^TestStepAgreesWithLean$$"],
-        entry,
-        linked,
-        go_binary,
-        _FIXED_SEED_DEADLINE,
-    )
-    _compare(name + "_seeded_compare", ["seeded"], entry, linked, go_binary, None, _SEEDED_TIMEOUT)
+    if seed_test:
+        _runner(
+            name + "_fixed_seed_test",
+            ["fixed-seed", "9756", "600", "^%s$$" % seed_test],
+            entry,
+            linked,
+            go_binary,
+            _FIXED_SEED_DEADLINE,
+        )
+        _compare(name + "_seeded_compare", ["seeded"], entry, linked, go_binary, None, _SEEDED_TIMEOUT)
     _compare(name + "_fuzz_compare", ["fuzz"], entry, linked, go_binary, fuzz_binary, _FUZZ_TIMEOUT)
 
 def _runner_attributes(mode_args, entry, data, go_tests, fuzz_binary):
@@ -387,7 +390,7 @@ def _runner(name, mode_args, entry, data, go_tests, deadline):
     args, env, data = _runner_attributes(mode_args, entry, data, go_tests, None)
     with_tools_test(
         name = name,
-        test = ":entry-test.sh",
+        test = _ENTRY_TEST,
         tools = _TOOLS,
         args = args,
         data = data,
@@ -406,20 +409,29 @@ def _compare(name, mode_args, entry, data, go_tests, fuzz_binary, timeout):
     env.update(
         LEANCOMPARE_TARGET = name,
         LEANCOMPARE_TIMEOUT = str(timeout),
-        LEGION_WRAPPED_TEST = "$(rlocationpath :entry-test.sh)",
+        LEGION_WRAPPED_TEST = "$(rlocationpath %s)" % _ENTRY_TEST,
     )
     sh_binary(
         name = name,
         testonly = True,
-        srcs = ["compare.sh"],
+        srcs = [_PACKAGE + ":compare.sh"],
         args = args,
-        data = merge_data(merge_data([":entry-test.sh", "//bazel/sh:deadline.sh", "//bazel/tools:with-tools.sh"], data), declared.data),
+        data = merge_data(merge_data([_ENTRY_TEST, "//bazel/sh:deadline.sh", "//bazel/tools:with-tools.sh"], data), declared.data),
         env = env,
     )
 
-def lean_cores(go_tests, compare_test):
-    """Declare the session Lake modules and their Go comparisons."""
-    for module, imports in MODULES.items():
+def lean_cores(entry, entries, modules, go_tests, compare_test, seed_test = None):
+    """Declare the modules of the calling package's Lake project and the Go comparison of its entry.
+
+    Args:
+      entry: the id of the entry, which names entries/<id>.json and the targets.
+      entries: ENTRIES of the project's modules.bzl.
+      modules: MODULES of the project's modules.bzl.
+      go_tests: the inner Go test binaries the entry test runs.
+      compare_test: the one of go_tests that holds the entry's fuzz target.
+      seed_test: the Go test that compares from LEANCOPY_SEED, for a comparison drawn from seeds.
+    """
+    for module, imports in modules.items():
         lean_module(
             name = module,
             src = module.replace(".", "/") + ".lean",
@@ -432,7 +444,7 @@ def lean_cores(go_tests, compare_test):
             toolchain = "//bazel/tools:lean_toolchain",
         )
 
-    entry = ENTRIES["step-agentsession"]
-    if compare_test not in go_tests or native.package_relative_label(compare_test).package != entry["fuzz_package"]:
-        fail("step-agentsession must run its declared fuzzer's package in the entry and comparison tests")
-    _entry_tests("step_agentsession", "entries/step-agentsession.json", entry["modules"], entry["archive"], go_tests, compare_test)
+    declared = entries[entry]
+    if compare_test not in go_tests or native.package_relative_label(compare_test).package != declared["fuzz_package"]:
+        fail("%s must run its declared fuzzer's package in the entry and comparison tests" % entry)
+    _entry_tests(entry, declared["modules"], declared["archive"], go_tests, compare_test, seed_test)

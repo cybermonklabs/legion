@@ -18,7 +18,10 @@ go_library(
     cdeps = ["//packages/daemon/internal/core/agentsession/lean:link"],
     cgo = True,
     importpath = "github.com/sjawhar/legion/daemon/internal/core/agentsession/leancopy/leanlink",
-    visibility = ["//packages/daemon/internal/core/agentsession/leancopy:__subpackages__"],
+    visibility = [
+        "//packages/daemon/internal/core/agentsession/leancopy:__subpackages__",
+        "//packages/daemon/internal/core/taskgraph/leancopy:__pkg__",
+    ],
     deps = ["//packages/daemon/internal/testwait"],
 )
 

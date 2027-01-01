@@ -1,0 +1,246 @@
+{
+  "id": "step-taskgraph",
+  "protocol": "what the daemon's task graph decides about one issue: which task slots to launch or release, and when to select the default task or request the close (internal/core/taskgraph)",
+  "owner": "INFRA-6532",
+  "limit": "60s",
+  "code": ["packages/daemon/internal/core/taskgraph/"],
+  "lean": {
+    "modules": [
+      "Cores.TaskGraph.Proofs",
+      "Cores.TaskGraph.Faults.ClosesUnfinished",
+      "Cores.TaskGraph.Faults.ClosesWithNoResult",
+      "Cores.TaskGraph.Faults.DropsAttempt",
+      "Cores.TaskGraph.Faults.KeepsWhileStopped",
+      "Cores.TaskGraph.Faults.LaunchesCancelled",
+      "Cores.TaskGraph.Faults.LaunchesOneAtATime",
+      "Cores.TaskGraph.Faults.LaunchesRetroWorker",
+      "Cores.TaskGraph.Faults.LaunchesUnadmitted",
+      "Cores.TaskGraph.Faults.LaunchesUnheld",
+      "Cores.TaskGraph.Faults.LaunchesUnheldAfterClose",
+      "Cores.TaskGraph.Faults.LaunchesWhileStopped",
+      "Cores.TaskGraph.Faults.ReleasesAndLaunches",
+      "Cores.TaskGraph.Faults.ReleasesRetroWorker",
+      "Cores.TaskGraph.Faults.ReleasesUnadmitted",
+      "Cores.TaskGraph.Faults.TakesAnotherTeams"
+    ],
+    "archive": "Cores.TaskGraph.Link"
+  },
+  "go": {
+    "packages": ["./internal/core/taskgraph/leancopy/..."],
+    "fuzz": {
+      "package": "./internal/core/taskgraph/leancopy",
+      "target": "FuzzDecideAgreesWithLean"
+    }
+  },
+  "theorems": [
+    {
+      "name": "TaskGraph.actionsNameSlots",
+      "module": "Cores.TaskGraph.Proofs",
+      "test": "TestLean/actionsNameSlots"
+    },
+    {
+      "name": "TaskGraph.launchOnlyWhenDue",
+      "module": "Cores.TaskGraph.Proofs",
+      "test": "TestLean/launchOnlyWhenDue"
+    },
+    {
+      "name": "TaskGraph.neverAnotherTeams",
+      "module": "Cores.TaskGraph.Proofs",
+      "test": "TestLean/neverAnotherTeams"
+    },
+    {
+      "name": "TaskGraph.launchNeedsTheIssue",
+      "module": "Cores.TaskGraph.Proofs",
+      "test": "TestLean/launchNeedsTheIssue"
+    },
+    {
+      "name": "TaskGraph.releaseOnlyWhenEnded",
+      "module": "Cores.TaskGraph.Proofs",
+      "test": "TestLean/releaseOnlyWhenEnded"
+    },
+    {
+      "name": "TaskGraph.closeOnlyWhenSettled",
+      "module": "Cores.TaskGraph.Proofs",
+      "test": "TestLean/closeOnlyWhenSettled"
+    },
+    {
+      "name": "TaskGraph.oneActionEach",
+      "module": "Cores.TaskGraph.Proofs",
+      "test": "TestLean/oneActionEach"
+    },
+    {
+      "name": "TaskGraph.slotActsOrWaits",
+      "module": "Cores.TaskGraph.Proofs",
+      "test": "TestLean/slotActsOrWaits"
+    },
+    {
+      "name": "TaskGraph.silenceHasReasons",
+      "module": "Cores.TaskGraph.Proofs",
+      "test": "TestLean/silenceHasReasons"
+    }
+  ],
+  "faults": [
+    {
+      "id": "lean-closes-unfinished",
+      "kind": "lean",
+      "module": "Cores.TaskGraph.Faults.ClosesUnfinished",
+      "refutes": "TaskGraph.closeOnlyWhenSettled",
+      "witness": "TaskGraph.Faults.ClosesUnfinished.breaks_closeOnlyWhenSettled",
+      "test": "TestLean/Faults.ClosesUnfinished.breaks_closeOnlyWhenSettled",
+      "valid": "TaskGraph.Faults.ClosesUnfinished.valid",
+      "valid_test": "TestLean/Faults.ClosesUnfinished.valid"
+    },
+    {
+      "id": "lean-closes-with-no-result",
+      "kind": "lean",
+      "module": "Cores.TaskGraph.Faults.ClosesWithNoResult",
+      "refutes": "TaskGraph.closeOnlyWhenSettled",
+      "witness": "TaskGraph.Faults.ClosesWithNoResult.breaks_closeOnlyWhenSettled",
+      "test": "TestLean/Faults.ClosesWithNoResult.breaks_closeOnlyWhenSettled",
+      "valid": "TaskGraph.Faults.ClosesWithNoResult.valid",
+      "valid_test": "TestLean/Faults.ClosesWithNoResult.valid"
+    },
+    {
+      "id": "lean-drops-attempt",
+      "kind": "lean",
+      "module": "Cores.TaskGraph.Faults.DropsAttempt",
+      "refutes": "TaskGraph.actionsNameSlots",
+      "witness": "TaskGraph.Faults.DropsAttempt.breaks_actionsNameSlots",
+      "test": "TestLean/Faults.DropsAttempt.breaks_actionsNameSlots",
+      "valid": "TaskGraph.Faults.DropsAttempt.valid",
+      "valid_test": "TestLean/Faults.DropsAttempt.valid"
+    },
+    {
+      "id": "lean-keeps-while-stopped",
+      "kind": "lean",
+      "module": "Cores.TaskGraph.Faults.KeepsWhileStopped",
+      "refutes": "TaskGraph.silenceHasReasons",
+      "witness": "TaskGraph.Faults.KeepsWhileStopped.breaks_silenceHasReasons",
+      "test": "TestLean/Faults.KeepsWhileStopped.breaks_silenceHasReasons",
+      "valid": "TaskGraph.Faults.KeepsWhileStopped.valid",
+      "valid_test": "TestLean/Faults.KeepsWhileStopped.valid"
+    },
+    {
+      "id": "lean-launches-cancelled",
+      "kind": "lean",
+      "module": "Cores.TaskGraph.Faults.LaunchesCancelled",
+      "refutes": "TaskGraph.launchOnlyWhenDue",
+      "witness": "TaskGraph.Faults.LaunchesCancelled.breaks_launchOnlyWhenDue",
+      "test": "TestLean/Faults.LaunchesCancelled.breaks_launchOnlyWhenDue",
+      "valid": "TaskGraph.Faults.LaunchesCancelled.valid",
+      "valid_test": "TestLean/Faults.LaunchesCancelled.valid"
+    },
+    {
+      "id": "lean-launches-one-at-a-time",
+      "kind": "lean",
+      "module": "Cores.TaskGraph.Faults.LaunchesOneAtATime",
+      "refutes": "TaskGraph.slotActsOrWaits",
+      "witness": "TaskGraph.Faults.LaunchesOneAtATime.breaks_slotActsOrWaits",
+      "test": "TestLean/Faults.LaunchesOneAtATime.breaks_slotActsOrWaits",
+      "valid": "TaskGraph.Faults.LaunchesOneAtATime.valid",
+      "valid_test": "TestLean/Faults.LaunchesOneAtATime.valid"
+    },
+    {
+      "id": "lean-launches-retro-worker",
+      "kind": "lean",
+      "module": "Cores.TaskGraph.Faults.LaunchesRetroWorker",
+      "refutes": "TaskGraph.launchNeedsTheIssue",
+      "witness": "TaskGraph.Faults.LaunchesRetroWorker.breaks_launchNeedsTheIssue",
+      "test": "TestLean/Faults.LaunchesRetroWorker.breaks_launchNeedsTheIssue",
+      "valid": "TaskGraph.Faults.LaunchesRetroWorker.valid",
+      "valid_test": "TestLean/Faults.LaunchesRetroWorker.valid"
+    },
+    {
+      "id": "lean-launches-unadmitted",
+      "kind": "lean",
+      "module": "Cores.TaskGraph.Faults.LaunchesUnadmitted",
+      "refutes": "TaskGraph.launchNeedsTheIssue",
+      "witness": "TaskGraph.Faults.LaunchesUnadmitted.breaks_launchNeedsTheIssue",
+      "test": "TestLean/Faults.LaunchesUnadmitted.breaks_launchNeedsTheIssue",
+      "valid": "TaskGraph.Faults.LaunchesUnadmitted.valid",
+      "valid_test": "TestLean/Faults.LaunchesUnadmitted.valid"
+    },
+    {
+      "id": "lean-launches-unheld",
+      "kind": "lean",
+      "module": "Cores.TaskGraph.Faults.LaunchesUnheld",
+      "refutes": "TaskGraph.launchOnlyWhenDue",
+      "witness": "TaskGraph.Faults.LaunchesUnheld.breaks_launchOnlyWhenDue",
+      "test": "TestLean/Faults.LaunchesUnheld.breaks_launchOnlyWhenDue",
+      "valid": "TaskGraph.Faults.LaunchesUnheld.valid",
+      "valid_test": "TestLean/Faults.LaunchesUnheld.valid"
+    },
+    {
+      "id": "lean-launches-unheld-after-close",
+      "kind": "lean",
+      "module": "Cores.TaskGraph.Faults.LaunchesUnheldAfterClose",
+      "refutes": "TaskGraph.launchNeedsTheIssue",
+      "witness": "TaskGraph.Faults.LaunchesUnheldAfterClose.breaks_launchNeedsTheIssue",
+      "test": "TestLean/Faults.LaunchesUnheldAfterClose.breaks_launchNeedsTheIssue",
+      "valid": "TaskGraph.Faults.LaunchesUnheldAfterClose.valid",
+      "valid_test": "TestLean/Faults.LaunchesUnheldAfterClose.valid"
+    },
+    {
+      "id": "lean-launches-while-stopped",
+      "kind": "lean",
+      "module": "Cores.TaskGraph.Faults.LaunchesWhileStopped",
+      "refutes": "TaskGraph.launchNeedsTheIssue",
+      "witness": "TaskGraph.Faults.LaunchesWhileStopped.breaks_launchNeedsTheIssue",
+      "test": "TestLean/Faults.LaunchesWhileStopped.breaks_launchNeedsTheIssue",
+      "valid": "TaskGraph.Faults.LaunchesWhileStopped.valid",
+      "valid_test": "TestLean/Faults.LaunchesWhileStopped.valid"
+    },
+    {
+      "id": "lean-releases-and-launches",
+      "kind": "lean",
+      "module": "Cores.TaskGraph.Faults.ReleasesAndLaunches",
+      "refutes": "TaskGraph.oneActionEach",
+      "witness": "TaskGraph.Faults.ReleasesAndLaunches.breaks_oneActionEach",
+      "test": "TestLean/Faults.ReleasesAndLaunches.breaks_oneActionEach",
+      "valid": "TaskGraph.Faults.ReleasesAndLaunches.valid",
+      "valid_test": "TestLean/Faults.ReleasesAndLaunches.valid"
+    },
+    {
+      "id": "lean-releases-retro-worker",
+      "kind": "lean",
+      "module": "Cores.TaskGraph.Faults.ReleasesRetroWorker",
+      "refutes": "TaskGraph.releaseOnlyWhenEnded",
+      "witness": "TaskGraph.Faults.ReleasesRetroWorker.breaks_releaseOnlyWhenEnded",
+      "test": "TestLean/Faults.ReleasesRetroWorker.breaks_releaseOnlyWhenEnded",
+      "valid": "TaskGraph.Faults.ReleasesRetroWorker.valid",
+      "valid_test": "TestLean/Faults.ReleasesRetroWorker.valid"
+    },
+    {
+      "id": "lean-releases-unadmitted",
+      "kind": "lean",
+      "module": "Cores.TaskGraph.Faults.ReleasesUnadmitted",
+      "refutes": "TaskGraph.releaseOnlyWhenEnded",
+      "witness": "TaskGraph.Faults.ReleasesUnadmitted.breaks_releaseOnlyWhenEnded",
+      "test": "TestLean/Faults.ReleasesUnadmitted.breaks_releaseOnlyWhenEnded",
+      "valid": "TaskGraph.Faults.ReleasesUnadmitted.valid",
+      "valid_test": "TestLean/Faults.ReleasesUnadmitted.valid"
+    },
+    {
+      "id": "lean-takes-another-teams",
+      "kind": "lean",
+      "module": "Cores.TaskGraph.Faults.TakesAnotherTeams",
+      "refutes": "TaskGraph.neverAnotherTeams",
+      "witness": "TaskGraph.Faults.TakesAnotherTeams.breaks_neverAnotherTeams",
+      "test": "TestLean/Faults.TakesAnotherTeams.breaks_neverAnotherTeams",
+      "valid": "TaskGraph.Faults.TakesAnotherTeams.valid",
+      "valid_test": "TestLean/Faults.TakesAnotherTeams.valid"
+    },
+    {
+      "id": "go-launches-before-releases",
+      "kind": "go",
+      "test": "TestDecideAgreesWithLean/launches_go_before_releases",
+      "refutes": "TestDecideAgreesWithLean"
+    },
+    {
+      "id": "go-no-close-beside-another-action",
+      "kind": "go",
+      "test": "TestDecideAgreesWithLean/no_close_beside_another_action",
+      "refutes": "TestDecideAgreesWithLean"
+    }
+  ]
+}

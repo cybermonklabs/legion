@@ -8,13 +8,12 @@ import (
 	"testing"
 )
 
-const projectDir = ".."
-
-// modules.bzl is what `leancores generate` writes from the project, as Gazelle's diff holds a
+// Each project's modules.bzl is what `leancores generate` writes from it, as Gazelle's diff holds a
 // BUILD.bazel to what Gazelle writes.
 func TestModulesBzlIsWhatGenerateWrites(t *testing.T) {
+	t.Chdir(filepath.Join("..", "..", "..", "..", ".."))
 	var out bytes.Buffer
-	if err := runGenerate(&out, []string{"-check", projectDir, filepath.Join(projectDir, "modules.bzl")}); err != nil {
+	if err := runGenerate(&out, []string{"-check"}); err != nil {
 		t.Fatalf("%v\n%s", err, out.String())
 	}
 }

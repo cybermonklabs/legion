@@ -488,6 +488,39 @@ class RequiredTest(RequiredFixture):
             with self.subTest(package=package):
                 self.assertEqual(expected, related({package}, {lean: '100644'}, set(), False))
 
+    def test_a_change_of_the_task_graph_selects_its_lean_comparison_and_rejects_its_demotion(self):
+        graph = 'packages/daemon/internal/core/taskgraph'
+        lean = graph + '/lean'
+        for package in (graph, lean):
+            self.write(package + '/BUILD.bazel')
+        self.base = self.commit()
+        self.write(graph + '/decide.go')
+        head = self.commit()
+        compared = f'//{lean}:step_taskgraph_test'
+        rows = ''.join(f'source file //{package}:BUILD.bazel\n' for package in (graph, lean))
+        rows += f'sh_test rule {compared}\n'
+        self.comparison(rows)
+        self.assertEqual(sorted(['//:gazelle_test', '//packages/daemon:go_vet_darwin', '//packages/daemon:go_vet_e2e', compared]),
+                         self.select(head, rows).stdout.splitlines())
+        self.results(''.join(row + '\n' for row in rows.splitlines() if f'//{lean}:' in row), path='present')
+        result = self.select(head, rows, tags={compared: ['manual']}, fails=True)
+        self.assertIn('no longer small and nonmanual: ' + compared, result.stderr)
+
+    def test_the_lean_comparison_of_the_task_graph_follows_the_code_it_shares(self):
+        related = runpy.run_path(str(SCRIPT))['related_targets']
+        graph = 'packages/daemon/internal/core/taskgraph'
+        step = 'packages/daemon/internal/core/agentsession'
+        lean = graph + '/lean'
+        compared = {f'//{lean}:step_taskgraph_test'}
+        for package, expected in (
+            (graph, compared), (lean, compared), (graph + '/leancopy', compared), (step + '/lean', compared),
+            (step + '/lean/leancores', compared), (step + '/leancopy/leancodec', compared),
+            (step + '/leancopy/leanlink', compared), (step, set()), (graph + '-old', set()),
+            ('packages/daemon/internal/core', set()),
+        ):
+            with self.subTest(package=package):
+                self.assertEqual(expected, related({package}, {lean: '100644'}, set(), False))
+
     def test_a_change_of_the_server_selects_the_dead_code_and_import_checks(self):
         server = 'packages/envoy/cmd/dispatch'
         dead_code = 'packages/envoy/checks/dead-code'

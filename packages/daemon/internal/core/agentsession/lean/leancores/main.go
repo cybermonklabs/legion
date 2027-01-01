@@ -1,10 +1,10 @@
-// Command leancores writes and checks the Bazel description of the agent-session Lake project
-// and reads the runs of its comparison tests (entry-test.sh):
+// Command leancores writes and checks the Bazel description of each Lake project that copies a core
+// of the daemon, and reads the runs of its comparison tests (entry-test.sh):
 //
 //	leancores generate [-check] [<project dir> <modules.bzl>]
-//	    writes modules.bzl from each Lean file's imports and the entry files (cores.bzl reads it);
-//	    -check writes nothing and fails when the file is not what it would write. The defaults are
-//	    internal/core/agentsession/lean and its modules.bzl, from packages/daemon.
+//	    writes modules.bzl from each Lean file's imports and the entry files, for cores.bzl;
+//	    -check writes nothing and fails when the file is not what it would write. Without a project
+//	    it does so for each of projects, from packages/daemon.
 //	leancores info <step entry>
 //	    prints the entry's limit in seconds, its fuzz package and its fuzz target, once its shape
 //	    holds.
@@ -23,6 +23,11 @@ import (
 )
 
 var errFailed = errors.New("failed")
+
+var projects = []string{
+	filepath.Join("internal", "core", "agentsession", "lean"),
+	filepath.Join("internal", "core", "taskgraph", "lean"),
+}
 
 func main() {
 	err := run(os.Stdout, os.Args[1:])
@@ -57,15 +62,21 @@ func runGenerate(w io.Writer, args []string) error {
 	if check {
 		args = args[1:]
 	}
-	dir := filepath.Join("internal", "core", "agentsession", "lean")
-	out := filepath.Join(dir, "modules.bzl")
 	switch len(args) {
 	case 0:
+		for _, dir := range projects {
+			if err := generate(w, check, dir, filepath.Join(dir, "modules.bzl")); err != nil {
+				return err
+			}
+		}
+		return nil
 	case 2:
-		dir, out = args[0], args[1]
-	default:
-		return fmt.Errorf("usage: leancores generate [-check] [<project dir> <modules.bzl>]")
+		return generate(w, check, args[0], args[1])
 	}
+	return fmt.Errorf("usage: leancores generate [-check] [<project dir> <modules.bzl>]")
+}
+
+func generate(w io.Writer, check bool, dir, out string) error {
 	p, err := readProject(dir)
 	if err != nil {
 		return err

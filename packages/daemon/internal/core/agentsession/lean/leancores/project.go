@@ -311,7 +311,7 @@ func (p project) unreached() []string {
 
 func (p project) render() string {
 	var b strings.Builder
-	b.WriteString(`"""The agent-session Lake project: each module of Cores and its local imports,
+	b.WriteString(`"""This Lake project: each module of Cores and its local imports,
 and each comparison entry's modules.
 
 Generated from the Lean files' imports and the entry files by

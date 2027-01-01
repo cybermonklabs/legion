@@ -1,4 +1,4 @@
-"""The agent-session Lake project: each module of Cores and its local imports,
+"""This Lake project: each module of Cores and its local imports,
 and each comparison entry's modules.
 
 Generated from the Lean files' imports and the entry files by
