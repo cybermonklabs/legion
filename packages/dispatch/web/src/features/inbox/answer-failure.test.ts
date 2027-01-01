@@ -62,7 +62,7 @@ test("findings that main's build kept with their message alone are said by that 
   const stored = refusalFrom(
     { code: "SPEC_FORM", kind: "api", message, status: 422 },
     "a-key",
-    { method: "POST" },
+    { method: "POST", path: "/api/v1/asks/ask-1/answer" },
     Date.now()
   );
   expect(answerFailure({ error: stored, method: "POST" })).toEqual({ message, retryable: false });

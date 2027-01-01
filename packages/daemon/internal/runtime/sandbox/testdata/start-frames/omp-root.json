@@ -81,7 +81,7 @@
     "GOCACHE=/legion/go/build",
     "GOMODCACHE=/legion/go/mod",
     "BUN_INSTALL_CACHE_DIR=/legion/scratch/bun/install/cache",
-    "OTEL_RESOURCE_ATTRIBUTES=legion.issue=LEGION-208,legion.role=architect",
+    "OTEL_RESOURCE_ATTRIBUTES=legion.issue=LEGION-208,legion.role=architect,legion.repository=sjawhar%2Flegion-smoke",
     "JJ_EMAIL=1+legion-implement[bot]@users.noreply.github.com",
     "JJ_USER=legion-implement[bot]",
     "ENVOY_TOKEN_FILE=/var/run/legion/private/g1/ENVOY_TOKEN",

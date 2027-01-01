@@ -11,6 +11,7 @@ import {
 
 import {
   ApiError,
+  alwaysUnderKey,
   apiErrorMessage,
   isPreconditionFailed,
   NETWORK_ERROR_MESSAGE,
@@ -74,9 +75,11 @@ const REPLACED_SINCE =
   "the version it replaces is no longer the current one. Read what is there now, then make this change again.";
 
 function refusedLine(row: Write, refusal: Error, request: WriteRequest | undefined): string {
+  const change = request !== undefined && !alwaysUnderKey(request.method);
   const repeatActsAgain = request?.repeatActsAgain;
+  const words = retryWords(row);
   if (refusal instanceof SendInterruptedError) {
-    return notSentRowNote({ ...row, repeatActsAgain }, refusal);
+    return notSentRowNote({ ...row, change, repeatActsAgain, words }, refusal);
   }
   const unanswered = refusal instanceof NothingSentError ? refusal.message : NETWORK_ERROR_MESSAGE;
   const answer = apiErrorMessage(refusal, unanswered);
@@ -87,10 +90,9 @@ function refusedLine(row: Write, refusal: Error, request: WriteRequest | undefin
       : `${conflict}: ${row.label}`;
   }
   if (endedWithoutVerdict(refusal)) {
-    const words = retryWords(row);
     const saysWhy = words === undefined || !retryCanHelp(refusal);
     const lastAnswer = refusal instanceof ApiError && saysWhy ? answer : undefined;
-    return notConfirmedRowNote({ ...row, lastAnswer, repeatActsAgain, words }, refusal);
+    return notConfirmedRowNote({ ...row, change, lastAnswer, repeatActsAgain, words }, refusal);
   }
   const why = isPreconditionFailed(refusal) ? REPLACED_SINCE : (refusalNote(row) ?? answer);
   return `Not saved: ${row.label} — ${why}`;

@@ -12,6 +12,7 @@ export interface QueryErrorProps {
   message: string;
   onRetry?: () => unknown;
   retryLabel?: string;
+  retryName?: string;
   retrying?: boolean;
   tone?: string;
 }
@@ -32,6 +33,7 @@ export function QueryError({
   message,
   onRetry,
   retryLabel = "Retry",
+  retryName,
   retrying = false,
   tone = dangerText,
 }: QueryErrorProps): ReactNode {
@@ -53,6 +55,7 @@ export function QueryError({
           {onRetry === undefined ? null : (
             // biome-ignore lint/plugin/native-control: main's Retry, moved into a row with the caller's Discard; the shared Button is a 44 px link or a bordered control, which would change every write note
             <button
+              aria-label={retryName}
               className="font-medium underline refused:cursor-not-allowed refused:opacity-50"
               {...retryPress}
               type="button"

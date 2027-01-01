@@ -23,6 +23,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -803,16 +804,12 @@ func (c *Client) ListInterests(ctx context.Context, subject string) ([]listenerw
 // for one outside nats.go's key alphabet or holding an empty token, a 413 for one too long), under
 // which no read finds a record. A subscriber removal names whatever id the dashboard listed, and
 // the listener lists an interest a direct bucket write stored under such a key until an operator
-// purges it. A non-empty subject asks for the record's topics that deliver a message published on
-// subject, by the rule of ListInterests, and the record then answers no topic where none does; an
-// older listener answers every topic whole.
+// purges it. The read asks for the record's topics that deliver a message published on subject,
+// by the rule of ListInterests, and the record then answers no topic where none does; an older
+// listener answers every topic whole.
 func (c *Client) Interest(ctx context.Context, sessionID, subject string) (listenerwire.InterestRow, error) {
-	query := ""
-	if subject != "" {
-		query = "?subject=" + url.QueryEscape(subject)
-	}
 	var interest listenerwire.InterestRow
-	refusal, err := c.get(ctx, "/v1/interests/"+url.PathEscape(sessionID), query, &interest)
+	refusal, err := c.get(ctx, "/v1/interests/"+url.PathEscape(sessionID), "?subject="+url.QueryEscape(subject), &interest)
 	if err != nil {
 		return listenerwire.InterestRow{}, err
 	}
@@ -1021,6 +1018,23 @@ func (c *Client) StoppedMoveOwner(ctx context.Context, sessionID string) (listen
 	return owner, nil
 }
 
+func (c *Client) StoppedMoveRegistration(ctx context.Context, sessionID string) (listenerwire.StoppedMoveRegistration, error) {
+	var registration listenerwire.StoppedMoveRegistration
+	refusal, err := c.readMove(ctx, sessionID, listenerwire.StoppedMoveRegistrationView, "stopped move registration", &registration)
+	switch {
+	case err != nil:
+		return listenerwire.StoppedMoveRegistration{}, err
+	case refusal != nil && refusal.Status == http.StatusNotFound:
+		return listenerwire.StoppedMoveRegistration{}, ErrNotFound
+	case refusal != nil:
+		return listenerwire.StoppedMoveRegistration{}, unavailableGetStatus(refusal)
+	}
+	if registration.SessionID != sessionID || strings.IndexFunc(registration.KeyThumbprint, unicode.IsSpace) >= 0 {
+		return listenerwire.StoppedMoveRegistration{}, fmt.Errorf("%w: invalid stopped move registration", ErrUnavailable)
+	}
+	return registration, nil
+}
+
 func (c *Client) readMove(ctx context.Context, sessionID, view, named string, answer any) (*listenerclient.Refusal, error) {
 	call := c.newCall(http.MethodGet, "/v1/registry/"+url.PathEscape(sessionID))
 	call.answers = named
@@ -1135,7 +1149,8 @@ func (input SendInput) EnvelopeMessage() contracts.Message {
 // took the send and the send names no source session, its 404 with the code role_not_kept
 // (listenerwire.CodeRoleNotKept), which is ErrRoleNotKept and never ErrNotFound. A 404 whose body
 // names no reason is ErrUnavailable, and no other refusal matches ErrNotFound. A send for a role
-// that the listener kept for the role's next holder is its 202, which names the kept copy
+// that nobody holds and no session can claim is its 400, which fails the send for good. A send for a
+// role that the listener kept for the role's next holder is its 202, which names the kept copy
 // (keptSend).
 //
 // Every send carries the source dispatch (sendSource), and a send for a role its role mark, which
