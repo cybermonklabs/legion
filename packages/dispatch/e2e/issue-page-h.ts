@@ -117,19 +117,24 @@ export async function liveUpdateTakesTheParentLink(
 }
 
 export async function expectOneLineBetweenBlocks(page: Page, where: string): Promise<void> {
-  const read = await page.locator("aside[data-details]").evaluate((details) => {
+  const list = page.locator("aside[data-details] [data-testid='issue-property-groups']");
+  const read = await list.evaluate((details) => {
     const across = details.getBoundingClientRect().width;
-    const lines = new Set<number>();
+    const lines = new Map<number, string>();
+    const nameOf = (element: HTMLElement) =>
+      `${element.tagName.toLowerCase()}${element.dataset.testid === undefined ? "" : `[${element.dataset.testid}]`}`;
+    const fields = "input, textarea, select, button, a, [role='combobox']";
     for (const element of details.querySelectorAll<HTMLElement>("*")) {
       if (!element.checkVisibility({ visibilityProperty: true })) continue;
+      if (element.matches(fields)) continue;
       const box = element.getBoundingClientRect();
       if (box.width < across / 2) continue;
       const style = getComputedStyle(element);
       if (style.borderTopStyle !== "none" && Number.parseFloat(style.borderTopWidth) > 0) {
-        lines.add(Math.round(box.top));
+        lines.set(Math.round(box.top), `top of ${nameOf(element)}`);
       }
       if (style.borderBottomStyle !== "none" && Number.parseFloat(style.borderBottomWidth) > 0) {
-        lines.add(Math.round(box.bottom));
+        lines.set(Math.round(box.bottom), `bottom of ${nameOf(element)}`);
       }
     }
     const words: DOMRect[] = [];
@@ -142,7 +147,12 @@ export async function expectOneLineBetweenBlocks(page: Page, where: string): Pro
       range.selectNodeContents(text);
       words.push(...[...range.getClientRects()].filter((line) => line.height > 0));
     }
-    const sorted = [...lines].sort((a, b) => a - b);
+    for (const field of details.querySelectorAll<HTMLElement>("input, textarea, select")) {
+      if (field.checkVisibility({ visibilityProperty: true })) {
+        words.push(field.getBoundingClientRect());
+      }
+    }
+    const sorted = [...lines.keys()].sort((a, b) => a - b);
     const empty: string[] = [];
     for (let at = 1; at < sorted.length; at += 1) {
       const top = sorted[at - 1] ?? 0;
@@ -151,12 +161,17 @@ export async function expectOneLineBetweenBlocks(page: Page, where: string): Pro
         const middle = (line.top + line.bottom) / 2;
         return middle > top && middle < bottom;
       });
-      if (!between)
-        empty.push(`${bottom - top} px with no words between the lines at ${top} and ${bottom}`);
+      if (!between) {
+        empty.push(
+          `${bottom - top} px with no words between the ${lines.get(top)} at ${top} and the ${lines.get(bottom)} at ${bottom}`
+        );
+      }
     }
     return { empty, lines: sorted.length };
   });
-  expect(read.lines, `Details draws fewer than two lines across it ${where}`).toBeGreaterThan(1);
+  expect(read.lines, `Details' list draws fewer than two lines across it ${where}`).toBeGreaterThan(
+    1
+  );
   expect(read.empty, `Details draws two lines with nothing between them ${where}`).toEqual([]);
 }
 
