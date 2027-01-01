@@ -3,9 +3,9 @@ import {
   AGENT_STREAM_SOURCE_HEADING_SUFFIX,
   type AgentStreamEventKind,
 } from "@legion/contracts/agent-stream";
+import { DisclosureButton } from "@legion/design/ui";
 import { type ReactNode, useId, useLayoutEffect, useRef, useState } from "react";
 
-import { DisclosureToggle } from "../../components/DisclosureToggle";
 import { TruncatedText } from "../../components/TruncatedText";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
@@ -13,7 +13,6 @@ import {
   card,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
-  textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { ReferenceHostIs } from "../refs/reference-host";
@@ -21,6 +20,7 @@ import { EMPTY_CUT, WHOLE_TEXT } from "../refs/task-comments";
 import { AgentImagesPart } from "./agent-images-part";
 import { BackgroundResult } from "./BackgroundResult";
 import { AGENT_EVENT_PART, AGENT_IMAGES_PART, type AgentEventData } from "./conversation";
+import { FOLD_LINE, SESSION_LINE } from "./fold-line";
 
 const EVENT_PREVIEW_CHARS = 480;
 const EVENT_PREVIEW_LINES = 6;
@@ -103,15 +103,17 @@ function NoticeLine({ body, source }: { body: string; source: string }): ReactNo
   if (body === "") return <p className="flex min-h-8 items-center">{sender}</p>;
   return (
     <>
-      <DisclosureToggle
-        controls={bodyId}
-        expanded={expanded}
-        onToggle={() => setExpanded((open) => !open)}
-        testId="agent-event-toggle"
-        textClassName={textMutedOnCanvas}
-      >
-        {sender} <TruncatedText className="min-w-0 flex-1">{firstLine(body)}</TruncatedText>
-      </DisclosureToggle>
+      <div className={`${FOLD_LINE} ${textMutedOnCanvas}`}>
+        <DisclosureButton
+          aria-controls={bodyId}
+          data-testid="agent-event-toggle"
+          dense
+          onClick={() => setExpanded((open) => !open)}
+          open={expanded}
+        >
+          {sender} <TruncatedText className="min-w-0 flex-1">{firstLine(body)}</TruncatedText>
+        </DisclosureButton>
+      </div>
       <OpenedBody body={body} expanded={expanded} id={bodyId} open={setExpanded} />
     </>
   );
@@ -141,17 +143,21 @@ function CompactionDivider({ body, source }: { body: string; source: string }): 
   }
   return (
     <>
-      <DisclosureToggle
-        controls={bodyId}
-        expanded={expanded}
-        onToggle={() => setExpanded((open) => !open)}
-        testId="agent-event-toggle"
-        textClassName={textMutedOnCanvas}
-      >
+      <div className={`flex gap-2 ${SESSION_LINE} ${textMutedOnCanvas}`}>
         {rule}
-        {label}
+        <span className="flex min-w-0">
+          <DisclosureButton
+            aria-controls={bodyId}
+            data-testid="agent-event-toggle"
+            dense
+            onClick={() => setExpanded((open) => !open)}
+            open={expanded}
+          >
+            {label}
+          </DisclosureButton>
+        </span>
         {rule}
-      </DisclosureToggle>
+      </div>
       <OpenedBody body={body} expanded={expanded} id={bodyId} open={setExpanded} />
     </>
   );
@@ -193,14 +199,14 @@ function GenericEventPart({ data: { body, code, source } }: { data: AgentEventDa
         )}
       </ReferenceHostIs>
       {foldable ? (
-        <DisclosureToggle
-          controls={bodyId}
-          expanded={expanded}
-          label={expanded ? "Hide full event" : "Show full event"}
-          onToggle={() => setExpanded((open) => !open)}
-          testId="agent-event-toggle"
-          textClassName={textSecondaryOnSurface}
-        />
+        <DisclosureButton
+          aria-controls={bodyId}
+          data-testid="agent-event-toggle"
+          onClick={() => setExpanded((open) => !open)}
+          open={expanded}
+        >
+          {expanded ? "Hide full event" : "Show full event"}
+        </DisclosureButton>
       ) : null}
     </>
   );
