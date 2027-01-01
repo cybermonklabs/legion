@@ -1361,14 +1361,14 @@ async function quoteMessage(page: Page, entry: Locator, box: Locator): Promise<v
   await expectQuoted(box, MESSAGE_QUOTE);
 }
 
-async function quoteQuestion(page: Page, body: Locator): Promise<void> {
-  const question = body.locator("[data-ask-question]");
+async function quoteQuestion(page: Page, card: Locator): Promise<void> {
+  const question = card.locator("[data-ask-question]");
   await expect(question).toContainText("only out of date for a week");
   await releaseFocus(page);
   await selectAcross(question, "The R3 audit decides", question, "out of date for a week.");
   expect(await barActions(page)).toEqual(["Quote replyq", "Defined"]);
   await page.keyboard.press("q");
-  await expectQuoted(body.locator("[data-ask-answer]"), DRY_RUN_QUOTE);
+  await expectQuoted(card.locator("[data-ask-answer]"), DRY_RUN_QUOTE);
 }
 
 // SLOW(>=2s): an issue's Dashboard tab, and three quotes into three boxes of its waiting list.
@@ -1400,36 +1400,32 @@ test("on the Dashboard tab a thread item's comment quotes into its reply box, it
   );
 });
 
-// SLOW(>=2s): the new issue page's Threads, three records opened and quoted from.
-test("on the new issue page's opened thread record a comment and a message quote into the box at its foot, and an open question into its answer box", async ({
-  page,
-}) => {
-  await page.setViewportSize(WIDE);
-  await withIssuePage(page.context(), "alice");
-  const seeded = await seedIssuePageThreads();
-  const record = (id: string) => page.locator(`[data-thread-record="${id}"]`);
-
-  await page.goto(`/issues/${seeded.issueKey}/threads/${seeded.comment.id}`);
-  await quoteComment(
+for (const { at, name } of [
+  { at: "?issue_page=new", name: "the new issue page" },
+  { at: "?issue_page=old&threads=1", name: "today's issue page" },
+]) {
+  // SLOW(>=2s): three threads of the Threads tab opened and quoted from.
+  test(`on ${name} a comment and a message of an open thread quote into its reply box, and an open question into its answer box`, async ({
     page,
-    record(seeded.comment.id).locator(`[data-thread-entry="${seeded.commentReply.id}"]`),
-    record(seeded.comment.id).locator('[data-thread-box="foot"] textarea')
-  );
+  }) => {
+    await page.setViewportSize(WIDE);
+    const seeded = await seedIssuePageThreads();
+    const pane = page.locator("#issue-threads-panel").getByTestId("inbox-pane");
+    const turn = (words: string) =>
+      pane.locator("[data-inbox-thread-turn] .dispatch-markdown").filter({ hasText: words });
+    const open = (id: string) => page.goto(`/issues/${seeded.issueKey}/threads/${id}${at}`);
+    const reply = pane.getByRole("textbox", { exact: true, name: "Reply" });
+    page.on("dialog", (dialog) => void dialog.accept());
 
-  page.on("dialog", (dialog) => void dialog.accept());
-  await page.goto(`/issues/${seeded.issueKey}/threads/${seeded.message.id}`);
-  await quoteMessage(
-    page,
-    record(seeded.message.id).locator(`[data-thread-entry="${seeded.messageReply.id}"]`),
-    record(seeded.message.id).locator('[data-thread-box="foot"] textarea')
-  );
-
-  await page.goto(`/issues/${seeded.issueKey}/threads/${seeded.ask}`);
-  await quoteQuestion(
-    page,
-    record(seeded.ask).locator(`[data-thread-entry="${seeded.ask}"] [data-ask-body]`)
-  );
-});
+    await open(seeded.comment.id);
+    await expect(page.locator("[data-issue-page]")).toHaveCount(at.includes("new") ? 1 : 0);
+    await quoteComment(page, turn("so a retry wins back very little"), reply);
+    await open(seeded.message.id);
+    await quoteMessage(page, turn("the mirror goes first"), reply);
+    await open(seeded.ask);
+    await quoteQuestion(page, pane);
+  });
+}
 
 test("a decided suggestion's thread takes no Quote reply", async ({ page }) => {
   await page.setViewportSize(WIDE);

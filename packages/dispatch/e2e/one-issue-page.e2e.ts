@@ -10,11 +10,16 @@ import {
   documentBase,
   getArtifactBlocks,
   getAsk,
+  patchIssue,
 } from "./api";
+import { pressFaults } from "./design-audits";
+import { nextFrames } from "./frames";
 import { asSession } from "./inbox-threads";
 import { detailsControl, issuePage, viewportAt } from "./issue-page";
+import { expectOpenTab, settledPlace } from "./issue-views";
 import { expect, type Locator, type Page, test } from "./test";
 import { comment } from "./tree-arrivals";
+import { withAlice } from "./users";
 
 const TABS = [
   "Dashboard",
@@ -55,7 +60,7 @@ function row(page: Page, line: number): Locator {
 
 async function treeWords(page: Page): Promise<string> {
   await expect(row(page, LINES)).toHaveCount(1);
-  return (await treeTab(page).innerText()).replace(/\n\s*\n/g, "\n");
+  return (await treeTab(page).getByRole("tree").innerText()).replace(/\n\s*\n/g, "\n");
 }
 
 const words = (drawn: readonly string[]) => drawn.map((name) => name.replace(/\s*\d+$/, "").trim());
@@ -80,6 +85,7 @@ async function rowAndMenu(
     };
   });
   await tabsMenu(page).click();
+  await expect(page.getByRole("menuitemradio").first()).toBeVisible();
   const menu = await page.getByRole("menuitemradio").allInnerTexts();
   await page.keyboard.press("Escape");
   await expect(page.getByRole("menuitemradio")).toHaveCount(0);
@@ -87,7 +93,20 @@ async function rowAndMenu(
 }
 
 function tabsMenu(page: Page): Locator {
-  return page.getByTestId("issue-tabs").getByRole("button");
+  return page.getByTestId("issue-tabs").locator("[data-tabs-menu]");
+}
+
+function quietLine(page: Page): Locator {
+  return page.getByText("Could not refresh this issue. Showing what was last loaded.");
+}
+
+/** From now on each read of the issue fails, until the returned function is called. */
+async function failLaterReads(page: Page, key: string): Promise<() => Promise<void>> {
+  const read = (url: URL) => url.pathname === `/api/v1/issues/${key}`;
+  await page.route(read, (route) =>
+    route.fulfill({ json: { code: "INTERNAL", error: "no answer" }, status: 500 })
+  );
+  return () => page.unroute(read);
 }
 
 async function topOf(target: Locator): Promise<number> {
@@ -265,9 +284,9 @@ for (const width of [1280, 390]) {
     await page.setViewportSize(viewportAt(width));
     await page.goto(`/issues/${key}/conversation?conversation=tree&issue_page=new`);
 
-    await expect(treeTab(page).getByRole("tree")).toBeAttached();
-    await expect(treeTab(page).getByRole("treeitem")).toHaveCount(0);
-    await expect(treeTab(page)).not.toContainText(/\b(no|nothing)\b/i);
+    await expect(treeTab(page).getByRole("treeitem")).toHaveCount(1);
+    await expect(treeTab(page).getByRole("textbox", { name: "Row words" })).toBeVisible();
+    await expect(treeTab(page).getByRole("tree")).toHaveText("");
 
     const row = page.getByTestId("issue-tabs");
     const count = async (waiting: number) => {
@@ -277,7 +296,7 @@ for (const width of [1280, 390]) {
         ).toBeVisible();
         return;
       }
-      await tabsMenu(page).first().click();
+      await tabsMenu(page).click();
       await expect(page.getByRole("menuitemradio", { name: "Threads" })).toHaveText(
         new RegExp(`^Threads\\s*${waiting}$`)
       );
@@ -304,12 +323,53 @@ for (const width of [1280, 390]) {
     await expect.poll(async () => (await getAsk(asks[0])).ask.state).toBe("answered");
 
     const repliedTo = await open(questions[1]);
-    await repliedTo.getByRole("textbox", { name: "Reply" }).fill("Which index do you mean?");
-    await repliedTo.getByRole("button", { exact: true, name: "Send" }).click();
+    await repliedTo
+      .getByRole("textbox", { name: "Ask a question back" })
+      .fill("Which index do you mean?");
+    await repliedTo.getByRole("button", { exact: true, name: "Ask back" }).click();
     await expect(repliedTo.getByText("Which index do you mean?")).toBeVisible();
     await expect
       .poll(async () => (await getAsk(asks[1])).replies?.map((reply) => reply.body))
       .toEqual(["Which index do you mean?"]);
+  });
+}
+
+for (const width of [1280, 390]) {
+  test(`at ${width} px the row of tabs stays at its place while the last question that waits is answered`, async ({
+    page,
+  }) => {
+    await createProject({ key: "ONE", name: "One issue page" });
+    const { key } = await createIssue({ assignee: "alice", project: "ONE", title: "One question" });
+    const ask = await createAsk(
+      key,
+      { options: [{ label: "Yes" }], question: "Keep the log?" },
+      asSession()
+    );
+    await page.setViewportSize(viewportAt(width));
+    await page.goto(`/issues/${key}/threads/${ask.id}?issue_page=new`);
+    const waits = issuePage(page).getByText(/^Waiting on you/);
+    await expect(waits).toBeVisible();
+    await settledPlace(page);
+    await page.evaluate(() => {
+      const places = new Set<number>();
+      Object.assign(window, { __rowPlaces: places });
+      const read = () => {
+        const row = document.querySelector("[data-testid=issue-tabs]");
+        places.add(row === null ? -1 : Math.round(row.getBoundingClientRect().y));
+        requestAnimationFrame(read);
+      };
+      read();
+    });
+    const pane = page.locator("#issue-threads-panel").getByTestId("inbox-pane");
+    await pane.getByRole("radio", { name: "Yes" }).click();
+    await pane.getByRole("button", { exact: true, name: "Answer" }).click();
+    await expect.poll(async () => (await getAsk(ask.id)).ask.state).toBe("answered");
+    await expect(waits).toHaveCount(0);
+    await nextFrames(page);
+    const places = await page.evaluate(() => [
+      ...(window as unknown as { __rowPlaces: Set<number> }).__rowPlaces,
+    ]);
+    expect(places, "the y of the row of tabs in each painted frame").toHaveLength(1);
   });
 }
 
@@ -352,10 +412,11 @@ test("a choice of page made in another tab of the browser leaves the line being 
 const PARAGRAPHS = 60;
 const ADDRESSED = 40;
 
-async function seedDocument(): Promise<{ key: string; paragraph: string; path: string }> {
+async function seedDocument(
+  name = "plan.md"
+): Promise<{ key: string; paragraph: string; path: string }> {
   await createProject({ key: "ONE", name: "One issue page" });
   const { key } = await createIssue({ project: "ONE", title: "An issue with a plan" });
-  const name = "plan.md";
   const { artifact } = await createIssueArtifact(key, {
     content: "# The plan\n\nThe words of the first version.\n",
     name,
@@ -407,6 +468,7 @@ test("a panel whose content has no space above it starts below the tabs, and doe
   await createIssueArtifact(key, { content: "# The checks\n", name: "verification.md" });
   await page.setViewportSize({ height: 900, width: 1280 });
   for (const [tab, first] of [
+    ["dashboard", page.locator("#issue-dashboard-panel > div")],
     ["verification", page.getByRole("heading", { name: "The checks" })],
     ["decisions", page.getByText("This issue has no decisions yet.")],
     ["activity", page.getByRole("tabpanel").getByText("Today")],
@@ -448,6 +510,173 @@ test("at the trial address a document draws its plain text, its older version an
     page.getByRole("tabpanel", { name: "Artifacts" }).getByRole("link", { name: "plan.md" })
   ).toBeVisible();
   await expect(issuePage(page).locator("[data-identity-block]")).toBeVisible();
+});
+
+const KEYS = {
+  Artifacts: "a",
+  Conversation: "c",
+  Dashboard: "w",
+  Decisions: "d",
+  Plan: "p",
+  Spec: "s",
+  Threads: "t",
+  Verification: "k",
+} as const;
+
+for (const width of [1280, 390]) {
+  // SLOW(>=2s): eight tabs, each opened by its chord and pressed again by pointer and by chord.
+  test(`at ${width} px a press or the chord on the open tab changes nothing on each of the eight tabs, and an opened document stays open`, async ({
+    page,
+  }) => {
+    const { key, path } = await seedDocument("notes.md");
+    const press = async (name: string) => {
+      if (width > 1024) {
+        await page.getByTestId("issue-tabs").getByRole("tab", { name, selected: true }).click();
+        return;
+      }
+      await tabsMenu(page).click();
+      await page.getByRole("menuitemradio", { name }).click();
+      await expect(page.getByRole("menuitemradio")).toHaveCount(0);
+    };
+    const chord = async (name: keyof typeof KEYS) => {
+      await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+      await page.keyboard.press("t");
+      await page.keyboard.press(KEYS[name]);
+    };
+    await page.setViewportSize(viewportAt(width));
+    await page.goto(`/issues/${key}?issue_page=new`);
+    await expectOpenTab(page, "Dashboard");
+    for (const name of Object.keys(KEYS) as (keyof typeof KEYS)[]) {
+      await chord(name);
+      await expectOpenTab(page, name);
+      const before = await settledPlace(page);
+      await press(name);
+      expect(await settledPlace(page), `a press on the open ${name}`).toEqual(before);
+      await chord(name);
+      expect(await settledPlace(page), `the chord on the open ${name}`).toEqual(before);
+      await expectOpenTab(page, name);
+    }
+
+    await page.goto(`${path}?issue_page=new`);
+    await expect(page.getByText("Plain paragraph 1.", { exact: true })).toBeVisible();
+    const opened = await settledPlace(page);
+    await press("Artifacts");
+    expect(await settledPlace(page), "a press on Artifacts with a document open").toEqual(opened);
+    await expect(page.getByText("Plain paragraph 1.", { exact: true })).toBeVisible();
+    await page.getByRole("link", { name: "All artifacts" }).click();
+    await expect(
+      page.getByRole("tabpanel", { name: "Artifacts" }).getByRole("link", { name: "notes.md" })
+    ).toBeVisible();
+  });
+}
+
+test("Escape shuts the menu that is open, then Details, then the opened document, then the view, and stays on the conversation", async ({
+  page,
+}) => {
+  const { key, path } = await seedDocument("notes.md");
+  await page.setViewportSize({ height: 900, width: 1280 });
+  await page.goto(`${path}?issue_page=new`);
+  await expect(page.getByText("Plain paragraph 1.", { exact: true })).toBeVisible();
+  await tabsMenu(page).click();
+  await expect(page.getByRole("menuitemradio").first()).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menuitemradio")).toHaveCount(0);
+  await expect(tabsMenu(page)).toBeFocused();
+  await expect(detailsControl(page)).toHaveAttribute("aria-expanded", "true");
+
+  await page.keyboard.press("Escape");
+  await expect(detailsControl(page)).toHaveAttribute("aria-expanded", "false");
+  await expect(page).toHaveURL(new RegExp(path));
+
+  await page.keyboard.press("Escape");
+  await expect(
+    page.getByRole("tabpanel", { name: "Artifacts" }).getByRole("link", { name: "notes.md" })
+  ).toBeVisible();
+  await expect(page).toHaveURL(new RegExp(`/issues/${key}/artifacts\\?issue_page=new$`));
+  await page.keyboard.press("Escape");
+  await expect(page).toHaveURL(new RegExp(`/issues/${key}/artifacts\\?issue_page=new$`));
+
+  await page.keyboard.press("t");
+  await page.keyboard.press("k");
+  await expectOpenTab(page, "Verification");
+  await page.keyboard.press("Escape");
+  await expectOpenTab(page, "Conversation");
+  await expect(page).toHaveURL(new RegExp(`/issues/${key}/conversation\\?issue_page=new$`));
+  await page.keyboard.press("Escape");
+  await expectOpenTab(page, "Conversation");
+});
+
+test("the new page has a Threads tab on a child issue whose conversation tree holds nothing, where today's page has none", async ({
+  page,
+}) => {
+  await createProject({ key: "ONE", name: "One issue page" });
+  const parent = await createIssue({ project: "ONE", title: "The parent" });
+  const { key } = await createIssue({ parent: parent.key, project: "ONE", title: "The child" });
+  await createComment(key, { body: "The comment on the child." });
+  const threads = page.getByTestId("issue-tabs").getByRole("tab", { name: "Threads" });
+  await page.goto(`/issues/${key}/conversation`);
+  await expect(page.getByTestId("issue-tabs").getByRole("tab", { name: "Spec" })).toBeVisible();
+  await expect(threads).toHaveCount(0);
+
+  await page.goto(`/issues/${key}/conversation?issue_page=new`);
+  await threads.click();
+  await expect(page.getByRole("list", { name: "Threads" }).getByRole("listitem")).toContainText(
+    "The comment on the child."
+  );
+});
+
+test("on a touch screen the control of the tabs, Outline and the quiet line's Retry each hold a 44 px press square that covers no neighbour", async ({
+  browser,
+}) => {
+  const key = await seedTree("Squares for a finger");
+  await withAlice(
+    browser,
+    async (page) => {
+      await page.goto(`/issues/${key}/conversation?conversation=tree&issue_page=new`);
+      await expect(row(page, LINES)).toHaveCount(1);
+      expect(
+        await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches),
+        "UNKNOWN: the window has no coarse pointer, so no press square stands"
+      ).toBe(true);
+      await failLaterReads(page, key);
+      await patchIssue(key, { title: "A title nobody reads" });
+      const retry = quietLine(page).locator("..").getByRole("button", { name: "Retry" });
+      await expect(retry).toBeVisible();
+      for (const [what, control] of [
+        ["the tabs' control", tabsMenu(page)],
+        ["Outline", page.getByTestId("issue-tabs").getByRole("button", { name: "Outline" })],
+        ["Retry", retry],
+      ] as const) {
+        expect(
+          await pressFaults(control, ":is(a, button, [role=treeitem]):not([inert] *)"),
+          what
+        ).toEqual([]);
+      }
+    },
+    { hasTouch: true, viewport: { height: 844, width: 390 } }
+  );
+});
+
+test("a later read of the issue that fails leaves the page as it stands under a quiet line, and Retry reads again and takes the line away", async ({
+  page,
+}) => {
+  const key = await seedTree("A later read fails");
+  await page.goto(`/issues/${key}/conversation?conversation=tree&issue_page=new`);
+  await expect(row(page, LINES)).toHaveCount(1);
+  const line = quietLine(page);
+  await expect(line).toHaveCount(0);
+
+  const answerAgain = await failLaterReads(page, key);
+  await patchIssue(key, { title: "The title after the failure" });
+  await expect(line).toBeVisible();
+  await expect(row(page, LINES)).toHaveCount(1);
+  const heading = issuePage(page).getByRole("heading", { level: 1 });
+  await expect(heading).toHaveText("A later read fails");
+
+  await answerAgain();
+  await line.locator("..").getByRole("button", { name: "Retry" }).click();
+  await expect(line).toHaveCount(0);
+  await expect(heading).toHaveText("The title after the failure");
 });
 
 for (const font of [20, 32]) {

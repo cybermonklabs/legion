@@ -87,9 +87,10 @@ BROWSER_REAL_GROUPS = [
         ],
     },
     {
-        "seconds": 35,
+        "seconds": 80,
         "specs": [
             "e2e/agent-live-views.e2e.ts",
+            "e2e/open-in-document.e2e.ts",
             "e2e/reference-cards.e2e.ts",
         ],
     },

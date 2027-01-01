@@ -417,8 +417,8 @@ function note(page: Page): Locator {
   return page.locator("[data-issue-threads-pane-note]");
 }
 
-// SLOW(>=2s): another page of the same reader moves the issue page to the outline and back.
-test("another tab's switch of the issue page to the outline and back remounts the Threads tab at its open thread and leaves the focus out of its Reply", async ({
+// SLOW(>=2s): another page of the same reader moves the issue page to the new one and back.
+test("another tab's switch of the issue page to the new one and back keeps the Threads tab mounted at its open thread and leaves the focus out of its Reply", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -455,15 +455,13 @@ test("another tab's switch of the issue page to the outline and back remounts th
       await other.evaluate((value) => {
         window.localStorage.setItem("dispatch.issue.page:alice", value);
       }, choice);
-      if (choice === "outline") {
-        await expect(page.locator("#issue-threads-panel")).toHaveCount(0);
-      }
+      await expect(page.locator("[data-issue-page]")).toHaveCount(choice === "outline" ? 1 : 0);
     }
     await expect(reply).toBeVisible();
     await expect(
       page.locator("#issue-threads-panel[data-before-the-swap]"),
-      "the Threads tab was not mounted again"
-    ).toHaveCount(0);
+      "the Threads tab was mounted again"
+    ).toHaveCount(1);
     await nextFrames(page);
     await expect(reply).not.toBeFocused();
     expect(

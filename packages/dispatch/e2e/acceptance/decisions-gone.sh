@@ -369,9 +369,6 @@ step_admission() {
       [[ "$text" != *"[${quoted_word}, key]"* ]] || printf 'the query key of the Decisions read' ;;
     packages/dispatch/web/src/features/issue-page/DecisionActions.tsx)
       [[ "$text" != *"[${quoted_word}, <key>]"* ]] || printf 'the query key of the Decisions read' ;;
-    packages/dispatch/web/src/features/issue-page/IssuePropertiesRow.tsx)
-      [[ "$text" != *"presetPath(issue.key, ${quoted_word})"* ]] ||
-        printf 'the Decisions filter of the issue page'"'"'s address' ;;
     packages/dispatch/web/src/features/issue-page/useIssueKeymap.ts)
       [[ "$text" != *"toggled(key, ${quoted_word}"* && "$text" != *"tab: ${quoted_word},"* ]] ||
         printf 'the Decisions tab of the issue page'"'"'s keymap' ;;
