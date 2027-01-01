@@ -10,6 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
+	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 )
 
 const keptAnswerAge = 2 * time.Hour
@@ -270,7 +272,7 @@ func TestALaterKeptAnswerEndsTheOutageTradeOfANamedProject(t *testing.T) {
 			if err != nil || !found {
 				t.Fatalf("KeptMemberKind(%s) = %+v (found %t, %v); want the kept full", person, member, found, err)
 			}
-			if err := d.store.KeepPersonAnswer(t.Context(), person, projectaccess.MemberRestricted, nil, member.AsOf.Add(time.Second), nil); err != nil {
+			if err := d.store.KeepPersonAnswer(t.Context(), person, projectaccess.MemberRestricted, nil, member.AsOf.Add(time.Second), nil, 0); err != nil {
 				t.Fatalf("keep %s restricted as a note does: %v", person, err)
 			}
 		}},
@@ -290,6 +292,59 @@ func TestALaterKeptAnswerEndsTheOutageTradeOfANamedProject(t *testing.T) {
 					nt.refused(t, "the trade after the later answer", http.StatusServiceUnavailable, "temporarily_unavailable", "try again")
 				})
 			}
+		})
+	}
+}
+
+func TestAnAccessLossRefusesTheNextPodTradeDuringADispatchOutage(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		loss   wire.AccessLoss
+		change func(*projectaccesstest.Server)
+	}{
+		{
+			name:   "project-turned-private",
+			loss:   wire.AccessLoss{Project: project},
+			change: func(d *projectaccesstest.Server) { d.SetRow(project, privateFor(otherPerson)) },
+		},
+		{
+			name:   "person-became-limited",
+			loss:   wire.AccessLoss{Person: person, Limited: true},
+			change: func(d *projectaccesstest.Server) { d.SetMemberKind(person, projectaccess.MemberRestricted) },
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			d := newHoldDispatch(t, publicProjectRows(), person)
+			f := newExchangeFixture(t, d.configure)
+			d.keepsIn(f.fixture)
+			key := newKey(t)
+			f.registers(t, account, "pod-uid-1", lostSession)
+			form := exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, lostSession)
+			f.exchanged(t, form, key)
+			awaitKept(t, d)
+			kept := store.Store{Pool: f.pool}
+			member, found, err := kept.KeptMemberKind(t.Context(), person)
+			if err != nil || !found || member.Kind != projectaccess.MemberFull || member.AsOf.IsZero() {
+				t.Fatalf("the saved member kind before the loss = %+v (found %t, %v); want dated full", member, found, err)
+			}
+			standing, found, err := kept.KeptProjectStanding(t.Context(), person, project)
+			if err != nil || !found || !standing.Visible || standing.Visibility != projectaccess.VisibilityPublic || standing.AskedAt.IsZero() {
+				t.Fatalf("the saved project before the loss = %+v (found %t, %v); want dated public and visible", standing, found, err)
+			}
+
+			row.change(d.standIn)
+			f.loses(t, row.loss)
+			f.expectNoGoodToken(t, lostSession)
+			d.standIn.SetDown(true)
+			d.ahead.Add(int64(keptAnswerAge))
+
+			before := f.count(t, "oauth_access_tokens")
+			status, body := f.exchange(t, form, key)
+			expectTrade(t, "the pod's next trade after the loss and Dispatch outage", status, body,
+				http.StatusServiceUnavailable, "temporarily_unavailable", "whether the token's person sees the projects it names")
+			expectNothingMinted(t, f, "the pod's trade after the loss", before)
 		})
 	}
 }
