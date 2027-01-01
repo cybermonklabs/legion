@@ -1,11 +1,9 @@
 package tmux
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -32,20 +30,7 @@ func TestOhMyPiStartsWithBarePaneVariables(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.CommandContext(testwait.Context(t), omp, "config", "get", "async.widgets", "--json")
-	cmd.Dir = dir
-	cmd.Env = append(testbin.OMPEnviron(home), variables...)
-	cmd.Env = append(cmd.Env, "TMPDIR="+dir)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	raw, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("omp config get with bare PaneVariables: %v\n%s%s", err, raw, stderr.String())
-	}
-	var result struct{ Value *bool }
-	if err := json.Unmarshal(raw, &result); err != nil || result.Value == nil {
-		t.Fatalf("omp config get printed %q (%v), want a boolean setting", raw, err)
-	}
+	testbin.OMPSetting[bool](t, omp, dir, slices.Concat(testbin.OMPEnviron(home), variables, []string{"TMPDIR=" + dir}), "async.widgets")
 	if got, set := pairValue(variables, "PI_CONFIG_FILES"); !set || got != "" {
 		t.Errorf("bare PaneVariables gives PI_CONFIG_FILES=%q (set %t), want an empty list", got, set)
 	}
@@ -79,7 +64,7 @@ func TestAPaneWithNoOverlayTakesNoneFromTheCheckout(t *testing.T) {
 		t.Fatal(err)
 	}
 	maxRetries := func(more ...string) int {
-		return testbin.OMPMaxRetries(t, omp, checkout, slices.Concat(testbin.OMPEnviron(home), variables, []string{"TMPDIR=" + dir}, more))
+		return testbin.OMPSetting[int](t, omp, checkout, slices.Concat(testbin.OMPEnviron(home), variables, []string{"TMPDIR=" + dir}, more), "retry.maxRetries")
 	}
 	if got := maxRetries("PI_CONFIG_FILES="); got != planted {
 		t.Fatalf("with an empty list retry.maxRetries is %d, want the %d that the checkout's .env plants, or this test shows nothing", got, planted)
@@ -97,8 +82,7 @@ func TestAPanesModelIsAskedForTheIntentOfEachToolCall(t *testing.T) {
 	testbin.OMPHome(t, omp, home)
 	provider := modelfake.Start(t, modelfake.Options{})
 	provider.Script(modelfake.Rule{Contains: []string{"Say done."}, Turn: modelfake.Turn{Text: "done"}})
-	testbin.WriteOMPProfile(t, home, "providers:\n  fake:\n    baseUrl: "+provider.BaseURL(modelfake.Chat, "")+"\n    api: openai-completions\n    apiKey: a-key\n"+
-		"    models:\n      - id: m1\n        reasoning: false\n        contextWindow: 200000\n        maxTokens: 4096\n", "")
+	testbin.WriteOMPFakeModel(t, home, provider.BaseURL(modelfake.Chat, ""), "")
 	settings, err := runtime.WriteOMPWorkerSettings(dir, testSpec(), paneuser.Modes{})
 	if err != nil {
 		t.Fatal(err)
@@ -111,7 +95,7 @@ func TestAPanesModelIsAskedForTheIntentOfEachToolCall(t *testing.T) {
 		before := len(provider.Requests())
 		elsewhere := "http://" + testport.Refused(t)
 		c, err := omprpc.Start(omprpc.Spec{Path: omp,
-			Args: []string{"--mode", "rpc", "--model", "fake/m1", "--no-session", "--no-skills", "--no-rules", "--no-context-files", "--no-lsp"},
+			Args: []string{"--mode", "rpc", "--model", testbin.OMPFakeModel, "--no-session", "--no-skills", "--no-rules", "--no-context-files", "--no-lsp"},
 			Env: slices.Concat(testbin.OMPEnviron(home), variables,
 				[]string{"TMPDIR=" + dir, "PI_NO_TITLE=1", "HTTP_PROXY=" + elsewhere, "HTTPS_PROXY=" + elsewhere, "NO_PROXY=127.0.0.1"}, more),
 			Dir: dir, Start: procgroup.NoReaper})

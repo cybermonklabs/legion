@@ -125,12 +125,14 @@ These are safety bounds, not speed targets.
 The check names the public target, case, measured seconds, cap and its source.
 A target that fails by a cap alone has no `--- FAIL` line: look for `; cap <cap> s` in the last lines of its log.
 Before you call the case the change's or `main`'s, run its whole shard at both commits on the same kind of machine.
-Judge a test that asserts a time of its own in the same way: run its target alone, eight times at the head and eight times at `main`, on the same Job class and CPU count, and report every value.
-If both are fast, run the set of targets beside which it was red once on `main` too, since a run alone hides a slowdown that needs load.
 The case can be in another shard at the other commit: "A case can be in another shard at another commit" below says how to find it.
 A case of a `medium` or larger target can be over its cap on `main` while the `ci` and `main-cache` jobs pass, since both run `small` tests alone, apart from `ci`'s `//docs/site:build` on a pull request when the step has the `BUILD_SERVICE` secret and an OIDC token.
 `main-cache` has an exception too: the daemon test's shards (`RUNNER_BOUND` in `.github/scripts/ci-larger-parts.py`), which it runs, caps included, in its `runner-bound-K` jobs.
 A missing or incomplete runner report fails instead of appearing as a fast test.
+
+Judge a test that asserts a time of its own by repeated runs of its target alone: eight at the head and eight at `main`, on the same Job class and CPU count, with every value reported.
+If both are fast, run the set of targets beside which it was red once on `main` too, since a run alone hides a slowdown that needs load.
+
 If a new case exceeds the cap, shorten its work or split independent assertions; do not add an exception.
 Existing exceptions can only tighten.
 For a rename or move, remove the old row and use `from` to name `[old_public_target, old_runner, old_case_id]` in the new row, without increasing the cap.

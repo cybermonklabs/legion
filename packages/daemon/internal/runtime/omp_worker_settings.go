@@ -4,6 +4,10 @@ import "github.com/sjawhar/legion/daemon/internal/paneuser"
 
 const OMPWorkerSettingsFile = "omp-worker-settings.yml"
 
+// NoSettingsFile is a PI_CONFIG_FILES that names no file. Oh My Pi fills an empty one from an .env
+// file, the checkout's first.
+const NoSettingsFile = ":"
+
 // OMPWorkerSettingsYAML holds what the daemon sets for every agent it starts on Oh My Pi. It is the
 // first overlay of a launch, so a file of the operator's or the role's list that names a key wins, and
 // Oh My Pi's own config.yml does not.

@@ -47,26 +47,36 @@ func WriteOMPProfile(t *testing.T, home, models, config string) string {
 	return agent
 }
 
+// OMPFakeModel is the model of the profile that WriteOMPFakeModel writes.
+const OMPFakeModel = "fake/m1"
+
+// WriteOMPFakeModel writes a profile whose one model is served over chat completions at baseURL.
+func WriteOMPFakeModel(t *testing.T, home, baseURL, config string) {
+	t.Helper()
+	WriteOMPProfile(t, home, "providers:\n  fake:\n    baseUrl: "+baseURL+"\n    api: openai-completions\n    apiKey: a-key\n"+
+		"    models:\n      - id: m1\n        reasoning: false\n        contextWindow: 200000\n        maxTokens: 4096\n", config)
+}
+
 func OMPEnviron(home string) []string {
 	return []string{"HOME=" + home, "OMP_PROFILE=legion", "PATH=/usr/local/bin:/usr/bin:/bin", "AWS_EC2_METADATA_DISABLED=true"}
 }
 
-// OMPMaxRetries is the retry.maxRetries that Oh My Pi reads in dir under env.
-func OMPMaxRetries(t *testing.T, omp, dir string, env []string) int {
+// OMPSetting is the value of the setting name that Oh My Pi reads in dir under env.
+func OMPSetting[T any](t *testing.T, omp, dir string, env []string, name string) T {
 	t.Helper()
-	cmd := exec.CommandContext(testwait.Context(t), omp, "config", "get", "retry.maxRetries", "--json")
+	cmd := exec.CommandContext(testwait.Context(t), omp, "config", "get", name, "--json")
 	cmd.Dir, cmd.Env = dir, env
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	raw, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("omp config get retry.maxRetries in %s: %v\n%s%s", dir, err, raw, stderr.String())
+		t.Fatalf("omp config get %s in %s: %v\n%s%s", name, dir, err, raw, stderr.String())
 	}
-	var setting struct{ Value int }
-	if err := json.Unmarshal(raw, &setting); err != nil {
-		t.Fatalf("omp config get retry.maxRetries printed %q: %v", raw, err)
+	var setting struct{ Value *T }
+	if err := json.Unmarshal(raw, &setting); err != nil || setting.Value == nil {
+		t.Fatalf("omp config get %s printed %q (%v), want a value of type %T", name, raw, err, setting.Value)
 	}
-	return setting.Value
+	return *setting.Value
 }
 
 func StateModel(t *testing.T, stdout string) string {

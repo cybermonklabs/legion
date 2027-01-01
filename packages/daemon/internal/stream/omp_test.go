@@ -60,8 +60,7 @@ func startOMPShim(t *testing.T, addr, modelURL string) {
 	dir := testbin.OMPDirForChild(t)
 	home, work := filepath.Join(dir, "home"), filepath.Join(dir, "work")
 	testbin.OMPHome(t, omp, home)
-	testbin.WriteOMPProfile(t, home, "providers:\n  fake:\n    baseUrl: "+modelURL+"\n    api: openai-completions\n    apiKey: a-key\n"+
-		"    models:\n      - id: m1\n        reasoning: false\n        contextWindow: 200000\n        maxTokens: 4096\n", "retry:\n  maxRetries: 1\n  baseDelayMs: 10\n")
+	testbin.WriteOMPFakeModel(t, home, modelURL, "retry:\n  maxRetries: 1\n  baseDelayMs: 10\n")
 	if err := os.Mkdir(work, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +73,7 @@ func startOMPShim(t *testing.T, addr, modelURL string) {
 	elsewhere := "http://" + testport.Refused(t)
 	output := &lockedBuffer{}
 	shim := exec.Command(legion, "worker-shim", "--connect", addr, "--boot-token-file", token, "--",
-		omp, "--mode", "rpc", "--model", "fake/m1", "--session-dir", filepath.Join(dir, "sessions"), "--extension", hook,
+		omp, "--mode", "rpc", "--model", testbin.OMPFakeModel, "--session-dir", filepath.Join(dir, "sessions"), "--extension", hook,
 		"--no-skills", "--no-rules", "--no-context-files", "--no-lsp")
 	shim.Dir = work
 	shim.Env = append(testbin.OMPEnviron(home), "TMPDIR="+dir, "PI_NO_TITLE=1", "HTTP_PROXY="+elsewhere, "HTTPS_PROXY="+elsewhere, "NO_PROXY=127.0.0.1")

@@ -35,14 +35,13 @@ func TestAPromptTheRealOMPDropsRanNoTurn(t *testing.T) {
 	dir := testbin.OMPDirForChild(t)
 	home, hook := filepath.Join(dir, "home"), filepath.Join(dir, "hold.js")
 	testbin.OMPHome(t, omp, home)
-	testbin.WriteOMPProfile(t, home, "providers:\n  fake:\n    baseUrl: "+provider.BaseURL(modelfake.Chat, "")+"\n    api: openai-completions\n    apiKey: a-key\n"+
-		"    models:\n      - id: m1\n        reasoning: false\n        contextWindow: 200000\n        maxTokens: 4096\n", "")
+	testbin.WriteOMPFakeModel(t, home, provider.BaseURL(modelfake.Chat, ""), "")
 	if err := os.WriteFile(hook, []byte(inputHold), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	elsewhere := "http://" + testport.Refused(t)
 	c, err := Start(Spec{Path: omp,
-		Args: []string{"--mode", "rpc", "--model", "fake/m1", "--session-dir", filepath.Join(dir, "sessions"), "--extension", hook,
+		Args: []string{"--mode", "rpc", "--model", testbin.OMPFakeModel, "--session-dir", filepath.Join(dir, "sessions"), "--extension", hook,
 			"--no-skills", "--no-rules", "--no-context-files", "--no-lsp"},
 		Env: append(testbin.OMPEnviron(home), "TMPDIR="+dir, "PI_NO_TITLE=1", "HTTP_PROXY="+elsewhere, "HTTPS_PROXY="+elsewhere, "NO_PROXY=127.0.0.1"),
 		Dir: dir, Start: procgroup.NoReaper})

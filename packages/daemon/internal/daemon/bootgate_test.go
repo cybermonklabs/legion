@@ -1174,7 +1174,7 @@ func TestTheGateTakesNoOverlayFromTheHomesEnvFile(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	maxRetries := func(env []string) int { return testbin.OMPMaxRetries(t, omp, t.TempDir(), env) }
+	maxRetries := func(env []string) int { return testbin.OMPSetting[int](t, omp, t.TempDir(), env, "retry.maxRetries") }
 	for name, block := range map[string]*config.Tmux{"no tmux block": nil, "a block with no overlay": {}} {
 		env, err := gateEnvironment(testbin.OMPEnviron(home), "", block, paneuser.Account{})
 		if err != nil {

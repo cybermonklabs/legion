@@ -1103,8 +1103,7 @@ func (r *Runtime) probeChecksVirtualWorkspace(p ImageProbe) bool {
 }
 
 func (r *Runtime) probeOperatorEnv() []corev1.EnvVar {
-	const namesNoFile = ":"
-	return composeEntry(r.operatorEnv(), settingsOverlays, func(operator string) string { return cmp.Or(operator, namesNoFile) })
+	return composeEntry(r.operatorEnv(), settingsOverlays, func(operator string) string { return cmp.Or(operator, runtime.NoSettingsFile) })
 }
 
 func (r *Runtime) probeManifest(name string, p ImageProbe, shutdown time.Time) probeSandbox {

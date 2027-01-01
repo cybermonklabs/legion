@@ -2007,7 +2007,7 @@ A name in no row of this table is the pane's as the daemon holds it.
   own settings file, then the operator's files (`runtime.tmux.pi_config_files`), then the pane's
   own role's (`role_config_files`), then the
   files of each arm the pane's unit was drawn into, in the order the project's file declares the
-  experiments, so an arm's file outranks both.
+  experiments, so an arm's file outranks them all.
   The `memory` block's own arm comes first among them, since the block's experiment comes before
   the `experiments` mapping's own.
   The system prompt ends with each such arm's `instructions` in that same order, after the
