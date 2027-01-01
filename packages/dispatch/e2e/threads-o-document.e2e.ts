@@ -262,10 +262,10 @@ async function walkTo(
     await expect(row, `j and k never reached ${name}`).toBeFocused();
     return;
   }
-  await expect(selectedRow(page), `j and k never reached ${name}`).toHaveAttribute(
-    "data-inbox-row",
-    target
-  );
+  await expect(
+    page.locator(`${list} [data-inbox-selected='true']`),
+    `j and k never reached ${name}`
+  ).toHaveAttribute("data-inbox-row", target);
   await expect
     .poll(() => addressNames(new URL(page.url()), target), {
       message: `the address names ${name}`,
