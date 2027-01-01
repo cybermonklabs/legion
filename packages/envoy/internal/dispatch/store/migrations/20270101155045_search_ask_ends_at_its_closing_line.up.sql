@@ -15,8 +15,8 @@
 -- whose attributes the cut ended.
 --
 -- The release before calls search_document_text with one argument, as this one does, so the way
--- back is an image rollback alone. The next migration queues the search items whose text the new
--- rule changes.
+-- back is an image rollback alone. No stored search item is written again here: an item takes the
+-- new rule when its issue, document or file is next saved.
 create function public.search_document_text(markdown text, at_cut boolean) returns text
 language plpgsql immutable parallel safe strict as $fn$
 declare
