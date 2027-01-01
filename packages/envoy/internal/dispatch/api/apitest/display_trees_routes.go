@@ -243,7 +243,6 @@ var NoTextAtPath = map[string]map[string]string{
 	},
 	"GET /api/v1/messages/{id}":         {"message.reply_block.text": noBlockAboveAThreadRead},
 	"GET /api/v1/issues/{key}/comments": {"threads.[].comment.reply_block.text": noBlockAboveARoot},
-	"GET /api/v1/broadcasts/{id}":       {"recipients.[].message.reply_block.text": noBlockAboveABroadcastCopy},
 	"GET /api/v1/inbox": {
 		"[].answer.selected":            noAnswerOnAnOpenAsk,
 		"[].answer.text":                noAnswerOnAnOpenAsk,
@@ -273,9 +272,6 @@ var NoTextAtPath = map[string]map[string]string{
 	},
 	"GET /api/v1/issues/{key}/references":   {"members.[].artifact.approval.reason": noTextOnACitedDocument},
 	"GET /api/v1/artifacts/{id}/references": {"outgoing.[].artifact.approval.reason": noTextOnACitedDocument},
-	"GET /api/v1/projects/{key}/related": {
-		"other_projects.[].snippet": noSnippetAcrossProjects,
-	},
 	RelatedRead: {
 		"other_projects.[].snippet": noSnippetAcrossProjects,
 	},
