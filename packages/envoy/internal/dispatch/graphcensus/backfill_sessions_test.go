@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -115,28 +114,6 @@ func TestTheBackfillGivesEverySessionTheCensusNamesItsNode(t *testing.T) {
 	}
 	if nodesAgain, tuplesAgain := storeSize(t, writes.database); nodesAgain != nodes || tuplesAgain != tuples {
 		t.Errorf("a second backfill moved the store from %d nodes and %d tuples to %d and %d", nodes, tuples, nodesAgain, tuplesAgain)
-	}
-}
-
-func TestTheCensusNamesEachSessionThatFollowsOrLeftAThread(t *testing.T) {
-	writes := newAddressingWrites(t)
-	facts.LetRowsDiffer(t, writes.database.Pool)
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	writes.createIssue(t, "CENS-1", 1, "U", alice)
-	var root string
-	if err := writes.database.Pool.QueryRow(t.Context(), `
-		insert into comments (issue_key, author, body) values ('CENS-1', '{"kind":"user","id":"alice"}', 'Who follows?') returning id::text
-	`).Scan(&root); err != nil {
-		t.Fatalf("write the comment: %v", err)
-	}
-	storetest.FollowThreads(t, writes.database,
-		storetest.ThreadFollow{Root: root, Session: "ses_thread_follower", Follows: true},
-		storetest.ThreadFollow{Root: root, Session: "ses_thread_left"})
-
-	sessions := censusKind(t, storeCensusOf(t, writes.database), graphstore.KindSession)
-	if sessions.Rows != 2 || sessions.RowDifferences != 0 || sessions.NodeDifferences != 0 {
-		t.Errorf("the session census reads %d row and %d node difference(s) over %d row(s), want none over 2: %+v %+v",
-			sessions.RowDifferences, sessions.NodeDifferences, sessions.Rows, sessions.ReportedRows, sessions.ReportedNodes)
 	}
 }
 

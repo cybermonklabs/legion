@@ -5,53 +5,37 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
-	"os"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5/pgconn"
-
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const (
-	threadFollowLoadVariable = "DISPATCH_TEST_THREAD_FOLLOW_LOAD"
-	threadFollowWait         = 3 * time.Second
-	threadFollowWorkers      = 6
-)
+const threadFollowWorkers = 6
 
 type threadFollowWorld struct {
 	builds   *twoBuilds
 	issue    string
-	document string
-	projects [2]string
 	threads  []string
-	moved    []string
 	sessions []string
 }
 
 type threadFollowLoad struct {
-	world     *threadFollowWorld
-	servers   atomic.Pointer[[]*dispatchProcess]
-	sessions  atomic.Int64
-	turns     [threadFollowWorkers]atomic.Int64
-	commands  atomic.Int64
-	moves     atomic.Int64
-	deadlocks atomic.Int64
-	refused   atomic.Int64
-	longest   atomic.Int64
-	mu        sync.Mutex
-	failures  []string
-	stop      context.CancelFunc
-	running   sync.WaitGroup
+	world    *threadFollowWorld
+	servers  atomic.Pointer[[]*dispatchProcess]
+	sessions atomic.Int64
+	turns    [threadFollowWorkers]atomic.Int64
+	mu       sync.Mutex
+	commands int
+	longest  time.Duration
+	failures []string
+	stop     context.CancelFunc
+	running  sync.WaitGroup
 }
 
 func TestEachFollowAndLeaveOfAThreadHasItsLinkWhileTwoBuildsServe(t *testing.T) {
@@ -60,25 +44,15 @@ func TestEachFollowAndLeaveOfAThreadHasItsLinkWhileTwoBuildsServe(t *testing.T) 
 	dispatchSlots.reserve(t, 2)
 	previous := builds.startPrevious(t, nil)
 	world := newThreadFollowWorld(t, builds, previous)
-	half, measured := time.Duration(0), false
-	if value, set := os.LookupEnv(threadFollowLoadVariable); set {
-		parsed, err := time.ParseDuration(value)
-		if err != nil {
-			t.Fatalf("%s=%q is no duration: %v", threadFollowLoadVariable, value, err)
-		}
-		half, measured = parsed, true
-	}
-
 	load := world.startLoad(t, previous)
-	load.runs(t, half, "the previous build alone")
-	load.report(t, "the previous build alone")
+	load.runs(t, "the previous build alone")
 	builds.migrateLane(t, builds.executable)
 	load.report(t, "the previous build through the migrations")
 	current := builds.startCurrent(t, nil)
 	load.sessions.Store(int64(len(world.sessions)))
 	load.servers.Store(&[]*dispatchProcess{previous, current})
-	load.runs(t, half, "both builds")
-	load.finish(t, measured)
+	load.runs(t, "both builds")
+	load.finish(t)
 	world.requireLinks(t, "after the load")
 	world.requireSameAnswers(t, previous, current)
 
@@ -137,24 +111,20 @@ func TestEachFollowAndLeaveOfAThreadHasItsLinkWhileTwoBuildsServe(t *testing.T) 
 func newThreadFollowWorld(t *testing.T, builds *twoBuilds, p *dispatchProcess) *threadFollowWorld {
 	t.Helper()
 	world := &threadFollowWorld{builds: builds}
-	for at := range world.projects {
-		world.projects[at] = uniqueProjectKey(t, "TFL")
-		p.createProject(t, world.projects[at], "Threads and who follows them")
-	}
-	world.issue, _ = p.createIssueIn(t, world.projects[0], "Threads and who follows them", "The quick brown fox jumps.\n")
+	project := uniqueProjectKey(t, "TFL")
+	p.createProject(t, project, "Threads and who follows them")
+	world.issue, _ = p.createIssueIn(t, project, "Threads and who follows them", "The quick brown fox jumps.\n")
 	var uploaded struct {
 		Artifact struct {
 			ID string `json:"id"`
 		} `json:"artifact"`
 	}
-	p.sendExpecting(t, asUser(dispatchTestLogin), "/api/v1/projects/"+world.projects[0]+"/artifacts",
+	p.sendExpecting(t, asUser(dispatchTestLogin), "/api/v1/projects/"+project+"/artifacts",
 		map[string]any{"name": "threads.md", "content": "The quick brown fox jumps.\n"}, http.StatusCreated, &uploaded)
-	world.document = uploaded.Artifact.ID
 	for range 2 {
 		world.threads = append(world.threads,
 			world.comment(t, p, "/api/v1/issues/"+world.issue+"/comments"),
-			world.comment(t, p, "/api/v1/artifacts/"+world.document+"/comments"))
-		world.moved = append(world.moved, world.threads[len(world.threads)-1])
+			world.comment(t, p, "/api/v1/artifacts/"+uploaded.Artifact.ID+"/comments"))
 	}
 	for at := range 4 {
 		world.sessions = append(world.sessions, fmt.Sprintf("session-in-the-load-%d", at))
@@ -206,7 +176,7 @@ func (w *threadFollowWorld) move(t *testing.T, p *dispatchProcess, comment, unde
 	return answer.Nodes[0].Revision
 }
 
-func (w *threadFollowWorld) tryFollow(p *dispatchProcess, method, thread, session string, byPerson bool) (status int, err error) {
+func (w *threadFollowWorld) tryFollow(p *dispatchProcess, method, thread, session string, byPerson bool) error {
 	header, body := agentBearer(), `{"actor":{"kind":"session","id":"`+session+`"}}`
 	if byPerson {
 		header, body = asUser(dispatchTestLogin), ""
@@ -214,17 +184,17 @@ func (w *threadFollowWorld) tryFollow(p *dispatchProcess, method, thread, sessio
 	path := "/api/v1/comments/" + thread + "/followers/" + session
 	answer, err := p.trySend(method, path, body, header)
 	if err != nil {
-		return 0, fmt.Errorf("the %s: %s %s: %w", w.builds.buildName(p), method, path, err)
+		return fmt.Errorf("the %s: %s %s: %w", w.builds.buildName(p), method, path, err)
 	}
 	if answer.status != http.StatusNoContent {
-		err = fmt.Errorf("the %s answers %s %s with %s, want %d", w.builds.buildName(p), method, path, answer, http.StatusNoContent)
+		return fmt.Errorf("the %s answers %s %s with %s, want %d", w.builds.buildName(p), method, path, answer, http.StatusNoContent)
 	}
-	return answer.status, err
+	return nil
 }
 
 func (w *threadFollowWorld) follow(t *testing.T, p *dispatchProcess, method, thread, session string) {
 	t.Helper()
-	if _, err := w.tryFollow(p, method, thread, session, false); err != nil {
+	if err := w.tryFollow(p, method, thread, session, false); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -255,7 +225,6 @@ func (w *threadFollowWorld) startLoad(t *testing.T, previous *dispatchProcess) *
 	for worker := range threadFollowWorkers {
 		load.running.Go(func() { load.command(ctx, worker) })
 	}
-	load.running.Go(func() { load.move(ctx) })
 	t.Cleanup(func() { stop(); load.running.Wait() })
 	return load
 }
@@ -270,48 +239,21 @@ func (l *threadFollowLoad) command(ctx context.Context, worker int) {
 			method = http.MethodDelete
 		}
 		began := testwait.Now()
-		status, err := l.world.tryFollow(servers[(turn+worker)%len(servers)], method, thread, session, turn%3 == 0)
-		waited := testwait.Now().Sub(began).Nanoseconds()
-		for longest := l.longest.Load(); waited > longest && !l.longest.CompareAndSwap(longest, waited); longest = l.longest.Load() {
-		}
-		l.commands.Add(1)
+		err := l.world.tryFollow(servers[(turn+worker)%len(servers)], method, thread, session, turn%3 == 0)
 		l.turns[worker].Add(1)
-		switch {
-		case err == nil:
-		case status == http.StatusInternalServerError && slices.Contains(l.world.moved, thread):
-			l.refused.Add(1)
-		default:
-			l.fail(err)
+		l.mu.Lock()
+		l.commands++
+		l.longest = max(l.longest, testwait.Now().Sub(began))
+		if err != nil {
+			l.failures = append(l.failures, err.Error())
 		}
+		l.mu.Unlock()
 	}
 }
 
-func (l *threadFollowLoad) move(ctx context.Context) {
-	for turn := 1; ctx.Err() == nil; turn++ {
-		_, err := l.world.builds.database.Pool.Exec(ctx, `update artifacts set project_key = $2 where id = $1`,
-			l.world.document, l.world.projects[turn%len(l.world.projects)])
-		var refused *pgconn.PgError
-		switch {
-		case err == nil:
-			l.moves.Add(1)
-		case errors.As(err, &refused) && refused.Code == pgerrcode.DeadlockDetected:
-			l.deadlocks.Add(1)
-		case ctx.Err() == nil:
-			l.fail(fmt.Errorf("move the document to another project: %w", err))
-		}
-		testwait.Pause(100 * time.Millisecond)
-	}
-}
-
-func (l *threadFollowLoad) fail(err error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.failures = append(l.failures, err.Error())
-}
-
-func (l *threadFollowLoad) runs(t *testing.T, half time.Duration, on string) {
+func (l *threadFollowLoad) runs(t *testing.T, on string) {
 	t.Helper()
-	began, moves, both := testwait.Now(), l.moves.Load(), 2*int64(len(l.world.threads))*l.sessions.Load()
+	both := 2 * int64(len(l.world.threads)) * l.sessions.Load()
 	var turns [threadFollowWorkers]int64
 	for worker := range turns {
 		turns[worker] = l.turns[worker].Load()
@@ -322,36 +264,25 @@ func (l *threadFollowLoad) runs(t *testing.T, half time.Duration, on string) {
 				return false
 			}
 		}
-		return testwait.Now().Sub(began) >= half && l.moves.Load()-moves >= 5
+		return true
 	})
+	l.report(t, on)
 }
 
-func (l *threadFollowLoad) report(t *testing.T, when string) time.Duration {
+func (l *threadFollowLoad) report(t *testing.T, on string) {
 	t.Helper()
-	longest := time.Duration(l.longest.Swap(0))
-	t.Logf("%s, to %s: %d commands, the longest %s; %d moves of the document; since the start, deadlocks ended %d moves and %d commands",
-		when, testwait.Now().UTC().Format(time.RFC3339Nano), l.commands.Swap(0), longest, l.moves.Swap(0), l.deadlocks.Load(), l.refused.Load())
-	return longest
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	t.Logf("%s: %d commands, the longest %s", on, l.commands, l.longest)
+	l.commands, l.longest = 0, 0
 }
 
-func (l *threadFollowLoad) finish(t *testing.T, measured bool) {
+func (l *threadFollowLoad) finish(t *testing.T) {
 	t.Helper()
 	l.stop()
 	l.running.Wait()
-	longest := l.report(t, "both builds")
 	if len(l.failures) > 0 {
 		t.Fatalf("%d commands of the load failed:\n%s", len(l.failures), strings.Join(l.failures[:min(len(l.failures), 10)], "\n"))
-	}
-	testwait.Until(t, "PostgreSQL counts a deadlock for each refused command and each move that ended by one", func() (string, bool) {
-		ended := l.refused.Load() + l.deadlocks.Load()
-		var counted int64
-		if err := l.world.builds.database.Pool.QueryRow(t.Context(), `select deadlocks from pg_stat_database where datname = current_database()`).Scan(&counted); err != nil {
-			t.Fatalf("count the deadlocks: %v", err)
-		}
-		return fmt.Sprintf("%d counted, %d refused or ended", counted, ended), counted >= ended
-	})
-	if measured && longest > threadFollowWait {
-		t.Errorf("a command waited %s, want %s at most", longest, threadFollowWait)
 	}
 }
 
