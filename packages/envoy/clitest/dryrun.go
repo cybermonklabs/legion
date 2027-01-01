@@ -2,6 +2,7 @@ package clitest
 
 import (
 	"fmt"
+	"maps"
 	"net/url"
 	"regexp"
 	"slices"
@@ -16,8 +17,9 @@ var dryRunFlagLine = regexp.MustCompile(`(?m)^\s+(?:-\w, )?--dry-run\b`)
 // R15 of INFRA-3469): each of their runs makes exactly one request, a GET with no limit and no
 // page_token, so one complete read, and no write. The dry runs are Case.DryRuns and each help
 // example, of each listed command, that holds --dry-run. A command whose help shows the flag
-// --dry-run and none of whose dry runs case 8 runs fails, named; so does a run of no dry run at
-// all when a help shows the flag.
+// --dry-run and none of whose dry runs case 8 runs fails, named. A program takes part in case 8 by
+// listing Case.DryRuns or Case.DryRunReads; a Case that lists neither skips case 8 and names each
+// command whose help shows --dry-run, since another program's dry run may be a server-side one.
 func (h *harness) dryRun(t *testing.T) {
 	type dry struct {
 		command []string
@@ -48,6 +50,9 @@ func (h *harness) dryRun(t *testing.T) {
 		}
 		runs = append(runs, dry{command, args, "Case.DryRuns"})
 	}
+	if len(h.dryRuns) == 0 && len(h.dryRunReads) == 0 {
+		t.Skipf("case 8: Case lists no dry run, so this program takes no part in case 8; the help of %d commands was read, and these show --dry-run: %q", len(h.commands), slices.Sorted(maps.Keys(takes)))
+	}
 	ran := map[string]bool{}
 	for _, run := range runs {
 		ran[words(run.command)] = true
@@ -58,8 +63,7 @@ func (h *harness) dryRun(t *testing.T) {
 		}
 	}
 	if len(runs) == 0 {
-		t.Logf("case 8: %d commands' help read, none takes --dry-run, and Case.DryRuns lists none", len(h.commands))
-		return
+		t.Fatalf("case 8: Case lists dry runs, and none ran: UNKNOWN")
 	}
 	for _, run := range runs {
 		r := h.run(run.args...)

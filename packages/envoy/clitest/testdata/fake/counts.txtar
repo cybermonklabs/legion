@@ -1,0 +1,33 @@
+# fake-refuse closes the next connections before the fake reads a byte: the fetch fails, the
+# connection counts, and no request is recorded.
+fake-start socket AGENT_SOCKET unix
+fake-route socket POST /send sent.json
+fake-refuse socket 2
+! fetch socket POST /send one.json
+! fetch socket POST /send one.json
+fake-contacts socket 2
+fake-count socket POST /send 0
+
+# The next connections are taken: each request counts, with its body.
+fetch socket POST /send one.json
+fetch socket POST /send two.json
+fake-contacts socket 4
+fake-count socket POST /send 2
+fake-field socket POST /send /key 1 '^k-1$'
+fake-field socket POST /send /key 2 '^k-2$'
+fake-field socket POST /send /key distinct
+fake-field socket POST /send /message same
+fake-field socket POST /send /nested/0/n 1 '^7$'
+
+# Gaps between connections and between requests.
+fake-contact-gaps socket 0 60000
+fake-request-gaps socket POST /send 0 60000
+
+-- sent.json --
+[{"body_file": "answer.json"}]
+-- answer.json --
+{"event_id":"e-1"}
+-- one.json --
+{"key":"k-1","message":"hello","nested":[{"n":7}]}
+-- two.json --
+{"key":"k-2","message":"hello","nested":[{"n":7}]}

@@ -26,6 +26,41 @@ func TestFakeServerScripts(t *testing.T) {
 	})
 }
 
+// Each check of the fake fails when what it checks is false, and fake-refuse refuses.
+func TestFakeChecksFail(t *testing.T) {
+	const start = "fake-start socket AGENT_SOCKET unix\nfake-route socket POST /send sent.json\nfetch socket POST /send one.json\nfetch socket POST /send two.json\n"
+	const files = "-- sent.json --\n[{\"body_file\": \"answer.json\"}]\n-- answer.json --\n{}\n-- one.json --\n{\"key\":\"k-1\",\"m\":\"x\"}\n-- two.json --\n{\"key\":\"k-2\",\"m\":\"x\"}\n"
+	for _, tc := range []struct{ name, check string }{
+		{"count", "fake-count socket POST /send 3"},
+		{"contacts", "fake-contacts socket 3 9"},
+		{"field regex", "fake-field socket POST /send /key 1 '^k-2$'"},
+		{"field absent", "fake-field socket POST /send /none 1 '.'"},
+		{"same", "fake-field socket POST /send /key same"},
+		{"distinct", "fake-field socket POST /send /m distinct"},
+		{"contact gaps", "fake-contact-gaps socket 60000 70000"},
+		{"request gaps", "fake-request-gaps socket POST /send 60000 70000"},
+		{"one instant", "fake-request-gaps socket POST /other 0 70000"},
+		{"refused", "fake-refuse socket 1\nfetch socket POST /send one.json"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "check.txtar"), []byte(start+tc.check+"\n"+files), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			params, err := ScriptParams(os.Args[0], testscript.Params{Dir: dir, WorkdirRoot: t.TempDir(), Cmds: map[string]func(*testscript.TestScript, bool, []string){"fetch": fetch}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			run := &recordingT{}
+			testscript.RunT(run, params)
+			if !run.failed {
+				t.Fatalf("%q passed; want it to fail\n%s", tc.check, run.log.String())
+			}
+			t.Logf("failed: %s", strings.TrimSpace(lastLine(run.log.String())))
+		})
+	}
+}
+
 func TestScriptsRefuseLeftoverFilesInHome(t *testing.T) {
 	for _, tc := range []struct {
 		name, script string
