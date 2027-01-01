@@ -118,6 +118,7 @@ var callerWholeMounts = []string{
 	"POST /api/v1/artifacts/{id}/reviews",
 	"POST /api/v2/artifacts/{id}/reviews",
 	"POST /api/v1/artifacts/{id}/versions/{number}/reviews",
+	"PUT /api/v2/artifacts/{id}/decisions/{block_id}/state",
 	"PUT /api/v2/issues/{key}/decisions/{block_id}/state",
 	// On an issue, the rule asks besides whether the caller reads the project.
 	"DELETE /api/v2/issues/{key}/subscribers/{session_id}",

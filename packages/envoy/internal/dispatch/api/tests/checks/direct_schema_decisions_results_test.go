@@ -5,6 +5,7 @@ package checks_test
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -52,7 +53,7 @@ func TestANodeStateJudgmentCannotCommitAfterItsBlockBecomesWaiting(t *testing.T)
 //nolint:paralleltest // it installs a process-wide block schema.
 func TestADecisionKeepTwoInstallsOvertakeStoresOneKeep(t *testing.T) {
 	type kept struct{ status, keeps, ties, events int }
-	keep := func(installs ...pmdoc.BlockSchema) (kept, int32) {
+	keep := func(t *testing.T, route string, installs ...pmdoc.BlockSchema) (kept, int32) {
 		t.Helper()
 		handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
 		issue := apitest.CreateInteractionIssue(t, handler, "SCHEMA", "Keep under one schema", "Plain spec.")
@@ -67,7 +68,12 @@ func TestADecisionKeepTwoInstallsOvertakeStoresOneKeep(t *testing.T) {
 			t.Fatalf("read decision: found=%t error=%v", found, err)
 		}
 		checks := apitest.InstallAtDirectCommit(t, installs...)
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document+"/blocks/"+block+"/keep", map[string]any{"text_sha256": decision.TextSHA256}, "alice")
+		method, path, _ := strings.Cut(strings.NewReplacer("{id}", document, "{key}", issue.Key, "{block_id}", block).Replace(route), " ")
+		body := map[string]any{"text_sha256": decision.TextSHA256}
+		if method == http.MethodPut {
+			body["state"] = "kept"
+		}
+		response := apitest.DispatchRequest(t, handler, method, path, body, "alice")
 		stored := kept{status: response.Code}
 		if err := database.Pool.QueryRow(context.Background(), `select
 			(select count(*) from decision_keeps where artifact_id = $1),
@@ -77,17 +83,25 @@ func TestADecisionKeepTwoInstallsOvertakeStoresOneKeep(t *testing.T) {
 		}
 		return stored, checks.Load()
 	}
-	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
-	overtaken, checks := keep(pmdoctest.CalloutKindCreatableSince(t, 1), pmdoctest.CalloutKindCreatableSince(t, 2))
-	if checks < 3 {
-		t.Fatalf("the Keep reached %d commit checks, want a third attempt after its second install", checks)
-	}
-	undisturbed, _ := keep()
-	if undisturbed.status != http.StatusOK || undisturbed.keeps != 1 || undisturbed.events != 1 {
-		t.Fatalf("the Keep after the installs stored %+v, want 200 with one Keep and one event", undisturbed)
-	}
-	if overtaken != undisturbed {
-		t.Fatalf("the Keep two installs overtook stored %+v, want what the Keep after them stores, %+v", overtaken, undisturbed)
+	for _, route := range []string{
+		"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep",
+		"PUT /api/v2/artifacts/{id}/decisions/{block_id}/state",
+		"PUT /api/v2/issues/{key}/decisions/{block_id}/state",
+	} {
+		t.Run(route, func(t *testing.T) {
+			pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
+			overtaken, checks := keep(t, route, pmdoctest.CalloutKindCreatableSince(t, 1), pmdoctest.CalloutKindCreatableSince(t, 2))
+			if checks < 3 {
+				t.Fatalf("the Keep reached %d commit checks, want a third attempt after its second install", checks)
+			}
+			undisturbed, _ := keep(t, route)
+			if undisturbed.status != http.StatusOK || undisturbed.keeps != 1 || undisturbed.events != 1 {
+				t.Fatalf("the Keep after the installs stored %+v, want 200 with one Keep and one event", undisturbed)
+			}
+			if overtaken != undisturbed {
+				t.Fatalf("the Keep two installs overtook stored %+v, want what the Keep after them stores, %+v", overtaken, undisturbed)
+			}
+		})
 	}
 }
 
