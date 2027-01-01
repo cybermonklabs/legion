@@ -66,7 +66,7 @@ func begin(ctx context.Context, db DB) (pgx.Tx, error) {
 }
 
 // Profile is a corpus Seed writes: Production, ProductionAt(n), Tenfold, Tenth, AccessTree,
-// SmallAccessTree, Scale(n) or Sized(n).
+// SmallAccessTree, TinyAccessTree, Scale(n) or Sized(n).
 type Profile struct {
 	name   string
 	issues int
@@ -130,6 +130,9 @@ var (
 	// deep and more than one page of 250 for the outsider: for a test that reads the whole list many
 	// times.
 	SmallAccessTree = Profile{name: "small-access-tree"}
+	// TinyAccessTree is AccessTree with 90 issues under its root in place of 900 and 4 levels deep,
+	// more than one page of 100 for the outsider: for a test that reads every statement of a list.
+	TinyAccessTree = Profile{name: "tiny-access-tree"}
 )
 
 // Scale is one project, PS, of n issues in Production's per-issue shape, its trees and priority
@@ -279,6 +282,8 @@ func layoutOf(profile Profile) (*layout, error) {
 		return accessTreeLayout(profile, accessTreeIssues), nil
 	case profile == SmallAccessTree:
 		return accessTreeLayout(profile, smallAccessTreeIssues), nil
+	case profile == TinyAccessTree:
+		return accessTreeLayout(profile, tinyAccessTreeIssues), nil
 	case profile.name == "scale" && profile.issues > maxRankedNumber:
 		return nil, fmt.Errorf("issuelistseed: %s holds more than %d issues, the most whose ranks keep their numbers' order", profile, maxRankedNumber)
 	case profile.name == "scale" && profile.issues > 0:
