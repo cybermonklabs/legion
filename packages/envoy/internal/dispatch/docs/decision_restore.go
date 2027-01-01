@@ -341,7 +341,7 @@ func (s *Service) restoreIssueDecisions(ctx context.Context, tx pgx.Tx, issue st
 		return result, err
 	}
 	if r.convert && r.decisions != nil && r.sectionsLeft == 0 && !r.decisionsHoldAsks {
-		retirement, err := retireDocument(ctx, tx, r.decisions.id, DecisionStepActor,
+		retirement, err := retireDocument(ctx, tx, r.service.events, r.decisions.id, DecisionStepActor,
 			"The decisions step converted every section of the issue's decisions document into the spec's decisions and readings, and moved every ask block it held into the spec.", prior)
 		if err != nil {
 			return result, err
@@ -542,7 +542,7 @@ func (r *issueRestore) writeVersion(ctx context.Context, document issueDocument,
 	var written VersionResult
 	var err error
 	if settles {
-		written, err = r.service.SettleVersion(ctx, document.id, DecisionStepActor)
+		written, err = r.service.snapshotVersion(ctx, document.id, DecisionStepActor, true, decisionStepCases{wholeIndex: true})
 	} else {
 		written, err = r.service.snapshotVersion(ctx, document.id, DecisionStepActor, false, r.stepCasesFor(document.id))
 	}
@@ -573,15 +573,9 @@ func (r *issueRestore) writeVersion(ctx context.Context, document issueDocument,
 
 // kept for one release: decisions-step
 func (r *issueRestore) indexHeldVersion(ctx context.Context, document issueDocument, written VersionResult) error {
-	var owed bool
-	if err := r.tx.QueryRow(ctx, `
-		select exists (select 1 from document_block_versions b
-		               where b.artifact_id = $1 and (`+owedBlockIndexCondition+`))
-	`, document.id, r.service.markingRule).Scan(&owed); err != nil {
-		return fmt.Errorf("read whether %s owes its block index: %w", document.address, err)
-	}
-	if !owed {
-		return nil
+	owed, err := r.service.owesBlockIndex(ctx, r.tx, document.id)
+	if err != nil || !owed {
+		return err
 	}
 	held := written.held
 	published, err := r.service.indexStoredVersion(ctx, r.tx, artifactOwner{IssueKey: &r.issue}, document.id,

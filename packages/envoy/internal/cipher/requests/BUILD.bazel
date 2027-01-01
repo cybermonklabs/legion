@@ -73,6 +73,7 @@ go_test(
     name = "requests_test",
     size = "small",  # keep
     srcs = [
+        "access_reads_test.go",
         "airlock_access_test.go",
         "airlock_connection_test.go",
         "airlock_dpop_test.go",
@@ -143,6 +144,7 @@ go_test(
         "list_rows_test.go",
         "live_grants_snapshot_test.go",
         "login_alias_test.go",
+        "loss_memory_test.go",
         "machine_read_test.go",
         "machine_requester_test.go",
         "machine_test.go",

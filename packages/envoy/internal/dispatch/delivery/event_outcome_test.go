@@ -97,7 +97,7 @@ func (in *Intake) handlePullRequestEnvelope(ctx context.Context, settings *Deliv
 }
 
 var (
-	writesOwedMark      = regexp.MustCompile(`check_states_owe_pull_request`)
+	writesOwedMark      = regexp.MustCompile(`check_states_owe_ci_pull_request`)
 	writesPushedBranch  = regexp.MustCompile(`insert into pushed_branches_test`)
 	writesMergeGroup    = regexp.MustCompile(`insert into merge_group_cancel_events`)
 	writesMergeGroupRun = regexp.MustCompile(`insert into merge_group_cancel_runs`)

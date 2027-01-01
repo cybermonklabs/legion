@@ -87,6 +87,8 @@ type SearchStatementsFieldsForTest struct {
 	MeaningScoped string
 }
 
+const SearchStepSecondConnForTest = SearchStepSecondConn
+
 const SearchStepWordsReadForTest = SearchStepWordsRead
 
 type SearchStepClockFieldsForTest struct {

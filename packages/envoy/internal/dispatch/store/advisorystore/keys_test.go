@@ -61,10 +61,11 @@ func testPool(t *testing.T, migrate bool) *pgxpool.Pool {
 		for _, lock := range []struct{ migration, function string }{
 			{"20261203101732_priority_members", "priority_members_lock"},
 			{"20261206010100_priority_members_fields", "priority_members_lock_shared"},
+			{"20261230193000_command_bar_follows_graph", "going_copies_lock"},
 		} {
 			p, err := fs.ReadFile(Migrations, "migrations/"+lock.migration+".up.sql")
 			must(t, err)
-			function := regexp.MustCompile(`(?s)create or replace function ` + lock.function + `\(\).*?end \$\$;`).Find(p)
+			function := regexp.MustCompile(`(?s)create (?:or replace )?function (?:public\.)?` + lock.function + `\(.*?\bend\s\$\$;`).Find(p)
 			if function == nil {
 				t.Fatalf("%s defines no %s", lock.migration, lock.function)
 			}
@@ -473,6 +474,9 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 		must(t, err)
 	case row == &MeaningVectorsOwner:
 		_, err = q.Exec(ctx, meaningVectorsOwnerStatement(t, statement.Mode), want.input["kind"], want.input["id"])
+		must(t, err)
+	case row == &CommandBarItem:
+		_, err = q.Exec(ctx, `select public.going_copies_lock('a guard', $1::uuid)`, want.input["item"])
 		must(t, err)
 	default:
 		take = fixtureTake(t, conn, row, statement, want.input)

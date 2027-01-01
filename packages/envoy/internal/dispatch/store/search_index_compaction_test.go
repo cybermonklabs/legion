@@ -616,8 +616,7 @@ func TestASaveOfALoginThatOwnsNothingLeavesItsNote(t *testing.T) {
 	requireStep("the deletion of a row", err, "SEEDA")
 
 	seedSearchItemsExec(t, s, "the rights of its caller", `alter function note_search_items_unwritten() security invoker`)
-	var refused *pgconn.PgError
-	if err := save(worker, saved, "lantern"); !errors.As(err, &refused) || refused.Code != pgerrcode.InsufficientPrivilege {
+	if err := save(worker, saved, "lantern"); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 		t.Errorf("control: with the rights of its caller the save ends with %v, want SQLSTATE %s", err, pgerrcode.InsufficientPrivilege)
 	}
 }
@@ -661,8 +660,7 @@ func TestTheMigrationOfTheNotesGivesUpBehindAnOpenTransaction(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := migrating.Exec(t.Context(), notesMigration(t, "up"))
-	var refused *pgconn.PgError
-	if !errors.As(err, &refused) || refused.Code != pgerrcode.LockNotAvailable {
+	if !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 		t.Errorf("behind an open save the migration ends with %v, want it given up at a limit of its own (%s)", err, pgerrcode.LockNotAvailable)
 	}
 }
