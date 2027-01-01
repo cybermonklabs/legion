@@ -124,6 +124,7 @@ func prepareAgentRuns(ctx context.Context, cfg config.Config, p *plan, st *store
 	}
 	if len(cfg.ACPRoles) > 0 || len(registry.Runs()) != 0 {
 		p.agentRegistry, p.agentRuns = registry, runs
+		p.agentRuns.limits = callLimits(cfg)
 		p.agentProgramRole = func(role claim.Role) bool {
 			return role != claim.RoleController && cfg.ACPRole(role) && cfg.BackendFor(role) == runtime.BackendClaude
 		}
@@ -220,7 +221,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		conns = taskway.Conns(conns, agentRuns, launcher)
 	}
 	gated := gateLaunch(tokens.Recording(recordingOwnerTold(st, record.NewStore())), p.release, p.checkLaunch)
-	gated.codexIssues = p.codexIssues
+	gated.codexIssues, gated.podTries = p.codexIssues, p.podTriesStopped
 	sup.deps = supervise.Deps{
 		Runtime:           rt,
 		Conns:             conns,

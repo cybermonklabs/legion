@@ -80,6 +80,12 @@ groups:
         annotations:
           owner: catchup
           summary: For 10 minutes the read service has not been able to read a session that another one replaced, so the heartbeats of the newer session do not learn whether mail waits for it.
+      - alert: envoy_catchup_mail_waits
+        expr: max(envoy_catchup_oldest_owed_seconds) > 900
+        for: 0s
+        annotations:
+          owner: catchup
+          summary: A message has waited for more than 15 minutes for a session whose host could take it.
       - alert: envoy_catchup_heartbeats_refused
         expr: (sum(increase(envoy_catchup_heartbeats_total{outcome=~"unavailable|no_place|not_sent|bad_request|no_request_id"}[5m])) + sum(increase(envoy_catchup_heartbeats_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(increase(envoy_catchup_heartbeats_total[5m])) + sum(increase(envoy_catchup_heartbeats_dropped_total[5m])) > 19) > 0.05
         for: 0s

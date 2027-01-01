@@ -648,9 +648,6 @@ func addressingFragment(project string, c supervise.Claim, architect claim.Token
 		fragment += fmt.Sprintf(" The pod's launcher, which is older than this release, could not look the session %q this claim recorded up by its id, "+
 			"and Oh My Pi did not resume it by that id, so this is a new session: the turns, tool calls and subagents of your earlier work are not in it, "+
 			"and only what you pushed and committed reaches you. ", c.Abandoned.Session) + readFirst
-	case supervise.SessionLossClaudeNoFile:
-		fragment += fmt.Sprintf(" This Claude Code claim recorded the session %q with no transcript file, so the launch could not resume it and this is a new session: "+
-			"the turns, tool calls and subagents of your earlier work are not in it, and only what you pushed and committed survives. ", c.Abandoned.Session) + readFirst
 	case supervise.SessionLossProfileChanged:
 		fragment += fmt.Sprintf(" Legion's role instructions changed since this Claude Code claim's last launch, and a resumed Claude Code session keeps the system prompt "+
 			"of its earlier launch, so the launch left the session %q behind and this is a new session on your role's current instructions: "+

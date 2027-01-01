@@ -762,6 +762,38 @@ func TestWriteRecipientsLeaveOutTheEventsOfAHiddenProject(t *testing.T) {
 	named("bob", map[string]any{"status": "todo", "reason": "The work waits."})
 }
 
+func TestWriteRecipientsLeaveOutASessionThatGetsNoCopyOfALimitedMembersWrite(t *testing.T) {
+	t.Parallel()
+	f := newRecipientFixture(t)
+	const withLogin, withoutLogin = "with-login", "without-login"
+	apitest.SeedExec(t, f.db, "make bob a limited member", `insert into people (email, member_kind) values ('bob', 'restricted') on conflict (email) do update set member_kind = excluded.member_kind`)
+	apitest.SeedExec(t, f.db, "let bob see RECIP", `insert into project_access (project_key, principal_kind, principal, added_by) values ('RECIP', 'person', 'bob', '{"kind":"user","id":"alice"}')`)
+	apitest.SeedExec(t, f.db, "let bob see each session", `insert into session_projects (session_id, project_key) select unnest($1::text[]), 'RECIP' on conflict do nothing`,
+		[]string{"recipient", withLogin, withoutLogin})
+	apitest.SeedExec(t, f.db, "record what the sessions' logins named", `insert into agent_sessions (id, person, target_project_keys) values ($1, 'alice', '{RECIP}'), ($2, 'alice', '{OTHER}')`,
+		withLogin, withoutLogin)
+	f.mu.Lock()
+	f.interests = map[string][]string{
+		withLogin:    {"notifications.dispatch.issue." + f.issue + ".>"},
+		withoutLogin: {"notifications.dispatch.issue." + f.issue + ".>"},
+	}
+	f.mu.Unlock()
+	for login, want := range map[string][]string{"alice": {"recipient", withLogin, withoutLogin}, "bob": {withLogin}} {
+		answer := audienceOf(t, f.request(t, http.MethodPost, "/api/v1/issues/"+f.issue+"/comments",
+			map[string]any{"body": "Who gets this?"}, false, uuid.NewString(), false, login))
+		var sessions []string
+		for _, item := range answer.Items {
+			if item.Kind == "session" {
+				sessions = append(sessions, item.ID)
+			}
+		}
+		slices.Sort(sessions)
+		if !slices.Equal(sessions, want) {
+			t.Errorf("the answer to %s names the sessions %q, want %q", login, sessions, want)
+		}
+	}
+}
+
 // Unmarked events use the current route on replay, not the route at commit.
 func TestWriteRecipientsReplayUsesStoredEventAndCurrentRoute(t *testing.T) {
 	t.Parallel()

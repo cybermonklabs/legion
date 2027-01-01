@@ -35,10 +35,11 @@ type SessionRun struct {
 	Role          claim.Role      `json:"role,omitempty"`
 	RoleType      string          `json:"roleType,omitempty"`
 	// ServesAs is runtime.SpawnSpec.ServesAs of the last start.
-	ServesAs     claim.Role `json:"servesAs,omitempty"`
-	Ends         int        `json:"ends,omitempty"`
-	Endings      []string   `json:"endings,omitempty"`
-	TurnFinished bool       `json:"turnFinished,omitempty"`
+	ServesAs       claim.Role `json:"servesAs,omitempty"`
+	Ends           int        `json:"ends,omitempty"`
+	Endings        []string   `json:"endings,omitempty"`
+	TurnFinished   bool       `json:"turnFinished,omitempty"`
+	TurnFinishedAt time.Time  `json:"turnFinishedAt,omitzero"`
 
 	CodexFreshGeneration uint64 `json:"codexFreshGeneration,omitempty"`
 	CodexHomeGeneration  uint64 `json:"codexHomeGeneration,omitempty"`
