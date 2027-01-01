@@ -256,6 +256,18 @@ The owner review is present.
 		}
 	})
 
+	t.Run("departure_that_ends_the_landing_fails_it", func(t *testing.T) {
+		r, g, staging := rejectedPostRuleCase(t, 2, func(r *stagingRig) {
+			r.b.Stagings = notReadyFirst{landingStore: r.s}
+		})
+		if merges, failure := g.merges(), landingFailure(t, r); len(merges) != 0 || !strings.Contains(failure, "the store holds a departure that ends it") {
+			t.Fatalf("merges = %v, landing failure %q; want no merge and the landing failed; logs=%s", merges, failure, r.logs.String())
+		}
+		if got := departures(t, r, staging.ID); len(got) != 1 || got[2].reason != mergebot.LeftNotReady {
+			t.Fatalf("departures = %+v; want #2's not-ready departure alone", got)
+		}
+	})
+
 	t.Run("checks_before_first_merge", func(t *testing.T) {
 		reads := 0
 		r, g, staging := rejectedPostRuleCase(t, 4, func(r *stagingRig) {
@@ -777,4 +789,22 @@ func TestResumedLandingBindsThePreviouslyProvedTargetChecks(t *testing.T) {
 			}
 		})
 	}
+}
+
+// notReadyFirst records each own failure first as the member's not-ready departure, as failFor
+// leaves it when the process stops before the landing fails.
+type notReadyFirst struct {
+	landingStore
+}
+
+func (s notReadyFirst) RecordLandingDeparture(ctx context.Context, lefts ...mergebot.StagingLeft) error {
+	for _, left := range lefts {
+		if left.Reason == mergebot.LeftOwnFailure {
+			left.Reason = mergebot.LeftNotReady
+			if err := s.landingStore.RecordLandingDeparture(ctx, left); err != nil {
+				return err
+			}
+		}
+	}
+	return s.landingStore.RecordLandingDeparture(ctx, lefts...)
 }
