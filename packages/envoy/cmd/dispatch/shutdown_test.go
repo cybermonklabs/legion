@@ -61,6 +61,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate/sqlstatetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -1520,6 +1521,7 @@ type dispatchOptions struct {
 	Binary          string
 	EarlierBuild    bool
 	Env             map[string]string
+	Dir             string
 	WebDist         string
 	OwnProcessGroup bool
 	Without         []string
@@ -1531,6 +1533,15 @@ type dispatchOptions struct {
 	// whose `settings` cannot be read predates the settings table and the testhooks tag, and keeps
 	// every one.
 	ListedSettingsOnly bool
+}
+
+func namedApplication(env map[string]string, application string) map[string]string {
+	named := maps.Clone(env)
+	if named == nil {
+		named = map[string]string{}
+	}
+	named["DISPATCH_TEST_APPLICATION_NAME"] = application
+	return named
 }
 
 func startDispatchProcess(t *testing.T, databaseURL string) *dispatchProcess {
@@ -1580,7 +1591,10 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 		held = cmdtest.HoldPort(t)
 		port = held.Port
 	}
-	cmd.Dir = home
+	cmd.Dir = options.Dir
+	if cmd.Dir == "" {
+		cmd.Dir = home
+	}
 	environment := map[string]string{
 		"HOME":                              home,
 		"XDG_CONFIG_HOME":                   home,
@@ -1603,12 +1617,7 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 		if !options.SkipProvision {
 			envoybustest.ProvisionStream(t, []string{options.NATSURL}, testnatsstream.Settings{})
 			_, js := streamCheckBus(t, options.NATSURL)
-			if err := envoybustest.ProvisionPrivateProjects(js, 1); err != nil {
-				t.Fatalf("provision private-projects bucket: %v", err)
-			}
-			if err := envoybustest.ProvisionCIEvidence(js, 1); err != nil {
-				t.Fatalf("provision CI evidence streams: %v", err)
-			}
+			provisionStreamsBesideNotifications(t, js)
 		}
 	}
 	if options.SigningKey != "" {
@@ -1945,7 +1954,7 @@ func (p *dispatchProcess) exitCause(ctx context.Context) string {
 	}
 	lines := strings.Split(output, "\n")
 	for _, line := range lines {
-		if store.TextNamesSQLState(line, pgerrcode.TooManyConnections) {
+		if sqlstatetest.InText(line, pgerrcode.TooManyConnections) {
 			return connectionRefusalCause(ctx, line, p.databaseURL, p.budget)
 		}
 	}
@@ -2254,16 +2263,16 @@ func roomRendering(t *testing.T, editor *docstest.Peer) (string, error) { //noli
 
 func settlementOwed(t *testing.T, database *store.Store, artifactID string) bool {
 	t.Helper()
-	owed, err := trySettlementOwed(context.Background(), database, artifactID)
+	owed, err := trySettlementOwed(context.Background(), database.Pool, artifactID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return owed
 }
 
-func trySettlementOwed(ctx context.Context, database *store.Store, artifactID string) (bool, error) {
+func trySettlementOwed(ctx context.Context, database store.Queryer, artifactID string) (bool, error) {
 	var owed bool
-	if err := database.Pool.QueryRow(ctx,
+	if err := database.QueryRow(ctx,
 		`select exists (select 1 from doc_settlements_pending where artifact_id = $1)`, artifactID,
 	).Scan(&owed); err != nil {
 		return false, fmt.Errorf("read the pending settlement: %w", err)
@@ -2294,8 +2303,8 @@ func waitForSettlementOwed(t *testing.T, database *store.Store, artifactID strin
 	t.Helper()
 	state := map[bool]string{true: "there", false: "gone"}
 	reading := testwait.ReadingContext(t)
-	testwait.Until(t, "the document's pending-settlement row to be "+state[owed], func() (string, bool) {
-		held, err := trySettlementOwed(reading, database, artifactID)
+	testwait.Until(t, fmt.Sprintf("the pending-settlement row of document %s to be %s", artifactID, state[owed]), func() (string, bool) {
+		held, err := trySettlementOwed(reading, database.Pool, artifactID)
 		if err != nil {
 			return err.Error(), false
 		}

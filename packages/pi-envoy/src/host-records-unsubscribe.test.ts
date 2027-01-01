@@ -27,7 +27,8 @@ const workDirectory = temporaryDirectories("unsubscribe-");
 const ISSUE = "notifications.dispatch.issue.ACME-7";
 const TOPIC = `${ISSUE}.>`;
 const FORMS = [ISSUE, TOPIC];
-const OTHER_TOPIC = "notifications.dispatch.issue.ACME.ACME-7.>";
+const OTHER_ISSUE = "notifications.dispatch.issue.ACME.ACME-7";
+const OTHER_TOPIC = `${OTHER_ISSUE}.>`;
 const TEAM = "notifications.team.alpha";
 const EVENT = "dispatch-7";
 const OWN_ROW = `/v1/interests/${RECORDED_SESSION}`;
@@ -83,7 +84,8 @@ function requestingDispatch(listed?: () => Promise<undefined>) {
     if (reported !== undefined) {
       reports.push(reported);
       open.splice(0);
-      return new Response(null, { status: 204 });
+      const key = new Headers(init?.headers).get("Idempotency-Key") ?? "";
+      return new Response(null, { status: 204, headers: { "Idempotency-Key": key } });
     }
     lists.push(session);
     const items = session === RECORDED_SESSION ? [...open] : [];
@@ -304,6 +306,37 @@ describe("a person's unsubscribe", () => {
   );
 
   test(
+    "of the wide form in one spelling leaves a topic that the agent asked for in the other, also after a kill",
+    inRow(async () => {
+      const { dispatch, reports } = requestingDispatch();
+      const host = await bootRecordedHost("asked-other", new ConfirmedJournal(), { dispatch });
+      await host.follow([OTHER_ISSUE, OTHER_TOPIC]);
+      host.relay(1, NOTICE);
+      await until(
+        "the report",
+        rowProbe(() => reports.length > 0)
+      );
+      await settle();
+      expect(host.releases).toEqual([TOPIC, OTHER_TOPIC]);
+      expect(host.leftAtListener).toEqual([[RECORDED_AGENT, OTHER_ISSUE]]);
+
+      const followedAtListener = host.listedTopics();
+      const kept = await killed(host);
+      const next = await bootRecordedHost("asked-other-next", kept, {
+        dispatch,
+        followedAtListener,
+      });
+      await settle();
+      expect(next.releases).toEqual([]);
+      expect(next.listedTopics()).toEqual([RECORDED_AGENT, OTHER_ISSUE]);
+      expect((await next.unfollow(OTHER_ISSUE)).details).toEqual({
+        removed: [OTHER_ISSUE],
+        kept: [],
+      });
+    })
+  );
+
+  test(
     "that the listener refuses is told once, also where a kill came before that was saved",
     inRow(async () => {
       const { dispatch } = requestingDispatch();
@@ -469,6 +502,34 @@ describe("a person's unsubscribe", () => {
       host.relay(1, NOTICE);
       await reported(host, reports);
       expect(child.shown(ISSUE)).toHaveLength(1);
+    })
+  );
+
+  test(
+    "leaves a topic that a task subagent asked for by its own name, and tells it of the wide form",
+    inRow(async () => {
+      const sessionDirectory = workDirectory();
+      await Bun.write(join(sessionDirectory, `${RECORDED_SESSION}.jsonl`), "");
+      const { dispatch, reports } = requestingDispatch();
+      const host = await bootRecordedHost("asked-child", new ConfirmedJournal(), {
+        dispatch,
+        sessionDirectory,
+      });
+      const child = await bootSubagent("asked-child", sessionDirectory);
+      await child.use("envoy_subscribe", { topics: FORMS });
+      host.relay(1, NOTICE);
+      await until(
+        "the report",
+        rowProbe(() => reports.length > 0)
+      );
+      await settle();
+      expect(FORMS.map(host.listed)).toEqual([true, false]);
+      expect(new Set(host.releases)).toEqual(new Set([TOPIC, OTHER_TOPIC]));
+      expect(child.shown(`ended your subscription to ${TOPIC}.`)).toHaveLength(1);
+      expect((await child.use("envoy_unsubscribe", { topics: [ISSUE] })).details).toEqual({
+        removed: [ISSUE],
+        kept: [],
+      });
     })
   );
 

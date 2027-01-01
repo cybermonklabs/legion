@@ -4,8 +4,6 @@ package pmdoc
 
 func createsStaged() bool { return false }
 
-func createsImageLinks() bool { return false }
-
 func countBlockWork(int) {}
 
 type renderCounts struct{}

@@ -76,6 +76,9 @@ go_library(
         "accesslog_issuelist.go",
         "accesslog_v1forms.go",
         "api.go",
+        "ask_comparison.go",
+        "ask_comparison_db.go",
+        "ask_comparison_report.go",
         "backlog.go",
         "cgroup.go",
         "cgrouptables.go",
@@ -189,13 +192,12 @@ go_library(
         "server_latency.go",
         "sessions.go",
         "sse.go",
-        "stepcheck.go",
         "stubembed.go",
+        "stubmodel.go",
         "tables.go",
         "tables_help.go",
         "tokens.go",
         "util.go",
-        "vmsample.go",
         "wholeread.go",
         "xactsampler.go",
     ],
@@ -205,7 +207,6 @@ go_library(
         "proposals-64796913-byid.tsv",
         "refs-sample-2026-10-27.json",
         "routes-2026-10-26-1719Z.txt",
-        "vm/sample.sh",
         "open-docs-2026-11-30.json",
         "testdata/rosterfront/sessions.json",
     ],
@@ -218,6 +219,7 @@ go_library(
         "//packages/envoy/dispatchlog",
         "//packages/envoy/httpoutage",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/contracts/keyshape",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/api/apicode",
@@ -231,6 +233,7 @@ go_library(
         "//packages/envoy/internal/dispatch/processor",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/roles",
+        "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest/issuelistseed",
         "//packages/envoy/internal/dispatch/store/storetest/listseed",
         "//packages/envoy/internal/dispatch/text",
@@ -246,6 +249,7 @@ go_library(
         "//packages/envoy/testnatsstream",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_google_pprof//profile",
+        "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
@@ -404,6 +408,20 @@ TENTH_CORPUS = [
     "TestTheV1TenfoldCountsCountWhatTheFormsList",
 ]
 
+ASK_COMPARISON = [
+    "TestAskComparisonAllowsAFewLateQuestionsAndMissingRows",
+    "TestAskComparisonCountsAReadThatTheServerNeverAnswers",
+    "TestAskComparisonFailsADriverHeldToTwoThirdsOfItsRate",
+    "TestAskComparisonFailsOnAFailedRequest",
+    "TestAskComparisonMeasuresABlockOfEachSide",
+    "TestAskComparisonModelGivesEachVerdictAfterItsOwnTime",
+    "TestAskComparisonModelRefusesAWrongKeyAndABadFile",
+    "TestAskComparisonRefusesADatabaseThatIsNotReady",
+    "TestAskComparisonRefusesWrongArguments",
+    "TestAskComparisonReportJudgesTheSides",
+    "TestAskComparisonSaysWhatAReadyDatabaseHolds",
+]
+
 go_test(
     name = "loadtest_test",
     size = "small",
@@ -412,6 +430,7 @@ go_test(
         "accesslog_streams_cost_hooks_test.go",
         "accesslog_test.go",
         "accesslog_v1forms_test.go",
+        "ask_comparison_test.go",
         "cloudsqlcpu_test.go",
         "conditionalreads_test.go",
         "continuation_cleanup_test.go",
@@ -464,11 +483,12 @@ go_test(
         "seed_tree_test.go",
         "seedfinish_test.go",
         "stubembed_test.go",
+        "stubmodel_test.go",
         "wholeread_test.go",
     ],
     args = [
         "-test.skip",
-        anchored(DISPATCH_DB + LISTSEED_DB + ["TestTheDurableProbeReadsTheRowsCommitFromPostgres"] + V2_FORMS_JUDGE + TENTH_CORPUS + CONTINUATION_COST + CONTINUATION_PAGES + CONTINUATION_WRONG_LISTS + CONTINUATION_REST + SEED_PROFILE),
+        anchored(DISPATCH_DB + LISTSEED_DB + ["TestTheDurableProbeReadsTheRowsCommitFromPostgres"] + V2_FORMS_JUDGE + TENTH_CORPUS + CONTINUATION_COST + CONTINUATION_PAGES + CONTINUATION_WRONG_LISTS + CONTINUATION_REST + SEED_PROFILE + ASK_COMPARISON),
     ],  # keep
     data = glob(["testdata/**"]) + [
         "asks-census-2026-12-03.json",  # keep
@@ -506,6 +526,9 @@ go_test(
     services = ["postgres_dispatch"],
     shared_inner = True,
     deps = [
+        "//packages/envoy/agentloop",
+        "//packages/envoy/agentloop/protocols",
+        "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/internal/cmdtest",
@@ -551,6 +574,7 @@ go_test(
         "//packages/envoy/listenerwire",
         "//packages/envoy/testexec",
         "@com_github_go_jose_go_jose_v4//:go-jose",
+        "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
@@ -667,6 +691,18 @@ go_test_part(
         anchored(CONTINUATION_REST),
     ],
     shared = True,
+)
+
+# keep
+go_test_part(
+    name = "loadtest_ask_comparison_test",
+    size = "small",
+    of = "loadtest_test",
+    args = [
+        "-test.run",
+        anchored(ASK_COMPARISON),
+    ],
+    services = ["postgres_dispatch"],
 )
 
 # keep
@@ -851,11 +887,11 @@ filegroup(
 # gazelle:exclude api_test.go
 # gazelle:exclude live_test.go
 # gazelle:exclude plandocs_test.go
+# gazelle:exclude read_target_test.go
 # gazelle:exclude relay_test.go
 # gazelle:exclude replay_record_test.go
 # gazelle:exclude routes_test.go
 # gazelle:exclude server_latency_test.go
-# gazelle:exclude stepcheck_test.go
 # keep
 go_test(
     name = "loadtest_run_evidence_test",
@@ -864,11 +900,11 @@ go_test(
         "api_test.go",
         "live_test.go",
         "plandocs_test.go",
+        "read_target_test.go",
         "relay_test.go",
         "replay_record_test.go",
         "routes_test.go",
         "server_latency_test.go",
-        "stepcheck_test.go",
     ],
     data = ["routes-spec-loop-2026-11-03.txt"],  # keep
     embed = [":loadtest_lib"],
@@ -886,6 +922,7 @@ tool_harness_test(
     size = "small",
     src = "stack.test.sh",
     data = [
+        "job/ask-comparison-run.sh",
         "job/continuation-run.sh",
         "job/issue-list-run.sh",
         "job/lists-run.sh",
@@ -948,6 +985,7 @@ _CLUSTER_DATA = glob(
     "open-docs-2026-11-30.json",
     "parser-flags.sh",
     ":common_scripts",
+    "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",
     "//scripts/e2e/lib:reads_envoy_loadtest",
     "//scripts/e2e/lib:target_go",
 ]
@@ -1012,26 +1050,6 @@ go_test(
     embed = [":loadtest_lib"],
 )
 
-# If this test fails because it is brittle, delete it.
-# keep
-tool_harness_test(
-    name = "vm_test",
-    size = "small",
-    src = "vm/vm.test.sh",
-    data = glob(
-        ["vm/**"],
-        exclude = ["vm/*.test.sh"],
-    ) + glob(["routes-*.txt"]) + [
-        "parser-flags.sh",
-        ":common_scripts",
-    ],
-    deadline = 60,
-    parts = "--parts",
-    shard_count = 4,
-    tags = ["x86_64"],
-    tools = ["tar"],
-)
-
 # keep
 tool_harness_test(
     name = "lists_run_test",
@@ -1045,6 +1063,24 @@ tool_harness_test(
     deadline = 60,
     parts = "--parts",
     tools = [
+        "jq",
+        "tar",
+    ],
+)
+
+# keep
+tool_harness_test(
+    name = "ask_comparison_run_test",
+    size = "small",
+    src = "job/ask-comparison-run.test.sh",
+    data = [
+        "common.sh",
+        "job/ask-comparison-run.sh",
+    ],
+    deadline = 60,
+    parts = "--parts",
+    tools = [
+        "git",
         "jq",
         "tar",
     ],
@@ -1070,10 +1106,12 @@ go_test(
         "key_cases_test.go",
     ],
     data = [
+        "job/issue-list-run.sh",
         "//packages/envoy/internal/dispatch/text:testdata/cases/fences.json",
         "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",
     ],
     embed = [":loadtest_lib"],
+    tools = ["jq"],
     deps = ["//packages/envoy/internal/dispatch/text/fencecases"],
 )
 

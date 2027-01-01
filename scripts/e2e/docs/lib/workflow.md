@@ -23,6 +23,9 @@ A child carries neither, since it runs under its root's tree.
 
 `dispatch_human METHOD PATH [BODY]` is every proof-human write, over `dispatch-human-header`.
 
+`dispatch_steps ISSUE` prints `{issue, tasks}`: the issue's key and the items of Dispatch's `GET /api/v2/issues/<key>/step-tasks`.
+It fails for an issue of more than 200 tasks, which one page does not hold.
+
 `claims_list` reads `legion claims list --json` with the daemon's configuration and the operator bearer from `$work/operator-token`.
 
 `require_proof_human` is the proof human's precondition, which every stage proof that writes to GitHub as the proof human runs in `prerequisites` before its first `gh` call.

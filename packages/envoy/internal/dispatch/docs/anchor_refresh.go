@@ -361,12 +361,11 @@ type changedAnchor struct {
 	ask     *asks.Event
 }
 
-func (s *Service) refreshAnchors(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node, actor model.Actor, decided string) error {
-	return s.refreshAnchorsOf(ctx, tx, artifactID, tree, actor, decided, false, true)
-}
-
-func (s *Service) refreshSettledAnchors(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node, actor model.Actor) error {
-	return s.refreshAnchorsOf(ctx, tx, artifactID, tree, actor, "", true, true)
+func (s *Service) endWithoutVersion(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node, actor model.Actor, settled bool) error {
+	if err := oweDocumentWindows(ctx, tx, artifactID); err != nil {
+		return err
+	}
+	return s.refreshAnchorsOf(ctx, tx, artifactID, tree, actor, "", settled, true)
 }
 
 func (s *Service) refreshAnchorsOf(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node, actor model.Actor, decided string, settled, unversioned bool) error {

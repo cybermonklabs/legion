@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -35,7 +36,7 @@ func (a *fanoutAnswers) RequestWithContext(_ context.Context, subject string, bo
 	if subject != next.subject || string(body) != next.body {
 		return nil, fmt.Errorf("fanout request was %s %s, want %s %s", subject, body, next.subject, next.body)
 	}
-	return &nats.Msg{Data: []byte(next.answer)}, nil
+	return &nats.Msg{Data: bustest.NamedInfo(subject, []byte(next.answer))}, nil
 }
 
 func fanoutValue(t *testing.T, key, body string) string {

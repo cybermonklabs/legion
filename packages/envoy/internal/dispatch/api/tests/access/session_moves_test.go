@@ -29,7 +29,8 @@ import (
 // under the exact subject listed, consumes a session move, and on the consume route alone. A token
 // for another audience, the same subject from another trusted cluster's issuer, the same account
 // name in another namespace, and a token from an issuer Dispatch does not trust are each 401 and
-// leave the reservation unconsumed; the listed token is 401 on the reservation route and on whoami.
+// leave the reservation unconsumed; the listed token is 401 on the reservation route and on
+// GET /api/v2/me.
 // The listed token then consumes it, which shows the refusals were the token's and not the
 // reservation's.
 func TestOnlyTheListedWatchOfItsOwnClusterConsumesASessionMove(t *testing.T) {
@@ -60,7 +61,7 @@ func TestOnlyTheListedWatchOfItsOwnClusterConsumesASessionMove(t *testing.T) {
 		{"the same account name in another namespace", http.MethodPost, consume, central.MintAs(t, sameName)},
 		{"an issuer Dispatch does not trust", http.MethodPost, consume, untrusted.MintAs(t, apitest.SessionMoveWatch)},
 		{"the listed token on the reservation route", http.MethodPost, "/api/v2/session-moves", central.MintAs(t, apitest.SessionMoveWatch)},
-		{"the listed token on whoami", http.MethodGet, "/api/v1/whoami", central.MintAs(t, apitest.SessionMoveWatch)},
+		{"the listed token on whoami", http.MethodGet, "/api/v2/me", central.MintAs(t, apitest.SessionMoveWatch)},
 	} {
 		var sent any
 		if refused.method == http.MethodPost {
@@ -296,7 +297,7 @@ func TestFirstSessionMoveAssignmentUsesRegistrationOwner(t *testing.T) {
 				answer := apitest.PersonScopedTokenAnswer(caller.Jkt)
 				answer.Person, answer.PersonPod, answer.SandboxUID = "marin@example.com", true, sandbox
 				rig.Broker.Says(sandbox, answer)
-				who := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v1/whoami", sandbox, nil))
+				who := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/me", sandbox, nil))
 				if sandbox == destination {
 					apitest.RequireTaken(t, "destination pod keeps the session", who, http.StatusOK)
 				} else {
@@ -445,7 +446,7 @@ func TestSessionMoveAssignmentRequiresListedWatchAndDoesNotReassignSandbox(t *te
 		answer := apitest.PersonScopedTokenAnswer(attested.Jkt)
 		answer.Session, answer.Person, answer.PersonPod, answer.SandboxUID = sessionID, person, true, sandbox
 		rig.Broker.Says(person, answer)
-		response := rig.Serve(attested.Presenting(t, http.MethodGet, "/api/v1/whoami", person, nil))
+		response := rig.Serve(attested.Presenting(t, http.MethodGet, "/api/v2/me", person, nil))
 		if response.Code != want {
 			t.Errorf("pod of %s on the current Sandbox: status=%d, want %d", person, response.Code, want)
 		}
@@ -516,7 +517,7 @@ func TestPersonPodMustBeAttestedToCurrentSessionMoveAssignment(t *testing.T) {
 	wrongPerson := apitest.PersonScopedTokenAnswer(caller.Jkt)
 	wrongPerson.PersonPod, wrongPerson.SandboxUID, wrongPerson.Person = true, b, "bob"
 	rig.Broker.Says("wrong-person-on-current-sandbox", wrongPerson)
-	apitest.RequireRefused(t, rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v1/whoami",
+	apitest.RequireRefused(t, rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/me",
 		"wrong-person-on-current-sandbox", nil)), http.StatusUnauthorized, "BROKER_TOKEN_NOT_A_SESSION")
 	newer := current.Add(time.Nanosecond).Format(time.RFC3339Nano)
 	t.Run("assign mismatched person", func(t *testing.T) {
@@ -551,7 +552,7 @@ func TestPersonPodMustBeAttestedToCurrentSessionMoveAssignment(t *testing.T) {
 		answer := apitest.ServiceOnlyToken(caller.Jkt)
 		answer.Service = "system:serviceaccount:workspaces:task-runner"
 		rig.Broker.Says("service-pod", answer)
-		response := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v1/whoami", "service-pod", nil))
+		response := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/me", "service-pod", nil))
 		apitest.RequireTaken(t, "a non-person pod does not need a person or Sandbox attestation", response, http.StatusOK)
 	})
 	for _, row := range []struct {
@@ -573,7 +574,7 @@ func TestPersonPodMustBeAttestedToCurrentSessionMoveAssignment(t *testing.T) {
 				body         any
 			}{
 				{http.MethodPatch, path, map[string]string{"question": "Which current Sandbox?"}},
-				{http.MethodGet, "/api/v1/whoami", nil},
+				{http.MethodGet, "/api/v2/me", nil},
 			} {
 				response := rig.Serve(caller.Presenting(t, req.method, req.path, row.name, req.body))
 				if row.want == http.StatusUnauthorized {
@@ -850,7 +851,7 @@ func TestASessionMoveKeepsItsOwnIDOnOneSandbox(t *testing.T) {
 
 	edit := map[string]string{"question": "Which Sandbox transport?"}
 	apitest.RequireRefused(t, siblingPod(http.MethodPatch, "/api/v2/asks/"+question, edit), http.StatusUnauthorized, "BROKER_TOKEN_NOT_A_SESSION")
-	apitest.RequireRefused(t, siblingPod(http.MethodGet, "/api/v1/whoami", nil), http.StatusUnauthorized, "BROKER_TOKEN_NOT_A_SESSION")
+	apitest.RequireRefused(t, siblingPod(http.MethodGet, "/api/v2/me", nil), http.StatusUnauthorized, "BROKER_TOKEN_NOT_A_SESSION")
 	for _, row := range []struct {
 		name, sandboxUID string
 		status           int
@@ -868,7 +869,7 @@ func TestASessionMoveKeepsItsOwnIDOnOneSandbox(t *testing.T) {
 			hit := func(method, path string, body any) *httptest.ResponseRecorder {
 				return rig.Serve(caller.Presenting(t, method, path, token, body))
 			}
-			who := hit(http.MethodGet, "/api/v1/whoami", nil)
+			who := hit(http.MethodGet, "/api/v2/me", nil)
 			if row.status == http.StatusUnauthorized {
 				apitest.RequireRefused(t, who, row.status, "BROKER_TOKEN_NOT_A_SESSION")
 				return

@@ -26,12 +26,12 @@ func TestEveryWriteOfAStatusOrAParentKeepsTheRule(t *testing.T) {
 	agent := testserver.NewBrokerCaller(t)
 	const brokerToken = "a-token-that-writes-statuses"
 	rig.Broker.Says(brokerToken, apitest.LiveNamedToken(agent.Jkt))
-	if created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{
+	if created := rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{
 		"key": apitest.BrokerTestProject, "name": "Broker",
 	}); created.Code != http.StatusCreated {
 		t.Fatalf("create the project as a person: status=%d body=%s", created.Code, created.Body.String())
 	}
-	minted := rig.AsPerson(t, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{"name": "laptop"})
+	minted := rig.AsPerson(t, http.MethodPost, "/api/v2/me/agent-tokens", map[string]any{"name": "laptop"})
 	if minted.Code != http.StatusCreated {
 		t.Fatalf("mint a personal token: status=%d body=%s", minted.Code, minted.Body.String())
 	}

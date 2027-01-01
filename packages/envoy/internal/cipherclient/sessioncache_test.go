@@ -3,11 +3,13 @@ package cipherclient
 import (
 	"context"
 	"crypto/ecdsa"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -15,8 +17,10 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -277,17 +281,20 @@ func TestSessionCredentialCacheModesAndRoundTrip(t *testing.T) {
 		Session string `json:"trade_session"`
 		Key     []byte `json:"key"`
 		Token   struct {
-			AccessToken      string          `json:"access_token"`
-			CredentialID     string          `json:"credential_id"`
-			CredentialExpiry time.Time       `json:"credential_expires_at"`
-			Expiry           time.Time       `json:"expiry"`
-			RenewsAt         time.Time       `json:"renews_at"`
-			Authority        json.RawMessage `json:"authority"`
-			PathPlace        *int64          `json:"envoy_path_place"`
+			AccessToken string    `json:"access_token"`
+			Expiry      time.Time `json:"expiry"`
+			RenewsAt    time.Time `json:"renews_at"`
 		} `json:"token"`
 	}
-	if err := json.Unmarshal(data, &entry); err != nil {
+	var stored struct {
+		Token map[string]json.RawMessage `json:"token"`
+	}
+	if json.Unmarshal(data, &entry) != nil || json.Unmarshal(data, &stored) != nil {
 		t.Fatal("entry did not hold valid JSON")
+	}
+	fields := slices.Sorted(maps.Keys(stored.Token))
+	if want := []string{"access_token", "expiry", "renews_at", "scope", "token_type"}; !slices.Equal(fields, want) {
+		t.Errorf("the cache entry stores the token fields %q; want only the fields a cache read uses, %q", fields, want)
 	}
 	parsed, err := x509.ParsePKCS8PrivateKey(entry.Key)
 	key, ok := parsed.(*ecdsa.PrivateKey)
@@ -296,11 +303,8 @@ func TestSessionCredentialCacheModesAndRoundTrip(t *testing.T) {
 	}
 	const target = "https://example.test/service"
 	assertCredentialProof(t, first[0], first[1], "GET", target, key)
-	var authority map[string]string
-	if json.Unmarshal(entry.Token.Authority, &authority) != nil || authority["fixture"] != "present" ||
-		entry.Token.AccessToken != "fixture-0" || entry.Token.CredentialID != "example" || entry.Token.CredentialExpiry.Year() != 2050 ||
-		entry.Token.RenewsAt.IsZero() || entry.Token.Expiry.Sub(entry.Token.RenewsAt) != 30*time.Minute ||
-		entry.Session != "from-env" || entry.Token.PathPlace == nil || *entry.Token.PathPlace != 3 {
+	if entry.Token.AccessToken != "fixture-0" || entry.Token.RenewsAt.IsZero() || entry.Token.Expiry.Sub(entry.Token.RenewsAt) != 30*time.Minute ||
+		entry.Session != "from-env" {
 		t.Error("entry did not preserve the traded token fields")
 	}
 	second := cacheFixtureRequest(t, cfg)
@@ -565,6 +569,143 @@ func TestSessionCacheAuditRuntimeTokenFileReplaysOnce(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Not parallel: sets the process-wide trade attempt budget.
+func TestSessionCredentialEndsEveryLockWaitWithinOneAttemptBudget(t *testing.T) {
+	requireSessionCacheOS(t)
+	const budget = time.Second
+	const slack = 400 * time.Millisecond
+	setAttemptBudget(t, budget)
+	type held struct {
+		cache, first *SessionCredential
+		cfg          SessionCredentialConfig
+		login        string
+	}
+	holdMutex := func(_ *testing.T, h held) func() {
+		h.cache.mu.Lock()
+		return h.cache.mu.Unlock
+	}
+	holdCache := func(t *testing.T, h held) func() {
+		other, err := lockSessionCache(t.Context(), sessionCacheLookup{dir: h.cfg.Getenv("XDG_RUNTIME_DIR"), key: h.first.clientKey}, false)
+		if err != nil || other == nil {
+			t.Fatal("hold the cache lock as a stopped process would")
+		}
+		return other.close
+	}
+	holdDevice := func(t *testing.T, h held) func() {
+		lock := h.login + ".lock"
+		writeTradeFixture(t, lock, []byte("1 01234567-89ab-4cde-8fab-0123456789ab\n"))
+		fresh := time.Now().Add(time.Minute)
+		if err := os.Chtimes(lock, fresh, fresh); err != nil {
+			t.Fatal("keep the other holder's device-login lock fresh")
+		}
+		return func() {
+			if err := os.Remove(lock); err != nil {
+				t.Error("release the other holder's device-login lock")
+			}
+		}
+	}
+	for _, row := range []struct {
+		name  string
+		first func(*testing.T, held) func()
+		then  func(*testing.T, held) func()
+	}{
+		{"this process's other request", holdMutex, nil},
+		{"the session cache lock", holdCache, nil},
+		{"the device-login lock", holdDevice, nil},
+		{"the session cache lock and then the device-login lock", holdCache, holdDevice},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			broker, trades := cacheAuditBroker(t, nil)
+			login := filepath.Join(t.TempDir(), "device-login.json")
+			now := time.Now()
+			writeDeviceLoginSpendFile(t, login, testKey(t), deviceLoginCorpusFields{
+				CredentialID: "fixture-login", RefreshToken: "fixture-refresh", Broker: broker,
+				ExpiresAt: now.Add(time.Hour), AccessToken: "fixture-access", AccessExpiresAt: now.Add(time.Hour),
+			})
+			cfg := cacheAuditConfig(t, map[string]string{IdentityVar: IdentityDeviceLogin, BrokerURLVar: broker, DeviceLoginFileVar: login})
+			first := mustSessionCredential(t, cfg)
+			accept := acceptingService()
+			if status, err := credentialCall(watchdogContext(t, 10*time.Second, "the setup request"), first.Transport(accept), cfg.Origin+"/service"); err != nil || status != http.StatusOK || len(trades) != 1 {
+				t.Fatalf("setup request returned status %d with error %t after %d trades, want 200 from one trade", status, err != nil, len(trades))
+			}
+			entry := onlySessionEntry(t, cfg.Getenv("XDG_RUNTIME_DIR"))
+			if err := os.Remove(entry); err != nil {
+				t.Fatal("remove the cache entry so the next request must trade")
+			}
+			waiting := mustSessionCredential(t, cfg)
+			h := held{cache: waiting, first: first, cfg: cfg, login: login}
+			releaseFirst := row.first(t, h)
+			var once sync.Once
+			release := func() { once.Do(releaseFirst) }
+			t.Cleanup(release)
+			var releaseThen func()
+			if row.then != nil {
+				releaseThen = row.then(t, h)
+				timer := time.AfterFunc(3*budget/4, release)
+				t.Cleanup(func() { timer.Stop() })
+			}
+
+			started := time.Now()
+			status, err := credentialCall(watchdogContext(t, 3*budget, "the request behind "+row.name), waiting.Transport(roundTripFunc(func(*http.Request) (*http.Response, error) {
+				t.Error("the service saw a request while another holder had the lock")
+				return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+			})), cfg.Origin+"/service")
+			elapsed := time.Since(started)
+			if status != 0 || !errors.Is(err, context.DeadlineExceeded) || elapsed < budget || elapsed > budget+slack || len(trades) != 1 {
+				t.Fatalf("behind %s, the request returned status %d after %s on a %s attempt budget, deadline exceeded %t, %d trades; want the deadline within %s of the budget and no trade",
+					row.name, status, elapsed, budget, errors.Is(err, context.DeadlineExceeded), len(trades), slack)
+			}
+
+			release()
+			if releaseThen != nil {
+				releaseThen()
+			}
+			if status, err := credentialCall(watchdogContext(t, 10*time.Second, "the request after the release"), waiting.Transport(accept), cfg.Origin+"/service"); err != nil || status != http.StatusOK || len(trades) != 2 {
+				t.Fatalf("after the other holder released %s, the same credential returned status %d with error %t after %d trades, want 200 from a second trade", row.name, status, err != nil, len(trades))
+			}
+			if _, err := os.Lstat(entry); err != nil {
+				t.Error("the refill under the cache lock did not store its entry")
+			}
+		})
+	}
+}
+
+func TestSessionCachePartialRefusalMarkerDoesNotBlockALaterRefill(t *testing.T) {
+	requireSessionCacheOS(t)
+	broker, trades := cacheAuditBroker(t, nil)
+	cfg := cacheAuditConfig(t, sessionPodEnv(t, broker))
+	refused := strings.TrimPrefix(cacheAuditRequest(t, cfg), "DPoP ")
+	entry := onlySessionEntry(t, cfg.Getenv("XDG_RUNTIME_DIR"))
+	lock, err := os.OpenFile(entry+".lock", os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal("open the cache lock")
+	}
+	_, err = lock.WriteAt([]byte(sessionDigest(refused)[:sha256.Size]), 0)
+	if closeErr := lock.Close(); err != nil || closeErr != nil {
+		t.Fatal("write half of a refusal marker into the cache lock")
+	}
+	if err := os.Remove(entry); err != nil {
+		t.Fatal("remove the refused entry")
+	}
+
+	refilled := cacheAuditRequest(t, cfg)
+	if len(trades) != 2 {
+		t.Fatalf("the refill after the refusal made %d trades in all, want 2", len(trades))
+	}
+	if next := cacheAuditRequest(t, cfg); next != refilled || len(trades) != 2 {
+		t.Errorf("a new process after the refill presented the refilled token %t after %d trades in all, want the cached token and no third trade", next == refilled, len(trades))
+	}
+}
+
+func mustSessionCredential(t *testing.T, cfg SessionCredentialConfig) *SessionCredential {
+	t.Helper()
+	c, err := NewSessionCredential(cfg)
+	if err != nil {
+		t.Fatal("construct session credential")
+	}
+	return c
 }
 
 func privateRuntimeFixture(t *testing.T) string {

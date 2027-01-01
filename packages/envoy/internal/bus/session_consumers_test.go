@@ -913,14 +913,19 @@ func TestAReadThatFindsNoConsumerForgetsItsUnansweredFilterUpdate(t *testing.T) 
 	ctx := testwait.Context(t)
 	for _, row := range []struct {
 		name string
-		read func(session string) error
+		want error
+		call func(session string) error
 	}{
-		{"info", func(session string) error {
-			_, err := consumers.Info(ctx, session)
+		{"ensure", nil, func(session string) error {
+			_, err := consumers.Ensure(ctx, session, twoFollows, 0)
 			return err
 		}},
-		{"filter", func(session string) error { return consumers.UpdateFilter(ctx, session, twoFollows) }},
-		{"restart", func(session string) error {
+		{"delete", nil, func(session string) error {
+			_, err := consumers.Delete(ctx, session, nil)
+			return err
+		}},
+		{"filter", ErrSessionConsumerNotFound, func(session string) error { return consumers.UpdateFilter(ctx, session, twoFollows) }},
+		{"restart", ErrSessionConsumerNotFound, func(session string) error {
 			_, err := consumers.RestartAtFloor(ctx, session, twoFollows)
 			return err
 		}},
@@ -934,8 +939,8 @@ func TestAReadThatFindsNoConsumerForgetsItsUnansweredFilterUpdate(t *testing.T) 
 		if err := owner.JS().DeleteConsumer(Stream, created.Name); err != nil {
 			t.Fatalf("%s: delete the consumer as another listener does: %v", row.name, err)
 		}
-		if err := row.read(session); !errors.Is(err, ErrSessionConsumerNotFound) {
-			t.Fatalf("%s of a session whose consumer is gone = %v, want %v", row.name, err, ErrSessionConsumerNotFound)
+		if err := row.call(session); !errors.Is(err, row.want) {
+			t.Fatalf("%s of a session whose consumer is gone = %v, want %v", row.name, err, row.want)
 		}
 		if left := consumers.filterUnanswered(created.Name); left.filters != nil {
 			t.Errorf("%s found no consumer and left its unanswered filter update %v, want none", row.name, left.filters)
@@ -1066,6 +1071,84 @@ func TestAPullHandsOnReturnedMessagesInStreamOrderWhateverOrderTheyReachedTheQue
 	}
 	for _, want := range stored {
 		requireNext(t, again, want, "in stream order, although two reached the server's queue before the others")
+	}
+}
+
+func TestAConsumerMadeAgainKnowsWhatTheOneBeforeItHandedOut(t *testing.T) {
+	t.Parallel()
+	restart := func(ctx context.Context, consumers *SessionConsumers, session string, filters []string) (SessionConsumerStart, error) {
+		return consumers.RestartAtFloorDroppingUnfollowed(ctx, session, filters)
+	}
+	deleted := func(ctx context.Context, consumers *SessionConsumers, session string, filters []string) (SessionConsumerStart, error) {
+		if _, err := consumers.Delete(ctx, session, nil); err != nil {
+			return SessionConsumerStart{}, err
+		}
+		return consumers.Ensure(ctx, session, filters, 0)
+	}
+	for _, row := range []struct {
+		name         string
+		again        func(ctx context.Context, consumers *SessionConsumers, session string, filters []string) (SessionConsumerStart, error)
+		acknowledged bool
+	}{
+		{"by a restart", restart, false},
+		{"after a delete", deleted, false},
+		{"after a delete, with each message acknowledged", deleted, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			owner, consumers := sessionConsumersOnStream(t)
+			ctx := testwait.Context(t)
+			const session = "ses_handed_out"
+			filters := []string{contracts.LegacyAgentSubject(session)}
+			if _, err := consumers.Ensure(ctx, session, filters, 0); err != nil {
+				t.Fatalf("ensure: %v", err)
+			}
+			stored := []uint64{publishStored(t, owner, filters[0], "first"), publishStored(t, owner, filters[0], "second")}
+			pull := pullSession(t, consumers, session)
+			for _, want := range stored {
+				msg := requireNext(t, pull, want, "the messages stored for the session")
+				if row.acknowledged {
+					if err := msg.Ack(); err != nil {
+						t.Fatalf("acknowledge the message at %d: %v", want, err)
+					}
+				}
+			}
+			pull.Stop()
+			pending, handedOut := len(stored), stored[1]
+			if row.acknowledged {
+				pending, handedOut = 0, 0
+			}
+			waitForAckPending(t, consumers, session, pending)
+			made, err := row.again(ctx, consumers, session, filters)
+			if err != nil || !made.Created {
+				t.Fatalf("UNKNOWN: the consumer's next start is %+v (%v), want it made again", made, err)
+			}
+			later := publishStored(t, owner, filters[0], "later")
+			kept, err := consumers.RestartAtFloor(ctx, session, filters)
+			if err != nil || kept.Created {
+				t.Fatalf("UNKNOWN: the start after that is %+v (%v), want the consumer kept", kept, err)
+			}
+			if made.HandedOut != handedOut || kept.HandedOut != handedOut {
+				t.Fatalf("the consumer that was made again says that the one before it handed out mail through %d, and through %d at its next start, want %d", made.HandedOut, kept.HandedOut, handedOut)
+			}
+			again := pullSession(t, consumers, session, PullRequeued(len(stored)))
+			if !row.acknowledged {
+				for i, want := range stored {
+					msg := requireNext(t, again, want, "the messages that the consumer before it handed out")
+					if !kept.HandedOutBefore(msg) {
+						t.Errorf("the message at %d counts as one that was never handed out", want)
+					}
+					if i == 0 {
+						testwait.Eventually(t, "the pull to hold the second message as one that was handed out before", func() bool { return again.AwaitHandedOut(ctx, kept) })
+					} else if again.AwaitHandedOut(ctx, kept) {
+						t.Errorf("after the message at %d the pull says that the next one was handed out before, want none", want)
+					}
+				}
+			}
+			if msg := requireNext(t, again, later, "the message stored since"); kept.HandedOutBefore(msg) {
+				t.Errorf("the message at %d was never handed out before and counts as one that was", later)
+			}
+		})
 	}
 }
 
@@ -1376,6 +1459,56 @@ func TestAPullOnAHeldPullClockDoesNotCallItselfStalled(t *testing.T) {
 	})
 	if handed {
 		t.Fatalf("the pull on the held clock was handed a message, want nothing until its Next was cancelled")
+	}
+}
+
+func TestASetPullStallHoldsAPullPastTwiceItsHeartbeat(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.Start(t)
+	owner, err := ConnectOwningStream([]string{uri})
+	if err != nil {
+		t.Fatalf("connect the stream's owner: %v", err)
+	}
+	t.Cleanup(func() { closeClient(t, owner) })
+	held := clocktest.New(time.Now())
+	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, WithPullClock(held))
+	if err != nil {
+		t.Fatalf("connect session consumers: %v", err)
+	}
+	t.Cleanup(consumers.Close)
+	consumers.pullHeartbeat = 200 * time.Millisecond
+	const stall = time.Hour
+	consumers.SetPullStall(stall)
+	ctx := testwait.Context(t)
+	const sessionID = "ses_pull_past_twice_its_heartbeat"
+	if err := madeAgainOnceBack(ctx, func() error {
+		_, err := consumers.Ensure(ctx, sessionID, []string{contracts.LegacyAgentSubject(sessionID)}, 0)
+		return err
+	}); err != nil {
+		t.Fatalf("ensure %s: %v", sessionID, err)
+	}
+	start := held.Now()
+	pull := pullSession(t, consumers, sessionID)
+	_, handed := nextUntilCancelled(t, pull, func(answered <-chan nextAnswer) {
+		t.Helper()
+		armed := held.AwaitArmedWhere(t, "the pull's stall armed on its pull clock", func(armed []time.Time) bool { return len(armed) > 0 })
+		if want := held.Now().Add(stall); len(armed) != 1 || !armed[0].Equal(want) {
+			t.Fatalf("the pull armed its stall for %v on its pull clock, want once for %s, the clock's time plus the stall of %s that SetPullStall set, not twice its heartbeat of %s",
+				armed, want.Format(time.RFC3339Nano), stall, consumers.pullHeartbeat)
+		}
+		held.Advance(2*consumers.pullHeartbeat + time.Millisecond)
+		floor := start.Add(stall)
+		held.AwaitArmedWhere(t, "the pull's stall armed no earlier than "+floor.Format(time.RFC3339Nano)+", the start plus the set stall", func(armed []time.Time) bool {
+			return slices.ContainsFunc(armed, func(at time.Time) bool { return !at.Before(floor) })
+		})
+		select {
+		case got := <-answered:
+			t.Fatalf("the pull answered %+v once its pull clock passed twice its heartbeat of %s, want nothing under the stall of %s that SetPullStall set", got, consumers.pullHeartbeat, stall)
+		default:
+		}
+	})
+	if handed {
+		t.Fatalf("the pull was handed a message, want nothing until its Next was cancelled")
 	}
 }
 
@@ -2168,13 +2301,19 @@ func TestAPullWhoseCallEndsAfterA503KeepsItsWaitAndItsBound(t *testing.T) {
 	})
 	t.Run("the call ends during the read, and a later call before the bound waits out the wait", func(t *testing.T) {
 		t.Parallel()
-		renewals := &countedRenewals{}
+		release := make(chan struct{})
+		renewals := &countedRenewals{hold: release}
 		rig := newUntakenPull(t, "ses_untaken_ended_reading", nil, renewals)
 		began := rig.beats.Now()
 		rig.endCall(t, "the pull's read of the consumer to reach the relay that withholds it", rig.readWithheld)
 		answered := rig.next(testwait.Context(t))
 		rig.waitsBeforeRenewing(t, answered, renewals, began.Add(50*time.Millisecond))
+		// The move to the bound fires the wait at the wait's own time, and the pull may try a renewal
+		// at that reading of its clock, before the move reaches the bound. The observer holds that try
+		// until the move has ended, so the pull checks the bound after the move, at any speed of the
+		// runner.
 		rig.beats.Set(began.Add(2 * time.Second))
+		close(release)
 		got := testwait.Receive(t, "the end of the later call", answered)
 		if !errors.Is(got.err, ErrSessionPullStalled) || errors.Is(got.err, context.Canceled) {
 			t.Fatalf("the later Next = %+v, %v; want ErrSessionPullStalled, and not the ended call's context.Canceled", got.msg, got.err)
@@ -2386,16 +2525,29 @@ func (rig untakenPull) waitsBeforeRenewing(t *testing.T, answered <-chan nextAns
 		sent := renewals.Load()
 		return fmt.Sprintf("%s, %d renewals", timers, sent), waits || sent > 0
 	})
-	if sent := renewals.Load(); sent > 0 {
-		t.Fatalf("the later call sent %d renewals before the wait that the ended call began was over", sent)
+	if tried := renewals.Load(); tried > 0 {
+		t.Fatalf("the later call tried %d renewals before the wait that the ended call began was over", tried)
 	}
 }
 
-type countedRenewals struct{ atomic.Int32 }
+// countedRenewals counts the renewals a pull tries, before the pull checks its bound for each. Where
+// hold is set, each try waits in BeforeRequest until hold closes or the call's context ends.
+type countedRenewals struct {
+	atomic.Int32
+	hold <-chan struct{}
+}
 
-func (c *countedRenewals) BeforeRequest(_ context.Context, request PullRequest) {
-	if request.Kind == PullRequestRenewal {
-		c.Add(1)
+func (c *countedRenewals) BeforeRequest(ctx context.Context, request PullRequest) {
+	if request.Kind != PullRequestRenewal {
+		return
+	}
+	c.Add(1)
+	if c.hold == nil {
+		return
+	}
+	select {
+	case <-c.hold:
+	case <-ctx.Done():
 	}
 }
 

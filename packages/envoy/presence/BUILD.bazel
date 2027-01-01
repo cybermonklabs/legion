@@ -54,6 +54,7 @@ go_test(
         ":presence",
         "//packages/envoy/eventline",
         "//packages/envoy/eventline/eventlinetest",
+        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",

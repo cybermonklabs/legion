@@ -1194,7 +1194,7 @@ for name in "${cases[@]}"; do
     help)
       run_case help/stack.sh case_help stack.sh replay.sh
       for script in replay.sh run-step.sh run-series.sh restart-step.sh read-limits.sh polls-check.sh polls-limits.sh \
-        job/continuation-run.sh job/issue-list-run.sh job/lists-run.sh \
+        job/ask-comparison-run.sh job/continuation-run.sh job/issue-list-run.sh job/lists-run.sh \
         job/v2-tenfold-start-state.sh; do
         run_case "help/$script" case_help "$script"
       done

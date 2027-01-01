@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  pi-envoy's start no longer waits for the NATS redials of its first registration pass. Since
+  19.15.3, a session whose NATS connection is refused held Oh My Pi's start for up to 25 s while
+  that pass dialed again, and during that wait Oh My Pi ran no other plugin's start and dropped the
+  Enter of a typed prompt. pi-envoy's start now ends when the pass's own first dial fails and is
+  dialed again; the pass goes on after it, registers once a redial connects, and says when it gives
+  up. A start that waits for its Legion role claim still waits for the redials, since the claim
+  waits for that pass.
+time: 2026-12-31T19:32:36Z
+custom:
+  Issue: INFRA-9191

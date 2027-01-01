@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/config"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/envconf"
 	"github.com/sjawhar/envoy/internal/ghrename"
@@ -410,7 +411,7 @@ var errCacheNeedsRead = errors.New("the cache does not follow its bucket and no 
 var errRoleLaneInactive = errors.New("role lane subscription inactive")
 
 func roleLaneInactive(lane *bus.Client) bool {
-	return lane != nil && (!lane.Connected() || !lane.CoreSubOK())
+	return lane != nil && (!lane.Connected() || !lane.CoreSubOK(contracts.RoleTopicPrefix+">"))
 }
 
 func checkRoleLane(lane *bus.Client) error {
@@ -490,9 +491,9 @@ func webhookRoutes(cfg *webhook.WebhookConfig, refused, ciLane *metrics.Counter,
 
 func ciCopiesLine(github *webhook.GitHubWebhook) (string, []slog.Attr) {
 	if !github.CICopies {
-		return webhook.CICopiesEnvVar + " unset: no CI delivery is published whole on GitHub's lane", nil
+		return webhook.CICopiesEnvVar + " unset: no copy of a CI delivery is published on GitHub's lane", nil
 	}
-	line := webhook.CICopiesEnvVar + "=on: each CI delivery is also published whole on GitHub's lane, notifications.github.<owner>.<repo>.ci.<event>.<action>"
+	line := webhook.CICopiesEnvVar + "=on: a copy of each CI delivery, the fields Dispatch reads, is also published on GitHub's lane, notifications.github.<owner>.<repo>.ci.<event>.<action>"
 	if app := github.MergeWindowAppID; app != "" {
 		return line + "; a status only when the merge window's App, status_app_id, delivered it", []slog.Attr{slog.String("status_app_id", app)}
 	}
@@ -716,6 +717,7 @@ func inactiveThresholdFor(sessions *session.SessionRegistry, reapInterval, sweep
 var processStart = time.Now()
 
 func main() {
+	log.SetOutput(logging.MaskText(os.Stderr))
 	instance, err := listenerInstance()
 	if err != nil {
 		log.Fatal(err)
@@ -723,7 +725,7 @@ func main() {
 	lines := eventline.Start(eventline.Listener, instance, listenerEventLineOptions()...)
 	observeEventLogStart(os.LookupEnv)
 	if len(os.Args) > 1 && os.Args[1] == raiseHolderEpochsCommand {
-		exitListener(runRaiseHolderEpochs(os.Args[2:], os.Stdout, os.Stderr))
+		exitListener(runRaiseHolderEpochs(os.Args[2:], os.Stdout, log.Writer()))
 	}
 
 	dialOptions := slices.Clip(listenerDialOptions())
@@ -942,7 +944,7 @@ func main() {
 		mux.Handle(hook.path, checkRefusalCodes(webhookGate))
 	}
 	apiAuthConfig.requests = newListenerRequests(met)
-	rolePassStands := newRolePassGauge(met)
+	rolePassStands, roleQuestionStands := newRolePassGauge(met), newRoleQuestionGauge(met)
 	apiAuthConfig.proxyRefusals = newProxyRefusals(met)
 	apiAuthConfig.directRefusals = newDirectRefusals(met)
 	registerIssuerGauge(met, apiAuthConfig)
@@ -1059,7 +1061,7 @@ func main() {
 		line, attributes := ciCopiesLine(webhookCfg.GitHub)
 		logger.Info(line, attributes...)
 		if webhookCfg.GitHub.Bodies {
-			logger.Info(webhook.BodiesEnvVar + "=on: pull request, review and push envelopes carry a GitHub body projection (github_body), or a marker (github_body_omitted) if it does not fit")
+			logger.Info(webhook.BodiesEnvVar + "=on: pull request, review, push, issue, comment and sub-issue envelopes carry a GitHub body projection (github_body), or a marker (github_body_omitted) if it does not fit or lacks a field its readers need")
 		} else {
 			logger.Info(webhook.BodiesEnvVar + " unset: GitHub body projections are disabled")
 		}
@@ -1086,6 +1088,7 @@ func main() {
 			Bucket:      &mergestate.Bound{Client: client, Log: logger.Slog()},
 			Subscribers: mergeStateSubs,
 			Publisher:   publisher,
+			Client:      client,
 			Log:         logger.Slog(),
 		}
 		if github := webhookCfg.GitHub; github != nil && github.MergeStateForm {
@@ -1112,6 +1115,9 @@ func main() {
 			}
 			return time.Time{}
 		})}
+	if deliveryLease != nil {
+		registryOptions = append(registryOptions, store.WithSharedRenewalFailures(consumer))
+	}
 	registry := openStartStore(client, logger, grantName(edge), "interest registry", []string{bus.InterestBucket, bus.RoleClaimBucket}, cfg.NATSReplicas, func(conn *nats.Conn) (*store.Registry, error) {
 		return openExisting(awaitBuckets, func() (*store.Registry, error) {
 			return store.Open(starting, conn, registryOptions...)
@@ -1353,9 +1359,7 @@ func main() {
 		client.Connection().Close()
 		reports.leave(1)
 	}
-	durableCtx, durableCancel := context.WithTimeout(context.Background(), bus.RequestTimeout)
-	asked, unread := ensureClickHouseDurable(durableCtx, logger.Slog(), edge, cfg.HostListener, delivery.holdsConsumerGrant, client)
-	durableCancel()
+	asked, unread := ensureClickHouseDurable(context.Background(), logger.Slog(), edge, cfg.HostListener, delivery.holdsConsumerGrant, client)
 	if asked || unread {
 		client.HoldRetention()
 	}
@@ -1533,6 +1537,7 @@ func main() {
 		parts.endpoints = served
 	}
 	parts.rolePass = startRolePass(ready, os.LookupEnv, rolePassStands, apiAuthConfig.requests, logger)
+	parts.roleQuestion = startRoleQuestion(ready, os.LookupEnv, roleQuestionStands, apiAuthConfig.requests, logger)
 
 	if deliveryLease != nil {
 		deliveryLease.Start(context.Background(), receiver.receiveUp)
@@ -1658,25 +1663,26 @@ type listenerLoops struct {
 }
 
 type listenerParts struct {
-	server      *http.Server
-	profile     *http.Server
-	client      *bus.Client
-	lane        roleLane
-	rolePass    *rolePass
-	delivery    *sessionDelivery
-	relays      *sessionRelays
-	sockets     *relaySockets
-	caches      []listenerCache
-	known       *session.KnownSessions
-	stopPasses  func()
-	reports     *reportKeeper
-	records     *censusRecords
-	rewrites    *sessionRewrites
-	handovers   *roleKeepGuards
-	stopPrivate func()
-	privateDone <-chan struct{}
-	clock       clock.Clock
-	endpoints   *dispatchEndpoints
+	server       *http.Server
+	profile      *http.Server
+	client       *bus.Client
+	lane         roleLane
+	rolePass     *rolePass
+	roleQuestion *rolePass
+	delivery     *sessionDelivery
+	relays       *sessionRelays
+	sockets      *relaySockets
+	caches       []listenerCache
+	known        *session.KnownSessions
+	stopPasses   func()
+	reports      *reportKeeper
+	records      *censusRecords
+	rewrites     *sessionRewrites
+	handovers    *roleKeepGuards
+	stopPrivate  func()
+	privateDone  <-chan struct{}
+	clock        clock.Clock
+	endpoints    *dispatchEndpoints
 }
 
 const (
@@ -1721,6 +1727,7 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 		loops.stop()
 	}
 	parts.rolePass.drain()
+	parts.roleQuestion.drain()
 	parts.rewrites.stopping()
 	if parts.stopPasses != nil {
 		parts.stopPasses()
@@ -1747,6 +1754,9 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	parts.endpoints.stop(shutdownCtx)
 	if !parts.rolePass.await(shutdownCtx) {
 		logger.Warn("role sends handed over still running at shutdown")
+	}
+	if !parts.roleQuestion.await(shutdownCtx) {
+		logger.Warn("questions who holds a role still running at shutdown")
 	}
 	parts.delivery.awaitDeletes(shutdownCtx)
 	parts.delivery.drain(shutdownCtx)

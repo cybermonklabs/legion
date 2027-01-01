@@ -14,6 +14,7 @@ import { commentThreadPage } from "./comment-fixture";
 import { jump, onFakeClock, onRealTurns } from "./fake-clock";
 import { nextFrame } from "./frames";
 import { tabComesBackTo } from "./held-press";
+import { answerMyInbox } from "./network";
 import { statesOf } from "./registry-states";
 import { installResizeObserver } from "./scroll-box";
 import { answerAgentStates } from "./send-answers";
@@ -98,12 +99,12 @@ const issue: IssueDetails = {
 
 const originalApi = {
   getInbox: api.getInbox,
-  getAsksWaitingCount: api.getAsksWaitingCount,
   getCredentialPending: api.getCredentialPending,
   getIssue: api.getIssue,
   getIssueReferences: api.getIssueReferences,
   getIssueSubscribers: api.getIssueSubscribers,
   getMyAgentState: api.getMyAgentState,
+  getMyInbox: api.getMyInbox,
   getMyState: api.getMyState,
   listAgentMessages: api.listAgentMessages,
   listAgentStates: api.listAgentStates,
@@ -184,7 +185,7 @@ function renderShellAt(
     "CORE-1": { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
   });
   api.getIssue = readIssue;
-  api.getAsksWaitingCount = async () => ({ count: waiting });
+  api.getMyInbox = (query) => answerMyInbox(query, waiting);
   api.listProjects = async () => [
     {
       created_at: "2026-09-10T00:00:00Z",

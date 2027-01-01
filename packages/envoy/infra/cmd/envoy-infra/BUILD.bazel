@@ -6,10 +6,11 @@ go_library(
     importpath = "github.com/sjawhar/envoy/infra/cmd/envoy-infra",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/infra/accountgate",
         "//packages/envoy/infra/barrierread",
         "//packages/envoy/infra/buckets",
         "//packages/envoy/infra/census",
-        "//packages/envoy/infra/fanoutcmd",
+        "//packages/envoy/infra/internal/kubeclient",
         "//packages/envoy/infra/render",
         "//packages/envoy/infra/routes",
         "//packages/envoy/infra/seed",
@@ -72,6 +73,7 @@ go_test(
         },
     ])},  # keep
     deps = [
+        "//packages/envoy/infra/accountgate",
         "//packages/envoy/infra/barrierread",
         "//packages/envoy/infra/census",
         "//packages/envoy/infra/core",
@@ -84,5 +86,6 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/natslayout",
         "@com_github_stretchr_testify//require",
+        "@io_k8s_client_go//kubernetes",
     ],
 )

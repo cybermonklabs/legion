@@ -18,27 +18,25 @@ import (
 // It is Hidden where an issue that the viewer does not see holds it, by the stored head or the delivery
 // row, links it, or is named in its title or its branch. An issue that the viewer sees takes nothing
 // from that: a link of its own moves the stored issue, and the title stays. It is Held where an issue
-// that the viewer sees holds it or links it.
+// that the viewer sees holds it or links it. A link to a comment, a review or the files of it is one too.
 type PullRequestSight struct {
 	Hidden bool
 	Held   bool
 }
 
-const pullRequestIssuesSQL = `
-	with asked as (
-		select number, '://github.com/' || lower($1::text) as address from unnest($2::integer[]) as given(number)
-	)
+const (
+	gitHubItemOfLink = `substring(lower(link.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$')`
+
+	pullRequestIssuesSQL = `
 	select number, coalesce(issue_key, ''), title, upper(head_ref) from pull_request_heads
 	where number = any($2::integer[]) and lower(repo) = lower($1)
 	union
 	select number, coalesce(issue_key, ''), title, coalesce(array_to_string(attribution_branch_keys, ' '), '') from delivery_pull_requests
 	where number = any($2::integer[]) and lower(repo) = lower($1)
 	union
-	select asked.number, link.issue_key, '', '' from asked
-	join issue_external_links link
-		on lower(link.url) = any(array[
-			'https' || address || '/pull/' || number, 'https' || address || '/issues/' || number,
-			'http' || address || '/pull/' || number, 'http' || address || '/issues/' || number])`
+	select split_part(` + gitHubItemOfLink + `, '/', 4)::integer, link.issue_key, '', '' from issue_external_links link
+	where ` + gitHubItemOfLink + ` = any($3::text[])`
+)
 
 // PullRequestSights reads the PullRequestSight of numbers in repository, which is owner/name in any
 // letter case. A number that no row speaks of is not among them. It reads nothing, and answers none,
@@ -48,7 +46,13 @@ func PullRequestSights(ctx context.Context, q store.Queryer, viewer model.Viewer
 		return nil, nil
 	}
 	defer AuthTimeOf(ctx).Span()()
-	rows, err := q.Query(ctx, pullRequestIssuesSQL, repository, numbers)
+	addresses := make([]string, 0, 4*len(numbers))
+	for _, number := range numbers {
+		for _, form := range []string{"/pull/", "/issues/", ".git/pull/", ".git/issues/"} {
+			addresses = append(addresses, fmt.Sprintf("%s%s%d", strings.ToLower(repository), form, number))
+		}
+	}
+	rows, err := q.Query(ctx, pullRequestIssuesSQL, repository, numbers, addresses)
 	if err != nil {
 		return nil, fmt.Errorf("read the issues of pull requests: %w", err)
 	}

@@ -123,7 +123,6 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		}
 		var tree, stored *pmdoc.Node
 		var err error
-		stagedLinks := 0
 		switch made.from {
 		case FromStoredUpdates:
 			tree = text.held.tree
@@ -145,9 +144,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 			if latestErr == nil {
 				stored = latestTree
 			}
-			var read pmdoc.WrittenReadBack
-			tree, _, read, err = parseUploadWith(pmdoc.ParseWrittenOver, stored, *markdown)
-			stagedLinks = read.DroppedImageLinks
+			tree, _, _, err = parseUploadWith(pmdoc.ParseWrittenOver, stored, *markdown)
 		}
 		if err != nil {
 			return rebuiltDocument{}, err
@@ -182,7 +179,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		if err != nil {
 			return rebuiltDocument{}, err
 		}
-		tree, made.rendered.stagedLinks = made.rendered.tree, stagedLinks
+		tree = made.rendered.tree
 		if markdown != nil {
 			checks := checkBlockNodes(tree)
 			introduced := introducedCIChecks(checks, stored)
@@ -229,7 +226,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, s.askCatchUpOn(artifactID, err, ErrDocumentLive)
 	}
-	s.logDroppedImageLinks(artifactID, rebuilt.rendered)
+	s.logDroppedImageLinks(artifactID, rebuilt.rendered.droppedLinks)
 	report.Source = rebuilt.from
 	report.SourceVersion = latest.Number
 	report.ValidationError = validationErr.Error()
@@ -252,7 +249,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	clients, refused, waiting := len(rebuilt.text.clients), rebuilt.text.refused, rebuilt.text.waiting
 	ledger.onceCommitted(func() { s.logRebuild(artifactID, report, clients, refused, waiting) })
 	if markdown == nil || latest.holds(canonical) {
-		if err := s.refreshAnchors(ctx, tx, artifactID, tree, actor, ""); err != nil {
+		if err := s.endWithoutVersion(ctx, tx, artifactID, tree, actor, false); err != nil {
 			return RebuildReport{}, VersionResult{}, err
 		}
 		return report, VersionResult{Version: latest.Version}, nil
@@ -295,15 +292,6 @@ func (s *Service) holdRoomForRebuild(ctx context.Context, tx pgx.Tx, artifactID 
 	if open(artifactID) {
 		return roomowner.Claim{}, roomOpenHere, nil
 	}
-	live, err := processes.Live(ctx, tx)
-	if err != nil {
-		return roomowner.Claim{}, "", fmt.Errorf("%w: %v", ErrServiceUnavailable, err)
-	}
-	for _, process := range live {
-		if process.Commit != s.buildCommit {
-			return roomowner.Claim{}, roomOtherBuild, nil
-		}
-	}
 	standing, err := roomowner.Read(ctx, tx, artifactID)
 	if err != nil {
 		return roomowner.Claim{}, "", fmt.Errorf("%w: read the document's owner: %v", ErrServiceUnavailable, err)
@@ -311,11 +299,11 @@ func (s *Service) holdRoomForRebuild(ctx context.Context, tx pgx.Tx, artifactID 
 	if s.awarenessRelay.hearsRemote(artifactID) {
 		return roomowner.Claim{}, roomOpenElsewhere, nil
 	}
-	querying, cancel := s.clock.WithTimeout(ctx, s.roomQueries.answerWait())
+	querying, cancel := s.clock.WithTimeout(ctx, s.roomAnswerWait())
 	defer cancel()
 	answers, err := s.askRoomOwner(querying, standing, roombus.QueryHolds)
 	for _, answer := range answers {
-		if answer.holds || answer.hearsRemote {
+		if answer.Holds || answer.HearsRemote {
 			return roomowner.Claim{}, roomOpenElsewhere, nil
 		}
 	}
@@ -383,11 +371,9 @@ const (
 	readAgainFirst      = "Another rebuild may already have repaired the document: read it again, and ask a person whether to rebuild it only if it still does not load"
 	closeThenUpload     = "Close it in every browser, then upload again after two minutes"
 	uploadAfterAnswer   = "Upload again after two minutes"
-	uploadAfterDeploy   = "Upload again once the deploy has ended, in a few minutes"
 	readThenUpload      = "Read the document again, then upload again"
 	closeThenEdit       = "Close it in every browser, then edit again after two minutes"
 	editAfterAnswer     = "Edit again after two minutes"
-	editAfterDeploy     = "Edit again once the deploy has ended, in a few minutes"
 	readThenEdit        = "Read the document again, then edit again"
 )
 

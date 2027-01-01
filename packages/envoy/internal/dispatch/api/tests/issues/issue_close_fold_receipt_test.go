@@ -65,7 +65,6 @@ func TestTheCloseReadNamesNoRequestForAFoldAndTheRequestOfAReasonedCancellation(
 	body["reason"] = reason
 	stranger := rig.ProvenSession(t, "ses-not-the-parents-architect")
 	testserver.WantCloseError(t, stranger.Send(t, http.MethodPost, path, body), apicode.CloseCallerForbidden)
-	testserver.WantCloseError(t, rig.AsPerson(t, http.MethodPost, path, body), apicode.CloseCallerForbidden)
 	daemon := rig.Credential(t, apitest.LegionDaemonToken)
 	testserver.WantCloseError(t, daemon.Send(t, http.MethodPost, path, body), apicode.CloseCallerForbidden)
 	body["request_id"] = "not-a-uuid"

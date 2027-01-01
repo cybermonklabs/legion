@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchbody"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -460,27 +461,27 @@ func (r *statusRecorder) PutGatedSteps(_ context.Context, project string, _ []st
 	return nil
 }
 
-func (r *statusRecorder) PutStep(_ context.Context, key, _ string, _ dispatch.StepWrite) error {
+func (r *statusRecorder) PutStep(_ context.Context, key, _ string, _ report.StepWrite) error {
 	r.taken = append(r.taken, "PutStep "+key)
 	return nil
 }
-func (r *statusRecorder) PutStepRating(_ context.Context, key, _ string, _ dispatch.StepWrite, _ dispatch.PlanRating) error {
+func (r *statusRecorder) PutStepRating(_ context.Context, key, _ string, _ report.StepRatingWrite) error {
 	r.taken = append(r.taken, "PutStepRating "+key)
 	return nil
 }
-func (r *statusRecorder) PutStepExperiment(_ context.Context, key, _ string, _ dispatch.StepWrite, _ dispatch.StepExperiment) error {
+func (r *statusRecorder) PutStepExperiment(_ context.Context, key, _ string, _ report.StepExperimentWrite) error {
 	r.taken = append(r.taken, "PutStepExperiment "+key)
 	return nil
 }
-func (r *statusRecorder) PutStepCommits(_ context.Context, key, _ string, _ dispatch.StepWrite, _ dispatch.StepCommits) error {
+func (r *statusRecorder) PutStepCommits(_ context.Context, key, _ string, _ report.StepCommitsWrite) error {
 	r.taken = append(r.taken, "PutStepCommits "+key)
 	return nil
 }
-func (r *statusRecorder) PutPlan(_ context.Context, key, _ string, _ dispatch.PlanWrite) error {
+func (r *statusRecorder) PutPlan(_ context.Context, key, _ string, _ report.PlanWrite) error {
 	r.taken = append(r.taken, "PutPlan "+key)
 	return nil
 }
-func (r *statusRecorder) PutAttestation(_ context.Context, key string, _ dispatch.AttestationKey, _ dispatch.AttestationWrite) error {
+func (r *statusRecorder) PutAttestation(_ context.Context, key string, _ dispatch.AttestationKey, _ report.AttestationWrite) error {
 	r.taken = append(r.taken, "PutAttestation "+key)
 	return nil
 }

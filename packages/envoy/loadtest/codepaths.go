@@ -220,7 +220,7 @@ var subsystemRules = []subsystemRule{
 	{"goldmark (markdown)", false, hasPrefix("github.com/yuin/goldmark")},
 	{"dispatch/events (SSE stream)", false, hasPrefix(dispatchPkg + "events.")},
 	{"NATS client", false, hasPrefix("github.com/nats-io/nats.go", "github.com/nats-io/nats%2ego")},
-	{"refreshAnchors", true, hasSuffix(".refreshAnchors")},
+	{"refreshAnchors", true, hasSuffix(".refreshAnchorsOf")},
 	{"pmdoc.walkNode", true, hasSuffix("/pmdoc.walkNode")},
 	{"len16", true, hasSuffix("/pmdoc.len16", "/text.Units16")},
 	{"MarkQuote/MarkSpans", true, hasSuffix(".MarkQuote", ".MarkSpans")},

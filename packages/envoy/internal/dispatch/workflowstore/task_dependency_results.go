@@ -533,6 +533,15 @@ func (r *dependencyResultsReader) protectedTaskFinalization(ctx context.Context,
 	if err != nil || pull == nil {
 		return nil, err
 	}
+	delivery, err := r.protectedPullFinalization(ctx, workflow, pull)
+	if err != nil || delivery == nil {
+		return nil, err
+	}
+	delivery.result.TaskKey, delivery.result.Attempt = attempt.TaskKey, attempt.ID
+	return delivery, nil
+}
+
+func (r *dependencyResultsReader) protectedPullFinalization(ctx context.Context, workflow *TaskWorkflow, pull *TaskPull) (*protectedTaskDelivery, error) {
 	merge := workflow.DeliveryMerge(pull)
 	owner, repository, number, head, base := workflow.Issue, pull.Repository, pull.Number, pull.Head, pull.Base
 	if !pull.Protected {
@@ -557,14 +566,14 @@ func (r *dependencyResultsReader) protectedTaskFinalization(ctx context.Context,
 		}
 	}
 	// The newest pull_request.finalized outcome of the merge decides it, as for whole-issue
-	// admission (store.IssueBlockerDeliveryJoin): the issue's latest outcome of the pull request's
+	// admission (store.IssueBlockerDecisionJoin): the issue's latest outcome of the pull request's
 	// repository, number and merged state, the key delivery's finalized writer compares each new
 	// judgment with. A later correction that judges the merge unprotected takes the delivery back.
 	// The evidence is the outcome that gave the credit standing now: the oldest protected outcome
 	// of this exact merge that no other outcome of the key follows. A replay of the same outcome
 	// keeps it, and after a correction it is the newer protected outcome that restored the credit.
 	var evidence string
-	err = r.q.QueryRow(ctx, `
+	err := r.q.QueryRow(ctx, `
 		select credit.id::text from events credit
 		where credit.issue_key = $1 and credit.type = 'pull_request.finalized'
 			and lower(credit.payload->>'repository') = lower($2)
@@ -587,8 +596,7 @@ func (r *dependencyResultsReader) protectedTaskFinalization(ctx context.Context,
 	}
 	return &protectedTaskDelivery{
 		result: TaskDependencyResult{
-			Issue: workflow.Issue, TaskKey: attempt.TaskKey, Attempt: attempt.ID,
-			Repository: strings.ToLower(repository), Revision: merge, Evidence: evidence,
+			Issue: workflow.Issue, Repository: strings.ToLower(repository), Revision: merge, Evidence: evidence,
 		},
 		pull: number,
 		head: head,
