@@ -29,8 +29,10 @@ import (
 const taskRequestBudget = 12 * time.Second
 const taskCallIDLimit = 256
 
-// taskHoldFloor is the least time a hold gives its send, for a call that reaches the hold close to or
-// past its deadline; taskAnswerWriteBudget bounds the write that releases a hold or keeps the answer.
+// taskHoldFloor is the least time a hold stands after it is written. The send itself still ends at the
+// call's deadline; the floor keeps a hold written close to that deadline from lapsing while the send
+// returns. taskAnswerWriteBudget bounds the write that releases a hold or keeps the answer, and the
+// hold stands that much longer, so that it outlasts the write.
 const taskHoldFloor = 2 * time.Second
 const taskAnswerWriteBudget = 2 * time.Second
 
@@ -264,11 +266,16 @@ func (d *listenerDeps) sendTaskAsMessage(ctx context.Context, w http.ResponseWri
 	}
 	// Hold the task by compare-and-set before sending it: a repeat or check of the same call that reads
 	// the hold answers that the outcome is not known yet, as for an open offer, and one that wrote first
-	// makes this write fail. The hold gives the send at least taskHoldFloor, also to a call that reached
-	// it late, and lapses after that, so a call that stopped before it wrote its answer leaves the task
-	// to the next call, which sends it as a message again because the hold says ByMessage.
+	// makes this write fail. The send ends at this call's deadline, as ctx does. The hold stands until
+	// that deadline, or taskHoldFloor after this write if that is later, and then for the answer write:
+	// a hold written close to the deadline so does not lapse while the send returns. A call that stopped
+	// before it wrote its answer leaves the task to the next call once the hold lapses, and that call
+	// sends it as a message again because the hold says ByMessage.
 	claim.ByMessage = true
 	hold := claim
+	if d.beforeTaskHold != nil {
+		d.beforeTaskHold()
+	}
 	holdUntil := d.clk().Now().Add(taskHoldFloor)
 	if deadline.After(holdUntil) {
 		holdUntil = deadline
@@ -299,7 +306,9 @@ func (d *listenerDeps) sendTaskAsMessage(ctx context.Context, w http.ResponseWri
 	writeCtx, cancel := clock.WithShownTimeout(d.clk(), context.WithoutCancel(ctx), taskAnswerWriteBudget)
 	defer cancel()
 	if answer.status < http.StatusOK || answer.status >= http.StatusMultipleChoices {
-		// Nothing was sent, so release the hold: the next repeat or check tries again at once.
+		// The send failed, so end the hold: the next repeat or check sends the task again at once. Keep
+		// ByMessage: a send that failed may still have stored the message, so the task stays off the
+		// native route.
 		hold.ExpiresAt = 0
 		if _, err := writeTaskClaim(writeCtx, store, key, hold, held); err != nil {
 			logger.Warn("listener could not release a task it failed to send as a message", slog.String("task_id", taskID))

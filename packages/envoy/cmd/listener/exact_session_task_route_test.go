@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"regexp"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -106,6 +108,65 @@ func (rig taskRouteRig) callHangingUp(t *testing.T, caller ciphertoken.Caller, p
 		rig.mux.ServeHTTP(answer, request)
 		return answer
 	}, hangUp
+}
+
+// heldTaskSend stands in for the send of a task as a message. The first send waits in it until the
+// test lets it fail; a later send fails at once, so a call that should not send shows as that failure.
+type heldTaskSend struct {
+	sending chan struct{}
+	release chan struct{}
+	once    sync.Once
+	tried   atomic.Int32
+}
+
+const heldSendFailure, laterSendFailure = "test: the held send failed", "test: a later send"
+
+func holdTaskSends(t *testing.T, rig taskRouteRig) *heldTaskSend {
+	held := &heldTaskSend{sending: make(chan struct{}, 1), release: make(chan struct{})}
+	rig.deps.aroundTaskMessageSend = func(w http.ResponseWriter, _ *http.Request, _ http.Handler) {
+		if held.tried.Add(1) > 1 {
+			writeJSONError(w, http.StatusServiceUnavailable, laterSendFailure)
+			return
+		}
+		held.sending <- struct{}{}
+		<-held.release
+		writeJSONError(w, http.StatusServiceUnavailable, heldSendFailure)
+	}
+	t.Cleanup(held.fail)
+	return held
+}
+
+// fail lets the held send fail.
+func (held *heldTaskSend) fail() { held.once.Do(func() { close(held.release) }) }
+
+// requireSendFailure reads the 503 that a failed send answers, relayed to the sender.
+func requireSendFailure(t *testing.T, what string, answer *httptest.ResponseRecorder, message string) {
+	t.Helper()
+	var refusal listenerwire.APIError
+	if answer.Code != http.StatusServiceUnavailable || json.Unmarshal(answer.Body.Bytes(), &refusal) != nil || refusal.Error != message {
+		t.Fatalf("%s: HTTP %d %s, want the send's 503 %q", what, answer.Code, answer.Body, message)
+	}
+}
+
+// taskCallHex is the digest that names a sender's task call: the task id is agent-task- and the
+// digest, and the key of the call's record is the project, a dot and the digest.
+func taskCallHex(source, call string) string {
+	hash := sha256.Sum256([]byte(source + "\x00" + call))
+	return hex.EncodeToString(hash[:])
+}
+
+// readTaskRecord reads the listener's record of a task call.
+func readTaskRecord(t *testing.T, rig taskRouteRig, key string) taskClaim {
+	t.Helper()
+	store, err := rig.deps.openTaskClaims(testwait.Context(t), false)
+	if err != nil {
+		t.Fatalf("open the task store: %v", err)
+	}
+	record, _, err := readTaskClaim(testwait.Context(t), store, key)
+	if err != nil {
+		t.Fatalf("read the task record %s: %v", key, err)
+	}
+	return record
 }
 
 func taskSender(projects ...string) ciphertoken.Caller {
@@ -641,28 +702,91 @@ func TestExactSessionTaskChecksAndRepeatsTogetherSendAnExpiredOfferOnce(t *testi
 	requireTaskSends(t, "after the check that followed the raced calls", sends, 1)
 }
 
-// A send that failed releases its hold, so the sender's next call sends the task at once instead of
-// waiting for the hold to lapse.
+// A send that failed releases its hold but keeps the task on the message route, so the sender's next
+// call sends it as a message at once, instead of waiting for the hold to lapse, also once the recipient
+// takes native tasks.
 func TestExactSessionTaskSendThatFailedLetsTheNextCallSendAtOnce(t *testing.T) {
 	rig := newTaskRouteRig(t)
 	sender := taskSender("BETA")
 	recipient := rig.registerTaskRecipient(t, false, "BETA")
-	const message = "Rebuild the search index."
-	body := taskBody(sender, recipient.caller.Session, "failed-then-repeated", message)
+	const message, call = "Rebuild the search index.", "failed-then-repeated"
+	body := taskBody(sender, recipient.caller.Session, call, message)
 	sends := watchTaskSends(t, rig, recipient.caller.Session, message)
 	rig.deps.aroundTaskMessageSend = func(w http.ResponseWriter, _ *http.Request, _ http.Handler) {
 		writeJSONError(w, http.StatusServiceUnavailable, "test: the send failed")
 	}
-	failed := rig.call(t, sender, listenerwire.TaskSendPath, body)
-	var refusal listenerwire.APIError
-	if failed.Code != http.StatusServiceUnavailable || json.Unmarshal(failed.Body.Bytes(), &refusal) != nil || refusal.Error != "test: the send failed" {
-		t.Fatalf("the call whose send failed: HTTP %d %s, want the send's 503", failed.Code, failed.Body)
-	}
+	requireSendFailure(t, "the call whose send failed", rig.call(t, sender, listenerwire.TaskSendPath, body), "test: the send failed")
 	requireTaskSends(t, "after the failed send", sends, 0)
+	if record := readTaskRecord(t, rig, "BETA."+taskCallHex(sender.Session, call)); !record.ByMessage || record.ExpiresAt != 0 || record.Answer != "" {
+		t.Fatalf("the task's record after the failed send: %+v; want it marked ByMessage, with no hold and no answer", record)
+	}
 	rig.deps.aroundTaskMessageSend = nil
-	requireMessageReceipt(t, "the sender's repeat right after the failed send",
+	recipient.register(t, rig, true)
+	requireMessageReceipt(t, "the sender's repeat right after the failed send, with the recipient taking native tasks",
 		rig.call(t, sender, listenerwire.TaskSendPath, body), recipient.caller.Session)
+	select {
+	case wake := <-recipient.wakes:
+		t.Fatalf("the repeat offered task %s natively", wake)
+	default:
+	}
 	requireTaskSends(t, "after the repeat", sends, 1)
+}
+
+// A call that reaches the hold half a second before its 12-second deadline still holds the task for
+// the floor of two seconds and then for the two seconds its answer write may take, four seconds in all:
+// a check 3.9 seconds after the hold was written, past the call's deadline, answers that the outcome is
+// not known yet and sends nothing.
+func TestExactSessionTaskHoldWrittenLateStandsForItsFloor(t *testing.T) {
+	rig := newTaskRouteRig(t)
+	fake := clocktest.New(time.Now())
+	rig.deps.clock = fake
+	sender := taskSender("BETA")
+	recipient := rig.registerTaskRecipient(t, false, "BETA")
+	const message, call = "Archive the old build logs.", "held-late"
+	body := taskBody(sender, recipient.caller.Session, call, message)
+	sends := watchTaskSends(t, rig, recipient.caller.Session, message)
+	var late sync.Once
+	rig.deps.beforeTaskHold = func() { late.Do(func() { fake.Advance(11500 * time.Millisecond) }) }
+	held := holdTaskSends(t, rig)
+	first := rig.start(t, sender, listenerwire.TaskSendPath, body)
+	testwait.Receive(t, "the first call's send to start", held.sending)
+	fake.Advance(3900 * time.Millisecond)
+	requireTaskOutcome(t, "a check 3.9 s after the late hold was written",
+		testwait.Receive(t, "the check's answer", rig.start(t, sender, listenerwire.TaskSendPath+"?check=1", body)),
+		unknownTaskMessage("agent-task-"+taskCallHex(sender.Session, call)))
+	held.fail()
+	requireSendFailure(t, "the call whose send was held", testwait.Receive(t, "the first call's answer", first), heldSendFailure)
+	requireTaskSends(t, "after the check", sends, 0)
+}
+
+// While a call sends a task as a message, a repeat of the call answers at once that the outcome is not
+// known yet, also when the recipient takes native tasks by then: the repeat neither waits for the
+// sending call's answer nor offers the task natively.
+func TestExactSessionTaskHoldAnswersARepeatAtOnceWhenTheRecipientTakesNativeTasks(t *testing.T) {
+	rig := newTaskRouteRig(t)
+	// The listener clock stands still, so a repeat that waited for the sending call's answer would
+	// never answer.
+	rig.deps.clock = clocktest.New(time.Now())
+	sender := taskSender("BETA")
+	recipient := rig.registerTaskRecipient(t, false, "BETA")
+	const message, call = "Renew the signing certificate.", "repeated-while-held"
+	body := taskBody(sender, recipient.caller.Session, call, message)
+	sends := watchTaskSends(t, rig, recipient.caller.Session, message)
+	held := holdTaskSends(t, rig)
+	first := rig.start(t, sender, listenerwire.TaskSendPath, body)
+	testwait.Receive(t, "the first call's send to start", held.sending)
+	recipient.register(t, rig, true)
+	requireTaskOutcome(t, "a repeat while the first call sends, with the recipient taking native tasks",
+		testwait.Receive(t, "the repeat's answer", rig.start(t, sender, listenerwire.TaskSendPath, body)),
+		unknownTaskMessage("agent-task-"+taskCallHex(sender.Session, call)))
+	select {
+	case wake := <-recipient.wakes:
+		t.Fatalf("the repeat offered task %s natively", wake)
+	default:
+	}
+	held.fail()
+	requireSendFailure(t, "the call whose send was held", testwait.Receive(t, "the first call's answer", first), heldSendFailure)
+	requireTaskSends(t, "after the repeat", sends, 0)
 }
 
 // A task sent as a message whose answer the listener could not write is never offered natively, also
@@ -675,8 +799,7 @@ func TestExactSessionTaskSentAsAMessageIsNeverOfferedNativelyWhenItsAnswerWasLos
 	const message, call = "Reconcile the billing ledger.", "answer-lost"
 	body := taskBody(sender, recipient.caller.Session, call, message)
 	sends := watchTaskSends(t, rig, recipient.caller.Session, message)
-	hash := sha256.Sum256([]byte(sender.Session + "\x00" + call))
-	key := "BETA." + hex.EncodeToString(hash[:])
+	key := "BETA." + taskCallHex(sender.Session, call)
 	var lost taskClaim
 	rig.deps.aroundTaskMessageSend = func(w http.ResponseWriter, r *http.Request, send http.Handler) {
 		send.ServeHTTP(w, r)
