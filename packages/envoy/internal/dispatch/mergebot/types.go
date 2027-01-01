@@ -358,6 +358,10 @@ const (
 )
 
 // Staging keeps the built chain, pushes, recovery and verdict of one selected group.
+//
+// TestRecordedAt is merge_bot_stagings.tested_at as stored: the database time at which the bot
+// stored a passed or lands verdict, zero where it stored none. TestedAt is when the run passed:
+// TestRecordedAt, or EndedAt for a passing staging that an earlier build ended without it.
 type Staging struct {
 	Repo                string
 	ID                  uuid.UUID
@@ -379,6 +383,7 @@ type Staging struct {
 	EndedAt             time.Time
 	EndedMode           string
 	TestedAt            time.Time
+	TestRecordedAt      time.Time
 	RefsDeletedAt       time.Time
 	Tester              string
 
