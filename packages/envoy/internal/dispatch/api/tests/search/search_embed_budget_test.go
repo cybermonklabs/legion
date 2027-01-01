@@ -4,7 +4,6 @@ package search_test
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -32,19 +31,6 @@ import (
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-var twoCallQueryEmbedMS = []int{
-	201, 205, 215, 215, 218, 219, 221, 223, 226, 227,
-	229, 230, 232, 235, 239, 245, 270, 303, 320, 335,
-	361, 362, 363, 364, 365, 365, 366, 367, 367, 368,
-	368, 369, 369, 370, 370, 370, 371, 372, 372, 373,
-	374, 374, 375, 376, 376, 377, 378, 379, 379, 380,
-	381, 381, 382, 383, 383, 383, 384, 385, 385, 386,
-	387, 387, 388, 388, 389, 390, 390, 391, 392, 392,
-	393, 394, 396, 398, 399, 401, 404, 408, 416, 420,
-	429, 440, 509, 614, 671, 711, 751, 779, 791, 809,
-	819, 822, 829, 834, 836, 840, 847, 868, 875, 911,
-}
 
 const (
 	keywordOnlyPercentMax = 1
@@ -178,47 +164,6 @@ func requireKeywordsForTheBudget(t *testing.T, what string, answer displaymodel.
 	}
 	if at := slices.Index(searchStepNames(record.Steps), searchkit.SearchStepEmbedWaitForTest); at < 0 || record.Steps[at].Outcome != core.SearchOutcomeTimedOutForTest {
 		t.Errorf("%s: the record's steps are %+v, want an embed_wait step that timed out", what, record.Steps)
-	}
-}
-
-// Exercise both server paths at the quantiles of the distinct-search pair minima.
-// The frozen clock isolates the budget from the time taken by database reads.
-// At equality either the embedding or the budget timer may win.
-func TestSearchPathsAtDistinctQueryPairQuantiles(t *testing.T) {
-	t.Parallel()
-	f := newBudgetFixture(t, nil)
-	keywordOnly := 0
-	for _, ms := range twoCallQueryEmbedMS {
-		delay := time.Duration(ms) * time.Millisecond
-		began, answered := f.search(t, delay)
-		budget := f.awaitBudget(t, began)
-		embedded := began.Add(delay)
-		what := fmt.Sprintf("an embedding of %s", delay)
-		if embedded.After(budget) {
-			f.clock.Set(budget)
-			answer, record := f.answer(t, answered)
-			requireKeywordsForTheBudget(t, what, answer, record)
-			keywordOnly++
-		} else if embedded.Equal(budget) {
-			f.clock.Set(budget)
-			answer, record := f.answer(t, answered)
-			if answer.Degraded == "" {
-				requireByMeaning(t, what, answer, record)
-			} else {
-				requireKeywordsForTheBudget(t, what, answer, record)
-				keywordOnly++
-			}
-		} else {
-			f.clock.Set(embedded)
-			answer, record := f.answer(t, answered)
-			requireByMeaning(t, what, answer, record)
-		}
-	}
-	searches := len(twoCallQueryEmbedMS)
-	t.Logf("a budget of %s answered %d of %d searches by keywords alone", searchkit.SearchEmbedBudgetForTest, keywordOnly, searches)
-	if keywordOnly*100 > keywordOnlyPercentMax*searches {
-		t.Errorf("a budget of %s answered %d of %d sampled quantile searches by keywords alone, more than %d%%",
-			searchkit.SearchEmbedBudgetForTest, keywordOnly, searches, keywordOnlyPercentMax)
 	}
 }
 

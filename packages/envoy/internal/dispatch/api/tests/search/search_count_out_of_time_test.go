@@ -93,7 +93,7 @@ const (
 	endlessCountComments = contracts.SearchKindDepth + 20
 )
 
-func newEndlessCountWorld(t *testing.T, lists core.SearchKeywordListsForTest) endlessCountWorld {
+func newEndlessCountWorld(t *testing.T, lists searchkit.SearchKeywordListsForTest) endlessCountWorld {
 	t.Helper()
 	const nearTitle, nearSpec = "Candle core replacement", "Swap the braided cord."
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{
@@ -134,7 +134,7 @@ func (w endlessCountWorld) search(keywordsOnly bool, offset int) *httptest.Respo
 // If this test fails because it is brittle, delete it.
 func TestASearchKeepsItsPageWhereItsCountRunsOutOfTime(t *testing.T) {
 	t.Parallel()
-	for name, lists := range map[string]core.SearchKeywordListsForTest{"a list for each kind": kindLists, "one list": oneList} {
+	for name, lists := range map[string]searchkit.SearchKeywordListsForTest{"a list for each kind": kindLists, "one list": oneList} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			w := newEndlessCountWorld(t, lists)
