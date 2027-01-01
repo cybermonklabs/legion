@@ -108,7 +108,6 @@ type startupState struct {
 	documentService        *docs.Service
 	rooms                  *envoybus.Rooms
 	specForm               core.SpecForm
-	decisionStep           *docs.DecisionStep
 	serviceTokens          *oidc.VerifierSet
 	issuerHealth           issuers
 	embedder               embed.Embedder

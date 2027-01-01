@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -28,10 +27,8 @@ func (p releasePass) run(ctx context.Context, env releasePassEnv) error {
 }
 
 type releasePassEnv struct {
-	Database *store.Store
-	Build    string
-	readiness.DecisionsStepHold
-	DecisionStep         *docs.DecisionStep
+	Database             *store.Store
+	Build                string
 	ParentStatusDeps     core.Deps
 	ProjectOwnerFallback string
 	Events               *events.Broker
@@ -46,7 +43,6 @@ const (
 	personAnswersReleasePass
 	workflowStepOrderReleasePass
 	workflowTaskAttemptKeysReleasePass
-	decisionsReleasePass
 	parentStatusReleasePass
 	projectOwnersReleasePass
 	dashboardReleasePass
@@ -102,17 +98,6 @@ var releasePasses = [...]releasePass{
 		Name: readiness.PassWorkflowTaskAttemptKeysFill,
 		Run: func(ctx context.Context, env releasePassEnv) error {
 			return env.Database.FillWorkflowTaskAttemptKeys(ctx)
-		},
-	},
-	decisionsReleasePass: {
-		Name: readiness.PassDecisionsPhase1,
-		Run: func(ctx context.Context, env releasePassEnv) error {
-			return env.AroundDecisionsStep(func() error {
-				if err := env.DecisionStep.Boot(ctx); err != nil {
-					return err
-				}
-				return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassDecisionsPhase1, env.Build)
-			})()
 		},
 	},
 	parentStatusReleasePass: {

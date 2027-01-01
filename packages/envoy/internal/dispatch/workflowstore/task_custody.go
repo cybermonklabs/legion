@@ -510,8 +510,14 @@ func (w *TaskWorkflow) SelectedTaskSlot(key string) *TaskSlot {
 		return nil
 	}
 	if duty, generated := generatedTaskOf(key); generated {
+		if duty.role == generatedProduction {
+			if w.ReleaseOwner(slot) != nil {
+				return slot
+			}
+			return nil
+		}
 		source, _ := w.generatedSource(duty)
-		if source == nil || duty.role == generatedProduction && w.Plan.ProductionCheckRole == "" {
+		if source == nil {
 			return nil
 		}
 		return slot

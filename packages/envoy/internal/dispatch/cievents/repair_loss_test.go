@@ -235,6 +235,7 @@ func recoverDedicatedLoss(t *testing.T, discard, pastTheRange bool) {
 	}
 	pass(1)
 	pass(1)
+	var claims int
 	if err := pool.QueryRow(ctx, `select count(*) from ci_receipt_debts where claimed_through = 9`).Scan(&claims); err != nil || claims != covered {
 		t.Fatalf("the one read at boundary 9 claimed %d receipt debts (err=%v), want %d of its object", claims, err, covered)
 	}

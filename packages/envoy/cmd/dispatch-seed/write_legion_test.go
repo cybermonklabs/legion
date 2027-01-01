@@ -386,22 +386,14 @@ func TestSeedWritesTheLegionHistoryAtProductionsShape(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		held := map[string]int64{}
-		rows, err = database.Pool.Query(ctx, `select k.key, `+workflowstore.RunTuplesOf("k.key")+` from unnest($1::text[]) as k(key)`, worked)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var tuples int64
-		if _, err := pgx.ForEachRow(rows, []any{&key, &tuples}, func() error {
-			held[key] = tuples
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
 		outside := 0
 		for w, key := range worked {
-			if len(runs[key]) != runsPerLegionIssue || held[key] != stored[key].run || held[key] == 0 {
-				t.Errorf("%s holds %d runs of %d tuples, and its row counts %d; want %d runs", key, len(runs[key]), held[key], stored[key].run, runsPerLegionIssue)
+			revision, err := workflowstore.IssueRunsRevision(ctx, database.Pool, key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(runs[key]) != runsPerLegionIssue || revision != stored[key].run || revision == 0 {
+				t.Errorf("%s holds %d runs of %d tuples, and its row counts %d; want %d runs", key, len(runs[key]), revision, stored[key].run, runsPerLegionIssue)
 			}
 			for _, step := range runs[key] {
 				if step.Role == "checker" && step.StartedAt != nil {
@@ -409,11 +401,18 @@ func TestSeedWritesTheLegionHistoryAtProductionsShape(t *testing.T) {
 				}
 			}
 			plan, planned := plans[key]
+			var planTuples int64
+			if err := database.Pool.QueryRow(ctx, `select count(*) from workflow_tuples part
+				join workflow_tuples tuple on tuple.from_kind = part.from_kind and tuple.from_id = part.from_id
+				where part.to_kind = '`+workflowstore.KindIssue+`' and part.to_id = $1 and part.kind = '`+workflowstore.RelationPartOf+`'
+					and part.from_kind = '`+workflowstore.KindPlan+`' and part.asserted`, key).Scan(&planTuples); err != nil {
+				t.Fatal(err)
+			}
 			switch {
 			case planned != l.planned(w):
 				t.Errorf("%s holds a plan %t, and the history plans it %t", key, planned, l.planned(w))
-			case planned && (len(plan.Versions) != planVersionsPerNode || plan.Tuples != stored[key].plan):
-				t.Errorf("%s's plan holds %d versions of %d tuples, and its row counts %d; want %d versions", key, len(plan.Versions), plan.Tuples, stored[key].plan, planVersionsPerNode)
+			case planned && (len(plan.Versions) != planVersionsPerNode || planTuples != stored[key].plan):
+				t.Errorf("%s's plan holds %d versions of %d tuples, and its row counts %d; want %d versions", key, len(plan.Versions), planTuples, stored[key].plan, planVersionsPerNode)
 			}
 		}
 		if outside == 0 {

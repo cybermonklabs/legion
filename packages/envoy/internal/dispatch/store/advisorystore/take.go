@@ -280,14 +280,6 @@ func TryProjectCopies(project string) Take {
 	return take(&ProjectCopies, Tried, Transaction, project, ProjectCopiesNamespace, project)
 }
 
-func LockDecisionStep(mode Mode) Take {
-	return take(&DecisionStep, mode, Session, "", DecisionStepKey)
-}
-
-func LockDecisionRestore(mode Mode) Take {
-	return take(&DecisionRestore, mode, Session, "", DecisionRestoreKey)
-}
-
 func LockDocumentRoom(room string, mode Mode, scope Scope) Take {
 	return take(&DocumentRoom, mode, scope, room, room)
 }
