@@ -31,7 +31,8 @@ import { dashboardRepliesQuery, isDaemon } from "../../dashboard/unread-replies"
 import { threadEventsQuery } from "../../issue-threads/thread-events";
 import { useAgentText } from "../../refs/AgentName";
 import { buildIssuePath } from "../../refs/page-routes";
-import { EVENT_FRESH, standsFailed } from "../../refs/reference-target";
+import { EVENT_FRESH } from "../../refs/reference-queries";
+import { standsFailed } from "../../refs/reference-target";
 import { agentRoleWord } from "../agent-role";
 import { controlOrRow, useFirstNewRow } from "../first-new-row";
 import { PageButton } from "../PageButton";

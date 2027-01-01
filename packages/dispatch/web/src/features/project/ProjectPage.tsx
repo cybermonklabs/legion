@@ -111,21 +111,19 @@ function FinishedProjectPage({ project }: { project: string }): ReactNode {
     read.replaced &&
     read.error instanceof ApiError &&
     (read.error.status === 403 || read.error.status === 404);
-  useDocumentTitle("Finished · Dispatch", !denied && (read.replaced || page === undefined));
+  const loading = page === undefined && !read.replaced;
+  useDocumentTitle("Finished · Dispatch", loading);
   if (denied) {
     return <NotFoundPage reads={[read]} />;
   }
-  if (read.replaced) {
-    return <PageError message="Could not load this project's finished issues." reads={[read]} />;
-  }
-  if (page === undefined) {
+  if (loading) {
     return <p className={textMutedOnCanvas}>Loading project…</p>;
   }
-  const step = asked.offset < page.offset ? "previous" : "next";
+  const step = page !== undefined && asked.offset < page.offset ? "previous" : "next";
   return (
     <ProjectPageContent
       finishedPages={{
-        page,
+        page: read.replaced ? undefined : page,
         read,
         setOffset: (offset) => {
           pageChange.current = { from: document.activeElement };

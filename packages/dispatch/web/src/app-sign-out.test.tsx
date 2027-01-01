@@ -4,7 +4,7 @@ import { FRAGMENT_NAME } from "@legion/proof-editor/roots";
 import { Y } from "@legion/proof-editor/testing";
 import type { DocumentConnection } from "@legion/proof-editor/transport";
 import { turn as realTurn } from "@legion/test-fixtures/fake-clock";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { hashKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   // biome-ignore lint/style/noRestrictedImports: the bare pointer press below has no user-event form - `click` would also send the click this row proves the page has not had.
@@ -93,6 +93,7 @@ import {
   type UnsentChange,
 } from "./features/shell/sign-in-channel";
 import { DOCUMENT_PLACE, holdKeysOfALostText } from "./features/shell/typing-hold";
+import { quoteInto, quoteWaiting, useQuoteIntake } from "./features/threads/quote-reply";
 import { SEND_DEADLINE_MS, SendStoppedError } from "./features/writes/keyed-write";
 import { entryNames, readEntry } from "./features/writes/tab-storage";
 import { plainWrite, signedInLogin, writesOf } from "./features/writes/write-store";
@@ -1458,7 +1459,7 @@ test("a page that waits for its reload opens no document again, and the unconfir
     },
   };
   const { app, end, signIn } = await issueReadByAlice({ documents, reloads: false });
-  const opened = () => app.sockets.filter((socket) => socket.url.includes("/ws/doc/"));
+  const opened = () => app.sockets.sockets.filter((socket) => socket.url.includes("/ws/doc/"));
   const lose = () => act(() => opened().at(-1)?.drop());
   const keptFor = async (login: string) => (await readKeptRows(specArtifact.id, login)).length;
   try {
@@ -1681,6 +1682,41 @@ test("the references opened in the same client after a sign-out show nothing tha
     for (const read of reads) read.mockRestore();
   }
 });
+
+for (const transition of ["login replacement", "confirmed sign-out"] as const) {
+  test(`a waiting quote cannot reach the next composer after ${transition}`, async () => {
+    let login = "alice";
+    const app = renderApp({ whoAmI: async () => ({ event_head: "0", kind: "user", login }) });
+    const key = ["conversation-composer", "CORE-1"];
+    const name = hashKey(key);
+    const received: string[] = [];
+    try {
+      await screen.findByText(wholeText("Signed in as alice"));
+      quoteInto(key, ["Alice's private selection"]);
+      await act(() => app.queryClient.invalidateQueries({ queryKey: ["whoami"] }));
+      act(() => writesOf(app.queryClient).dropLogin("bob"));
+      expect(quoteWaiting(name)).toBe(true);
+
+      if (transition === "login replacement") {
+        login = "bob";
+        await act(() => app.queryClient.invalidateQueries({ queryKey: ["whoami"] }));
+        await screen.findByText(wholeText("Signed in as bob"));
+      } else {
+        act(() => writesOf(app.queryClient).dropLogin("alice"));
+      }
+
+      const next = renderHook(() => useQuoteIntake(name, (blocks) => received.push(...blocks)));
+      try {
+        act(() => quoteInto(key, ["New selection"]));
+        expect(received).toEqual(["New selection"]);
+      } finally {
+        next.unmount();
+      }
+    } finally {
+      app.teardown();
+    }
+  });
+}
 
 function keptDrafts(): string[] {
   return entryNames(window.sessionStorage, "dispatch.draft:").sort();

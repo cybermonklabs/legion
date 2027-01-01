@@ -36,6 +36,7 @@ import { firstAttemptFunction } from "./first-attempt-function";
 import { inboxReadsBeside, isInboxNumber, otherReadsOf } from "./other-reads";
 import {
   backgroundRead,
+  promote,
   type ReadContext,
   readContext,
   readingAs,
@@ -114,7 +115,7 @@ export function heldAfterSearchTimeout(query: {
     (query.state.status === "success" &&
       query.state.fetchStatus === "idle" &&
       query.state.fetchFailureReason === null &&
-      isMeaningTimeoutResult(query.state.data))
+      (isMeaningTimeoutResult(query.state.data) || isCountTimeoutResult(query.state.data)))
   );
 }
 
@@ -124,6 +125,18 @@ function isMeaningTimeoutResult(data: unknown): boolean {
     typeof data === "object" &&
     "degraded" in data &&
     data.degraded === SEARCH_DEGRADED_MEANING_TIMEOUT
+  );
+}
+
+function isCountTimeoutResult(data: unknown): boolean {
+  return (
+    data !== null &&
+    typeof data === "object" &&
+    "total_capped" in data &&
+    data.total_capped === true &&
+    "total" in data &&
+    "reachable" in data &&
+    data.total === data.reachable
   );
 }
 
@@ -158,13 +171,25 @@ interface FollowUp {
 const readContexts = new WeakMap<Query, ReadContext>();
 const unanswered = new WeakSet<Query>();
 
+function promoteWhenAPersonJoins(query: Query): void {
+  const fetch = query.fetch.bind(query);
+  query.fetch = (options, fetchOptions) => {
+    if (query.state.fetchStatus !== "idle" && readContext(false).purpose !== "background") {
+      promote(readContexts.get(query));
+    }
+    return fetch(options, fetchOptions);
+  };
+}
+
 function noteReadContext(event: QueryCacheNotifyEvent): void {
+  if (event.type === "added") promoteWhenAPersonJoins(event.query);
   if (event.type !== "updated") return;
   const { action, query } = event;
   if (action.type === "fetch") {
     const context = readContext(query.state.data === undefined);
-    const restarts = context.purpose === "background" && unanswered.has(query);
-    if (!restarts) readContexts.set(query, context);
+    if (context.purpose !== "background" || !owesAPersonsRead(query)) {
+      readContexts.set(query, context);
+    }
     unanswered.add(query);
     return;
   }
@@ -180,6 +205,11 @@ export function keepingUnanswered(query: Query | undefined, replace: () => void)
 
 export function lastReadContext(query: Query): ReadContext | undefined {
   return readContexts.get(query);
+}
+
+export function owesAPersonsRead(query: Query): boolean {
+  const last = readContexts.get(query);
+  return last !== undefined && last.purpose !== "background" && unanswered.has(query);
 }
 
 export class DispatchQueryClient extends QueryClient {
@@ -348,6 +378,7 @@ export class DispatchQueryClient extends QueryClient {
     }
     const hash = query.queryHash;
     const context = readContext(false);
+    if (context.purpose !== "background") promote(readContexts.get(query));
     let followUp = this.#followUps.get(hash);
     if (followUp === undefined) {
       const ended = running
@@ -576,6 +607,7 @@ export async function untilAnswered(client: QueryClient, queryHash: string): Pro
 export async function readAfresh(client: QueryClient, queryKey: QueryKey): Promise<boolean> {
   const query = client.getQueryCache().find({ exact: true, queryKey });
   if (query === undefined) return false;
+  promote(readContexts.get(query));
   await fetchOut(query)?.then(
     () => undefined,
     () => undefined

@@ -542,7 +542,7 @@ func TestASearchWhoseSmallReadTheServerEndedAnswers503(t *testing.T) {
 		end $$;
 		alter table public.search_text_versions_fill rename to search_text_versions_fill_held;
 		create view public.search_text_versions_fill as
-			select f.id, f.rules, f.reach, ended_words.ended_reach(f.event_id) as event_id from public.search_text_versions_fill_held f`)
+			select f.id, f.rules, f.reach, f.ends_written, ended_words.ended_reach(f.event_id) as event_id from public.search_text_versions_fill_held f`)
 	for _, path := range []string{"/api/v1/search?", "/api/v1/search/results?"} {
 		requireEnded(path+plain, &cut)
 	}
@@ -1035,7 +1035,10 @@ func searchKindsAsked(set searchkit.SearchKindsForTest) []string {
 	return asked
 }
 
-const searchReadName = "the bm25 read"
+const (
+	searchReadName = "the bm25 read"
+	searchPageName = "the page statement"
+)
 
 func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 	t.Parallel()
@@ -1225,7 +1228,7 @@ func everySearchStatementRunsInsideItsBoundedTransaction(t *testing.T, lists sea
 			}
 			seen := on.statements.Statements()
 			ran := map[string]int{}
-			readAt, countAt := -1, -1
+			readAt, countAt, pageAt := -1, -1, -1
 			opensWithTimeLeft := shape.degraded || !keywordTexts[shape.statement]
 			for at := mark; at < len(seen); at++ {
 				name, ok := texts[seen[at].Sql]
@@ -1246,20 +1249,15 @@ func everySearchStatementRunsInsideItsBoundedTransaction(t *testing.T, lists sea
 					covered[name] = true
 					coveredMu.Unlock()
 				}
-				firstAt, first, thenAt, then := readAt, searchReadName, countAt, searchCountName
-				second := counts[seen[at].Sql] != ""
-				if countsFirst[shape.read] {
-					firstAt, first, thenAt, then = countAt, searchCountName, readAt, searchReadName
-					second = reads[seen[at].Sql] != ""
-				}
 				var why string
-				switch {
-				case second:
-					why = boundLeftBetween(seen, firstAt, at, first)
-				case seen[at].Sql == shape.statement && countOf[shape.read] == "":
+				switch sql := seen[at].Sql; {
+				case sql == shape.statement:
+					pageAt = at
 					why = boundLeftBetween(seen, readAt, at, searchReadName)
-				case seen[at].Sql == shape.statement:
-					why = boundLeftBetween(seen, thenAt, at, then)
+				case reads[sql] != "" && countsFirst[shape.read]:
+					why = boundLeftBetween(seen, countAt, at, searchCountName)
+				case counts[sql] != "" && !countsFirst[shape.read]:
+					why = boundLeftBetween(seen, pageAt, at, searchPageName)
 				}
 				if why != "" {
 					t.Errorf("%s, run %d of this search: %s", name, ran[name], why)

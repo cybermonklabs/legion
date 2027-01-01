@@ -132,7 +132,7 @@ func TestAPublishToALaneTheListenerOwnsIsRefused(t *testing.T) {
 	}
 	for _, own := range bus.ListenerOwnLanes() {
 		refusal := cannot + lane
-		if own == bus.DirectSendReceiptPrefix {
+		if !strings.HasPrefix(own, bus.NotificationTopicPrefix) {
 			refusal = "topic must begin with notifications."
 		}
 		refusals[own+"example.more"] = refusal

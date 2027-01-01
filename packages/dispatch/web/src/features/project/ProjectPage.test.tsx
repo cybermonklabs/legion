@@ -34,6 +34,7 @@ import {
   projectAccessQuery,
   projectArchitectureSourcesQuery,
   projectAsksWaitingCountQuery,
+  projectPlansQuery,
   projectsQuery,
 } from "../../api/queries";
 import { APP_QUERY_DEFAULTS, DispatchQueryClient, queryRetry } from "../../api/query-client";
@@ -2646,5 +2647,171 @@ test("an upload that Dispatch refuses after the reader went to another project i
     corner.unmount();
     page.restore();
     upload.mockRestore();
+  }
+});
+
+function finishedAnswer(title: string) {
+  return Response.json({
+    items: [
+      {
+        issue: "CORE-2",
+        title,
+        plan: null,
+        plans: [],
+        attempts: 1,
+        duration_seconds: 10,
+        failures: 0,
+        fixes: 0,
+        ratings: [],
+      },
+    ],
+    limit: 1,
+    offset: 0,
+    total: 2,
+  });
+}
+
+function heldFinishedPage(
+  earlier: readonly (string | null)[] = ["Export invoices"],
+  later: string | null = "Export invoices again"
+) {
+  let reads = 0;
+  const again = Promise.withResolvers<void>();
+  const failed = () => Response.json({ code: "BAD_REQUEST" }, { status: 400 });
+  answerRequests(
+    http.get("/api/v2/projects/CORE/plans", async () => {
+      const answer = earlier[reads];
+      reads++;
+      if (answer === null) return failed();
+      if (answer !== undefined) return finishedAnswer(answer);
+      await again.promise;
+      return later === null ? failed() : finishedAnswer(later);
+    })
+  );
+  const client = new QueryClient({ defaultOptions: { queries: APP_QUERY_DEFAULTS } });
+  const page = renderPage(
+    "/projects/CORE/finished",
+    undefined,
+    "alice",
+    0,
+    [],
+    "full",
+    undefined,
+    client
+  );
+  return {
+    again,
+    gap: () => act(() => refreshQueries(client, accessSensitiveReads)),
+    reads: () => reads,
+    refresh: () =>
+      act(async () => {
+        await client.invalidateQueries({ queryKey: projectPlansQuery("CORE", 0).queryKey });
+      }),
+    restore: () => {
+      again.resolve();
+      page.restore();
+    },
+  };
+}
+
+test("after the connection is lost, an open Finished page keeps its issues and the focus on one of them until they are read again", async () => {
+  const finished = heldFinishedPage();
+  try {
+    const link = await screen.findByRole("link", { name: "CORE-2 Export invoices" });
+    act(() => link.focus());
+
+    finished.gap();
+    await waitFor(() => expect(finished.reads()).toBe(2));
+    expect(link).toBeVisible();
+    expect(link).toHaveFocus();
+
+    await act(async () => finished.again.resolve());
+    expect(await screen.findByRole("link", { name: "CORE-2 Export invoices again" })).toHaveFocus();
+  } finally {
+    finished.restore();
+  }
+});
+
+const RETRY_CASES = [
+  { press: (user: UserEvent, retry: HTMLElement) => user.click(retry), way: "a click" },
+  {
+    press: async (user: UserEvent, retry: HTMLElement) => {
+      act(() => retry.focus());
+      await user.keyboard("{Enter}");
+    },
+    way: "Enter",
+  },
+].flatMap((retry) => [
+  { ...retry, answer: "Export invoices again", outcome: "answers" },
+  { ...retry, answer: null, outcome: "fails" },
+]);
+
+async function retryAnswered(answer: string | null): Promise<void> {
+  if (answer === null) await screen.findByRole("button", { name: "Retry" });
+  else await screen.findByRole("link", { name: `CORE-2 ${answer}` });
+}
+
+test.each(
+  [
+    { earlier: [null], when: "whose first read failed" },
+    { earlier: ["Export invoices", null], when: "whose later read was refused" },
+  ].flatMap((page) => RETRY_CASES.map((retry) => ({ ...page, ...retry })))
+)(
+  "a Finished page $when keeps the project's heading and tabs, and $way on its Retry keeps the focus until the read $outcome",
+  async ({ answer, earlier, press }) => {
+    const user = userEvent.setup();
+    const finished = heldFinishedPage(earlier, answer);
+    try {
+      if (earlier.length > 1) {
+        await screen.findByRole("link", { name: "CORE-2 Export invoices" });
+        await finished.refresh();
+      }
+      const retry = await screen.findByRole("button", { name: "Retry" });
+      expect(within(screen.getByRole("tabpanel", { name: "Finished" })).getByRole("button")).toBe(
+        retry
+      );
+      await press(user, retry);
+      await waitFor(() => expect(retry).toHaveAttribute("aria-disabled", "true"));
+      expect(retry).toHaveFocus();
+
+      await act(async () => finished.again.resolve());
+      await retryAnswered(answer);
+      if (answer === null) expect(retry).toHaveFocus();
+      else expect(screen.getByRole("heading", { name: "Core" })).toHaveFocus();
+    } finally {
+      finished.restore();
+    }
+  }
+);
+
+test("after the connection is lost, an open Finished page that the reader may no longer read says that the page is not found", async () => {
+  let reads = 0;
+  answerRequests(
+    http.get("/api/v2/projects/CORE/plans", () => {
+      reads++;
+      return reads === 1
+        ? finishedAnswer("Export invoices")
+        : Response.json({ code: "PROJECT_NOT_FOUND" }, { status: 404 });
+    })
+  );
+  const client = new QueryClient({ defaultOptions: { queries: APP_QUERY_DEFAULTS } });
+  const page = renderPage(
+    "/projects/CORE/finished",
+    undefined,
+    "alice",
+    0,
+    [],
+    "full",
+    undefined,
+    client
+  );
+  try {
+    await screen.findByRole("link", { name: "CORE-2 Export invoices" });
+    act(() => refreshQueries(client, accessSensitiveReads));
+    await screen.findByRole("heading", { name: "Page not found" });
+    expect(screen.queryByRole("link", { name: /Export invoices/u })).not.toBeInTheDocument();
+    expect(screen.queryByText("Loading finished issues…")).not.toBeInTheDocument();
+  } finally {
+    page.restore();
   }
 });

@@ -12,6 +12,7 @@ import { usePageRead } from "../../api/page-error";
 import { failedRead } from "../../api/query-client";
 import type { UserState } from "../../api/types";
 import { focusableIn } from "../../components/focus-place";
+import { LoadingLine } from "../../components/LoadingLine";
 import { Timestamp } from "../../components/list/age";
 import { PageError } from "../../components/PageError";
 import { PinButton } from "../../components/PinButton";
@@ -164,7 +165,7 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
   });
 
   if (read.kind === "loading") {
-    return <p className={textMutedOnCanvas}>Loading activity…</p>;
+    return <LoadingLine>Loading activity…</LoadingLine>;
   }
   if (read.replaced) {
     return <PageError message="Could not load the activity." reads={[read]} />;
