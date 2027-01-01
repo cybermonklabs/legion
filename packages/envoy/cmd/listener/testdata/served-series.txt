@@ -1,5 +1,6 @@
 # TYPE envoy_active_interests gauge
 # TYPE envoy_active_sessions gauge
+# TYPE envoy_controller_feed_receipts_full_total counter
 # TYPE envoy_delivery_duration_seconds histogram
 # TYPE envoy_dispatch_endpoint_duration_seconds histogram
 # TYPE envoy_dispatch_endpoint_requests_total counter

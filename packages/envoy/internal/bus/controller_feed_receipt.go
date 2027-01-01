@@ -139,7 +139,15 @@ func (c *Client) ReadControllerFeedReceipt(ctx context.Context, id ControllerFee
 	return receipt, stored.Time, nil
 }
 
+// ErrControllerFeedReceiptsFull reports that the receipt store refused a new receipt at its byte or
+// message limit (DiscardNew): no retry stores it until the store has room again.
+var ErrControllerFeedReceiptsFull = errors.New("stream " + topology.ControllerFeedReceiptsStream + " is full")
+
+const maxMsgsExceeded = "maximum messages exceeded"
+
 // StoreControllerFeedReceipt records the first acceptance, keeping it when the relay retries the write.
+// A write the store refuses at its byte or message limit answers ErrControllerFeedReceiptsFull, with
+// the server's answer (error 10077) kept inside.
 func (c *Client) StoreControllerFeedReceipt(ctx context.Context, id ControllerFeedID, receipt ControllerFeedReceipt) error {
 	body, err := json.Marshal(receipt)
 	if err != nil {
@@ -151,6 +159,11 @@ func (c *Client) StoreControllerFeedReceipt(ctx context.Context, id ControllerFe
 	}
 	if _, recorded, readErr := c.ReadControllerFeedReceipt(ctx, id); readErr == nil && !recorded.IsZero() {
 		return nil
+	}
+	var refusal *nats.APIError
+	if errors.As(err, &refusal) && refusal.ErrorCode == jsStreamStoreFailed &&
+		(refusal.Description == maxBytesExceeded || refusal.Description == maxMsgsExceeded) {
+		return fmt.Errorf("%w: %w", ErrControllerFeedReceiptsFull, err)
 	}
 	return err
 }
