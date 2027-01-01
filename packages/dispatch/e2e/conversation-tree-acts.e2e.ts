@@ -852,6 +852,10 @@ test("tree-remake: Delete and Ctrl+Z open the person's own question and post aga
       { message: "the question opened again holds every field it held" }
     )
     .toEqual(before);
+  await expect(
+    rowOf(page, `ask/${again?.id}`),
+    "the page places the reply after the question it shows"
+  ).toBeVisible();
 
   await deleteThenUndo(page, rowOf(page, `comment/${reply}`));
   let replyAgain = "";
