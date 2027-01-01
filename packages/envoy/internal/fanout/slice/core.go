@@ -3,6 +3,7 @@ package slice
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -37,6 +38,7 @@ type core struct {
 	logID, mailboxID string
 	route            *route.State
 	asked            judgements
+	ahead            *unknownName
 	sessions         map[string]*session
 	front            *frontier
 
@@ -126,7 +128,7 @@ type judgements struct {
 	of map[string]route.Judgement
 }
 
-func (j judgements) Judge(asked route.Judgement) (route.Answer, []byte, error) {
+func (j judgements) Judge(asked route.Judgement) (route.Answer, route.Shown, error) {
 	j.of[asked.Session] = asked
 	return j.Visibility.Judge(asked)
 }
@@ -432,7 +434,37 @@ func (c *core) apply() {
 	c.causes()
 }
 
+// unknownName is a name to which a handover at message at leads and of which route knows no entry.
+type unknownName struct {
+	session string
+	at      uint64
+}
+
+// readAhead reads the entries behind the last handover before the next message is routed. One below the slice's
+// start can say that the chain leads nowhere, and then the mail stays with the session that handed over.
+func (c *core) readAhead() error {
+	if c.ahead == nil || c.d.History == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(c.ctx, requestTimeout)
+	defer cancel()
+	entries, err := c.d.History.At(ctx, c.ahead.session, native.FanoutBehind{LogID: c.logID, LogSeq: c.ahead.at})
+	var unread unreadNames
+	switch {
+	case errors.As(err, &unread):
+		slog.ErrorContext(c.ctx, "fanout: a handover leads to a list that cannot be read", "slice", c.cfg.Slice, "session", c.ahead.session, "log_seq", c.ahead.at, "error", err)
+	case err != nil:
+		return fmt.Errorf("slice: the lists to which the handover at message %d leads: %w", c.ahead.at, err)
+	}
+	c.route.Load(entries)
+	c.ahead = nil
+	return nil
+}
+
 func (c *core) message(m route.Message) error {
+	if err := c.readAhead(); err != nil {
+		return err
+	}
 	listed, named := strings.CutPrefix(m.Subject, native.SessionListPrefix)
 	var list StoredList
 	onList := named && c.owns(listed)
@@ -448,6 +480,9 @@ func (c *core) message(m route.Message) error {
 		return err
 	}
 	c.applied = m.Seq
+	if end, ok := c.route.End(listed, m.StoredAt); named && !ok && end != listed {
+		c.ahead = &unknownName{session: end, at: m.Seq}
+	}
 	if verdict.Forged != "" {
 		c.refusedAsForged(m, verdict.Forged)
 	}
