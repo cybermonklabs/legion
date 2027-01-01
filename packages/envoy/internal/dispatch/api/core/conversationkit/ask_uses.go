@@ -133,6 +133,11 @@ func (s askServer) Quote(
 	if err != nil {
 		return asking.Quoted{}, err
 	}
+	if written == nil && quote.MarkID != nil {
+		if err := s.Deps.Docs.RefreshPendingAnchor(ctx, before.ArtifactID, askID); err != nil {
+			return asking.Quoted{}, err
+		}
+	}
 	anchor := AnchorTheWriteLeft(ledger, askID, before)
 	quoted := asking.Quoted{Anchor: anchor, AnchorBefore: before}
 	if written != nil {
