@@ -17,10 +17,7 @@ func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated,
 	if pr.Head != member.Head {
 		return nil, []int{}, fmt.Errorf("member #%d head changed", member.Number)
 	}
-	asked := pr
-	pr.GitHubReadiness = pr.GitHubReadiness.AssumingNoConflict()
-	seen.evaluation = freeButForItsConflict(seen.evaluation, asked)
-	r, checks, err := b.readStagedMember(ctx, s, &seen, pr, member, base)
+	r, checks, err := b.readStagedMember(ctx, s, &seen, pr, member, base, true)
 	switch {
 	case err == errPeerReadPending:
 		return nil, nil, memberWait(member, fmt.Sprintf("the merge window still reads whether #%d conflicts with another pull request", member.Number), nil)
@@ -30,7 +27,7 @@ func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated,
 		wait := memberWait(member, fmt.Sprintf("member #%d issue facts are unreadable", member.Number), err)
 		wait.named = nil
 		return nil, nil, wait
-	case !r.Ready && r.Check != "" && !noConflictAtGitHub(asked) && asked.GitHubReadiness.MergeCommit == "" && !asked.GitHubReadiness.HeadShows(r.Check):
+	case !r.Ready && r.Check != "" && !noConflictAtGitHub(pr) && pr.GitHubReadiness.MergeCommit == "" && !pr.GitHubReadiness.HeadShows(r.Check):
 		return nil, nil, gitHubWait(member, factStored, fmt.Sprintf(
 			"the head of #%d does not show the required check %s, and GitHub gives no test merge that could show it", member.Number, r.Check), nil)
 	case !r.Ready && r.Reason == LeftOutFactNotRead:
@@ -71,20 +68,13 @@ func awaitsConflictResult(pr mergewindow.PullRequest) bool {
 	return !noConflictAtGitHub(pr) && pr.GitHubReadiness.Conflict != mergewindow.MergeableConflicting
 }
 
-func freeButForItsConflict(e mergewindow.Evaluation, pr mergewindow.PullRequest) mergewindow.Evaluation {
-	free := slices.ContainsFunc(e.Heads, func(h mergewindow.HeadVerdict) bool {
-		return h.Head == pr.Head && slices.ContainsFunc(h.PullRequests, func(v mergewindow.PullRequestVerdict) bool {
-			return v.Number == pr.Number && (v.AwaitsOnlyItsConflictResult() || v.Kind == mergewindow.ConflictsWithBase ||
+func windowPermitsLandingWithoutAdmission(e mergewindow.Evaluation, pr mergewindow.PullRequest) bool {
+	return slices.ContainsFunc(e.Heads, func(h mergewindow.HeadVerdict) bool {
+		return h.Head == pr.Head && !h.Kept && slices.ContainsFunc(h.PullRequests, func(v mergewindow.PullRequestVerdict) bool {
+			return v.Number == pr.Number && (v.AwaitsOnlyItsConflictResult() || v.ConflictsOnlyWithBase() ||
 				v.Kind == mergewindow.Free && !noConflictAtGitHub(pr))
 		})
 	})
-	if !free {
-		return e
-	}
-	own := func(a mergewindow.Admission) bool { return a.Number == pr.Number && a.Head == pr.Head }
-	e.Admissions = append(slices.DeleteFunc(slices.Clone(e.Admissions), own),
-		mergewindow.Admission{Number: pr.Number, Head: pr.Head, Kind: mergewindow.Free})
-	return e
 }
 
 func (l *landing) captureLandingGuard(ctx context.Context, seen *evaluated, rest []Member, prs map[int]mergewindow.PullRequest) (func(context.Context) error, error) {

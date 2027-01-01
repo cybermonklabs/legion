@@ -170,6 +170,11 @@ func (v PullRequestVerdict) AwaitsOnlyItsConflictResult() bool {
 	return v.Kind == NotJudged && !v.hasConfirmedHold() && len(v.Unread) == 1 && v.Unread[0] == conflictResultOf(v.Number)
 }
 
+// ConflictsOnlyWithBase reports whether the window judged the base conflict with every other fact read.
+func (v PullRequestVerdict) ConflictsOnlyWithBase() bool {
+	return v.Kind == ConflictsWithBase && !v.judgedNotJudged
+}
+
 func (v PullRequestVerdict) hasConfirmedHold() bool {
 	return v.Kind == Held || len(v.confirmed) > 0
 }
