@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"log/slog"
+	"sync"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -104,12 +105,12 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 				slog.Info("dispatch: agent conversation relay off: it needs NATS")
 			}
 		} else {
-			source, closeConnection, err := state.openAgentStream(natsClient)
+			source, closeConnections, err := state.openAgentStream(natsClient)
 			if err != nil {
 				slog.Error("dispatch: connect the agent conversation relay", "error", err)
 				state.exitBoot()
 			}
-			closeStream = func() { closeNATSOnExit(clock.Real(), "agent-stream", closeConnection) }
+			closeStream = func() { closeNATSOnExit(clock.Real(), "agent-stream", closeConnections) }
 			agentStream = source
 		}
 	}
@@ -132,12 +133,26 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 	return closeStream, closeNATS
 }
 
-func (state *startupState) openAgentStream(publisher *bus.Client) (source *agentstream.NATS, closeConnection func(), err error) {
-	conn, err := dialAgentStream(state.envoyConfig.Envoy.NatsURLs, state.env.lookup, state.boot.NATSCredential, state.natsTries.After(publisher))
+func (state *startupState) openAgentStream(publisher *bus.Client) (source agentstream.Source, closeConnections func(), err error) {
+	conn, err := dialAgentStream("dispatch-agent-stream", state.envoyConfig.Envoy.NatsURLs, state.env.lookup, state.boot.NATSCredential, state.natsTries.After(publisher))
 	if err != nil {
 		return nil, nil, err
 	}
-	return agentstream.NewNATS(conn), conn.Close, nil
+	first := agentstream.NewNATS(conn)
+	if len(state.boot.NativeNATSURLs) == 0 {
+		return first, conn.Close, nil
+	}
+	native, err := dialAgentStream("dispatch-agent-stream-native", state.boot.NativeNATSURLs, state.env.lookup, state.boot.NATSCredential, state.natsTries.First(), bus.WithPromptReconnect())
+	if err != nil {
+		conn.Close()
+		return nil, nil, err
+	}
+	return agentstream.NewPair(clock.Real(), first, agentstream.NewNATS(native)), func() {
+		var closing sync.WaitGroup
+		closing.Go(conn.Close)
+		closing.Go(native.Close)
+		closing.Wait()
+	}, nil
 }
 
 type outboxDial struct {
@@ -174,12 +189,12 @@ func dialOutbox(urls []string, lookup func(string) (string, bool), credential na
 	return bus.DialReplyPath(urls, inbox, observe, options...)
 }
 
-func dialAgentStream(urls []string, lookup func(string) (string, bool), credential natscred.Credential, extra ...bus.DialOption) (*natsgo.Conn, error) {
+func dialAgentStream(name string, urls []string, lookup func(string) (string, bool), credential natscred.Credential, extra ...bus.DialOption) (*natsgo.Conn, error) {
 	options, err := serverBus(credential)
 	if err != nil {
 		return nil, err
 	}
-	return bus.Dial("dispatch-agent-stream", urls, lookup, append(options, extra...)...)
+	return bus.Dial(name, urls, lookup, append(options, extra...)...)
 }
 
 func (state *startupState) connectNATS(name string, extra ...bus.ConnectOption) (*bus.Client, error) {
