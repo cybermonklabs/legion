@@ -11,8 +11,6 @@ var (
 	MergeBotDayInvalid = Condition{"merge bot day invalid"}
 	// MergeBotCommitInvalid is a target report query that does not name a full staging commit.
 	MergeBotCommitInvalid = Condition{"merge bot commit invalid"}
-	// MergesKindMissing is a read of GET /api/internal/merges that names no kind.
-	MergesKindMissing = Condition{"merges kind missing"}
 )
 
 var (

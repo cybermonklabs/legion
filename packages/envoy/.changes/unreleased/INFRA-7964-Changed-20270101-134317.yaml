@@ -1,8 +1,7 @@
 kind: Changed
 body: |-
-  merge-bot-check reads the merge bot's target reports at `GET /api/internal/merges?kind=target_reports`, with `repo` and `commit`.
+  merge-bot-check reads the merge bot's target reports at `GET /api/internal/merge-bot/target-reports`, with `repo` and `commit`.
   The answer holds every batch of the staging commit in one page: `items`, their `total` and a `next` that is null.
-  Another kind, or no kind, is refused `400 INVALID_QUERY`.
   `GET /api/v2/merge-bot/target-reports` answers `410 API_ROUTE_ENDED`, which names the internal address; no program called it.
 time: 2027-01-01T13:43:17Z
 custom:

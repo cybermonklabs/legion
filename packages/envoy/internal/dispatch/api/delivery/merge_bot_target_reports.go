@@ -19,15 +19,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// MergeBotTargetReportsQuery is the query of GET /api/internal/merges. kind names what the call
-// reads, and the merge bot's target reports are its one kind.
+// MergeBotTargetReportsQuery is the query of GET /api/internal/merge-bot/target-reports.
 type MergeBotTargetReportsQuery struct {
-	Kind   string `query:"kind" required:"true" enum:"target_reports" description:"What the call reads: target_reports, the test results and selection of the complete accepted build-service runs at a staging commit."`
 	Repo   string `query:"repo" required:"true" description:"The repository, as owner/name."`
 	Commit string `query:"commit" required:"true" description:"The staging commit, as 40 hexadecimal characters."`
 }
 
-// MergeBotTargetReportsPage is the answer of GET /api/internal/merges?kind=target_reports: each
+// MergeBotTargetReportsPage is the answer of GET /api/internal/merge-bot/target-reports: each
 // complete accepted batch of the commit, in one page.
 type MergeBotTargetReportsPage struct {
 	Items []mergebot.BuildTargetReportBatch `json:"items" nullable:"false"`
@@ -41,10 +39,6 @@ type MergeBotTargetReportsPage struct {
 // router resolves before the handler, holds the projects of before the batch read.
 func (s *Server) GetMergeBotTargetReports(w http.ResponseWriter, r *http.Request) {
 	q := core.V2Query[MergeBotTargetReportsQuery](r)
-	if q.Kind == "" {
-		core.WriteError(w, r, apicode.InvalidQuery, "kind names what the call reads: target_reports")
-		return
-	}
 	owner, name, err := checkkit.ParseSourceRepo(q.Repo)
 	if err != nil {
 		core.WriteError(w, r, apicode.InvalidRepository, fmt.Sprintf(`repo must name a repository "owner/name" (got %q)`, q.Repo))
