@@ -2,6 +2,7 @@ package mergebot_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -204,6 +205,13 @@ func TestMergeBotTestBranchChecks(t *testing.T) {
 			r.atStagingCommit(passingChecks(), mergewindow.CommitStatus{Context: "legion-verdict", State: "failure"})
 			requireRed(t, r.steps(t, 4))
 		})
+		t.Run("failed_status_of_a_pinned_check", func(t *testing.T) {
+			// The rules take ci-ok from GitHub Actions, whose check passed; a commit status of
+			// the same name failed. GitHub requires both to pass, so the group fails.
+			r := newStagingRig(t)
+			r.atStagingCommit(passingChecks(), verdictStatus, mergewindow.CommitStatus{Context: mergebot.CIOKCheck, State: "failure"})
+			requireRed(t, r.steps(t, 4))
+		})
 	})
 
 	t.Run("summary_check_failed", func(t *testing.T) {
@@ -250,6 +258,11 @@ func TestMergeBotTestBranchChecks(t *testing.T) {
 	})
 
 	t.Run("running_check_waits", func(t *testing.T) {
+		t.Run("a_pending_status_of_a_pinned_check", func(t *testing.T) {
+			r := newStagingRig(t)
+			r.atStagingCommit(passingChecks(), verdictStatus, mergewindow.CommitStatus{Context: mergebot.CIOKCheck, State: "pending"})
+			requireWaits(t, r.steps(t, 4))
+		})
 		landRig := func(t *testing.T) (*stagingRig, *landingGitHub) {
 			r := newStagingRig(t)
 			g := wireLandingGitHub(r)
@@ -298,6 +311,33 @@ func TestMergeBotTestBranchChecks(t *testing.T) {
 			r.landSteps(t, g, 3)
 			failure := landingFailure(t, r)
 			if len(g.merges()) != 0 || !strings.Contains(failure, "the required check pr-title did not end at the staging commit sha within 20m0s") {
+				t.Fatalf("merges %v, landing failure %q; want no merge and a landing that ends after both waits", g.merges(), failure)
+			}
+		})
+		t.Run("a_landing_that_cannot_read_the_checks_ends_after_both_waits", func(t *testing.T) {
+			// The staging passes; then GitHub answers each read of the checks at the staging
+			// commit with an error. The landing waits, and after both waits from the staging's
+			// pass it fails with no merge, as it does for a check that does not end.
+			r, g := landRig(t)
+			r.checksAfterThePass(t, g, nil)
+			g.mu.Lock()
+			g.checksErr = func() error {
+				if all := r.all(t); len(all) > 0 && all[len(all)-1].Verdict != "" {
+					return errors.New("check runs unreadable")
+				}
+				return nil
+			}
+			g.mu.Unlock()
+			r.landSteps(t, g, 4)
+			if s := r.first(t); s.Verdict != mergebot.StagingPassed || len(g.merges()) != 0 || !s.EndedAt.IsZero() || landingFailure(t, r) != "" {
+				t.Fatalf("staging = %+v, merges %v, failure %q; want a passed staging whose landing waits", s, g.merges(), landingFailure(t, r))
+			}
+			if _, err := r.p.Exec(t.Context(), `update merge_bot_stagings set tested_at=tested_at-interval '21 minutes' where id=$1`, r.first(t).ID); err != nil {
+				t.Fatal(err)
+			}
+			r.landSteps(t, g, 3)
+			failure := landingFailure(t, r)
+			if len(g.merges()) != 0 || !strings.Contains(failure, "could not be read within 20m0s") {
 				t.Fatalf("merges %v, landing failure %q; want no merge and a landing that ends after both waits", g.merges(), failure)
 			}
 		})
@@ -434,6 +474,45 @@ func TestMergeBotKeepsTheRunOfEachFailedCheck(t *testing.T) {
 	read = slices.Compact(read)
 	if want := []mergebot.GroupRun{{ID: 100, Attempt: 1}, {ID: 300, Attempt: 2}}; !slices.Equal(read, want) {
 		t.Fatalf("the bot read the failed tests of %v; want %v", read, want)
+	}
+}
+
+// The cause of a red staging is read from the failed jobs behind the failed checks of its list, in
+// the Actions run and attempt of each (spec R21). Another failed job of the same attempt, which no
+// listed check is, names no member: here the listed build failed in a test that no member's change
+// reaches, so the group lands, though the unlisted lint's file names a member. Where lint is
+// listed too, its file names that member, who leaves. A listed check that sums up the attempt's
+// other jobs, as ci-ok does, is no failed job of its own (mergebotgithub.RunFailuresOf), and
+// each failed job of the attempt counts.
+func TestMergeBotReadsOnlyTheFailedJobsBehindItsListedChecks(t *testing.T) {
+	build := failureEntries(failedTargets(t, true, aTest))[0]
+	build.CheckRunID, build.Name = 11, "build"
+	naming := failureEntries(stagingFile(t, "staging-failed-targets.json"))[0]
+	naming.CheckRunID, naming.Name = 12, "lint"
+	behindBuild := mergebot.RunFailures{CheckRuns: []int64{11, 12}, Jobs: []mergebot.FailedJob{build, naming}}
+	for _, row := range []struct {
+		name     string
+		list     []string
+		failures mergebot.RunFailures
+		leaves   bool
+	}{
+		{name: "an_unlisted_failed_job_names_no_member", list: []string{"build"}, failures: behindBuild},
+		{name: "a_listed_failed_job_names_its_member", list: []string{"build", "lint"}, failures: behindBuild, leaves: true},
+		{name: "a_summing_check_counts_each_failed_job", list: []string{"build"},
+			failures: mergebot.RunFailures{CheckRuns: []int64{11, 12}, Jobs: []mergebot.FailedJob{naming}}, leaves: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newStagingRig(t)
+			r.b.StagingChecks = mergebot.StagingCheckLists{stagingRepo: row.list}
+			r.atStagingCommit([]mergebot.StagingCheck{check(11, "build", otherCheckApp, "failure"), check(12, "lint", otherCheckApp, "failure")})
+			r.g.actionsRuns = func([]int64) []mergebot.GroupRun { return []mergebot.GroupRun{{ID: 100, Attempt: 1}} }
+			r.g.failures[100] = row.failures
+			s := r.steps(t, 4)
+			requireRed(t, s)
+			if (s.Verdict == mergebot.StagingLeaves) != row.leaves {
+				t.Fatalf("staging = %+v; want a member to leave: %t", s, row.leaves)
+			}
+		})
 	}
 }
 
