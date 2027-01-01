@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useCallback } from "react";
 
 import { whoAmIQuery } from "../../api/queries";
-import { useUserPreference } from "../shell/userPreference";
+import { useUserPreference } from "../../hooks/userPreference";
 
 const ON = "on";
 

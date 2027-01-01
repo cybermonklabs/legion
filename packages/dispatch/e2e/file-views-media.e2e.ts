@@ -21,33 +21,6 @@ async function focusAfterStale(page: Page): Promise<void> {
   });
 }
 
-async function holdSessionCheck(page: Page): Promise<() => Promise<void>> {
-  await page.evaluate(() => {
-    const sent = window.fetch;
-    const answered = Promise.withResolvers<void>();
-    Reflect.set(window, "answerSessionCheck", answered.resolve);
-    const holding = async (...args: Parameters<typeof window.fetch>) => {
-      const [input] = args;
-      const asked = input instanceof window.Request ? input.url : String(input);
-      if (new URL(asked, window.location.href).pathname === "/auth/whoami") await answered.promise;
-      return sent(...args);
-    };
-    window.fetch = holding as typeof window.fetch;
-  });
-  return () => page.evaluate(() => (Reflect.get(window, "answerSessionCheck") as () => void)());
-}
-
-function plays(page: Page, address: string): Promise<boolean> {
-  return page.evaluate((url) => {
-    const { promise, resolve } = Promise.withResolvers<boolean>();
-    const player = new Audio();
-    player.onloadedmetadata = () => resolve(true);
-    player.onerror = () => resolve(false);
-    player.src = url;
-    return promise;
-  }, address);
-}
-
 // SLOW(>=2s): plays identical synthetic bytes in a stock element and the uploaded file view.
 test("the stock audio element and the uploaded file play the same waveform @firefox @webkit", async ({
   browser,
@@ -588,6 +561,15 @@ for (const number of [1, 2]) {
     expect(updated.artifact.id).toBe(file.artifact.id);
     await withAlice(browser, async (page) => {
       const path = `/api/v1/artifacts/${encodeURIComponent(file.artifact.id)}/versions/${number}`;
+      await page.addInitScript(() => {
+        const revoked: string[] = [];
+        Reflect.set(window, "revokedMediaUrls", revoked);
+        const original = URL.revokeObjectURL.bind(URL);
+        URL.revokeObjectURL = (url) => {
+          revoked.push(url);
+          original(url);
+        };
+      });
       const first = page.waitForResponse((response) => new URL(response.url()).pathname === path);
       await page.goto(filePage(issue.key, file.artifact.slug));
       if (number === 1) {
@@ -607,28 +589,38 @@ for (const number of [1, 2]) {
         Reflect.set(window, "signedOutMedia", element);
       });
       const address = await audio.getAttribute("src");
-      if (address === null) throw new Error("the player had no object URL");
-      expect(await plays(page, address)).toBe(true);
-      const answerSessionCheck = await holdSessionCheck(page);
       const logout = await page.context().request.post(new URL("/auth/logout", baseUrl).href, {
         headers: { Origin: dispatch.origin },
       });
       expect(logout.status()).toBe(200);
+      // The page learns of the sign-out by whichever comes first: the reads of the focus below,
+      // which wait for the background budget, or the live socket the server closes with the
+      // session. When the socket comes first, the page signs out and does not read the media
+      // again. So the case reads the media itself, and each read of it after the sign-out that
+      // gets an answer is refused.
+      const afterSignOut: Promise<number | undefined>[] = [];
+      page.on("request", (request) => {
+        if (new URL(request.url()).pathname === path) {
+          afterSignOut.push(request.response().then((response) => response?.status()));
+        }
+      });
       expect(
         (await page.context().request.get(new URL("/auth/whoami", baseUrl).href)).status()
       ).toBe(401);
-      const reread = page.waitForResponse((response) => new URL(response.url()).pathname === path);
+      expect(await page.evaluate(async (url) => (await fetch(url)).status, path)).toBe(401);
       await focusAfterStale(page);
-      const refused = await reread;
-      expect(refused.status()).toBe(401);
-      await answerSessionCheck();
       await expect(page.locator("audio")).toHaveCount(0);
       await expect
         .poll(() =>
           page.evaluate(() => (Reflect.get(window, "signedOutMedia") as HTMLMediaElement).paused)
         )
         .toBe(true);
-      expect(await plays(page, address)).toBe(false);
+      expect(address).not.toBeNull();
+      await expect
+        .poll(() => page.evaluate(() => Reflect.get(window, "revokedMediaUrls") as string[]))
+        .toContain(address);
+      const answers = await Promise.all(afterSignOut);
+      expect(answers.filter((status) => status !== undefined && status !== 401)).toEqual([]);
     });
   });
 }

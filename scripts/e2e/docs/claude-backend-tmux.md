@@ -153,6 +153,7 @@ The Dispatch start and daemon configuration helpers come from [`lib/rig-services
 Postgres is a private cluster of the checkout's `packages/daemon/docker/legion-testpg` (with `psql`, which creates its `dispatch` database and reads the daemon's database there), its data directory in the run's work directory (`LEGION_TESTPG_DIR`) and its log the evidence's `logs/postgres.log`, on a socket in that directory alone for user `legion_e2ecc` with no password;
 and NATS is the nats-server at the version `go list -m` reads from `packages/envoy/go.mod`, built in that module from its go.mod and go.sum into the run's work directory (`lib/nats-server.sh`'s `build_nats_server`) and then started with `-p -1`, so the kernel chooses its port, which the run reads from the server's log.
 Neither is a container: a test must not publish a host port that Docker chooses.
+`prerequisites` still asks once whether a Docker daemon answers ([`choose_rig_backend`](./lib/rig-services.md#librig-servicessh)), only so that [`refuse_leftovers`](./lib/leftovers.md) lists the containers an earlier run may have left.
 `prerequisites` refuses, by name, a host where `legion-testpg check` finds no PostgreSQL server, no `en_US.UTF-8` locale, no pgvector or no pg_textsearch.
 Without `PGBIN`, `legion-testpg` looks under `/usr/lib/postgresql`, where a Legion pod has PostgreSQL.
 Elsewhere, set `PGBIN` to a PostgreSQL 18 bin directory with pgvector and pg_textsearch, such as the directory of the Bazel-fetched `//bazel/postgres:bin_postgres`.

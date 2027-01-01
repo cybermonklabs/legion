@@ -17,7 +17,7 @@ func ReadIssuesByKey(ctx context.Context, tx pgx.Tx, keys []string, moved bool) 
 		return issues, nil
 	}
 	batch := &pgx.Batch{}
-	apiissues.QueueIssuesByKeyForTest(batch, keys, moved, &issues)
+	apiissues.QueueIssuesByKeyForTest(ctx, batch, keys, moved, &issues)
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return nil, err
 	}
