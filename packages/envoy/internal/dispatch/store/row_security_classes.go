@@ -1078,6 +1078,7 @@ var RowSecurityClasses = RowSecurityList{
 	"meaning_vectors_residency":            {Class: RowSecurityServer, Holds: "the partition of a project and its graph", Requests: true},
 	"meaning_vectors_stale_sweep":          {Class: RowSecurityServer, Holds: "the item that a sweep reached"},
 	"merge_bot_groups":                     {Class: RowSecurityServer, Holds: "every pull request that a merge batch lists, up to a hundred in one row", Requests: true},
+	"merge_bot_first_readiness":            {Class: RowSecurityServer, Holds: "a pull request and its first two delivery ranks, each of which names an issue", Requests: true},
 	"merge_bot_target_report_chunks":       {Class: RowSecurityServer, Holds: "a part of the report of the tests of a merge batch", Requests: true},
 	"merge_bot_build_journal":              {Class: RowSecurityServer, Holds: "the steps of the tests of a merge batch, which lists up to a hundred pull requests", Requests: true},
 	"merge_bot_judgements":                 {Class: RowSecurityServer, Holds: "a repository"},

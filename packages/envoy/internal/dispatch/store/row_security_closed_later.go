@@ -23,6 +23,7 @@ var rowSecurityClosedLater = map[string]string{
 	"meaning_vectors":                "the search by meaning reads it. With the table closed, dispatch_meaning_owners_queued still confirms a guessed key of an item that waits for a repair",
 	"meaning_vectors_default":        "the search by meaning reads it",
 	"meaning_vectors_fill":           "the search by meaning reads it",
+	"merge_bot_first_readiness":      "the page of a pull request's first readiness reads it there",
 	"merge_bot_groups":               "the merge bot's pages read the batches there",
 	"merge_bot_queue_reads":          "the merge bot's pages read what stood in the queue there",
 	"reference_excerpt_backoff":      "a document's removal forgets its excerpts there",

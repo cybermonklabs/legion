@@ -9,7 +9,8 @@ import (
 func (row RouteRow) policy() routing.Policy {
 	return routing.Policy{
 		Caller: row.Caller, Sight: row.Sight, OwnerRules: row.OwnerRules, AdminsReach: row.AdminsReach, AccessAccountsReach: row.AccessAccountsReach, PrivacyStoresReach: row.PrivacyStoresReach,
-		Authorities: row.Authorities, Read: row.Read,
+		FullMembersOnly: row.FullMembersOnly,
+		Authorities:     row.Authorities, Read: row.Read,
 		Scope: row.Scope, ProjectOf: ProjectPathOf(row.ProjectOf, row.Pattern), SessionPath: row.SessionPath,
 		DocumentOwner: row.DocumentOwner, IDs: row.IDs, HidesRow: row.HidesRow, CallerIntrospection: row.CallerIntrospection,
 		CreatesCredential: row.CreatesCredential, CreatesCredentialStates: row.CreatesCredentialStates,
