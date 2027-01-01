@@ -75,7 +75,7 @@ func TestTheSenderAgreesWithTheInboxCount(t *testing.T) {
 				}
 			}
 			countResponse := personRequest(http.MethodGet, "/api/v2/me/asks/waiting-count", nil, login, http.StatusOK)
-			if got := apitest.DecodeBody[core.AsksWaitingCountForTest](t, countResponse).Count; got != count {
+			if got := apitest.DecodeBody[apiMoveInbox.AsksWaitingCountForTest](t, countResponse).Count; got != count {
 				t.Errorf("%s: Inbox count for %s = %d, want %d from the Inbox rows", step, login, got, count)
 			}
 			whole := apitest.DecodeBody[struct {
@@ -107,10 +107,6 @@ func TestTheSenderAgreesWithTheInboxCount(t *testing.T) {
 			}
 			if waits := want[key{askID, login}]; waits != (login == wantLogin) {
 				t.Errorf("%s: Inbox says ask %s waits on %s = %t, want %t", step, askID, login, waits, login == wantLogin)
-			}
-			waits, err := platform.AskWaitsOn(ctx, database.Pool, askID, login, now)
-			if err != nil || waits != (login == wantLogin) {
-				t.Errorf("%s: AskWaitsOn(%s, %s) = %t, %v; want %t, nil", step, askID, login, waits, err, login == wantLogin)
 			}
 		}
 		pairs, err := platform.WaitingPairs(ctx, database.Pool, people, now)
@@ -325,12 +321,9 @@ func TestTheSenderChecksAccessToAConversationFile(t *testing.T) {
 		if len(listed) != 1 || !listed[askID] {
 			t.Errorf("Bob's Inbox waits %v, want only %s", listed, askID)
 		}
-		if got, err := platform.AskWaitsOn(ctx, database.Pool, askID, "bob", now); err != nil || got != listed[askID] {
-			t.Errorf("AskWaitsOn(%s, bob) = %t, %v; want %t, nil", askID, got, err, listed[askID])
-		}
 		count := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/asks/waiting-count", nil, "bob")
 		apitest.RequirePushAnswer(t, count, http.StatusOK, "")
-		if got := apitest.DecodeBody[core.AsksWaitingCountForTest](t, count).Count; got != len(listed) {
+		if got := apitest.DecodeBody[apiMoveInbox.AsksWaitingCountForTest](t, count).Count; got != len(listed) {
 			t.Errorf("Bob's Inbox listed %v and counted %d", listed, got)
 		}
 		unified := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/inbox?shape=counts", nil, "bob")
@@ -347,8 +340,5 @@ func TestTheSenderChecksAccessToAConversationFile(t *testing.T) {
 	}
 	if pairs, err := platform.WaitingPairs(ctx, database.Pool, []string{"alice", "bob"}, now); err != nil || len(pairs) != 0 {
 		t.Errorf("waiting pairs after Bob became restricted = %+v, %v; want none", pairs, err)
-	}
-	if got, err := platform.AskWaitsOn(ctx, database.Pool, askID, "bob", now); err != nil || got {
-		t.Errorf("pre-send recheck after Bob became restricted = %t, %v; want false, nil", got, err)
 	}
 }

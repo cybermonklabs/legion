@@ -67,19 +67,17 @@ type Config struct {
 	AdmissionP0Bound        *int
 	FactScope               string
 
-	DaemonURL               string
-	OmpInvocation           string
-	OmpLaunchPrefix         []string
-	ProviderKeys            []ProviderKey
-	ModelKeyCommand         string
-	InstructionsPath        string
-	instructionsUnshaped    bool
-	PlanGuidancePath        string
-	planGuidanceUnshaped    bool
-	PrivateNameRulesFile    string
-	PrivateNameRulesNamedBy string
-	GitOrigin               workspace.GitOrigin
-	WorkerStreamPort        int
+	DaemonURL            string
+	OmpInvocation        string
+	OmpLaunchPrefix      []string
+	ProviderKeys         []ProviderKey
+	ModelKeyCommand      string
+	InstructionsPath     string
+	instructionsUnshaped bool
+	PlanGuidancePath     string
+	planGuidanceUnshaped bool
+	GitOrigin            workspace.GitOrigin
+	WorkerStreamPort     int
 
 	WorkerBootTimeout                       time.Duration
 	WorkerBootRegistrationDeadlineIntervals int
@@ -173,14 +171,16 @@ var tossedKeys = map[string]string{
 var warnedKeys = map[string]string{
 	"max_fix_attempts":           "nothing counts fix attempts any more, no CI verdict sends work back on its own (what a settlement names is told to the roles that work the issue), and the architect decides when to stop; remove max_fix_attempts from legion.yaml (dispatch://INFRA-956 R4)",
 	"review_round_cap":           "nothing counts review rounds any more, and no cap posts, notices or prompts on them: the role prompts carry what a task that keeps coming back needs, and the architect decides when to stop; remove review_round_cap from legion.yaml (INFRA-3570)",
-	"pod_update_retask_hours":    "no update round asks a worker again, since the round publishes its ask once to each role's topic rather than queueing it as a task, and the round ends at its bound whatever the roles answer; remove pod_update_retask_hours from legion.yaml, where pod_update_grace_minutes is the round's one bound (dispatch://INFRA-2981 R7)",
-	"pod_update_notice_hours":    "the controller is told of an update round that outlives its bound once that bound has passed, on no clock of its own; remove pod_update_notice_hours from legion.yaml, where pod_update_grace_minutes, measured from the round's opening, is that bound (dispatch://INFRA-2981 R6)",
+	"pod_update_retask_hours":    "no update round asks a worker anything; remove pod_update_retask_hours from legion.yaml",
+	"pod_update_notice_hours":    "no update round tells the controller that it is held; remove pod_update_notice_hours from legion.yaml",
 	"github_session_rest_budget": "legion gh no longer limits or refuses an agent session's REST calls to api.github.com for their number, since Legion sets no limit on an agent's GitHub calls; its ETag cache still revalidates each eligible read; remove github_session_rest_budget from legion.yaml",
 	"controller_only_exchange":   "under dispatch_token_broker, which a daemon with a dispatch_url needs to boot, every session trades for a Dispatch credential of its own, so a setting that gave one to the daemon-launched controller alone has nothing left to do; remove controller_only_exchange from legion.yaml",
 	"github_graphql_share":       "the daemon reads no pull request's merge state from GitHub, so no GraphQL query of it is paced; remove github_graphql_share from legion.yaml",
 	"blocker_merge_ends_wait":    "the daemon reads no blocker's pull requests from GitHub, so a blocked_by link waits for its blocker to be done; remove blocker_merge_ends_wait from legion.yaml",
+	"production_check_hours":     "a production check has no bound and no last look, so no look is held to any hours; remove production_check_hours from legion.yaml (SAMI-1)",
 	"role_prompt_files":          "Legion ignores the setting and opens no listed files. Remove role_prompt_files from legion.yaml. Put instructions in the issue's repository: .legion/roles/<role>.md, such as .legion/roles/reviewer.md.",
 	"roles":                      "Legion ignores the setting and defines no role from it. Remove roles from legion.yaml. A role comes from the issue's plan, each a plan_role block of it, and from the issue repository's role files, .legion/roles/<role>.md, each of which adds to or replaces one of Legion's roles in that repository's work or, for a name none of Legion's, defines a role of its own (INFRA-3570)",
+	"private_name_rules_file":    "the leak guard runs no private-name rules, so the daemon reads no file this key names and hands none to a launch; remove private_name_rules_file from legion.yaml",
 
 	"worker_stall_backstop_hours":   "the daemon ends no worker's turn for the time since its last step: a worker's status comes from its process, its turns and its transcript; remove worker_stall_backstop_hours from legion.yaml",
 	"controller_turn_bound_minutes": "the daemon ends no turn of the controller for its length: the controller's status comes from its process, its turns and its transcript; remove controller_turn_bound_minutes from legion.yaml",
@@ -226,7 +226,6 @@ type fileConfig struct {
 	WorkerWakesPerMinute        *int
 	OperatorTokenFile           *string
 	StateTokenFile              *string
-	PrivateNameRulesFile        *string
 	EnvoyURL                    *string
 	NatsURLs                    []string
 	EnvoyTokenFile              *string
@@ -243,7 +242,6 @@ type fileConfig struct {
 	Gates                       *Gates
 	GitHubApps                  *GitHubApps
 	Linger                      *time.Duration
-	ProductionCheckBound        *time.Duration
 	PodUpdateGrace              *time.Duration
 	GoalCheckInterval           *time.Duration
 	StalledTreeNotice           *time.Duration
@@ -277,6 +275,7 @@ type loadPurpose uint8
 const (
 	loadRuntime loadPurpose = iota
 	loadValidation
+	loadConfigCheck
 	loadLookup
 )
 
@@ -286,6 +285,11 @@ func Load(path string, env func(string) string) (Config, error) {
 
 func LoadForValidation(path string, env func(string) string) (Config, error) {
 	return load(path, env, loadValidation)
+}
+
+// LoadForConfigCheck loads the configuration with the stricter checks for legion config check.
+func LoadForConfigCheck(path string, env func(string) string) (Config, error) {
+	return load(path, env, loadConfigCheck)
 }
 
 func LoadForLookup(path string, env func(string) string) (Config, error) {
@@ -316,6 +320,9 @@ func load(path string, env func(string) string, purpose loadPurpose) (Config, er
 	}
 	cfg, err := resolve(file, env, filepath.Dir(path))
 	if err != nil {
+		return Config{}, err
+	}
+	if err := checkDefaultStepAttestations(&cfg, purpose); err != nil {
 		return Config{}, err
 	}
 	if file.PostgresDSN != nil || cfg.GitHubApps.Implement.PrivateKey != "" || cfg.GitHubApps.Review.PrivateKey != "" {
@@ -924,7 +931,12 @@ func underConfig(path, configDir string) string {
 	return filepath.Join(configDir, path)
 }
 
+const retiredRulesFileVar = "LEGION_PRIVATE_NAME_RULES_FILE"
+
 func resolve(file fileConfig, env func(string) string, configDir string) (Config, error) {
+	if env(retiredRulesFileVar) != "" {
+		file.Warnings = append(file.Warnings, retiredRulesFileVar+" in the daemon's environment changes nothing: the leak guard runs no private-name rules, so the daemon reads no file it names and hands none to a launch; remove it, and the rule file it names, from the daemon's environment")
+	}
 	cfg := Config{
 		Port:                    defaultPort,
 		Bind:                    defaultBind,
@@ -976,12 +988,6 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		return Config{}, err
 	}
 
-	if named := env(leakguard.RulesFileVar); named != "" {
-		cfg.PrivateNameRulesFile, cfg.PrivateNameRulesNamedBy = named, leakguard.RulesFileVar
-	}
-	if file.PrivateNameRulesFile != nil {
-		cfg.PrivateNameRulesFile, cfg.PrivateNameRulesNamedBy = underConfig(*file.PrivateNameRulesFile, configDir), "private_name_rules_file"
-	}
 	if err := resolveGitOrigin(file, configDir, &cfg); err != nil {
 		return Config{}, err
 	}

@@ -34,6 +34,9 @@ import (
 // first try and no send. The listener's take-over window counts from it, since an intent held behind
 // an earlier event of its owner is tried long after its creation.
 //
+// LastError is the text of the relay's last failed try, nil while none failed. In a role's intent that
+// was tried, nil means that a send began and nothing was recorded after it (rolesend.EarlierCause).
+//
 // PastBound is no column of delivery_intents: the outbox reads it from the database's clock when it
 // selects an intent, and the relay sets it where it cannot decode the intent's post, attempt or event
 // IntentMaxRetryAge after its commit. The relay decides expiry from the first-try time that its claim

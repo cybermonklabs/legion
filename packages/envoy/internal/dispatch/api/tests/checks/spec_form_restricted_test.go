@@ -9,7 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 )
@@ -26,7 +26,7 @@ func TestARestrictedMembersSpecFormNamesNoUninvitedPerson(t *testing.T) {
 	if created.Code != http.StatusCreated {
 		t.Fatalf("upload document: %d %s", created.Code, created.Body.String())
 	}
-	id := apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, created).Artifact.ID
+	id := apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, created).Artifact.ID
 	path := "/api/v1/artifacts/" + id + "/spec-form?version=1"
 	check := func(login string, want []string) {
 		t.Helper()
@@ -64,7 +64,7 @@ func TestARestrictedMembersSpecFormDoesNotRecognizeHiddenProjectKeys(t *testing.
 		apitest.FormRequirement("unknown", "Dispatch reads NOPROJ-1.")
 	created := f.Send(t, http.MethodPost, "/api/v1/issues/"+f.Issue+"/artifacts", map[string]string{"name": "references.md", "content": body}, apitest.AccessRestricted)
 	apitest.NamedPersonStatus(t, "upload references", created, http.StatusCreated)
-	id := apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, created).Artifact.ID
+	id := apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, created).Artifact.ID
 	for _, tc := range []struct {
 		login string
 		want  []string

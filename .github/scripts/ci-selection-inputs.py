@@ -7,8 +7,8 @@ Usage:
 
 shared prints each path changed between BASE and HEAD that shapes how every test builds or runs
 while no target declares it, so a change to it must select every target: the rc files used by CI,
-.bazelversion, .bazelignore, .bazeliskrc on Bazelisk, tools/bazel, WORKSPACE files, REPO.bazel, module includes,
-MODULE.bazel.lock, go.work (the Go SDK version), the workflows that run the tests and the scripts
+.bazelversion, .bazelignore, .bazeliskrc on Bazelisk, tools/bazel, WORKSPACE files, REPO.bazel, platform_mappings,
+module includes, MODULE.bazel.lock, go.work (the Go SDK version), the workflows that run the tests and the scripts
 their steps run in place of a run: block (.github/scripts/ci-steps), and the files their steps read
 outside Bazel: the setup-bazel action, the CI tool pins' reader, the platform identity, the isolated
 test Docker, the staged change base, the selector helpers and the division of main's selection into
@@ -55,6 +55,7 @@ SHARED_FILES = {
     # MODULE.bazel counts where a statement changes (module_statements), its includes whole.
     'MODULE.bazel.lock',
     'REPO.bazel',
+    'platform_mappings',
     'WORKSPACE',
     'WORKSPACE.bazel',
     'WORKSPACE.bzlmod',
@@ -69,6 +70,7 @@ SHARED_FILES = {
     '.github/scripts/ci-selection-inputs.py',
     CI_TOOLS_READER,
     '.github/scripts/main-cache-parts.py',
+    '.github/scripts/main-cache-base.sh',
     '.github/scripts/ci-larger-parts.py',
     'bazel/sh/platform-identity.sh',
     'bazel/tools/test-docker.sh',

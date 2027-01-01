@@ -19,7 +19,6 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -28,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -70,9 +70,8 @@ func (r *forcedWalkTracer) end(at int, err error) {
 	r.sent[at].ended = time.Now()
 	if err != nil {
 		r.sent[at].state = "error"
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) {
-			r.sent[at].state = pgErr.Code
+		if refused := store.ReadSQLState(err).PgError(); refused != nil {
+			r.sent[at].state = refused.Code
 		}
 	}
 }
@@ -255,8 +254,8 @@ func TestATimedOutItemRunsOnTheFirstHelper(t *testing.T) {
 			(*api.ServerDepsForTest(w.served)).Store.Pool.Reset()
 			started := time.Now()
 			response := w.searchAheadOf(t, target, row.statement)
-			if took := time.Since(started); took >= core.SearchStatementBoundForAPI {
-				t.Errorf("the search answered in %s, past its bound %s", took.Round(time.Millisecond), core.SearchStatementBoundForAPI)
+			if took := time.Since(started); took >= searchkit.SearchStatementBoundForAPI {
+				t.Errorf("the search answered in %s, past its bound %s", took.Round(time.Millisecond), searchkit.SearchStatementBoundForAPI)
 			}
 			answer := apitest.WantStatus(t, "the search ahead of "+row.statement, response, http.StatusOK).Body.String()
 			if got, want := forcedWalkResults(t, answer), forcedWalkResults(t, reference); got != want {
@@ -288,9 +287,9 @@ func TestASearchThatLosesItsTransactionToAnItemAnswersByKeywords(t *testing.T) {
 				t.Errorf("%s answered marked %q, want the keyword fallback's %s", what, degraded, contracts.SearchDegradedMeaningTimeout)
 			}
 			steps := oneSearchRecord(t, w.database, `id = $1::uuid`, apitest.SearchIDOf(t, what, response)).Steps
-			at := slices.Index(searchStepNames(steps), core.SearchStepStatementForTest)
-			if at < 0 || steps[at].Outcome != core.SearchOutcomeFailed {
-				t.Errorf("%s records the steps %+v, want its statement %s, since no bound ended it", what, steps, core.SearchOutcomeFailed)
+			at := slices.Index(searchStepNames(steps), searchkit.SearchStepStatementForTest)
+			if at < 0 || steps[at].Outcome != searchkit.SearchOutcomeFailed {
+				t.Errorf("%s records the steps %+v, want its statement %s, since no bound ended it", what, steps, searchkit.SearchOutcomeFailed)
 			}
 		}
 	}
@@ -300,11 +299,11 @@ func TestASearchThatLosesItsTransactionToAnItemAnswersByKeywords(t *testing.T) {
 // Where nothing answers it, it is a failure and no timeout: no bound ended it.
 func TestALostTransactionIsAFailureThatKeywordsAnswer(t *testing.T) {
 	t.Parallel()
-	lost := fmt.Errorf("a meaning item: %w", core.NewLostMeaningTransactionForTest(core.LostMeaningTransactionFieldsForTest{Err: errors.New("the connection is closed")}))
-	if !core.AnswersByKeywordsForTest(t.Context(), lost) {
+	lost := fmt.Errorf("a meaning item: %w", searchkit.NewLostMeaningTransactionForTest(searchkit.LostMeaningTransactionFieldsForTest{Err: errors.New("the connection is closed")}))
+	if !searchkit.AnswersByKeywordsForTest(t.Context(), lost) {
 		t.Error("the keyword fallback does not answer a search that lost its transaction")
 	}
-	if outcome := core.SearchOutcomeForTest(t.Context(), core.SearchFailed(t.Context(), lost)); outcome != core.SearchOutcomeFailed {
+	if outcome := searchkit.SearchOutcomeForTest(t.Context(), searchkit.SearchFailed(t.Context(), lost)); outcome != searchkit.SearchOutcomeFailed {
 		t.Errorf("a search that lost its transaction is recorded %s, want failed", outcome)
 	}
 }
@@ -342,11 +341,11 @@ func TestAColdGraphsWalkEndsAtItsShare(t *testing.T) {
 		forget(t, w, "HOME")
 		(*api.ServerDepsForTest(w.served)).Clock = clocktest.New(time.Now())
 		w.served.MeaningQueueHelpers = 1
-		w.served.MeaningColdBudget = core.MeaningArmsLockWaitForTest / 2
+		w.served.MeaningColdBudget = searchkit.MeaningArmsLockWaitForTest / 2
 		answer := apitest.WantStatus(t, "the search whose cold walk waits in its parse",
 			w.searchAheadOf(t, target, forcedWalkAlterEmbeddings), http.StatusOK).Body.String()
 		home, degraded, cause := marked(t, w, answer)
-		if home || !strings.Contains(answer, `"SIDE-`) || degraded != contracts.SearchDegradedMeaningPartial || cause != core.SearchCauseGraphCold {
+		if home || !strings.Contains(answer, `"SIDE-`) || degraded != contracts.SearchDegradedMeaningPartial || cause != searchkit.SearchCauseGraphCold {
 			t.Errorf("the search whose cold walk ended in its parse answered HOME's issues %t and SIDE's %t, marked %q with cause %q, want SIDE's alone, meaning_partial and graph_cold",
 				home, strings.Contains(answer, `"SIDE-`), degraded, cause)
 		}
@@ -394,7 +393,7 @@ func TestAColdGraphsWalkEndsAtItsShare(t *testing.T) {
 			took := time.Since(started)
 			home, degraded, cause := marked(t, w, answer)
 			check := func(tb testing.TB) {
-				if home || degraded != contracts.SearchDegradedMeaningPartial || cause != core.SearchCauseGraphCold {
+				if home || degraded != contracts.SearchDegradedMeaningPartial || cause != searchkit.SearchCauseGraphCold {
 					tb.Errorf("the search answered HOME's issues %t marked %q with cause %q, want none, meaning_partial and graph_cold", home, degraded, cause)
 				}
 				mu.Lock()
@@ -412,8 +411,8 @@ func TestAColdGraphsWalkEndsAtItsShare(t *testing.T) {
 				return
 			}
 			check(t)
-			if took >= core.SearchStatementBoundForAPI {
-				t.Errorf("the search answered in %s, past its bound %s", took.Round(time.Millisecond), core.SearchStatementBoundForAPI)
+			if took >= searchkit.SearchStatementBoundForAPI {
+				t.Errorf("the search answered in %s, past its bound %s", took.Round(time.Millisecond), searchkit.SearchStatementBoundForAPI)
 			}
 		})
 	}
@@ -466,7 +465,7 @@ func TestAColdGraphsWalkEndsAtItsShare(t *testing.T) {
 				second := len(colds) == 2
 				mu.Unlock()
 				if second {
-					fake.Advance(core.MeaningColdBudgetForTest + time.Nanosecond)
+					fake.Advance(searchkit.MeaningColdBudgetForTest + time.Nanosecond)
 				}
 				return nil
 			}
@@ -489,13 +488,13 @@ func TestAColdGraphsWalkEndsAtItsShare(t *testing.T) {
 					tb.Fatalf("decode the search: %v", err)
 				}
 				record := oneSearchRecord(t, w.database, "id = $1::uuid", response.SearchID)
-				at := slices.IndexFunc(record.Steps, func(step core.SearchStep) bool { return step.Name == core.SearchStepColdDroppedForTest })
-				var dropped *core.SearchColdDropsForTest
+				at := slices.IndexFunc(record.Steps, func(step searchkit.SearchStep) bool { return step.Name == searchkit.SearchStepColdDroppedForTest })
+				var dropped *searchkit.SearchColdDropsForTest
 				if at >= 0 {
 					dropped = record.Steps[at].Dropped
 				}
 				if dropped == nil || dropped.Count != 1 || !slices.Equal(dropped.Sample, [][2]string{{"issue", second}}) ||
-					degraded != contracts.SearchDegradedMeaningPartial || cause != core.SearchCauseGraphCold {
+					degraded != contracts.SearchDegradedMeaningPartial || cause != searchkit.SearchCauseGraphCold {
 					tb.Errorf("past the cold budget %s's record names drops %+v, marked %q with cause %q, want one issue/%s drop, meaning_partial and graph_cold", second, dropped, degraded, cause, second)
 				}
 				if slices.ContainsFunc(response.Results, func(result struct {

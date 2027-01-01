@@ -2654,11 +2654,20 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "The dev OIDC issuer's --token receives AUDIENCE=PRINCIPAL=TOKEN_FILE. dispatch-identity.sh's dispatch_identity_audience, dispatch_identity_principal and dispatch_identity_start's token_file supply an audience, a service-account name and the output token-file path. start_process in rig.sh runs these command words.",
+        why: "The dev OIDC issuer's --token receives AUDIENCE=PRINCIPAL=TOKEN_FILE. dispatch-identity.sh's dispatch_identity_audience, dispatch_identity_principal and dispatch_identity_start's token_file supply an audience, a service-account name and the output token-file path. dispatch-delivery-intents.sh gives dispatch_identity_start three more in that form, for the listener, Dispatch and the role service at NATS. start_process in rig.sh runs these command words.",
         refused: [
           'scripts/e2e/envoy-session-delivery.sh:1150: isolated_exec "${dispatch_identity_audience}=${dispatch_identity_principal}=${identity_token_file}": a setting whose name is a variable, known only at run time',
-          'scripts/e2e/lib/dispatch-identity.sh:37: start_process "$dispatch_identity_audience=$dispatch_identity_principal=$token_file": a setting whose name is a variable, known only at run time',
-          'scripts/e2e/lib/rig.sh:438: "$@": an array whose words come at run time, from "$dispatch_identity_audience=$dispatch_identity_principal=$token_file"',
+          ...[
+            "$dispatch_identity_principal=$work/dispatch-nats-token",
+            "$listener_account=$work/listener-nats-token",
+            "$role_service_account=$work/role-service-nats-token",
+          ].map(
+            (token) =>
+              `scripts/e2e/dispatch-delivery-intents.sh:325: dispatch_identity_start "$nats_audience=${token}": a setting whose name is a variable, known only at run time`
+          ),
+          'scripts/e2e/lib/dispatch-identity.sh:18: start_process "$dispatch_identity_audience=$dispatch_identity_principal=$token_file": a setting whose name is a variable, known only at run time',
+          'scripts/e2e/lib/dispatch-identity.sh:18: "$@": an array whose words come at run time, from "$nats_audience=$dispatch_identity_principal=$work/dispatch-nats-token" "$nats_audience=$listener_account=$work/listener-nats-token" "$nats_audience=$role_service_account=$work/role-service-nats-token"',
+          'scripts/e2e/lib/rig.sh:299: "$@": an array whose words come at run time, from "$dispatch_identity_audience=$dispatch_identity_principal=$token_file" "$nats_audience=$dispatch_identity_principal=$work/dispatch-nats-token" "$nats_audience=$listener_account=$work/listener-nats-token" "$nats_audience=$role_service_account=$work/role-service-nats-token"',
         ],
       },
       {
@@ -2692,26 +2701,15 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "push_env's unread words join the name LEGION_PRIVATE_NAME_RULES_FILE, held in rules_var, to one of three rule-file paths; the seven case-arm writes and the plain write give no credential.",
-        refused: [
-          ...[430, 431, 432, 433, 434, 435, 436, 437, 438].map(
-            (line) =>
-              "scripts/e2e/leak-guard-image-probe.sh:" +
-              line +
-              ': "${push_env[@]}": an array whose words come at run time, from "$rules_var=$rule_file" "$rules_var=$missing_rule_file" "$rules_var=$unparseable_rule_file"'
-          ),
-        ],
-      },
-      {
         why: "jj --named receives BRANCH=@-: a bookmark name and a revision, not a credential.",
         refused: [
-          ...[434, 438].map(
+          ...[297, 301].map(
             (line) =>
               "scripts/e2e/leak-guard-image-probe.sh:" +
               line +
               ': env "$4=@-": a setting whose name is a variable, known only at run time'
           ),
-          'scripts/e2e/leak-guard-image-probe.sh:460: jj "$3=@-": a setting whose name is a variable, known only at run time',
+          'scripts/e2e/leak-guard-image-probe.sh:318: jj "$3=@-": a setting whose name is a variable, known only at run time',
         ],
       },
       {

@@ -2,19 +2,23 @@ package core
 
 import (
 	"net/http"
-	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type ServerLiveState struct {
 	LiveSockets         LiveSocketSet       `json:"-" dispatch:"private"`
+	SocketHandlers      duty.Work           `json:"-" dispatch:"private"`
+	Subscriptions       duty.Work           `json:"-" dispatch:"private"`
+	AgentSubscriptions  duty.Work           `json:"-" dispatch:"private"`
+	AgentInterrupts     duty.Work           `json:"-" dispatch:"private"`
 	UpgradedLiveSockets atomic.Int64        `json:"-" dispatch:"private"`
 	SocketAccess        store.AccessChanges `json:"-" dispatch:"private"`
 	AccessWake          <-chan struct{}     `json:"-" dispatch:"private"`
-	SocketAccessRefresh sync.WaitGroup      `json:"-" dispatch:"private"`
+	SocketAccessRefresh duty.Work           `json:"-" dispatch:"private"`
 	LiveKinds           map[string]LiveKind `json:"-" dispatch:"private"`
 
 	NatsExit NatsExitWait `json:"-" dispatch:"private"`

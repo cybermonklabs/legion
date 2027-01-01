@@ -38,6 +38,23 @@ It is generated from `envoy-dispatch settings`, whose rows are declared in
 `packages/envoy/cmd/dispatch/settings_<feature>.go`.
 For a separate release step with `DISPATCH_MIGRATE_STEP=on`, follow [Migrations](#migrations).
 
+To enable reranking for full searches of the present, set `DISPATCH_RERANKER=azure` with
+`DISPATCH_AZURE_RERANK_ENDPOINT` and `DISPATCH_AZURE_RERANK_DEPLOYMENT` for the separate reranking
+account. Use the existing federated Azure sign-in; the embedding key cannot authenticate the
+reranker. Set `DISPATCH_RERANK_TIMEOUT` to the measured latency budget. The server then reranks only
+a full search whose request asks for it ([Search](/legion/dispatch/server/search/#ranking-and-paging)),
+and every full search with `DISPATCH_RERANK_EVERY_SEARCH=on`, but never a search whose every word is
+a key such as `SAIL-1` of a project its caller can read, or a search of a bare run ID, one number of
+10 or more digits with no kind named. It can reorder the first 50 hits, but keeps
+the fused order if the reranker fails or misses the deadline. Each page makes its own reranker call,
+so when one call fails or orders the hits otherwise, an item can appear on two pages or on none.
+
+To turn reranking off, remove all of its settings: `DISPATCH_RERANKER`,
+`DISPATCH_AZURE_RERANK_ENDPOINT`, `DISPATCH_AZURE_RERANK_DEPLOYMENT`, `DISPATCH_RERANK_TIMEOUT` and
+`DISPATCH_RERANK_EVERY_SEARCH`.
+Dispatch refuses to start with a part of the set. Remove the Azure sign-in too when nothing else
+reads it, because Dispatch also refuses a sign-in that has no reader.
+
 To rotate the shared agent token without locking agents out, set `DISPATCH_AGENT_TOKEN` to the
 new value followed by the old one, separated by a space, until every agent has moved, then set
 the new value alone.
@@ -96,6 +113,29 @@ The two audit drills, `audit-drill` and `audit-drill-control`, keep the delete o
 From then on the topology Job still makes the redelivery bucket, but no program's start makes a missing notification stream, whichever step an error names.
 So the hub must hold every store that a running program needs before you turn the setting on.
 The [hub guide](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/nats-hub.md#the-auth-service) says how to make such a store later ("The stores that the Job does not make").
+
+`DISPATCH_ROLE_DELIVERY` says how Dispatch sends a comment, a message or an event to a role: `listener`, the default, through the Envoy listener and the notification stream, or `service`, through Envoy's role service.
+At `service` Dispatch needs a running role service, and `ENVOY_MACHINE_ID` as the broker's `dispatch/<machine id>` entry writes it, with no dot in it: the outbox takes an id with a dot, the role service does not.
+Without the id, with a dot in it, or with `DISPATCH_NATS_DISABLED=1`, the server, `config check` and `migrate` stop and name the setting.
+Give each process of the server the same value: the one with the `worker` role sends, and the one with the `api` role takes the replies and records whom they came from.
+Update the listeners first: each one that the role service hands messages to needs the release of this Dispatch or a later one. An earlier listener can hand a kept message to a role's holder twice.
+While nobody serves, messages to roles wait, and they go out once the role service answers. None goes to the listener instead.
+A comment, a direct message or an event that is too large for one message arrives without its text at either value, and the agent reads the item in Dispatch.
+An agent that was away can read a message that the role service kept, give the role up and only then reply. Dispatch refuses that reply with 403, since nothing tells it who took the message; the agent can comment on the issue. At `listener` the reply is taken.
+While the role service keeps a mention, an agent that holds both the mentioned role and the issue's role sees the comment twice, once for each role.
+The role service takes no message for a role until its stores hold the record that says who serves that role (`packages/envoy/cmd/role-service/README.md`, "Which side serves a role").
+Meanwhile Dispatch logs a warning, `dispatch outbox: role sends wait`.
+It logs an error, `dispatch outbox: role sends are not taken`, when somebody has to act. Its `reason` says why:
+
+- `right_refused`: NATS refuses the request or the subscription for its answer. The auth service has no entry for `machine_id`, or its release gives no such right.
+- `forbidden_caller`: the role service does not accept what Dispatch states about itself, so the two run releases that do not match.
+- `topic_not_in_project`: Dispatch's rights do not cover the role's project.
+- `outage`: a message has waited since `since`, at least five minutes, and the role service has taken no message in that time.
+
+Dispatch writes each of these lines once a minute at most.
+`count` is how many sends the line stands for: its own, and those since the line before it with the same reason. Sends that no later line follows are not counted anywhere.
+To go back, set `listener`: the waiting messages then go out that way.
+After that, the comment on an undelivered event that Dispatch first sent at `service` can say that the event did not arrive when it did: at `listener` Dispatch does not count a `service` try whose answer it lost.
 
 People sign in through a Cognito sign-in pool or with Google directly by default, and Dispatch
 names each person by their lowercase email. `DISPATCH_IDENTITY=iap` names people from the
@@ -618,7 +658,8 @@ does not check the release prerequisites again, and the file store does not deci
 
 ### The outbox's inbox and readiness
 
-NATS decides readiness only through the outbox's reply path: the outbox's own connection, its inbox and
+NATS decides readiness only through the outbox's reply path and, at `DISPATCH_ROLE_DELIVERY=service`,
+through the role service's answers (below). The reply path is the outbox's own connection, its inbox and
 the subscription under that inbox that hears the stream's answers, which Dispatch's grant for
 `ENVOY_MACHINE_ID` admits. With that setting unset, the inbox is under `_INBOX.`, which the grant
 admits too, and the outbox sends no fast batch. `/readyz` reads the reply path's state directly, with
@@ -652,6 +693,12 @@ outbox's inbox: a server started during the outage has sent no subscription, so 
 returns and it sends one, and from then on that rule decides.
 For `gcp:Dispatch` at one replica or with `replaceUnderHold`, and a single-task `aws:Dispatch` on a tailnet, the old process stops before the new one starts, so no check can keep the earlier release serving: the NATS server must grant the outbox's inbox before a release that uses it rolls out.
 
+At `DISPATCH_ROLE_DELIVERY=service`, `/readyz` of a process with the `worker` role also answers `503`, with `role_service_replies` in `missing`, while NATS has not yet admitted the subscription that the role service's answers arrive on, or refuses it.
+The process waits up to five seconds for that answer at its start.
+Before the process first reaches NATS it has asked for no subscription, so `/readyz` does not name it, and the server serves.
+Once NATS has admitted the subscription, `/readyz` does not name it again: a right that goes away later takes no server out.
+Whenever NATS refuses it, Dispatch logs the error `dispatch: NATS access is missing` once a minute, with `role_service_replies` in `access` and NATS's words in `error`.
+
 ### Dependencies and build
 
 Use `GET /healthz` for dependency and build diagnostics. Before a step-on server opens
@@ -660,7 +707,7 @@ fields below; `/readyz` says why. After that, `/healthz` answers `200` when Post
 the outbox's reply path is ready, as `/readyz` reads it:
 
 ```json
-{"ok":true,"db":true,"nats":null,"outbox_nats":null,"outbox_inbox":null,"outbox_inbox_refused":null,"outbox_one_at_a_time":null,"missing_streams":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":20261221120305,"outbox_publisher":false,"idempotency_keys":true}
+{"ok":true,"db":true,"nats":null,"outbox_nats":null,"outbox_inbox":null,"outbox_inbox_refused":null,"outbox_one_at_a_time":null,"missing_streams":null,"role_delivery":"listener","role_service_replies":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":20261221120305,"outbox_publisher":false,"idempotency_keys":true}
 ```
 
 - `ok` is whether this server can serve requests: `db` is true and the outbox's reply path is
@@ -694,6 +741,10 @@ the outbox's reply path is ready, as `/readyz` reads it:
 - `outbox_one_at_a_time` is `true` while the outbox sends one publish at a time, with no fast batch, by
   its own settings: `ENVOY_MACHINE_ID` is unset, or `DISPATCH_OUTBOX_LANE_WINDOW` is `1` or `2`. It is `null`
   when NATS is turned off.
+- `role_delivery` is the value of `DISPATCH_ROLE_DELIVERY`, in every role.
+- `role_service_replies` is whether NATS admits the subscription that the role service's answers arrive on: `not_connected`, `pending`, `confirmed` or `refused`.
+  It is `null` in a process that asks the role service nothing: at `listener`, without the `worker` role, or with NATS turned off.
+  It never decides `ok` or the status.
 - `files` is whether the file store's bucket (`DISPATCH_FILE_STORE_BUCKET`) answered within two
   seconds, or `null` when no bucket is set. It never decides `ok` or the status: a bucket that
   stops answering is `200` with `files: false`, so an outage of the bucket fails uploads and
@@ -772,11 +823,11 @@ text is cut, and ends with `… (cut from <n> bytes)`.
 
 A failed write of the record logs at ERROR and leaves the preceding attempt in `github`.
 
-The delivery intake also reads GitHub, for each webhook event, and has no entry of its own: look
-at `delivery_reconcile`, which checks the same App's access and does the work of the events that
-[the intake kept for it](/legion/dispatch/server/background-loops/#the-github-intake).
-A server without an App key does that work too, but its `delivery_reconcile` stays `off`: there, a
-failed read is only in the ERROR line `dispatch delivery: replay owed deliveries`.
+The delivery intake has no entry of its own.
+With a GitHub App, `delivery_reconcile` checks its access and does the work of the events [the intake kept for it](/legion/dispatch/server/background-loops/#the-github-intake).
+A worker with NATS and a database but no GitHub reader still stores pull request events and replays any pull request events it kept.
+Without the App, the reconcile pass records no GitHub read attempt.
+A failed read by a worker using the broker reader appears in the ERROR line `dispatch delivery: replay owed deliveries`.
 
 An attempt is one pass of a loop, on the server that holds the loop's lease. It is recorded when
 the pass ends, in place of the attempt before it. A pass records nothing when it sent GitHub
@@ -874,9 +925,11 @@ No deployment configuration in this repository scrapes it.
 `envoy_dispatch_outbox_publish_failures_total` counts each destination of an event publish that
 was not reached, labelled `reason`. `denied` is a publish NATS refused under the server's own
 grant, `refused` one NATS refuses however often it is retried,
-`unanswered` a forward NATS took whose stored copy the stream did not acknowledge - which is the
-whole of a forward's answer, for every holder alike - and `failed` any other failure. A denied
-publish also logs at ERROR, naming the subject: `dispatch outbox: publish event` for an event, and
+`unanswered` a forward NATS took whose stored copy the stream did not acknowledge (which is the
+whole of a forward's answer, for every holder alike), `role_service` a copy that the role service
+did not take, which waits and logs at INFO (`dispatch outbox: event waits for the role service`),
+and `failed` any other failure. A denied publish also logs at ERROR, naming the subject:
+`dispatch outbox: publish event` for an event, and
 `dispatch outbox: publish expired copy` for an expired copy.
 
 `envoy_dispatch_outbox_publish_round_trip_seconds` is a histogram, with no label, of the seconds from each acknowledged publish of the outbox's NATS client, to a topic or to a session's subject, to its answer, leaving out role forwards: a one-at-a-time publish counts once, and a fast batch counts twice, its first message and its commit.
@@ -932,11 +985,11 @@ more, so each such start logs the ERROR again until this statement gives those c
 update comment_fallback_copies set settled_at = now() where settled_at is null;
 ```
 
-`envoy_dispatch_event_wake_read_failures_total` counts the reads of how far the event log has come that failed. Each process makes one every 125 ms, and it is [what wakes the process's readers of the log](/legion/dispatch/server/background-loops/#notifications-and-timers), so while this counter rises, every one of them can lag: the outbox, live pages, push messages, the merge window, the Legion facts, the search worker, the file text extractor, the keyword fill, the suggestion outcomes and the private-projects list. The first failure logs at WARN and the read that ends them at INFO.
+`envoy_dispatch_event_wake_read_failures_total` counts the reads of how far the event log has come that failed. Each process makes one every 125 ms, and it is [what wakes the process's readers of the log](/legion/dispatch/server/background-loops/#notifications-and-timers), so while this counter rises, every one of them can lag: the outbox, live pages, push messages, the merge window, the search worker, the file text extractor, the keyword fill, the suggestion outcomes, the private-projects list and the event store's projects. The first failure logs at WARN and the read that ends them at INFO.
 
-`envoy_dispatch_search_queue_wake_read_failures_total` counts the reads of whether the search queue holds a row that failed or ran past 500 ms. Each process makes one every 500 ms, after it has read the event log, unless an event has woken the readers of that queue meanwhile. While this counter rises, look for a session that locks `search_items_queue`, or for dead rows in it that no vacuum could remove. Only the search worker and the file text extractor can lag then, until the next event wakes them. It logs as the counter above does.
+`envoy_dispatch_search_queue_wake_read_failures_total` counts the reads of whether the search queue holds a row that failed or ran past 500 ms. Each process makes one every 500 ms, after it has read the event log, unless an event has woken the readers of that queue meanwhile. While this counter rises, look for a session that locks `search_items_queue`, or for dead rows in it that no vacuum could remove. After each failed read the process wakes the search worker and the file text extractor, which then look for themselves. It logs as the counter above does.
 
-`envoy_dispatch_delivery_changes_waiting_oldest_seconds` is how long the oldest change of the Legion facts has waited for its [move into the delivery change log](/legion/dispatch/server/background-loops/#legion-facts), 0 when none waits. Each process whose roles include `worker` reads it every ten seconds, and leaves it out before its first read and after one that failed. It rises while a write of a pull request or a CI run stays open. Live pages and the Legion facts do not wait for that move.
+`envoy_dispatch_delivery_changes_waiting_oldest_seconds` is how long the oldest row of `delivery_changes_pending` has waited for its [move into the delivery change log](/legion/dispatch/server/background-loops/#the-delivery-change-log), 0 when none waits. Only a process of an earlier release, during a roll, adds such rows. Each process whose roles include `worker` reads it every ten seconds, and leaves it out before its first read and after one that failed. It rises while a write of a pull request or a CI run stays open. Live pages do not wait for that move.
 
 Four more counters count events worth watching.
 `envoy_dispatch_document_replacements_unguarded_total` counts the whole-document uploads that
@@ -1034,6 +1087,11 @@ Four series show how writes wait for their turn on an issue, a document or a pro
 No request has a limit, in time or in number, but the write of an approved Going row, so `full` stays at 0 and `expired` counts such rows alone.
 `envoy_dispatch_owner_turn_held_seconds` is a histogram of the time that a write kept its turn, and `envoy_dispatch_owner_turn_longest_wait_seconds` is the longest wait since the server started.
 `envoy_dispatch_owner_turn_places_in_use`, which has no label, is how many writes of this server stand at a lock that another process holds, each with a connection: at most eight, or, in a pool of two to eight connections, one less than the pool has.
+
+Two series show how document writes leave their block index to the background pass.
+`envoy_dispatch_block_index_left_total` counts each version whose write left it, labelled `write` (`edit`, `upload` or `settlement`), `reason` and `actor`, the kind of actor that wrote.
+The reasons are `large_document` for a version of over 2,000 blocks, `many_changes` for one that changes more blocks and links than its write indexes itself, `already_owed` for an edit of a large document whose index was owed, and `unrendered` for a text that Dispatch could not read as a document.
+`envoy_dispatch_block_index_owed_seconds` is a histogram, with no label, of the time from the first version that no pass had indexed to the commit that completed the index.
 
 Four series count the steps that the server starts by itself, such as the fan-out of a deploy, labelled `step`.
 `envoy_dispatch_background_holds_passed_total` counts each step that kept its locks for longer than 5 s, and `envoy_dispatch_background_holds_ended_total` each that was stopped because it kept them for as long as it may; a stopped step stores nothing, and its loop tries again.
@@ -1422,8 +1480,9 @@ for reading where the event log is safe to stream from (the event horizon) and h
 and for its entry in the list of running servers,
 which it renews at the [registry heartbeat interval](/legion/dispatch/reference/limits/).
 It also holds [listener connections](/legion/dispatch/reference/limits/) open while it runs.
-The [connections that wait on Postgres notifications](/legion/dispatch/reference/limits/) are for the live socket's event-feed relay, publishing notifications,
+The [connections that wait on Postgres notifications](/legion/dispatch/reference/limits/) are for publishing notifications,
 and one that the server shares for everything else, including the waking of background work when its rows change and awareness during a room bus outage.
+Their limit counts one more, which only a server of the previous release opens, for the live socket's event-feed relay.
 While its NATS connection for open documents is down, or while it answers another server's marked outage, a server sends cursors and presence through Postgres, one message at a time through its shared pool.
 Each server, whatever its roles, also holds a NATS connection for open documents, beside its main one.
 A server opens only the pools and listeners of its roles, at the sizes its pool-size settings give; [Roles](#roles), below, gives each role set's connections at the default sizes.
@@ -1520,6 +1579,12 @@ What a reader sees while two servers are serving:
   it indexes then, can keep a record that names no project: `envoy-dispatch census --store` then
   names it `unscoped`. Once every server runs this version, run
   `envoy-dispatch backfill-graph-store` again, which gives it its project.
+- During the rollout, a server of the earlier version can still let a personal token that lists
+  projects make a writing token that lists none, or give more scopes to a token that lists none.
+  This version refuses both, but it accepts a token that was made or changed that way. Once every
+  server runs this version, look at each administrator's (`DISPATCH_ADMINS`) tokens that list no
+  project, and revoke each one that its owner does not know:
+  `select id, name, scopes, created_at from agent_tokens where owner = '<administrator>' and projects = '{}' and revoked_at is null and expires_at > now()`.
 - The dashboard's build check offers **A new version is available** only once every server runs
   one version, so while two versions are serving it tells nobody to reload. A page that receives
   an event it cannot read offers the same notice at once, even during the rollout; a Reload then
@@ -1573,6 +1638,8 @@ At boot, `dispatch: roles` logs the selected roles, the setting of each configur
 Once the registry admits the process, `dispatch: jobs` lists the jobs that started, without those its configuration leaves idle.
 The legacy CI reconcile and verify count as started in a process that watches the CI serving mode, also while the event-fed CI record serves and neither loop runs.
 
+The recipients' catch-up runs in `api`, once before the process serves and then on its tick, because the agents' answers view alone needs the rows it writes, and `api` serves that view, also while no `worker` of the same build runs.
+
 A process counts each pool and listener once if any of its roles opens it.
 The floor is the smallest size Dispatch accepts; a dash means the size is fixed.
 In a process whose roles include `worker`, the background index builds have a pool of six connections of their own: the owed and search index builds take their sessions and lock watches from it, and the meaning graph pass takes its one session from it, while the graph builds that the pass starts run on the shared pool and leave two of its connections to all other callers.
@@ -1603,6 +1670,9 @@ A process whose roles leave out `worker`, such as `envoy-dispatch migrate` run w
 | Event relay listener | `api` | 1 | — | — | `dispatch-event-relay` |
 | Outbox listener | `worker` | 1 | — | — | `dispatch-outbox-listen` |
 
+No process of this release opens the event relay listener.
+Its row stays in the count for a process of the previous release, which can hold one during a rolling update.
+
 The shared pool starts with the `application_name` that `DATABASE_URL` gives.
 Each other pool, and the event relay, outbox and test hooks listeners, put that name, if any, before their own, joined by `/`: `application_name=X` gives `X/dispatch-rooms`, and no name gives `dispatch-rooms`.
 The shared listener hub always uses `dispatch-listener <process id>`, and the HNSW freeze `dispatch-hnsw-freeze`, with no prefix.
@@ -1631,10 +1701,15 @@ A statement still at work at the last look can keep its locks until it ends, and
 | --- | ---: | ---: |
 | `api` or `api,rooms` | 77 | 0 |
 | `rooms` | 70 | 0 |
-| `worker` or `rooms,worker` | 140 | 50 |
-| `api,worker` or `all` | 141 | 50 |
+| `worker` or `rooms,worker` | 141 | 51 |
+| `api,worker` or `all` | 142 | 51 |
 
-Every lease caller is of `worker`: among them are the key fill's, the anchor artifact spelling fill's, the keyword fill's and its hold renewal's, one for the search word counts' walk and the BM25 counts fill after it, one for the search coverage report, separate callers for the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, four for the holds of the two take-over intakes and their renewals, and two each for the holds of the push sender, the embedding queue and the search upkeep, with their renewals.
+All 51 lease callers run in `worker`.
+They include the key fill, the anchor artifact spelling fill, the keyword fill and its hold renewal, one for the search word counts' walk and the BM25 counts fill after it, and one for the search coverage report.
+The merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator each have a caller.
+The CI intake's three holds and renewals use six callers.
+The two take-over intakes use four for their holds and renewals, and the standalone CI record watch uses two for its hold and renewal when the delivery intake has no GitHub reader.
+The push sender, the embedding queue and the search upkeep each use two for their hold and renewal.
 
 ### Delivery-rank cutover
 
@@ -1712,7 +1787,9 @@ Cancellation and errors close it without sending an unlock.
 The dial and cleanup each have a five-second bound.
 A running VACUUM has no statement deadline.
 
-Each qualifying heap gets a `dispatch: HNSW freeze` line with `table`, `age_before`, `outcome` (`done`, `lock_not_taken` or `error`), `duration` and `verbose` with the raw heap VERBOSE summary.
+Each qualifying heap gets a `dispatch: HNSW freeze` line with `table`, `age_before`, `outcome` (`done`, `lock_not_taken` or `error`), `duration`, `lock_timeout` and `verbose` with the raw heap VERBOSE summary.
+`lock_timeout` is the value the pass's own session reported for its `lock_timeout` when it set it for the VACUUM (`set_config`'s own result), in the server's own rendering: `30s` in a deployment.
+It is empty only where the pass failed before or at the statement that sets that timeout.
 A completed line also has `age_after`, the actual catalog `relfrozenxid`, `cutoff`, `cutoff_age` and `index_scans`.
 `reported_new_relfrozenxid` is present only when PostgreSQL reports a new value.
 A successful unchanged freeze under an old snapshot can omit that report.
@@ -1728,8 +1805,9 @@ Below-threshold heaps get no run line.
 
 `DISPATCH_TEST_HNSW_FREEZE_THRESHOLD` sets a positive absolute int64 age.
 `DISPATCH_TEST_HNSW_FREEZE_INTERVAL` sets a positive interval no longer than one hour.
+`DISPATCH_TEST_HNSW_FREEZE_LOCK_TIMEOUT` sets the VACUUM's `lock_timeout` in whole milliseconds, at most `30s`, in place of the 30 seconds above.
 Only `dispatchd-test`, the build with `-tags testhooks`, takes them; the production build refuses each by name.
-Neither belongs in a deployment.
+None belongs in a deployment.
 The scenario and seed proof driver independently requires a loopback PostgreSQL address.
 
 ## Embedding write counts
@@ -1750,7 +1828,7 @@ order by 1, 2;
 ```
 
 The migration creates the table, its index and the function, and locks no existing table.
-The maintenance sweep ([`maintenance.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/maintenance.go)) installs the triggers: each pass, while they are not all there, it makes one attempt (`store.InstallEmbeddingsWriteCountsTriggers`), one transaction that takes `SHARE ROW EXCLUSIVE` on `embeddings` under a `lock_timeout` of 500 ms, reads `pg_trigger` again under that lock, creates each trigger missing, and records the coverage start as each trigger's comment.
+The maintenance sweep ([`maintenance.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/usecases/maintenance.go)) installs the triggers: each pass, while they are not all there, it makes one attempt (`store.InstallEmbeddingsWriteCountsTriggers`), one transaction that takes `SHARE ROW EXCLUSIVE` on `embeddings` under a `lock_timeout` of 500 ms, reads `pg_trigger` again under that lock, creates each trigger missing, and records the coverage start as each trigger's comment.
 That lock holds the table's writes, never its reads, for the catalog writes.
 A vacuum to prevent wraparound, a manual `VACUUM` such as the HNSW freeze's, or an index build on `embeddings` holds a lock Postgres does not cancel for it, and a routine autovacuum holds it too, since Postgres cancels one only after `deadlock_timeout` (1 s by default): the attempt gives up within its 500 ms and the next pass tries again, so such a holder delays the counts and never the boot, where a migration behind it for longer than the runner's three minutes would fail the boot.
 Until the install succeeds, each attempt that waits holds the writes of `embeddings` queued behind its lock request for up to 500 ms, once a minute.
@@ -1824,8 +1902,8 @@ files and configuration that its servers will use:
    server of the earlier list closed over an open one before that run; one closed after it, such as
    by an `api` server that stops after the workers rolled, waits for the next start of a server
    whose roles include `worker` or the next `migrate` run.
-   It waits for every prerequisite before it builds the application or starts the Legion facts
-   consumer. To check the database prerequisites without starting a server, run
+   It waits for every prerequisite before it builds the application.
+   To check the database prerequisites without starting a server, run
    `envoy-dispatch migrate wait` with the same image and configuration. It reads the
    prerequisites every two seconds without running them, exits 0 once they are complete, and
    exits nonzero listing what is still missing on timeout (30 minutes by default; set `--timeout`
@@ -1875,7 +1953,7 @@ select (select count(*) from session_titles_backfill)
      + case when exists (select from search_coverage_filled) then 0 else 1 end as unfinished;
 ```
 
-Otherwise searches, issue lists, priorities, session names, the Legion board and Legion facts leave out or misreport the rows a fill had not reached.
+Otherwise searches, issue lists, priorities, session names and the Legion board leave out or misreport the rows a fill had not reached.
 `GET /api/v1/issues` answers `500` where an issue it lists has no row in `issue_resolved`, or, once it has written, ends its body before the run of up to 40,000 issues that holds the issue.
 With `priority=` it leaves that issue out.
 
@@ -2565,6 +2643,9 @@ with the Go tag `testhooks`, serves, keep their `/api/v1` rules the same way.
 description, with no credential, and the [HTTP API reference](/legion/dispatch/reference/api/) is
 the same list.
 
+`/api/internal` holds the calls that only Dispatch's own programs make, such as the Legion daemon's.
+`GET /api/v2` and the references leave them out, and `GET /api/internal/openapi` describes them.
+
 `/api/v1` is deprecated. `GET /api/v1` and the
 [HTTP API v1 reference](/legion/dispatch/reference/api-v1/) list its routes. An answer of theirs
 carries a `Deprecation` header and a `Link` header (`rel="successor-version"`)
@@ -2574,5 +2655,11 @@ browser's, so the access log names the web app at most by its build, in `web_bui
 The routes of `/api/v1` go one by one. A request under `/api/v1` that no route serves answers
 `410 API_V1_ENDED`. Its `error` names the request, points to `GET /api/v2` and says how to update
 the `dispatch` command. For a request of the web app these words are in `hint`, and `error` tells
-the person to reload the page. The access log writes a line for it under the route `unmatched`, whose
+the person to reload the page.
+
+A route of `/api/v2` that goes leaves a file in `packages/envoy/internal/dispatch/routes/v2/ended/`, and a
+request at it answers `410 API_ROUTE_ENDED`. Its `error` names the route that took its place, or says
+that none did, and the web app's requests get their words as above.
+
+The access log writes a line for each of the two under the route `unmatched`, whose
 `address` and `user_agent` show what still sends it.

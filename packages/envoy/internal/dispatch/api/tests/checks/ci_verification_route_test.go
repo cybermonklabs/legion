@@ -56,7 +56,7 @@ func newCIVerificationRig(t *testing.T, serving testserver.TestServerOptions) *c
 	bucket := envoybustest.OpenTestBucket(t, client, natsgo.KeyValueConfig{
 		Bucket: cievidence.BucketName, Storage: natsgo.MemoryStorage, History: 1,
 	})
-	reader, err := cirecord.OpenReader(client.Connection(), client.JS())
+	reader, err := cirecord.OpenReader(t.Context(), client.Connection(), client.JS())
 	if err != nil {
 		t.Fatalf("open the CI head reader: %v", err)
 	}

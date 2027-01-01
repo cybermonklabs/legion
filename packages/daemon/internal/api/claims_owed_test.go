@@ -317,11 +317,11 @@ func TestClaimOwedIsTheProductionCheckLookItsTesterHolds(t *testing.T) {
 	t.Parallel()
 	h, _, _ := newEntryHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Done)
-	seedCheck(t, h, "LEGION-208", claim.RoleTester, false, false)
+	seedCheck(t, h, "LEGION-208", claim.RoleTester, false)
 	tester := newCheckLookClaim(t, h, "LEGION-208", claim.RoleTester, 2)
 	tester.owes(t, "the production check of LEGION-208")
 
-	seedCheck(t, h, "LEGION-208", claim.RoleTester, true, false)
+	seedCheck(t, h, "LEGION-208", claim.RoleTester, true)
 	tester.owesNothing(t)
 }
 
@@ -818,7 +818,7 @@ func TestClaimOwedNamesTheSameWorkByOneWorkIDAndItsReplacementByAnother(t *testi
 		t.Parallel()
 		h, _, _ := newEntryHarness(t)
 		seedIssueAt(t, h, key, phase.Done)
-		seedCheck(t, h, key, claim.RoleTester, false, false)
+		seedCheck(t, h, key, claim.RoleTester, false)
 		tester := newCheckLookClaim(t, h, key, claim.RoleTester, 2)
 		work := "the production check of " + key
 

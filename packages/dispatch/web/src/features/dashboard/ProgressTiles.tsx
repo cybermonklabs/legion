@@ -1,3 +1,4 @@
+import { TextButton } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
@@ -17,6 +18,7 @@ import { ShowNext } from "../issue-page/ShowNext";
 import { citesPost } from "../refs/post-citation";
 import { useKnownReferences } from "../refs/reference-names";
 import { buildDispatchReference, parseNodeReference, referenceHref } from "../refs/routes";
+import { PartHeading } from "./PartHeading";
 import { childrenTile, metTile, passedTile, questionsTile, tileList } from "./tiles";
 
 type TileKey = keyof typeof DASHBOARD_WORDS.tiles;
@@ -196,32 +198,33 @@ function Tile({ tile }: { tile: TileView }): ReactNode {
   const toggle = useRef<HTMLButtonElement>(null);
   const name = DASHBOARD_WORDS.tiles[tile.key];
   return (
-    <div className={`rounded-xl border p-3 ${pageHairBorder}`}>
-      <button
-        aria-controls={open ? listId : undefined}
-        aria-expanded={open}
-        className="flex w-full flex-col items-start gap-2 text-left"
-        onClick={() => setOpen((shown) => !shown)}
-        ref={toggle}
-        type="button"
-      >
-        <span className={`text-xs font-medium ${pageMutedText}`} {...pageChrome}>
-          {name}
-        </span>
-        <span className="flex items-baseline gap-1">
-          <span
-            className={`text-2xl leading-none font-semibold tabular-nums ${pageInkText}`}
-            {...authorText}
-          >
-            {tile.count}
+    <div className={`rounded-lg border p-3 ${pageHairBorder}`}>
+      <div className="flex">
+        <TextButton
+          aria-controls={open ? listId : undefined}
+          aria-expanded={open}
+          onClick={() => setOpen((shown) => !shown)}
+          ref={toggle}
+          tone="inherit"
+          wrap
+        >
+          <span className="flex flex-col items-start gap-2">
+            <span className={`text-xs font-medium ${pageMutedText}`} {...pageChrome}>
+              {name}
+            </span>
+            <span className="flex items-baseline gap-1">
+              <span className={`text-xl font-semibold tabular-nums ${pageInkText}`} {...authorText}>
+                {tile.count}
+              </span>
+              <span className={`text-xs tabular-nums ${pageQuietText}`} {...pageChrome}>
+                {" / "}
+                <span {...authorText}>{tile.whole}</span>
+              </span>
+            </span>
+            <Bar name={name} tile={tile} />
           </span>
-          <span className={`text-xs tabular-nums ${pageQuietText}`} {...pageChrome}>
-            {" / "}
-            <span {...authorText}>{tile.whole}</span>
-          </span>
-        </span>
-        <Bar name={name} tile={tile} />
-      </button>
+        </TextButton>
+      </div>
       {open ? <TileList id={listId} name={name} tile={tile} toggle={toggle} /> : null}
     </div>
   );
@@ -235,12 +238,7 @@ export function Tiles(reads: Parameters<typeof tileViews>[0]): ReactNode {
   );
   return (
     <section aria-label={DASHBOARD_WORDS.parts.progress} className="@container/tiles space-y-2">
-      <h2
-        className={`text-xs font-semibold tracking-wide uppercase ${pageQuietText}`}
-        {...pageChrome}
-      >
-        {DASHBOARD_WORDS.parts.progress}
-      </h2>
+      <PartHeading>{DASHBOARD_WORDS.parts.progress}</PartHeading>
       <div className="grid grid-cols-2 gap-3 @max-[13rem]/tiles:grid-cols-1 lg:grid-cols-4">
         {tiles.map((tile) => (
           <Tile key={tile.key} tile={tile} />

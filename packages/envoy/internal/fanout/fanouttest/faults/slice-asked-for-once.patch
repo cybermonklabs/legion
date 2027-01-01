@@ -1,0 +1,19 @@
+diff --git a/packages/envoy/internal/fanout/fanouttest/claim.go b/packages/envoy/internal/fanout/fanouttest/claim.go
+--- a/packages/envoy/internal/fanout/fanouttest/claim.go
++++ b/packages/envoy/internal/fanout/fanouttest/claim.go
+@@ -74,13 +74,13 @@
+ }
+ 
+ func beginSlice(ctx context.Context, states *state.State, js jetstream.JetStream, cfg ReplicaConfig, n int, opts ...logread.Option) (state.Owner, *logread.Reader, error) {
+-	owner, err := outlast(ctx, &unanswered.Wait{}, func() (state.Owner, error) {
++	owner, err := func() (state.Owner, error) {
+ 		owner, answer, err := states.TakeOwner(ctx, n, cfg.Process, 0)
+ 		if err == nil && answer.Outcome != state.Stored {
+ 			err = fmt.Errorf("%w at %d", errRefused, answer.Seq)
+ 		}
+ 		return owner, err
+-	})
++	}()
+ 	if err != nil {
+ 		return owner, nil, fmt.Errorf("take slice %d: %w", n, err)
+ 	}

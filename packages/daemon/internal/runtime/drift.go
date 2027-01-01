@@ -63,7 +63,7 @@ var driftDeclarations = []DriftDeclaration{
 		"name no role has (its slot, PlanSlotsDrift) cannot start in it: a start with a row waits on that row " +
 		"(roleWaitsForItsPod), and a launch with no row is refused with a wait that names the pod and is charged " +
 		"nothing (AwaitsPodUpdate); neither writes anything. The round that opens while such an agent waits asks " +
-		"each role to push first, and then replaces the pod without a read of its workspace."},
+		"no role anything and reads no workspace: it evicts the pod by its UID once nothing holds it."},
 	{Kind: DriftLeakCheck, Drains: true, Reason: "A pod keeps the leak check its install was made under, and a kept pod's " +
 		"roles are told that digest (keptPod.checker), so every push stays checked."},
 	{Kind: DriftAccount, Reason: "The ServiceAccount is the identity every call of the pod's roles carries, " +

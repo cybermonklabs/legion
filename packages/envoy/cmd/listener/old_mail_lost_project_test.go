@@ -50,10 +50,7 @@ func (r *cipherMailRig) registerAgent(t *testing.T, sessionID, token string, top
 	})), http.StatusOK, sessionID+"'s registration")
 }
 
-const (
-	refusalSettled    = 2 * time.Minute
-	projectAnswerWait = 500 * time.Millisecond
-)
+const refusalSettled = 2 * time.Minute
 
 func (r *cipherMailRig) loseProject(t *testing.T) {
 	t.Helper()
@@ -68,7 +65,7 @@ func (r *cipherMailRig) checkedNow(t *testing.T, sessionID string, judged func()
 		judged()
 		took, entry := time.Since(began), leaderEntry(t, r.privateRig, sessionID)
 		checked := entry.ProjectsCheckedAt == r.clock.Now().UnixMilli()
-		if !checked && took < projectAnswerWait {
+		if !checked && took < projectaccess.MailAnswerWait {
 			t.Fatalf("%s's entry holds a project check of %d after a call of %s, which Dispatch answered in time, want its answer of %d",
 				sessionID, entry.ProjectsCheckedAt, took, r.clock.Now().UnixMilli())
 		}
@@ -329,10 +326,20 @@ func loseAProjectAndRead(t *testing.T, runsOut bool) {
 		read("run out", false)
 		return
 	}
+	itself := func(when string) {
+		t.Run(when+"/the agent itself", func(t *testing.T) {
+			for _, agent := range agents {
+				r.requireView(t, r.tokenReader(t, "the agent itself", agent.id, agent.token), agent.lostAgent, agentShown, false)
+			}
+			r.requireView(t, samePerson, registering, agentHidden, false)
+		})
+	}
 	r.stopAgents(t, func(_, path string) *httptest.ResponseRecorder { return r.callDispatch(t, http.MethodDelete, path, "") }, ids...)
 	read("stopped", false)
+	itself("stopped")
 	reapFollowedSession(t, r.sessionConsumerRig, ids...)
 	read("stopped and reaped", false)
+	itself("stopped and reaped")
 }
 
 func TestAnAgentThatLostItsProjectIsNamedByItsIDAloneOutsideIt(t *testing.T) {

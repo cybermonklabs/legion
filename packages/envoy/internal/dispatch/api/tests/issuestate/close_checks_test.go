@@ -24,6 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -177,6 +179,83 @@ func TestACloseIsTakenOnceEveryCheckPasses(t *testing.T) {
 
 	apitest.RequireTaken(t, "close when the check passes at the final head", closeCheckPatch(t, handler, issue, "done"), http.StatusOK)
 	apitest.CloseCheckStatus(t, database, issue, "done", true)
+}
+
+// The write of a version can leave its block index to the background pass. Until that pass, the
+// index holds the check's words from before the write.
+func TestAPassOfEarlierWordsHoldsNoCloseWhileTheIndexIsOwed(t *testing.T) {
+	t.Parallel()
+	const (
+		bound    = 20
+		before   = "The server builds at the head."
+		reworded = "The server builds and starts at the head."
+	)
+	check := func(words string) string {
+		return ":::check{#k1 " + apitest.CiCheckOrdinary + "}\n" + words + "\n:::\n"
+	}
+	rows := "\n" + strings.Repeat("A line of its own.\n\n", bound)
+	edit := func(ops ...map[string]string) func(*testing.T, http.Handler, string, string) {
+		return func(t *testing.T, handler http.Handler, _, document string) {
+			testserver.AgentEdit(t, handler, document, 2, append(ops, map[string]string{"op": "insert", "markdown": rows, "after": "end"})...)
+		}
+	}
+	upload := func(words string) func(*testing.T, http.Handler, string, string) {
+		return func(t *testing.T, handler http.Handler, issue, _ string) {
+			apitest.CloseCheckDocument(t, handler, issue, check(words)+rows)
+		}
+	}
+	for _, row := range []struct {
+		name  string
+		write func(t *testing.T, handler http.Handler, issue, document string)
+		moved bool
+	}{
+		{"an agent's edit that changes the words", edit(map[string]string{"op": "replace", "find": before, "with": reworded}), true},
+		{"an agent's edit that keeps the words", edit(), false},
+		{"an upload that changes the words", upload(reworded), true},
+		{"an upload that keeps the words", upload(before), false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			options := testserver.ResultsGitHubOptions(t, map[string]bool{apitest.CloseCheckRepo: true}, nil, "main",
+				func(string, string) (int, string) { return http.StatusOK, "diverged" })
+			options.DeferBlockIndexBlocks = bound
+			handler, database, deps := testserver.NewTestServer(t, options)
+			issue := testserver.IssueInRepository(t, handler, "CLOSE", apitest.CloseCheckRepo, row.name).Key
+			apitest.CloseCheckDocument(t, handler, issue, check(before))
+			head := apitest.CloseCheckStoredMerge(t, database, issue)
+			testserver.CloseCheckResult(t, handler, issue, "k1", "pass", head)
+			read := apitest.ReadResults(t, handler, issue)
+			if stands := apitest.CheckOf(t, read, "k1").PassStands; stands.Answer != "yes" {
+				t.Fatalf("before the write, k1 stands %+v, want yes", stands)
+			}
+			document := read.VerificationArtifactID
+			apitest.RequireIndexedAt(t, database, document, 1)
+
+			row.write(t, handler, issue, document)
+			if indexed := apitest.BlockIndexVersion(t, database, document); indexed != nil {
+				t.Fatalf("the write indexed version %d itself, want its index left to the pass", *indexed)
+			}
+			standing := func(when, want string) {
+				t.Helper()
+				if stands := apitest.CheckOf(t, apitest.ReadResults(t, handler, issue), "k1").PassStands; stands.Answer != want {
+					t.Errorf("%s, k1 stands %+v, want %s", when, stands, want)
+				}
+			}
+			if !row.moved {
+				standing("while the index is owed", "yes")
+				apitest.RequireTaken(t, "close with a pass of these words", closeCheckPatch(t, handler, issue, "done"), http.StatusOK)
+				apitest.CloseCheckStatus(t, database, issue, "done", true)
+				return
+			}
+			standing("while the index is owed", "no")
+			apitest.CloseCheckRefusal(t, closeCheckPatch(t, handler, issue, "done"), http.StatusConflict, apitest.CloseCheckNotPassing, "k1 (no, no_result)")
+			apitest.CloseCheckStatus(t, database, issue, "triage", false)
+
+			testserver.ReconcileBlockIndexPass(t, deps)
+			apitest.RequireIndexedAt(t, database, document, 2)
+			standing("after the pass", "no")
+			apitest.CloseCheckRefusal(t, closeCheckPatch(t, handler, issue, "done"), http.StatusConflict, apitest.CloseCheckNotPassing, "k1 (no, no_result)")
+		})
+	}
 }
 
 func TestACloseIsTakenOnceAnInapplicableCheckIsRemoved(t *testing.T) {
@@ -895,10 +974,10 @@ func TestAnAnswerKeptForARepeatedReadIsConfirmed(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			f := newMergedFamily(t, "abc")
-			issue, facts := f.issues[0], core.IssueGitHubFacts{}
+			issue, facts := f.issues[0], checkkit.IssueGitHubFacts{}
 			var repeated *core.CloseCheckRead
 			for range 2 {
-				read, err := f.served.ReadCloseChecks(facts.Under(t.Context(), issue), issue, nil, false)
+				read, err := issuekit.Of(f.served.Server).ReadCloseChecks(facts.Under(t.Context(), issue), issue, nil, false)
 				if err != nil {
 					t.Fatalf("read the checks of %s: %v", issue, err)
 				}
@@ -1319,7 +1398,7 @@ func TestACascadeRereadsVerificationAfterSettlingAPendingBrowserEdit(t *testing.
 	options.Settle, options.BrowserPeers = time.Hour, true
 	rig := testserver.NewLegionStatusRigOn(t, options)
 	documents := rig.Deps.Docs.(*docs.Service)
-	parent := rig.Issue(t, []string{core.RepoLabelPrefixForTest + apitest.CloseCheckRepo}, "", "in_progress")
+	parent := rig.Issue(t, []string{issuekit.RepoLabelPrefixForTest + apitest.CloseCheckRepo}, "", "in_progress")
 	sibling := rig.Issue(t, nil, parent, "todo")
 	child := rig.Issue(t, nil, parent, "todo")
 	grandchild := rig.Issue(t, nil, child, "todo")

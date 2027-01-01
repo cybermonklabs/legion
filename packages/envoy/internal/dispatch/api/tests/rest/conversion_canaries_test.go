@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -62,7 +63,7 @@ func TestBrokerVerificationFailureKeepsItsCanaryOutOfBothVersionsAndTheServerLog
 		served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Logger: slog.New(logs)}})
 		request := httptest.NewRequest(http.MethodGet, "/api/broker-probe", nil)
 		response := httptest.NewRecorder()
-		api.WithMountForTest(core.NewMountForTest(core.MountFieldsForTest{Version: version, Name: "GET /api/broker-probe"}), func(w http.ResponseWriter, r *http.Request) {
+		requestkit.WithMountForTest(core.NewMountForTest(core.MountFieldsForTest{Version: version, Name: "GET /api/broker-probe"}), func(w http.ResponseWriter, r *http.Request) {
 			api.ServerWriteHandlerErrorForTest(served, w, r, api.ServerVerifyRefusalForTest(served, r, failure))
 		})(response, request)
 		code, message := testserver.RefusalOf(t, response)

@@ -1,5 +1,3 @@
-//go:build e2e
-
 package main
 
 import (
@@ -10,7 +8,6 @@ import (
 	"maps"
 	"net/http"
 	"os"
-	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -68,7 +65,8 @@ var bootReadsLoops = []bootReadsLoop{
 
 func bootReadsTestSettings() map[string]string {
 	settings := map[string]string{}
-	settings["DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL"] = "5s"
+	settings["DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL"] = "1s"
+	settings["DISPATCH_TEST_LEASE_INTERVAL"] = "2s"
 	settings["DISPATCH_TEST_REDELIVERY_INTERVAL"] = "2s"
 	settings["DISPATCH_TEST_RECONCILE_AT_START"] = "1"
 	settings["DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START"] = "1"
@@ -77,26 +75,28 @@ func bootReadsTestSettings() map[string]string {
 }
 
 func TestTheServerAtBootReadsNoCIOfTwoHeadsNoEventReached(t *testing.T) {
+	bootReadsNeedsPostgres(t)
+	t.Parallel()
+	bootReadsMainStep(t, false, []string{productionGitHubLoopsFile})
+}
+
+func TestTheServerAtBootWithTheApprovalCheckReadsNoCIOfTwoHeadsNoEventReached(t *testing.T) {
+	bootReadsNeedsPostgres(t)
+	t.Parallel()
+	bootReadsMainStep(t, true, []string{productionGitHubLoopsFile, approvalCheckFile})
+}
+
+func TestTheServersLoopsReadNoCIBesideTheBackfill(t *testing.T) {
+	bootReadsNeedsPostgres(t)
+	t.Parallel()
+	bootReadsBackfillStep(t)
+}
+
+func bootReadsNeedsPostgres(t *testing.T) {
+	t.Helper()
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
 		t.Fatalf("%s names no Postgres server: this test runs envoy-dispatch on databases of its own there", storetest.DatabaseURLEnv)
 	}
-	t.Parallel()
-	for _, row := range []struct {
-		name  string
-		files []string
-	}{
-		{"production", []string{productionGitHubLoopsFile}},
-		{"with-approval-check", []string{productionGitHubLoopsFile, approvalCheckFile}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			bootReadsMainStep(t, len(row.files) > 1, row.files)
-		})
-	}
-	t.Run("backfill-step", func(t *testing.T) {
-		t.Parallel()
-		bootReadsBackfillStep(t)
-	})
 }
 
 func bootReadsMainStep(t *testing.T, approvalCheck bool, files []string) {
@@ -233,7 +233,7 @@ func (s *bootReadsServer) seed() {
 func (s *bootReadsServer) start(label string) *dispatchProcess {
 	s.t.Helper()
 	process := startDispatchProcessWith(s.t, s.databaseURL, dispatchOptions{NATSURL: s.natsURL, SkipProvision: true, Env: s.env,
-		Binary: s.binary, Without: []string{"DISPATCH_TEST_HOOKS", "DISPATCH_TEST_HORIZON_STALL_AFTER", "DISPATCH_TEST_HORIZON_WARN_EVERY", "DISPATCH_TEST_POOL_BUDGET"}})
+		Binary: s.binary, Without: append(hookSettingNames(), "DISPATCH_TEST_HOOKS")})
 	if process.budget > 0 {
 		s.t.Fatalf("this Postgres cannot serve production's pool sizes (the harness's budget is %d); run it on a full-size server", process.budget)
 	}
@@ -348,12 +348,9 @@ func (s *bootReadsServer) gap(first *dispatchProcess) {
 
 func (s *bootReadsServer) purge(seq uint64) string {
 	s.t.Helper()
-	home := s.t.TempDir()
 	token := writeFile(s.t, "operator-token", "boot-reads-operator\n")
-	cmd := exec.CommandContext(testwait.Context(s.t), s.binary, "ci-purge", "--seq", strconv.FormatUint(seq, 10), "--token-file", token)
-	cmd.Dir = home
-	cmd.Env = []string{"HOME=" + home, "XDG_CONFIG_HOME=" + home, "DATABASE_URL=" + s.databaseURL, "NATS_URLS=" + s.natsURL}
-	out, err := cmd.CombinedOutput()
+	out, err := dispatchCommand(s.t, s.binary, map[string]string{"DATABASE_URL": s.databaseURL, "NATS_URLS": s.natsURL},
+		"ci-purge", "--seq", strconv.FormatUint(seq, 10), "--token-file", token).CombinedOutput()
 	if err != nil {
 		s.t.Fatalf("envoy-dispatch ci-purge --seq %d: %v\n%s", seq, err, out)
 	}
@@ -575,26 +572,13 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 	requests := s.github.counter.Requests()
 	t.Logf("the fake's requests by kind and caller: %s", s.github.counter.Summary())
 
-	t.Run("the server runs the five test settings, and no other", func(t *testing.T) {
-		want := bootReadsTestSettings()
-		var unwanted []string
-		for _, entry := range s.process.Cmd.Env {
-			name, value, _ := strings.Cut(entry, "=")
-			if !strings.HasPrefix(name, "DISPATCH_TEST_") {
-				continue
-			}
-			t.Logf("test setting %s=%s", name, value)
-			if expected, wanted := want[name]; wanted {
-				if value != expected {
-					t.Errorf("%s=%q, want %q", name, value, expected)
-				}
-				delete(want, name)
-				continue
-			}
-			unwanted = append(unwanted, name)
-		}
-		if len(unwanted) > 0 || len(want) > 0 {
-			t.Errorf("the server runs the test settings %v beside the run's and lacks %v", unwanted, slices.Sorted(maps.Keys(want)))
+	t.Run("the server runs the six test settings, and no other", func(t *testing.T) {
+		bootReadsOnlyTestSettings(t, s.process, bootReadsTestSettings())
+	})
+
+	t.Run("the server that serves CI from events runs no CI verify, which starts and stops with the CI reconcile", func(t *testing.T) {
+		if lines := s.process.linesMatching(bootReadsVerifyPassLine); len(lines) != 0 {
+			t.Errorf("CI verify ended %d passes, want none:\n%s", len(lines), rawLines(lines))
 		}
 	})
 
@@ -818,6 +802,29 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 			t.Errorf("the fake took %d GraphQL reads of check suites with no approval check set", n)
 		}
 	})
+}
+
+func bootReadsOnlyTestSettings(t *testing.T, process *dispatchProcess, want map[string]string) {
+	t.Helper()
+	var unwanted []string
+	for _, entry := range process.Cmd.Env {
+		name, value, _ := strings.Cut(entry, "=")
+		if !strings.HasPrefix(name, "DISPATCH_TEST_") {
+			continue
+		}
+		t.Logf("test setting %s=%s", name, value)
+		if expected, wanted := want[name]; wanted {
+			if value != expected {
+				t.Errorf("%s=%q, want %q", name, value, expected)
+			}
+			delete(want, name)
+			continue
+		}
+		unwanted = append(unwanted, name)
+	}
+	if len(unwanted) > 0 || len(want) > 0 {
+		t.Errorf("the server runs the test settings %v beside the run's and lacks %v", unwanted, slices.Sorted(maps.Keys(want)))
+	}
 }
 
 func bootReadsLostRunTarget() string {

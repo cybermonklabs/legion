@@ -57,7 +57,8 @@ func (e *CommitNotSentError) Unwrap() error { return e.Err }
 // error once PostgreSQL has answered COMMIT, since PostgreSQL can raise one after that answer. Every
 // other error leaves the outcome unknown, since this list names only errors that are known to come
 // before the commit's record: a session ended while it waits for a synchronous standby has committed
-// already, and a cancellation without PostgreSQL's answer says nothing.
+// already, and a cancellation without PostgreSQL's answer says nothing. In the class of the rollbacks
+// (40), 40003 says that the outcome is unknown.
 // Use it only on an error of Commit, or of a COMMIT whose tag was read the same way (AnsweredCommit),
 // not on an arbitrary statement error, whose transaction can still commit. The proof does not
 // authorize a retry.
@@ -70,8 +71,8 @@ func CommitStoredNothing(err error) bool {
 	state := ReadSQLState(err)
 	refused := state.PgError()
 	return refused != nil && refused.SeverityUnlocalized == "ERROR" &&
-		(state.IntegrityConstraintViolation() || state.TransactionRollback() || state.ObjectNotInPrerequisiteState() ||
-			pgerrcode.IsPLpgSQLError(refused.Code) || state.Is(pgerrcode.QueryCanceled))
+		(state.IntegrityConstraintViolation() || state.TransactionRollback() && !state.Is(pgerrcode.StatementCompletionUnknown) || state.ObjectNotInPrerequisiteState() ||
+			state.PLpgSQLError() || state.Is(pgerrcode.QueryCanceled))
 }
 
 type beforeCommitKey struct{}
@@ -112,7 +113,7 @@ func WithBeforeRequestWriteCommit(ctx context.Context, step BeforeCommit) contex
 // none. A transaction takes its steps only where its record holds a write (Write, Copy) that no
 // rollback to a savepoint undid: one that read, locked or kept a request's own books commits with
 // none. A keyed write marks its Idempotency-Key committed this way, in the transaction of the write
-// itself (api/request_keys.go).
+// itself (api/core/requestkit/request_keys.go).
 //
 // A step already on ctx stays: it runs first, then step, and the first error ends the commit, so
 // a layer that installs its step inside another's keeps both. A transaction already failed when
@@ -319,6 +320,8 @@ func (t *classedTx) Commit(ctx context.Context) error {
 			_ = t.Rollback(ctx)
 			return &BeforeCommitError{Err: err}
 		}
+	} else {
+		watchUnchecked(t.inner)
 	}
 	var stored bool
 	err := t.inner.Commit(context.WithValue(ctx, commitStoredKey{}, &stored))

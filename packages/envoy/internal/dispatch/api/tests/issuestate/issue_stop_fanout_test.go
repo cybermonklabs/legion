@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -462,7 +462,7 @@ func TestStopCauseOfNamesTheOriginatingStopAndNothingElse(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			cause, stops := core.StopCauseOfForTest(tc.before, tc.after, tc.cancelled)
+			cause, stops := issuekit.StopCauseOfForTest(tc.before, tc.after, tc.cancelled)
 			if stops != tc.stops || cause != tc.cause {
 				t.Fatalf("stopCauseOf(%+v, %+v, cancelled=%t) = %q, %t; want %q, %t",
 					tc.before, tc.after, tc.cancelled, cause, stops, tc.cause, tc.stops)

@@ -164,5 +164,6 @@ It strips the implement App's two profile names, the one the input names and its
 `GH_REVIEW_APP_PRIVATE_KEY_B64`, the variable an older recipe's `private_key_command` read that key out of;
 `LEGION_E2E_REVIEW_APP_KEY_COMMAND`, which this lib alone reads and whose value may be a key itself, since the refusals above turn back the common pastes but a value that holds a key and still runs — a one-line `printf` of a PEM — is taken, and no process a run starts needs it;
 and every exported variable whose name holds `PRIVATE_KEY`.
-`require_app_inputs` builds that list with `app_credential_unsets [SECRET...]`, which strips each broker secret it is given and its read profile (`SECRET_READ`) before the names above: a rig whose two role Apps are both broker secrets, as [`single-node-acceptance.sh`](../single-node-acceptance.md)'s are, calls it with both and reads no other input of this lib.
+`require_app_inputs` builds that list with `app_credential_unsets [SECRET...]`, which strips each broker secret it is given and its read profile (`SECRET_READ`) before the names above: a rig whose two role Apps are both broker secrets, as [`single-node-acceptance.sh`](../single-node-acceptance.md)'s are on its broker route, calls it with both and reads no other input of this lib.
+On its proxy route that script calls it with the implement App's secret alone, sets `github_apps_read` to `implement` itself and writes its block with `write_github_apps --proxy`.
 `app_key_left` names a key directory a teardown left behind on stderr, and says nothing once it is gone.
