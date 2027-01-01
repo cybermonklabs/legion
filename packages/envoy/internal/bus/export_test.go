@@ -10,7 +10,10 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-const ReconnectRecheck = reconnectRecheck
+const (
+	ReconnectRecheck       = reconnectRecheck
+	StreamConfigGeneration = streamConfigGeneration
+)
 
 const LeaderReadTry = leaderReadTry
 

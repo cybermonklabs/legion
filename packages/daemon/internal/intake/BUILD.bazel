@@ -275,6 +275,7 @@ go_test(
         "//packages/envoy/testforeigndelivery",
         "//packages/envoy/testnatscallout",
         "//packages/envoy/testnatsinprocess",
+        "//packages/envoy/testnatsstream",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
