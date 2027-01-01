@@ -249,8 +249,10 @@ export function MarginSheet({
   });
   const covered = collapsed || (isPhoneViewport && phoneThread !== undefined);
   useFootInset(dialog.containerRef, compactSheet && owner !== undefined && !sheet.expanded, "page");
-  const modalSheet = compactSheet && sheet.expanded;
-  const holdHeight = useSheetHeight(dialog.containerRef, modalSheet);
+  const holdHeight = useSheetHeight(dialog.containerRef, {
+    open: compactSheet && sheet.expanded,
+    shown: compactSheet,
+  });
   useLayoutEffect(() => {
     if (!sheet.expanded) return;
     document.documentElement.setAttribute(SHEET_EXPANDED_ATTRIBUTE, "");

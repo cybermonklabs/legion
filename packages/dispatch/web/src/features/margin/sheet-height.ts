@@ -10,29 +10,38 @@ import {
 const HoldSheetHeight = createContext<() => void>(() => {});
 export const SheetHeightHeld = HoldSheetHeight.Provider;
 
-export function useSheetHeight(sheet: RefObject<HTMLElement | null>, open: boolean): () => void {
+export function useSheetHeight(
+  sheet: RefObject<HTMLElement | null>,
+  { open, shown }: { readonly open: boolean; readonly shown: boolean }
+): () => void {
   const painted = useRef<number>(undefined);
   useLayoutEffect(() => {
     const root = document.documentElement;
     const element = sheet.current;
-    if (!open || element === null) return;
+    if (!shown || element === null) return;
     const publish = () => {
       painted.current = element.getBoundingClientRect().height;
       root.style.setProperty("--margin-sheet-height", `${Math.round(painted.current)}px`);
     };
-    const letGo = () => {
-      element.style.height = "";
-    };
     publish();
     const sizes = new ResizeObserver(publish);
     sizes.observe(element);
-    element.addEventListener("click", letGo);
     return () => {
       sizes.disconnect();
-      element.removeEventListener("click", letGo);
-      letGo();
       painted.current = undefined;
       root.style.removeProperty("--margin-sheet-height");
+    };
+  }, [sheet, shown]);
+  useLayoutEffect(() => {
+    const element = sheet.current;
+    if (!open || element === null) return;
+    const letGo = () => {
+      element.style.height = "";
+    };
+    element.addEventListener("click", letGo);
+    return () => {
+      element.removeEventListener("click", letGo);
+      letGo();
     };
   }, [open, sheet]);
   return useCallback(() => {

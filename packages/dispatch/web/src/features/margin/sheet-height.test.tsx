@@ -13,12 +13,14 @@ function Card({ sentence }: { readonly sentence: boolean | undefined }): ReactNo
 function Sheet({
   open = true,
   sentence,
+  shown = true,
 }: {
   readonly open?: boolean;
   readonly sentence: boolean | undefined;
+  readonly shown?: boolean;
 }): ReactNode {
   const sheet = useRef<HTMLElement>(null);
-  const hold = useSheetHeight(sheet, open);
+  const hold = useSheetHeight(sheet, { open, shown });
   return (
     <aside aria-label="Review panel" ref={sheet}>
       <SheetHeightHeld value={hold}>
@@ -27,6 +29,9 @@ function Sheet({
     </aside>
   );
 }
+
+const publishedHeight = () =>
+  document.documentElement.style.getPropertyValue("--margin-sheet-height");
 
 test("the open sheet keeps its height while a sentence comes or goes, until the reader's next press or its close", () => {
   const sizes = installResizeObserver();
@@ -53,6 +58,10 @@ test("the open sheet keeps its height while a sentence comes or goes, until the 
 
     rerender(<Sheet open={false} sentence />);
     expect(sheet.style.height).toBe("");
+    expect(publishedHeight()).toBe("360px");
+
+    rerender(<Sheet open={false} sentence shown={false} />);
+    expect(publishedHeight()).toBe("");
   } finally {
     boxes.mockRestore();
     sizes.restore();

@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -290,5 +292,33 @@ func TestATemplateMadeBesideTheTestsThatNoTestAsksForIsNeverMade(t *testing.T) {
 	}
 	if ran := fills.Load(); ran != 0 {
 		t.Errorf("the Fill of a template no test asked for ran %d times, want none", ran)
+	}
+}
+
+//nolint:paralleltest // making its templates (`create database … strategy file_copy`) forces a checkpoint on the server's one checkpointer for each. The package's parallel template tests wait on each, so it runs in the serial phase, before them.
+func TestAFillsSessionThatNoPoolClosedHasAMomentToEnd(t *testing.T) {
+	eagerTestServer(t)
+	connecting := func(then func(*pgx.Conn)) Filled {
+		return Filled{Key: filledKey(t), Fill: func(ctx context.Context, database *store.Store) error {
+			connection, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
+			if err != nil {
+				return err
+			}
+			then(connection)
+			return nil
+		}}
+	}
+	ending := connecting(func(connection *pgx.Conn) {
+		time.AfterFunc(time.Second, func() { _ = connection.Close(context.Background()) })
+	})
+	if err := eagerError(ending); err != nil {
+		t.Errorf("a Fill whose session ends a second after it returned: %v", err)
+	}
+	left := connecting(func(connection *pgx.Conn) {
+		t.Cleanup(func() { _ = connection.Close(context.Background()) })
+	})
+	want := fmt.Sprintf("fill template database: the Fill of Filled %q returned with 1 session(s) still connected to its template ", left.Key)
+	if err := eagerError(left); err == nil || !strings.HasPrefix(err.Error(), want) {
+		t.Errorf("a Fill that leaves a session open answers the error %v, want it to start with %q", err, want)
 	}
 }
