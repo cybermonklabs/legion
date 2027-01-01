@@ -41,9 +41,7 @@
     "resolved_at": null,
     "resolved_by": null,
     "artifact_name": "",
-    "thread_logins": [
-      "alice@example.com"
-    ],
+    "thread_logins": ["alice@example.com"],
     "suppress_route": true,
     "suppressed_route": "session:8d9061f2-26e8-4316-b4e4-f9daeabe2f2d",
     "mentions_decide_routes": true,
