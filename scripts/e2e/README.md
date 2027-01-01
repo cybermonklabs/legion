@@ -168,6 +168,19 @@ If a database cannot be dropped, cleanup warns; that warning alone does not chan
 
   `go-github`, as above, with its exact-boundary deadline tests;
 
+## `envoy-session-delivery.sh`
+
+| window | disruption |
+| :--- | :--- |
+| i | the record of an open move to the new path written for both sessions with the `move` command of `lib/nats-stream.ts`, until listener `shared` logs both relays stopped for it, then the record of a move that ended with the session still on the old path |
+
+In window i, the listener may show a session nothing while its move is open.
+The script waits `SESSION_DELIVERY_HOLD_S` after the window's last event and fails the run if a transcript holds one of them.
+After the record says that the session stayed on the old path, each event is expected once, as in the other windows.
+So a client that the listener refused during the move must register again by itself.
+
+`--disruptions a,c` runs only the windows named, any subset of `a` to `i`, in the order given.
+
 ## `hnsw-freeze-scenarios.sh`
 
 - d: a slowed wraparound autovacuum, forced with the table's `autovacuum_freeze_max_age=100000`, remains alive after the freeze's lock timeout passes; a later pass succeeds after it finishes and the table is aged again.
