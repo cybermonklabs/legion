@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# people-sets-rest.sh: the live tests of both sets but those of people-sets-first.sh, then the tests of the login's database that the refusal in a stop touches
+set -uo pipefail
+bash wipcheck/people-sets-live.sh '^(TestEachSetHasItsOwnLevel|TestOneSetAwayStopsNothingOnTheOther|TestNewServersThatRefuseTheServiceKeepNoPodOut|TestLoginLevel.*|TestTodaysServersAloneFinishNothing|TestASignInThatWasJudgedBeforeTheEndIsCut.*|TestAStopOfOneSetStopsNobodyOnTheOther|TestTheNewServersNeedNoRowWhileTheirSwitchIsOff|TestTheStartRefusesTheHoldReadWithoutItsOperator|TestTheBrokerStartsWithNoVerifiedRow|TestTheConnectionsOfAnEndedRightAreCutWithinTenSeconds)$'; a=$?
+bash wipcheck/people-sets-live.sh '^(TestEveryUseOfTheLoginsTablesIsInTheDatabaseThatItsSettingNames|TestTheAuthServiceStartsWhileTheLoginsDatabaseIsAway|TestASignInAtTheHubTakesOneTripForEachStatementToTheLoginsDatabase|TestEachSilentConnectionToTheLoginsDatabaseRefusesOneSignInAtMost|TestAnOutageOfTheLoginsDatabaseShowsInTheCountOfItsReads|TestTheCountOfReadsTellsAMissingStopRowFromOneThatDoesNotVerify|TestAfterARestoreNoSessionIsInBeforeTheOperatorSetItsPath|TestACopyOpensThePoolsOfASignInWholeOnlyForAHub)$'; b=$?
+echo "SETS_REST_EXIT $a $b"; exit $((a|b))
