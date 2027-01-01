@@ -42,6 +42,7 @@ function stateOf(session: AgentSession): AgentStateRow {
   return {
     capabilities: session.capabilities,
     dir: session.dir,
+    ...(session.held_messages === undefined ? {} : { held_messages: session.held_messages }),
     host: session.host,
     last_seen: session.state === "live" ? null : session.last_seen,
     machine_id: session.machine_id,

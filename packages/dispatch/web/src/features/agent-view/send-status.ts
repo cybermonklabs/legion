@@ -44,14 +44,6 @@ export function heldLine(count: number, reason: string | undefined): string {
   }
 }
 
-function holding(held: SessionHeld | undefined): SessionHeld | undefined {
-  return held !== undefined && held.count > 0 ? held : undefined;
-}
-
-function withHeld(words: string, held: SessionHeld | undefined): string {
-  return held === undefined ? words : `${words}. ${heldLine(held.count, held.reason)}`;
-}
-
 function latestAttempt(source: Message, sessionId: string): MessageDelivery | undefined {
   return (source.deliveries ?? [])
     .filter((tried) => tried.session_id === sessionId || tried.session_id === "")
@@ -112,6 +104,7 @@ export function sendStatusMarks(
   const recipient = attempt.keptForRole === true ? (source.target ?? THIS_SESSION) : THIS_SESSION;
   const words = attemptParts(attempt, recipient).join("");
   const taken = attempt.acceptedAs === "user_turn";
+  const why = held !== undefined && held.count > 0 ? `. ${heldLine(held.count, held.reason)}` : "";
   if (attempt.state === "failed") {
     const own = taken || (source.author.kind === "user" && latest.reply_id == null);
     return own ? { sendStatus: words } : {};
@@ -121,11 +114,11 @@ export function sendStatusMarks(
     if (wait === undefined || now >= wait.end) return {};
     if (attempt.state === "queued" && listed === false) return { sendStatus: words };
     if (!seen || !knownMode || wait.start === undefined) return {};
-    const reached = attempt.state === "pending" ? undefined : holding(held);
-    if (now < wait.start && reached === undefined) return {};
     const state = attempt.state === "pending" ? "pending" : "sent";
+    const waits = state === "pending" ? "" : why;
+    if (now < wait.start && waits === "") return {};
     const waiting = attemptParts({ ...attempt, awaitsAccept: true, state }, recipient);
-    return { sendStatus: withHeld(waiting.join(""), reached) };
+    return { sendStatus: `${waiting.join("")}${waits}` };
   }
   if (latest.reply_id != null) {
     const reply = storedById.get(latest.reply_id);
@@ -138,5 +131,5 @@ export function sendStatusMarks(
       ? { sendAgainBody: source.body, sendStatus: unknownReadText }
       : { sendStatus: unknownReadFact };
   }
-  return seen && knownMode ? { sendStatus: withHeld(words, holding(held)) } : {};
+  return seen && knownMode ? { sendStatus: `${words}${why}` } : {};
 }
