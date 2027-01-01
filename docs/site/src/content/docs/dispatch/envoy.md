@@ -2281,10 +2281,11 @@ and while a standby is replaced, one pod less can take the delivery lease over.
 The ECS health check reads `/livez` once its task has been ready, so it acts on neither answer.
 
 The two list reads, `GET /v1/sessions` and `GET /v1/interests/`, answer `503` with
-`Retry-After: 5` and the code `refilling` whenever the listener cannot stand behind its session or
-interest copy: before `/v1` opens, before the copy's first complete read, and once the copy has not
-followed its bucket for longer than 2 minutes (half the bucket's `MaxAge` when that is shorter),
-such as through a NATS outage. That answer is "try again", never an empty list: a session missing
+`Retry-After: 5` and the code `refilling` whenever the listener cannot stand behind a copy they
+read, the sessions, the interests or, with `include=unresponsive`, the known sessions: before `/v1`
+opens, before the copy's first complete read, and once the copy has not followed its bucket for
+longer than 2 minutes (half the bucket's `MaxAge` when that is shorter), such as through a NATS
+outage. That answer is "try again", never an empty list: a session missing
 from it is not a session that ended, and neither is one whose row reads `unresponsive`. A read of
 the bucket again keeps every row until it completes.
 

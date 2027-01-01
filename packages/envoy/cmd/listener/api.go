@@ -1497,6 +1497,12 @@ func sessionsHandler(d *listenerDeps) http.HandlerFunc {
 		}
 		result := make([]listenerwire.SessionInfo, 0, len(entries))
 		scope, hold := edgeScopeOf(r, d.repositories), d.privateProjects.holdOf(r)
+		if query.IncludeUnresponsive && scope == nil && hold.mayHide() && d.known.Refilling() {
+			// A registered session needs no record and an unknown one does, so answering each by what it needs
+			// would tell this caller that a session it may not see is registered.
+			writeListRefilling(w)
+			return
+		}
 		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), sendRequestBound(roleHolderReadTimeout))
 		defer cancel()
 		for _, entry := range entries {

@@ -545,6 +545,12 @@ func (s *KnownSessions) Opened() bool {
 	return watcher != nil && watcher.Servable() == nil
 }
 
+// Refilling says that the copy of an opened bucket cannot be served now.
+func (s *KnownSessions) Refilling() bool {
+	watcher := s.watch()
+	return watcher != nil && watcher.Servable() != nil
+}
+
 // ReadErr is the store's watcher's report of its reads that have not completed, as
 // kvwatch.Watcher.ReadErr counts them, or nil before the store opens its bucket.
 func (s *KnownSessions) ReadErr() error {

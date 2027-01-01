@@ -540,7 +540,7 @@ completes; every row that read removes for lack of evidence reports a lapse too,
 for its local deadline. That deadline bounds the cache, not a session's life: state is computed
 from the record's `UpdatedAt`, and an entry the cache no longer holds is read through to the bucket,
 where a record the bucket does not hold is `gone` and nothing else.
-A list read answers `503` with `Retry-After: 5` and `{"error":"envoy: the agent list is refilling; try again in a moment","code":"refilling"}` while a session or interest copy it reads cannot be served: before that copy's first complete read, and once it has not followed its bucket (a read under way, an ended watcher, a recreated bucket, a lost NATS connection) for longer than 2 minutes, or half the bucket's `MaxAge` when that is shorter. A list from such a copy could be missing a live agent that a caller would take for absent. The `envoy_active_sessions` and `envoy_active_interests` gauges have no sample then; `0` is only ever a complete empty copy.
+A list read answers `503` with `Retry-After: 5` and `{"error":"envoy: the agent list is refilling; try again in a moment","code":"refilling"}` while a copy it reads cannot be served, the sessions, the interests or, with `include=unresponsive`, the known sessions: before that copy's first complete read, and once it has not followed its bucket (a read under way, an ended watcher, a recreated bucket, a lost NATS connection) for longer than 2 minutes, or half the bucket's `MaxAge` when that is shorter. A list from such a copy could be missing a live agent that a caller would take for absent. With `include=unresponsive`, a registered session needs no known-session record, so a caller to whom every project is shown still gets it while that copy alone refills. Any other caller gets the `503` for every such list, which tells it nothing of a session it may not see. The `envoy_active_sessions` and `envoy_active_interests` gauges have no sample then; `0` is only ever a complete empty copy.
 Every `/v1` request with a body must set `Content-Type: application/json` (parameters such as
 `charset=utf-8` are accepted). The listener returns a JSON 415 error otherwise. Webhook routes
 retain their signature and content handling. Every route that reads a body reads it to a limit,
@@ -670,7 +670,7 @@ and otherwise names the bus's answer as a `/v1` route names it (`webhook.failure
 | Code | Status | Cause |
 | --- | --- | --- |
 | `service_starting` | 503 | The `/v1` gate is still closed, or the broker token check is still opening |
-| `refilling` | 503 | A list read whose session or interest copy cannot be served |
+| `refilling` | 503 | A list read one of whose copies cannot be served: the sessions, the interests or, with `include=unresponsive`, the known sessions |
 | `broker_unreachable` | 503 | The secrets broker gave no usable answer to a token's introspection: none, a status other than `200` (its own `503` among them), or a `200` the listener cannot use |
 | `token_unchecked` | 503 | The token's check failed, and neither the token nor the broker is known to be at fault (a spent-proof store that did not answer, for one) |
 | `identity_unchecked` | 503 | An identity token whose issuer's discovery or key set could not be read |
@@ -1148,10 +1148,11 @@ when the entry left, and only where the private-project rule shows the caller th
 that heartbeat is of; otherwise the answer leaves `last_seen` out. It leaves `last_seen` out too
 where neither an entry nor a record places the target and the private rule may hide a session from
 the caller. So a caller never reads a refusal as the end of a session that is merely quiet.
-A listener whose known-session store does not answer (no store,
-a bucket its grant does not open yet, its first read not complete, or a copy past its stale bound)
-holds no records, so a target with no entry within the gone horizon gets the `404` there, and one
-whose entry stands is still judged by its probe, as above.
+A listener with no known-session store, or whose grant does not open its bucket yet, holds no
+records, so a target with no entry within the gone horizon gets the `404` there. While the copy of an
+opened bucket cannot be served (its first read not complete, or past its stale bound), nobody knows
+which sessions have a record, so such a target gets a `503`. One whose entry stands is still judged
+by its probe, as above.
 
 `POST /v1/messages/publish` answers the publish of a topic the stream captures that failed, and a
 role send's first role-holder resolution that did not answer, exactly the same way; that
