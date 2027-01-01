@@ -22,6 +22,8 @@ func TestARootRanOutQuestionNamesTheClaimOfItsOwnRoot(t *testing.T) {
 			delivery: AssigneeMessageDelivery{RootRanOut: "legion-legion-legion-209-architect"}},
 		{name: "the project controller's claim", key: "LEGION-208",
 			delivery: AssigneeMessageDelivery{RootRanOut: "legion-legion-controller"}},
+		{name: "an implementer's claim on the root", key: "LEGION-208",
+			delivery: AssigneeMessageDelivery{RootRanOut: "legion-legion-legion-208-implementer"}},
 		{name: "also a closed root's check defect", key: "LEGION-208",
 			delivery: AssigneeMessageDelivery{RootRanOut: "legion-legion-legion-208-architect", DefectID: 7}},
 	} {
