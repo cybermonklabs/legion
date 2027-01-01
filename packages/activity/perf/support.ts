@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync, readlinkSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import type { Generation } from "../server/model";
 import type { StoreReader } from "../server/sources/store";
 import type { Sources } from "../server/sources/types";
@@ -102,7 +102,11 @@ export async function withFixture<T>(
   { sources = fixtureSources, store = fixtureStore }: FixtureOptions = {}
 ): Promise<T> {
   const originalDatabase = process.env.ACTIVITY_DB_PATH;
-  const directory = await mkdtemp(join(tmpdir(), "activity-preview-"));
+  // The refresh commits a model file of about 44 MB many times, and on a busy shared disk each
+  // commit's sync can take seconds, so the file is kept in memory where there is room.
+  const directory = await mkdtemp(
+    join(memoryRoot({ need: 128 * 1024 * 1024 }), "activity-preview-")
+  );
   try {
     // A rolling hours window ends at the generation's cut. Pin the cut to one UTC minute per run.
     const to = Math.floor(Date.now() / 60_000) * 60_000;
