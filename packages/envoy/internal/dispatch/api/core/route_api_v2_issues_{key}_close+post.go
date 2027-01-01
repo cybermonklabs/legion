@@ -18,10 +18,10 @@ type AdmittedIssueCloseKey struct{}
 
 type AdmittedIssueClose struct {
 	Writer  IssueWriter        `json:"-" dispatch:"private"`
-	Request *issueCloseRequest `json:"-" dispatch:"private"`
+	Request *IssueCloseRequest `json:"-" dispatch:"private"`
 }
 
-func (s *Server) PrepareIssueClose(w http.ResponseWriter, r *http.Request, key string, input IssueCloseInput, writer IssueWriter) *issueCloseRequest {
+func (s *Server) PrepareIssueClose(w http.ResponseWriter, r *http.Request, key string, input IssueCloseInput, writer IssueWriter) *IssueCloseRequest {
 	ctx := r.Context()
 	if access.HidesIssue(ctx, key) {
 		WriteError(w, r, apicode.IssueNotFound, "issue not found")
@@ -32,7 +32,7 @@ func (s *Server) PrepareIssueClose(w http.ResponseWriter, r *http.Request, key s
 		s.WriteHandlerError(w, r, err)
 		return nil
 	}
-	request, err := admitIssueClose(ctx, pool, key, input, writer)
+	request, err := AdmitIssueClose(ctx, pool, key, input, writer)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return nil
@@ -40,7 +40,7 @@ func (s *Server) PrepareIssueClose(w http.ResponseWriter, r *http.Request, key s
 	return request
 }
 
-func admitIssueClose(ctx context.Context, q Queryer, key string, input IssueCloseInput, writer IssueWriter) (*issueCloseRequest, error) {
+func AdmitIssueClose(ctx context.Context, q Queryer, key string, input IssueCloseInput, writer IssueWriter) (*IssueCloseRequest, error) {
 	var project string
 	var parent *string
 	if err := q.QueryRow(ctx, `select project_key, parent_key from issues where key = $1`, key).Scan(&project, &parent); errors.Is(err, pgx.ErrNoRows) {
@@ -52,12 +52,12 @@ func admitIssueClose(ctx context.Context, q Queryer, key string, input IssueClos
 		return nil, err
 	}
 	request := newIssueCloseRequest(ctx, input, writer, project)
-	held, found, err := request.admit(ctx, q, writer, key, project, parent)
+	held, found, err := request.Admit(ctx, q, writer, key, project, parent)
 	if err != nil {
 		return nil, err
 	}
 	if found {
-		request.RepeatsCheckRefusal = held.refusedForChecks()
+		request.RepeatsCheckRefusal = held.RefusedForChecks()
 		if !request.RepeatsCheckRefusal {
 			request.Record = &held
 		}
@@ -65,7 +65,7 @@ func admitIssueClose(ctx context.Context, q Queryer, key string, input IssueClos
 	return request, nil
 }
 
-func closesAsItsPerson(human bool, caller model.Actor) bool {
+func ClosesAsItsPerson(human bool, caller model.Actor) bool {
 	return !human && !CredentialProvesSession(caller)
 }
 
@@ -76,21 +76,20 @@ func closeInputProblem(input IssueCloseInput) error {
 	if input.ExpectedRevision == nil || *input.ExpectedRevision < 0 {
 		return InputErrorf("expected_revision", apicode.CloseInput, "expected_revision is required: the issue's revision (its last_seq) the caller read, zero or more")
 	}
-	if input.Reason != nil && (!visibleText(*input.Reason) || strings.ContainsRune(*input.Reason, 0)) {
+	if input.Reason != nil && (!VisibleText(*input.Reason) || strings.ContainsRune(*input.Reason, 0)) {
 		return InputErrorf("reason", apicode.CloseInput, "reason must hold at least one visible character, a letter, digit, punctuation mark or symbol, "+
 			"and no NUL character: a reason of spaces, blank fillers, zero-width or control characters alone shows nothing to the person who reads the close")
 	}
 	return nil
 }
 
-func newIssueCloseRequest(ctx context.Context, input IssueCloseInput, writer IssueWriter, project string) *issueCloseRequest {
-	request := &issueCloseRequest{requestID: strings.ToLower(input.RequestID), Expected: *input.ExpectedRevision,
-		actor: closeActorOf(writer.Actor), sees: CloseSight(ctx),
-		byToken: writer.Credential != nil && writer.Credential.TokenID != ""}
+func newIssueCloseRequest(ctx context.Context, input IssueCloseInput, writer IssueWriter, project string) *IssueCloseRequest {
+	request := &IssueCloseRequest{RequestID: strings.ToLower(input.RequestID), Expected: *input.ExpectedRevision,
+		Actor: closeActorOf(writer.Actor), Sees: CloseSight(ctx)}
 	if input.Reason != nil {
-		request.reason = *input.Reason
+		request.Reason = *input.Reason
 	}
-	request.parentOnly = !writer.Credential.IsPerson() && (request.reason != "" || !writer.ProvesProjectDaemon(project))
+	request.parentOnly = !writer.Credential.IsPerson() && (request.Reason != "" || !writer.ProvesProjectDaemon(project))
 	return request
 }
 
@@ -106,7 +105,7 @@ func IssueCloserRefuses(caller RuleCaller, key string, input IssueCloseInput) bo
 		!issueCloserAdmits(person, caller.Writing(caller.Actor.Recorded()), LegionProjectOf(key), input.Reason)
 }
 
-func visibleText(text string) bool {
+func VisibleText(text string) bool {
 	return strings.IndexFunc(text, VisibleCharacter) >= 0
 }
 

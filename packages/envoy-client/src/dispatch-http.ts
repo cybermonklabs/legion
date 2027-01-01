@@ -162,6 +162,7 @@ import {
   type AskWriteV2,
   type CredentialPendingRow,
   type FinishedIssue,
+  type IssueListItemV2,
   type IssueTreeRead,
   type MeInbox,
   type MergeBotShadowV2,
@@ -1918,6 +1919,14 @@ export class DispatchClient {
       if (documents !== undefined) return documents;
     }
     throw new ProjectDocumentsMovedError(project);
+  }
+
+  async projectIssues(project: string, status: string): Promise<readonly IssueListItemV2[]> {
+    return this.#everyRow<IssueListItemV2>(
+      ["api", "v2", "projects", project, "issues"],
+      ({ key }) => key,
+      { status }
+    );
   }
 
   async projectArtifact(

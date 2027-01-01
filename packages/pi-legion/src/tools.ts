@@ -905,14 +905,14 @@ export function createLegionTool(deps: {
         "  - For an administrative close, or when Dispatch refuses the ended close with `CLOSE_CALLER_FORBIDDEN`, ask the project controller (`escalate`) or a person to set the child to `done` in Dispatch.\n" +
         "- If the child's open pull request should not merge, remove it from the merge queue first (`dequeuePullRequest` in GraphQL). " +
         "Close it with your own GitHub App (`gh pr close`) before you message the child's architect, or immediately if the child already closed.\n" +
-        "- Cancellation stops the child's local work. On an ordinary or verified close, Legion can keep an open retro and a merged child's production check. " +
-        "Legion keeps their current turns and pods they still need. The notice to a kept worker ends its phase work and tells a retro worker that the retro follows.\n" +
-        "- Say why in a Dispatch comment on the child; a fold or an ended close also records its reason on the close. " +
-        "Leave children already at `done` unchanged, because a move out of `done` ends an open production check.\n" +
+        "- Cancellation stops the child's local work. On an ordinary or verified close, Legion can keep an open retro, with the current turn and the pod it still needs. " +
+        "The notice to the retro worker ends its phase work and tells it that the retro follows.\n" +
+        "- Say why in a Dispatch comment on the child; a fold or an ended close also records its reason on the close. Leave children already at `done` unchanged.\n" +
         "- Read the child with `dispatch read --issue <KEY>` to confirm its status. For a recorded child, check `read_record` before you rely on Legion having applied that status. " +
         "For a child Legion never recorded, use Dispatch: `done` and `icebox` stop it holding the parent. `backlog` and `triage` do not. " +
         "If a child cannot finish or take one of these moves, ask a person and wait for the answer before accepting or closing.\n" +
-        "- To start a child you manage that is in `triage` or `backlog` and was never set to `todo`, register its plan with `register_plan`, then set it to `todo` in Dispatch. " +
+        "- To start a child you manage that is in `triage` or `backlog` and was never set to `todo`, register its plan with `register_plan`, then add its own `legion` label and set it to `todo` in Dispatch: " +
+        "`dispatch issue-update --issue <child> --labels-add legion --status todo`. Admission needs the child's own label. " +
         "The status confirms the write, not admission. If the child does not start, read its `why` with `read_record`.\n" +
         "- A child in another project is not yours to start or end. It runs as the top of its own tree in its own project once it has `todo` and the `legion` label. " +
         "Its own architect or a person moves it.\n" +

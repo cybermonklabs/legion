@@ -602,7 +602,7 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start 
 			leakCheck = broken
 		}
 		if r.leakCheckManifestSHA256 != "" || !leakguard.NoneNamed(err) {
-			r.log.Warn("tmux runtime: the shared public leak check could not be resolved on this machine, so this pane's writes to a public GitHub repository will be refused; install it with the check's own installer (docs/deployment.md, \"What a pane's gh, git and jj are\")",
+			r.log.Warn("tmux runtime: the shared public leak check could not be resolved on this machine, so this pane's writes to a public GitHub repository will be refused; install it with the check's own installer",
 				"claim", spec.Claim, "why", err)
 		}
 	}

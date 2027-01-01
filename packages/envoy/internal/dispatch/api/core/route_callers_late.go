@@ -193,14 +193,14 @@ func (s *Server) gateProjectController(route ApiRoute, next http.HandlerFunc) ht
 }
 
 func (s *Server) issueCloseWriter(r *http.Request, caller model.Actor, human bool) (IssueWriter, error) {
-	if !closesAsItsPerson(human, caller) {
+	if !ClosesAsItsPerson(human, caller) {
 		return s.RequestWriter(r, nil)
 	}
-	person, err := s.actingPersonFrom(r, caller)
+	person, err := s.ActingPersonFrom(r, caller)
 	if err != nil {
 		return IssueWriter{}, err
 	}
-	return s.issueWriterAs(r, caller, person.Recorded())
+	return s.IssueWriterAs(r, caller, person.Recorded())
 }
 
 func (s *Server) gateIssueCloser(route ApiRoute, next http.HandlerFunc) http.HandlerFunc {
@@ -254,7 +254,7 @@ func (s *Server) gateProjectDaemon(route ApiRoute, next http.HandlerFunc) http.H
 				return
 			}
 			if input, ok := decoded.Body.(LegionOutageInput); ok && input.Action == "join" {
-				if err := refuseIssueCreateWithoutScope(true, writer, key, false, false, false); err != nil {
+				if err := RefuseIssueCreateWithoutScope(true, writer, key, false, false, false); err != nil {
 					s.WriteHandlerError(w, r, err)
 					return
 				}

@@ -19,7 +19,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/nats-io/nuid"
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -1712,6 +1711,9 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) relayCancelRea
 // start and its filter's settling are done and the lock is released, before the pull; each waits
 // on the run's context, and a run cancelled while one held it returns relayEnded. Every other
 // build passes both at once.
+//
+// A relay's restart whose consumer call gets no answer still drops the kept registration, so the
+// session's next heartbeat takes the full path and is refused while the hub stays silent.
 func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.SessionConsumerStart, *bus.SessionPull, relayOutcome) {
 	sessionID := run.sessionID
 	if observeRelayBeforeRestart(ctx, sessionID) && ctx.Err() != nil {
@@ -2280,19 +2282,20 @@ func (m *sessionRelays) probeIncarnationMatches(ctx context.Context, run *relayR
 	case streamID != frame.streamID:
 		return nil, nil, probeMismatch
 	}
-	stored, _, err := bus.BoundedOnConnection(ctx, m.cfg.client, func() (*nats.RawStreamMsg, error) {
-		return m.cfg.client.JS().GetMsg(bus.Stream, frame.streamSeq, nats.Context(ctx))
-	})
-	eventline.APIError("sessionRelays.probeIncarnationMatches", "STREAM.MSG.GET", err)
+	read, err := bus.ReadExactValue(ctx, bus.JetStreamAPI{Requests: m.cfg.client.APIRequester()}, bus.Stream, frame.streamSeq)
+	stored := read.Value
 	switch {
-	case bus.LeaderReturnedNoMessage(err):
+	case errors.Is(err, bus.ErrNoMessage), errors.Is(err, bus.ErrWrongSequence):
 		return nil, nil, probeMismatch
-	case err != nil:
+	case err != nil && !errors.Is(err, bus.ErrBrokenHeader):
 		return unread("message", err)
-	case stored.Sequence != frame.streamSeq || stored.Subject != frame.subject || !stored.Time.Equal(frame.storedAt):
+	case stored.Subject != frame.subject || !stored.StoredAt.Equal(frame.storedAt):
 		return nil, nil, probeMismatch
 	}
-	return info, stored, probeMatches
+	header, _ := nats.DecodeHeadersMsg(stored.Header)
+	return info, &nats.RawStreamMsg{
+		Subject: stored.Subject, Sequence: stored.Seq, Header: header, Data: stored.Data, Time: stored.StoredAt,
+	}, probeMatches
 }
 
 func (m *sessionRelays) logRewind(sessionID string, cause relayRewindCause) {
