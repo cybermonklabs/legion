@@ -256,6 +256,12 @@ func (w *reasonWorld) addressed(t *testing.T, session string) string {
 
 type reasonsOf func(told bool) []string
 
+// answered is an agent's answer to a message. It mentions nobody, so that only the attempt that it answers names its recipient.
+func (w *reasonWorld) answered(t *testing.T) string {
+	t.Helper()
+	return w.posted(t, w.own, "/api/v2/messages/"+w.addressed(t, w.own.session)+"/replies", map[string]any{"attempt": 1, "body": "It can."}, "")
+}
+
 func (w *reasonWorld) failedRoleMessage(t *testing.T) string {
 	t.Helper()
 	id := w.addressed(t, apitest.SightHiddenSession)
@@ -456,7 +462,7 @@ func (r *reasonRows) check(t *testing.T, version2 bool) {
 func reasonAnswers(t *testing.T, version string, more func(*testing.T, *reasonRows, []reasonReader, []reasonReader)) {
 	t.Helper()
 	at := "/api/" + version
-	var retriedComment, retriedMessage, retriedRole string
+	var retriedComment, retriedMessage, retriedRole, retriedAnswer, retriedRoleAnswer string
 	w := newReasonWorld(t, nil, func(w *reasonWorld) {
 		issue, document := "/api/v1/issues/"+w.Seen.Issue, "/api/v1/artifacts/"+w.Seen.Document
 		w.plantOnComment(t, w.Seen.Comment)
@@ -476,6 +482,8 @@ func reasonAnswers(t *testing.T, version string, more func(*testing.T, *reasonRo
 			"body": "Where do you go next?", "delivery": "btw",
 		}))
 		retriedComment, retriedMessage, retriedRole = w.mentioned(t, apitest.SightHiddenSession), w.addressed(t, apitest.SightHiddenSession), w.failedRoleMessage(t)
+		retriedAnswer, retriedRoleAnswer = w.answered(t), w.answered(t)
+		apitest.SeedExec(t, w.Rig.Database, "let an answer come from the holder of a role", `update comments set answer_target = $2 where id = $1::uuid`, retriedRoleAnswer, reasonRole)
 		apitest.SeedExec(t, w.Rig.Database, "fail the mention to retry", `update comment_deliveries set state = 'failed' where comment_id = $1::uuid`, retriedComment)
 		apitest.SeedExec(t, w.Rig.Database, "fail the message to retry", `update comment_deliveries set state = 'failed' where comment_id = $1::uuid`, retriedMessage)
 	})
@@ -516,6 +524,8 @@ func reasonAnswers(t *testing.T, version string, more func(*testing.T, *reasonRo
 	r.retry("POST "+at+"/comments/{id}/deliveries", retriedComment, apitest.SightHiddenSession, reasonsOnRetriedComment, everyone...)
 	r.retry("POST "+at+"/messages/{id}/deliveries", retriedMessage, apitest.SightHiddenSession, reasonsOnRetriedMessage, everyone...)
 	r.retry("POST "+at+"/messages/{id}/deliveries", retriedRole, "", reasonsOnRetriedRoleMessage, everyone...)
+	r.retry("POST "+at+"/messages/{id}/deliveries", retriedAnswer, apitest.SightHiddenSession, reasonsOnRetriedMessage, everyone...)
+	r.retry("POST "+at+"/messages/{id}/deliveries", retriedRoleAnswer, "", reasonsOnRetriedRoleMessage, everyone...)
 
 	replies, own := map[string]string{"v1": "/reply", "v2": "/replies"}[version], []reasonReader{w.own}
 	itself := func(target any) reasonsOf {
