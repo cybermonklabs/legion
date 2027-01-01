@@ -124,9 +124,11 @@ func (t *taskwayRuns) quietDecider() *quiet.Decider {
 }
 
 // quietTold gives the quiet decision what an agent's launcher reported on its connection. An agent in a turn or a
-// compaction, or with an end of a turn, a declared wait or a report still to send, is busy. A run that the daemon did
-// not order, or of another generation or pod than the one it ordered, holds the issue awake: no transition can close
-// it. A launcher that runs no agent reports the end of its agent's run.
+// compaction, with an end of a turn, a declared wait or a report still to send, or with work outside a turn (a job
+// that runs, a result that the model has not read, owed work), is busy; so is one whose launcher runs work of its
+// own. The launcher reports each change of them, so the quiet period starts when the last of them ends. A run that the
+// daemon did not order, or of another generation or pod than the one it ordered, holds the issue awake: no
+// transition can close it. A launcher that runs no agent reports the end of its agent's run.
 func (t *taskwayRuns) quietTold(token claim.Token, podUID string, connection uint64, child shimwire.LauncherChild) {
 	decider := t.quietDecider()
 	if decider == nil {
@@ -144,7 +146,8 @@ func (t *taskwayRuns) quietTold(token claim.Token, podUID string, connection uin
 		}
 	}
 	if agent := child.Agent; agent != nil {
-		report.Busy = agent.Turn != "" || agent.Compacting || agent.EndsUnsent || agent.WaitsUnsent || agent.ReportsUnsent
+		report.Busy = agent.Turn != "" || agent.Compacting || agent.EndsUnsent || agent.WaitsUnsent || agent.ReportsUnsent ||
+			agent.JobsRunning || agent.ResultWaiting || agent.WorkOwed || child.LauncherWork != ""
 	}
 	decider.Told(report)
 }

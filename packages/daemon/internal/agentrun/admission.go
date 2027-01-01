@@ -128,18 +128,32 @@ func (r *runner) savedHolds() savedHolds {
 	return held
 }
 
+// runWork is the run's work outside a turn: a job that runs, also one of the program's own or of a program that
+// died, a result that the model has not read, and work that the runner owes.
+type runWork struct{ jobs, result, owed bool }
+
+// workNow reads the run's work outside a turn. r.mu is held.
+func (r *runner) workNow() runWork {
+	_, unread := r.journal.Unread()
+	return runWork{
+		jobs:   len(r.running) > 0 || r.program != nil && r.program.Busy() || r.dead,
+		result: slices.ContainsFunc(r.items, func(it *item) bool { return !it.quiet && !(it.told && it.read) }),
+		owed:   r.owes() || r.triesAgain() || unread && r.free(),
+	}
+}
+
 func (r *runner) admission(change func()) Admission {
 	held := r.savedHolds()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	change()
-	_, unread := r.journal.Unread()
+	work := r.workNow()
 	return Admission{
 		Closed:           r.gate.closed,
 		TurnOpen:         !r.free(),
-		JobsRunning:      len(r.running) > 0 || r.program.Busy() || r.dead,
-		ResultWaiting:    slices.ContainsFunc(r.items, func(it *item) bool { return !it.quiet && !(it.told && it.read) }),
-		WorkOwed:         r.owes() || r.triesAgain() || unread && r.free(),
+		JobsRunning:      work.jobs,
+		ResultWaiting:    work.result,
+		WorkOwed:         work.owed,
 		InputSinceClose:  r.gate.input,
 		EndsUnsent:       len(r.journal.Unconfirmed()) > 0,
 		WaitsUnsent:      held.waits,

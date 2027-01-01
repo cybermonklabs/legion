@@ -172,6 +172,7 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 				c.jobs++
 			}
 		}
+		return agentrun.Signal{Jobs: true}
 	case message.Type == "system" && message.Subtype == "task_notification":
 		var ended struct {
 			Reason  any `json:"reason"`
@@ -182,6 +183,7 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 		if err != nil || ended.Ambient != true && reason == "" {
 			c.owed = true
 		}
+		return agentrun.Signal{Jobs: true}
 	case message.Type == "result":
 		var ended result
 		if json.Unmarshal(raw.Message, &ended) != nil {

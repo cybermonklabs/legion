@@ -102,6 +102,10 @@ type LauncherToolServer struct {
 // WaitsUnsent and ReportsUnsent say that a declared wait or a report that the agent saved on the disk has no
 // answer of Dispatch yet; the launcher sends its state again when either changes, as it does for EndsUnsent.
 // A launcher from before these fields leaves them out.
+//
+// JobsRunning, ResultWaiting and WorkOwed are the run's work outside a turn, as the admission answer names them;
+// the launcher sends its state again each time one of them changes. A launcher from before these fields leaves
+// them out.
 type LauncherAgent struct {
 	Session       string `json:"session"`
 	Conversation  string `json:"conversation"`
@@ -110,6 +114,9 @@ type LauncherAgent struct {
 	WaitsUnsent   bool   `json:"waitsUnsent,omitempty"`
 	ReportsUnsent bool   `json:"reportsUnsent,omitempty"`
 	Compacting    bool   `json:"compacting,omitempty"`
+	JobsRunning   bool   `json:"jobsRunning,omitempty"`
+	ResultWaiting bool   `json:"resultWaiting,omitempty"`
+	WorkOwed      bool   `json:"workOwed,omitempty"`
 
 	Unsaved *LauncherUnsaved `json:"unsaved,omitempty"`
 }

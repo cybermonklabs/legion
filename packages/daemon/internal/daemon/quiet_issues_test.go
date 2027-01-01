@@ -224,13 +224,14 @@ func TestTheOwnJobReadTellsEachChangeOfItsHoldOnce(t *testing.T) {
 }
 
 // The quiet decision takes what each launcher reports of the run that the daemon ordered: an agent in a turn or a
-// compaction, or with an end of a turn, a declared wait or a report still to send, is busy; a child that is not an
+// compaction, or with an end of a turn, a declared wait or a report still to send, or with work outside a turn (a job,
+// a result the model has not read, owed work), or whose launcher runs work of its own, is busy; a child that is not an
 // agent run takes no admission order; a report of another generation or pod than the ordered run holds the issue
 // awake, since no transition could close it; the end of the run forgets the agent.
 //
-// Controls (run first): a mapping that ignores the compaction, or any of the three sends, arms the timer of a busy
-// agent; one that drops a report of a run the daemon did not order leaves the timer of the ordered run armed; each
-// fails its case.
+// Controls (run first): a mapping that ignores the compaction, any of the three sends, the work outside a turn or the
+// launcher's own work arms the timer of a busy agent; one that drops a report of a run the daemon did not order leaves
+// the timer of the ordered run armed; each fails its case.
 func TestTheQuietDecisionTakesWhatEachLauncherReportsOfTheOrderedRun(t *testing.T) {
 	t.Parallel()
 	token, err := claim.AgentToken("legion", "LEGION-503", "tester")
@@ -252,6 +253,14 @@ func TestTheQuietDecisionTakesWhatEachLauncherReportsOfTheOrderedRun(t *testing.
 		{"an agent with an end of a turn still to send", "pod-1", func() shimwire.LauncherChild { c := between(); c.Agent.EndsUnsent = true; return c }, false},
 		{"an agent with a declared wait still to send", "pod-1", func() shimwire.LauncherChild { c := between(); c.Agent.WaitsUnsent = true; return c }, false},
 		{"an agent with a report still to send", "pod-1", func() shimwire.LauncherChild { c := between(); c.Agent.ReportsUnsent = true; return c }, false},
+		{"an agent with a job that runs", "pod-1", func() shimwire.LauncherChild { c := between(); c.Agent.JobsRunning = true; return c }, false},
+		{"an agent with a result that the model has not read", "pod-1", func() shimwire.LauncherChild { c := between(); c.Agent.ResultWaiting = true; return c }, false},
+		{"an agent with owed work", "pod-1", func() shimwire.LauncherChild { c := between(); c.Agent.WorkOwed = true; return c }, false},
+		{"an agent whose launcher runs work of its own", "pod-1", func() shimwire.LauncherChild {
+			c := between()
+			c.LauncherWork = "role tester runs 1 command(s) of the launcher"
+			return c
+		}, false},
 		{"a child that is not an agent run", "pod-1", func() shimwire.LauncherChild { c := between(); c.Agent = nil; return c }, false},
 		{"a generation that the daemon did not order", "pod-1", func() shimwire.LauncherChild { c := between(); c.Generation = 2; return c }, false},
 		{"another pod", "pod-2", between, false},

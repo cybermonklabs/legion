@@ -247,6 +247,8 @@ type runner struct {
 	// waitsUnsent and reportsUnsent are what the last send of the saved requests left unanswered, as the daemon
 	// was last told.
 	waitsUnsent, reportsUnsent bool
+	// workTold is the run's work outside a turn, as the daemon was last told.
+	workTold runWork
 }
 
 func (r *runner) run(ctx context.Context, listener, clients net.Listener) error {
@@ -276,6 +278,7 @@ func (r *runner) run(ctx context.Context, listener, clients net.Listener) error 
 	work.Go(func() { r.readUnread(life) })
 	work.Go(func() { r.tellRefusals(life) })
 	work.Go(func() { r.keep(life) })
+	work.Go(func() { r.tellWork(life) })
 
 	process, conn, exited, err := r.start(ctx)
 	ran := err == nil
@@ -529,12 +532,32 @@ func (r *runner) announce() {
 		return
 	}
 	r.endsUnsent = len(r.journal.Unconfirmed()) > 0
+	r.workTold = r.workNow()
 	state := State{Conversation: r.conversation, EndsUnsent: r.endsUnsent,
-		WaitsUnsent: r.waitsUnsent, ReportsUnsent: r.reportsUnsent}
+		WaitsUnsent: r.waitsUnsent, ReportsUnsent: r.reportsUnsent,
+		JobsRunning: r.workTold.jobs, ResultWaiting: r.workTold.result, WorkOwed: r.workTold.owed}
 	if r.turn != nil {
 		state.Turn, state.Compacting = r.turn.id, r.turn.kind == journal.KindCompact
 	}
 	r.daemon.Changed(state)
+}
+
+// tellWork tells the daemon the state of the run again each time its work outside a turn changes: a job that
+// starts or ends, a result that comes or is read, work that becomes owed or is done. Each such change calls notify.
+func (r *runner) tellWork(ctx context.Context) {
+	for {
+		r.mu.Lock()
+		if r.conversation != "" && r.workNow() != r.workTold {
+			r.announce()
+		}
+		changed := r.changed
+		r.mu.Unlock()
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			return
+		}
+	}
 }
 
 func (r *runner) current() string {

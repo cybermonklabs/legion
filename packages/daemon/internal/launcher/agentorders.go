@@ -222,23 +222,16 @@ func (m *manager) admission(order shimwire.LauncherAdmission) shimwire.LauncherA
 }
 
 // launcherWork names work of the launcher itself, in any of its slots, that no agent's turn counts, and is empty when
-// there is none: a command that the launcher runs for a role, such as the warming of CodeGraph, the reports that an
-// earlier run of a slot left and that the launcher still sends, or such reports that no sender holds yet.
+// there is none: the work of commandWork, or reports that an earlier run of a slot left and that no sender holds yet.
 func (m *manager) launcherWork() string {
-	slots := m.slots
-	if len(slots) == 0 {
-		slots = []*manager{m}
+	if work := m.commandWork(); work != "" {
+		return work
 	}
-	for _, slot := range slots {
+	for _, slot := range m.allSlots() {
 		slot.mu.Lock()
-		commands, sending, reporting := len(slot.roleCommands), slot.sender != nil, slot.reporting != nil
+		reporting := slot.reporting != nil
 		slot.mu.Unlock()
-		switch {
-		case commands > 0:
-			return fmt.Sprintf("role %s runs %d command(s) of the launcher, such as the warming of CodeGraph", slot.role, commands)
-		case sending:
-			return fmt.Sprintf("role %s still sends the reports that its last agent left", slot.role)
-		case reporting:
+		if reporting {
 			continue // The runner of its agent counts its reports.
 		}
 		switch count, _ := slot.countReports(); {
@@ -249,6 +242,41 @@ func (m *manager) launcherWork() string {
 		}
 	}
 	return ""
+}
+
+// commandWork names the work of the launcher itself, in any of its slots, that it knows with no read of the disk, and
+// is empty when there is none: a command that it runs for a role, such as the warming of CodeGraph, also one that
+// outlived its end, or the reports that an earlier run of a slot left and that it still sends. Each slot's state
+// names it, and is sent again each time it changes (workChanged).
+func (m *manager) commandWork() string {
+	for _, slot := range m.allSlots() {
+		slot.mu.Lock()
+		commands, sending := len(slot.roleCommands), slot.sender != nil
+		slot.mu.Unlock()
+		commands += int(slot.commandsLeft.Load())
+		switch {
+		case commands > 0:
+			return fmt.Sprintf("role %s runs %d command(s) of the launcher, such as the warming of CodeGraph", slot.role, commands)
+		case sending:
+			return fmt.Sprintf("role %s still sends the reports that its last agent left", slot.role)
+		}
+	}
+	return ""
+}
+
+// workChanged sends the state of each slot again, each in a goroutine of its own, since the launcher's own work
+// (commandWork) changed: the daemon starts the quiet period of an issue only when the last of that work ends.
+func (m *manager) workChanged() {
+	for _, slot := range m.allSlots() {
+		go func() { _ = slot.state() }()
+	}
+}
+
+func (m *manager) allSlots() []*manager {
+	if len(m.slots) == 0 {
+		return []*manager{m}
+	}
+	return m.slots
 }
 
 func (m *manager) admissionOf(order shimwire.LauncherAdmission) (agentrun.TurnAdmission, *child, shimwire.LauncherAdmissionAnswer) {
