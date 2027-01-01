@@ -452,7 +452,6 @@ Look first at whether the pods run.
 | The build of the server is refused | [`envoy_fanout_hub_refused`](#envoy_fanout_hub_refused) |
 | An authorization refusal of `fanout` or `fanout-answer` | The log of the auth service, which names why. `BROKER_NATS_SERVICES` needs an entry for each of the two, with fan-out's ServiceAccount |
 | `no servers available for connection` | The hub, and whether its network policy admits fan-out's namespace |
-| `this build runs no slice, so it copies nothing` | The image: roll to a build whose fan-out copies |
 
 A replica that is ready again goes on where the slices stored their places, so nothing has to be sent again by hand.
 
@@ -580,6 +579,7 @@ Where no build is listed with it, or the roll has to wait, set `quietCopies` of 
 
 `delivery.rules.test.yaml` names `delivery.rules.rendered.yaml` in its `rule_files` and runs under `promtool test rules`, from this directory.
 Its `evaluation_interval` is 30 s, and it gives the probe's input samples every 10 s, the read service's, fan-out's and a Deployment's every 30 s and the listener's every 60 s, in groups of their own; each input series carries the scrape's target labels, `pod` and `instance`.
+`fanout-day.rules.test.yaml` plays the whole day after a slice's last report with an `evaluation_interval` of 30 minutes, since promtool evaluates every rule at each step and has one step for a whole file.
 For each rule it gives an input past the production threshold, whose alert fires, and an input at the threshold, whose alert list is empty.
 A group shows where its input stands with a `promql_expr_test` of the expression the rule compares with its threshold, at the evaluation its `alert_rule_test` names: refusals of one cause at 110 and at 100, a session without its consumer at 1 and at 0, a list that could not be compared at 1 for 10 minutes and three of them that go back to 0 after nine and a half, `lost` and `repair` restarts that sum to 6 and to 5 beside far more `redeliver` restarts, overdue messages at 2 and at 0, a last send 150 s and 120 s old, and a heartbeat with no answer 110 s and 80 s old.
 Each alert that fires is listed at the evaluation it fires at, and an empty alert list at each evaluation before it.

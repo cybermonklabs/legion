@@ -213,7 +213,11 @@ Do these steps in this order:
 2. Add fan-out's namespace to `clientNamespaces` of the hub.
 3. Add two entries to `BROKER_NATS_SERVICES` of the auth service, `fanout/-/*=<account>` and `fanout-answer/-/*=<account>`.
    The component's output `serviceAccount` is the `<account>`: `system:serviceaccount:<namespace>:<name>-fanout`.
-4. Roll the auth service out, then the component.
+4. Roll the auth service out.
+5. Roll the read service, `envoy-catchup`, out at the release of fan-out's image or a later one.
+   It reads what fan-out stores, and refuses a field that it does not know.
+   Keep this order at each later release too.
+6. Roll the component out.
 
 | Input | Default | What it sets |
 | --- | --- | --- |
@@ -231,7 +235,6 @@ Do these steps in this order:
 
 The Deployment becomes available only once a replica is ready, and `pulumi up` waits for that.
 `/readyz` of a replica names what keeps it from being ready.
-A build whose fan-out runs no slice is never ready, so an update to one ends with an error.
 The [runbook](../alerts/README.md#fan-outs-rules) describes the alerts.
 
 ## A lost message stops fan-out
