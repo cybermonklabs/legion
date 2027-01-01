@@ -18,7 +18,7 @@ import type {
   IssueSteps,
 } from "../../api/types";
 import { theReaderIsScrolling } from "../doc/readers-scroll";
-import { issueDetails } from "../issue-page/decisions-filter/decisions-fixtures";
+import { issueDetails } from "../issue-page/issue-read-fixtures";
 import { PLAN_WORDS } from "../issue-page/page-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stepRecord } from "../steps/step-record-fixture";

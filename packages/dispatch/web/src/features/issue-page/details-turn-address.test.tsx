@@ -14,7 +14,7 @@ import { AuthGate } from "../../app";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import * as readersPlace from "../doc/readers-place";
 import { buildIssuePath } from "../refs/page-routes";
-import { issueDetails } from "./decisions-filter/decisions-fixtures";
+import { issueDetails } from "./issue-read-fixtures";
 import "./IssuePage";
 import "./NewIssueFrame";
 import "../margin/Margin";
