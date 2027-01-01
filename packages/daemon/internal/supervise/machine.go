@@ -3957,6 +3957,7 @@ func forgetStored(c *Claim, abandoned AbandonedSession) {
 	c.TurnOutcomes = nil
 	c.ProviderErrorRun = 0
 	c.SessionRun = SessionRun{
+		ServesAs:             c.SessionRun.ServesAs,
 		TurnFinishedAt:       c.SessionRun.TurnFinishedAt,
 		CodexFreshGeneration: c.SessionRun.CodexFreshGeneration,
 		CodexHomeGeneration:  c.SessionRun.CodexHomeGeneration,

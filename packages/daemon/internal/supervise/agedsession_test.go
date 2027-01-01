@@ -94,12 +94,19 @@ func TestTheAgeOfASessionWhoseIDTellsNoTimeCountsFromItsFirstRegistration(t *tes
 
 			for range 2 {
 				h.clock.setNow(h.clock.Now().Add(time.Hour))
+				h.must(StreamClosed{Claim: h.token})
+				h.connect()
+				h.must(RequestRegister{Claim: h.token, Generation: h.generation(), Session: id, SessionFile: sessionFile,
+					CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract})
+				if kept := h.claim().SessionRun.Began; !kept.Equal(began) {
+					t.Fatalf("after a new connection of the same process the session began at %s, want %s", kept, began)
+				}
 				h.dies()
 				h.upAgainOn(id)
 				h.restart()
 				h.withSessionAge(maxAge)
 				if kept := h.claim().SessionRun.Began; !kept.Equal(began) {
-					t.Fatalf("after another registration of the session it began at %s, want %s", kept, began)
+					t.Fatalf("after another start of the session and a restart of the daemon it began at %s, want %s", kept, began)
 				}
 			}
 
