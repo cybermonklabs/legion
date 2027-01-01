@@ -84,7 +84,6 @@ function StepState({
   entry,
   primaryArtifactId,
   primaryPageVersion,
-  quietActions,
   size,
   versions,
 }: {
@@ -94,7 +93,6 @@ function StepState({
   entry: StepEntry;
   primaryArtifactId: string;
   primaryPageVersion: number | undefined;
-  quietActions: boolean;
   size: "compact" | "default";
   versions: ApprovalVersions | undefined;
 }): ReactNode {
@@ -128,7 +126,6 @@ function StepState({
         keepActionsTogether={actionsTogether}
         layout="contents"
         pageVersion={document.id === primaryArtifactId ? primaryPageVersion : undefined}
-        quietActions={quietActions}
         showActions={
           actions &&
           (actionsOn === undefined
@@ -210,7 +207,6 @@ export function ApprovalSteps({
   layout = "block",
   primaryArtifactId,
   primaryPageVersion,
-  quietActions = false,
   reasons = true,
   size = "default",
   testId = "issue-approval-steps",
@@ -223,7 +219,6 @@ export function ApprovalSteps({
   layout?: "block" | "contents";
   primaryArtifactId: string;
   primaryPageVersion?: number | undefined;
-  quietActions?: boolean;
   reasons?: boolean;
   size?: "compact" | "default";
   testId?: string;
@@ -266,7 +261,6 @@ export function ApprovalSteps({
               entry={entry}
               primaryArtifactId={primaryArtifactId}
               primaryPageVersion={primaryPageVersion}
-              quietActions={quietActions}
               size={size}
               versions={versions}
             />

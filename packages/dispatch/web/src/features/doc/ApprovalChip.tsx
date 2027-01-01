@@ -1,23 +1,7 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
-import {
-  Button,
-  Chip,
-  CLEARANCE_FOR_28,
-  type StatedTone,
-  TextButton,
-  type TextButtonProps,
-} from "@legion/design/ui";
+import { Button, Chip, CLEARANCE_FOR_28, type StatedTone } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  type MouseEventHandler,
-  type ReactNode,
-  type Ref,
-  useCallback,
-  useEffect,
-  useId,
-  useRef,
-  useState,
-} from "react";
+import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 import {
   type CreateArtifactReviewInput,
   createArtifactReviewRequest,
@@ -366,30 +350,6 @@ function RequestChangesDialog({
   );
 }
 
-function ActionButton({
-  primary = false,
-  quiet,
-  size,
-  ...props
-}: {
-  readonly "aria-label": string | undefined;
-  readonly children: string;
-  readonly onClick: MouseEventHandler<HTMLButtonElement> | undefined;
-  readonly pending: boolean;
-  readonly primary?: boolean;
-  readonly quiet: boolean;
-  readonly ref: Ref<HTMLButtonElement>;
-  readonly refused: TextButtonProps["refused"];
-  readonly size: "compact" | undefined;
-}): ReactNode {
-  if (quiet) return <TextButton {...props} />;
-  return primary ? (
-    <Button {...props} size={size} variant="primary" />
-  ) : (
-    <Button {...props} size={size} />
-  );
-}
-
 function ActionsGroup({
   children,
   together,
@@ -413,7 +373,6 @@ export interface ApprovalChipProps {
   showActions?: boolean;
   layout?: "contents" | "inline";
   keepActionsTogether?: boolean;
-  quietActions?: boolean;
   size?: "compact" | "default";
   onReviewed?(): void;
 }
@@ -437,7 +396,6 @@ export function ApprovalChip({
   layout = "inline",
   onReviewed,
   pageVersion,
-  quietActions = false,
   size = "default",
   variant = "list",
   showActions = variant === "header",
@@ -738,7 +696,7 @@ export function ApprovalChip({
         {variant === "header" && showActions ? (
           <ActionsGroup together={keepActionsTogether}>
             {!approve || approval.state === "approved" ? null : (
-              <ActionButton
+              <Button
                 aria-label={actionNames?.approve}
                 onClick={
                   heldPress(pending, () =>
@@ -761,29 +719,27 @@ export function ApprovalChip({
                   ).onClick
                 }
                 pending={pending}
-                quiet={quietActions}
                 ref={approveButton}
                 refused={refused}
-                primary
                 size={buttonSize}
+                variant="primary"
               >
                 {approveLabel}
-              </ActionButton>
+              </Button>
             )}
-            <ActionButton
+            <Button
               aria-label={submittingChanges ? requestChangesLabel : actionNames?.requestChanges}
               onClick={(event) => {
                 if (event.detail > 0) event.currentTarget.focus();
                 requestChangesPress.onClick(event);
               }}
               pending={pending}
-              quiet={quietActions}
               ref={requestChangesButton}
               refused={refused}
               size={buttonSize}
             >
               {requestChangesLabel}
-            </ActionButton>
+            </Button>
           </ActionsGroup>
         ) : null}
       </PagePalette>
