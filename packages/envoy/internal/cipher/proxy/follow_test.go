@@ -382,9 +382,10 @@ func testValueCarrierSwitch(t *testing.T, checked bool) {
 	w.mu.Lock()
 	second := w.policies[policyKey{generation: 2}]
 	presentedWatch := w.watches[testGrantID]
+	handledWatch := w.watches[peerGrantID]
 	w.mu.Unlock()
-	if second == nil || presentedWatch == nil {
-		t.Fatal("the value carrier has no generation-2 policy or presented grant watch")
+	if second == nil || presentedWatch == nil || handledWatch == nil {
+		t.Fatal("the value carrier has no generation-2 policy or one of its grant watches")
 	}
 	watched.refuseConnection(peerPlaceholder, databaseDown)
 	first.open()
@@ -399,17 +400,22 @@ func testValueCarrierSwitch(t *testing.T, checked bool) {
 	watched.activate(rules)
 	testwait.Receive(t, "the value carrier's presented grant read", presented.arrived)
 	testwait.Receive(t, "the value carrier's handled grant release check", release.arrived)
-	var rerelease *readGate
 	if checked {
-		rerelease = watched.shut(t, "release "+peerGrantID)
+		watched.shut(t, "release "+peerGrantID)
 		release.open()
-		fake.AwaitArmedCountAt(t, "both cohorts to arm their handled grant retry", retry, 2)
+		testwait.Until(t, "the second policy's checked answer for the handled grant", func() (policyKey, bool) {
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			answer := second.answers[handledWatch]
+			if answer == nil {
+				return policyKey{}, false
+			}
+			key := policyKeyOf(answer.grant.Policy)
+			return key, key.generation == 3
+		})
 	}
 	fake.Set(retry)
 	awaitHeldUnder(t, r.proxy, 3, 1)
-	if checked {
-		testwait.Receive(t, "the next check of the value carrier's handled grant to wait", rerelease.arrived)
-	}
 	read := w.begin(fake.Now())
 	grant, refused := r.proxy.readGrant(t.Context(), presentedWatch, read, nil)
 	if refused != nil {

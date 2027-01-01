@@ -343,8 +343,9 @@ func (s *Server) decideGrantAgain(ctx context.Context, p *carriedPolicy, g *gran
 }
 
 func (s *Server) checkSwitchedGrant(ctx context.Context, p *carriedPolicy, g *grantWatch, read reading, grant requests.AirlockConnection, releases bool) {
-	if why := s.carryHold(ctx, heldAs(grant)); why != nil {
-		s.refuseHold(g, read, policyKeyOf(grant.Policy), p, why)
+	served, holdCut := s.carryHold(ctx, heldAs(grant))
+	if holdCut != nil {
+		s.refuseHold(g, read, policyKeyOf(grant.Policy), p, holdCut)
 		return
 	}
 	if releases {
@@ -362,6 +363,9 @@ func (s *Server) checkSwitchedGrant(ctx context.Context, p *carriedPolicy, g *gr
 		if version != grant.Policy.ValuesVersion {
 			return
 		}
+	}
+	if !served {
+		return
 	}
 	w := s.carried
 	w.mu.Lock()

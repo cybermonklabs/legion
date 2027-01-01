@@ -671,6 +671,9 @@ func TestAnOldHoldDoesNotEndACallTheNewPolicyAllows(t *testing.T) {
 	access.armed.Store(true)
 	r.watchTick(t)
 	testwait.Receive(t, "the old policy's question of the hold", access.asked)
+	started := fake.Now()
+	// The next policy's check interval equals the old hold reading's deadline.
+	fake.Advance(time.Millisecond)
 	watched.mu.Lock()
 	watched.checksNoProjects = true
 	watched.mu.Unlock()
@@ -679,12 +682,86 @@ func TestAnOldHoldDoesNotEndACallTheNewPolicyAllows(t *testing.T) {
 
 	reply()
 	testwait.Until(t, "the old policy's hold reading to end", func() (struct{}, bool) {
-		return struct{}{}, readingsEnded(r.proxy, fake, fake.Now())
+		return struct{}{}, readingsEnded(r.proxy, fake, started)
 	})
 	exchange(t, conn, websocket.TextMessage, "after the old held reply")
 	awaitCalls(t, registry, 1)
 	if read := stand.read(); len(read) != 2 {
 		t.Fatalf("the service read %q; want a message on each side of the switch", read)
+	}
+}
+
+func TestAPolicySwitchRequiresAnAffirmativeHold(t *testing.T) {
+	for _, verdict := range []string{"served", "uncheckable", "broker refused", "no operator"} {
+		t.Run(verdict, func(t *testing.T) {
+			watched, options, registry := carriedOptions()
+			fake := watched.clock
+			fake.Set(time.Now())
+			dispatch := projectaccesstest.NewServer(t, nil, map[string]string{holdPerson: projectaccess.MemberFull})
+			account := dispatch.Account
+			switch verdict {
+			case "served":
+				dispatch.SetNotHeldUntil(holdPerson, fake.Now().Add(time.Hour))
+			case "broker refused":
+				account = "not-the-broker"
+			}
+			client := projectaccess.New(dispatch.URL, account, nil)
+			client.UseClock(fake.Now)
+			options.Hold = hold.New(hold.Config{Access: client, Clock: fake, Now: fake.Now, RequireDeadline: true})
+			grant := heldConnection()
+			if verdict == "no operator" {
+				grant.Operator = ""
+			}
+			watched.checksNoProjects = true
+			watched.setConnection(workerPlaceholder, grant)
+			r := newServedRig(t, nil, testRules(), options)
+			r.grants = watched.fakeGrants
+			stand := newSocketStand(r)
+			conn, _ := dialSocket(t, r, workerPlaceholder)
+			exchange(t, conn, websocket.TextMessage, "before the switch")
+			awaitHeldUnder(t, r.proxy, 1, 1)
+			awaitCalls(t, registry, 1)
+			if dispatch.Calls() != 0 || watched.valueReads(testGrantID) == 0 {
+				t.Fatal("the call under the old policy must carry a grant value without asking Dispatch")
+			}
+			by := fake.Now().Add(decideWithin)
+			retry := fake.Now().Add(decideRetry)
+			watched.mu.Lock()
+			watched.checksNoProjects = false
+			watched.mu.Unlock()
+			watched.activate(testRules())
+
+			if verdict == "served" || verdict == "no operator" {
+				awaitHeldUnder(t, r.proxy, 2, 1)
+				asked := dispatch.Calls() != 0
+				if asked != (verdict == "served") || watched.checkReads(testGrantID) != 1 {
+					t.Fatalf("the switch asked Dispatch = %t and checked releases %d times for %q", asked, watched.checkReads(testGrantID), verdict)
+				}
+				fake.Set(by)
+				exchange(t, conn, websocket.TextMessage, "past the old policy's cutoff")
+				return
+			}
+			moved := testwait.Until(t, "the switch to move the call or arm its retry", func() (bool, bool) {
+				w := r.proxy.carried
+				w.mu.Lock()
+				moved := w.policies[policyKey{generation: 2}] != nil
+				w.mu.Unlock()
+				return moved, moved || armedAt(fake, retry) > 0
+			})
+			if moved {
+				t.Fatalf("the call left its cutoff without an affirmative hold answer under the new policy after %d release checks", watched.checkReads(testGrantID))
+			}
+			if dispatch.Calls() == 0 {
+				t.Fatal("the new policy never checked the operator's hold")
+			}
+			fake.Set(by.Add(-time.Millisecond))
+			exchange(t, conn, websocket.TextMessage, "while the hold is undecided")
+			fake.Set(by)
+			socketEnds(t, conn, stand)
+			if ended := r.logs.joins(); len(ended) != 1 || ended[0].fields["reason"] != undecidedInTime.why {
+				t.Fatalf("the call ended with %v; want one undecided policy disposition", ended)
+			}
+		})
 	}
 }
 
@@ -806,7 +883,10 @@ func TestACarriedCallsHoldCheckWhoseCallEndedWritesNoError(t *testing.T) {
 	watch, end := context.WithCancel(t.Context())
 	defer end()
 	done := make(chan *cutCall, 1)
-	go func() { done <- s.carryHold(watch, holdPerson) }()
+	go func() {
+		_, cut := s.carryHold(watch, holdPerson)
+		done <- cut
+	}()
 	testwait.Receive(t, "the hold check to start", keeper.stalled)
 	end()
 	if cut := testwait.Receive(t, "the hold check to return", done); cut != nil {

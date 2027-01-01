@@ -502,7 +502,7 @@ func pausedRead(grant requests.AirlockConnection, err error) bool {
 }
 
 func (s *Server) readHold(ctx context.Context, g *grantWatch, read reading, subject holdSubject) {
-	if why := s.carryHold(ctx, subject.person); why != nil {
+	if _, why := s.carryHold(ctx, subject.person); why != nil {
 		s.refuseHold(g, read, subject.policy, nil, why)
 	}
 }

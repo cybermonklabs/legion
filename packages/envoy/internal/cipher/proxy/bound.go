@@ -1621,35 +1621,30 @@ func (d *decision) refusedUnder(rules proxyrules.Rules) *cutCall {
 	return nil
 }
 
-// carryHold is why the hold of operator, the person that a grant of carried calls acts for, ends
-// those calls, by the gate's Verdict, and nil for no person (an unmapped pod's grant, a service's)
-// and while the gate serves them. The watch asks it at each reading (readWatched), as a request
-// does (holdRefusal) but for two things: any answer that holds the person ends the calls, a held
-// answer the broker could not keep among them (hold.HeldUnkept), since that answer still says
-// Dispatch holds them; and of the checks that decide nothing, one whose person's last not-held
-// answer has passed its deadline (hold.DeadlinePassed) ends the calls too, 503 HOLD_UNCHECKABLE in
-// fixed words, since that deadline is the bound the broker serves the person to and a call opened
-// before it must not outlive it.
-func (s *Server) carryHold(ctx context.Context, operator string) *cutCall {
+// carryHold reports whether the hold admits the call and whether the call must end. An unreadable
+// hold leaves the ordinary watch to its other checks but cannot admit a call to a new policy.
+// A held answer that could not be kept still proves a hold. An expired not-held answer also ends
+// the call, since that deadline bounds how long the broker serves the person.
+func (s *Server) carryHold(ctx context.Context, operator string) (served bool, cut *cutCall) {
 	if operator == "" {
-		return nil
+		return true, nil
 	}
 	switch v := s.hold.Decide(ctx, operator); v.Kind {
 	case hold.Served:
-		return nil
+		return true, nil
 	case hold.Held, hold.HeldUnkept:
-		return &cutCall{http.StatusForbidden, hold.CodeHeld, v.HeldWords()}
+		return false, &cutCall{http.StatusForbidden, hold.CodeHeld, v.HeldWords()}
 	case hold.DeadlinePassed:
 		s.logHoldUnread(ctx, operator, v.Err)
 		status, code, words := v.Refusal()
-		return &cutCall{status, code, words}
+		return false, &cutCall{status, code, words}
 	default:
 		// Every other check that decides nothing — Dispatch refusing the broker's own account
 		// (hold.BrokerRefused), an answer the broker can neither ask for nor read (hold.Uncheckable)
 		// — leaves the calls to the checks after it, logged as a read that failed is.
 		s.logHoldUnread(ctx, operator, v.Err)
 	}
-	return nil
+	return false, nil
 }
 
 // slotReleased is whether the broker's read of a name still fills the slot a call is handled
