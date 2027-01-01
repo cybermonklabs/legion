@@ -212,18 +212,26 @@
 //     the sweeper that holds it, and until, when it lapses on that sweeper's clock, which a holder
 //     that stops sets to its own now (releaseLease). Only a sweeper with a Holder reads or writes
 //     it, by compare-and-set over the revision it read from the stream's leader.
-//   - validator (validatorKey) and validator.<slot>[.<part>]: the answers GitHub gave the pages of
-//     the delivery listing a sweep read, with their ETags and headers, so a listener started later
-//     sends each such page with the kept ETag and GitHub answers an unchanged page with a 304, which
-//     does not count against the App's rate limit (ListingValidator,
-//     githubapp.ConditionalReads.KeepDurably). validator is the index, JSON: slots, each a page,
-//     the hex of the first 16 bytes of the SHA-256 of the key the client's conditional reads keep
-//     it under, and its slot, from 0 to validatorSlots-1, most recently used first.
-//     validator.<slot> holds that key, the count of parts, the SHA-256 of the packed answer and the
-//     answer's first validatorPartBytes; validator.<slot>.<part> holds each later share, up to
-//     validatorParts in all. The listener writes them by Put after each full answer that carries an
-//     ETag, and reads the index and the page's slot before each page. Dispatch and the operator's
-//     command neither read nor write them.
+//   - validator (validatorKey), validator.index.<part> and validator.<page>[.<part>]: the answers
+//     GitHub gave the pages of the delivery listing a sweep read, with their ETags and headers, so
+//     a listener started later sends each such page with the kept ETag and GitHub answers an
+//     unchanged page with a 304, which does not count against the App's rate limit
+//     (ListingValidator, githubapp.ConditionalReads.KeepDurably). validator.<page>, where page is
+//     the hex of the first 8 bytes of the SHA-256 of the key the client's conditional reads keep
+//     the answer under, holds that key, the count of its keys, the SHA-256 of the packed answer and
+//     the answer's first validatorPartBytes; validator.<page>.<part> holds each later share, up to
+//     validatorParts in all. validator is the index, binary: a version byte, then for each page,
+//     most recently used first, its 8-byte ID, its charge, its count of keys and the minute of its
+//     last Save, at most validatorPages pages and validatorBytes charged; validator.index.<part>
+//     holds each later share of it. The listener reads a page's keys before each page, and reads
+//     and writes the index, writes the page's keys and deletes those of the pages it evicts after
+//     each full answer that carries an ETag. Dispatch and the operator's command neither read nor
+//     write them.
+//   - counted.<batch>: a report of the sweep's GitHub calls Dispatch has counted on its GitHub rate
+//     counter (bus.DispatchRedeliveryRequest.Batch). Dispatch creates it, value 1, before it counts
+//     the report, and counts nothing where it exists, so a report the sweep sends again counts once
+//     whichever Dispatch process takes it. The bucket's TTL removes it after 72 hours. The listener
+//     neither reads nor writes it.
 //
 // The rules the bytes do not carry:
 //

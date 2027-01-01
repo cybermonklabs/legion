@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"sync"
@@ -33,9 +34,17 @@ const redeliveryCountedOrigin = "https://api.github.com"
 // a timeout, a cancellation or a transport failure (bus.RedeliveryCall.Unanswered), so the receipt
 // names the outcome main's receipt named. A call the sweep's client refused under a held limit is
 // counted as refused (githubrate.Counter.Refused), and a hold of the sweep's own is reported as a
-// hold on the caller's calls alone (githubapp.Client.ReportCallerHold). A request whose batch it
-// counted already (bus.DispatchRedeliveryRequest.Batch), one the sweep sent again after an answer
-// that did not reach it, counts nothing.
+// hold on the caller's calls alone (githubapp.Client.ReportCallerHold).
+//
+// A request the sweep sends again, after an answer that did not reach it, counts once whichever
+// Dispatch process of the service's queue group takes it: before it counts a request that names a
+// batch (bus.DispatchRedeliveryRequest.Batch), the counter creates the batch's key counted.<batch>
+// in the webhook redelivery bucket open opens, one NATS write a request, and counts nothing where
+// the key exists. The bucket's TTL removes the key after 72 hours, long after the sweep's next
+// batch or sweep sends the request again. Named limit: where the bucket cannot be opened or the key
+// cannot be created, the counter counts the request and logs it, as before (fail-open), so a
+// request another process counted too counts twice. It also remembers the last
+// redeliveryBatchesKept batches it counted, which count nothing in this process with no write.
 type redeliveryCallCounter struct {
 	counter *githubrate.Counter
 	// app is the App's name on the counter, as githubapp.New names it: its ID where configured,
@@ -44,18 +53,22 @@ type redeliveryCallCounter struct {
 	// token stands for the App's JWT, registered as the App's credential so that the receipts
 	// name the credential as the sweep's JWT named it.
 	token string
+	// open opens the webhook redelivery bucket that holds the batches counted; nil keeps them in
+	// this process alone.
+	open func(context.Context) (bus.KeyValue, error)
 
 	mu sync.Mutex
-	// counted holds the batches counted, at most redeliveryBatchesKept, the oldest first in order.
+	// counted holds the batches this process took, at most redeliveryBatchesKept, the oldest
+	// first in order.
 	counted map[string]bool
 	order   []string
 }
 
-// redeliveryBatchesKept bounds the batches the counter remembers having counted: a sweep sends a
+// redeliveryBatchesKept bounds the batches the counter remembers having taken: a sweep sends a
 // request again at its next batch or sweep, long before this many later requests.
 const redeliveryBatchesKept = 1024
 
-func newRedeliveryCallCounter(counter *githubrate.Counter, app *auth.AppConfig) *redeliveryCallCounter {
+func newRedeliveryCallCounter(counter *githubrate.Counter, app *auth.AppConfig, open func(context.Context) (bus.KeyValue, error)) *redeliveryCallCounter {
 	if counter == nil || app == nil {
 		return nil
 	}
@@ -63,18 +76,19 @@ func newRedeliveryCallCounter(counter *githubrate.Counter, app *auth.AppConfig) 
 	if app.ID > 0 {
 		name = strconv.FormatInt(app.ID, 10)
 	}
-	return &redeliveryCallCounter{counter: counter, app: name, token: rand.Text(), counted: map[string]bool{}}
+	return &redeliveryCallCounter{counter: counter, app: name, token: rand.Text(), open: open, counted: map[string]bool{}}
 }
 
-// firstCount reports whether batch is not one the counter counted, and remembers it; an empty batch,
-// from a sweep that names none, is always counted.
-func (c *redeliveryCallCounter) firstCount(batch string) bool {
+// firstCount reports whether no Dispatch process counted batch before, and records it: in this
+// process, then by creating its key in the bucket. An empty batch, from a sweep that names none,
+// is always counted.
+func (c *redeliveryCallCounter) firstCount(ctx context.Context, hook, batch string) bool {
 	if batch == "" {
 		return true
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.counted[batch] {
+		c.mu.Unlock()
 		return false
 	}
 	if len(c.order) >= redeliveryBatchesKept {
@@ -83,7 +97,37 @@ func (c *redeliveryCallCounter) firstCount(batch string) bool {
 	}
 	c.counted[batch] = true
 	c.order = append(c.order, batch)
-	return true
+	c.mu.Unlock()
+	if c.open == nil {
+		return true
+	}
+	first, err := c.createBatch(ctx, hook, batch)
+	if err != nil {
+		slog.Warn("dispatch: webhook redelivery call report counted without checking the other Dispatch processes; one that counted it too counts it twice",
+			"hook", hook, "batch", batch, "error", err)
+		return true
+	}
+	return first
+}
+
+// createBatch creates batch's key in the bucket, and reports whether it did: false where the key
+// exists, as a process that counted the batch created it.
+func (c *redeliveryCallCounter) createBatch(ctx context.Context, hook, batch string) (bool, error) {
+	kv, err := c.open(ctx)
+	if err != nil {
+		return false, err
+	}
+	key := "counted." + batch
+	if hook != "" {
+		key = hook + "." + key
+	}
+	if _, err := kv.CreateWithin(ctx, key, []byte("1")); err != nil {
+		if bus.IsCASConflict(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
 }
 
 type redeliveryCallKey struct{}
@@ -132,7 +176,7 @@ func (redeliveryAnswers) RoundTrip(request *http.Request) (*http.Response, error
 // count counts request's holds and calls, once for each batch; nil counts nothing. It sends no
 // request anywhere.
 func (c *redeliveryCallCounter) count(ctx context.Context, hook string, request bus.DispatchRedeliveryRequest) error {
-	if c == nil || !c.firstCount(request.Batch) {
+	if c == nil || !c.firstCount(ctx, hook, request.Batch) {
 		return nil
 	}
 	ctx = githubrate.WithApp(githubrate.WithCaller(context.WithoutCancel(ctx), string(githubreads.WebhookRedelivery)), c.app)

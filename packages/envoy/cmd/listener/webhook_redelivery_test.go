@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -754,7 +755,7 @@ type listingGitHub struct {
 	full, notModified int
 }
 
-func listingCursor(page int) string { return "v1_" + strings.Repeat("9", page) }
+func listingCursor(page int) string { return "v1_" + strconv.Itoa(1_000_000-page) }
 
 func newListingGitHub(t *testing.T, pages ...string) *listingGitHub {
 	t.Helper()
@@ -861,6 +862,46 @@ func TestARestartedListenersSweepRevalidatesEveryListingPage(t *testing.T) {
 	if sent, charged := full+notModified-2, full-2; sent != 2 || charged != 0 {
 		t.Fatalf("after a restart the sweep sent GitHub %d listing requests and was charged for %d (%d answered in full and %d with 304 in all), want 2 and 0, as main's sweep revalidated both pages from memory",
 			sent, charged, full, notModified)
+	}
+}
+
+// D2 past 32 pages: main's Dispatch kept every listing page it read in one byte LRU of at least
+// 64 MiB (main's githubapp.conditionalReadsBound), so after a listener restart it revalidated each
+// page of a listing of any count of small pages. The listener keeps every page the last sweep read
+// within validatorBytes charged (redeliver.ListingValidator). Here the listing has 40 pages of
+// recent successful attempts that do not change, past the 32 pages a cap once kept, and two
+// listener processes share one bucket. The second sweep must send GitHub 40 requests, all answered
+// 304, so it is charged for none, as main's was. Fails with the control that brings back a cap of 32
+// pages (controls/round3/d2-32-page-cap.patch): each page's full answer evicts the next page the
+// sweep reads, and all 40 go out without a validator, 40 charged reads.
+func TestARestartedListenersSweepRevalidatesFortyListingPages(t *testing.T) {
+	t.Parallel()
+	const pages = 40
+	at := time.Now().Add(-10 * time.Second)
+	listing := make([]string, pages)
+	for i := range listing {
+		id := strconv.Itoa(6000 - i)
+		listing[i] = listingPage(id, "page-"+id, "", at)
+	}
+	github := newListingGitHub(t, listing...)
+	process, state := restartedListeners(t, github.server.URL)
+	logger, _ := sweepLogger()
+	sweep := func(gitHub redeliver.GitHub) {
+		t.Helper()
+		sweeper := &redeliver.Sweeper{GitHub: gitHub, Logger: logger, Open: func(context.Context) (bus.KeyValue, error) { return state, nil }}
+		if _, err := sweeper.Sweep(t.Context()); err != nil {
+			t.Fatalf("the sweep: %v", err)
+		}
+	}
+	sweep(process())
+	if full, notModified := github.answered(); full != pages || notModified != 0 {
+		t.Fatalf("UNKNOWN: GitHub answered the first listener's sweep %d pages in full and %d with 304, want %d and 0: the sweep did not read every page", full, notModified, pages)
+	}
+	sweep(process())
+	full, notModified := github.answered()
+	if sent, charged := full+notModified-pages, full-pages; sent != pages || charged != 0 {
+		t.Fatalf("after a restart the sweep sent GitHub %d listing requests and was charged for %d (%d answered in full and %d with 304 in all), want %d and 0, as main's sweep revalidated every page from memory",
+			sent, charged, full, notModified, pages)
 	}
 }
 

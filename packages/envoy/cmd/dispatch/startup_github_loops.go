@@ -115,7 +115,7 @@ func (startup *startupState) startGitHubLoops() func() {
 		carry := newHoldCarry(natsClient, ratelimit.New(database.Pool), boot.RedeliveryHook)
 		carry.report = startup.appHoldReport
 		authority := redeliveryAuthority{hook: boot.RedeliveryHook, appID: primaryApp, limits: carry.limits, attempts: githubreads.NewAttempts(database.Pool),
-			calls: newRedeliveryCallCounter(gitHubCalls, appCfg), report: startup.appHoldReport}
+			calls: newRedeliveryCallCounter(gitHubCalls, appCfg, carry.open), report: startup.appHoldReport}
 		stop, err := serveRedelivery(ctx, natsClient, authority.handle)
 		if err != nil {
 			slog.Error("dispatch: start webhook redelivery hold and attempt service", "error", err)

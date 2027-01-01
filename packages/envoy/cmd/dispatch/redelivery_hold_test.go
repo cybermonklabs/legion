@@ -902,8 +902,12 @@ func TestTheListenersSweepCallsCountOnDispatchsGitHubCounter(t *testing.T) {
 
 // A listener stopped while its sweep still asks GitHub leaves counted on Dispatch's GitHub rate
 // counter each batch of calls it reported before it stopped, as main's counter had each call it
-// counted as GitHub answered it. Fails with the control that reports the calls only when the sweep
-// ends (controls/counter-report-only-at-end.patch).
+// counted as GitHub answered it. The count is exact per batch: the reports Dispatch counted are
+// numbered 1, 2, ... with no gap, and their calls carry GitHub's X-RateLimit-Used 1, 2, ..., one for
+// each request GitHub's stand-in answered, so a batch lost between two others shows as a gap; and
+// the calls not yet counted are at most one batch, the one the listener was filling. Fails with the
+// control that reports the calls only when the sweep ends (controls/round3/counter-report-only-at-end.patch)
+// and with the one that drops the second full batch (controls/round3/counter-drop-one-batch.patch).
 func TestAListenerStoppedMidSweepLeavesItsReportedBatchesCounted(t *testing.T) {
 	t.Parallel()
 	sweep := startCountedSweep(t, nil, 100)
@@ -915,16 +919,74 @@ func TestAListenerStoppedMidSweepLeavesItsReportedBatchesCounted(t *testing.T) {
 	// The listener sends each batch it fills, and Dispatch counts it, before the sweep sends its
 	// next request: what Dispatch has counted while the 100th POST is open is what a listener killed
 	// now leaves counted.
-	counted, requests, before := sweep.recorded.Load(), sweep.requests.Load(), sweep.faults.sent.Load()-1
+	counted, before := sweep.recorded.Load(), sweep.faults.sent.Load()-1
+	reports := sweep.countedReports()
 	sweep.stop()
 	sweep.cancel()
 	<-sweep.done
-	if counted == 0 || requests == 0 || counted > before {
-		t.Fatalf("Dispatch counted %d calls in %d report requests while the 100th POST was open, after %d calls, want the calls of each batch the listener filled",
-			counted, requests, before)
+	var used []int64
+	largest := 0
+	for i, report := range reports {
+		if report.seq != i+1 {
+			t.Errorf("Dispatch counted the listener's report %d as its report number %d, want %d: a report before it was lost", i+1, report.seq, i+1)
+		}
+		used = append(used, report.used...)
+		largest = max(largest, report.calls)
+	}
+	for i, n := range used {
+		if n != int64(i+1) {
+			t.Fatalf("the %d-th call Dispatch counted carries X-RateLimit-Used %d, want %d: the calls between were not counted", i+1, n, i+1)
+		}
+	}
+	if len(reports) == 0 || counted != int64(len(used)) || before-counted < 0 || before-counted > int64(largest) {
+		t.Fatalf("Dispatch counted %d calls (%d carried) in %d report requests while the 100th POST was open, after %d calls, want every call but those of the batch the listener was filling, at most %d",
+			counted, len(used), len(reports), before, largest)
 	}
 	if got := sweep.recorded.Load(); got != counted {
 		t.Errorf("Dispatch's counter recorded %d calls after it stopped, want the %d it had counted", got, counted)
+	}
+}
+
+// Two Dispatch processes take the webhook redelivery service's requests as one queue group, so a
+// report the listener sends again after an answer it did not get can reach a process that did not
+// count it. The report must count once across both, as main counted each call once: each process
+// creates the report's key in the redelivery bucket before it counts, and counts nothing where the
+// key exists. A process that cannot open the bucket counts the report (fail-open). Fails with the
+// control that keeps the reports counted in each process alone
+// (controls/round3/counter-dedupe-per-process.patch).
+func TestAReportSentAgainCountsOnceAcrossDispatchProcesses(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	h := newHandoff(t, "")
+	var recorded atomic.Int64
+	process := func(open func(context.Context) (bus.KeyValue, error)) *redeliveryCallCounter {
+		counter := githubrate.NewCounter()
+		counter.SetRecorder(func(call githubrate.Call) {
+			if call.Caller == string(githubreads.WebhookRedelivery) {
+				recorded.Add(1)
+			}
+		})
+		return newRedeliveryCallCounter(counter, &auth.AppConfig{ClientID: handoffClientID}, open)
+	}
+	bucket := func(context.Context) (bus.KeyValue, error) { return h.state, nil }
+	first, second := process(bucket), process(bucket)
+	call := bus.RedeliveryCall{Method: http.MethodPost, Path: "/app/hook/deliveries/{delivery_id}/attempts", Status: http.StatusAccepted}
+	report := bus.DispatchRedeliveryRequest{Operation: bus.RedeliveryCalls, Hook: h.hook, Batch: "SENTAGAIN.1", Calls: []bus.RedeliveryCall{call, call, call}}
+	for _, dispatch := range []*redeliveryCallCounter{first, second, first, second} {
+		if err := dispatch.count(ctx, h.hook, report); err != nil {
+			t.Fatalf("count the report: %v", err)
+		}
+	}
+	if got := recorded.Load(); got != 3 {
+		t.Fatalf("two Dispatch processes that each took the report twice recorded %d calls, want its 3 once", got)
+	}
+	if _, err := h.state.Get("counted.SENTAGAIN.1"); err != nil {
+		t.Errorf("UNKNOWN: the bucket holds no key for the counted report: %v", err)
+	}
+	down := process(func(context.Context) (bus.KeyValue, error) { return bus.KeyValue{}, errNATSNotConnected })
+	report.Batch = "SENTAGAIN.2"
+	if err := down.count(ctx, h.hook, report); err != nil || recorded.Load() != 6 {
+		t.Errorf("a process that cannot open the bucket recorded %d of the report's 3 calls (%v), want all 3 (fail-open)", recorded.Load()-3, err)
 	}
 }
 
@@ -942,6 +1004,27 @@ type countedSweep struct {
 	stop                                           func()
 	cancel                                         context.CancelFunc
 	done                                           chan struct{}
+	// reports holds, behind a channel of one, the report requests of calls Dispatch counted, in
+	// order, and the batches they named.
+	reports chan countedReports
+}
+
+type countedReports struct {
+	seen    map[string]bool
+	counted []countedReport
+}
+
+// countedReport is a report request Dispatch counted: its number in the sweep's batches, its count
+// of calls, and the X-RateLimit-Used each call carries, 0 where it carries none.
+type countedReport struct {
+	seq, calls int
+	used       []int64
+}
+
+func (s *countedSweep) countedReports() []countedReport {
+	held := <-s.reports
+	defer func() { s.reports <- held }()
+	return slices.Clone(held.counted)
 }
 
 func startCountedSweep(t *testing.T, fail map[int64]error, hold int64) *countedSweep {
@@ -970,24 +1053,42 @@ func startCountedSweep(t *testing.T, fail map[int64]error, hold int64) *countedS
 	})
 	counter.SetReceiptStream(githubrate.NewReceiptStream(githubrate.ProcessIdentity{Program: "dispatch"}, slog.New(&sweep.receipts), nil))
 	authority := redeliveryAuthority{hook: h.hook, limits: h.limits, attempts: githubreads.NewAttempts(h.pool),
-		calls: newRedeliveryCallCounter(counter, &auth.AppConfig{ClientID: handoffClientID})}
-	batches := make(chan map[string]bool, 1)
-	batches <- map[string]bool{}
+		calls: newRedeliveryCallCounter(counter, &auth.AppConfig{ClientID: handoffClientID}, func(context.Context) (bus.KeyValue, error) { return h.state, nil })}
+	sweep.reports = make(chan countedReports, 1)
+	sweep.reports <- countedReports{seen: map[string]bool{}}
 	stop, err := bus.ServeDispatchRedelivery(ctx, connectSettingsBus(t, h.natsURL),
 		func(ctx context.Context, request bus.DispatchRedeliveryRequest) (bus.DispatchRedeliveryAnswer, error) {
 			answer, err := authority.handle(ctx, request)
-			if err == nil && request.Operation == bus.RedeliveryCalls && len(request.Calls) > 0 {
-				seen := <-batches
-				switch {
-				case request.Batch == "":
-					sweep.unnamed.Add(1)
-				case seen[request.Batch]:
-					sweep.repeated.Add(1)
+			if err == nil && request.Operation == bus.RedeliveryCalls {
+				held := <-sweep.reports
+				if len(request.Calls) > 0 {
+					switch {
+					case request.Batch == "":
+						sweep.unnamed.Add(1)
+					case held.seen[request.Batch]:
+						sweep.repeated.Add(1)
+					}
+					sweep.requests.Add(1)
+					sweep.carried.Add(int64(len(request.Calls)))
 				}
-				seen[request.Batch] = true
-				batches <- seen
-				sweep.requests.Add(1)
-				sweep.carried.Add(int64(len(request.Calls)))
+				if !held.seen[request.Batch] {
+					report := countedReport{seq: -1, calls: len(request.Calls)}
+					if at := strings.LastIndex(request.Batch, "."); at >= 0 {
+						if seq, err := strconv.Atoi(request.Batch[at+1:]); err == nil {
+							report.seq = seq
+						}
+					}
+					for _, call := range request.Calls {
+						var n int64
+						if call.Used != nil {
+							n = *call.Used
+						}
+						report.used = append(report.used, n)
+					}
+					held.counted = append(held.counted, report)
+				}
+				held.seen[request.Batch] = true
+				sweep.reports <- held
 			}
 			return answer, err
 		})

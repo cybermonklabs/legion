@@ -15,8 +15,9 @@ import (
 )
 
 // maxUnreportedCalls bounds the calls and holds a sweeper keeps for Dispatch after requests
-// Dispatch did not answer (reportQueue), about 1 MiB of memory at most: past it the oldest requests
-// are dropped, and the log says how many calls and holds Dispatch's counter misses.
+// Dispatch did not answer (reportQueue), about 1 MiB of memory at most. Named limit: past it the
+// oldest kept requests are dropped, never counted, and a WARN log line says how many calls and holds
+// Dispatch's counter misses; main counted each call inline, so it dropped none.
 const maxUnreportedCalls = 4096
 
 // batchIDBytes bounds a report request's batch ID: rand.Text's 26 characters, a dot and a count.
@@ -33,8 +34,15 @@ const batchIDBytes = 26 + 1 + 20
 //
 // Main's counter counted each call as GitHub answered it. So the report sends Dispatch each batch
 // of calls as it fills, a request of at most bus.DispatchRedeliveryRequestBytes, during the sweep,
-// with the holds set since the last batch, and what is left when the sweep ends (finish): a listener
-// stopped mid-sweep has had every full batch counted, and loses at most the batch it was filling.
+// with the holds set since the last batch, and what is left when the sweep ends (finish): every full
+// batch Dispatch answered is counted before the sweep sends its next request.
+//
+// Named limit: the report lives in the listener's memory, so a listener that stops or dies before
+// its report reaches Dispatch loses the calls and holds of the batch it was filling and those of
+// the requests it kept after a Dispatch that did not answer (reportQueue), at most
+// maxUnreportedCalls, none of which Dispatch's counter ever counts. A stop that runs the deferred
+// finish sends the batch it was filling; a crash does not. Main counted each call inline, in the
+// process that sent it, so it lost none.
 type sweepCalls struct {
 	s     *Sweeper
 	ctx   context.Context
@@ -162,8 +170,9 @@ type reportQueue struct {
 // time. The first request Dispatch does not answer ends the send: it and every request after it
 // are kept for the next send, the next batch of this sweep or the end of this or a later sweep, so
 // a failed request drops none after it, and a Dispatch that does not answer costs one request's
-// timeout a send. A kept request goes again under its batch ID, which Dispatch counts once, where
-// Dispatch counted it and its answer was lost.
+// timeout a send. A kept request goes again under its batch ID, which Dispatch counts once across
+// its processes (cmd/dispatch's redeliveryCallCounter creates the batch's key in the bucket), where
+// a Dispatch process counted it and its answer was lost.
 func (q *reportQueue) send(ctx context.Context, s *Sweeper, requests []bus.DispatchRedeliveryRequest) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
