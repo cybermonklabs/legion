@@ -1,5 +1,6 @@
 import type { Artifact, IssueDetails, UserIssueState } from "@legion/contracts";
 import type { ComponentType, ReactNode } from "react";
+import type { DecisionEntry } from "../../api/types";
 import type { DashboardPage } from "../dashboard/WaitingList";
 import type { IssueRoute, IssueTab } from "../refs/page-routes";
 import type { DecisionPartRules } from "./decision-parts";
@@ -15,7 +16,13 @@ export interface DecisionsPartsWords {
   readonly yours: string;
 }
 
+export interface DecisionBesideProps {
+  readonly children: ReactNode;
+  readonly entry: DecisionEntry;
+}
+
 export interface DecisionsParts {
+  readonly Beside: ComponentType<DecisionBesideProps>;
   readonly ready: boolean;
   readonly rules: DecisionPartRules;
   readonly words: DecisionsPartsWords;

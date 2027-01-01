@@ -1,5 +1,14 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef } from "react";
+import {
+  type ComponentType,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+} from "react";
 import { Link } from "react-router-dom";
 import type { Artifact, DecisionEntry, DisplayTree } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
@@ -50,7 +59,7 @@ import {
   UNSURE_PREFIX,
   wordsOf,
 } from "./decision-text";
-import type { DecisionsParts } from "./issue-frame";
+import type { DecisionBesideProps, DecisionsParts } from "./issue-frame";
 
 interface DecisionBlock {
   readonly text: string;
@@ -202,6 +211,7 @@ function DecisionBlocks({
 
 function TabDecision({
   authorLine = false,
+  Beside,
   decision,
   documentId,
   issueKey,
@@ -210,6 +220,7 @@ function TabDecision({
   writes,
 }: {
   authorLine?: boolean;
+  Beside?: ComponentType<DecisionBesideProps> | undefined;
   decision: DecisionEntry;
   documentId: string | undefined;
   issueKey: string;
@@ -256,8 +267,8 @@ function TabDecision({
       />
     ),
   };
-  return (
-    <li className={`rounded-lg border p-3 ${card}`} data-decision={blockId}>
+  const drawn = (
+    <>
       {reads}
       {writes && documentId !== undefined ? (
         <WritableDecisionCard
@@ -269,6 +280,17 @@ function TabDecision({
       ) : (
         <DecisionCard {...props} />
       )}
+    </>
+  );
+  return Beside === undefined ? (
+    <li className={`rounded-lg border p-3 ${card}`} data-decision={blockId}>
+      {drawn}
+    </li>
+  ) : (
+    <li data-decision={blockId}>
+      <Beside entry={decision}>
+        <div className={`rounded-lg border p-3 ${card}`}>{drawn}</div>
+      </Beside>
     </li>
   );
 }
@@ -281,6 +303,7 @@ interface DecisionRow {
 
 function DecisionSection({
   authorLine,
+  Beside,
   elementTiming,
   empty,
   issueKey,
@@ -290,6 +313,7 @@ function DecisionSection({
   writes,
 }: {
   authorLine?: boolean;
+  Beside?: ComponentType<DecisionBesideProps> | undefined;
   elementTiming?: string | undefined;
   empty: string;
   issueKey: string;
@@ -303,6 +327,7 @@ function DecisionSection({
       {rows.map(({ decision, documentId, shown }) => (
         <TabDecision
           authorLine={authorLine}
+          Beside={Beside}
           decision={decision}
           documentId={documentId}
           issueKey={issueKey}
@@ -375,11 +400,37 @@ function PartsList({
   spec: Artifact | undefined;
 }): ReactNode {
   const list = useRef<HTMLDivElement>(null);
+  const kept = useRef<string | undefined>(undefined);
   useEffect(() => {
     const root = list.current;
+    const pressed = (event: MouseEvent) => {
+      const target = event.target instanceof Element ? event.target : null;
+      if (target?.closest('[data-decision-act="keep"]') == null) return;
+      kept.current = target.closest("[data-decision]")?.getAttribute("data-decision") ?? undefined;
+    };
     root?.addEventListener("keydown", pressDecisionKey);
-    return () => root?.removeEventListener("keydown", pressDecisionKey);
+    root?.addEventListener("click", pressed, true);
+    return () => {
+      root?.removeEventListener("keydown", pressDecisionKey);
+      root?.removeEventListener("click", pressed, true);
+    };
   }, []);
+  useLayoutEffect(() => {
+    const id = kept.current;
+    const root = list.current;
+    if (id === undefined || root === null) return;
+    const active = document.activeElement;
+    if (active !== null && active !== document.body) {
+      if (active.closest("[data-decision]")?.getAttribute("data-decision") !== id) {
+        kept.current = undefined;
+      }
+      return;
+    }
+    kept.current = undefined;
+    root
+      .querySelector<HTMLElement>(`[data-decision="${CSS.escape(id)}"] [data-decision-card] h3 a`)
+      ?.focus({ preventScroll: true });
+  });
   const drawn = decisionParts(entries, parts.rules);
   const { words } = parts;
   const titles: Readonly<Record<Exclude<DecisionPartName, "open_questions">, string>> = {
@@ -403,6 +454,7 @@ function PartsList({
         drawn[part].length === 0 ? null : (
           <DecisionSection
             authorLine
+            Beside={parts.Beside}
             elementTiming={timing(part)}
             empty=""
             issueKey={issueKey}
@@ -461,9 +513,10 @@ export function DecisionsPanel({
   const entries = useMemo(
     () =>
       (view.data?.entries ?? []).filter(
-        ({ answer_state, node }) =>
+        ({ answer_state, declined, node }) =>
           !besideTree ||
           answer_state === "open" ||
+          declined ||
           node.kind !== "ask" ||
           inTree?.has(node.id) !== true
       ),
