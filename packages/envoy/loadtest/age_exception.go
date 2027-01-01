@@ -42,7 +42,7 @@ func acceptedDumpOf(fs *flag.FlagSet) (*acceptedDump, error) {
 }
 
 func acceptCopyAgeFlags(fs *flag.FlagSet) {
-	fs.String(acceptCopyAgeFlag, "", "the copy_id of the copy.json whose run may start more than 24 hours after the copy was ready; "+measureRunReadyToStart+" of that copy, and of no other, is then an accepted exception and not a fail (default: a fail)")
+	fs.String(acceptCopyAgeFlag, "", "the copy_id of the copy.json, or COPY_ID@START for a copy made from a scrubbed copy's dump, whose other copies hold the same copy_id (START is the build_started_at of its source), whose run may start more than 24 hours after the copy was ready; "+measureRunReadyToStart+" of that copy, and of no other, is then an accepted exception and not a fail (default: a fail)")
 	fs.String(acceptCopyAgeFlag+acceptReason, "", "why -accept-copy-age accepts that copy's age, one line of text, which the report prints (required with -accept-copy-age)")
 }
 
@@ -90,6 +90,13 @@ func (s *copySource) checkFresh(accept *acceptedDump) error {
 			snapshot, age.Round(time.Second), s.BuildStartedAt.UTC().Format(time.RFC3339Nano), buildMaxAge, acceptDumpFlag, snapshot, acceptDumpFlag, acceptReason)
 	}
 	return nil
+}
+
+func (r copyRecord) judgedID() string {
+	if r.Source.ScrubbedDump == nil {
+		return r.CopyID
+	}
+	return r.CopyID + "@" + r.Source.BuildStartedAt.UTC().Format(time.RFC3339Nano)
 }
 
 func acceptDumpAge(m measure, c *copyFacts) measure {
