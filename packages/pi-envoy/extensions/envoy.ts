@@ -11181,7 +11181,7 @@ function installSubagentRelays(
     if (!scope.admission.closed) return await releaseDirectSubagent(parentID, topic, route);
     const ended = route.target;
     void scope.admission.wait().then(() => {
-      if (route.target === ended) releaseInTurn(parentID, topic, route);
+      releaseInTurn(parentID, topic, route);
     });
   };
 
