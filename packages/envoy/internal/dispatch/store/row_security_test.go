@@ -52,12 +52,13 @@ func requireInstalledRowSecurity(t *testing.T, database *Store) {
 func readCatalogRelations(t *testing.T, database *Store) map[string]catalogRelation {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select c.relname, c.relkind in ('v', 'm'), coalesce(parent.relname, ''),
+		select case when n.nspname = 'public' then '' else n.nspname || '.' end || c.relname, c.relkind in ('v', 'm'), coalesce(parent.relname, ''),
 			array(select a.attname::text from pg_attribute a where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped)
 		from pg_class c
+		join pg_namespace n on n.oid = c.relnamespace
 		left join pg_inherits i on i.inhrelid = c.oid
 		left join pg_class parent on parent.oid = i.inhparent
-		where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p', 'v', 'm', 'f')
+		where n.nspname <> 'information_schema' and n.nspname !~ '^pg_' and c.relkind in ('r', 'p', 'v', 'm', 'f')
 			and not exists (select from pg_depend d where d.classid = 'pg_class'::regclass and d.objid = c.oid and d.deptype = 'e')`)
 	if err != nil {
 		t.Fatalf("read the catalog: %v", err)
@@ -131,5 +132,12 @@ func TestEveryTableIsClassedForRowSecurity(t *testing.T) {
 				t.Errorf("the owner of a row of %s cannot be read: %v", name, err)
 			}
 		}
+	}
+
+	if _, err := database.Pool.Exec(context.Background(), `create schema elsewhere; create table elsewhere.added (id bigint)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, read := readCatalogRelations(t, database)["elsewhere.added"]; !read {
+		t.Error("control, a table of another schema: the catalog was read without it")
 	}
 }

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"maps"
 	"os"
@@ -8,9 +9,15 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 )
 
-const tableStatementsPath = "packages/envoy/internal/dispatch/store/table_statements.txt"
+const (
+	tableStatementsPath = "packages/envoy/internal/dispatch/store/table_statements.txt"
+	standingTablesPath  = "packages/envoy/internal/dispatch/store/testdata/standing_tables.txt"
+	standingTablesSum   = "2a4b60e71f832f2d8dea48c30f7f30b8f7fbfbd1ceb7af9fc1550da1f64b4846"
+)
 
 var (
 	thingKinds    = []string{"node", "text", "link", "judgement", "mark", "actor", "event", "delivery", "observation", "view", "duty", "setting"}
@@ -24,6 +31,36 @@ type tableStatement struct {
 	Replaces, Nearest  string
 }
 
+type statedRelation struct {
+	Name            string
+	View, Partition bool
+}
+
+func (relation statedRelation) holdsRows() bool {
+	return relation.Name != "" && !relation.View && !relation.Partition
+}
+
+func readStatedRelations(t *testing.T, database *Store) map[string]statedRelation {
+	t.Helper()
+	rows, err := database.Pool.Query(t.Context(), `
+		select case when n.nspname = 'public' then '' else n.nspname || '.' end || c.relname, c.relkind in ('v', 'm'), c.relispartition
+		from pg_class c join pg_namespace n on n.oid = c.relnamespace
+		where n.nspname <> 'information_schema' and n.nspname !~ '^pg_' and c.relkind in ('r', 'p', 'v', 'm', 'f')
+			and not exists (select from pg_depend d where d.classid = 'pg_class'::regclass and d.objid = c.oid and d.deptype = 'e')`)
+	if err != nil {
+		t.Fatalf("read the tables and views of the schema: %v", err)
+	}
+	read, err := pgx.CollectRows(rows, pgx.RowToStructByPos[statedRelation])
+	if err != nil {
+		t.Fatalf("read the tables and views of the schema: %v", err)
+	}
+	relations := make(map[string]statedRelation, len(read))
+	for _, relation := range read {
+		relations[relation.Name] = relation
+	}
+	return relations
+}
+
 func TestEveryTableStatesWhatItHolds(t *testing.T) {
 	t.Parallel()
 	stated, err := os.ReadFile("table_statements.txt")
@@ -33,6 +70,12 @@ func TestEveryTableStatesWhatItHolds(t *testing.T) {
 	standing, err := os.ReadFile("testdata/standing_tables.txt")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if problem := standingTablesProblem(standing); problem != "" {
+		t.Error(problem)
+	}
+	if standingTablesProblem(append(slices.Clone(standing), "aaa_second_posts\n"...)) == "" {
+		t.Errorf("control, a table added to %s: no refusal", standingTablesPath)
 	}
 	database := openTestStore(t)
 	for _, problem := range statementProblems(string(stated), string(standing), readStatedRelations(t, database)) {
@@ -54,7 +97,7 @@ func TestEveryTableStatesWhatItHolds(t *testing.T) {
 func TestATableStatementIsRefused(t *testing.T) {
 	t.Parallel()
 	relations := map[string]statedRelation{
-		"list":  {Name: "list", View: true, ReadsAsker: true},
+		"list":  {Name: "list", View: true},
 		"old":   {Name: "old"},
 		"part":  {Name: "part", Partition: true},
 		"posts": {Name: "posts"},
@@ -81,7 +124,7 @@ func TestATableStatementIsRefused(t *testing.T) {
 		{"the same thing as another table", []string{"old text | The  posts", posts}, "old and posts hold the same thing"},
 		{"the same thing as the table that takes its rows", []string{"old text | the posts | until posts holds its rows, then ABC-1 deletes it | into posts", posts}, ""},
 		{"the same thing as the table that it replaces", []string{"old text | the posts | until posts holds its rows, then ABC-1 deletes it", posts + " | replaces old"}, ""},
-		{"it replaces a table that stays", []string{"old text | the posts of before", posts + " | replaces old"}, "posts replaces old, which has no end"},
+		{"it replaces a table that stays", []string{"old text | the posts", posts + " | replaces old"}, "posts replaces old, which has no end"},
 
 		{"a view without its source", []string{old, "posts view | the posts"}, "posts is a view and names no table that it is made from"},
 		{"a source without a view", []string{old, posts + " | from old"}, "posts is no view"},
@@ -101,12 +144,49 @@ func TestATableStatementIsRefused(t *testing.T) {
 		{"a new table alone", "added text | the added posts", "added is a new table"},
 		{"a new table with a nearest one", "added text | the added posts | nearest posts: a post there has an author", ""},
 		{"a new table with a nearest one and no reason", "added text | the added posts | nearest posts", "added does not say why posts cannot hold"},
-		{"a new table with a nearest one that never stood", "added text | the added posts | nearest never: it is small", "added names never"},
+		{"a new table with a nearest one that is gone", "added text | the added posts | nearest gone: it was small", "added names gone"},
 		{"a new table that replaces one", "added text | the posts of before | replaces old", ""},
-		{"a new table that replaces one that is gone", "added text | the added posts | replaces gone", ""},
+		{"a new table that replaces one that is gone", "added text | the added posts | replaces gone", "added names gone"},
 		{"a new table that replaces itself", "added text | the added posts | replaces added", "added names itself"},
 	} {
 		checkStatementProblems(t, row.name, strings.Join([]string{row.line, old, posts}, "\n"), standing, relations, row.want)
+	}
+}
+
+func TestARefusedTableIsShownTheTablesNamedLikeIt(t *testing.T) {
+	t.Parallel()
+	var users []string
+	for letter := 'a'; letter <= 'k'; letter++ {
+		users = append(users, fmt.Sprintf("user_%c", letter))
+	}
+	for _, row := range []struct {
+		name, added string
+		tables      []string
+		want        string
+	}{
+		{"the tables that share the most words, in the singular or the plural", "user_thread_mutes", []string{"comments", "threads", "user_agent_thread_dismissed", "user_document_reads", "user_threads"}, "user_agent_thread_dismissed, user_threads"},
+		{"no table shares a word", "user_thread_mutes", []string{"comments"}, ""},
+		{"more than ten tables share the most", "user_notes", users, "user_a, user_b, user_c, user_d, user_e, user_f, user_g, user_h, user_i, user_j"},
+	} {
+		relations := map[string]statedRelation{row.added: {Name: row.added}}
+		lines := []string{row.added + " text | the added posts"}
+		for _, table := range row.tables {
+			relations[table] = statedRelation{Name: table}
+			lines = append(lines, table+" text | the rows of "+table)
+		}
+		slices.Sort(lines)
+		standing := strings.Join(row.tables, "\n")
+		alone := slices.DeleteFunc(slices.Clone(lines), func(line string) bool { return strings.HasPrefix(line, row.added+" ") })
+		for refusal, stated := range map[string][]string{"has no line": alone, "is a new table": lines} {
+			problems := statementProblems(strings.Join(stated, "\n"), standing, relations)
+			if len(problems) != 1 || !strings.Contains(problems[0], row.added+" "+refusal) {
+				t.Errorf("%s: %q, want one refusal with %q", row.name, problems, refusal)
+				continue
+			}
+			if _, shown, _ := strings.Cut(problems[0], "Tables that share the most words of its name: "); shown != row.want {
+				t.Errorf("%s: %q shows the tables %q, want %q", row.name, problems[0], shown, row.want)
+			}
+		}
 	}
 }
 
@@ -124,6 +204,13 @@ func checkStatementProblems(t *testing.T, name, stated, standing string, relatio
 	}
 }
 
+func standingTablesProblem(standing []byte) string {
+	if fmt.Sprintf("%x", sha256.Sum256(standing)) == standingTablesSum {
+		return ""
+	}
+	return standingTablesPath + " has changed, and it never does: take the change back. A new table says \"nearest\" or \"replaces\" in " + tableStatementsPath
+}
+
 func statementProblems(stated, standing string, relations map[string]statedRelation) []string {
 	var problems, names []string
 	refuse := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
@@ -131,10 +218,7 @@ func statementProblems(stated, standing string, relations map[string]statedRelat
 	for _, name := range statedLines(standing) {
 		stood[name] = true
 	}
-	holdsRows := func(name string) bool {
-		relation, made := relations[name]
-		return made && !relation.View && !relation.Partition
-	}
+	holdsRows := func(name string) bool { return relations[name].holdsRows() }
 
 	statements := map[string]tableStatement{}
 	for _, line := range statedLines(stated) {
@@ -159,7 +243,7 @@ func statementProblems(stated, standing string, relations map[string]statedRelat
 	for _, name := range slices.Sorted(maps.Keys(relations)) {
 		if holdsRows(name) && !slices.Contains(names, name) {
 			refuse("%s has no line in %s. Look there first for a table that holds the same thing. If none does, add a line that says "+
-				"what this one holds and which table is the nearest; the head of the file gives the form", name, tableStatementsPath)
+				"what this one holds and which table is the nearest; the head of the file gives the form%s", name, tableStatementsPath, tablesNamedLike(name, relations))
 		}
 	}
 
@@ -181,17 +265,19 @@ func statementProblems(stated, standing string, relations map[string]statedRelat
 				refuse("%s names %s as a table that takes its rows, and the schema has no such table", name, named)
 			}
 		}
-		for _, named := range []string{statement.Replaces, statement.Nearest} {
-			if named != "" && !holdsRows(named) && !stood[named] {
-				refuse("%s names %s, and the schema has no such table", name, named)
-			}
+		if named := statement.Nearest; named != "" && !holdsRows(named) {
+			refuse("%s names %s as the nearest table, and the schema has no such table: name one that exists", name, named)
+		}
+		if named := statement.Replaces; named != "" && !holdsRows(named) {
+			refuse("%s names %s as the table that it replaces, and the schema has no such table: "+
+				"write \"nearest <table>: <why>\" in place of \"replaces\"", name, named)
 		}
 		if old, stands := statements[statement.Replaces]; stands && !old.Temporary && statement.Replaces != name {
 			refuse("%s replaces %s, which has no end: give %[2]s the part \"until <end>, then <issue> deletes it\"", name, statement.Replaces)
 		}
 		if !stood[name] && statement.Replaces == "" && statement.Nearest == "" {
 			refuse("%s is a new table: name the nearest one that exists and why that one cannot hold this, \"nearest <table>: <why>\", "+
-				"or the one that it replaces, \"replaces <table>\"", name)
+				"or the one that it replaces, \"replaces <table>\"%s", name, tablesNamedLike(name, relations))
 		}
 		if statement.Holds == "" {
 			continue
@@ -206,8 +292,42 @@ func statementProblems(stated, standing string, relations map[string]statedRelat
 	return problems
 }
 
+func tablesNamedLike(name string, relations map[string]statedRelation) string {
+	wordsOf := func(name string) []string {
+		words := strings.Split(name, "_")
+		for i := range words {
+			words[i] = strings.TrimSuffix(words[i], "s")
+		}
+		slices.Sort(words)
+		return slices.Compact(words)
+	}
+	words, most := wordsOf(name), 1
+	var nearest []string
+	for _, other := range slices.Sorted(maps.Keys(relations)) {
+		if other == name || !relations[other].holdsRows() {
+			continue
+		}
+		shared := 0
+		for _, word := range wordsOf(other) {
+			if slices.Contains(words, word) {
+				shared++
+			}
+		}
+		if shared > most {
+			most, nearest = shared, nil
+		}
+		if shared == most {
+			nearest = append(nearest, other)
+		}
+	}
+	if len(nearest) == 0 {
+		return ""
+	}
+	return ". Tables that share the most words of its name: " + strings.Join(nearest[:min(10, len(nearest))], ", ")
+}
+
 func takesThePlaceOf(newer, older tableStatement) bool {
-	return older.Temporary && (newer.Replaces == older.Table || slices.Contains(older.Into, newer.Table))
+	return newer.Replaces == older.Table || slices.Contains(older.Into, newer.Table)
 }
 
 func statedLines(text string) []string {

@@ -8,4 +8,4 @@ body: |-
   Saved SQL or your own database tools that name one of these tables break.
 time: 2027-01-01T01:00:00Z
 custom:
-    Issue: INFRA-10496
+    Issue: INFRA-10502

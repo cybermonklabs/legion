@@ -31,7 +31,7 @@ When a pull request that changes this package is ready for review, the required 
 A check of the entries on neither list runs only in the medium `store_test`, which the required `ci` does not run.
 `store_generated_sql_test` (`_GENERATED_SQL`) runs the checks that parse or render SQL: the two tests above that compare the triggers with the generator, the checks of the propagation and stamp SQL that the entries render, and the two that check the function list: `sqlfunctions_generated.go` against the migrations, and the classes the migrations give their functions against a migrated database.
 It runs the plain build, because the server runs neither the parser nor the renderer, and the race detector slows these checks down: it makes the SQL parser slow ([`ARCHITECTURE.md`](../../../ARCHITECTURE.md)), and `TestEveryTableWhoseRowsAWriteLocksHasAPlaceAndItsPrimaryKey`, which installs the propagation and the stamps that the entries render, took 22.2 s under it against 8.9 s in the plain build.
-`store_table_classes_test` (`_TABLE_CLASSES`) runs `TestEveryTableStatesItsClass` and the other tests in its list under the race detector.
+`store_table_classes_test` (`_TABLE_CLASSES`) runs `TestEveryTableIsClassedForRowSecurity`, `TestEveryTableStatesWhatItHolds` and the other tests in its list under the race detector.
 A new check of the entries that the required `ci` must run goes on one of these lists: on `_GENERATED_SQL` when it parses or renders SQL, and else on `_TABLE_CLASSES`.
 
 **A row whose required source nobody stores is closed, and its trigger never refuses its save.**
@@ -455,7 +455,7 @@ In the release of that code, do not drop or rename a table or column, change a c
   Retire them no earlier than the release after the one that drops that way of searching ([Retired indexes](#retired-indexes)).
 - A table that only database triggers write may become a same-name view in one release if running builds neither write it nor take row locks on it.
   Replace the table and remove or update every database function that uses the physical table in one transaction that refuses a held lock.
-  Keep the column names, order, types, collations and grants, and list the `security_invoker` view as an asker repository in `table_classes.txt`.
+  Keep the column names, order, types, collations and grants, make it a `security_invoker` view, and mark its entry in `RowSecurityClasses` as a view.
   Test the roll and image rollback with a shipped build that reads the relation, including a read through a prepared statement opened before the migration.
   Plan the shipped reader's queries against the view with representative parameters and verify that their filters still bound the scans of the underlying tables.
 
@@ -516,17 +516,12 @@ At a cut, `asof.BeginImport` opens the one transaction that reads another transa
 
 [Two builds at once](../../../../../docs/site/src/content/docs/dispatch/server/processes.md#two-builds-at-once) gives the compatibility rules for the other shared surfaces.
 
-**A migration that adds a table, a partition or a view states its class.**
-Dispatch will let a person make a project private, and a table without a class gets no rule that hides the project's rows.
-Update `table_classes.txt` in the same pull request.
-Add new relation names, remove names that leave the schema, and update the class when an existing name changes to a view.
-`TestEveryTableStatesItsClass` compares the file with the schema.
-If you do not know the class, write `open`: the test passes, and a comment on #14294 tells those who decide it.
-
 **A migration that adds or drops a table changes that table's line in `table_statements.txt`.**
 Each line says in one sentence what its table holds, and no two tables hold the same thing.
 Before you add a table, look in that file for one that already holds it.
+If two tables hold one thing, merge them ([Merging two tables](#merging-two-tables)).
 A new table's line names the nearest table and why that one cannot hold this, or the table that it replaces.
+The change that drops the replaced table gives that line a nearest one in its place.
 A table that will go says what ends it and which issue deletes it.
 `TestEveryTableStatesWhatItHolds` compares the file with the schema; the head of the file gives the form of a line.
 The test compares words, so only a reader can see that two sentences mean one thing.
@@ -861,6 +856,85 @@ The queue's trigger signals `dispatch_events` with the empty payload, as each ev
 The loops that read the queue listen for neither: the process's own read finds the row and wakes them (`events.LogWaker`).
 Keep an issue's status and `updated_at`, and graph visibility and `made_by`, out of `search_items` and read them live, so changing them does not rewrite the item's row.
 For each partial event index serving a shadow, keep a predicate the shadow's condition implies; PostgreSQL otherwise cannot use that partial index.
+
+### Merging two tables
+
+Two tables that hold the same stored values become one over three releases.
+Below, "old" is the table that goes, "new" is the one that stays, and two builds can write at each step.
+Triggers keep the two tables equal, and never the program, so the new build has one way to write from the first release on.
+Every write takes the row in old first and the row in new after it, so two builds cannot wait for each other.
+
+**In the first release, the new build reads and writes new alone.**
+Its migration takes these steps in one transaction and in this order:
+
+1. Lock both tables in `share row exclusive` mode with `nowait`.
+   Writers wait until the commit.
+
+2. Copy the values from old to new.
+   For each pair that differs, the header of the migration names the rule that decides.
+   If old numbers its own rows, new numbers them again in the same order, and a column of new keeps old's number until the third release: the triggers and the comparisons match rows by that column.
+
+3. Compare the two tables in both directions.
+   Raise an exception if a row is missing or a value differs, unless a rule in the header covers it or the owner of the deployment accepted the loss.
+
+4. Make a trigger on each table, after insert, update and delete, that makes the same change in the other one.
+   It does nothing if the other one has the change already.
+
+5. Make a trigger on new, before insert, that first takes the row in old: `insert into old … on conflict (key) do update set key = old.key`.
+   That one statement makes the row or locks the one that exists.
+   While it runs, a setting of the transaction tells the trigger of step 4 on old to do nothing.
+
+6. Make a function that the new build asks before each write whether the item exists.
+   It locks the row in old, `for update`, and answers yes.
+   If old has no row, it looks at new: it answers no if new has none either, and starts again if new has one, because that row appeared a moment ago.
+   After 100 tries it raises an exception, because the two tables differ.
+
+Steps 4 to 6 come after the comparison.
+A trigger that exists before the copy writes a wrong copy back over the true value, and the comparison then finds no difference.
+
+Each write of the new build goes in this order:
+
+1. Ask the function of step 6, and take every other lock that the older build takes, in its order.
+
+2. If the answer is no, only insert.
+   An update or a delete would meet a row that appeared a moment ago, and take new before old.
+
+3. Lock the row in new, `for update`, before the program reads a value from it.
+   Read values from new alone.
+
+Three kinds of tables need more:
+
+- If old numbers its own rows, both builds hold one lock while they add a row, for example on the node that it is about.
+  Otherwise two rows that come at the same time can get one order in old and the other in new.
+
+- If several rows of old fall on one row of new, the function locks all of them, in the order of the older build, and each trigger changes only the columns that come from its own table.
+
+- If the copy is too large for one migration, an earlier release makes new, with the trigger from old to new, and a job copies in batches.
+  The migration of the first release then locks both tables and starts at the comparison.
+
+**The second release comes once production cannot go back to a build that reads old.**
+The oldest build that it may go back to is `ROLLBACK_FLOOR_COMMIT` in [`dispatch-build-pins.txt`](../../../scripts/dispatch-build-pins.txt).
+The migration compares the tables for the last time and moves each foreign key from old to new.
+Then it replaces the triggers with one that refuses an insert or an update on old, and the function with one that always answers yes.
+From then on old falls behind, so the build of the first release must not ask it any more, and a process of an older build that still runs gets an error instead of losing its write.
+The program does not touch old any more.
+It still locks the row in new before it reads a value from it, because the build of the first release runs beside it.
+
+**The third release comes once production cannot go back to a build that names old.**
+Its migration drops old, the function, and the column with old's number.
+It compares nothing, because old has fallen behind since the second release.
+
+**Race the writes of your own tables in this form before you build it.**
+Let a dozen connections of both builds write the same few items at once, some that have a row and some that have none yet.
+Each build writes as an upsert, as a read with an update after it, as a delete, and as a delete with an insert after it in one transaction.
+At the end both tables hold what the last write of each item left, and each added one counts.
+Without the trigger of step 5, without the lock on the row in old, or with an update or a delete where old has no row, the builds deadlock.
+Without the lock on the row in new, writes are lost.
+With triggers that ignore a delete, the function of step 6 finds that the tables differ.
+
+**Values that a trigger cannot keep equal, such as the text of a document, move in one cutover.**
+The migration moves and compares the values, and the database refuses every later write of an older build to the old place.
+Production cannot go back to such a build, so the owner of the deployment agrees before anybody builds the cutover.
 
 ## Row security
 

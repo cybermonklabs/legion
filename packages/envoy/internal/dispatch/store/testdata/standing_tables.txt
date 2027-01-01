@@ -1,5 +1,5 @@
 # The tables that stood before a new table had to name the nearest one that exists (../table_statements.txt).
-# Add no name. A table that is dropped keeps its name here: a later table may name it as the one that it replaces.
+# This file never changes, also when a table of it is dropped: TestEveryTableStatesWhatItHolds holds its SHA-256.
 access_group_members
 access_groups
 access_losses
