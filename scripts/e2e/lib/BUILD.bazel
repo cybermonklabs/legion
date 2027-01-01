@@ -247,6 +247,20 @@ bun_test(
 )
 
 bun_test(
+    name = "bun_test_index_access_files",
+    size = "small",
+    srcs = ["index-access-files.test.ts"],
+    bun_args = ["scripts/e2e/lib/index-access-files.test.ts"],
+    data = [
+        "tsconfig.index-access.json",
+        "//packages/envoy-client:typecheck_script_reads",
+    ],
+    directory = "",
+    install = False,
+    script = None,
+)
+
+bun_test(
     name = "bun_test_report_port",
     size = "small",
     srcs = ["report-port.test.ts"],
@@ -526,6 +540,27 @@ bun_script_test(
     ],
     directory = "",
     overlay = API_GENERATED,
+    tools = ["node"],
+)
+
+bun_script_test(
+    name = "typecheck_index_access",
+    size = "small",
+    command = [
+        "bun",
+        "x",
+        "--no-install",
+        "tsgo",
+        "--noEmit",
+        "-p",
+        "scripts/e2e/lib/tsconfig.index-access.json",
+    ],
+    data = [
+        "dispatch-log-line.ts",
+        "tsconfig.index-access.json",
+        "tsconfig.json",
+    ],
+    directory = "",
     tools = ["node"],
 )
 

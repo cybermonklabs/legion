@@ -167,6 +167,8 @@ DEAD_CODE = ENVOY + '/checks/dead-code'
 SUBJECT_ORDER = ENVOY + '/checks/subject-order'
 PLUGINS = ('packages/pi-envoy', 'packages/pi-legion')
 BUNDLED_BY_PLUGINS = ('packages/contracts', 'packages/envoy-client', 'packages/pi-shared')
+ENVOY_CLIENT_CHECKS = {'packages/claude-envoy': {'typecheck'},
+                       'scripts/e2e/lib': {'bun_test_index_access_files', 'typecheck_index_access'}}
 SCHEMAS_AT_IMPORT = {'bun_test_schemas_at_import'}
 API_DOCUMENT = re.compile(r'packages/contracts/(schemas/dispatch-openapi(-v2|-internal|-test-hooks)?/.+|'
                           r'scripts/(gen-api|openapi-files)\.ts)')
@@ -210,6 +212,7 @@ RELATED_TESTS = {
     CLIENT: {'api_document_test'},
     STORE_CHECK: {'legion-store-check_test'},
     DISPATCH_WEB: set().union(*DISPATCH_TEST_INPUTS.values()),
+    **ENVOY_CLIENT_CHECKS,
 }
 NAMED_LABELS = {f'//{package}:{name}' for package, names in (*RELATED_TESTS.items(), *MUTANT_READERS.items())
                 for name in names}
@@ -510,6 +513,8 @@ def related_targets(changed, definitions, script_tests, census):
         targets['scripts'] = script_tests
     if any(name == source or name.startswith(source + '/') for name in changed for source in BUNDLED_BY_PLUGINS):
         targets.update(dict.fromkeys(PLUGINS, SCHEMAS_AT_IMPORT))
+    if any(within(name, 'packages/envoy-client') for name in changed):
+        targets.update(ENVOY_CLIENT_CHECKS)
     if changed & FENCE_INPUTS:
         targets[FENCE] = RELATED_TESTS[FENCE]
     if any(within(name, tree) for name in changed for tree in MOUNTS_ROUTES):

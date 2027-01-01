@@ -515,12 +515,27 @@ bun_script_test(
 bun_script_test(
     name = "typecheck",
     size = "small",
-    data = _TEST_DATA + _TEST_SUPPORT + glob(["**/*.test.ts"]) + [
+    data = _TEST_DATA + _TEST_SUPPORT + glob([
+        "**/*.test.ts",
+        "bin/*.ts",
+    ]) + [
         "test/nats-wss.integration.ts",
         "test/session-stall.ts",
         "//packages/contracts:api_documents",
     ],
     tools = ["node"],
+)
+
+genquery(
+    name = "typecheck_script_reads",
+    testonly = True,
+    expression = 'filter("^//scripts/e2e/lib:.*\\.tsx?$", kind("source file", deps(//packages/envoy-client:typecheck)))',
+    opts = [
+        "--noimplicit_deps",
+        "--notool_deps",
+    ],
+    scope = [":typecheck"],
+    visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 
 bun_script_test(

@@ -588,6 +588,18 @@ class RequiredTest(RequiredFixture):
             with self.subTest(package=package):
                 self.assertEqual(set(), related({package}, {client: '100644'}, set(), False))
 
+    def test_a_change_of_envoy_client_selects_the_type_checks_of_the_trees_that_compile_it(self):
+        related = runpy.run_path(str(SCRIPT))['related_targets']
+        checks = {'//packages/claude-envoy:typecheck', '//scripts/e2e/lib:bun_test_index_access_files',
+                  '//scripts/e2e/lib:typecheck_index_access'}
+        definitions = {'packages/claude-envoy': '100644', 'scripts/e2e/lib': '100644'}
+        for package, expected in (
+            ('packages/envoy-client', checks), ('packages/envoy-client/test/fixtures', checks),
+            ('packages/envoy-client-old', set()), ('packages/claude-envoy', set()), ('scripts/e2e/lib', set()),
+        ):
+            with self.subTest(package=package):
+                self.assertEqual(expected, related({package}, definitions, set(), False))
+
     def test_a_change_of_an_api_handler_selects_the_two_tests_that_render_the_documents_from_it(self):
         handlers = 'packages/envoy/internal/dispatch/api/checks'
         census, server = 'packages/envoy/internal/dispatch/api/tests/issues', 'packages/envoy/cmd/dispatch'
