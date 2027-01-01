@@ -90,20 +90,22 @@ function WaitingCount({
   const press = useWaitingPress(issueKey);
   return (
     <PaletteScope name="page">
-      <TextButton
-        data-testid="issue-whose-turn"
-        onClick={press}
-        tone="inherit"
-        wrap
-        {...pageChrome}
-      >
-        <span className={`flex items-center gap-2 text-xs font-semibold ${dsOrangeText}`}>
-          <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${pageWaitingBg}`} />
-          <span>
-            {PROPERTY_LABELS.waiting_on_you} · <span {...authorText}>{count}</span>
+      <span className="inline-flex min-h-9 max-w-full shrink-0 md:min-h-7">
+        <TextButton
+          data-testid="issue-whose-turn"
+          onClick={press}
+          tone="inherit"
+          wrap
+          {...pageChrome}
+        >
+          <span className={`flex items-center gap-2 text-xs font-semibold ${dsOrangeText}`}>
+            <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${pageWaitingBg}`} />
+            <span>
+              {PROPERTY_LABELS.waiting_on_you} · <span {...authorText}>{count}</span>
+            </span>
           </span>
-        </span>
-      </TextButton>
+        </TextButton>
+      </span>
     </PaletteScope>
   );
 }

@@ -5,8 +5,8 @@ import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-cla
 import { ShellNavigationButton } from "../shell/shell-navigation";
 import { useMediaQuery } from "../shell/useDialog";
 import { DetailsControl } from "./DetailsControl";
-import type { HeaderAncestor } from "./header-ancestors";
 import { HeaderPath } from "./HeaderPath";
+import type { HeaderAncestor } from "./header-ancestors";
 import { type IssueAction, IssueActionsMenu } from "./IssueActionsMenu";
 import { DETAILS_IN_VIEW_ROW_QUERY } from "./identity-block";
 import { authorText, pageChrome } from "./page-structure";
@@ -39,7 +39,7 @@ export function IssueIdentityRow({
       data-testid="issue-identity"
     >
       <PaletteScope name="page">
-        <ShellNavigationButton variant="secondary-small" />
+        <ShellNavigationButton variant="ghost" />
       </PaletteScope>
       <div className="grid min-w-0 flex-1 items-center">
         <div
@@ -64,9 +64,13 @@ export function IssueIdentityRow({
         </p>
       </div>
       {acts}
-      {detailsInViewRow ? null : <DetailsControl variant="secondary-small" />}
+      {detailsInViewRow ? null : <DetailsControl variant="quiet" />}
       <IssueActionsMenu actions={actions} />
-      <span aria-live="polite" className={`shrink-0 text-xs empty:hidden ${pageMutedText}`} {...pageChrome}>
+      <span
+        aria-live="polite"
+        className={`shrink-0 text-xs empty:hidden ${pageMutedText}`}
+        {...pageChrome}
+      >
         {note}
       </span>
     </div>

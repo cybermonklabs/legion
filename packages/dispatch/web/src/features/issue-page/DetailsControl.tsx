@@ -11,31 +11,40 @@ const DETAILS_CONTROL = `button[${DETAILS_ATTRIBUTE}]`;
 export const standingDetailsControl: FocusFallback = ({ lost }) =>
   lost.matches(DETAILS_CONTROL) ? document.querySelector<HTMLElement>(DETAILS_CONTROL) : null;
 
-export function DetailsControl({
-  variant,
-}: {
-  variant: "secondary" | "secondary-small";
-}): ReactNode {
+export function DetailsControl({ variant }: { variant: "quiet" | "secondary" }): ReactNode {
   const details = useMarginDrawer();
   if (details === undefined) return null;
+  const control = (
+    <Button
+      {...pageChrome}
+      aria-expanded={details.open}
+      data-dd-action-name="Issue details"
+      data-testid="issue-details-control"
+      {...{ [DETAILS_ATTRIBUTE]: "" }}
+      onClick={() => {
+        const opening = !details.open;
+        if (opening) details.page?.leaveFocusOnNextOpen();
+        details.setOpen(opening, "reader");
+      }}
+      onMouseDown={(event) => event.preventDefault()}
+      size={variant === "quiet" ? "compact" : undefined}
+      variant={variant === "quiet" ? "ghost" : "secondary"}
+    >
+      {CONTROL_LABELS.details}
+    </Button>
+  );
   return (
     <PaletteScope name="page">
-      <Button
-        {...pageChrome}
-        aria-expanded={details.open}
-        data-dd-action-name="Issue details"
-        data-testid="issue-details-control"
-        {...{ [DETAILS_ATTRIBUTE]: "" }}
-        onClick={() => {
-          const opening = !details.open;
-          if (opening) details.page?.leaveFocusOnNextOpen();
-          details.setOpen(opening, "reader");
-        }}
-        onMouseDown={(event) => event.preventDefault()}
-        variant={variant}
-      >
-        {CONTROL_LABELS.details}
-      </Button>
+      {variant === "quiet" ? (
+        <span
+          className="inline-flex shrink-0 *:aria-expanded:bg-surface-hover"
+          data-details-quiet=""
+        >
+          {control}
+        </span>
+      ) : (
+        control
+      )}
     </PaletteScope>
   );
 }
