@@ -44,26 +44,24 @@ func TestProjectRepositoriesAreTheRepositoriesItsIssuesResolveTo(t *testing.T) {
 }
 
 // A project's repositories hold the repositories of its issues' pull requests too, so a role's
-// pull requests in another repository than its issue's are inside them: a stored pull request
-// attributed to an issue of the project, in any state (pull_request_heads' Acme/Heads, closed,
-// and delivery_pull_requests' acme/merged), and a pull request an issue of the project links
-// (https://GitHub.com/Acme/Linked/pull/7), each in lower case. The control adds nothing: a pull
-// request attributed to, or linked from, an issue of another project (other/heads, other/merged,
-// other/linked); a pull request attributed to no issue (nobody/heads); a link naming an issue,
-// one naming another host, and one naming the repository `..`.
+// pull requests in another repository than its issue's are inside them: beside the project's default
+// (acme/widgets) and an issue's own (acme/own), a stored pull request attributed to an issue of the
+// project, in any state (pull_request_heads' Acme/Heads, closed), and a pull request an issue of the
+// project links (https://GitHub.com/Acme/Linked/pull/7), each in lower case. The control adds nothing: a pull
+// request attributed to, or linked from, an issue of another project (other/heads, other/linked); a
+// pull request attributed to no issue (nobody/heads); a link naming an issue, one naming another
+// host, and one naming the repository `..`.
 func TestProjectRepositoriesHoldTheRepositoriesOfTheirIssuesPullRequests(t *testing.T) {
 	t.Parallel()
 	database := newProjectRepositoriesGround(t,
-		`insert into issues (key, project_key, number, title, status, created_by, rank) values
-			('WID-1', 'WID', 1, 'Takes the default', 'todo', '{"kind":"user","id":"alice"}', '00000001'),
-			('OTH-1', 'OTH', 1, 'Another project''s', 'todo', '{"kind":"user","id":"alice"}', '00000001')`,
+		`insert into issues (key, project_key, number, title, status, repo, created_by, rank) values
+			('WID-1', 'WID', 1, 'Takes the default', 'todo', null, '{"kind":"user","id":"alice"}', '00000001'),
+			('WID-2', 'WID', 2, 'Names its own', 'todo', 'acme/own', '{"kind":"user","id":"alice"}', '00000002'),
+			('OTH-1', 'OTH', 1, 'Another project''s', 'todo', null, '{"kind":"user","id":"alice"}', '00000001')`,
 		`insert into pull_request_heads (repo, number, head_sha, state, issue_key) values
 			('Acme/Heads', 1, '1111111111111111111111111111111111111111', 'closed', 'WID-1'),
 			('other/heads', 2, '2222222222222222222222222222222222222222', 'open', 'OTH-1'),
 			('nobody/heads', 3, '3333333333333333333333333333333333333333', 'merged', null)`,
-		`insert into delivery_pull_requests (repo, number, title, url, author, merged_at, issue_key) values
-			('acme/merged', 4, 'Merged', 'https://example.test/pull/4', 'alice', now(), 'WID-1'),
-			('other/merged', 5, 'Merged', 'https://example.test/pull/5', 'alice', now(), 'OTH-1')`,
 		`insert into issue_external_links (issue_key, url, kind) values
 			('WID-1', 'https://GitHub.com/Acme/Linked/pull/7', 'url'),
 			('WID-1', 'https://github.com/acme/issue-only/issues/8', 'github_issue'),
@@ -75,10 +73,38 @@ func TestProjectRepositoriesHoldTheRepositoriesOfTheirIssuesPullRequests(t *test
 	if err != nil {
 		t.Fatalf("read WID's repositories: %v", err)
 	}
-	want := []string{"acme/heads", "acme/linked", "acme/merged", "acme/widgets"}
+	want := []string{"acme/heads", "acme/linked", "acme/own", "acme/widgets"}
 	if !slices.Equal(got, want) {
 		t.Errorf("WID's repositories are %q, want %q", got, want)
 	}
+}
+
+// A row of the delivery record that ties a pull request to an issue of the project adds no
+// repository to the project's. A link of the issue adds it.
+func TestProjectRepositoriesLeaveOutARepositoryThatOnlyTheDeliveryRecordTies(t *testing.T) {
+	t.Parallel()
+	database := newProjectRepositoriesGround(t,
+		`insert into issues (key, project_key, number, title, status, created_by, rank) values
+			('WID-1', 'WID', 1, 'Takes the default', 'todo', '{"kind":"user","id":"alice"}', '00000001')`,
+		`insert into delivery_pull_requests (repo, number, title, url, author, merged_at, issue_key) values
+			('Acme/Recorded', 4, 'Merged', 'https://github.com/acme/recorded/pull/4', 'alice', now(), 'WID-1')`)
+	requireRepositories := func(when string, want ...string) {
+		t.Helper()
+		got, err := ProjectRepositories(t.Context(), database.Pool, "WID")
+		if err != nil {
+			t.Fatalf("read WID's repositories: %v", err)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s, WID's repositories are %q, want %q", when, got, want)
+		}
+	}
+
+	requireRepositories("with a row of the delivery record alone", "acme/widgets")
+	if _, err := database.Pool.Exec(t.Context(), `insert into issue_external_links (issue_key, url, kind)
+		values ('WID-1', 'https://github.com/acme/recorded/pull/4', 'url')`); err != nil {
+		t.Fatalf("link the pull request from WID-1: %v", err)
+	}
+	requireRepositories("once WID-1 links the pull request", "acme/recorded", "acme/widgets")
 }
 
 // A pull request of a fork's parent, which Dispatch keeps under the parent's own repository and
