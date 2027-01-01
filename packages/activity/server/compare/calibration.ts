@@ -115,7 +115,11 @@ export function boundMultiplier(ownLimits: readonly number[]): number | null {
   if (k < 2) return null;
   const mean = logs.reduce((a, b) => a + b, 0) / k;
   const sd = Math.sqrt(logs.reduce((a, b) => a + (b - mean) ** 2, 0) / (k - 1));
-  return Math.max(1, Math.exp(mean + t95(k - 1) * sd * Math.sqrt(1 + 1 / k)));
+  const bound = Math.exp(mean + t95(k - 1) * sd * Math.sqrt(1 + 1 / k));
+  // exp(log x) can round to just below x, and a score equal to the multiplier is not a false alarm:
+  // an own limit that the bound equals up to rounding is the bound.
+  const equal = ownLimits.filter((limit) => Math.abs(bound - limit) <= 1e-12 * limit);
+  return Math.max(1, bound, ...equal);
 }
 
 /** The unchanged scores of the pairs that have one, by experiment. */

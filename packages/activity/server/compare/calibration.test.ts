@@ -208,6 +208,21 @@ test("own limits under 1 enter the bound as they are, and the multiplier is at l
   expect(calibration.boundMultiplier([2])).toBeNull();
 });
 
+test("equal own limits give that limit as the multiplier at any scale, so a score equal to it is no false alarm", () => {
+  // exp(log x) rounds to just below x for 5 (4.999999999999999) and 1000 (999.9999999999998); without
+  // the snap to an equal own limit, every held-out score of x would be a false alarm.
+  for (const x of [5, 1000, 4000]) {
+    expect(calibration.boundMultiplier([x, x, x])).toBe(x);
+    const [cell] = calibration.fitCalibration(
+      ["a", "b", "c"].flatMap((e) => sample(e, Array(20).fill(x), 3 * x))
+    );
+    expect(cell?.false_alarm).toEqual({ events: 0, total: 20 });
+    expect([cell?.multiplier, cell?.reason]).toEqual([x, null]);
+  }
+  // Distinct own limits keep their bound: the snap applies only within a relative 1e-12.
+  expect(calibration.boundMultiplier([0.5, 1, 2])).toBeCloseTo(2 ** (2.92 * Math.sqrt(4 / 3)), 9);
+});
+
 test("the multiplier is the 95% prediction bound of the experiments' own limits", () => {
   // Own limits 2, 4 and 8: on a log scale a mean of ln 4 and a standard deviation of ln 2.
   const records = [
