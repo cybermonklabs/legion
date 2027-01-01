@@ -83,6 +83,8 @@ func ServerAfterControllerAdmittedForTest(v *server) *func(ctx context.Context) 
 }
 
 var ServerCaseFaultsForTest = (*server).caseFaults
+var WholeNumberForTest = wholeNumber
+var DigitsAsTextForTest = digitsAsText
 var CaseExtensionsForTest = caseExtensions
 
 var ServerClaimRequestKeyForTest = func(s *server, w apihttp.ResponseWriter, r *apihttp.Request, login string, key string, digest string, mounted apicore.ApiRoute, route apicore.KeyedRoute) (apicore.RequestKeyClaim, bool) {
@@ -117,11 +119,11 @@ var ServerJudgeCallerRuleLateForTest = func(s *server, ctx apicontext.Context, q
 	return requestkit.Of(s.Server).JudgeCallerRuleLate(ctx, q, caller, step, arg4)
 }
 
+var ServerLayersAdmitForTest = (*server).layersAdmit
+
 var ServerJudgeCallerScopesForTest = func(s *server, arg0 apicontext.Context, arg1 apicore.Queryer, caller apicore.RuleCaller, step *apicore.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
 	return requestkit.Of(s.Server).JudgeCallerScopes(arg0, arg1, caller, step, arg4)
 }
-
-var ServerJudgeRulesForTest = (*server).judgeRules
 
 var ServerNameWriteRecipientsForTest = (*server).NameWriteRecipients
 

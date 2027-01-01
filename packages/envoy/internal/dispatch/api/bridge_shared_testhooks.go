@@ -9,6 +9,7 @@ import (
 
 	"log/slog"
 	"net/http"
+	"slices"
 
 	"sync"
 	"sync/atomic"
@@ -177,6 +178,8 @@ func RouteLayerAppliesForTest(v *routeLayer) func(core.ApiRoute) bool { return v
 
 var RouteLayerTableForTest = routeLayerTable
 
+var RouteMountedAtForTest = routeMountedAt
+
 var RoutePolicyReportForTest = &routePolicyReport
 
 func ServerAccessWakeForTest(v *server) <-chan struct{} { return v.AccessWake }
@@ -243,7 +246,7 @@ var ServerCallerOfForTest = func(s *server, r *apihttp.Request) (apicore.RuleCal
 
 var ServerCallerStillResolvesForTest = (*server).CallerStillResolves
 
-func ServerCapabilityRoutesForTest(v *server) []core.ApiRoute { return v.CapabilityRoutes }
+func ServerV2RoutesForTest(v *server) []core.ApiRoute { return v.V2Routes }
 
 func ServerCiReadHoldForTest(v *server) *func(ctx context.Context) (context.Context, context.CancelFunc) {
 	return &v.CiReadHold
@@ -264,8 +267,6 @@ func ServerCrossProjectWaitForTest(v *server) *time.Duration { return &v.CrossPr
 func ServerCutStatementBoundForTest(v *server) *time.Duration { return &v.CutStatementBound }
 
 func ServerDecodedWriteSteppedForTest(v *server) *func() { return &v.DecodedWriteStepped }
-
-func ServerDeliveryChangesForTest(v *server) **delivery.ChangeMover { return &v.DeliveryChanges }
 
 func ServerDeliveryHubForTest(v *server) *core.DeliveryHub { return v.DeliveryHub }
 
@@ -340,8 +341,6 @@ func ServerIssueMapWalkLimitForTest(v *server) *int { return &v.IssueMapWalkLimi
 var ServerJudgeLimitedTokenForTest = func(s *server, arg0 apicontext.Context, arg1 apicore.Queryer, caller apicore.RuleCaller, step *apicore.RuleStep, arg4 []byte) (apirequestkit.LayerJudgement, error) {
 	return apirequestkit.Of(s.Server).JudgeLimitedToken(arg0, arg1, caller, step, arg4)
 }
-
-var ServerJudgeStepForTest = (*server).judgeStep
 
 var ServerKeepGoingReviewForTest = func(s *server, arg0 apicontext.Context, arg1 time.Duration, arg2 string, arg3 apimodel.Actor, arg4 apicore.GoingGrant, arg5 apigoing.GoingReviewInput) (*goingplan.Plan, error) {
 	return (&apigoing.Server{Server: s.Server}).KeepGoingReview(arg0, arg1, arg2, arg3, arg4, arg5)
@@ -499,7 +498,17 @@ func ServerRoomReadsStartedForTest(v *server) *atomic.Int64 { return &v.Hooks.Ro
 
 func ServerRostersForTest(v *server) *core.RosterCache { return &v.Rosters }
 
-var ServerRouteHandlerForTest = (*server).routeHandler
+// ServerRouteHandlerForTest is the chain of route. A handler that a test puts in the place of a
+// route's own runs in each case of a route with cases, which has none of its own.
+var ServerRouteHandlerForTest = func(s *server, route core.ApiRoute) http.HandlerFunc {
+	if route.HasCases() && route.Handler != nil {
+		route.Entries = slices.Clone(route.Entries)
+		for index := range route.Entries {
+			route.Entries[index].Route.Handler = route.Handler
+		}
+	}
+	return s.routeHandler(route)
+}
 
 func ServerRouteIndexForTest(v *server) []core.RouteIndexEntry { return v.RouteIndex }
 

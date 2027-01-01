@@ -1103,7 +1103,7 @@ func (answer callerAnswer) mounted() callerMounted {
 			issueCreateScope: answer.IssueCreateScope == callerServer{issueCreateScope: true}.issueCreateScopeSetting(),
 			public:           answer.Projects == callerServer{public: true}.projectsSetting(),
 		},
-		mount: answer.Method + " " + answer.Pattern,
+		mount: callerMountName(answer.Method, answer.Pattern, answer.Case),
 	}
 }
 
@@ -1147,13 +1147,17 @@ func holdCallerPartition(t *testing.T, mounts []callerMount) {
 	for _, problem := range callerKindProblems(callerKindMounts, mounts, listedRoutes(t, v2Final)) {
 		t.Error(problem)
 	}
-	want := readCallerAnswers(t).byRow(t)
+	recording := readCallerAnswers(t)
+	want := recording.byRow(t)
 	var witnesses []callerWitness
 	if callerRuleChecks != nil {
 		witnesses = callerRuleChecks.witnesses()
 	}
 	dealt := dealtCallerParts(mounts)
 	for _, problem := range callerPartitionProblems(t.Name(), dealt, mounts, want, witnesses) {
+		t.Error(problem)
+	}
+	for _, problem := range slices.Concat(recording.misplacedCases(mounts), changedCaseAnswers(want, mounts, callerCodeChanges)) {
 		t.Error(problem)
 	}
 	rows := slices.Collect(maps.Values(want))
@@ -1204,11 +1208,11 @@ func callerPartitionProblems(root string, dealt []callerDealt, mounts []callerMo
 			default:
 				add("%s is sent by %s, want one part", at, strings.Join(parts, " and "))
 			}
-			for _, kind := range capturedCallers {
+			for _, kind := range capturedCallers() {
 				if !kind.sentTo(server, mount) {
 					continue
 				}
-				row := callerRow{mount.pattern, mount.method, callerSetting(server.hooks), server.issueCreateScopeSetting(), server.projectsSetting(), kind.id}
+				row := mount.answer(server, kind.id).row()
 				owed[row] = true
 				if _, ok := want[row]; !ok {
 					add("%s holds no row for %s as %s: a mount or a caller the table was not captured with", callerAnswersPath, at, kind.id)
@@ -1318,7 +1322,7 @@ func TestCallerPartitionNamesWhatItsPartsMissOrRepeat(t *testing.T) {
 		held[unsent.row()] = unsent
 		expect(t, dealt, held, nil, callerAnswersPath+" holds a row that no part sends, "+unsent.mounted().mount)
 	})
-	stray := callerAnswer{Method: http.MethodGet, Pattern: "/api/v1/nowhere", Hooks: callerSetting(false), Caller: capturedCallers[0].id}
+	stray := callerAnswer{Method: http.MethodGet, Pattern: "/api/v1/nowhere", Hooks: callerSetting(false), Caller: capturedCallers()[0].id}
 	t.Run("a table row of a route that is gone", func(t *testing.T) {
 		held := maps.Clone(want)
 		held[stray.row()] = stray

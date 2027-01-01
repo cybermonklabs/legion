@@ -28,7 +28,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-func variantsOf(route core.ApiRouteForTest) []apitest.ReadVariant {
+// StoredTextVariants are the variants in which the walk of the stored texts reads route: by each
+// parameter of its own in apitest.VariantKeys, and a case by those of its entry.
+func StoredTextVariants(route core.ApiRouteForTest) []apitest.ReadVariant {
 	variants := []apitest.ReadVariant{{Name: "as the target asks"}}
 	if params := core.ApiRouteShapeForTest(route).Params; params != nil {
 		shape := reflect.TypeOf(params)
@@ -63,7 +65,7 @@ type storedTextReading struct {
 
 func storedTextReadings(route core.ApiRouteForTest, targets, atTheCut []string, cut string) []storedTextReading {
 	var readings []storedTextReading
-	variants := variantsOf(route)
+	variants := StoredTextVariants(route)
 	for _, target := range targets {
 		for _, variant := range variants {
 			readings = append(readings, storedTextReading{at: apitest.WithQuery(target, variant.Query), variant: variant.Name})
@@ -93,16 +95,18 @@ func answersAtACut(route core.ApiRouteForTest) bool {
 // DriveStoredText reads the route at each target, in every variant of it, and at the cut: at the
 // targets of atTheCut where it names any, since a route may refuse a form of the present there, and
 // at the same targets otherwise. A route that answers a past time fails where no answer at the cut
-// held a stored text.
+// held a stored text. The targets of a case lie at the address of its route, whose document declares
+// what the case answers.
 func (w *DriveWorld) DriveStoredText(t *testing.T, route core.ApiRouteForTest, targets, atTheCut []string, body any, paths []apitest.StoredTextPath, document map[string]any, cut string) int {
 	t.Helper()
 	name := route.Method + " " + route.Pattern
+	method, pattern := route.CalledAddress()
 	for _, path := range paths {
 		if path.NoReadFills(name) {
 			continue
 		}
 		t.Run("the document declares the tree of "+path.At(), func(t *testing.T) {
-			apitest.RequireTreeInRouteSchema(t, document, route.Method, route.Pattern, path.SchemaPath(), path.Entry.Form != apitest.TreeEventEnvelope)
+			apitest.RequireTreeInRouteSchema(t, document, method, pattern, path.SchemaPath(), path.Entry.Form != apitest.TreeEventEnvelope)
 		})
 	}
 	held := map[string]bool{}
@@ -110,7 +114,7 @@ func (w *DriveWorld) DriveStoredText(t *testing.T, route core.ApiRouteForTest, t
 	readings, pastTexts := 0, 0
 	for _, reading := range storedTextReadings(route, targets, atTheCut, cut) {
 		at, variant := reading.at, reading.variant
-		bare := w.storedTextAnswer(t, route, at, body, false)
+		bare := w.storedTextAnswer(t, route, method, at, body, false)
 		if bare.Code != http.StatusOK {
 			t.Errorf("%s %s (%s) answered %d, so this variant reads nothing: %s", route.Method, at, variant, bare.Code, apitest.CutBody(bare.Body.String()))
 			continue
@@ -118,7 +122,7 @@ func (w *DriveWorld) DriveStoredText(t *testing.T, route core.ApiRouteForTest, t
 		if name == "GET /api/v1/issues/{key}" || name == "GET /api/v2/issues/{key}" || name == "GET /api/v2/issues/{key}/tree" {
 			apitest.RequireNoTrees(t, name+" "+at+" ("+variant+")", bare)
 		}
-		carried := w.storedTextAnswer(t, route, at, body, true)
+		carried := w.storedTextAnswer(t, route, method, at, body, true)
 		if carried.Code != http.StatusOK {
 			t.Errorf("%s %s (%s) answered %d under the header and %d without it: %s",
 				route.Method, at, variant, carried.Code, bare.Code, apitest.CutBody(carried.Body.String()))
@@ -251,13 +255,13 @@ func requireWorkflowTreeVariant(t *testing.T, bare, carried *httptest.ResponseRe
 	}
 }
 
-func (w *DriveWorld) storedTextAnswer(t *testing.T, route core.ApiRouteForTest, target string, body any, trees bool) *httptest.ResponseRecorder {
+func (w *DriveWorld) storedTextAnswer(t *testing.T, route core.ApiRouteForTest, method, target string, body any, trees bool) *httptest.ResponseRecorder {
 	t.Helper()
 	var request *http.Request
 	if strings.Contains(route.Pattern, "{session_id}") || ReadRowDrives[route.Method+" "+route.Pattern].ProvenSession {
-		request = w.Caller.Presenting(t, route.Method, target, w.Writer, body)
+		request = w.Caller.Presenting(t, method, target, w.Writer, body)
 	} else {
-		request = apitest.NewDispatchRequest(t, route.Method, target, body, apitest.DrivePerson)
+		request = apitest.NewDispatchRequest(t, method, target, body, apitest.DrivePerson)
 	}
 	if trees {
 		request.Header.Set(texttrees.Header, "1")

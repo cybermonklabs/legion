@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -121,9 +122,15 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 			hold(route, core.ApiRoutePolicyForTest(route), nil, routing.RequestBody{}, declaration.Shape.Response)
 		}
 	}
-	for _, row := range api.ServerRouteRowsForTest(served) {
+	for _, row := range append(api.ServerRouteRowsForTest(served), testserver.MadeUpRows(served)...) {
+		entries := row.EntriesOfCases()
 		for _, route := range requestkit.MountRowForTest(row) {
 			hold(route, core.RouteRowPolicyForTest(row), row.Query, row.Body, row.Shape.Response)
+			for index, entry := range route.Entries {
+				stated := entries[index]
+				stated.Versions = core.OnlyV2ForTest
+				hold(entry.Route, core.RouteRowPolicyForTest(stated), stated.Query, stated.Body, stated.Shape.Response)
+			}
 		}
 	}
 	if walked == 0 {

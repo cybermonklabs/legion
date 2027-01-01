@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -127,10 +128,10 @@ var ErrFenceBusy = errors.New("the raise of the Legion fence waited longer than 
 
 // OwnerReadsFence reads the fence of a project that the writer may not see, as the agent whose token a daemon borrowed may
 // not. Hidden from it, the fence would read as 0, and the late write of a replaced daemon would pass.
-const OwnerReadsFence store.OwnerRule = "read a project's Legion fence"
+const OwnerReadsFence ownerrule.Rule = "read a project's Legion fence"
 
 // OwnerRaisesFence writes the epoch to which a project's daemon raises its fence.
-const OwnerRaisesFence store.OwnerRule = "raise a project's Legion fence"
+const OwnerRaisesFence ownerrule.Rule = "raise a project's Legion fence"
 
 const selectFence = `select epoch, raised_at, raised_by from legion_fences where project_key = $1`
 

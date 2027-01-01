@@ -232,9 +232,9 @@ func TestAWriteToAHiddenRowAnswersAsMissing(t *testing.T) {
 	admitsABearerAlone := func(route core.ApiRouteForTest) bool {
 		return requestkit.CallerRuleAuthForTest(route.Caller) == "bearer" && route.Sight == core.SightPathForTest
 	}
-	visits := apptest.VisitsOf(t, api.ServerDepsForTest(fixture.Rig.Served).TestHooks.Enabled, admitsABearerAlone)
-	bearerOnly := 0
-	for _, route := range testserver.ServedRoutes(fixture.Rig.Served) {
+	visits := apptest.VisitsOfEntries(t, api.ServerDepsForTest(fixture.Rig.Served).TestHooks.Enabled, admitsABearerAlone)
+	bearerOnly, table := 0, testserver.ServedRoutes(fixture.Rig.Served)
+	for _, route := range core.RoutesAndEntries(table) {
 		if !admitsABearerAlone(route) {
 			continue
 		}
@@ -244,8 +244,11 @@ func TestAWriteToAHiddenRowAnswersAsMissing(t *testing.T) {
 		if strings.Contains(route.Pattern, "{id}") {
 			missing = strings.Replace(missing, fixture.Value(route, "id", fixture.Hidden), uuid.NewString(), 1)
 		}
-		hiddenAnswer := apitest.DispatchRequest(t, handler, route.Method, hidden, body, apitest.SightOutsider)
-		missingAnswer := apitest.DispatchRequest(t, handler, route.Method, missing, body, apitest.SightOutsider)
+		send := func(target string) *httptest.ResponseRecorder {
+			asked := testserver.AtPublicAddress(t, table, route, target, body)
+			return apitest.DispatchRequest(t, handler, asked.Method, asked.Target, asked.Body, apitest.SightOutsider)
+		}
+		hiddenAnswer, missingAnswer := send(hidden), send(missing)
 		visits.Add(route)
 		if hiddenAnswer.Code != missingAnswer.Code || apitest.GateRefusalOf(hiddenAnswer).Code != apitest.GateRefusalOf(missingAnswer).Code {
 			t.Errorf("%s %s by %s's cookie: %d %s, and at a row nobody holds %d %s; want one refusal", route.Method, hidden,

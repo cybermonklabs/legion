@@ -248,15 +248,15 @@ func TestTheActorsBlockNamesTheSameRefusedHostOnEveryLoad(t *testing.T) {
 
 func TestTheActorsRuntimeRefusesAWorkerStopTimeoutTheShimsStopDoesNotFit(t *testing.T) {
 	t.Parallel()
-	cfg, err := LoadForValidation(writeConfigFile(t, actorsFile(t, "", "")+"worker_stop_timeout_seconds: 9\n"), noEnv)
+	cfg, err := LoadForValidation(writeConfigFile(t, actorsFile(t, "", "")+"worker_stop_timeout_seconds: 16\n"), noEnv)
 	if err != nil {
 		t.Fatalf("control: an actors file at the floor: LoadForValidation: %v", err)
 	}
-	if cfg.WorkerStopTimeout != 9*time.Second {
-		t.Fatalf("control: WorkerStopTimeout = %s, want the 9s the file names", cfg.WorkerStopTimeout)
+	if cfg.WorkerStopTimeout != 16*time.Second {
+		t.Fatalf("control: WorkerStopTimeout = %s, want the 16s the file names", cfg.WorkerStopTimeout)
 	}
-	const want = "at least 9 when runtime is actors"
-	_, err = LoadForValidation(writeConfigFile(t, actorsFile(t, "", "")+"worker_stop_timeout_seconds: 8\n"), noEnv)
+	const want = "at least 16 when runtime is actors"
+	_, err = LoadForValidation(writeConfigFile(t, actorsFile(t, "", "")+"worker_stop_timeout_seconds: 15\n"), noEnv)
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("an actors file under the floor: LoadForValidation = %v, want an error that says %q", err, want)
 	}

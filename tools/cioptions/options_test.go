@@ -236,7 +236,7 @@ func workflowInvocations(script string) ([]workflowInvocation, error) {
 						alone = false
 					}
 				case *syntax.CallExpr:
-					if n.Pos().After(call.Pos()) && slices.ContainsFunc(n.Args, isBazel) {
+					if args, _ := bazelArgs(n); n.Pos().After(call.Pos()) && args != nil {
 						alone = false
 					}
 				case *syntax.ForClause:
@@ -793,16 +793,23 @@ func TestFlagsThatDropTheAnalysisStandOnlyWhereBazelTestRunsAlone(t *testing.T) 
 			return text[strings.LastIndex(text[:strings.Index(text, line)], "\n")+1 : strings.Index(text, line)]
 		}
 		indent := indentOf(alone)
-		after := func(command string) string {
-			return strings.Replace(text, afterLoop, command+"\n"+indentOf(afterLoop)+afterLoop, 1)
+		afterIn := func(base, command string) string {
+			return strings.Replace(base, afterLoop, command+"\n"+indentOf(afterLoop)+afterLoop, 1)
 		}
+		after := func(command string) string { return afterIn(text, command) }
 		build := text[strings.Index(text, ownBuild):]
 		build = build[:strings.Index(build, ownBuildEnd)+len(ownBuildEnd)]
+		keeping := strings.Replace(text, indentOf(dropping)+dropping+"\n", "", 1)
+		if keeping == text {
+			t.Fatalf("%s: could not take out the flags that drop the analysis", workflow)
+		}
 		for _, example := range []struct {
 			name, text string
 			wantError  bool
 		}{
 			{"as written", text, false},
+			{"without the flags that drop the analysis", keeping, false},
+			{"without the flags that drop the analysis, before a copy of the loop's build after the loop", afterIn(keeping, build), false},
 			{"after a build", strings.Replace(text, before, before+indent+"bazel_flags+=(--discard_analysis_cache)\n", 1), true},
 			{"before a later build", strings.Replace(text, dropping, dropping+"\n"+indent+"phases=(test build)", 1), true},
 			{"with an unread phase", strings.Replace(text, alone, "phases=(\"$first\")\n", 1), true},
