@@ -107,7 +107,7 @@ func JudgeUnderSchema[T any](ctx context.Context, judge func(pmdoc.Schema) (T, e
 }
 
 // FenceTransactionSchema preserves tx's operations and checks the served schema again where only the
-// database's COMMIT is left to send (store.CommitChecked).
+// database's COMMIT is left to send (store.WithCommitCheck).
 // Commit and Begin are the only overridden pgx.Tx methods: Begin keeps nested savepoints fenced;
 // SendBatch, CopyFrom, Exec and queries retain pgx's behavior and remain in the same transaction.
 func FenceTransactionSchema(ctx context.Context, tx pgx.Tx) pgx.Tx {
@@ -142,7 +142,7 @@ func (tx *schemaTransaction) Commit(ctx context.Context) error {
 	if !tx.root {
 		return tx.Tx.Commit(ctx)
 	}
-	err := store.CommitChecked(ctx, tx.Tx, tx.state.check)
+	err := tx.Tx.Commit(store.WithCommitCheck(ctx, tx.state.check))
 	if !store.CommitStoredNothing(err) {
 		tx.state.final = true
 	}

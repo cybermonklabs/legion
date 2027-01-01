@@ -14,7 +14,7 @@ const (
 	outsideFenceMessage = "dispatch: a transaction of a repeatable step committed outside the step's fence"
 )
 
-func requireDocumentCap(*testing.T, *docs.Service, func(rooms, connections int) int, string, string, int) {
+func requireDocumentCap(*testing.T, *docs.Service, string, string, int) {
 }
 
 func giveUpOIDCAt(*bootConfig, clock.Deadline) {}

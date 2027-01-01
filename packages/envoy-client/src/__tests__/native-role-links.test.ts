@@ -662,8 +662,8 @@ test("P14: no line of the log holds what a server sent back", async () => {
   await bench.run(1);
   expect(bench.logged).toEqual([
     "warn: the session has no connection for its roles, and dials again: the server refused the connection (its text is withheld)",
-    "warn: the role connection has an error: the server refused the connection (its text is withheld)",
-    "warn: the role connection has an error: the server refused a permission (its text is withheld)",
+    "warn: the connection has an error: the server refused the connection (its text is withheld)",
+    "warn: the connection has an error: the server refused a permission (its text is withheld)",
     "warn: the answer to a catchup cannot be read: Error (message withheld)",
   ]);
   program.crash();

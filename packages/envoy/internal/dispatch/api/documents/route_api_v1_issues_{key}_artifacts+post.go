@@ -63,7 +63,8 @@ var RoutePostV1IssuesKeyArtifacts = core.DeclareRoute(core.RouteDecl{
 		"A successful upload replay still answers 201 after the issue closes. A malformed Idempotency-Key "+
 		"gives 400 KEY_INVALID first.",
 		core.MaxNewArtifactNameBytes, core.MaxNewArtifactKeyBytes, core.ArtifactUploadLimitsDescription,
-	),
+	) + "\n\n" + core.PlanDocumentWriteText("Writing new Markdown by upload to") +
+		" A replay of a successful upload under its Idempotency-Key answers the saved version without these checks.",
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: apiMoveServer}).uploadArtifact(arg0, arg1)
 	},

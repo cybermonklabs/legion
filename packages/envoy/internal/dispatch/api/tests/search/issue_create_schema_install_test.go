@@ -58,7 +58,7 @@ func TestAnIssueCreatesDuplicateGateAndSeedRepeatTogetherAfterOneInstall(t *test
 			handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.NearCopyVerdictOptions(t))
 			apitest.CreateDuplicateTestProject(t, handler, "SCHEMA")
 			gateRuns := 0
-			served.NearCopyGateRun = func() {
+			served.Hooks.NearCopyGateRun = func() {
 				gateRuns++
 				if gateRuns == 2 && otherTransactionHolds(t, database, store.OwnerLockNamespace, store.ProjectOwner("SCHEMA").LockKey()) {
 					t.Error("the duplicate gate's second run began while the create held its project lock")
@@ -119,7 +119,7 @@ func TestAnIssueCreateTwoInstallsOvertakeStoresWhatACreateMadeAfterThemStores(t 
 		apitest.CreateDuplicateTestProject(t, handler, "SCHEMA")
 		before := apitest.IssueCreateRowCounts(t, database)
 		gateRuns, checks := 0, 0
-		served.NearCopyGateRun = func() { gateRuns++ }
+		served.Hooks.NearCopyGateRun = func() { gateRuns++ }
 		service := deps.Docs.(*docs.Service)
 		service.OnWriteSchemaCheckForTest(func() {
 			if checks++; checks <= len(installs) {
@@ -171,7 +171,7 @@ func TestAnOvertakenIssueCreateEndsWithItsClient(t *testing.T) {
 	apitest.CreateDuplicateTestProject(t, handler, "SCHEMA")
 	before := apitest.IssueCreateRowCounts(t, database)
 	gateRuns, checks := 0, 0
-	served.NearCopyGateRun = func() { gateRuns++ }
+	served.Hooks.NearCopyGateRun = func() { gateRuns++ }
 	ctx, leave := context.WithCancel(context.Background())
 	defer leave()
 	service := deps.Docs.(*docs.Service)
@@ -210,7 +210,7 @@ func TestAnIssueCreateGoesInUncheckedWhenItsRepeatedDuplicateGateRunsPastItsBoun
 	apitest.DrainSearchItems(t, context.Background(), database)
 	gateRuns := 0
 	var held pgx.Tx
-	served.NearCopyGateRun = func() {
+	served.Hooks.NearCopyGateRun = func() {
 		gateRuns++
 		if gateRuns != 2 {
 			return
@@ -304,7 +304,7 @@ func TestAnIssueCreatesRepeatedDuplicateGateRefusesOrRecordsItsExistingFallback(
 			}
 			before := apitest.IssueCreateRowCounts(t, database)
 			gateRuns, installed := 0, false
-			served.NearCopyGateRun = func() { gateRuns++ }
+			served.Hooks.NearCopyGateRun = func() { gateRuns++ }
 			service := deps.Docs.(*docs.Service)
 			service.OnWriteStepForTest(func(*docs.Ledger) {
 				if installed {

@@ -17,7 +17,7 @@ import (
 // ciCopyReads names, for each event GitHub's lane copies, every member of the event's body that
 // Dispatch's copy intake (packages/envoy/internal/dispatch/cievents) reads, and the follower relay
 // routes a copy by (repository.full_name, or repository.owner.login and repository.name where the
-// body names no full name: cmd/listener's ciFrameRepository): a JSON path from the body's top, with
+// body names no full name: copyrules.CIRepository): a JSON path from the body's top, with
 // [] for each item of an array. The intake reads a check suite's pull requests only for whether
 // there is one. It applies no merge_group or pull_request copy (cievents.ciCopyKind), and a receipt
 // names the copy of each, so their copies keep the action and the repository alone. The action, or
@@ -159,6 +159,8 @@ func TestTheStoredCICopyHoldsTheFieldsDispatchReads(t *testing.T) {
 	}
 }
 
+// decodeNumbers decodes JSON with each number as GitHub sent it, so that an id that became a
+// string, or a number re-encoded, compares unequal.
 func decodeNumbers(t *testing.T, raw []byte) any {
 	t.Helper()
 	dec := json.NewDecoder(bytes.NewReader(raw))

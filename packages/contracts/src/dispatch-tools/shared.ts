@@ -228,6 +228,7 @@ function deleteCountArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
     .number({ int: true, min: 0 })
     .describe(
       "The delete count your read printed (`Delete count: <n>`, beside the document token), the count of the read your content was made at. " +
+        "It counts deletes of the whole document, not the deletes this change makes: a document never deleted has count 0. " +
         "Without it Dispatch reads the write as made at count 0, which it refuses for a document deleted at least once; the command line reads the document's text for the count just before it writes, which a write made from an older read should not rely on."
     )
     .optional();
@@ -736,7 +737,11 @@ const READ_HISTORY_RULE = "For history, use ref to name one comment or issue mes
 const READ_VIEWS = ["plan", "conversation"] as const;
 const READ_VIEW_RULE =
   "Use view plan or conversation with issue alone. Omit project, artifact, ref, message, comment, history, events, all_events and as_of.";
-const READ_RULE = `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_COMMENT_RULE} ${READ_HISTORY_RULE} ${READ_VIEW_RULE}`;
+const READ_REFERENCE_DIRECTIONS = ["in", "out"] as const;
+const READ_MENTIONS_PAGE_LIMIT = 100;
+const READ_REFERENCES_RULE =
+  "Use references with issue alone, and offset only with references. Omit project, artifact, ref, message, comment, history, view, events, all_events and as_of.";
+const READ_RULE = `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_COMMENT_RULE} ${READ_HISTORY_RULE} ${READ_VIEW_RULE} ${READ_REFERENCES_RULE}`;
 
 const DISPATCH_OWNER_RULES: readonly string[] = [
   DOCUMENT_OWNER_RULE,
@@ -760,20 +765,26 @@ function readProblem(value: unknown): string | undefined {
     readonly events?: unknown;
     readonly all_events?: unknown;
     readonly as_of?: unknown;
+    readonly references?: unknown;
+    readonly offset?: unknown;
   };
   const historyKept = input.history !== true || typeof input.ref === "string";
-  const viewKept =
-    input.view === undefined ||
-    (typeof input.issue === "string" &&
-      input.project === undefined &&
-      input.artifact === undefined &&
-      input.ref === undefined &&
-      input.message === undefined &&
-      input.comment === undefined &&
-      input.history === undefined &&
-      input.events === undefined &&
-      input.all_events === undefined &&
-      input.as_of === undefined);
+  const issueAlone =
+    typeof input.issue === "string" &&
+    input.project === undefined &&
+    input.artifact === undefined &&
+    input.ref === undefined &&
+    input.message === undefined &&
+    input.comment === undefined &&
+    input.history === undefined &&
+    input.events === undefined &&
+    input.all_events === undefined &&
+    input.as_of === undefined;
+  const viewKept = input.view === undefined || issueAlone;
+  const referencesKept =
+    input.references === undefined
+      ? input.offset === undefined
+      : issueAlone && input.view === undefined;
   const conversation =
     typeof input.message === "string"
       ? { other: input.comment, rule: READ_MESSAGE_RULE }
@@ -785,6 +796,7 @@ function readProblem(value: unknown): string | undefined {
       [readOwner.check(value), READ_OWNER_RULE],
       [historyKept, READ_HISTORY_RULE],
       [viewKept, READ_VIEW_RULE],
+      [referencesKept, READ_REFERENCES_RULE],
     ]);
   }
   const alone =
@@ -797,6 +809,7 @@ function readProblem(value: unknown): string | undefined {
     [alone, conversation.rule],
     [historyKept, READ_HISTORY_RULE],
     [viewKept, READ_VIEW_RULE],
+    [referencesKept, READ_REFERENCES_RULE],
   ]);
 }
 
@@ -1062,6 +1075,8 @@ const RESULT_RECORD_FIELDS = [
   "skipped",
   "excluded",
   "screenshots",
+  "request_id",
+  "ran",
 ] as const;
 const RESULT_NOT_RETRACT_FIELDS = [...RESULT_RECORD_FIELDS, "carried_from"] as const;
 
@@ -1075,6 +1090,8 @@ const RESULT_CARRY_REFUSED = [
   ["failed", "--failed"],
   ["skipped", "--skipped"],
   ["excluded", "--excluded"],
+  ["request_id", "--request-id"],
+  ["ran", "--ran"],
 ] as const;
 const RESULT_CARRY_REASON = `One nonblank line of at most ${RESULT_CARRY_REASON_MAX} characters.`;
 const RESULT_CARRY_RULE =
@@ -1199,6 +1216,9 @@ function resultProblem(value: unknown): string | undefined {
   }
   if (verdict === "could_not_run") {
     return "verdict could_not_run goes with project alone: a role's result of a check of a Verification document is pass or fail.";
+  }
+  if (input["ran"] === false && verdict === "pass") {
+    return "ran false records an attempt that did not run, which proves nothing: its verdict is fail.";
   }
   if (reason !== undefined) {
     return "Use --reason with --retract or --carried-from. Otherwise omit --reason.";
@@ -1657,6 +1677,8 @@ export {
   PRIORITY_SCHEDULING,
   preconditionArgument,
   projectKeyValidation,
+  READ_MENTIONS_PAGE_LIMIT,
+  READ_REFERENCE_DIRECTIONS,
   READ_VIEWS,
   REASONING_WRITE_RULE,
   RELATED_CHECK_RESULT,

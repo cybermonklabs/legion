@@ -76,7 +76,7 @@ async function failedUnfollow(
   await failing.reached;
   failing.fail(400);
   const { details } = await scheduler.settled("the failed unfollow", pending);
-  return String(details.registrationError ?? "");
+  return String(details.registration_error ?? "");
 }
 
 describe("what a Pi session follows, at the listener and across a restart", () => {
@@ -117,7 +117,7 @@ describe("what a Pi session follows, at the listener and across a restart", () =
     return host;
   };
 
-  test.failing("a Dispatch removal of a wildcard, stored before its base topic was followed again, removes only the wildcard, here and at the listener", async () => {
+  test("a Dispatch removal of a wildcard, stored before its base topic was followed again, removes only the wildcard, here and at the listener", async () => {
     const sessionID = "ses_rows_stale_wildcard";
     const listener = createListenerModel();
     const processes = useSimProcesses(listener, entry, { seed: 43 });
@@ -135,7 +135,7 @@ describe("what a Pi session follows, at the listener and across a restart", () =
     }
   });
 
-  test.failing("a crash while the listener holds a Dispatch removal of a wildcard, stored before its base topic was followed again, leaves the base followed after the restart", async () => {
+  test("a crash while the listener holds a Dispatch removal of a wildcard, stored before its base topic was followed again, leaves the base followed after the restart", async () => {
     const sessionID = "ses_rows_stale_wildcard_crash";
     const listener = createListenerModel();
     const processes = useSimProcesses(listener, entry, { seed: 43 });
@@ -518,7 +518,7 @@ describe("what a Pi session follows, at the listener and across a restart", () =
       mail(host, label, 1, storedAt, topic);
       await takeFrame(scheduler, host);
       return {
-        failed: details.registrationError,
+        failed: details.registration_error,
         answered: host.process.nats.published.some(
           ({ subject, data }) =>
             subject === `_INBOX.${label}` && (data === "received" || data === "done")

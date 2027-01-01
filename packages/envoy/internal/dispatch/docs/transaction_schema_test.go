@@ -163,7 +163,7 @@ func (c installAtCommitCleanup) TraceQueryStart(ctx context.Context, conn *pgx.C
 func (installAtCommitCleanup) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 // The second statement evicts the first from a statement cache of one, so the commit closes that
-// one's preparation in a round trip of its own before it sends COMMIT (store.Commit).
+// one's preparation in a round trip of its own before it sends COMMIT.
 //
 //nolint:paralleltest // it installs a process-wide block schema.
 func TestAnInstallDuringTheCleanupBeforeACommitRepeatsTheTransaction(t *testing.T) {
@@ -313,6 +313,8 @@ type schemaCommitAnswer struct {
 	pgx.Tx
 	answer func(error) error
 }
+
+func (tx schemaCommitAnswer) Unwrapped() pgx.Tx { return tx.Tx }
 
 func (tx schemaCommitAnswer) Commit(ctx context.Context) error {
 	return tx.answer(tx.Tx.Commit(ctx))
@@ -477,5 +479,44 @@ func TestAFencedWriteKeepsItsTurnUntilItsPublishIsOver(t *testing.T) {
 	}
 	if err := testwait.Receive(t, "the next writer once the publish is over", next); err != nil {
 		t.Errorf("the next writer ended with %v, want its turn", err)
+	}
+}
+
+func TestAFencedTransactionGoesOnAfterItsSavepointIsReleased(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(t.Context(), `create table transaction_schema_probe (place text)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := UnderTransactionSchema(t.Context(), func(ctx context.Context) (struct{}, error) {
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			return struct{}{}, err
+		}
+		tx = FenceTransactionSchema(ctx, tx)
+		defer tx.Rollback(ctx)
+		savepoint, err := tx.Begin(ctx)
+		if err != nil {
+			return struct{}{}, err
+		}
+		if _, err := savepoint.Exec(ctx, `insert into transaction_schema_probe values ('savepoint')`); err != nil {
+			return struct{}{}, err
+		}
+		if err := store.RollbackAndRelease(ctx, savepoint); err != nil {
+			return struct{}{}, err
+		}
+		if _, err := tx.Exec(ctx, `insert into transaction_schema_probe values ('transaction')`); err != nil {
+			return struct{}{}, err
+		}
+		return struct{}{}, tx.Commit(ctx)
+	}); err != nil {
+		t.Fatalf("a write whose savepoint was rolled back and released: %v", err)
+	}
+	var places []string
+	if err := database.Pool.QueryRow(t.Context(), `select array_agg(place) from transaction_schema_probe`).Scan(&places); err != nil {
+		t.Fatal(err)
+	}
+	if len(places) != 1 || places[0] != "transaction" {
+		t.Fatalf("stored %q, want the write outside the savepoint alone", places)
 	}
 }

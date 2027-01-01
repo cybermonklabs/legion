@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -220,7 +221,7 @@ func TestAWriteReusesNoTextOfTheSchemaBeforeTheInstallThatOvertookItsVersion(t *
 				if err := mark(ctx, service, id, "first"); err != nil {
 					return err
 				}
-				installAtFirstWriteCheck(t, service)
+				installAtFirstWriteCheck(t, service, pmdoctest.CalloutKindCreatableSince(t, 1))
 				if err := name(ctx, service, id, "first"); err != nil {
 					return err
 				}

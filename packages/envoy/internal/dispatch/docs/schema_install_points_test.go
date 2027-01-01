@@ -308,7 +308,7 @@ func TestARebuildAcrossAnInstallStoresTheServedSchemasWholeRender(t *testing.T) 
 	seedServiceText(t, service, id, "First paragraph.\n")
 	closeDocumentRoom(t, service, id)
 	corruptStoredHistory(t, service.store, id)
-	installAtFirstWriteCheck(t, service)
+	installAtFirstWriteCheck(t, service, pmdoctest.CalloutKindCreatableSince(t, 1))
 	markdown := calloutsDocument
 	if _, _, err := rebuildDocument(t, service, id, &markdown); err != nil {
 		t.Fatalf("a rebuild an install overtook answered %v, want it taken", err)
@@ -342,7 +342,7 @@ func TestARebuildAcrossAnInstallLeavesAVersionThatNamesTheServedSchema(t *testin
 			service, held, _ := newUnloadableService(t, database)
 			held.broken.Store(true)
 			before := pmdoc.ServedSchema().Digest()
-			installAtFirstWriteCheck(t, service)
+			installAtFirstWriteCheck(t, service, pmdoctest.CalloutKindCreatableSince(t, 1))
 
 			report, _, err := rebuildDocument(t, service, artifactID, test.markdown)
 			if err != nil {
@@ -374,7 +374,9 @@ func TestARebuildAcrossAnInstallLeavesAVersionThatNamesTheServedSchema(t *testin
 func TestARebuildAcrossAnInstallStillResolvesAClosedIssuesAsk(t *testing.T) {
 	useCalloutKindUncreatable(t)
 	before := pmdoc.ServedSchema()
-	requireRebuildResolvesAClosedIssuesAsk(t, func(service *Service) { installAtFirstWriteCheck(t, service) })
+	requireRebuildResolvesAClosedIssuesAsk(t, func(service *Service) {
+		installAtFirstWriteCheck(t, service, pmdoctest.CalloutKindCreatableSince(t, 1))
+	})
 	if pmdoc.ServedSchema() == before {
 		t.Fatal("no install overtook the rebuild")
 	}
@@ -407,20 +409,12 @@ func TestARebuildAcrossAnInstallTakesTheHeldBackEditThatTheInstalledSchemaAdmits
 			service, held, _ := newUnloadableService(t, database)
 			held.broken.Store(true)
 			pmdoctest.UseBlockSchema(t, pmdoctest.CalloutContentSchema(t, test.before))
-			installed := false
-			service.OnWriteSchemaCheckForTest(func() {
-				if !installed {
-					installed = true
-					if err := pmdoc.Install(pmdoctest.CalloutContentSchema(t, test.after)); err != nil {
-						t.Errorf("install the schema that overtakes the rebuild: %v", err)
-					}
-				}
-			})
-			testcleanup.Add(t, func() { service.OnWriteSchemaCheckForTest(nil) })
+			before := pmdoc.ServedSchema()
+			installAtFirstWriteCheck(t, service, pmdoctest.CalloutContentSchema(t, test.after))
 
 			report, _, err := rebuildDocument(t, service, artifactID, nil)
-			if err != nil || !installed {
-				t.Fatalf("the rebuild answered %v, installed %t; want it taken under the installed schema", err, installed)
+			if err != nil || pmdoc.ServedSchema() == before {
+				t.Fatalf("the rebuild answered %v, installed %t; want it taken under the installed schema", err, pmdoc.ServedSchema() != before)
 			}
 			requireSource(t, report, FromStoredUpdates, 1)
 			text, err := service.Text(context.Background(), artifactID)
