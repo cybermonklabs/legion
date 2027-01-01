@@ -5,7 +5,7 @@
 // responses: the TestASearchAtACutKeepsMainsWindowsAndAnswers cases hold each meaning arm's walk, every
 // stage after it, every routed page and each arm's reads to main's by the rules of the walk's
 // acceptance (search_as_of_walk_rules_test.go), and
-// the TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail cases hold each arm's walk and its reads to
+// TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail holds each arm's walk and its reads to
 // main's. Rule 6 holds the blocks each arm reads under the head's statement at a cut to the blocks
 // the same arm reads under main's statement of the same search at the same cut, both measured in
 // the same run (cutReadsCostProblems). It holds the fixtures each test adds, and the reads of each
@@ -189,37 +189,22 @@ func cutMainMessageUnchangedAfter(message, cut string) string {
 		where e.payload->>'id' = ` + message + `.id::text and e.type in ` + cutMainMessageStateList + `), true))`
 }
 
-// The TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail cases hold each meaning arm of a search of
+// TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail holds each meaning arm of a search of
 // one project at a past time, on newCutReadsCorpus's fixture without its tie group, to main's,
 // the frozen oracle (cutMainMeaningQuery) of the same scope with the same arguments, at the same
 // cut: its walk by rules 1 to 4 of the walk's acceptance (cutWalksHold), and its reads by rule 6,
 // no more blocks under the head's statement than under main's (cutReadsHold). It reads both
 // statements in the same database, in the same run and under the same scan settings
 // (cutReadsSampler). Counting whole arms includes both the ordered walk and the tests of windows
-// that fail before the LIMIT. Each runs the cases of cutReadsCasesOf for its share of the items: none,
-// one in twenty or one in two changed after the cut, for every reader and for a reader who may see few.
-// With nothing changed and every reader, it plants the two controls of rule 6 that read every arm
+// that fail before the LIMIT. It runs the cases of cutReadsEachCase: no item, one in twenty and one
+// in two changed after the cut, each for every reader and for a reader who may see few. With
+// nothing changed and every reader, it plants the two controls of rule 6 that read every arm
 // (cutControlReadsMainAsHead, with its own control of a read of one block planted in each arm,
 // cutControlReadsPlantedRead; cutControlReadsExtraScan), and in each case the control that makes
 // the issue arm's check twice (cutControlReadsDoubledCheck).
 // If this test fails because it is brittle, delete it.
-func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFailWithNothingChanged(t *testing.T) {
+func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 	t.Parallel()
-	searchAtACutReadsNoMoreThanMain(t, 0)
-}
-
-func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFailWithOneItemInTwentyChanged(t *testing.T) {
-	t.Parallel()
-	searchAtACutReadsNoMoreThanMain(t, 20)
-}
-
-func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFailWithHalfTheItemsChanged(t *testing.T) {
-	t.Parallel()
-	searchAtACutReadsNoMoreThanMain(t, 2)
-}
-
-func searchAtACutReadsNoMoreThanMain(t *testing.T, every int) {
-	t.Helper()
 	built := newCutReadsCorpus(t, cutReadsCounts, cutReadsCorpusOptions{})
 	database, cut := built.database, built.cut
 	args := searchMeaningArgumentsAtACut(t, database, cut, *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: searchAtCutQuery, Project: built.project, Limit: searchkit.SearchDefaultLimitForTest,
@@ -235,7 +220,7 @@ func searchAtACutReadsNoMoreThanMain(t *testing.T, every int) {
 	live, main := explaintest.Statement{SQL: liveSQL, Args: args}, explaintest.Statement{SQL: mainSQL, Args: args[:searchkit.SearchWordsParamForTest-1]}
 	raw := cutWalkRawCounts(t, database, cut, live)
 	sampler := cutReadsSampler{database: database}
-	cutReadsCases(t, database, every, func(t *testing.T, c cutReadsCase) {
+	cutReadsEachCase(t, database, func(t *testing.T, c cutReadsCase) {
 		label := c.label()
 		kinds := searchKindsAsked(searchkit.SearchMeaningUnindexedKindsForTest)
 		cutWalksHold(t, database, raw, main, cutWalkSides(t, database, live, kinds), cutWalkSides(t, database, main, kinds), label)
@@ -267,7 +252,7 @@ func searchAtACutReadsNoMoreThanMain(t *testing.T, every int) {
 // more windows at one vector than the window limit (cutReadsCrossingFixture). Each adds an ask of
 // no issue on a document of the project searched (cutReadsDocumentAsk), original adds an issue row
 // with no whole-issue event in that project with a message and three asks on it and one in
-// another project with one ask on it (cutReadsEventlessIssue). Each runs the cases of cutReadsSchedule:
+// another project with one ask on it (cutReadsEventlessIssue). Each runs the cases of cutReadsEachCase:
 // no item, one in twenty and one in two changed after the cut, each for every reader and for a reader
 // who may see few. In original each reader's case is a test of its own, since both readers' searches
 // together exceed the 60 s case cap on a busy machine, over a corpus of a quarter of cutScenarioCounts
@@ -878,14 +863,11 @@ func (c cutReadsCase) label() string {
 	return fmt.Sprintf("changed=1/%d reader=%s", c.every, c.reader())
 }
 
-func cutReadsCases(t *testing.T, database *store.Store, every int, run func(t *testing.T, c cutReadsCase)) {
+func cutReadsEachCase(t *testing.T, database *store.Store, run func(t *testing.T, c cutReadsCase)) {
 	t.Helper()
-	last := cutReadsCasesOf(every)[1]
 	cutReadsSchedule(t, database, "", func(c cutReadsCase) bool {
-		if c.every == every {
-			t.Run(c.Name(), func(t *testing.T) { run(t, c) })
-		}
-		return c != last
+		t.Run(c.Name(), func(t *testing.T) { run(t, c) })
+		return true
 	})
 }
 
@@ -917,7 +899,7 @@ func cutReadsCaseChanges(t *testing.T, database *store.Store, c cutReadsCase, ke
 		return !reached
 	})
 	if !reached {
-		t.Fatalf("cutReadsSchedule holds no case %s", c.Name())
+		t.Fatalf("cutReadsEachCase runs no case %s", c.Name())
 	}
 }
 

@@ -57,6 +57,7 @@
 ["TestASearchAtACutKeepsItsSplitOnAServerThatHedges"]	300
 ["TestASearchAtACutReadsALowercaseOrAsAWord"]	300
 ["TestASearchAtACutReadsEachItemAsItStoodThen"]	300
+["TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail"]	300
 ["TestASearchAtACutTheFillHasNotReachedIsRefused"]	300
 ["TestASearchAtACutWhoseMeaningStatementEndsAnswersItsKeywordHitsAtTheCutWithinItsBound"]	300
 ["TestASearchHitIsReadWithTheLastFreeSentinelPairAndAloneWhereNoneIsFree"]	300
@@ -269,6 +270,7 @@
 ["TestSearchAnswersHowItReadTheWordsAndWhatItNarrowed"]	300
 ["TestSearchAnswersKeywordOnlyWhenTheEmbedderFails"]	300
 ["TestSearchAnswersKeywordOnlyWithNoEmbedderConfigured"]	300
+["TestSearchAnswersMainsRowsOrderTotalAndReachable"]	300
 ["TestSearchAnswersTheIssueAKeyNamesWhenItsWordsMatchNothing"]	300
 ["TestSearchAskHitsCarryTheirAnswerState"]	300
 ["TestSearchAskStateRidesAMeaningMatch"]	300

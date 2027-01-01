@@ -235,18 +235,6 @@ _PARTS = {
         check = _SKIPS_CHECK,
         tags = ["resources:memory:1400"],
     ),
-    "cut_half_changed_test": _part(
-        ["cut_half_changed"],
-        check = _SKIPS_CHECK,
-    ),
-    "cut_nothing_changed_test": _part(
-        ["cut_nothing_changed"],
-        check = _SKIPS_CHECK,
-    ),
-    "cut_one_in_twenty_test": _part(
-        ["cut_one_in_twenty"],
-        check = _SKIPS_CHECK,
-    ),
     "cut_one_project_test": _part(
         ["cut_one_project"],
         check = _SKIPS_CHECK,
@@ -257,10 +245,6 @@ _PARTS = {
     ),
     "cut_vector_index_test": _part(
         ["cut_vector_index"],
-        check = _SKIPS_CHECK,
-    ),
-    "cut_word_time_test": _part(
-        ["cut_word_time"],
         check = _SKIPS_CHECK,
     ),
     "dependency_deadlocks_test": _part(
@@ -334,10 +318,6 @@ _PARTS = {
         ["hidden_mark_rows"],
         check = _SKIPS_CHECK,
     ),
-    "hidden_mark_status_lines_test": _part(
-        ["hidden_mark_status_lines"],
-        check = _SKIPS_CHECK,
-    ),
     "hidden_meaning_lists_test": _part(
         ["hidden_meaning_lists"],
         check = _SKIPS_CHECK,
@@ -348,10 +328,6 @@ _PARTS = {
     ),
     "hidden_plain_answers_test": _part(
         ["hidden_plain_answers"],
-        check = _SKIPS_CHECK,
-    ),
-    "hidden_ties_test": _part(
-        ["hidden_ties"],
         check = _SKIPS_CHECK,
     ),
     "independent_attestation_test": _part(
@@ -395,22 +371,6 @@ _PARTS = {
     "long_queue_test": _part(
         ["long_queue"],
         limit = _SHORT,
-        check = _SKIPS_CHECK,
-    ),
-    "main_answers_issues_documents_test": _part(
-        ["main_answers_issues_documents"],
-        check = _SKIPS_CHECK,
-    ),
-    "main_answers_other_kinds_test": _part(
-        ["main_answers_other_kinds"],
-        check = _SKIPS_CHECK,
-    ),
-    "main_answers_single_list_issues_documents_test": _part(
-        ["main_answers_single_list_issues_documents"],
-        check = _SKIPS_CHECK,
-    ),
-    "main_answers_single_list_other_kinds_test": _part(
-        ["main_answers_single_list_other_kinds"],
         check = _SKIPS_CHECK,
     ),
     "managing_close_test": _part(
