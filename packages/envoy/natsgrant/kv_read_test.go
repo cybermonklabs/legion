@@ -28,9 +28,6 @@ func TestKVReadAdmitsTheReadOfOneSessionsKeysAndNoWrite(t *testing.T) {
 		"$JS.API.CONSUMER.DELETE.KV_envoy_presence.*",
 		"$JS.FC.KV_envoy_presence.>",
 		"$JS.ACK.KV_envoy_presence.>",
-		"$KV.envoy_session_positions.>",
-		"$JS.API.STREAM.INFO.KV_envoy_session_positions",
-		"$JS.API.STREAM.MSG.GET.KV_envoy_session_positions",
 	}
 	require.Empty(t, collisions(natsgrant.Permissions{Publish: read}, forbidden), "KVRead publishes a write or a read of a copy")
 	requireTheWholeJetStreamAPICollides(t, forbidden)

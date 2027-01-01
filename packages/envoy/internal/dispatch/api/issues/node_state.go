@@ -143,10 +143,9 @@ type nodeStateRule struct {
 }
 
 func (s *Server) writeNodeStateAs(w http.ResponseWriter, r *http.Request, supplied *model.Actor, asked string, rule nodeStateRule) {
-	if !core.DecodedWriteSchema(r) {
-		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
-			s.writeNodeStateAs(w, r, supplied, asked, rule)
-		})
+	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+		s.writeNodeStateAs(w, r, supplied, asked, rule)
+	}) {
 		return
 	}
 	proving, _, ok := s.AdmittedCaller(w, r)

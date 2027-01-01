@@ -51,11 +51,21 @@ const (
 	askingAgent      = "session-of-an-outsider"
 )
 
-// TestADirectMessageIsHiddenWithTheAgentThatWroteIt: an agent of HIDDEN works for a person who is on the project's list, so
+// TestADirectMessageIsHiddenWithTheAgentThatWroteItByV1: an agent of HIDDEN works for a person who is on the project's list, so
 // Dispatch stores what it writes as that person's, with its session beside the name. The control makes the project public
 // again, and everybody then reads every message whole, but the limited member the conversation of their own agent alone.
-func TestADirectMessageIsHiddenWithTheAgentThatWroteIt(t *testing.T) {
+func TestADirectMessageIsHiddenWithTheAgentThatWroteItByV1(t *testing.T) {
 	t.Parallel()
+	readDirectMessagesOfAHiddenAgent(t, "v1", "/api/v1/events/log", "/blocks", "/history")
+}
+
+func TestADirectMessageIsHiddenWithTheAgentThatWroteItByV2(t *testing.T) {
+	t.Parallel()
+	readDirectMessagesOfAHiddenAgent(t, "v2", "/api/v2/events", "?include=blocks", "/corrections")
+}
+
+func readDirectMessagesOfAHiddenAgent(t *testing.T, version, events string, below ...string) {
+	t.Helper()
 	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 	f := testserver.SightFixtureOn(t, sightTourRig(tour), nil)
 	testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, visiblePerson, "full", "")
@@ -237,15 +247,13 @@ func TestADirectMessageIsHiddenWithTheAgentThatWroteIt(t *testing.T) {
 		deliver()
 		for _, reader := range []messageCaller{member, visible, outsider, listed, withoutSession} {
 			holds := everybody || reader.who == member.who || reader.who == visible.who
-			for _, version := range []string{"v1", "v2"} {
-				body, _ := answersOf(reader, version, "")
-				if !strings.Contains(body, "What stands there?") {
-					t.Errorf("%s, %s misses the member's question in the visible agent's answers by %s: %s", when, reader.who, version, body)
-				}
-				for _, word := range words {
-					if strings.Contains(body, word) != holds {
-						t.Errorf("%s, %s reads %s in the visible agent's answers by %s: %t, want %t", when, reader.who, word, version, !holds, holds)
-					}
+			body, _ := answersOf(reader, version, "")
+			if !strings.Contains(body, "What stands there?") {
+				t.Errorf("%s, %s misses the member's question in the visible agent's answers by %s: %s", when, reader.who, version, body)
+			}
+			for _, word := range words {
+				if strings.Contains(body, word) != holds {
+					t.Errorf("%s, %s reads %s in the visible agent's answers by %s: %t, want %t", when, reader.who, word, version, !holds, holds)
 				}
 			}
 		}
@@ -254,25 +262,31 @@ func TestADirectMessageIsHiddenWithTheAgentThatWroteIt(t *testing.T) {
 	readers := []messageCaller{member, hidden, visible, outsider, person(visiblePerson), listed, asking, limited}
 	read := func(when string, want func(messageConversation, messageCaller) []string) {
 		t.Helper()
+		nobodys, answers := uuid.NewString(), map[string]*httptest.ResponseRecorder{}
+		get := func(reader messageCaller, path string) *httptest.ResponseRecorder {
+			asked := reader.who + " " + path
+			if answers[asked] == nil {
+				answers[asked] = serve(reader.request(t, http.MethodGet, path, nil))
+			}
+			return answers[asked]
+		}
 		for _, conversation := range conversations {
 			for _, reader := range readers {
 				expected := want(conversation, reader)
 				for at, id := range []string{conversation.ids[0], conversation.ids[conversation.hidden], conversation.ids[len(conversation.ids)-1]} {
-					for _, version := range []string{"v1", "v2"} {
-						path := "/api/" + version + "/messages/"
-						response, missing := serve(reader.request(t, http.MethodGet, path+id, nil)), serve(reader.request(t, http.MethodGet, path+uuid.NewString(), nil))
-						got := whole
-						switch held := strings.Contains(response.Body.String(), conversation.word); {
-						case response.Code == http.StatusOK && !held:
-							got = cut
-						case response.Code == missing.Code && response.Body.String() == missing.Body.String():
-							got = none
-						case response.Code != http.StatusOK:
-							got = response.Body.String()
-						}
-						if got != expected[at] {
-							t.Errorf("%s, %s: %s gets message %d by %s %q, want %q", when, conversation.name, reader.who, at, version, got, expected[at])
-						}
+					path := "/api/" + version + "/messages/"
+					response, missing := get(reader, path+id), get(reader, path+nobodys)
+					got := whole
+					switch held := strings.Contains(response.Body.String(), conversation.word); {
+					case response.Code == http.StatusOK && !held:
+						got = cut
+					case response.Code == missing.Code && response.Body.String() == missing.Body.String():
+						got = none
+					case response.Code != http.StatusOK:
+						got = response.Body.String()
+					}
+					if got != expected[at] {
+						t.Errorf("%s, %s: %s gets message %d by %s %q, want %q", when, conversation.name, reader.who, at, version, got, expected[at])
 					}
 				}
 			}
@@ -301,25 +315,23 @@ func TestADirectMessageIsHiddenWithTheAgentThatWroteIt(t *testing.T) {
 	}
 	readEvents := func(when string, want func(messageConversation, messageCaller) []string) {
 		t.Helper()
-		for _, path := range []string{"/api/v1/events/log", "/api/v2/events"} {
-			logged := eventsOf(member, path)
-			for _, reader := range readers {
-				if reader.who == limited.who {
-					continue
-				}
-				shown := eventsOf(reader, path)
-				for _, conversation := range conversations {
-					expected := want(conversation, reader)
-					for at, id := range []string{conversation.ids[0], conversation.ids[conversation.hidden], conversation.ids[len(conversation.ids)-1]} {
-						if id == own {
-							continue
-						}
-						if !logged[id] {
-							t.Errorf("%s, %s: %s gives the member no event of message %d", when, conversation.name, path, at)
-						}
-						if reads := expected[at] != none; shown[id] != reads {
-							t.Errorf("%s, %s: %s gives %s the event of message %d: %t, want %t", when, conversation.name, path, reader.who, at, shown[id], reads)
-						}
+		logged := eventsOf(member, events)
+		for _, reader := range readers {
+			if reader.who == limited.who {
+				continue
+			}
+			shown := eventsOf(reader, events)
+			for _, conversation := range conversations {
+				expected := want(conversation, reader)
+				for at, id := range []string{conversation.ids[0], conversation.ids[conversation.hidden], conversation.ids[len(conversation.ids)-1]} {
+					if id == own {
+						continue
+					}
+					if !logged[id] {
+						t.Errorf("%s, %s: %s gives the member no event of message %d", when, conversation.name, events, at)
+					}
+					if reads := expected[at] != none; shown[id] != reads {
+						t.Errorf("%s, %s: %s gives %s the event of message %d: %t, want %t", when, conversation.name, events, reader.who, at, shown[id], reads)
 					}
 				}
 			}
@@ -337,17 +349,14 @@ func TestADirectMessageIsHiddenWithTheAgentThatWroteIt(t *testing.T) {
 	read("while HIDDEN is private", expected)
 	readEvents("while HIDDEN is private", expected)
 	readBroadcasts("while HIDDEN is private", false)
-	below := map[string][]string{"v1": {"/blocks", "/history"}, "v2": {"?include=blocks", "/corrections"}}
-	for version, routes := range below {
-		for _, route := range routes {
-			for _, conversation := range conversations {
-				path := "/api/" + version + "/messages/" + conversation.ids[conversation.hidden] + route
-				if response := serve(member.request(t, http.MethodGet, path, nil)); response.Code != http.StatusOK || strings.HasSuffix(route, "blocks") && !strings.Contains(response.Body.String(), conversation.word) {
-					t.Errorf("%s: the member's read of %s answers %d %.300s", conversation.name, path, response.Code, response.Body.String())
-				}
-				if response := serve(outsider.request(t, http.MethodGet, path, nil)); response.Code != http.StatusNotFound || strings.Contains(response.Body.String(), conversation.word) {
-					t.Errorf("%s: the outsider's read of %s answers %d %.300s, want 404", conversation.name, path, response.Code, response.Body.String())
-				}
+	for _, route := range below {
+		for _, conversation := range conversations {
+			path := "/api/" + version + "/messages/" + conversation.ids[conversation.hidden] + route
+			if response := serve(member.request(t, http.MethodGet, path, nil)); response.Code != http.StatusOK || strings.HasSuffix(route, "blocks") && !strings.Contains(response.Body.String(), conversation.word) {
+				t.Errorf("%s: the member's read of %s answers %d %.300s", conversation.name, path, response.Code, response.Body.String())
+			}
+			if response := serve(outsider.request(t, http.MethodGet, path, nil)); response.Code != http.StatusNotFound || strings.Contains(response.Body.String(), conversation.word) {
+				t.Errorf("%s: the outsider's read of %s answers %d %.300s, want 404", conversation.name, path, response.Code, response.Body.String())
 			}
 		}
 	}
@@ -444,10 +453,8 @@ func TestADirectMessageIsHiddenWithTheAgentThatWroteIt(t *testing.T) {
 		t.Errorf("control: once HIDDEN is public, an agent that answered in the hidden agent's conversation reads %d %s there", response.Code, response.Body.String())
 	}
 	setVisibility(model.ProjectPrivate)
-	for _, version := range []string{"v1", "v2"} {
-		if response, missing := readOwn(version, ownAnswer), readOwn(version, uuid.NewString()); response.Code != missing.Code || response.Body.String() != missing.Body.String() {
-			t.Errorf("HIDDEN is private again: by its own answer an agent reads the hidden agent's conversation by %s: %d %s, want %d %s", version, response.Code, response.Body.String(), missing.Code, missing.Body.String())
-		}
+	if response, missing := readOwn(version, ownAnswer), readOwn(version, uuid.NewString()); response.Code != missing.Code || response.Body.String() != missing.Body.String() {
+		t.Errorf("HIDDEN is private again: by its own answer an agent reads the hidden agent's conversation by %s: %d %s, want %d %s", version, response.Code, response.Body.String(), missing.Code, missing.Body.String())
 	}
 	if response := reportAgain("while-hidden-is-public"); response.Code != http.StatusNotFound || strings.Contains(response.Body.String(), joinedByHidden.word) {
 		t.Errorf("HIDDEN is private again: a report repeated under its key from before gets %d %s, want 404", response.Code, response.Body.String())

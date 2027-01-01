@@ -15,7 +15,7 @@ import (
 
 // Answer is the membership answer for one project and one person (K3), which the secrets broker
 // reads with a token of its own, outside any transaction, through GET
-// /api/v1/projects/{key}/membership: the person's member kind as the answer spells it, whether the rule
+// /api/v2/projects/{key}/membership: the person's member kind as the answer spells it, whether the rule
 // lets that person see the project, and the project's Slack channels with when that list last
 // changed. It names no repositories. A person no people row holds reads as the broker reads them,
 // a full member, since the broker signs in only people of its own sign-in domain; the answer still

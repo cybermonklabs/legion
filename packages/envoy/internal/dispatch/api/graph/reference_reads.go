@@ -163,6 +163,7 @@ func (s *Server) ReferenceRead(ctx context.Context, w http.ResponseWriter, r *ht
 	started := s.Clock().Now()
 	answer := &readAnswer{header: http.Header{}, request: w}
 	sub, route, refusal := referenceReadRequest(ctx, r, read, s.ReferenceReads)
+	accesslog.NoteMemberRoute(ctx, route)
 	if refusal != nil {
 		s.WriteHandlerError(answer, r, refusal)
 	} else {

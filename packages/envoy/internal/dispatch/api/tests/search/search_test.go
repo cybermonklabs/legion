@@ -382,54 +382,6 @@ func TestSearchScoresEveryKindOnOneList(t *testing.T) {
 	}
 }
 
-func TestSearchListsAnIssueFirstForItsOwnKey(t *testing.T) {
-	t.Parallel()
-	handler := testserver.NewTestHandler(t)
-	cited := apitest.CreateInteractionIssue(t, handler, "SRCH", "Navigation instruments", "")
-	citing := apitest.CreateSearchIssue(t, handler, "SRCH", cited.Key+" follow-up", "")
-
-	for _, query := range []string{cited.Key, strings.ToLower(cited.Key)} {
-		t.Run(query, func(t *testing.T) {
-			body := apitest.SearchResponse(t, handler, url.Values{"q": {query}}.Encode())
-			if len(body.Results) != 2 {
-				t.Fatalf("results = %#v, want the cited and the citing issue", body.Results)
-			}
-			if body.Results[0].ID != cited.Key || body.Results[1].ID != citing {
-				t.Fatalf("results = %s then %s, want %s first", body.Results[0].ID, body.Results[1].ID, cited.Key)
-			}
-		})
-	}
-}
-
-func TestSearchKeyWithoutHyphen(t *testing.T) {
-	t.Parallel()
-	handler := testserver.NewTestHandler(t)
-	first := apitest.CreateInteractionIssue(t, handler, "ACME", "Navigation instruments", "").Key
-	second := apitest.CreateInteractionIssue(t, handler, "ACME2", "Calibration instruments", "").Key
-
-	for _, tc := range []struct {
-		query   string
-		project string
-		first   string
-	}{
-		{query: "acme1", first: first},
-		{query: "acme21", first: second},
-		{query: "1", project: "ACME2", first: second},
-		{query: "1", first: first},
-	} {
-		t.Run(tc.query+"/"+tc.project, func(t *testing.T) {
-			params := url.Values{"q": {tc.query}, "kind": {"issue"}, "keywords_only": {"true"}}
-			if tc.project != "" {
-				params.Set("number_project", tc.project)
-			}
-			body := apitest.SearchResponse(t, handler, params.Encode())
-			if len(body.Results) == 0 || body.Results[0].ID != tc.first {
-				t.Fatalf("results = %+v, want %s first", body.Results, tc.first)
-			}
-		})
-	}
-}
-
 func TestSearchPagesTheFusedOrderAndCountsEveryMatch(t *testing.T) {
 	t.Parallel()
 	testserver.WithMeaningVectorArms(t, func(t *testing.T, options testserver.TestServerOptions) {

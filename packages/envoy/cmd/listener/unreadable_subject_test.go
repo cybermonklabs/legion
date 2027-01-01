@@ -1072,16 +1072,16 @@ func TestADuplicateLegionHandoffReadNamesItsTargetSession(t *testing.T) {
 		return recorder
 	}
 	for i, row := range []struct {
-		name, session string
-		request       func(string) *httptest.ResponseRecorder
+		name, session, filter, kind string
+		request                     func(string) *httptest.ResponseRecorder
 	}{
-		{"session send", handoffAgent, func(key string) *httptest.ResponseRecorder {
+		{"session send", handoffAgent, ">", "agent", func(key string) *httptest.ResponseRecorder {
 			return send(handoffAgent, "", key)
 		}},
-		{"role-marked send", handoffArchitect, func(key string) *httptest.ResponseRecorder {
+		{"role-marked send", handoffArchitect, ">", "agent", func(key string) *httptest.ResponseRecorder {
 			return send(handoffArchitect, handoffRoleToken, key)
 		}},
-		{"role publish", handoffArchitect, func(key string) *httptest.ResponseRecorder {
+		{"role publish", handoffArchitect, listenerwire.LegionHandoffSubject("infra", handoffArchitect), "legion handoff", func(key string) *httptest.ResponseRecorder {
 			recorder, _ := publishThrough(rig.deps, fmt.Sprintf(`{"topic":%q,"source":"agent","source_session":"ses_handoff_owner_sender","message":"read the stored handoff","idempotency_key":%q}`, contracts.RoleTopicPrefix+handoffRoleToken, key))
 			return recorder
 		}},
@@ -1118,7 +1118,7 @@ func TestADuplicateLegionHandoffReadNamesItsTargetSession(t *testing.T) {
 				json.Unmarshal(refused.Body.Bytes(), &refusal) != nil || !strings.HasPrefix(refusal.Error, storedCopyUnreadablePrefix) {
 				t.Fatalf("the unreadable duplicate handoff answered %d, Retry-After %q, %s; want the unchanged retryable stored-copy refusal", refused.Code, refused.Header().Get("Retry-After"), refused.Body.String())
 			}
-			requireUnreadableOwnerLine(t, logs.String()[before:], subject, "legion handoff", "session_id", row.session, "listener_session", stored.Sequence)
+			requireUnreadableOwnerLine(t, logs.String()[before:], row.filter, row.kind, "session_id", row.session, "listener_session", stored.Sequence)
 			requireUnreadableOwnerMetrics(t, met, i+1, 0)
 
 			reads.Heal()

@@ -5,6 +5,7 @@ import type { LayoutColumns } from "../../components/table-layout";
 import { copyAddress, type TableAddressView } from "../../lib/page-address";
 import { compareTimestamps } from "../../lib/timestamps";
 import { issuePriority } from "../issue/issue-priority";
+import type { IssueListQuery } from "../refs/routes";
 import { type IssueStatus, issueStatuses, openIssueStatuses, statusText } from "./board-model";
 
 export interface Item {
@@ -239,6 +240,7 @@ export const ISSUE_TABLE_COLUMNS: LayoutColumns = {
   hiddenByDefault: { updated: false } satisfies Partial<Record<ColumnId, boolean>>,
   sizes: Object.fromEntries(COLUMNS.map((column) => [column.id, column.size])),
   minimums: COLUMN_MIN,
+  fits: { key: { phoneOnly: true } },
   pins: {
     wide: { columns: COLUMNS.filter((column) => column.pinned).map(({ id }) => id), share: 0.6 },
     phone: {
@@ -264,6 +266,24 @@ export const defaultView: View = {
   selection: null,
 };
 export const SERVER_ORDER: SortingState = [];
+
+export const ISSUE_QUERY_COLUMNS = ["status", "key", "title", "priority", "asks"] as const;
+
+export interface IssueQueryStart {
+  readonly filters: ColumnFiltersState;
+}
+
+export function issueQueryStart(query: IssueListQuery): IssueQueryStart {
+  const filters: ColumnFiltersState = [];
+  if (query.statuses.length > 0) filters.push({ id: "status", value: [...query.statuses] });
+  if (query.priorities.length > 0) {
+    filters.push({
+      id: "priority",
+      value: query.priorities.map((value) => (value === "none" ? "" : value.slice(1))),
+    });
+  }
+  return { filters };
+}
 export const ISSUE_ROWS_WAIT = "once every issue is in";
 const sortText = (sorting: SortingState) =>
   sorting.map(({ id, desc }) => `${desc ? "-" : ""}${id}`).join(",");
@@ -489,18 +509,20 @@ const viewName = (key: string, stateKey: string | undefined): string | undefined
 export function readUrl(
   params: URLSearchParams,
   stateKey?: string,
-  defaultSorting: SortingState = defaultView.sorting
+  defaultSorting: SortingState = defaultView.sorting,
+  start?: IssueQueryStart
 ): View {
   const key = (name: string) => viewKey(name, stateKey);
+  const columns: readonly string[] = start === undefined ? columnIds : ISSUE_QUERY_COLUMNS;
   const sorting = (params.get(key("sort")) ?? "")
     .split(",")
     .map((part) => ({ id: part.replace(/^-/, ""), desc: part.startsWith("-") }))
-    .filter(({ id }) => columnIds.includes(id));
+    .filter(({ id }) => columns.includes(id));
   const grouping = params.get(key("group")) ?? "";
   const filters: ColumnFiltersState = [...new Set(params.keys())].flatMap((param) => {
     const id = columnForParam.get(viewName(param, stateKey) ?? "") ?? "";
     const filter = columnFilterSpec(id);
-    return columnIds.includes(id)
+    return columns.includes(id)
       ? [
           {
             id,
@@ -516,7 +538,7 @@ export function readUrl(
         ]
       : [];
   });
-  if (params.get(key("unclaimed")) === "1") {
+  if (start === undefined && params.get(key("unclaimed")) === "1") {
     const claim = filters.find((filter) => filter.id === "claim");
     if (claim === undefined) filters.push({ id: "claim", value: [UNCLAIMED_FACET] });
     else
@@ -524,8 +546,19 @@ export function readUrl(
         ...new Set([...(Array.isArray(claim.value) ? claim.value : []), UNCLAIMED_FACET]),
       ];
   }
-  if (!params.has(key("status")) && !params.has(key("nofilter")))
-    filters.unshift(...defaultView.filters);
+  if (start === undefined) {
+    if (!params.has(key("status")) && !params.has(key("nofilter")))
+      filters.unshift(...defaultView.filters);
+  } else {
+    const removed = params.getAll(key("nofilter"));
+    for (const filter of start.filters) {
+      if (
+        !filters.some(({ id }) => id === filter.id) &&
+        !removed.includes(filter.id === "status" ? "1" : filter.id)
+      )
+        filters.push(filter);
+    }
+  }
   const page = Number(params.get(key("page")));
   const size = Number(params.get(key("size")));
   return {
@@ -535,12 +568,12 @@ export function readUrl(
         : sorting.length
           ? sorting
           : defaultSorting,
-    grouping: canGroupBy(grouping) ? [grouping] : [],
+    grouping: start === undefined && canGroupBy(grouping) ? [grouping] : [],
     filters,
-    search: params.get(key("q")) ?? "",
+    search: start === undefined ? (params.get(key("q")) ?? "") : "",
     page: Number.isSafeInteger(page) && page > 0 ? page - 1 : 0,
     pageSize: PAGE_SIZES.includes(size) ? size : defaultView.pageSize,
-    selection: readSelection(params),
+    selection: start === undefined ? readSelection(params) : null,
   };
 }
 export function isDefaultStatus(value: unknown): boolean {
@@ -571,7 +604,8 @@ export function writeUrl(
   params: URLSearchParams,
   state: View,
   stateKey?: string,
-  defaultSorting: SortingState = defaultView.sorting
+  defaultSorting: SortingState = defaultView.sorting,
+  start?: IssueQueryStart
 ): URLSearchParams {
   const key = (name: string) => viewKey(name, stateKey);
   const next = copyAddress(params);
@@ -587,19 +621,40 @@ export function writeUrl(
   }
   const sort = sortText(state.sorting);
   if (sort !== sortText(defaultSorting)) next.set(key("sort"), sort);
-  if (state.grouping[0]) next.set(key("group"), state.grouping[0]);
-  if (!state.filters.some(({ id }) => id === "status")) next.set(key("nofilter"), "1");
+  if (start === undefined) {
+    if (state.grouping[0]) next.set(key("group"), state.grouping[0]);
+    if (!state.filters.some(({ id }) => id === "status")) next.set(key("nofilter"), "1");
+  } else {
+    for (const { id } of start.filters) {
+      if (!state.filters.some((filter) => filter.id === id)) {
+        next.append(key("nofilter"), id === "status" ? "1" : id);
+      }
+    }
+  }
   for (const filter of state.filters) {
-    if (filter.id === "status" && isDefaultStatus(filter.value)) continue;
+    if (start === undefined && filter.id === "status" && isDefaultStatus(filter.value)) continue;
+    if (start !== undefined) {
+      if (!(ISSUE_QUERY_COLUMNS as readonly string[]).includes(filter.id)) continue;
+      const initial = start.filters.find(({ id }) => id === filter.id)?.value;
+      const selected = filter.value;
+      if (
+        Array.isArray(initial) &&
+        Array.isArray(selected) &&
+        initial.length === selected.length &&
+        initial.every((value) => selected.includes(value))
+      )
+        continue;
+    }
     const values = Array.isArray(filter.value) ? filter.value : [filter.value];
     for (const value of values) {
       if (filter.id === "claim" && value === UNCLAIMED_FACET) next.set(key("unclaimed"), "1");
       else next.append(key(paramFor(filter.id)), String(value));
     }
   }
-  if (state.search) next.set(key("q"), state.search);
+  if (start === undefined && state.search) next.set(key("q"), state.search);
   if (state.page) next.set(key("page"), String(state.page + 1));
   if (state.pageSize !== defaultView.pageSize) next.set(key("size"), String(state.pageSize));
+  if (start !== undefined) return next;
   next.delete("only");
   next.delete("onlyLabel");
   if (state.selection !== null) {

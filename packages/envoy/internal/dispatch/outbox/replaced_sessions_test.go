@@ -14,7 +14,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -238,8 +237,7 @@ func TestATakeOverLeavesAStatementAtWorkToEnd(t *testing.T) {
 	if _, err := database.Pool.Exec(t.Context(), `select pg_cancel_backend($1)`, int64(sleeping)); err != nil {
 		t.Fatalf("cancel the statement at work: %v", err)
 	}
-	var ended *pgconn.PgError
-	if err := testwait.Receive(t, "the statement at work to answer its cancel", slept); !errors.As(err, &ended) || ended.Code != pgerrcode.QueryCanceled {
+	if err := testwait.Receive(t, "the statement at work to answer its cancel", slept); !store.ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
 		t.Errorf("after the take-over, the statement at work ended with %v, want the test's cancel", err)
 	}
 	if err := blocking.Rollback(t.Context()); err != nil {
