@@ -152,6 +152,14 @@ func everyRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(t *t
 		t.Run("refused "+name, func(t *testing.T) {
 			target := strings.ReplaceAll(apitest.RouteProbePath(route.Pattern), "{email}", member)
 			body := map[string]string{"member_kind": "full"}
+			if route.Method == http.MethodDelete {
+				// A removal answers its status only for a registration, which an administrator's
+				// PUT makes, whichever row ran first.
+				registered := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodPut, target, body, "", ""), apitest.BrokerTestPerson))
+				if registered.Code != http.StatusOK {
+					t.Fatalf("register %s from %s's browser: %d %s, want 200", member, apitest.BrokerTestPerson, registered.Code, registered.Body.String())
+				}
+			}
 			response := rig.Serve(caller.Presenting(t, route.Method, target, token, body))
 			if response.Code != http.StatusForbidden || apitest.DecodeBody[apitest.RefusalAnswer](t, response).Code != apicode.AdminRequired.Name() {
 				t.Fatalf("%s under the confirmed box token answered %d %s, want 403 ADMIN_REQUIRED", name, response.Code, response.Body.String())
