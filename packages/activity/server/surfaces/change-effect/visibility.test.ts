@@ -134,7 +134,7 @@ function askingGit(root: string) {
       await mkdir(args.at(-1) ?? "", { recursive: true });
       return answer("");
     }
-    if (args.includes("symbolic-ref")) return answer("main\n");
+    if (args.includes("for-each-ref")) return answer(`* ${"0".repeat(40)} refs/heads/main\n`);
     if (args.includes("cat-file")) {
       asked.set(repositoryAt(args), { heads: [], revisions: lines.toSorted() });
       return answer(lines.map((commit) => `${commit} commit\n`).join(""));

@@ -105,6 +105,9 @@ async function build(shared: string): Promise<Template> {
   const featureRef = "refs/heads/feature";
   const lostRef = "refs/heads/lost";
   const syncRef = "refs/heads/sync";
+  // Its name sorts before main, so a mirror that took the first branch it lists for the default
+  // branch would read this one.
+  const backportRef = "refs/heads/backport";
   const [first, feature, second, merged, pull, lost, , synced] = await importer(git, work)(
     [
       { ref: main, message: "first" },
@@ -116,7 +119,7 @@ async function build(shared: string): Promise<Template> {
       { ref: syncRef, message: "sync work", from: ":1" },
       { ref: "refs/pull/8/head", message: "merge main", from: ":7", merge: ":4" },
     ],
-    { discard: [featureRef, lostRef, syncRef] }
+    { refs: { [backportRef]: ":1" }, discard: [featureRef, lostRef, syncRef] }
   );
   assert(first && feature && second && merged && pull && lost && synced);
   return { path, commits: { first, second, feature, merged, pull, lost, synced } };
@@ -127,6 +130,7 @@ async function build(shared: string): Promise<Template> {
  * Each origin, in `root`, holds:
  *
  * - main: first, second, then `merged` (a merge of `feature`, which branched at first);
+ * - backport: first, on a branch whose name sorts before main;
  * - refs/pull/7/head: `pull`, a commit on second;
  * - refs/pull/8/head: `synced`, which holds main only through its second parent;
  * - `lost`: a commit that no ref reaches.
