@@ -135,7 +135,6 @@ type serviceSeams struct {
 	afterCreditUpdate           func(room string)
 	afterLiveCommit             func(room string)
 	beforeFlushMeasure          func(room string)
-	afterBackfillRead           func(room string)
 	afterPublishRefused         func(room string)
 	afterStateLookup            func(room string)
 	beforeCloseBehindHeadLock   func(room string)
@@ -161,6 +160,7 @@ type serviceSeams struct {
 	afterRetireReserved         func(room string)
 	afterRetireLeft             func(room string)
 	awaitingRetirement          func(room string)
+	awaitingLoads               func(room string)
 	bootstrapping               func(room string, state []byte)
 	inServiceTransaction        func(txn *crdt.Transaction)
 	pageCheckJudged             func(crdt.InsertedItem)
@@ -252,8 +252,6 @@ func (h *serviceSeams) runBeforeObserveUpdate(room string) { runHook(h.beforeObs
 
 func (h *serviceSeams) runBeforeFlushMeasure(room string) { runHook(h.beforeFlushMeasure, room) }
 
-func (h *serviceSeams) runAfterBackfillRead(room string) { runHook(h.afterBackfillRead, room) }
-
 func (h *serviceSeams) runAfterPublishRefused(room string) { runHook(h.afterPublishRefused, room) }
 
 func (h *serviceSeams) runAfterStateLookup(room string) { runHook(h.afterStateLookup, room) }
@@ -313,6 +311,8 @@ func (h *serviceSeams) runRetireEntered(room string) { runHook(h.retireEntered, 
 func (h *serviceSeams) runAfterRetireLeft(room string) { runHook(h.afterRetireLeft, room) }
 
 func (h *serviceSeams) runAwaitingRetirement(room string) { runHook(h.awaitingRetirement, room) }
+
+func (h *serviceSeams) runAwaitingLoads(room string) { runHook(h.awaitingLoads, room) }
 
 func (h *serviceSeams) runInServiceTransaction(txn *crdt.Transaction) {
 	runHook(h.inServiceTransaction, txn)

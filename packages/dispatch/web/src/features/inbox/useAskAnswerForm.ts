@@ -2,7 +2,6 @@ import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-q
 import {
   type Dispatch,
   type FormEvent,
-  type ReactNode,
   type RefObject,
   type SetStateAction,
   useCallback,
@@ -29,9 +28,16 @@ import type {
 } from "../../api/types";
 import { pressOfWrite, pressWriteOut, type WritePress } from "../../components/focus-place";
 import { useHeldThroughAnswer } from "../../components/held-press";
+import {
+  askSendReadKey,
+  useInboxAskForm,
+  useInboxSendHold,
+} from "../../components/list-pane/own-send-landing";
 import { useFocusGrant } from "../../components/reader-acts";
 import { useTooltips } from "../../components/tooltips";
+import { resetTextareaHistory } from "../../hooks/textarea-history";
 import { beginNamedPress, type NamedPress, registerNamedWrite } from "../../lib/browser-timings";
+import { appendToDraft, appendUploadText } from "../../lib/textarea-edit";
 import { TIMING_MARK } from "../../lib/timing-contract";
 import { type DraftUpload, useDraftUploadWithCounter } from "../artifacts/ArtifactUpload";
 import { mayChangeAnswer } from "../ask-body/answer-change";
@@ -42,8 +48,6 @@ import {
   type SharedDraft,
   sharedDraftKey,
 } from "../conversation/MentionField";
-import { appendToDraft, appendUploadText } from "../conversation/textarea-edit";
-import { resetTextareaHistory } from "../conversation/textarea-history";
 import {
   type FormRefusalPress,
   keptOfVersions,
@@ -62,6 +66,7 @@ import {
   useFormRefusalFocusOwed,
   useRefusalSurface,
 } from "../doc/form-refusals";
+import type { PlainHeadlineReads } from "../refs/plain-text";
 import { ReferenceReadsHeld } from "../refs/reference-reads-held";
 import { ownWords } from "../threads/quote-reply";
 import type { WriteFailure } from "../writes/keyed-write";
@@ -112,7 +117,6 @@ import {
   type OutstandingAnswerWrite,
   useOutstandingAnswerWrite,
 } from "./outstanding-answers";
-import { askSendReadKey, useInboxAskForm, useInboxSendHold } from "./own-send-landing";
 import { invalidateOwnerReads, ownerListKeys } from "./owner-reads";
 import { useQuestionLabel } from "./question-label";
 import { isQuestionShapedAnswer } from "./question-shaped-answer";
@@ -213,7 +217,7 @@ export interface AskAnswerForm {
   readonly approveRefusal: string | null;
   readonly questionBackOut: boolean;
   readonly questionLabel: () => string;
-  readonly questionReads: ReactNode;
+  readonly questionReads: PlainHeadlineReads;
   readonly reasonFieldShownBefore: { current: boolean };
   readonly reasonRequired: boolean;
   readonly requiresReason: (label: string) => boolean;

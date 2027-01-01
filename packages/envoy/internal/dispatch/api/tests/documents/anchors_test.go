@@ -590,6 +590,9 @@ func TestSuggestionAcceptRefusals(t *testing.T) {
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST"+string(rune('A'+index)), "A refused accept", test.spec)
 			if test.browser != "" {
 				apitest.WriteBrowserDocument(t, documentService, issue.PrimaryArtifactID, test.browser)
+				if err := documentService.SettleDocument(context.Background(), issue.PrimaryArtifactID); err != nil {
+					t.Fatalf("settle what the browser wrote: %v", err)
+				}
 			}
 			before, err := documentService.Text(context.Background(), issue.PrimaryArtifactID)
 			if err != nil {
@@ -650,10 +653,13 @@ func TestMarkAnchorMissingAfterWaitIs409(t *testing.T) {
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Missing browser mark", "The quick brown fox")
 
-	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
-		"body":   "why",
-		"anchor": map[string]any{"artifact": "spec", "mark_id": "ghost"},
-	}, "alice")
+	send := func() *httptest.ResponseRecorder {
+		return apitest.KeyedRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+			"body":   "why",
+			"anchor": map[string]any{"artifact": "spec", "mark_id": "late"},
+		}, "alice", "a-mark-not-saved-yet")
+	}
+	created := send()
 	if created.Code != http.StatusConflict || !strings.Contains(created.Body.String(), `"code":"ANCHOR_MISSING"`) {
 		t.Fatalf("record missing browser mark: status=%d body=%s", created.Code, created.Body.String())
 	}
@@ -663,6 +669,16 @@ func TestMarkAnchorMissingAfterWaitIs409(t *testing.T) {
 	}
 	if comments != 0 {
 		t.Fatalf("missing browser mark recorded %d comments", comments)
+	}
+
+	apitest.WriteBrowserMark(t, database, documentService, issue.PrimaryArtifactID, docs.MarkSpec{
+		Kind: docs.MarkComment,
+		ID:   "late",
+		By:   model.Actor{Kind: "user", ID: "alice"},
+	}, "quick")
+	repeated := send()
+	if repeated.Code != http.StatusCreated || apitest.Replayed(repeated) {
+		t.Fatalf("the same request under the same key once the mark is saved: status=%d replayed=%v body=%s", repeated.Code, apitest.Replayed(repeated), repeated.Body.String())
 	}
 }
 

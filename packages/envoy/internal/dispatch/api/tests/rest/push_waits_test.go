@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	apiinbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
@@ -242,21 +244,16 @@ func TestTheSenderAgreesWithTheInboxCount(t *testing.T) {
 	privateIssue := makeIssue(privateProject, "Restrict access to these notes", "bob")
 	privateAsk := apitest.CreateIssueAsk(t, handler, privateIssue.Key, "Which notes can we publish?")
 	check("before the project becomes private", privateAsk, "bob")
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(ctx)
 	owner := model.Actor{Kind: "user", ID: "alice"}
-	if _, _, err := access.SetOwner(ctx, tx, deps.Events, privateProject, owner.ID, owner); err != nil {
-		t.Fatalf("give the project to alice: %v", err)
-	}
-	if _, _, err := access.SetVisibility(ctx, tx, deps.Events, privateProject, model.ProjectPrivate, owner); err != nil {
-		t.Fatalf("make the project private: %v", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
+	apitest.AccessWrite(t, database, "make the project private", func(tx pgx.Tx) error {
+		if _, _, err := access.SetOwner(ctx, tx, deps.Events, privateProject, owner.ID, owner); err != nil {
+			return err
+		}
+		if _, _, err := access.SetVisibility(ctx, tx, deps.Events, privateProject, model.ProjectPrivate, owner); err != nil {
+			return err
+		}
+		return nil
+	})
 	check("recipient cannot read the private project", privateAsk, "")
 	asked := apitest.DecodeBody[model.Ask](t, personRequest(http.MethodPost, "/api/v1/issues/"+privateIssue.Key+"/asks", map[string]any{
 		"question": "May the notes go out today?", "asked_of": "bob",
@@ -305,7 +302,7 @@ func TestTheSenderChecksAccessToAConversationFile(t *testing.T) {
 			pushed[pair.AskID] = true
 		}
 		inbox := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/inbox", nil, "bob")
-		apitest.RequirePushAnswer(t, inbox, http.StatusOK, "")
+		apitest.WantStatus(t, "push response", inbox, http.StatusOK)
 		listed := make(map[string]bool)
 		for _, row := range apitest.DecodeBody[[]struct {
 			ID string `json:"id"`
@@ -322,12 +319,12 @@ func TestTheSenderChecksAccessToAConversationFile(t *testing.T) {
 			t.Errorf("Bob's Inbox waits %v, want only %s", listed, askID)
 		}
 		count := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/asks/waiting-count", nil, "bob")
-		apitest.RequirePushAnswer(t, count, http.StatusOK, "")
+		apitest.WantStatus(t, "push response", count, http.StatusOK)
 		if got := apitest.DecodeBody[apiinbox.AsksWaitingCountForTest](t, count).Count; got != len(listed) {
 			t.Errorf("Bob's Inbox listed %v and counted %d", listed, got)
 		}
 		unified := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/inbox?shape=counts", nil, "bob")
-		apitest.RequirePushAnswer(t, unified, http.StatusOK, "")
+		apitest.WantStatus(t, "push response", unified, http.StatusOK)
 		if got := apitest.DecodeBody[apiinbox.MeInboxForTest](t, unified).Counts.AsksWaiting; got != len(listed) {
 			t.Errorf("Bob's Inbox listed %v and the unified Inbox counted %d", listed, got)
 		}
@@ -336,7 +333,7 @@ func TestTheSenderChecksAccessToAConversationFile(t *testing.T) {
 	apitest.SeedExec(t, database, "make bob a restricted member",
 		`update people set member_kind = 'restricted' where email = 'bob'`)
 	for _, path := range []string{"/api/v1/inbox", "/api/v2/me/asks/waiting-count", "/api/v2/me/inbox", "/api/v2/me/inbox?shape=counts"} {
-		apitest.RequirePushAnswer(t, apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "bob"), http.StatusForbidden, "RESTRICTED_MEMBER")
+		apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "bob"), http.StatusForbidden, "RESTRICTED_MEMBER")
 	}
 	if pairs, err := platform.WaitingPairs(ctx, database.Pool, []string{"alice", "bob"}, now); err != nil || len(pairs) != 0 {
 		t.Errorf("waiting pairs after Bob became restricted = %+v, %v; want none", pairs, err)

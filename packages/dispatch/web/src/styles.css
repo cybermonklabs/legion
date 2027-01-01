@@ -32,7 +32,8 @@
   }
 }
 
-@theme {
+/* Container queries inline the breakpoint, but browser tests also read its computed value. */
+@theme static {
   --container-ask-block-line: 36rem;
 }
 
@@ -650,6 +651,11 @@ html[data-issue-page-drawn]
 
 .dispatch-markdown pre {
   border-radius: 6px;
+  font-size: var(--text-xs);
+}
+
+.dispatch-markdown pre code {
+  font-size: inherit;
 }
 
 [data-node-words] .dispatch-markdown pre {
@@ -1060,7 +1066,7 @@ html[data-issue-page-drawn]
     bottom: calc(var(--margin-sheet-height, 0px) + 12px);
     /* biome-ignore lint/complexity/noImportantStyles: the library writes `left` inline beside a selection, and only this beats it. */
     left: 50% !important;
-    transform: translateX(-50%);
+    transform: translate(-50%, max(0px, 100% + var(--margin-sheet-height, 0px) + 16px - 100dvh));
     max-width: calc(100vw - 24px);
   }
 }
@@ -1153,10 +1159,6 @@ html[data-issue-page-drawn]
   font-weight: inherit;
   text-decoration-color: var(--color-page-bullet);
   text-underline-offset: 3px;
-}
-
-[data-tree-field="by"][data-fit-whom] [data-agent-attribution] {
-  display: none;
 }
 
 [data-node-words] a[data-row-chip] {
@@ -1464,9 +1466,17 @@ html[data-issue-page-drawn]
   > [data-dispatch-ask-question]
   > :not([data-ask-saved-question])
   .dispatch-markdown
-  :is(p, ul, ol, blockquote, pre):not(:where(th > p, td > p)) {
+  :is(p, ul, ol, blockquote):not(:where(th > p, td > p)) {
   font-size: inherit;
   line-height: inherit;
+}
+
+:is(.dispatch-doc, .dispatch-markdown)
+  .proof-typed-block-ask
+  > [data-dispatch-ask-question]
+  > :not([data-ask-saved-question])
+  .dispatch-markdown
+  :is(p, ul, ol, blockquote, pre):not(:where(th > p, td > p)) {
   margin-top: var(--block-text-gap-before, 0);
   margin-bottom: var(--block-text-gap, 16px);
 }

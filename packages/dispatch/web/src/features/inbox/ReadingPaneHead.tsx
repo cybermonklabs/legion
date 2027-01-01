@@ -4,13 +4,11 @@ import type { ApprovalGateLine, ArtifactApproval, InboxRow } from "../../api/typ
 import { approvalPillClassName } from "../../components/Pill";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { gateStepLabel } from "../issue/gated-steps";
-import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import {
   type RequestDocument,
   RequestDocumentList,
   requestAwaitsDecision,
 } from "./ApprovalRequestReview";
-import { askIssueKey } from "./ask-name";
 import { gateLineState, gateLineWords } from "./RowMarks";
 
 type DrawnLine = Pick<ApprovalGateLine, "artifact_id" | "step"> & {
@@ -123,13 +121,4 @@ export function ApprovalLines({
 
 function looseRow(after: ReactNode, className: string): ReactNode {
   return after == null ? null : <div className={className}>{after}</div>;
-}
-
-export function askPagePath(ask: InboxRow): string | undefined {
-  if (ask.document !== undefined) {
-    const { project, slug } = ask.document;
-    return buildProjectPath({ item: { id: ask.id, kind: "ask" }, kind: "document", project, slug });
-  }
-  const key = askIssueKey(ask);
-  return key === null ? undefined : buildIssuePath({ id: ask.id, key, kind: "ask" });
 }

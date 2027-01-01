@@ -15,15 +15,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// LandWrites posts the merge-bot check with GITHUB_DISPATCH_CHECKS and merges with
-// GITHUB_MERGE_BOT_LAND, or GITHUB_MERGE_BOT_LAND_WORKFLOWS for a unit that changes a workflow
-// file, each with its profile's grant from grants, the secrets broker's session. client's calls
-// must go through the proxy with each call's grant (brokertokens.Client.HTTPClient), which every
-// write puts on its context (brokertokens.Call).
+// LandWrites posts the merge-bot check with GITHUB_DISPATCH_CHECKS and merges with the repository's
+// land profile, GITHUB_MERGE_BOT_LAND, or GITHUB_MERGE_BOT_LAND_WORKFLOWS for a unit that changes
+// a workflow file, under the names profiles gives the repository (brokertokens.MergeBotProfiles),
+// each with its profile's grant from grants, the secrets broker's session. client's calls must go
+// through the proxy with each call's grant (brokertokens.Client.HTTPClient), which every write puts
+// on its context (brokertokens.Call).
 type LandWrites struct {
-	client *githubapp.Client
-	pool   *store.Pool
-	grants brokertokens.Granter
+	client   *githubapp.Client
+	pool     *store.Pool
+	grants   brokertokens.Granter
+	profiles brokertokens.MergeBotProfiles
 }
 
 var _ mergebot.LandWrites = LandWrites{}
@@ -31,6 +33,13 @@ var _ mergebot.LandWrites = LandWrites{}
 func NewLandWrites(client *githubapp.Client, pool *store.Pool, grants brokertokens.Granter) LandWrites {
 	return LandWrites{client: client, pool: pool, grants: grants}
 }
+
+// WithProfiles is w merging in each repository with the land profiles profiles names for it.
+func (w LandWrites) WithProfiles(profiles brokertokens.MergeBotProfiles) LandWrites {
+	w.profiles = profiles
+	return w
+}
+
 func (w LandWrites) PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost, beforeSend func(context.Context) error) (int64, error) {
 	call, err := w.write(ctx, repo, brokertokens.GITHUB_DISPATCH_CHECKS)
 	if err != nil {
@@ -113,7 +122,7 @@ func notSent(err error) bool {
 
 // StackMerge reads the request with the plain land profile: a read needs no workflows write.
 func (w LandWrites) StackMerge(ctx context.Context, repo string, top int, request string) (mergebot.StackMerge, error) {
-	call, err := w.write(ctx, repo, brokertokens.GITHUB_MERGE_BOT_LAND)
+	call, err := w.write(ctx, repo, w.landProfile(repo, false))
 	if err != nil {
 		return mergebot.StackMerge{}, err
 	}
@@ -139,7 +148,7 @@ type preparedMerge struct {
 // and answers ctx carrying it, for SquashMerge or MergeStack on that context to take in place of
 // a grant of their own.
 func (w LandWrites) PrepareMerge(ctx context.Context, repo string, workflows bool) (context.Context, error) {
-	profile := landProfile(workflows)
+	profile := w.landProfile(repo, workflows)
 	call, err := w.write(ctx, repo, profile)
 	if err != nil {
 		return ctx, err
@@ -148,7 +157,7 @@ func (w LandWrites) PrepareMerge(ctx context.Context, repo string, workflows boo
 }
 
 func (w LandWrites) mergeCall(ctx context.Context, repo string, workflows bool) (grantCall, error) {
-	profile := landProfile(workflows)
+	profile := w.landProfile(repo, workflows)
 	if prepared, ok := ctx.Value(preparedMergeKey{}).(preparedMerge); ok && prepared.repo == repo && prepared.profile == profile {
 		ctx, _, _, err := botRepo(ctx, repo)
 		if err != nil {
@@ -160,11 +169,11 @@ func (w LandWrites) mergeCall(ctx context.Context, repo string, workflows bool) 
 	return w.write(ctx, repo, profile)
 }
 
-func landProfile(workflows bool) string {
+func (w LandWrites) landProfile(repo string, workflows bool) string {
 	if workflows {
-		return brokertokens.GITHUB_MERGE_BOT_LAND_WORKFLOWS
+		return w.profiles.Of(repo, brokertokens.GITHUB_MERGE_BOT_LAND_WORKFLOWS)
 	}
-	return brokertokens.GITHUB_MERGE_BOT_LAND
+	return w.profiles.Of(repo, brokertokens.GITHUB_MERGE_BOT_LAND)
 }
 
 type grantCall struct {

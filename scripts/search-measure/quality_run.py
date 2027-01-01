@@ -336,8 +336,6 @@ def _read_baseline(path, *, query_set=None):
 def check_search_query(qid, text, filters):
     if not qid:
         raise RunRefused("set: query id is empty")
-    if not isinstance(text, str) or not isinstance(filters, dict):
-        raise RunRefused(f"query {qid}: expected text and filters")
     unknown = filters.keys() - SEARCH_FILTERS.keys()
     if unknown:
         raise RunRefused(f"query {qid}: unknown filter {', '.join(sorted(unknown))}")
@@ -354,38 +352,11 @@ def check_search_query(qid, text, filters):
 
 
 def _run_input(path, *, half="all", set_issue=REFERENCE_SET_ISSUE):
-    if half not in HALF_CHOICES:
-        raise RunRefused("half: expected all or tuning")
-    data = Path(path).read_bytes()
-    rows = iter(_gzip_rows(io.BytesIO(data), "set"))
-    meta = next(rows, (0, {}))[1].get("meta")
-    version = meta.get("version") if isinstance(meta, dict) else None
-    if type(version) is not int or version < 1:
-        raise RunRefused("set header: expected a positive integer meta.version")
-    canonical = any(name in meta for name in ("judge_model", "judge_prompt", "grades", "held_out_rule", "class_rule",
-                                             "frozen_at", "based_on"))
-    if not canonical:
-        rows = list(rows)
-        canonical = any(any(name in row for name in ("held_out", "part", "class", "context")) for _, row in rows)
-    if canonical:
-        query_set = select_half(read_set(data, set_issue), half)
-        queries = [(query.id, query.text, query.filters) for query in query_set.queries]
-        for qid, text, filters in queries:
-            check_search_query(qid, text, filters)
-        return query_set.version, queries
-    if half != "all":
-        raise RunRefused("half tuning requires a canonical set with authoritative held_out selection")
-
-    queries = []
-    seen = set()
-    for number, row in rows:
-        qid, text, filters = row.get("id"), row.get("text"), row.get("filters")
-        if not isinstance(qid, str) or not qid or qid in seen:
-            raise RunRefused(f"set line {number}: expected a unique query id")
+    query_set = select_half(read_set(Path(path).read_bytes(), set_issue), half)
+    queries = [(query.id, query.text, query.filters) for query in query_set.queries]
+    for qid, text, filters in queries:
         check_search_query(qid, text, filters)
-        seen.add(qid)
-        queries.append((qid, text, filters))
-    return version, queries
+    return query_set.version, queries
 
 
 def _wall():

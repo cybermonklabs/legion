@@ -270,6 +270,13 @@ func TestRepositoryReadGapPublishesActionRequiredUntilRecovery(t *testing.T) {
 				t.Fatalf("recovery recorded read_at %s, want a read after %s", readAt, staleAt)
 			}
 			r.h.Clock.Set(time.Now().UTC().Truncate(time.Microsecond))
+			if tc.neverRead {
+				// The first read turns the check public, so it owes every open pull request a
+				// read, due at the read's end, which the refresh the read wakes answers: it reads
+				// #1 from GitHub, where its issue's external link credits it again.
+				r.h.GitHub.ServePullReads()
+				r.h.Refresh()
+			}
 			r.h.Pass()
 			cleared := r.requireRun(t, "after a complete read", head, "success", freeTitle(1))
 			if cleared.Head != unread.Head || cleared.Status != "completed" || cleared.ID <= unread.ID {

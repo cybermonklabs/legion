@@ -430,7 +430,7 @@ export function AskRecipients({
       )}
       {!listed || subscription === undefined || subscribers.length === 0 ? null : (
         <>
-          <p className={`mt-1.5 text-xs italic ${textMutedOnSurface}`}>{viaLabel}</p>
+          <p className={`mt-2 text-xs italic ${textMutedOnSurface}`}>{viaLabel}</p>
           <ul
             aria-label={`Via ${subscription.noun} subscription`}
             className="mt-1 flex flex-wrap gap-2"

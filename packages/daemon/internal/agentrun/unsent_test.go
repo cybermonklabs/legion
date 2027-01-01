@@ -229,7 +229,7 @@ func TestTheSenderEndsWhenACorrectedReportOfAnUnfinishedTurnCounts(t *testing.T)
 			t.Fatal(err)
 		}
 		err = errors.Join(kept.NewRun("g1"), kept.SetConversation(journal.Conversation{ID: "ses-1", Directory: r.settings.Directory}))
-		_, begun := kept.BeginTurn(journal.KindWork, "m1", "", "")
+		_, begun := kept.BeginTurn(journal.KindWork, "m1", "", 0, false)
 		if err := errors.Join(err, begun, kept.Close(), os.MkdirAll(r.settings.Saved, 0o700)); err != nil {
 			t.Fatal(err)
 		}
@@ -393,18 +393,14 @@ func TestTheReportsGoOutInTheOrderInWhichTheyWereSaved(t *testing.T) {
 		var want []string
 		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 			turn.Show()
-			for _, late := range []time.Duration{5, 2, 4, 1, 3} {
-				want = append(want, fmt.Sprint(int(late), " ", r.save(reportOf("a1", 1, late*time.Millisecond))))
+			for _, clock := range []time.Duration{5, 2, 4, 1, 3} {
+				want = append(want, r.save(reportOf("a1", 1, clock*time.Millisecond)))
 			}
 			return agentruntest.Outcome{}
 		}
 		r.launch()
 		r.turn("m1", "Do it.").next()
 		pass(time.Minute)
-		slices.Sort(want)
-		for i, saved := range want {
-			_, want[i], _ = strings.Cut(saved, " ")
-		}
 		if !slices.Equal(r.daemon.reports, want) {
 			t.Errorf("the reports went out in the order %q, want %q", r.daemon.reports, want)
 		}
