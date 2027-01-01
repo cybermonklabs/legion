@@ -17,6 +17,7 @@ import {
   pickVersion,
   typeAtEnd,
 } from "./editor";
+import { versionPath } from "./file-kinds";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -109,7 +110,7 @@ async function uploadShot(key: string): Promise<string> {
     contentType: "image/png",
     name: "shot.png",
   });
-  return `/api/v2/artifacts/${artifact.id}/versions/1`;
+  return versionPath(artifact);
 }
 
 function writtenPicture(markdown: string, alt: string): string {

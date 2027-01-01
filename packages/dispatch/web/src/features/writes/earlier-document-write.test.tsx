@@ -1,12 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
-import { QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
 
-import { keptBeforeReload, reloadWith } from "../../__tests__/reloaded-write";
+import { closePage, keptBeforeReload, reload } from "../../__tests__/reloaded-write";
 import { answerRoute } from "../../__tests__/send-answers";
 import { ApiError, type WriteBounds, type WriteRequest } from "../../api/client";
-import { PendingWritesIndicator } from "./PendingWritesIndicator";
-import type { Writes } from "./write-store";
 
 type DocumentRoute = (id: string, body: unknown, bounds: WriteBounds) => Promise<unknown>;
 
@@ -33,13 +30,7 @@ const EARLIER: EarlierWrite[] = [
   },
 ];
 
-let page: { readonly unmount: () => void; readonly writes: Writes } | undefined;
-
-afterEach(() => {
-  page?.unmount();
-  page?.writes.clear();
-  page = undefined;
-});
+afterEach(closePage);
 
 async function reloaded({ label, now, request }: EarlierWrite, answer: DocumentRoute) {
   const before = answerRoute<DocumentRoute>("POST", request.path).mockImplementation(
@@ -48,13 +39,7 @@ async function reloaded({ label, now, request }: EarlierWrite, answer: DocumentR
   const { key, kept } = await keptBeforeReload({ label, request, subject: "artifact-1" });
   before.mockClear();
   const after = answerRoute<DocumentRoute>("POST", now).mockImplementation(answer);
-  const { client, writes } = reloadWith(key, kept, 1_000);
-  const { unmount } = render(
-    <QueryClientProvider client={client}>
-      <PendingWritesIndicator />
-    </QueryClientProvider>
-  );
-  page = { unmount, writes };
+  reload(key, kept, 1_000);
   return { after, before, key };
 }
 

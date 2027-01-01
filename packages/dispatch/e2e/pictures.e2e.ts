@@ -17,6 +17,7 @@ import {
   getIssueArtifactText,
 } from "./api";
 import { documentEditor, openSpec, pickVersion, typeAtEnd } from "./editor";
+import { versionPath } from "./file-kinds";
 import { gotoIssue } from "./issue-page";
 import { viewPanel } from "./issue-views";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
@@ -228,7 +229,7 @@ test("a picture written into a spec draws in the editor and in a past version, w
     await expectSucceeded(sent);
 
     const latestSyntax = `![latest shot](dispatch://${issue.key}/artifact/shot-png)`;
-    const latestSrc = `/api/v2/artifacts/${answer.artifact.id}/versions/1`;
+    const latestSrc = versionPath(answer.artifact);
     await editArtifact(
       issue.primary_artifact_id,
       {
@@ -381,9 +382,10 @@ test("a picture and a link stored at an old file address show and save the file 
       },
     });
     expect(upload.status(), await upload.text()).toBeLessThan(300);
-    const { id, slug } = ((await upload.json()) as ArtifactUploadResponse).artifact;
+    const { artifact } = (await upload.json()) as ArtifactUploadResponse;
+    const { slug } = artifact;
     const bySlug = `/api/v1/issues/${issue.key}/artifacts/${slug}/versions/1`;
-    const byId = `${dashboardOrigin}/api/v2/artifacts/${id}/versions/1`;
+    const byId = `${dashboardOrigin}${versionPath(artifact)}`;
     const missing = `/api/v1/issues/${issue.key}/artifacts/gone-png/versions/1`;
     const stored = [
       `![by slug](${bySlug}) ![by id](${byId})`,

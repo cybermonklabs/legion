@@ -12,7 +12,7 @@ export function useFileBytes(
   return useQuery({
     enabled,
     queryFn: () => api.getArtifactVersionBytes(artifact.id, version.number),
-    queryKey: ["artifact", artifact.id, "version", version.number],
+    queryKey: ["artifact", artifact.id, "version", version.number, "bytes"],
   });
 }
 
