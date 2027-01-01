@@ -1,0 +1,33 @@
+# nats-people-together-late-one-joins: a question joins the read that is under way, so it gets an answer from before it was asked.
+# package: ./internal/cipher/logindb/
+# must fail: TestNoQuestionGetsTheAnswerOfAReadThatBeganBeforeIt
+# package: ./internal/cipher/ends/
+# must fail: TestLoginsThatShareAReadEachGetTheirOwnAnswerOfAReadThatBeganAfterThem
+--- a/packages/envoy/internal/cipher/logindb/together.go
++++ b/packages/envoy/internal/cipher/logindb/together.go
+@@ -107,7 +107,14 @@
+ func (t *Together[Q, A]) run() {
+ 	for b := t.claim(); b != nil; b = t.claim() {
+ 		answers, err := t.send(b.ctx, func() []Q { return t.take(b) })
+-		t.take(b)
++		t.mu.Lock()
++		if t.next == b {
++			t.next = nil
++		}
++		t.mu.Unlock()
++		for err == nil && len(answers) < len(b.asked) {
++			answers = append(answers, answers[0])
++		}
+ 		b.answer(answers, err)
+ 	}
+ }
+@@ -126,9 +133,6 @@
+ func (t *Together[Q, A]) take(b *batch[Q, A]) []Q {
+ 	t.mu.Lock()
+ 	defer t.mu.Unlock()
+-	if t.next == b {
+-		t.next = nil
+-	}
+ 	questions := make([]Q, len(b.asked))
+ 	for i, one := range b.asked {
+ 		questions[i] = one.question
