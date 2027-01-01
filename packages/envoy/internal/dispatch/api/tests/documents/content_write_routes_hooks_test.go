@@ -29,7 +29,7 @@ type contentWriteProbe struct {
 
 func undeclaredDocumentRoutes() map[string]bool {
 	routes := map[string]bool{}
-	for _, route := range apptest.Table(false) {
+	for _, route := range core.RoutesAndEntries(apptest.Table(false)) {
 		if route.Method == http.MethodGet || route.WritesContent {
 			continue
 		}

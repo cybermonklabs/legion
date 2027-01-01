@@ -9,6 +9,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
@@ -47,7 +48,7 @@ func TestTheAbsentFieldsFixtureIsTheDeclarations(t *testing.T) {
 		t.Fatalf("encode the pointers of the declared absent fields: %v", err)
 	}
 	got := append(encoded, '\n')
-	if *updateFixtures {
+	if *apitest.UpdateFixtures {
 		if err := os.WriteFile(absentFieldsFixture, got, 0o644); err != nil {
 			t.Fatal(err)
 		}

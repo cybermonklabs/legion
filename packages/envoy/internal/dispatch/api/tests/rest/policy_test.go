@@ -87,7 +87,7 @@ func TestTheStatusChangeComesFromPolicy(t *testing.T) {
 	}
 
 	var forms []string
-	for _, route := range apptest.Table(false) {
+	for _, route := range core.RoutesAndEntries(apptest.Table(false)) {
 		if route.StatusChangeForm {
 			forms = append(forms, route.Method+" "+route.Pattern)
 		}

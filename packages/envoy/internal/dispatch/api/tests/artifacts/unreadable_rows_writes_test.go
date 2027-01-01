@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
@@ -483,7 +484,7 @@ func TestEachHandlerOfARouteThatHidesRowsAsksForTheRowWithNoGateBeforeIt(t *test
 
 	chains := http.NewServeMux()
 	unsent := map[string]bool{}
-	for _, route := range api.ServerRoutesForTest(rig.Served) {
+	for _, route := range core.RoutesAndEntries(api.ServerRoutesForTest(rig.Served)) {
 		if route.HidesRow == nil {
 			continue
 		}
@@ -546,7 +547,7 @@ func TestAKeyedSuccessOfEveryRouteThatHidesRowsIsKeptAsMadeAfterItsReadCheck(t *
 	owner := apitest.UnreadableRowCaller{Name: "the owner at a browser", Request: apitest.UnreadableStateAtABrowser(apitest.BrokerTestPerson)}
 	sender := &testserver.UnreadableRowSender{Rig: rig}
 	guarded := 0
-	for _, route := range api.ServerRoutesForTest(rig.Served) {
+	for _, route := range core.RoutesAndEntries(api.ServerRoutesForTest(rig.Served)) {
 		if route.HidesRow == nil || !usecases.KeyedMethodForTest(route) {
 			continue
 		}

@@ -37,7 +37,7 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 	t.Parallel()
 	table := apptest.ReadOnlyTable()
 	var mounted []string
-	for _, route := range table {
+	for _, route := range core.RoutesAndEntries(table) {
 		if route.CallerIntrospection {
 			mounted = append(mounted, route.Method+" "+route.Pattern)
 		}
@@ -214,7 +214,7 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 			t.Fatalf("%s is not mounted", apitest.IntrospectionDocument)
 		}
 		unmarked[at].CallerIntrospection = false
-		if faults := api.ReadClassRefusalsForTest(unmarked); len(faults) != 0 {
+		if faults := api.ReadClassRefusalsForTest(core.RoutesAndEntries(unmarked)); len(faults) != 0 {
 			t.Errorf("the table without the mark must still mount: %v", faults)
 		}
 		rig := testserver.NewBrokerTokenRig(t)
