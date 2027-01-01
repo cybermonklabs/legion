@@ -11,13 +11,8 @@ import {
   useState,
 } from "react";
 
-import {
-  artifactQueryOptions,
-  issueQuery,
-  type SignedInUser,
-  whoAmIQuery,
-} from "../../api/queries";
-import type { Artifact } from "../../api/types";
+import { artifactRowQuery, issueQuery, type SignedInUser, whoAmIQuery } from "../../api/queries";
+import type { ShownArtifact } from "../../api/types";
 import { ARM_ON_PRESS, focusLost, focusNoScroll } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { PANE_SCROLLER_SELECTOR } from "../../components/list-pane/ReadingView";
@@ -165,7 +160,7 @@ export class KeptPaneFocus extends Component<PaneFocusProps, object, PaneFocus |
 }
 
 export interface DocumentAtBlock {
-  readonly artifact: Artifact | undefined;
+  readonly artifact: ShownArtifact | undefined;
   readonly blockFound: boolean | undefined;
   readonly content: RefObject<HTMLDivElement | null>;
   readonly failed: boolean;
@@ -218,7 +213,7 @@ function useDocumentAtBlock({
     ...issueQuery(issueKey ?? undefined),
     enabled: issueKey !== null,
   });
-  const artifactQuery = useQuery({ ...artifactQueryOptions(artifactId), enabled: settled });
+  const artifactQuery = useQuery({ ...artifactRowQuery(artifactId), enabled: settled });
   const textQuery = useQuery({ ...liveTextQueryOptions(artifactId), enabled: settled });
 
   const artifact = artifactQuery.data;
@@ -368,7 +363,7 @@ function PaneDocument({
   user,
 }: {
   anchoredThread: ProofDocumentProps["anchoredThread"];
-  artifact: Artifact;
+  artifact: ShownArtifact;
   document: DocumentAtBlock;
   hostedBlockId?: string;
   onAskAnswered?: AskAnswered;
