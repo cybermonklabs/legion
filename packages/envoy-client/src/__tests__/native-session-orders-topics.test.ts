@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { faultsOfOrder } from "../../test/native/session-orders/control-orders";
+import { faultsOfOrder } from "../../test/native/session-orders/faults-of-order";
 
 const REMOVAL = "a removal on its way to the host";
 const WHOLE = "a whole list beside an unsaved removal";

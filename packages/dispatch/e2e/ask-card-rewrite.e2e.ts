@@ -9,6 +9,7 @@ import {
   asTester,
   BLOCK,
   badgeOf,
+  badgeTipOf,
   callsOf,
   editsOf,
   FIRST_LINE,
@@ -62,8 +63,8 @@ async function pressRewrite(page: Page, hand: Hand, askId: string): Promise<void
   await hand.grab();
   const answered = page.waitForResponse(
     (response) =>
-      response.request().method() === "POST" &&
-      new URL(response.url()).pathname === `/api/v2/asks/${askId}/rewrites`
+      response.request().method() === "PUT" &&
+      new URL(response.url()).pathname === `/api/v2/asks/${askId}/rewrite`
   );
   await page.keyboard.press("r");
   const response = await answered;
@@ -312,7 +313,7 @@ test("a rewrite that breaks what a rewrite keeps leaves the ask as it was and sa
       await pressRewrite(page, hand, seeded.askId);
       const badge = badgeOf(hand.frame);
       await expect(badge, broken.name).toHaveText("Rewrite failed", { timeout: 20_000 });
-      await expect(badge, broken.name).toHaveAttribute(
+      await expect(badgeTipOf(hand.frame), broken.name).toHaveAttribute(
         "title",
         new RegExp(escapeRegExp(broken.reason))
       );
@@ -393,7 +394,7 @@ test("an agent's edit while the rewrite runs keeps the agent's wording, and the 
     await editAsk(seeded.askId, { question: agentsWording }, asTester);
     const badge = badgeOf(hand.frame);
     await expect(badge).toHaveText("Rewrite failed", { timeout: 20_000 });
-    await expect(badge).toHaveAttribute(
+    await expect(badgeTipOf(hand.frame)).toHaveAttribute(
       "title",
       /the asking agent changed the question while it was rewritten/
     );
@@ -733,7 +734,8 @@ test("rewrite draft that loses its stream shows the final rewrite from the ask's
   try {
     const page = await alice.newPage();
     let refused = 0;
-    await page.route(/\/api\/v2\/asks\/[^/]+\/rewrites\/stream(?:\?|$)/u, (route) => {
+    await page.route(/\/api\/v2\/asks\/[^/]+\/rewrite(?:\?|$)/u, (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
       refused += 1;
       return route.fulfill({
         body: JSON.stringify({ code: "NOT_FOUND", error: "no route" }),

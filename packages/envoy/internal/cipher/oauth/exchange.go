@@ -553,9 +553,7 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 	}
 	committed = true
 	logSessionClaim(decided.Session, session.Principal, session.Registrar, decided.SandboxUID, taken, fixed)
-	if noWord != "" {
-		logNoWord(ctx, decided.Session, noWord)
-	}
+	logNoWord(ctx, decided.Session, noWord)
 	if placeholderTrade {
 		writeOAuthJSON(w, http.StatusOK, placeholderAnswer)
 		return

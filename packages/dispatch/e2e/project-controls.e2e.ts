@@ -242,3 +242,26 @@ for (const width of WIDTHS) {
     }
   });
 }
+
+// SLOW(>=2s): a priority of its own, and the page of priorities read at three widths.
+test("with a mouse, the handle that moves a priority is 28 px high from a width of 768 px and 36 px below it", async ({
+  browser,
+}) => {
+  await createPriority({ owner: "alice", title: "First" });
+  const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1280 } });
+  try {
+    const page = await context.newPage();
+    await page.goto("/priorities");
+    const handle = page.getByRole("button", { name: "Move #1 First: drag it" });
+    for (const [width, height] of [
+      [1280, 28],
+      [768, 28],
+      [390, 36],
+    ] as const) {
+      await page.setViewportSize({ height: 900, width });
+      await expect.soft(handle, `at ${width} px`).toHaveCSS("height", `${height}px`);
+    }
+  } finally {
+    await context.close();
+  }
+});

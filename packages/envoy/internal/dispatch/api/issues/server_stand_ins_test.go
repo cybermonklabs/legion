@@ -22,15 +22,15 @@ func TestAServerWithNoHookSetTakesProductionsSteps(t *testing.T) {
 	server := &core.Server{}
 
 	worked := make(chan struct{})
-	server.GoReadWorker(func() { close(worked) })
+	server.GoReadWorker(t.Context(), func() { close(worked) })
 	<-worked
 
-	if !Of(server).prioritySideDrops(t.Context(), []int16{0, 1, 2, 3}, true) {
+	if !Of(server).PrioritySideDrops(t.Context(), []int16{0, 1, 2, 3}, true) {
 		t.Error("a list that names every priority and none does not drop the rest")
 	}
 	server.PriorityShares.RereadAt.Store(math.MaxInt64)
 	server.PriorityShares.Shares.Store(&core.PriorityShares{Levels: map[int16]float64{0: 0.1}})
-	if Of(server).prioritySideDrops(t.Context(), []int16{0}, false) {
+	if Of(server).PrioritySideDrops(t.Context(), []int16{0}, false) {
 		t.Error("a list that names a tenth of the issues drops the rest")
 	}
 	if server.Hooks.PriorityPageIsOff() {

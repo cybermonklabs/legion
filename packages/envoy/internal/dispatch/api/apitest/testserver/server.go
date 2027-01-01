@@ -457,6 +457,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		register = api.RegisterForTest
 	}
 	served := register(apitest.RouteCounting{ServeMux: mux, Own: options.routeRequests}, lifetime, registered)
+	failOnConflict(t, served)
 	maps.Copy(api.ServerLiveKindsForTest(served), options.LiveKinds)
 	issuesTestServed(options.IssuesTestOptions, served)
 	graphTestServed(options.GraphTestOptions, served)
@@ -513,6 +514,7 @@ func RegisterJoined(t testing.TB, mux api.RouteMux, deps core.Deps) {
 }
 
 func DirectServer(deps core.Deps) *api.ServerForTest {
+	deps.Requests = cmp.Or(deps.Requests, deps.Store)
 	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: deps, Lifetime: context.Background(), Telemetry: deps.Telemetry})
 	(*api.ServerBrokerTokenCheckForTest(served)) = api.ServerBrokerTokenStillLiveFuncForTest(served)
 	(*api.ServerEmbedBudgetForTest(served)), (*api.ServerWriteSearchBudgetForTest(served)) = apitest.PastTheRun, apitest.PastTheRun

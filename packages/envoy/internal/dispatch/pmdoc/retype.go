@@ -56,7 +56,7 @@ func RetypeBlock(doc *Node, blockID, typeName string, attributes map[string]any)
 
 func holdsServerOwnedAttrs(doc *Node) bool {
 	holds := false
-	walk(doc, func(node *Node, _ []int, _, _ int) bool {
+	Walk(doc, func(node *Node) bool {
 		typ, _ := typedBlock(node.Type)
 		holds = holds || slices.ContainsFunc(typ.Attributes, func(attribute BlockAttribute) bool {
 			_, held := node.Attrs.Block[attribute.Name]

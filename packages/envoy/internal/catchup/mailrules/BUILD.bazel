@@ -26,6 +26,7 @@ go_library(
         "look.go",
         "mailbox_recovery.go",
         "move.go",
+        "move_end.go",
         "names.go",
         "page.go",
         "receipt.go",
@@ -79,6 +80,7 @@ go_test(
         "list_write_test.go",
         "look_test.go",
         "mailbox_recovery_test.go",
+        "move_end_test.go",
         "move_test.go",
         "names_test.go",
         "page_record_test.go",
@@ -92,6 +94,7 @@ go_test(
         "refusal_finish_test.go",
         "refusal_test.go",
         "replay_page_test.go",
+        "report_counts_test.go",
         "report_list_test.go",
         "report_test.go",
         "split_chain_test.go",
@@ -112,6 +115,7 @@ go_test(
         "ENVOY_LIST_RULE_MODEL",
         "ENVOY_LIST_RULE_STATES",
     ],
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/listenerwire/native",

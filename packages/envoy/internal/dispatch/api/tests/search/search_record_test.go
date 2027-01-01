@@ -824,7 +824,7 @@ func TestASearchRecordIsStoredForWordsAColumnCannotStore(t *testing.T) {
 			}
 			outcome := core.SearchOutcomeOKForTest
 			if err != nil {
-				outcome = searchkit.SearchOutcomeFailedForTest
+				outcome = core.SearchOutcomeFailedForTest
 			}
 			if record.Status != outcome || record.HTTPStatus != nil {
 				t.Errorf("the answerer's search answered %v and its record's status and HTTP status are %s and %v, want %s and none",
@@ -931,7 +931,7 @@ func TestASearchRecordHoldsAnOffsetAndARankPastThe32BitIntegers(t *testing.T) {
 		`update search_records set result_kinds = array[$2], result_ids = array[$3] where id = $1::uuid`, id, hits[0].Kind, hits[0].ID); err != nil {
 		t.Fatalf("give the record one result: %v", err)
 	}
-	if opened := openHit(t, handler, "/api/v1", id, "alice", uuid.NewString(), openedHitOf(hits[0], offset+1)); opened.Code != http.StatusCreated {
+	if opened := openHit(t, handler, id, "alice", uuid.NewString(), openedHitOf(hits[0], offset+1)); opened.Code != http.StatusCreated {
 		t.Fatalf("the hit at rank 2^31 + 1 answered %d %s, want 201", opened.Code, opened.Body.String())
 	}
 	requireOpenedHits(t, database, "the hit at rank 2^31 + 1", id, storedOpenedHit{Rank: offset + 1, Kind: hits[0].Kind, ItemID: hits[0].ID})
@@ -1020,7 +1020,7 @@ func TestASearchRecordNamesWhyItFellBack(t *testing.T) {
 	testwait.Receive(t, "the abandoned search's answer", answered)
 	after := time.Now()
 	abandoned := recordOf(t, "lighthouse abandoned")
-	require(t, abandoned, searchkit.SearchFallbackEmbedCancelledForTest, searchkit.SearchOutcomeCanceledForTest)
+	require(t, abandoned, searchkit.SearchFallbackEmbedCancelledForTest, core.SearchOutcomeCanceledForTest)
 	if abandoned.HTTPStatus == nil || *abandoned.HTTPStatus != accesslog.StatusClientClosed {
 		t.Errorf("the search its client cancelled records the status %v, want %d", abandoned.HTTPStatus, accesslog.StatusClientClosed)
 	}
@@ -1034,7 +1034,7 @@ func TestASearchRecordNamesWhyItFellBack(t *testing.T) {
 	deadline.Pass()
 	overdueRecord := recordOf(t, "lighthouse overdue")
 	after = time.Now()
-	require(t, overdueRecord, searchkit.SearchFallbackEmbedCancelledForTest, searchkit.SearchOutcomeCanceledForTest)
+	require(t, overdueRecord, searchkit.SearchFallbackEmbedCancelledForTest, core.SearchOutcomeCanceledForTest)
 	requireSearchRecordFields(t, "the answerer's search its run's deadline ended", overdueRecord,
 		answerer.WantRecord("alice", overdueAgent, "", "lighthouse overdue"), before, after)
 
@@ -1047,7 +1047,7 @@ func TestASearchRecordNamesWhyItFellBack(t *testing.T) {
 		t.Fatalf("the search whose keyword statement fails answered %d %s, want 500", broken.Code, broken.Body.String())
 	}
 	brokenRecord := recordOf(t, "lighthouse broken")
-	require(t, brokenRecord, searchkit.SearchFallbackEmbedFailedForTest, searchkit.SearchOutcomeFailedForTest)
+	require(t, brokenRecord, searchkit.SearchFallbackEmbedFailedForTest, core.SearchOutcomeFailedForTest)
 	requireSearchRecordFields(t, "the search whose keyword statement failed", brokenRecord,
 		alicesRecord(searchorigin.V1Search, brokenAgent, "lighthouse broken"), before, after)
 }
@@ -1258,11 +1258,11 @@ func TestTheKeywordFallbacksOutcomeReadsTheContexts(t *testing.T) {
 		{"its statement_timeout", live, bounded, statementEnded, core.SearchOutcomeTimedOutForTest},
 		{"its projected text consumed the bound", live, bounded, fmt.Errorf("project exact-number text: %w", searchkit.ErrSearchOutOfTimeForTest), core.SearchOutcomeTimedOutForTest},
 		{"its bound's deadline", live, ended, context.DeadlineExceeded, core.SearchOutcomeTimedOutForTest},
-		{"the search's client gone", cancelled, bounded, context.Canceled, searchkit.SearchOutcomeCanceledForTest},
-		{"a " + pgerrcode.QueryCanceled + " after the search's client went", cancelled, bounded, statementEnded, searchkit.SearchOutcomeCanceledForTest},
-		{"a projection timeout after the search's client went", cancelled, bounded, searchkit.ErrSearchOutOfTimeForTest, searchkit.SearchOutcomeCanceledForTest},
-		{"the answer run's deadline", func() context.Context { return ended(context.Background()) }, bounded, context.DeadlineExceeded, searchkit.SearchOutcomeCanceledForTest},
-		{"a statement that failed", live, bounded, errors.New(`relation "messages" does not exist`), searchkit.SearchOutcomeFailedForTest},
+		{"the search's client gone", cancelled, bounded, context.Canceled, core.SearchOutcomeCanceledForTest},
+		{"a " + pgerrcode.QueryCanceled + " after the search's client went", cancelled, bounded, statementEnded, core.SearchOutcomeCanceledForTest},
+		{"a projection timeout after the search's client went", cancelled, bounded, searchkit.ErrSearchOutOfTimeForTest, core.SearchOutcomeCanceledForTest},
+		{"the answer run's deadline", func() context.Context { return ended(context.Background()) }, bounded, context.DeadlineExceeded, core.SearchOutcomeCanceledForTest},
+		{"a statement that failed", live, bounded, errors.New(`relation "messages" does not exist`), core.SearchOutcomeFailedForTest},
 	} {
 		search := row.search()
 		if got := searchkit.SearchKeywordFallbackOutcomeForTest(search, row.bound(search), row.err); got != row.want {
@@ -1284,8 +1284,8 @@ func TestTheRecordOfASearchSaysThatItsTimeRanOut(t *testing.T) {
 	}{
 		{"a read that the server ended", t.Context(), ended, core.SearchOutcomeTimedOutForTest},
 		{"a deadline that passed before a read was sent", t.Context(), fmt.Errorf("read the search's words: %w", searchkit.ErrSearchDeadlinePassed), core.SearchOutcomeTimedOutForTest},
-		{"a read that ended after the search's client went", gone, ended, searchkit.SearchOutcomeCanceledForTest},
-		{"a read that failed", t.Context(), errors.New(`relation "messages" does not exist`), searchkit.SearchOutcomeFailedForTest},
+		{"a read that ended after the search's client went", gone, ended, core.SearchOutcomeCanceledForTest},
+		{"a read that failed", t.Context(), errors.New(`relation "messages" does not exist`), core.SearchOutcomeFailedForTest},
 	} {
 		if got := searchkit.SearchOutcomeOfForTest(row.ctx, row.err); got != row.want {
 			t.Errorf("%s: %s, want %s", row.name, got, row.want)
@@ -1347,7 +1347,7 @@ func TestFailedBM25ReadDoesNotRecordAStatement(t *testing.T) {
 	err := errors.New("candidate read failed")
 	searchkit.SearchStepClockFinishReadForTest(step, context.Background(), err, searchkit.SearchBM25NarrowForTest.String())
 	searchkit.SearchTraceEndStatementForTest(trace, context.Background(), err)
-	if len(searchkit.SearchTraceStepsForTest(trace)) != 1 || searchkit.SearchTraceStepsForTest(trace)[0].Name != "bm25_read" || searchkit.SearchTraceStepsForTest(trace)[0].Outcome != searchkit.SearchOutcomeFailedForTest || searchkit.SearchTraceStepsForTest(trace)[0].Path != "narrow" {
+	if len(searchkit.SearchTraceStepsForTest(trace)) != 1 || searchkit.SearchTraceStepsForTest(trace)[0].Name != "bm25_read" || searchkit.SearchTraceStepsForTest(trace)[0].Outcome != core.SearchOutcomeFailedForTest || searchkit.SearchTraceStepsForTest(trace)[0].Path != "narrow" {
 		t.Fatalf("steps after the failed candidate read: %+v; want only a failed bm25_read on the narrow path", searchkit.SearchTraceStepsForTest(trace))
 	}
 	t.Logf("control: failed BM25 read recorded no page statement")
@@ -1507,7 +1507,7 @@ func TestASearchRecordNamesTheReadAfterThePageThatFailed(t *testing.T) {
 			api.ServerDetachedForTest(served).Wait()
 			record := oneSearchRecord(t, database, "words = $1", row.words)
 			last := len(record.Steps) - 1
-			if record.Status != searchkit.SearchOutcomeFailedForTest || last < 0 || record.Steps[last].Name != row.step || record.Steps[last].Outcome != searchkit.SearchOutcomeFailedForTest {
+			if record.Status != core.SearchOutcomeFailedForTest || last < 0 || record.Steps[last].Name != row.step || record.Steps[last].Outcome != core.SearchOutcomeFailedForTest {
 				t.Fatalf("the search whose %s read failed records %s and the steps %+v, want failed, with that step last and failed", row.step, record.Status, record.Steps)
 			}
 			for _, step := range record.Steps[:last] {
@@ -1704,12 +1704,12 @@ func TestARouteSearchRecordsTheHandlersTimeAndStatus(t *testing.T) {
 		if failed.Code != http.StatusInternalServerError {
 			t.Fatalf("the search whose ask states failed answered %d %s, want 500", failed.Code, failed.Body.String())
 		}
-		record := requireRecord(t, "keeper", searchkit.SearchOutcomeFailed, http.StatusInternalServerError)
+		record := requireRecord(t, "keeper", core.SearchOutcomeFailed, http.StatusInternalServerError)
 		want := []string{searchkit.SearchStepKeysForTest, searchkit.SearchStepNumnodeForTest, "bm25_read", searchkit.SearchStepPageForTest, searchkit.SearchStepCountForTest, searchkit.SearchStepStatementForTest, searchkit.SearchStepPostMarksForTest}
 		if names := searchStepNames(record.Steps); !slices.Equal(names, want) {
 			t.Fatalf("the steps are %v, want %v", names, want)
 		}
-		if items := record.Steps[len(record.Steps)-1]; items.Outcome != searchkit.SearchOutcomeFailedForTest {
+		if items := record.Steps[len(record.Steps)-1]; items.Outcome != core.SearchOutcomeFailedForTest {
 			t.Errorf("the step of the page's items ended %s, want failed", items.Outcome)
 		}
 		kinds, ids := answeredAgain(t, "keeper", "pi-envoy/1.4.0 (route-ask-states-failed-again)")
@@ -1731,7 +1731,7 @@ func TestARouteSearchRecordsTheHandlersTimeAndStatus(t *testing.T) {
 		if failed.Code != http.StatusInternalServerError {
 			t.Fatalf("the search whose ask states failed as its client went away answered %d %s, want 500", failed.Code, failed.Body.String())
 		}
-		record := requireRecord(t, "roster", searchkit.SearchOutcomeCanceledForTest, http.StatusInternalServerError)
+		record := requireRecord(t, "roster", core.SearchOutcomeCanceledForTest, http.StatusInternalServerError)
 		kinds, ids := answeredAgain(t, "roster", "claude-envoy/1.4.0 (route-ask-states-client-gone-again)")
 		requireSearchRecordFields(t, "the search whose ask states failed as its client went away", record,
 			keywordRecord(agent, "roster", kinds, ids), before, after)
@@ -1766,7 +1766,7 @@ func TestARouteSearchRecordsTheHandlersTimeAndStatus(t *testing.T) {
 		apitest.AwaitAnswer(t, answered, "the search whose client went away")
 		after := time.Now()
 		release()
-		record := requireRecord(t, "lighthouse dawn", searchkit.SearchOutcomeCanceledForTest, accesslog.StatusClientClosed)
+		record := requireRecord(t, "lighthouse dawn", core.SearchOutcomeCanceledForTest, accesslog.StatusClientClosed)
 		requireSearchRecordFields(t, "the search whose client went away", record, keywordRecord(agent, "lighthouse dawn", nil, nil), before, after)
 	})
 
@@ -1786,7 +1786,7 @@ func TestARouteSearchRecordsTheHandlersTimeAndStatus(t *testing.T) {
 		if ended.Code != http.StatusServiceUnavailable || !strings.Contains(ended.Body.String(), "REQUEST_TIMEOUT") {
 			t.Fatalf("the search that the read deadline ended answered %d %s, want 503 REQUEST_TIMEOUT", ended.Code, ended.Body.String())
 		}
-		record := requireRecord(t, "lighthouse dusk", searchkit.SearchOutcomeCanceledForTest, http.StatusServiceUnavailable)
+		record := requireRecord(t, "lighthouse dusk", core.SearchOutcomeCanceledForTest, http.StatusServiceUnavailable)
 		requireSearchRecordFields(t, "the search that the read deadline ended", record, keywordRecord(agent, "lighthouse dusk", nil, nil), before, after)
 	})
 }
@@ -1833,7 +1833,7 @@ func TestAnAnswerersSearchStoresItsRecordWhenRunSearchReturns(t *testing.T) {
 	})
 	t.Run("a statement that failed", func(t *testing.T) {
 		renameMessages(t, database)
-		ask(t, "is the lighthouse broken?", "lighthouse broken", "claude-envoy/1.4.0 (answerer-statement-failed)", searchkit.SearchOutcomeFailedForTest)
+		ask(t, "is the lighthouse broken?", "lighthouse broken", "claude-envoy/1.4.0 (answerer-statement-failed)", core.SearchOutcomeFailedForTest)
 	})
 }
 

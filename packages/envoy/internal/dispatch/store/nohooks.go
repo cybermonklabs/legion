@@ -38,6 +38,8 @@ func observeViewedBatch(context.Context, string) ([]*pgx.QueuedQuery, func(pgx.B
 	return nil, func(results pgx.BatchResults) (pgx.BatchResults, error) { return results, nil }
 }
 
+func observedSteps(_ context.Context, steps BeforeCommit) BeforeCommit { return steps }
+
 type openHooks struct{}
 
 func (*openHooks) check(failed error) error { return failed }
@@ -74,6 +76,8 @@ func (*storeHooks) beforeRetirementCheck(context.Context, string) {}
 
 func (*storeHooks) afterRetirementDrop(context.Context, string) {}
 
+func (*storeHooks) beforeRetirementCommit(context.Context, string) {}
+
 func (*storeHooks) afterSearchIndexStatement(_ context.Context, _ string, failed error) error {
 	return failed
 }
@@ -91,3 +95,5 @@ func afterUndeclaredRule(context.Context, string, ownerrule.Rule) {}
 func sessionStepRows(_ context.Context, rows int) int { return rows }
 
 func afterSessionStep(context.Context, SessionTuplesState) error { return nil }
+
+func keepEntryBeforeDirectPosts(string, RowSecurityTable) {}
