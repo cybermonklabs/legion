@@ -385,12 +385,11 @@ Where the disk lacks entries of that list and the transcript there holds no word
 
 - When Dispatch shows an issue done, its task reconcile releases each task the issue's team holds, and so stops the process the task's launch runs.
   It keeps a retro's task.
-  It also keeps a task whose current attempt's launch the worker of an open production check ran (`record.LingerCheckWorkers`), until that check closes, so the checker stays live and messageable between looks.
-  It keeps a task whose current attempt's launch the agent of an open retro after the close ran (`record.LingerRetroAgents`), until that retro ends, because the retro still uses that session (workflow's `retroHoldsCheck` spares a check's worker so); it starts nothing again for that retro.
+  It also keeps a task whose current attempt's launch the agent of an open retro after the close ran (`record.LingerRetroAgents`), until that retro ends, because the retro still uses that session (workflow's close spares that agent in `keptRetroAgents`); it starts nothing again for that retro.
   A stop of the issue, a cancel of the task or a release under way still releases each of these.
-  When the checker's process ends while its check is open, Dispatch readies the launch of the check's current, unreported attempt again, and the reconcile starts it again, as it starts a retro after the close (`taskgraph.Decide`, `taskLaunchStands`); Dispatch readies no other task of a closed issue.
-  The check's close ends its worker with an `issue_close` row; the outbox then wakes the task reconcile of the issue whose task that worker holds, because nothing else reads a done issue again, and that reconcile releases the checker's task.
-  Each new decision logs one info line, `task release: …`, that names the tasks it released and the tasks it kept, each with why (`internal/daemon/task_close_checkers.go`).
+  It keeps no task for a production check: Dispatch's generated production task runs a merge's after-merge checks, and Dispatch holds a verified close until that task passes.
+  When a retro after the close ends and its agent works no other open retro, workflow ends that agent with an `issue_close` row (`stopIssueAfterRetro`); the outbox then wakes the task reconcile of the issue whose task that agent holds, because nothing else reads a done issue again, and that reconcile releases the task.
+  Each new decision logs one info line, `task release: …`, that names the tasks it released and the tasks it kept, each with why (`internal/daemon/task_closed_retro_workers.go`).
 
 - The retained phase workflow accepts worker requests through `handoff_complete` and `request_backward_move`.
   It refuses both where the worker's claim serves an earlier run of the issue, since that turn's step belongs to a run that is over.

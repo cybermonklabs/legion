@@ -47,16 +47,10 @@ type Slot struct {
 	LaunchReady bool
 	Cancelled   bool
 	Releasing   bool
-	// Checking says the slot's claim is the worker of an open production check of the issue. A closed
-	// issue keeps such a slot, as it keeps a retro's, until the check closes: the checking session stays
-	// live and reachable between looks after its issue closes. While the check is open, an own checking
-	// slot whose launch Dispatch readies starts again, as a retro after the close does; Dispatch readies it
-	// only for the check's current, unreported attempt.
-	Checking bool
 	// RetroWorker says the slot's claim is the agent of an open retro after the close of the issue. A closed
-	// issue keeps such a slot, and the process its launch runs, until that retro ends: the retro still uses the
-	// claim's session, as workflow's close spares the agent of each open retro (keptRetroAgents). Nothing starts
-	// the slot again for the retro.
+	// issue keeps such a slot, as it keeps a retro's, and the process its launch runs, until that retro ends:
+	// the retro still uses the claim's session, as workflow's close spares the agent of each open retro
+	// (keptRetroAgents). Nothing starts the slot again for the retro.
 	RetroWorker bool
 }
 
@@ -72,20 +66,18 @@ func Decide(issue Issue) []Action {
 		}
 		action := Action{Task: slot.Key, Attempt: slot.Attempt}
 		retroAfterClose := issue.Closed && slot.Role == "retro"
-		checkAfterClose := issue.Closed && slot.Checking
 		retroWorkerAfterClose := issue.Closed && slot.RetroWorker
-		if slot.Cancelled || slot.Releasing || issue.Stopped || issue.Closed && !retroAfterClose && !checkAfterClose && !retroWorkerAfterClose {
+		if slot.Cancelled || slot.Releasing || issue.Stopped || issue.Closed && !retroAfterClose && !retroWorkerAfterClose {
 			if own {
 				action.Kind = Release
 				actions = append(actions, action)
 			}
 			continue
 		}
-		launchable := issue.Runnable && issue.Admitted || retroAfterClose && own
-		if !launchable && !(checkAfterClose && own) {
+		if !(issue.Runnable && issue.Admitted || retroAfterClose && own) {
 			continue
 		}
-		if slot.Ready && launchable || own && slot.LaunchReady {
+		if slot.Ready || own && slot.LaunchReady {
 			action.Kind = Launch
 			actions = append(actions, action)
 		}

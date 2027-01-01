@@ -1130,23 +1130,8 @@ func dispatchIssueEventHint(project, subject, topic, key string, id int64, data 
 		hint.Revision, hint.Reload = 0, true
 		return hint, nil
 	}
-	return issueEventHint(hint, event)
-}
-
-// IssueEventHint answers the hint the issue worker gets for a stored Dispatch event of an issue that is
-// not a dependency notification, as taskIssueHint builds it from the notification of that event
-// (dispatchIssueEventHint without its dependency branch).
-func IssueEventHint(raw json.RawMessage) (IssueHint, error) {
-	var event dispatchEvent
-	if err := json.Unmarshal(raw, &event); err != nil {
-		return IssueHint{}, fmt.Errorf("read the Dispatch event: %w", err)
-	}
-	return issueEventHint(IssueHint{Issue: event.IssueKey, Revision: event.Seq, Event: event.ID, Kind: event.Type}, event)
-}
-
-func issueEventHint(hint IssueHint, event dispatchEvent) (IssueHint, error) {
 	if event.Type == "" || event.Seq <= 0 {
-		return IssueHint{}, fmt.Errorf("the Dispatch notification does not name an issue revision for %s", hint.Issue)
+		return IssueHint{}, fmt.Errorf("the Dispatch notification does not name an issue revision for %s", key)
 	}
 	switch event.Type {
 	case report.TaskChangedEvent, report.TaskGitHubReadinessChangedEvent, "check.state_changed", "issue.pull_request_attribution_changed", "pull_request.finalized":
@@ -1154,7 +1139,7 @@ func issueEventHint(hint IssueHint, event dispatchEvent) (IssueHint, error) {
 	case "issue.updated", "issue.closed":
 		payload, err := taskLifecyclePayloadOf(event)
 		if err != nil {
-			return IssueHint{}, fmt.Errorf("read the potential lifecycle change of %s: %w", hint.Issue, err)
+			return IssueHint{}, fmt.Errorf("read the potential lifecycle change of %s: %w", key, err)
 		}
 		hint.ParentChanged = slices.Contains(payload.Changed, "parent")
 		if event.Type == "issue.updated" {
