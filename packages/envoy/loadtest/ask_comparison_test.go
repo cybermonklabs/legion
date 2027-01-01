@@ -180,6 +180,9 @@ func (f *fakeAskComparisonDispatch) try(_ *http.Request, body map[string]any) fa
 		said["outcome"], said["reason"] = "not_made", "model"
 	case "not made":
 		said["outcome"], said["reason"] = "not_made", "search"
+	case "the embedder is late":
+		said["outcome"], said["reason"] = "not_made", "search"
+		return fakeAskComparisonAnswer{status: http.StatusOK, elapsedMs: fakeAskComparisonTryMs, tryMs: " dry_run=true embed_ms=2900", body: said}
 	}
 	return fakeAskComparisonAnswer{status: http.StatusOK, elapsedMs: fakeAskComparisonTryMs, tryMs: " dry_run=true embed_ms=600 search_ms=200 model_ms=2100", unlogged: act == "no line of its try", body: said}
 }
@@ -225,7 +228,7 @@ func (f *fakeAskComparisonDispatch) create(r *http.Request, body map[string]any)
 			comparison["outcome"] = "forced"
 		case "the model fails":
 			comparison["outcome"], comparison["reason"] = "not_made", "model"
-		case "not made":
+		case "not made", "the embedder is late":
 			comparison["outcome"], comparison["reason"] = "not_made", "search"
 		case "named too late":
 			comparison["outcome"], comparison["reason"] = "not_made", "time"
@@ -283,7 +286,7 @@ func movingClock(t *testing.T) *clocktest.Fake {
 func TestAskComparisonMeasuresABlockOfEachSide(t *testing.T) {
 	t.Parallel()
 	f := seedAskComparison(t)
-	head := startFakeAskComparisonDispatch(t, f, map[int]string{0: "repeat", 1: "repeat", 2: "the model fails", 3: "not made", 4: "named too late", 5: "waits for a connection"})
+	head := startFakeAskComparisonDispatch(t, f, map[int]string{0: "repeat", 1: "repeat", 2: "the model fails", 3: "not made", 4: "named too late", 5: "waits for a connection", 6: "the embedder is late"})
 	const creates = 12
 	got := f.runBlock(t, head, movingClock(t), askComparisonHead, creates)
 	if got.code != 0 {
@@ -332,8 +335,11 @@ func TestAskComparisonMeasuresABlockOfEachSide(t *testing.T) {
 	if !slices.Equal(b.CreateMs, all) || !slices.Equal(b.CreateAloneMs, alone) || !slices.Equal(b.TryMs, slices.Repeat([]int64{fakeAskComparisonTryMs}, creates)) || !slices.Equal(b.TryOwnMs, slices.Repeat([]int64{100}, creates)) || b.Unanswered != 0 || b.PoolWaits != 1 || b.NoRelatedCheck != 0 {
 		t.Errorf("the block holds creates %v, without the search %v, tries %v and %v of their own work, %d without an answer, %d that waited, %d with no related check", b.CreateMs, b.CreateAloneMs, b.TryMs, b.TryOwnMs, b.Unanswered, b.PoolWaits, b.NoRelatedCheck)
 	}
-	if b.Compared != creates || b.Named != 3 || b.Refusals != 2 || len(b.NotMade) != 3 || b.NotMade["model"] != 1 || b.NotMade["search"] != 1 || b.NotMade["time"] != 1 {
-		t.Errorf("the block holds %d compared, %d named, %d refusals, not made %v; want 12, 3, 2 and one each of model, search and time", b.Compared, b.Named, b.Refusals, b.NotMade)
+	if b.Compared != creates || b.Named != 3 || b.Refusals != 2 || len(b.NotMade) != 3 || b.NotMade["model"] != 1 || b.NotMade["search"] != 2 || b.NotMade["time"] != 1 {
+		t.Errorf("the block holds %d compared, %d named, %d refusals, not made %v; want 12, 3, 2, and one of model, two of search and one of time", b.Compared, b.Named, b.Refusals, b.NotMade)
+	}
+	if !slices.Equal(b.TrySearchMs, slices.Repeat([]int64{200}, creates-1)) || b.Unsearched != 1 {
+		t.Errorf("the block holds the searches %v and %d tries without one, want eleven of 200 ms and the one try whose embedder was late", b.TrySearchMs, b.Unsearched)
 	}
 
 	base := startFakeAskComparisonDispatch(t, f, nil)
@@ -649,6 +655,11 @@ func TestAskComparisonReportJudgesTheSides(t *testing.T) {
 		{"a named question that gave no refusal", allNeeds, func(b []askComparisonBlock) { b[head].Refusals-- }, 1, "refusals 39 of 40"},
 		{"a control that is quick at its median", allNeeds, func(b []askComparisonBlock) { setLast(b[control].CreateAloneMs, 60, 500) }, 1, "took 500 ms at p50, not over 500"},
 		{"a control that is quick at p95", allNeeds, func(b []askComparisonBlock) { setLast(b[control].CreateAloneMs, 100, 500) }, 1, "took 500 ms at p95, not over 500"},
+		{"no try that began a search", []string{"-judge"}, func(b []askComparisonBlock) {
+			atToday(b)
+			b[head].TrySearchMs, b[head+1].TrySearchMs = nil, nil
+		}, 1, "no try began a search"},
+		{"tries that began no search", nil, func(b []askComparisonBlock) { b[head].Unsearched, b[head+1].Unsearched = 2, 1 }, 0, "head: tries that began no search, which the times of the search leave out: 3.\n"},
 		{"blocks at two rates", nil, func(b []askComparisonBlock) { b[base].RatePerMinute = 18 }, 1, "does not compare with the first"},
 		{"a block given twice", nil, func(b []askComparisonBlock) { b[head+1].Pair = 1 }, 1, "block 1 of head is given twice"},
 		{"an overlap that nobody judges", nil, func(b []askComparisonBlock) { b[head].PoolWaits, b[base].PoolWaits = 4, 1 }, 0, "+3 creates that waited for a connection, +0 ms at the median of the create without its search."},

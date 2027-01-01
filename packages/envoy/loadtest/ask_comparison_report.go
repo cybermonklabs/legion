@@ -64,6 +64,7 @@ func sideOfAskComparison(blocks []askComparisonBlock) askComparisonSide {
 		side.TryModelMs = append(side.TryModelMs, block.TryModelMs...)
 		side.TryOwnMs = append(side.TryOwnMs, block.TryOwnMs...)
 		side.Unanswered += block.Unanswered
+		side.Unsearched += block.Unsearched
 		side.CreateMs = append(side.CreateMs, block.CreateMs...)
 		side.CreateAloneMs = append(side.CreateAloneMs, block.CreateAloneMs...)
 		if len(block.CreateAloneMs) > 0 {
@@ -140,6 +141,7 @@ func printAskComparisonSides(out io.Writer, sides []askComparisonSide) {
 			_, _ = fmt.Fprintf(&b, "; %s: %d", reason, s.NotMade[reason])
 		}
 		_, _ = fmt.Fprintf(&b, ".\n%s: tries that Dispatch did not answer within %s: %d", s.Side, askComparisonLimit, s.Unanswered)
+		_, _ = fmt.Fprintf(&b, ".\n%s: tries that began no search, which the times of the search leave out: %d", s.Side, s.Unsearched)
 		_, _ = fmt.Fprintf(&b, ".\n%s: refusals that came in time, of the verdicts that named a question: %s.\n", s.Side, shareOf(s.Refusals, s.Named))
 	}
 	_, _ = io.WriteString(out, b.String())
@@ -388,6 +390,9 @@ func judgeAskComparison(sides map[string]askComparisonSide, rate float64, margin
 	if rate == askComparisonShareRate {
 		if head.Named == 0 {
 			return nil, nil, errors.New("no verdict named a question, so the share of refusals that came in time is not known")
+		}
+		if len(head.TrySearchMs) == 0 {
+			return nil, nil, errors.New("no try began a search, so the time of a search is not known")
 		}
 		if took := nearestRank(head.TrySearchMs, 95); took > askComparisonSearchP95Ms {
 			outside = append(outside, fmt.Sprintf("the search of a try took %d ms at p95, over %d", took, askComparisonSearchP95Ms))

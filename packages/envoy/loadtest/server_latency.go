@@ -44,6 +44,7 @@ type requestLine struct {
 	path      string
 	dryRun    bool
 	embedMs   int64
+	searched  bool
 	searchMs  int64
 	modelMs   int64
 }
@@ -128,6 +129,7 @@ func parseRequestLine(line string) (requestLine, error) {
 		case "embed_ms":
 			r.embedMs, err = strconv.ParseInt(value, 10, 64)
 		case "search_ms":
+			r.searched = true
 			r.searchMs, err = strconv.ParseInt(value, 10, 64)
 		case "model_ms":
 			r.modelMs, err = strconv.ParseInt(value, 10, 64)

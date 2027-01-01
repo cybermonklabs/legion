@@ -244,6 +244,7 @@ type askComparisonCosts struct {
 	TryModelMs     []int64        `json:"try_model_ms,omitempty"`
 	TryOwnMs       []int64        `json:"try_own_ms,omitempty"`
 	Unanswered     int            `json:"tries_without_an_answer,omitempty"`
+	Unsearched     int            `json:"tries_without_a_search,omitempty"`
 	CreateMs       []int64        `json:"create_ms"`
 	CreateAloneMs  []int64        `json:"create_without_search_ms"`
 	PoolWaits      int            `json:"creates_that_waited_for_a_connection"`
@@ -569,7 +570,11 @@ func (r *askComparisonRun) costs(ctx context.Context, questions []askComparisonQ
 	for _, line := range lines.tries {
 		costs.TryMs = append(costs.TryMs, line.elapsedMs)
 		costs.TryEmbedMs = append(costs.TryEmbedMs, line.embedMs)
-		costs.TrySearchMs = append(costs.TrySearchMs, line.searchMs)
+		if line.searched {
+			costs.TrySearchMs = append(costs.TrySearchMs, line.searchMs)
+		} else {
+			costs.Unsearched++
+		}
 		costs.TryModelMs = append(costs.TryModelMs, line.modelMs)
 		costs.TryOwnMs = append(costs.TryOwnMs, max(line.elapsedMs-line.embedMs-line.searchMs-line.modelMs, 0))
 	}
