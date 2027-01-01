@@ -101,32 +101,25 @@ class DroppedRequiredTest(RequiredFixture):
                 self.assertIn(f'//{store}:own_test', labels)
 
     def test_a_change_of_a_declaration_selects_the_test_of_another_package_that_reads_it(self):
-        client = 'packages/envoy-client'
-        pmdoc, refs, toolspec = (f'packages/envoy/internal/dispatch/{name}' for name in ('pmdoc', 'refs', 'toolspec'))
-        rules = {toolspec: [['sh_test', 'toolspec_test', []]], client: [['sh_test', 'bun_test_dispatch', []]],
-                 pmdoc: [['sh_test', 'link_kinds_test', []]], refs: [['sh_test', 'refs_decision_links_test', []]]}
-        cases = (
-            (f'{toolspec}:toolspec_test', 'dispatch_tool_dispatch_pin_generated.go', f'{client}:bun_test_dispatch', True),
-            (f'{toolspec}:toolspec_test', 'dispatch_tools.go', f'{client}:bun_test_dispatch', False),
-            (f'{pmdoc}:link_kinds_test', 'schema/blocks.json', f'{refs}:refs_decision_links_test', True),
-            (f'{pmdoc}:link_kinds_test', 'render.go', f'{refs}:refs_decision_links_test', False),
-        )
+        client, toolspec = 'packages/envoy-client', 'packages/envoy/internal/dispatch/toolspec'
+        rules = {toolspec: [['sh_test', 'toolspec_test', []]], client: [['sh_test', 'bun_test_dispatch', []]]}
+        cases = (('dispatch_tool_dispatch_pin_generated.go', True), ('dispatch_tools.go', False))
         for package in rules:
             self.write(package + '/BUILD.bazel')
         self.query_bazel(rules)
         self.base = self.commit()
         heads = []
-        for own, path, *_ in cases:
+        for path, _ in cases:
             self.git('checkout', '-q', '--detach', self.base)
-            self.write(f"{own.partition(':')[0]}/{path}", 'changed')
+            self.write(f'{toolspec}/{path}', 'changed')
             heads.append(self.commit())
         self.comparison('')
-        for (own, path, reads, selected), head in zip(cases, heads):
+        for (path, selected), head in zip(cases, heads):
             with self.subTest(path=path):
                 self.git('checkout', '-q', '--detach', head)
                 labels = self.select(head).stdout.splitlines()
-                self.assertIn('//' + own, labels)
-                self.assertEqual(selected, '//' + reads in labels)
+                self.assertIn(f'//{toolspec}:toolspec_test', labels)
+                self.assertEqual(selected, f'//{client}:bun_test_dispatch' in labels)
 
     def test_a_change_of_envoys_go_files_selects_the_tests_that_read_the_whole_module(self):
         envoy = 'packages/envoy'

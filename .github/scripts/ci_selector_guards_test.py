@@ -616,9 +616,9 @@ class RequiredTest(RequiredFixture):
     def test_a_change_of_the_statements_selects_the_tests_that_compare_them(self):
         related = runpy.run_path(str(SCRIPT))['related_targets']
         dispatch = 'packages/envoy/internal/dispatch'
-        names = {f'//{dispatch}/blockwire:blockwire_test', f'//{dispatch}/pmdoc:link_kinds_test',
-                 f'//{dispatch}/refs:refs_decision_links_test', f'//{dispatch}/store:store_table_classes_test',
-                 f'//{dispatch}/store/storetest:storetest_kinds_test', f'//{dispatch}/toolspec:toolspec_test'}
+        names = {f'//{dispatch}/blockwire:blockwire_test', f'//{dispatch}/graphstore:graphstore_kinds_test',
+                 f'//{dispatch}/store:store_table_classes_test', f'//{dispatch}/store/storetest:storetest_kinds_test',
+                 f'//{dispatch}/toolspec:toolspec_test'}
         definitions = {label[2:].partition(':')[0]: '100644' for label in names}
         for package, expected in (
             ('statements', names), ('statements/kindstest', names), ('statements-old', set()), ('store', set()), ('toolspec', set()),

@@ -199,14 +199,11 @@ API_DOCUMENT_READERS = {
 STATEMENTS = DISPATCH + '/statements'
 STATEMENT_TESTS = {
     DISPATCH + '/blockwire': {'blockwire_test'},
-    DISPATCH + '/pmdoc': {'link_kinds_test'},
-    DISPATCH + '/refs': {'refs_decision_links_test'},
+    DISPATCH + '/graphstore': {'graphstore_kinds_test'},
     DISPATCH + '/store': {'store_table_classes_test'},
     DISPATCH + '/store/storetest': {'storetest_kinds_test'},
     DISPATCH + '/toolspec': {'toolspec_test'},
 }
-BLOCK_SCHEMA = re.compile(DISPATCH + '/pmdoc/schema/.+')
-BLOCK_SCHEMA_TESTS = {DISPATCH + '/refs': {'refs_decision_links_test'}}
 COMMAND = re.compile(DISPATCH + r'/toolspec/dispatch_tool_.+_generated\.go')
 COMMAND_TESTS = {'packages/envoy-client': {'bun_test_dispatch'}}
 MIGRATION = re.compile(DISPATCH + '/store/migrations/.+')
@@ -223,8 +220,8 @@ MODULE_READERS = {
 # scripts/e2e has no BUILD file of its own, and the type check one package below compiles its files.
 E2E_PROGRAM = re.compile(r'scripts/e2e/[^/]+\.ts')
 E2E_PROGRAM_READERS = {'scripts/e2e/lib': TYPECHECK}
-PATH_READERS = {API_DOCUMENT: API_DOCUMENT_READERS, BLOCK_SCHEMA: BLOCK_SCHEMA_TESTS, COMMAND: COMMAND_TESTS,
-                MIGRATION: MIGRATION_READERS, E2E_PROGRAM: E2E_PROGRAM_READERS}
+PATH_READERS = {API_DOCUMENT: API_DOCUMENT_READERS, COMMAND: COMMAND_TESTS, MIGRATION: MIGRATION_READERS,
+                E2E_PROGRAM: E2E_PROGRAM_READERS}
 PATH_READERS[re.compile(ENVOY + r'/.+\.go')] = MODULE_READERS
 PATH_READERS[re.compile(MIGRATION.pattern + r'\.sql')] = CHANNEL_READERS
 # What the server's operations are declared in, and the versions of the modules that render them.

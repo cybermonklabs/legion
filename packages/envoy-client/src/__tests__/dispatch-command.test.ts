@@ -453,7 +453,7 @@ describe("the dispatch command surface", () => {
       return problems;
     };
     const commands = new Map<string, Pick<Entry, "until">>([
-      ...dispatchToolSpecs.map((spec) => [commandName(spec.name), spec] as const),
+      ...dispatchToolSpecs.map((spec: DispatchToolSpec) => [commandName(spec.name), spec] as const),
       ...COMMANDS_OUTSIDE_THE_SPECS.map((command) => [command.name, command] as const),
     ]);
     expect([...commands.keys()]).toEqual(expect.arrayContaining(beforeTheRule));
