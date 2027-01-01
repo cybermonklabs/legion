@@ -223,3 +223,29 @@ func TestAPlanRefusesAnAcceptanceThatWaitsForTheMergeItChecksByFullReferences(t 
 		})
 	}
 }
+
+// The join's recorded inputs make its merge wait for accept, which needs up, and up needs the merge
+// of second. The review of second, which the plan makes a check of second's merge, needs down, and
+// down needs the join's merge. The cycle needs the recorded wait and the planned one, so the plan
+// alone passes, and the plan with the join's recorded check is refused.
+func TestARecordedMergeWaitAndAPlannedOneMakeOneCycle(t *testing.T) {
+	t.Parallel()
+	accept := mergePlanTask("accept", RoleAcceptance, nil, []string{"up"})
+	tasks := []PlanTask{
+		mergePlanTask("api", "implementer", new(false), nil),
+		mergePlanTask("join", "joiner", new(true), []string{"api"}),
+		mergePlanTask("second", "implementer", new(true), nil),
+		mergePlanTask("second-review", "reviewer", nil, []string{"down"}, "second"),
+		mergePlanTask("down", "implementer", new(false), []string{"join"}),
+		mergePlanTask("up", "implementer", new(false), []string{"second"}),
+		accept,
+	}
+	if err := validateTaskMergeWaits("LEG-1", tasks, nil); err != nil {
+		t.Fatalf("the plan alone = %v, want no refusal", err)
+	}
+	const cycle = "cycle of task dependencies through merge delivery: second-review (ready) needs down (ready) needs " +
+		"join (delivered) needs accept (ready) needs up (ready) needs second (delivered) needs second-review (ready)"
+	if err := validateTaskMergeWaits("LEG-1", tasks, map[string][]PlanTask{"join": {accept}}); err == nil || !strings.Contains(err.Error(), cycle) {
+		t.Fatalf("the plan with the join's recorded check = %v, want a refusal naming %q", err, cycle)
+	}
+}

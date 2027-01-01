@@ -261,8 +261,8 @@ func (w *TaskWorkflow) applyNextChangeHold() {
 // A task that merges on its own finishes at its delivery, which DeliveryReady also gives work with no
 // changes, and a delegated task at its child's verified close (R10).
 // It also returns the next-change tasks that run while the change is held: the checks that an
-// undelivered current merge waits for, with their next-change inputs, since that merge cannot finish
-// before them.
+// undelivered current merge waits for, planned or asked for by the work that its result holds, with
+// their next-change inputs, since that merge cannot finish before them.
 func (w *TaskWorkflow) currentChangeUnfinished() (bool, map[string]bool) {
 	next, open := make(map[string]bool), make(map[string]bool)
 	for i := range w.Tasks {
@@ -287,7 +287,7 @@ func (w *TaskWorkflow) currentChangeUnfinished() (bool, map[string]bool) {
 		}
 	}
 	held := false
-	var merging []PlanTask
+	var checks []PlanTask
 	for i := range w.Tasks {
 		slot := &w.Tasks[i]
 		if slot.Cancelled || slot.ClosedAt != nil && slot.Attempt == "" || next[slot.Key] {
@@ -310,7 +310,7 @@ func (w *TaskWorkflow) currentChangeUnfinished() (bool, map[string]bool) {
 		case a == nil || !a.PassStands:
 			held = true
 		case w.SeparatelyMerges(*task):
-			held, merging = true, append(merging, *task)
+			held, checks = true, slices.Concat(checks, w.MergePlanChecks(*task), w.recordedMergeChecks(*task, a))
 		}
 	}
 	if !held {
@@ -326,10 +326,8 @@ func (w *TaskWorkflow) currentChangeUnfinished() (bool, map[string]bool) {
 			}
 		}
 	}
-	for _, task := range merging {
-		for _, check := range w.MergePlanChecks(task) {
-			add(check)
-		}
+	for _, check := range checks {
+		add(check)
 	}
 	return true, early
 }

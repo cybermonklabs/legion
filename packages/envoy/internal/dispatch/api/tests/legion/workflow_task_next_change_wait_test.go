@@ -95,6 +95,78 @@ func TestTheNextChangeDoesNotStartWhileACurrentTaskIsUnfinished(t *testing.T) {
 	}
 }
 
+// R22 beside a standing join: api, runner, the review of each, the join of both and the review of the
+// join passed, and the join has not merged. shipped, which merges by itself, merged, and a review of
+// it then failed, which records a defect. A plan version drops runner from the join and adds x, which
+// fixes the defect, and accept, which needs runner's review and x. The join's result still holds
+// runner's work, so the gate holds the join's merge for accept, and accept waits for x. x is ready
+// while the change is held, as the input of a check that an undelivered current merge waits for;
+// held, x would wait for the join's merge and the join's merge for x. Control: the same version after
+// a join that never held runner's work; the gate asks for no accept, and x waits for the join's merge.
+func TestAFixThatACheckOfAStandingJoinsRecordedWorkNeedsStartsBeforeTheJoinMerges(t *testing.T) {
+	t.Parallel()
+	for _, edge := range []string{"attests", "needs"} {
+		for _, held := range []bool{true, false} {
+			name := edge + "_join_held_runner"
+			if !held {
+				name = edge + "_control_join_never_held_runner"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				plan := func(inputs ...string) []map[string]any {
+					return []map[string]any{
+						{"id": "api", "role": "implementer", "merges": false},
+						{"id": "runner", "role": "implementer", "merges": false},
+						{"id": "api-review", "role": "reviewer", "attests": []string{"api"}},
+						{"id": "runner-review", "role": "reviewer", "attests": []string{"runner"}},
+						{"id": "join", "role": "joiner", "merges": true, edge: inputs},
+						{"id": "join-review", "role": "reviewer", "attests": []string{"join"}},
+						{"id": "shipped", "role": "implementer", "merges": true},
+						{"id": "shipped-review", "role": "reviewer", "attests": []string{"shipped"}},
+					}
+				}
+				first := plan("api")
+				if held {
+					first = plan("api", "runner")
+				}
+				f := joinedInputFixture(t, first...)
+				holdInputPull(t, f, apiPull)
+				shipped := nextChangeWork{head: apitest.LifecycleNextHead, merge: strings.Repeat("e", 40), pull: apiPull + 1}
+				openNextChangePulls(t, f, shipped)
+				passJoinedInputTasks(t, f, "api", "runner", "api-review", "runner-review", "join", "join-review")
+				work, workBinding, worker := shipped.launch(t, f, "shipped", "session-shipped")
+				f.ReportFor(t, work, workBinding, worker, shipped.published("shipped is ready"))
+				review, reviewBinding, reviewer := shipped.launch(t, f, "shipped-review", "session-shipped-review")
+				shipped.merged(t, f)
+				failure := f.ReportFor(t, review, reviewBinding, reviewer, report.Facts{Summary: "shipped's merged work has a defect", Verdict: "fail",
+					Commit: shipped.head, Body: "{}", FailedTasks: []string{"shipped"}})
+				defect := report.TaskDefect{Attempt: work, Receipt: failure.ID}
+				recorded := f.Workflow(t)
+				join := apitest.TaskAttemptIn(t, recorded, apitest.TaskSlotIn(t, recorded, "join").Attempt)
+				if !apitest.TaskAttemptIn(t, recorded, work).Delivered || !slices.Contains(recorded.Defects, defect) || !join.PassStands || join.Delivered {
+					t.Fatalf("UNKNOWN: setup wants shipped merged with defect %+v and the join's pass standing and not merged: defects %+v, join %+v",
+						defect, recorded.Defects, join)
+				}
+				f.SetPlan(t, append(plan("api"), map[string]any{"id": "x", "role": "reviewer", "fixes_defect": defect.Receipt},
+					map[string]any{"id": "accept", "role": "acceptance", "needs": []string{"runner-review", "x"}})...)
+				if passed := joinAcceptancePassed(t, f, "after the version"); passed == held {
+					t.Fatalf("after the version, the gate says that accept passed %t; want %t, since the join held runner's work %t and accept has not started",
+						passed, !held, held)
+				}
+				x := apitest.TaskSlotIn(t, f.Workflow(t), "x")
+				t.Logf("after the version: x ready %t, launch-ready %t, attempt %q", x.Ready, x.LaunchReady, x.Attempt)
+				if held && !x.Ready {
+					t.Errorf("x is not ready while the join's merge waits for accept, which needs x: %+v; want x to start before the join merges", x)
+				}
+				if !held && (x.Ready || x.LaunchReady || x.Attempt != "") {
+					t.Errorf("control: x is ready %t, launch-ready %t, attempt %q while the standing join is unfinished and its merge waits for no accept; want it held (R22)",
+						x.Ready, x.LaunchReady, x.Attempt)
+				}
+			})
+		}
+	}
+}
+
 // R22: the next change after a failed check waits for every current task, and the running one goes
 // on to its own merge. p and q are independent and each merges by itself. p merges while q's
 // implementer runs, and the check of p's tester then fails at p's head, so Dispatch records a defect

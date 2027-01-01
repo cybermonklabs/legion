@@ -291,7 +291,7 @@ func validateTaskPlan(issue string, tasks []PlanTask) error {
 			return err
 		}
 	}
-	return validateTaskMergeWaits(issue, tasks)
+	return validateTaskMergeWaits(issue, tasks, nil)
 }
 
 // ValidateArchitectPlanAttestations checks new selections made under a held plan attempt.
@@ -436,7 +436,35 @@ func (w *TaskWorkflow) needsTaskDelivery(task, input PlanTask) bool {
 	return !task.Checking() && !task.Joins() && w.SeparatelyMerges(input)
 }
 
-func validateTaskMergeWaits(issue string, tasks []PlanTask) error {
+// ValidateRecordedMergeWaits refuses the selected plan of w, a workflow read after the plan was
+// written, when the gate would hold a merge for a check that waits for that merge. For the result of
+// a task that merges separately, whose pass stands and which has not merged, the gate asks for the
+// checks of the work that the result's recorded inputs hold (MergeEvidence). A plan version can drop
+// that work from the task's inputs, so the plan's own graph does not show those waits.
+func (w *TaskWorkflow) ValidateRecordedMergeWaits() error {
+	recorded := make(map[string][]PlanTask)
+	for _, task := range w.Plan.Tasks {
+		if !w.SeparatelyMerges(task) {
+			continue
+		}
+		result := w.TaskResultAttempt(w.Slot(task.TaskKey()))
+		if result == nil || !result.PassStands || result.Delivered {
+			continue
+		}
+		if checks := w.recordedMergeChecks(task, result); len(checks) != 0 {
+			recorded[task.ID] = checks
+		}
+	}
+	if len(recorded) == 0 {
+		return nil
+	}
+	if err := validateTaskMergeWaits(w.Plan.Issue, w.Plan.Tasks, recorded); err != nil {
+		return fmt.Errorf("%w. A task result that has not merged waits also for the checks of the work that its recorded inputs hold", err)
+	}
+	return nil
+}
+
+func validateTaskMergeWaits(issue string, tasks []PlanTask, recorded map[string][]PlanTask) error {
 	workflow := TaskWorkflow{Plan: &Plan{Issue: issue, Tasks: tasks}}
 	graph := make(map[taskWait][]taskWait, len(tasks))
 	for _, task := range tasks {
@@ -451,7 +479,7 @@ func validateTaskMergeWaits(issue string, tasks []PlanTask) error {
 			delivered := taskWait{id: task.ID, delivered: true}
 			_, checks := mergePlanTasks(workflow.Plan, task)
 			graph[delivered] = append(graph[delivered], ready)
-			for _, check := range checks {
+			for _, check := range slices.Concat(checks, recorded[task.ID]) {
 				graph[delivered] = append(graph[delivered], taskWait{id: check.ID})
 			}
 		}

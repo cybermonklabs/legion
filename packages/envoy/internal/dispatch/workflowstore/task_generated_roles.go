@@ -411,6 +411,18 @@ func (w *TaskWorkflow) MergeContributors(source *TaskAttempt) map[string]*TaskAt
 	return contributors
 }
 
+func (w *TaskWorkflow) contributedTasks(contributors map[string]*TaskAttempt) map[string]bool {
+	contributed := make(map[string]bool, len(contributors))
+	for _, task := range w.Plan.Tasks {
+		contributed[task.ID] = contributors[task.TaskKey()] != nil
+	}
+	return contributed
+}
+
+func (w *TaskWorkflow) recordedMergeChecks(task PlanTask, result *TaskAttempt) []PlanTask {
+	return mergeChecks(w.Plan, task.ID, w.contributedTasks(w.MergeContributors(result)))
+}
+
 func (w *TaskWorkflow) NeedsJoinedCarry(source *TaskAttempt, pull *TaskPull) bool {
 	if source.Report != nil && w.HasJoinedApproval(pull, source.Report.ID) && !slices.Contains(w.pullFacts(pull).carriedReceipts, source.Report.ID) {
 		return true
@@ -520,30 +532,37 @@ func mergePlanTasks(plan *Plan, source PlanTask) ([]PlanTask, []PlanTask) {
 	included := make(map[string]bool)
 	var add func(PlanTask)
 	add = func(task PlanTask) {
-		if included[task.ID] {
+		if included[task.ID] || task.ID != source.ID && task.ChildIssue != "" {
 			return
 		}
 		included[task.ID] = true
 		for _, input := range plan.sameIssueNeeds(task) {
-			if input.ChildIssue == "" && !workflow.SeparatelyMerges(input) {
+			if !workflow.SeparatelyMerges(input) {
 				add(input)
 			}
 		}
 		if task.ProducesWork() {
 			for _, id := range task.Attests {
-				if input, ok := byID[id]; ok && input.ChildIssue == "" && input.ProducesWork() && !workflow.SeparatelyMerges(input) {
+				if input, ok := byID[id]; ok && input.ProducesWork() && !workflow.SeparatelyMerges(input) {
 					add(input)
 				}
 			}
 		}
 	}
 	add(source)
-	var contributions, checks []PlanTask
+	var contributions []PlanTask
 	for _, task := range plan.Tasks {
 		if included[task.ID] {
 			contributions = append(contributions, task)
 		}
-		if task.ID == source.ID || !task.Checking() {
+	}
+	return contributions, mergeChecks(plan, source.ID, included)
+}
+
+func mergeChecks(plan *Plan, source string, included map[string]bool) []PlanTask {
+	var checks []PlanTask
+	for _, task := range plan.Tasks {
+		if task.ID == source || !task.Checking() {
 			continue
 		}
 		if slices.ContainsFunc(task.Attests, func(id string) bool { return included[id] }) ||
@@ -551,7 +570,7 @@ func mergePlanTasks(plan *Plan, source PlanTask) ([]PlanTask, []PlanTask) {
 			checks = append(checks, task)
 		}
 	}
-	return contributions, checks
+	return checks
 }
 
 func acceptanceNeedsMerge(plan *Plan, acceptance PlanTask, included map[string]bool) bool {
