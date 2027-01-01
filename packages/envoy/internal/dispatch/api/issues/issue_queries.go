@@ -1150,7 +1150,29 @@ func (s *Server) ReadIssueParts(ctx context.Context, who model.Actor, key string
 			return IssueRead{}, err
 		}
 	}
-	if err := asof.SendBatchWithPreparedCut(ctx, s.Deps.Store.Pool, first, childrenQuery).Close(); err != nil {
+	if probe, ok := ctx.Value(issueReadPreparedProbeKey{}).(*IssueReadPreparedProbe); ok {
+		first.Queue(`select pg_backend_pid(), current_setting('plan_cache_mode'), coalesce(current_setting('dispatch.prepared_cut', true), '')`).QueryRow(func(row pgx.Row) error {
+			return row.Scan(&probe.PID, &probe.Mode, &probe.Cut)
+		})
+		first.Queue(`select name, statement, generic_plans, custom_plans from pg_prepared_statements where strpos(statement, $1) > 0`, issueReadPreparedProbeExpr).Query(func(rows pgx.Rows) error {
+			for rows.Next() {
+				var plan IssueReadPreparedUse
+				if err := rows.Scan(&plan.Name, &plan.SQL, &plan.Generic, &plan.Custom); err != nil {
+					return err
+				}
+				probe.Plans = append(probe.Plans, plan)
+			}
+			return rows.Err()
+		})
+	}
+	if ctx.Value(issueReadPlanningBaselineProbe{}) != nil {
+		childrenQuery = nil
+	}
+	firstCtx := ctx
+	if addTrace, ok := ctx.Value(IssueReadFirstBatchTraceKey{}).(func(context.Context) context.Context); ok {
+		firstCtx = addTrace(ctx)
+	}
+	if err := asof.SendBatchWithPreparedCut(firstCtx, s.Deps.Store.Pool, first, childrenQuery).Close(); err != nil {
 		return IssueRead{}, err
 	}
 	if missing {
@@ -1724,4 +1746,30 @@ type IssuePullRequest struct {
 type IssueOpenAsk struct {
 	displaymodel.ShapedAsk
 	LastReply *model.AskLastReply `json:"last_reply"`
+}
+
+type issueReadPlanningBaselineProbe struct{}
+type IssueReadFirstBatchTraceKey struct{}
+
+func WithIssueReadPlanningBaselineProbe(ctx context.Context) context.Context {
+	return context.WithValue(ctx, issueReadPlanningBaselineProbe{}, struct{}{})
+}
+
+const issueReadPreparedProbeExpr = `current_setting('dispatch.prepared_cut')::timestamptz`
+
+type issueReadPreparedProbeKey struct{}
+
+type IssueReadPreparedProbe struct {
+	PID       int32
+	Mode, Cut string
+	Plans     []IssueReadPreparedUse
+}
+
+type IssueReadPreparedUse struct {
+	Name, SQL       string
+	Generic, Custom int64
+}
+
+func WithIssueReadPreparedProbe(ctx context.Context, probe *IssueReadPreparedProbe) context.Context {
+	return context.WithValue(ctx, issueReadPreparedProbeKey{}, probe)
 }
