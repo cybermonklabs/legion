@@ -690,3 +690,96 @@ func ConnClosed(tx pgx.Tx) bool {
 	conn := pgxConnOf(tx)
 	return conn != nil && conn.IsClosed()
 }
+
+const literalReadPlansKey = "dispatch.store.literalReadPlans"
+const literalReadPlanLimit = 32
+
+type literalReadPlans struct {
+	cut         string
+	seenCut     string
+	seenRequest *byte
+	names       map[string]string
+	dirty       bool
+}
+
+// QueryWithLiteralReadPlan can retain a read-only statement after repeated use of its literal cut.
+// The connection keeps a separate, bounded set of names for these plans, so unique cuts cannot
+// evict the ordinary prepared statements. A request's two batches do not count as two requests.
+func QueryWithLiteralReadPlan(ctx context.Context, tx pgx.Tx, request *byte, cut, sql string, args ...any) (pgx.Rows, error) {
+	t, ok := tx.(*classedTx)
+	if !ok || !t.state.readOnly || request == nil || statementClasses.of(sql).class != Read {
+		return tx.Query(ctx, sql, args...)
+	}
+	sent, err := t.record(ctx, sql, args)
+	if err != nil {
+		return failedRows(err), err
+	}
+	defer sent()
+	conn := t.inner.Conn()
+	custom := conn.PgConn().CustomData()
+	plans, _ := custom[literalReadPlansKey].(*literalReadPlans)
+	if plans == nil {
+		plans = &literalReadPlans{}
+		custom[literalReadPlansKey] = plans
+	}
+	name, err := plans.keep(ctx, conn, request, cut, sql)
+	if err != nil {
+		return failedRows(err), err
+	}
+	if name != "" {
+		args = append([]any{literalReadName(name)}, args...)
+	}
+	rows, err := t.inner.Query(ctx, sql, args...)
+	return refusingRows(rows), err
+}
+
+type literalReadName string
+
+func (name literalReadName) RewriteQuery(_ context.Context, _ *pgx.Conn, _ string, args []any) (string, []any, error) {
+	return string(name), args, nil
+}
+
+func (p *literalReadPlans) keep(ctx context.Context, conn *pgx.Conn, request *byte, cut, sql string) (string, error) {
+	if p.dirty || p.cut != cut {
+		repeated := p.seenCut == cut && p.seenRequest != request
+		p.seenCut, p.seenRequest = cut, request
+		if !repeated && !p.dirty {
+			return "", nil
+		}
+		for text, name := range p.names {
+			if err := conn.Deallocate(ctx, name); err != nil {
+				p.dirty = true
+				return "", err
+			}
+			delete(p.names, text)
+		}
+		p.dirty, p.cut = false, ""
+		if !repeated {
+			return "", nil
+		}
+		p.cut = cut
+		p.names = make(map[string]string)
+	}
+	name := p.names[sql]
+	if name == "" {
+		if len(p.names) >= literalReadPlanLimit {
+			return "", nil
+		}
+		name = "dispatch_literal_read_" + strconv.Itoa(len(p.names))
+	}
+	if _, err := conn.Prepare(ctx, name, sql); err != nil {
+		p.dirty = true
+		return "", err
+	}
+	p.names[sql] = name
+	return name, nil
+}
+
+// InvalidateLiteralReadPlans clears a failed historical read's retained plans before their next use.
+func InvalidateLiteralReadPlans(tx pgx.Tx) {
+	if t, ok := tx.(*classedTx); ok {
+		if p, ok := t.inner.Conn().PgConn().CustomData()[literalReadPlansKey].(*literalReadPlans); ok {
+			p.dirty = true
+		}
+	}
+}
