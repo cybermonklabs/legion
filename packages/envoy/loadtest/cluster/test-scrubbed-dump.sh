@@ -134,6 +134,8 @@ scrubbed_order_checks() {
     fail "$what: the clone's second run is not one at multiple 1 of the copy $id on the clone's address, into a directory of its own: $(grep -A12 '^prepare-m1-multiply ' "$starts")"
   grep -A12 '^prepare-m1-fills ' "$starts" | grep -qE -- "^/work/loadgen copy-fills .* -copy-id $id -out /work/copy-m1( sh)?$" || fail "$what: the clone's search fill is not of the copy $id: $(grep -A12 '^prepare-m1-fills ' "$starts")"
   grep -A12 '^prepare-m1-word-scores ' "$starts" | grep -qE -- "^/work/loadgen copy-fills .* -copy-id $id -out /work/copy-m1 -check-word-scores( sh)?$" || fail "$what: the words of the clone's keyword indexes are not checked, or not of the copy $id: $(grep -A12 '^prepare-m1-word-scores ' "$starts")"
+  [ "$(grep -cE 'prepare: keyword-index-start.sql \(row-reach(-m1)?\), the order of the rows in the new indexes: search_items: 900 blocks\. .*: no; search_items_bm25 no sign; ERROR: canceling statement due to statement timeout$' "$tmp/out")" = 2 ] ||
+    fail "$what: prepare does not report the order of the rows on the copy and on the clone: $(grep -F keyword-index-start "$tmp/out")"
   [ "$(sed -n '/- name: DSN_HOST/{n;s/.*value: "\(.*\)"/\1/p}' "$fake/row-reach-m1.yaml")" = 10.9.8.11 ] || fail "$what: the clone's row-reach.sql did not read the clone"
   grep -A12 '^copy-multiply ' "$starts" | grep -qE -- "^/work/loadgen copy .* -multiple 10 -max-multiple 490 -private-projects none -out /work/copy -copy-id $id -public-projects /work/public-projects.json -title-check-accept comments\.body( sh)?$" ||
     fail "$what: the main copy's second run is not one at multiple 10 of the copy $id: $(grep -A12 '^copy-multiply ' "$starts")"

@@ -143,8 +143,8 @@ CMD=prepare RUN_DIR=$1 RESTORE_POD="" word=$2
 mkdir -p "$RUN_DIR/logs"
 sql_pod_up() { :; }
 restore_delete() { :; }
-kube() { cp -- "$2" "$RUN_DIR/row-reach.sql"; }
-sql_pod_psql() { psql -X -v ON_ERROR_STOP=1 -At -f "$RUN_DIR/row-reach.sql"; }
+kube() { cp -- "$2" "$RUN_DIR/${3##*/}"; }
+sql_pod_psql() { shift 2; psql -X -v ON_ERROR_STOP=1 -At "${@/#\/work\//$RUN_DIR/}"; }
 sleep() {
   psql -X -q -v ON_ERROR_STOP=1 -c "set lock_timeout = '5s'" -c "update public.search_items set text = replace(text, ' $word', '')" -c 'vacuum full public.search_items'
 }
@@ -159,6 +159,10 @@ repair_wait $(($(now) + 3600)) "row-reach.sql, on the large copy" prepare_row_re
 	const lost = "row-reach.sql, on the large copy, search_items_bm25 LOST ROWS 1; search_items_bm25_issue LOST ROWS 1"
 	if want := []string{"PREPARE WAITS FOR A REPAIR: " + lost, "PREPARE GOES ON AFTER A REPAIR: " + lost}; !slices.Equal(said, want) {
 		t.Errorf("prepare said %q, want %q:\n%s", said, want, out)
+	}
+	order := regexp.MustCompile(`keyword-index-start\.sql \(row-reach\), .*: search_items: [0-9]+ blocks\. .*: no((?:; search_items\w*bm25\w* undecided, too few rows)+)\n`).FindStringSubmatch(string(out))
+	if order == nil || strings.Count(order[1], ";") != 9 {
+		t.Errorf("prepare reports the order of the rows as %q, want the table's line and nine indexes with too few rows:\n%s", order, out)
 	}
 }
 

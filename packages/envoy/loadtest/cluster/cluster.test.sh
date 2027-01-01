@@ -1273,7 +1273,7 @@ case $verb in
           done <>"$FAKE_DIR/sample-hold"
         fi
         file=$FAKE_DIR/pods.json
-        if [[ $sel =~ dispatch-loadtest/role=([a-z-]+) ]]; then
+        if [[ $sel =~ dispatch-loadtest/role=([a-z0-9-]+) ]]; then
           file=$FAKE_DIR/pods.role.${BASH_REMATCH[1]}.json
           [ -f "$file" ] || file=$FAKE_DIR/pods-empty.json
         fi
@@ -4239,6 +4239,13 @@ case $file in
   */row-reach.sql)
     echo 'rows returned: index, rows in the table, returned, entries read, lost, verdict'
     printf 'psql:%s:84: NOTICE:  %-32s       100       100       100        0  right, 12 ms\n' "$file" search_items_bm25 "$file" search_items_bm25_document >&2
+    exit 0
+    ;;
+  */keyword-index-start.sql)
+    echo 'search_items: 900 blocks. A quarter of shared_buffers: 655360 blocks. A build can start in the middle: no'
+    printf 'psql:%s:84: NOTICE:  %-32s    1   12       3   4000      0      0  no sign, 0.0\n' "$file" search_items_bm25 >&2
+    echo "psql:$file:84: ERROR:  canceling statement due to statement timeout" >&2
+    printf 'psql:%s:150: NOTICE:  %-32s  no such keyword index\n' "$file" none >&2
     exit 0
     ;;
   */copy-check.sql)

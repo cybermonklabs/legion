@@ -1475,15 +1475,25 @@ prepare_m1_job() {
 
 # prepare_row_reach ROLE [VALUES...]: row-reach.sql, which is INFRA-7302's as it stands at 6bf78e5c (sha256
 # d5f04b974c4a4335a43261ce27a33ad2d8b3ce8b3791e51010899c78120c23bc), over every keyword index of a database. An
-# index that is not "right", or no answer, asks for a repair.
+# index that is not "right", or no answer, asks for a repair. In the same pod INFRA-7302's keyword-index-start.sql, version
+# 2 (sha256 4c049c551b3f7147883acfe59780b3379f18a14e8ff14b184f089c5078161ae1), says whether the builds took the rows in the
+# table's order, which only an index before its first join can show. That ends nothing.
 prepare_row_reach() {
-  local role=$1 log=$RUN_DIR/logs/sql-$1.log said rc=0
+  local role=$1 log=$RUN_DIR/logs/sql-$1.log order=$RUN_DIR/logs/sql-$1-order.log said rc=0
   shift
   said=$(
     LOADTEST_DIE_FILE="" SQL_POD_ROLE=$role SQL_POD_VALUES=("$@")
     sql_pod_up "prepare: row-reach.sql"
-    kube cp "$here/row-reach.sql" "$RESTORE_POD:/work/row-reach.sql" -c restore >&2 &&
-      sql_pod_psql 7200 dispatch -f /work/row-reach.sql 2>&1
+    {
+      kube cp "$here/row-reach.sql" "$RESTORE_POD:/work/row-reach.sql" -c restore >&2 &&
+        sql_pod_psql 7200 dispatch -f /work/row-reach.sql 2>&1
+    } || rc=$?
+    # Its second part is row-reach.sql again, so that part is asked for an index that is not there.
+    {
+      kube cp "$here/keyword-index-start.sql" "$RESTORE_POD:/work/keyword-index-start.sql" -c restore &&
+        sql_pod_psql 900 dispatch -v ON_ERROR_STOP=0 -v indexes=none -f /work/keyword-index-start.sql
+    } >"$order" 2>&1 || true
+    exit "$rc"
   ) 2>>"$log" || rc=$?
   SQL_POD_ROLE=$role restore_delete
   printf '%s\n' "$said" >>"$log"
@@ -1493,6 +1503,8 @@ prepare_row_reach() {
   [ "$rc" = 0 ] && [ -n "$said" ] || REPAIR_WHY="no answer (exit $rc), see $log"
   [ -z "$REPAIR_WHY" ] || return "$COPY_REPAIR_STATUS"
   note "prepare: row-reach.sql ($role): each of the $(wc -l <<<"$said") keyword indexes returns every row of its table"
+  said=$(sed -nE 's/^search_items: /&/p; s/^.*NOTICE: +([^ ]+)( +[0-9]+){6}  (.*), [0-9.]+$/\1 \3/p; s/^.*ERROR: +/ERROR: /p' "$order" | paste -sd';' | sed 's/;/; /g')
+  note "prepare: keyword-index-start.sql ($role), the order of the rows in the new indexes: ${said:-no answer, see $order}"
 }
 
 PREPARE_M1_COPY_DIR=/work/copy-m1

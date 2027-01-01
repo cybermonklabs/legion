@@ -1140,8 +1140,9 @@
 #       multiply and server boot; the seed keeps its search_items_fill wait. copy-fills builds no index
 #       where a row of search_items was updated in place. After the builds, here and on the 1x clone,
 #       row-reach.sql holds the rows that each keyword index returns against its table's, and copy-fills
-#       -check-word-scores looks for a row whose score lacks a word, which stops prepare. The first two
-#       end no prepare: it says PREPARE WAITS FOR A REPAIR, asks again every ten minutes and goes on once
+#       -check-word-scores looks for a row whose score lacks a word, which stops prepare. Beside
+#       row-reach.sql keyword-index-start.sql says whether each index holds its rows in the table's order,
+#       and prepare only reports that. The count and row-reach.sql end no prepare: it says PREPARE WAITS FOR A REPAIR, asks again every ten minutes and goes on once
 #       the answer is good, for as long as its own time or the clone's lasts. --scope-questions-sql
 #       FILE gives each document its row in document_scope_questions: it runs once on dispatch in the
 #       SQL pod behind the target guard, after those and before the copy's Dispatch starts, since a
