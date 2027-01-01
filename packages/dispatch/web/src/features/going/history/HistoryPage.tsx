@@ -230,7 +230,7 @@ function HistoryTurn({
   const viewRef = useRef<HTMLDivElement>(null);
   const runView = useRunView();
   if (live.gone || live.run === undefined || runView === undefined) return null;
-  const model = restingModel(live, login, () => undefined, []);
+  const model = restingModel(live, login, () => undefined, [], !newest);
   return newest ? (
     <runView.RunView model={model} viewRef={viewRef} />
   ) : (

@@ -10,6 +10,7 @@ import { appKeymap } from "../../shell/keymap";
 import { panelState, resetPanel } from "../panel/panel-store";
 import {
   ASKED,
+  answered,
   astrolabe,
   type Bar,
   box,
@@ -873,6 +874,47 @@ test("Discard ends the plan with nothing changed", async () => {
     expect(runView().textContent).toContain("Plan · discarded");
     expect(runView().textContent).toContain("Discarded. Nothing changed.");
     expect(runView().textContent).not.toContain("PLAN_REJECTED");
+  } finally {
+    bar.restore();
+  }
+});
+
+test("the answer to a question, a plan discarded after it and the next question each keep their own turn, and the answered question no longer waits", async () => {
+  const bar = openBar();
+  bar.answers.set("PUT /api/v2/going-runs/run-2/plan-review", () => {
+    const rejected = changePlan(threeRows, { state: "rejected" });
+    bar.runs.set("run-2", {
+      ...runOf(bar, "run-2"),
+      plan: rejected,
+      state: "stopped",
+      stop_reason: "PLAN_REJECTED: the person rejected the plan",
+    });
+    return rejected;
+  });
+  try {
+    await startRun(bar, "Log a bug: exports time out on big boards.");
+    await answered(bar, "run-1", "Which project should hold the new issue?");
+    await startRun(bar, "DEMO");
+    await showPlan(bar, changePlan(threeRows), "run-2");
+    await tick(700, 100);
+    await bar.user.click(screen.getByRole("button", { name: "Discard" }));
+    await flush();
+    await startRun(bar, "Who works on OPS-4?");
+    const earlier = [...runView().querySelectorAll<HTMLElement>("[data-plan-earlier]")];
+    expect(earlier.map((turn) => turn.getAttribute("data-plan-earlier"))).toEqual([
+      "run-1",
+      "run-2",
+    ]);
+    expect(earlier[0]?.textContent).toContain("Which project should hold the new issue?");
+    expect(earlier[0]?.textContent).not.toContain("Waits for your answer");
+    expect(earlier[1]?.textContent).toContain("DEMO");
+    expect(earlier[1]?.textContent).toContain("Discarded");
+    const now = [...runView().querySelectorAll<HTMLElement>("[data-plan-turn]")].filter(
+      (turn) => turn.closest("[data-plan-earlier]") === null
+    );
+    expect(now.map((turn) => turn.textContent?.replace(/^You/u, ""))).toEqual([
+      "Who works on OPS-4?",
+    ]);
   } finally {
     bar.restore();
   }

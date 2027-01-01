@@ -745,7 +745,12 @@ test("a question from the panel carries the text selected on the page and its bl
       /^ferry leaves at noon\. ?It returns$/u
     );
     await answered(shell, "run-2", "Filed DEMO-7.");
-    await shell.user.click(within(panel()).getByRole("link", { name: /DEMO-7/u }));
+    // The link in the newest answer: the earlier turn's answer names DEMO-7 too.
+    const newest = within(panel())
+      .getAllByRole("link", { name: /DEMO-7/u })
+      .find((link) => link.closest("[data-plan-earlier]") === null);
+    if (newest === undefined) throw new Error("the newest answer has no link to DEMO-7");
+    await shell.user.click(newest);
     await flush();
     const moved = await askFromThePanel(shell, "what holds this up");
     expect(moved.path).toBe("/issues/DEMO-7");
