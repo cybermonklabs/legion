@@ -118,6 +118,9 @@ func startFollowingSession(t *testing.T, gate, controller bool, follows ...strin
 		claimRoles(t, rig.harness.registry, sessionID, contracts.ControllerRoleToken(strings.ToLower(interestProject)))
 	}
 	authority.set(sessionID, state)
+	for _, project := range []string{contracts.NoProject, interestProject} {
+		addStreamSubject(t, rig.harness.client.JS(), noticeForm(t, project, sessionID))
+	}
 	standIn := startSessionStandIn(t, rig.url, sessionID, func(frame relayedFrame) []string {
 		if _, feed := bus.ControllerFeedOf(frame.item); feed {
 			return []string{bus.RelayReplyReceived, bus.ControllerFeedAcceptedReply, bus.RelayReplyDone}
