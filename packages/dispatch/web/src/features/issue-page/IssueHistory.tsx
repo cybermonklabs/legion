@@ -26,13 +26,13 @@ import {
 } from "../../api/queries";
 import { useFailedRead } from "../../api/query-client";
 import { LoadingLine } from "../../components/LoadingLine";
-import { useReadAgainFocus } from "../../components/read-again-focus";
 import { abortOnReaderAct } from "../../components/reader-acts";
 import { useLeavingWatch, useRetryHandOff } from "../../hooks/useFocusHandOff";
 import { compareTimestamps } from "../../lib/timestamps";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { dateKey } from "../activity/activity-model";
 import { useFailedReadLine } from "../conversation/failed-read-line";
+import { useReadAgainFocus } from "../doc/read-again-focus";
 import { nearestScroll } from "../doc/readers-place";
 import { writePin } from "../issue/pin-write";
 import { eventItemId, isPinnedEvent, stateForIssue } from "../issue/pins";
