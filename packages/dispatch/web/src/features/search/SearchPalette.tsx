@@ -60,7 +60,6 @@ import { QueuedWords } from "../going/plan-card/QueuedWords";
 import { RunHead } from "../going/plan-card/RunHead";
 import { loadRunView, useRunView } from "../going/plan-card/run-view-store";
 import { ASK_OPTION_ID, DO_OPTION_ID, usePlanBar } from "../going/plan-card/usePlanBar";
-import { RunControls } from "../going/RunControls";
 import { issueStatuses, statusText } from "../project/board-model";
 import { RefKindIcon } from "../refs/kind-icons";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
@@ -89,7 +88,7 @@ import {
 } from "../shell/useDialog";
 import { signedInLogin } from "../writes/write-store";
 import { AskHitStatus } from "./AskHitStatus";
-import { BarBox } from "./BarBox";
+import { BarBox, BoxFoot } from "./BarBox";
 import { NEW_ISSUE_GROUP_ID, NEW_ISSUE_OPTION_ID, useNewIssueOffer } from "./NewIssueOffer";
 import { nextStep } from "./next-step";
 import { barNoteClassName, type Offer, type OfferRow } from "./offer";
@@ -1257,36 +1256,7 @@ function PaletteDialog({
         }
         value={changeBar.box?.value ?? query}
       />
-      {changeBar.controls === undefined ? (
-        runOpen ? (
-          <p className={`mt-1 min-h-4 text-right text-xs ${textMutedOnSurface}`} data-bar-hint="">
-            {changeBar.box?.hint.enter === false ? (
-              changeBar.box.hint.words
-            ) : (
-              <>
-                <Kbd>Enter</Kbd> {changeBar.box?.hint.words}
-              </>
-            )}
-          </p>
-        ) : null
-      ) : (
-        <RunControls
-          controls={changeBar.controls}
-          end={
-            runOpen ? (
-              <span className={`text-xs ${textMutedOnSurface}`} data-bar-hint="">
-                {changeBar.box?.hint.enter === false ? (
-                  changeBar.box.hint.words
-                ) : (
-                  <>
-                    <Kbd>Enter</Kbd> {changeBar.box?.hint.words}
-                  </>
-                )}
-              </span>
-            ) : undefined
-          }
-        />
-      )}
+      <BoxFoot controls={changeBar.controls} hint={changeBar.box?.hint} />
     </div>
   );
   return (
