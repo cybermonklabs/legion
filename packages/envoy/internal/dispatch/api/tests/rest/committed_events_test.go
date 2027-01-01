@@ -42,11 +42,9 @@ func TestCommittedEventCountsMatchTheEventsTable(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
-	registry := metrics.New()
-	deps.Events.Count(registry, database.Pool)
 	_, _, relayDeps := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database})
 	relayRegistry := metrics.New()
-	relayDeps.Events.Count(relayRegistry, database.Pool)
+	t.Cleanup(relayDeps.Events.Count(relayRegistry, database.Pool))
 	relay := api.NewEventStreamRelayForTest(testserver.DirectServer(relayDeps), t.Context())
 	subscription, err := relay.Subscribe(t.Context(), access.LiveEventsBufferForTest)
 	if err != nil {
@@ -54,7 +52,8 @@ func TestCommittedEventCountsMatchTheEventsTable(t *testing.T) {
 	}
 	defer subscription.Cancel()
 	apitest.RefuseEventsAtCommit(t, database, "refused at its commit")
-	before := apitest.EventTypeRows(t, database)
+	tally, end := apitest.TallyEvents(t, deps.Events, database)
+	t.Cleanup(end)
 
 	key := testserver.CreatePlainIssue(t, handler, "COUNT")
 	apitest.PublishControllers(t, database, "COUNT")
@@ -80,7 +79,7 @@ func TestCommittedEventCountsMatchTheEventsTable(t *testing.T) {
 		}
 	}
 
-	gained := apitest.AwaitCountedRows(t, "after every write", database, before, registry)
+	_, gained := tally.AwaitCounted(t, "after every write")
 	if len(gained) < 10 {
 		t.Fatalf("the writes committed events of %d types (%v), want at least 10", len(gained), slices.Sorted(maps.Keys(gained)))
 	}
@@ -129,7 +128,7 @@ func TestARemoveRequestCountsItsEvent(t *testing.T) {
 			listener.FailUnsubscribe = failing
 			broker := events.NewBroker()
 			registry := metrics.New()
-			broker.Count(registry, database.Pool)
+			t.Cleanup(broker.Count(registry, database.Pool))
 			handler := testserver.SubscribersHandlerOn(t, database, envoyURL, broker)
 
 			requireWrite(t, handler, http.MethodDelete, "/api/v1/issues/"+key+"/subscribers/planner", nil, http.StatusAccepted)
@@ -148,7 +147,7 @@ func TestIssueCreateCountsOnceOnCommit(t *testing.T) {
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	requireWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "ONCE", "name": "Once"}, http.StatusCreated)
 	registry := metrics.New()
-	deps.Events.Count(registry, database.Pool)
+	t.Cleanup(deps.Events.Count(registry, database.Pool))
 	requireWrite(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "ONCE", "title": "Created on v1"}, http.StatusCreated)
 	requireWrite(t, handler, http.MethodPost, "/api/v2/issues", map[string]any{"project": "ONCE", "title": "Created on v2", "force": true}, http.StatusCreated)
 	if refused := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "NOWHERE", "title": "No project"}, "alice"); refused.Code == http.StatusCreated {

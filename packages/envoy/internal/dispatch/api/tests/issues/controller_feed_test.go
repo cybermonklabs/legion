@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -191,12 +190,11 @@ func TestDispatchWritesOneControllerFeedPerAffectedProjectForEachCreationCloseAn
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	apitest.CreateTestProject(t, handler, "ACME", "OTHER", "UNRELATED", "SERVES", "QUIET")
 	apitest.PublishControllers(t, database, "ACME", "OTHER", "UNRELATED", "SERVES")
-	registry := metrics.New()
-	deps.Events.Count(registry, database.Pool)
-	before := apitest.EventTypeRows(t, database)
+	tally, end := apitest.TallyEvents(t, deps.Events, database)
+	t.Cleanup(end)
 	counted := func(what string) {
 		t.Helper()
-		apitest.AwaitCountedRows(t, what, database, before, registry)
+		tally.AwaitCounted(t, what)
 	}
 	create := func(fields map[string]any) model.Issue {
 		t.Helper()

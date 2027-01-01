@@ -437,8 +437,7 @@ func TestTaskTesterImportedSerialLessVerdictKeepsItsDisposition(t *testing.T) {
 
 // An earlier daemon's tester failed work that had already merged: the check at the tested commit
 // failed, and the workflow import decides that report from it. The import records one defect of the
-// merged work and tells the issue architect once. It also declares a wait on a person: no other test
-// imports both a wait and work that sends a notice, whose events are announced from two lists.
+// merged work and tells the issue architect once. It also declares a wait on a person.
 func TestTaskTesterFailureDecidedByImportTellsTheArchitect(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
 	f := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Settler: apiMoveDelivery.NewCheckStatesSettlerForTest((*api.ServerDepsForTest(rig.Served)), nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})}

@@ -128,8 +128,10 @@ func TestAPlanThatDropsAnAwaitedTaskAnnouncesItsPullRequestsEvents(t *testing.T)
 }
 
 // A plan that binds a merged pull request finishes the issues that the merge delivered, so it also
-// stores a notice for each of the two issues that waited on one of them. The plan stores a third, as
-// every plan does for an issue that waits on its own issue. Each notice is announced once.
+// stores a notice for each of the three issues that waited on one of them. The plan stores a fourth,
+// as every plan does for an issue that waits on its own issue. Each notice is announced and counted
+// once. One of the issues is in a project that the plan's writer does not see: the answer leaves its
+// notice out.
 func TestAPlanThatBindsAMergeAnnouncesTheIssuesItFrees(t *testing.T) {
 	t.Parallel()
 	repo := apitest.ProtectedDeliveryRepo
@@ -143,6 +145,13 @@ func TestAPlanThatBindsAMergeAnnouncesTheIssuesItFrees(t *testing.T) {
 		apitest.SeedExec(t, rig.Database, "start the waiting issue", `update issues set status = 'todo' where key = $1`, waiter)
 		apitest.SeedExec(t, rig.Database, "block it", `insert into issue_links (issue_key, kind, target_key) values ($1, 'blocked_by', $2)`, waiter, blocker)
 	}
+	const unseen = "HID-1"
+	apitest.SeedExec(t, rig.Database, "a project the writer does not see", `
+		insert into projects (key, name, default_assignee, visibility) values ('HID', 'Hidden', 'alice', 'private')`)
+	apitest.SeedExec(t, rig.Database, "its waiting issue", `
+		insert into issues (key, project_key, number, title, status, created_by, rank)
+		values ($1, 'HID', 1, 'Hidden', 'todo', '{"kind":"user","id":"alice"}', 'a')`, unseen)
+	apitest.SeedExec(t, rig.Database, "block it", `insert into issue_links (issue_key, kind, target_key) values ($1, 'blocked_by', $2)`, unseen, joined)
 	now := time.Now().UTC()
 	merged := func(number int, mergeCommit string) delivery.PullRequestHead {
 		return apitest.WithTestPullIDs(delivery.PullRequestHead{
@@ -163,13 +172,13 @@ func TestAPlanThatBindsAMergeAnnouncesTheIssuesItFrees(t *testing.T) {
 
 	wantPlanEvents(t, rig, map[string]int64{
 		model.PlanRecorded.Type(): 1, model.IssuePullRequestAttributionChanged.Type(): 1,
-		model.PullRequestFinalized.Type(): 1, model.IssueEligibilityChangedEventType: 3,
+		model.PullRequestFinalized.Type(): 1, model.IssueEligibilityChangedEventType: 4,
 	}, func() *httptest.ResponseRecorder {
 		return rig.Call(t, http.MethodPut, "/plans/"+planID, rig.Daemon, map[string]any{
 			"source": "default", "generation": 1,
 			"tasks": []map[string]any{{"id": "verify", "role": "reviewer", "repository": repo, "pull_request": 73}},
 		})
-	})
+	}, unseen)
 }
 
 // A plan that binds a pull request ends the mark that a result's commit read left on it, so the
@@ -238,7 +247,7 @@ func storeClosedHead(t *testing.T, database *store.Store, repo string, number in
 		repositoryID, pullID, number)
 }
 
-func wantPlanEvents(t *testing.T, rig testserver.TaskWorkflowRig, want map[string]int64, send func() *httptest.ResponseRecorder) (stored []int64, repeat *httptest.ResponseRecorder) {
+func wantPlanEvents(t *testing.T, rig testserver.TaskWorkflowRig, want map[string]int64, send func() *httptest.ResponseRecorder, unseen ...string) (stored []int64, repeat *httptest.ResponseRecorder) {
 	t.Helper()
 	tally, end := apitest.TallyEvents(t, api.ServerDepsForTest(rig.Served).Events, rig.Database)
 	defer end()
@@ -253,8 +262,19 @@ func wantPlanEvents(t *testing.T, rig testserver.TaskWorkflowRig, want map[strin
 	}
 	apitest.WantStatus(t, "select the plan", answer, http.StatusOK)
 	stored = tally.Require(t, "after the plan", want)
-	if named := slices.Sorted(slices.Values(apitest.NamedEventIDs(t, answer))); !slices.Equal(named, stored) {
-		t.Errorf("the answer names the events %v, want %v", named, stored)
+	seen := slices.Clone(stored)
+	for _, issue := range unseen {
+		var event int64
+		if err := rig.Database.Pool.QueryRow(t.Context(), `select id from events where issue_key = $1`, issue).Scan(&event); err != nil {
+			t.Fatalf("read the event of %s: %v", issue, err)
+		}
+		seen = slices.DeleteFunc(seen, func(id int64) bool { return id == event })
+		if strings.Contains(answer.Body.String(), issue) {
+			t.Errorf("the answer names %s, which its writer does not see: %s", issue, answer.Body)
+		}
+	}
+	if named := slices.Sorted(slices.Values(apitest.NamedEventIDs(t, answer))); !slices.Equal(named, seen) || len(seen) != len(stored)-len(unseen) {
+		t.Errorf("the answer names the events %v, want %v of the stored %v", named, seen, stored)
 	}
 
 	repeat = apitest.WantStatus(t, "send the same plan again", send(), http.StatusOK)

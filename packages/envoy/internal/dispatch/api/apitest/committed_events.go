@@ -64,19 +64,6 @@ func EventTypeRows(t *testing.T, database *store.Store) map[string]int64 {
 	return counts
 }
 
-// AwaitCountedRows waits until the process counted as many events of each type as the table gained
-// since before, and answers them. The feeds of a write are counted after its answer.
-func AwaitCountedRows(t *testing.T, what string, database *store.Store, before map[string]int64, registry *metrics.Registry) map[string]int64 {
-	t.Helper()
-	var gained map[string]int64
-	testwait.Until(t, what+": each type's count to equal the rows it gained", func() (string, bool) {
-		gained = GainedSince(before, EventTypeRows(t, database))
-		counted := CommittedCounts(t, registry)
-		return fmt.Sprintf("rows gained %v, counted %v", gained, counted), maps.Equal(gained, counted)
-	})
-	return gained
-}
-
 func GainedSince(before, after map[string]int64) map[string]int64 {
 	gained := map[string]int64{}
 	for eventType, count := range after {
@@ -103,36 +90,58 @@ type EventTally struct {
 func TallyEvents(t *testing.T, broker *events.Broker, database *store.Store) (tally *EventTally, end func()) {
 	t.Helper()
 	registry := metrics.New()
-	broker.Count(registry, database.Pool)
+	stop := broker.Count(registry, database.Pool)
 	stream, unsubscribe := broker.Subscribe()
-	return &EventTally{database: database, registry: registry, stream: stream, last: LastEventID(t, database)}, unsubscribe
+	return &EventTally{database: database, registry: registry, stream: stream, last: LastEventID(t, database)}, func() {
+		unsubscribe()
+		stop()
+	}
+}
+
+// AwaitCounted waits until the process counted as many events of each type as it stored, and answers
+// the ids of the stored ones in order and their number by type. The process counts a controller feed
+// in the background, after the write that caused it is stored.
+func (e *EventTally) AwaitCounted(t *testing.T, when string) (ids []int64, stored map[string]int64) {
+	t.Helper()
+	testwait.Until(t, when+": each type's count to equal the stored events", func() (string, bool) {
+		ids, stored = e.stored(t, when)
+		counted := CommittedCounts(t, e.registry)
+		return fmt.Sprintf("stored %v, counted %v", stored, counted), maps.Equal(stored, counted)
+	})
+	return ids, stored
+}
+
+func (e *EventTally) stored(t *testing.T, when string) (ids []int64, byType map[string]int64) {
+	t.Helper()
+	rows, err := e.database.Pool.Query(t.Context(), `select id, type from events where id > $1 order by id`, e.last)
+	if err != nil {
+		t.Fatalf("%s: read the stored events: %v", when, err)
+	}
+	var id int64
+	var eventType string
+	byType = map[string]int64{}
+	if _, err := pgx.ForEachRow(rows, []any{&id, &eventType}, func() error {
+		ids = append(ids, id)
+		byType[eventType]++
+		return nil
+	}); err != nil {
+		t.Fatalf("%s: read the stored events: %v", when, err)
+	}
+	return ids, byType
 }
 
 // Require holds that the process stored, announced and counted want, the number of events of each
 // type, and answers the ids of the stored ones in order.
 func (e *EventTally) Require(t *testing.T, when string, want map[string]int64) []int64 {
 	t.Helper()
-	rows, err := e.database.Pool.Query(t.Context(), `select id, type from events where id > $1 order by id`, e.last)
-	if err != nil {
-		t.Fatalf("%s: read the stored events: %v", when, err)
-	}
-	var ids []int64
-	var id int64
-	var eventType string
-	stored, announced := map[string]int64{}, map[string]int64{}
-	if _, err := pgx.ForEachRow(rows, []any{&id, &eventType}, func() error {
-		ids = append(ids, id)
-		stored[eventType]++
-		return nil
-	}); err != nil {
-		t.Fatalf("%s: read the stored events: %v", when, err)
-	}
+	ids, stored := e.AwaitCounted(t, when)
 	e.Announced = append(e.Announced, heldTypes(t, e.stream)...)
+	announced := map[string]int64{}
 	for _, eventType := range e.Announced {
 		announced[eventType]++
 	}
-	if counted := CommittedCounts(t, e.registry); !maps.Equal(stored, want) || !maps.Equal(announced, want) || !maps.Equal(counted, want) {
-		t.Fatalf("%s: stored %v, announced %v and counted %v; want %v each", when, stored, announced, counted, want)
+	if !maps.Equal(stored, want) || !maps.Equal(announced, want) {
+		t.Fatalf("%s: stored and counted %v, announced %v; want %v each", when, stored, announced, want)
 	}
 	return ids
 }
@@ -153,7 +162,6 @@ func heldTypes(t *testing.T, stream <-chan model.Event) []string {
 	}
 }
 
-// NamedEventIDs reads the events that the answer of a write names, in the answer's order.
 func NamedEventIDs(t *testing.T, answer *httptest.ResponseRecorder) []int64 {
 	t.Helper()
 	recipients := DecodeBody[struct {
