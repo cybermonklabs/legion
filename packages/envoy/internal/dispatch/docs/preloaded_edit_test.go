@@ -1057,8 +1057,8 @@ func TestAGuardedRowEditReadsItsDocumentOnlyBeforeTheLock(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("delete the row: %v", err)
 			}
-			if got, want := readForkReads(service).minus(read).read, uint64(1); got != want {
-				t.Errorf("the edit read a whole document %d times under the lock, want %d, the one that it wrote", got, want)
+			if got := readForkReads(service).minus(read).read; got != 0 {
+				t.Errorf("the edit read a whole document %d times under the lock, want none", got)
 			}
 			if got := loads.loads.Load() - loadedBefore; got != 0 {
 				t.Errorf("the edit loaded the document %d times under the lock, want none", got)
