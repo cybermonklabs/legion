@@ -1,0 +1,17 @@
+import sys
+H="packages/envoy-client/src/host/"; C="packages/claude-envoy/src/"
+def sub(p,a,b):
+    s=open(p).read(); assert s.count(a)==1,(p,s.count(a),a); open(p,"w").write(s.replace(a,b))
+n=sys.argv[1]
+if n=="no-relay": sub(H+"saved-cards.ts","  showAll().catch(failed);\n","  void showAll;\n")
+elif n=="no-waiting": sub(H+"saved-cards.ts","card !== undefined && !setup.isWaiting(card.identity)","card !== undefined")
+elif n=="no-mark": sub(H+"saved-cards.ts","lines: [HANDLED_ELSEWHERE],","lines: [],")
+elif n=="two-shows": sub(C+"claude-record-delivery.ts",'debt.kind !== "card" || debt.handledElsewhere !== undefined','debt.kind !== "card"')
+elif n=="no-sign": sub(C+"claude-record-takeover.ts","    if (isLost) imports","    if (isLost && binding.sessionId === \"\") imports")
+elif n=="forks-too":
+    sub(C+"claude-host-records.ts"," || row.isCopy","")
+    sub(C+"codex/codex-record-takeover.ts"," || sources.length === 0"," || sources.length >= 0")
+elif n=="no-bound": sub(C+"claude-record-takeover.ts","markedAt > now - COMES_AGAIN_MS","markedAt > now - Infinity")
+elif n=="no-start": sub(H+"session-mail-host.ts","    const card = savedCardOf(saved);\n    if (card === undefined) return;\n","    const card = savedCardOf(saved);\n    if (card === undefined || card.id !== \"\") return;\n")
+elif n=="other-waits": sub(H+"native-removals.ts","newest.get(topic) ?? []","before.native.changes.has(newest.get(topic)?.id ?? \"\") ? [] : (newest.get(topic) ?? [])")
+else: sys.exit("no control "+n)
