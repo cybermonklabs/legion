@@ -837,6 +837,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The daemon tests that hour on the answer, with the listener as with the role service.
   Past it, a refusal of the message or no holder of the role ends it, and so does the daemon's own refusal to send to a claim that records a session it does not hold (`heldBack` in `internal/daemon/outbox.go`).
   An answer that decides nothing never ends it: after a change of the side, the message would else end though the new side was never asked.
+  A daemon that presents its broker token to the listener names its own session, `legion-daemon:<P>`, as their sender, so Envoy keeps each of them for its hour, and that answer ends the outbox row.
+  A daemon with an `envoy_token_file` names no sender session, so Envoy keeps none of them and each one's outbox row keeps it instead (`publishKeptToRole` in `internal/daemon/kept_role_message.go`).
   With the listener, such a message that is past its hour and has no decision opens the alert `role_send_overdue`, one for all of them.
   With the listener, such a message leaves that alert only when it goes out or ends, or when it gets a refusal or the hold of a project release (`settleSendFault` in `internal/daemon/send_fault.go`).
   It writes one `LEGION FLEET ALERT` for all such rows, once also after a restart.
