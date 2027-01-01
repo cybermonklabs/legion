@@ -1,9 +1,203 @@
 package main
 
 import (
+	"errors"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 )
+
+func testCopyDeletes(tc *testCampaign, cp *campaignCopy) []*fakeCampaignJob {
+	var out []*fakeCampaignJob
+	for _, j := range tc.stateNow().Jobs {
+		if j.Role == campaignRoleDelete && j.Host == cp.Job {
+			out = append(out, tc.cluster.jobs[j.Name])
+		}
+	}
+	return out
+}
+
+func testDeleteTime(t *testing.T, j *fakeCampaignJob) time.Time {
+	t.Helper()
+	at, err := time.Parse(time.RFC3339, argAfter(j.args, "--delete-after"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return at
+}
+
+func TestCampaignDeletesItsPreparedCopyOnceEachRunHasItsVerdict(t *testing.T) {
+	t.Parallel()
+	tc := newTestCampaign(t, nil)
+	if err := tc.run(testDryRunStart(tc.start)...); err != nil {
+		t.Fatalf("the dry run ended with %v; it printed:\n%s", err, &tc.out)
+	}
+	st := tc.stateNow()
+	var last time.Time
+	for _, j := range st.Jobs {
+		if j.Role == campaignRoleShape && j.EndedAt != nil && j.EndedAt.After(last) {
+			last = *j.EndedAt
+		}
+	}
+	roles := map[string]int{}
+	for _, cp := range st.Dumps[0].Copies {
+		roles[cp.Role]++
+		made, deletes := tc.cluster.jobs[cp.Job], testCopyDeletes(tc, cp)
+		part, life := argAfter(made.args, "--instance-part"), testDeleteTime(t, made).Sub(made.createdAt).Round(time.Minute)
+		if cp.Role != campaignRolePrepare {
+			if part != cp.Job || life != 35*time.Hour || len(deletes) != 0 {
+				t.Errorf("the copy %s, made from the prepared one, has the part %s, the life %s and %d deletes, want %s, a clone's 35h and none", cp.Key, part, life, len(deletes), cp.Job)
+			}
+			continue
+		}
+		if part != "prepared-"+cp.Job || life != 72*time.Hour {
+			t.Errorf("the prepared copy %s has the part %s and the life %s, want prepared-%s, by which the tool allows it 85 hours, and 72h", cp.Key, part, life, cp.Job)
+		}
+		if len(deletes) != 1 || deletes[0].createdAt.Before(last) || !slices.Contains(deletes[0].args, cp.Instance) {
+			t.Errorf("the prepared copy %s on %s has the deletes %+v, want one, after the last run's end %s", cp.Key, cp.Instance, deletes, last)
+		}
+	}
+	if roles[campaignRolePrepare] == 0 || roles[campaignRoleDerive] == 0 {
+		t.Fatalf("the dry run made copies of the roles %v, want a prepared one and one made from it", roles)
+	}
+}
+
+func TestCampaignDeletesACopyThatHasStood26HoursWhileARunGoesOn(t *testing.T) {
+	t.Parallel()
+	tc := newTestCampaign(t, map[string][]string{"prod-32/first": {"slow"}, "large-48/first": {"slow"}, "alone-32/first": {"slow"}})
+	tc.cluster.crashWhen = func(st *campaignState) bool {
+		made := 0
+		for _, j := range st.Jobs {
+			if j.Role == campaignRoleShape && j.State != jobQueued {
+				made++
+			}
+		}
+		return made == 2
+	}
+	if err := tc.run(tc.start...); !errors.Is(err, errFakeCampaignCrash) {
+		t.Fatalf("the campaign ended with %v, want the crash at its second run's create; it printed:\n%s", err, &tc.out)
+	}
+	cp := tc.stateNow().Dumps[0].Copies[0]
+	stood := cp.Ready.Add(26 * time.Hour)
+	if err := tc.clock.sleep(t.Context(), stood.Sub(tc.clock.now())); err != nil {
+		t.Fatal(err)
+	}
+	err := tc.run("-state", tc.state, "-resume")
+	deletes := testCopyDeletes(tc, cp)
+	if len(deletes) != 1 {
+		t.Fatalf("the copy %s, ready at %s, has %d deletes, want one; the campaign ended with %v and printed:\n%s", cp.Key, cp.Ready, len(deletes), err, &tc.out)
+	}
+	if !slices.ContainsFunc(tc.stateNow().Jobs, func(j *campaignJob) bool {
+		return j.Role == campaignRoleShape && j.EndedAt != nil && j.EndedAt.After(deletes[0].createdAt)
+	}) {
+		t.Errorf("the copy %s was deleted at %s, once no run went on, want it deleted at its 26th hour %s", cp.Key, deletes[0].createdAt, stood)
+	}
+}
+
+func TestCampaignThatWaitsKeepsItsCopyUntilItHasStood26Hours(t *testing.T) {
+	t.Parallel()
+	tc := newTestCampaign(t, nil)
+	waits := func(args ...string) *campaignCopy {
+		t.Helper()
+		var exit exitStatusError
+		if err := tc.run(args...); !errors.As(err, &exit) || exit.status != campaignExitWaits {
+			t.Fatalf("the campaign ended with %v, want a wait for -first-passed; it printed:\n%s", err, &tc.out)
+		}
+		return tc.stateNow().Dumps[0].Copies[0]
+	}
+	cp := waits(append(slices.Clone(tc.start), "-first-alone", "prod-32")...)
+	if n := len(testCopyDeletes(tc, cp)); n != 0 {
+		t.Fatalf("the campaign that waits deleted the copy %s %d times, want it kept for the runs that follow", cp.Key, n)
+	}
+	if err := tc.clock.sleep(t.Context(), cp.Ready.Add(26*time.Hour).Sub(tc.clock.now())); err != nil {
+		t.Fatal(err)
+	}
+	if err := tc.run("-state", tc.state, "-resume"); len(testCopyDeletes(tc, cp)) != 1 {
+		t.Errorf("taken up once the copy %s had stood 26 hours, the campaign ended with %v and deleted it %d times, want once", cp.Key, err, len(testCopyDeletes(tc, cp)))
+	}
+}
+
+func TestCampaignKeepsTheCopyThatKeepCopyNames(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name  string
+		start []string
+		late  bool
+		life  time.Duration
+		ends  func(ready, deleteAfter time.Time) time.Time
+		says  string
+	}{
+		{"to its 38th hour", []string{"-keep-copy", "d1-c1"}, false, 72 * time.Hour, func(ready, _ time.Time) time.Time { return ready.Add(38 * time.Hour) }, ", 38h0m0s after it was ready"},
+		{"on the longest life", []string{"-keep-copy", "d1-c1", "-copy-life", "84h"}, false, 84 * time.Hour, func(ready, _ time.Time) time.Time { return ready.Add(38 * time.Hour) }, ", 38h0m0s after it was ready"},
+		{"to an hour before its delete time, named after its create", []string{"-copy-life", "30h"}, true, 30 * time.Hour, func(_, deleteAfter time.Time) time.Time { return deleteAfter.Add(-time.Hour) },
+			", one hour before its instance's delete time, and not at "},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			tc := newTestCampaign(t, nil)
+			args := slices.Concat(tc.start, c.start)
+			if c.late {
+				tc.cluster.crashWhen = func(st *campaignState) bool {
+					return slices.ContainsFunc(st.Jobs, func(j *campaignJob) bool { return j.Role == campaignRoleShape && j.State == jobCreating })
+				}
+				if err := tc.run(args...); !errors.Is(err, errFakeCampaignCrash) {
+					t.Fatalf("the campaign ended with %v, want the crash at its first run's create; it printed:\n%s", err, &tc.out)
+				}
+				tc.cluster.crashWhen = nil
+				args = []string{"-state", tc.state, "-resume", "-keep-copy", "d1-c1"}
+			}
+			if err := tc.run(args...); err != nil {
+				t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
+			}
+			cp := tc.stateNow().Dumps[0].Copies[0]
+			job := tc.cluster.jobs[cp.Job]
+			if life := testDeleteTime(t, job).Sub(job.createdAt).Round(time.Hour); life != c.life {
+				t.Errorf("the kept copy's instance lives %s, want %s", life, c.life)
+			}
+			ends, deletes := c.ends(*cp.Ready, testDeleteTime(t, job)), testCopyDeletes(tc, cp)
+			if len(deletes) != 1 || deletes[0].createdAt.Before(ends) || deletes[0].createdAt.After(ends.Add(time.Minute)) {
+				t.Errorf("the kept copy %s has the deletes %+v, want one at %s", cp.Key, deletes, ends)
+			}
+			out := tc.out.String()
+			said, waits := strings.Index(out, "is deleted at "+stampUTC(ends)+c.says), strings.Index(out, "the campaign waits until "+stampUTC(ends))
+			if said < 0 || waits < said {
+				t.Errorf("the campaign did not say when the copy was ready that it is deleted at %s%q, and at its end that it waits for that; it printed:\n%s", stampUTC(ends), c.says, out)
+			}
+		})
+	}
+}
+
+func TestCampaignRefusesAKeepCopyThatNamesNoPreparedCopy(t *testing.T) {
+	t.Parallel()
+	for name, want := range map[string]string{"c1": "is not d<dump>-c<copy>", "d0-c1": "is not d<dump>-c<copy>", "c1a2c-d1-c1": "is not d<dump>-c<copy>", "d1-c2": "made from the prepared one"} {
+		tc := newTestCampaign(t, nil)
+		if err := tc.run(append(testDryRunStart(tc.start), "-keep-copy", name)...); err == nil || !strings.Contains(err.Error(), want) || len(tc.cluster.creates) != 0 {
+			t.Errorf("-keep-copy %s ended with %v and made %v, want it refused with %q before any create", name, err, tc.cluster.creates, want)
+		}
+	}
+}
+
+func TestCampaignKeepsOneCopyAlone(t *testing.T) {
+	t.Parallel()
+	tc := newTestCampaign(t, nil)
+	tc.cluster.crashWhen = func(st *campaignState) bool {
+		return slices.ContainsFunc(st.Jobs, func(j *campaignJob) bool { return j.Role == campaignRolePrepare })
+	}
+	if err := tc.run(append(slices.Clone(tc.start), "-keep-copy", "d2-c1")...); !errors.Is(err, errFakeCampaignCrash) {
+		t.Fatalf("the campaign ended with %v, want the crash at its first copy's create; it printed:\n%s", err, &tc.out)
+	}
+	job := tc.cluster.jobs[tc.stateNow().Dumps[0].Copies[0].Job]
+	if life := testDeleteTime(t, job).Sub(job.createdAt).Round(time.Hour); life != 72*time.Hour {
+		t.Errorf("the first dump's copy lives %s beside the kept one of the second, want 72h", life)
+	}
+	if err := tc.run("-state", tc.state, "-resume", "-keep-copy", "d3-c1"); err == nil || !strings.Contains(err.Error(), "the campaign keeps the copy d2-c1") {
+		t.Errorf("a second kept copy ended with %v, want it refused naming the first", err)
+	}
+	if kept := tc.stateNow().KeepCopy; kept != "d2-c1" {
+		t.Errorf("the campaign keeps %q after the refusal, want d2-c1", kept)
+	}
+}
 
 func TestCampaignClonesOneRunOfACopyAtATime(t *testing.T) {
 	t.Parallel()
