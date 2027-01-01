@@ -468,7 +468,8 @@ func TestADroppedMessageIsHeldUntilATurnEndsWell(t *testing.T) {
 }
 
 // A command that asks the model nothing is no work, so a message that the stop holds does not go into it: Claude Code
-// would run that message after the command.
+// would run that message after the command. The command runs for half a second of the test program (localTime), so
+// the test asks for it without waiting for the answer, and steers while it runs.
 func TestADroppedMessageIsHeldWhileACommandThatAsksNothingRuns(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t)
@@ -485,14 +486,20 @@ func TestADroppedMessageIsHeldWhileACommandThatAsksNothingRuns(t *testing.T) {
 		first.steer("m-81", "Use main.", legionacp.OutcomeInjected)
 		first.stop(turn)
 		pass(10 * time.Second)
-		r.turn("m-2", "/usage").next()
+		again := r.viewAs(ana, "write")
+		usage := r.turn("m-2", "/usage")
 		pass(100 * time.Millisecond)
 		if r.running() == "" {
 			t.Fatal("/usage does not run")
 		}
-		again := r.viewAs(ana, "write")
 		again.steer("m-81", "Use main.", held)
 		again.saw("m-81 is dropped")
+		if r.running() == "" {
+			t.Fatal("/usage ended before the message came")
+		}
+		if _, started := usage.next().(launcherwire.TurnStarted); !started {
+			t.Fatal("/usage got no turn")
+		}
 	})
 }
 
