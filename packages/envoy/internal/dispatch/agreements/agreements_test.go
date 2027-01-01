@@ -1,6 +1,7 @@
 package agreements
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"reflect"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
@@ -185,6 +187,60 @@ func TestAgreeKeepsThePersonsOwn(t *testing.T) {
 			t.Errorf("the refused agreement leaves %q", rows)
 		}
 	})
+}
+
+func TestTakeBackWaitsForTheRemovalOfTheDocument(t *testing.T) {
+	t.Parallel()
+	database := openThings(t)
+	agree(t, database, "alice", decision("A"), own)
+	ctx := testwait.Context(t)
+	begin := func() pgx.Tx {
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = tx.Rollback(context.WithoutCancel(ctx)) })
+		return tx
+	}
+	remover, taker := begin(), begin()
+	if _, err := remover.Exec(ctx, `select from artifacts where id = $1 for update`, document); err != nil {
+		t.Fatal(err)
+	}
+	pid := taker.Conn().PgConn().PID()
+	var removed []Agreement
+	ended := make(chan error, 1)
+	go func() {
+		var err error
+		removed, _, err = TakeBack(ctx, taker, "alice", decision("A"), own)
+		ended <- err
+	}()
+	testwait.Eventually(t, "the take-back to wait for the document", func() bool {
+		select {
+		case err := <-ended:
+			t.Fatalf("the take-back holds %+v and ends with %v while a removal holds the document", removed, err)
+		default:
+		}
+		waits, err := storetest.QueuedBehind(ctx, remover, pid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return waits
+	})
+	if _, err := remover.Exec(ctx, `delete from artifacts where id = $1`, document); err != nil {
+		t.Fatalf("remove the document while the take-back waits: %v", err)
+	}
+	if err := remover.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the take-back to end after the removal", ended); err != nil {
+		t.Fatalf("the take-back after the removal: %v", err)
+	}
+	if err := taker.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(removed) != 0 {
+		t.Errorf("the take-back removes %+v of a document that is gone", removed)
+	}
 }
 
 func TestTakeBackTakesThePersonsAgreements(t *testing.T) {

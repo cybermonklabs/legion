@@ -148,6 +148,11 @@ func TestTheOldPlacesFollowTheWordsLastAgreedWith(t *testing.T) {
 		{`newer_agrees(1, 'd7', 'p1', 'B', null)`, "d7", "p1 B | p1 | B"},
 		{`takes_back(1, 'd7', 'p1', null)`, "d7", nobody},
 	})
+	followAgreementSteps(t, database, "one agent after another", []agreementStep{
+		{`newer_agrees(1, 'd9', 'p1', 'A', 'session-a')`, "d9", "p1 A | p1 | A"},
+		{`newer_agrees(1, 'd9', 'p1', 'A', 'token-b')`, "d9", "p1 A | p1 | A"},
+		{`newer_agrees(1, 'd9', 'p1', 'A', null)`, "d9", "p1 A | p1 | A"},
+	})
 	followAgreementSteps(t, database, "a heading", []agreementStep{
 		{`older_agrees(2, 'h1', 'p1', 'A', null)`, "h1", "p1 A | no link | no value"},
 		{`newer_agrees(2, 'h1', 'p2', 'A', 'session-a')`, "h1", "p2 A | no link | no value"},

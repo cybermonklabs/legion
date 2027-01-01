@@ -4,7 +4,7 @@ with places as (
   from graph_nodes n join artifacts a on a.ref_key = split_part(n.id, '#', 1)
   where n.kind = 'block' and n.supertag = 'decision'
 ), links as (
-  select distinct on (from_id, to_id) from_id as address, to_id as login, asserted
+  select distinct on (from_id, to_id) from_id as address, to_id as login, asserted, coalesce(who -> 'act' ->> 'token_id', who -> 'act' ->> 'session') as agent
   from graph_tuples where from_kind = 'block' and kind = 'kept_by' order by from_id, to_id, seq desc
 ), words as (
   select distinct on (from_id) from_id as address, case when asserted then to_id end as text_sha256
@@ -27,6 +27,11 @@ union all
 select 'the links name other people than the old row', p.address
 from places p left join decision_keeps k using (artifact_id, block_id)
 where array(select l.login from links l where l.address = p.address and l.asserted) is distinct from array_remove(array[k.kept_by], null)
+union all
+select 'the link names another maker than the agreement', p.address
+from places p join decision_keeps k using (artifact_id, block_id) join links l on (l.address, l.login) = (p.address, k.kept_by) and l.asserted
+join agreements g on (g.login, g.artifact_id, g.block_id, g.text_sha256) = (k.kept_by, k.artifact_id, k.block_id, k.text_sha256)
+where l.agent is distinct from coalesce(g.token_id, g.session)
 union all
 select 'the value is another text than the old row has', p.address
 from places p left join decision_keeps k using (artifact_id, block_id) left join words w on w.address = p.address
