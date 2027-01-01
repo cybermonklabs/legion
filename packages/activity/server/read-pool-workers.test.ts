@@ -20,6 +20,30 @@ const temp = temporaryDirectories("activity-read-pool-workers", {
 });
 const headers = { "Tailscale-User-Login": "operator@example.com" };
 
+// Records each read the pool sends `workers` and each signal it sends one, in order, from now on.
+// A row waits for the pool's sends, never for a worker to start a read: a worker that runs late is
+// killed at its read's deadline all the same.
+function watchReads(workers: readonly Bun.Subprocess[]) {
+  const events: string[] = [];
+  for (const worker of workers) {
+    const send = worker.send.bind(worker);
+    spyOn(worker, "send").mockImplementation((message) => {
+      if (message.type === "request") events.push(`${new URL(message.url).pathname} ${worker.pid}`);
+      send(message);
+    });
+    const kill = worker.kill.bind(worker);
+    spyOn(worker, "kill").mockImplementation((signal) => {
+      events.push(`${signal} ${worker.pid}`);
+      kill(signal);
+    });
+  }
+  const sentTo = (route: FixturePoolRoute) =>
+    events
+      .filter((event) => event.startsWith(`${route} `))
+      .map((event) => Number(event.split(" ")[1]));
+  return { events, sentTo };
+}
+
 processRow(
   "a read past its deadline gets 503 busy, its worker process is killed, and a warm worker answers the next read",
   async () => {
@@ -32,15 +56,15 @@ processRow(
       const handle = createHandler(pool, { deadlineMs: 1_000 });
       const warm = spawned.map(({ pid }) => pid);
       expect(warm).toHaveLength(2);
+      const { sentTo } = watchReads(spawned);
       const stuck = await handle(new Request("http://localhost/api/fixture/stuck", { headers }));
       expect([
         stuck.status,
         stuck.headers.get("Retry-After"),
         (await stuck.json()).error.code,
       ]).toEqual([503, "2", "busy"]);
-      const marker = readdirSync(directory).find((name) => name.startsWith("stuck-")) ?? "";
-      const killed = spawned.find(({ pid }) => `stuck-${pid}` === marker);
-      if (!killed) throw new Error("No worker ran the stuck read.");
+      const killed = spawned.find(({ pid }) => pid === sentTo("/api/fixture/stuck")[0]);
+      if (!killed) throw new Error("No warm worker got the stuck read.");
       await settled("the stuck worker to exit", killed.exited);
       expect(killed.signalCode).toBe("SIGKILL");
 
@@ -361,6 +385,7 @@ processRow(
       return kill;
     };
     try {
+      const reads = watchReads(spawned);
       const patient = createHandler(pool, { deadlineMs: 10_000 });
       const answered: string[] = [];
       const slow = patient(new Request("http://localhost/api/fixture/slow", { headers })).finally(
@@ -377,8 +402,10 @@ processRow(
           new Request("http://localhost/api/fixture/stuck", { headers })
         );
       const first = stuck(1_000);
-      await until("the first stuck read to start", () => started("stuck").length === 1);
-      const [firstMarker] = started("stuck");
+      const firstPid = await until(
+        "the pool to send the first stuck read",
+        () => reads.sentTo("/api/fixture/stuck")[0]
+      );
       // Two sentinel timers race the pool's own real kill timer for the queued read in this event
       // loop, and the kill must fire before each. Timers of one event loop fire in the order they
       // are due, however late they all run, so these orders hold under any load.
@@ -394,7 +421,7 @@ processRow(
       let armed = false;
       onKill.push((pid) => {
         order.push(`kill-${pid}`);
-        if (armed || `stuck-${pid}` !== firstMarker) return;
+        if (armed || pid !== firstPid) return;
         armed = true;
         setTimeout(() => order.push("leave"), queuedDeadlineMs + poolKillGraceMs - 10);
       });
@@ -404,15 +431,20 @@ processRow(
       setTimeout(() => order.push("late"), queuedDeadlineMs + poolKillGraceMs + 100);
       order.push("arrived");
       expect([(await first).status, (await second).status]).toEqual([503, 503]);
-      await until("the queued stuck read to start", () => started("stuck").length === 2);
-      const firstReader = spawned.find(({ pid }) => `stuck-${pid}` === firstMarker);
-      if (!firstReader) throw new Error("No worker ran the first stuck read.");
-      const queuedReader = spawned.find(
-        ({ pid }) => started("stuck").includes(`stuck-${pid}`) && `stuck-${pid}` !== firstMarker
+      const firstReader = spawned.find(({ pid }) => pid === firstPid);
+      if (!firstReader) throw new Error("No warm worker got the first stuck read.");
+      const queuedPid = await until(
+        "the pool to send the queued stuck read",
+        () => reads.sentTo("/api/fixture/stuck")[1]
       );
-      if (!queuedReader) throw new Error("No second worker ran the queued read.");
-      const deadline = await until("the queued read to record its deadline", () =>
-        Number(readFileSync(join(directory, `stuck-${queuedReader.pid}`), "utf8"))
+      const queuedReader = spawned.find(({ pid }) => pid === queuedPid && pid !== firstPid);
+      if (!queuedReader) throw new Error("No second warm worker got the queued read.");
+      const queuedMarker = `stuck-${queuedReader.pid}`;
+      const deadline = await until(
+        "the queued read to record its deadline",
+        () =>
+          started("stuck").includes(queuedMarker) &&
+          Number(readFileSync(join(directory, queuedMarker), "utf8"))
       );
       // The deadline counts from the read's arrival: the deadline the worker recorded, against the
       // times just before and just after the read arrived.
@@ -442,6 +474,9 @@ processRow(
         killedBeforeLate: true,
         killedBeforeLeave: true,
       });
+      // The pool sent the queued read only after it killed the first stuck read's worker.
+      const killThenSend = [`SIGKILL ${firstPid}`, `/api/fixture/stuck ${queuedReader.pid}`];
+      expect(reads.events.filter((event) => killThenSend.includes(event))).toEqual(killThenSend);
       await settled("the queued read's worker to exit", queuedReader.exited);
       expect(queuedReader.signalCode).toBe("SIGKILL");
       // The one other check of the kill compares two recorded times: the pool's kill is not before
