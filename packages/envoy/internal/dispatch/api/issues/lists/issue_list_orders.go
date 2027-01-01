@@ -5,7 +5,6 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/continuation"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
@@ -61,13 +60,12 @@ var v2Orders = []v2Order{
 	v2OrderCreated, v2OrderCreatedReversed, v2OrderClosed, v2OrderClosedReversed,
 }
 
-func v2OrderOf(sort core.QuerySort) v2Order {
-	named := slices.IndexFunc(v2OrderKeysets[:], func(order keyset.Order) bool { return order.Name == sort.Field })
+func v2OrderOf(order keyset.Order) v2Order {
+	named := slices.IndexFunc(v2OrderKeysets[:], func(declared keyset.Order) bool {
+		return declared.Name == order.Name && declared.Columns[0].Descending == order.Columns[0].Descending
+	})
 	if named < 0 {
-		panic("v2OrderOf: no statement of the issue list reads the order " + sort.Field)
-	}
-	if sort.Descending {
-		named++
+		panic("v2OrderOf: no statement of the issue list reads the order " + order.Name)
 	}
 	return v2Order(named)
 }
@@ -117,5 +115,3 @@ type v2PlacedKey struct {
 }
 
 func placeOfKey(key v2PlacedKey) keyset.Place { return key.place }
-
-func placeItself(place keyset.Place) keyset.Place { return place }
