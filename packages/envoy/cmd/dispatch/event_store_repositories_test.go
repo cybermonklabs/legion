@@ -303,7 +303,7 @@ func TestLegionReaderReadsNoRowOfARepositoryAPrivateProjectNamesAfterBoot(t *tes
 	}
 	name := func(project, repository string) {
 		t.Helper()
-		if _, err := process.tryCall(http.MethodPut, "/api/v1/projects/"+project+"/default-repository", fmt.Sprintf(`{"repo":%q}`, repository), http.StatusOK); err != nil {
+		if _, err := process.tryCall(http.MethodPatch, "/api/v2/projects/"+project, fmt.Sprintf(`{"default_repository":%q}`, repository), http.StatusOK); err != nil {
 			t.Fatalf("name %s %s's default repository: %v", repository, project, err)
 		}
 	}

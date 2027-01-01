@@ -19,6 +19,8 @@ const (
 	CallerLeft  = sqlstate.CallerLeft
 )
 
+const TransactionTimeout = sqlstate.TransactionTimeout
+
 func ReadSQLState(err error) SQLState { return sqlstate.Read(err) }
 
 func SQLStateOf(code string) SQLState { return sqlstate.Of(code) }
@@ -43,5 +45,3 @@ func cancelRequested(err error) bool {
 	state := ReadSQLState(err)
 	return state.Is(pgerrcode.QueryCanceled) && state.PgError().Message == "canceling statement due to user request"
 }
-
-func TextNamesSQLState(text string, codes ...string) bool { return sqlstate.InText(text, codes...) }

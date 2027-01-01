@@ -7,9 +7,9 @@ export function renderEnvoyNativeRoleQuestionGo(): string {
 package rolecaller
 
 // AuthorityHeader is the header that states what the caller of the role service may see, as
-// native.EncodeRoleRequestAuthority writes it. Every call but chain needs it. Without it a read of a
-// daemon or of Dispatch is answered not_allowed, and any other call unavailable. Generated from
-// ROLE_AUTHORITY_HEADER.
+// native.EncodeRoleRequestAuthority writes it. Every call but chain and a send needs it: a send says
+// it in its body. Without it a read of a daemon or of Dispatch is answered not_allowed, and any other
+// call unavailable. Generated from ROLE_AUTHORITY_HEADER.
 const AuthorityHeader = ${JSON.stringify(ROLE_AUTHORITY_HEADER)}
 `;
 }

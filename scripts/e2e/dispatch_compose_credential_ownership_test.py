@@ -141,6 +141,8 @@ class DockerTransport:
             if not self.stop_leaves_running:
                 value["State"]["Running"] = False
             return self.result(arguments)
+        if operation == "logs":
+            return self.result(arguments, int(self.find(arguments[-1]) is None))
         if operation == "rm":
             missing = False
             for reference in arguments[1:]:

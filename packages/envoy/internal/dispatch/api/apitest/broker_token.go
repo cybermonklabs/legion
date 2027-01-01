@@ -228,6 +228,17 @@ type WhoamiAnswer struct {
 	SignInRequired *bool    `json:"sign_in_required"`
 }
 
+type MeAnswer struct {
+	Kind           string   `json:"kind"`
+	Person         *string  `json:"person"`
+	Service        *string  `json:"service"`
+	Session        *string  `json:"session"`
+	Project        *string  `json:"project"`
+	Scopes         []string `json:"scopes"`
+	ProjectScope   *string  `json:"project_scope"`
+	SignInRequired *bool    `json:"sign_in_required"`
+}
+
 type RefusalAnswer struct {
 	Code  string `json:"code"`
 	Error string `json:"error"`

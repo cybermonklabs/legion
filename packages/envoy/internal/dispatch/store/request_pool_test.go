@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
@@ -33,7 +33,7 @@ func openRequestProbe(t *testing.T) (*Store, *Pool) {
 	} {
 		execFixture(t, ctx, system, "seed request probe", statement)
 	}
-	request, err := OpenRequestPool(ctx, system.Pool)
+	request, err := openRequestPoolAtItsShare(ctx, system.Pool)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,8 +50,7 @@ func readProbe(t *testing.T, ctx context.Context, q Queryer) []int {
 }
 
 func refusedByPolicy(err error) bool {
-	var refused *pgconn.PgError
-	return errors.As(err, &refused) && refused.Code == "42501"
+	return ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege)
 }
 
 func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
@@ -169,7 +168,9 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 			t.Fatal(got)
 		}
 		for name, ask := range map[string]func() error{
-			"Acquire": func() error { _, err := request.Acquire(limited); return err },
+			"Acquire":          func() error { _, err := request.Acquire(limited); return err },
+			"AcquireJudged":    func() error { _, err := request.AcquireJudged(limited); return err },
+			"TakeReadSnapshot": func() error { _, err := request.TakeReadSnapshot(limited, time.Second); return err },
 			"CopyFrom": func() error {
 				_, err := request.CopyFrom(limited, pgx.Identifier{"rls_probe"}, []string{"id"}, pgx.CopyFromRows(nil))
 				return err
@@ -342,7 +343,7 @@ func TestRequestPoolKeepsUTCAndCancellation(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	system := openTestStore(t)
-	request, err := OpenRequestPool(ctx, system.Pool)
+	request, err := openRequestPoolAtItsShare(ctx, system.Pool)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -362,4 +363,15 @@ func TestRequestPoolKeepsUTCAndCancellation(t *testing.T) {
 	if err := request.QueryRow(viewed, `select 1`).Scan(new(int)); err != nil {
 		t.Fatalf("connection after cancellation: %v", err)
 	}
+}
+
+// OpenRequestPoolForTest bounds the request pool by the test's own system pool ceiling.
+func OpenRequestPoolForTest(ctx context.Context, system *Pool) (*Pool, error) {
+	request, _ := system.SharedParts()
+	return OpenRequestPool(ctx, system, min(request, int(system.Config().MaxConns)))
+}
+
+func openRequestPoolAtItsShare(ctx context.Context, system *Pool) (*Pool, error) {
+	request, _ := system.SharedParts()
+	return OpenRequestPool(ctx, system, request)
 }

@@ -1,0 +1,15 @@
+# nats-forms-range-lost-on-the-way: noted_lost is not put back, so a loss is told again.
+# package: ./internal/catchup/forms/
+# must fail: TestEachNumberOfARecordComesBack
+--- a/packages/envoy/internal/catchup/forms/record.go
++++ b/packages/envoy/internal/catchup/forms/record.go
+@@ -153,9 +153,6 @@
+ 		return unwritten("late", err)
+ 	}
+ 	out.NotedLost = nil
+-	for _, lost := range numbers.NotedLost {
+-		out.NotedLost = append(out.NotedLost, [2]uint64{lost.From, lost.To})
+-	}
+ 	*record = out
+ 	return nil
+ }

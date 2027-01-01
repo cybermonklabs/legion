@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -32,12 +33,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"read runs. A request that names no read at all is 400 INVALID_QUERY, and one that names more than %d is "+
 			"400 CAP_EXCEEDED. limit 1 to %d (default %d, so one read of at most the cap is one page) and offset page "+
 			"the members; total the count of reads named.",
-			core.ReferenceTargetsMax, strings.Join(ReferenceReadRoutes, ", "), strings.Join(ReferenceReadNames(), ", "), referenceReadsAtOnce,
-			core.ReferenceTargetsMax, core.ReferenceTargetsMax, core.ReferenceTargetsMax) + " " + asOfMemberReadsDescription,
+			graphkit.ReferenceTargetsMax, strings.Join(ReferenceReadRoutes, ", "), strings.Join(ReferenceReadNames(), ", "), referenceReadsAtOnce,
+			graphkit.ReferenceTargetsMax, graphkit.ReferenceTargetsMax, graphkit.ReferenceTargetsMax) + " " + asOfMemberReadsDescription,
 		Handler:  (&Server{Server: s}).ListReferenceReads,
 		Resource: "reference-reads", Kind: core.KindCollectionForAPI,
 		Query: referenceReadsQuery{},
-		List:  core.ListBoundsForAPI{Default: core.ReferenceTargetsMax, Max: core.ReferenceTargetsMax},
+		List:  core.ListBoundsForAPI{Default: graphkit.ReferenceTargetsMax, Max: graphkit.ReferenceTargetsMax},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: core.Page[ReferenceRead]{}},
 		Refusals: core.ListRefusals(
 			apicode.Refusal{Condition: apicode.ReferenceReadsUnnamed, Code: apicode.InvalidQuery},

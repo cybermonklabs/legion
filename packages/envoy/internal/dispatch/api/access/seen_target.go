@@ -3,9 +3,9 @@ package access
 import (
 	"context"
 	"fmt"
-	"maps"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -20,9 +20,10 @@ import (
 )
 
 var (
-	seenIssueStatement     = `select ` + access.IssueProjectClause("i.key", "$2") + ` from public.issues i where i.key = $1`
-	unseenAsksStatement    = `select a.id::text from ` + askrows.Sight("$2") + ` a where a.id = any($1::uuid[]) and not a.sees`
-	unseenThreadsStatement = unseenAsksStatement + `
+	seenIssueStatement       = `select ` + access.IssueProjectClause("i.key", "$2") + ` from public.issues i where i.key = $1`
+	unseenDocumentsStatement = `select a.id::text from artifacts a where a.id = any($1::uuid[]) and (` + access.DocumentClause("a", "$2") + `) is not true`
+	unseenAsksStatement      = `select a.id::text from ` + askrows.Sight("$2") + ` a where a.id = any($1::uuid[]) and not a.sees`
+	unseenThreadsStatement   = unseenAsksStatement + `
 		union all
 		select t.thread_id::text from user_threads t
 		where t.thread_id = any($1::uuid[]) and not ` + inboxsql.ThreadVisible("t.project_key", "$2") + `
@@ -31,6 +32,10 @@ var (
 		where m.id = any($1::uuid[]) and m.issue_key is null and (` + core.MarkedMessageSeen("m", "$2") + `) is not true`
 	unseenThreadStatement = `select exists (` + unseenThreadsStatement + `)`
 )
+
+func HoldsSegments(pattern, part string) bool {
+	return strings.Contains(pattern+"/", part+"/")
+}
 
 type HidingResolver func(ctx context.Context, q core.Queryer, path core.PathValues, viewer model.Viewer) (bool, error)
 
@@ -55,6 +60,9 @@ func markedTargetUnseen(ctx context.Context, q core.Queryer, path core.PathValue
 	switch path.PathValue("kind") {
 	case "ask", "thread":
 		return askUnseen(ctx, q, path, viewer)
+	case "document":
+		found, sees, err := core.ReadSightRow(ctx, q, core.ProjectPathArtifact, path, viewer)
+		return found && !sees, err
 	case "issue":
 		return issueMissingOrUnseen(ctx, q, path, viewer)
 	}
@@ -133,9 +141,6 @@ func MarkedByID(handler, missing http.HandlerFunc) http.HandlerFunc {
 }
 
 func missingAskAnswer(ids core.IdRoute) http.HandlerFunc {
-	if ids.NoNotFound {
-		return noContentAnswer
-	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, ids.NotFound, askroutes.NoAsk(r.PathValue("id")).Message)
 	}
@@ -146,9 +151,12 @@ func noContentAnswer(w http.ResponseWriter, _ *http.Request) {
 }
 
 func missingMarkAnswer(w http.ResponseWriter, r *http.Request) {
-	if id := r.PathValue("id"); r.PathValue("kind") == "thread" {
+	switch id := r.PathValue("id"); r.PathValue("kind") {
+	case "document":
+		core.WriteError(w, r, apicode.ArtifactNotFound, "artifact not found")
+	case "thread":
 		core.WriteError(w, r, apicode.ThreadNotFound, core.NoThreadText(id))
-	} else {
+	default:
 		core.WriteError(w, r, apicode.AskNotFound, askroutes.NoAsk(id).Message)
 	}
 }
@@ -158,12 +166,12 @@ func markPathIDHidden(r *http.Request) (*http.Request, bool) {
 	if !ok {
 		return r, false
 	}
-	return core.MarkHidden(r, []string{id}, nil), true
+	return MarkHidden(r, []string{id}, nil), true
 }
 
 func markedByKey(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		handler(w, core.MarkHidden(r, nil, []string{PathIssueKey(r)}))
+		handler(w, MarkHidden(r, nil, []string{PathIssueKey(r)}))
 	}
 }
 
@@ -176,7 +184,7 @@ func (s *Server) MarkHiddenTargets(r *http.Request, documents, asks []string) (*
 		return r, core.ErrNoAdmittedCaller
 	}
 	r = core.RequestWithViewer(r, caller)
-	hiddenDocuments, err := s.hiddenDocuments(r.Context(), documents)
+	hiddenDocuments, err := s.unseen(r.Context(), unseenDocumentsStatement, documents)
 	if err != nil {
 		return r, err
 	}
@@ -187,7 +195,7 @@ func (s *Server) MarkHiddenTargets(r *http.Request, documents, asks []string) (*
 	if len(hiddenDocuments) == 0 && len(hiddenAsks) == 0 {
 		return r, nil
 	}
-	return core.MarkHidden(r, slices.Concat(slices.Sorted(maps.Keys(hiddenDocuments)), hiddenAsks), nil), nil
+	return MarkHidden(r, slices.Concat(hiddenDocuments, hiddenAsks), nil), nil
 }
 
 func (s *Server) MarkHiddenThreads(r *http.Request, threads []string) (*http.Request, error) {
@@ -195,7 +203,7 @@ func (s *Server) MarkHiddenThreads(r *http.Request, threads []string) (*http.Req
 	if err != nil || len(hidden) == 0 {
 		return r, err
 	}
-	return core.MarkHidden(r, hidden, nil), nil
+	return MarkHidden(r, hidden, nil), nil
 }
 
 func (s *Server) unseen(ctx context.Context, statement string, ids []string) ([]string, error) {
@@ -216,4 +224,59 @@ func (s *Server) unseen(ctx context.Context, statement string, ids []string) ([]
 		return nil, fmt.Errorf("read which rows a request names its caller does not see: %w", err)
 	}
 	return unseen, nil
+}
+
+func MarkHidden(r *http.Request, ids, issues []string) *http.Request {
+	return r.WithContext(access.Hide(r.Context(), ids, issues))
+}
+
+func (s *Server) WithinSeenTarget(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
+	hides, hidden := (&Server{Server: s.Server}).SeenTargetOf(route, handler)
+	if hides == nil {
+		return handler
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		caller, _, ok := s.AdmittedCaller(w, r)
+		if !ok {
+			return
+		}
+		r = core.RequestWithViewer(r, caller)
+		viewer, err := s.RequestViewer(r.Context())
+		if err != nil {
+			s.WriteAuthenticationError(w, r, core.ViewerReadRefusal(err))
+			return
+		}
+		if access.SeesEveryRow(viewer) {
+			handler(w, r)
+			return
+		}
+		stop := core.AuthTimeOf(r.Context()).Span()
+		hide, err := hides(asof.WithoutCut(r.Context()), s.Deps.Store.Pool, r, viewer)
+		stop()
+		switch {
+		case err != nil:
+			s.WriteHandlerError(w, r, err)
+		case hide:
+			hidden(w, r)
+		default:
+			handler(w, r)
+		}
+	}
+}
+
+func (s *Server) SeenStepTarget(ctx context.Context, q core.Queryer, route *core.ApiRoute, path core.PathValues, viewer model.Viewer) (context.Context, error) {
+	hides, _ := (&Server{Server: s.Server}).SeenTargetOf(*route, nil)
+	if hides == nil || access.SeesEveryRow(viewer) {
+		return ctx, nil
+	}
+	stop := core.AuthTimeOf(ctx).Span()
+	hide, err := hides(asof.WithoutCut(ctx), q, path, viewer)
+	stop()
+	if err != nil || !hide {
+		return ctx, err
+	}
+	if id, named := access.CanonicalID(path.PathValue("id")); named {
+		return access.Hide(ctx, []string{id}, nil), nil
+	}
+	return access.Hide(ctx, nil, []string{PathIssueKey(path)}), nil
 }

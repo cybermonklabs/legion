@@ -1,16 +1,18 @@
 import { describe, expect, test } from "bun:test";
 import { encodeRoleClaimAnswer, encodeRoleLeaseRead } from "@legion/contracts/envoy-native";
-import { type Bench, MINUTE, OTHER_SESSION, REVIEWER, SESSION } from "../../test/native/role-bench";
+import { MINUTE, OTHER_SESSION, REVIEWER, SESSION } from "../../test/native/role-bench";
 import {
   epochOf,
   FOURTH_SESSION,
   free,
   held,
   heldWithOpen,
+  holdOf,
   newBench,
   runTo,
   THIRD_SESSION,
   takeOver,
+  told,
   waits,
 } from "../../test/native/role-cases";
 
@@ -38,10 +40,6 @@ const OWN_REFUSAL = encodeRoleClaimAnswer({
     handed_back: false,
   },
 });
-const told = (seconds: number) => ({
-  answer: { raw: `{"protocol":1,"result":"unavailable","retry_after_ms":${seconds * 1_000}}` },
-});
-const holdOf = (bench: Bench) => bench.service.role("reviewer").hold;
 const about = (seconds: readonly number[]) => seconds.map((at) => expect.closeTo(at, 0));
 
 async function heldAfter(session: string, process = "other") {

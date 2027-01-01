@@ -11,7 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"time"
+	"testing"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -101,19 +101,21 @@ func movingTheIssue(status string) func(*oneSourceWorld, *dispatchProcess) error
 	}
 }
 
-func (w *oneSourceWorld) findBlockQuestion() error {
-	for {
-		held, err := tryQueryRows(w.servers.ctx, w.servers.builds, "read the spec's question",
+func (w *oneSourceWorld) findBlockQuestion(t *testing.T) {
+	t.Helper()
+	reading := testwait.ReadingContext(t)
+	question := testwait.Until(t, "the spec's block to have its question", func() (string, bool) {
+		held, err := tryQueryRows(reading, w.servers.builds, "read the spec's question",
 			`select id::text from asks where block_artifact_id = $1::uuid`, w.spec)
 		if err != nil {
-			return err
+			t.Fatal(err)
 		}
-		if len(held) == 1 {
-			w.add("question", "block question", held[0])
-			return nil
+		if len(held) != 1 {
+			return fmt.Sprintf("%d questions", len(held)), false
 		}
-		time.Sleep(testwait.Poll)
-	}
+		return held[0], true
+	})
+	w.add("question", "block question", question)
 }
 
 func questionSteps() []oneSourceStep {

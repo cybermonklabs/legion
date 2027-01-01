@@ -1,0 +1,14 @@
+# nats-catchup-store-cannot-read-presence: the storage login has no leader read of the presences, so no replica can tell a session at work from one that has gone.
+# package: ./natsgrant/
+# must fail: TestTheReadServicesGrantsAreExactly
+--- a/packages/envoy/natsgrant/catchup.go
++++ b/packages/envoy/natsgrant/catchup.go
+@@ -33,7 +33,7 @@
+ 		native.DeadLetterPrefix + "*.*",
+ 		"notifications.envoy.notice.>",
+ 	}
+-	for _, stream := range []string{bus.Stream, native.MailboxStream, kvStream + topology.SessionRecordsBucket, kvStream + native.FanoutBucket, kvStream + bus.PrivateProjectsBucket, kvStream + native.TransfersBucket, kvStream + native.PresenceBucket} {
++	for _, stream := range []string{bus.Stream, native.MailboxStream, kvStream + topology.SessionRecordsBucket, kvStream + native.FanoutBucket, kvStream + bus.PrivateProjectsBucket, kvStream + native.TransfersBucket} {
+ 		publish = append(publish, jsAPI+"STREAM.INFO."+stream, jsAPI+"STREAM.MSG.GET."+stream)
+ 	}
+ 	return built(Permissions{

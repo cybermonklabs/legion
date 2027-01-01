@@ -52,8 +52,10 @@ def prove_admitted(proof, before):
     require(after, "the hub lists no new authenticated Dispatch connection")
     proof.record("admitted", {"health": proof.health_summary(health), "new_dispatch_connections": after})
     proof.check_running(admitted.container)
-    logs = proof.stop_dispatch(admitted)
-    require(not logs.event("authorization_violation"), "the admitted Dispatch logged a NATS authorization violation")
+    # Dispatch opens its connections one after the other, so the first look can miss some.
+    after += proof.new_dispatch_connections(before)
+    log = proof.stop_dispatch(admitted)
+    require("authorization violation" not in log.lower(), "the admitted Dispatch logged a NATS authorization violation")
     return {connection["cid"] for connection in after}
 
 
@@ -121,7 +123,7 @@ def main():
         return 1
     proof.record("result", {"passed": True, "elapsed_seconds": round(time.monotonic() - proof.started, 3)})
     print("PASS admitted: HTTP, token-file setting, authenticated dispatch/ connection, literal-dollar DSN and limits")
-    print("PASS unset-directory: HTTP, absent token-file setting, disconnected NATS and new no_credential refusal")
+    print("PASS unset-directory: HTTP, absent token-file setting, disconnected NATS and no_credential refusal")
     print("dispatch-compose-credential-live: sanitized evidence in " + str(proof.evidence))
     return 0
 
@@ -190,14 +192,6 @@ class ContainerLogs:
     def ended(self):
         return self.process.poll() is not None
 
-    def finish(self, bound):
-        try:
-            self.process.wait(timeout=bound)
-        except subprocess.TimeoutExpired:
-            return False
-        self.thread.join(timeout=bound)
-        return not self.thread.is_alive()
-
     def refusal(self):
         with self.lock:
             count = self.no_credential
@@ -216,7 +210,8 @@ class ContainerLogs:
             self.process.wait(timeout=0.2)
         except subprocess.TimeoutExpired:
             self.process.kill()
-            self.process.wait(timeout=0.2)
+            # A slow machine can need longer to end a killed process; the cleanup's own time is the bound.
+            self.process.wait(timeout=max(0, self.proof.final_deadline - time.monotonic()))
         self.thread.join(timeout=0.2)
         self.process.stdout.close()
 
@@ -320,15 +315,16 @@ class CredentialProof:
                 self.stopping.set()
 
         threads = [threading.Thread(target=run, args=chain, daemon=True) for chain in chains]
-        for thread in threads:
-            thread.start()
         try:
+            for thread in threads:
+                thread.start()
             for thread in threads:
                 thread.join()
         finally:
-            if any(thread.is_alive() for thread in threads):
+            running = [thread for thread in threads if thread.is_alive()]
+            if running:
                 self.stopping.set()
-                for thread in threads:
+                for thread in running:
                     thread.join()
             self.stopping.clear()
         if failures:
@@ -395,7 +391,7 @@ class CredentialProof:
         while True:
             require(time.monotonic() < self.deadline, "timed out waiting for " + what)
             self.remaining()
-            if any(container not in self.logs or self.logs[container].ended() for container in containers):
+            if any(self.logs[container].ended() for container in containers):
                 self.check_running(*containers)
             result = predicate()
             if result:
@@ -897,16 +893,13 @@ class CredentialProof:
         container = start.container
         identity = self.container_ids[container]
         self.docker("stopping owned Compose Dispatch", "stop", "--time", "1", identity)
+        output = self.docker("reading the stopped Dispatch's whole log", "logs", identity)
+        log = self.sanitize(output.stdout + output.stderr)
+        (self.evidence / ("dispatch-" + start.name + ".log")).write_text(log, encoding="utf-8")
         self.docker("removing owned Compose Dispatch", "rm", "--volumes", identity)
         del self.container_ids[container]
-        logs = self.logs[container]
-        ended = logs.finish(min(2.0, self.remaining()))
-        logs.close()
-        (self.evidence / ("dispatch-" + start.name + ".log")).write_text(logs.snapshot(), encoding="utf-8")
-        del self.logs[container]
-        require(ended, "the " + start.name + " Dispatch's log did not end with its container")
         self.record("stopped-" + start.name, {"removed": True})
-        return logs
+        return log
 
     def cleanup_command(self, what, arguments, *, cap=2, missing_ok=False):
         try:
