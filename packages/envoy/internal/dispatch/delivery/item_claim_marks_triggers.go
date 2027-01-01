@@ -388,7 +388,7 @@ begin
     -- by itself, and without an issue there is nothing to say.
     select jsonb_agg(distinct jsonb_build_object('repo', moved.repo, 'number', d.number)) into v_writes
     from new_rows n join old_rows o on o.key = n.key
-    cross join lateral unnest(array[lower(o.default_repo), lower(n.default_repo)]) moved(repo)
+    cross join lateral unnest(array[regexp_replace(lower(o.default_repo), '\.git$', ''), regexp_replace(lower(n.default_repo), '\.git$', '')]) moved(repo)
     join public.delivery_pull_requests d on regexp_replace(lower(d.repo), '\.git$', '') = moved.repo
     where lower(n.default_repo) is distinct from lower(o.default_repo) and d.issue_key is not null
         and not exists (select from public.pull_request_heads h where regexp_replace(lower(h.repo), '\.git$', '') = moved.repo and h.number = d.number);
