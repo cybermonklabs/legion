@@ -55,13 +55,17 @@ var listings sync.Map
 
 // Settings answers the default of each setting that the `settings` command of binary, an
 // envoy-dispatch, lists, by the setting's name, and nil for a build that has no such command. The
-// command gets env, since a test binary serves as an envoy-dispatch only under a variable of its
-// own, but not its DATABASE_URL, without which a build that reads no arguments ends instead of
-// serving. Settings reads each binary once. A binary that does not start, or that ctx ends, is an
-// error, since neither says which settings the build has.
+// command gets env, this process's environment where env is nil, since a test binary serves as an
+// envoy-dispatch only under a variable of its own, but not its DATABASE_URL, without which a build
+// that reads no arguments ends instead of serving. Settings reads each binary once. A binary that
+// does not start, that a signal or ctx ends, or whose output is no listing, is an error and is read
+// again at the next call, since none of them says which settings the build has.
 func Settings(ctx context.Context, binary string, env []string) (map[string]string, error) {
 	if read, ok := listings.Load(binary); ok {
 		return read.(map[string]string), nil
+	}
+	if env == nil {
+		env = os.Environ()
 	}
 	command := exec.CommandContext(ctx, binary, "settings")
 	command.Env = without(env, "DATABASE_URL")
@@ -69,27 +73,29 @@ func Settings(ctx context.Context, binary string, env []string) (map[string]stri
 	var exited *exec.ExitError
 	if cut := ctx.Err(); cut != nil {
 		return nil, fmt.Errorf("%s settings: %w", binary, cut)
-	} else if err != nil && !errors.As(err, &exited) {
+	} else if err != nil && (!errors.As(err, &exited) || !exited.Exited()) {
 		return nil, fmt.Errorf("%s settings: %w", binary, err)
 	}
 	var defaults map[string]string
 	if err == nil {
-		defaults = listedDefaults(output)
+		if defaults, err = listedDefaults(output); err != nil {
+			return nil, fmt.Errorf("%s settings: read the listing: %w", binary, err)
+		}
 	}
 	read, _ := listings.LoadOrStore(binary, defaults)
 	return read.(map[string]string), nil
 }
 
-func listedDefaults(output []byte) map[string]string {
+func listedDefaults(output []byte) (map[string]string, error) {
 	var listing struct {
 		Settings []struct{ Name, Default string }
 	}
-	if json.Unmarshal(output, &listing) != nil {
-		return nil
+	if err := json.Unmarshal(output, &listing); err != nil {
+		return nil, err
 	}
 	defaults := make(map[string]string, len(listing.Settings))
 	for _, setting := range listing.Settings {
 		defaults[setting.Name] = setting.Default
 	}
-	return defaults
+	return defaults, nil
 }

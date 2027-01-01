@@ -79,6 +79,44 @@ func TestTheStepOfDispatchRunsUnlessTheBuildMigratesAtItsStart(t *testing.T) {
 	}
 }
 
+func TestADispatchWhoseSettingsCannotBeReadIsAnErrorAndIsReadAgain(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, first, want string }{
+		{"a signal ends it", "kill -KILL $$", "signal: killed"},
+		{"its output is no listing", "echo ready", "invalid character"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			binary := standInDispatch(t, `[ -e "$READ" ] || { : >"$READ"; `+row.first+`; exit 0; }; `+listing(`,{"name":"DISPATCH_MIGRATE_STEP","default":null}`), `: >"$RAN"`)
+			server := exec.Command(binary)
+			server.Env = []string{"RAN=" + filepath.Join(dir, "ran"), "READ=" + filepath.Join(dir, "read")}
+			if err := Run(testwait.Context(t), binary, server); err == nil || !strings.Contains(err.Error(), row.want) {
+				t.Fatalf("Run answers %v, want an error with %q", err, row.want)
+			}
+			if err := Run(testwait.Context(t), binary, server); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "ran")); err != nil {
+				t.Errorf("once the settings can be read, the step did not run: %v", err)
+			}
+		})
+	}
+}
+
+func TestSettingsWithNoEnvironmentReadsThisProcesssWithoutItsDatabase(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://given")
+	t.Setenv("SERVE", "1")
+	binary := standInDispatch(t, `[ -z "$DATABASE_URL" ] && [ "$SERVE" = 1 ] || exit 2; `+listing(""), "exit 9")
+	defaults, err := Settings(testwait.Context(t), binary, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, listed := defaults["DATABASE_URL"]; !listed {
+		t.Errorf("Settings with a nil environment answers %v, want the listing that a process with SERVE and no DATABASE_URL prints", defaults)
+	}
+}
+
 func TestADispatchThatDoesNotStartIsAnErrorAndIsReadAgain(t *testing.T) {
 	t.Parallel()
 	binary := standInDispatch(t, listing(`,{"name":"DISPATCH_MIGRATE_STEP","default":null}`), `: >"$RAN"`)
