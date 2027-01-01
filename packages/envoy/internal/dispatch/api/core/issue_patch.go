@@ -465,7 +465,9 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 			if call.closeRetry.ctx != nil {
 				settleCtx = ctx
 			}
-			s.SettleIssueBeforeClose(settleCtx, key)
+			if err := s.SettleIssueBeforeClose(settleCtx, key); err != nil {
+				return IssueWriteResult{}, err
+			}
 		}
 	}
 	facts := newGitHubFacts()
@@ -491,21 +493,11 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 
 func (s *Server) readChecksOfClose(ctx context.Context, call *IssueWriteCall, write issueWriteRead) (*verifiedCloseCheckRead, error) {
 	if call.Close != nil {
-		call.Close.cancelled, call.Close.Record = false, nil
-		read, err := s.ReadVerifiedCloseChecks(ctx, call.Key)
-		if err == nil && read != nil {
-			s.settleCheckDefectsOf(ctx, call.Key, read.checks)
+		read, err := s.readChecksOfVerifiedClose(ctx, call)
+		if refused := FenceRefusal(ctx); refused != nil {
+			return nil, refused
 		}
-		if err != nil || !read.readsExactBranches() {
-			return read, err
-		}
-		if err := s.confirmVerifiedCloseExactBranches(ctx, read); err != nil {
-			return nil, err
-		}
-		if call.closeRetry.ctx == nil {
-			call.closeRetry.ctx, call.closeRetry.stop = s.Clock().WithTimeout(ctx, closeLockRetryWindow)
-		}
-		return read, nil
+		return read, err
 	}
 	if call.CloseRead != nil && call.CloseRead.Schema == pmdoc.ServedSchema() {
 		return nil, nil
@@ -520,10 +512,30 @@ func (s *Server) readChecksOfClose(ctx context.Context, call *IssueWriteCall, wr
 	}
 	call.CloseRead = read
 	if read != nil && read.Refusal == nil {
-		s.SettleIssueBeforeClose(call.Outliving, call.Key)
+		if err := s.SettleIssueBeforeClose(call.Outliving, call.Key); err != nil {
+			return nil, err
+		}
 		s.Hooks.afterCloseSettlement(ctx, call.Key)
 	}
 	return nil, nil
+}
+
+func (s *Server) readChecksOfVerifiedClose(ctx context.Context, call *IssueWriteCall) (*verifiedCloseCheckRead, error) {
+	call.Close.cancelled, call.Close.Record = false, nil
+	read, err := s.ReadVerifiedCloseChecks(ctx, call.Key)
+	if err == nil && read != nil {
+		s.settleCheckDefectsOf(store.WithoutBeforeCommit(ctx), call.Key, read.checks)
+	}
+	if err != nil || !read.readsExactBranches() {
+		return read, err
+	}
+	if err := s.confirmVerifiedCloseExactBranches(ctx, read); err != nil {
+		return nil, err
+	}
+	if call.closeRetry.ctx == nil {
+		call.closeRetry.ctx, call.closeRetry.stop = s.Clock().WithTimeout(ctx, closeLockRetryWindow)
+	}
+	return read, nil
 }
 
 func (s *Server) writeIssueTransaction(
