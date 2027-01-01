@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -317,32 +318,35 @@ func TestTheUpkeepSwitchKeepsAnActivatedEarlierBuildRunningWithoutADowngrade(t *
 	requireSwitchVector(t, run.database, "issue", run.issue.Key, textA, embed.BedrockModel, nil)
 	requireUpkeepSwitchState(t, run.database, true)
 	assertUpkeepRoutes(t, run.database, upkeepCoverageSource(t), run.earlier)
-	requireRefusedTextAcrossRollback(t, run)
 }
 
 const switchRefusedText = "The switch fixture's refused text"
 
-func requireRefusedTextAcrossRollback(t *testing.T, run *upkeepSwitchBuilds) {
-	t.Helper()
+func TestAnActivatedEarlierBuildKeepsTheRefusalOfTheBuildAfterIt(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 2)
+	run := newUpkeepSwitchBuilds(t, switchIssueTitleA, true)
+	seedUpkeepSwitchVectors(t, run)
+	run.turnOn()
+	waitForUpkeepGate(t, run.database, true)
+	waitForNoUpkeepMarks(t, run.database)
+	finishLaneMigrate(t, startLaneMigrate(t, run.executable, run.databaseURL(t), lanePage(t), nil), 0)
 	env, refusals := upkeepModel(t, switchRefusedText)
 	env[blockIndexWakeSetting] = "1"
 	run.head = run.startCurrent(t, env)
 	refused := createUpkeepIssue(t, run.head, switchRefusedText)
 	waitForNoOwnerOwedWindows(t, run.database)
 	waitForNoUpkeepMarks(t, run.database)
-	testwait.Eventually(t, "the head to refuse the text for good and store every other text", func() bool {
-		if upkeepSQLBool(t, run.database, `select coalesce(bool_and(dead and dead_model = $2 and (kind, id) = ('issue', $1)), false)
-			from embedding_queue`, refused.Key, embed.BedrockModel) {
-			return true
-		}
-		upkeepExec(t, run.database, `with due as (
+	upkeepWaitNudging(t, run.database, "the head to refuse the text for good and store every other text", func(ctx context.Context) error {
+		_, err := run.database.Pool.Exec(ctx, `with due as (
 				update embedding_queue set next_attempt_at = now(), confirmed_failures = case
 					when (kind, id) = ('issue', $1) and confirmed_failures > 0 then greatest(confirmed_failures, $2)
 					else confirmed_failures end
 				where not dead and next_attempt_at > now() returning 1)
 			select pg_notify('dispatch_embeddings', '') from due`, refused.Key, retry.DeadLetterAttempts-1)
-		return false
-	})
+		return err
+	}, `select coalesce(bool_and(dead and dead_model = $2 and (kind, id) = ('issue', $1)), false)
+		from embedding_queue`, refused.Key, embed.BedrockModel)
 	stop(t, run.head)
 	stop(t, run.earlier)
 	upkeepExec(t, run.database, `update embedding_queue set next_attempt_at = now()`)
