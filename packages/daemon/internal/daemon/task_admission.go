@@ -696,7 +696,7 @@ func (w *workflowRuntime) listedVerifiedClose(ctx context.Context, snapshot disp
 	if people := snapshot.People; people != nil && people.Status.Changed != nil && !recorded.Behind(people.Status.Changed.Sequence) {
 		return closedAt, nil
 	}
-	if snapshot.Parent != nil || recorded.Parent == nil && listed.Parent == "" {
+	if snapshot.Parent != nil {
 		return nil, nil
 	}
 	last, err := intake.ReadLastTaskClose(ctx, w.dispatch.EventsPage, listed.Key, recorded.LastDispatchSeq, listed.Seq)

@@ -2104,11 +2104,9 @@ func (q *taskIssueQueue) oweWaitingNotices(hint intake.IssueHint, waiting []inta
 	q.deferReplay(events, hint)
 }
 
-// A root with a parent recovers what it missed from its log alone, and so does one that a stop from above holds: it had
-// a parent when that stop came.
+// A root with a parent recovers what it missed from its log alone.
 func linkedRootPastLog(root *record.Issue, err error) bool {
-	linked := root.Parent != nil || root.StoppedBy != "" && root.StoppedBy != root.Key
-	return errors.Is(err, intake.ErrTaskLogUnusable) && linked && claim.IsTreeRoot(root.Key, root.Tree)
+	return errors.Is(err, intake.ErrTaskLogUnusable) && root.Parent != nil && claim.IsTreeRoot(root.Key, root.Tree)
 }
 
 // A stop ends the work of a root, and a person's todo ends each stop and reopens each close before it, so neither
