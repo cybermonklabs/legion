@@ -100,9 +100,10 @@ func TestTheRepeatsOfALateFileAreAskedOfTheNewerFilesAlone(t *testing.T) {
 
 func TestTheRepeatsOfTheNewestBaselineAreAskedOfTheNewOne(t *testing.T) {
 	t.Parallel()
-	const covered, added = "0001_f.up.sql", "0002_added.up.sql"
+	const covered, added, afterTheCut = "0001_f.up.sql", "0002_added.up.sql", "0003_after_the_cut.up.sql"
 	const older, newer = 20261201000000, cutVersion
 	const revoke = "REVOKE ALL ON FUNCTION public.f() FROM app"
+	const functions = "create function f() returns integer language sql as $$ select 1 $$;\ncreate function g() returns integer language sql as $$ select 1 $$;\n"
 	for _, row := range []struct {
 		name, added, repeated, made string
 		retired                     []string
@@ -121,7 +122,7 @@ func TestTheRepeatsOfTheNewestBaselineAreAskedOfTheNewOne(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			files := crafted{covered: "select 0;\n", added: row.added}
+			files := crafted{covered: functions, added: row.added, afterTheCut: "drop function f();\ndrop function g();\n"}
 			source := files.with(crafted{baselineName(older): baselineOver(t, files, covered) + row.repeated + ";\n"})
 			made := migration(t, source.with(crafted{baselineName(newer): baselineOver(t, files, covered, added) + row.made + ";\n"}).load(t), baselineName(newer))
 			var log strings.Builder
