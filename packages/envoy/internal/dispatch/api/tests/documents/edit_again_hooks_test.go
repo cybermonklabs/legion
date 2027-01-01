@@ -446,7 +446,7 @@ func TestAnEditThatWorksAgainUnderItsLockNamesItsCase(t *testing.T) {
 			want:      again(1, accesslog.EditUnstoredText), gone: []string{typedBeforeEdit},
 		},
 		{
-			name: "a page's text that the store refused, and the document open again", timeStops: true,
+			name:      "a page's text that the store refused, and the document open again",
 			before:    []step{editAgainRig.typesUnstored},
 			meanwhile: []step{editAgainRig.loses, editAgainRig.opens},
 			want:      workUnderLock{copies: 1, again: accesslog.EditUnstoredText}, gone: []string{typedBeforeEdit},
