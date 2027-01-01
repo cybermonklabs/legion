@@ -810,7 +810,6 @@ def _answer_set(set_path, base_url, bearer_file, mode, pace_s, label, out_path, 
     def ask(side, row, qid, parameters):
         nonlocal last_start
         where = f" ({side.label})" if paired is not None else ""
-        options = {"headers": side.headers} if side.headers else {}
         requests, last_end = [], 0.0
         for attempt in range(2):
             ready = last_start + pace_s if last_start is not None else 0.0
@@ -820,7 +819,7 @@ def _answer_set(set_path, base_url, bearer_file, mode, pace_s, label, out_path, 
             if remaining > 0:
                 time.sleep(remaining)
             try:
-                last_start, request, results = dispatch.search(parameters, **options)
+                last_start, request, results = dispatch.search(parameters, headers=side.headers)
             except RunRefused as error:
                 raise with_diagnostics(RunRefused(f"query {qid}{where}: {error}"),
                                        Diagnostic("search", "invalid response", row=row,
