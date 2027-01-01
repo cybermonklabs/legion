@@ -42,7 +42,7 @@ func TestIssueRevisionsReadsOnlyRequestedIssuesAndTheirHeads(t *testing.T) {
 		('ACME-1', 20, 'comment.created', '{}', '{}', false), ('ACME-1', 21, 'user_preference', '{}', '{}', false)`,
 		`insert into design_gate_changes (id, issue) overriding system value values (9, 'ACME-1'), (17, 'ACME-1')`,
 		`insert into workflow_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-		select 'step', 'step-' || g, 'step', 'everyone', 'active', now(), '{}', 0 from generate_series(1, 50) g`,
+		select 'step', 'step-' || g, 'step', 'project', 'live', now(), '{}', 0 from generate_series(1, 50) g`,
 		`insert into workflow_tuples (seq, from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 		select g, 'step', 'step-' || g, 'part_of', 'issue', 'ACME-' || g, now(), '{}'::jsonb, 0 from generate_series(1, 50) g
 		union all select 100 + g, 'step', 'step-' || g, 'pull_request', 'value', 'pr', now(), '{}', 0 from generate_series(1, 50) g

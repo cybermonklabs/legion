@@ -166,7 +166,7 @@ func TestAWorkflowNodesNewPlaceReachesItsTuples(t *testing.T) {
 	ctx := context.Background()
 	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
 	plant(t, database, "issues", map[string]any{"key": "ALPHA-1", "project_key": "ALPHA"})
-	plant(t, database, "workflow_nodes", map[string]any{"kind": "step", "id": "s1", "made_by": map[string]any{"kind": "session", "id": "maker"}})
+	plant(t, database, "workflow_nodes", map[string]any{"kind": "step", "id": "s1", "visibility": "project", "state": "live", "made_by": map[string]any{"kind": "session", "id": "maker"}})
 	plant(t, database, "workflow_tuples", map[string]any{"from_kind": "step", "from_id": "s1", "kind": "role", "to_kind": "value", "to_id": "tester"})
 	keyRows(t, database, classes, "workflow_nodes", "workflow_tuples")
 	wantBelongings(t, database, classes, map[string]string{
