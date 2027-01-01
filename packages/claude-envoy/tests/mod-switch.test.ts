@@ -1611,13 +1611,13 @@ test.each([
     const answered = Promise.withResolvers<number>()
     const { fetch } = engine.http
     engine.http.fetch = async (url, init) => {
-      const response = await fetch(url, init)
-      if (url.endsWith(MOD_ROUTE_REQUESTS) && init?.socketPath === older) {
-        answered.resolve(response.status)
-      }
-      return response
+      const wasHeld = poll.isHeld()
+      const response = fetch(url, init)
+      if (!wasHeld && poll.isHeld()) answered.resolve((await response).status)
+      return await response
     }
     const names = holdsRequest(second.engine, MOD_ROUTE_EVENTS, older)
+    const claims = holdsRequest(engine, MOD_ROUTE_EVENTS, older, '"kind":"session-id"')
     try {
       await until("the first terminal's next poll at the older socket", poll.isHeld)
       const other = await second.startServer()
@@ -1638,8 +1638,8 @@ test.each([
       names.goesOn()
       await untilItComes(passes, other.connected)
       poll.goesOn()
-      const status = await settled("the answer to the old poll", answered.promise)
-      expect(status).toBe(MOD_STATUS_TAKEN)
+      expect(await settled("the answer to the old poll", answered.promise)).toBe(MOD_STATUS_TAKEN)
+      claims.goesOn()
       await until("the first refusal by the server", () => acts.refusals > 0)
       refusedAt = Date.now()
       await untilItComes(passes, () => submits.length > 0)
@@ -1650,6 +1650,7 @@ test.each([
     } finally {
       poll.goesOn()
       names.goesOn()
+      claims.goesOn()
     }
   },
 )
