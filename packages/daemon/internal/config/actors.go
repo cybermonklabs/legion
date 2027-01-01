@@ -96,8 +96,7 @@ func (e ActorEndpoint) Origin() string {
 	return "https://" + e.String()
 }
 
-// ActorEgress names the hosts an actor reaches. SpendRelay's Host is empty where the block names
-// none.
+// ActorEgress names the hosts an actor reaches.
 type ActorEgress struct {
 	EnvoyWSS       ActorEndpoint
 	EnvoyListener  ActorEndpoint
@@ -107,7 +106,6 @@ type ActorEgress struct {
 	SessionStore   ActorEndpoint
 	ModelGateway   ActorEndpoint
 	GitHub         ActorEndpoint
-	SpendRelay     ActorEndpoint
 	GoogleAPIs     []ActorEndpoint
 	BuildEndpoints []ActorEndpoint
 	GradeEndpoints []ActorEndpoint
@@ -115,11 +113,7 @@ type ActorEgress struct {
 
 // Passthrough is every endpoint the egress gateway passes through without reading it.
 func (e ActorEgress) Passthrough() []ActorEndpoint {
-	hosts := []ActorEndpoint{e.EnvoyWSS, e.EnvoyListener, e.Dispatch, e.CipherAPI, e.CipherAirlock, e.SessionStore, e.ModelGateway, e.GitHub}
-	if e.SpendRelay.Host != "" {
-		hosts = append(hosts, e.SpendRelay)
-	}
-	return hosts
+	return []ActorEndpoint{e.EnvoyWSS, e.EnvoyListener, e.Dispatch, e.CipherAPI, e.CipherAirlock, e.SessionStore, e.ModelGateway, e.GitHub}
 }
 
 // Inspected is every endpoint of the egress block that the gateway inspects: the Google APIs and the
@@ -276,7 +270,6 @@ func readActorEgress(value *yaml.Node) (ActorEgress, error) {
 		{"session_store", &egress.SessionStore, ""},
 		{"model_gateway", &egress.ModelGateway, defaultModelGatewayHost},
 		{"github", &egress.GitHub, defaultGitHubHost},
-		{"spend_relay", &egress.SpendRelay, "-"},
 	} {
 		key := actorsEgressKey + "." + host.name
 		raw, err := optionalString(fields[host.name], key)
@@ -286,8 +279,6 @@ func readActorEgress(value *yaml.Node) (ActorEgress, error) {
 		switch {
 		case raw == "" && host.fallback == "":
 			return egress, errors.New(key + " is required: an actor reaches no host its egress policy leaves out")
-		case raw == "" && host.fallback == "-":
-			continue
 		case raw == "":
 			raw = host.fallback
 		}

@@ -113,16 +113,12 @@ func TestTheActorsBlockReadsEveryKey(t *testing.T) {
 	if a := withoutPort.Runtime.Actors; a.APIAddress != "https://substrate.internal.example" || a.APIAudience != a.APIAddress {
 		t.Errorf("APIAddress, APIAudience = %q, %q, want the HTTPS origin with no port for both", a.APIAddress, a.APIAudience)
 	}
-	withRelay, err := LoadForValidation(writeConfigFile(t, actorsFile(t, "      session_store:", "      spend_relay: spend.internal\n      github: git.example\n      model_gateway: models.internal:4443\n      session_store:")), noEnv)
+	withHosts, err := LoadForValidation(writeConfigFile(t, actorsFile(t, "      session_store:", "      github: git.example\n      model_gateway: models.internal:4443\n      session_store:")), noEnv)
 	if err != nil {
 		t.Fatalf("a block naming the optional hosts: LoadForValidation: %v", err)
 	}
-	egress := withRelay.Runtime.Actors.Egress
-	if egress.SpendRelay != (ActorEndpoint{"spend.internal", 443}) || egress.GitHub != (ActorEndpoint{"git.example", 443}) || egress.ModelGateway != (ActorEndpoint{"models.internal", 4443}) {
-		t.Errorf("Egress = %+v, want the spend relay, GitHub and model gateway the block names", egress)
-	}
-	if !slices.Contains(egress.Passthrough(), ActorEndpoint{"spend.internal", 443}) {
-		t.Errorf("Passthrough = %v, want the spend relay among the passed-through hosts", egress.Passthrough())
+	if egress := withHosts.Runtime.Actors.Egress; egress.GitHub != (ActorEndpoint{"git.example", 443}) || egress.ModelGateway != (ActorEndpoint{"models.internal", 4443}) {
+		t.Errorf("Egress = %+v, want the GitHub and model gateway the block names", egress)
 	}
 }
 
@@ -159,6 +155,7 @@ func TestTheActorsBlockRefusesEachMalformedKey(t *testing.T) {
 		{"an unknown key of an issuer", "        ca_file:", "        audience: x\n        ca_file:", "unknown key runtime.actors.actor_token_issuers[0].audience"},
 		{"an unknown key of the routes", "      cipher: https://cipher-token.internal:8443", "      cipher: https://cipher-token.internal:8443\n      google: https://g.internal", "unknown key runtime.actors.token_routes.google"},
 		{"an unknown key of the egress", "      dispatch: dispatch.internal", "      dispatch: dispatch.internal\n      nats: nats.internal", "unknown key runtime.actors.egress.nats"},
+		{"a spend relay, which no actor reaches", "      dispatch: dispatch.internal", "      dispatch: dispatch.internal\n      spend_relay: spend.internal", "unknown key runtime.actors.egress.spend_relay"},
 		{"an api address over http", "https://substrate.internal.example:8443", "http://substrate.internal.example:8443", "api_address is \"http://substrate.internal.example:8443\", which is not an HTTPS origin"},
 		{"an api address with a path", "https://substrate.internal.example:8443", "https://substrate.internal.example:8443/v1", "not an HTTPS origin"},
 		{"an api address with a trailing slash", "https://substrate.internal.example:8443", "https://substrate.internal.example:8443/", "api_address is \"https://substrate.internal.example:8443/\", which is not an HTTPS origin"},

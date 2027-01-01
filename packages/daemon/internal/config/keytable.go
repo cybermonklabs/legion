@@ -701,8 +701,6 @@ var nestedKeys = []memberGroup{
 			Description: "The model gateway: passed through."},
 		{Name: "github", Default: "`" + defaultGitHubHost + "`", RequiredBy: "no",
 			Description: "GitHub over HTTPS: passed through."},
-		{Name: "spend_relay", Default: "none: an actor reaches no spend relay", RequiredBy: "no",
-			Description: "The spend relay: passed through."},
 		{Name: "google_apis", Default: "`[]`", RequiredBy: "no",
 			Description: "Google API hosts, each a name under `googleapis.com`: inspected, the gateway putting the exchanged Google token into each request."},
 		{Name: "build_endpoints", Default: "`[]`", RequiredBy: "no",
