@@ -41,7 +41,7 @@ func openDirectPostStore(t *testing.T) (database *Store, request *Pool) {
 	return database, request
 }
 
-// agentPost is one post of a conversation with an agent. A test at an older version can store it as a message.
+// agentPost is one post of a conversation with an agent.
 type agentPost struct {
 	author, session, body string
 	broadcast, answers    any
@@ -55,26 +55,22 @@ func (p agentPost) quote() any {
 	return nil
 }
 
-func (p agentPost) storeAs(t *testing.T, q Queryer, viewer *Viewer, table string) (id string) {
+func (p agentPost) store(t *testing.T, q Queryer, viewer *Viewer) (id string) {
 	t.Helper()
 	ctx := t.Context()
 	if viewer != nil {
 		ctx = WithViewer(ctx, *viewer)
 	}
-	statement := `insert into messages (author, body, target, broadcast_id, broadcast_position, in_reply_to, replies_to_quote)
-		values ($1::jsonb, $2, 'session:' || $3::text, $4::uuid, case when $4 is not null then 0 end, $5::uuid, $6) returning id::text`
-	if table == "comments" {
-		statement = `insert into comments (author, body, direct_session_id, broadcast_id, broadcast_position, answers, reply_to, replies_to_quote)
-			values ($1::jsonb, $2, $3, $4::uuid, case when $4 is not null then 0 end, $5::uuid,
-				(select coalesce(p.reply_to, p.id) from comments p where p.id = $5::uuid), $6) returning id::text`
-	}
-	if err := q.QueryRow(ctx, statement, p.author, p.body, p.session, p.broadcast, p.answers, p.quote()).Scan(&id); err != nil {
-		t.Fatalf("store the post %+v in %s: %v", p, table, err)
+	if err := q.QueryRow(ctx, `insert into comments (author, body, direct_session_id, broadcast_id, broadcast_position, answers, reply_to, replies_to_quote)
+		values ($1::jsonb, $2, $3, $4::uuid, case when $4 is not null then 0 end, $5::uuid,
+			(select coalesce(p.reply_to, p.id) from comments p where p.id = $5::uuid), $6) returning id::text`,
+		p.author, p.body, p.session, p.broadcast, p.answers, p.quote()).Scan(&id); err != nil {
+		t.Fatalf("store the post %+v: %v", p, err)
 	}
 	return id
 }
 
-func storeBroadcast(t *testing.T, q Queryer, viewer *Viewer, author, session, table string) (broadcast, copied string) {
+func storeBroadcast(t *testing.T, q Queryer, viewer *Viewer, author, session string) (broadcast, copied string) {
 	t.Helper()
 	ctx := t.Context()
 	if viewer != nil {
@@ -83,7 +79,7 @@ func storeBroadcast(t *testing.T, q Queryer, viewer *Viewer, author, session, ta
 	if err := q.QueryRow(ctx, `insert into broadcasts (author, body, delivery) values ($1::jsonb, 'For all.', 'btw') returning id::text`, author).Scan(&broadcast); err != nil {
 		t.Fatalf("store the broadcast of %s: %v", author, err)
 	}
-	return broadcast, agentPost{author: author, session: session, body: "For all.", broadcast: broadcast}.storeAs(t, q, viewer, table)
+	return broadcast, agentPost{author: author, session: session, body: "For all.", broadcast: broadcast}.store(t, q, viewer)
 }
 
 const heldKeys = `jsonb_build_object('project', project_key, 'owner', owner, 'parties', parties, 'targets', target_project_keys,
@@ -109,7 +105,7 @@ func TestAnOutsiderReadsNoBroadcastWhoseCommentWentToAPrivateProject(t *testing.
 	database, request := openDirectPostStore(t)
 	writer := &Viewer{Person: "carol", Open: true, Sees: everyDirectProject}
 	outsider := Viewer{Person: "erin", Open: true, Sees: publicProjectAlone}
-	broadcast, copied := storeBroadcast(t, request, writer, carolWrites, agentOfPrivate, "comments")
+	broadcast, copied := storeBroadcast(t, request, writer, carolWrites, agentOfPrivate)
 	for _, reader := range []struct {
 		name   string
 		viewer Viewer
@@ -127,7 +123,7 @@ func TestAnOutsiderReadsNoBroadcastWhoseCommentWentToAPrivateProject(t *testing.
 	requireRowSecurityExpectedKeys(t, database, []string{"comments", "broadcasts"})
 
 	changeRow(t, database, `drop trigger zz_row_security_propagate_insert on comments`)
-	open, _ := storeBroadcast(t, request, writer, carolWrites, agentOfPrivate, "comments")
+	open, _ := storeBroadcast(t, request, writer, carolWrites, agentOfPrivate)
 	requireRecipientReads(t, request, outsider, "broadcasts", open, true)
 }
 
@@ -195,7 +191,7 @@ func TestADirectPostHoldsTheKeysOfItsWriterAndItsAgent(t *testing.T) {
 				if writer.viewer != nil {
 					q = request
 				}
-				broadcast, copied := storeBroadcast(t, q, writer.viewer, writer.actor, session, "comments")
+				broadcast, copied := storeBroadcast(t, q, writer.viewer, writer.actor, session)
 				held := storedKeys(t, database, "comments", "id = '"+copied+"'") + " | " + storedKeys(t, database, "broadcasts", "id = '"+broadcast+"'")
 				if want := directPostKeys[post]; held != want {
 					t.Errorf("the post and its broadcast hold %q, want %q", held, want)
@@ -214,10 +210,10 @@ func TestTheTwoSidesOfADirectConversationReadItsAnswers(t *testing.T) {
 	carol, dave := &Viewer{Person: "carol", Open: true}, &Viewer{Person: "dave", Open: true}
 	agent := &Viewer{Session: agentUnplaced, Open: true}
 	const agentActs, daveWrites = `{"kind":"session","id":"direct-unplaced"}`, `{"kind":"user","id":"dave"}`
-	question := agentPost{author: carolWrites, session: agentUnplaced, body: "Is it done?"}.storeAs(t, request, carol, "comments")
-	answer := agentPost{author: agentActs, session: agentUnplaced, body: "Not yet.", answers: question}.storeAs(t, request, agent, "comments")
-	second := agentPost{author: daveWrites, session: agentUnplaced, body: "And now?", answers: question}.storeAs(t, request, dave, "comments")
-	toDave := agentPost{author: agentActs, session: agentUnplaced, body: "Now it is.", answers: second}.storeAs(t, request, agent, "comments")
+	question := agentPost{author: carolWrites, session: agentUnplaced, body: "Is it done?"}.store(t, request, carol)
+	answer := agentPost{author: agentActs, session: agentUnplaced, body: "Not yet.", answers: question}.store(t, request, agent)
+	second := agentPost{author: daveWrites, session: agentUnplaced, body: "And now?", answers: question}.store(t, request, dave)
+	toDave := agentPost{author: agentActs, session: agentUnplaced, body: "Now it is.", answers: second}.store(t, request, agent)
 	for _, post := range []struct {
 		name, id string
 		readers  []string
@@ -274,11 +270,11 @@ func TestTheRowsBelowADirectPostHaveItsReaders(t *testing.T) {
 	t.Parallel()
 	database, request := openDirectPostStore(t)
 	everything := &Viewer{Person: "carol", Open: true, Sees: everyDirectProject}
-	hidden := agentPost{author: carolWrites, session: agentOfPrivate, body: "Hidden words."}.storeAs(t, request, everything, "comments")
+	hidden := agentPost{author: carolWrites, session: agentOfPrivate, body: "Hidden words."}.store(t, request, everything)
 	posts := map[string]string{
 		"a post to an agent of a private project": hidden,
-		"a post without a project":                agentPost{author: carolWrites, session: agentUnplaced, body: "Words."}.storeAs(t, request, everything, "comments"),
-		"a post that quotes a private project":    agentPost{author: carolWrites, session: agentOfPublic, body: "Words.", answers: hidden, quotes: true}.storeAs(t, request, everything, "comments"),
+		"a post without a project":                agentPost{author: carolWrites, session: agentUnplaced, body: "Words."}.store(t, request, everything),
+		"a post that quotes a private project":    agentPost{author: carolWrites, session: agentOfPublic, body: "Words.", answers: hidden, quotes: true}.store(t, request, everything),
 	}
 	readers := map[string]Viewer{
 		"an outsider":         {Person: "erin", Open: true, Sees: publicProjectAlone},
@@ -344,9 +340,9 @@ func TestAnEditAndADeletionAreForTheReadersOfTheComment(t *testing.T) {
 		keys     string
 		readBy   []string
 	}{
-		{"a direct post to an agent of the private project", agentPost{author: carolWrites, session: agentOfPrivate, body: "Words."}.storeAs(t, request, writer, "comments"), nil,
+		{"a direct post to an agent of the private project", agentPost{author: carolWrites, session: agentOfPrivate, body: "Words."}.store(t, request, writer), nil,
 			`{"subject_project":"DIRPRIV","owner":null,"target_project_keys":[]}`, []string{insider}},
-		{"a direct post without a project", agentPost{author: carolWrites, session: agentUnplaced, body: "Words."}.storeAs(t, request, writer, "comments"), nil,
+		{"a direct post without a project", agentPost{author: carolWrites, session: agentUnplaced, body: "Words."}.store(t, request, writer), nil,
 			`{"subject_project":null,"owner":"person:carol","target_project_keys":[]}`, []string{outsider, insider, side, otherSide}},
 		{"a comment on an issue of the private project", onIssue("DIRPRIV-1"), "DIRPRIV-1",
 			`{"subject_project":"DIRPRIV","owner":null,"target_project_keys":[]}`, []string{insider}},

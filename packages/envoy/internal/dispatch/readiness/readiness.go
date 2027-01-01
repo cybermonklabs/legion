@@ -13,7 +13,6 @@ import (
 )
 
 const (
-	PassMovedPostsCopy              = "moved-posts-copy"
 	PassIssueLastEventFill          = "issue-last-event-fill"
 	PassVersionCountsFill           = "version-counts-fill"
 	PassPersonAnswersFill           = "person-answers-fill"
@@ -122,8 +121,6 @@ func Check(ctx context.Context, pool *store.Pool, build Build) (Report, error) {
 		args               []any
 		skip               bool
 	}{
-		{name: PassMovedPostsCopy, table: "moved_posts_copy",
-			query: `select exists (select 1 from public.moved_posts_copy where done)`},
 		{name: PassIssueLastEventFill, table: "release_pass_receipts",
 			query: `select exists (select 1 from public.release_pass_receipts where pass = $1 and build = $2)`,
 			args:  []any{PassIssueLastEventFill, build.ReleaseBuild}},

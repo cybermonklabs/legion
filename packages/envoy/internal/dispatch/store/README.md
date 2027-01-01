@@ -1325,7 +1325,7 @@ For a comment that was a message, the key fill and the stamps keep the facts of 
 It compares the tables (`compare.sql`) before it takes a lock that a request waits for, and again once it holds the message tables, so a difference that comes in between stops it too.
 Where the two differ for one message, every table stays and nothing is lost.
 The server then logs, at each try, `dispatch: a message differs from its comment, so the message tables, the readers of these posts and the key fill stay as they are until their repair is written`, with the id of each such message and what differs.
-Each round holds the tables of other requests for at most `MovedPostsLockBound`, less than PostgreSQL's `deadlock_timeout` of a second, so PostgreSQL never ends a request that waits behind the drop.
+Each round holds the tables of other requests for at most `BackgroundLockBound`, less than PostgreSQL's `deadlock_timeout` of a second, so PostgreSQL never ends a request that waits behind the drop.
 A round that reaches this limit gives all of its locks back, and the next one starts two seconds later, for a minute at most.
 An error of the drop is logged as the name of the statement and its SQLSTATE, since PostgreSQL's own message can quote a row, and with it the words of a post.
 A database that no server has used and that holds no message loses the tables in the migration `20270101080000_message_tables_gone`.
@@ -1345,14 +1345,14 @@ The comparison ends at the line `compared`; the lines after it say what else the
 It does not run any more once the tables are gone.
 
 **The graph census's comment pass states the node of a comment that has none.**
-The block-index tick's object pass (`graphcensus.WriteOwedObjectNodes`) runs a comment pass on every tick (`writeCommentPass`), which reads rows, not events, and writes at most four batches of 200 comments a run, so a backlog spreads over ticks.
+The block-index tick's object pass (`graphcensus.WriteOwedObjectNodes`) runs a comment pass on every tick (`writeCommentRows`), which reads rows, not events, and writes at most four batches of 200 comments a run, so a backlog spreads over ticks.
 It states the node, the facts and the author of each comment that names no node.
 Until the pass states a post's node, the post resolves by its owner row's read rule and lacks its node's facts: its author, its state and its project or parties.
 
 **A moved post's windows are its comment's own.**
 A comment with no issue and no document owes no windows: `comment_block_state_owner` clears the mark whichever writer sets it, so such a comment, whose text its conversation alone may read, gets no window and no vector.
 The moved posts' tick (`docs.Service.ReconcileMovedPosts`), which the block-index loop runs at the block index's pace, marks the moved posts owed their windows, 32 posts at a time in id order under their owners' locks (`oweMovedWindows`).
-The waits for its owner locks have 500 ms in all (`store.MovedPostsLockBound`), which the server enforces; past that it gives every lock back and tries again, for a minute at most.
+The waits for its owner locks have 500 ms in all (`store.BackgroundLockBound`), which the server enforces; past that it gives every lock back and tries again, for a minute at most.
 It marks only while no embedding waits and fewer than 32 comments wait for windows, so the text written now waits behind one group at most; `moved_posts_copy.windows_cursor` holds the last post it reached, and null once it has reached every one.
 It runs in `worker`, in the job `block index reconciliation`, on that job's one lease connection, under a lease of its own, `moved-posts`.
 

@@ -16,10 +16,6 @@ const (
 	directPostRequestKeysStep = "direct_posts_request_keys"
 )
 
-// MovedPostWritersStep is the row of key_fills that the release pass CopyMovedPostWriters writes. The key fill runs no step of
-// that name.
-const MovedPostWritersStep = "moved_post_writers"
-
 func (l RowSecurityList) finishedDirectPost(row string) string {
 	return row + ".direct_session_id is not null and not (" + l.unfilledRow("comments", row) + ")"
 }

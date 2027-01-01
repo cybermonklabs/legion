@@ -756,7 +756,6 @@ const (
 	receiptDrive       = "outbox/publisher.go#recordBatch, the receipt of the comment's mention"
 	objectBatchDrive   = "graphcensus/projects_backfill.go#writeObjectBatch"
 	scopeBatchDrive    = "graphcensus/projects_backfill.go#writeScopeBatch"
-	partiesFillDrive   = "graphcensus/comment_pass.go#fillDirectPostParties"
 	orphanSweepDrive   = "graphcensus/orphans.go#StateOrphanedGone"
 )
 
@@ -910,35 +909,6 @@ func seededDrives(database *store.Store) []StoreDrive {
 		},
 		Drive:  passes(backfillScopes),
 		Counts: map[StoredKind][]string{{graphstore.KindComment, graphstore.AttributeProject}: {"comment"}},
-	}, {
-		Name: partiesFillDrive, Sites: []string{"graphcensus/comment_pass.go#fillDirectPostParties"},
-		Database: database,
-		Ready: func(t *testing.T) {
-			if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-				if _, err := tx.Exec(ctx, `
-					delete from graph_tuples where from_kind = $1 and kind = $2
-					  and from_id in (select id::text from comments where direct_session_id is not null)
-				`, graphstore.KindComment, graphstore.AttributeParties); err != nil {
-					return err
-				}
-				tag, err := tx.Exec(ctx, `
-					update graph_nodes set parties = null
-					where kind = $1 and id in (select id::text from comments where direct_session_id is not null)
-				`, graphstore.KindComment)
-				if err == nil && tag.RowsAffected() == 0 {
-					err = errors.New("no direct post's node to put back")
-				}
-				return err
-			}); err != nil {
-				t.Fatalf("put the direct post's node back to no parties, as an earlier build stored it: %v", err)
-			}
-		},
-		Drive: func(t *testing.T) {
-			if _, err := fillDirectPostParties(ctx, database); err != nil {
-				t.Fatalf("walk the direct posts: %v", err)
-			}
-		},
-		Counts: map[StoredKind][]string{{graphstore.KindComment, graphstore.AttributeParties}: {"comment"}},
 	}, {
 		// The block-index tick's sweep of a document a build before this one removed, stating
 		// nothing: the node it leaves standing behind no row, stated gone as a release whose

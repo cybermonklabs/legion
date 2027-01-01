@@ -207,6 +207,14 @@ end if;
 `, nil
 }
 
+// errorProjectsOf are the projects that the message's attempt held names for its error, for the comment's attempt own. The mark of
+// an unknown author says nothing where own names the author of the same error: an error that Dispatch wrote to the comment has
+// its event under the comment's name, where the key fill does not look for a message's.
+func errorProjectsOf(held, own string) string {
+	named := "array_remove(" + held + ".copied_project_keys, null)"
+	return "case when " + held + ".error_author is null and " + own + ".error_author is not null then array_remove(" + named + ", '" + EveryProjectTarget + "') else " + named + " end"
+}
+
 // errorAuthorOfTwinSQL gives an error all that the same attempt says in ErrorAuthorFrom about who wrote it: the author, the
 // projects of everybody who wrote an error of the attempt, and the mark that keeps an error of an unknown author for readers
 // of every project (errorProjectsOf). A null in the row's own copied_project_keys stays, since it says that the comment has no keys yet.

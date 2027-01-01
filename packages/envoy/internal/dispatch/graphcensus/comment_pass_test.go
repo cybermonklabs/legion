@@ -70,33 +70,6 @@ func writeMovedPostWithEvent(t *testing.T, writes addressingWrites, post movedPo
 	}).ID
 }
 
-func writePartylessCommentNode(t *testing.T, database *store.Store, id string, author model.Actor, at time.Time, cause int64) {
-	t.Helper()
-	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the partyless node's write: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	node, tuples := graphstore.CommentFacts(nil, id, author, at, cause, "", "", "", nil)
-	nodes := []graphstore.Node{node}
-	if authors, facts, named := graphstore.AuthorFacts(graphstore.KindComment, id, author, at, cause); named {
-		nodes, tuples = append(nodes, authors...), append(tuples, facts...)
-	}
-	if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
-		t.Fatalf("write the partyless node of %s: %v", id, err)
-	}
-	if _, err := tx.Exec(ctx, `select set_config('dispatch.mirroring', 'on', true)`); err != nil {
-		t.Fatalf("set dispatch.mirroring: %v", err)
-	}
-	if _, err := tx.Exec(ctx, `update comments set node_kind = $2, node_address = $1 where id = $1::uuid`, id, graphstore.KindComment); err != nil {
-		t.Fatalf("name the partyless node on %s: %v", id, err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the partyless node of %s: %v", id, err)
-	}
-}
-
 func requireCommentScope(t *testing.T, database *store.Store, id, what, project string, parties ...string) {
 	t.Helper()
 	node, found, err := graphstore.ReadNode[graphstore.NoAttributes](context.Background(), database.Pool, graphstore.KindComment, id)
@@ -117,10 +90,9 @@ func requireCommentScope(t *testing.T, database *store.Store, id, what, project 
 // whose message has no event. Each node stands in its issue's project or between its conversation's
 // parties - the thread head's author and the session - and it and every tuple out of it are caused
 // by the post's own message event, message.created for a root and message.answered for a reply, or
-// by the sentinel where its message's writer appended none. A direct post whose node a build before
-// this one stated with no parties gets its conversation's parties too. Then the store census's
-// comparison of the comments with their nodes and the project census of the comments read no
-// difference, and the comment's own address resolves to it.
+// by the sentinel where its message's writer appended none. Then the store census's comparison of
+// the comments with their nodes and the project census of the comments read no difference, and the
+// comment's own address resolves to it.
 //
 // The pass runs with a batch budget of one, which the four kinds spend on the issue the seed writes
 // with no node: the comments have a budget of their own.
@@ -128,7 +100,7 @@ func requireCommentScope(t *testing.T, database *store.Store, id, what, project 
 // Before the pass the census reads each moved post as a row naming no node: so the test fails on a
 // pass that writes no comment, on a cause read off comment.created alone (the sentinel then causes
 // every moved post), and on the parties read off a conversation's file alone (a direct post's node
-// then stands between no parties, and the partyless node keeps none).
+// then stands between no parties).
 func TestTheCensusPassStatesEachNodelessCommentsGraphFacts(t *testing.T) {
 	ctx := context.Background()
 	writes := newAddressingWrites(t)
@@ -137,7 +109,7 @@ func TestTheCensusPassStatesEachNodelessCommentsGraphFacts(t *testing.T) {
 	session := model.Actor{Kind: "session", ID: "ses_moved_direct"}
 	writes.createIssue(t, "CENS-1", 1, "U", alice)
 	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
-	issueKey, directSession, otherSession := "CENS-1", session.ID, "ses_moved_partyless"
+	issueKey, directSession := "CENS-1", session.ID
 	sessionTarget := "session:" + directSession
 
 	issuePost := movedPost{id: uuid.NewString(), issueKey: &issueKey, author: alice, createdAt: at}
@@ -148,9 +120,6 @@ func TestTheCensusPassStatesEachNodelessCommentsGraphFacts(t *testing.T) {
 	replyEvent := writeMovedPostWithEvent(t, writes, reply, "message.answered", &sessionTarget)
 	eventless := movedPost{id: uuid.NewString(), author: alice, createdAt: at.Add(3 * time.Minute), directSession: &directSession}
 	writeMovedPost(t, database, eventless)
-	partyless := movedPost{id: uuid.NewString(), author: alice, createdAt: at.Add(4 * time.Minute), directSession: &otherSession}
-	writeMovedPost(t, database, partyless)
-	writePartylessCommentNode(t, database, partyless.id, alice, partyless.createdAt, graphstore.NoEvent)
 
 	before := storeCensusOf(t, database)
 	if comments := censusKind(t, before, "comment"); comments.Moved != 4 || comments.RowDifferences != 0 {
@@ -170,18 +139,17 @@ func TestTheCensusPassStatesEachNodelessCommentsGraphFacts(t *testing.T) {
 	requireCommentScope(t, database, root.id, "the moved direct root", "", "person:alice", sessionTarget)
 	requireCommentScope(t, database, reply.id, "the session's moved reply", "", "person:alice", sessionTarget)
 	requireCommentScope(t, database, eventless.id, "the moved post with no event", "", "person:alice", sessionTarget)
-	requireCommentScope(t, database, partyless.id, "the direct post an earlier census stated partyless", "", "person:alice", "session:"+otherSession)
 
 	after := storeCensusOf(t, database)
 	comments := censusKind(t, after, "comment")
 	for _, difference := range append(slices.Clone(comments.ReportedRows), comments.ReportedNodes...) {
 		t.Errorf("after the pass the census reads a comment difference at %s: %s", difference.At, difference.Cause)
 	}
-	if comments.Rows < 5 || comments.Moved != 0 || comments.RowDifferences != 0 || comments.NodeDifferences != 0 {
+	if comments.Rows < 4 || comments.Moved != 0 || comments.RowDifferences != 0 || comments.NodeDifferences != 0 {
 		t.Errorf("after the pass the census of the comments reads %+v, want every moved post's row with its node and no difference", comments)
 	}
 	for _, kind := range after.Projects {
-		if kind.Kind == graphstore.KindComment && (kind.Rows < 5 || kind.Moved != 0 || kind.Findings() != 0) {
+		if kind.Kind == graphstore.KindComment && (kind.Rows < 4 || kind.Moved != 0 || kind.Findings() != 0) {
 			t.Errorf("after the pass the project census of the comments reads %+v, want every moved post's node in its project or between its parties", kind)
 		}
 	}

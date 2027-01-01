@@ -231,10 +231,6 @@ func StoreWriteCallSites() map[string]string {
 		// under the revision fence (lockBlockDocuments).
 		"graphcensus/projects_backfill.go#writeObjectBatch": "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
 		"graphcensus/projects_backfill.go#writeScopeBatch":  "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
-		// The comment pass of the block-index tick's object pass, beside the comment batch above: the
-		// walk of the direct posts, which fills the parties of a node that holds none
-		// (graphstore.FillScopes, as writeScopeBatch fills a comment's project).
-		"graphcensus/comment_pass.go#fillDirectPostParties": "graphcensus#TestTheCommentPassTakesTheStoreLockOrder",
 		// The block-index tick's sweep of the documents a build before this one removed, which states
 		// each orphaned node gone as a release whose removal states the node gone states it: the
 		// issue's owner lock, then the node's row, then the state tuple, under the removal's own event.

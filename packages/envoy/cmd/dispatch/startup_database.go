@@ -166,7 +166,6 @@ func (startup *startupState) openDatabase() {
 			index   int
 			failure string
 		}{
-			{movedPostsCopyReleasePass, "dispatch: copy the moved posts to the comment side"},
 			{issueLastEventReleasePass, "dispatch: fill issue_last_event for the events stored before this release"},
 			{versionCountsReleasePass, "dispatch: fill artifact_version_counts for the artifacts stored before this release"},
 			{personAnswersReleasePass, "dispatch: fill person_answers for the answers and replies stored before this release"},

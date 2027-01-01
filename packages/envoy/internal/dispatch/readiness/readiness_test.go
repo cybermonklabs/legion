@@ -34,12 +34,10 @@ const (
 var readinessCases = []struct {
 	name, change, missing string
 	configure             func(*readiness.Build)
-	copy                  bool
 }{
 	{name: "every prerequisite met"},
-	{name: "moved posts copy record absent", change: `drop table moved_posts_copy`, missing: "pass moved-posts-copy"},
-	{name: "moved posts copy past its last batch and not marked", change: `update moved_posts_copy set step = '', cursor = null, done = false`,
-		copy: true, missing: "pass moved-posts-copy"},
+	{name: "no row of release 1's copy of messages", change: `delete from moved_posts_copy`},
+	{name: "release 1's copy of messages not done", change: `update moved_posts_copy set done = false`},
 	{name: "middle migration unrecorded", change: `delete from schema_migrations where version = 136`, missing: middleMissing},
 	{name: "version from a newer build", change: `insert into schema_migrations (version) values (99991231235959)`},
 	{name: "issue last event receipt absent", change: noLastEvent, missing: "pass issue-last-event-fill"},
@@ -88,11 +86,6 @@ func TestReadinessNamesEachIncompletePrerequisite(t *testing.T) {
 			database, build := readyBuild(t)
 			if tc.change != "" {
 				exec(t, database, tc.change)
-			}
-			if tc.copy {
-				if _, err := store.CopyMovedPosts(t.Context(), database.Pool, store.MovedPostsCopy{}); err != nil {
-					t.Fatalf("run the copy of the moved posts: %v", err)
-				}
 			}
 			if tc.configure != nil {
 				tc.configure(&build)

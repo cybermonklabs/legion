@@ -36,7 +36,7 @@ const movedWindowsOwed = `
 	update moved_posts_copy set windows_cursor = $2::uuid where windows_cursor = $3::uuid`
 
 func (s *Service) oweMovedWindows(ctx context.Context) (owed int, err error) {
-	err = store.InMovedPostsBatch(ctx, s.store.Pool, "the marks of the copied posts owed their windows", func(tx pgx.Tx) error {
+	err = store.InLockBoundBatch(ctx, s.store.Pool, "the marks of the copied posts owed their windows", func(tx pgx.Tx) error {
 		owed, err = oweMovedWindowsOf(ctx, tx)
 		return err
 	})
@@ -55,7 +55,7 @@ func oweMovedWindowsOf(ctx context.Context, tx pgx.Tx) (int, error) {
 	case err != nil:
 		return 0, fmt.Errorf("list the next copied posts to owe their windows: %w", err)
 	}
-	if err := refs.LockCommentOwnersWithin(ctx, tx, posts, store.MovedPostsLockBound); err != nil {
+	if err := refs.LockCommentOwnersWithin(ctx, tx, posts, store.BackgroundLockBound); err != nil {
 		return 0, err
 	}
 	var reached *string
