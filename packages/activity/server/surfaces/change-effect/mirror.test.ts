@@ -17,7 +17,7 @@ import { type Git, type MirrorSnapshot, mirrorPath, refreshMirror, systemGit } f
 import { changeEffectRoutes } from "./route";
 import { readEvidence } from "./source";
 import { migrations, mirrorReader, mirrorStep, type Window, writeMirror } from "./storage";
-import { origin as makeOrigin } from "./test-origin";
+import { origin as makeOrigin, standInOrigin } from "./test-origin";
 
 // Each row clones and fetches a small repository and publishes a SQLite file.
 // Each row makes its folders in one folder of the file, which is removed once after the last
@@ -110,39 +110,35 @@ test(
   gitRowGuardMs
 );
 
-test(
-  "the branch tips are stamped when the fetch begins, and the mirror when it ends",
-  async () => {
-    useRowGuard(gitRowGuardMs);
-    const repo = await origin();
-    const calls: { args: readonly string[]; started: number; ended: number }[] = [];
-    const git: Git = async (args, querySignal, input) => {
-      const started = Date.now();
-      const result = await repo.git(args, querySignal, input);
-      // Each call ends at least a millisecond after it starts, so the two stamps are told apart.
-      while (Date.now() <= started) await Promise.resolve();
-      calls.push({ args, started, ended: Date.now() });
-      return result;
-    };
-    const snapshot = await refreshMirror(
-      git,
-      {
-        root: join(repo.root, "data", "change-effect-mirrors"),
-        repository: "example/project",
-        remote: repo.remote,
-        heads: [repo.merged],
-      },
-      signal
-    );
-    const fetch = calls.find(({ args }) => args.includes("fetch"));
-    const graph = calls.find(({ args }) => args.includes("commit-graph"));
-    expect(fetch && graph).toBeTruthy();
-    expect(snapshot.tipsAt).toBeLessThanOrEqual(fetch?.started ?? 0);
-    expect(snapshot.fetchedAt).toBeGreaterThanOrEqual(graph?.ended ?? Number.POSITIVE_INFINITY);
-    expect(snapshot.tips).toContainEqual({ branch: "main", tip: repo.merged });
-  },
-  gitRowGuardMs
-);
+test("the branch tips are stamped when the fetch begins, and the mirror when it ends", async () => {
+  // The row's facts are the refresh's stamps around its git calls, not what git answers.
+  const repo = standInOrigin();
+  const calls: { args: readonly string[]; started: number; ended: number }[] = [];
+  const git: Git = async (args, querySignal, input) => {
+    const started = Date.now();
+    const result = await repo.git(args, querySignal, input);
+    // Each call ends at least a millisecond after it starts, so the two stamps are told apart.
+    while (Date.now() <= started) await Promise.resolve();
+    calls.push({ args, started, ended: Date.now() });
+    return result;
+  };
+  const snapshot = await refreshMirror(
+    git,
+    {
+      root: join(await temp(), "change-effect-mirrors"),
+      repository: "example/project",
+      remote: repo.remote,
+      heads: [repo.main],
+    },
+    signal
+  );
+  const fetch = calls.find(({ args }) => args.includes("fetch"));
+  const graph = calls.find(({ args }) => args.includes("commit-graph"));
+  expect(fetch && graph).toBeTruthy();
+  expect(snapshot.tipsAt).toBeLessThanOrEqual(fetch?.started ?? 0);
+  expect(snapshot.fetchedAt).toBeGreaterThanOrEqual(graph?.ended ?? Number.POSITIVE_INFINITY);
+  expect(snapshot.tips).toContainEqual({ branch: "main", tip: repo.main });
+});
 
 const realFetch = globalThis.fetch;
 afterEach(() => {

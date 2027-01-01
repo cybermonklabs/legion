@@ -7,7 +7,7 @@ import {
   versionControlEnvironment,
   versionControlIdentity,
 } from "@legion/test-fixtures/version-control-environment";
-import { systemGit } from "./mirror";
+import { type Git, systemGit } from "./mirror";
 
 type FixtureCommit = {
   ref: string;
@@ -158,4 +158,35 @@ export async function origin(root: string) {
     lost,
     synced,
   };
+}
+
+/**
+ * A stand-in for the test origin and its git, for a row whose facts are not the mirror's
+ * ancestry: it answers each git call of a mirror refresh at once, with main one commit long
+ * (`main`) and every commit asked about held. A real origin and mirror start about ten git
+ * processes a refresh, which on a busy machine took seconds of a row's time.
+ */
+export function standInOrigin() {
+  const [main, pull, synced] = ["1".repeat(40), "7".repeat(40), "8".repeat(40)] as const;
+  const git: Git = async (args, _signal, input = "") => {
+    const asked = input.split("\n").filter((line) => line !== "");
+    let stdout = "";
+    if (args.includes("clone")) {
+      // A clone leaves HEAD in the mirror, so a later refresh fetches into it.
+      const directory = args.at(-1) ?? "";
+      mkdirSync(directory, { recursive: true });
+      writeFileSync(join(directory, "HEAD"), "ref: refs/heads/main\n");
+    } else if (args.includes("symbolic-ref")) stdout = "main\n";
+    else if (args.includes("for-each-ref")) {
+      // With %(HEAD) in the format, a star marks the branch that HEAD names.
+      const current = args.some((arg) => arg.includes("%(HEAD)")) ? "* " : "";
+      stdout = `${current}${main} refs/heads/main\n`;
+    } else if (args.includes("cat-file")) {
+      stdout = asked.map((commit) => `${commit} commit\n`).join("");
+    } else if (args.includes("rev-list")) {
+      stdout = [...new Set([main, ...asked])].map((commit) => `${commit}\n`).join("");
+    }
+    return { code: 0, stdout, stderr: "" };
+  };
+  return { git, remote: "file:///no-origin", main, pull, synced };
 }
