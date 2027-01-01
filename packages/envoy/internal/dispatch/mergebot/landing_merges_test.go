@@ -253,6 +253,44 @@ func TestMergeBotKeepsUnresolvedDirectAttemptAcrossJournalRows(t *testing.T) {
 	}
 }
 
+// TestMergeBotSendsNoSecondMergeCallWhileTheFirstMayStillLand proves that the landing sends no new
+// merge call of a head while its earlier direct call, which got no answer, may still land, and that
+// it sends one once that call can no longer land.
+func TestMergeBotSendsNoSecondMergeCallWhileTheFirstMayStillLand(t *testing.T) {
+	t.Run("the first call lands late", func(t *testing.T) {
+		r, g := newLandingRig(t)
+		g.fail[1] = true
+		r.step(t)
+		r.step(t)
+		if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) ||
+			!strings.Contains(r.logs.String(), "dispatch: merge bot: waiting until a merge call with no answer can no longer land") {
+			t.Fatalf("the landing sent a second merge call of #1 while the first, with no answer, may still land: merges=%v logs=%s", got, r.logs.String())
+		}
+		g.applyLostSquash(1, g.messages[0])
+		r.landSteps(t, g, 3)
+		if got := g.merges(); !landed(t, r) || callsOf(got, "merge #1 head-1") != 1 {
+			t.Fatalf("the late first merge did not land the group on its own: merges=%v failure=%q journal=\n%s",
+				got, landingFailure(t, r), strings.Join(journal(t, r), "\n"))
+		}
+	})
+	t.Run("the first call can no longer land", func(t *testing.T) {
+		r, g := newLandingRig(t)
+		g.fail[1] = true
+		r.step(t)
+		later := time.Now().Add(time.Minute)
+		r.b.Now = func() time.Time { return later }
+		r.landSteps(t, g, 4)
+		if got := g.merges(); !landed(t, r) || callsOf(got, "merge #1 head-1") != 2 {
+			t.Fatalf("the landing did not send its merge again once the first call could no longer land: merges=%v failure=%q journal=\n%s",
+				got, landingFailure(t, r), strings.Join(journal(t, r), "\n"))
+		}
+	})
+}
+
+func callsOf(calls []string, call string) int {
+	return len(slices.DeleteFunc(slices.Clone(calls), func(c string) bool { return c != call }))
+}
+
 func TestMergeBotLandsDirectJournalsAFoundFirstMergeOnTheCommitItRead(t *testing.T) {
 	for _, tc := range []string{"a refused merge another token made", "a merge GitHub applied after the bot read it unmerged"} {
 		t.Run(tc, func(t *testing.T) {
