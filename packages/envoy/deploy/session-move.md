@@ -191,7 +191,7 @@ A move to the native path turns back by itself where it cannot read the place an
 | `no_records` | Make the bucket of the records with the deployment's provisioner. |
 | `record_not_returned`, `record_gone` | The store is damaged. Recover it before you move a session. |
 | `damaged_record` | Do what the line says. Only the record of a session that has never moved can be written anew. For any other session, go on with ["A record that cannot be repaired"](#a-record-that-cannot-be-repaired). |
-| `unknown_record`, `record_disagrees` | A recovery is not finished, or the session's path was changed without this command. Go on with ["A record that cannot be repaired"](#a-record-that-cannot-be-repaired). |
+| `unknown_record`, `record_disagrees` | A recovery is not finished, the session's record is missing, or its path was changed without this command. Go on with ["A record that cannot be repaired"](#a-record-that-cannot-be-repaired). |
 | `no_recorded_move` | Where the first line says that the path that you asked for serves the session, there is nothing to do: the session is there already. Where the first line says that the sign-in service names one path and the record another, go on with ["A record that cannot be repaired"](#a-record-that-cannot-be-repaired). |
 | `record_readable`, `no_record` | The record is not damaged. Run the command without `--rewrite-record`. |
 | `later_version` | Use the version of the command that wrote the record. |
