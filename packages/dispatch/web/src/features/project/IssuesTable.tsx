@@ -940,14 +940,15 @@ export function IssuesTable({
           />
           {confirming === undefined ? null : (
             <ConfirmDialog
-              body={confirming.body}
               changes={confirming.changes}
               confirmLabel={confirming.confirmLabel}
               key={confirming.title}
               onCancel={cancelConfirming}
               onConfirm={confirmQuestion}
               title={confirming.title}
-            />
+            >
+              {confirming.body}
+            </ConfirmDialog>
           )}
           {naming === undefined ? null : naming.kind === "new" ? (
             newEpic === undefined ? null : (

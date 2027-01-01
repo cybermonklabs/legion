@@ -66,6 +66,7 @@ var testSettingConfigCheckCases = map[string]configCheckCase{
 	"DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY":          {"1h1s", nil},
 	"DISPATCH_TEST_RETIRED_INDEXES":                    {"invalid-secret", nil},
 	"DISPATCH_TEST_HTTP_DRAIN":                         {"543s", nil},
+	"DISPATCH_TEST_HTTP_WHOLE_ANSWER_BOUND":            {"26s", nil},
 	"DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT":             {"2345ms", nil},
 	"DISPATCH_TEST_BOOT_PROBE_TIMEOUT":                 {"31s", nil},
 	"DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT":        {"5678ms", nil},

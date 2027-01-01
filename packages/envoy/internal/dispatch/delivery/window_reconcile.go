@@ -409,12 +409,11 @@ func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLe
 
 // Refresh first applies each force push owed, when it starts, to one of its repositories
 // (markOwedBaseMoves), which needs no GitHub read, so the branch's saved file lists stop counting at
-// the next wake and no failed read keeps them in use. It waits at most two seconds for each such
-// repository's base lock, so a lock another session holds keeps no other repository from its
-// reads; a failure is logged and leaves the push owed. It then repairs stale mergeability across
-// its repositories: at most windowMergeableReads candidates, the stalest of their last read and
-// last repair attempt first (readStaleMergeability). It then reads what events and issue links left
-// due between complete passes, in this order:
+// the next wake and no failed read keeps them in use. It waits for locks as Sweep does, and a
+// failure is logged and leaves the push owed. It then repairs stale mergeability across its
+// repositories: at most windowMergeableReads candidates, the stalest of their last read and last
+// repair attempt first (readStaleMergeability). It then reads what events and issue links left due
+// between complete passes, in this order:
 //
 //   - directly (readDirect), with the writers-only read of every pass, each open pull request that
 //     holds an approval a review event recorded and no writers-only read has answered
@@ -1889,7 +1888,7 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 		return false, err
 	}
 	if refreshQueue {
-		if _, err := tx.Exec(ctx, `select pg_notify($1, $2)`, MergeWindowRefreshChannel, repo.full); err != nil {
+		if _, err := tx.Exec(ctx, `select pg_notify($1, '')`, MergeWindowRefreshChannel); err != nil {
 			return false, err
 		}
 	}
@@ -1982,7 +1981,7 @@ func (r *WindowReconcile) headRow(ctx context.Context, repo windowRepo, p window
 		}
 		_, err = r.pool.Exec(ctx, `
 			select pg_notify($6, ''), (
-				select pg_notify($7, lower($1)) from pull_request_link_reads
+				select pg_notify($7, '') from pull_request_link_reads
 				where repo = lower($1) and number = $2 and due_at <= clock_timestamp()
 			) where exists (
 				select from pull_request_heads
@@ -2129,7 +2128,7 @@ func (r *WindowReconcile) readLinkedHeads(ctx context.Context, repo windowRepo, 
 		return nil
 	}
 	_, err = r.pool.Exec(ctx, `
-		select pg_notify($3, lower($1))
+		select pg_notify($3, '')
 		where exists (
 			select from pull_request_link_reads l where l.repo = lower($1) and l.due_at <= $2
 				and exists (select from pull_request_heads h where lower(h.repo) = l.repo
@@ -2312,7 +2311,7 @@ func clearChecksReasons(ctx context.Context, tx pgx.Tx, repo windowRepo, number 
 
 func notifyFencedReviewRead(ctx context.Context, tx pgx.Tx, repo windowRepo, number int) error {
 	_, err := tx.Exec(ctx, `
-		select pg_notify($3, $1)
+		select pg_notify($3, '')
 		where exists (select from pull_request_reviews r where r.repo = $1 and r.number = $2 and `+unconfirmedReview+`)
 			and not exists (select from pull_request_window_facts where repo = $1 and number = $2 and $4 = any(unread))`,
 		repo.full, number, MergeWindowRefreshChannel, mergewindow.UnreadReviews)
@@ -2324,8 +2323,8 @@ func askFencedApprovalCheckRead(ctx context.Context, tx pgx.Tx, repo windowRepo,
 		with asked as (
 			update pull_request_window_facts set approval_check_asked_at = clock_timestamp()
 			where repo = $1 and number = $2 and approval_check_asked_at is not null
-			returning repo)
-		select pg_notify($3, repo) from asked`,
+			returning number)
+		select pg_notify($3, '') from asked`,
 		repo.full, number, MergeWindowRefreshChannel)
 	return err
 }

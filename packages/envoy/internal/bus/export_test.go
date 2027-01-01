@@ -10,9 +10,12 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-const ReconnectRecheck = reconnectRecheck
+const (
+	ReconnectRecheck       = reconnectRecheck
+	StreamConfigGeneration = streamConfigGeneration
+)
 
-const LeaderReadTry = leaderReadTry
+var LeaderReadTry = leaderReadTry.again
 
 func AsPublished(items []contracts.Envelope) []BatchItem {
 	batch := make([]BatchItem, len(items))
