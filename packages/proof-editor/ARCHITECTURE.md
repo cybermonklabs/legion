@@ -89,6 +89,17 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
 
 - A fix to the editor's or a parser's dependency is a patch in the root `patchedDependencies`.
   The micromark tokenizer used by `src/directive-container.ts` must provide `_closeFlow` and `resolveAll` across upgrades.
+  The `yjs@13.6.32` patch is for an Undo or Redo that brings text back a second time: `redoItem` (`src/structs/Item.js`) and `popStackItem` (`src/utils/UndoManager.js`), and the same functions in the two built files, which are what a page and the tests load.
+  Unpatched, `redoItem` looks for the neighbours of a restored letter through what an earlier Undo had brought back, and can name the same letter as the left and the right one, or a wrong letter as the left one.
+  The page that writes it shows its own text, and a document that takes the change alone puts the letter elsewhere, so the room, the stored text and the other pages read otherwise than that page (yjs/yjs#864).
+  It is yjs/yjs#810 at its head `ea4383f846f039b146160cbfbb1e992f5419249e`, all five commits, with yjs/yjs#818 at `5c88f55c82bb35b48d76de7e48b0b758ca931e93`, after which an Undo no longer throws in a line that it had brought back and somebody else then deleted.
+  Both are written for version 13 and neither is merged.
+  The source is theirs but for the loop over `parentItem.redone`, where both changes meet: it follows the copy with #810's `splitStart` and stops with #818's two checks; and but for one bracket in `redoItem`, `leftTrace.redone.clock + (id.clock - leftTrace.id.clock)`.
+  Without it the sum passes the largest exact number beside a letter whose clock is near it, and the next Undo of that line throws and leaves the line half restored.
+  `tests/yjs-undo.test.ts`'s `an Undo beside a letter with the largest clock there can be brings the whole line back` fails without the bracket.
+  The built files have the same lines in the form that the package's build gives them.
+  The patch goes when a release holds both.
+  `yjs`'s `exports` give an import `dist/yjs.mjs` and a `require` `dist/yjs.cjs`, so a page, the tests and `y-prosemirror` all run the first, and nothing loads the sources.
 
 - React and the editor stack (`prosemirror-*`, `yjs`, `y-prosemirror`, `y-protocols` and `@milkdown/*`) use one range per package from the root `package.json`'s `catalog`.
   Every workspace declares those packages with `catalog:`.
