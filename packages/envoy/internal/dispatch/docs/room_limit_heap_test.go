@@ -128,11 +128,13 @@ func TestDocumentsThatOpenTogetherStayWithinTheLimit(t *testing.T) {
 
 const processHoldsAtMost = 1 << 20
 
-// A settlement that is still due loads the document again after the close, into a room that these tests
-// keep open for an hour.
+// A close makes the last page leave, and a last page that leaves settles the document. That settlement
+// loads the document again, into a room that these tests keep open for an hour. So the document is
+// settled first, in the way that a leaving page does it.
 func closeSettledRoom(t *testing.T, service *Service, id string) {
 	t.Helper()
-	testwait.Until(t, "the document's settlement to end", func() (string, bool) {
+	testwait.Until(t, "the document to owe no settlement", func() (string, bool) {
+		service.settleLastPeer(context.Background(), id)
 		underway := settlementUnderway(service, id)
 		return fmt.Sprintf("settlement underway %t", underway), !underway
 	})
