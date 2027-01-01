@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -171,13 +172,14 @@ func TestDeviceLoginSaveChecksTheLockBeforeRename(t *testing.T) {
 		}
 		return false, nil
 	})
-	if want := deviceLoginLockLost(deviceLoginAttempt / 2); err == nil || err.Error() != want.Error() {
-		t.Fatalf("save with a lost lock = %v, want the lock-lost refusal %q", err, want)
+	const lost = "the lock beside the device login AGENT_SECRETS_DEVICE_LOGIN_FILE names (default ~/.config/legion/device-login.json) is no longer this process's"
+	if err == nil || strings.ContainsAny(err.Error(), "\r\n") || !strings.HasPrefix(err.Error(), lost) || !strings.Contains(err.Error(), "another process took it") {
+		t.Errorf("save with a lost lock = %v; want a one-line refusal that starts %q and says another process took the lock", err, lost)
 	}
 	if text, err := os.ReadFile(path); err != nil || string(text) != old {
-		t.Fatalf("save replaced the existing login without holding its lock: %v", err)
+		t.Errorf("save replaced the existing login without holding its lock: %v", err)
 	}
-	if files, err := os.ReadDir(filepath.Dir(path)); err != nil || len(files) != 1 {
-		t.Fatalf("temporary file remains after a lost lock: %v", err)
+	if files, err := os.ReadDir(filepath.Dir(path)); err != nil || len(files) != 1 || files[0].Name() != filepath.Base(path) {
+		t.Errorf("the directory holds %d entries after a lost lock, want the login file alone: %v", len(files), err)
 	}
 }
