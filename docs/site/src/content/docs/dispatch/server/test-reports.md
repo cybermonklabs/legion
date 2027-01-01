@@ -47,12 +47,19 @@ A pull request cannot change these settings: they are part of Dispatch's deploym
 
 ## Submit a report
 
-The publisher job sends `POST /api/v2/projects/{key}/test-reports` with its results token, one report for each run attempt.
+The publisher job sends `POST /api/v2/results` with its results token, one report for each run attempt.
+The body names `kind` `test_report` and the report's `project`, the key of the project, beside the report's own members.
+A body that names no `kind`, or another kind, is `400 RESULT_INPUT`.
+A test report has no dry run: a body that names `dry_run` is `400 RESULT_INPUT`, and a `dry_run` query parameter is `400 QUERY_KEY_UNKNOWN`.
 Dispatch reads who sent the report from the token's GitHub claims and its own records only.
 It does not ask GitHub.
 Dispatch takes the report only when all of these are true:
 
 - The token is a results token (else `403 RESULTS_SCOPE_REQUIRED`).
+
+- The body names a `project` (else `400 RESULT_INPUT`) that the token may write.
+  A project that the token may not write is `403 PROJECT_SCOPE`.
+  A project that does not exist, or a private project that the token's person does not see, is `404 PROJECT_NOT_FOUND`.
 
 - The token's repository is the project's default repository (else `403 REPOSITORY_NOT_THE_PROJECTS`).
 
@@ -73,7 +80,7 @@ Dispatch takes the report only when all of these are true:
     Until Dispatch records that event, the answer is `503 REPORT_NOT_BOUND`.
     A merge group that only the merge queue's own read recorded does not count.
 
-The report names `repository`, `commit`, `parents`, `run_id`, `run_attempt`, `run_kind`, `event`, `inventory` and `outcomes`.
+Beside `kind` and `project`, the report names `repository`, `commit`, `parents`, `run_id`, `run_attempt`, `run_kind`, `event`, `inventory` and `outcomes`.
 Its `repository`, `run_id`, `run_attempt`, `event` and `run_kind` must match the token's run (else `403 REPORT_NOT_THE_RUNS`).
 Its `commit` is the commit the run tested, which is the token's `sha` (else `403 COMMIT_NOT_THE_RUNS`).
 Dispatch refuses a member it does not know, at any depth, with `400 RESULT_INPUT`.
@@ -110,11 +117,12 @@ The answer is `201` with the report's `report_id`.
 Dispatch keeps a valid binding even if it refuses another binding in the same report.
 The `refused` list names each declaration Dispatch did not bind.
 It does not say why: the check is missing, outside the repository's scope, proved by a named CI job, or in another project, or the declaration names a revision above the check's, which no text of the check has had.
-A report binds only checks of the project in its path, which is the project of its results token.
+A report binds only checks of the project in its body, which is the project of its results token.
 A check of another project is refused even if that project is not private.
 The `stale` list names each declaration whose revision is older than the check's current one.
 Dispatch keeps it as a declaration.
 An identical retransmission returns the original receipt and stores nothing more, even after Dispatch has pruned the pull request head that the report was bound to.
+The order of the body's members and the case of `project` do not make a report another one.
 If two reports of the same attempt differ, Dispatch keeps both.
 Dispatch stores nothing for a refused report.
 

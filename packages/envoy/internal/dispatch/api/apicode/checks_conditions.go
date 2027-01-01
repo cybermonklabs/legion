@@ -71,7 +71,15 @@ var (
 	CIVerificationNotFound     = Condition{"ci verification context or head not found"}
 )
 
-// The conditions of POST /api/v2/projects/{key}/test-reports, which takes a CI run's test report.
+// The conditions of POST /api/v2/results, which takes a result of one kind: a CI run's test report
+// (kind test_report) yet.
+var (
+	ResultKindNotTaken   = Condition{"a result that names no kind, or a kind other than test_report"}
+	ResultProjectUnnamed = Condition{"a result whose body names no project"}
+	ResultDryRunNotTaken = Condition{"a test report whose body asks for a dry run, which a test report does not have"}
+)
+
+// The conditions of POST /api/v2/results' kind test_report, which takes a CI run's test report.
 var (
 	TestReportNeedsResultsToken   = Condition{"a test report sent with a credential that is not a CI job's results token"}
 	TestReportInputInvalid        = Condition{"a test report whose repository, commit, run, attempt, kind, event or parents are malformed"}

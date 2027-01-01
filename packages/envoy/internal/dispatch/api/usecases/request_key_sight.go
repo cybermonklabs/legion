@@ -45,7 +45,8 @@ const (
 // sees them. keptRun is the caller's own command run, which can be about a project that they no longer see. The path of a
 // result names the issue alone, and its check can stand on the issue's parent, in another project: keptCheck names that
 // issue, and keptDryRun is the dry run, which doesn't say where its check stands. keptAgent holds what the agent of the
-// path said.
+// path said. A CI run's test report (POST /results) answers its own report and what the report sent, and a CI run's
+// results token holds keys of its own, so its kept answer goes back to that run alone.
 var keptAnswers = map[string]keptAnswer{
 	"POST /issues":         KeptIssue,
 	"POST /projects":       KeptProject,
@@ -85,6 +86,7 @@ var keptAnswers = map[string]keptAnswer{
 	"PUT /settings/delivery":                   keptNoProject,
 	"DELETE /settings/new-issue":               keptNoProject,
 	"PUT /settings/new-issue":                  keptNoProject,
+	"POST /results":                            keptNoProject,
 }
 
 func KeptAnswerOf(route core.ApiRoute) keptAnswer {
