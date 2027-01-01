@@ -1503,8 +1503,9 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if errors.As(err, &refusal) {
 		return w.settleRefusedLaunch(ctx, client, issue, snapshot.Revision, slot, launch, err)
 	}
-	if errors.Is(err, runtime.ErrTaskPodHeld) || errors.Is(err, runtime.ErrAwaitingPodRound) && start == supervise.EndsWithIssue {
-		if (productionInPod && !outsideTask || errors.Is(err, runtime.ErrAwaitingPodRound)) && w.taskIssues != nil {
+	awaits := errors.Is(err, runtime.ErrAwaitingPodRound) && start == supervise.EndsWithIssue || errors.Is(err, runtime.ErrReportsWait)
+	if errors.Is(err, runtime.ErrTaskPodHeld) || awaits {
+		if (productionInPod && !outsideTask || awaits) && w.taskIssues != nil {
 			w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
 		}
 		return nil
