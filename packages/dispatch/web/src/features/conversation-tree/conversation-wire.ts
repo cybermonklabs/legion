@@ -29,14 +29,17 @@ export type NodeResolution = Omit<NonNullable<IssueTreeNode["resolution"]>, "at"
   readonly by?: Actor;
 };
 
+export type ServedAbove = NonNullable<IssueTreeNode["serves_above"]>[number];
+
 export type ConversationNode = Omit<
   IssueTreeNode,
-  "text_tree" | "answer" | "resolution" | "serves"
+  "text_tree" | "answer" | "resolution" | "serves" | "serves_above"
 > & {
   readonly text_tree?: DisplayTree;
   readonly answer?: NodeAnswer;
   readonly resolution?: NodeResolution;
   readonly serves?: readonly string[];
+  readonly serves_above?: readonly ServedAbove[];
 };
 
 export type NodePlace = NonNullable<ConversationNode["on"]>;

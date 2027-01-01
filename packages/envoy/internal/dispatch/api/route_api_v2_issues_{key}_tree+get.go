@@ -49,6 +49,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"and is not listed with nothing under it. " +
 			"Each comment on a document's text carries on: the document's address, its slug and the words it quotes. " +
 			"An answered ask carries its answer, a requirement or check its revision, and a check what it serves. " +
+			"A requirement or check that stands under a node of an issue above is a root of this issue's tree alone, " +
+			"and serves_above names what a requirement stands under or a check serves there: " +
+			"the address, the kind, the issue, the first line of the words, and removed once it is gone. " +
+			"Where the caller may not read it, serves_above holds one empty entry and serves leaves it out. " +
 			"A supersession of a branch is no node: supersession on the branch's head carries it, with of answer where the head is the " +
 			"ask's current answer, superseded on each row of the branch names it, and superseded_answers on an ask lists each answer " +
 			"that has one. Its state is settled where a person agreed to it or the branch holds no requirement that is not gone, " +

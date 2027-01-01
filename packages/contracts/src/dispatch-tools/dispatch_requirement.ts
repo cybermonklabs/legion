@@ -19,6 +19,7 @@ export function dispatch_requirement() {
     description:
       "Propose one requirement of an issue's spec, under the exchange with a person that decided it. " +
       `--under names that source on this issue: ${CONVERSATION_SOURCES}. ` +
+      "On an issue with a parent issue it names instead the requirement of the parent issue (dispatch://requirement/<uuid>) or the step of its plan (dispatch://KEY/plan#b-<id>) that the requirement serves. " +
       "Dispatch refuses any other parent with 400 NODE_NEEDS_SOURCE: ask the person first with dispatch ask, then write the requirement under the answer. " +
       "Name with --informed-by each other ask, comment, message or constraint of the issue that also informed the requirement; it never replaces --under. " +
       "With --node dispatch://requirement/<uuid>, change its --text, replace its --informed-by list or empty it with --clear-informed-by, move it --under another source, or --delete it. " +

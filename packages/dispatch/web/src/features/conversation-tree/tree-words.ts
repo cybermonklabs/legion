@@ -66,6 +66,7 @@ export const TREE_WORDS = {
     writeMoveHeld: "This row moves with the one it belongs to.",
   },
   here: "you are here",
+  hiddenAbove: "something you may not read",
   requirements: (count: number) => `${count} ${count === 1 ? "requirement" : "requirements"}`,
   rejected: "rejected",
   states: {

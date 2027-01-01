@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  On an issue with a parent issue, `POST /api/v2/issues/{key}/node-operations` writes a requirement only under a requirement or a plan step of the parent issue, and a check only under a requirement that it serves.
+  `under` takes `dispatch://requirement/<uuid>`, `dispatch://KEY/artifact/<slug>#b-<id>` and `dispatch://KEY/plan#b-<id>`. A check may serve requirements of its own issue and of any issue above it.
+  Any other parent is refused with `NODE_NEEDS_SOURCE`, and the refusal names what the issue accepts. A node of an issue that the writer may not read is refused as an address that does not exist.
+  A node that stood under something else before its issue got a parent stays there. It can be edited, accepted, rejected and restored.
+  `GET /api/v2/issues/{key}/tree?view=conversation` lists such a node at the top of the child issue's tree, and `serves_above` names what it serves in an issue above: the address, the kind, the issue, the first line of the words, and `removed` once it is gone. A reader who may not read that issue gets one empty entry.
+  The parent issue's tree does not list the nodes of its child issues.
+time: 2026-12-31T20:53:10Z
+custom:
+  Issue: INFRA-1253

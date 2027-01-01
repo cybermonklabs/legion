@@ -1,0 +1,25 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "address": {
+      "type": "string"
+    },
+    "first_line": {
+      "type": "string"
+    },
+    "issue": {
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "requirement",
+        "plan_task"
+      ],
+      "type": "string"
+    },
+    "removed": {
+      "type": "boolean"
+    }
+  },
+  "type": "object"
+}

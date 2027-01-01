@@ -134,6 +134,9 @@ func conversationChildren(kind, id string) string {
 				and t.to_kind <> '`+graphstore.KindValue+`' and t.from_kind in (`+conversationPlacedKinds+`)`) + `
 		) placed
 		where placed.asserted and ` + kind + ` in (` + conversationParentKinds + `)
+			and (` + kind + ` <> '` + graphstore.KindRequirement + `' or placed.from_kind not in ('` + graphstore.KindRequirement + `', '` + graphstore.KindCheck + `')
+				or exists (select from graph_tuples o where o.from_kind = placed.from_kind and o.from_id = placed.from_id
+					and o.kind = '` + graphstore.TupleOfIssue + `' and o.to_kind = '` + graphstore.KindIssue + `' and o.to_id = $1 and o.asserted))
 			and exists (select from (` + ConversationParentSQL("placed.from_kind", "placed.from_id") + `) above
 				where above.placed and above.kind = ` + kind + ` and above.id = ` + id + `)`
 }
@@ -165,6 +168,10 @@ var conversationWalk = `with recursive owned as materialized (
 	union all
 	select u.kind, u.id, false from up u
 	where u.kind in (` + conversationPostKinds + `) and not exists (` + ConversationParentSQL("u.kind", "u.id") + `)
+	union all
+	select o.kind, o.id, true from owned o
+	where not exists (select from (` + ConversationParentSQL("o.kind", "o.id") + `) above
+		where above.kind <> '` + graphstore.KindRequirement + `' or exists (select from owned h where h.kind = above.kind and h.id = above.id))
 ), walk(kind, id, parent_kind, parent_id, placed) as (
 	select r.kind, r.id, '` + graphstore.KindIssue + `'::text, $1::text, r.placed from roots r
 	where case r.kind
@@ -234,7 +241,7 @@ var conversationBodies = `select k.position, k.kind, k.id,
 	document.slug, document.kind, document.is_primary, document.seen, document.gone,
 	coalesce(removal.who, retraction.who), coalesce(removal.at, retraction.at),
 	coalesce(c.deleted_at, m.deleted_at), coalesce(c.deleted_by, m.deleted_by),
-	responds.to_kind, responds.to_id
+	responds.to_kind, responds.to_id, higher.nodes
 	from unnest($1::text[], $2::text[], $3::text[], $4::text[]) with ordinality k(kind, id, above_kind, above_id, position)
 	left join graph_nodes n on n.kind = k.kind and n.id = k.id
 	left join comments c on c.id = (case when k.kind = 'comment' then k.id end)::uuid
@@ -290,6 +297,36 @@ var conversationBodies = `select k.position, k.kind, k.id,
 			else false
 		end
 	) informed on true
+	left join lateral (
+		select jsonb_agg(jsonb_build_object('kind', u.to_kind, 'id', u.to_id, 'issue', held.issue, 'words', held.words,
+			'removed', held.removed, 'seen', held.seen) order by u.stands desc, u.seq) as nodes
+		from (
+			select s.to_kind, s.to_id, bool_or(s.kind = '` + graphstore.TuplePartOf + `') as stands, min(s.seq) as seq from (
+				` + graphstore.CurrentTupleRead(`t.kind, t.to_kind, t.to_id`, `t.kind, t.to_kind, t.to_id, t.seq, t.asserted`,
+	`k.kind in ('`+graphstore.KindRequirement+`', '`+graphstore.KindCheck+`') and t.from_kind = k.kind and t.from_id = k.id
+					and t.kind in ('`+graphstore.TuplePartOf+`', '`+graphstore.TupleServes+`') and t.to_kind in ('`+graphstore.KindRequirement+`', '`+refs.BlockNodeKind+`')`) + `
+			) s where s.asserted group by s.to_kind, s.to_id
+		) u
+		cross join lateral (
+			select o.to_id as issue, coalesce((select w.to_id from graph_tuples w
+					where w.from_kind = q.kind and w.from_id = q.id and w.kind = '` + graphstore.AttributeText + `' and w.to_kind = '` + graphstore.KindValue + `'
+					order by w.seq desc limit 1), '') as words,
+				q.state = '` + graphstore.StateGone + `' as removed, ` + refs.VisibleRow("q", "$5") + ` and ` + access.ProjectClause("q.project_key", "$6") + ` as seen
+			from graph_nodes q
+			join graph_tuples o on o.from_kind = q.kind and o.from_id = q.id and o.kind = '` + graphstore.TupleOfIssue + `' and o.to_kind = '` + graphstore.KindIssue + `'
+			where u.to_kind = '` + graphstore.KindRequirement + `' and q.kind = u.to_kind and q.id = u.to_id and o.asserted and o.to_id <> $7
+			union all
+			select d.issue_key, coalesce((select h.text from document_block_history h
+					where h.artifact_id = d.id and h.block_id = named.block and h.present order by h.version desc limit 1), step.excerpt, ''),
+				step.block_id is null or ` + refs.DocumentRetired("d.id") + ` or exists (select from artifact_deletions gone
+					where gone.artifact_id = d.id and gone.deleted_at is not null),
+				` + refs.VisibleKind("artifact", "d.ref_key", "$5") + ` and ` + access.DocumentClause("d", "$6") + `
+			from artifacts d
+			cross join lateral (select substr(u.to_id, strpos(u.to_id, '#') + 1) as block) named
+			left join document_blocks step on step.artifact_id = d.id and step.block_id = named.block and step.type = 'plan_task'
+			where u.to_kind = '` + refs.BlockNodeKind + `' and d.ref_key = split_part(u.to_id, '#', 1)
+		) held
+	) higher on true
 	left join lateral (
 		select case k.above_kind
 			when '` + graphstore.KindIssue + `' then (select i.title from issues i where i.key = k.above_id)
@@ -529,11 +566,12 @@ func (s *StoreSource) conversationNodes(ctx context.Context, listed []conversati
 		var author, aboveAuthor, attributes, values, answer, nodeAnswer, resolution, removedBy, deletedBy []byte
 		var askState, firstAnswered, revision, respondsKind, respondsID *string
 		var serves, informedBy []string
+		var higher []byte
 		var on conversationAnchor
 		if err := rows.Scan(&position, &kind, &id, &text, &supertag, &state, &visibility, &madeAt, &author, &editedAt,
 			&attributes, &values, &askState, &answer, &nodeAnswer, &firstAnswered, &resolution, &serves, &informedBy, &revision, &aboveWords, &aboveAuthor,
 			&on.anchored, &on.quote, &on.issue, &on.project, &on.session, &on.slug, &on.kind, &on.primary, &on.seen, &on.gone,
-			&removedBy, &removedAt, &deletedAt, &deletedBy, &respondsKind, &respondsID); err != nil {
+			&removedBy, &removedAt, &deletedAt, &deletedBy, &respondsKind, &respondsID, &higher); err != nil {
 			return nil, fmt.Errorf("read a conversation node of %s: %w", s.issue, err)
 		}
 		who, err := conversationActor(author)
@@ -552,6 +590,9 @@ func (s *StoreSource) conversationNodes(ctx context.Context, listed []conversati
 			Parent: &displaymodel.IssueTreeParent{Kind: row.aboveKind, ID: row.aboveID, Supertag: row.aboveKind,
 				FirstLine: strings.TrimSpace(contracts.FirstNonEmptyLine(project(above, aboveWords)))},
 			On: on.place(), Under: row.under,
+		}
+		if err := conversationServesAbove(&n, higher, project); err != nil {
+			return nil, err
 		}
 		if state == stateRejected || state == stateWithdrawn {
 			by, err := conversationActor(removedBy)
@@ -624,6 +665,40 @@ func (s *StoreSource) conversationNodes(ctx context.Context, listed []conversati
 		nodes[position-1] = n
 	}
 	return nodes, rows.Err()
+}
+
+func conversationServesAbove(n *displaymodel.IssueTreeNode, higher []byte, project ConversationProjection) error {
+	if len(higher) == 0 {
+		return nil
+	}
+	var served []struct {
+		Kind, ID, Issue, Words string
+		Removed, Seen          bool
+	}
+	if err := json.Unmarshal(higher, &served); err != nil {
+		return fmt.Errorf("decode what %s/%s serves above its issue: %w", n.Kind, n.ID, err)
+	}
+	hidden := false
+	for _, above := range served {
+		entry := displaymodel.IssueTreeAbove{
+			Address: ConversationAddress(n.Issue, above.Kind, above.ID), Kind: above.Kind, Issue: above.Issue, Removed: above.Removed,
+		}
+		if above.Kind == refs.BlockNodeKind {
+			entry.Address, entry.Kind = refs.BlockNodeRef(above.ID), "plan_task"
+			_, above.Words, _ = strings.Cut(above.Words, "\n")
+		}
+		if !above.Seen {
+			n.Serves = slices.DeleteFunc(n.Serves, func(address string) bool { return address == entry.Address })
+			if hidden {
+				continue
+			}
+			entry, hidden = displaymodel.IssueTreeAbove{}, true
+		} else {
+			entry.FirstLine = strings.TrimSpace(contracts.FirstNonEmptyLine(project(model.Actor{}, above.Words)))
+		}
+		n.ServesAbove = append(n.ServesAbove, entry)
+	}
+	return nil
 }
 
 const conversationQuoteRunes = 200

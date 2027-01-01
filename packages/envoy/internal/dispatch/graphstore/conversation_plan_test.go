@@ -191,8 +191,8 @@ func TestTheConversationReadsRunThroughTheTupleIndexes(t *testing.T) {
 		{"conversationLinksSQL of a part_of to a message", links(link(KindRequirement, probeRequirement, TuplePartOf, KindMessage, probeSource)), []string{"o.from_id = linked.id"}, false},
 		{"conversationRestoredSQL", explaintest.Statement{SQL: conversationRestoredSQL, Args: keys}, []string{"t.from_id = key.id", "o.from_id = linked.id"}, false},
 		{"conversationLinksSQL of a part_of to a constraint", links(link(KindRequirement, probeRequirement, TuplePartOf, KindConstraint, probeConstraint)), []string{"p.from_id = k.id", "p.to_id = issue.key"}, false},
-		{"conversationLinksSQL of a check's part_of to a requirement", links(link(KindCheck, probeCheck, TuplePartOf, KindRequirement, probeRequirement)), []string{"o.from_id = q.id", "o.to_id = issue.key"}, false},
-		{"conversationLinksSQL of a serves", links(link(KindCheck, probeCheck, TupleServes, KindRequirement, probeRequirement)), []string{"o.from_id = q.id", "o.to_id = issue.key"}, false},
+		{"conversationLinksSQL of a check's part_of to a requirement", links(link(KindCheck, probeCheck, TuplePartOf, KindRequirement, probeRequirement)), []string{"o.from_id = q.id", "o.to_id = any (array("}, false},
+		{"conversationLinksSQL of a serves", links(link(KindCheck, probeCheck, TupleServes, KindRequirement, probeRequirement)), []string{"o.from_id = q.id", "o.to_id = any (array("}, false},
 		{"nodesBeneath a requirement, as WriteState writes it gone, joined by nested loops", beneath(KindRequirement, probeRequirement), []string{"t.to_id = walked.node_id"}, true},
 		{"nodesBeneath the requirements' source, as WriteState writes it gone, joined by nested loops", beneath(KindMessage, probeSource), []string{"t.to_id = walked.node_id"}, true},
 	} {

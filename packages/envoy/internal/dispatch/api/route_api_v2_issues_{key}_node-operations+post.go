@@ -21,7 +21,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"move {node, under, after}, settle, unsettle, delete or restore {node}. under is the node's source on this issue: an ask a " +
 			"person answered, a person's comment or message, on a document's text or not, an agent's comment or message a person " +
 			"replied to, a constraint every reader of the issue sees, or for a check a requirement it serves; a check with no " +
-			"under stands under the first requirement it serves. Any other source is 400 NODE_NEEDS_SOURCE. after names the node right " +
+			"under stands under the first requirement it serves. On an issue with a parent issue, under of a requirement is a requirement " +
+			"of the parent issue or a plan_task block of one of its documents, dispatch://KEY/artifact/<slug>#b-<id>, or " +
+			"dispatch://KEY/plan#b-<id> for its plan, and under of a check a requirement it serves; serves names requirements of this issue " +
+			"or of an issue above it. A node of an issue the writer may not read is refused as an address nothing has, and a node keeps " +
+			"the source it had before its issue got a parent issue until it is moved. " +
+			"Any other source is 400 NODE_NEEDS_SOURCE. after names the node right " +
 			"above the node's place among the nodes that stand right under under, or under itself for the first place; the node keeps " +
 			"that place whatever is written later. A rejected or withdrawn node stays on the page, so after may name it. A create " +
 			"without after stands after every node under under made before it, and after each node an earlier op of the same write " +
@@ -45,7 +50,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"approve keeps it settled and names that writer as the one who settled it. delete and " +
 			"restore act on the node alone, and restore brings back the state the node held before its delete. These four " +
 			"read no text, under, after, serves, informed_by or fields, and a write that names one of those with them is 400 NODE_OPERATION_INPUT. A restore " +
-			"brings a node back only under a source a create could name, or for a check under a requirement it serves, " +
+			"brings a node back only under a source a create could name, the one it had before its issue got a parent issue included, " +
+			"or for a check under a requirement it serves, " +
 			"else 400 NODE_NEEDS_SOURCE: one whose source went while it was gone stays gone. Every op but " +
 			"create takes an optional revision of the node, and a revision that is not current is 409 NODE_CHANGED with the " +
 			"node and its current_revision. One exception: a text or set by a credential without approve that names no " +
@@ -63,7 +69,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"NODE_OPERATION_INPUT, of a deleted comment 409 NODE_GONE, and of a post that is not the issue's or that a reader " +
 			"cannot see 404 NOT_FOUND. The move changes no words, answer or thread of the post: its replies and the nodes under " +
 			"it stay under it, and any writer this route admits moves it. A root with no under stays where it is on a move under " +
-			"the issue without after. A write that leaves a check of the issue serving no requirement that is not gone is 409 " +
+			"the issue without after. A write that leaves a check of the issue serving no requirement of an issue above it, and none of " +
+			"the issue that is not gone, is 409 " +
 			"REQUIREMENT_HAS_CHECKS naming the checks, so a requirement and the checks that serve it alone are deleted, and " +
 			"restored, in one write. create {kind: supersession, under, of} supersedes a branch of the conversation. under is its head: an " +
 			"ask, a comment or a message of the issue that every reader sees, else 400 NODE_NEEDS_SOURCE; of: answer makes the head the " +

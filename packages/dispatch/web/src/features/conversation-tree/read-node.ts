@@ -4,6 +4,7 @@ import type {
   NodeAnswer,
   NodeResolution,
   ResolutionKind,
+  ServedAbove,
 } from "./conversation-wire";
 
 const RESOLUTION_KINDS: readonly unknown[] = [
@@ -40,6 +41,20 @@ function isString(value: unknown): value is string {
 function servesOf(value: unknown): readonly string[] | undefined {
   if (!Array.isArray(value)) return undefined;
   return value.every(isString) ? value : value.filter(isString);
+}
+
+function isAbove(value: unknown): value is ServedAbove {
+  return (
+    isFields(value) &&
+    [value.address, value.first_line, value.issue].every(
+      (each) => each === undefined || isString(each)
+    )
+  );
+}
+
+function servesAboveOf(value: unknown): readonly ServedAbove[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value.every(isAbove) ? value : value.filter(isAbove);
 }
 
 function isActor(value: unknown): value is Actor {
@@ -96,15 +111,17 @@ function answerOf(value: unknown): NodeAnswer | undefined {
 export function readNode(node: ConversationNode): ConversationNode {
   const attributes = attributesOf(node.attributes);
   const serves = servesOf(node.serves);
+  const serves_above = servesAboveOf(node.serves_above);
   const resolution = resolutionOf(node.resolution);
   const answer = answerOf(node.answer);
   if (
     attributes === node.attributes &&
     serves === node.serves &&
+    serves_above === node.serves_above &&
     resolution === node.resolution &&
     answer === node.answer
   ) {
     return node;
   }
-  return { ...node, answer, attributes, resolution, serves };
+  return { ...node, answer, attributes, resolution, serves, serves_above };
 }

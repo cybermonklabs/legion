@@ -16,8 +16,12 @@ import (
 
 const treePlacedKinds = `'` + KindAsk + `', '` + KindComment + `', '` + KindMessage + `', '` + KindRequirement + `', '` + KindCheck + `', '` + KindConstraint + `'`
 
-// TreeUnderKindsSQL lists, as SQL literals, the kinds IsTreeUnderKind names.
-const TreeUnderKindsSQL = `'` + KindIssue + `', ` + treePlacedKinds
+// PlacesInTreeSQL is whether a part_of from a node of kind from to one of kind to places it in an
+// issue's conversation tree: IsTreeUnderKind, and for a requirement a plan step of the parent issue,
+// which is a block.
+func PlacesInTreeSQL(from, to string) string {
+	return `(` + to + ` in ('` + KindIssue + `', ` + treePlacedKinds + `) or ` + from + ` = '` + KindRequirement + `' and ` + to + ` = '` + blockKind + `')`
+}
 
 // IsTreeUnderKind reports whether a part_of to a node of kind places a node in an issue's
 // conversation tree: one to the issue itself or to a node the tree places, and no part_of to a
@@ -40,7 +44,7 @@ func treePlacedUnder(kind, id string) string {
 	return `(select p.to_kind || '/' || p.to_id from (
 			` + CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.seq, t.asserted`,
 		`t.from_kind = `+kind+` and t.from_id = `+id+` and t.kind = '`+TuplePartOf+`'
-				and t.to_kind <> '`+KindValue+`' and t.to_kind in (`+TreeUnderKindsSQL+`)`) + `
+				and t.to_kind <> '`+KindValue+`' and `+PlacesInTreeSQL(kind, `t.to_kind`)) + `
 		) p
 		where p.asserted
 		order by p.seq desc

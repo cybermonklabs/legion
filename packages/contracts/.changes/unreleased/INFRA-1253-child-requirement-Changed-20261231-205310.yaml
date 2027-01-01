@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The descriptions of `dispatch requirement` and `dispatch check` say what a requirement and a check stand under on an issue with a parent issue.
+  The issue tree read has `serves_above` on a requirement and a check: what the node serves in an issue above its own.
+time: 2026-12-31T20:53:10Z
+custom:
+  Issue: INFRA-1253

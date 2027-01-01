@@ -367,8 +367,12 @@ export function ownerConflictProblems(
           : undefined;
   for (const field of ["under", "responds_to"] as const) {
     const place = optionalString(args, field);
-    const placeOwner = place === undefined ? undefined : parseDispatchRef(place)?.owner;
+    const placeRef = place === undefined ? null : parseDispatchRef(place);
+    const placeOwner = placeRef?.owner;
     if (placeOwner?.kind !== "issue") continue;
+    // A requirement of a child issue stands under a plan step of its parent issue.
+    if (tool === "dispatch_requirement" && field === "under" && placeRef?.kind === "block")
+      continue;
     const named =
       issue !== undefined
         ? nativeIssueKeyPattern.test(issue) && issue !== placeOwner.issue

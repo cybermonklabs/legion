@@ -12,12 +12,22 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 func blockNodeAddress(refKey, blockID string) string { return refKey + "#" + blockID }
 
 func BlockAddress(refKey, blockID string) string {
 	return blockNodeAddress(refKey, storedBlockID(blockID))
+}
+
+// BlockNodeRef is the reference to the block of an issue's document whose node id (BlockAddress) is
+// address.
+func BlockNodeRef(address string) string {
+	document, block, _ := strings.Cut(address, "#")
+	issue, slug, _ := strings.Cut(document, "/")
+	reference, _ := text.FormatBlockRef(text.Ref{Kind: BlockNodeKind, IssueKey: issue, ID: slug, Block: block})
+	return reference
 }
 
 func storedBlockID(blockID string) string { return strings.ReplaceAll(blockID, "\x00", "\uFFFD") }

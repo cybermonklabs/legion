@@ -140,6 +140,12 @@
       },
       "type": "array"
     },
+    "serves_above": {
+      "items": {
+        "$ref": "#/components/schemas/IssueTreeAbove"
+      },
+      "type": "array"
+    },
     "state": {
       "enum": [
         "live",

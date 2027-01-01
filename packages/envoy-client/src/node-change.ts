@@ -78,6 +78,14 @@ function changedLine(node: ChangedNodeFields, whole: string): string | undefined
 }
 
 function proposeAgain(issue: string, node: ChangedNodeFields): string {
+  const above = node.under ?? "";
+  if (node.kind === "requirement" && /^dispatch:\/\/requirement\/|#b-/.test(above)) {
+    return `To propose it again: dispatch requirement --issue ${issue} --under ${above} --text ...`;
+  }
+  return `To propose it again, write under the reason: ${underTheReason(issue, node)}`;
+}
+
+function underTheReason(issue: string, node: ChangedNodeFields): string {
   const under = "--under <the reason's address>";
   if (node.kind !== "check") return `dispatch requirement --issue ${issue} ${under} --text ...`;
   const serves =
@@ -93,7 +101,7 @@ function answerLines(issue: string, node: ChangedNodeFields, address: string): s
     case "rejected":
       return [
         `The reason, if one was given, stands under the node: ${commandLine("dispatch_read", { issue, view: "conversation" })}`,
-        `To propose it again, write under the reason: ${proposeAgain(issue, node)}`,
+        proposeAgain(issue, node),
       ];
     case "edited":
       return [`The words above are now the node's. To answer the edit: ${comment}`];

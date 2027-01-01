@@ -21,7 +21,9 @@ import (
 // its issue's project, and proposed, settled or gone. Its text, rank and check fields are value
 // tuples; it stands under its source by part_of, names its issue by of_issue, which never moves,
 // a check names each requirement it serves by serves, and a requirement names each further node of
-// its issue that informed it by informed_by.
+// its issue that informed it by informed_by. On an issue with a parent issue the source of a
+// requirement is a requirement or a plan step of the parent issue, and that of a check a requirement
+// it serves (ConversationLinkError).
 const (
 	KindRequirement = "requirement"
 	KindCheck       = "check"
@@ -118,20 +120,36 @@ func (e *ConversationMoveError) Error() string {
 
 // ConversationLinkError refuses a part_of or a serves from a node IsConversationKind names to a node
 // it may not name. A supersession's part_of names its head, an ask, a comment or a message of its
-// issue. Any other part_of names a source, an ask a person answered, a person's comment or
-// message, an agent's that a person replied to, a constraint every reader of the issue sees, or,
-// for a check, a requirement of the issue; a serves names a requirement of the issue that is not
-// gone. A comment on the text of one of the issue's documents, or in a thread that starts there,
-// is judged by the same rule as any other comment of the issue.
-type ConversationLinkError struct{ Kind, ID, Link, ToKind, ToID string }
+// issue. Any other part_of names a source: on an issue with no parent issue an ask a person answered,
+// a person's comment or message, an agent's that a person replied to, a constraint every reader of the
+// issue sees, or, for a check, a requirement of the issue; on an issue with a parent issue (Child), for
+// a requirement a requirement of the parent issue or a plan_task block of one of its documents, and for
+// a check a requirement of the issue or of an issue above it. A serves names a requirement of the issue
+// or of an issue above it. No requirement that is gone counts. A comment on the text of one of the
+// issue's documents, or in a thread that starts there, is judged by the same rule as any other comment
+// of the issue. The rule is asked of a link a write makes: a node keeps the place it has when its issue
+// gets a parent issue, or when the node it stands under goes, and a restore brings it back there while
+// the node above it is not gone.
+type ConversationLinkError struct {
+	Kind, ID, Link, ToKind, ToID string
+	Child                        bool
+}
 
 func (e *ConversationLinkError) Error() string {
 	if e.Link == TupleServes {
-		return fmt.Sprintf("the check %s may serve only a requirement of its issue that is not gone, and %s/%s is none", e.ID, e.ToKind, e.ToID)
+		return fmt.Sprintf("the check %s may serve only a requirement of its issue or of an issue above it that is not gone, and %s/%s is none",
+			e.ID, e.ToKind, e.ToID)
 	}
 	if e.Kind == KindSupersession {
 		return fmt.Sprintf("a supersession needs as under an ask, a comment or a message of its own issue that every reader "+
 			"of the issue sees, and %s/%s is none; a deleted comment or message does not count", e.ToKind, e.ToID)
+	}
+	if e.Child {
+		takes := "a requirement of the parent issue that is not gone, or a step (a plan_task block) of one of the parent issue's documents"
+		if e.Kind == KindCheck {
+			takes = "a requirement it serves, of its own issue or of an issue above it, that is not gone"
+		}
+		return fmt.Sprintf("the %s %s is of an issue that has a parent issue, so it stands only under %s", e.Kind, e.ID, takes)
 	}
 	return fmt.Sprintf("the %s %s needs a source of its own issue, and %s/%s is none: an ask a person answered, a person's comment "+
 		"or message, on a document's text or not, an agent's comment or message a person replied to, a constraint every reader "+
@@ -298,12 +316,6 @@ type conversationLink struct {
 	kind, id, link, toKind, toID, issue string
 }
 
-var conversationSourceKinds = map[string][]string{
-	KindRequirement:  {KindAsk, KindComment, KindMessage, KindConstraint},
-	KindCheck:        {KindAsk, KindComment, KindMessage, KindConstraint, KindRequirement},
-	KindSupersession: {KindAsk, KindComment, KindMessage},
-}
-
 func planConversationRules(nodes []Node, tuples []Tuple) ([]conversationChange, []conversationLink, error) {
 	var changes []conversationChange
 	at := map[[2]string]int{}
@@ -363,14 +375,9 @@ func planConversationRules(nodes []Node, tuples []Tuple) ([]conversationChange, 
 			kind: tuple.FromKind, id: tuple.FromID, link: tuple.Kind, toKind: tuple.ToKind, toID: tuple.ToID,
 			issue: issues[[2]string{tuple.FromKind, tuple.FromID}],
 		}
-		refused := &ConversationLinkError{Kind: link.kind, ID: link.id, Link: link.link, ToKind: link.toKind, ToID: link.toID}
-		switch {
-		case link.link == TupleServes && (link.kind != KindCheck || link.toKind != KindRequirement):
-			return nil, nil, refused
-		case link.link == TuplePartOf && !slices.Contains(conversationSourceKinds[link.kind], link.toKind):
-			return nil, nil, refused
-		case uuid.Validate(link.toID) != nil:
-			return nil, nil, refused
+		if link.link == TupleServes && (link.kind != KindCheck || link.toKind != KindRequirement) ||
+			link.toKind != blockKind && uuid.Validate(link.toID) != nil {
+			return nil, nil, &ConversationLinkError{Kind: link.kind, ID: link.id, Link: link.link, ToKind: link.toKind, ToID: link.toID}
 		}
 		links = append(links, link)
 	}
@@ -560,7 +567,7 @@ var conversationStrandedSQL = `
 					and t.to_kind = '`+KindRequirement+`'`) + `
 			) served
 			join graph_nodes requirement on requirement.kind = '` + KindRequirement + `' and requirement.id = served.to_id
-			where served.asserted and requirement.state <> '` + StateGone + `')
+			where served.asserted and (requirement.state <> '` + StateGone + `' or not ` + ofIssueSQL("requirement.id", "issue.key") + `))
 	) stranded
 	order by issue.key, stranded.id`
 
@@ -620,17 +627,44 @@ func personAuthoredSQL(author string) string {
 		and coalesce(` + author + `->'act'->>'agent', '') = '')`
 }
 
-var requirementOfIssueSQL = `exists (
-		select 1 from graph_nodes q
-		where q.kind = '` + KindRequirement + `' and q.id = linked.to_id and q.state <> '` + StateGone + `'
-		  and exists (
+func ofIssueSQL(requirement, issue string) string {
+	return `exists (
 			select 1 from graph_tuples o
-			where o.from_kind = '` + KindRequirement + `' and o.from_id = q.id and o.kind = '` + TupleOfIssue + `'
-			  and o.to_kind = '` + KindIssue + `' and o.to_id = issue.key and o.asserted))`
+			where o.from_kind = '` + KindRequirement + `' and o.from_id = ` + requirement + ` and o.kind = '` + TupleOfIssue + `'
+			  and o.to_kind = '` + KindIssue + `' and o.to_id = ` + issue + ` and o.asserted)`
+}
 
-func conversationLinksFrom(linked string) string {
+func linkedRequirementSQL(held string) string {
+	return `exists (
+		select 1 from graph_nodes q
+		where q.kind = '` + KindRequirement + `' and q.id = linked.to_id and q.state <> '` + StateGone + `' and ` + held + `)`
+}
+
+const issueAndAboveSQL = `any (array(
+			with recursive above(key) as (
+				select issue.key
+				union
+				select i.parent_key from issues i join above on i.key = above.key where i.parent_key is not null
+			) select key from above))`
+
+const linkedPlanStepSQL = `exists (
+		select 1 from document_blocks d
+		join artifacts a on a.id = d.artifact_id and a.issue_key = issue.parent
+		where d.node_id = linked.to_id and d.type = 'plan_task'
+		  and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)
+		  and not exists (select 1 from artifact_deletions r where r.artifact_id = a.id and r.deleted_at is not null))`
+
+func conversationLinksFrom(linked string, restored bool) string {
+	const ofChild = `issue.parent is not null`
+	parent, step, onlyAbove, child := ofIssueSQL("q.id", "issue.parent"), linkedPlanStepSQL, ofChild, ofChild
+	if restored {
+		parent, step, onlyAbove = `true`, `exists (
+		select 1 from graph_nodes b where b.kind = '`+blockKind+`' and b.id = linked.to_id and b.state <> '`+StateGone+`')`, `false`
+		child = `linked.kind = '` + KindRequirement + `' and linked.to_kind in ('` + KindRequirement + `', '` + blockKind + `')`
+	}
 	return `
-	select linked.kind, linked.id, linked.link, linked.to_kind, linked.to_id
+	select linked.kind, linked.id, linked.link, linked.to_kind, linked.to_id,
+	       ` + child + `
 	from ` + linked + `
 	cross join lateral (
 		select coalesce(nullif(linked.issue, ''), (
@@ -638,7 +672,8 @@ func conversationLinksFrom(linked string) string {
 			where o.from_kind = linked.kind and o.from_id = linked.id and o.kind = '` + TupleOfIssue + `'
 			  and o.to_kind = '` + KindIssue + `' and o.asserted
 			order by o.seq desc limit 1)) as key
-	) issue
+	) named
+	cross join lateral (select named.key, (select i.parent_key from issues i where i.key = named.key) as parent) issue
 	where not coalesce(case
 		when linked.kind = '` + KindSupersession + `' then case linked.to_kind
 			when '` + KindAsk + `' then exists (select 1 from asks a where a.id = linked.to_id::uuid and a.issue_key = issue.key)
@@ -647,7 +682,10 @@ func conversationLinksFrom(linked string) string {
 			when '` + KindMessage + `' then exists (
 				select 1 from messages m where m.id = linked.to_id::uuid and m.issue_key = issue.key and m.deleted_at is null)
 		end
-		when linked.link = '` + TupleServes + `' or linked.to_kind = '` + KindRequirement + `' then ` + requirementOfIssueSQL + `
+		when linked.kind = '` + KindCheck + `' and linked.to_kind = '` + KindRequirement + `' then ` + linkedRequirementSQL(ofIssueSQL("q.id", issueAndAboveSQL)) + `
+		when linked.to_kind = '` + KindRequirement + `' then ` + linkedRequirementSQL(parent) + `
+		when linked.to_kind = '` + blockKind + `' then linked.kind = '` + KindRequirement + `' and ` + step + `
+		when ` + onlyAbove + ` then false
 		when linked.to_kind = '` + KindAsk + `' then exists (
 			select 1 from asks a
 			where a.id = linked.to_id::uuid and a.issue_key = issue.key and a.state <> 'open'
@@ -680,18 +718,18 @@ func conversationLinksFrom(linked string) string {
 }
 
 var conversationLinksSQL = conversationLinksFrom(`unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[]) with ordinality
-		as linked(kind, id, link, to_kind, to_id, issue, position)`)
+		as linked(kind, id, link, to_kind, to_id, issue, position)`, false)
 
 var conversationRestoredSQL = conversationLinksFrom(`(
-		select key.kind, key.id, '` + TuplePartOf + `' as link, placed.to_kind, placed.to_id, '' as issue, key.position
+		select key.kind, key.id, '`+TuplePartOf+`' as link, placed.to_kind, placed.to_id, '' as issue, key.position
 		from unnest($1::text[], $2::text[]) with ordinality as key(kind, id, position)
 		cross join lateral (
-			` + CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.asserted`,
-	`t.from_kind = key.kind and t.from_id = key.id and t.kind = '`+TuplePartOf+`' and t.to_kind <> '`+KindValue+`'`) + `
+			`+CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.asserted`,
+	`t.from_kind = key.kind and t.from_id = key.id and t.kind = '`+TuplePartOf+`' and t.to_kind <> '`+KindValue+`'`)+`
 		) placed
-		where (select held.state from graph_nodes held where held.kind = key.kind and held.id = key.id) = '` + StateGone + `'
-		  and placed.asserted and placed.to_kind <> '` + KindRequirement + `'
-	) linked`)
+		where (select held.state from graph_nodes held where held.kind = key.kind and held.id = key.id) = '`+StateGone+`'
+		  and placed.asserted and not (key.kind = '`+KindCheck+`' and placed.to_kind = '`+KindRequirement+`')
+	) linked`, true)
 
 func conversationLinkArgs(links []conversationLink) []any {
 	columns := make([][]string, 6)
@@ -705,7 +743,7 @@ func conversationLinkArgs(links []conversationLink) []any {
 
 func conversationLinkRefusal(what string, row pgx.Row) error {
 	var refused ConversationLinkError
-	switch err := row.Scan(&refused.Kind, &refused.ID, &refused.Link, &refused.ToKind, &refused.ToID); {
+	switch err := row.Scan(&refused.Kind, &refused.ID, &refused.Link, &refused.ToKind, &refused.ToID, &refused.Child); {
 	case errors.Is(err, pgx.ErrNoRows):
 		return nil
 	case err != nil:

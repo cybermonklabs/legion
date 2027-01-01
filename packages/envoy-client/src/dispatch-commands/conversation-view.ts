@@ -62,6 +62,30 @@ function quotedLines(text: string | null | undefined, pad: string): string[] {
     .map((line) => (line === "" ? `${pad}${QUOTE}` : `${pad}${QUOTE} ${line}`));
 }
 
+type Above = NonNullable<IssueTreeNode["serves_above"]>[number];
+
+function aboveWords(above: Above): string {
+  if (above.address === undefined) {
+    return "a requirement or a plan step of another issue that you may not read";
+  }
+  const what = above.kind === "plan_task" ? "a plan step" : "a requirement";
+  const removed = above.removed === true ? " that is removed" : "";
+  return `${inline(above.address)}, ${what} of ${inline(above.issue ?? "")}${removed}: ${oneLineJson(above.first_line ?? "")}`;
+}
+
+function servesLines(node: IssueTreeNode, pad: string): string[] {
+  const above = node.serves_above ?? [];
+  const named = new Set(above.map((each) => each.address));
+  const own = (node.serves ?? []).filter((address) => !named.has(address));
+  const standsUnder = node.parent?.kind === "issue" ? 0 : -1;
+  return [
+    ...above.map(
+      (each, index) => `${pad}  ${index === standsUnder ? "under" : "serves"} ${aboveWords(each)}`
+    ),
+    ...(own.length === 0 ? [] : [`${pad}  serves ${own.map(inline).join(", ")}`]),
+  ];
+}
+
 function nodeLines(issue: string, node: IssueTreeNode, depth: number): string[] {
   const pad = "  ".repeat(depth);
   const state = stateOf(node);
@@ -84,9 +108,7 @@ function nodeLines(issue: string, node: IssueTreeNode, depth: number): string[] 
     const slug = node.on.slug === undefined ? "a document" : inline(node.on.slug);
     lines.push(`${pad}  on ${slug}: ${oneLineJson(node.on.quote)}`);
   }
-  if (node.serves !== undefined && node.serves.length > 0) {
-    lines.push(`${pad}  serves ${node.serves.map(inline).join(", ")}`);
-  }
+  lines.push(...servesLines(node, pad));
   if (node.informed_by !== undefined && node.informed_by.length > 0) {
     lines.push(`${pad}  informed by ${node.informed_by.map(inline).join(", ")}`);
   }
@@ -161,7 +183,7 @@ export async function conversationViewRead(
     "Each node shows its kind, state, address and writer, and stands under the node it answers or is placed under. A proposed requirement or check waits for a person to accept it in the issue's Conversation tab; a rejected one names the person who turned it down, and a withdrawn one the writer who took it back.",
     "An ask is open only while nobody has answered it and nobody has closed it: an answered one carries its answer, and a closed one the kind of close, its writer and the reason, so count your open questions from the open ones alone.",
     `A line whose first sign after its indentation is \`${QUOTE}\` quotes what a writer wrote: the words of a node or an answer, or the value of a check's field. This command starts no line of its own with \`${QUOTE}\`, so such a line is never a state, a writer or a node of the tree. Chosen options and quotes from a document stand in double quotes.`,
-    "`under` is the address a post was placed under, and `responds to` the earlier ask or comment beside it that the post responds to.",
+    "`under` is the address a post was placed under, or what a requirement or a check of a child issue stands under in an issue above it, and `responds to` the earlier ask or comment beside it that the post responds to.",
     "`informed by` lists what informed a requirement beside its source; an edit of that list replaces it, so name again each address to keep, and give the node's revision from this read.",
     ...(pages[0]?.may_write === false
       ? [

@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  `dispatch requirement --under` takes the address of a requirement or of a plan step, for an issue with a parent issue.
+  `dispatch read --issue KEY --view conversation` prints what a requirement or a check of such an issue stands under and serves in an issue above it: the address, the issue and the first line of the words.
+time: 2026-12-31T20:53:10Z
+custom:
+  Issue: INFRA-1253

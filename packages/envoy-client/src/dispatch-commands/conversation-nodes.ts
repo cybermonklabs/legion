@@ -22,6 +22,8 @@ const UUID = "[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}";
 const ITEM_ADDRESS = new RegExp(
   `^dispatch://([A-Z][A-Z0-9]{1,9}-[1-9][0-9]*)/(ask|comment|message)/(${UUID})$`
 );
+const PLAN_STEP_ADDRESS =
+  /^dispatch:\/\/[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*\/(?:plan|artifact\/[^/?#\s]+)#b-[A-Za-z0-9%-]+$/;
 const NOT_FIELDS: Readonly<Record<string, true>> = {
   issue: true,
   node: true,
@@ -34,16 +36,18 @@ const NOT_FIELDS: Readonly<Record<string, true>> = {
 };
 const STORED_ADDRESS = new RegExp(`^dispatch://([a-z]+)/(${UUID})$`);
 
+const INFORMING =
+  "dispatch://KEY/ask/<id>, dispatch://KEY/comment/<id>, dispatch://KEY/message/<id> or dispatch://constraint/<uuid>";
+
 const SOURCES = {
-  requirement:
-    "dispatch://KEY/ask/<id>, dispatch://KEY/comment/<id>, dispatch://KEY/message/<id> or dispatch://constraint/<uuid>",
+  requirement: `${INFORMING}, or, on an issue with a parent issue, the parent's dispatch://requirement/<uuid> or plan step dispatch://KEY/plan#b-<id>`,
   check:
     "dispatch://KEY/ask/<id>, dispatch://KEY/comment/<id>, dispatch://KEY/message/<id>, dispatch://constraint/<uuid> or dispatch://requirement/<uuid>",
 } as const;
 
 const NEXT_STEP: Readonly<Record<string, string>> = {
   NODE_NEEDS_SOURCE:
-    "ask the person with dispatch ask, and write the node --under their answer once they reply",
+    "ask the person with dispatch ask, and write the node --under their answer once they reply; on an issue with a parent issue, name --under a requirement or a plan step of the parent issue, or for a check a requirement it serves",
   NEGATIVE_CONTROL_REQUIRED:
     "give --negative-control: the change to the code or data that must make the check fail",
   NODE_CHANGED:
@@ -68,10 +72,16 @@ function storedAddress(ref: string, kinds: readonly string[]): string | undefine
     : undefined;
 }
 
-function sourceAddress(ref: string, kind: Kind): string | undefined {
+function informingAddress(ref: string): string | undefined {
   const item = ITEM_ADDRESS.exec(ref.trim());
   if (item !== null) return `dispatch://${item[1]}/${item[2]}/${item[3]?.toLowerCase()}`;
-  return storedAddress(ref, kind === "check" ? ["constraint", "requirement"] : ["constraint"]);
+  return storedAddress(ref, ["constraint"]);
+}
+
+function sourceAddress(ref: string, kind: Kind): string | undefined {
+  const step = ref.trim();
+  if (kind === "requirement" && PLAN_STEP_ADDRESS.test(step)) return step;
+  return informingAddress(ref) ?? storedAddress(ref, ["requirement"]);
 }
 
 function fieldsOf(args: ToolArguments): Record<string, string> | undefined {
@@ -126,10 +136,8 @@ function addressProblems(args: ToolArguments, kind: Kind, naming: Naming): strin
     }
   }
   for (const informed of optionalStringArray(args, "informed_by") ?? []) {
-    if (sourceAddress(informed, "requirement") === undefined) {
-      problems.push(
-        `--informed-by must be one of ${SOURCES.requirement}, got ${JSON.stringify(informed)}`
-      );
+    if (informingAddress(informed) === undefined) {
+      problems.push(`--informed-by must be one of ${INFORMING}, got ${JSON.stringify(informed)}`);
     }
   }
   return problems;
@@ -158,7 +166,11 @@ function nodeProblems(args: ToolArguments, kind: Kind, naming: Naming): string[]
     storedAddress(served, ["requirement"])
   );
   const parent = under === undefined ? undefined : sourceAddress(under, kind);
-  if (parent?.startsWith("dispatch://requirement/") && !serves.includes(parent)) {
+  if (
+    kind === "check" &&
+    parent?.startsWith("dispatch://requirement/") &&
+    !serves.includes(parent)
+  ) {
     if (node === undefined || serves.length > 0) {
       problems.push(`--serves must name ${parent}, the requirement --under names`);
     }
@@ -227,7 +239,7 @@ function nodeOperations(args: ToolArguments, kind: Kind): NodeOperation[] {
     (served) => storedAddress(served, ["requirement"]) ?? served
   );
   const informedBy = optionalStringArray(args, "informed_by")?.map(
-    (informed) => sourceAddress(informed, "requirement") ?? informed
+    (informed) => informingAddress(informed) ?? informed
   );
   const fields = fieldsOf(args);
   if (node === undefined) {

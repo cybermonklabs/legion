@@ -66,7 +66,16 @@ export function nodeRowOf(id: string): string {
   return id.endsWith("/answer") ? id.slice(0, -"/answer".length) : id;
 }
 
-export function kindsUnder(parent: TreeRow | undefined, parentLine?: Line): readonly LineKind[] {
+export function kindsUnder(
+  parent: TreeRow | undefined,
+  parentLine?: Line,
+  hasParentIssue = false
+): readonly LineKind[] {
+  const kinds = kindsHeldBy(parent, parentLine);
+  return hasParentIssue ? kinds.filter((kind) => kind !== "requirement") : kinds;
+}
+
+function kindsHeldBy(parent: TreeRow | undefined, parentLine?: Line): readonly LineKind[] {
   if (parentLine !== undefined) {
     if (parentLine.kind === "requirement") return ["post", "question", "check"];
     if (parentLine.kind === "check") return ["post", "question"];
