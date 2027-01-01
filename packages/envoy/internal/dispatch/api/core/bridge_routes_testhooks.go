@@ -188,6 +188,8 @@ var ReceivingBodiesReceivedForTest = (*ReceivingBodies).Received
 
 func RequestKeyClaimAttemptForTest(v *RequestKeyClaim) int { return v.Attempt }
 
+func RequestKeyClaimKeyForTest2(v *RequestKeyClaim) string { return v.Key }
+
 func RequestKeyClaimLoginForTest(v *RequestKeyClaim) string { return v.Login }
 
 func ResolvedCallerErrForTest(v *ResolvedCaller) error { return v.Err }
@@ -197,16 +199,6 @@ func ResolvedCallerHumanForTest(v *ResolvedCaller) bool { return v.Human }
 var ResolvesForTest = Resolves
 
 type RouteIndexV2EntryForTest = RouteIndexV2Entry
-
-func RouteRefIndexForTest(v *RouteRef) int { return v.Index }
-
-func RouteRefModuleForTest(v *RouteRef) string { return v.Module }
-
-func RouteRefRowForTest(v *RouteRef) bool { return v.Row }
-
-var RouteRegistriesOfForTest = RouteRegistries.Of
-
-var RouteRegistryDeclarationsForTest = (*routeRegistry).declarations
 
 func RouteRegistryRowsForTest(v *routeRegistry) *[]func(*Server) RouteRow { return &v.rows }
 

@@ -52,6 +52,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"reply. The withdrawal write has its own deadline, and Dispatch logs late replies apart from the " +
 			"HTTP result.",
 		Handler:     (&Server{Server: s}).createAgentInterrupt,
+		Replay:      agentInterruptReplay((&Server{Server: s}).Server),
 		GoingExempt: "the stop belongs to the live view, not the command bar's graph operations",
 		Resource:    "interrupts", Kind: core.KindCollectionForAPI,
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: agentInterruptInput{}},

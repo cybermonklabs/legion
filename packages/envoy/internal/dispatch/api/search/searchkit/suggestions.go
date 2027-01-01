@@ -88,14 +88,18 @@ func (s *Server) RelatedBounds(ctx context.Context) (context.Context, context.Ca
 }
 
 func (s *Server) RelatedCheckNotRun(ctx context.Context, input RelatedInput, reason, text string) *displaymodel.Suggestions {
-	suggestions := NotMadeSuggestions(text)
+	row := NotRunRelatedCheck(input, reason, text)
 	if input.Record {
-		s.RecordRelatedChecks(ctx, RelatedCheckRecord{
-			Source: input.Source, Suggestions: suggestions,
-			Record: RelatedRecord{Project: input.Project, Reason: reason, Terms: []string{}},
-		})
+		s.RecordRelatedChecks(ctx, row)
 	}
-	return suggestions
+	return row.Suggestions
+}
+
+func NotRunRelatedCheck(input RelatedInput, reason, text string) RelatedCheckRecord {
+	return RelatedCheckRecord{
+		Source: input.Source, Suggestions: NotMadeSuggestions(text),
+		Record: RelatedRecord{Project: input.Project, Reason: reason, Terms: []string{}},
+	}
 }
 
 func NotMadeSuggestions(text string) *displaymodel.Suggestions {
@@ -1027,6 +1031,22 @@ type RelatedCheckRecord struct {
 	Record      RelatedRecord             `json:"-" dispatch:"private"`
 }
 
+// Queue adds the record to a batch of the transaction that makes the write it belongs to.
+func (row RelatedCheckRecord) Queue(batch *pgx.Batch) { asks.QueueRelatedCheck(batch, row.stored()) }
+
+func (row RelatedCheckRecord) stored() asks.RelatedCheck {
+	source, record, suggestions := row.Source, row.Record, row.Suggestions
+	if source.IssueKey != "" {
+		source.ArtifactID = ""
+	}
+	return asks.RelatedCheck{
+		ID: uuid.New(), Project: record.Project, Source: storedSource(source),
+		Outcome: suggestions.Outcome, Search: suggestions.Search, Reason: record.Reason, Terms: record.Terms,
+		KeywordMS: record.keywordMS, MeaningMS: record.meaningMS, TotalMS: record.totalMS, Related: len(suggestions.Related),
+		CrossProject: record.crossProject,
+	}
+}
+
 func (s *Server) RecordRelatedChecks(ctx context.Context, rows ...RelatedCheckRecord) {
 	ctx, cancel := s.Clock().WithTimeout(context.WithoutCancel(ctx), relatedRecordTimeout)
 	defer cancel()
@@ -1039,18 +1059,7 @@ func (s *Server) RecordRelatedChecks(ctx context.Context, rows ...RelatedCheckRe
 		if record.Project == "" || (source.IssueKey == "" && source.ArtifactID == "") {
 			continue
 		}
-		artifactID := source.ArtifactID
-		if source.IssueKey != "" {
-			artifactID = ""
-		}
-		stored := storedSource(source)
-		stored.ArtifactID = artifactID
-		checks = append(checks, asks.RelatedCheck{
-			ID: uuid.New(), Project: record.Project, Source: stored,
-			Outcome: suggestions.Outcome, Search: suggestions.Search, Reason: record.Reason, Terms: record.Terms,
-			KeywordMS: record.keywordMS, MeaningMS: record.meaningMS, TotalMS: record.totalMS, Related: len(suggestions.Related),
-			CrossProject: record.crossProject,
-		})
+		checks = append(checks, row.stored())
 	}
 	if len(checks) == 0 {
 		return

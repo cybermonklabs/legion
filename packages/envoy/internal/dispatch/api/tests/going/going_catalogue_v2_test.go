@@ -16,7 +16,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -29,7 +28,7 @@ import (
 func TestAGoingCarryRefusesFieldsItsRouteDoesNotTake(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewCarryRig(t, apitest.TwoChecks)
-	routes := api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}}))
+	routes := servedRoutes()
 	contract := testserver.NewTourContract(t)
 	catalogue := goingCatalogue(t)
 	for _, input := range []struct {
@@ -97,7 +96,7 @@ func TestAGoingCarryPreservesActorAndScreenshots(t *testing.T) {
 	rig.CarrySourceResult(t, apitest.FormerA, "pass")
 	rig.WriteHead(t, apitest.MarksOwnRepo, 70, apitest.CarryIssue, apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
 	screenshot := "dispatch://" + apitest.CarryIssue + "/artifact/" + apitest.UploadImage(t, rig.Handler, apitest.CarryIssue, "carry.png", "pixels").Artifact.Slug
-	routes := api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}}))
+	routes := servedRoutes()
 	catalogue := goingCatalogue(t)
 	entry, _ := catalogue.Lookup("dispatch_result")
 	steps, gaps, err := usecases.GoingStepsForTest(routes, entry, apitest.GoingArguments(t, map[string]any{
@@ -144,7 +143,7 @@ var goingRoutesRefusingUndeclared = map[string]func(*testing.T){
 
 func TestEveryV2GoingArgumentReachesAMemberItsRouteDeclares(t *testing.T) {
 	t.Parallel()
-	served := api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}}))
+	served := servedRoutes()
 	catalogue := goingCatalogue(t)
 	routes := map[string]*core.ApiRouteForTest{}
 	for index := range served {
@@ -224,7 +223,7 @@ func undeclaredGoingMembers(body map[string]any, t reflect.Type, prefix string) 
 
 func TestAnArgumentACallSendsNowhereIsAnInputNoStepReads(t *testing.T) {
 	t.Parallel()
-	routes := api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}}))
+	routes := servedRoutes()
 	catalogue := goingCatalogue(t)
 	for _, call := range []struct {
 		name      string

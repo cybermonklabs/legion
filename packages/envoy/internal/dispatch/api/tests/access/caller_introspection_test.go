@@ -321,9 +321,13 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 	})
 
 	t.Run("refusals-name-the-routes", func(t *testing.T) {
-		rig := testserver.NewBrokerTokenRig(t)
+		rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 		caller := testserver.NewBrokerCaller(t)
 		routeNames := regexp.MustCompile(`(?:GET|POST|PUT|PATCH|DELETE) /[^ ,;)]+`)
+		routes := testserver.ServedRoutes(rig.Served)
+		// The whole deploys-only message is compared, and it names the routes in the order of package
+		// api's table.
+		apptest.SortAsServed(routes, rig.Served)
 		for _, row := range []struct {
 			name, code, prefix string
 			answer             ciphertoken.Introspection
@@ -343,13 +347,16 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 			t.Run(row.name, func(t *testing.T) {
 				rig.Broker.Says(row.name, row.answer)
 				var listed, introspection []string
-				for _, route := range api.ServerRoutesForTest(rig.Served) {
+				visits := apptest.VisitsOf(t, false, func(route core.ApiRouteForTest) bool { return row.listed(route) || route.CallerIntrospection })
+				for _, route := range routes {
 					name := route.Method + " " + route.Pattern
 					if row.listed(route) {
 						listed = append(listed, name)
+						visits.Add(route)
 					}
 					if route.CallerIntrospection {
 						introspection = append(introspection, name)
+						visits.Add(route)
 					}
 				}
 				var wantDeployMessage string

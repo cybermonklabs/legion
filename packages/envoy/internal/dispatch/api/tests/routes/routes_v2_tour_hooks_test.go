@@ -83,13 +83,14 @@ func inTourWalkGroups(t *testing.T, walk func(t *testing.T, group int, steps []t
 //     naming each read's ETag in If-None-Match (requireConditionalReads): a JSON answer carries a
 //     strong ETag and Cache-Control: private, no-cache, or its route's own, and answers 304 with no
 //     body to its own tag, and a row that names NoETag carries no ETag.
-func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
+func TestV2RouteTour(t *testing.T) {
+	t.Parallel()
 	t.Run("contract", func(t *testing.T) {
 		t.Parallel()
 		visits := apptest.VisitsOf(t, true, testserver.Toured)
 		inTourWalkGroups(t, func(t *testing.T, _ int, steps []testserver.TourStep) {
 			gates := &testserver.GateReads{Timed: map[string]bool{}, Untimed: map[string]string{}}
-			tour := witnessed(t, testserver.NewRouteTourTimed(t, apptest.RegisterModules, gates)).Walking(table)
+			tour := witnessed(t, testserver.NewRouteTourTimed(t, apptest.RegisterModules, gates))
 			contract := testserver.NewTourContract(t)
 			for _, step := range steps {
 				t.Run(step.NameMethod(), func(t *testing.T) {
@@ -113,7 +114,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 	t.Run("unknown-keys", func(t *testing.T) {
 		t.Parallel()
 		inTourWalkGroups(t, func(t *testing.T, _ int, steps []testserver.TourStep) {
-			tour := witnessedTour(t).Walking(table)
+			tour := witnessedTour(t)
 			testserver.EnsureRelayBeside(t, tour.Database)
 			contract := testserver.NewTourContract(t)
 			for _, step := range steps {
@@ -162,7 +163,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 
 	t.Run("undeclared-members", func(t *testing.T) {
 		t.Parallel()
-		tour := witnessedTour(t).Walking(table)
+		tour := witnessedTour(t)
 		steps := testserver.TourSteps()
 		for _, step := range steps {
 			if step.Method == http.MethodGet {
@@ -203,7 +204,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 
 	t.Run("missing-objects", func(t *testing.T) {
 		t.Parallel()
-		tour := witnessedTour(t).Walking(table)
+		tour := witnessedTour(t)
 		steps := testserver.TourSteps()
 		contract := testserver.NewTourContract(t)
 		for _, step := range steps {
@@ -282,7 +283,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 
 	t.Run("unauthenticated", func(t *testing.T) {
 		t.Parallel()
-		tour := witnessedTour(t).Walking(table)
+		tour := witnessedTour(t)
 		steps := testserver.TourSteps()
 		contract := testserver.NewTourContract(t)
 		for _, step := range steps {
@@ -305,7 +306,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 
 	t.Run("replays", func(t *testing.T) {
 		t.Parallel()
-		tour := witnessedTour(t).Walking(table)
+		tour := witnessedTour(t)
 		steps := testserver.TourSteps()
 		for _, step := range steps {
 			route := tour.StepRoute(t, step)
@@ -348,7 +349,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 	})
 	t.Run("conditional-reads", func(t *testing.T) {
 		t.Parallel()
-		tour := witnessedTour(t).Walking(table)
+		tour := witnessedTour(t)
 		steps := testserver.TourSteps()
 		held := 0
 		for _, step := range steps {
