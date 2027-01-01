@@ -82,7 +82,7 @@ func TestARegistrationAdoptingALateCreatedConsumerReportsTheFailedCreateAndDeliv
 		t.Fatalf("before the send bound, create requests=%d consumer reads=%d; want one original create and one initial planning read", retries.Sent(), confirmation.Sent())
 	}
 
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	rig.awaitRelay(t, sessionID, "have a run while the create is in flight", func(view relayView) bool { return view.owner != "" })
 	ended := rig.ownerOf(t, sessionID)
 	awaitEnded(t, ended)
@@ -209,7 +209,7 @@ func (goneClient) Write([]byte) (int, error) {
 func startUnansweredCreate(t *testing.T, sessionID string) *unansweredCreateRig {
 	t.Helper()
 	r := newUnansweredCreateRig(t, sessionID)
-	r.relays.setOwned(true)
+	r.relays.setOwned(endlessTerm())
 	r.answer = decodeSubscribed(t, "the registration whose create is slow", r.registerUnanswered(testwait.Context(t), t, consumerRegistration(sessionID, "epoch-1")))
 	return r
 }
@@ -447,7 +447,7 @@ func TestALostCreateAfterALossTellsTheSessionOfTheGapOnce(t *testing.T) {
 			for range 3 {
 				r.store(t, contracts.LegacyAgentSubject(r.sessionID+"_bystander"))
 			}
-			r.relays.setOwned(true)
+			r.relays.setOwned(endlessTerm())
 			r.fake.Set(r.lookUntilLost(t))
 
 			frames := r.standIn.receive(t, 1)

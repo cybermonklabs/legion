@@ -2759,7 +2759,7 @@ The durable always uses the fixed name `listener-<machine id>`; the session nami
 No local time stands in for either.
 
 Each successful bind publishes its values into the listener's evidence holder.
-The first bind of a receive term does so before `setOwned(true)`.
+The first bind of a receive term does so before it gives the relays that term (`sessionRelays.setOwned`).
 The relay loop copies the evidence of that gain into each relay and run it starts.
 A start record reads that copy, never the process's latest bind.
 A start judges its move once, after it read the session's consumer, and copies the inputs and the result into its record, so a later bind, a cleared session list or the old run's cancel changes neither the record nor the count, and holding the record's line delays neither the relay loop nor the count.
@@ -2768,8 +2768,9 @@ Join each `relay_start` to its `bind` by `bind_id`, and a relay's records by `re
 
 ### Losing the receive term
 
-The first successful subscription for a receive term sets relay ownership (`sessionRelays.setOwned(true)`).
-Ending the receive term clears ownership (`sessionRelays.setOwned(false)`).
+The first successful subscription for a receive term sets relay ownership: `sessionRelays.setOwned` takes the term as a `relayTerm`.
+Ending the receive term clears ownership (`sessionRelays.clearOwned`).
+Tests give the relays a term that never ends (`setOwned(endlessTerm())`).
 A receive term ends when its lease term does, when the listener stops, or when the pod leaves the durable to wait it out (`leaveDurable`), which a policy correction that goes unanswered or crosses a reconnect also does.
 A health probe or rebind that keeps the durable leaves relay ownership as it is; a rebind updates the binding evidence.
 The probe has the listener bind again (`resubscribe`) where a read answers that the durable does not exist, or where two reads `durableProbeConfirm` apart both find it without a push-bound subscription on this listener's subject; a read that gets no answer changes nothing.
@@ -4179,7 +4180,7 @@ A holder's claim drains each of the role's lanes, the default lane and each keep
 Each pass of a lane runs in turn, and a lane whose next pass must wait - a read or a walk that failed, or the default lane under another walk's claim, each on the lane's own widening pauses (`roleKeepDrainBackoff`), which outlast that claim - waits while the role's other lanes are walked, so no lane holds another back.
 A walk reads its lane's head again and starts after the cursor.
 It takes the next copy that the listener's walk found on the lane (`nextKeptCopyOn`), while the leader that the walk read from still leads and the stream still holds that copy and the message the walk runs to, each with its stored time, and searches for it, or waits for a walk that does, where there is none (below).
-A walked copy of the lane that the server cannot read fails the pass, so no later copy goes before it.
+A walked copy of the lane that the server cannot read fails the pass, and the loop walks its stretch again, so the next pass knows whether the server cannot read that copy alone or a whole part of the stream (below).
 A walk's end that it cannot read costs only the walk: the drain searches, since every role's drain rests on that one message.
 A copy that waits for a live holder, and a keep-time lane another walk holds a claim on, end that lane's part, the second left to that walk and the sweep.
 Copies of one lane reach the holder in stream order, and two lanes carry no order between them.
@@ -4295,6 +4296,60 @@ can still run beside the next one.
 Dispatch's outbox searches with no turns. The handovers behind the keeps of one role in a batch share five
 seconds of reading (`keptHandoverBound`), and the read of the next expiry notice has two seconds
 (`probeTimeout`), so a wait for each other would use that time up.
+
+A search that comes to a storage block which the server cannot open gets no answer, wherever it would have
+gone on. So the walk asks from further and further ahead until the server answers
+(`bus.Client.UnreadKeptThrough`), keeps the stretch in `keptWalks` for as long as the same leader leads, and
+reads on behind it. Where no kept message that can be read lies behind the stretch, it ends at the stream's last
+message of any subject, and that message takes the place of the newest kept one as the walk's end
+(`keptWalkEnd`). It stays the end while no more messages are kept than before and a search from behind it finds
+none. Then the loop reads every kept message that it does not remember from an earlier pass, and
+has the stream count those of each lane (`countUnreadKept`). A lane that lacks none has nothing in the stretch,
+nor has one whose newest message can be read and lies before the first stretch, and its drain goes past it. A
+lane that lacks some gets a gap in its cursor there, at most `keptGapsMax` for a
+lane, those that hold nothing more left out; past that its drain stops at the block. The drains wait for the
+count, and what only looks at a lane does not (`keptLook`): a send of Dispatch's, a daemon's hand-over and the
+scan for wakes take what a walk has listed in the gaps and then read on behind the stretch. A daemon's
+hand-over that found no copy, and passed a gap or a stretch that may hold one, is answered like one whose
+lane cannot be read.
+
+At its start a drain takes a message past the cursor's `kept` that the cursor still claims, then what a walk has
+listed inside the gaps, from a gap's start on and only as far as walks that join one another read without a break
+(`nextKeptCopyInGap`). Where none has, as on a listener that has walked nothing, it asks for that walk and goes on
+without it. What a walk read begins at its `began`. For a lane's next message a walk of the sweep counts from the
+stream's start on (`from`), since all before its `began` was done, but for a gap or a lost cursor record it counts
+for what it read alone. So an ask for one of those (`keptWalkAwaited.whole`) has the loop read what lies before the
+`began` of such a walk, and no other ask does.
+A gap ends once such walks have read all of it and list nothing more, or once the stream's first message lies behind it. While a message of a gap waits, the
+sweep's next walk begins at the gap's start (`keptSweepHold`). Each pass of the sweep asks once from each noted
+stretch on. Where the server answers, the walks that went past it count no more, nor does one that still runs,
+and the pass begins at the stream's start.
+
+The write of a gap carries an identity (`end_id`). A listener whose write got no answer looks for it before its
+next pass over the lane, in the first record after the one that the write expected (`keptGapNote`), and writes
+the ERROR line and the count only where the gap is its own. It reads the lane first and then looks for that record,
+`keptSearchMessages` messages at most in one pass, and goes on from there in the next. Nothing that this search
+meets holds the lane back. Until it can read the record, the sweep takes the
+lane as one with work left.
+
+Where the cursor record of a lane lies in the stretch, a server that has let go of the block's list of subjects
+answers a write as for a lane with no record. So the drain writes a record that expects none
+(`goPastUnreadCursor`), once walks that have ended, and its own reads behind them, have gone from the last stretch
+to the newest kept message and found no record of the lane there. A walk that still runs is waited for: the record
+can lie in a block that it has yet to come to. A server that still has the list refuses that write with the old record's sequence (`bus.NamedLastSequence`), and
+the drain writes again in its place, with a gap that ends with the stretch of that sequence. The gap of the new
+record names no start. It says that the old record is the lane's newest one at or before a sequence, and the gap
+begins behind that record's `kept`. Where the server named the old record, the drain reads that one alone.
+Otherwise it waits until the walks have read every record of the lane that the stream counts
+(`readFormerCursor`).
+
+A block can go bad after the walks have passed it. A listed copy in it then has the listener walk again from
+there. A lane's record is in no list of copies, so the first time that the sweep cannot read one and no stretch
+is noted, its next pass begins at the stream's start (`recordUnread`). Where that walk notes no stretch either,
+the record is damaged alone, and the lane waits. Where a stretch is noted already and a walk that stands had read
+the record, the drain reads once from the record's number on: that notes the block in which the record lies now, and
+the drain goes past it (`goPastUnreadCursor`). A record that stays unread is reported once for as long as the
+same leader leads, with the gap's own line where there is a gap.
 
 A walk is what one leader read on its own disk, and another can hold whole a message that was damaged
 there (`bus.StreamLeader`). So after a drain has read a copy that the walk names, and before it takes

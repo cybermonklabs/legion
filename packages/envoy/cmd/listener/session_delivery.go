@@ -647,11 +647,11 @@ func (m *sessionDelivery) registeredTarget(ctx context.Context, d *listenerDeps,
 
 func (m *sessionDelivery) mark() uint64 { return m.marks.Add(1) }
 
-func (m *sessionDelivery) publishRelayFrame(ctx context.Context, msg *nats.Msg) error {
+func (m *sessionDelivery) publishRelayFrame(ctx context.Context, msg *nats.Msg, bound bus.ConsumerBound) error {
 	if m.relayPublish != nil {
 		return m.relayPublish(ctx, msg)
 	}
-	return m.consumers.Publish(ctx, msg)
+	return m.consumers.Publish(ctx, msg, bound)
 }
 
 func (m *sessionDelivery) drain(ctx context.Context) {
