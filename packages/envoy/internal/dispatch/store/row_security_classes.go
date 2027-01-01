@@ -727,7 +727,7 @@ const (
 
 var (
 	tupleLostSource = unknownSource +
-		noneOf(from{rowOf("graph_nodes", "p.kind = t.from_kind and p.id = t.from_id"), issueOfAdvances})
+		noneOf(from{issueOfAdvances}) + " and " + noneOf(from{rowOf("graph_nodes", "p.kind = t.from_kind and p.id = t.from_id")})
 	priorityTupleLostSource = noneOf(from{rowOf("issues", "t.from_kind = 'issue' and p.key = t.from_id"), rowOf("priority_nodes", "p.kind = t.from_kind and p.id = t.from_id")})
 	referenceLostSource     = noneOf(itemNamed("from_kind", "from_id"))
 )
