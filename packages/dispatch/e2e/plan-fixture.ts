@@ -1,4 +1,4 @@
-import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
+import { readFileSync } from "node:fs";
 
 const CORPUS_KEYS = ["CORE-1", "CORE-2"] as const;
 
@@ -12,27 +12,18 @@ export interface PlanFixture {
   readonly tasks: readonly PlanFixtureTask[];
 }
 
+const PLANS_PATH = new URL("./fixtures/timeline-plans.json", import.meta.url);
+
+const PLANS: Readonly<Record<string, PlanFixture>> = JSON.parse(readFileSync(PLANS_PATH, "utf8"));
+
 export function planFixture(name: string, ...keys: readonly string[]): PlanFixture {
-  const entry = fixture(name);
+  const entry = PLANS[name];
+  if (entry === undefined) throw new Error(`no plan named "${name}" in ${PLANS_PATH.pathname}`);
   let markdown = entry.markdown;
   keys.forEach((key, at) => {
     const held = CORPUS_KEYS[at];
-    if (held === undefined) throw new Error(`the corpus plans hold no issue key ${at + 1}`);
+    if (held === undefined) throw new Error(`the fixture plans hold no issue key ${at + 1}`);
     markdown = markdown.replaceAll(held, key);
   });
-  const own = `dispatch://${CORPUS_KEYS[0]}/artifact/plan-md#b-`;
-  const tasks = (entry.pm_json.content ?? []).flatMap((node) => {
-    if (node.type !== "plan_task") return [];
-    const attrs = node.attrs ?? {};
-    const needs = Array.isArray(attrs.needs) ? attrs.needs : [];
-    return [
-      {
-        id: String(attrs.blockId),
-        needs: needs.flatMap((need) =>
-          typeof need === "string" && need.startsWith(own) ? [need.slice(own.length)] : []
-        ),
-      },
-    ];
-  });
-  return { markdown, tasks };
+  return { markdown, tasks: entry.tasks };
 }
