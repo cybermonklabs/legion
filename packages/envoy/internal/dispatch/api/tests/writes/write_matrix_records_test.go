@@ -184,7 +184,7 @@ func requireCIAbsencesStored(t *testing.T, rig writeMatrixRig, commit string, wa
 		from check_results where issue_key = $1 and check_block_id = 'scoped' and commit_sha = $2`,
 		matrixRecord(matrixCIChecks), commit, matrixCIRepo).Scan(&total, &absent)
 	if err != nil || total != want || absent != want {
-		t.Fatalf("stored %d results, %d with verified absence in %s at %s (%v), want %d of each",
+		t.Fatalf("stored %d results, %d of them of the CI job's check in %s at %s (%v), want %d of each",
 			total, absent, matrixCIRepo, commit, err, want)
 	}
 }
@@ -304,7 +304,8 @@ func TestAResultsCIAbsenceOfEachEvent(t *testing.T) {
 	t.Parallel()
 	issue := matrixRecord(matrixCIChecks)
 	// Each result is taken at the pull request head (INFRA-4843 R11a). Only the job's counted run, here
-	// the renamed job's failed run 42, is stored beside it; a whole-suite job stores none.
+	// the renamed job's failed run 42, is stored beside it; every other rule stores none (run 0), and
+	// the superseded rule's earlier result keeps its run 99.
 	for _, rule := range []struct {
 		name, job, conclusion, block, mapRepo string
 		renamed, incomplete, superseded       bool
@@ -361,12 +362,10 @@ func TestAResultsCIAbsenceOfEachEvent(t *testing.T) {
 				issue, block, apitest.NewHeadCommit, matrixCIRepo); got != stored {
 				t.Errorf("the call left %d results of the CI job's check, want %d", got, stored)
 			}
-			if rule.run != 0 {
-				if got := apitest.CountRows(t, rig.Database, `select count(*) from check_results
-					where issue_key = $1 and check_block_id = $2 and commit_sha = $3 and ci_superseding_run_id = $4`,
-					issue, block, apitest.NewHeadCommit, rule.run); got != 1 {
-					t.Errorf("the call stored %d results beside the job's counted run %d, want 1", got, rule.run)
-				}
+			if got := apitest.CountRows(t, rig.Database, `select count(*) from check_results
+				where issue_key = $1 and check_block_id = $2 and commit_sha = $3 and coalesce(ci_superseding_run_id, 0) = $4`,
+				issue, block, apitest.NewHeadCommit, rule.run); got != 1 {
+				t.Errorf("the call stored %d results beside the CI run %d (0 for none), want 1", got, rule.run)
 			}
 		})
 	}

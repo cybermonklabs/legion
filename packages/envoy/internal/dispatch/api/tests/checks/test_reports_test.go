@@ -74,10 +74,21 @@ func (r *testReportRig) token(commit string, change func(*ciphertoken.Introspect
 	})
 }
 
-// send posts body to POST /api/v2/results under token.
+// testReportsPath is the address of the test reports of project.
+func testReportsPath(project string) string {
+	return "/api/v2/projects/" + project + "/test-reports"
+}
+
+// send posts body to POST /api/v2/projects/{key}/test-reports of the report's project under token.
 func (r *testReportRig) send(t *testing.T, token string, body any) *httptest.ResponseRecorder {
 	t.Helper()
-	return r.Serve(r.Caller.Presenting(t, http.MethodPost, "/api/v2/results", token, body))
+	return r.sendTo(t, apitest.SpecResultsProject, token, body)
+}
+
+// sendTo posts body to the test reports of project under token.
+func (r *testReportRig) sendTo(t *testing.T, project, token string, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	return r.Serve(r.Caller.Presenting(t, http.MethodPost, testReportsPath(project), token, body))
 }
 
 func (r *testReportRig) count(t *testing.T, table string) int {
@@ -479,7 +490,7 @@ func TestATestReportComesFromTheProjectsRepositoryAndAResultsToken(t *testing.T)
 		t.Fatalf("move ACME's default repository: %d %s", set.Code, set.Body.String())
 	}
 	rig.RefusedWith(t, rig.send(t, rig.token(apitest.SpecResultsCommit, nil), pushReport()), http.StatusForbidden, "REPOSITORY_NOT_THE_PROJECTS")
-	person := rig.AsPerson(t, http.MethodPost, "/api/v2/results", pushReport())
+	person := rig.AsPerson(t, http.MethodPost, testReportsPath(apitest.SpecResultsProject), pushReport())
 	if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, person); person.Code != http.StatusForbidden || refusal.Code != "RESULTS_SCOPE_REQUIRED" {
 		t.Fatalf("a person's report answered %d %s, want 403 RESULTS_SCOPE_REQUIRED", person.Code, person.Body.String())
 	}
@@ -496,34 +507,24 @@ func requireRefusedNaming(t *testing.T, what string, answer *httptest.ResponseRe
 	}
 }
 
-// POST /api/v2/results takes one kind of result yet, test_report. A body that names no kind, or
-// names another one, is 400 INVALID_INPUT with a message that names the field kind, and stores
-// nothing. check and spec_check, which the route is to take later, are refused alike for now.
-func TestAResultOfNoKindOrAnotherKindIsRefusedNamingKind(t *testing.T) {
+// The project of a report is the path's. A body that names kind or project, members that a report
+// does not declare, is 400 INVALID_INPUT with a message that names the member, and stores nothing.
+func TestAReportThatNamesKindOrProjectIsRefusedNamingTheMember(t *testing.T) {
 	t.Parallel()
 	rig := newTestReportRig(t)
 	token := rig.token(apitest.SpecResultsCommit, nil)
-	for name, change := range map[string]func(map[string]any){
-		"no kind":                    func(body map[string]any) { delete(body, "kind") },
-		"an empty kind":              func(body map[string]any) { body["kind"] = "" },
-		"a kind spelt with a hyphen": func(body map[string]any) { body["kind"] = "test-report" },
-		"an unknown kind":            func(body map[string]any) { body["kind"] = "coverage" },
-		"the kind check":             func(body map[string]any) { body["kind"] = "check" },
-		"the kind spec_check":        func(body map[string]any) { body["kind"] = "spec_check" },
-	} {
+	for member, value := range map[string]any{"kind": "test_report", "project": apitest.SpecResultsProject} {
 		body := pushReport()
-		change(body)
-		requireRefusedNaming(t, name, rig.send(t, token, body), http.StatusBadRequest, "INVALID_INPUT", "kind")
+		body[member] = value
+		requireRefusedNaming(t, member+" in the body", rig.send(t, token, body), http.StatusBadRequest, "INVALID_INPUT", member)
 	}
-	rig.requireNothingStored(t, "a result of no kind or of another kind")
+	rig.requireNothingStored(t, "a report that names kind or project")
 }
 
-// A report names its project in its body, and a results token writes only its own project: a
-// project that it may not write is 403 PROJECT_SCOPE, and a project that does not exist, or a
-// private one that the token's person does not see, is 404 PROJECT_NOT_FOUND. A body that names
-// no project is 400 INVALID_INPUT with a message that names the field project. Each refusal comes
-// before the report's repository is held to the project's, and stores nothing.
-func TestAReportNamesItsProjectInItsBody(t *testing.T) {
+// A results token writes the reports of its own project alone: another project's path, whether or not
+// that project exists or is private, is 403 PROJECT_SCOPE, before the report's repository is held to
+// the project's, and stores nothing.
+func TestAReportGoesToItsTokensProjectAlone(t *testing.T) {
 	t.Parallel()
 	rig := newTestReportRig(t)
 	const other, hidden = "OTHERS", "HIDDEN"
@@ -537,22 +538,14 @@ func TestAReportNamesItsProjectInItsBody(t *testing.T) {
 		t.Fatalf("make %s a private project of another person: %v", hidden, err)
 	}
 	token := rig.token(apitest.SpecResultsCommit, nil)
-	for _, row := range []struct {
-		name   string
-		change func(map[string]any)
-		status int
-		code   string
-		field  string
-	}{
-		{"another project that is not private", func(body map[string]any) { body["project"] = other }, http.StatusForbidden, "PROJECT_SCOPE", ""},
-		{"a project that does not exist", func(body map[string]any) { body["project"] = "NOPE" }, http.StatusNotFound, "PROJECT_NOT_FOUND", ""},
-		{"a private project the token's person does not see", func(body map[string]any) { body["project"] = hidden }, http.StatusNotFound, "PROJECT_NOT_FOUND", ""},
-		{"no project", func(body map[string]any) { delete(body, "project") }, http.StatusBadRequest, "INVALID_INPUT", "project"},
-		{"an empty project", func(body map[string]any) { body["project"] = " " }, http.StatusBadRequest, "INVALID_INPUT", "project"},
+	for name, project := range map[string]string{
+		"another project that is not private":               other,
+		"a project that does not exist":                     "NOPE",
+		"a private project the token's person does not see": hidden,
 	} {
-		body := pushReport()
-		row.change(body)
-		requireRefusedNaming(t, row.name, rig.send(t, token, body), row.status, row.code, row.field)
+		t.Run(name, func(t *testing.T) {
+			rig.RefusedWith(t, rig.sendTo(t, project, token, pushReport()), http.StatusForbidden, "PROJECT_SCOPE")
+		})
 	}
 	rig.requireNothingStored(t, "a report of a project its token may not write")
 }
@@ -584,11 +577,9 @@ func reversedJSON(t *testing.T, body map[string]any) json.RawMessage {
 	return out.Bytes()
 }
 
-// The digest that finds a report sent again leaves out kind and project: the same report sent
-// again with its members in another order and its project in lower case answers its first receipt
-// and stores nothing more. The stored report is of the project's key, and its payload holds
-// neither member.
-func TestTheSameReportInAnotherOrderAndCaseAnswersItsFirstReceipt(t *testing.T) {
+// The same report sent again with its members in another order answers its first receipt and stores
+// nothing more. The stored report is of the path's project.
+func TestTheSameReportInAnotherOrderAnswersItsFirstReceipt(t *testing.T) {
 	t.Parallel()
 	rig := newTestReportRig(t)
 	issue, revision := rig.issueWithCheck(t)
@@ -597,29 +588,24 @@ func TestTheSameReportInAnotherOrderAndCaseAnswersItsFirstReceipt(t *testing.T) 
 	if first.Code != http.StatusCreated {
 		t.Fatalf("the report answered %d %s, want 201", first.Code, first.Body.String())
 	}
-	again := pushReport(provesK1(issue, revision, "pass"))
-	again["project"] = strings.ToLower(apitest.SpecResultsProject)
-	raw := reversedJSON(t, again)
-	if !bytes.HasPrefix(raw, []byte(`{"run_kind":`)) || !bytes.Contains(raw, []byte(`"project":"acme"`)) {
-		t.Fatalf("the report sent again is %s, want its members in reverse order and its project in lower case", raw)
+	raw := reversedJSON(t, pushReport(provesK1(issue, revision, "pass")))
+	if !bytes.HasPrefix(raw, []byte(`{"run_kind":`)) {
+		t.Fatalf("the report sent again is %s, want its members in reverse order", raw)
 	}
 	resent := rig.send(t, token, raw)
 	if resent.Code != http.StatusCreated || resent.Body.String() != first.Body.String() {
-		t.Fatalf("the same report in another order and case answered %d %s, want 201 with its first receipt %s",
+		t.Fatalf("the same report in another order answered %d %s, want 201 with its first receipt %s",
 			resent.Code, resent.Body.String(), first.Body.String())
 	}
 	if reports := rig.count(t, "test_reports"); reports != 1 {
 		t.Fatalf("the same report sent twice is stored %d times, want once", reports)
 	}
 	var project string
-	var holdsKind, holdsProject bool
-	if err := rig.Database.Pool.QueryRow(context.Background(), `select project, payload ? 'kind', payload ? 'project' from test_reports`).
-		Scan(&project, &holdsKind, &holdsProject); err != nil {
+	if err := rig.Database.Pool.QueryRow(context.Background(), `select project from test_reports`).Scan(&project); err != nil {
 		t.Fatalf("read the stored report: %v", err)
 	}
-	if project != apitest.SpecResultsProject || holdsKind || holdsProject {
-		t.Fatalf("the stored report is of project %q, and its payload holds kind %t and project %t; want %s and neither member",
-			project, holdsKind, holdsProject, apitest.SpecResultsProject)
+	if project != apitest.SpecResultsProject {
+		t.Fatalf("the stored report is of project %q, want %s", project, apitest.SpecResultsProject)
 	}
 }
 
@@ -630,7 +616,7 @@ func TestATestReportRefusesADryRun(t *testing.T) {
 	t.Parallel()
 	rig := newTestReportRig(t)
 	token := rig.token(apitest.SpecResultsCommit, nil)
-	query := rig.Serve(rig.Caller.Presenting(t, http.MethodPost, "/api/v2/results?dry_run=true", token, pushReport()))
+	query := rig.Serve(rig.Caller.Presenting(t, http.MethodPost, testReportsPath(apitest.SpecResultsProject)+"?dry_run=true", token, pushReport()))
 	requireRefusedNaming(t, "dry_run=true in the query", query, http.StatusBadRequest, "QUERY_KEY_UNKNOWN", "dry_run")
 	for _, value := range []bool{true, false} {
 		body := pushReport()
@@ -985,7 +971,7 @@ func TestATestReportWaitsItsTurnForTheIssuesItAppendsTo(t *testing.T) {
 	})
 	body := apitest.TestReportBody(testReportMerge, "pull_request", "pull_request", []string{testReportBase, apitest.SpecResultsCommit},
 		apitest.TestReportDeclared{TestID: "//pkg:proves_test", File: "pkg/BUILD.bazel", Issue: issue, Block: "k1", Revision: revision, Outcome: "pass"})
-	request := rig.Caller.Presenting(t, http.MethodPost, "/api/v2/results", token, body)
+	request := rig.Caller.Presenting(t, http.MethodPost, testReportsPath(apitest.SpecResultsProject), token, body)
 	pool := rig.Deps.Store.Pool
 	holder, err := pool.BeginInTurn(t.Context(), func(ctx context.Context, tx pgx.Tx) error {
 		return store.LockOwner(ctx, tx, store.IssueOwner(issue))

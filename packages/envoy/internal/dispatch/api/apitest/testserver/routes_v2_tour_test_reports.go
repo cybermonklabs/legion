@@ -15,16 +15,17 @@ func init() { addTourSteps("test-reports", testReportsTourSteps) }
 func testReportsTourSteps() []TourStep {
 	return []TourStep{
 		{
-			Method: http.MethodPost, Pattern: "/results", Status: http.StatusCreated,
+			Method: http.MethodPost, Pattern: "/projects/{key}/test-reports", Status: http.StatusCreated,
 			Setup:             TestReportByItsPublisher,
 			RefusesUndeclared: true, UndeclaredCode: apicode.InvalidInput,
+			Missing: []TourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectScope}},
 		},
 	}
 }
 
-// TestReportByItsPublisher is a complete report of kind test_report with no declaration, of a push
-// to the default branch of a new project's default repository, naming that project in its body and
-// sent with its publisher job's results token. The tour's server holds apitest.TestReportSettings.
+// TestReportByItsPublisher is a complete report with no declaration, of a push to the default branch
+// of a new project's default repository, sent to that project's path with its publisher job's
+// results token. The tour's server holds apitest.TestReportSettings.
 func TestReportByItsPublisher(t *testing.T, tour *RouteTour) TourRequest {
 	t.Helper()
 	project := tour.Project(t)
@@ -32,10 +33,9 @@ func TestReportByItsPublisher(t *testing.T, tour *RouteTour) TourRequest {
 	caller := NewBrokerCaller(t)
 	token := "a-tour-test-report-token-" + project
 	tour.BrokerSays(token, apitest.TestReportToken(caller.Jkt, project, apitest.SpecResultsCommit))
-	body := apitest.TestReportBody(apitest.SpecResultsCommit, "main", "push", nil)
-	body["project"] = project
 	return TourRequest{
-		Body: body,
+		Path: map[string]string{"key": project},
+		Body: apitest.TestReportBody(apitest.SpecResultsCommit, "main", "push", nil),
 		As:   TourCaller{Token: token, Broker: caller},
 	}
 }

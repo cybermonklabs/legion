@@ -735,7 +735,7 @@ const SCOPED_BODY = [
     fields: exclusions(["held", "state or routing tags (held or none)"]),
   },
   {
-    match: routes([["POST", "/api/v2/results"]]),
+    match: routes([["POST", "/api/v2/projects/{key}/test-reports"]]),
     fields: exclusions(
       [
         "repository parents.[] inventory.tree inventory.files.[].path inventory.files.[].blob inventory.declarations.[].file",

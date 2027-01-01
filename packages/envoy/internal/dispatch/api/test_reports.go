@@ -73,63 +73,12 @@ type testReportSource struct {
 	pullRequest int64
 }
 
-// resultKindTestReport is the kind of result that a CI run's test report is (resultInput.Kind).
-const resultKindTestReport = "test_report"
-
-// resultInput is the body of POST /api/v2/results: the kind of result, the project it is of, and
-// the members of that kind. test_report is the one kind yet, so the other members are a test
-// report's.
-type resultInput struct {
-	Kind    string `json:"kind" required:"true" enum:"test_report"`
-	Project string `json:"project" required:"true"`
-	cireportwire.TestReportInput
-}
-
-// resultHead is what POST /api/v2/results reads from a body before its kind's own members: the
-// kind, the project and whether the body names dry_run.
-type resultHead struct {
-	kind, project string
-	dryRun        bool
-}
-
-// readResultHead reads kind, project and dry_run from body, and answers the body's members other
-// than kind and project: the kind's own, which its reader decodes strictly.
-func readResultHead(body []byte) (resultHead, []byte, error) {
-	var head resultHead
-	var members map[string]json.RawMessage
-	if err := json.Unmarshal(body, &members); err != nil || members == nil {
-		return head, nil, core.Errorf(apicode.InvalidInput, "a result is a JSON object that names its kind and its project")
-	}
-	for name, into := range map[string]*string{"kind": &head.kind, "project": &head.project} {
-		if raw, named := members[name]; named {
-			if err := json.Unmarshal(raw, into); err != nil {
-				return head, nil, core.Errorf(apicode.InvalidInput, "%s is a string: %v", name, err)
-			}
-		}
-		delete(members, name)
-	}
-	_, head.dryRun = members["dry_run"]
-	rest, err := json.Marshal(members)
-	if err != nil {
-		return head, nil, fmt.Errorf("encode the members of the result: %w", err)
-	}
-	return head, rest, nil
-}
-
-// resultKindRefused is the refusal of a body whose kind this operation does not take.
-func resultKindRefused(kind string) error {
-	switch {
-	case kind == "":
-		return core.Errorf(apicode.InvalidInput, "kind names the kind of result the body is, and this body names none: the one kind this operation takes yet is %s", resultKindTestReport)
-	case len(kind) > 64:
-		return core.Errorf(apicode.InvalidInput, "kind names a kind of %d bytes, and the one kind of result this operation takes yet is %s", len(kind), resultKindTestReport)
-	}
-	return core.Errorf(apicode.InvalidInput, "kind is %q, and the one kind of result this operation takes yet is %s", kind, resultKindTestReport)
-}
-
-// postResult takes one result, of the kind that its body names, from a CI job's results token.
-// test_report is the one kind yet; each other kind, check and spec_check among them, is refused.
-func (s *server) postResult(w http.ResponseWriter, r *http.Request) {
+// postTestReport takes one test report of the path's project from the publisher job of a CI run: a
+// report sent with a results token, whose run's own identity decides what the report may say. It
+// reads the report's identity from the results token's GitHub claims and from Dispatch's own
+// records alone, refuses a report whose words differ from those claims, and stores nothing for any
+// refusal.
+func (s *server) postTestReport(w http.ResponseWriter, r *http.Request) {
 	actor, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
@@ -138,77 +87,9 @@ func (s *server) postResult(w http.ResponseWriter, r *http.Request) {
 		s.RefuseCaller(w, r, core.CallerRule{Kind: core.CallerResultsTokenForAPI})
 		return
 	}
-	head, members, err := readResultHead(core.V2BodyBytes(r))
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	var take func(http.ResponseWriter, *http.Request, model.Actor, string, resultHead, []byte)
-	switch head.kind {
-	case resultKindTestReport:
-		take = s.postTestReport
-	default:
-		s.WriteHandlerError(w, r, resultKindRefused(head.kind))
-		return
-	}
-	r, project, err := s.resultProject(r, actor, head.project)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	take(w, r, actor, project, head, members)
-}
-
-// resultProject holds the project that a result names to the results token that sends it, as
-// usecases.WithinProjectScope holds a path's project to a credential that names one: a project
-// that the token may not write is 403 PROJECT_SCOPE, and a project that does not exist, or a
-// private one that the token's person does not read, is 404 PROJECT_NOT_FOUND. It answers the
-// project's key, which a body may name in any case.
-func (s *server) resultProject(r *http.Request, actor model.Actor, named string) (*http.Request, string, error) {
-	project := strings.ToUpper(strings.TrimSpace(named))
-	if project == "" {
-		return r, "", core.Errorf(apicode.InvalidInput, "project names the project the result is of, and this body names none")
-	}
-	private, found, err := core.ProjectVisibility(r.Context(), s.Deps.Store.Pool, project)
-	if err != nil {
-		return r, "", err
-	}
-	if !found {
-		return r, "", core.ErrProjectNotFound()
-	}
-	r, viewer, _, err := s.RequestViewerOf(r)
-	if err != nil {
-		return r, "", err
-	}
-	tie, token := core.TieOf(actor), actor.Credential
-	if tie.Tied() {
-		reader := viewer
-		reader.Restricted = token.ResultsOnly || viewer.Restricted || token.Delegated
-		if access.CredentialCovers(tie.Credential(reader, token), project, private) {
-			return r, project, nil
-		}
-	} else if !private || viewer.Reads(project) {
-		return r, project, nil
-	}
-	if private && !viewer.Reads(project) {
-		return r, "", core.ErrProjectNotFound()
-	}
-	return r, "", core.OutsideScopeRefusal(tie, token.Delegated)
-}
-
-// postTestReport takes one test report of project from the publisher job of a CI run: a report
-// sent with a results token, whose run's own identity decides what the report may say. It reads
-// the report's identity from the results token's GitHub claims and from Dispatch's own records
-// alone, refuses a report whose words differ from those claims, and stores nothing for any
-// refusal. members are the body's members other than kind and project.
-func (s *server) postTestReport(w http.ResponseWriter, r *http.Request, actor model.Actor, project string, head resultHead, members []byte) {
-	if head.dryRun {
-		s.WriteHandlerError(w, r, core.Errorf(apicode.InvalidInput,
-			"dry_run: a %s has no dry run, so Dispatch refuses one and records nothing", resultKindTestReport))
-		return
-	}
+	project := r.PathValue("key")
 	run := *actor.Credential.CI
-	input, err := readTestReportInput(members)
+	input, err := readTestReportInput(core.V2BodyBytes(r))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -313,7 +194,7 @@ func reportSourceRefused(format string, args ...any) error {
 	return core.Errorf(apicode.ReportSourceRefused, format, args...)
 }
 
-// testReportSource holds the run to project, the project the body names, and to the repository's
+// testReportSource holds the run to project, the project of the path, and to the repository's
 // settings, and answers the kind of run it is. It reads none of Dispatch's records of the run's
 // commit: bindTestReport does.
 func (s *server) testReportSource(r *http.Request, project string, run cipheroauth.Run, input cireportwire.TestReportInput) (testReportSource, error) {

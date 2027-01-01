@@ -45,13 +45,6 @@ func pathIssueProject(request testserver.TourRequest) string {
 
 func pathProject(request testserver.TourRequest) string { return request.Path["key"] }
 
-// bodyProject is the project that a tour request names in its body.
-func bodyProject(request testserver.TourRequest) string {
-	body, _ := request.Body.(map[string]any)
-	project, _ := body["project"].(string)
-	return project
-}
-
 func setting(fields map[string]any) func(map[string]any, string) {
 	return func(body map[string]any, unborn string) {
 		for path, value := range fields {

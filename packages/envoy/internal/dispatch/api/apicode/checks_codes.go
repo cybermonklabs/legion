@@ -105,7 +105,7 @@ var (
 	ArtifactShapeRefused = v1Only("ARTIFACT_SHAPE_REFUSED", http.StatusConflict)
 )
 
-// The codes of POST /api/v2/results' kind test_report, which takes a CI run's test report. Each
+// The codes of POST /api/v2/projects/{key}/test-reports, which takes a CI run's test report. Each
 // refusal stores nothing from the report.
 var (
 	ReportDeclarationsIncomplete = v2Only("REPORT_DECLARATIONS_INCOMPLETE", http.StatusBadRequest, "The test report has no declaration list, or one that is not complete or that Dispatch cannot read: it must name the tested Git tree, the count of its declarations and the path, Git blob and count of the files read for them, and hold as many of each as its counts say, with at most one outcome for each declaring test and no test, issue or check name longer than 1,024 bytes. Dispatch stored nothing from the report and never reads it as an empty list.")

@@ -119,9 +119,9 @@ var sweepLeftOut = []struct {
 	},
 	{
 		sweeps: []string{publicSweep, privateSweep},
-		reason: "its body names the project and its path no object; " +
-			"tests/checks/test_reports_test.go (TestAReportNamesItsProjectInItsBody) sends it another, a missing and a hidden project",
-		routes: []string{"POST /api/v2/results"},
+		reason: "only the results token of the project's own CI job sends it; " +
+			"tests/checks/test_reports_test.go (TestAReportGoesToItsTokensProjectAlone) sends it another, a missing and a hidden project",
+		routes: []string{"POST /api/v2/projects/{key}/test-reports"},
 	},
 	{
 		sweeps: []string{publicSweep, privateSweep},
