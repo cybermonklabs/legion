@@ -410,6 +410,9 @@ func (s *server) background() Background {
 		RunChangePlanner: func(ctx context.Context) {
 			s.Detached.Go(func() { apigoing.Of(s.Server).RunChangePlanner(ctx) })
 		},
+		Mux:     s.mux,
+		Chain:   s.operationChain,
+		Request: s.requestValue,
 		WarmCommentLists: func() {
 			s.Detached.Go(func() {
 				(&conversations.Server{Server: s.Server}).WarmCommentLists(s.Lifetime, conversations.CommentListWarm)
@@ -421,8 +424,14 @@ func (s *server) background() Background {
 }
 
 // Background is the work a registered server does beside answering its requests, for the process
-// that serves it to drive. Shutdown calls ArmExit first, lets HTTP drain, then calls Stop, which
-// refuses new work, then Wait, which joins the work in flight, and closes the pools last.
+// that serves it to drive, and what the operations of modules are mounted with in a process with
+// the api role. They register on Mux, so that a going run reaches an operation as it reaches a row
+// of the table. Chain is the layers that each row of the table has, around the handler that Huma's
+// policy layer gives, for the operation of facts at the version served, which the composition that
+// the server registered with holds. Request is what the handler of an operation reads of r.
+//
+// Shutdown calls ArmExit first, lets HTTP drain, then calls Stop, which refuses new work, then Wait,
+// which joins the work in flight, and closes the pools last.
 type Background struct {
 	Wait    func()
 	Stop    func()
@@ -506,6 +515,9 @@ type Background struct {
 	// WarmCommentLists starts the paced build of the comment lists a starting process keeps for
 	// readers (warmCommentLists). The process calls it once, as it starts serving.
 	WarmCommentLists func()
+	Mux              RouteMux
+	Chain            func(facts routing.OperationFacts) func(http.Handler) http.Handler
+	Request          func(r *http.Request) *routing.Request
 	// StartHorizonObserver registers the gauge of the safe horizon's lag and starts the loop that
 	// observes the horizon for it, which ends with the server's lifetime (startHorizonObserver).
 	// Only a process whose roles open the horizon's pool calls it, once, on a server registered
@@ -624,7 +636,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	s.BrokerTokenCheck = (&apiaccess.Server{Server: s.Server}).BrokerTokenStillLive
 	s.NameSteps = apiusecases.Of(s.Server).WithOtherInvocationSteps
 	apiissues2.RegisterIssueMapsState(s.Server)
-	apigraph.RegisterQuestionsState(s.Server, deps)
+	registerQuestionsState(s, deps)
 	apidelivery2.RegisterCheckStatesState(s.Server)
 	s.NatsExit.Ctx, s.NatsExit.Expire = context.WithCancel(context.Background())
 	s.GithubSnippets.Exit = s.NatsExit.Ctx
@@ -683,6 +695,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	s.OpenAPIV2Handler, s.OpenAPIInternalHandler = s.getOpenAPIV2, s.getOpenAPIInternal
 	routes, brokerRoutes := s.routesWithBrokerReplays()
 	s.BrokerRoutes = brokerRoutes
+	s.operations = operationsByName(routes)
 	s.ResultsRefusal = resultsOnlyRefusal(routes)
 	s.DeploysRefusal = deploysOnlyRefusal(routes)
 	s.ApproveRefusal = requestkit.ApproveOnlyRefusalFor(routes)
@@ -707,36 +720,37 @@ func (s *server) mountRouteTable(mux RouteMux, routes []core.ApiRoute) {
 	if refused := s.startRefusals(routes); len(refused) > 0 {
 		panic(strings.Join(refused, "; "))
 	}
-	if refused := apiusecases.SightClassRefusals(routes); len(refused) > 0 {
-		// A route that states no sight class is one nobody has read for what it answers a caller
-		// that does not see its rows, so the table is refused rather than mounted with such a
-		// caller served by nothing anyone decided (routeDecl.Sight, sight.go).
-		panic("api.Register: the route table holds a route whose sight class the gate cannot hold: " + strings.Join(refused, "; "))
+	table := slices.DeleteFunc(slices.Clone(routes), func(route core.ApiRoute) bool { return route.Ref.NamesOperation() })
+	rows, leftOut := composedRows(s.Deps.Routes, table)
+	if len(leftOut) > 0 {
+		panic("api.Register: the composition leaves out a route of the route table: " + strings.Join(leftOut, "; "))
 	}
-	composed := composedRoutes(s.Deps.Routes, routes)
-	composedV1, composedV2 := requestkit.ServedAt(core.ApiV1, composed), requestkit.ServedAt(core.ApiV2, composed)
-	apigoing2.RegisterGoingState(s.Server, slices.Concat(composedV1, composedV2))
-	s.RouteIndex = routeIndexEntries(composedV1)
-	s.RouteIndexV2 = requestkit.RouteIndexV2Entries(composedV2)
-	s.CapabilityRoutes = composedV2
+	servedV1, servedV2 := requestkit.ServedAt(core.ApiV1, routes), requestkit.ServedAt(core.ApiV2, routes)
+	apigoing2.RegisterGoingState(s.Server, slices.Concat(servedV1, servedV2))
+	s.RouteIndex = routeIndexEntries(servedV1)
+	s.RouteIndexV2 = requestkit.RouteIndexV2Entries(servedV2)
+	s.CapabilityRoutes = servedV2
 	s.openAPI = ServedOpenAPI{
-		root: core.VersionPrefix(core.ApiV2), render: renderV2OpenAPIDocument,
-		routes: s.servedOpenAPIRoutes(requestkit.ServedAt(core.ApiV2, routes)), invocationsDeclared: s.Deps.InvocationsDeclared,
+		root: core.VersionPrefix(core.ApiV2), render: renderV2OpenAPIDocument, join: s.Deps.JoinOpenAPI,
+		routes: s.servedOpenAPIRoutes(requestkit.ServedAt(core.ApiV2, table)), invocationsDeclared: s.Deps.InvocationsDeclared,
 	}
 	s.openAPIInternal = ServedOpenAPI{
 		root: core.InternalPrefix, render: renderInternalOpenAPIDocument,
-		routes: requestkit.ServedInternally(routes), invocationsDeclared: s.Deps.InvocationsDeclared,
+		routes: requestkit.ServedInternally(table), invocationsDeclared: s.Deps.InvocationsDeclared,
 	}
 	// The single reads GET /api/v2/reference-reads answers, each behind its own route's layers
-	// (reference_reads.go); a read it names that the table does not hold refuses the table.
+	// (reference_reads.go); a read it names that the server does not hold refuses the table.
 	s.ReferenceReads = referenceReadsMux(s, routes)
-	agentReads := apigoing2.RegisterGoingAgentReads(s.Server)
-	goingWrites := apigoing2.RegisterGoingWrites(s.Server)
+	served := servedMux{RouteMux: mux, agentReads: apigoing2.RegisterGoingAgentReads(s.Server), goingWrites: apigoing2.RegisterGoingWrites(s.Server)}
+	s.mux = served
+	for _, route := range rows {
+		served.HandleFunc(route.Method+" "+route.Pattern, s.routeHandler(route))
+	}
 	for _, route := range routes {
-		handler := s.routeHandler(route)
-		mux.HandleFunc(route.Method+" "+route.Pattern, handler)
-		apigoing2.RegisterGoingAgentRead(agentReads, route, handler)
-		apigoing2.RegisterGoingWrite(goingWrites, route, handler)
+		if route.Ref.NamesOperation() && route.Handler != nil {
+			route.Handler = s.withRequestValue(route.Handler)
+			served.HandleFunc(route.Method+" "+route.Pattern, s.routeHandler(route))
+		}
 	}
 }
 
@@ -757,6 +771,10 @@ func (s *server) startRefusals(routes []core.ApiRoute) []string {
 	refuse("api.Register: a module's default policy sets what only a route's own declaration states: ",
 		slices.Concat(requestkit.DefaultRefusals(registries.Api.Module, registries.Api.Defaults),
 			requestkit.DefaultRefusals(registries.V1Legacy.Module, registries.V1Legacy.Defaults)))
+	// A route that states no sight class is one nobody has read for what it answers a caller
+	// that does not see its rows, so the table is refused rather than mounted with such a
+	// caller served by nothing anyone decided (routeDecl.Sight, sight.go).
+	refuse("api.Register: the route table holds a route whose sight class the gate cannot hold: ", apiusecases.SightClassRefusals(routes))
 	refuse("api.Register: the route table holds a mutating row the project-scope check cannot decide: ", apiusecases.Of(s.Server).UndecidableWrites(routes))
 	refuse("api.Register: the route table names the controller rule where it may not stand: ", requestkit.ControllerRuleFaults(routes))
 	refuse("api.Register: the route table has invalid read classes or caller-introspection marks: ", readClassRefusals(routes))
@@ -764,7 +782,7 @@ func (s *server) startRefusals(routes []core.ApiRoute) []string {
 	refuse("api.Register: the route table holds a route whose id the prefix layer cannot decide: ", undecidedIDRoutes(routes))
 	refuse("api.Register: the route table holds a route whose request declarations the decoder cannot read: ", apiusecases.UndecodableRoutes(routes))
 	refuse("api.Register: the route table holds a route that states TargetsPathIssue and is no comment create: ", requestkit.MisplacedIssueTargets(routes))
-	refuse("api.Register: the route table holds a write that doesn't say what its kept answer names (keptAnswers): ", unstatedKeptAnswers(routes))
+	refuse("api.Register: the route table holds a write that doesn't say what its kept answer names (KeptAnswer): ", unstatedKeptAnswers(routes))
 	refuse("api.Register: the route table holds a write whose kept answer names an issue or a project and that answers from a record too: ", recoveredNamingWrites(routes))
 	return refused
 }

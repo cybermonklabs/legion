@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -90,7 +91,7 @@ func TestAPersonsPageTitlesCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 		apitest.RequireNoTrees(t, "GET "+target, apitest.TreesRequest(t, rig.Handler, target, false))
 	}
 
-	node, _ := testserver.ReadOpenAPITree(t)
+	node, _ := testserver.ReadOpenAPITree(t, apptest.RenderedOpenAPI)
 	document, _ := node.(map[string]any)
 	apitest.RequireTreeInAnswerSchema(t, document, "/api/v1/people/{login}/nodes", "rows.0.title_tree")
 }
@@ -136,7 +137,7 @@ func TestANodeModelReferenceTargetCarriesItsNameTreeOnlyUnderTheHeader(t *testin
 		}
 	}
 
-	node, _ := testserver.ReadOpenAPITree(t)
+	node, _ := testserver.ReadOpenAPITree(t, apptest.RenderedOpenAPI)
 	document, _ := node.(map[string]any)
 	apitest.RequireTreeInAnswerSchema(t, document, "/api/v1/reference-targets", "targets.0.name_tree")
 }
@@ -195,7 +196,7 @@ func aProposedNodesExcerptCarriesItsTreeOnlyUnderTheHeaderOn(t *testing.T, route
 	if routes.Version == "v2" {
 		version, pattern, items = core.ApiV2ForTest, "/api/v2/issues/{key}/nodes", "items."
 	}
-	node, _ := testserver.ReadOpenAPITreeOf(t, version)
+	node, _ := testserver.ReadOpenAPITreeOf(t, apptest.RenderedOpenAPI, version)
 	document, _ := node.(map[string]any)
 	apitest.RequireTreeInAnswerSchema(t, document, pattern, items+"0.excerpt.text_tree")
 }

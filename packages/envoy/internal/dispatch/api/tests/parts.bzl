@@ -495,6 +495,19 @@ _PARTS = {
             "source_tree",
         ],
     ),
+    "scratch_inventory_test": _part(
+        ["scratch_inventory"],
+        check = _SKIPS_CHECK,
+        tags = [
+            "cpu:6",
+            "resources:memory:9600",
+        ],
+        tools = [
+            "git",
+            "postgresql",
+            "source_tree",
+        ],
+    ),
     "search_rerank_test": _part(
         ["search_rerank"],
         limit = _SHORT,

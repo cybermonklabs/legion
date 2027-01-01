@@ -12,11 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -30,7 +29,7 @@ type contentWriteProbe struct {
 
 func undeclaredDocumentRoutes() map[string]bool {
 	routes := map[string]bool{}
-	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
+	for _, route := range apptest.Table(false) {
 		if route.Method == http.MethodGet || route.WritesContent {
 			continue
 		}
@@ -61,7 +60,7 @@ func undeclaredDocumentRoutes() map[string]bool {
 // removal and an ask's Rewrite each need the Envoy listener or the model it fakes.
 func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 	t.Parallel()
-	tour := testserver.NewRouteTour(t)
+	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 	handler := tour.Handler
 	const askBlock = ":::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich one?\n:::\n"
 	issue, askID := apitest.SeedBlockAsk(t, handler, "Routes that write a document's text", "a1", askBlock, "Which one?")
@@ -349,11 +348,12 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 		}},
 	}
 
+	hooked := apptest.ReadOnlyTable()
 	table := map[string]bool{}
-	for _, route := range api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}}))) {
+	for _, route := range hooked {
 		table[route.Method+" "+route.Pattern] = true
 	}
-	declared, undeclared := testserver.DeclaredContentWriteRoutes(), undeclaredDocumentRoutes()
+	declared, undeclared := testserver.DeclaredContentWriteRoutes(hooked), undeclaredDocumentRoutes()
 	if len(undeclared) == 0 {
 		t.Fatal("UNKNOWN: the route table holds no undeclared mutating route of a document, an ask or a comment, so no route was held to writing none")
 	}
