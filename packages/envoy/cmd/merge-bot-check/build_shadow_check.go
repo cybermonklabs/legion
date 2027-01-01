@@ -1014,7 +1014,7 @@ func shadowVerdict(out *result, s shadowStaging) string {
 	case s.Verdict == string(mergebot.StagingLeaves) || s.Verdict == string(mergebot.StagingSplits):
 		return "failed"
 	default:
-		out.unread("staging %s ended with verdict %s, which is neither a pass nor a failure of its group", s.ID, s.Verdict)
+		out.fail("staging %s ended with verdict %s, which gives its group no pass or fail verdict", s.ID, s.Verdict)
 	}
 	return ""
 }
