@@ -170,17 +170,6 @@ func requireForeignWriteHidden(t *testing.T, what string, feed controllerFeed, h
 	}
 }
 
-func publishControllers(t *testing.T, database *store.Store, projects ...string) {
-	t.Helper()
-	for revision, project := range projects {
-		if _, err := database.Pool.Exec(t.Context(), `
-			insert into project_controllers (project_key, session, written_at, publication_revision, published_session)
-			values ($1, null, now(), $2, null)`, project, revision+1); err != nil {
-			t.Fatalf("publish the controller record of %s: %v", project, err)
-		}
-	}
-}
-
 // TestDispatchWritesOneControllerFeedPerAffectedProjectForEachCreationCloseAndPriorityChange: an
 // issue created or closed, a change of an issue's own priority that issues below it in two
 // projects take, a move under another parent that changes an issue's inherited priority, a change
@@ -188,31 +177,41 @@ func publishControllers(t *testing.T, database *store.Store, projects ...string)
 // a move and a deletion of a priority that open issues serve each write exactly one
 // controller.feed to each project they touch whose controller a daemon published, naming the
 // write's event. A feed of another project names only that project's issues, and the writer as
-// the feed's system actor. A title edit, an edit of a priority's description, a rename to the
-// title a priority has, a project whose issues serve the priority already, a project nobody
-// touched and a project with no published controller get none.
+// the feed's system actor. The process that made the write counts each feed once. A title edit, an
+// edit of a priority's description, a rename to the title a priority has, a project whose issues
+// serve the priority already, a project nobody touched and a project with no published controller
+// get none.
 //
 // Negative controls: without the migration's trigger, every step that wants a feed fails on the
 // projects it reaches; with its WHEN letting a quiet issue.updated through, the own-priority step
 // fails on two feeds for OTHER; without the published-controller filter, QUIET's create gets one.
 func TestDispatchWritesOneControllerFeedPerAffectedProjectForEachCreationCloseAndPriorityChange(t *testing.T) {
 	t.Parallel()
-	handler, database := testserver.NewTestHandlerWithStore(t)
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	apitest.CreateTestProject(t, handler, "ACME", "OTHER", "UNRELATED", "SERVES", "QUIET")
-	publishControllers(t, database, "ACME", "OTHER", "UNRELATED", "SERVES")
+	apitest.PublishControllers(t, database, "ACME", "OTHER", "UNRELATED", "SERVES")
+	tally, end := apitest.TallyEvents(t, deps.Events, database)
+	t.Cleanup(end)
+	counted := func(what string) {
+		t.Helper()
+		tally.AwaitCounted(t, what)
+	}
 	create := func(fields map[string]any) model.Issue {
 		t.Helper()
 		created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", fields, "alice")
 		apitest.RequireTaken(t, "create "+fields["title"].(string), created, http.StatusCreated)
+		counted("create " + fields["title"].(string))
 		return apitest.DecodeBody[model.Issue](t, created)
 	}
 	patch := func(what, key string, fields map[string]any) {
 		t.Helper()
 		apitest.RequireTaken(t, what, apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, fields, "alice"), http.StatusOK)
+		counted(what)
 	}
 	priority := func(what, method, path string, fields map[string]any, status int) {
 		t.Helper()
 		apitest.RequireTaken(t, what, apitest.DispatchRequest(t, handler, method, path, fields, "alice"), status)
+		counted(what)
 	}
 	serve := func(what, key string, priorities ...string) {
 		t.Helper()
@@ -308,7 +307,7 @@ func TestDispatchWritesOneControllerFeedPerAffectedProjectForEachCreationCloseAn
 	}
 
 	since = newestEventID(t, database)
-	priority("a deletion", http.MethodDelete, "/api/v1/priorities/board", nil, http.StatusNoContent)
+	priority("a deletion", http.MethodDelete, "/api/v2/priorities/board", nil, http.StatusNoContent)
 	deleted := requireOneFeedEach(t, database, "a priority deletion", since, "priority.updated", priorityWrite(), "priority", servingProjects)
 	requirePriorityChange(t, "a priority deletion", deleted, "deleted", "false", "true")
 
@@ -339,7 +338,7 @@ func TestAFeedToAnotherProjectAndACreateInItCommitAtOnce(t *testing.T) {
 	ctx := testwait.Context(t)
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	apitest.CreateTestProject(t, handler, "SECRET", "TEAM")
-	publishControllers(t, database, "SECRET", "TEAM")
+	apitest.PublishControllers(t, database, "SECRET", "TEAM")
 	create := func(fields map[string]any) model.Issue {
 		t.Helper()
 		created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", fields, "alice")

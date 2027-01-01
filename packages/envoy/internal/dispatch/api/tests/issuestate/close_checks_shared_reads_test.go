@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -13,13 +14,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -116,7 +121,7 @@ func newMergedFamily(t *testing.T, passes string) *mergedFamily {
 
 func (f *mergedFamily) read(t *testing.T, issue string) *core.CloseCheckRead {
 	t.Helper()
-	read, err := f.served.ReadCloseChecks(t.Context(), issue, nil, false)
+	read, err := issuekit.Of(f.served.Server).ReadCloseChecks(t.Context(), issue, nil, false)
 	if err != nil {
 		t.Fatalf("read the checks of %s: %v", issue, err)
 	}
@@ -130,7 +135,7 @@ func (f *mergedFamily) confirm(t *testing.T, issue string, read *core.CloseCheck
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
-	_, err = f.served.ConfirmCloseCheckRead(t.Context(), tx, issue, read)
+	_, err = issuekit.Of(f.served.Server).ConfirmCloseCheckRead(t.Context(), tx, issue, read)
 	return err
 }
 
@@ -230,7 +235,7 @@ func requireTheStateWriteRefused(t *testing.T, handler http.Handler, database *s
 	before := apitest.CountRows(t, database, stateEvents, issues)
 	response := apitest.DispatchRequest(t, handler, http.MethodPut, apitest.IssueStatePath(issues[0]),
 		map[string]any{"state": "done", "reason": "Delivered.", "include_children": true}, "alice")
-	apitest.CloseCheckRefusal(t, response, http.StatusConflict, apitest.CloseCheckNotPassing, check)
+	apitest.RequireRefused(t, response, http.StatusConflict, apitest.CloseCheckNotPassing, check)
 	for _, issue := range issues {
 		apitest.CloseCheckStatus(t, database, issue, "triage", false)
 	}
@@ -270,6 +275,7 @@ func TestAStateWriteAsksGitHubForEachReadOfAnIssueItCloses(t *testing.T) {
 				t.Fatalf("before the close the check of %s stands %+v, want yes", issue, stands)
 			}
 		}
+		testserver.AwaitSettledDocuments(t, rig.Database)
 		asked := 0
 		rig.Github.Mu.Lock()
 		rig.Github.BeforeExactBranch = func() {
@@ -316,7 +322,7 @@ func TestAStateWriteAsksGitHubForEachReadOfAnIssueItCloses(t *testing.T) {
 		var handler http.Handler
 		var issue string
 		var writing atomic.Bool
-		handler, database, served := closeCheckRunsServed(t, func(w http.ResponseWriter, r *http.Request) {
+		options := closeCheckRunsOptions(t, func(w http.ResponseWriter, r *http.Request) {
 			github.Serve(w, r)
 			if !writing.CompareAndSwap(true, false) {
 				return
@@ -326,7 +332,9 @@ func TestAStateWriteAsksGitHubForEachReadOfAnIssueItCloses(t *testing.T) {
 			if response := apitest.UploadVerification(t, handler, issue, changed); response.Code >= http.StatusMultipleChoices {
 				t.Errorf("change the document during the close: %d %s", response.Code, response.Body.String())
 			}
-		}, nil)
+		})
+		options.DocumentClock = clocktest.Held()
+		handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
 		issue = testserver.IssueInRepository(t, handler, "CLOSE", apitest.CloseCheckRepo, "Read twice by one write").Key
 		apitest.CloseCheckDocument(t, handler, issue, apitest.CiCheckBlock("k1", apitest.CiCheckKept)+"\nA note beside the check.\n")
 		apitest.WriteHeadOnBase(t, database, apitest.CloseCheckRepo, 12, head, "merged", issue, "main")
@@ -340,6 +348,125 @@ func TestAStateWriteAsksGitHubForEachReadOfAnIssueItCloses(t *testing.T) {
 			t.Errorf("the write listed the head's runs %d times, want again for its second read of the issue", reads)
 		}
 	})
+}
+
+func TestAStateWriteReadsGitHubAgainOnceItsDocumentHasSettled(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, typed string
+		turnsRed    bool
+		refusedBy   string
+	}{
+		{name: "the words that were judged are stored"},
+		{name: "the words that were judged are stored and a run turns red", turnsRed: true, refusedBy: "k1"},
+		{name: "another check is stored under the version that was judged", typed: apitest.CiCheckBlock("k3", apitest.CiCheckOrdinary), refusedBy: "k3"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			github := apitest.NewCheckRunsFake()
+			parentHead, childHead := strings.Repeat("a", 40), strings.Repeat("c", 40)
+			var writing atomic.Bool
+			var documentSettles func()
+			options := closeCheckRunsOptions(t, func(w http.ResponseWriter, r *http.Request) {
+				github.Serve(w, r)
+				switch {
+				case !writing.Load():
+				case r.PathValue("sha") == childHead:
+					documentSettles()
+				case row.turnsRed:
+					github.Set(parentHead, apitest.CompletedRun(13, apitest.CiCheckRun, "failure"))
+				}
+			})
+			options.BrowserPeers, options.DocumentClock = true, clocktest.Held()
+			handler, database, deps, served := testserver.NewRegisteredTestServer(t, options)
+			documents := deps.Docs.(*docs.Service)
+			parent := testserver.IssueInRepository(t, handler, "CLOSE", apitest.CloseCheckRepo, "The parent").Key
+			issues := []string{parent, childInRepository(t, handler, parent, apitest.CloseCheckRepo, "The child")}
+			for index, head := range []string{parentHead, childHead} {
+				apitest.CloseCheckDocument(t, handler, issues[index], apitest.CiCheckBlock("k1", apitest.CiCheckKept))
+				apitest.WriteHeadOnBase(t, database, apitest.CloseCheckRepo, 12+index, head, "merged", issues[index], "main")
+				github.Set(head, apitest.CompletedRun(12, apitest.CiCheckRun, "success"))
+			}
+			testserver.AwaitBackgroundWrites(t, served)
+			testserver.AwaitSettledDocuments(t, database)
+			var document string
+			if err := database.Pool.QueryRow(t.Context(), `select id::text from artifacts where issue_key = $1 and slug = 'verification-md'`, parent).Scan(&document); err != nil {
+				t.Fatalf("read the parent's Verification document: %v", err)
+			}
+			const versionsOf = `select count(*) from artifact_versions where artifact_id = $1`
+			judged := apitest.CountRows(t, database, versionsOf, document) + 1
+			typeAndStore := func(markdown string) {
+				stored := apitest.StoredUpdateCount(t, database, document)
+				typeBlocks(t, documents, document, markdown, true)
+				apitest.AwaitStoredUpdates(t, database, document, stored+1)
+			}
+			typeAndStore("Typed beside the check.")
+			if !apitest.DocumentOwesSettlement(t, database, document) {
+				t.Fatal("the parent's Verification document owes no settlement before the write")
+			}
+			documentSettles = func() {
+				if row.typed != "" {
+					typeAndStore(row.typed)
+				}
+				testserver.AwaitSettledDocuments(t, database)
+				if newest := apitest.CountRows(t, database, versionsOf, document); newest != judged {
+					t.Errorf("the document settled as version %d, want version %d, which the write had judged", newest, judged)
+				}
+			}
+			parentReads, childReads := github.Reads(parentHead), github.Reads(childHead)
+			writing.Store(true)
+			if row.refusedBy != "" {
+				requireTheStateWriteRefused(t, handler, database, issues, row.refusedBy)
+			} else {
+				apitest.RequireTaken(t, "close the parent and its child", apitest.DispatchRequest(t, handler, http.MethodPut, apitest.IssueStatePath(parent),
+					map[string]any{"state": "done", "reason": "Delivered.", "include_children": true}, "alice"), http.StatusOK)
+				for _, issue := range issues {
+					apitest.CloseCheckStatus(t, database, issue, "done", true)
+				}
+			}
+			if parentReads, childReads = github.Reads(parentHead)-parentReads, github.Reads(childHead)-childReads; parentReads != 2 || childReads != 1 {
+				t.Errorf("the write listed the runs of the parent's head %d times and of the child's head %d times, want 2 and 1", parentReads, childReads)
+			}
+		})
+	}
+}
+
+func TestACloseReadsACheckThatIsStoredAndNotYetInTheOpenDocument(t *testing.T) {
+	t.Parallel()
+	byRoute := func(route closeRoute) func(*testing.T, testserver.CloseRig) *httptest.ResponseRecorder {
+		return func(t *testing.T, rig testserver.CloseRig) *httptest.ResponseRecorder {
+			return route.send(t, rig.Handler, rig.Issue, "done")
+		}
+	}
+	for name, sendClose := range map[string]func(*testing.T, testserver.CloseRig) *httptest.ResponseRecorder{
+		"PATCH":           byRoute(patchRoute),
+		"the state route": byRoute(stateRoute),
+		"the close route": func(t *testing.T, rig testserver.CloseRig) *httptest.ResponseRecorder {
+			return rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig, documents := testserver.NewParkingCloseRig(t, "VCLP")
+			apitest.PublishGatedSteps(t, rig.Handler, rig.Project, []string{})
+			verification := rig.Verification(t, "Nothing to check.\n")
+			rig.ProtectedMerge(t, 70)
+			testserver.AwaitBackgroundWrites(t, rig.Served)
+			apitest.ConnectBrowserPeer(t, documents, verification)
+			before := rig.Status(t)
+			parked := &closeRig{
+				database: rig.Database, handler: rig.Handler, closing: documents, cases: map[string]string{"verification.md": verification},
+			}
+			parked.parkAWrite(t, "verification.md", apitest.CloseDocumentCheck)
+			response := sendClose(t, rig)
+			if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "d1") {
+				t.Errorf("the close answered %d %s, want %d and d1 named", response.Code, response.Body.String(), http.StatusConflict)
+			}
+			if now := rig.Status(t); now != before {
+				t.Errorf("the issue is %s after the close, want %s", now, before)
+			}
+		})
+	}
 }
 
 func mergedAtOneHead(t *testing.T, handler http.Handler, database *store.Store, head string) []string {

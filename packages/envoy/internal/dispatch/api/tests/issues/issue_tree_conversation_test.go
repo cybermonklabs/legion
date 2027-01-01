@@ -20,17 +20,19 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
@@ -150,7 +152,7 @@ func (c cvSeed) place(kind, id, toKind, toID string) {
 func (c cvSeed) constraint(standard string, at time.Time) string {
 	c.t.Helper()
 	id := uuid.NewString()
-	testserver.WriteReasoningAs(c.t, c.database, c.issue, model.BrowserActor("alice"), *core.NewReasoningNodeForTest(core.ReasoningNodeFieldsForTest{
+	testserver.WriteReasoningAs(c.t, c.database, c.issue, model.BrowserActor("alice"), *issuekit.NewReasoningNodeForTest(core.ReasoningNodeFieldsForTest{
 		Kind: graphstore.KindConstraint, Id: id, ParentKind: graphstore.KindIssue, ParentID: c.issue,
 		Attributes: graphstore.ConstraintAttributes{Standard: standard, Reference: "the date and time format"},
 	}))
@@ -397,7 +399,7 @@ func TestConversationViewListsTheExchangeInPreOrder(t *testing.T) {
 	if got, want := cvIDs(page.Nodes), cvNamed(f.ids, cvFixtureOrder...); !slices.Equal(got, want) {
 		t.Fatalf("nodes = %v, want %v", cvNames(f.ids, got), cvFixtureOrder)
 	}
-	if page.View != api.ConversationViewForTest || page.Cursor != nil || page.Remaining != nil {
+	if page.View != requestkit.ConversationViewForTest || page.Cursor != nil || page.Remaining != nil {
 		t.Fatalf("view=%q cursor=%v remaining=%v, want conversation on one page", page.View, page.Cursor, page.Remaining)
 	}
 	byName := map[string]displaymodel.IssueTreeNode{}
@@ -1221,6 +1223,10 @@ func TestConversationMarksWhatAPersonRejectedAndWhatItsWriterWithdrew(t *testing
 	c.goneUnguarded("requirement", ids["barred"], bar, cvAt(17))
 
 	page := c.read("alice", "", false)
+	storetest.LeaveWritersToEvents(t, c.database, graphstore.AttributeState)
+	if left := c.read("alice", "", false); !reflect.DeepEqual(left.Nodes, page.Nodes) {
+		t.Errorf("with each writer of a state in its event alone the conversation reads\n%+v\nwant it as with each writer in its tuple\n%+v", left.Nodes, page.Nodes)
+	}
 	order := []string{"post", "kept", "rejected", "rejected-ch", "withdrawn", "withdrawn-ch", "unproven", "own", "own-ch", "acted", "tokened", "barred"}
 	if got := cvIDs(page.Nodes); !slices.Equal(got, cvNamed(ids, order...)) {
 		t.Fatalf("nodes = %v, want %v: a withdrawn requirement with its withdrawn check and nothing else under it is not in the read",
@@ -1633,7 +1639,7 @@ func TestConversationKeepsWhenAnAnswerWasFirstGivenWhileItChanges(t *testing.T) 
 
 	reopen := asks.Reopened()
 	reopen.Who, reopen.At = model.Actor{Kind: "user", ID: "alice"}, time.Now().UTC()
-	apitest.SettleAskAsTheCatchUp(t, c.database, ask.ID, reopen)
+	apitest.SettleAskAsRecorded(t, c.database, ask.ID, reopen)
 	if reopened := nodes()[ask.ID]; reopened.Answer != nil {
 		t.Fatalf("the ask opened again carries an answer %+v", reopened.Answer)
 	}

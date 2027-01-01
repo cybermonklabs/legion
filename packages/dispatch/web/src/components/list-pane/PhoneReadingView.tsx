@@ -16,7 +16,7 @@ import { type InboxListRow, rowId } from "../../features/inbox/list-row";
 import { takeSectionPlacement } from "../../features/inbox/pane-placement";
 import { PhoneBackButton, PhoneShape, phoneControl } from "../../features/inbox/phone-controls";
 import { ReadingViewSlotsContext, StripMarkHost } from "../../features/inbox/reading-view-slots";
-import { type KeyboardWrites, useKeyboardFrame } from "../../features/shell/useKeyboardFit";
+import { type KeyboardWrites, useKeyboardFrame } from "../../hooks/useKeyboardFit";
 import { canvasText } from "../../theme/shell-classes";
 import { usePaintMark } from "../list/paint-mark";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
@@ -81,6 +81,7 @@ const SCROLL_SLACK = 4;
 export function PhoneReadingView({
   backLabel,
   children,
+  id: idGiven,
   itemControlsHost,
   onBack,
   row,
@@ -91,15 +92,16 @@ export function PhoneReadingView({
 }: {
   backLabel?: string;
   children: ReactNode;
+  id?: string;
   itemControlsHost: HTMLSpanElement | null;
   onBack?: () => void;
-  row: InboxListRow | ReadingItem;
+  row: InboxListRow | ReadingItem | undefined;
   selectionShown: boolean;
   strip?: boolean;
   steps: ReadingViewSteps;
   viewRef?: RefCallback<HTMLDivElement>;
 }): ReactNode {
-  const id = row.kind === "item" ? row.id : rowId(row);
+  const id = idGiven ?? (row === undefined ? undefined : row.kind === "item" ? row.id : rowId(row));
   const [mark, setMark] = useState<HTMLElement | null>(null);
   const [stripHiddenFor, setStripHiddenFor] = useState<string | undefined>(undefined);
   const stripHidden = stripHiddenFor === id;
@@ -192,7 +194,7 @@ export function PhoneReadingView({
           data-inbox-strip-hidden={stripHidden ? "" : undefined}
         >
           {onBack === undefined ? null : <PhoneBackButton label={backLabel} onBack={onBack} />}
-          <ReadingViewTitle row={row} />
+          {row === undefined ? null : <ReadingViewTitle row={row} />}
           <span className="flex shrink-0 items-center gap-1 empty:hidden" ref={setMark} />
           {itemControls}
         </div>

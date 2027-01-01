@@ -5,6 +5,7 @@ package lossdispatchtest
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/access/lossnotes"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -84,7 +86,7 @@ func New(t testing.TB) *Dispatch {
 	issuer := oidctest.New(t)
 	d.Token = issuer.Mint(t, issuer.PublishKey(t, "broker"), issuer.Claims(brokerAccount, audience))
 	mux := http.NewServeMux()
-	d.mount(t, mux, api.IdentityDepsInput{OIDC: oidc.NewVerifierSet([]oidc.NamedIssuer{{URL: issuer.URL()}}, audience)})
+	d.mount(t, mux, apiaccess.IdentityDepsInput{OIDC: oidc.NewVerifierSet([]oidc.NamedIssuer{{URL: issuer.URL()}}, audience)})
 	d.routes = mux
 	server := httptest.NewServer(d)
 	testcleanup.Add(t, server.Close)
@@ -93,7 +95,7 @@ func New(t testing.TB) *Dispatch {
 	return d
 }
 
-func (d *Dispatch) mount(t testing.TB, mux *http.ServeMux, callers api.IdentityDepsInput) {
+func (d *Dispatch) mount(t testing.TB, mux *http.ServeMux, callers apiaccess.IdentityDepsInput) {
 	t.Helper()
 	nobody := identity.CookieIdentity{}
 	documents := docs.New(docs.Deps{Events: d.events, Identity: nobody})
@@ -105,7 +107,7 @@ func (d *Dispatch) mount(t testing.TB, mux *http.ServeMux, callers api.IdentityD
 	deps, err := api.NewDeps(api.DepsInput{
 		Store: d.database, Identity: nobody, Docs: documents, Events: d.events,
 		IdentityDepsInput: callers,
-		ProjectsDepsInput: api.ProjectsDepsInput{AccessAccounts: []core.ServiceSubject{{Subject: brokerAccount}}},
+		ProjectsDepsInput: apiaccess.ProjectsDepsInput{AccessAccounts: []core.ServiceSubject{{Subject: brokerAccount}}},
 	})
 	if err != nil {
 		t.Fatalf("build the API's dependencies: %v", err)
@@ -129,7 +131,7 @@ func (d *Dispatch) ServeTokensOf(t testing.TB, baseURL, tokenFile string, now fu
 	if err != nil {
 		t.Fatalf("build the verifier of the broker's tokens: %v", err)
 	}
-	d.mount(t, mux, api.IdentityDepsInput{BrokerTokens: verifier})
+	d.mount(t, mux, apiaccess.IdentityDepsInput{BrokerTokens: verifier})
 	testcleanup.Add(t, server.Close)
 	return server.URL
 }
@@ -193,9 +195,9 @@ type HeldAnswer struct {
 // HoldAnswer holds the next answer about the person: whether they see the project, or with no project what
 // kind of member they are.
 func (d *Dispatch) HoldAnswer(person, project string) *HeldAnswer {
-	path := "/api/v1/access/person"
+	path := "/api/v2/access/person"
 	if project != "" {
-		path = "/api/v1/projects/" + project + "/membership"
+		path = "/api/v2/projects/" + project + "/membership"
 	}
 	held := &HeldAnswer{judged: make(chan struct{}), released: make(chan struct{})}
 	d.mu.Lock()
@@ -299,25 +301,39 @@ func (d *Dispatch) MakePrivate(t TB, project string) time.Time {
 	})
 }
 
-// Limit makes the person a limited member.
+// Limit makes the person a limited member. Dispatch refuses that while a request can run without the row policies, so
+// Limit turns row security on first, and writes again until the transactions from before the switch have ended.
 func (d *Dispatch) Limit(t TB, person string) time.Time {
 	t.Helper()
-	return d.write(t, "limit "+person, func(ctx context.Context, tx pgx.Tx, _ model.Actor) error {
-		_, err := access.SetMemberKind(ctx, tx, person, model.MemberRestricted)
-		return err
-	})
+	storetest.TurnRowSecurityOn(t, d.database)
+	var at time.Time
+	var err error
+	if waited := testwait.InHelper("Limit", "the transactions from before the switch to end", func() bool {
+		at, err = d.commit(t, func(ctx context.Context, tx pgx.Tx, _ model.Actor) error {
+			_, err := access.SetMemberKind(ctx, tx, person, model.MemberRestricted)
+			return err
+		})
+		return !errors.Is(err, store.ErrRowSecurityNotReady)
+	}); waited != nil || err != nil {
+		t.Fatalf("limit %s: %v", person, errors.Join(waited, err))
+	}
+	return at
 }
 
 func (d *Dispatch) write(t TB, what string, write func(context.Context, pgx.Tx, model.Actor) error) time.Time {
 	t.Helper()
-	var at time.Time
-	err := pgx.BeginFunc(t.Context(), d.database.Pool, func(tx pgx.Tx) error {
-		err := write(t.Context(), tx, model.Actor{Kind: "user", ID: "admin@example.com"})
-		at = testwait.Now()
-		return err
-	})
+	at, err := d.commit(t, write)
 	if err != nil {
 		t.Fatalf("%s: %v", what, err)
 	}
 	return at
+}
+
+func (d *Dispatch) commit(t TB, write func(context.Context, pgx.Tx, model.Actor) error) (at time.Time, err error) {
+	err = pgx.BeginFunc(t.Context(), d.database.Pool, func(tx pgx.Tx) error {
+		err := write(t.Context(), tx, model.Actor{Kind: "user", ID: "admin@example.com"})
+		at = testwait.Now()
+		return err
+	})
+	return at, err
 }

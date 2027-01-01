@@ -3,6 +3,7 @@
 package access_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
@@ -19,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 const (
@@ -121,6 +124,18 @@ func (p sightPlanter) plantAgentsWork(session string, issue sightSeeded) {
 	}
 }
 
+func (p sightPlanter) reply(id string) {
+	for route, target := range map[string]string{
+		"GET /api/v1/messages/{id}":             "/api/v1/messages/" + id,
+		"GET /api/v1/messages/{id}/blocks":      "/api/v1/messages/" + id + "/blocks",
+		"GET /api/v1/messages/{id}/history":     "/api/v1/messages/" + id + "/history",
+		"GET /api/v2/messages/{id}":             "/api/v2/messages/" + id + "?include=blocks",
+		"GET /api/v2/messages/{id}/corrections": "/api/v2/messages/" + id + "/corrections",
+	} {
+		p.f.WalkCalls[route] = append(p.f.WalkCalls[route], apitest.SightCall{Target: target, Sent: []string{id}})
+	}
+}
+
 func (p sightPlanter) placed(session, project string) {
 	p.t.Helper()
 	p.exec("the place of "+session, `insert into session_projects (session_id, project_key) values ($1, $2)`, session, project)
@@ -157,6 +172,7 @@ func (p sightPlanter) plantAnsweredByBoth(visible string) {
 			"body":     "Or this way." + p.f.Plant(one.word, "what a hidden agent says in the outsider's conversation with a visible one", "messages, session "+sightAnswersInSeen),
 			"delivery": "btw", "in_reply_to": one.asked.ID}), http.StatusCreated, one.word)
 		p.keep("named", said.ID)
+		p.reply(said.ID)
 		if p.silent.since == "" {
 			p.silent.since = said.CreatedAt
 		}
@@ -174,9 +190,18 @@ func (p sightPlanter) plantAnsweredByBoth(visible string) {
 	}
 }
 
+func (p sightPlanter) plantDaemon(visible string) {
+	p.t.Helper()
+	daemon := testserver.NewBrokerCaller(p.t)
+	p.tour.BrokerSays("the-daemon-of-HIDDEN", testserver.LiveDaemonTokenOf(daemon.Jkt, apitest.SightHidden))
+	p.wrote("a visible comment by the hidden project's daemon", p.f.ServeAgent(p.t, testserver.TourCaller{Token: "the-daemon-of-HIDDEN", Broker: daemon},
+		http.MethodPost, "/api/v1/issues/"+visible+"/comments", map[string]any{"body": "The work ended."}, uuid.NewString()), http.StatusCreated)
+}
+
 func (p sightPlanter) plantAskedOfHidden() {
 	p.t.Helper()
 	p.placed(sightAskedByOutsider, apitest.SightHidden)
+	p.keep("session", sightAskedByOutsider, sightAskedSigns)
 	signs := sightAgentOf(p.t, p.tour, sightAskedSigns, apitest.SightControl, apitest.SightHidden)
 	p.wroteResponse("the first call of the asked agent that signs", p.f.ServeAgent(p.t, signs, http.MethodGet, "/api/v1/whoami", nil, ""), http.StatusOK)
 	title := "An agent that was asked." + p.f.Plant("planted125title", "the title of the session of a hidden agent that the outsider asked", "the listener's session list")
@@ -235,6 +260,7 @@ func (p sightPlanter) plantAskedOfHidden() {
 				"body": "This." + p.f.Plant(word, "what a hidden agent answers somebody of the outsider's side", "messages, session "+session),
 			}), http.StatusCreated, word)
 			p.keep("named", said.ID)
+			p.reply(said.ID)
 			p.exec("the event of a failed delivery of that question", `insert into events (project_key, issue_key, artifact_id, seq, type, actor, payload, notify)
 				select project_key, issue_key, artifact_id, seq, 'message.delivery', actor, jsonb_build_object('message_id', $1::text, 'attempt', 1, 'delivery', 'btw',
 					'session_id', $2::text, 'target', 'session:' || $2::text, 'title', $3::text, 'state', 'failed', 'error', $4::text), false
@@ -255,6 +281,27 @@ func (p sightPlanter) plantAskedOfHidden() {
 			p.call(route, path, nil)
 			p.silent.asked[route] = append(p.silent.asked[route], path)
 		}
+	}
+}
+
+func (p sightPlanter) plantRefusedSends(visible string) {
+	p.t.Helper()
+	target := "session:" + p.f.HiddenSession
+	refusal := "session " + p.f.HiddenSession + " (An agent." + p.f.Plant("planted126title", "the title of a hidden agent, in the reason why a mention of it and a message to it on a visible issue failed",
+		"comment_deliveries and message_deliveries of "+visible) + ") does not advertise btw"
+	message, sent := p.wrote("a message on a visible issue to the hidden agent", p.as(apitest.SightControl, http.MethodPost, "/api/v1/issues/"+visible+"/messages",
+		map[string]any{"body": "Is it ready?", "target": target, "delivery": "btw"}), http.StatusCreated)
+	comment, mentioned := p.wrote("a comment on a visible issue that mentions the hidden agent", p.as(apitest.SightControl, http.MethodPost, "/api/v1/issues/"+visible+"/comments",
+		map[string]any{"body": "Is this ready?", "mentions": []map[string]any{{"target": target}}, "delivery": "btw"}), http.StatusCreated)
+	testserver.AwaitBackgroundWrites(p.t, p.tour.Served)
+	if sent {
+		p.exec("why that message failed, as an earlier release wrote it", `update message_deliveries set state = 'failed', error = $2 where message_id = $1`, message.ID, refusal)
+		p.reply(message.ID)
+	}
+	if mentioned {
+		p.exec("why that mention failed, as an earlier release wrote it", `update comment_deliveries set state = 'failed', error = $2, resolve_error = $2 where comment_id = $1`, comment.ID, refusal)
+		p.call("GET /api/v1/comments/{id}", "/api/v1/comments/"+comment.ID, nil)
+		p.call("GET /api/v2/comments/{id}", "/api/v2/comments/"+comment.ID, nil)
 	}
 }
 
@@ -312,11 +359,26 @@ func (p sightPlanter) plantCommandBar(issue sightSeeded) {
 
 func (p sightPlanter) say(table, column, run, word, what string) {
 	p.t.Helper()
-	if p.exec("a text of a run", `with moved as (delete from `+table+` where `+column+` = $1::uuid returning *)
-		insert into `+table+` (`+column+`, sequence, name, data)
-		select `+column+`, sequence + 1000, name, data from moved union all select $1::uuid, 1, 'text', jsonb_build_object('text', $2::text)`, run, "Hidden words "+word) {
-		p.f.Plant(word, what, table)
+	var err error
+	p.turn.apart(func() {
+		ctx := context.Background()
+		err = pgx.BeginFunc(ctx, p.tour.Database.Pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `with moved as (delete from `+table+` where `+column+` = $1::uuid returning *)
+				insert into `+table+` (`+column+`, sequence, name, data)
+				select `+column+`, sequence + 1000, name, data from moved union all select $1::uuid, 1, 'text', jsonb_build_object('text', $2::text)`, run, "Hidden words "+word); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `delete from graph_tuples where from_kind = 'interaction' and from_id = $1 and kind = 'frame'`, run); err != nil {
+				return err
+			}
+			return facts.Follow(ctx, tx)
+		})
+	})
+	if err != nil {
+		p.t.Errorf("seed a text of a run: %v", err)
+		return
 	}
+	p.f.Plant(word, what, table)
 }
 
 func (p sightPlanter) plantVisibleHistory() {
@@ -335,7 +397,7 @@ func (p sightPlanter) plantVisibleHistory() {
 			p.exec("the place of a session with a history", `insert into session_projects (session_id, project_key) values ($1, $2)`, session.id, project)
 		}
 		if session.person != "" {
-			if err := access.TieSession(p.t.Context(), p.f.Rig.Database.Pool, session.id, session.person); err != nil {
+			if _, err := access.TieSession(p.t.Context(), p.f.Rig.Database.Pool, session.id, session.person, access.ProofHeld); err != nil {
 				p.t.Errorf("seed %s as the proven person of session %s: %v", session.person, session.id, err)
 			}
 		}
@@ -352,7 +414,7 @@ func (p sightPlanter) plantStreamHistory() {
 	if !p.exec("a hidden session whose id is a uuid", `insert into session_projects (session_id, project_key) values ($1, $2)`, sightUUIDSession, apitest.SightHidden) {
 		return
 	}
-	if err := access.TieSession(p.t.Context(), p.f.Rig.Database.Pool, sightUUIDSession, apitest.SightControl); err != nil {
+	if _, err := access.TieSession(p.t.Context(), p.f.Rig.Database.Pool, sightUUIDSession, apitest.SightControl, access.ProofHeld); err != nil {
 		p.t.Errorf("seed the member as the proven person of the hidden session: %v", err)
 		return
 	}
@@ -365,6 +427,7 @@ func (p sightPlanter) plantStreamHistory() {
 			Target: version + "/agents/" + sightUUIDSession + "/stream/history?before=probe", Sent: []string{sightUUIDSession}, Held: sightUUIDSession})
 	}
 	p.keep("session", sightUUIDSession)
+	p.keep("unmet", sightUUIDSession)
 }
 
 func (p sightPlanter) plantGuest() {

@@ -45,9 +45,6 @@ func (s *laneScene) burstOf(t *testing.T, count int, lane laneBurst) laneTrips {
 	atRest("the empty outbox listening and resting before the commit")
 	written := lane.write(s, t, count)
 	committed := time.Now()
-	for _, event := range written {
-		s.broker.Publish(event)
-	}
 	subjects := slices.Clone(lane.topics)
 	if lane.copies != "" {
 		subjects = append(subjects, lane.copies)
@@ -105,7 +102,7 @@ func TestACommitOfManyEventsTakesAFewRoundTrips(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			server, url := testnats.StartOnMemoryFilesystem(t)
 			inMemory = inMemory && strings.HasPrefix(server.StoreDir(), "/dev/shm/")
-			trips := newLaneSceneAt(t, url, envoybustest.WithPublishAcknowledgementClock(clocktest.New(time.Now()))).burstOf(t, count, lane)
+			trips := newLaneSceneAt(t, url).burstOf(t, count, lane)
 			last = trips.lastTopic
 			if trips.topics > most {
 				t.Errorf("%d events took %d round trips to their topics, want at most %d", count, trips.topics, most)
@@ -134,7 +131,7 @@ func TestACommitOfManyEventsTakesAFewRoundTrips(t *testing.T) {
 func requireFewTripsToTheCopies(t *testing.T, lane laneBurst) {
 	t.Helper()
 	const count, mostTopics, mostCopies = 200, 4, 50
-	scene := newLaneScene(t, envoybustest.WithPublishAcknowledgementClock(clocktest.New(time.Now())))
+	scene := newLaneScene(t)
 	trips := scene.burstOf(t, count, lane)
 	if trips.topics > mostTopics {
 		t.Errorf("%d events took %d round trips to their topics beside their copies, want at most %d", count, trips.topics, mostTopics)

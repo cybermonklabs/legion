@@ -14,6 +14,7 @@ import (
 )
 
 func TestTheReadsReturnPrerequisitesOnly(t *testing.T) {
+	t.Parallel()
 	for name, read := range both {
 		t.Run(name, func(t *testing.T) {
 			s := releaseStack(t)
@@ -27,6 +28,7 @@ func TestTheReadsReturnPrerequisitesOnly(t *testing.T) {
 }
 
 func TestTheReadsJudgeTheFileThatTheHubsTemplateNames(t *testing.T) {
+	t.Parallel()
 	hooked := strings.Replace(releaseRender(t), "auth_callout", "auth_hook", 1)
 	for name, read := range both {
 		t.Run(name, func(t *testing.T) {
@@ -54,6 +56,7 @@ func TestTheReadsJudgeTheFileThatTheHubsTemplateNames(t *testing.T) {
 }
 
 func TestARefusalNamesTheConfigMapThatTheHubMounts(t *testing.T) {
+	t.Parallel()
 	below := hubAuthorization(t)
 	below.LoginLevel = new(0)
 	for _, row := range []struct {
@@ -78,13 +81,18 @@ func TestARefusalNamesTheConfigMapThatTheHubMounts(t *testing.T) {
 }
 
 func TestTheReadPassesOnADeniedStack(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name            string
 		render, earlier func(*testing.T) string
 		denies          bool
 	}{
 		{"release-render", func(t *testing.T) string { return releaseRender(t) }, mainRender, true},
-		{"step-render", func(t *testing.T) string { return stepRender(t) }, func(t *testing.T) string { return releaseRender(t) }, false},
+		{"step-render", func(t *testing.T) string { return stepRender(t) }, func(t *testing.T) string {
+			a := hubAuthorization(t)
+			a.StaticPublishDeny = fanoutDenies()
+			return render(t, a)
+		}, false},
 		{"held-render", heldRender, func(t *testing.T) string { return stepRender(t) }, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -103,6 +111,7 @@ func TestTheReadPassesOnADeniedStack(t *testing.T) {
 }
 
 func TestTheReadRefusesAStaticUserThatCanPublishABarrier(t *testing.T) {
+	t.Parallel()
 	writer := core.User{Name: "example-writer", NKey: operatorKey, HasSeed: true, Kind: core.KindPermissions,
 		Publish: &core.Rules{Allow: []string{"notifications.>"}}, Subscribe: &core.Rules{Allow: []string{"_INBOX.>"}}}
 	s := newStack(t, releaseRender(t, writer), mainRender(t))
@@ -117,12 +126,14 @@ func handWritten(publish string) string {
 }
 
 func TestAHandWrittenUserWhoseAllowOverlapsNonePasses(t *testing.T) {
+	t.Parallel()
 	s := newStack(t, handWritten(`{ allow: ["notifications.ci.>", "_INBOX.>"] }`), mainRender(t))
 	result, err := s.read()
 	requirePassed(t, result, err)
 }
 
 func TestTheBarrierReadCoversTheRoleLeaseKeysUnderItsFlag(t *testing.T) {
+	t.Parallel()
 	keyUser := func(allow string) core.User {
 		return core.User{Name: "example-lease-writer", NKey: operatorKey, HasSeed: true, Kind: core.KindPermissions,
 			Publish: &core.Rules{Allow: []string{allow}}, Subscribe: &core.Rules{Allow: []string{"_INBOX.>"}}}
@@ -157,6 +168,7 @@ func TestTheBarrierReadCoversTheRoleLeaseKeysUnderItsFlag(t *testing.T) {
 }
 
 func TestAHandWrittenUserWhoseRulesOverlapADeniedSubjectFails(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name, publish string
 		admitted      []string
@@ -174,6 +186,7 @@ func TestAHandWrittenUserWhoseRulesOverlapADeniedSubjectFails(t *testing.T) {
 }
 
 func TestABroadCustomAllowPassesOnlyWithCompleteDenies(t *testing.T) {
+	t.Parallel()
 	t.Run("all-four-denies", func(t *testing.T) {
 		s := newStack(t, releaseRender(t, operator(requiredSubjects()...)), mainRender(t))
 		result, err := s.read()
@@ -194,6 +207,7 @@ func TestABroadCustomAllowPassesOnlyWithCompleteDenies(t *testing.T) {
 }
 
 func TestTheBarrierReadRefusesAPodWithoutTheDenyRender(t *testing.T) {
+	t.Parallel()
 	for _, keys := range []bool{false, true} {
 		name := "older-revision"
 		if keys {
@@ -237,6 +251,7 @@ func TestTheBarrierReadRefusesAPodWithoutTheDenyRender(t *testing.T) {
 }
 
 func TestTheBarrierReadRefusesAPodThatIsNotRunning(t *testing.T) {
+	t.Parallel()
 	for _, phase := range []string{"Pending", "Succeeded", "Failed", "Unknown"} {
 		t.Run(phase, func(t *testing.T) {
 			s := releaseStack(t)
@@ -248,6 +263,7 @@ func TestTheBarrierReadRefusesAPodThatIsNotRunning(t *testing.T) {
 }
 
 func TestTheReadRefusesFewerPodsThanDeclared(t *testing.T) {
+	t.Parallel()
 	s := releaseStack(t)
 	s.remove("pod", "example-nats-2")
 	result, err := s.read()
@@ -255,6 +271,7 @@ func TestTheReadRefusesFewerPodsThanDeclared(t *testing.T) {
 }
 
 func TestTheReadRefusesAHubWithNoReadablePod(t *testing.T) {
+	t.Parallel()
 	s := releaseStack(t)
 	for _, pod := range []string{"example-nats-0", "example-nats-1", "example-nats-2"} {
 		s.remove("pod", pod)
@@ -264,6 +281,7 @@ func TestTheReadRefusesAHubWithNoReadablePod(t *testing.T) {
 }
 
 func TestTheReadRefusesWhenAReadFails(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name, read string
 		want       Refusal
@@ -289,6 +307,7 @@ func noCalloutStack(t *testing.T, users ...core.User) *stack {
 }
 
 func TestTheReadOnAStackWithNoCalloutReadsUsersAndPods(t *testing.T) {
+	t.Parallel()
 	s := noCalloutStack(t)
 	s.census.Servers = nil
 	result, err := s.read()
@@ -307,6 +326,7 @@ func TestTheReadOnAStackWithNoCalloutReadsUsersAndPods(t *testing.T) {
 }
 
 func TestTheReadRefusesAConfigMapWithoutTheCalloutThatTheHubRuns(t *testing.T) {
+	t.Parallel()
 	s := noCalloutStack(t)
 	revision := s.object("controllerrevision", updateRev)
 	set(revision, "example", "data", "spec", "template", "metadata", "annotations", core.AuthCalloutAnnotation)
@@ -318,6 +338,7 @@ func TestTheReadRefusesAConfigMapWithoutTheCalloutThatTheHubRuns(t *testing.T) {
 }
 
 func TestTheReadsRefuseAnAuthHook(t *testing.T) {
+	t.Parallel()
 	hooked := func(text string) string { return strings.Replace(text, "auth_callout", "auth_hook", 1) }
 	requireInvalid := func(err error, rule Rule) {
 		t.Helper()
@@ -338,6 +359,7 @@ func TestTheReadsRefuseAnAuthHook(t *testing.T) {
 }
 
 func TestTheReadRefusesAnAuthConfWithNoUser(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct{ name, authConf string }{
 		{"empty", "# no user\n"}, {"empty-users-list", "authorization {\n  users: []\n}\n"}, {"callout-alone", calloutOnly}, {"account-without-users", "accounts {\n  CLIENTS {\n    jetstream: enabled\n  }\n}\n"},
 	} {
@@ -350,6 +372,7 @@ func TestTheReadRefusesAnAuthConfWithNoUser(t *testing.T) {
 }
 
 func TestTheStepReadRefusesAnUnreadableRelease(t *testing.T) {
+	t.Parallel()
 	s := releaseStack(t)
 	s.rel.failing["compare "+floor+"..."+renderCommit] = errRead
 	result, err := s.stepRead()
@@ -357,6 +380,7 @@ func TestTheStepReadRefusesAnUnreadableRelease(t *testing.T) {
 }
 
 func TestTheStepReadRefusesAStackWithNoCallout(t *testing.T) {
+	t.Parallel()
 	s := releaseStack(t)
 	s.setAuthConf(noCalloutRender(t))
 	result, err := s.stepRead()
@@ -364,6 +388,7 @@ func TestTheStepReadRefusesAStackWithNoCallout(t *testing.T) {
 }
 
 func TestTheStepReadPassesOnThisRelease(t *testing.T) {
+	t.Parallel()
 	s := releaseStack(t)
 	s.rel.compares[floor+"..."+renderCommit] = Identical
 	result, err := s.stepRead()
@@ -371,6 +396,7 @@ func TestTheStepReadPassesOnThisRelease(t *testing.T) {
 }
 
 func TestTheRenderFloorRule(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name string
 		edit func(*stack)
@@ -398,6 +424,7 @@ func TestTheRenderFloorRule(t *testing.T) {
 }
 
 func TestTheReadsRefuseAStackWithNoClusteredHub(t *testing.T) {
+	t.Parallel()
 	for name, read := range both {
 		t.Run(name, func(t *testing.T) {
 			s := releaseStack(t)
@@ -409,6 +436,7 @@ func TestTheReadsRefuseAStackWithNoClusteredHub(t *testing.T) {
 }
 
 func TestTheStepReadRefusesARenderReleaseBeforeTheFloor(t *testing.T) {
+	t.Parallel()
 	for _, status := range []CompareStatus{Behind, Diverged} {
 		t.Run(string(status), func(t *testing.T) {
 			s := releaseStack(t)
@@ -420,6 +448,7 @@ func TestTheStepReadRefusesARenderReleaseBeforeTheFloor(t *testing.T) {
 }
 
 func TestTheStepReadRefusesAnUnusableRenderRelease(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name, version string
 		want          Refusal
@@ -439,6 +468,7 @@ func TestTheStepReadRefusesAnUnusableRenderRelease(t *testing.T) {
 const calloutOnly = "authorization {\n  auth_callout {\n    issuer: \"AB2TCXFBYSIN24KFPVJARBN5CHCL4ZCV5SBWSONTZ2WYXS3XTAEK6S3G\"\n    auth_users: [ \"example-auth\" ]\n  }\n}\n"
 
 func TestTheStepReadChecksTheExpectedRender(t *testing.T) {
+	t.Parallel()
 	expected := func(s *stack, text string) {
 		t.Helper()
 		require.NoError(t, os.WriteFile(s.in.ExpectedRender, []byte(text), 0600))

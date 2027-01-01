@@ -11,12 +11,15 @@ import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
 import {
   acceptedAttemptFailure,
   broadcastDelivery,
+  capabilitiesForTarget,
   type DeliveryOutcome,
+  deliveryCapabilities,
   deliveryModesOf,
   deliveryOutcomeState,
   failedMentions,
   failureGuidance,
   isSafeRetry,
+  type JudgedRow,
   keptForRole,
   keptForRoleParts,
   noDeliveryLine,
@@ -224,6 +227,36 @@ test("a broadcast is a BTW unless every selected session takes Aside and one ref
   expect(broadcastDelivery([claude, []])).toBe("aside");
   expect(broadcastDelivery([[]])).toBe("btw");
   expect(broadcastDelivery([claude, ["steer"]])).toBe("btw");
+});
+
+const EVERY_MODE = ["aside", "btw", "steer"];
+
+const JUDGED_ROWS: readonly (readonly [JudgedRow, readonly string[]])[] = [
+  [{ capabilities: [], from_record: true, state: "unresponsive" }, EVERY_MODE],
+  [{ capabilities: null, from_record: true, state: "unresponsive" }, EVERY_MODE],
+  [{ capabilities: [], state: "stopped" }, EVERY_MODE],
+  [{ capabilities: ["aside"], from_record: true, state: "unresponsive" }, ["aside"]],
+  [{ capabilities: ["future-capability"], from_record: true }, ["future-capability"]],
+  [{ capabilities: [], from_record: false, state: "unresponsive" }, []],
+  [{ capabilities: [], state: "unresponsive" }, []],
+  [{ capabilities: null, state: "live" }, []],
+];
+
+for (const [row, judged] of JUDGED_ROWS) {
+  test(`a session row ${JSON.stringify(row)} is judged to take ${JSON.stringify(judged)}`, () => {
+    expect([...deliveryCapabilities(row)].sort()).toEqual([...judged]);
+  });
+}
+
+test("a target names the modes of its session or its role's holder, each mode for one known by its record alone", () => {
+  const recorded = { capabilities: [], from_record: true, roles: ["reviewer"], session_id: "s1" };
+  const listed = { capabilities: [], roles: ["planner"], session_id: "s2" };
+  const judged = (target: string) => capabilitiesForTarget(target, [recorded, listed]);
+  expect([...(judged("session:s1") ?? [])].sort()).toEqual(EVERY_MODE);
+  expect([...(judged("role:reviewer") ?? [])].sort()).toEqual(EVERY_MODE);
+  expect(judged("session:s2")).toEqual([]);
+  expect(judged("role:planner")).toEqual([]);
+  expect(judged("session:s3")).toBeUndefined();
 });
 
 test("a session's delivery modes are the listed capabilities that are modes, in list order, once", () => {

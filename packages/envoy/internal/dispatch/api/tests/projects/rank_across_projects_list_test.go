@@ -21,6 +21,32 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+func crossRankListed(t *testing.T, response *httptest.ResponseRecorder) ([]displaymodel.IssueSummary, int) {
+	t.Helper()
+	if response.Code != http.StatusOK {
+		t.Fatalf("list: %d %s", response.Code, response.Body)
+	}
+	var page struct {
+		Items  []displaymodel.IssueSummary `json:"items"`
+		Issues []displaymodel.IssueSummary `json:"issues"`
+		Total  int                         `json:"total"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil {
+		var rows []displaymodel.IssueSummary
+		if err := json.Unmarshal(response.Body.Bytes(), &rows); err != nil {
+			t.Fatalf("decode list: %v: %s", err, response.Body)
+		}
+		return rows, len(rows)
+	}
+	if page.Items != nil {
+		return page.Items, page.Total
+	}
+	if page.Issues == nil {
+		t.Fatalf("the answer holds no list of issues: %s", response.Body)
+	}
+	return page.Issues, page.Total
+}
+
 func testCrossRankUpdatedSince(t *testing.T) {
 	r := testserver.NewCrossRankRig(t, nil)
 	a, b, c := r.Issue("AA", "M", 1), r.Issue("BB", "M", 2), r.Issue("CC", "M", 3)
@@ -51,29 +77,6 @@ func testCrossRankUpdatedSince(t *testing.T) {
 	}
 	r.KeepsOthers(before, moved)
 	r.Events(before, moved)
-}
-
-func crossRankListed(t *testing.T, response *httptest.ResponseRecorder) ([]displaymodel.IssueSummary, int) {
-	t.Helper()
-	if response.Code != http.StatusOK {
-		t.Fatalf("list: %d %s", response.Code, response.Body)
-	}
-	var page struct {
-		Items  []displaymodel.IssueSummary `json:"items"`
-		Issues []displaymodel.IssueSummary `json:"issues"`
-		Total  int                         `json:"total"`
-	}
-	if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil {
-		var rows []displaymodel.IssueSummary
-		if err := json.Unmarshal(response.Body.Bytes(), &rows); err != nil {
-			t.Fatalf("decode list: %v: %s", err, response.Body)
-		}
-		return rows, len(rows)
-	}
-	if page.Items != nil {
-		return page.Items, page.Total
-	}
-	return page.Issues, page.Total
 }
 
 func crossRankRowKeys(rows []displaymodel.IssueSummary) []string {
@@ -262,10 +265,8 @@ func testCrossRankLists(t *testing.T) {
 			t.Fatalf("%s offset=3 alone: %v of %d, want %v of %d", version, got, offsetTotal, whole[3:], len(whole))
 		}
 	}
-	if refused := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues?sort=rank&as_of=2026-01-01T00:00:00Z", nil, "alice"); refused.Code != http.StatusBadRequest {
-		t.Fatalf("v2 as_of: %d %s, want 400", refused.Code, refused.Body)
-	} else if code, _ := testserver.RefusalOf(t, refused); code != "QUERY_KEY_UNKNOWN" {
-		t.Fatalf("v2 as_of: %s, want QUERY_KEY_UNKNOWN", refused.Body)
+	if early, earlyTotal := crossRankListed(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues?sort=rank&as_of=2026-01-01T00:00:00Z", nil, "alice")); len(early) != 0 || earlyTotal != 0 {
+		t.Fatalf("v2 as_of before the first issue: %v of %d, want no issue", crossRankRowKeys(early), earlyTotal)
 	}
 	if refused := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?order=priority", nil, "alice"); refused.Code != http.StatusBadRequest {
 		t.Fatalf("v1 order=priority: %d %s, want 400", refused.Code, refused.Body)

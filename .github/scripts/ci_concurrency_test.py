@@ -845,7 +845,8 @@ class QueueHopTest(unittest.TestCase):
     def context(self, head, author, *, event="pull_request", draft=False, selection=None):
         pull_request = {"draft": draft, "head": {"repo": {"full_name": head}}, "user": {"login": author}}
         return {"github": {"event_name": event, "repository": self.REPOSITORY, "event": {"pull_request": pull_request}},
-                "inputs": {"selection": selection} if selection else {}}
+                "inputs": {"selection": selection} if selection else {},
+                "vars": {}}
 
     def test_a_pull_request_from_this_repository_starts_ci_with_the_run(self):
         jobs = load("ci.yaml")["jobs"]
@@ -862,6 +863,7 @@ class QueueHopTest(unittest.TestCase):
         for name, (context, planned, one_job) in cases.items():
             with self.subTest(name):
                 self.assertEqual(planned, truthy(Expression(prepare["if"], context).evaluate()))
+                context["needs"] = {"prepare-packages": {"result": "success" if planned else "skipped"}}
                 self.assertIs(one_job, interpolate(ci["env"].get("LEGION_ONE_JOB"), context))
 
 

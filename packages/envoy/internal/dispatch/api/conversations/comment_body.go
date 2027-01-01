@@ -15,10 +15,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -111,7 +113,7 @@ func readCommentBody(ctx context.Context, q core.Queryer, id string) (commentBod
 
 func writeCommentBody(w http.ResponseWriter, answer commentBodyV2) {
 	w.Header().Set("ETag", answer.etag())
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *Server) getCommentBodyV2(w http.ResponseWriter, r *http.Request) {
@@ -150,7 +152,7 @@ func (s *Server) putCommentBodyV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	input := core.V2Body[commentBodyInput](r)
-	actor, ok := s.CorrectionActor(w, r, input.Actor)
+	actor, ok := conversationkit.Of(s.Server).CorrectionActor(w, r, input.Actor)
 	if !ok {
 		return
 	}

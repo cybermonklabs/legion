@@ -3,11 +3,13 @@
 package plain_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -23,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -104,7 +107,7 @@ Which transport?
 
 func TestWriteAdviceOmitsDecisionBlocksWhenMarkdownCannotBeParsed(t *testing.T) {
 	t.Parallel()
-	blocks := core.ReadDocumentBlocksForTest(":::callout{#broken}\nUnclosed\n")
+	blocks := documentkit.ReadDocumentBlocksForTest(":::callout{#broken}\nUnclosed\n")
 	if blocks != nil {
 		t.Fatalf("invalid markdown document blocks = %#v, want absent", blocks)
 	}
@@ -155,7 +158,7 @@ func TestAnAdvisedResponseWritesTheAdviceAfterThePayloadsOwnFields(t *testing.T)
 
 func TestReadDocumentBlocksReadsPastCode(t *testing.T) {
 	t.Parallel()
-	blocks := core.ReadDocumentBlocksForTest("Context\n\n```md\n:::ask{urgency=\"med\"}\n```\n\n:::ask{urgency=\"med\"}\nShip it?\n:::\n\nThen write :::callout{kind=\"note\"} as text.\n")
+	blocks := documentkit.ReadDocumentBlocksForTest("Context\n\n```md\n:::ask{urgency=\"med\"}\n```\n\n:::ask{urgency=\"med\"}\nShip it?\n:::\n\nThen write :::callout{kind=\"note\"} as text.\n")
 	if blocks == nil || blocks.DecisionBlocks != 1 || blocks.UnparsedOpeners == nil || blocks.UnparsedOpeners.Count != 1 {
 		t.Fatalf("blocks = %#v (unparsed %#v), want one ask block and the one opening after it", blocks, blocks.UnparsedOpeners)
 	}
@@ -165,7 +168,7 @@ func TestReadDocumentBlocksQuotesLongOpenings(t *testing.T) {
 	t.Parallel()
 	name := strings.Repeat("n", 90)
 	colons := strings.Repeat(":", 90)
-	blocks := core.ReadDocumentBlocksForTest("Write :::" + name + "{a=\"b\"} and " + colons + "ask{} as text.\n")
+	blocks := documentkit.ReadDocumentBlocksForTest("Write :::" + name + "{a=\"b\"} and " + colons + "ask{} as text.\n")
 	if blocks == nil || blocks.UnparsedOpeners == nil || blocks.UnparsedOpeners.Count != 2 ||
 		!strings.Contains(blocks.UnparsedOpeners.Examples[0], ":::"+name+"{") || !strings.Contains(blocks.UnparsedOpeners.Examples[1], colons+"ask{") {
 		t.Fatalf("blocks = %#v, want both long openings quoted whole", blocks)
@@ -866,16 +869,68 @@ func seedAdviceHistory(t *testing.T, database *store.Store, issueKey, actor stri
 	if _, err := tx.Exec(ctx, `
 		with advanced as (
 			update issues set last_seq = last_seq + $2 where key = $1 returning last_seq
+		), written as (
+			insert into events (issue_key, seq, type, actor, payload, notify)
+			select $1, last_seq - $2 + ordinal, 'message.created',
+			       jsonb_build_object('kind', 'session', 'id', $3::text), '{}'::jsonb, false
+			from advanced cross join generate_series(1, $2::int) ordinal
+			returning id
 		)
-		insert into events (issue_key, seq, type, actor, payload, notify, published_at)
-		select $1, last_seq - $2 + ordinal, 'message.created',
-		       jsonb_build_object('kind', 'session', 'id', $3::text), '{}'::jsonb, false, now()
-		from advanced cross join generate_series(1, $2::int) ordinal
+		insert into event_delivery_state (id, published_at) select id, now() from written
 	`, issueKey, count, actor); err != nil {
 		t.Fatalf("seed events for %s: %v", issueKey, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit event seed: %v", err)
+	}
+}
+
+func TestAnEditReadsItsDocumentsReviewAndApprovalRequestOnce(t *testing.T) {
+	t.Parallel()
+	const most = 47
+	counter := &testserver.RoundTrips{}
+	options, _ := testserver.TracedIssueReadOptions(t, counter)
+	handler, _, _ := testserver.NewTestServer(t, options)
+	apitest.CreateAdviceProject(t, handler, "READONCE")
+	spec := "# Plain\n\nNobody has reviewed this.\n"
+	issue := testserver.CreateAdviceIssue(t, handler, "READONCE", "Edited twice", &spec)
+	edit := func(ctx context.Context, line string) {
+		t.Helper()
+		body, err := json.Marshal(map[string]any{
+			"actor": apitest.AdviceSessionActor("session-read-once"),
+			"ops":   []map[string]any{{"op": "insert", "markdown": line, "after": "end"}},
+		})
+		if err != nil {
+			t.Fatalf("encode the edit: %v", err)
+		}
+		request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", bytes.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Authorization", "Bearer agent-token")
+		edited := httptest.NewRecorder()
+		handler.ServeHTTP(edited, request)
+		advice := testserver.AdviceFromResponse(t, edited.Code, edited.Body.String())
+		if advice.SupersededApproval != nil || advice.MovedApprovalRequest != nil {
+			t.Fatalf("advice = %#v, want no approval and no request: the document has neither", advice)
+		}
+	}
+	edit(context.Background(), "The session's first line.")
+	counter.Take()
+	edit(context.WithValue(context.Background(), apitest.CountedRead{}, true), "Its second line.")
+	trips, batched := counter.TakeBatched()
+	sent := slices.Concat(trips, batched)
+	for what, text := range map[string]string{"newest review": "from artifact_reviews", "open approval request": "a.kind = 'approval' and"} {
+		reads := 0
+		for _, statement := range sent {
+			if strings.Contains(statement, text) {
+				reads++
+			}
+		}
+		if reads != 1 {
+			t.Errorf("the edit read its document's %s %d times, want once", what, reads)
+		}
+	}
+	if len(trips) > most {
+		t.Errorf("the edit made %d round trips, want at most %d:\n%s", len(trips), most, strings.Join(apitest.RoundTripLines(trips), "\n"))
 	}
 }
 

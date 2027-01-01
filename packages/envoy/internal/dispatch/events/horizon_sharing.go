@@ -153,5 +153,5 @@ func (h *Horizon) ownRunsEnded(ctx context.Context, own *ownRuns) error {
 	clear(own.started)
 	own.started = own.started[:0]
 	h.mu.Unlock()
-	return nil
+	return ctx.Err() // a starter that left may have found the answer of an observation it did not start
 }

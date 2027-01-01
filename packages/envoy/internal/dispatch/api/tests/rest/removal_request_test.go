@@ -25,9 +25,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -539,8 +540,8 @@ func removalRow18(t *testing.T, rig *removalRig) {
 	left := apitest.WantStatus(t, "read the subscribers after every report",
 		apitest.DispatchRequest(t, rig.handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/subscribers?limit=200", nil, issue.Login), http.StatusOK)
 	contract.Hold(t, testserver.TableRoute(t, "GET /api/v2/issues/{key}/subscribers"), left)
-	subscribers := apitest.DecodeBody[core.PageForTest[core.SubscriberForTest]](t, left)
-	if subscribers.Total != len(subscribers.Items) || slices.ContainsFunc(subscribers.Items, func(row core.SubscriberForTest) bool { return row.SessionID == program.Session }) {
+	subscribers := apitest.DecodeBody[core.PageForTest[conversationkit.SubscriberForTest]](t, left)
+	if subscribers.Total != len(subscribers.Items) || slices.ContainsFunc(subscribers.Items, func(row conversationkit.SubscriberForTest) bool { return row.SessionID == program.Session }) {
 		t.Fatalf("after every report the subscribers are %+v, want them all on one page and no %s", subscribers, program.Session)
 	}
 }
@@ -612,8 +613,8 @@ func removalRow21(t *testing.T, rig *removalRig) {
 	earlier := testwait.Until(t, "the outbox to back off the event that owes "+other+" alone a send", func() (int64, bool) {
 		var id int64
 		err := issue.Database.Pool.QueryRow(t.Context(), `
-			update events set next_attempt_at = now() + interval '6 hours'
-			where issue_key = $1 and published_at is null and next_attempt_at > now() and owed_keys = array[$2::text]
+			update event_delivery_state set next_attempt_at = now() + interval '6 hours'
+			where id in (select id from events where issue_key = $1) and published_at is null and next_attempt_at > now() and owed_keys = array[$2::text]
 			returning id
 		`, issue.Key, contracts.LegacyAgentSubject(other)).Scan(&id)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -640,7 +641,7 @@ func removalRow21(t *testing.T, rig *removalRig) {
 	testwait.Until(t, "each waiting event to rest until the earlier one's next try, on a record as new as the issue's newest event (how many do not)", func() (int, bool) {
 		var unsettled int
 		if err := issue.Database.Pool.QueryRow(t.Context(), `
-			select count(*) from events e join issues i on i.key = e.issue_key
+			select count(*) from event_delivery e join issues i on i.key = e.issue_key
 			where i.key = $1 and e.published_at is null
 			  and (e.owed_seq is distinct from i.last_seq or e.next_attempt_at is null or e.next_attempt_at < now() + interval '1 hour')
 		`, issue.Key).Scan(&unsettled); err != nil {
@@ -668,7 +669,7 @@ func removalRow21(t *testing.T, rig *removalRig) {
 	}
 	var waits bool
 	if err := issue.Database.Pool.QueryRow(t.Context(), `
-		select published_at is null and next_attempt_at > now() from events where id = $1
+		select published_at is null and next_attempt_at > now() from event_delivery where id = $1
 	`, earlier).Scan(&waits); err != nil || !waits {
 		t.Fatalf("the event that owes %s a send still waits for its next try: %t (%v), want the mention to go out before it", other, waits, err)
 	}

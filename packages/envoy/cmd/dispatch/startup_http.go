@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -14,13 +13,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
@@ -34,15 +29,16 @@ import (
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/listenfd"
 )
 
 func (state *startupState) startAccessLines() func() {
 	outcomes := accesslog.NewLineCounter(state.met, accesslog.LinesMetric, "Access lines")
-	state.accessLines = accesslog.NewLines(os.Stderr, outcomes, queuedWriteCap, queuedByteCap)
+	warn := logging.NewCloudHandler(os.Stderr).WithAttrs([]slog.Attr{slog.String("queue", "access")})
+	state.accessLines = accesslog.NewLines(os.Stderr, warn, outcomes, queuedWriteCap, queuedByteCap)
 	accesslog.SetOutput(state.accessLines)
 	return func() { closeAccessLines(state.accessLines, accessDrainBound) }
 }
@@ -111,46 +107,18 @@ func (state *startupState) registerBeforeLoops() bool {
 
 func (state *startupState) joinProcessRegistry() (*processes.Registration, error) {
 	registration, err := joinRegistry(state.ctx, state.database, processes.Instance{
-		Commit:             buildCommit,
-		DashboardBuild:     state.release.DashboardBuild,
-		SigningKeys:        state.signingKey.Fingerprints(),
-		SchemaVersion:      pmdoc.SchemaVersion(),
-		SchemaCreatable:    pmdoc.SchemaCreatable(),
-		EmbedderIdentity:   state.embedderIdentity(),
-		FileStore:          state.fileStore != nil,
-		MergeableReadSince: state.mergeableReadSince,
+		Commit:           buildCommit,
+		DashboardBuild:   state.release.DashboardBuild,
+		SigningKeys:      state.signingKey.Fingerprints(),
+		SchemaVersion:    pmdoc.SchemaVersion(),
+		SchemaCreatable:  pmdoc.SchemaCreatable(),
+		EmbedderIdentity: state.embedderIdentity(),
+		FileStore:        state.fileStore != nil,
 	}, state.release.DashboardAssets, state.gate, state.boot.BootProbe)
 	if err == nil {
 		registrationTestHooks(registration)
 	}
 	return registration, err
-}
-
-const slashRequeueLine = "dispatch: queued the search items named with a '/' again, for the worker to write as this build names them"
-
-func agreedOnBuild(commit string, cutover func(context.Context, pgx.Tx) (func(), error)) func(context.Context, pgx.Tx) (func(), error) {
-	return func(ctx context.Context, tx pgx.Tx) (func(), error) {
-		queued, requeue := store.RequeueSlashNamedSearchItems(ctx, tx, commit)
-		handed, err := cutover(ctx, tx)
-		if err != nil {
-			return nil, err
-		}
-		var committed func()
-		if queued > 0 || handed != nil {
-			committed = func() {
-				if queued > 0 {
-					slog.Info(slashRequeueLine, "rows", queued)
-				}
-				if handed != nil {
-					handed()
-				}
-			}
-		}
-		if requeue != nil {
-			return committed, fmt.Errorf("%w: %w", startup.ErrAgreedUndone, requeue)
-		}
-		return committed, nil
-	}
 }
 
 func (state *startupState) embedderIdentity() string {
@@ -174,12 +142,11 @@ func (state *startupState) prepareServer() {
 	announcer := startup.New(startup.Deps{
 		Pool: database.Pool, Publisher: announcements, Commit: buildCommit, TupleKinds: refs.TupleKinds,
 		MembershipWake: state.wakes.announcerMembership, AnnouncedWake: state.wakes.announcerAnnounced,
-		Lists:  startup.BuildLists{Emits: model.RecordEventTypes, EmitsFields: model.RecordEventFields},
-		Agreed: agreedOnBuild(buildCommit, issues.DeliveryRankCutover(core.Deps{Store: database, Events: state.broker}, buildCommit)),
+		Lists: startup.BuildLists{Emits: model.RecordEventTypes, EmitsFields: model.RecordEventFields},
 	})
 
 	routesHandler, background := routes.New(appCtx, app.MountAPI, boot.Roles)
-	if boot.Roles.Has(dispatchroles.API) {
+	if boot.Roles.Has(dispatchroles.API) && openAPIAtBoot(boot) {
 		if err := background.PrepareOpenAPI(); err != nil {
 			slog.Error("dispatch: prepare the /api/v2 OpenAPI document", "error", err)
 			cancel()
@@ -189,7 +156,7 @@ func (state *startupState) prepareServer() {
 		}
 	}
 	if moved, refused, err := background.DeliveryChanges.Move(ctx); err != nil {
-		slog.Warn("dispatch: move the delivery changes left pending into the change log; the hub's and the facts consumer's moves take them", "error", err)
+		slog.Warn("dispatch: move the delivery changes left pending into the change log; the hub's moves take them", "error", err)
 	} else if moved > 0 || refused {
 		slog.Info("dispatch: moved the delivery changes left pending into the change log", "moved", moved, "rest_waits_for_the_lock", refused)
 	}
@@ -212,6 +179,7 @@ func (state *startupState) prepareServer() {
 					Serving:        serving,
 					Events:         textVersionsEventsWake,
 					Released:       textVersionsReleasedWake,
+					EndsRest:       boot.TextFillEndsPacing.Pause,
 					StandbyRetry:   boot.SearchFillStandbyRetry,
 					TestHooks:      boot.searchFillTestHooks(),
 					ReleaseTimeout: boot.SearchFillReleaseTimeout,
@@ -281,7 +249,6 @@ func (state *startupState) serve() {
 	waitKeepWarm := state.waitKeepWarm
 	sweeper := state.sweeper
 	gitHubReadCopy, reconcile := state.gitHubReadCopy, state.reconcile
-	decisionStep := state.decisionStep
 	var reads *gitHubReads
 	if gitHubReadCopy != nil {
 		reads = &gitHubReads{recordCopy: gitHubReadCopy, runs: map[githubreads.Read]bool{
@@ -300,8 +267,6 @@ func (state *startupState) serve() {
 	}
 	health := natsHealth{client: natsClient, outbox: outbox, presence: state.presence, roleDelivery: boot.RoleDelivery, access: state.natsAccess}
 	handler := dispatchHandler(routesHandler, met, database, release, clock.Deadline{}, health, outboxPublisher, fileStore, buildCommit, announcer,
-		// kept for one release: decisions-step
-		decisionStep,
 		issuerHealth, reads)
 	if !boot.MigrateStep {
 		state.server = state.httpServer(handler, accesslog.NewObserver(met, mountedMethods()))
@@ -343,9 +308,6 @@ func (state *startupState) serve() {
 	runner.startJob(jobRegistryPrune, func() {
 		processes.RunPrune(ctx, database.Pool, leases.jobs[jobRegistryPrune], boot.LeaseInterval)
 	})
-	if !boot.MigrateStep {
-		state.startAnnouncer()
-	}
 	state.awaitPrivateProjects()
 	if boot.MigrateStep {
 		state.observer.Mount(mountedMethods())
@@ -361,12 +323,8 @@ func (state *startupState) serve() {
 			state.startTextTreeFill()
 		}
 		state.startMeaningVectorIndexBuild()
-		state.startAnnouncer()
-		// kept for one release: decisions-step
-		if !boot.DecisionsStepHeld() {
-			runner.startJob(jobDecisionStep, func() { decisionStep.Run(ctx, decisionsStepInterval(boot)) })
-		}
 	}
+	state.startAnnouncer()
 	var repairWorkers sync.WaitGroup
 	startBootRepairs(ctx, &repairWorkers, runner, leases.jobs[jobBootRepairs], &bootRepairDeps{
 		Deps: appCtx.APIDeps(), people: state.people, canRevoke: signIn != nil,
@@ -417,9 +375,11 @@ func (state *startupState) planShutdown(repairWorkers *sync.WaitGroup, deregiste
 			{jobs[jobTesterWaitNotices].name, func() { waitForJob(state.testerWaitsStopped) }},
 			{jobs[jobEmbeddingQueue].name, func() { waitForJob(state.embeddingStopped) }},
 			{jobs[jobPushSender].name, state.waitPush},
+			{"count of committed events", state.stopCount},
 		}),
 		intakes: state.intakes, stopAdmission: background.Stop, running: background.Running,
-		deregister: deregister, outboxStopped: state.outboxStopped, httpDrain: cmp.Or(state.boot.HTTPDrain, httpDrainBeforeDocuments),
+		deregister: deregister, outboxStopped: state.outboxStopped,
+		grace: state.boot.StopGrace, httpDrain: state.boot.HTTPDrain,
 		probes: shutdownProbes(state.boot.ShutdownProbe), lines: state.accessLines,
 	}
 }

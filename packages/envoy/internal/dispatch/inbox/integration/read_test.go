@@ -803,6 +803,73 @@ func TestReadPriorityRank(t *testing.T) {
 	}
 }
 
+// TestReadPriorityRankOfAViewer: a priority that an issue inherits from a parent the viewer does not
+// see, or through one, ranks no row for that viewer, and one that the issue advances itself or inherits
+// through parents the viewer sees does.
+func TestReadPriorityRankOfAViewer(t *testing.T) {
+	t.Parallel()
+	s := seedInbox(t)
+	created(t, send(t, s.handler, http.MethodPost, "/api/v1/projects", map[string]any{"key": "SECRET", "name": "Secret"}, alice))
+	for _, priority := range []string{"first", "second"} {
+		created(t, send(t, s.handler, http.MethodPost, "/api/v1/priorities", map[string]any{"id": priority, "title": "The " + priority}, alice))
+	}
+	issue := func(project, parent string, advances ...string) string {
+		fields := map[string]any{"project": project, "title": "Ranked", "force": true}
+		if parent != "" {
+			fields["parent"] = parent
+		}
+		if advances != nil {
+			fields["advances"] = advances
+		}
+		key, _ := created(t, send(t, s.handler, http.MethodPost, "/api/v1/issues", fields, alice))["key"].(string)
+		return key
+	}
+	seen, hidden := issue("CORE", "", "first"), issue("SECRET", "", "first")
+	between := issue("SECRET", seen)
+	type ranks struct{ outside, inside string }
+	want := map[string]ranks{}
+	for key, rank := range map[string]ranks{
+		issue("CORE", hidden, "second"):              {"second", "first"},
+		issue("CORE", issue("CORE", seen)):           {"first", "first"},
+		issue("CORE", hidden):                        {"", "first"},
+		issue("CORE", between):                       {"", "first"},
+		issue("CORE", issue("CORE", hidden)):         {"", "first"},
+		issue("CORE", issue("SECRET", ""), "second"): {"second", "second"},
+	} {
+		want[idOf(created(t, send(t, s.handler, http.MethodPost, "/api/v1/issues/"+key+"/asks", map[string]any{
+			"question": "Ranked?", "asked_of": alice, "actor": sessionActor,
+		}, "")))] = rank
+	}
+	want[s.mine[0]], want[s.mine[1]] = ranks{}, ranks{}
+	makeSecretPrivate(t, s.db)
+	for _, inside := range []bool{false, true} {
+		r := request(t, alice, inbox.WaitingOnMe, inbox.StateInbox)
+		if !inside {
+			r.Credential = aliceCredential(t, "CORE")
+		}
+		page := read(t, s.db.Pool, r)
+		if len(page.Asks) != len(want) {
+			t.Fatalf("a viewer who sees SECRET %t reads %d asks, want %d", inside, len(page.Asks), len(want))
+		}
+		for _, row := range page.Asks {
+			id, err := textAt(row.Row, -4)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, rank := "", want[row.ID].outside
+			if id != nil {
+				got = *id
+			}
+			if inside {
+				rank = want[row.ID].inside
+			}
+			if got != rank {
+				t.Errorf("a viewer who sees SECRET %t: ask %s carries the priority %q, want %q", inside, row.ID, got, rank)
+			}
+		}
+	}
+}
+
 // TestReadApprovalGate: an approval request on a gated issue is an ask row of type approval, and
 // the statement reads its issue's gate: the issue's documents and the open request on them.
 func TestReadApprovalGate(t *testing.T) {

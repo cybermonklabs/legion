@@ -193,7 +193,7 @@ func TestAResolvedPriorityEventWakesNoSession(t *testing.T) {
 	}
 
 	testwait.UntilPolling(t, 10*time.Millisecond, "the outbox to publish every event of the write (the count still unpublished)", func() (int64, bool) {
-		unpublished := apitest.CountRows(t, rig.Database, `select count(*) from events where id > $1 and published_at is null`, head)
+		unpublished := apitest.CountRows(t, rig.Database, `select count(*) from event_delivery where id > $1 and published_at is null`, head)
 		return unpublished, unpublished == 0
 	})
 	ownQuiet := published.QuietOf(t, own.Id)
@@ -458,7 +458,7 @@ func (s secondWrite) String() string {
 
 // TestTwoPriorityWritesOnOneTreeEndWithRightEvents (E6): a middle M, at its own P2, under a root
 // R at P1, with a child Mc (none). A person's clear of M's own priority is held once it has read M
-// under M's owner lock (server.afterIssueLoad), and a person's write of R's priority to 0 is sent
+// under M's owner lock (server.AfterIssueLoadForAPI), and a person's write of R's priority to 0 is sent
 // beside it: it must not answer until the clear is released, since every write of a priority or a
 // parent takes one lock (the plan's decision 9). The wait for it ends on the first of its answer,
 // which fails the row, or a lock of the test's own database it waits on, which releases the clear;

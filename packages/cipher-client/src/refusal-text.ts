@@ -307,7 +307,7 @@ const POLICY_REFUSAL_PATTERNS: readonly string[] = [
   `${escapeRegExp("The subject token was refused: ")}${formatPattern("the subject token was not minted for %s, which is the audience this broker accepts from %s", [URI, URI])}\\.`,
 ];
 const KNOWN_BROKER_REFUSAL_PATTERNS: readonly RegExp[] = [
-  `${PERSON_SLOT} revoked this machine's sign-in, so the key this proof was signed with trades nothing\\. Sign in again with \`agent-secrets login\`\\.`,
+  `${PERSON_SLOT}(?:'s sign-in on this machine was revoked| revoked this machine's sign-in), so the key this proof was signed with trades nothing\\. Sign in again with \`agent-secrets login\`\\.`,
   `${PERSON_SLOT}'s sign-in on this box key was made on another machine, and a sign-in belongs to the machine it was made on\\. Sign in again with \`agent-secrets login\`\\.`,
   `${PERSON_SLOT}'s sign-in on this box key was made by another Google account, and a sign-in belongs to the account that made it\\. Sign in again with \`agent-secrets login\`\\.`,
   `The Google account this token was minted for no longer holds ${PERSON_SLOT}: another account holds that address now, and the broker takes no sign-in of the account it replaced\\.`,
@@ -335,7 +335,7 @@ const KNOWN_BROKER_REFUSAL_PATTERNS: readonly RegExp[] = [
   `The session name '${SESSION_SLOT}' belongs to another identity: another person, who holds it until [0-9]{1,4} days after the last token minted under it expires\\. Ask under a name of your own\\.`,
   `The session name '${SESSION_SLOT}' belongs to another identity: a machine's own Google identity, which holds it until [0-9]{1,4} days after the last token minted under it expires\\. Trade under it as that machine, or as a person signed in on that machine with \`agent-secrets login\`, or ask under a name of your own\\.`,
   `The session name '${SESSION_SLOT}' belongs to another identity: a machine's own Google identity, which holds it until [0-9]{1,4} days after the last token minted under it expires and may not trade under it now\\. Ask under a name of your own\\.`,
-  `The session name '${SESSION_SLOT}' belongs to another identity(?:: a Kubernetes service account's pods, which hold|: a GitHub Actions workflow, which holds|, which holds) it until [0-9]{1,4} days after the last token minted under it expires\\. Ask under a name of your own\\.`,
+  `The session name '${SESSION_SLOT}' belongs to another identity(?:: a Kubernetes service account's pods, which hold|: the instances of an OIDC issuer's workload account, which hold|: a GitHub Actions workflow, which holds|, which holds) it until [0-9]{1,4} days after the last token minted under it expires\\. Ask under a name of your own\\.`,
   `The session name '${SESSION_SLOT}' belongs to another identity: one the broker's configuration fixes it for, or one that has written under it within the last [0-9]{1,4} days\\. Ask under a name of your own\\.`,
   `No registration says this pod may write under the session name '${SESSION_SLOT}'\\. A pod writes under a session name its deployment registered for it\\.`,
   `Refused: this pod's registration for session '${SESSION_SLOT}' is bound to another key; a role trades only for its own session\\.`,

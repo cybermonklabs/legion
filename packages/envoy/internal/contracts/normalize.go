@@ -110,7 +110,10 @@ func GithubRepositoryCacheEnvelope(input GithubEnvelopeInput) (Envelope, bool) {
 // GithubReadinessEnvelope normalizes an invalidation from the configured readiness App's
 // webhook. The ordinary GitHub event normalizer never emits this readiness envelope.
 func GithubReadinessEnvelope(input GithubEnvelopeInput) (Envelope, bool) {
-	if input.Event != "status" && input.Event != "repository_ruleset" && input.Event != "check_run" {
+	if input.Event == "repository_ruleset" {
+		return githubRulesetWake(input)
+	}
+	if input.Event != "status" && input.Event != "check_run" {
 		return Envelope{}, false
 	}
 	owner, repo := githubRepo(input.Body)
@@ -133,9 +136,51 @@ func GithubReadinessEnvelope(input GithubEnvelopeInput) (Envelope, bool) {
 		return Envelope{}, false
 	}
 	item.Topic = GithubSubject(owner, repo, GithubReadinessKind)
-	if input.Event == "repository_ruleset" && input.BodyProjection != "" {
-		item.GithubEvent, item.GithubBody = input.Event, input.BodyProjection
+	return item, true
+}
+
+// GithubOrganizationSegment is the repository segment of the readiness subject of an
+// organization's ruleset delivery, which names no repository: GitHub refuses "~" in a repository's
+// name, so no repository's subject has it.
+const GithubOrganizationSegment = "~organization"
+
+// githubRulesetWake is the readiness envelope of a repository_ruleset delivery: kind "ruleset", with
+// repo where a repository's ruleset changed and org where an organization's did. Dispatch reads a
+// branch's rules from GitHub where it decides on them, so the envelope carries no rules: it only
+// starts a decision of each repository the change can reach. A tag or push ruleset applies no rule
+// to a branch, so its delivery makes no envelope; one whose target the delivery omits is taken as a
+// branch ruleset. A body that holds a repository is a repository's ruleset, whatever the repository
+// is named.
+func githubRulesetWake(input GithubEnvelopeInput) (Envelope, bool) {
+	ruleset, ok := input.Body["repository_ruleset"].(map[string]any)
+	if !ok {
+		return Envelope{}, false
 	}
+	if target, named := ruleset["target"]; named && target != "branch" {
+		return Envelope{}, false
+	}
+	data := map[string]string{"kind": "ruleset", "action": stringValue(input.Body["action"]),
+		"ruleset_id": nestedNumberString(input.Body, "repository_ruleset", "id")}
+	_, repository := input.Body["repository"].(map[string]any)
+	var topic string
+	switch org := nestedString(input.Body, "organization", "login"); {
+	case repository:
+		owner, repo := githubRepoNamed(input.Body)
+		if owner == "" || repo == "" {
+			return Envelope{}, false
+		}
+		data["repo"] = owner + "/" + repo
+		topic = GithubSubject(owner, repo, GithubReadinessKind)
+	case org != "":
+		data["org"] = org
+		topic = GithubSubject(org, GithubOrganizationSegment, GithubReadinessKind)
+	default:
+		return Envelope{}, false
+	}
+	payload, _ := json.Marshal(data)
+	item := GithubEnvelope(input)
+	item.Topic, item.Payload = topic, string(payload)
+	item.PayloadSummary = "GitHub ruleset " + cmp.Or(data["action"], "changed") + " for " + cmp.Or(data["repo"], data["org"])
 	return item, true
 }
 
@@ -310,6 +355,7 @@ type CIObservation struct {
 	StartedAt               string
 	CompletedAt             string
 	SuiteLatestRuns         int
+	SuiteNoRuns             bool
 	RunAttempt              int
 }
 
@@ -480,13 +526,23 @@ func GithubCIObservation(event string, object map[string]any, owner, repo, numbe
 		obs.ObservedAt = cmp.Or(obs.CompletedAt, obs.StartedAt)
 	} else {
 		obs.SuiteID = nestedNumberString(object, "id")
-		obs.SuiteLatestRuns = int(min(githubPositiveUint64(object["latest_check_runs_count"]), math.MaxInt32))
+		obs.SuiteLatestRuns, obs.SuiteNoRuns = GithubSuiteRunCount(object["latest_check_runs_count"])
 		if listed, ok := object["pull_requests"].([]any); ok {
 			obs.SuiteListsNoPullRequest = len(listed) == 0
 		}
 		obs.ObservedAt = stringValue(object["updated_at"])
 	}
 	return NormalizeCIObservation(obs, run)
+}
+
+// GithubSuiteRunCount reads the run count GitHub gives a check suite. none tells a count of zero from
+// one that is absent or cannot be read, which says nothing of the suite's runs.
+func GithubSuiteRunCount(value any) (runs int, none bool) {
+	count, err := strconv.ParseUint(GithubPRNumber(value), 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return int(min(count, math.MaxInt32)), count == 0
 }
 
 // NormalizeCIObservation checks required fields and caps text from a webhook or REST read.
@@ -593,10 +649,12 @@ type SuiteEventObservation struct {
 	Owner, Repo, Number, SHA string
 	SuiteID                  string
 	Event                    string
+	Name                     string
 	Path                     string
 	RunID                    string
 	Attempt                  int
 	RunStartedAt             string
+	RunEndedAt               string
 }
 
 // GithubSuiteEventObservations maps a workflow_run webhook body to one observation for each pull
@@ -613,8 +671,10 @@ func GithubSuiteEventObservations(event string, body map[string]any) []SuiteEven
 		SuiteID:      nestedNumberString(run, "check_suite_id"),
 		Event:        truncateWithEllipsis(stringValue(run["event"]), maxEnvelopeTextRunes),
 		Path:         stringValue(run["path"]),
+		Name:         truncateWithEllipsis(cmp.Or(stringValue(mapValue(body["workflow"])["name"]), stringValue(run["name"])), maxEnvelopeTextRunes),
 		RunID:        nestedNumberString(run, "id"),
 		RunStartedAt: truncateWithEllipsis(stringValue(run["run_started_at"]), maxEnvelopeTextRunes),
+		RunEndedAt:   GithubWorkflowRunEnd(stringValue(run["status"]), stringValue(run["updated_at"])),
 	}
 	if observation.SHA == "" || observation.SuiteID == "" || observation.Event == "" {
 		return nil
@@ -766,16 +826,23 @@ func GithubIsBotSender(body map[string]any) bool {
 }
 
 func githubRepo(body map[string]any) (string, string) {
-	owner, repo, _ := strings.Cut(nestedString(body, "repository", "full_name"), "/")
-	if owner == "" || repo == "" {
-		owner = nestedString(body, "repository", "owner", "login")
-		repo = nestedString(body, "repository", "name")
-	}
+	owner, repo := githubRepoNamed(body)
 	if owner == "" {
 		owner = "unknown"
 	}
 	if repo == "" {
 		repo = "unknown"
+	}
+	return owner, repo
+}
+
+// githubRepoNamed is the owner and name of the repository a delivery's body holds, each empty where
+// the body names none.
+func githubRepoNamed(body map[string]any) (string, string) {
+	owner, repo, _ := strings.Cut(nestedString(body, "repository", "full_name"), "/")
+	if owner == "" || repo == "" {
+		owner = nestedString(body, "repository", "owner", "login")
+		repo = nestedString(body, "repository", "name")
 	}
 	return owner, repo
 }
@@ -1372,13 +1439,6 @@ func githubPayload(event string, body map[string]any) string {
 		}
 		markLegionFooter(data, reviewBody)
 		addCappedBody(data, reviewBody, maxEnvelopeBodyRunes)
-	case "repository_ruleset":
-		if nestedString(body, "repository_ruleset", "target") != "branch" {
-			return ""
-		}
-		data = map[string]string{"kind": "policy", "repo": repo, "action": action,
-			"ruleset_id":         nestedNumberString(body, "repository_ruleset", "id"),
-			"ruleset_updated_at": nestedString(body, "repository_ruleset", "updated_at")}
 	case "status":
 		sha, name, state := stringValue(body["sha"]), stringValue(body["context"]), stringValue(body["state"])
 		if sha == "" || name == "" || state == "" {
@@ -1509,6 +1569,7 @@ func githubPayload(event string, body map[string]any) string {
 			"run_started_at": nestedString(body, "workflow_run", "run_started_at"),
 			"updated_at":     nestedString(body, "workflow_run", "updated_at"),
 			"url":            nestedString(body, "workflow_run", "html_url"),
+			"display_title":  nestedString(body, "workflow_run", "display_title"),
 		}
 	case "check_run":
 		runID, jobID, ok := githubActionsJob(event, body)
@@ -1980,6 +2041,8 @@ func payloadStrings(data map[string]string) map[string]string {
 			limit = maxEnvelopeBodyRunes
 		case "body_inputs":
 			limit = maxEnvelopeInputsRunes
+		case "display_title":
+			limit = maxEnvelopeDisplayTitleRunes
 		}
 		data[key] = truncateWithEllipsis(value, limit)
 	}
@@ -2075,6 +2138,8 @@ const maxEnvelopeTextRunes = 2048
 const maxEnvelopeBodyRunes = 48 << 10
 
 const maxEnvelopeInputsRunes = maxEnvelopeBodyRunes
+
+const maxEnvelopeDisplayTitleRunes = 256
 
 func capBody(s string, maxRunes int) (string, bool) {
 	runes := []rune(s)

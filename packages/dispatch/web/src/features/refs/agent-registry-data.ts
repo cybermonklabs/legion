@@ -11,6 +11,7 @@ export type AgentRow = Pick<
   AgentStateRow,
   | "capabilities"
   | "dir"
+  | "from_record"
   | "host"
   | "machine_id"
   | "machine_label"

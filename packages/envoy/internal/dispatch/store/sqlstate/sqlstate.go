@@ -15,6 +15,17 @@ import (
 // TransactionTimeout is transaction_timeout's SQLSTATE, for which pgerrcode has no name.
 const TransactionTimeout = "25P04"
 
+// The SQLSTATEs with which the trigger of migration 20261208055908 refuses the registration of a
+// process of a build that does not check the Legion fence (one that registered no row in
+// server_process_fence_protocols at 1), in the class LF, which none of PostgreSQL's takes:
+// FenceActivationIsolation for one at an isolation level other than read committed, whatever the
+// fences, and FenceActivationBesideAFence for one while any fence stands, its message naming the
+// first fence by project.
+const (
+	FenceActivationIsolation    = "LF001"
+	FenceActivationBesideAFence = "LF002"
+)
+
 type State struct {
 	code string
 	err  *pgconn.PgError
@@ -34,6 +45,10 @@ func (s State) PgError() *pgconn.PgError { return s.err }
 
 func (s State) Is(codes ...string) bool { return s.code != "" && slices.Contains(codes, s.code) }
 
+func (s State) CardinalityViolation() bool {
+	return pgerrcode.IsCardinalityViolation(s.code) || strings.HasPrefix(s.code, pgerrcode.CardinalityViolation[:2])
+}
+
 func (s State) DataException() bool {
 	return pgerrcode.IsDataException(s.code) || strings.HasPrefix(s.code, pgerrcode.DataException[:2])
 }
@@ -44,6 +59,10 @@ func (s State) IntegrityConstraintViolation() bool {
 
 func (s State) TransactionRollback() bool {
 	return pgerrcode.IsTransactionRollback(s.code) || strings.HasPrefix(s.code, pgerrcode.TransactionRollback[:2])
+}
+
+func (s State) ProgramLimitExceeded() bool {
+	return pgerrcode.IsProgramLimitExceeded(s.code) || strings.HasPrefix(s.code, pgerrcode.ProgramLimitExceeded[:2])
 }
 
 func (s State) ObjectNotInPrerequisiteState() bool {
@@ -70,8 +89,8 @@ func (s State) SyntaxErrorOrAccessRuleViolation() bool {
 	return pgerrcode.IsSyntaxErrororAccessRuleViolation(s.code) || strings.HasPrefix(s.code, pgerrcode.SyntaxErrorOrAccessRuleViolation[:2])
 }
 
-func (s State) ProgramLimitExceeded() bool {
-	return pgerrcode.IsProgramLimitExceeded(s.code) || strings.HasPrefix(s.code, pgerrcode.ProgramLimitExceeded[:2])
+func (s State) PLpgSQLError() bool {
+	return pgerrcode.IsPLpgSQLError(s.code) || strings.HasPrefix(s.code, pgerrcode.PLpgSQLError[:2])
 }
 
 type Cancellation int

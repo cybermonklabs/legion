@@ -65,7 +65,7 @@ func TakenFrameDedupeKey(key, source string, seq uint64) string {
 	if strings.HasPrefix(key, PublishDedupePrefix) {
 		prefix = PublishDedupePrefix
 		if source == "dispatch" {
-			prefix += "takeover."
+			prefix = DispatchTakeoverKeyPrefix
 		}
 	}
 	return prefix + hex.EncodeToString(sum[:16])
@@ -211,7 +211,7 @@ func (c *Client) envelopeHeader(subject string, item contracts.Envelope, logical
 			header.Set(keptIdentityHeader, value)
 		}
 	}
-	physical := c.storageID("envelope", logical)
+	physical := c.storageID(messageStorageKind, logical)
 	if native.LaneMessageIDAllowed(subject, logical) {
 		physical = physicalMessageID(logical)
 	}

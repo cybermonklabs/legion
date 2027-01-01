@@ -277,3 +277,28 @@ func TestMailProjectPersistenceEndsWithItsLookup(t *testing.T) {
 		t.Errorf("the kept answer's write saw %v after its lookup ended, want context.Canceled", keeper.seen)
 	}
 }
+
+// timedCounts keeps how long the last read of the counts of losses could take.
+type timedCounts struct {
+	projectaccess.Keeper
+	left time.Duration
+}
+
+func (k *timedCounts) AccessCounts(ctx context.Context, names []accesscount.Name) (accesscount.Counts, error) {
+	if until, limited := ctx.Deadline(); limited {
+		k.left = time.Until(until)
+	}
+	return k.Keeper.AccessCounts(ctx, names)
+}
+
+func TestALiveMailAnswerReadsTheCountsWithinItsOwnTime(t *testing.T) {
+	t.Parallel()
+	keeper := &timedCounts{Keeper: storetest.Open(t)}
+	r := keepingClientOf(projectaccesstest.NewServer(t, keptProjects(), keptKinds()), keeper)
+	if answer, asked, err := projectaccess.LiveMailAccess(t.Context(), r.client, "PRIV", keptAda); err != nil || !asked || !answer.Visible {
+		t.Fatalf("LiveMailAccess(PRIV, ada) = %+v, asked %t, %v; want the yes of Dispatch", answer, asked, err)
+	}
+	if keeper.left <= 0 || keeper.left > projectaccess.MailAnswerWait {
+		t.Errorf("the read of the counts had %s; want a limit within the %s of the whole answer", keeper.left, projectaccess.MailAnswerWait)
+	}
+}

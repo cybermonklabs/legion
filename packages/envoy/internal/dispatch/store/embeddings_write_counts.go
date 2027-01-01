@@ -21,7 +21,7 @@ const EmbeddingsWriteCountsRetention = 35 * 24 * time.Hour
 
 // EmbeddingsWriteCountsSweepLimit is the most rows one pass of the sweep consumes in its fold, and
 // the most it deletes past retention. The triggers append at most one row for each class a write
-// statement wrote, so a pass a minute (api.MaintenanceSweepInterval) folds up to 10,000 of the rows
+// statement wrote, so a pass a minute (usecases.MaintenanceSweepInterval) folds up to 10,000 of the rows
 // they append each minute, and drains a backlog left while no pass ran.
 const EmbeddingsWriteCountsSweepLimit = 10000
 
@@ -126,16 +126,17 @@ func SweepEmbeddingsWriteCounts(ctx context.Context, pool *Pool, limit int) (rol
 	return rolled, expired, nil
 }
 
-// foldWriteCountsSettings keeps the fold's prefix on the index on at, whatever the statistics say:
-// with no statistics yet, or ones taken before a backlog, the planner would read every eligible row
-// and sort them for the prefix instead (a bitmap or sequential scan and a top-N sort), and a pass
-// would then grow with the backlog. Each is set local, so it ends with the fold's transaction.
-const foldWriteCountsSettings = `set local enable_seqscan = off; set local enable_bitmapscan = off`
+// PlanByKey keeps a statement that takes its rows by key from reading a whole table. PostgreSQL keeps
+// one plan of a statement for each connection, and a plan made while a table was empty reads all of
+// it, however large it grows, until the table is analyzed.
+const PlanByKey = `set local enable_seqscan = off; set local enable_bitmapscan = off`
 
-// foldWriteCounts runs rollUpWriteCounts for a pass that consumes at most limit rows in tx, under
-// foldWriteCountsSettings, and answers how many rows it consumed.
+// foldWriteCounts runs rollUpWriteCounts for a pass that consumes at most limit rows in tx, and
+// answers how many rows it consumed. PlanByKey keeps the fold's prefix on the index on at: with no
+// statistics yet, or ones taken before a backlog, the planner would read every eligible row and
+// sort them for the prefix instead, and a pass would then grow with the backlog.
 func foldWriteCounts(ctx context.Context, tx pgx.Tx, limit int) (int64, error) {
-	if _, err := tx.Exec(ctx, foldWriteCountsSettings); err != nil {
+	if _, err := tx.Exec(ctx, PlanByKey); err != nil {
 		return 0, fmt.Errorf("set the fold's planner settings: %w", err)
 	}
 	var rolled int64

@@ -1,0 +1,14 @@
+# nats-loss-late-no-such-project-ends-a-newer-yes: an answer that there is no such project ends the yes of a later question, so the person is shut out for as long as Dispatch is away.
+# package: ./internal/cipher/projectaccess/
+# must fail: TestALateNoSuchProjectShutsNobodyOutPastItsLife
+--- a/packages/envoy/internal/cipher/store/project_standing.go
++++ b/packages/envoy/internal/cipher/store/project_standing.go
+@@ -20,7 +20,7 @@
+ // endOlderAnswersSQL locks the people's answers in the order in which a loss of the project locks them
+ // (oauthstore's hideLostProjects), so that the two never wait for each other.
+ const endOlderAnswersSQL = `with older as materialized (select person from project_standing
+-		where project = $1 and person <> '' and asked_at < $2 order by person for update)
++		where project = $1 and person <> '' and asked_at < $2::timestamptz + interval '1 minute' order by person for update)
+ 	delete from project_standing kept using older where kept.project = $1 and kept.person = older.person`
+ 
+ // keepThatItExistsSQL keeps that a project exists, and whether it is public, in the row that also answers a

@@ -821,6 +821,8 @@ function createLink(): SessionLink {
         return { armed: isInteractive && writer.withdraw(request.args) }
       case "session.withdraw-cancel":
         return await writer.cancelWithdrawal(request.args.token)
+      case "session.take-back":
+        return { end: writer.takeBack(request.args) }
       case "composer.prepare":
         return await prepareComposer(engine, request.args)
       case "composer.ready": {
@@ -1148,7 +1150,13 @@ function createLink(): SessionLink {
     }
     if (claim !== undefined && token !== undefined) {
       const submitted = wasSubmitted(arrived)
-      const answer = await attribute({ token, uuid: e.uuid, door, submitted, phase: "before-next" })
+      const answer = await writer.attributeLine(claim, {
+        token,
+        uuid: e.uuid,
+        door,
+        submitted,
+        phase: "before-next",
+      })
       if (!answer.saved || (armed !== undefined && isOver(armed))) {
         writer.rowRefused(claim, "unsaved")
         if (armed !== undefined) refuseSend(armed)

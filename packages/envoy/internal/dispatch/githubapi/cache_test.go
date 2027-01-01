@@ -37,7 +37,7 @@ func TestProxyCacheSharesIdenticalReads(t *testing.T) {
 // GitHub answer, by closing release, only once every reader waits in the cache for the shared
 // answer: none can then be answered from an entry another reader's read left, so the upstream
 // count shows whether they shared one read. It warms the repository's token first, so that a
-// reader's first wait on its context is the cache's (joinedCacheContext).
+// reader's first wait on its context is the cache's: proxyREST's warm RepositoryToken never reads Done.
 func readTogether(t *testing.T, client *githubapp.Client, cache *responseCache, path string, readers int, release chan struct{}) []*httptest.ResponseRecorder {
 	t.Helper()
 	var once sync.Once
@@ -52,14 +52,15 @@ func readTogether(t *testing.T, client *githubapp.Client, cache *responseCache, 
 	var done sync.WaitGroup
 	for i := range responses {
 		responses[i] = httptest.NewRecorder()
-		waiter := &joinedCacheContext{Context: context.Background(), joined: make(chan struct{})}
+		joined := make(chan struct{})
+		waiter := testwait.WaitedOn(context.Background(), func() { close(joined) })
 		done.Add(1)
 		go func() {
 			defer done.Done()
 			request := httptest.NewRequest(http.MethodGet, Prefix+path, nil)
 			proxyREST(responses[i], request.WithContext(githubrate.WithCaller(waiter, GitHubProxyCaller)), client, nil, nil, cache)
 		}()
-		testwait.Receive(t, fmt.Sprintf("reader %d to wait in the cache for the shared answer", i), waiter.joined)
+		testwait.Receive(t, fmt.Sprintf("reader %d to wait in the cache for the shared answer", i), joined)
 	}
 	free()
 	done.Wait()
@@ -574,13 +575,14 @@ func TestProxyCacheLetsACancelledWaiterLeave(t *testing.T) {
 	cache.pending[key] = &pendingResponse{done: make(chan struct{})}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	waiter := &joinedCacheContext{Context: ctx, joined: make(chan struct{})}
+	joined := make(chan struct{})
+	waiter := testwait.WaitedOn(ctx, func() { close(joined) })
 	done := make(chan error, 1)
 	go func() {
 		_, err := cache.read(waiter, key, nil, nil)
 		done <- err
 	}()
-	testwait.Receive(t, "the caller to join the shared read", waiter.joined)
+	testwait.Receive(t, "the caller to join the shared read", joined)
 	cancel()
 	if err := testwait.Receive(t, "the cancelled waiter to stop waiting", done); err != context.Canceled {
 		t.Fatalf("cancelled waiter: %v, want context.Canceled", err)
@@ -601,19 +603,6 @@ func TestProxyCacheDoesNotKeepMalformedWorkflowAnswers(t *testing.T) {
 	if len(fake.seen()) != 2 || len(cache.entries) != 0 {
 		t.Fatalf("failed reads: %d upstream calls, %d cached answers; want 2 and 0", len(fake.seen()), len(cache.entries))
 	}
-}
-
-// The first Done call marks a caller that waits in the cache's select: proxyREST's warm
-// RepositoryToken never calls it, so a test can act once the caller has joined a shared read.
-type joinedCacheContext struct {
-	context.Context
-	joined chan struct{}
-	once   sync.Once
-}
-
-func (c *joinedCacheContext) Done() <-chan struct{} {
-	c.once.Do(func() { close(c.joined) })
-	return c.Context.Done()
 }
 
 func TestProxyCacheDoesNotShareCallerCancellation(t *testing.T) {
@@ -642,14 +631,15 @@ func TestProxyCacheDoesNotShareCallerCancellation(t *testing.T) {
 		leaderDone <- response
 	}()
 	testwait.Receive(t, "the first caller to reach GitHub", entered)
-	waiter := &joinedCacheContext{Context: context.Background(), joined: make(chan struct{})}
+	joined := make(chan struct{})
+	waiter := testwait.WaitedOn(context.Background(), func() { close(joined) })
 	waiterDone := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		response := httptest.NewRecorder()
 		proxyREST(response, httptest.NewRequest(http.MethodGet, path, nil).WithContext(waiter), client, nil, nil, cache)
 		waiterDone <- response
 	}()
-	testwait.Receive(t, "the second caller to join the shared read", waiter.joined)
+	testwait.Receive(t, "the second caller to join the shared read", joined)
 	cancel()
 	testwait.Receive(t, "the cancelled first caller to stop waiting for GitHub", leaderDone)
 	release <- struct{}{}

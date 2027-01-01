@@ -90,6 +90,8 @@ go_test(
         "failed_target_records_test.go",
         "failed_targets_symlink_test.go",
         "failed_targets_test.go",
+        "github_request_cost_test.go",
+        "github_request_test.go",
         "github_stack_codeowners_test.go",
         "github_stack_standin_test.go",
         "github_stack_test.go",
@@ -128,21 +130,28 @@ go_test(
     ],
     data = glob(["testdata/**"]) + [
         "job-minutes.sh",
+        ":merge-bot-check",
         "//:.github/workflows/ci.yaml",
         "//packages/contracts:api_documents",
     ],
     embed = [":merge-bot-check_lib"],
+    env = {
+        "MERGE_BOT_CHECK_TEST_RUNFILE": "$(rlocationpath :merge-bot-check)",
+    },  # keep
     tools = [
         "git",
         "jq",
+        "tar",
     ],  # keep
     deps = [
         "//packages/envoy/checknames",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/cmd/merge-bot-check/internal/evidence",
+        "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/mergebot",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub",
+        "//packages/envoy/internal/dispatch/mergebot/partcommandtest",
         "//packages/envoy/internal/dispatch/mergebot/runner",
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/testexec",

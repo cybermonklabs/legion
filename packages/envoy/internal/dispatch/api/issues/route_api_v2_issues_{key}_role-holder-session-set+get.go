@@ -5,12 +5,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/issues/{key}/role-holder-session-set", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodGet, Pattern: "/issues/{key}/role-holder-session-set", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Read:  core.ReadNoHistory,
 		Description: "The session that holds each role of this issue by session, as the Legion daemon last " +
 			"published it: " + issueRoleHoldersText + ", two sessions of one role among them, each {role, session, " +
@@ -18,9 +21,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"/api/v2/issues/{key}/role-holder-set and GET /api/v1/issues/{key}/role-holders. A closed issue's read " +
 			"too. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
 		Handler:  (&Server{Server: s}).getIssueRoleHolderSessionSet,
-		Resource: "role-holder-session-set", Kind: core.KindSingletonForAPI,
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.IssueRoleHolderSet{}},
-		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, core.IssueMissingRefusal},
-		RefusalForm: core.RefusalProblem,
+		Resource: "role-holder-session-set", Kind: routing.KindSingleton,
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: legionkit.IssueRoleHolderSet{}},
+		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal},
+		RefusalForm: routing.RefusalProblem,
 	}
 })

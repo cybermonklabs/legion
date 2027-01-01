@@ -14,9 +14,9 @@ import {
   type RowWindow,
   useBoxWindow,
   usePageWindow,
-  WINDOW_OVERSCAN,
   WindowSlotContext,
 } from "../../components/list/ListFrame";
+import { WINDOW_OVERSCAN } from "../../components/list/overscan";
 import { whereTheReaderIs } from "../doc/readers-place";
 import { ROW_ATTRIBUTE } from "./inbox-row";
 import { type InboxListRow, rowId } from "./list-row";

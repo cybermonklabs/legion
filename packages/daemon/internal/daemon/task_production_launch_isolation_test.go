@@ -63,7 +63,7 @@ func testNativeProductionLaunch(t *testing.T, cut string, joined, forReports boo
 		t.Fatal(err)
 	}
 	r.sup.deps.Specs = specs{stateDir: stateDir, project: r.project, prompts: composer, models: []string{model}}
-	life, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
+	_, err = st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,7 @@ func testNativeProductionLaunch(t *testing.T, cut string, joined, forReports boo
 		t.Fatal(err)
 	}
 	prior, _, err := createPinnedForTest(t, r.sup, ctx, supervise.Claim{Token: reviewer, Project: r.project,
-		Issue: custodyTestIssue, Tree: custodyTestIssue, TreeEpoch: life.Epoch, Role: claim.RoleReviewer,
+		Issue: custodyTestIssue, Tree: custodyTestIssue, Role: claim.RoleReviewer,
 		State: supervise.StateQueued})
 	if err != nil {
 		t.Fatal(err)

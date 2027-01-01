@@ -7,6 +7,7 @@ The scratch Legion deployment a stage proof on tmux runs its daemon in, which [`
 drop_role_environment
 ```
 
+Sourcing it sources [`lib/airlock.sh`](./airlock.md#libairlocksh), the daemon's airlock run and the guard on its grant.
 Its other functions call [`lib/rig.sh`](./rig.md#librigsh), `lib/dispatch-identity.sh`, [`lib/dispatch-broker.sh`](./dispatch-broker.md#libdispatch-brokersh), [`lib/workflow.sh`](./workflow.md#libworkflowsh) and `lib/nats-server.sh`, which the proof sources before it calls them.
 A proof keeps its own `legion.yaml` (`write_legion_config`) and its own `agent_descendant`, the pane's agent the watcher reads, where its agents differ: the Claude Code proof puts its implementer on Claude Code, while [`multi-task-release.sh`](../multi-task-release.md#multi-task-releasesh), whose every agent is an Oh My Pi pane, uses those of [`lib/tmux-proof.sh`](./tmux-proof.md#libtmux-proofsh).
 
@@ -49,12 +50,10 @@ Each item below names a function, then what it does.
   the Envoy listener, whose machine id is `deployment_tag` and the shell's pid, and the scratch Dispatch, each on a port the kernel chose and held until it serves, on `rig_path`, so neither finds the proof human's `gh`;
   each `VAR=VALUE` is a setting of the run's own added to Dispatch's environment, as the multi-task proof lists its project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`
 
-- `start_daemon [VAR=VALUE…]`, `airlock_grant_end`
+- `start_daemon [VAR=VALUE…]`
 
   the Go daemon built at `$work/legion`, under the proof's `legion.yaml`, on a port held until it serves, each `VAR=VALUE` a setting of the proof's own added to its environment, as the Claude Code proof adds its Claude Code launch;
-  on the proxy route it runs inside one `agent-secrets GITHUB_WRITE --target <repo>` run, whose proxy every GitHub call of the daemon's and its panes' goes through, and that run writes its grant to `$work/airlock-grant`, from the directory agent-secrets names the run's certificate bundle for (`<grant id>.<hash>`);
-  the broker hands a run the session's live grant of the same profile, target and lifetime, with that grant's own end, so the run asks one of eight lifetimes from 21592 to 21599 seconds by the hour it starts in (hours since the epoch, modulo 8), and the grant it holds was made that hour, with at least 4 h 59 min left;
-  `airlock_grant_end` prints that grant's end from the session's live grants (`agent-secrets self --json`), or fails naming why, and the multi-task proof's airlock guard ends its daemon and panes before it
+  on the proxy route it runs inside the daemon's airlock run ([`airlock_daemon_run`](./airlock.md#libairlocksh)), whose proxy every GitHub call of the daemon's and its panes' goes through, and the multi-task proof reads that run's grant end (`airlock_grant_end`) and guards it (`airlock_guard`)
 
 - `claim_session_file`, `claim_session_text`, `workspace_jj`
 

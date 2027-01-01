@@ -321,8 +321,8 @@ func TestACommandWhoseNamespaceIsNotHeldIsNotForgotten(t *testing.T) {
 	if err := r.m.beginScope(1); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.m.Run(t.Context(), roleCommand{Generation: 1, Argv: leaves(file)}); !errors.Is(err, syscall.EMFILE) {
-		t.Errorf("the command ended with %v, want that its namespace was not held", err)
+	if err := r.m.Run(t.Context(), roleCommand{Generation: 1, Argv: leaves(file)}); !errors.Is(err, syscall.EMFILE) || !errors.Is(err, errCommandLeft) {
+		t.Errorf("the command ended with %v, want that its namespace was not held and that it is left", err)
 	}
 	stopped, next := r.stop(1), r.start(2, "/bin/sleep", "600")
 	if alive := job.alive(); alive == "yes" && (stopped.OK || next.OK) {

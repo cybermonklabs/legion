@@ -26,6 +26,7 @@ exports_files(
     visibility = [
         "//packages/daemon:__subpackages__",
         "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/infra/serversbuild:__pkg__",
         "//packages/envoy/internal/dispatch:__subpackages__",
     ],
 )
@@ -167,6 +168,7 @@ exports_files(
     visibility = [
         "//packages/envoy/internal/dispatch/store/cmd/baseline:__pkg__",
         "//packages/envoy/scripts:__pkg__",
+        "//scripts:__pkg__",
     ],
 )
 

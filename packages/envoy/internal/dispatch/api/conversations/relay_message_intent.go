@@ -12,16 +12,19 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
 type MessageRelay struct {
-	S       *apiMoveCore.Server  `json:"-" dispatch:"private"`
+	S       *core.Server         `json:"-" dispatch:"private"`
 	Intent  model.DeliveryIntent `json:"-" dispatch:"private"`
 	Message model.Message        `json:"-" dispatch:"private"`
 	read    model.MessageDelivery
@@ -35,7 +38,7 @@ type MessageRelay struct {
 }
 
 func (m *MessageRelay) load(ctx context.Context) (bool, error) {
-	message, err := m.S.LoadMessage(ctx, m.S.Deps.Store.Pool, "", m.Intent.PostID)
+	message, err := conversationkit.Of(m.S).LoadMessage(ctx, m.S.Deps.Store.Pool, "", m.Intent.PostID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -61,16 +64,22 @@ func (m *MessageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 
 	var deleted, connectedOnly, anyPrivate bool
 	var heldUntil *time.Time
-	attempt, err := core.ScanMessageDelivery(tx.QueryRow(ctx, `
-		select `+core.MessageDeliveryColumns+`,
+	var protected access.ProtectedProjects
+	attempt, err := conversationkit.ScanMessageDelivery(tx.QueryRow(ctx, `
+		with `+access.HiddenProjectsCTE+`
+		select `+conversationkit.MessageDeliveryColumns+`,
 		       d.urgency, `+model.ConnectedOnlySQL+`,
 		       coalesce((select m.deleted_at is not null from messages m where m.id = d.message_id), true),
 		       d.claimed_at + `+model.DeliveryClaimLapseInterval+`,
-		       `+access.AnyPrivateProjectSQL+`
+		       `+access.AnyPrivateProjectSQL+`, protected.keys, protected.undecided
 		from message_deliveries d
+		cross join lateral (
+			select `+access.ProtectedProjectsSQL("m.project_key", "m.owner", "m.target_project_keys", "m.copied_project_keys")+`
+			from messages m where m.id = d.message_id
+		) protected (keys, undecided)
 		where d.message_id = $1 and d.attempt = $2
-		for update
-	`, intent.PostID, intent.Attempt), &m.urgency, &connectedOnly, &deleted, &heldUntil, &anyPrivate)
+		for update of d
+	`, intent.PostID, intent.Attempt), &m.urgency, &connectedOnly, &deleted, &heldUntil, &anyPrivate, &protected.Keys, &protected.Undecided)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return relayAttemptState{missing: true}, nil
 	}
@@ -88,10 +97,13 @@ func (m *MessageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 
 	var renewed time.Time
 	var firstTried *time.Time
+	var lastError, holderAtSend *string
+	var holderEpochAtSend *int64
 	if err := tx.QueryRow(ctx, intentClaimMirrorSQL("message_deliveries", "",
 		`message_id = $1 and attempt = $2 and state = 'pending'
 			  and `+intentClaimHeldHere("$3"), "claimed_at", "$3"),
-		intent.PostID, intent.Attempt, intent.ID).Scan(&renewed, &firstTried); err != nil {
+		intent.PostID, intent.Attempt, intent.ID,
+	).Scan(&renewed, &firstTried, &lastError, &holderAtSend, &holderEpochAtSend); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			if heldUntil == nil {
 				return relayAttemptState{}, errors.New("held message attempt has no claim time")
@@ -105,8 +117,9 @@ func (m *MessageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	}
 
 	state := relayAttemptState{
-		claim: AttemptClaim{attempt: attempt.Attempt, claimedAt: renewed}, firstTried: firstTried,
-		connectedOnly: connectedOnly || isSessionSwitch(m.Message, attempt.Delivery), anyPrivate: anyPrivate,
+		claim: AttemptClaim{attempt: attempt.Attempt, claimedAt: renewed}, firstTried: firstTried, lastError: lastError,
+		holderAtSend: holderAtSend, holderEpochAtSend: holderEpochAtSend,
+		connectedOnly: connectedOnly || isSessionSwitch(m.Message, attempt.Delivery), anyPrivate: anyPrivate, protected: protected,
 	}
 	if deleted {
 		state.refuseReason = deletedPostDeliveryError
@@ -115,7 +128,7 @@ func (m *MessageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 }
 
 func (m *MessageRelay) resolve(ctx context.Context) ResolvedMention {
-	route := core.MessageTarget(m.Message.Target)
+	route := conversationkit.MessageTarget(m.Message.Target)
 	if m.read.SessionID != "" {
 		route = "session:" + m.read.SessionID
 	}
@@ -123,8 +136,8 @@ func (m *MessageRelay) resolve(ctx context.Context) ResolvedMention {
 }
 
 func (m *MessageRelay) prepare(ctx context.Context, state relayAttemptState) (resolvedDelivery, *RelaySettle, error) {
-	checked := strings.HasPrefix(m.Intent.DedupeID, core.TaskFixFindingIntentPrefix)
-	m.throughRoleService = (&Server{Server: m.S}).throughRoleService(core.MessageTarget(m.Message.Target), checked)
+	checked := strings.HasPrefix(m.Intent.DedupeID, legionkit.TaskFixFindingIntentPrefix)
+	m.throughRoleService = (&Server{Server: m.S}).throughRoleService(conversationkit.MessageTarget(m.Message.Target), checked)
 	if m.throughRoleService && !state.mayHaveArrived(m.Intent) {
 		m.read.SessionID = ""
 	}
@@ -138,7 +151,7 @@ func (m *MessageRelay) prepare(ctx context.Context, state relayAttemptState) (re
 		return resolvedDelivery{}, nil, err
 	}
 	if stands {
-		failure := replacedInAnotherModeText(state.firstTried == nil)
+		failure := sessionanswers.MessageReplacedError(state.firstTried == nil)
 		return resolvedDelivery{}, &RelaySettle{
 			claim: state.claim, intentState: model.IntentRefused, attemptState: model.DeliveryStateFailed,
 			failure: &failure, updateAttempt: true,
@@ -154,7 +167,7 @@ func (m *MessageRelay) prepare(ctx context.Context, state relayAttemptState) (re
 			claim: state.claim, intentState: model.IntentFailed, attemptState: model.DeliveryStateFailed, updateAttempt: true,
 		}, nil
 	}
-	pending.anyPrivate = state.anyPrivate
+	pending.anyPrivate, pending.protected = state.anyPrivate, state.protected
 	m.Message, m.pending = pending.message, pending
 	target := pending.resolved
 	if m.throughRoleService {
@@ -163,17 +176,17 @@ func (m *MessageRelay) prepare(ctx context.Context, state relayAttemptState) (re
 	var directSend *listenerwire.DirectSend
 	if !state.connectedOnly && m.Message.IssueKey == nil && m.Message.BroadcastID == nil &&
 		m.Message.Author.Kind == "user" && m.Message.Author.Act == nil &&
-		strings.HasPrefix(core.MessageTarget(m.Message.Target), "session:") &&
+		strings.HasPrefix(conversationkit.MessageTarget(m.Message.Target), "session:") &&
 		(pending.resolved.Delivery == "steer" || pending.resolved.Delivery == "aside") {
 		directSend = &listenerwire.DirectSend{MessageID: m.Message.ID, Attempt: pending.attempt}
 	}
 	return resolvedDelivery{
-		project: pending.project, target: target, route: core.MessageTarget(m.Message.Target),
+		project: pending.project, target: target, route: conversationkit.MessageTarget(m.Message.Target),
 		post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: m.Message.ID},
 		body: m.Message.Body, idempotencyKey: m.Intent.DedupeID, urgency: pending.urgency,
 		wanted: contracts.ExpectsReplyOptional, frame: pending.frame, connectedOnly: state.connectedOnly,
 		directSend: directSend, throughRoleService: m.throughRoleService,
-		anyPrivate: state.anyPrivate,
+		anyPrivate: state.anyPrivate, protected: state.protected,
 	}, nil, nil
 }
 
@@ -181,7 +194,7 @@ var errStaleFixFinding = errors.New("the recorded session no longer holds the ac
 
 func (m *MessageRelay) checkFixFinding(ctx context.Context, target ResolvedMention) error {
 	key := m.Intent.DedupeID
-	finding, isFinding := strings.CutPrefix(key, core.TaskFixFindingIntentPrefix)
+	finding, isFinding := strings.CutPrefix(key, legionkit.TaskFixFindingIntentPrefix)
 	if !isFinding {
 		return nil
 	}
@@ -193,12 +206,12 @@ func (m *MessageRelay) checkFixFinding(ctx context.Context, target ResolvedMenti
 	}
 	var assigned bool
 	err := m.S.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
-		workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, *m.Message.IssueKey)
+		workflow, err := workflowstore.ReadTaskWorkflow(m.S.Deps.WorkflowContext(ctx), tx, *m.Message.IssueKey)
 		if err != nil || !workflow.Open {
 			return err
 		}
 		for _, fix := range workflow.ActiveCIFixTargets(fields[0], fields[1]) {
-			if fix.LatestLaunch().Session == session && core.TaskFixFindingIntentKey(fields[0], fields[1], fix) == key {
+			if fix.LatestLaunch().Session == session && legionkit.TaskFixFindingIntentKey(fields[0], fields[1], fix) == key {
 				assigned = true
 				break
 			}
@@ -288,7 +301,7 @@ func (m *MessageRelay) settleRow(ctx context.Context, tx pgx.Tx, in RelaySettle)
 	if answered {
 		sessionID = in.answered.sessionID
 	}
-	row, err := core.ScanMessageDelivery(tx.QueryRow(ctx, `
+	row, err := conversationkit.ScanMessageDelivery(tx.QueryRow(ctx, `
 		update message_deliveries d
 		set envelope_id = $4, state = $5, error = $6, duplicate = $7,
 		    session_id = case when $9::boolean then $10::text else d.session_id end
@@ -310,8 +323,8 @@ func (m *MessageRelay) readRow(ctx context.Context, tx pgx.Tx) (settledAttempt, 
 		return settledAttempt{}, false, err
 	}
 	var mine bool
-	row, err := core.ScanMessageDelivery(tx.QueryRow(ctx, `
-		select `+core.MessageDeliveryColumns+`, `+pendingIntentHoldsClaim("message_deliveries", "$3")+`
+	row, err := conversationkit.ScanMessageDelivery(tx.QueryRow(ctx, `
+		select `+conversationkit.MessageDeliveryColumns+`, `+pendingIntentHoldsClaim("message_deliveries", "$3")+`
 		from message_deliveries
 		where message_id = $1 and attempt = $2
 	`, m.Intent.PostID, m.Intent.Attempt, m.Intent.ID), &mine)
@@ -412,12 +425,15 @@ func renewMessageIntentClaimTx(
 	var sessionID string
 	err = tx.QueryRow(ctx, messageIntentClaimSQL,
 		messageID, pending.attempt, pending.resolved.attemptSessionID, intentID, pending.resolved.namesExactly,
-	).Scan(&claimedAt, &sessionID, nil)
+	).Scan(&claimedAt, &sessionID, nil, nil, nil, nil)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
+	}
+	if sessionID != pending.resolved.attemptSessionID {
+		pending.resolved.holderEpoch = 0
 	}
 	pending.claimedAt, pending.resolved.attemptSessionID = claimedAt, sessionID
 	return true, nil

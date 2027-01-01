@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  Saving a comment, a message or a document no longer searches the database for rows that could have named it before it
+  was stored. Only the messages of a broadcast still pass their projects on to the broadcast when they are saved.
+time: 2026-12-31T09:00:00Z
+custom:
+    Issue: INFRA-10022

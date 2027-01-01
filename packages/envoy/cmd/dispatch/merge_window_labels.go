@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -32,7 +33,7 @@ func newMergeWindowLabels(ctx context.Context, broker *brokertokens.Client, app 
 		return nil, ciGateWithoutBroker(gated)
 	}
 	if len(gated) > 0 {
-		err := askProfile(ctx, broker, apiBase, gated, brokertokens.GITHUB_MERGE_WINDOW_LABEL, true, slog.Default())
+		err := askProfile(ctx, clock.Real(), broker, apiBase, gated, brokertokens.GITHUB_MERGE_WINDOW_LABEL, true, slog.Default())
 		if errors.Is(err, errStartStopped) {
 			return nil, err
 		}

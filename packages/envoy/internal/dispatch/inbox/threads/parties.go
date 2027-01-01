@@ -65,6 +65,6 @@ func PeopleIn(body string, origins text.Origins) []string {
 		return nil
 	}
 	var parties Parties
-	ReadParties(&parties, map[string]struct{}{}, pmdoc.ReadBodyReferences(body, origins))
+	ReadParties(&parties, map[string]struct{}{}, pmdoc.ReadBodyPartyReferences(body, origins))
 	return parties.People
 }

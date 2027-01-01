@@ -386,9 +386,10 @@ In an issue pod, and not in the controller's pod, the guard has two rules more, 
 
 The first ends a role's agent, its Oh My Pi process (`rule=agent`, `endAgent`).
 The agent is the oldest direct child of the role's shim whose executable matches the one the launcher expects for that generation (`resolveAgentExecutable`, `roleAgent`).
-For a marked Oh My Pi installation wrapper, the expected executable is the `omp.real` beside the wrapper where that file is compiled, and otherwise, as where it is a second wrapper script, the compiled `omp.real` beside the entry the start names.
+For a marked Oh My Pi installation wrapper, the expected executable is the `omp.real` beside the wrapper where that file is compiled, or where the launcher, not root and on Linux, may execute that file but not read it.
+Where the launcher reads that file and it is not compiled, as where it is a second wrapper script, the expected executable is the compiled `omp.real` beside the entry the start names, which the launcher must be able to read.
 So a start wrapper that has not run `exec` yet is no agent, and a Claude Code role has none: its shim's child is `legion claude-bridge`, a Legion process.
-Where the entry the start names resolves to no such file, because a file the launcher checks is missing, unreadable or unsafe, or because neither file is compiled, the launcher expects no executable, and that role has no agent either.
+Where the entry the start names resolves to no such file, because a file the launcher checks is missing or unsafe, or is replaced while the launcher checks it in each of three checks in a row (after a replacement, as in an upgrade, it checks again), because the launcher cannot read the entry, cannot read the `omp.real` beside the wrapper and may not take it as execute-only (as root, or where an ACL or a security module refuses the read), or cannot read the `omp.real` beside the entry where it checks that file, or because neither file is compiled, the launcher expects no executable, and that role has no agent either.
 Nothing else is an agent: no helper of Oh My Pi nor its eval kernel, the CodeGraph warm-up, the agent-secrets renewer, a process the launcher holds, the test database, a `role-init`, a shim, or a command that runs the agent's executable.
 The agent stays protected ("What it protects, and why", below): the order of ends never chooses it, and this rule alone ends it.
 Its base is its size in the stay's base scan, the first scan of every process, of any trigger, that started in the stay and finished ("The lines", below), counted as that scan counts a size, its `smaps` with the memfds it holds by a descriptor and no process maps, whatever the `processes` line's floor and cap leave out.
@@ -462,7 +463,9 @@ In each role it protects:
 
 Every other process may be ended: a command the agent ran and what that command started, a helper's name under such a command, which no chain of helpers reaches, what a helper runs that is no helper (`gopls`), a Python kernel, the JavaScript eval kernel wherever it runs and what it starts, a shell that `kubectl exec` started with what it runs, and the CodeGraph warm-up with all it starts.
 The shim starts the warm-up during its agent's session load, and its end ends no session: the next start runs it again or finds the index its last build left.
-The classifier tells it from the agent by its command, the image's `codegraph` script under its shell, or the script's bundled `node` on `codegraph.js` once the script has run `exec` (`codegraphWarmUp`, `packages/daemon/internal/launcher/memoryguard.go`).
+A role that the launcher runs has the warm-up under a `role-init` of its own, as a command of the launcher (`legion worker-shim host warm-codegraph-pod-run`).
+The guard protects that `role-init` and that command, and may end the `codegraph` build below them: the command then records the build as `killed`, and the agent runs on.
+The classifier tells the shim's warm-up from the agent by its command, the image's `codegraph` script under its shell, or the script's bundled `node` on `codegraph.js` once the script has run `exec` (`codegraphWarmUp`, `packages/daemon/internal/launcher/memoryguard.go`).
 It still counts the warm-up, like every direct child of the shim, as a session process.
 
 Each warm-up and its descendants get a set mark, with a separate set for every warm-up, including several under one shim.
