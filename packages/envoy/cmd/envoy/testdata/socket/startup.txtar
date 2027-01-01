@@ -1,0 +1,65 @@
+# c-socket part (3) on each socket kind. A configured socket that fails at startup, or on the
+# read before the write, gives exit 1 and sends nothing, also with ENVOY_TOKEN and OMP_SESSION_ID
+# set: the listener and the broker record nothing. A socket session that is no UUID gives exit 1
+# with INVALID_SOCKET_SESSION, also with a UUID OMP_SESSION_ID set. On the terminal plugin's
+# socket a UUID session with a reply_address of the subagent~ form, no UUID, passes: the write
+# names the alias. A UUID OMP_SESSION_ID that differs from the socket's session is ignored: the
+# write names the socket's session, and the trade names it too.
+env ENVOY_TEST_ANCESTRY=omp
+env ENVOY_TEST_SOCKET_TIMEOUT=2s
+env ENVOY_TOKEN=listener-token
+env OMP_SESSION_ID=0e9d8c7b-6a59-4847-a635-241302f1e0d9
+fake-start listener ENVOY_URL
+fake-route listener POST /v1/messages/send sent.route
+
+# Startup: nothing listens on the socket.
+socket-dead ENVOY_AGENT_SOCKET
+envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file body.txt --json
+! stdout .
+stderr '"code":"not_connected"'
+fake-idle listener
+broker-trades none
+
+# The read before the write: the socket answers the first GET /session, then drops each one.
+fake-start socket ENVOY_AGENT_SOCKET unix
+kind-session session.route 5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f
+fake-route socket GET /session dropped.route
+envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file body.txt --json
+! stdout .
+stderr '"code":"not_connected"'
+fake-idle listener
+broker-trades none
+fake-contacts socket 3 100
+
+# A socket session that is no UUID.
+fake-start bad ENVOY_AGENT_SOCKET unix
+kind-session bad.route not-a-session-id
+fake-route bad GET /session bad.route
+envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file body.txt --json
+! stdout .
+stderr '"code":"INVALID_SOCKET_SESSION"'
+envoy-exit 1 topic follow notifications.team.example
+! stdout .
+stderr '^INVALID_SOCKET_SESSION: '
+fake-count bad POST /subscribe 0
+fake-idle listener
+broker-trades none
+
+# A valid socket session wins over OMP_SESSION_ID; on the terminal socket the alias passes.
+fake-start good ENVOY_AGENT_SOCKET unix
+fake-route good GET /session session.route
+envoy-exit 0 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file body.txt --json
+cmp stdout sent.json
+fake-count listener POST /v1/messages/send 1
+fake-field listener POST /v1/messages/send /source_session 1 '^'${SOURCE}'$'
+fake-field listener POST /v1/messages/send /target_session 1 '^7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0$'
+broker-trades only 5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f
+
+-- body.txt --
+hello
+-- dropped.route --
+[{"body_file":"session.route-1.json"},{"drop":true}]
+-- sent.route --
+[{"body_file":"sent.json"}]
+-- sent.json --
+{"event_id":"e-1","source":"agent","source_event_id":"","topic":"","dedupe_key":"","payload_summary":"","trace_id":"","recipient":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0","state":"connected"}
