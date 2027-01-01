@@ -87,6 +87,7 @@ func endSignInWhileHeld(t *testing.T, w testserver.CommandWitness, held <-chan s
 const (
 	holdIssue   = `select 1 from issues where key = $1 for update`
 	holdComment = `select 1 from comments where id = $1::uuid for update`
+	holdProject = `select 1 from projects where key = $1 for update`
 )
 
 func commentsOn(r *http.Request, _ []byte) (string, string, bool) {
@@ -110,58 +111,165 @@ func approvedRename(t *testing.T, w testserver.CommandWitness) (key, path string
 
 func runIDOf(path string) string { return strings.TrimPrefix(path, apitest.CommandBarRuns+"/") }
 
+// TestAnApprovedCallWhoseSignInEndsWhileItWaitsForALockWritesNothing: an approved row of a route that
+// keeps no issue change of its own checks, at the commit of its write, the plan's approval and the
+// run's grant, whatever approved the plan: a sign-in, the front door's assertion, a personal token
+// or Auto-review. Where the grant ends while the write waits for a lock, the write commits nothing
+// and answers 409 GOING_PLAN_CHANGED, and the call answers GRANT_ENDED with the grant's reason. A
+// row that Auto-review released keeps its issue change in the route's own transaction, which checks
+// the grant there; its write also changes nothing.
 func TestAnApprovedCallWhoseSignInEndsWhileItWaitsForALockWritesNothing(t *testing.T) {
 	t.Parallel()
-	for _, signsOut := range []bool{true, false} {
-		t.Run(fmt.Sprintf("signs out: %t", signsOut), func(t *testing.T) {
-			t.Parallel()
-			const words = "The ferry waits behind the lock."
-			c := startCommandCall(t, words)
-			written := c.W.RecordWrites()
-			held, let := holdWhenSent(t, c.W, commentsOn)
-			type callAnswer struct {
-				answer agentwire.CallAnswer
-				err    error
-			}
-			row := c.Run.Rows[0]
-			request := agentwire.CallRequest{Run: c.Run.ID, LeaseToken: c.Run.LeaseToken,
-				Step: c.Step, Call: 1, Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments}
-			answered := make(chan callAnswer, 1)
-			go func() {
-				answer, err := c.Client.Call(t.Context(), request)
-				answered <- callAnswer{answer, err}
-			}()
-			endSignInWhileHeld(t, c.W, held, let, signsOut)
-			got := testwait.Receive(t, "the call to answer", answered)
-			answer, err := got.answer, got.err
-			made := c.Comments(t, words)
-			landed := apitest.CountRows(t, c.W.Db, `select count(*) from going_plan_landings where run_id = $1::uuid`, c.Id)
-			t.Logf("the call answered %d %s, error %v; its write answered %v; it made %d comments; the run keeps %d landings", answer.Status, answer.Body, err, written(), made, landed)
-			if !signsOut {
-				if made != 1 || landed != 1 {
-					t.Fatalf("control: with the sign-in standing the call made %d comments and the run keeps %d landings, want one of each", made, landed)
+	for _, approver := range []struct {
+		name, reason string
+		approvedAs   func(*testing.T, testserver.CommandWitness, string)
+		end          func(*testing.T, testserver.CommandWitness, string)
+	}{
+		{"sign-in", core.GoingGrantSessionEndedForTest, func(*testing.T, testserver.CommandWitness, string) {}, signOut},
+		{"front door", core.GoingGrantMembershipEndedForTest, approvedBehindTheFrontDoor, endMembership},
+		{"personal token", core.GoingGrantTokenRevokedForTest, approvedByToken, revokeRunToken},
+		{"auto_review", core.GoingGrantSessionEndedForTest, approvedByAutoReview, signOut},
+	} {
+		for _, ends := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, grant ends: %t", approver.name, ends), func(t *testing.T) {
+				t.Parallel()
+				const words = "The ferry waits behind the lock."
+				c := startCommandCall(t, words)
+				approver.approvedAs(t, c.W, c.Id)
+				written := c.W.RecordWrites()
+				held, let := holdWhenSent(t, c.W, commentsOn)
+				type callAnswer struct {
+					answer agentwire.CallAnswer
+					err    error
 				}
-				return
-			}
-			if made != 0 || !slices.Equal(written(), []string{signInEnded}) {
-				t.Fatalf("after the sign-in ended behind the lock the call made %d comments and the write answered %v; want none and %s", made, written(), signInEnded)
-			}
-			requireGrantEnded(t, "after the sign-in ended behind the lock the call", answer, err)
-			again, err := c.Client.Call(t.Context(), request)
-			requireGrantEnded(t, "the same call asked again", again, err)
-			if made, landed := c.Comments(t, words), apitest.CountRows(t, c.W.Db, `select count(*) from going_plan_landings where run_id = $1::uuid`, c.Id); made != 0 || landed != 0 {
-				t.Fatalf("the same call asked again made %d comments and the run keeps %d landings; want none and none", made, landed)
-			}
-		})
+				row := c.Run.Rows[0]
+				request := agentwire.CallRequest{Run: c.Run.ID, LeaseToken: c.Run.LeaseToken,
+					Step: c.Step, Call: 1, Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments}
+				answered := make(chan callAnswer, 1)
+				go func() {
+					answer, err := c.Client.Call(t.Context(), request)
+					answered <- callAnswer{answer, err}
+				}()
+				testwait.Receive(t, "the write to reach its route", held)
+				apitest.AwaitLockWaiters(t, c.W.Db, 1)
+				if ends {
+					approver.end(t, c.W, c.Id)
+				}
+				let()
+				got := testwait.Receive(t, "the call to answer", answered)
+				answer, err := got.answer, got.err
+				made := c.Comments(t, words)
+				landed := apitest.CountRows(t, c.W.Db, `select count(*) from going_plan_landings where run_id = $1::uuid`, c.Id)
+				t.Logf("the call answered %d %s, error %v; its write answered %v; it made %d comments; the run keeps %d landings", answer.Status, answer.Body, err, written(), made, landed)
+				if !ends {
+					if made != 1 || landed != 1 {
+						t.Fatalf("control: with the %s's grant standing the call made %d comments and the run keeps %d landings, want one of each", approver.name, made, landed)
+					}
+					return
+				}
+				if made != 0 || !slices.Equal(written(), []string{signInEnded}) {
+					t.Fatalf("after the %s's grant ended behind the lock the call made %d comments and the write answered %v; want none and %s", approver.name, made, written(), signInEnded)
+				}
+				requireGrantEnded(t, "after the "+approver.name+"'s grant ended behind the lock the call", answer, err, approver.reason)
+				again, err := c.Client.Call(t.Context(), request)
+				requireGrantEnded(t, "the same call asked again", again, err, approver.reason)
+				if made, landed := c.Comments(t, words), apitest.CountRows(t, c.W.Db, `select count(*) from going_plan_landings where run_id = $1::uuid`, c.Id); made != 0 || landed != 0 {
+					t.Fatalf("the same call asked again made %d comments and the run keeps %d landings; want none and none", made, landed)
+				}
+			})
+		}
+	}
+	for _, grant := range []struct {
+		name, reason string
+		byToken      bool
+		end          func(*testing.T, testserver.CommandWitness, string)
+	}{
+		{"sign-in", core.GoingGrantSessionEndedForTest, false, signOut},
+		{"membership", core.GoingGrantMembershipEndedForTest, false, endMembership},
+		{"personal token", core.GoingGrantTokenRevokedForTest, true, revokeRunToken},
+	} {
+		for _, ends := range []bool{true, false} {
+			t.Run(fmt.Sprintf("Auto-review releases a rename, %s ends: %t", grant.name, ends), func(t *testing.T) {
+				t.Parallel()
+				w, _ := testserver.NewAutoReviewWitness(t, map[string]string{"row_0": "yes"})
+				key := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, heldTitle)
+				w.SaveMode(t, w.Alice, goingrun.ModeAutoReview)
+				rename := apitest.AutoReviewRename(t, key, renamedTitle)
+				var r apitest.AutoReviewed
+				if grant.byToken {
+					r = w.ProposeReviewedByToken(t, apitest.MintPersonalToken(t, w.Alice, "", "auto starter", nil).Token, "rename it", rename)
+				} else {
+					r = w.ProposeReviewed(t, "rename it", rename)
+				}
+				if released := r.Released(); !slices.Equal(released, []int{0}) {
+					t.Fatalf("Auto-review released rows %v, want the rename", released)
+				}
+				written := w.RecordWrites()
+				held, let := holdWhenSent(t, w, func(req *http.Request, body []byte) (string, string, bool) {
+					issue, renames := strings.CutPrefix(req.URL.Path, "/api/v2/issues/")
+					return holdIssue, issue, renames && req.Method == http.MethodPatch && bytes.Contains(body, []byte(`"title"`))
+				})
+				row := r.Answer.Run[0]
+				answered := make(chan error, 1)
+				go func() {
+					_, err := r.Client.Call(t.Context(), agentwire.CallRequest{Run: r.Request.Run, LeaseToken: r.Request.LeaseToken,
+						Step: 2, Call: 1, Kind: agentwire.KindRoute, Tool: row.Tool, Arguments: row.Arguments, Row: &row.PlanRow})
+					answered <- err
+				}()
+				testwait.Receive(t, "the write to reach its route", held)
+				apitest.AwaitLockWaiters(t, w.Db, 1)
+				if ends {
+					grant.end(t, w, r.Request.Run)
+				}
+				let()
+				err := testwait.Receive(t, "the call to answer", answered)
+				title := w.IssueTitle(t, key)
+				t.Logf("the call answered error %v; its write answered %v; %s is titled %q", err, written(), key, title)
+				if !ends {
+					if err != nil || title != renamedTitle {
+						t.Fatalf("control: with the %s standing the call answered %v and left %s titled %q; want the rename", grant.name, err, key, title)
+					}
+					return
+				}
+				if answers := written(); title != heldTitle || len(answers) != 1 || strings.HasPrefix(answers[0], "2") {
+					t.Fatalf("after the %s ended behind the lock %s is titled %q and the write answered %v; want %q and one refused write",
+						grant.name, key, title, answers, heldTitle)
+				}
+				requireGrantEnded(t, "after the "+grant.name+" ended behind the lock the call", agentwire.CallAnswer{}, err, grant.reason)
+			})
+		}
 	}
 }
 
-func requireGrantEnded(t *testing.T, what string, answer agentwire.CallAnswer, err error) {
+func approvedBehindTheFrontDoor(t *testing.T, w testserver.CommandWitness, run string) {
+	t.Helper()
+	endNow(t, w, "approve the plan behind the front door", `update going_plans set approver_kind = $2, approver_generation = null, approver_expires_at = null
+		where run_id = $1::uuid`, run, core.GoingGrantIAPForTest)
+	endNow(t, w, "give the run the grant of the front door's assertion", `update going_run_grants set kind = $2, generation = null, expires_at = null, token_id = null
+		where run_id = $1::uuid`, run, core.GoingGrantIAPForTest)
+}
+
+func approvedByToken(t *testing.T, w testserver.CommandWitness, run string) {
+	t.Helper()
+	token := apitest.MintPersonalToken(t, w.Alice, "", "approver", nil)
+	endNow(t, w, "approve the plan by the personal token", `update going_plans set approver_kind = $2, approver_generation = null, approver_expires_at = null
+		where run_id = $1::uuid`, run, core.GoingGrantTokenForTest)
+	endNow(t, w, "give the run the grant of the personal token", `update going_run_grants set kind = $2, generation = null, expires_at = null, token_id = $3::uuid
+		where run_id = $1::uuid`, run, core.GoingGrantTokenForTest, token.ID)
+}
+
+func approvedByAutoReview(t *testing.T, w testserver.CommandWitness, run string) {
+	t.Helper()
+	endNow(t, w, "approve the plan by Auto-review", `update going_plans set approver_kind = $2, approver_generation = null, approver_expires_at = null
+		where run_id = $1::uuid`, run, core.GoingApproverAutoReviewForTest)
+}
+
+func requireGrantEnded(t *testing.T, what string, answer agentwire.CallAnswer, err error, reason string) {
 	t.Helper()
 	var refusal *agentwire.Error
-	if !errors.As(err, &refusal) || refusal.Code != apicode.AgentGrantEnded.FrameName() || refusal.Reason != core.GoingGrantSessionEndedForTest {
+	if !errors.As(err, &refusal) || refusal.Code != apicode.AgentGrantEnded.FrameName() || refusal.Reason != reason {
 		t.Fatalf("%s answered %d %s, error %v; want the refusal %s for %s, which stops the run", what, answer.Status, answer.Body, err,
-			apicode.AgentGrantEnded.FrameName(), core.GoingGrantSessionEndedForTest)
+			apicode.AgentGrantEnded.FrameName(), reason)
 	}
 }
 
@@ -259,53 +367,79 @@ func endNow(t *testing.T, w testserver.CommandWitness, what, statement string, a
 	}
 }
 
-func TestAFiledIssuesRouteWhoseGrantEndsWhileItWaitsForALockWritesNothing(t *testing.T) {
+func createsIssue(r *http.Request, _ []byte) (string, string, bool) {
+	return holdProject, apitest.CommandWitnessProject, r.Method == http.MethodPost && r.URL.Path == "/api/v2/issues"
+}
+
+func routesIssue(r *http.Request, body []byte) (string, string, bool) {
+	key, issue := strings.CutPrefix(r.URL.Path, "/api/v2/issues/")
+	return holdIssue, key, issue && r.Method == http.MethodPatch && bytes.Contains(body, []byte(`"route"`))
+}
+
+// TestAFilingRunWhoseGrantEndsWhileItsWriteWaitsForALockWritesNothing: a filing run's plan is approved at
+// its start by the grant the run carries, a sign-in, the front door's assertion or a personal token, and
+// each of its writes, the new issue and its route to the session that takes new issues, checks that grant
+// again at its commit. Where the grant ends while the write waits for a lock, the write commits nothing:
+// the create is refused in its own transaction and the route answers 409 GOING_PLAN_CHANGED. With the
+// grant standing the issue is filed and routed.
+func TestAFilingRunWhoseGrantEndsWhileItsWriteWaitsForALockWritesNothing(t *testing.T) {
 	t.Parallel()
-	for _, grant := range []filingGrant{
-		{"sign-in", askAtSignIn, signOut},
-		{"front door", askBehindTheFrontDoor, endMembership},
-		{"personal token", askByToken, revokeRunToken},
-	} {
-		for _, ends := range []bool{true, false} {
-			t.Run(fmt.Sprintf("%s ends: %t", grant.name, ends), func(t *testing.T) {
-				t.Parallel()
-				w := testserver.NewCommandWitness(t)
-				testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "The ferry's watch")
-				session := "ses-0000000000000000000000000001"
-				api.ServerNewIssueOverrideForTest(w.Server).Store(&core.NewIssueSettingsForTest{Session: session})
-				written := w.RecordWrites()
-				held, let := holdWhenSent(t, w, func(r *http.Request, body []byte) (string, string, bool) {
-					key, issue := strings.CutPrefix(r.URL.Path, "/api/v2/issues/")
-					return holdIssue, key, issue && r.Method == http.MethodPatch && bytes.Contains(body, []byte(`"route"`))
-				})
-				run := grant.ask(t, w, fileIssueInput(newIssueWords, &apiMoveGoing.GoingContextInputForTest{Project: apitest.CommandWitnessProject}))
-				testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, newIssueWriter)
-				testwait.Receive(t, "the route's write to reach its route", held)
-				apitest.AwaitLockWaiters(t, w.Db, 1)
-				if ends {
-					grant.end(t, w, run)
-				}
-				let()
-				var state string
-				testwait.Until(t, "the run to end", func() (string, bool) {
-					if err := w.Db.Pool.QueryRow(t.Context(), `select state from going_runs where id = $1::uuid`, run).Scan(&state); err != nil {
-						t.Fatal(err)
+	for _, write := range []struct {
+		name  string
+		holds func(*http.Request, []byte) (string, string, bool)
+	}{{"create", createsIssue}, {"route", routesIssue}} {
+		for _, grant := range []filingGrant{
+			{"sign-in", askAtSignIn, signOut},
+			{"front door", askBehindTheFrontDoor, endMembership},
+			{"personal token", askByToken, revokeRunToken},
+		} {
+			for _, ends := range []bool{true, false} {
+				t.Run(fmt.Sprintf("%s, %s ends: %t", write.name, grant.name, ends), func(t *testing.T) {
+					t.Parallel()
+					w := testserver.NewCommandWitness(t)
+					testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "The ferry's watch")
+					session := "ses-0000000000000000000000000001"
+					api.ServerNewIssueOverrideForTest(w.Server).Store(&core.NewIssueSettingsForTest{Session: session})
+					written := w.RecordWrites()
+					held, let := holdWhenSent(t, w, write.holds)
+					run := grant.ask(t, w, fileIssueInput(newIssueWords, &apiMoveGoing.GoingContextInputForTest{Project: apitest.CommandWitnessProject}))
+					testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, newIssueWriter)
+					testwait.Receive(t, "the "+write.name+"'s write to reach its route", held)
+					apitest.AwaitLockWaiters(t, w.Db, 1)
+					if ends {
+						grant.end(t, w, run)
 					}
-					return state, goingrun.Ended(state)
-				})
-				made := w.Filed(t, newIssueTitle)
-				route := w.RouteOf(t, made.Key)
-				t.Logf("the run ended %s; its writes answered %v; %s is routed %q", state, written(), made.Key, route)
-				if !ends {
-					if want := "session:" + session; state != "done" || route != want {
-						t.Fatalf("control: with the %s standing the run ended %s and %s is routed %q; want done and %q", grant.name, state, made.Key, route, want)
+					let()
+					var state string
+					testwait.Until(t, "the run to end", func() (string, bool) {
+						if err := w.Db.Pool.QueryRow(t.Context(), `select state from going_runs where id = $1::uuid`, run).Scan(&state); err != nil {
+							t.Fatal(err)
+						}
+						return state, goingrun.Ended(state)
+					})
+					filed := filedCount(t, w, newIssueTitle)
+					route := ""
+					if filed == 1 {
+						route = w.RouteOf(t, w.Filed(t, newIssueTitle).Key)
 					}
-					return
-				}
-				if route != "" || !slices.Contains(written(), signInEnded) {
-					t.Fatalf("after the %s ended behind the lock %s is routed %q and the writes answered %v; want no route and %s", grant.name, made.Key, route, written(), signInEnded)
-				}
-			})
+					t.Logf("the run ended %s; its writes answered %v; it filed %d issues, routed %q", state, written(), filed, route)
+					if !ends {
+						if want := "session:" + session; state != "done" || filed != 1 || route != want {
+							t.Fatalf("control: with the %s standing the run ended %s, filed %d issues and routed %q; want done, one and %q", grant.name, state, filed, route, want)
+						}
+						return
+					}
+					answers := written()
+					refused := slices.Contains(answers, signInEnded)
+					if write.name == "create" {
+						refused = len(answers) == 1 && !strings.HasPrefix(answers[0], "2")
+					}
+					if wantFiled := map[string]int{"create": 0, "route": 1}[write.name]; filed != wantFiled || route != "" || !refused {
+						t.Fatalf("after the %s ended behind the lock of the %s the run filed %d issues, routed %q, and the writes answered %v; want %d, no route and the %s refused",
+							grant.name, write.name, filed, route, answers, wantFiled, write.name)
+					}
+				})
+			}
 		}
 	}
 }

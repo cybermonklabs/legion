@@ -1,0 +1,5 @@
+kind: Fixed
+body: An approved command-bar write that is not an issue change, such as a new comment, now writes nothing when the run's membership or personal token ends while the write waits for a lock, whatever approved the plan. The write answers 409 GOING_PLAN_CHANGED and the run stops with GRANT_ENDED. Before, the write checked the credential again at its commit only when a person had approved the plan at their sign-in, so a plan approved behind the front door, by a personal token or by Auto-review still wrote.
+time: 2027-01-01T01:52:54Z
+custom:
+  Issue: INFRA-1588

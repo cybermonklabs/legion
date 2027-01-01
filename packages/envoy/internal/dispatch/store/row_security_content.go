@@ -126,7 +126,7 @@ const unnamedHolderWaits = `t.kind = 'issue' and t.target_project_keys is null a
 // plans of an earlier shape come from, so their keys stay unfinished. No server works on a run of a later shape than its
 // own, so none adds such rows to a run of this shape. No server notes the sources of a run yet, so this shape is above
 // each shape that a server stores, Auto-review's (goingrun.AutoReviewShape, 2) too. Migration 20261229080210 named shape 2
-// here, and 20261229180313 renders those stamps again at this shape.
+// here, and 20261231170000 renders those stamps again at this shape.
 const GoingRunShapeWithSources = 3
 
 var goingRunRecords = []string{"going_run_steps", "going_run_events", "going_plans"}
@@ -141,15 +141,16 @@ func beforeAutoReview(classes RowSecurityList) RowSecurityList {
 }
 
 // RowSecurityGoingAutoReviewSQL renders the stamps of the steps, events and plans of a run at GoingRunShapeWithSources,
-// for migration 20261229180313. Migration 20261229080210 rendered them at shape 2, the shape of an Auto-review run.
+// for migration 20261231170000. Migration 20261229080210 rendered them at shape 2, the shape of an Auto-review run.
 func RowSecurityGoingAutoReviewSQL() (string, error) {
 	return goingRunStampsSQL(RowSecurityClasses)
 }
 
 // RowSecurityGoingAutoReviewDownSQL renders the stamps of the steps, events and plans of a run as migration
-// 20261229080210 made them, for the down file of 20261229180313.
+// 20261229080210 made them, with the settings that 20261231060000_one_plan gave them since, for the down file of
+// 20261231170000.
 func RowSecurityGoingAutoReviewDownSQL() (string, error) {
-	return goingRunStampsSQL(beforeAutoReview(contentSQLRegistry()))
+	return goingRunStampsSQL(beforeAutoReview(maps.Clone(RowSecurityClasses)))
 }
 
 func goingRunStampsSQL(classes RowSecurityList) (string, error) {

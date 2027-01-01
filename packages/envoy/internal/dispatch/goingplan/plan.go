@@ -54,20 +54,27 @@ type Observation struct {
 }
 
 // Row is a proposed change. Needs names zero-based earlier rows, not issue IDs. Created is the
-// key of the issue a done row filed, Reason says in words why a row failed or was skipped, and
-// Unchanged says a done row's write found its change already made and changed nothing; only a
-// read of the plan fills them, from what the rows' landings recorded.
+// key of the issue a done row filed, Reason says in words why a row failed or was skipped,
+// Unchanged says a done row's write found its change already made and changed nothing, and Retry
+// says a failed row's refusal may pass when the person asks for the change again; only a read of
+// the plan fills them, from what the rows' landings recorded. A row that Carry carried from the
+// plan of the run its run continues says what became of it there: OutcomeUnknown that its call was
+// sent there with no outcome kept, so the change may have been made, and ChangedSinceApproval that
+// its item no longer holds what its person approved there.
 type Row struct {
-	Number    int                   `json:"row"`
-	Tool      string                `json:"tool"`
-	Class     goingtools.WriteClass `json:"class" enum:"field,link,claim,create_plain,document,call"`
-	State     string                `json:"state" enum:"waiting,approved,done,failed,skipped,unknown"`
-	Arguments json.RawMessage       `json:"arguments"`
-	Needs     []int                 `json:"needs"`
-	Created   string                `json:"created,omitempty"`
-	Reason    string                `json:"reason,omitempty"`
-	Unchanged bool                  `json:"unchanged,omitempty"`
-	Review    *RowReview            `json:"review,omitempty"`
+	Number               int                   `json:"row"`
+	Tool                 string                `json:"tool"`
+	Class                goingtools.WriteClass `json:"class" enum:"field,link,claim,create_plain,document,call"`
+	State                string                `json:"state" enum:"waiting,approved,done,failed,skipped,unknown"`
+	Arguments            json.RawMessage       `json:"arguments"`
+	Needs                []int                 `json:"needs"`
+	Created              string                `json:"created,omitempty"`
+	Reason               string                `json:"reason,omitempty"`
+	Unchanged            bool                  `json:"unchanged,omitempty"`
+	Retry                bool                  `json:"retry,omitempty"`
+	OutcomeUnknown       bool                  `json:"outcome_unknown,omitempty"`
+	ChangedSinceApproval bool                  `json:"changed_since_approval,omitempty"`
+	Review               *RowReview            `json:"review,omitempty"`
 	Observation
 }
 

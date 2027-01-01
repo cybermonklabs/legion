@@ -1,9 +1,9 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import { onlineManager } from "@tanstack/react-query";
 import { act, screen, within } from "@testing-library/react";
-
 import { realClock, tick } from "../../../__tests__/fake-clock";
 import { ApiError, api } from "../../../api/client";
+import { clockWords } from "../../../lib/clock-words";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import {
   ASKED,
@@ -302,6 +302,56 @@ test("every waiting run of the tab keeps a line, three at most and then a press 
     expect(keptLines()).toHaveLength(4);
     await openKept(bar, 3);
     expect(runView().textContent).toContain("set DEMO-11 to P1");
+  } finally {
+    bar.restore();
+  }
+});
+
+test("an applied plan's title gives the time its run ended, in the turn and as an earlier turn", async () => {
+  const bar = openBar();
+  const finished = "2026-12-28T20:00:10Z";
+  const at = `Applied 3 changes · ${clockWords(Date.parse(finished))}`;
+  try {
+    await approve(bar);
+    bar.runs.set("run-1", {
+      ...runOf(bar, "run-1"),
+      finished_at: finished,
+      plan: changePlan(landed(threeRows), { state: "done" }),
+      state: "done",
+      undoable: true,
+    });
+    await give(bar, "run-1", "end", { offers: [], state: "done" });
+    expect(runView().querySelector("[data-plan-header]")?.textContent).toBe(at);
+    await typeWords(bar, "and set DEMO-16 to P2");
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    const earlier = runView().querySelector<HTMLElement>("[data-plan-earlier]");
+    if (earlier === null) throw new Error("the earlier result is not above the new turn");
+    await bar.user.click(within(earlier).getByRole("button", { name: /Applied 3 changes/u }));
+    expect(earlier.querySelector("[data-plan-header]")?.textContent).toBe(at);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a run whose sign-in ended while it made the changes says so in its status, with what it made", async () => {
+  const bar = openBar();
+  try {
+    await approve(bar);
+    const rows = threeRows.map((row, at) => ({
+      ...row,
+      state: at === 0 ? ("done" as const) : ("approved" as const),
+    }));
+    bar.runs.set("run-1", {
+      ...runOf(bar, "run-1"),
+      plan: changePlan(rows, { state: "approved" }),
+      state: "stopped",
+      stop_reason: "SESSION_ENDED: the person this run acts for signed out",
+    });
+    await give(bar, "run-1", "end", { offers: [], state: "stopped" });
+    expect(statusNow().textContent).toBe(
+      "Stopped because your sign-in ended. Made 1 of 3 changes."
+    );
   } finally {
     bar.restore();
   }
@@ -2458,7 +2508,7 @@ test("a follow-up that waited for a stop that failed comes back before the words
   const bar = openBar();
   const held = Promise.withResolvers<void>();
   try {
-    await startRun(bar);
+    await planSeen(bar);
     bar.answers.set(`PUT ${stateOf("run-1")}`, async () => {
       await held.promise;
       throw new ApiError(409, { code: "GOING_RUN_BUSY", error: "the run could not stop now" });

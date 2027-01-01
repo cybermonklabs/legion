@@ -27,7 +27,7 @@ func UpdateReview(ctx context.Context, tx pgx.Tx, plan Plan) error {
 	}
 	rows := make([]saved, 0, len(plan.Rows))
 	for _, row := range plan.Rows {
-		rows = append(rows, saved{row.Number, row.State, storedChange{row.Tool, row.Class, row.Arguments}, row.Observation, row.Review})
+		rows = append(rows, saved{row.Number, row.State, changeOf(row), row.Observation, row.Review})
 	}
 	body, err := json.Marshal(rows)
 	if err != nil {

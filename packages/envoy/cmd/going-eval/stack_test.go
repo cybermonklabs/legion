@@ -30,6 +30,49 @@ func TestAServerThatExitsWhileItStartsFailsItsStart(t *testing.T) {
 	}
 }
 
+func TestEachTryStartsItsServerAtTheSeedsNow(t *testing.T) {
+	binary, err := exec.LookPath("env")
+	if err != nil {
+		t.Skip("no env binary to stand in for a server that prints its settings")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	seedNow := time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)
+	for name, settings := range map[string]serverSettings{"the seed's now": {binary: binary, clockStart: seedNow}, "no start": {binary: binary}} {
+		dir := t.TempDir()
+		if server, err := startServer(ctx, settings, dir, "postgres://unused", "http://unused"); err == nil {
+			server.stop()
+			t.Fatalf("%s: a server that printed its settings and exited started", name)
+		}
+		printed, err := os.ReadFile(filepath.Join(dir, "server.log"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(printed), "DATABASE_URL=postgres://unused") {
+			t.Fatalf("UNKNOWN: %s: the stand-in printed no settings, so none could be read:\n%s", name, printed)
+		}
+		offset, set := "", false
+		for _, line := range strings.Split(string(printed), "\n") {
+			if value, found := strings.CutPrefix(line, clockOffsetSetting+"="); found {
+				offset, set = value, true
+			}
+		}
+		if settings.clockStart.IsZero() {
+			if set {
+				t.Errorf("%s: the server was started with %s=%s, want the real time", name, clockOffsetSetting, offset)
+			}
+			continue
+		}
+		by, err := time.ParseDuration(offset)
+		if err != nil {
+			t.Fatalf("%s: the server was started with %s=%q: %v", name, clockOffsetSetting, offset, err)
+		}
+		if started := time.Now().Add(by); started.Before(seedNow) || started.After(seedNow.Add(time.Minute)) {
+			t.Errorf("%s: the server was started with %s=%s, which puts its now at %s, want the seed's now, %s", name, clockOffsetSetting, offset, started, seedNow)
+		}
+	}
+}
+
 func TestATryWhoseServerTheDatabaseRefusedHasNoResult(t *testing.T) {
 	dir := t.TempDir()
 	refused := `time=2026-12-31T14:44:49.639Z level=ERROR msg="dispatch: register this server process" error="probe the database: ` +

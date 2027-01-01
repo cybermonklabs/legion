@@ -1,0 +1,5 @@
+kind: Changed
+body: "When words send a message to more than one agent session, such as \"tell the agents on this\", the command bar asks which session it goes to, since a message goes to one, instead of sending it to one of them alone."
+time: 2027-01-01T02:11:28Z
+custom:
+  Issue: INFRA-1588

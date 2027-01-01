@@ -1,0 +1,5 @@
+kind: Changed
+body: "The command bar tells a review of a document, which is the person's own verdict, from a request that asks an agent session to review something, which it sends as a message to that session. When a message goes on an issue, the session that holds the issue's claim is offered as such, so \"tell the agent on this\" reaches it; where the person cannot see who holds the claim, nothing is said of it. A split now leaves out only the parts whose title an open sub-issue already has."
+time: 2027-01-01T01:42:52Z
+custom:
+  Issue: INFRA-1588

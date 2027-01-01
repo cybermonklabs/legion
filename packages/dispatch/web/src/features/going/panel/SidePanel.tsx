@@ -29,6 +29,7 @@ import {
 import { useFollowInPlace } from "../../refs/useFollowInPlace";
 import { askOpenRun } from "../open-ask";
 import { NewReply } from "../plan-card/NewReply";
+import { QueuedWords } from "../plan-card/QueuedWords";
 import { startChangeRun } from "../plan-card/run-api";
 import { type KeptRun, keepRun } from "../plan-card/run-store";
 import { loadRunView, useRunView } from "../plan-card/run-view-store";
@@ -275,6 +276,7 @@ function PanelBody({
             <NewReply onClick={changeBar.newReply} />
           </div>
         )}
+        <QueuedWords queued={changeBar.queued} />
         {failed === undefined || retry === undefined ? null : (
           <div className="flex items-center gap-2 px-3">
             <p className={`min-w-0 flex-1 text-sm ${dangerText}`} role="alert">
