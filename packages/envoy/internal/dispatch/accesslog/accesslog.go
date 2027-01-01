@@ -1059,7 +1059,8 @@ func Detached(ctx context.Context) context.Context {
 // it is charged to. A check that resolves the request's credential again on the request's own line
 // (core.CallerStillResolves) calls it after that resolution, which notes the credential alone and
 // so drops the session the request named. Unlike Detached, it leaves the check's statements
-// counted on the line.
+// counted on the line. A write that runs again calls it before each run, so a session that only an
+// earlier run accepted is neither charged nor stored with the request's key.
 func KeepCaller(ctx context.Context) (restore func()) {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil {
@@ -1665,6 +1666,13 @@ type RefusalHolder interface {
 	HoldRefusal(name string)
 }
 
+// ClientFollower is a writer that holds a request's answer back (core.KeyedAnswer) and names the writer
+// it stands in for. follows is false where the work behind it runs on past its client: a failure of
+// that work is then never the client's close.
+type ClientFollower interface {
+	ClientWriter() (w http.ResponseWriter, follows bool)
+}
+
 func requestRecorder(w http.ResponseWriter) (rec *recorder, part bool) {
 	for {
 		switch layer := w.(type) {
@@ -1672,6 +1680,12 @@ func requestRecorder(w http.ResponseWriter) (rec *recorder, part bool) {
 			return layer, part
 		case Part:
 			w, part = layer.PartOf(), true
+		case ClientFollower:
+			client, follows := layer.ClientWriter()
+			if !follows {
+				return nil, part
+			}
+			w = client
 		case interface{ Unwrap() http.ResponseWriter }:
 			w = layer.Unwrap()
 		default:
@@ -1703,9 +1717,9 @@ func endedByClient(ctx context.Context) bool {
 // own context, the server's lifetime - leaves it live. w is the writer a handler was given: the
 // walk follows each layer's Unwrap, as http.ResponseController does. A Part answers for the
 // request it is a part of and marks nothing: the request's own handler marks it, on its goroutine,
-// once its parts are done. A writer this package did not wrap, or one that hides what it wraps
-// (core.KeyedAnswer, whose answer a key keeps), reports false. A streamed listing that ends the
-// body it has begun when its client closes panics with http.ErrAbortHandler
+// once its parts are done. A writer this package did not wrap, or one that holds the answer of
+// work that runs on past its client (ClientFollower), reports false. A streamed listing that ends
+// the body it has begun when its client closes panics with http.ErrAbortHandler
 // after it marks the request closed, so net/http drops the connection and a client that only
 // half-closed does not read the cut body as whole; the line of a marked request reads 499 and
 // carries no aborted, unless the answer boundary recorded an outcome that outranks it
@@ -1755,10 +1769,10 @@ const closedByClientMessage = "dispatch: request closed by its client"
 // together with the close, is that failure and reports false; so does a cancel the client did not
 // cause - a handler's own context, the server's lifetime - which leaves the request's context
 // live, a cancel at or after the deadline a stream
-// recorded (Stream.Deadline), which is the server's timeout, and a writer that hides the
-// request's (core.KeyedAnswer). The debug line carries no part of err: its chain carries whatever
-// the request wrapped it in, the caller's own identity among it, and the request line already
-// names the route and the caller (CodeQL go/clear-text-logging).
+// recorded (Stream.Deadline), which is the server's timeout, and a writer that holds the
+// answer of work that runs on past its client (ClientFollower). The debug line carries no part of
+// err: its chain carries whatever the request wrapped it in, the caller's own identity among it, and
+// the request line already names the route and the caller (CodeQL go/clear-text-logging).
 //
 // The read deadline ended it: err is ErrReadDeadline, or one of the errors above on a request whose
 // context ended with that cause. It marks no client close and writes no debug line, since the

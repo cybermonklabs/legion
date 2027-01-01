@@ -32,7 +32,8 @@ On a deployment with one set of NATS servers, run it with `--set one`: without t
 With two sets, `--set native` on the native servers makes these two, and a run without the flag on the others makes `envoy_private_projects`.
 Run no older one on that hub afterwards: it removes the identity, and with it what a recovery wrote beside it, and the mail stays shut until a newer one has run again.
 Nothing in this release makes `ENVOY_MAILBOXES` or `envoy_transfers`, or gives one of them an identity.
-A session that never moved is served while `envoy_transfers` is missing; one that a move has led here hears `unavailable` at each sign-in until its record can be read.
+A session that never moved is served while `envoy_transfers` is missing.
+One that a move has led here hears `unavailable` until the record of its move can be read: at its first list after the move, and at each later sign-in without the `path_change_saved` of that move.
 
 While a store that a call needs is missing or cannot be read, the call is `unavailable`, and a heartbeat with mail hears `unknown`. The presences are written all the same, and the replica is ready.
 
@@ -365,7 +366,7 @@ One process with 8 processors held only the reader and its connection, with a se
 Three servers on the same machine had 900,000 copies of 900 sessions, with a text of 6,779 bytes each. All sessions asked at once, and each got its 1,000 copies.
 
 - **The calls and duties of the service come on top.** They were not measured together with old mail. The [calls of `list` that wait](#memory-of-the-pod) can take about 595 MiB, by the sum. The GiB between the setting and `GOMEMLIMIT` is for them and for what Go has not yet given back.
-- **The setting counts copies, not bytes.** It allows one copy for each 7,567 bytes, which is what a copy takes on average. With longer texts the same number of copies takes more.
+- **The setting counts the bytes of the copies.** Each counts with its stored body and 512 bytes for what the reader keeps beside it, which is 7,567 bytes for the measured text. The reader asks for up to 1,000 copies at a time, as many as fit at that size. So it can go over the setting by what larger copies of that one request take more. Go rounds a text up to one of its own sizes, which the count leaves out: by an eighth at most, and by up to a quarter just above 32 KiB.
 - **A `GOMEMLIMIT` near the setting costs processor time**, since Go then collects more often. It does not hold back the copies themselves.
 
 ### Order of the rollout

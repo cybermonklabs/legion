@@ -678,7 +678,7 @@ func (s *Server) valuesFor(ctx context.Context, grant requests.AirlockConnection
 	return values, nil
 }
 
-// carriedValues is the values of grant for one read of the watch of carried calls (readCarried).
+// carriedValues is the values of grant for one read of the watch of carried calls (readValues).
 // Values held that a request may spend serve it as they serve a request (valuesFor). Values held
 // that are spent by their time alone - a minted value within mintAgainBefore of its expiry or past
 // it, a stored value storedRecheck after its read - are checked and not read: the watch runs the
@@ -686,7 +686,7 @@ func (s *Server) valuesFor(ctx context.Context, grant requests.AirlockConnection
 // under the version those values were read under it reads on from them, and checks again
 // storedRecheck later (grantValues.forWatch). They stay spent for requests, so the next request
 // that needs a value reads it, and mints it where it is minted, as valuesFor reads. A check that
-// fails answers its error, for the carried read to decide on (carryRead), and leaves the values
+// fails answers its error, for the watch to decide on (readValues), and leaves the values
 // held and the last check where they are: the watch's next read checks the grant again, where a
 // values read would mint the scope's next token for no request, and a request reads the values for
 // itself whatever the entry holds. A check under another version, and everything else the values
