@@ -22,16 +22,19 @@ use crate::opens;
 use crate::project::{Lib, Project, sha256};
 use crate::rule::{self, Uses};
 use incremental::ability::{Ability, Sign};
+use incremental::drive::End;
 use incremental::message::{
     Answer, Asked, Asks, Complete, Do, Ended, Full, Given, Group, Handed, Observer, Own, Question, Ran, Seen, Side,
     Two, Unit, Used,
 };
 use incremental::plugin::{Event, Plugin, ReadInRun};
+use incremental::store::Record;
 use incremental::views;
 use incremental::{Error, On as _, Result};
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -158,6 +161,9 @@ pub struct Lake {
     counts: BTreeMap<&'static str, usize>,
     /// How many modules ended after a file of the toolchain was written.
     unrecorded: usize,
+    /// The units that ended without a run since a compile or a step last started, each with the result that the engine keeps or
+    /// put back, or none ([`Lake::knows`]).
+    ended_known: Vec<(String, Option<Rc<Record>>)>,
 }
 
 fn locked<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -666,6 +672,7 @@ impl Lake {
             ended: 0,
             counts: BTreeMap::new(),
             unrecorded: 0,
+            ended_known: Vec::new(),
         })
     }
 
@@ -734,6 +741,23 @@ impl Lake {
             Some(Work::Step(step)) if project.is_elsewhere => vec![self.shared.steps[step].output.clone()],
             Some(Work::Step(step)) => vec![there::there_file(&self.shared.steps[step].output)],
             None => Vec::new(),
+        }
+    }
+
+    /// What the build knows of each unit that ended without a run since the last call ([`crate::known`]). The lines that the
+    /// importers of a module were given of it go ([`crate::compile::Entries::forget`]): they can be of another result.
+    fn knows(&mut self) {
+        if self.ended_known.is_empty() {
+            return;
+        }
+        let entries = crate::compile::Entries::of(&self.shared.graph);
+        for (unit, record) in std::mem::take(&mut self.ended_known) {
+            if let Some(note) = self.there_file(&unit) {
+                self.shared.project.known.result(&note, record.as_deref());
+            }
+            if let Some(node) = self.shared.node(&unit) {
+                entries.forget(node);
+            }
         }
     }
 
@@ -980,6 +1004,14 @@ impl Plugin for Lake {
         let entries = crate::compile::Entries::of(graph);
         let back = units.iter().filter(|unit| !unit.restored.is_empty());
         back.filter_map(|unit| self.shared.node(&unit.unit)).for_each(|node| entries.put_back(project, graph, node));
+        // What the compiles and steps on the build service are handed of these units: the result that the engine holds
+        // ([`crate::known`]), never what lies at the places of its files. It is read when the next one starts, so a build with
+        // nothing to do does nothing for it.
+        if self.shared.project.is_elsewhere {
+            let is_placed = |end: &End| matches!(end, End::Kept(_) | End::Restored(_));
+            let known = units.into_iter().map(|unit| (unit.unit, unit.record.filter(|_| is_placed(&unit.end))));
+            self.ended_known.extend(known);
+        }
         Ok(())
     }
 
@@ -1016,6 +1048,7 @@ impl Plugin for Lake {
     }
 
     fn start(&mut self, id: u64, units: Vec<Do>) -> Result<()> {
+        self.knows();
         for unit in &units {
             let work = self.shared.work(&unit.unit);
             let work = work.ok_or_else(|| Error::new(format!("the project has no module {}", unit.unit)))?;

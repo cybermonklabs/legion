@@ -84,7 +84,7 @@ pub enum Made {
 
 impl Made {
     /// The part that it is for the engine, and how the names of the places begin that hold it.
-    fn names(self) -> (&'static str, &'static str) {
+    pub(crate) fn names(self) -> (&'static str, &'static str) {
         match self {
             Self::Object => ("c.o.export", "ir "),
             Self::ModuleLib => ("so", "lib "),

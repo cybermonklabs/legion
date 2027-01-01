@@ -5,6 +5,7 @@
 
 use super::{Input, Made, Step, VERSION, object_files, on, output_of};
 use crate::compile::{THERE, away};
+use crate::known::From;
 use crate::project::{Lib, Project, sha256};
 use incremental::message::{Answer, Asked, Output, Question};
 use incremental::{Error, Result};
@@ -102,12 +103,31 @@ pub(crate) fn code(project: &Project, module: usize) -> Result<(String, Question
     let (c, _) = object_files(project, module);
     let module = &project.modules[module];
     let of = |part: &str| Question::Output(module.name.clone(), part.to_owned());
+    // On the build service: the C code of the result that the build knows, whatever lies here ([`crate::known`]).
+    if project.is_elsewhere {
+        let note = crate::compile::there_file(project.lib(module), module);
+        let (digest, from) = project.known.digest(&note, "c", &c)?;
+        let is_there = from == From::Note || (from == From::Made && project.known.has_note(&note));
+        // What goes by its path is the store's object, with the same bytes.
+        return Ok(if is_there {
+            (digest, of(THERE), None)
+        } else {
+            (digest.clone(), of("c"), project.known.file(&digest))
+        });
+    }
     if let Some((_, digest)) = away(project.lib(module), module).into_iter().find(|(file, _)| *file == c) {
         return Ok((digest, of(THERE), None));
     }
     let digest = project.digests.of(&c).map_err(|error| on(&c, error))?;
     let size = c.metadata().map_err(|error| on(&c, error))?.len();
     Ok((format!("{digest}/{size}"), of("c"), Some(c)))
+}
+
+/// The digest of the file of the native step `unit`, as the service names it, from the result that the build knows of the step
+/// ([`crate::known`]), whatever lies at `file` or beside it.
+pub(crate) fn known(project: &Project, unit: &str, file: &Path) -> Result<String> {
+    let part = project.steps_there.get(unit).map_or("so", |step| step.made.names().0);
+    Ok(project.known.digest(&there_file(file), part, file)?.0)
 }
 
 /// The files that a step gets, as they are now.
@@ -120,7 +140,7 @@ pub(crate) fn given(project: &Project, step: &Step) -> Result<Vec<Given>> {
     }
     let object = |(need, file): (&String, &PathBuf)| {
         let there = Input::of(&project.digests, need, THERE, there_file(file))?;
-        Ok(Given { need: need.clone(), digest: digest(file)?, here: None, asked: there.asked() })
+        Ok(Given { need: need.clone(), digest: known(project, need, file)?, here: None, asked: there.asked() })
     };
     step.needs.iter().zip(&step.inputs).map(object).collect()
 }

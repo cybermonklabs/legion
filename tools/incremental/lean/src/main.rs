@@ -194,6 +194,7 @@ fn run(options: Options) -> Result<Done> {
         (None, Some(service)) => {
             let service = service.answered(options.lost.clone().unwrap_or_default())?;
             project.compiles_elsewhere(service.runtime(), service.launcher_sha256(), service.tools());
+            project.knows_from(store.objects());
             let jobs = service.jobs();
             // Without the laziness they come with each compile. What an earlier build left there comes now.
             brings = options.has_files || !service.is_lazy();

@@ -17,6 +17,7 @@ pub mod graph;
 pub mod heads;
 pub mod hold;
 pub mod keys;
+mod known;
 pub mod lists;
 pub mod native;
 pub mod opens;

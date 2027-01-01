@@ -193,10 +193,9 @@ impl<'a> Ready<'a> {
     }
 
     /// A line for each file of a module below it: its name there, and the digest that `digests` gives for it, in their order. Most
-    /// of these files are of many compiles, so the lines of each module are kept, with the files among them that somebody else
-    /// wrote in this run, by a look after the digests.
+    /// of these files are of many compiles, so the lines of each module are kept. The digests come from the results that the
+    /// build knows ([`crate::known`]), so no file here is handed, and none is looked at.
     pub(crate) fn inputs_there(&self, digests: impl Fn(&There) -> Result<Vec<String>>) -> Result<String> {
-        let shared = &self.setup.shared;
         let mut text = String::new();
         for there in self.setup.entries.iter().map(|entry| &entry.there) {
             // Who holds it asks, and the others wait for that.
@@ -206,17 +205,13 @@ impl<'a> Ready<'a> {
                 for ((name, _), digest) in there.files.iter().zip(digests(there)?) {
                     let _ = writeln!(of, "{name}\t{digest}");
                 }
-                // The digests are taken, and nobody looked at the files since.
+                // The digests are taken, from the results that the build knows: what lies here is not handed, so nobody who
+                // writes there meanwhile changes what the compile gets.
                 crate::hold::at("digests are taken");
-                let meta = |file: &PathBuf| Some((file.display().to_string(), std::fs::metadata(file).ok()?));
-                let metas = there.files.iter().filter_map(|(_, file)| meta(file));
-                let foreign =
-                    metas.filter(|(_, meta)| shared.is_foreign(&look_of(meta), meta.nlink())).map(|(path, _)| path);
-                *lines = Some((of.into(), foreign.collect()));
+                *lines = Some(of.into());
             }
-            if let Some((of, foreign)) = &*lines {
+            if let Some(of) = &*lines {
                 text.push_str(of);
-                self.foreign.lock().unwrap_or_else(PoisonError::into_inner).extend(foreign.iter().cloned());
             }
         }
         Ok(text)
@@ -454,7 +449,7 @@ fn loaded(
     let mut libs = Vec::new();
     for load in crate::native::plan(project, graph, node)?.iter() {
         let digest = if project.is_elsewhere {
-            let there = crate::native::there::digest(&load.file).ok();
+            let there = crate::native::there::known(project, &load.step, &load.file).ok();
             there.and_then(|there| there.split_once('/').map(|(sha, _)| sha.to_owned()))
         } else {
             project.digests.of(&load.file).ok()
@@ -1229,8 +1224,9 @@ pub(crate) struct There {
     pub(crate) files: Vec<(String, PathBuf)>,
     /// What these names have before the part, and the file that says which parts stayed there ([`THERE`]).
     of: (String, PathBuf),
-    /// What [`Ready::inputs_there`] says of these files, and which of them somebody else wrote, until the module compiles again.
-    lines: Mutex<Option<(Arc<str>, Vec<String>)>>,
+    /// What [`Ready::inputs_there`] says of these files, until the module compiles again or the build knows another result of it
+    /// ([`Entries::forget`]).
+    lines: Mutex<Option<Arc<str>>>,
 }
 
 /// What the setups of a graph share.
@@ -1438,12 +1434,12 @@ impl Entry {
 }
 
 impl There {
-    /// The digest of each of its files that stayed there.
-    pub(crate) fn away(&self) -> Vec<Option<String>> {
-        let text = std::fs::read_to_string(&self.of.1).unwrap_or_default();
-        let digest = |(name, _): &(String, PathBuf)| {
-            let part = name.strip_prefix(&self.of.0)?;
-            text.lines().find_map(|line| line.strip_prefix(part)?.strip_prefix('\t')).map(str::to_owned)
+    /// The digest of each of its files as the service names it, from the result that the build knows of the module
+    /// ([`crate::known`]): never from what lies at the file's place here, or from a note that lies beside it.
+    pub(crate) fn digests(&self, known: &crate::known::Known) -> Result<Vec<String>> {
+        let digest = |(name, file): &(String, PathBuf)| {
+            let part = name.strip_prefix(&self.of.0).unwrap_or(name);
+            Ok(known.digest(&self.of.1, part, file)?.0)
         };
         self.files.iter().map(digest).collect()
     }

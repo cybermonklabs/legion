@@ -270,6 +270,8 @@ pub struct Project {
     pub loaded: Vec<(PathBuf, Option<String>)>,
     /// What was read of the files that many compiles and steps use.
     pub(crate) digests: Digests,
+    /// The results that a build on the build service hands its compiles and steps ([`crate::known`]).
+    pub(crate) known: crate::known::Known,
     names: HashMap<String, usize>,
     side: Mutex<Option<Side>>,
     ending: Mutex<Option<Ending>>,
@@ -456,6 +458,7 @@ impl Project {
             native: of.native,
             modules: of.modules,
             digests: Digests::default(),
+            known: crate::known::Known::default(),
             names,
             loaded: loaded.collect(),
             side: Mutex::new(Some(side)),
@@ -497,6 +500,11 @@ impl Project {
             unsafe { libc::syscall(libc::SYS_pidfd_send_signal, handle.as_raw_fd(), libc::SIGKILL, none, 0) };
         }
         let _ = thread.join();
+    }
+
+    /// Where the results that the build knows keep their notes: the objects of the store ([`crate::known`]).
+    pub fn knows_from(&self, objects: Vec<PathBuf>) {
+        self.known.read_from(objects);
     }
 
     /// Each module compiles elsewhere from now on, with the same toolchain: under this runtime, and started by the program with this

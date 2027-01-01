@@ -21,7 +21,6 @@ use crate::project::{Lib, Project};
 use incremental::{Error, On as _, Result};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::cell::LazyCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::io::{BufRead as _, BufReader, Write as _};
@@ -117,8 +116,6 @@ pub struct Service {
     far: Mutex<Far>,
     waiting: Waiting,
     asked: AtomicU64,
-    /// The digest of each file that the service made in this run, which then need not be read for it.
-    made: Mutex<HashMap<PathBuf, String>>,
     /// The digests of what the service got or made in this run.
     has: Mutex<HashSet<String>>,
     /// Each unit that was made there once more for files that the service had lost, and why that did not bring them back.
@@ -203,15 +200,9 @@ impl Service {
         Ok(format!("{digest}/{}", file.metadata().on(file.display())?.len()))
     }
 
-    /// The digest of each file of a module that others import. What its result says of a file that stayed there counts, whatever lies
-    /// here at its place.
+    /// The digest of each file of a module that others import, from the result that the build knows of it ([`crate::known`]).
     fn digests(&self, project: &Project, import: &Import) -> Result<Vec<String>> {
-        let away = LazyCell::new(|| import.away());
-        let digest = |(at, (_, file)): (usize, &(String, PathBuf))| {
-            let made = locked(&self.made).get(file).cloned();
-            made.or_else(|| away[at].clone()).map_or_else(|| Self::digest(project, file), Ok)
-        };
-        import.files.iter().enumerate().map(digest).collect()
+        import.digests(&project.known)
     }
 
     /// The command of a compile there, from the program that starts it on, and all its outputs, in their order.
@@ -275,7 +266,7 @@ impl Service {
         }
         let mut libraries = Vec::new();
         for load in ready.loads() {
-            let digest = there::digest(&load.file)?;
+            let digest = there::known(project, &load.step, &load.file)?;
             inputs.push(json!({"rel": there::library(&project.libs, &load.file), "digest": digest}));
             libraries.push((digest, load.step.as_str()));
         }
@@ -356,18 +347,19 @@ impl Service {
         }
     }
 
-    /// The lines of all files of the modules below this one but for these, with the file itself where nobody knows in this run that the
-    /// service has it. Gives the digest of each such file that is not here too, with the module that made it.
+    /// The lines of all files of the modules below this one but for these, with the store's object of the file where nobody knows in
+    /// this run that the service has it ([`crate::known::Known::file`]). Gives the digest of each such file that the store does not
+    /// have too, with the module that made it.
     fn by_file<'r>(&self, ready: &'r Ready, without: &HashSet<&str>) -> Result<(String, HashMap<String, &'r str>)> {
         let (mut text, mut away) = (String::new(), HashMap::new());
         for (module, import) in ready.modules_there().filter(|(module, _)| !without.contains(module)) {
-            for ((name, file), digest) in import.files.iter().zip(self.digests(ready.project, import)?) {
+            for ((name, _), digest) in import.files.iter().zip(self.digests(ready.project, import)?) {
                 let _ = write!(text, "{name}\t{digest}");
                 if !locked(&self.has).contains(&digest) {
-                    if Self::is_here(ready.project, file, &digest) {
-                        let _ = write!(text, "\t{}", file.display());
-                    } else {
-                        away.insert(digest, module);
+                    // The store's object goes, with the same bytes: what lies at the file's place is another build's too.
+                    match ready.project.known.file(&digest) {
+                        Some(object) => _ = write!(text, "\t{}", object.display()),
+                        None => _ = away.insert(digest, module),
                     }
                 }
                 text.push('\n');
@@ -433,7 +425,7 @@ impl Service {
             Ok(said) => said,
             Err(why) => return lost(format!("did not make it again: {why}")),
         };
-        let then = there::digest(&step.output)?;
+        let then = there::known(project, &step.name, &step.output)?;
         match said.outputs.first().filter(|_| said.exit == 0) {
             Some((_, now)) if *now == then => {
                 locked(&self.has).insert(then);
@@ -529,7 +521,6 @@ impl Opening {
             far: Mutex::new(Far { to: self.child.stdin.take(), child: self.child }),
             waiting,
             asked: AtomicU64::new(0),
-            made: Mutex::default(),
             has: Mutex::default(),
             again: Mutex::default(),
             unlike: Mutex::default(),
@@ -660,13 +651,17 @@ impl Compiler for Service {
             count.fetch_add(1, Ordering::Relaxed);
             let digests: HashMap<&String, &String> = said.outputs.iter().map(|(name, digest)| (name, digest)).collect();
             let imported = parts.iter().filter(|(part, _)| IMPORTED.contains(part));
-            let of = |(part, name): &(&str, String)| Some((ready.place(part), (*digests.get(name)?).clone()));
-            let made: Vec<(PathBuf, String)> = imported.filter_map(of).collect();
+            let made: Vec<String> = imported.filter_map(|(_, name)| Some((*digests.get(name)?).clone())).collect();
             ready.leaves(stay.iter().filter_map(|(part, name)| Some((*part, (*digests.get(name)?).clone()))).collect());
+            let (lib, module) = (ready.lib, ready.module);
             let compiled = ready.take(&ran, used, false)?;
             if compiled.failed.is_none() {
-                locked(&self.has).extend(made.iter().map(|(_, digest)| digest.clone()));
-                locked(&self.made).extend(made);
+                locked(&self.has).extend(made);
+                // What the service said of each file is what the compiles that import it are handed ([`crate::known`]).
+                let said =
+                    parts.iter().filter_map(|(part, name)| Some(((*part).to_owned(), (*digests.get(name)?).clone())));
+                let has_note = compiled.outputs.contains_key(compile::THERE);
+                project.known.made(&compile::there_file(lib, module), said, has_note);
             }
             return Ok(compiled);
         }
@@ -712,6 +707,8 @@ impl Compiler for Service {
         count.fetch_add(1, Ordering::Relaxed);
         locked(&self.has).insert(digest.clone());
         let outputs = there::takes(project, step, digest)?;
+        let part = step.made.names().0.to_owned();
+        project.known.made(&there::there_file(&step.output), [(part, digest.clone())], true);
         let missing = if self.there.is_fixed { Vec::new() } else { vec![self.may_change()] };
         let asked = given.into_iter().map(|of| of.asked).collect();
         Ok(Linked { outputs, asked, missing, took_ms: millis(start), ..Linked::default() })
