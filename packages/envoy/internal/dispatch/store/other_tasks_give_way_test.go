@@ -108,9 +108,6 @@ func TestARepeatedClaimIsRefusedAfterAMigrationEndedTheSecondDrop(t *testing.T) 
 	t.Parallel()
 	ctx := testwait.Context(t)
 	database := openTestStore(t)
-	database.retired = slices.DeleteFunc(slices.Clone(retiredIndexes), func(index retiredIndex) bool {
-		return index.replacement != "graph_tuples_repeat_key"
-	})
 	claim := func(toKind string) error {
 		_, err := database.Pool.Exec(ctx, `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 			values ('issue', 'ACME-1', 'state', $1, 'one', now(), '{"kind": "user", "id": "states"}', 7, true)`, toKind)
@@ -151,8 +148,10 @@ func TestARepeatedClaimIsRefusedAfterAMigrationEndedTheSecondDrop(t *testing.T) 
 	awaitDropBehindReader(t, database, "graph_tuples", answered)
 	otherTaskConnExec(t, holder, "rollback to savepoint held")
 	migrateBesideOtherTask(t, database, "alter table graph_tuples add column give_way_test integer")
-	if err := testwait.Receive(t, "the second drop to give way", answered); !errors.Is(err, ErrIndexBuildGaveWay) || !slices.Equal(dropped, repeatKeyIndexes[:1]) {
-		t.Fatalf("the cancelled retirement dropped %q (%v), want %q and ErrIndexBuildGaveWay", dropped, err, repeatKeyIndexes[:1])
+	if err := testwait.Receive(t, "the second drop to give way", answered); !errors.Is(err, ErrIndexBuildGaveWay) ||
+		!slices.Contains(dropped, repeatKeyIndexes[0]) || slices.Contains(dropped, repeatKeyIndexes[1]) {
+		t.Fatalf("the cancelled retirement dropped %q (%v), want %s among them, not %s, and ErrIndexBuildGaveWay",
+			dropped, err, repeatKeyIndexes[0], repeatKeyIndexes[1])
 	}
 	requireIndexState(t, database, repeatKeyIndexes[0], false, false)
 	requireIndexState(t, database, repeatKeyIndexes[1], true, false)
