@@ -22,7 +22,6 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
@@ -223,6 +222,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"document_indexed_versions",
 		"block_grammar_owed",
 		"refs_grammar_owed",
+		"document_scope_questions",
 		"refs_forms_owed",
 		"refs_store_forms_owed",
 		"refs_result_forms_owed",
@@ -367,6 +367,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"events_issue_person_events",
 		"events_issue_session_writes",
 		"events_workflow_report_receipt",
+		"user_threads_login_thread_project",
 	}
 	assertDatabaseObjects(t, ctx, store.Pool, `
 		select indexname
@@ -1268,13 +1269,11 @@ func shippedMigrations(t testing.TB) []pgmigrate.Migration {
 
 func newestBaseline(t testing.TB, migrations []pgmigrate.Migration) pgmigrate.Migration {
 	t.Helper()
-	for _, migration := range slices.Backward(migrations) {
-		if migration.Baseline != nil {
-			return migration
-		}
+	newest, ok := pgmigrate.NewestBaseline(migrations)
+	if !ok {
+		t.Fatal("the set holds no baseline")
 	}
-	t.Fatal("the set holds no baseline")
-	return pgmigrate.Migration{}
+	return newest
 }
 
 // latestVersion stands for every migration of the shipped set: openMigratedTestStore(t,
@@ -2665,9 +2664,8 @@ func TestTheChangedAtFillHoldsOffNoReadOfLegionCurrent(t *testing.T) {
 			}
 			var rows int
 			err = read.QueryRow(ctx, `select count(*) from legion_current where project = 'INFRA'`).Scan(&rows)
-			var pgErr *pgconn.PgError
 			switch {
-			case row.blocked && (!errors.As(err, &pgErr) || pgErr.Code != pgerrcode.LockNotAvailable):
+			case row.blocked && !ReadSQLState(err).Is(pgerrcode.LockNotAvailable):
 				t.Fatalf("the read beside the open transaction answered %d rows, %v, want it held past its 100 ms lock timeout", rows, err)
 			case row.blocked:
 				return

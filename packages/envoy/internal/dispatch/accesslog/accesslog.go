@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/credentialform"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate"
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
@@ -1246,13 +1247,13 @@ func NoteReadShape(ctx context.Context, shape string) {
 
 const unmatchedMember = "unmatched"
 
-// NoteMemberRoute counts on its request's line one member of a read of several single reads (api's
-// listReferenceReads), under the route that serves that single read: the line names each route once
+// NoteMemberRoute counts on its request's line one member of a read of several single reads (graph's
+// ReferenceRead), under the route that serves that single read: the line names each route once
 // with its count, as member_routes, since a member that answered below 500 writes no line of its own
-// (Member). route is the route's method and registered pattern, or "" for a member no route serves,
-// which counts as unmatched. The line writes route as it is given, so it must hold no text of the
-// request. Then the field is no longer than the routes are many, however many members a request
-// names.
+// (Member). route is the registered pattern without its method, which is always GET, as Member takes
+// it, or "" for a member that no route serves or that the request does not take, which counts as
+// unmatched. The line writes route as it is given, so it must hold no text of the request. Then the
+// field is no longer than the routes are many, however many members a request names.
 func NoteMemberRoute(ctx context.Context, route string) {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil {
@@ -1731,7 +1732,7 @@ const closedByClientMessage = "dispatch: request closed by its client"
 // identity among it, and the request line already names the route and the caller (CodeQL
 // go/clear-text-logging).
 func ClosedByClient(w http.ResponseWriter, err error) bool {
-	if !errors.Is(err, context.Canceled) && !queryCanceled(err) && !errors.Is(err, pgconn.ErrConnClosed) {
+	if !errors.Is(err, context.Canceled) && !sqlstate.Read(err).Is(pgerrcode.QueryCanceled) && !errors.Is(err, pgconn.ErrConnClosed) {
 		return false
 	}
 	rec := markClosedByClient(w)
@@ -1742,13 +1743,8 @@ func ClosedByClient(w http.ResponseWriter, err error) bool {
 	return true
 }
 
-func queryCanceled(err error) bool {
-	pgErr, ok := errors.AsType[*pgconn.PgError](err)
-	return ok && pgErr.Code == pgerrcode.QueryCanceled
-}
-
-// Member writes the line of one member of a read of several single reads (api's
-// listReferenceReads) whose single read answered a server fault (5xx), beside the line of the
+// Member writes the line of one member of a read of several single reads (graph's
+// ReferenceRead) whose single read answered a server fault (5xx), beside the line of the
 // request it is a member of, which reads 200: the route and status that single read's own line
 // would read had it been sent alone, so a reader of the log's statuses still sees the fault. r is
 // that request, whose line names it as member_of and whose caller, host, address, peer and user
