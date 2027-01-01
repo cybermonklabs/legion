@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cirecord"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -1094,4 +1096,298 @@ func requireVerdicts(t *testing.T, step string, got, want map[string]string) {
 
 func windowFree(n int) string {
 	return fmt.Sprintf("success No ready pull request of higher delivery rank conflicts with #%d", n)
+}
+
+// The snapshot carries strict check successes at the current head. ReadWindow
+// also carries GitHub's ordinary mergeability answer for the retained facts.
+func TestTheLoaderCarriesThePassedChecksAndGitHubsMergeableAnswer(t *testing.T) {
+	t.Parallel()
+
+	t.Run("the checks that passed at the head", func(t *testing.T) {
+		t.Parallel()
+		pool, ctx := deliveryTestPool(t)
+		seedWindowRepository(t, ctx, pool)
+		seedApprovedSeven(t, ctx, pool, "h1")
+		recordWindowView(t, ctx, pool, 7, "h1", windowRecord(1,
+			windowRecordRun{"ci-ok", 100, "success"},
+			windowRecordRun{"lint", 101, "failure"},
+			windowRecordRun{"slow", 102, ""},
+			windowRecordRun{"optional", 103, "skipped"},
+			windowRecordRun{"neutral", 104, "neutral"}),
+			cievents.WindowStatus{Context: "legacy", State: "success"},
+			cievents.WindowStatus{Context: "old", State: "failure"})
+		pr := windowSnapshotPull(t, ctx, pool, 7)
+		if want := []string{"ci-ok", "legacy"}; !slices.Equal(pr.SuccessfulChecks, want) {
+			t.Errorf("the successful checks of #7 at h1 = %v, want %v", pr.SuccessfulChecks, want)
+		}
+		if want := []string{"ci-ok", "legacy", "neutral", "optional"}; !slices.Equal(pr.PassedChecks, want) {
+			t.Errorf("the window's passed checks of #7 at h1 = %v, want %v", pr.PassedChecks, want)
+		}
+		if want := []string{"lint", "old"}; !slices.Equal(pr.FailedChecks, want) {
+			t.Errorf("the failed checks of #7 at h1 = %v, want %v", pr.FailedChecks, want)
+		}
+	})
+
+	t.Run("the checks that passed at the head of the legacy view", func(t *testing.T) {
+		t.Parallel()
+		pool, ctx := deliveryTestPool(t)
+		seedWindowRepository(t, ctx, pool)
+		seedApprovedSeven(t, ctx, pool, "h1")
+		recordWindowSettlement(t, ctx, pool, cirecord.Summary{SHA: "h1", Generation: 1, Snapshot: "h1-1",
+			CheckRuns: []cirecord.CheckRunRef{
+				{Name: "ci-ok", ID: 100, Conclusion: "success"},
+				{Name: "lint", ID: 101, Conclusion: "failure"},
+				{Name: "slow", ID: 102},
+				{Name: "optional", ID: 103, Conclusion: "skipped"},
+				{Name: "neutral", ID: 104, Conclusion: "neutral"},
+			},
+			Failed: cirecord.StatusGroup{Count: 1, Checks: []string{"lint"}},
+			Statuses: []cirecord.StatusRef{
+				{Context: "legacy", State: "success", CreatedAt: "2026-01-01T00:01:00Z"},
+				{Context: "old", State: "failure", CreatedAt: "2026-01-01T00:01:00Z"},
+			}})
+		pr := windowSnapshotPull(t, ctx, pool, 7)
+		if want := []string{"ci-ok", "legacy"}; !slices.Equal(pr.SuccessfulChecks, want) {
+			t.Errorf("the successful checks of #7 at h1 = %v, want %v", pr.SuccessfulChecks, want)
+		}
+		if want := []string{"ci-ok", "legacy", "neutral", "optional"}; !slices.Equal(pr.PassedChecks, want) {
+			t.Errorf("the window's passed checks of #7 at h1 = %v, want %v", pr.PassedChecks, want)
+		}
+		if want := []string{"lint", "old"}; !slices.Equal(pr.FailedChecks, want) {
+			t.Errorf("the failed checks of #7 at h1 = %v, want %v", pr.FailedChecks, want)
+		}
+	})
+
+	t.Run("GitHub's mergeable answer at the head and base", func(t *testing.T) {
+		t.Parallel()
+		r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+		ctx := t.Context()
+		pass := func(step string, mergeable any) {
+			t.Helper()
+			pull := windowTestPull(7, "main")
+			if mergeable != nil {
+				pull["mergeable"] = mergeable
+			}
+			fake.mu.Lock()
+			fake.pulls = []map[string]any{pull}
+			fake.mu.Unlock()
+			if err := r.Pass(ctx); err != nil {
+				t.Fatalf("%s: Pass: %v", step, err)
+			}
+		}
+		mergeable := func() string {
+			t.Helper()
+			return windowConflictRecord(t, ctx, r.pool, "acme/widgets", 7)
+		}
+		for _, step := range []struct {
+			name      string
+			mergeable any
+			want      string
+		}{
+			{"GitHub's first answer holds no mergeable", nil, mergewindow.MergeableUnknown},
+			{"GitHub answers MERGEABLE", "MERGEABLE", mergewindow.MergeableYes},
+			{"GitHub answers UNKNOWN after MERGEABLE", "UNKNOWN", mergewindow.MergeableUnknown},
+			{"GitHub answers CONFLICTING", "CONFLICTING", mergewindow.MergeableConflicting},
+			{"GitHub answers UNKNOWN after CONFLICTING", "UNKNOWN", mergewindow.MergeableConflicting},
+			{"GitHub's answer holds no mergeable", nil, mergewindow.MergeableConflicting},
+			{"GitHub answers MERGEABLE again", "MERGEABLE", mergewindow.MergeableYes},
+			{"GitHub's answer holds no mergeable after MERGEABLE", nil, mergewindow.MergeableUnknown},
+		} {
+			pass(step.name, step.mergeable)
+			if got := mergeable(); got != step.want {
+				t.Errorf("after %s, #7's mergeable answer = %q, want %q", step.name, got, step.want)
+			}
+		}
+	})
+
+	t.Run("a stacked MERGEABLE answer survives a lower layer's push", func(t *testing.T) {
+		t.Parallel()
+		r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+		seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 8, "branch-7")
+		lower := windowTestPull(7, "main")
+		lower["mergeable"] = "MERGEABLE"
+		upper := windowTestPull(8, "branch-7")
+		upper["mergeable"] = "MERGEABLE"
+		for _, pull := range []map[string]any{lower, upper} {
+			pull["stack"] = map[string]any{"number": 1, "baseRefName": "main"}
+		}
+		fake.mu.Lock()
+		fake.pulls = []map[string]any{lower, upper}
+		fake.mu.Unlock()
+		if err := r.Pass(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		mergeable := func() string {
+			t.Helper()
+			return windowConflictRecord(t, t.Context(), r.pool, "acme/widgets", 8)
+		}
+		if got := mergeable(); got != mergewindow.MergeableYes {
+			t.Fatalf("upper layer at its current lower head = %q, want MERGEABLE", got)
+		}
+		if _, err := r.pool.Exec(t.Context(), `update pull_request_heads set head_sha = 'head-7-next' where repo = 'acme/widgets' and number = 7`); err != nil {
+			t.Fatal(err)
+		}
+		if got := mergeable(); got != mergewindow.MergeableYes {
+			t.Fatalf("upper layer's MERGEABLE answer after its lower head moved = %q, want MERGEABLE", got)
+		}
+	})
+}
+
+func TestAnUnreadPullRequestOnAnotherTrunkHoldsNothingOnTheDefaultBranch(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedWindowRepository(t, ctx, pool)
+	seedApprovedSeven(t, ctx, pool, "head-7")
+	seedUnapprovedWindowPull(t, ctx, pool, 8)
+	seedUnapprovedWindowPull(t, ctx, pool, 9)
+	if _, err := pool.Exec(ctx, `
+		update pull_request_heads set checked_at = clock_timestamp() where repo = 'acme/widgets' and number = 7;
+		update pull_request_heads set base_ref = case number when 8 then 'release' else 'branch-8' end
+		where repo = 'acme/widgets' and number in (8, 9);
+		update pull_request_window_facts
+		set stack_head = 'head-8', stack_base = 'release', stack_number = null, stack_base_ref = null
+		where repo = 'acme/widgets' and number = 8;
+		update pull_request_window_facts
+		set stack_head = 'head-9', stack_base = 'branch-8', stack_number = 33, stack_base_ref = 'main'
+		where repo = 'acme/widgets' and number = 9`); err != nil {
+		t.Fatal(err)
+	}
+	s, err := windowAttributor().LoadEveryWindowSnapshot(ctx, pool, "acme/widgets", windowSnapshotNow(t, ctx, pool))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(s.PullRequests, func(p mergewindow.PullRequest) bool {
+		return p.Number == 8 && p.BaseRef == "release" && p.GitHubReadiness == nil
+	}) {
+		t.Fatalf("snapshot did not include unread #8 on release: %+v", s.PullRequests)
+	}
+	for _, head := range mergewindow.Evaluate(s, nil).Heads {
+		for _, p := range head.PullRequests {
+			if p.Number != 7 {
+				continue
+			}
+			if slices.ContainsFunc(p.Unread, func(fact string) bool { return strings.Contains(fact, "#8") }) {
+				t.Fatalf("#7 is %v on %v: #8 lands on release and holds nothing on main", p.Kind, p.Unread)
+			}
+			return
+		}
+	}
+	t.Fatal("no verdict for #7")
+}
+
+// A repository whose events all applied, at a repair pass that owes more reads than its bound
+// (windowRepairReads), is still read: the window does not give way, "GitHub not read since …", only
+// because a pull request's owed read waits for the next pass. Seen in legion on 2026-12-30 (check
+// run 162963642618 on #15268): passes from 01:47Z to 01:57Z each repaired, complete and caught up,
+// and the window gave way at the bound after its last whole read. The row at 5 owed is the control.
+// A read owed for longer than the bound is unread only for its own pull request, naming since
+// when, beside 44 reads owed for less; a peer it might outrank carries that fact as a peer's.
+func TestMoreOwedReadsThanTheRepairBoundDoNotMakeTheWindowGiveWay(t *testing.T) {
+	t.Parallel()
+	for _, owed := range []int{5, windowRepairReads + 5} {
+		t.Run(fmt.Sprintf("%d owed", owed), func(t *testing.T) {
+			t.Parallel()
+			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+			ctx := t.Context()
+			r.WithEventFeed(caughtUpFeed())
+			if err := r.Repair(ctx); err != nil {
+				t.Fatalf("the cold start: %v", err)
+			}
+			if _, err := r.pool.Exec(ctx, `update merge_window_repositories
+				set read_at = clock_timestamp() - $1::interval, github_readiness_complete_at = clock_timestamp()
+				where repo = 'acme/widgets'`, mergewindow.GitHubReadBound+time.Minute); err != nil {
+				t.Fatal(err)
+			}
+			fake.mu.Lock()
+			for n := 100; n < 100+owed; n++ {
+				fake.direct[n] = windowTestPull(n, "main")
+			}
+			fake.mu.Unlock()
+			for n := 100; n < 100+owed; n++ {
+				if err := oweWindowRepair(ctx, r.pool, "acme/widgets", n, windowRepairMarker); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := r.Repair(ctx); err != nil {
+				t.Fatalf("the repair pass with %d owed: %v", owed, err)
+			}
+			var now time.Time
+			if err := r.pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&now); err != nil {
+				t.Fatal(err)
+			}
+			s, err := windowAttributor().LoadWindowSnapshot(ctx, r.pool, "acme/widgets", now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s.GiveWay || strings.HasPrefix(s.Unread, "GitHub not read") {
+				t.Fatalf("after a caught-up repair pass with %d owed the window gives way %t, unread %q", owed, s.GiveWay, s.Unread)
+			}
+		})
+	}
+	t.Run("one stale beside 44 fresh", func(t *testing.T) {
+		t.Parallel()
+		r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+		ctx := t.Context()
+		r.WithEventFeed(caughtUpFeed())
+		fake.mu.Lock()
+		for n := 100; n < 145; n++ {
+			fake.pulls = append(fake.pulls, windowTestPull(n, "main"))
+		}
+		fake.mu.Unlock()
+		for n := 100; n < 145; n++ {
+			seedWindowHead(t, ctx, r.pool, "acme/widgets", n, "main")
+		}
+		if err := r.Repair(ctx); err != nil {
+			t.Fatalf("the cold start: %v", err)
+		}
+		for n := 100; n < 145; n++ {
+			if err := oweWindowRepair(ctx, r.pool, "acme/widgets", n, windowRepairMarker); err != nil {
+				t.Fatal(err)
+			}
+		}
+		const stale = 120
+		if _, err := r.pool.Exec(ctx, `update merge_window_repairs set owed_at = clock_timestamp() - $1::interval
+			where repo = 'acme/widgets' and number = $2`, mergewindow.GitHubReadBound+time.Minute, stale); err != nil {
+			t.Fatal(err)
+		}
+		var now time.Time
+		if err := r.pool.QueryRow(ctx, `update merge_window_repositories set github_readiness_complete_at = clock_timestamp()
+			where repo = 'acme/widgets' returning clock_timestamp()`).Scan(&now); err != nil {
+			t.Fatal(err)
+		}
+		s, err := windowAttributor().LoadWindowSnapshot(ctx, r.pool, "acme/widgets", now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.GiveWay || s.Unread != "" {
+			t.Fatalf("one stale owed read made the window give way %t, unread %q", s.GiveWay, s.Unread)
+		}
+		for _, p := range s.PullRequests {
+			if (p.ReadOwedSince != nil) != (p.Number == stale) {
+				t.Errorf("#%d has a read owed since %v; want only #%d past the bound", p.Number, p.ReadOwedSince, stale)
+			}
+		}
+		own := fmt.Sprintf("the GitHub facts of #%d, not read since ", stale)
+		judged := 0
+		for _, h := range mergewindow.Evaluate(s, nil).Heads {
+			for _, v := range h.PullRequests {
+				if v.Number < 100 || v.Number >= 145 {
+					continue
+				}
+				judged++
+				for _, fact := range v.Unread {
+					if strings.Contains(fact, "not read since") && !strings.HasPrefix(fact, own) {
+						t.Errorf("#%d is unread for %q; want an owed read named only for #%d", v.Number, fact, stale)
+					}
+				}
+				if v.Number == stale && (v.Kind != mergewindow.NotJudged ||
+					!slices.ContainsFunc(v.Unread, func(fact string) bool { return strings.HasPrefix(fact, own) })) {
+					t.Errorf("#%d is %v, unread %q; want Not judged for its owed read", v.Number, v.Kind, v.Unread)
+				}
+			}
+		}
+		if judged != 45 {
+			t.Fatalf("the window judged %d of the 45 pull requests", judged)
+		}
+	})
 }

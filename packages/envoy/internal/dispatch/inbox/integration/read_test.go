@@ -876,7 +876,9 @@ func TestReadTakesAnExactStoredCountWithoutReadingTheAsksLinks(t *testing.T) {
 			t.Fatalf("under %s, with every count of the page stored, the read reads %.0f rows of links: %v", mode, rows, scans)
 		}
 	}
-	exec(t, s.db, `begin; set local dispatch.backlink_counts_worker = 'on'; delete from backlink_counts; commit`)
+	if err := storetest.RunScript(t.Context(), s.db.Pool, `begin; set local dispatch.backlink_counts_worker = 'on'; delete from backlink_counts; commit`); err != nil {
+		t.Fatalf("take the stored counts away: %v", err)
+	}
 	for _, mode := range explaintest.PlanCacheModes {
 		if rows, _ := linksRead(mode); rows == 0 {
 			t.Fatalf("under %s, with no count stored, the read reads no row of links: the check above shows nothing", mode)

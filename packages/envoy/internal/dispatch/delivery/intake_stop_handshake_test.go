@@ -786,12 +786,6 @@ func parkedOnALock(trace string) bool {
 	return strings.Contains(header, "[sync.Mutex.Lock") || strings.Contains(header, "[sync.RWMutex.")
 }
 
-func parkedInSelectOf(trace, frame string) bool {
-	header, frames, _ := strings.Cut(trace, "\n")
-	top, _, _ := strings.Cut(frames, "\n")
-	return strings.Contains(header, "[select") && strings.Contains(top, frame)
-}
-
 var (
 	drainUnsubscribe = []string{"(*intakeDelivery).awaitDrain.", ".(*Subscription).Unsubscribe("}
 	handBackPublish  = []string{"(*intakeDelivery).publishHandBack."}
