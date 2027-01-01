@@ -1783,6 +1783,11 @@ func markAttributeID(typ string, value any) string {
 	return attrs.ID().Value()
 }
 
+// UploadTakesOut reports whether doc holds what StripAnchorMarks or StripServerOwnedAttrs takes out.
+func UploadTakesOut(doc *Node) bool {
+	return writtenTree(doc, false, false) != doc || holdsServerOwnedAttrs(doc)
+}
+
 func StripAnchorMarks(node *Node) *Node {
 	if node == nil {
 		return nil
