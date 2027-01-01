@@ -177,7 +177,6 @@ export function createNativeRegistry(options: NativeRegistryOptions): NativeRegi
     roleAnswered(role, isHeld) {
       const key = roleKey(role);
       const isLost = held.has(key) && !isHeld;
-      if (isLost) lost.add(key);
       if (isHeld) {
         held.set(key, role);
         lost.delete(key);

@@ -967,8 +967,6 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
 
   const beginCard = async (entry: OpenMail): Promise<void> => {
     entry.signal.throwIfAborted();
-    entry.begun = append({ kind: "hand-over", payload: { identity: entry.identity } });
-    await entry.begun;
   };
   const endTakenBack = async (begun: Promise<void>, identity: HandledIdentity): Promise<void> => {
     try {
@@ -1341,7 +1339,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     const isFirstCopy = !openBefore(entry).some((other) => isSameMessage(other.identity, identity));
     const { by, current, fate, owed, isUnfinished, mayHaveBeenSeen } = await standingOf(entry);
     if (by === "name") return "handled-before";
-    if (by === "earlier") return fate === "refused" ? "never" : known(entry);
+    if (by === "earlier") return known(entry);
     if (person !== undefined && mail.givenAt === undefined)
       entry.running = harness.stillHandling(identity);
     if (entry.running !== undefined) {

@@ -297,7 +297,10 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
       });
     }
     await setup.save({ replaces: await chainOf(session, held) });
-    if (roles.length === 0) answered.resolve();
+    if (roles.length === 0) {
+      markOpen();
+      answered.resolve();
+    }
     const isFree = settlesWithin(held.takenOver, MOVE_WITHIN_MS);
     const hasMoved = async (): Promise<void> => {
       await isFree;

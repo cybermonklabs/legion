@@ -44,7 +44,6 @@ function createCodexMailHarness(
 
   const takeOut = async (identity: HandledIdentity): Promise<TakenBack> => {
     if (await delivery.takeBack(identity)) return "taken"
-    if (await takeFromQueue(identity).catch(() => false)) return "taken"
     const row = await runtime.find(identity).catch(() => undefined)
     if (row !== undefined) return "seen"
     await runtime.append([runtime.record("hand-over", { identity })])
