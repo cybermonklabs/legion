@@ -145,6 +145,7 @@ var (
 	SessionMoveStale                      = Condition{"the current assignment supersedes the report, reservation, or retry"}
 	SessionMoveLegacyWatchRequired        = Condition{"the caller is not the configured legacy move watch"}
 	SessionMoveLegacyRegistryUnavailable  = Condition{"Dispatch cannot confirm the stopped Envoy registration for a legacy move"}
+	SessionMoveLegacySourceRegistered     = Condition{"the legacy source session still has an Envoy registration"}
 	SessionMoveLegacyRegistrationConflict = Condition{"the stopped registration is neither keyless and untagged nor keyed to the configured legacy account"}
 	SessionMoveLegacyBoxReserved          = Condition{"the session has a live box reservation"}
 )
