@@ -10,7 +10,7 @@ import {
   createProject,
   getIssue,
 } from "./api";
-import { barAction, selectEditorText } from "./editor";
+import { barAction, documentEditor, selectEditorText } from "./editor";
 import { listTrigger, pickFromList } from "./filters";
 import { nextFrames } from "./frames";
 import { focusThePage } from "./issue-page-g";
@@ -391,54 +391,73 @@ for (const { hasTouch, width } of [
 
 for (const { hasTouch, width } of [
   { hasTouch: true, width: 390 },
-  { hasTouch: false, width: 1440 },
+  { hasTouch: false, width: 1280 },
 ] as const) {
-  // SLOW(>=2s): a document and a thread, each opened at its address and left twice, by a press
-  // and by the chord, with Back after each.
-  test(`at ${width} px ${hasTouch ? "by touch" : "with a mouse"}, a press or the chord on the open Artifacts or Threads tab leaves the opened document or thread for its list, and Back opens it again`, async ({
+  const press = hasTouch ? "tap" : "mouse click";
+  // SLOW(>=2s): a long document opened at a version and a block, a thread, an unsent comment,
+  // four presses on each open tab, and Back.
+  test(`at ${width} px a ${press}, Enter, Space and the chord on the open Artifacts or Threads tab change nothing: the opened document at its version and block or the opened thread, the history and the place read stay${hasTouch ? ", the thread's own back button leads to its list" : ""}, and Back goes to Conversation with the unsent comment`, async ({
     browser,
   }) => {
     await createProject({ key: "CORE", name: "Core" });
-    const { key } = await createIssue({ project: "CORE", title: "Leave for the list" });
+    const { key } = await createIssue({ project: "CORE", title: "Stay on the opened item" });
+    const lines = Array.from({ length: 60 }, (_, at) => `Line ${at + 1} of the notes.`);
     const { artifact } = await createIssueArtifact(key, {
-      content: "# Notes\n\nA document to leave for the list.\n",
-      name: "leave-notes.md",
+      content: `${lines.join("\n\n")}\n\n:::ask{#which urgency="med" multiple="false"}\nWhich log?\n\n- The old log\n- The new log\n:::\n`,
+      name: "notes.md",
     });
-    const thread = await createComment(key, { body: "A thread to leave for the list." });
+    const thread = await createComment(key, { body: "A thread to keep open." });
+    const list = `${buildIssuePath({ key, kind: "threads" })}?threads=1`;
     const context = await asUser(browser, "alice", { hasTouch, viewport: { height: 844, width } });
     try {
       const page = await context.newPage();
-      const at = () => {
-        const url = new URL(page.url());
-        return url.pathname + url.search;
-      };
-      for (const { letter, list, opened, tab } of [
+      const threadBack = page.getByRole("button", { name: "Back to the issue's threads" });
+      for (const { drawn, letter, opened, tab } of [
         {
+          drawn: documentEditor(page).getByText("Which log?"),
           letter: "a",
-          list: buildIssuePath({ key, kind: "artifacts" }),
-          opened: `/issues/${key}/artifacts/${artifact.slug}`,
+          opened: `/issues/${key}/artifacts/${artifact.slug}?v=1#b-which`,
           tab: /^Artifacts/u,
         },
         {
+          // On a phone the thread stands alone under its back button; on a wide page it stands
+          // beside the list, after its row.
+          drawn: hasTouch ? threadBack : page.getByText("A thread to keep open.").last(),
           letter: "t",
-          list: `${buildIssuePath({ key, kind: "threads" })}?threads=1`,
           opened: `${buildIssuePath({ key, kind: "threads", record: thread.id })}?threads=1`,
           tab: /^Threads/u,
         },
       ]) {
+        await page.goto(`/issues/${key}/conversation`);
+        await commentBox(page).fill("An unsent thought.");
         await page.goto(opened);
         const open = page.getByRole("tab", { name: tab });
         await expect(open).toHaveAttribute("aria-selected", "true");
-        await open.click();
-        await expect.poll(at, `a press on the open tab at ${opened}`).toBe(list);
-        await page.goBack();
-        await expect.poll(at, `Back after the press at ${opened}`).toBe(opened);
+        // The opened item, once drawn, puts itself in sight; the reading starts after that.
+        await expect(drawn).toBeVisible();
+        await open.evaluate((element) => element.scrollIntoView({ block: "nearest" }));
+        const before = await settledPlace(page);
+        expect(before.address).toBe(opened);
+
+        if (hasTouch) await open.tap();
+        else await open.click();
+        expect(await settledPlace(page), `a ${press} at ${opened}`).toEqual(before);
+        for (const pressed of ["Enter", "Space"]) {
+          await open.focus();
+          await page.keyboard.press(pressed);
+          expect(await settledPlace(page), `${pressed} at ${opened}`).toEqual(before);
+        }
         await focusThePage(page);
         await page.keyboard.press("t");
         await page.keyboard.press(letter);
-        await expect.poll(at, `t ${letter} at ${opened}`).toBe(list);
-        await page.goBack();
-        await expect.poll(at, `Back after t ${letter} at ${opened}`).toBe(opened);
+        expect(await settledPlace(page), `t ${letter} at ${opened}`).toEqual(before);
+        if (hasTouch && letter === "t") {
+          // On a phone its own back button leads to the list, in the thread's place in the
+          // history.
+          await threadBack.tap();
+          await expect(page).toHaveURL(list);
+        }
+        await backToTheDraft(page, key);
       }
     } finally {
       await context.close();
