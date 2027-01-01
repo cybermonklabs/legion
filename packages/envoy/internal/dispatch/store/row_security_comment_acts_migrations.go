@@ -9,77 +9,28 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const commentActKeysHead = `-- 20270101120021_comment_act_event_keys.up.sql: an event of a session that took a post, or gave it back, takes the keys of its post.
--- comment.accepted and comment.withdrawn name one comment and one delivery of it, as comment.delivery does, so they join the event
--- types that events_row_security_stamp judges, and take the second keys of that delivery.
--- An event of a type outside that list is for readers of every project. This replaces the function's body and locks no table.
-`
-
-const commentActKeysDownHead = `-- Puts back events_row_security_stamp as 20270101114857 made it: a comment.accepted or comment.withdrawn written after this
--- is for readers of every project alone. Run it only once no process serves a build that writes one.
-`
-
-const commentActKeysDownVersion = "delete from public.schema_migrations where version = 20270101120021;\n"
-
 // commentCopyTables are the server's own record of how far the copy of the messages, and what follows it, has come.
 var commentCopyTables = []string{"comment_block_texts_owed", "comment_parties_cursor", "moved_posts_copy"}
 
-// contentWithDirectPosts is what the files up to 20270101140100_direct_posts_fill install.
-func contentWithDirectPosts() RowSecurityList {
-	classes := beforeCommentActs(beforeCommentActTables(RowSecurityClasses))
-	events := classes["events"]
-	events.EveryProjectWhen = eventsOfEveryProject(withoutCommentActs(judgedEventTypes), slices.Concat(ownerlessEventTypes, directPostEventTypes))
-	classes["events"] = events
-	return contentOnlyRegistry(withDeclaredSurfaces(beforeJoinedStage(classes)))
-}
-
 func beforeCommentActs(classes RowSecurityList) RowSecurityList {
-	events := classes["events"]
-	events.EveryProjectWhen = eventsOfEveryProject(withoutCommentActs(judgedEventTypes), ownerlessEventTypes)
+	earlier := withMessages(classes)
+	events := earlier["events"]
+	events.EveryProjectWhen = eventsOfEveryProject(judgedBeforeCommentActs(), slices.Concat(ownerlessEventTypes, directPostEventTypes))
 	for index, target := range events.Targets {
 		if target.Table == "comment_deliveries" {
 			events.Targets[index].On = commentDeliveryOf("t.type = 'comment.delivery'").On
 		}
 	}
-	classes["events"] = events
-	return classes
-}
-
-func withoutCommentActs(types []string) []string {
-	return slices.DeleteFunc(slices.Clone(types), func(kind string) bool { return slices.Contains(commentActTypes, kind) })
-}
-
-// RowSecurityCommentActsSQL replaces the stamp of events by one that judges comment.accepted and comment.withdrawn.
-func RowSecurityCommentActsSQL() (string, error) {
-	classes := beforeDirectPosts(RowSecurityClasses)
-	judgeCommentActs(classes, ownerlessEventTypes)
-	return eventsStampSQL(commentActKeysHead, classes)
-}
-
-// RowSecurityCommentActsDownSQL puts back the stamp of events that stood before.
-func RowSecurityCommentActsDownSQL() (string, error) {
-	stamp, err := eventsStampSQL(commentActKeysDownHead, beforeDirectPosts(RowSecurityClasses))
-	return stamp + commentActKeysDownVersion, err
-}
-
-func judgeCommentActs(classes RowSecurityList, ownerless []string) {
-	events := classes["events"]
-	events.Targets = slices.Clone(events.Targets)
-	for index, target := range events.Targets {
-		if target.Table == "comment_deliveries" {
-			events.Targets[index].On = commentDeliveryOf("t.type in (" + QuoteLiterals(slices.Concat([]string{"comment.delivery"}, commentActTypes)) + ")").On
-		}
-	}
-	events.EveryProjectWhen = eventsOfEveryProject(judgedEventTypes, ownerless)
-	classes["events"] = events
-}
-
-func beforeCommentActTables(classes RowSecurityList) RowSecurityList {
-	earlier := withMessages(classes)
+	earlier["events"] = events
 	for _, name := range commentActTables {
 		earlier[name] = RowSecurityTable{Class: RowSecurityOpen, Surface: "content"}
 	}
 	return earlier
+}
+
+// contentWithDirectPosts is what the files up to 20270101140100_direct_posts_fill install.
+func contentWithDirectPosts() RowSecurityList {
+	return contentOnlyRegistry(withDeclaredSurfaces(beforeJoinedStage(beforeCommentActs(RowSecurityClasses))))
 }
 
 const commentActTablesHead = `-- 20270101140200_comment_act_tables.up.sql: what became of a comment is for who reads the comment.

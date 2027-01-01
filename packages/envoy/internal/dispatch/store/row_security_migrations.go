@@ -651,7 +651,7 @@ func cloneRowSecurityClasses(source RowSecurityList) RowSecurityList {
 func beforeNodeChanged(classes RowSecurityList) RowSecurityList {
 	classes = beforeCheckIns(classes)
 	events := classes["events"]
-	events.EveryProjectWhen = eventsOfEveryProject(slices.DeleteFunc(withoutCommentActs(withoutCheckInEvents(judgedEventTypes)), func(kind string) bool {
+	events.EveryProjectWhen = eventsOfEveryProject(slices.DeleteFunc(withoutCheckInEvents(judgedBeforeCommentActs()), func(kind string) bool {
 		return kind == "node.changed" || kind == roleFailedEventType
 	}), withoutCheckInEvents(ownerlessEventTypes))
 	classes["events"] = events
@@ -661,9 +661,8 @@ func beforeNodeChanged(classes RowSecurityList) RowSecurityList {
 var checkInEventTypes = []string{"check_in.changed", "check_in.reminded"}
 
 func beforeCheckIns(classes RowSecurityList) RowSecurityList {
-	classes = beforeCommentActs(classes)
 	events := classes["events"]
-	events.EveryProjectWhen = eventsOfEveryProject(withoutCommentActs(withoutCheckInEvents(judgedEventTypes)), withoutCheckInEvents(ownerlessEventTypes))
+	events.EveryProjectWhen = eventsOfEveryProject(withoutCheckInEvents(judgedBeforeCommentActs()), withoutCheckInEvents(ownerlessEventTypes))
 	events.Parents = withRecordParent(events.Parents, withoutCheckInEvents(recordEventTypes))
 	classes["events"] = events
 	return classes

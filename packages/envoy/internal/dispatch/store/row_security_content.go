@@ -294,17 +294,17 @@ func init() {
 		rowOf("issues", "t.type in ('result.recorded', 'result.retracted') and p.key = t.payload ->> 'issue'"),
 		secondProjectOf(message),
 		secondProjectOf(rowOf("message_deliveries", "t.type = 'message.delivery' and "+uuidNamed("message_id", "t.payload ->> 'message_id'")+" and p.attempt::text = t.payload ->> 'attempt'")),
-		secondProjectOf(commentDeliveryOf("t.type in ('comment.delivery', 'comment.accepted', 'comment.withdrawn')")),
+		secondProjectOf(commentDeliveryOf("t.type = 'comment.delivery'")),
 	})...)
-	event.EveryProjectWhen = eventsOfEveryProject(judgedEventTypes, ownerlessEventTypes)
+	event.EveryProjectWhen = eventsOfEveryProject(judgedBeforeCommentActs(), ownerlessEventTypes)
 	event.EveryProjectReader = true
 	RowSecurityClasses["events"] = event
 	documentRevisionSources(RowSecurityClasses)
+	placeDirectPosts(RowSecurityClasses)
+	placeCommentActs(RowSecurityClasses)
 	addressed := RowSecurityClasses["messages"]
 	addressed.reachesUnseen = true
 	RowSecurityClasses["messages"] = addressed
-	placeDirectPosts(RowSecurityClasses)
-	placeCommentActs(RowSecurityClasses)
 	readCommentsOfMessages(RowSecurityClasses)
 }
 
