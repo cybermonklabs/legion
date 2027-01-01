@@ -145,9 +145,14 @@ async function twoProcesses({
       hold = next
     },
     follow,
-    bring: async (claude: ClaudeProcess, storedAt = claude.process.now(), label = MAIL) => {
+    bring: async (
+      claude: ClaudeProcess,
+      storedAt = claude.process.now(),
+      label = MAIL,
+      sequence = 1,
+    ) => {
       await scheduler.inject(`${claude.process.name}:${label}`, () =>
-        mail(claude, SESSION, label, 1, storedAt, TEAM),
+        mail(claude, SESSION, label, sequence, storedAt, TEAM),
       )
       await takeFrame(scheduler, claude)
       await scheduler.settle()
@@ -934,6 +939,56 @@ describe("a topic that one process leaves and the other one is asked for", () =>
       })
     },
   )
+
+  test.each([
+    ["reached it before that", true],
+    ["reaches it after that", false],
+  ])(
+    "stays with a message from between two follows that came while its process could not read the saved list, where the message %s",
+    async (_when, isEarly) => {
+      const world = await bothFollow()
+      const { scheduler, first, one, second, two, notifier, pass, fail, bring, end } = world
+      fail(async (_session, process) =>
+        process === second.process.name ? await unreadable(SESSION, process) : undefined,
+      )
+      await bring(second, undefined, "waits")
+      await acted(scheduler, first, "unfollow", () => one.unfollow([TEAM]))
+      await scheduler.advance(5_000)
+      await acted(scheduler, second, "follow", () => two.follow([TEAM]))
+      await scheduler.advance(5_000)
+      const storedAt = second.process.now()
+      const reach = () => bring(second, storedAt, "between", 2)
+      if (isEarly) await reach()
+      await scheduler.advance(5_000)
+      await acted(scheduler, second, "follow-again", () => two.follow([TEAM]))
+      fail(undefined)
+      await pass(1_000, second)
+      const ended = await end()
+      if (!isEarly) await reach()
+      expect({ ended, shown: shownBy(notifier, "between") }).toEqual({
+        ended: { row: true, followed: [true, true] },
+        shown: 1,
+      })
+    },
+  )
+
+  test("stays with a message from before the unsubscribe where it was asked for while a read was open", async () => {
+    const world = await bothFollow()
+    const { scheduler, first, one, second, two, begin, pass, holdReads, end, isShown } = world
+    const release = holdReads(second)
+    await pass(HEARTBEAT_MS, second)
+    const followed = await begin(second, "follow", () => two.follow([TEAM]))
+    await scheduler.advance(5_000)
+    const storedAt = second.process.now()
+    await scheduler.advance(5_000)
+    await acted(scheduler, first, "unfollow", () => one.unfollow([TEAM]))
+    release()
+    await followed()
+    expect({ end: await end(), shown: await isShown(storedAt) }).toEqual({
+      end: { row: true, followed: [true, true] },
+      shown: true,
+    })
+  })
 
   test.each(["was asked for it before that", "has it from its start"] as const)(
     "ends in both where the other one %s",

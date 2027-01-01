@@ -3769,7 +3769,8 @@ function installRelay(
       const left = again.filter((topic) => leftAt.get(topic) !== undefined)
       relay?.unfollow(left)
       for (const topic of left) {
-        relay?.adoptFollows([topic], Math.min(topicTurns.ownAskAt(topic) ?? askedAt, askedAt))
+        const [leave, ask] = [leftAt.get(topic), topicTurns.ownAskAt(topic)]
+        relay?.adoptFollows([topic], Math.min(leave ?? askedAt, ask ?? askedAt, askedAt))
       }
       endFollows(gone.filter((topic) => !again.includes(topic)))
       takeOverFollows(added.topics ?? [], since)

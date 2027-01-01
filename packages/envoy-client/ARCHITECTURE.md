@@ -277,9 +277,10 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   In memory the delivery ledger keeps the two apart (`relayedSubjects`), so the end of a subagent clears no unfollow that the session still owes.
   Another process of the same session can end a topic that this process still follows, so both hosts save a repeated follow.
   Claude Code saves it with the time of that ask, and only where the saved list no longer holds its topic (`takeChanges`).
-  In Claude Code and Codex the saved line of a leave carries the time at which that leave was asked for, and not the time of its writing (`save` in `createFollowWriter`).
+  On the relay path of Claude Code and Codex the saved line of a leave carries the time at which that leave was asked for, and not the time of its writing (`save` in `createFollowWriter`).
   The line of a person's removal carries the time of the request in Dispatch, or that of its writing where this is earlier or the request has none (`removalClaim`).
   A topic that the other process left stays where this process was itself asked for it at that time or later (`ownAskAt`).
+  It then counts as followed from the earliest of that leave, this process's newest ask and its read, so no message since the leave is lost, and one from before the ask can show too.
   Oh My Pi reads only its own copy of the transcript and does not see that end, so it saves each repeat (`followAlways`): a topic that is still held stays as it is, and one that was left comes back with the time of its first follow.
   It saves that repeat after the list of the same call, so it leaves out each topic that was unfollowed since the follow was asked for.
 
@@ -514,7 +515,8 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 
 - A `save` that takes topics from the session takes them out of the saved list too, also out of the one that it brings, in the record that holds the agent's line.
   Those are the topics in `takenOff` with a reason of the service, and with `followsGone` all of them.
-  Both spellings of an issue's topic end with either of them, except one that the new list holds: then another program followed that one and left the other.
+  Both spellings of an issue's topic end where either of them is taken off, except one that the new list holds and that the removal does not name itself: then another program followed that one and left the other.
+  A refusal ends only the spelling that it names.
   A start compares Envoy's list with the saved one, so only then can it tell that another program followed such a topic again.
   Where Envoy has lost its list, a start sends the saved one in its place, and that would bring back mail of a topic that the agent takes for closed.
   The list keeps its `at`, since Envoy judges it by its number and never by its topics, and without the number it could not tell that a list was lost.

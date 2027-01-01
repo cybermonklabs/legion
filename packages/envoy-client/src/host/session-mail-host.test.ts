@@ -4643,6 +4643,36 @@ describe("what a start gives back", () => {
     }
   );
 
+  test.each([
+    ["older", "newer", "CORE-1", "CORE.CORE-1"],
+    ["newer", "older", "CORE.CORE-1", "CORE-1"],
+  ])(
+    "a topic stays saved in its %s spelling where Envoy refuses its %s one without a list",
+    async (_held, _refused, held, refused) => {
+      const spelled = (key: string) => `notifications.dispatch.issue.${key}.message`;
+      const world = new World(follows("alerts", spelled(held)));
+      const { host } = (await world.start()).mail;
+      await host.save(news({ list: list("alerts", spelled(held)) }));
+      await host.save(news({ refused: [{ topic: spelled(refused), reason: "list_too_large" }] }));
+      expect(await topicsOf(world)).toEqual(["alerts", spelled(held)]);
+    }
+  );
+
+  test("a topic stays saved where its other spelling is taken off, and a follow of that one still waits", async () => {
+    const [held, waiting] = ["CORE-1", "CORE.CORE-1"].map(
+      (key) => `notifications.dispatch.issue.${key}.message`
+    ) as [string, string];
+    const world = new World(follows("alerts", held));
+    const { host } = (await world.start()).mail;
+    await host.save(
+      news({
+        changes: [{ id: "waits", topic: waiting, kind: "follow" }],
+        takenOff: [{ topic: waiting, reason: "changed_elsewhere" }],
+      })
+    );
+    expect(await topicsOf(world)).toEqual(["alerts", held, waiting].sort());
+  });
+
   test("a follow that the library makes is saved in one write with its list, until its own answer", async () => {
     const world = new World(follows("alerts", "deploys"));
     const { host } = (await world.start()).mail;

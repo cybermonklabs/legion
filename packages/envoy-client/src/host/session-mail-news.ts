@@ -311,13 +311,17 @@ export function stepOfNews(
     if (wasFollowed === true && closed.has(topic)) answered.add(id);
   const made = news.changes ?? [];
   const unanswered = [...made, ...native.changes.values()].filter(({ id }) => !answered.has(id));
-  const ended = new Set([...news.refused, ...news.takenOff].map(({ topic }) => topic));
+  const takenOff = new Set(news.takenOff.map(({ topic }) => topic));
+  const ended = new Set([...news.refused.map(({ topic }) => topic), ...takenOff]);
   const listed = new Set(list?.topics);
   const isEnded = (topic: string) =>
     ended.has(topic) ||
     (!listed.has(topic) &&
-      topicForms(normalizeSubscriptionTopic(topic)).some((form) => ended.has(form)));
-  for (const { topic } of unanswered) ended.delete(topic);
+      topicForms(normalizeSubscriptionTopic(topic)).some((form) => takenOff.has(form)));
+  for (const { topic } of unanswered) {
+    ended.delete(topic);
+    takenOff.delete(topic);
+  }
   const base =
     list === undefined
       ? news.followsGone === true
