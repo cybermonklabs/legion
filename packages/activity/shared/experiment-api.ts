@@ -656,7 +656,9 @@ const itemMembers = z.strictObject({
    * The experiment's merged pull requests in the window, from the scoped merge facts read. They are
    * not proofs: the grader's counts are in `proofs`. `merges` is null, with the reason, while the
    * facts do not cover the window; a reason beside a known count says what the facts leave
-   * unsettled, such as the pull request of a merge commit.
+   * unsettled, such as the pull request of a merge commit. `repositories` names each repository
+   * that the facts cover for the window once, in name order. Each `days` item's `day` is the UTC
+   * midnight that starts the day.
    */
   merged_pulls: withReasons(
     z.strictObject({
@@ -667,7 +669,10 @@ const itemMembers = z.strictObject({
       pulls: z.array(
         z.strictObject({
           repo: name,
-          /** Null when the facts name two pull requests for the merge commit. */
+          /**
+           * Null when the facts do not settle the merge commit's pull request: they name two pull
+           * requests for it, or none. The merge still counts in `merges` and `days`.
+           */
           number: z.int().positive().nullable(),
           sha: name,
           merged_at: timestampSchema,
