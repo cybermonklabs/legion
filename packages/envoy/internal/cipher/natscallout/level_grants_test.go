@@ -39,7 +39,7 @@ func TestLoginLevelRecordIssued(t *testing.T) {
 		config.NATSConnectionCut: "ConnectionCut",
 	}
 	unissued := []string{
-		"HeldAPI(JSRead)", "HeldAPI(Measure)", "HeldAPI(StepDown)", "HeldDaemon", "HeldSession", "Host", "ListenerHost", "NativeSession",
+		"ControllerCutoverOperator", "HeldAPI(JSRead)", "HeldAPI(Measure)", "HeldAPI(StepDown)", "HeldDaemon", "HeldSession", "Host", "ListenerHost", "NativeSession",
 		"RoleDispatch", "RoleListener", "RolePassListener", "RoleSession", "SessionPattern", "WebhookListenerHost", "WithFlowControlDeny(HoldProbe)", "WithRoleLeaseKeyDeny(HoldProbe)",
 	}
 	type grant struct {

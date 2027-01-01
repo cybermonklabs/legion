@@ -43,6 +43,7 @@ func earlyFamilySubjects() map[string][]string {
 		"$KV.envoy_role_succession.>":            {"$KV.envoy_role_succession.INFRA.r"},
 		"$KV.envoy_role_groups.>":                {"$KV.envoy_role_groups.group.small"},
 		"$KV.envoy_role_outcomes.>":              {"$KV.envoy_role_outcomes.o"},
+		"envoy.dispatch.controller-projection.*": {"envoy.dispatch.controller-projection.install-projection-w1"},
 	}
 }
 
@@ -96,6 +97,7 @@ func TestEarlyFamilyServer(t *testing.T) {
 		{"envoy.dispatch.edge-controller-claim-reply.>", "envoy.dispatch.edge-controller-claim-reply.fixture.answer", listeners},
 		{"envoy.controller-feed.intake.*.*", "envoy.controller-feed.intake.FIXTURE.fixture", []string{"Edge"}},
 		{"envoy.controller-feed.intake-answers.>", "envoy.controller-feed.intake-answers.fixture.answer", listeners},
+		{"envoy.dispatch.controller-projection.*", "envoy.dispatch.controller-projection.release-outbox-w1", nil},
 	}
 	add("writer", natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{"_INBOX.>"}})
 	exported := make(map[string]natsgrant.Permissions)
@@ -224,6 +226,8 @@ func TestEarlyFamilyServer(t *testing.T) {
 				options = append(options, nats.CustomInboxPrefix(natsgrant.EdgeInboxPrefix("fixture")))
 			} else if name == "kind:"+natsgrant.KindCatchupStore {
 				options = append(options, nats.CustomInboxPrefix(natsgrant.CatchupStoreInbox))
+			} else if name == "ControllerCutoverOperator" {
+				options = append(options, nats.CustomInboxPrefix(strings.TrimSuffix(bus.ControllerProjectionReplyPrefix, ".")))
 			}
 			if name == "kind:"+natsgrant.KindRoleStorage {
 				options = append(options, nats.CustomInboxPrefix(natsgrant.RoleStorageInbox))

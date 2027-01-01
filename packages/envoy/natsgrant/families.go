@@ -98,6 +98,7 @@ func protectedFamilies() []protectedFamily {
 		listenerWritten(bus.EdgeControllerClaimReplyPrefix+">", nil, nil),
 		listenerWritten(bus.ControllerFeedIntakePrefix+"*.*", []string{"Edge"}, nil),
 		listenerWritten(bus.ControllerFeedIntakeAnswerPrefix+">", nil, nil),
+		family(bus.ControllerProjectionOperatorPrefix+"*", "ControllerCutoverOperator"),
 		listenerWritten(contracts.LegionWakeSubject("*"), nil, []string{writerFanout, writerRoleStorage}),
 		listenerWritten(bus.PrivateLegionWakeSubjects(), nil, []string{writerFanout, writerRoleStorage}),
 		family(kvSubjects+bus.RoleLeasesBucket+".>", writerRoleStorage, writerHeldOperator, writerStoreOperator),
