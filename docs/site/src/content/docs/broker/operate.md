@@ -418,12 +418,14 @@ for ended pods and lets it in.
 
 With both, each broker looks every 2 seconds for rights that have ended and has the hub's servers end
 their connections, within 10 seconds of the end. Such an end is a change of a session's mail path, a
-new link of it, the operator's end of a pod or an account (below), or the loss of a project, of which
-Dispatch tells the broker. A token that ends for another reason, a credential and a sign-in leave their
-connections until their logins end. The cut is in force once every broker process of the
+new link of it, the operator's end of a pod or an account (below), the loss of a project, of which
+Dispatch tells the broker, or the revocation of a token, a machine login, a person's sign-in or an
+agent's binding. A machine login that a new one replaces ends in the same way: its sessions lose their
+connections at once and come back with a new token. The cut is in force once every broker process of the
 stack runs with both settings. An end that was stored before that is not lost: the first look finds it.
 A new link that an older broker gave is not among them, so the answer to a move within 12 minutes of it
-can say too early that the old path has ended.
+can say too early that the old path has ended. A right that an older broker revoked is not among them
+either: its connections stay until their logins end, 10 minutes at most.
 
 - **A server that gives no answer** keeps each end open, however long that is, since nobody knows which
   connections it holds. The connections there end within 10 seconds once it goes on. Until then a server
@@ -431,8 +433,9 @@ can say too early that the old path has ended.
   out of `BROKER_NATS_SERVER_NAMES` and start every broker again: it then holds no end open.
 - **One log line for each cut**, `broker: cut a NATS connection`, names the `server`, the number of the
   `connection` there, its `user`, the `cause` (`path_changed`, `pod_ended`,
-  `account_ended` or `access_lost`), the `pending_bytes` that the server had not sent it yet, and the `outcome`. Two brokers can find the same
-  connection, and then one of them logs `outcome=not_cut`, since the server no longer had it. The line
+  `account_ended`, `access_lost`, `token_revoked`, `credential_revoked`, `credential_retired` or
+  `binding_ended`), the `pending_bytes` that the server had not sent it yet, and the `outcome`. Two
+  brokers can find the same connection, and then one of them logs `outcome=not_cut`, since the server no longer had it. The line
   `broker: the login that cuts NATS connections signed in` comes each time a broker has a new connection of
   its own to a server: once for each server at a start, and again every few minutes, since that login ends too.
 - **The same login looks for a session that asks for another list of projects.** It then ends no
@@ -442,11 +445,12 @@ can say too early that the old path has ended.
   one line says so,
   `broker: the looks for sessions that ask for another list of projects failed, …`, and one that they
   work again; meanwhile each such session waits for that end.
-- **The tokens that a lost project ends stand in the broker's own database.** While that database does not
-  answer, their connections stay, the other ends are cut as before, and the look does not count as done, so
-  the alert on a cut that does not look fires ([What to alert on](#what-to-alert-on)). One line says so,
-  `broker: the tokens that ended with a loss of access could not be read or written down for the cut of their NATS connections, …`,
-  and one that they are cut again.
+- **The tokens that a lost project ends and the rights that are revoked stand in the broker's own
+  database.** While that database does not answer, their connections stay, the other ends are cut as
+  before, and the look does not count as done, so the alert on a cut that does not look fires ([What to alert on](#what-to-alert-on)). One line says so,
+  `broker: the tokens, credentials and bindings that ended could not be read or written down for the cut of their NATS connections, …`,
+  and one that they are cut again,
+  `broker: the NATS connections of tokens, credentials and bindings that end are cut again`.
 
 **To end one pod of a service, or a Google service account's tokens**, the operator's entry of
 `BROKER_NATS_SERVICES` sends `POST /v1/nats/ends` with its platform token and a `reason`:
@@ -472,8 +476,8 @@ the routes of the operator answer 503 `DATABASE_UNAVAILABLE`, and those of the m
 `try_again` with `Retry-After`. There is no request that lets an ended pod in again. Delete the pod,
 and the one that replaces it has another uid.
 
-**What stays, and what a restore must keep.** The ends of pods and accounts stay for ever, in the
-login's own tables. The end of a path is deleted a day after its connections were cut. A restore of the
+**What stays, and what a restore must keep.** The ends of pods, accounts, credentials and
+bindings stay for ever, in the login's own tables. The end of a path or a token is deleted a day after its connections were cut. A restore of the
 broker's database must not take the login's tables back, or an ended pod is let in again. Where
 `BROKER_NATS_LOGIN_DATABASE_URL` names a database of its own, a restore of the broker's leaves them
 alone. While they stand in the broker's database, restore the backup beside it and copy the broker's

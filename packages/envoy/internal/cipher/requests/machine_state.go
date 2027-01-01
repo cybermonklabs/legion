@@ -1147,30 +1147,33 @@ type createDecisionOptions struct {
 // if it finds that request gone after locking.
 func (m *Machine) createDeciding(ctx context.Context, principal SessionPrincipal, enr enrollmentRow, sessionID string, obj record.RequestObject, names []string, narrowing *GitHubAppNarrowing, replaces string, options createDecisionOptions) (Request, error) {
 	enrollmentID := principal.Enrollment
-	var err error
-	if enr.Restricted, err = m.restrictedOperator(ctx, enr); err != nil {
-		return Request{}, err
-	}
-	set, err := m.rereadMissing(ctx, enrollmentID, names, m.Policy.Get())
+	set := m.Policy.Get()
+	var candidateFacts projectFacts
+	facts, err := settled(m.expectCredential(ctx, enr, names, set), func(ctx context.Context) (projectFacts, error) {
+		var err error
+		if enr.Restricted, err = m.restrictedOperator(ctx, enr); err != nil {
+			return projectFacts{}, err
+		}
+		if set, err = m.rereadMissing(ctx, enrollmentID, names, m.Policy.Get()); err != nil {
+			return projectFacts{}, err
+		}
+		for _, name := range names {
+			if m.Policy.PendingValue(set, name) {
+				return projectFacts{}, fmt.Errorf("%s %w", name, policy.ErrPendingValue)
+			}
+		}
+		facts, err := m.projectFactsFor(ctx, principal, enr, names, set)
+		if err == nil && narrowing != nil {
+			candidateFacts, err = m.projectFactsFor(ctx, principal, enr, append([]string{names[0]}, set.ProfilesOf(names[0])...), set)
+		}
+		return facts, err
+	})
 	if err != nil {
 		return Request{}, err
-	}
-	for _, name := range names {
-		if m.Policy.PendingValue(set, name) {
-			return Request{}, fmt.Errorf("%s %w", name, policy.ErrPendingValue)
-		}
 	}
 	target := obj.Details[0].Target()
 	lifetime := defaultLifetime(set, names, obj.LifetimeSeconds)
-	facts, err := m.projectFactsFor(ctx, principal, enr, names, set)
-	if err != nil {
-		return Request{}, err
-	}
 	if narrowing != nil {
-		candidateFacts, err := m.projectFactsFor(ctx, principal, enr, append([]string{names[0]}, set.ProfilesOf(names[0])...), set)
-		if err != nil {
-			return Request{}, err
-		}
 		chosen, err := m.gitHubAppProfile(ctx, principal, enr, set, candidateFacts, names[0], *narrowing, obj.Reason)
 		if err != nil {
 			return Request{}, err
@@ -3107,29 +3110,29 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 	if err != nil {
 		return Decision{}, false, err
 	}
-	var restricted bool
-	var facts projectFacts
-	var deciderRestricted bool
+	var restricted, deciderRestricted bool
 	var deciderUnread error
-	reads, cancel := m.decisionReads(ctx, who)
+	asks := m.expectRow(m.expectCredential(ctx, pre.holder, pre.names, set), who.login, nil, pre.sessionProjects, pre.reason)
+	reads, cancel := m.decisionReads(asks, who)
 	defer cancel()
-	if approve || who.isJudge() && who.denial == DeniedByCheck {
-		if restricted, err = m.restrictedOperator(reads, pre.holder); err != nil {
-			return Decision{}, false, err
+	facts, err := settled(reads, func(ctx context.Context) (projectFacts, error) {
+		if approve || who.isJudge() && who.denial == DeniedByCheck {
+			var err error
+			if restricted, err = m.restrictedOperator(ctx, pre.holder); err != nil {
+				return projectFacts{}, err
+			}
 		}
-	}
-	switch {
-	case approve || !who.isJudge():
-		if facts, err = m.decisionFacts(reads, recordID, who, pre, set); err != nil {
-			return Decision{}, false, err
+		if !approve && who.isJudge() {
+			return m.projectFacts(ctx, pre.holder, pre.names, set)
 		}
-		if !who.isJudge() {
-			deciderRestricted, deciderUnread = m.restrictedPerson(reads, record.CanonicalLogin(who.login))
+		facts, err := m.decisionFacts(ctx, recordID, who, pre, set)
+		if err == nil && !who.isJudge() {
+			deciderRestricted, deciderUnread = m.restrictedPerson(ctx, record.CanonicalLogin(who.login))
 		}
-	default:
-		if facts, err = m.projectFacts(reads, pre.holder, pre.names, set); err != nil {
-			return Decision{}, false, err
-		}
+		return facts, err
+	})
+	if err != nil {
+		return Decision{}, false, err
 	}
 	tx, err := m.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {

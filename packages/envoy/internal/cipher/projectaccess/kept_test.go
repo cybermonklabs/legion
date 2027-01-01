@@ -196,6 +196,44 @@ func TestAMemberKindReadDispatchDoesNotAnswerIsAnsweredFromTheKeptKind(t *testin
 	}
 }
 
+func TestAKeptKindThatCannotBeReadAllowsNoEmptyList(t *testing.T) {
+	t.Parallel()
+	guest := func(d *projectaccesstest.Server) { d.SetMemberKind(keptAda, "guest") }
+	down := func(d *projectaccesstest.Server) { d.SetDown(true) }
+	for name, c := range map[string]struct {
+		keeps      string
+		answers    func(*projectaccesstest.Server)
+		unanswered bool
+	}{
+		"a kind that nobody knows while Dispatch is down": {`update person_member_kind set member_kind = 'guest'`, down, true},
+		"no kind while Dispatch is down":                  {`update person_member_kind set member_kind = null`, down, true},
+		"a failed read while Dispatch is down":            {`alter table person_member_kind rename member_kind to other_kind`, down, true},
+		"a failed read once Dispatch answers a page": {`alter table person_member_kind rename member_kind to other_kind`,
+			func(d *projectaccesstest.Server) { d.SetAnswer(http.StatusOK, "<html>") }, false},
+		"a kind that nobody knows once Dispatch answers it": {`select`, guest, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			st := storetest.Open(t)
+			dispatch := projectaccesstest.NewServer(t, nil, keptKinds())
+			r := keepingClientOf(dispatch, st)
+			r.kindOf(t, keptAda, projectaccess.MemberFull, "while Dispatch answers")
+			if _, err := st.Pool.Exec(t.Context(), c.keeps); err != nil {
+				t.Fatal(err)
+			}
+			c.answers(dispatch)
+			r.clock.advance(projectaccess.CacheTTL)
+			err := projectaccess.ListAllowed(t.Context(), r.client, keptAda, nil)
+			if !errors.Is(err, projectaccess.ErrKeptUnread) || errors.Is(err, projectaccess.ErrUnchecked) || projectaccess.Unanswered(err) != c.unanswered {
+				t.Errorf("ListAllowed(%s, no projects) = %v; want ErrKeptUnread, as a read that Dispatch did not answer: %t, and not ErrUnchecked, which lets the list pass", keptAda, err, c.unanswered)
+			}
+			if got := r.unchecked(t, "unreadable"); (got == 1) != c.unanswered {
+				t.Errorf(`broker_member_kind_unchecked_total{kept="unreadable"} = %d, want 1 only where Dispatch did not answer (%t)`, got, c.unanswered)
+			}
+		})
+	}
+}
+
 func TestAFullKeptAnswerExpiresWhileDispatchIsDown(t *testing.T) {
 	st := storetest.Open(t)
 	dispatch := projectaccesstest.NewServer(t, nil, keptKinds())
