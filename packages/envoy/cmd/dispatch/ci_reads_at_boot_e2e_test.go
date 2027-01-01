@@ -74,6 +74,7 @@ func bootReadsTestSettings() map[string]string {
 	settings := map[string]string{}
 	settings["DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL"] = bootReadsDeliveryInterval.String()
 	settings["DISPATCH_TEST_CI_OVERDUE_AFTER"] = "4s"
+	settings["DISPATCH_TEST_CI_REPAIR_PASS_LIMIT"] = "1m"
 	settings["DISPATCH_TEST_LEASE_INTERVAL"] = "2s"
 	settings["DISPATCH_TEST_REDELIVERY_INTERVAL"] = "2s"
 	settings["DISPATCH_TEST_RECONCILE_AT_START"] = "1"
@@ -770,7 +771,7 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 	requests := s.github.counter.Requests()
 	t.Logf("the fake's requests by kind and caller: %s", s.github.counter.Summary())
 
-	t.Run("the server runs the seven test settings, and no other", func(t *testing.T) {
+	t.Run("the server runs the eight test settings, and no other", func(t *testing.T) {
 		bootReadsOnlyTestSettings(t, s.process, bootReadsTestSettings())
 	})
 

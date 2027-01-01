@@ -82,6 +82,11 @@ A Dispatch that reaches NATS only through a SOCKS5 proxy, such as a tailnet side
 `ENVOY_NATS_SOCKS5_PROXY` to the proxy's `host:port` (for example `127.0.0.1:1055`) with
 `ENVOY_ALLOW_REMOTE_NATS=1`, and every NATS connection then goes through the proxy, which is
 handed each server's host name unresolved.
+When some agents connect to a second set of NATS servers, name those servers in `DISPATCH_NATIVE_NATS_URLS`, in the form of `NATS_URLS`.
+Dispatch then also reads that set for the live view of an agent: its frames, its history, and a stop of its turn.
+Nothing else in Dispatch uses the second set, and the events of the bus stay on `NATS_URLS`.
+Dispatch logs in to the second set as it does to the first, through the same proxy, and the second set must grant Dispatch what the first grants it.
+A list that Dispatch cannot read stops it at startup, but servers that are down, or that refuse its login, do not: the live view of the agents on the other set goes on, and Dispatch keeps trying.
 Set `DISPATCH_NATS_DISABLED=1` only where one Dispatch process uses the database ([Running more than one copy](#running-more-than-one-copy)).
 
 Dispatch never creates or changes `ENVOY_NOTIFICATIONS` and runs no stream keeper.
@@ -516,18 +521,6 @@ Sign in, then open **Settings**:
 - **Architecture sources**: add each repository branch holding part of a project's architecture
   model. A project can have several, one per repository, and its model is all of their components
   together. Saving checks that the GitHub App can read the repository.
-- **Delivery timeline**: name the repository that deploys, its deploy and pull-request-check
-  workflows, its production jobs, and whose merged pull requests count.
-  Three job names are optional: the deploy workflow's staging end-to-end job and staging deploy job
-  (each left empty when the pipeline has no such step), and the PR-checks workflow's roll-up job,
-  which only reports the other jobs' result. Saving checks that the GitHub App can read the
-  repository. [Delivery](/legion/dispatch/delivery/) says what Dispatch records from it.
-  Each workflow can be entered as a file name such as `deploy.yml` or as a path such as `.github/workflows/deploy.yml`.
-  Saving looks up both workflows in the deploy repository, which needs the App's Actions read permission, and stores the paths GitHub returns; a workflow GitHub cannot find refuses the save and keeps the stored settings.
-  Saving keeps the recorded merges and deploy runs.
-  It also clears the recorded last event, last reconcile and last error.
-  The five-minute pass lists the separate pull-request checks workflow and, once after a save, fills gaps in its last 28 days.
-  Merges and deploy runs come from GitHub deliveries, not from a history import when settings change.
 - **Agent tokens**: make a token for each agent you run.
   [Dispatch for agents](/legion/dispatch/for-agents/#connecting-an-agent) covers the rest.
 
@@ -994,21 +987,41 @@ update comment_fallback_copies set settled_at = now() where settled_at is null;
 
 `envoy_dispatch_delivery_changes_waiting_oldest_seconds` is how long the oldest row of `delivery_changes_pending` has waited for its [move into the delivery change log](/legion/dispatch/server/background-loops/#the-delivery-change-log), 0 when none waits. Only a process of an earlier release, during a roll, adds such rows. Each process whose roles include `worker` reads it every ten seconds, and leaves it out before its first read and after one that failed. It rises while a write of a pull request or a CI run stays open. Live pages do not wait for that move.
 
-Four more counters count events worth watching.
-`envoy_dispatch_document_replacements_unguarded_total` counts the whole-document uploads that
-replaced a document without naming the version they replace, which Dispatch takes unchecked until
-every client names one, and `envoy_dispatch_file_replacements_unguarded_total` counts the same for
-files and pictures, the dashboard's own uploads included.
+Three more counters count events worth watching.
+`envoy_dispatch_file_replacements_unguarded_total` counts the uploads that replaced a file or a
+picture without naming the version they replace, which Dispatch takes unchecked until every client
+names one, the dashboard's own uploads included.
 `envoy_dispatch_result_roles_named_total` counts the result writes whose body
 named a role, labelled `held`: `yes` where that role is the one Dispatch recorded, `no` where it is
 not. `envoy_dispatch_search_record_failures_total` counts the search records that could not be
-stored; the loss changes no search's answer. The first two log the artifact and the document or
-file, not the caller: match the upload's path and the line's time with the access
-log, which names the caller.
+stored; the loss changes no search's answer. The first logs the artifact's id, not the
+caller: match the upload's path and the line's time with the access log, which names the caller.
+
+Dispatch refuses an upload that replaces a document and names no version of it, and no counter counts those.
+Each logs at INFO as `dispatch: refused an upload that names no version of the document it replaces`, with the document's id as `artifact`, and the caller as `caller_kind` and `caller`.
 
 `envoy_dispatch_search_degraded_total` counts each search answer that carries a `degraded` mark once.
 Its labels `reason` and `cause` are the `degraded` and `degraded_cause` of the search's [record](/legion/dispatch/server/search/#search-records), and `cause` is empty where the reason has none.
 A search that its caller gave up during the embedding has no answer, so it is not counted.
+
+`dispatch_delivery_start_past_end_total` counts take-over attempts that moved a delivery durable's
+start back to the stream's first retained message because the stream lost messages the durable was
+handed. The labels are the durable's `name` and `moved_to="first"`. Each takeover attempt reads the
+stream's bounds once. When the planned start lies past the stream's end, the takeover moves it only
+after it knows the stream lost those messages: at once for a stream kept in one copy, and for a
+stream kept in more copies only when a later read shows a message stored after the first answer.
+Until then it changes nothing and asks again (INFRA-7368). The start can come from the saved start
+of a missing durable or from an existing durable's acknowledgement floor. The ERROR log gives the
+original start in `start_seq` and the new start in `created_at`. An attempt whose create fails and
+is retried counts again.
+
+`dispatch_delivery_ack_floor_age_seconds` gives the age in seconds of the first retained message
+after the held durable's acknowledgement floor under its filters. The process measures the age
+from the stream's stored time at each hold check. The gauge reports zero if no message waits and
+resets to zero when the process releases the hold. A check that cannot read the durable or the
+message, or finds it delivering to another subscription, drops the series until a check succeeds.
+The durable and the message are read separately, so an acknowledgement or purge between the two
+reads can move the sample to a later message.
 
 Three series count this server's calls to GitHub, from every part of Dispatch but the
 account link (`githuboauth`) and the start's probe of the broker's profiles, the calls signed with the App's own credential included.
@@ -1073,6 +1086,7 @@ A series appears at the first request it counts. `/healthz`, `/livez`, `/metrics
 pages and the files of this build's web app write no request line, so they are not timed. A request
 under `/assets/` for a file that this build does not have writes one, under the route `/assets/`,
 when Dispatch looks for the file among those of other builds.
+A read of a script's source map writes one under the route `/assets/{chunk}.js.map`.
 
 `envoy_dispatch_priorities_request_duration_seconds` times each priorities read in the same way,
 labelled `api` (`v1` or `v2`), `form` (`summary` or `full`, the read that the handler chose) and
@@ -1561,9 +1575,14 @@ What a reader sees while two servers are serving:
   A database that refuses the write, or a file over 8 MiB, fails `migrate` or that start, and the earlier version keeps serving.
   Storing a version already stored writes no file again.
   Publication includes the `.br` and `.gz` copies and each chunk's source map.
-  Dispatch never serves source maps from the dist: `/source-maps` and every path below it answer `404`;
-  a signed-in caller reads one at `GET /api/v2/source-maps/{file}`
-  ([HTTP API](/legion/dispatch/reference/api/)).
+  Dispatch never serves source maps from the dist: `/source-maps` and every path below it answer `404`.
+  A signed-in caller reads the map of the script `/assets/<chunk>.js` at `/assets/<chunk>.js.map`, with a browser's sign-in or a bearer token, whichever stored version the script is from.
+  A person gives that address to the browser's developer tools as the script's source map.
+  A caller that is not signed in gets `401` there, while the script itself needs no sign-in.
+  A name that no stored version has a map for answers `404 SOURCE_MAP_NOT_FOUND`.
+  A server reads at most 4 maps at once: a read that cannot start within 3 seconds, or whose read of the database does not end within 3 seconds, answers `503 SOURCE_MAPS_BUSY` with `Retry-After: 1`.
+  The answer carries `Cache-Control: private, no-cache`, and the scripts beside it `public`.
+  So a cache in front of Dispatch must keep to that header: a rule that stores everything below `/assets/` would give the maps to callers that are not signed in.
   After storing them, Dispatch deletes the files no version still needs: it keeps every version a running server serves and the 20 versions most recently stored or started.
   A failed deletion fails `migrate`; a start with the step off logs it and goes on.
   A server registers only once its version's files are all stored. When an older server's deletion removes them first, the server waits for them to be stored again, and, with the step on, `/readyz` names `assets` meanwhile.

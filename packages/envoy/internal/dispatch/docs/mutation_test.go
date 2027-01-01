@@ -199,7 +199,7 @@ func TestReplaceTextUpdatesLiveDocumentAndSettlesVersion(t *testing.T) {
 	}
 }
 
-func TestReplaceTextTakesAReplacementNamingNoTokenAndChecksANamedOne(t *testing.T) {
+func TestReplaceTextRefusesAReplacementThatNamesNoVersion(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	seedServiceText(t, service, artifactID, "before\n")
@@ -212,11 +212,25 @@ func TestReplaceTextTakesAReplacementNamingNoTokenAndChecksANamedOne(t *testing.
 	}
 
 	stale := liveDocumentToken(t, service, artifactID)
-	if err := replace("after\n", nil); err != nil {
-		t.Fatalf("a replacement naming no token: %v, want it taken", err)
+	for _, unversioned := range []struct {
+		name         string
+		precondition *model.EditPrecondition
+	}{
+		{"nothing", nil},
+		{"a delete count alone", &model.EditPrecondition{DeleteCount: new(int64)}},
+	} {
+		if err := replace("after\n", unversioned.precondition); !errors.Is(err, ErrPreconditionRequired) {
+			t.Fatalf("a replacement naming %s = %v, want ErrPreconditionRequired", unversioned.name, err)
+		}
+		if text := documentText(t, service, artifactID); text != "before\n" {
+			t.Fatalf("the refused replacement naming %s left %q, want the text standing before it", unversioned.name, text)
+		}
+	}
+	if err := replace("after\n", stale); err != nil {
+		t.Fatalf("a replacement naming the live token: %v", err)
 	}
 	if text := documentText(t, service, artifactID); text != "after\n" {
-		t.Fatalf("the document reads %q after the replacement naming no token, want the replacement", text)
+		t.Fatalf("the document reads %q after the replacement that named its token, want the replacement", text)
 	}
 	var failed *ErrPreconditionFailed
 	if err := replace("again\n", stale); !errors.As(err, &failed) {
@@ -224,12 +238,6 @@ func TestReplaceTextTakesAReplacementNamingNoTokenAndChecksANamedOne(t *testing.
 	}
 	if text := documentText(t, service, artifactID); text != "after\n" {
 		t.Fatalf("the refused replacement left %q, want the text standing before it", text)
-	}
-	if err := replace("again\n", liveDocumentToken(t, service, artifactID)); err != nil {
-		t.Fatalf("a replacement naming the live token: %v", err)
-	}
-	if text := documentText(t, service, artifactID); text != "again\n" {
-		t.Fatalf("the document reads %q after the replacement that named its token, want the replacement", text)
 	}
 }
 
