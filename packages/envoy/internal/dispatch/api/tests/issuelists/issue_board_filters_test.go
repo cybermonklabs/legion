@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 )
@@ -23,7 +24,7 @@ func TestIssueListQAcceptsBoardFilters(t *testing.T) {
 	t.Parallel()
 	for _, pattern := range []string{"/api/v2/issues", "/api/v2/projects/{key}/issues"} {
 		t.Run(pattern, func(t *testing.T) {
-			for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
+			for _, route := range apptest.Table(false) {
 				if route.Method != http.MethodGet || route.Pattern != pattern {
 					continue
 				}

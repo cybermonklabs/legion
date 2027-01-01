@@ -97,7 +97,7 @@ func (w statusLinesWorld) counts(t *testing.T, viewer model.Viewer, lexemes []st
 
 func (w statusLinesWorld) countsOn(t *testing.T, ctx context.Context, database *store.Store, viewer model.Viewer, lexemes []string) map[string]int {
 	t.Helper()
-	_, df, err := searchkit.ReadRelatedTermCountsForTest(ctx, database.Pool, apitest.BrokerTestProject, lexemes, searchkit.RelatedExclusionForTest{}, viewer)
+	_, df, err := searchkit.ReadRelatedTermCountsForTest(ctx, database.Pool, apitest.BrokerTestProject, lexemes, searchkit.RelatedExclusion{}, viewer)
 	if err != nil {
 		t.Fatalf("count %v: %v", lexemes, err)
 	}
@@ -115,7 +115,7 @@ func (w statusLinesWorld) countsOnRequests(t *testing.T, requests *store.Store, 
 		t.Fatalf("begin a snapshot of the request pool for %s: %v", name, err)
 	}
 	defer func() { _ = snapshot.Rollback(context.WithoutCancel(ctx)) }()
-	_, inSnapshot, err := searchkit.ReadRelatedTermCountsForTest(ctx, snapshot, apitest.BrokerTestProject, lexemes, searchkit.RelatedExclusionForTest{}, viewer)
+	_, inSnapshot, err := searchkit.ReadRelatedTermCountsForTest(ctx, snapshot, apitest.BrokerTestProject, lexemes, searchkit.RelatedExclusion{}, viewer)
 	if err != nil {
 		t.Fatalf("count %v in a snapshot of the request pool: %v", lexemes, err)
 	}
@@ -128,9 +128,9 @@ func (w statusLinesWorld) countsOnRequests(t *testing.T, requests *store.Store, 
 func (w statusLinesWorld) picks(t *testing.T, viewer model.Viewer, title, text string) string {
 	t.Helper()
 	var picks []string
-	for _, drop := range []bool{searchkit.DropUnheldTermsForTest, searchkit.PriceUnheldTermsForTest} {
+	for _, drop := range []bool{searchkit.DropUnheldTermsForTest, searchkit.PriceUnheldTerms} {
 		picked, err := api.ServerPickRelatedTermsForTest(w.rig.Served, t.Context(), w.rig.Database.Pool, apitest.BrokerTestProject, text, title,
-			searchkit.RelatedExclusionForTest{}, viewer, drop)
+			searchkit.RelatedExclusion{}, viewer, drop)
 		if err != nil {
 			t.Fatalf("pick the terms of %q (drop %t): %v", title, drop, err)
 		}
