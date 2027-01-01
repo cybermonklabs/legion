@@ -455,12 +455,12 @@ func transactEdit(t *testing.T, doc *crdt.Doc, what string, edit docEdit) {
 
 func parkOnTheWritesItems(t *testing.T, ctx context.Context, room *classifiedRoom, peer *docstest.Peer, predict, browse docEdit) {
 	t.Helper()
-	if err := room.service.JoinWrite(ctx, room.artifactID); err != nil {
+	if err := room.service.joinWrite(ctx, room.artifactID); err != nil {
 		t.Fatalf("open the transaction's write: %v", err)
 	}
 	write := joinedLiveWrite(ctx, room.artifactID)
 	if write == nil {
-		t.Fatal("the transaction holds no write to the document once JoinWrite returned")
+		t.Fatal("the transaction holds no write to the document once joinWrite returned")
 	}
 	scratch, err := buildFork(write.clientID, crdt.EncodeStateAsUpdateV1(room.live(t), nil))
 	if err != nil {
