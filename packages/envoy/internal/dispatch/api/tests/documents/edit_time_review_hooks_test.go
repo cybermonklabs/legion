@@ -271,15 +271,15 @@ func TestReviewOpenDocumentTimes(t *testing.T) {
 		{"table", editChange, situationPageTyping},
 		{"table", editChange, situationPage},
 	} {
-		measure.profile = newWallProfile()
+		measure.wall = newWallProfile()
 		t.Run(fmt.Sprintf("wall/%s/%s/%s", cell.shape, cell.operation, cell.situation), func(t *testing.T) { measure.openEdits(t, cell, shapes[cell.shape], 90) })
-		measure.profile.print(cell)
+		measure.wall.print(cell)
 	}
 }
 
 func (m *editTimeMeasure) watch() (stop func()) {
-	if m.profile == nil {
+	if m.wall == nil {
 		return func() {}
 	}
-	return m.profile.sample()
+	return m.wall.sample()
 }

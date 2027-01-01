@@ -633,7 +633,7 @@ type editTimeMeasure struct {
 	cells      []editCell
 	times      map[editCell][]editTimes
 	tries      map[editCell][]editTimes
-	profile    *wallProfile
+	wall       *wallProfile
 }
 
 func (m *editTimeMeasure) note(cell editCell, run, number, stored int, edit controlledEdit, more string) {
