@@ -27,7 +27,7 @@ describe("report sends once, launcher files after", () => {
       echoKeyResponse(init, JSON.stringify({ status: "historical" }), 200);
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",
@@ -41,7 +41,7 @@ describe("report sends once, launcher files after", () => {
     expect(errText).toContain(HISTORICAL_NOTICE);
     expect(errText).toContain("the report is saved and the launcher will send it");
     expect(errText).toContain("end the turn without sending again");
-    const jsonLine = stdout.join("").trim().split("\n").pop()!;
+    const jsonLine = stdout.join("").trim().split("\n").pop() ?? "";
     const parsed = JSON.parse(jsonLine);
     expect(parsed.saved).toBe(true);
     const answerFiles = readdirSync(dir).filter((f) => f.endsWith(".answer.json"));
@@ -58,7 +58,7 @@ describe("report sends once, launcher files after", () => {
       echoKeyResponse(init, JSON.stringify({ status: "accepted" }), 200);
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",
@@ -83,7 +83,7 @@ describe("report sends once, launcher files after", () => {
       new Response(JSON.stringify({ status: "accepted" }), { status: 200 });
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",
@@ -110,7 +110,7 @@ describe("report sends once, launcher files after", () => {
       });
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",
@@ -139,7 +139,7 @@ describe("report sends once, launcher files after", () => {
       );
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",
@@ -179,7 +179,7 @@ describe("report sends once, launcher files after", () => {
       );
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",
@@ -218,7 +218,7 @@ describe("report sends once, launcher files after", () => {
       );
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",
@@ -253,7 +253,7 @@ describe("report sends once, launcher files after", () => {
     };
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",
@@ -286,7 +286,7 @@ describe("report sends once, launcher files after", () => {
       echoKeyResponse(init, JSON.stringify({ code: "RUN_REPORT_FORBIDDEN" }), 403);
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",
@@ -311,7 +311,7 @@ describe("report sends once, launcher files after", () => {
       echoKeyResponse(init, JSON.stringify({ code: "KEY_COMMITTED" }), 409);
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",
@@ -346,7 +346,7 @@ describe("report sends once, launcher files after", () => {
     };
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",
@@ -373,7 +373,7 @@ describe("report sends once, launcher files after", () => {
     };
 
     await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",
@@ -395,7 +395,7 @@ describe("report sends once, launcher files after", () => {
       echoKeyResponse(init, JSON.stringify({ status: "accepted" }), 200);
 
     await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",
@@ -418,7 +418,7 @@ describe("report sends once, launcher files after", () => {
       echoKeyResponse(init, JSON.stringify({ code: "UNAVAILABLE" }), 503);
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",
@@ -445,7 +445,7 @@ describe("report sends once, launcher files after", () => {
     };
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",
@@ -476,7 +476,7 @@ describe("report sends once, launcher files after", () => {
     };
 
     await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",
@@ -497,7 +497,7 @@ describe("report sends once, launcher files after", () => {
     io.fetchImpl = async () => new Response("{}", { status: 200 });
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",
@@ -540,7 +540,7 @@ describe("report sends once, launcher files after", () => {
     };
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",

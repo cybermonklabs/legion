@@ -209,19 +209,19 @@ describe("task start via runTaskStartCommand", () => {
     expect(stdout.join("")).toContain(secretToken);
   });
 
-  test("saved report from earlier launch: notice on stderr", async () => {
+  test("saved report from earlier launch: notice precedes the task", async () => {
     const dir = tempDir();
     const reportKey = "earlier-report-key";
     const savedReport = {
       v: 1,
       key: reportKey,
       kind: "report",
-      method: "POST",
-      path: "/api/v2/issues/INFRA-100/runs/attempt-abc/report",
+      method: "PUT",
+      path: "/api/v2/issues/INFRA-100/runs/attempt-abc/reports",
       body: "{}",
       issue: "INFRA-100",
       attempt: "attempt-abc",
-      launch: 0,
+      launch: 1,
       binding_id: "bind-old",
       session: "old-session",
       saved_at: "2026-12-28T10:00:00Z",
@@ -230,10 +230,15 @@ describe("task start via runTaskStartCommand", () => {
 
     const { socketPath } = taskStartSocket(dir);
 
-    const { io, stderr: stderrArr } = collectIo();
+    const { io, stderr, stdout } = collectIo();
     io.fetchImpl = async () =>
       new Response(
-        JSON.stringify({ ...TASK_IDENTITY, text: "do the work", read_at: "2026-12-29T10:00:00Z" }),
+        JSON.stringify({
+          ...TASK_IDENTITY,
+          launch: 2,
+          text: "do the work",
+          read_at: "2026-12-29T10:00:00Z",
+        }),
         { status: 200 }
       );
 
@@ -248,7 +253,8 @@ describe("task start via runTaskStartCommand", () => {
     );
 
     expect(code).toBe(0);
-    expect(stderrArr.join("")).toContain(
+    expect(stderr).toEqual([]);
+    expect(stdout.join("")).toContain(
       "An earlier start of this work saved a report that does not count."
     );
   });
@@ -257,10 +263,15 @@ describe("task start via runTaskStartCommand", () => {
     const dir = tempDir();
     const { socketPath } = taskStartSocket(dir);
 
-    const { io, stderr: stderrArr } = collectIo();
+    const { io, stderr, stdout } = collectIo();
     io.fetchImpl = async () =>
       new Response(
-        JSON.stringify({ ...TASK_IDENTITY, text: "do the work", read_at: "2026-12-29T10:00:00Z" }),
+        JSON.stringify({
+          ...TASK_IDENTITY,
+          launch: 2,
+          text: "do the work",
+          read_at: "2026-12-29T10:00:00Z",
+        }),
         { status: 200 }
       );
 
@@ -275,7 +286,8 @@ describe("task start via runTaskStartCommand", () => {
     );
 
     expect(code).toBe(0);
-    expect(stderrArr.join("")).not.toContain("earlier start");
+    expect(stderr).toEqual([]);
+    expect(stdout.join("")).not.toContain("earlier start");
   });
 });
 
@@ -364,7 +376,7 @@ describe("declare-wait creates wait atomically and declares", () => {
     expect(waitBody.task_wait.waiting_on).toBe("CI results");
     expect(waitBody.task_wait.wake_at).toBe("2026-12-30T08:00:00Z");
     expect(waitBody.task_wait.own_job).toBe(true);
-    expect(saved.own_job).toBe(true);
+    expect(saved).toMatchObject({ kind: "wait", own_job: true });
   });
 
   test("accepts --no-own-job flag for waits not on own pod job", async () => {
@@ -393,7 +405,7 @@ describe("declare-wait creates wait atomically and declares", () => {
     const waitBody = JSON.parse(saved.body);
     expect(waitBody.task_wait).toBeDefined();
     expect(waitBody.task_wait.own_job).toBe(false);
-    expect(saved.own_job).toBe(false);
+    expect(saved).toMatchObject({ kind: "wait", own_job: false });
   });
 
   test("negative: --waiting-on/--wake-at without --own-job returns USAGE", async () => {

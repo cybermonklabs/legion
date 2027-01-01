@@ -202,7 +202,7 @@ describe("spawned dispatch command integration", () => {
     const dir = tempDir();
     const savedDir = join(dir, "saved");
     mkdirSync(savedDir, { recursive: true });
-    const { socketPath } = mockLauncherSocket(savedDir, (kind) => {
+    const { socketPath } = mockLauncherSocket(savedDir, () => {
       return { id: "", state: "ok", ...AGENT_IDENTITY, saved: savedDir };
     });
 
@@ -237,7 +237,7 @@ describe("spawned dispatch command integration", () => {
     const dir = tempDir();
     const savedDir = join(dir, "saved");
     mkdirSync(savedDir, { recursive: true });
-    const { socketPath } = mockLauncherSocket(savedDir, (kind) => {
+    const { socketPath } = mockLauncherSocket(savedDir, () => {
       return { id: "", state: "ok", ...AGENT_IDENTITY, saved: savedDir };
     });
 
@@ -267,7 +267,7 @@ describe("spawned dispatch command integration", () => {
     const dir = tempDir();
     const savedDir = join(dir, "saved");
     mkdirSync(savedDir, { recursive: true });
-    const { socketPath } = mockLauncherSocket(savedDir, (kind) => {
+    const { socketPath } = mockLauncherSocket(savedDir, () => {
       return { id: "", state: "ok", ...AGENT_IDENTITY, saved: savedDir };
     });
 
@@ -335,7 +335,7 @@ describe("spawned dispatch command integration", () => {
     writeStartedTask(savedDir, { issue: "INFRA-777" });
 
     const result = await spawnDispatch(
-      ["report", "--body", JSON.stringify({ outcome: "completed", summary: "done" })],
+      ["report", "--body", JSON.stringify({ body: "completed", summary: "done" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: `http://127.0.0.1:${addr.port}`,

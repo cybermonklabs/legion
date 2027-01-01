@@ -32,7 +32,7 @@ const settingsColumns = `project, state_url, created_by, updated_at`
 
 // ErrNoSettings is "this project names no Legion daemon": the intake reads nothing for it and
 // drops its state events, the board has nothing to show, and an issue's own Legion read answers
-// `configured` false rather than refusing (api/legion_issue.go).
+// `configured` false rather than refusing (api/core/legion_issue.go).
 var ErrNoSettings = errors.New("this project has no Legion daemon configured")
 
 // StateChannel is the Postgres notification channel each record of a daemon's state announces
@@ -195,7 +195,7 @@ func ListSettings(ctx context.Context, pool *store.Pool) ([]Settings, error) {
 
 // GetSettings is one project's setting, or ErrNoSettings when it has none.
 // A caller reading the setting alongside the intake's state passes its existing transaction
-// so both answers use the same snapshot (api/legion_issue.go's readLegionIssue).
+// so both answers use the same snapshot (api/core/legion_issue.go's ReadLegionIssue).
 func GetSettings(ctx context.Context, db store.Queryer, project string) (Settings, error) {
 	settings, err := scanSettings(db.QueryRow(ctx, `select `+settingsColumns+` from legion_settings where project = $1`, project))
 	if err != nil {

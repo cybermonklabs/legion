@@ -193,7 +193,13 @@ describe("report 503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE: real message format",
     };
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      [
+        "--body",
+        JSON.stringify({
+          summary: "completed",
+          pull_request: { repository: "cybermonklabs/legion", number: 42 },
+        }),
+      ],
       defaultEnv(socketPath),
       io
     );
@@ -247,7 +253,13 @@ describe("report 503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE: real message format",
       );
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      [
+        "--body",
+        JSON.stringify({
+          summary: "completed",
+          pull_request: { repository: "cybermonklabs/legion", number: 42 },
+        }),
+      ],
       defaultEnv(socketPath),
       io
     );
@@ -283,7 +295,13 @@ describe("report 503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE: real message format",
       );
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      [
+        "--body",
+        JSON.stringify({
+          summary: "completed",
+          pull_request: { repository: "cybermonklabs/legion", number: 42 },
+        }),
+      ],
       defaultEnv(socketPath),
       io
     );
@@ -299,7 +317,7 @@ describe("report 503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE: real message format",
     expect(errText).not.toContain("Keep this report pending");
   });
 
-  test("fallback: 503 PULL_IDENTITY_UNAVAILABLE without Go format uses PENDING_PR_ADVICE", async () => {
+  test("a plain error explains the pending pull request and launcher retry", async () => {
     const dir = tempDir();
     const { socketPath } = mockLauncherSocket(dir);
 
@@ -315,7 +333,7 @@ describe("report 503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE: real message format",
       );
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       defaultEnv(socketPath),
       io
     );
@@ -325,11 +343,9 @@ describe("report 503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE: real message format",
     expect(errText).toContain("HTTP 503");
     expect(errText).toContain("RUN_REPORT_PULL_IDENTITY_UNAVAILABLE");
     expect(errText).toContain("pull request 99 has no recorded event");
+    expect(errText).toContain("The report is saved and the launcher will retry");
     expect(errText).toContain(
-      "the report is saved and the launcher will send it if the number is correct"
-    );
-    expect(errText).toContain(
-      "run dispatch report again with the right number if the pull request number is wrong"
+      "If that is a wrong number, run dispatch report with the correct one."
     );
     expect(errText).not.toContain("end the turn without sending again");
   });
@@ -351,7 +367,7 @@ describe("report 503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE: real message format",
       );
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",
@@ -383,7 +399,7 @@ describe("report 503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE: real message format",
       );
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       defaultEnv(socketPath),
       io
     );
@@ -412,7 +428,7 @@ describe("report 503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE: real message format",
       );
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       defaultEnv(socketPath),
       io
     );
@@ -445,7 +461,7 @@ describe("report 503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE: real message format",
       );
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       defaultEnv(socketPath),
       io
     );
@@ -480,7 +496,7 @@ describe("report 503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE: real message format",
       [
         "--body",
         JSON.stringify({
-          outcome: "completed",
+          summary: "completed",
           pull_request: { repository: "cybermonklabs/legion", number: 42 },
         }),
       ],
@@ -510,7 +526,7 @@ describe("report 503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE: real message format",
       [
         "--body",
         JSON.stringify({
-          outcome: "completed",
+          summary: "completed",
           pull_request: { repository: "cybermonklabs/legion", number: 43 },
         }),
       ],
@@ -559,7 +575,7 @@ describe("report 503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE: safety regressions", 
       );
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       defaultEnv(socketPath),
       io
     );
@@ -569,9 +585,7 @@ describe("report 503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE: safety regressions", 
     expect(line).not.toContain("legion#0");
     expect(line).not.toContain("Keep this report pending");
     expect(line).toContain("launcher will retry");
-    expect(line).toContain(
-      "run dispatch report again with the right number if the pull request number is wrong"
-    );
+    expect(line).toContain("If that is a wrong number, run dispatch report with the correct one.");
     expect(CONTROLS_RE.test(line)).toBe(false);
   });
 
@@ -591,7 +605,7 @@ describe("report 503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE: safety regressions", 
       );
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       defaultEnv(socketPath),
       io
     );
@@ -601,9 +615,7 @@ describe("report 503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE: safety regressions", 
     expect(line).not.toContain("bad/path/name#9");
     expect(line).not.toContain("Keep this report pending");
     expect(line).toContain("launcher will retry");
-    expect(line).toContain(
-      "run dispatch report again with the right number if the pull request number is wrong"
-    );
+    expect(line).toContain("If that is a wrong number, run dispatch report with the correct one.");
     expect(CONTROLS_RE.test(line)).toBe(false);
   });
 
@@ -623,7 +635,7 @@ describe("report 503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE: safety regressions", 
       );
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       defaultEnv(socketPath),
       io
     );
@@ -633,9 +645,7 @@ describe("report 503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE: safety regressions", 
     expect(line).not.toContain("bad.example/path/name#9");
     expect(line).not.toContain("Keep this report pending");
     expect(line).toContain("launcher will retry");
-    expect(line).toContain(
-      "run dispatch report again with the right number if the pull request number is wrong"
-    );
+    expect(line).toContain("If that is a wrong number, run dispatch report with the correct one.");
     expect(CONTROLS_RE.test(line)).toBe(false);
   });
 
@@ -660,7 +670,7 @@ describe("report 503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE: safety regressions", 
       );
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       defaultEnv(socketPath),
       io
     );
@@ -671,9 +681,7 @@ describe("report 503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE: safety regressions", 
     expect(/8{100}/.test(line)).toBe(false);
     expect(line).not.toContain("Keep this report pending");
     expect(line).toContain("launcher will retry");
-    expect(line).toContain(
-      "run dispatch report again with the right number if the pull request number is wrong"
-    );
+    expect(line).toContain("If that is a wrong number, run dispatch report with the correct one.");
     expect(CONTROLS_RE.test(line)).toBe(false);
   });
 
@@ -693,7 +701,7 @@ describe("report 503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE: safety regressions", 
       );
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       defaultEnv(socketPath),
       io
     );
@@ -721,7 +729,13 @@ describe("report 503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE: safety regressions", 
       );
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      [
+        "--body",
+        JSON.stringify({
+          summary: "completed",
+          pull_request: { repository: "cybermonklabs/legion", number: 9 },
+        }),
+      ],
       defaultEnv(socketPath),
       io
     );
@@ -751,7 +765,7 @@ describe("report 503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE: safety regressions", 
       );
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       defaultEnv(socketPath),
       io
     );
@@ -760,9 +774,7 @@ describe("report 503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE: safety regressions", 
     const line = stderrLine(stderr);
     expect(line).not.toContain("Keep this report pending");
     expect(line).toContain("launcher will retry");
-    expect(line).toContain(
-      "run dispatch report again with the right number if the pull request number is wrong"
-    );
+    expect(line).toContain("If that is a wrong number, run dispatch report with the correct one.");
     expect(CONTROLS_RE.test(line)).toBe(false);
   });
 
@@ -775,7 +787,7 @@ describe("report 503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE: safety regressions", 
       echoKeyResponse(init, JSON.stringify({ code: "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE" }), 503);
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       defaultEnv(socketPath),
       io
     );
@@ -802,7 +814,7 @@ describe("report 503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE: safety regressions", 
     };
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",
@@ -833,7 +845,7 @@ describe("report 503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE: safety regressions", 
       );
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       defaultEnv(socketPath),
       io
     );
@@ -861,7 +873,7 @@ describe("report 503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE: safety regressions", 
       );
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       defaultEnv(socketPath),
       io
     );
@@ -889,7 +901,7 @@ describe("report 503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE: safety regressions", 
       );
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       defaultEnv(socketPath),
       io
     );

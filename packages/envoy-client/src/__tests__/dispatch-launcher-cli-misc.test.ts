@@ -43,7 +43,7 @@ describe("report resilience across failures", () => {
       { preconnect(): void {} }
     );
 
-    const reportBody = { outcome: "completed", summary: "run passed" };
+    const reportBody = { body: "completed", summary: "run passed" };
     const code = await runReportCommand(
       ["--body", JSON.stringify(reportBody)],
       {
@@ -68,7 +68,7 @@ describe("report resilience across failures", () => {
     expect(savedFiles.length).toBe(1);
     const saved = readSavedRequest(join(dir, savedFiles[0]));
     const recoveredBody = JSON.parse(saved.body);
-    expect(recoveredBody.outcome).toBe("completed");
+    expect(recoveredBody.body).toBe("completed");
     expect(recoveredBody.summary).toBe("run passed");
 
     const rawBytes = readFileSync(join(dir, savedFiles[0]), "utf8");
@@ -82,7 +82,7 @@ describe("report resilience across failures", () => {
     const { socketPath } = mockLauncherSocket(dir);
     writeStartedTask(dir);
 
-    const bigBody = JSON.stringify({ outcome: "completed", padding: "x".repeat(983000) });
+    const bigBody = JSON.stringify({ summary: "completed", body: "x".repeat(983000) });
     const { io: io1, stderr: stderr1 } = collectIo();
     io1.fetchImpl = Object.assign(
       async (_input: RequestInfo | URL, init?: RequestInit) =>
@@ -114,7 +114,7 @@ describe("report resilience across failures", () => {
     );
 
     const code2 = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",
@@ -137,7 +137,7 @@ describe("--body-file for report and declare-wait", () => {
     const { socketPath } = mockLauncherSocket(dir);
     writeStartedTask(dir);
 
-    const bodyContent = JSON.stringify({ outcome: "completed" });
+    const bodyContent = JSON.stringify({ summary: "completed" });
     const { io, stdout } = collectIo();
     (io as Record<string, unknown>)["readText"] = (_path: string) => bodyContent;
     io.fetchImpl = async (_input, init) =>
@@ -154,7 +154,7 @@ describe("--body-file for report and declare-wait", () => {
     );
 
     expect(code).toBe(0);
-    const jsonLine = stdout.join("").trim().split("\n").pop()!;
+    const jsonLine = stdout.join("").trim().split("\n").pop() ?? "";
     const parsed = JSON.parse(jsonLine);
     expect(parsed.saved).toBe(true);
     expect(parsed.sent).toBe(true);
@@ -224,7 +224,7 @@ describe("--body-file for report and declare-wait", () => {
     );
 
     expect(code).toBe(0);
-    const jsonLine = stdout.join("").trim().split("\n").pop()!;
+    const jsonLine = stdout.join("").trim().split("\n").pop() ?? "";
     const parsed = JSON.parse(jsonLine);
     expect(parsed.saved).toBe(true);
   });
@@ -255,72 +255,6 @@ describe("--body-file for report and declare-wait", () => {
   });
 });
 
-describe("repository normalization strips .git and spaces", () => {
-  test("report normalizes repository.git to repository", async () => {
-    const dir = tempDir();
-    const { socketPath } = mockLauncherSocket(dir);
-    writeStartedTask(dir);
-    let capturedRepo = "";
-    const { io } = collectIo();
-    Object.assign(io, {
-      resolveGitRemote: (repo: string) => {
-        capturedRepo = repo;
-        return `https://github.com/${repo}.git`;
-      },
-    });
-    const commit = "a".repeat(40);
-    await runReportCommand(
-      [
-        "--body",
-        JSON.stringify({
-          outcome: "completed",
-          pull_request: { repository: "owner/repo.git", number: 1 },
-          commit,
-        }),
-      ],
-      {
-        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
-        DISPATCH_URL: "http://localhost:9999",
-        DISPATCH_TOKEN: "tok",
-      },
-      io
-    );
-    expect(capturedRepo).toBe("owner/repo");
-  });
-
-  test("report normalizes trimmed repository", async () => {
-    const dir = tempDir();
-    const { socketPath } = mockLauncherSocket(dir);
-    writeStartedTask(dir);
-    let capturedRepo = "";
-    const { io } = collectIo();
-    Object.assign(io, {
-      resolveGitRemote: (repo: string) => {
-        capturedRepo = repo;
-        return `https://github.com/${repo}.git`;
-      },
-    });
-    const commit = "b".repeat(40);
-    await runReportCommand(
-      [
-        "--body",
-        JSON.stringify({
-          outcome: "completed",
-          pull_request: { repository: " owner/repo ", number: 1 },
-          commit,
-        }),
-      ],
-      {
-        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
-        DISPATCH_URL: "http://localhost:9999",
-        DISPATCH_TOKEN: "tok",
-      },
-      io
-    );
-    expect(capturedRepo).toBe("owner/repo");
-  });
-});
-
 describe("report message says launcher will send it", () => {
   test("saved report on credential failure says launcher will send it", async () => {
     const dir = tempDir();
@@ -329,7 +263,7 @@ describe("report message says launcher will send it", () => {
     const { io, stdout, stderr } = collectIo();
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",
@@ -360,7 +294,7 @@ describe("saveAnswer failure surfaces permanent refusal", () => {
     );
 
     await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",
@@ -388,7 +322,7 @@ describe("saveAnswer failure surfaces permanent refusal", () => {
 
     try {
       const code = await runReportCommand(
-        ["--body", JSON.stringify({ outcome: "completed" })],
+        ["--body", JSON.stringify({ summary: "completed" })],
         {
           [LAUNCHER_SOCKET_VARIABLE]: socketPath,
           DISPATCH_URL: "http://localhost:9999",
@@ -425,7 +359,7 @@ describe("saveAnswer failure surfaces permanent refusal", () => {
 
     try {
       const code = await runReportCommand(
-        ["--body", JSON.stringify({ outcome: "completed" })],
+        ["--body", JSON.stringify({ summary: "completed" })],
         {
           [LAUNCHER_SOCKET_VARIABLE]: socketPath,
           DISPATCH_URL: "http://localhost:9999",
@@ -464,7 +398,7 @@ describe("saveAnswer failure surfaces permanent refusal", () => {
 
     try {
       const code = await runReportCommand(
-        ["--body", JSON.stringify({ outcome: "completed" })],
+        ["--body", JSON.stringify({ summary: "completed" })],
         {
           [LAUNCHER_SOCKET_VARIABLE]: socketPath,
           DISPATCH_URL: "http://localhost:9999",
@@ -505,7 +439,7 @@ describe("saveAnswer failure surfaces permanent refusal", () => {
     );
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",
@@ -532,7 +466,7 @@ describe("saveAnswer failure surfaces permanent refusal", () => {
 
 describe("injectable retry delay for task start", () => {
   function mayStartSocket(dir: string) {
-    return mockLauncherSocket(dir, (kind) => {
+    return mockLauncherSocket(dir, () => {
       return {
         id: "",
         state: "ok",
@@ -543,7 +477,7 @@ describe("injectable retry delay for task start", () => {
     });
   }
 
-  test("sleepImpl receives exponential backoff delays and fresh credentials per retry", async () => {
+  test("each retry waits longer and includes the authorization header", async () => {
     const dir = tempDir();
     const { socketPath } = mayStartSocket(dir);
 
@@ -554,7 +488,7 @@ describe("injectable retry delay for task start", () => {
     const { io, stdout } = collectIo();
     io.fetchImpl = async (_url: string | URL | Request, init?: RequestInit) => {
       callCount++;
-      const auth = (init?.headers as Record<string, string> | undefined)?.["Authorization"] ?? "";
+      const auth = new Headers(init?.headers).get("Authorization") ?? "";
       receivedAuths.push(auth);
       if (callCount <= 3) {
         return new Response("retry", { status: 503 });
@@ -586,10 +520,10 @@ describe("injectable retry delay for task start", () => {
     expect(stdout.join("")).toBe("done");
     expect(callCount).toBe(4);
     expect(delays).toEqual([1000, 2000, 4000]);
-    expect(receivedAuths.length).toBe(4);
+    expect(receivedAuths).toEqual(Array(4).fill("Bearer tok"));
   });
 
-  test("without sleepImpl production sleep is used (default path compiles)", async () => {
+  test("a successful first read prints the task text without a retry or a leading blank line", async () => {
     const dir = tempDir();
     const { socketPath } = mayStartSocket(dir);
 

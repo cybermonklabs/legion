@@ -10,6 +10,7 @@ import {
   echoKeyResponse,
   LAUNCHER_SOCKET_VARIABLE,
   mockLauncherSocket,
+  sendClock,
   tempDir,
   writeStartedTask,
 } from "./launcher-test-support";
@@ -142,11 +143,13 @@ describe("sendToDispatch: answer classification", () => {
   });
 
   test("send timeout is no-answer", async () => {
-    const outcome = await sendToDispatch({
+    const clock = sendClock();
+    const waiting = sendToDispatch({
       ...baseArgs,
-      timeoutMs: 50,
+      timerImpl: clock.timer,
       fetchImpl: async (_url: string | URL | Request, init?: RequestInit) => {
         const signal = init?.signal;
+        clock.blocked(signal);
         return new Promise<Response>((_resolve, reject) => {
           if (signal) {
             signal.addEventListener("abort", () => reject(signal.reason), { once: true });
@@ -154,6 +157,8 @@ describe("sendToDispatch: answer classification", () => {
         });
       },
     });
+    await clock.expire();
+    const outcome = await waiting;
     expect(outcome.kind).toBe("no-answer");
     if (outcome.kind === "no-answer") {
       expect(outcome.detail).toContain("timed out");
@@ -191,7 +196,7 @@ describe("report: no session in body", () => {
     writeStartedTask(savedDir);
     const { io, stderr } = collectIo();
     const code = await runReportCommand(
-      ["--body", '{"session": "test", "result": "ok"}'],
+      ["--body", '{"session": "test", "summary": "ok"}'],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost",
@@ -214,7 +219,7 @@ describe("report: saved_at consistency", () => {
     let sentBody: string | undefined;
     const { io } = collectIo();
     await runReportCommand(
-      ["--body", '{"result": "passed"}'],
+      ["--body", '{"summary": "passed"}'],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:1",
@@ -253,7 +258,7 @@ describe("report and wait: no daemon advice", () => {
     writeStartedTask(savedDir);
     const { io, stderr } = collectIo();
     await runReportCommand(
-      ["--body", '{"result": "ok"}'],
+      ["--body", '{"summary": "ok"}'],
       { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
       io
     );

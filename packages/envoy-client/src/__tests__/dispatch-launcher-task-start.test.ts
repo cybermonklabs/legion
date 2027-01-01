@@ -660,7 +660,7 @@ describe("dispatch task start: earlier notices", () => {
       }) + "\n"
     );
 
-    const { io, stderr } = collectIo();
+    const { io, stdout, stderr } = collectIo();
     io.fetchImpl = async () =>
       new Response(JSON.stringify({ ...VALID_200_BODY, launch: 2 }), { status: 200 });
 
@@ -675,9 +675,11 @@ describe("dispatch task start: earlier notices", () => {
     );
 
     expect(code).toBe(0);
-    const errText = stderr.join("");
-    expect(errText).toContain("saved a report that does not count");
-    expect(errText).toContain(reportKey);
+    expect(stderr).toEqual([]);
+    const output = stdout.join("");
+    expect(output.endsWith("\n" + VALID_200_BODY.text)).toBe(true);
+    expect(output).toContain("saved a report that does not count");
+    expect(output).toContain(reportKey);
   });
 
   test("earlier wait from prior launch shown with path", async () => {
@@ -703,7 +705,7 @@ describe("dispatch task start: earlier notices", () => {
       }) + "\n"
     );
 
-    const { io, stderr } = collectIo();
+    const { io, stdout, stderr } = collectIo();
     io.fetchImpl = async () =>
       new Response(JSON.stringify({ ...VALID_200_BODY, launch: 2 }), { status: 200 });
 
@@ -718,9 +720,11 @@ describe("dispatch task start: earlier notices", () => {
     );
 
     expect(code).toBe(0);
-    const errText = stderr.join("");
-    expect(errText).toContain("declared a wait");
-    expect(errText).toContain(waitKey);
+    expect(stderr).toEqual([]);
+    const output = stdout.join("");
+    expect(output.endsWith("\n" + VALID_200_BODY.text)).toBe(true);
+    expect(output).toContain("declared a wait");
+    expect(output).toContain(waitKey);
   });
 
   test("refusal does not show earlier report path", async () => {

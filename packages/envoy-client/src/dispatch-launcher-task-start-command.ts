@@ -92,12 +92,6 @@ export async function runTaskStartCommand(
       return REFUSED;
     }
 
-    const resolution = await resolveWorkerCredential(env, session, TASK_START_COMMAND);
-    if ("reason" in resolution) {
-      io.stderr(`dispatch ${TASK_START_COMMAND}: ${resolution.reason}\n`);
-      return REFUSED;
-    }
-
     const pending: PendingLaunch[] = [];
     try {
       const reports = listPendingReports(savedDir);
@@ -116,8 +110,7 @@ export async function runTaskStartCommand(
 
     const result = await authenticatedTaskStart(
       session,
-      resolution.config.url,
-      resolution.config.credential,
+      () => resolveWorkerCredential(env, session, TASK_START_COMMAND),
       pending,
       io.fetchImpl,
       io.sleepImpl,
@@ -125,56 +118,22 @@ export async function runTaskStartCommand(
     );
 
     if (!result.ok) {
-      if (result.preserve) {
-      } else if (result.conflict !== undefined) {
+      if (!result.preserve) {
         const existing = readTaskFile(savedDir);
-        if (existing === undefined) {
-          const failedState: TaskFile = {
-            state: "failed",
-            reason: result.conflict.reason,
-            session,
-            at: new Date().toISOString(),
-          };
-          writeTaskFile(savedDir, failedState);
-        } else if (existing.state !== "started") {
-          const failedState: TaskFile = {
-            state: "failed",
-            reason: result.conflict.reason,
-            session,
-            at: new Date().toISOString(),
-          };
-          writeTaskFile(savedDir, failedState);
-        } else if (
-          existing.attempt === result.conflict.attempt &&
-          existing.launch === result.conflict.launch
+        const started = existing?.state === "started";
+        const conflict = result.conflict;
+        if (
+          !started ||
+          (conflict && existing.attempt === conflict.attempt && existing.launch === conflict.launch)
         ) {
-          const failedState: TaskFile = {
+          writeTaskFile(savedDir, {
+            ...(started ? existing : { session }),
             state: "failed",
-            attempt: existing.attempt,
-            launch: existing.launch,
-            issue: existing.issue,
-            task_key: existing.task_key,
-            binding_id: existing.binding_id,
-            team_run: existing.team_run,
-            session: existing.session,
-            reason: result.conflict.reason,
+            reason: conflict?.reason ?? result.reason,
             at: new Date().toISOString(),
-          };
-          writeTaskFile(savedDir, failedState);
-        }
-      } else {
-        const existing = readTaskFile(savedDir);
-        if (existing === undefined || existing.state !== "started") {
-          const failedState: TaskFile = {
-            state: "failed",
-            reason: result.reason,
-            session,
-            at: new Date().toISOString(),
-          };
-          writeTaskFile(savedDir, failedState);
+          });
         }
       }
-
       io.stderr(`dispatch ${TASK_START_COMMAND}: ${result.reason}\n`);
       return REFUSED;
     }
@@ -208,23 +167,25 @@ export async function runTaskStartCommand(
       waitNotice = `An earlier start of this work declared a wait. It does not hold for you. It is in the file \`${waitPath}\`. Check whether you still have to wait. If you do, declare it again with \`dispatch declare-wait\`.`;
     }
 
-    if (reportNotice !== undefined) {
-      io.stderr(reportNotice + "\n");
-    }
-    if (waitNotice !== undefined) {
-      io.stderr(waitNotice + "\n");
-    }
-    if (reportNotice !== undefined || waitNotice !== undefined) {
-      io.stdout("\n");
-    }
-    io.stdout(result.text);
+    const notices = [reportNotice, waitNotice].filter((line) => line !== undefined);
+    io.stdout([...notices, result.text].join("\n"));
     return OK;
   } catch (error) {
     if (error instanceof LauncherTimeoutError) {
       io.stderr(`dispatch ${TASK_START_COMMAND}: timed out\n`);
       return REFUSED;
     }
-    io.stderr(`dispatch ${TASK_START_COMMAND}: internal error\n`);
+    const code =
+      error instanceof Error &&
+      "code" in error &&
+      typeof error.code === "string" &&
+      /^E[A-Z0-9]+$/.test(error.code)
+        ? error.code
+        : undefined;
+    const reason = code
+      ? `cannot update task.json (${code})`
+      : "cannot read the launcher's task information";
+    io.stderr(`dispatch ${TASK_START_COMMAND}: ${reason}\n`);
     return REFUSED;
   } finally {
     socket.destroy();

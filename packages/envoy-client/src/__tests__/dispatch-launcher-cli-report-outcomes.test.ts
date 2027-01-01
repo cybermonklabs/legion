@@ -25,7 +25,7 @@ describe("report sends once, launcher files after", () => {
       echoKeyResponse(init, JSON.stringify({ status: "historical" }), 200);
 
     await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",
@@ -60,7 +60,7 @@ describe("report sends once, launcher files after", () => {
       );
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",
@@ -92,7 +92,7 @@ describe("report sends once, launcher files after", () => {
     };
 
     await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",
@@ -121,7 +121,7 @@ describe("report sends once, launcher files after", () => {
       );
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",
@@ -136,11 +136,9 @@ describe("report sends once, launcher files after", () => {
     expect(errText).toContain("RUN_REPORT_PULL_IDENTITY_UNAVAILABLE");
     expect(errText).toContain("pull request 42 has no recorded event");
     expect(errText).toContain("RUN_REPORT_PULL_IDENTITY_UNAVAILABLE");
+    expect(errText).toContain("The report is saved and the launcher will retry");
     expect(errText).toContain(
-      "the report is saved and the launcher will send it if the number is correct"
-    );
-    expect(errText).toContain(
-      "run dispatch report again with the right number if the pull request number is wrong"
+      "If that is a wrong number, run dispatch report with the correct one."
     );
     expect(errText).not.toContain("end the turn without sending again");
     const json = JSON.parse(stdout.join("").trim());
@@ -161,7 +159,7 @@ describe("report sends once, launcher files after", () => {
       echoKeyResponse(init, JSON.stringify({ code: "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE" }), 503);
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",
@@ -175,11 +173,9 @@ describe("report sends once, launcher files after", () => {
     expect(errText).toContain("HTTP 503");
     expect(errText).toContain("RUN_REPORT_PULL_IDENTITY_UNAVAILABLE");
     expect(errText).toContain("RUN_REPORT_PULL_IDENTITY_UNAVAILABLE");
+    expect(errText).toContain("The report is saved and the launcher will retry");
     expect(errText).toContain(
-      "the report is saved and the launcher will send it if the number is correct"
-    );
-    expect(errText).toContain(
-      "run dispatch report again with the right number if the pull request number is wrong"
+      "If that is a wrong number, run dispatch report with the correct one."
     );
     expect(errText).not.toContain("end the turn without sending again");
     const json = JSON.parse(stdout.join("").trim());
@@ -204,7 +200,7 @@ describe("report sends once, launcher files after", () => {
       );
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",
@@ -240,7 +236,7 @@ describe("report sends once, launcher files after", () => {
       );
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",
@@ -255,11 +251,9 @@ describe("report sends once, launcher files after", () => {
     expect(errText).toContain("RUN_REPORT_PULL_IDENTITY_UNAVAILABLE");
     expect(errText).toContain("pull request 99 has no recorded event");
     expect(errText).toContain("no key echo");
+    expect(errText).toContain("The report is saved and the launcher will retry");
     expect(errText).toContain(
-      "the report is saved and the launcher will send it if the number is correct"
-    );
-    expect(errText).toContain(
-      "run dispatch report again with the right number if the pull request number is wrong"
+      "If that is a wrong number, run dispatch report with the correct one."
     );
     expect(errText).not.toContain("end the turn without sending again");
   });
@@ -290,7 +284,7 @@ describe("report sends once, launcher files after", () => {
     };
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",
@@ -324,14 +318,16 @@ describe("report sends once, launcher files after", () => {
     );
     expect(savedFiles).toHaveLength(1);
 
-    const diskFilename = savedFiles[0]!.replace(/\.json$/, "");
-    const savedEnvelope = JSON.parse(readFileSync(join(dir, savedFiles[0]!), "utf8"));
+    const [file] = savedFiles;
+    if (file === undefined) throw new Error("missing saved request");
+    const diskFilename = file.replace(/\.json$/, "");
+    const savedEnvelope = JSON.parse(readFileSync(join(dir, file), "utf8"));
     expect(json.key).toBe(sentKey);
     expect(json.key).toBe(diskFilename);
     expect(json.key).toBe(savedEnvelope.key);
 
     expect(sentBody).toBe(savedEnvelope.body);
-    expect(sentBody).toContain('"outcome":"completed"');
+    expect(sentBody).toContain('"summary":"completed"');
 
     expect(JSON.stringify(savedEnvelope)).not.toContain(secretToken);
     const answerFiles = readdirSync(dir).filter((f) => f.endsWith(".answer.json"));
@@ -355,7 +351,7 @@ describe("report sends once, launcher files after", () => {
       );
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",
@@ -395,7 +391,7 @@ describe("report sends once, launcher files after", () => {
       );
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",
@@ -406,7 +402,8 @@ describe("report sends once, launcher files after", () => {
 
     expect(code).not.toBe(0);
     const errText = stderr.join("");
-    expect(errText).toContain("Dispatch holds a different report for this launch");
+    expect(errText).not.toContain("Dispatch holds a different report for this launch");
+    expect(errText).toContain("some other conflict reason");
     expect(errText).not.toContain("No further report is needed");
   });
 
@@ -427,7 +424,7 @@ describe("report sends once, launcher files after", () => {
       );
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",
@@ -458,7 +455,7 @@ describe("report sends once, launcher files after", () => {
       );
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",
@@ -501,7 +498,7 @@ describe("report sends once, launcher files after", () => {
 
     try {
       const code = await runReportCommand(
-        ["--body", JSON.stringify({ outcome: "completed" })],
+        ["--body", JSON.stringify({ summary: "completed" })],
         {
           [LAUNCHER_SOCKET_VARIABLE]: socketPath,
           DISPATCH_URL: "http://localhost:9999",
@@ -546,7 +543,7 @@ describe("report sends once, launcher files after", () => {
       );
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",
@@ -584,7 +581,7 @@ describe("report sends once, launcher files after", () => {
       );
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", JSON.stringify({ summary: "completed" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",
@@ -621,23 +618,23 @@ describe("saved request size limit (983040 bytes)", () => {
       number: 1,
     };
     const bodyObj: Record<string, unknown> = {
-      p: "",
+      summary: "",
       launch: 1,
       binding_id: "bind-xyz",
       saved_at: "2026-12-29T00:00:00.000Z",
     };
     baseFields.body = JSON.stringify(bodyObj);
-    const overhead = Buffer.byteLength(JSON.stringify(baseFields) + "\n", "utf8");
+    const overhead = Buffer.byteLength(`${JSON.stringify(baseFields)}\n`, "utf8");
     const paddingNeeded = targetSize - overhead;
     if (paddingNeeded < 0)
       throw new Error(`target ${targetSize} too small, overhead is ${overhead}`);
-    bodyObj["p"] = "x".repeat(paddingNeeded);
+    bodyObj["summary"] = "x".repeat(paddingNeeded);
     baseFields.body = JSON.stringify(bodyObj);
-    const check = Buffer.byteLength(JSON.stringify(baseFields) + "\n", "utf8");
+    const check = Buffer.byteLength(`${JSON.stringify(baseFields)}\n`, "utf8");
     if (check !== targetSize) {
       throw new Error(`size mismatch: got ${check}, wanted ${targetSize}`);
     }
-    const { launch: _l, binding_id: _b, ...userBody } = bodyObj;
+    const { launch: _l, binding_id: _b, saved_at: _s, ...userBody } = bodyObj;
     return JSON.stringify(userBody);
   }
 
@@ -648,7 +645,7 @@ describe("saved request size limit (983040 bytes)", () => {
       key,
       kind: "wait",
       method: "PUT",
-      path: "/api/v2/issues/INFRA-100/workflow/waits/" + key,
+      path: `/api/v2/issues/INFRA-100/workflow/waits/${key}`,
       body: "",
       issue: "INFRA-100",
       attempt: "attempt-abc",
@@ -673,7 +670,7 @@ describe("saved request size limit (983040 bytes)", () => {
       },
     };
     baseFields.body = JSON.stringify(waitObj);
-    const overhead = Buffer.byteLength(JSON.stringify(baseFields) + "\n", "utf8");
+    const overhead = Buffer.byteLength(`${JSON.stringify(baseFields)}\n`, "utf8");
     const paddingNeeded = targetSize - overhead;
     if (paddingNeeded < 0)
       throw new Error(`target ${targetSize} too small, overhead is ${overhead}`);
@@ -835,7 +832,7 @@ describe("saved request size limit (983040 bytes)", () => {
 
     const multibyte = "\u2603".repeat(350000);
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "completed", padding: multibyte })],
+      ["--body", JSON.stringify({ summary: "completed", body: multibyte })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",

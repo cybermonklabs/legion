@@ -81,7 +81,6 @@ type MutableIo = {
   stderr(text: string): void;
   fetchImpl: (...args: Parameters<typeof fetch>) => ReturnType<typeof fetch>;
   readText?: (path: string) => string;
-  reportTimeoutMs?: number;
 };
 
 function collectIo(): {
@@ -139,7 +138,7 @@ describe("report: identity from task.json", () => {
     };
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "pass" })],
+      ["--body", JSON.stringify({ summary: "pass" })],
       defaultEnv(socketPath),
       io
     );
@@ -203,7 +202,7 @@ describe("report: identity from task.json", () => {
     };
 
     await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "pass" })],
+      ["--body", JSON.stringify({ summary: "pass" })],
       defaultEnv(socketPath),
       io
     );
@@ -224,7 +223,7 @@ describe("report: identity from task.json", () => {
     };
 
     await runReportCommand(
-      ["--body", JSON.stringify({ outcome: "pass" })],
+      ["--body", JSON.stringify({ summary: "pass" })],
       defaultEnv(socketPath),
       io
     );
