@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -205,6 +206,9 @@ func stringOf(value *string) string {
 // The write leaves the document owing a settlement, which its caller schedules once the
 // transaction has committed (Service.ScheduleSettlement).
 //
+// Token is the token of the document as the write leaves it, for an upload that has to name one
+// (RequiringToken), and empty for any other.
+//
 // Repaired is whether the write replaced a live tree outside the Proof schema, which has no token
 // to name: a repair, which ReplaceText knows under the write's own locks and records on the ledger
 // (Ledger.wroteWholeText). The upload route counts a repair apart from a replacement that names no
@@ -215,11 +219,13 @@ type WrittenText struct {
 	ReadBack *pmdoc.Node
 	Changes  model.ReferenceChanges
 	Blocks   graphstore.Uncaused
+	Token    string
 	Repaired bool
 }
 
 // WriteDocumentText writes markdown as the whole text of the document artifactID and queues it as
-// the document's next version (Ledger.QueueVersion, which numbers it), crediting actor alone,
+// the document's next version (Ledger.QueueVersion, which numbers it), crediting actor, and under
+// RequiringToken the authors of the edits that the version is the first to hold,
 // with summary naming the version (nil for an unnamed one). created says the transaction created
 // the document, which holds no text yet, so its text is seeded (SeedText); otherwise the text
 // replaces the document's (ReplaceText), which holds the replacement to precondition, the token
@@ -252,7 +258,11 @@ func WriteDocumentText(ctx context.Context, documents API, artifactID, markdown 
 	if err != nil {
 		return WrittenText{}, err
 	}
-	version, err := ledger.QueueVersion(ctx, artifactID, stored, []model.Actor{actor}, summary)
+	authors := map[string]model.Actor{}
+	for _, author := range append(slices.Clone(stored.Pending), actor) {
+		mergeAuthor(authors, author)
+	}
+	version, err := ledger.QueueVersion(ctx, artifactID, stored, actorSlice(authors), summary)
 	if err != nil {
 		return WrittenText{}, err
 	}
@@ -266,7 +276,7 @@ func WriteDocumentText(ctx context.Context, documents API, artifactID, markdown 
 	}
 	return WrittenText{
 		Markdown: stored.Markdown, Version: version, ReadBack: ledger.ReadBackOf(artifactID, stored.Markdown),
-		Changes: changes, Blocks: blocks,
+		Changes: changes, Blocks: blocks, Token: stored.Token,
 		Repaired: ledger.repairedOf(artifactID, stored.Markdown),
 	}, nil
 }
