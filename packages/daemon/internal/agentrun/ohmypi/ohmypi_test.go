@@ -949,6 +949,78 @@ func TestACommandOfOhMyPiIsSavedOnceAndRunsOnce(t *testing.T) {
 	}
 }
 
+// TestTheGateCountsATurnThatOhMyPiStartsItself closes turn admission on an idle agent, and Oh My Pi then starts a turn
+// itself. The gate says that a turn is open and that input came, and it does not cancel the turn, which ends as Oh My
+// Pi says.
+func TestTheGateCountsATurnThatOhMyPiStartsItself(t *testing.T) {
+	t.Parallel()
+	program, keep := inTheDatabase(t, nil)
+	keep(question, good)
+	agent := &agentruntest.Agent{ConfigDir: t.TempDir()}
+	agent.Put(conversation, "an old message")
+	runs, socket := launch(t, program, agent)
+	orders := testwait.Receive(t, "the orders of the agent", runs.orders)
+	if got, want := orders.CloseAdmission(), (agentrun.Admission{Closed: true}); got != want {
+		t.Fatalf("the close was answered %+v, want %+v", got, want)
+	}
+
+	const id = "b2f1b0e2-6d0a-4a1e-9c7a-0a2d9d3e4f5b"
+	agent.Notify("_omp/turn/start", map[string]any{"sessionId": conversation, "turnId": id, "cause": "agent", "detail": "async-result"})
+	open := testwait.Until(t, "the open turn in the journal", func() (journal.Turn, bool) {
+		var saved struct{ Open journal.Turn }
+		data, err := os.ReadFile(filepath.Join(filepath.Dir(socket), "journal", "state.json"))
+		if err != nil || json.Unmarshal(data, &saved) != nil {
+			return journal.Turn{}, false
+		}
+		return saved.Open, saved.Open.ID != ""
+	})
+	if open.Kind != journal.KindProgram || open.Stopped || open.Settled {
+		t.Errorf("the journal has the open turn %+v, want one of the program that nothing stopped", open)
+	}
+	if got, want := orders.AdmissionStatus(), (agentrun.Admission{Closed: true, TurnOpen: true, InputSinceClose: true}); got != want {
+		t.Errorf("during the turn the gate says %+v, want %+v", got, want)
+	}
+
+	keep(better)
+	agent.Notify("_omp/turn/end", map[string]any{"sessionId": conversation, "turnId": id, "moreWorkOwed": false, "stopReason": acp.StopReasonEndTurn})
+	if end := testwait.Receive(t, "the end of the turn", runs.ended); end.Turn != open.ID || end.Reason != launcherwire.EndReasonCompleted {
+		t.Errorf("the turn %s ended as %+v, want it completed", open.ID, end)
+	}
+	if got, want := orders.AdmissionStatus(), (agentrun.Admission{Closed: true, InputSinceClose: true}); got != want {
+		t.Errorf("after the turn the gate says %+v, want %+v", got, want)
+	}
+	for _, request := range agent.Requests() {
+		if request.Method == acp.AgentMethodSessionCancel || request.Method == acp.AgentMethodSessionPrompt {
+			t.Errorf("Oh My Pi got %s, want neither a cancel nor a prompt", request.Method)
+		}
+	}
+}
+
+// TestTheGateCountsAJobOfOhMyPi closes turn admission, and Oh My Pi then lists a background job, and later none. The gate
+// says that a job runs for as long as the newest list has it, and the list is no input.
+func TestTheGateCountsAJobOfOhMyPi(t *testing.T) {
+	t.Parallel()
+	program, keep := inTheDatabase(t, nil)
+	keep(question, good)
+	agent := &agentruntest.Agent{ConfigDir: t.TempDir()}
+	agent.Put(conversation, "an old message")
+	runs, _ := launch(t, program, agent)
+	orders := testwait.Receive(t, "the orders of the agent", runs.orders)
+	if got, want := orders.CloseAdmission(), (agentrun.Admission{Closed: true}); got != want {
+		t.Fatalf("the close was answered %+v, want %+v", got, want)
+	}
+	lists := func(want agentrun.Admission, jobs ...map[string]any) {
+		t.Helper()
+		agent.Notify("_omp/jobs", map[string]any{"sessionId": conversation, "jobs": append([]map[string]any{}, jobs...)})
+		testwait.Until(t, fmt.Sprintf("the gate to say %+v after a list of %d jobs", want, len(jobs)), func() (agentrun.Admission, bool) {
+			got := orders.AdmissionStatus()
+			return got, got == want
+		})
+	}
+	lists(agentrun.Admission{Closed: true, JobsRunning: true}, map[string]any{"id": "sleep-1", "type": "bash", "label": "sleep 300", "startedAt": 1767142800000})
+	lists(agentrun.Admission{Closed: true})
+}
+
 func TestClientsGetNoPlanMode(t *testing.T) {
 	t.Parallel()
 	program := prepare(t)
