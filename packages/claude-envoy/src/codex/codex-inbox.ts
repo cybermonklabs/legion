@@ -6,6 +6,8 @@ import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import {
   type HandledIdentity,
   HandledIdentitySchema,
+  MAY_BE_A_REPEAT,
+  REPEAT_LINES,
   sayingRepeat,
 } from "@legion/envoy-client/host/identity"
 import type { StatusLine } from "@legion/envoy-client/host/records-outage"
@@ -716,6 +718,9 @@ function takenMessage(value: unknown): TakenMessage | undefined {
     : undefined
 }
 
+const withOwnRepeatLines = (text: string): string =>
+  REPEAT_LINES.reduce((words, line) => words.replaceAll(line, MAY_BE_A_REPEAT), text)
+
 function indexedContext(
   directory: string,
   digest: string,
@@ -724,7 +729,9 @@ function indexedContext(
   const items = readKeptFileSync(join(directory, "contexts", `${digest}.json`), (value) =>
     ContextFile.parse(value).items.map(asItem),
   )
-  return items !== undefined && inboxContext(items) === text ? items : undefined
+  const isSame =
+    items !== undefined && withOwnRepeatLines(inboxContext(items)) === withOwnRepeatLines(text)
+  return isSame ? items : undefined
 }
 
 export function contextOfAnyThread(

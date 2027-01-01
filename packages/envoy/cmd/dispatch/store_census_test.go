@@ -76,7 +76,6 @@ func TestTheStoreCensusReadsZeroDifferences(t *testing.T) {
 	before.Cmd.Process.Signal(os.Interrupt)
 	testwait.Receive(t, "the older build to exit after SIGINT", before.Exited)
 	requireTheOlderBuildsRoleNodes(t, ctx, censusConnect(t, ctx, databaseURL))
-	migrateEventsOfTheBaseRelease(t, ctx, databaseURL)
 
 	now := startDispatchProcessWith(t, databaseURL, dispatchOptions{
 		NATSURL: natsURL, SkipProvision: true, SigningKey: censusSigningKey,

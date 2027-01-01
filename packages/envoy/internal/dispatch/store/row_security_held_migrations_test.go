@@ -7,8 +7,6 @@ import (
 	"testing"
 )
 
-const unpauseKeyFill = `update key_fill_control set paused = false`
-
 var updateContentRowSecurity = flag.Bool("update-content-row-security", false, "Write fixed content row-security migration SQL")
 
 func matchContentMigration(t *testing.T, path, rendered string) {
