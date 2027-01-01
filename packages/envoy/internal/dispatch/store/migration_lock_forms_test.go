@@ -120,18 +120,15 @@ type lockTrace struct {
 	// wait is the lock_timeout under which the first of these locks was asked for.
 	wait time.Duration
 	// worked is true where a statement other than a setting ran before the one that took the first of these locks.
-	worked bool
-	// split is true where such a statement ran after the first of these locks and before the last.
-	split bool
-	// first are the locks of the first statement that took one, and locks those of the whole migration.
-	first, locks map[string]string
+	worked             bool
+	workedBetweenLocks bool
+	first, locks       map[string]string
 	// late are the relations that it locks, or locks more strongly, after the first statement that took such a lock.
 	late []string
 	// strengthened are the relations of which it takes more than one such mode.
 	strengthened []string
 	// idle are the relations whose reads it stops although it leaves them as they were.
-	idle []string
-	// dropped are the relations that it drops.
+	idle    []string
 	dropped map[string]bool
 }
 
@@ -143,9 +140,7 @@ func (l lockTrace) several(standing map[string]standingRelation) bool {
 	return several
 }
 
-// besideDrops is the busy table that a migration locks alone first, where it drops every table that it locks after it, and
-// else empty.
-func (l lockTrace) besideDrops(standing map[string]standingRelation) string {
+func (l lockTrace) busyBesideDrops(standing map[string]standingRelation) string {
 	if len(l.first) != 1 || len(l.locks) == 1 {
 		return ""
 	}
@@ -168,7 +163,7 @@ func (l lockTrace) alone(standing map[string]standingRelation) []string {
 	for name := range l.locks {
 		roots[standing[name].root] = true
 	}
-	several, busy := l.several(standing), l.besideDrops(standing)
+	several, busy := l.several(standing), l.busyBesideDrops(standing)
 	var failures []string
 	for _, name := range slices.Sorted(maps.Keys(l.locks)) {
 		if len(roots) > 1 && busy == "" && !l.dropped[name] && l.locks[name] == "AccessExclusiveLock" && busyTable(standing[name].root) {
@@ -181,7 +176,7 @@ func (l lockTrace) alone(standing map[string]standingRelation) []string {
 	if l.worked && several {
 		failures = append(failures, fmt.Sprintf("runs a command before it asks for the %d relations that it locks, and again on each try", len(l.locks)))
 	}
-	if busy != "" && l.split {
+	if busy != "" && l.workedBetweenLocks {
 		failures = append(failures, fmt.Sprintf("runs a command between its lock of %s and those of the tables that it drops, and again on each try", busy))
 	}
 	late := slices.DeleteFunc(slices.Clone(l.late), func(name string) bool { return busy != "" && name != busy })
@@ -269,7 +264,7 @@ func (p lockProbe) trace(t *testing.T, sql string, standing map[string]standingR
 			if trace.first == nil {
 				trace.first, trace.wait = strong, time.Duration(wait)*time.Millisecond
 			}
-			trace.split = between
+			trace.workedBetweenLocks = between
 		case settingStatement.MatchString(statement):
 		case trace.first == nil:
 			trace.worked = true
@@ -344,7 +339,7 @@ func (p lockProbe) behind(t *testing.T, sql, name, mode string, trace lockTrace,
 	}
 	refused := ReadSQLState(ended).Is(pgerrcode.LockNotAvailable) && strings.Contains(ended.Error(), "could not obtain lock")
 	beside := fmt.Sprintf("while another connection holds %s in %s mode", name, mode)
-	switch several := trace.several(standing) && name != trace.besideDrops(standing); {
+	switch several := trace.several(standing) && name != trace.busyBesideDrops(standing); {
 	case waited && holding != "":
 		return []string{fmt.Sprintf("waits for %s while it holds %s", name, holding)}
 	case several && !refused:

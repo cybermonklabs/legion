@@ -96,7 +96,6 @@ func matchContentMigration(t *testing.T, path, rendered string) {
 	}
 }
 
-// droppedTables matches the name of each table that a migration drops, and the name of its stamp.
 var droppedTables = sync.OnceValues(func() (*regexp.Regexp, error) {
 	paths, err := fs.Glob(migrationFiles, "migrations/*.up.sql")
 	if err != nil {
@@ -118,8 +117,6 @@ var droppedTables = sync.OnceValues(func() (*regexp.Regexp, error) {
 	return regexp.Compile(`\bpublic"?\."?(` + strings.Join(names, "|") + `)(_row_security_stamp)?\b`)
 })
 
-// matchesWithoutDroppedTables says whether a migration is its renderer's text but for the statements that name a table which
-// a later migration drops: the registry has that table no more, and the file stays as it ran.
 func matchesWithoutDroppedTables(t *testing.T, held, rendered string) bool {
 	t.Helper()
 	dropped, err := droppedTables()
