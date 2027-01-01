@@ -188,6 +188,7 @@ going_plan_landings link content
 going_plan_rows link content
 going_plans link content
 going_request_facts asker content
+going_request_nodes asker content
 going_request_parts asker content
 going_request_posts link content
 going_request_sources link content

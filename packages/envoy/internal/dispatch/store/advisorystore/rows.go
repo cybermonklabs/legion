@@ -759,6 +759,13 @@ var (
 		ReachedBy:     "A write of embeddings fires meaning_vectors_sync, which takes it shared for the row's owner, and its delete and clear statement triggers (meaning_vectors_embedding_delete_stmt, meaning_vectors_embedding_clear_stmt), which take it shared once for each owner; meaning_vectors_fill_batch, which the fill calls (FillMeaningVectorsBatch), tries it for each owner of its batch, as store's batches out of a partition and its comparison after the way back do for theirs, its owner repair and repeat pass for their owner, its stale sweep for each owner of a batch and meaning_vectors_set_repeats for each owner whose marks it changes.",
 		KeyCapturedAt: "297b4489",
 	}
+	CommandBarItem = Row{
+		Name: "command-bar-item", Key: single(extendedHash("interaction:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "One short answer or queued run of the command bar, its row and its facts in the graph alike: each transaction that changes either compares the two under this lock, and keeps it until it ends.",
+		ChanceMeeting: chance64,
+		ReachedBy:     "The deferred constraint triggers item_guard_insert and item_guard_update of going_requests and going_runs, and interaction_guard_insert, interaction_guard_update and interaction_guard_delete of graph_nodes and graph_tuples, call going_request_guard and going_run_guard, which take it through going_copies_lock before they read.",
+		KeyCapturedAt: "77b6bcfc3ada",
+	}
 	GitHubSnippetCache = Row{
 		Name: "github-snippet-cache", Key: pair(hashName("dispatch-github-snippet-cache"), literal(0)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
 		Guards:        "The publication of fetched files into github_snippet_files and the prune of that cache to its byte bounds.",
@@ -868,7 +875,7 @@ var Rows = []*Row{
 	&ProcessRegistry, &BuildAnnounce, &Migration, &DeliveryChangeLog,
 	&WorkflowTaskAttemptKeysFill,
 	&LegionObservations, &SearchItems, &SearchIndexBuild, &RepositoryDefaultBranch, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
-	&MeaningVectorIndexBuild, &MeaningVectorPartition, &TextTreePartition, &MeaningVectorsOwner, &GitHubSnippetCache, &MergeBotStagingStart,
+	&MeaningVectorIndexBuild, &MeaningVectorPartition, &TextTreePartition, &MeaningVectorsOwner, &CommandBarItem, &GitHubSnippetCache, &MergeBotStagingStart,
 	&CIMergedHead, &SessionMoves, &CILaneControls, &CILoss, &MergeWindowBase, &MergeWindowReadinessPolicy, &MergeWindowReadinessCheck, &PushWaits, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &OwedIndexBuild, &BacklinkCountsExpansion, &BacklinkCountsAsk,
 	&GitHubGraphQLSlot, &DeferredIndexBuild, &MigrationRun, &GoingAgent, &GoingRuns, &GoingPlanWrites, &ExternalLink, &ProvenSessions, &EventIDsRaise,
 }
@@ -880,6 +887,7 @@ var SQLFunctions = map[string][]*Row{
 	"delivery_change_log":                   {&DeliveryChangeLog},
 	"delivery_changes_drain":                {&DeliveryChangeLog},
 	"finish_qualified_need_activation":      {&DeploymentIssueDependencies},
+	"going_copies_lock":                     {&CommandBarItem},
 	"meaning_vectors_embedding_clear_stmt":  {&MeaningVectorsOwner},
 	"meaning_vectors_embedding_delete_stmt": {&MeaningVectorsOwner},
 	"meaning_vectors_fill_batch":            {&MeaningVectorsOwner},

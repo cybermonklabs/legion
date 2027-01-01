@@ -7,7 +7,9 @@
 -- sides in one transaction, so a write beside it is seen whole or not at all.
 --
 -- The file repairs nothing. It stops at a row that differs from the graph and lists each one.
--- card_person may be null, because short answers from before that column have none.
+-- card_person may be null, because short answers from before that column have none. The parts stand in
+-- the graph in the order of their numbers, because the newest one says whether the answer has ended.
+-- Each item that an answer cites is a source of it, because the stored sources alone say who may read it.
 do $$
 declare
   differs text;
@@ -29,21 +31,29 @@ begin
     select 'part ' || coalesce(e.sequence::text, part.sequence::text, 'without a number') || ' of short answer ' || coalesce(e.request_id, part.request_id) || ' differs from the graph'
     from public.going_events e
     full join (
-      select r.id as request_id, stated.sequence, stated.name, stated.data
+      select r.id as request_id, stated.sequence, stated.name, stated.data, stated.created_at
       from public.going_requests r
       cross join lateral (
-        select p.sequence, p.name, p.data from public.going_request_parts p where p.request_id = r.id::text offset 0
+        select p.sequence, p.name, p.data, p.created_at from public.going_request_parts p where p.request_id = r.id::text offset 0
       ) stated
     ) part on part.request_id = e.request_id and part.sequence = e.sequence
-    where e.request_id is null or part.request_id is null or (e.name, e.data) is distinct from (part.name, part.data)
+    where e.request_id is null or part.request_id is null or (e.name, e.data, e.created_at) is distinct from (part.name, part.data, part.created_at)
     union all
-    select 'part ' || coalesce(stated.sequence::text, 'without a number') || ' of short answer ' || r.id || ' stands more than once in the graph'
+    select 'part ' || stated.sequence || ' of short answer ' || r.id || ' stands after part ' || stated.before || ' in the graph'
     from public.going_requests r
     cross join lateral (
-      select p.sequence from public.going_request_parts p where p.request_id = r.id::text group by p.sequence having count(*) > 1
+      select p.sequence, lag(p.sequence) over (order by p.seq) as before from public.going_request_parts p where p.request_id = r.id::text
     ) stated
+    where stated.before >= stated.sequence
     union all
-    select 'queued run ' || r.id || ' ' || case when copies.author_login is null then 'has no node' else 'differs from the graph: ' || concat_ws(', ',
+    select 'part ' || e.sequence || ' of short answer ' || e.request_id || ' cites an item that is not stored as its source'
+    from public.going_events e
+    where e.name = 'item' and not exists (
+      select from public.going_request_sources source
+      where source.request_id = e.request_id and source.kind = e.data ->> 'kind' and source.item_id = e.data ->> 'id'
+    )
+    union all
+    select 'queued run ' || r.id || ' ' || case when copies.created_at is null then 'has no node' else 'differs from the graph: ' || concat_ws(', ',
         case when r.author_login is distinct from copies.author_login then 'author_login' end,
         case when r.created_at is distinct from copies.created_at then 'created_at' end,
         case when coalesce(r.conversation_id, r.id) is distinct from copies.conversation_id then 'conversation_id' end) end

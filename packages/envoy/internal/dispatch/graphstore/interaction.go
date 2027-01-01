@@ -318,9 +318,8 @@ type RunWritten struct {
 // transaction, the run a going_requests row holds where the store holds no interaction node of it,
 // which a pod of the release before writes during a roll, recording a run with no node and
 // appending its frames with no frame value. The frame path calls it for the first frame this build
-// writes of such a run (api's lockGoingRun), as does the sweep for such a run an hour old, whose
-// node it then states gone, and the backfill for each such run it finds (graphcensus' backfillRuns,
-// backfillRunFrames). It writes, from the row and the run's going_events rows, exactly what the
+// writes of such a run (api's lockGoingRun), and the backfill for each such run it finds
+// (graphcensus' backfillRuns, backfillRunFrames). It writes, from the row and the run's going_events rows, exactly what the
 // going POST and the frame path write of a run (InteractionFacts, FrameTuple): the interaction
 // node, its words, its ends_at and its source, its authored_by tuple with its author's own node
 // where the row's author names somebody, and one frame value for each going_events row of the run,

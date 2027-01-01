@@ -9,23 +9,21 @@
 --   server of the release before gives every value itself. It sorts before zz_row_security_stamp,
 --   which makes the row's protection keys from the filled values.
 -- - The guard compares at the end of the transaction, because a server of the release before writes a
---   queued run before its node. It takes the row's lock and reads the graph in the next statement, so
---   of two transactions that change one side each, the second sees what the first committed.
--- - A row that is not committed yet is invisible to the guard of another transaction, so there the
---   two meet at the node: the guard locks it for a new row, and for a changed node or fact without a
---   row, and reads again in the next statement. A guard that finds the row locks no node, because
---   the server locks the node first and then the row, and the other order could deadlock with it.
--- - Each comparison refuses a transaction that is not READ COMMITTED (going_copies_isolation). Under
---   a fixed snapshot the next statement reads what the first one read, so the guard would miss what
---   another transaction committed. Each connection of the server is READ COMMITTED.
--- - A derivation takes only a node of its own source, so one node has a row in one table at most. With
---   a row in both, the guard would find the one, lock no node, and miss a new row in the other.
--- - A new or changed conversation needs its node at the end of the transaction. A node that another
---   transaction has not committed yet is no place to meet, so the guard refuses the fact there. It
---   looks for the node first and compares then: the row of a node that it sees is committed too.
+--   queued run before its node. It first takes a lock on the item's id (going_copies_lock) and reads
+--   the row and the graph in the next statements. Each transaction that changes one side runs the
+--   guard after its change and keeps that lock until it ends, so the second of two such transactions
+--   sees what the first committed.
+-- - The lock is on the id, because neither the row nor the node can stand for it: one that is not
+--   committed yet is invisible to another transaction, and a lock on one that another transaction
+--   replaces meanwhile holds nothing. The guard locks neither, so it waits for another guard alone.
+-- - The guard refuses a transaction that is not READ COMMITTED. Under a fixed snapshot the next
+--   statement reads what the first one read, so the guard would miss what another transaction
+--   committed. Each connection of the server is READ COMMITTED.
+-- - A derivation takes only a node of its own source, so one node has a row in one table at most.
 --
 -- The graph states a run's conversation two times, in the node and as a fact. The derivation gives
--- none where the two differ, so the guard refuses the row then.
+-- none where the two differ, and no login where the author is not a person, so the guard refuses the
+-- row then.
 --
 -- The conditions of the triggers on graph_nodes and graph_tuples stand in the triggers themselves:
 -- every save writes those tables, and PostgreSQL calls and queues nothing where a condition is false.
@@ -37,17 +35,41 @@
 lock table public.going_requests, public.going_runs, public.graph_nodes, public.graph_tuples
   in share row exclusive mode nowait;
 
+-- The short answers and their parts in the shape of going_requests and going_events. An id is the
+-- node's text, so that a read by it uses the key of the graph. A new part has the highest seq.
+-- going_request_nodes also holds the answers that are gone, because their row can outlive their state.
+-- card_person trims the white space of Unicode and lowers the letters of ASCII alone, as the server
+-- does (model.CanonicalLogin).
+create view public.going_request_nodes with (security_invoker = true) as
+select node.id, node.state, node.made_by as author, coalesce(node.project_key, '') as project,
+  node.attributes ->> 'words' as words, node.made_at as created_at,
+  (node.attributes ->> 'ends_at')::timestamptz as ends_at,
+  coalesce(lower(btrim(case when node.made_by ->> 'kind' = 'user' then node.made_by ->> 'id' else node.made_by ->> 'owner' end,
+      E' \t\n\x0b\f\r\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000') collate "C"),
+    coalesce(node.made_by ->> 'kind', '') || ':' || coalesce(node.made_by ->> 'id', '')) as card_person
+from public.graph_nodes node
+where node.kind = 'interaction' and node.attributes ->> 'source' = 'going_requests';
+
+create view public.going_request_facts with (security_invoker = true) as
+select id, author, project, words, created_at, ends_at, card_person
+from public.going_request_nodes where state <> 'gone';
+
+create view public.going_request_parts with (security_invoker = true) as
+select fact.from_id as request_id, (part.value ->> 'sequence')::integer as sequence,
+  part.value ->> 'name' as name, part.value -> 'data' as data, fact.at as created_at, fact.seq
+from public.graph_tuples fact
+cross join lateral (select fact.to_id::jsonb as value) part
+where fact.from_kind = 'interaction' and fact.kind = 'frame' and fact.to_kind = 'value' and fact.asserted;
+
 create function public.going_request_copies(id uuid) returns table (author jsonb, project text)
 language sql stable as $$
-  select node.made_by, coalesce(node.project_key, '')
-  from public.graph_nodes node
-  where node.kind = 'interaction' and node.id = $1::text and node.attributes ->> 'source' = 'going_requests'
+  select node.author, node.project from public.going_request_nodes node where node.id = $1::text
 $$;
 
 create function public.going_run_copies(id uuid)
 returns table (author_login text, created_at timestamptz, conversation_id uuid)
 language sql stable as $$
-  select node.made_by ->> 'id', node.made_at,
+  select case when node.made_by ->> 'kind' = 'user' then node.made_by ->> 'id' end, node.made_at,
     case when node.attributes ->> 'conversation' = stated.conversation
       and stated.conversation ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
       then stated.conversation::uuid end
@@ -89,7 +111,7 @@ end
 $$;
 revoke all on function public.going_runs_fill() from public;
 
-create function public.going_copies_isolation(guard text) returns void
+create function public.going_copies_lock(guard text, item uuid) returns void
 language plpgsql set search_path = pg_catalog as $$
 declare
   isolation text := current_setting('transaction_isolation');
@@ -98,9 +120,10 @@ begin
     raise exception '%: the guard requires READ COMMITTED isolation (got %): under a fixed snapshot it would miss a write that another transaction committed', guard, isolation
       using errcode = 'object_not_in_prerequisite_state', constraint = guard;
   end if;
+  perform pg_advisory_xact_lock(hashtextextended('interaction:' || item, 0));
 end
 $$;
-revoke all on function public.going_copies_isolation(text) from public;
+revoke all on function public.going_copies_lock(text, uuid) from public;
 
 create function public.going_request_guard(request uuid) returns boolean
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
@@ -108,8 +131,8 @@ declare
   held record;
   copies record;
 begin
-  perform public.going_copies_isolation('going_requests_follow_graph');
-  select r.author, r.project into held from public.going_requests r where r.id = request for no key update;
+  perform public.going_copies_lock('going_requests_follow_graph', request);
+  select r.author, r.project into held from public.going_requests r where r.id = request;
   if not found then
     return false;
   end if;
@@ -135,9 +158,9 @@ declare
   held record;
   copies record;
 begin
-  perform public.going_copies_isolation('going_runs_follow_graph');
+  perform public.going_copies_lock('going_runs_follow_graph', run);
   select r.author_login, r.created_at, coalesce(r.conversation_id, r.id) as conversation_id into held
-  from public.going_runs r where r.id = run for no key update;
+  from public.going_runs r where r.id = run;
   if not found then
     return false;
   end if;
@@ -159,18 +182,9 @@ end
 $$;
 revoke all on function public.going_run_guard(uuid) from public;
 
-create function public.interaction_lock(interaction text) returns void
-language sql security definer set search_path = pg_catalog, public, pg_temp as $$
-  select from public.graph_nodes node where node.kind = 'interaction' and node.id = interaction for no key update
-$$;
-revoke all on function public.interaction_lock(text) from public;
-
 create function public.going_requests_guard() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
-  if old.id is distinct from new.id then
-    perform public.interaction_lock(new.id::text);
-  end if;
   perform public.going_request_guard(new.id);
   return null;
 end
@@ -180,9 +194,6 @@ revoke all on function public.going_requests_guard() from public;
 create function public.going_runs_guard() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
-  if old.id is distinct from new.id then
-    perform public.interaction_lock(new.id::text);
-  end if;
   perform public.going_run_guard(new.id);
   return null;
 end
@@ -191,19 +202,12 @@ revoke all on function public.going_runs_guard() from public;
 
 create function public.interaction_guard(interaction text) returns void
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
-declare
-  has_request boolean;
-  has_run boolean;
 begin
   if interaction !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then
     return;
   end if;
-  has_request := public.going_request_guard(interaction::uuid);
-  has_run := public.going_run_guard(interaction::uuid);
-  if not has_request and not has_run then
-    perform public.interaction_lock(interaction);
-    perform public.going_request_guard(interaction::uuid), public.going_run_guard(interaction::uuid);
-  end if;
+  perform public.going_request_guard(interaction::uuid);
+  perform public.going_run_guard(interaction::uuid);
 end
 $$;
 revoke all on function public.interaction_guard(text) from public;
@@ -234,14 +238,6 @@ begin
   end if;
   if tg_op <> 'DELETE' then
     if new.from_kind = 'interaction' then
-      if new.kind = 'conversation'
-        and new.from_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-        and exists (select from public.graph_tuples fact where fact.seq = new.seq
-          and (fact.from_kind, fact.from_id, fact.kind) = (new.from_kind, new.from_id, new.kind))
-        and not exists (select from public.graph_nodes node where node.kind = 'interaction' and node.id = new.from_id) then
-        raise exception 'going_runs_follow_graph: the conversation of % has no node', new.from_id
-          using errcode = 'check_violation', table = 'graph_tuples', constraint = 'going_runs_follow_graph';
-      end if;
       perform public.interaction_guard(new.from_id);
     end if;
   end if;
@@ -301,27 +297,6 @@ create constraint trigger interaction_guard_delete after delete on public.graph_
   when (old.from_kind = 'interaction' and old.kind = 'conversation')
   execute function public.graph_tuples_interaction_guard();
 
--- The short answers and their parts in the shape of going_requests and going_events. An id is the
--- node's text, so that a read by it uses the key of the graph. A new part has the highest seq.
--- card_person lowers the letters of ASCII alone, as the server does (model.CanonicalLogin).
-create view public.going_request_facts with (security_invoker = true) as
-select node.id, node.made_by as author, coalesce(node.project_key, '') as project,
-  node.attributes ->> 'words' as words, node.made_at as created_at,
-  (node.attributes ->> 'ends_at')::timestamptz as ends_at,
-  case
-    when node.made_by ->> 'kind' = 'user' then lower(btrim(node.made_by ->> 'id', E' \t\n\x0b\f\r') collate "C")
-    when node.made_by ->> 'owner' is not null then lower(btrim(node.made_by ->> 'owner', E' \t\n\x0b\f\r') collate "C")
-    else coalesce(node.made_by ->> 'kind', '') || ':' || coalesce(node.made_by ->> 'id', '')
-  end as card_person
-from public.graph_nodes node
-where node.kind = 'interaction' and node.state <> 'gone' and node.attributes ->> 'source' = 'going_requests';
-
-create view public.going_request_parts with (security_invoker = true) as
-select fact.from_id as request_id, (part.value ->> 'sequence')::integer as sequence,
-  part.value ->> 'name' as name, part.value -> 'data' as data, fact.at as created_at, fact.seq
-from public.graph_tuples fact
-cross join lateral (select fact.to_id::jsonb as value) part
-where fact.from_kind = 'interaction' and fact.kind = 'frame' and fact.to_kind = 'value' and fact.asserted;
-
+grant select (id, state, author, project, words, created_at, ends_at, card_person) on public.going_request_nodes to dispatch_reader;
 grant select (id, author, project, words, created_at, ends_at, card_person) on public.going_request_facts to dispatch_reader;
 grant select (request_id, sequence, name, data, created_at, seq) on public.going_request_parts to dispatch_reader;

@@ -25,6 +25,7 @@ import (
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -76,19 +77,17 @@ func TestTwoPartsOfOneAnswer(t *testing.T) {
 			}
 			mustExecOneSource(t, first, `delete from going_events where request_id = $1::uuid`, run.ID)
 
+			second, err := rig.Database.Pool.Acquire(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer second.Release()
 			done := make(chan error, 1)
-			go func() { done <- write(ctx, rig.Database.Pool, run.ID, both.second) }()
-			testwait.Until(t, "the second writer waiting for the first, or done", func() (bool, bool) {
-				if len(done) > 0 {
-					return true, true
-				}
-				var waits bool
-				if err := rig.Database.Pool.QueryRow(ctx, `select exists (select from pg_stat_activity
-					where datname = current_database() and wait_event_type = 'Lock')`).Scan(&waits); err != nil {
-					t.Fatal(err)
-				}
-				return waits, waits
-			})
+			go func() { done <- write(ctx, second, run.ID, both.second) }()
+			early, ended := storetest.WaitForQueuedBehind(t, first, second.Conn().PgConn().PID(), done)
+			if ended {
+				t.Fatalf("the second part did not wait for the first: %v", early)
+			}
 			if err := first.Commit(ctx); err != nil {
 				t.Fatal(err)
 			}

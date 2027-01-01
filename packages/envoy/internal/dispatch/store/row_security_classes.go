@@ -1179,6 +1179,7 @@ var RowSecurityClasses = RowSecurityList{
 	"document_block_history":             {Class: RowSecurityOwned, View: true},
 	"document_block_text_store":          {Class: RowSecurityOwned, View: true},
 	"going_request_facts":                {Class: RowSecurityLink, View: true},
+	"going_request_nodes":                {Class: RowSecurityLink, View: true},
 	"going_request_parts":                {Class: RowSecurityLink, View: true},
 	"graph_edges":                        {Class: RowSecurityLink, View: true},
 	"merge_window_current_file_lists":    {Class: RowSecurityLink, View: true},

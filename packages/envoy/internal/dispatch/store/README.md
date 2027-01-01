@@ -937,20 +937,23 @@ Three parts of the database keep such a column, and all three call the first:
 
 - **The guard**, constraint triggers on the table and on `graph_nodes` and `graph_tuples`, compares the row with the derivation at the end of the transaction, and refuses a row that differs or has no node.
   It waits for the end because a server of the release before can write a row before its node.
-  It locks the row and reads the graph in the next statement, so of two transactions that each change one side, the second to commit sees what the first left.
-  The guard of another transaction does not see a row before it is committed, so there the two meet at the node.
-  The guard of a new row locks the node before it compares.
-  The guard on the graph locks the node only where it finds no row in any of the tables, and then looks again in a new statement.
-  Where it finds the row it locks no node, because the server locks the node first and then the row, and the other order could deadlock with it.
-  Each comparison refuses a transaction that is not `READ COMMITTED`, because under a fixed snapshot the next statement does not see what another transaction committed.
-  A new or changed `conversation` needs its node at the end of the transaction, because a guard cannot meet a row at a node that is not committed.
+  It first takes a lock on the item's id, and reads the row and the graph in the next statements.
+  Each transaction that changes one side runs the guard after its change and keeps that lock until it ends, so the second of two such transactions sees what the first left.
+  The lock is on the id, because neither the row nor the node can stand for it: one that is not committed yet is invisible to another transaction, and a lock on one that another transaction replaces meanwhile holds nothing.
+  The guard locks neither of them, so it waits for another guard alone.
+  It refuses a transaction that is not `READ COMMITTED`, because under a fixed snapshot the next statement does not see what another transaction committed.
   On the two tables of the graph the condition stands in the trigger's `when`, because every save writes them, and PostgreSQL calls and queues nothing where it is false.
 
 To add such a column, in two migrations:
 
 1. Add it to the result columns of the derivation, to the assignments of the fill, and to the comparison and the message of the guard.
+   PostgreSQL gives a function no other result columns in place, so drop the derivation and create it again with the column.
+   Replace the functions of the fill and the guard in place.
 
-2. Add to the `when` of each update trigger every column that the derivation reads, also one that only picks the fact that counts, such as `seq`.
+2. Start the guard for every column that the derivation newly reads, also for one that only picks the fact that counts, such as `seq`.
+   PostgreSQL cannot change the `when` of a constraint trigger in place, and dropping the trigger stops the reads of its table.
+   So keep the trigger that is there, and create one more update trigger beside it, with a name of its own and a `when` that compares the new columns.
+   The fill's trigger can be replaced in place, with the new column in its `when`.
 
 3. Take the locks of the tables that get a trigger in one statement with `nowait`, in a mode that lets reads go on.
 
