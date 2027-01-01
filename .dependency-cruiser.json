@@ -469,6 +469,7 @@
           "^packages/dispatch/web/src/features/writes/conflicts\\.ts$",
           "^packages/dispatch/web/src/features/writes/earlier-conversation-write\\.ts$",
           "^packages/dispatch/web/src/features/writes/keyed-write\\.ts$",
+          "^packages/dispatch/web/src/features/writes/read-hold\\.tsx$",
           "^packages/dispatch/web/src/features/writes/shown-writes\\.ts$",
           "^packages/dispatch/web/src/features/writes/stable-mutation-options\\.ts$",
           "^packages/dispatch/web/src/features/writes/tab-storage\\.ts$",
