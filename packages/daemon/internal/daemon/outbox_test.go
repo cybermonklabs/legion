@@ -891,6 +891,7 @@ func TestOutboxSettlesACommittedHandoverAtTheFirstIssueEventPastItsReading(t *te
 	t.Parallel()
 	const issueKey = "LEGION-208"
 	const operation = "legion:outbox:1:3"
+	const wireKey = operation + ":v2"
 	written := issueEvent(issueKey, 4, "issue.updated", dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(issueKey)},
 		map[string]any{"key": issueKey, "status": "todo", "changed": []string{"status"}})
 	asker := record.OwnWriteAsker{Issue: issueKey, ReadingSeq: 3, Status: "todo", Operation: operation}
@@ -915,18 +916,18 @@ func TestOutboxSettlesACommittedHandoverAtTheFirstIssueEventPastItsReading(t *te
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				switch {
-				case r.Method == http.MethodPatch && r.URL.Path == "/api/v1/issues/"+issueKey:
+				case r.Method == http.MethodPatch && r.URL.Path == "/api/v2/issues/"+issueKey:
 					var request struct {
 						Reading int64  `json:"expected_sequence"`
 						Status  string `json:"status"`
 					}
 					if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Reading != 3 || request.Status != "todo" ||
-						r.Header.Get(dispatch.IdempotencyKeyHeader) != operation {
+						r.Header.Get(dispatch.IdempotencyKeyHeader) != wireKey {
 						t.Errorf("keyed retry = %+v, key %q, error %v", request, r.Header.Get(dispatch.IdempotencyKeyHeader), err)
 						w.WriteHeader(http.StatusBadRequest)
 						return
 					}
-					w.Header().Set(dispatch.IdempotencyKeyHeader, operation)
+					w.Header().Set(dispatch.IdempotencyKeyHeader, wireKey)
 					w.WriteHeader(http.StatusConflict)
 					_, _ = io.WriteString(w, `{"code":"KEY_COMMITTED","error":"the keyed write landed"}`)
 				case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+issueKey+"/events":
