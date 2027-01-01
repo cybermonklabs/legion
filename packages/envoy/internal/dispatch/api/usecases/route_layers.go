@@ -2,35 +2,55 @@ package usecases
 
 import (
 	"context"
-
+	"encoding/json"
 	"errors"
 
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/access"
+	"strings"
+
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
-
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 )
 
 func (s *Server) JudgeIDPrefixes(ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, _ []byte) (requestkit.LayerJudgement, error) {
-	if err := s.findNamedTargets(ctx, q, caller.Viewer, step); err != nil {
-		return requestkit.LayerJudgement{}, err
-	}
 	readable, err := requestkit.Of(s.Server).ResolveStepPrefixes(ctx, q, caller, step)
-	var shared *refs.ErrPrefixAmbiguous
-	if errors.As(err, &shared) && step.Route.IDs.Kind == "ask" {
-		step.LeavePath(requestkit.InputNotResolvedStep("ask",
-			"more than one ask has an id that starts so, and the command looks among the open asks of the session it runs in alone: give the ask's whole id"))
-		return requestkit.LayerJudgement{}, requestkit.ErrStepReadsStandIn
-	}
 	if err != nil {
 		return requestkit.LayerJudgement{Refusal: err}, nil
 	}
-	return requestkit.LayerJudgement{Unreadable: !readable}, nil
+	return requestkit.LayerJudgement{Undecided: !readable}, nil
+}
+
+func (s *Server) JudgeSight(ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, _ []byte) (requestkit.LayerJudgement, error) {
+	route := *step.Route
+	if !apiaccess.SightHoldsNoRow(route.Sight) {
+		ctx = core.WithHeldViewer(ctx, caller.Viewer)
+	}
+	if !apiaccess.HoldsEveryCaller(route) && caller.Project.Tied() {
+		apiaccess.HoldListedProject(ctx, caller.Actor.Credential, caller.Viewer, caller.Project.Key())
+		return requestkit.LayerJudgement{Marked: ctx}, nil
+	}
+	if route.IDs != nil && route.IDs.Kind == "comment" {
+		if err := s.OwnerlessRefusal(ctx, q, step.Path.PathValue("id")); err != nil {
+			return requestkit.LayerJudgement{Refusal: err}, nil
+		}
+	}
+	if err := apiaccess.SightClassRefusal(route, caller.Viewer); err != nil {
+		return requestkit.LayerJudgement{Refusal: err}, nil
+	}
+	if !requestkit.SightReadsPathRow(route.Sight) || (&apiaccess.Server{Server: s.Server}).HeldByTheHiddenTargetCheck(route) || apiaccess.BrowserRefusedLater(route, caller.Human) {
+		return requestkit.LayerJudgement{Marked: ctx}, nil
+	}
+	if (&apiaccess.Server{Server: s.Server}).SightPassesUnread(route, step.Path.PathValue("key"), caller.Actor, caller.Human, caller.Viewer, true) {
+		return requestkit.LayerJudgement{Marked: ctx}, nil
+	}
+	refusal, err := apiaccess.SightRowRefusal(ctx, q, route, step.Path, caller.Actor, caller.Viewer)
+	return requestkit.LayerJudgement{Marked: ctx, Undecided: refusal != nil}, err
 }
 
 func (s *Server) JudgeProjectScope(ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, _ []byte) (requestkit.LayerJudgement, error) {
@@ -55,13 +75,12 @@ func (s *Server) JudgeDelegatedWrite(ctx context.Context, q core.Queryer, caller
 	decoded, delivery, decodeErr, err := s.delegatedWriteRefusal(ctx, q, caller.Project.Key(), caller.Actor.ID, route, step.Path, body)
 	switch {
 	case decodeErr != nil:
-		return requestkit.LayerJudgement{InputRefusal: decodeErr}, nil
+		return requestkit.LayerJudgement{Refusal: decodeErr}, nil
 	case err != nil:
 		step.Decoded = decoded
 		return requestkit.LayerJudgement{Refusal: err}, nil
 	case delivery != nil:
-		return requestkit.LayerJudgement{AtCall: core.RuleAtCallOf(apicode.DelegationOnlyToken,
-			"the delivery names another session, and only the Envoy listener says whether this subject holds the message's role or replaced that session")}, nil
+		return requestkit.LayerJudgement{Undecided: true}, nil
 	}
 	step.Decoded = decoded
 	return requestkit.LayerJudgement{}, nil
@@ -76,7 +95,7 @@ func (*Server) JudgeV2Body(_ context.Context, _ core.Queryer, _ core.RuleCaller,
 	case core.BodyJSONForAPI, core.BodyStateUnionForAPI, core.BodyKindUnionForAPI:
 		decoded, err := MustV2Decoder(*step.Route).decodeBody(step.Path, body)
 		if err != nil {
-			return requestkit.LayerJudgement{InputRefusal: err}, nil
+			return requestkit.LayerJudgement{Refusal: err}, nil
 		}
 		step.Decoded = decoded
 	}
@@ -84,7 +103,7 @@ func (*Server) JudgeV2Body(_ context.Context, _ core.Queryer, _ core.RuleCaller,
 }
 
 func (s *Server) JudgeV2Authorities(ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, _ []byte) (requestkit.LayerJudgement, error) {
-	if len(step.Route.Authorities) == 0 && !access.AddressesSessions(step.Route.Body) {
+	if len(step.Route.Authorities) == 0 && !apiaccess.AddressesSessions(step.Route.Body) {
 		return requestkit.LayerJudgement{}, nil
 	}
 	target := step.SentPath
@@ -106,28 +125,84 @@ func (*Server) JudgeV2Upload(_ context.Context, _ core.Queryer, _ core.RuleCalle
 	if step.Route.Body.Kind != core.BodyUploadForAPI {
 		return requestkit.LayerJudgement{}, nil
 	}
-	if step.File {
-		decoded, err := requestkit.DecodeFileUpload(step.Route, body)
-		step.Decoded = decoded
-		return requestkit.LayerJudgement{InputRefusal: err}, nil
-	}
 	decoded, err := MustV2Decoder(*step.Route).decodeBody(step.Path, body)
 	if err != nil {
-		return requestkit.LayerJudgement{InputRefusal: err}, nil
+		return requestkit.LayerJudgement{Refusal: err}, nil
 	}
 	step.Decoded = decoded
 	return requestkit.LayerJudgement{}, nil
 }
 
 func (s *Server) JudgeStepTargets(ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, _ []byte) (requestkit.LayerJudgement, error) {
-	if core.JudgedRoutes[step.Route.Method+" "+step.Route.Pattern].ReadsTargets {
-		return requestkit.LayerJudgement{}, nil
+	readable, err := s.stepTargetsReadable(ctx, q, caller, step)
+	return requestkit.LayerJudgement{Undecided: !readable}, err
+}
+
+func (s *Server) stepTargetsReadable(ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep) (bool, error) {
+	segments := strings.Split(step.Route.Pattern, "/")
+	for index := 1; index < len(segments); index++ {
+		of := requestkit.PathObjectOf(segments[index-1], segments[index])
+		if of == core.ProjectPathNoneForAPI || of == core.ProjectPathSessionForAPI && step.Route.ProjectOf != core.ProjectPathSessionForAPI {
+			continue
+		}
+		found, sees, err := core.ReadCallerRow(ctx, q, of, step.Path, caller.Viewer)
+		if err != nil || !found || !sees {
+			return false, err
+		}
+		held, err := s.stepTargetHeld(ctx, q, of, step.Path.PathValue(strings.Trim(segments[index], "{}")))
+		if err != nil || !held {
+			return false, err
+		}
 	}
-	read, err := s.readStepTargets(ctx, q, caller, *step)
-	if err != nil {
-		return requestkit.LayerJudgement{}, err
+	return bodyProjectReadable(ctx, q, caller, step)
+}
+
+func bodyProjectReadable(ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep) (bool, error) {
+	if step.Route.Scope != core.ScopeProjectInBodyForAPI || step.Decoded == nil {
+		return true, nil
 	}
-	return requestkit.LayerJudgement{Unreadable: read == access.TargetUnread, UnreadInHandler: read == access.TargetUnreadInHandler}, nil
+	var body struct {
+		Project string `json:"project"`
+	}
+	if json.Unmarshal(step.Decoded.Raw, &body) != nil {
+		return true, nil
+	}
+	project := strings.TrimSpace(body.Project)
+	if project == "" {
+		return true, nil
+	}
+	found, sees, err := core.ReadCallerRow(ctx, q, core.ProjectPathProjectForAPI, core.StepPath{"key": project}, caller.Viewer)
+	return found && sees, err
+}
+
+func (s *Server) stepTargetHeld(ctx context.Context, q core.Queryer, of core.ProjectPathForAPI, value string) (bool, error) {
+	switch of {
+	case core.ProjectPathIssueForAPI:
+		return core.IssueHeld(ctx, q, value)
+	case core.ProjectPathProjectForAPI:
+		_, err := s.LoadProject(ctx, q, value)
+		return heldUnlessNotFound(err)
+	case core.ProjectPathArtifactForAPI:
+		_, err := core.LoadArtifactRowByID(ctx, q, value)
+		return heldUnlessNotFound(err)
+	case core.ProjectPathAskForAPI:
+		return s.AskReads().In(q).Held(ctx, value)
+	case core.ProjectPathCommentForAPI:
+		return conversationkit.HeldV2(ctx, q, value, "comment", conversations.CommentHeldSQL)
+	case core.ProjectPathMessageForAPI:
+		return conversationkit.HeldV2(ctx, q, value, "message", conversationkit.MessageHeldSQL)
+	case core.ProjectPathResultForAPI:
+		return conversationkit.HeldV2(ctx, q, value, "check result", apiissues.ResultHeldSQL)
+	}
+	return true, nil
+}
+
+func heldUnlessNotFound(err error) (bool, error) {
+	var refusal *apicode.Refused
+	if errors.As(err, &refusal) && refusal.Code.Status() == http.StatusNotFound {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 func (s *Server) JudgeSeenTarget(ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, _ []byte) (requestkit.LayerJudgement, error) {
