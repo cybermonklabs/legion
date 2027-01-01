@@ -450,28 +450,32 @@ func (m *Machine) releaseFacts(ctx context.Context, set *policy.Set, grantID, ow
 	for i, g := range r.granted {
 		names[i] = g.name
 	}
-	return settled(m.expectCredential(ctx, *enr, names, set), func(ctx context.Context) (releaseReads, error) {
-		var err error
-		if r.restricted, err = m.restrictedOperator(ctx, *enr); err != nil || r.restricted {
-			return r, err
-		}
-		r.recheck = r.policyVersion != set.Version || anyServiceOwned(set, r.granted) || anyListed(set, r.granted) || anyGroupOwned(set, r.granted) || anyProjectTagged(set, r.granted) || anyChannelLimited(set, names) || personPodGrant(*enr)
-		if !r.recheck {
-			return r, nil
+	r.recheck = r.policyVersion != set.Version || anyServiceOwned(set, r.granted) || anyListed(set, r.granted) || anyGroupOwned(set, r.granted) || anyProjectTagged(set, r.granted) || anyChannelLimited(set, names) || personPodGrant(*enr)
+	type answered struct {
+		restricted bool
+		facts      projectFacts
+		requester  policy.Requester
+	}
+	got, err := settled(m.expectCredential(ctx, *enr, names, set), func(ctx context.Context) (answered, error) {
+		restricted, err := m.restrictedOperator(ctx, *enr)
+		if err != nil || restricted || !r.recheck {
+			return answered{restricted: restricted}, err
 		}
 		// The session's own rows are read before Dispatch is asked, so that nothing stands between
 		// Dispatch's answers and the rule that decides on them: projectFacts answers facts younger
 		// than projectaccess.CacheTTL as it returns (atDecision), and they are decided on then.
 		own, err := m.requesterForNames(ctx, m.Store.Pool, m.principalOf(*enr), *enr, projectFacts{}, set, names)
 		if err != nil {
-			return releaseReads{}, err
+			return answered{}, err
 		}
-		if r.facts, err = m.projectFacts(ctx, *enr, names, set); err != nil {
-			return releaseReads{}, err
-		}
-		r.requester = r.facts.requester(own)
-		return r, nil
+		facts, err := m.projectFacts(ctx, *enr, names, set)
+		return answered{facts: facts, requester: facts.requester(own)}, err
 	})
+	if err != nil {
+		return releaseReads{}, err
+	}
+	r.restricted, r.facts, r.requester = got.restricted, got.facts, got.requester
+	return r, nil
 }
 
 // preflight is a release's checks of grantID under set, the set the release captured:
