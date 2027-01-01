@@ -365,7 +365,15 @@ func newCodeOwnersReconcileOf(t *testing.T, g *codeOwnersGitHub, repos ...string
 			if !ok {
 				changed = max(len(g.paged[number]), len(g.files[number]))
 			}
-			answer := map[string]any{"number": number, "state": "open", "head": map[string]any{"sha": head, "ref": pull["headRefName"]},
+			fullName := req.PathValue("owner") + "/" + req.PathValue("repo")
+			pullID := testPullRequestID(fullName, number)
+			updatedAt := pull["updatedAt"]
+			if updatedAt == nil {
+				updatedAt = windowTestStart
+			}
+			answer := map[string]any{"number": number, "id": pullID, "state": "open", "updated_at": updatedAt,
+				"html_url": fmt.Sprintf("https://github.com/%s/pull/%d", fullName, number), "title": "the work",
+				"head": map[string]any{"sha": head, "ref": pull["headRefName"]},
 				"base": map[string]any{"ref": pull["baseRefName"]}, "changed_files": changed}
 			for _, count := range []string{"changed_files", "additions", "deletions"} {
 				if value, ok := pull[count]; ok {
@@ -1630,6 +1638,7 @@ func TestBootstrapSharesARequestBudgetBetweenPassAndApprovalRefresh(t *testing.T
 	ctx := t.Context()
 	g := &codeOwnersGitHub{rules: []any{windowCodeOwnersRule}, codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @sjawhar\n"}}
 	r := newCodeOwnersReconcile(t, g)
+	seedPublicWindowRead(t, ctx, r.pool, repo)
 	backlog := make([]int, 0, 20)
 	for n := 20; n < 40; n++ {
 		backlog = append(backlog, n)

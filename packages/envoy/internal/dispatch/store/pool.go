@@ -342,19 +342,36 @@ func (c baseConn) BeginTx(ctx context.Context, options BeginOptions) (pgx.Tx, er
 }
 
 func (p *Pool) begin(ctx context.Context, options BeginOptions, viewer *viewerSettings, source TransactionViewerSource) (pgx.Tx, error) {
+	var committed func()
+	if options.AccessMode != pgx.ReadOnly {
+		var err error
+		if committed, err = beforeWrite(ctx); err != nil {
+			return nil, err
+		}
+	}
+	attempt := func(ctx context.Context, source TransactionViewerSource) (pgx.Tx, error) {
+		return p.beginAttempt(ctx, options, viewer, source, committed)
+	}
+	if options.Import != "" {
+		tx, err := attempt(ctx, source)
+		var restart *TransactionViewerRestartError
+		if errors.As(err, &restart) {
+			return nil, fmt.Errorf("store: cannot replace a supplied snapshot: %w", err)
+		}
+		return tx, err
+	}
+	return restartingViewer(ctx, source, attempt)
+}
+
+func (p *Pool) beginAttempt(ctx context.Context, options BeginOptions, viewer *viewerSettings, source TransactionViewerSource, committed func()) (pgx.Tx, error) {
 	state := &transactionState{
 		fenceStep: FenceStepOf(ctx), beforeCommit: beforeCommitOf(ctx), turnRequest: turnRequestOf(ctx),
-		readOnly: options.AccessMode == pgx.ReadOnly, snapshot: options.Snapshot,
+		committed: committed, readOnly: options.AccessMode == pgx.ReadOnly, snapshot: options.Snapshot,
 	}
-	state.runUnder(viewer)
+	state.runUnder(p.request, viewer)
 	class, err := state.admittedSettings(options.Settings)
 	if err != nil {
 		return nil, err
-	}
-	if !state.readOnly {
-		if state.committed, err = beforeWrite(ctx); err != nil {
-			return nil, err
-		}
 	}
 	conn, err := p.acquireToBegin(ctx, options)
 	if err != nil {
@@ -948,9 +965,9 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //     goes before the BM25 counts fill in one job on one caller.
 //   - anchor-artifact-spelling-fill: the anchor artifact spelling fill
 //     (documents.RunAnchorArtifactSpellingFill).
-//   - parent-status-repair-once-ready, retire-plain-refresh-tokens, fill-review-content-hashes and
-//     fill-task-run-starts: the four sequential boot repairs (bootRepairJobs in cmd/dispatch),
-//     which share one caller.
+//   - parent-status-repair-once-ready, retire-plain-refresh-tokens, fill-task-run-starts and
+//     seed-event-delivery-state: the four sequential boot repairs (bootRepairJobs in
+//     cmd/dispatch), which share one caller.
 //   - merge-window-reconcile: the merge window reconcile (delivery.WindowReconcile).
 //   - merge-window-github-readiness-repair: event-driven reads that can run while a census holds its lease.
 //   - merge-window-github-readiness-sweep: the independent completeness census and check reads.
