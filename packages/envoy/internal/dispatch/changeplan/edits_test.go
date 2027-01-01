@@ -90,6 +90,31 @@ func TestASuggestionReplacesTheWordsOfTheChosenBlockAndTheWriterSeesNoOther(t *t
 	}
 }
 
+func TestADirectEditByOpsHoldsEachBlockItReadToTheTokenItRead(t *testing.T) {
+	t.Parallel()
+	source := hearing(documented(specEntry), "")
+	var blocks []map[string]any
+	if err := json.Unmarshal([]byte(rangesOf(specMarkdown)), &blocks); err != nil {
+		t.Fatal(err)
+	}
+	var want []string
+	for _, block := range blocks {
+		block["token"] = "token-of-" + block["id"].(string)
+		want = append(want, `{"id":"`+block["id"].(string)+`","token":"token-of-`+block["id"].(string)+`"}`)
+	}
+	read, _ := json.Marshal(blocks)
+	source.reads["/api/v2/artifacts/a-spec"] = `{"id":"a-spec","issue_key":"DEMO-7","slug":"spec","name":"spec.md","kind":"doc","markdown":` +
+		quotedJSON(specMarkdown) + `,"blocks":` + string(read) + `}`
+	source.scores = map[string]float64{"edit:direct": 0.95}
+	source.odds = map[string]map[string]float64{"edit:direct": {"direct": 0.96, none: 0.03, "suggest": 0.01}}
+	_, got := plannedListed(t, source, Request{Words: "Edit the spec of DEMO-7 directly, no suggestion: add this sentence at its end: “" + columnSentence + "”",
+		Issue: "DEMO-7", Project: "DEMO"})
+	guard := `"precondition":{"blocks":[` + strings.Join(want, ",") + `]}`
+	if len(got) != 1 || !strings.HasPrefix(got[0], "POST artifacts/a-spec/edits ") || !strings.Contains(got[0], guard) {
+		t.Fatalf("plan = %s, want one edit by ops that holds %s", got, guard)
+	}
+}
+
 func TestEachPlaceOfASuggestionIsARowAndADirectEditOfThemIsOne(t *testing.T) {
 	t.Parallel()
 	written := `{"blocks":{"2":"The board shows its columns.","4":"Quick to read."},"summary":"Rewords two sentences."}`

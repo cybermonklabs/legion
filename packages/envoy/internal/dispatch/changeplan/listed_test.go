@@ -61,7 +61,7 @@ func listedCatalogue(t *testing.T) goingapi.Catalogue {
 			Description: "Comment on a project document or one of its quotes.", Body: json.RawMessage(`{"$ref":"#/components/schemas/CommentInput"}`)},
 	}, nil, map[string]json.RawMessage{
 		"EditOp":           json.RawMessage(`{"type":"object","properties":{"op":{"type":"string"},"find":{"type":"string"},"with":{"type":"string"},"markdown":{"type":"string"},"after":{"type":"string"},"before":{"type":"string"},"occurrence":{"type":["integer","null"]}}}`),
-		"EditPrecondition": json.RawMessage(`{"type":"object","properties":{"document":{"type":"string"}}}`),
+		"EditPrecondition": json.RawMessage(`{"type":"object","properties":{"document":{"type":"string"},"blocks":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"token":{"type":"string"}}}}}}`),
 		"CommentInput": json.RawMessage(`{"type":"object","properties":{"body":{"type":"string"},"anchor":{"anyOf":[{"$ref":"#/components/schemas/AnchorInput"},{"type":"null"}]},` +
 			`"suggestion":{"type":["object","null"],"properties":{"replace_with":{"type":"string"}}}}}`),
 		"AnchorInput": json.RawMessage(`{"type":"object","required":["artifact"],"properties":{"artifact":{"type":"string"},"quote":{"type":["string","null"]},"occurrence":{"type":["integer","null"]}}}`),

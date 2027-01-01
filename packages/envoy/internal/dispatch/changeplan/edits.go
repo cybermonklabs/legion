@@ -90,9 +90,10 @@ type document struct {
 }
 
 type documentRange struct {
-	ID   string `json:"id"`
-	From int    `json:"from"`
-	To   int    `json:"to"`
+	ID    string `json:"id"`
+	From  int    `json:"from"`
+	To    int    `json:"to"`
+	Token string `json:"token"`
 }
 
 type block struct {
@@ -694,6 +695,9 @@ func (f *filler) editByOps(doc document, blocks []block, change documentChange, 
 		}
 	}
 	f.body["ops"] = ops
+	if guarded := blockPreconditions(doc.Blocks); len(guarded) != 0 {
+		f.body["precondition"] = map[string]any{"blocks": guarded}
+	}
 	if doc.DeleteCount != 0 {
 		f.body["delete_count"] = float64(doc.DeleteCount)
 	}
@@ -701,6 +705,19 @@ func (f *filler) editByOps(doc document, blocks []block, change documentChange, 
 		f.body["summary"] = summary
 	}
 	return nil
+}
+
+func blockPreconditions(read []documentRange) []any {
+	seen := make(map[string]bool, len(read))
+	var guarded []any
+	for _, r := range read {
+		if r.ID == "" || r.Token == "" || seen[r.ID] {
+			continue
+		}
+		seen[r.ID] = true
+		guarded = append(guarded, map[string]any{"id": r.ID, "token": r.Token})
+	}
+	return guarded
 }
 
 func (f *filler) suggest(doc document, places []place, summary, called string) error {
