@@ -236,8 +236,8 @@ func TestALineThatNamesNoRowFails(t *testing.T) {
 	}
 }
 
-// A read-only token's refusal names an address that none of the reads there answers it, and the case
-// where the others do.
+// The refusal of a read-only token names the address where every read there refuses it, and else the
+// cases that do.
 func TestTheRefusalOfAReadOnlyTokenNamesTheCaseThatRefusesIt(t *testing.T) {
 	t.Parallel()
 	const address = testserver.MadeUpReadingOfMine

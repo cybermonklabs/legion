@@ -129,7 +129,7 @@ func CallerRequests(t *testing.T, mounts []CallerMount) map[string]CallerRequest
 		}
 	}
 	if missing, stray := DealCallerRequests(requests, mounts); len(missing)+len(stray) > 0 {
-		t.Fatalf("callerRequests holds no request for %d mounts:\n\t%s\nand requests for %d names no server mounts:\n\t%s",
+		t.Fatalf("callerRequests holds no request for %d mounts:\n\t%s\nand requests for %d names that no server mounts, as an address or as the entry of a case (a request keeps the name of its old address where a case takes that address's place):\n\t%s",
 			len(missing), strings.Join(missing, "\n\t"), len(stray), strings.Join(stray, "\n\t"))
 	}
 	return requests

@@ -18,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
@@ -250,6 +251,50 @@ func TestAKeyedWriteThatIsACaseLandsOnceThroughARetry(t *testing.T) {
 		}
 		if got := sends.of(side.servers.tour); !slices.Equal(got, side.tour) {
 			t.Errorf("the %s server of the steps answers %q, want %q", side.name, got, side.tour)
+		}
+	}
+}
+
+// A case that differs from the route of its old address is a write of its own to the walk. Each of the
+// two is sent to its own address, and the case also by the request under the name of the old route.
+func TestTheWalkOfTheKeyedWritesSendsANewFormToItsOwnAddress(t *testing.T) {
+	t.Parallel()
+	const old, form = "POST /api/v2/issues/{key}/made-up-votes", "POST /api/v2/made-up-posts (vote)"
+	posts, served := faultPosts(), faultPosts().Cases["vote"].Entry
+	posts.Query, posts.DryRun = nil, nil
+	served.Refusals = append(slices.Clone(served.Refusals), apicode.Refusal{Condition: apicode.IssueMissing, Code: apicode.IssueNotFound})
+	step := func(pattern string) testserver.TourStep {
+		return testserver.TourStep{Method: http.MethodPost, Pattern: pattern, Status: http.StatusOK}
+	}
+	toTheOld, toTheNew := step("/issues/{key}/made-up-votes"), step("/made-up-posts")
+	request := callerfixture.CallerRequest(func(*testing.T, *callerfixture.CallerWorld, callerfixture.CallerMount) func(*testing.T) callerfixture.CallerBuilt {
+		return nil
+	})
+	for _, row := range []struct {
+		name          string
+		steps         []testserver.TourStep
+		written       map[string]callerfixture.CallerRequest
+		old, intoForm []string
+	}{
+		{"a step to each address", []testserver.TourStep{toTheOld, toTheNew}, nil, []string{"the tour's " + toTheOld.NameMethod()}, []string{"the tour's " + toTheNew.NameMethod()}},
+		{"a request under the old name", nil, map[string]callerfixture.CallerRequest{old: request}, []string{"the callerWrites request as cookie"}, []string{"the callerWrites request as cookie"}},
+	} {
+		table := keyedTable{served: slices.Concat(requestkit.MountRowForTest(served), requestkit.MountRowForTest(posts)), steps: row.steps, written: row.written}
+		routes := table.routes(keyedWrite)
+		sent, at := map[string][]string{}, map[string]bool{}
+		for name, inputs := range table.inputs(t, routes) {
+			for _, input := range inputs {
+				sent[name] = append(sent[name], input.name)
+			}
+		}
+		for _, route := range routes {
+			at[apptest.RouteName(route)] = table.mountOf(t, route).At != nil
+		}
+		if !slices.Equal(sent[old], row.old) || !slices.Equal(sent[form], row.intoForm) {
+			t.Errorf("%s: the old route takes %q and the new form %q, want %q and %q", row.name, sent[old], sent[form], row.old, row.intoForm)
+		}
+		if at[old] || !at[form] {
+			t.Errorf("%s: the walk sends the old route to the case: %t, and the new form to it: %t, want the new form alone", row.name, at[old], at[form])
 		}
 	}
 }

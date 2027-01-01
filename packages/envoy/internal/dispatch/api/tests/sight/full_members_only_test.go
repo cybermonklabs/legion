@@ -9,6 +9,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -29,7 +32,7 @@ func TestARouteForFullMembersAloneGivesALimitedMemberOneAnswer(t *testing.T) {
 		"/api/v2/me/agent-tokens", map[string]any{"name": "an agent", "scopes": []string{model.ScopePerson}, "projects": []string{apitest.SightSeen}}, apitest.SightRestricted), http.StatusCreated)).Token
 	restricted := apicode.RestrictedMember.Name()
 	marked, secondAddresses, refused := 0, 0, map[string]int{}
-	for _, route := range testserver.ServedRoutes(fixture.Rig.Served) {
+	for _, route := range apitest.RightsRows(testserver.ServedRoutes(fixture.Rig.Served)) {
 		if !route.FullMembersOnly {
 			continue
 		}
@@ -37,7 +40,17 @@ func TestARouteForFullMembersAloneGivesALimitedMemberOneAnswer(t *testing.T) {
 		if route.AtSecondAddress() {
 			secondAddresses++
 		}
-		name := route.Method + " " + route.Pattern
+		name := route.TableName()
+		signedIn := func(path, login string) *httptest.ResponseRecorder {
+			asked := fixture.At(route, path, testserver.RouteProbeBodyValue(route))
+			request := httptest.NewRequest(asked.Method, asked.Target, strings.NewReader(apitest.AsJSON(t, asked.Body)))
+			request.Header.Set("Content-Type", "application/json")
+			request.Header.Set("X-Dispatch-User", login)
+			request.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			return response
+		}
 		seen, key := fixture.Path(route, fixture.Seen, false), "NOSUCH"
 		if !strings.Contains(route.Pattern, "/projects/{key}") {
 			key += "-404"
@@ -49,13 +62,10 @@ func TestARouteForFullMembersAloneGivesALimitedMemberOneAnswer(t *testing.T) {
 			{"a row that doesn't exist", key, strings.Replace(seen, "/"+seenKey, "/"+key, 1)},
 		}
 		for caller, send := range map[string]func(path string) *httptest.ResponseRecorder{
-			"at their sign-in": func(path string) *httptest.ResponseRecorder {
-				response := httptest.NewRecorder()
-				handler.ServeHTTP(response, sightRequest(route, path, apitest.SightRestricted))
-				return response
-			},
+			"at their sign-in": func(path string) *httptest.ResponseRecorder { return signedIn(path, apitest.SightRestricted) },
 			"with their token": func(path string) *httptest.ResponseRecorder {
-				return apitest.AgentRequest(t, handler, route.Method, path, testserver.RouteProbeBodyValue(route), token)
+				asked := fixture.At(route, path, testserver.RouteProbeBodyValue(route))
+				return apitest.AgentRequest(t, handler, asked.Method, asked.Target, asked.Body, token)
 			},
 		} {
 			answers, codes := map[string][]string{}, map[string]bool{}
@@ -83,9 +93,7 @@ func TestARouteForFullMembersAloneGivesALimitedMemberOneAnswer(t *testing.T) {
 				}
 			}
 		}
-		control := httptest.NewRecorder()
-		handler.ServeHTTP(control, sightRequest(route, seen, apitest.SightControl))
-		if apitest.GateRefusalOf(control).Code == restricted {
+		if control := signedIn(seen, apitest.SightControl); apitest.GateRefusalOf(control).Code == restricted {
 			t.Errorf("%s, a full member: %d %.300s", name, control.Code, control.Body)
 		}
 	}

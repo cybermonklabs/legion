@@ -77,7 +77,7 @@ func (table keyedTable) mountOf(t *testing.T, route core.ApiRouteForTest) caller
 			continue
 		}
 		for _, mount := range callerfixture.CallerMountsOf(table.served[at]) {
-			if apptest.RouteName(mount.Route) == apptest.RouteName(route) {
+			if mount.Route.Method == route.Method && mount.Route.Pattern == route.Pattern && mount.Route.CalledCase == route.CalledCase {
 				return mount
 			}
 		}
@@ -949,7 +949,11 @@ func keyedTourInput(mount callerfixture.CallerMount, step testserver.TourStep) k
 			if route.Version == core.ApiV1ForTest {
 				status = 0
 			}
-			chosen := mount.At == nil || request.Chooses(t, tour, route, mount.At.Entry)
+			chosen := mount.At == nil
+			if !chosen {
+				inItsWords, judged := request.Chooses(t, tour, route, mount.At.Entry)
+				chosen = inItsWords || !judged
+			}
 			var log *keyedRewriteLog
 			if chosen {
 				log = keyedRewriteLogOf(t, tour, mount.Route, keyedStepID(t, mount, request), request.As.Login)
