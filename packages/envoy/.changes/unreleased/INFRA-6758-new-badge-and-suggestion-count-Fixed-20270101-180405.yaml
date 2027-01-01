@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The New badge on a conversation card no longer lies over the top edge of the card's buttons, such as Reject on a suggestion, also with larger text. On a phone, the Review button of the review panel counts each open suggestion beside the open asks, and its name says how many of each it counts: before, it said Review (0) above a suggestion waiting for Accept or Reject. An open suggestion card shows the words it replaces once, struck out beside the new words, and no longer also as a quote above them.
+time: 2027-01-01T18:04:05Z
+custom:
+  Issue: INFRA-6758
