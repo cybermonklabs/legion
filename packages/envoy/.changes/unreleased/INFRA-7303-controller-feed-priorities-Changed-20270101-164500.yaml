@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The feed of a project's controller names no strategic priority. When one changes, or an issue comes
+  to serve others, the feed names the issues of the project that the change touches: 20 of them, and
+  how many more there are. The controller reads their priorities from Dispatch.
+time: 2027-01-01T16:45:00Z
+custom:
+  Issue: INFRA-7303

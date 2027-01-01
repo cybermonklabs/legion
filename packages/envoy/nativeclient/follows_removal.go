@@ -63,6 +63,7 @@ func (f *follows) pausesSaved(r *native.SessionListResult, now time.Time) {
 	}
 	isAnew := func(t string) bool { return slices.Contains(carried, t) || !f.isRemoved(t) }
 	switch isSplit := f.oneByOne || f.most > 0; {
+	case isStored && len(named) == 0 && r.List.LogID != f.log:
 	case isStored && len(named) == 0:
 		f.savedPause = followPause{}
 	case len(carried) == 0, isStored && isSplit && !slices.ContainsFunc(named, isAnew):

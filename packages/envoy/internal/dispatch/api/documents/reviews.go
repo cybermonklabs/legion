@@ -2,7 +2,7 @@ package documents
 
 import (
 	"context"
-
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -187,12 +187,13 @@ func (s *Server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 	}
 	appended := []*model.Event{}
 	var askID *string
+	var dismissed asking.Dismissal
 	if open != nil {
 		selected := docs.ApprovalOptionApprove
 		if state == "changes_requested" {
 			selected = docs.ApprovalOptionRequestChanges
 		}
-		answered, event, err := conversationkit.Of(s.Server).AskUses().AnswerRequest(documentCtx, tx, ledger, open.ID, []string{selected}, reason, actor)
+		answered, event, err := conversationkit.Of(s.Server).AskUses().AnswerRequest(documentCtx, tx, ledger, open.ID, []string{selected}, reason, actor, &dismissed)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -210,6 +211,7 @@ func (s *Server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	dismissed.Note(r.Context())
 	s.PublishAt(r.Context(), ledger.CommittedAt(), core.AppendedEvents(appended...)...)
 	if reason != nil {
 		graphkit.Of(s.Server).StoreDisplayTrees(r.Context(), artifact.ID, *reason)
@@ -287,6 +289,7 @@ func (s *Server) RequestApproval(w http.ResponseWriter, r *http.Request, input A
 
 	var held requestedDocuments
 	var waitingOnPerson string
+	var handedOn bool
 	var formSummary *core.SpecFormSummary
 	requesting, err := conversationkit.Of(s.Server).AskUses().RequestApproval(r.Context(), asking.ApprovalRequest{
 		Summary: summary,
@@ -311,6 +314,7 @@ func (s *Server) RequestApproval(w http.ResponseWriter, r *http.Request, input A
 				waitingOnPerson, err = asks.WaitsOn(ctx, tx, asks.Ask{IssueKey: on.IssueKey, ArtifactID: on.ArtifactID})
 				return "", err
 			}
+			handedOn = open.AskedOf != nil
 			if waitingOnPerson, err = asks.WaitsOn(ctx, tx, *open); err != nil {
 				return "", err
 			}
@@ -324,6 +328,10 @@ func (s *Server) RequestApproval(w http.ResponseWriter, r *http.Request, input A
 			return taskApprovalRequestChanged(ctx, tx, previous, current)
 		},
 	}, actor, readBack)
+	var unread asks.Unread
+	if errors.As(err, &unread) {
+		err = unreadApproverRefusal(r.Context(), held.Owner, handedOn, unread.Person)
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -346,6 +354,21 @@ func (s *Server) RequestApproval(w http.ResponseWriter, r *http.Request, input A
 	read := texttrees.NewShapedAsk(ask.Wire(), trees)
 	answer.Ask, answer.Approval = &read, newArtifactApprovalRead(approvalAfterRequest(*artifact.Approval, ask), trees)
 	return status, answer, true
+}
+
+func unreadApproverRefusal(ctx context.Context, owner asking.Owner, handedOn bool, person string) error {
+	who := strconv.Quote(person) + ", whom the approval request would wait on,"
+	if _, restricted := core.RestrictedPersonViewer(ctx); restricted {
+		who = "the person whom the approval request would wait on"
+	}
+	instead := "assign the issue to somebody who can"
+	switch {
+	case handedOn:
+		instead = "hand the open request on to somebody who can"
+	case owner.IssueKey == nil:
+		instead = "make somebody who can the project's default assignee"
+	}
+	return core.Errorf(apicode.AssigneeNotAllowed, "%s can't read this project: %s, then ask again", who, instead)
 }
 
 type requestedDocuments struct {
@@ -388,8 +411,11 @@ func (s *Server) holdRequestedDocuments(
 	batch := &pgx.Batch{}
 	applyApproval := core.QueueApprovals(ctx, batch, []*model.Artifact{&requested.artifact},
 		func(*model.Artifact) int { return documents[0].Version })
-	batch.Queue(`select now(), `+refs.IssueSpec(`$1::text`)+`, exists (select 1 from workflow_task_slots where issue_key = $1::text)`,
-		owner.IssueKey).QueryRow(func(row pgx.Row) error { return row.Scan(&requested.At, &spec, &requested.taskSlots) })
+	batch.Queue(`select now(), `+refs.IssueSpec(`$1::text`)+`,
+		exists (select 1 from workflow_task_slots where issue_key = $1::text), `+asks.GuardedSQL,
+		owner.IssueKey).QueryRow(func(row pgx.Row) error {
+		return row.Scan(&requested.At, &spec, &requested.taskSlots, &requested.Guarded)
+	})
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return refused(err)
 	}

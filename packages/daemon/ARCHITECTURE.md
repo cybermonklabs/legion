@@ -40,23 +40,37 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A hook context reaches wait news only after the installed synchronous hook succeeds in the parent turn and the lifecycle matches the reserved inbox receipt by digest.
 
 - The agent runner (`internal/agentrun`) runs one agent program over the Agent Client Protocol, with one package for each program (`claudecode`, `codex`) and the agent's records on the disk (`journal`).
-  The launcher (`internal/launcher`) calls it in its own process for a start that carries an `agent` order: the run's host starts the program as a generation of the role, in the role's namespaces, and its daemon is the launcher's connection, so `launcher_start_task` and `launcher_turn_ended` go out on it and their answers come back past the command loop.
+  The launcher (`internal/launcher`) calls it in its own process for a start that carries an `agent` order: the run's host starts the program as a generation of the role, in the role's namespaces, and its daemon is the launcher's connection, so `launcher_turn_ended` goes out on it and its answer comes back past the command loop.
   One goroutine writes the start and the end of each turn into the journal, in the order in which the program says them, and no prompt starts while one of them waits to be written.
   When a person stops a turn after the program took its prompt, a result that comes after the end of that turn still belongs to it, so it starts no new try and does not touch the next message's turn.
   Only the ID of a message proves that the conversation shows it.
   The launcher sends a saved report or wait to Dispatch itself, with the login of the run that saved it and with the bytes and the key of its file, again and again until it has a final answer.
   The daemon has no part in that, so both also arrive while no daemon is up, or when no agent starts any more.
-  `dispatch start-task` waits at most 5 seconds for that answer, so that the daemon has its own 25 seconds, and without one the agent must wait and the daemon is not asked.
   The hello of a launcher that sends them itself says `sendsReports` (`launcherconn.Session.TakesAgentRun`).
   A launcher from v41.31.0 to v49.2.0 gives each saved report to the daemon in a `launcher_saved_report` instead, if an agent ran through ACP under its role.
   The daemon answers that frame with an error and logs which report it is: the launcher keeps the file on its disk and sends it again, and the connection stays open.
   An unknown frame would end the connection, and with it each stop and start that waits for the launcher's answer.
+  The agent gets its task with `dispatch task start`, which asks Dispatch itself and writes what it got into the file `task.json` beside the saved reports.
+  The launcher only reads that file, and removes it before a new run of the agent, so a task that the agent started is always the one in the file.
+
+- The launcher asks a worker about a launch of which the worker says nothing (`internal/agentrun/open_task.go`).
+  It looks when a turn ends by itself: a task is started, no report of that launch is saved, and no wait that the agent declared for it is open; or a message said that a launch waits and the agent did not start it.
+  A wait is open until its `wake_at`, or until a later turn of the agent starts that is not a compaction.
+  So an agent that answers another message during its wait, and ends that turn, is asked: it declares the wait again, or nobody would wake it.
+  A background job that runs does not count as a wait, because a job that never ends would hold the task and nobody would hear of it: the question names the job and asks for a wait with a time.
+  The question starts in the same step that saves the turn's end, so no message comes between them, and its ID has the launch and the newest wait for it.
+  So a restart does not ask again, and the agent gets a second question about one launch only after it declared another wait.
+  A new run remembers the launch that the file named before, until the agent starts a task or hears of the next launch: nobody else tells an agent that was started anew between two turns.
+  The end of the turn also holds that ID and the launch, so the next run asks when the program or the disk failed before the question, or when turn admission was closed until then.
+  A question that waits goes with the verdict on the next turn that ends by itself: the program can work by itself while turn admission is closed, and report.
+  It never goes into a turn that works, and it does not start when the worker has saved its report by then.
+  When the agent ends its turn again without an answer, the turn's end names the launch in `silent`, and the daemon tells the architect once for each launch.
 
 - The controller's orders come the other way, on the same connection: the launcher's hello names the orders that it takes, and `launcher_cancel_turn` and `launcher_compact` each name the generation and the conversation that they are for, so a late order for an agent that was replaced changes nothing.
   `launcher_admission` names only the generation: it closes or opens the runner's turn admission, or reads it, before and after a suspend of the actor.
   While admission is closed the runner starts no turn and a client's new message gets the hub's own error `admission_closed` and is sent again later; a turn that runs goes on, a stop still ends it, and a message that went in before the close gets its usual answer.
   A turn that the program starts by itself, as Claude Code does for the end of a background job, still starts, since the runner cannot refuse it, and sets `inputSinceClose`.
-  The answer gives `closed`, `turnOpen` (a turn of the runner or of the program runs or waits for the journal), `jobsRunning` (a background job of the program runs; for Claude Code, a task that is not ambient in its last `background_tasks_changed` since the launcher opened it, or the end of such a task that Claude Code told (`task_notification`) and has not yet taken up, until its next `session_state_changed` idle), `resultWaiting` (the end of a job waits to go into the conversation; the jobs that a person's stop ended do not count, since they wait for the next prompt, and a result that only the program has stops counting when a turn that the model completed came after what the runner told of it), `workOwed` (a new try or interrupted work waits) and `inputSinceClose`.
+  The answer gives `closed`, `turnOpen` (a turn of the runner or of the program runs or waits for the journal), `jobsRunning` (a background job of the program runs; for Claude Code, a task that is not ambient in its last `background_tasks_changed` since the launcher opened it, or the end of such a task that Claude Code told (`task_notification`) and has not yet taken up, until its next `session_state_changed` idle), `resultWaiting` (the end of a job, what the agent has to read about a cancelled call, or the question about a task that the agent left open, waits to go into the conversation; the jobs that a person's stop ended do not count, since they wait for the next prompt, and a result that only the program has stops counting when a turn that the model completed came after what the runner told of it), `workOwed` (a new try, or interrupted or cancelled work, waits) and `inputSinceClose`.
   The launcher answers the admission orders of a connection one at a time and in their order, beside its other commands, so a stop never waits for them.
   A launcher without an agent run for the generation answers `unsupported`; an order that breaks the protocol gets `malformed`, an agent that has not opened its conversation yet `not-known`, and a generation that does not run or has ended `stale`.
   A compaction is a turn of the runner of its own kind, so the daemon sees an ordinary start and end.
@@ -79,10 +93,9 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The daemon replaces no pod whose disk ends with it while a report on the disk has no answer; an answer that came and cannot be written counts, and a wait without an answer does not.
   The same holds for a kept volume that the next pod does not keep, or keeps in another class or size.
   The agent hears of a refusal that its command did not get in a turn of its own, unless another report of that attempt counts by then.
-  Until then `dispatch start-task` makes the agent wait.
   The journal gives the key of each saved report and wait to exactly one end, also after a restart, and an answered request is deleted only after that.
-  A wait stays until a report of its attempt counts or the agent gets another attempt, and a later launch of the attempt gets the path of the newest wait of the launches before it, because no launch takes the wait of another one over.
-  A report that came after its launch was over stays longer: the next start of the same attempt names its file, so that the agent checks the work that is there and does not do it again.
+  A wait stays until a report of its attempt counts or the agent gets another attempt, and `dispatch task start` names the file of the newest wait of the launches before it to a later launch of the attempt, because no launch takes the wait of another one over.
+  A report that came after its launch was over stays longer: `dispatch task start` names its file when the same attempt starts again, so that the agent checks the work that is there and does not do it again.
   When no process of the agent program is left, the runner reads the rest of its output, for at most two seconds, so that the clients have its last lines.
   When the agent program ends by itself, the runner returns only after each saved report and wait has its answer, however long that takes, and an order to end the run ends that wait.
   The launcher sends what is left then, also after a restart of its own, until the next start of the agent takes over.
@@ -181,8 +194,6 @@ Where the disk lacks entries of that list and the transcript there holds no word
   An agent that has ended a task wakes its issue's task pass by one idle report: a task of a plan, one that an import carried over, the notice after a relaunch and an agent run alike, and also where a restarted daemon learns that the turn ended.
   The report goes out once the turn is over and the prompt's result is known.
   Where the daemon retires the ended delivery itself, the report also waits until the retirement is written, since the pass that it wakes reads the row; a task of a plan stays pending, so its report waits for no such write.
-  A launch reserved for the run answers `wait` until its session is bound, and tells the agent to end its turn so that binding can happen.
-  Dispatch records only the first reading of a task's text, so the launcher says in its state, also after its own restart, whether the agent's last question that went to the daemon got no may-start, and the daemon then tells that agent of a task whose text it read.
   A held message without a task launch is consumed by a legacy process before that role switches to tasks by command, while the daemon's own relaunch sentence never holds back a command task.
   A process that takes tasks by command refuses new unbound typed deliveries before they can enter its queue.
   Agent-run support is enabled at boot only for configured roles or a recorded living agent run, before the runtime advertises it.
@@ -201,6 +212,17 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A start of news lifts no stop: for a typed agent whose stop holds it ends without acting, and the lift queues the look.
   A start of news keeps such a look from its agent only until the start has begun, because it reads the news when it begins.
 
+- A stop by a person or the controller ends the start that waits for an architect, once that start runs under it.
+  So the transaction that lifts the stop queues the start of the root's step of now, if the agent was never given that step and no start brings it (`workflow.ArchitectStoppedEntry`).
+  A start that the stop ends locks the row of the claim before its end is stored: if the stop was lifted meanwhile, the start runs again, because the lift saw it and queued no other.
+  A root that Dispatch stopped gets no step this way: the lift of the claim's stop gives its architect no leave to work.
+  Nothing looks at an idle architect for a step that it may have lost: a start that waits outlives a failure, a death, the daemon's own end of the session, a pause and a restart, because its row stays in the outbox.
+
+- A person's stop also holds against the end of a wait that the architect declared on a person.
+  While it holds, the daemon queues no word of that end, and a word that meets the stop ends without a start.
+  The transaction that stores that end forgets that the word was queued, unless the claim was already given it: then that delivery stays, and the word is not queued again.
+  After a retry or a newer start lifts the stop, the daemon reads the issue again, and that read queues a forgotten word once, if the wait still stands (`reconcilePersonWaits`).
+
 - A command of the role holds its generation before it makes its home, and no command starts for a generation that has ended, so a stop that reads no child and a next start cannot run beside the commands of the generation before them.
   Each command builds its home in a directory of its own, which goes when the command ends; the directory that holds those homes goes with the last command out.
   A command's process group is ended while the leader is not yet reaped, because a reaped leader's ID is free and the kill could otherwise reach another group.
@@ -213,6 +235,9 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Admission, pause and release keep their own records.
   Task reconciliation takes no shared project lock, except to apply a fact or to record a changed priority or the close of a delivered issue, and holds no database lock across a network call or process start.
   Existing wakes retain their source receipts and cue the issue that needs to read again.
+
+- When reconciliation records a changed open status for an existing native workflow, the current Dispatch read advances its lifecycle revision only through a complete event range whose changes the read applies.
+  The issue worker applies events with separate workflow effects.
 
 - A write of an issue stores its whole row, so a writer that holds an older copy would undo what another writer committed meanwhile.
   The row counts its writes (`issues.row_version`), and a whole write from a copy that is older than another transaction's write is refused (`treelock.CheckIssueCopy`).
@@ -654,6 +679,12 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Otherwise, releasing the slot would hold starts for tasks that are not waiting.
   A release for declared waits writes its time on each of them, and that time on any run of the issue's current generation lets the slot come back without a free one.
 
+- Envoy's report `delivery_ready` says that messages reach a session again after they may not have.
+  The daemon then says at once, and not at the end of the growing gap, that a task waits for that session (`taskwayNotices.reached`).
+  The message names the task's attempt and launch, so a report brings no task a second time.
+  It goes only to an agent that has not read its task, or that asked to start it and got no leave yet.
+  The daemon keeps no record of what it sent before the report, and the report wakes no agent.
+
 - The review launch pins the head and base revisions its Dispatch task names.
   A reviewer posts its own GitHub review; the daemon posts none.
 
@@ -929,8 +960,9 @@ Where the disk lacks entries of that list and the transcript there holds no word
   While the round is open, a task that its agent has not begun waits for the new pod, and the daemon binds no new task to a session in the round's pod.
   A round that ends with no replacement wakes that task at once.
   For a role that uses the plugin, the task is the one its claim's delivery carries and that the daemon has sent.
-  For a role that the launcher runs, it is the launch that the daemon last let the agent start; after a daemon restart, it is the open launch bound to the agent's run.
-  When the launcher then says that the agent asks for a task, that launch holds the pod only while a declared wait of it is open.
+  For a role that the launcher runs, it is the launch that the end of the agent's last turn named, and a launch whose declared wait is open.
+  The daemon keeps the first in its database, so a daemon that starts again knows it too.
+  While a turn of the agent runs, and after a daemon restart until the launcher has told the agent's state, it is also each open launch bound to the agent's run, because the agent can have started it in that turn.
   The daemon reads the ends of these tasks from the issue's task attempts at each task reconcile (`taskEnds`), and until it has read the agent's issue, and the issue of each open launch that the store held for the agent at the daemon's start, the pod is held.
   A role that the launcher runs sends no activity report, so it gets no hold for background work.
   Each sweep that finds the pod held logs `supervise: the pod of this update round is held; the replacement waits until nothing holds it`, which names each claim under the hold it makes: `unfinishedTask`, `deciding`, `working`, `turnUnread`, `reportOwed`, and `background` with the kinds of work each claim reports.

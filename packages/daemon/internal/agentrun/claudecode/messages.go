@@ -21,6 +21,7 @@ const (
 	noSession      = -32002
 	claudeIsGone   = "Please start a new session."
 	internalPrefix = "Internal error: "
+	longestTimeout = float64(24 * time.Hour / time.Millisecond)
 )
 
 type turn struct {
@@ -115,6 +116,32 @@ func (c *Claude) Nested(update acpclient.Update) bool {
 		} `json:"update"`
 	}
 	return json.Unmarshal(update.Raw, &params) == nil && params.Update.Meta.Claude.Parent != ""
+}
+
+var waiting = []string{"Agent", "Task", "TaskOutput", "Workflow"}
+
+// Call gives the tool of a call as the adapter names it, and the time limit in its input, in milliseconds. A
+// call starts with an empty input, and an update brings the whole one.
+func (c *Claude) Call(update acpclient.Update) agentrun.ToolCall {
+	var params struct {
+		Update struct {
+			Input struct {
+				Timeout float64 `json:"timeout"`
+			} `json:"rawInput"`
+			Meta struct {
+				Claude struct {
+					Tool string `json:"toolName"`
+				} `json:"claudeCode"`
+			} `json:"_meta"`
+		} `json:"update"`
+	}
+	_ = json.Unmarshal(update.Raw, &params)
+	tool := params.Update.Meta.Claude.Tool
+	read := agentrun.ToolCall{Name: tool, Waits: slices.Contains(waiting, tool)}
+	if tool == "Bash" || tool == "TaskOutput" {
+		read.Deadline = time.Duration(max(0, min(params.Update.Input.Timeout, longestTimeout))) * time.Millisecond
+	}
+	return read
 }
 
 // Extension reads Claude Code's own messages, which the adapter passes on. A result that names a
