@@ -4,11 +4,11 @@
 # must fail: TestASlowDatabaseHoldsAListForOneBoundInAll/the_grant_list
 --- a/packages/envoy/internal/cipher/requests/machine_read.go
 +++ b/packages/envoy/internal/cipher/requests/machine_read.go
-@@ -3101,7 +3101,7 @@
+@@ -3102,7 +3102,7 @@
  	}
  	whole, cancelWhole := m.clock().WithTimeout(ctx, listOwnRowsBound+listStoredBound)
  	own, cancel := m.clock().WithTimeout(whole, listOwnRowsBound)
--	return withAccessMemo(projectaccess.KeptWithin(own, whole)), func() { cancel(); cancelWhole() }
+-	return withAccessMemo(projectaccess.KeptWithin(m.clock(), own, whole)), func() { cancel(); cancelWhole() }
 +	return withAccessMemo(own), func() { cancel(); cancelWhole() }
  }
  

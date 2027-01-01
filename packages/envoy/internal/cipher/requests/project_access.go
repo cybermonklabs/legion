@@ -899,7 +899,7 @@ func (entry *accessMemoEntry) wait(ctx context.Context) bool {
 
 // storedAnswer is entry's answer for a row whose ctx ended while it waited. The end of the list's clock
 // ends the question to Dispatch, and its read then turns to the answer that the broker kept, which has
-// until projectaccess.KeptClock's end: the row waits for that read, and takes its answer or failure as
+// until projectaccess.KeptUntil's end: the row waits for that read, and takes its answer or failure as
 // it is. A row that a project hid, one on a shorter clock of its own and a list whose caller went away
 // wait no longer.
 func (memo *accessMemo) storedAnswer(ctx context.Context, entry *accessMemoEntry) (projectaccess.Answer, error) {
@@ -907,7 +907,7 @@ func (memo *accessMemo) storedAnswer(ctx context.Context, entry *accessMemoEntry
 		select {
 		case <-entry.done:
 			return entry.answer, entry.err
-		case <-projectaccess.KeptClock(ctx).Done():
+		case <-projectaccess.KeptUntil(ctx).Done():
 		}
 	}
 	return projectaccess.Answer{}, ctx.Err()

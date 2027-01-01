@@ -3,40 +3,20 @@ package store
 import (
 	"context"
 	"encoding/json"
-	"io/fs"
 	"reflect"
 	"strings"
 	"testing"
-	"testing/fstest"
 	"time"
 
 	"github.com/jackc/pgerrcode"
 )
 
+const deliveryRelationshipsVersion = 20261229080701
+
 func TestDeliveryStorageCutoverKeepsQueueOrderAndStagingPrefixes(t *testing.T) {
 	t.Parallel()
-	database := openEmptyTestStore(t)
+	database := openMigratedTestStore(t, migrationBefore(t, deliveryRelationshipsVersion))
 	ctx := context.Background()
-	set := fstest.MapFS{}
-	files := Migrations()
-	entries, err := fs.ReadDir(files, "migrations")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, entry := range entries {
-		version, _, _ := strings.Cut(entry.Name(), "_")
-		if version >= "20261225000000" {
-			continue
-		}
-		data, err := fs.ReadFile(files, "migrations/"+entry.Name())
-		if err != nil {
-			t.Fatal(err)
-		}
-		set["migrations/"+entry.Name()] = &fstest.MapFile{Data: data}
-	}
-	if err := database.MigrateSet(ctx, set); err != nil {
-		t.Fatal(err)
-	}
 	exec := func(statement string, args ...any) {
 		t.Helper()
 		if _, err := database.Pool.Exec(ctx, statement, args...); err != nil {
@@ -185,16 +165,15 @@ func TestDeliveryStorageCutoverKeepsQueueOrderAndStagingPrefixes(t *testing.T) {
 
 func TestTheDeliveryRecordsWaitForPublicToLoseTheirTriggerFunctions(t *testing.T) {
 	t.Parallel()
-	const version = 20261229080701
 	ctx := t.Context()
-	database := openMigratedTestStore(t, migrationBefore(t, version))
+	database := openMigratedTestStore(t, migrationBefore(t, deliveryRelationshipsVersion))
 	execFixture(t, ctx, database, "give PUBLIC a function back", `grant execute on function public.delivery_runs_changed() to public`)
-	err := database.MigrateThrough(ctx, version)
+	err := database.MigrateThrough(ctx, deliveryRelationshipsVersion)
 	if !ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) || !strings.Contains(err.Error(), "PUBLIC may execute delivery_runs_changed(),") {
 		t.Fatalf("the migration answers %v, want it refused for delivery_runs_changed alone", err)
 	}
 	execFixture(t, ctx, database, "take the function from PUBLIC", `revoke execute on function public.delivery_runs_changed() from public`)
-	if err := database.MigrateThrough(ctx, version); err != nil {
+	if err := database.MigrateThrough(ctx, deliveryRelationshipsVersion); err != nil {
 		t.Errorf("the migration once PUBLIC has none of the functions: %v", err)
 	}
 }

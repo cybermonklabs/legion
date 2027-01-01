@@ -384,6 +384,12 @@ func miscTourSteps() []TourStep {
 			},
 		},
 		{
+			Method: http.MethodPost, Pattern: "/markdown-round-trips", Name: "a file", Status: http.StatusOK,
+			Setup: func(*testing.T, *RouteTour) TourRequest {
+				return TourRequest{Body: map[string]any{"file": []byte("1. one\n1. two\n")}, As: alice}
+			},
+		},
+		{
 			Method: http.MethodPost, Pattern: "/markdown-file-round-trips", Status: http.StatusOK,
 			Setup: func(*testing.T, *RouteTour) TourRequest {
 				return TourRequest{Body: map[string]any{"file": []byte("1. one\n1. two\n")}, As: alice}

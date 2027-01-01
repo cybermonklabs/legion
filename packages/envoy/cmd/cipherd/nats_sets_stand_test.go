@@ -42,6 +42,7 @@ import (
 type nativeHub struct {
 	binary, dir      string
 	address, monitor string
+	name, cluster    string
 	file             string
 	process          *cmdtest.Process
 }
@@ -100,6 +101,23 @@ func newNativeHub(t *testing.T, keys testnats.CalloutKeys) *nativeHub {
 	return h
 }
 
+// newNativeCluster is a new set of three servers that are routed to each other.
+func newNativeCluster(t *testing.T, keys testnats.CalloutKeys) []*nativeHub {
+	t.Helper()
+	var hubs []*nativeHub
+	var listens, routes []string
+	for _, name := range []string{"m1", "m2", "m3"} {
+		h := newNativeHub(t, keys)
+		h.name = name
+		listen := reservedAddress(t)
+		hubs, listens, routes = append(hubs, h), append(listens, listen), append(routes, strconv.Quote("nats-route://"+listen))
+	}
+	for i, h := range hubs {
+		h.cluster = fmt.Sprintf("server_name: %q\ncluster { name: \"envoy-test-native\", listen: %q, no_advertise: true, routes: [ %s ] }\n", h.name, listens[i], strings.Join(routes, ", "))
+	}
+	return hubs
+}
+
 func reservedAddress(t *testing.T) string {
 	t.Helper()
 	ip := testport.LoopbackIP()
@@ -142,7 +160,7 @@ func (h *nativeHub) start(t *testing.T) {
 func (h *nativeHub) startOn(t *testing.T, file string) {
 	t.Helper()
 	path := filepath.Join(h.dir, "nats.conf")
-	text := fmt.Sprintf("listen: %q\nhttp: %q\njetstream { store_dir: %q }\n%s", h.address, h.monitor, filepath.Join(h.dir, "store"), file)
+	text := fmt.Sprintf("listen: %q\nhttp: %q\njetstream { store_dir: %q }\n%s%s", h.address, h.monitor, filepath.Join(h.dir, "store"), h.cluster, file)
 	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -154,6 +172,30 @@ func (h *nativeHub) stop(t *testing.T) {
 	t.Helper()
 	h.process.Terminate(t)
 	h.process.WaitExit(t, "its stop")
+}
+
+// freeze stops the server where it is, with its connections open, until the caller calls goOn.
+func (h *nativeHub) freeze(t *testing.T) (goOn func()) {
+	t.Helper()
+	process := h.process.Cmd.Process
+	if err := process.Signal(syscall.SIGSTOP); err != nil {
+		t.Fatalf("stop %s where it is: %v", h.name, err)
+	}
+	t.Cleanup(func() { _ = process.Signal(syscall.SIGCONT) })
+	var state syscall.WaitStatus
+	_, err := syscall.Wait4(process.Pid, &state, syscall.WUNTRACED, nil)
+	for errors.Is(err, syscall.EINTR) {
+		_, err = syscall.Wait4(process.Pid, &state, syscall.WUNTRACED, nil)
+	}
+	if err != nil || !state.Stopped() {
+		t.Fatalf("%s does not stand still: status %#x, %v", h.name, uint32(state), err)
+	}
+	return func() {
+		t.Helper()
+		if err := process.Signal(syscall.SIGCONT); err != nil {
+			t.Fatalf("have %s go on: %v", h.name, err)
+		}
+	}
 }
 
 func (h *nativeHub) makeStores(t *testing.T) {
@@ -419,11 +461,16 @@ func (s *setsStand) requireRefusedOnNewServers(t *testing.T, p program, reason s
 	s.requireRefused(t, s.native.url(), onNewServersLabel, p, reason, "on the new servers")
 }
 
-// requireRefused signs p in at url, whose set of servers has series with the label hub, and asks for one more
-// refusal for reason there.
 func (s *setsStand) requireRefused(t *testing.T, url, hub string, p program, reason, when string) {
 	t.Helper()
-	series := fmt.Sprintf(`kind="service",outcome="refused",reason=%q`, reason)
+	s.requireOneMoreRefusal(t, hub, "service", p.String(), reason, when, func() (*nats.Conn, error) { return s.signIn(t, url, p) })
+}
+
+// requireOneMoreRefusal has the servers refuse signIn, which is of one kind of login, and asks for one more
+// refusal for reason in the series of that kind. Hub is the label that the series of those servers have.
+func (s *setsStand) requireOneMoreRefusal(t *testing.T, hub, kind, who, reason, when string, signIn func() (*nats.Conn, error)) {
+	t.Helper()
+	series := fmt.Sprintf(`kind=%q,outcome="refused",reason=%q`, kind, reason)
 	if hub != "" {
 		series = hub + "," + series
 	}
@@ -431,18 +478,18 @@ func (s *setsStand) requireRefused(t *testing.T, url, hub string, p program, rea
 		return scrapeMetric(t, s.brokers[0].MetricsAddr(t), "broker_nats_callout_decisions_total")[series]
 	}
 	before := count()
-	conn, err := s.signIn(t, url, p)
+	conn, err := signIn()
 	if err == nil {
 		conn.Close()
-		t.Errorf("%s is let in %s", p, when)
+		t.Errorf("%s is let in %s", who, when)
 		return
 	}
 	if !errors.Is(err, nats.ErrAuthorization) {
-		t.Errorf("%s is refused %s with %v, want %v", p, when, err, nats.ErrAuthorization)
+		t.Errorf("%s is refused %s with %v, want %v", who, when, err, nats.ErrAuthorization)
 		return
 	}
 	if !testwait.Holds(soon, 100*time.Millisecond, func() bool { return count() == before+1 }) {
-		t.Fatalf("%s was refused %s, and the auth service then counts %v under {%s}, want %v", p, when, count(), series, before+1)
+		t.Fatalf("%s was refused %s, and the auth service then counts %v under {%s}, want %v", who, when, count(), series, before+1)
 	}
 }
 
