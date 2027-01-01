@@ -700,20 +700,17 @@ func (r *runner) specVectors(held context.Context, pass *specVectorPass, safe in
 		if pass.swept && len(pass.keys) == 0 && len(f.kept) == 0 {
 			return false, nil
 		}
-		if err := f.rest(held, result.took); err != nil {
-			return false, err
-		}
-		select {
-		case <-r.cfg.Events:
-			if until.IsZero() || r.horizonMoved(held, safe) {
-				return true, nil
-			}
-		default:
-		}
-		if !until.IsZero() && !f.clock.Now().Before(until) {
-			return true, nil
+		if fillFirst, err := r.restThenFill(held, result.took, safe, until); fillFirst || err != nil {
+			return fillFirst, err
 		}
 	}
+}
+
+func (r *runner) restThenFill(held context.Context, took time.Duration, safe int64, until time.Time) (fillFirst bool, err error) {
+	if err := r.fill.rest(held, took); err != nil {
+		return false, err
+	}
+	return r.signalled(held, safe, until) || !until.IsZero() && !r.fill.clock.Now().Before(until), nil
 }
 
 // sweptBatch counts a batch of the first sweep into pass and moves its cursor, and logs, on the
