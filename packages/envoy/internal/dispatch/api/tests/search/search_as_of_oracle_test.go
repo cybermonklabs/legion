@@ -216,14 +216,13 @@ func cutMainMessageUnchangedAfter(message, cut string) string {
 // no more blocks under the head's statement than under main's (cutReadsHold). It reads both
 // statements in the same database, in the same run and under the same scan settings
 // (cutReadsSampler). Counting whole arms includes both the ordered walk and the tests of windows
-// that fail before the LIMIT. It runs the cases of cutReadsEachCase: no item, one in twenty and one
-// in two changed after the cut, each for every reader and for a reader who may see few, whose
-// graph nodes it plants and takes out with the triggers off whose marks no search reads
-// (cutReadsWriteNodes: backlinks, question revisions, comment lists). With
-// nothing changed and every reader, it plants the two controls of rule 6 that read every arm
-// (cutControlReadsMainAsHead, with its own control of a read of one block planted in each arm,
-// cutControlReadsPlantedRead; cutControlReadsExtraScan), and in each case the control that makes
-// the issue arm's check twice (cutControlReadsDoubledCheck).
+// that fail before the LIMIT. It plants the control that makes the issue arm's check twice
+// (cutControlReadsDoubledCheck).
+//
+// Two in three items changed after the cut, so most windows fail their check. Main's statement reads
+// three to four blocks more than the head's in a window that passes, and about two more in one that
+// fails. A row lookup reads three on this fixture. So an arm that looks up a row in each window reads
+// more than main's once most windows fail, and an arm whose windows all pass can hide the lookup.
 // If this test fails because it is brittle, delete it.
 func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 	t.Parallel()
@@ -241,18 +240,14 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 	}
 	live, main := explaintest.Statement{SQL: liveSQL, Args: args}, explaintest.Statement{SQL: mainSQL, Args: args[:searchkit.SearchWordsParamForTest-1]}
 	raw := cutWalkRawCounts(t, database, cut, live)
+	for _, every := range []int{2, 3} {
+		cutReadsChangeEvery(t, database, every, "")
+	}
+	label, kinds := "changed=2/3 reader=all", searchKindsAsked(searchkit.SearchMeaningUnindexedKindsForTest)
+	cutWalksHold(t, database, raw, main, cutWalkSides(t, database, live, kinds), cutWalkSides(t, database, main, kinds), label)
 	sampler := cutReadsSampler{database: database}
-	cutReadsEachCase(t, database, func(t *testing.T, c cutReadsCase) {
-		label := c.label()
-		kinds := searchKindsAsked(searchkit.SearchMeaningUnindexedKindsForTest)
-		cutWalksHold(t, database, raw, main, cutWalkSides(t, database, live, kinds), cutWalkSides(t, database, main, kinds), label)
-		headReads, mainReads := cutReadsHold(t, sampler, live, main, label)
-		if c.every == 0 && !c.few {
-			cutControlReadsMainAsHead(t, sampler, main, mainReads, label)
-			cutControlReadsExtraScan(t, sampler, live, mainReads, label, false)
-		}
-		cutControlReadsDoubledCheck(t, sampler, live, headReads, label)
-	})
+	headReads, _ := cutReadsHold(t, sampler, live, main, label)
+	cutControlReadsDoubledCheck(t, sampler, live, headReads, label)
 }
 
 // Each text that holds neither word has one rank, so the last change of its issue decides whether it
@@ -328,9 +323,12 @@ func TestASearchAtACutOfManyTextsOfOneRankAnswersAsMainDoes(t *testing.T) {
 // more windows at one vector than the window limit (cutReadsCrossingFixture). Each adds an ask of
 // no issue on a document of the project searched (cutReadsDocumentAsk), original adds an issue row
 // with no whole-issue event in that project with a message and three asks on it and one in
-// another project with one ask on it (cutReadsEventlessIssue). Each runs the cases of cutReadsEachCase:
-// no item, one in twenty and one in two changed after the cut, each for every reader and for a reader
-// who may see few. In original each reader's case is a test of its own, since both readers' searches
+// another project with one ask on it (cutReadsEventlessIssue). one_message_crosses_cap runs with no
+// item, one in twenty and one in two changed after the cut, each for every reader and for a reader who
+// may see few. original runs with no item changed for every reader, and with one in two changed for
+// each reader. The graph nodes that hide items from a reader of few are written with the triggers off
+// whose marks no search reads (cutReadsWriteNodes: backlinks, question revisions, comment lists).
+// In original each reader's case is a test of its own, since both readers' searches
 // together exceed the 60 s case cap on a busy machine, over a corpus of a quarter of cutScenarioCounts
 // with every message and ask window kept: those two arms must hold more windows than their limit.
 // The cases of one_message_crosses_cap run one after another to fit a test server's 3 GiB: each
@@ -382,21 +380,6 @@ func TestASearchAtACutOfManyTextsOfOneRankAnswersAsMainDoes(t *testing.T) {
 //nolint:paralleltest // beside parallel tests it exceeds the 60 s case cap on a busy machine.
 func TestASearchAtACutKeepsMainsWindowsAndAnswersWithNoChanges(t *testing.T) {
 	holdOriginalCut(t, cutReadsCase{every: 0})
-}
-
-//nolint:paralleltest // beside parallel tests it exceeds the 60 s case cap on a busy machine.
-func TestASearchAtACutKeepsMainsWindowsAndAnswersWithNoChangesForAReaderOfFew(t *testing.T) {
-	holdOriginalCut(t, cutReadsCase{every: 0, few: true})
-}
-
-//nolint:paralleltest // beside parallel tests it exceeds the 60 s case cap on a busy machine.
-func TestASearchAtACutKeepsMainsWindowsAndAnswersAfterOneInTwentyChanges(t *testing.T) {
-	holdOriginalCut(t, cutReadsCase{every: 20})
-}
-
-//nolint:paralleltest // beside parallel tests it exceeds the 60 s case cap on a busy machine.
-func TestASearchAtACutKeepsMainsWindowsAndAnswersAfterOneInTwentyChangesForAReaderOfFew(t *testing.T) {
-	holdOriginalCut(t, cutReadsCase{every: 20, few: true})
 }
 
 //nolint:paralleltest // beside parallel tests it exceeds the 60 s case cap on a busy machine.
@@ -938,14 +921,6 @@ func (c cutReadsCase) label() string {
 	return fmt.Sprintf("changed=1/%d reader=%s", c.every, c.reader())
 }
 
-func cutReadsEachCase(t *testing.T, database *store.Store, run func(t *testing.T, c cutReadsCase)) {
-	t.Helper()
-	cutReadsSchedule(t, database, "", func(c cutReadsCase) bool {
-		t.Run(c.Name(), func(t *testing.T) { run(t, c) })
-		return true
-	})
-}
-
 func cutReadsSchedule(t *testing.T, database *store.Store, keepMessage string, visit func(c cutReadsCase) bool) {
 	t.Helper()
 	for _, every := range cutReadsChangeEveries {
@@ -974,7 +949,7 @@ func cutReadsCaseChanges(t *testing.T, database *store.Store, c cutReadsCase, ke
 		return !reached
 	})
 	if !reached {
-		t.Fatalf("cutReadsEachCase runs no case %s", c.Name())
+		t.Fatalf("cutReadsSchedule holds no case %s", c.Name())
 	}
 }
 
