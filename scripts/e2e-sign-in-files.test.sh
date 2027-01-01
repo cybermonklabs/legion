@@ -70,16 +70,6 @@ claude_backend_tmux() {
     claude-backend-tmux.sh '^(umask 077 .*claude-model-key' '^note "the Claude Code implementer' \
     claude-backend-tmux.sh '^if \[ -n "$model_base_url" \] && \[ "$agent_key_file" != "$key_file" \]; then$' '^fi$'
 }
-multi_task_release() {
-  state=$watch/kept/work/state lines_run multi-task-release.sh cleanup lib/tmux-proof.sh \
-    lib/tmux-deployment.sh '^make_state_dir() {$' '^}$' \
-    lib/tmux-proof.sh '^  make_state_dir$' '^  chmod 0700 ' call daemon_writes \
-    lib/tmux-proof.sh '^  if \[ "$model_route" = key-file \]; then$' '^  fi$'
-}
-single_node_acceptance() {
-  lines_run single-node-acceptance.sh 'teardown cleanup' single-node-acceptance.sh \
-    single-node-acceptance.sh '^if \[ "$model_route" = key-file \]; then$' '^fi$'
-}
 clean_session_stop_tmux() {
   lines_run none 'cleanup' clean-session-stop-tmux.sh \
     clean-session-stop-tmux.sh '^host_bin=' '^  "LEGION_E2E_MODEL_KEY_FILE'
@@ -169,11 +159,11 @@ ANSWER
   : >"$watch/given/refuse-unsigned"
 }
 
-for run in claude_backend_tmux multi_task_release single_node_acceptance clean_session_stop_tmux \
+for run in claude_backend_tmux clean_session_stop_tmux \
   envoy_session_states nats_callout_sessions envoy_session_delivery approved_version_news operator_dispatch forward_count; do
   for code in 200 401; do count watched_run "$run" "$code" folder "$run"; done
 done
-for run in claude_backend_tmux multi_task_release single_node_acceptance clean_session_stop_tmux \
+for run in claude_backend_tmux clean_session_stop_tmux \
   envoy_session_states nats_callout_sessions envoy_session_delivery multi_repo_state; do
   count watched_run "$run" TERM folder "$run"
 done

@@ -7,7 +7,6 @@ unset rig_services_dir
 
 rig_service_wait=300
 rig_docker_wait=30
-rig_build_wait=3600
 rig_backend=
 
 # A docker client on PATH is not a daemon: the team session image ships the client to sessions that run none.
@@ -64,17 +63,6 @@ rig_psql() {
   fi
 }
 
-session_environment_names() {
-  local name
-  for name in $(compgen -e); do
-    case $name in
-      LEGION_E2E_* | LEGION_OMP_PATH) ;;
-      PI_* | OMP_* | OMPCODE | ENVOY_* | DISPATCH_* | LEGION_*) printf '%s\n' "$name" ;;
-      GH_CONFIG_DIR | GH_TOKEN | GH_HOST | GIT_CONFIG_COUNT | GIT_CONFIG_KEY_* | GIT_CONFIG_VALUE_*) printf '%s\n' "$name" ;;
-    esac
-  done
-}
-
 start_docker_postgres() {
   local address daemon=${DOCKER_HOST:-} status=0 rig_docker_complete=no rig_docker_reason=
   if [ -z "$daemon" ]; then
@@ -113,10 +101,6 @@ start_docker_postgres() {
 unset PGHOSTADDR PGSERVICE PGSERVICEFILE
 pg_query=sslmode=disable
 pg_dsn() { printf '%s/%s?%s' "$pg_url" "$1" "$pg_query"; }
-
-address_answers() {
-  timeout 10 "$BASH" -c 'exec 3<>"/dev/tcp/$0/$1"' "$1" "$2" 2>/dev/null
-}
 
 start_scratch_dispatch() {
   local binary=$1 dispatch_token envoy_token

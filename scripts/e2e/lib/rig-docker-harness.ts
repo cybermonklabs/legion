@@ -3,7 +3,7 @@ import path from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { scriptAssignments, scriptFunctions, shellQuote } from "./script-functions";
 
-// The harness of the rigs' Docker rows (rig-services, leftovers and single-node-docker tests). A row
+// The harness of the rigs' Docker rows (rig-services, rig-containers and leftovers tests). A row
 // runs a bash script against a fake docker client on PATH that logs each call to $LOG and reads
 // files the script creates as it goes: "up" makes it answer, and "silent" makes every call hang, as
 // a daemon that stopped answering would.

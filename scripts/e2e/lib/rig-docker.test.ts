@@ -114,15 +114,12 @@ run_driver positive`,
   );
 });
 
-for (const driver of ["claude-backend-tmux", "multi-task-release", "single-node-acceptance"]) {
+for (const driver of ["claude-backend-tmux"]) {
   test(`${driver} guards Docker in the driver and its scratch Dispatch child`, () => {
     const dir = scene("printf 'Docker stand-in reached\\n'");
     const state = path.join(dir, "state");
     const startup = path.join(dir, "startup.sh");
-    const startupCommand =
-      driver === "single-node-acceptance"
-        ? 'app_credential_unsets "$implement_app_secret" ${review_app_secret:+"$review_app_secret"}'
-        : "unset DISPATCH_TOKEN";
+    const startupCommand = "unset DISPATCH_TOKEN";
     writeFileSync(
       path.join(state, "dispatch"),
       '#!/bin/sh\nprintf "dispatch resolves %s\\n" "$(command -v docker)" >>"$LOG"\nexec docker ps\n',
@@ -168,14 +165,8 @@ trap 'if [[ $BASH_COMMAND == "$startup_command" ]]; then at_startup; fi' DEBUG
     );
     const script = path.join(import.meta.dir, "..", `${driver}.sh`);
     const root = path.resolve(import.meta.dir, "../../..");
-    let args: string[] = [];
-    if (driver === "single-node-acceptance") {
-      const source = path.join(dir, "selected");
-      mkdirSync(path.join(source, "packages", "daemon"), { recursive: true });
-      args = ["--scenario", "counter-control", "--source", source];
-    }
     const log = path.join(dir, "calls.log");
-    const ran = Bun.spawnSync(["/bin/bash", script, ...args], {
+    const ran = Bun.spawnSync(["/bin/bash", script], {
       env: {
         BASH_ENV: startup,
         PATH: dockerTestPath(path.join(dir, "bin")),
@@ -183,13 +174,6 @@ trap 'if [[ $BASH_COMMAND == "$startup_command" ]]; then at_startup; fi' DEBUG
         HOME: dir,
         LOG: log,
         STATE: state,
-        ...(driver === "single-node-acceptance"
-          ? {
-              LEGION_E2E_MODEL_ROUTE: "gateway",
-              SINGLE_NODE_REVIEW_APP_ID: "123456",
-              SINGLE_NODE_REVIEW_APP_SECRET: "FIXTURE_APP",
-            }
-          : {}),
       },
       cwd: root,
       timeout: SPAWN_LIMIT_MS,
@@ -215,8 +199,6 @@ trap 'if [[ $BASH_COMMAND == "$startup_command" ]]; then at_startup; fi' DEBUG
 
 for (const [driver, evidenceVar, args] of [
   ["claude-backend-tmux", "CLAUDE_E2E_EVIDENCE_DIR", []],
-  ["multi-task-release", "MULTI_TASK_EVIDENCE_DIR", []],
-  ["single-node-acceptance", "SINGLE_NODE_EVIDENCE_DIR", ["--scenario", "counter-control"]],
 ] as const) {
   test(`${driver} reaches its proof with the requested model route and removes its helper on failure`, () => {
     const dir = scene("");
@@ -225,25 +207,6 @@ for (const [driver, evidenceVar, args] of [
     const evidence = path.join(dir, "evidence");
     const key = path.join(dir, "key");
     writeFileSync(key, "fixture-key\n", { mode: 0o600 });
-    // A release tree distinct from the driver checkout catches accidentally
-    // resolving the installer against the build subject rather than the harness.
-    const release = path.join(dir, "release");
-    for (const member of ["scripts/e2e/lib/install-plugin-profile.sh", ".omp-pin"]) {
-      const file = path.join(release, member);
-      mkdirSync(path.dirname(file), { recursive: true });
-      writeFileSync(file, "");
-    }
-    for (const member of [
-      "packages/daemon/cmd/legion",
-      "packages/daemon/cmd/legiond",
-      "packages/envoy/cmd/dispatch",
-      "packages/envoy/cmd/listener",
-    ])
-      mkdirSync(path.join(release, member), { recursive: true });
-    const kit = path.join(dir, "kit");
-    mkdirSync(kit);
-    for (const name of ["legion", "legiond", "envoy-dispatch"])
-      writeFileSync(path.join(kit, name), "", { mode: 0o755 });
     writeFileSync(
       startup,
       `[[ \${0##*/} == ${shellQuote(`${driver}.sh`)} ]] || return 0
@@ -320,12 +283,7 @@ set -T
 `
     );
     const ran = Bun.spawnSync(
-      [
-        "/bin/bash",
-        path.join(root, "scripts/e2e", `${driver}.sh`),
-        ...args,
-        ...(driver === "single-node-acceptance" ? ["--source", release, "--kit", kit] : []),
-      ],
+      ["/bin/bash", path.join(root, "scripts/e2e", `${driver}.sh`), ...args],
       {
         env: {
           BASH_ENV: startup,
@@ -334,12 +292,9 @@ set -T
           HOME: dir,
           FIXTURE: dir,
           [evidenceVar]: evidence,
-          MULTI_TASK_RELEASE_TREE: release,
           LEGION_E2E_MODEL_ROUTE: "key-file",
           LEGION_E2E_MODEL: "anthropic/fixture-model",
           LEGION_E2E_ANTHROPIC_KEY_FILE: key,
-          SINGLE_NODE_REVIEW_APP_ID: "123456",
-          SINGLE_NODE_REVIEW_APP_SECRET: "FIXTURE_APP",
         },
         cwd: dir,
         timeout: SPAWN_LIMIT_MS,
@@ -353,16 +308,7 @@ set -T
     const work = readFileSync(path.join(dir, "work-path"), "utf8").trim();
     const profile = readFileSync(path.join(dir, "profile"), "utf8").trim();
     const installer = path.join(root, "scripts/e2e/lib/install-key-file-model-route.sh");
-    const fromShared = driver === "multi-task-release";
     const helper = path.join(work, "model-gateway-key/anthropic-key");
-    if (driver === "single-node-acceptance") {
-      expect(readFileSync(path.join(dir, "built-argv"), "utf8").split("\0").slice(0, -1)).toEqual([
-        path.join(root, "scripts/e2e/lib/built-from.sh"),
-        release,
-        ...["legion", "legiond", "envoy-dispatch"].map((name) => path.join(kit, name)),
-      ]);
-      expect(readFileSync(path.join(evidence, "build-info.txt"), "utf8")).toBe("fixture build\n");
-    }
     expect({
       code: ran.exitCode,
       installer: readFileSync(argvFile, "utf8").split("\0").slice(0, -1),
@@ -392,7 +338,6 @@ set -T
         key,
         "--base-url",
         "https://api.anthropic.com",
-        ...(fromShared ? ["--model", "anthropic/fixture-model"] : []),
       ],
       installed: helper,
       leftover: [],

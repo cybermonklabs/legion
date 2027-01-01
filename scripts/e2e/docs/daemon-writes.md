@@ -3,7 +3,8 @@
 This counter attributes writes in a single-node acceptance run from the daemon's outbox audit and recorded review submissions, and from GitHub's own records of the test repository.
 It cannot see a local process or an HTTP request that leaves neither record.
 It is not the process recorder used by the separate `v-outbox-keeps` verification.
-[`single-node-acceptance.sh`](single-node-acceptance.md) runs it; an operator can run it over any store and repository it can read.
+The single-node Go test `TestSingleNodeCounterControlLive` (`packages/daemon/internal/daemon/single_node_counter_live_test.go`) runs it against the fake GitHub, `githubtest.Hub`.
+An operator can run it over any store and repository it can read.
 
 ```sh
 bun scripts/e2e/daemon-writes.ts install --dsn-file FILE
@@ -74,7 +75,7 @@ The first line is `daemon writes: <VERDICT> <count>`, and the report lists each 
 
 ## Controls
 
-`single-node-acceptance.sh --scenario counter-control` first checks that an issue the daemon never saw reads `UNKNOWN`.
+`TestSingleNodeCounterControlLive` first checks that an issue the daemon never saw reads `UNKNOWN`.
 Parking an idle issue in Dispatch shows activity in the daemon's audit but makes no repository write; that window must read `ZERO 0`.
 
 On a source whose daemon has the `submitted_reviews` table and whose `legion` tool has `submit_review` (`packages/pi-legion/src/tools.ts` names it), the implementer opens a scratch pull request on the positional plan `counter` (`implementer reviewer`), the form such a source reads.
@@ -85,4 +86,4 @@ A source of the task model keeps the table for older plugins but its tool has no
 The driver never inserts an outbox row or deletes a branch to force that write.
 
 The same positive window read against a different repository must be `UNKNOWN` because the recorded write is absent from that repository's GitHub records.
-Use `SINGLE_NODE_BLIND_REPOSITORY` to choose a small repository the proof human can read whole (default `cybermonklabs/legion-verdict-scratch`).
+The Go test reads a second repository on the fake GitHub, `other/counter-blind`, for this control.

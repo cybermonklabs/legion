@@ -7,9 +7,9 @@ A case drives those changes through the application and GitHub between runner co
 Set `STAGING_RUN_DISPATCH_URL`, `STAGING_RUN_PROJECT`, `STAGING_RUN_REPOSITORY`, and `STAGING_RUN_BROKER_URL` to the approved staging target and run with the staging pod's identity.
 Repository operations use the pod's configured GitHub identity.
 For a scratch rehearsal, set `STAGING_RUN_TARGET=scratch`, use explicit loopback HTTP origins for Dispatch and `STAGING_RUN_GITHUB_URL`, and supply the scratch Dispatch CLI's token as `STAGING_RUN_SCRATCH_TOKEN`.
-For a single-node run, set `STAGING_RUN_TARGET=single-node`: Dispatch is the rig's loopback origin and `STAGING_RUN_SCRATCH_TOKEN` its CLI token, as in a scratch run, and the repository is the real test repository, read and cleaned up through `gh`, as in staging.
+For a single-node run, set `STAGING_RUN_TARGET=single-node`: Dispatch is the rig's loopback origin and `STAGING_RUN_SCRATCH_TOKEN` its CLI token, as in a scratch run, and the repository is read and cleaned up through `gh`, as in staging.
 A single-node `create` refuses a project under which the repository already holds a branch (`legion/PROJECT-…`) or a pull request from one, or whose branches or pull requests it cannot list whole, so its cleanup can never close or delete another run's objects; a child issue (`--parent`) takes its parent's project.
-[`single-node-acceptance.sh`](single-node-acceptance.md) drives its issues this way.
+The single-node Go tests in `packages/daemon/internal/daemon/single_node_*_live_test.go` drive their issues this way, with `gh` sent to the fake GitHub, `githubtest.Hub`, through its proxy.
 The runner never defaults to the operator's Dispatch or repository.
 The Dispatch CLI it runs takes none of the operator's Dispatch tokens, broker routes or token files (`DISPATCH_TOKEN*`, `DISPATCH_BROKER_*`, `DISPATCH_RESULTS_TOKEN`, `AGENT_SECRETS_URL` but a staging run's own), and `gh` and the reader commands take no `STAGING_RUN_SCRATCH_TOKEN`.
 

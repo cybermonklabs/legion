@@ -21,8 +21,6 @@ standalone helpers they run, and the files they source, which `shellcheck` follo
 
 - [`lib/tmux-deployment.sh`](./lib/tmux-deployment.md#libtmux-deploymentsh)
 
-- [`lib/tmux-proof.sh`](./lib/tmux-proof.md#libtmux-proofsh)
-
 - [`lib/github-apps.sh`](./lib/github-apps.md#libgithub-appssh)
 
 - [`lib/claude-transcript.sh`](./lib/claude-transcript.md#libclaude-transcriptsh)
@@ -55,7 +53,7 @@ Every scratch Postgres gets `--cpus 2 --memory 2g`.
 A scratch PostgreSQL container using the default `dynamic_shared_memory_type=posix` also gets `--shm-size 1g` ([Containers a test starts](../../../docs/testing/containers-a-test-starts.md)).
 Only `host-records-pod-kind.sh`'s PostgreSQL publishes a host port that Docker chooses, on loopback, because its stack takes only a loopback DSN ([its page](./host-records-pod-kind.md#selectors-and-pod-cases) says why).
 NATS gets `--cpus 1` `--memory 512m`, except the sealed credential proof's NATS helpers, which get `--cpus 2` `--memory 512m`.
-`single-node-acceptance.sh` runs `packages/envoy/deploy/compose/single-node.compose.yml` under a compose project of its own, with an override file the script writes that gives its NATS `cpus: 1` and `mem_limit: 512m` and its listener `cpus: 2` and `mem_limit: 1g`, and `docker compose down -v` removes the project's NATS volume when the run ends.
+The single-node Go tests (`packages/daemon/internal/daemon/single_node_services_live_test.go`) start the NATS and listener of `packages/envoy/deploy/compose/single-node.compose.yml` with testcontainers, NATS with 1 CPU and 512 MiB and the listener with 2 CPUs and 1 GiB, and remove both containers when the test ends.
 `dispatch-compose-credential.sh` and `//scripts:dispatch_compose_credential_live_test` apply a proof-only Compose override from `lib/dispatch-compose-credential.sh` that gives the proof `dispatch` service `cpus: 2` and `mem_limit: 2g` without adding production defaults to `dispatch.compose.yml`; the sealed live proof also bounds its helper containers, and its PostgreSQL is the server its Bazel target declares, not a container.
 `broker-boot-recovery.sh`'s nginx sidecars get `--memory 256m` in every arm.
 The original candidate positive and an already-fixed actual merge base get `--cpus 0.2` with one worker.
