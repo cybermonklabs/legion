@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // currentMoveRow is the session's current session_moves row as CurrentSessionMove scans it: the
@@ -34,6 +33,7 @@ func (r currentMoveRow) Scan(dest ...any) error {
 // currentMoveQueryer answers CurrentSessionMove's one statement with row and records the sessions
 // it was asked about.
 type currentMoveQueryer struct {
+	pgx.Tx
 	row   currentMoveRow
 	asked []string
 }
@@ -49,10 +49,6 @@ func (*currentMoveQueryer) Query(context.Context, string, ...any) (pgx.Rows, err
 }
 
 func (*currentMoveQueryer) SendBatch(context.Context, *pgx.Batch) pgx.BatchResults { return nil }
-
-func (q *currentMoveQueryer) WithOwnerReads(_ context.Context, _ store.OwnerRule, read func(store.Queryer) error) error {
-	return read(q)
-}
 
 func TestBrokerSessionAssignmentHoldsAnInstanceToTheCurrentMove(t *testing.T) {
 	t.Parallel()
