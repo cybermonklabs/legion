@@ -142,9 +142,10 @@ func refusalProblems(stderr string) ([]string, error) {
 	if strings.HasPrefix(stderr, "{") {
 		var problem struct {
 			Problems []string `json:"problems"`
+			Hint     string   `json:"hint"`
 		}
 		err := json.Unmarshal([]byte(stderr), &problem)
-		return problem.Problems, err
+		return append(problem.Problems, strings.Split(problem.Hint, "\n")...), err
 	}
 	var problems []string
 	for line := range strings.Lines(stderr) {
@@ -178,6 +179,34 @@ func refusalFault(want expected, exit int, stdout, stderr string) string {
 		}
 	}
 	return ""
+}
+
+func TestAnOldFormRefusalIsOneProblemWithItsNewFormsInTheHint(t *testing.T) {
+	const detail = "envoy was not called: 1 problem"
+	topicFirst := []string{"envoy topic publish TOPIC --message TEXT", "envoy session send SESSION --message TEXT"}
+	for _, tc := range []struct {
+		args  []string
+		forms []string
+	}{
+		{[]string{"ps"}, []string{"envoy session list"}},
+		{[]string{"notify", "notifications.team.example", "hello"}, topicFirst},
+		{[]string{"send", "--source", "envoy", "notifications.team.example", "hello"}, topicFirst},
+	} {
+		c := callWith(migration, tc.args...)
+		if first, _, _ := strings.Cut(c.stderr, "\n"); c.exit != clikit.BadUsage || first != detail || !strings.Contains(c.stderr, "\n- "+strings.Join(tc.forms, "\n- ")+"\n") {
+			t.Errorf("%v: exit %d, stderr %q; want exit 2, %q, then a line \"- FORM\" for each of %q", tc.args, c.exit, c.stderr, detail, tc.forms)
+		}
+	}
+	c := callWith(migration, "ps", "--json")
+	var problem struct {
+		Detail   string
+		Problems []string
+		Hint     string
+	}
+	if err := json.Unmarshal([]byte(c.stderr), &problem); err != nil || problem.Detail != detail || len(problem.Problems) != 1 ||
+		!strings.HasPrefix(problem.Hint, "envoy session list --json\nOne page keeps the bare JSON array.\n") {
+		t.Errorf("ps --json: stderr %q (%v); want %q, one problem, and a hint that starts with the new form and its note", c.stderr, err, detail)
+	}
 }
 
 func rowCall(t *testing.T, row specRow) expected {

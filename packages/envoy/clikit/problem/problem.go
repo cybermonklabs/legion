@@ -86,7 +86,8 @@ func Complete(problem Problem) Problem {
 }
 
 // Write reports one problem, completed: with machine set, as one JSON object on one line, else as
-// text.
+// text. The text of a usage refusal writes "- " before each problem and before each line of its
+// hint, except an indented hint line, which continues the line before it.
 func Write(w io.Writer, machine bool, problem Problem) error {
 	problem = Complete(problem)
 	if machine {
@@ -121,7 +122,17 @@ func Write(w io.Writer, machine bool, problem Problem) error {
 		fmt.Fprintf(&text, "Step %s: applied %s (key %s)\n", step.Step, step.Applied, step.Key)
 	}
 	if problem.Hint != "" {
-		fmt.Fprintln(&text, problem.Hint)
+		hint := problem.Hint
+		if problem.Code == CodeUsage {
+			lines := strings.Split(hint, "\n")
+			for i, line := range lines {
+				if line != "" && !strings.HasPrefix(line, " ") && !strings.HasPrefix(line, "\t") {
+					lines[i] = "- " + line
+				}
+			}
+			hint = strings.Join(lines, "\n")
+		}
+		fmt.Fprintln(&text, hint)
 	}
 	_, err := io.WriteString(w, text.String())
 	return err

@@ -119,8 +119,8 @@ func TestUsageRefusalNamesEveryProblem(t *testing.T) {
 		"tool item send was not called: 2 problems\n",
 		"\n- Name one ITEM.\n",
 		"\n- --fields selection 2 is not in the output schema. Available fields: id, name, owner\n",
-		"\nAllowed flags: --fields, --help, --json\n",
-		"\nExample: tool item send example\n",
+		"\n- Allowed flags: --fields, --help, --json\n",
+		"\n- Example: tool item send example\n",
 	} {
 		if !strings.Contains("\n"+tl.stderr.String(), want) {
 			t.Errorf("stderr lacks %q:\n%s", want, tl.stderr.String())
@@ -136,12 +136,76 @@ func TestUsageRefusalNamesEveryProblem(t *testing.T) {
 		t.Fatalf("stderr is not one JSON object: %v", err)
 	}
 	if problem["type"] != "urn:legion:cli:problem:USAGE" || problem["code"] != "USAGE" || problem["title"] == "" ||
-		problem["detail"] != "tool item send was not called: 1 problems" || len(problem["problems"].([]any)) != 1 {
+		problem["detail"] != "tool item send was not called: 1 problem" || len(problem["problems"].([]any)) != 1 {
 		t.Fatalf("problem = %v", problem)
 	}
 	tl = newTool([]string{"item", "send"}, done, declaration())
 	if exit := tl.run("item", "send", "a", "--unknown-flag"); exit != clikit.BadUsage || !strings.Contains(tl.stderr.String(), "Unknown flag --unknown-flag.") {
 		t.Fatalf("unknown flag exit = %d, stderr = %q", exit, tl.stderr.String())
+	}
+}
+
+func TestUsageRefusalCountsOneProblemAndTwoProblems(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"item", "send", "a", "b"}, "tool item send was not called: 1 problem"},
+		{[]string{"item", "send", "a", "b", "--fields", "id,absent"}, "tool item send was not called: 2 problems"},
+	} {
+		tl := newTool([]string{"item", "send"}, done, declaration())
+		if exit := tl.run(tc.args...); exit != clikit.BadUsage {
+			t.Fatalf("%v: exit = %d, want %d", tc.args, exit, clikit.BadUsage)
+		}
+		if first, _, _ := strings.Cut(tl.stderr.String(), "\n"); first != tc.want {
+			t.Errorf("%v: the first line is %q, want %q", tc.args, first, tc.want)
+		}
+		tl = newTool([]string{"item", "send"}, done, declaration())
+		if exit := tl.run(append(tc.args, "--json")...); exit != clikit.BadUsage {
+			t.Fatalf("%v --json: exit = %d, want %d", tc.args, exit, clikit.BadUsage)
+		}
+		var problem struct{ Detail string }
+		if err := json.Unmarshal(tl.stderr.Bytes(), &problem); err != nil || problem.Detail != tc.want {
+			t.Errorf("%v --json: detail %q (%v), want %q", tc.args, problem.Detail, err, tc.want)
+		}
+	}
+}
+
+func TestUsageRefusalTextPutsADashBeforeEachHintLine(t *testing.T) {
+	tl := newTool([]string{"item", "send"}, done, declaration())
+	if exit := tl.run("item", "send", "a", "b"); exit != clikit.BadUsage {
+		t.Fatalf("exit = %d, want %d", exit, clikit.BadUsage)
+	}
+	if want := "tool item send was not called: 1 problem\n- Name one ITEM.\n- Allowed flags: --fields, --help, --json\n- Example: tool item send example\n"; tl.stderr.String() != want {
+		t.Errorf("stderr = %q, want %q", tl.stderr.String(), want)
+	}
+	tl = newTool([]string{"item", "send"}, done, declaration())
+	if exit := tl.run("item", "send", "a", "b", "--json"); exit != clikit.BadUsage {
+		t.Fatalf("--json: exit = %d, want %d", exit, clikit.BadUsage)
+	}
+	var problem struct{ Hint string }
+	if want := "Allowed flags: --fields, --help, --json\nExample: tool item send example"; json.Unmarshal(tl.stderr.Bytes(), &problem) != nil || problem.Hint != want {
+		t.Errorf("--json: hint %q, want %q", problem.Hint, want)
+	}
+}
+
+func TestGroupRefusalKeepsTheHintOfItsGroupError(t *testing.T) {
+	tl := newTool([]string{"item", "send"}, done, declaration())
+	tl.program.GroupError = func(*cobra.Command, []string) error {
+		refusal := clikit.Usage("The old command tool item sxnd is retired. Use its new form:")
+		refusal.Problem.Hint = "tool item send ITEM"
+		return refusal
+	}
+	if exit := tl.run("item", "sxnd"); exit != clikit.BadUsage {
+		t.Fatalf("exit = %d, want %d", exit, clikit.BadUsage)
+	}
+	want := "tool item was not called: 2 problems\n" +
+		"- Unknown command \"sxnd\" for \"tool item\".\n" +
+		"- The old command tool item sxnd is retired. Use its new form:\n" +
+		"- tool item send ITEM\n" +
+		"- Did you mean this?\n  send\n"
+	if !strings.HasPrefix(tl.stderr.String(), want) {
+		t.Errorf("stderr = %q, want it to start %q", tl.stderr.String(), want)
 	}
 }
 

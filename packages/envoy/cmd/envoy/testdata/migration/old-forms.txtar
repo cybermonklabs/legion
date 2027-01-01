@@ -38,8 +38,8 @@ stderr 'without --source envoy'
 # leaf: session list old-forms
 envoy-exit 2 ps --subagents --local --json
 ! stdout .
-stderr '"envoy session list --subagents --local --json"'
-stderr '"One page keeps the bare JSON array."'
+stderr '"detail":"envoy was not called: 1 problem"'
+stderr '"hint":"envoy session list --subagents --local --json\\nOne page keeps the bare JSON array\.\\n'
 
 # leaf: session broadcast old-forms
 envoy-exit 2 broadcast --untitled hello world
@@ -53,7 +53,7 @@ stderr '(?m)^- envoy session broadcast --dry-run --machine ID --message TEXT$'
 # leaf: role view old-forms
 envoy-exit 2 role --json ops-lead
 ! stdout .
-stderr '"envoy role view ROLE --json"'
+stderr '"hint":"envoy role view ROLE --json\\n'
 
 # envoy role with no ROLE stays invalid and exits 2 (spec line 1837); with one ROLE the refusal
 # keeps cobra's suggestion of the role command it may mean.

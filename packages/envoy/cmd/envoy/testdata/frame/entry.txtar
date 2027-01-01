@@ -22,7 +22,7 @@ stderr '(?m)^  view$'
 ! exec $CLI_BINARY help missing
 stderr 'Unknown help topic'
 ! exec $CLI_BINARY session view --self example
-stderr 'envoy session view was not called: 1 problems'
+stderr '^envoy session view was not called: 1 problem$'
 ! exec $CLI_BINARY session view --self --json --fields absent
 ! stdout .
 stderr '"code":"USAGE"'

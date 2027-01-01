@@ -153,10 +153,14 @@ func (p *Program) groupArgs(cmd *cobra.Command, args []string) error {
 				return err
 			}
 			problem.Problem.Problems = append(problem.Problem.Problems, custom.Problem.Problems...)
+			problem.Problem.Hint = custom.Problem.Hint
 		}
 	}
 	if names := suggestions(cmd, args[0]); len(names) != 0 {
-		problem.Problem.Hint = "Did you mean this?\n  " + strings.Join(names, "\n  ")
+		if problem.Problem.Hint != "" {
+			problem.Problem.Hint += "\n"
+		}
+		problem.Problem.Hint += "Did you mean this?\n  " + strings.Join(names, "\n  ")
 	}
 	return problem
 }
@@ -357,7 +361,11 @@ func (p *Program) refuse(cmd *cobra.Command, args []string, err error) int {
 	if failure.Exit == BadUsage {
 		problem := &failure.Problem
 		problem.Title = "Invalid command usage"
-		problem.Detail = fmt.Sprintf("%s was not called: %d problems", cmd.CommandPath(), len(problem.Problems))
+		count, noun := len(problem.Problems), "problems"
+		if count == 1 {
+			noun = "problem"
+		}
+		problem.Detail = fmt.Sprintf("%s was not called: %d %s", cmd.CommandPath(), count, noun)
 		var flags []string
 		for _, flag := range flagsOf(cmd, p.decls[cmd]) {
 			flags = append(flags, "--"+flag.Name)
