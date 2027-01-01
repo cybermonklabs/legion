@@ -148,7 +148,6 @@ import {
   type Follow,
   isFollowedMail,
   isForMainConversation,
-  isOwnSubject,
   type StoredMail,
 } from "@legion/envoy-client/host/follows";
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity";
@@ -199,11 +198,7 @@ import {
 } from "@legion/envoy-client/host/removals";
 import { type SavedFollows, savedFollows } from "@legion/envoy-client/host/saved-follows";
 import { createSessionInbox } from "@legion/envoy-client/host/session-inbox";
-import type {
-  HandedOn,
-  SessionMailHarness,
-  StoppedMessage,
-} from "@legion/envoy-client/host/session-mail-host";
+import type { HandedOn, SessionMailHarness } from "@legion/envoy-client/host/session-mail-host";
 import { wishesOnRelay } from "@legion/envoy-client/host/session-mail-news";
 import { createToldSilences } from "@legion/envoy-client/host/session-outage";
 import type {
@@ -400,6 +395,8 @@ import {
   type UntoldWithdrawalsHost,
   untoldStops,
   untoldWithdrawals,
+  type WithdrawnAttempts,
+  withdrawnNatively,
 } from "@legion/pi-shared/stop-told";
 import {
   confirmSessionSave,
@@ -2764,6 +2761,8 @@ function installPersonTurns(
   const hostSessionID: EnvoyExtensionLater["hostSessionID"] = (...args) =>
     later.hostSessionID(...args);
   const sessionOpen: EnvoyExtensionLater["sessionOpen"] = (...args) => later.sessionOpen(...args);
+  const sessionStays = (owner: Relay): boolean =>
+    owner.isMoved && !vars.shuttingDown && sessionOpen(owner.sessionID);
   const btwEvents = new Set<string>();
   const noteBtw = (eventID: string | undefined): void => {
     if (eventID === undefined) return;
@@ -2917,6 +2916,7 @@ function installPersonTurns(
     address: CommandAddress,
     kind: CommandKind
   ): void => {
+    if (sessionStays(owner)) return;
     if (kind === "slash") {
       void refuseReturnedCommand(delivery, address, MOVED_COMMAND_REFUSAL);
       return;
@@ -3310,6 +3310,7 @@ function installPersonTurns(
     });
 
   const replyToMovedSend = (owner: Relay, delivery: DispatchDelivery): void => {
+    if (sessionStays(owner)) return;
     const reply = underWay(owner.sessionID, async () => {
       const end = await sendAnswer(delivery, owner.sessionID, { body: MOVED_ACCEPTED_SEND_REPLY });
       if (end.kind === "refused") throw end.error;
@@ -3428,6 +3429,7 @@ function installPersonTurns(
       holdCommand(owner, claim, delivery, address, kind);
       return accepted;
     }
+    if (sessionStays(owner)) return accepted;
     await refuseReturnedCommand(
       delivery,
       address,
@@ -3552,6 +3554,7 @@ function installPersonTurns(
     replyToMovedBtw,
     settleMovedBtw,
     warnNotTaken,
+    sessionStays,
     acceptForHandoff,
     recoverCommand,
   };
@@ -3843,6 +3846,7 @@ interface Relay extends SubagentMailOwner {
   subscription: InboundSubscription | undefined;
   subagentDirect: boolean | undefined;
   missing: string | undefined;
+  isMoved: boolean;
 }
 
 function mayRepeatCard(owner: SubagentMailOwner, identity: HandledIdentity): boolean {
@@ -3952,6 +3956,7 @@ function movedBtwReceiptStep(
 function movedBtwReturn(
   scope: Pick<PersonTurnsPart, "rememberMovedBtw" | "replyToMovedBtw"> & {
     readonly relayOpen: (owner: Relay) => boolean;
+    readonly sessionStays: (owner: Relay) => boolean;
     readonly owner: Relay;
     readonly relayed: HandledFrame;
     readonly session: string;
@@ -3959,12 +3964,21 @@ function movedBtwReturn(
     readonly movable: MovableBtw | undefined;
   }
 ): (() => boolean) | undefined {
-  const { rememberMovedBtw, replyToMovedBtw, relayOpen, owner, relayed, session, claim, movable } =
-    scope;
+  const {
+    rememberMovedBtw,
+    replyToMovedBtw,
+    relayOpen,
+    sessionStays,
+    owner,
+    relayed,
+    session,
+    claim,
+    movable,
+  } = scope;
   return claim !== undefined && movable !== undefined && !relayed.late
     ? () => {
         if (relayOpen(owner)) return false;
-        if (releaseWaitingHandoff({ owner, claim })) {
+        if (releaseWaitingHandoff({ owner, claim }) && !sessionStays(owner)) {
           rememberMovedBtw(movable.file, "pending");
           void replyToMovedBtw(session, movable.delivery, movable.file);
         }
@@ -4507,6 +4521,7 @@ function startBtwSideTurn(
       readonly claim: RelayDeliveryClaim;
       readonly session: string;
       readonly delivery: DispatchDelivery;
+      readonly noted: Promise<boolean>;
       readonly offWorker: (work: () => Promise<void>) => void;
       readonly refuse: (delivery: DispatchDelivery, error: string) => Promise<void>;
     }
@@ -4519,6 +4534,7 @@ function startBtwSideTurn(
     claim,
     session,
     delivery,
+    noted,
     offWorker,
     refuse,
   } = scope;
@@ -4532,8 +4548,11 @@ function startBtwSideTurn(
         message_id: delivery.id,
         attempt: delivery.attempt,
       };
-      const outcome = await answerOnce(address, async () => {
-        const result = await answer({ prompt: delivery.body }).then(
+      const answering = answerOnce(address, async () => {
+        if (!(await noted))
+          throw new Error("the session was left before its side question was asked");
+        const ask = sideTurn(vars.activeSessionContext) ?? answer;
+        const result = await ask({ prompt: delivery.body }).then(
           ({ replyText }) => ({ body: replyText }),
           (error: unknown) => ({ error: messageFor(error) })
         );
@@ -4546,7 +4565,7 @@ function startBtwSideTurn(
           answer: owner.records.answered(delivery),
         };
       });
-      void claim.settle(outcome);
+      if (await noted.catch(() => false)) void claim.settle(await answering);
     });
   }
 }
@@ -4800,6 +4819,7 @@ function installDelivery(
     rememberMovedBtw,
     replyToMovedBtw,
     settleMovedBtw,
+    sessionStays,
     acceptForHandoff,
     recoverCommand,
     checkControllerRequest,
@@ -5062,6 +5082,7 @@ function installDelivery(
       rememberMovedBtw,
       replyToMovedBtw,
       relayOpen,
+      sessionStays,
       owner,
       relayed,
       session,
@@ -5350,15 +5371,17 @@ function installDelivery(
         });
         owner.heldInputs.delete(claim);
       } else if (rendered.delivery?.mode === "btw") {
-        if (!isAnswering && sideTurn(vars.activeSessionContext) !== undefined) {
+        const delivery = rendered.delivery;
+        const noteSideQuestion = async (): Promise<boolean> => {
           await owner.records.save("hand-over", { identity }).catch((error: unknown) => {
             if (relayOpen(owner)) throw error;
           });
-          if (returnBtw?.() === true) return;
-        }
-        noteBtw(envelope?.event_id);
-        owner.waitingHandoffs.delete(claim);
-        const delivery = rendered.delivery;
+          return sessionStays(owner) || returnBtw?.() !== true;
+        };
+        const noted =
+          isAnswering || sideTurn(vars.activeSessionContext) === undefined
+            ? Promise.resolve(true)
+            : noteSideQuestion();
         startBtwSideTurn({
           answerOnce,
           sendAnswer,
@@ -5367,9 +5390,13 @@ function installDelivery(
           claim,
           session,
           delivery,
+          noted,
           offWorker,
           refuse,
         });
+        if (!(await noted)) return;
+        noteBtw(envelope?.event_id);
+        owner.waitingHandoffs.delete(claim);
       } else if (
         cut !== undefined &&
         rendered.delivery !== undefined &&
@@ -6337,7 +6364,6 @@ function installDelivery(
     owner: NativeMail,
     {
       identity,
-      recipient,
       subject: given,
       role,
       body,
@@ -6375,13 +6401,6 @@ function installDelivery(
       return { showsHere: false, taken: taken.promise };
     }
     if (role !== undefined) return undefined;
-    if (
-      recipient === owner.sessionID &&
-      subject.startsWith(legacyAgentSubject("")) &&
-      !isOwnSubject(owner.sessionID, subject)
-    ) {
-      throw new LoggableError(`a message to ${subject} waits for its own session`);
-    }
     if (!vars.hasRelayedSubagentTopics) return undefined;
     const mail = { subject, storedAtMs: storedAt };
     const written = followingSubagents(mail).map(async (target) => target.deliver(frame));
@@ -6572,6 +6591,7 @@ function installDelivery(
       subscription: undefined,
       subagentDirect: undefined,
       missing: undefined,
+      isMoved: false,
       tellUntold: untoldWithdrawals(
         view,
         Date.now(),
@@ -6922,11 +6942,6 @@ interface StopWithdrawal {
   readonly saved: DispatchDelivery[];
 }
 
-interface WithdrawnAttempts {
-  readonly attempts: readonly DispatchDelivery[];
-  readonly names: string[];
-}
-
 const NOTHING_WITHDRAWN: WithdrawnAttempts = { attempts: [], names: [] };
 
 function withdrawnAttempts({ owner, pressedAt, saved }: StopWithdrawal): WithdrawnAttempts {
@@ -6940,16 +6955,6 @@ function withdrawnAttempts({ owner, pressedAt, saved }: StopWithdrawal): Withdra
   const named = new Set(attempts.filter(isNewest).map(({ id }) => id));
   const names = [...named].slice(0, AGENT_STREAM_LIMITS.withdrawnMessages);
   return { attempts, names };
-}
-
-function withdrawnNatively(messages: readonly StoppedMessage[]): WithdrawnAttempts {
-  const isUnsure = (id: string): boolean =>
-    messages.some(({ delivery, end }) => delivery.id === id && end === "not-known");
-  const attempts = messages.flatMap(({ delivery, end }) =>
-    end === "not-run" && !isUnsure(delivery.id) ? [delivery] : []
-  );
-  const names = [...new Set(attempts.map(({ id }) => id))];
-  return { attempts, names: names.slice(0, AGENT_STREAM_LIMITS.withdrawnMessages) };
 }
 
 function takeBack(owner: Relay | undefined, input: PendingDispatchInput): void {
@@ -9005,6 +9010,7 @@ function installMailHarness(
           handle: async () => undefined,
           handled: () => false,
           stoppedAt: () => undefined,
+          resumesTake: true,
           rendered,
           warn: warnNotTaken,
         }),
@@ -9371,7 +9377,9 @@ function installSessionWays(
         pathMoved(way);
       },
       relayEnds: async () => {
-        if (vars.way === way && !vars.shuttingDown) endRelay();
+        if (vars.way !== way || vars.shuttingDown) return;
+        if (vars.relay !== undefined) vars.relay.isMoved = true;
+        endRelay();
       },
     });
     return way;
