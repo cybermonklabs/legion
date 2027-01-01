@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/credentialform"
 	"github.com/sjawhar/envoy/internal/credentialform/credentialformtest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
+	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -496,13 +497,13 @@ func TestASessionKeepsTheCredentialThatNamedIt(t *testing.T) {
 
 func TestTheLineNamesTheAddressAndUserAgentAndKeepsThePathEscaped(t *testing.T) {
 	logged := capture(t)
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/a%2Fb%3Ftoken%3Dsecret?q=hidden-query", nil)
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/agents/a%3Btoken%3Dsecret/messages?q=hidden-query", nil)
 	request.Header.Set("X-Forwarded-For", "198.51.100.7, 203.0.113.9")
 	request.Header.Set("User-Agent", "dispatch-cli/1.0")
-	Handler("/api/v1/issues/{key}", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), nil).
+	Handler("/api/v1/agents/{session_id}/messages", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), nil).
 		ServeHTTP(httptest.NewRecorder(), request)
 	got := line(t, logged)
-	carries(t, got, `path=/api/v1/issues/a%2Fb%3Ftoken%3Dsecret`, `address=203.0.113.9`, `peer=192.0.2.1`, `user_agent=dispatch-cli/1.0`)
+	carries(t, got, `path=/api/v1/agents/a%3Btoken%3Dsecret/messages`, `address=203.0.113.9`, `peer=192.0.2.1`, `user_agent=dispatch-cli/1.0`)
 	for _, forbidden := range []string{"hidden-query", "token=secret"} {
 		if strings.Contains(got, forbidden) {
 			t.Fatalf("access-log line %q carries %q", got, forbidden)
@@ -537,7 +538,7 @@ func TestARefusedRequestWritesTheLineWithTheConnectionsAddress(t *testing.T) {
 	request.Header.Set("X-Forwarded-For", "198.51.100.8")
 	request.Header.Set("User-Agent", "dispatch-cli/1.0")
 	response := httptest.NewRecorder()
-	Refused(response, request, func(w http.ResponseWriter, _ *http.Request) {
+	Refused(response, request, logform.WordsOf("/api/v1/issues"), func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		_, _ = io.WriteString(w, "refused")
 	}, nil)
@@ -1183,7 +1184,7 @@ func TestTwoCallersWhoseIDsHoldACredentialsFormStayTwo(t *testing.T) {
 		shares := NewShares(metrics.New(), clocktest.New(testMinute))
 		refused := httptest.NewRequest(http.MethodGet, "/r", nil)
 		refused.RemoteAddr = id
-		Refused(httptest.NewRecorder(), refused, func(_ http.ResponseWriter, r *http.Request) {
+		Refused(httptest.NewRecorder(), refused, logform.WordsOf(), func(_ http.ResponseWriter, r *http.Request) {
 			TimingOf(r.Context()).AddDatabase(time.Second, 1)
 		}, shares)
 		if callers := shares.minutes[0].callers; callers[chargedCaller{chargeAddress, id}] == nil {
@@ -1221,11 +1222,18 @@ func TestEachFieldThatACallerWritesIsMaskedBeforeItsCut(t *testing.T) {
 	}
 	both := []string{"caller", "host", "address", "peer", "user_agent"}
 	for i, fields := range [][]string{both, append(slices.Clone(both), "method", "web_build", "code")} {
-		carries(t, lines[i], "path="+ClipShown(request.URL.EscapedPath()))
+		carries(t, lines[i], "path="+[]string{"/member", "/r"}[i])
 		for _, field := range fields {
 			carries(t, lines[i], field+"="+ClipShown(sent))
 		}
 	}
+}
+
+func TestACredentialsFormInTheSessionOfAPathIsMasked(t *testing.T) {
+	logged := capture(t)
+	Handler("/api/v1/agents/{session_id}/messages", http.NotFoundHandler(), nil).
+		ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/agents/ts"+"key-alice/messages", nil))
+	carries(t, line(t, logged), "path=/api/v1/agents/"+credentialform.Mark+"/messages")
 }
 
 func acrossTheCut(t *testing.T) string {
@@ -1264,6 +1272,77 @@ func TestTheLineNamesThePagesBuild(t *testing.T) {
 				if strings.Contains(got, absent) {
 					t.Errorf("access-log line %q carries %q", got, absent)
 				}
+			}
+		})
+	}
+}
+
+func TestTheLineNamesTheBrowserTheTabAndThePurpose(t *testing.T) {
+	const browser, tab = "0b7c9a1e-6f1d-4c55-9a53-1f0f6b2f4c11", "5d0e3b7a-2c84-4f0e-8a67-9e1d4c6b7f22"
+	sent := http.Header{
+		contracts.DispatchWebBrowserHeader: {browser},
+		contracts.DispatchWebTabHeader:     {tab},
+		contracts.DispatchWebReadHeader:    {"background"},
+	}
+	with := func(header, value string) http.Header {
+		changed := sent.Clone()
+		changed.Set(header, value)
+		return changed
+	}
+	parameters := "?web_browser=" + browser + "&web_tab=" + tab + "&web_read=write"
+	for _, row := range []struct {
+		name, route, target string
+		header              http.Header
+		want                []string
+		absent              []string
+	}{
+		{name: "a request's headers", route: "/r", target: "/r", header: sent,
+			want: []string{"web_browser=" + browser, "web_tab=" + tab, "web_read=background"}},
+		{name: "the live socket's parameters", route: LiveSocketRoute, target: "/ws/live" + parameters,
+			want: []string{"web_browser=" + browser, "web_tab=" + tab}, absent: []string{"web_read"}},
+		{name: "a document socket's parameters", route: DocumentSocketRoute, target: "/ws/doc/room" + parameters + "&web_build=%2Fassets%2Findex-a.js",
+			want: []string{"web_browser=" + browser, "web_tab=" + tab, "web_build=/assets/index-a.js"}, absent: []string{"web_read"}},
+		{name: "a header over a parameter", route: LiveSocketRoute, target: "/ws/live?web_browser=other&web_tab=other", header: sent,
+			want: []string{"web_browser=" + browser, "web_tab=" + tab}, absent: []string{"other"}},
+		{name: "the parameters on another route", route: "/r", target: "/r" + parameters,
+			absent: []string{"web_browser", "web_tab", "web_read", "started_at", browser, tab}},
+		{name: "an identifier of 64 characters", route: "/r", target: "/r", header: with(contracts.DispatchWebTabHeader, strings.Repeat("a", 64)),
+			want: []string{"web_tab=" + strings.Repeat("a", 64)}},
+		{name: "a longer identifier", route: "/r", target: "/r", header: with(contracts.DispatchWebTabHeader, strings.Repeat("a", 65)),
+			want: []string{"web_browser=" + browser}, absent: []string{"web_tab", "aaaa"}},
+		{name: "an identifier with another character", route: "/r", target: "/r", header: with(contracts.DispatchWebBrowserHeader, "a\" web_read=write"),
+			want: []string{"web_tab=" + tab}, absent: []string{"web_browser", "web_read=write"}},
+		{name: "a purpose that is none of the four", route: "/r", target: "/r", header: with(contracts.DispatchWebReadHeader, "urgent"),
+			want: []string{"web_tab=" + tab}, absent: []string{"web_read", "urgent"}},
+		{name: "a request that names no page", route: "/r", target: "/r",
+			absent: []string{"web_browser", "web_tab", "web_read", "started_at"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			logged := capture(t)
+			request := httptest.NewRequest(http.MethodGet, row.target, nil)
+			if row.header != nil {
+				request.Header = row.header
+			}
+			before := time.Now().Truncate(time.Millisecond)
+			var inside time.Time
+			Handler(row.route, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { inside = time.Now() }), nil).
+				ServeHTTP(httptest.NewRecorder(), request)
+			got := line(t, logged)
+			carries(t, got, row.want...)
+			for _, absent := range row.absent {
+				if strings.Contains(got, absent) {
+					t.Errorf("access-log line %q carries %q", got, absent)
+				}
+			}
+			stamp, named := valueOf(got, "started_at")
+			if named != (len(row.want) > 0) {
+				t.Fatalf("access-log line %q: started_at named = %t, want it on a page's line alone", got, named)
+			}
+			if !named {
+				return
+			}
+			if at, err := time.Parse(time.RFC3339, stamp); err != nil || !strings.HasSuffix(stamp, "Z") || at.Before(before) || at.After(inside) {
+				t.Errorf("started_at = %q (%v), want UTC from %s to %s", stamp, err, before.UTC(), inside.UTC())
 			}
 		})
 	}
@@ -2087,7 +2166,8 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 		member{"related_answer_ms", number}, member{"related_embed_ms", number},
 		member{"ci_heads_whole", number}, member{"ci_heads_not_whole", number},
 		member{"ci_heads_unknown", number}, member{"ci_heads_failed", number},
-		member{"cut", text}, member{"web_build", text}, member{"log_id", text},
+		member{"cut", text}, member{"web_build", text}, member{"web_browser", text}, member{"web_tab", text},
+		member{"web_read", text}, member{"started_at", text}, member{"log_id", text},
 		member{"code", text}, member{"aborted", truth},
 	)
 	answered := append(slices.Clip(every),
@@ -2150,6 +2230,9 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 		logged := capture(t)
 		request := httptest.NewRequest(http.MethodGet, "/r", nil)
 		request.Header.Set("Dispatch-Web-Build", "/assets/index-a.js")
+		request.Header.Set("Dispatch-Web-Browser", "browser-1")
+		request.Header.Set("Dispatch-Web-Tab", "tab-1")
+		request.Header.Set("Dispatch-Web-Read", "interactive")
 		func() {
 			defer func() { _ = recover() }()
 			Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2343,7 +2426,7 @@ func TestEveryRequestLineNamesTheCommitItsProcessServes(t *testing.T) {
 				Member(r, "/single", "/single", http.StatusServiceUnavailable, time.Millisecond, 7)
 			}), nil))
 			mux.HandleFunc("POST /refused", func(w http.ResponseWriter, r *http.Request) {
-				Refused(w, r, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadRequest) }, nil)
+				Refused(w, r, logform.WordsOf(), func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadRequest) }, nil)
 			})
 			base := WithCommit(context.Background(), row.commit)
 			for _, request := range []*http.Request{
