@@ -11,12 +11,14 @@ interface IconCount {
 export type IconButtonProps = Omit<PressProps, "aria-label" | "aria-labelledby"> & {
   readonly label: string;
   readonly icon: IconName;
+  readonly iconFilled?: boolean;
 } & SquareLook &
   ({ readonly count: IconCount; readonly "aria-description"?: never } | { readonly count?: never });
 
 export function IconButton({
   label,
   icon,
+  iconFilled = false,
   count,
   variant = "ghost",
   fill,
@@ -28,10 +30,10 @@ export function IconButton({
   const drawn =
     variant === "secondary-small" ? (
       <span className="*:inline-block *:size-[1em]">
-        <Icon name={icon} />
+        <Icon filled={iconFilled} name={icon} />
       </span>
     ) : (
-      <Icon name={icon} />
+      <Icon filled={iconFilled} name={icon} />
     );
   return (
     <PressButton
