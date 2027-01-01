@@ -89,8 +89,9 @@ func refusesEveryBrowserLate(rule core.CallerRuleForTest) bool {
 // sightOutsider and sightControl, once while HIDDEN is private and once after it turned public,
 // and again with the {id} the path's row is written as eight characters. A viewer a row's class
 // refuses meets the gate's own answer and no handler: a sightPath row's 404 of a row nobody holds
-// (sightNotFound), every other class's 403 RESTRICTED_MEMBER. Every other viewer meets no refusal
-// of the gate, and a read's handler runs once, handed HIDDEN's value. A write behind the gate may
+// (sightNotFound), every other class's 403 RESTRICTED_MEMBER. A row that sets FullMembersOnly
+// answers sightRestricted that 403 whatever its class (closedToLimitedMembers). Every other viewer
+// meets no refusal of the gate, and a read's handler runs once, handed HIDDEN's value. A write behind the gate may
 // be refused by its own decoder or keyed layer for the probe body, so a write it passes is held to
 // meeting no refusal of the gate. A row where a person at a browser meets its caller rule's own
 // refusal whatever row its path names answers each viewer that refusal, and no handler
