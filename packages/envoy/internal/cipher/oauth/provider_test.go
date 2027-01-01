@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	cipherstore "github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/testpool"
 )
@@ -123,9 +124,11 @@ func newFixtureOn(t *testing.T, dsn string, adjust func(*oauth.Config)) *fixture
 			return f.refuse
 		})
 	})
-	mux.HandleFunc("POST /token", func(w http.ResponseWriter, r *http.Request) {
-		provider.Token(w, r, hooks)
-	})
+	for _, path := range []string{"/token", cipherclient.TokenPath} {
+		mux.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
+			provider.Token(w, r, hooks)
+		})
+	}
 	mux.HandleFunc("POST /actor-bindings/{id}/renew", func(w http.ResponseWriter, r *http.Request) {
 		provider.RenewActorBinding(w, r, f.url+r.URL.Path, r.PathValue("id"))
 	})
