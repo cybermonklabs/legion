@@ -4483,8 +4483,8 @@ const SAVING_BOXES = [
 for (const { box, field, row, text, values } of SAVING_BOXES) {
   test.each([
     ...SECOND_SAVES.map((second) => ["pressed", second] as const),
+    ["pressed", "is refused for good"] as const,
     ["reached by Tab", "lands"] as const,
-    ...(field === "due_date" ? [["pressed", "is refused for good"] as const] : []),
   ])(
     `Retry of a refused ${field}, %s with another value in the row's box, keeps the focus while the box's save is out, and that save %s`,
     async (reached, second) => {
