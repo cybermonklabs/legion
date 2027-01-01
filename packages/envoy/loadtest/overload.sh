@@ -20,8 +20,10 @@
 #   OVERLOAD_BASE_SRC, OVERLOAD_HEAD_SRC  checkouts of the two builds (required by prepare)
 #   OVERLOAD_MIX, OVERLOAD_MIX_HOUR       the mix file, a path or a name in testdata/mix, and its UTC
 #                          hour (default: mix-2026-11-30-routes.json, 22)
+#   OVERLOAD_SEARCH_PROFILE  what the searches look for: a search profile, a path or a name in
+#                          testdata/mix (default: none, two common words each)
 #   OVERLOAD_MULTIPLE      copies of the made-up rows (default 14)
-#   OVERLOAD_INBOX_COPIES  how many copies' questions and threads one person's Inbox holds (default 4)
+#   OVERLOAD_INBOX_COPIES  how many copies' questions and threads one person's Inbox holds (default 1)
 #   OVERLOAD_BURST         the burst's multiple of the mean rate (default 4.6: production's busiest
 #                          10 s of the peak hour of 24 to 31 December 2026)
 #   OVERLOAD_LIVE_PAGES    live pages that stand open in the live part (default 150)
@@ -58,6 +60,8 @@ RUNS=$OV/runs
 STATE=$OV/state.json
 MIX=${OVERLOAD_MIX:-mix-2026-11-30-routes.json}
 [[ $MIX == */* ]] || MIX=$here/testdata/mix/$MIX
+SEARCH_PROFILE=${OVERLOAD_SEARCH_PROFILE:-}
+[[ -z $SEARCH_PROFILE || $SEARCH_PROFILE == */* ]] || SEARCH_PROFILE=$here/testdata/mix/$SEARCH_PROFILE
 MIX_HOUR=${OVERLOAD_MIX_HOUR:-22}
 [[ $MIX_HOUR != [0-9] ]] || MIX_HOUR=0$MIX_HOUR
 SCALE=${OVERLOAD_MINUTE_SCALE:-1}
@@ -260,7 +264,7 @@ prepare_processes() {
 }
 
 prepare_people() {
-  local people=$(((${OVERLOAD_MULTIPLE:-14} + ${OVERLOAD_INBOX_COPIES:-4} - 1) / ${OVERLOAD_INBOX_COPIES:-4}))
+  local people=$(((${OVERLOAD_MULTIPLE:-14} + ${OVERLOAD_INBOX_COPIES:-1} - 1) / ${OVERLOAD_INBOX_COPIES:-1}))
   note "sharing out the questions and threads of each person among $people"
   pg dispatch --single-transaction -v people="$people" -f - <<'SQL'
 create function pg_temp.shared(login text, owner text, people int) returns text language sql immutable
@@ -411,13 +415,22 @@ cmd_install() {
   wait_quiet "$build after the reset"
 }
 
+prepare_searches() {
+  [ -n "$SEARCH_PROFILE" ] || return 0
+  searches=(-search-profile "$SEARCH_PROFILE" -search-pools "$OV/search-pools.json" -search-replace-missing)
+  [ ! -s "$OV/search-pools.json" ] || return 0
+  note "picking the words that searches draw from the copied rows"
+  "$LOADGEN" search-prepare -profile "$SEARCH_PROFILE" -copy "$OV/copy.json" -pg-file "$OV/secrets/pg" -out "$OV/search-pools.json" -plan-dir "$OV" -replace-missing
+}
+
 cmd_run() {
-  local name=$1 rate=$2 steps=$3 dir build rc=0 worker_from shared="" warmup=${RUN_WARMUP:-$WARMUP}
+  local name=$1 rate=$2 steps=$3 dir build rc=0 worker_from shared="" warmup=${RUN_WARMUP:-$WARMUP} searches=()
   shift 3
   build=$(state .installed) || die "no build is installed"
   dir=$RUNS/$name
   rm -rf "$dir"
   mkdir -p "$dir"
+  prepare_searches
   sampling
   worker_from=$(stat -c %s "$OV/servers-$build/worker.log")
   note "$name: $build at rate $rate, steps $steps ${*}"
@@ -427,7 +440,7 @@ cmd_run() {
     -mix "$MIX" -copy "$OV/copy.json" -mix-hour "$MIX_HOUR" -rate-multiple "$rate" -session-multiple 1 -warmup "$warmup" -grace 20s -rng-seed 1 \
     -build-commit "$(state ".builds.$build.commit")" -personal-token-file "$OV/secrets/personal-token" -service-token-file "$OV/secrets/personal-token" -broker-token-file "$OV/secrets/broker-token" \
     -broker-key-file "$OV/secrets/broker-key.pem" -daemon-broker-tokens-file "$OV/secrets/daemon-broker-tokens.json" \
-    -steps "$steps" -repeats clients -inflight-cap "${OVERLOAD_INFLIGHT:-25000}" -proxy-control "http://127.0.0.1:$(port proxy_stats)" "$@" >"$dir/loadgen.log" 2>&1 || rc=$?
+    -steps "$steps" ${searches[@]+"${searches[@]}"} -repeats clients -inflight-cap "${OVERLOAD_INFLIGHT:-25000}" -proxy-control "http://127.0.0.1:$(port proxy_stats)" "$@" >"$dir/loadgen.log" 2>&1 || rc=$?
   if ((rc != 0)); then
     tail -n 15 "$dir/loadgen.log" >&2
     die "$name: loadgen run ended with exit $rc; log $dir/loadgen.log"

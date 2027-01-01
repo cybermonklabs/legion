@@ -4,5 +4,7 @@ GET /api/v1/search-records
 GET /api/v2/block-links
 GET /api/v2/repositories/{owner}/{repo}/forward-merge
 GET /api/v2/search-records
+PATCH /api/v1/comments/{id}
 POST /api/v1/projects/{key}/delivery-rank
+POST /api/v2/rum/forward
 PUT /api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}

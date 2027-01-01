@@ -33,10 +33,15 @@ The report is *overload/report.md* under `LOADTEST_ROOT`.
 ## Whose Inbox the copies fill
 
 Every question and every thread of the made-up rows waits on one person, so each copy makes that person's Inbox longer.
-With 14 copies it held 3,500 questions and as many threads, and a read of it took 0.7 s at every load, while production's takes 0.2 s.
-`prepare` therefore shares the questions and the threads out among several people, so that one person has those of about four copies.
+`prepare` therefore shares the questions and the threads out among several people, so that one person has those of one copy; `OVERLOAD_INBOX_COPIES` sets another number of copies.
 The load reads the Inbox of each of them equally often.
-Four is the number at which a read takes about as long as production's; `OVERLOAD_INBOX_COPIES` sets another.
+With 14 copies a read still takes about 0.6 s, and production's takes 0.2 s: the made-up rows hold 3,500 open questions in all, and production's hold about 220.
+
+## What the searches look for
+
+Without `OVERLOAD_SEARCH_PROFILE` each search is for two common words, which costs the database a fifth of production's search.
+`OVERLOAD_SEARCH_PROFILE=search-profile.json` draws the number of words, how common they are and the projects from production's searches of 29 December 2026.
+Where the made-up rows hold no word of a class, the nearest class takes its place, and `search-plan.json` counts how often.
 
 ## The overload step against another installation
 
