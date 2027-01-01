@@ -650,31 +650,21 @@ async function lineWaitsForItsSave() {
   }
 }
 
-test("a message that the next server repeats while its line waits for its save goes back to Envoy from that server", async () => {
-  const { events, line, save, sends, startsAgain, turnEnds } = await lineWaitsForItsSave()
+test("a message that the next server repeats while its line waits for its save keeps its words there, and that server hears that it was read", async () => {
+  useRowGuard(30_000)
+  const { line, request, save, sends, startsAgain, submits, turnEnds } = await lineWaitsForItsSave()
   const { end } = await startsAgain(sends)
-  let ended = "never"
-  void end?.then(
-    (as) => {
-      ended = as
-    },
-    () => {
-      ended = "goes back"
-    },
-  )
   save.goesOn()
-  const hasWords = (await line).includes(WORDS)
+  const text = await line
+  await request("turn")
   await turnEnds()
-  await until("the mod to give the message back", () =>
-    events.some(({ kind }) => kind === "rows-given-back"),
-  )
-  await settled()
-  expect({ hasWords, waited: end !== undefined, ended }).toEqual({
-    hasWords: false,
-    waited: true,
-    ended: "goes back",
+  const ended = await end?.catch(() => "goes back")
+  expect({ text, ended, prompts: submits.length }).toEqual({
+    text: WORDS,
+    ended: "taken",
+    prompts: 1,
   })
-})
+}, 30_000)
 
 test("the next server hears that a message whose line waits for its save is unread", async () => {
   useRowGuard(30_000)

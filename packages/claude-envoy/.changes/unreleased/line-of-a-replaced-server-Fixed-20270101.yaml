@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A person's message whose line entered the conversation while the plugin's server was gone could lose its
+  words there, and come later or twice. That happened where the new server sent it again before the plugin
+  heard whether the line may keep its words. The plugin now asks again for the new copy, and the line keeps
+  its words.
+time: 2027-01-01T00:20:00Z
+custom:
+  Issue: INFRA-8612
