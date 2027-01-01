@@ -1414,6 +1414,40 @@ test("an answer whose links cover more than 10,000 sessions says so after the se
   }
 });
 
+// Fails if the sentence that says how many issue–session links are to a withheld session writes
+// a count of 1,000 or more without the thousands separator of the count before it. The test plants
+// 1,234 sessions linked to OTHER-1 and DEMO-2 like the shared session; a hold of DEMO withholds
+// them. Control: the test above, with one withheld link, says "It links".
+test("an answer with 1,000 or more links to withheld sessions formats that count", async () => {
+  const bulk = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1234)";
+  service.db.run(
+    `${bulk} INSERT INTO memberships (issue_key, host, session_id, title, role, started_at, ended_at, evidence)
+     SELECT m.issue_key, m.host, 'bulk-' || n.i, m.title, m.role, m.started_at, m.ended_at, m.evidence
+     FROM n, memberships m WHERE m.session_id = 'shared-run'`
+  );
+  service.db.run(
+    `${bulk} INSERT INTO session_spans (host, session_id, from_at, to_at)
+     SELECT s.host, 'bulk-' || n.i, s.from_at, s.to_at FROM n, session_spans s WHERE s.session_id = 'shared-run'`
+  );
+  try {
+    service.answerAsk(runQuery);
+    holdIssueTimelineVisibility(service.db, service.generation(), ["DEMO"]);
+    const { text } = await savedAnswer({ root: "OTHER-1" }, "What happened on OTHER-1?");
+    const links =
+      text.split("\n\n").find((part) => part.includes("recorded issue–session links overlap")) ??
+      expect.unreachable();
+    expect(links).toMatch(
+      /^\d{1,3}(?:,\d{3})+ recorded issue–session links overlap the window\. \d{1,3}(?:,\d{3})+ of them link to sessions whose titles and transcripts are withheld because /
+    );
+    expect(links).not.toMatch(/\d{4}/);
+  } finally {
+    service.answerAsk(undefined);
+    restoreIssueTimelineVisibility(service.db, ["DEMO"]);
+    service.db.run("DELETE FROM memberships WHERE session_id LIKE 'bulk-%'");
+    service.db.run("DELETE FROM session_spans WHERE session_id LIKE 'bulk-%'");
+  }
+});
+
 // Fails if Ask's transcript evidence shows a session's transcript or title when a hold that
 // withholds the session is recorded while the store reads that transcript: it checks again after
 // the read. Without the hold, the same read shows both and reports the session as shown.

@@ -485,7 +485,7 @@ function withheldLinksText(withheld: number, count: number) {
       ? count === 1
         ? "It links"
         : "They all link"
-      : `${withheld} of them ${withheld === 1 ? "links" : "link"}`;
+      : `${formatted(withheld)} of them ${withheld === 1 ? "links" : "link"}`;
   const sessions =
     withheld === 1
       ? "a session whose title and transcript are"
