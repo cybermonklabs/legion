@@ -151,13 +151,13 @@ Kubernetes' garbage collector then deletes the claim before the Sandbox is gone.
 Where the class's reclaim policy is `Delete`, the disk goes with the claim.
 
 - Each suspension of the issue that the workflow queues (`SuspendIssue`, `internal/runtime/sandbox/issue_suspend.go`).
-  That is a move to `backlog`, `icebox` or `triage`, a close as `done`, and the tree's linger.
-  A close as `done` queues none for an issue where it spares the agent of a retro after the close, and it closes the issue's open production checks as not run, so it spares no checking role.
-  A move out of the workflow queues none for a merged issue whose open production check spares its checking role.
-  A linger queues none for a member whose retro after a close keeps a claim.
-  The close of that issue's last open check then queues it (`checkClosed`, `internal/workflow/check.go`), and the end of the retro queues it where no check is open (`finishRetroAfterClose`, `internal/workflow/retro.go`).
-  The end of a look queues none.
-  The suspension waits while a claim of the issue can still run, such as the agent of a retro that is still open.
+  The workflow queues suspension when an issue moves to `backlog`, `icebox` or `triage`, closes as `done`, or enters its tree's linger.
+  A retro after close or a tester still running a previously taken Dispatch production task can keep the pod at verified close.
+  A close as `done` closes any open production check in the daemon as `not_run`.
+  A merged child leaving the workflow without closing can still have a worker for an open daemon check, which can keep its pod until that check ends.
+  The last such check can queue suspension when it closes (`checkClosed`, `internal/workflow/check.go`).
+  The end of a retro queues suspension where no check is open (`finishRetroAfterClose`, `internal/workflow/retro.go`).
+  Suspension waits while a claim of the issue can still run.
   A root's leave suspends every issue of its tree.
 
 - The tree's cleanup when its linger ends (`CleanupTree`), and the orphan sweep (`ReconcileOrphans`).
@@ -177,7 +177,6 @@ Where the class's reclaim policy is `Delete`, the disk goes with the claim.
 So a kept volume does not outlive its issue's time in the workflow, or, after a close that spares a claim, the suspension above.
 A tree that the operator holds is the exception.
 When its issues leave the workflow, the workflow queues no suspension for them (`leaveUnderOperator`, `internal/workflow/linger.go`), so their kept volumes stay until the operator's own cleanup, as their Sandboxes do.
-Between looks, the checking role's live claim keeps the pod and its volume.
 
 Each launch that replaces the Sandbox logs `sandbox runtime: replacing the issue's Sandbox, with any volume claim it owns`, with the issue, the Sandbox, its old uid, the claim and the reason.
 

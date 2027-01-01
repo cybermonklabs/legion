@@ -1388,7 +1388,6 @@ core.PlanRecordInput passes_over_version none
 core.PlanRecordInput plan_attempt none
 core.PlanRecordInput plan_group none
 core.PlanRecordInput previous_version none
-core.PlanRecordInput production_check_role none
 core.PlanRecordInput source none
 core.PlanRecordInput tasks[].agent none
 core.PlanRecordInput tasks[].attesters[].place none
@@ -2597,7 +2596,6 @@ workflowstore.TaskWorkflowImport plan.generation none
 workflowstore.TaskWorkflowImport plan.id none
 workflowstore.TaskWorkflowImport plan.issue issue
 workflowstore.TaskWorkflowImport plan.plan_group none
-workflowstore.TaskWorkflowImport plan.production_check_role none
 workflowstore.TaskWorkflowImport plan.source none
 workflowstore.TaskWorkflowImport plan.tasks[].agent none
 workflowstore.TaskWorkflowImport plan.tasks[].attesters[].place none

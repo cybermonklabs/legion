@@ -727,23 +727,12 @@ What each part is for:
 
 - **`project`** is the Dispatch project key, and it must also be a key of `projects`, which names
   each Dispatch project the daemon runs ([its repositories](#the-projects-repositories) come from Dispatch).
-- **`projects.<KEY>.production_check`** (optional) names the role the daemon passes to Dispatch as
-  the `production_check_role` of each plan it imports
-  ([the production check](/legion/legion/concepts/#the-production-check)). It
-  takes `off` or `tester`, and a project that names no key gets `tester`:
-
-  ```yaml
-  projects:
-    WIDGETS:
-      production_check: tester
-  ```
-
-  With `off`, the daemon passes an empty role. The daemon opens no production check and starts no
-  look of one with either value. The loader refuses any other value and names the key and value it
-  read. `projects.<KEY>.deploys` is still
-  accepted and read for nothing: the loader warns once per project that sets it, `legion start`
-  logs each warning as it boots, and `legion config check` prints each after its `Config OK` line
-  and exits 0. Remove the key.
+- **`projects.<KEY>.production_check`** accepts `tester` or `off` for compatibility and ignores the value.
+  Define post-merge checks in the issue's approved Verification. The architect can run and record them or add a task with role `design` to do both.
+  Dispatch [checks the results at delivery](/legion/legion/concepts/#the-close).
+- **`projects.<KEY>.deploys`** is accepted and ignored.
+  The loader warns once per project that sets it, `legion start` logs the warning, and `legion config check` prints it after `Config OK` and exits 0.
+  Remove the unused key.
 - **`projects.<KEY>.review_on_github`** (optional) controls the review the project's reviewer submits
   on GitHub. With `approve`, the default, the reviewer submits `APPROVE` or `REQUEST_CHANGES`, and the
   merger asks for a fresh approval after merging the base where the repository requires it. Where
@@ -921,6 +910,10 @@ What each part is for:
   `owner-alone`.
   An issue of `owner` takes the plan its owner gives with `register_plan`.
   An issue of `default` normally runs the project's `default_steps`.
+  Put a `tester` or `reviewer` after each implementation in `default_steps` so the default plan checks its work.
+  `legion config check` reports a missing check.
+  At startup Legion logs the same warning and continues work on plans it has already selected.
+  It tells an issue's architect why it cannot select an unchecked default plan.
   An issue of `owner-alone` is done by its owner alone, as both its implementer and its acceptance.
   One opened from a pull request gets only its owner's acceptance, which merges that pull request.
   Once Legion has selected the arm's plan for a `default` or `owner-alone` issue, its owner can
@@ -1306,11 +1299,9 @@ What each part is for:
   or a person re-admits its issue, a move of it or its root back to `todo`
   ([Supervision](/legion/legion/concepts/#supervision)).
 
-- **`production_check_hours`** is a removed key: any value loads and sets nothing, since no time
-  limit applies to a production check. The loader warns once when the key is
-  set, `legion start` logs the warning as it boots, and `legion config check` prints it after its
-  `Config OK` line and exits 0. Remove the key. At boot the daemon closes as not run each open
-  production check, which only an earlier release opened.
+- **`production_check_hours`** is accepted and ignored. The loader warns once when the key is set.
+  `legion start` logs the warning, and `legion config check` prints it after `Config OK` and exits 0.
+  Remove the unused key.
 - **`pod_update_grace_minutes`** (optional, 30 by default) is how many minutes a project release
   waits for the roles of each pod before it cuts the turns that still run; decimals are allowed.
   It does not end the release's wait for a started agent whose task is unfinished, which has no
@@ -2187,15 +2178,9 @@ Closing the terminal leaves the project without one, and the daemon logs
   what is recorded, and the daemon resumes
   the architect itself on the pass that reads the answer, taking no further slot for it.
 
-  The `open production checks` line counts the production checks still open and names the
-  oldest. The daemon opens no check now, and it closes as not run at each boot each check an
-  earlier release opened, so the count reads 0 after a boot. The line names the check's pull
-  request, merge commit, the role working it, which look it
-  is on, what woke that look (`merge`, `check wake` for a scheduled look or retry, or `result` for a recorded result),
-  when it woke, and when its next look is due (`none` when no check is open).
-  The role is on the line because a check opened before the release that gave the project
-  `production_check` is worked by the implementer, and one opened after it by the role that
-  setting names.
+  The `open production checks` line counts any remaining production checks in the daemon's records.
+  The daemon marks those checks `not_run` at boot, so the line reads `none` once they are closed.
+  If any remain, the line gives the oldest one's pull request, merge commit, role, look number and timing.
 
   The `agents in a tool call` line names every claim in a turn whose agent is in a tool call the
   daemon has seen the start of and no end of: how many, and each by issue and role with the tool,
@@ -2331,10 +2316,10 @@ Closing the terminal leaves the project without one, and the daemon logs
   An answered root in the admission line reads `waiting`, and an issue at work whose
   worker runs, one `held` and a root whose ask a person has not answered yet, which `waitingOn`
   answers for, read nothing. Neither does an issue the record does not hold in the workflow.
-  For an issue whose production check is open, `check` (`repo`, `pullRequest`, `mergeCommit`, `openedAt`, `role` —
-  the role the check recorded as the one that works it — `looks`,
-  `lookOpen`, `lastWake` with its `kind`, `detail` and `at`, `nextWakeAt`, when the next look is
-  due, and `last`, which is always `false`), the
+  For a production check that remains open in the daemon, `check` carries `repo`, `pullRequest`,
+  `mergeCommit`, `openedAt`, the recorded `role`, `looks`, `lookOpen`, and `lastWake` with its
+  `kind`, `detail` and `at`. `nextWakeAt` shows the saved wake time, and `last` is always `false`.
+  The JSON also includes the
   `controllerLocator`, `pendingStatusWrites`,
   `heldOutboxRows` ([An issue's stop or start waits behind its own launch](/legion/legion/troubleshooting/#an-issues-stop-or-start-waits-behind-its-own-launch)),
   `wakesWaiting` (each wake the pacing holds until its turn, in claim order: `claim`, `issue`,

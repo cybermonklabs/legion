@@ -88,7 +88,7 @@ func (q *taskIssueQueue) takeOutsideTask(ctx context.Context, teamIssue, teamRun
 			return grant, nil
 		}
 	}
-	if !slot.Ready {
+	if !slot.Ready || legacyProductionTask(key) {
 		return dispatch.TaskGrant{}, store.ErrTaskCustodyChanged
 	}
 	repo, err := outsideTaskRepository(source, task)

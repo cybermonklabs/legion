@@ -53,9 +53,8 @@ func TestEveryNameARecordWriteChangesIsAFieldOfItsRecord(t *testing.T) {
 	}
 	grouped := PlanWrite{
 		ID: uuid.NewString(), Issue: "LEG-1", Group: "owner", Source: new(PlanSourceOwner), Generation: new(int64(1)),
-		ProductionCheckRole: new("tester"),
-		Document:            PlanDocument{ArtifactID: uuid.NewString(), Version: 2},
-		Tasks:               []PlanTask{{ID: "default", Role: "implementer"}},
+		Document: PlanDocument{ArtifactID: uuid.NewString(), Version: 2},
+		Tasks:    []PlanTask{{ID: "default", Role: "implementer"}},
 	}
 	edited := grouped
 	edited.TextEditBaseVersion = new(1)
@@ -79,16 +78,8 @@ func TestEveryNameARecordWriteChangesIsAFieldOfItsRecord(t *testing.T) {
 		}) {
 			t.Error("a task-form write did not state its plan_group")
 		}
-		for _, field := range []struct {
-			name   string
-			stated bool
-		}{
-			{"production_check_role", write.ProductionCheckRole != nil},
-			{"text_edit_receipt", write.TextEditBaseVersion != nil},
-		} {
-			if got := slices.ContainsFunc(stated, func(a attribute) bool { return a.name == field.name }); got != field.stated {
-				t.Errorf("plan write %+v states %s: %t, want %t", write, field.name, got, field.stated)
-			}
+		if got := slices.ContainsFunc(stated, func(a attribute) bool { return a.name == "text_edit_receipt" }); got != (write.TextEditBaseVersion != nil) {
+			t.Errorf("plan write %+v states text_edit_receipt: %t", write, got)
 		}
 		// The node keeps the versioned receipt; the record projects its base version, not the receipt.
 		requireRecordFields(t, "model.PlanRecord", reflect.TypeFor[model.PlanRecord](), stated, "project", "text_edit_receipt")
@@ -197,25 +188,23 @@ func TestAPlansRowHoldsEachValueInItsOwnJSONForm(t *testing.T) {
 	owner.Source = new(PlanSourceOwner)
 	owner.Document = PlanDocument{ArtifactID: artifact, Version: 1}
 	owner.Group = "owner"
-	owner.ProductionCheckRole = new("")
 	owner.Tasks = []PlanTask{{ID: "default", Role: "implementer", Text: "Move <a> & <b>."}}
 	putPlan(t, pool, owner, minute(1))
 	const ownerTasks = `tasks=[{"id":"default","role":"implementer","text":"Move \u003ca\u003e \u0026 \u003cb\u003e.","guidance":{"skills":"","docs":""},"role_prompt":null}]`
-	values = append(values, "source=owner", "artifact_id="+artifact, "version=1", "plan_group=owner", "production_check_role=", ownerTasks)
+	values = append(values, "source=owner", "artifact_id="+artifact, "version=1", "plan_group=owner", ownerTasks)
 	requireStoredNode(t, pool, "the owner's plan", KindPlan, id, `{"issue": "LEG-1", "tasks": [{"id": "default", "role": "implementer", "text": "Move <a> & <b>.", `+
 		`"guidance": {"docs": "", "skills": ""}, "role_prompt": null}], "source": "owner", "version": 1, "generation": 1, "plan_group": "owner", `+
-		`"artifact_id": "8d2e3f4a-5b6c-4d7e-9f80-1b2c3d4e5f60", "later_release": {"a": 12345678901234567890, "b": [1.50, null]}, "production_check_role": ""}`, values)
+		`"artifact_id": "8d2e3f4a-5b6c-4d7e-9f80-1b2c3d4e5f60", "later_release": {"a": 12345678901234567890, "b": [1.50, null]}}`, values)
 
 	edited := owner
 	edited.Document.Version = 2
-	edited.ProductionCheckRole = new("tester")
 	edited.TextEditBaseVersion = new(1)
 	putPlan(t, pool, edited, minute(2))
-	values = append(values, "source=owner", "artifact_id="+artifact, "version=2", "production_check_role=tester", `text_edit_receipt={"version":2,"base_version":1}`, ownerTasks)
+	values = append(values, "source=owner", "artifact_id="+artifact, "version=2", `text_edit_receipt={"version":2,"base_version":1}`, ownerTasks)
 	requireStoredNode(t, pool, "the text edit", KindPlan, id, `{"issue": "LEG-1", "tasks": [{"id": "default", "role": "implementer", "text": "Move <a> & <b>.", `+
 		`"guidance": {"docs": "", "skills": ""}, "role_prompt": null}], "source": "owner", "version": 2, "generation": 1, "plan_group": "owner", `+
 		`"artifact_id": "8d2e3f4a-5b6c-4d7e-9f80-1b2c3d4e5f60", "later_release": {"a": 12345678901234567890, "b": [1.50, null]}, `+
-		`"text_edit_receipt": {"version": 2, "base_version": 1}, "production_check_role": "tester"}`, values)
+		`"text_edit_receipt": {"version": 2, "base_version": 1}}`, values)
 
 	identified := edited
 	identified.TextEditBaseVersion = nil
@@ -226,7 +215,7 @@ func TestAPlansRowHoldsEachValueInItsOwnJSONForm(t *testing.T) {
 	requireStoredNode(t, pool, "the block id", KindPlan, id, `{"issue": "LEG-1", "tasks": [{"id": "default", "role": "implementer", "text": "Move <a> & <b>.", `+
 		`"block_id": "b-1", "guidance": {"docs": "", "skills": ""}, "role_prompt": null}], "source": "owner", "version": 2, "generation": 1, "plan_group": "owner", `+
 		`"artifact_id": "8d2e3f4a-5b6c-4d7e-9f80-1b2c3d4e5f60", "later_release": {"a": 12345678901234567890, "b": [1.50, null]}, `+
-		`"text_edit_receipt": {"version": 2, "base_version": 1}, "production_check_role": "tester"}`, values)
+		`"text_edit_receipt": {"version": 2, "base_version": 1}}`, values)
 
 	requireSetsNothing(t, pool, "the same version again", KindPlan, id, func() { putPlan(t, pool, identified, minute(4)) })
 	requireSetsNothing(t, pool, "a lower version", KindPlan, id, func() { putPlan(t, pool, owner, minute(5)) })

@@ -91,10 +91,12 @@ func TestDefaultStepsAreReadAndRefused(t *testing.T) {
 	const yet = " This release of Legion does not carry it out yet."
 	const legions = "which is none of the roles of Legion's a project's default steps may name (planner, implementer, tester, reviewer, acceptance)."
 	for _, tc := range []struct {
-		name, value, refusal string
+		name, value, roleTypes, refusal string
 	}{
 		{name: "no step", value: "[]", refusal: "projects.ACME.default_steps names no step"},
 		{name: "a role nobody defines", value: "[implementer, checker, reviewer]",
+			refusal: "projects.ACME.default_steps: step 2 of task default names the role checker, " + legions},
+		{name: "a declared role type does not define a checker role", value: "[implementer, checker]", roleTypes: "role_types: [checker]\n",
 			refusal: "projects.ACME.default_steps: step 2 of task default names the role checker, " + legions},
 		{name: "a step that reads a pull request before the implementer", value: "[reviewer, implementer, tester]",
 			refusal: "projects.ACME.default_steps: step 1 of task default names reviewer, and no step before it names the role implementer, whose pull request reviewer reads; a role of the issue's plan that reports pass or fail needs none." + yet},
@@ -117,7 +119,7 @@ func TestDefaultStepsAreReadAndRefused(t *testing.T) {
 			refusal: "projects.ACME.default_steps must be an array of non-empty strings"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := Load(writeConfigFile(t, defaultStepsFile("{default_steps: "+tc.value+"}")), noEnv)
+			_, err := Load(writeConfigFile(t, defaultStepsFile("{default_steps: "+tc.value+"}")+tc.roleTypes), noEnv)
 			if err == nil || err.Error() != tc.refusal {
 				t.Fatalf("Load error = %v, want %q", err, tc.refusal)
 			}
@@ -128,16 +130,35 @@ func TestDefaultStepsAreReadAndRefused(t *testing.T) {
 	}
 }
 
-func TestDefaultStepsCanRunAnImplementerAlone(t *testing.T) {
-	cfg, err := Load(writeConfigFile(t, defaultStepsFile("{default_steps: [implementer]}")), noEnv)
-	if err != nil {
-		t.Fatalf("Load([implementer]) = %v, want it taken", err)
-	}
-	if slices.ContainsFunc(cfg.Warnings, func(line string) bool { return strings.Contains(line, "no step attests") }) {
-		t.Errorf("Load([implementer]) warned %q, want no warning about attestation", cfg.Warnings)
-	}
-	if got := cfg.Projects["ACME"].DefaultSteps; !reflect.DeepEqual(got, []plan.Step{{Role: "implementer"}}) {
-		t.Fatalf("DefaultSteps = %+v, want the implementer alone", got)
+func TestDefaultStepsRequireAttestation(t *testing.T) {
+	for _, tc := range []struct {
+		name, value string
+		refused     bool
+	}{
+		{name: "built-in default", value: "{}"},
+		{name: "reviewer", value: "{default_steps: [implementer, reviewer, acceptance:owner]}"},
+		{name: "tester", value: "{default_steps: [implementer, tester, acceptance:owner]}"},
+		{name: "acceptance only", value: "{default_steps: [implementer, acceptance:owner]}", refused: true},
+		{name: "implementer alone", value: "{default_steps: [implementer]}", refused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeConfigFile(t, defaultStepsFile(tc.value))
+			const want = "projects.ACME.default_steps: task implementer has no testing or review task that attests it. Add a tester or reviewer step after it."
+			cfg, err := Load(path, noEnv)
+			if err != nil {
+				t.Fatalf("runtime load: %v", err)
+			}
+			if tc.refused && !slices.Equal(cfg.Warnings, []string{want}) || !tc.refused && len(cfg.Warnings) != 0 {
+				t.Errorf("runtime load warnings = %q, unchecked = %t", cfg.Warnings, tc.refused)
+			}
+			_, err = LoadForConfigCheck(path, noEnv)
+			if tc.refused && (err == nil || err.Error() != want) || !tc.refused && err != nil {
+				t.Errorf("config check load = %v, unchecked = %t", err, tc.refused)
+			}
+			if _, err := LoadForValidation(path, noEnv); err != nil {
+				t.Errorf("boot probe load: %v", err)
+			}
+		})
 	}
 }
 

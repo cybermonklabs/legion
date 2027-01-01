@@ -267,7 +267,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "projects", Default: "none: a file that configures the workflow is refused without it", RequiredBy: "when any of `dispatch_url`, `dispatch_token_file` and `github_apps` is set or `dispatch_token_broker` is true, and when runtime is kubernetes: every pod works one issue of one of the projects it names",
-			Description: "Each Dispatch project the daemon runs, by project key, one of them the daemon's own `project`; it names no repository to work in, since the daemon takes each issue's repository from Dispatch, which resolves it from the issue, its ancestors or the project, and an issue may name any repository both role Apps are installed on. Its block carries what only that project does — its production check, its default steps, its memory group, its experiments and the repositories whose commits carry their issue key.",
+			Description: "Each Dispatch project the daemon runs, by project key, one of them the daemon's own `project`; it names no repository to work in, since the daemon takes each issue's repository from Dispatch, which resolves it from the issue, its ancestors or the project, and an issue may name any repository both role Apps are installed on. Its block carries its default steps, memory group, experiments and the repositories whose commits carry their issue key.",
 			Read: func(value *yaml.Node, key string, file *fileConfig) error {
 				projects, raised, err := readProjects(value, key)
 				if err != nil {
@@ -606,7 +606,7 @@ var nestedKeys = []memberGroup{
 		{Name: "memory", Default: "no tree of the project is drawn into a memory group", RequiredBy: "no",
 			Description: "What each tree this project opens runs with: which new trees are drawn into the memory group, and the overlays and instructions a drawn tree's roles then carry."},
 		{Name: "production_check", Default: "`tester`", RequiredBy: "no",
-			Description: "The role the daemon passes to Dispatch as the `production_check_role` of each plan it imports, for the post-merge work an issue's Verification configures: `tester`, or `off`, which passes an empty role. The daemon opens no production check and starts no look of one."},
+			Description: "Accepted for compatibility. This setting does not schedule a production check. Verification checks come from the approved Verification document."},
 		{Name: "review_on_github", Default: "`approve`", RequiredBy: "no",
 			Description: "The review this project's reviewer submits on GitHub. `approve` submits an approval or a request for changes. `comment` submits a COMMENT. In both modes the reviewer reports a pass or fail for the reviewed revision to Dispatch."},
 	}},

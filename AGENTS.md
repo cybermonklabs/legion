@@ -52,6 +52,8 @@ Each package under `packages/` and `plugins/` has an `ARCHITECTURE.md`, which th
 
 - Use the daemon Go build Job to run named Go tests and the guard scripts of `scripts/e2e` on the build cluster.
 
+- To try a change to Dispatch, the listener or the broker on running servers or in a browser, run `packages/envoy/scripts/dev-stack-pod.sh up <name>`: it starts [a stack of your own checkout](docs/testing/a-dispatch-of-your-own-branch.md), with no approval and no slot to wait for.
+
 ## Pull requests and merging
 
 - `CONTRIBUTING.md` holds the pull request process: the title, changelog fragments, the daemon API's version, Bun and the CI images and tools, `bun.lock` after a merge, and where deploys come from.
@@ -94,6 +96,6 @@ Each package under `packages/` and `plugins/` has an `ARCHITECTURE.md`, which th
 
 - `skills/dispatch-writing-specs/references/anti-patterns.md`: the rules a spec, a requirement and a check follow, and the patterns to keep out of them.
 
-- `docs/site/src/content/docs/legion/concepts.md`: admission, the design gate, the merge and the production check.
+- `docs/site/src/content/docs/legion/concepts.md`: admission, the design gate, the merge and verified close.
 
 - `STRATEGY.md`: what Legion and Dispatch are for.

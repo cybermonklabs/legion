@@ -205,7 +205,6 @@ func PlanRecord(plan workflowstore.Plan) model.PlanRecord {
 	record := model.PlanRecord{
 		ID: plan.ID, Issue: plan.Issue, Generation: plan.Generation, Source: plan.Source, PlanGroup: plan.Group,
 		MergeMode:           plan.MergeMode,
-		ProductionCheckRole: plan.ProductionCheckRole,
 		TextEditBaseVersion: plan.TextEditBaseVersion,
 		Tasks:               make([]model.PlanTask, len(plan.Tasks)),
 	}

@@ -257,9 +257,8 @@ func TestTheNextChangeAfterAFailedCheckWaitsForTheRunningTask(t *testing.T) {
 // R22 and R23 beside a run: A, B, Y and W each merge by themselves. Before A merges, Y's implementer
 // declares a task wait of 24 hours, the longest Dispatch takes, and its attempt stays current. A
 // merges while B's implementer runs, and A's retro starts beside the merge. While B and the retro run,
-// three defects of A come: a reviewer's failed report after the merge, the check of A's tester failing
-// after the merge, and the failure of A's production check, which runs once the Verification lists work
-// after the merge. Each is on the issue at the first read after it came. B and the retro go on with
+// two defects of A come: a reviewer's failed report after the merge and the failure of A's tester.
+// Each is on the issue at the first read after it came. B and the retro go on with
 // their one attempt and their reports are taken. The next change, one task for each defect, is held
 // while B runs; after B merged and the retro ended, while Y's waiting attempt is the one unfinished
 // task; once the owner adds W, which needs Y, while Y waits and W needs Y; and once Y's pass stands,
@@ -285,8 +284,8 @@ func TestDefectsBesideARunHoldTheNextChangeUntilTheWaitingWorkIsDelivered(t *tes
 	f := testserver.NewTaskSettlementFixture(t)
 	selectPlan := func(tasks []map[string]any) {
 		t.Helper()
-		apitest.WantStatus(t, "select the plan with production checks", f.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), f.Daemon, map[string]any{
-			"source": "default", "generation": 1, "production_check_role": "tester", "tasks": tasks,
+		apitest.WantStatus(t, "select the plan", f.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), f.Daemon, map[string]any{
+			"source": "default", "generation": 1, "tasks": tasks,
 		}), http.StatusOK)
 	}
 	selectPlan(current)
@@ -354,15 +353,6 @@ func TestDefectsBesideARunHoldTheNextChangeUntilTheWaitingWorkIsDelivered(t *tes
 	(*apiMoveDelivery.CheckStateAtReasonForTest(&check)) = "fail"
 	f.PublishAt(t, a.head, nil, check)
 	record("the failed check after the merge", testReport.ID)
-	// The Verification is listed only now: the settlements above publish the tester's check for an
-	// issue without one.
-	listAfterMergeCheck(t, f)
-	production := testserver.TakeGeneratedRolesTask(t, f, generated(f.Workflow(t), "tester"))
-	productionWorker := f.Worker(t, "session-a-production")
-	productionBinding := a.confirm(t, f, production, productionWorker, a.merge)
-	productionFailure := f.ReportFor(t, production, productionBinding, productionWorker, report.Facts{Summary: "A's production check fails",
-		Verdict: "fail", Commit: a.merge, Body: "{}", FailedTasks: []string{"a"}})
-	record("the failed production check", productionFailure.ID)
 
 	next := slices.Clone(current)
 	var fixes []string
@@ -424,7 +414,7 @@ func TestDefectsBesideARunHoldTheNextChangeUntilTheWaitingWorkIsDelivered(t *tes
 	sorted := slices.SortedFunc(slices.Values(recorded), func(x, y report.TaskDefect) int { return strings.Compare(x.Receipt, y.Receipt) })
 	if got := slices.SortedFunc(slices.Values(final.Defects), func(x, y report.TaskDefect) int { return strings.Compare(x.Receipt, y.Receipt) }); !slices.Equal(got, sorted) ||
 		!apitest.TaskAttemptIn(t, final, yAttempt).Delivered || !apitest.TaskAttemptIn(t, final, wAttempt).Delivered {
-		t.Fatalf("after Y and W were delivered the issue holds defects %+v, want the three %+v", got, sorted)
+		t.Fatalf("after Y and W were delivered the issue holds defects %+v, want %+v", got, sorted)
 	}
 	for _, id := range fixes {
 		if slot := apitest.TaskSlotIn(t, final, id); !slot.Ready || slot.Attempt != "" {

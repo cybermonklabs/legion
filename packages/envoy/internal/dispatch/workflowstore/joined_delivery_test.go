@@ -118,3 +118,47 @@ func TestInclusionOnlyJoinedDeliveryAsksForItsInputsPostMergeProof(t *testing.T)
 		t.Fatalf("UnheldJoinedInputs(top) = %+v, want %+v: the merge inclusion proof delivers the top report", got, want)
 	}
 }
+
+func TestRetainedProductionTaskUsesItsSavedDefinition(t *testing.T) {
+	const repo = "example-org/source"
+	const head = "2222222222222222222222222222222222222222"
+	const key = "generated/production/1/default/top"
+	const untaken = "generated/production/1/default/base"
+	w, pull := joinedDeliveryWorkflow(repo, repo, head, head)
+	w.Plan.Generation = 1
+	w.Tasks[1].Attempt = "top-run"
+	w.byTaskKey[key] = taskSlotState{index: len(w.Tasks)}
+	w.Tasks = append(w.Tasks, TaskSlot{Key: key, ID: key, Attempt: "taken"})
+	w.byTaskKey[untaken] = taskSlotState{index: len(w.Tasks)}
+	w.Tasks = append(w.Tasks, TaskSlot{Key: untaken, ID: untaken})
+	w.addAttempt(TaskAttempt{ID: "taken", Task: key, TaskKey: key, Current: true,
+		Definition: report.AttemptPlanTask{ID: key, BlockID: key, Role: "tester", Type: "production",
+			Agent: "test-worker", Repository: repo, PullRequest: pull.Number}})
+	held := w.Attempt("taken")
+	held.Inputs = []AttemptInput{{Attempt: "top-run"}}
+
+	slot := w.Slot(key)
+	w.deriveGeneratedTaskSlot(slot)
+	if slot.Role != "tester" || !slot.LaunchReady || slot.Ready {
+		t.Fatalf("taken task must stay launchable under its saved role, without a new offer: %+v", *slot)
+	}
+	if _, merge, legacy := w.ProductionMerge(held); !legacy || merge != pull.Merge {
+		t.Fatalf("retained attempt's merge = %q, legacy = %t, want %q", merge, legacy, pull.Merge)
+	}
+	w.deriveGeneratedTaskSlot(w.Slot(untaken))
+	if slots := w.VisibleTaskSlots(false); slices.ContainsFunc(slots, func(slot TaskSlot) bool {
+		return slot.Key == untaken
+	}) {
+		t.Fatalf("untaken production task remains visible: %+v", slots)
+	}
+
+	held.Report = &report.Receipt{ID: "saved-report", Facts: report.Facts{Commit: pull.Merge}}
+	slot.Attempt = ""
+	w.setSlotResultAttempt(slot, held.ID)
+	w.deriveGeneratedTaskSlot(slot)
+	if slots := w.VisibleTaskSlots(false); !slices.ContainsFunc(slots, func(slot TaskSlot) bool {
+		return slot.Key == key && slot.Role == "tester" && !slot.Ready
+	}) {
+		t.Fatalf("released production result disappeared: %+v", slots)
+	}
+}

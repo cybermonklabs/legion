@@ -84,21 +84,20 @@ type AttestationWrite struct {
 
 // PlanWrite selects the plan of an issue's run, without the member actor, which names its writer.
 type PlanWrite struct {
-	Generation          *int64                 `json:"generation" required:"true"`
-	Source              *string                `json:"source" enum:"default,owner" required:"true"`
-	ArtifactID          *string                `json:"artifact_id,omitempty" nullable:"true"`
-	Version             *int                   `json:"version,omitempty" nullable:"true"`
-	PreviousVersion     *int                   `json:"previous_version,omitempty"`
-	PassesOverVersion   *int                   `json:"passes_over_version,omitempty"`
-	Tasks               []PlanTaskInput        `json:"tasks" required:"true"`
-	Archives            []TaskArchive          `json:"archives,omitempty"`
-	PlanGroup           string                 `json:"plan_group,omitempty" enum:"owner,default,owner-alone"`
-	MergeMode           string                 `json:"merge_mode,omitempty" enum:"explicit"`
-	ProductionCheckRole *string                `json:"production_check_role,omitempty"`
-	Cancellations       []PlanTaskCancellation `json:"cancellations,omitempty"`
-	Transfers           []PlanTaskTransfer     `json:"transfers,omitempty"`
-	PlanAttempt         string                 `json:"plan_attempt,omitempty"`
-	ArchitectSession    string                 `json:"architect_session,omitempty"`
+	Generation        *int64                 `json:"generation" required:"true"`
+	Source            *string                `json:"source" enum:"default,owner" required:"true"`
+	ArtifactID        *string                `json:"artifact_id,omitempty" nullable:"true"`
+	Version           *int                   `json:"version,omitempty" nullable:"true"`
+	PreviousVersion   *int                   `json:"previous_version,omitempty"`
+	PassesOverVersion *int                   `json:"passes_over_version,omitempty"`
+	Tasks             []PlanTaskInput        `json:"tasks" required:"true"`
+	Archives          []TaskArchive          `json:"archives,omitempty"`
+	PlanGroup         string                 `json:"plan_group,omitempty" enum:"owner,default,owner-alone"`
+	MergeMode         string                 `json:"merge_mode,omitempty" enum:"explicit"`
+	Cancellations     []PlanTaskCancellation `json:"cancellations,omitempty"`
+	Transfers         []PlanTaskTransfer     `json:"transfers,omitempty"`
+	PlanAttempt       string                 `json:"plan_attempt,omitempty"`
+	ArchitectSession  string                 `json:"architect_session,omitempty"`
 }
 
 // PlanTaskInput is a task of a plan that a write selects. A nil Needs or Attesters means that the

@@ -38,15 +38,14 @@ type TaskPlanClient interface {
 const ExplicitMerges = "explicit"
 
 type TaskPlanWrite struct {
-	Generation          uint64  `json:"generation"`
-	Source              string  `json:"source"`
-	Group               string  `json:"plan_group,omitempty"`
-	MergeMode           string  `json:"merge_mode,omitempty"`
-	PreviousVersion     *int    `json:"previous_version,omitempty"`
-	PassesOverVersion   *int    `json:"passes_over_version,omitempty"`
-	ProductionCheckRole *string `json:"production_check_role,omitempty"`
-	PlanAttempt         string  `json:"plan_attempt,omitempty"`
-	ArchitectSession    string  `json:"architect_session,omitempty"`
+	Generation        uint64 `json:"generation"`
+	Source            string `json:"source"`
+	Group             string `json:"plan_group,omitempty"`
+	MergeMode         string `json:"merge_mode,omitempty"`
+	PreviousVersion   *int   `json:"previous_version,omitempty"`
+	PassesOverVersion *int   `json:"passes_over_version,omitempty"`
+	PlanAttempt       string `json:"plan_attempt,omitempty"`
+	ArchitectSession  string `json:"architect_session,omitempty"`
 	*PlanDocument
 	Tasks         []WorkflowTask                `json:"tasks"`
 	Cancellations []report.PlanTaskCancellation `json:"cancellations,omitempty"`
@@ -152,7 +151,6 @@ type WorkflowPlan struct {
 	Source              string               `json:"source"`
 	Group               string               `json:"plan_group"`
 	MergeMode           string               `json:"merge_mode,omitempty"`
-	ProductionCheckRole string               `json:"production_check_role,omitempty"`
 	ArtifactID          *string              `json:"artifact_id"`
 	Version             *int                 `json:"version"`
 	TextEditBaseVersion *int                 `json:"text_edit_base_version,omitempty"`

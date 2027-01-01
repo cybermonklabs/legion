@@ -583,6 +583,11 @@ func TestTaskWorkflowImportKeepsTheDeadlineOfTheServingSessionsWait(t *testing.T
 }
 
 func TestTaskWorkflowImportRecoversBothLostReplies(t *testing.T) {
+	t.Run("fresh staged import", func(t *testing.T) { testTaskWorkflowImportRecoversBothLostReplies(t, false) })
+	t.Run("staged by an older daemon", func(t *testing.T) { testTaskWorkflowImportRecoversBothLostReplies(t, true) })
+}
+
+func testTaskWorkflowImportRecoversBothLostReplies(t *testing.T, oldPayload bool) {
 	t.Parallel()
 	const (
 		issue            = "LEGION-209"
@@ -669,7 +674,7 @@ func TestTaskWorkflowImportRecoversBothLostReplies(t *testing.T) {
 			if err := json.Unmarshal(body, &batch); err != nil || batch.ID != importID || batch.Plan == nil ||
 				batch.Plan.ArtifactID == nil || *batch.Plan.ArtifactID != originalArtifact || batch.Plan.Version == nil || *batch.Plan.Version != 2 ||
 				len(batch.Plan.Tasks) != 1 || batch.Plan.Tasks[0].ID != "implementation" || batch.Plan.Tasks[0].Text != originalText ||
-				batch.Plan.ProductionCheckRole == nil || *batch.Plan.ProductionCheckRole != "" || len(batch.Attempts) != 1 ||
+				bytes.Contains(body, []byte(`"production_check_role"`)) != (oldPayload && len(imports) != 0) || len(batch.Attempts) != 1 ||
 				batch.Attempts[0].ID != attempt || len(batch.Attempts[0].Launches) != 1 ||
 				batch.Attempts[0].TeamRun != committedTeam ||
 				batch.Attempts[0].Launches[0].Session != session || batch.Attempts[0].Launches[0].Number != 3 ||
@@ -763,6 +768,14 @@ func TestTaskWorkflowImportRecoversBothLostReplies(t *testing.T) {
 	}
 	requests(1, 0, 0)
 	pending(issue)
+	if oldPayload {
+		tag, err := st.Pool().Exec(t.Context(), `update task_workflow_imports
+			set payload = jsonb_set(payload, '{plan,production_check_role}', '"tester"'::jsonb)
+			where issue = $1 and payload->'plan' is not null and imported_at is null`, issue)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("seed the pre-upgrade staged payload: %v, %v", tag, err)
+		}
+	}
 	if err := boot(t.Context()); err == nil {
 		t.Fatal("a lost report reply allowed reconciliation")
 	}
@@ -789,16 +802,24 @@ func TestTaskWorkflowImportRecoversBothLostReplies(t *testing.T) {
 	if readbacks != 1 {
 		t.Fatalf("recovery read the imported workflow %d times, want one read", readbacks)
 	}
-	if len(imports) != 2 || !bytes.Equal(imports[0], imports[1]) || len(reports) != 2 || !bytes.Equal(reports[0], reports[1]) {
-		t.Fatalf("recovery resubmitted different evidence or repeated settled work: %d imports and %d reports", len(imports), len(reports))
+	if len(imports) != 2 || len(reports) != 2 || !bytes.Equal(reports[0], reports[1]) {
+		t.Fatalf("recovery resubmitted different reports or repeated settled work: %d imports and %d reports", len(imports), len(reports))
+	}
+	if oldPayload {
+		var same bool
+		err := st.Pool().QueryRow(t.Context(), `
+			select jsonb_set($1::jsonb, '{plan,production_check_role}', '"tester"') = $2::jsonb
+		`, string(imports[0]), string(imports[1])).Scan(&same)
+		if err != nil || !same {
+			t.Fatalf("the pre-upgrade replay changed the import evidence: %v\nbefore: %s\nafter: %s", err, imports[0], imports[1])
+		}
+	} else if !bytes.Equal(imports[0], imports[1]) {
+		t.Fatalf("recovery changed the freshly staged import: %s != %s", imports[0], imports[1])
 	}
 }
 
 func importedWorkflowReadback(issue, project string, input dispatch.TaskWorkflowImport) dispatch.WorkflowSnapshot {
 	plan := input.Plan.WorkflowPlan
-	if input.Plan.ProductionCheckRole != nil {
-		plan.ProductionCheckRole = *input.Plan.ProductionCheckRole
-	}
 	plan.Tasks = make([]dispatch.WorkflowTask, 0, len(input.Plan.Tasks))
 	definitions := make(map[string]dispatch.WorkflowTask, len(input.Plan.Tasks))
 	for _, task := range input.Plan.Tasks {

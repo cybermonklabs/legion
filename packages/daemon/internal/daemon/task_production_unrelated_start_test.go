@@ -73,7 +73,7 @@ func TestNativeReconcileStartsUnrelatedWorkWhileProductionIsPending(t *testing.T
 	work := dispatch.WorkflowTask{ID: unrelated, Role: "reviewer", Agent: agent, Needs: []string{"input"}}
 	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true, Labeled: true, Status: "in_progress", Revision: 6,
 		Admission: dispatch.WorkflowAdmission{Eligible: true},
-		Plan: &dispatch.WorkflowPlan{ID: "selected-plan", ProductionCheckRole: "tester", Tasks: []dispatch.WorkflowTask{
+		Plan: &dispatch.WorkflowPlan{ID: "selected-plan", Tasks: []dispatch.WorkflowTask{
 			{ID: "source", Role: "implementer", Merges: new(true)}, {ID: "input", Role: "reviewer"}, work,
 		}},
 		Tasks: []dispatch.WorkflowTaskSlot{

@@ -74,6 +74,16 @@ const blocker = /* @__PURE__ */ lazySchema("verifiedCloseBlocker", () =>
     rule: refusalCode.exclude(["CLOSE_REVISION_STALE"]),
     keys: z.array(key),
     count: z.number().int().nonnegative(),
+    checks: z
+      .array(
+        z.object({
+          check: key,
+          repository: key,
+          pull_request: z.number().int().positive().optional(),
+          merge_commit: key,
+        })
+      )
+      .optional(),
   })
 );
 

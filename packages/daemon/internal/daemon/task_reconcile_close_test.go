@@ -506,15 +506,18 @@ func (s twoMergeRetroSpecs) SpawnSpec(context.Context, supervise.Claim) (runtime
 	return runtime.SpawnSpec{ReviewHead: s.head}, nil
 }
 
-func TestVerifiedTaskCloseKeepsOnlyItsLiveNativeRetro(t *testing.T) {
+func TestVerifiedTaskCloseKeepsOnlyItsLiveGeneratedWorkers(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		change    func(*dispatch.WorkflowLaunch, time.Time)
+		role      claim.Role
 		cancelled bool
 		close     string
 		keeps     bool
 	}{
 		{name: "the bound session", keeps: true},
+		{name: "a bound legacy production tester", role: claim.RoleTester, keeps: true},
+		{name: "an ended legacy production launch", role: claim.RoleTester, change: func(l *dispatch.WorkflowLaunch, now time.Time) { l.EndedAt = &now }},
 		{name: "another session", change: func(l *dispatch.WorkflowLaunch, _ time.Time) { l.Session = "ses-other" }},
 		{name: "an ended launch", change: func(l *dispatch.WorkflowLaunch, now time.Time) { l.EndedAt = &now }},
 		{name: "a replaced launch", change: func(l *dispatch.WorkflowLaunch, _ time.Time) { l.Retired = true }},
@@ -524,7 +527,11 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveNativeRetro(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
-			const issue, project, task = custodyTestIssue, "LEGION", "generated/retro/1/default/build"
+			const issue, project = custodyTestIssue, "LEGION"
+			role, task := claim.RoleRetro, "generated/retro/1/default/build"
+			if tc.role != "" {
+				role, task = tc.role, "generated/production/1/default/build"
+			}
 			const revision, eventID = 10, 12
 			const rightHead = "e7a6bac7c4d1c5dda7be69c9117095c5bdb70222"
 			pool := isolatedOutboxPool(t)
@@ -539,7 +546,7 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveNativeRetro(t *testing.T) {
 			rig.sup.deps.TaskClaim, rig.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
 			rig.sup.deps.Specs = twoMergeRetroSpecs{head: rightHead}
 			rig.sup.deps.RoleCommits = func(_ context.Context, _ string, role claim.Role) (bool, error) {
-				return role != claim.RoleRetro, nil
+				return role != claim.RoleRetro && role != tc.role, nil
 			}
 			_, err := st.OpenTreeLifecycle(ctx, rig.project, issue, treelifecycle.AuthorityWorkflow)
 			if err != nil {
@@ -570,8 +577,12 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveNativeRetro(t *testing.T) {
 				rig.sayReady(token, m)
 				return token, m
 			}
-			worker, retro := boot("task-retro", claim.RoleRetro)
-			_, other := boot("task-other", claim.RoleTester)
+			worker, retro := boot("task-worker", role)
+			otherRole := claim.RoleTester
+			if role == otherRole {
+				otherRole = claim.RoleImplementer
+			}
+			_, other := boot("task-other", otherRole)
 			key := claim.TaskLaunch{Issue: issue, Task: task, Attempt: custodyTestAttempt, Launch: 1}
 			launch, err := st.ReserveTaskLaunch(ctx, key, take.TeamRun, worker)
 			if err != nil {
@@ -584,7 +595,7 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveNativeRetro(t *testing.T) {
 			if err := st.RecordTaskSession(ctx, launch, c.Session); err != nil {
 				t.Fatal(err)
 			}
-			if err := retro.Handle(ctx, supervise.RequestDeliver{Claim: worker, ID: launch.BindingID, Task: "Write the retro.",
+			if err := retro.Handle(ctx, supervise.RequestDeliver{Claim: worker, ID: launch.BindingID, Task: "Check the delivered work.",
 				PlanTask: task, TaskLaunch: &key, TaskLaunchProof: launch.TaskLaunchProof}); err != nil {
 				t.Fatal(err)
 			}
@@ -607,16 +618,16 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveNativeRetro(t *testing.T) {
 				closeMark["reason"] = "The parent cancelled this work."
 			}
 
-			shown := dispatch.WorkflowLaunch{Number: 1, Session: c.Session, Agent: "task-retro"}
+			shown := dispatch.WorkflowLaunch{Number: 1, Session: c.Session, Agent: "task-worker"}
 			if tc.change != nil {
 				tc.change(&shown, now)
 			}
 			snapshot := dispatch.WorkflowSnapshot{Issue: issue, Project: project, Revision: revision, Status: "done", Labeled: true,
-				Tasks: []dispatch.WorkflowTaskSlot{{ID: task, Key: task, Role: "retro", Serves: new("default/build"),
+				Tasks: []dispatch.WorkflowTaskSlot{{ID: task, Key: task, Role: string(role), Serves: new("default/build"),
 					Attempt: custodyTestAttempt, TeamRun: take.TeamRun, LaunchReady: true, Cancelled: tc.cancelled}},
 				Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, Task: task, TaskKey: task, Current: true,
 					TeamProject: project, TeamRun: take.TeamRun, Launches: []dispatch.WorkflowLaunch{shown},
-					Definition: dispatch.WorkflowTask{ID: task, BlockID: task, Role: "retro"}}},
+					Definition: dispatch.WorkflowTask{ID: task, BlockID: task, Role: string(role)}}},
 			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
@@ -676,7 +687,16 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveNativeRetro(t *testing.T) {
 					t.Fatalf("architect wake authority = %t, %v, want %t", got, err, want)
 				}
 			}
-			wake(now, tc.keeps)
+			wantWake := tc.keeps && role == claim.RoleRetro
+			var retainedAt *time.Time
+			if err := pool.QueryRow(ctx, `select retained_at_verified_close from task_agent_launches where binding_id = $1`,
+				launch.BindingID).Scan(&retainedAt); err != nil {
+				t.Fatal(err)
+			}
+			if (retainedAt != nil) != wantWake || retainedAt != nil && !retainedAt.Equal(now) {
+				t.Fatalf("launch retained as a retro at %v, want verified Close time %s present = %t", retainedAt, now, wantWake)
+			}
+			wake(now, wantWake)
 
 			var suspends int
 			if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'issue_suspend'`, issue).Scan(&suspends); err != nil {
@@ -723,7 +743,7 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveNativeRetro(t *testing.T) {
 				if _, err := pool.Exec(ctx, "update task_agent_launches set ended_at = $2 where binding_id = $1", launch.BindingID, ended); err != nil {
 					t.Fatal(err)
 				}
-				wake(ended.Add(pods.RetroWakeWindow-time.Second), true)
+				wake(ended.Add(pods.RetroWakeWindow-time.Second), wantWake)
 				wake(ended.Add(pods.RetroWakeWindow+time.Second), false)
 			} else if got.State != supervise.StateQueued || !got.EndedWork.Turn {
 				t.Fatalf("the stale retro still has its turn after verified close: state %s, ended work %+v", got.State, got.EndedWork)

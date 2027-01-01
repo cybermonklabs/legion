@@ -481,6 +481,7 @@ func TestPreparedPlacementKeepsTheIdentityOfItsFirstConfirmation(t *testing.T) {
 		refusal                  string
 		recheck                  bool
 		renamed                  bool
+		sealed                   bool
 	}{
 		{name: "import supplies both IDs", imported: whole, want: whole},
 		{name: "observation supplies a missing pull ID", imported: repositoryAlone, observed: whole, want: whole, recheck: true},
@@ -490,6 +491,9 @@ func TestPreparedPlacementKeepsTheIdentityOfItsFirstConfirmation(t *testing.T) {
 		{name: "partial import without a repository ID waits", imported: pullAlone, refusal: pending},
 		{name: "observed repository conflicts with the import", imported: identity{repository: repositoryID + 1}, observed: whole, refusal: conflict},
 		{name: "observed pull conflicts with the import", imported: identity{pull: pullID + 1}, observed: whole, refusal: conflict},
+		{name: "import supplies both IDs, after a launch that Dispatch never got", imported: whole, want: whole, sealed: true},
+		{name: "observation supplies both missing IDs, after a launch that Dispatch never got", observed: whole, want: whole, recheck: true, sealed: true},
+		{name: "observed pull conflicts with the import, after a launch that Dispatch never got", imported: identity{pull: pullID + 1}, observed: whole, refusal: conflict, sealed: true},
 		{name: "a tester keeps its imported repository ID only", role: "tester", imported: repositoryAlone, observed: whole, want: repositoryAlone},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -511,9 +515,14 @@ func TestPreparedPlacementKeepsTheIdentityOfItsFirstConfirmation(t *testing.T) {
 				f.observePull(t, apitest.PreparedFixtureRepo, preparedFixtureHead, "open", &f.Issue.Key, true)
 				store(tc.observed)
 			}
+			launch := "/runs/" + f.attempt + "/launches/1"
+			if tc.sealed {
+				apitest.WantStatus(t, "seal the launch that Dispatch never got", f.Call(t, http.MethodDelete, launch+"?downgrade=true", f.Daemon, nil), http.StatusOK)
+				launch = "/runs/" + f.attempt + "/launches/2"
+			}
 			ask := func() *httptest.ResponseRecorder {
 				t.Helper()
-				return f.Call(t, http.MethodPut, "/runs/"+f.attempt+"/launches/1"+apitest.DurableReportBind, f.Daemon, binding)
+				return f.Call(t, http.MethodPut, launch+apitest.DurableReportBind, f.Daemon, binding)
 			}
 			if tc.renamed {
 				const renamed = "acme/widgets-renamed"

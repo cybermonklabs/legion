@@ -3,6 +3,7 @@
 package legion_test
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -799,27 +800,45 @@ func TestAMissingRepositoryReviewHoldsTheMergeForAnAddedReviewer(t *testing.T) {
 
 func TestAMergerRelaunchedAtAMovedHeadKeepsItsPullIdentity(t *testing.T) {
 	t.Parallel()
+	for name, launch := range map[string]int{"the next launch": 2, "the launch after one that Dispatch never got": 3} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			testAMergerRelaunchedAtAMovedHead(t, launch)
+		})
+	}
+}
+
+func testAMergerRelaunchedAtAMovedHead(t *testing.T, launch int) {
+	t.Helper()
 	m := newBoundMergerFixtureAt(t, apitest.LifecycleNextHead, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
-	checkMergerRelaunchedAtAMovedHead(t, m)
+	checkMergerRelaunchedAtAMovedHead(t, m, launch)
 }
 
 func TestANamedMergerRelaunchedAtAMovedHeadKeepsItsPullIdentity(t *testing.T) {
-	m := takeUnconfirmedMergerForPlanAt(t, apitest.LifecycleNextHead, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", true)
-	first := m.ConfirmAt(t, m.merger, m.mergerWorker, apitest.LifecycleNextHead)
-	initial := apitest.TaskAttemptIn(t, m.Workflow(t), m.merger)
-	if initial.Definition.ID != "merge" || initial.Definition.PullRequest != 0 ||
-		len(initial.Launches) != 1 || first == "" {
-		t.Fatalf("the first launch belongs to an authored merge task without an assigned pull: %+v", initial)
+	for name, launch := range map[string]int{"the next launch": 2, "the launch after one that Dispatch never got": 3} {
+		t.Run(name, func(t *testing.T) {
+			m := takeUnconfirmedMergerForPlanAt(t, apitest.LifecycleNextHead, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", true)
+			first := m.ConfirmAt(t, m.merger, m.mergerWorker, apitest.LifecycleNextHead)
+			initial := apitest.TaskAttemptIn(t, m.Workflow(t), m.merger)
+			if initial.Definition.ID != "merge" || initial.Definition.PullRequest != 0 ||
+				len(initial.Launches) != 1 || first == "" {
+				t.Fatalf("the first launch belongs to an authored merge task without an assigned pull: %+v", initial)
+			}
+			checkMergerRelaunchedAtAMovedHead(t, m, launch)
+		})
 	}
-	checkMergerRelaunchedAtAMovedHead(t, m)
 }
 
-func checkMergerRelaunchedAtAMovedHead(t *testing.T, m boundMergerFixture) {
+func checkMergerRelaunchedAtAMovedHead(t *testing.T, m boundMergerFixture, launch int) {
 	t.Helper()
 	m.observeHead(t, apitest.TaskWorkflowHead)
 	m.publish("yes", "", "success")
 	apitest.WantStatus(t, "retire the merger's launch 1 at the old head", m.Call(t, http.MethodDelete,
 		"/runs/"+m.merger+"/launches/1", m.Daemon, nil), http.StatusOK)
+	for sealed := 2; sealed < launch; sealed++ {
+		apitest.WantStatus(t, "seal the launch that Dispatch never got", m.Call(t, http.MethodDelete,
+			fmt.Sprintf("/runs/%s/launches/%d?downgrade=true", m.merger, sealed), m.Daemon, nil), http.StatusOK)
+	}
 	repositoryID, pullID := apitest.TestPullIDs(apitest.SettlementRepo, apitest.SettlementPull)
 	relaunch := func(storedPullID int64) *httptest.ResponseRecorder {
 		t.Helper()
@@ -827,15 +846,15 @@ func checkMergerRelaunchedAtAMovedHead(t *testing.T, m boundMergerFixture) {
 			update pull_request_heads set pull_request_id = $3 where repo = $1 and number = $2`,
 			apitest.SettlementRepo, apitest.SettlementPull, storedPullID)
 		worker := m.Worker(t, "session-relaunched-merger")
-		return m.Call(t, http.MethodPut, "/runs/"+m.merger+"/launches/2"+apitest.DurableReportBind, m.Daemon, report.Binding{
+		return m.Call(t, http.MethodPut, fmt.Sprintf("/runs/%s/launches/%d", m.merger, launch)+apitest.DurableReportBind, m.Daemon, report.Binding{
 			TeamRun: m.Team, Session: worker.Token, AgentKey: worker.Token, BindingID: uuid.NewString(),
 			Repository: apitest.SettlementRepo, PullRequest: apitest.SettlementPull, Revision: apitest.TaskWorkflowHead,
 			ReadinessRevision: m.LaunchRevision(t, m.merger),
 		})
 	}
-	apitest.WantStatus(t, "launch 2 on another pull request under the same name", relaunch(pullID+1), http.StatusConflict)
-	confirmed := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "launch 2 on the delivery's own pull request", relaunch(pullID), http.StatusOK))
+	apitest.WantStatus(t, "relaunch on another pull request under the same name", relaunch(pullID+1), http.StatusConflict)
+	confirmed := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "relaunch on the delivery's own pull request", relaunch(pullID), http.StatusOK))
 	if p := confirmed.Placement; p == nil || p.RepositoryID != repositoryID || p.PullID != pullID || p.Revision != apitest.TaskWorkflowHead {
-		t.Fatalf("the merger's launch 2 is placed at %+v, want IDs %d/%d at %s", p, repositoryID, pullID, apitest.TaskWorkflowHead)
+		t.Fatalf("the merger's launch %d is placed at %+v, want IDs %d/%d at %s", launch, p, repositoryID, pullID, apitest.TaskWorkflowHead)
 	}
 }

@@ -34,7 +34,6 @@ type TaskWorkflowImport struct {
 
 type TaskImportPlan struct {
 	model.PlanRecord
-	ProductionCheckRole *string `json:"production_check_role,omitempty"`
 }
 
 type TaskImportAttempt struct {
@@ -108,7 +107,7 @@ func (w *TaskWorkflow) Import(ctx context.Context, tx pgx.Tx, input TaskWorkflow
 		return answer, false, err
 	}
 	var exact bool
-	err = tx.QueryRow(ctx, `select import_id = $2::uuid and contents = $3::jsonb
+	err = tx.QueryRow(ctx, `select import_id = $2::uuid and contents #- '{plan,production_check_role}' = $3::jsonb
 		from workflow_task_imports where issue_key = $1`, w.Issue, input.ID, body).Scan(&exact)
 	switch {
 	case err == nil && exact:
@@ -332,8 +331,7 @@ func putImportedPlan(ctx context.Context, tx pgx.Tx, w *TaskWorkflow, input Task
 	written, changed, err := PutPlan(ctx, tx, PlanWrite{
 		ID: input.ID, Issue: w.Issue, Group: input.PlanGroup, Generation: &input.Generation,
 		Project: &w.Project, Source: &input.Source, Document: document, Tasks: plan.Tasks,
-		MergeMode:           input.MergeMode,
-		ProductionCheckRole: input.ProductionCheckRole,
+		MergeMode: input.MergeMode,
 	}, actor, at)
 	if err != nil {
 		return Plan{}, err
@@ -565,11 +563,7 @@ func (w *TaskWorkflow) sameImportedPlan(p TaskImportPlan) bool {
 	} else if p.Version == nil || p.ArtifactID == nil || *p.Version != w.Plan.Document.Version || *p.ArtifactID != w.Plan.Document.ArtifactID {
 		return false
 	}
-	role := ""
-	if p.ProductionCheckRole != nil {
-		role = *p.ProductionCheckRole
-	}
-	return role == w.Plan.ProductionCheckRole && reflect.DeepEqual(importedTaskDefinitions(p), w.Plan.Tasks)
+	return reflect.DeepEqual(importedTaskDefinitions(p), w.Plan.Tasks)
 }
 
 func (w *TaskWorkflow) validateContinuingLaunch(ctx context.Context, tx pgx.Tx, input *TaskImportContinuation, writer string) error {

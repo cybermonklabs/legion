@@ -151,7 +151,6 @@ export const PlanRecordSchema = /* @__PURE__ */ lazySchema("PlanRecordSchema", (
     source: z.enum(["default", "owner"]),
     plan_group: z.enum(["owner", "default", "owner-alone"]).optional(),
     merge_mode: z.literal("explicit").optional(),
-    production_check_role: z.string().optional(),
     artifact_id: z.string().nullable(),
     version: z.number().int().positive().nullable(),
     text_edit_base_version: z.number().int().optional(),

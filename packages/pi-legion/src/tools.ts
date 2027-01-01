@@ -794,8 +794,11 @@ export function createLegionTool(deps: {
         'Define a merge as its own task with `role="merger"` and `merge_of="<local task id>"`. ' +
         "Depend on the work task to use its reported revision. Depend on the merge task to use its protected delivery or unchanged result. " +
         "Use the plan's document slug in references, such as `dispatch://<KEY>/artifact/plan-md#b-<id>`.\n" +
+        "  - Give every unfinished implementation or joining task a testing or review task whose `attests` names it, including work without a separate merge. " +
+        "When you hold the plan task, Dispatch refuses to select a new authored version that leaves that local work unattested. `register_plan` names the task to fix.\n" +
         "  - In a task-form plan, record what happens to removed work. To cancel a task, remove it from the next version while keeping at least one authored task in that version. " +
         "Call `register_plan` with the new version and `{task, reason}` in `cancellations`. " +
+        "You can cancel a running test or review of unchanged work. Dispatch still requires an independent pass at merge. " +
         "Use `{task, binding}` in `transfers` to continue work under a new binding. " +
         "When cancelling unmerged implementation, include `{task, repository, tag, commit}` in `archives` so Dispatch can verify the remote tag contains the retained commit.\n" +
         "  - Define a `plan_role` with its name as the block ID, its `type`, its `model` and its prompt as the block text. " +

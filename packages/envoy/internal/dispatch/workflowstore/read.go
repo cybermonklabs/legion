@@ -534,7 +534,7 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 					from workflow_tuples v
 					where v.from_kind = n.kind and v.from_id = n.id and v.to_kind = '`+KindValue+`' and v.asserted
 						and v.kind in ('`+AttributeSource+`', '`+AttributeArtifactID+`', '`+AttributeVersion+`', '`+AttributePlanGroup+`',
-							'`+AttributeProductionCheckRole+`', '`+attributePlanTextEditReceipt+`', '`+AttributeTasks+`')
+							'`+attributePlanTextEditReceipt+`', '`+AttributeTasks+`')
 				) end as history,
 				null::text as task_key, null::timestamptz as ended_at, null::bigint as generation,
 				null::text as decision, null::bigint as rating, null::text as rating_reason, null::text as fix_check
@@ -825,8 +825,6 @@ func recordedPlanSelections(current Plan, history []byte) ([]Plan, error) {
 			plan.Source = tuple.Value
 		case AttributePlanGroup:
 			plan.Group = tuple.Value
-		case AttributeProductionCheckRole:
-			plan.ProductionCheckRole = tuple.Value
 		case attributePlanTextEditReceipt:
 			receipt = &planTextEditReceipt{}
 			if err := json.Unmarshal([]byte(tuple.Value), receipt); err != nil {
@@ -838,7 +836,7 @@ func recordedPlanSelections(current Plan, history []byte) ([]Plan, error) {
 			// A version opens a write that names its tasks, so the fields appended since the last
 			// selection's tasks were set by writes that held that selection.
 			if last := len(selections) - 1; last >= 0 {
-				selections[last].Group, selections[last].ProductionCheckRole = plan.Group, plan.ProductionCheckRole
+				selections[last].Group = plan.Group
 			}
 			number, err := strconv.Atoi(tuple.Value)
 			if err != nil {

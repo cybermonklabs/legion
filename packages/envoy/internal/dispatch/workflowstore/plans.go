@@ -70,8 +70,8 @@ const PlansChannel = "dispatch_workflow_plans"
 // A default plan has no document and counts as version zero, so an owner's plan replaces it.
 // Without PassesOverOwner, a write of a lower version leaves the fact intact.
 // A default plan replaces an owner's plan only when the write sets PassesOverOwner, and then it
-// replaces the fact, the plan group and the production check role. The plan route sets it only on
-// the issue daemon's write of the default steps of plan group default over an owner's plan of
+// replaces the fact and the plan group. The plan route sets it only on the issue daemon's
+// write of the default steps of plan group default over an owner's plan of
 // tasks whose group is neither default nor owner-alone, when the write names that plan's current
 // version and its generation and the issue holds no task attempt and no recorded step.
 // A write of the same version, source and document can fill a recorded task's missing block ID
@@ -101,7 +101,6 @@ func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor,
 	}
 	// A default plan states no document, so its version reads 0 (PlanWrite.Document).
 	version := write.Document.Version
-	maySetProductionRole := true
 	written, set, err := putNode(ctx, tx, nodeWrite{
 		kind: KindPlan, id: id, issue: write.Issue, stated: stated, makes: true, actor: actor, at: at,
 		replaces: func(held map[string]json.RawMessage) ([]string, error) {
@@ -114,9 +113,8 @@ func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor,
 			if write.TextEditBaseVersion != nil && heldVersion != *write.TextEditBaseVersion {
 				return nil, ErrTaskStale
 			}
-			maySetProductionRole = version >= heldVersion || write.PassesOverOwner
 			if write.PassesOverOwner {
-				return append(slices.Clone(planFact), AttributePlanGroup, AttributeProductionCheckRole), nil
+				return append(slices.Clone(planFact), AttributePlanGroup), nil
 			}
 			if write.MergeMode == ExplicitMerges && version < heldVersion {
 				return nil, ErrTaskStale
@@ -141,7 +139,7 @@ func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor,
 						return nil, err
 					}
 				}
-				return append(slices.Clone(planFact), AttributeProductionCheckRole, attributePlanTextEditReceipt), nil
+				return append(slices.Clone(planFact), attributePlanTextEditReceipt), nil
 			}
 			raw, holdsTasks := held[AttributeTasks]
 			if version != heldVersion || !holdsTasks || !slices.ContainsFunc(write.Tasks, func(task PlanTask) bool {
@@ -172,7 +170,7 @@ func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor,
 			if name == attributeExplicitMergeVersion {
 				return len(held[AttributeTasks]) != 0 && len(held[attributeMergeMode]) == 0
 			}
-			return name != AttributeProductionCheckRole || maySetProductionRole
+			return true
 		},
 	})
 	var other *nodeOfAnotherIssue
@@ -449,13 +447,6 @@ func (write PlanWrite) attributes() (string, []attribute, error) {
 			}
 			stated = append(stated, textAttribute(AttributePlanGroup, write.Group))
 		}
-		if write.ProductionCheckRole != nil {
-			role := *write.ProductionCheckRole
-			if role != "" && role != "tester" {
-				return "", nil, refusal(ErrPlanInput, "production_check_role must be tester or empty")
-			}
-			stated = append(stated, textAttribute(AttributeProductionCheckRole, role))
-		}
 		if write.TextEditBaseVersion != nil {
 			base := *write.TextEditBaseVersion
 			if base < 1 || base >= document.Version {
@@ -638,7 +629,6 @@ type planAttributes struct {
 	ExplicitMergeVersion int                          `json:"explicit_merge_version"`
 	LegacyMergeSlots     map[string]string            `json:"legacy_merge_slots"`
 	LegacyMergeWaits     map[string]map[string]string `json:"legacy_merge_waits"`
-	ProductionCheckRole  string                       `json:"production_check_role"`
 	ArtifactID           string                       `json:"artifact_id"`
 	Version              int                          `json:"version"`
 	TextEditReceipt      *planTextEditReceipt         `json:"text_edit_receipt"`
@@ -660,7 +650,6 @@ func planFrom(id string, attributes []byte) (Plan, error) {
 		LegacyMergeSlots:     held.LegacyMergeSlots,
 		LegacyMergeWaits:     held.LegacyMergeWaits,
 		Generation:           held.Generation, Tasks: restorePlanTasks(held.Tasks),
-		ProductionCheckRole: held.ProductionCheckRole,
 	}
 	if held.ArtifactID != "" {
 		plan.Document = &PlanDocument{ArtifactID: held.ArtifactID, Version: held.Version}

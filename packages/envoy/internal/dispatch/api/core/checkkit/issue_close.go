@@ -1,29 +1,72 @@
 package checkkit
 
 import (
+	"cmp"
 	"context"
-
 	"fmt"
-
-	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// ConfiguresPostMergeWork reports whether a Verification's checks configure work after the merge:
-// an after_merge or default_branch check that names no ci_check. Only then is a generated
-// production task ready, and only then does it hold the verified close. The answer does not depend
-// on the checks' results: a Verification result is not bound to one merge, and the production
-// task's own report is.
-func ConfiguresPostMergeWork(checks []displaymodel.CheckBlock) bool {
-	return slices.ContainsFunc(checks, func(check displaymodel.CheckBlock) bool {
-		return (check.When == CheckWhenAfterMerge || check.When == CheckWhenDefaultBranch) && check.CICheck == ""
-	})
+func (c *ComparisonReader) ReadCloseDeliveryCoverage(ctx context.Context, check displaymodel.CheckBlock, heads []core.CloseCheckHead) {
+	read := func(repository, commit string) {
+		if commit == "" {
+			return
+		}
+		for _, head := range heads {
+			repo := cmp.Or(head.PullRepo, head.Repo)
+			if !head.Open && head.Merge != "" && head.Merge != commit && strings.EqualFold(repository, repo) {
+				c.holds(ctx, repo, commit, head.Merge)
+			}
+		}
+	}
+	if ReadsTheLiveDeploy(check) {
+		if deploy := check.PassStands.Deploy; deploy != nil {
+			read(cmp.Or(CiRepoScope(check), check.Repo), deploy.Commit)
+		}
+		return
+	}
+	for _, result := range check.Results {
+		if StandingCommit(result) != "" {
+			read(closeResultRepository(check, result), result.CommitSHA)
+		}
+	}
+}
+
+func closeResultRepository(check displaymodel.CheckBlock, result displaymodel.CheckResult) string {
+	if result.CommitRepo != nil {
+		return *result.CommitRepo
+	}
+	return check.Repo
+}
+
+func ClosePassAtDelivery(check displaymodel.CheckBlock, repository, branch, merge string, holds map[[3]string]core.HoldRead) displaymodel.CheckPassStands {
+	covers := func(repo, commit string) bool {
+		return strings.EqualFold(repo, repository) && (commit == merge ||
+			holds[[3]string{strings.ToLower(repository), commit, merge}].Answer == delivery.Holds)
+	}
+	if ReadsTheLiveDeploy(check) {
+		if deploy := check.PassStands.Deploy; deploy != nil && covers(cmp.Or(CiRepoScope(check), check.Repo), deploy.Commit) {
+			return check.PassStands
+		}
+		return displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: model.PassStandsReasonNoResult}
+	}
+	results := check.Results
+	check.Results = nil
+	for _, result := range results {
+		if StandingCommit(result) != "" && covers(closeResultRepository(check, result), result.CommitSHA) {
+			// The comparison here is against this delivery, which may precede the check's branch basis.
+			result.CommitStands = new(core.AtRecordedBase(repository, branch, merge))
+			check.Results = append(check.Results, result)
+		}
+	}
+	return newestResultStands(check, comparison{})
 }
 
 // OpenCheckDefects returns the failing results of the issue's after_merge checks that Dispatch keeps

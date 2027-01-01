@@ -803,10 +803,12 @@ func TestAnArchitectWithoutIssueCreateBindsOnlyAnExistingChild(t *testing.T) {
 		return f
 	}
 	before, selected, childBefore := measure(), testserver.ReadDependencyWorkflow(t, parent), testserver.ReadDependencyWorkflow(t, child.TaskWorkflowRig)
+	wait := apitest.GraphTask("wait", "delegate")
+	check := apitest.GraphTester("check", "wait")
 	unfiled := project + "-9999"
 	newChild := apitest.GraphTask("delegate")
 	newChild["child_issue"] = unfiled
-	apitest.AssertPlanDependencyRefusal(t, selectPlan(newChild, apitest.GraphTask("wait", "delegate")), unfiled)
+	apitest.AssertPlanDependencyRefusal(t, selectPlan(newChild, wait, check), unfiled)
 	if kept := testserver.ReadDependencyWorkflow(t, parent); kept.Plan == nil || kept.Plan.ID != selected.Plan.ID ||
 		len(kept.Plan.Tasks) != 1 || kept.Plan.Tasks[0].ID != "work" {
 		t.Fatalf("the refused new-child selection changed the selected plan from %+v to %+v", selected.Plan, kept.Plan)
@@ -817,9 +819,9 @@ func TestAnArchitectWithoutIssueCreateBindsOnlyAnExistingChild(t *testing.T) {
 
 	delegate := apitest.GraphTask("delegate")
 	delegate["child_issue"] = child.Issue.Key
-	apitest.WantStatus(t, "the same architect binds the existing child", selectPlan(delegate, apitest.GraphTask("wait", "delegate")), http.StatusOK)
+	apitest.WantStatus(t, "the same architect binds the existing child", selectPlan(delegate, wait, check), http.StatusOK)
 	bound := testserver.ReadDependencyWorkflow(t, parent)
-	if bound.Plan == nil || len(bound.Plan.Tasks) != 2 || bound.Plan.Tasks[0].ChildIssue != child.Issue.Key {
+	if bound.Plan == nil || len(bound.Plan.Tasks) != 3 || bound.Plan.Tasks[0].ChildIssue != child.Issue.Key {
 		t.Fatalf("the selected plan does not bind the original child %s: %+v", child.Issue.Key, bound.Plan)
 	}
 	if slot := apitest.TaskSlotIn(t, *bound.TaskWorkflow, "delegate"); slot.Child == nil || slot.Child.Issue != child.Issue.Key || slot.Attempt != "" {

@@ -109,8 +109,7 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 	tasks := input.StoreTasks()
 	textEdit, taskForm := input.PlanForm(tasks)
 	hasDisposition := input.HasDisposition()
-	if textEdit && (unchanged == nil || input.Tasks == nil || len(tasks) != 0 || len(input.Archives) != 0 ||
-		hasDisposition || input.ProductionCheckRole != nil) {
+	if textEdit && (unchanged == nil || input.Tasks == nil || len(tasks) != 0 || len(input.Archives) != 0 || hasDisposition) {
 		core.WriteError(w, r, apicode.PlanInput, "an imported plan text edit can only change its document version")
 		return
 	}
@@ -370,7 +369,6 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 				return
 			}
 			if previous.FixedGroup() && (hasDisposition || input.Generation == nil || *input.Generation != previous.Generation ||
-				(input.ProductionCheckRole != nil && *input.ProductionCheckRole != previous.ProductionCheckRole) ||
 				!previous.AllowsDefaultWorkText(heldAttestForms(previous.Tasks, tasks))) {
 				core.WriteError(w, r, apicode.PlanInput, "the recorded plan experiment allows only the default work task's text to change")
 				return
@@ -386,13 +384,21 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 			}
 		}
 	}
+	checkAttestations := taskForm && holder.Current
+	var priorWorkflow *workflowstore.TaskWorkflow
+	if checkAttestations && previous.TaskForm() && !previous.FixedGroup() {
+		priorWorkflow, err = workflowstore.ReadTaskWorkflow(legionkit.TaskDependencyContext(ctx, writer.CallerProject), tx, key)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+	}
 	written, set, err := workflowstore.PutPlan(r.Context(), tx, workflowstore.PlanWrite{
 		ID: planID, Issue: key, Project: &project, Source: input.Source,
 		Generation: input.Generation, Document: document, Tasks: tasks, Group: input.PlanGroup,
-		MergeMode:           input.MergeMode,
-		ProductionCheckRole: input.ProductionCheckRole,
-		CancelAll:           len(tasks) == 0 && len(reasons) != 0,
-		PassesOverOwner:     passesOver,
+		MergeMode:       input.MergeMode,
+		CancelAll:       len(tasks) == 0 && len(reasons) != 0,
+		PassesOverOwner: passesOver,
 	}, actor, time.Now())
 	var cancelledWorkers, obsoletePulls []legionkit.TaskNoticeMessage
 	if err == nil && len(reasons) != 0 && len(set) != 0 {
@@ -403,6 +409,7 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 		selected, eligibility, err = s.syncSelectedPlan(r, tx, planSelection{
 			issue: key, project: project, actor: input.Actor, written: &written, previous: previous,
 			taskForm: taskForm, trees: dependencies.Trees, reasons: reasons, archives: archives, pullReads: pullReads,
+			checkAttestations: checkAttestations, priorWorkflow: priorWorkflow,
 		}, eligibility)
 	} else {
 		eligibility = nil
@@ -453,7 +460,7 @@ func (s *Server) answerPlanDispositionReplay(w http.ResponseWriter, r *http.Requ
 	var record model.PlanRecord
 	var eventIDs []int64
 	err := q.QueryRow(r.Context(), `
-		select saved.request_body = $4::jsonb, saved.answer,
+		select saved.request_body - 'production_check_role' = $4::jsonb, saved.answer,
 		       coalesce(nullif(saved.event_ids, '{}'::bigint[]), array[saved.event_id])
 		from workflow_plan_cancellation_answers saved
 		join workflow_nodes plan on (plan.kind, plan.id) = (saved.plan_kind, saved.plan_id)
@@ -550,15 +557,17 @@ func (s *Server) refusePositionalPlan(r *http.Request, issue, project string, ac
 }
 
 type planSelection struct {
-	issue, project string
-	actor          *model.Actor
-	written        *workflowstore.Plan
-	previous       *workflowstore.Plan
-	taskForm       bool
-	trees          *treelocks.Trees
-	reasons        map[string]string
-	archives       map[string]workflowstore.TaskArchive
-	pullReads      taskPullReads
+	issue, project    string
+	actor             *model.Actor
+	written           *workflowstore.Plan
+	previous          *workflowstore.Plan
+	taskForm          bool
+	trees             *treelocks.Trees
+	reasons           map[string]string
+	archives          map[string]workflowstore.TaskArchive
+	pullReads         taskPullReads
+	checkAttestations bool
+	priorWorkflow     *workflowstore.TaskWorkflow
 }
 
 func (s *Server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelection, eligibility []model.Event) (*workflowstore.Plan, []model.Event, error) {
@@ -580,6 +589,11 @@ func (s *Server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
 	}
 	if !write.taskForm {
 		return nil, nil, s.refusePositionalPlan(r, write.issue, write.project, write.actor)
+	}
+	if write.checkAttestations {
+		if err := workflowstore.ValidateArchitectPlanAttestations(write.previous, selected, write.priorWorkflow, write.reasons); err != nil {
+			return nil, nil, err
+		}
 	}
 	if err := guardRemovedTasks(ctx, tx, write.issue, write.previous, selected, write.reasons, write.archives); err != nil {
 		return nil, nil, err
@@ -820,15 +834,10 @@ func (s *Server) putImportedPlanText(w http.ResponseWriter, r *http.Request, tx 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	var productionRole *string
-	if held.ProductionCheckRole != "" {
-		productionRole = &held.ProductionCheckRole
-	}
 	written, set, err := workflowstore.PutPlan(ctx, tx, workflowstore.PlanWrite{
 		ID: held.ID, Issue: issue, Project: &project, Source: &held.Source, Generation: &held.Generation,
 		Document: document, Tasks: tasks, Group: held.Group,
 		MergeMode:           held.MergeMode,
-		ProductionCheckRole: productionRole,
 		TextEditBaseVersion: input.PreviousVersion,
 	}, actor, time.Now())
 	if errors.Is(err, workflowstore.ErrTaskStale) {
