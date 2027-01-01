@@ -226,7 +226,7 @@ func TestTheKeyFillNamesNoReplayKeyOfARowThatItPassesOver(t *testing.T) {
 			changeRow(t, database, `set session_replication_role = replica; `+passed.stored+`; reset session_replication_role`)
 			changeRow(t, database, `create function refuse_row() returns trigger language plpgsql as $$
 				begin
-					raise exception 'canceling statement due to statement timeout' using errcode = 'query_canceled', detail = `+QuoteLiteral(requestKeyRefusalDetail)+`;
+					raise exception 'canceling statement due to statement timeout' using errcode = 'query_canceled', detail = `+QuoteLiteral("a different refusal detail")+`;
 				end $$;
 				create trigger refuse_row after update on `+passed.table+` for each row execute function refuse_row()`)
 			paced := database.inTurn(clock, database.pausedAndPaced(clock, func(float64, int64, time.Duration, int64) time.Duration { return 0 }))
