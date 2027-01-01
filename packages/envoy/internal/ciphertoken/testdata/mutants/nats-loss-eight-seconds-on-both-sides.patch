@@ -1,0 +1,14 @@
+# nats-loss-eight-seconds-on-both-sides: the broker gives an answer for eight seconds, and its readers use it for eight.
+# package: ./cmd/listener/
+# must fail: TestDispatchRemovalAndHoldStopHTTPWithinTenSeconds
+--- a/packages/envoy/internal/cipher/oauthwire/oauthwire.go
++++ b/packages/envoy/internal/cipher/oauthwire/oauthwire.go
+@@ -367,7 +367,7 @@
+ const NotHeldUntilPassed int64 = 1
+ 
+ // MaxValidFor bounds producer emission and reader reuse from the request's send.
+-const MaxValidFor = 6 * time.Second
++const MaxValidFor = 8 * time.Second
+ 
+ // MaxAcceptedValidFor preserves the historical wire range across rollout and rollback.
+ const MaxAcceptedValidFor = 8 * time.Second
