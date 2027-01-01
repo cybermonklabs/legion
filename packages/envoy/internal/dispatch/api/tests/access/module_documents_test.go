@@ -17,4 +17,5 @@ var _ = apitest.AppendRows(&sendsNothing, "sendsNothing", apitest.Itself, []stri
 	"GET /api/v2/schema",
 	"POST /api/v2/markdown-file-round-trips",
 	"POST /api/v2/markdown-round-trips",
+	"POST /api/v2/markdown-round-trips: a file",
 })

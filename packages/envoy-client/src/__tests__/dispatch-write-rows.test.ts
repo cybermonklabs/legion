@@ -38,12 +38,15 @@ const carry = {
   carried_from: "c9".repeat(20),
   reason: "Only an unrelated guide changed.",
 };
+const PATCH_ISSUE = "PATCH /api/v2/issues/{key}";
+const ISSUE_UPDATE_ANSWER = "IssuePatchAnswerWithWriteAdvice";
 
 interface WriteRowCase {
   readonly method: keyof typeof WRITE_ROWS;
   readonly route: string;
   readonly call: (client: DispatchClient) => Promise<unknown>;
   readonly never?: { readonly status: number; readonly branch: number; readonly why: string };
+  readonly answerComponent?: string;
   readonly variant?: string;
   readonly always?: Readonly<Record<string, unknown>>;
 }
@@ -71,7 +74,7 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "related",
-    route: "POST /api/v1/projects/{key}/related",
+    route: "POST /api/v2/projects/{key}/related-searches",
     call: (client) => client.related("ACME", { title: "A title" }),
   },
   {
@@ -92,29 +95,29 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "updateIssue",
-    route: "PATCH /api/v2/issues/{key}",
-    never: { status: 200, branch: 1, why: "the answer of a status change with an option" },
+    route: PATCH_ISSUE,
+    answerComponent: ISSUE_UPDATE_ANSWER,
     call: (client) => client.updateIssue("ACME-1", { status: "todo", actor }),
   },
   {
     method: "updateIssueComponents",
-    route: "PATCH /api/v2/issues/{key}",
-    never: { status: 200, branch: 1, why: "the answer of a status change with an option" },
+    route: PATCH_ISSUE,
+    answerComponent: ISSUE_UPDATE_ANSWER,
     variant: "writing components",
     call: (client) =>
       client.updateIssue("ACME-1", { components: { mode: "explicit", ids: ["web"] }, actor }),
   },
   {
     method: "changeIssueStatus",
-    route: "PATCH /api/v2/issues/{key}",
-    never: { status: 200, branch: 0, why: "the answer of an update without an option" },
+    route: PATCH_ISSUE,
+    answerComponent: "StatusChangeAnswer",
     call: (client) =>
       client.changeIssueStatus("ACME-1", { status: "in_progress", include_children: true, actor }),
   },
   {
     method: "dryRunStatusChange",
-    route: "PATCH /api/v2/issues/{key}",
-    never: { status: 200, branch: 0, why: "the answer of an update without an option" },
+    route: PATCH_ISSUE,
+    answerComponent: "StatusChangeAnswer",
     call: (client) =>
       client.dryRunStatusChange("ACME-1", { status: "done", include_children: true, actor }),
   },
@@ -580,8 +583,8 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
   });
 
   test("an issue update whose advance and link carry a member the row does not name is its answer", async () => {
-    const [patched] = answersOf("PATCH /api/v2/issues/{key}");
-    if (patched === undefined) throw new Error("PATCH /api/v2/issues/{key} declares no 2xx");
+    const [patched] = answersOf(PATCH_ISSUE, ISSUE_UPDATE_ANSWER);
+    if (patched === undefined) throw new Error(`${PATCH_ISSUE} declares no issue update answer`);
     const answered = {
       ...(instance(patched.schema, "most", 0, patched.held) as Record<string, unknown>),
       advances: [{ id: "ship-the-daemon", inherited: false, title: "Ship the daemon" }],
@@ -635,7 +638,7 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
   test("an issue create and an issue update answered with a due date, with null and without due_date are the call's answer", async () => {
     for (const method of ["issue", "updateIssue"] as const) {
       const row = CASES.find((written) => written.method === method);
-      const [answer] = row === undefined ? [] : answersOf(row.route);
+      const [answer] = row === undefined ? [] : answersOf(row.route, row.answerComponent);
       if (row === undefined || answer === undefined) {
         throw new Error(`the table drives no ${method}`);
       }
@@ -686,7 +689,7 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
   for (const row of CASES) {
     const label = `${row.method} (${row.route}${row.variant === undefined ? "" : `, ${row.variant}`})`;
     const [verb, template] = row.route.split(" ") as [string, string];
-    const answers = answersOf(row.route).filter(
+    const answers = answersOf(row.route, row.answerComponent).filter(
       (answer) => !(row.never?.status === answer.status && row.never.branch === answer.branch)
     );
     for (const answer of answers) {
