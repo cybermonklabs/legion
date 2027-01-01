@@ -37,6 +37,7 @@ go_test(
         "envelope_blank_fields_test.go",
         "envelope_send_test.go",
         "envelope_sources_test.go",
+        "event_wait_test.go",
         "expects_reply_test.go",
         "fixtures_test.go",
         "health_test.go",
