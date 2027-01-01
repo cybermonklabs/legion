@@ -57,6 +57,7 @@ export class Fanout {
       origin_subject:
         input.origin_subject ?? `notifications.dispatch.${input.project ?? "ACME"}-1.changed`,
       publisher: input.publisher ?? "dispatch",
+      ...(input.event === undefined ? {} : { event: input.event }),
     };
     state.log.entries.push({ kind: "message", session, message });
     this.read();

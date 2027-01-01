@@ -77,7 +77,8 @@ This package has no `AGENTS.md`.
   So the host claims it again at once, and the agent reads of the loss, and that the session holds the role again if the claim succeeds.
   A second such loss within a minute of the claim is told and waits for the agent: a host that cannot keep the role would claim it without end.
   A role that an earlier session of this program still has is claimed at once in that session's name, once for each such session, and the agent reads nothing of it: a claim of the session in between may never have reached Envoy.
-  A message shows what its `envelope` says and not what its copy's body holds, since the copy of a CI event holds only a reference to it.
+  A message shows what its `envelope` says, and a CI event without its text shows in place of its reference the line that names it and says why.
+  That line has the source `github`, as the event's own text has: with the source `envoy` of the reference, the next program after a crash would not know the event again, and the agent would read it twice.
   A copy of a comment can name the key of the mention that this session had for a role (`mention_dedupe_keys`), and the host then finds that mention by it, whether the copy is the session's own mail or the role's.
   If a project's return is timed before its loss, the line puts the earlier time first; it changes neither saved time.
   A topic that the library adds back after Envoy's list had lost it is told, although the saved list has it: its messages can be missing, and another program of the agent can have ended it on purpose.
@@ -1396,6 +1397,8 @@ The stand-in looks at each call whether a predecessor is gone, and not once a mi
 `predecessor` in `service.ts` puts a session into the situation in which its successor finds it.
 The gap for a copy that a reader passed unseen is not modelled, so a test puts it into an answer by hand.
 Mail that is given again is (`session-mail/given-again.ts`).
+The store of the CI events is the field `event` of a message, which a test leaves out for a text that has ended (`stored-read.ts`).
+A read of one message that meets another one of its session is answered `unavailable`, and so is each one after 18 seconds while `isCiStoreSilent` is set.
 `serviceView` adds what is still owed to a session: the number that a list has to be above, each loss that no gap has named, and each topic in `taken_off`.
 Each of these ends only by its own end, so a new store identity or a whole list ends none of the others.
 Both views only look.
@@ -1504,6 +1507,39 @@ They stay until such a receipt, also where the mailbox was restored in between a
 The next host saves them as they are, and answers `handled-before` to a message with that id and time, also in a later program.
 For the bound of the calls a page counts as progress where a stretch has gone further, and not where each page names a new time.
 
+### CI events
+
+A CI event lies in a mailbox as a reference alone, and the library fetches its text by its number in the log, with the call `read` (`session-ci.ts`).
+It asks once the reference is the next message for the host, also for one that is given again, and for one event at a time: the service answers a second lookup of a session `unavailable`.
+Until then the reference stands in the row like any message that the host has not had, so nothing passes it and no read goes for what comes live behind it.
+The request names the copy by its session, its mailbox and its number there, so the text comes also once the follow has ended, and for the mailbox of a replaced session.
+The host gets the event as an ordinary message: `mail` is the copy's own in all but the `body`, which is the event's.
+A reference that cannot be read is an unreadable message as any other, or the event would be lost without a word.
+
+| Answer | What becomes of the event |
+| --- | --- |
+| `message` | The host gets it with its text |
+| `too_large`, `ended` | The host gets the reference with `ciWithoutText` and that reason |
+| A `status` of a later release, or an answer that names its request and cannot be read further | As `ended`: the same lookup would be answered the same again, and would hold all mail behind it |
+| `not_for_you` | It is finished without a word to the host, so the place goes over it, and no receipt names it in `handled` |
+
+Each of these is a result, and only a result says that the store of the CI events answers.
+From the first lookup without one, references wait 30 seconds together, and then the first goes to the host as `unavailable`.
+Later ones go so at once and without a lookup, but for one a minute, which waits five seconds (`silent`).
+No refusal, new connection or change of rights begins the 30 seconds anew, or a connection that drops again and again would hold all mail for good.
+A result that comes after its event has gone without the text gives the host nothing more, and still ends the outage.
+
+Within its wait a lookup goes again after the pauses of every call, and after the wait that an `unavailable` names.
+An older try counts as long as no result has come, since the service refuses a repeat that meets it.
+After `other_mailbox` the copy comes again by a page of the present mailbox, and its lookup keeps the pause that runs, so two copies of the service that differ cannot send the library round.
+A `bad_request` is told once (`call-unfit`), and the next lookup waits for the regular heartbeat.
+The bound of the calls knows no lookup, because a result ends its event and every other answer has a pause.
+
+The text stays in memory while the host puts the message off.
+Where a page brings the message again, it brings the reference, and the text is fetched again.
+One that the page of a new reading leaves out comes from memory with its text.
+Once the session ends no lookup goes and no answer counts: the reference stays unread, and the next session or program gets the event.
+
 ### The connection of a session
 
 `openSessionMail` (`mail-open.ts`) is what the package exports of all this, with `openRoleMail` for role mail alone, `brokerSignIn` and the types of the host.
@@ -1573,7 +1609,7 @@ A longer order that no start stands for and no walk met has not been played.
 | --- | --- | --- |
 | Host | Library | What it has saved (`SessionMailOptions`), its changes of topics, the roles that it wants, the end, and one answer for each item that it was given |
 | Library | Host | `give` with one message, one gap or one message that cannot be read, `save` with news of the list, `wholeList` with a question for its topics, and notices in `tell` and `tellSession` |
-| Library | Service | The calls `list`, `mail`, `receipt`, `refuse` and `heartbeat`, each under the context of the connection's rights |
+| Library | Service | The calls `list`, `mail`, `receipt`, `refuse`, `read` and `heartbeat`, each under the context of the connection's rights |
 | Service | Library | Each answer on the inbox of that context, and each stored copy on the session's live name |
 
 The host saves three things, and each of them is one write:
@@ -1608,6 +1644,7 @@ This is what the library promises about one message:
 | New rights bring a message that the old ones hid | It comes late, after newer ones |
 | An operator gives a message again, or a server brings it late | It comes with `givenAgain`, once for each `givenAt`, in no order with the ordinary mail |
 | The message cannot be read | It comes as `unreadable`, without its content |
+| The text of a CI event cannot be had | The message comes with `ciWithoutText`, which names the event and the reason, at most 30 seconds after its turn |
 | Mail can be missing | A `gap` says so, and it comes again until the host has answered that it is handled; one that a list brings comes in a `save` instead, and once that is saved it is told |
 
 At most 16 messages of the session are open at the host, and the next one waits for an answer.

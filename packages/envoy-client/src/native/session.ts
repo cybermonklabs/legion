@@ -33,6 +33,7 @@ import {
   restLanes,
 } from "./session-calls";
 import { chain, type PendingChange } from "./session-changes";
+import { hearLookup, NO_LOOKUPS } from "./session-ci";
 import { confirm } from "./session-confirmation";
 import {
   dropToldGaps,
@@ -104,6 +105,7 @@ export function newSession(inputs: {
     attempts: [],
     past: new Map(),
     lanes: { list: {}, mail: {}, receipt: {}, end: {} },
+    ci: NO_LOOKUPS,
     elsewhere: [],
     handledAnswered: null,
     putAside: new Map(),
@@ -153,7 +155,11 @@ export function heartbeatMail(state: Session): {
 }
 
 export function openCalls(state: Session): ReadonlySet<number> {
-  return new Set([...state.attempts.map(({ call }) => call), ...state.past.keys()]);
+  return new Set([
+    ...state.attempts.map(({ call }) => call),
+    ...state.past.keys(),
+    ...state.ci.open.keys(),
+  ]);
 }
 
 /** @internal An end passes on the ids that another program has handled before, so it waits for those that are still on their way. */
@@ -236,6 +242,7 @@ function reset(turn: Turn, rights: boolean): void {
       receipt: reconnect(state.lanes.receipt, turn.now),
       end: reconnect(state.lanes.end, turn.now),
     },
+    ci: { ...state.ci, open: new Map(), pace: reconnect(state.ci.pace, turn.now) },
     elsewhere: reconnectElsewhere(state.elsewhere),
     refusals: reconnectRefusals(state.refusals, turn.now),
     full: {},
@@ -252,6 +259,7 @@ function regularBeat(turn: Turn): void {
       receipt: regular(state.lanes.receipt, turn.now),
       end: regular(state.lanes.end, turn.now),
     },
+    ci: { ...state.ci, pace: regular(state.ci.pace, turn.now) },
     refusals: paced(state.refusals, (pace) => regular(pace, turn.now)),
   });
 }
@@ -340,7 +348,7 @@ function take(turn: Turn, event: SessionEvent): void {
       liveUnreadable(turn, event);
       return;
     case "answer":
-      answer(turn, event.call, event.answer);
+      if (!hearLookup(turn, event.call, event.answer)) answer(turn, event.call, event.answer);
       return;
     case "malformed":
       malformed(turn, event.call);

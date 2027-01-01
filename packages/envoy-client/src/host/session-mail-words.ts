@@ -1,9 +1,9 @@
 import type { SessionMailPageGap, SessionTopicGap } from "@legion/contracts/envoy-native";
 import { inboundTimestamp as at } from "../delivery";
-import type { RoleName, RoleNotice } from "../native/host";
+import type { CiWithoutText, RoleName, RoleNotice } from "../native/host";
 import type { SessionMailNotice } from "../native/session-state";
 import type { MissingSince, ReplacedAnswer } from "./records-native";
-import type { CiWithoutText, SessionItem, SessionNews, SessionWord } from "./session-mail";
+import type { SessionItem, SessionNews, SessionWord } from "./session-mail";
 
 export const RECORD_LOST =
   "This session's record of the messages that it handled was lost. A message can come again, and then says so. Commands from before do not run.";
