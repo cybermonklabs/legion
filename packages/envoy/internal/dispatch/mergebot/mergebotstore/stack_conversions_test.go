@@ -1,7 +1,9 @@
 package mergebotstore_test
 
 import (
+	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -73,7 +75,7 @@ func TestStackConversionsAnswersTheRecordedChainsOfABottomLayerInTheirOrder(t *t
 			continue
 		}
 		if !reflect.DeepEqual(got, read.want) {
-			t.Errorf("the stacks of %s in %s are %v, want %v", read.name, read.repo, got, read.want)
+			t.Errorf("the stacks of %s in %s are %s, want %s", read.name, read.repo, chainsText(got), chainsText(read.want))
 		}
 	}
 
@@ -84,11 +86,23 @@ func TestStackConversionsAnswersTheRecordedChainsOfABottomLayerInTheirOrder(t *t
 		t.Errorf("after a repeat record the table holds %d rows, want 5", n)
 	}
 	if got, want := conversions("acme/widgets", layer(1, "a")), [][]mergebot.Member{tall, short}; !reflect.DeepEqual(got, want) {
-		t.Errorf("after a repeat record the stacks of 1@a are %v, want %v", got, want)
+		t.Errorf("after a repeat record the stacks of 1@a are %s, want %s", chainsText(got), chainsText(want))
 	}
 	var stored []string
 	if err := pool.QueryRow(ctx, `select array_agg(distinct repo order by repo) from merge_bot_stack_conversions`).Scan(&stored); err != nil ||
 		!reflect.DeepEqual(stored, []string{"acme/gadgets", "acme/widgets"}) {
 		t.Errorf("the stored repositories are %q, %v; want them in lower case", stored, err)
 	}
+}
+
+func chainsText(chains [][]mergebot.Member) string {
+	texts := make([]string, len(chains))
+	for i, chain := range chains {
+		layers := make([]string, len(chain))
+		for j, m := range chain {
+			layers[j] = fmt.Sprintf("%d@%s", m.Number, m.Head)
+		}
+		texts[i] = "[" + strings.Join(layers, " ") + "]"
+	}
+	return "[" + strings.Join(texts, " ") + "]"
 }
