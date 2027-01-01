@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -694,6 +695,36 @@ func TestAWarmUpWithoutAnEndFileWaitsForEachTimeInIt(t *testing.T) {
 		}
 		if g.waitBefore(context.Background(), g.start.Add(time.Second)) {
 			t.Error("the warm-up's end is inside it")
+		}
+	})
+}
+
+func TestMetaGivesTheLoadsStartOnceTheListsAreMade(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var logged bytes.Buffer
+		lg := log.New(&logged, "", 0)
+		cfg := runConfig{out: t.TempDir(), warmup: 30 * time.Minute, duration: time.Hour, endFilePoll: time.Second,
+			warmupEndFile: filepath.Join(t.TempDir(), "warm"), mixReplay: &mixSetup{}}
+		st := &step{cfg: cfg, lg: lg}
+		var meta metaFile
+		launched := time.Now()
+		writeJSONFile(filepath.Join(cfg.out, "meta.json"), meta, metaMode, lg)
+		time.Sleep(25 * time.Minute)
+		if m := readMetaFile(cfg.out); m == nil || !m.Start.IsZero() || m.ListsS != nil {
+			t.Fatalf("meta.json while the lists are made is %+v, want a zero start and no lists_s", m)
+		}
+		began := time.Now()
+		st.beginLoad(&meta, launched)
+		m := readMetaFile(cfg.out)
+		if m == nil || !m.Start.Equal(began) || !m.WindowStart.IsZero() || m.ListsS == nil || *m.ListsS != 1500 {
+			t.Fatalf("meta.json as the load begins is %+v, want its start %s, its lists_s 1500 and no window yet", m, began)
+		}
+		if !strings.Contains(logged.String(), " 1500 s ") {
+			t.Errorf("the log gives no time of the lists: %q", logged.String())
+		}
+		run := runIdentity(cfg.out, *m, summary{}, began, began.Add(time.Hour))
+		if md := renderReportMarkdown(report{Run: run}); run.ListsS == nil || *run.ListsS != 1500 || !strings.Contains(md, "began 1500 s after") {
+			t.Errorf("the report's run gives lists_s %v and REPORT.md reads:\n%s", shown(run.ListsS), md)
 		}
 	})
 }

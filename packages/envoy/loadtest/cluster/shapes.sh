@@ -1422,7 +1422,7 @@ shape_prewarm() {
     if [ -n "$PREWARM_REQUESTED_AT" ]; then
       shape_prewarm_report "$id"
     else
-      note "shape: the prewarm step $id ended at its yield or fix-room file before its restart, so it has no prewarm report"
+      note "shape: the prewarm step $id had no restart, since its yield or fix-room file came first or its replay had no load or no window for it, so it has no prewarm report"
     fi
     isolated run_files_save "prewarm-$id"
     prewarm_cut_record "$id"

@@ -1233,6 +1233,7 @@ func runIdentity(step string, meta metaFile, sum summary, ws, we time.Time) repo
 		RunID:           meta.Step,
 		HarnessCommit:   meta.HarnessCommit,
 		HarnessImageRef: meta.HarnessImageRef,
+		ListsS:          meta.ListsS,
 		FamiliesVersion: familiesVersion,
 		Window:          reportWindow{From: ws, To: we},
 	}

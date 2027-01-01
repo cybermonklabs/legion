@@ -1298,3 +1298,66 @@ func TestTheRowsThatAJSONColumnNamesAreFoundInAFixedNumberOfPasses(t *testing.T)
 		t.Errorf("the copy holds %s open approval requests, want 801", requested)
 	}
 }
+
+var mixRecordedChecksByResult = `select r.issue_key, '', '', jsonb_agg(jsonb_build_object('check', r.check_block_id, 'issue', a.issue_key, 'document', a.slug,
+		'commit', r.commit_sha, 'negative_control', r.negative_control, 'verdict', r.verdict, 'failed', r.failed, 'skipped', r.skipped,
+		'excluded', r.excluded) order by r.created_at, r.id)::text
+	from public.check_results r join public.artifacts a on a.id = r.check_artifact_id
+	where r.session <> '' and ` + mixVerificationDocument + ` and ` + mixLiveDocument + ` and ` + mixSharedTokenResult + `
+		and (a.issue_key = r.issue_key or a.issue_key in (with recursive above(key) as (
+			select parent_key from public.issues where key = r.issue_key union select i.parent_key from above join public.issues i on i.key = above.key) select key from above))
+		and exists (select 1 from public.document_blocks d where d.artifact_id = a.id and d.block_id = r.check_block_id and d.type = 'check')
+		and not exists (select 1 from public.issues i where i.key in (r.issue_key, r.check_issue_key) and i.closed_at is not null)
+	group by r.issue_key`
+
+func TestTheRecordedChecksAreTheSameJudgedOnceForADocumentAsForEachResult(t *testing.T) {
+	t.Parallel()
+	c := writeTargetCopy(t)
+	writer := map[string]any{"kind": "session", "id": "ses-writer"}
+	editTestOK(t, c.handler, http.MethodPost, "/api/v1/projects", "alice", map[string]any{"key": "PR", "name": "Private"})
+	for _, project := range []string{"ED", "ED", "PR"} {
+		editTestOK(t, c.handler, http.MethodPost, "/api/v1/issues", "alice", map[string]any{"project": project, "title": "Hold the line", "spec": "# Spec\n\nThe service reads the queue.\n"})
+	}
+	editTestOK(t, c.handler, http.MethodPatch, "/api/v1/issues/ED-4", "alice", map[string]any{"parent": "ED-1"})
+	twoChecks := resultCheckDocument + "\n" + strings.ReplaceAll(resultCheckDocument, "#c1", "#c2")
+	for _, key := range []string{"ED-1", "ED-2", "ED-3", "ED-4", "ED-5", "PR-1"} {
+		editTestOK(t, c.handler, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", "", map[string]any{"name": "verification.md", "content": twoChecks, "actor": writer})
+	}
+	editTestOK(t, c.handler, http.MethodPost, "/api/v1/issues/ED-1/artifacts", "", map[string]any{"name": "notes.md", "content": resultCheckDocument, "actor": writer})
+	for i, r := range []struct{ issue, checkIssue, owner, name, block, verdict, session string }{
+		{"ED-1", "ED-1", "ED-1", "verification.md", "c1", "fail", "ses-a"},
+		{"ED-4", "ED-4", "ED-4", "verification.md", "c1", "pass", "ses-a"},
+		{"ED-1", "ED-1", "ED-1", "verification.md", "c2", "pass", "ses-a"},
+		{"ED-1", "ED-1", "ED-1", "verification.md", "c1", "pass", "ses-b"},
+		{"ED-4", "ED-1", "ED-1", "verification.md", "c1", "pass", "ses-a"},
+		{"ED-4", "ED-4", "ED-1", "verification.md", "c2", "pass", "ses-b"},
+		{"ED-1", "ED-1", "ED-1", "verification.md", "c1", "fail", ""},
+		{"ED-1", "ED-1", "ED-1", "verification.md", "gone", "fail", "ses-a"},
+		{"ED-1", "ED-1", "ED-1", "notes.md", "c1", "fail", "ses-a"},
+		{"ED-1", "ED-5", "ED-1", "verification.md", "c1", "fail", "ses-a"},
+		{"ED-1", "PR-1", "ED-1", "verification.md", "c1", "fail", "ses-a"},
+		{"ED-1", "ED-2", "ED-2", "verification.md", "c1", "fail", "ses-a"},
+		{"ED-3", "ED-3", "ED-3", "verification.md", "c1", "fail", "ses-a"},
+		{"ED-5", "ED-5", "ED-5", "verification.md", "c1", "fail", "ses-a"},
+		{"PR-1", "PR-1", "PR-1", "verification.md", "c1", "fail", "ses-a"},
+	} {
+		c.exec(t, `insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256, role, commit_sha, verdict, session, actor, created_at)
+			values ($1, $2, $3::uuid, $4, 1, 'sha', 'tester', lpad($5, 40, '0'), $6, $7, '{"kind":"session","id":"ses-writer"}', now() + make_interval(secs => $5::integer))`,
+			r.issue, r.checkIssue, c.document(t, r.owner, r.name), r.block, fmt.Sprint(i+1), r.verdict, r.session)
+	}
+	c.exec(t, `insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count) values ($1::uuid, now(), '{"kind":"user","id":"alice"}', 1)`, c.document(t, "ED-3", "verification.md"))
+	c.exec(t, `update issues set status = 'done', closed_at = now() where key = 'ED-5'`)
+	c.exec(t, `update projects set visibility = 'private', owner = 'alice' where key = 'PR'`)
+	rows := func(list string) string {
+		return c.value(t, `select coalesce(string_agg(l.key || ' ' || l.checks, E'\n' order by l.key), '') from (`+list+`) l(key, person, session, checks)`)
+	}
+	got, byResult := rows(mixRecordedChecks), rows(mixRecordedChecksByResult)
+	if got != byResult {
+		t.Errorf("the list judged once for each document:\n%s\nthe list judged for each result:\n%s", got, byResult)
+	}
+	named := c.value(t, `select string_agg(l.key || ' ' || (r->>'issue') || '#' || (r->>'check') || ' ' || ltrim(r->>'commit', '0') || ' ' || (r->>'verdict'), ', ' order by l.key, n)
+		from (`+mixRecordedChecks+`) l(key, person, session, checks), jsonb_array_elements(l.checks::jsonb) with ordinality e(r, n)`)
+	if want := "ED-1 ED-1#c1 1 fail, ED-1 ED-1#c2 3 pass, ED-1 ED-1#c1 4 pass, ED-4 ED-4#c1 2 pass, ED-4 ED-1#c1 5 pass, ED-4 ED-1#c2 6 pass"; named != want {
+		t.Errorf("the recorded checks are %s, want %s", named, want)
+	}
+}
