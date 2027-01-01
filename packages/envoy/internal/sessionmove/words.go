@@ -152,7 +152,11 @@ func notKnown(sessionID, path, record string, why *Reason, fault Reason) Result 
 	if why != nil && why.Code != fault.Code {
 		reasons = why.line() + reasons
 	}
-	return Result{ExitOpen, fmt.Sprintf("not known: the record of %s %s, so a move can be open.\n%s  %s Run the same command again: it says whether a move is open.\n", sessionID, record, reasons, sideWords(path))}
+	next := " Run the same command again: it says whether a move is open."
+	if fault == laterRecord {
+		next = ""
+	}
+	return Result{ExitOpen, fmt.Sprintf("not known: the record of %s %s, so a move can be open.\n%s  %s%s\n", sessionID, record, reasons, sideWords(path), next)}
 }
 
 func handedOver(record native.Transfer, left []behind) Result {

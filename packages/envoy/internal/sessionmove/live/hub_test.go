@@ -150,8 +150,35 @@ func TestTheRecordsAtTheHub(t *testing.T) {
 	t.Run("are not the login's to write", func(t *testing.T) {
 		t.Parallel()
 		s := livetest.Start(t, "$KV."+native.TransfersBucket+".>")
-		refused(t, open(t, s.URL).Records(), 0, sessionmove.ErrDenied)
+		records := open(t, s.URL).Records()
+		refused(t, records, 0, sessionmove.ErrDenied)
+		if err := records.Writable(testwait.Context(t), moved); !errors.Is(err, sessionmove.ErrDenied) {
+			t.Errorf("the question for the right to write gave %v", err)
+		}
 	})
+}
+
+func TestTheQuestionForTheRightToWriteStoresNothing(t *testing.T) {
+	t.Parallel()
+	for name, s := range map[string]*livetest.Hub{"one server": livetest.Start(t, ""), "three servers": livetest.StartThree(t)} {
+		records := open(t, s.URL).Records()
+		asks := func(when string) {
+			t.Helper()
+			if err := records.Writable(testwait.Context(t), moved); err != nil {
+				t.Errorf("%s, %s a record: %v", name, when, err)
+			}
+		}
+		asks("without")
+		s.Put(t, native.TransfersBucket, []byte("a record"))
+		asks("with")
+		info, err := s.JS.StreamInfo("KV_" + native.TransfersBucket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.State.LastSeq != 1 {
+			t.Errorf("%s: the bucket's last number is %d, want 1", name, info.State.LastSeq)
+		}
+	}
 }
 
 func TestALoginThatMayNotHearItsAnswersIsDenied(t *testing.T) {
@@ -226,6 +253,10 @@ func TestTheOldSideAtTheHub(t *testing.T) {
 			owesNothing(t, s)
 			s.PutInPieces(t, bus.KnownSessionBucket, session.KnownSession{SessionID: moved, LastSeen: time.Now().UnixMilli(), Topics: long})
 		}},
+		{name: "it owes nothing, and mail comes after the last messages on its topics were read", want: place(3, native.StartSourceLogEnd), set: func(t *testing.T, s *livetest.Hub) {
+			owesNothing(t, s)
+			s.Seen(t, time.Hour)
+		}, url: func(t *testing.T, s *livetest.Hub) string { return mailsBeforeTheReadOfTheLastVisit(t, s) }},
 		{name: "its server has not got the last message yet", want: place(1, native.StartSourceServer), set: func(t *testing.T, s *livetest.Hub) {
 			owesNothing(t, s)
 			s.Mail(t, topic)
@@ -247,6 +278,23 @@ func TestTheOldSideAtTheHub(t *testing.T) {
 			s.Mail(t, slices.Repeat([]string{other}, 7)...)
 			s.Note(t, bus.SessionResumeRecord{Floor: 7, StreamID: "log-one", Since: time.Now().Add(-time.Minute)})
 		}},
+		{name: "the listener's note of a message that has left the log", want: place(7, native.StartSourceNote), set: func(t *testing.T, s *livetest.Hub) {
+			s.Mail(t, slices.Repeat([]string{other}, 7)...)
+			s.Note(t, bus.SessionResumeRecord{Floor: 7, StreamID: "log-one", Since: time.Now().Add(-time.Minute)})
+			if err := s.JS.DeleteMsg(bus.Stream, 7); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "the listener's note of a message with a broken header", want: place(1, native.StartSourceNote), set: func(t *testing.T, s *livetest.Hub) {
+			mailWithABrokenHeader(t, s, other)
+			s.Note(t, bus.SessionResumeRecord{Floor: 1, StreamID: "log-one", Since: time.Now().Add(-time.Minute)})
+		}},
+		{name: "it owes nothing, and its last message has a broken header", want: place(3, native.StartSourceLogEnd), set: func(t *testing.T, s *livetest.Hub) {
+			mailWithABrokenHeader(t, s, topic)
+			s.Consumer(t, livetest.FixedName(t), 1, 1)
+			s.Mail(t, other, other)
+			s.Seen(t, time.Hour)
+		}},
 		{name: "a note that is too old", want: lost(native.FloorUnknownExpired), set: func(t *testing.T, s *livetest.Hub) {
 			s.Note(t, bus.SessionResumeRecord{Floor: 7, StreamID: "log-one", Since: time.Now().Add(-contracts.DeliveryDuplicateWindow)})
 		}},
@@ -254,6 +302,12 @@ func TestTheOldSideAtTheHub(t *testing.T) {
 			s.Note(t, bus.SessionResumeRecord{Floor: 7, StreamID: "log-zero"})
 		}},
 		{name: "neither consumer nor note", want: lost(native.FloorUnknownConsumerMissing), set: func(t *testing.T, s *livetest.Hub) { s.Mail(t, other) }},
+		{name: "neither consumer nor note, and the log begins later", want: sessionmove.OldState{Log: "log-one", First: 3, Lost: native.FloorUnknownConsumerMissing, Topics: []string{topic}}, set: func(t *testing.T, s *livetest.Hub) {
+			s.Mail(t, other, other, other)
+			if err := s.JS.PurgeStream(bus.Stream, &nats.StreamPurgeRequest{Sequence: 3}); err != nil {
+				t.Fatal(err)
+			}
+		}},
 		{name: "a list in pieces", want: sessionmove.OldState{Log: "log-one", First: 1, Lost: native.FloorUnknownConsumerMissing, Topics: long}, set: func(t *testing.T, s *livetest.Hub) {
 			s.Mail(t, other)
 			s.PutInPieces(t, bus.InterestBucket, list(long...))
@@ -314,6 +368,15 @@ func pastTheEnd(t *testing.T, s *livetest.Hub) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func mailsBeforeTheReadOfTheLastVisit(t *testing.T, s *livetest.Hub) string {
+	t.Helper()
+	var once sync.Once
+	return testnats.StartPublishRewriteRelayOn(t, s.URL, "$JS.API.STREAM.MSG.GET.KV_"+bus.KnownSessionBucket, func(data []byte) (_ []byte, err error) {
+		once.Do(func() { _, err = s.JS.Publish(topic, []byte(livetest.Words)) })
+		return data, err
+	}).URL()
 }
 
 func confirmsOneMore(t *testing.T, s *livetest.Hub) string {
@@ -445,6 +508,119 @@ func TestAChangeOfTheConsumerIsNoPlaceAndNoEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	gone(true, "after its delete")
+}
+
+func TestTheCommandNamesWhyTheListenerKeepsTheConsumer(t *testing.T) {
+	t.Parallel()
+	fresh := livetest.FixedName(t) + "-2"
+	own := nats.ConsumerConfig{Durable: fresh, FilterSubjects: []string{topic}, AckPolicy: nats.AckExplicitPolicy, DeliverPolicy: nats.DeliverByStartSequencePolicy, OptStartSeq: 3, Metadata: consumernames.SessionNaming().Metadata(moved)}
+	with := func(change func(*nats.ConsumerConfig)) *nats.ConsumerConfig {
+		config := own
+		change(&config)
+		return &config
+	}
+	creates := consumernames.Record{Key: moved, Start: 3, Op: &consumernames.Op{Kind: consumernames.OpCreate, Candidate: fresh, CreateWithin: 5 * time.Second, ReservedAt: time.Now()}}
+	for _, tc := range []struct {
+		name   string
+		record consumernames.Record
+		stands *nats.ConsumerConfig
+		says   string
+	}{
+		{"it belongs to no session", consumernames.Record{Key: moved, Current: fresh}, with(func(c *nats.ConsumerConfig) { c.Metadata = nil }), "carries envoy."},
+		{"the open create asked for another start", creates, with(func(c *nats.ConsumerConfig) { c.DeliverPolicy, c.OptStartSeq = nats.DeliverAllPolicy, 0 }), "its deliver policy is all, not by start sequence"},
+		{"the listener creates none such", creates, with(func(c *nats.ConsumerConfig) { c.MemoryStorage = true }), "has mem_storage true, not none"},
+		{"it is the session's", consumernames.Record{Key: moved, Current: fresh}, &own, ""},
+		{"it is the open create's", creates, &own, ""},
+		{"the open create has made nothing", creates, nil, ""},
+	} {
+		s := livetest.Start(t, "")
+		s.Put(t, consumernames.SessionBucket, tc.record)
+		if tc.stands != nil {
+			if _, err := s.JS.AddConsumer(bus.Stream, tc.stands); err != nil {
+				t.Fatal(err)
+			}
+		}
+		gone, err := open(t, s.URL).OldSide().Gone(testwait.Context(t), moved)
+		if gone || (err == nil) != (tc.says == "") || err != nil && !strings.Contains(err.Error(), tc.says) {
+			t.Errorf("%s: gone %t and %v, want %q", tc.name, gone, err, tc.says)
+		}
+	}
+}
+
+func TestANameThatNobodyCanReadIsNoAnswer(t *testing.T) {
+	t.Parallel()
+	for what, hide := range map[string]func(t *testing.T, s *livetest.Hub) (url string){
+		"the server lists the record and does not return it": func(t *testing.T, s *livetest.Hub) string {
+			return returnsNone(t, s.URL, "KV_"+consumernames.SessionBucket, func(storedRequest) bool { return true })
+		},
+		"somebody deleted the record": func(t *testing.T, s *livetest.Hub) string {
+			if err := s.Bucket(t, consumernames.SessionBucket).Delete(moved); err != nil {
+				t.Fatal(err)
+			}
+			return s.URL
+		},
+	} {
+		t.Run(what, func(t *testing.T) {
+			t.Parallel()
+			s := livetest.Start(t, "", "_INBOX.>")
+			s.Mail(t, topic, topic)
+			fresh := livetest.FixedName(t) + "-2"
+			s.Put(t, consumernames.SessionBucket, consumernames.Record{Key: moved, Current: fresh})
+			s.Consumer(t, fresh, 1, 1)
+			old := open(t, hide(t, s)).OldSide()
+			state, err := old.Look(testwait.Context(t), moved)
+			if err != nil || state.PlaceErr == nil {
+				t.Errorf("the look gave %q and %v, and the consumer %s stands", placeText(state), err, fresh)
+			}
+			if gone, err := old.Gone(testwait.Context(t), moved); gone || err == nil {
+				t.Errorf("the consumer %s stands, and the command reads gone %t and %v", fresh, gone, err)
+			}
+		})
+	}
+}
+
+func TestAPlaceWhoseMessageIsListedAndNotReturnedIsNotJudged(t *testing.T) {
+	t.Parallel()
+	s := livetest.Start(t, "", "_INBOX.>")
+	s.Mail(t, slices.Repeat([]string{other}, 7)...)
+	s.Note(t, bus.SessionResumeRecord{Floor: 7, StreamID: "log-one", Since: time.Now().Add(-time.Minute)})
+	url := returnsNone(t, s.URL, bus.Stream, func(asked storedRequest) bool { return asked.Seq == 7 && asked.Next == "" })
+	if state, err := open(t, url).OldSide().Look(testwait.Context(t), moved); err != nil || state.PlaceErr == nil {
+		t.Errorf("the look gave %q and %v, and nobody can tell when message 7 was stored", placeText(state), err)
+	}
+}
+
+func mailWithABrokenHeader(t *testing.T, s *livetest.Hub, subject string) {
+	t.Helper()
+	before, err := s.JS.StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testnats.PublishHeaderBlock(t, s.URL, "", subject, []byte("NATS/1.0\r\nName value\r\n\r\n"), []byte(livetest.Words))
+	testwait.Until(t, "the message with the broken header to be stored", func() (uint64, bool) {
+		now, err := s.JS.StreamInfo(bus.Stream)
+		return before.State.LastSeq, err == nil && now.State.LastSeq > before.State.LastSeq
+	})
+}
+
+type storedRequest struct {
+	Seq   uint64     `json:"seq"`
+	Last  string     `json:"last_by_subj"`
+	Next  string     `json:"next_by_subj"`
+	Since *time.Time `json:"start_time"`
+}
+
+func returnsNone(t *testing.T, target, stream string, of func(storedRequest) bool) (url string) {
+	t.Helper()
+	return testnats.ChangeAnswersOn(t, target, "$JS.API.STREAM.MSG.GET."+stream, func(request []byte, answer map[string]any) error {
+		var asked storedRequest
+		if err := json.Unmarshal(request, &asked); err != nil || !of(asked) {
+			return err
+		}
+		delete(answer, "message")
+		answer["error"] = map[string]any{"code": 404, "err_code": jetstream.JSErrCodeMessageNotFound, "description": "no message found"}
+		return nil
+	})
 }
 
 func TestWhatTheLoginMayNotReadIsNoAnswer(t *testing.T) {
