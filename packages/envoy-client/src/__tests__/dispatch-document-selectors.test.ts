@@ -142,7 +142,7 @@ for (const owner of ["DSP-1", "DSP"]) {
               const ownerRoute = owner.includes("-") ? `issues/${owner}` : `artifacts/${id}`;
               const suffix = entry === "anchor" ? "asks" : "comments";
               expect(subject.writes).toEqual([
-                { path: `/api/v1/${ownerRoute}/${suffix}`, document: id },
+                { path: `/api/v2/${ownerRoute}/${suffix}`, document: id },
               ]);
             } else {
               const expected = state === "alias" && entry !== "artifact" ? alias : id;
@@ -168,7 +168,7 @@ test.each([
   ],
   [
     "blocks",
-    `/api/v1/artifacts/${id}/blocks`,
+    `/api/v2/artifacts/${id}?include=blocks`,
     (client: DispatchClient) => client.artifactBlocks(id),
   ],
   [
@@ -326,7 +326,7 @@ test.each([
         (error: Error) => error.message
       );
       expect(matching.writes, result).toEqual([
-        { path: `/api/v1/artifacts/${id}/comments`, document: undefined },
+        { path: `/api/v2/artifacts/${id}/comments`, document: undefined },
       ]);
       expect(matching.replies).toEqual([expect.objectContaining({ [sentField]: third })]);
       if (target === named || state === "retired") {

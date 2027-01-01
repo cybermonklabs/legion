@@ -89,7 +89,12 @@ export function fixture(
     const notFound = () => json({ code: "ARTIFACT_NOT_FOUND", error: "Not found." }, 404);
     const deleted = (row: Row) =>
       json({ code: "ARTIFACT_DELETED", error: `${row.name} is marked deleted.` }, 410);
-    if (req.method === "POST" || req.method === "DELETE" || req.method === "PATCH") {
+    if (
+      req.method === "POST" ||
+      req.method === "DELETE" ||
+      req.method === "PATCH" ||
+      req.method === "PUT"
+    ) {
       const body = req.method === "DELETE" ? undefined : await req.json();
       writes.push({ path, document: body?.anchor?.artifact });
       if (body?.anchor !== undefined) anchors.push(body.anchor);
@@ -104,7 +109,7 @@ export function fixture(
       if (path === `/api/v1/comments/${third}/resolve`) {
         return json({ ...commentBody(), id: third, issue_key: null, artifact_id: itemParent });
       }
-      if (path === `/api/v1/asks/${third}/answer`) {
+      if (path === `/api/v2/asks/${third}/state`) {
         return json({
           ...askBody(),
           id: third,

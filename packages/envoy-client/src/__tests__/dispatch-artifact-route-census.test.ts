@@ -127,10 +127,31 @@ const allowances: Allowances = {
       ],
     },
   },
+  "envoy-client/src/dispatch-retired-commands.ts": {
+    reason:
+      "A retired command prints a fixed example dispatch_api call for its fixture issue in place of the removed command; it sends nothing.",
+    scopes: {
+      "RETIRED_COMMANDS.path": [
+        "POST /api/v1/issues/DSP-1/artifacts/premortem-md/premortem-convert",
+      ],
+    },
+  },
   [`${clientTests}ci-results.live.test.ts`]: {
     reason:
       "A job with a results-only token attempts the artifact upload to prove Dispatch refuses the write.",
     scopes: { routes: ["POST `/api/v1/projects/${project}/artifacts`"] },
+  },
+  [`${clientTests}comment-mention.live.test.ts`]: {
+    reason:
+      "The live test uploads a fixture project document and opens a comment thread on the returned document ID before it exercises mentions.",
+    scopes: {
+      "{ artifact }": [
+        'asPerson<UploadedDocument>("POST", `/api/v1/projects/${PROJECT}/artifacts`, { name: "C# notes.md", content: "# Notes\\n\\nKeep the cache small.\\n" })',
+      ],
+      "{ id: root }": [
+        'asPerson<{ id: string }>("POST", `/api/v1/artifacts/${artifact.id}/comments`, { body: "How small?\\n\\nAnd for how long?" })',
+      ],
+    },
   },
   [`${clientTests}design-gate-advice.live.test.ts`]: {
     reason:
@@ -163,6 +184,15 @@ const allowances: Allowances = {
       "{ result, refused }.beforeResolve": ["client.readRoute(path)"],
       "{ result, refused, served }.beforeResolve": ["client.readRoute(path)"],
       "<module>": ["client.readRoute(`/api/v1/artifacts/${raw}/text`)"],
+    },
+  },
+  [`${clientTests}meaning-check.live.test.ts`]: {
+    reason:
+      "The live test uploads a fixture project document so the meaning check can find the returned document ID.",
+    scopes: {
+      "{ artifact }": [
+        'asPerson<{ artifact: { id: string; slug: string } }>("POST", "/api/v1/projects/DOCS/artifacts", { name: "billing.md", content: "# Billing\\n\\nHow billing asks a bank again.\\n" })',
+      ],
     },
   },
   [`${clientTests}moved-approval-advice.live.test.ts`]: {
@@ -248,6 +278,25 @@ const allowances: Allowances = {
       ],
     },
   },
+  [`${scenario}captured-v2.ts`]: {
+    reason:
+      "The replay maps a declared v2 read template to the v1 routes it was captured under; the templates are switch keys, and the routes use the request's own parameters.",
+    scopes: {
+      v1Form: [
+        '"/artifacts/{id}/asks"',
+        'template.startsWith("/artifacts/")',
+        '"/artifacts/{id}/events"',
+        '"/artifacts/{id}"',
+        '"/artifacts/{id}/references"',
+        '"/artifacts/{id}/versions"',
+        '"/artifacts/{id}/versions/{number}"',
+        '"/issues/{key}/artifacts"',
+        '"/agents/{session_id}/artifacts"',
+        '"/projects/{key}/artifacts"',
+      ],
+      "v1Form.routes": ['v1At("/artifacts/{id}", params)', 'v1At("/artifacts/{id}", params)'],
+    },
+  },
   [`${scenario}catch-up-capture.ts`]: {
     reason: "The version route uses the exact artifact ID returned by the issue document resolver.",
     scopes: {
@@ -268,9 +317,9 @@ const allowances: Allowances = {
     reason:
       "The replay stand-in uses the request's validated UUID and confirms the owner before reading the version.",
     scopes: {
-      "planCheck.documentRoute": ["`/api/v1/artifacts/${encodeURIComponent(artifactId)}`"],
+      "planCheck.documentRoute": ["`/api/v2/artifacts/${encodeURIComponent(artifactId)}`"],
       "planCheck.document": ["dispatchRead(DISPATCH, documentRoute, DispatchDocument)"],
-      "planCheck.route": ["`${documentRoute}/versions/${request.version}?blocks=true`"],
+      "planCheck.route": ["`${documentRoute}/versions/${request.version}?include=blocks`"],
       "planCheck.version": ["dispatchRead(DISPATCH, route, DispatchVersion)"],
     },
   },
@@ -308,6 +357,44 @@ const allowances: Allowances = {
       ],
     },
   },
+  [`${scenario}dispatch-v2-reads.ts`]: {
+    reason:
+      "The replay answers a v2 read from captured v1 responses; the keys are declared route templates, and the routes use the request's own parameters or an ID from a captured answer.",
+    scopes: {
+      'V1_PAGE."/agents/{session_id}/artifacts"': ['"/agents/{session_id}/artifacts"'],
+      'V1_PAGE."/artifacts/{id}/events"': ['"/artifacts/{id}/events"'],
+      "documentBases.own": ['v1At("/artifacts/{id}", { id })'],
+      documentBases: [
+        '"/issues/{owner}/artifacts/{slug}"',
+        '"/agents/{owner}/artifacts/{slug}"',
+        '"/projects/{owner}/artifacts/{slug}"',
+      ],
+      "artifactRead.own": ['read.at("/artifacts/{id}")'],
+      "versionList.versions": ['read.at("/artifacts/{id}")'],
+      "askRow.document": ['v1At("/artifacts/{id}", { id: ask.artifact_id })'],
+      "artifactReferences.references": ['read.at("/artifacts/{id}/references")'],
+      'CONVERTED."/agents/{session_id}/artifacts"': ['"/agents/{session_id}/artifacts"'],
+      'CONVERTED."/artifacts/{id}"': ['"/artifacts/{id}"'],
+      'CONVERTED."/artifacts/{id}/asks"': ['"/artifacts/{id}/asks"'],
+      'CONVERTED."/artifacts/{id}/events"': ['"/artifacts/{id}/events"'],
+      'CONVERTED."/artifacts/{id}/references"': ['"/artifacts/{id}/references"'],
+      'CONVERTED."/artifacts/{id}/versions"': ['"/artifacts/{id}/versions"'],
+      'CONVERTED."/artifacts/{id}/versions/{number}"': ['"/artifacts/{id}/versions/{number}"'],
+      'CONVERTED."/issues/{key}/artifacts"': ['"/issues/{key}/artifacts"'],
+      'CONVERTED."/projects/{key}/artifacts"': ['"/projects/{key}/artifacts"'],
+    },
+  },
+  [`${scenario}dispatch-v2-writes.ts`]: {
+    reason:
+      "The replay keys map a declared v2 write route to the method of its v1 form; they send nothing.",
+    scopes: {
+      'V1_METHODS."POST /api/v2/artifacts/{id}/approval-requests"': [
+        '"POST /api/v2/artifacts/{id}/approval-requests"',
+      ],
+      'V1_METHODS."POST /api/v2/artifacts/{id}/edits"': ['"POST /api/v2/artifacts/{id}/edits"'],
+      'V1_METHODS."POST /api/v2/issues/{key}/artifacts"': ['"POST /api/v2/issues/{key}/artifacts"'],
+    },
+  },
   [`${scenario}gated-documents.ts`]: {
     reason: "Capture the owner's inventory at the cut without selecting any document by name.",
     scopes: { "documentsAt.lists.route": ['cliRoute(["api", "v1", "issues", key, "artifacts"])'] },
@@ -332,7 +419,7 @@ const allowances: Allowances = {
     reason: "The text read uses a document ID returned by Dispatch in the issue inventory.",
     scopes: {
       "captureScored.live": [
-        "agentGet(`/api/v1/artifacts/${encodeURIComponent(artifact.id)}/text?blocks=true`)",
+        "agentGet(`/api/v2/artifacts/${encodeURIComponent(artifact.id)}?include=text,blocks`)",
       ],
     },
   },
@@ -340,20 +427,23 @@ const allowances: Allowances = {
     reason: "The routes identify issue uploads and plan writes in the recorded proxy log.",
     scopes: {
       "planWrites.own": ["`/api/v1/issues/${evidence.planned}/artifacts`"],
-      "planWrites.plan": ["`/api/v1/artifacts/${evidence.planArtifact}`"],
-      planWrites: ["line.path.startsWith(`${own}/`)"],
+      "planWrites.plans": [
+        "`${own}/plan-md`",
+        "`${own}/plan.md`",
+        "`/api/v1/artifacts/${evidence.planArtifact}`",
+      ],
     },
   },
   [`${scenario}plan-version.ts`]: {
     reason:
       "The metadata and version keys use the replay plan ID from the registration or write record.",
     scopes: {
-      documentRoute: ["`/api/v1/artifacts/${encodeURIComponent(artifactId)}`"],
+      documentRoute: ["`/api/v2/artifacts/${encodeURIComponent(artifactId)}`"],
       "planVersion.document": ["dispatchRead(url, documentRoute(artifactId), DispatchDocument)"],
       "storedPlanVersion.document": [
         "dispatchRead(url, documentRoute(artifactId), DispatchDocument)",
       ],
-      "versionAsked.route": ["`${documentRoute(artifactId)}/versions/${asked}?blocks=true`"],
+      "versionAsked.route": ["`${documentRoute(artifactId)}/versions/${asked}?include=blocks`"],
       "versionAsked.cut": ["dispatchRead(url, route, DispatchVersion)"],
     },
   },
@@ -419,8 +509,8 @@ const allowances: Allowances = {
   [`${scenario}seed.ts`]: {
     reason: "The read uses the primary artifact ID returned by issue creation.",
     scopes: {
-      "specBlockAsks.blocks": [
-        "agentGet<ArtifactBlock[]>(`/api/v1/artifacts/${encodeURIComponent(spec)}/blocks`)",
+      "specBlockAsks.document": [
+        "agentGet<{ blocks: ArtifactBlock[] }>(`/api/v2/artifacts/${encodeURIComponent(spec)}?include=blocks`)",
       ],
     },
   },
@@ -449,14 +539,12 @@ function unappliedRoutes(
   catalogues: Catalogues = {}
 ): string[] {
   const key = (file: string, scope: string, site: string) => `${file} ${scope}: ${site}`;
-  const remaining = new Map<string, string>();
-  const duplicates: string[] = [];
+  const remaining = new Map<string, string[]>();
   for (const [file, { reason, scopes }] of Object.entries(allowed)) {
     for (const [scope, sites] of Object.entries(scopes)) {
       for (const site of sites) {
         const entry = key(file, scope, site);
-        if (remaining.has(entry)) duplicates.push(`Duplicate allowance: ${entry}`);
-        remaining.set(entry, reason);
+        remaining.set(entry, [...(remaining.get(entry) ?? []), reason]);
       }
     }
   }
@@ -469,14 +557,15 @@ function unappliedRoutes(
   for (const { file, line, scope, site, shape } of routeOccurrences(sources)) {
     if (shape !== undefined && catalogues[file]?.[scope]?.shape === shape) {
       unusedCatalogues.delete(`${file} ${scope}`);
-    } else if (!remaining.delete(key(file, scope, site))) {
+    } else if (remaining.get(key(file, scope, site))?.pop() === undefined) {
       unexpected.push(`${file}:${line} ${scope}: ${site}`);
     }
   }
   return [
-    ...duplicates,
     ...unexpected,
-    ...[...remaining].map(([site, reason]) => `Stale allowance: ${site} (${reason})`),
+    ...[...remaining].flatMap(([site, reasons]) =>
+      reasons.map((reason) => `Stale allowance: ${site} (${reason})`)
+    ),
     ...[...unusedCatalogues].map(([scope, reason]) => `Stale catalogue: ${scope} (${reason})`),
   ];
 }
@@ -683,6 +772,20 @@ test("rejects an allowance when the site disappears or is copied elsewhere", () 
   expect(unappliedRoutes([{ file, text: `${original}\n${original}` }], allowed)).toEqual([
     `${file}:2 original: send("/artifacts/{id}/text")`,
   ]);
+});
+
+test("an allowance listed twice covers two identical sites in its scope and no third", () => {
+  const file = controlFile;
+  const site = 'send("/artifacts/{id}/text")';
+  const allowed = { [file]: { reason: "control", scopes: { original: [site, site] } } };
+  const original = `function original() { ${site}; }`;
+  expect(unappliedRoutes([{ file, text: `${original}\n${original}` }], allowed)).toEqual([]);
+  expect(unappliedRoutes([{ file, text: original }], allowed)).toEqual([
+    `Stale allowance: ${file} original: ${site} (control)`,
+  ]);
+  expect(
+    unappliedRoutes([{ file, text: `${original}\n${original}\n${original}` }], allowed)
+  ).toEqual([`${file}:3 original: ${site}`]);
 });
 
 test.each([

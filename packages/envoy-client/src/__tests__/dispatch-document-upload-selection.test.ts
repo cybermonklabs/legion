@@ -51,6 +51,7 @@ function fixture(rows: readonly Row[], owner = ISSUE) {
     readonly precondition: unknown;
   }[] = [];
   const ownerPath = owner === PROJECT ? `/api/v1/projects/${owner}` : `/api/v1/issues/${owner}`;
+  const uploadPath = `${ownerPath.replace("/api/v1/", "/api/v2/")}/artifacts`;
   const owned = rows.filter((row) => (row.owner ?? owner) === owner);
   const ownerFlags = owner === PROJECT ? ["--project", PROJECT] : ["--issue", owner];
   const body = (row: Row) => ({
@@ -132,15 +133,15 @@ function fixture(rows: readonly Row[], owner = ISSUE) {
         });
       }
     }
-    if (request.method === "POST" && path === "/api/v1/markdown/round-trip") {
+    if (request.method === "POST" && path === "/api/v2/markdown-round-trips") {
       const { markdown } = (await request.json()) as { readonly markdown: string };
       return Response.json({ markdown });
     }
-    if (request.method === "POST" && path === "/api/v1/markdown/file-round-trip") {
+    if (request.method === "POST" && path === "/api/v2/markdown-file-round-trips") {
       const { file } = (await request.json()) as { readonly file: string };
       return Response.json({ markdown: Buffer.from(file, "base64").toString("utf8") });
     }
-    if (request.method === "POST" && path === `${ownerPath}/artifacts`) {
+    if (request.method === "POST" && path === uploadPath) {
       let rawName: string;
       let deleteCount: number | undefined;
       let precondition: unknown;

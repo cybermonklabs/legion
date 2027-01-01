@@ -61,8 +61,8 @@ describe("mixed selectors", () => {
     ]);
     const args = { question: "What is in the passage?", anchor: { artifact: id, quote } };
     await run(subject, "dispatch_ask", { ...args, project: "DSP", artifact: id });
-    expect(subject.writes).toEqual([{ path: `/api/v1/artifacts/${id}/asks`, document: id }]);
-    expect(subject.payloads).toEqual([`POST /api/v1/artifacts/${id}/asks`]);
+    expect(subject.writes).toEqual([{ path: `/api/v2/artifacts/${id}/asks`, document: id }]);
+    expect(subject.payloads).toEqual([`POST /api/v2/artifacts/${id}/asks`]);
     subject.payloads.length = 0;
     subject.writes.length = 0;
     const refusal = await run(subject, "dispatch_ask", { ...args, ref: ref("DSP", id) }).then(
@@ -144,7 +144,7 @@ describe("mixed selectors", () => {
       const correct = fixture(rows, undefined, alias);
       await run(correct, "dispatch_comment", { ...reply, [field]: link("DSP", "two") });
       expect(correct.writes).toEqual([
-        { path: `/api/v1/artifacts/${alias}/comments`, document: undefined },
+        { path: `/api/v2/artifacts/${alias}/comments`, document: undefined },
       ]);
       expect(correct.replies).toEqual([
         expect.objectContaining({ [sentField]: third, reply_to_block: "line-1" }),
@@ -156,7 +156,7 @@ describe("mixed selectors", () => {
         [field]: link("DSP", "two").split("#")[0],
       });
       expect(linkOnly.writes).toEqual([
-        { path: `/api/v1/artifacts/${alias}/comments`, document: undefined },
+        { path: `/api/v2/artifacts/${alias}/comments`, document: undefined },
       ]);
     }
   );
@@ -194,7 +194,7 @@ describe("mixed selectors", () => {
         () => undefined,
         (failure: Error) => failure.message
       );
-      expect(subject.writes).toEqual([{ path: "/api/v1/issues/DSP-1/asks", document: id }]);
+      expect(subject.writes).toEqual([{ path: "/api/v2/issues/DSP-1/asks", document: id }]);
       expect(subject.anchors).toEqual([{ artifact: id, ...passage }]);
       expect(result).toBeUndefined();
     }
@@ -225,7 +225,7 @@ describe("mixed selectors", () => {
       ref: document,
       question: "Can this proceed?",
     });
-    expect(subject.writes).toEqual([{ path: "/api/v1/issues/DSP-1/asks", document: undefined }]);
+    expect(subject.writes).toEqual([{ path: "/api/v2/issues/DSP-1/asks", document: undefined }]);
     expect(subject.questions).toEqual([expect.stringContaining(document)]);
     expect(subject.metadata).toEqual([]);
   });
@@ -278,7 +278,7 @@ describe("mixed selectors", () => {
       question: "What is in the passage?",
       anchor: { artifact: id, quote },
     });
-    expect(subject.writes).toEqual([{ path: "/api/v1/issues/DSP-1/asks", document: id }]);
+    expect(subject.writes).toEqual([{ path: "/api/v2/issues/DSP-1/asks", document: id }]);
     expect(subject.questions).toEqual([
       `What is in the passage?\n\nRef: ${ref("DSP-2", "elsewhere-md")}`,
     ]);
@@ -294,7 +294,7 @@ describe("mixed selectors", () => {
       anchor: { artifact: "Brief.md", quote },
       question: "What is in the passage?",
     });
-    expect(subject.writes).toEqual([{ path: `/api/v1/artifacts/${id}/asks`, document: id }]);
+    expect(subject.writes).toEqual([{ path: `/api/v2/artifacts/${id}/asks`, document: id }]);
     expect(
       subject.metadata.filter((request) => request.startsWith("/api/v2/projects/DSP/artifacts?"))
     ).toEqual([projectDocumentInventory("DSP", "Brief.md")]);
@@ -365,8 +365,8 @@ describe("mixed selectors", () => {
     await run(subject, "dispatch_artifact_delete", { issue: "DSP-1", artifact: id });
     await run(subject, "dispatch_artifact_restore", { issue: "DSP-1", artifact: id });
     expect(subject.writes.map(({ path }) => path)).toEqual([
-      `/api/v1/artifacts/${id}`,
-      `/api/v1/artifacts/${id}/restores`,
+      `/api/v2/artifacts/${id}`,
+      `/api/v2/artifacts/${id}/restores`,
     ]);
   });
 
@@ -425,7 +425,7 @@ describe("mixed selectors", () => {
       expect(text).toContain(id);
 
       await run(subject, "dispatch_artifact_restore", { project: "DSP", artifact: "deleted-md" });
-      expect(subject.writes).toEqual([{ path: `/api/v1/artifacts/${alias}/restores` }]);
+      expect(subject.writes).toEqual([{ path: `/api/v2/artifacts/${alias}/restores` }]);
     }
   );
 
@@ -616,7 +616,7 @@ describe("mixed selectors", () => {
     [
       "dispatch_answer",
       { ask: `${ref("DSP", id)}/ask/${third}`, edited_at: "null", text: "An answer." },
-      `/api/v1/asks/${third}/answer`,
+      `/api/v2/asks/${third}/state`,
     ],
   ] as const)(
     "%s still updates its retained item on a retired project document",
@@ -669,7 +669,7 @@ describe("mixed selectors", () => {
     ).resolves.toMatchObject({ text: expect.stringContaining(id) });
     expect(subject.payloads).toEqual([
       `/api/v1/artifacts/${id}/versions/1`,
-      `/api/v1/artifacts/${id}/reviews`,
+      `/api/v2/artifacts/${id}/reviews?limit=200&offset=0`,
     ]);
   });
 
