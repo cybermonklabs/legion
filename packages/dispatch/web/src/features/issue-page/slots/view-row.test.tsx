@@ -1,10 +1,15 @@
 import { expect, spyOn, test } from "bun:test";
+import type {
+  ArtifactBlock,
+  MyRepliesResponse,
+  MyReplyRow,
+  ReferenceTarget,
+} from "@legion/contracts";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, useLocation } from "react-router-dom";
-
 import { api } from "../../../api/client";
 import {
   artifactBlocksQuery,
@@ -12,12 +17,6 @@ import {
   issueResultsQuery,
   referenceTargetsQuery,
 } from "../../../api/queries";
-import type {
-  ArtifactBlock,
-  MyRepliesResponse,
-  MyReplyRow,
-  ReferenceTarget,
-} from "../../../api/types";
 import { dashboardRepliesQuery } from "../../dashboard/unread-replies";
 import { decision, KEY } from "../../decision-card/decision-fixture";
 import { DESKTOP_WIDTH, stubViewport } from "../../margin/margin-fixture";

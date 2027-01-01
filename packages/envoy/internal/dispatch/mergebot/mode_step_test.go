@@ -27,6 +27,9 @@ func (s *modeStepStore) RecordGroup(_ context.Context, g mergebot.Group) (bool, 
 func (s *modeStepStore) ExcludedHeads(context.Context, string, []mergebot.Member) (map[int][]string, error) {
 	return s.excluded, s.exclusionError
 }
+func (s *modeStepStore) LandedHeads(context.Context, string, []mergebot.Member) (map[int][]string, error) {
+	return nil, nil
+}
 func (s *modeStepStore) StagingEvidenceNumbers(context.Context, string) ([]int, error) {
 	return nil, nil
 }
