@@ -180,7 +180,7 @@ test("a check-in move that fails says so in More, where End goes to Retry and En
     http.patch(`/api/v2/issues/${issue.key}`, () => {
       sent += 1;
       return sent === 1
-        ? Response.json({ code: "INTERNAL", error: "The move was not saved." }, { status: 500 })
+        ? Response.json({ code: "ISSUE_CLOSED", error: "The issue is closed." }, { status: 409 })
         : Response.json(moved);
     }),
     http.get(`/api/v2/issues/${issue.key}`, () => Response.json(moved))
@@ -190,7 +190,7 @@ test("a check-in move that fails says so in More, where End goes to Retry and En
     await user.click(more);
     await user.click(await screen.findByRole("menuitem", { name: "Move it here" }));
     const menu = screen.getByRole("menu", { name: "More" });
-    expect(await within(menu).findByRole("alert")).toHaveTextContent("The move was not saved.");
+    expect(await within(menu).findByRole("alert")).toHaveTextContent("The issue is closed.");
     await user.keyboard("{End}");
     expect(within(menu).getByRole("menuitem", { name: "Retry" })).toHaveFocus();
     await user.keyboard("{Enter}");
