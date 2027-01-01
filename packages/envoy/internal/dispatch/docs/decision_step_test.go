@@ -29,9 +29,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const catchUpCommit = "1150115011501150115011501150115011501150"
+const decisionStepCommit = "1150115011501150115011501150115011501150"
 
-var catchUpAlice = model.Actor{Kind: "user", ID: "alice"}
+var decisionStepAlice = model.Actor{Kind: "user", ID: "alice"}
 
 func openIssueAsk(t *testing.T, database *store.Store, issue string, new asks.New) string {
 	t.Helper()
@@ -92,7 +92,7 @@ func asThePreviousBuild(t *testing.T, database *store.Store, issue string, write
 func answerAsThePreviousBuild(t *testing.T, database *store.Store, issue, ask, selected string) {
 	t.Helper()
 	asThePreviousBuild(t, database, issue, func(ctx context.Context, tx pgx.Tx) (model.Event, error) {
-		answer, err := json.Marshal(model.AskAnswer{User: catchUpAlice.ID, Selected: []string{selected}, At: time.Now().UTC()})
+		answer, err := json.Marshal(model.AskAnswer{User: decisionStepAlice.ID, Selected: []string{selected}, At: time.Now().UTC()})
 		if err != nil {
 			return model.Event{}, err
 		}
@@ -100,7 +100,7 @@ func answerAsThePreviousBuild(t *testing.T, database *store.Store, issue, ask, s
 			return model.Event{}, err
 		}
 		answered, err := asks.Scan(tx.QueryRow(ctx, `select `+asks.Columns+` from asks a where a.id = $1::uuid`, ask))
-		return model.Event{Type: "ask.answered", Actor: catchUpAlice, Payload: model.AskAnsweredEventPayload{
+		return model.Event{Type: "ask.answered", Actor: decisionStepAlice, Payload: model.AskAnsweredEventPayload{
 			AskEventPayload: model.NewAskEventPayload(answered.Wire(), model.ReferenceChanges{}, ""),
 		}}, err
 	})
@@ -167,7 +167,7 @@ func storeGatedProject(t *testing.T, database *store.Store, key string) {
 		t.Fatalf("store a list of gated steps holding decisions: %v", err)
 	}
 	if _, err := events.NewBroker().Append(ctx, tx, model.Event{
-		ProjectKey: &key, Type: "project.created", Actor: catchUpAlice, Payload: model.ProjectCreatedPayload{Project: model.Project{Key: key}},
+		ProjectKey: &key, Type: "project.created", Actor: decisionStepAlice, Payload: model.ProjectCreatedPayload{Project: model.Project{Key: key}},
 	}); err != nil {
 		t.Fatalf("append the project.created of %s: %v", key, err)
 	}
@@ -180,7 +180,7 @@ func TestTheDecisionsStepKeepsTickingAfterATickWithNoWork(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	probes := &tickProbes{}
-	step := NewDecisionStep(storetest.TracedStore(t, database, probes), catchUpCommit, nil)
+	step := NewDecisionStep(storetest.TracedStore(t, database, probes), decisionStepCommit, nil)
 	const interval = 20 * time.Millisecond
 	if BlockIndexReconcileInterval != 30*time.Second {
 		t.Fatalf("the production interval is %v, want 30s", BlockIndexReconcileInterval)
@@ -261,7 +261,7 @@ func TestATickGivesEachConnectionBackAsNew(t *testing.T) {
 				config.MaxConns, config.MinConns, config.MinIdleConns = 3, 0, 0
 			})
 			storetest.RequireSameConnections(t, ticking.Pool, func() {
-				if err := NewDecisionStep(ticking, catchUpCommit, nil).Tick(ctx); err != nil {
+				if err := NewDecisionStep(ticking, decisionStepCommit, nil).Tick(ctx); err != nil {
 					t.Fatal(err)
 				}
 			})
@@ -279,7 +279,7 @@ func TestATickEndsItsLocksHoldOnTheConnectionItGivesBack(t *testing.T) {
 	registry := metrics.New()
 	advisorystore.Instrument(registry)
 	storetest.RequireSameConnections(t, ticking.Pool, func() {
-		if err := NewDecisionStep(ticking, catchUpCommit, nil).Tick(t.Context()); err != nil {
+		if err := NewDecisionStep(ticking, decisionStepCommit, nil).Tick(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -294,7 +294,7 @@ func TestATickWithNothingOwedTakesNoLockAlsoBesideAnotherBuild(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	sent := &storetest.StatementRecorder{}
-	step := NewDecisionStep(storetest.TracedStore(t, database, sent), catchUpCommit, nil)
+	step := NewDecisionStep(storetest.TracedStore(t, database, sent), decisionStepCommit, nil)
 	lockTriesAfterATick := func(fleet string) int {
 		t.Helper()
 		if err := step.Tick(t.Context()); err != nil {
@@ -350,7 +350,7 @@ func TestABootWaitsForNoPassOfTheSecondPhase(t *testing.T) {
 	if _, err := holder.Exec(ctx, `select 1 from issues where key = 'DOC-1' for no key update`); err != nil {
 		t.Fatalf("take the issue's row: %v", err)
 	}
-	step := NewDecisionStep(issue.database, catchUpCommit, nil)
+	step := NewDecisionStep(issue.database, decisionStepCommit, nil)
 	step.UseDocuments(issue.service)
 	ticked := make(chan error, 1)
 	go func() { ticked <- step.Tick(ctx) }()
@@ -360,7 +360,7 @@ func TestABootWaitsForNoPassOfTheSecondPhase(t *testing.T) {
 		t.Fatalf("phase 1 owes a row %t (%v) once the release before wrote an ask, want one owed, so the boot takes the step's lock", owed, err)
 	}
 
-	booting := NewDecisionStep(issue.database, catchUpCommit, nil)
+	booting := NewDecisionStep(issue.database, decisionStepCommit, nil)
 	bootCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	started := time.Now()
@@ -402,7 +402,7 @@ func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
 		t.Fatalf("phase 1 owes a row %t (%v) on an empty database, want nothing owed", owed, err)
 	}
 	started := time.Now()
-	if err := NewDecisionStep(database, catchUpCommit, nil).Boot(testwait.Context(t)); err != nil {
+	if err := NewDecisionStep(database, decisionStepCommit, nil).Boot(testwait.Context(t)); err != nil {
 		t.Fatalf("a boot with nothing owed answered %v after %s while another session held the step's lock, want nil: it waits for no lock", err, time.Since(started))
 	}
 	t.Logf("the boot with nothing owed answered in %s while another session held the step's lock", time.Since(started))
@@ -418,7 +418,7 @@ func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
 	requireSessionTimeouts(t, traced.Pool, "a session of the step's pool", store.RoleStatementTimeout)
 	since := bounds.mark()
 	booted := make(chan error, 1)
-	go func() { booted <- NewDecisionStep(traced, catchUpCommit, nil).Boot(owedCtx) }()
+	go func() { booted <- NewDecisionStep(traced, decisionStepCommit, nil).Boot(owedCtx) }()
 	reading := testwait.ReadingContext(t)
 	var waiting int
 	var readErr error
@@ -521,7 +521,7 @@ func TestAFailedTakeOfTheDecisionStepsLockClosesItsSession(t *testing.T) {
 	if _, err := holder.Exec(ctx, `select pg_advisory_lock($1)`, advisorystore.DecisionStepKey); err != nil {
 		t.Fatalf("take the step's lock: %v", err)
 	}
-	step := NewDecisionStep(database, catchUpCommit, nil)
+	step := NewDecisionStep(database, decisionStepCommit, nil)
 	ended, cancel := context.WithCancel(ctx)
 	cancel()
 	for _, take := range []struct {
@@ -561,7 +561,7 @@ func TestAPassOfTheSecondPhaseStopsWhereAProcessOfAnotherBuildGoesLiveDuringIt(t
 	database := first.database
 	specBefore := specVersions(t, database, second.spec)
 	joining := &joiningBuild{t: t, database: database, issue: "DOC-1"}
-	step := NewDecisionStep(database, catchUpCommit, slog.New(joining))
+	step := NewDecisionStep(database, decisionStepCommit, slog.New(joining))
 	step.UseDocuments(first.service)
 
 	pass, err := step.RestoreAndConvert(ctx, "DOC", true, false)
@@ -610,7 +610,7 @@ func TestABootWritesNodesPastARowWhoseNodeStandsInAnotherProject(t *testing.T) {
 		if _, err := tx.Exec(ctx, `insert into projects (key, name, default_assignee) values ('ELSEWHERE', 'Elsewhere', 'alice')`); err != nil {
 			return err
 		}
-		moved := graphstore.ArtifactNode(issue+"/moved-md", "ELSEWHERE", "", catchUpAlice, at)
+		moved := graphstore.ArtifactNode(issue+"/moved-md", "ELSEWHERE", "", decisionStepAlice, at)
 		if err := graphstore.Write(ctx, tx, []graphstore.Node{moved}, nil); err != nil {
 			return err
 		}
@@ -627,7 +627,7 @@ func TestABootWritesNodesPastARowWhoseNodeStandsInAnotherProject(t *testing.T) {
 		t.Fatalf("seed the document whose node stands in another project: %v", err)
 	}
 	for boot := 1; boot <= 2; boot++ {
-		if err := NewDecisionStep(database, catchUpCommit, nil).Boot(ctx); err != nil {
+		if err := NewDecisionStep(database, decisionStepCommit, nil).Boot(ctx); err != nil {
 			t.Fatalf("boot %d answered %v, want nil: a row no run cures stops no boot", boot, err)
 		}
 		if !askNodeStands(t, database, ask) {

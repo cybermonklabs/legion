@@ -24,7 +24,7 @@ const previousCLISpec = "# Decided asks\n\nThe service ships behind a flag.\n\n"
 	":::ask{#third urgency=\"med\" multiple=\"false\"}\nShip the third part?\n\n- Ship: Now.\n- Hold: Later.\n:::\n\n" +
 	":::ask{#fourth urgency=\"med\" multiple=\"false\"}\nShip the fourth part?\n\n- Ship: Now.\n- Hold: Later.\n:::\n"
 
-const answeredBeforeTheCatchUpSpec = "# An answered ask\n\nThe service ships behind a flag.\n\n" +
+const answeredWhileHeldSpec = "# An answered ask\n\nThe service ships behind a flag.\n\n" +
 	":::ask{#ship urgency=\"med\" multiple=\"false\"}\nShip the service?\n\n- Ship: Now.\n- Hold: Later.\n:::\n"
 
 var eightAskAttributes = regexp.MustCompile(` (state|answered_by|answered_at|selected|answer|invalid|copied_from|copied_from_document)="`)
@@ -148,7 +148,7 @@ func TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneB
 	t.Logf("the previous build's CLI requested approval:\n%s\nthe spec's version %d:\n%s", requested, number, markdown)
 }
 
-func TestThePreviousReleasesCLIRequestsApprovalOverAnAskItAnsweredBeforeTheCatchUp(t *testing.T) {
+func TestThePreviousReleasesCLIRequestsApprovalOverAnAskItAnsweredWhileTheDecisionsStepIsHeld(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	builds := newTwoBuilds(t)
@@ -157,7 +157,7 @@ func TestThePreviousReleasesCLIRequestsApprovalOverAnAskItAnsweredBeforeTheCatch
 	statesAnswers := previousStatesAnswersOnAskNodes(t, ctx, builds)
 	t.Logf("the %s states a person's answer on the ask's node as it records it: %t", builds.previousName(), statesAnswers)
 	current := builds.startCurrent(t, map[string]string{"DISPATCH_TEST_HOLD_DECISIONS_STEP": "1"})
-	issue, spec, ship := answeredThroughThePrevious(t, builds, "PRW", "The window before the catch-up", "An answered ask")
+	issue, spec, ship := answeredThroughThePrevious(t, builds, "PRW", "An answer while the step is held", "An answered ask")
 
 	answeredVersion, answeredMarkdown := latestVersionOf(t, previous, spec)
 	answeredTree, err := pmdoc.ParseRendering(answeredMarkdown)
@@ -188,7 +188,7 @@ func TestThePreviousReleasesCLIRequestsApprovalOverAnAskItAnsweredBeforeTheCatch
 				ship, nodeAnsweredBy, nodeAnsweredAt, answeredBy, answered.Attrs.Block["answered_at"], answeredVersion)
 		}
 	} else if nodeState == asks.StateAnswered {
-		t.Fatalf("the node of ask %s holds the previous build's answer while this build's decisions step is held: the row does not reach the window before the catch-up", ship)
+		t.Fatalf("the node of ask %s holds the previous build's answer while this build's decisions step is held: the row proves nothing of an answer that the node lacks", ship)
 	}
 
 	home := t.TempDir()
@@ -245,7 +245,7 @@ func answeredThroughThePrevious(t *testing.T, builds *twoBuilds, prefix, project
 	previous := builds.previous()
 	project := uniqueProjectKey(t, prefix)
 	previous.createProject(t, project, projectName)
-	issue, spec = previous.createIssueIn(t, project, issueTitle, answeredBeforeTheCatchUpSpec)
+	issue, spec = previous.createIssueIn(t, project, issueTitle, answeredWhileHeldSpec)
 	ask = blockAskOf(t, previous, issue, "ship")
 	answerThrough(t, previous, ask, "Ship", "Ship it now.")
 	waitForSettlementOwed(t, builds.database, spec, false)

@@ -94,7 +94,7 @@ func TestTheStepAndACallerAreServedWhileMeaningGraphsBuild(t *testing.T) {
 				t.Fatal(err)
 			}
 			ticked, served := make(chan error, 1), make(chan error, 1)
-			go func() { ticked <- NewDecisionStep(process, catchUpCommit, nil).Tick(ctx) }()
+			go func() { ticked <- NewDecisionStep(process, decisionStepCommit, nil).Tick(ctx) }()
 			testwait.Until(t, "the step's statement to wait for the table of the nodes", func() (int, bool) {
 				waiting, err := storetest.LockWaiters(reading, nodes)
 				if err != nil {

@@ -17,7 +17,7 @@ import (
 func TestADecisionWorkCountDoesNotKeepZeroAcrossAnEffectiveSchemaChange(t *testing.T) {
 	issue := newRestoreIssue(t, "# Spec\n\n:::ask{#q-schema urgency=\"med\" multiple=\"false\"}\nWhich build writes the corpus?\n:::\n")
 	issue.answer(issue.spec, "q-schema", "The base release.")
-	step := NewDecisionStep(issue.database, catchUpCommit, nil)
+	step := NewDecisionStep(issue.database, decisionStepCommit, nil)
 	if err := step.recountOwed(context.Background(), false); err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func TestADecisionsDocumentIsNotRetiredFromANoEditJudgmentAnInstallOvertakes(t *
 				})
 				testcleanup.Add(t, func() { OnTransactionSchemaCheckForTest(nil) })
 			}
-			step := NewDecisionStep(issue.database, catchUpCommit, nil)
+			step := NewDecisionStep(issue.database, decisionStepCommit, nil)
 			step.UseDocuments(issue.service)
 			pass, err := step.RestoreAndConvert(context.Background(), "", true, false)
 			if err != nil || len(pass.Failed) != 0 || len(pass.Done) != 1 {

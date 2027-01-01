@@ -153,7 +153,7 @@ func TestTheBootWaitsForTheDecisionStepsLockPastTheRolesDefault(t *testing.T) {
 	}
 
 	booted := make(chan error, 1)
-	go func() { booted <- NewDecisionStep(short, catchUpCommit, nil).Boot(ctx) }()
+	go func() { booted <- NewDecisionStep(short, decisionStepCommit, nil).Boot(ctx) }()
 	if waiting := storetest.WaitForLockWaiters(t, holder, 1); waiting != 1 {
 		t.Fatalf("%d backends wait behind the session that holds the step's lock, want the boot's", waiting)
 	}

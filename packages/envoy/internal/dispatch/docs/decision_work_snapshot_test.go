@@ -32,7 +32,7 @@ func TestADecisionRestorePassReadsItsWorkOncePerServedSchema(t *testing.T) {
 	issue := newRestoreIssue(t, "# Spec\n\nPlain spec.\n")
 	other := issue.another(2, "# Spec\n\nAnother plain spec.\n")
 	reads := &restoreWorkReads{}
-	step := NewDecisionStep(storetest.TracedStore(t, issue.database, reads), catchUpCommit, nil)
+	step := NewDecisionStep(storetest.TracedStore(t, issue.database, reads), decisionStepCommit, nil)
 	step.UseDocuments(issue.service)
 	snapshot := decisionRestoreWork{service: step}
 	ctx := context.Background()

@@ -70,7 +70,7 @@ func TestARetiredDocumentsNodeStaysGoneThroughTheDecisionsStep(t *testing.T) {
 		}
 	}
 	requireStaysGone("before the tick")
-	if err := NewDecisionStep(database, catchUpCommit, nil).Tick(ctx); err != nil {
+	if err := NewDecisionStep(database, decisionStepCommit, nil).Tick(ctx); err != nil {
 		t.Fatalf("tick the decisions step: %v", err)
 	}
 	requireStaysGone("after the tick")
