@@ -74,6 +74,7 @@ go_test(
         "check_writes_test.go",
         "cold_passes_test.go",
         "conflict_test.go",
+        "decides_every_pull_request_test.go",
         "decisions_overlay_test.go",
         "decisions_test.go",
         "dispatch_journal_batch_test.go",
