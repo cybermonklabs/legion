@@ -1,6 +1,12 @@
 {
   "additionalProperties": false,
   "properties": {
+    "check_wait": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "named": {
       "items": {
         "type": "integer"
@@ -20,6 +26,7 @@
   "required": [
     "reason",
     "named",
+    "check_wait",
     "works"
   ],
   "type": "object"
