@@ -448,6 +448,97 @@ const issueSubscribers: Endpoint = getEndpoint("/api/v1/issues/{key}/subscribers
   return [];
 });
 
+const MAX_EVENT_PAGE = 200;
+const MAX_THREAD_PAGE = 100;
+const WHOLE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+
+function digitsQuery(ask: Ask, name: string): number | undefined {
+  const value = singleQuery(ask, name);
+  if (value === undefined) return undefined;
+  if (!/^[0-9]*$/u.test(value)) throw new UnmodelledQuery(`expected ${name} as digits`);
+  return value === "" ? 0 : Number(value);
+}
+
+const issueEvents: Endpoint = {
+  answer: (world, ask) => {
+    heldIssue(world, named(issueEvents, ask).key);
+    const position = `must be an integer from 0 to ${MAX_INTEGER_COLUMN}`;
+    if (ask.query.has("before") && singleQuery(ask, "before") === "") {
+      return refusal("INVALID_QUERY", `before ${position}`, 400);
+    }
+    for (const name of ["after", "before"]) {
+      if ((digitsQuery(ask, name) ?? 0) > MAX_INTEGER_COLUMN) {
+        return refusal("INVALID_QUERY", `${name} ${position}`, 400);
+      }
+    }
+    const order = singleQuery(ask, "order") ?? "";
+    if (!["", "asc", "desc"].includes(order)) {
+      if (order.trim() !== order) throw new UnmodelledQuery("expected order without spaces");
+      return refusal("INVALID_QUERY", "order must be asc or desc", 400);
+    }
+    const limit = singleQuery(ask, "limit") ?? "";
+    if (limit.startsWith("+")) throw new UnmodelledQuery("expected limit as digits");
+    const inRange =
+      /^[0-9]+$/u.test(limit) && Number(limit) >= 1 && Number(limit) <= MAX_EVENT_PAGE;
+    if (limit.trim() !== "" && !inRange) {
+      return refusal("INVALID_QUERY", `limit must be between 1 and ${MAX_EVENT_PAGE}`, 400);
+    }
+    if (ask.query.has("after") && (ask.query.has("before") || order === "desc")) {
+      return refusal("INVALID_QUERY", "after cannot be combined with before or order=desc", 400);
+    }
+    return answers([] satisfies Result<"/api/v1/issues/{key}/events", "get">);
+  },
+  method: "GET",
+  path: "/api/v1/issues/{key}/events",
+  queries: ["after", "before", "limit", "order"],
+};
+
+const issueMessages: Endpoint = getEndpoint(
+  "/api/v1/issues/{key}/messages",
+  (world, ask) => {
+    heldIssue(world, named(issueMessages, ask).key);
+    if (ask.query.size === 0) return [];
+    const limit = singleQuery(ask, "limit");
+    const person = singleQuery(ask, "person");
+    if (
+      singleQuery(ask, "order") !== "activity" ||
+      (person !== undefined && person !== "in" && person !== "none") ||
+      (limit !== undefined &&
+        (!/^[0-9]+$/u.test(limit) || Number(limit) < 1 || Number(limit) > MAX_THREAD_PAGE))
+    ) {
+      throw new UnmodelledQuery(
+        `expected order=activity, with person=in or person=none and a limit from 1 to ${MAX_THREAD_PAGE}`
+      );
+    }
+    return { before: null, remaining: 0, threads: [] };
+  },
+  ["limit", "order", "person"]
+);
+
+const issueMessage: Endpoint = {
+  answer: (world, ask) => {
+    const { id, key } = named(issueMessage, ask);
+    heldIssue(world, key);
+    if (!WHOLE_UUID.test(id ?? "")) throw new UnmodelledRequest("expected a whole uuid");
+    return refusal("NOT_FOUND", "not found", 404);
+  },
+  method: "GET",
+  path: "/api/v1/issues/{key}/messages/{id}",
+};
+
+const handoff: Endpoint = {
+  answer: (_world, ask) => {
+    const { id = "" } = named(handoff, ask);
+    if (WHOLE_UUID.test(id)) return refusal("HANDOFF_NOT_FOUND", `handoff ${id} not found`, 404);
+    if (/^[0-9a-z-]*$/iu.test(id) && !/^[0-9a-f]{32}$/iu.test(id)) {
+      return refusal("HANDOFF_ID_INPUT", "handoff id must be a full uuid", 400);
+    }
+    throw new UnmodelledRequest("expected a handoff id in the canonical uuid form");
+  },
+  method: "GET",
+  path: "/api/v1/handoffs/{id}",
+};
+
 export const issueEndpoints: readonly Endpoint[] = [
   issueRead,
   issueStatusWrite,
@@ -455,4 +546,8 @@ export const issueEndpoints: readonly Endpoint[] = [
   myIssueMark,
   threadAsks,
   issueSubscribers,
+  issueEvents,
+  issueMessages,
+  issueMessage,
+  handoff,
 ];

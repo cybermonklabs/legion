@@ -504,3 +504,66 @@ test("GET /api/v1/issues/{key}/asks lists an issue's questions, and state=open i
   expect(await ids("/api/v1/issues/CORE-21/asks?state=open")).toEqual(["q-open open"]);
   expect(await report(running)).toEqual({ checked: 4, offContract: [], unanswered: [] });
 });
+
+test("the Threads tab's reads answer an issue with no events, messages or handoffs, and refuse as Dispatch refuses", async () => {
+  const { running } = shell();
+  const ask = "019a2c01-0000-7000-8000-000000000101";
+  const get = (path: string) => call(running, "GET", path);
+  const invalid = (error: string) => ({ body: { code: "INVALID_QUERY", error }, status: 400 });
+
+  for (const query of [
+    "?after=0&limit=1",
+    "?limit=1&order=desc",
+    "?limit=200&order=desc",
+    "?before=3&limit=200",
+  ]) {
+    expect(await get(`/api/v1/issues/CORE-12/events${query}`)).toEqual({ body: [], status: 200 });
+  }
+  expect(await get("/api/v1/issues/CORE-12/events?before=")).toEqual(
+    invalid("before must be an integer from 0 to 2147483647")
+  );
+  expect(await get("/api/v1/issues/CORE-12/events?after=2147483648")).toEqual(
+    invalid("after must be an integer from 0 to 2147483647")
+  );
+  expect(await get("/api/v1/issues/CORE-12/events?order=newest")).toEqual(
+    invalid("order must be asc or desc")
+  );
+  for (const limit of ["0", "201", "ten"]) {
+    expect(await get(`/api/v1/issues/CORE-12/events?limit=${limit}`)).toEqual(
+      invalid("limit must be between 1 and 200")
+    );
+  }
+  expect(await get("/api/v1/issues/CORE-12/events?after=1&order=desc")).toEqual(
+    invalid("after cannot be combined with before or order=desc")
+  );
+  expect(await get("/api/v1/issues/CORE-12/messages?person=in&limit=20&order=activity")).toEqual({
+    body: { before: null, remaining: 0, threads: [] },
+    status: 200,
+  });
+  expect(await get("/api/v1/issues/CORE-12/messages")).toEqual({ body: [], status: 200 });
+  expect(await get(`/api/v1/issues/CORE-12/messages/${ask}`)).toEqual({
+    body: { code: "NOT_FOUND", error: "not found" },
+    status: 404,
+  });
+  expect(await get(`/api/v1/handoffs/${ask}`)).toEqual({
+    body: { code: "HANDOFF_NOT_FOUND", error: `handoff ${ask} not found` },
+    status: 404,
+  });
+  expect(await get("/api/v1/handoffs/not-a-uuid")).toEqual({
+    body: { code: "HANDOFF_ID_INPUT", error: "handoff id must be a full uuid" },
+    status: 400,
+  });
+  for (const path of [
+    "/api/v1/issues/CORE-12/events?ids=1",
+    "/api/v1/issues/CORE-12/messages?limit=20",
+    "/api/v1/issues/CORE-12/messages/019a2c01",
+    "/api/v1/issues/CORE-404/events?limit=1&order=desc",
+    "/api/v1/issues/CORE-404/messages",
+  ]) {
+    expect((await get(path)).status).toBe(501);
+  }
+  const seen = await report(running);
+  expect(seen.offContract).toEqual([]);
+  expect(seen.checked).toBe(16);
+  expect(seen.unanswered).toHaveLength(5);
+});
