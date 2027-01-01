@@ -1,21 +1,23 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-readonly owner=cybermonklabs repo=legion workflow=.github/workflows/ci.yaml
-
 usage() {
-	echo "usage: job-minutes.sh --dataset <project>.<dataset> --from <RFC 3339 time> --days <n>" >&2
+	echo "usage: job-minutes.sh --repo <owner/repository> --workflow <path> --dataset <project>.<dataset> --from <RFC 3339 time> --days <n>" >&2
 	exit 2
 }
 
+repository=
+workflow=
 dataset=
 from=
 days=
 while [ $# -gt 0 ]; do
 	case $1 in
-	--dataset | --from | --days)
+	--repo | --workflow | --dataset | --from | --days)
 		[ $# -ge 2 ] || usage
 		case $1 in
+		--repo) repository=$2 ;;
+		--workflow) workflow=$2 ;;
 		--dataset) dataset=$2 ;;
 		--from) from=$2 ;;
 		--days) days=$2 ;;
@@ -25,6 +27,10 @@ while [ $# -gt 0 ]; do
 	*) usage ;;
 	esac
 done
+[[ $repository =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || usage
+[[ $workflow =~ ^\.github/workflows/[^/]+\.ya?ml$ ]] || usage
+owner=${repository%/*}
+repo=${repository#*/}
 [[ $dataset =~ ^[a-z][a-z0-9-]*\.[A-Za-z0-9_]+$ ]] || usage
 [[ $from =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(Z|[+-][0-9]{2}:[0-9]{2})$ ]] || usage
 [[ $days =~ ^[1-9][0-9]*$ ]] || usage

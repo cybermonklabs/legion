@@ -8,12 +8,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 type ServerResultsState struct {
 	SpecReads           specresults.Reads                                               `json:"-" dispatch:"private"`
-	ResultRolesNamed    *metrics.Counter                                                `json:"-" dispatch:"private"`
 	ProcessLiveWindow   time.Duration                                                   `json:"-" dispatch:"private"`
 	ResultsClock        func() time.Time                                                `json:"-" dispatch:"private"`
 	CiReadHold          func(ctx context.Context) (context.Context, context.CancelFunc) `json:"-" dispatch:"private"`
