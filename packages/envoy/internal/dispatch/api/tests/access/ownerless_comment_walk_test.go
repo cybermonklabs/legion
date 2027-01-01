@@ -221,6 +221,7 @@ func (walk *ownerlessWalk) refuseEach(t *testing.T, private bool) {
 		code     string
 		asAbsent bool
 		keyless  bool
+		session  bool
 	}
 	testserver.AwaitBackgroundWrites(t, tour.Served)
 	before := apitest.DatabaseFingerprint(t, tour.Database)
@@ -241,8 +242,8 @@ func (walk *ownerlessWalk) refuseEach(t *testing.T, private bool) {
 		sends := []refusedSend{
 			{under: "its own credential", as: step.request.As, query: query, status: forbidden, code: "THREAD_FORBIDDEN"},
 			{under: "a person's credential", as: person, query: query, status: forbidden, code: "THREAD_FORBIDDEN"},
-			{under: "the mentioned session's token, which names no project", as: walk.agent, query: query, status: forbidden, code: "THREAD_FORBIDDEN"},
-			{under: "a session's token that names a project", as: walk.scoped, query: query, status: forbidden, code: scopedCode},
+			{under: "the mentioned session's token, which names no project", as: walk.agent, query: query, status: forbidden, code: "THREAD_FORBIDDEN", session: true},
+			{under: "a session's token that names a project", as: walk.scoped, query: query, status: forbidden, code: scopedCode, session: true},
 			{under: "no credential", as: testserver.TourCaller{}, query: query, status: http.StatusUnauthorized, asAbsent: true},
 			{under: "a bearer no credential matches", as: testserver.TourBearer("ownerless-guard-no-such-token"), query: query,
 				status: http.StatusUnauthorized, asAbsent: true},
@@ -251,6 +252,14 @@ func (walk *ownerlessWalk) refuseEach(t *testing.T, private bool) {
 			inactiveOn[name] = false
 			sends = append(sends, refusedSend{under: "a broker-issued token the broker answers inactive", as: walk.inactive, query: query,
 				status: http.StatusUnauthorized, asAbsent: true})
+		}
+		if step.route.Caller.Kind == core.CallerPersonForTest {
+			status, code := answerOn(step.route, apicode.OAuthScopeRequired)
+			for index := range sends {
+				if sends[index].session {
+					sends[index].status, sends[index].code, sends[index].asAbsent = status, code, true
+				}
+			}
 		}
 		if step.route.Caller.Kind == core.CallerBearerForTest {
 			status, code := answerOn(step.route, apicode.ReplyForbidden)
@@ -755,8 +764,10 @@ func ownerlessV1Requests() map[string]func(*testing.T, *testserver.RouteTour) te
 			return testserver.TourRequest{Path: map[string]string{"id": object(t, tour), "session_id": apitest.TourRecipient}, Body: body, As: as}
 		}
 	}
-	comment := func(t *testing.T, tour *testserver.RouteTour) string { return tour.Comment(t, tour.Issue(t)) }
-	mentioned := func(t *testing.T, tour *testserver.RouteTour) string { return tour.MentionedComment(t, tour.Issue(t)) }
+	comment := func(t *testing.T, tour *testserver.RouteTour) string { return tour.Comment(t, tour.CommentIssue(t)) }
+	mentioned := func(t *testing.T, tour *testserver.RouteTour) string {
+		return tour.MentionedComment(t, tour.CommentIssue(t))
+	}
 	return map[string]func(*testing.T, *testserver.RouteTour) testserver.TourRequest{
 		"GET /api/v1/comments/{id}":    on(comment, nil, alice),
 		"PATCH /api/v1/comments/{id}":  on(comment, map[string]any{"body": "A toured comment, edited."}, alice),
@@ -768,12 +779,12 @@ func ownerlessV1Requests() map[string]func(*testing.T, *testserver.RouteTour) te
 			return tour.Suggestion(t, tour.Issue(t), false)
 		}, map[string]any{}, alice),
 		"POST /api/v1/comments/{id}/reopen": on(func(t *testing.T, tour *testserver.RouteTour) string {
-			return tour.ResolvedComment(t, tour.Issue(t))
+			return tour.ResolvedComment(t, tour.CommentIssue(t))
 		}, map[string]any{}, alice),
 		"POST /api/v1/comments/{id}/resolve": on(comment, map[string]any{}, alice),
 		"GET /api/v1/comments/{id}/blocks":   on(comment, nil, alice),
 		"GET /api/v1/comments/{id}/history": on(func(t *testing.T, tour *testserver.RouteTour) string {
-			return tour.EditedComment(t, tour.Issue(t))
+			return tour.EditedComment(t, tour.CommentIssue(t))
 		}, nil, alice),
 		"POST /api/v1/comments/{id}/deliveries":               on(mentioned, map[string]any{"delivery": "btw"}, alice),
 		"PUT /api/v1/comments/{id}/followers/{session_id}":    on(comment, nil, alice),

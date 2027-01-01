@@ -1,5 +1,5 @@
 import type { DispatchWritingBoxRow } from "@legion/contracts";
-import { GrowingTextarea, type GrowingTextareaProps, PaletteScope } from "@legion/design/ui";
+import { GrowingTextarea, type GrowingTextareaProps } from "@legion/design/ui";
 import { cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import {
   type ClipboardEvent,
@@ -22,9 +22,11 @@ import { createPortal } from "react-dom";
 
 import { heldField } from "../../components/held-press";
 import { abortOnReaderAct, claimUnacted } from "../../components/reader-acts";
-import { useTooltips } from "../../components/tooltips";
+import { PagePalette, useTooltips } from "../../components/tooltips";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { useTextareaHistory } from "../../hooks/textarea-history";
 import { type PopSide, popPlace } from "../../lib/pop-place";
+import { refusesTyping, replaceInTextareaOrNote } from "../../lib/textarea-edit";
 import { pageHairBorder, textPrimaryOnSurface } from "../../theme/classes";
 import { pageInkText, pageMutedText, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { dateInsertion } from "../refs/date-mention";
@@ -47,8 +49,6 @@ import {
 } from "../refs/ref-picker";
 import { useRefPicker } from "../refs/useRefPicker";
 import type { TextEditRange } from "./block-spans";
-import { refusesTyping, replaceInTextareaOrNote } from "./textarea-edit";
-import { useTextareaHistory } from "./textarea-history";
 import { type NewlineKey, textareaListNewline } from "./textarea-list-keys";
 import { textareaListKey } from "./textarea-list-tab";
 
@@ -396,7 +396,7 @@ export function MentionField({
       >
         {labelHidden ? null : <label htmlFor={fieldId}>{label}</label>}
         <div className={`${look ?? `mt-1 ${STARTS[start]}`} ${className ?? ""}`}>
-          <PaletteScope name={tooltips ? null : "page"}>
+          <PagePalette>
             <Textarea
               {...(labelHidden ? { label } : { id: fieldId })}
               aria-activedescendant={picker.activeId}
@@ -433,7 +433,7 @@ export function MentionField({
               {...textareaDataAttributes}
               {...(askAnswer ? { "data-ask-answer": "" } : {})}
             />
-          </PaletteScope>
+          </PagePalette>
         </div>
       </div>
       {parties.length === 0 ? null : (

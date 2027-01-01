@@ -84,8 +84,8 @@ type UploadRecovery struct {
 
 func UploadAdvice(what string) string {
 	return "read the " + what + " with `dispatch doc-read`, which prints " +
-		"`Document token: sha256:…`, and upload again naming that token as the upload's " +
-		"precondition, `{\"document\":\"sha256:…\"}`"
+		"`Document token: sha256:…`, and upload again naming that token as " +
+		"`--precondition-json '{\"document\":\"sha256:…\"}'` (in a call of the API, the same JSON as `precondition`)"
 }
 
 func fileUploadPreconditionBody(kind, name, named string, standing model.Version) EditPreconditionError {

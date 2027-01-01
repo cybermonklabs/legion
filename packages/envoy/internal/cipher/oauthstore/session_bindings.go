@@ -46,6 +46,8 @@ func (e *SessionHeldError) HolderKind(claimant string) string {
 		return "another person's Dispatch sign-in"
 	case kind == KindMachine:
 		return "a machine's own Google identity"
+	case kind == KindPod && HeldByOIDCAccount(e.Holder):
+		return "the instances of an OIDC issuer's workload account"
 	case kind == KindPod:
 		return "a Kubernetes service account's pods"
 	case kind == KindWorkflow:
@@ -81,6 +83,20 @@ func KindOf(principal string) (PrincipalKind, string) {
 		return KindWorkflow, ""
 	}
 	return KindOther, ""
+}
+
+// HeldByOIDCAccount reports whether principal, a KindPod principal, is the account of a workload
+// an OIDC issuer BROKER_OIDC_ISSUERS lists vouches for (account:oidc:<issuer name>:<account>),
+// not a Kubernetes service account's: a refusal names the two kinds of holder apart.
+func HeldByOIDCAccount(principal string) bool {
+	return strings.HasPrefix(principal, "account:oidc:")
+}
+
+// OIDCWorkloadAccount reports whether account, the verified account of a registration
+// (PodEvidence.Account), is a workload's of an OIDC issuer BROKER_OIDC_ISSUERS lists
+// (oidc:<issuer name>:<account>), not a Kubernetes service account's.
+func OIDCWorkloadAccount(account string) bool {
+	return strings.HasPrefix(account, "oidc:")
 }
 
 func SignInOfPerson(holder, principal string) bool {
@@ -123,26 +139,35 @@ type SessionHolding struct {
 // SessionHolder reads session's binding, a lapsed one too: a trade with the holder's enrolled key
 // extends that one for its holder (ExchangeClaim.Key).
 func (s *Store) SessionHolder(ctx context.Context, session string) (SessionHolding, error) {
-	held, err := s.sessionHoldings(ctx, []string{session}, true)
-	return held[session], err
+	return s.sessionHolding(ctx, session, "")
 }
 
-// LiveSessionHolder reads session's binding while it is live.
+const stillHeld = ` and binding.expires_at > now()`
+
+// LiveSessionHolder reads session's binding while it is live. Each sign-in asks it, so it is no call
+// of LiveSessionHolders with one name: PostgreSQL plans a read by a list anew each time, which takes
+// longer than the read.
 func (s *Store) LiveSessionHolder(ctx context.Context, session string) (SessionHolding, error) {
-	held, err := s.LiveSessionHolders(ctx, []string{session})
-	return held[session], err
+	return s.sessionHolding(ctx, session, stillHeld)
+}
+
+const holdingsOf = `binding.principal, binding.pane, coalesce(registrar.machine, ''), coalesce(registrar.person, '')
+	from oauth_session_bindings binding left join pane_session_registrars registrar on registrar.session_name = binding.session
+	where binding.session = `
+
+func (s *Store) sessionHolding(ctx context.Context, session, condition string) (SessionHolding, error) {
+	var held SessionHolding
+	err := ReadByKey(ctx, s.db(ctx), `select `+holdingsOf+`$1`+condition, session, &held.Holder, &held.Pane, &held.Registrar, &held.Person)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return SessionHolding{}, fmt.Errorf("read the holder of the session name: %w", err)
+	}
+	return held, nil
 }
 
 // LiveSessionHolders reads the live binding of each of sessions in one statement. A name with no
 // live binding has no entry in the answer.
 func (s *Store) LiveSessionHolders(ctx context.Context, sessions []string) (map[string]SessionHolding, error) {
-	return s.sessionHoldings(ctx, sessions, false)
-}
-
-func (s *Store) sessionHoldings(ctx context.Context, sessions []string, lapsed bool) (map[string]SessionHolding, error) {
-	rows, err := s.db(ctx).Query(ctx, `select binding.session, binding.principal, binding.pane, coalesce(registrar.machine, ''), coalesce(registrar.person, '')
-		from oauth_session_bindings binding left join pane_session_registrars registrar on registrar.session_name = binding.session
-		where binding.session = any($1::text[]) and ($2 or binding.expires_at > now())`, sessions, lapsed)
+	rows, err := s.db(ctx).Query(ctx, `select binding.session, `+holdingsOf+`any($1::text[])`+stillHeld, sessions)
 	if err != nil {
 		return nil, fmt.Errorf("read the holders of session names: %w", err)
 	}

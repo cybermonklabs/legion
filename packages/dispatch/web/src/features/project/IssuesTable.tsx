@@ -32,6 +32,7 @@ import { IssueRow } from "../../components/list/IssueRow";
 import { HAND_OFF_CONTAINER, HAND_OFF_CONTAINER_ATTRIBUTE } from "../../components/list/ListFrame";
 import { OpenedLabelsContext } from "../../components/list/labels";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
+import { issueIsUnread } from "../../components/list/UnreadDot";
 import type { PagerOptions } from "../../components/Pager";
 import { useLastMarkedPlace } from "../../components/SelectionBar";
 import { TABLE_FRAME_MARK } from "../../components/table-keys";
@@ -99,10 +100,10 @@ import {
 } from "./issues-table-page";
 import { GroupRow } from "./issues-table-rows";
 import { useTableView } from "./issues-table-view";
-import { issueIsUnread } from "./UnreadDot";
 import { usePriorityPick } from "./usePriorityPick";
 
 const EMPTY_FACETS: ReadonlyMap<string, number> = new Map();
+const STACKED_ON_A_PHONE = ["key", "title"] as const;
 /** Status offers Done before the closed issues it would count are read. */
 const DONE_UNLOADED: ReadonlyMap<string, readonly string[]> = new Map([["status", ["done"]]]);
 /** The rows a table read in pages draws while the view asks for more than its read answers: none,
@@ -753,7 +754,7 @@ export function IssuesTable({
               pager={ISSUE_TABLE_PAGER}
               scrollTestId="issues-table-scroll"
               size="compact"
-              stackColumn="title"
+              stackColumns={STACKED_ON_A_PHONE}
               trailingWidth={actions}
               unread={unread}
               waits={loadingRest ? ISSUE_ROWS_WAIT : undefined}
@@ -805,13 +806,12 @@ export function IssuesTable({
           />
           {confirming === undefined ? null : (
             <ConfirmDialog
-              confirmLabel={confirming.confirmLabel}
-              key={confirming.title}
+              confirmLabel="Start next"
               onCancel={cancelConfirming}
               onConfirm={confirmQuestion}
-              title={confirming.title}
+              title="Start these next?"
             >
-              {confirming.body}
+              {`${confirming.count} issues move to the head of Legion's queue, one write each.`}
             </ConfirmDialog>
           )}
         </AllInContext.Provider>

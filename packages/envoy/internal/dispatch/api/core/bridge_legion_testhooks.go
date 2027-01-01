@@ -22,23 +22,15 @@ type CheckStateCIFieldsForTest struct {
 
 var CurrentTaskArchitectForTest = CurrentTaskArchitect
 
-const DelegationIssueCommentForTest = DelegationIssueCommentForAPI
-
 func DeliveryHubNoteChannelForTest(v *deliveryHubNote) string { return v.channel }
 
 func DeliveryHubNotePayloadForTest(v *deliveryHubNote) string { return v.payload }
-
-func DeliveryLiveClassesReadsOfForTest(v deliveryLiveClasses) viewReads { return v.reads }
 
 func DeliveryLiveSpecIssueForTest(v *deliveryLiveSpec) string { return v.issue }
 
 func DeliverySubscriptionReaderEpochForTest(v *DeliverySubscription) *<-chan struct{} {
 	return &v.ReaderEpoch
 }
-
-func DeliveryViewSpecForTest(v *deliveryView) deliveryLiveSpec { return v.spec }
-
-const KindComputationForTest = KindComputationForAPI
 
 type GoingMutationKeyForTest = GoingMutationKey
 
@@ -49,8 +41,6 @@ const ReportSessionRefusalForTest = reportSessionRefusal
 const TelemetryNotConfiguredForTest = telemetryNotConfigured
 
 const ViewMaxWaitForTest = viewMaxWait
-
-const ViewReadsLegionForTest = viewReadsLegion
 
 var VisibleArtifactAttributionForTest = VisibleArtifactAttribution
 

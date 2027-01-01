@@ -11,6 +11,7 @@ import {
   projectPlansQuery,
   projectsQuery,
 } from "../../api/queries";
+import { useReadAfterGap } from "../../api/read-after-gap";
 import {
   armAcceptedPress,
   focusLost,
@@ -21,9 +22,11 @@ import {
 } from "../../components/focus-place";
 import { useReadPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
+import { useReadAgainFocus } from "../../components/read-again-focus";
 import { SegmentedControl, type SegmentedControlProps } from "../../components/SegmentedControl";
 import { type TabDefinition, Tabs } from "../../components/Tabs";
 import { useIsHuman } from "../../hooks/useIsHuman";
+import { useUserPreference } from "../../hooks/userPreference";
 import { pressNow } from "../../lib/first-load";
 import { AddressRedirect, useAddressParams, usePageAddress } from "../../lib/page-address";
 import {
@@ -52,7 +55,6 @@ import { importWhenOnline } from "../shell/DeploymentResilience";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
-import { useUserPreference } from "../shell/userPreference";
 import { DocumentList } from "./DocumentList";
 import { IssueBoard } from "./IssueBoard";
 import { LateAccessPanel } from "./LateAccessPanel";
@@ -91,47 +93,45 @@ export function ProjectPage(): ReactNode {
 function FinishedProjectPage({ project }: { project: string }): ReactNode {
   const [request, setRequest] = useState(() => ({ id: crypto.randomUUID(), offset: 0 }));
   const pageChange = useRef<{ press: WritePress } | null>(null);
-  const focusHeading = useCallback((heading: HTMLHeadingElement | null) => {
+  const heading = useRef<HTMLHeadingElement | null>(null);
+  const focusHeading = useCallback((drawn: HTMLHeadingElement | null) => {
+    heading.current = drawn;
     const change = pageChange.current;
-    if (heading === null || change === null) return;
+    if (drawn === null || change === null) return;
     queueMicrotask(() => {
-      if (!heading.isConnected || pageChange.current !== change) return;
+      if (!drawn.isConnected || pageChange.current !== change) return;
       pageChange.current = null;
-      if (focusLost() || focusOnHeldControlLanding(change.press, heading)) focusOnMount(heading);
+      if (focusLost() || focusOnHeldControlLanding(change.press, drawn)) focusOnMount(drawn);
     });
   }, []);
   const options = projectPlansQuery(project, request.offset);
   const query = useQuery({ ...options, queryKey: [...options.queryKey, request.id], gcTime: 0 });
   const denied =
     query.error instanceof ApiError && (query.error.status === 403 || query.error.status === 404);
-  useDocumentTitle("Finished · Dispatch", !denied && !query.isSuccess);
+  const focus = useReadAgainFocus({ holder: heading, readingAgain: query.isFetched });
+  useDocumentTitle("Finished · Dispatch", !denied && !query.isFetched);
   if (denied) {
     return <NotFoundPage />;
   }
-  if (query.isSuccess) {
-    return (
-      <ProjectPageContent
-        finishedPages={{
-          page: query.data,
-          setOffset: (offset) => {
-            pageChange.current = { press: pressOfWrite() };
-            setRequest({ id: crypto.randomUUID(), offset });
-          },
-        }}
-        focusHeading={focusHeading}
-      />
-    );
+  if (!query.isFetched) {
+    return <p className={textMutedOnCanvas}>Loading project…</p>;
   }
-  if (query.isError) {
-    return (
-      <QueryError
-        message="Could not load this project's finished issues."
-        onRetry={() => void query.refetch()}
-        retrying={query.isFetching}
-      />
-    );
-  }
-  return <p className={textMutedOnCanvas}>Loading project…</p>;
+  return (
+    <ProjectPageContent
+      finishedPages={{
+        failed: query.isError
+          ? { retry: () => void query.refetch(), retrying: query.isFetching }
+          : undefined,
+        focus,
+        page: query.data,
+        setOffset: (offset) => {
+          pageChange.current = { press: pressOfWrite() };
+          setRequest({ id: crypto.randomUUID(), offset });
+        },
+      }}
+      focusHeading={focusHeading}
+    />
+  );
 }
 
 function ProjectPageContent({
@@ -179,6 +179,8 @@ function ProjectPageContent({
         : true,
   });
   const project = projects.data?.find((candidate) => candidate.key === route?.project);
+  const [listRead] = useReadAfterGap(finishedPages === undefined ? [] : [projectsQuery().queryKey]);
+  const named = listRead === undefined || listRead === "answered";
   const sources = useQuery({
     ...projectArchitectureSourcesQuery(projectKey ?? ""),
     enabled: projectKey !== undefined,
@@ -213,7 +215,9 @@ function ProjectPageContent({
   useDocumentTitle(
     project === undefined || route === undefined
       ? "Not found · Dispatch"
-      : `${route.project} · ${project.name} · Dispatch`,
+      : named
+        ? `${route.project} · ${project.name} · Dispatch`
+        : `${route.project} · Dispatch`,
     !standaloneAccess
   );
   const retiredTab = retiredProjectTabRedirect(address.pathname);
@@ -289,9 +293,9 @@ function ProjectPageContent({
             className={`min-w-0 truncate text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}
             ref={focusHeading}
             tabIndex={focusHeading === undefined ? undefined : -1}
-            title={project.name}
+            title={named ? project.name : route.project}
           >
-            {project.name}
+            {named ? project.name : route.project}
           </h1>
           <Link
             className={`inline-flex min-h-11 shrink-0 items-center rounded-full px-3 text-xs font-semibold md:min-h-9 md:px-2 ${surfaceMutedStrongBg} ${textSecondaryOnSurface} ${textSecondaryHoverToPrimary}`}

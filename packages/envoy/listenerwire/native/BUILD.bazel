@@ -31,6 +31,7 @@ go_library(
         "leaseread.go",
         "per_session_form.go",
         "presence.go",
+        "protected_projects.go",
         "publishersource.go",
         "records.go",
         "records_generated.go",
@@ -47,14 +48,19 @@ go_library(
         "session_list_generated.go",
         "session_mail.go",
         "session_mail_generated.go",
+        "session_mail_size.go",
+        "session_read.go",
+        "session_read_generated.go",
         "session_words.go",
         "sizes.go",
+        "stored_copy.go",
         "subjects.go",
         "subjects_generated.go",
         "task_subagent.go",
         "token_generated.go",
         "tokenanswer.go",
         "transfer.go",
+        "transfer_back.go",
     ],
     importpath = "github.com/sjawhar/envoy/listenerwire/native",
     visibility = ["//visibility:public"],
@@ -90,15 +96,18 @@ go_test(
         "role_push_vectors_test.go",
         "role_service_vectors_test.go",
         "session_list_vectors_test.go",
+        "session_mail_size_test.go",
         "session_mail_vectors_test.go",
+        "session_read_vectors_test.go",
         "sizes_test.go",
+        "stored_copy_test.go",
         "subjects_vectors_test.go",
         "token_answer_vectors_test.go",
         "transfer_roundtrip_test.go",
         "transfer_vectors_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/listenerwire/native/native_test.tsv",
-    data = [
+    data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/envoy-native/agent-input.json",  # keep
         "//packages/contracts:fixtures/envoy-native/budgets.json",  # keep
         "//packages/contracts:fixtures/envoy-native/context.json",  # keep
@@ -122,6 +131,7 @@ go_test(
         "//packages/contracts:fixtures/envoy-native/role-service.json",  # keep
         "//packages/contracts:fixtures/envoy-native/session-list.json",  # keep
         "//packages/contracts:fixtures/envoy-native/session-mail.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/session-read.json",  # keep
         "//packages/contracts:fixtures/envoy-native/subjects.json",  # keep
         "//packages/contracts:fixtures/envoy-native/token-answer.json",  # keep
         "//packages/contracts:fixtures/envoy-native/transfer.json",  # keep
@@ -221,6 +231,7 @@ filegroup(
         "roles_generated.go",
         "session_list_generated.go",
         "session_mail_generated.go",
+        "session_read_generated.go",
         "subjects_generated.go",
         "token_generated.go",
     ],

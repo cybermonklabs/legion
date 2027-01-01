@@ -140,12 +140,10 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `text-tree-partition`
 - `merge-window-post-budget`
 - `merge-bot-staging-start`
-- `ci-merged-head`
 - `session-moves`
 - `ci-lane-controls`
 - `ci-loss`
 - `merge-window-base`
-- `merge-window-readiness-policy`
 - `merge-window-readiness-check`
 - `push-waits`
 - `backlink-counts-expansion`
@@ -181,6 +179,28 @@ The registry times no take that goes through `store`.
 
 - `search-coverage-counts`: the counts loop's fold and each group's recount take it inside a transaction of their own (`embedqueue`), each holding the lock through that whole transaction; the issue-state refresh before a recount takes no `search-coverage-counts` lock.
 
+- A statement over keys of several takes: store's turn queue tries, or waits for, the keys of several takes of one row, or of the three owner rows together, in one statement, and learns which key was busy.
+  It reads each take's keys from the take (`Take.Keys`): each `TakeKey` names its key in `Text`, the same for every spelling of it, and gives it in `SQL` as an advisory lock function's arguments, built from the row's key form, which takes the key the row's statements take (`TestEveryTakeKeyTakesItsRowsKey`).
+  The registry builds the statement (`TryKeys`, `WaitKeys`) from the row's key form, over an array of the keys' inputs, so each row has one text for its wait and one for each mode it tries in, whatever the number of keys.
+  The three owner rows share those texts: each row's key hashes the owner's kind and key (`issue:ACME-1`) under one namespace, so one statement binds and hashes that whole key, and takes an issue's, an artifact's and a project's keys together, as `owner_lock` does.
+  A try takes its keys in the order given, in one mode, and goes on past a busy key; a row's exclusive try is the try its statements make, and the owner rows also try shared.
+  A wait sorts its keys by their numbers, the owner keys of the three rows together, exclusive before shared on equal numbers, in a materialized common table expression, which Postgres neither flattens nor reorders, and takes them in that order, exclusive and shared mixed.
+  That is the order in which each of the row's own statements over several keys takes them (`owner_lock`, the link reads, repository-default-branch's shared take), so a wait and such a statement over the same keys take them in one order.
+  repository-default-branch's statement over several repositories takes their keys shared only, and a transaction takes one repository's key exclusive, never several: an older build takes the shared keys in the order of the repositories' names, so an exclusive take of several of them across builds could deadlock.
+  An issue-state close takes deploy-program-set keys exclusive and deploy-program keys shared, each in a call of its own, repository by repository in Go string order (above), so one close can hold several set keys exclusive, and hold a program key shared while it asks for a set key exclusive.
+  A wait over two set keys, in any modes, could hold the one such a close asks for next while it asks for one the close holds; a wait over two program keys could hold the program key that a deploy write asks for while that write holds the set key the close asks for, and ask exclusive for a program key the close holds: either meets the close in 40P01 (each row's `Guards`).
+  A wait over program keys all shared meets no such ring through granted locks: of the locks held, only a deploy write's one program key exclusive conflicts with it, and what that write asks for after its program key, the owner locks of the repository's projects, comes later in the published order.
+  It can still queue behind a deploy write's exclusive request that itself waits; where that queue closes a cycle, Postgres reorders it at its deadlock check, so the wait ends in no 40P01, but it can wait until `deadlock_timeout`, and a shorter statement_timeout can end it first.
+  `WaitKeys` panics for a wait for two keys exclusive of repository-default-branch, for a wait for two keys of deploy-program-set in any modes, and for a wait for two keys of deploy-program one or both of which are exclusive; it builds a wait for one repository-default-branch key exclusive and others shared, a shared wait over several of them, an exclusive wait for one repository spelled twice, which is one key, a shared wait over several deploy-program keys, and a wait for one deploy key in either mode.
+  A row whose own statement takes several keys in the order of their text, session-owner by login, has no wait over keys: `WaitKeys` panics for it.
+  The caller queues the statement as an item of a registry `Batch` on its own batch (`Batch.QueueKeys`, store's `LockBatch.QueueKeys`) and sends that batch through `Batch.Send`, part by part as store's `SendBatch` does, under the statement_timeout in force, which it sets around the statement itself.
+  `Close` alone reads the results of a part that holds a statement over keys: their `Exec`, `Query` and `QueryRow`, and the readers of a `QueuedTake` given them, read nothing and answer an error.
+  The statement's callback fills its answer (`KeyAnswer`) before the callback of the statement queued after it, so the read that the keys guard, queued right behind it, reads which keys it took.
+  `Batch.Send` wraps the callbacks queued before it, and `Batch.Track` the callback of a take: one that fails on the client after it read its result cleanly, such as one that answers `pgx.ErrNoRows`, does not keep the statement from being read.
+  Once such a callback returns, the registry closes the rows it opened through `Query` or `QueryRow` and left open: in `QueryExecModeExec` a result left open makes the reads after it, the probe's and the statement's among them, fail where rows are left in it, and read the results before their own where only its end is left.
+  A failure that the callback answered, or that those rows hold, is one the registry cannot tell from the server's (`Batch.QueueKeys`).
+  The registry times, holds and records the keys as one take of its own in a batch, as it does a take of several owners: one wait for each row of the keys, and, on a connection with the registry's tracer, one hold for each row's keys granted, which the transaction's end or the rollback of a savepoint begun before it ends, and one line on the lock-order record that takes each such row, tried or not.
+
 ## Timing a take in a batch
 
 The registry times each take it sends (`timers.go`): `envoy_dispatch_advisory_lock_wait_seconds{lock}` and `envoy_dispatch_advisory_lock_hold_seconds{lock}`, labelled by the row's name alone.
@@ -208,6 +228,23 @@ Its wait runs from its start to its grant, and its hold starts at its grant, als
 A take whose statement fails waits from its start to its failure's arrival, and starts no hold.
 A batched owner try that took no key answers no clock, and observes no wait.
 
+A statement over keys (`Batch.QueueKeys`) gets no lift and no save or restore of its own, and its own rows carry the server's clock.
+`Batch.Send` places one probe of the registry's own right before it: the part's `select clock_timestamp()` in a part with takes, and `select 1` elsewhere.
+The probe goes out in the same pipeline as the statement over keys, so it costs no round trip of its own, save where pgx first prepares the probe on its own.
+It takes no lock and waits for none, and it runs under the statement_timeout in force, like the statement behind it.
+pgx hands a failure on to every read after it, so only the answer to a statement in front of the statement over keys in its pgx batch tells whether Postgres ran it.
+`Batch.QueueKeys` says how the statement over keys answers: `ErrNotRun` where the registry knows it holds no key, `ErrNotRead` where it cannot read the answer and cannot tell that Postgres did not run the statement, and else its own answer.
+One that answers either error observes no wait, starts no hold and adds no take to the recorder, as a take of the registry's in its place.
+A statement over keys in a pgx batch that pgx never sent answers `ErrNotRun` where pgx runs none of that pgx batch's callbacks, as where it cannot encode an argument, or the part's context ended before the send in a mode that sends the pgx batch as a pipeline; and where, in `QueryExecModeExec` or `QueryExecModeSimpleProtocol`, pgx hands those callbacks a failure that it says it met before it sent anything (`pgconn.SafeToRetry`), as where the part's context ended before the send.
+In `QueryExecModeExec` pgconn's failure to encode a message of the pgx batch, such as a statement of more than 65535 parameters, carries no such mark, so the registry cannot tell it from a failure after the send, and the statement answers `ErrNotRead`.
+The start of a statement over keys is its own statement's start (`statement_timestamp()`), which each of its rows answers, and the clock of each row that answers a grant is that grant's.
+That start is the statement's own in pgx's extended protocol, which binds and executes each statement of a batch on its own; the simple protocol joins the batch into one query, whose start every statement of it answers.
+In a part with no take, it reads them against the S of the write that carries it, which its own `pgx.QueryRewriter` arms, or shares with a statement over keys queued before it in the same write, and takes its start for that S: so the time the statements queued before it in that write ran is missing from the client's clock of its grants, and its hold starts that much early.
+In a part with takes, it reads them against the part's T0 and S.
+Its wait runs from its start to its last grant, as a batched take's from the clock read just before it to its grant, or from S to the arrival of its own failure, also where that failure comes before its first row.
+A try of keys that took none answers no row, and observes no wait, as a batched owner try that took none.
+The context of each part that `Batch.Send` sends carries every statement over keys of its batch, so the part whose context ends counts each one that has not answered as cancelled, those of a later part that never goes out included; otherwise a statement over keys that has not answered when its part's results close observes no wait, starts no hold and adds no take to the recorder.
+
 On a TLS connection the clock's carrier sits beneath TLS, so the final connection remains a `*tls.Conn` for pgx's SCRAM channel binding.
 Only direct `ExecBatch` captures use the carrier's writes, and beneath TLS only a record that can carry T0, as Go's TLS client writes records in go1.27.3.
 A part is armed after authentication and therefore after the TLS handshake; subsequent records each use their own transport write.
@@ -218,9 +255,14 @@ Beneath TLS 1.3 every record's outer type is application data; the client's only
 A take in a batch sends its statement inside a select that answers the server's clock first, and hides that column from every reader of its result.
 A test that finds a take waiting in `pg_stat_activity` reads that text from the take (`Take.SQL`); a statement that embeds a take embeds the row's own statement (`Take.Fragment`).
 
-A sender may send a part's queued queries, in their order, as several pgx batches on one transaction, each under the context that `Batch.Send` hands it.
-A take whose statement has not run when one of those pgx batches ends stays open on its connection, and is timed and recorded when a later one runs its statement.
-A take whose statement has not run when its transaction or its connection ends, or when the part's results close, observes no wait, starts no hold and adds no take to the recorder.
+`Batch.Send`'s rule for its sender: the sender sends a part on one transaction, under the context that `Batch.Send` hands it, as one pgx batch or as several, which together hold the part's queued queries, or copies of them, in their order, and nothing else; it runs nothing else on the transaction between the pgx batches of the part; and it sends no pgx batch of the part after one failed, that is, after pgx's `Close` of one answered an error, so that the results it returns answer that failure on `Close`.
+A copy, such as store's transactions send, serves as its query: a take is known by its timed text, and a statement over keys and its probe by their callbacks and the statement's rewriter.
+The registry answers a sender that keeps the rule exactly.
+A take whose statement has not run when one of those pgx batches ends stays open on its connection, and is timed and recorded as in one pgx batch when a later one runs its statement, against the part's T0, which the first of them carried, except that one that is the first statement of its pgx batch and that a fatal failure of the server's ends while it waits observes no wait.
+A take whose statement has not run when the part's results close, or when its connection ends before that, observes no wait, starts no hold and adds no take to the recorder.
+A statement over keys whose probe went out in an earlier pgx batch is the first statement of its own, which pgx hands no earlier failure, and answers as `Batch.QueueKeys` says; where it ran, it is timed, held and recorded as in one pgx batch.
+A take that is the first statement of its pgx batch, which pgx answers no complete result but a failure that is not the server's, a fatal one of the server's, or one on a closed connection, holds nothing: pgx did not send its pgx batch, or the connection broke or ended, or the part's context ended, before it answered, so it observes no wait and starts no hold, while one that fails on the server, not fatally, with its connection left open keeps its own failure and its wait.
+Any other sender, such as one that sends a pgx batch of a part after one failed, adds or reorders statements, runs other statements on the transaction between the pgx batches of a part, sends under another context, or sends across the end of the transaction, gets no exact answer from the registry, and rolls the transaction back on any failure.
 
 When the Go context of a batch ends before a take of it answers, pgx closes the connection, and no clock arrives.
 That take observes no wait, starts no hold and adds no take to the recorder.

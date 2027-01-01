@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
@@ -438,7 +439,7 @@ func (rig *writersRig) nothingInFlight(t *testing.T) bool {
 		select exists (select from delivery_intents where state = 'pending')
 		    or exists (select from comment_deliveries where state = 'pending')
 		    or exists (select from message_deliveries where state = 'pending')
-		    or exists (select from events where published_at is null and (payload->>'pending') is distinct from 'true')
+		    or exists (select from event_delivery where published_at is null and (payload->>'pending') is distinct from 'true')
 	`).Scan(&inFlight); err != nil {
 		t.Fatalf("read what is in flight: %v", err)
 	}
@@ -671,7 +672,7 @@ func (rig *writersRig) runOutbox(t *testing.T, what string, done func() (string,
 func (rig *writersRig) publishEveryEvent(t *testing.T, what string) {
 	t.Helper()
 	rig.runOutbox(t, what, func() (string, bool) {
-		unpublished := rig.Count(t, `select count(*) from events where published_at is null`)
+		unpublished := rig.Count(t, `select count(*) from event_delivery where published_at is null`)
 		return fmt.Sprintf("%d events unpublished", unpublished), unpublished == 0
 	})
 }
@@ -753,7 +754,7 @@ func (rig *writersRig) Quiet(t *testing.T) (string, bool) {
 	t.Helper()
 	var unpublished, untried int
 	if err := rig.Database.Pool.QueryRow(context.Background(), `
-		select (select count(*) from events e
+		select (select count(*) from event_delivery e
 		        where e.published_at is null and e.type in `+model.PersonWordsEventTypesSQL+`
 		          and not exists (select 1 from delivery_intents i where i.event_id = e.id and i.state = 'pending')),
 		       (select count(*) from delivery_intents where state = 'pending' and attempt_count = 0)
@@ -1242,10 +1243,10 @@ func commandReaders(session string) []answersReader {
 	return []answersReader{{session: session}, {session: session, commandOutcomes: true}, {session: apitest.AnswersOther}}
 }
 
-func (rig *writersRig) outboxFor(client *envoybustest.Client) outbox.Deps {
+func (rig *writersRig) outboxFor(client *envoybustest.Client, wake <-chan struct{}) outbox.Deps {
 	holders := roleresolution.NewBuckets(client, roleresolution.Windows{})
 	return outbox.Deps{
-		Store: rig.Database, Publisher: client, Broker: rig.Deps.Events, Listen: rig.Database.Pool.Listener,
+		Store: rig.Database, Publisher: client, Broker: rig.Deps.Events, Listen: rig.Database.Pool.Listener, Events: wake,
 		RoleClaims: holders, Sessions: holders, KeptLanes: client, Intents: api.ServerBackgroundForTest(rig.Served).RelayIntent,
 		Undelivered: api.ServerBackgroundForTest(rig.Served).Undelivered,
 	}
@@ -1535,7 +1536,7 @@ func otherWriterRows() []answersWriterRow {
 				var attempts int
 				var retry bool
 				if err := rig.Database.Pool.QueryRow(context.Background(), `
-					select attempt_count, published_at is null and next_attempt_at is not null from events where id = $1
+					select attempt_count, published_at is null and next_attempt_at is not null from event_delivery where id = $1
 				`, event).Scan(&attempts, &retry); err != nil {
 					t.Fatalf("read event %d: %v", event, err)
 				}
@@ -1565,7 +1566,7 @@ func otherWriterRows() []answersWriterRow {
 				var published bool
 				var destinations []string
 				if err := rig.Database.Pool.QueryRow(context.Background(),
-					`select published_at is not null, published_destinations from events where id = $1`, event,
+					`select published_at is not null, published_destinations from event_delivery where id = $1`, event,
 				).Scan(&published, &destinations); err != nil {
 					t.Fatalf("read event %d: %v", event, err)
 				}
@@ -1578,7 +1579,7 @@ func otherWriterRows() []answersWriterRow {
 			rig.checkWith(t, "an idle read while the event owes its other copies", repeatsWhileUnpublished)
 			rig.requireListed(t, rig.session, comment, true)
 			rig.runOutbox(t, "the outbox to publish the event's other copies", everyIntentTried)
-			if published := rig.Count(t, `select count(*) from events where id = $1 and published_at is not null`, event); published != 1 {
+			if published := rig.Count(t, `select count(*) from event_delivery where id = $1 and published_at is not null`, event); published != 1 {
 				t.Fatalf("the event of comment %s is not published after the outbox ran", comment.id)
 			}
 			rig.checkCatchUpRepeat(t, "the publish of the event")
@@ -2064,13 +2065,13 @@ func otherWriterRows() []answersWriterRow {
 			})
 			secondReply := rig.startTitledReply(t, toSecond, crossedSecond)
 			var secondAnswer *httptest.ResponseRecorder
-			testwait.Until(t, "the second reply to commit, or to wait beside the first", func() (int, bool) {
+			testwait.Until(t, "the second reply to commit, or to wait for its issue's turn behind the first", func() (int, bool) {
 				select {
 				case secondAnswer = <-secondReply:
 					return 0, true
 				default:
 				}
-				waiters := waiting()
+				waiters := waiting() + rig.Database.Pool.WritersInMemoryForTest()
 				return waiters, waiters >= 2
 			})
 			if err := holder.Rollback(ctx); err != nil {
@@ -2102,11 +2103,14 @@ func otherWriterRows() []answersWriterRow {
 			testcleanup.Add(t, func() { envoybustest.Close(t, client) })
 			listener := apitest.NewKeepingListener(t, client)
 			rig := newWritersRig(t, writersRigOptions{envoyURL: listener.URL})
+			notices := apitest.NewNoticeHub(rig.Database)
+			wake := notices.Hub.Wake(events.EventsChannel)
+			notices.Run(t)
 			ctx, cancel := context.WithCancel(context.Background())
 			stopped := make(chan struct{})
 			go func() {
 				defer close(stopped)
-				outbox.New(rig.outboxFor(client)).Run(ctx)
+				outbox.New(rig.outboxFor(client, wake)).Run(ctx)
 			}()
 			testcleanup.Add(t, func() {
 				cancel()
@@ -2138,11 +2142,14 @@ func otherWriterRows() []answersWriterRow {
 				t.Fatalf("store the expiry notice of the kept copy: %v", err)
 			}
 			// The notice wakes no outbox: without a wake the next read of the expiries is up to 30 s away.
-			apitest.WakeTheRelay(t, rig.Database)
+			notices.Hub.Signal(events.EventsChannel)
 			testwait.Until(t, "the outbox to settle the kept attempt failed at its copy's expiry", func() (string, bool) {
 				attempts := rig.attempts(t, comment.id)
 				return strings.Join(attempts, ", "), len(attempts) == 1 && strings.HasPrefix(attempts[0], model.DeliveryStateFailed)
 			})
+			if comments := apitest.UndeliveredComments(t, rig.Database); len(comments) != 1 || !strings.Contains(comments[0], comment.id) {
+				t.Fatalf("the kept attempt ended with the comments %q, want one about comment %s", comments, comment.id)
+			}
 			rig.checkListing(t, "the keep's expiry", comment, true)
 		}},
 	}

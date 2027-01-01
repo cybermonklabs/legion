@@ -14,6 +14,14 @@ load(":forced-order.bzl", "forced_order_binaries")  # keep
 load(":lastseqfault.bzl", "lastseqfault_tests")
 
 harness_test(
+    name = "dispatch_build_test_test",
+    size = "small",
+    src = "dispatch-build-test.test.sh",
+    data = ["dispatch-build-test.sh"],
+    tags = ["block-network"],
+)
+
+harness_test(
     name = "scoped_daemon_proof_test",
     size = "small",
     src = "//bazel/sh:python-unittest.sh",
@@ -280,7 +288,7 @@ exports_files(
     ],
 )
 
-_AIRLOCK_MUTANTS_APPLY_PARTS = 4
+_AIRLOCK_MUTANTS_APPLY_PARTS = 8
 
 # keep
 [
@@ -348,6 +356,9 @@ _GATE_READER_GOLDENS = ["//packages/envoy/infra/core:testdata/authorization-%s.g
     "login-level-3",
     "login-level-4",
     "login-level-5",
+    "login-level-6",
+    "login-level-7",
+    "login-level-8",
     "login-level-none",
     "login-level-none-queued",
     "no-callout-before-timeout",
@@ -963,6 +974,14 @@ dispatch_release_build(
     name = "issue_create_producer",
     recipe = dispatch_release_recipe("dispatch_issue_create_source"),
     source = "@dispatch_issue_create_source//:release",
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
+
+dispatch_release_build(
+    name = "dispatch_recipient_order_previous",
+    commit = "5833500d6183c3209b558f925f2b78cc74a2d744",
+    recipe = dispatch_release_recipe("dispatch_recipient_order_previous_source"),
+    source = "@dispatch_recipient_order_previous_source//:release",
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 

@@ -358,11 +358,12 @@ const DeliveryExceptionDedupePrefix = "envoy.exception."
 
 // DispatchTopicPrefix begins Dispatch's lane: every topic Dispatch publishes an issue's, a
 // document's or a project's events on, the Legion records of a run of an issue, and its own
-// announcements. Only Dispatch's NATS user may publish directly under it, since the Legion daemon
-// trusts an event there as Dispatch's (packages/envoy/natsgrant, listenerGrant's publish deny,
-// which a hub's users and the auth service's answers both carry). A session on a host user it
-// shares with the host's listener can still have a message stored under it, by a stream update
-// that adds a subject transform, until the host's sessions connect through the auth service.
+// announcements. Only Dispatch's NATS user may publish directly under it, and the listener beside
+// Dispatch the copies for one session that Dispatch's sends ask of it, since the Legion daemon
+// trusts an event there as Dispatch's (packages/envoy/natsgrant: listenerGrant's publish deny, which
+// a hub's users and the auth service's answers both carry, and DispatchListener). A session on a
+// host user it shares with the host's listener can still have a message stored under it, by a stream
+// update that adds a subject transform, until the host's sessions connect through the auth service.
 const DispatchTopicPrefix = NotificationTopicPrefix + "dispatch."
 
 // The writer hold's stream barriers: the message the held operator stores in the notification
@@ -691,6 +692,12 @@ const ConnectionProbeHeader = "Envoy-Probe"
 // (cmd/listener's jetStreamDeliveryHandler). A reader of one of its notice families reads that family
 // from the stream itself.
 const KeptTopicPrefix = NotificationTopicPrefix + "envoy.kept."
+
+// UnseenSessionSubject is the kept lane's subject for a copy of a message to a session that the
+// message's writer may not see. On the session's own subject the copy would reach the session or wake it. No
+// reader of the kept lane takes this subject, since it names no role's lane, cursor or expiry
+// notice, and the stream still answers a second copy under one message id as a duplicate.
+const UnseenSessionSubject = KeptTopicPrefix + "unseen"
 
 // KeptFilter names the whole kept lane, including role copies, cursors and notices.
 func KeptFilter() string {

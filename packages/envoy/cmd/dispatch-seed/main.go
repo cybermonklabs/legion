@@ -16,7 +16,7 @@
 // server started on the seeded database rewrites none of those; a server that rewrote them would
 // make the two sides of a before-and-after measurement two different data sets. Each asks and
 // ask_followers row names its ask's node, and no issue holds an ask the server's ask repair
-// (api.RunIssueAskRepair) would withdraw or restore. Where the schema has meaning vectors, the seed
+// (usecases.RunIssueAskRepair) would withdraw or restore. Where the schema has meaning vectors, the seed
 // creates the partition of each project that may have one (expert-press has two private projects,
 // which have none) after creating its projects and before writing vectors, so the
 // server's first partition pass has no seeded vectors to move or owners to repair. The release
@@ -238,6 +238,12 @@ func Seed(ctx context.Context, options Options) error {
 		if _, err := database.RetireIndexes(ctx); err != nil {
 			return fmt.Errorf("retire the retired indexes: %w", err)
 		}
+	}
+	if held, err := schemaCarriesTable(ctx, database, "embedding_queue"); err != nil {
+		return err
+	} else if !held {
+		return errors.New("the database has no table embedding_queue, in which the seed writes each text that waits for its vector; " +
+			"migrate it to legion-envoy-v65.6.0 or later, or seed it without --no-migrate")
 	}
 	return withLaterObjects(ctx, database, func() error {
 		_, err := seed(ctx, database, options.Sizes, out)

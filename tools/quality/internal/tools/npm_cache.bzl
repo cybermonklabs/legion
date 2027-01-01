@@ -12,6 +12,7 @@ cp "$lockfile" "$work/project/bun.lock"
 cd "$work/project"
 HOME="$work/home" XDG_CONFIG_HOME="$work/home" BUN_INSTALL_CACHE_DIR="$work/cache" \
   DO_NOT_TRACK=1 "$bun" install --frozen-lockfile --ignore-scripts
+find "$work/cache" -type l -delete
 tar --sort=name --mtime=@0 --owner=0 --group=0 -C "$work/cache" -cf "$out" .
 """
 

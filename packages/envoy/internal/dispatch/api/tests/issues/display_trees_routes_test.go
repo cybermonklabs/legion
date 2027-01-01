@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"reflect"
 	"slices"
@@ -13,26 +14,39 @@ import (
 	"strings"
 	"testing"
 
+	documentswire "github.com/sjawhar/envoy/dispatchwire/documents"
+	issuewire "github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	apidocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	deliverymodel "github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/dispatch/specform"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -150,6 +164,7 @@ var storedTextRegistry = []apitest.StoredTextField{
 	{Row: displaymodel.IssueTreeNode{}, Field: "Attributes", Form: apitest.TreeAttributeFields, Mode: nil, Reads: "GET /api/v2/issues/{key}/tree", Only: nil},
 	{Row: displaymodel.IssueTreeAnswer{}, Field: "Selected", Form: apitest.TreeSiblingList, Mode: nil, Reads: "GET /api/v2/issues/{key}/tree?view=conversation", Only: nil},
 	{Row: displaymodel.IssueTreeAnswer{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v2/issues/{key}/tree?view=conversation", Only: nil},
+	{Row: displaymodel.IssueTreeResolution{}, Field: "Reason", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v2/issues/{key}/tree?view=conversation", Only: nil},
 	{Row: model.GraphNode{}, Field: "Text", Form: apitest.TreeSibling, Mode: ownNodeMode, Reads: "the references reads", Only: nil},
 	{Row: model.BlockPin{}, Field: "Text", Form: apitest.TreeSibling, Mode: pinnedNodeMode, Reads: "the references reads", Only: nil},
 	{Row: model.GraphExcerpt{}, Field: "Text", Form: apitest.TreeSibling, Mode: edgeExcerptMode, Reads: "the references reads", Only: nil},
@@ -174,7 +189,11 @@ var storedTextRegistry = []apitest.StoredTextField{
 	{Row: issues.DecisionReadingForTest{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/issues/{key}/decisions", Only: nil},
 	{Row: conversations.CommentBodyV2ForTest{}, Field: "Body", Form: apitest.TreeSibling, Mode: bodyMode, Reads: "GET /api/v2/comments/{id}/body", Only: nil},
 	{Row: conversations.CommentBodyBlockV2ForTest{}, Field: "Text", Form: apitest.TreeSibling, Mode: bodyMode, Reads: "GET /api/v2/comments/{id}/body", Only: nil},
-	{Row: report.Facts{}, Field: "Body", Form: apitest.TreeHandoffFields, Mode: nil, Reads: "the run report reads", Only: nil},
+	{Row: report.Facts{}, Field: "Body", Form: apitest.TreeHandoffFields, Mode: nil, Reads: "the run report reads and the workflow read", Only: nil},
+	{Row: report.PlanTask{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "the workflow read's plan and the finished plans of a project", Only: nil},
+	{Row: report.PlanTask{}, Field: "RolePrompt", Form: apitest.TreeSibling, Mode: nil, Reads: "the workflow read's plan and the finished plans of a project", Only: nil},
+	{Row: report.AttemptPlanTask{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "the workflow read's attempts", Only: nil},
+	{Row: report.AttemptPlanTask{}, Field: "RolePrompt", Form: apitest.TreeSibling, Mode: nil, Reads: "the workflow read's attempts", Only: nil},
 	{Row: graph.LensReadForTest{}, Field: "Verdict", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/lenses", Only: nil},
 	{Row: graph.LensFindingReadForTest{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/lenses", Only: nil},
 	{Row: graph.LensReadKindForTest{}, Field: "Words", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/lenses", Only: nil},
@@ -200,6 +219,11 @@ type plainTextField struct {
 const (
 	plainIssueTitle   = "an issue's title is plain text"
 	plainDocumentName = "a document's name is plain text"
+	plainTaskGuidance = "it is taken out of the task's text or of an attribute, and text_tree draws the text"
+	plainCutWords     = "it is plain words cut from a stored text: a section's heading or a table's cell"
+	plainFixedWord    = "it is one word of a fixed set"
+	plainProgramWords = "a program writes it: a label, a cause, a description or a line about a CI run"
+	plainUndrawn      = "no page draws it as Markdown"
 )
 
 var plainTextFields = []plainTextField{
@@ -232,6 +256,78 @@ var plainTextFields = []plainTextField{
 	{displaymodel.Priority{}, "Title", "a priority's title is plain text"},
 	{model.ArchitectureTreeComponent{}, "Title", "a component's title is plain text"},
 	{issues.DecisionEntryForTest{}, "Question", "the question of an entry is its text, and text_tree draws it"},
+	{report.PlanTaskGuidance{}, "Skills", plainTaskGuidance},
+	{report.PlanTaskGuidance{}, "Docs", plainTaskGuidance},
+	{report.TaskSlot{}, "CancelReason", plainUndrawn},
+	{issues.IssueCloseStateForTest{}, "Reason", plainUndrawn},
+	{displaymodel.CheckResultSupersession{}, "Reason", plainUndrawn},
+	{displaymodel.CheckResult{}, "Verdict", plainFixedWord},
+	{displaymodel.Decision{}, "Heading", plainCutWords},
+	{model.BlockTableCell{}, "Text", plainCutWords},
+	{documentswire.ArtifactSectionChange{}, "Heading", plainCutWords},
+	{documentswire.ArtifactSectionChange{}, "AfterHeading", plainCutWords},
+	{model.CheckResultRetracted{}, "Reason", plainUndrawn},
+	{model.CheckCI{}, "Line", plainProgramWords},
+	{model.SpecCheckPredicate{}, "Verdict", plainFixedWord},
+	{model.AskResolution{}, "DispatchWords", plainUndrawn},
+	{displaymodel.SessionAnswerWithTrees{}, "DispatchWords", plainUndrawn},
+	{displaymodel.AskRewriteRead{}, "Reason", plainUndrawn},
+	{displaymodel.AskRewriteRead{}, "Instructions", plainUndrawn},
+	{issues.DecisionEntryForTest{}, "UncertaintyReason", plainUndrawn},
+	{graphkit.DefinitionRead{}, "Words", "the words as the person selected them"},
+	{graphkit.DefinitionAgent{}, "Question", plainUndrawn},
+	{graphkit.DefinitionAgent{}, "Answer", plainUndrawn},
+	{reviewer.Definition{}, "Words", "the words as the person selected them"},
+	{report.Receipt{}, "Reason", plainUndrawn},
+	{report.Facts{}, "RatingReason", plainUndrawn},
+	{report.StepRecord{}, "RatingReason", plainUndrawn},
+	{report.SavedTaskText{}, "Text", plainUndrawn},
+	{report.AgentTask{}, "Text", plainUndrawn},
+	{model.PlanRating{}, "Reason", plainUndrawn},
+	{report.Facts{}, "Verdict", plainFixedWord},
+	{report.ReviewCheckReadiness{}, "Reason", plainProgramWords},
+	{report.TaskCheck{}, "Reason", plainProgramWords},
+	{wire.PendingEntry{}, "Reason", plainUndrawn},
+	{wire.LauncherCredentialResp{}, "Reason", plainUndrawn},
+	{core.IssueCloseRecord{}, "Reason", plainUndrawn},
+	{issues.IssueReadV2{}, "StartHoldReason", plainProgramWords},
+	{access.AgentStateRowForTest{}, "MachineLabel", plainProgramWords},
+	{delivery.ForwardMergesResponseForTest{}, "Reason", plainProgramWords},
+	{core.GoingActionV2{}, "Description", plainProgramWords},
+	{envoy.Session{}, "MachineLabel", plainProgramWords},
+	{model.IssueRouteReach{}, "RouteStatusReason", plainProgramWords},
+	{goingrun.Run{}, "StopReason", plainProgramWords},
+	{issuewire.RankUnread{}, "Reason", plainProgramWords},
+	{legion.RankUnread{}, "Reason", plainProgramWords},
+	{core.LegionBoardColumnForTest{}, "Label", plainProgramWords},
+	{core.LegionBoardWaitingForTest{}, "Reason", plainProgramWords},
+	{delivery.MergeBotShadowDifferenceV2ForTest{}, "Reason", plainProgramWords},
+	{delivery.MergeBotJournalEntryV2ForTest{}, "RefusedReason", plainProgramWords},
+	{delivery.MergeBotStagingV2ForTest{}, "Verdict", plainFixedWord},
+	{core.NewIssueSettings{}, "Label", "it is the name of the label that a new issue gets"},
+	{core.RouteIndexEntry{}, "Description", plainProgramWords},
+	{core.RouteIndexV2Entry{}, "Description", plainProgramWords},
+	{toolspec.ToolField{}, "Description", plainProgramWords},
+	{search.SearchRecordReadForTest{}, "Words", "the words that a person typed into the search"},
+	{search.SearchRecordReadForTest{}, "FallbackReason", plainProgramWords},
+	{model.SpecCheckRunRead{}, "Reason", plainProgramWords},
+	{specform.Finding{}, "Excerpt", "the words of a spec that its form check quotes, taken out as plain words"},
+	{core.SpecFormUnreadForTest{}, "Line", "the line of a spec that its form check could not read, quoted as written"},
+	{model.CommentDelivery{}, "Error", plainProgramWords},
+	{model.CommentDelivery{}, "ResolveError", plainProgramWords},
+	{model.MessageDelivery{}, "Error", plainProgramWords},
+	{model.AnchorPosition{}, "AnchorBlockError", plainProgramWords},
+	{model.ArchitectureSource{}, "LastError", plainProgramWords},
+	{model.ArchitectureTreeSource{}, "LastError", plainProgramWords},
+	{access.IssueEventPageErrorV2ForTest{}, "Error", plainProgramWords},
+	{core.LegionBoardHeaderForTest{}, "ReadError", plainProgramWords},
+	{core.LegionIssueReadForTest{}, "Error", plainProgramWords},
+	{deliverymodel.DeliverySettings{}, "LastError", plainProgramWords},
+	{goingplan.Row{}, "Reason", plainProgramWords},
+	{legion.HeldIssue{}, "Reason", plainProgramWords},
+	{api.CheckInViewForTest{}, "Prompt", plainUndrawn},
+	{api.CheckInReminderViewForTest{}, "Text", plainUndrawn},
+	{api.SessionCheckInViewForTest{}, "Prompt", plainUndrawn},
 }
 
 func TestATitleThatIsPlainTextHasNoTreeBesideIt(t *testing.T) {
@@ -285,6 +381,57 @@ func plainTextProblems(fields []plainTextField) []string {
 	}
 	sort.Strings(problems)
 	return problems
+}
+
+var wordsThatNameAText = []string{
+	"text", "body", "reason", "question", "answer", "description", "words", "prompt", "instructions", "verdict", "excerpt", "heading", "label", "line", "error",
+}
+
+// TestEachTextOfAReadHasATreeOrAReason fails for a field of a read's answer that is named as a text
+// is and stands neither in storedTextRegistry nor in plainTextFields.
+func TestEachTextOfAReadHasATreeOrAReason(t *testing.T) {
+	t.Parallel()
+	judged := make(map[string]bool, len(storedTextRegistry)+len(plainTextFields))
+	for _, entry := range storedTextRegistry {
+		judged[reflect.TypeOf(entry.Row).String()+"."+entry.Field] = true
+	}
+	for _, entry := range plainTextFields {
+		judged[reflect.TypeOf(entry.row).String()+"."+entry.field] = true
+	}
+	unjudged := map[string]string{}
+	for _, route := range api.ServerRoutesForTest(&api.ServerForTest{Server: &core.Server{}}) {
+		read := route.Method + " " + route.Pattern
+		if _, posted := storedTextReads[read]; route.Method != http.MethodGet && !posted {
+			continue
+		}
+		shape := core.ApiRouteShapeForTest(route)
+		bodies := []any{shape.Response}
+		for _, answer := range shape.Also {
+			bodies = append(bodies, answer.Body)
+		}
+		walked := map[reflect.Type]bool{}
+		for _, body := range bodies {
+			if body == nil {
+				continue
+			}
+			walkAnswerObjects(reflect.TypeOf(body), walked, func(_ reflect.Type, members map[string]reflect.StructField, holders map[string]reflect.Type) {
+				for name, member := range members {
+					held := member.Type
+					for held.Kind() == reflect.Pointer || held.Kind() == reflect.Slice {
+						held = held.Elem()
+					}
+					field := holders[name].String() + "." + member.Name
+					if held.Kind() == reflect.String && member.Tag.Get("enum") == "" && !judged[field] &&
+						slices.Contains(wordsThatNameAText, name[strings.LastIndexByte(name, '_')+1:]) {
+						unjudged[field] = read
+					}
+				}
+			})
+		}
+	}
+	for _, field := range slices.Sorted(maps.Keys(unjudged)) {
+		t.Errorf("%s answers %s, which has no entry in storedTextRegistry and no reason in plainTextFields", unjudged[field], field)
+	}
 }
 
 func walkAnswerObjects(row reflect.Type, walked map[reflect.Type]bool, visit func(reflect.Type, map[string]reflect.StructField, map[string]reflect.Type)) {
@@ -423,10 +570,11 @@ func storedTextPathsOf(route core.ApiRouteForTest, index map[reflect.Type]map[st
 }
 
 type storedTextRead struct {
-	target string
-	also   []string
-	body   any
-	why    string
+	target   string
+	also     []string
+	atTheCut []string
+	body     any
+	why      string
 }
 
 var relatedAsked = map[string]any{
@@ -435,6 +583,10 @@ var relatedAsked = map[string]any{
 }
 
 var storedTextReads = map[string]storedTextRead{
+	apitest.WorkflowStoredTextRead: {
+		also: []string{"/api/v2/issues/$plannedIssue/workflow"},
+		why:  "the drive's plan is the default steps, whose tasks have no words of a document",
+	},
 	apitest.RelatedRead: {
 		target: "/api/v1/projects/$project/related",
 		body:   relatedAsked,
@@ -464,6 +616,14 @@ var storedTextReads = map[string]storedTextRead{
 			"/api/v2/asks?project=$project&include=thread&limit=10&state=all",
 		},
 		why: "an answered or resolved ask carries its answer, its thread's answers and its resolution's reason, which no open ask does",
+	},
+	"GET /api/v2/issues/{key}": {
+		atTheCut: []string{"/api/v2/issues/$issue?include=blocks,comment_count,open_asks,children,progress,approval_gate"},
+		why:      "a past time answers none of the members that the drive asks for",
+	},
+	"GET /api/v2/projects/{key}/issues": {
+		atTheCut: []string{"/api/v2/projects/$project/issues?limit=50"},
+		why:      "a past time answers no continued list, which the drive reads",
 	},
 	"GET /api/v2/issues/{key}/tree": {
 		also: []string{"/api/v2/issues/$issue/tree?kind=issue", "/api/v2/issues/$issue/tree?view=plan", "/api/v2/issues/$issue/tree?view=conversation"},
@@ -505,7 +665,9 @@ var storedTextReads = map[string]storedTextRead{
 	"GET /api/v1/issues": {also: []string{"/api/v1/issues?advances=$priority"},
 		why: "the drive reads the listing of a project, and a listing of one priority's issues is answered by a read of its own"},
 	"GET /api/v2/issues": {also: []string{"/api/v2/issues?advances=$priority&limit=50"},
-		why: "the drive reads the listing of a project, and a page of one priority's issues takes its keys from the stored membership"},
+		atTheCut: []string{"/api/v2/issues?project=$project&limit=50", "/api/v2/issues?advances=$priority&limit=50"},
+		why: "the drive reads the listing of a project, and a page of one priority's issues takes its keys from the stored membership; " +
+			"a past time answers no continued list, which the drive reads"},
 	"GET /api/v1/lenses": {also: []string{"/api/v1/lenses?on=$specRef", "/api/v1/lenses?on=$lensRef", "/api/v1/lenses?on=$premortemRef"},
 		why: "the drive reads the lenses on the issue, and the seed's stand on the spec"},
 	"GET /api/v2/lenses": {also: []string{"/api/v2/lenses?on=$specRef", "/api/v2/lenses?on=$lensRef", "/api/v2/lenses?on=$premortemRef", "/api/v2/lenses?chain=$lensRef"},
@@ -526,6 +688,7 @@ var storedTextReads = map[string]storedTextRead{
 // each such path, on each variant of the read: the emitted document of that version declares the tree
 // beside it, a request carrying `Dispatch-Trees: 1` is answered the tree pmdoc.DisplayJSONWithout
 // makes of exactly the text beside it, and a request without the header is answered no tree at all.
+// A route that answers a past time is read there too, in a form it serves then.
 //
 // It fails naming a route and a path that no variant's answer holds as a non-empty text, and an
 // event's text that an issue's event log does not hold (apitest.LoggedEventTexts), so a seed that misses a
@@ -563,13 +726,20 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 				continue
 			}
 			read.target = drive.Target
+			if drive.StepReportTarget != "" {
+				read.also = append(slices.Clone(read.also), drive.StepReportTarget)
+			}
 		}
-		targets := make([]string, 0, 1+len(read.also))
-		for _, at := range append([]string{read.target}, read.also...) {
-			targets = append(targets, world.Fill(t, at))
+		fill := func(addresses []string) []string {
+			filled := make([]string, len(addresses))
+			for index, at := range addresses {
+				filled[index] = world.Fill(t, at)
+			}
+			return filled
 		}
+		targets, atTheCut := fill(append([]string{read.target}, read.also...)), fill(read.atTheCut)
 		t.Run(name, func(t *testing.T) {
-			reads += world.DriveStoredText(t, route, targets, read.body, paths, documents[route.Version], cut)
+			reads += world.DriveStoredText(t, route, targets, atTheCut, read.body, paths, documents[route.Version], cut)
 		})
 	}
 	t.Logf("walked %d routes that answer stored text, in %d readings", routes, reads)
@@ -581,7 +751,8 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 func requireWorkflowQuestionTrees(t *testing.T, world *testserver.DriveWorld) {
 	t.Helper()
 	target := world.Fill(t, "/api/v2/issues/$workflowIssue/workflow")
-	read := func(trees bool) map[string]any {
+	internal := strings.Replace(target, "/api/v2", core.InternalPrefix, 1)
+	read := func(target string, trees bool) map[string]any {
 		t.Helper()
 		request := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, apitest.DrivePerson)
 		if trees {
@@ -590,7 +761,10 @@ func requireWorkflowQuestionTrees(t *testing.T, world *testserver.DriveWorld) {
 		response := apitest.WantStatus(t, fmt.Sprintf("GET %s (trees=%t)", target, trees), world.Rig.Serve(request), http.StatusOK)
 		return apitest.DecodeBody[map[string]any](t, response)
 	}
-	plain, shaped := read(false), read(true)
+	plain, shaped := read(target, false), read(target, true)
+	if got, want := apitest.MustEncode(t, read(internal, true)), apitest.MustEncode(t, shaped); !bytes.Equal(got, want) {
+		t.Errorf("GET %s with %s: 1 = %s, want the answer of %s: %s", internal, texttrees.Header, got, target, want)
+	}
 	const question = "Which **branch** should ship?"
 	want := apitest.SameShape(t, json.RawMessage(`{
 		"type": "doc",

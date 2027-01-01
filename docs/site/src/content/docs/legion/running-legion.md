@@ -1004,11 +1004,12 @@ What each part is for:
   `legion config check` prints one line
   per configured pair, so you can read back what the daemon will treat as one repository before
   the transfer.
-- **`prepush_repositories`** is retired: no push from a pod runs a push step. A `legion.yaml` that
-  still sets it loads with one warning, whatever its value, and the daemon reads nothing from it;
-  remove the key.
-- **`daemon_url`**, **`envoy_url`**, **`dispatch_url`**, every **`nats_urls`** entry and the
-  worker-stream host (**`advertise_host`** when set, **`bind`** otherwise) are handed to pods, so
+- **`prepush_repositories`** is retired: no push from a pod runs the trusted-list step. A
+  `legion.yaml` that still sets it loads with one warning, whatever its value, and the daemon reads
+  nothing from it; remove the key.
+- **`daemon_url`**, **`envoy_url`**, **`dispatch_url`**, every **`nats_urls`** and
+  **`native_nats_urls`** entry and the worker-stream host (**`advertise_host`** when set,
+  **`bind`** otherwise) are handed to pods, so
   none of them may be a loopback or unspecified address. `advertise_host` (optional, Kubernetes
   only) is an IP address or an ASCII DNS name, such as the Service that fronts a daemon whose own pod
   restarts onto a new IP. Beside it, `bind` is only where the daemon listens: it may be `0.0.0.0`,

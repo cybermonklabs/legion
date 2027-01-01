@@ -3,6 +3,8 @@ package going
 import (
 	"context"
 	"encoding/json"
+	"maps"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -31,11 +33,14 @@ func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) erro
 			if json.Unmarshal(written, &fields) != nil {
 				continue
 			}
-			for _, field := range []string{"parent", "before", "after", "blocked_by"} {
-				name(goingtools.ArgumentText(fields[field]))
-				several, _ := goingtools.ArgumentList[json.RawMessage](fields[field])
-				for _, one := range several {
-					name(goingtools.ArgumentText(one))
+			for field, value := range fields {
+				switch goingplan.IssueField(field) {
+				case "parent", "before", "after", "blocked_by":
+					name(goingtools.ArgumentText(value))
+					several, _ := goingtools.ArgumentList[json.RawMessage](value)
+					for _, one := range several {
+						name(goingtools.ArgumentText(one))
+					}
 				}
 			}
 		}
@@ -64,12 +69,7 @@ func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) erro
 	}
 	for i := range plan.Rows {
 		if reason, refused := reasons[plan.Rows[i].Number]; refused && plan.Rows[i].State != "done" {
-			plan.Rows[i].Reason = reason
-			for _, key := range core.IssueKeyInText.FindAllString(reason, -1) {
-				if _, visible := plan.Titles[key]; !visible {
-					plan.Rows[i].Reason = goingRowRefusedWords
-				}
-			}
+			plan.Rows[i].Reason = toldReason(reason, plan.Titles)
 		}
 	}
 	for _, landing := range landings {
@@ -81,6 +81,42 @@ func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) erro
 		}
 	}
 	return nil
+}
+
+// TellKeptForAPI takes out of a plan that a kept answer holds what TellForAPI leaves out of a fresh read for the
+// backend's person now: the title of each issue that they no longer see, and the words of a reason that names one. It
+// says whether it took anything out.
+func (b *PlanBackend) TellKeptForAPI(ctx context.Context, plan *goingplan.Plan) (bool, error) {
+	keys := slices.Collect(maps.Keys(plan.Titles))
+	for _, row := range plan.Rows {
+		keys = append(keys, core.IssueKeyInText.FindAllString(row.Reason, -1)...)
+	}
+	visible, err := b.visibleTitles(ctx, keys)
+	if err != nil {
+		return false, err
+	}
+	told := false
+	for key := range plan.Titles {
+		if _, seen := visible[key]; !seen {
+			delete(plan.Titles, key)
+			told = true
+		}
+	}
+	for i := range plan.Rows {
+		if reason := toldReason(plan.Rows[i].Reason, visible); reason != plan.Rows[i].Reason {
+			plan.Rows[i].Reason, told = reason, true
+		}
+	}
+	return told, nil
+}
+
+func toldReason(reason string, titles map[string]string) string {
+	for _, key := range core.IssueKeyInText.FindAllString(reason, -1) {
+		if _, visible := titles[key]; !visible {
+			return goingRowRefusedWords
+		}
+	}
+	return reason
 }
 
 func (b *PlanBackend) visibleTitles(ctx context.Context, keys []string) (map[string]string, error) {

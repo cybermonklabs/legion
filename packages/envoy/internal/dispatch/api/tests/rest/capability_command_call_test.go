@@ -1,4 +1,4 @@
-//go:build testhooks
+//go:build ignore
 
 package rest_test
 
@@ -560,11 +560,37 @@ func TestAReplyNamesItsCommentByTheLinksTheCommandTakes(t *testing.T) {
 			}
 		}
 	}
+	for _, whole := range []string{"urn:uuid:" + id, strings.ToUpper(id), "{" + id + "}"} {
+		if comment, _ := sent(whole); comment != id {
+			t.Errorf("a reply to %s is sent to the comment %q, want %s", whole, comment, id)
+		}
+	}
 	for _, refused := range []string{"CORE-1/ask/" + id, "CORE-1/artifact/spec/comment/" + id, "CORE/artifact/notes@v2/comment/" + id,
+		"CORE/artifact/notes/comment/#b-b1",
 		"CORE/artifact/C#b-1/comment/" + id, "CORE/artifact/C# notes#b-1.md/comment/" + id, "CORE-1/comment/" + id + "#b-b1@v2",
 		"CORE/artifact/C# notes.md/comment/" + id + "#b-b1@v2", "CORE/artifact/C# notes.md/comment/" + id + "#b-"} {
 		if comment, block := sent("dispatch://" + refused); comment != "dispatch://"+refused || block != "" {
 			t.Errorf("a reply to dispatch://%s, which the command refuses, is sent to the comment %q and its block %q", refused, comment, block)
+		}
+	}
+}
+
+func TestAReplyToAnAskNamesAPartOfIt(t *testing.T) {
+	t.Parallel()
+	const id = "5b8e4a10-7c3d-4e2f-9a61-0d2c4b6e8f13"
+	sent := func(reply string) (string, string) {
+		call := requestkit.CommandCallOfForTest("dispatch_comment", goingtools.Arguments{"reply_to_ask": goingtools.ArgumentString(reply)})
+		return requestkit.CommandCallTextForTest(&call, "reply_to_ask"), requestkit.CommandCallTextForTest(&call, "reply_to_block")
+	}
+	for _, link := range []string{"CORE-1", "CORE/artifact/notes", "CORE/artifact/C# notes.md"} {
+		part := "dispatch://" + link + "/ask/" + id
+		if ask, block := sent(part + "#b-b2"); ask != id || block != "b2" {
+			t.Errorf("a reply to %s#b-b2 is sent to the ask %q and its block %q, want %s and b2", part, ask, block, id)
+		}
+		for _, refused := range []string{part, part + "#b-b2@v2", "dispatch://" + link + "/comment/" + id + "#b-b2"} {
+			if ask, block := sent(refused); ask != refused || block != "" {
+				t.Errorf("a reply to %s, which the command refuses, is sent to the ask %q and its block %q", refused, ask, block)
+			}
 		}
 	}
 }

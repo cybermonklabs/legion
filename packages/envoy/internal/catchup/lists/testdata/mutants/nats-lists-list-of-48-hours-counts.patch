@@ -3,12 +3,12 @@
 # must fail: TestAnOldListThatCouldNotBeRenewedIsCounted/48_hours
 --- a/packages/envoy/internal/catchup/lists/renew.go
 +++ b/packages/envoy/internal/catchup/lists/renew.go
-@@ -90,7 +90,7 @@
- }
- 
- func (k *Keeper) countOld(ctx context.Context, c *call, session string, facts mailrules.RenewalFacts, err error) {
--	old := mailrules.RenewList(facts) && facts.Now-facts.LastWritten > listOldAfter.Milliseconds()
-+	old := mailrules.RenewList(facts) && facts.Now-facts.LastWritten >= listOldAfter.Milliseconds()
- 	if old && !c.took && !errors.Is(err, ErrBeingWritten) && !errors.Is(ctx.Err(), context.Canceled) {
- 		k.settings.Found(ListOld, session)
- 	}
+@@ -136,7 +136,7 @@
+ 	return func(loggedAt int64, mark *mailrules.WholeWanted) dueness {
+ 		facts.LastWritten, facts.WholeWanted = loggedAt, mark
+ 		due := dueness{write: mailrules.RenewList(facts)}
+-		if due.write && facts.Now-loggedAt > listOldAfter.Milliseconds() {
++		if due.write && facts.Now-loggedAt >= listOldAfter.Milliseconds() {
+ 			due.old = ListOld
+ 		}
+ 		return due
