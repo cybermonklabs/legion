@@ -162,8 +162,11 @@
 20261231204200_request_tables_closed.up.sql
 20270101032400_drop_merge_bot_staging_prefix_index.up.sql
 20270101073511_workflow_task_attempts_steps.up.sql
+20270101080000_session_tables_closed.up.sql
+20270101080200_listed_projects_unused.up.sql
 20270101082500_drop_search_queue_notifications.up.sql
 20270101082501_drop_event_notifications.up.sql
+20270101082900_events_caused_by.up.sql
 20270101114856_check_ins.up.sql
 20270101120001_document_search_words_missing.up.sql
 20270101125500_insert_pass.up.sql

@@ -150,14 +150,15 @@ A plugin pair from before the change keeps every live delivery, because its card
 Fan-out keeps two stores and has 24 readers, and `--set` says which of them a run of `envoy-infra topology apply` makes:
 
 - `--set native` creates `envoy_fanout`, which keeps fan-out's rows, places, owners and behind marks, its eight readers, and `envoy_fanout_liveness`, whose keys end 7 seconds after their last write.
-- `--set today`, which is the default, makes the sixteen readers of `ENVOY_NOTIFICATIONS` and leaves that stream's configuration as it is.
+- `--set today`, which is the default, makes the sixteen readers of `ENVOY_NOTIFICATIONS` and leaves that stream's configuration as it is, but for [the lanes that `ENVOY_TOPOLOGY_ADD_LANES` names](../infra/docs/nats-hub.md#the-auth-service).
 - `--set one` makes all of these, for a deployment with one set of servers.
 
 A run with `--stores` makes the sixteen readers only where `--set` is given too.
 `envoy-infra topology check` looks for the same readers as `apply` with the same flags.
 `envoy-infra topology list --json`, which takes `--set` too, names the readers of a declared store in its entry of `stores`, under `consumers`.
 It names the others under the top-level key `readers`, one entry `{"stream": …, "consumers": […]}` for each stream that the table does not declare and on which `apply` makes readers.
-A login that runs `apply` needs the create of each of these consumers, and no create or update of a stream that only `readers` names.
+A login that runs `apply` needs the create of each of these consumers, and no create of a stream that only `readers` names.
+It needs the update of `ENVOY_NOTIFICATIONS` where `ENVOY_TOPOLOGY_ADD_LANES` is set.
 No program of this release uses the two stores or the readers, so making them changes no delivery.
 
 `envoy_fanout` has a limit of 16,563 MiB on each of three servers.

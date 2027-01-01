@@ -319,6 +319,215 @@ func TestGoalFromIsTheCutoverTime(t *testing.T) {
 	}
 }
 
+func TestGoalReplaySelectors(t *testing.T) {
+	t.Parallel()
+	const minutes = "capture/week-minutes.json"
+	record := goalWeekRecord(t)
+	withMinutesPath := func(m map[string]any) { m["job_minutes_file"] = minutes }
+	for _, tc := range []struct{ name, flag, supplied, recorded string }{
+		{"from", "--from", "2026-12-09T06:00:00Z", "2026-12-09T05:00:00Z"},
+		{"days", "--days", "6", "7"},
+		{"main-ref", "--main-ref", "origin/trunk", "origin/main"},
+		{"reflog ref", "--main-ref", "HEAD@{10 minutes ago}", "origin/main"},
+		{"job-minutes-file", "--job-minutes-file", "other.json", minutes},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := replayGoal(t, record, withMinutesPath, tc.flag, tc.supplied)
+			t.Logf("exit %d, stderr %q", g.code, g.stderr)
+			if g.code != 3 || !strings.Contains(g.stderr, "UNKNOWN: "+tc.flag) ||
+				!strings.Contains(g.stderr, `"`+tc.supplied+`"`) || !strings.Contains(g.stderr, `"`+tc.recorded+`"`) ||
+				strings.Contains(g.stdout, "PASS") {
+				t.Fatalf("exit %d, want UNKNOWN naming %s, %q and %q: %s", g.code, tc.flag, tc.supplied, tc.recorded, g.report())
+			}
+		})
+	}
+	t.Run("recorded selectors", func(t *testing.T) {
+		g := replayGoal(t, record, withMinutesPath,
+			"--from", "2026-12-09T06:00:00+01:00", "--days", "7", "--main-ref", "origin/main", "--job-minutes-file", minutes)
+		checkGoalReplay(t, g, fixtureCase{"recorded selectors", 0, "PASS: goal"})
+	})
+	t.Run("unrecorded job-minutes path", func(t *testing.T) {
+		legacy := goalWeekRecord(t)
+		legacy.JobMinutes = goalJobMinutesFor(legacy, nil)
+		dir := t.TempDir()
+		minutesFile := filepath.Join(dir, "week-minutes.json")
+		if err := os.WriteFile(minutesFile, legacy.JobMinutes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		want := fixtureCase{"unrecorded job-minutes path", 0, "runner job-minutes, the window: 900 over 30 runs"}
+		checkGoalReplay(t, replayGoal(t, legacy, nil), want)
+		saved := filepath.Join(dir, "replay.json")
+		g := replayGoal(t, legacy, nil, "--job-minutes-file", minutesFile, "--record", saved)
+		t.Logf("exit %d: %s", g.code, g.report())
+		checkGoalReplay(t, g, want)
+		data, err := os.ReadFile(saved)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var replayed goalRecord
+		if err := json.Unmarshal(data, &replayed); err != nil {
+			t.Fatal(err)
+		}
+		if replayed.JobMinutesFile != minutesFile {
+			t.Errorf("saved job_minutes_file = %q, want %q", replayed.JobMinutesFile, minutesFile)
+		}
+	})
+}
+
+func TestGoalReplayVerifiesJobMinutesFile(t *testing.T) {
+	legacy := goalWeekRecord(t)
+	legacy.JobMinutes = goalJobMinutesFor(legacy, nil)
+	dir := t.TempDir()
+	t.Chdir(dir)
+	var same bytes.Buffer
+	if err := json.Indent(&same, legacy.JobMinutes, "", "  "); err != nil {
+		t.Fatal(err)
+	}
+	different := goalJobMinutesFor(legacy, func(doc *goalJobMinutesDoc) {
+		doc.Windows[1].JobMinutes = new(int64(901))
+	})
+	for name, content := range map[string][]byte{" ": same.Bytes(), "different.json": different, "invalid.json": []byte("{")} {
+		if err := os.WriteFile(name, content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name, path, want string
+		code             int
+		hasMinutes       bool
+	}{
+		{"different contents", "different.json", `--job-minutes-file="different.json" differs from job_minutes in --from-file="record.json"`, 3, true},
+		{"missing file", "missing.json", "--job-minutes-file missing.json cannot be read", 3, true},
+		{"invalid JSON", "invalid.json", "--job-minutes-file invalid.json is not JSON", 3, true},
+		{"one-space filename", " ", "runner job-minutes, the window: 900 over 30 runs", 0, true},
+		{"no embedded minutes", "missing.json", "runner job-minutes, the window: UNKNOWN (no --job-minutes-file was given)", 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			record := *legacy
+			if !tc.hasMinutes {
+				record.JobMinutes = nil
+			}
+			data, err := json.Marshal(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile("record.json", data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			saved := filepath.Join(t.TempDir(), "saved.json")
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), []string{"goal", "--from-file", "record.json", "--job-minutes-file", tc.path, "--record", saved}, &stdout, &stderr)
+			g := goalReplay{code: code, stdout: stdout.String(), stderr: stderr.String()}
+			t.Logf("exit %d: %s", code, g.report())
+			if code != 2 {
+				data, err := os.ReadFile(saved)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var replayed goalRecord
+				if err := json.Unmarshal(data, &replayed); err != nil {
+					t.Fatal(err)
+				}
+				// A path is saved only when replay compared that file with the recorded minutes.
+				var wantPath string
+				if tc.code == 0 && tc.hasMinutes {
+					wantPath = tc.path
+				}
+				if replayed.JobMinutesFile != wantPath {
+					t.Errorf("saved job_minutes_file = %q, want %q", replayed.JobMinutesFile, wantPath)
+				}
+				if !bytes.Equal(replayed.JobMinutes, record.JobMinutes) {
+					var compact bytes.Buffer
+					if err := json.Compact(&compact, replayed.JobMinutes); err != nil || !bytes.Equal(compact.Bytes(), record.JobMinutes) {
+						t.Errorf("saved job_minutes changed: %s", replayed.JobMinutes)
+					}
+				}
+			}
+			checkGoalReplay(t, g, fixtureCase{tc.name, tc.code, tc.want})
+		})
+	}
+}
+
+func TestGoalReplayCacheSelectors(t *testing.T) {
+	t.Parallel()
+	record := goalWeekRecord(t)
+	record.MainCacheWorkflow, record.MainCacheJob = "trunk-tests.yml", "Verify trunk"
+	for _, tc := range []struct {
+		name string
+		args []string
+		code int
+		want string
+	}{
+		{"matching pair", []string{"--main-cache-workflow", "trunk-tests.yml", "--main-cache-job", "Verify trunk"}, 0, "PASS: goal"},
+		{"matching workflow", []string{"--main-cache-workflow", "trunk-tests.yml"}, 0, "PASS: goal"},
+		{"matching job", []string{"--main-cache-job", "Verify trunk"}, 0, "PASS: goal"},
+		{"different workflow", []string{"--main-cache-workflow", "other.yml"}, 3, `--main-cache-workflow="other.yml" differs from recorded "trunk-tests.yml"`},
+		{"different job", []string{"--main-cache-job", "Verify other"}, 3, `--main-cache-job="Verify other" differs from recorded "Verify trunk"`},
+		{"empty workflow", []string{"--main-cache-workflow="}, 2, "--main-cache-workflow"},
+		{"empty job", []string{"--main-cache-job="}, 2, "--main-cache-job"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := replayGoal(t, record, nil, tc.args...)
+			t.Logf("exit %d: %s", g.code, g.report())
+			if tc.code == 2 {
+				checkReplayUsage(t, tc.want, g.code, g.report())
+				return
+			}
+			checkGoalReplay(t, g, fixtureCase{tc.name, tc.code, tc.want})
+		})
+	}
+}
+
+func TestGoalReplayInvalidSelectors(t *testing.T) {
+	t.Parallel()
+	record := goalWeekRecord(t)
+	record.JobMinutesFile = "capture/week-minutes.json"
+	for _, arg := range []string{
+		"--from=", "--days=0", "--main-ref=", "--branch=", "--bot-login=", "--main-record-workflow=", "--job-minutes-file=",
+	} {
+		t.Run(arg, func(t *testing.T) {
+			name, _, _ := strings.Cut(arg, "=")
+			g := replayGoal(t, record, nil, arg)
+			checkReplayUsage(t, name, g.code, g.report())
+		})
+	}
+}
+
+func TestGoalReplayActionsConfigMismatch(t *testing.T) {
+	t.Parallel()
+	record := goalWeekRecord(t)
+	verdict := record.Actions.VerdictJob
+	if verdict == "" {
+		t.Fatal("control: the week's record names no verdict job to leave out")
+	}
+	// The merge bot reads only its own names, so the settings differ by leaving one out.
+	record.Actions.VerdictJob = ""
+	path := filepath.Join(t.TempDir(), "other-actions.json")
+	settings, err := json.Marshal(record.Actions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, settings, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	g := replayGoal(t, goalWeekRecord(t), nil, "--actions-config", path)
+	t.Logf("exit %d: %s", g.code, g.stderr)
+	for _, want := range []string{"UNKNOWN: --actions-config differs from the recorded Actions settings", "VerdictJob:" + verdict} {
+		if g.code != 3 || !strings.Contains(g.stderr, want) {
+			t.Errorf("exit %d, want UNKNOWN with %q: %s", g.code, want, g.report())
+		}
+	}
+}
+
+func checkReplayUsage(t *testing.T, flag string, code int, text string) {
+	t.Helper()
+	lines := strings.Split(strings.TrimSpace(text), "\n")
+	t.Logf("exit %d: %s", code, lines[len(lines)-1])
+	if code != 2 || !strings.HasPrefix(text, flag+" ") || strings.Contains(text, "PASS:") {
+		t.Fatalf("exit %d, want usage error naming %s: %s", code, flag, text)
+	}
+}
+
 func TestGoalMainRefRefusesAnOption(t *testing.T) {
 	t.Parallel()
 	for _, ref := range []string{"-x", "--output=written"} {

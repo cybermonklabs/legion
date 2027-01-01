@@ -186,6 +186,7 @@ type Actor struct {
 	Proven     bool         `json:"proven,omitempty"`
 	Credential *Credential  `json:"-"`
 	Viewer     *Viewer      `json:"-"`
+	CausedBy   string       `json:"-"`
 }
 
 // WorkflowActor is the actor as the rules that hide the agents of a project read it.
@@ -260,6 +261,8 @@ var DeliveryRankCutoverActor = Actor{Kind: "system", ID: "delivery-rank-cutover"
 // AtOwnSignIn is a person at their own sign-in (access.AtOwnSignIn): what is shown to the person who
 // made it is shown to this viewer alone, and not to an agent or a personal token of that person. It
 // is false for the viewer of a stored row's author (access.RecordedViewer), whom no request proves.
+// LoginProjects is the list of projects of an agent's or a personal token's credential, also where Lists answers nil: empty
+// where it names none, and nil for every other viewer.
 type Viewer struct {
 	Person, Session string
 	AtOwnSignIn     bool
@@ -270,6 +273,7 @@ type Viewer struct {
 	AnyPrivate      bool
 	Lists           []string
 	Issued          []string
+	LoginProjects   []string
 }
 
 // Reads says that the viewer reads the project with the key.
