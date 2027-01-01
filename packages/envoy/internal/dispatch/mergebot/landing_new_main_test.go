@@ -323,12 +323,11 @@ func TestMergeBotLandsOnTheNewMain(t *testing.T) {
 			if err != nil || len(rows) == 0 || rows[len(rows)-1].Layers[0].Number != 2 {
 				t.Fatalf("setup: journal = %+v (%v); want #2's call last", rows, err)
 			}
-			sent := rows[len(rows)-1].IntendedAt
 			w.g.fail[2] = i == 0
-			w.now = sent.Add(wait - time.Second)
+			w.now = w.now.Add(wait - time.Second)
 			w.landSteps(t, w.g, 1)
 			w.requireMerges(t, fmt.Sprintf("less than %s after fault %d", wait, i+1), calls...)
-			w.now = sent.Add(wait)
+			w.now = w.now.Add(time.Second)
 			w.landSteps(t, w.g, 1)
 			calls = append(calls, all[1])
 			w.requireMerges(t, fmt.Sprintf("%s after fault %d", wait, i+1), calls...)
