@@ -662,7 +662,10 @@ func (s *Service) settleOwedNow(ctx context.Context, room string, deadline time.
 	generation := state.roomGeneration
 	state.settling++
 	s.unlockState(room, state)
-	outcome := s.settleRoomWithin(ctx, room, generation, false)
+	outcome := s.settleRoomWithin(withSettlementNow(ctx), room, generation, false)
+	if outcome.next == settleStopped {
+		s.followUpSettlement(room, outcome)
+	}
 	state.mu.Lock()
 	state.settling--
 	s.unlockState(room, state)
