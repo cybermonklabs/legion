@@ -153,7 +153,7 @@ func (w *TaskWorkflow) protectedTestBasis(a *TaskAttempt) (protectedTestEvidence
 			continue
 		}
 		pull := w.ReportedPull(input)
-		if !w.TaskForAttempt(input).ProducesWork() || !input.Delivered || !w.IndependentOf(a, input) ||
+		if !w.suppliesPullOutput(input, pull) || !input.Delivered || !w.IndependentOf(a, input) ||
 			pull == nil || pull.State != "merged" || pull.Merge == "" || !pull.Protected ||
 			pull.Head != head ||
 			(placement.PullRequest > 0 && (!strings.EqualFold(pull.Repository, placement.Repository) || placement.PullRequest != pull.Number)) ||
@@ -387,12 +387,12 @@ func (w *TaskWorkflow) reviewPulls(a *TaskAttempt, placement *report.Placement, 
 	var pulls []*TaskPull
 	for _, edge := range a.Inputs {
 		input := w.Attempt(edge.Attempt)
-		if !edge.Attests || input == nil || !w.TaskForAttempt(input).ProducesWork() || input.Report == nil ||
+		if !edge.Attests || input == nil || input.Report == nil ||
 			input.Report.Commit != head {
 			continue
 		}
 		pull := w.ReportedPull(input)
-		if pull != nil && strings.EqualFold(pull.Repository, placement.Repository) && !slices.Contains(pulls, pull) {
+		if pull != nil && w.suppliesPullOutput(input, pull) && strings.EqualFold(pull.Repository, placement.Repository) && !slices.Contains(pulls, pull) {
 			pulls = append(pulls, pull)
 		}
 	}

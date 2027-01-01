@@ -396,10 +396,12 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask, replayMerger bool) ([
 		}
 	}
 	for _, contribution := range included {
-		if attempt := w.TaskResultAttempt(w.Slot(contribution.TaskKey())); attempt != nil {
-			contribution = w.TaskForAttempt(attempt)
+		attempt := w.TaskResultAttempt(w.Slot(contribution.TaskKey()))
+		needsPass := w.NeedsIndependentPass(contribution)
+		if attempt != nil {
+			needsPass = w.Plan.Group != "owner-alone" && w.suppliesPullOutput(attempt, pull)
 		}
-		if w.NeedsIndependentPass(contribution) && !independent[contribution.TaskKey()] {
+		if needsPass && !independent[contribution.TaskKey()] {
 			return nil, false
 		}
 	}

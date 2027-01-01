@@ -169,10 +169,9 @@ func (w *TaskWorkflow) CheckInputRevisionMatches(attempt *TaskAttempt, placement
 			return true
 		}
 		seen[input.ID] = true
-		if input.Report != nil && w.TaskForAttempt(input).ProducesWork() {
-			if pull := w.ReportedPull(input); pull != nil && pull.Number == placement.PullRequest && strings.EqualFold(pull.Repository, placement.Repository) {
-				return input.Report.Commit == placement.Revision
-			}
+		if pull := w.ReportedPull(input); pull != nil && w.suppliesPullOutput(input, pull) &&
+			pull.Number == placement.PullRequest && strings.EqualFold(pull.Repository, placement.Repository) {
+			return input.Report.Commit == placement.Revision
 		}
 		return !slices.ContainsFunc(input.Inputs, func(edge AttemptInput) bool {
 			return !matches(w.Attempt(edge.Attempt))

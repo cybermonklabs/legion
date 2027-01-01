@@ -154,6 +154,99 @@ func TestReportedLaunchKeepsItsDeliveryAndAuthorshipAcrossUpgrade(t *testing.T) 
 	}
 }
 
+func TestAnAttestersOwnPullRequiresStandingInputsAndOneOwner(t *testing.T) {
+	const repo, renamed = "example-org/source", "example-org/renamed"
+	const head = "2222222222222222222222222222222222222222"
+	for _, scenario := range []struct {
+		name                string
+		replaced, duplicate bool
+	}{
+		{name: "standing input and sole owner"},
+		{name: "replaced input", replaced: true},
+		{name: "competing output under the new repository name", duplicate: true},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			w, pull := joinedDeliveryWorkflow(repo, renamed, head, head)
+			input, owner := w.Attempt("base-run"), w.Attempt("top-run")
+			w.Plan.Tasks[0].Merges = new(true)
+			w.Plan.Tasks[1].Merges = new(true)
+			w.Plan.Tasks[1].Attests = []string{"base"}
+			input.Definition, owner.Definition = report.AttemptPlanTask(w.Plan.Tasks[0]), report.AttemptPlanTask(w.Plan.Tasks[1])
+			input.Decision, owner.Decision = report.TaskPass, report.TaskPass
+			input.Launches[0].Agent = "writer"
+			owner.Inputs[0].Attests = true
+			owner.Launches = []AttemptLaunch{{Number: 1, Session: owner.Report.Session, Agent: "joiner", RoleType: "review",
+				Placement: &report.Placement{Repository: repo, PullRequest: pull.Number, Revision: head, RepositoryID: 501, PullID: 9001}}}
+			record := func(a TaskAttempt, task PlanTask, facts taskAttemptState) {
+				facts.index = len(w.Attempts)
+				w.byAttempt[a.ID] = facts
+				w.Attempts = append(w.Attempts, a)
+				w.byTaskKey[a.TaskKey] = taskSlotState{index: len(w.Tasks), resultAttempt: a.ID}
+				w.Tasks = append(w.Tasks, TaskSlot{ID: task.ID, Key: task.TaskKey()})
+				w.bySlug[task.ID] = len(w.Plan.Tasks)
+				w.Plan.Tasks = append(w.Plan.Tasks, task)
+			}
+			w.setSlotResultAttempt(w.Slot(input.TaskKey), input.ID)
+			w.setSlotResultAttempt(w.Slot(owner.TaskKey), owner.ID)
+			if scenario.replaced {
+				replacement := *input
+				replacement.ID = "replacement"
+				facts := *input.Report
+				facts.Commit = head
+				replacement.Report = &facts
+				w.byAttempt[replacement.ID] = taskAttemptState{index: len(w.Attempts)}
+				w.Attempts = append(w.Attempts, replacement)
+				w.setSlotResultAttempt(w.Slot(input.TaskKey), replacement.ID)
+			}
+			if scenario.duplicate {
+				other := w.Plan.Tasks[1]
+				other.ID = "duplicate"
+				second := *owner
+				second.ID, second.Task, second.TaskKey, second.Definition = "duplicate", other.ID, other.TaskKey(), report.AttemptPlanTask(other)
+				facts, output := *owner.Report, *owner.Report.PullRequest
+				facts.ID = "competing-receipt"
+				output.Repository, facts.PullRequest = renamed, &output
+				second.Report, second.Launches = &facts, slices.Clone(owner.Launches)
+				placement := *second.Launches[0].Placement
+				placement.Repository = renamed
+				second.Launches[0].Placement = &placement
+				record(second, other, taskAttemptState{pullRepositoryID: 501, pullRequestID: 9001, identityChecked: true})
+			}
+			tester := PlanTask{ID: "test", Role: "tester", Attests: []string{"top"}}
+			check := TaskAttempt{ID: "test-run", TaskKey: tester.TaskKey(), Definition: report.AttemptPlanTask(tester),
+				Inputs: []AttemptInput{{Attempt: owner.ID, Attests: true}}, Decision: report.TaskPass,
+				Report:   &report.Receipt{Launch: 1, Session: "test-session", Facts: report.Facts{Commit: head, Verdict: "pass"}},
+				Launches: []AttemptLaunch{{Number: 1, Session: "test-session", Agent: "joiner"}}}
+			record(check, tester, taskAttemptState{})
+			w.deriveAttempts()
+			owner = w.Attempt(owner.ID)
+			if want := !scenario.replaced && !scenario.duplicate; owner.Delivered != want {
+				t.Errorf("protected output delivered = %t, want %t", owner.Delivered, want)
+			}
+			if scenario.duplicate {
+				facts := w.pullFacts(pull)
+				facts.joinedReceipts = []string{owner.Report.ID}
+				w.pullState[taskPullID{pull.Repository, pull.Number}] = facts
+				if w.MergeProducer(pull.Repository, pull.Number) != nil || w.OwedJoinedMergeSource(pull) != owner {
+					t.Error("a competing result changed which stored approval must land")
+				}
+			}
+			if !scenario.replaced && !scenario.duplicate {
+				if w.IndependentOf(w.Attempt(check.ID), owner) {
+					t.Error("the output owner counted as its own independent tester")
+				}
+				pull.State, pull.Merge = "open", ""
+				evidence, err := w.MergeEvidence(t.Context(), nil, pull.Head, pull.Repository, pull.Base, pull.Number)
+				if err != nil || !slices.ContainsFunc(evidence.Missing, func(missing MissingEvidence) bool {
+					return missing.Kind == MissingIndependentPass && missing.Input == owner.TaskKey
+				}) {
+					t.Errorf("the merge gate accepted the owner's own test: missing %v, error %v", evidence.Missing, err)
+				}
+			}
+		})
+	}
+}
+
 func TestProducerRoleAttestersKeepTheirPassOnTheCleanupHead(t *testing.T) {
 	const repo = "example-org/source"
 	const head = "2222222222222222222222222222222222222222"
@@ -427,6 +520,15 @@ func TestExpectedTaskCloseMergeNamesTheMergeOfAReviewBeforeItsInputCounts(t *tes
 
 	if got := w.TaskCloseMerge(slot); got != merge {
 		t.Errorf("with the work's delivery recorded the review's merge is %q, want %q", got, merge)
+	}
+
+	w.Plan.Tasks[1].Attests = []string{"work"}
+	attempt.Definition.Attests = []string{"work"}
+	attempt.Inputs[0].Attests = true
+	attempt.Launches[0].RoleType = "review"
+	attempt.Delivered = len(w.checkedPullDeliveryBasis(attempt)) != 0
+	if got := w.TaskCloseMerge(slot); got != merge || w.ExpectedTaskCloseMerge(slot) != merge {
+		t.Errorf("the recorded review of a declared existing pull has delivery %q, want %q", got, merge)
 	}
 }
 
