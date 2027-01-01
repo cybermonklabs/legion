@@ -236,14 +236,7 @@ func (s *Server) ChangeThreadFollower(w http.ResponseWriter, r *http.Request, se
 		}
 		return true
 	}
-	kind := model.ThreadFollowerRemoved
-	if follow {
-		kind = model.ThreadFollowerAdded
-	}
-	event, err := s.AppendEvent(ctx, tx, kind.New(own.Event(actor), actor, model.ThreadFollowerEventPayload{
-		CommentID: root, SessionID: sessionID, By: actor,
-	}))
-	if err == nil && read != nil {
+	if read != nil {
 		err = read(ctx, tx, root, sessionID, titleStoredAtCommit(actor, sessionID))
 	}
 	if err != nil {
@@ -254,7 +247,6 @@ func (s *Server) ChangeThreadFollower(w http.ResponseWriter, r *http.Request, se
 		s.WriteHandlerError(w, r, err)
 		return false
 	}
-	s.Publish(ctx, event)
 	return true
 }
 
