@@ -2186,12 +2186,12 @@ the step off only logs a warning for that count.
 What most of the release passes leave, and how some of them fail:
 
 - The `person_nodes` fill writes the row of each node that a person wrote or received before the
-  table's triggers, and counts it in its hour of the person's list.
+  table's triggers, and counts each comment among them in its hour of the person's list.
   `GET /api/v1/people/{login}/nodes` and `GET /api/v2/nodes?person=` would leave such a node out
   without its row. It commits 250 rows at a time, and a run that stops halfway goes on from what is
-  missing. It logs how many rows it wrote, ends with a vacuum of the tables, and records a receipt
-  in `release_pass_receipts` for this build. Where an earlier build has a receipt, the pass writes
-  no row and records this build's receipt alone.
+  missing. It logs how many rows it wrote, if it wrote any, ends with a vacuum of the tables, and
+  records a receipt in `release_pass_receipts` for this build. Where an earlier build has a receipt,
+  the pass writes no row and records this build's receipt alone.
 - The workflow step order fill indexes runs stored before the triggers were installed. It commits
   each batch of up to 128 runs with the cursor. If `migrate` stops before the fill is done, run it
   again with the same database. The triggers index writes from serving versions while the fill runs.

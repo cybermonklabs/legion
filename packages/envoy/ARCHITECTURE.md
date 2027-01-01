@@ -1908,8 +1908,8 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - `person_nodes` holds one narrow row for each node that a person wrote or received (`GET /api/v1/people/{login}/nodes`, `GET /api/v2/nodes?person=`), and `person_node_hours` counts its comments by project and UTC hour.
   They are the source of nothing: each value is computed from `graph_tuples`, `comments`, `issues` and `artifacts`, and can be made again.
-  They answer only a reader from whom nothing is hidden (`access.SeesEveryRow`): a full member, while no project is private.
-  As soon as one project is private, that holds for no person, a member of the project included, and every page comes from `graph_tuples`, as the item after the next one says.
+  They answer only a reader from whom nothing is hidden (`access.SeesEveryRow`): a full member, while no project is private and none is being prepared to be private (`dispatch_privacy_active()`).
+  As soon as one is, that holds for no person, a member of the project included, and every page comes from `graph_tuples`, as the item after the next one says.
   A kept row cannot answer such a reader, because it says that the person received a node and not through which session, and whether a reader sees a session follows from every project that the session touched.
 
   | Table | What it holds | The nearest table | Why that one cannot do it |
@@ -1927,7 +1927,8 @@ The four share one module, which pins their dependency versions, and one image; 
   Whether a person's page exists for a reader is a question of its own, because a person can hold only such nodes: it asks the projects of the hours, and then each row outside the counts.
 
 - Only `person_nodes_bring` writes the rows and the counts: the triggers on `graph_tuples`, `comments` and `artifacts` call it in the writing transaction, and the release pass `person-nodes-fill` for what was stored before the triggers.
-  Once that pass has ended, no later release runs it again: nothing compares the rows with the graph, so a wrong row is a fault of a trigger, and a pass of a new name repairs it once.
+  Once that pass has ended, no later release runs it again: nothing compares the rows with the graph, so a pass of a new name repairs once what a fault of a trigger left wrong.
+  A repair by hand of comments or of a document's project can also leave a row wrong: the header of `20261231213002_comments_person_nodes.up.sql` names the two cases and the call that puts them right.
   The function reads the graph again instead of trusting what the write says, so the order in which the writes of one person commit does not matter.
   The writes of one person take turns, on a lock that a transaction takes in the second round of its commit, after every trigger that waited when the commit began.
   So a save holds a person for the last milliseconds of its commit, and none of its triggers asks for a lock after that; a commit-time trigger that starts another one with a lock of its own would let two saves wait for each other (`TestNoOtherCommitTimeTriggerRunsBesideOrBehindPersonNodes`).

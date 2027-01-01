@@ -480,9 +480,6 @@ func personNodesDifference(got, want string) string {
 	return fmt.Sprintf("at byte %d answers\n…%s…\nwhere the replaced statement answers\n…%s…", at, around(got), around(want))
 }
 
-// TestThePersonNodesAnswerAsTheStatementTheyReplaced compares the live writes and loses a kept row
-// before it makes a project private, because person_nodes answers only until then. Afterwards the lost
-// row would show in any page that still came from there.
 func TestAPageLeavesOutAKeptCommentThatARepairByHandTookAway(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
@@ -531,6 +528,9 @@ func TestAPageLeavesOutAKeptCommentThatARepairByHandTookAway(t *testing.T) {
 	requireBobsList("after the call by hand", 2)
 }
 
+// TestThePersonNodesAnswerAsTheStatementTheyReplaced compares the live writes and loses a kept row
+// before it makes a project private, because person_nodes answers only until then. Afterwards the lost
+// row would show in any page that still came from there.
 func TestThePersonNodesAnswerAsTheStatementTheyReplaced(t *testing.T) {
 	t.Parallel()
 	rig := &testserver.IdentityRig{BrokerTokenRig: *testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: testserver.NewIdentityListener(t)})}
