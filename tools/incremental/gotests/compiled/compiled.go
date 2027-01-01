@@ -428,7 +428,7 @@ func (p *Program) loaded() (files []*object, err error) {
 
 // over says that the linker takes symbol i of this file in place of the one that it has by that name (cmd/link/internal/loader, addSym). Of copies that each
 // package makes for itself it takes the largest, and of equally large ones the first. They differ where one package puts the code of a call in its place
-// and another does not.
+// and another does not. A copy of a package from outside can be larger than all of these, and then the program has that one, which changes with its version alone.
 func (p *Program) over(old int, o *object, i int) bool {
 	q, j := p.at(old)
 	switch {

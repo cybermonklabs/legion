@@ -8,12 +8,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
 
 // Each package that needs a generic function of another makes a copy for itself, and the linker takes one of them. Here one package makes them without
-// putting any code in the place of a call, so they differ. What this package takes has to be what stands in the program.
+// putting any code in the place of a call, so they differ. Where the program has one of them, this package has to take the same.
 func TestTheCopyOfAFunctionThatTheLinkerTakesCounts(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("the program is no ELF file")
@@ -66,29 +67,38 @@ func Use(m map[string]int) int {
 		if err != nil || p == nil {
 			t.Fatal("nothing can be read:", err)
 		}
-		code, first := textOf(t, program), map[string]int{}
+		code, copies, takes := textOf(t, program), map[string][]int{}, map[string][]int{}
 		for _, o := range p.objects {
 			for i := o.starts[3]; i < o.defined(); i++ {
 				name := o.name(i)
-				stands, is := code[name]
-				if !is || !o.isText(i) || !o.oneOfMany(i) || o.version(i) == staticABI {
+				if _, is := code[name]; !is || !o.isText(i) || !o.oneOfMany(i) || o.version(i) == staticABI {
 					continue
 				}
-				if _, is := first[name]; !is {
-					first[name] = o.first + i
+				copies[name] = append(copies[name], o.first+i)
+				if took := int(o.used[i-o.starts[3]]); !slices.Contains(takes[name], took) {
+					takes[name] = append(takes[name], took)
 				}
-				seen++
-				if q, j := p.at(int(o.used[i-o.starts[3]])); !sameCode(q, j, stands) {
-					t.Errorf("without inlining in %s: %s has %d bytes in the program, and the copy of %s, which counts here, is another one with %d", plain, name, len(stands), q.pkg, q.size(j))
-				}
-				if q, j := p.at(first[name]); !sameCode(q, j, stands) {
-					other++
-				}
+			}
+		}
+		for name, all := range copies {
+			is := func(node int) bool {
+				o, i := p.at(node)
+				return sameCode(o, i, code[name])
+			}
+			if !slices.ContainsFunc(all, is) {
+				continue // Go's own packages make copies too, and here the program has one of those. It changes with their version alone.
+			}
+			seen++
+			if len(takes[name]) != 1 || !is(takes[name][0]) {
+				t.Errorf("without inlining in %s: of %d copies of %s the one that counts is not that in the program, which has %d bytes", plain, len(all), name, len(code[name]))
+			}
+			if !is(all[0]) {
+				other++
 			}
 		}
 	}
 	if seen == 0 || other == 0 {
-		t.Errorf("of %d copies, %d stand in the program in another form than the first one has, so this shows nothing", seen, other)
+		t.Errorf("of %d functions with copies here, %d have another one in the program than the first, so this shows nothing", seen, other)
 	}
 }
 
