@@ -169,6 +169,9 @@
 ["TestMeaningVectorFillWorkerPausesAndResumes"]	300
 ["TestMeaningVectorFillYieldsAndRetriesAfterWriterUnlocks"]	300
 ["TestMeaningVectorIndexPassBuildsAfterPartitionListFailure"]	300
+["TestMeasureASaveBesideTheStep"]	300
+["TestMeasureASearchAtTheBoundWithTheStepStopped"]	300
+["TestMeasureSearchesWhileSavesRunAtTenTimesTheLoad"]	300
 ["TestMissingGINCountsFusedHitsOnce"]	300
 ["TestMissingGINCountsOnlyReachableHits"]	300
 ["TestMissingIndexIsRecorded"]	300

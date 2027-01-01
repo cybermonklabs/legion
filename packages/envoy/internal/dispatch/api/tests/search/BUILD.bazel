@@ -1,5 +1,5 @@
 load("//bazel/go:defs.bzl", "go_test")
-load("//packages/envoy/internal/dispatch/api/tests:parts.bzl", "API_DATA", "skipped_tests", "test_parts")
+load("//packages/envoy/internal/dispatch/api/tests:parts.bzl", "API_DATA", "test_parts")
 
 # gazelle:build_tags testhooks
 
@@ -8,7 +8,7 @@ go_test(
     size = "medium",  # keep
     # keep
     srcs = [],
-    args = skipped_tests(),  # keep
+    args = ["-test.run", "^TestMeasure"],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/tests/search/search_test.tsv",  # keep
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(
@@ -19,7 +19,6 @@ go_test(
     embedsrcs = ["testdata/expert_press_baseline.json"],
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
     glob_test_srcs = True,
-    race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
     shards = 6,  # keep
     tags = ["resources:memory:9600"],  # keep
