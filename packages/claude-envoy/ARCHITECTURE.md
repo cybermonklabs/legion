@@ -210,6 +210,16 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A late message comes again as a card; one that a Stop ended does not.
   Another agent's card asks nothing, so it is written again after a Stop.
 
+- A new server does not know the writes of the server before it, so it refuses each, and it sends their messages again.
+  While a write waits for its question, the mod answers such a copy at once: a copy that waited there would hold up the session's other mail, and a write that Claude Code never answers would hold the message for good.
+  The write that hears the refusal acts on the copy, where one has come by then (`writeAttributed` and `attributeLine` in `hooks/mod-writer.ts`).
+  A line asks again under the copy's token and keeps its words, but only where the copy is a person's message too: behind a card the line loses them, and the mod writes them as a note.
+  In an idle session the copy waits behind the first one's prompt, so that line loses its words too, and they come as a new prompt.
+  A person's message that has no row yet enters the running turn as a new prompt (`goesAnew`).
+  Where no turn runs it goes back to Envoy, and after an Escape it waits for the person's next prompt.
+  A message that had a row is written again as that row, since its server follows the first row that it heard of.
+  `tests/mod-writer-server-orders.test.ts` plays every order of up to three or four events after such a change of servers, and its titles name the faults that it leaves out.
+
 - An abort during the start, or the launcher's answer that another process has the session, closes the session's records at once; otherwise only `shutdown` closes them after the start, once it has given the last saves their time.
   The last saves and that close share one limit, `SHUTDOWN_SETTLE_MS`: a store step that still runs has that long to finish, whoever called the store, and no step starts after it.
   On Codex the saves have 1.5 s (`savesAtStopMs`), because Codex kills a server only 2 s after its SIGTERM; a delivery that is still under way has the shorter limit there too, since it can wait for Dispatch or for a run.
@@ -512,7 +522,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Each unsubscribe names exact topics, and what the listener has not confirmed is owed in the session's records or its replay file: the agent's as `unfollowed`, a person's in its own `removal` record where the session has records.
   A person's is asked for again until the listener answers, and the next start asks for one that is still open or was refused.
   The agent's is asked for again by the next heartbeat and the next start, but only while the row still names the topic.
-  A topic that the row holds and the session does not have is owed nowhere, since each start and each heartbeat compares the two and takes it out.
+  A topic that the row holds and the session does not have is owed nowhere, since each start and each heartbeat that can read the saved list compares the two and takes it out.
   Only the first start whose saved list has no mark `rowTaken` follows such a topic instead (`packages/envoy-client/ARCHITECTURE.md`).
   The fallback server saves nothing: a new process begins with an empty list.
   It changes that list one tool call at a time (`inOrder` in `src/fallback-server.ts`), since each subscribe sends the whole list and a refused one takes its topics back.
@@ -520,6 +530,26 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   It also saves them, since a topic that only the row still named would be gone once the listener drops the row.
   The opening does not wait for that save: until it lands, the next start finds the topic in the row again.
   The listener registers a controller's notice topic only for the holder of its role, so a session without the role keeps that topic in its consumer's filter, or the notices that it is owed are lost.
+
+- One session can have two live processes, as after a resume in a second terminal, and one Codex thread can have two programs.
+  What such a session follows is its saved list and not what one process has in memory, so each process reads the list and takes over what the other one changed (`takeSavedFollows` in `src/envoy-channel-server.ts`).
+  It does so before each registration, at a follow, at an unsubscribe, and before it answers `done` for a message on a topic that it does not follow.
+  An unsubscribe waits for that read, so it also ends a topic that only the other process was asked for, and a follow that is asked for meanwhile stays.
+  A start and a heartbeat read the list once more after the listener's row, so a topic that the other process followed in between is not taken off.
+  A topic that is taken over has the follow time of the process that was asked for it.
+  That process saves the topic before the time, so until the time is there, the other one judges by the time of the topic's saved line, and leaves the topic out of each position that it saves.
+  While the list cannot be read, a process that runs or starts registers what it has in memory, and takes off the row only what it still owes an unsubscribe for.
+  An unsubscribe then ends what the process has in memory, and its answer says that a topic of the other process can stay.
+  A message on a topic that it does not follow then waits as each followed message does, and a stop or a move to another session gives it back to the listener.
+  While the native path stands, the process makes none of these reads, since each registration and each unsubscribe there reads the saved list itself (`takeSaved` in `src/native-channel.ts`).
+  A registration decides everything by one read, since a topic that the other process leaves between two reads would be followed again.
+  The first read on a path ends each topic that left the saved list since this process last read or wrote it, and no topic that was never saved.
+  A follow or an unsubscribe from before the path opened goes to Envoy, unless this process has saved it and the list says otherwise by now: then the other process had the later word.
+  A follow that the agent asks for after that read keeps its mark for the next registration, or an end from before it would count as the later word.
+  Both processes follow each topic, so the one that saves a message first shows it, and where both save it at the same moment it can show in both terminals.
+  A message whose line the first process had written before it ended, with nothing after that line, shows in the other one only after its own next request.
+  A session without host records has no such list: each process writes its whole replay file, so the last one to write decides what the next start follows.
+  One loss is still open: an unsubscribe of one process that is on its way while the other one follows the same topic takes the topic off the row until that one's next heartbeat, and a message from that gap is mostly lost.
 
 - Each session of a process has its own outage of the records (`recordsOutage`), and hears of it only while it is the open one.
   A fork that cannot save its follows has no relay to show whether a message waits, so its refused save counts as a start that failed.
