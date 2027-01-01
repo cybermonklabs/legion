@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  The event store keeps each `workflow_job` and `workflow_run` delivery by its GUID and run attempt,
+  and holds the delivery ledger's schema: `events.authoritative_reads` for the authoritative reads
+  readers already send, the checks that decide whether a record is complete, and per repository the
+  15-minute windows and attempts that complete records cover, with each hole and absent object
+  (migration `20270101020528_delivery_ledger`). The ledger sends no request. No login may record a
+  read yet, and nothing repairs a hole (`internal/dispatch/telemetry/REFERENCE.md`).
+time: 2027-01-01T02:23:40Z
+custom:
+  Issue: INFRA-3663
