@@ -333,7 +333,7 @@ type storedEntry struct {
 
 func (c *core) withSource(ctx context.Context, raw *nats.RawStreamMsg, r copywrite.Result, found walk) (storedEntry, error) {
 	entry := storedEntry{Result: c.sourceUnderPresent(r), named: namedBy(r, raw.Data, c.logID), found: found}
-	floor, _, err := c.entries.floor(ctx, raw, found.entries)
+	floor, err := c.entries.floor(ctx, raw, found.entries)
 	if err != nil || floor == nil || floor.Answer.Seq == r.Answer.Seq {
 		return entry, err
 	}
