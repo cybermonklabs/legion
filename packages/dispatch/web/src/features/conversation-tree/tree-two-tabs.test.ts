@@ -1,7 +1,7 @@
 import { afterEach, expect, jest, test } from "bun:test";
 
 import { onBrowserLocks } from "../../__tests__/browser-locks";
-import { resetTreeLineStores } from "./tree-line-store";
+import { NEW_POST_PAUSE_MS, POST_PAUSE_MS, resetTreeLineStores } from "./tree-line-store";
 import { type Line, type LineKind, unsaved } from "./tree-lines";
 import {
   beginOf,
@@ -92,13 +92,16 @@ async function walk(kind: LineKind, isNew: boolean, steps: readonly Step[]) {
   const timers = timersByTab();
   server.state.network = "hold";
   if (!isNew) saveRow(server, kind);
-  let half: { readonly by: string; readonly words: string } | undefined;
+  let half: { readonly at: number; readonly by: string; readonly words: string } | undefined;
   let sentHalf = false;
   const sentKeys = new Set<string>();
+  const ownPauseMs =
+    kind !== "post" ? Number.POSITIVE_INFINITY : isNew ? NEW_POST_PAUSE_MS : POST_PAUSE_MS;
   server.state.watch = ({ by, key, words }) => {
     const isFirst = !sentKeys.has(key);
     sentKeys.add(key);
-    if (half !== undefined && words === half.words && by !== half.by && isFirst) sentHalf = true;
+    if (half === undefined || words !== half.words || by === half.by || !isFirst) return;
+    if (Date.now() < half.at + ownPauseMs) sentHalf = true;
   };
   const arriving: Server["held"] = [];
   const settle = async (outcome: Outcome) => {
@@ -163,7 +166,7 @@ async function walk(kind: LineKind, isNew: boolean, steps: readonly Step[]) {
     const next = words ?? `${line.text}.${typings}`;
     last = next === tab.drawn()?.text || openedOver.has(next) ? undefined : next;
     typedInOrder.push(next);
-    half = words === undefined ? { by: tab.name, words: next } : undefined;
+    half = words === undefined ? { at: Date.now(), by: tab.name, words: next } : undefined;
     sendsAtDelete = undefined;
     tab.store.type(line.key, next);
   };
