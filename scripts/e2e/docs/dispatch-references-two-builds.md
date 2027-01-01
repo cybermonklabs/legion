@@ -1,6 +1,6 @@
 # dispatch-references-two-builds.sh
 
-Dispatch's reads of links, comments, questions and documents answer, byte for byte, what the merge base's build answers, and no list of links touches more pages of the database.
+Dispatch's reads of links, comments, questions and documents answer, byte for byte, what the merge base's build answers, and none that is counted touches more pages of the database.
 Two real `envoy-dispatch` binaries serve one loopback PostgreSQL that the caller names, the way a rolling release serves both at once: the build of the commit `--base-commit` names (for a pull request, its merge base with `main`), taken with `git archive` into the run's own work directory, and the build of this checkout.
 
 ```sh
@@ -14,13 +14,16 @@ The base build migrates the empty database and seeds a public project and a priv
 
 - issues with documents, blocks, typed pointers (listed and unlisted), removed blocks, comments, messages and asks linking in both directions;
 
-- a document, a comment and a message whose link moves to another block, a deleted comment, an answered question, and a status comment that names an issue of the private project;
+- a document, a comment and a message whose link moves to another block, a comment that loses a part, a deleted comment, an answered question, and a status comment that names an issue of the private project;
+
+- a comment and a question that `PUB-2`'s conversation shows, both with changed words, and a check and a task that serve its requirements;
 
 - a question and a comment on a document of the project, a decision that shaped a block of the spec, and a proposed lens;
 
 - a lens with a finding that cites an issue, and a lens on `PUB-2` that alice reserves for herself through `POST /api/v1/issues/{key}/lenses`.
 
 The seed waits for its documents to settle, since that makes the question a document holds, and the base build then starts again with a settlement delay of an hour, so that no answer moves between two comparisons.
+Both builds run Dispatch's development embedder, so that a search also reads by meaning, and a comparison that asks a search first waits until the search has taken in every text.
 This build starts beside it and migrates forward.
 Six readers are authenticated through `two_builds_identity`: signed-in author/owner, full and limited members on and off the private project's access list, and the shared agent bearer.
 For each of them both builds' status and raw response bytes are compared.
@@ -38,34 +41,39 @@ After every write it asks `GET /api/v1/issues/{key}/references` (versions absent
 A row of `GET /api/v2/issues/{key}/references` that names its `relation` in this build's answer alone is compared without that member.
 
 The first comparison and the one after the last write also ask every entry of the table `itemReads` in that file, and a new read is one entry there.
-It holds the reads of an issue, a document, a comment, a question, a message, a node, a project and a search, among them a part and its editions, the history of a comment in both versions of the API, its corrections and their total, the comment lists with the replies to a part, and an issue's decisions.
+It holds the reads of an issue, a document, a comment, a question, a message, a node, a project and a search, among them a part and its editions, a part that an edit removed, the history of a comment in both versions of the API, its corrections and their total, the comment lists with the replies to a part, an issue's decisions, and the four forms of its tree.
+The reads named above it stand outside that table, because they run after every write; `to=` is in both, since the table also reads it on and asks it with trees.
 
 - Each entry is asked plain and with the header `Dispatch-Trees: 1`, which on a sample the author alone sends.
 
 - `readOn` follows a list for up to four pages.
 
-- `past` asks again with `as_of=`, at a time before the links moved and at one after.
+- `past` asks again with `as_of=`, at a time before the links moved and at one after, and compares the header `Dispatch-As-Of-Absent`, which names what the past answer leaves out.
+
+- `header` names a response header that is compared with the body.
 
 - `varies` names the values that change with each request, which are left out.
 
-- `links` marks a list of links, whose pages are counted.
+- `counted` marks a read whose pages are counted: the lists of links, the counts of references, and the parts of a comment.
 
 A read that answers 503 `REFERENCES_TIMEOUT` during the concurrent pass is not asked again under the same load; its item is kept aside and asked again at idle, one item and one build at a time, up to four more times before the answers are compared, and a build that still times out at idle fails the comparison.
 
 ## The pages
 
 Last, both builds start again behind [`lib/statement-pages.ts`](./lib/statement-pages.md), a relay that adds up the pages PostgreSQL reports for each statement.
-The run prints how many pages each list of links touches on either build and how long a search at a past time takes.
-It fails where a list touches more pages on this build.
-For each list that touches more or fewer, it names the three statements that differ most.
+The run prints how many pages each counted read touches on either build and how long a search at a past time takes.
+It counts for alice, and for bob, who does not read the private project and so takes other conditions.
+A list that is read on is counted twice: its first page alone, and all the pages read.
+The run fails where a read touches more pages on this build.
+For each read that touches more or fewer, it names the three statements that differ most.
 It only prints the time of a search, since two equal builds can differ by more than a tenth there.
 
-After a first read that does not count, the builds take turns at each list, three times or more.
+After a first read that does not count, the builds take turns at each read, three times or more.
 Each statement counts with its least pages, and only where it ran in every turn.
 The servers run the role `api` alone, so that no background pass over a large table is counted.
 That role still runs some statements without a request: the run first watches both builds at idle for twice 15 seconds, and leaves out and prints the statements that ran both times.
 While the sums differ the turns go on, up to 15, so that a difference stands only where it stays.
-A list that both builds answer with 404 is left out, and one that a single build answers with 404 fails the run.
+A read that both builds answer with 404 is left out, and one that a single build answers with 404 fails the run.
 
 A page counts whether it was in memory or on disk.
 The run first does a `vacuum (analyze)`, without the limit of 30 seconds that Dispatch gives its role for each statement: a large database takes longer.
@@ -76,8 +84,8 @@ So the count does not show what a change costs a background pass, or a statement
 ## Data of production's size
 
 With `--sample FILE` it runs instead on a copy of a deployment's database (a restored production-size copy, for example), over the issues FILE names, one key a line, and neither empties the schema nor writes the fixture.
-It makes the project that holds the most sampled issues private, and compares both builds for each reader over the sampled issues and the documents, comments, questions and messages it picks from them.
-A difference there prints the names of the members that differ and none of their values.
+It makes the project that holds the most sampled issues private, and compares both builds for each reader over the sampled issues and the documents, comments, questions and messages it picks from them, the most cited documents and questions first.
+A difference there prints the names of the members that differ and none of their values, and no title or name of a document is printed.
 
 With `--shapes SHARE` it makes that data itself in the emptied database: `cmd/dispatch-seed` at the scale SHARE, and 11 issues with as many links as the 11 busiest issues of a production, each count times SHARE.
 1 is production's size, and 0.01 is a trial.

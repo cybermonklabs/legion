@@ -1,6 +1,7 @@
 import { connect, createServer, type Socket } from "node:net";
 
 const database = new URL(process.env.DATABASE_URL as string);
+const port = Number(database.searchParams.get("port") ?? (database.port || 5432));
 const noticeType = "N".charCodeAt(0);
 
 function pagesOf(notice: Buffer) {
@@ -38,10 +39,7 @@ function report(upstream: Socket) {
 }
 
 const relay = createServer((client) => {
-  const upstream = connect(
-    Number(database.port || 5432),
-    database.hostname.replace(/^\[|\]$/g, "")
-  );
+  const upstream = connect(port, process.env.DATABASE_HOST as string);
   report(upstream);
   client.pipe(upstream).pipe(client);
   client.on("error", () => upstream.destroy());

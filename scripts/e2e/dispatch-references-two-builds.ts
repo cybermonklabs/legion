@@ -9,20 +9,20 @@ type RouteForm = {
   route: string;
   form: string;
   path: string;
-  links?: boolean;
+  counted?: boolean;
   added?: string;
   readOn?: ReadOn;
   trees?: boolean;
-  etag?: boolean;
+  header?: string;
   varies?: string[];
 };
 type ItemRead = {
   route: string;
-  links?: boolean;
+  counted?: boolean;
   query?: string;
   readOn?: ReadOn;
   past?: boolean;
-  etag?: boolean;
+  header?: string;
   varies?: string[];
 };
 
@@ -95,8 +95,9 @@ const atPastTime = " as of a past time";
 
 const itemReads: Record<string, ItemRead[]> = {
   issues: [
-    { route: "GET /api/v1/issues/{id}", past: true },
+    { counted: true, route: "GET /api/v1/issues/{id}", past: true },
     { route: "GET /api/v2/issues/{id}" },
+    { counted: true, route: "GET /api/v2/issues/{id}", query: "include=referenced_by_count" },
     { route: "GET /api/v1/issues/{id}/comments", past: true },
     { route: "GET /api/v1/issues/{id}/comments", query: "order=activity" },
     { route: "GET /api/v2/issues/{id}/comments", query: "limit=3", readOn: byOffset },
@@ -107,10 +108,10 @@ const itemReads: Record<string, ItemRead[]> = {
     { route: "GET /api/v1/issues/{id}/asks", query: "thread=1", past: true },
     { route: "GET /api/v2/issues/{id}/asks", query: "include=thread" },
     { route: "GET /api/v2/issues/{id}/ask-threads" },
-    { links: true, route: "GET /api/v1/issues/{id}/decisions" },
+    { counted: true, route: "GET /api/v1/issues/{id}/decisions" },
     { route: "GET /api/v1/issues/{id}/decisions", query: "view=spec-marks" },
     {
-      links: true,
+      counted: true,
       route: "GET /api/v2/issues/{id}/decisions",
       query: "include=entries,open_questions",
     },
@@ -120,6 +121,8 @@ const itemReads: Record<string, ItemRead[]> = {
     { route: "GET /api/v1/issues/{id}/map" },
     { route: "GET /api/v2/issues/{id}/map" },
     { route: "GET /api/v2/issues/{id}/tree" },
+    { route: "GET /api/v2/issues/{id}/tree", query: "view=plan" },
+    { route: "GET /api/v2/issues/{id}/tree", query: "view=conversation" },
     { route: "GET /api/v1/issues/{id}/events", past: true },
     { route: "GET /api/v2/issues/{id}/events" },
     { route: "GET /api/v2/issues/{id}/artifacts", query: "include=text,blocks&limit=10" },
@@ -128,24 +131,24 @@ const itemReads: Record<string, ItemRead[]> = {
       route: "GET /api/v2/reference-reads",
       query: "read=/api/v1/issues/{id}/references&read=/api/v1/issues/{id}/decisions",
     },
-    { links: true, route: "GET /api/v1/issues/{id}/references", query: "counts=only" },
-    { links: true, route: "GET /api/v1/issues/{id}/references", query: "direction=in&limit=50" },
+    { counted: true, route: "GET /api/v1/issues/{id}/references", query: "counts=only" },
+    { counted: true, route: "GET /api/v1/issues/{id}/references", query: "direction=in&limit=50" },
     {
-      links: true,
+      counted: true,
       route: "GET /api/v2/issues/{id}/references",
       query: "relation=mentions_in&limit=50",
     },
     {
-      links: true,
+      counted: true,
       route: "GET /api/v2/issues/{id}/references",
       query: "relation=mentions_out&limit=50",
     },
-    { links: true, route: "GET /api/v2/issues/{id}/reference-summary" },
+    { counted: true, route: "GET /api/v2/issues/{id}/reference-summary" },
     ...["header", "details"].flatMap((surface) => {
       const query = `to=dispatch://{id}&surface=${surface}&kind=${edgeKinds}&node_kind=${nodeKinds}`;
       return [
         {
-          links: true,
+          counted: true,
           route: "GET /api/v2/reference-rows",
           query: `${query}&limit=5`,
           readOn: ((page, asked) =>
@@ -153,7 +156,7 @@ const itemReads: Record<string, ItemRead[]> = {
               ? { offset: String(Number(asked.get("offset") ?? 0) + 5) }
               : undefined) as ReadOn,
         },
-        { links: true, route: "GET /api/v2/reference-row-count", query },
+        { counted: true, route: "GET /api/v2/reference-row-count", query },
       ];
     }),
   ],
@@ -166,21 +169,21 @@ const itemReads: Record<string, ItemRead[]> = {
     { route: "GET /api/v2/artifacts/{id}/comments" },
     { route: "GET /api/v1/artifacts/{id}/asks", past: true },
     { route: "GET /api/v2/artifacts/{id}/asks", query: "include=thread" },
-    { links: true, route: "GET /api/v2/artifacts/{id}/references", query: "direction=out" },
-    { links: true, route: "GET /api/v2/artifacts/{id}/references", query: "direction=in" },
+    { counted: true, route: "GET /api/v2/artifacts/{id}/references", query: "direction=out" },
+    { counted: true, route: "GET /api/v2/artifacts/{id}/references", query: "direction=in" },
     { route: "GET /api/v1/references/questions", query: "kind=artifact&id={id}" },
   ],
   comments: [
     { route: "GET /api/v1/comments/{id}", past: true },
-    { route: "GET /api/v1/comments/{id}/blocks" },
+    { counted: true, route: "GET /api/v1/comments/{id}/blocks" },
     { route: "GET /api/v1/comments/{id}/history", past: true },
     {
       route: "GET /api/v1/comments/{id}/history",
       query: "before=9999-01-01T00:00:00Z",
       readOn: byHistoryTime,
     },
-    { route: "GET /api/v2/comments/{id}", query: "include=blocks" },
-    { route: "GET /api/v2/comments/{id}/body", etag: true },
+    { counted: true, route: "GET /api/v2/comments/{id}", query: "include=blocks" },
+    { route: "GET /api/v2/comments/{id}/body", header: "ETag" },
     { route: "GET /api/v2/comments/{id}/corrections" },
     {
       route: "GET /api/v2/comments/{id}/corrections",
@@ -195,8 +198,8 @@ const itemReads: Record<string, ItemRead[]> = {
     { route: "GET /api/v1/references/questions", query: "kind=comment&id={id}" },
   ],
   asks: [
-    { route: "GET /api/v1/asks/{id}", past: true },
-    { route: "GET /api/v2/asks/{id}", query: "include=thread" },
+    { counted: true, route: "GET /api/v1/asks/{id}", past: true },
+    { counted: true, route: "GET /api/v2/asks/{id}", query: "include=thread" },
     { route: "GET /api/v1/references/questions", query: "kind=ask&id={id}" },
   ],
   messages: [
@@ -207,18 +210,19 @@ const itemReads: Record<string, ItemRead[]> = {
     { route: "GET /api/v2/messages/{id}/corrections" },
   ],
   nodes: [
-    { links: true, route: "GET /api/v1/references", query: "to={id}", readOn: fromTheMiddle },
+    { counted: true, route: "GET /api/v1/references", query: "to={id}", readOn: fromTheMiddle },
     { route: "GET /api/v1/references", query: "to={id}&view=node" },
     { route: "GET /api/v2/references", query: "to={id}&after=0&limit=2", readOn: byPublication },
-    { links: true, route: "GET /api/v2/references", query: "to={id}&limit=2", readOn: byOffset },
+    { counted: true, route: "GET /api/v2/references", query: "to={id}&limit=2", readOn: byOffset },
+    { route: "GET /api/v2/issues/{issue}/tree", query: "branch={id}" },
     { route: "GET /api/v1/reference-targets", query: "ref={id}" },
     { route: "GET /api/v2/reference-targets", query: "ref={id}" },
     { route: "GET /api/v1/lenses", query: "on={id}" },
     { route: "GET /api/v2/lenses", query: "on={id}" },
   ],
   pairs: [
-    { links: true, route: "GET /api/v1/block-links", query: "{id}" },
-    { links: true, route: "GET /api/v2/block-links", query: "{id}" },
+    { counted: true, route: "GET /api/v1/block-links", query: "{id}" },
+    { counted: true, route: "GET /api/v2/block-links", query: "{id}" },
   ],
   projects: [
     { route: "GET /api/v1/inbox" },
@@ -228,6 +232,7 @@ const itemReads: Record<string, ItemRead[]> = {
       query: "project={id}&include=thread&limit=10",
       varies: ["as_of"],
     },
+    { route: "GET /api/v1/projects/{id}/related", query: "text=The%20first%20requirement" },
     { route: "GET /api/v2/projects/{id}/artifacts", query: "include=text,blocks&limit=10" },
     { route: "GET /api/v1/projects/{id}/artifacts" },
     { route: "GET /api/v1/people/alice@example.com/nodes" },
@@ -261,7 +266,7 @@ for (const key of cfg.issues) {
       form: `${key} relation=${rel}`,
       path: `/api/v2/issues/${key}/references?relation=${rel}`,
       added: `"relation":"${rel}",`,
-      links: true,
+      counted: true,
     });
   }
 }
@@ -269,40 +274,41 @@ for (const key of cfg.issues) {
 const encSince = encodeURIComponent(cfg.sinceSeq);
 for (const node of cfg.nodes) {
   const encRef = encodeURIComponent(node.ref);
+  const named = `${node.label ?? node.ref} (${node.kind})`;
   for (const dir of ["to", "from"]) {
     requests.push({
       route: "GET /api/v1/references",
-      form: `${dir}=${node.ref} (${node.kind})`,
+      form: `${dir}=${named}`,
       path: `/api/v1/references?${dir}=${encRef}`,
-      links: dir === "from",
+      counted: dir === "from",
     });
     if (!sample) {
       requests.push({
         route: "GET /api/v1/references",
-        form: `${dir}=${node.ref} (${node.kind}) kind=mentions`,
+        form: `${dir}=${named} kind=mentions`,
         path: `/api/v1/references?${dir}=${encRef}&kind=mentions`,
       });
       requests.push({
         route: "GET /api/v1/references",
-        form: `${dir}=${node.ref} (${node.kind}) since=${cfg.sinceSeq}`,
+        form: `${dir}=${named} since=${cfg.sinceSeq}`,
         path: `/api/v1/references?${dir}=${encRef}&since=${encSince}`,
       });
     }
     requests.push({
       route: "GET /api/v2/references",
-      form: `${dir}=${node.ref} (${node.kind})`,
+      form: `${dir}=${named}`,
       path: `/api/v2/references?${dir}=${encRef}`,
-      links: dir === "from",
+      counted: dir === "from",
     });
     if (!sample) {
       requests.push({
         route: "GET /api/v2/references",
-        form: `${dir}=${node.ref} (${node.kind}) kind=mentions`,
+        form: `${dir}=${named} kind=mentions`,
         path: `/api/v2/references?${dir}=${encRef}&kind=mentions`,
       });
       requests.push({
         route: "GET /api/v2/references",
-        form: `${dir}=${node.ref} (${node.kind}) after=${cfg.sinceSeq}`,
+        form: `${dir}=${named} after=${cfg.sinceSeq}`,
         path: `/api/v2/references?${dir}=${encRef}&after=${encSince}`,
       });
     }
@@ -312,9 +318,9 @@ for (const node of cfg.nodes) {
 for (const art of cfg.artifacts) {
   requests.push({
     route: "GET /api/v1/artifacts/{id}/references",
-    form: `${art.label} (${art.id})`,
+    form: sample ? art.label : `${art.label} (${art.id})`,
     path: `/api/v1/artifacts/${art.id}/references`,
-    links: true,
+    counted: true,
   });
 }
 
@@ -322,8 +328,8 @@ const items: Record<string, Item[]> = {
   ...cfg.items,
   issues: cfg.issues.map((key: string) => ({ label: key, id: key })),
   artifacts: cfg.artifacts,
-  nodes: cfg.nodes.map((node: { kind: string; ref: string }) => ({
-    label: `${node.ref} (${node.kind})`,
+  nodes: cfg.nodes.map((node: { kind: string; ref: string; label?: string }) => ({
+    label: `${node.label ?? node.ref} (${node.kind})`,
     id: node.ref,
   })),
 };
@@ -331,14 +337,19 @@ for (const [kind, reads] of Object.entries(cfg.mode === "compare" ? {} : itemRea
   for (const item of items[kind] ?? []) {
     for (const { route, query, past, ...read } of reads) {
       const name = query === undefined ? route : `${route}?${query}`;
+      const issue = item.id.match(/^dispatch:\/\/([A-Z0-9]+-\d+)/)?.[1];
+      if (route.includes("{issue}") && issue === undefined) continue;
       const path = name
         .replace("GET ", "")
+        .replace("{issue}", issue ?? "")
         .replaceAll("{id}", kind === "pairs" ? item.id : encodeURIComponent(item.id));
       requests.push({ ...read, route: name, form: item.label, path });
       requests.push({ ...read, route: name, form: `${item.label} with trees`, path, trees: true });
       for (const cut of past ? (cfg.cuts ?? []) : []) {
         requests.push({
           ...read,
+          counted: false,
+          header: "Dispatch-As-Of-Absent",
           route: `${name}${atPastTime}`,
           form: `${item.label} as of ${cut}`,
           path: `${path}${query === undefined ? "?" : "&"}as_of=${encodeURIComponent(cut)}`,
@@ -425,7 +436,10 @@ async function read(base: string, reader: Reader, req: RouteForm): Promise<Answe
     for (const field of req.varies ?? []) {
       body = body.replace(new RegExp(`"${field}":("[^"]*"|[^,}]*)`), `"${field}":null`);
     }
-    answered += req.etag ? `${JSON.stringify({ etag: res.headers.get("ETag") })}\n${body}` : body;
+    if (req.header) {
+      answered += `${JSON.stringify({ [req.header]: res.headers.get(req.header) })}\n`;
+    }
+    answered += body;
     const next = res.ok && req.readOn?.(JSON.parse(body), url.searchParams);
     if (!next || page === mostPages) return { status: res.status, body: answered };
     for (const [name, value] of Object.entries(next)) url.searchParams.set(name, value);
@@ -469,15 +483,16 @@ async function statementsSince(log: string, from: number): Promise<Statements> {
   return statements;
 }
 
-async function readOnce(side: Side, req: RouteForm, cost: Cost) {
+async function readOnce(side: Side, reader: Reader, req: RouteForm, cost: Cost) {
   const from = statSync(side.log).size;
   const began = performance.now();
-  const res = await read(side.url, readers[0] as Reader, req);
+  const res = await read(side.url, reader, req);
   cost.ms = Math.min(cost.ms, performance.now() - began);
   if (res.status === 404) return false;
-  if (res.status !== 200) throw new Error(`${side.url} answered ${res.status} to ${req.path}`);
+  const asked = `${req.route}, ${req.form}`;
+  if (res.status !== 200) throw new Error(`${side.url} answered ${res.status} to ${asked}`);
   const ran = await statementsSince(side.log, from);
-  if (ran.size === 0) throw new Error(`no page was counted for ${req.path}`);
+  if (ran.size === 0) throw new Error(`no page was counted for ${asked}`);
   if (cost.statements === undefined) {
     cost.statements = ran;
     return true;
@@ -503,20 +518,25 @@ async function statementsAtIdle(sides: Side[]): Promise<Statements> {
 const leastRounds = 3;
 const mostRounds = 15;
 
-async function costsOf(sides: Side[], req: RouteForm) {
-  const held = [];
-  for (const side of sides) held.push(await readOnce(side, req, { ms: Infinity }));
-  if (held[0] !== held[1]) throw new Error(`one build alone answers 404 to ${req.path}`);
-  if (!held[0]) return undefined;
+async function costsOf(sides: Side[], reader: Reader, req: RouteForm) {
   const base: Cost = { ms: Infinity };
   const head: Cost = { ms: Infinity };
+  const turn = async (costs: Cost[]) => {
+    const held = [];
+    for (const [n, side] of sides.entries())
+      held.push(await readOnce(side, reader, req, costs[n] as Cost));
+    if (held[0] !== held[1])
+      throw new Error(`one build alone answers 404 to ${req.route}, ${req.form}`);
+    return held[0];
+  };
+  if (!(await turn([{ ms: Infinity }, { ms: Infinity }]))) return undefined;
   for (let round = 1; round <= mostRounds; round++) {
     if (round > leastRounds) {
       if (pagesOf(base) === pagesOf(head)) break;
       await Bun.sleep(100 * (round - leastRounds));
     }
-    await readOnce(sides[0] as Side, req, base);
-    await readOnce(sides[1] as Side, req, head);
+    if (!(await turn([base, head])))
+      throw new Error(`both builds stopped answering ${req.route}, ${req.form}`);
   }
   return { base, head };
 }
@@ -552,30 +572,43 @@ async function compareCosts() {
   const fewer: string[] = [];
   const more: string[] = [];
   const change = (base: number, head: number) => (base === head ? `${base}` : `${base} -> ${head}`);
-  for (const req of requests) {
+  const reads = requests.flatMap((req) =>
+    req.counted && req.readOn
+      ? [{ ...req, readOn: undefined, form: `${req.form}, the first page` }, req]
+      : [req]
+  );
+  const counted = readers
+    .slice(0, 2)
+    .flatMap((reader, n) =>
+      reads.map((req) => ({
+        reader,
+        req: n === 0 ? req : { ...req, form: `${req.form}, for bob` },
+      }))
+    );
+  for (const { reader, req } of counted) {
     const pastSearch = req.route.includes("/search") && req.route.endsWith(atPastTime);
-    if (req.trees || !(req.links || pastSearch)) continue;
-    const cost = await costsOf(sides, req);
+    if (req.trees || !(req.counted || pastSearch)) continue;
+    const cost = await costsOf(sides, reader, req);
     if (cost === undefined) continue;
     const { base, head } = cost;
     const pages = change(pagesOf(base), pagesOf(head));
     const shown = pastSearch ? `${change(Math.round(base.ms), Math.round(head.ms))} ms` : pages;
     costs.set(req.route, [...(costs.get(req.route) ?? []), `${req.form} ${shown}`]);
-    if (!req.links || pagesOf(head) === pagesOf(base)) continue;
+    if (!req.counted || pagesOf(head) === pagesOf(base)) continue;
     const list = `${req.route}, ${req.form}: ${pages}${movedStatements(base, head)}`;
     (pagesOf(head) > pagesOf(base) ? more : fewer).push(list);
   }
   console.log(
-    `${cfg.stage}: pages of 8 KiB that PostgreSQL touches for each list of links, and the time of a search at a past time, each the least of ${leastRounds} reads or more after a first one; base -> head where they differ`
+    `${cfg.stage}: pages of 8 KiB that PostgreSQL touches for each read that is counted, and the time of a search at a past time, each the least of ${leastRounds} reads or more after a first one; base -> head where they differ`
   );
   for (const [route, rows] of costs) console.log(`     ${route}: ${rows.join("; ")}`);
   if (fewer.length > 0)
     console.log(
-      `     ${fewer.length} list(s) of links read fewer pages on the head:\n  ${fewer.join("\n  ")}`
+      `     ${fewer.length} read(s) touch fewer pages on the head:\n  ${fewer.join("\n  ")}`
     );
   if (more.length > 0) {
     console.error(
-      `stage=${cfg.stage}: ${more.length} list(s) of links read more pages on the head:\n  ${more.join("\n  ")}`
+      `stage=${cfg.stage}: ${more.length} read(s) touch more pages on the head:\n  ${more.join("\n  ")}`
     );
     process.exit(1);
   }
@@ -617,9 +650,10 @@ const answeredReads = new Set<string>();
 const readOnReads = new Set<string>();
 function tallyRead(req: RouteForm, res: Answer) {
   if (res.status !== 200) return;
-  const pages = res.body.trimEnd().split("\n");
-  if (req.readOn && pages.length > 1) readOnReads.add(req.route);
-  const answer = JSON.parse(pages.at(req.etag ? 1 : 0) as string);
+  const lines = res.body.trimEnd().split("\n");
+  const linesOfAPage = req.header ? 2 : 1;
+  if (req.readOn && lines.length > linesOfAPage) readOnReads.add(req.route);
+  const answer = JSON.parse(lines[linesOfAPage - 1] as string);
   if (holdsSomething(req.route.endsWith("&view=node") ? answer.node : answer))
     answeredReads.add(req.route);
 }

@@ -11,19 +11,63 @@ type Hub = {
 type Post = { path: string; body: Record<string, unknown> };
 type Pools = { issue: string[]; comment: string[]; artifact: string[]; ask: string[] };
 
-const busiest = [
-  [3181, 209, 252, 1421, 1185, 618, 229, 11981, 2550],
-  [958, 1614, 1, 160, 1185, 815, 19, 7625, 1372],
-  [5489, 710, 7, 541, 2574, 1824, 46, 10561, 1647],
-  [4971, 1339, 205, 992, 2117, 1717, 122, 13400, 2342],
-  [1763, 312, 96, 2436, 1659, 857, 376, 11265, 3791],
-  [3546, 129, 305, 1027, 1944, 763, 108, 18843, 2781],
-  [2580, 288, 110, 1601, 2625, 800, 235, 11846, 1545],
-  [3665, 273, 111, 1009, 1277, 441, 115, 9985, 2418],
-  [2313, 155, 155, 4401, 1737, 1534, 1518, 6411, 2575],
-  [2831, 140, 258, 1337, 946, 567, 114, 6757, 2365],
-  [1947, 58, 88, 1364, 686, 197, 76, 13148, 2066],
-] as const;
+const busiest: Omit<Hub, "key">[] = [
+  {
+    own: { comments: 3181, documents: 209, asks: 252 },
+    out: { issue: 1421, comment: 1185, artifact: 618, ask: 229 },
+    in: { comments: 11981, documents: 2550 },
+  },
+  {
+    own: { comments: 958, documents: 1614, asks: 1 },
+    out: { issue: 160, comment: 1185, artifact: 815, ask: 19 },
+    in: { comments: 7625, documents: 1372 },
+  },
+  {
+    own: { comments: 5489, documents: 710, asks: 7 },
+    out: { issue: 541, comment: 2574, artifact: 1824, ask: 46 },
+    in: { comments: 10561, documents: 1647 },
+  },
+  {
+    own: { comments: 4971, documents: 1339, asks: 205 },
+    out: { issue: 992, comment: 2117, artifact: 1717, ask: 122 },
+    in: { comments: 13400, documents: 2342 },
+  },
+  {
+    own: { comments: 1763, documents: 312, asks: 96 },
+    out: { issue: 2436, comment: 1659, artifact: 857, ask: 376 },
+    in: { comments: 11265, documents: 3791 },
+  },
+  {
+    own: { comments: 3546, documents: 129, asks: 305 },
+    out: { issue: 1027, comment: 1944, artifact: 763, ask: 108 },
+    in: { comments: 18843, documents: 2781 },
+  },
+  {
+    own: { comments: 2580, documents: 288, asks: 110 },
+    out: { issue: 1601, comment: 2625, artifact: 800, ask: 235 },
+    in: { comments: 11846, documents: 1545 },
+  },
+  {
+    own: { comments: 3665, documents: 273, asks: 111 },
+    out: { issue: 1009, comment: 1277, artifact: 441, ask: 115 },
+    in: { comments: 9985, documents: 2418 },
+  },
+  {
+    own: { comments: 2313, documents: 155, asks: 155 },
+    out: { issue: 4401, comment: 1737, artifact: 1534, ask: 1518 },
+    in: { comments: 6411, documents: 2575 },
+  },
+  {
+    own: { comments: 2831, documents: 140, asks: 258 },
+    out: { issue: 1337, comment: 946, artifact: 567, ask: 114 },
+    in: { comments: 6757, documents: 2365 },
+  },
+  {
+    own: { comments: 1947, documents: 58, asks: 88 },
+    out: { issue: 1364, comment: 686, artifact: 197, ask: 76 },
+    in: { comments: 13148, documents: 2066 },
+  },
+];
 
 const url = process.env.SHAPES_URL as string;
 const share = Number(process.env.SHAPES_SHARE);
@@ -75,7 +119,10 @@ const words = (count: number) =>
   "The run of the check named the same three files as the run before it, so the change reaches no other reader of the list.\n\n".repeat(
     count
   );
-const scaled = (count: number) => Math.ceil(count * share);
+const scaled = <Counts extends Record<string, number>>(counts: Counts) =>
+  Object.fromEntries(
+    Object.entries(counts).map(([name, count]) => [name, Math.ceil(count * share)])
+  ) as Counts;
 
 const corpus = await items();
 const [{ project_key: project }] =
@@ -86,8 +133,6 @@ const citing = (
 
 const hubs: Hub[] = [];
 for (const [n, counts] of busiest.entries()) {
-  const [comments, documents, asks, issue, comment, artifact, ask, inComments, inDocuments] =
-    counts.map(scaled) as number[] & { length: 9 };
   const created = await post({
     path: "/api/v2/issues",
     body: {
@@ -99,9 +144,9 @@ for (const [n, counts] of busiest.entries()) {
   });
   hubs.push({
     key: created.key,
-    own: { comments, documents, asks } as Hub["own"],
-    out: { issue, comment, artifact, ask } as Hub["out"],
-    in: { comments: inComments, documents: inDocuments } as Hub["in"],
+    own: scaled(counts.own),
+    out: scaled(counts.out),
+    in: scaled(counts.in),
   });
 }
 

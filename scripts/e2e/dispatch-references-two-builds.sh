@@ -42,6 +42,7 @@ while [ $# -gt 0 ]; do
       [ $# -ge 2 ] || fail "--shapes takes the share of production's size to seed, such as 0.01 or 1"
       shapes=$2
       shift 2
+      [[ "$shapes" =~ ^[0-9]*\.?[0-9]+$ ]] || fail "--shapes takes the share of production's size to seed, such as 0.01 or 1"
       ;;
     *)
       setup_args+=("$1")
@@ -59,11 +60,13 @@ if [ -n "$sample_file$shapes" ]; then
   base_start_seconds=1800
   head_start_seconds=1800
   private_project=''
+  embedder=()
 else
   call_seconds=30
   base_start_seconds=120
   head_start_seconds=120
   private_project=PRIV
+  embedder=(DISPATCH_DEV_EMBEDDER=1)
 fi
 two_builds_setup 'dispatch references two builds e2e' "${setup_args[@]}"
 
@@ -260,6 +263,8 @@ fixture_manifest() {
     --arg cited_msg_id "$cited_msg_id" \
     --arg question_id "$question_id" \
     --arg asked_id "$asked_id" \
+    --arg placed_id "$placed_id" \
+    --arg reworded_id "$reworded_id" \
     --arg moved_id "$moved_id" \
     --arg status_id "$status_id" \
     --arg deleted_id "$deleted_id" \
@@ -283,11 +288,13 @@ fixture_manifest() {
           {label: "a comment that cites parts", id: $citing_id},
           {label: "a deleted comment", id: $deleted_id},
           {label: "a status comment", id: $status_id},
+          {label: "an edited comment of the conversation", id: $placed_id},
           {label: "a comment on a document of a project", id: $handbook_comment_id}
         ],
         asks: [
           {label: "a question with a link in an option", id: $question_id},
           {label: "an answered question", id: $asked_id},
+          {label: "a question whose words changed", id: $reworded_id},
           {label: "a question in a document of a project", id: $handbook_ask_id}
         ],
         messages: [
@@ -299,7 +306,7 @@ fixture_manifest() {
           {label: "a document and a deleted block", id: "from=dispatch%3A%2F%2FPUB-1%2Fartifact%2Fnotes-md&to=dispatch%3A%2F%2FPUB-2%2Fspec"}
         ],
         projects: [{label: "PUB", id: "PUB"}],
-        searches: [("requirement", "paragraph", "moved") | {label: ., id: .}]
+        searches: [("requirement", "paragraph", "moved", "PUB-2") | {label: ., id: .}]
       },
       artifacts: (
         [
@@ -333,9 +340,15 @@ fixture_manifest() {
           {kind: "block", ref: "dispatch://PUB-2/artifact/plan-md#b-t2"},
           {kind: "comment_block", ref: ("dispatch://PUB-2/comment/" + $thread_id + "#b-b1")},
           {kind: "comment_block", ref: ("dispatch://PUB-2/comment/" + $thread_id + "#b-b1@v1")},
+          {kind: "comment_block", ref: ("dispatch://PUB-2/comment/" + $thread_id + "#b-b2")},
+          {kind: "comment_block", ref: ("dispatch://PUB-2/comment/" + $thread_id + "#b-b2@v2")},
           {kind: "comment_block", ref: ("dispatch://PUB-2/comment/" + $deleted_id + "#b-b1")},
           {kind: "message_block", ref: ("dispatch://PUB-2/message/" + $message_id + "#b-b1")},
           {kind: "ask_block", ref: ("dispatch://PUB-2/ask/" + $question_id + "#b-b2")},
+          {kind: "ask_block", ref: ("dispatch://PUB-2/ask/" + $reworded_id + "#b-b1")},
+          {kind: "ask_block", ref: ("dispatch://PUB-2/ask/" + $reworded_id + "#b-b1@v1")},
+          {kind: "ask_block", ref: ("dispatch://PUB-2/ask/" + $reworded_id + "#b-b3")},
+          {kind: "ask_block", ref: ("dispatch://PUB-2/ask/" + $reworded_id + "#b-b3@v1")},
           {kind: "comment", ref: ("dispatch://PUB-2/comment/" + $thread_id)},
           {kind: "comment", ref: ("dispatch://PUB-2/comment/" + $block_reply_id)},
           {kind: "comment", ref: ("dispatch://PUB-1/comment/" + $citing_id)},
@@ -344,6 +357,7 @@ fixture_manifest() {
           {kind: "message", ref: ("dispatch://PUB-1/message/" + $cited_msg_id)},
           {kind: "ask", ref: ("dispatch://PUB-2/ask/" + $question_id)},
           {kind: "ask", ref: ("dispatch://PUB-1/ask/" + $asked_id)},
+          {kind: "ask", ref: ("dispatch://PUB-2/ask/" + $reworded_id)},
           {kind: "component", ref: "dispatch://PUB/component/web"}
         ]
         + (if $held_id != "" then [{kind: "document", ref: "dispatch://PUB-1/artifact/held-md"}] else [] end)
@@ -376,7 +390,11 @@ sample_manifest() {
       readers: $readers,
       issues: $ARGS.positional,
       artifacts: $items.artifacts,
-      nodes: [$ARGS.positional[] | {kind: "issue", ref: ("dispatch://" + .)}]
+      nodes: (
+        [$ARGS.positional[] | {kind: "issue", ref: ("dispatch://" + .)}]
+        + [$items.artifacts[] | {kind: "document", ref, label}]
+        + [$items.asks[] | {kind: "ask", ref, label}]
+      )
     }' "${sample_keys[@]}"
 }
 
@@ -409,22 +427,28 @@ sampled_items() {
       order by c.issue_key, c.created_at desc)
   ),
   ask_picks as (
-    select distinct on (a.issue_key, a.answer is null) a.issue_key || case when a.answer is null then ' open' else ' answered' end as label, a.id
-    from asks a join sampled s on s.key = a.issue_key order by a.issue_key, a.answer is null, a.created_at desc
+    select distinct on (a.issue_key, a.answer is null) a.issue_key || case when a.answer is null then ' open question' else ' answered question' end as label, a.id,
+      'dispatch://' || a.issue_key || '/ask/' || a.id as ref
+    from asks a join sampled s on s.key = a.issue_key
+    order by a.issue_key, a.answer is null,
+      (select count(*) from graph_edges e where e.to_kind = 'ask' and e.to_id = a.id::text) desc, a.created_at desc
   ),
   message_picks as (
     select distinct on (m.issue_key) m.issue_key || ' newest' as label, m.id from messages m join sampled s on s.key = m.issue_key
     order by m.issue_key, m.created_at desc
   ),
   artifact_picks as (
-    select distinct on (d.issue_key, d.is_primary) d.ref_key as label, d.id from artifacts d join sampled s on s.key = d.issue_key
-    order by d.issue_key, d.is_primary, d.created_at desc
+    select distinct on (d.issue_key, d.is_primary) d.issue_key || case when d.is_primary then ' spec' else ' most cited document' end as label, d.id,
+      'dispatch://' || d.issue_key || case when d.is_primary then '/spec' else '/artifact/' || d.slug end as ref
+    from artifacts d join sampled s on s.key = d.issue_key
+    order by d.issue_key, d.is_primary,
+      (select count(*) from graph_edges e where e.to_kind = 'artifact' and e.to_id = d.ref_key) desc, d.created_at desc
   )
   select json_build_object(
     'comments', (select coalesce(json_agg(json_build_object('label', label, 'id', id)), '[]') from comment_picks),
-    'asks', (select coalesce(json_agg(json_build_object('label', label, 'id', id)), '[]') from ask_picks),
+    'asks', (select coalesce(json_agg(json_build_object('label', label, 'id', id, 'ref', ref)), '[]') from ask_picks),
     'messages', (select coalesce(json_agg(json_build_object('label', label, 'id', id)), '[]') from message_picks),
-    'artifacts', (select coalesce(json_agg(json_build_object('label', label, 'id', id)), '[]') from artifact_picks),
+    'artifacts', (select coalesce(json_agg(json_build_object('label', label, 'id', id, 'ref', ref)), '[]') from artifact_picks),
     'cuts', (select json_build_array(to_char((max(s.created_at) + ((select created_at from events order by id desc limit 1) - max(s.created_at)) / 2) at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')) from sampled s))"
 }
 
@@ -441,6 +465,10 @@ take_cut() {
   cuts+=("$(sql_value "select to_char(clock_timestamp() at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')")")
 }
 
+search_settled() {
+  [ "$(sql_value "select (select count(*) from search_items_queue) + (select count(*) from embedding_queue where ${#embedder[@]} > 0 and not dead)")" = 0 ]
+}
+
 search_answers_at() {
   call_alice GET "/api/v1/search?q=requirement&as_of=$1" >/dev/null 2>&1
 }
@@ -450,23 +478,25 @@ relayed_url() {
   RELAY_PORT=$1 DATABASE_URL="$database_url" bun -e '
     const url = new URL(process.env.DATABASE_URL);
     url.host = `127.0.0.1:${process.env.RELAY_PORT}`;
+    for (const name of ["host", "port"]) url.searchParams.delete(name);
     url.searchParams.set("options", [
       "session_preload_libraries=auto_explain", "auto_explain.log_min_duration=0", "auto_explain.log_analyze=on",
       "auto_explain.log_buffers=on", "auto_explain.log_timing=off", "auto_explain.log_format=json",
       "auto_explain.log_level=notice", "auto_explain.log_parameter_max_length=0", "plan_cache_mode=force_custom_plan",
       "max_parallel_workers_per_gather=0", "synchronize_seqscans=off",
     ].map((setting) => `-c ${setting}`).join(" "));
-    console.log(url.href.replaceAll("+", "%20"));'
+    url.search = url.search.replaceAll("+", "%20");
+    console.log(url.href);'
 }
 
 serve_counted() {
   local build=$1 port=$2 limit=$3 pid=$4 address
   stop_pid "$pid"
-  DATABASE_URL="$database_url" start_process "${build}_relay" bun "$root/scripts/e2e/lib/statement-pages.ts"
+  DATABASE_HOST="$database_host" DATABASE_URL="$database_url" start_process "${build}_relay" bun "$root/scripts/e2e/lib/statement-pages.ts"
   await_start "${build}_relay" "$!" 30 "the relay that counts the $build build's pages" \
     reported_port "$work/logs/${build}_relay.log" 'statement pages relay on 127\.0\.0\.1:' address
   database_url=$(relayed_url "$address") start_server "$build" "$work/bin/dispatch-$build" "$port" \
-    DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_SETTLE_DELAY=1h DISPATCH_ROLES=api
+    DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_SETTLE_DELAY=1h DISPATCH_ROLES=api "${embedder[@]}"
   await_start "$build" "$!" "$limit" "the $build build to answer /healthz through the relay" \
     curl -fsS --max-time 2 "http://127.0.0.1:$port/healthz"
 }
@@ -482,6 +512,9 @@ pages_stage() {
 
 compare_all() {
   local stage=$1 mode=${2:-compare} manifest
+  case "$mode" in
+    initial | every-read) until_true "$head_start_seconds" "the search to take in every text" search_settled ;;
+  esac
   manifest=$(mktemp "$work/manifest.XXXXXX.json")
   if [ -n "$sample_file" ]; then
     sample_manifest "$stage" "$mode" >"$manifest"
@@ -500,14 +533,14 @@ compare_all() {
 }
 
 serve_base() {
-  start_server base "$work/bin/dispatch-base" "$base_port" DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_SETTLE_DELAY="$1"
+  start_server base "$work/bin/dispatch-base" "$base_port" DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_SETTLE_DELAY="$1" "${embedder[@]}"
   await_start base "$base_pid" "$base_start_seconds" "the base build to answer /healthz" \
     curl -fsS --max-time 2 "$base_url/healthz"
 }
 
 head_build_stage() {
   begin head-build
-  start_server head "$work/bin/dispatch-head" "$head_port" DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_SETTLE_DELAY=1h
+  start_server head "$work/bin/dispatch-head" "$head_port" DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_SETTLE_DELAY=1h "${embedder[@]}"
   await_start head "$head_pid" "$head_start_seconds" "this build to answer /healthz" \
     curl -fsS --max-time 2 "$head_url/healthz"
   kill -0 "$base_pid" 2>/dev/null || fail "the base build exited when this build migrated the schema"
@@ -546,8 +579,11 @@ fi
 if [ -n "$shapes" ]; then
   begin seed-corpus
   printf '%s' "$database_url" >"$work/database-url"
+  seeded=0
   go -C "$work/base/packages/envoy" run ./cmd/dispatch-seed --database-url-file "$work/database-url" --scale "$shapes" \
-    >"$work/logs/seed.log" 2>&1 || fail "cmd/dispatch-seed failed: $(tail -n 5 "$work/logs/seed.log")"
+    >"$work/logs/seed.log" 2>&1 || seeded=$?
+  rm -f "$work/database-url"
+  [ "$seeded" -eq 0 ] || fail "cmd/dispatch-seed failed: $(tail -n 5 "$work/logs/seed.log")"
   pass
 fi
 
@@ -635,10 +671,14 @@ call_alice POST "/api/v1/artifacts/$handbook_id/edits" \
   "$(jq -n --arg m "It cites dispatch://$pub2_key too."$'\n' '{ops:[{op:"insert",after:"end",markdown:$m}]}')" >/dev/null ||
   fail "the base build refused handbook edit"
 
-plan_content=":::plan_task{#t1 serves=\"dispatch://$pub2_key/spec#b-r1\"}"$'\n'"Serves the first requirement."$'\n'":::"$'\n\n'":::plan_task{#t2 serves=\"dispatch://$pub2_key/spec#b-r2\"}"$'\n'"Serves the second requirement."$'\n'":::"$'\n\n'"The plan cites dispatch://$pub1_key."$'\n'
+plan_content=":::plan_task{#t1 serves=\"dispatch://$pub2_key/spec#b-r1\"}"$'\n'"Serves the first requirement."$'\n'":::"$'\n\n'":::plan_task{#t2 serves=\"dispatch://$pub2_key/spec#b-r2\" needs=\"dispatch://$pub2_key/artifact/plan-md#b-t1\"}"$'\n'"Serves the second requirement."$'\n'":::"$'\n\n'"The plan cites dispatch://$pub1_key."$'\n'
 plan_id=$(call_alice POST "/api/v1/issues/$pub2_key/artifacts" \
   "$(jq -n --arg c "$plan_content" '{name:"plan.md",content:$c}')" | jq -r '.artifact.id') ||
   fail "the base build refused plan.md"
+call_alice POST "/api/v1/issues/$pub2_key/artifacts" \
+  "$(jq -n --arg c ":::check{#k1 serves=\"dispatch://$pub2_key/spec#b-r1\" surface=\"cli\" run=\"go test ./...\"}"$'\n'"The check of the first requirement, as dispatch://$pub1_key says."$'\n'":::"$'\n' \
+    '{name:"verification.md",content:$c}')" >/dev/null ||
+  fail "the base build refused verification.md"
 
 call_alice POST "/api/v1/issues/$pub2_key/artifacts/spec/edits" \
   '{"ops":[{"op":"retype","block":"r2","type":"callout"}],"summary":"retype r2"}' >/dev/null ||
@@ -711,6 +751,17 @@ call_alice POST "/api/v1/issues/$pub2_key/comments" \
   "$(jq -n --arg b "Back to dispatch://$pub1_key/comment/$citing_id, dispatch://$pub1_key/message/$cited_msg_id, dispatch://$pub1_key/ask/$asked_id and dispatch://PUB/component/web." '{body:$b}')" >/dev/null ||
   fail "the base build refused back-citing comment"
 
+placed_id=$(call_alice POST "/api/v1/issues/$pub2_key/comments" \
+  "$(jq -n --arg u "dispatch://$pub2_key" --arg b "The conversation starts with dispatch://$pub1_key." '{body:$b,under:$u}')" | json_field id) ||
+  fail "the base build refused the comment of the conversation"
+reworded_id=$(call_alice POST "/api/v1/issues/$pub2_key/asks" \
+  "$(jq -n --arg u "dispatch://$pub2_key" --arg q "Do the first words cite dispatch://$pub1_key?" \
+    '{question:$q,options:[{label:"Yes"},{label:"No"}],under:$u}')" | json_field id) ||
+  fail "the base build refused the question of the conversation"
+call_alice POST "/api/v1/issues/$pub1_key/comments" \
+  "$(jq -n --arg b "On dispatch://$pub2_key/ask/$reworded_id and dispatch://$pub2_key/comment/$placed_id." '{body:$b}')" >/dev/null ||
+  fail "the base build refused the comment that cites the conversation"
+
 call_alice POST "/api/v1/issues/$pub2_key/lenses" \
   "$(jq -n --arg on "dispatch://$pub2_key" '{kind:"pre-mortem",on:$on,visibility:"author"}')" >/dev/null ||
   fail "the base build refused the lens alice reserves on $pub2_key"
@@ -758,6 +809,12 @@ call_alice POST "/api/v1/artifacts/$moved_id/edits" \
 call_alice POST "/api/v1/asks/$asked_id/answer" \
   "$(jq -n --arg t "It holds, as dispatch://$pub1_key says." '{selected:["Yes"],text:$t,expected_edited_at:null}')" >/dev/null ||
   fail "the base build refused the answer to the question on PUB-1"
+call_alice PATCH "/api/v1/comments/$placed_id" \
+  "$(jq -n --arg b "The conversation starts with $handbook_ref." '{body:$b}')" >/dev/null ||
+  fail "the base build refused editing the comment of the conversation"
+call_alice PATCH "/api/v1/asks/$reworded_id" \
+  "$(jq -n --arg q "Do the second words cite $handbook_ref?" '{question:$q,options:[{label:"Yes"}]}')" >/dev/null ||
+  fail "the base build refused changing the words of a question"
 call_alice PATCH "/api/v1/comments/$deleted_id" '{"body":"A comment that goes later cites nothing."}' >/dev/null ||
   fail "the base build refused editing the comment that goes later"
 call_alice DELETE "/api/v1/comments/$deleted_id" >/dev/null ||
@@ -783,7 +840,7 @@ grant_private_access PRIV
 
 pub2_spec_id=$(sql_value "select id::text from artifacts where ref_key = 'PUB-2/spec'")
 priv1_spec_id=$(sql_value "select id::text from artifacts where ref_key = 'PRIV-1/spec'")
-note "seeded PUB-1, PUB-2, PUB-3, PRIV-1, 8 documents, comments, messages, asks, typed pointers and a lens on PUB-2 alice reserves"
+note "seeded PUB-1, PUB-2, PUB-3, PRIV-1, 9 documents, comments, messages, asks, typed pointers and a lens on PUB-2 alice reserves"
 note "each read at a past time asks at two: before the links moved, and after"
 pass
 
