@@ -12,7 +12,12 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { type ComparedRead, comparedTexts, isText } from "../../api/artifact-version";
+import {
+  type ComparedRead,
+  comparedTexts,
+  isText,
+  versionsNewestFirst,
+} from "../../api/artifact-version";
 import { isReadRefusal } from "../../api/client";
 import { artifactQueryOptions, artifactReviewsQuery, whoAmIQuery } from "../../api/queries";
 import type { Artifact, ArtifactReview, AskApproval, AskRead, InboxRow } from "../../api/types";
@@ -21,7 +26,6 @@ import { QueryError } from "../../components/QueryError";
 import { StripMeasure } from "../../components/strip-measure";
 import { pagePaneBg } from "../../theme/classes";
 import { pageMutedText } from "../../theme/shell-classes";
-import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import type { ApprovalFootPress } from "../ask-body/AskBody";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { CHANGED_BLOCK_CLASS, changeCount, REMOVED_BLOCK_CLASS } from "../doc/change-marks";

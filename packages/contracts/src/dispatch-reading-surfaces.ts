@@ -901,7 +901,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
   {
     files: [
       "packages/dispatch/web/src/features/doc/ChangeView.tsx",
-      "packages/dispatch/web/src/features/artifacts/VersionComparison.tsx",
+      "packages/dispatch/web/src/features/artifacts/ComparedVersions.tsx",
       "packages/dispatch/web/src/features/doc/ProofDocument.tsx",
       "packages/dispatch/web/src/features/ask-body/EarlierApproval.tsx",
     ],

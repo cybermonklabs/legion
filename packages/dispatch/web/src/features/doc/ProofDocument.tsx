@@ -25,6 +25,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { Link, useLocation } from "react-router-dom";
+import { versionsNewestFirst } from "../../api/artifact-version";
 import {
   api,
   isArtifactDeleted,
@@ -71,7 +72,6 @@ import {
   pageMutedText,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import {
   ArtifactDropZone,
   ArtifactUploadRow,

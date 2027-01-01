@@ -1,6 +1,7 @@
 import { Button } from "@legion/design/ui";
 import { type ReactNode, useState } from "react";
 
+import { versionsNewestFirst } from "../../api/artifact-version";
 import type { Artifact, Version } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import { MultiSelect } from "../../components/MultiSelect";
@@ -12,9 +13,8 @@ import {
 } from "../../theme/shell-classes";
 import { ReferencedBy } from "../refs/ReferencedBy";
 import { buildDispatchReference, documentRoute } from "../refs/routes";
-import { versionsNewestFirst } from "./ArtifactHeader";
+import { ComparedVersions } from "./ComparedVersions";
 import { formatArtifactBytes } from "./file-words";
-import { ComparedVersions } from "./VersionComparison";
 import { versionLabel } from "./VersionMenu";
 import { artifactVersionUrl } from "./version-address";
 

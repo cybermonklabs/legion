@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
+import { versionsNewestFirst } from "../../api/artifact-version";
 import type { Artifact, Version } from "../../api/types";
 import type { BarActionProps } from "../../components/BarAction";
 import { CopyButton } from "../../components/CopyButton";
@@ -47,10 +48,6 @@ import { useVersionPages } from "./useVersionPages";
 import type { Comparison } from "./VersionComparison";
 import { VersionMenu, versionLabel } from "./VersionMenu";
 import { artifactVersionUrl } from "./version-address";
-
-export function versionsNewestFirst(versions: readonly Version[] | null): Version[] {
-  return [...(versions ?? [])].sort((left, right) => right.number - left.number);
-}
 
 function versionShown(
   versions: readonly Version[],
