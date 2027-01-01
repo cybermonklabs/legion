@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -24,18 +26,29 @@ func TestAPauseWithNoIdleReleaseResumesTheWorkflowsWorkAndNoBackloggedIssue(t *t
 	kept, parked := r.issue(1), r.issue(2)
 	worker := func(issue string) claim.Token { return r.token(issue, claim.RoleImplementer) }
 	r.o.orphanSweep = 200 * time.Millisecond
-	r.bootTaskImplementers(kept, parked)
+	r.bootTaskImplementersForBacklog(parked, kept, parked)
+	originals := make(map[string]runtime.Locator)
+	for _, issue := range []string{kept, parked} {
+		c := r.claim(worker(issue))
+		if c.Locator == nil || c.Session == "" {
+			t.Fatalf("the original worker of %s did not start: %+v", issue, c)
+		}
+		originals[issue] = *c.Locator
+	}
+	r.envoy.hold(worker(kept))
 
 	r.pauseProject()
 	for _, issue := range []string{kept, parked} {
-		c := r.awaitState(worker(issue), supervise.StateQueued, "the pause stops an idle role at once")
-		if c.Session == "" {
-			t.Fatalf("%s after the pause's stop is %s with session %q, want it queued with its session kept",
-				worker(issue), c.State, c.Session)
+		initial := originals[issue]
+		c := r.claim(worker(issue))
+		observed, err := r.rt.Probe(r.ctx, initial)
+		if c.Locator == nil || c.Locator.Incarnation != initial.Incarnation || observed.Kind != runtime.Alive || err != nil {
+			t.Fatalf("Pause changed the live worker of %s: claim %+v, probe %+v, error %v", issue, c, observed, err)
 		}
 	}
+	const hook = "Read the review after this Pause."
 	prompt := r.enqueue(kept, record.HookPrompt{Hook: "back-to-implementing", Role: claim.RoleImplementer, From: phase.Reviewing,
-		To: phase.Implementing, Count: 1, Counts: map[string]int{phase.Pair(phase.Reviewing, phase.Implementing): 1}, Prompt: "Read the review."})
+		To: phase.Implementing, Count: 1, Counts: map[string]int{phase.Pair(phase.Reviewing, phase.Implementing): 1}, Prompt: hook})
 	r.eventually("the pause to hold the hook's prompt", func() bool {
 		for _, held := range r.state().Paused.Held {
 			if held.ID == prompt {
@@ -50,19 +63,34 @@ func TestAPauseWithNoIdleReleaseResumesTheWorkflowsWorkAndNoBackloggedIssue(t *t
 
 	r.board.show(parked, "backlog")
 	r.applyFact("dispatch", "park", asTheIssueWorkerReads(t, r.pool, intake.DispatchIssue{Key: parked, Seq: pauseTaskWorkRevision + 1,
-		Type: "task", Status: "backlog", Title: parked, Rank: "U", HandedOver: true, ResolvedRepo: liveRepo}))
-	r.eventually("the second issue to stand in backlog", func() bool {
-		return r.count(`select count(*) from issues where key = $1 and status = 'backlog'`, parked) == 1
+		Type: "issue.updated", Status: "backlog", Title: parked, Rank: "U", HandedOver: true, ResolvedRepo: liveRepo,
+		PersonActor: "a-person", StatusMoveSeq: pauseTaskWorkRevision + 1}))
+	r.eventually("the Backlog move to stop the original worker", func() bool {
+		stopped, err := r.st.IssueStopSource(r.ctx, parked)
+		observed, probeErr := r.rt.Probe(r.ctx, originals[parked])
+		return err == nil && stopped == parked && probeErr == nil && observed.Kind == runtime.Gone
 	})
 
 	keptBefore, parkedBefore := len(r.rt.launchesOf(worker(kept))), len(r.rt.launchesOf(worker(parked)))
 	if resumed := r.resumeProject(); resumed.Released == 0 {
 		t.Fatalf("the resume released no held row, want the hook's prompt among them")
 	}
-	r.eventually("the resume to start the first issue's worker again", func() bool {
-		return len(r.rt.launchesOf(worker(kept))) > keptBefore
-	})
+	countHook := func() int {
+		count := 0
+		for _, sent := range r.envoy.publishedTo(worker(kept)) {
+			if strings.Contains(sent.Message, hook) {
+				count++
+			}
+		}
+		return count
+	}
+	r.eventually("the held hook prompt to reach the active worker", func() bool { return countHook() > 0 })
 	r.awaitFullSweep()
+	if observed, err := r.rt.Probe(r.ctx, originals[kept]); countHook() != 1 ||
+		len(r.rt.launchesOf(worker(kept))) != keptBefore || err != nil || observed.Kind != runtime.Alive {
+		t.Errorf("Resume sent the hook %d times with %d new starts and original-worker probe %+v, %v",
+			countHook(), len(r.rt.launchesOf(worker(kept)))-keptBefore, observed, err)
+	}
 	if launched := len(r.rt.launchesOf(worker(parked))) - parkedBefore; launched != 0 {
 		t.Fatalf("the resume launched the backlogged issue's worker %d times, want none", launched)
 	}

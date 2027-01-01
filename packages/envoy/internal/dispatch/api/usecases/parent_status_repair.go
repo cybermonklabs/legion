@@ -106,12 +106,8 @@ func (s *Server) repairParentStatus(ctx context.Context, repair parentStatusRepa
 		if !refused || refusal.Code != apicode.WriteConflict || attempt == parentStatusRepairAttempts {
 			return written, err
 		}
-		delay := s.Clock().NewTimer(time.Duration(refusal.RetryAfter) * time.Second)
-		select {
-		case <-delay.C():
-		case <-ctx.Done():
-			delay.Stop()
-			return written, ctx.Err()
+		if err := s.Clock().Sleep(ctx, time.Duration(refusal.RetryAfter)*time.Second); err != nil {
+			return written, err
 		}
 	}
 }
