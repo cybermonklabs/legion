@@ -49,6 +49,11 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   `dispatch start-task` waits at most 5 seconds for that answer, so that the daemon has its own 25 seconds, and without one the agent must wait and the daemon is not asked.
 
 - The controller's orders come the other way, on the same connection: the launcher's hello names the orders that it takes, and `launcher_cancel_turn` and `launcher_compact` each name the generation and the conversation that they are for, so a late order for an agent that was replaced changes nothing.
+  `launcher_admission` names only the generation: it closes or opens the runner's turn admission, or reads it, before and after a suspend of the actor.
+  While admission is closed no turn starts and a client's new message gets the hub's own error `admission_closed` and is sent again later; a turn that runs goes on, a stop still ends it, and a message that went in before the close gets its usual answer.
+  The answer gives `closed`, `turnOpen` (a turn of the runner or of the program runs or waits for the journal), `jobsRunning` (a background job of the program runs), `resultWaiting` (the end of a job waits to go into the conversation; the jobs that a person's stop ended do not count, since they wait for the next prompt, and a result that only the program has stops counting when a turn that the model completed came after what the runner told of it), `workOwed` (a new try or interrupted work waits) and `inputSinceClose`.
+  The launcher answers the admission orders of a connection one at a time and in their order, beside its other commands, so a stop never waits for them.
+  A launcher without an agent run for the generation answers `unsupported`; an order that breaks the protocol gets `malformed`, an agent that has not opened its conversation yet `not-known`, and a generation that does not run or has ended `stale`.
   A compaction is a turn of the runner of its own kind, so the daemon sees an ordinary start and end.
   The launcher does not try a failed one again, and work that failed before it keeps its own new try.
   A program keeps a prompt that it took in its memory for as long as it lives, so the text of that message is written again only after the program has ended without showing it.

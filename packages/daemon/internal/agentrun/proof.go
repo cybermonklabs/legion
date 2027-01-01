@@ -3,6 +3,7 @@ package agentrun
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -165,7 +166,7 @@ func (r *runner) pointToUnread(steps int) bool {
 		return false
 	}
 	err := r.begin(journal.KindPointing, "", []acp.ContentBlock{acp.TextBlock(unreadNote)})
-	if err != nil {
+	if err != nil && !errors.Is(err, ErrAdmissionClosed) {
 		r.log.Error("the turn for the unread messages did not start", "error", err)
 	}
 	return err == nil

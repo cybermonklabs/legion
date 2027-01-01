@@ -54,6 +54,9 @@ func (r *runner) begin(kind journal.Kind, message string, blocks []acp.ContentBl
 	if r.closing {
 		return errClosing
 	}
+	if !r.admits() {
+		return ErrAdmissionClosed
+	}
 	t := &turn{kind: kind, message: message, blocks: blocks, done: make(chan struct{})}
 	if err := r.saveStart(t); err != nil {
 		return err
@@ -124,19 +127,26 @@ func (r *runner) tryAgain(ctx context.Context) {
 		failed := r.failed
 		r.mu.Unlock()
 		if !retry.Due.IsZero() {
-			wait := time.Until(retry.Due)
+			wait, held := time.Until(retry.Due), false
 			if wait <= 0 {
 				message, blocks := r.another(last, failed)
 				r.mu.Lock()
+				var err error
 				if now, end := r.pending(); !now.Due.IsZero() && !now.Due.After(time.Now()) && end.Turn == last.Turn {
-					if err := r.begin(journal.KindWork, message, blocks); err != nil {
-						r.log.Error("the new try did not start", "error", err)
-					}
+					err = r.begin(journal.KindWork, message, blocks)
 				}
 				r.mu.Unlock()
+				switch {
+				case errors.Is(err, ErrAdmissionClosed):
+					held = true
+				case err != nil:
+					r.log.Error("the new try did not start", "error", err)
+				}
 				wait = retryDelay
 			}
-			due = time.After(wait)
+			if !held {
+				due = time.After(wait)
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -197,6 +207,7 @@ func (r *runner) take(ctx context.Context, q launcherwire.TurnRequest) (launcher
 			case errors.Is(err, journal.ErrStarted), errors.Is(err, errClosing):
 				r.mu.Unlock()
 				continue
+			case errors.Is(err, ErrAdmissionClosed):
 			default:
 				r.mu.Unlock()
 				r.log.Error("the turn did not start", "message", q.Message, "error", err)
@@ -237,6 +248,8 @@ func (r *runner) answer(q launcherwire.TurnRequest, known bool) (answer launcher
 		return nil, true
 	case message.State == journal.MessageStopped:
 		return refused(launcherwire.RefusalStopped)
+	case !r.admits():
+		return nil, false
 	case !known:
 		return nil, false
 	case r.turn == nil || r.turn.stopped:

@@ -358,6 +358,13 @@ func noSession(session string) *acp.RequestError {
 	return acp.NewRequestError(legionacp.CodeSessionNotFound, "Session not found", map[string]string{"sessionId": session})
 }
 
+// AdmissionClosed is the refusal of a message while turn admission is closed: Legion's daemon prepares a
+// suspend of the agent's actor. Nothing of the message is saved and no line comes for it, so the client
+// keeps the message, does not confirm it, and sends it again later with the same delivery ID.
+func AdmissionClosed() *acp.RequestError {
+	return acp.NewRequestError(legionacp.CodeAdmissionClosed, "Admission closed", map[string]string{"reason": legionacp.ReasonAdmissionClosed})
+}
+
 func (c *client) write(ctx context.Context) error {
 	for {
 		text, err := c.wait(ctx)
