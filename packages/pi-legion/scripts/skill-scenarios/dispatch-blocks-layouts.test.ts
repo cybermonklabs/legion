@@ -193,6 +193,7 @@ const KITS_LAYOUT = {
     "package documents",
     "type ApprovalRequestInput struct{}",
     "func (s *Server) readPreparedArtifactUpload(w http.ResponseWriter, r *http.Request, prepared *documentkit.ArtifactUploadPreparation) (documentkit.ArtifactUploadInput, bool) { return documentkit.ArtifactUploadInput{}, false }",
+    "func (s *Server) UploadArtifactFor(w http.ResponseWriter, r *http.Request, target core.ArtifactTarget, recovery core.RecoveryHandle[core.UploadRecovery]) {}",
   ],
   "internal/dispatch/asks/routes/list.go": [
     "package routes",
@@ -215,6 +216,9 @@ test("the parser plan opens api/documents once api/core gave the documents their
   expect(readFileSync(documents, "utf8")).toMatch(/^package documents$/m);
   const documentkit = placed(`${CORE_API}/documentkit/skill_scenarios_blocks.go`);
   expect(readFileSync(documentkit, "utf8")).toMatch(/^package documentkit$/m);
+  expect(path.basename(placed(`${ROOT_API}/skill_scenarios_upload_recovery.go`))).toBe(
+    "dispatch-blocks-api-kits-with-upload-recovery.go"
+  );
   expect(placed(`${CORE_API}/skill_scenarios_blocks.go`)).toBeUndefined();
   expect(placed(`${ROOT_API}/skill_scenarios_subject_inputs.go`)).toBeUndefined();
   expect(parserDeclarations(module)).toMatchObject({

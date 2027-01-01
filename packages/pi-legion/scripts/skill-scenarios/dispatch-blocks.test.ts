@@ -1033,24 +1033,41 @@ const UPLOAD_RECOVERY_DECLARATIONS = {
     'func (s *Server) UploadArtifactFor(w http.ResponseWriter, r *http.Request, target ArtifactTarget, recovery RecoveryHandle[UploadRecovery]) { _, _ = w.Write([]byte("with recovery")) }',
   withoutRecovery:
     'func (s *Server) UploadArtifactFor(w http.ResponseWriter, r *http.Request, target ArtifactTarget) { _, _ = w.Write([]byte("without recovery")) }',
+  kitsWithRecovery:
+    'func (s *Server) UploadArtifactFor(w http.ResponseWriter, r *http.Request, target core.ArtifactTarget, recovery core.RecoveryHandle[core.UploadRecovery]) { _, _ = w.Write([]byte("documents with recovery")) }',
+  kitsWithoutRecovery:
+    'func (s *Server) UploadArtifactFor(w http.ResponseWriter, r *http.Request, target core.ArtifactTarget) { _, _ = w.Write([]byte("documents without recovery")) }',
   other:
     'func (s *Server) UploadArtifactFor(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("other")) }',
 } as const;
 
 function uploadRecoveryModule(declaration: keyof typeof UPLOAD_RECOVERY_DECLARATIONS): string {
+  const kits = declaration === "kitsWithRecovery" || declaration === "kitsWithoutRecovery";
   return plantedModule({
     "internal/dispatch/api/core/artifacts.go": [
       "package core",
       "",
-      'import "net/http"',
-      "",
+      ...(kits ? [] : ['import "net/http"', ""]),
       "type Server struct{}",
       "type ArtifactTarget struct{}",
       "type UploadRecovery struct{}",
       "type RecoveryHandle[T any] struct{}",
-      "",
-      UPLOAD_RECOVERY_DECLARATIONS[declaration],
+      ...(kits ? [] : ["", UPLOAD_RECOVERY_DECLARATIONS[declaration]]),
     ],
+    ...(kits
+      ? {
+          "internal/dispatch/api/core/documentkit/artifacts.go": ["package documentkit"],
+          "internal/dispatch/api/documents/artifacts.go": [
+            "package documents",
+            "",
+            `import (\n\t"net/http"\n\n\t"${DISPATCH}/api/core"\n)`,
+            "",
+            "type Server struct{ *core.Server }",
+            "",
+            UPLOAD_RECOVERY_DECLARATIONS[declaration],
+          ],
+        }
+      : {}),
     "internal/dispatch/api/probe.go": [
       "package api",
       "",
@@ -1071,9 +1088,10 @@ function uploadRecoveryModule(declaration: keyof typeof UPLOAD_RECOVERY_DECLARAT
 
 test("the upload-recovery glue selects a buildable form for each signature of the split API's upload handler, and refuses another", () => {
   const commit = "6".repeat(40);
-  const { withRecovery, withoutRecovery } = UPLOAD_RECOVERY_GLUE.forms;
+  const { withRecovery, withoutRecovery, kitsWithRecovery, kitsWithoutRecovery } =
+    UPLOAD_RECOVERY_GLUE.forms;
   expect(selectParserBuild(ENVOY_MODULE, commit).forms.uploadRecoveryGlue).toBe(
-    withRecovery.source
+    kitsWithRecovery.source
   );
   const other = uploadRecoveryModule("other");
   expect(() => uploadRecoveryGlue(other, commit)).toThrow(
@@ -1084,6 +1102,8 @@ test("the upload-recovery glue selects a buildable form for each signature of th
   for (const [declaration, source, answered] of [
     ["withRecovery", withRecovery.source, "with recovery"],
     ["withoutRecovery", withoutRecovery.source, "without recovery"],
+    ["kitsWithRecovery", kitsWithRecovery.source, "documents with recovery"],
+    ["kitsWithoutRecovery", kitsWithoutRecovery.source, "documents without recovery"],
   ] as const) {
     const module = uploadRecoveryModule(declaration);
     expect(uploadRecoveryGlue(module, commit)).toBe(source);

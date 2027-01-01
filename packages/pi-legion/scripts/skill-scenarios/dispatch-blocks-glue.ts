@@ -847,6 +847,20 @@ export const UPLOAD_RECOVERY_GLUE = {
           /^func \(\w+ \*Server\) UploadArtifactFor\(\w+ http\.ResponseWriter, \w+ \*http\.Request, \w+ ArtifactTarget\)/,
       },
     },
+    kitsWithRecovery: {
+      source: "dispatch-blocks-api-kits-with-upload-recovery.go",
+      declares: {
+        UploadArtifactFor:
+          /^func \(\w+ \*Server\) UploadArtifactFor\(\w+ http\.ResponseWriter, \w+ \*http\.Request, \w+ core\.ArtifactTarget, \w+ core\.RecoveryHandle\[core\.UploadRecovery\]\)/,
+      },
+    },
+    kitsWithoutRecovery: {
+      source: "dispatch-blocks-api-kits-without-upload-recovery.go",
+      declares: {
+        UploadArtifactFor:
+          /^func \(\w+ \*Server\) UploadArtifactFor\(\w+ http\.ResponseWriter, \w+ \*http\.Request, \w+ core\.ArtifactTarget\)/,
+      },
+    },
   },
   refusal: namedRefusal("upload-recovery glue"),
 } as const satisfies Glue;
@@ -1042,9 +1056,9 @@ export function preparedUploadGlue(
 export function uploadRecoveryGlue(
   module: string,
   commit: string,
-  core: readonly GoCode[] = goSources(coreApiPackage(module))
+  api: readonly GoCode[] = [...goSources(coreApiPackage(module)), ...kitSources(module)]
 ): UploadRecoveryGlue {
-  return formSource(UPLOAD_RECOVERY_GLUE, module, commit, core);
+  return formSource(UPLOAD_RECOVERY_GLUE, module, commit, api);
 }
 
 export function blockIdGlue(
