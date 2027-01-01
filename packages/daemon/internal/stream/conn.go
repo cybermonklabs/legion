@@ -893,3 +893,5 @@ func (w connWriter) closeOnError(n int, err error) (int, error) {
 	}
 	return n, nil
 }
+
+// tester19718 edit
