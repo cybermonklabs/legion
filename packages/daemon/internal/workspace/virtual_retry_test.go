@@ -227,12 +227,13 @@ func TestProvisionRetryAfterOriginDeletesAnUnregisteredBranch(t *testing.T) {
 				}
 			}
 			runSetup(t, run.remote, "git", "update-ref", "-d", "refs/heads/"+location.Bookmark)
+			base := strings.TrimSpace(runSetup(t, filepath.Dir(run.remote), "git", "--git-dir="+run.remote, "rev-parse", "--verify", "refs/heads/"+req.DefaultBranch))
 			working, err := Provision(t.Context(), run, req)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if parent, base := commitOf(t, working.Dir, "@-"), commitOf(t, working.Clone, "main@origin"); parent != base {
-				t.Errorf("retry parent = %s, want default branch %s", parent, base)
+			if parent := commitOf(t, working.Dir, "@-"); parent != base {
+				t.Errorf("retry parent = %s, want %s, the commit of origin's default branch %s", parent, base, req.DefaultBranch)
 			}
 			rows, err := readBookmark(t.Context(), run, working, working.Bookmark)
 			if err != nil || rows.local.present || rows.local.conflict || rows.origin.present || rows.origin.conflict {
