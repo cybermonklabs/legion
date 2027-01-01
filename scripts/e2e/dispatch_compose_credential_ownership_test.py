@@ -268,9 +268,12 @@ class CredentialOwnershipTest(unittest.TestCase):
         self.backend.proof = self.proof
         mock.patch.object(LIVE.subprocess, "run", side_effect=self.backend.run).start()
         self.real_run_docker = self.proof.run_docker
+        # The rows read Docker calls where the proof made them before the bounded runner: subprocess.run.
         mock.patch.object(
             self.proof, "run_docker",
-            lambda _what, arguments, environment, bound, executable=None: self.backend.run(arguments, env=environment, timeout=bound),
+            lambda _what, arguments, environment, bound, executable=None: LIVE.subprocess.run(
+                arguments, executable=executable, env=environment, timeout=bound,
+            ),
         ).start()
         self.proof.stage_path = str(self.root / "daemon-stage")
         self.proof.stage_parent = self.proof.stage_path
