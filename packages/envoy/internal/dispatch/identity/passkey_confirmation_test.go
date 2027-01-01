@@ -540,6 +540,40 @@ func TestAPasskeyRecheckAnswersForThePasskeyWhenItsReadFindsAGoogleToken(t *test
 	}
 }
 
+// freshGoogleLapsedPasskeyPeople answers a membership whose Google confirmation is fresh and whose
+// passkey confirmation has lapsed.
+type freshGoogleLapsedPasskeyPeople struct {
+	auth.PeopleStore
+}
+
+func (freshGoogleLapsedPasskeyPeople) Membership(context.Context, string) (auth.PersonMembership, bool, error) {
+	return auth.PersonMembership{
+		RefreshToken: "a Google refresh token", Subject: "google-subject", Confirmed: true,
+		PasskeyConfirmed: true, PasskeyConfirmedAge: 2 * MembershipMaxAge,
+	}, true, nil
+}
+
+// A session that a passkey signed in answers for the passkey's invitation, also where the same
+// address holds a fresh Google confirmation. A session that Google signed in takes that confirmation.
+func TestAPasskeySessionRechecksItsPasskeyBesideAFreshGoogleConfirmation(t *testing.T) {
+	t.Parallel()
+	checks := 0
+	cookies := CookieIdentity{
+		SigningKey: testSigningKey,
+		Sessions:   &testSessionStore{generations: map[string]int64{memberEmail: 1}},
+		Membership: &Membership{People: freshGoogleLapsedPasskeyPeople{}, Passkeys: passkeyConfirmerFunc(func(context.Context, string) error {
+			checks++
+			return ErrNoIdentity
+		})},
+	}
+	if _, err := cookies.Login(sessionCookieRequest(t, auth.IssuePasskeySessionCookie(memberEmail, 1, testSigningKey, true))); !errors.Is(err, ErrNoIdentity) || checks != 1 {
+		t.Fatalf("passkey session: error %v, passkey checks %d; want ErrNoIdentity and 1: a Google confirmation answered for the passkey's invitation", err, checks)
+	}
+	if email, err := cookies.Login(cookieRequest(t, memberEmail, 1)); err != nil || email != memberEmail || checks != 1 {
+		t.Fatalf("Google session: %q, error %v, passkey checks %d; want %q, nil and still 1", email, err, checks, memberEmail)
+	}
+}
+
 func TestWorkspacePasskeyAddressesComeOnlyFromTheDomainRule(t *testing.T) {
 	t.Parallel()
 	rule := DomainRule{Domain: "workspace.example"}

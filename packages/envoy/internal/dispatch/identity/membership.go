@@ -41,30 +41,41 @@ type Membership struct {
 // confirmation replaced the sign-in it asked about, it answers for what the row holds now: the
 // issuer may give a new refresh token with each refresh, after which it refuses the old one.
 func (m *Membership) Confirm(ctx context.Context, email string) (time.Duration, error) {
-	return m.confirm(ctx, email, false)
+	return m.confirm(ctx, email, false, false)
+}
+
+// ConfirmPasskey answers for a session that a passkey signed in. It reads the passkey's own
+// confirmation alone: a Google confirmation of the same address says nothing of the passkey's
+// invitation.
+func (m *Membership) ConfirmPasskey(ctx context.Context, email string) (time.Duration, error) {
+	return m.confirm(ctx, email, false, true)
 }
 
 // ConfirmUntilCanceled stops waiting at the caller's deadline without canceling the shared refresh.
 func (m *Membership) ConfirmUntilCanceled(ctx context.Context, email string) error {
-	_, err := m.confirm(ctx, email, true)
+	_, err := m.confirm(ctx, email, true, false)
 	return err
 }
 
-func (m *Membership) confirm(ctx context.Context, email string, cancelWait bool) (time.Duration, error) {
+func (m *Membership) confirm(ctx context.Context, email string, cancelWait, passkeySession bool) (time.Duration, error) {
 	membership, found, err := m.People.Membership(ctx, email)
 	if err != nil {
 		return 0, err
 	}
 	// A passkey member holds no refresh token; the shared refresh confirms them by their passkey.
-	if !found || (membership.RefreshToken == "" && (!membership.PasskeyConfirmed || m.Passkeys == nil)) {
+	passkey := passkeySession || membership.RefreshToken == ""
+	if !found || (passkey && (!membership.PasskeyConfirmed || m.Passkeys == nil)) {
 		return 0, ErrNoIdentity
 	}
-	if left := m.timeLeft(membership); left > 0 {
+	left := m.timeLeft(membership)
+	if passkey {
+		left = MembershipMaxAge - membership.PasskeyConfirmedAge
+	}
+	if left > 0 {
 		return left, nil
 	}
 	// A request that read no refresh token joins only a passkey recheck: a Google refresh of the same
 	// address read a token that a retirement may since have cleared, so its answer is not this one's.
-	passkey := membership.RefreshToken == ""
 	flight := email
 	if passkey {
 		flight = email + "\x00passkey"
