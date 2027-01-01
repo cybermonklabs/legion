@@ -3008,6 +3008,15 @@ func (q *taskIssueQueue) retryNow(issue string) {
 	}
 }
 
+// retryTold reads what is owed for an agent whose launcher told its state. The agents of a team also do tasks of other
+// issues, and their tokens name the issue of the team.
+func (q *taskIssueQueue) retryTold(issue string) {
+	q.retryNow(issue)
+	for _, source := range q.outsideOfTeam(issue) {
+		q.retryNow(source)
+	}
+}
+
 // readSoon owes a read of the issue and makes it after formerAgentRetry, also when more than one asks.
 // The timer of all owed reads grows to ten minutes.
 func (q *taskIssueQueue) readSoon(hint intake.IssueHint) {

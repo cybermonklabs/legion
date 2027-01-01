@@ -2240,10 +2240,23 @@ func (r *dispatchBrokerRig) daemonTaskScript(client *dispatch.HTTPClient, daemon
 		waitProof := report.TaskWaitProof{
 			Task: task.Key, Attempt: grant.Attempt, Launch: 1, Session: session, TeamRun: team, BindingID: proof.BindingID,
 		}
+		declaration := report.TaskWaitDeclaration{
+			TaskWaitProof: waitProof, WaitingOn: "The independent dependency is not ready.", WakeAt: refs.wakeAt,
+		}
+		call("DeclareTaskWaitBody", false, func() error {
+			body, err := json.Marshal(map[string]report.TaskWaitDeclaration{"task_wait": declaration})
+			if err != nil {
+				return err
+			}
+			// Dispatch gives the stored answer to a repeated key to each session of one login, so each daemon has its own.
+			answer, err := client.DeclareTaskWaitBody(ctx, refs.issue, uuid.NewString(), body)
+			if err == nil && (answer.Status != http.StatusOK || !answer.Echoed) {
+				return fmt.Errorf("the body of the declared wait returned HTTP %d, echoed %t, with body %s", answer.Status, answer.Echoed, answer.Body)
+			}
+			return err
+		})
 		call("DeclareTaskWait", false, func() error {
-			_, err := client.DeclareTaskWait(ctx, refs.issue, refs.waitID, report.TaskWaitDeclaration{
-				TaskWaitProof: waitProof, WaitingOn: "The independent dependency is not ready.", WakeAt: refs.wakeAt,
-			})
+			_, err := client.DeclareTaskWait(ctx, refs.issue, refs.waitID, declaration)
 			return err
 		})
 		call("EndTaskWait", false, func() error {
@@ -2591,7 +2604,7 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	}
 	for _, name := range []string{
 		"TakeTask", "ConfirmTaskLaunch", "CloseTaskRelease", "OpenTaskRelease", "PutTaskLaunchExecution",
-		"DeclareTaskWait", "EndTaskWait", "EndTaskCheckoutMismatch", "BindReportLaunch", "RetireReportLaunch", "SealReportLaunch",
+		"DeclareTaskWait", "DeclareTaskWaitBody", "EndTaskWait", "EndTaskCheckoutMismatch", "BindReportLaunch", "RetireReportLaunch", "SealReportLaunch",
 		"CancelReportLaunch", "SubmitRunReport", "SubmitRunReportBody", "ApplyRunReport", "ReturnRunReport",
 		"CheckPreparedPull", "ImportTaskWorkflow", "ContinueTaskWorkflow",
 	} {

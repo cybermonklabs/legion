@@ -620,7 +620,8 @@ func (t *taskwayRuns) ReportsLate(token claim.Token, late []shimwire.LauncherLat
 			continue
 		}
 		reason := fmt.Sprintf("The report for the attempt %s of %s, launch %d, that the %s of %s saved at %s has no final answer yet. "+
-			"It is not lost, and nobody needs to do the work again: Legion sends it until there is an answer. Until then the agent gets no next task. "+
+			"It is not lost, and nobody needs to do the work again. Legion goes on sending it. "+
+			"Until there is an answer the agent gets no next task, or a later agent of the role gets this report, to hand it in again. "+
 			"If Dispatch can never take it, cancel the task in a new plan version: Dispatch then keeps this report as history only, "+
 			"Legion stops sending it, and the agent is free. Work that is still needed then needs a new task. The last try: %s",
 			storetext.FarSideError(report.Attempt), storetext.FarSideError(report.Issue), report.Launch, slot, issue,
@@ -760,7 +761,7 @@ func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRu
 	p.agentRuns.tellsUnsaved(w.unsavedConversations(st).tell)
 	p.agentRuns.tellAgain(notices.shorten)
 	if w.taskIssues != nil {
-		p.agentRuns.rereads(w.taskIssues.retryNow)
+		p.agentRuns.rereads(w.taskIssues.retryTold)
 	}
 	go notices.run(ctx)
 	return nil

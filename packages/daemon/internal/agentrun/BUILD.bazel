@@ -74,6 +74,7 @@ go_test(
         "turn_test.go",
         "unread_test.go",
         "unsent_test.go",
+        "waits_test.go",
         "writers_test.go",
     ],
     data = [

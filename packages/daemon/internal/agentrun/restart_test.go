@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 )
 
-const again = "run `dispatch start-task` again"
+const again = "run `dispatch task start` again"
 
 func TestInterruptedTurnGoesOnAfterARestart(t *testing.T) {
 	t.Parallel()
@@ -31,7 +31,7 @@ func TestInterruptedTurnGoesOnAfterARestart(t *testing.T) {
 			turn.Show()
 			if runs++; runs == 1 {
 				turn.Answer(turn.Call("ls"))
-				turn.Call("dispatch start-task")
+				turn.Call("dispatch task start")
 				return turn.Hold()
 			}
 			return agentruntest.Outcome{}
@@ -42,7 +42,7 @@ func TestInterruptedTurnGoesOnAfterARestart(t *testing.T) {
 		r.launch()
 		wantPrompts(t, r, "Do it.", "The saved records show no answer for these tool calls")
 		prompt := r.prompts()[1]
-		if !strings.Contains(prompt, "- `dispatch start-task`") || strings.Contains(prompt, "- `ls`") || !strings.Contains(prompt, again) {
+		if !strings.Contains(prompt, "- `dispatch task start`") || strings.Contains(prompt, "- `ls`") || !strings.Contains(prompt, again) {
 			t.Fatalf("the prompt is %q, want it to name the one call without an answer, and the new launch", prompt)
 		}
 		pass(time.Hour)
@@ -82,13 +82,14 @@ func TestInterruptedTurnThatSavedAWaitIsNotOwed(t *testing.T) {
 			return turn.Hold()
 		}
 		r.launch()
+		r.mayStart(firstLaunch)
 		r.turn("m1", "Do it.").next()
 		r.crash()
 		r.launch()
 		pass(time.Hour)
 		wantPrompts(t, r, "Do it.")
 		if len(r.daemon.waits) != 1 {
-			t.Fatalf("the daemon got the wait %d times, want once", len(r.daemon.waits))
+			t.Fatalf("Dispatch got the wait %d times, want once from its own run and never from the next", len(r.daemon.waits))
 		}
 	})
 }
