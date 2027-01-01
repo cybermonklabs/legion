@@ -197,7 +197,7 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, ca
 	if err := pool.QueryRow(ctx, `select count(*) from slots where issue = $1`, childKey).Scan(&slots); err != nil || slots != 1 {
 		t.Fatalf("the carried child holds %d admission slots after the carry, %v; want the one its task launches under", slots, err)
 	}
-	w, board := nativeTaskRuntime(trees, sup)
+	w, board := nativeTaskRuntime(trees, records, sup)
 	read := takeFromTheTaskRead(t, ctx, w, board, *carried, dispatch.WorkflowTask{ID: "implement", Role: string(claim.RoleImplementer), Agent: string(claim.RoleImplementer)})
 	if reach == carriedBeforeTheLaunch {
 		if launch, launched := read.launch(); launched || len(rt.CallsOf("Resume")) != 0 {
@@ -404,9 +404,9 @@ func (b *nativeTaskBoard) taken() []dispatch.TaskGrant {
 	return slices.Clone(b.grants)
 }
 
-func nativeTaskRuntime(st *store.Store, sup *supervisor) (*workflowRuntime, *nativeTaskBoard) {
+func nativeTaskRuntime(st *store.Store, records record.Store, sup *supervisor) (*workflowRuntime, *nativeTaskBoard) {
 	board := &nativeTaskBoard{}
-	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: board, dispatchProject: "LEGION", projectID: "legion",
+	w := &workflowRuntime{pool: st.Pool(), bootStore: st, records: records, dispatch: board, dispatchProject: "LEGION", projectID: "legion",
 		outbox: &outbox{supervisor: sup}, log: quietLogger()}
 	w.taskIssues = &taskIssueQueue{work: w}
 	return w, board
@@ -439,6 +439,10 @@ func takeFromTheTaskRead(t *testing.T, ctx context.Context, w *workflowRuntime, 
 	if err := w.applyTaskSnapshot(ctx, snapshot, nil, nil); err != nil {
 		t.Fatalf("apply the read of %s's tasks with task %s ready: %v", issue.Key, task.ID, err)
 	}
+	if _, soon := w.taskIssues.soon.Load(issue.Key); soon {
+		t.Fatalf("the read of %s's tasks with task %s ready asked for a read of the issue after %s, which the fixture's task issue queue cannot run",
+			issue.Key, task.ID, formerAgentRetry)
+	}
 	grants := board.taken()
 	if len(grants) != granted+1 || grants[granted].Task != task.ID {
 		t.Fatalf("the read of %s (%q) with task %s ready took %+v, want that task taken once", issue.Key, issue.Status, task.ID, grants[granted:])
@@ -459,6 +463,10 @@ func (r *taskRead) reload() (store.SavedTaskLaunch, bool) {
 	r.snapshot.Attempts = []dispatch.WorkflowAttempt{{ID: r.grant.Attempt, TaskKey: r.task.ID, TeamRun: r.grant.TeamRun, Current: true, Definition: r.task}}
 	if err := r.w.applyTaskSnapshot(r.ctx, r.snapshot, nil, nil); err != nil {
 		r.t.Fatalf("apply the read of %s's tasks at revision %d with attempt %s of task %s ready to launch: %v", r.snapshot.Issue, r.snapshot.Revision, r.grant.Attempt, r.task.ID, err)
+	}
+	if _, soon := r.w.taskIssues.soon.Load(r.snapshot.Issue); soon {
+		r.t.Fatalf("the read of %s's tasks at revision %d asked for a read of the issue after %s, which the fixture's task issue queue cannot run",
+			r.snapshot.Issue, r.snapshot.Revision, formerAgentRetry)
 	}
 	launch, found, err := r.w.bootStore.LatestTaskLaunch(r.ctx, r.snapshot.Issue, r.task.ID, r.grant.Attempt)
 	if err != nil {
