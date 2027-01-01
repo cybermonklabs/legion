@@ -81,7 +81,7 @@ var poolTable = [poolKindCount]PoolRow{
 	documentChecksPool:        {Name: "document checks", Roles: roles.All, Default: DocumentChecksPoolSize, Field: "documentChecks", applicationName: documentChecksApplicationName},
 	hnswFreezeConnection:      {Name: "HNSW freeze", Roles: roles.Set(roles.Worker), Default: HNSWFreezeConnections, Field: "hnswFreeze", applicationName: "dispatch-hnsw-freeze"},
 	indexBuildsPool:           {Name: "background index builds", Roles: roles.Set(roles.Worker), Default: IndexBuildConnections, Field: "indexBuilds", applicationName: "dispatch-background-builds"},
-	hubListener:               {Name: "listener: hub", Roles: roles.All, Default: 1, Field: "listen", applicationName: ListenerApplicationPrefix},
+	hubListener:               {Name: "listener: hub", Roles: roles.All | roles.Set(roles.CodegraphBases), Default: 1, Field: "listen", applicationName: ListenerApplicationPrefix},
 	roomSyncSenderListener:    {Name: "listener: room-sync sender", Roles: roles.All, Default: 1, Field: "listen", applicationName: RoomSyncSenderApplicationPrefix},
 	relayListener:             {Name: "listener: event relay", Roles: roles.Set(roles.API), Default: 1, Field: "listen", applicationName: RelayListenerApplicationName},
 	outboxListener:            {Name: "listener: outbox LISTEN", Roles: roles.Set(roles.Worker), Default: 1, Field: "listen", applicationName: OutboxListenerApplicationName},

@@ -392,7 +392,7 @@ var dispatchPoolTable = [...]dispatchPoolRow{
 	{"document checks", roles.All, false, "", 3, 0, nil},
 	{"HNSW freeze", roles.Set(roles.Worker), false, "", 1, 0, nil},
 	{"background index builds", roles.Set(roles.Worker), false, "", dispatchIndexBuildConnections, 0, nil},
-	{"listener: hub", roles.All, false, "", 1, 0, nil},
+	{"listener: hub", roles.All | roles.Set(roles.CodegraphBases), false, "", 1, 0, nil},
 	{"listener: room-sync sender", roles.All, false, "", 1, 0, nil},
 	{"listener: event relay", roles.Set(roles.API), false, "", 1, 0, nil},
 	{"listener: outbox LISTEN", roles.Set(roles.Worker), false, "", 1, 0, nil},

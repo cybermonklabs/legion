@@ -714,14 +714,16 @@ func TestDispatchRefusesInvalidSchedulerEntry(t *testing.T) {
 	}
 }
 
-func TestDispatchCountsOneSchedulerPodWithFiveConnections(t *testing.T) {
+// Six: the query, lease and health pools, the retiring health allowance, and the LISTEN on the
+// role's due notification.
+func TestDispatchCountsOneSchedulerPodWithSixConnections(t *testing.T) {
 	t.Parallel()
 	args := dispatchRoleArgs()
 	withDispatchScheduler(args)
 	terms, _, err := gcp.DispatchRoleConnections(args)
 	require.NoError(t, err)
 	require.Contains(t, terms, gcp.DispatchRoleConnectionTerm{
-		Name: dispatchSchedulerName, PodsAtOneTime: 1, ConnectionsPerPod: 5,
+		Name: dispatchSchedulerName, PodsAtOneTime: 1, ConnectionsPerPod: 6,
 	})
 }
 

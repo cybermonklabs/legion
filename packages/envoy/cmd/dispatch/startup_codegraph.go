@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/internal/codegraphbases/readprofiles"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -27,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
 const codegraphLease = "codegraph-bases"
@@ -73,8 +75,19 @@ func (state *startupState) runCodegraphRole() {
 	server := newHTTPServer(codegraphHTTP(database.Pool, state.met, stats), time.Now, accesslog.NewObserver(state.met, nil))
 	logProcessRoles(ctx, boot, len(state.declaredCallers), strconv.Itoa(os.Getpid()))
 	serveErr := startServing(ctx, state.cancel, server, listener)
+	// The role listens on DueChannel through its own connection; the hub sends the wake again after
+	// each subscription, so the scheduler reads the committed due chains after it listens.
+	hub := &pglisten.Hub{Owner: "dispatch codegraph bases", Dial: func(dial context.Context) (*pgx.Conn, error) {
+		return database.Pool.Dedicated(dial, store.ListenerApplicationPrefix+"codegraph-bases")
+	}}
+	wake := hub.Wake(codegraphsched.DueChannel)
+	listening := make(chan struct{})
+	go func() {
+		defer close(listening)
+		hub.Run(ctx)
+	}()
 	stopped := state.runner.startTrackedJob(jobCodegraphBases, func() {
-		runCodegraphScheduler(ctx, database.Pool, state.leases.jobs[jobCodegraphBases], boot.Codegraph, github, boot.GitHubAPIBase, stats)
+		runCodegraphScheduler(ctx, database.Pool, state.leases.jobs[jobCodegraphBases], boot.Codegraph, github, boot.GitHubAPIBase, stats, wake)
 	})
 	slog.InfoContext(ctx, "dispatch: role jobs", "roles", boot.Roles.String(), "jobs", state.runner.started)
 	<-ctx.Done()
@@ -83,6 +96,7 @@ func (state *startupState) runCodegraphRole() {
 	defer cancel()
 	_ = server.Shutdown(shutdown)
 	waitForJob(stopped)
+	<-listening
 	select {
 	case <-serveErr:
 		os.Exit(1)
@@ -221,7 +235,7 @@ func codegraphHTTP(database *store.Pool, registry *metrics.Registry, stats *code
 	return refuseContentSniffing(mux)
 }
 
-func runCodegraphScheduler(ctx context.Context, database *store.Pool, leases duty.Leases, config codegraphConfig, github *codegraphGitHub, githubURL string, stats *codegraphMetrics) {
+func runCodegraphScheduler(ctx context.Context, database *store.Pool, leases duty.Leases, config codegraphConfig, github *codegraphGitHub, githubURL string, stats *codegraphMetrics, wake <-chan struct{}) {
 	var backend *codegraphBackend
 	var scheduler *codegraphsched.Scheduler
 	defer func() {
@@ -230,7 +244,7 @@ func runCodegraphScheduler(ctx context.Context, database *store.Pool, leases dut
 		}
 	}()
 	var repaired time.Time
-	pass := func(caller context.Context, checkOwner func(context.Context) error) {
+	pass := func(caller context.Context, checkOwner func(context.Context) error, scan bool) (<-chan struct{}, bool) {
 		if config.discoveryOnly {
 			target := fmt.Sprintf("projects/%s/locations/%s/clusters/%s", config.managerProject, config.managerLocation, config.managerCluster)
 			if _, err := config.managerConfig(caller); err != nil {
@@ -238,19 +252,19 @@ func runCodegraphScheduler(ctx context.Context, database *store.Pool, leases dut
 			} else {
 				slog.WarnContext(caller, "dispatch codegraph bases: build manager discovery succeeded in discovery-only mode", "target", target)
 			}
-			return
+			return nil, false
 		}
 		if backend == nil {
 			var err error
 			backend, err = openCodegraphBackend(ctx, config, github, githubURL, stats)
 			if err != nil {
 				slog.ErrorContext(caller, "dispatch codegraph bases: prepare builder admission", "error", err)
-				return
+				return nil, false
 			}
 		}
 		if scheduler == nil {
 			if err := backend.checkAdmission(caller); err != nil {
-				return
+				return nil, false
 			}
 			if config.testOnly {
 				scheduler = codegraphsched.NewTestOnly(database, backend, time.Now)
@@ -262,8 +276,12 @@ func runCodegraphScheduler(ctx context.Context, database *store.Pool, leases dut
 			}
 			stats.ready.Store(true)
 		}
-		if err := scheduler.TickOwned(caller, checkOwner); err != nil && caller.Err() == nil {
-			slog.ErrorContext(caller, "dispatch codegraph bases: reconcile builder Jobs", "error", err)
+		run := scheduler.ReconcileOwned
+		if scan {
+			run = scheduler.TickOwned
+		}
+		if err := run(caller, checkOwner); err != nil && caller.Err() == nil {
+			slog.ErrorContext(caller, "dispatch codegraph bases: reconcile builder Jobs", "error", err, "due_scan", scan)
 		}
 		if now := time.Now(); now.Sub(repaired) >= codegraphsched.RepairInterval && caller.Err() == nil {
 			repaired = now
@@ -274,43 +292,68 @@ func runCodegraphScheduler(ctx context.Context, database *store.Pool, leases dut
 				slog.ErrorContext(caller, "dispatch codegraph bases: repair due chains", "error", err)
 			}
 		}
+		return scheduler.BundleStageDone(), true
 	}
-	ticker := time.NewTicker(codegraphsched.TickInterval)
-	defer ticker.Stop()
-	for due := time.Now(); ctx.Err() == nil; {
-		duty.ExclusiveWatched(ctx, nil, leases, database, codegraphLease, due, codegraphsched.TickInterval,
+	poll := time.NewTicker(codegraphAttemptPoll)
+	defer poll.Stop()
+	codegraphPasses(ctx, func(due time.Time, body func(context.Context, func(context.Context) error) time.Time) {
+		duty.ExclusiveWatched(ctx, nil, leases, database, codegraphLease, due, codegraphAttemptPoll,
 			func(caller context.Context, checkOwner func(context.Context) error) time.Time {
 				defer func() {
 					if scheduler != nil {
 						scheduler.StopBundleStage()
 					}
 				}()
-				served := due
-				var notified <-chan struct{}
-				for checkOwner(caller) == nil {
-					pass(caller, checkOwner)
-					if scheduler == nil {
-						return served
-					}
-					done := scheduler.BundleStageDone()
-					if done == nil {
-						return served
-					}
-					if done == notified {
-						done = nil
-					}
-					select {
-					case served = <-ticker.C:
-					case <-done:
-						notified = done
-					case <-caller.Done():
-						return served
-					}
-				}
-				return served
+				return body(caller, checkOwner)
 			})
+	}, pass, wake, poll.C)
+}
+
+// codegraphAttemptPoll is how often the role observes its open attempts, their retries and its
+// maintenance between wakes. That pass reads no due chain (Scheduler.ReconcileOwned).
+const codegraphAttemptPoll = 30 * time.Second
+
+// codegraphPasses runs the role's passes under its lease until ctx ends. The role reads the
+// committed due chains (scan) at its first pass and after each wake, never at a poll: a push, a gap
+// or one of the role's own events sends DueChannel, and the hub sends every wake again after each
+// subscription and resubscription of its LISTEN, so a mark committed while the role was not
+// listening is read by the scan that follows the subscription (ruling 213 item 6). pass returns the
+// bundle stage's done channel, nil when no stage runs, and whether the scheduler ran.
+func codegraphPasses(ctx context.Context, lease func(due time.Time, body func(context.Context, func(context.Context) error) time.Time),
+	pass func(context.Context, func(context.Context) error, bool) (<-chan struct{}, bool), wake <-chan struct{}, poll <-chan time.Time) {
+	scan := true
+	for due := time.Now(); ctx.Err() == nil; {
+		lease(due, func(caller context.Context, checkOwner func(context.Context) error) time.Time {
+			served := due
+			var notified <-chan struct{}
+			for checkOwner(caller) == nil {
+				done, ran := pass(caller, checkOwner, scan)
+				if !ran {
+					return served
+				}
+				scan = false
+				if done == nil {
+					return served
+				}
+				if done == notified {
+					done = nil
+				}
+				select {
+				case served = <-poll:
+				case <-wake:
+					scan = true
+				case <-done:
+					notified = done
+				case <-caller.Done():
+					return served
+				}
+			}
+			return served
+		})
 		select {
-		case due = <-ticker.C:
+		case due = <-poll:
+		case <-wake:
+			scan, due = true, time.Now()
 		case <-ctx.Done():
 			return
 		}

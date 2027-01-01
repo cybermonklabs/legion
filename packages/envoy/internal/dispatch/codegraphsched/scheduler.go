@@ -41,8 +41,21 @@ func (s *Scheduler) Tick(ctx context.Context) error {
 	return s.TickOwned(ctx, nil)
 }
 
-// TickOwned reconciles work using the watched lease context and checks the exact owner before external writes.
+// TickOwned is the role's pass at its start and at each wake (DueChannel): it reconciles work,
+// reads the committed due chains and starts their runs, using the watched lease context and
+// checking the exact owner before external writes. The role reads due chains only here: a push, a
+// gap or the role's own events wake it, and no timer reads them (ruling 213).
 func (s *Scheduler) TickOwned(ctx context.Context, checkOwner func(context.Context) error) error {
+	return s.pass(ctx, checkOwner, true)
+}
+
+// ReconcileOwned is the role's timed pass between wakes: it observes open attempts, retries and
+// maintenance, and reads no due chain.
+func (s *Scheduler) ReconcileOwned(ctx context.Context, checkOwner func(context.Context) error) error {
+	return s.pass(ctx, checkOwner, false)
+}
+
+func (s *Scheduler) pass(ctx context.Context, checkOwner func(context.Context) error, due bool) error {
 	ownsLease := func() error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -54,7 +67,7 @@ func (s *Scheduler) TickOwned(ctx context.Context, checkOwner func(context.Conte
 		}
 		return ctx.Err()
 	}
-	return errors.Join(s.tick(ctx, ownsLease), s.sweepSourceBundles(ctx, s.now().UTC()), s.refreshFailures(ctx))
+	return errors.Join(s.tick(ctx, ownsLease, due), s.sweepSourceBundles(ctx, s.now().UTC()), s.refreshFailures(ctx))
 }
 
 func (s *Scheduler) refreshFailures(ctx context.Context) error {
@@ -70,7 +83,7 @@ func (s *Scheduler) refreshFailures(ctx context.Context) error {
 	return nil
 }
 
-func (s *Scheduler) tick(ctx context.Context, ownsLease func() error) error {
+func (s *Scheduler) tick(ctx context.Context, ownsLease func() error, due bool) error {
 	now := s.now().UTC()
 	if err := s.advanceRetirements(ctx, now); err != nil {
 		return err
@@ -91,7 +104,10 @@ func (s *Scheduler) tick(ctx context.Context, ownsLease func() error) error {
 			errs = append(errs, fmt.Errorf("reconcile job %s: %w", attempt.request.Name, err))
 		}
 	}
-	errs = append(errs, s.startDue(ctx, now), s.scheduleMaintenance(ctx, now, ownsLease))
+	if due {
+		errs = append(errs, s.startDue(ctx, now))
+	}
+	errs = append(errs, s.scheduleMaintenance(ctx, now, ownsLease))
 	queued, err := s.queuedAttempts(ctx, now)
 	errs = append(errs, err)
 	for _, attempt := range queued {

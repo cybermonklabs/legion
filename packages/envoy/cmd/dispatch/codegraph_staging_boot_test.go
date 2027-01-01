@@ -164,7 +164,7 @@ func TestCodegraphStagingBootStaysUnreadyAndDoesNotSchedule(t *testing.T) {
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				runCodegraphScheduler(pass, database.Pool, leases.jobs[jobCodegraphBases], boot.Codegraph, nil, "", stats)
+				runCodegraphScheduler(pass, database.Pool, leases.jobs[jobCodegraphBases], boot.Codegraph, nil, "", stats, nil)
 			}()
 			defer func() {
 				cancel()

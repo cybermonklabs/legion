@@ -45,13 +45,15 @@ func TestCodegraphSchedulerOpensItsOwnDatabasePool(t *testing.T) {
 		t.Fatal("scheduler opened the registry pool")
 	}
 
-	const total, delta = 5, 5
+	// The listener is the role's LISTEN on its due notification (codegraphsched.DueChannel), one
+	// connection of its own.
+	const total, delta, listener = 6, 5, 1
 	primary := int(database.Pool.pool.Stat().MaxConns())
 	leases := int(lease.Stat().MaxConns())
 	health := int(openTestPool(t, database.Pool.healthPool).Stat().MaxConns())
-	if got := primary + leases + health + healthRetirementAllowance; got != total {
-		t.Errorf("scheduler budgets %d connections (%d query, %d lease, %d health and %d retiring health), want %d",
-			got, primary, leases, health, healthRetirementAllowance, total)
+	if got := primary + leases + health + healthRetirementAllowance + listener; got != total {
+		t.Errorf("scheduler budgets %d connections (%d query, %d lease, %d health, %d retiring health and %d listener), want %d",
+			got, primary, leases, health, healthRetirementAllowance, listener, total)
 	}
 	defaults := DefaultPoolSizes(role)
 	if !reflect.DeepEqual(defaults, PoolSizes{CodegraphBases: &primary, Leases: &leases}) {
