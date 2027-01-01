@@ -14,100 +14,26 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
-// createEnrollmentBody is POST /v1/enrollments's body (the shared broker contract's
-// enrollment route). It names no approver: the policy picks a request's approver at request time,
-// never at enrollment. slot is optional and pod-only: omitted or "" is the runtime's one
-// enrollment, and a slot names one of several independent enrollments of the same pod
-// (enroll.Enrollment.Slot), chosen by the launcher whose proof authenticates the call.
-type createEnrollmentBody struct {
-	// What the session is: "session" (an agent session on a machine its person logged in, or a
-	// machine enrolling under the launcher credential its token exchange minted, which acts for
-	// that machine's fleet rather than for a person) or "pod".
-	Kind string `json:"kind"`
-	// The session's runtime: a pod's UID, or whatever names the session on its machine (the
-	// helper's host:pid:start time, a container's id). A launcher enrolls one live session per
-	// runtime id (and slot).
-	RuntimeID string `json:"runtime_id"`
-	// A pod only, optional: which of the pod's independent enrollments this is.
-	Slot string `json:"slot"`
-	// Optional: the operator the session runs for. The broker records the machine credential's own
-	// operator whatever is sent, and refuses any other login. Absent or null for a service's pod.
-	// A pod that a person's pod login (enroll.Service.PersonPodLogin) enrols records that person, sent or
-	// not.
-	Operator *string `json:"operator"`
-	// The RFC 7638 JWK thumbprint of the session's P-256 signing key.
-	Thumbprint string `json:"thumbprint"`
-	// Optional: the Envoy session the broker notifies when one of this session's pending requests
-	// expires.
-	SessionID *string `json:"session_id"`
-	// A pod only: its projected service-account token, which proves the runtime id is its UID.
-	PodToken *string `json:"pod_token"`
-	// Optional, a session or a pod acting for a person only (a person's pod,
-	// enroll.Service.PersonPodLogin): the Dispatch projects the session names, at most 16 project keys,
-	// each once, in any order. The broker takes the list only when Dispatch says the session's
-	// person may see every project on it, and releases a private project's secret only to a
-	// session whose list names that project. Absent or empty names none.
-	Projects []string `json:"projects"`
-	// A pod a launcher enrols only, optional: what the pod runs for, which every later process of
-	// it states again (the Legion daemon sends the role claim token, legion-<project>-<issue>-<role>,
-	// matching ^[a-z][a-z0-9-]{0,127}$, else 400 INVALID_CLAIM). A request the pod makes belongs to
-	// that claim, so the next pod of the claim reads and cancels it and takes the grants a dormant
-	// pod of it left (enroll.Service.ownerKey).
-	Claim string `json:"claim"`
-}
+// createEnrollmentBody is POST /v1/enrollments's body: wire.CreateEnrollmentBody itself.
+type createEnrollmentBody = wire.CreateEnrollmentBody
 
-// enrollmentResponse is POST /v1/enrollments's answer: 201 for a new enrollment, 200 when the same
-// key is already enrolled in that runtime and slot.
-type enrollmentResponse struct {
-	// The enrollment's id, which the session's Proof headers name.
-	EnrollmentID string `json:"enrollment_id"`
-	// When the enrollment's lease lapses unless the session renews it.
-	LeaseExpiresAt time.Time `json:"lease_expires_at"`
-	// The pod slot it holds; null for every enrollment without one.
-	Slot *string `json:"slot"`
-}
+// enrollmentResponse is POST /v1/enrollments's answer: wire.EnrollmentResponse itself, 201 for a
+// new enrollment, 200 when the same key is already enrolled in that runtime and slot.
+type enrollmentResponse = wire.EnrollmentResponse
 
-// leaseResponse is POST /v1/enrollments/{id}/renew's answer.
-type leaseResponse struct {
-	// When the renewed lease lapses.
-	LeaseExpiresAt time.Time `json:"lease_expires_at"`
-}
+// leaseResponse is POST /v1/enrollments/{id}/renew's answer: wire.LeaseResponse itself.
+type leaseResponse = wire.LeaseResponse
 
-// renewEnrollmentBody is POST /v1/enrollments/{id}/renew's optional body: no body at all is a
-// renewal carrying no token.
-type renewEnrollmentBody struct {
-	// A pod only: its current projected service-account token, which must name the pod UID and
-	// service account the enrollment was made for. Required once the enrollment has renewed with
-	// it (enroll.Service.Renew).
-	PodToken *string `json:"pod_token"`
-}
+// renewEnrollmentBody is POST /v1/enrollments/{id}/renew's optional body: wire.RenewEnrollmentBody
+// itself.
+type renewEnrollmentBody = wire.RenewEnrollmentBody
 
-// selfResponse is GET /v1/enrollments/self's answer: the calling session as the broker knows it.
-type selfResponse struct {
-	// The session's enrollment id.
-	EnrollmentID string `json:"enrollment_id"`
-	// The session's live grants, soonest to expire first.
-	Grants []requests.Grant `json:"grants"`
-	// The enrollment's pending requests, oldest first.
-	PendingRequests []requests.PendingRequestSummary `json:"pending_requests"`
-	// "session" or "pod".
-	Kind string `json:"kind"`
-	// When the session's lease lapses unless it is renewed.
-	LeaseExpiresAt time.Time `json:"lease_expires_at"`
-	// The person the session runs for, as its enrollment row recorded it. For a pod it is the
-	// person that a person's pod login (enroll.Service.PersonPodLogin) carried when it enrolled the pod,
-	// and null for any other pod. The row keeps that person after BROKER_POD_OPERATORS stops
-	// mapping the pod's account, while the pod then acts for no person
-	// (requests.Machine.requester).
-	Operator *string `json:"operator"`
-	// The pod slot it holds; null for every enrollment without one.
-	Slot *string `json:"slot"`
-	// The Dispatch projects the session named when it enrolled, sorted; empty for none.
-	Projects []string `json:"projects"`
-}
+// selfResponse is GET /v1/enrollments/self's answer: wire.SelfResult itself.
+type selfResponse = wire.SelfResult
 
 // createEnrollment authenticates by launcher proof now (payload carries "lid"), never a bearer
 // token; cred is the launcher credential's own identity, read by server.authenticate from the

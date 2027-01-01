@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -123,42 +124,13 @@ const (
 	ExtraProxy                = "proxy"
 )
 
-// AirlockRelease is how a command reaches the values the airlock holds back: the proxy it sends
-// their requests through, the roots that proxy's certificates chain to, the password every
-// connection to it opens with, and one entry per name held back. A release of secrets answers it
-// under "airlock" (POST /v1/grants/{id}/values), and the token exchange's placeholder answer under
-// ExtraProxy.
-type AirlockRelease struct {
-	// The URL the command points HTTPS_PROXY at (BROKER_AIRLOCK_PROXY_URL).
-	ProxyURL string `json:"proxy_url"`
-	// The PEM root certificates the command must trust to reach the proxy, one or more blocks
-	// one after another, all of which the trust bundle takes: the root the proxy's chain ends at,
-	// and each of BROKER_PROXY_RELEASE_ROOTS_FILE. The proxy signs a certificate for each host it
-	// carries a request to.
-	CACertificate string `json:"ca_certificate"`
-	// Use this password to authenticate to the proxy, independently of the
-	// placeholders the command presents to the service.
-	ProxyPassword string `json:"proxy_password"`
-	// Each name the airlock holds back, by the name the command knows it as.
-	Names map[string]AirlockName `json:"names"`
-}
+// AirlockRelease is wire.AirlockRelease: how a command reaches the values the airlock holds back.
+// A release of secrets answers it under "airlock" (POST /v1/grants/{id}/values), and the token
+// exchange's placeholder answer under ExtraProxy.
+type AirlockRelease = wire.AirlockRelease
 
-// AirlockName is one name the airlock holds back.
-type AirlockName struct {
-	// What the command's environment variable of that name holds: the released shape of the
-	// secret with a placeholder wherever its value would be.
-	Value string `json:"value"`
-	// Each slot of the secret and the placeholder standing for it, so a command that takes one
-	// value of the secret apart knows which placeholder is which.
-	Slots map[string]string `json:"slots"`
-	// The hosts the secret's airlock entry allows, which the command keeps off its NO_PROXY so
-	// their requests reach the proxy.
-	Hosts []string `json:"hosts"`
-	// The variables the name's kind declares, in the kind's order, which the client puts the
-	// name's placeholder in: [] for a kind that declares none. It is absent from a capability's
-	// name, which keeps its own variable alone, and from a broker from before the field.
-	Variables []string `json:"variables,omitzero"`
-}
+// AirlockName is wire.AirlockName: one name the airlock holds back.
+type AirlockName = wire.AirlockName
 
 const (
 	ProjectScopeNamed      = "named"
@@ -686,4 +658,46 @@ type IntrospectionBatchError struct {
 	Code string `json:"code"`
 	// Message is that refusal's message, which names no token.
 	Message string `json:"message"`
+}
+
+// TokenResponse is the token endpoint's answer to a grant (RFC 6749 section 5.1) or its refusal
+// (section 5.2), as the helper's device code poll reads it: the token's fields, the refusal's
+// fields, and every member of the answer in Extra.
+type TokenResponse struct {
+	// The access token the grant issued; "" in a refusal.
+	AccessToken string `json:"access_token"`
+	// The access token's type, such as "bearer".
+	TokenType string `json:"token_type"`
+	// The refresh token the grant issued; "" for none.
+	RefreshToken string `json:"refresh_token"`
+	// How many seconds the access token lasts from the answer; absent where the endpoint names
+	// none.
+	ExpiresIn json.Number `json:"expires_in"`
+	// A refusal's code, such as authorization_pending, slow_down, access_denied or
+	// expired_token; "" for a grant.
+	Error string `json:"error"`
+	// A refusal's sentence; "" for none.
+	ErrorDescription string `json:"error_description"`
+	// A page about the refusal; "" for none.
+	ErrorURI string `json:"error_uri"`
+	// Every member of the answer as encoding/json decodes it into an any, which a client keeps
+	// beside the token (oauth2.Token.WithExtra); nil for an answer of null.
+	Extra map[string]any `json:"-"`
+}
+
+// UnmarshalJSON reads r's fields and then the whole answer into Extra, and fails where either
+// read fails.
+func (r *TokenResponse) UnmarshalJSON(data []byte) error {
+	type fields TokenResponse
+	var read fields
+	if err := json.Unmarshal(data, &read); err != nil {
+		return err
+	}
+	extra := map[string]any{}
+	if err := json.Unmarshal(data, &extra); err != nil {
+		return err
+	}
+	read.Extra = extra
+	*r = TokenResponse(read)
+	return nil
 }
