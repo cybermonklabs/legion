@@ -53,13 +53,16 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   ready with every layer below it ready, bottom first; each layer counts one place, and no group
   boundary splits a unit. A stack is a GitHub stack, or a chain made by hand: pull requests in no
   GitHub stack, each based on the head branch of the one below, the lowest based on the default
-  branch or on a GitHub stack's layer. A plain pull request goes in while the group then holds at
-  most N, a unit of more layers while it then holds at most N plus half of N (12 at N = 8), and a
-  larger unit is a group of its own. The first unit that does not go in closes the group: no
-  lower-ranked unit takes the room it leaves. The bot reads each pull request's trunk and stack run
-  as the merge window does, so it takes a pull request whose trunk is the default branch; one whose
-  trunk is another branch, such as a chain on a branch no open pull request heads, is not the bot's
-  and has no row in the group record.
+  branch or on a GitHub stack's layer. A branch that two open pull requests are based on forks a
+  chain: no pull request above the fork is a layer of a chain made by hand, so a GitHub stack keeps
+  the layers GitHub shows. Until the stack of a layer is read, a pull request above it in no GitHub
+  stack has no known trunk and waits for that stack. A plain pull request goes in while the group
+  then holds at most N, a unit of more layers while it then holds at most N plus half of N
+  (12 at N = 8), and a larger unit is a group of its own. The first unit that does not go in closes
+  the group: no lower-ranked unit takes the room it leaves. The bot reads each pull request's trunk
+  and stack run as the merge window does, so it takes a pull request whose trunk is the default
+  branch; one whose trunk is another branch, such as a chain on a branch no open pull request
+  heads, is not the bot's and has no row in the group record.
 - `DISPATCH_MERGE_BOT_STACKS` is retired: every mode takes stacks, and right before land mode
   merges a chain made by hand it makes the chain a GitHub stack. Dispatch warns where it is set and
   starts, and `config check` and `migrate` accept any value of it.
