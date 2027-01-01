@@ -681,6 +681,60 @@ func TestADefiniteAskThroughAPlainDialGetsTheRefusalOfItsReplySubscription(t *te
 	}
 }
 
+// TestACreateDefinitelySendsNothingToAServerBefore210UnderAnyAPIPrefix sends a consumer create with the
+// action "create" through CreateDefinitely, as the log reader repeats its create, to a server that
+// reports 2.9.25: under $JS.API., under a domain's prefix, under the prefix of a domain named API, and
+// under an import's prefix with no API token, where only the subject names the consumer. Such a server
+// reads no action, so a second copy could update the consumer. CreateDefinitely must give no definite
+// answer and send nothing. An ordinary message with the same fields in its body still goes through
+// AskDefinitely. It catches a check that reads the create from the subject or the body, which holds under
+// no prefix it does not know, and one that stops an ordinary message.
+func TestACreateDefinitelySendsNothingToAServerBefore210UnderAnyAPIPrefix(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.StartAnnouncing(t, "2.9.25")
+	const stream, name = "ACTION_READ", "created-once"
+	named, err := consumerActionBody(stream, &nats.ConsumerConfig{Durable: name, AckPolicy: nats.AckExplicitPolicy}, "create")
+	if err != nil {
+		t.Fatalf("encode the create of %s: %v", name, err)
+	}
+	unnamed := []byte(`{"stream_name":"` + stream + `","action":"create","config":{"ack_policy":"none"}}`)
+	ask := func(t *testing.T, msg *nats.Msg, send func(context.Context, *nats.Conn, *nats.Msg) (*nats.Msg, error)) (uint64, error) {
+		t.Helper()
+		var sent atomic.Uint64
+		_, err := DefiniteOn(testnats.Context(t), DialWith(uri), func(ctx context.Context, nc *nats.Conn) (*nats.Msg, error) {
+			reply, err := send(ctx, nc, msg)
+			sent.Store(nc.Stats().OutMsgs)
+			return reply, err
+		})
+		return sent.Load(), err
+	}
+	for _, row := range []struct {
+		subject string
+		data    []byte
+	}{
+		{"$JS.API.CONSUMER.CREATE." + stream + "." + name, named},
+		{"$JS.hub.API.CONSUMER.DURABLE.CREATE." + stream + "." + name, named},
+		{"$JS.API.API.CONSUMER.CREATE." + stream + "." + name, named},
+		{"tenant.jetstream.CONSUMER.CREATE." + stream + ".reader", unnamed},
+	} {
+		t.Run(row.subject, func(t *testing.T) {
+			t.Parallel()
+			sent, err := ask(t, &nats.Msg{Subject: row.subject, Data: row.data}, CreateDefinitely)
+			if !errors.Is(err, ErrNoDefiniteAnswer) || !errors.Is(err, errCreateActionUnread) || sent != 0 {
+				t.Fatalf("the create on %s to a server that reports 2.9.25 = %v after %d messages; want no definite answer, as a server before 2.10 reads no action, and no message sent", row.subject, err, sent)
+			}
+		})
+	}
+	t.Run("an ordinary message with a create's fields", func(t *testing.T) {
+		t.Parallel()
+		body := []byte(`{"action":"create","config":{"name":"build"}}`)
+		sent, err := ask(t, &nats.Msg{Subject: "notifications.build", Data: body}, AskDefinitely)
+		if errors.Is(err, errCreateActionUnread) || sent == 0 {
+			t.Fatalf("the ordinary message %s to a server that reports 2.9.25 = %v after %d messages, want it sent", body, err, sent)
+		}
+	})
+}
+
 // TestAnAskThatNatsGoRefusesBeforeItsSendGivesNoDefiniteAnswer asks through AskDefinitely with an empty
 // subject, which nats.go refuses before it sends anything, with nats.ErrBadSubject. That error says
 // nothing of an answer, and endedUnanswered does not list it, so only the ask's own rule that an error

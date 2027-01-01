@@ -3,10 +3,13 @@
 package logread
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"io"
 	"net"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -716,4 +719,92 @@ func TestLiveAReadGetsItsAnswerOnAConnectionOfItsOwnWhileTheReadersConnectionLoc
 	if !ended || got.err != nil || got.info.LogID != "log-identity" {
 		t.Fatalf("the read under a deadline of 2s with the connection lock held ended %v within 3s, with %+v, %v; want the log's state", ended, got.info, got.err)
 	}
+}
+
+// TestLiveACreateGoesNoSecondTimeToAServerThatReadsNoAction loses the answer to the create of a
+// reader's consumer on the reader's connection, under the reader's own API prefix, where the connection
+// of the create's repeat reports a server of 2.9.25. Such a server reads no action, so a second copy of
+// the create could update the consumer. Open must send no create on a connection of its own, and fail
+// with the create's loss. It catches a reader whose repeat of its create goes through a check that reads
+// the create only from a subject under $JS.API., and it requires that each connection of the reader's own
+// opened and reported 2.9.25, so a repeat whose dial failed does not pass it.
+func TestLiveACreateGoesNoSecondTimeToAServerThatReadsNoAction(t *testing.T) {
+	t.Parallel()
+	rig, dialOld := newRepeatRig(t, nats.SetCustomDialer(oldServerDialer{}))
+	rig.publish(t, 1)
+	var lost, again atomic.Int32
+	var versions struct {
+		sync.Mutex
+		seen []string
+	}
+	dial := func(ctx context.Context, settings nats.Option) (*nats.Conn, error) {
+		nc, err := dialOld(ctx, settings)
+		if err == nil {
+			versions.Lock()
+			versions.seen = append(versions.seen, nc.ConnectedServerVersion())
+			versions.Unlock()
+		}
+		return nc, err
+	}
+	conn := rig.conn
+	rig.takeRequests(t, func(target string, req *nats.Msg) bool {
+		switch {
+		case !strings.HasPrefix(target, apiCreate):
+			return false
+		case fromAgain(req):
+			again.Add(1)
+			return false
+		default:
+			lost.Add(1)
+			answerNobody(conn, target, req)
+			return true
+		}
+	})
+	r, err := Open(testwait.Context(t), rig.js, "LOG", 1, WithDial(dial))
+	if err == nil {
+		t.Cleanup(func() { _ = r.Close() })
+		t.Fatal("Open after a lost create, whose repeat would go to a server that reads no action, gave a reader, want the create's loss")
+	}
+	if again.Load() != 0 || lost.Load() != 1 {
+		t.Fatalf("the create went out %d times on a connection of its own and %d times on the reader's, want none and once: Open ended %v", again.Load(), lost.Load(), err)
+	}
+	versions.Lock()
+	defer versions.Unlock()
+	if len(versions.seen) == 0 || slices.ContainsFunc(versions.seen, func(version string) bool { return version != "2.9.25" }) {
+		t.Fatalf("the connections of the reader's own reported the server versions %q, want at least one and each 2.9.25, so the test reached a check of the server's version: Open ended %v", versions.seen, err)
+	}
+}
+
+type oldServerDialer struct{}
+
+func (oldServerDialer) Dial(network, address string) (net.Conn, error) {
+	conn, err := net.Dial(network, address)
+	if err != nil {
+		return nil, err
+	}
+	return &oldServerConn{Conn: conn, reader: bufio.NewReader(conn)}, nil
+}
+
+type oldServerConn struct {
+	net.Conn
+	reader  *bufio.Reader
+	pending []byte
+}
+
+var serverVersion = regexp.MustCompile(`"version":"[^"]*"`)
+
+func (c *oldServerConn) Read(p []byte) (int, error) {
+	if len(c.pending) == 0 {
+		line, err := c.reader.ReadBytes('\n')
+		if len(line) == 0 {
+			return 0, err
+		}
+		if bytes.HasPrefix(line, []byte("INFO ")) {
+			line = serverVersion.ReplaceAll(line, []byte(`"version":"2.9.25"`))
+		}
+		c.pending = line
+	}
+	n := copy(p, c.pending)
+	c.pending = c.pending[n:]
+	return n, nil
 }
