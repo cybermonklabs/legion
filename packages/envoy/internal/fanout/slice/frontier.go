@@ -1,6 +1,7 @@
 package slice
 
 import (
+	"cmp"
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/fanout/copywrite"
@@ -46,6 +47,14 @@ func (f *frontier) add(seq uint64, at int64, open int) *logWork {
 	f.logs = append(f.logs, w)
 	f.advance()
 	return w
+}
+
+func (f *frontier) at(seq uint64) *logWork {
+	at, stands := slices.BinarySearchFunc(f.logs, seq, func(w *logWork, seq uint64) int { return cmp.Compare(w.seq, seq) })
+	if !stands {
+		return nil
+	}
+	return f.logs[at]
 }
 
 func (f *frontier) complete(w *logWork) {

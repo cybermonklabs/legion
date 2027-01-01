@@ -41,3 +41,22 @@ func (s *State) chainEnd(id string, at int64) (end string, judge *ListEntry, how
 	}
 	return id, own, reached
 }
+
+// EndOf is the session at the end of id's chain by the newest entries that newest gives, nil for a name without
+// one. It follows the chain as End does, and ends with the first error of newest.
+func EndOf(id string, newest func(id string) (*ListEntry, error)) (end string, err error) {
+	s := &State{sessions: map[string]*session{}}
+	for next := id; s.sessions[next] == nil; {
+		e, err := newest(next)
+		if err != nil {
+			return "", err
+		}
+		s.sessions[next] = &session{current: e}
+		if e == nil || e.Kind != EntryHandover {
+			break
+		}
+		next = e.Successor
+	}
+	end, _ = s.End(id, 0)
+	return end, nil
+}
