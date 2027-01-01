@@ -1,8 +1,8 @@
+//go:build testhooks
+
 package store
 
 import "strings"
-
-const documentRoomState = "doc_room_state"
 
 const documentRoomStateHeader = `-- A row of doc_room_state stores its document's project, its owner and the people it is meant for.
 --
@@ -33,7 +33,7 @@ $$;
 
 // RowSecurityDocumentRoomsSQL renders the keys of doc_room_state and the function that passes a document's keys on to it.
 func RowSecurityDocumentRoomsSQL() (string, error) {
-	classes := contentOnlyRegistry(beforeAgreements(contentInstalledRegistry))
+	classes := contentOnlyRegistry(beforeAgreements(contentInstalledRegistry()))
 	stamp, err := classes.stampSQL(documentRoomState)
 	if err != nil {
 		return "", err

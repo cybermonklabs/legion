@@ -783,7 +783,7 @@ func TestAReadingIsAChildNodeOfTheDecisionItReads(t *testing.T) {
 		return stored
 	}
 	agreedBefore := agreed()
-	apitest.ExpectRefusal(t, "a Keep of the sum d1 had before its words changed", apitest.DispatchRequest(t, handler, http.MethodPost,
+	apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodPost,
 		"/api/v1/artifacts/"+choices.Id+"/blocks/d1/keep", map[string]any{"text_sha256": first.sum}, "alice"),
 		http.StatusConflict, "DECISION_CHANGED")
 	if after := agreed(); agreedBefore == "none" || after != agreedBefore {
