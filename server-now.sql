@@ -1,0 +1,1 @@
+select 'SERVER NOW', string_agg(name || ' ' || setting, ', ' order by name) from pg_settings where name in ('io_method', 'io_workers', 'effective_io_concurrency', 'maintenance_io_concurrency', 'io_combine_limit', 'max_parallel_workers', 'max_worker_processes', 'max_parallel_workers_per_gather', 'jit', 'work_mem', 'random_page_cost');
