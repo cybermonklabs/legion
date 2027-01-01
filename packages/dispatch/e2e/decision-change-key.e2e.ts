@@ -49,9 +49,7 @@ test("Cancel in a decision's Your change box pressed by key gives the focus back
       const change = card.getByRole("button", { exact: true, name: "Change" });
       await change.press("Enter");
       const field = card.getByLabel(CONTROL_LABELS.your_change);
-      await expect(field, `${view}: Change opens its box`).toBeVisible();
-      await page.keyboard.press("Tab");
-      await expect(field, `${view}: Tab from Change reaches its box`).toBeFocused();
+      await expect(field, `${view}: Change puts the caret in its box`).toBeFocused();
       await card.getByRole("button", { exact: true, name: CONTROL_LABELS.cancel }).press("Enter");
       await expect(field, `${view}: Cancel closes the box`).toHaveCount(0);
       await afterPress(page);

@@ -21,7 +21,7 @@ import {
 import { countOf, itemOf, waitingOf } from "./dashboard-support";
 import { holdFirstRequest } from "./editor";
 import { control, controlRow } from "./filters";
-import { inboxList, inboxPane, inboxRow, selectRow } from "./inbox-pane";
+import { inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import {
   asSession,
   COMPACT_VIEWPORT_WIDTH,
@@ -248,8 +248,7 @@ export async function recordThreadRead(page: Page): Promise<ReadScene> {
   await withDetailsShut(page.context(), "alice");
   const held = await holdThreadRead(page);
   await page.goto(`/issues/${issue}/threads?section=waiting`);
-  const row = inboxList(page).locator(`[data-inbox-row="${replyRowId(root)}"]`);
-  await row.locator('time[data-list-part="age"]').first().click();
+  const row = inboxRow(page, replyRowId(root));
   await expect(row).toHaveAttribute("data-inbox-selected", "true");
   const route = await held();
   return {

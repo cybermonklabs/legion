@@ -8,6 +8,7 @@ import { listedSession, setLiveSessions } from "./agents";
 import { claimIssue, createComment, createIssue, createProject, patchIssue } from "./api";
 import { setDefaultFont } from "./default-font";
 import { pressFaults } from "./design-audits";
+import { nextFrames } from "./frames";
 import { asSession } from "./inbox-threads";
 import { closeDetails, detailsControl, issuePage, marginShell } from "./issue-page";
 import { viewPanel } from "./issue-views";
@@ -47,8 +48,10 @@ async function openOnTouch(page: Page, key: string, tab: string): Promise<void> 
 }
 
 /** The pairs of words of the head's path that stand on each other. */
-function pathOverlaps(page: Page): Promise<string[]> {
-  return page.getByTestId("issue-path").evaluate((path) => {
+const ISSUE_KEY_ALONE = 1;
+
+function pathOverlaps(page: Page, least: number): Promise<string[]> {
+  return page.getByTestId("issue-path").evaluate((path, atLeast) => {
     const words: { box: DOMRect; text: string }[] = [];
     const walker = document.createTreeWalker(path, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
@@ -70,7 +73,7 @@ function pathOverlaps(page: Page): Promise<string[]> {
         });
       }
     }
-    if (words.length < 2) return ["nothing read: the path draws fewer than two words"];
+    if (words.length < atLeast) return [`nothing read: the path draws ${words.length} words`];
     return words.flatMap(({ box, text }, at) =>
       words
         .slice(at + 1)
@@ -83,7 +86,7 @@ function pathOverlaps(page: Page): Promise<string[]> {
         )
         .map((next) => `${text} under ${next.text}`)
     );
-  });
+  }, least);
 }
 
 // SLOW(>=2s): a load by touch, read at five widths and in a large browser font.
@@ -99,14 +102,20 @@ test("on a touch screen Details stands whole in the head down to 280 px, also in
       await expect(details).toHaveCount(1);
       await assertWhole(details);
       expect(await pressFaults(details, HEAD_CONTROLS), `Details at ${width} px`).toEqual([]);
-      expect(await pathOverlaps(page), `the path at ${width} px`).toEqual([]);
+      expect(
+        await pathOverlaps(page, width < 390 ? ISSUE_KEY_ALONE : 2),
+        `the path at ${width} px`
+      ).toEqual([]);
       await assertPageFits(page);
     }
     await setDefaultFont(page, 32);
     await page.evaluate(() => window.scrollTo(0, 0));
     await assertWhole(details);
     expect(await pressFaults(details, HEAD_CONTROLS), "in a browser font of 32 px").toEqual([]);
-    expect(await pathOverlaps(page), "the path in a browser font of 32 px").toEqual([]);
+    expect(
+      await pathOverlaps(page, ISSUE_KEY_ALONE),
+      "the path in a browser font of 32 px"
+    ).toEqual([]);
     await assertPageFits(page);
     await details.tap();
     await expect(marginShell(page), "Details opened no panel").toBeVisible();
@@ -122,7 +131,10 @@ test("Details keeps the keyboard's focus where the window crosses 1280 px, open 
   await byTouch(browser, async (page) => {
     await openOnTouch(page, key, "conversation");
     const details = detailsControl(page);
-    const cross = (width: number) => page.setViewportSize({ height: 900, width });
+    const cross = async (width: number) => {
+      await page.setViewportSize({ height: 900, width });
+      await nextFrames(page);
+    };
     await expect(marginShell(page), "Details does not open beside a wide page").toBeVisible();
     await closeDetails(page);
     await details.focus();

@@ -1,6 +1,7 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { Button } from "@legion/design/ui";
-import { type FormEvent, type MouseEvent, type ReactNode, type Ref, useState } from "react";
+import { type FormEvent, type MouseEvent, type ReactNode, type Ref, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { Link } from "react-router-dom";
 import type { Actor, DisplayTree } from "../../api/types";
 import { armHeldClick, refusedFor } from "../../components/held-press";
@@ -471,12 +472,17 @@ function DecisionActs({
     setChanging(false);
   };
   const { cancel, formLeft, opener } = useChangeCancel(close);
+  const acts = useRef<HTMLDivElement>(null);
+  const openBox = () => {
+    flushSync(() => setChanging(true));
+    acts.current?.querySelector<HTMLElement>("form textarea")?.focus();
+  };
   const refused = (body: string) => {
     field.write(fieldAfterChangeError(field.now(), body));
     setChanging(true);
   };
   return (
-    <div className="space-y-2">
+    <div className="space-y-2" ref={acts}>
       <div className="flex gap-2">
         {keep === undefined ? null : (
           <CardButton
@@ -497,7 +503,7 @@ function DecisionActs({
             expanded={changing}
             look="secondary-compact"
             marks={marks}
-            onClick={() => (changing ? close() : setChanging(true))}
+            onClick={() => (changing ? close() : openBox())}
             palette={palette}
             ref={opener}
           >

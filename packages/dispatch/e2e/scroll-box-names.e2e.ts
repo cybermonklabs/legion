@@ -4,7 +4,7 @@ import { expectTimeout } from "./expect-timeout";
 import { wideNoteTable } from "./issue-page-g";
 import { historyPanel, openWholeHistory } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
-import { expandedComment } from "./reference-surfaces";
+import { conversationTurn } from "./reference-surfaces";
 import { issueFileVideoRoute, scannedRoutes, waitForRouteDrawn } from "./review-routes";
 import { seedReviewRoutes } from "./review-seed";
 import {
@@ -18,6 +18,12 @@ import {
 import { expect, type Page, test } from "./test";
 import { comment } from "./tree-arrivals";
 import { withAlice } from "./users";
+
+async function expandThread(page: Page, id: string): Promise<void> {
+  await conversationTurn(page, "comment", id)
+    .getByRole("button", { name: "Expand thread" })
+    .click();
+}
 
 const SWEEP_SIZES = [
   { height: 800, width: 1280 },
@@ -83,7 +89,7 @@ test("on the pages of an issue's own words, every box that scrolls, found by com
       for (const shown of conversationPages(issue.key, placed)) {
         const where = `${shown.name} at ${size.width}`;
         await page.goto(shown.address);
-        if (shown.expands) await expandedComment(page, placed);
+        if (shown.expands) await expandThread(page, placed);
         await expectRunsPast(
           page.locator(shown.words).locator("pre"),
           `${where}: the code block in the comment's words`,
@@ -250,7 +256,7 @@ test("a wide table holding a link, a wide code block and a wide Mermaid preview,
 
     for (const shown of conversationPages(issue.key, placed)) {
       await page.goto(shown.address);
-      if (shown.expands) await expandedComment(page, placed);
+      if (shown.expands) await expandThread(page, placed);
       const words = page.locator(shown.words);
       await expectRunsPast(
         words.locator("table").filter({ has: page.locator(`a[href="${LINK}"]`) }),

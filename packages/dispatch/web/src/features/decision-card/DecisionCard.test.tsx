@@ -335,6 +335,24 @@ test("Keep and Change call the acts the caller hands", async () => {
   }
 });
 
+test("Change puts the caret in its box, by press and by key, and the card takes no focus as it is drawn", async () => {
+  const user = userEvent.setup();
+  const { card, view } = drawCard(WHOLE, { change: CHANGE, keep: KEEP });
+  try {
+    expect(document.body).toHaveFocus();
+    const change = within(card).getByRole("button", { name: DECISION_ACT_WORDS.change });
+    for (const open of [() => user.click(change), () => user.keyboard("{Enter}")]) {
+      await open();
+      const form = within(card).getByRole("form");
+      expect(within(form).getByLabelText(DECISION_ACT_WORDS.your_change)).toHaveFocus();
+      await user.click(within(form).getByRole("button", { name: DECISION_ACT_WORDS.cancel }));
+      expect(change).toHaveFocus();
+    }
+  } finally {
+    view.unmount();
+  }
+});
+
 test("Cancel gives the focus back to Change, with words in the box or none", async () => {
   const user = userEvent.setup();
   const { card, view } = drawCard(WHOLE, { change: CHANGE, keep: KEEP });
