@@ -26,8 +26,7 @@ import (
 var errSettleJoined = errors.New("docs: an issue's documents settle outside every transaction")
 
 const (
-	liveDocuments      = `from artifacts a where a.kind = 'doc' and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null)`
-	liveIssueDocuments = liveDocuments + ` and a.issue_key = $1`
+	liveIssueDocuments = `from artifacts a where a.issue_key = $1 and a.kind = 'doc' and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null)`
 	notRetired         = ` and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)`
 	owesSettlement     = `exists (select from doc_settlements_pending p where p.artifact_id = a.id)`
 	namedOrOwing       = ` and (a.id = any($2::uuid[]) or ` + owesSettlement + `)`

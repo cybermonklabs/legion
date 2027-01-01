@@ -36,13 +36,15 @@ func (a Aging) statement() (statement string, args []any, ok bool) {
 	if a.Kind != "token" && a.Kind != "read_claim" && (a.AgeMS == nil || *a.AgeMS < 0) {
 		return "", nil, false
 	}
-	if visible := a.Kind == "visibility"; visible || a.Kind == "denial" && a.GitHubUserID == "" {
-		return `update github_repository_visibility set validated_at = now() - ($2::double precision / 1000) * interval '1 second'
-				where repository = $1 and ($3 or visibility = '')`,
-			[]any{a.Repository, *a.AgeMS, visible}, a.Repository != ""
-	}
 	switch a.Kind {
+	case "visibility":
+		return `update github_repository_visibility set validated_at = now() - ($2::double precision / 1000) * interval '1 second' where repository = $1`,
+			[]any{a.Repository, *a.AgeMS}, a.Repository != ""
 	case "proof", "denial":
+		if a.GitHubUserID == "" && a.Kind == "denial" {
+			return `update github_repository_visibility set validated_at = now() - ($2::double precision / 1000) * interval '1 second' where repository = $1 and visibility = ''`,
+				[]any{a.Repository, *a.AgeMS}, a.Repository != ""
+		}
 		return `update github_reader_proofs set validated_at = now() - ($3::double precision / 1000) * interval '1 second'
 				where repository = $1 and github_user_id = $2 and granted = $4`,
 			[]any{a.Repository, id, *a.AgeMS, a.Kind == "proof"}, a.Repository != "" && idErr == nil && id > 0

@@ -105,5 +105,6 @@ go_library(
         "//packages/envoy/internal/dispatch/usecases/asking",
         "//packages/envoy/poolguard",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
     ],
 )
