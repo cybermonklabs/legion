@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { type RefObject, useState } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { holdStreams } from "../../../__tests__/held-streams";
-import { api } from "../../../api/client";
+import { ApiError, api } from "../../../api/client";
 import { whoAmIQuery } from "../../../api/queries";
 import { forgetOpenAsk, openGoingRun, openRunAsked } from "../open-ask";
 import { keepAtSide, resetPanel } from "../panel/panel-store";
@@ -49,12 +49,14 @@ function showPage({
   corner,
   draws,
   earlier = [],
+  gone = [],
   run,
 }: {
   readonly barOpen?: boolean;
   readonly corner?: RefObject<HTMLElement | null>;
   readonly draws?: string;
   readonly earlier?: readonly ChangeRun[];
+  readonly gone?: readonly string[];
   readonly run: ChangeRun;
 }): Page {
   const sent: { method: string; path: string; body: unknown }[] = [];
@@ -64,6 +66,11 @@ function showPage({
     spyOn(api, "get").mockImplementation(((pattern: string, params?: { readonly id?: string }) => {
       if (pattern !== RUN_ROUTE) return Promise.reject(new Error(`nothing answers ${pattern}`));
       reads.push(pattern);
+      if (gone.includes(params?.id ?? "")) {
+        return Promise.reject(
+          new ApiError(404, { code: "GOING_RUN_NOT_FOUND", error: "no such run" })
+        );
+      }
       const other = earlier.find((one) => one.id === params?.id);
       return Promise.resolve(structuredClone(other ?? current));
     }) as unknown as typeof api.get),
@@ -231,6 +238,16 @@ test("with more than one conversation, the chip names the most urgent and counts
   expect(openRunAsked("bar")).toBe("run-2");
 });
 
+test("a kept conversation that the server no longer has is dropped by the chip's read, as by the bar's", async () => {
+  open = showPage({
+    earlier: [changeRun({ id: "run-2", state: "done", words: "who owns DEMO-12" })],
+    gone: ["run-2"],
+    run: changeRun({ words: "set DEMO-15 to P1" }),
+  });
+  await chip();
+  await waitFor(() => expect(keptRuns().map((one) => one.id)).toEqual(["run-1"]));
+});
+
 test("the chip ranks Failed over Working, Working over Done, and Done over Stopped", async () => {
   for (const [states, word] of [
     [["working", "failed"], "Failed"],
@@ -394,6 +411,30 @@ test("the page bar counts only the changes the person kept ticked", async () => 
   expect(screen.getByTestId("going-page-bar-drawn")).toHaveTextContent(
     "The one change is drawn on the page"
   );
+});
+
+test("the page bar says how much an Undo made elsewhere took back, as the card does", async () => {
+  const rows = [planRow(0), planRow(1)];
+  const plan = changePlan(rows);
+  open = showPage({ draws: "DEMO-15", run: changeRun({ plan }) });
+  await waitFor(() => screen.getByTestId("going-page-bar"));
+  await open.end(
+    changeRun({
+      plan: changePlan(
+        rows.map((row) => ({ ...row, state: "done" as const })),
+        { state: "done" }
+      ),
+      reversals: [
+        { fields: [{ field: "priority", message: "", ok: true }], plan: plan.plan, row: 0 },
+      ],
+      state: "done",
+      undoable: true,
+    })
+  );
+  await waitFor(() =>
+    expect(screen.getByTestId("going-page-bar")).toHaveTextContent("Undone 1 of 2 changes")
+  );
+  expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
 });
 
 test("a run whose plan the server has not made yet still shows its chip", async () => {

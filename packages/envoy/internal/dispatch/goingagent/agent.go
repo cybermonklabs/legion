@@ -151,7 +151,9 @@ func (a *Agent) lastClaimTime() time.Duration {
 // Run says hello, keeps one renewal waiting, and works on the runs the server gives it until ctx
 // ends or the agent gives up on its own goroutines: runs the server stopped that still work
 // stuckGrace after their context ended. An agent that gave up returns at once, without waiting
-// for the goroutines that ignored their context; Stuck then says so.
+// for the goroutines that ignored their context; Stuck then says so. A claim the server answered
+// with no run starts the next no sooner than claimPause after it was asked, and a failed claim
+// waits claimPause after its answer.
 func (a *Agent) Run(ctx context.Context) error {
 	if a.Instance == "" {
 		a.Instance = uuid.NewString()
@@ -184,13 +186,17 @@ func (a *Agent) Run(ctx context.Context) error {
 			}
 			continue
 		}
+		asked := time.Now()
 		claim, err := a.claim(ctx)
 		if err != nil || claim.Run == nil {
 			<-gate
+			pause := claimPause
 			if err != nil && ctx.Err() == nil {
 				a.log().Warn("dispatch: claim a command-bar run", "error", err)
+			} else {
+				pause -= time.Since(asked)
 			}
-			if pauseFor(ctx, claimPause) != nil {
+			if pauseFor(ctx, pause) != nil {
 				break
 			}
 			continue
