@@ -2193,7 +2193,7 @@ sign-in's trade mints a machine login of its own on that box, carrying her rathe
 and a session enrolled under it reads her secrets and the shared agent-tier ones and nobody else's.
 It is bound to the box key the command makes there, so her sign-in on one machine is not her
 sign-in on another. Revoking that sign-in (`POST /v1/person-signins/{id}/revoke`, which Dispatch
-relays from her page, and which [the operator](#end-a-persons-sign-in-while-dispatch-is-away) can
+relays from her page, and which [the broker's operator](#end-a-persons-access-while-dispatch-is-away) can
 send) ends the access tokens it minted and the machine login with them, so every session it
 enrolled ends at once; the fleet's own machine login, and her sign-ins on other machines, are
 untouched.
@@ -2369,21 +2369,53 @@ with removing `agent-secrets/machine/google-exchange-audience` from each user's 
 (`$XDG_STATE_HOME`, else `~/.local/state`) on each machine whose `agent-secrets` has used its own
 identity.
 
-### End a person's sign-in while Dispatch is away
+### End a person's access while Dispatch is away
 
-The operator's entry of `BROKER_NATS_SERVICES` may list a person's sign-ins and end one, as Dispatch does for the person.
+The operator's entry of `BROKER_NATS_SERVICES` may list and end a person's sign-ins and machine logins, as Dispatch does for the person.
 It presents its platform token for the audience of `BROKER_NATS_K8S_AUDIENCE` or `BROKER_NATS_GOOGLE_AUDIENCE`, which may live an hour at most.
-For a Kubernetes account, make the token, list the sign-ins, and end one by its `signin_id`:
+For a Kubernetes account, make the token first:
 
 ```sh
 TOKEN=$(kubectl create token example-operator --namespace example-ns --audience example-nats --duration 10m)
-printf 'Authorization: Bearer %s' "$TOKEN" | curl -s -H @- "$AGENT_SECRETS_URL/v1/person-signins?person=ada@example.com"
-printf 'Authorization: Bearer %s' "$TOKEN" | curl -s -X POST -H @- -d '{"person":"ada@example.com"}' "$AGENT_SECRETS_URL/v1/person-signins/<signin_id>/revoke"
 ```
 
-The answers and what ends are the same as when the person clicks **Revoke** on Dispatch's **Settings** page.
-The audit record names `operator:<account>` as the one who ended the sign-in, and not the person.
-The command does not keep the person out: they can sign in again at once with `agent-secrets login`, also while Dispatch is away, unless the last answer that the broker keeps from Dispatch about them says that they are held, or is too old to use.
+1. Block the person's sign-in with Google: suspend their account in your Google Workspace.
+   Otherwise they can sign in again at once with `agent-secrets login`, also while Dispatch is away.
+   A Google token from before the block still signs them in until it expires, which is an hour at most, so do step 2 again after an hour.
+2. End their sign-ins with Google.
+   List them, and end each one by its `signin_id`:
+
+   ```sh
+   printf 'Authorization: Bearer %s' "$TOKEN" | curl -s -H @- "$AGENT_SECRETS_URL/v1/person-signins?person=ada@example.com"
+   printf 'Authorization: Bearer %s' "$TOKEN" | curl -s -X POST -H @- -d '{"person":"ada@example.com"}' "$AGENT_SECRETS_URL/v1/person-signins/<signin_id>/revoke"
+   ```
+
+3. Delete their pods, since a pod logs in again with its own token.
+   Then list their machine logins, and end each one by its `credential_id`:
+
+   ```sh
+   printf 'Authorization: Bearer %s' "$TOKEN" | curl -s -H @- "$AGENT_SECRETS_URL/v1/launcher-credentials?approver=ada@example.com"
+   printf 'Authorization: Bearer %s' "$TOKEN" | curl -s -X POST -H @- -d '{"approver":"ada@example.com"}' "$AGENT_SECRETS_URL/v1/launcher-credentials/<credential_id>/revoke-by-approver"
+   ```
+
+   The operator gets the logins of the person's own machines and pods alone.
+   The id of a service's login, or of another person's, is `404 NOT_FOUND` to it.
+4. End their browser sessions on the broker's approval page with [`end-sessions`](#ending-a-persons-sessions), which does not need Dispatch.
+   Until then they can approve requests for secrets there, for up to 24 hours after they signed in.
+
+What ends with a sign-in or a machine login is the same as when the person clicks **Revoke** in Dispatch.
+The audit record names `operator:<account>` as the one who ended it, and not the person.
+Give the operator another account than Dispatch: one Google account for both, with one audience in `BROKER_GOOGLE_OIDC_AUDIENCE` and `BROKER_NATS_GOOGLE_AUDIENCE`, would record what a person ends in Dispatch as the operator's.
+The refusal of an operator whose own pod or account was ended carries its name, `service_ended`, in the field `error`; each other refusal of these routes carries its name in `code`.
+
+If you cannot block the person's sign-in with Google, only the last answer that the broker keeps from Dispatch about them can stop a new sign-in: one that says that they are held, or one that is too old to use.
+With `BROKER_HOLD_REQUIRES_DEADLINE=true`, a missing answer and one without a deadline stop it too.
+
+These steps leave open:
+
+- a pod, a machine or a workflow run that trades its own identity under an entry that names the person, such as one of `BROKER_EXCHANGE_ACCOUNTS`, `BROKER_VM_EXCHANGE_ACCOUNTS` or `BROKER_EXCHANGE_WORKFLOWS`: stop it, or take the entry out;
+- the person's browser sessions and personal agent tokens in Dispatch, which count again when Dispatch is back: end them there;
+- each secret value that a session of theirs has already read: change the secret.
 
 ## Bind the actor pilot
 
@@ -5956,8 +5988,8 @@ A restore by itself ends each machine login by code that has refreshed since the
 
 What was revoked after the backup counts again, so after a restore end it again ([Revoke a session or a grant](/legion/broker/guides/revoke-a-session/)):
 
-- a machine login, and with it the launcher credential, on Dispatch's machine-login page: a person's own only by that person, and a service's by any full member;
-- a person's sign-in on a machine, by that person under **Sign-ins** on Dispatch's **Settings** page, or [by the operator](#end-a-persons-sign-in-while-dispatch-is-away);
+- a machine login, and with it the launcher credential, on Dispatch's machine-login page: a person's own by that person, or [by the broker's operator](#end-a-persons-access-while-dispatch-is-away), and a service's by any full member;
+- a person's sign-in on a machine, by that person under **Sign-ins** on Dispatch's **Settings** page, or [by the broker's operator](#end-a-persons-access-while-dispatch-is-away);
 - a person's sign-in to the approval page, by an operator with `envoy-broker end-sessions <login>`.
 
 The command prints one line with a number for each kind of row, once all of it is stored.

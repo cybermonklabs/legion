@@ -29,8 +29,10 @@ import (
 )
 
 var operatorRefusalsDispatchNeverGets = map[string][]string{
-	"GET /v1/person-signins":              {"403 service_ended", "503 DATABASE_UNAVAILABLE"},
-	"POST /v1/person-signins/{id}/revoke": {"403 service_ended", "503 DATABASE_UNAVAILABLE"},
+	"GET /v1/person-signins":                                {"403 service_ended", "503 DATABASE_UNAVAILABLE"},
+	"POST /v1/person-signins/{id}/revoke":                   {"403 service_ended", "503 DATABASE_UNAVAILABLE"},
+	"GET /v1/launcher-credentials":                          {"403 service_ended", "503 DATABASE_UNAVAILABLE"},
+	"POST /v1/launcher-credentials/{id}/revoke-by-approver": {"403 service_ended", "503 DATABASE_UNAVAILABLE"},
 }
 
 func (r brokerReference) leaveOutWhatDispatchNeverGets(t *testing.T) {
