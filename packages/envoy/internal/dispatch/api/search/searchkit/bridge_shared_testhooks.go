@@ -131,6 +131,8 @@ func SearchEngineConditionsForTest(v *searchEngine) string { return v.conditions
 
 func SearchEngineRankedForTest(v *searchEngine) string { return v.ranked }
 
+func SearchEngineLeftOutForTest(v *searchEngine) int { return v.leftOut }
+
 var SearchFusedSQLForTest = searchFusedSQL
 
 const SearchFusionKForTest = searchFusionK

@@ -522,6 +522,7 @@ go_library(
         "search_headline.go",
         "search_index.go",
         "search_items_worker.go",
+        "search_many_words.go",
         "search_meaning.go",
         "search_meaning_bound.go",
         "search_oracle.go",
