@@ -118,7 +118,7 @@ func (s *Server) planStatusChange(
 		}
 	}
 	return StatusChangePlan{}, core.Errorf(apicode.ParentContended,
-		"the issues that the status change of %s writes changed at each of %d attempts while this request waited to lock them, so nothing was applied: read the issue and retry",
+		"the issues that the status change of %s writes changed in each of %d attempts between the read and the locks of this request, so nothing was applied: read the issue and retry",
 		key, issuekit.ParentLockAttempts)
 }
 

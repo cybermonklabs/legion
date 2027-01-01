@@ -49,19 +49,6 @@ func turnImport(name string) turnRequest {
 	}
 }
 
-func (p *turnProcess) holdOwner(t *testing.T, owner store.Owner) (release func()) {
-	t.Helper()
-	held, err := p.store.Pool.BeginInTurn(testwait.Context(t), func(ctx context.Context, tx pgx.Tx) error {
-		return store.LockOwner(ctx, tx, owner)
-	})
-	if err != nil {
-		t.Fatalf("hold %s: %v", owner.LockKey(), err)
-	}
-	release = sync.OnceFunc(func() { _ = held.Rollback(context.Background()) })
-	testcleanup.Add(t, release)
-	return release
-}
-
 // If this test fails because it is brittle, delete it.
 func TestTheClaimNodesAndStateOfABusyIssueWaitWithNoConnection(t *testing.T) {
 	t.Parallel()
@@ -128,7 +115,7 @@ func TestAStatusChangeFollowsAnIssueThatMovesAtEachWait(t *testing.T) {
 		apitest.SeedExec(t, process.seen, "move the child", `update issues set parent_key = $1 where key = $2`, parent, child)
 	}
 	moveUnder(parents[0])
-	release := process.holdOwner(t, store.IssueOwner(child))
+	release := storetest.HoldInTurn(t, process.store, store.IssueOwner(child))
 	change := process.send(t, turnStatusChange(child, "the status change", map[string]any{"status": "in_progress"}))
 	awaitWaitFor := func(issue string) {
 		waiting := testwait.Until(t, "the status change to wait for "+issue+", or to answer", func() (int, bool) {
@@ -141,7 +128,7 @@ func TestAStatusChangeFollowsAnIssueThatMovesAtEachWait(t *testing.T) {
 	}
 	awaitWaitFor(child)
 	for _, parent := range parents[1:] {
-		next := process.holdOwner(t, store.IssueOwner(parent))
+		next := storetest.HoldInTurn(t, process.store, store.IssueOwner(parent))
 		moveUnder(parent)
 		release()
 		release = next
