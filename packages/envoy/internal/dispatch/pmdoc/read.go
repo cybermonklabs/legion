@@ -22,7 +22,7 @@ func ReadBlockForRenderingInView(view *crdt.ApplyView, element *crdt.YXmlElement
 	if element == nil {
 		return nil, fmt.Errorf("%w: ReadBlockForRenderingInView wants an element, got nil", ErrSchema)
 	}
-	return readElement(element, viewTextReader(view), 1, false, &inexactNodes{})
+	return (&treeReader{text: viewTextReader(view), inexact: &inexactNodes{}}).element(element, nil, 1)
 }
 
 func ReadInView(view *crdt.ApplyView, frag *crdt.YXmlFragment) (*Node, error) {
@@ -30,7 +30,7 @@ func ReadInView(view *crdt.ApplyView, frag *crdt.YXmlFragment) (*Node, error) {
 }
 
 func ReadOwnedInView(view *crdt.ApplyView, frag *crdt.YXmlFragment) (*Node, error) {
-	return readDocumentTree(frag, viewTextReader(view), true, &inexactNodes{})
+	return (&treeReader{text: viewTextReader(view), own: true, inexact: &inexactNodes{}}).document(frag, nil)
 }
 
 func viewTextReader(view *crdt.ApplyView) textReader {
@@ -49,16 +49,21 @@ type inexactNodes struct {
 }
 
 func ReadUnshared(frag *crdt.YXmlFragment) (ValidDocument, error) {
-	inexact := &inexactNodes{unshared: true}
-	readText := func(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error) {
-		return readUnsharedText(text, copyAttrs, inexact)
-	}
-	valid, err := readValidatedDocument(frag, readText, true, inexact)
+	reader := unsharedReader(nil)
+	valid, err := reader.validDocument(frag)
 	if err != nil {
 		return ValidDocument{}, err
 	}
-	valid.inexact = inexact
+	valid.inexact = reader.inexact
 	return valid, nil
+}
+
+func unsharedReader(inexact map[*Node]bool) *treeReader {
+	reader := &treeReader{own: true, inexact: &inexactNodes{unshared: true, nodes: maps.Clone(inexact)}}
+	reader.text = func(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error) {
+		return readUnsharedText(text, copyAttrs, reader.inexact)
+	}
+	return reader
 }
 
 func ReadInTransaction(txn *crdt.Transaction, frag *crdt.YXmlFragment) (*Node, error) {
@@ -82,21 +87,28 @@ func readTextInTransaction(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error)
 	return textNodesOfDelta(delta, copyAttrs)
 }
 
+type treeReader struct {
+	text    textReader
+	own     bool
+	inexact *inexactNodes
+	edited  *editedElements
+}
+
 func readDocument(frag *crdt.YXmlFragment, readText textReader, copyAttrs bool) (*Node, error) {
-	doc, err := readValidatedDocument(frag, readText, copyAttrs, &inexactNodes{})
+	doc, err := (&treeReader{text: readText, own: copyAttrs, inexact: &inexactNodes{}}).validDocument(frag)
 	return doc.Node(), err
 }
 
-func readValidatedDocument(frag *crdt.YXmlFragment, readText textReader, copyAttrs bool, inexact *inexactNodes) (ValidDocument, error) {
-	doc, err := readDocumentTree(frag, readText, copyAttrs, inexact)
+func (r *treeReader) validDocument(frag *crdt.YXmlFragment) (ValidDocument, error) {
+	doc, err := r.document(frag, nil)
 	if err != nil {
 		return ValidDocument{}, err
 	}
 	return ValidateReadDocument(doc)
 }
 
-func readDocumentTree(frag *crdt.YXmlFragment, readText textReader, copyAttrs bool, inexact *inexactNodes) (*Node, error) {
-	children, err := readChildren(frag, readText, 1, copyAttrs, inexact)
+func (r *treeReader) document(frag *crdt.YXmlFragment, was *Node) (*Node, error) {
+	children, err := r.children(frag, was, 1)
 	if err != nil {
 		return nil, err
 	}
@@ -114,26 +126,28 @@ func ValidateReadDocument(doc *Node) (ValidDocument, error) {
 	return ValidDocument{doc: doc, schema: schema}, nil
 }
 
-func readChildren(frag *crdt.YXmlFragment, readText textReader, depth int, copyAttrs bool, inexact *inexactNodes) ([]*Node, error) {
+func (r *treeReader) children(frag *crdt.YXmlFragment, was *Node, depth int) ([]*Node, error) {
+	held := frag.Children()
+	pairs := r.edited.pairs(frag, held, was)
 	var out []*Node
-	for _, child := range frag.Children() {
+	for _, child := range held {
 		switch c := child.(type) {
 		case *crdt.YXmlElement:
-			n, err := readElement(c, readText, depth, copyAttrs, inexact)
+			n, err := r.element(c, pairs.nodeOf(c), depth)
 			if err != nil {
 				return nil, err
 			}
 			if n.Type == "text" {
-				inexact.found++
+				r.inexact.found++
 			}
 			out = append(out, n)
 		case *crdt.YXmlText:
-			nodes, err := readText(c, copyAttrs)
+			nodes, err := r.text(c, r.own)
 			if err != nil {
 				return nil, err
 			}
-			if inexact.unshared && !isEmptyText(c) && (len(nodes) == 0 || len(out) > 0 && out[len(out)-1].Type == "text") {
-				inexact.found++
+			if r.inexact.unshared && !isEmptyText(c) && (len(nodes) == 0 || len(out) > 0 && out[len(out)-1].Type == "text") {
+				r.inexact.found++
 			}
 			out = append(out, nodes...)
 		default:
@@ -143,29 +157,40 @@ func readChildren(frag *crdt.YXmlFragment, readText textReader, depth int, copyA
 	return out, nil
 }
 
-func readElement(e *crdt.YXmlElement, readText textReader, depth int, copyAttrs bool, inexact *inexactNodes) (*Node, error) {
+func (r *treeReader) element(e *crdt.YXmlElement, was *Node, depth int) (*Node, error) {
+	if was != nil && !r.edited.changed[e] {
+		if r.inexact.nodes[was] {
+			r.inexact.found++
+		}
+		return was, nil
+	}
 	if err := treeDepthError(depth); err != nil {
 		return nil, err
 	}
-	n := &Node{Type: e.NodeName, Attrs: decodeNodeAttrs(e.NodeName, e.GetAttributeValues(), true, copyAttrs)}
-	foundBefore := inexact.found
+	n := &Node{Type: e.NodeName, Attrs: decodeNodeAttrs(e.NodeName, e.GetAttributeValues(), true, r.own)}
+	foundBefore := r.inexact.found
 	served := active.Load()
 	if typ, typed := served.types[e.NodeName]; typed {
 		n.Attrs.Block = served.withWrittenDefaults(typ, n.Attrs.Block)
-		if inexact.unshared && !equalYElementAttrs(e.GetAttributeValues(), n) {
-			inexact.found++
+		if r.inexact.unshared && !equalYElementAttrs(e.GetAttributeValues(), n) {
+			r.inexact.found++
 		}
 	}
-	children, err := readChildren(&e.YXmlFragment, readText, depth+1, copyAttrs, inexact)
+	children, err := r.children(&e.YXmlFragment, was, depth+1)
 	if err != nil {
 		return nil, err
 	}
 	n.Children = children
-	if inexact.found > foundBefore {
-		if inexact.nodes == nil {
-			inexact.nodes = make(map[*Node]bool)
+	if r.edited != nil {
+		if err := validateBesideChildren(n, depth); err != nil {
+			return nil, err
 		}
-		inexact.nodes[n] = true
+	}
+	if r.inexact.found > foundBefore {
+		if r.inexact.nodes == nil {
+			r.inexact.nodes = make(map[*Node]bool)
+		}
+		r.inexact.nodes[n] = true
 	}
 	return n, nil
 }
