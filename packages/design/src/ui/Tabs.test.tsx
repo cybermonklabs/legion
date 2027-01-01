@@ -205,3 +205,131 @@ test("only the selected tab's panel is drawn, named by its tab, whose id a calle
   expect(tab("Notes").getAttribute("aria-controls")).toBe(notes.id);
   expect(tab("Overview").hasAttribute("aria-controls")).toBe(false);
 });
+
+function OneLine({ names, value }: { names: readonly string[]; value: string }) {
+  return (
+    <Tabs value={value}>
+      <TabList aria-label="Row" oneLine>
+        {names.map((name) => (
+          <Tab key={name} value={name}>
+            {name}
+          </Tab>
+        ))}
+      </TabList>
+    </Tabs>
+  );
+}
+
+/** A row 100 px wide whose tabs stand side by side, each `width` px; it overflows while
+ *  `overflows` says so. Returns what puts the real geometry back. */
+function rowGeometry(read: () => { readonly overflows: boolean; readonly width: number }) {
+  const realRect = HTMLElement.prototype.getBoundingClientRect;
+  HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+    const list = this.closest<HTMLElement>('[role="tablist"]');
+    if (list === this) return new DOMRect(0, 0, 100, 44);
+    if (list === null || this.getAttribute("role") !== "tab") return realRect.call(this);
+    const at = [...list.querySelectorAll('[role="tab"]')].indexOf(this);
+    return new DOMRect(at * read().width - list.scrollLeft, 0, read().width, 44);
+  };
+  const sizes = ["clientWidth", "scrollWidth"].map((name) => [
+    name,
+    Object.getOwnPropertyDescriptor(HTMLElement.prototype, name),
+  ]) as [string, PropertyDescriptor | undefined][];
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", {
+    configurable: true,
+    get: () => 100,
+  });
+  Object.defineProperty(HTMLElement.prototype, "scrollWidth", {
+    configurable: true,
+    get(this: HTMLElement) {
+      const { overflows, width } = read();
+      return overflows ? this.querySelectorAll('[role="tab"]').length * width : 100;
+    },
+  });
+  return () => {
+    HTMLElement.prototype.getBoundingClientRect = realRect;
+    for (const [name, size] of sizes) {
+      if (size === undefined)
+        delete (HTMLElement.prototype as unknown as Record<string, unknown>)[name];
+      else Object.defineProperty(HTMLElement.prototype, name, size);
+    }
+  };
+}
+
+test("a one-line list that overflows brings its selected tab into sight again when a tab joins or the tabs grow, and not once the reader has scrolled it by hand; a list with room is left alone", () => {
+  const observed = new Set<Element>();
+  let resized = () => {};
+  const realObserver = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class {
+    constructor(callback: ResizeObserverCallback) {
+      resized = () => callback([], this);
+    }
+    observe(element: Element) {
+      observed.add(element);
+    }
+    unobserve() {}
+    disconnect() {
+      observed.clear();
+    }
+  };
+  let width = 20;
+  let overflows = true;
+  const restore = rowGeometry(() => ({ overflows, width }));
+  try {
+    const view = render(<OneLine names={["a", "b", "c"]} value="c" />);
+    const row = screen.getByRole("tablist", { name: "Row" });
+    expect(row.scrollLeft, "the selected tab stands in sight").toBe(0);
+
+    width = 50;
+    act(resized);
+    expect(row.scrollLeft, "the tabs grew").toBe(50);
+
+    view.rerender(<OneLine names={["a", "b", "joined", "c"]} value="c" />);
+    expect(observed.has(tab("joined")), "the joined tab is watched").toBe(true);
+    act(resized);
+    expect(row.scrollLeft, "a tab joined before the selected one").toBe(100);
+
+    row.scrollLeft = 0;
+    fireEvent.scroll(row);
+    width = 60;
+    act(resized);
+    expect(row.scrollLeft, "the reader scrolled the row by hand").toBe(0);
+
+    view.rerender(<OneLine names={["a", "b", "joined", "c"]} value="b" />);
+    expect(row.scrollLeft, "a tab selected after the scroll by hand").toBe(20);
+    width = 70;
+    act(resized);
+    expect(row.scrollLeft, "the tabs grew after the new selection").toBe(40);
+
+    overflows = false;
+    row.scrollLeft = 0;
+    fireEvent.scroll(row);
+    view.rerender(<OneLine names={["a", "b", "joined", "c"]} value="c" />);
+    expect(row.scrollLeft, "a list with room, selected past its right edge").toBe(0);
+    act(resized);
+    expect(row.scrollLeft, "a list with room, grown").toBe(0);
+  } finally {
+    globalThis.ResizeObserver = realObserver;
+    restore();
+  }
+});
+
+test("a tab that the focus reaches in a one-line list that overflows stands whole in the row", () => {
+  const restore = rowGeometry(() => ({ overflows: true, width: 40 }));
+  try {
+    render(<OneLine names={["a", "b", "c", "d"]} value="a" />);
+    const row = screen.getByRole("tablist", { name: "Row" });
+    act(() => tab("a").focus());
+    expect(row.scrollLeft, "the selected tab stands whole").toBe(0);
+    fireEvent.keyDown(tab("a"), { key: "ArrowRight" });
+    fireEvent.keyDown(tab("b"), { key: "ArrowRight" });
+    expect(document.activeElement).toBe(tab("c"));
+    expect(row.scrollLeft, "c, cut at the right edge, stands whole").toBe(20);
+    fireEvent.keyDown(tab("c"), { key: "ArrowRight" });
+    expect(row.scrollLeft, "d stands whole").toBe(60);
+    fireEvent.keyDown(tab("d"), { key: "Home" });
+    expect(row.scrollLeft, "a, out at the left, stands whole").toBe(0);
+  } finally {
+    restore();
+  }
+});

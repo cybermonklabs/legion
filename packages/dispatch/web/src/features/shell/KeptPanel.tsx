@@ -13,11 +13,3 @@ export function KeptPanel({ shown, ...panel }: KeptProps): ReactNode {
     </PanelShown>
   );
 }
-
-export function KeptView({ shown, ...view }: KeptProps): ReactNode {
-  return (
-    <PanelShown value={shown}>
-      <div {...view} aria-hidden={!shown} hidden={!shown} />
-    </PanelShown>
-  );
-}

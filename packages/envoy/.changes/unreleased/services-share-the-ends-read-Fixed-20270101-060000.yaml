@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Many services that sign in to NATS at the same moment are no longer refused as
+  `login_database_unread` or `hold_unknown` by a secrets broker that cuts connections
+  (`BROKER_NATS_SERVER_NAMES`) or reads the writer hold (`BROKER_NATS_HOLD_READ`). Each sign-in made a
+  read of its own, and ran out of its time while it waited for one of the few connections for it. Now
+  the sign-ins that wait at the same moment share one read.
+time: 2027-01-01T06:00:00Z
+custom:
+    Issue: INFRA-9351

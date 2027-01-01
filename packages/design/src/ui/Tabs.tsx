@@ -2,10 +2,12 @@ import {
   type ComponentPropsWithRef,
   createContext,
   type KeyboardEvent,
+  type RefObject,
   useCallback,
   useContext,
   useId,
   useLayoutEffect,
+  useRef,
   useState,
 } from "react";
 import { CONTROL_FACE, CONTROL_TARGET } from "./control-size";
@@ -21,6 +23,7 @@ interface TabsState {
   readonly select: (value: string) => void;
   readonly stop: string;
   readonly setStop: (value: string | undefined) => void;
+  readonly tabs: readonly ListedTab[];
   readonly join: (tab: ListedTab) => () => void;
   readonly tabId: string | undefined;
   readonly setTabId: (id: string | undefined) => void;
@@ -99,6 +102,7 @@ export function Tabs<Value extends string>({
         select,
         stop,
         setStop: setFocused,
+        tabs,
         join,
         tabId,
         setTabId,
@@ -128,24 +132,109 @@ function moveFocus(event: KeyboardEvent<HTMLElement>) {
   tabs.at(next)?.focus();
 }
 
-export type TabListProps = ComponentPropsWithRef<"div"> & { readonly lineBelow?: boolean };
+export type TabListProps = ComponentPropsWithRef<"div"> & {
+  readonly lineBelow?: boolean;
+  readonly oneLine?: boolean;
+};
+
+/** Below md, one line that scrolls sideways. It clips what stands outside it, so on a coarse
+ *  pointer each tab is as tall as its 44 px target, and its underline lies on the line below the
+ *  row. From md on, the list wraps to a second line when it must, as a list without `oneLine`. */
+const ONE_LINE =
+  "md:flex-wrap max-md:overflow-x-auto max-md:overflow-y-hidden max-md:overscroll-x-contain max-md:[scrollbar-width:none] max-md:any-pointer-coarse:[&>[role=tab]]:h-11";
+
+/** Keeps the selected tab of a one-line list in sight while the list overflows: when it is
+ *  selected, and when a tab joins or the tabs grow (a count, a late font), until the reader
+ *  scrolls the row by hand. A list that wraps, or has room for every tab, is left alone. It
+ *  returns what shows a focused tab whole, since a browser leaves a tab it can partly see cut. */
+function useSelectedInSight(
+  list: RefObject<HTMLDivElement | null>,
+  oneLine: boolean
+): (tab: Element) => void {
+  const { selected, tabs } = useTabs();
+  const byHand = useRef(false);
+  const ours = useRef<number | undefined>(undefined);
+  const showWhole = useCallback(
+    (tab: Element | null | undefined) => {
+      const box = list.current;
+      if (box == null || tab == null || box.scrollWidth <= box.clientWidth) return;
+      const room = box.getBoundingClientRect();
+      const at = tab.getBoundingClientRect();
+      const by = at.left < room.left ? at.left - room.left : Math.max(0, at.right - room.right);
+      if (by === 0) return;
+      box.scrollLeft += by;
+      ours.current = box.scrollLeft;
+    },
+    [list]
+  );
+  const bringIntoSight = useCallback(
+    () => showWhole(list.current?.querySelector('[role="tab"][aria-selected="true"]')),
+    [list, showWhole]
+  );
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the selected tab is the trigger; its button is read from the list
+  useLayoutEffect(() => {
+    if (!oneLine) return;
+    byHand.current = false;
+    bringIntoSight();
+  }, [bringIntoSight, oneLine, selected]);
+  useLayoutEffect(() => {
+    const box = list.current;
+    if (!oneLine || box == null) return;
+    const scrolled = () => {
+      if (ours.current === undefined || Math.abs(box.scrollLeft - ours.current) > 1) {
+        byHand.current = true;
+      }
+      ours.current = undefined;
+    };
+    const grown =
+      typeof ResizeObserver === "undefined"
+        ? undefined
+        : new ResizeObserver(() => {
+            if (!byHand.current) bringIntoSight();
+          });
+    grown?.observe(box);
+    for (const { element } of tabs) grown?.observe(element);
+    box.addEventListener("scroll", scrolled, { passive: true });
+    return () => {
+      grown?.disconnect();
+      box.removeEventListener("scroll", scrolled);
+    };
+  }, [bringIntoSight, list, oneLine, tabs]);
+  return useCallback(
+    (tab: Element) => {
+      if (!oneLine) return;
+      if (tab.getAttribute("aria-selected") !== "true") byHand.current = true;
+      showWhole(tab);
+    },
+    [oneLine, showWhole]
+  );
+}
 
 export function TabList({
   className,
   lineBelow = true,
   onBlur,
+  onFocus,
   onKeyDown,
+  oneLine = false,
   ...props
 }: TabListProps) {
   const { setStop } = useTabs();
+  const list = useRef<HTMLDivElement>(null);
+  const showFocused = useSelectedInSight(list, oneLine);
   return (
     <div
+      ref={list}
       {...props}
       {...usePaletteMark()}
-      className={`flex min-w-0 flex-wrap items-center gap-0 ${lineBelow ? "border-b border-border" : ""} md:gap-1 md:any-pointer-coarse:gap-x-2 md:any-pointer-coarse:gap-y-4 ${className ?? ""}`}
+      className={`flex min-w-0 items-center gap-0 ${oneLine ? ONE_LINE : "flex-wrap"} ${lineBelow ? "border-b border-border" : ""} md:gap-1 md:any-pointer-coarse:gap-x-2 md:any-pointer-coarse:gap-y-4 ${className ?? ""}`}
       onBlur={(event) => {
         onBlur?.(event);
         if (!event.currentTarget.contains(event.relatedTarget)) setStop(undefined);
+      }}
+      onFocus={(event) => {
+        onFocus?.(event);
+        if (event.target.getAttribute("role") === "tab") showFocused(event.target);
       }}
       onKeyDown={(event) => {
         onKeyDown?.(event);

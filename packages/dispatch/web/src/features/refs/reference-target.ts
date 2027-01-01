@@ -223,6 +223,7 @@ export function readTogetherOptions<TOptions extends { meta?: QueryMeta | undefi
   return {
     ...options,
     ...freshness,
+    meta: { ...options.meta, readsTogether: true },
     queryFn: (context: QueryFunctionContext) => {
       const own = context.client.getQueryState(context.queryKey);
       const refresh = own?.data !== undefined;
@@ -986,6 +987,16 @@ export function useBlockDocument(
     default:
       return undefined;
   }
+}
+
+// A saved version is there to open also where the read of its block finds none.
+export function useOpensVersion(route: DispatchReferenceRoute | undefined): boolean {
+  const pin =
+    route !== undefined && "block" in route && isDocumentBlock(route)
+      ? route.block?.pin
+      : undefined;
+  const document = useBlockDocument(pin === undefined ? undefined : route);
+  return pin !== undefined && Number(pin) <= (document?.latest_version ?? 0);
 }
 
 export function blockText(node: GraphReferences["node"]): string | undefined {
