@@ -171,8 +171,30 @@ func TestANodeStateWriteFindsAFindingByItsOwnText(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("plan = %s, want %s; reads %v", got, want, *source.asked)
 	}
-	if !strings.Contains(outcome.Proposal.Summary, "the part “"+findingSaid) {
+	if !strings.Contains(outcome.Proposal.Summary, "the finding “"+findingSaid+"” of the threat-model lens") {
 		t.Errorf("summary = %q, want the finding by its own words", outcome.Proposal.Summary)
+	}
+}
+
+func TestAPartOfALensIsOfferedByItsKindItsWordsAndItsLens(t *testing.T) {
+	t.Parallel()
+	source := lensSource(putNodeState, "{}", map[string]string{"path:id": boardFinding, "value:state": "overtaken"})
+	plannedOnLenses(t, source, "Mark the finding on DEMO-7 about reordering columns without the right to edit the board as overtaken.")
+	var offered map[string]string
+	for _, questions := range *source.heard.asked {
+		if question, held := questions["path:id"]; held {
+			offered = optionsOf(t, question)
+		}
+	}
+	for value, said := range map[string]string{
+		threatLens:    threatLens + ": the threat-model lens",
+		boardFinding:  boardFinding + ": the finding “" + findingSaid + "” of the threat-model lens",
+		premortemLens: premortemLens + ": the pre-mortem lens",
+		columnRisk:    columnRisk + ": the risk “The column order is lost on a reload” of the pre-mortem lens",
+	} {
+		if offered[value] != said {
+			t.Errorf("the choice %s says %q, want %q", value, offered[value], said)
+		}
 	}
 }
 
