@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -189,7 +190,9 @@ func openV1AnswersDB(t *testing.T, dsn string) *store.Store {
 func seedV1AnswerState(t *testing.T, dsn, statePath string) {
 	t.Helper()
 	state := v1AnswerState{Keys: apitest.NewDriveKeys(t)}
-	world := testserver.NewDriveRigOn(t, openV1AnswersDB(t, dsn), state.Keys, apitest.V1SampleSize, false, apptest.RegisterModules)
+	database := openV1AnswersDB(t, dsn)
+	facts.LoadHandWrittenRows(t, database.Pool)
+	world := testserver.NewDriveRigOn(t, database, state.Keys, apitest.V1SampleSize, false, apptest.RegisterModules)
 	apitest.SeedPeople(t, world.Raw, apitest.DrivePerson)
 	state.Machine = world.MintTokensUntil(t, time.Now().Add(30*24*time.Hour))
 	for i := range apitest.V1SampleSize {
@@ -339,8 +342,9 @@ func seedV1LargeSample(t *testing.T, w *testserver.DriveWorld) (string, map[stri
 	personal := &apitest.DismissedScaleShape{Database: w.Raw, Issue: values["issue"]}
 	apitest.DismissedScaleCommentPairs(t, personal, "Comparison personal", v1CorpusSize, 2)
 	apitest.DismissedScaleMessagePairs(t, personal, "Comparison direct", v1CorpusSize, 2)
+	facts.ExecItems(t, w.Raw.Pool, `update comments set author = jsonb_set(author, '{id}', to_jsonb($1::text)) where issue_key = $2 and body like 'Comparison personal root %'`,
+		apitest.DrivePerson, values["issue"])
 	for _, statement := range []string{
-		`update comments set author = jsonb_set(author, '{id}', to_jsonb($1::text)) where issue_key = $2 and body like 'Comparison personal root %'`,
 		`update user_threads set login = $1 where thread_id in (select id from comments where issue_key = $2 and body like 'Comparison personal root %')`,
 		`update messages set author = jsonb_set(author, '{id}', to_jsonb($1::text)) where body like 'Comparison direct ask %'`,
 	} {
@@ -381,10 +385,6 @@ func seedV1LargeSample(t *testing.T, w *testserver.DriveWorld) (string, map[stri
 
 var v1AnswerQueryFilters = map[string]map[string]string{
 	"/api/v1/artifacts/{id}/changes":                         {"from": "source version", "to": "destination version"},
-	"/api/v1/search-records":                                 {"from": "window start", "to": "window end", "real_callers": "caller form"},
-	"/api/v1/delivery/measures":                              {"from": "window start", "to": "window end"},
-	"/api/v1/delivery/timeline":                              {"from": "window start", "to": "window end"},
-	"/api/v1/delivery/pipeline":                              {"at": "window end"},
 	"/api/v1/agents/{session_id}/answers":                    {"since": "window start"},
 	"/api/v1/events/log":                                     {"after": "log position"},
 	"/api/v1/references":                                     {"since": "log position"},
@@ -408,6 +408,7 @@ var v1AnswerQueryFilters = map[string]map[string]string{
 	"/api/v1/agents/{session_id}/stream/history":             {"before": "history cursor: probe asks for support and reads no turn"},
 	"/api/v1/repositories/{owner}/{repo}/snippet":            {"blob": "file at the link's commit", "from": "first line", "to": "last line"},
 	"/api/v1/github/_test/authority":                         {"kind": "authority record kind"},
+	"/api/v1/writes/_test/attempts":                          {"method": "the write's method", "path": "the write's path"},
 }
 
 var v1AnswerLeftOut = map[string]string{

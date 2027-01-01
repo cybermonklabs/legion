@@ -18,6 +18,7 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
@@ -29,50 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func setRoomFaults(t *testing.T, service *Service, settings roombus.FaultSettings) {
-	t.Helper()
-	if service.roomFaults == nil {
-		faults, err := roombus.NewFaults(roombus.FaultSettings{})
-		if err != nil {
-			t.Fatalf("give the process room faults: %v", err)
-		}
-		service.roomFaults = faults
-	}
-	if err := service.SetRoomFaults(settings); err != nil {
-		t.Fatalf("set the room faults %+v: %v", settings, err)
-	}
-}
-
-func (rig *lostSignalRig) switchRereadOn(t *testing.T) {
-	t.Helper()
-	setRoomFaults(t, rig.taskA, roombus.FaultSettings{DropLegacy: legacySignalChannels})
-}
-
-func newLostSignalRig(t *testing.T, prepare ...func(rig *lostSignalRig)) *lostSignalRig {
-	t.Helper()
-	rig := &lostSignalRig{clock: clocktest.New(time.Now()), fence: uuid.NewString(), fenced: make(chan struct{}, 1)}
-	rig.processPair = seededProcessPair(t, "First.\n\nSecond.\n", nil, rig.clock, true)
-	setRoomFaults(t, rig.taskA, roombus.FaultSettings{RereadOff: true, DropLegacy: legacySignalChannels})
-	settleCurrentGeneration(t, rig.taskA, rig.artifactID)
-	rig.notes = watchCatchUps(t, rig.taskA)
-	for _, change := range prepare {
-		change(rig)
-	}
-	rig.runTaskARoomSync(t)
-	return rig
-}
-
-func newLiveSignalRig(t *testing.T) *lostSignalRig {
-	t.Helper()
-	rig := &lostSignalRig{processPair: newBusProcessPair(t, func(pair processPair) {
-		setRoomFaults(t, pair.taskA, roombus.FaultSettings{
-			RereadOff: true, DropLegacy: legacySignalChannels, DropReceived: []roombus.Kind{roombus.KindRelay},
-		})
-		setRoomFaults(t, pair.taskB, roombus.FaultSettings{RereadOff: true})
-	})}
-	return rig
-}
-
 func TestALostSignalIsReread(t *testing.T) {
 	t.Parallel()
 	for _, change := range lostChanges {
@@ -83,6 +40,7 @@ func TestALostSignalIsReread(t *testing.T) {
 			rig.switchRereadOn(t)
 			head := storedHead(t, rig.database, rig.artifactID)
 			passBoundUntil(t, rig.clock, committed, "task A to reach the stored state", watched.reached)
+			t.Logf("lost %s reached the stored state %s after commit", change.name, rig.clock.Now().Sub(committed))
 			rig.requireOneDial(t)
 			rig.requireStoredState(t, change, watched)
 			if after := storedHead(t, rig.database, rig.artifactID); after != head {
@@ -98,20 +56,24 @@ func TestALostSignalIsReread(t *testing.T) {
 				armed := rig.clock.Armed()
 				return fmt.Sprintf("task A's timers are due at %v", armed), slices.ContainsFunc(armed, next.Equal)
 			})
-			rig.clock.Set(committed.Add(lostSignalBound))
+			observedAt := lostSignalBound + time.Second
+			rig.clock.Set(committed.Add(observedAt))
 			awaitCatchUpLane(t, rig.taskA)
 			if reading, reached := watched.reached(); reached {
-				t.Fatalf("%s after the commit with the reread off, %s: something else reached the stored state", lostSignalBound, reading)
+				t.Fatalf("%s after the commit with the reread off, %s: something else reached the stored state", observedAt, reading)
 			}
 			rig.requireOneDial(t)
+			t.Logf("lost %s stayed stale with reread off for %s after commit", change.name, observedAt)
 		})
 		t.Run(change.name+" live", func(t *testing.T) {
 			t.Parallel()
 			rig := newLiveSignalRig(t)
 			watched := rig.watchRoom(t, change)
+			committed := time.Now()
 			rig.apply(t, change)
 			testwait.Until(t, "the signal alone to bring task A to the stored state", watched.reached)
 			rig.requireStoredState(t, change, watched)
+			t.Logf("live %s reached the stored state %s after the change", change.name, time.Since(committed))
 		})
 	}
 	t.Run("close with the bus cut", func(t *testing.T) {
@@ -120,14 +82,14 @@ func TestALostSignalIsReread(t *testing.T) {
 		busServer, url := testnats.Start(t)
 		rooms := newBusRooms(t, url, "process-a")
 		rig := newLostSignalRig(t, func(rig *lostSignalRig) {
-			rig.taskA.roomBus = roombus.New(roombus.Over(rooms), rig.taskA.processID, roombus.Options{})
+			rig.taskA.roomBus = roombus.New(roombus.Over(rooms), rig.taskA.processID, roombus.Options{Faults: rig.taskA.roomFaults})
 		})
 		other := roombus.New(roombus.Over(rooms), "another process", roombus.Options{})
 		testwait.Eventually(t, "task A to receive on its room bus", func() bool {
 			return other.Probe(testwait.Context(t), rig.taskA.processID) == nil
 		})
 		busServer.Stop(t)
-		testwait.Eventually(t, "task A to lose its room bus", func() bool { return !rooms.Connected() })
+		testwait.Eventually(t, "task A to lose its room bus", func() bool { return rooms.Connection() == envoybus.RoomCut })
 
 		watched, _ := rig.lose(t, change)
 		rig.switchRereadOn(t)
@@ -521,6 +483,11 @@ func TestARereadOfUnchangedRoomsQueuesNothing(t *testing.T) {
 	requireDue(true, "after the issue closed")
 }
 
+func limitRooms(service *Service, limit int64) {
+	service.roomSlots.limit = limit
+	service.roomReread = newRoomReread(service)
+}
+
 func TestOneRereadServesEveryRoomWhileEightLongSettlementsRun(t *testing.T) {
 	t.Parallel()
 	const settlements = 8
@@ -532,7 +499,7 @@ func TestOneRereadServesEveryRoomWhileEightLongSettlementsRun(t *testing.T) {
 		{name: "eight read-only changes wait and more rooms are behind than the queue holds", behind: roomWorkLimit + 128,
 			hold: func(t *testing.T, service *Service, settlement pgx.Tx, rooms []string) roomWork {
 				t.Helper()
-				writeIssueClosed(t, service.store, "DOC-2", true)
+				storeIssueClosed(t, service.store, "DOC-2", true)
 				for _, room := range rooms {
 					state := service.lockState(room)
 					state.settling++
@@ -576,10 +543,14 @@ func TestOneRereadServesEveryRoomWhileEightLongSettlementsRun(t *testing.T) {
 				t.Fatalf("move the held and the closing documents to issues of their own: %v", err)
 			}
 			statements := &storetest.StatementRecorder{}
-			service, server := newTestServiceInstanceOnClock(t, storetest.TracedStore(t, database, statements), nil, fake)
-			service.roomCap = 2 * roomWorkLimit
+			deps := testServiceDeps(storetest.TracedStore(t, database, statements))
+			deps.TestHooks, deps.Settle, deps.Clock = true, time.Hour, fake
+			service := newSeamService(t, deps)
+			server := newTestServer(t, service)
+			service.roomSlots.limit = 2 * roomWorkLimit * roomCharge(1<<10)
+			service.roomReread.work = roomwork.New(roomWorkLimit, mergeRoomWork, service.roomReread.perform)
 			holdRoomsResident(t, service)
-			setRoomFaults(t, service, roombus.FaultSettings{RereadOff: true, DropLegacy: legacySignalChannels})
+			setRoomFaults(t, service, roombus.FaultSettings{RereadOff: true})
 			alice := connectWithScope(t, server.URL, closed, "alice", "read-write", "Room cap probe.\n")
 			var loading sync.WaitGroup
 			for rooms := range slices.Chunk(ids, len(ids)/16+1) {
@@ -603,6 +574,9 @@ func TestOneRereadServesEveryRoomWhileEightLongSettlementsRun(t *testing.T) {
 				t.Fatalf("begin the settlements' transaction: %v", err)
 			}
 			testcleanup.Add(t, func() { _ = settlement.Rollback(ctx) })
+			if err := storetest.LetSitIdle(ctx, settlement); err != nil {
+				t.Fatal(err)
+			}
 			waiting := test.hold(t, service, settlement, held)
 			for _, room := range held {
 				service.roomReread.put(roomWorkKey{room: room}, waiting)
@@ -616,9 +590,9 @@ func TestOneRereadServesEveryRoomWhileEightLongSettlementsRun(t *testing.T) {
 			`, behind, paragraphUpdate()); err != nil {
 				t.Fatalf("store an update past each room behind: %v", err)
 			}
-			writeIssueClosed(t, database, "DOC-3", true)
+			storeIssueClosed(t, database, "DOC-3", true)
 			markDocumentDeleted(t, database, "DOC-1", removed)
-			setRoomFaults(t, service, roombus.FaultSettings{DropLegacy: legacySignalChannels})
+			setRoomFaults(t, service, roombus.FaultSettings{})
 			aliceEnded := socketReading(alice)
 			passBoundUntil(t, fake, committed, "every room no settlement holds to reach its stored state", func() (string, bool) {
 				left := 0
@@ -662,8 +636,19 @@ func TestAWakeWhoseReadFailedIsReread(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
-	failing := &failFirstRead{statement: issueDocumentsStatement, failed: make(chan struct{})}
-	service, server := newTestServiceInstanceOnClock(t, storetest.TracedStore(t, database, failing), nil, fake)
+	failed := make(chan struct{})
+	var done atomic.Bool
+	failing := failingReads(func(statement string) bool {
+		if statement != issueDocumentsStatement || done.Swap(true) {
+			return false
+		}
+		close(failed)
+		return true
+	})
+	deps := testServiceDeps(storetest.TracedStore(t, database, failing))
+	deps.TestHooks, deps.Settle, deps.Clock = true, time.Hour, fake
+	service := newSeamService(t, deps)
+	server := newTestServer(t, service)
 	setRoomFaults(t, service, roombus.FaultSettings{RereadOff: true})
 	seedServiceText(t, service, artifactID, "before\n")
 	runRoomSync(t, newRoomSync(service))
@@ -672,9 +657,76 @@ func TestAWakeWhoseReadFailedIsReread(t *testing.T) {
 
 	committed := fake.Now()
 	writeIssueClosed(t, database, "DOC-1", true)
-	testwait.Receive(t, "the wake's read of the closed issue to fail", failing.failed)
+	testwait.Receive(t, "the wake's read of the closed issue to fail", failed)
 	setRoomFaults(t, service, roombus.FaultSettings{})
 	passBoundUntil(t, fake, committed, "alice's writing socket to end", socketReading(alice))
+	connectWithScope(t, server.URL, artifactID, "alice", "readonly", "before\n")
+}
+
+func TestALostSignalIsFoundThoughTheNextRereadFails(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Now())
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "# First")
+	started := fake.Now()
+	var failing atomic.Bool
+	untilTheFirstRetry := failingReads(func(statement string) bool {
+		if statement != currentRoomsStatement || !failing.Load() {
+			return false
+		}
+		if fake.Now().After(started) {
+			failing.Store(false)
+		}
+		return true
+	})
+	deps := testServiceDeps(storetest.TracedStore(t, database, untilTheFirstRetry))
+	deps.TestHooks, deps.Settle, deps.Clock = true, time.Hour, fake
+	service := newSeamService(t, deps)
+	server := newTestServer(t, service)
+	setRoomFaults(t, service, roombus.FaultSettings{DropReceived: []roombus.Kind{roombus.KindSignal}, RereadTicksOff: true})
+	seedServiceText(t, service, artifactID, "before\n")
+	runRoomSync(t, newRoomSync(service))
+	alice := connectWithScope(t, server.URL, artifactID, "alice", "read-write", "before\n")
+	failing.Store(true)
+	awaitRereadIdle(t, service)
+
+	committed := fake.Now()
+	writeIssueClosed(t, database, "DOC-1", true)
+	passBoundUntil(t, fake, committed, "alice's writing socket to end", socketReading(alice))
+	if failing.Load() {
+		t.Error("no retry failed before the one that found the closed issue")
+	}
+}
+
+func TestARoomWhoseReadOfTheStoredStateFailedAtItsLoadIsReread(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "# First")
+	var failNext atomic.Bool
+	failing := failingReads(func(statement string) bool {
+		return statement == currentRoomsStatement && failNext.Swap(false)
+	})
+	deps := testServiceDeps(storetest.TracedStore(t, database, failing))
+	deps.TestHooks, deps.Settle, deps.Clock = true, time.Hour, clocktest.New(time.Now())
+	service := newSeamService(t, deps)
+	server := newTestServer(t, service)
+	setRoomFaults(t, service, roombus.FaultSettings{RereadTicksOff: true})
+	seedServiceText(t, service, artifactID, "before\n")
+	runRoomSync(t, newRoomSync(service))
+	closed := duringTheNextLoad(t, service, artifactID, func() {
+		storeIssueClosed(t, database, "DOC-1", true)
+		failNext.Store(true)
+	})
+	awaitRereadIdle(t, service)
+
+	dialed := testwait.Receive(t, "alice's dial to return", connectBrowserAsync(server.URL, artifactID, "alice"))
+	if dialed.err == nil {
+		testcleanup.Add(t, dialed.peer.Close)
+		requireEnds(t, &docstest.Peer{Peer: dialed.peer}, "the issue closed with no signal as her room loaded, and the load's read of the stored state failed")
+	}
+	if !closed.Load() || failNext.Load() {
+		t.Fatal("the load's own read of the stored state did not fail after the issue closed, so nothing here is tested")
+	}
 	connectWithScope(t, server.URL, artifactID, "alice", "readonly", "before\n")
 }
 
@@ -726,8 +778,9 @@ func TestAnIssueCloseIsRereadWhileMoreRemovalsThanTheLeastQueueWaitForOneLock(t 
 		t.Fatalf("move the closing document to an issue of its own: %v", err)
 	}
 	deps := testServiceDeps(database)
-	deps.TestHooks, deps.Settle, deps.Clock, deps.MaxLiveRooms = true, time.Hour, fake, len(ids)
+	deps.TestHooks, deps.Settle, deps.Clock = true, time.Hour, fake
 	service := newSeamService(t, deps)
+	limitRooms(service, int64(len(ids))*roomCharge(1<<10))
 	server := newTestServer(t, service)
 	holdRoomsResident(t, service)
 	setRoomFaults(t, service, roombus.FaultSettings{RereadOff: true})
@@ -771,7 +824,7 @@ func TestAnIssueCloseIsRereadWhileMoreRemovalsThanTheLeastQueueWaitForOneLock(t 
 	storetest.WaitForLockWaiters(t, holder, 6)
 
 	committed := fake.Now()
-	writeIssueClosed(t, database, "DOC-2", true)
+	storeIssueClosed(t, database, "DOC-2", true)
 	passBoundUntil(t, fake, committed, "alice's writing socket to end while every removal waits", socketReading(alice))
 	resident := func() (rooms int) {
 		for _, room := range removed {

@@ -18,6 +18,7 @@ import (
 
 	secretmanager "cloud.google.com/go/secretmanager/apiv1"
 	"cloud.google.com/go/secretmanager/apiv1/secretmanagerpb"
+	"github.com/sjawhar/envoy/roundtrip"
 	"github.com/sjawhar/envoy/testexec"
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
@@ -31,15 +32,11 @@ import (
 	"github.com/sjawhar/envoy/internal/shellword"
 )
 
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
 func useGoogleAPIsStandIn(t *testing.T, answer func(*http.Request) (*http.Response, error)) *atomic.Int32 {
 	t.Helper()
 	base := http.DefaultTransport
 	calls := &atomic.Int32{}
-	http.DefaultTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+	http.DefaultTransport = roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Host != "www.googleapis.com" {
 			return base.RoundTrip(r)
 		}

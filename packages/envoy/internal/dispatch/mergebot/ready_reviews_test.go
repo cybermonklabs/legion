@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package mergebot_test
 
 import (
@@ -48,12 +50,6 @@ func observedReview(rules mergewindow.ReviewRules, decision string) func(*mergew
 	return func(p *mergewindow.PullRequest) {
 		p.GitHubReadiness.Rules.Reviews, p.GitHubReadiness.Review = rules, decision
 	}
-}
-
-func observeAfterPush(p *mergewindow.PullRequest) {
-	p.Head = botHead(70)
-	p.GitHubReadiness.Head = p.Head
-	p.GitHubReadiness.HeadChecks.Commit = p.Head
 }
 
 // GitHub's decision controls a pull request subject to a code-owner review rule.

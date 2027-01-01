@@ -5,6 +5,7 @@ import { CONTROL, type ControlSize } from "./control-names";
 import type { RowNoun } from "./DataTable";
 import { MultiSelect } from "./MultiSelect";
 import { PanelTrigger } from "./PanelTrigger";
+import { RangeFilter } from "./RangeFilter";
 
 export interface ColumnFilterProps<TData> {
   readonly column: Column<TData, unknown>;
@@ -32,11 +33,23 @@ export function ColumnFilter<TData>({
   const meta = column.columnDef.meta;
   const name = String(column.columnDef.header);
   const named = `Filter ${name}${waits === undefined ? "" : ` ${waits}`}`;
+  if (meta?.range) {
+    return (
+      <RangeFilter
+        column={column}
+        label={named}
+        onOpenChange={onOpenChange}
+        open={open}
+        size={size}
+      />
+    );
+  }
   if (meta?.text) {
     const value = (column.getFilterValue() as string | undefined) ?? "";
     return (
       <PanelTrigger
         align="right"
+        childrenAtOnce
         appearance={{ kind: "bar", look: { icon: "funnel", tinted: value !== "" } }}
         control={CONTROL.columnFilter}
         label={named}

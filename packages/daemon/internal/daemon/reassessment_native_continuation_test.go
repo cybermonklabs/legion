@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -112,7 +111,14 @@ func exerciseRetainedNativeReassessment(t *testing.T, r *ownerStepsRig, client *
 	}
 	r.rt.ScriptProbeOf(tester.token, fake.ProbeResult{Kind: runtime.Gone})
 	tester.closeConn()
-	tester.waitState(supervise.StateFailed)
+	testwait.WithinPolling(t, r.stepWait(), 20*time.Millisecond, "the native tester to be served and read back as exhausted", func() bool {
+		return claimHeldIn(r.d.claim(tester.token), supervise.StateExhausted, func() supervise.ClaimState {
+			return readClaim().State
+		})
+	})
+	if stored := storedClaimState(t, r.st.Pool(), tester.token); stored != supervise.StateFailed {
+		t.Fatalf("the exhausted native tester has raw stored state %s, want failed", stored)
+	}
 	checks.awaitProcessed("task-launch-failed", start.BindingID)
 	failed := readClaim()
 	if failed.Pending == nil || failed.Pending.TaskLaunch == nil || *failed.Pending.TaskLaunch != *started.Pending.TaskLaunch ||
@@ -121,7 +127,7 @@ func exerciseRetainedNativeReassessment(t *testing.T, r *ownerStepsRig, client *
 		t.Fatalf("the failed native tester lost the taken task or exact process end: %+v", failed)
 	}
 	if after := readProductionCheck(t, r.st.Pool(), r.records, r.key); !reflect.DeepEqual(after, before) {
-		t.Fatalf("the native task failure changed the pending reassessment: before %+v, after %+v", before, after)
+		t.Fatalf("the native task failure changed the reassessment the boot closed: before %+v, after %+v", before, after)
 	}
 
 	var wakeID int64
@@ -132,58 +138,10 @@ func exerciseRetainedNativeReassessment(t *testing.T, r *ownerStepsRig, client *
 		t.Fatalf("release the exact old pending reassessment wake: %v", err)
 	}
 	checks.awaitProcessed("outbox", fmt.Sprintf("check-wake:%s:%d", r.key, wakeID))
-	var look record.ProductionCheck
-	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the original assessment to open look two with a new ID", func() bool {
-		look = readProductionCheck(t, r.st.Pool(), r.records, r.key)
-		return look.Open() && look.LookOpen && look.Looks == 2 && look.OpenedAt.Equal(before.OpenedAt) &&
-			look.LookID != "" && look.LookID != before.LookID && look.MergeSHA == before.MergeSHA
-	})
-	production := r.worker(claim.RoleTester)
-	if production.token != originalTester || production.token == tester.token {
-		t.Fatalf("the wake did not target the original production tester %s: got %s, native tester %s",
-			originalTester, production.token, tester.token)
+	if after := readProductionCheck(t, r.st.Pool(), r.records, r.key); !reflect.DeepEqual(after, before) {
+		t.Fatalf("the old reassessment wake changed the check the boot closed: before %+v, after %+v; want no further look: "+
+			"an earlier release opened the check with a bound, and such a check starts no look", before, after)
 	}
-	prompt, received := production.receiveWithin(stepRecordsWait, checks.relaunched)
-	if !received || prompt.DeliveryID == "" {
-		t.Fatalf("the original tester did not receive a delivery for look %d", look.Looks)
-	}
-	opened, openedErr := checkOpenedAt(prompt.Message)
-	lookID, idErr := lookIDOf(prompt.Message)
-	if openedErr != nil || idErr != nil || !opened.Equal(before.OpenedAt) || lookID != look.LookID {
-		t.Fatalf("the original worker received another assessment: opened %s, look %s, want %s/%s; decode errors %v, %v",
-			opened, lookID, before.OpenedAt, look.LookID, openedErr, idErr)
-	}
-	production.answer()
-	production.send(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
-	var confirmed supervise.Claim
-	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond,
-		"the original tester to confirm this exact reassessment delivery", func() bool {
-			var found bool
-			var err error
-			confirmed, found, err = r.st.ReadClaim(t.Context(), originalTester)
-			if err != nil || !found {
-				t.Fatalf("read the old tester: found %t, %v", found, err)
-			}
-			return confirmed.State == supervise.StateWorking && confirmed.Pending != nil &&
-				confirmed.Pending.ID == prompt.DeliveryID && !confirmed.Pending.ConfirmedAt.IsZero()
-		})
-	pending := confirmed.Pending
-	if pending.TaskLaunch != nil || pending.LookID != lookID || pending.LookID == before.LookID ||
-		pending.CheckLook.Look != look.Looks || !pending.CheckLook.OpenedAt.Equal(opened) {
-		t.Fatalf("the original tester confirmed a different delivery: %+v; previous look %s, current look %s",
-			pending, before.LookID, lookID)
-	}
-	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the delivered reassessment start to clear its queue row", func() bool {
-		var remains bool
-		err := r.st.Pool().QueryRow(t.Context(), `select exists(select 1 from outbox
-			where issue = $1 and kind = 'supervise' and 'outbox:' || id::text = $2)`, r.key, prompt.DeliveryID).Scan(&remains)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return !remains
-	})
-	t.Logf("REASSESSMENT_WAKE_DELIVERED issue=%s tester=%s delivery=%s look=%s confirmed=%s",
-		r.key, originalTester, prompt.DeliveryID, lookID, pending.ConfirmedAt.UTC().Format(time.RFC3339Nano))
 	if now := readClaim(); now.State != failed.State || now.Generation != failed.Generation || !reflect.DeepEqual(now.Pending, failed.Pending) {
 		t.Fatalf("the production-check wake restarted or changed the failed native tester: before %+v, after %+v", failed, now)
 	}
@@ -191,5 +149,5 @@ func exerciseRetainedNativeReassessment(t *testing.T, r *ownerStepsRig, client *
 	if !found || latest.Current != oldAttempt.Current || len(latest.Launches) != len(oldAttempt.Launches) || latest.Report != nil {
 		t.Fatalf("the production-check wake changed the original testing attempt: %+v", latest)
 	}
-	t.Logf("REASSESSMENT_NATIVE_FAILURE_KEPT issue=%s binding=%s check=%s look=%s", r.key, start.BindingID, before.LookID, look.LookID)
+	t.Logf("REASSESSMENT_NATIVE_FAILURE_KEPT issue=%s binding=%s check=%s outcome=%s tester=%s", r.key, start.BindingID, before.LookID, before.Outcome, originalTester)
 }

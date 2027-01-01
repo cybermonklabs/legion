@@ -52,7 +52,7 @@ func TestEventStreamRelayLogsHowLongASlowReadTook(t *testing.T) {
 	relay.lagEvery = time.Nanosecond
 	var armed atomic.Bool
 	entered, release := make(chan time.Time, 1), make(chan struct{})
-	relay.aroundPage = func() func() {
+	relay.hooks.aroundPage = func() func() {
 		if armed.CompareAndSwap(true, false) {
 			entered <- time.Now()
 			<-release
@@ -99,7 +99,9 @@ func newLoggedRelay(t *testing.T, database *store.Store) (*EventStreamRelay, *st
 	logger := slog.New(slog.NewTextHandler(logged, nil))
 	deps := newRelayDeps(t, database)
 	deps.Log = func() *slog.Logger { return logger }
-	return NewEventStreamRelay(deps, t.Context()), logged
+	relay := NewEventStreamRelay(deps, t.Context())
+	wakeOnCommits(t, relay)
+	return relay, logged
 }
 
 type relayLagLine struct{ lagMs, lagIDs, readMs, cursor, newest int64 }

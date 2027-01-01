@@ -1,12 +1,13 @@
+import { Button } from "@legion/design/ui";
 import type { ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import type { Artifact, Ask, Comment, IssueDetails } from "../../api/types";
+import { KEEPS_DETAILS_ATTRIBUTE } from "../../hooks/useCloseOnLink";
 import { addressPath } from "../../lib/page-address";
 import { buildIssuePath } from "../refs/page-routes";
 import { documentItemPath } from "../refs/routes";
-import { KEEPS_DETAILS_ATTRIBUTE } from "./Margin";
 import { type DocumentBridge, useMargin } from "./margin-context";
 
 export const specArtifact: Artifact = {
@@ -21,7 +22,16 @@ export const specArtifact: Artifact = {
   ref_key: "CORE-1/spec",
   session_id: null,
   slug: "spec",
-  versions: [],
+  versions: [
+    {
+      authors: [],
+      created_at: "2026-09-09T00:00:00Z",
+      named: false,
+      number: 1,
+      size: 40,
+      summary: null,
+    },
+  ],
 };
 
 export const issue: IssueDetails = {
@@ -136,12 +146,11 @@ export function CommentLink(): ReactNode {
   const navigate = useNavigate();
 
   return (
-    <button
+    <Button
       onClick={() => navigate(buildIssuePath({ id: "comment-1", key: "CORE-1", kind: "comment" }))}
-      type="button"
     >
       Open comment
-    </button>
+    </Button>
   );
 }
 
@@ -149,12 +158,11 @@ export function SameCommentLink(): ReactNode {
   const navigate = useNavigate();
 
   return (
-    <button
+    <Button
       onClick={() => navigate(documentItemPath(specArtifact, { id: "comment-1", kind: "comment" }))}
-      type="button"
     >
       Open the same comment
-    </button>
+    </Button>
   );
 }
 
@@ -200,16 +208,15 @@ export function ReportEmptyLayoutButton({
   const { registerDocument, setBlockPlacements, setMarkPlacements } = useMargin();
 
   return (
-    <button
+    <Button
       onClick={() => {
         registerDocument(stubDocumentBridge(artifactId));
         setMarkPlacements(new Map());
         setBlockPlacements(new Map());
       }}
-      type="button"
     >
       Report layout
-    </button>
+    </Button>
   );
 }
 
@@ -227,8 +234,11 @@ const PX_PER_REM = 16;
 
 const WIDTH_CLAUSE = /^\(\s*(?:(min|max)-width\s*:|width\s*(<=?|>=?))\s*(\d*\.?\d+)(px|rem)\s*\)$/;
 
+const REDUCED_MOTION_CLAUSE = "(prefers-reduced-motion: reduce)";
+
 function viewportMatches(widthPx: number, remPx: number, query: string): boolean {
   return query.split(/\s+and\s+/i).every((clause) => {
+    if (clause.trim() === REDUCED_MOTION_CLAUSE) return false;
     const match = WIDTH_CLAUSE.exec(clause.trim());
     if (match === null) throw new Error(`stubViewport cannot read the media query "${query}"`);
     const [, bound, range, value, unit] = match;

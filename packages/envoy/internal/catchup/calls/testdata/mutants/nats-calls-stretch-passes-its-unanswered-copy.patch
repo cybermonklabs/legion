@@ -1,0 +1,23 @@
+# nats-calls-stretch-passes-its-unanswered-copy: a page gives the copies of a stretch behind one that has no answer, so a receipt passes that one.
+# package: ./internal/catchup/calls/
+# must fail: TestMailGivenAgainFillsOnlyWhatIsLeft/an_unanswered_copy_of_a_stretch_holds_up_its_own_stretch_alone
+--- a/packages/envoy/internal/catchup/calls/again.go
++++ b/packages/envoy/internal/catchup/calls/again.go
+@@ -186,7 +186,7 @@
+ 			case each.late != nil:
+ 				silent++
+ 			default:
+-				stops[each.box] = true
++				stops[each.box] = false
+ 			}
+ 		}
+ 		wanted = slices.DeleteFunc(wanted, stopped)
+@@ -262,7 +262,7 @@
+ 			if each.late != nil {
+ 				continue
+ 			}
+-			stops[each.box] = true
++			stops[each.box] = false
+ 			if !begun[each.box] {
+ 				each.box.replayHeld = holdup{each.waitsFor(), each.seq}
+ 			}

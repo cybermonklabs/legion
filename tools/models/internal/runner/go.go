@@ -233,7 +233,7 @@ func (s *session) declaredGoTest(m manifest.Model, test manifest.GoTest) (*decla
 		return nil, fmt.Errorf("%s: %w", goTestDeclarationKey, err)
 	}
 	if declared.Faults != nil {
-		if err := declared.faultsError(m); err != nil {
+		if err := declared.faultsError(s.unfiltered); err != nil {
 			return nil, err
 		}
 	}
@@ -247,7 +247,7 @@ func (s *session) declaredGoTest(m manifest.Model, test manifest.GoTest) (*decla
 	if declared.Model == "" || declared.Module == "" || declared.Package == "" || declared.ImportPath == "" {
 		return nil, fmt.Errorf("%s must name a model, module, package and import path", goTestDeclarationKey)
 	}
-	if declared.Model != m.ID || declared.Module != test.Module || filepath.Clean(declared.Package) != filepath.Clean(test.Package) ||
+	if declared.Model != m.ID || !declared.builtFor(test) ||
 		!slices.Equal(slices.Sorted(slices.Values(declared.Tags)), slices.Sorted(slices.Values(test.Tags))) {
 		return nil, nil
 	}
@@ -265,34 +265,42 @@ func (s *session) declaredGoTest(m manifest.Model, test manifest.GoTest) (*decla
 }
 
 func (d *declaredGoTest) faultsError(m manifest.Model) error {
-	if d.Model != m.ID || !slices.ContainsFunc(m.GoTests, func(t manifest.GoTest) bool {
-		return t.Module == d.Module && filepath.Clean(t.Package) == filepath.Clean(d.Package)
-	}) {
+	if d.Model != m.ID || !slices.ContainsFunc(m.GoTests, d.builtFor) {
 		return fmt.Errorf("%s declares the model %q, the module %q and the package %q, which name no Go test of %s, so none of the executables its faults object maps would run", goTestDeclarationKey, d.Model, d.Module, d.Package, m.ID)
 	}
+	executables := map[string]string{}
 	for _, name := range slices.Sorted(maps.Keys(d.Faults)) {
-		if !goFaultOf(m, name, d.Module, d.Package) {
+		if !d.checksFault(m, name) {
 			return fmt.Errorf("%s maps the fault %q, but %s has no such fault on a property that a Go test of the package %s checks", goTestDeclarationKey, name, m.ID, d.Package)
 		}
 		if !filepath.IsLocal(d.Faults[name]) {
 			return fmt.Errorf("%s must name the test executable of the fault %q relative to the absolute TEST_SRCDIR", goTestDeclarationKey, name)
 		}
+		executable := filepath.Clean(d.Faults[name])
+		if other, taken := executables[executable]; taken {
+			return fmt.Errorf("%s maps the faults %q and %q to one test executable, %q, which is built from the patch of one of them at most", goTestDeclarationKey, other, name, executable)
+		}
+		executables[executable] = name
 	}
 	for _, f := range m.Faults {
-		if _, mapped := d.Faults[f.Name]; !mapped && goFaultOf(m, f.Name, d.Module, d.Package) {
+		if _, mapped := d.Faults[f.Name]; !mapped && d.checksFault(m, f.Name) {
 			return fmt.Errorf("%s has a faults object that leaves out the fault %q, on a property that a Go test of the package %s checks, so that fault would build its patched tree within the step's deadline", goTestDeclarationKey, f.Name, d.Package)
 		}
 	}
 	return nil
 }
 
-func goFaultOf(m manifest.Model, name, module, pkg string) bool {
+func (d *declaredGoTest) checksFault(m manifest.Model, name string) bool {
 	i := slices.IndexFunc(m.Faults, func(f manifest.Fault) bool { return f.Name == name })
 	return i >= 0 && slices.ContainsFunc(m.Properties, func(p manifest.Property) bool {
 		return p.Name == m.Faults[i].Violates && slices.ContainsFunc(m.GoTests, func(test manifest.GoTest) bool {
-			return test.Name == p.GoTest && test.Module == module && filepath.Clean(test.Package) == filepath.Clean(pkg)
+			return test.Name == p.GoTest && d.builtFor(test)
 		})
 	})
+}
+
+func (d *declaredGoTest) builtFor(test manifest.GoTest) bool {
+	return test.Module == d.Module && filepath.Clean(test.Package) == filepath.Clean(d.Package)
 }
 
 func (s *session) runDeclaredGoTest(ctx context.Context, m manifest.Model, test manifest.GoTest, exe string, depth manifest.Depth, row report.Row, declared *declaredGoTest, binary string) (report.Row, error) {
@@ -334,12 +342,9 @@ func (s *session) runDeclaredGoTest(ctx context.Context, m manifest.Model, test 
 	if out.Elapsed != nil && !out.Incomplete() {
 		row.Go = &report.GoTime{Run: *out.Elapsed}
 	}
-	keepEvents := s.options.Report != "" && row.Fault == ""
 	var events []string
-	row.Verdict, events = verdict.Go(out, declared.expected, declared.ImportPath, false, keepEvents)
-	if keepEvents {
-		s.goEvents(events)
-	}
+	row.Verdict, events = verdict.Go(out, declared.expected, declared.ImportPath, false, s.options.Report != "" && row.Fault == "")
+	s.goEvents(events)
 	return row, nil
 }
 

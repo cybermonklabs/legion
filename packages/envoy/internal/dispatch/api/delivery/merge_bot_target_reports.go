@@ -12,8 +12,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -28,7 +30,7 @@ type mergeBotTargetReportsV2 struct {
 
 func (s *Server) getMergeBotTargetReports(w http.ResponseWriter, r *http.Request) {
 	q := core.V2Query[mergeBotTargetReportsQuery](r)
-	owner, name, err := core.ParseSourceRepo(q.Repo)
+	owner, name, err := checkkit.ParseSourceRepo(q.Repo)
 	if err != nil {
 		core.WriteError(w, r, apicode.InvalidRepository, fmt.Sprintf(`repo must name a repository "owner/name" (got %q)`, q.Repo))
 		return
@@ -64,7 +66,7 @@ func (s *Server) getMergeBotTargetReports(w http.ResponseWriter, r *http.Request
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, mergeBotTargetReportsV2{Batches: batches})
+	routing.WriteJSON(w, http.StatusOK, mergeBotTargetReportsV2{Batches: batches})
 }
 
 // blankMergeBotTargetReports keeps, of a batch that holds a pull request the viewer does not see,

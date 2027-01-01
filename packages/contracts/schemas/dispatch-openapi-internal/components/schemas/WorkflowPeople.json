@@ -1,0 +1,40 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "approvals": {
+      "items": {
+        "$ref": "#/components/schemas/WorkflowApproval"
+      },
+      "type": "array"
+    },
+    "asks": {
+      "items": {
+        "$ref": "#/components/schemas/WorkflowAsk"
+      },
+      "type": "array"
+    },
+    "notices": {
+      "items": {
+        "$ref": "#/components/schemas/WorkflowNotice"
+      },
+      "type": "array"
+    },
+    "status": {
+      "$ref": "#/components/schemas/WorkflowStatus"
+    },
+    "waits": {
+      "items": {
+        "$ref": "#/components/schemas/WorkflowWait"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "status",
+    "approvals",
+    "asks",
+    "waits",
+    "notices"
+  ],
+  "type": "object"
+}

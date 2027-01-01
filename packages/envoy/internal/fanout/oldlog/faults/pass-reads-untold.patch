@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/internal/fanout/oldlog/pass.go b/packages/envoy/internal/fanout/oldlog/pass.go
+--- a/packages/envoy/internal/fanout/oldlog/pass.go
++++ b/packages/envoy/internal/fanout/oldlog/pass.go
+@@ -134,7 +134,6 @@
+ 			return ErrLogChanged
+ 		}
+ 		m.LogID = p.cfg.LogID
+-		p.d.Slice.Read(m)
+ 		for bytes += storedBytes(m); bytes >= p.cfg.BlockBytes; bytes -= p.cfg.BlockBytes {
+ 			if err := p.block(ctx); err != nil {
+ 				return err

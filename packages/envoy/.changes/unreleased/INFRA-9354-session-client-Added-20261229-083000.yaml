@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  Two Go clients for the Dispatch server in `envoybus`, which no Dispatch build starts yet.
+  `DispatchSessions` asks the listener's endpoints for Dispatch and reads who is present, on one
+  connection. Each operation ends within five seconds. A failed read is an error and never an empty
+  answer, and a resolve without a readable answer says that the listener may have acted.
+  `Publisher` stores a message under its caller's id, so a message sent on a session's old and new
+  subject is stored once. It writes the origin record of a direct Send only for a message that the
+  stream did not hold already. It refuses a copy of Dispatch's that leaves less than 8 KiB of the
+  server's max payload free, as `POST /v1/messages/send` does.
+time: 2026-12-29T08:30:00Z
+custom:
+  Issue: INFRA-9354

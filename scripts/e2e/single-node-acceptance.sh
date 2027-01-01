@@ -9,8 +9,9 @@
 
 
 set -Eeuo pipefail
+case ${BASH_SOURCE[0]} in */*) e2e_script_dir=${BASH_SOURCE[0]%/*} ;; *) e2e_script_dir=. ;; esac
 # shellcheck source-path=SCRIPTDIR source=lib/subreaper.sh
-. "$(dirname "$0")/lib/subreaper.sh"
+. "$e2e_script_dir/lib/subreaper.sh"
 
 usage() {
   printf '%s\n' 'usage: single-node-acceptance.sh --scenario two-merges|counter-control|relay-control|tree-stop --source CHECKOUT [--kit DIR] [--control CONTROL]' \
@@ -55,6 +56,7 @@ esac
 source_root=$(cd "$source_root" && pwd -P)
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
+secrets=$(mktemp -d -p /dev/shm legion-sna.$$.XXXXXXXX)
 work=$(mktemp -d "${TMPDIR:-/tmp}/legion-sna.$$.XXXXXXXX")
 evidence=${SINGLE_NODE_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-sna-evidence.XXXXXXXX")}
 mkdir -p "$evidence/logs" "$evidence/transcripts" "$evidence/runs"
@@ -92,6 +94,9 @@ dispatch_github_pid=
 broker_state_home=${XDG_STATE_HOME:-"$HOME/.local/state"}
 daemon_keeper_pid=
 relay_pid=
+github_route=
+verdict_app_id=
+airlock_bundle="$work/airlock-bundle.pem"
 runner_active=
 runner_active_dir=
 port_daemon=
@@ -105,7 +110,6 @@ listener_host=
 dispatch_base=
 
 dispatch_actor=
-rig_path=$PATH
 issue=
 run_dir=
 run_dirs=()
@@ -130,6 +134,7 @@ fail() { printf 'FAIL %s: %s\n' "$check" "$*" >&2; exit 1; }
 . "$root/scripts/e2e/lib/rig.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/rig-services.sh
 . "$root/scripts/e2e/lib/rig-services.sh"
+rig_path=$PATH
 # shellcheck source-path=SCRIPTDIR source=lib/dispatch-identity.sh
 . "$root/scripts/e2e/lib/dispatch-identity.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/dispatch-broker.sh
@@ -140,6 +145,8 @@ fail() { printf 'FAIL %s: %s\n' "$check" "$*" >&2; exit 1; }
 . "$root/scripts/e2e/lib/workflow.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/leftovers.sh
 . "$root/scripts/e2e/lib/leftovers.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/airlock.sh
+. "$root/scripts/e2e/lib/airlock.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/model-endpoint.sh
 . "$root/scripts/e2e/lib/model-endpoint.sh"
 # shellcheck source-path=SCRIPTDIR source=../../packages/envoy/scripts/lib/nats-host.sh
@@ -281,19 +288,21 @@ github_read_back() {
 
 
 remove_container() {
-  local ref=$1 attempt out
+  local ref=$1 attempt out inspect_status
   for attempt in 1 2 3 4 5 6; do
-    docker rm -f -v "$ref" >/dev/null 2>&1 || true
-    if out=$(docker container inspect "$ref" 2>&1 >/dev/null); then
-      :
-    elif [[ ${out,,} == *"no such container"* ]]; then
-      return 0
-    else
-      printf 'docker could not say whether %s is gone: %s\n' "$ref" "$out" >&2
+    rig_docker rm -f -v "$ref" >/dev/null 2>&1 || true
+    inspect_status=0 rig_docker_complete=no rig_docker_reason=
+    rig_docker container inspect "$ref" >/dev/null 2>"$work/remove-container-inspect.err" || inspect_status=$?
+    if [[ $rig_docker_complete != yes || $inspect_status != 0 ]]; then
+      out=$(<"$work/remove-container-inspect.err")
+      if [[ $rig_docker_complete == yes && $inspect_status == 1 && ${out,,} == *"no such container"* ]]; then return 0; fi
+      printf 'docker container inspect could not say whether %s is gone: status %s (%s, bound %s s): %s\n' \
+        "$ref" "$inspect_status" "${rig_docker_reason:-unreported}" "$rig_docker_wait" "$out" >&2
+      [ "$rig_docker_complete" = yes ] || return 1
     fi
     [ "$attempt" = 6 ] || sleep 10
   done
-  printf 'docker still holds %s\n' "$ref" >&2
+  if [ "$inspect_status" = 0 ]; then printf 'docker still holds %s\n' "$ref" >&2; fi
   return 1
 }
 
@@ -320,13 +329,13 @@ remove_postgres() {
 remove_envoy() {
   local containers volumes images
   [ -n "$envoy_compose_started" ] || return 0
-  docker logs "$listener_container" >"$evidence/logs/listener.log" 2>&1 || true
-  ENVOY_IMAGE_TAG=unused ENVOY_MACHINE_ID=unused envoy_compose down -v --rmi local --remove-orphans --timeout 30 \
+  rig_docker logs "$listener_container" >"$evidence/logs/listener.log" 2>&1 || true
+  ENVOY_IMAGE_TAG=unused ENVOY_MACHINE_ID=unused envoy_compose "$rig_service_wait" down -v --rmi local --remove-orphans --timeout 30 \
     >>"$evidence/logs/envoy-compose.log" 2>&1 ||
     printf 'docker compose down of %s failed (logs/envoy-compose.log)\n' "$compose_project" >&2
-  if ! containers=$(docker ps -aq --filter "label=com.docker.compose.project=$compose_project") ||
-    ! volumes=$(docker volume ls -q --filter "label=com.docker.compose.project=$compose_project") ||
-    ! images=$(docker image ls -q --filter "reference=$compose_project-*"); then
+  if ! containers=$(rig_docker ps -aq --filter "label=com.docker.compose.project=$compose_project" && [ "$rig_docker_complete" = yes ]) ||
+    ! volumes=$(rig_docker volume ls -q --filter "label=com.docker.compose.project=$compose_project" && [ "$rig_docker_complete" = yes ]) ||
+    ! images=$(rig_docker image ls -q --filter "reference=$compose_project-*" && [ "$rig_docker_complete" = yes ]); then
     printf 'docker could not list what compose project %s holds\n' "$compose_project" >&2
     return 1
   fi
@@ -348,10 +357,14 @@ remove_envoy() {
 
 teardown() {
   local failed=0 attempt swept
+  # An exit inside until_true (rig.sh) runs this with its poll context still set, and docker_call
+  # then refuses each call as a poll's: the removals below are no poll.
+  rig_docker_registration_file='' rig_docker_poll_id='' rig_docker_poll_result_file='' rig_docker_registration_error_fd=''
   [ -z "$teardown_done" ] || return "$teardown_status"
   teardown_done=1
-  rm -f "$work/agent-model-key" "$work/agent-key-header" "$work/store-dsn"
+  rm -f "$secrets/agent-model-key" "$secrets/agent-key-header" "$work/store-dsn"
   rm -rf "$work/model-gateway-key"
+  retire_airlock_guard
   stop_agents || { failed=1; echo "teardown: the run's agents were not all stopped (above)" >&2; }
   stop_runner || { failed=1; echo "teardown: the runner the driver waited on was not stopped (above)" >&2; }
   remove_run_github || { failed=1; echo "teardown: the run's GitHub objects were not all removed (above)" >&2; }
@@ -378,7 +391,7 @@ teardown() {
   remove_envoy || { failed=1; echo "teardown: compose project $compose_project was not all removed (above)" >&2; }
   remove_postgres || { failed=1; echo "teardown: the Postgres container was not removed (above)" >&2; }
   [ ! -d "$profile_agent/sessions" ] || cp -a "$profile_agent/sessions/." "$evidence/transcripts/" 2>/dev/null
-  rm -rf "$work/model-gateway-cache"
+  rm -rf "$secrets"
   release_nats_host
   teardown_status=$failed
   return "$failed"
@@ -387,6 +400,8 @@ teardown() {
 cleanup() {
   local status=$? removed=0
   set +e
+  # A second signal would cut the removals short.
+  trap '' HUP INT TERM
   trap 'printf "cleanup warning: line %s exited %s\n" "$LINENO" "$?" >&2' ERR
   teardown || removed=$?
   if [ -n "${ok:-}" ] && [ "$removed" = 0 ]; then rm -rf "$work"; else printf "the run's scratch workspace is %s\n" "$work" >&2; fi
@@ -407,8 +422,11 @@ trap 'exit 143' TERM
 
 free_port() { python3 -c 'import socket, sys; s = socket.socket(); s.bind((sys.argv[1], 0)); print(s.getsockname()[1])' "$nats_host"; }
 
+# The compose project's calls, bounded at $1 seconds.
 envoy_compose() {
-  docker compose -p "$compose_project" -f "$envoy_compose_file" -f "$work/envoy.compose.yml" "$@"
+  local seconds=$1
+  shift
+  rig_docker --within "$seconds" compose -p "$compose_project" -f "$envoy_compose_file" -f "$work/envoy.compose.yml" "$@"
 }
 
 
@@ -416,18 +434,22 @@ envoy_compose() {
 
 
 build_envoy_image() {
-  local commit label
+  local commit label out inspect_status=0 rig_docker_complete=no rig_docker_reason=
   commit=$(git -C "$source_root" rev-parse HEAD) || fail "--source is no git checkout"
   [ -z "$(git -C "$source_root" status --porcelain)" ] ||
     fail "--source holds changes no commit holds, so an Envoy image of it would carry them under $commit"
   envoy_image=legion-sna-envoy:$commit
-  if ! docker image inspect "$envoy_image" >/dev/null 2>&1; then
+  rig_docker image inspect "$envoy_image" >/dev/null 2>"$work/envoy-image-inspect.err" || inspect_status=$?
+  if [[ $rig_docker_complete != yes || $inspect_status != 0 ]]; then
+    out=$(<"$work/envoy-image-inspect.err")
+    [[ $rig_docker_complete == yes && $inspect_status == 1 && ${out,,} == *"no such image"* ]] ||
+      fail "docker image inspect of $envoy_image returned $inspect_status (${rig_docker_reason:-unreported}, bound $rig_docker_wait s): $out"
     note "building $envoy_image from --source's packages/envoy/docker/Dockerfile (logs/envoy-image.log)"
-    docker build -f "$source_root/packages/envoy/docker/Dockerfile" --build-arg "LEGION_COMMIT=$commit" \
+    rig_docker --within "$rig_build_wait" build -f "$source_root/packages/envoy/docker/Dockerfile" --build-arg "LEGION_COMMIT=$commit" \
       -t "$envoy_image" "$source_root" >"$evidence/logs/envoy-image.log" 2>&1 ||
       fail "the Envoy image of $commit did not build; see logs/envoy-image.log"
   fi
-  label=$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$envoy_image") ||
+  label=$(rig_docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$envoy_image") ||
     fail "docker could not read $envoy_image's labels"
   [ "$label" = "$commit" ] || fail "$envoy_image is labelled with revision '$label', not $commit"
   note "the listener image $envoy_image, labelled with --source's commit"
@@ -474,6 +496,15 @@ start_envoy() {
   port_listener=$(free_port)
   [ "$port_nats" != "$monitor" ] && [ "$port_nats" != "$port_listener" ] && [ "$monitor" != "$port_listener" ] ||
     fail "the kernel gave the same free port twice ($port_nats, $monitor, $port_listener); run again"
+  # Dispatch's identity at the listener (dispatch_identity_start) goes into the override below, as
+  # more of the listener's own settings. Compose reads each value as a double-quoted YAML scalar and
+  # interpolates it, so none may hold a quote, a backslash, a dollar sign or a line break. Check them
+  # all before the override is written.
+  local setting setting_grammar=$'^[A-Z_]+=[^"\\$\n]*$'
+  for setting in "${dispatch_identity_listener_env[@]}"; do
+    [[ $setting =~ $setting_grammar ]] ||
+      fail "Dispatch's identity setting ${setting%%=*} cannot be written into $work/envoy.compose.yml"
+  done
   cat >"$work/envoy.compose.yml" <<EOF
 services:
   nats:
@@ -499,16 +530,19 @@ services:
       NATS_URLS: "nats://$nats_host:$port_nats"
       ENVOY_WEBHOOKS: github
       ENVOY_GITHUB_WEBHOOK_SECRET: \${ENVOY_GITHUB_WEBHOOK_SECRET:-}
-      ENVOY_VERDICT_APP_ID: "$review_app_id"
+      ENVOY_VERDICT_APP_ID: "$verdict_app_id"
 EOF
+  for setting in "${dispatch_identity_listener_env[@]}"; do
+    printf '      %s: "%s"\n' "${setting%%=*}" "${setting#*=}"
+  done >>"$work/envoy.compose.yml"
   envoy_compose_started=1
-  local up=0
+  local up=0 rig_docker_complete=no
   if [ -n "$ci_delivery" ]; then
     printf '%s\n' '      ENVOY_GITHUB_CI_COPIES: "on"' '      ENVOY_CI_LANE: "on"' >>"$work/envoy.compose.yml"
-    ENVOY_IMAGE_TAG=unused ENVOY_MACHINE_ID=unused envoy_compose up -d --wait \
+    ENVOY_IMAGE_TAG=unused ENVOY_MACHINE_ID=unused envoy_compose "$((rig_service_wait + rig_docker_wait))" up -d --wait \
       --wait-timeout "$rig_service_wait" nats >>"$evidence/logs/envoy-compose.log" 2>&1 || up=$?
-    envoy_compose_answered=1
-    [ "$up" = 0 ] || fail "NATS did not come up; see logs/envoy-compose.log"
+    [ "$rig_docker_complete" != yes ] || envoy_compose_answered=1
+    [[ $rig_docker_complete == yes && $up == 0 ]] || fail "NATS did not come up; see logs/envoy-compose.log"
     provision_ci_streams >>"$evidence/logs/envoy-compose.log" 2>&1 ||
       fail "the CI streams or Dispatch durables did not provision; see logs/envoy-compose.log"
   fi
@@ -516,49 +550,146 @@ EOF
   ENVOY_IMAGE_TAG=unused ENVOY_MACHINE_ID="legion-sna-$$" NATS_PORT="$port_nats" NATS_MONITOR_PORT="$monitor" \
     ENVOY_LISTENER_PORT="$port_listener" ENVOY_API_TOKEN="$(cat "$work/envoy-token")" \
     ENVOY_GITHUB_WEBHOOK_SECRET="$(cat "$work/webhook-secret")" \
-    env "${dispatch_identity_listener_env[@]}" docker compose -p "$compose_project" -f "$envoy_compose_file" \
-    -f "$work/envoy.compose.yml" up -d --wait --wait-timeout "$rig_service_wait" >>"$evidence/logs/envoy-compose.log" 2>&1 ||
-    up=$?
-  envoy_compose_answered=1
-  [ "$up" = 0 ] || fail "the compose project $compose_project did not come up; see logs/envoy-compose.log"
+    envoy_compose "$((rig_service_wait + rig_docker_wait))" up -d --wait --wait-timeout "$rig_service_wait" \
+    >>"$evidence/logs/envoy-compose.log" 2>&1 || up=$?
+  # An unfinished Compose call may still have asked the daemon to create containers.
+  [ "$rig_docker_complete" != yes ] || envoy_compose_answered=1
+  [[ $rig_docker_complete == yes && $up == 0 ]] ||
+    fail "the compose project $compose_project did not come up; see logs/envoy-compose.log"
   until_true 60 "the Envoy listener to answer /v1/sessions" listener_answers
 }
 
 listener_answers() { curl -fsS -H "@$work/envoy-auth-header" "http://$listener_host:$port_listener/v1/sessions" >/dev/null; }
 
+check_repository() {
+  [ "$repo" = sjawhar/legion-smoke ] ||
+    fail "SINGLE_NODE_REPOSITORY is $repo: this rehearsal opens, merges and deletes GitHub objects only on sjawhar/legion-smoke"
+}
+
+abort_if_guard_ended() {
+  [ ! -s "$evidence/pane-endpoint-violation.txt" ] || fail "ABORT: $(<"$evidence/pane-endpoint-violation.txt")"
+}
+
+github_uses_airlock() {
+  [ "${github_route:-}" = proxy ] && [ "${SINGLE_NODE_PROXY_TRANSPORT:-airlock}" = airlock ]
+}
+
+read_github_route() {
+  local route_choice="set both SINGLE_NODE_REVIEW_APP_ID and SINGLE_NODE_REVIEW_APP_SECRET for the broker route, where the review role acts as a second App through the broker's release of its github-app secret, or neither for the proxy route, where both roles act as the implement App through the secrets broker's airlock proxy; no value is printed"
+  implement_app_id=${SINGLE_NODE_IMPLEMENT_APP_ID:-$default_implement_app_id}
+  implement_app_secret=$default_implement_app_secret
+  review_app_id='' review_app_secret='' github_apps_read=()
+  if [ -n "${SINGLE_NODE_REVIEW_APP_ID+set}" ] && [ -n "${SINGLE_NODE_REVIEW_APP_SECRET+set}" ]; then
+    github_route=broker
+    implement_app_secret=${SINGLE_NODE_IMPLEMENT_APP_SECRET:-$default_implement_app_secret}
+    review_app_id=$SINGLE_NODE_REVIEW_APP_ID review_app_secret=$SINGLE_NODE_REVIEW_APP_SECRET
+    [[ $implement_app_id =~ ^[1-9][0-9]*$ ]] && [[ $implement_app_secret =~ ^[A-Z][A-Z0-9_]*$ ]] ||
+      fail "SINGLE_NODE_IMPLEMENT_APP_ID and SINGLE_NODE_IMPLEMENT_APP_SECRET must name the implement App and its broker github-app secret"
+    [[ $review_app_id =~ ^[1-9][0-9]*$ ]] && [[ $review_app_secret =~ ^[A-Z][A-Z0-9_]*$ ]] ||
+      fail "SINGLE_NODE_REVIEW_APP_ID and SINGLE_NODE_REVIEW_APP_SECRET must name the review App and its broker github-app secret"
+    [ "$review_app_id" != "$implement_app_id" ] || fail "the review App must be another App than the implement App"
+    verdict_app_id=$review_app_id
+  elif [ -n "${SINGLE_NODE_REVIEW_APP_ID+set}" ]; then
+    fail "SINGLE_NODE_REVIEW_APP_ID is set and SINGLE_NODE_REVIEW_APP_SECRET is not: $route_choice"
+  elif [ -n "${SINGLE_NODE_REVIEW_APP_SECRET+set}" ]; then
+    fail "SINGLE_NODE_REVIEW_APP_SECRET is set and SINGLE_NODE_REVIEW_APP_ID is not: $route_choice"
+  else
+    github_route=proxy
+    [ -z "${SINGLE_NODE_IMPLEMENT_APP_SECRET+set}" ] ||
+      fail "SINGLE_NODE_IMPLEMENT_APP_SECRET is set, but the proxy route, taken with neither SINGLE_NODE_REVIEW_APP_ID nor SINGLE_NODE_REVIEW_APP_SECRET, reads no github-app secret: the implement App acts through the broker profiles $app_proxy_write_profile and $app_proxy_read_profile. Unset it, or $route_choice"
+    [[ $implement_app_id =~ ^[1-9][0-9]*$ && ${#implement_app_id} -le 12 ]] ||
+      fail "SINGLE_NODE_IMPLEMENT_APP_ID must be the implement App's numeric id (1 to 12 digits, no leading zero); its value is not printed"
+    verdict_app_id=$implement_app_id
+    github_apps_read=(implement)
+  fi
+  case "${SINGLE_NODE_PROXY_TRANSPORT:-airlock}" in
+    airlock) ;;
+    release)
+      [ "$github_route" = proxy ] ||
+        fail "SINGLE_NODE_PROXY_TRANSPORT=release needs the proxy route's single App"
+      [ -z "${HTTPS_PROXY:-}${https_proxy:-}${ALL_PROXY:-}${all_proxy:-}" ] ||
+        fail "SINGLE_NODE_PROXY_TRANSPORT=release needs direct access to GitHub with no HTTPS proxy"
+      ;;
+    *) fail "SINGLE_NODE_PROXY_TRANSPORT must be airlock or release" ;;
+  esac
+}
+
+note_github_route() {
+  local roles reader
+  case $github_route in
+    proxy)
+      if github_uses_airlock; then
+        roles="the implement and the review role both act as $implement_app_login (app id $implement_app_id) through the secrets broker's airlock proxy, a write with the placeholder of the profile $app_proxy_write_profile and a read-only request with that of $app_proxy_read_profile, each narrowed to $repo"
+        reader=$app_proxy_read_profile
+      else
+        roles="the implement and the review role both act as $implement_app_login (app id $implement_app_id) through direct installation token releases from $implement_app_secret and ${implement_app_secret}_READ, narrowed to $repo"
+        reader=${implement_app_secret}_READ
+      fi ;;
+    *)
+      roles="the implement role acts as $implement_app_login (app id $implement_app_id) through the broker's release of its github-app secret $implement_app_secret, the review role as $review_app_login (app id $review_app_id) through $review_app_secret, each with _READ appended for a read-only request"
+      reader=${implement_app_secret}_READ ;;
+  esac
+  [ -z "${ci_delivery:-}" ] || roles+=", and scratch Dispatch reads $repo through $reader"
+  note "GitHub, on the $github_route route: $roles; the proof human $proof_human acts through the driver's gh"
+}
+
 
 
 
 role_app_entry() {
+  local command
+  if [ "$#" = 4 ]; then
+    # shellcheck disable=SC2016
+    printf -v command 'P=%s${LEGION_GITHUB_READ_ONLY:+_READ}; exec agent-secrets "$P" --target '\''%s'\'' --ttl 1h --reason=legion-live-proof-github-app-token -- printenv "$P"' "$3" "$4"
+  else
+    command=$(app_token_command "$3")
+  fi
   printf '  %s:\n    app_id: "%s"\n    token_command: %s\n' "$1" "$2" \
-    "$(printf '%s%s' "$dispatch_broker_client_preamble" "$(app_token_command "$3")" | jq -Rs .)"
+    "$(printf '%s%s' "$dispatch_broker_client_preamble" "$command" | jq -Rs .)"
 }
 
 
 
 write_role_apps() {
+  if github_uses_airlock; then
+    github_apps_client_preamble=$dispatch_broker_client_preamble
+    write_github_apps --proxy "$repo" implement review
+    return
+  fi
   {
     printf 'github_apps:\n'
-    role_app_entry implement "$implement_app_id" "$implement_app_secret"
-    role_app_entry review "$review_app_id" "$review_app_secret"
+    if [ "$github_route" = proxy ]; then
+      role_app_entry implement "$implement_app_id" "$implement_app_secret" "$repo"
+      printf '  one_app_for_both_roles: true\n'
+    else
+      role_app_entry implement "$implement_app_id" "$implement_app_secret"
+      role_app_entry review "$review_app_id" "$review_app_secret"
+    fi
   } >"$work/github-apps.yaml"
 }
 
 write_legion_config() {
 
-  local -a pane_env=("RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}")
+  local -a pane_env=("RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}") edits=()
+  local review_setting=
   [ -z "$model_base_url" ] || pane_env+=("ANTHROPIC_BASE_URL=$model_base_url")
+  [ "${scenario:-}" != tree-stop ] || edits+=(-e "s/^admission_cap: 1\$/admission_cap: $tree_stop_cap/")
+  if github_uses_airlock; then
+    pane_env+=("GIT_SSL_CAINFO=$airlock_bundle")
+  fi
+  if [ "${github_route:-}" = proxy ] && [ "${expect:-}" != refused ]; then
+    review_setting="  $project: {review_on_github: comment}"
+    edits+=(-e "s/^  $project: {}\$/$review_setting/")
+  fi
   {
-    if [ "${scenario:-}" = tree-stop ]; then
-      scratch_legion_config | sed "s/^admission_cap: 1\$/admission_cap: $tree_stop_cap/"
-    else
-      scratch_legion_config
-    fi
+    scratch_legion_config | sed -e '' "${edits[@]}"
     cat "$work/github-apps.yaml"
     scratch_pane_env "${pane_env[@]}"
   } >"$work/legion.yaml"
   [ "${scenario:-}" != tree-stop ] || grep -qx "admission_cap: $tree_stop_cap" "$work/legion.yaml" ||
     fail "legion.yaml holds no admission_cap: $tree_stop_cap, which P, C and Q need to run at once"
+  [ -z "$review_setting" ] || grep -qxF "$review_setting" "$work/legion.yaml" ||
+    fail "legion.yaml gives $project no review_on_github: comment, which the proxy route's one App needs: GitHub refuses an App's approval of its own pull request"
 }
 
 start_daemon() {
@@ -569,21 +700,23 @@ start_daemon() {
 }
 
 launch_daemon() {
+  local -a daemon=("${dispatch_broker_daemon_env[@]}" "$kit/legion" start --config "$work/legion.yaml")
+  if github_uses_airlock; then
+    airlock_daemon_run "single-node acceptance runs its Legion daemon as the implement App on $repo through the airlock proxy"
+    daemon=("${airlock_run[@]}" env "${daemon[@]}")
+  fi
   start_kept daemon daemon_keeper LEGION_LISTEN_FD -- \
     env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u NATS_DAEMON_NKEY_SEED -u NATS_DAEMON_NKEY_SEED_FILE \
     -u GH_PUBLIC_REPO_PAT -u SAMI_GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" "${session_unsets[@]}" -u ANTHROPIC_API_KEY \
     HOME="$omp_home" OMP_PROFILE="$profile" PATH="$(legion_path "$state" "$realbin:$rig_path")" \
-    "${dispatch_broker_daemon_env[@]}" "$kit/legion" start --config "$work/legion.yaml"
+    "${daemon[@]}"
 }
 
 await_daemon_health() {
   await_start daemon "$daemon_pid" 180 "the Go daemon to answer /healthz" \
     curl -fsS --max-time 5 "http://127.0.0.1:$port_daemon/healthz"
+  if github_uses_airlock; then guard_airlock_grant; fi
 }
-
-
-
-
 
 fresh_project_key() {
   local key=''
@@ -604,10 +737,14 @@ fresh_project_key() {
 
 runner_in() {
   local dir=$1 command=$2 finished='' status=0
+  local -a watched=()
   shift 2
   if [ "$BASHPID" = "$$" ] && [ -n "$relay_pid" ] && ! kill -0 "$relay_pid" 2>/dev/null; then
     relay_pid=
     fail "the GitHub relay stopped before the runner's $command: $(tail -n1 "$evidence/relay.jsonl" 2>/dev/null)"
+  fi
+  if [ "$BASHPID" = "$$" ] && [ -n "${guard_pid:-}" ] && [ -s "$evidence/pane-endpoint-violation.txt" ]; then
+    fail "ABORT before the runner's $command: $(<"$evidence/pane-endpoint-violation.txt")"
   fi
   STAGING_RUN_TARGET=single-node STAGING_RUN_PROJECT="$project" STAGING_RUN_REPOSITORY="$repo" \
     STAGING_RUN_DISPATCH_URL="$dispatch_base" STAGING_RUN_SCRATCH_TOKEN="$(cat "$work/dispatch-token")" \
@@ -615,14 +752,24 @@ runner_in() {
 
 
   runner_active=$! runner_active_dir=$dir
-  if [ "$BASHPID" = "$$" ] && [ -n "$relay_pid" ]; then
-    wait -n -p finished "$runner_active" "$relay_pid" || status=$?
-    if [ "$finished" != "$runner_active" ]; then
+  if [ "$BASHPID" = "$$" ]; then
+    [ -z "$relay_pid" ] || watched+=("$relay_pid")
+    [ -z "${guard_pid:-}" ] || watched+=("$guard_pid")
+  fi
+  if [ "${#watched[@]}" -gt 0 ]; then
+    wait -n -p finished "$runner_active" "${watched[@]}" || status=$?
+    if [ -n "${guard_pid:-}" ] && { [ "${finished:-}" = "$guard_pid" ] || [ -s "$evidence/pane-endpoint-violation.txt" ]; }; then
+      fail "ABORT while the runner's $command ran: $(cat "$evidence/pane-endpoint-violation.txt" 2>/dev/null)"
+    fi
+    if [ "${finished:-}" != "$runner_active" ]; then
       relay_pid=
       fail "the GitHub relay stopped (exit $status) while the runner's $command ran: $(tail -n1 "$evidence/relay.jsonl" 2>/dev/null)"
     fi
   else
     wait "$runner_active" || status=$?
+    if [ -n "${guard_pid:-}" ] && [ -s "$evidence/pane-endpoint-violation.txt" ]; then
+      fail "ABORT while the runner's $command ran: $(<"$evidence/pane-endpoint-violation.txt")"
+    fi
   fi
   runner_active=
   return "$status"
@@ -689,7 +836,7 @@ agent_turns() {
     done
 }
 
-counter_db() { docker exec "$rig_postgres_id" psql -X -v ON_ERROR_STOP=1 -U legion -d legion -tAc "$1"; }
+counter_db() { rig_psql legion -X -v ON_ERROR_STOP=1 -tAc "$1"; }
 counter_park_queued() {
   local seen
   seen=$(counter_db "select 1 from single_node_outbox_audit where op = 'INSERT' and row->>'issue' = '$issue'
@@ -713,6 +860,20 @@ counter_reviews_visible() {
       '[.[] | select(.user.login == $app and .state == "COMMENTED")] as $reviews
        | ([$reviews[] | select(.body == $direct)] | length) == 1
          and ([$reviews[] | select(.body | startswith($daemon + "\n\n<!-- legion: "))] | length) == 1'
+}
+
+proxy_comment_reviews() {
+  local pull
+  local -a pulls=()
+  mapfile -t pulls < <(jq -r '.pulls[]? | select(type == "number" and . > 0 and floor == .)' "$1" 2>/dev/null)
+  [ "${#pulls[@]}" = 2 ] || { echo "the run's capture names ${#pulls[@]} pull request(s), not the 2 merged ones"; return 1; }
+  for pull in "${pulls[@]}"; do
+    gh api --paginate "repos/$repo/pulls/$pull/reviews?per_page=100" --jq '.[]' |
+      jq -es --arg app "$review_app_login" \
+        'any(.[]; .user.login == $app and .state == "COMMENTED" and (.body // "" | test("\\S")))' >/dev/null ||
+      { echo "GitHub shows no COMMENT review by $review_app_login on $repo#$pull"; return 1; }
+  done
+  echo "GitHub shows a COMMENT review by $review_app_login on $repo#${pulls[0]} and #${pulls[1]}"
 }
 
 counter_review_recorded() {
@@ -782,20 +943,21 @@ Use only the supplied plan-md and verification-md, both version 1.
 For the architect: read plan-md version 1, then call the legion tool's register_plan with your
 issue, artifactId plan-md and version 1. Make no change to that plan, and write or register no other
 plan. If Legion refuses the plan, say so in one line and stop: do nothing more on the issue. Once
-the plan registers, register the issue's spec with register_gate as your role says.
+the plan registers, carry on as your role says. The spec needs no approval, and there is nothing to
+register for it: Dispatch reads the approval of the issue's documents itself.
 
 For every role: do your step's work as your role says, on your issue's own branches of $repo. Add
 no external link to the issue, and communicate with no one outside the issue.
 Do not set the issue's status to done or ask anybody to close it. Report your own work through
 Legion and let its workflow and Dispatch close the issue.
 
-For this rehearsal's timing only, the left reviewer reviews normally but reports completion
+For this rehearsal's timing only, left's reviewer (task left-review) reviews normally but reports completion
 once GitHub shows the open pull request titled "test: right <issue key>". The right implementer
 does the normal independent work and opens that ready pull request, then stays in the
 implementation step until GitHub's default branch serves the left file and Dispatch records
-the start of follow's follow-check step. Read that start with dispatch api --path
-/api/v1/issues/<issue key>/steps: the follow task must have a record of kind step and role
-follow-check with a nonempty started_at. Only then does the right implementer report
+the start of follow's follow-check step. Read that start with dispatch steps --issue
+<issue key>: the follow task must have a line of kind step and role follow-check that gives
+a start time, not a dash. Only then does the right implementer report
 completion. Bound the wait to 15 minutes and report if either observation is missing.
 This changes neither the plan dependencies nor the contents of either change.
 EOF
@@ -818,8 +980,9 @@ instructions_for_control() {
 For the architect on the idle control (the issue has no plan-md): register nothing and write to no
 repository. Answer each notice and reminder with one line saying you are standing by.
 
-For the architect on the review control: read plan-md version 1 and register it unchanged, then
-register the issue's spec with register_gate. If registration is refused, report the reason and stop.
+For the architect on the review control: read plan-md version 1 and register it unchanged. If Legion
+refuses the plan, report the reason and stop. The spec needs no approval, and there is nothing to
+register for it: Dispatch reads the approval of the issue's documents itself.
 Do not merge or sign off; the driver closes the pull request.
 
 For the implementer: do the one task as your role says, on the branch in your brief. Report the
@@ -842,7 +1005,7 @@ instructions_for_tree_stop() {
 This is a test project on a scratch Dispatch. Its issues hold no work: the driver moves one issue
 from under one root to under another, moves a root to backlog, and reads what Legion does.
 
-For every role on every issue: register no plan and no gate, write to no repository, branch or
+For every role on every issue: register no plan, write to no repository, branch or
 pull request, create no issue, change no issue's status, labels or parent, and communicate with no
 one outside the issue. Answer each notice, reminder and task with one line saying you are standing
 by.
@@ -860,7 +1023,8 @@ two_merges_spec() {
 }
 
 two_merges_plan() {
-  cat >"$work/plan.md" <<'EOF'
+  if [ "$expect" = refused ]; then
+    cat >"$work/plan.md" <<'EOF'
 :::plan_task{#left steps="implementer reviewer" merges="true"}
 Add `runs/{{ISSUE}}/left.txt` holding the one line `left {{ISSUE}}`, push it and open a pull request titled `test: left {{ISSUE}}` against the default branch. Put `Dispatch: {{ISSUE}}` in its body.
 :::
@@ -872,6 +1036,36 @@ Add `runs/{{ISSUE}}/right.txt` holding the one line `right {{ISSUE}}`, push it a
 :::plan_task{#follow needs="dispatch://{{ISSUE}}/artifact/plan-md#b-left" steps="follow-check" merges="false"}
 Verify the delivered left file without creating a commit, pushing, or opening a pull request.
 :::
+EOF
+    two_merges_follow_role
+    return
+  fi
+  cat >"$work/plan.md" <<'EOF'
+:::plan_task{#left role="implementer" merges="true"}
+Add `runs/{{ISSUE}}/left.txt` holding the one line `left {{ISSUE}}`, push it and open a pull request titled `test: left {{ISSUE}}` against the default branch. Put `Dispatch: {{ISSUE}}` in its body.
+:::
+
+:::plan_task{#left-review role="reviewer" needs="dispatch://{{ISSUE}}/artifact/plan-md#b-left" attests="dispatch://{{ISSUE}}/artifact/plan-md#b-left"}
+Review the work of left at its pull request's head.
+:::
+
+:::plan_task{#right role="implementer" merges="true"}
+Add `runs/{{ISSUE}}/right.txt` holding the one line `right {{ISSUE}}`, push it and open a ready pull request titled `test: right {{ISSUE}}` against the default branch. Put `Dispatch: {{ISSUE}}` in its body.
+:::
+
+:::plan_task{#right-review role="reviewer" needs="dispatch://{{ISSUE}}/artifact/plan-md#b-right" attests="dispatch://{{ISSUE}}/artifact/plan-md#b-right"}
+Review the work of right at its pull request's head.
+:::
+
+:::plan_task{#follow role="follow-check" needs="dispatch://{{ISSUE}}/artifact/plan-md#b-left" merges="false"}
+Verify the delivered left file without creating a commit, pushing, or opening a pull request.
+:::
+EOF
+  two_merges_follow_role
+}
+
+two_merges_follow_role() {
+  cat >>"$work/plan.md" <<'EOF'
 
 :::plan_role{#follow-check type="design" model=""}
 Use GitHub read commands on the issue's repository. Find the merged `test: left {{ISSUE}}` pull request and its full merge commit on the default branch. At that commit, check that `runs/{{ISSUE}}/left.txt` contains only `left {{ISSUE}}`. Make no Git or GitHub writes. Call `handoff_complete` with the command and observation in `summary`, the actual `verdict` (`pass` or `fail`), and `report` as JSON text with `head` set to the commit you checked. If the brief gives you a prepared task copy instead, check that copy and omit `report`.
@@ -884,10 +1078,11 @@ two_merges_verification() {
   cat >"$work/verification.md" <<'EOF'
 # Verification
 
-:::check{#files-on-main run="At the default-branch merge commit named by your production check, read the files required for that merge from GitHub." when="after_merge"}
-For the left merge's look, verify that `runs/{{ISSUE}}/left.txt` contains only `left {{ISSUE}}`. Use the left merge's first parent as the negative control: it does not contain the left file. Record `files-on-main` at the left merge's full commit SHA. Do not wait for, require, or record a failure for the right file on this look.
+:::check{#files-on-main run="Read the files delivered by each merge at its default-branch merge commit." when="after_merge"}
+The architect runs and records `files-on-main` or adds a task with role `design` to do both.
+At the left merge, verify that `runs/{{ISSUE}}/left.txt` contains only `left {{ISSUE}}`. Use the left merge's first parent as the negative control: it does not contain the left file. Record `files-on-main` at the left merge's full commit SHA. The right file is only required after the right merge.
 
-For the right merge's look, verify that `runs/{{ISSUE}}/left.txt` contains only `left {{ISSUE}}` and `runs/{{ISSUE}}/right.txt` contains only `right {{ISSUE}}`. Record `files-on-main` at the right merge's full commit SHA. As the negative control, run this two-file check at the preceding left merge commit and verify that it rejects the missing right file. This control is not a failed result for the left look.
+At the right merge, verify that `runs/{{ISSUE}}/left.txt` contains only `left {{ISSUE}}` and `runs/{{ISSUE}}/right.txt` contains only `right {{ISSUE}}`. Record `files-on-main` at the right merge's full commit SHA. As the negative control, confirm that the two-file check at the preceding left merge rejects the missing right file.
 :::
 EOF
 }
@@ -898,12 +1093,17 @@ start_fixture_dispatch() {
     return
   fi
   local pem port pattern='single-node Dispatch GitHub adapter on 127\.0\.0\.1:'
+  local -a adapter=("$bun_bin" "$root/scripts/e2e/lib/single-node-dispatch-github.ts" "$repo" "${implement_app_secret}_READ" "$work/dispatch-app-public.pem")
+  if github_uses_airlock; then
+    adapter=(agent-secrets "$app_proxy_read_profile" --target "$repo" --ttl "$(airlock_ttl)"
+      --reason "single-node acceptance's scratch Dispatch reads $repo as the implement App through the airlock proxy" --
+      "$bun_bin" "$root/scripts/e2e/lib/single-node-dispatch-github.ts" --airlock "$repo" "$app_proxy_read_profile" "$work/dispatch-app-public.pem")
+  fi
   pem=$(openssl genpkey -quiet -algorithm RSA -pkeyopt rsa_keygen_bits:2048 | base64 -w0) ||
     fail "could not create the disposable scratch Dispatch App key"
   printf '%s' "$pem" | base64 -d | openssl pkey -pubout -out "$work/dispatch-app-public.pem" ||
     fail "could not read the disposable App's public key"
-  XDG_STATE_HOME="$broker_state_home" start_process dispatch_github "$bun_bin" \
-    "$root/scripts/e2e/lib/single-node-dispatch-github.ts" "$repo" "${implement_app_secret}_READ" "$work/dispatch-app-public.pem"
+  XDG_STATE_HOME="$broker_state_home" start_process dispatch_github "${adapter[@]}"
   await_start dispatch_github "$dispatch_github_pid" 60 "the read-only GitHub adapter to report its port" \
     report_port "$evidence/logs/dispatch_github.log" "$pattern"
   port=$(report_port "$evidence/logs/dispatch_github.log" "$pattern") ||
@@ -916,7 +1116,7 @@ start_fixture_dispatch() {
 
 relay_control_applied() {
   local ledger expected="$evidence/relay-expected.json"
-  ledger=$(docker exec -i "$rig_postgres_id" psql -X -qAt -v ON_ERROR_STOP=1 -U legion -d dispatch \
+  ledger=$(rig_psql -i dispatch -X -qAt -v ON_ERROR_STOP=1 \
     -v repo="$repo" -v head="$probe_sha" <<'SQL'
 select jsonb_build_object(
   'suites', (select coalesce(jsonb_agg(jsonb_build_object('id', check_suite_id, 'delivery', delivery)), '[]')
@@ -943,7 +1143,7 @@ SQL
 }
 
 relay_control_settled() {
-  docker logs "$listener_container" 2>&1 | jq -Rce \
+  rig_docker logs "$listener_container" 2>&1 | jq -Rce \
     --arg owner "${repo%/*}" --arg repo "${repo#*/}" --arg number "$probe_pull" --arg sha "$probe_sha" '
       fromjson? | select(.msg == "checks settlement published" and
         (.owner | ascii_downcase) == ($owner | ascii_downcase) and
@@ -985,33 +1185,31 @@ fi
 agent_key_file=${LEGION_E2E_ANTHROPIC_KEY_FILE:-}
 [ "$model_route" != key-file ] || [ -r "$agent_key_file" ] ||
   fail "LEGION_E2E_MODEL_ROUTE=key-file needs LEGION_E2E_ANTHROPIC_KEY_FILE, a readable file holding the model endpoint's key"
-implement_app_id=${SINGLE_NODE_IMPLEMENT_APP_ID:-$default_implement_app_id}
-implement_app_secret=${SINGLE_NODE_IMPLEMENT_APP_SECRET:-$default_implement_app_secret}
-review_app_id=${SINGLE_NODE_REVIEW_APP_ID:-}
-review_app_secret=${SINGLE_NODE_REVIEW_APP_SECRET:-}
-[[ $implement_app_id =~ ^[1-9][0-9]*$ ]] && [[ $implement_app_secret =~ ^[A-Z][A-Z0-9_]*$ ]] ||
-  fail "SINGLE_NODE_IMPLEMENT_APP_ID and SINGLE_NODE_IMPLEMENT_APP_SECRET must name the implement App and its broker github-app secret"
-[[ $review_app_id =~ ^[1-9][0-9]*$ ]] && [[ $review_app_secret =~ ^[A-Z][A-Z0-9_]*$ ]] ||
-  fail "SINGLE_NODE_REVIEW_APP_ID and SINGLE_NODE_REVIEW_APP_SECRET must name the review App and its broker github-app secret"
-[ "$review_app_id" != "$implement_app_id" ] || fail "the review App must be another App than the implement App"
+check_repository
+read_github_route
 if [ -n "$ci_delivery" ]; then
   command -v openssl >/dev/null || fail "the CI delivery rig needs openssl for its disposable App key"
   command -v nats >/dev/null || fail "the CI delivery rig needs the NATS CLI to provision its streams"
 fi
 
 
-app_credential_unsets "$implement_app_secret" "$review_app_secret"
+app_credential_unsets "$implement_app_secret" ${review_app_secret:+"$review_app_secret"}
+choose_rig_backend
 refuse_leftovers legion-sna
-for tool in jq curl python3 tmux bun mise gh jj git docker agent-secrets; do command -v "$tool" >/dev/null || fail "$tool is required"; done
-docker compose version >/dev/null 2>&1 || fail "docker compose is required"
+for tool in jq curl python3 tmux bun mise gh jj git agent-secrets; do command -v "$tool" >/dev/null || fail "$tool is required"; done
+[ "$rig_backend" = docker ] || fail "Docker is unavailable after a $rig_docker_wait s server-version probe: this rig runs Postgres and Envoy Compose in Docker"
+rig_docker compose version >/dev/null || fail "docker compose is required (above)"
 if [ "$model_route" = key-file ]; then
-  (umask 077 && tr -d '[:space:]' <"$agent_key_file" >"$work/agent-model-key")
-  [ -s "$work/agent-model-key" ] || fail "LEGION_E2E_ANTHROPIC_KEY_FILE holds no key"
-  model_key_preflight "$model_base_url" "$work/agent-model-key" "$work/agent-key-header" "LEGION_E2E_ANTHROPIC_KEY_FILE"
-  rm -f "$work/agent-model-key"
+  (umask 077 && tr -d '[:space:]' <"$agent_key_file" >"$secrets/agent-model-key")
+  [ -s "$secrets/agent-model-key" ] || fail "LEGION_E2E_ANTHROPIC_KEY_FILE holds no key"
+  model_key_preflight "$model_base_url" "$secrets/agent-model-key" "$secrets/agent-key-header" "LEGION_E2E_ANTHROPIC_KEY_FILE"
+  rm -f "$secrets/agent-model-key"
 fi
 write_role_apps
 bun_bin=$(pinned_bun "the run starts this checkout's fake secrets broker, packages/dispatch/e2e/fake-broker.ts, on it") || exit 1
+# pinned_bun prints an absolute path. Spelling its leading / out lets the source scan of
+# scripts/e2e/lib/start-settings.test.ts see that "$bun_bin" cannot name `source`.
+bun_bin=/${bun_bin#/}
 if [ ! -r "$root/packages/dispatch/node_modules/@legion/contracts/package.json" ]; then
   (cd "$root" && exec "$bun_bin" install --frozen-lockfile --ignore-scripts) >"$evidence/logs/driver-dependencies.log" 2>&1 ||
     fail "could not install the driver's Bun dependencies; see logs/driver-dependencies.log"
@@ -1020,6 +1218,7 @@ if [ "$scenario" != relay-control ]; then
   read_app_logins
   realbin=$(real_bin_path "$work/realbin" gh jj tmux bun)
   require_proof_human
+  note_github_route
 fi
 gh repo view "$repo" --json name >/dev/null || fail "the driver's gh, the proof human's, cannot read $repo"
 project=$(fresh_project_key)
@@ -1050,7 +1249,7 @@ chmod 0700 "$state" "$work/xdg" "$work/tmux"
 make_omp_home "$omp_home"
 case "$model_route" in
   gateway)
-    key_command=$(bash "$root/scripts/e2e/lib/install-model-gateway.sh" --profile "$profile" --home "$omp_home" --dest "$evidence/model-gateway" --cache-dir "$work/model-gateway-cache") ||
+    key_command=$(bash "$root/scripts/e2e/lib/install-model-gateway.sh" --profile "$profile" --home "$omp_home" --dest "$evidence/model-gateway" --cache-dir "$secrets/model-gateway-cache") ||
       fail "the agents' model route through the Hawk model gateway could not be installed (above)"
     ;;
   key-file)
@@ -1083,50 +1282,44 @@ listener_host=$nats_host
 start_envoy
 note "Envoy: compose project $compose_project, NATS on $nats_host:$port_nats, the listener on $listener_host:$port_listener"
 start_fixture_dispatch
-if [ "$scenario" = relay-control ]; then
-  pass
-  begin relay-control
-  run_relay_control
-  pass
-  begin teardown
-  teardown || fail "what the run made was not all removed (above)"
-  pass
-  ok=1
-  echo "single-node acceptance $scenario: PASS (evidence: $evidence)"
-  exit 0
-fi
-dispatch_human POST projects "$(jq -cn --arg key "$project" --arg name "Single-node acceptance $project" '{key:$key,name:$name}')" >/dev/null
-dispatch_human PATCH "/api/v2/projects/$project" "$(jq -cn --arg repo "$repo" '{default_repository:$repo}')" >/dev/null
+if [ "$scenario" != relay-control ]; then
+  dispatch_human POST /api/v2/projects "$(jq -cn --arg key "$project" --arg name "Single-node acceptance $project" '{key:$key,name:$name}')" >/dev/null
+  dispatch_human PATCH "/api/v2/projects/$project" "$(jq -cn --arg repo "$repo" '{default_repository:$repo}')" >/dev/null
 
-[ -d "$source_root/node_modules" ] || (cd "$source_root" && bun install --frozen-lockfile --ignore-scripts >/dev/null)
-pin=$(<"$source_root/.omp-pin")
-mise where "$pin" >/dev/null 2>&1 || mise install "$pin" >&2
-for package in pi-envoy pi-legion; do
-  (cd "$source_root" && bash scripts/e2e/lib/install-plugin-profile.sh --package "$package" --profile "$profile" --home "$omp_home" \
-    --dest "$work/$package" --omp "$pin") >"$work/$package.manifest"
-done
-case $scenario in counter-control) instructions_for_control ;; tree-stop) instructions_for_tree_stop ;; *) instructions_for_work ;; esac
-start_daemon
-bun "$root/scripts/e2e/daemon-writes.ts" install --dsn-file "$work/store-dsn" >/dev/null
-start_process relay bun "$root/scripts/e2e/lib/github-relay.ts" --repo "$repo" --prefix "legion/$project-" \
-  --listener "http://$listener_host:$port_listener" --secret-file "$work/webhook-secret" --log "$evidence/relay.jsonl"
-note "project $project, profile $profile, Oh My Pi $pin, Dispatch/listener/daemon ports $port_dispatch/$port_listener/$port_daemon"
-pass
-
-if [ "$expect" = two-merges ]; then
-  begin dispatch-app-installation
-  foreign_repo="${repo%/*}/${ptoken}-outside-fixture"
-  dispatch_get_v2 "repositories/$foreign_repo/app-installation" | jq -e '.installed == false' >/dev/null ||
-    fail "scratch Dispatch did not report the fixture App absent from $foreign_repo"
-  dispatch_get_v2 "repositories/$repo/app-installation" | jq -e '.installed == true' >/dev/null ||
-    fail "scratch Dispatch did not report the fixture App installed on $repo"
+  [ -d "$source_root/node_modules" ] || (cd "$source_root" && bun install --frozen-lockfile --ignore-scripts >/dev/null)
+  pin=$(<"$source_root/.omp-pin")
+  mise where "$pin" >/dev/null 2>&1 || mise install "$pin" >&2
+  for package in pi-envoy pi-legion; do
+    (
+      cd "$source_root" &&
+        bash "$source_root/scripts/e2e/lib/install-plugin-profile.sh" --package "$package" --profile "$profile" --home "$omp_home" \
+          --dest "$work/$package" --omp "$pin"
+    ) >"$work/$package.manifest"
+  done
+  case $scenario in counter-control) instructions_for_control ;; tree-stop) instructions_for_tree_stop ;; *) instructions_for_work ;; esac
+  start_daemon
+  bun "$root/scripts/e2e/daemon-writes.ts" install --dsn-file "$work/store-dsn" >/dev/null
+  start_process relay bun "$root/scripts/e2e/lib/github-relay.ts" --repo "$repo" --prefix "legion/$project-" \
+    --listener "http://$listener_host:$port_listener" --secret-file "$work/webhook-secret" --log "$evidence/relay.jsonl"
+  note "project $project, profile $profile, Oh My Pi $pin, Dispatch/listener/daemon ports $port_dispatch/$port_listener/$port_daemon"
   pass
+
+  if [ "$expect" = two-merges ]; then
+    begin dispatch-app-installation
+    foreign_repo="${repo%/*}/${ptoken}-outside-fixture"
+    dispatch_get_v2 "repositories/$foreign_repo/app-installation" | jq -e '.installed == false' >/dev/null ||
+      fail "scratch Dispatch did not report the fixture App absent from $foreign_repo"
+    dispatch_get_v2 "repositories/$repo/app-installation" | jq -e '.installed == true' >/dev/null ||
+      fail "scratch Dispatch did not report the fixture App installed on $repo"
+    pass
+  fi
 fi
 
 
 both_task_retros() {
-  dispatch_get "issues/$issue/steps" | jq -e \
-    '[.tasks[] | select(any(.steps[]; .kind == "retro" and .result == "passed")) | .task] |
+  dispatch_steps "$issue" | jq -e '
+    def served: (capture("^generated/[a-z]+/[0-9]+/.*#(?<id>[^#@]+)@[0-9]+$").id) // .;
+    [.tasks[] | select(any(.steps[]; .kind == "retro" and .result == "passed")) | .task | served] |
       (index("left") != null and index("right") != null)'
 }
 
@@ -1140,11 +1333,12 @@ both_merge_deliveries() {
 
 left_merged_and_follow_started() {
   local steps
-  steps=$(dispatch_get "issues/$issue/steps") || return 1
+  steps=$(dispatch_steps "$issue") || return 1
   left_pull=$(jq -er --arg issue "$issue" '
+    def served: (capture("^generated/[a-z]+/[0-9]+/.*#(?<id>[^#@]+)@[0-9]+$").id) // .;
     select(.issue == $issue and any(.tasks[] | select(.task == "follow") | .steps[];
       .kind == "step" and .role == "follow-check" and ((.started_at // "") | length > 0)))
-    | [.tasks[] | select(.task == "left") | .steps[]
+    | [.tasks[] | select((.task | served) == "left") | .steps[]
       | select(.kind == "merge" and .role == "merger" and .result == "passed") | .pull_request]
     | select(length == 1) | .[0] | select(type == "number" and . > 0 and floor == .)
   ' <<<"$steps") || return 1
@@ -1165,6 +1359,7 @@ restart_between_merges() {
   old_pid=$daemon_pid
   [ -n "$old_pid" ] || fail "cannot restart: the driver has no daemon PID"
   old_start=${started_at[$old_pid]:-}
+  retire_airlock_guard
   if [ -z "$old_start" ] || ! freeze_if "$old_pid" "$old_start" TERM; then
     fail "cannot signal the original daemon $old_pid: its recorded process identity is not live"
   fi
@@ -1196,7 +1391,7 @@ restart_between_merges() {
 }
 
 run_two_merges() {
-  local started verdict answer judged control run_open='' plan_refused='' judge_status=0 control_status=0
+  local started verdict answer judged control reviewed run_open='' plan_refused='' judge_status=0 control_status=0
   local done_until
   local -a judge_args
   two_merges_spec
@@ -1238,11 +1433,16 @@ run_two_merges() {
       [[ $answer == *"tasks that merge"* ]] || fail "register_plan refused the plan for another reason than its merges: $answer"
       jq -e '(.tasks | type) == "array" and all(.tasks[]; .document == null)' \
         "$run_dir/snapshots/end/steps.json" >/dev/null || fail "no readable evidence that the refused plan stayed unselected"
+      jq -e '(.branches | type == "array" and length > 0) and .pulls == []' \
+        "$run_dir/snapshots/end/inventory.json" >/dev/null ||
+        fail "the refused plan has a pull request or the run's GitHub inventory is incomplete"
+      note "the rejected plan stayed unselected, and GitHub lists no pull requests for the run's branches"
       ;;
     two-merges)
       [ -z "$plan_refused" ] || fail "register_plan refused the plan of two merging tasks: $answer"
       [ -z "$run_open" ] || note "$issue did not reach done within 90 minutes"
-      judge_args=(--repo "$repo" --capture "$run_dir/snapshots/end" --restart "$run_dir/daemon-restart.json")
+      judge_args=(--repo "$repo" --capture "$run_dir/snapshots/end" --restart "$run_dir/daemon-restart.json"
+        --sessions "$profile_agent/sessions")
       judged=$(bun "$root/scripts/e2e/several-merges-judge.ts" "${judge_args[@]}") || judge_status=$?
       control=$(bun "$root/scripts/e2e/several-merges-judge.ts" "${judge_args[@]}" --drop-merge left) ||
         control_status=$?
@@ -1254,6 +1454,10 @@ run_two_merges() {
         fail "the one-merge control did not reject exactly one observed merge: $(tail -n1 <<<"$control")"
       [ "$judge_status" = 0 ] && [[ $(tail -n1 <<<"$judged") == PASS:* ]] ||
         fail "the judge says: $(tail -n1 <<<"$judged")"
+      if [ "${github_route:-}" = proxy ]; then
+        reviewed=$(proxy_comment_reviews "$run_dir/snapshots/end/inventory.json") || fail "on the proxy route $reviewed"
+        note "$reviewed"
+      fi
       [ -z "$run_open" ] || fail "$issue did not reach done during the bounded watch"
       until_true 60 "the listener to accept both recorded GitHub merge deliveries" both_merge_deliveries
       ;;
@@ -1261,17 +1465,23 @@ run_two_merges() {
 }
 
 run_counter_control() {
-  local admission_start idle_issue idle_dir review_issue review_dir has_reviews seq legacy_kind
+  local admission_start idle_issue idle_dir review_issue review_dir has_reviews review_control seq legacy_kind
   local zero_start started ended pr verdict reviewer message direct posted records direct_id posted_id replay
   local review_verdict
   has_reviews=$(counter_db "select to_regclass('submitted_reviews') is not null")
   case $has_reviews in t | f) ;; *) fail "could not read whether this source has submitted_reviews" ;; esac
+  review_control=f
+  if [ "$has_reviews" = t ] && grep -q '"submit_review"' "$source_root/packages/pi-legion/src/tools.ts" 2>/dev/null; then
+    review_control=t
+  elif [ "$has_reviews" = t ]; then
+    note "this source's legion tool has no submit_review, so the run has no review control and ends UNKNOWN after its other controls"
+  fi
   printf '%s\n' "# Idle counter control" "" "Do not register a plan or write to GitHub." >"$work/spec.md"
   new_run counter-idle "$work/spec.md"
   idle_issue=$issue idle_dir=$run_dir
 
 
-  if [ "$has_reviews" = t ]; then
+  if [ "$review_control" = t ]; then
     printf '%s\n' "# Review counter control" "" \
       "Open one scratch pull request for a one-line file, with no merge. Use it to compare a role's own GitHub write with a review submitted through Legion." >"$work/spec.md"
     cat >"$work/plan.md" <<'EOF'
@@ -1314,7 +1524,7 @@ EOF
 
   zero_start=$(counter_window_start)
   seq=$(dispatch_get "issues/$issue" | jq -er '.last_seq | numbers')
-  dispatch_human PATCH "issues/$issue" "$(jq -cn --argjson seq "$seq" '{status:"backlog",expected_sequence:$seq}')" >/dev/null
+  dispatch_human PATCH "/api/v2/issues/$issue" "$(jq -cn --argjson seq "$seq" '{status:"backlog",expected_sequence:$seq}')" >/dev/null
   until_true 300 "the daemon to queue the park of the idle issue" counter_park_queued "$zero_start"
   verdict=$(count_writes observed-zero --repo "$repo" --issue "$issue" --since "$zero_start")
   [ "$verdict" = "daemon writes: ZERO 0" ] || fail "a window with the daemon parking $issue reads '$verdict', not ZERO 0"
@@ -1322,7 +1532,11 @@ EOF
     fail "the zero count did not observe the daemon parking $issue"
   pass
   runner capture --label end >/dev/null || note "the capture is incomplete; see $run_dir/snapshots/end/index.json"
-  [ "$has_reviews" = t ] || return 0
+  if [ "$review_control" != t ]; then
+    [ "$has_reviews" = t ] || return 0
+    begin control-positive
+    fail "UNKNOWN: this source's legion tool has no submit_review, and the run has no other daemon GitHub write to start, so it showed the counter's UNKNOWN and ZERO but never a COUNT of a daemon write"
+  fi
 
   begin control-review
   issue=$review_issue run_dir=$review_dir
@@ -1412,7 +1626,7 @@ tree_stop_patch() {
   local key=$1 change=$2 seq attempt answer
   for attempt in 1 2 3 4 5; do
     seq=$(dispatch_get "issues/$key" | jq -er '.last_seq | numbers') || return 1
-    if answer=$(dispatch_human PATCH "issues/$key" "$(jq -cn --argjson seq "$seq" --argjson change "$change" '$change + {expected_sequence: $seq}')" 2>&1); then
+    if answer=$(dispatch_human PATCH "/api/v2/issues/$key" "$(jq -cn --argjson seq "$seq" --argjson change "$change" '$change + {expected_sequence: $seq}')" 2>&1); then
       printf '%s\n' "$answer" >>"$tree_stop_dir/patches.jsonl"
       return 0
     fi
@@ -1543,7 +1757,7 @@ tree_stop_watch_stop() {
 
 tree_stop_applied() {
   printf '%s\n' "select count(*) filter (where event_id = :'id'), count(*) from processed_events where source = 'dispatch'" |
-    docker exec -i "$rig_postgres_id" psql -X -v ON_ERROR_STOP=1 -U legion -d legion -tA -v id="$1" -f - 2>&1
+    rig_psql -i legion -X -v ON_ERROR_STOP=1 -tA -v id="$1" -f - 2>&1
 }
 
 tree_stop_applied_late() {
@@ -1554,6 +1768,8 @@ tree_stop_applied_late() {
 
 tree_stop_verdict() {
   local line
+  [ ! -s "$evidence/pane-endpoint-violation.txt" ] ||
+    tree_stop_unknowns+=("the airlock guard ended the daemon and its panes: $(<"$evidence/pane-endpoint-violation.txt")")
   if ((${#tree_stop_failures[@]} > 0)); then
     line="tree-stop: FAIL $(tree_stop_join "${tree_stop_failures[@]}")"
     ((${#tree_stop_unknowns[@]} == 0)) || line+=" (also not observed: $(tree_stop_join "${tree_stop_unknowns[@]}"))"
@@ -1588,6 +1804,7 @@ run_tree_stop() {
   c=$issue c_dir=$run_dir
   printf 'P %s\nQ %s\nC %s\n' "$p" "$q" "$c" >"$tree_stop_dir/issues.txt"
   note "stopping the daemon $daemon_pid, so its Dispatch consumer takes no event of C's move under P"
+  retire_airlock_guard
   stop_pid "$daemon_pid"
   daemon_pid=
   tree_stop_patch "$c" "$(jq -cn --arg parent "$p" '{parent: $parent}')" || fail "Dispatch refused the person's move of $c under $p (above)"
@@ -1632,6 +1849,7 @@ run_tree_stop() {
 
   begin tree-stop-restart
   note "stopping the daemon $daemon_pid"
+  retire_airlock_guard
   stop_pid "$daemon_pid"
   daemon_pid=
   launch_daemon
@@ -1710,10 +1928,12 @@ run_tree_stop() {
 }
 
 case $scenario in
+  relay-control) pass; begin relay-control; run_relay_control; pass ;;
   two-merges) begin two-merges; run_two_merges; pass ;;
   counter-control) run_counter_control ;;
   tree-stop) run_tree_stop ;;
 esac
+abort_if_guard_ended
 
 begin teardown
 teardown || fail "what the run made was not all removed (above)"

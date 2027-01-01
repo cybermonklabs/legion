@@ -5,6 +5,7 @@ import type {
   SessionListResult,
   SessionMailPageGap,
 } from "@legion/contracts/envoy-native";
+import type { Handovers } from "./handovers";
 import { cameBack, lacksOf } from "./lacks";
 import type { Ledger } from "./ledger";
 import { isFirstAfterMove, type OldPath, oldPathOf } from "./moves";
@@ -29,7 +30,10 @@ type Decision =
     };
 
 export class Lists {
-  constructor(readonly ledger: Ledger) {}
+  constructor(
+    readonly ledger: Ledger,
+    readonly handovers: Handovers
+  ) {}
 
   #decide(session: string, change: SessionListChange, view: ServiceView): Decision {
     if (
@@ -40,11 +44,13 @@ export class Lists {
     )
       return { answer: { code: "list_too_large" } };
     const { current } = view;
-    if (view.isLacking) return { answer: TRY_AGAIN };
+    if (view.isLacking || (current?.handover !== undefined && !change.start))
+      return { answer: TRY_AGAIN };
     const { state, clock } = this.ledger;
     const isFirst = isFirstAfterMove(state, session, view.record, change);
     if (isFirst && !state.settings.canReadMoves) return { answer: TRY_AGAIN };
-    const basis = { ...listBasis(view, change, isFirst), isFirst };
+    const reachesMove = isFirst && state.movedUnder.get(session) === state.log.id;
+    const basis = { ...listBasis(view, change, reachesMove), isFirst };
     const none = noList(state, session, clock.now());
     const isAnswer =
       change.whole &&
@@ -92,7 +98,8 @@ export class Lists {
       };
     }
     if ((isGapDue || result.gaps.length > 0) && !view.canNote) return TRY_AGAIN;
-    const written = this.ledger.write(
+    if (change.replaces !== undefined) this.handovers.name(session, change.replaces);
+    const written = this.handovers.signIn(
       session,
       {
         log_id: this.ledger.state.log.id,
@@ -107,7 +114,8 @@ export class Lists {
       },
       { context, scope, waiting: result.waiting, ...cameBack(current, scope) }
     );
-    if (written === undefined) return TRY_AGAIN;
+    if (written === undefined)
+      return this.handovers.isWakeFull(session) ? { ...TRY_AGAIN, gaps_full: true } : TRY_AGAIN;
     const waited = result.gaps.map((since) => ({ since }));
     if (view.wanted !== undefined) waited.push({ since: view.wanted.since });
     const gap =
@@ -116,7 +124,8 @@ export class Lists {
         : this.ledger.noteFound(session, waited);
     const record = this.ledger.record(session);
     record.context = context;
-    if (change.start) record.stated_records_id = this.ledger.state.records.id;
+    if (change.start && change.replaces !== undefined)
+      record.stated_records_id = this.ledger.state.records.id;
     delete record.whole_wanted;
     delete record.first_list_open;
     record.place_set_for = written.list.came_by;
@@ -132,18 +141,14 @@ export class Lists {
         : { later: { topics: result.later, retry_after_ms: result.wait } }),
       ...(change.replaces === undefined
         ? {}
-        : {
-            replaced: new Map(
-              change.replaces.map((name) => [name, { status: "unknown" as const }])
-            ),
-          }),
+        : { replaced: this.handovers.replace(session, change.replaces) }),
     };
   }
 
   /** @internal False where the service has to try again: a topic is closed, and no list without it can go in now. */
   takeOff(session: string): boolean {
     const { current: entry } = this.ledger.view(session);
-    if (entry === undefined || entry.ended) return true;
+    if (entry === undefined || entry.ended || entry.handover !== undefined) return true;
     const taken_off = new Map(entry.list.taken_off);
     const topics = entry.list.topics.filter((topic) => {
       const rule = this.ledger.state.topicRules.get(topic);

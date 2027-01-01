@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -25,6 +26,9 @@ func (s bootTestSettings) skipsEmbedder() bool {
 
 func (s bootTestSettings) poolOptions() []store.OpenOption {
 	var options []store.OpenOption
+	if s.ApplicationName != nil {
+		options = append(options, store.WithApplicationName(*s.ApplicationName))
+	}
 	if s.PoolBudget > 0 {
 		options = append(options, store.WithPoolBudget(s.PoolBudget))
 	}
@@ -36,6 +40,9 @@ func (s bootTestSettings) poolOptions() []store.OpenOption {
 
 func (s bootTestSettings) storeOptions() []store.OpenOption {
 	var options []store.OpenOption
+	if s.SmallIndexBuildBudget > 0 {
+		options = append(options, store.WithIndexBuildBudget(s.SmallIndexBuildBudget))
+	}
 	if s.LargeTableBytes > 0 {
 		options = append(options, store.WithLargeTableBytes(s.LargeTableBytes))
 	}
@@ -78,9 +85,14 @@ func (s bootTestSettings) forcesSearchIndexBackground() bool { return s.SearchIn
 func (s bootTestSettings) skipsOwedIndexBuild() bool { return s.IndexBuildJobOff }
 
 func (s bootTestSettings) beforeDeliveryReconcile(ctx context.Context, reconcile *delivery.Reconcile, leases duty.Leases) {
+	reconcile.SetCIRepairLimit(s.CIRepairPassLimit)
 	if s.ReconcileAtStart {
 		reconcile.RunFirstPass(ctx, leases)
 	}
+}
+
+func (s bootTestSettings) takeOptions() []delivery.IntakeOption {
+	return []delivery.IntakeOption{delivery.WithTakeDeadline(s.IntakeTakeDeadline)}
 }
 
 func (s bootTestSettings) firstCIReconcileTick(tick duty.FirstTick) duty.FirstTick {
@@ -94,6 +106,14 @@ func (s bootTestSettings) beforeArchitectureImport(ctx context.Context, importer
 	if s.ArchitectureImportAtStart || interval > 0 {
 		architecture.RunFirstPass(ctx, importer, leases, interval)
 	}
+}
+
+func (s bootTestSettings) ciRepairWaits() cievents.Waits {
+	waits := cievents.DefaultWaits
+	if after := s.CIOverdueAfter; after > 0 {
+		waits.W, waits.G, waits.GJob = min(waits.W, after), min(waits.G, after), min(waits.GJob, after)
+	}
+	return waits
 }
 
 func (s bootTestSettings) mergeBotIntervals() mergebot.Intervals {

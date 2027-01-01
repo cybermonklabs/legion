@@ -10,10 +10,13 @@ import (
 	"io/fs"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 )
 
 type storeHooks struct {
@@ -31,8 +34,9 @@ type storeHooks struct {
 }
 
 type retirementHooks struct {
-	afterDrop   func(ctx context.Context, index string)
-	beforeCheck func(ctx context.Context, index string)
+	afterDrop    func(ctx context.Context, object string)
+	beforeCheck  func(ctx context.Context, index string)
+	beforeCommit func(ctx context.Context, object string)
 }
 
 type searchIndexHooks struct {
@@ -48,7 +52,7 @@ func WithLargeTableBytes(bytes int64) OpenOption {
 // WithExtraMigrations joins the forward migrations and rollback scripts at the root of fsys, named
 // as the embedded set's files are (<version>_<name>.up.sql and <version>_<name>.down.sql), to the
 // embedded set, so a test process applies, and owes, marked builds of its own beside the release's.
-// Open loads the joined set once for the store, and Migrate and MigrateThrough apply it; it refuses
+// Open loads the joined set once for the store, and Migrate applies it; it refuses
 // what pgmigrate.LoadBuilt refuses of fsys, and a file of a version an embedded file carries, a file
 // of an embedded file's name among them.
 func WithExtraMigrations(fsys fs.FS) OpenOption {
@@ -186,9 +190,15 @@ func (h *storeHooks) beforeRetirementCheck(ctx context.Context, index string) {
 	}
 }
 
-func (h *storeHooks) afterRetirementDrop(ctx context.Context, index string) {
+func (h *storeHooks) afterRetirementDrop(ctx context.Context, object string) {
 	if h.retirementHooks.afterDrop != nil {
-		h.retirementHooks.afterDrop(ctx, index)
+		h.retirementHooks.afterDrop(ctx, object)
+	}
+}
+
+func (h *storeHooks) beforeRetirementCommit(ctx context.Context, object string) {
+	if h.retirementHooks.beforeCommit != nil {
+		h.retirementHooks.beforeCommit(ctx, object)
 	}
 }
 
@@ -207,22 +217,10 @@ func (h *storeHooks) beforeStepCommit(ctx context.Context, tx pgx.Tx) {
 	}
 }
 
-type issueLastEventIDFillHooks struct {
-	afterBatch func(written int64)
-	afterEmpty func(remaining int64)
-}
-
-func (h issueLastEventIDFillHooks) afterWrite(written int64) {
-	if written > 0 && h.afterBatch != nil {
-		h.afterBatch(written)
-	}
-}
-
-func (h issueLastEventIDFillHooks) afterFullWait(remaining int64) {
-	if h.afterEmpty != nil {
-		h.afterEmpty(remaining)
-	}
-}
+// IndexBuildBudget is the budget each migration run of the store gives its marked builds of tables
+// at or below the store's bound: the one WithIndexBuildBudget gave Open, or none, 0, as in a store
+// opened without it and in a Store literal.
+func (s *Store) IndexBuildBudget() time.Duration { return s.budget }
 
 type dbSamplerHooks struct {
 	loaded func()
@@ -234,15 +232,15 @@ func (h *dbSamplerHooks) afterLoad() {
 	}
 }
 
-var undeclaredRuleObserver func(ctx context.Context, route string, rule OwnerRule)
+var undeclaredRuleObserver func(ctx context.Context, route string, rule ownerrule.Rule)
 
 // ObserveUndeclaredRulesForTest has observe hear each refusal of a rule that a route does not declare. A
 // test binary sets it before its tests run.
-func ObserveUndeclaredRulesForTest(observe func(ctx context.Context, route string, rule OwnerRule)) {
+func ObserveUndeclaredRulesForTest(observe func(ctx context.Context, route string, rule ownerrule.Rule)) {
 	undeclaredRuleObserver = observe
 }
 
-func afterUndeclaredRule(ctx context.Context, route string, rule OwnerRule) {
+func afterUndeclaredRule(ctx context.Context, route string, rule ownerrule.Rule) {
 	if undeclaredRuleObserver != nil {
 		undeclaredRuleObserver(ctx, route, rule)
 	}

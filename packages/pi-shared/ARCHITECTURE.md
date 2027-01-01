@@ -26,6 +26,12 @@ This file owns the interface between those two plugins and the rules both follow
 
 - The steps every host takes alike: a person's turn from Dispatch, the live view's session side, the commit trailers and the role skills.
 
+- The check-in timer (`src/check-in-timer.ts`): it reads the check-ins that name a session, waits for each due time, has Dispatch record the reminder and gives the host the message Dispatch composed for the agent, unchanged.
+  It keeps the request key while the write's outcome is unknown and reads the schedule again after a refusal or an unavailable answer.
+  When Dispatch confirms a write without returning the reminder, the timer waits for the next due time.
+  A Dispatch that has no check-in routes gets one info line and no retry each minute: the timer reads the list again only at the next Envoy connection or `check_in.changed` notice.
+  pi-envoy runs it today; the Dispatch plugin takes it over when the plugins split.
+
 - The harness both plugins' tests share, which runs them on a real Oh My Pi host.
 
 ## The interface between the plugins
@@ -56,9 +62,14 @@ This file owns the interface between those two plugins and the rules both follow
 - Every tool schema field, the phase ops' included, is built with the host's Zod, `pi.zod` in Oh My Pi:
   Oh My Pi's converter reads internals only its own Zod produces, and one field from another Zod fails the whole extension load.
 
+- Each tool a plugin registers passes through `withoutHostIntent` (`src/host-intent.ts`), before any check of its fields:
+  with `tools.intentTracing` off, Oh My Pi hands a tool the intent `i` that a model still sends out of habit, and our tools refuse a field they do not name.
+
 - A person's Dispatch post becomes the user's own turn only through `acceptUserTurn`, which every host runs.
   Any session on the bus can publish a frame saying a person wrote it, so only Dispatch's accept makes a turn, with the body Dispatch stored.
   An accept refused with `ACCEPT_ALREADY_ACCEPTED` counts as one that did not land: Dispatch took another attempt, or an earlier request of this session whose answer was lost, and neither showed this frame's message.
+  A host whose records say whether the message was shown asks for its earlier take (`resumesTake`): where Dispatch shows that this session took this attempt, and the records hold neither its end nor its line, the message is the person's turn.
+  The records are asked for the message and the attempt alone, since a frame can name any edit time and any recipient.
 
 - A message whose person was told of a Stop neither runs nor shows by itself, and Dispatch can hold what the person was told before the host's records do.
   So a host with a Stop reads the attempt at Dispatch (`src/stop-told.ts`) before it goes on with one that was begun here and has no completion, and after a refused accept that does not itself say that a Stop withdrew it.
@@ -66,7 +77,10 @@ This file owns the interface between those two plugins and the rules both follow
   It also follows an accept without an answer, where the message came again or the session was stopped after Dispatch made it: a Stop speaks of the newest attempt that Dispatch made before it, also of one whose frame is still on its way.
   A direct post is a comment, and its own session may take one attempt of it again, so a host that did not read first would run a stopped post after a restart.
   A notice is known again only by its words, so a host that reads what a Stop told sends the texts of that file, and a changed wording adds one to its list.
-  An attempt that failed after a session accepted it is read as failed by that session, whatever its words, and one that no session accepted is a Stop's only by its words, since Dispatch fails such an attempt too.
+  An attempt that failed after a session accepted it is read as failed by that session, whatever its words but one, and one that no session accepted is a Stop's only by its words, since Dispatch fails such an attempt too.
+  The one exception is the text that a Stop withdrew the attempt (`STOP_WITHDREW`): a host sends it only for a withdrawal that its records hold, so it reads as Dispatch's own mark of a withdrawal does.
+  A start tells a withdrawal that Dispatch does not show with that text where Dispatch made a later attempt, since only the newest attempt gets the mark, and otherwise says that the outcome is not known.
+  A host on Envoy's native path tells a Stop that its records hold as `stop-not-known` in the same way, at each look until Dispatch shows an end of the attempt (`untoldStops`).
 
 - `src/role-skills.json` is the one role skill catalog, which also names the Legion skills pi-legion ships, and `src/role-skills.ts` holds the one model-invocation policy.
   Each community skill it names, one a role loads but its release keeps for a person's command, loses its `disable-model-invocation` line in that row's copy, since no person types in a role.
@@ -90,8 +104,9 @@ This file owns the interface between those two plugins and the rules both follow
   A row whose parts moved still answers with the same picture, and a row that no longer holds it answers nothing, never another picture.
   A message or a tool result counts in `imagesOmitted` each picture part it does not list: past the limit, a stored `blob:` reference that holds no bytes, a missing or empty type, a type longer than the wire carries, data that is not base64, or no attached history.
   Base64 without padding or with line breaks is listed and sent padded.
-  A picture part with no data lists nothing and counts nothing, so it keeps its `[image]` text: Claude Code passes a picture in a message that way.
-  Claude Code passes a picture in a tool result as the text `[image]`, and Codex passes the text `[image]` only for a generated image.
+  A picture part with neither data nor a byte count lists nothing and counts nothing, so it keeps its `[image]` text.
+  A picture part with a type and a byte count but no data is a picture whose bytes only the runtime's record keeps, as Claude Code's mod posts a picture too large for its post: it is listed, its cursor names the picture by that byte count in place of a digest, and the record answers with the part at that place when its bytes have that count, and with no other part.
+  Claude Code's publisher gives a picture part its type and bytes wherever Claude Code recorded the picture as base64, in a message, an event or a tool result, and Codex passes the text `[image]` only for a generated image.
   An event row lists its pictures as a message does: an Envoy card, a collaborator's prompt, an `@file` mention, `!command` output, developer and hook context, generated input and Legion turns.
   A tool result also lists the pictures it records in its own facts rather than its content, as `generate_image` does in `details.images` and a device dispatch in `details.xdev.inner.images`.
   A row keeps a description of each such picture, its place, type, byte count and digest, and never its bytes: the facts are read once for the description, and again when a viewer asks for a picture's bytes.
@@ -103,6 +118,7 @@ This file owns the interface between those two plugins and the rules both follow
 - The walk that arms the agent stream after a restore of part of the transcript, at the first watch or at a branch move a viewer watches, reads the whole transcript in slices of the event loop, and so does the history page index (`src/agent-stream.ts`).
   The stream arms, and puts anything on the wire, only once that read has placed every entry, so no frame, replay or cursor carries a place it would change; a record or a watch that comes meanwhile waits for it.
   Each arm puts the state and the replacement on the wire once, and nothing before it: a watch announces an arm its own call makes, the stream announces any later arm, and a restore that arms the stream says so, so its caller adds no replacement.
+  A walk that reads in slices (`src/loop-slice.ts`) ends each slice on a timer of no delay, not an immediate: Bun runs an immediate queued outside another immediate's callback before the timers that are due, so the host's display and its terminal input would wait out a second slice.
 
 - The agent stream's publisher asks its host from which sessions the transcript comes at each state frame, replay and history answer it sends, never once for all: a branch or a late read changes the answer under a live publisher.
   The host is required to give one, so a new host cannot leave it out; one that cannot tell gives `UNKNOWN_TRANSCRIPT_SOURCES`.

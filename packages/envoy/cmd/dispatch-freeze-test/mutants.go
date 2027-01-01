@@ -1,5 +1,3 @@
-//go:build testhooks
-
 package main
 
 import (
@@ -48,7 +46,7 @@ func writeMutants(root, output string) error {
 	for _, change := range []struct{ name, old, new string }{
 		{"index-cleanup-on", "VACUUM (FREEZE, INDEX_CLEANUP OFF, VERBOSE)", "VACUUM (FREEZE, INDEX_CLEANUP ON, VERBOSE)"},
 		{"no-freeze", "VACUUM (FREEZE, INDEX_CLEANUP OFF, VERBOSE)", "VACUUM (INDEX_CLEANUP OFF, VERBOSE)"},
-		{"no-lock-timeout", "set_config('lock_timeout', '30s', false)", "set_config('lock_timeout', '0', false)"},
+		{"no-lock-timeout", "strconv.FormatInt(wait.Milliseconds(), 10) + \"ms\"", "\"0\""},
 		{"server-limit", "current_setting('autovacuum_freeze_max_age')::bigint - $1", "current_setting('autovacuum_freeze_max_age')::bigint - ($1 * 0)"},
 		{"omitted-cutoff", `"cutoff", heap.cutoff, "cutoff_age", heap.cutoffAge,`, ""},
 	} {

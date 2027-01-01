@@ -1,15 +1,15 @@
 package access
 
 import (
-	"fmt"
 	"net/http"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"slices"
 )
 
 type projectRepositories struct {
@@ -26,20 +26,15 @@ func (s *Server) getProjectRepositories(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	ctx := r.Context()
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := pool.Snapshot(ctx)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
 	key := r.PathValue("key")
-	var held bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from projects where key = $1)`, key).Scan(&held); err != nil {
-		s.WriteHandlerError(w, r, fmt.Errorf("read whether project %s is held: %w", key, err))
-		return
-	}
-	if !held {
-		s.WriteHandlerError(w, r, core.ErrProjectNotFound())
+	if _, err := s.LoadProject(ctx, tx, key); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	repositories, err := refs.ProjectRepositories(ctx, tx, key)
@@ -47,5 +42,10 @@ func (s *Server) getProjectRepositories(w http.ResponseWriter, r *http.Request) 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, projectRepositories{Project: key, Repositories: repositories})
+	routing.WriteJSON(w, http.StatusOK, projectRepositories{Project: key, Repositories: repositories})
+}
+
+func ListsServiceAccount(caller model.Actor, subjects []core.ServiceSubject) bool {
+	subject, proved := core.ServiceSubjectOf(caller)
+	return proved && slices.Contains(subjects, subject)
 }

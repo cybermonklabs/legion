@@ -15,7 +15,29 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/partcommandtest"
 )
 
+// fakeBazel stands in for Bazel in the plan's command. It logs each call to FAKE_LOG where that is
+// set, and like Bazel it refuses a --platforms label that provides no PlatformInfo, such as one of
+// rules_go's go/platform config settings. Like Bazel on the repository, its cquery runs out of
+// memory (exit 33) unless a startup option gives the server a heap of 4 GiB or more: the
+// workspace's .bazelrc gives 1 GiB. In the alias fixture, like Bazel on the repository, its
+// cquery gives an alias's target.label as the label of the target the alias names, here in an
+// external repository, and prints a file label beside a go_control_run_test target; str(target)
+// names the alias itself ("<alias target //t:tool of ...>").
 const fakeBazel = `#!/usr/bin/env bash
+[[ -z ${FAKE_LOG:-} ]] || printf '%s\n' "$*" >>"$FAKE_LOG"
+heap=1g
+while [[ $1 == --* ]]; do
+	case $1 in --host_jvm_args=-Xmx*) heap=${1#--host_jvm_args=-Xmx} ;; esac
+	shift
+done
+for arg; do
+	case $arg in
+	--platforms=@rules_go//go/platform:*)
+		echo "ERROR: Target ${arg#--platforms=} was referenced as a platform, but does not provide PlatformInfo" >&2
+		exit 2
+		;;
+	esac
+done
 case $1 in
 query)
 	expr=${*: -1}
@@ -52,6 +74,7 @@ JSON
 	arm|arm_unavailable|incompatible_test|manual_test) printf '%s\n' 'go_test rule //r:arm_only_test' ;;
 	esac
 	[[ $FAKE_PLAN_CASE != incompatible_test ]] || printf '%s\n' 'go_test rule //i:incompat_test'
+	[[ $FAKE_PLAN_CASE != alias ]] || printf '%s\n' 'alias rule //t:tool' '_go_control_run_test rule //c:control_test'
 	if [[ $FAKE_PLAN_CASE == suite ]]; then
 		printf '%s\n' 'test_suite rule //s:public'
 		case $expr in
@@ -71,15 +94,41 @@ JSON
 	fi
 	;;
 cquery)
+	case $heap in
+	[4-9]g | [1-9][0-9]g) ;;
+	*)
+		echo 'FATAL: bazel ran out of memory and crashed. Printing stack trace:' >&2
+		echo 'java.lang.OutOfMemoryError: Java heap space' >&2
+		exit 33
+		;;
+	esac
 	file="" expr="" platform=""
 	for arg; do
 		case $arg in --query_file=*) file=${arg#*=} ;; --starlark:expr=*) expr=${arg#*=} ;; --platforms=*) platform=${arg#*=} ;; esac
 	done
+	case $expr in
+	'"" if "IncompatiblePlatformProvider" in providers(target) else str(target.label)') form=label ;;
+	'("incompatible" if "IncompatiblePlatformProvider" in providers(target) else "compatible") + " " + str(target)') form=verdict ;;
+	*) echo "fake bazel: no answer for --starlark:expr=$expr" >&2; exit 2 ;;
+	esac
+	arch=amd64
+	[[ $platform != *linux_arm64 ]] || arch=arm64
 	grep -o '"//[^"]*"' "$file" | tr -d '"' | while read -r label; do
 		incompatible=0
 		[[ $label == //i:incompat_lib || $label == //i:incompat_test ]] && incompatible=1
 		[[ $label == //r:arm_only_test && ($platform != *linux_arm64 || $FAKE_PLAN_CASE == arm_unavailable) ]] && incompatible=1
-		if ((incompatible)) && [[ $expr == *IncompatiblePlatformProvider* ]]; then echo; else echo "@@$label"; fi
+		actual=$label repr="<target $label>" beside=""
+		if [[ $label == //t:tool ]]; then
+			actual="+_repo_rules+tool_linux_$arch//:tool" repr="<alias target $label of @@+_repo_rules+tool_linux_$arch//:tool>"
+		fi
+		[[ $label != //c:control_test ]] || beside=//c:faults/control.patch
+		if [[ $form == label ]]; then
+			if ((incompatible)); then echo; else echo "@@$actual"; fi
+			[[ -z $beside ]] || echo "@@$beside"
+		else
+			if ((incompatible)); then echo "incompatible $repr"; else echo "compatible $repr"; fi
+			[[ -z $beside ]] || echo "compatible <input file target $beside>"
+		fi
 	done
 	;;
 *) echo "fake bazel: $*" >&2; exit 2 ;;
@@ -88,6 +137,7 @@ esac
 
 const bazelWithoutBaseHook = `#!/usr/bin/env bash
 set -euo pipefail
+while [[ $1 == --* ]]; do shift; done
 for arg; do
 	case $arg in
 		--config=ci|--repo_env=LEGION_BASE_*) echo "unexpected repository option: $arg" >&2; exit 2 ;;
@@ -101,7 +151,7 @@ query)
 		*) echo 'sh_test rule //:sample_test' ;;
 	esac
 	;;
-cquery) echo '//:sample_test' ;;
+cquery) echo 'compatible <target //:sample_test>' ;;
 info) exit 1 ;;
 test)
 	bep='' commit='' base=''
@@ -310,6 +360,156 @@ func TestBuildPlanSelectsTheTargetsFullSuiteRuns(t *testing.T) {
 			planCommandOnCheckout(t, tc)
 		})
 	}
+}
+
+// The plan Job asks Bazel which targets a native part runs on Bazel's default platform, the one
+// main's full suite tests on, and which of the rest run on DefaultBuildArmPlatform. Like Bazel,
+// the fake refuses a --platforms label that provides no PlatformInfo: Bazel refused rules_go's
+// go/platform config settings, the old defaults, on the repository.
+func TestBuildPlanQueriesPlatformsThatBazelAccepts(t *testing.T) {
+	t.Parallel()
+	var platforms []string
+	for _, call := range planCommandCalls(t) {
+		_, command, args := splitBazelCall(call)
+		if command != "cquery" {
+			continue
+		}
+		platform := ""
+		for _, arg := range args {
+			if value, ok := strings.CutPrefix(arg, "--platforms="); ok {
+				platform = value
+			}
+		}
+		platforms = append(platforms, platform)
+	}
+	if want := []string{"", DefaultBuildArmPlatform}; !slices.Equal(platforms, want) {
+		t.Fatalf("the plan's cquery platforms = %q, want Bazel's default and then %q", platforms, DefaultBuildArmPlatform)
+	}
+}
+
+// Each Bazel command of the plan Job starts Bazel's server with the heap that main's CI gives the
+// full CI graph. On the repository, the plan's cquery ran out of memory (exit 33) with the 1 GiB
+// heap of the workspace's .bazelrc, and the fake's cquery does the same.
+func TestBuildPlanGivesBazelTheHeapOfMainsCI(t *testing.T) {
+	t.Parallel()
+	calls := planCommandCalls(t)
+	if len(calls) == 0 {
+		t.Fatal("control: the plan command ran no Bazel command")
+	}
+	for _, call := range calls {
+		if startup, command, _ := splitBazelCall(call); !slices.Equal(startup, []string{"--host_jvm_args=-Xmx4g"}) {
+			t.Errorf("the plan's bazel %s has the startup options %q, want only --host_jvm_args=-Xmx4g", command, startup)
+		}
+	}
+}
+
+// An alias runs on a part by its own label, and a part runs only targets that the plan's queries
+// gave. On the repository, Bazel's cquery gave each alias's target.label as the label of the
+// target it names, such as +_repo_rules+docker_compose_2_40_3_linux_amd64//file:file, which a
+// part's target pattern cannot name, so the part's bazel test failed in analysis. It also printed
+// the patch file labels of go_control_run_test targets beside them. The plan dropped the 110
+// aliases as incompatible and gave their external labels and the patch files to the parts
+// (run 20270101T014052Z-91da83b52291-8659). The fake's alias fixture does the same.
+func TestBuildPlanRunsEachTargetByTheLabelItsQueryGave(t *testing.T) {
+	t.Parallel()
+	_, p := planCommandRun(t, "alias")
+	listed := map[string]bool{}
+	for _, target := range p.Targets {
+		listed[target.Label] = true
+	}
+	placed := map[string]string{}
+	for _, part := range p.Parts {
+		for _, label := range part.Targets {
+			if !listed[label] {
+				t.Errorf("part %d holds %q, which is not a target of the plan's list", part.Part, label)
+			}
+			placed[label] = part.Arch
+		}
+	}
+	for _, label := range []string{"//t:tool", "//c:control_test", "//a:a_test"} {
+		if placed[label] != BuildArchNative {
+			t.Errorf("%s is on a part of arch %q, want a native part", label, placed[label])
+		}
+	}
+	for _, dropped := range p.Dropped {
+		if dropped.Label == "//t:tool" {
+			t.Errorf("the plan drops the alias: %+v", dropped)
+		}
+	}
+}
+
+// planCommandCalls runs the plan command of the arm fixture with fakeBazel and gives each Bazel
+// call it logged.
+func planCommandCalls(t *testing.T) []string {
+	t.Helper()
+	calls, _ := planCommandRun(t, "arm")
+	return calls
+}
+
+// planCommandRun runs the plan command of fixture with fakeBazel and gives each Bazel call it
+// logged and the plan it stored.
+func planCommandRun(t *testing.T, fixture string) ([]string, buildPlan) {
+	t.Helper()
+	for _, tool := range []string{"bash", "git", "jq", "awk", "python3", "sha256sum", "stat"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("no %s on PATH", tool)
+		}
+	}
+	dir := t.TempDir()
+	bin, checkout, uploads, temp := filepath.Join(dir, "bin"), filepath.Join(dir, "src"), filepath.Join(dir, "uploads"), filepath.Join(dir, "tmp")
+	for _, d := range []string{bin, checkout, uploads, temp} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, text := range map[string]string{"bazel": fakeBazel, "curl": partcommandtest.Curl} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(text), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	partcommandtest.Write(t, checkout, "BUILD.bazel", "# root package\n")
+	partcommandtest.Write(t, checkout, "bazel/stage-change-base.py", "import pathlib, sys\np = pathlib.Path(sys.argv[-1])\np.mkdir(parents=True)\n(p / 'go.mod').write_text('base\\n')\n")
+	partcommandtest.Run(t, checkout, "git", "init", "-q")
+	partcommandtest.Run(t, checkout, "git", "add", ".")
+	partcommandtest.Run(t, checkout, "git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "original tree")
+	commit := partcommandtest.Run(t, checkout, "git", "rev-parse", "HEAD")
+	log := filepath.Join(dir, "bazel.log")
+	settings := BuildSettings{Bucket: "bucket", Prefix: "out/legion/"}.WithDefaults()
+	cmd := exec.CommandContext(t.Context(), "bash", "-c", settings.command(buildJobRequest{
+		Name: "mbb-1-plan", Role: BuildRolePlan, Arch: BuildArchNative, Parts: 2, Commit: commit, Base: strings.Repeat("b", 40),
+	}))
+	cmd.Dir = checkout
+	cmd.Env = append(partcommandtest.GitEnv(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+temp, "FAKE_UPLOADS="+uploads,
+		"FAKE_PLAN_CASE="+fixture, "FAKE_LOG="+log)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("the plan command: %v\n%s", err, out)
+	}
+	calls, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(uploads, BuildPlanObject))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var p buildPlan
+	if err := json.Unmarshal(data, &p); err != nil {
+		t.Fatal(err)
+	}
+	return strings.FieldsFunc(string(calls), func(r rune) bool { return r == '\n' }), p
+}
+
+// splitBazelCall splits the arguments of one Bazel call into its startup options, its command and
+// the command's arguments.
+func splitBazelCall(call string) (startup []string, command string, args []string) {
+	fields := strings.Fields(call)
+	for len(fields) > 0 && strings.HasPrefix(fields[0], "--") {
+		startup, fields = append(startup, fields[0]), fields[1:]
+	}
+	if len(fields) == 0 {
+		return startup, "", nil
+	}
+	return startup, fields[0], fields[1:]
 }
 
 func planCommandOnCheckout(t *testing.T, tc planCommandCase) {

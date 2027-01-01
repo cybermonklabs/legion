@@ -1,0 +1,16 @@
+# nats-calls-unread-session-is-passed-over: a replaced session that cannot be read counts as one without mail.
+# package: ./internal/catchup/calls/
+# must fail: TestAHeartbeatThatCannotReadAReplacedSessionHasNoAnswer
+# must fail: TestAMailboxThatIsUnreadIsNotJudged
+--- a/packages/envoy/internal/catchup/calls/stands.go
++++ b/packages/envoy/internal/catchup/calls/stands.go
+@@ -30,8 +30,7 @@
+ 			return got, err
+ 		}
+ 		got, err = c.inherited(ctx, store, at)
+-		unread = err != nil
+-		return got, err
++		return got, nil
+ 	})
+ 	if unread {
+ 		c.settings.Found(ReplacedUnread, session)

@@ -76,11 +76,24 @@ func (m *moments) reading(t *testing.T, states string) reading {
 		}
 		servers = append(servers, server)
 	}
-	m.byState[states] = m.declared.judge(serverNames, servers, failure)
-	return m.byState[states]
+	judged := m.declared.judge(serverNames, servers, failure)
+	judged.looked = !failing
+	m.byState[states] = judged
+	return judged
 }
 
 var serverNames = []string{"n1", "n2"}
+
+func newMoments(t *testing.T) *moments {
+	t.Helper()
+	file, err := natslayout.WithFileEntry("example-config", []byte("accounts {\n  A {}\n  B {}\n  C {}\n}\n"))
+	require.NoError(t, err)
+	raw, err := loadedAccounts(file)
+	require.NoError(t, err)
+	declared, err := declarationOf(file)
+	require.NoError(t, err)
+	return &moments{declared: declared, raw: raw, byState: map[string]reading{}}
+}
 
 func complete(states string) bool {
 	return !strings.ContainsAny(states, failed+string([]rune{otherFile, silent, newStart, tookTheFile}))
@@ -162,13 +175,7 @@ func saidOf(text, label, what string) bool {
 // server can be read. The two servers are alike, so the first reading has each pair of states in one order.
 func TestLiveAccountsStandAfterEverySequenceOfReadings(t *testing.T) {
 	t.Parallel()
-	file, err := natslayout.WithFileEntry("example-config", []byte("accounts {\n  A {}\n  B {}\n  C {}\n}\n"))
-	require.NoError(t, err)
-	raw, err := loadedAccounts(file)
-	require.NoError(t, err)
-	declared, err := declarationOf(file)
-	require.NoError(t, err)
-	m := &moments{declared: declared, raw: raw, byState: map[string]reading{}}
+	m := newMoments(t)
 	pairs := func(before string, states []byte) (pairs []string) {
 		for _, first := range states {
 			for _, second := range states {
@@ -197,4 +204,61 @@ func TestLiveAccountsStandAfterEverySequenceOfReadings(t *testing.T) {
 		}
 		after(nil)
 	}
+}
+
+type lookState int
+
+const (
+	foundNone lookState = iota
+	foundReader
+	uncountedLook
+	noLook
+)
+
+// What a look found stands beside what the accounts show, and changes nothing of it: held against every
+// sequence of up to three readings, each with a look that found no reader, one that found one, and one that
+// does not count. The last look that counts says whether a store takes what a reader delivers.
+func TestLiveReadersStandAfterEverySequenceOfLooks(t *testing.T) {
+	t.Parallel()
+	m, uncounted := newMoments(t), errors.New("an example of a look that does not count")
+	type moment struct {
+		states string
+		look   lookState
+	}
+	moments := []moment{{failed + string([]rune{silent, right}), noLook}}
+	for _, first := range []rune{right, lacksA, unreadA, silent, otherFile} {
+		for _, look := range []lookState{foundNone, foundReader, uncountedLook} {
+			moments = append(moments, moment{string([]rune{first, right}), look})
+		}
+	}
+	var after func(sequence []moment)
+	after = func(sequence []moment) {
+		for _, one := range moments {
+			next := append(slices.Clone(sequence), one)
+			accounts, readings, last := make([]reading, len(next)), make([]reading, len(next)), noLook
+			for i, at := range next {
+				accounts[i] = m.reading(t, at.states)
+				readings[i] = accounts[i]
+				switch at.look {
+				case foundReader:
+					readings[i].stored = natscensus.ErrStoredReader
+				case uncountedLook:
+					readings[i].looked, readings[i].cause = false, beside(readings[i].cause, uncounted)
+				}
+				if at.look == foundNone || at.look == foundReader {
+					last = at.look
+				}
+			}
+			now, without := standingAfter(readings), standingAfter(accounts)
+			require.Equal(t, last == foundReader, errors.Is(now.err, natscensus.ErrStoredReader), "%v: %v", next, now.err)
+			require.Equal(t, errors.Is(without.err, ErrDiffers), errors.Is(now.err, ErrDiffers), "%v: %v", next, now.err)
+			require.Equal(t, one.look == uncountedLook, errors.Is(now.err, uncounted), "%v: %v", next, now.err)
+			require.Equal(t, without.err == nil && one.look == foundNone, now.err == nil, "%v: %v", next, now.err)
+			require.Equal(t, without.settled && (one.look != uncountedLook || errors.Is(without.err, ErrDiffers)), now.settled, "%v: %v", next, now.err)
+			if len(next) < 3 {
+				after(next)
+			}
+		}
+	}
+	after(nil)
 }

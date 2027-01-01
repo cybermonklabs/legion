@@ -1,6 +1,9 @@
 package procgroup
 
 import (
+	"reflect"
+	"syscall"
+
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"golang.org/x/sys/unix"
 )
@@ -12,4 +15,8 @@ func leaderExited(pid int) bool {
 		return f.Class == fault.Gone
 	}
 	return info.Signo == int32(unix.SIGCHLD)
+}
+
+func onlyGroupRefuses(attr *syscall.SysProcAttr) bool {
+	return attr != nil && reflect.DeepEqual(*attr, syscall.SysProcAttr{Setpgid: true})
 }

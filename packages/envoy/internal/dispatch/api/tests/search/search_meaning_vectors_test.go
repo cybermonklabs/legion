@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
@@ -60,7 +61,7 @@ func buildVectorArmWorld(t *testing.T, project string, options testserver.TestSe
 	return w
 }
 
-func graphs(t *testing.T, database *store.Store) {
+func graphs(t testing.TB, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
 	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
@@ -71,24 +72,24 @@ func graphs(t *testing.T, database *store.Store) {
 	}
 }
 
-func (w *vectorArmWorld) meaningItemOf(t *testing.T, parameters core.SearchParameters, arm *core.MeaningVectorArmKindForTest, kind core.MeaningItemKindForTest, project string) (explaintest.Statement, []string) {
+func (w *vectorArmWorld) meaningItemOf(t *testing.T, parameters searchkit.SearchParameters, arm *searchkit.MeaningVectorArmKindForTest, kind core.MeaningItemKindForTest, project string) (explaintest.Statement, []string) {
 	t.Helper()
-	q := core.ServerNewMeaningQueueForTest(w.served.Server, parameters, []*core.MeaningVectorArmKindForTest{arm}, nil,
-		core.SearchParametersBoundClockForTest(parameters).Now().Add(core.SearchStatementBoundForAPI), w.embedder.Identity(), nil)
-	core.MeaningQueueSetVectorForTest(q, t.Context(), apitest.QueryVector())
-	item := core.NewMeaningItemForTest(core.MeaningItemFieldsForTest{Kind: kind, Arm: arm, Project: project})
-	statement := core.MeaningQueueStatementForTest(q, item)
-	settings := core.SearchScanSettingsForTest(*core.SearchMeaningScanForTest, core.SearchStatementBoundForAPI)
-	if kind == core.MeaningWalkItemForTest {
-		settings = append(settings, "set local hnsw.ef_search = "+core.MeaningQueueWalkSearchForTest(q, arm), "set local enable_sort = off")
+	q := searchkit.ServerNewMeaningQueueForTest(w.served.Server, parameters, []*searchkit.MeaningVectorArmKindForTest{arm}, nil,
+		searchkit.SearchParametersBoundClockForTest(parameters).Now().Add(searchkit.SearchStatementBoundForAPI), w.embedder.Identity())
+	searchkit.MeaningQueueSetVectorForTest(q, t.Context(), apitest.QueryVector())
+	item := searchkit.NewMeaningItemForTest(searchkit.MeaningItemFieldsForTest{Kind: kind, Arm: arm, Project: project})
+	statement := searchkit.MeaningQueueStatementForTest(q, item)
+	settings := searchkit.SearchScanSettingsForTest(*searchkit.SearchMeaningScanForTest, searchkit.SearchStatementBoundForAPI)
+	if kind == searchkit.MeaningWalkItemForTest {
+		settings = append(settings, "set local hnsw.ef_search = "+searchkit.MeaningQueueWalkSearchForTest(q, arm), "set local enable_sort = off")
 	}
-	return explaintest.Statement{SQL: core.MeaningItemStatementSqlForTest(&statement), Args: core.MeaningQueueItemArgumentsForTest(q, statement, item)}, settings
+	return explaintest.Statement{SQL: searchkit.MeaningItemStatementSqlForTest(&statement), Args: searchkit.MeaningQueueItemArgumentsForTest(q, statement, item)}, settings
 }
 
-func runMeaningItem(t *testing.T, database *store.Store, item explaintest.Statement, settings []string) (bool, []core.MeaningRowForTest) {
+func runMeaningItem(t *testing.T, database *store.Store, item explaintest.Statement, settings []string) (bool, []searchkit.MeaningRowForTest) {
 	t.Helper()
 	ctx := t.Context()
-	tx, err := database.Pool.BeginTx(ctx, core.PresentSearchTxForTest)
+	tx, err := database.Pool.Snapshot(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +102,7 @@ func runMeaningItem(t *testing.T, database *store.Store, item explaintest.Statem
 	if err := tx.QueryRow(ctx, item.SQL, item.Args...).Scan(&flag, &answer); err != nil {
 		t.Fatalf("run the meaning item: %v", err)
 	}
-	var rows []core.MeaningRowForTest
+	var rows []searchkit.MeaningRowForTest
 	if err := json.Unmarshal([]byte(answer), &rows); err != nil {
 		t.Fatalf("read the meaning item's rows %s: %v", answer, err)
 	}
@@ -126,7 +127,7 @@ func residentProjects(t *testing.T, database *store.Store) []string {
 
 func (w *vectorArmWorld) prewarm(t *testing.T, want ...string) {
 	t.Helper()
-	core.NewMeaningVectorResidency().Prewarm(context.Background(), w.database, time.Minute)
+	searchkit.NewMeaningVectorResidency().Prewarm(context.Background(), w.database, time.Minute)
 	if got := residentProjects(t, w.database); !slices.Equal(got, want) {
 		t.Fatalf("the prewarm records %v resident, want %v", got, want)
 	}
@@ -162,6 +163,13 @@ func searchShapeOf(t *testing.T, served *api.ServerForTest, database *store.Stor
 	return oneSearchRecord(t, database, "id = $1::uuid", searchID).Shape
 }
 
+func requireVectorArms(t *testing.T, target, shape string, on bool) {
+	t.Helper()
+	if want := on && !strings.Contains(target, core.AsOfParameterForTest+"="); strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) != want {
+		t.Errorf("GET %s ran as %q, want its arms over meaning_vectors run: %t, since a search of the present alone runs them", target, shape, want)
+	}
+}
+
 // TestAVectorArmFindsACommentAndADocumentByMeaningAlone holds the document and comment arms over
 // meaning_vectors to finding, by meaning alone, a comment and a document that share no word with
 // the query, in every shape of the present's meaning statement, and to naming the shape followed
@@ -185,15 +193,15 @@ func TestAVectorArmFindsACommentAndADocumentByMeaningAlone(t *testing.T) {
 		name, target, shape string
 		filtered            bool
 	}{
-		{"every project", v1(url.Values{"q": {searchAtCutQuery}}), core.SearchShapeMeaningEveryForTest, false},
-		{"one project, the fill done", v1(url.Values{"q": {searchAtCutQuery}, "project": {project}}), core.SearchShapeMeaningScopedForTest, false},
-		{"one project, narrowed by an author", v1(url.Values{"q": {searchAtCutQuery}, "project": {project}, "author": {"alice"}}), core.SearchShapeMeaningJoinedForTest, true},
-		{"several projects", v2(url.Values{"q": {searchAtCutQuery}, "project": several}), core.SearchShapeMeaningScopedForTest, false},
-		{"one project to a date window's end", v2(url.Values{"q": {searchAtCutQuery}, "project": {project}, "to": {end}}), core.SearchShapeMeaningJoinedForTest, true},
-		{"comments and documents alone", v1(url.Values{"q": {searchAtCutQuery}, "kind": {"comment", "document"}}), core.SearchShapeMeaningEveryForTest, false},
+		{"every project", v1(url.Values{"q": {searchAtCutQuery}}), searchkit.SearchShapeMeaningEveryForTest, false},
+		{"one project, the fill done", v1(url.Values{"q": {searchAtCutQuery}, "project": {project}}), searchkit.SearchShapeMeaningScopedForTest, false},
+		{"one project, narrowed by an author", v1(url.Values{"q": {searchAtCutQuery}, "project": {project}, "author": {"alice"}}), searchkit.SearchShapeMeaningJoinedForTest, true},
+		{"several projects", v2(url.Values{"q": {searchAtCutQuery}, "project": several}), searchkit.SearchShapeMeaningScopedForTest, false},
+		{"one project to a date window's end", v2(url.Values{"q": {searchAtCutQuery}, "project": {project}, "to": {end}}), searchkit.SearchShapeMeaningJoinedForTest, true},
+		{"comments and documents alone", v1(url.Values{"q": {searchAtCutQuery}, "kind": {"comment", "document"}}), searchkit.SearchShapeMeaningEveryForTest, false},
 	}
 	for _, row := range rows {
-		wantShape, wantMark := row.shape+core.SearchShapeVectorsForTest, contracts.SearchDegradedMeaningPartial
+		wantShape, wantMark := row.shape+searchkit.SearchShapeVectorsForTest, contracts.SearchDegradedMeaningPartial
 		var wantComments, wantDocuments []string
 		if row.filtered {
 			wantComments, wantDocuments, wantMark = []string{w.comment}, []string{w.document}, ""
@@ -205,7 +213,7 @@ func TestAVectorArmFindsACommentAndADocumentByMeaningAlone(t *testing.T) {
 		}
 	}
 	w.prewarm(t, project)
-	read, err := core.ServerSearchReadForTest(w.served.Server, t.Context(), w.database.Pool)
+	read, err := searchkit.ServerSearchReadForTest(w.served.Server, t.Context(), w.database.Pool)
 	if err != nil {
 		t.Fatalf("read how the server searches: %v", err)
 	}
@@ -227,7 +235,7 @@ func TestAVectorArmFindsACommentAndADocumentByMeaningAlone(t *testing.T) {
 				if !slices.Equal(comments, []string{w.comment}) || !slices.Equal(documents, []string{w.document}) {
 					t.Errorf("%s answered the comments %v and documents %v, want %s and %s by meaning", row.target, comments, documents, w.comment, w.document)
 				}
-				if want := row.shape + core.SearchShapeVectorsForTest; shape != want {
+				if want := row.shape + searchkit.SearchShapeVectorsForTest; shape != want {
 					t.Errorf("%s ran the shape %q, want %q", row.target, shape, want)
 				}
 				hits := 0
@@ -274,7 +282,7 @@ func TestAVectorArmLeavesOutAStaleAMovedAndAnUnreadableWindow(t *testing.T) {
 			`update embeddings set content_hash = content_hash || '-edited'
 			  where kind = 'comment_block' and split_part(id, '#', 1) = 'comment/' || $1
 			     or kind = 'document_block' and split_part(id, '#', 1) = $2`, w.comment, w.document)
-		if comments, documents, shape := w.meaningHits(t, target); len(comments) != 0 || len(documents) != 0 || !strings.HasSuffix(shape, core.SearchShapeVectorsForTest) {
+		if comments, documents, shape := w.meaningHits(t, target); len(comments) != 0 || len(documents) != 0 || !strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) {
 			t.Errorf("the arm answered the stale comments %v and documents %v with the shape %q, want none through a walk", comments, documents, shape)
 		}
 	})
@@ -299,7 +307,7 @@ func TestAVectorArmLeavesOutAStaleAMovedAndAnUnreadableWindow(t *testing.T) {
 			w.comment, w.document).Scan(&stale); err != nil || stale < 2 {
 			t.Fatalf("the moved comment's or notes' vectors left the old partition before any repair (rows %d, error %v), so this reads nothing", stale, err)
 		}
-		if comments, documents, shape := w.meaningHits(t, target); len(comments) != 0 || len(documents) != 0 || !strings.HasSuffix(shape, core.SearchShapeVectorsForTest) {
+		if comments, documents, shape := w.meaningHits(t, target); len(comments) != 0 || len(documents) != 0 || !strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) {
 			t.Errorf("a search of VMOV answered the comments %v and documents %v, whose owners moved to VDST, with the shape %q; want none through a walk",
 				comments, documents, shape)
 		}
@@ -309,10 +317,10 @@ func TestAVectorArmLeavesOutAStaleAMovedAndAnUnreadableWindow(t *testing.T) {
 		w := newVectorArmWorld(t, "VACC")
 		graphs(t, w.database)
 		read := func(viewer model.Viewer) []string {
-			parameters := core.SearchParameters{Text: searchAtCutQuery, Project: "VACC", Limit: core.SearchDefaultLimit, Viewer: viewer}
+			parameters := searchkit.SearchParameters{Text: searchAtCutQuery, Project: "VACC", Limit: searchkit.SearchDefaultLimit, Viewer: viewer}
 			var owners []string
-			for _, arm := range core.MeaningVectorFormArmsForTest {
-				item, settings := w.meaningItemOf(t, parameters, arm, core.MeaningWalkItemForTest, "VACC")
+			for _, arm := range searchkit.MeaningVectorFormArmsForTest {
+				item, settings := w.meaningItemOf(t, parameters, arm, searchkit.MeaningWalkItemForTest, "VACC")
 				_, rows := runMeaningItem(t, w.database, item, settings)
 				for _, row := range rows {
 					owners = append(owners, row.Owner)
@@ -347,16 +355,16 @@ func TestAVectorArmLeavesOutAStaleAMovedAndAnUnreadableWindow(t *testing.T) {
 		apitest.ProcessAllPending(t, w.database, w.embedder)
 		graphs(t, w.database)
 
-		parameters := core.SearchParameters{Text: searchAtCutQuery, Project: project, Limit: core.SearchDefaultLimit,
+		parameters := searchkit.SearchParameters{Text: searchAtCutQuery, Project: project, Limit: searchkit.SearchDefaultLimit,
 			Viewer: model.Viewer{Person: "bob", Sees: []string{project}}, Who: model.Actor{Kind: "user", ID: "bob"}}
 		walked := func() map[string][]string {
 			t.Helper()
 			owners := map[string][]string{}
-			for _, arm := range *core.MeaningVectorArmKindsForTest() {
-				item, settings := w.meaningItemOf(t, parameters, arm, core.MeaningWalkItemForTest, project)
+			for _, arm := range *searchkit.MeaningVectorArmKindsForTest() {
+				item, settings := w.meaningItemOf(t, parameters, arm, searchkit.MeaningWalkItemForTest, project)
 				_, rows := runMeaningItem(t, w.database, item, settings)
 				for _, row := range rows {
-					owners[core.MeaningVectorArmKindGraphForTest(arm).Key] = append(owners[core.MeaningVectorArmKindGraphForTest(arm).Key], row.Owner)
+					owners[searchkit.MeaningVectorArmKindGraphForTest(arm).Key] = append(owners[searchkit.MeaningVectorArmKindGraphForTest(arm).Key], row.Owner)
 				}
 			}
 			return owners
@@ -395,11 +403,16 @@ func TestAVectorArmLeavesOutAStaleAMovedAndAnUnreadableWindow(t *testing.T) {
 		}
 		defer func() { _ = tx.Rollback(context.Background()) }()
 		if err := graphseedtest.SeedAuthorOnly(t.Context(), tx,
-			graphstore.Node{Kind: graphstore.KindArtifact, ID: hiddenDocument.RefKey, Supertag: graphstore.SupertagDocument, State: graphstore.StateLive, MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent},
-			graphstore.Node{Kind: graphstore.KindComment, ID: hiddenComment, Supertag: graphstore.KindComment, State: graphstore.StateLive, MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent},
-			graphstore.Node{Kind: refs.StoredKindOf(refs.ItemComment.BlockKind()), ID: "comment/" + coveringComment + "#" + block, Supertag: "block", State: graphstore.StateLive, MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent},
+			graphstore.Node{Type: graphstore.TypeDocument, ID: hiddenDocument.RefKey, State: graphstore.StateLive, MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent},
+			graphstore.Node{Type: graphstore.TypeComment, ID: hiddenComment, State: graphstore.StateLive, MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent},
 		); err != nil {
-			t.Fatalf("reserve the document, the comment and the block for alice: %v", err)
+			t.Fatalf("reserve the document and the comment for alice: %v", err)
+		}
+		if err := graphseedtest.SeedRow(t.Context(), tx, refs.StoredKindOf(refs.ItemComment.BlockKind()), "block", graphstore.Node{
+			ID: "comment/" + coveringComment + "#" + block, Visibility: graphstore.VisibilityAuthor, State: graphstore.StateLive,
+			MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent,
+		}); err != nil {
+			t.Fatalf("reserve the block for alice: %v", err)
 		}
 		if err := tx.Commit(t.Context()); err != nil {
 			t.Fatal(err)
@@ -464,9 +477,9 @@ func TestAProjectWithNoWarmGraphKeepsItsMeaningHalfBesideOneWithIt(t *testing.T)
 		`delete from meaning_vectors_residency where partition_oid = 'meaning_vectors_p_vcol'::regclass`)
 	target := "/api/v1/search/results?" + url.Values{"q": {searchAtCutQuery}}.Encode()
 	comments, documents, shape := w.meaningHits(t, target)
-	if !slices.Equal(comments, []string{w.comment}) || !slices.Equal(documents, []string{w.document}) || shape != core.SearchShapeMeaningEveryForTest+core.SearchShapeVectorsForTest {
+	if !slices.Equal(comments, []string{w.comment}) || !slices.Equal(documents, []string{w.document}) || shape != searchkit.SearchShapeMeaningEveryForTest+searchkit.SearchShapeVectorsForTest {
 		t.Errorf("with VWRM warm alone the search answered the comments %v and documents %v with shape %q, want %s and %s with %q",
-			comments, documents, shape, w.comment, w.document, core.SearchShapeMeaningEveryForTest+core.SearchShapeVectorsForTest)
+			comments, documents, shape, w.comment, w.document, searchkit.SearchShapeMeaningEveryForTest+searchkit.SearchShapeVectorsForTest)
 	}
 	w.prewarm(t, "VCOL", "VWRM")
 	if comments, _, _ := w.meaningHits(t, target); !apitest.ContainsAll(comments, []string{w.comment, coldComment}) {
@@ -534,7 +547,7 @@ func TestAWalkedCandidateTheVectorArmCannotFindKeepsItsOwnWindowsMeaning(t *test
 			}
 			target := "/api/v1/search/results?" + url.Values{"q": {query}, "project": {row.to}}.Encode()
 			if comments, documents, shape := w.meaningHits(t, target); !slices.Equal(comments, []string{w.comment}) || !slices.Contains(documents, w.document) ||
-				shape != core.SearchShapeMeaningScopedForTest+core.SearchShapeVectorsForTest {
+				shape != searchkit.SearchShapeMeaningScopedForTest+searchkit.SearchShapeVectorsForTest {
 				t.Errorf("the search of %s answered the comments %v and documents %v with shape %q, want %s and %s among the documents through a walk",
 					row.to, comments, documents, shape, w.comment, w.document)
 			}
@@ -547,8 +560,8 @@ func TestAWalkedCandidateTheVectorArmCannotFindKeepsItsOwnWindowsMeaning(t *test
 
 func (w *vectorArmWorld) ownWindowMeaningRows(t *testing.T, query, project string, items []string) (meaning, own []string) {
 	t.Helper()
-	parameters := core.SearchParameters{Text: query, Project: project, Limit: core.SearchDefaultLimit, Viewer: apitest.EveryProjectViewer}
-	statement := core.SearchMeaningFormsMeaningScopedForTest(core.SearchStatementsBoundForTest(core.SearchKindsStatementsForTest((*core.SearchParametersKindsForTest(&parameters)))))
+	parameters := searchkit.SearchParameters{Text: query, Project: project, Limit: searchkit.SearchDefaultLimit, Viewer: apitest.EveryProjectViewer}
+	statement := searchkit.SearchMeaningFormsMeaningScopedForTest(searchkit.SearchStatementsBoundForTest(searchkit.SearchKindsStatementsForTest((*searchkit.SearchParametersKindsForTest(&parameters)))))
 	arguments := testserver.PresentQueueArguments(t, t.Context(), w.served, w.database, parameters, statement, apitest.QueryVector(), w.embedder.Identity())
 	read := cutReadArrays(t, w.database, cutReading(t, explaintest.Statement{SQL: statement, Args: arguments},
 		`select array(select kind || '/' || id from legs where list = 'meaning' order by 1),
@@ -581,7 +594,7 @@ func TestAVectorArmLeavesOutADeletedDocument(t *testing.T) {
 			graphs(t, w.database)
 			w.prewarm(t, row.project)
 			target := "/api/v1/search/results?" + url.Values{"q": {searchAtCutQuery}, "project": {row.project}}.Encode()
-			if _, documents, shape := w.meaningHits(t, target); !slices.Equal(documents, []string{w.document}) || shape != core.SearchShapeMeaningScopedForTest+core.SearchShapeVectorsForTest {
+			if _, documents, shape := w.meaningHits(t, target); !slices.Equal(documents, []string{w.document}) || shape != searchkit.SearchShapeMeaningScopedForTest+searchkit.SearchShapeVectorsForTest {
 				t.Fatalf("control: before the mark the arm answered the documents %v with shape %q, want %s by meaning", documents, shape, w.document)
 			}
 			if row.disable {
@@ -600,7 +613,7 @@ func TestAVectorArmLeavesOutADeletedDocument(t *testing.T) {
 			if slices.Contains(documents, w.document) {
 				t.Errorf("after its delete the search (shape %q) answered the deleted notes %s among %v", shape, w.document, documents)
 			}
-			if !strings.HasSuffix(shape, core.SearchShapeVectorsForTest) {
+			if !strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) {
 				t.Errorf("after the delete the search ran the shape %q; want a walk", shape)
 			}
 		})
@@ -660,7 +673,7 @@ func TestAWindowOverABlockTheReaderMayNotSeeGivesThemNoVectorHit(t *testing.T) {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	if err := graphseedtest.SeedAuthorOnly(ctx, tx, graphstore.Node{
-		Kind: "block", ID: refKey + "#" + hidden, Supertag: "block", State: graphstore.StateLive,
+		Type: graphstore.TypeBlock, ID: refKey + "#" + hidden, State: graphstore.StateLive,
 		MadeAt: time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC), MadeBy: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: graphstore.NoEvent,
 	}); err != nil {
 		t.Fatalf("keep the hidden block to alice: %v", err)
