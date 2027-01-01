@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  `legion-carry` checks that the parts of a split file still join after it merged them one by one.
+  When they do not, it merges the file as a whole. Before, a branch that changed the build
+  constraint of a split Go file got the old constraint in each part that only `main` held, and
+  the carry called that merge clean.
+time: 2027-01-01T00:44:06Z
+custom:
+    Issue: INFRA-7178

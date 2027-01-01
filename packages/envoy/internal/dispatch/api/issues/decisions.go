@@ -18,8 +18,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -32,6 +34,28 @@ type issueDecisions struct {
 	OpenQuestions []displaymodel.IssueAskRow `json:"open_questions"`
 	// kept for one release: compat-objects
 	Decisions []displaymodel.Decision `json:"decisions"`
+	IndexOwed *displaymodel.IndexOwed `json:"index_owed,omitempty"`
+}
+
+// decisionsIndexOwedSQL answers the documents of an issue that can hold a question or a decision and whose newest
+// version the block index does not hold yet.
+var decisionsIndexOwedSQL = `
+	with behind as materialized (
+		select a.id, a.issue_key, a.slug, ` + refs.VisibleKind(graphstore.KindArtifact, "a.ref_key", "$2") + ` as named
+		from artifacts a
+		where a.issue_key = $1 and a.kind = 'doc' and ` + refs.BlockIndexBehind("a.id") + `
+	)
+	select ` + refs.IndexOwed(`(select * from behind where `+refs.MayHoldBlocks("behind.id", "$3::text[]")+`)`)
+
+// DecisionsIndexOwed is read before the lists that it is about. A pass that ends between the two then leaves whole
+// lists that say they can lack something, and never lists that lack something and do not say so.
+func (s *Server) DecisionsIndexOwed(ctx context.Context, who model.Actor, key string) (*displaymodel.IndexOwed, error) {
+	types := append([]string{refs.DecisionSupertag}, pmdoc.WaitingTypes()...)
+	var owed *displaymodel.IndexOwed
+	if err := s.Deps.Store.Pool.QueryRow(ctx, decisionsIndexOwedSQL, key, refs.VisibilityArg(who), types).Scan(&owed); err != nil {
+		return nil, fmt.Errorf("read which documents of %s owe their block index: %w", key, err)
+	}
+	return owed, nil
 }
 
 func (s *Server) getIssueDecisions(w http.ResponseWriter, r *http.Request) {
@@ -52,6 +76,10 @@ func (s *Server) getIssueDecisions(w http.ResponseWriter, r *http.Request) {
 	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	answer := issueDecisions{OpenQuestions: []displaymodel.IssueAskRow{}}
 	var err error
+	if answer.IndexOwed, err = s.DecisionsIndexOwed(r.Context(), who, key); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	if answer.Entries, answer.Decisions, err = s.DecisionEntries(r.Context(), who, key, reader); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -77,6 +105,11 @@ func (s *Server) getIssueDecisions(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) readSpecMarkDecisions(w http.ResponseWriter, r *http.Request, who model.Actor, key string) {
+	owed, err := s.DecisionsIndexOwed(r.Context(), who, key)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	entries, _, err := s.SpecMarkDecisions(r.Context(), who, key, reader)
 	if err != nil {
@@ -84,7 +117,7 @@ func (s *Server) readSpecMarkDecisions(w http.ResponseWriter, r *http.Request, w
 		return
 	}
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, issueDecisions{Entries: entries, Decisions: []displaymodel.Decision{}, OpenQuestions: []displaymodel.IssueAskRow{}})
+	core.WriteJSON(w, http.StatusOK, issueDecisions{Entries: entries, Decisions: []displaymodel.Decision{}, OpenQuestions: []displaymodel.IssueAskRow{}, IndexOwed: owed})
 }
 
 func (s *Server) SpecMarkDecisions(ctx context.Context, who model.Actor, key string, reader *texttrees.Reader) ([]decisionEntry, []displaymodel.Decision, error) {
@@ -168,19 +201,19 @@ func (s *Server) specOpenQuestions(
 	return questions, nil
 }
 
-func (s *Server) issueDecisionOf(ctx context.Context, who model.Actor, key, blockID string) (model.Artifact, displaymodel.Decision, bool, error) {
+func (s *Server) issueDecisionOf(ctx context.Context, who model.Actor, key, blockID string) (model.Artifact, displaymodel.Decision, error) {
 	documents, err := documentkit.Of(s.Server).LoadDocumentReferences(ctx, s.Deps.Store.Pool, core.ArtifactTarget{IssueKey: &key})
 	if err != nil {
-		return model.Artifact{}, displaymodel.Decision{}, false, err
+		return model.Artifact{}, displaymodel.Decision{}, err
 	}
 	var deleted *model.Artifact
 	for index, document := range documents {
-		decision, onNode, err := issuekit.Of(s.Server).KeptDecision(ctx, who, document, blockID)
+		decision, err := issuekit.Of(s.Server).KeptDecision(ctx, who, document, blockID)
 		if refused, ok := errors.AsType[*apicode.Refused](err); ok && refused.Code == apicode.BlockNotFound {
 			continue
 		}
 		if err != nil {
-			return model.Artifact{}, displaymodel.Decision{}, false, err
+			return model.Artifact{}, displaymodel.Decision{}, err
 		}
 		if core.ArtifactDeletedError(document) != nil {
 			if deleted == nil {
@@ -188,32 +221,10 @@ func (s *Server) issueDecisionOf(ctx context.Context, who model.Actor, key, bloc
 			}
 			continue
 		}
-		if !onNode {
-			// kept for one release: heading-keep
-			if decision.Kept, err = headingKeep(ctx, s.Deps.Store.Pool, document.ID, blockID); err != nil {
-				return model.Artifact{}, displaymodel.Decision{}, false, err
-			}
-		}
-		return document, decision, onNode, nil
+		return document, decision, nil
 	}
 	if deleted != nil {
-		return *deleted, displaymodel.Decision{}, false, nil
+		return *deleted, displaymodel.Decision{}, nil
 	}
-	return model.Artifact{}, displaymodel.Decision{}, false, core.Errorf(apicode.BlockNotFound, "issue %s has no document holding a decision %q", key, blockID)
-}
-
-// kept for one release: heading-keep
-func headingKeep(ctx context.Context, q core.Queryer, artifactID, blockID string) (*model.DecisionKeep, error) {
-	keep := model.DecisionKeep{ArtifactID: artifactID}
-	err := q.QueryRow(ctx, `
-		select block_id, text_sha256, changed_version, kept_by, kept_at
-		from decision_keeps where artifact_id = $1::uuid and block_id = $2
-	`, artifactID, blockID).Scan(&keep.BlockID, &keep.TextSHA256, &keep.ChangedVersion, &keep.KeptBy, &keep.KeptAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("read the keep of decision %s: %w", blockID, err)
-	}
-	return &keep, nil
+	return model.Artifact{}, displaymodel.Decision{}, core.Errorf(apicode.BlockNotFound, "issue %s has no document holding a decision %q", key, blockID)
 }
