@@ -1047,9 +1047,6 @@ func taskSlots(snapshot dispatch.WorkflowSnapshot) []dispatch.WorkflowTaskSlot {
 }
 
 func taskWorkSlots(snapshot dispatch.WorkflowSnapshot) []dispatch.WorkflowTaskSlot {
-	if snapshot.Issue != "" {
-		return snapshot.Tasks // CONTROL: #19888's clear of an unlaunched automatic tester is off
-	}
 	slots := snapshot.Tasks
 	cloned := false
 	for i, slot := range snapshot.Tasks {
