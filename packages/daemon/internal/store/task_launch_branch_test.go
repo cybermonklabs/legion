@@ -18,7 +18,11 @@ func TestALaunchFromBeforeTheUpgradeIsMarkedAndTheFirstRecordedBranchStands(t *t
 	migrateThrough(t, st, taskLaunchBranchVersion-1)
 	seedTaskCustodyIssue(t, st)
 	worker := tmuxClaim("legion-LEGION-209-implementer")
-	if _, err := st.PutClaim(ctx, worker); err != nil {
+	// The claim is written with the columns of this schema: PutClaim also writes the columns that later migrations add.
+	if _, err := st.Pool().Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+		launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, 0, 0, 0, 0)`,
+		worker.Token, worker.Project, worker.Tree, worker.Issue, worker.Role, worker.Generation, worker.Session, worker.SessionFile, worker.State); err != nil {
 		t.Fatal(err)
 	}
 	start := func(task string, session bool) SavedTaskLaunch {
@@ -31,8 +35,15 @@ func TestALaunchFromBeforeTheUpgradeIsMarkedAndTheFirstRecordedBranchStands(t *t
 		if err := st.RecordTaskTake(ctx, take, attempt); err != nil {
 			t.Fatal(err)
 		}
-		saved, err := st.ReserveTaskLaunch(ctx, claim.TaskLaunch{Issue: worker.Issue, Task: task, Attempt: attempt, Launch: 1}, take.TeamRun, worker.Token)
-		if err != nil {
+		saved := SavedTaskLaunch{
+			TaskLaunch:      claim.TaskLaunch{Issue: worker.Issue, Task: task, Attempt: attempt, Launch: 1},
+			TaskLaunchProof: claim.TaskLaunchProof{TeamRun: take.TeamRun},
+			Claim:           worker.Token,
+		}
+		if err := st.Pool().QueryRow(ctx, `insert into task_agent_launches
+			(issue, task_key, team_run, attempt, launch, claim_token)
+			values ($1, $2, $3, $4, 1, $5) returning binding_id::text`,
+			saved.Issue, saved.Task, saved.TeamRun, saved.Attempt, saved.Claim).Scan(&saved.BindingID); err != nil {
 			t.Fatal(err)
 		}
 		if session {

@@ -2,6 +2,7 @@ package journal
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -42,25 +43,77 @@ type state struct {
 	Retry        Retry             `json:"retry,omitzero"`
 	Owed         *Debt             `json:"owed,omitempty"`
 	Messages     map[string]entry  `json:"messages,omitempty"`
+	Held         []Held            `json:"held,omitempty"`
+	Halted       bool              `json:"halted,omitempty"`
 }
 
 type entry struct {
-	Turn      string             `json:"turn,omitempty"`
-	Proof     launcherwire.Proof `json:"proof,omitempty"`
-	ProofTurn string             `json:"proof_turn,omitempty"`
-	Deferred  bool               `json:"deferred,omitempty"`
-	Stopped   bool               `json:"stopped,omitempty"`
-	Own       bool               `json:"own,omitempty"`
-	Since     time.Time          `json:"since,omitzero"`
-	Window    Window             `json:"window,omitzero"`
-	At        time.Time          `json:"at"`
+	Turn         string             `json:"turn,omitempty"`
+	Sent         []string           `json:"sent,omitempty"`
+	Conversation string             `json:"conversation,omitempty"`
+	Actor        string             `json:"actor,omitempty"`
+	Blocks       int                `json:"blocks,omitempty"`
+	Client       bool               `json:"client,omitempty"`
+	Proof        launcherwire.Proof `json:"proof,omitempty"`
+	ProofTurn    string             `json:"proof_turn,omitempty"`
+	Deferred     bool               `json:"deferred,omitempty"`
+	Stopped      bool               `json:"stopped,omitempty"`
+	Dropped      bool               `json:"dropped,omitempty"`
+	Own          bool               `json:"own,omitempty"`
+	Inside       bool               `json:"inside,omitempty"`
+	Pointed      string             `json:"pointed,omitempty"`
+	Alone        bool               `json:"alone,omitempty"`
+	Lost         int                `json:"lost,omitempty"`
+	Since        time.Time          `json:"since,omitzero"`
+	Went         time.Time          `json:"went,omitzero"`
+	At           time.Time          `json:"at"`
 }
 
-func (m entry) old(now time.Time) bool { return now.Sub(m.At) > messageLife }
+func (m entry) went(now time.Time) time.Time {
+	if m.Dropped {
+		return now
+	}
+	return cmp.Or(m.Went, now)
+}
+
+func (m entry) into() bool { return m.Inside && m.Proof == "" && !m.Client }
+
+func (m entry) unread() bool { return m.Inside && m.Proof != "" }
+
+func (m entry) old(now time.Time) bool { return now.Sub(m.At) > messageLife && !m.unread() }
 
 func (s *state) prove(message string, proof launcherwire.Proof, turn string, now time.Time) {
 	if m := s.Messages[message]; m.Proof == "" {
-		s.Messages[message] = entry{Turn: m.Turn, Proof: proof, ProofTurn: turn, At: now}
+		s.Messages[message] = entry{Turn: m.Turn, Sent: m.Sent, Conversation: m.Conversation, Blocks: m.Blocks, Client: m.Client, Proof: proof, ProofTurn: turn, Inside: m.Inside, At: now}
+	}
+}
+
+func (s *state) ended(open Turn, reason launcherwire.EndReason, now time.Time) {
+	well, died := reason == launcherwire.EndReasonCompleted, reason == launcherwire.EndReasonInterrupted
+	for id, m := range s.Messages {
+		if died && m.Pointed == open.ID {
+			m.Pointed = ""
+			s.Messages[id] = m
+		}
+		if m.Turn != open.ID || m.Proof != "" || !m.Client {
+			continue
+		}
+		switch own := id == open.Message; {
+		case own && well:
+			m.Proof, m.ProofTurn, m.At = launcherwire.ProofTurn, open.ID, now
+		case own && died:
+			m.Lost++
+		case well || died:
+			m.Alone = true
+		}
+		s.Messages[id] = m
+	}
+}
+
+func (s *state) drop(dropped bool) {
+	for id, m := range s.Messages {
+		m.Dropped = dropped
+		s.Messages[id] = m
 	}
 }
 
@@ -71,16 +124,6 @@ func (s *state) lastEnd() (End, bool) {
 		}
 	}
 	return End{}, false
-}
-
-func (s *state) window(start time.Time) Window {
-	window := Window{Conversation: s.Conversation.ID}
-	if before, known := s.lastEnd(); known {
-		window.Since = before.At
-	} else if s.Ended[window.Conversation] > 0 {
-		window.Since = start
-	}
-	return window
 }
 
 func (s *state) owe(kind Kind, end End, calls []Call) {

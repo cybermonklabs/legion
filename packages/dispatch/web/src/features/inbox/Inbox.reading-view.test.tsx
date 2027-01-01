@@ -1647,6 +1647,7 @@ test("below the split width Escape on an answer option steps out to the view and
 });
 
 test("below the split width picking an option after j does not hand off the previous item's lost focus", async () => {
+  disarm();
   const user = userEvent.setup();
   const first = inboxIssue("ask-a", "CORE-1", "Which approach?");
   const second = inboxIssue("ask-b", "CORE-2", "Which format?", {
@@ -2913,7 +2914,12 @@ test("below the split width clearing the agent filter beside the column keeps a 
 
     act(() => width.setWidth(1440));
     await screen.findByTestId("inbox-pane");
-    await user.click(screen.getByRole("button", { name: /^Remove Asks from .+ filter$/ }));
+    await user.click(screen.getByRole("button", { name: /^Filter · \d+$/ }));
+    await user.click(
+      within(screen.getByRole("dialog", { name: "Filter" })).getByRole("button", {
+        name: /^Remove Asks from .+ filter$/,
+      })
+    );
     await waitFor(() => expect(params().get("agent")).toBeNull());
     expect(params().get("item")).toBe("ask-a");
 

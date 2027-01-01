@@ -38,7 +38,7 @@ func TestATreeStalledNoticeIsForTheRootsArchitectAndALeftoverControllerOneStillD
 	if notice, ok := decoded.(ControllerNotice); !ok || notice.Kind != TreeStalledNotice {
 		t.Fatalf("the leftover controller notice decodes to %+v, want a %s controller notice", decoded, TreeStalledNotice)
 	}
-	if kind, retired := RetiredControllerNotice(leftover); !retired || kind != TreeStalledNotice {
+	if kind, retired := RetiredNoticeOf(leftover); !retired || kind != TreeStalledNotice {
 		t.Fatalf("the leftover controller notice is retired = %v as %q, want it settled unsent as %s", retired, kind, TreeStalledNotice)
 	}
 }

@@ -22,22 +22,35 @@ var (
 	ErrNotReturned = errors.New("the store lists the record and does not return it")
 	// ErrDenied is a login without the right to the call.
 	ErrDenied = errors.New("the hub refused the call")
-	// ErrRevision is a write that was not made, since the record is no longer the one that was read.
-	ErrRevision = errors.New("the record changed since it was read")
 )
+
+// ErrChanging is a place that has no answer yet, since the listener is changing the session's consumer.
+// The listener's record of the consumer's names holds the place meanwhile. A listener that died leaves
+// the change unfinished until another one serves the session.
+var ErrChanging = errors.New("the listener is changing the session's consumer")
+
+// ErrOldEnd is a place that has no answer yet, since the hub names an end of the log before it: a
+// server can answer with an old state of the log, and only later answers tell that from a loss.
+var ErrOldEnd = errors.New("the hub names an end of the log before the session's place, and it takes about 2 minutes to tell whether the log lost messages")
+
+// ErrBadRow is a ListErr that stays until somebody repairs the session's row of topics: the store has no
+// such row, or what it holds does not decode.
+var ErrBadRow = errors.New("the store holds no row of topics that can be read")
 
 // Records is the store of the sessions' records. Read answers an Entry with the revision 0 where the
 // store lists none for the session, and Write stores a record in place of the one at revision, 0 for
-// none.
+// none. Writable says without a write whether the login may write the session's record.
 type Records interface {
 	Read(ctx context.Context, sessionID string) (Entry, error)
 	Write(ctx context.Context, record native.Transfer, revision uint64) (uint64, error)
+	Writable(ctx context.Context, sessionID string) error
 }
 
 // OldState is what the listener's path holds of a session. Log is the identity of the log, and First
 // the number of its first message. Place is nil where neither the session's consumer nor a note of its
 // place in this log stands, and Lost says why. PlaceErr and ListErr are why the place and the topics
-// could not be read. Changing is an operation on the session's consumer that has not ended, and Lanes
+// could not be read: PlaceErr is ErrChanging while an operation on the session's consumer has not
+// ended, and ErrOldEnd while nobody can tell whether the log lost the message at the place. Lanes
 // holds each of Topics that is a controller's notice lane.
 type OldState struct {
 	Log               string
@@ -45,7 +58,6 @@ type OldState struct {
 	Place             *Place
 	Lost              native.FloorUnknownReason
 	PlaceErr, ListErr error
-	Changing          bool
 	Topics            []string
 	Lanes             map[string]Lane
 }

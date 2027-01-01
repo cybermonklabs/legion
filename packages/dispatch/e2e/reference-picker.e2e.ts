@@ -709,7 +709,7 @@ test("the keyboard keeps each option inside the scrollable picker", async ({ bro
   }
 });
 
-// SLOW(>=2s): a project, an issue and a priority, then the three pages that hold the five boxes
+// SLOW(>=2s): a project, an issue and a priority, then the three pages that hold the three boxes
 test("each box the writing list leaves without a picker opens none at any door", async ({
   browser,
 }) => {
@@ -753,12 +753,6 @@ test("each box the writing list leaves without a picker opens none at any door",
     await page.getByTestId("priority-header").getByRole("heading", { level: 1 }).click();
     await expectNone("priority-title", page.getByRole("textbox", { name: "Title" }));
     await page.keyboard.press("Escape");
-
-    await page.goto("/settings");
-    await expect(page.getByRole("button", { name: "Save delivery settings" })).toBeVisible();
-    await expectNone("delivery-production-jobs", page.getByLabel("Production jobs"));
-    await expectNone("delivery-population-authors", page.getByLabel("Population authors"));
-    await expectNone("delivery-excluded-repos", page.getByLabel("Excluded repositories"));
 
     await withIssuePage(page.context(), "alice");
     await page.goto(`/issues/${issue.key}/conversation`);

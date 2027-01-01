@@ -195,12 +195,12 @@ func writeEarlierGeneration(task *strings.Builder, start ArchitectStart) {
 func writeGateAsk(task *strings.Builder, steps []record.DesignStep, again string) {
 	switch {
 	case len(steps) == 1:
-		fmt.Fprintf(task, " request approval of %s and register that step of its design gate%s.", gatedDocuments(steps), again)
+		fmt.Fprintf(task, " request approval of %s in Dispatch%s. Dispatch reads that approval itself, so there is nothing to register.", gatedDocuments(steps), again)
 	case len(steps) > 1:
-		fmt.Fprintf(task, " request approval of each document this deployment gates and register each of their steps of its design gate%s: %s.",
-			again, gatedDocuments(steps))
+		fmt.Fprintf(task, " request approval of each document this deployment gates in Dispatch%s: %s. "+
+			"Dispatch reads those approvals itself, so there is nothing to register.", again, gatedDocuments(steps))
 	default:
-		fmt.Fprintf(task, " register that spec%s at its current version, which opens the design gate with no approval.", again)
+		task.WriteString(" carry on as your role says: the design gate is off, so the spec needs no approval, and there is nothing to register.")
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -93,6 +94,9 @@ func QuintTest(out checker.Output) Verdict {
 		return Verdict{Status: Fail, Detail: "Quint tests failed", Trace: out.Text}
 	}
 	if quintPassed.MatchString(text) {
+		if out.Code != 0 {
+			return Unavailable(out, "Quint test exited with status "+strconv.Itoa(out.Code))
+		}
 		return Verdict{Status: Pass, Detail: "Quint tests passed"}
 	}
 	return Unavailable(out, "Quint reported no completed tests")

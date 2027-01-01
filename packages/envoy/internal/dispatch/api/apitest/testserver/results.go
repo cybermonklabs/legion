@@ -63,12 +63,7 @@ func IssueInRepository(t *testing.T, handler http.Handler, project, repo, title 
 		t.Fatalf("create project %s: status=%d body=%s", project, response.Code, response.Body.String())
 	}
 	SetDefaultRepository(t, handler, project, repo)
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
-		map[string]any{"project": project, "title": title, "spec": "A spec\n"}, "alice")
-	if response.Code != http.StatusCreated {
-		t.Fatalf("create issue of %s: status=%d body=%s", project, response.Code, response.Body.String())
-	}
-	return apitest.DecodeBody[model.Issue](t, response)
+	return apitest.CreateIssue(t, handler, map[string]any{"project": project, "title": title, "spec": "A spec\n"}, "alice")
 }
 
 func ResultsGitHub(t *testing.T, repos map[string]bool, compare func(base, head string) string) (http.Handler, *store.Store) {
@@ -150,10 +145,63 @@ func ResultsGitHubCountedOptions(
 	routes ...apitest.GitHubRoute,
 ) (TestServerOptions, *githubtest.Counter) {
 	t.Helper()
+	// Read repos on each request, not a copy: a test may drop a repository after the server starts.
+	return resultsGitHubOptions(t, func(repo string) (string, bool) {
+		return defaultBranch, repos[repo]
+	}, nil, held, answer, routes...)
+}
+
+// ResultsGitHubBranchesOptions is ResultsGitHubCountedOptions whose GitHub serves each repository
+// that branches names with the default branch it names. identity, where it is not nil, gives the full
+// name and GitHub id that GitHub answers the repository read of a name with (RepositoryIdentity).
+func ResultsGitHubBranchesOptions(
+	t *testing.T,
+	branches map[string]string,
+	identity RepositoryIdentity,
+	held map[string]bool,
+	answer func(base, head string) (int, string),
+	routes ...apitest.GitHubRoute,
+) (TestServerOptions, *githubtest.Counter) {
+	t.Helper()
+	return resultsGitHubOptions(t, func(repo string) (string, bool) {
+		branch, served := branches[repo]
+		return branch, served
+	}, identity, held, answer, routes...)
+}
+
+// RepositoryIdentity is the full name and GitHub id that GitHub answers the repository read of name
+// with: name and its test id (apitest.TestRepositoryIDOf) for a repository no one renamed, the name
+// now and the repository's id for an old name of a renamed repository, and another repository's id
+// for a name that repository took.
+type RepositoryIdentity func(name string) (fullName string, id int64)
+
+// RenamedRepository is the RepositoryIdentity of a GitHub that renamed old to now: it answers both
+// names with now and old's id, and every other name as itself.
+func RenamedRepository(old, now string) RepositoryIdentity {
+	return func(name string) (string, int64) {
+		if strings.EqualFold(name, old) || strings.EqualFold(name, now) {
+			return now, apitest.TestRepositoryIDOf(old)
+		}
+		return name, apitest.TestRepositoryIDOf(name)
+	}
+}
+
+// resultsGitHubOptions serves a fake GitHub whose repositories, and their default branches, are
+// those branchOf answers when each request arrives, each with the full name and id identity gives
+// it, or its own name and test id where identity is nil.
+func resultsGitHubOptions(
+	t *testing.T,
+	branchOf func(repo string) (defaultBranch string, served bool),
+	identity RepositoryIdentity,
+	held map[string]bool,
+	answer func(base, head string) (int, string),
+	routes ...apitest.GitHubRoute,
+) (TestServerOptions, *githubtest.Counter) {
+	t.Helper()
 	pemText := apitest.FixtureAppPEM(t)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, r *http.Request) {
-		if !repos[r.PathValue("owner")+"/"+r.PathValue("repo")] {
+		if _, served := branchOf(r.PathValue("owner") + "/" + r.PathValue("repo")); !served {
 			w.WriteHeader(http.StatusNotFound)
 			fmt.Fprint(w, `{"message":"Not Found"}`)
 			return
@@ -166,15 +214,19 @@ func ResultsGitHubCountedOptions(
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}", func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("owner") + "/" + r.PathValue("repo")
-		if !repos[name] {
+		defaultBranch, served := branchOf(name)
+		if !served {
 			w.WriteHeader(http.StatusNotFound)
 			fmt.Fprint(w, `{"message":"Not Found"}`)
 			return
 		}
 		// GitHub's id of the repository (testPullIDs), so a default-repository write over this
 		// fake records it for the project as production does (recordProjectRepository).
-		repositoryID, _ := apitest.TestPullIDs(name, 0)
-		fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":%q}`, repositoryID, name, defaultBranch)
+		fullName, repositoryID := name, apitest.TestRepositoryIDOf(name)
+		if identity != nil {
+			fullName, repositoryID = identity(name)
+		}
+		fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":%q}`, repositoryID, fullName, defaultBranch)
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}", func(w http.ResponseWriter, r *http.Request) {
 		sha := r.PathValue("sha")

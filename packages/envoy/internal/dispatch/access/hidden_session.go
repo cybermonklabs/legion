@@ -32,3 +32,13 @@ func HiddenSessionClause(sessionExpr, viewerParam string) string {
 		offset 0
 	)))`)
 }
+
+// UnfoundSessionClause passes a session that HiddenSessionClause passes and each other one that
+// SessionClause does not pass and that is not the own one of the viewer's person, such as one that
+// Dispatch has no record of. So a hidden session and one that nobody knows read alike.
+func UnfoundSessionClause(sessionExpr, viewerParam string) string {
+	person := "(" + ViewerPerson(viewerParam) + ")"
+	return clause("UnfoundSessionClause", `(`+HiddenSessionClause(sessionExpr, viewerParam)+` or (not `+SessionClause(sessionExpr, viewerParam)+`
+		and not exists (select from agent_sessions used where used.id = (`+sessionExpr+`) and used.person = `+person+` offset 0)
+		and not `+SessionOfPersonSQL("("+sessionExpr+")", person)+`))`)
+}

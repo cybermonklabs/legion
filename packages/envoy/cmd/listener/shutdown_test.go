@@ -155,7 +155,7 @@ func TestListenerSIGTERMIsAnOrderedShutdown(t *testing.T) {
 				t.Fatalf("run %d: the shutdown acknowledged M2 (%s, stream sequence %d), which B's session relay held at the signal, with neither a delivery nor a give-back: B's consumer's ack floor is %d:\n%s",
 					run, m2.EventID, m2Seq, info.AckFloor.Stream, afterSignal)
 			}
-			pull, err := consumers.Pull(testwait.Context(t), heldSession, fixedConsumerName(t, heldSession))
+			pull, err := consumers.Pull(testwait.Context(t), heldSession, fixedConsumerName(t, heldSession), nil)
 			if err != nil {
 				t.Fatalf("run %d: pull B's consumer as its next owner: %v", run, err)
 			}
@@ -332,11 +332,23 @@ func (p *listenerProcess) list(t *testing.T, path string) (int, string) {
 	t.Helper()
 	ctx, cancel := callContext(t)
 	defer cancel()
+	return do(t, p.listRequest(t, ctx, path))
+}
+
+func (p *listenerProcess) listInWait(t *testing.T, path string) (int, string, error) {
+	t.Helper()
+	ctx, cancel := callContext(t)
+	defer cancel()
+	return doInWait(t, p.listRequest(t, ctx, path))
+}
+
+func (p *listenerProcess) listRequest(t *testing.T, ctx context.Context, path string) *http.Request {
+	t.Helper()
 	request := listenerRequest(t, ctx, p.port, http.MethodGet, path, "")
 	if p.reader != "" {
 		request.Header.Set("Authorization", "Bearer "+p.reader)
 	}
-	return do(t, request)
+	return request
 }
 
 func startListenerProcess(t *testing.T, binary, uri, machineID string, env ...string) *listenerProcess {

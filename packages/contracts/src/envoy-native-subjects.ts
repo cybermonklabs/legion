@@ -1,6 +1,11 @@
 import { utf8Bytes } from "./dispatch-text-rules";
 import { PROJECT_KEY_PATTERN } from "./dispatch-tools-constants";
-import { DIGEST_HEX_LENGTH, GO_SPACE_CLASS, isDigestHex } from "./envoy-native-text";
+import {
+  DIGEST_HEX_LENGTH,
+  GO_SPACE_CLASS,
+  isDigestHex,
+  isWellFormedText,
+} from "./envoy-native-text";
 import { isLegionProjectToken, legionProjectToken } from "./legion-roles";
 import {
   GITHUB_TOPIC_PREFIX,
@@ -49,7 +54,9 @@ export const ENVOY_ROLE_CALL_VERBS = [
   "release",
 ] as const;
 export type RoleCallVerb = (typeof ENVOY_ROLE_CALL_VERBS)[number];
-export const ENVOY_ROLE_HOLDERS_PREFIX = `${ENVOY_ROLE_SERVICE_PREFIX}holders.dispatch.` as const;
+export const ENVOY_ROLE_HOLDERS_VERB = "holders" as const;
+export const ENVOY_ROLE_HOLDERS_PREFIX =
+  `${ENVOY_ROLE_SERVICE_PREFIX}${ENVOY_ROLE_HOLDERS_VERB}.dispatch.` as const;
 export const ENVOY_DISPATCH_ENDPOINTS = [
   "interests_list",
   "interests_unfollow",
@@ -73,12 +80,8 @@ export const DISPATCH_AGENT_PREFIX = "notifications.dispatch.agent." as const;
 /** Its owner and name tokens are each `_`, so no follow of a repository's events holds the copy. */
 export const GITHUB_MERGE_STATE_PREFIX = `${GITHUB_TOPIC_PREFIX}_._.merge_state.` as const;
 export const ENVOY_PRESENCE_BUCKET = "envoy_presence" as const;
-export const ENVOY_POSITIONS_BUCKET = "envoy_session_positions" as const;
 export const ENVOY_TRANSFERS_BUCKET = "envoy_transfers" as const;
-export const ENVOY_CONTEXT_RECORDS_BUCKET = "envoy_context_records" as const;
 export const PRIVATE_PROJECT_SUBJECT_PREFIX = PRIVATE_PREFIX;
-export const KV_STREAM_PREFIX = "KV_" as const;
-export const JETSTREAM_DIRECT_GET_PREFIX = "$JS.API.DIRECT.GET." as const;
 
 export const ENVOY_SESSION_ID_MAX_BYTES = 253;
 
@@ -206,10 +209,6 @@ export function isNativeSessionId(sid: string): boolean {
   return sid.length <= ENVOY_NATIVE_SESSION_ID_MAX_BYTES && ENVOY_SESSION_ID_PATTERN.test(sid);
 }
 
-export function isLegacySessionId(sid: string): boolean {
-  return sid.length <= ENVOY_SESSION_ID_MAX_BYTES && ENVOY_SESSION_ID_PATTERN.test(sid);
-}
-
 export function isContextId(ctx: string): boolean {
   return isDigestHex(ctx);
 }
@@ -295,6 +294,7 @@ export function sessionLiveSubject(sid: string, ctx: string): string {
 }
 
 function repositoryToken(part: string, lowerASCII: boolean): string {
+  if (!isWellFormedText(part)) refuse("not a repository part with a UTF-8 encoding", part);
   const sanitized = sanitizeSubjectSegment(part);
   const token = lowerASCII
     ? sanitized.replace(/[A-Z]/g, (letter) => letter.toLowerCase())

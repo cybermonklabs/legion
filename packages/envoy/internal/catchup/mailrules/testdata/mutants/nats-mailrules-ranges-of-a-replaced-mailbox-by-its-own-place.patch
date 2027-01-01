@@ -1,0 +1,14 @@
+# nats-mailrules-ranges-of-a-replaced-mailbox-by-its-own-place: the noted ranges of a replaced mailbox go by the lower of its two places.
+# package: ./internal/catchup/mailrules/
+# must fail: TestTheReaderOfAReplacedMailboxDropsRangesByTheHigherPlace
+--- a/packages/envoy/internal/catchup/mailrules/gap.go
++++ b/packages/envoy/internal/catchup/mailrules/gap.go
+@@ -237,7 +237,7 @@
+ // than 256 ranges those that the place has passed go or are joined first, of them those without such a
+ // number before the others, and none is joined across the place.
+ func NoteMailboxLoss(record MailboxNumbers, after Position, f MailboxLossFacts) MailboxRecoveryDecision {
+-	place := record.PlaceFor(f.Replaced).Seq
++	place := record.PlaceFor(false).Seq
+ 	var discovery Gap
+ 	found := false
+ 	var noted, named []NumberRange

@@ -9,11 +9,14 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -91,7 +94,7 @@ func TestARestoredConsumerDoesNotOfferTheAckedFramesAgain(t *testing.T) {
 		}
 	})
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
-	if !rig.deps.consumers.deleteConsumer(ctx, rig.deps, sessionID, nil) {
+	if !rig.deps.consumers.deleteConsumer(ctx, rig.deps, sessionID, nil, nil) {
 		t.Fatalf("the delete of %s's consumer reported it standing; want it gone, the bucket holding no record when the delete read it", sessionID)
 	}
 
@@ -150,12 +153,12 @@ func TestASessionThatRacesADeleteThroughItsEntryWriteIsOfferedNothingItAcked(t *
 		t.Fatalf("delete the record of %s the delete below follows: %v", sessionID, err)
 	}
 	raceTheDeleteWithARegistration(t, rig.deps.consumers, func() {
-		if _, _, err := rig.harness.sessions.PutWithin(ctx, sessionID, registered, nil); err != nil {
+		if _, err := rig.harness.sessions.PutWithin(ctx, sessionID, registered, nil); err != nil {
 			t.Errorf("the entry write that raced the delete of %s: %v", sessionID, err)
 		}
 	})
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
-	if !rig.deps.consumers.deleteConsumer(ctx, deleteDeps, sessionID, nil) {
+	if !rig.deps.consumers.deleteConsumer(ctx, deleteDeps, sessionID, nil, nil) {
 		t.Fatalf("the delete of %s's consumer reported it standing; want it gone, the bucket holding no record when the delete read it", sessionID)
 	}
 
@@ -197,7 +200,7 @@ func TestARegistrationsOwnRepairDoesNotOfferTheAckedFramesAgain(t *testing.T) {
 				t.Errorf("the second listener could not delete the record of %s: %v", sessionID, err)
 				return
 			}
-			if !deleting.deps.consumers.deleteConsumer(ctx, deleting.deps, sessionID, nil) {
+			if !deleting.deps.consumers.deleteConsumer(ctx, deleting.deps, sessionID, nil, nil) {
 				t.Errorf("the delete the second listener made of %s's consumer reported it standing; want it gone, the bucket holding no record of this registration yet", sessionID)
 				return
 			}
@@ -239,7 +242,7 @@ func TestADeleteThatRacesARegistrationLeavesTheConsumerWithTheTopicItAnswered(t 
 		raced.Do(func() {
 			go func() {
 				defer close(deleted)
-				gone = rig.deps.consumers.deleteConsumer(ctx, rig.deps, sessionID, nil)
+				gone = rig.deps.consumers.deleteConsumer(ctx, rig.deps, sessionID, nil, nil)
 			}()
 			awaitLockWaitOrDone(t, &rig.deps.consumers.locks, sessionID, deleted, "the consumer delete")
 		})
@@ -286,7 +289,7 @@ func TestADeleteRestoresTheConsumerOfASessionItsCacheHasNoRecordOf(t *testing.T)
 	if entry, err := deleting.deps.sessions.Get(sessionID); !errors.Is(err, nats.ErrKeyNotFound) {
 		t.Fatalf("the cache of the deleting listener holds %+v (%v) for %s; this case needs it holding none, which is what the bucket read is for", entry, err, sessionID)
 	}
-	if !deleting.deps.consumers.deleteConsumer(ctx, deleting.deps, sessionID, nil) {
+	if !deleting.deps.consumers.deleteConsumer(ctx, deleting.deps, sessionID, nil, nil) {
 		t.Fatalf("the delete made on the listener whose cache holds no record of %s reported the consumer standing; want it gone, the bucket holding no record when the delete read it", sessionID)
 	}
 
@@ -334,12 +337,135 @@ func TestADeleteRestoresTheConsumerWithTheTopicItsCacheHasNotHeardOf(t *testing.
 			t.Errorf("the entry write that raced the delete of %s: %v", sessionID, err)
 		}
 	})
-	if !deleting.deps.consumers.deleteConsumer(ctx, deleting.deps, sessionID, nil) {
+	if !deleting.deps.consumers.deleteConsumer(ctx, deleting.deps, sessionID, nil, nil) {
 		t.Fatalf("the delete made on the listener whose cache is behind the row of %s reported the consumer standing; want it gone, the bucket holding no record when the delete read it", sessionID)
 	}
 
 	registering.store(t, "notifications.dispatch.issue.PROBE.comment")
 	registering.awaitPending(t, sessionID, 1)
+}
+
+func TestALateDeletesRepairStartsWhereTheRestartedSessionWasPromised(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		found bool
+		skips uint64
+	}{
+		{"the session asked for settled messages again, and the delete takes its new consumer", false, 2},
+		{"the session came back to its old consumer, and the delete takes that one", true, 4},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const sessionID = "ses_late_delete"
+			url := testnats.URL(t)
+			name, _ := bus.SessionConsumerName(sessionID)
+			link := testnats.StartUnansweredRelayOn(t, url, "$JS.API.CONSUMER.DELETE."+bus.Stream+"."+name)
+			client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1))...)
+			if err != nil {
+				t.Fatalf("connect the listeners: %v", err)
+			}
+			t.Cleanup(client.Close)
+			calls := clocktest.New(time.Now())
+			deleting := newSessionConsumerRigWithConnections(t, client, url, link.URL(), nil, []bus.ConnectOption{bus.WithClock(calls)})
+			deleting.deps.clock, deleting.deps.consumers.clock = calls, calls
+			restarting := newSessionConsumerRigWithConnections(t, client, url, url, nil, nil)
+
+			deleting.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+			agent := contracts.LegacyAgentSubject(sessionID)
+			first := deleting.store(t, agent)
+			for range 3 {
+				deleting.store(t, agent)
+			}
+			deleting.settle(t, sessionID, 4)
+			held := make(chan struct{})
+			release := sync.OnceFunc(func() { close(held) })
+			t.Cleanup(release)
+			link.HoldNext(held)
+			deleting.deregisterWithoutWaiting(t, sessionID, "")
+			testwait.Until(t, "the delete to be sent", func() (int, bool) {
+				sent := link.Sent()
+				return sent, sent == 1
+			})
+
+			again := consumerRegistration(sessionID, "epoch-2")
+			if !row.found {
+				if err := client.JS().DeleteConsumer(bus.Stream, name); err != nil {
+					t.Fatalf("delete the old consumer of %s: %v", sessionID, err)
+				}
+				again = consumerResumeRegistration(sessionID, "epoch-2", restarting.streamID(t), first+1)
+			}
+			restarting.subscribe(t, again)
+			release()
+			awaitConsumerDeletes(t, deleting.deps.consumers, "the consumer's start is read")
+
+			if start, want := restarting.startSeq(t, sessionID), first+row.skips; start != want {
+				t.Fatalf("after the late delete the consumer starts at %d, want %d", start, want)
+			}
+		})
+	}
+}
+
+func TestAnAckFloorCountsOnlyForTheConsumerThatTheSessionsRecordNames(t *testing.T) {
+	t.Parallel()
+	rig := newSessionConsumerRig(t)
+	const sessionID = "ses_floor_of_which_consumer"
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	info, err := rig.consumers.Info(testwait.Context(t), sessionID)
+	if err != nil {
+		t.Fatalf("read the consumer of %s: %v", sessionID, err)
+	}
+	created := rig.entry(t, sessionID).ConsumerCreatedAt
+	if created.IsZero() || !created.Equal(info.Created) {
+		t.Fatalf("the record of %s names a consumer created at %v, want %v", sessionID, created, info.Created)
+	}
+
+	const recordStart, floor = uint64(3), uint64(6)
+	for _, row := range []struct {
+		name           string
+		recorded, read time.Time
+		want           uint64
+	}{
+		{"the floor of the consumer that the record names", created, created, floor + 1},
+		{"the floor of a consumer created a nanosecond earlier", created, created.Add(-time.Nanosecond), recordStart},
+		{"a floor read from no consumer", created, time.Time{}, recordStart},
+		{"a record that names no creation time", time.Time{}, created, recordStart},
+		{"neither the record nor the floor names a consumer", time.Time{}, time.Time{}, recordStart},
+	} {
+		entry := rig.entry(t, sessionID)
+		entry.ConsumerStart, entry.ConsumerCreatedAt = recordStart, row.recorded
+		if err := rig.harness.sessions.Put(sessionID, entry); err != nil {
+			t.Fatalf("%s: write the record: %v", row.name, err)
+		}
+		target, finding, err := rig.deps.consumers.registeredTarget(testwait.Context(t), rig.deps, sessionID, repairFloor{seq: floor, created: row.read}, repairAfterDelete)
+		if err != nil || finding != registeredTargetBuilt {
+			t.Fatalf("%s: the repair's target = %v, %v; want it built", row.name, finding, err)
+		}
+		if target.start != row.want {
+			t.Errorf("%s: the repair starts at %d, want %d", row.name, target.start, row.want)
+		}
+	}
+}
+
+func (rig *sessionConsumerRig) settle(t *testing.T, sessionID string, count int) {
+	t.Helper()
+	name, _ := bus.SessionConsumerName(sessionID)
+	pull, err := rig.harness.client.JS().PullSubscribe("", name, nats.Bind(bus.Stream, name))
+	if err != nil {
+		t.Fatalf("pull from the consumer of %s: %v", sessionID, err)
+	}
+	for settled := 0; settled < count; {
+		messages, err := pull.Fetch(count-settled, nats.Context(testwait.Context(t)))
+		if err != nil {
+			t.Fatalf("read the messages of %s: %v", sessionID, err)
+		}
+		for _, message := range messages {
+			if err := message.AckSync(); err != nil {
+				t.Fatalf("confirm a message of %s: %v", sessionID, err)
+			}
+			settled++
+		}
+	}
 }
 
 func TestARegistrationsOwnRepairGivesBackTheTopicAnotherListenersRestoreLeftOut(t *testing.T) {
@@ -370,7 +496,7 @@ func TestARegistrationsOwnRepairGivesBackTheTopicAnotherListenersRestoreLeftOut(
 					t.Errorf("the entry write that raced the delete of %s: %v", sessionID, err)
 				}
 			})
-			if !deleting.deps.consumers.deleteConsumer(ctx, deleting.deps, sessionID, nil) {
+			if !deleting.deps.consumers.deleteConsumer(ctx, deleting.deps, sessionID, nil, nil) {
 				t.Errorf("the delete the second listener made inside the registration of %s reported the consumer standing; want it gone, the bucket holding no record when it read", sessionID)
 				return
 			}

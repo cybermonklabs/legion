@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-// token (apiRoute.ResultsScope, a route file's routeDecl.ResultsScope), which refuseLimitedToken
 type LimitedToken struct {
 	Kind        string
 	Answer      func(jkt string) ciphertoken.Introspection
@@ -34,7 +33,7 @@ func (c *BrokerCaller) presentingProbe(t *testing.T, route core.ApiRouteForTest,
 	return request
 }
 
-func WalkEveryChainWith(t *testing.T, token LimitedToken, register RegisterServer, table []core.ApiRouteForTest, visit func(core.ApiRouteForTest)) {
+func WalkEveryChainWith(t *testing.T, token LimitedToken, register RegisterServer, table []core.ApiRouteForTest) {
 	t.Helper()
 	rig := NewBrokerTokenRigOn(t, TestServerOptions{TestHooks: true, Register: register})
 	if token.Seed != nil {
@@ -79,7 +78,6 @@ func WalkEveryChainWith(t *testing.T, token LimitedToken, register RegisterServe
 				refusedV2++
 			}
 		}
-		visit(route)
 		walked++
 	}
 
@@ -104,11 +102,11 @@ func WalkEveryChainWith(t *testing.T, token LimitedToken, register RegisterServe
 		}
 	}
 
-	if mounted := len(api.ServerRouteIndexForTest(rig.Served)) + len(api.ServerRouteIndexV2ForTest(rig.Served)); walked == 0 || walked != mounted {
-		t.Fatalf("walked %d rows, want every one of the %d the server mounts in both versions", walked, mounted)
+	if mounted := api.ServerMountedRoutesForTest(rig.Served); walked == 0 || walked != mounted {
+		t.Fatalf("walked %d rows, want every one of the %d the server mounts", walked, mounted)
 	}
-	if v2 := len(api.ServerRouteIndexV2ForTest(rig.Served)); refusedV2 != v2-listedV2 {
-		t.Fatalf("%d /api/v2 rows refused %s, want %d mounted rows less the %d it may call (its list and the caller-introspection rows)", refusedV2, token.Kind, v2, listedV2)
+	if v2 := api.ServerMountedRoutesForTest(rig.Served) - len(api.ServerRouteIndexForTest(rig.Served)); refusedV2 != v2-listedV2 {
+		t.Fatalf("%d rows of version 2 refused %s, want %d mounted rows less the %d it may call (its list and the caller-introspection rows)", refusedV2, token.Kind, v2, listedV2)
 	}
 	if listed != len(token.ListAnswers) {
 		t.Fatalf("%d rows state the mark of %s, want the %d the walk names an answer for (%v)", listed, token.Kind, len(token.ListAnswers), token.ListAnswers)
@@ -117,7 +115,7 @@ func WalkEveryChainWith(t *testing.T, token LimitedToken, register RegisterServe
 		walked, core.LiveSocketPatternForTest, token.Kind, listed, walked-listed+1, refusedV2, token.Refusal)
 }
 
-func WalkTheMountedServerWith(t *testing.T, token LimitedToken, register RegisterServer, table []core.ApiRouteForTest, visit func(core.ApiRouteForTest)) {
+func WalkTheMountedServerWith(t *testing.T, token LimitedToken, register RegisterServer, table []core.ApiRouteForTest) {
 	t.Helper()
 	rig := NewBrokerTokenRigOn(t, TestServerOptions{TestHooks: true, Register: register})
 	if token.Seed != nil {
@@ -140,7 +138,6 @@ func WalkTheMountedServerWith(t *testing.T, token LimitedToken, register Registe
 		} else if response.Code != want.Status || (want.Code != "" && apitest.GateRefusalOf(response).Code != want.Code) {
 			t.Errorf("%s answered %s %d %s, want its handler's %d %s", name, token.Kind, response.Code, response.Body.String(), want.Status, want.Code)
 		}
-		visit(route)
 		walked++
 	}
 
@@ -153,8 +150,8 @@ func WalkTheMountedServerWith(t *testing.T, token LimitedToken, register Registe
 		t.Errorf("GET %s %s for %s, want 403 %s, as GET %s answers it", room, why, token.Kind, token.Refusal, core.LiveSocketPatternForTest)
 	}
 
-	if mounted := len(api.ServerRouteIndexForTest(rig.Served)) + len(api.ServerRouteIndexV2ForTest(rig.Served)); walked == 0 || walked != mounted {
-		t.Fatalf("walked %d rows, want every one of the %d the server mounts in both versions", walked, mounted)
+	if mounted := api.ServerMountedRoutesForTest(rig.Served); walked == 0 || walked != mounted {
+		t.Fatalf("walked %d rows, want every one of the %d the server mounts", walked, mounted)
 	}
 	t.Logf("walked %d rows of the mounted table (test hooks in), GET %s and GET /ws/doc/{room} with %s", walked, core.LiveSocketPatternForTest, token.Kind)
 }

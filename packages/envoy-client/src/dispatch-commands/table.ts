@@ -50,6 +50,7 @@ import {
   issueCommand,
   issuesCommand,
   issueUpdateCommand,
+  issueUpdateDryRun,
   relatedCommand,
   searchCommand,
 } from "./issues";
@@ -60,19 +61,6 @@ import { plansCommand } from "./plans";
 import { prioritiesCommand } from "./priorities";
 import { architectureSyncCommand, projectCommand, projectsCommand } from "./projects";
 import { readCommand } from "./read";
-import {
-  constraintCommand,
-  constraintsCommand,
-  findingCommand,
-  lensCommand,
-  lensesCommand,
-  pointerCommand,
-  premortemConvertCommand,
-  proposedCommand,
-  riskCommand,
-  settleCommand,
-  stateCommand,
-} from "./reasoning";
 import { resultCommand, resultsCommand } from "./result-commands";
 import { reviewCommand } from "./reviews";
 import { answersCommand, inboxCommand, limitsCommand, whoamiCommand } from "./session";
@@ -134,7 +122,7 @@ function readingOnSession(
 
 export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
   dispatch_issue: acting(issueCommand),
-  dispatch_issue_update: acting(issueUpdateCommand),
+  dispatch_issue_update: { ...acting(issueUpdateCommand), dryRun: issueUpdateDryRun },
   dispatch_issue_blocker_add: acting(issueBlockerAddCommand),
   dispatch_issue_blocker_remove: acting(issueBlockerRemoveCommand),
   dispatch_claim: acting(claimCommand),
@@ -203,19 +191,8 @@ export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
   dispatch_limits: onSession(limitsCommand),
   dispatch_api: { ...onSession(apiCommand), hostless: "any session" },
   dispatch_inbox: readingOnSession(inboxCommand),
-  dispatch_lens: acting(lensCommand),
-  dispatch_finding: acting(findingCommand),
-  dispatch_risk: acting(riskCommand),
-  dispatch_constraint: acting(constraintCommand),
   dispatch_requirement: acting(requirementCommand),
   dispatch_check: acting(checkCommand),
-  dispatch_constraints: acting(constraintsCommand),
-  dispatch_pointer: acting(pointerCommand),
-  dispatch_lenses: onSession(lensesCommand),
-  dispatch_state: acting(stateCommand),
-  dispatch_settle: acting(settleCommand),
-  dispatch_proposed: acting(proposedCommand),
-  dispatch_premortem_convert: acting(premortemConvertCommand),
 };
 
 export const hostlessTools: readonly string[] = Object.entries(dispatchCommands).flatMap(

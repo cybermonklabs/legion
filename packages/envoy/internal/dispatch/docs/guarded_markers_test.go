@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"slices"
 	"strings"
@@ -63,6 +64,45 @@ func makeGuardedHistory(t *testing.T, invalid bool) guardedHistory {
 	laterText := firstPageText(t, req)
 	later := docspeer.Transact(u, func(tx *crdt.Transaction) { laterText.Insert(tx, 0, "later suffix ", nil) })
 	return guardedHistory{crdt.EncodeStateAsUpdateV1(base, nil), predecessor, update, later, 72, ids[0].clock}
+}
+
+func TestAHistoryWhoseHeldBackPartDoesNotJoinIsUnloadable(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "Earlier.\n")
+	history, persist := makeGuardedHistory(t, false), NewPgVersioned(database)
+	appendUpdates(t, persist, artifactID, history.base)
+	for _, update := range [][]byte{history.update, history.later} {
+		if _, _, err := persist.AppendGuardedUpdate(context.Background(), artifactID, update); err != nil {
+			t.Fatalf("append an edit that the server holds back: %v", err)
+		}
+	}
+	if _, err := persist.LoadDocument(context.Background(), artifactID); err != nil {
+		t.Fatalf("load the document while its held-back part joins: %v", err)
+	}
+	persist.maxPendingItems = 1
+	if _, err := persist.LoadDocument(context.Background(), artifactID); !errors.Is(err, ErrDocumentUnloadable) {
+		t.Errorf("the read of a document whose held-back part holds more than it may answered %v, want %v", err, ErrDocumentUnloadable)
+	}
+	service, held, _ := newUnloadableService(t, database)
+	held.VersionedStore = brokenHeldBackPart{held.VersionedStore}
+	if _, _, err := service.loadTree(context.Background(), artifactID); !errors.Is(err, ErrDocumentUnloadable) {
+		t.Errorf("the tree of a document whose held-back part does not decode answered %v, want %v", err, ErrDocumentUnloadable)
+	}
+	unmerged := &guardedCuts{parts: map[int64][]byte{1: {0xff}, 2: {0xff}}}
+	if _, err := unmerged.guarded(context.Background()); !errors.Is(err, ErrDocumentUnloadable) {
+		t.Errorf("the merge of held-back parts that do not decode answered %v, want %v", err, ErrDocumentUnloadable)
+	}
+}
+
+type brokenHeldBackPart struct{ VersionedStore }
+
+func (s brokenHeldBackPart) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
+	loaded, err := s.VersionedStore.LoadRoom(ctx, room)
+	if part, asked := ctx.Value(guardedLoadKey{}).(*[]byte); asked {
+		*part = []byte{0xff}
+	}
+	return loaded, err
 }
 
 func withCollectedDeletion(t *testing.T, f guardedHistory) guardedHistory {
@@ -528,6 +568,45 @@ func TestALandedPartLosesItsMarkerInTheTransactionThatStoresIt(t *testing.T) {
 	}
 }
 
+func TestALandingTakesWhatItsEditRepeatsOutOfTheRow(t *testing.T) {
+	t.Parallel()
+	ctx, db := t.Context(), storetest.Open(t)
+	p, room, f := NewPgVersioned(db), createDocument(t, db, "Earlier."), makeGuardedHistory(t, false)
+	const other = crdt.ClientID(73)
+	page := copyPageDocument(t, mergedEdits(t, f.base, f.predecessor, f.update), other)
+	text := firstPageText(t, elementOfType(t, page.GetXmlFragment(fragmentName), "requirement"))
+	beside := docspeer.Transact(page, func(tx *crdt.Transaction) { text.Insert(tx, 0, "beside ", nil) })
+	land := mergedEdits(t, f.later, beside)
+	resent := mergedEdits(t, f.update, land)
+	landed, err := insertedRanges(land)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendUpdates(t, p, room, f.base)
+	if _, _, err := p.AppendGuardedUpdate(ctx, room, resent); err != nil {
+		t.Fatal(err)
+	}
+	appendUpdates(t, p, room, f.predecessor, f.update)
+	if _, err := p.AppendUpdatesWithCredit(ctx, room, []BrowserUpdate{{Update: land, ContentChanged: true, landed: landed}}); err != nil {
+		t.Fatal(err)
+	}
+	if left := guardedMarkerCount(t, db, room); left != 0 {
+		t.Errorf("%d marks are left after the landing, want none", left)
+	}
+	row := storedRows(t, db, room)[1].update
+	requireGuardedClient(t, row, f.client, 0, false)
+	requireGuardedClient(t, row, other, 0, false)
+}
+
+func mergedEdits(t *testing.T, updates ...[]byte) []byte {
+	t.Helper()
+	merged, err := mergeUpdates(updates)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return merged
+}
+
 func TestARefusalRemovesTheRefusedPartFromEveryRowCheckpointAndSnapshot(t *testing.T) {
 	t.Parallel()
 	db, p, room, f := storeGuardedHistory(t, false, true)
@@ -602,6 +681,177 @@ func TestARefusalRemovesTheRefusedPartFromEveryRowCheckpointAndSnapshot(t *testi
 	}
 	if err := blobs.Err(); err != nil || count != 2 {
 		t.Fatalf("rewritten checkpoint and snapshot blobs=%d, %v", count, err)
+	}
+}
+
+func TestARefusalLeavesWhatTheDocumentHolds(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	repeats := func(t *testing.T, f guardedHistory) []byte {
+		t.Helper()
+		both, err := mergeUpdates([][]byte{f.update, f.later})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return both
+	}
+	for _, test := range []struct {
+		name    string
+		waiting func(t *testing.T, f guardedHistory) []byte
+		behind  uint64
+		pruned  bool
+	}{
+		{name: "the part that waits starts where the held one ends", waiting: func(_ *testing.T, f guardedHistory) []byte { return f.later }},
+		{name: "the part that waits repeats the held one", waiting: repeats},
+		{name: "the refusal starts behind the held part that is repeated", waiting: repeats, behind: 5},
+		{name: "an unfinished prune takes the held part back", pruned: true, waiting: func(_ *testing.T, f guardedHistory) []byte { return f.later }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			room := createDocument(t, database, "Earlier.")
+			p, f := NewPgVersioned(database), makeGuardedHistory(t, false)
+			appendUpdates(t, p, room, f.base, f.predecessor, f.update)
+			later, err := insertedRanges(f.later)
+			if err != nil {
+				t.Fatal(err)
+			}
+			end := later[0].clock
+			if _, _, err := p.AppendGuardedUpdate(ctx, room, test.waiting(t, f)); err != nil {
+				t.Fatalf("store the part that waits: %v", err)
+			}
+			if test.pruned {
+				end = 0
+				state, err := mergeUpdates([][]byte{f.base, f.predecessor})
+				if err != nil {
+					t.Fatal(err)
+				}
+				ceiling := storedRows(t, database, room)[1].version
+				if _, err := database.Pool.Exec(ctx, `insert into doc_checkpoints (artifact_id, ceiling, state) values ($1, $2, $3)`, room, ceiling, state); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var from uint64
+			if test.behind > 0 {
+				end += test.behind
+				from = end
+			}
+			won, refused, err := p.RefuseGuarded(ctx, room, []crdt.ID{{Client: f.client, Clock: from}}, errors.New("membership"))
+			if want := []crdt.ID{{Client: f.client, Clock: end}}; err != nil || !slices.Equal(won, want) || !slices.Equal(refused, want) {
+				t.Fatalf("the refusal from clock %d answered %v and %v, %v, want %v twice: the document holds the clocks before it", from, won, refused, err, want)
+			}
+			rows := storedRows(t, database, room)
+			if !test.pruned && !bytes.Equal(rows[2].update, f.update) {
+				t.Error("the refusal changed the row that the document holds")
+			}
+			requireGuardedClient(t, rows[len(rows)-1].update, f.client, end, false)
+			if test.behind == 0 {
+				if left := guardedMarkerCount(t, database, room); left != 0 {
+					t.Errorf("%d marks are left after the refusal, want none", left)
+				}
+				return
+			}
+			left, err := insertedRanges(rows[len(rows)-1].update)
+			if want := []guardedRange{{client: f.client, length: end}}; err != nil || !slices.Equal(left, want) {
+				t.Errorf("after the refusal the row that waits holds %v, %v, want %v", left, err, want)
+			}
+		})
+	}
+}
+
+func TestACompactionKeepsWhatAWaitingPartRepeats(t *testing.T) {
+	t.Parallel()
+	for name, waiting := range map[string]struct{ folded, behind int }{
+		"the row that waits is folded":              {folded: 1},
+		"one of two rows that wait is folded":       {folded: 1, behind: 1},
+		"the row that waits stands behind the fold": {behind: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			requireAFoldKeepsTheRepeat(t, waiting.folded, waiting.behind)
+		})
+	}
+}
+
+func requireAFoldKeepsTheRepeat(t *testing.T, folded, behind int) {
+	t.Helper()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	room := createDocument(t, database, "Earlier.")
+	p, f := NewPgVersioned(database), makeGuardedHistory(t, false)
+	appendUpdates(t, p, room, f.base, f.predecessor, f.update)
+	held, err := insertedRanges(f.update)
+	if err != nil {
+		t.Fatal(err)
+	}
+	both, err := mergeUpdates([][]byte{f.update, f.later})
+	if err != nil {
+		t.Fatal(err)
+	}
+	storeWaiting := func(rows int) {
+		for range rows {
+			if _, _, err := p.AppendGuardedUpdate(ctx, room, both); err != nil {
+				t.Fatalf("store the part that waits: %v", err)
+			}
+		}
+	}
+	storeWaiting(folded)
+	rows := storedRows(t, database, room)
+	storeWaiting(behind)
+	ageUpdatesThrough(t, database, room, rows[len(rows)-1].version, time.Hour)
+	if result := compactUnderTail(t, p, room); result.outcome != compactCompacted {
+		t.Fatalf("the compaction while an edit waits answered %+v, want the rows folded", result)
+	}
+	later, err := insertedRanges(f.later)
+	if err != nil {
+		t.Fatal(err)
+	}
+	marksStart := later[0].clock
+	if folded == 0 {
+		marksStart = held[0].clock
+	}
+	var first uint64
+	if err := database.Pool.QueryRow(ctx, `select min(clock) from doc_guarded_ranges where artifact_id = $1`, room).Scan(&first); err != nil || first != marksStart {
+		t.Errorf("after the fold the marks start at clock %d, %v, want %d", first, err, marksStart)
+	}
+	loaded, err := loadRoomHistory(ctx, p, room)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireGuardedClient(t, loaded.Update, f.client, held[0].clock, true)
+	requireGuardedClient(t, loaded.Update, f.client, later[0].clock, false)
+	requireGuardedClient(t, loaded.guarded, f.client, later[0].clock, true)
+
+	service := newTestServiceOn(t, database)
+	service.settle = time.Hour
+	if err := service.warmLiveDocument(ctx, room); err != nil {
+		t.Fatalf("open the document: %v", err)
+	}
+	waitForLandedAppends(t, service, room)
+	if left := guardedMarkerCount(t, database, room); left != 0 {
+		t.Errorf("%d marks are left once the opened document took the edit in", left)
+	}
+}
+
+func TestACompactionNotesAWaitingPartThatItCannotReadOnce(t *testing.T) {
+	t.Parallel()
+	database, p, room, _ := storeGuardedHistory(t, false, true)
+	logs, logger := testLogger(slog.LevelWarn)
+	p.logger = logger
+	if _, err := database.Pool.Exec(t.Context(), `
+		update doc_updates set update = '\xff' where artifact_id = $1
+		  and version = (select min(version) from doc_guarded_ranges where artifact_id = $1)
+	`, room); err != nil {
+		t.Fatal(err)
+	}
+	ageUpdatesThrough(t, database, room, everyVersion, time.Hour)
+	for attempt := range 2 {
+		if result := compactUnderTail(t, p, room); result.outcome != compactUnfoldable {
+			t.Fatalf("the compaction of a row that does not decode answered %+v, want the rows left as they are", result)
+		}
+		if noted := strings.Count(logs.String(), "compaction leaves them as stored"); noted != 1 {
+			t.Errorf("after %d compactions the log names the document %d times, want once", attempt+1, noted)
+		}
 	}
 }
 
