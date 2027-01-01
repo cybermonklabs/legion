@@ -5,7 +5,7 @@ import { render, screen, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 import { realClock, tick } from "../../../__tests__/fake-clock";
-import { holdStreams } from "../../../__tests__/held-streams";
+import { type HeldStream, holdStreams } from "../../../__tests__/held-streams";
 import { layPlanRowsApart } from "../../../__tests__/laid-out-rows";
 import { userOnFakeClock } from "../../../__tests__/user";
 import { ApiError, api, type WriteRequest } from "../../../api/client";
@@ -18,7 +18,7 @@ import type { ChangeRun } from "../plan-card/run-api";
 import { PLAN_READ_MS } from "../plan-card/useRun";
 import { conversation } from "./conversation-fixture";
 import { HistoryPage } from "./HistoryPage";
-import { HISTORY_EMPTY, HISTORY_LEAD, HISTORY_NOT_LOADED } from "./history-route";
+import { HISTORY_EMPTY, HISTORY_LEAD, HISTORY_NOT_LOADED, HISTORY_TITLE } from "./history-route";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -39,6 +39,7 @@ const RUN_ROUTE = "/api/v2/going-runs/{id}";
 interface Page {
   readonly restore: () => void;
   readonly sent: { readonly method: string; readonly path: string }[];
+  readonly streams: HeldStream[];
 }
 
 function open(
@@ -46,11 +47,13 @@ function open(
     failList = false,
     listed = [conversation()],
     read,
+    reviewed,
     runs = new Map<string, ChangeRun>(),
   }: {
     failList?: boolean;
     listed?: readonly GoingConversation[];
     read?: GoingConversationRead;
+    reviewed?: () => unknown;
     runs?: Map<string, ChangeRun>;
   },
   at = "/command-bar"
@@ -85,6 +88,7 @@ function open(
       sent.push({ method: request.method, path: request.path });
       const undone = /^\/api\/v2\/going-runs\/([^/]+)\/reversal$/u.exec(request.path)?.[1];
       if (undone !== undefined) return { lines: [], run: undone };
+      if (reviewed !== undefined && request.path.endsWith("/plan-review")) return reviewed();
       throw new Error(`nothing answers ${request.method} ${request.path}`);
     }) as typeof api.send),
   ];
@@ -117,6 +121,7 @@ function open(
       resetPanel();
     },
     sent,
+    streams: held.reads,
   };
 }
 
@@ -132,6 +137,16 @@ function row(id: string): HTMLElement {
 
 function stateOf(id: string): string | undefined {
   return row(id).querySelector<HTMLElement>("[data-conversation-state]")?.textContent ?? undefined;
+}
+
+function chipIn(scope: Element): string | null | undefined {
+  return scope.querySelector("[data-conversation-state]")?.getAttribute("data-conversation-state");
+}
+
+function header(): Element {
+  const found = screen.getByTestId("command-bar-conversation").querySelector("header");
+  if (found === null) throw new Error("no conversation header");
+  return found;
 }
 
 test("History lists only the person's own conversations, each with its state, page and level", async () => {
@@ -508,6 +523,93 @@ test("the newest turn of a conversation that waits can be approved from History"
   } finally {
     page.restore();
   }
+});
+
+test("after an approval in History, the conversation's state and its row in the list change with no reload", async () => {
+  const user = userOnFakeClock();
+  const read = readOf();
+  const listed = [conversation({ state: "waiting", turn_count: 2 })];
+  const runs = new Map<string, ChangeRun>([
+    [
+      "run-2",
+      changeRun({
+        id: "run-2",
+        plan: changePlan([planRow(0)], { run: "run-2" }),
+        state: "waiting",
+        words: "Now assign it to me",
+      }),
+    ],
+  ]);
+  const reviewed = () => {
+    Object.assign(read, { state: "working" });
+    listed[0] = conversation({ state: "working", turn_count: 2 });
+    return changePlan([planRow(0)], { run: "run-2", state: "approved" });
+  };
+  const page = open({ listed, read, reviewed, runs });
+  try {
+    await flush();
+    expect(chipIn(row("run-1"))).toBe("waits");
+    await user.click(within(row("run-1")).getByRole("link"));
+    await flush();
+    await tick(PLAN_READ_MS + 100, 100);
+    expect(chipIn(header())).toBe("waits");
+    await user.click(
+      within(screen.getByTestId("plan-run")).getByRole("button", { name: /^Approve/u })
+    );
+    await flush();
+    expect(page.sent.filter((one) => one.path === REVIEW_ROUTE)).toHaveLength(1);
+    expect(chipIn(header())).toBe("running");
+    await user.click(screen.getByRole("link", { name: HISTORY_TITLE }));
+    await flush();
+    expect(chipIn(row("run-1"))).toBe("running");
+  } finally {
+    page.restore();
+  }
+});
+
+async function headerAfterEvent(
+  frame: string,
+  state: GoingConversation["state"],
+  moved: Partial<ChangeRun>
+): Promise<[string | null | undefined, string | null | undefined]> {
+  const read = readOf();
+  Object.assign(read, { state: "working" });
+  Object.assign(read.turns?.[1] ?? {}, { plan: null, state: "working" });
+  const words = "Now assign it to me";
+  const runs = new Map<string, ChangeRun>([
+    ["run-2", changeRun({ id: "run-2", state: "working", words })],
+  ]);
+  const page = open({ read, runs }, "/command-bar/run-1");
+  try {
+    await flush();
+    const before = chipIn(header());
+    const stream = page.streams.find((one) => one.path === "/api/v2/going-runs/run-2/events");
+    if (stream === undefined) throw new Error("no stream reads run-2");
+    Object.assign(read, { state });
+    runs.set("run-2", changeRun({ id: "run-2", words, ...moved }));
+    stream.give(frame);
+    await flush();
+    return [before, chipIn(header())];
+  } finally {
+    page.restore();
+  }
+}
+
+test("when the newest turn ends while its conversation is open in History, the conversation's state changes with no reload", async () => {
+  expect(
+    await headerAfterEvent('id: 1\nevent: end\ndata: {"reason":"","state":"done"}\n\n', "done", {
+      state: "done",
+    })
+  ).toEqual(["running", "done"]);
+});
+
+test("when the newest turn's plan comes while its conversation is open in History, the conversation says it waits with no reload", async () => {
+  expect(
+    await headerAfterEvent("id: 1\nevent: plan\ndata: {}\n\n", "waiting", {
+      plan: changePlan([planRow(0)], { run: "run-2" }),
+      state: "waiting",
+    })
+  ).toEqual(["running", "waits"]);
 });
 
 const REVIEW_ROUTE = "/api/v2/going-runs/run-2/plan-review";

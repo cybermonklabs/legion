@@ -2054,11 +2054,15 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       />
     );
   const letGo = () => {
-    if (!ticket.moved) return draft;
-    ticket.cancelled = true;
-    const waiting = ticket.waiting ?? "";
-    if (waiting.trim() === "") return draft;
-    return draft.trim() === "" ? waiting : `${waiting}\n${draft}`;
+    const held = queuedNow.current;
+    const lines = held?.ticket === ticket ? queuedWords(held) : "";
+    if (held?.ticket === ticket) setQueued(undefined);
+    if (ticket.moved) ticket.cancelled = true;
+    const before = [ticket.moved ? (ticket.waiting ?? "") : "", lines].filter(
+      (part) => part.trim() !== ""
+    );
+    if (before.length === 0) return draft;
+    return [...before, ...(draft.trim() === "" ? [] : [draft])].join("\n");
   };
   return {
     ask: askFromOutside,
