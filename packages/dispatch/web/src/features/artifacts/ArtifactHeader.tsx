@@ -226,7 +226,7 @@ export function ArtifactHeader({
 
   const versionPicker = showVersionPicker ? (
     <div
-      className={`flex min-h-11 min-w-0 items-center gap-2 text-sm font-medium ${textSecondaryOnSurface}`}
+      className={`flex min-h-11 min-w-0 items-center gap-1 text-sm font-medium ${textSecondaryOnSurface}`}
     >
       <span aria-hidden="true">Version</span>
       {comparison === undefined ? (
@@ -336,7 +336,7 @@ export function ArtifactHeader({
   return (
     <section className="space-y-4">
       <header
-        className={`flex flex-wrap items-center justify-between gap-3 rounded-lg p-3 ${card} ${
+        className={`flex flex-wrap items-center justify-between gap-x-2 gap-y-3 rounded-lg p-3 ${card} ${
           highlighted ? highlightRing : ""
         }`}
         data-highlighted={highlighted ? "" : undefined}
@@ -398,7 +398,7 @@ export function ArtifactHeader({
         </div>
         {showVersionPicker || toolbar !== undefined ? (
           <div
-            className={`flex min-w-0 flex-wrap items-center gap-2 ${pressClearance} ${inMenu ? "w-full" : ""}`}
+            className={`flex min-w-0 flex-wrap items-center gap-x-1 gap-y-2 ${pressClearance} ${inMenu ? "w-full" : ""}`}
             ref={controls}
           >
             {inMenu ? (
@@ -435,7 +435,7 @@ export function ArtifactHeader({
                 {removeDocument}
                 {inMenu || diffToggle === null ? null : nameVersion}
                 {inMenu ? null : (
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-x-1 gap-y-2">
                     {diffToggle ?? nameVersion}
                     {connectionDot}
                   </div>
