@@ -30,7 +30,7 @@ func init() {
 		"/priorities", "/projects/{key}/architecture", "/projects/{key}/architecture-sources",
 		"/projects/{key}/asks/waiting-count", "/projects/{key}/legion/board", "/projects/{key}/legion/daemon",
 		"/projects/{key}/plans", "/reference-targets",
-		"/search-records",
+		"/search-records", "/settings/delivery",
 	} {
 		copyRead(path, path, "")
 	}

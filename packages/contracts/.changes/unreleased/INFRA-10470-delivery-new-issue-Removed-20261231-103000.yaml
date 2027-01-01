@@ -2,7 +2,8 @@ kind: Removed
 body: |-
   The `/api/v1` document (`schemas/dispatch-openapi/`) no longer describes
   `PUT /api/v1/settings/delivery` and `PUT` and `DELETE /api/v1/settings/new-issue`, nor the schemas
-  `DeliverySettingsInput` and `PutNewIssueSettingsInput`, which only they used.
+  `DeliverySettingsInput` and `PutNewIssueSettingsInput`, which only they used. `DeliverySettings` there
+  no longer holds `write_recipients`, which only the answer of a write carried.
   The `/api/v2` document keeps the three routes and the schemas whole.
   `@legion/contracts` no longer exports the type `DeliverySettingsInput`: import it from
   `@legion/contracts/dispatch-api-v2`.

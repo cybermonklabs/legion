@@ -257,6 +257,7 @@
     "DeliveryRunJob": "type",
     "DeliveryRunProduction": "type",
     "DeliverySessionGroup": "type",
+    "DeliverySettings": "type",
     "DeliveryShippedPRView": "type",
     "DeliverySpread": "type",
     "DeliveryTargets": "type",

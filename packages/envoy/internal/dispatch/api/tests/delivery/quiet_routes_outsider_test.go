@@ -100,6 +100,7 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes(t *testi
 		"/api/v2/merge-window/labels?repo=" + repo + "&day=" + day:    {vaultCommit, hubCommit},
 		"/api/v1/merge-window/repos/" + repo + "/tail":                {`"remove":[{"place":2,`, vaultCommit, hubCommit},
 		"/api/v2/ci-reconcile-passes":                                 {passRow},
+		"/api/v1/settings/delivery":                                   {"on VAULT-1: no such session", `"last_event_at":"`, `"last_error":"`},
 		"/api/v2/settings/delivery":                                   {"on VAULT-1: no such session", `"last_event_at":"`, `"last_error":"`},
 	}
 	markers := []string{"VAULT", "Quokka", "narwhal", "no such session"}
@@ -224,30 +225,31 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutesThroughIt
 	}
 	requireHeld := func(what string, words ...string) {
 		t.Helper()
-		const target = "/api/v2/settings/delivery"
 		for _, visibility := range []string{"public", "private", "public"} {
 			apitest.SeedExec(t, rig.Database, "VAULT made "+visibility, `update projects set owner = 'alice', visibility = $1 where key = 'VAULT'`, visibility)
-			member := read(apitest.NewDispatchRequest(t, http.MethodGet, target, nil, "alice"))
-			for _, word := range words {
-				if !strings.Contains(member, word) {
-					t.Errorf("%s: GET %s with VAULT %s shows alice no %q of the agent that changed the settings: %s", what, target, visibility, word, member)
-				}
-			}
-			for name, outside := range map[string]string{
-				"bob":           read(apitest.NewDispatchRequest(t, http.MethodGet, target, nil, "bob")),
-				"alice's agent": read(caller.Presenting(t, http.MethodGet, target, agentToken, nil)),
-			} {
-				if visibility == "public" {
-					if outside != member {
-						t.Errorf("%s: GET %s with VAULT public answers %s\n%s\nand alice\n%s", what, target, name, outside, member)
+			for _, target := range []string{"/api/v1/settings/delivery", "/api/v2/settings/delivery"} {
+				member := read(apitest.NewDispatchRequest(t, http.MethodGet, target, nil, "alice"))
+				for _, word := range words {
+					if !strings.Contains(member, word) {
+						t.Errorf("%s: GET %s with VAULT %s shows alice no %q of the agent that changed the settings: %s", what, target, visibility, word, member)
 					}
-					continue
 				}
-				if fields := apitest.LeakedFields(outside, append(slices.Clone(words), "VAULT"), apitest.SightCall{}); len(fields) > 0 {
-					t.Errorf("%s: GET %s shows %s the origin or project of VAULT's agent in %s", what, target, name, strings.Join(fields, ", "))
-				}
-				if !strings.Contains(outside, `"deploy_repo":"acme/widgets"`) || !strings.Contains(outside, writer) {
-					t.Errorf("%s: GET %s no longer answers %s the settings and who changed them: %s", what, target, name, outside)
+				for name, outside := range map[string]string{
+					"bob":           read(apitest.NewDispatchRequest(t, http.MethodGet, target, nil, "bob")),
+					"alice's agent": read(caller.Presenting(t, http.MethodGet, target, agentToken, nil)),
+				} {
+					if visibility == "public" {
+						if outside != member {
+							t.Errorf("%s: GET %s with VAULT public answers %s\n%s\nand alice\n%s", what, target, name, outside, member)
+						}
+						continue
+					}
+					if fields := apitest.LeakedFields(outside, append(slices.Clone(words), "VAULT"), apitest.SightCall{}); len(fields) > 0 {
+						t.Errorf("%s: GET %s shows %s the origin or project of VAULT's agent in %s", what, target, name, strings.Join(fields, ", "))
+					}
+					if !strings.Contains(outside, `"deploy_repo":"acme/widgets"`) || !strings.Contains(outside, writer) {
+						t.Errorf("%s: GET %s no longer answers %s the settings and who changed them: %s", what, target, name, outside)
+					}
 				}
 			}
 		}

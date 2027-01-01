@@ -94,7 +94,6 @@ func TestAnAPIV1AddressNoRouteServesSaysWhereToGo(t *testing.T) {
 		{"the old write of the delivery settings", http.MethodPut, "/api/v1/settings/delivery"},
 		{"the old write of the new-issue settings", http.MethodPut, "/api/v1/settings/new-issue"},
 		{"the old removal of the new-issue settings", http.MethodDelete, "/api/v1/settings/new-issue"},
-		{"the old read of the delivery settings", http.MethodGet, "/api/v1/settings/delivery"},
 		{"the old read of the new-issue settings", http.MethodGet, "/api/v1/settings/new-issue"},
 		{"the list of each project's default assignee", http.MethodGet, "/api/v1/settings/project-default-assignees"},
 		{"the list of the credentials a person granted", http.MethodGet, "/api/v1/credential-grants"},

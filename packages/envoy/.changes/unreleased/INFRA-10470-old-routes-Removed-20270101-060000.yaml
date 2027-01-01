@@ -8,7 +8,7 @@ body: |-
   - `GET /api/v1/credentials/capabilities`: `GET /api/v2/settings/credential-broker`.
   - `GET` and `POST /api/v1/me/agent-tokens`, and `PATCH /api/v1/me/agent-tokens/{id}`: the same paths under `/api/v2`.
   - `DELETE /api/v1/me/agent-tokens/{id}`: `DELETE /api/v2/tokens/{id}`.
-  - `GET /api/v1/settings/delivery` and `GET /api/v1/settings/new-issue`: the same paths under `/api/v2`.
+  - `GET /api/v1/settings/new-issue`: the same path under `/api/v2`.
   - `GET /api/v1/settings/project-default-assignees`: `GET /api/v2/projects?include=default_assignee`.
   - `GET /api/v1/people` and `GET /api/v1/users`: `GET /api/v2/users`.
   - `GET /api/v1/people/{login}/nodes`: `GET /api/v2/nodes?person={login}`, which answers an empty list for a login that nobody holds.

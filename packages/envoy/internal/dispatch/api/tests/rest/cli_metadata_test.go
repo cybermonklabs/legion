@@ -60,7 +60,7 @@ func TestRouteCLIMetadataValidationAndEmission(t *testing.T) {
 			assertCLIJSON(t, name, operations[name], []byte(want))
 		}
 		legacy := cliMemberOperations(t, core.ApiV1ForTest, requestkit.ServedAtForTest(core.ApiV1ForTest, routes))
-		for _, name := range []string{"PATCH /api/v1/comments/{id}", "GET /api/v1/delivery-rank"} {
+		for _, name := range []string{"PATCH /api/v1/comments/{id}", "GET /api/v1/settings/delivery", "GET /api/v1/delivery-rank"} {
 			assertCLIJSON(t, name, legacy[name], []byte("{}"))
 		}
 		if !t.Failed() {
