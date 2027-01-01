@@ -331,6 +331,15 @@ func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.Issu
 	var resumed bool
 	readEvent := events.read
 	if snapshot.Project == q.work.dispatchProject {
+		if snapshot.Lifecycle != nil && q.work.records != nil {
+			local, err := q.readTaskIssue(ctx, "read the issue before using its workflow lifecycle", snapshot.Issue)
+			if err != nil {
+				return err
+			}
+			if local != nil && !snapshotRecoversTaskLifecycle(snapshot, *local) {
+				snapshot.Lifecycle = nil
+			}
+		}
 		if snapshot.Open && snapshot.Status == "todo" && snapshot.Parent != nil && snapshot.People != nil {
 			if _, _, err := q.readTaskChildTodoSource(ctx, snapshot, readEvent); err != nil {
 				return err
@@ -1910,8 +1919,8 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 	if err != nil || local == nil || !local.Behind(through) {
 		return err
 	}
-	if lifecycle := snapshot.Lifecycle; lifecycle != nil && local.ClosedOnChecksAt == nil &&
-		(snapshot.Parent == nil || lifecycle.CloseSeq <= local.LastDispatchSeq) {
+	if snapshotRecoversTaskLifecycle(snapshot, *local) && local.ClosedOnChecksAt == nil &&
+		(snapshot.Parent == nil || snapshot.Lifecycle.CloseSeq <= local.LastDispatchSeq) {
 		return q.recoverSnapshotLifecycle(ctx, snapshot, through, applied, local, scan)
 	}
 	from := local.LastDispatchSeq
