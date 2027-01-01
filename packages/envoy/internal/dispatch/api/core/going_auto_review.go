@@ -316,13 +316,12 @@ func goingRowLookupsOn(ctx context.Context, q store.Queryer) goingRowLookups {
 }
 
 func (s *Server) autoReviewHolds(ctx context.Context, q store.Queryer, row goingplan.Row, login string) (string, error) {
-	if held, err := autoReviewSessionClaims(ctx, q, row.Issue); err != nil || held {
+	holder, err := autoReviewClaim(ctx, q, row.Issue)
+	switch {
+	case err != nil || holder != nil && holder.Kind == "session":
 		return reviewAgentSession, err
-	}
-	if row.Class == goingtools.Claim {
-		if held, err := autoReviewHeldByAnother(ctx, q, row.Issue, login); err != nil || held {
-			return reviewOtherHolder, err
-		}
+	case row.Class == goingtools.Claim && holder != nil && !goingHeldBy(*holder, login):
+		return reviewOtherHolder, nil
 	}
 	call, _, err := s.goingRowCall(row)
 	if err != nil {
@@ -400,7 +399,7 @@ func (s *Server) autoReviewHolds(ctx context.Context, q store.Queryer, row going
 
 func (s *Server) autoReviewWritten(ctx context.Context, tx store.Queryer, row goingplan.Row, login string, stored []int64) (string, error) {
 	if row.Class != goingtools.Claim {
-		if held, err := autoReviewSessionClaims(ctx, tx, row.Issue); err != nil || held {
+		if holder, err := autoReviewClaim(ctx, tx, row.Issue); err != nil || holder != nil && holder.Kind == "session" {
 			return reviewAgentSession, err
 		}
 	}
@@ -557,31 +556,19 @@ func autoReviewSplitStored(ctx context.Context, q store.Queryer, sight []byte, i
 	return seen, hidden, rows.Err()
 }
 
-func autoReviewSessionClaims(ctx context.Context, q store.Queryer, issue string) (bool, error) {
+func autoReviewClaim(ctx context.Context, q store.Queryer, issue string) (*goingplan.Holder, error) {
 	if issue == "" {
-		return false, nil
+		return nil, nil
 	}
-	var session bool
-	err := q.QueryRow(ctx, `select coalesce(claimed_by ->> 'kind', '') = 'session' from issues where key = $1`, issue).Scan(&session)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("read the claim of %s: %w", issue, err)
-	}
-	return session, nil
-}
-
-func autoReviewHeldByAnother(ctx context.Context, q store.Queryer, issue, login string) (bool, error) {
-	var kind, id string
-	err := q.QueryRow(ctx, `select coalesce(claimed_by ->> 'kind', ''), coalesce(claimed_by ->> 'id', '') from issues where key = $1`, issue).Scan(&kind, &id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
+	var holder goingplan.Holder
+	err := q.QueryRow(ctx, `select coalesce(claimed_by ->> 'kind', ''), coalesce(claimed_by ->> 'id', '') from issues where key = $1`, issue).Scan(&holder.Kind, &holder.ID)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && holder.Kind == "" {
+		return nil, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("read the claim of %s: %w", issue, err)
+		return nil, fmt.Errorf("read the claim of %s: %w", issue, err)
 	}
-	return kind != "" && !goingHeldBy(goingplan.Holder{Kind: kind, ID: id}, login), nil
+	return &holder, nil
 }
 
 func goingHeldBy(holder goingplan.Holder, login string) bool {

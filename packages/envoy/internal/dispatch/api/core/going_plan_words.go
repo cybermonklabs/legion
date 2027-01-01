@@ -36,10 +36,7 @@ const (
 	GoingUncheckedWords     = "not undone; Dispatch could not read it to check it, so Undo can try it again"
 )
 
-var (
-	goingWordsKey     = regexp.MustCompile(text.IssueKeyShape)
-	goingWordsProject = regexp.MustCompile(`\b[A-Z][A-Z0-9]{1,9}\b`)
-)
+var goingWordsProject = regexp.MustCompile(`\b[A-Z][A-Z0-9]{1,9}\b`)
 
 // GoingSaid is one text that a run shows its reader. In Words only an issue key names anything: a word shaped as
 // a project key is prose. Projects are the project keys that the text holds as whole values of its fields.
@@ -51,7 +48,21 @@ type GoingSaid struct {
 // GoingDispatchSaid is a sentence that Dispatch wrote, such as a refusal, in which each word shaped as a project key
 // names that project.
 func GoingDispatchSaid(words string) GoingSaid {
-	return GoingSaid{Words: words, Projects: goingWordsProject.FindAllString(goingWordsKey.ReplaceAllString(words, " "), -1)}
+	return GoingSaid{Words: words, Projects: goingProjectsIn(words)}
+}
+
+func goingProjectsIn(words string) []string {
+	return goingWordsProject.FindAllString(issueKeyInText.ReplaceAllString(words, " "), -1)
+}
+
+func goingNamesIn(text string) []string {
+	return goingNames(text, text)
+}
+
+func goingNames(keysIn, projectsIn string) []string {
+	names := append(issueKeyInText.FindAllString(keysIn, -1), goingProjectsIn(projectsIn)...)
+	slices.Sort(names)
+	return slices.Compact(names)
 }
 
 func goingProjectWhole(value string) bool {
@@ -88,7 +99,7 @@ func (b *PlanBackend) saidHidden(ctx context.Context, typed string, texts []Goin
 	named := make([][]string, len(texts))
 	var issues, projects []string
 	for at, said := range texts {
-		keys := goingWordsKey.FindAllString(strings.ToUpper(said.Words), -1)
+		keys := issueKeyInText.FindAllString(strings.ToUpper(said.Words), -1)
 		issues, projects = append(issues, keys...), append(projects, said.Projects...)
 		named[at] = append(keys, said.Projects...)
 	}
@@ -104,7 +115,7 @@ func (b *PlanBackend) saidHidden(ctx context.Context, typed string, texts []Goin
 	hidden = slices.DeleteFunc(hidden, func(name string) bool { return slices.Contains(mentioned, name) || slices.Contains(known, name) })
 	for at, said := range texts {
 		hides[at] = slices.ContainsFunc(named[at], func(key string) bool { return slices.Contains(hidden, key) }) &&
-			!slices.ContainsFunc(goingWordsKey.FindAllString(strings.ToUpper(typed), -1),
+			!slices.ContainsFunc(issueKeyInText.FindAllString(strings.ToUpper(typed), -1),
 				func(key string) bool { return said.Words == changeplan.Unfound(key) })
 		if hides[at] {
 			if hides[at], err = b.hidesPastNotes(ctx, said, hidden); err != nil {
@@ -132,7 +143,7 @@ func (b *PlanBackend) hidesPastNotes(ctx context.Context, said GoingSaid, hidden
 		keys, noted := changeplan.SelectedUnseen(line)
 		return noted && !slices.ContainsFunc(keys, func(key string) bool { return !slices.Contains(ticked, key) })
 	})
-	names := append(goingWordsKey.FindAllString(strings.ToUpper(strings.Join(kept, "\n")), -1), said.Projects...)
+	names := append(issueKeyInText.FindAllString(strings.ToUpper(strings.Join(kept, "\n")), -1), said.Projects...)
 	return slices.ContainsFunc(names, func(name string) bool { return slices.Contains(hidden, name) }), nil
 }
 
@@ -155,8 +166,10 @@ func (b *PlanBackend) tickedRead(ctx context.Context) ([]string, error) {
 	return b.ticked, nil
 }
 
-const goingRunTypedText = `with conversation as (select r.id, r.words from going_runs this
-	join going_runs r on coalesce(r.conversation_id, r.id) = coalesce(this.conversation_id, this.id) and r.created_at <= this.created_at
+const goingConversationRuns = `going_runs this
+	join going_runs r on coalesce(r.conversation_id, r.id) = coalesce(this.conversation_id, this.id) and r.created_at <= this.created_at`
+
+const goingRunTypedText = `with conversation as (select r.id, r.words from ` + goingConversationRuns + `
 	where this.id = $1::uuid)
 	select coalesce((select string_agg(c.words, E'\n') from conversation c), ''),
 	coalesce((select string_agg(p.proposal::text, E'\n') from going_plans p join conversation c on c.id = p.run_id), ''),
@@ -172,17 +185,12 @@ func (b *PlanBackend) typedNames(ctx context.Context) ([]string, error) {
 		return nil, err
 	}
 	planned := goingNamesIn(strings.ToUpper(goingAnswerWords([]byte(proposed))))
-	edited := slices.DeleteFunc(goingTypedNames(goingAnswerWords([]byte(approved))), func(name string) bool {
+	approvedWords := goingAnswerWords([]byte(approved))
+	edited := slices.DeleteFunc(goingNames(strings.ToUpper(approvedWords), approvedWords), func(name string) bool {
 		_, found := slices.BinarySearch(planned, name)
 		return found
 	})
-	return append(goingTypedNames(words), edited...), nil
-}
-
-func goingTypedNames(words string) []string {
-	names := append(goingWordsKey.FindAllString(strings.ToUpper(words), -1), goingWordsProject.FindAllString(goingWordsKey.ReplaceAllString(words, " "), -1)...)
-	slices.Sort(names)
-	return slices.Compact(names)
+	return append(goingNames(strings.ToUpper(words), words), edited...), nil
 }
 
 func (b *PlanBackend) hiddenNames(ctx context.Context, issues, projects []string) ([]string, error) {
@@ -205,24 +213,16 @@ const (
 	goingMentionedNames = "mentioned"
 )
 
-const goingRunInputNames = `select coalesce(string_agg(distinct named[1], ' '), '') from going_runs this
-	join going_runs r on coalesce(r.conversation_id, r.id) = coalesce(this.conversation_id, this.id) and r.created_at <= this.created_at
+const goingRunInputNames = `select coalesce(string_agg(distinct named[1], ' '), '') from ` + goingConversationRuns + `
 	join going_run_steps s on s.run_id = r.id and (s.kind = $2 or s.body->>'` + goingReadNames + `' is not null)
 	cross join lateral regexp_matches(coalesce(s.body->>'` + goingReadNames + `', coalesce(s.whole, '') || ' ' || coalesce(s.body->>'result', '')),
 		'(\m[A-Z][A-Z0-9]{1,9}(?:-[0-9]+)?\M)', 'g') as named
 	where this.id = $1::uuid`
 
-const goingRunMentionedNames = `select coalesce(string_agg(distinct named[1], ' '), '') from going_runs this
-	join going_runs r on coalesce(r.conversation_id, r.id) = coalesce(this.conversation_id, this.id) and r.created_at <= this.created_at
+const goingRunMentionedNames = `select coalesce(string_agg(distinct named[1], ' '), '') from ` + goingConversationRuns + `
 	join going_run_steps s on s.run_id = r.id and s.body->>'` + goingMentionedNames + `' is not null
 	cross join lateral regexp_matches(s.body->>'` + goingMentionedNames + `', '(\m[A-Z][A-Z0-9]{1,9}(?:-[0-9]+)?\M)', 'g') as named
 	where this.id = $1::uuid`
-
-func goingNamesIn(text string) []string {
-	names := append(goingWordsKey.FindAllString(text, -1), goingWordsProject.FindAllString(goingWordsKey.ReplaceAllString(text, " "), -1)...)
-	slices.Sort(names)
-	return slices.Compact(names)
-}
 
 func goingAnswerWords(answer []byte) string {
 	decoder := json.NewDecoder(bytes.NewReader(answer))
@@ -314,7 +314,7 @@ func goingIdentityNames(path string, answer []byte) []string {
 
 func goingNamesSplit(names []string) (issues, projects []string) {
 	for _, name := range names {
-		if goingWordsKey.FindString(name) == name {
+		if text.IsIssueKey(name) {
 			issues = append(issues, name)
 		} else {
 			projects = append(projects, name)
