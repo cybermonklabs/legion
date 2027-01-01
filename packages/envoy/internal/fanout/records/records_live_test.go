@@ -33,6 +33,7 @@ type rig struct {
 	ctx    context.Context
 	conn   *nats.Conn
 	js     nats.JetStreamContext
+	conns  stores.Conns
 	store  *stores.Store
 	rows   *state.State
 	logID  string
@@ -64,8 +65,9 @@ func newRig(t *testing.T) *rig {
 		t.Fatal(err)
 	}
 	places := stores.NewPlaces()
+	r.conns = stores.Conns{Log: conn, Native: conn}
 	open := func() (*stores.Store, error) {
-		return stores.New(stores.Conns{Log: conn, Native: conn}, places, stores.SignIn, new(bus.LeaderAsks))
+		return stores.New(r.conns, places, stores.SignIn, new(bus.LeaderAsks))
 	}
 	if r.store, err = open(); err != nil {
 		t.Fatal(err)

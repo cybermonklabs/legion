@@ -1,0 +1,145 @@
+package records
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/nats-io/nats.go"
+	"golang.org/x/sync/errgroup"
+
+	"github.com/sjawhar/envoy/internal/catchup/stores"
+	"github.com/sjawhar/envoy/internal/fanout/oldlog"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+// Handovers finds the handovers of the log that no record names. Session records that came back from a backup lack
+// the name of each session that was replaced since, and the comparison of the lists gives the names back only once
+// every slice has come far enough in the log. So a slice that starts before that looks for the handovers in the log.
+// One value serves all slices of a process, which share one pass over the log.
+type Handovers struct {
+	turn  chan struct{}
+	of    string
+	leads map[string][]string
+}
+
+// NewHandovers reads nothing.
+func NewHandovers() *Handovers { return &Handovers{turn: make(chan struct{}, 1)} }
+
+// leading gives, for each session, the names whose handover leads to it and that its record can lack.
+func (h *Handovers) leading(ctx context.Context, r *Reader) (map[string][]string, error) {
+	store, err := r.cfg.Records()
+	if err != nil {
+		return nil, err
+	}
+	at, duty, err := store.ReadDuty(ctx, stores.DutyLists)
+	if err != nil {
+		return nil, fmt.Errorf("records: the comparison of the lists: %w", err)
+	}
+	done, err := stores.DecodeCompared(duty.DoneFor)
+	if err != nil {
+		return nil, fmt.Errorf("records: the comparison of the lists: %w", err)
+	}
+	isDone := done != nil && done.RecordsID == at.StoreID
+	if isDone && len(duty.Open) == 0 {
+		return nil, nil
+	}
+	of := at.StoreID
+	if isDone {
+		of += " " + strings.Join(duty.Open, " ")
+	}
+	select {
+	case h.turn <- struct{}{}:
+		defer func() { <-h.turn }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	if h.of == of {
+		return h.leads, nil
+	}
+	sessions := duty.Open
+	if !isDone {
+		index, err := r.cfg.LogLists()
+		if err != nil {
+			return nil, err
+		}
+		if sessions, err = index.ListedSessions(ctx); err != nil {
+			return nil, err
+		}
+	}
+	leads, err := r.handovers(ctx, sessions)
+	if err == nil {
+		h.of, h.leads = of, leads
+	}
+	return leads, err
+}
+
+func (r *Reader) handovers(ctx context.Context, sessions []string) (map[string][]string, error) {
+	floor, err := r.lowestPlace(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var mu sync.Mutex
+	leads := map[string][]string{}
+	gets, at := errgroup.WithContext(ctx)
+	gets.SetLimit(sessionReads)
+	for _, session := range sessions {
+		gets.Go(func() error {
+			to, err := r.ledTo(at, session, floor)
+			mu.Lock()
+			defer mu.Unlock()
+			for _, name := range to {
+				leads[name] = append(leads[name], session)
+			}
+			return err
+		})
+	}
+	return leads, gets.Wait()
+}
+
+// ledTo gives the sessions to which the handovers of session lead: that of its newest entry, and those above floor,
+// since mail above a slice's place still goes by them. An entry that is not readable leads nowhere here, and the
+// slice of its session reports it.
+func (r *Reader) ledTo(ctx context.Context, session string, floor uint64) (to []string, err error) {
+	newest, err := r.cfg.Log.Newest(ctx, native.SessionListPrefix+session)
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	list, err := decoded(newest)
+	entry, stands := stored{StoredList: list}, err == nil
+	for stands {
+		if name := entry.Entry.Successor; name != "" && !slices.Contains(to, name) {
+			to = append(to, name)
+		}
+		if entry.Entry.Seq <= floor {
+			break
+		}
+		entry, stands, err = r.before(ctx, entry)
+	}
+	if errors.Is(err, oldlog.ErrListUnreadable) {
+		err = nil
+	}
+	return to, err
+}
+
+func (r *Reader) lowestPlace(ctx context.Context) (uint64, error) {
+	lowest := uint64(math.MaxUint64)
+	for slice := range native.FanoutSlices {
+		place, _, err := r.cfg.State.ReadPlace(ctx, slice)
+		switch {
+		case errors.Is(err, nats.ErrKeyNotFound):
+		case err != nil:
+			return 0, err
+		default:
+			lowest = min(lowest, place.LogSeq)
+		}
+	}
+	return lowest, nil
+}
