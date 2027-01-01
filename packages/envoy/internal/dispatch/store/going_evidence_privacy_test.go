@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestGoingEvidenceStampsLiveAndHistoricalSourceProtection(t *testing.T) {
@@ -34,10 +36,8 @@ func TestGoingEvidenceStampsLiveAndHistoricalSourceProtection(t *testing.T) {
 	const newVersion = `insert into artifact_versions (artifact_id, number, authors) values ($1, $2, '[{"kind":"session","id":"source-writer","owner":"dave"}]')`
 	writeAs(Viewer{Person: "dave", Sees: []string{"SOURCE"}, HeldTo: "SOURCE"}, newVersion, file, 1)
 	var run string
-	if err := database.Pool.QueryRow(ctx, `insert into going_requests (author, project, words, ends_at)
-		values ('{"kind":"user","id":"carol"}', 'HOME', 'source protection', now()+interval '1 hour') returning id::text`).Scan(&run); err != nil {
-		t.Fatal(err)
-	}
+	facts.Row(t, database.Pool, &run, `insert into going_requests (author, project, words, ends_at)
+		values ('{"kind":"user","id":"carol"}', 'HOME', 'source protection', now()+interval '1 hour') returning id::text`)
 	changeRow(t, database, `insert into going_request_sources (request_id, kind, item_id) values ($1, 'document', $2)`, run, file)
 	changeRow(t, database, `insert into going_events (request_id, sequence, name, data)
 		values ($1, 1, 'item', jsonb_build_object('kind', 'document', 'id', $2::text, 'title', 'old source words'))`, run, file)
@@ -79,10 +79,8 @@ func TestGoingEvidenceOldWriterAndUnfilledBackfillKeepAllowedRows(t *testing.T) 
 	plant(t, database, "issues", map[string]any{"key": "LIVE-1", "project_key": "LIVE"})
 	ctx := t.Context()
 	var run string
-	if err := database.Pool.QueryRow(ctx, `insert into going_requests (author, project, words, ends_at)
-		values ('{"kind":"user","id":"carol"}', '', 'earlier writer', now()+interval '1 hour') returning id::text`).Scan(&run); err != nil {
-		t.Fatal(err)
-	}
+	facts.Row(t, database.Pool, &run, `insert into going_requests (author, project, words, ends_at)
+		values ('{"kind":"user","id":"carol"}', '', 'earlier writer', now()+interval '1 hour') returning id::text`)
 	changeRow(t, database, `insert into going_request_sources (request_id, kind, item_id) values ($1, 'issue', 'LIVE-1')`, run)
 	changeRow(t, database, `insert into going_events (request_id, sequence, name, data)
 		values ($1, 1, 'item', '{"kind":"issue","id":"LIVE-1"}')`, run)
