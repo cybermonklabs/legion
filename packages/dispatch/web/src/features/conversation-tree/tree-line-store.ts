@@ -19,6 +19,7 @@ import {
 } from "./kept-lines";
 import { withAnswered } from "./tree-answered";
 import { waitsForItsHalf } from "./tree-cut";
+import { typedOver, withTextUntyped } from "./tree-line-guess";
 import { movedLine, placedFirst, withOpened, withoutLine } from "./tree-line-order";
 import {
   afterAddress,
@@ -29,7 +30,6 @@ import {
   editLineRequest,
   type FrozenEdit,
   type FrozenWrite,
-  type Guess,
   goingOut,
   holdsNoWords,
   inPlace,
@@ -165,19 +165,6 @@ function storedWith(
 
 function isPosted(stored: StoredNode): boolean {
   return stored.kind === "comment" || stored.kind === "ask";
-}
-
-function typedOver(guess: Guess, change: Partial<Line>): Guess {
-  const fields = {
-    ...(change.negative === undefined ? {} : { negative: true as const }),
-    ...(change.text === undefined ? {} : { text: true as const }),
-  };
-  return { ...guess, typedOver: { ...guess.typedOver, ...fields } };
-}
-
-function withTextUntyped(guess: Guess): Guess {
-  const { typedOver, ...words } = guess;
-  return typedOver?.negative === true ? { ...words, typedOver: { negative: true } } : words;
 }
 
 function isOlder(row: TreeRow, revision: string | undefined): boolean {
