@@ -164,6 +164,34 @@ const ownerClosedAtJSON = `coalesce((
 
 var issueRowNewestEvent = store.IssueNewestEventID("issue.key")
 
+// moveEventOwner is the CTEs that write on e's owner the event that the CTE newest holds.
+func moveEventOwner(e model.Event, newest string) string {
+	switch {
+	case e.IssueKey != nil:
+		return `, issue as (
+			update issues set last_seq = newest.seq, last_event_at = newest.created_at, last_event_at_seq = newest.seq,
+				updated_at = greatest(issues.updated_at, newest.created_at)
+			from ` + newest + ` newest where issues.key = $1
+			returning issues.key, issues.project_key, newest.id
+		), issue_last as (
+			insert into issue_last_event as stored (key, project_key, last_event_id)
+			select issue.key, issue.project_key, greatest(coalesce(
+				(select s.last_event_id from issue_last_event s where s.key = issue.key), ` + issueRowNewestEvent + `), issue.id)
+			from issue
+			` + store.IssueLastEventOnConflict("stored") + `
+		)`
+	case e.ArtifactID != nil:
+		return `, artifact as (
+			update artifacts set last_seq = newest.seq from ` + newest + ` newest where artifacts.id = $2
+		)`
+	case e.ProjectKey != nil:
+		return `, project as (
+			update projects set last_seq = newest.seq from ` + newest + ` newest where projects.key = $3
+		)`
+	}
+	return ""
+}
+
 func (b *Broker) QueueAppend(batch *store.WriteBatch, e model.Event, appended func(model.Event)) error {
 	return b.QueueAppendWithLogins(batch, e, nil, appended)
 }
@@ -272,30 +300,6 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 			insert into event_recipients_written (event_id) select id from appended
 		)`
 	}
-	var ownerMetadata string
-	switch {
-	case e.IssueKey != nil:
-		ownerMetadata = `, issue as (
-			update issues set last_seq = appended.seq, last_event_at = appended.created_at, last_event_at_seq = appended.seq,
-				updated_at = greatest(issues.updated_at, appended.created_at)
-			from appended where issues.key = $1
-			returning issues.key, issues.project_key, appended.id
-		), issue_last as (
-			insert into issue_last_event as stored (key, project_key, last_event_id)
-			select issue.key, issue.project_key, greatest(coalesce(
-				(select s.last_event_id from issue_last_event s where s.key = issue.key), ` + issueRowNewestEvent + `), issue.id)
-			from issue
-			` + store.IssueLastEventOnConflict("stored") + `
-		)`
-	case e.ArtifactID != nil:
-		ownerMetadata = `, artifact as (
-			update artifacts set last_seq = appended.seq from appended where artifacts.id = $2
-		)`
-	case e.ProjectKey != nil:
-		ownerMetadata = `, project as (
-			update projects set last_seq = appended.seq from appended where projects.key = $3
-		)`
-	}
 	batch.Queue("", `
 		with appended as (
 			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, published_at)
@@ -303,7 +307,7 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 				case when $8::boolean then now() end)
 			returning id, seq, created_at, `+storedLogins+` as thread_logins, `+storedClosedAt+` as closed_at,
 				`+storedRankRevision+` as rank_revision, `+storedUnmet+` as unmet_blockers, `+storedOpenedEventID+` as opened_event_id
-		)`+marked+ownerMetadata+`
+		)`+marked+moveEventOwner(e, "appended")+`
 		select id, seq, created_at, thread_logins, closed_at, rank_revision, unmet_blockers, opened_event_id from appended
 	`, args...).QueryRow(func(row pgx.Row) error {
 		var threadLogins []string
@@ -487,30 +491,6 @@ func (a *OwnerAppender) queueRun(run []model.Event, appended func(model.Event)) 
 		}
 		a.locked[owner] = project
 	}
-	var ownerMetadata string
-	switch {
-	case first.IssueKey != nil:
-		ownerMetadata = `, issue as (
-			update issues set last_seq = newest.seq, last_event_at = newest.created_at, last_event_at_seq = newest.seq,
-				updated_at = greatest(issues.updated_at, newest.created_at)
-			from newest where issues.key = $1
-			returning issues.key, issues.project_key, newest.id
-		), issue_last as (
-			insert into issue_last_event as stored (key, project_key, last_event_id)
-			select issue.key, issue.project_key, greatest(coalesce(
-				(select s.last_event_id from issue_last_event s where s.key = issue.key), ` + issueRowNewestEvent + `), issue.id)
-			from issue
-			` + store.IssueLastEventOnConflict("stored") + `
-		)`
-	case first.ArtifactID != nil:
-		ownerMetadata = `, artifact as (
-			update artifacts set last_seq = newest.seq from newest where artifacts.id = $2
-		)`
-	default:
-		ownerMetadata = `, project as (
-			update projects set last_seq = newest.seq from newest where projects.key = $3
-		)`
-	}
 	a.batch.Queue("", `
 		with appended as (
 			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, published_at)
@@ -521,7 +501,7 @@ func (a *OwnerAppender) queueRun(run []model.Event, appended func(model.Event)) 
 			returning id, seq, created_at
 		), newest as (
 			select id, seq, created_at from appended order by seq desc limit 1
-		)`+ownerMetadata+`
+		)`+moveEventOwner(first, "newest")+`
 		select id, seq, created_at from appended order by seq
 	`, first.IssueKey, first.ArtifactID, first.ProjectKey, types, actors, payloads, notify, reachesNobody).Query(func(rows pgx.Rows) error {
 		index := 0

@@ -3,8 +3,12 @@
 # must fail: TestAFullOwnGapRecordMakesRoomWhileOwnMailWaits
 --- a/packages/envoy/internal/catchup/mailrules/page.go
 +++ b/packages/envoy/internal/catchup/mailrules/page.go
-@@ -55,3 +55,3 @@
+@@ -56,7 +56,7 @@
+ 	if f.EnvelopeBytes < 0 || f.EnvelopeBytes > AnswerMaxBytes {
+ 		return PageDecision{}, errors.New("mailrules: page envelope exceeds the answer limit")
  	}
--	if (!f.WritingList || !f.WriteGapNoted) && len(f.RecordedGaps) == openGapsMax && (f.NoList || f.SignInFirst || f.GapNoRoom) {
-+	if !f.OwnBlocked && (!f.WritingList || !f.WriteGapNoted) && len(f.RecordedGaps) == openGapsMax && (f.NoList || f.SignInFirst || f.GapNoRoom) {
+-	if f.GapNoRoom && len(f.RecordedGaps) >= native.SessionMailPageMaxGaps {
++	if !f.OwnBlocked && f.GapNoRoom && len(f.RecordedGaps) >= native.SessionMailPageMaxGaps {
  		if f.RetryAfterMS <= 0 {
+ 			return PageDecision{}, errors.New("mailrules: full-gap page has no retry time")
+ 		}

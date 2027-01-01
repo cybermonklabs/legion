@@ -5,6 +5,7 @@ import { partialMatchKey, type QueryClient } from "@tanstack/react-query";
 
 import { askProject } from "../features/inbox/list-row";
 import { routeItem } from "../features/refs/block-reference";
+import { edgeCase } from "../features/refs/edge-names";
 import { knownSessionQuery } from "../features/refs/known-sessions";
 import { buildDispatchReference, parseNodeReference } from "../features/refs/routes";
 import { issueProject } from "../lib/issue-key";
@@ -1010,7 +1011,7 @@ function issueWriteTargets(
         (edge) =>
           edge.node.kind === "issue" &&
           edge.node.id === key &&
-          (edge.kind === "child_of" || edge.kind === "blocked_by")
+          ["child_of", "blocked_by"].includes(edgeCase(edge.kind, edge.node.kind))
       )
     );
   }
@@ -1352,7 +1353,9 @@ export const accessSensitiveReads: readonly RefreshTarget[] = [
   { queryKey: ["handoff"], discardData: true },
   {
     queryKey: ["events"],
-    matchesKey: (key) => key.length === 3 && key[2] === "history",
+    matchesKey: (key) =>
+      (key.length === 3 && key[2] === "history") ||
+      (key.length === 4 && key[2] === "margin-pinned"),
     discardData: true,
   },
   {
