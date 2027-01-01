@@ -54,7 +54,7 @@ func (r *startAgainRig) daemonStarts() {
 	runs := newTaskwayRuns()
 	runs.serve(agents, registry, func(claim.Token, supervise.Event) bool { return true }, &endRecorder{}, time.Now, quietLogger())
 	runs.decide(r.notices.launches, func(claim.Token) (supervise.Claim, bool) { return workingClaim(), true }, givesWork, r.authority)
-	r.notices = newTaskwayNotices(registry, agents, r.notices.launches, r.authority, givesWork, r.notices.send, "S1",
+	r.notices = newTaskwayNotices(registry, agents, r.notices.launches, r.authority, givesWork, nobodyWaits, r.notices.send, "S1",
 		func() time.Time { return r.at }, quietLogger())
 	r.notices.refusals = runs.refusals
 	runs.tellAgain(r.notices.shorten)

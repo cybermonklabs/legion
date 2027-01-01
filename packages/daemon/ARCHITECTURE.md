@@ -580,6 +580,11 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A pod-update message is no news.
   The lifecycle outbox delivers deadline wakes under tmux and Kubernetes.
   When the wake time comes and the process that declared the wait is gone, the daemon ends the wait and sends no wake, so that the next launch of the attempt starts.
+  For an agent whose launcher says its turns, the start of a turn after the one that declared the wait ends the wait, and a compaction is no such turn.
+  The daemon compares the two at each read of the issue, and reads it when a turn starts and when the end of a turn is saved.
+  A wait for the agent's own background job (`own_job`) ends as soon as its process is gone.
+  While the wait stands, the daemon also holds the message that a task waits for this agent, because that message would start a turn and so end the wait.
+  It asks Dispatch again every 30 seconds and sends the message when the wait has ended, however it ended.
   State, issue records and the CLI show each standing wait.
   A declared wait belongs to one run.
   The issue releases its admission slot only when every step that takes work has a standing wait.

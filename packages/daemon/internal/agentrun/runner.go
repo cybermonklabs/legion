@@ -508,7 +508,7 @@ func (r *runner) announce() {
 	r.endsUnsent = len(r.journal.Unconfirmed()) > 0
 	state := State{Conversation: r.conversation, WantsTask: r.wantsTask, EndsUnsent: r.endsUnsent}
 	if r.turn != nil {
-		state.Turn = r.turn.id
+		state.Turn, state.Compacting = r.turn.id, r.turn.kind == journal.KindCompact
 	}
 	r.daemon.Changed(state)
 }

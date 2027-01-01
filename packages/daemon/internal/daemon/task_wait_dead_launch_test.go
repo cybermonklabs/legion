@@ -25,10 +25,15 @@ type deadWaitDispatch struct {
 	*repairDispatch
 	f     *secondDeathRepair
 	proof report.TaskWaitProof
-	ended int
+	ended []report.WaitEndReason
+	// refuses is how many ends of the wait fail before Dispatch takes one.
+	refuses int
 }
 
-func (d *deadWaitDispatch) WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error) {
+func (d *deadWaitDispatch) WorkflowSnapshot(_ context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
+	if issue != d.f.snapshot.Issue {
+		return dispatch.WorkflowSnapshot{}, fmt.Errorf("unexpected read of %s", issue)
+	}
 	return d.f.snapshot, nil
 }
 
@@ -41,14 +46,18 @@ func (d *deadWaitDispatch) DeclareTaskWait(context.Context, string, string, repo
 }
 
 func (d *deadWaitDispatch) EndTaskWait(_ context.Context, _, id string, end report.TaskWaitEnd) (report.TaskWait, error) {
-	if id != deadWaitID || end.TaskWaitProof != d.proof || end.EndReason != report.WaitEndDeadline {
+	if id != deadWaitID || end.TaskWaitProof != d.proof {
 		return report.TaskWait{}, fmt.Errorf("unexpected end of the wait %s with %+v", id, end)
+	}
+	if d.refuses > 0 {
+		d.refuses--
+		return report.TaskWait{}, errors.New("Dispatch returned 503")
 	}
 	held := *d.f.snapshot.People.Waits[0].TaskWait
 	at := time.Now().UTC()
-	held.EndedAt, held.Current = &at, false
+	held.EndedAt, held.Current, held.EndReason = &at, false, end.EndReason
 	d.f.snapshot.People = &dispatch.WorkflowPeople{Waits: []dispatch.WorkflowWait{{ID: id, TaskWait: &held}}}
-	d.ended++
+	d.ended = append(d.ended, end.EndReason)
 	return held, nil
 }
 
@@ -81,7 +90,17 @@ func newDeadWaitRig(t *testing.T, waits, stopped bool) *deadWaitRig {
 	if stopped {
 		launched = newSecondLaunch
 	}
-	f := launched(t)
+	r := newWaitRig(launched(t), waits)
+	if stopped {
+		r.stops()
+	}
+	return r
+}
+
+// newWaitRig gives the task of f its slot and plan, and a wait that the session of launch two declared.
+func newWaitRig(f *secondDeathRepair, waits bool) *deadWaitRig {
+	t := f.t
+	t.Helper()
 	r := &deadWaitRig{secondDeathRepair: f, now: time.Now().UTC().Truncate(time.Microsecond)}
 	launch := f.latest()
 	if launch.Session == "" {
@@ -110,9 +129,6 @@ func newDeadWaitRig(t *testing.T, waits, stopped bool) *deadWaitRig {
 		held := report.TaskWait{ID: deadWaitID, Task: secondDeathTask, Attempt: custodyTestAttempt, Launch: launch.Launch, Session: launch.Session,
 			WaitingOn: "the merge queue", WakeAt: r.now.Add(time.Hour), DeclaredAt: r.now, Current: true}
 		f.snapshot.People = &dispatch.WorkflowPeople{Waits: []dispatch.WorkflowWait{{ID: deadWaitID, Current: true, TaskWait: &held}}}
-	}
-	if stopped {
-		r.stops()
 	}
 	return r
 }
@@ -175,15 +191,15 @@ func TestTheNextLaunchStartsWhenTheWaitOfADeadAgentEnds(t *testing.T) {
 			r.answer = c.answer
 			before := r.starts()
 			r.passes(6)
-			if got := r.latest(); got.Launch != 2 || r.starts() != before || r.board.ended != 0 || len(r.sent) != 0 {
+			if got := r.latest(); got.Launch != 2 || r.starts() != before || len(r.board.ended) != 0 || len(r.sent) != 0 {
 				t.Fatalf("while the wait stands the task is at launch %d after %d starts, %d ends of the wait and %d messages, want nothing done",
-					got.Launch, r.starts()-before, r.board.ended, len(r.sent))
+					got.Launch, r.starts()-before, len(r.board.ended), len(r.sent))
 			}
 			r.now = r.now.Add(time.Hour)
 			r.passes(24)
-			if got := r.latest(); got.Launch != 3 || r.starts() != before+1 || r.board.ended != 1 {
-				t.Errorf("two hours after the time of the wait the task is at launch %d after %d starts and %d ends of the wait, "+
-					"want launch 3 after one start and one end", got.Launch, r.starts()-before, r.board.ended)
+			if got := r.latest(); got.Launch != 3 || r.starts() != before+1 || !slices.Equal(r.board.ended, []report.WaitEndReason{report.WaitEndDeadline}) {
+				t.Errorf("two hours after the time of the wait the task is at launch %d after %d starts and the ends %q of the wait, "+
+					"want launch 3 after one start and one end by the deadline", got.Launch, r.starts()-before, r.board.ended)
 			}
 			if len(r.sent) != 0 {
 				t.Errorf("the dead session was sent %d messages, the first %q, want none", len(r.sent), r.sent[0].Text)
