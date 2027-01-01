@@ -1652,7 +1652,7 @@ const PlainReadSettings = `select set_config('plan_cache_mode', 'force_custom_pl
 
 func (s *Server) InPlainReadSnapshot(ctx context.Context, read func(tx pgx.Tx) error) error {
 	return s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, PlainReadSettings); err != nil {
+		if _, err := tx.Exec(ctx, `select set_config('work_mem', '`+plainReadWorkMem+`', true)`); err != nil {
 			return err
 		}
 		return read(tx)
