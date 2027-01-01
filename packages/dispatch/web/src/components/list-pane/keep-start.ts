@@ -8,10 +8,8 @@ export function useKeepStart<Row extends ListRow>(
   keptRow: () => Row | undefined,
   idOf: (row: Row) => string
 ): (id: string) => KeepBegun | undefined {
-  const renders = useRef(0);
-  renders.current += 1;
-  const thisRender = renders.current;
-  const record = useRef<(KeepBegun & { id: string; endedIn: number | undefined }) | null>(null);
+  const thisRender: object = {};
+  const record = useRef<(KeepBegun & { id: string; endedIn: object | undefined }) | null>(null);
   useLayoutEffect(() => {
     const row = keptRow();
     const start = record.current;
