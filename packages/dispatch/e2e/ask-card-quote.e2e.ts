@@ -200,7 +200,7 @@ async function postedSourceLink(page: Page, id: string): Promise<Locator> {
   if (state === "closed") await reopen.click();
   await expect(card).toBeVisible();
   if ((await card.getAttribute("aria-expanded")) === "false") {
-    await card.locator(":scope > button[aria-expanded=false]").press("Enter");
+    await card.getByRole("button", { expanded: false }).press("Enter");
   }
   return card.getByRole("link", { name: "Source document", exact: true });
 }
