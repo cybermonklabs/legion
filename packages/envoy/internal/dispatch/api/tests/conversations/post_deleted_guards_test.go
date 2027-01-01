@@ -154,7 +154,7 @@ func TestAStoredAnswerThatGoesAgainAfterItsPostIsDeletedIsAnsweredAsStored(t *te
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "An answer that goes again", "before")
-	session := apitest.SessionActor()
+	session, another := apitest.SessionActor(), map[string]any{"kind": "session", "id": "session-another"}
 	target := "session:" + session["id"].(string)
 	exec := func(statement string, args ...any) {
 		t.Helper()
@@ -209,10 +209,7 @@ func TestAStoredAnswerThatGoesAgainAfterItsPostIsDeletedIsAnsweredAsStored(t *te
 			if again["id"] != stored["id"] || again["body"] != "The second one." {
 				t.Errorf("the answer that went again got %v, want the stored %v", again, stored)
 			}
-			another := send(t, id, "", "body", "The second one.", map[string]any{"kind": "session", "id": "session-another"})
-			if code, _ := testserver.RefusalOf(t, another); another.Code != http.StatusForbidden || code != "REPLY_FORBIDDEN" {
-				t.Errorf("another session's answer: status=%d body=%s, want 403 REPLY_FORBIDDEN", another.Code, another.Body.String())
-			}
+			refusedAsDeleted(t, "another session's answer", send(t, id, "", "body", "The second one.", another))
 		})
 		t.Run("an error report on "+route.path, func(t *testing.T) {
 			id := route.sent(t)
@@ -223,6 +220,7 @@ func TestAStoredAnswerThatGoesAgainAfterItsPostIsDeletedIsAnsweredAsStored(t *te
 				t.Errorf("the error report that went again got %v, want the failed attempt", again)
 			}
 			refusedAsDeleted(t, "a first answer after the error report", send(t, id, "", "body", "The second one.", session))
+			refusedAsDeleted(t, "another session's error report", send(t, id, "", "error", "the host is gone", another))
 		})
 		t.Run("a first answer on "+route.path, func(t *testing.T) {
 			id := route.sent(t)
