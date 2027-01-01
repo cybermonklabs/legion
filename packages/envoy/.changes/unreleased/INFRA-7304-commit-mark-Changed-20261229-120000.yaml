@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  A write that carries an `Idempotency-Key` no longer slows down while other sessions of the
+  database hold many locks. Dispatch marks the key in the transaction of the write. To learn whether
+  the transaction wrote, it read the locks of the whole server at each commit. Now the transaction
+  itself keeps what it wrote. A repeat answers as before.
+time: 2026-12-29T12:00:00Z
+custom:
+  Issue: INFRA-7304-commit-mark

@@ -1,8 +1,11 @@
+import { cutText } from "@legion/contracts/text-cut";
+
 const HEAD_LENGTH = 120;
 
 export function textHead(text: string, length: number = HEAD_LENGTH): string {
   const flat = text.replace(/\s+/g, " ").trim();
-  return flat.length > length ? `${flat.slice(0, length)}…` : flat;
+  if (flat.length <= length) return flat;
+  return `${cutText(flat, length)}…`;
 }
 
 export const QUESTION_HEAD = 200;
