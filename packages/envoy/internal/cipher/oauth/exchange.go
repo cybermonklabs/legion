@@ -33,8 +33,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
-	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/fold"
+	"github.com/sjawhar/envoy/internal/login/people/rights"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
@@ -70,7 +70,7 @@ type ExchangeConfig struct {
 	// Member tells for the word member of a token's rights whether its person is a full or a limited member
 	// (projectaccess.Members). It is nil on a broker that has neither Dispatch to ask nor a Workspace domain,
 	// whose tokens of a person have no word.
-	Member sessionpath.MemberOf
+	Member func(context.Context, string) (rights.Member, error)
 	// PaneRegistrars is BROKER_PANE_REGISTRARS: the machine identities whose daemons may register
 	// pane sessions at POST /v1/oauth/exchange/pane-sessions (PaneRegistrar), each spelled as the
 	// setting names it and compared by its own kind's provider's principal. Nil lists none, so
@@ -420,13 +420,18 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		return
 	}
 	decided.HeldFor = heldFor
+	var noWord string
 	if !placeholderTrade {
-		if decided.Member, err = p.memberWord(ctx, request.GetRequestForm(), decided, keyHolder); err != nil {
+		if decided.Member, noWord, err = p.memberWord(ctx, request.GetRequestForm(), decided, keyHolder); err != nil {
 			p.writeError(ctx, w, request, err)
 			return
 		}
 	}
-	limited := p.limitedSignIn(ctx, subjectTokenType, decided)
+	limited, err := p.limitedSignIn(ctx, subjectTokenType, decided)
+	if err != nil {
+		p.writeError(ctx, w, request, err)
+		return
+	}
 	if limited && (read || placeholderTrade) {
 		p.writeError(ctx, w, request, oauth2.ErrInvalidRequest.WithHintf("The sign-in names no project, and its person %s is a restricted member, who sees only the projects that name them: set AGENT_SECRETS_PROJECTS to those that this session works on, or send them as '%s'.", decided.Person, oauthwire.FormProjects))
 		return
@@ -566,6 +571,9 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 	}
 	committed = true
 	logSessionClaim(decided.Session, session.Principal, session.Registrar, decided.SandboxUID, taken, fixed)
+	if noWord != "" {
+		logNoWord(ctx, decided.Session, noWord)
+	}
 	if placeholderTrade {
 		writeOAuthJSON(w, http.StatusOK, placeholderAnswer)
 		return
@@ -612,15 +620,19 @@ func expectProjects(ctx context.Context, projects []string) {
 // that they are a limited member. Such a trade gets a token that has ended, since one without a project
 // is nothing for a limited member, and its answer says so (oauthwire.ExtraProjectsRequired). It is not
 // refused: a client that names no project here uses only the launcher credential of the trade, and names
-// the projects as it enrolls a session.
-func (p *Provider) limitedSignIn(ctx context.Context, subjectTokenType string, decided oauthwire.Claims) bool {
+// the projects as it enrolls a session. It is refused where the kind that the broker keeps for the person
+// cannot be read (projectaccess.ErrKeptUnread).
+func (p *Provider) limitedSignIn(ctx context.Context, subjectTokenType string, decided oauthwire.Claims) (bool, error) {
 	if !p.signIn(subjectTokenType) || len(decided.Projects) > 0 || p.exchange.Projects == nil {
-		return false
+		return false, nil
 	}
 	read, cancel := projectaccess.ReadContext(ctx, readLimit(p.exchange.DispatchReadLimit), exchangeReadReserve)
 	defer cancel()
 	err := projectaccess.ListAllowed(read, p.exchange.Projects, decided.Person, nil)
-	return errors.Is(err, projectaccess.ErrListRequired) || errors.Is(err, projectaccess.ErrKeptLimited)
+	if errors.Is(err, projectaccess.ErrKeptUnread) {
+		return false, kindRefusal(oauth2.ErrTemporarilyUnavailable.WithHint("Dispatch could not be asked what kind of member the person who signs in is, so this broker cannot tell whether the token must name its projects; try again."), err)
+	}
+	return errors.Is(err, projectaccess.ErrListRequired) || errors.Is(err, projectaccess.ErrKeptLimited), nil
 }
 
 // holdAccess is the first statement of a trade's transaction (oauthstore.Store.HoldAccess).
@@ -1001,6 +1013,19 @@ func unknownMemberKind(err error) error {
 	return unreadKind(oauth2.ErrServerError.WithHint("Dispatch answered a member kind this broker does not know for the token's person, so this broker cannot tell whether the token must name its projects: its operator runs a broker that knows that kind."), err)
 }
 
+// kindRefusal refuses a trade that needs a person's member kind, which err says could not be read.
+// It answers with unreachable where a later try can end otherwise. That holds for a person whom Dispatch last
+// called a restricted member, whatever it answers now (projectaccess.ErrKeptLimited).
+func kindRefusal(unreachable *oauth2.RFC6749Error, err error) error {
+	switch {
+	case errors.Is(err, dispatchread.ErrBrokerRefused):
+		return refusedByDispatch(err)
+	case errors.Is(err, projectaccess.ErrUnknownMemberKind) && !errors.Is(err, projectaccess.ErrKeptLimited):
+		return unknownMemberKind(err)
+	}
+	return unreadKind(unreachable, err)
+}
+
 func dispatchUnreachable(err error) error {
 	return oauth2.ErrTemporarilyUnavailable.WithHint("Dispatch could not be asked whether the token's person sees the projects it names; try again.").WithWrap(err).WithDebugError(err)
 }
@@ -1030,10 +1055,6 @@ func (p *Provider) heldUntil(ctx context.Context, person string) (time.Time, err
 	}
 }
 
-func approverUnreachable(err error) error {
-	return unreadKind(oauth2.ErrTemporarilyUnavailable.WithHint("Dispatch could not be asked what kind of member the machine login's approver is, so this broker cannot tell whether the token is held to one project; try again."), err)
-}
-
 func (p *Provider) approverKind(ctx context.Context, approver string) (exchange.ApproverKind, error) {
 	if strings.TrimSpace(approver) == "" {
 		return exchange.ApproverUnknown, nil
@@ -1044,13 +1065,8 @@ func (p *Provider) approverKind(ctx context.Context, approver string) (exchange.
 	read, cancel := projectaccess.ReadContext(ctx, readLimit(p.exchange.DispatchReadLimit), exchangeReadReserve)
 	kind, err := p.exchange.Projects.MemberKind(read, approver)
 	cancel()
-	switch {
-	case errors.Is(err, dispatchread.ErrBrokerRefused):
-		return exchange.ApproverUnknown, refusedByDispatch(err)
-	case errors.Is(err, projectaccess.ErrUnknownMemberKind):
-		return exchange.ApproverUnknown, unknownMemberKind(err)
-	case err != nil:
-		return exchange.ApproverUnknown, approverUnreachable(err)
+	if err != nil {
+		return exchange.ApproverUnknown, kindRefusal(oauth2.ErrTemporarilyUnavailable.WithHint("Dispatch could not be asked what kind of member the machine login's approver is, so this broker cannot tell whether the token is held to one project; try again."), err)
 	}
 	switch kind {
 	case projectaccess.MemberRestricted:

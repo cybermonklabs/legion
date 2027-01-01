@@ -100,10 +100,9 @@ func (s *Server) CreateBroadcast(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor model.Actor, body, delivery string, sessionIDs []string) {
-	if !core.DecodedWriteSchema(r) {
-		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
-			s.sendBroadcast(w, r, actor, body, delivery, sessionIDs)
-		})
+	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+		s.sendBroadcast(w, r, actor, body, delivery, sessionIDs)
+	}) {
 		return
 	}
 	body = lineending.ToLF(body)
@@ -128,7 +127,7 @@ func (s *Server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	visibility, err := s.AgentRosterVisibility(r.Context(), requested, false)
+	visibility, err := s.AgentRosterVisibility(r.Context(), w, requested, false)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

@@ -3,6 +3,7 @@ import { stepCharacters } from "@legion/contracts/text-cut";
 import { queryOptions } from "@tanstack/react-query";
 
 import { ApiError, api } from "../../api/client";
+import { sameRead } from "../../api/read-purpose";
 import { KEYED_SEND_ATTEMPT_MS } from "../writes/keyed-write";
 
 const labelModule = "/push-label.js";
@@ -139,6 +140,7 @@ export const pushDeviceQuery = (login: string) =>
     staleTime: Number.POSITIVE_INFINITY,
     retry: false,
     queryFn: async ({ client }): Promise<PushDevice> => {
+      const same = sameRead();
       if (pushUnsupportedReason() || Notification.permission !== "granted") return off;
       let registration: ServiceWorkerRegistration | undefined;
       let subscription: PushSubscription | null = null;
@@ -149,14 +151,14 @@ export const pushDeviceQuery = (login: string) =>
           const enrollment = await storage.read();
           if (!enrollment && !registration) return off;
           if (enrollment?.login !== login) {
-            const identity = await api.whoAmI();
+            const identity = await same(() => api.whoAmI());
             if (identity.login === login && !identity.former) {
               await (await registration?.pushManager.getSubscription())?.unsubscribe();
               await storage.write(null);
             }
             return { ...off, registration };
           }
-          const { public_key: key } = await client.fetchQuery(pushConfigQuery());
+          const { public_key: key } = await same(() => client.fetchQuery(pushConfigQuery()));
           if (key === null) return { ...off, registration };
           registration = await registerPushWorker();
           subscription = await subscribeForKey(

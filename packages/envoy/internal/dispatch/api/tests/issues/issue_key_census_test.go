@@ -32,7 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
-	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
@@ -474,7 +474,8 @@ func (u *unbornIssues) Run(t *testing.T, served *api.ServerForTest, row issueKey
 	if reuse {
 		call, handler, pid = u.tourCall.next(t, deps)
 	} else {
-		call, handler, pid = testserver.OneConnectionServerOn(t, deps, deps.Store.Pool.Config())
+		own, mux, backend := testserver.OneConnectionServerOn(t, deps, deps.Store.Pool.Config())
+		call, handler, pid = own, mux, backend()
 	}
 	window := openKeyWindow(t, unborn, row.writes, served, call)
 	defer window.hold.Release()
@@ -565,7 +566,7 @@ func issueKeyRows(t *testing.T, served *api.ServerForTest, census map[string]map
 	writes := 0
 	for _, route := range api.ServerRoutesForTest(served) {
 		name := route.Method + " " + route.Pattern
-		if route.Method == http.MethodGet {
+		if route.Method == http.MethodGet || route.AtSecondAddress() {
 			continue
 		}
 		writes++
@@ -1342,7 +1343,7 @@ func lensBase(body func(lens string) map[string]any) func(*testing.T, *testserve
 		if invoked.Code != http.StatusCreated {
 			t.Fatalf("invoke a pre-mortem on %s: %d %s", key, invoked.Code, invoked.Body.String())
 		}
-		lens := apitest.DecodeBody[apiMoveIssues.LensInvokedForTest](t, invoked).Address
+		lens := apitest.DecodeBody[apiissues.LensInvokedForTest](t, invoked).Address
 		if strings.Contains(route.Pattern, "{id}") {
 			request.Path["id"] = lens
 		}

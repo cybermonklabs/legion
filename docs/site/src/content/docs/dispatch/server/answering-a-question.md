@@ -34,7 +34,7 @@ Withdrawing an answer after its reader loses access, from its stream and from th
 Of an answer that a build from before migration `20261224032541` ran, only its citations and posts are checked.
 
 The room's own settlement of a document (`settleRoomWithin`) carries no run, even when a run's close of the issue triggers it, because it saves what the room's writers left and must not credit their work to that run.
-The block-index tick, which indexes the versions of more than 2,000 blocks that an upload or a settlement leaves to it, names no run either.
+The block-index tick, which indexes the versions of large documents that a write leaves to it, names no run either.
 The answer worker, readers and maintenance can finish one run concurrently, so its stored terminal frame must be unique.
 Read run-attribution code and API references from the same build, since a deployed page can describe a different build from the checkout.
 

@@ -116,10 +116,6 @@ func (s *Server) RepairIssueAsks(ctx context.Context, markedSince *time.Time, re
 			break
 		}
 		repair, err := issuekit.Of(s.Server).RepairIssueAsksOf(ctx, issueKey)
-		if errors.Is(err, docs.ErrSchemaChangedDuringWrite) {
-			unrepaired = append(unrepaired, issueKey)
-			continue
-		}
 		if err != nil {
 			slog.Error("dispatch: repair the asks of an issue", "issue", issueKey, "error", docs.LoggedError(err))
 			failures = append(failures, fmt.Errorf("%s: %w", issueKey, err))
