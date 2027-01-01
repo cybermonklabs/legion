@@ -96,7 +96,7 @@ test("LO10: a late answer from the old log cannot raise the new log's lower firs
       mail: { ...known(), log_id: "l2", list_seq: 3n },
     })
     .run();
-  rig.advance(5000);
+  rig.advance(10_000);
   rig.answer("list", { ...STORED, list: { ...list, log_id: "l2", list_seq: 3n } });
   saveAll(rig);
   expect(rig.state.follows.firstList).toEqual({ log_id: "l2", list_seq: 3n, write: list.write });
