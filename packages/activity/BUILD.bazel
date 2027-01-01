@@ -1,3 +1,4 @@
+load("@rules_itest//:itest.bzl", "named_port")
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load(":preview.bzl", "activity_preview_targets")
@@ -25,6 +26,16 @@ _WARMING_TESTS = [
 ]
 
 _SOURCE_NAMES_TESTS = ["scripts/source-names.test.ts"]
+
+# The store test that checks that the reads naming sessions take events.session_batches through
+# the store's projection. It runs on both ClickHouse releases: 26.8.34.13, which the store runs,
+# and 26.12.7.8, which it moves to and where a DISTINCT read loses the projection.
+_PROJECTION_TESTS = ["server/sources/session-batches-projection.clickhouse.test.ts"]
+
+_PROJECTION_SERVERS = [
+    ("26.8.34.13", "clickhouse", "//bazel/clickhouse:server"),
+    ("26.12.7.8", "clickhouse_26_12", "//bazel/clickhouse:server_26_12"),
+]
 
 _TEST_PATTERNS = [
     "**/*.test.ts",
@@ -81,7 +92,7 @@ _COLLIDING_SURFACE_LANES = [
 _TESTS = glob(
     _TEST_PATTERNS,
     allow_empty = True,
-    exclude = _POOL_TESTS + _STORE_TESTS + _SERVICE_TESTS + _WARMING_TESTS + _SURFACE_TEST_FILES + _SOURCE_NAMES_TESTS,
+    exclude = _POOL_TESTS + _STORE_TESTS + _SERVICE_TESTS + _WARMING_TESTS + _SURFACE_TEST_FILES + _SOURCE_NAMES_TESTS + _PROJECTION_TESTS,
 )
 
 _UNASSIGNED_SURFACE_TESTS = [
@@ -162,6 +173,22 @@ bun_test(
     srcs = _WARMING_TESTS,
     data = _TEST_DATA,
 )
+
+# The test fails when the server's release is not the one its target names.
+[
+    bun_test(
+        name = "bun_test_projection_" + "_".join(release.split(".")[:2]),
+        size = "small",
+        srcs = _PROJECTION_TESTS,
+        data = _TEST_DATA,
+        env = {
+            "ACTIVITY_TEST_CLICKHOUSE_RELEASE": release,
+            "ACTIVITY_TEST_CLICKHOUSE_URL": "http://127.0.0.1:" + named_port(server, "http") + "/",
+        },
+        services = [service],
+    )
+    for release, service, server in _PROJECTION_SERVERS
+]
 
 bun_test(
     name = "bun_test_source_names",
