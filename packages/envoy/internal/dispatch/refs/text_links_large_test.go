@@ -1,11 +1,15 @@
 package refs
 
 import (
+	"bytes"
 	"encoding/json"
+	"log/slog"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -199,11 +203,20 @@ func TestTheJobGoesOnWithoutATextThatIsTooSlow(t *testing.T) {
 			w.linkWholeText(t, text, "SLOW", 1, 1)
 		}
 	})
-	job := w.newJob()
+	var logged bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&logged, nil))
+	w.links = NewTextLinks(log)
+	job := w.database.NewTableCopyJob(TextLinksCopy, w.links, log, clock.Real(), 0)
 	for more := true; more; {
 		var err error
 		if more, err = job.Step(t.Context()); err != nil {
 			t.Fatal(err)
+		}
+	}
+	for _, text := range w.texts {
+		line := `took too long for a text" copy=text_links text="` + text.Kind + " " + text.ID
+		if strings.Contains(logged.String(), line) != slices.Contains(slow, text) {
+			t.Errorf("the log of the fill has to name the two slow texts and no other one, and is wrong for %s %s:\n%s", text.Kind, text.ID, logged.String())
 		}
 	}
 	want := []string{"comment " + slow[0].ID + " to_build slow", "message " + slow[1].ID + " to_build slow"}

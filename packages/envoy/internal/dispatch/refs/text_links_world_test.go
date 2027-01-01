@@ -35,7 +35,7 @@ var linkTargets = [][2]string{{"issue", "LNK-1"}, {"artifact", "LNK/a-md"}, {"bl
 
 func linkWorldOn(t *testing.T, database *store.Store) *linkWorld {
 	t.Helper()
-	w := &linkWorld{database: database, links: &TextLinks{}, refKeys: map[string]string{}}
+	w := &linkWorld{database: database, links: NewTextLinks(slog.New(slog.DiscardHandler)), refKeys: map[string]string{}}
 	w.steps = tablecopytest.Of(t, database.Pool, TextLinksCopy, func() tablecopytest.Job { return w.newJob() })
 	return w
 }

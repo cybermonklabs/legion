@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"slices"
 	"time"
 
@@ -31,7 +32,13 @@ const (
 
 // TextLinks copies the links that stood in refs, block_refs, comment_block_refs, ask_block_refs and
 // message_block_refs before the triggers of text_links, and compares both places.
-type TextLinks struct{ compareSize, countSize int }
+type TextLinks struct {
+	log                    *slog.Logger
+	compareSize, countSize int
+}
+
+// NewTextLinks is the copy of the links for a process that logs to log.
+func NewTextLinks(log *slog.Logger) *TextLinks { return &TextLinks{log: log} }
 
 type textLinkSource struct {
 	kind, items, links, item, blocks, blockStands string
@@ -106,6 +113,9 @@ func (c *TextLinks) Fill(ctx context.Context, tx pgx.Tx, place json.RawMessage) 
 	}
 	switch {
 	case len(at.Left) > 0:
+		if at.Left[0].Detail == leftSlow {
+			store.LogSlowTableCopyItem(c.log, TextLinksCopy, at.Left[0])
+		}
 		err = store.MarkTableCopyOpen(ctx, tx, TextLinksCopy, at.Left[:1])
 		at.Left = at.Left[1:]
 	case at.Walk == walkTexts:

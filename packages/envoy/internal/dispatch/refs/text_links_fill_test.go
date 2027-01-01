@@ -2,6 +2,7 @@ package refs
 
 import (
 	"context"
+	"log/slog"
 	"math/rand/v2"
 	"slices"
 	"testing"
@@ -116,7 +117,7 @@ func TestTheFillGoesOnBesideRandomSavesAndTheSweepOfOrphans(t *testing.T) {
 		}
 	}()
 	for range 3 {
-		w.links = &TextLinks{}
+		w.links = NewTextLinks(slog.New(slog.DiscardHandler))
 		w.beginFill(t)
 		w.mustRun(t)
 	}

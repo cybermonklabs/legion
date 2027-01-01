@@ -755,9 +755,9 @@ const rebuiltByTriggers: Readonly<Record<string, string>> = {
   issues_never_appended:
     "the keys of the issues whose last_seq is 0 (migration 20261224163837_issues_never_appended), written by the ALWAYS triggers issues_never_appended_insert, _update, _delete and _truncate on issues",
   table_copy_open:
-    "the texts that text_links does not have right yet (migration 20270101081500_text_links): the ALWAYS triggers text_links_follow on refs, block_refs, comment_block_refs, ask_block_refs and message_block_refs mark a text whose copy fails and take the mark away when it succeeds",
+    "the texts that text_links does not have right yet (migration 20270101081500_text_links): the ALWAYS triggers text_links_follow on refs, block_refs, comment_block_refs, ask_block_refs and message_block_refs mark a text whose copy fails or that is too large for a save, and take the mark away when a copy succeeds. The job text links copy marks texts and takes marks away too",
   text_links:
-    "each link of a document, a comment, a question or a message (migration 20270101081500_text_links), written by the ALWAYS triggers text_links_follow on refs, block_refs, comment_block_refs, ask_block_refs and message_block_refs, which read the whole text again at the commit",
+    "each link of a document, a comment, a question or a message (migration 20270101081500_text_links), written by the ALWAYS triggers text_links_follow on refs, block_refs, comment_block_refs, ask_block_refs and message_block_refs, which read the whole text again at the commit, and by the job text links copy for each large text",
   workflow_task_attempt_keys:
     "each workflow task attempt's keys, which issue lists count and pick before they fetch the bodies (migration 20261229120045_workflow_task_attempt_keys), written by the ALWAYS triggers workflow_task_attempt_keys_insert, _update and _delete on workflow_task_attempts",
 };
