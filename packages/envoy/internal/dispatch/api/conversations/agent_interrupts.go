@@ -377,8 +377,7 @@ func (s *Server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 	if err != nil {
 		return nil, withdrawalCounts{}, err
 	}
-	roleTargets := []string{}
-	var rolesUnread error
+	roles := stopRoles{targets: []string{}}
 	if s.Deps.Envoy != nil {
 		pool, err := s.ReadyPool()
 		if err != nil {
@@ -393,10 +392,42 @@ func (s *Server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 		`, valid).Scan(&roleQueued); err != nil {
 			return nil, withdrawalCounts{}, fmt.Errorf("read withdrawn messages queued for a role: %w", err)
 		}
+		roles.unasked = !roleQueued
 		if roleQueued {
-			roleTargets, rolesUnread = s.stoppingRoleTargets(ctx, sessionID)
+			roles.targets, roles.unread = s.stoppingRoleTargets(ctx, sessionID)
 		}
 	}
+	withdrawn, written, unresolved, err := s.withdrawAttempts(ctx, actor, sessionID, turnID, valid, pressedAt, roles)
+	if errors.Is(err, errRolesUnasked) {
+		roles.targets, roles.unread = s.stoppingRoleTargets(ctx, sessionID)
+		roles.unasked = false
+		withdrawn, written, unresolved, err = s.withdrawAttempts(ctx, actor, sessionID, turnID, valid, pressedAt, roles)
+	}
+	if err != nil {
+		return nil, withdrawalCounts{}, err
+	}
+	counts = withdrawalCounts{recorded: written, skipped: len(ids) - written}
+	if len(unresolved) == 0 {
+		return withdrawn, counts, nil
+	}
+	recorded := "no withdrawal is recorded"
+	if len(withdrawn) > 0 {
+		recorded = "the recorded withdrawals are " + strings.Join(withdrawn, ", ")
+	}
+	message := fmt.Sprintf("the session stopped, but the Envoy listener did not answer which roles it holds, so the withdrawals that depend on them are unresolved and not recorded: %s; %s",
+		strings.Join(unresolved, ", "), recorded)
+	return withdrawn, counts, &apicode.Refused{Code: apicode.EnvoyUnavailable, Message: message, Cause: roles.unread}
+}
+
+type stopRoles struct {
+	targets []string
+	unread  error
+	unasked bool
+}
+
+var errRolesUnasked = errors.New("a withdrawn message is queued for a role, and the stop has not read the session's roles")
+
+func (s *Server) withdrawAttempts(ctx context.Context, actor model.Actor, sessionID, turnID string, valid []string, pressedAt time.Time, roles stopRoles) ([]string, int, []string, error) {
 	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		ownerRows, err := tx.Query(ctx, `select distinct issue_key from messages where id = any($1::uuid[]) and issue_key is not null`, valid)
 		if err != nil {
@@ -416,11 +447,11 @@ func (s *Server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 		return nil
 	})
 	if err != nil {
-		return nil, withdrawalCounts{}, err
+		return nil, 0, nil, err
 	}
 	defer tx.Rollback(ctx)
 	if err := lockWithdrawnMessages(ctx, tx, valid); err != nil {
-		return nil, withdrawalCounts{}, fmt.Errorf("lock withdrawn messages: %w", err)
+		return nil, 0, nil, fmt.Errorf("lock withdrawn messages: %w", err)
 	}
 	rows, err := tx.Query(ctx, `
 		select m.id::text, m.issue_key, coalesce(m.target, ''), d.attempt, d.withdrawn_at is not null, d.session_id
@@ -433,10 +464,11 @@ func (s *Server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 			order by attempt desc limit 1
 		) d
 		order by wanted.position
-	`, valid, sessionID, pressedAt, roleTargets, rolesUnread != nil)
+	`, valid, sessionID, pressedAt, roles.targets, roles.unread != nil || roles.unasked)
 	if err != nil {
-		return nil, withdrawalCounts{}, fmt.Errorf("read attempts to stop session: %w", err)
+		return nil, 0, nil, fmt.Errorf("read attempts to stop session: %w", err)
 	}
+	withdrawn := make([]string, 0, len(valid))
 	var changes []model.Event
 	var changeIDs, unresolved []string
 	var attempts []int32
@@ -447,9 +479,13 @@ func (s *Server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 		var alreadyWithdrawn bool
 		if err := rows.Scan(&message.ID, &message.IssueKey, &target, &attempt, &alreadyWithdrawn, &attemptSession); err != nil {
 			rows.Close()
-			return nil, withdrawalCounts{}, fmt.Errorf("read attempt to stop session: %w", err)
+			return nil, 0, nil, fmt.Errorf("read attempt to stop session: %w", err)
 		}
-		if rolesUnread != nil && attemptSession == "" {
+		if attemptSession == "" && roles.unasked {
+			rows.Close()
+			return nil, 0, nil, errRolesUnasked
+		}
+		if attemptSession == "" && roles.unread != nil {
 			unresolved = append(unresolved, message.ID)
 			continue
 		}
@@ -463,7 +499,7 @@ func (s *Server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, withdrawalCounts{}, fmt.Errorf("read attempts to stop session: %w", err)
+		return nil, 0, nil, fmt.Errorf("read attempts to stop session: %w", err)
 	}
 	if len(changes) > 0 {
 		updated, err := tx.Exec(ctx, `
@@ -472,10 +508,10 @@ func (s *Server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 			where d.message_id = wanted.id and d.attempt = wanted.attempt and d.withdrawn_at is null
 		`, changeIDs, attempts)
 		if err != nil {
-			return nil, withdrawalCounts{}, fmt.Errorf("record message withdrawals: %w", err)
+			return nil, 0, nil, fmt.Errorf("record message withdrawals: %w", err)
 		}
 		if updated.RowsAffected() != int64(len(changes)) {
-			return nil, withdrawalCounts{}, fmt.Errorf("recorded %d withdrawals of %d locked attempts", updated.RowsAffected(), len(changes))
+			return nil, 0, nil, fmt.Errorf("recorded %d withdrawals of %d locked attempts", updated.RowsAffected(), len(changes))
 		}
 		if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
 			for i, event := range changes {
@@ -485,24 +521,14 @@ func (s *Server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 			}
 			return nil
 		}); err != nil {
-			return nil, withdrawalCounts{}, fmt.Errorf("append message withdrawals: %w", err)
+			return nil, 0, nil, fmt.Errorf("append message withdrawals: %w", err)
 		}
 		if err := tx.Commit(ctx); err != nil {
-			return nil, withdrawalCounts{}, fmt.Errorf("commit message withdrawals: %w", err)
+			return nil, 0, nil, fmt.Errorf("commit message withdrawals: %w", err)
 		}
 		s.Publish(ctx, changes...)
 	}
-	counts = withdrawalCounts{recorded: len(changes), skipped: len(ids) - len(changes)}
-	if len(unresolved) == 0 {
-		return withdrawn, counts, nil
-	}
-	recorded := "no withdrawal is recorded"
-	if len(withdrawn) > 0 {
-		recorded = "the recorded withdrawals are " + strings.Join(withdrawn, ", ")
-	}
-	message := fmt.Sprintf("the session stopped, but the Envoy listener did not answer which roles it holds, so the withdrawals that depend on them are unresolved and not recorded: %s; %s",
-		strings.Join(unresolved, ", "), recorded)
-	return withdrawn, counts, &apicode.Refused{Code: apicode.EnvoyUnavailable, Message: message, Cause: rolesUnread}
+	return withdrawn, len(changes), unresolved, nil
 }
 
 // stoppingRolesBackoff spaces the reads of a stopping session's roles that the Envoy listener did
