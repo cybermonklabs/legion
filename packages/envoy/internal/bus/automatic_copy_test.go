@@ -105,8 +105,8 @@ func lastAutomaticCopy(t *testing.T, client *Client, subject string) (StoredMess
 // alone or in an automatic batch, to the room a window's send for a session leaves free: a copy
 // that leaves exactly native.OriginHeaderRoomBytes free is stored, and one that leaves one byte less
 // is refused as too large, naming that room. A copy of one that the stream holds already, a
-// forward that names its origin, or a copy that is neither Dispatch's nor marked with a role, such
-// as Envoy's dead letter to a sender, may use that room, as FirstCopyTooLarge lets such a copy.
+// forward that names its origin, or a single copy that is neither Dispatch's nor marked with a
+// role, such as Envoy's dead letter to a sender, may use that room, as FirstCopyTooLarge lets it.
 func TestAnAutomaticCopyForASessionLeavesRoomForTheOriginHeader(t *testing.T) {
 	t.Parallel()
 	rig := startAutomaticCopyRig(t)
@@ -124,7 +124,6 @@ func TestAnAutomaticCopyForASessionLeavesRoomForTheOriginHeader(t *testing.T) {
 		{name: "control: a batch's copy of one that the stream holds already", session: "ses_room_batch_kept", keptAt: true, batch: true},
 		{name: "control: a forward that names its origin", session: "ses_room_origin", origin: contracts.PrivatePrefix + "notifications.dispatch.CORE.issue"},
 		{name: "control: Envoy's copy, neither Dispatch's nor a role's", session: "ses_room_envoy", source: "envoy"},
-		{name: "control: a batch's copy of Envoy's, neither Dispatch's nor a role's", session: "ses_room_batch_envoy", source: "envoy", batch: true},
 	} {
 		t.Run(path.name, func(t *testing.T) {
 			t.Parallel()

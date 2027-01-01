@@ -299,15 +299,15 @@ func (w *window) storeAutomaticBatch(batchCtx, parent context.Context, items []A
 		messages = append(messages, marker, effect.message)
 		effect.part = len(messages)
 	}
-	roomless := make([]bool, len(messages))
+	laterCopies := make([]bool, len(messages))
 	for i := range effects {
 		if part := effects[i].part; part != 0 {
-			roomless[part-1] = items[i].Envelope.KeptAt != nil || !needsOriginRoom(items[i].Envelope)
+			laterCopies[part-1] = items[i].Envelope.KeptAt != nil
 		}
 	}
 	var published deliveryPartsResult
 	if len(messages) != 0 {
-		published, err = c.publishDeliveryParts(ctx, watch, messages, roomless, limit)
+		published, err = c.publishDeliveryParts(ctx, watch, messages, laterCopies, limit)
 	}
 	if err == nil {
 		var stored []*answerSlot
@@ -441,7 +441,7 @@ func (c *Client) reserveAutomaticBatch(ctx context.Context, watch connWatch, rec
 	return mayHaveBound, nil
 }
 
-func (c *Client) publishDeliveryParts(ctx context.Context, watch connWatch, messages []*nats.Msg, roomless []bool, limit int64) (deliveryPartsResult, error) {
+func (c *Client) publishDeliveryParts(ctx context.Context, watch connWatch, messages []*nats.Msg, laterCopies []bool, limit int64) (deliveryPartsResult, error) {
 	var published deliveryPartsResult
 	id := uuid.NewString()
 	count := len(messages)
@@ -459,7 +459,7 @@ func (c *Client) publishDeliveryParts(ctx context.Context, watch connWatch, mess
 		if err := c.lineFits(message, reply); err != nil {
 			return published, err
 		}
-		if err := windowSendTooLarge(message, i < len(roomless) && roomless[i], limit); err != nil {
+		if err := windowSendTooLarge(message, i < len(laterCopies) && laterCopies[i], limit); err != nil {
 			return published, err
 		}
 	}
