@@ -52,6 +52,7 @@ type Session struct {
 	PodUID           string
 	resumesBySession bool
 	ReadsWorkspace   bool
+	TaskWorktrees    bool
 	CredentialWait   bool
 	NestedFiles      bool
 	agentPrograms    []string
@@ -86,7 +87,8 @@ func (d *Launchers) Accept(token claim.Token, issue string, keptSince time.Time,
 	s := &Session{owner: d, Token: token, Issue: issue, KeptSince: keptSince, id: hello.LauncherID, PodUID: hello.PodUID,
 		connectionID: rand.Text(), ready: make(chan struct{}), waiters: map[string]chan launcherReply{},
 		LeakCheckTag: hello.LeakCheckTag, resumesBySession: hello.ResumesBySession,
-		ReadsWorkspace: hello.ReadsWorkspace, CredentialWait: hello.CredentialWait, NestedFiles: hello.NestedFiles, agentPrograms: hello.AgentPrograms,
+		ReadsWorkspace: hello.ReadsWorkspace, TaskWorktrees: hello.TaskWorktrees, CredentialWait: hello.CredentialWait,
+		NestedFiles: hello.NestedFiles, agentPrograms: hello.AgentPrograms,
 		orders: hello.Orders}
 	s.LeakCheckInstalled.Store(hello.LeakCheckInstalled)
 	d.mu.Lock()
@@ -485,12 +487,13 @@ func (d *Launchers) Current(session *Session) bool {
 }
 
 type StartRefusal struct {
-	token            claim.Token
-	generation       uint64
-	reason           string
-	session          shimwire.SessionRefusal
-	waitsFor         string
-	noProcessStarted bool
+	token               claim.Token
+	generation          uint64
+	reason              string
+	session             shimwire.SessionRefusal
+	waitsFor            string
+	noProcessStarted    bool
+	CheckoutUnavailable bool
 }
 
 func (e StartRefusal) Error() string {
@@ -530,7 +533,7 @@ func (d *Launchers) Start(ctx context.Context, token claim.Token, session *Sessi
 		absent := result.RunningGeneration == 0 && answer.startedGeneration < command.Generation &&
 			(result.Disposition == shimwire.StartNotStarted || result.Disposition == "" && answer.reportedState && result.Error != "")
 		return StartRefusal{token: token, generation: command.Generation, reason: result.Error, session: result.Session,
-			waitsFor: result.WaitsFor, noProcessStarted: absent}
+			waitsFor: result.WaitsFor, noProcessStarted: absent, CheckoutUnavailable: result.CheckoutUnavailable}
 	}
 	if result.RunningGeneration != command.Generation {
 		return fmt.Errorf("launcher %s start generation %d: answered OK naming generation %d", token, command.Generation, result.RunningGeneration)

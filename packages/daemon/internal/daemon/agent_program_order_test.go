@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/taskway"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 func TestTheDaemonsBuiltinImplementerSpecMakesAValidAgentOrder(t *testing.T) {
@@ -130,6 +131,7 @@ func TestSandboxTaskRecoversAfterDaemonDiesBetweenBindingAndStart(t *testing.T) 
 			}
 			token := mustClaimToken(t, custodyTestIssue, claim.RoleImplementer)
 			const task = "build"
+			assignedWorktree := claim.TaskBranch(custodyTestIssue, "retained-task-copy")
 			take, err := st.ReserveTaskTake(ctx, custodyTestIssue, task, 1)
 			if err != nil {
 				t.Fatal(err)
@@ -141,6 +143,9 @@ func TestSandboxTaskRecoversAfterDaemonDiesBetweenBindingAndStart(t *testing.T) 
 			launch, err := st.ReserveTaskLaunch(ctx, key, take.TeamRun, token)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if answer == "alive" {
+				launch.SandboxWorktree = assignedWorktree
 			}
 			saved := supervise.Claim{Token: token, Project: r.project, Tree: custodyTestIssue, Issue: custodyTestIssue,
 				Role: claim.RoleImplementer, State: supervise.StateLaunching, Generation: 1, NativeTaskStartBinding: launch.BindingID}
@@ -180,7 +185,7 @@ func TestSandboxTaskRecoversAfterDaemonDiesBetweenBindingAndStart(t *testing.T) 
 				}
 				return err
 			}
-			oldPeer := implementerOrderPeer{}
+			oldPeer := implementerOrderPeer{taskWorktrees: answer == "alive"}
 			if issued {
 				oldPeer.loseReply, oldPeer.onStart = saved.Generation, startChild
 			}
@@ -233,6 +238,9 @@ func TestSandboxTaskRecoversAfterDaemonDiesBetweenBindingAndStart(t *testing.T) 
 					testwait.Receive(t, "the original launcher connection to close at the crash", peerDone)
 					return launchCtx.Err()
 				},
+			}
+			if answer == "alive" {
+				spec.TaskWorktree = &runtime.TaskWorktree{Name: assignedWorktree, Revision: pacedLaunchHead}
 			}
 			_, err = pods.Spawn(launchCtx, spec)
 			if original.Sandbox == nil || original.Sandbox.PodUID == "" || err == nil {
@@ -302,7 +310,7 @@ func TestSandboxTaskRecoversAfterDaemonDiesBetweenBindingAndStart(t *testing.T) 
 					t.Fatalf("finder with no Sandbox: found %t, error %v, want a clean miss before the forbidden pod GET", found, err)
 				}
 			}
-			newPeer := implementerOrderPeer{onStart: startChild}
+			newPeer := implementerOrderPeer{onStart: startChild, taskWorktrees: oldPeer.taskWorktrees}
 			writers := make(chan *shimwire.Writer, 1)
 			switch answer {
 			case "replaced_launcher":
@@ -441,6 +449,9 @@ func TestSandboxTaskRecoversAfterDaemonDiesBetweenBindingAndStart(t *testing.T) 
 						answer, after.ProcessGeneration, m.View().Claim.State, recoveryErr)
 				}
 			}
+			if answer == "alive" && after.SandboxWorktree != assignedWorktree {
+				t.Fatalf("the released generation left worktree %q, want %q", after.SandboxWorktree, assignedWorktree)
+			}
 			if answer == "issued_exit" {
 				observed := testwait.Until(t, "the normal process probe to see the reconnected launcher's exit", func() (runtime.Observation, bool) {
 					seen, err := restarted.Probe(ctx, *after.ProcessLocator)
@@ -481,7 +492,14 @@ func TestSandboxTaskRecoversAfterDaemonDiesBetweenBindingAndStart(t *testing.T) 
 				snapshot := dispatch.WorkflowSnapshot{Issue: saved.Issue, Project: "LEGION", Open: true, Labeled: true,
 					Status: "in_progress", Revision: 1, Tasks: []dispatch.WorkflowTaskSlot{slot}, Attempts: []dispatch.WorkflowAttempt{attempt}}
 				board := &pacedLaunchDispatch{snapshot: &snapshot, refuse: func(report.Binding) error { return nil }}
-				workflow := &workflowRuntime{pool: st.Pool(), bootStore: st, outbox: &outbox{supervisor: r.sup}, dispatch: board,
+				var client dispatch.Client = board
+				if answer == "alive" {
+					client = &nativeTaskPlacementClient{Client: board, TaskWorkflowClient: board,
+						placements: map[string]report.Placement{attempt.ID: {
+							Workspace: "worktree", PlaceKey: saved.Issue + "/build", Repository: spec.Repository.String(), Revision: pacedLaunchHead,
+						}}}
+				}
+				workflow := &workflowRuntime{pool: st.Pool(), bootStore: st, outbox: &outbox{supervisor: r.sup}, dispatch: client,
 					dispatchProject: "LEGION", projectID: r.project, log: quietLogger()}
 				for range 2 {
 					if err := workflow.launchSelectedTask(ctx, snapshot, slot); err != nil {
@@ -505,8 +523,16 @@ func TestSandboxTaskRecoversAfterDaemonDiesBetweenBindingAndStart(t *testing.T) 
 					t.Fatalf("after two reads launch = %+v, Start frames %d, worker processes %d, error %v; want one process at generation %d on pod %s",
 						retried, len(starts), processes.Load(), err, wantGeneration, wantPod)
 				}
-				if start := <-starts; start.Generation != wantGeneration {
+				start := <-starts
+				if start.Generation != wantGeneration {
 					t.Fatalf("the only Start is generation %d, want %d", start.Generation, wantGeneration)
+				}
+				if answer == "alive" && (retried.SandboxWorktree != assignedWorktree ||
+					shimwire.EnvValue(start.Env, workspace.TaskWorktreeNameVariable) != assignedWorktree ||
+					shimwire.EnvValue(start.Env, workspace.TaskWorktreeHeadVariable) != pacedLaunchHead) {
+					t.Fatalf("the same binding retried with saved worktree %q and Start worktree %q at %q, want %q at %q",
+						retried.SandboxWorktree, shimwire.EnvValue(start.Env, workspace.TaskWorktreeNameVariable),
+						shimwire.EnvValue(start.Env, workspace.TaskWorktreeHeadVariable), assignedWorktree, pacedLaunchHead)
 				}
 			}
 			cluster.requireServed(t)
@@ -775,14 +801,15 @@ func readImplementerOrder(ctx context.Context, pods *sandbox.Runtime, pod, uid, 
 }
 
 type implementerOrderPeer struct {
-	launcherID   string
-	state        shimwire.LauncherState
-	loseReply    uint64
-	refuse       uint64
-	refuseOnStop uint64
-	stopped      chan<- uint64
-	onStart      func() error
-	onConnect    func(*shimwire.Writer)
+	launcherID    string
+	state         shimwire.LauncherState
+	loseReply     uint64
+	refuse        uint64
+	refuseOnStop  uint64
+	stopped       chan<- uint64
+	onStart       func() error
+	onConnect     func(*shimwire.Writer)
+	taskWorktrees bool
 }
 
 func serveImplementerOrders(ctx context.Context, pods *sandbox.Runtime, pod, uid, key string, starts chan<- shimwire.LauncherStart, options implementerOrderPeer) error {
@@ -790,7 +817,7 @@ func serveImplementerOrders(ctx context.Context, pods *sandbox.Runtime, pod, uid
 		options.launcherID = "spec-order-test"
 	}
 	hello := shimwire.LauncherHello{Sandbox: pod, PodUID: uid, Role: "implementer", Token: key, LauncherID: options.launcherID,
-		AgentPrograms: []string{shimwire.AgentProgramClaudeCode}}
+		AgentPrograms: []string{shimwire.AgentProgramClaudeCode}, TaskWorktrees: options.taskWorktrees}
 	var handler interface {
 		ServeLauncher(net.Conn, *bufio.Reader, *shimwire.Writer)
 	}

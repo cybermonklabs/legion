@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 func (r *Runtime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
@@ -644,6 +645,13 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if err != nil {
 		return fail("serve the shared public leak check", err)
 	}
+	if task := spec.TaskWorktree; task != nil && !session.TaskWorktrees {
+		err := errors.New("the authenticated role launcher cannot open an assigned task worktree")
+		if task.Revision != "" {
+			err = &workspace.TaskCheckoutUnavailable{Revision: task.Revision, Err: err}
+		}
+		return fail("prepare its assigned worktree", err)
+	}
 	var owners []string
 	if !replace || l.spec.TaskRepositoryCredential != nil {
 		credential, held, release, err := r.writeLaunchCredential(starting, pod, &l, session.CredentialWait, deadline)
@@ -691,6 +699,13 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	}
 	l.ompRules = session.NestedFiles
 	command := launcherCommand(l, r)
+	if task := spec.TaskWorktree; task != nil && command.Agent != nil {
+		dir, err := workspace.TaskDir(l.workspace, task.Name)
+		if err != nil {
+			return fail("locate its assigned worktree", err)
+		}
+		command.Agent.Directory = dir
+	}
 	if err := l.checkStartFrame(command); err != nil {
 		return fail("measure its start frame", err)
 	}
@@ -758,11 +773,15 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		}
 		stopErr := r.stopIssuedChild(ctx, spec.Claim, string(pod.UID), spec.Generation, err)
 		var refused launcherconn.StartRefusal
-		if issued && prepared.PreparedOn != nil && !errors.As(err, &refused) {
+		refusedStart := errors.As(err, &refused)
+		if issued && prepared.PreparedOn != nil && !refusedStart {
 			session.Close()
 		}
 		if stopErr != nil && spec.OrderProcessStart != nil {
 			unresolved = r.retryIssuedStop(spec.Claim, pod.Name, string(pod.UID), spec.Generation)
+		}
+		if spec.TaskWorktree != nil && refusedStart && refused.CheckoutUnavailable {
+			err = &workspace.TaskCheckoutUnavailable{Revision: spec.TaskWorktree.Revision, Err: err}
 		}
 		return fail("start through its authenticated launcher", errors.Join(err, stopErr))
 	}

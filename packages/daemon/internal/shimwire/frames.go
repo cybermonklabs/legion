@@ -137,6 +137,7 @@ type LauncherHello struct {
 	LeakCheckInstalled bool     `json:"leakCheckInstalled,omitempty"`
 	ResumesBySession   bool     `json:"resumesBySession,omitempty"`
 	ReadsWorkspace     bool     `json:"readsWorkspace,omitempty"`
+	TaskWorktrees      bool     `json:"taskWorktrees,omitempty"`
 	CredentialWait     bool     `json:"credentialWait,omitempty"`
 	ActsAfterGiveUp    bool     `json:"actsAfterGiveUp,omitempty"`
 	Pool               bool     `json:"pool,omitempty"`
@@ -421,12 +422,13 @@ const (
 )
 
 type LauncherStartResult struct {
-	ID                string           `json:"id"`
-	OK                bool             `json:"ok"`
-	RunningGeneration uint64           `json:"runningGeneration,omitempty"`
-	Error             string           `json:"error,omitempty"`
-	Session           SessionRefusal   `json:"session,omitempty"`
-	Disposition       StartDisposition `json:"disposition,omitempty"`
+	ID                  string           `json:"id"`
+	OK                  bool             `json:"ok"`
+	RunningGeneration   uint64           `json:"runningGeneration,omitempty"`
+	Error               string           `json:"error,omitempty"`
+	Session             SessionRefusal   `json:"session,omitempty"`
+	Disposition         StartDisposition `json:"disposition,omitempty"`
+	CheckoutUnavailable bool             `json:"checkoutUnavailable,omitempty"`
 
 	// WaitsFor says which report of the run before has no answer of Dispatch yet. The order was not wrong, and
 	// the daemon gives it again.
