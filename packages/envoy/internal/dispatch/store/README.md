@@ -840,6 +840,9 @@ A document's name and slug stay out of its vector, because with them the vector 
 Pair a write with the first taken line of its item whose `read_at` is after the write's `committed_at`, and where there is none, once `search_items_queue` holds no row of the item, with the last whose own `committed_at` is; the lag is the difference of the two `committed_at`.
 An item edited again after a batch read its text pairs with a later batch, though the first one commits after the edit, so this rule can read a lag too long and never too short.
 A write from outside the store's pools, such as the release before's during a roll, logs no committed line.
+The rule assumes that each line reaches the log, but a full log queue drops lines: `envoy_dispatch_diagnostic_lines_total{outcome="dropped"}` counts them, and the WARN `dispatch: a full queue dropped log writes` reports them.
+A write whose committed line was dropped has no answer.
+A write whose taken line was dropped pairs with another batch of its item, so its lag can read shorter or longer than it is, or it has no answer when there is no other batch.
 
 The queue's trigger signals `dispatch_events` with the empty payload, as each event insert does: Postgres folds equal notifications of one transaction into one, so a channel of its own would add a second one to each write that both appends an event and queues a row.
 The loops that read the queue listen for neither: the process's own read finds the row and wakes them (`events.LogWaker`).
