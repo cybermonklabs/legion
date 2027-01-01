@@ -1,0 +1,21 @@
+diff --git a/packages/envoy/internal/fanout/slice/sign.go b/packages/envoy/internal/fanout/slice/sign.go
+--- a/packages/envoy/internal/fanout/slice/sign.go
++++ b/packages/envoy/internal/fanout/slice/sign.go
+@@ -91,7 +91,7 @@
+ 	c.readAgesAgain()
+ 	began := c.clock()
+ 	p, at := c.front.place(c.stretch.start.Seq), c.front.m
+-	stood, placed, noted := c.placedMessage, c.placed, c.noted
++	stood, placed := c.placedMessage, c.placed
+ 	var wrong *native.FanoutPlace
+ 	if c.stretch.wrong {
+ 		wrong = &c.stretch.found
+@@ -103,7 +103,7 @@
+ 		defer cancel()
+ 		found := c.lookAgain(ctx, placed, stood, readMessage{Known: look.Known{LogID: p.LogID, Seq: p.LogSeq, StoredAt: p.LogAt}, m: at}, wrong)
+ 		c.r.queue.put(func() {
+-			found.signs, found.began = found.signs || c.noting || c.noted != noted, began
++			found.began = began
+ 			c.watchEnds(p, at, found)
+ 		})
+ 	}()

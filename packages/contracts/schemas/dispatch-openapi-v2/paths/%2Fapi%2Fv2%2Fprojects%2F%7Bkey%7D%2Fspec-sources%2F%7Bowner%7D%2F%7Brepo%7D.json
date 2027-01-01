@@ -165,6 +165,7 @@
       "BROKER_UNAVAILABLE": 503,
       "DELEGATION_ONLY_TOKEN": 403,
       "DEPLOYS_ONLY_TOKEN": 403,
+      "EDIT_QUEUE_FULL": 429,
       "EPOCH_INPUT": 400,
       "EPOCH_NOT_RAISED": 409,
       "GOING_REQUEST_NOT_FOUND": 404,
@@ -202,12 +203,13 @@
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
       "TRANSACTION_TIMEOUT": 503,
-      "UNAUTHORIZED": 401
+      "UNAUTHORIZED": 401,
+      "WRITE_CONFLICT": 503
     },
     "x-write-scope": "project"
   },
   "delete": {
-    "description": "Remove a repository from a project's spec sources, a bearer naming its session in the session query parameter. Appends settings.spec_source.updated with deleted true. 204. A repository that is not owner/name is 400 SOURCE_INPUT, one that is no source of the project 404 SOURCE_NOT_FOUND; 404 PROJECT_NOT_FOUND for a project that does not exist. Needs the settings scope, as every write of a setting does (403 OAUTH_SCOPE_REQUIRED otherwise). A bearer that proves no session and names none is 400 ACTOR_KIND, one that names the session of another person 403 ACTOR_SESSION_MISMATCH. A limited member, including one using a personal agent token, gets 403 RESTRICTED_MEMBER and changes nothing. Where the project's daemon runs under dispatch_token_broker with controller_p0 on, which binds the controller for P0 and settings writes, the project's registered Legion controller writes it without the settings scope, on a broker credential that proves the controller's session, for its own project alone; a controller replaced or cleared before the write commits is refused 403 OAUTH_SCOPE_REQUIRED and nothing is written.",
+    "description": "Remove a repository from a project's spec sources, a bearer naming its session in the session query parameter. Appends settings.spec_source.updated with deleted true. 204. A repository that is not owner/name is 400 SOURCE_INPUT, one that is no source of the project 404 SOURCE_NOT_FOUND; 404 PROJECT_NOT_FOUND for a project that does not exist. Needs the settings scope, as every write of a setting does (403 OAUTH_SCOPE_REQUIRED otherwise). A bearer that proves no session and names none is 400 ACTOR_KIND, one that names the session of another person or a Legion daemon's session 403 ACTOR_SESSION_MISMATCH. A limited member, including one using a personal agent token, gets 403 RESTRICTED_MEMBER and changes nothing. Where the project's daemon runs under dispatch_token_broker with controller_p0 on, which binds the controller for P0 and settings writes, the project's registered Legion controller writes it without the settings scope, on a broker credential that proves the controller's session, for its own project alone; a controller replaced or cleared before the write commits is refused 403 OAUTH_SCOPE_REQUIRED and nothing is written.",
     "operationId": "deleteApiV2ProjectsByKeySpecSourcesByOwnerByRepo",
     "parameters": [
       {
@@ -374,6 +376,7 @@
       "BROKER_UNAVAILABLE": 503,
       "DELEGATION_ONLY_TOKEN": 403,
       "DEPLOYS_ONLY_TOKEN": 403,
+      "EDIT_QUEUE_FULL": 429,
       "EPOCH_INPUT": 400,
       "EPOCH_NOT_RAISED": 409,
       "GOING_REQUEST_NOT_FOUND": 404,
@@ -409,7 +412,8 @@
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
       "TRANSACTION_TIMEOUT": 503,
-      "UNAUTHORIZED": 401
+      "UNAUTHORIZED": 401,
+      "WRITE_CONFLICT": 503
     },
     "x-write-scope": "project"
   }

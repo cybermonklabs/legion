@@ -10,12 +10,114 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
+
+func TestASnapshotParkKeepsTheHistoryOfARootWithAPlainParentLink(t *testing.T) {
+	t.Parallel()
+	h := newHistoryRig(t, rootEdit{field: "title", before: liveParent, after: liveParent})
+	park := h.store(parkRoot)
+	local := h.issue()
+	var taken intake.DispatchIssue
+	h.queue.lifecycleHandlers = append(h.queue.lifecycleHandlers, taskLifecycleFactWrite(
+		func(_ context.Context, _ pgx.Tx, fact intake.Fact) error {
+			if issue, ok := fact.(intake.DispatchIssue); ok && issue.Seq == park.Revision {
+				taken = issue
+			}
+			return nil
+		}))
+	h.recoverStoredLifecycle()
+	if got := h.issue(); got.StoppedBy != xpRoot || got.StopSeq != park.Revision {
+		t.Fatalf("the park at %d left the linked root stopped by %q at %d", park.Revision, got.StoppedBy, got.StopSeq)
+	}
+	if taken.TaskBound || taken.TaskRootHistory == nil || taken.TaskRootHistory.After != local.LastDispatchSeq ||
+		taken.TaskRootHistory.Through != park.Revision {
+		t.Fatalf("the park was applied with a task binding %t and root history %+v", taken.TaskBound, taken.TaskRootHistory)
+	}
+}
+
+func TestAClosedSnapshotTakesOnlyItsRootsLabelRemoval(t *testing.T) {
+	t.Parallel()
+	h := newHistoryRig(t, renameOfAFreeRoot)
+	h.store(stopFromAbove)
+	h.store(otherClose)
+	remove := h.store(unlabelled)
+	h.recoverStoredLifecycle()
+	if got := h.issue(); got.StoppedBy != xpRoot || got.StopSeq != remove.Revision {
+		t.Fatalf("closed at Dispatch, the root is held by %q at %d, want only its label removal at %d", got.StoppedBy, got.StopSeq, remove.Revision)
+	}
+}
+
+func TestASnapshotStopNoticeRequiresItsRootsLabel(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, by string
+		removes  bool
+	}{
+		{name: "labeled", by: liveParent},
+		{name: "unlabeled", by: xpRoot, removes: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHistoryRig(t, renameOfAFreeRoot)
+			stop := h.store(stopFromAbove)
+			if tc.removes {
+				stop = h.store(unlabelled)
+			}
+			h.recoverStoredLifecycle()
+			if got := h.issue(); got.StoppedBy != tc.by || got.StopSeq != stop.Revision {
+				t.Fatalf("the root is held by %q at %d, want %q at %d", got.StoppedBy, got.StopSeq, tc.by, stop.Revision)
+			}
+		})
+	}
+}
+
+func (h *historyRig) recoverStoredLifecycle() {
+	h.t.Helper()
+	h.served.omitLifecycle = false
+	ctx := h.t.Context()
+	snapshot, err := h.served.WorkflowSnapshot(ctx, xpRoot)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	if snapshot.Lifecycle == nil || snapshot.Lifecycle.Last == nil {
+		h.t.Fatal("the fixture did not project a stop into the workflow snapshot")
+	}
+	local := h.issue()
+	if err := h.queue.recoverSnapshotLifecycle(ctx, snapshot, snapshot.Revision, 0, &local, &missedStopScan{}); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func TestAFreeRootTakesAParkAndATodoBehindAnEventThatDispatchCannotReturn(t *testing.T) {
+	t.Parallel()
+	lost := func(h *historyRig, hint intake.IssueHint) {
+		h.served.mu.Lock()
+		defer h.served.mu.Unlock()
+		delete(h.served.events, gcEventKey{issue: xpRoot, id: hint.Event})
+	}
+	h := newHistoryRig(t, renameOfAFreeRoot)
+	h.served.omitLifecycle = false
+	lost(h, h.store(editRoot))
+	park := h.store(parkRoot)
+	h.list(false)
+	h.list(false)
+	if got := h.issue(); got.StoppedBy != xpRoot || got.StopSeq != park.Revision || h.slotted() {
+		t.Fatalf("a person parked the root at %d behind the lost event: stopped by %q at %d, slotted %t", park.Revision, got.StoppedBy, got.StopSeq, h.slotted())
+	}
+	lost(h, h.store(editRoot))
+	todo := h.store(todoRoot)
+	h.deliver(h.store(editRoot))
+	h.admit()
+	if got := h.issue(); got.StoppedBy != "" || got.ReadmittedSeq != todo.Revision || !h.slotted() {
+		t.Fatalf("a person's todo at %d behind the lost event: stopped by %q, readmitted at %d, slotted %t", todo.Revision, got.StoppedBy, got.ReadmittedSeq, h.slotted())
+	}
+}
 
 var linkUnderALiveTree = rootEdit{name: "a link under a live tree", field: "parent", after: liveParent}
 
@@ -49,13 +151,20 @@ func sameEndsWithALink(t *testing.T, order string, rest []rootEdit, part int) {
 				want.Ends == "runs" && want.Generation > 1 && want.Start != "starts" && want.Start != firstRun {
 				t.Errorf("with %s the root ends at\n%+v\nwant it %s with %d kept failures", renameOfAFreeRoot.name, want, ends, history.keptIn(order))
 			}
+			onLog := endOfHistoryOnTheLog(t, renameOfAFreeRoot, history, order)
+			if onLog.Ends != want.Ends || onLog.Slotted != want.Slotted || onLog.Kept != want.Kept || onLog.Failing != "" {
+				t.Errorf("read from its log, %s ends at\n%+v\nwant the same end as from its current state,\n%+v", renameOfAFreeRoot.name, onLog, want)
+			}
 			for _, edit := range edits {
 				got := endOfHistory(t, edit, history, order)
-				if history.unlistedWithoutALink && got.Cursor > want.Cursor || history.placeHeld && order == "by a listing after each step" && got.Cursor < want.Cursor {
-					got.DispatchStatus, got.Cursor = want.DispatchStatus, want.Cursor
+				if edit.after == "" && got == want {
+					continue
 				}
-				if got != want {
-					t.Errorf("with %s the root ends at\n%+v\nwant, as with %s,\n%+v", edit.name, got, renameOfAFreeRoot.name, want)
+				if history.unlistedWithoutALink && got.Cursor > onLog.Cursor || history.placeHeld && order == "by a listing after each step" && got.Cursor < onLog.Cursor {
+					got.DispatchStatus, got.Cursor = onLog.DispatchStatus, onLog.Cursor
+				}
+				if got != onLog {
+					t.Errorf("with %s the root ends at\n%+v\nwant, as with %s,\n%+v", edit.name, got, renameOfAFreeRoot.name, onLog)
 				}
 			}
 			sameEndWhereATaskBinds(t, boundEdits[(i+turn)%len(boundEdits)], history, order, want)

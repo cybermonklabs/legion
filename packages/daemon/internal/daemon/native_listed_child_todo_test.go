@@ -1615,7 +1615,7 @@ func TestALinkedRootReadmitsOnTheTodoAfterItsParentsStop(t *testing.T) {
 	}
 }
 
-func TestAPersonCanParkARootThatAListingReadmittedAcrossAHistoryGap(t *testing.T) {
+func TestAPersonCanParkARootThatALegacyListingReadmittedAcrossAHistoryGap(t *testing.T) {
 	t.Parallel()
 	move := func(seq int64, status, changed string) json.RawMessage {
 		return nativeStatusMove(writeChild, seq, listedProofPerson, status,

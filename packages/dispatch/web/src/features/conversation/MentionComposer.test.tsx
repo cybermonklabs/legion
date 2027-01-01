@@ -31,7 +31,9 @@ import {
   pressInputMethodKey,
 } from "../../__tests__/input-method-keys";
 import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
+import { lostThenRefused } from "../../__tests__/late-endings";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { answerRegistry, statesOf } from "../../__tests__/registry-states";
 import {
   architectureTree,
@@ -79,13 +81,16 @@ import { refPickerFakeClockTest, settleRefPickerSearch } from "../refs/ref-picke
 import { WHOLE_TEXT } from "../refs/task-comments";
 import {
   KEYED_SEND_ATTEMPT_MS,
+  leftOpenBy,
   SEND_DEADLINE_MS,
   SendExpiredError,
   SendStoppedError,
+  stoppedWriteNote,
 } from "../writes/keyed-write";
 import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
 import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
 import { ComposerAllowMultiple } from "./ComposerAllowMultiple";
+import { ComposerAskSettings } from "./ComposerAskSettings";
 import { prefillMentions, replyPrefill } from "./composer-draft";
 import type {
   ComposerOwner,
@@ -2009,6 +2014,36 @@ test.each([
     const box = screen.getByRole("checkbox", { name: "Allow multiple" });
     expect(box).toHaveAccessibleDescription(OFFER_REFUSAL);
     expect(view.container.querySelector("[title]")?.getAttribute("title") ?? null).toBe(title);
+  } finally {
+    view.unmount();
+  }
+});
+
+test.each([
+  ["a page with tooltips keeps the app's palette", Fragment, null],
+  ["a page without tooltips takes the page's", NoTooltips, "page"],
+])("the urgency chips of a question: %s", async (_name, Surface, palette) => {
+  const view = render(
+    <Surface>
+      <ComposerAskSettings
+        multiple={false}
+        onAddOption={() => {}}
+        onMultipleChange={() => {}}
+        onUrgencyChange={() => {}}
+        refusal={undefined}
+        sending={false}
+        urgency="blocking"
+      >
+        {null}
+      </ComposerAskSettings>
+    </Surface>
+  );
+  try {
+    const chips = within(screen.getByRole("group", { name: "Urgency" })).getAllByRole("button");
+    expect(chips.map((chip) => chip.textContent)).toEqual(["Low", "Medium", "High", "Blocking"]);
+    expect(chips.map((chip) => chip.getAttribute("data-palette"))).toEqual(
+      chips.map(() => palette)
+    );
   } finally {
     view.unmount();
   }
@@ -4448,6 +4483,37 @@ test.each([false, true])(
     }
   }
 );
+
+test("a send that lost its answer and was then refused before Dispatch read its key says that it may have arrived, also after its Retry is refused", async () => {
+  const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
+    lostThenRefused("/api/v1/agents/A/messages")
+  );
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const { view } = renderComposer({ owner: { kind: "session", sessionId: "A" } });
+  const doubt = stoppedWriteNote("your message", "delivered", {
+    method: "POST",
+    stopped: leftOpenBy(refusedBeforeKey(), "elsewhere"),
+  });
+  try {
+    await user.click(screen.getByLabelText("Comment"));
+    await user.keyboard("{Control>}a{/Control}");
+    await user.paste("Status please");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await tick(2_000);
+    expect(screen.getByText(doubt)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await tick(1_000);
+    expect(new Set(sentKeys(createAgentMessage)).size).toBe(2);
+    expect(createAgentMessage).toHaveBeenCalledTimes(3);
+    expect(screen.getByText(doubt)).toBeInTheDocument();
+  } finally {
+    realClock();
+    view.unmount();
+    createAgentMessage.mockRestore();
+  }
+});
 
 test("a stopped send the reader comes back to a day later says its key has run out", async () => {
   const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -18,10 +19,14 @@ import (
 type readFailingOnce struct {
 	*historyBoard
 	reads, fails atomic.Int64
+	failure      error
 }
 
 func (b *readFailingOnce) unanswered(key string) error {
 	if key == xpRoot && b.reads.Add(1) == b.fails.Load() {
+		if b.failure != nil {
+			return b.failure
+		}
 		return &dispatch.TransientError{Err: errors.New("Dispatch does not answer this read")}
 	}
 	return nil
@@ -256,6 +261,149 @@ func TestALogThatCannotBeUsedHoldsAReadmittedRootsStartOnlyAfterAVerifiedClose(t
 	}
 }
 
+type rangeUnansweredOnce struct {
+	*historyBoard
+	after int64
+	asked atomic.Int64
+}
+
+func (b *rangeUnansweredOnce) EventsPage(ctx context.Context, key string, after int64) (dispatch.EventPage, error) {
+	if key == xpRoot && after == b.after && b.asked.Add(1) == 1 {
+		return dispatch.EventPage{}, &dispatch.TransientError{Err: errors.New("Dispatch does not answer this read")}
+	}
+	return b.historyBoard.EventsPage(ctx, key, after)
+}
+
+func (h *historyRig) parentInRecord() string {
+	h.t.Helper()
+	got := h.issue()
+	return intake.ParentKey(got.Parent)
+}
+
+func TestAnEditOfARootsParentBehindALostEventIsTakenByTheNextListing(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		edit   rootEdit
+		behind []rootStep
+	}{
+		{name: "a link", edit: linkUnderALiveTree, behind: []rootStep{editRoot}},
+		{name: "an unlink", edit: unlink, behind: []rootStep{editRoot}},
+		{name: "a move", edit: linkEdits[3], behind: []rootStep{editRoot}},
+		{name: "a link, then a stop by the new parent", edit: linkUnderALiveTree, behind: []rootStep{editRoot, stopFromAbove}},
+		{name: "a stop by the old parent, then an unlink", edit: unlink, behind: []rootStep{stopFromAbove, editRoot}},
+	} {
+		for _, first := range []string{"a listing", "the stop"} {
+			stop := slices.Index(tc.behind, stopFromAbove)
+			if first == "the stop" && stop < 0 {
+				continue
+			}
+			t.Run(tc.name+", "+first+" read first", func(t *testing.T) {
+				t.Parallel()
+				h := newHistoryRig(t, tc.edit)
+				h.deliver(h.store(parkRoot))
+				h.admit()
+				todo := h.store(todoRoot)
+				lost := h.store(rootStep{})
+				behind := h.storeAll(tc.behind)
+				board := gapLogBoard{h.served, lost.Revision}
+				h.w.dispatch, h.queue.client = board, board
+				h.deliver(todo)
+				h.admit()
+				if len(h.failing) > 0 {
+					t.Fatalf("the person's todo is tried again over a log that lacks a later event: %v", h.failing)
+				}
+				if got := h.issue(); got.StoppedBy != "" || got.ReadmittedSeq != todo.Revision || h.parentInRecord() != tc.edit.before {
+					t.Fatalf("before the next listing the root has parent %q and is %+v, want it readmitted with parent %q", h.parentInRecord(), got, tc.edit.before)
+				}
+				if first == "the stop" {
+					h.deliver(behind[stop])
+				}
+				h.list(false)
+				h.admit()
+				if got := h.parentInRecord(); got != tc.edit.after {
+					t.Errorf("after the next listing the record has parent %q, want %q", got, tc.edit.after)
+				}
+				want := "runs"
+				if stop >= 0 {
+					want = "stopped"
+					if first == "a listing" {
+						t.Logf("by the listing alone: %+v", h.issue())
+						h.deliver(behind[stop])
+						h.admit()
+					}
+				}
+				if got := h.end(); got.Ends != want || got.Failing != "" || want == "stopped" && got.StoppedBy != liveParent {
+					t.Errorf("the root ends at\n%+v\nwant it %s", got, want)
+				}
+			})
+		}
+	}
+}
+
+func TestTheDaemonsOlderTodoLeavesARootThatIsStoppedAgain(t *testing.T) {
+	t.Parallel()
+	for _, edit := range []rootEdit{renameOfAFreeRoot, linkEdits[4]} {
+		for _, tc := range []struct {
+			name string
+			stop rootStep
+			by   string
+		}{
+			{name: "a park", stop: parkRoot, by: xpRoot},
+			{name: "a stop from above", stop: stopFromAbove, by: liveParent},
+		} {
+			t.Run(edit.name+", "+tc.name, func(t *testing.T) {
+				t.Parallel()
+				h := newHistoryRig(t, edit)
+				h.deliver(h.store(parkRoot))
+				h.admit()
+				older := h.store(askedTodo)
+				h.deliver(h.store(todoRoot))
+				h.admit()
+				if got := h.issue(); got.StoppedBy != "" || got.ReadmittedSeq <= older.Revision {
+					t.Fatalf("premise: the person's todo did not readmit the root: %+v", got)
+				}
+				h.deliver(h.store(tc.stop))
+				h.admit()
+				stopped := h.issue()
+				if stopped.StoppedBy != tc.by {
+					t.Fatalf("premise: the root is stopped by %q, want %q", stopped.StoppedBy, tc.by)
+				}
+				if tc.by == liveParent {
+					h.w.dispatch = unreadableLogBoard{h.served}
+					h.deliver(older)
+					if len(h.failing) == 0 {
+						t.Error("the daemon's older todo of a stopped root did not read the root's log")
+					}
+					h.w.dispatch = h.served
+				}
+				h.deliver(older)
+				h.admit()
+				if got := h.issue(); got.StoppedBy != tc.by || got.StopSeq != stopped.StopSeq || got.Generation != stopped.Generation || h.slotted() || len(h.failing) > 0 {
+					t.Errorf("after the daemon's older todo the root is %+v and fails %v, want it as the later stop left it, %+v", got, h.failing, stopped)
+				}
+			})
+		}
+	}
+}
+
+func TestAnEditOfARootsParentIsReadAgainWhereDispatchDidNotAnswer(t *testing.T) {
+	t.Parallel()
+	h := newHistoryRig(t, linkUnderALiveTree)
+	h.deliver(h.store(parkRoot))
+	h.admit()
+	todo := h.store(todoRoot)
+	h.store(editRoot)
+	board := &rangeUnansweredOnce{historyBoard: h.served, after: todo.Revision}
+	h.w.dispatch, h.queue.client = board, board
+	h.deliver(todo)
+	h.admit()
+	if got := h.parentInRecord(); got != liveParent || len(h.failing) > 0 || board.asked.Load() < 2 {
+		t.Fatalf("after %d reads behind the todo, the first not answered, the record has parent %q and fails %v, want %q from the event alone",
+			board.asked.Load(), got, h.failing, liveParent)
+	}
+}
+
 func TestACloseAndALaterTodoThatListingsShowAreTakenWhereTheLogCannotBeUsed(t *testing.T) {
 	t.Parallel()
 	for _, history := range []rootHistory{
@@ -301,5 +449,39 @@ func TestACloseAndALaterTodoThatListingsShowAreTakenWhereTheLogCannotBeUsed(t *t
 				})
 			}
 		}
+	}
+}
+
+func TestAClosedRootKeepsTheReadErrorClassificationAfterFindingItsVerifiedClose(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		failure error
+		refused bool
+	}{
+		{name: "refused", failure: errors.New("the log cannot be read"), refused: true},
+		{name: "unanswered", failure: &dispatch.TransientError{Err: errors.New("Dispatch did not answer")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHistoryRig(t, renameOfAFreeRoot)
+			h.store(editRoot)
+			h.store(provenClose)
+			h.store(unlabelled)
+			snapshot, err := h.served.WorkflowSnapshot(t.Context(), xpRoot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			board := &readFailingOnce{historyBoard: h.served, failure: tc.failure}
+			board.fails.Store(2)
+			h.w.dispatch = board
+			_, err = h.queue.recoverVerifiedCloseBeforeTaskStop(t.Context(), snapshot, snapshot.Revision)
+			if got := board.reads.Load(); got != 2 || !errors.Is(err, tc.failure) {
+				t.Fatalf("want the read after finding the verified close to fail, got %d reads and error %v", got, err)
+			}
+			if got := errors.Is(err, intake.ErrTaskLogUnusable); got != tc.refused {
+				t.Fatalf("listing fallback sees unusable history %t, want %t: %v", got, tc.refused, err)
+			}
+		})
 	}
 }
