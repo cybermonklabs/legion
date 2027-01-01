@@ -872,3 +872,254 @@ func TestAChildsTodoWaitsForNoReopenedRootTheDaemonDoesNotReadmit(t *testing.T) 
 		})
 	}
 }
+
+type reopenedAncestorCase struct {
+	group, row, root, order, depth string
+	labelled                       bool
+}
+
+func (c reopenedAncestorCase) name() string {
+	label := "unlabelled"
+	if c.labelled {
+		label = "labelled"
+	}
+	return strings.Join([]string{c.group, c.row + "_" + label, c.root, c.order, c.depth}, "/")
+}
+
+func reopenedAncestorCases() []reopenedAncestorCase {
+	var cases []reopenedAncestorCase
+	for _, row := range []string{"mem", "none", "self", "moved"} {
+		for _, labelled := range []bool{true, false} {
+			for _, order := range []string{"RF-E", "RF-L", "CF-E", "CF-L", "ONE"} {
+				cases = append(cases, reopenedAncestorCase{"M1", row, "R1", order, "2L", labelled})
+			}
+		}
+	}
+	return cases
+}
+
+type reopenedAncestorIssue struct {
+	Exists, HandedOver, Slotted     bool
+	Tree, Parent, Status, StoppedBy string
+	DispatchStatus                  string
+	Phase                           phase.Phase
+	Generation                      uint64
+	LastSeq, ReopenSeq, StopSeq     int64
+}
+
+type reopenedAncestorOutcome struct {
+	Root, Child reopenedAncestorIssue
+}
+
+func TestAReopenedAncestorDecidesItsChildInEveryOrder(t *testing.T) {
+	t.Parallel()
+	cases := reopenedAncestorCases()
+	t.Logf("ENUMERATED %d", len(cases))
+	for _, tc := range cases {
+		t.Run(tc.name(), func(t *testing.T) {
+			t.Parallel()
+			if tc.row == "self" && !tc.labelled {
+				t.Skip("a stored independent root needs a prior label; this fixture does not also model the stop from removing it")
+			}
+			outcome := runReopenedAncestorCase(t, tc)
+			if tc.order == "RF-E" {
+				return
+			}
+			tc.order = "RF-E"
+			var twin reopenedAncestorOutcome
+			if t.Run("root-first", func(t *testing.T) { twin = runReopenedAncestorCase(t, tc) }) && outcome != twin {
+				t.Errorf("TWIN: child decision = %+v, root-first = %+v", outcome, twin)
+			}
+		})
+	}
+}
+
+func runReopenedAncestorCase(t *testing.T, tc reopenedAncestorCase) reopenedAncestorOutcome {
+	t.Helper()
+	const project = "CAPTURE"
+	const oldRoot = "CAPTURE-869"
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	person := map[string]any{"kind": "user", "id": "a-person"}
+	seq := int64(3)
+	if tc.row == "moved" {
+		seq++
+	}
+	todo := reopenEvent(1000+seq, writeChild, seq, "issue.updated", person,
+		reopenIssuePayload(writeChild, "todo", writeRoot, tc.labelled, seq))
+	w, board, logs := newWriteBoard(t, "todo", seq, nil, nil)
+	closedRoot := *readIssue(t, w.pool, writeRoot)
+	closedRoot.Status, closedRoot.DispatchStatus, closedRoot.Phase = record.DoneStatus, record.DoneStatus, phase.Done
+	closedRoot.LastDispatchSeq, closedRoot.LingerUntil = 2, new(time.Now().Add(time.Hour))
+	putOutboxIssue(t, w.pool, w.records, closedRoot)
+	seedCatchUp(t, w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		return records.ReleaseSlot(ctx, tx, writeRoot)
+	})
+	if tc.row != "none" {
+		child := closedWriteChild()
+		child.Generation, child.LastDispatchSeq, child.DispatchStatus, child.HandedOver = 1, 2, record.DoneStatus, tc.labelled
+		switch tc.row {
+		case "self":
+			child.Tree = writeChild
+		case "moved":
+			old := closedRoot
+			old.Key, old.Tree, old.Title = oldRoot, oldRoot, oldRoot
+			putOutboxIssue(t, w.pool, w.records, old)
+			child.Tree, child.Parent = oldRoot, new(oldRoot)
+		}
+		putOutboxIssue(t, w.pool, w.records, child)
+	}
+	board.logs[writeChild] = []json.RawMessage{todo}
+	if tc.row == "moved" {
+		move := reopenIssuePayload(writeChild, record.DoneStatus, writeRoot, tc.labelled, 3)
+		move["changed"] = []string{"parent"}
+		board.logs[writeChild] = append([]json.RawMessage{reopenEvent(1003, writeChild, 3, "issue.updated", person, move)}, board.logs[writeChild]...)
+	}
+	board.logs[writeRoot] = []json.RawMessage{
+		reopenEvent(1013, writeRoot, 3, "child.status", person,
+			map[string]any{"child_key": writeChild, "from": record.DoneStatus, "to": "todo"}),
+		reopenEvent(1014, writeRoot, 4, "issue.updated", parentStatusRuleActor,
+			reopenIssuePayload(writeRoot, "in_progress", "", true, 4)),
+		reopenEvent(1015, writeRoot, 5, "comment.created", parentStatusRuleActor, map[string]any{"body": "The child reopened."}),
+	}
+	root, child := shownUnder(writeRoot, "in_progress", "", true), shownUnder(writeChild, "todo", writeRoot, tc.labelled)
+	root.LastSeq, child.LastSeq = 5, seq
+	root.Project, child.Project = project, project
+	root.Labels = []string{dispatch.LegionLabel}
+	if tc.labelled {
+		child.Labels = []string{dispatch.LegionLabel}
+	}
+	board.issues = map[string]dispatch.Issue{writeRoot: root, writeChild: child}
+	ancestorRequested, releaseAncestor := make(chan string), make(chan struct{})
+	w.dispatch = heldReopenListing{heldChildLog{board}, ancestorRequested, releaseAncestor}
+	snapshots := func(_ context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+		row, ok := board.issues[key]
+		if !ok {
+			return dispatch.WorkflowSnapshot{}, fmt.Errorf("Dispatch fixture has no workflow for %s", key)
+		}
+		view := dispatch.WorkflowSnapshot{Issue: key, Project: project, Status: row.Status, Open: true, Revision: row.LastSeq,
+			Labeled: row.HandedOver, Admission: dispatch.WorkflowAdmission{Eligible: true}}
+		if row.Parent != nil {
+			view.Parent = &dispatch.WorkflowTaskReference{Issue: *row.Parent, TaskKey: "default/child"}
+		}
+		return view, nil
+	}
+	w.admission.UseTaskAdmission(snapshots, func(string) {})
+	snapshot, err := snapshots(ctx, writeChild)
+	if err != nil {
+		t.Fatalf("SETUP: %v", err)
+	}
+	q, err := newTaskIssueQueue(w, &heldChildSnapshots{snapshot: snapshot}, func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
+	if err != nil {
+		t.Fatalf("SETUP: create queue: %v", err)
+	}
+	q.life, q.lifecycleHandlers = t.Context(), admit.Handlers(w.records, project, w.engine, w.admission)
+	w.bootStore, w.taskIssues, w.life = openOutboxStore(t, w.pool), q, t.Context()
+	list := func(callCtx context.Context, keys ...string) {
+		t.Helper()
+		if left := w.reconcileIssues(callCtx, issueReconcileOnGiveUp, keys); left.all || len(left.issues) != 0 {
+			t.Fatalf("SETUP: keyed listing %v left work to retry: %+v\n%s", keys, left, logs.String())
+		}
+	}
+	pass := func(id string) {
+		t.Helper()
+		if _, err := w.applyOwedAdmissionPass(ctx, id, intake.OwedPass{Since: time.Now()}); err != nil {
+			t.Fatalf("END: admission pass %s did not settle: %v\n%s", id, err, logs.String())
+		}
+	}
+	if holders := slotHolders(t, w.pool); len(holders) != 0 {
+		t.Fatalf("SETUP: want two available slots before the deciding transactions, holders = %v", holders)
+	}
+	var ancestorDone chan issueReconcileOwed
+	if tc.order == "CF-L" {
+		ancestorDone = make(chan issueReconcileOwed, 1)
+		go func() {
+			own := context.WithValue(ctx, ownReopenListing{}, writeRoot)
+			ancestorDone <- w.reconcileIssues(own, issueReconcileOnGiveUp, []string{writeRoot})
+		}()
+		select {
+		case <-ancestorRequested:
+		case <-ctx.Done():
+			t.Fatal("SETUP: root listing did not reach its held read")
+		}
+	}
+	if strings.HasPrefix(tc.order, "RF-") {
+		list(ctx, writeRoot)
+		pass("matrix-root-first")
+	}
+	switch tc.order {
+	case "RF-E", "CF-E":
+		hint := nativeLifecycleHint(writeChild, seq)
+		if _, err := q.applyLifecycle(ctx, snapshot, hint, board.IssueEvent); err != nil {
+			t.Fatalf("END: child event did not settle: %v\n%s", err, logs.String())
+		}
+		id := intake.DispatchEventID(hint.Event)
+		if spent, err := intake.Applied(ctx, w.pool, "dispatch", []string{id}); err != nil || !spent[id] {
+			t.Fatalf("SETUP: child event %s did not apply: %v\n%s", id, err, logs.String())
+		}
+	case "RF-L", "CF-L":
+		list(ctx, writeChild)
+	case "ONE":
+		list(ctx, writeChild, writeRoot)
+	}
+	pass("matrix-child")
+	q.mu.Lock()
+	deferred := q.retryAdmissions[writeChild] || q.retryReads[writeChild] > 0
+	q.mu.Unlock()
+	if deferred {
+		t.Fatalf("END: the child's decision was deferred\n%s", logs.String())
+	}
+	read := func() reopenedAncestorOutcome {
+		t.Helper()
+		holders := slotHolders(t, w.pool)
+		readRow := func(key string) reopenedAncestorIssue {
+			row := readIssue(t, w.pool, key)
+			if row == nil {
+				return reopenedAncestorIssue{}
+			}
+			return reopenedAncestorIssue{Exists: true, HandedOver: row.HandedOver, Slotted: slices.Contains(holders, key),
+				Tree: row.Tree, Parent: intake.ParentKey(row.Parent), Status: row.Status, DispatchStatus: row.DispatchStatus,
+				StoppedBy: row.StoppedBy, Phase: row.Phase, Generation: row.Generation, LastSeq: row.LastDispatchSeq,
+				ReopenSeq: row.ReadmittedSeq, StopSeq: row.StopSeq}
+		}
+		return reopenedAncestorOutcome{Root: readRow(writeRoot), Child: readRow(writeChild)}
+	}
+	checkpoint := read()
+	outcome := checkpoint
+	t.Cleanup(func() {
+		bytes, err := json.Marshal(map[string]any{"cell": t.Name(), "order": tc.order, "checkpoint": checkpoint, "end": outcome})
+		if err != nil {
+			t.Errorf("SETUP: encode receipt: %v", err)
+			return
+		}
+		t.Logf("RECEIPT %s", bytes)
+	})
+	if c := checkpoint.Child; c.Tree == writeChild && (c.Slotted || c.Status == "in_progress") {
+		t.Errorf("WINDOW: child started as a separate tree: %+v\n%s", c, logs.String())
+	}
+	if r := checkpoint.Root; r.Generation != 2 || r.ReopenSeq != 4 || r.Status != "in_progress" || !r.Slotted {
+		t.Errorf("END: want a root readmitted once at rule sequence 4 at the child's decision, got %+v\n%s", r, logs.String())
+	}
+	if ancestorDone != nil {
+		select {
+		case <-ancestorDone:
+			t.Fatal("SETUP: the root's own listing returned before its held read was released")
+		default:
+		}
+		close(releaseAncestor)
+		select {
+		case left := <-ancestorDone:
+			if left.all || len(left.issues) != 0 {
+				t.Fatalf("END: releasing the root left work to read: %+v\n%s", left, logs.String())
+			}
+		case <-ctx.Done():
+			t.Fatal("END: the root's own listing did not finish after release")
+		}
+		pass("matrix-released")
+		outcome = read()
+	}
+	if c := outcome.Child; !c.Exists || c.Tree != writeRoot || c.Parent != writeRoot || c.LastSeq < seq || c.Slotted {
+		t.Errorf("END: want the child in its current parent's gated tree without a slot, got %+v\n%s", c, logs.String())
+	}
+	return outcome
+}
