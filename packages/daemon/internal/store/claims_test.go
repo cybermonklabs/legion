@@ -1931,7 +1931,7 @@ func TestAnActivityReportOfAnEarlierProcessIsNoReportToAnyReader(t *testing.T) {
 	openRunningTree(t, st)
 	token := claim.Token("legion-legion-legion-208-implementer")
 	worker := supervise.Claim{Token: token, Project: "legion", Tree: rootIssue, Issue: rootIssue,
-		Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 4, ServingGeneration: 1,
+		Role: claim.RoleImplementer, Generation: 4, ServingGeneration: 1,
 		State: supervise.StateReady, Session: "ses_implementer", SessionFile: "/sessions/implementer.jsonl"}
 	if _, err := st.PutClaim(ctx, worker); err != nil {
 		t.Fatalf("record the worker's claim: %v", err)

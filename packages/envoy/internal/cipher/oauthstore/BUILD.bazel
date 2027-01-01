@@ -7,6 +7,7 @@ go_library(
         "approve_grants.go",
         "client.go",
         "delegation.go",
+        "ended_rights.go",
         "exchange.go",
         "issuer_keys.go",
         "losses.go",

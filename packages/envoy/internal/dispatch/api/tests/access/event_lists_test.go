@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -33,7 +34,7 @@ type plantedEvent struct {
 	direct                         bool
 	id                             int64
 	seq                            int
-	forNobody                      bool
+	forNobody, closed              bool
 }
 
 func plantEvents(t *testing.T, f *testserver.SightFixture, events []plantedEvent) {
@@ -56,6 +57,12 @@ func plantEvents(t *testing.T, f *testserver.SightFixture, events []plantedEvent
 		}
 	}
 	testserver.SettleServed(t, f.Rig.Served)
+}
+
+func seedStepRun(t *testing.T, database *store.Store, id, issue, madeBy string) {
+	t.Helper()
+	apitest.SeedExec(t, database, "the run "+id+" of "+issue, `insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+		values ('step', $1, 'step', 'project', 'live', jsonb_build_object('issue', $2::text), now(), $3::text::jsonb, 0)`, id, issue, madeBy)
 }
 
 func plantDocumentQuestion(t *testing.T, f *testserver.SightFixture, document string) string {
@@ -113,7 +120,9 @@ type eventReader struct {
 	request func(path string) *http.Request
 }
 
-func (reader eventReader) gets(event plantedEvent) bool { return !event.direct || !reader.ownOnly }
+func (reader eventReader) gets(event plantedEvent, sees bool) bool {
+	return (!event.direct || !reader.ownOnly) && (!event.closed || sees)
+}
 
 func personReader(t *testing.T, login string) eventReader {
 	return eventReader{name: login, marks: login, request: func(path string) *http.Request {
@@ -494,6 +503,9 @@ func namingEventsOf(t *testing.T, f *testserver.SightFixture) []namingEvent {
 	named := func(session string) map[string]any {
 		return map[string]any{"role": "tester", "session": session, "recorded_at": "2026-12-01T00:00:00Z"}
 	}
+	seenRun, hiddenRun := uuid.NewString(), uuid.NewString()
+	seedStepRun(t, f.Rig.Database, seenRun, f.Seen.Issue, `{"kind":"user","id":"alice"}`)
+	seedStepRun(t, f.Rig.Database, hiddenRun, f.Seen.Issue, `{"kind":"session","id":"legion-daemon:`+f.Hidden.Key+`"}`)
 	const words = "The words of the message that is answered"
 	hiddenMessage := plantMessage(t, f, "person:alice", "session:"+f.HiddenSession)
 	answer := func(name, kind, message string, hidden, kept []string, instead string) namingEvent {
@@ -521,8 +533,10 @@ func namingEventsOf(t *testing.T, f *testserver.SightFixture) []namingEvent {
 		{plantedEvent{name: "the holders of the roles", kind: "issue.role_holders_changed",
 			payload: map[string]any{"key": f.Seen.Issue, "holders": []any{named(f.HiddenSession), named(seen)}, "previous_holders": []any{named(f.HiddenSession)}}},
 			[]string{f.HiddenSession}, []string{`"holders":[{`, `"previous_holders":[{`, seen}, ""},
-		{plantedEvent{name: "the session that worked a step", kind: model.StepRecordedEventType, payload: map[string]any{"issue": f.Seen.Issue, "session": f.HiddenSession}},
+		{plantedEvent{name: "the session that worked a step", kind: model.StepRecordedEventType, payload: map[string]any{"id": seenRun, "issue": f.Seen.Issue, "session": f.HiddenSession}},
 			[]string{f.HiddenSession}, []string{`"session":`}, ""},
+		{plantedEvent{name: "a step that the hidden project recorded", kind: model.StepRecordedEventType, closed: true,
+			payload: map[string]any{"id": hiddenRun, "issue": f.Seen.Issue}}, nil, []string{hiddenRun}, ""},
 		{plantedEvent{name: "a message that a hidden agent refused", kind: "message.delivery",
 			payload: map[string]any{"message_id": uuid.NewString(), "target": "session:" + f.HiddenSession, "session_id": f.HiddenSession, "envelope_id": envelope, "title": title,
 				"state": "failed", "error": refused}},
@@ -563,7 +577,7 @@ func namingEventsOf(t *testing.T, f *testserver.SightFixture) []namingEvent {
 	}
 	for index := range rows {
 		row := &rows[index]
-		if row.document == "" && !row.direct {
+		if row.document == "" && !row.direct && !row.closed {
 			row.issue = f.Seen.Issue
 		}
 		if row.payload == nil {
@@ -600,8 +614,9 @@ func plantNamingEvents(t *testing.T, f *testserver.SightFixture) (rows []namingE
 // authors, whatever project they are of. An answer in a conversation with a visible agent repeats the message that it answers to who
 // may read that message alone; an agent whose token lacks its person's scope gets no such answer, since the visible agent acts for
 // another person. A delivery to a role that names no session does not say whose title it holds, so while a project is private nobody
-// gets that title. Controls: the member on the list and an agent of theirs with either token on the project get each other event
-// whole, and everyone gets each of them whole once the project is public.
+// gets that title. The event of a step that a writer of the hidden project recorded is in none of their lists. Controls: the member on
+// the list and an agent of theirs with either token on the project get each other event whole, and everyone gets each of them whole
+// once the project is public.
 func TestEventListsNameNothingOfAHiddenProject(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewSightFixture(t)
@@ -627,7 +642,7 @@ func TestEventListsNameNothingOfAHiddenProject(t *testing.T) {
 			for _, event := range planted {
 				sees := public || sees && !event.forNobody
 				row, held := got[event.id]
-				if want := lists(event.plantedEvent) && reader.gets(event.plantedEvent); held != want {
+				if want := lists(event.plantedEvent) && reader.gets(event.plantedEvent, sees); held != want {
 					t.Errorf("%s as %s lists %s: %t, want %t", path, reader.name, event.name, held, want)
 				}
 				if !held {

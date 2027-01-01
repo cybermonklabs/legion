@@ -719,16 +719,6 @@ func TestAProcessTakesAgainOnlyADocumentThatNobodyTookSince(t *testing.T) {
 	}
 }
 
-type doneAsked struct {
-	context.Context
-	asked func()
-}
-
-func (c doneAsked) Done() <-chan struct{} {
-	c.asked()
-	return c.Context.Done()
-}
-
 func TestAProcessTakesAgainOnceItsGiveUpHasEnded(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -749,7 +739,7 @@ func TestAProcessTakesAgainOnceItsGiveUpHasEnded(t *testing.T) {
 			take(t, owners, database, room)
 			claim := judge(t, owners, database, room)
 			waits, reads, again := make(chan struct{}), make(chan struct{}), make(chan error, 1)
-			waiting, reading := sync.OnceFunc(func() { close(waits) }), sync.OnceFunc(func() { close(reads) })
+			reading := sync.OnceFunc(func() { close(reads) })
 			releaseCtx, cancel := context.WithCancel(ctx)
 			defer cancel()
 			if c.cancelled {
@@ -757,7 +747,7 @@ func TestAProcessTakesAgainOnceItsGiveUpHasEnded(t *testing.T) {
 			}
 			releasing := interrupted{database.Pool, func() {
 				go func() {
-					_, err := owners.TakeAgain(doneAsked{ctx, waiting}, interrupted{database.Pool, reading}, claim)
+					_, err := owners.TakeAgain(testwait.WaitedOn(ctx, func() { close(waits) }), interrupted{database.Pool, reading}, claim)
 					again <- err
 				}()
 				select {

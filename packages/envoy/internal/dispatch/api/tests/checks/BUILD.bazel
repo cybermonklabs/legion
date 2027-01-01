@@ -81,6 +81,8 @@ go_test(
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/duty/dutytest",
         "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/github",
+        "//packages/envoy/internal/dispatch/github/githubtest",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
         "//packages/envoy/internal/dispatch/githuboauth",
@@ -130,7 +132,4 @@ go_test(
     ],
 )
 
-test_parts(
-    capped_parts = ["no_database_test"],
-    long_parts = ["no_database_test"],
-)
+test_parts()

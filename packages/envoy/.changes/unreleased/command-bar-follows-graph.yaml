@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  A command-bar answer and its parts are read from the graph alone, and PostgreSQL now keeps the
+  columns that repeat who asked, when, in which project and in which conversation. It fills them
+  from the graph when `going_requests` or `going_runs` gets a row, and it refuses a transaction that
+  leaves such a row different from the graph or without a node there. The refusal's text starts with
+  `going_requests_follow_graph` or `going_runs_follow_graph` and names the row. A server of the
+  release before runs beside this one and after a return to it: the other columns and
+  `going_events` are still written.
+  The migration `20261230193000_command_bar_follows_graph` puts this in place. The next one,
+  `20261230193001_command_bar_compared`, compares every stored row with the graph while the servers
+  go on writing. It stops at a row that differs, lists each one, and changes none.
+time: 2026-12-30T19:52:00Z
+custom:
+    Issue: INFRA-10253

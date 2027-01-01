@@ -2,7 +2,6 @@ package embedqueue
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -13,9 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -628,9 +627,8 @@ func testEveryWriteKeepsTheCounts(t *testing.T, dropped, running bool) {
 	requireHeadAge(t, database, written, foreignIdentity, func(r model.SearchCoverage) model.SearchCoverageCounts { return r.Kinds.DocumentBlock })
 	requireHeadAnswer(t, database, "after the new window store")
 	_, err := q.Exec(ctx, `truncate embedding_queue`)
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != "55000" {
-		t.Fatalf("truncate embedding_queue returned %v, want SQLSTATE 55000", err)
+	if !store.ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) {
+		t.Fatalf("truncate embedding_queue returned %v, want SQLSTATE %s", err, pgerrcode.ObjectNotInPrerequisiteState)
 	}
 	requireHeadAnswer(t, database, "after the refused queue truncate")
 	if running {
@@ -648,7 +646,7 @@ func TestTheNextRecountFollowsEveryRowWrittenWithTriggersOff(t *testing.T) {
 		t.Run(configured.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
-			database := storetest.Open(t)
+			database := openBeforeUpkeepSwitch(t)
 			q := database.Pool
 			states := seedEveryCoverageState(t, database)
 			const project = "OFFT"
@@ -1060,7 +1058,7 @@ func TestTheCountsLoopRecountsAtLeastEveryElevenMinutes(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			database := storetest.Open(t)
+			database := openBeforeUpkeepSwitch(t)
 			const titled = "ORCL-1"
 			seedIssue(t, database, "ORCL", titled, "A title written again with its trigger off")
 			embedRowAs(t, database.Pool, "issue", titled, configuredIdentity)

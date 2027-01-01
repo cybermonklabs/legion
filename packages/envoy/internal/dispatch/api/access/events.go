@@ -29,8 +29,16 @@ func workflowRecordVisibilitySQL(parameter string) string {
 	return `with record_visibility as materialized (select ` + access.ResolveArgumentSQL(parameter) + ` as arg) `
 }
 
-var workflowRecordVisibleSQL = `(` + `e.type not in ` + workflowRecordTypesSQL + ` or ` +
-	access.IssueProjectClause(`coalesce(e.issue_key, e.payload->>'issue')`, `(select arg from record_visibility)`) + `)`
+var workflowRecordVisibleSQL = `(e.type not in ` + workflowRecordTypesSQL + ` or ` +
+	access.IssueProjectClause(`coalesce(e.issue_key, e.payload->>'issue')`, liveEventReaderSQL) + ` and ` + stepWriterVisibleSQL + `)`
+
+var stepWriterVisibleSQL = `(e.type <> '` + model.StepRecordedEventType + `' or ` + access.SeesEveryRowClause(liveEventReaderSQL) + `
+	or ` + access.WorkflowWriterClause(`e.actor`, liveEventReaderSQL) + ` and exists (
+		select from public.workflow_nodes run where run.kind = 'step' and run.id = e.payload->>'id'
+			and ` + access.WorkflowWriterClause(`run.made_by`, liveEventReaderSQL) + `
+		offset 0))`
+
+const notControllerFeedSQL = `e.type <> '` + model.ControllerFeedEventType + `'`
 
 var eventLogSightSQL = `(e.type in ` + workflowRecordTypesSQL + ` or ` +
 	core.EventLogSightSQL(`(select arg from record_visibility)`, directConversationEventSQL) + `)`
@@ -54,7 +62,7 @@ func (s *Server) listEventLog(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	through, err := s.SinceHorizon(asof.WithoutCut(r.Context()), core.ReferencesSinceWait)
+	through, _, err := s.SinceHorizon(asof.WithoutCut(r.Context()), core.ReferencesSinceWait)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -82,21 +90,16 @@ func (s *Server) listEventLog(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, events)
 }
 
-// eventLogRecordVisibility is what a read of the event log (GET /api/v1/events/log, GET
-// /api/v2/events) adds to its statement for caller: prefix before the statement, with the query
-// record_visibility that core.EventLogSelect reads, and condition after its where. A workflow
-// record follows the project of its issue (workflowRecordVisibleSQL), and an event of a direct
-// conversation the person rule of the conversation's read (directConversationEventVisibleSQL). A
-// caller neither judges adds no condition.
 func eventLogRecordVisibility(ctx context.Context, caller model.Actor, arguments []any) (prefix, condition string, args []any, err error) {
-	prefix, args = core.NoRecordVisibility, arguments
+	prefix, condition, args = core.NoRecordVisibility, ` and `+notControllerFeedSQL, arguments
 	if viewer, held := core.ViewerFrom(ctx); caller.Credential != nil || held && !viewer.All {
 		credential, err := access.CredentialArgument(caller)
 		if err != nil {
 			return "", "", nil, err
 		}
 		args = append(args, credential)
-		prefix, condition = workflowRecordVisibilitySQL("$"+strconv.Itoa(len(args))), ` and `+workflowRecordVisibleSQL
+		prefix = workflowRecordVisibilitySQL("$" + strconv.Itoa(len(args)))
+		condition += ` and ` + workflowRecordVisibleSQL
 		if core.ViewerHidesRows(ctx) {
 			sight := eventLogSightSQL
 			if access.AtOwnSignIn(caller) {
@@ -124,10 +127,12 @@ const directConversationEventSQL = `(e.issue_key is null and (e.type like 'messa
 // reader to (directConversationEventVisibleSQL).
 const directConversationEventsText = "A credential that names a person and lacks the person scope - a personal token " +
 	"without it, or a secrets-broker token that names a person and holds no person scope - reads no event of a " +
-	"direct conversation (a message event on no issue) with a session a secrets-broker token proved last for another " +
+	"direct conversation (a message event on no issue) with a session that now acts for another " +
 	"person, as it may not read the conversation itself (GET /api/v1/messages/{id}), unless its own session took part " +
 	"in it: the conversation is with that session, that session wrote the event, or a delivery of the message reached " +
 	"it. A credential with the person scope, the shared token and a service-account token read every such event."
+
+const controllerFeedEventsText = " The log leaves out every controller.feed event, for every caller: Dispatch sends those only to the controller role of their project."
 
 // directConversationSessionSQL is the session a direct conversation's event names as the one the
 // conversation is with: a comment event's direct_session_id, and of a message event its root's

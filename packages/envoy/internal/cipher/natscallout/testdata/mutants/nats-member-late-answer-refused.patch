@@ -8,7 +8,7 @@
 @@ -35,7 +35,7 @@
  	asking, cancel := deps.clock().WithTimeout(whole, min(memberLimit, left-keptKindNeeded))
  	defer cancel()
- 	found, err := deps.Member(projectaccess.KeptKindWithin(asking, whole), valid.answer.Person)
+ 	found, err := deps.Member(projectaccess.EndedWithToken(projectaccess.KeptKindWithin(asking, whole)), valid.answer.Person)
 -	if err != nil {
 +	if err = errors.Join(err, asking.Err()); err != nil {
  		return rights.MemberUnknown, &projectaccess.UnreadKindError{Err: err}

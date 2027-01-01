@@ -514,8 +514,6 @@ set -Eeuo pipefail
 
 job_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 hex40='^[0-9a-f]{40}$'
-project_key='[A-Z][A-Z0-9]{1,9}'
-issue_key="$project_key-[1-9][0-9]*"
 bucket_re='^gs://[a-z0-9][a-z0-9._-]*[a-z0-9](/[A-Za-z0-9._-]+)*$'
 run_re='^[A-Za-z0-9._-]+$'
 pg_bin=/usr/lib/postgresql/18/bin
@@ -2868,7 +2866,9 @@ kind_write() {
 
 kinds_corpus() {
   local found
-  found=$(jq -ser --arg project "\\A$project_key\\z" --arg key "\\A$issue_key\\z" 'select(length == 1 and (.[0] | type == "object"
+  # shellcheck source=packages/envoy/loadtest/common.sh
+  found=$(source "$job_dir/../common.sh" &&
+    jq -ser --arg project "\\A$PROJECT_KEY_PATTERN\\z" --arg key "\\A$ISSUE_KEY_PATTERN\\z" 'select(length == 1 and (.[0] | type == "object"
       and (.largest_project | type == "string" and test($project))
       and (.keys | type == "array" and length > 0 and all(.[]; type == "string" and test($key)))))
       | .[0] | .largest_project, (.keys | join(","))' "$1" 2>/dev/null) ||

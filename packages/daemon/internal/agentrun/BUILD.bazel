@@ -63,6 +63,7 @@ go_test(
         "part_test.go",
         "proof_test.go",
         "recorded_test.go",
+        "refused_beside_test.go",
         "refused_test.go",
         "restart_test.go",
         "rig_test.go",

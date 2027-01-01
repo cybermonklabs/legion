@@ -52,13 +52,13 @@ func runOperatorParity(t *testing.T, keep bool, tc operatorParityCase) operatorP
 	putOutboxIssue(t, st.Pool(), records, runningRoot(tree, phase.Implementing))
 	putOutboxIssue(t, st.Pool(), records, record.Issue{Key: issue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: "LEGION", Tree: tree, Title: "child", Parent: &parent, Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "V"})
-	life, err := st.OpenTreeLifecycle(ctx, "legion", tree, treelifecycle.AuthorityWorkflow)
+	_, err := st.OpenTreeLifecycle(ctx, "legion", tree, treelifecycle.AuthorityWorkflow)
 	if err != nil {
 		t.Fatal(err)
 	}
 	token := mustClaimToken(t, issue, claim.RoleTester)
 	putOverClaim(t, st, st.Pool(), supervise.Claim{Token: token, Project: "legion", Tree: tree, Issue: issue, Role: claim.RoleTester,
-		TreeEpoch: life.Epoch, Generation: 1, Session: "ses-fixed", SessionFile: "/sessions/fixed.jsonl",
+		Generation: 1, Session: "ses-fixed", SessionFile: "/sessions/fixed.jsonl",
 		Failure: "fixed failure", FailureCause: supervise.CauseDied})
 	loadOverMachine(t, r.sup, token)
 	requireOverMachines(t, r.sup, keep)
