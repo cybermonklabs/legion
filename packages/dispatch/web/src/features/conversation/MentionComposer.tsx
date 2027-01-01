@@ -530,14 +530,14 @@ function ComposerRefusal({
   }
   return (
     <div
-      className={`flex flex-wrap items-center gap-3 text-sm ${apart ? "any-pointer-coarse:mt-2" : ""} ${pageFailedText}`}
+      className={`flex flex-wrap items-center gap-3 text-sm any-pointer-coarse:min-h-11 any-pointer-coarse:gap-y-4 ${apart ? "any-pointer-coarse:mt-2" : ""} ${pageFailedText}`}
       onMouseDown={outline === undefined ? undefined : keepFocusOnPress}
       role="alert"
     >
       <p className="wrap-anywhere whitespace-pre-line">{message}</p>
       {onRetry === undefined ? null : (
         <PaletteScope name="page">
-          <div className="flex items-center any-pointer-coarse:min-h-11">
+          <div className="flex items-center">
             <Button onClick={heldPress(retrying, onRetry).onClick} pending={retrying}>
               {retryLabel ?? "Retry"}
             </Button>
