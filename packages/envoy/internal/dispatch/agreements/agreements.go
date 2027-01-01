@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // Thing is what a person agrees with: an Answer or a Decision.
@@ -49,7 +48,6 @@ type Agreement struct {
 type row struct {
 	constraint, columns string
 	thing, words        string
-	document            string
 	values              []any
 }
 
@@ -65,8 +63,7 @@ func (d Decision) row() row {
 	return row{
 		constraint: "agreements_decision", columns: "artifact_id, block_id, text_sha256, changed_version",
 		thing: "artifact_id = $4::uuid and block_id = $5::text", words: "text_sha256 = $6::text",
-		document: d.ArtifactID,
-		values:   []any{d.ArtifactID, d.BlockID, d.TextSHA256, d.ChangedVersion},
+		values: []any{d.ArtifactID, d.BlockID, d.TextSHA256, d.ChangedVersion},
 	}
 }
 
@@ -130,11 +127,6 @@ func Agree(ctx context.Context, tx pgx.Tx, login string, thing Thing, maker Make
 // caller holds the lock of the thing's owner.
 func TakeBack(ctx context.Context, tx pgx.Tx, login string, thing Thing, maker Maker) (removed []Agreement, kept *time.Time, err error) {
 	r := thing.row()
-	if r.document != "" {
-		if err := store.ExecLockWait(ctx, tx, `select from artifacts where id = $1 for key share`, r.document); err != nil {
-			return nil, nil, fmt.Errorf("hold the document of a decision: %w", err)
-		}
-	}
 	var gone []byte
 	err = tx.QueryRow(ctx, `
 		with removed as (
