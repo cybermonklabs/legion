@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/envoy/testgo"
@@ -2265,10 +2266,11 @@ func TestTheReplayReadsOnlyTheDatabaseNamesTheHookWrites(t *testing.T) {
 }
 
 // TestTheReplayGivesThePreviousStoreTestsTheChangeBaseOfThePreviousRelease prepares a previous release
-// as the replay does (prepareReplayPrevious), for a previous release whose store migrations are those
-// this commit embeds, below a candidate that adds one. migrationtest.LoadBase, which the previous
-// release's store tests call, reads the change base through the two variables that runReplayPackage
-// sets, and finds each migration of the previous release and not the candidate's. A stand-in test
+// as the replay does (prepareReplayPrevious), below a candidate that adds a migration. The previous
+// release's store migrations differ from those this commit embeds: it holds one migration more, and
+// another one's statements differ. migrationtest.LoadBase, which the previous release's store tests
+// call, reads the change base through the two variables that runReplayPackage sets, and finds each
+// migration of the previous release, with its statements, and not the candidate's. A stand-in test
 // binary of the store package, which passes only when the state file says base and files.tar lies
 // beside it, passes on the untouched and on the candidate-migrated schema, and fails once the state
 // file is gone.
@@ -2277,15 +2279,28 @@ func TestTheReplayGivesThePreviousStoreTestsTheChangeBaseOfThePreviousRelease(t 
 	if err != nil {
 		t.Fatal(err)
 	}
+	dir := daemon + "/internal/store/migrations/"
 	previous := map[string]string{
 		daemon + "/internal/testpg/testdb/template.go": testdbTemplate,
 		daemon + "/internal/testpg/testdb/testdb.go":   testdbNames,
-		daemon + "/internal/store/migrations/embed.go": "package migrations\n",
+		dir + "embed.go": "package migrations\n",
+		dir + "29991230000000_replay_previous_only.up.sql": "create table replay_previous_only (id integer);\n",
 	}
 	for _, m := range all {
-		previous[daemon+"/internal/store/migrations/"+m.Name] = m.SQL
+		previous[dir+m.Name] = m.SQL
 	}
-	gitRepository(t, previous, map[string]string{daemon + "/internal/store/migrations/29991231000000_replay_probe.up.sql": "create table replay_probe (id integer);\n"})
+	previous[dir+all[0].Name] += "\n-- as the previous release holds it\n"
+	files := fstest.MapFS{}
+	for name, sql := range previous {
+		if migration, found := strings.CutPrefix(name, dir); found && strings.HasSuffix(migration, ".up.sql") {
+			files[migration] = &fstest.MapFile{Data: []byte(sql)}
+		}
+	}
+	want, err := migrations.Load(files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitRepository(t, previous, map[string]string{dir + "29991231000000_replay_probe.up.sql": "create table replay_probe (id integer);\n"})
 	build := t.TempDir()
 	tree, _, err := prepareReplayPrevious(build, commitAt(t, "HEAD~1"))
 	if err != nil {
@@ -2294,9 +2309,11 @@ func TestTheReplayGivesThePreviousStoreTestsTheChangeBaseOfThePreviousRelease(t 
 	t.Run("LoadBase reads the previous release's migrations", func(t *testing.T) {
 		t.Setenv("RUNFILES_DIR", filepath.Join(build, replayRunfiles))
 		t.Setenv("DAEMON_MIGRATION_BASE_STATE", replayMigrationBase)
-		base := migrationtest.LoadBase(t)
-		if len(base) != len(all) || base[0].Name != all[0].Name || base[len(base)-1].Name != all[len(all)-1].Name {
-			t.Errorf("LoadBase read %d migrations, want the %d of the previous release, from %s to %s", len(base), len(all), all[0].Name, all[len(all)-1].Name)
+		got := migrationtest.LoadBase(t)
+		same := func(a, b migrations.Migration) bool { return a.Name == b.Name && a.SQL == b.SQL }
+		if !slices.EqualFunc(got, want, same) {
+			t.Errorf("LoadBase read %d migrations, from %s to %s; want the %d of the previous release with their statements, from %s to %s",
+				len(got), got[0].Name, got[len(got)-1].Name, len(want), want[0].Name, want[len(want)-1].Name)
 		}
 	})
 	const test = "TestADatabaseMainMigratedTakesThisBranchsMigrationsLast"
