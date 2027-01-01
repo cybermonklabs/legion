@@ -181,6 +181,7 @@ go_library(
         "//packages/envoy/cipheroauth",
         "//packages/envoy/ciphertoken",
         "//packages/envoy/clock",
+        "//packages/envoy/commitid",
         "//packages/envoy/envoybus",
         "//packages/envoy/eventline",
         "//packages/envoy/fileerr",

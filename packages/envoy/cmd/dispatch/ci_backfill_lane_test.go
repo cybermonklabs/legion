@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -342,18 +343,20 @@ func TestOneCommitIsReadByHand(t *testing.T) {
 	rig.activatedElevenMinutesAgo()
 	rig.startIntake()
 	rig.github.installation("acme", 7, 15000)
-	named, open := backfillSHA(1), backfillSHA(2)
+	named, open, long := backfillSHA(1), backfillSHA(2), fmt.Sprintf("%064x", 3)
 	rig.mergedPR(1, named, backfillStart.Add(-41*24*time.Hour))
+	rig.mergedPR(3, long, backfillStart.Add(-41*24*time.Hour))
 	rig.openPR(2, open)
-	for sha, id := range map[string]int64{named: 101, open: 201} {
+	for sha, id := range map[string]int64{named: 101, open: 201, long: 301} {
 		rig.github.head(sha, &fakeHead{runs: []map[string]any{fakeCheckRun(id, id, sha, "build", "completed", "success")},
 			suites: []map[string]any{fakeCheckSuite(id, sha, 1)}, workflowRuns: []map[string]any{fakeWorkflowRun(id, id, sha)}})
 	}
 
-	code, out := rig.run("--head", backfillRepo+"@"+named)
-
-	if code != 0 || !rig.whole(named) || strings.Contains(out, "ci-backfill: complete:") {
-		t.Errorf("the run exited %d and the commit reads whole %t, want 0, true and no full backfill:\n%s", code, rig.whole(named), out)
+	for _, sha := range []string{named, long} {
+		code, out := rig.run("--head", backfillRepo+"@"+sha)
+		if code != 0 || !rig.whole(sha) || strings.Contains(out, "ci-backfill: complete:") {
+			t.Errorf("the run for %s exited %d and the commit reads whole %t, want 0, true and no full backfill:\n%s", sha, code, rig.whole(sha), out)
+		}
 	}
 	if requests := headRequests(rig.github.seen(), open); len(requests) != 0 {
 		t.Errorf("the run with --head also asked for the head of an open pull request: %v", requests)
@@ -362,7 +365,7 @@ func TestOneCommitIsReadByHand(t *testing.T) {
 	if code := runCILane(t.Context(), []string{"serve", "--generation", "1"}, envGetter(rig.env), nil, &served, &served, ciLaneHooks{}, nil); code != 2 {
 		t.Errorf("ci-lane serve exited %d after a run with --head, want 2:\n%s", code, served.String())
 	}
-	for _, args := range [][]string{{"--head", ""}, {"--head", named}, {"--head", backfillRepo + "@abc"}, {"--head", backfillRepo + "@" + named, "--statuses-only"}, {"--needed", "--statuses-only"}} {
+	for _, args := range [][]string{{"--head", ""}, {"--head", named}, {"--head", backfillRepo + "@abc"}, {"--head", backfillRepo + "@" + named + "0"}, {"--head", backfillRepo + "@" + named, "--statuses-only"}, {"--needed", "--statuses-only"}} {
 		if code, out := rig.run(args...); code != 2 || !strings.Contains(out, "OWNER/REPO@SHA") {
 			t.Errorf("ci-backfill %v exited %d, want 2 with the form it takes:\n%s", args, code, out)
 		}

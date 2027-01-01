@@ -7,6 +7,7 @@ body: |-
   activation, before `ci-lane serve` or right after it, or such a check can read unread on the page
   of a closed issue. Only one backfill runs at a time now: a second one reads nothing and exits 2, or
   0 with `--needed`. A backfill of an older release does not know of this, so let it end first.
+  `ci-backfill --head` also takes the commit ids of a SHA-256 repository, which have 64 digits.
 time: 2027-01-01T19:00:00Z
 custom:
   Issue: INFRA-7179

@@ -86,7 +86,7 @@ Without them a check that failed and then passed would stay unread.
 ## Reading one commit
 
 `envoy-dispatch ci-backfill --head <owner/name>@<sha>` reads one commit as a full run does, however old it is, and whether or not a pull request or an issue needs it.
-It takes the 40 digits of the commit and no other flag, and it permits nothing.
+It takes the whole commit id, which has 40 digits, or 64 in a SHA-256 repository, and no other flag, and it permits nothing.
 Use it after the switch where an issue cannot close because a check reads unread: at a commit that the full run named as not whole, and at a commit that no run listed, such as the merged commit of an issue that was closed during the backfill and is opened again.
 A commit that is whole is not read again.
 What GitHub no longer holds, such as a commit in a deleted repository, this cannot repair either: the check then needs a result that a person or an agent records.

@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
@@ -26,7 +27,7 @@ import (
 
 const ciBackfillUserAgent = "envoy-dispatch-ci-backfill"
 
-var backfillHeadPattern = regexp.MustCompile(`^(` + refs.GitHubOwnerPattern + `/` + refs.GitHubNamePattern + `)@([0-9a-f]{40})$`)
+var backfillHeadPattern = regexp.MustCompile(`^(` + refs.GitHubOwnerPattern + `/` + refs.GitHubNamePattern + `)@(.+)$`)
 
 func ciBackfillClient(environment func(string) (string, bool)) []bus.ConnectOption {
 	return []bus.ConnectOption{bus.WithEnvironment(environment), bus.WithName("dispatch-ci-backfill"), bus.WithPromptReconnect()}
@@ -68,8 +69,8 @@ func runCIBackfill(ctx context.Context, args []string, env settingValues, out, e
 	var head *backfillHead
 	flags.Func("head", "read this commit alone, however old it is, as `OWNER/REPO@SHA`; permits nothing, and takes no other flag", func(value string) error {
 		named := backfillHeadPattern.FindStringSubmatch(value)
-		if named == nil {
-			return errors.New("want OWNER/REPO@SHA with all 40 digits of the commit")
+		if named == nil || !commitid.Valid(named[2]) {
+			return errors.New("want OWNER/REPO@SHA with the whole commit id: " + commitid.Words)
 		}
 		head = &backfillHead{repo: named[1], sha: named[2]}
 		return nil
