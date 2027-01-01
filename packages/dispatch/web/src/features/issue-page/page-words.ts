@@ -1,4 +1,4 @@
-import type { CheckWhen, DeliveryAttemptState, ResultCommitStands } from "@legion/contracts";
+import type { DeliveryAttemptState, ResultCommitStands } from "@legion/contracts";
 import { MAX_ISSUE_ADVANCES, MAX_ISSUE_BLOCKERS } from "@legion/contracts/dispatch-api-constants";
 
 import type { Actor } from "../../api/types";
@@ -9,7 +9,8 @@ import { issueStatuses, statusLabel, statusText } from "../project/board-model";
 import { ASK_RESOLUTION_WORDS, isViewer } from "../refs/actor";
 import { POST_MARK_WORDS } from "../refs/post-marks";
 import { notSentText } from "../writes/write-words";
-import { NO_PULL_REQUEST_ON_BRANCHES_REASON } from "./check-facts";
+import { BLOCK_ATTRIBUTE_TEXT, CHECK_WHEN_TEXT } from "./attribute-words";
+import { NO_GITHUB_READER_REASON, NO_PULL_REQUEST_ON_BRANCHES_REASON } from "./check-facts";
 import { freeze, HELP_LINES, KEY_REPORTS, MARGIN_SECTION_NAMES } from "./page-structure";
 import { joinWords, PART_ANSWER_SOURCES, PART_UNASKED_SOURCES } from "./page-words-parts";
 import { NO_VALUE_WORD, PROPERTY_LABELS } from "./property-labels";
@@ -260,11 +261,13 @@ export const NODE_REFERENCES_WORDS = joinWords("NODE_REFERENCES_WORDS", {
     artifact: "document",
     ask: "question",
     block: "document",
+    check: "check",
     comment: "comment",
     component: "component",
     issue: "issue",
     message: "message",
     person: "person",
+    requirement: "requirement",
     role: "role",
     session: "agent",
   },
@@ -324,6 +327,7 @@ export const STATE_LINES = joinWords("STATE_LINES", {
   closed: "This issue is closed.",
   other_change_saving: "Another change to this issue is being saved.",
   no_pull_request_on_branches: NO_PULL_REQUEST_ON_BRANCHES_REASON,
+  no_github_reader: NO_GITHUB_READER_REASON,
   github_unreadable: "Details are unavailable for this repository.",
   names_unreadable: "Could not load the names this issue's rows cite.",
   coverage_unreadable: "Could not load which checks serve each statement.",
@@ -332,6 +336,9 @@ export const STATE_LINES = joinWords("STATE_LINES", {
   asks_unreadable: "Could not load the questions.",
   comments_unreadable: "Could not load the comments.",
   messages_unreadable: "Could not load the messages.",
+  asks_not_refreshed: "Could not refresh the questions. Showing what was last loaded.",
+  comments_not_refreshed: "Could not refresh the comments. Showing what was last loaded.",
+  messages_not_refreshed: "Could not refresh the messages. Showing what was last loaded.",
   spec_unreadable: "Could not load the spec.",
   plan_unreadable: "Could not load the plan.",
   verification_unreadable: "Could not load the verification document.",
@@ -370,11 +377,7 @@ export const ANSWER_LINES = joinWords("ANSWER_LINES", {
   saving_reopen: "Reopening…",
 } as const);
 
-export const CHECK_WHEN_WORDS = joinWords("CHECK_WHEN_WORDS", {
-  after_merge: "after the merge",
-  before_merge: "before the merge",
-  default_branch: "on the default branch",
-} as const satisfies Record<CheckWhen, string>);
+export const CHECK_WHEN_WORDS = joinWords("CHECK_WHEN_WORDS", CHECK_WHEN_TEXT);
 
 export const RESULT_STANDS_WORDS = joinWords("RESULT_STANDS_WORDS", {
   at_basis: "Up to date",
@@ -575,70 +578,7 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   your_change: "Your change",
 } as const);
 
-export const BLOCK_ATTRIBUTE_LABELS = joinWords("BLOCK_ATTRIBUTE_LABELS", {
-  about: "about",
-  agent: "agent",
-  answer: "answer",
-  answered_at: "answered at",
-  answered_by: "answered by",
-  attests: "attests",
-  base: "written against version",
-  branches: "branches",
-  ci_check: "CI check",
-  ci_repo: "CI repository",
-  copied_from: "copied from",
-  copied_from_document: "copied from document",
-  decided_by: "decided by",
-  difference: "difference",
-  docs: "documents",
-  fixes_defect: "fixes defect",
-  from_ask: "from question",
-  invalid: "problem",
-  issue: "source workflow",
-  job: "job",
-  joins: "joins",
-  kept_by: "kept by",
-  kept_text_sum: "sum of the kept words",
-  kind: "kind",
-  merges: "merges",
-  model: "model",
-  multiple: "more than one answer",
-  name: "name",
-  needs: "needs",
-  negative_control: "negative control",
-  no_statement: "no statement",
-  owner: "task owner",
-  parent: "stands under",
-  procedure: "procedure",
-  program: "program",
-  pull_request: "pull request",
-  removes: "removes",
-  replaced: "replaced",
-  role: "role",
-  run: "run",
-  runner: "runner",
-  selected: "selected",
-  selector: "selector",
-  serves: "serves",
-  shaped: "shaped",
-  size: "size",
-  skills: "skills",
-  state: "state",
-  statement: "statement",
-  steps: "steps",
-  subject: "subject",
-  supports: "supports",
-  surface: "surface",
-  time_limit: "time limit",
-  title: "title",
-  type: "type",
-  uncertainty: "uncertainty",
-  uncertainty_reason: "why unsure",
-  under: "under",
-  urgency: "urgency",
-  when: "when",
-  workspace: "workspace",
-} as const);
+export const BLOCK_ATTRIBUTE_LABELS = joinWords("BLOCK_ATTRIBUTE_LABELS", BLOCK_ATTRIBUTE_TEXT);
 
 export function blockAttributeLabel(name: string): string {
   const labels: Readonly<Record<string, string>> = BLOCK_ATTRIBUTE_LABELS;

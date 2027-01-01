@@ -456,9 +456,10 @@ func TestAPersonWhoLeavesARequestersGroupIsRefusedTheStoredValueAtTheNextCall(t 
 
 // TestAStoredValueIsRefusedOnceItsRequestersGroupGoesUntold is the stale arm. Same start; then no
 // sync tells the broker anything. The session keeps using the value every five minutes, carried,
-// while the set is younger than groups.StaleAfter. One second past that, a new request from the
+// while the set is younger than groups.SetStaleAfter. One second past that, a new request from the
 // person is refused requester-group-unread, and the grant's row stays live (paused, not ended).
-// The next use of the stored value is refused, and its refusal says how old the set is.
+// The next use of the stored value is refused 503 ROSTER_UNAVAILABLE, naming the secret and the
+// group, and a set told again carries the use after it.
 func TestAStoredValueIsRefusedOnceItsRequestersGroupGoesUntold(t *testing.T) {
 	t.Parallel()
 	for _, c := range reuseRows() {
@@ -466,13 +467,13 @@ func TestAStoredValueIsRefusedOnceItsRequestersGroupGoesUntold(t *testing.T) {
 			t.Parallel()
 			r := newReuseRig(t, c.reuseOptions)
 			grantID, held, client := r.firstCall(t)
-			for d := 5 * time.Minute; d <= groups.StaleAfter; d += 5 * time.Minute {
+			for d := 5 * time.Minute; d <= groups.SetStaleAfter; d += 5 * time.Minute {
 				r.clock.Set(r.start.Add(d))
 				if got := r.call(client, held); !got.carried {
 					t.Fatalf("stale arm (%s): a use at +%s, the set %s old (fresh), answered %s; want it carried", c.name, d, d, got)
 				}
 			}
-			event := r.start.Add(groups.StaleAfter + time.Second)
+			event := r.start.Add(groups.SetStaleAfter + time.Second)
 			r.clock.Set(event)
 			if listed, fresh := r.groups.Membership(reuseGroup, reuseMember); fresh {
 				t.Fatalf("at +%s, Membership(%s, %s) = listed %t, fresh %t; want not fresh", event.Sub(r.start), reuseGroup, reuseMember, listed, fresh)
@@ -484,10 +485,10 @@ func TestAStoredValueIsRefusedOnceItsRequestersGroupGoesUntold(t *testing.T) {
 
 			tl := r.walk(t, client, grantID, held, event, nil)
 			t.Logf("stale arm (%s): event +%s after the read; %s", c.name, event.Sub(r.start), tl)
-			refusedAtOnce(t, fmt.Sprintf("stale arm (%s): the use right after the set went stale past StaleAfter (new request denied %s; timeline %s)",
-				c.name, policy.ReasonRequesterGroupUnread, tl), tl.calls[0].answer, http.StatusProxyAuthRequired, codeGrantNotLive)
-			if !strings.Contains(tl.calls[0].answer.body, "read at "+r.start.Format(time.RFC3339)) {
-				t.Errorf("stale arm (%s): the refusal %s does not name when the held set was read, %s", c.name, tl.calls[0].answer, r.start.Format(time.RFC3339))
+			refusedAtOnce(t, fmt.Sprintf("stale arm (%s): the use right after the set went stale past SetStaleAfter (new request denied %s; timeline %s)",
+				c.name, policy.ReasonRequesterGroupUnread, tl), tl.calls[0].answer, http.StatusServiceUnavailable, codeRosterUnavailable)
+			if says := (requests.RequesterGroupUnread{Name: reuseName, Groups: reuseGroup}).Error(); !strings.Contains(tl.calls[0].answer.body, says) {
+				t.Errorf("stale arm (%s): the refusal %s does not say %q", c.name, tl.calls[0].answer, says)
 			}
 			r.tell(t, event.Add(time.Second), reuseStart)
 			if got := r.call(client, held); !got.carried {
@@ -507,7 +508,7 @@ func TestAGroupLeftOutOfTheSetIsRefusedAtTheNextCall(t *testing.T) {
 	event := r.start.Add(time.Minute)
 	r.clock.Set(event)
 	r.tell(t, event, map[string][]string{reuseOther: {reuseMember}})
-	refusedAtOnce(t, "the call after a set leaving "+reuseGroup+" out", r.call(client, held), http.StatusProxyAuthRequired, codeGrantNotLive)
+	refusedAtOnce(t, "the call after a set leaving "+reuseGroup+" out", r.call(client, held), http.StatusServiceUnavailable, codeRosterUnavailable)
 	r.requireLive(t, grantID, "after a set left the group out")
 	r.tell(t, event.Add(time.Second), reuseStart)
 	if got := r.call(client, held); !got.carried {
@@ -698,7 +699,7 @@ func TestASetToldDuringAStaleReadIsNotSpentInTheNextStalePeriod(t *testing.T) {
 	r := newReuseRig(t, reuseOptions{})
 	_, password, held := r.grantFor(t, r.enrollmentID, r.key)
 	client := r.client(password)
-	stale := r.start.Add(groups.StaleAfter + time.Second)
+	stale := r.start.Add(groups.SetStaleAfter + time.Second)
 	var armed atomic.Bool
 	var told atomic.Int64
 	r.groups.Now = func() time.Time {
@@ -719,9 +720,9 @@ func TestASetToldDuringAStaleReadIsNotSpentInTheNextStalePeriod(t *testing.T) {
 	if told.Load() != 1 {
 		t.Fatalf("the set was told %d times inside the read; want once: this test's control cannot fail", told.Load())
 	}
-	r.clock.Set(stale.Add(groups.StaleAfter + time.Second))
+	r.clock.Set(stale.Add(groups.SetStaleAfter + time.Second))
 	refusedAtOnce(t, fmt.Sprintf("a call once the set went stale again, which must not spend the value read in the earlier stale period (%d AirlockValues reads in all)", r.grants.releases.Load()),
-		r.call(client, held), http.StatusProxyAuthRequired, codeGrantNotLive)
+		r.call(client, held), http.StatusServiceUnavailable, codeRosterUnavailable)
 }
 
 // TestTheRefusalCheckCatchesACallThatReachedTheService is the control of refusalFault: a call the

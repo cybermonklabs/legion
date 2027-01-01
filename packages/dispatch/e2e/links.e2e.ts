@@ -181,7 +181,7 @@ async function seedLinkSpec(): Promise<LinkSeed> {
   };
 }
 
-/** The four places a reader reads the spec's links in: the issue's Spec tab, which the reader
+/** The four places a reader reads the spec's links in: the issue's Spec view, which the reader
  *  edits, version 1 of it, the Inbox's reading pane on the approval request of it, and the
  *  comment on the issue's Conversation tab. */
 type LinkView = "the editable spec" | "the past version" | "the reading pane" | "the comment";

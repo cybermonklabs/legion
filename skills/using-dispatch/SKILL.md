@@ -12,7 +12,7 @@ metadata:
 ## 1. Find the existing record
 
 1. **Search first.**
-   Run `dispatch search` and read relevant matches, their parent issues, current status and recent events.
+   Run `dispatch search --query '<issue key, or words for the subject>'` and read relevant matches, their parent issues, current status and recent events.
    Open an issue with `dispatch read --issue KEY`.
    If Dispatch cannot complete your search, treat the result as unknown.
    Continue without a result. Do not retry or reword the failed search before continuing.
@@ -42,7 +42,8 @@ Link from the work record to the answer that settled the ask: the person's or th
 | Ask | A question, approval or act needed from a person; read `skill://asking-well` before sending. |
 | Result | The observed outcome of a check at the revision you examined. |
 
-To read a plan task's thread or comments for your role, use `dispatch api --path /api/v1/issues/KEY/comments`.
+To read a plan task's thread or comments for your role, use `dispatch api --path '/api/v2/issues/KEY/comments?limit=200'`.
+`items` holds one page of at most 200, oldest first: while `offset` plus the page's items is below `total`, read the next page with `&offset=<that sum>`.
 For a plan task, find its quoted text in `anchor.quote` and read the replies.
 For comments to your role, match `mentions[].target` to `role:<name>`.
 

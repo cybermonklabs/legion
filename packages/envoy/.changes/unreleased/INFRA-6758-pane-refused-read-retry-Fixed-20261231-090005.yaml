@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  When Dispatch refuses a later read of an approval's document in the reading pane, the pane says so with Retry above the text it already drew.
+time: 2026-12-31T09:00:05Z
+custom:
+  Issue: INFRA-6758

@@ -125,6 +125,7 @@ type rigConfig struct {
 	maxConns            int
 	minters             map[string]requests.TypeMinter
 	accessLifetime      time.Duration
+	accessClock         clock.Clock
 	personPods          []personPod
 	exchangeAccounts    string
 	exchangeJobAccounts string
@@ -132,6 +133,7 @@ type rigConfig struct {
 	projectAccess       *projectaccess.Client
 
 	projectAccessNow func() time.Time
+	dispatchReads    clock.Clock
 
 	projects projectaccess.Access
 
@@ -179,6 +181,7 @@ type ProviderOption func(*providerConfig)
 
 type providerConfig struct {
 	accessLifetime time.Duration
+	accessClock    clock.Clock
 	projectAccess  projectaccess.Access
 	hold           *hold.Gate
 	identities     *identity.Registry
@@ -190,6 +193,8 @@ type providerConfig struct {
 	paneAccounts   []string
 	paneEntries    []string
 	jobAccounts    string
+
+	dispatchReadLimit time.Duration
 }
 
 func WithKeysWaitArm(arm oidc.WaitArm) ProviderOption {
@@ -251,8 +256,19 @@ func WithObserver(observe func(*http.Request)) Option {
 }
 
 func WithDispatchAccess(baseURL string, account ciphertoken.Account, now func() time.Time) Option {
+	return withDispatchReads(nil, baseURL, account, now)
+}
+
+// WithPatientDispatchAccess is WithDispatchAccess for a test that measures no limit of the broker's reads
+// of Dispatch: each read waits until t gives up, so that a slow machine is not a Dispatch out of order.
+func WithPatientDispatchAccess(t testing.TB, baseURL string, account ciphertoken.Account, now func() time.Time) Option {
+	return withDispatchReads(clocktest.TimeoutsAtGiveUp(t, clock.Real()), baseURL, account, now)
+}
+
+func withDispatchReads(clk clock.Clock, baseURL string, account ciphertoken.Account, now func() time.Time) Option {
 	return func(c *rigConfig) {
-		c.projectAccess = projectaccess.New(baseURL, account, nil)
+		c.dispatchReads = clk
+		c.projectAccess = projectaccess.NewOn(clk, baseURL, account, nil)
 		if now != nil {
 			c.projectAccess.UseClock(now)
 		}
@@ -270,6 +286,11 @@ func WithHoldRequiresDeadline() Option {
 
 func WithAccessLifetime(d time.Duration) Option {
 	return func(c *rigConfig) { c.accessLifetime = d }
+}
+
+// WithAccessClock selects access-token and hold time without changing proof or I/O clocks.
+func WithAccessClock(c clock.Clock) Option {
+	return func(config *rigConfig) { config.accessClock = c }
 }
 
 func WithProfiles(file string) Option {
@@ -461,10 +482,19 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	providerOptions := []ProviderOption{func(c *providerConfig) { c.identities = identities }}
 	var gate *hold.Gate
 	if config.projectAccess != nil {
-		gate = hold.New(hold.Config{Access: config.projectAccess, Log: slog.Default(), Metrics: registry, Now: config.projectAccessNow, RequireDeadline: config.holdRequiresDeadline})
+		config.projectAccess.RequireDeadline = config.holdRequiresDeadline
+		now := config.projectAccessNow
+		if config.accessClock != nil {
+			now = config.accessClock.Now
+			config.projectAccess.UseClock(now)
+		}
+		gate = hold.New(hold.Config{Access: config.projectAccess, Log: slog.Default(), Metrics: registry, Now: now, Clock: config.dispatchReads})
 		providerOptions = append(providerOptions, func(c *providerConfig) {
 			c.projectAccess = config.projectAccess
 			c.hold = gate
+			if config.dispatchReads != nil {
+				c.dispatchReadLimit = 2 * time.Hour
+			}
 		})
 	}
 	if config.projects != nil {
@@ -472,6 +502,7 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	}
 	providerOptions = append(providerOptions, func(c *providerConfig) {
 		c.accessLifetime, c.dispatchSignIn = config.accessLifetime, !config.dispatchSignInOff
+		c.accessClock = config.accessClock
 	})
 	provider := NewOAuthProvider(t, st, issuer, providerOptions...)
 	mach, err := machine.New(machine.Service{
@@ -711,9 +742,16 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 		Hold:        config.hold,
 		KeysWaitArm: config.keysWaitArm,
 		ActorPilot:  config.actorPilot,
+
+		DispatchReadLimit: config.dispatchReadLimit,
 		PaneRegistrars: []identity.Account{
 			{Kind: pods, Address: DaemonExchangeAccount}, {Kind: pods, Address: ExchangeAccount},
 		},
+	}
+	var accessNow func() time.Time
+	if config.accessClock != nil {
+		accessNow = config.accessClock.Now
+		exchangeConfig.Clock = clocktest.WithNow(clock.Real(), accessNow)
 	}
 	for _, account := range config.paneAccounts {
 		exchangeConfig.PaneRegistrars = append(exchangeConfig.PaneRegistrars, identity.Account{Kind: pods, Address: account})
@@ -726,6 +764,7 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 		DeviceLifetime: DeviceLifetime, AccessLifetime: accessLifetime,
 		RefreshLifetime: 7 * 24 * time.Hour, VerificationURL: MachineLoginURL, ProofSkew: time.Minute,
 		Exchange: exchangeConfig, DispatchSignIn: config.dispatchSignIn,
+		AccessTokenNow: accessNow, IntrospectionNow: accessNow,
 	}, oauthStore)
 	if err != nil {
 		t.Fatalf("oauth.New: %v", err)

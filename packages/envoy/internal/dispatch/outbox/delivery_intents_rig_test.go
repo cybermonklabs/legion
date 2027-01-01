@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -87,6 +88,7 @@ func relayAPI(
 	for _, option := range options {
 		option(&input)
 	}
+	input.RolesAtService = input.RoleSender != nil
 	apiDeps, err := api.NewDeps(input)
 	if err != nil {
 		t.Fatalf("API dependencies: %v", err)
@@ -129,7 +131,7 @@ func (rig *relayRig) requireRelay(t *testing.T) {
 	t.Helper()
 	if rig.relay == nil {
 		t.Fatalf("the API server's Background has no RelayIntent, so no outbox relays a delivery intent: " +
-			"the relay, (*server).relayIntent, which Register sets, is dispatch://INFRA-7343's W4")
+			"the relay, api/conversations.(*Server).RelayIntent, which Register sets, is dispatch://INFRA-7343's W4")
 	}
 }
 
@@ -142,7 +144,7 @@ func (rig *relayRig) deps(t *testing.T) Deps {
 	holders := standInRoles{Windows: roleresolution.Windows{Now: roleRigNow}, listener: rig.listener}
 	return Deps{
 		Store: rig.database, Publisher: rig.published, Broker: rig.broker, Listen: rig.database.Pool.Listener,
-		RoleClaims: holders, Sessions: holders, Intents: rig.relay, QueueUndelivered: rig.background.QueueUndelivered,
+		RoleClaims: holders, Sessions: holders, Intents: rig.relay, Undelivered: rig.background.Undelivered,
 	}
 }
 
@@ -280,7 +282,9 @@ func readDeliveryIntents(ctx context.Context, database *store.Store, where strin
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, scanIntentRow)
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.DeliveryIntent, error) {
+		return scanIntent(row)
+	})
 }
 
 // intentsOfPost is every delivery intent of post, oldest first. A read that fails fails t, naming
@@ -646,6 +650,50 @@ type standInListener struct {
 	held      map[string]chan struct{}
 	sends     []standInSend
 	envelopes int
+
+	// took, where set, runs on each send once it is recorded. faultOf, where set, is what a read of a
+	// role or a session meets in place of its answer (standInNobody, standInNoAnswer), and lacksMode
+	// whether a session advertises no steer.
+	took      func(standInSend)
+	faultOf   func() string
+	lacksMode func(session string) bool
+}
+
+const (
+	standInNobody   = "nobody"
+	standInNoAnswer = "no answer"
+)
+
+// faulty answers a read with the fault that the test set for it, where it set one.
+func (l *standInListener) faulty(w http.ResponseWriter, nobody string) bool {
+	if l.faultOf == nil {
+		return false
+	}
+	switch l.faultOf() {
+	case standInNobody:
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(nobody))
+		return true
+	case standInNoAnswer:
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":"service starting"}`))
+		return true
+	}
+	return false
+}
+
+func (l *standInListener) modesOf(session string) []string {
+	if l.lacksMode != nil && l.lacksMode(session) {
+		return []string{"aside"}
+	}
+	return []string{"steer", "btw", "aside"}
+}
+
+// forget has the listener know session no more.
+func (l *standInListener) forget(session string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	delete(l.answers, session)
 }
 
 // standInSend is one send the stand-in took: the session and the role it named, its idempotency
@@ -723,6 +771,9 @@ func standInSessionRow(id string) map[string]any {
 // writeRegistry answers GET /v1/registry/<id>: a known session's entry, and the listener's 404
 // for any other.
 func (l *standInListener) writeRegistry(w http.ResponseWriter, id string) {
+	if l.faulty(w, `{"error":"no live session `+id+`","state":"gone"}`) {
+		return
+	}
 	l.mu.Lock()
 	_, known := l.answers[id]
 	l.mu.Unlock()
@@ -731,13 +782,18 @@ func (l *standInListener) writeRegistry(w http.ResponseWriter, id string) {
 		_, _ = w.Write([]byte(`{"error":"no live session ` + id + `","state":"gone"}`))
 		return
 	}
-	_ = json.NewEncoder(w).Encode(standInSessionRow(id))
+	row := standInSessionRow(id)
+	row["capabilities"] = l.modesOf(id)
+	_ = json.NewEncoder(w).Encode(row)
 }
 
 // writeRole answers GET /v1/roles/<role> with the role's holder, the listener's 404 for a role no
 // session claims, and 503 "service starting" for one failRoleLookup set down - a listener that is
 // not up, which is a transport failure the relay retries, leaving the attempt named by no session.
 func (l *standInListener) writeRole(w http.ResponseWriter, role string) {
+	if l.faulty(w, `{"error":"no holder for role `+role+`","reason":"unclaimed"}`) {
+		return
+	}
 	l.mu.Lock()
 	holder, held := l.holders[role]
 	down := l.roleOutages[role]
@@ -753,7 +809,7 @@ func (l *standInListener) writeRole(w http.ResponseWriter, role string) {
 		return
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"role": role, "holder": holder, "title": holder, "capabilities": []string{"steer", "btw", "aside"},
+		"role": role, "holder": holder, "title": holder, "capabilities": l.modesOf(holder),
 		"holder_state": dispatchenvoy.StateLive, "last_seen": standInLastSeen,
 	})
 }
@@ -865,8 +921,9 @@ func (l *standInListener) writePublish(t *testing.T, w http.ResponseWriter, r *h
 	l.envelopes++
 	envelope := fmt.Sprintf("kept-%d", l.envelopes)
 	l.mu.Unlock()
+	role, _ := subjectnames.RoleClaim(publish.Topic)
 	l.record(standInSend{
-		role: strings.TrimPrefix(publish.Topic, contracts.RoleTopicPrefix), key: publish.IdempotencyKey,
+		role: role, key: publish.IdempotencyKey,
 		answered: sendKeptPrefix + publish.Topic,
 	})
 	w.WriteHeader(http.StatusAccepted)
@@ -877,8 +934,11 @@ func (l *standInListener) writePublish(t *testing.T, w http.ResponseWriter, r *h
 
 func (l *standInListener) record(send standInSend) {
 	l.mu.Lock()
-	defer l.mu.Unlock()
 	l.sends = append(l.sends, send)
+	l.mu.Unlock()
+	if l.took != nil {
+		l.took(send)
+	}
 }
 
 // arrive records send as held (sendHeld), and answers its place in the record.
@@ -939,6 +999,9 @@ func (l *standInListener) moveRole(role, holder string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.holders[role] = holder
+	if holder == "" {
+		delete(l.holders, role)
+	}
 }
 
 // holderOf is the session role's claim names, "" for a role nobody claims.
@@ -989,8 +1052,12 @@ func (r standInRoles) RoleClaim(_ context.Context, role string) (roleresolution.
 	return roleresolution.RoleClaim{HolderSessionID: r.listener.holderOf(role)}, nil
 }
 
-func (r standInRoles) Holder(context.Context, string) (roleresolution.SessionEntry, error) {
-	return roleresolution.SessionEntry{SelfSubscribed: true, UpdatedAt: r.Now().UnixMilli()}, nil
+func (r standInRoles) Holder(_ context.Context, session string) (roleresolution.SessionEntry, error) {
+	entry := roleresolution.SessionEntry{SelfSubscribed: true, UpdatedAt: r.Now().UnixMilli()}
+	if r.listener.lacksMode == nil || !r.listener.lacksMode(session) {
+		entry.Capabilities = []string{"aside", "btw", "steer"}
+	}
+	return entry, nil
 }
 
 func (standInRoles) LastSeen(string) int64 { return 0 }

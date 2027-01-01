@@ -3,8 +3,8 @@
 # must fail: TestTheReadsReturnPrerequisitesOnly/barrier-read
 --- a/packages/envoy/infra/barrierread/read.go
 +++ b/packages/envoy/infra/barrierread/read.go
-@@ -181,7 +181,7 @@
- 	if err := condition3(ctx, src, in, sts, authConf, callout); err != nil {
+@@ -182,7 +182,7 @@
+ 	if err := condition3(ctx, src, in, sts, callout); err != nil {
  		return Result{}, err
  	}
 -	return Result{Authority: PrerequisitesOnly, RoleLeaseKeys: keys}, nil

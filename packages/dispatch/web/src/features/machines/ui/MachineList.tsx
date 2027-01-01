@@ -11,7 +11,7 @@ export function MachineList({ machines }: { machines: readonly MachineSummary[] 
     <ul className="space-y-2" data-testid="machine-list">
       {machines.map((machine) => (
         <li
-          className={`rounded-xl border ${card} ${borderDefault}`}
+          className={`rounded-lg border ${card} ${borderDefault}`}
           data-in-tmux={machine.inTmux}
           data-machine={machine.machine}
           data-sessions={machine.sessions}

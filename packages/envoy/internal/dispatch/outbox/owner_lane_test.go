@@ -32,7 +32,7 @@ func (r *roleRig) laterEvent(t *testing.T, key string, actor model.Actor) model.
 	t.Helper()
 	return appendEvent(t, r.database, r.broker, model.Event{
 		IssueKey: new(key), Type: "message.created", Actor: actor,
-		Payload: model.Message{ID: uuid.NewString(), IssueKey: new(key), Body: "the later message"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new(key), Body: "the later message"}},
 	})
 }
 
@@ -106,7 +106,7 @@ func TestAnOwnersSecondEventDoesNotOvertakeItsFirstWhileItsForwardIsUnacknowledg
 	seedSecondIssue(t, rig.database, "T-2")
 	message := func(key string) model.Event {
 		return model.Event{IssueKey: new(key), Type: "message.created", Actor: alice,
-			Payload: model.Message{ID: uuid.NewString(), IssueKey: new(key), Body: "the later message"}}
+			Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new(key), Body: "the later message"}}}
 	}
 	committed := appendEvents(t, rig.database, rig.broker, message("T-1"), message("T-2"))
 	for {
@@ -322,7 +322,7 @@ func TestAnOwnerLeftForTheBatchsEndIsSettledOnce(t *testing.T) {
 	}
 	unreachable := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: alice,
-		Payload: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "Unreachable"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "Unreachable"}},
 	})
 	root := seedComment(t, database, "T-2", writer, "Draft", nil)
 	denied := appendEvent(t, database, broker, model.Event{
@@ -333,7 +333,7 @@ func TestAnOwnerLeftForTheBatchsEndIsSettledOnce(t *testing.T) {
 	})
 	next := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-2"), Type: "message.created", Actor: alice,
-		Payload: model.Message{ID: "c6f1bd4b-6d0e-4a53-9a2e-0c3d4fbb1b4a", IssueKey: new("T-2"), Body: "Next"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "c6f1bd4b-6d0e-4a53-9a2e-0c3d4fbb1b4a", IssueKey: new("T-2"), Body: "Next"}},
 	})
 
 	publisher := &answeringTopics{answers: map[string]error{
@@ -410,7 +410,7 @@ func TestACopyDecisionWaitingOnTheAttemptsDoesNotFailTheBatchBesideIt(t *testing
 	deps.Store = tracedStore(t, database, backendPIDTrace{decision})
 	outbox := holding(t, deps)
 	waitingAtGate := make(chan struct{}, 1)
-	outbox.afterGateWait = notify(waitingAtGate)
+	setBeforeGateWait(t, outbox, notify(waitingAtGate))
 	scanCtx, cancelScan := context.WithCancel(ctx)
 	defer cancelScan()
 	ended := make(chan scanEnd, 1)
@@ -423,7 +423,7 @@ func TestACopyDecisionWaitingOnTheAttemptsDoesNotFailTheBatchBesideIt(t *testing
 
 	other := appendEvent(t, database, deps.Broker, model.Event{
 		IssueKey: new("T-2"), Type: "message.created", Actor: alice,
-		Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-2"), Body: "a message of another owner"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("T-2"), Body: "a message of another owner"}},
 	})
 	outbox.signal()
 	waitFor(t, "the second batch waiting at the scan's statement gate", func() bool {

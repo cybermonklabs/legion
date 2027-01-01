@@ -17,8 +17,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -33,10 +33,13 @@ type builtChangedAfterRows struct {
 	ids           map[string]int64
 }
 
-func arrangeChangedAfterPages(t *testing.T, database *store.Store) builtChangedAfterRows {
+func arrangeChangedAfterPages(t textversionstest.Failer, database *store.Store) builtChangedAfterRows {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	var rows builtChangedAfterRows
+	if _, err := database.Pool.Exec(ctx, `analyze public.embeddings`); err != nil {
+		t.Fatalf("analyze the embeddings that each padding issue's trigger looks through: %v", err)
+	}
 	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee, next_number) values ('P01', 'Changed-after padding', 'person-0', $1)`, changedAfterPadding+1); err != nil {
 		t.Fatalf("write the padding project: %v", err)
 	}
@@ -236,12 +239,7 @@ func TestTheV2IssueFiltersAnswerOnABuiltServer(t *testing.T) {
 		}
 	}
 
-	database := storetest.Open(t)
-	corpus, err := issuelistseed.Seed(ctx, database.Pool, issuelistseed.AccessTree)
-	if err != nil {
-		t.Fatalf("seed AccessTree: %v", err)
-	}
-	rows := arrangeChangedAfterPages(t, database)
+	database, corpus, rows := openIssueListCorpus(t)
 	horizon := rows.ids[rows.padding[len(rows.padding)-1]]
 	var subtree, subtreeInPA int
 	if err := database.Pool.QueryRow(ctx, `

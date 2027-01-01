@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Document the additive check_run_details, run_counts and superseded_run_ids settlement
+  fields, with current and unresolved membership, workflow identity, the ids of replaced runs,
+  unknown-evidence handling and rolling-release behavior. A shared emitted fixture preserves contradictory
+  same-named workflow results beside the unchanged legacy projection.
+  Distinguish missing workflow metadata from a stored run list that an earlier
+  listener left incomplete: the latter settles with every surviving run unresolved.

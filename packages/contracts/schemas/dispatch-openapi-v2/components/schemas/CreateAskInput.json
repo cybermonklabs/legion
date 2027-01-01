@@ -10,6 +10,13 @@
         }
       ]
     },
+    "after": {
+      "description": "With under, the dispatch:// address of the node right above the ask's place among the nodes that stand right under under, or under's own address for the first place. The ask stays at that place whatever is written later. A rejected or withdrawn node stays on the page, so after may name it. Without after, the ask stands after every node under under made before it.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "anchor": {
       "anyOf": [
         {
@@ -48,6 +55,20 @@
     "question": {
       "description": "The question, at most 1,000 UTF-16 code units. Put supporting facts in the issue or in a document it links to.",
       "type": "string"
+    },
+    "responds_to": {
+      "description": "The dispatch:// address of an earlier ask or comment of the issue that stands right under the same node of the issue's conversation tree as this ask, dispatch://KEY/ask/\u003cid\u003e or dispatch://KEY/comment/\u003cid\u003e: the row this ask responds to. Without under the ask is written under that same node, and without after it stands after that row and the rows that respond to it.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "under": {
+      "description": "The dispatch:// address of the node of the issue's conversation tree the ask is written under: the issue itself, which writes it at the top of the tree, or an ask, a comment, a message, a requirement or a check of the issue, a rejected requirement or check included.",
+      "type": [
+        "null",
+        "string"
+      ]
     },
     "urgency": {
       "enum": [

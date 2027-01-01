@@ -3,6 +3,7 @@ package workflowstore
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -61,7 +62,8 @@ func ReadTaskPullHead(ctx context.Context, q store.Queryer, repository string, n
 		       h.state, h.attribution_complete,
 		       exists (select from pull_request_heads other
 		         where lower(other.repo) = $1 and other.number = $2 and other.repo <> h.repo),
-		       coalesce(h.pull_repository_id, 0), coalesce(h.pull_request_id, 0)
+		       case when `+commitReadMarked("h")+` then 0 else coalesce(h.pull_repository_id, 0) end,
+		       case when `+commitReadMarked("h")+` then 0 else coalesce(h.pull_request_id, 0) end
 		from pull_request_heads h`+taskPullRepositoryJoins+`
 		where lower(h.repo) = $1 and h.number = $2
 		order by h.event_at desc nulls last, h.checked_at desc nulls last, h.repo collate "C" limit 1`,
@@ -76,15 +78,19 @@ func ReadTaskPullHead(ctx context.Context, q store.Queryer, repository string, n
 
 // ReadOpeningGitHubReference reads the immutable opening subject and any later verification of that subject.
 func ReadOpeningGitHubReference(ctx context.Context, q store.Queryer, issue string, repository *string) (*model.OpeningGitHubReference, error) {
-	var opened struct {
-		ExternalLinks          []model.ExternalLink          `json:"external_links"`
-		OpeningGitHubReference *model.OpeningGitHubReference `json:"opening_github_reference"`
-	}
-	var createdAt time.Time
-	err := q.QueryRow(ctx, `select payload, created_at from events where issue_key = $1 and type = 'issue.created' order by seq limit 1`, issue).Scan(&opened, &createdAt)
+	event := model.Event{Type: model.IssueCreated.Type()}
+	var stored []byte
+	err := q.QueryRow(ctx, `select id, payload, created_at from events where issue_key = $1 and type = $2 order by seq limit 1`, issue, event.Type).Scan(&event.ID, &stored, &event.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
+	if err != nil {
+		return nil, err
+	}
+	if event.Payload, err = model.DecodeEventPayload(event.Type, stored); err != nil {
+		return nil, fmt.Errorf("decode event %d (%s) of issue %s: %w", event.ID, event.Type, issue, err)
+	}
+	opened, err := model.IssueCreated.Payload(event)
 	if err != nil {
 		return nil, err
 	}
@@ -121,7 +127,7 @@ func ReadOpeningGitHubReference(ctx context.Context, q store.Queryer, issue stri
 	}
 	if head.InRepository != nil && *head.InRepository && commitid.Valid(head.Head) && head.Branch != "" &&
 		(head.Issue == "" || head.Issue == issue) &&
-		(opened.OpeningGitHubReference == nil || head.FactsAt != nil && head.FactsAt.After(createdAt)) {
+		(opened.OpeningGitHubReference == nil || head.FactsAt != nil && head.FactsAt.After(event.CreatedAt)) {
 		reference.Kind = "pull_request"
 	}
 	return reference, nil
@@ -220,7 +226,7 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 		if err := rows.Scan(&p.Repository, &p.Number, &p.Head, &p.Merge, &p.State, &p.Base, &p.BaseCommit, &p.Protected,
 			&facts.joinedMerge, &facts.pendingJoiner, &facts.unownedJoin,
 			&p.HeadRepository, &p.OriginalAuthor, &p.OriginalBranch, &facts.applicabilityBranch, &facts.applicabilityRepository,
-			&facts.carriedReceipts, &facts.joinedReceipts, &facts.landedReceipts,
+			&facts.carriedReceipts, &facts.joinedReceipts, &facts.landedReceipts, &facts.keptReceipts,
 			&readiness, &conflictInvalidatedAt, &configured, &baseCurrent, &policyCurrent, &latestIdentity,
 			&facts.repositoryID, &facts.pullRequestID, &facts.stateAt, &facts.latest); err != nil {
 			return err
@@ -285,6 +291,7 @@ func (w *TaskWorkflow) readOtherPullObservations(ctx context.Context, q store.Qu
 			&facts.repositoryID, &facts.pullRequestID, &facts.stateAt); err != nil {
 			return err
 		}
+		p.RepositoryID, p.PullID = facts.repositoryID, facts.pullRequestID
 		// The query leaves out every current (repo, number), so this key names only this occurrence.
 		if w.pullState == nil {
 			w.pullState = make(map[taskPullID]taskPullState)
@@ -528,6 +535,10 @@ const taskPullEvidenceQuery = `
 	             where c.issue_key = $1 and c.repository = lower(h.repo) and c.pull_request = h.number
 	               and c.base_ref = h.base_ref and c.head_sha = h.head_sha and c.joined_scopes is not null
 	               and c.landed_sha = h.merge_commit_sha),
+	       array(select distinct c.receipt_id::text from workflow_task_carried_heads c
+	             where c.issue_key = $1 and c.repository = lower(h.repo) and c.pull_request = h.number
+	               and c.base_ref = h.base_ref and c.head_sha = h.head_sha and c.carry_kept
+	               and h.state = 'open' and c.base_sha = r.base_sha),
 	       w.github_readiness, w.github_readiness_invalidated_at, watched.repo is not null,
 	       coalesce(w.github_readiness->>'base' = workflow_task_readiness_base_tip(
 	           h.base_ref, tip.sha, tip.observed_at, r.default_branch, r.base_sha, greatest(r.read_at, r.base_moved_at)), false),

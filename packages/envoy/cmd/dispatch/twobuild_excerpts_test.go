@@ -194,9 +194,27 @@ func holdExcerptWorkerLeases(t *testing.T, label string, database *store.Store, 
 
 func wakeTwoBuildBlockIndex(t *testing.T, database *store.Store) {
 	t.Helper()
-	if _, err := database.Pool.Exec(testwait.Context(t), `select pg_notify('dispatch_test_block_index', '')`); err != nil {
+	notifyTwoBuildBlockIndex(testwait.Context(t), t, database)
+}
+
+func notifyTwoBuildBlockIndex(ctx context.Context, t *testing.T, database *store.Store) {
+	t.Helper()
+	if _, err := database.Pool.Exec(ctx, `select pg_notify('dispatch_test_block_index', '')`); err != nil {
 		t.Fatalf("wake the block-index pass: %v", err)
 	}
+}
+
+func wakeTwoBuildBlockIndexUntil(t *testing.T, database *store.Store, what string, read func() (string, bool)) {
+	t.Helper()
+	reading := testwait.ReadingContext(t)
+	var woken time.Time
+	testwait.Until(t, what, func() (string, bool) {
+		if time.Since(woken) >= 100*time.Millisecond {
+			notifyTwoBuildBlockIndex(reading, t, database)
+			woken = time.Now()
+		}
+		return read()
+	})
 }
 
 func holdWorkerLeases(t *testing.T, label string, database *store.Store, leases []string, processes ...*dispatchProcess) func() {
@@ -516,26 +534,20 @@ func setDocumentVisibility(t *testing.T, db *store.Store, refKey, visibility str
 		`, refKey, visibility)
 		updated <- err
 	}()
-	err, answered := testwait.Within(updated, time.Second)
-	if !answered {
-		seen := "nowhere"
-		testwait.Until(t, fmt.Sprintf("backend %d to set visibility %q on %s", backend, visibility, refKey), func() (string, bool) {
-			select {
-			case err = <-updated:
-				return seen, true
-			default:
-			}
-			if activity, readErr := backendActivity(ctx, db, backend); readErr == nil {
-				seen = activity
-			}
-			return seen, false
-		})
-		if err != nil {
-			err = fmt.Errorf("%w; last seen %s", err, seen)
+	seen := "nowhere"
+	testwait.Until(t, fmt.Sprintf("backend %d to set visibility %q on %s", backend, visibility, refKey), func() (string, bool) {
+		select {
+		case err = <-updated:
+			return seen, true
+		default:
 		}
-	}
+		if activity, readErr := backendActivity(ctx, db, backend); readErr == nil {
+			seen = activity
+		}
+		return seen, false
+	})
 	if err != nil {
-		t.Fatalf("backend %d set visibility %q on %s: %v", backend, visibility, refKey, err)
+		t.Fatalf("backend %d set visibility %q on %s, last seen %s: %v", backend, visibility, refKey, seen, err)
 	}
 }
 

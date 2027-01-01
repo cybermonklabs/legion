@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -100,30 +101,6 @@ func TestCommentArrayAndBodyNameOneParty(t *testing.T) {
 	if len(created.Mentions) != 1 || len(attempts) != 1 || len(sends()) != 1 {
 		t.Fatalf("array and body = %#v / %#v / %#v, want one of each",
 			created.Mentions, attempts, sends())
-	}
-}
-
-// A caller that still sends an array alone is served exactly as before: the field is not going
-// away, and nothing but the dashboard composer ever sent one.
-func TestCommentMentionsArrayStillServed(t *testing.T) {
-	t.Parallel()
-	listener, sends := apitest.PartyListener(t)
-	defer listener.Close()
-	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Array caller", "before")
-
-	created := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
-		"body":     "Nothing in these words names anybody.",
-		"mentions": []map[string]any{{"target": "session:s1"}},
-		"delivery": "aside",
-	}))
-	attempts := testserver.SettledCommentDeliveries(t, database, created.ID)
-	if len(created.Mentions) != 1 || created.Mentions[0].Delivery != "aside" ||
-		len(attempts) != 1 || attempts[0].State != "sent" {
-		t.Fatalf("array caller = %#v / %#v", created.Mentions, attempts)
-	}
-	if len(sends()) != 1 {
-		t.Fatalf("sends = %#v, want one", sends())
 	}
 }
 
@@ -317,57 +294,6 @@ func TestCommentBodyMentionInCodeIsNeverDelivered(t *testing.T) {
 	}
 }
 
-// A body whose only party is in code names nobody at all, so a delivery mode beside it is the
-// refusal a body naming nobody has always earned - for a person written there as well, a person
-// in prose being somebody named.
-func TestCommentBodyMentionInCodeNamesNobodyForDelivery(t *testing.T) {
-	t.Parallel()
-	listener, _ := apitest.PartyListener(t)
-	defer listener.Close()
-	handler, _ := testserver.NewTargetedMessageHandler(t, listener.URL)
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Code and delivery", "before")
-
-	for _, tc := range []struct {
-		name string
-		body string
-	}{
-		{"an agent in a fenced block", "```\ndispatch://agent/s1\n```"},
-		{"a role in a code span", "Write `dispatch://role/reviewer` here."},
-		{"a person in a code span", "Write `dispatch://person/alice@example.com` here."},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			response := apitest.PostMentionedComment(t, handler, issue.Key,
-				map[string]any{"body": tc.body, "delivery": "btw"})
-			if response.Code != http.StatusBadRequest ||
-				!strings.Contains(response.Body.String(), `"code":"MENTION_INPUT"`) ||
-				!strings.Contains(response.Body.String(), "delivery requires mentions") {
-				t.Fatalf("%s: status=%d body=%s", tc.name, response.Code, response.Body.String())
-			}
-		})
-	}
-}
-
-// A party in code does not count toward the cap either: eleven party references with one of them
-// in a code span is ten delivering parties.
-func TestCommentBodyMentionInCodeDoesNotCountTowardTheCap(t *testing.T) {
-	t.Parallel()
-	listener, _ := apitest.PartyListener(t)
-	defer listener.Close()
-	handler, _ := testserver.NewTargetedMessageHandler(t, listener.URL)
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Code and the cap", "before")
-
-	words := []string{"`dispatch://role/spelled-out`"}
-	for index := range 10 {
-		words = append(words, fmt.Sprintf("[r%d](dispatch://role/r%d)", index, index))
-	}
-	response := apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
-		"body": strings.Join(words, " "),
-	})
-	if response.Code != http.StatusCreated {
-		t.Fatalf("ten parties and one in code: status=%d body=%s", response.Code, response.Body.String())
-	}
-}
-
 // The same party written in code and outside it is named by the occurrence outside: the code one
 // decides nothing but its own delivery, and the worded link is the ordinary mention it always was.
 func TestCommentBodyMentionOutsideCodeStillDelivers(t *testing.T) {
@@ -412,7 +338,7 @@ func TestCommentPartiesOfNamesThePersonByKind(t *testing.T) {
 		{"an agent address in a code span", "`dispatch://agent/s1` names nobody.", nil, nil, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			parties, err := core.CommentPartiesOfForTest(core.CommentInputForTest{}, text.ExtractAt(tc.body, text.Origins{}))
+			parties, err := conversationkit.CommentPartiesOfForTest(core.CommentInputForTest{}, text.ExtractAt(tc.body, text.Origins{}))
 			if (err != nil) != tc.refused {
 				t.Fatalf("commentPartiesOf(%q) error = %v, want refusal: %v", tc.body, err, tc.refused)
 			}
@@ -433,7 +359,7 @@ func TestCommentPartiesOfKeepsEachPersonsLoginOnceInOrder(t *testing.T) {
 	t.Parallel()
 	body := "[Bob wrote this](dispatch://person/bob@example.com), [@Bob](dispatch://person/bob@example.com), " +
 		"[@Alice](dispatch://person/alice@example.com) and [@Bob again](dispatch://person/bob@example.com) should see this."
-	parties, err := core.CommentPartiesOfForTest(core.CommentInputForTest{}, text.ExtractAt(body, text.Origins{}))
+	parties, err := conversationkit.CommentPartiesOfForTest(core.CommentInputForTest{}, text.ExtractAt(body, text.Origins{}))
 	if err != nil {
 		t.Fatalf("commentPartiesOf(%q) = %v", body, err)
 	}

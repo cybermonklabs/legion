@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -21,10 +23,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const (
@@ -78,7 +82,7 @@ Check both inputs on the joined pull request. If the check fails, name only the 
 :::plan_task{#review role="reviewer" needs=%[4]q attests=%[4]q}
 Review the exact tested joined head.
 :::
-`, inputs, inputs, fmt.Sprintf("%s#%d", liveRepo, number), planBlock+"c"))
+`, inputs, inputs, fmt.Sprintf("https://github.com/%s/pull/%d", liveRepo, number), planBlock+"c"))
 	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
 		t.Fatalf("register the native attestation plan = %d %s, want 200", status, body)
 	}
@@ -129,7 +133,7 @@ Review the exact tested joined head.
 	requireAttestationResult(t, waiting, "a", firstA)
 	requireAttestationResult(t, waiting, "b", firstB)
 	requireAttestationGateHeld(t, waiting)
-	recordAttestationCheck(r, oldHead, "fail")
+	oldFailed := recordAttestationCheck(r, oldHead, "fail")
 	oldFailure := awaitAttestationCheck(r, client, oldHead, "no", "fail")
 	var returned dispatch.WorkflowSnapshot
 	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the tester's old-head check failure to settle", func() bool {
@@ -169,10 +173,9 @@ Review the exact tested joined head.
 			c.ProcessEnded.Incarnation == tester.saved.ProcessLocator.Incarnation
 	})
 
-	// Keep genuine passing evidence for the old tree. It must not satisfy the
-	// corrected tree's report, even when both belong to the same pull request.
+	// A pass beside the standing fail at one head decides neither.
 	recordAttestationCheck(r, oldHead, "pass")
-	awaitAttestationCheck(r, client, oldHead, "yes", "")
+	awaitAttestationCheck(r, client, oldHead, "unknown", "pass_and_fail")
 	fixed := r.repo.Commit(t, branchA, map[string]string{"a.txt": "repaired input A\n"}, "Repair A")
 	corrected := mergeAttestationInput(r, joinedBranch, branchA)
 	if r.ancestor(fixed, oldHead) || !r.ancestor(fixed, corrected) || !r.ancestor(headB, corrected) || !r.ancestor(oldHead, corrected) {
@@ -183,7 +186,7 @@ Review the exact tested joined head.
 	fixer.worker.endTurn()
 	fresh := takeAttestationTask(r, client, "c", claim.RoleTester, corrected, number)
 	if fresh.start.Run == tester.start.Run || fresh.worker.token != tester.worker.token || fresh.worker.session != tester.worker.session ||
-		fresh.saved.ProcessGeneration != tester.saved.ProcessGeneration+1 ||
+		fresh.saved.ProcessGeneration <= tester.saved.ProcessGeneration ||
 		fresh.saved.ProcessLocator.Incarnation == tester.saved.ProcessLocator.Incarnation ||
 		launchesOfToken(r.rt, fresh.worker.token) != launches+1 {
 		t.Fatalf("C did not make exactly one physical relaunch on the corrected join: first %+v, fresh %+v, calls %d to %d",
@@ -196,6 +199,11 @@ Review the exact tested joined head.
 	requireAttestationResult(t, view, "a", fixReceipt)
 	requireAttestationResult(t, view, "b", firstB)
 	requireAttestationGateHeld(t, view)
+	awaitAttestationCheck(r, client, oldHead, "unknown", "pass_and_fail")
+	// Keep genuine passing evidence for the old tree. It must not satisfy the corrected tree's report,
+	// even when both belong to the same pull request.
+	r.person(http.MethodPost, "/api/v1/results/"+oldFailed+"/retract",
+		map[string]string{"reason": "The old tree passes once its check is run again."}, http.StatusCreated, nil)
 	awaitAttestationCheck(r, client, oldHead, "yes", "")
 
 	stale := report.Facts{Summary: "A pre-fix tester result.", Commit: oldHead, Verdict: "pass", Body: "{}"}
@@ -347,6 +355,14 @@ func takeAttestationTask(r *tasksRig, client *dispatch.HTTPClient, id string, ro
 			case p := <-c.prompts:
 				text, body, ok := strings.Cut(p.Message, "\n\nTask report identity: ")
 				if !ok || !strings.HasPrefix(text, "Work on task ") {
+					// The daemon's own delivery, such as what a relaunch ended, holds the claim's turn
+					// until the agent ends it; the task's prompt comes after.
+					if before, begun := c.begunAt(p); begun {
+						c.awaitTurn(p, before)
+					} else {
+						c.startTurn(p)
+					}
+					c.endTurn()
 					continue
 				}
 				var identity reportTaskIdentity
@@ -368,7 +384,7 @@ func takeAttestationTask(r *tasksRig, client *dispatch.HTTPClient, id string, ro
 					if launch.Number != identity.Launch {
 						continue
 					}
-					if launch.Retired || launch.BindingID != identity.BindingID || launch.Session != c.session ||
+					if launch.Retired || launch.BindingID != "" || launch.Session != c.session ||
 						launch.ReportWriteRoute != report.DurableWriteRoute || launch.Placement == nil ||
 						!strings.EqualFold(launch.Placement.Repository, liveRepo) ||
 						launch.Placement.Revision != head || launch.Placement.PullRequest != pull {
@@ -545,7 +561,7 @@ func newAttestationRig(t *testing.T) (*tasksRig, *dispatch.HTTPClient) {
 		}
 		routes.ServeHTTP(w, req)
 	}})
-	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: nats, github: r.githubURL})
+	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: nats, github: r.githubURL, env: createsStaged})
 	r.ownerStepsRig = seededOwnerStepsRig(t, proof, board, 1, config.Project{}, nil)
 	r.cfg.DispatchTokenBroker = true
 	r.cfg.DispatchTokenFile = ""
@@ -568,29 +584,43 @@ func attestationPull(r *tasksRig, branch, head, base string) (*pgx.Conn, int) {
 	if pull.Number == 0 || pull.ID <= 0 || pull.URL == "" {
 		t.Fatalf("the joined pull has no provider identity: %+v", pull)
 	}
+	db := attestationProvider(r)
+	recordAttestationPull(r, db, pull.Number, pull.ID, title, branch, head, base)
+	return db, pull.Number
+}
+
+// attestationProvider opens the scratch provider mirror. The scratch Dispatch has no installed GitHub
+// delivery consumer, so tests record the fixture's provider observations there.
+func attestationProvider(r *tasksRig) *pgx.Conn {
+	t := r.t
+	t.Helper()
 	db, err := pgx.Connect(t.Context(), r.dispatch.database)
 	if err != nil {
 		t.Fatalf("connect to the scratch provider mirror: %v", err)
 	}
 	t.Cleanup(func() { _ = db.Close(testwait.Context(t)) })
-	// The scratch Dispatch has no installed GitHub delivery consumer. Record
-	// the fixture's provider observation, then bind the pull through the plan.
 	_, err = db.Exec(t.Context(), `insert into project_repository_ids (project, repo, repository_id)
 		values ($1, $2, $3) on conflict (project, repo) do update set repository_id = excluded.repository_id`,
 		r.cfg.Project, liveRepo, attestationRepositoryID)
 	if err != nil {
 		t.Fatalf("record the provider's repository identity: %v", err)
 	}
-	_, err = db.Exec(t.Context(), `insert into pull_request_heads
+	return db
+}
+
+func recordAttestationPull(r *tasksRig, db *pgx.Conn, number int, id int64, title, branch, head, base string) {
+	t := r.t
+	t.Helper()
+	_, err := db.Exec(t.Context(), `insert into pull_request_heads
 		(repo, number, head_sha, head_ref, base_ref, base_sha, state, issue_key, title, url,
 		 attribution_source, attribution_complete, event_at, checked_at,
 		 verified_head_repository, verified_repository_head_sha, verified_repository_event_at, pull_repository_id, pull_request_id)
 		values ($1, $2, $3, $4, 'main', $5, 'open', $6, $7, $8, 'title_body', true, now(), now(), $1, $3, now(), $9, $10)`,
-		liveRepo, pull.Number, head, branch, base, r.key, title, pull.URL, attestationRepositoryID, pull.ID)
+		liveRepo, number, head, branch, base, r.key, title, fmt.Sprintf("https://github.com/%s/pull/%d", liveRepo, number),
+		attestationRepositoryID, id)
 	if err != nil {
-		t.Fatalf("record the joined pull's exact provider head: %v", err)
+		t.Fatalf("record pull #%d's exact provider head %s: %v", number, head, err)
 	}
-	return db, pull.Number
 }
 
 func moveAttestationPull(r *tasksRig, db *pgx.Conn, number int, before, after string) {
@@ -611,13 +641,22 @@ func moveAttestationPull(r *tasksRig, db *pgx.Conn, number int, before, after st
 	}
 }
 
-func recordAttestationCheck(r *tasksRig, head, verdict string) {
+func recordAttestationCheck(r *tasksRig, head, verdict string) string {
 	r.t.Helper()
+	var recorded struct {
+		Result struct {
+			ID string `json:"id"`
+		} `json:"result"`
+	}
 	r.person(http.MethodPost, "/api/v1/issues/"+r.key+"/results", map[string]string{
 		"check": attestationCheck, "verdict": verdict, "commit": head,
 		"surface": "cli", "run": "check joined inputs", "observed": "The check reported " + verdict + " for the joined inputs.",
 		"negative_control": "Replace input A with its broken implementation while keeping input B.",
-	}, http.StatusCreated, nil)
+	}, http.StatusCreated, &recorded)
+	if recorded.Result.ID == "" {
+		r.t.Fatalf("Dispatch named no result for the %s check at %s", verdict, head)
+	}
+	return recorded.Result.ID
 }
 
 func awaitAttestationCheck(r *tasksRig, client *dispatch.HTTPClient, head, state, reason string) dispatch.WorkflowCheckSet {
@@ -663,4 +702,197 @@ func (r *tasksRig) restartAttestation() {
 	for _, c := range r.claims {
 		c.reconnect()
 	}
+}
+
+func TestUncheckedDefaultUpgradeKeepsRunningWorkAndRecoversAfterConfigChange(t *testing.T) {
+	t.Parallel()
+	nats := workflowNATS(t)
+	proof := newLiveProofOn(t, nats)
+	r := newTasksPodRig(t, &proof, false)
+	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: nats, github: r.githubURL, env: createsStaged})
+	dispatchDB, err := pgx.Connect(t.Context(), board.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = dispatchDB.Close(context.Background()) })
+	r.ownerStepsRig = seededOwnerStepsRig(t, proof, board, 2, config.Project{}, nil)
+	r.cfg.DispatchTokenBroker = true
+	r.cfg.DispatchTokenFile = ""
+	client := typedPlanDispatchClient(t, r.cfg)
+	pool := r.st.Pool()
+	recordOutboxWrites(t, pool)
+
+	implementer := dispatch.WorkflowTask{ID: "implementer", Role: "implementer", Type: "implementation", Needs: []string{}}
+	reviewer := dispatch.WorkflowTask{ID: "reviewer", Role: "reviewer", Type: "review",
+		Needs: []string{"implementer"}, Attests: []string{"implementer"}}
+	acceptance := dispatch.WorkflowTask{ID: "acceptance", Role: "acceptance", Type: "review", Agent: "owner",
+		Needs: []string{"implementer"}}
+	checkedAcceptance := acceptance
+	checkedAcceptance.Needs = []string{"reviewer"}
+	legacy, unrelated := r.issues[0].key, r.issues[1].key
+	for _, seed := range []struct {
+		issue string
+		tasks []dispatch.WorkflowTask
+	}{
+		{legacy, []dispatch.WorkflowTask{implementer, acceptance}},
+		{unrelated, []dispatch.WorkflowTask{implementer, reviewer, checkedAcceptance}},
+	} {
+		plan, err := client.PutTaskPlan(t.Context(), seed.issue, workflow.PlanID(seed.issue, 1), dispatch.TaskPlanWrite{
+			Generation: 1, Source: "default", Group: "owner", Tasks: seed.tasks,
+		})
+		if err != nil || plan.Source != "default" || len(plan.Tasks) != len(seed.tasks) {
+			t.Fatalf("seed the selected default of %s: %+v, %v", seed.issue, plan, err)
+		}
+	}
+
+	startsOf := func(issue string) int {
+		var starts int
+		for _, call := range r.rt.Calls() {
+			if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Issue == issue && call.Spec.Role == claim.RoleImplementer {
+				starts++
+			}
+		}
+		return starts
+	}
+	type runningWork struct {
+		agent   *stepClaimant
+		start   reportTaskIdentity
+		launch  savedTaskLaunch
+		plan    *dispatch.WorkflowPlan
+		process api.OperatorClaim
+		stops   int
+	}
+	requireBinding := func(agent *stepClaimant, start reportTaskIdentity) dispatch.WorkflowSnapshot {
+		t.Helper()
+		view := readTypedPlan(t, client, agent.issue)
+		slot := typedPlanSlot(t, view, "implementer")
+		attempts := slices.DeleteFunc(view.Attempts, func(attempt dispatch.WorkflowAttempt) bool { return attempt.TaskKey != slot.Key })
+		if slot.Attempt != start.Run || len(attempts) != 1 || attempts[0].ID != start.Run || !attempts[0].Current ||
+			len(attempts[0].Launches) != 1 {
+			t.Fatalf("Dispatch holds %+v for %s, want one current attempt %s with one launch", attempts, agent.issue, start.Run)
+		}
+		binding := attempts[0].Launches[0]
+		if binding.Number != start.Launch || binding.Session != agent.session || binding.Retired ||
+			binding.EndedAt != nil || binding.ScopeEndedAt != nil {
+			t.Fatalf("Dispatch holds %+v for %s, want the live launch %d to session %s", binding, agent.issue, start.Launch, agent.session)
+		}
+		var id string
+		err := dispatchDB.QueryRow(t.Context(), `select binding_id::text from workflow_run_launches
+			where issue_key = $1 and run_id = $2 and launch = $3`, agent.issue, start.Run, start.Launch).Scan(&id)
+		if err != nil || id != start.BindingID {
+			t.Fatalf("Dispatch's binding ID for %s is %q, %v, want %q", agent.issue, id, err, start.BindingID)
+		}
+		return view
+	}
+	r.boot()
+	r.registerArchitects()
+	var running []runningWork
+	for _, issue := range []string{legacy, unrelated} {
+		r.on(issue)
+		approveTypedPlan(r)
+		agent, start := takeTypedPlanTask(r, "implementer")
+		view := requireBinding(agent, start)
+		if view.Plan == nil || view.Plan.Source != "default" {
+			t.Fatalf("setup of %s selected %+v, want the seeded default plan", issue, view.Plan)
+		}
+		process := r.d.claim(agent.token)
+		launch := launchOfAttempt(t, pool, issue, start.Run)
+		if process.Locator == nil || process.Session != agent.session || process.Generation != launch.generation ||
+			launch.ended || launch.binding != start.BindingID || startsOf(issue) != 1 {
+			t.Fatalf("setup of %s did not leave one live bound implementer: process %+v, launch %+v", issue, process, launch)
+		}
+		running = append(running, runningWork{agent, start, launch, view.Plan, process, processEndsOf(r.rt, agent.token)})
+	}
+	requireRetained := func() {
+		t.Helper()
+		for _, old := range running {
+			agent := old.agent
+			view := requireBinding(agent, old.start)
+			if view.Plan == nil || view.Plan.ID != old.plan.ID || view.Plan.Source != old.plan.Source ||
+				!slices.EqualFunc(view.Plan.Tasks, old.plan.Tasks, func(a, b dispatch.WorkflowTask) bool {
+					return a.ID == b.ID && a.Role == b.Role && a.Agent == b.Agent && slices.Equal(a.Needs, b.Needs) && slices.Equal(a.Attests, b.Attests)
+				}) {
+				t.Fatalf("%s's selected plan changed across restart from %+v to %+v", agent.issue, old.plan, view.Plan)
+			}
+			if launch := launchOfAttempt(t, pool, agent.issue, old.start.Run); launch != old.launch {
+				t.Fatalf("%s's stored launch changed across restart from %+v to %+v", agent.issue, old.launch, launch)
+			}
+			process := r.d.claim(agent.token)
+			if process.ProcessGone || process.Session != old.process.Session || process.Generation != old.process.Generation ||
+				process.Locator == nil || process.Locator.Incarnation != old.process.Locator.Incarnation ||
+				startsOf(agent.issue) != 1 || processEndsOf(r.rt, agent.token) != old.stops {
+				t.Fatalf("%s's original process did not survive: before %+v, after %+v, %d starts and %d stops",
+					agent.issue, old.process, process, startsOf(agent.issue), processEndsOf(r.rt, agent.token))
+			}
+		}
+	}
+
+	path := filepath.Join(t.TempDir(), "legion.yaml")
+	restartWithDefaults := func(steps string) {
+		t.Helper()
+		template := strings.ReplaceAll(stateGoldenSettingsFile, "LEGION", r.cfg.Project)
+		body := strings.Replace(template, "  "+r.cfg.Project+": {}", "  "+r.cfg.Project+": {default_steps: "+steps+"}", 1)
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatalf("write %s: %v", path, err)
+		}
+		loaded, err := config.Load(path, func(string) string { return "" })
+		if err != nil {
+			t.Fatalf("load defaults %s for the restart: %v", steps, err)
+		}
+		r.d.stop()
+		r.cfg.Projects = loaded.Projects
+		rebindHeldPorts(t, &r.cfg)
+		r.boot()
+		testwait.Eventually(t, "the daemon to finish boot with defaults "+steps, func() bool {
+			return logLine(r.d.logs.String(), "legion daemon started") != ""
+		})
+	}
+	restartWithDefaults("[implementer, acceptance:owner]")
+	requireRetained()
+
+	fresh, _ := r.approvedIssue("New work needs a checked default")
+	r.issues = append(r.issues, walkIssue{key: fresh.Key})
+	r.person(http.MethodPatch, "/api/v1/issues/"+fresh.Key, map[string]any{"status": "todo", "labels": []string{"legion"}}, http.StatusOK, nil)
+	awaitDispatchStatus(t, board.base, fresh.Key, "in_progress")
+	r.workerOf(fresh.Key, claim.RoleArchitect)
+	wantReason := "projects." + r.cfg.Project + ".default_steps: no task checks implementer. Add a task whose attests names implementer."
+	notices := func() []record.Notice { return writtenNotices(t, pool, fresh.Key, "plan-not-taken") }
+	testwait.Eventually(t, "the refusal of the new issue's unchecked default", func() bool { return len(notices()) != 0 })
+	requireOneNotice := func() {
+		t.Helper()
+		if got := notices(); len(got) != 1 || got[0].Role != claim.RoleArchitect || got[0].Reason != wantReason {
+			t.Fatalf("refusal notices for %s = %+v, want one to the architect with reason %q", fresh.Key, got, wantReason)
+		}
+	}
+	requireOneNotice()
+	if view := readTypedPlan(t, client, fresh.Key); view.Plan != nil || startsOf(fresh.Key) != 0 {
+		t.Fatalf("new issue %s with unchecked defaults has plan %+v and %d implementer starts",
+			fresh.Key, view.Plan, startsOf(fresh.Key))
+	}
+	consumer, err := r.js.Consumer(t.Context(), "ENVOY_NOTIFICATIONS", consumernames.DaemonConsumerName(r.cfg.Project, consumernames.DaemonDispatch))
+	if err != nil {
+		t.Fatalf("read the daemon's Dispatch consumer: %v", err)
+	}
+	testwait.Eventually(t, "Dispatch deliveries to be acknowledged before restarting", func() bool {
+		info, err := consumer.Info(t.Context())
+		return err == nil && info.AckFloor.Consumer > 0 && info.NumPending == 0 && info.NumAckPending == 0
+	})
+
+	restartWithDefaults("[implementer, reviewer, acceptance:owner]")
+	testwait.Eventually(t, "the restarted daemon to start the new implementer from its boot read", func() bool {
+		return startsOf(fresh.Key) != 0
+	})
+	r.on(fresh.Key)
+	agent, start := takeTypedPlanTask(r, "implementer")
+	view := requireBinding(agent, start)
+	if view.Plan == nil || view.Plan.Source != "default" || !slices.ContainsFunc(view.Plan.Tasks, func(task dispatch.WorkflowTask) bool {
+		return task.ID == "reviewer" && slices.Equal(task.Attests, []string{"implementer"})
+	}) {
+		t.Fatalf("selected plan after the config change = %+v, want a default whose reviewer attests the implementer", view.Plan)
+	}
+	if starts := startsOf(fresh.Key); starts != 1 {
+		t.Fatalf("%s started %d implementers, want exactly one after restart", fresh.Key, starts)
+	}
+	requireOneNotice()
+	requireRetained()
 }

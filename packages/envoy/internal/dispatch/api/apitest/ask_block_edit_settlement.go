@@ -20,15 +20,20 @@ func SeedBlockAsk(t *testing.T, handler http.Handler, title, blockID, markdown, 
 }, string) {
 	t.Helper()
 	issue := CreateInteractionIssue(t, handler, "TEST", title, "Context\n")
-	written := SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	return issue, WriteBlockAsk(t, handler, issue.Key, issue.PrimaryArtifactID, blockID, markdown, question)
+}
+
+func WriteBlockAsk(t *testing.T, handler http.Handler, issueKey, artifactID, blockID, markdown, question string) string {
+	t.Helper()
+	written := SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
 		"actor": SessionActor(),
 		"ops":   []map[string]string{{"op": "insert", "after": "end", "markdown": markdown}},
 	})
 	if written.Code != http.StatusOK {
 		t.Fatalf("write ask block: status=%d body=%s", written.Code, written.Body.String())
 	}
-	AwaitIndexedAskBlock(t, handler, issue.PrimaryArtifactID, blockID, question)
-	return issue, BlockAskID(t, handler, issue.Key, blockID)
+	AwaitIndexedAskBlock(t, handler, artifactID, blockID, question)
+	return BlockAskID(t, handler, issueKey, blockID)
 }
 
 func BlockAskID(t *testing.T, handler http.Handler, issueKey, blockID string) string {
@@ -69,15 +74,14 @@ func AwaitSettledVersion(t *testing.T, published <-chan model.Event, artifactID 
 		if event.Type == "" {
 			t.Fatalf("the broker's subscription closed before version %d of %s was published", number, artifactID)
 		}
-		if event.Type != "artifact.version" {
+		if event.Type != model.ArtifactVersion.Type() {
 			continue
 		}
-		payload, isMap := event.Payload.(map[string]any)
-		version, isVersion := payload["version"].(model.Version)
-		if !isMap || !isVersion {
-			t.Fatalf("artifact.version payload = %#v, want the map ArtifactVersionEventPayload builds", event.Payload)
+		payload, err := model.ArtifactVersion.Payload(event)
+		if err != nil {
+			t.Fatalf("read the published version: %v", err)
 		}
-		if payload["artifact_id"] == artifactID && version.Number == number {
+		if payload.ArtifactID == artifactID && payload.Version.Number == number {
 			return
 		}
 	}

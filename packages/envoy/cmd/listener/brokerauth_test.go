@@ -62,6 +62,13 @@ func listenerBrokerTokens(t *testing.T, broker *ciphertokentest.StubBroker) *bro
 	return listenerBrokerTokensOver(t, broker.Server.URL, &spentProofsInMemory{})
 }
 
+func listenerFixtureHTTP(t testing.TB) *http.Client {
+	t.Helper()
+	transport := &http.Transport{}
+	t.Cleanup(transport.CloseIdleConnections)
+	return &http.Client{Transport: transport}
+}
+
 func listenerBrokerTokensOver(t *testing.T, brokerURL string, replay rfc9449.DPoPReplayStorage, adjust ...func(*ciphertoken.Options)) *brokerTokens {
 	t.Helper()
 	tokens := newBrokerTokens(listenerBrokerConfig{
@@ -90,25 +97,27 @@ func listenerBrokerTokensOver(t *testing.T, brokerURL string, replay rfc9449.DPo
 
 func sessionAnswer(session, person, jkt string) ciphertoken.Introspection {
 	return ciphertoken.Introspection{
-		Active:       true,
-		Session:      session,
-		Person:       person,
-		ProjectScope: ciphertoken.ProjectScopePerson,
-		ValidFor:     new(int64(8)),
-		ClientID:     ciphertoken.ExchangeClientID,
-		Thumbprint:   jkt,
+		Active:            true,
+		Session:           session,
+		Person:            person,
+		ProjectScope:      ciphertoken.ProjectScopePerson,
+		ValidFor:          new(int64(8)),
+		ClientID:          ciphertoken.ExchangeClientID,
+		Thumbprint:        jkt,
+		ProjectsCheckedAt: time.Now().UnixMilli(),
 	}
 }
 
 func serviceAnswer(session, service, jkt string) ciphertoken.Introspection {
 	return ciphertoken.Introspection{
-		Active:       true,
-		Session:      session,
-		Service:      service,
-		ProjectScope: ciphertoken.ProjectScopePerson,
-		ValidFor:     new(int64(8)),
-		ClientID:     ciphertoken.ExchangeClientID,
-		Thumbprint:   jkt,
+		Active:            true,
+		Session:           session,
+		Service:           service,
+		ProjectScope:      ciphertoken.ProjectScopePerson,
+		ValidFor:          new(int64(8)),
+		ClientID:          ciphertoken.ExchangeClientID,
+		Thumbprint:        jkt,
+		ProjectsCheckedAt: time.Now().UnixMilli(),
 	}
 }
 

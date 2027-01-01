@@ -16,7 +16,8 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -36,6 +37,8 @@ type takeOverTries struct {
 
 const takeOverTryStep = time.Millisecond
 
+const retriedTakeOverWindow = 3 * time.Second
+
 func takeOverServer(t *testing.T) (*apitest.TakeOverListener, *takeOverTries, http.Handler, *store.Store) {
 	t.Helper()
 	listener := apitest.StartTakeOverListener(t)
@@ -50,7 +53,7 @@ func takeOverServer(t *testing.T) (*apitest.TakeOverListener, *takeOverTries, ht
 	}))
 	testcleanup.Add(t, front.Close)
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: front.URL, Clock: clock, TakeoverWindow: api.ListenerTakeoverWindowForTest,
+		EnvoyURL: front.URL, Clock: clock, TakeoverWindow: conversations.ListenerTakeoverWindowForTest,
 	})
 	return listener, tries, handler, database
 }
@@ -183,30 +186,31 @@ func TestACommentDuringAListenerTakeOverReachesTheRouteHolderOnce(t *testing.T) 
 // waits must not stack per mention: a comment mentioning several ended sessions has every try its
 // mentions make inside one take-over window, so the outcome of each is known well inside the
 // dispatch CLI's 60 s request abort, which a client retrying on a missing outcome would otherwise
-// hit. The span is the listener's own record of the tries the comment's mentions made, from the
-// first registry read to the last, each read on the server's clock: a fake at the window every
-// deployment runs, so neither the test's start of the request nor its wait for the answer counts.
+// hit. The order of the listener's registry reads shows it: each session is read before the last
+// read of the other. A span of time would show nothing, since the tries are paced by the database's
+// clock and the reads would be stamped on the server's, which the test holds.
 func TestACommentMentioningSeveralEndedSessionsAnswersWithinOneTakeOverWindow(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.New(time.Now())
 	var calls apitest.ListenerCalls
 	calls.On(clock)
 	var mu sync.Mutex
-	var reads []time.Time
+	var reads []string
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer calls.Took()()
 		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/") {
+			session := strings.TrimPrefix(r.URL.Path, "/v1/registry/")
 			mu.Lock()
-			reads = append(reads, clock.Now())
+			reads = append(reads, session)
 			mu.Unlock()
-			apitest.WriteSessionRecordAt(t, w, `[]`, strings.TrimPrefix(r.URL.Path, "/v1/registry/"), clock.Now())
+			apitest.WriteSessionRecordAt(t, w, `[]`, session, clock.Now())
 			return
 		}
 		w.WriteHeader(http.StatusNotFound)
 	}))
 	defer listener.Close()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: listener.URL, Clock: clock, TakeoverWindow: api.ListenerTakeoverWindowForTest,
+		EnvoyURL: listener.URL, Clock: clock, TakeoverWindow: retriedTakeOverWindow,
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Ended sessions", "before")
 
@@ -218,7 +222,6 @@ func TestACommentMentioningSeveralEndedSessionsAnswersWithinOneTakeOverWindow(t 
 	responses := apitest.PostMentionedCommentInBackground(t, handler, issue.Key, map[string]any{
 		"body": "Did either of you finish this?", "mentions": mentions,
 	})
-	const clientAbort = 60 * time.Second
 	testwait.Until(t, "the comment's attempts committed", func() (string, bool) {
 		var committed int
 		if err := database.Pool.QueryRow(context.Background(), `select count(*) from comment_deliveries`).Scan(&committed); err != nil {
@@ -249,15 +252,17 @@ func TestACommentMentioningSeveralEndedSessionsAnswersWithinOneTakeOverWindow(t 
 	mu.Lock()
 	tries := slices.Clone(reads)
 	mu.Unlock()
-	var took time.Duration
-	if len(tries) > 0 {
-		took = tries[len(tries)-1].Sub(tries[0])
+	first, last := map[string]int{}, map[string]int{}
+	for at, session := range tries {
+		if _, read := first[session]; !read {
+			first[session] = at
+		}
+		last[session] = at
 	}
-	if took > api.ListenerTakeoverWindowForTest {
-		t.Fatalf("the comment mentioning %d ended sessions had its mentions make their listener tries over %v, want within %v: "+
-			"each mention waited out its own %v take-over window one after another, so the wait grows with every "+
-			"mention and the dispatch CLI's %v abort fires after the comment committed",
-			len(ended), took, api.ListenerTakeoverWindowForTest, api.ListenerTakeoverWindowForTest, clientAbort)
+	if len(first) != len(ended) || first[ended[1]] > last[ended[0]] || first[ended[0]] > last[ended[1]] {
+		t.Fatalf("the mentions of %v had the listener read %v, want each session read before the last read of the other: "+
+			"a mention that waits out its take-over window only after another's makes the wait grow with every mention",
+			ended, tries)
 	}
 }
 
@@ -317,8 +322,7 @@ func receivedDuringTakeOver(
 }
 
 // A person's comment on an issue that session s1 claims and that has no route reaches s1 from the
-// claimant route (the outbox's addClaimantRoute) unless the comment's mention of s1 delivered
-// it. The mention's delivery intent is the first destination of the comment's event on s1's key,
+// claimant route unless the comment's mention of s1 delivered it. The mention's delivery intent is the first destination of the comment's event on s1's key,
 // and the claimant's copy is decided behind it once the mention has settled (D4), so a mention
 // that only lands after the listener take-over's retries still leaves s1 one copy
 // (dispatch://INFRA-7343).
@@ -342,8 +346,7 @@ func TestACommentDuringAListenerTakeOverReachesTheClaimantOnce(t *testing.T) {
 }
 
 // A person's reply on an ask's thread reaches every session that follows the ask - its asker s1
-// here - from the follower route (the outbox's addFollowerRoutes) unless the reply's mention
-// of s1 delivered it. The reply names the ask, not a comment to reply to, so it is in a thread with
+// here - from the follower route unless the reply's mention of s1 delivered it. The reply names the ask, not a comment to reply to, so it is in a thread with
 // an agent even with no route, no reply_to, no anchor and no document; the follower's copy is
 // decided behind the mention's intent on s1's key, as the claimant's is above (D4).
 func TestAnAskReplyDuringAListenerTakeOverReachesTheFollowerOnce(t *testing.T) {
@@ -370,7 +373,7 @@ func TestAnAskReplyDuringAListenerTakeOverReachesTheFollowerOnce(t *testing.T) {
 
 // A person's comment on an issue with no route and no session claimant reaches every session the
 // issue's primary document credits - s1, which wrote it, here - from the primary document route
-// (the outbox's addPrimaryDocumentAuthors) unless the comment's mention of s1 delivered it. A
+// unless the comment's mention of s1 delivered it. A
 // comment on the issue's conversation is on no document itself, so it must resolve its mentions
 // through the take-over before it commits once the issue's primary document credits a session.
 func TestACommentDuringAListenerTakeOverReachesThePrimaryDocumentAuthorOnce(t *testing.T) {
@@ -399,9 +402,9 @@ func TestACommentDuringAListenerTakeOverReachesThePrimaryDocumentAuthorOnce(t *t
 // relay's first try of it (intentShouldRetry), and settles the attempt with the last try's
 // answer. Those tries are the relay's, made after the comment's 201 and paced by the intent's
 // own next_attempt_at on the database's clock, not by any timer of the server's, and the outbox
-// publishes the session's own copy once it is failed. The server runs the window every
-// deployment runs, on a fake clock the wait for the attempt moves through the window of every
-// call the stand-in holds (settledCommentDeliveriesOn).
+// publishes the session's own copy once it is failed. The server runs on a fake clock the wait
+// for the attempt moves through the window of every call the stand-in holds
+// (settledCommentDeliveriesOn).
 func TestAMentionWhoseSendsTheListenerRefusesSettlesFailedAfterTheTakeOverWindow(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.New(time.Now())
@@ -430,7 +433,7 @@ func TestAMentionWhoseSendsTheListenerRefusesSettlesFailedAfterTheTakeOverWindow
 	}))
 	defer listener.Close()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: listener.URL, Clock: clock, TakeoverWindow: api.ListenerTakeoverWindowForTest,
+		EnvoyURL: listener.URL, Clock: clock, TakeoverWindow: retriedTakeOverWindow,
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Refused sends", "before")
 

@@ -14,6 +14,7 @@ import { StatusGlyph } from "../../components/list/status";
 import { borderDefault } from "../../theme/shell-classes";
 import { isDocumentBlock } from "./block-reference";
 import type { TextExtent } from "./code-ranges";
+import { fileAtVersion } from "./file-address";
 import { issueReferenceName } from "./issue-reference-name";
 import { isPartyRoute } from "./party-references";
 import { showReferenceEllipsis } from "./reference-punctuation";
@@ -23,6 +24,7 @@ import {
   buildDispatchReference,
   type DispatchReferenceRoute,
   issueOfRoute,
+  namedWithoutPage,
   nodeRouteFromHref,
   referenceHref,
   referenceRouteFromHref,
@@ -34,6 +36,7 @@ import {
   SearchHighlightClassName,
 } from "./search-highlight";
 import { readTextReferences, type TextReference, type TextReferenceFacts } from "./text-references";
+import type { HoldsTreeRow } from "./tree-row-words";
 
 export interface WordStretch {
   readonly start: number;
@@ -57,7 +60,7 @@ export interface ReferenceAnchor {
   readonly wordsKept: boolean;
 }
 
-export const pictureThumbnailClassName = `not-prose inline-block h-10 w-10 shrink-0 rounded border object-cover align-middle ${borderDefault}`;
+export const pictureThumbnailClassName = `not-prose inline-block h-10 w-10 shrink-0 rounded-md border object-cover align-middle ${borderDefault}`;
 
 export interface ReferenceLinking {
   readonly facts: TextReferenceFacts;
@@ -291,10 +294,6 @@ function linkPassReads(node: Node, root: Node): boolean {
     current = current.parentNode;
   }
   return true;
-}
-
-function namedWithoutPage(route: DispatchReferenceRoute): boolean {
-  return route.kind === "person";
 }
 
 function linksReference(reference: TextReference, cited: ReadonlySet<string>): boolean {
@@ -535,7 +534,10 @@ function portalHost(
   return { host: opening, wordsKept: true };
 }
 
-export function collectReferenceAnchors(root: HTMLElement): ReferenceAnchor[] {
+export function collectReferenceAnchors(
+  root: HTMLElement,
+  holdsTreeRow?: HoldsTreeRow
+): ReferenceAnchor[] {
   const appOrigins = dispatchOrigins();
   const targets: ReferenceAnchor[] = [];
   const anchors = Array.from(
@@ -558,6 +560,12 @@ export function collectReferenceAnchors(root: HTMLElement): ReferenceAnchor[] {
         anchor.replaceWith(...anchor.childNodes);
         continue;
       }
+      const file = fileAtVersion(href);
+      if (file !== undefined) {
+        anchor.setAttribute("data-dispatch-href", href);
+        anchor.setAttribute("href", file.link);
+        continue;
+      }
       const shown = anchor.getAttribute("href") ?? "";
       const here = hereHref(shown);
       if (here !== shown) {
@@ -577,12 +585,27 @@ export function collectReferenceAnchors(root: HTMLElement): ReferenceAnchor[] {
     const reference = buildDispatchReference(route);
     const marked = markedStretches(anchor);
     const path = referenceHref(route);
-    if (path === undefined && (reads === "words" || !namedWithoutPage(route))) {
+    const inTree =
+      (route.kind === "requirement" || route.kind === "check") &&
+      holdsTreeRow?.(reference) === true;
+    if (path === undefined && !inTree && (reads === "words" || !namedWithoutPage(route))) {
       anchor.replaceWith(...anchor.childNodes);
       continue;
     }
     let link: HTMLElement = anchor;
-    if (path === undefined) {
+    if (path === undefined && inTree) {
+      anchor.removeAttribute("href");
+      anchor.setAttribute("data-dispatch-ref", reference);
+      anchor.setAttribute("role", "link");
+      anchor.setAttribute("tabindex", "0");
+      anchor.classList.add("cursor-pointer");
+      anchor.addEventListener("keydown", (event: KeyboardEvent) => {
+        if (event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault();
+        event.stopPropagation();
+        anchor.click();
+      });
+    } else if (path === undefined) {
       link = document.createElement("span");
       link.append(...anchor.childNodes);
       anchor.replaceWith(link);

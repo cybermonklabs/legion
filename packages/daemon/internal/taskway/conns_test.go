@@ -44,11 +44,13 @@ func (r fakeRuns) AgentRun(token claim.Token) (Run, bool) {
 
 type fakeLauncher struct {
 	gone       bool
-	turn       bool
+	turn       string
 	sequence   uint64
 	enrollment string
 	token      string
 	asked      []Run
+	orders     []string
+	reason     string
 	err        error
 }
 
@@ -59,9 +61,9 @@ func (l *fakeLauncher) AgentConnection(_ claim.Token, _ string, _ uint64) (uint6
 	return l.sequence, true
 }
 
-func (l *fakeLauncher) AgentTurn(_ claim.Token, _ string, _ uint64) (bool, bool) {
+func (l *fakeLauncher) AgentTurn(_ claim.Token, _ string, _ uint64) (string, bool) {
 	if l.gone {
-		return false, false
+		return "", false
 	}
 	return l.turn, true
 }
@@ -74,6 +76,16 @@ func (l *fakeLauncher) AgentEnrollment(_ context.Context, _ claim.Token, podUID 
 func (l *fakeLauncher) AgentPodToken(_ context.Context, _ claim.Token, podUID string, generation uint64) (string, error) {
 	l.asked = append(l.asked, Run{Generation: generation, PodUID: podUID})
 	return l.token, l.err
+}
+
+func (l *fakeLauncher) AgentCancelTurn(_ context.Context, _ claim.Token, podUID string, generation uint64, turn string) (bool, error) {
+	l.asked, l.orders = append(l.asked, Run{Generation: generation, PodUID: podUID}), append(l.orders, "cancel "+turn)
+	return l.err == nil, l.err
+}
+
+func (l *fakeLauncher) AgentCompact(_ context.Context, _ claim.Token, podUID string, generation uint64, instructions string) (bool, string, error) {
+	l.asked, l.orders = append(l.asked, Run{Generation: generation, PodUID: podUID}), append(l.orders, "compact "+instructions)
+	return l.err == nil && l.reason == "", l.reason, l.err
 }
 
 func layer(t *testing.T, launcher *fakeLauncher) (runtime.Conns, *fakeConn) {
@@ -163,11 +175,11 @@ func TestTheLayerSendsNoTaskAndCompactsNothing(t *testing.T) {
 
 func TestTheLayerReadsTheTurnOfTheLaunchersAgent(t *testing.T) {
 	t.Parallel()
-	for _, turn := range []bool{false, true} {
+	for _, turn := range []string{"", "turn-1"} {
 		conns, _ := layer(t, &fakeLauncher{sequence: 9, turn: turn})
 		state, err := agentConnOf(t, conns).GetState(context.Background())
-		if err != nil || state.IsStreaming != turn {
-			t.Fatalf("GetState with turn=%t = %+v, %v; want IsStreaming=%t", turn, state, err, turn)
+		if err != nil || state.IsStreaming != (turn != "") {
+			t.Fatalf("GetState with the turn %q = %+v, %v; want IsStreaming=%t", turn, state, err, turn != "")
 		}
 	}
 }

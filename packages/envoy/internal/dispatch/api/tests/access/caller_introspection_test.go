@@ -16,11 +16,14 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/callerheadertest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -30,7 +33,7 @@ import (
 
 func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 	t.Parallel()
-	table := testserver.ReadOnlyTable()
+	table := apptest.ReadOnlyTable()
 	var mounted []string
 	for _, route := range table {
 		if route.CallerIntrospection {
@@ -47,7 +50,7 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 	t.Run("fourth-route", func(t *testing.T) {
 		getIssues := testserver.IntrospectionRoute(t, table, "GET /api/v2/issues")
 		postIssues := testserver.IntrospectionRoute(t, table, "POST /api/v2/issues")
-		deletion := api.MountRowForTest(core.RouteRowForTest{Method: http.MethodDelete, Pattern: "/openapi", Versions: core.OnlyV2ForTest})[0]
+		deletion := requestkit.MountRowForTest(core.RouteRowForTest{Method: http.MethodDelete, Pattern: "/openapi", Versions: core.OnlyV2ForTest})[0]
 		bothVersions := core.ApiRouteRouteRowForTest(&read)
 		bothVersions.Versions = 0
 		bothVersions.Pattern = strings.TrimPrefix(bothVersions.Pattern, "/api/v2")
@@ -55,7 +58,7 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 		credentialRoute.CreatesCredential = true
 		credentialStates := check
 		credentialStates.CreatesCredentialStates = []string{"approved"}
-		for _, route := range []core.ApiRouteForTest{getIssues, postIssues, deletion, api.MountRowForTest(bothVersions)[0], credentialRoute, credentialStates} {
+		for _, route := range []core.ApiRouteForTest{getIssues, postIssues, deletion, requestkit.MountRowForTest(bothVersions)[0], credentialRoute, credentialStates} {
 			route.CallerIntrospection = true
 			name := route.Method + " " + route.Pattern
 			faults := api.ReadClassRefusalsForTest([]core.ApiRouteForTest{route})
@@ -88,7 +91,7 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 		actor := model.Actor{Service: new(apitest.DeploysTokenService), Credential: credential}
 		judgedCaller := *core.NewRuleCallerForTest(core.RuleCallerFieldsForTest{Actor: actor, Credential: credential, Broker: true})
 		requireCaller(t, rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/me", "deploys-only", nil)),
-			api.MeV2ForTest{Kind: "agent", Service: new(apitest.DeploysTokenService), Session: new(apitest.DeploysTokenSession), Scopes: []string{"deploys"}})
+			access.MeV2ForTest{Kind: "agent", Service: new(apitest.DeploysTokenService), Session: new(apitest.DeploysTokenSession), Scopes: []string{"deploys"}})
 		for _, route := range []core.ApiRouteForTest{testserver.IntrospectionRoute(t, table, apitest.IntrospectionDocument), check, read} {
 			t.Run(route.Method+" "+route.Pattern, func(t *testing.T) {
 				if !route.CallerIntrospection || route.DeploysScope {
@@ -154,7 +157,7 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 		}
 		for i, coding := range encodings {
 			tag, otherTag := public[i].Header().Get("ETag"), public[1-i].Header().Get("ETag")
-			request := caller.Presenting(t, http.MethodGet, api.OpenAPIV2Path, token, nil)
+			request := caller.Presenting(t, http.MethodGet, requestkit.OpenAPIV2Path, token, nil)
 			request.Header.Set("Accept-Encoding", coding)
 			response := rig.Serve(request)
 			if response.Code != http.StatusOK || !bytes.Equal(response.Body.Bytes(), public[i].Body.Bytes()) {
@@ -164,7 +167,7 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 			requireOnlyTheCallerDiffers(t, fmt.Sprintf("document with coding %q", coding), response, public[i])
 			for _, conditional := range apitest.OpenAPIConditionalReads(tag, otherTag) {
 				anonymous := testserver.RequestServedOpenAPI(t, rig.Handler, "", coding, conditional.Lines)
-				request := caller.Presenting(t, http.MethodGet, api.OpenAPIV2Path, token, nil)
+				request := caller.Presenting(t, http.MethodGet, requestkit.OpenAPIV2Path, token, nil)
 				request.Header.Set("Accept-Encoding", coding)
 				for _, line := range conditional.Lines {
 					request.Header.Add("If-None-Match", line)
@@ -205,8 +208,8 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 					read := func(path string) *httptest.ResponseRecorder {
 						return rig.Serve(caller.Presenting(t, http.MethodGet, path, service.name, nil))
 					}
-					if document := read(api.OpenAPIV2Path); document.Code != http.StatusOK || !bytes.Equal(document.Body.Bytes(), public[0].Body.Bytes()) {
-						t.Errorf("GET %s = %d %d bytes, want the public document's 200 and %d identical bytes", api.OpenAPIV2Path, document.Code, document.Body.Len(), public[0].Body.Len())
+					if document := read(requestkit.OpenAPIV2Path); document.Code != http.StatusOK || !bytes.Equal(document.Body.Bytes(), public[0].Body.Bytes()) {
+						t.Errorf("GET %s = %d %d bytes, want the public document's 200 and %d identical bytes", requestkit.OpenAPIV2Path, document.Code, document.Body.Len(), public[0].Body.Len())
 					}
 					testserver.RequireInvocationRead(t, read(invocation), "restricted", nil, []string{}, []string{}, []*int{})
 					testserver.RequireInvocationRead(t, read(invocation+"%3A1"), "restricted:1", nil, []string{}, []string{}, []*int{})
@@ -285,8 +288,9 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 				t.Errorf("%s lists READ_ONLY_TOKEN at %s, want 403", name, got)
 			}
 			for _, callerCode := range api.CallerCodes() {
-				if _, exists := codes[callerCode.Name()]; exists == public {
-					t.Errorf("%s lists %s: %t, want %t", name, callerCode.Name(), exists, !public)
+				_, exists := codes[callerCode.Name()]
+				if want := !public || callerCode == apicode.Unauthorized; exists != want {
+					t.Errorf("%s lists %s: %t, want %t", name, callerCode.Name(), exists, want)
 				}
 			}
 		}
@@ -432,23 +436,23 @@ func driveCallerIntrospectionAdmission(t *testing.T, routes []core.ApiRouteForTe
 	cut := asof.CutAt(apitest.DatabaseClock(t, database).Add(-time.Hour))
 	expected := map[string]struct {
 		refusal string
-		want    api.MeV2ForTest
+		want    access.MeV2ForTest
 	}{
-		"browser":            {want: api.MeV2ForTest{Kind: "user", Person: new(apitest.BrokerTestPerson)}},
-		"person-broker":      {want: api.MeV2ForTest{Kind: "agent", Person: new(apitest.BrokerTestPerson), Session: new(apitest.BrokerTestSession)}},
-		"person-pod":         {want: api.MeV2ForTest{Kind: "agent", Person: new(apitest.BrokerTestPerson), Session: new(apitest.BrokerTestSession)}},
-		"project-scoped":     {want: api.MeV2ForTest{Kind: "agent", Person: new(apitest.BrokerTestPerson), Session: new(apitest.BrokerTestSession)}},
-		"service-broker":     {want: api.MeV2ForTest{Kind: "agent", Service: new(apitest.BrokerTestService), Session: new(apitest.BrokerTestSession), SignInRequired: true}},
-		"box-sign-in":        {want: api.MeV2ForTest{Kind: "agent", Person: new(apitest.BrokerTestPerson), Session: new(apitest.BrokerTestSession), Scopes: []string{"person", "approve"}}},
+		"browser":            {want: access.MeV2ForTest{Kind: "user", Person: new(apitest.BrokerTestPerson)}},
+		"person-broker":      {want: access.MeV2ForTest{Kind: "agent", Person: new(apitest.BrokerTestPerson), Session: new(apitest.BrokerTestSession)}},
+		"person-pod":         {want: access.MeV2ForTest{Kind: "agent", Person: new(apitest.BrokerTestPerson), Session: new(apitest.BrokerTestSession)}},
+		"project-scoped":     {want: access.MeV2ForTest{Kind: "agent", Person: new(apitest.BrokerTestPerson), Session: new(apitest.BrokerTestSession)}},
+		"service-broker":     {want: access.MeV2ForTest{Kind: "agent", Service: new(apitest.BrokerTestService), Session: new(apitest.BrokerTestSession), SignInRequired: true}},
+		"box-sign-in":        {want: access.MeV2ForTest{Kind: "agent", Person: new(apitest.BrokerTestPerson), Session: new(apitest.BrokerTestSession), Scopes: []string{"person", "approve"}}},
 		"results-only":       {refusal: "RESULTS_ONLY_TOKEN"},
 		"approve-only":       {refusal: "APPROVE_ONLY_TOKEN"},
-		"delegated":          {want: api.MeV2ForTest{Kind: "agent", Person: new(apitest.BrokerTestPerson), Session: new(apitest.BrokerTestSession)}},
-		"read-only-broker":   {want: api.MeV2ForTest{Kind: "agent", Service: new(apitest.BrokerTestReader), Session: new(apitest.BrokerTestSession), Scopes: []string{"read"}}},
-		"cut":                {want: api.MeV2ForTest{Kind: "agent", Person: new(apitest.BrokerTestPerson), Session: new(apitest.BrokerTestSession), Cut: new(core.CutTextForTest(cut.Time())), Scopes: []string{"person", "read"}}},
-		"read-only-personal": {want: api.MeV2ForTest{Kind: "agent", Person: new(apitest.BrokerTestPerson), Scopes: []string{"read"}}},
-		"writing-personal":   {want: api.MeV2ForTest{Kind: "agent", Person: new(apitest.BrokerTestPerson), Scopes: []string{"person"}}},
-		"shared-agent":       {want: api.MeV2ForTest{Kind: "agent"}},
-		"service-token":      {want: api.MeV2ForTest{Kind: "agent", Service: new(apitest.ServiceTokenSubject)}},
+		"delegated":          {want: access.MeV2ForTest{Kind: "agent", Person: new(apitest.BrokerTestPerson), Session: new(apitest.BrokerTestSession)}},
+		"read-only-broker":   {want: access.MeV2ForTest{Kind: "agent", Service: new(apitest.BrokerTestReader), Session: new(apitest.BrokerTestSession), Scopes: []string{"read"}}},
+		"cut":                {want: access.MeV2ForTest{Kind: "agent", Person: new(apitest.BrokerTestPerson), Session: new(apitest.BrokerTestSession), Cut: new(core.CutTextForTest(cut.Time())), Scopes: []string{"person", "read"}}},
+		"read-only-personal": {want: access.MeV2ForTest{Kind: "agent", Person: new(apitest.BrokerTestPerson), Scopes: []string{"read"}}},
+		"writing-personal":   {want: access.MeV2ForTest{Kind: "agent", Person: new(apitest.BrokerTestPerson), Scopes: []string{"person"}}},
+		"shared-agent":       {want: access.MeV2ForTest{Kind: "agent"}},
+		"service-token":      {want: access.MeV2ForTest{Kind: "agent", Service: new(apitest.ServiceTokenSubject)}},
 	}
 	for _, class := range testserver.CredentialClasses(t, issuer, cut, rig) {
 		credential, named := expected[class.Name]
@@ -487,12 +491,12 @@ func driveCallerIntrospectionAdmission(t *testing.T, routes []core.ApiRouteForTe
 	})
 }
 
-func requireCaller(t *testing.T, me *httptest.ResponseRecorder, want api.MeV2ForTest) {
+func requireCaller(t *testing.T, me *httptest.ResponseRecorder, want access.MeV2ForTest) {
 	t.Helper()
 	if me.Code != http.StatusOK {
 		t.Fatalf("GET /api/v2/me = %d %s, want 200", me.Code, me.Body)
 	}
-	got := apitest.DecodeBody[api.MeV2ForTest](t, me)
+	got := apitest.DecodeBody[access.MeV2ForTest](t, me)
 	if got.Kind != want.Kind || !core.StringPointersEqualForTest(got.Person, want.Person) ||
 		!core.StringPointersEqualForTest(got.Service, want.Service) || !core.StringPointersEqualForTest(got.Session, want.Session) ||
 		!core.StringPointersEqualForTest(got.Cut, want.Cut) || got.SignInRequired != want.SignInRequired ||

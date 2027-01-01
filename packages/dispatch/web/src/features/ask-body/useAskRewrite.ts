@@ -1,5 +1,5 @@
 import { notifyManager, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ComponentProps, useLayoutEffect, useState } from "react";
+import { type ComponentProps, useState } from "react";
 
 import type { WriteBounds } from "../../api/client";
 import { useModelDraft } from "../../api/model-draft";
@@ -9,9 +9,11 @@ import { type ModelAidPress, useModelAidMark } from "../../lib/model-aid-mark";
 import { compareTimestamps } from "../../lib/timestamps";
 import { newerRewrite, originalWording } from "../inbox/ask-rewrite";
 import type { AskPress } from "../inbox/ask-writes";
+import { blockQuestionKey } from "../inbox/block-question";
 import { ownerReadKeys } from "../inbox/owner-reads";
 import type { RewriteBadge } from "../inbox/RewriteBadge";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { askRewriteWrite } from "./ask-rewrite-write";
 import { useDraftReveal } from "./useDraftReveal";
 
 interface RewritePress extends AskPress {
@@ -46,10 +48,13 @@ function startedRunKey(askId: string): readonly [string, string] {
 export interface AskRewrite {
   readonly badge: ComponentProps<typeof RewriteBadge>;
   readonly draft: string | undefined;
+  readonly blockDraft: string | null | undefined;
   readonly instructions: RewriteInstructions | undefined;
   readonly original: TextWording | undefined;
+  readonly runAt: string | undefined;
   readonly revealing: boolean;
   readonly running: boolean;
+  readonly shownRewrite: TextRewrite | undefined;
   readonly start: (keyTarget?: Element | null) => void;
   readonly startWithInstructions: (keyTarget?: Element | null) => void;
   readonly toggleOriginal: (() => void) | undefined;
@@ -75,9 +80,11 @@ export function useAskRewrite({
   const [press, setPress] = useState<(ModelAidPress & { readonly askId: string }) | undefined>();
   const readAgain = (rewritten: Ask): Promise<void> =>
     Promise.all(
-      [...ownerReadKeys(rewritten), ["ask-thread", rewritten.id]].map((queryKey) =>
-        queryClient.invalidateQueries({ queryKey })
-      )
+      [
+        ...ownerReadKeys(rewritten),
+        ["ask-thread", rewritten.id],
+        blockQuestionKey(rewritten.block_artifact?.id),
+      ].map((queryKey) => queryClient.invalidateQueries({ queryKey }))
     ).then(() => {
       const { promise, resolve } = Promise.withResolvers<void>();
       notifyManager.schedule(resolve);
@@ -88,7 +95,9 @@ export function useAskRewrite({
   const changeBox = (change: (held: HeldBox) => HeldBox) =>
     setBox((held) => change(held.askId === ask.id ? held : closedBox(ask.id)));
   const rewriting = useKeyedWrite({
+    detail: (press: RewritePress) => press.instructions ?? null,
     inline: true,
+    kind: askRewriteWrite,
     label: (press: RewritePress) => `Rewrite of “${press.questionWords}”`,
     method: "POST",
     write: (press: RewritePress, bounds) => rewrite(press.ask.id, bounds, press.instructions),
@@ -124,7 +133,12 @@ export function useAskRewrite({
           state: "failed",
         }
       : (rewriting.data?.rewrite ?? undefined);
-  const shownRewrite = newerRewrite(pressRewrite, ask.rewrite);
+  const editedAfterPress =
+    pressRewrite?.state === "rewriting" &&
+    ask.rewrite === undefined &&
+    ask.edited_at != null &&
+    compareTimestamps(ask.edited_at, pressRewrite.at) > 0;
+  const shownRewrite = newerRewrite(editedAfterPress ? undefined : pressRewrite, ask.rewrite);
   const rewriteRunning = rewritePending || shownRewrite?.state === "rewriting";
   const original = originalWording(shownRewrite, showingOriginal);
   const startedRun = useQuery({
@@ -132,34 +146,35 @@ export function useAskRewrite({
     queryFn: () => null,
     queryKey: startedRunKey(ask.id),
   }).data;
+  const isOpen = ask.state === "open";
   const draftPath =
+    isOpen &&
+    (!inBlock || !rewritePending) &&
     shownRewrite?.state === "rewriting" &&
     typeof startedRun === "string" &&
     compareTimestamps(shownRewrite.at, startedRun) === 0
-      ? `/api/v1/asks/${ask.id}/rewrites/stream`
+      ? `/api/v2/asks/${ask.id}/rewrites/stream?at=${encodeURIComponent(startedRun)}`
       : null;
-  const streamed =
-    useModelDraft<{ readonly body: string } | null>(
-      draftPath,
-      () => readAgain(ask),
-      shownRewrite?.at
-    )?.body || undefined;
+  const refreshWording = () => readAgain(ask);
+  const streamed = useModelDraft<{ readonly body: string } | null>(
+    draftPath,
+    refreshWording,
+    typeof startedRun === "string" ? startedRun : undefined,
+    refreshWording
+  );
   const failed = shownRewrite?.state === "failed";
   const settled =
     (shownRewrite?.state === "rewritten" && !showingOriginal) || failed ? ask.question : undefined;
-  const reveal = useDraftReveal(streamed, settled, !inBlock);
+  const reveal = useDraftReveal(streamed?.body || undefined, settled, !inBlock);
   const draft = reveal.markdown;
-  const ownWordsInBlock = inBlock && (original !== undefined || draft !== undefined);
-  useLayoutEffect(() => {
-    const frameElement = root?.closest('[data-proof-block-type="ask"]');
-    if (!ownWordsInBlock || frameElement == null) return undefined;
-    frameElement.setAttribute("data-ask-original", "");
-    return () => frameElement.removeAttribute("data-ask-original");
-  }, [root, ownWordsInBlock]);
-  const isOpen = ask.state === "open";
   const runs = isOpen && !isApproval && !rewriteRunning;
   const armKeyTarget = (keyTarget: Element | null | undefined, arm: (control: Element) => void) => {
-    if (keyTarget != null && root?.contains(keyTarget) === true) arm(keyTarget);
+    if (
+      keyTarget != null &&
+      (root?.closest("[data-ask-card]") ?? root)?.contains(keyTarget) === true
+    ) {
+      arm(keyTarget);
+    }
   };
   const send = (instructions?: string, keyTarget?: Element | null) => {
     if (!runs) return;
@@ -211,6 +226,7 @@ export function useAskRewrite({
       showingOriginal: original !== undefined,
       toggleKey: "w",
     },
+    blockDraft: streamed === null ? null : streamed?.body,
     draft,
     instructions:
       heldBox.open && isOpen && !isApproval
@@ -224,8 +240,10 @@ export function useAskRewrite({
           }
         : undefined,
     original,
+    runAt: !rewritePending && shownRewrite?.state === "rewriting" ? shownRewrite.at : undefined,
     revealing: reveal.revealing,
     running: rewriteRunning,
+    shownRewrite,
     start: (keyTarget) => send(undefined, keyTarget),
     startWithInstructions: openBox,
     toggleOriginal: shownRewrite?.state === "rewritten" ? toggleOriginal : undefined,

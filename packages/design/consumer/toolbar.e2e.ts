@@ -1,5 +1,13 @@
 import { expect, type Page, test } from "@playwright/test";
-import { expectedRoles, openPage, pointers, SCHEMES, seriousAxeFindings } from "./rows";
+import {
+  expectedRoles,
+  expectOwnTouchTargets,
+  expectThickerEdge,
+  forceColours,
+  openPage,
+  SCHEMES,
+  seriousAxeFindings,
+} from "./rows";
 
 const open = (page: Page, width: number, scheme: (typeof SCHEMES)[number] = "light") =>
   openPage(page, { hash: "toolbar", heading: "Toolbar buttons", scheme, width });
@@ -29,6 +37,16 @@ test("a toolbar button shows the shared focus outline and runs its press by keyb
   expect(outline).toEqual(["solid", "2px", "2px", focus]);
   await page.keyboard.press("Enter");
   await expect(page.getByRole("status")).toHaveText("Presses: 1");
+});
+
+test("a pressed toolbar button stands out from a quiet one under forced colours", async ({
+  page,
+}) => {
+  await open(page, 1440);
+  await forceColours(page);
+  const compact = page.getByRole("region", { name: "compact" });
+  const button = (name: string) => compact.getByRole("button", { exact: true, name });
+  await expectThickerEdge(button("pressed"), button("quiet"));
 });
 
 test("a held Enter presses a toolbar button once", async ({ page }) => {
@@ -93,45 +111,7 @@ test.describe("with a touch screen", () => {
   for (const width of [1440, 390]) {
     test(`each toolbar button keeps a 44 px target of its own at ${width} px`, async ({ page }) => {
       await open(page, width);
-      const { anyCoarse } = await pointers(page);
-      expect(anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
-      const targets = await page.evaluate(() =>
-        [...document.querySelectorAll("main button")].map((button) => {
-          const face = button.getBoundingClientRect();
-          const before = getComputedStyle(button, "::before");
-          let [across, down] = [face.width, face.height];
-          if (before.position === "absolute") {
-            across = Math.max(across, Number.parseFloat(before.width));
-            down = Math.max(down, Number.parseFloat(before.height));
-          }
-          const x = face.left + face.width / 2;
-          const y = face.top + face.height / 2;
-          return {
-            name: `${button.closest("section")?.ariaLabel} ${button.ariaLabel ?? button.textContent}`,
-            left: x - across / 2,
-            right: x + across / 2,
-            top: y - down / 2,
-            bottom: y + down / 2,
-          };
-        })
-      );
-      expect(targets.length).toBe(36);
-      expect(
-        targets
-          .filter(({ left, right, top, bottom }) => right - left < 44 || bottom - top < 44)
-          .map(({ name }) => name)
-      ).toEqual([]);
-      const shared = targets.flatMap((one, index) =>
-        targets
-          .slice(index + 1)
-          .filter(
-            (other) =>
-              Math.min(one.right, other.right) - Math.max(one.left, other.left) > 0.5 &&
-              Math.min(one.bottom, other.bottom) - Math.max(one.top, other.top) > 0.5
-          )
-          .map((other) => `${one.name} and ${other.name}`)
-      );
-      expect(shared).toEqual([]);
+      await expectOwnTouchTargets(page, 36);
     });
   }
 });

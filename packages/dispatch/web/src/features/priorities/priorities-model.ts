@@ -124,5 +124,9 @@ export const PRIORITY_LAYOUT = {
   ...tableLayout(PRIORITY_COLUMNS, "title", PRIORITY_ROW_ATTRIBUTE),
   fills: "title",
 };
+export const PRIORITY_TOUCH_LAYOUT = {
+  ...PRIORITY_LAYOUT,
+  minimums: { ...PRIORITY_LAYOUT.minimums, title: 140 },
+};
 export const PRIORITY_PHONE_HIDDEN = phoneHidden(PRIORITY_COLUMNS);
 export const PRIORITY_SORTING = [{ id: "order", desc: false }];

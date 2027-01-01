@@ -86,6 +86,7 @@ func TestTheStartCheckDecidesByTheStreamsAnswer(t *testing.T) {
 		{name: "no connection before the bound", connection: "never", want: streamUnknown, level: slog.LevelInfo, message: "NATS did not answer at start"},
 		{name: "denied", connection: "ready", readErr: envoybustest.ErrPublishDenied, want: streamUnknown, level: slog.LevelWarn, message: "could not read the NATS stream at start"},
 		{name: "timed out", connection: "ready", readErr: context.DeadlineExceeded, want: streamUnknown, level: slog.LevelWarn, message: "could not read the NATS stream at start"},
+		{name: "late connection with a silent read", connection: "late", readErr: context.DeadlineExceeded, want: streamUnknown, level: slog.LevelWarn, message: "could not read the NATS stream at start"},
 		{name: "JetStream disabled", connection: "ready", readErr: natsgo.ErrJetStreamNotEnabled, want: streamUnknown, level: slog.LevelWarn, message: "could not read the NATS stream at start"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -112,7 +113,7 @@ func TestTheStartCheckDecidesByTheStreamsAnswer(t *testing.T) {
 				answer <- startCheck{state, notFound}
 			}()
 			if tc.connection != "ready" {
-				clk.AwaitArmedAt(t, "the connect check", start.Add(5*time.Second))
+				clk.AwaitArmedAt(t, "the start check", start.Add(5*time.Second))
 				if tc.connection == "late" {
 					clk.Advance(4 * time.Second)
 					publisher.changeConnection(true)
@@ -122,8 +123,8 @@ func TestTheStartCheckDecidesByTheStreamsAnswer(t *testing.T) {
 			}
 			if tc.readErr == context.DeadlineExceeded {
 				testwait.Receive(t, "the start's stream read", reads)
-				clk.AwaitArmedAt(t, "the stream read's bound", start.Add(5*time.Second))
-				clk.Advance(5 * time.Second)
+				clk.AwaitArmedAt(t, "the stream read's end", start.Add(5*time.Second))
+				clk.Set(start.Add(5 * time.Second))
 			}
 			got := testwait.Receive(t, "the start check's decision", answer)
 			if got.state != tc.want {

@@ -87,8 +87,8 @@ func TestOnlyTheGroupSyncCallerSetsGroups(t *testing.T) {
 		if name == "group-sync" {
 			continue
 		}
-		if status, code, raw := ts.putGroups(t, callerAccount(name), body); status != http.StatusForbidden {
-			t.Errorf("PUT /v1/groups as the %s caller = %d %s %s, want 403: only group-sync sets groups", name, status, code, raw)
+		if status, code, raw := ts.putGroups(t, callerAccount(name), body); status != http.StatusForbidden || code != "ACCOUNT_LACKS_POWER" {
+			t.Errorf("PUT /v1/groups as the %s caller = %d %s %s, want 403 ACCOUNT_LACKS_POWER: only group-sync sets groups", name, status, code, raw)
 		}
 	}
 	if got := directory.View(); got.Revision != 0 || !got.AsOf.IsZero() {
@@ -114,8 +114,11 @@ func TestASetIsAnsweredWithItsRevisionAndAnOlderOneIsRefused(t *testing.T) {
 	}
 	for _, at := range []time.Time{asOf, asOf.Add(-time.Second)} {
 		status, code, raw := ts.putGroups(t, groupSyncAccount, map[string]any{"as_of": at, "groups": map[string][]string{}})
-		if status != http.StatusConflict || code != "GROUPS_OUTDATED" {
-			t.Errorf("a set read at %s, the held set read at %s = %d %s, want 409 GROUPS_OUTDATED", at, asOf, status, raw)
+		var refusal struct {
+			HeldAsOf time.Time `json:"held_as_of"`
+		}
+		if err := json.Unmarshal(raw, &refusal); status != http.StatusConflict || code != "GROUPS_OUTDATED" || err != nil || !refusal.HeldAsOf.Equal(asOf) {
+			t.Errorf("a set read at %s, the held set read at %s = %d %s, want 409 GROUPS_OUTDATED with held_as_of %s", at, asOf, status, raw, asOf.Format(time.RFC3339Nano))
 		}
 	}
 	var held int
@@ -175,22 +178,37 @@ func TestABadSetIsRefusedAndWritesNothing(t *testing.T) {
 		}
 	}
 	valid := fmt.Sprintf(`{"as_of": %q, "groups": {"team@example.com": ["member@example.com"]}}`, now.Format(time.RFC3339Nano))
-	for name, raw := range map[string]string{
-		"a trailing ]":                   valid + "]",
-		"a trailing ] and 9 MB after it": valid + "]" + strings.Repeat(" ", 9<<20),
-		"a second object":                valid + `{}`,
-		"9 MB of white space after it":   valid + strings.Repeat(" ", 9<<20),
+	withGroups := func(groups string) string {
+		return fmt.Sprintf(`{"as_of": %q, "groups": %s}`, now.Format(time.RFC3339Nano), groups)
+	}
+	for name, row := range map[string]struct {
+		raw    string
+		status int
+		code   string
+	}{
+		"a trailing ]":                   {valid + "]", http.StatusBadRequest, "GROUPS_BODY"},
+		"a trailing ] and 9 MB after it": {valid + "]" + strings.Repeat(" ", 9<<20), http.StatusBadRequest, "GROUPS_BODY"},
+		"a second object":                {valid + `{}`, http.StatusBadRequest, "GROUPS_BODY"},
+		"9 MB of white space after it":   {valid + strings.Repeat(" ", 9<<20), http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE"},
+		"groups that is a string":        {withGroups(`"team@example.com"`), http.StatusBadRequest, "GROUPS_BODY"},
+		"members that are a string":      {withGroups(`{"team@example.com": "member@example.com"}`), http.StatusBadRequest, "GROUPS_BODY"},
+		"one group named twice exactly":  {withGroups(`{"team@example.com": ["a@example.com"], "team@example.com": ["b@example.com"]}`), http.StatusBadRequest, "GROUP_NAMED_TWICE"},
+		"as_of given twice": {fmt.Sprintf(`{"as_of": %q, "as_of": %q, "groups": {"team@example.com": ["member@example.com"]}}`,
+			now.Add(-time.Second).Format(time.RFC3339Nano), now.Format(time.RFC3339Nano)), http.StatusBadRequest, "GROUPS_BODY"},
+		"groups given twice": {valid[:len(valid)-1] + `, "groups": {}}`, http.StatusBadRequest, "GROUPS_BODY"},
+		"as_of given twice, once in capitals": {fmt.Sprintf(`{"as_of": %q, "AS_OF": %q, "groups": {}}`,
+			now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano)), http.StatusBadRequest, "GROUPS_BODY"},
 	} {
-		if status, code, answer := ts.putGroupsRaw(t, []byte(raw)); status != http.StatusBadRequest || code != "GROUPS_BODY" {
-			t.Errorf("%s: PUT /v1/groups = %d %.200s, want 400 GROUPS_BODY", name, status, answer)
+		if status, code, answer := ts.putGroupsRaw(t, []byte(row.raw)); status != row.status || code != row.code {
+			t.Errorf("%s: PUT /v1/groups = %d %.200s, want %d %s", name, status, answer, row.status, row.code)
 		}
 	}
 	large := make([]string, 0, 450_000)
 	for i := range cap(large) {
 		large = append(large, fmt.Sprintf("m%06d@example.com", i))
 	}
-	if status, code, raw := ts.putGroups(t, groupSyncAccount, map[string]any{"as_of": now, "groups": map[string][]string{"team@example.com": large}}); status != http.StatusBadRequest || code != "GROUPS_BODY" {
-		t.Errorf("a set of 9 MB, past the limit: PUT /v1/groups = %d %.200s, want 400 GROUPS_BODY", status, raw)
+	if status, code, raw := ts.putGroups(t, groupSyncAccount, map[string]any{"as_of": now, "groups": map[string][]string{"team@example.com": large}}); status != http.StatusRequestEntityTooLarge || code != "REQUEST_TOO_LARGE" {
+		t.Errorf("a set of 9 MB, past the limit: PUT /v1/groups = %d %.200s, want 413 REQUEST_TOO_LARGE", status, raw)
 	}
 	if got := directory.View(); got.Revision != 0 || !got.AsOf.IsZero() {
 		t.Fatalf("after the refused sets the directory is at revision %d as of %s, want none: a refused set wrote", got.Revision, got.AsOf)

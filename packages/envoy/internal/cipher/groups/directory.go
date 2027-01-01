@@ -1,6 +1,7 @@
-// Package groups is the broker's record of who is a member of each group: the whole set a sync
-// last told it (PUT /v1/groups, Directory.Replace), kept in the store, and the snapshot of it every
-// check on this process reads (Directory). The broker reads no identity provider itself.
+// Package groups holds the broker's one record of who is a member of each group: Directory, the
+// whole set a sync last told the broker (PUT /v1/groups, Directory.Replace), kept in the store and
+// followed on every process. Every admission check that names a group reads it; the broker reads
+// no directory itself.
 package groups
 
 import (
@@ -26,20 +27,22 @@ import (
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
-// StaleAfter is how long after its as_of a set still says who is a member: 15 minutes, three
-// sends of a sync that tells the set every five minutes. Past it every group reads as one the broker was not told
-// (Membership's fresh false, policy.ReasonRequesterGroupUnread), so a sync that stopped, or lost
-// a removal it never sends again, fails closed within that bound.
-const StaleAfter = 15 * time.Minute
+// SetStaleAfter is how long after its as_of a set still says who is a member: 15 minutes, three
+// sends of a sync that tells the set every five minutes. Past it every group reads as one the
+// broker was not told (Membership's fresh false), so a sync that stopped, or lost a removal it
+// never sends again, fails closed within that bound.
+const SetStaleAfter = 15 * time.Minute
 
 // Channel is the Postgres channel a write notifies, so every process's snapshot follows it
 // (Directory.Listen).
 const Channel = "broker_group_members"
 
-// ReplaceMessage is the line each accepted write logs, and RefusedMessage each refused one.
+// ReplaceMessage is the line each accepted write logs, RefusedMessage each refused one, and
+// ListeningMessage each listen connection Listen makes, once its catch-up has read the store.
 const (
-	ReplaceMessage = "group members set"
-	RefusedMessage = "group members refused"
+	ReplaceMessage   = "group members set"
+	RefusedMessage   = "group members refused"
+	ListeningMessage = "group members: listening for every process's writes"
 )
 
 // ErrOutdated is Replace's refusal of a set whose as_of is not newer than the stored one: a
@@ -63,9 +66,11 @@ type View struct {
 	groups   map[string]map[string]struct{}
 }
 
-// Directory is the set every check of this process reads: Membership, GroupsOf and GroupsListing
-// answer from one View, which Load, CatchUp and Replace move forward and never back. Now is the
-// clock its freshness reads (time.Now when nil); Log where its lines go (slog.Default when nil).
+// Directory is this process's copy of the set: Membership, GroupsOf and GroupsListing answer from
+// one View, which Load, CatchUp and Replace move forward and never back. Every admission check that
+// names a group calls them; the broker loads the set at start, follows every process's write
+// (Listen) and exports the set's age (NewAgeGauge). Now is the clock its freshness reads (time.Now
+// when nil); Log where its lines go (slog.Default when nil).
 type Directory struct {
 	Pool *pgxpool.Pool
 	Now  func() time.Time
@@ -94,8 +99,8 @@ func (d *Directory) log() *slog.Logger { return cmp.Or(d.Log, slog.Default()) }
 const AgeMetric = "broker_group_members_age_seconds"
 
 // NewAgeGauge registers AgeMetric on r: at each scrape, the seconds from the as_of of the set this
-// process holds to d's clock, NaN while no sync has told it a set. A set past StaleAfter admits
-// nobody, so an alert below it warns before admission by group stops.
+// process holds to d's clock, NaN while no sync has told it a set. A set past SetStaleAfter lists
+// no group as fresh, so an alert below it warns before that.
 func (d *Directory) NewAgeGauge(r *metrics.Registry) {
 	r.NewFloatGaugeFunc(AgeMetric, "Seconds since the sync read the set of group members this broker process holds (its as_of); NaN while no sync has told the broker a set.", func() float64 {
 		v := d.View()
@@ -116,7 +121,7 @@ func (d *Directory) View() *View {
 
 // fresh is whether v still says who is a member at now.
 func (v *View) fresh(now time.Time) bool {
-	return !v.AsOf.IsZero() && !now.After(v.AsOf.Add(StaleAfter))
+	return !v.AsOf.IsZero() && !now.After(v.AsOf.Add(SetStaleAfter))
 }
 
 // Revision is the revision of the snapshot this process holds.
@@ -132,12 +137,10 @@ func (d *Directory) ShareHead(ctx context.Context, tx pgx.Tx) (int64, error) {
 	return revision, nil
 }
 
-// Version names the snapshot's revision and whether it is fresh now: what the airlock proxy's
-// held values rest on (requests.Machine.PolicyVersion), so a write that changes the set, or the
-// set going stale, makes the next call read its values again under the release checks. A stale
-// snapshot's version carries the set's as_of, so two stale periods of one revision are two
-// versions: a set told and gone stale again moves it, and no value held under the earlier one is
-// spent without its release checks running again.
+// Version names the snapshot's revision and whether it is fresh now, so a reader that holds
+// something decided on the set can tell that a write changed the set, or that the set went stale,
+// and decide again. A stale snapshot's version carries the set's as_of, so two stale periods of
+// one revision are two versions: a set told and gone stale again moves it.
 func (d *Directory) Version() string {
 	v := d.View()
 	version := "groups." + strconv.FormatInt(v.Revision, 10)
@@ -148,7 +151,7 @@ func (d *Directory) Version() string {
 }
 
 // Held says when the sync that told the broker the held set read it, and how long ago by the
-// Directory's clock, for a refusal's words.
+// Directory's clock.
 func (d *Directory) Held() string {
 	v := d.View()
 	if v.AsOf.IsZero() {
@@ -158,7 +161,7 @@ func (d *Directory) Held() string {
 }
 
 // Membership answers whether group lists login, and whether the broker holds a fresh list of it:
-// a group the last set left out, or a set older than StaleAfter, is not fresh.
+// a group the last set left out, or a set older than SetStaleAfter, is not fresh.
 func (d *Directory) Membership(group, login string) (listed, fresh bool) {
 	v := d.View()
 	members, known := v.groups[record.CanonicalLogin(group)]
@@ -236,10 +239,9 @@ func (d *Directory) keep(next *View) {
 }
 
 // CatchUp reads the store's head, one row, and brings the snapshot to it: a later revision is
-// loaded whole; the same revision with a later as_of moves only the snapshot's as_of. Each check
-// that must not answer from a snapshot behind a committed write calls it first (the airlock
-// connection read and every fenced operation of requests.Machine), so a change written on another
-// process holds here from the next call, whether or not its notification has arrived.
+// loaded whole; the same revision with a later as_of moves only the snapshot's as_of. A check that
+// must not answer from a snapshot behind a committed write calls it first, so a change written on
+// another process holds here from that check on, whether or not its notification has arrived.
 func (d *Directory) CatchUp(ctx context.Context) error {
 	var revision int64
 	var asOf *time.Time
@@ -345,18 +347,28 @@ func (d *Directory) Replace(ctx context.Context, asOf time.Time, groups map[stri
 
 // Listen keeps the snapshot following every process's writes until ctx ends: it catches up on
 // each notification on Channel and each time its listen connection is made, so a notification
-// missed while it was away is read at the reconnect. dial opens the listen connection
-// (store.Store.Listener).
+// missed while it was away is read at the reconnect. It logs ListeningMessage once a new
+// connection's catch-up has read the store, so a write after that line reaches this process by
+// its notification; a catch-up that fails is logged at WARN instead, and the next notification
+// or connection catches up again. dial opens the listen connection (store.Store.Listener). A
+// connection that fails is dialled again with a backoff (pglisten.Listener) for as long as ctx
+// lasts; Listen returns only when ctx ends.
 func (d *Directory) Listen(ctx context.Context, dial func(context.Context) (*pgx.Conn, error)) {
-	catchUp := func() {
-		if err := d.CatchUp(ctx); err != nil && ctx.Err() == nil {
-			d.log().Warn("group members: a catch-up after a notification failed", "error", err)
+	catchUp := func() bool {
+		err := d.CatchUp(ctx)
+		if err != nil && ctx.Err() == nil {
+			d.log().Warn("group members: a catch-up with the store failed", "error", err)
 		}
+		return err == nil
 	}
 	(&pglisten.Listener{
 		Owner: "broker", Dial: dial, Channels: []string{Channel},
-		OnConnected: catchUp,
-		OnNotify:    func(string, string) { catchUp() },
+		OnConnected: func() {
+			if catchUp() {
+				d.log().Info(ListeningMessage, "channel", Channel, "revision", d.Revision())
+			}
+		},
+		OnNotify: func(string, string) { catchUp() },
 	}).Run(ctx)
 }
 

@@ -234,13 +234,18 @@ func (t AskText) Before(previous string) string {
 // pairs the links of the answer's written words. The part rows, their ids, texts and hashes are
 // the same either way (AskParts).
 func askPartPairs(parts []itemblocks.Block, ids []string, indexed AskText, r, answered *Reader) []blockPair {
+	texts := make([]string, len(parts))
+	for index, part := range parts {
+		texts[index] = indexed.PartLinks(part)
+	}
+	r.readIssuesAhead(texts)
 	var pairs []blockPair
 	for index, part := range parts {
 		reader := r
 		if part.Type == AskAnswerPart {
 			reader = answered
 		}
-		located := reader.Mentions(indexed.PartLinks(part))
+		located := reader.Mentions(texts[index])
 		if len(located) == 0 {
 			continue
 		}
@@ -399,6 +404,19 @@ func askForParts(ctx context.Context, q store.Queryer, askID string) (read askRe
 	return read, true, nil
 }
 
+func askLinkTexts(ctx context.Context, q store.Queryer, askID string) ([]string, error) {
+	read, found, err := askForParts(ctx, q, askID)
+	if err != nil || !found {
+		return nil, err
+	}
+	indexed := AskIndexedText(read.ask, read.held)
+	var texts []string
+	for _, part := range AskParts(read.ask) {
+		texts = append(texts, indexed.PartLinks(part))
+	}
+	return texts, nil
+}
+
 // planAskIfOwed is PlanItemIfOwed for an ask: it plans the index of the ask's parts when they
 // are owed, which is when its state row is missing (a build older than the part index wrote the
 // ask), owed (owed_at set by such a build's write, or by rebuild-refs), or indexed from other
@@ -498,10 +516,10 @@ type AskIDs struct {
 // QueueAskPartRows queues in b the read of the part ids of the asks askIDs names, in one statement
 // over the part rows PlanAskParts plans and ItemIndexing.Queue writes, so a read that knows its
 // asks' ids before it holds their rows queues it beside the statement that reads them. The
-// function it answers, called once the batch is closed, fills ids in the order of the asks it is
-// given. A reader shows them beside each option and the answer, so a reference to either can be
-// written: `dispatch://<key>/ask/<id>#b-<part id>`, pinned to the ask's revision with `@v<N>`. The
-// same ask may be given twice - two event payloads of one ask - and each is matched on its own.
+// function it answers, called once the batch is closed, gives the part ids of one of those asks.
+// A reader shows them beside each option and the answer, so a reference to either can be
+// written: `dispatch://<key>/ask/<id>#b-<part id>`, pinned to the ask's revision with `@v<N>`. Two
+// event payloads of one ask can differ in their options, and each is matched on its own.
 //
 // A part is matched to the option or the answer it stands for by what identifies it: its type
 // and the identity hash of its own text (AskParts, which salts an answer's with its answerer),

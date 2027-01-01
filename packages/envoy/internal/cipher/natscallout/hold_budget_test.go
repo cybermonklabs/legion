@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 type holdDecisionClock struct{ *clocktest.Fake }
@@ -39,8 +40,8 @@ type holdDecisionContext struct {
 
 func (c holdDecisionContext) Deadline() (time.Time, bool) { return c.at, true }
 
-func TestAHangingDispatchAdmitsAKeptNotHeldSessionWithinTheDecisionsBudget(t *testing.T) {
-	t.Parallel()
+func personAnswerStore(t *testing.T) *store.Store {
+	t.Helper()
 	ctx := testwait.Context(t)
 	st, err := store.Open(ctx, calloutFixtureURL(t))
 	require.NoError(t, err)
@@ -56,8 +57,21 @@ func TestAHangingDispatchAdmitsAKeptNotHeldSessionWithinTheDecisionsBudget(t *te
 			person text primary key check (person <> '' and person = btrim(person) and person !~ '[A-Z]'),
 			member_kind text,
 			as_of timestamptz not null
+		)
+		create table access_counts (
+			kind text not null,
+			name text not null,
+			count bigint not null,
+			primary key (kind, name)
 		)`)
 	require.NoError(t, err, "create the Dispatch person answer fixture tables")
+	return st
+}
+
+func TestAHangingDispatchAdmitsAKeptNotHeldSessionWithinTheDecisionsBudget(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	st := personAnswerStore(t)
 	served, held := newSession(t, "ses_kept_served", 15*time.Minute), newSession(t, "ses_kept_held", 15*time.Minute)
 	served.answer.Person, held.answer.Person = "ada@example.com", "bob@example.com"
 
@@ -69,14 +83,15 @@ func TestAHangingDispatchAdmitsAKeptNotHeldSessionWithinTheDecisionsBudget(t *te
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = fmt.Fprintf(w, `{"person":%q,"member_kind":"full","held":%t,"as_of":%q}`, person, isHeld, asOf.Format(time.RFC3339Nano))
 		}))
-		keeper := hold.New(hold.Config{Access: keptBy(st, answering.URL)})
-		v := keeper.Decide(ctx, person)
+		client := keptBy(st, answering.URL)
+		v := hold.New(hold.Config{Access: client}).Decide(ctx, person)
 		answering.Close()
 		want := hold.Served
 		if isHeld {
 			want = hold.Held
 		}
 		require.Equal(t, want, v.Kind, "Decide(%s) with Dispatch answering held %t: %v", person, isHeld, v.Err)
+		require.NoError(t, client.AwaitKept(ctx))
 		kept, found, err := st.PersonStanding(ctx, person)
 		require.NoError(t, err, "read person_standing for %s", person)
 		require.True(t, found && kept.Held == isHeld && kept.AsOf.Equal(asOf),
@@ -128,8 +143,55 @@ func TestAHangingDispatchAdmitsAKeptNotHeldSessionWithinTheDecisionsBudget(t *te
 	require.Zero(t, refusedFor(t, registry, labelBudget))
 }
 
-func keptBy(st *store.Store, url string) *projectaccess.Client {
+func TestAKeptHoldAnswerDecidesASignInTwoHoursIntoADispatchOutage(t *testing.T) {
+	t.Parallel()
+	st := personAnswerStore(t)
+	clk := clocktest.New(time.Now())
+	asOf := clk.Now().Add(-2 * time.Hour)
+	for _, row := range []struct {
+		name    string
+		person  string
+		held    bool
+		refusal string
+	}{
+		{name: "not held", person: "ada@example.com"},
+		{name: "held", person: "carol@example.com", held: true, refusal: labelMembershipHeld},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			s := newSession(t, "ses_outage", 15*time.Minute).saysMember(t, native.TokenMemberFull)
+			s.answer.Person = row.person
+			require.NoError(t, st.KeepPersonAnswer(t.Context(), s.answer.Person, projectaccess.MemberFull, &row.held, asOf, nil, 0))
+			dispatch := projectaccesstest.NewServer(t, nil, nil)
+			dispatch.SetDown(true)
+			access := projectaccess.New(dispatch.URL, dispatch.Account, nil)
+			access.UseClock(clk.Now)
+			access.Keep(st, nil, nil)
+			gate := hold.New(hold.Config{Access: access, Clock: clk})
+			base := introspector(s)
+			deps := Deps{Introspect: func(ctx context.Context, token string) (oauthwire.Introspection, error) {
+				answer, err := base(ctx, token)
+				if err != nil {
+					return answer, err
+				}
+				return oauth.HoldAnswer(answer, gate.Decide(ctx, answer.Person))
+			}}
+
+			decision, err := Decide(t.Context(), deps, nil, s.request(t, "nonce"))
+			if row.refusal != "" {
+				var refused *Refusal
+				require.ErrorAs(t, err, &refused, "the session was admitted")
+				require.Equal(t, row.refusal, refused.Label)
+				require.Equal(t, Decision{}, decision)
+				return
+			}
+			require.NoError(t, err, "the hub refused a session whose person the broker keeps as not held, two hours into the Dispatch outage")
+			require.Equal(t, sessionAnswer(t, s), decision.Grant)
+		})
+	}
+}
+
+func keptBy(keeper projectaccess.Keeper, url string) *projectaccess.Client {
 	client := projectaccess.New(url, projectaccesstest.StaticAccount("token"), nil)
-	client.Keep(st, nil, nil)
+	client.Keep(keeper, nil, nil)
 	return client
 }

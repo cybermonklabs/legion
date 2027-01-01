@@ -54,6 +54,9 @@ export function kindWord(route: DispatchReferenceRoute, issue: string | undefine
     case "agent-artifact":
     case "artifact":
       return kinds.artifact;
+    case "requirement":
+    case "check":
+      return kinds[route.kind];
     default:
       return route.key;
   }

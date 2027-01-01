@@ -2,15 +2,35 @@ import { expect, test } from "bun:test";
 import { DOMSerializer, type Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import type { Window as HappyWindow } from "happy-dom";
+import { comment } from "proof-sdk-upstream/src/editor/plugins/marks";
 import { prosemirrorToYXmlFragment, yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 import * as Y from "yjs";
 import { createAskMark } from "../src/dispatch-marks.js";
 import type { DocumentJSON } from "../src/document-json";
 import { withoutLeafMarks } from "../src/editor/schema/leaf-marks";
 import { createHeadlessProof } from "../src/lib-headless.js";
+import {
+  blockOf,
+  caretAtEndOf,
+  cellIds,
+  expectEachIdOnce,
+  idOf,
+  selectBlock,
+} from "./block-id-paste-fixture";
+import { serverBlockSchema } from "./block-schema-fixture";
 import { withDomWindow } from "./dom-window";
 import { withMarksEditor } from "./marks-editor";
-import { pasteHtml, pastePlainText, withHTMLElementGlobal } from "./paste";
+import {
+  cellHolding,
+  copySelection,
+  cutSelection,
+  pasteEvent,
+  pasteHtml,
+  pastePlainText,
+  placeCaret,
+  selectCells,
+  withHTMLElementGlobal,
+} from "./paste";
 
 const LINKED = "[![x](i.png)](https://u.com)\n";
 const LINKED_WITH_TITLES = '[![x](i.png "t")](https://u.com "lt")\n';
@@ -184,7 +204,12 @@ test("a text/plain paste of a linked image gives one image that keeps its link a
 });
 
 test("an HTML copy and paste of the editor's own linked image keeps its link and no link mark", async () => {
-  for (const link of ["https://u.com", "dispatch://KEY-1", "javascript:alert(1)"]) {
+  for (const link of [
+    "https://u.com",
+    "dispatch://KEY-1",
+    "DISPATCH://KEY-1",
+    "javascript:alert(1)",
+  ]) {
     let copied = { html: "", text: "" };
     let source = "";
     await withMarksEditor(`[![x](i.png "t")](${link} "lt")`, ({ handle, view }) => {
@@ -202,6 +227,96 @@ test("an HTML copy and paste of the editor's own linked image keeps its link and
   }
 });
 
+test("a cut and pasted block that holds a linked image keeps its id, its link and its comment, and a copy of it keeps the link alone and gets a new id", async () => {
+  await withMarksEditor(
+    `${LINKED_WITH_TITLES.trim()}Beta\n\nEnd.\n`,
+    ({ view }) => {
+      const [unmarked] = images(view.state.doc);
+      const { node, pos } = blockOf(view.state.doc, "Beta");
+      comment(view, "Beta", "alice", "", { from: pos + 1, to: pos + node.nodeSize - 1 });
+      const linked = images(view.state.doc);
+      expect(linked).toEqual([{ ...unmarked, marks: ["proofComment"] }]);
+      const id = idOf(view.state.doc, "Beta");
+      selectBlock(view, "Beta");
+      const cut = cutSelection(view);
+      caretAtEndOf(view, "End.");
+      withHTMLElementGlobal(() => pasteEvent(view, cut));
+      expect(idOf(view.state.doc, "Beta")).toBe(id);
+      expect(images(view.state.doc)).toEqual(linked);
+
+      selectBlock(view, "Beta");
+      const copied = copySelection(view);
+      caretAtEndOf(view, "End.");
+      withHTMLElementGlobal(() => pasteEvent(view, copied));
+      expect(idOf(view.state.doc, "Beta", 1)).toBe(id);
+      expectEachIdOnce(view.state.doc);
+      expect(images(view.state.doc)).toEqual([unmarked, ...linked]);
+    },
+    { blockSchema: serverBlockSchema }
+  );
+});
+
+test("a cut table row whose cell holds a linked image, pasted into another row, keeps the paragraph's id and the image's link", async () => {
+  const row = `| ${LINKED_WITH_TITLES.trim()}A1 | A2 |`;
+  await withMarksEditor(
+    `| H1 | H2 |\n| --- | --- |\n${row}\n| B1 | B2 |\n`,
+    ({ view }) => {
+      const linked = images(view.state.doc);
+      const { paragraph } = cellIds(view, "A1");
+      selectCells(view, cellHolding(view.state.doc, "A1"), cellHolding(view.state.doc, "A2"));
+      const cut = cutSelection(view);
+      selectCells(view, cellHolding(view.state.doc, "B1"), cellHolding(view.state.doc, "B2"));
+      withHTMLElementGlobal(() => pasteEvent(view, cut));
+      expect(cellIds(view, "A1").paragraph).toBe(paragraph);
+      expect(images(view.state.doc)).toEqual(linked);
+      expectEachIdOnce(view.state.doc);
+    },
+    { blockSchema: serverBlockSchema }
+  );
+});
+
+const PASTED_ANCHOR = '<a href="https://u.com" title="lt"><img src="i.png" alt="x" title="t"></a>';
+
+for (const [name, link, paste] of [
+  ["text", "https://u.com", (view: EditorView) => pastePlainText(view, LINKED_WITH_TITLES)],
+  ["HTML", "https://u.com", (view: EditorView) => pasteHtml(view, PASTED_ANCHOR)],
+  [
+    "HTML of the editor's own",
+    "javascript:alert(1)",
+    (view: EditorView) =>
+      pasteHtml(
+        view,
+        '<p data-pm-slice="1 1 []"><img src="i.png" alt="x" title="t" data-link="javascript:alert(1)" data-link-title="lt"></p>'
+      ),
+  ],
+] as const) {
+  test(`a paste of ${name} with a linked image keeps the link under the manifest that the server serves`, async () => {
+    await withMarksEditor(
+      "",
+      ({ view }) => {
+        withHTMLElementGlobal(() => paste(view));
+        expect(images(view.state.doc)).toEqual([
+          { attrs: { alt: "x", link, linkTitle: "lt", src: "i.png", title: "t" }, marks: [] },
+        ]);
+      },
+      { blockSchema: serverBlockSchema }
+    );
+  });
+}
+
+test("a paste into a table cell keeps a linked image's link under the manifest that the server serves", async () => {
+  await withMarksEditor(
+    "| head |\n| --- |\n| body |\n",
+    ({ view }) => {
+      placeCaret(view, cellHolding(view.state.doc, "body") + 2);
+      withHTMLElementGlobal(() =>
+        pasteHtml(view, `<table><tr><td>${PASTED_ANCHOR}</td></tr></table>`)
+      );
+      expect(images(view.state.doc).map(linkOf)).toEqual(["https://u.com"]);
+    },
+    { blockSchema: serverBlockSchema }
+  );
+});
 test("an HTML paste of a rendered README's linked image keeps the anchor's link and no link mark", async () => {
   for (const [html, attrs, written] of [
     [
@@ -248,6 +363,11 @@ const drawnShot = (address: string) =>
   `<span data-dispatch-picture="${address}" data-picture-title="t">${SHOT_IMG}</span>`;
 const BADGE_IMG = '<img alt="badge" src="https://p.example/b.png" title="t"';
 
+const DRAWN_AT: Readonly<Record<string, string>> = {
+  "/old/file": "/files/1",
+  "dispatch://CORE-2": "/issues/CORE-2",
+};
+
 async function pasteIntoDispatch(html: string): Promise<ImageReading[]> {
   let pasted: ImageReading[] = [];
   await withMarksEditor(
@@ -258,8 +378,7 @@ async function pasteIntoDispatch(html: string): Promise<ImageReading[]> {
       pasted = images(view.state.doc);
     },
     {
-      nativeLinkPath: (reference) =>
-        reference === "dispatch://CORE-2" ? "/issues/CORE-2" : undefined,
+      nativeLinkPath: (address) => DRAWN_AT[address],
     }
   );
   return pasted;
@@ -275,6 +394,11 @@ test.each([
     attrs: { src: "https://p.example/b.png", alt: "badge", link: "dispatch://CORE-2" },
     html: `<a href="https://dispatch.example/issues/CORE-2" data-dispatch-href="dispatch://CORE-2">${BADGE_IMG} data-link="dispatch://CORE-2"></a>`,
     name: "a picture from another website linked to an issue",
+  },
+  {
+    attrs: { src: "https://p.example/b.png", alt: "badge", link: "/old/file" },
+    html: `<a href="https://dispatch.example/files/1" data-dispatch-href="/old/file">${BADGE_IMG} data-link="/old/file"></a>`,
+    name: "a picture from another website linked to an address that the host moved",
   },
   {
     attrs: { src: SHOT, alt: "shot", link: "https://u.com", linkTitle: "lt" },
@@ -327,6 +451,16 @@ test.each([
     html: `<a href="https://good.example" data-dispatch-href="dispatch://CORE-2">${BADGE_IMG}></a>`,
     link: "https://good.example",
     name: "a reference that the link's address does not open",
+  },
+  {
+    html: `<a href="https://good.example" data-dispatch-href="/old/file">${BADGE_IMG}></a>`,
+    link: "https://good.example",
+    name: "a moved address that the link's address does not open",
+  },
+  {
+    html: `<a href="https://good.example" data-dispatch-href="https://evil.example">${BADGE_IMG}></a>`,
+    link: "https://good.example",
+    name: "an address that the host did not move",
   },
 ])("an HTML paste takes no link from $name", async ({ html, link = null, linkTitle = null }) => {
   expect(await pasteIntoDispatch(html)).toEqual([
@@ -429,8 +563,8 @@ test.each([
   },
   {
     html: `<span data-proof="comment" data-id="c1" data-by="user:alice"><a href="https://u.com"><img alt="x" src="i.png">${missingPicture("x")}</a></span>`,
-    name: "inside a comment is linked and keeps the comment",
-    reading: "image:i.png [proofComment]",
+    name: "inside a comment is linked, and the copy carries no mark of the comment",
+    reading: "image:i.png",
   },
 ])("a pasted picture that did not load $name", async ({ html, reading }) => {
   await withMarksEditor("", ({ view }) => {
@@ -484,7 +618,7 @@ test.each([
   {
     attributes: ' data-proof="comment" data-id="c1" data-by="user:alice"',
     name: "a comment holds",
-    shown: ["text:Go now [proofComment]", "text: after"],
+    shown: ["text:Go now after"],
   },
 ])(
   "an HTML paste keeps words outside the drawing's own that $name",
@@ -580,10 +714,10 @@ test("an image inside an Ask span keeps its link, and the span writes it as it w
 
   await withMarksEditor(
     `see ${LINKED_WITH_TITLES.trim()} and [a](https://v.com "vt") here`,
-    ({ view }) => {
+    ({ handle, view }) => {
       const paragraph = view.state.doc.firstChild;
       if (paragraph === null) throw new Error("the document has no paragraph");
-      const marked = createAskMark(view, { from: 1, to: 1 + paragraph.content.size }, "user:a");
+      const marked = createAskMark(view, [{ from: 1, to: 1 + paragraph.content.size }], "user:a");
       if (marked === null) throw new Error("the ask mark was not written");
       expect(images(view.state.doc)).toEqual([
         {
@@ -591,9 +725,11 @@ test("an image inside an Ask span keeps its link, and the span writes it as it w
           marks: ["dispatchAsk"],
         },
       ]);
-      expect(copiedDocument(view).text).toBe(
-        `<span data-dispatch="ask" data-id="${marked.id}" data-by="user:a">see [![x](i.png "t")](https://u.com "lt") and [a](https://v.com "vt") here</span>\n`
+      const written = 'see [![x](i.png "t")](https://u.com "lt") and [a](https://v.com "vt") here';
+      expect(handle.getMarkdown()).toBe(
+        `<span data-dispatch="ask" data-id="${marked.id}" data-by="user:a">${written}</span>\n`
       );
+      expect(copiedDocument(view).text).toBe(`${written}\n`);
     }
   );
 });
@@ -637,12 +773,12 @@ test("a link title's line feeds and carriage returns are written as &#10; and &#
   const otherTitles = '[text](https://u.com "a\nb") and ![x](i.png "c\nd")\n';
   expect(serializeMarkdown(parseMarkdown(otherTitles))).toBe(otherTitles);
 
-  await withMarksEditor(`see ${twoLineFeeds.trim()} here`, ({ view }) => {
+  await withMarksEditor(`see ${twoLineFeeds.trim()} here`, ({ handle, view }) => {
     const paragraph = view.state.doc.firstChild;
     if (paragraph === null) throw new Error("the document has no paragraph");
-    const marked = createAskMark(view, { from: 1, to: 1 + paragraph.content.size }, "user:a");
+    const marked = createAskMark(view, [{ from: 1, to: 1 + paragraph.content.size }], "user:a");
     if (marked === null) throw new Error("the ask mark was not written");
-    expect(copiedDocument(view).text).toBe(
+    expect(handle.getMarkdown()).toBe(
       `<span data-dispatch="ask" data-id="${marked.id}" data-by="user:a">see [![x](i.png)](https://u.com "a&#10;&#10;b") here</span>\n`
     );
   });

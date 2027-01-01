@@ -25,7 +25,11 @@ import {
 
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import { refusedFor } from "../../components/held-press";
-import { focusVisibleRing, workspaceDropTarget } from "../../theme/shell-classes";
+import {
+  focusVisibleRing,
+  pressClearanceAcross,
+  workspaceDropTarget,
+} from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
@@ -78,18 +82,17 @@ function PaneControls({
   const next = workspace.nextAgent;
   const unavailable = workspace.besideUnavailable(next);
   return (
-    <div className="ml-auto flex shrink-0 items-center gap-1">
+    <div className={`ml-auto flex shrink-0 items-center gap-1 ${pressClearanceAcross}`}>
       {workspace.right === null ? (
         <Button
           aria-label="Open next agent to the side"
+          icon="square-plus"
           onClick={() => {
             if (next !== undefined) workspace.openAt(next, other);
           }}
           {...refusedFor(unavailable)}
           variant="secondary-compact"
-        >
-          ⊞
-        </Button>
+        />
       ) : (
         <Button
           aria-label={`Move to ${PANE_LABELS[other].toLowerCase()}`}
@@ -134,7 +137,7 @@ function LivePane({
       aria-label={pane === undefined ? undefined : PANE_LABELS[pane]}
       className={
         visible
-          ? `flex min-h-0 min-w-0 flex-col rounded focus-visible:outline-none focus-visible:ring-2 ${focusVisibleRing} ${isOver ? `ring-2 ${workspaceDropTarget.ring}` : ""}`
+          ? `isolate flex min-h-0 min-w-0 flex-col rounded-md focus-visible:outline-none focus-visible:ring-2 ${focusVisibleRing} ${isOver ? `ring-2 ${workspaceDropTarget.ring}` : ""}`
           : "invisible fixed inset-0"
       }
       data-active-pane={visible && workspace.active === pane ? "true" : undefined}
@@ -192,7 +195,7 @@ function EmptyRightDropZone({ workspace }: { workspace: AgentWorkspace }): React
   return (
     <div
       aria-hidden="true"
-      className={`pointer-events-none absolute inset-y-0 right-0 z-10 flex w-1/2 items-center justify-center rounded-lg border-2 border-dashed ${workspaceDropTarget.border} ${isOver ? workspaceDropTarget.over : workspaceDropTarget.resting}`}
+      className={`pointer-events-none absolute inset-y-0 right-0 flex w-1/2 items-center justify-center rounded-lg border-2 border-dashed ${workspaceDropTarget.border} ${isOver ? workspaceDropTarget.over : workspaceDropTarget.resting}`}
       data-testid="agent-right-drop-zone"
       ref={setNodeRef}
     >
@@ -433,7 +436,7 @@ export function MountedLiveViews({
           <div
             className={
               shown
-                ? "-mx-1 grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] overflow-clip px-1"
+                ? "-mx-1 -mb-2 grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] overflow-clip px-1 pb-2"
                 : "contents"
             }
             style={
@@ -467,7 +470,7 @@ export function MountedLiveViews({
           </div>
           {widths === undefined ? null : (
             <div
-              className="absolute inset-y-0 z-10 w-2 -translate-x-1/2"
+              className="absolute inset-y-0 w-2 -translate-x-1/2"
               style={{ left: widths.left + PANE_GAP / 2 }}
             >
               <WorkspaceSeparator

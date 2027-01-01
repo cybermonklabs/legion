@@ -200,9 +200,10 @@ const (
 	ReasonRequestersMalformed    = "requesters-malformed"
 	ReasonRequesterRoleMalformed = "requester-role-malformed"
 	ReasonRequesterRoleSource    = "requester-role-source"
-	// ReasonMaxGrantRequired: an admin secret, a google-service-account one or an
-	// anthropic-federation one sets no max-grant, or one longer than an hour (TagRules). Each
-	// releases a credential whose grant is reviewed while it is live, so it lasts an hour at most.
+	// ReasonMaxGrantRequired: an admin secret, a google-service-account one, a google-session one
+	// or an anthropic-federation one sets no max-grant, or one longer than an hour (TagRules).
+	// Each releases a credential whose grant is reviewed while it is live, so it lasts an hour at
+	// most.
 	ReasonMaxGrantRequired = "max-grant-required"
 	// ReasonRequestersNotOwner: a google-service-account or anthropic-federation secret whose
 	// requesters are not its owner, once — for a person owner, no list, no entry naming the owner,
@@ -226,6 +227,8 @@ const (
 	// anthropic-federation, is agent tier (TagRules). Its token can be an organization
 	// administrator's, which a person approves each release of.
 	ReasonTypeHumanTier = "type-human-tier"
+	// ReasonTypeAgentTier: a google-session secret is not agent tier (TagRules).
+	ReasonTypeAgentTier = "type-agent-tier"
 	// ReasonJudgeOutOfRange: the judge tag is not a whole number of seconds from 1 to
 	// MaxJudgeSeconds (ParseJudge): above the 900 seconds the model judge may grant, 0, signed,
 	// with a unit, or no number at all. A tag the broker cannot read as such a bound names no
@@ -719,6 +722,39 @@ func pendingOf(ls secretstore.Listing) Pending {
 	return Pending{Owner: ls.Tags[TagOwner], Created: ls.Created, SupersededBy: ls.Tags[TagSupersededBy]}
 }
 
+// BrokerCredentialFault says what keeps the secret ls lists from the shape of the broker's own
+// GitHub App credential (the ordinary grades' App secret, which the broker reads itself and
+// never serves), and is "" for a secret of that shape. Such a secret is the one secret of its
+// name (ReasonNameDuplicated); it carries no owner tag and no tier tag, so no rule of the policy
+// serves it to a caller; its type tag names a GitHub App type (ActsAsGitHubApp); the store names
+// its source; and it holds a current value. A tag counts by its presence, an empty one included.
+// It reads the listing's metadata alone and never calls ls.OnKey: whether the secret is on the
+// agent-secrets key is the store's answer to a call, which the credential's reader makes beside
+// this check, and whether its value decodes only a read of the value tells. The policy refuses a
+// secret of this shape ReasonOwnerTagMissing, and broker_unservable_secrets leaves a private
+// secret out only while it has this shape (NewUnservableSecrets).
+func BrokerCredentialFault(ls secretstore.Listing) string {
+	if len(ls.Duplicates) > 1 {
+		return "more than one secret holds its name"
+	}
+	if _, tagged := ls.Tags[TagOwner]; tagged {
+		return "it carries an owner tag"
+	}
+	if _, tagged := ls.Tags[TagTier]; tagged {
+		return "it carries a tier tag"
+	}
+	if !ActsAsGitHubApp(ls.Tags[TagType]) {
+		return "its type tag names no GitHub App type"
+	}
+	if ls.Source == "" {
+		return "the store names no source for it"
+	}
+	if !ls.HasCurrentValue {
+		return "it holds no current value"
+	}
+	return ""
+}
+
 // Lookup is LoadOne's answer: Served with the Secret; or Reason, a Reason* refusal constant, with
 // Owner as a Refusal carries it; or ReasonAbsent or ReasonPendingValue, neither of which is a
 // refusal. Current.RefreshOne answers one too, with Moved.
@@ -733,7 +769,8 @@ type Lookup struct {
 	Moved []string
 	// version is a served type secret's value's version, as Set's versions holds it, and "" for
 	// every other answer.
-	version string
+	version     string
+	readVersion string
 	// created is, for ReasonPendingValue, when the store created the secret.
 	created time.Time
 	// supersededBy is, for a refusal or ReasonPendingValue, the secret's superseded-by tag, as
@@ -891,14 +928,14 @@ func (l Loader) secret(ctx context.Context, slug string, ls secretstore.Listing,
 // kinds (the profiles file's, Loader.Profiles), after every other tag, so the type and max-grant
 // they weigh are read, and before the value, which only a fault no tag can fix is checked after:
 // proxy-narrowed, whose one value is "true" (ReasonProxyNarrowedMalformed); and proxy, which names
-// a kind the file declares (Profiles.Kinds, ReasonProxyKindUnknown), never a kind a file of no
-// kinds serves a proxy block behind (readsBlocks), whose ways hold the way the secret's type
-// takes (WayOf, ReasonProxyWay) and whose max_grant the secret's max-grant is within
+// a kind the file declares (Profiles.Kinds, ReasonProxyKindUnknown), whose ways hold the way the
+// secret's type takes (WayOf, ReasonProxyWay) and whose max_grant the secret's max-grant is within
 // (kindMaxGrant, ReasonProxyMaxGrant). A secret behind a kind takes that kind, its way, and the
 // fingerprint of its proxy tags, its kind's allow and its scopes tag (proxyDigest), which ends the
 // grants of its name when either tag, that allow or its scopes change, and is then held to the
-// kind rule (nameKindFault); a secret behind no kind takes the fingerprint of its scopes tag alone
-// (scopesDigest), "" for none, and no kind rule. It answers the reason and detail of the first
+// kind rule (nameKindFault); a secret behind no kind takes the fingerprint of its scopes tag
+// (scopesDigest) and no kind rule. Either fingerprint also holds the secret's requester role
+// where it has one (requesterRoleDigest). It answers the reason and detail of the first
 // refusal, or "" for a secret its tags serve. A secret that carries a proxy tag and no kinds
 // rollback guard in its requesters tag (KindsRollbackGuard) is served all the same, as one that
 // carries a project tag without the project tags' guard is: the guard keeps an older broker from

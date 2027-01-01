@@ -60,9 +60,6 @@ func (d *Directory) Version() string {
 	return "groups." + strconv.Itoa(d.revision)
 }
 
-// Held says the stand-in keeps no time a sync read its set.
-func (d *Directory) Held() string { return "the stand-in keeps no time its set was read" }
-
 // CatchUp has nothing to read: the stand-in is never behind.
 func (d *Directory) CatchUp(context.Context) error { return nil }
 

@@ -191,6 +191,7 @@ export const COMPOSER_ANSWER_WORDS = freeze({
   stopping_reason: STOPPING_REASON,
   titles_joiner: TITLES_JOINER,
   upload: {
+    gone: "The document this file replaces was changed or deleted while the file uploaded, so a Retry reads it again and uploads the file.",
     other:
       "The file was not uploaded, since Dispatch refused it or did not answer, and your words are kept.",
     refused: {
@@ -201,7 +202,7 @@ export const COMPOSER_ANSWER_WORDS = freeze({
     },
     stopped: {
       doubted:
-        "Dispatch has not confirmed the file, which may be stored, and a Retry uploads it anew and may store it a second time.",
+        "Dispatch has not confirmed the file, which may be stored, and a Retry may store it a second time.",
       expired:
         "Dispatch has not confirmed the file and no longer holds its key, so a Retry uploads it anew and may store it a second time.",
       unconfirmed: {
@@ -218,6 +219,7 @@ export const BOX_PICKER_NAMES = freeze({
     agent: "Agent",
     ask: "Question",
     "ask-part": "Question part",
+    check: "Check",
     comment: "Comment",
     "comment-block": "Comment part",
     component: "Component",
@@ -227,6 +229,7 @@ export const BOX_PICKER_NAMES = freeze({
     message: "Message",
     "message-block": "Message part",
     person: "Person",
+    requirement: "Requirement",
     role: "Role",
   },
   label: "References",

@@ -5,6 +5,7 @@ package asking
 
 import (
 	"context"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -53,6 +54,12 @@ type Server interface {
 	// RefuseDeletedScope refuses a write to an ask that belongs to a deleted document or quotes one.
 	RefuseDeletedScope(ctx context.Context, tx store.Tx, ask asks.Ask) error
 
+	PlaceUnder(ctx context.Context, tx store.Tx, issue string, under Under, askID string, at time.Time) (*asks.Under, error)
+
+	// ClaimQuoted claims the document that a new ask quotes, in the hold of the ask's write. It leaves
+	// a quote that Quote refuses to Quote.
+	ClaimQuoted(ctx context.Context, tx store.Tx, owner Owner, quote *model.AnchorInput) error
+
 	// Quote anchors a new ask on the text that it quotes.
 	Quote(ctx context.Context, tx store.Tx, ledger *docs.Ledger, owner Owner, quote *model.AnchorInput, askID string, who model.Actor) (Quoted, error)
 
@@ -72,6 +79,10 @@ type Server interface {
 	// nil where that could not be read.
 	Advise(ctx context.Context, tx store.Tx, issue string, who model.Actor, askID, status string) *displaymodel.WriteAdvice
 
+	// KeepOpened keeps what the answer to an opened ask holds beside the ask's row, for a repeat of a
+	// request whose answer was lost. It writes in b, after the other writes of the ask.
+	KeepOpened(ctx context.Context, b *store.WriteBatch, opened Written) error
+
 	// QueueReplies adds to a batch the read of the replies to asks, without what CompleteReplies gives
 	// them. They are there once the batch has closed.
 	QueueReplies(b *store.ReadBatch, ids []string) *Replies
@@ -89,11 +100,15 @@ type AskWrite int
 const (
 	// ToChange is a write that a closed issue and a deleted document refuse.
 	ToChange AskWrite = iota
+	// ToHandOn is ToChange for the person whom an ask asks, which leaves the ask's document alone.
+	ToHandOn
 	// ToReword is ToChange for the words of an ask.
 	ToReword
 	// ToRewordInRun is ToReword for a run of a model, which a deleted document refuses. The run
 	// judges by the ask whether its issue closed.
 	ToRewordInRun
+	// ToStartRun is ToRewordInRun for the start of the run, which leaves the ask's document alone.
+	ToStartRun
 	// ToFollow is a change of a follower, which neither refuses.
 	ToFollow
 )
@@ -121,6 +136,9 @@ type Written struct {
 	People []string
 	// Advice is Server.Advise's, for an ask that a session opened on an issue.
 	Advice *displaymodel.WriteAdvice
+	Under  string
+	// Sent is the actor that the request named, or nil.
+	Sent *model.Actor
 }
 
 func (a *Asks) withDocuments(

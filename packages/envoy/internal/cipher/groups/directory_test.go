@@ -45,26 +45,26 @@ func (l *lines) String() string {
 	return l.buf.String()
 }
 
-// clock is a Directory's Now, moved by the test.
-type clock struct {
+// setClock is a Directory's Now, moved by the test.
+type setClock struct {
 	mu  sync.Mutex
 	now time.Time
 }
 
-func (c *clock) Now() time.Time {
+func (c *setClock) Now() time.Time {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.now
 }
 
-func (c *clock) set(at time.Time) {
+func (c *setClock) set(at time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.now = at
 }
 
-// directory is a Directory over st, loaded, on c, logging to the answered lines.
-func directory(t *testing.T, st *store.Store, c *clock) (*groups.Directory, *lines) {
+// storedDirectory is a Directory over st, loaded, on c, logging to the answered lines.
+func storedDirectory(t *testing.T, st *store.Store, c *setClock) (*groups.Directory, *lines) {
 	t.Helper()
 	logged := &lines{}
 	d := &groups.Directory{Pool: st.Pool, Now: c.Now, Log: slog.New(slog.NewTextHandler(logged, nil))}
@@ -97,8 +97,8 @@ func TestASetIsTheWholeSet(t *testing.T) {
 	t.Parallel()
 	st := storetest.Open(t)
 	read := time.Now().Add(-time.Minute).UTC().Truncate(time.Microsecond)
-	c := &clock{now: read.Add(time.Second)}
-	d, _ := directory(t, st, c)
+	c := &setClock{now: read.Add(time.Second)}
+	d, _ := storedDirectory(t, st, c)
 	if got := membership(d, team, ada); got != [2]bool{false, false} {
 		t.Fatalf("before any write Membership(team, ada) = %v, want neither listed nor fresh", got)
 	}
@@ -128,7 +128,7 @@ func TestASetIsTheWholeSet(t *testing.T) {
 	if got := membership(d, platform, bob); got != [2]bool{false, false} {
 		t.Errorf("Membership(platform, bob) with platform left out = %v, want neither listed nor fresh", got)
 	}
-	reread, _ := directory(t, st, c)
+	reread, _ := storedDirectory(t, st, c)
 	if got := membership(reread, platform, bob); got != [2]bool{false, false} {
 		t.Errorf("a Directory loaded after the second write answers Membership(platform, bob) = %v, want the group gone", got)
 	}
@@ -140,8 +140,8 @@ func TestAnOlderOrEqualSetChangesNothing(t *testing.T) {
 	t.Parallel()
 	st := storetest.Open(t)
 	read := time.Now().Add(-time.Minute).UTC().Truncate(time.Microsecond)
-	c := &clock{now: read.Add(time.Minute)}
-	d, logged := directory(t, st, c)
+	c := &setClock{now: read.Add(time.Minute)}
+	d, logged := storedDirectory(t, st, c)
 	if _, err := d.Replace(t.Context(), read, map[string][]string{team: {ada}}, "group-sync"); err != nil {
 		t.Fatalf("Replace: %v", err)
 	}
@@ -169,19 +169,19 @@ func TestTheSameSetReadLaterMovesOnlyItsAsOf(t *testing.T) {
 	t.Parallel()
 	st := storetest.Open(t)
 	read := time.Now().Add(-time.Hour).UTC().Truncate(time.Microsecond)
-	c := &clock{now: read.Add(groups.StaleAfter + time.Second)}
-	d, _ := directory(t, st, c)
+	c := &setClock{now: read.Add(groups.SetStaleAfter + time.Second)}
+	d, _ := storedDirectory(t, st, c)
 	if _, err := d.Replace(t.Context(), read, map[string][]string{team: {ada}}, "group-sync"); err != nil {
 		t.Fatalf("Replace: %v", err)
 	}
 	stale := "groups.1.stale." + strconv.FormatInt(read.UnixMicro(), 10)
 	if got, version := membership(d, team, ada), d.Version(); got != [2]bool{true, false} || version != stale {
-		t.Fatalf("a set read %s ago answers Membership(team, ada) = %v at version %q; want listed, not fresh, at %s", groups.StaleAfter+time.Second, got, version, stale)
+		t.Fatalf("a set read %s ago answers Membership(team, ada) = %v at version %q; want listed, not fresh, at %s", groups.SetStaleAfter+time.Second, got, version, stale)
 	}
 	if got := d.GroupsOf(ada); got != nil {
 		t.Fatalf("GroupsOf(ada) of a stale set = %v, want none", got)
 	}
-	later := read.Add(groups.StaleAfter)
+	later := read.Add(groups.SetStaleAfter)
 	replaced, err := d.Replace(t.Context(), later, map[string][]string{team: {ada}}, "group-sync")
 	if err != nil || replaced != (groups.Replaced{Revision: 1, Changed: false}) {
 		t.Fatalf("Replace(the same set, read later) = %+v, %v; want revision 1, unchanged", replaced, err)
@@ -189,9 +189,9 @@ func TestTheSameSetReadLaterMovesOnlyItsAsOf(t *testing.T) {
 	if got, version := membership(d, team, ada), d.Version(); got != [2]bool{true, true} || version != "groups.1" {
 		t.Fatalf("after the same set read later Membership(team, ada) = %v at version %q; want listed and fresh at groups.1", got, version)
 	}
-	c.set(later.Add(groups.StaleAfter))
+	c.set(later.Add(groups.SetStaleAfter))
 	if _, fresh := d.Membership(team, ada); !fresh {
-		t.Fatalf("the set is not fresh %s after its as_of, want fresh until past it", groups.StaleAfter)
+		t.Fatalf("the set is not fresh %s after its as_of, want fresh until past it", groups.SetStaleAfter)
 	}
 }
 
@@ -201,7 +201,7 @@ func TestAWriteThatFailsWritesNothing(t *testing.T) {
 	t.Parallel()
 	st := storetest.Open(t)
 	read := time.Now().Add(-time.Minute).UTC().Truncate(time.Microsecond)
-	d, _ := directory(t, st, &clock{now: read})
+	d, _ := storedDirectory(t, st, &setClock{now: read})
 	if _, err := d.Replace(t.Context(), read, map[string][]string{team: {ada}}, "group-sync"); err != nil {
 		t.Fatalf("Replace: %v", err)
 	}
@@ -211,7 +211,7 @@ func TestAWriteThatFailsWritesNothing(t *testing.T) {
 	if revision, asOf := head(t, st); revision != 1 || asOf == nil || !asOf.Equal(read) {
 		t.Fatalf("after the failed write the head is revision %d as of %v; want revision 1 as of %s", revision, asOf, read)
 	}
-	reread, _ := directory(t, st, &clock{now: read})
+	reread, _ := storedDirectory(t, st, &setClock{now: read})
 	if got := membership(reread, platform, bob); got[0] || got[1] {
 		t.Fatalf("after the failed write Membership(platform, bob) = %v; want the group never told", got)
 	}
@@ -227,9 +227,9 @@ func TestAnotherProcessFollowsAWrite(t *testing.T) {
 	t.Parallel()
 	st := storetest.Open(t)
 	read := time.Now().Add(-time.Minute).UTC().Truncate(time.Microsecond)
-	c := &clock{now: read.Add(time.Second)}
-	a, _ := directory(t, st, c)
-	b, _ := directory(t, st, c)
+	c := &setClock{now: read.Add(time.Second)}
+	a, _ := storedDirectory(t, st, c)
+	b, bLog := storedDirectory(t, st, c)
 	if _, err := a.Replace(t.Context(), read, map[string][]string{team: {ada}}, "group-sync"); err != nil {
 		t.Fatalf("Replace on A: %v", err)
 	}
@@ -244,8 +244,18 @@ func TestAnotherProcessFollowsAWrite(t *testing.T) {
 	}
 
 	listening, stop := context.WithCancel(t.Context())
-	defer stop()
-	go b.Listen(listening, st.Listener)
+	listened := make(chan struct{})
+	go func() {
+		defer close(listened)
+		b.Listen(listening, st.Listener)
+	}()
+	defer func() { stop(); <-listened }()
+	// B logs its listening line once its catch-up has read the store, so A's write after it can
+	// reach B only by its notification.
+	testwait.Until(t, "B's listening line", func() (string, bool) {
+		logged := bLog.String()
+		return logged, strings.Contains(logged, groups.ListeningMessage)
+	})
 	if _, err := a.Replace(t.Context(), read.Add(time.Second), map[string][]string{team: {bob}}, "group-sync"); err != nil {
 		t.Fatalf("the second Replace on A: %v", err)
 	}
@@ -254,8 +264,9 @@ func TestAnotherProcessFollowsAWrite(t *testing.T) {
 		return listed, listed
 	})
 	stop()
+	<-listened
 
-	late, _ := directory(t, st, c)
+	late, _ := storedDirectory(t, st, c)
 	if _, err := a.Replace(t.Context(), read.Add(2*time.Second), map[string][]string{team: {ada, bob}}, "group-sync"); err != nil {
 		t.Fatalf("the third Replace on A: %v", err)
 	}
@@ -263,8 +274,12 @@ func TestAnotherProcessFollowsAWrite(t *testing.T) {
 		t.Fatal("a process loaded before the third write lists ada already: the control cannot fail")
 	}
 	again, stopAgain := context.WithCancel(t.Context())
-	defer stopAgain()
-	go late.Listen(again, st.Listener)
+	listenedAgain := make(chan struct{})
+	go func() {
+		defer close(listenedAgain)
+		late.Listen(again, st.Listener)
+	}()
+	defer func() { stopAgain(); <-listenedAgain }()
 	testwait.Until(t, "a process that missed the write reading it at its listen connection", func() (bool, bool) {
 		listed, _ := late.Membership(team, ada)
 		return listed, listed
@@ -290,8 +305,8 @@ func TestTheAgeGaugeIsTheHeldSetsAgeAtEachScrape(t *testing.T) {
 	t.Parallel()
 	st := storetest.Open(t)
 	read := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
-	c := &clock{now: read}
-	d, _ := directory(t, st, c)
+	c := &setClock{now: read}
+	d, _ := storedDirectory(t, st, c)
 	r := metrics.New()
 	d.NewAgeGauge(r)
 	if age := ageSample(t, r); !math.IsNaN(age) {
@@ -300,7 +315,7 @@ func TestTheAgeGaugeIsTheHeldSetsAgeAtEachScrape(t *testing.T) {
 	if _, err := d.Replace(t.Context(), read, map[string][]string{team: {ada}}, "group-sync"); err != nil {
 		t.Fatalf("Replace: %v", err)
 	}
-	for _, after := range []time.Duration{0, 10 * time.Minute, groups.StaleAfter + time.Second, 3 * time.Hour} {
+	for _, after := range []time.Duration{0, 10 * time.Minute, groups.SetStaleAfter + time.Second, 3 * time.Hour} {
 		c.set(read.Add(after))
 		if age := ageSample(t, r); age != after.Seconds() {
 			t.Errorf("%s after the set's as_of the gauge is %v, want %v", after, age, after.Seconds())

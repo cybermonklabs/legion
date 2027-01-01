@@ -65,6 +65,37 @@ test("a text written elsewhere replaces what a field the reader is not holding s
   view.unmount();
 });
 
+test("a heading pasted on two lines at the end or in the middle of the old text is saved as one line, with the caret after it", async () => {
+  const user = userEvent.setup({ delay: null });
+  const writes: string[] = [];
+  const view = render(
+    <InPlaceField
+      closed="heading"
+      label="Title"
+      onSave={(text) => {
+        writes.push(text);
+      }}
+      value="Old"
+    />
+  );
+  const page = within(view.container);
+  try {
+    await user.click(page.getByRole("heading", { name: "Old" }));
+    const field = page.getByRole("textbox", { name: "Title" });
+    expect(document.activeElement).toBe(field);
+    await user.paste(" name,\nand new");
+    expect(field).toHaveValue("Old name, and new");
+    (field as HTMLTextAreaElement).setSelectionRange(4, 4);
+    await user.paste("A\nB");
+    await user.keyboard("X ");
+    expect(field).toHaveValue("Old A BX name, and new");
+    await user.keyboard("{Enter}");
+    expect(writes).toEqual(["Old A BX name, and new"]);
+  } finally {
+    view.unmount();
+  }
+});
+
 test.each([
   ["Title", "heading"],
   ["Owner", "chip"],
@@ -87,7 +118,9 @@ test.each([
     if (closed === "heading") {
       act(() => page.getByRole("heading", { name: "Old" }).focus());
     } else {
-      act(() => page.getByRole("button", { name: "Owner Old" }).focus());
+      const chip = page.getByRole("button", { name: "Owner Old" });
+      expect(chip).toHaveAttribute("data-design-focus");
+      act(() => chip.focus());
       await user.keyboard("{Enter}");
     }
     const field = page.getByRole("textbox", { name: label });

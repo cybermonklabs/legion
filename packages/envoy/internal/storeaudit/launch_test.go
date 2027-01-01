@@ -8,13 +8,16 @@ import (
 	"encoding/hex"
 	"fmt"
 	"maps"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -440,6 +443,54 @@ func TestAWatchEndsOneWindowAfterWhatItWaitsFor(t *testing.T) {
 				if watched := row.run.watched(at(now), began, at(row.active), at(row.named)); watched != (now == row.ends) {
 					t.Errorf("%s after the start, the watch is over: %t; want its end at %s", now, watched, row.ends)
 				}
+			}
+		})
+	}
+}
+
+func TestTheDispatchListenerAuditStartsOnlyAfterItsRoutesOpen(t *testing.T) {
+	t.Parallel()
+	for _, noConsumerGrant := range []bool{false, true} {
+		t.Run(fmt.Sprintf("no_consumer_grant_%t", noConsumerGrant), func(t *testing.T) {
+			var open atomic.Bool
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/healthz" {
+					w.WriteHeader(http.StatusOK)
+					return
+				}
+				if r.URL.Path == "/readyz" {
+					if open.Load() {
+						w.WriteHeader(http.StatusOK)
+					} else {
+						http.Error(w, "service starting", http.StatusServiceUnavailable)
+					}
+					return
+				}
+				http.NotFound(w, r)
+			}))
+			defer server.Close()
+			_, portText, err := net.SplitHostPort(server.Listener.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			port, err := strconv.Atoi(portText)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := dispatchListenerProcess("starting-listener", noConsumerGrant)
+			l := &launch{process: p}
+			s := &started{port: port}
+			if l.serves(t, s) {
+				t.Fatal("audit counted a healthy listener whose routes were still starting as serving")
+			}
+			open.Store(true)
+			if !l.serves(t, s) {
+				t.Fatal("audit did not count the listener after its routes opened")
+			}
+			open.Store(false)
+			status, answer := s.call(t, http.MethodGet, p.ready.path, "", nil, p.ready.timeout)
+			if status != http.StatusOK {
+				t.Fatalf("ongoing audit health gained a route-readiness requirement: %d %s", status, answer)
 			}
 		})
 	}

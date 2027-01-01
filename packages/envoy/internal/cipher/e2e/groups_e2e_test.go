@@ -254,9 +254,9 @@ func TestGroupOwnersEndToEnd(t *testing.T) {
 		t.Fatalf("IAM minted the bound account's identity token for Anthropic: %v; Anthropic got one exchange of it: %v", minted, exchanged)
 	}
 
-	clock.advance(groups.StaleAfter + time.Minute)
+	clock.advance(groups.SetStaleAfter + time.Minute)
 	if _, fresh := ts.Groups.Membership(approversGroup, ""); fresh {
-		t.Fatalf("the group is fresh %s after the sync last told the broker", groups.StaleAfter+time.Minute)
+		t.Fatalf("the group is fresh %s after the sync last told the broker", groups.SetStaleAfter+time.Minute)
 	}
 	ts.refused(t, outsiderKey, outsider, approved, "GRANT_NOT_LIVE")
 	ts.refused(t, memberKey, member, *automatic.GrantID, "GRANT_NOT_LIVE")

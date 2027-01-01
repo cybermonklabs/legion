@@ -1,0 +1,14 @@
+# nats-hub-file-pods-below-the-range-unread: a pod below the declared range is passed over, so the server that a change took out at the front is left out until the controller counts a new pod.
+# package: ./infra/hubfile/
+# must fail: TestAPodOutsideTheDeclaredRangeIsNotPassedOver/the_first_server_ends_and_a_new_one_is_not_counted_yet
+--- a/packages/envoy/infra/hubfile/hubfile.go
++++ b/packages/envoy/infra/hubfile/hubfile.go
+@@ -104,7 +104,7 @@
+ 		outside := ordinal < first || ordinal >= first+count
+ 		pod, err := client.CoreV1().Pods(namespace).Get(ctx, name, metav1.GetOptions{})
+ 		switch {
+-		case apierrors.IsNotFound(err):
++		case apierrors.IsNotFound(err) || ordinal < first:
+ 			continue
+ 		case err != nil:
+ 			return nil, fmt.Errorf("the pod %s/%s: %w", namespace, name, kubeclient.WithoutAddress(err))

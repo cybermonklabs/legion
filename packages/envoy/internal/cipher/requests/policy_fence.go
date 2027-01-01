@@ -163,15 +163,13 @@ func fencedPinned[T any](ctx context.Context, m *Machine, op func(context.Contex
 
 // GroupMembers is the broker's group members as the machine reads them (groups.Directory): who is
 // a member (record.Directory); CatchUp, which brings this process's snapshot to the store's
-// committed revision; Version, which names that snapshot and whether it is fresh now; and Held,
-// which says when the sync that told the broker the set read it, for a refusal's words.
+// committed revision; and Version, which names that snapshot and whether it is fresh now.
 type GroupMembers interface {
 	record.Directory
 	CatchUp(ctx context.Context) error
 	Revision() int64
 	ShareHead(ctx context.Context, tx pgx.Tx) (int64, error)
 	Version() string
-	Held() string
 }
 
 // errGroupsMoved is fence's answer where the group members' committed revision is not the one the

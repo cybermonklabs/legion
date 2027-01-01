@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A page's live events go on past a stored `plan.recorded` that does not decode. For a reader who may
+  not see every row, such a plan ended the whole events subscription, and the page subscribed again
+  from before the same event, so it got no later event of any issue. The server now leaves that plan
+  out for such a reader and logs its id and type. Any other event that the server cannot prepare for
+  such a reader still ends the subscription.
+time: 2026-12-31T19:01:00Z
+custom:
+  Issue: INFRA-7351

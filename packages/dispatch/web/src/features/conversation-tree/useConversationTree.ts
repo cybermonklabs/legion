@@ -1,12 +1,13 @@
 import { type InfiniteData, useQuery } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { useCallback } from "react";
 
 import { ApiError } from "../../api/client";
-import { queryRetry } from "../../api/query-client";
+import { queryRetry, useFailedRead } from "../../api/query-client";
+import { sameRead } from "../../api/read-purpose";
+import { conversationTreeKey } from "./conversation-tree-key";
 import {
   type ConversationNode,
   type ConversationPage,
-  conversationTreeKey,
   readConversationPage,
 } from "./conversation-wire";
 
@@ -18,7 +19,9 @@ export interface ConversationTreeRead {
   readonly nodes: readonly ConversationNode[];
   readonly first: ConversationPage | undefined;
   readonly loading: boolean;
+  readonly readAt: number;
   readonly error: Error | null;
+  readonly refreshFailed: boolean;
   readonly retrying: boolean;
   retry(): void;
 }
@@ -35,13 +38,15 @@ export async function readWholeTree(
   issueKey: string,
   signal: AbortSignal
 ): Promise<ConversationPages> {
+  const same = sameRead();
+  const readPage = (at: string | null) => same(() => readConversationPage(issueKey, at, signal));
   for (let restarts = 0; ; restarts += 1) {
     const pages: ConversationPage[] = [];
     const pageParams: (string | null)[] = [];
     let cursor: string | null = null;
     try {
       do {
-        const page = await readConversationPage(issueKey, cursor, signal);
+        const page = await readPage(cursor);
         pages.push(page);
         pageParams.push(cursor);
         cursor = page.cursor ?? null;
@@ -61,19 +66,36 @@ export function conversationTreeQuery(issueKey: string) {
   };
 }
 
+const NO_NODES: readonly ConversationNode[] = [];
+
+const NODES = new WeakMap<ConversationPages, readonly ConversationNode[]>();
+
+function nodesOf(data: ConversationPages | undefined): readonly ConversationNode[] {
+  if (data === undefined) return NO_NODES;
+  const known = NODES.get(data);
+  if (known !== undefined) return known;
+  const nodes = data.pages.flatMap((page) => page.nodes);
+  NODES.set(data, nodes);
+  return nodes;
+}
+
 export function useConversationTree(issueKey: string, visible: boolean): ConversationTreeRead {
   const read = useQuery({
     ...conversationTreeQuery(issueKey),
     refetchOnWindowFocus: visible ? "always" : false,
   });
   const { data, refetch } = read;
-  const nodes = useMemo(() => data?.pages.flatMap((page) => page.nodes) ?? [], [data]);
+  const nodes = nodesOf(data);
+  const failedAgain = useFailedRead(conversationTreeKey(issueKey)) !== undefined;
+  const retry = useCallback(() => void refetch(), [refetch]);
   return {
     error: read.error,
     first: data?.pages[0],
     loading: read.isPending,
     nodes,
-    retry: () => void refetch(),
+    readAt: read.dataUpdatedAt,
+    refreshFailed: data !== undefined && failedAgain,
+    retry,
     retrying: read.isFetching,
   };
 }

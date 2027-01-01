@@ -22,6 +22,7 @@ import (
 
 type workspaceActs interface {
 	Provision(ctx context.Context, request workspace.Request, token func(context.Context) (string, error), log paneuser.Lines) (workspace.Workspace, error)
+	ProvisionTask(context.Context, string, workspace.Workspace, runtime.TaskWorktree, sync.Locker, reviewOrigin, paneuser.Lines) (string, error)
 	PrepareReview(ctx context.Context, stateDir string, review reviewObjects, origin reviewOrigin, log paneuser.Lines) error
 	RemoveIssue(ctx context.Context, working workspace.Workspace, store sync.Locker, log paneuser.Lines) error
 	Unprovisioned(ctx context.Context, working workspace.Workspace) (string, error)
@@ -79,7 +80,7 @@ func (a ownActs) runnerOf(tools map[string]string) workspace.Runner {
 }
 
 func (ownActs) credentialDir(stateDir string) string {
-	return stateDir
+	return runtime.SecretsDir(stateDir)
 }
 
 func (a ownActs) Provision(ctx context.Context, request workspace.Request, token func(context.Context) (string, error), log paneuser.Lines) (workspace.Workspace, error) {
@@ -94,6 +95,17 @@ func (a ownActs) Provision(ctx context.Context, request workspace.Request, token
 	defer relay.End()
 	request.Source, request.Log = workspace.FromGitHub(tokenOf(ctx, token), a.credentialDir(request.StateDir)), relay.Line
 	return workspace.Provision(ctx, a.runner(), request)
+}
+
+func (a ownActs) ProvisionTask(ctx context.Context, stateDir string, issue workspace.Workspace, task runtime.TaskWorktree, store sync.Locker, origin reviewOrigin, log paneuser.Lines) (string, error) {
+	relay := paneuser.NewRelay(log)
+	defer relay.End()
+	var fetch workspace.ReviewOrigin
+	if origin.URL != "" {
+		fetch = workspace.OriginWithToken(origin.URL, tokenOf(ctx, origin.Token), a.credentialDir(stateDir)).Trusting(origin.Git)
+	}
+	made, err := workspace.ProvisionTaskAt(ctx, a.runner(), issue, task.Name, task.Revision, relay.Line, store, fetch)
+	return made.Dir, err
 }
 
 func (a ownActs) PrepareReview(ctx context.Context, stateDir string, review reviewObjects, origin reviewOrigin, _ paneuser.Lines) error {
@@ -172,6 +184,25 @@ func (a paneUserActs) Provision(ctx context.Context, request workspace.Request, 
 	return located, nil
 }
 
+func (a paneUserActs) ProvisionTask(ctx context.Context, stateDir string, issue workspace.Workspace, task runtime.TaskWorktree, store sync.Locker, origin reviewOrigin, log paneuser.Lines) (string, error) {
+	located, err := workspace.TaskLocation(issue, task.Name)
+	if err != nil {
+		return "", err
+	}
+	ca, err := paneGitCA(origin.Git)
+	if err != nil {
+		return "", err
+	}
+	answer, err := PaneAct(ctx, a.pane.Switch(), paneuser.OpWorkspace, paneuser.WorkspaceRequest{
+		Act: paneuser.ActProvisionTask, Tools: a.tools, Workspace: WorkspaceAt(issue), TaskWorkspace: task.Name,
+		Head: task.Revision, OriginURL: origin.URL, CredentialDir: a.credentialDir(stateDir), GitBase: origin.Git.Base, GitCA: ca,
+	}, PaneAnswers{Store: store, Token: origin.Token, Log: log, Located: WorkspaceAt(located)})
+	if err != nil && ctx.Err() == nil && answer.MissingHead != nil && *answer.MissingHead == task.Revision {
+		return "", &workspace.TaskCheckoutUnavailable{Revision: task.Revision, Err: err}
+	}
+	return located.Dir, err
+}
+
 func (a paneUserActs) PrepareReview(ctx context.Context, stateDir string, review reviewObjects, origin reviewOrigin, log paneuser.Lines) error {
 	asked := paneuser.WorkspaceRequest{
 		Act: paneuser.ActPrepareReview, Tools: map[string]string{"git": review.git},
@@ -187,8 +218,8 @@ func (a paneUserActs) PrepareReview(ctx context.Context, stateDir string, review
 		asked.GitBase, asked.GitCA = origin.Git.Base, ca
 	}
 	answer, err := PaneAct(ctx, a.pane.Switch(), paneuser.OpWorkspace, asked, answers)
-	if err != nil && ctx.Err() == nil && answer.MissingHead != "" && answer.MissingHead == review.head {
-		return &workspace.MissingReviewHead{Head: answer.MissingHead, Err: err}
+	if err != nil && ctx.Err() == nil && answer.MissingHead != nil && *answer.MissingHead == review.head {
+		return &workspace.MissingReviewHead{Head: review.head, Err: err}
 	}
 	return err
 }
@@ -220,7 +251,7 @@ func (a paneUserActs) Unprovisioned(ctx context.Context, working workspace.Works
 
 func (a paneUserActs) ConfigureCloneCredential(ctx context.Context, stateDir string, wrote, passed paneuser.Entries, log *slog.Logger) error {
 	if err := a.credentialFixUp(ctx, stateDir, wrote, passed); err != nil {
-		log.Warn("legion daemon: the boot's credential fix-up as the pane user did not finish, and the boot goes on; each clone it did not configure keeps the helper it had until its repository's next provision writes it again (docs/deployment.md, \"Running panes as their own user\")",
+		log.Warn("legion daemon: the boot's credential fix-up as the pane user did not finish, and the boot goes on; each clone it did not configure keeps the helper it had until its repository's next provision writes it again",
 			"error", err.Error())
 	}
 	return nil
