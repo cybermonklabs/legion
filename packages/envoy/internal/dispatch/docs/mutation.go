@@ -177,12 +177,15 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 		return err
 	}
 	op.write.rendered, op.write.renderingStored = rendered, true
+	quoteStays := op.settled != nil && !contentChanged
 	if err := s.refreshAnchorsOf(ctx, op.tx, op.write.artifactID, rendered.Tree, actor, anchorRefreshing{
-		decidedComment: op.decidedComment, settled: op.settled, quoteStays: op.settled != nil && !contentChanged,
+		decidedComment: op.decidedComment, settled: op.settled, quoteStays: quoteStays,
 	}); err != nil {
 		return fmt.Errorf("refresh transactional document anchors: %w", err)
 	}
-	op.write.anchorsTree = rendered.Tree
+	if !quoteStays {
+		op.write.anchorsTree = rendered.Tree
+	}
 	op.write.updates = append(op.write.updates, update)
 	op.write.versions = append(op.write.versions, version)
 	op.write.renderings = append(op.write.renderings, rendering)

@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -844,6 +845,13 @@ func TestASettlementPlacesAClosedAnchorAgainOnceItRepairsTheRepeatedIDThatCleare
 func TestACloseRefreshesTheAnchorsOfTheDocumentsItSettles(t *testing.T) {
 	t.Parallel()
 	split := func(t *testing.T) func(*pmdoc.Node) *pmdoc.Node { return splitKeepingTheBlockID(t, "beta") }
+	splitAndChange := func(t *testing.T) func(*pmdoc.Node) *pmdoc.Node {
+		return func(tree *pmdoc.Node) *pmdoc.Node {
+			tree = split(t)(tree)
+			changeWords(1, "beta", "gamma")(t, tree)
+			return tree
+		}
+	}
 	rename := func(*testing.T) func(*pmdoc.Node) *pmdoc.Node {
 		return func(tree *pmdoc.Node) *pmdoc.Node {
 			tree.Children[0].Attrs.BlockID = pmdoc.Some("00000000-0000-4000-8000-0000000000e9")
@@ -856,8 +864,10 @@ func TestACloseRefreshesTheAnchorsOfTheDocumentsItSettles(t *testing.T) {
 		edit                func(*testing.T) func(*pmdoc.Node) *pmdoc.Node
 		cleared             bool
 		versions            int
+		changed             string
 	}{
 		{name: "an open comment in the half of a split block that gets an id of its own", table: "comments", kind: MarkComment, insert: openCommentInsert, edit: split, versions: 1},
+		{name: "an open comment whose words changed in such a half", table: "comments", kind: MarkComment, insert: openCommentInsert, edit: splitAndChange, versions: 1, changed: "gamma"},
 		{name: "an open comment on a block that holds another id and the same text", table: "comments", kind: MarkComment, insert: openCommentInsert, edit: rename},
 		{name: "a resolved comment that an earlier version left without a block", table: "comments", kind: MarkComment, insert: resolvedCommentInsert, edit: split, cleared: true, versions: 1},
 		{name: "an answered ask that an earlier version left without a block", table: "asks", kind: MarkAsk, insert: answeredAskInsert, edit: split, cleared: true, versions: 1},
@@ -925,8 +935,8 @@ func TestACloseRefreshesTheAnchorsOfTheDocumentsItSettles(t *testing.T) {
 			if err := service.store.Pool.QueryRow(context.Background(), `select anchor->>'quote' from `+row.table+` where id = $1`, id).Scan(&quote); err != nil {
 				t.Fatalf("read the row's quote: %v", err)
 			}
-			if block, _ := anchorBlockAndClear(t, service, row.table, id); block != marked || quote != "beta" {
-				t.Errorf("after the close the row names the block %q and quotes %q, want %q, the block that holds its mark, and beta", block, quote, marked)
+			if block, _ := anchorBlockAndClear(t, service, row.table, id); block != marked || quote != cmp.Or(row.changed, "beta") {
+				t.Errorf("after the close the row names the block %q and quotes %q, want %q, the block that holds its mark, and %s", block, quote, marked, cmp.Or(row.changed, "beta"))
 			}
 		})
 	}
