@@ -98,7 +98,12 @@ async function coverage(): Promise<string> {
     headers: await userHeaders("alice"),
   });
   const body = await response.text();
-  expect(response.status, `GET /api/v1/search/coverage answered ${body}`).toBe(200);
+  const state = response.ok
+    ? ""
+    : await sql(
+        `SELECT 'PROBE activated_at=' || coalesce(activated_at::text, 'null') || ' marking=' || marking || ' switched_rows=' || (SELECT count(*) FROM search_upkeep_switched) FROM search_upkeep_state`
+      );
+  expect(response.status, `GET /api/v1/search/coverage answered ${body} ${state}`).toBe(200);
   const { kinds, total } = JSON.parse(body) as { total: unknown; kinds: { issue: unknown } };
   return JSON.stringify({ issue: kinds.issue, total }, (key, value: unknown) =>
     key.endsWith("_seconds") ? undefined : value
@@ -209,6 +214,7 @@ test("the next row reads the seed as the snapshot holds it, with the server's ke
 }) => {
   const { ask, issue, other, status, unappended } = await blockState(stateSeed(1));
 
+  await coverage();
   expect((await getIssue(issue)).title).toBe(SEEDED_TITLE);
   expect(
     await rebuiltRows(),
