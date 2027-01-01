@@ -29,6 +29,7 @@ func released(t *testing.T, file string) *store.Store {
 	if err := storetest.RunScript(t.Context(), database.Pool, string(rows)); err != nil {
 		t.Fatalf("load %s: %v", file, err)
 	}
+	run(t, database, `select setval(oid::regclass, 1000000) from pg_class where relkind = 'S' and relnamespace = 'public'::regnamespace`)
 	return database
 }
 

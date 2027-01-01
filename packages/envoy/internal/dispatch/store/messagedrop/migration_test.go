@@ -32,7 +32,8 @@ func TestTheMigrationRefusesInThreeStates(t *testing.T) {
 	for name, state := range map[string]struct{ change, says string }{
 		"the copy has not ended":        {`update moved_posts_copy set done = false`, "the copy of the messages into comments has not ended. First ends: the release directly before this one"},
 		"the facts have not been taken": {`delete from release_pass_receipts where pass = 'moved-post-writers-copy'`, "the pass over what the messages say of their writers has not ended. First ends: the release directly before this one"},
-		"the fill stands between a message and its comment": {`insert into key_fills (table_name, started_at) values ('messages', now()), ('comments', now())
+		"the fill stands between a message and its comment": {`with held as (update key_fill_control set paused = true)
+			insert into key_fills (table_name, started_at) values ('messages', now()), ('comments', now())
 			on conflict (table_name) do update set started_at = now(), done_at = null`, "the key fill stands between the messages and their comments. First ends: the key fill, which waits until somebody starts it"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -96,8 +97,8 @@ func TestNothingButTheFillChangesWhoReadsAnOldPost(t *testing.T) {
 		post := read[string](t, database, idOfPost, body)
 		before := read[string](t, database, factsOfPost, post)
 		for _, act := range []string{
-			`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, requested_by)
-				select id, 'session:' || direct_session_id, 9, 'btw', direct_session_id, author from comments where id = $1`,
+			`insert into comment_deliveries (comment_id, target, attempt, delivery, state, session_id, requested_by)
+				select id, 'session:' || direct_session_id, 9, 'btw', 'queued', direct_session_id, author from comments where id = $1`,
 			`insert into comments (author, body, direct_session_id, reply_to) select jsonb_build_object('kind', 'session', 'id', direct_session_id), 'A late answer.', direct_session_id, id from comments where id = $1`,
 			`update comments set writer_recorded = null where id = $1`,
 			`update comments set body = body || ' ' where id = $1`,
@@ -126,7 +127,7 @@ const emptyMessageTables = `begin; set local session_replication_role = replica;
 const lateWrites = `
 	insert into comments (author, body, direct_session_id, reply_to)
 		select jsonb_build_object('kind', 'session', 'id', direct_session_id), 'A late answer.', direct_session_id, id from comments where body = 'Waits for its keys.';
-	with sent as (insert into broadcasts (author, body) values ('{"kind":"user","id":"carol","proven":true}', 'A late broadcast.') returning id, author, body)
+	with sent as (insert into broadcasts (author, body, delivery) values ('{"kind":"user","id":"carol","proven":true}', 'A late broadcast.', 'btw') returning id, author, body)
 		insert into comments (author, body, direct_session_id, broadcast_id) select author, body, 's-moved-two', id from sent`
 
 // keysOfRows reads the columns by which the rules judge a row, for every row of every table that stays, by its primary key. Two
@@ -160,7 +161,7 @@ func keysOfRows(t *testing.T, database *store.Store) map[string]string {
 		case "events":
 			left = `t.actor ->> 'id' <> 'dispatch-outbox'`
 		case "embeddings", "embedding_window_states", "meaning_vectors":
-			left = `t.owner_kind <> 'message_block'`
+			left = `t.kind <> 'message_block'`
 		}
 		read, err := database.Pool.Query(t.Context(), fmt.Sprintf(`select %s, jsonb_build_object(%s)::text from public.%s t where %s`, table.ID, table.Keys, pgx.Identifier{table.Table}.Sanitize(), left))
 		if err != nil {
