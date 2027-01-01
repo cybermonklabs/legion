@@ -265,6 +265,7 @@ filegroup(
         "fixtures/live/**",
         "schemas/dispatch-openapi-v2/paths/**",
     ]) + [
+        "fixtures/acp-tool-calls.json",
         "fixtures/agent-stream-stop.json",
         "fixtures/rendered-answers.json",
         "fixtures/session-delivery-modes.json",
@@ -765,6 +766,12 @@ exports_files(
 exports_files(
     ["fixtures/daemon-api/worker-events.json"],
     visibility = ["//packages/envoy/internal/dispatch/telemetry:__pkg__"],
+)
+
+# keep
+exports_files(
+    ["fixtures/acp-tool-calls.json"],
+    visibility = ["//packages/envoy/internal/dispatch/acpview:__pkg__"],
 )
 
 # keep
