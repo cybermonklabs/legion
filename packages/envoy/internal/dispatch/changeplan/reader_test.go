@@ -86,3 +86,30 @@ func TestTheSessionThatHoldsTheClaimOfTheMessagesIssueIsOfferedAsItsHolder(t *te
 		}
 	}
 }
+
+func TestAMessageThatTheWordsSendToSeveralSessionsAsksWhichOne(t *testing.T) {
+	t.Parallel()
+	catalogue := realCatalogue(t)
+	operation, held := catalogue.Named(issueMessage)
+	if !held {
+		t.Fatalf("the catalogue holds no %s", issueMessage)
+	}
+	roster := `{"items":[{"session_id":"session-impl-02","title":"Implementer of OPS-4"},{"session_id":"session-reviewer-01","title":"Reviewer of OPS-4"}],"total":2}`
+	claimed := `{"key":"OPS-4","claim":{"actor":{"kind":"session","id":"session-impl-02"},"at":"2027-01-01T00:00:00Z"}}`
+	reads := map[string]string{rosterRead: roster, "/api/v2/issues/OPS-4": claimed}
+	request := changeplan.Request{Words: `tell the agents on this: "are you stuck on the bucket list?"`, Issue: "OPS-4", Project: "OPS", Path: "/issues/OPS-4"}
+	written := `{"body":"Are you stuck on the bucket list?"}`
+	for name, tc := range map[string]struct {
+		many string
+		want string
+	}{
+		"several sessions": {"several", "It goes to one agent session: ask once for each."},
+		"one of them":      {"one", `POST OPS-4/messages {"body":"Are you stuck on the bucket list?","delivery":"steer","target":"session:session-impl-02"}`},
+	} {
+		choices := map[string]string{"path:key": "OPS-4", "value:target": "session-impl-02", "several:value:target": tc.many}
+		got := changeplan.FilledForTest(t, catalogue, operation, request, reads, choices, nil, written)
+		if len(got) != 1 || !strings.Contains(got[0], tc.want) {
+			t.Errorf("%s: plan = %s, want %s", name, got, tc.want)
+		}
+	}
+}
