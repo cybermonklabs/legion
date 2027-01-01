@@ -229,35 +229,108 @@ func TestLiveAnOpenThatFailsAfterACreateDeletesItsConsumer(t *testing.T) {
 	}
 }
 
-// TestLiveAnOpenWhoseCreateRepeatIsRefusedDeletesTheConsumerItsCreateMade loses the answer to a reader's
-// create of its consumer, which the server makes all the same, and has the server refuse the create's
-// repeat on a connection of its own. Open fails with that refusal, and the stream holds no consumer once
-// it returns. It catches a reader that forgets the name of its consumer once a create of it is refused,
-// though the refusal says nothing about the earlier send, and so leaves that consumer behind.
-func TestLiveAnOpenWhoseCreateRepeatIsRefusedDeletesTheConsumerItsCreateMade(t *testing.T) {
+// TestLiveAnOpenWhoseCreateRepeatFailsDeletesTheConsumerItsCreateMade loses the answer to a reader's
+// create of its consumer, which the server makes all the same, and has the create's repeat on a
+// connection of its own refused by the server or answered with a JetStream error, as a limit that the
+// server lowered gives. Open fails with that outcome, and the stream holds no consumer once it returns.
+// It catches a reader that forgets the name of its consumer once a create of it fails, though the
+// failure says nothing about the earlier send, and so leaves that consumer behind.
+func TestLiveAnOpenWhoseCreateRepeatFailsDeletesTheConsumerItsCreateMade(t *testing.T) {
 	t.Parallel()
-	seed, user := testnats.User(t)
-	url := testnats.StartNkeyDenied(t, user, "standin.API.CONSUMER.CREATE.>")
-	rig := rigOn(t, testnats.Connect(t, url))
-	var sent atomic.Int32
-	conn := rig.conn
-	rig.takeRequests(t, func(target string, req *nats.Msg) bool {
-		if !strings.HasPrefix(target, apiCreate) || fromAgain(req) {
-			return false
+	const limitLowered = `{"type":"io.nats.jetstream.api.v1.consumer_create_response","error":{"code":400,"err_code":10125,"description":"consumer max request batch exceeds server limit of 1"}}`
+	for _, c := range []struct {
+		name   string
+		open   func(t *testing.T) (liveRig, bus.DefiniteDial)
+		repeat func(conn *nats.Conn, req *nats.Msg) bool
+		failed func(err error) bool
+	}{
+		{
+			name: "refused",
+			open: func(t *testing.T) (liveRig, bus.DefiniteDial) {
+				seed, user := testnats.User(t)
+				url := testnats.StartNkeyDenied(t, user, "standin.API.CONSUMER.CREATE.>")
+				return rigOn(t, testnats.Connect(t, url)), bus.DialWith(url, testnats.SeedOption(t, seed), nats.CustomInboxPrefix(againInbox))
+			},
+			repeat: func(*nats.Conn, *nats.Msg) bool { return false },
+			failed: func(err error) bool { return errors.Is(err, bus.ErrPublishDenied) },
+		},
+		{
+			name: "answered with a JetStream error",
+			open: func(t *testing.T) (liveRig, bus.DefiniteDial) { return newRepeatRig(t) },
+			repeat: func(conn *nats.Conn, req *nats.Msg) bool {
+				_ = conn.Publish(req.Reply, []byte(limitLowered))
+				return true
+			},
+			failed: func(err error) bool {
+				var answer jetstream.JetStreamError
+				return errors.As(err, &answer) && answer.APIError() != nil && answer.APIError().ErrorCode == 10125
+			},
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			rig, dial := c.open(t)
+			rig.publish(t, 1)
+			var sent atomic.Int32
+			conn := rig.conn
+			rig.takeRequests(t, func(target string, req *nats.Msg) bool {
+				switch {
+				case !strings.HasPrefix(target, apiCreate):
+					return false
+				case fromAgain(req):
+					return c.repeat(conn, req)
+				}
+				sent.Add(1)
+				answerNobody(conn, target, req)
+				return true
+			})
+			if _, err := Open(testwait.Context(t), rig.js, "LOG", 1, WithDial(dial)); !c.failed(err) {
+				t.Fatalf("Open whose create's repeat failed: %v, want the repeat's outcome", err)
+			}
+			if sent.Load() == 0 {
+				t.Fatal("the reader sent no create, so the test proves nothing")
+			}
+			if names := consumersOf(t, rig); len(names) != 0 {
+				t.Fatalf("the stream holds consumers %v after an Open whose create's repeat failed, want none", names)
+			}
+		})
+	}
+}
+
+// TestLiveAProbeEndsWithTheReadersClose starts a probe of a reader's consumer whose connection of its own
+// never opens, and closes the reader. The probe ends with the close, not at the end of its own wait. It
+// catches a probe that waits on its caller's context alone: Next holds the reader's lock while it
+// probes, so Close would wait out the whole of the probe's wait.
+func TestLiveAProbeEndsWithTheReadersClose(t *testing.T) {
+	t.Parallel()
+	rig, _ := newRepeatRig(t)
+	js, err := jetstream.New(rig.conn, jetstream.WithDefaultTimeout(goesOnWithin))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dialing := make(chan struct{}, 1)
+	dial := func(ctx context.Context, _ nats.Option) (*nats.Conn, error) {
+		select {
+		case dialing <- struct{}{}:
+		default:
 		}
-		sent.Add(1)
-		answerNobody(conn, target, req)
-		return true
-	})
-	dial := bus.DialWith(url, testnats.SeedOption(t, seed), nats.CustomInboxPrefix(againInbox))
-	if _, err := Open(testwait.Context(t), rig.js, "LOG", 1, WithDial(dial)); !errors.Is(err, bus.ErrPublishDenied) {
-		t.Fatalf("Open whose create's repeat the server refused: %v, want the refusal of the repeat", err)
+		<-ctx.Done()
+		return nil, ctx.Err()
 	}
-	if sent.Load() == 0 {
-		t.Fatal("the reader sent no create, so the test proves nothing")
+	r, err := Open(testwait.Context(t), js, "LOG", 1, WithDial(dial))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if names := consumersOf(t, rig); len(names) != 0 {
-		t.Fatalf("the stream holds consumers %v after an Open whose create's repeat was refused, want none", names)
+	ended := make(chan error, 1)
+	go func() { ended <- r.probe(context.Background()) }()
+	testwait.Receive(t, "the probe to dial its connection of its own", dialing)
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ended:
+	case <-time.After(goesOnWithin / 2):
+		t.Fatalf("the probe went on for %s after the reader closed", goesOnWithin/2)
 	}
 }
 

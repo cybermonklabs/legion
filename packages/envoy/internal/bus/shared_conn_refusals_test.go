@@ -298,3 +298,27 @@ func TestADefiniteDialWhoseLoginStallsEndsWithItsContext(t *testing.T) {
 	}
 	testwait.Receive(t, "the dial to ask for its token", asked)
 }
+
+// TestADefiniteCallWhoseCloseStallsGivesItsAnswerWithItsContext runs a call that answers and leaves a
+// synchronous subscription whose closed handler does not return while DefiniteOn's context lives:
+// nats.go calls that handler within the connection's close. DefiniteOn must give the call's answer
+// by the end of its context. It catches a DefiniteOn that waits for the close of the connection outside
+// the context.
+func TestADefiniteCallWhoseCloseStallsGivesItsAnswerWithItsContext(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	release := make(chan struct{})
+	t.Cleanup(sync.OnceFunc(func() { close(release) }))
+	answer := &nats.Msg{Subject: "definite.close"}
+	got := definiteWithin(t, stallBudget, DialWith(url), func(_ context.Context, nc *nats.Conn) (*nats.Msg, error) {
+		sub, err := nc.SubscribeSync("definite.close")
+		if err != nil {
+			return nil, err
+		}
+		sub.SetClosedHandler(func(string) { <-release })
+		return answer, nil
+	})
+	if got.err != nil || got.reply != answer {
+		t.Fatalf("the call whose close stalls answered %v, %v after %s, want its own answer", got.reply, got.err, got.took)
+	}
+}

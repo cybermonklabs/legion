@@ -368,20 +368,32 @@ func TestAChunkedReadSendsEachRequestAgainAlone(t *testing.T) {
 // the stream's acknowledgement, so the stream stores the write and the hub hears nothing. The grant
 // then refuses the record's subject, and the hub hears an earlier request's refusal of it. The write
 // is stored, so its outcome must not be sessionmove.ErrDenied, which makes a move say that it wrote
-// nothing, and the write must leave its caller time to read the record back. It catches a hub that
-// takes the earlier refusal as the write's, one that sends the write again and takes the new grant's
-// refusal of the second copy as the outcome of the first, and one whose write waits out all of its
-// caller's time.
+// nothing, the write must go out once, as the one publish of one connection of its own, and it must
+// leave its caller time to read the record back. It catches a hub that takes the earlier refusal as the
+// write's, one that sends the write again, and one whose write waits out all of its caller's time.
 func TestAStoredRecordWriteWhoseAnswerIsLostIsNoDenial(t *testing.T) {
 	t.Parallel()
 	r := newLateRefusalHub(t, recordSubject+"late")
 	if _, err := r.js.AddStream(&nats.StreamConfig{Name: recordStream, Subjects: []string{recordSubject + ">"}, Storage: nats.MemoryStorage}); err != nil {
 		t.Fatalf("make the stream %s: %v", recordStream, err)
 	}
+	var mu sync.Mutex
+	var own []*nats.Conn
+	dial := r.hub.dial
+	r.hub.dial = func(ctx context.Context, settings nats.Option) (*nats.Conn, error) {
+		nc, err := dial(ctx, settings)
+		if nc != nil {
+			mu.Lock()
+			own = append(own, nc)
+			mu.Unlock()
+		}
+		return nc, err
+	}
 	held := r.hold.Hold(r.subject)
 	write := &nats.Msg{Subject: r.subject, Data: []byte("the record"), Header: nats.Header{}}
 	write.Header.Set(nats.ExpectedLastSubjSeqHdr, "0")
 	const budget = 5 * time.Second
+	shared := r.hub.conn.Stats().OutMsgs
 	answered := r.sendWithin(t, write, budget)
 	testwait.Receive(t, "the hold to drop the stream's acknowledgement of the write", held.Withheld())
 	stored := testwait.Until(t, "the stream to store the write", func() (*nats.RawStreamMsg, bool) {
@@ -402,6 +414,17 @@ func TestAStoredRecordWriteWhoseAnswerIsLostIsNoDenial(t *testing.T) {
 	}
 	if _, err := r.js.GetMsg(recordStream, stored.Sequence+1); !errors.Is(err, nats.ErrMsgNotFound) {
 		t.Fatalf("the stream holds a message after the write's (%v): the write went out twice", err)
+	}
+	if sent := r.hub.conn.Stats().OutMsgs - shared; sent != 0 {
+		t.Errorf("the hub's connection carried %d publishes during the write, want none: the write goes out on a connection of its own", sent)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(own) != 1 {
+		t.Fatalf("the write opened %d connections of its own, want 1: it went out more than once", len(own))
+	}
+	if sent := own[0].Stats().OutMsgs; sent != 1 {
+		t.Errorf("the write's connection of its own carried %d publishes, want 1", sent)
 	}
 }
 

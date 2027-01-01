@@ -59,11 +59,12 @@ go_test(
 _REPEATS = [
     "TestLiveACreateAnsweredOnlyOnAConnectionOfItsOwnOpensTheReaderOnThatConsumer",
     "TestLiveACreateWhoseRepeatIsUnansweredTooKeepsItsName",
+    "TestLiveAProbeEndsWithTheReadersClose",
     "TestLiveARefusedPullEndsTheReadingWhereAnotherErrorTookTheRefusalsPlace",
     "TestLiveARefusedReadEndsWhereAnotherErrorTookTheRefusalsPlace",
     "TestLiveAStreamNotFoundAnswersTheRepeatOfARequest",
     "TestLiveAnOpenThatFailsAfterACreateDeletesItsConsumer",
-    "TestLiveAnOpenWhoseCreateRepeatIsRefusedDeletesTheConsumerItsCreateMade",
+    "TestLiveAnOpenWhoseCreateRepeatFailsDeletesTheConsumerItsCreateMade",
     "TestLiveAnotherSubscribersOrSendersRefusalEndsNoPermittedReadOrPull",
 ]
 

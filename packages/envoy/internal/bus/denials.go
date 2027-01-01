@@ -690,10 +690,14 @@ func definiteOn[T any](ctx context.Context, dial DefiniteDial, call func(context
 	}()
 	select {
 	case got := <-settled:
-		if ctx.Err() != nil {
-			go nc.Close()
-		} else {
+		closed := make(chan struct{})
+		go func() {
 			nc.Close()
+			close(closed)
+		}()
+		select {
+		case <-closed:
+		case <-ctx.Done():
 		}
 		return got.value, got.err
 	case <-ctx.Done():
