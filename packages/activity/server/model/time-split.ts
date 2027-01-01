@@ -417,9 +417,24 @@ type TopicState = {
   filter: EnvoyFilter;
   doubts: readonly GapReason[];
 };
+/** The subscriptions that the first `applied` Envoy calls of a session leave. */
+type Replay = { live: Map<string, TopicState[]>; wildcard: GapReason[]; applied: number };
+/** A kept replay state: the live states of each topic and the unparsed calls since the last reset. */
+type KeptSubscriptions = {
+  live: ReadonlyMap<string, readonly Readonly<TopicState>[]>;
+  wildcard: readonly GapReason[];
+  /** The live states in `compareTopicStates` order. */
+  sorted: readonly Readonly<TopicState>[];
+};
 
 function compareTopicStates(a: TopicState, b: TopicState): number {
   return b.since - a.since || order(a.callId, b.callId) || order(a.raw, b.raw);
+}
+
+function copyLive(
+  live: ReadonlyMap<string, readonly Readonly<TopicState>[]>
+): Map<string, TopicState[]> {
+  return new Map([...live].map(([key, states]) => [key, states.map((state) => ({ ...state }))]));
 }
 
 const prMembers = ["merge_queue_wait", "ci_wait", "agent_wait"] as const;
@@ -641,6 +656,9 @@ class Session {
   private readonly envoy: readonly (EnvoyCall | UnparsedCall)[];
   private readonly waits: readonly (DeclaredWait | UnparsedCall)[];
   private readonly prGaps = new Map<number, NonNullable<PullRequestFacts["stateGap"]>>();
+  private readonly envoyNs: readonly Ns[];
+  private replay: Replay = { live: new Map(), wildcard: [], applied: 0 };
+  private readonly replayed = new Map<number, KeptSubscriptions>();
 
   constructor(
     readonly input: SessionInput,
@@ -714,6 +732,7 @@ class Session {
         if (defect !== null) this.prGaps.set(pr, defect);
       }
     this.cuts = this.changeTimes();
+    this.envoyNs = this.envoy.map((call) => nsOfMs(call.at));
   }
 
   private changeTimes(): readonly Ns[] {
@@ -992,76 +1011,108 @@ class Session {
     return member === undefined ? null : cause(member, "6", `wait target ${kind}`);
   }
 
+  /**
+   * The subscriptions that the Envoy calls at or before x leave. The state after each number of
+   * calls that a slice asks about is kept, and the replay goes on from the last state it reached, so
+   * the slices of a session in time order apply each call once, not once for each later slice.
+   */
+  private subscriptionsAt(x: Ns): KeptSubscriptions {
+    const count = upperBound(this.envoyNs, x);
+    const kept = this.replayed.get(count);
+    if (kept !== undefined) return kept;
+    if (count < this.replay.applied) {
+      let from = -1;
+      for (const applied of this.replayed.keys())
+        if (applied <= count && applied > from) from = applied;
+      const base = this.replayed.get(from);
+      this.replay =
+        base === undefined
+          ? { live: new Map(), wildcard: [], applied: 0 }
+          : { live: copyLive(base.live), wildcard: [...base.wildcard], applied: from };
+    }
+    for (; this.replay.applied < count; this.replay.applied++) {
+      const call = this.envoy[this.replay.applied];
+      if (call !== undefined) this.applyEnvoyCall(call);
+    }
+    const live = copyLive(this.replay.live);
+    const state = {
+      live,
+      wildcard: [...this.replay.wildcard],
+      sorted: [...live.values()].flat().sort(compareTopicStates),
+    };
+    this.replayed.set(count, state);
+    return state;
+  }
+
+  private applyEnvoyCall(call: EnvoyCall | UnparsedCall): void {
+    const { live, wildcard } = this.replay;
+    const { pullRequests } = this.input;
+    if (!("op" in call)) {
+      const doubt = callDoubt(call);
+      wildcard.push(doubt);
+      for (const states of live.values())
+        for (const state of states) state.doubts = [...state.doubts, doubt];
+    } else if (call.outcome === "ok") {
+      if (call.op === "subscribe") {
+        for (const raw of call.topics ?? []) {
+          const key = wireFilter(raw);
+          const previous = live.get(key)?.[0];
+          const current: TopicState = {
+            since: call.at,
+            callId: call.callId,
+            raw,
+            filter: envoyFilter(raw, this.input.repository, call.at),
+            doubts: [],
+          };
+          const filter = current.filter;
+          if (
+            (typeof filter === "number" || filter === "agent" || filter === "dispatch") &&
+            previous?.since === current.since &&
+            previous.doubts.length === 0 &&
+            compareTopicStates(previous, current) <= 0
+          )
+            continue;
+          live.set(key, [current]);
+        }
+      } else if (call.topics !== null) for (const raw of call.topics) live.delete(wireFilter(raw));
+      else {
+        live.clear();
+        wildcard.length = 0;
+      }
+    } else {
+      const doubt = outcomeDoubt("envoyCalls", call.callId);
+      if (call.op === "subscribe")
+        for (const raw of call.topics ?? []) {
+          const key = wireFilter(raw);
+          const states = live.get(key) ?? [];
+          const state = states.at(-1);
+          const filter = envoyFilter(raw, this.input.repository, call.at);
+          const attempt = { since: call.at, callId: call.callId, raw, filter, doubts: [doubt] };
+          if (state === undefined || (state.filter === undefined && filter !== undefined)) {
+            live.set(key, [attempt]);
+          } else if (
+            typeof filter === "number" &&
+            !missing(pullRequests) &&
+            pullRequests
+              .get(filter)
+              ?.subscriptionCloses.some((at) => state.since < at && at <= call.at)
+          ) {
+            // The retry can be live after the close even when the earlier attempt is no longer live.
+            states.push(attempt);
+          } else if (state.doubts.length !== 0) state.doubts = [...state.doubts, doubt];
+        }
+      else
+        for (const key of call.topics?.map(wireFilter) ?? live.keys()) {
+          for (const state of live.get(key) ?? []) state.doubts = [...state.doubts, doubt];
+        }
+    }
+  }
+
   private subscription(x: Ns, notes: SliceNote[], unmatched: Source[]): Verdict {
     const { envoyCalls, pullRequests } = this.input;
     if (missing(envoyCalls)) return unread("envoyCalls", envoyCalls, prMembers);
-    const live = new Map<string, TopicState[]>();
-    const wildcard: GapReason[] = [];
-    for (const call of this.envoy) {
-      if (nsOfMs(call.at) > x) break;
-      if (!("op" in call)) {
-        const doubt = callDoubt(call);
-        wildcard.push(doubt);
-        for (const states of live.values())
-          for (const state of states) state.doubts = [...state.doubts, doubt];
-      } else if (call.outcome === "ok") {
-        if (call.op === "subscribe") {
-          for (const raw of call.topics ?? []) {
-            const key = wireFilter(raw);
-            const previous = live.get(key)?.[0];
-            const current: TopicState = {
-              since: call.at,
-              callId: call.callId,
-              raw,
-              filter: envoyFilter(raw, this.input.repository, call.at),
-              doubts: [],
-            };
-            const filter = current.filter;
-            if (
-              (typeof filter === "number" || filter === "agent" || filter === "dispatch") &&
-              previous?.since === current.since &&
-              previous.doubts.length === 0 &&
-              compareTopicStates(previous, current) <= 0
-            )
-              continue;
-            live.set(key, [current]);
-          }
-        } else if (call.topics !== null)
-          for (const raw of call.topics) live.delete(wireFilter(raw));
-        else {
-          live.clear();
-          wildcard.length = 0;
-        }
-      } else {
-        const doubt = outcomeDoubt("envoyCalls", call.callId);
-        if (call.op === "subscribe")
-          for (const raw of call.topics ?? []) {
-            const key = wireFilter(raw);
-            const states = live.get(key) ?? [];
-            const state = states.at(-1);
-            const filter = envoyFilter(raw, this.input.repository, call.at);
-            const attempt = { since: call.at, callId: call.callId, raw, filter, doubts: [doubt] };
-            if (state === undefined || (state.filter === undefined && filter !== undefined)) {
-              live.set(key, [attempt]);
-            } else if (
-              typeof filter === "number" &&
-              !missing(pullRequests) &&
-              pullRequests
-                .get(filter)
-                ?.subscriptionCloses.some((at) => state.since < at && at <= call.at)
-            ) {
-              // The retry can be live after the close even when the earlier attempt is no longer live.
-              states.push(attempt);
-            } else if (state.doubts.length !== 0) state.doubts = [...state.doubts, doubt];
-          }
-        else
-          for (const key of call.topics?.map(wireFilter) ?? live.keys()) {
-            for (const state of live.get(key) ?? []) state.doubts = [...state.doubts, doubt];
-          }
-      }
-    }
+    const { sorted: filters, wildcard } = this.subscriptionsAt(x);
     const latest = new Map<number, number>();
-    const filters = [...live.values()].flat().sort(compareTopicStates);
     for (const state of filters) {
       const pr = state.filter;
       if (typeof pr === "number" && state.doubts.length === 0)

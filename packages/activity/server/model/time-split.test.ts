@@ -891,6 +891,36 @@ test("R5: an unsubscribe ends the subscription", () => {
   expect(members(split)).toEqual({ cause_unknown: at(30) - at(0) });
 });
 
+test("R5: an Envoy call changes no slice before it, in whatever order the slices are decided", () => {
+  // Counted slices are decided before the slices outside the classified span: the first interval
+  // reads the subscription, the second reads the later call of unknown outcome, then the slices
+  // before the first interval read the subscription, and the time before it, again.
+  const topic = prTopic(1);
+  const intervals = [iv("parked", at(105), at(110)), iv("parked", at(130), at(140))];
+  const subscribe = envoy(at(100), "subscribe", [topic]);
+  const unknownUnsubscribe = {
+    ...envoy(at(120), "unsubscribe", [topic]),
+    outcome: "unknown" as const,
+  };
+  const split = (envoyCalls: EnvoyCall[]) =>
+    splitSession(
+      input(intervals, {
+        span: { from: at(90), to: at(140) },
+        envoyCalls,
+        pullRequests: new Map([[1, prFacts({ queue: [{ from: at(90), to: at(160) }] })]]),
+      }),
+      window
+    );
+  const before = (s: TimeSplit) => s.slices.filter((slice) => slice.endNs <= nsOfMs(at(120)));
+  const withCall = split([subscribe, unknownUnsubscribe]);
+  expect(spans(withCall).slice(0, 3)).toEqual([
+    spanAt("cause_unknown", at(90), at(100)),
+    spanAt("merge_queue_wait", at(100), at(105)),
+    spanAt("merge_queue_wait", at(105), at(110)),
+  ]);
+  expect(before(withCall)).toEqual(before(split([subscribe])));
+});
+
 test("R5: a subscription to a pull request that merged gives nothing", () => {
   const merged = at(-60);
   const wait = iv("message_wait", at(0), at(20));
