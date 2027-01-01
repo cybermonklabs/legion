@@ -54,9 +54,11 @@ func rigOf(t *testing.T, c fixtureCase) *envoyopstest.Rig {
 	}
 	for route, answers := range c.Listener {
 		method, path := routeOf(t, route)
+		script := make([]listenerclienttest.Answer, 0, len(answers))
 		for _, a := range answers {
-			r.Listener.Script(method, path, listenerclienttest.Answer{Status: a.Status, Body: string(a.Body), Drop: a.Drop})
+			script = append(script, listenerclienttest.Answer{Status: a.Status, Body: string(a.Body), Drop: a.Drop})
 		}
+		r.Listener.Script(method, path, script...)
 	}
 	for name, value := range c.Env {
 		if value == nil {
@@ -170,7 +172,7 @@ func absentMembers(t *testing.T, text string, absent []string) {
 	}
 }
 
-func runCase(t *testing.T, c fixtureCase) {
+func runCase(t *testing.T, c fixtureCase) (*envoyopstest.Rig, *mcp.ClientSession) {
 	o := c.Want
 	r := rigOf(t, c)
 	session := open(t, r)
@@ -246,6 +248,7 @@ func runCase(t *testing.T, c fixtureCase) {
 			t.Errorf("target %q for %s, want %q", got, key, want)
 		}
 	}
+	return r, session
 }
 
 func TestEachFixtureCaseGivesItsResult(t *testing.T) {
@@ -266,10 +269,18 @@ type addedTool struct {
 	Source string          `json:"source"`
 	Schema json.RawMessage `json:"schema"`
 	Bad    struct {
-		Arguments json.RawMessage `json:"arguments"`
-		Source    string          `json:"source"`
-		Problems  int             `json:"problems"`
+		Arguments  json.RawMessage `json:"arguments"`
+		Source     string          `json:"source"`
+		Problems   int             `json:"problems"`
+		Text       string          `json:"text"`
+		TextSource string          `json:"text_source"`
 	} `json:"bad"`
+	Valid   fixtureCase `json:"valid"`
+	Unknown struct {
+		Source string          `json:"source"`
+		Call   fixtureCase     `json:"call"`
+		Send   json.RawMessage `json:"send"`
+	} `json:"unknown"`
 }
 
 func withoutDescriptions(value any) any {
@@ -337,6 +348,40 @@ func TestEachAddedToolServesItsFixtureSchemaAndRefusesItsBadCall(t *testing.T) {
 			if n := len(r.Listener.Requests()) - before; n != 0 {
 				t.Errorf("%s bad call made %d listener requests, want none", want.Name, n)
 			}
+			if want.Bad.Text == "" || want.Bad.TextSource == "" {
+				t.Errorf("the fixture of %s gives no whole text for its bad call, or no source for that text", want.Name)
+			} else if text != want.Bad.Text {
+				t.Errorf("%s bad call:\n%s\nwant exactly\n%s", want.Name, text, want.Bad.Text)
+			}
+			for _, c := range []fixtureCase{want.Valid, want.Unknown.Call} {
+				if c.Tool != want.Name || c.Source == "" || c.Want.Source == "" {
+					t.Fatalf("the fixture of %s: case %q calls %q with sources %q and %q; want a call of %s with both sources", want.Name, c.Name, c.Tool, c.Source, c.Want.Source, want.Name)
+				}
+			}
+			if want.Valid.Want.Result == nil || want.Unknown.Call.Want.Error == nil || want.Unknown.Source == "" || len(want.Unknown.Send) == 0 {
+				t.Fatalf("the fixture of %s lacks the whole result of its valid call, the error of its unknown send, or the send that recovers it", want.Name)
+			}
+			t.Run("valid call", func(t *testing.T) { runCase(t, want.Valid) })
+			t.Run("unknown send", func(t *testing.T) {
+				r, session := runCase(t, want.Unknown.Call)
+				var send struct {
+					SessionID string `json:"session_id"`
+					Key       string `json:"idempotency_key"`
+				}
+				if err := json.Unmarshal(want.Unknown.Send, &send); err != nil || send.SessionID == "" || send.Key == "" {
+					t.Fatalf("the recovering send %s names no recipient or no key (%v)", want.Unknown.Send, err)
+				}
+				succeed(t, session, "envoy_send", want.Unknown.Send)
+				var stored []string
+				for _, effect := range r.Listener.Effects("/v1/messages/send") {
+					if body := decoded(t, effect.Body); body["target_session"] == send.SessionID {
+						stored = append(stored, fmt.Sprint(body["idempotency_key"]))
+					}
+				}
+				if !slices.Equal(stored, []string{send.Key}) {
+					t.Errorf("%s holds the stored messages with keys %v after one envoy_send with the unknown send's key; want one, under %s (R18)", send.SessionID, stored, send.Key)
+				}
+			})
 		})
 	}
 }
