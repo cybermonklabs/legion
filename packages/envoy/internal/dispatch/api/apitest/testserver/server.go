@@ -77,8 +77,8 @@ import (
 // the tests end each distinct body is checked once, so no case's time pays for the check. It prints
 // how many bodies it held and how long the checks took, and fails the binary on a body that holds to
 // none or whose route is in no document, naming its operation, its status and its code
-// (takeHeldV2Refusals). It lists the routes that a test left undocumented, each with the reason
-// (LeaveV2RouteUndocumented).
+// (takeHeldV2Refusals). It lists the routes that no document holds and that it answers for with a
+// reason: the source map's, and each that a test left undocumented (LeaveV2RouteUndocumented).
 // listenerservertest.Run removes the listener binaries that listener_dispatch_sends_test.go builds.
 func RunTests(m *testing.M, first ...func() []storetest.Filled) int {
 	return runTests(m, storetest.RunEagerFrom, first...)

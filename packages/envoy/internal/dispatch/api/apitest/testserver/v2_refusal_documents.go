@@ -18,13 +18,18 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 )
 
 var heldV2Refusals = struct {
 	sync.Mutex
 	Bodies       map[HeldV2Refusal]int
 	undocumented map[string]string
-}{Bodies: map[HeldV2Refusal]int{}, undocumented: map[string]string{}}
+}{Bodies: map[HeldV2Refusal]int{}, undocumented: map[string]string{
+	sourceMapRoute.Method + " " + sourceMapRoute.Pattern: "the server serves it among the files of the dashboard, and no document holds it",
+}}
+
+var sourceMapRoute = platform.SourceMapRoute(nil)
 
 type HeldV2Refusal struct {
 	Method, Pattern       string
@@ -58,8 +63,8 @@ const MadeUpReason = "a route that the test makes up, in no table"
 
 // LeaveV2RouteUndocumented names an /api/v2 route that a test mounts and no committed document has,
 // and why. The check that ends the run then lists the route's refusals with that reason. It fails on
-// a refusal of any other route that its document lacks, and it holds a route that its document has,
-// named here or not.
+// a refusal of any other route that its document lacks, but for the source map's, and it holds a
+// route that its document has, named here or not.
 func LeaveV2RouteUndocumented(method, pattern, why string) {
 	heldV2Refusals.Lock()
 	defer heldV2Refusals.Unlock()
@@ -166,7 +171,7 @@ func HeldV2Report(bodies map[HeldV2Refusal]int, undocumented map[string]string, 
 	fmt.Fprintf(&out, "api: the /api/v2 refusal guard held %d refusal bodies, %d distinct, to their operations' documents in %s\n",
 		held, distinct, time.Since(start).Round(time.Millisecond))
 	for _, name := range slices.Sorted(maps.Keys(unheld)) {
-		fmt.Fprintf(&out, "  not held: %s, %d answer(s), a test's own route: %s\n", name, unheld[name], undocumented[name])
+		fmt.Fprintf(&out, "  not held: %s, %d answer(s): %s\n", name, unheld[name], undocumented[name])
 	}
 	if len(mismatches) == 0 {
 		return out.String(), false
