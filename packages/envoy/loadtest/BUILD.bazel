@@ -395,6 +395,7 @@ go_library(
         "copy_multiply.go",
         "copy_new_tables.go",
         "copy_owed_marks.go",
+        "copy_packed_versions.go",
         "copy_parallel.go",
         "copy_private_ids.go",
         "copy_private_paths.go",
@@ -1691,6 +1692,37 @@ go_test(
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/loadtest/githubfake",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# gazelle:exclude copy_packed_versions_test.go
+# keep
+go_test(
+    name = "loadtest_copy_packed_versions_test",
+    size = "small",
+    srcs = [
+        "copy_packed_versions_test.go",
+        "copy_source_test.go",
+        "copy_test_target_test.go",
+        "testmain_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    shard_count = 2,
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/versions",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 const copyRemapCandidate = `[A-Z][A-Z0-9]{1,9}-[0-9]|dispatch://|https?://|agent/|[0-9a-f]{8}-[0-9a-f]{4}-`
@@ -35,11 +37,17 @@ func copyTextsTable(table string) string { return copyScratchSchema + "." + quot
 // compared with the text of each later one, and a person's is where the terms of a spec are read.
 var copyStoredTexts = map[string]struct{ where, rewritten string }{
 	"artifact_versions": {
-		where: `exists (select from artifact_versions l where l.artifact_id = t.artifact_id and l.number > t.number and (l.markdown is null) = (t.markdown is null))`,
+		where: `exists (select from artifact_versions l where l.artifact_id = t.artifact_id and l.number > t.number and ` + versions.IsDocument("l") + ` = ` + versions.IsDocument("t") + `)`,
 		rewritten: `(exists (select from check_results c where c.check_artifact_id = t.artifact_id and c.check_version = t.number)
 			or t.number = (` + docs.StandingDesignVersionSQL("t.artifact_id") + `)
 			or t.number in (select distinct on (kind) version from artifact_reviews where artifact_id = t.artifact_id and state = 'approved' order by kind, ` + docs.ReviewOrder + `))`,
 	},
+}
+
+// copyTextReads is, by table and column, the read of a text that its column does not hold on every
+// row: a packed version's is built from its delta.
+var copyTextReads = map[string]map[string]string{
+	"artifact_versions": {"markdown": copyReadableText("t")},
 }
 
 // copyTextVectors names, by table, the search vector the copy computes beside the text it rewrites,
@@ -62,9 +70,9 @@ func copyTextColumns(meta *copyTableMeta, rule copyTableRule) []copyColumn {
 	return columns
 }
 
-// writeTexts reads each text a replica names its own rows in once, and writes it as every replica
+// rewriteTexts reads each text a replica names its own rows in once, and writes it as every replica
 // holds it, so that a parse serves them all and runs on as many cores as there are.
-func (mp *copyMultiplier) writeTexts(ctx context.Context, logger *log.Logger, opts copyOptions, tables []string) error {
+func (mp *copyMultiplier) rewriteTexts(ctx context.Context, logger *log.Logger, opts copyOptions, tables []string) error {
 	if done, err := mp.progress.done(ctx, copyStepTexts, "", 0); err != nil || done || mp.rec.Multiple < 2 {
 		return err
 	}
@@ -157,8 +165,9 @@ func (mp *copyMultiplier) cutTexts(ctx context.Context, opts copyOptions, table 
 func (s copyShard) readTexts(meta *copyTableMeta, columns []copyColumn) string {
 	selects, candidates := []string{meta.sourceKey() + "::text"}, []string{}
 	for _, c := range columns {
-		selects = append(selects, "t."+quoteIdent(c.Name))
-		candidates = append(candidates, "t."+quoteIdent(c.Name)+"::text ~ $1")
+		read := cmp.Or(copyTextReads[s.table][c.Name], "t."+quoteIdent(c.Name))
+		selects = append(selects, read)
+		candidates = append(candidates, "("+read+")::text ~ $1")
 	}
 	where := strings.Join(candidates, " or ")
 	if stored, ok := copyStoredTexts[s.table]; ok {

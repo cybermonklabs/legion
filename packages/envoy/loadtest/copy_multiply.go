@@ -1697,9 +1697,9 @@ func (meta *copyTableMeta) replicaInsertSQL(rule copyTableRule, remapped []copyC
 			}
 		}
 		cols = append(cols, quoteIdent(c.Name))
-		exprs = append(exprs, expr)
+		exprs = append(exprs, copyPackedColumn(meta.Name, c.Name, expr))
 	}
-	from := meta.replicaFrom()
+	from := meta.replicaFrom() + copyPackedJoin(meta.Name)
 	if len(remapped) > 0 {
 		from += " left join " + copyTextsTable(meta.Name) + " rm on rm.r = $1 and rm.k = " + meta.sourceKey() + "::text"
 	}
@@ -2057,7 +2057,7 @@ func (mp *copyMultiplier) settle(ctx context.Context) error {
 	if err != nil || done {
 		return err
 	}
-	if err := checkReplicaDeltaVersions(ctx, mp.db.Pool, mp.rec.Multiple); err != nil {
+	if err := mp.checkReplicaVersions(ctx); err != nil {
 		return err
 	}
 	var filled []string

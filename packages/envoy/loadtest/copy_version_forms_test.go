@@ -169,16 +169,15 @@ func TestPrivateCheckDeltaVersionsKeepTheirCopiedBlockIdentity(t *testing.T) {
 	}
 }
 
-// TestTheCopyRefusesAReplicaDeltaVersionItBreaks writes two public specs, each edited once, and
+// TestAReplicaDeltaVersionReadsWhereItsSourceDoes writes two public specs, each edited once, and
 // stores each spec's first version as the delta versions.Encode builds from its second. VREF's
 // spec names its own issue in the text its delta copies from; VREF's next number is 10, so the
 // multiply gives the issue's replica the key VREF-10, one byte longer than VREF-1, and rewrites it
-// in the replica's second version, which leaves the replica's delta building other bytes. VBAD's
-// delta copies a range its base does not hold, so it reads as corrupt in the source already. The
-// copy at multiple 2 refuses, naming the replica of VREF's delta version and the step the
-// server's reader refuses, and names no replica of VBAD's, which it writes as corrupt as its
-// source.
-func TestTheCopyRefusesAReplicaDeltaVersionItBreaks(t *testing.T) {
+// in the replica's second version, which the replica's delta is then built from. VBAD's delta
+// copies a range its base does not hold, so it reads as corrupt in the source already. After the
+// copy at multiple 2 the replica of VREF's delta version reads its source's text, and VBAD's is as
+// corrupt as its source.
+func TestAReplicaDeltaVersionReadsWhereItsSourceDoes(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -205,30 +204,25 @@ func TestTheCopyRefusesAReplicaDeltaVersionItBreaks(t *testing.T) {
 	if _, err := versions.Text(ctx, database.Pool, badArt, 1); !errors.Is(err, versions.ErrCorruptVersion) {
 		t.Fatalf("VBAD's delta version reads with error %v before the copy, want versions.ErrCorruptVersion", err)
 	}
-	refVersion := readDeltaForm(t, ctx, database.Pool, refArt, 1).versionID
 	refReplica, badReplica := replicaOf(t, ctx, database.Pool, refArt), replicaOf(t, ctx, database.Pool, badArt)
 
-	_, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
 		Multiple: 2, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC(),
-	})
-	if err == nil {
-		_, read := versions.Text(ctx, database.Pool, refReplica, 1)
-		t.Fatalf("the copy went on, and version 1 of VREF's replica %s reads with error %v", refReplica, read)
+	}); err != nil {
+		t.Fatalf("copyDatabase: %v", err)
 	}
-	t.Logf("the copy refused: %v", err)
-	for _, named := range []string{refReplica, refVersion, "step 1"} {
-		if !strings.Contains(err.Error(), named) {
-			t.Errorf("the copy's refusal names no %q: %v", named, err)
-		}
-	}
-	if strings.Contains(err.Error(), badReplica) {
-		t.Errorf("the copy's refusal names VBAD's replica %s, whose source reads as corrupt too: %v", badReplica, err)
+	if got := mustReadContextVersion(t, database, refReplica, 2).Text; !strings.Contains(got, "VREF-10 ") {
+		t.Errorf("version 2 of VREF's replica reads %q, want its replica's issue in it", got)
 	}
 	if _, read := versions.Text(ctx, database.Pool, badReplica, 1); !errors.Is(read, versions.ErrCorruptVersion) {
 		t.Errorf("version 1 of VBAD's replica %s reads with error %v, want versions.ErrCorruptVersion as its source", badReplica, read)
 	}
-	if got := readDeltaVersion(t, ctx, database.Pool, refArt); !strings.Contains(got, "VREF-1 ") {
-		t.Errorf("VREF's delta version reads %q after the refused copy, want its source text", got)
+	source := readDeltaVersion(t, ctx, database.Pool, refArt)
+	if !strings.Contains(source, "VREF-1 ") {
+		t.Errorf("VREF's delta version reads %q after the copy, want its source text", source)
+	}
+	if got := readDeltaVersion(t, ctx, database.Pool, refReplica); got != source {
+		t.Errorf("version 1 of VREF's replica reads %q, want its source's %q", got, source)
 	}
 }
 
