@@ -1635,14 +1635,31 @@ test("a live view stays mounted when the route changes", async () => {
     const live = await screen.findByTestId("agent-live-view");
     expect(live.getAttribute("data-session-id")).toBe(session);
     await waitFor(() => expect(live.getAttribute("data-front")).toBe("true"));
+    const socket = sockets.latest();
+    act(() => socket.open());
+    const watches = () =>
+      socket
+        .subscribes()
+        .filter((frame) => frame.view.kind === "agent" && frame.view.session_id === session);
+    await waitFor(() => expect(watches()).toHaveLength(1));
+    const watch = watches()[0]?.sub;
 
     await act(async () => {
-      await router.navigate?.(INBOX_PATH);
+      await router.navigate?.("/agents");
     });
-    await waitFor(() => expect(routerAddress.pathname).toBe(INBOX_PATH));
+    await waitFor(() => expect(routerAddress.pathname).toBe("/agents"));
     await waitFor(() => expect(live.getAttribute("data-front")).toBe("false"));
     expect(live.isConnected).toBe(true);
+
+    await act(async () => {
+      await router.navigate?.(-1);
+    });
+    await waitFor(() => expect(routerAddress.pathname).toBe(`/agents/${session}/live`));
+    await waitFor(() => expect(live.getAttribute("data-front")).toBe("true"));
     expect(screen.getAllByTestId("agent-live-view")).toEqual([live]);
+    expect(sockets.sockets).toEqual([socket]);
+    expect(watches().map((frame) => frame.sub)).toEqual([watch]);
+    expect(socket.unsubscribes().filter((frame) => frame.sub === watch)).toEqual([]);
   } finally {
     view.unmount();
     liveSocketFor(queryClient).close();

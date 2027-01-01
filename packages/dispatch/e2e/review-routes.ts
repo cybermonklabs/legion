@@ -1,7 +1,7 @@
 import { expect, type Locator, type Page, type Request } from "@playwright/test";
 
 import { apiPath } from "./api-path";
-import { reviewContributions } from "./review.generated";
+import { type ReviewName, reviewContributions } from "./review.generated";
 import { type ReviewedRoute, type ReviewRoute, wideLayout } from "./review-kit";
 
 // Each route's review is a `*.review.ts` file in the directory of the feature whose module the route
@@ -9,9 +9,11 @@ import { type ReviewedRoute, type ReviewRoute, wideLayout } from "./review-kit";
 // review.generated.ts, in the order of their route, then by name.
 export const reviewRoutes: readonly ReviewRoute[] = reviewContributions;
 
-const issueFileVideo = reviewRoutes.find((route) => route.name === "issue-file-video");
+// A ReviewName, so that renaming that review fails the typecheck on this line.
+const issueFileVideoName: ReviewName = "issue-file-video";
+const issueFileVideo = reviewRoutes.find((route) => route.name === issueFileVideoName);
 if (issueFileVideo?.kind !== "reviewed")
-  throw new Error("no reviewed route is named issue-file-video");
+  throw new Error(`the review ${issueFileVideoName} is not a reviewed entry`);
 
 export const issueFileVideoRoute: ReviewedRoute = issueFileVideo;
 

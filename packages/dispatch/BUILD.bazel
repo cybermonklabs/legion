@@ -101,7 +101,10 @@ _TREE_ROW_EDITS_2_TEST = "web/src/features/conversation-tree/tree-row-edits-2.te
 
 filegroup(
     name = "design_lint_sources",
-    srcs = glob(["web/src/**"]),
+    srcs = glob(
+        ["web/src/**"],
+        exclude = _GENERATED,
+    ),
     visibility = ["//scripts:__pkg__"],
 )
 
@@ -110,7 +113,7 @@ filegroup(
     testonly = True,
     srcs = glob(
         ["web/**"],
-        exclude = _WEB_TEST_PATTERNS + ["web/dist/**"],
+        exclude = _WEB_TEST_PATTERNS + ["web/dist/**"] + _GENERATED,
     ) + [
         "//packages/cipher-client:srcs",
         "//packages/claude-envoy:reads_dispatch",
@@ -1120,7 +1123,7 @@ filegroup(
         exclude = [
             "**/*.test.ts",
             "**/*.test.tsx",
-        ],
+        ] + _GENERATED,
     ),
     visibility = ["//docs/site:__pkg__"],
 )
@@ -2784,7 +2787,7 @@ filegroup(
         exclude = [
             "**/*.test.ts",
             "**/*.test.tsx",
-        ],
+        ] + _GENERATED,
     ) + ["//packages/design:contrast_inputs"],
     visibility = ["//packages/envoy/scripts:__pkg__"],
 )
