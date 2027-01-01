@@ -86,6 +86,7 @@ type idleRigPlan struct {
 	StayInTurn                  bool     `json:"stayInTurn,omitempty"`
 	WithholdRole                bool     `json:"withholdRole,omitempty"`
 	ImageContract               int      `json:"imageContract,omitempty"`
+	KeepsUnsent                 bool     `json:"keepsUnsent,omitempty"`
 }
 
 type idleRigWorkspaceAnswer struct {
@@ -782,6 +783,11 @@ func (p *idleRigRoleProcess) dial(ctx context.Context) error {
 }
 
 func (p *idleRigRoleProcess) redial(ctx context.Context) bool {
+	if plan, err := p.plan(); err == nil && plan.KeepsUnsent {
+		p.connMu.Lock()
+		_ = p.conn.Close()
+		p.connMu.Unlock()
+	}
 	for failures := 0; ctx.Err() == nil; failures++ {
 		if failures > 0 {
 			select {
@@ -1044,7 +1050,12 @@ func (p *idleRigRoleProcess) reportActivity() error {
 	if err != nil {
 		return err
 	}
-	return p.report(plan.Background)
+	err = p.report(plan.Background)
+	if plan.KeepsUnsent && errors.As(err, new(idleRigUnanswered)) {
+		fmt.Fprintf(os.Stderr, "idle rig role process: the report of %s is lost and goes again: %v\n", p.session, err)
+		return nil
+	}
+	return err
 }
 
 const idleRigActivityPeriod = time.Second

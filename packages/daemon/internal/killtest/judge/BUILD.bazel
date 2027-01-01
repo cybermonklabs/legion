@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "judge",
+    srcs = ["judge.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/killtest/judge",
+    visibility = ["//packages/daemon:__subpackages__"],
+)
+
+go_test(
+    name = "judge_test",
+    srcs = ["judge_test.go"],
+    deps = [":judge"],
+)

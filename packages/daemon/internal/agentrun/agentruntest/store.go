@@ -2,6 +2,7 @@ package agentruntest
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 
 type store struct {
 	directory    string
+	project      string
 	conversation string
 }
 
@@ -59,8 +61,12 @@ func (r row) text() string {
 	return strings.Join(texts, "\n")
 }
 
+func (a *Agent) store(conversation string) store {
+	return store{directory: a.ConfigDir, project: cmp.Or(a.Project, "-scripted"), conversation: conversation}
+}
+
 func (s store) path() string {
-	return filepath.Join(s.directory, "projects", "-scripted", s.conversation+".jsonl")
+	return filepath.Join(s.directory, "projects", s.project, s.conversation+".jsonl")
 }
 
 func (s store) write(row map[string]any) {
@@ -106,7 +112,7 @@ func (s store) rows() ([]row, error) {
 
 // Shown gives the text of each prompt that the conversation shows, oldest first.
 func (a *Agent) Shown(conversation string) []string {
-	rows, err := store{directory: a.ConfigDir, conversation: conversation}.rows()
+	rows, err := a.store(conversation).rows()
 	if err != nil {
 		return nil
 	}
@@ -127,7 +133,7 @@ func (a *Agent) Shown(conversation string) []string {
 // the plugin sent with prompt.submit during a turn, and it names the plugin, not a person.
 func (a *Agent) Put(conversation, text string) string {
 	id := uuid.NewString()
-	store{directory: a.ConfigDir, conversation: conversation}.write(map[string]any{
+	a.store(conversation).write(map[string]any{
 		"type": "attachment",
 		"uuid": id,
 		"attachment": map[string]any{
@@ -141,7 +147,7 @@ func (a *Agent) Put(conversation, text string) string {
 
 // CallWithoutID writes a tool call without an ID into the conversation.
 func (a *Agent) CallWithoutID(conversation, command string) {
-	store{directory: a.ConfigDir, conversation: conversation}.write(map[string]any{
+	a.store(conversation).write(map[string]any{
 		"type": "assistant", "uuid": uuid.NewString(),
 		"message": map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "tool_use", "name": "Bash", "input": map[string]any{"command": command}}}},
 	})

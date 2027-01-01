@@ -1,0 +1,17 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "faultproxy",
+    srcs = ["faultproxy.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/killtest/faultproxy",
+    visibility = ["//packages/daemon:__subpackages__"],
+)
+
+go_test(
+    name = "faultproxy_test",
+    srcs = ["faultproxy_test.go"],
+    deps = [
+        ":faultproxy",
+        "//packages/daemon/internal/testwait",
+    ],
+)

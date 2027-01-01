@@ -34,6 +34,7 @@ const Model = "claude-scripted-1"
 // One Agent can serve one run after the other, as a program that starts again does.
 type Agent struct {
 	ConfigDir string
+	Project   string
 	Model     string
 	Play      func(*Turn) Outcome
 	Refuse    func(prompt string) *acp.RequestError
@@ -284,11 +285,11 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 		}
 		l.reply(id, initialized)
 	case acp.AgentMethodSessionNew:
-		l.store = store{directory: l.agent.ConfigDir, conversation: uuid.NewString()}
+		l.store = l.agent.store(uuid.NewString())
 		l.offer()
 		l.reply(id, map[string]any{"sessionId": l.store.conversation, "configOptions": l.options()})
 	case acp.AgentMethodSessionLoad, acp.AgentMethodSessionResume:
-		kept := store{directory: l.agent.ConfigDir, conversation: asked.Session}
+		kept := l.agent.store(asked.Session)
 		rows, err := kept.rows()
 		if err != nil {
 			l.refuse(id, &acp.RequestError{Code: -32002, Message: "Resource not found: " + asked.Session})
