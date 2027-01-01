@@ -18,11 +18,12 @@ body: |-
   nothing above the root other than the holders of directories it made, so the device and the mounts
   above the root do not matter. A root that was there before the restore is the set-up's to make
   durable in its parent. Before, a power loss right after such a restore could bring back the older
-  file or lose a directory on its path. A launch with a claim syncs no directory and takes any
-  CLAUDE_CONFIG_DIR that it took before: it confirms each record against the session database, and
-  its next start restores from there. No production sender in this repository sends a start without
-  a claim: the actor, sandbox and tmux starts each send one, and the e2e host harness also sets one.
-  The launcher protocol allows an empty claim.
+  file or lose a directory on its path. A launch with a claim syncs no directory, because it
+  confirms each record against the session database and its next start restores from there. A launch
+  with a claim whose CLAUDE_CONFIG_DIR is / fails as on main, when it restores its host record file
+  under /. No production sender in this repository sends a start without a claim: the actor, sandbox
+  and tmux starts each send one, and the e2e host harness also sets one. The launcher protocol
+  allows an empty claim.
 time: 2027-01-01T17:20:16Z
 custom:
   Issue: INFRA-8090

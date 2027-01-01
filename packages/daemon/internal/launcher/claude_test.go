@@ -2158,14 +2158,16 @@ func TestARestoreThatMakesItsRootSyncsTheDirectoryThatHoldsTheHighestDirectoryIt
 	}
 }
 
-func TestAStartWithAClaimTakesSlashAsItsConfigDirectory(t *testing.T) {
+func TestAStartWithAClaimAndSlashAsItsConfigDirectoryFailsToRestoreItsFiles(t *testing.T) {
 	t.Parallel()
 	c := newClaudeRig(t, Config{})
 	got := c.start(c.command(1, "exec sleep 600", false, "CLAUDE_CONFIG_DIR=/"))
-	if !got.OK {
-		t.Fatalf("a start with a claim and CLAUDE_CONFIG_DIR=/ = %#v, want it to start as on main", got)
+	if got.OK {
+		c.stopSaving(1)
 	}
-	c.stopSaving(1)
+	if got.OK || !strings.Contains(got.Error, "/ is the filesystem root, and no path a caller acts on") || strings.Contains(got.Error, "CLAUDE_CONFIG_DIR is /") {
+		t.Errorf("a start with a claim and CLAUDE_CONFIG_DIR=/ = %#v, want the refusal of rolefile when it restores its files, as on main, not the refusal of a start without a claim", got)
+	}
 }
 
 func TestAStartWithoutAClaimRefusesSlashAsItsConfigDirectory(t *testing.T) {
