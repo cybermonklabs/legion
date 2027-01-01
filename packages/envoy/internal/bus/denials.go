@@ -972,43 +972,18 @@ func askAdmitted(ctx context.Context, nc *nats.Conn, msg *nats.Msg, prefix reply
 		return nil, refusals.orRefusal(ctx, nc, reply, err)
 	}
 	afterDefiniteAskFlush(nc)
-	checked := make(chan error, 1)
-	go func() { checked <- nc.LastError() }()
-	type read struct {
-		answer *nats.Msg
-		err    error
-	}
-	answered := make(chan read, 1)
-	go func() {
-		for {
-			answer, err := replies.NextMsgWithContext(ctx)
-			if err != nil || answer.Subject == reply {
-				answered <- read{answer: answer, err: err}
-				return
-			}
+	if last := nc.LastError(); last != nil {
+		if subject, ok := publishRefusalOf(last); ok {
+			return nil, deniedPublishError(subject, last)
 		}
-	}()
+	}
 	for {
-		select {
-		case last := <-checked:
-			if subject, ok := publishRefusalOf(last); ok {
-				return nil, deniedPublishError(subject, last)
-			}
-			checked = nil
-		case got := <-answered:
-			if got.err == nil {
-				return got.answer, nil
-			}
-			if checked != nil {
-				select {
-				case last := <-checked:
-					if subject, ok := publishRefusalOf(last); ok {
-						return nil, deniedPublishError(subject, last)
-					}
-				case <-ctx.Done():
-				}
-			}
-			return nil, refusals.orRefusal(ctx, nc, reply, got.err)
+		answer, err := replies.NextMsgWithContext(ctx)
+		if err != nil {
+			return nil, refusals.orRefusal(ctx, nc, reply, err)
+		}
+		if answer.Subject == reply {
+			return answer, nil
 		}
 	}
 }
