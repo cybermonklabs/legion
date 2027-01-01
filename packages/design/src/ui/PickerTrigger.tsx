@@ -1,25 +1,24 @@
 import type { ComponentPropsWithRef } from "react";
 import { buttonLook, COMPACT_SECONDARY } from "./button-look";
 import { APP_HEIGHT_FLOOR_OFF, CONTROL_TARGET } from "./control-size";
-import { Icon } from "./Icon";
-import { PICKER_TRIGGER } from "./list-row";
 import { usePaletteMark } from "./PaletteScope";
+import { PickerFace, usePickerLook } from "./PickerFace";
 import { pressOnce } from "./press-once";
-import { useTooltipsOn } from "./TooltipsOff";
 
 export type PickerTriggerLook = "field" | "compact" | "plain" | "bare" | "head" | "head-tight";
+
+type PickerTriggerShape =
+  | { readonly look?: "field" | undefined; readonly sizing?: "fill" | "content" | undefined }
+  | { readonly look: Exclude<PickerTriggerLook, "field">; readonly sizing?: undefined };
 
 export type PickerTriggerProps = Omit<
   ComponentPropsWithRef<"button">,
   "className" | "style" | "title" | "type"
-> & {
-  readonly look?: PickerTriggerLook;
-  readonly sizing?: "fill" | "content";
-  readonly wordsId?: string | undefined;
-  readonly wordsTitle?: string | undefined;
-};
-
-const WRAPS = "h-auto! min-h-9 py-1 md:min-h-7";
+> &
+  PickerTriggerShape & {
+    readonly wordsId?: string | undefined;
+    readonly wordsTitle?: string | undefined;
+  };
 
 const HEAD =
   "ds-control inline-flex h-7 min-w-0 shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium not-aria-disabled:hover:bg-page-hair aria-disabled:cursor-not-allowed aria-disabled:text-text-disabled pointer-coarse:h-9";
@@ -42,13 +41,13 @@ export function PickerTrigger({
   wordsTitle,
   ...props
 }: PickerTriggerProps) {
-  const whole = !useTooltipsOn();
+  const field = usePickerLook();
   const own = OWN_WORDS[look];
   const face =
     own ??
     (look === "compact"
       ? `${COMPACT_SECONDARY} gap-1`
-      : `${PICKER_TRIGGER} text-left ${sizing === "fill" ? "w-full" : "max-w-full"} ${whole ? WRAPS : ""}`);
+      : `${field} ${sizing === "fill" ? "w-full" : "max-w-full"}`);
   return (
     <button
       {...props}
@@ -60,18 +59,15 @@ export function PickerTrigger({
       onKeyDown={pressOnce(onKeyDown)}
       type="button"
     >
-      <span
-        className={
-          own === undefined
-            ? `relative min-w-0 grow ${whole ? "wrap-anywhere" : "truncate"}`
-            : "flex min-w-0 items-center"
-        }
-        id={wordsId}
-        title={whole || own !== undefined ? undefined : wordsTitle}
-      >
-        {children}
-      </span>
-      {own === undefined ? <Icon name="chevron-down" /> : null}
+      {own === undefined ? (
+        <PickerFace wordsId={wordsId} wordsTitle={wordsTitle}>
+          {children}
+        </PickerFace>
+      ) : (
+        <span className="flex min-w-0 items-center" id={wordsId}>
+          {children}
+        </span>
+      )}
     </button>
   );
 }

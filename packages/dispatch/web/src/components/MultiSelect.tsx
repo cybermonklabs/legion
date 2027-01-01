@@ -151,15 +151,21 @@ interface SingleProps extends SharedProps {
   readonly value?: string;
 }
 
-interface WordsFace {
+interface FieldFace {
   readonly disabled?: boolean | undefined;
   readonly triggerGlyph?: undefined;
-  readonly triggerLook?: PickerTriggerLook;
+  readonly triggerLook?: undefined;
   readonly triggerSizing?: PickerTriggerProps["sizing"];
 }
 
-interface GlyphFace extends Omit<WordsFace, "disabled" | "triggerGlyph"> {
+interface LookFace extends Omit<FieldFace, "triggerLook" | "triggerSizing"> {
+  readonly triggerLook: Exclude<PickerTriggerLook, "field">;
+  readonly triggerSizing?: undefined;
+}
+
+interface GlyphFace extends Omit<FieldFace, "disabled" | "triggerGlyph" | "triggerSizing"> {
   readonly disabled?: undefined;
+  readonly triggerSizing?: undefined;
   readonly triggerGlyph: {
     readonly icon: IconName;
     readonly size?: ControlSize | undefined;
@@ -167,7 +173,7 @@ interface GlyphFace extends Omit<WordsFace, "disabled" | "triggerGlyph"> {
   };
 }
 
-type TriggerFace = WordsFace | GlyphFace;
+type TriggerFace = FieldFace | LookFace | GlyphFace;
 
 export type MultiSelectProps = (MultipleProps | SingleProps) & TriggerFace;
 
@@ -603,8 +609,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
         <PickerTrigger
           {...pressed}
           disabled={disabled}
-          look={triggerLook}
-          sizing={triggerSizing}
+          {...(triggerLook === undefined ? { sizing: triggerSizing } : { look: triggerLook })}
           wordsId={single ? shownId : undefined}
           wordsTitle={pickedLabel}
         >

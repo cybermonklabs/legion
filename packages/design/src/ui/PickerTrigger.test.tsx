@@ -1,6 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { Combobox, ComboboxTrigger } from "./Combobox";
 import { PickerTrigger } from "./PickerTrigger";
+import { Select, SelectTrigger } from "./Select";
 import { TooltipsOff } from "./TooltipsOff";
 
 afterEach(cleanup);
@@ -22,6 +24,39 @@ test("a trigger cuts a long value and keeps the whole of it in a tooltip, and wh
   const whole = screen.getByText("Version 2 - the plan after review");
   expect(whole.hasAttribute("title")).toBe(false);
   expect(whole.classList.contains("truncate")).toBe(false);
+});
+
+test.each([
+  [
+    "Select",
+    <Select key="select">
+      <SelectTrigger aria-label="List" sizing="content" wordsTitle="openai/model-a">
+        openai/model-a
+      </SelectTrigger>
+    </Select>,
+  ],
+  [
+    "Combobox",
+    <Combobox items={["openai/model-a"]} key="combobox">
+      <ComboboxTrigger aria-label="List" wordsTitle="openai/model-a">
+        openai/model-a
+      </ComboboxTrigger>
+    </Combobox>,
+  ],
+])("the trigger of a %s has the box, the cut words and the arrow of a PickerTrigger", (_, list) => {
+  render(
+    <>
+      <PickerTrigger aria-label="Own" sizing="content" wordsTitle="openai/model-a">
+        openai/model-a
+      </PickerTrigger>
+      {list}
+    </>
+  );
+  const own = screen.getByRole("button", { name: "Own" });
+  const trigger = document.querySelector<HTMLElement>('[aria-label="List"]');
+  expect(trigger?.innerHTML).toBe(own.innerHTML);
+  const box = [...own.classList].filter((name) => name !== "max-w-full");
+  expect([...(trigger?.classList ?? [])]).toEqual(expect.arrayContaining(box));
 });
 
 test.each(["plain", "bare", "head", "head-tight"] as const)(

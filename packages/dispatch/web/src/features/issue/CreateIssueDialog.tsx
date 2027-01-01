@@ -1,6 +1,6 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
-import { Button } from "@legion/design/ui";
+import { Button, FIELD_STACK } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type FormEvent,
@@ -166,9 +166,7 @@ export function CreateIssueDialog({
           role="dialog"
         >
           <h2 className={`text-base font-semibold ${textPrimaryOnSurface}`}>Create issue</h2>
-          <div
-            className={`flex min-w-0 flex-col gap-1 text-sm font-medium ${textSecondaryOnSurface}`}
-          >
+          <div className={`${FIELD_STACK} text-sm font-medium ${textSecondaryOnSurface}`}>
             <span aria-hidden="true">Project</span>
             <MultiSelect
               disabled={mutation.isPending}

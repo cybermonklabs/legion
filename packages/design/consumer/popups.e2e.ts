@@ -585,3 +585,58 @@ test.describe("with a touch screen", () => {
     expect(await height(), "the row lost height to the low window").toBe(whole);
   });
 });
+
+for (const [pointer, hasTouch] of [
+  ["mouse", false],
+  ["touch screen", true],
+] as const) {
+  test.describe(`the closed box of a list beside a ${pointer}`, () => {
+    test.use({ hasTouch });
+
+    for (const [width, height] of [
+      [1440, 28],
+      [390, 36],
+    ] as const) {
+      test(`at ${width} px is ${height} px high for a Select and a PickerTrigger, and a long value ends before the arrow`, async ({
+        page,
+      }) => {
+        await open(page, width);
+        const plan = button(page, "Plan");
+        const boxes = { plan, priority: page.getByRole("combobox", { name: "Priority" }) };
+        const look = (trigger: Locator) =>
+          trigger.evaluate((box) => {
+            const { backgroundColor, borderColor, borderRadius, fontSize, paddingLeft } =
+              getComputedStyle(box);
+            return {
+              backgroundColor,
+              borderColor,
+              borderRadius,
+              fontSize,
+              height: box.getBoundingClientRect().height,
+              paddingLeft,
+            };
+          });
+        const drawn = await look(boxes.plan);
+        expect(drawn.height).toBe(height);
+        expect(await look(boxes.priority), "the Select's box").toEqual(drawn);
+        for (const [name, trigger] of Object.entries(boxes)) {
+          await trigger.scrollIntoViewIfNeeded();
+          const pressedAbove = await trigger.evaluate((box) => {
+            const { left, top, width, height } = box.getBoundingClientRect();
+            const hit = document.elementFromPoint(left + width / 2, top + height / 2 - 21);
+            return box.contains(hit);
+          });
+          expect(pressedAbove, `${name}: a press 21 px above its middle`).toBe(hasTouch);
+        }
+        const value = plan.getByTitle("Version 2 - the plan after the second review");
+        const cut = await value.evaluate((words) => ({
+          arrow: words.nextElementSibling?.getBoundingClientRect().left ?? 0,
+          cut: words.scrollWidth > words.clientWidth,
+          end: words.getBoundingClientRect().right,
+        }));
+        expect(cut.cut, "the value fits, so nothing is measured").toBe(true);
+        expect(cut.end).toBeLessThanOrEqual(cut.arrow);
+      });
+    }
+  });
+}

@@ -93,6 +93,7 @@ export {
   Textarea,
   type TextareaProps,
 } from "./Field";
+export { FIELD_STACK } from "./field-look";
 export { GrowingTextarea, type GrowingTextareaProps } from "./GrowingTextarea";
 export { Icon } from "./Icon";
 export { IconButton, type IconButtonProps } from "./IconButton";

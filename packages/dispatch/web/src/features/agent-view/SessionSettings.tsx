@@ -1,6 +1,5 @@
 import type { AgentStreamSettingsReported } from "@legion/contracts";
 import {
-  Icon,
   Select,
   SelectGroup,
   SelectGroupLabel,
@@ -98,14 +97,9 @@ function Picker({
           flushSync(() => setOpen(true));
         }}
         sizing="content"
-        title={value ?? undefined}
+        wordsTitle={value ?? undefined}
       >
-        <SelectValue
-          className="min-w-0 truncate"
-          data-testid={shownTestId}
-          placeholder={placeholder}
-        />
-        <Icon name="chevron-down" />
+        <SelectValue data-testid={shownTestId} placeholder={placeholder} />
       </SelectTrigger>
       <SelectPopup align="start" aria-label={label}>
         {children}
