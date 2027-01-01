@@ -1,0 +1,325 @@
+import { useQuery } from "@tanstack/react-query";
+import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
+
+import { issueTimelineQuery } from "../../../api/queries";
+import type { IssueTimeline, TimelineOutput, TimelineRole } from "../../../api/types";
+import { SegmentedControl } from "../../../components/SegmentedControl";
+import { pageGanttLink, pageGanttPlanned } from "../../../theme/classes";
+import { pageChrome } from "../page-structure";
+import { axisOf, dayEnd, wallClock } from "../plan-filter/gantt-time";
+import { FailedReadLine } from "../slots/failed-read-line";
+import { useMinute } from "./minute-clock";
+import {
+  AgentsRow,
+  type Frame,
+  Lines,
+  OutputsRow,
+  ROLE_LOOK,
+  ROW,
+  SENT_BACK_LOOK,
+  share,
+  TaskRow,
+} from "./TimelineRows";
+import {
+  agentsAtOnce,
+  changedAfter,
+  forecasts,
+  instant,
+  needArrows,
+  outputTimes,
+  pullRequestMarks,
+  ROLES,
+  SINCE_SPANS,
+  type Since,
+  taskTimes,
+  timeWindow,
+  type Zoom,
+} from "./timeline-arithmetic";
+import { TIMELINE_WORDS } from "./timeline-words";
+
+export interface TimelineProps {
+  readonly issueKey: string;
+  readonly land?: string | undefined;
+  readonly onLand?: (row: HTMLElement, key: string) => void;
+  readonly only?: ReadonlySet<string> | undefined;
+}
+
+export function Timeline({ issueKey, ...shown }: TimelineProps): ReactNode {
+  const read = useQuery(issueTimelineQuery(issueKey));
+  if (read.data !== undefined) return <TimelineChart read={read.data} {...shown} />;
+  return read.isError ? (
+    <FailedReadLine
+      failure={read.errorUpdateCount}
+      message={TIMELINE_WORDS.unreadable}
+      onRetry={() => void read.refetch()}
+      retrying={read.isFetching}
+    />
+  ) : null;
+}
+
+const ZOOM_PARTS = [
+  { label: TIMELINE_WORDS.zooms.all, value: "all" },
+  { label: TIMELINE_WORDS.zooms.two_weeks, value: "two_weeks" },
+  { label: TIMELINE_WORDS.zooms.four_days, value: "four_days" },
+] as const satisfies readonly { label: string; value: Zoom }[];
+const SINCE_PARTS = [
+  { label: TIMELINE_WORDS.since.off, value: "off" },
+  { label: TIMELINE_WORDS.since.day, value: "day" },
+  { label: TIMELINE_WORDS.since.three_days, value: "three_days" },
+  { label: TIMELINE_WORDS.since.week, value: "week" },
+] as const satisfies readonly { label: string; value: Since }[];
+const TICK_ROOM = 48;
+const LABEL_ROOM = 40;
+
+function keyOf(
+  tasks: IssueTimeline["tasks"],
+  outputs: readonly TimelineOutput[],
+  planned: boolean,
+  now: number
+): readonly { readonly look: string; readonly words: string }[] {
+  const runs = tasks.flatMap((task) => task.runs);
+  const every = [...tasks.flatMap((task) => task.outputs), ...outputs];
+  const pulls = every.flatMap((output) =>
+    output.kind === "pull_request" ? [pullRequestMarks(output, now)] : []
+  );
+  const sentBack = runs.some(
+    (run) => run.result === "failed" && (run.role === "test" || run.role === "review")
+  );
+  return [
+    ...ROLES.map((role) => ({
+      look: ROLE_LOOK[role],
+      shown: runs.some((run) => run.role === role),
+      words: TIMELINE_WORDS.roles[role],
+    })),
+    {
+      look: `${ROLE_LOOK.review} ${SENT_BACK_LOOK}`,
+      shown: sentBack,
+      words: TIMELINE_WORDS.sent_back_key,
+    },
+    { look: "h-px! bg-page-quiet", shown: runs.length > 0, words: TIMELINE_WORDS.no_step },
+    {
+      look: `border ${pageGanttPlanned}`,
+      shown: planned,
+      words: TIMELINE_WORDS.still_expected_key,
+    },
+    {
+      look: "border border-page-decision",
+      shown: pulls.some((marks) => marks.waits !== undefined),
+      words: TIMELINE_WORDS.pr_waits_key,
+    },
+    {
+      look: "bg-page-decision",
+      shown: pulls.some((marks) => marks.reviewed !== undefined),
+      words: TIMELINE_WORDS.pr_reviewed_key,
+    },
+    {
+      look: "w-[7px]! rounded-full bg-page-decision",
+      shown: pulls.some((marks) => marks.merged !== undefined),
+      words: TIMELINE_WORDS.merged_key,
+    },
+    {
+      look: "w-[7px]! bg-page-muted",
+      shown: every.some((output) => output.kind === "document"),
+      words: TIMELINE_WORDS.document_key,
+    },
+  ].filter((entry) => entry.shown);
+}
+
+function TimelineChart({
+  land,
+  onLand,
+  only,
+  read,
+}: Omit<TimelineProps, "issueKey"> & { readonly read: IssueTimeline }): ReactNode {
+  const minute = useMinute();
+  const now = Math.max(instant(read.as_of) ?? minute, minute);
+  const [zoom, setZoom] = useState<Zoom>("all");
+  const [since, setSince] = useState<Since>("off");
+  const [room, setRoom] = useState(12 * TICK_ROOM);
+  const timeZone = useMemo(() => new Intl.DateTimeFormat().resolvedOptions().timeZone, []);
+  const clock = useMemo(() => wallClock(timeZone), [timeZone]);
+  const day = useMemo(() => {
+    const format = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone });
+    return (at: number) => format.format(at);
+  }, [timeZone]);
+  const hours = useMemo(
+    () =>
+      new Intl.DateTimeFormat("en-GB", {
+        hour: "2-digit",
+        hourCycle: "h23",
+        minute: "2-digit",
+        timeZone,
+      }),
+    [timeZone]
+  );
+  const planned = useMemo(() => forecasts(read.tasks, now), [now, read.tasks]);
+  const tasks = useMemo(
+    () => (only === undefined ? read.tasks : read.tasks.filter((task) => task.in_plan && only.has(task.key))),
+    [only, read.tasks]
+  );
+  const outputs = only === undefined ? read.outputs : [];
+  const due = read.due_date === null ? undefined : dayEnd(read.due_date, clock);
+  const span = timeWindow(
+    [...tasks.flatMap(taskTimes), ...outputs.flatMap(outputTimes)],
+    [
+      ...tasks.flatMap((task) => planned.get(task.key)?.to ?? []),
+      ...(due === undefined ? [] : [due]),
+    ],
+    now,
+    zoom
+  );
+  const axis = axisOf(span.from, span.to, Math.min(12, Math.floor(room / TICK_ROOM)), clock);
+  const reach = SINCE_SPANS[since];
+  const frame: Frame = { axis, cut: reach === undefined ? undefined : now - reach, day, due, now };
+  const agents = agentsAtOnce(tasks, axis.from, Math.min(now, axis.to));
+  const arrows = needArrows(tasks, planned, now);
+  const box = useRef<HTMLDivElement | null>(null);
+  const head = useRef<HTMLDivElement | null>(null);
+  const [paths, setPaths] = useState("");
+  useLayoutEffect(() => {
+    const element = head.current;
+    if (element === null) return;
+    const measure = () => setRoom(element.getBoundingClientRect().width);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const seen = new ResizeObserver(measure);
+    seen.observe(element);
+    return () => seen.disconnect();
+  }, []);
+  useLayoutEffect(() => {
+    const frameBox = box.current?.getBoundingClientRect();
+    if (frameBox === undefined) return;
+    const trackOf = (key: string) =>
+      box.current
+        ?.querySelector(`[data-timeline-task="${CSS.escape(key)}"] [data-timeline-track]`)
+        ?.getBoundingClientRect();
+    const drawn = arrows.flatMap(({ at, from, to }) => {
+      const one = trackOf(from);
+      const other = trackOf(to);
+      if (one === undefined || other === undefined || other.top <= one.top) return [];
+      const place = Math.min(100, Math.max(0, share(axis, at)));
+      const x = one.left - frameBox.left + (one.width * place) / 100 + 5;
+      const y = one.top - frameBox.top + 18;
+      const end = other.top - frameBox.top + 12;
+      return [`M${x - 5} ${y}H${x}V${end}M${x - 3} ${end - 4}L${x} ${end}L${x + 3} ${end - 4}`];
+    });
+    const next = drawn.join("");
+    setPaths((held) => (held === next ? held : next));
+  });
+  useLayoutEffect(() => {
+    if (land === undefined) return;
+    const row = box.current?.querySelector<HTMLElement>(
+      `[data-timeline-task="${CSS.escape(land)}"]`
+    );
+    if (row !== null && row !== undefined) onLand?.(row, land);
+  }, [land, onLand]);
+  const nowPlace = share(axis, now);
+  const shownTicks = axis.ticks.filter(
+    (tick) => Math.abs(share(axis, tick.at) - nowPlace) * (room / 100) >= LABEL_ROOM
+  );
+  const duePlace = due === undefined ? undefined : share(axis, due);
+  const label = "absolute bottom-2 -translate-x-1/2 text-[11px] leading-4 whitespace-nowrap";
+  const key = keyOf(
+    tasks,
+    outputs,
+    tasks.some((task) => planned.has(task.key)),
+    now
+  );
+  if (tasks.length === 0 && outputs.length === 0) return null;
+  return (
+    <section aria-label={TIMELINE_WORDS.chart} className="min-w-0 text-page-ink" data-timeline="">
+      <div className="mb-3 flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2 text-sm text-page-quiet">
+        <SegmentedControl
+          label={TIMELINE_WORDS.zoom}
+          onChange={setZoom}
+          parts={ZOOM_PARTS}
+          size="compact"
+          value={zoom}
+        />
+        <span className="flex flex-wrap items-center gap-2" {...pageChrome}>
+          {TIMELINE_WORDS.changed}
+          <SegmentedControl
+            label={TIMELINE_WORDS.changed}
+            onChange={setSince}
+            parts={SINCE_PARTS}
+            size="compact"
+            value={since}
+          />
+        </span>
+      </div>
+      <ul
+        aria-label={TIMELINE_WORDS.key}
+        className="m-0 mb-1 flex list-none flex-wrap gap-x-3.5 gap-y-1 p-0 text-xs text-page-quiet"
+        data-timeline-key=""
+      >
+        {key.map(({ look, words }) => (
+          <li className="flex items-center gap-1.5" key={words} {...pageChrome}>
+            <i aria-hidden="true" className={`inline-block h-[7px] w-3.5 ${look}`} />
+            {words}
+          </li>
+        ))}
+      </ul>
+      <div className="relative min-w-0" ref={box}>
+        <div className={ROW}>
+          <span className="max-[761px]:hidden" />
+          <div className="relative h-6 min-w-0" ref={head}>
+            {shownTicks.map((tick) => (
+              <span
+                aria-hidden="true"
+                className={`${label} text-page-quiet`}
+                key={tick.at}
+                style={{ left: `${share(axis, tick.at)}%` }}
+              >
+                {(tick.day ? day : hours.format)(tick.at)}
+              </span>
+            ))}
+            <span
+              aria-hidden="true"
+              className={`${label} z-2 bg-page-paper px-1 font-semibold`}
+              data-timeline-now=""
+              style={{ left: `${Math.min(100, Math.max(0, nowPlace))}%` }}
+            >
+              {TIMELINE_WORDS.now}
+            </span>
+            <div className="absolute inset-x-0 top-[18px] bottom-0">
+              <Lines frame={frame} />
+            </div>
+            {due === undefined || duePlace === undefined || duePlace < 0 || duePlace > 100 ? null : (
+              <svg
+                aria-label={TIMELINE_WORDS.due(day(due - 1))}
+                className="absolute top-[13px] z-2 -ml-px h-[11px] w-[9px] text-page-waiting"
+                data-timeline-due=""
+                role="img"
+                style={{ left: `${duePlace}%` }}
+                viewBox="0 0 9 11"
+              >
+                <path d="M1 10.5V.8h6.6L6 3.3l1.6 2.5H1" fill="currentColor" />
+              </svg>
+            )}
+          </div>
+        </div>
+        {agents.slices.length === 0 || tasks.every((task) => task.runs.length === 0) ? null : (
+          <AgentsRow agents={agents} frame={frame} />
+        )}
+        <ol aria-label={TIMELINE_WORDS.tasks} className="m-0 list-none p-0">
+          {tasks.map((task) => (
+            <TaskRow
+              changed={frame.cut !== undefined && changedAfter(taskTimes(task), frame.cut)}
+              frame={frame}
+              key={task.key}
+              planned={planned.get(task.key)}
+              task={task}
+            />
+          ))}
+        </ol>
+        {outputs.length === 0 ? null : <OutputsRow frame={frame} outputs={outputs} />}
+        <svg
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-3 size-full overflow-visible max-[761px]:hidden"
+        >
+          <path className={pageGanttLink} d={paths} fill="none" />
+        </svg>
+      </div>
+    </section>
+  );
+}

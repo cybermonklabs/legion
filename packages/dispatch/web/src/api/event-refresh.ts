@@ -1203,6 +1203,21 @@ function changesSteps(event: DispatchEvent): boolean {
   }
 }
 
+function changesTimeline(event: DispatchEvent): boolean {
+  switch (event.type) {
+    case "artifact.created":
+    case "artifact.version":
+    case "issue.pull_request_attribution_changed":
+    case "issue.pull_request_closed":
+    case "pull_request.finalized":
+      return true;
+    case "issue.updated":
+      return changesSteps(event) || issueChanges(event)?.has("due_date") === true;
+    default:
+      return changesSteps(event);
+  }
+}
+
 function documentTargets(event: DispatchEvent, viewer: string | undefined): RefreshTarget[] {
   if (event.artifact_id === null || event.artifact_id === undefined) {
     throw new Error("document event is missing its artifact id");
@@ -1308,7 +1323,7 @@ export const accessSensitiveReads: readonly RefreshTarget[] = [
   },
   {
     queryKey: ["issue"],
-    matchesKey: (key) => key.length === 3 && key[2] === "steps",
+    matchesKey: (key) => key.length === 3 && (key[2] === "steps" || key[2] === "timeline"),
     discardData: true,
   },
 ];
@@ -1493,6 +1508,9 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   }
   if (changesSteps(event)) {
     targets.push({ exact: true, queryKey: ["issue", key, "steps"] });
+  }
+  if (changesTimeline(event)) {
+    targets.push({ exact: true, queryKey: ["issue", key, "timeline"] });
   }
   if (
     event.type === "issue.closed" ||

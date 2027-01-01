@@ -1,0 +1,60 @@
+import type { TimelineRole } from "../../../api/types";
+import type { Since, TaskState, Zoom } from "./timeline-arithmetic";
+
+export const TIMELINE_WORDS = {
+  agents: "Agents",
+  agents_now: (open: number, most: number) => `${open} now, up to ${most} at once`,
+  agents_strip: "Agents at work at once, by role",
+  agent_count: (amount: number) => `${amount} agent${amount === 1 ? "" : "s"}`,
+  by: (day: string) => `by ${day}`,
+  changed: "Changed in the last",
+  chart: "Timeline",
+  document: (name: string, day: string | undefined) =>
+    day === undefined ? `Document ${name}` : `Document ${name}, ${day}`,
+  document_key: "Document",
+  due: (day: string) => `Due ${day}`,
+  expected: (hours: string) => `${hours} expected`,
+  key: "Key",
+  merged_key: "Merged",
+  no_step: "No step running",
+  not_in_plan: "not in the plan",
+  now: "Now",
+  of_expected: (hours: string) => ` of ${hours} expected`,
+  outputs: "Not tied to a task",
+  pull_request: {
+    closed: "closed",
+    draft: "draft",
+    merged: (day: string) => `merged ${day}`,
+    open: "open",
+    reviewed: "reviewed",
+    waits: "waits for a first review",
+  },
+  pr_reviewed_key: "PR reviewed",
+  pr_waits_key: "PR waits for a first review",
+  roles: {
+    accept: "Accept",
+    implement: "Implement",
+    merge: "Merge",
+    plan: "Plan",
+    review: "Review",
+    test: "Test",
+  } satisfies Record<TimelineRole, string>,
+  run: (role: string, hours: string, result: string | null) =>
+    `${role} ${hours}${result === null ? ", running" : result === "failed" ? ", sent back" : `, ${result}`}`,
+  sent_back: (amount: number) => `sent back ${amount}×`,
+  sent_back_key: "Sent back",
+  since: { day: "day", off: "Off", three_days: "3 days", week: "week" } satisfies Record<
+    Since,
+    string
+  >,
+  states: { done: "Done", not_started: "Not started", under_way: "Under way" } satisfies Record<
+    TaskState,
+    string
+  >,
+  still_expected: (hours: string) => `Still expected, ${hours}`,
+  still_expected_key: "Still expected",
+  tasks: "Tasks",
+  unreadable: "Could not load the timeline.",
+  zoom: "Zoom",
+  zooms: { all: "All", four_days: "4 days", two_weeks: "2 weeks" } satisfies Record<Zoom, string>,
+} as const;

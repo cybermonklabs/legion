@@ -324,3 +324,57 @@ export type IssueCollaboratorLegionAgent = IssueCollaboratorAgent & {
 };
 
 export type { DefineInput, Definition, DefinitionAgent } from "@legion/contracts/dispatch-api-v2";
+
+export type TimelineRole = "plan" | "implement" | "test" | "review" | "accept" | "merge";
+
+export interface TimelineRun {
+  readonly role: TimelineRole;
+  readonly attempt: number;
+  readonly started_at: string | null;
+  readonly ended_at: string | null;
+  readonly result: string | null;
+  readonly session_id: string;
+  readonly agent: string;
+}
+
+export interface TimelinePullRequest {
+  readonly kind: "pull_request";
+  readonly repo: string;
+  readonly number: number;
+  readonly title: string;
+  readonly url: string;
+  readonly state: string;
+  readonly draft: boolean;
+  readonly opened_at: string | null;
+  readonly first_review_at: string | null;
+  readonly merged_at: string | null;
+  readonly closed_at: string | null;
+}
+
+export interface TimelineDocument {
+  readonly kind: "document";
+  readonly name: string;
+  readonly ref: string;
+  readonly at: string | null;
+}
+
+export type TimelineOutput = TimelinePullRequest | TimelineDocument;
+
+export interface TimelineTask {
+  readonly key: string;
+  readonly label: string;
+  readonly estimate_minutes: number | null;
+  readonly needs: readonly string[];
+  readonly in_plan: boolean;
+  readonly done_at: string | null;
+  readonly runs: readonly TimelineRun[];
+  readonly outputs: readonly TimelineOutput[];
+}
+
+export interface IssueTimeline {
+  readonly issue_key: string;
+  readonly as_of: string;
+  readonly due_date: string | null;
+  readonly tasks: readonly TimelineTask[];
+  readonly outputs: readonly TimelineOutput[];
+}
