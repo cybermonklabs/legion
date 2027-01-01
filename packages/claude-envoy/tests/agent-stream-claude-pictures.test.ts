@@ -238,11 +238,13 @@ test("a picture in a person's prompt and in a tool result goes out as its type, 
   }
 })
 
-function changed(cursor: string, from: RegExp, to: string): string {
+function changed(cursor: string, from: RegExp, to: (found: string) => string): string {
   const next = cursor.replace(from, to)
   if (next === cursor) throw new Error(`Expected ${from} in the cursor ${cursor}`)
   return next
 }
+
+const otherCharacter = (found: string): string => (found === "A" ? "B" : "A")
 
 function bytesReadFrom(path: string): {
   readonly count: () => number
@@ -312,10 +314,10 @@ test("a picture of an earlier page answers from its own row of the record, and a
     expect(reads.count()).toBeLessThan(2 * pictureRow + iconRow + 64 * 1024)
 
     const refused = [
-      changed(cursor, /,1,/u, ",0,"),
-      changed(cursor, /\["[A-Za-z0-9_-]/u, '["A'),
-      changed(cursor, /^~0:\["[^"]+"/u, `~0:["${path}"`),
-      changed(cursor, /^~0:/u, "~4:"),
+      changed(cursor, /,1,/u, () => ",0,"),
+      changed(cursor, /(?<=\[")[A-Za-z0-9_-]/u, otherCharacter),
+      changed(cursor, /^~0:\["[^"]+"/u, () => `~0:["${path}"`),
+      changed(cursor, /^~0:/u, () => "~4:"),
       foreign ?? "",
     ]
     const asked = refused.map((before) => {
@@ -550,8 +552,8 @@ test("a picture in a subagent's rows shows on its page, and a changed cursor of 
     expect(await bytesOf(live, resultImages(page)?.[0])).toBe(ICON)
 
     const refused = [
-      changed(cursor, /,1,/u, ",0,"),
-      changed(cursor, /^child\.[A-Za-z0-9_-]/u, "child.A"),
+      changed(cursor, /,1,/u, () => ",0,"),
+      changed(cursor, /(?<=^child\.)[A-Za-z0-9_-]/u, otherCharacter),
       cursor.slice(transcript.length + 1),
     ]
     const asked = refused.map((before) => {
