@@ -9,17 +9,14 @@ const HOST = "127.0.0.1";
 const MIB = 1024 * 1024;
 const TICK_MS = 20;
 
-/** More than a stream's window, so that the browser hands over the last part before it goes out. */
 const LINE_HOLDS_BYTES = 4 * MIB;
 
 const OF_ONE_CONNECTION = new Set(["connection", "keep-alive", "transfer-encoding", "upgrade"]);
 
 export interface Http2Line {
   readonly origin: string;
-  /** The bytes that the browser has handed over and that wait on the line. */
   waiting(): number;
   slowTo(bytesPerSecond: number): void;
-  /** Nothing passes any more, and neither end is told. */
   cut(): void;
   close(): Promise<void>;
 }
@@ -56,7 +53,6 @@ function passOn(request: Http2ServerRequest, response: Http2ServerResponse, ownO
       method: request.method,
     },
     (answer) => {
-      // The server writes its own address into a page's policy, and refuses a page under another.
       const headers = readdressed(answer.headers, server.host, new URL(ownOrigin).host);
       response.writeHead(answer.statusCode ?? 502, headers);
       answer.pipe(response);
@@ -67,7 +63,6 @@ function passOn(request: Http2ServerRequest, response: Http2ServerResponse, ownO
   request.pipe(passed);
 }
 
-/** The server behind an HTTP/2 front with a window of 1 MiB a stream, reached over a slow line. */
 export async function openHttp2Line(): Promise<Http2Line> {
   let origin = "";
   const front = createSecureServer(

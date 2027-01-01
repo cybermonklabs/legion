@@ -625,7 +625,6 @@ test("an upload whose progress events keep coming asks nothing", async () => {
 const KIB = 1024;
 const MIB = 1024 * KIB;
 
-/** An upload whose browser counts the first 1 MiB as sent at once, and the rest at the line's speed. */
 async function handedOver(
   bytes: number,
   line: {

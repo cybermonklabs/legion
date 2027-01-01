@@ -1184,7 +1184,6 @@ function everyListRow<Row>(
   return everyRow((page) => same(() => readPage(page)), keyOf, LIST_KEPT_CHANGING);
 }
 
-/** The window of one HTTP/2 stream: a browser counts this much as sent before it has gone out. */
 const COUNTED_AHEAD_BYTES = 1024 * 1024;
 
 const UNMEASURED_BYTES_PER_MS = (64 * 1024) / 1_000;
@@ -1200,11 +1199,6 @@ function lastPartWaitMs(bytes: number, handedOverInMs: number): number {
   return Math.ceil(twice / 1_000) * 1_000;
 }
 
-/**
- * How long an upload may be silent. Over HTTP/2 the question how much has arrived waits behind the
- * file on their one connection. So once the browser has handed over the whole file, silence says
- * nothing until the last part has gone out.
- */
 function uploadSilence(limit: number, waitedBefore: number | undefined) {
   let sentFrom = performance.now();
   let lastPartWait: number | undefined;
@@ -1222,7 +1216,6 @@ function uploadSilence(limit: number, waitedBefore: number | undefined) {
         );
       }
     },
-    /** Takes note of an answered question, and says whether that changes when the upload ends. */
     heard(): boolean {
       if (lastPartWait === undefined || heardAt !== undefined) return false;
       heardAt = performance.now();
@@ -1232,7 +1225,6 @@ function uploadSilence(limit: number, waitedBefore: number | undefined) {
     endsAt(movedAt: number): number {
       if (lastPartWait === undefined) return movedAt + limit;
       if (heardAt === undefined) return movedAt + lastPartWait;
-      // An answer that comes later than the limit means that the line is free only now.
       return heardAt < movedAt + limit
         ? movedAt + limit
         : Math.min(movedAt + lastPartWait, heardAt + limit);
@@ -1249,7 +1241,6 @@ export class DispatchApiClient {
 
   #statesRouteAbsent = false;
 
-  /** By an upload's key, until its answer: how long its last attempt waited for the last part. */
   readonly #lastPartWaits = new Map<string, number>();
 
   private async exchange<T>(
