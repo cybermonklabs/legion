@@ -132,7 +132,7 @@ test("tester probe reopening an ask after an unrelated live focus loss leaves fo
     await recordScrollCalls(page);
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(`/issues/${issue.key}/conversation`);
-    const conversation = viewPanel(page, "All");
+    const conversation = viewPanel(page, "Conversation");
     await expect(conversation).toBeVisible();
     await withoutScrollAnchoring(page);
     await page.addStyleTag({
