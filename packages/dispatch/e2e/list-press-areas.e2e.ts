@@ -14,6 +14,7 @@ import {
   syncArchitectureSource,
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { asSession } from "./inbox-threads";
 import { openIssueDetails } from "./issue-details";
 import { gotoIssue, issuePage, marginShell, openDetails } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
@@ -483,19 +484,19 @@ besideTouchTest(
   }
 );
 
-const LONG_EPIC =
-  "An epic with a name as long as a whole line of a wide list, so that the parts that come after its name stand on another line";
+const LONG_AUTHOR =
+  "An agent with a name as long as a whole line of a wide list, so that the parts that come after its name stand on another line";
 
 async function seedGroups() {
   await createProject({ key: "CORE", name: "Core" });
-  const epic = await createIssue({ project: "CORE", title: LONG_EPIC });
-  await patchIssue(epic.key, { labels: ["epic"] });
+  const author = boxSession("e2e-press-author", LONG_AUTHOR);
+  await setLiveSessions([author]);
   for (const status of ["todo", "in_progress", "testing"] as const) {
-    const child = await createIssue({ parent: epic.key, project: "CORE", title: status });
-    await patchIssue(child.key, { status });
+    const made = await createIssue({ project: "CORE", title: status }, asSession(author));
+    await patchIssue(made.key, { status });
   }
-  const loose = await createIssue({ project: "CORE", title: "An issue of no epic" });
-  await createAsk(loose.key, { question: "Is this the first band?" });
+  const own = await createIssue({ project: "CORE", title: "An issue of a person" });
+  await createAsk(own.key, { question: "Is this the first band?" });
   for (const key of ["LAB", "OPS"]) {
     await createProject({ key, name: `Project ${key}` });
     const issue = await createIssue({ project: key, title: `An issue of ${key}` });
@@ -504,7 +505,7 @@ async function seedGroups() {
   for (const owner of ["alice", "bob"]) await createPriority({ owner, title: `P of ${owner}` });
 }
 
-// SLOW(>=2s): three projects, an epic and its children are seeded, and four grouped lists drawn twice.
+// SLOW(>=2s): three projects and their issues are seeded, and four grouped lists drawn twice.
 test("by touch, the fold toggle of each group heading takes a 44 px press that covers no words and meets no other control, open and folded", async ({
   browser,
 }) => {
@@ -523,21 +524,25 @@ test("by touch, the fold toggle of each group heading takes a 44 px press that c
           name: "the List by status",
           path: "/projects/CORE/issues?group=status&nofilter=1",
         },
-        { count: 2, name: "the List by epic", path: "/projects/CORE/issues?group=epic&nofilter=1" },
+        {
+          count: 2,
+          name: "the List by author",
+          path: "/projects/CORE/issues?group=author&nofilter=1",
+        },
         { count: 2, name: "Priorities by owner", path: "/priorities?p.group=owner" },
       ]) {
         const where = `${name} at ${width} px`;
         await page.goto(path);
         await expect(headings, `the headings of ${where}`).toHaveCount(count);
-        if (name === "the List by epic") {
+        if (name === "the List by author") {
           const lines = await page
             .locator("tr[data-hand-off-container] td > div")
-            .filter({ has: page.getByRole("link", { name: LONG_EPIC }) })
+            .filter({ has: page.getByRole("button", { name: LONG_AUTHOR }) })
             .evaluate(
               (line) =>
                 new Set([...line.children].map((part) => part.getBoundingClientRect().top)).size
             );
-          expect(lines, "the epic's heading takes more than one line").toBeGreaterThan(1);
+          expect(lines, "the long author's heading takes more than one line").toBeGreaterThan(1);
         }
         await expectClear(headings, count, `${where}, open`);
         const open = headings.and(page.locator("[aria-expanded=true]"));

@@ -4,8 +4,10 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -20,13 +22,16 @@ import (
 type conversation struct {
 	path    string
 	read    int64
-	prompts map[string]bool
+	prompts map[string]agentrun.Shown
+	unread  []string
+	answer  string
 }
 
 type row struct {
 	Type      string    `json:"type"`
 	Subtype   string    `json:"subtype"`
 	ID        string    `json:"uuid"`
+	Merged    []string  `json:"mergedSendUuids"`
 	Timestamp time.Time `json:"timestamp"`
 	Hidden    bool      `json:"isMeta"`
 	Sidechain bool      `json:"isSidechain"`
@@ -53,54 +58,95 @@ type queued struct {
 	Origin  origin          `json:"origin"`
 }
 
-// Shows reads the file in which Claude Code keeps the conversation. The ID that Claude Code gave to
-// a prompt is the ID of the row, or stands in the row of a prompt that went into a running turn.
-func (c *Claude) Shows(id string, sought agentrun.Sought) ([]agentrun.Place, error) {
+// Shows reads the file in which Claude Code keeps the conversation. A prompt has its ID in its row, and one that
+// went into a running turn in the attachment. Of several prompts in one row, Claude Code 2.1.355 gives the row
+// the ID of the last one, and the others stand in Merged, in their order.
+func (c *Claude) Shows(id string, sent []string) (agentrun.Shown, error) {
 	path, err := c.path(id)
 	if err != nil || path == "" {
-		return nil, err
+		return agentrun.Shown{}, err
 	}
-	if sought.ID != "" {
-		if took, err := c.took(path, sought.ID); !took || err != nil {
-			return nil, err
-		}
+	c.reading.Lock()
+	defer c.reading.Unlock()
+	if c.kept.path != path {
+		c.kept = conversation{path: path, prompts: make(map[string]agentrun.Shown)}
 	}
-	kinds := marks
-	if sought.Seen {
-		kinds = append(slices.Clone(marks), `"type":"assistant"`)
-	}
-	var places []agentrun.Place
-	seen, answer := 0, ""
-	_, err = rows.Read(path, 0, kinds, func(line row) bool {
+	c.kept.read, err = rows.Read(path, c.kept.read, answers, func(line row) bool {
 		if line.answers() {
-			if line.Message.ID == "" || line.Message.ID != answer {
-				seen = len(places)
+			if line.Message.ID == "" || line.Message.ID != c.kept.answer {
+				for _, prompt := range c.kept.unread {
+					shown := c.kept.prompts[prompt]
+					shown.Read = true
+					c.kept.prompts[prompt] = shown
+				}
+				c.kept.unread = nil
 			}
-			answer = line.Message.ID
+			c.kept.answer = line.Message.ID
+		}
+		last := line.prompt()
+		if last == "" {
 			return true
 		}
-		prompt := line.prompt()
-		if prompt == "" || sought.ID != "" && prompt != sought.ID {
-			return true
+		ids := append(slices.Clone(line.Merged), last)
+		for i, prompt := range ids {
+			c.kept.prompts[prompt] = agentrun.Shown{ID: prompt, Message: last, Blocks: line.loads(), After: ids[i+1:]}
 		}
-		held := line.places(sought)
-		if len(held) == 0 && sought.ID != "" {
-			held = []agentrun.Place{{Row: line.ID, Message: prompt}}
-		}
-		places = append(places, held...)
+		c.kept.unread = append(c.kept.unread, ids...)
 		return true
 	})
-	if sought.Seen {
-		places = places[:seen]
+	if err != nil {
+		return agentrun.Shown{}, err
 	}
-	return places, err
+	for _, prompt := range slices.Backward(sent) {
+		if shown, there := c.kept.prompts[prompt]; there {
+			if err := c.disk.Keep(path, prompt, maps.Keys(c.kept.prompts)); err != nil {
+				return agentrun.Shown{}, err
+			}
+			return shown, nil
+		}
+	}
+	return agentrun.Shown{}, nil
 }
 
 func (r row) answers() bool {
 	return r.Type == "assistant" && !r.Sidechain && !r.Failed && r.Message.Model != "<synthetic>"
 }
 
-// Place looks for the newest such row after the last compaction, because the model sees no older one.
+func (r row) loads() int {
+	count := 0
+	for _, block := range r.content() {
+		fields, _ := block.(map[string]any)
+		text, _ := fields["text"].(string)
+		switch {
+		case fields["type"] == "document":
+		case fields["type"] == "text" && len(r.Merged) > 0 && unspoken.MatchString(text):
+			return 0
+		default:
+			count++
+		}
+	}
+	return count
+}
+
+var unspoken = regexp.MustCompile(`^[\s\v\p{Z}\x{feff}]*($|<(command-|local-command-|system-reminder>|task-notification>))`)
+
+// Size counts the blocks of a message as loads does. The adapter makes two of a file, a link and its content, and a
+// load leaves out the content of a PDF. A picture that has neither its data nor an address on the web never gets into
+// the conversation.
+func (*Claude) Size(blocks []acp.ContentBlock) int {
+	size := 0
+	for _, block := range blocks {
+		switch {
+		case block.Resource != nil && !isPDF(block.Resource):
+			size += 2
+		case block.Image == nil || block.Image.Data != "" || block.Image.Uri != nil && strings.HasPrefix(*block.Image.Uri, "http"):
+			size++
+		}
+	}
+	return size
+}
+
+// Place looks for the newest row after the last compaction, because the model sees no older one.
 func (c *Claude) Place(id string, sought agentrun.Sought) (agentrun.Place, error) {
 	path, err := c.path(id)
 	if err != nil || path == "" {
@@ -108,15 +154,11 @@ func (c *Claude) Place(id string, sought agentrun.Sought) (agentrun.Place, error
 	}
 	var place agentrun.Place
 	_, err = rows.Read(path, 0, marks, func(line row) bool {
-		held := line.places(sought)
 		switch {
 		case line.Subtype == "compact_boundary":
 			place = agentrun.Place{}
-		case len(held) > 0:
-			place = held[0]
-		case sought.ID != "" && (line.ID == sought.ID || line.prompt() == sought.ID):
+		case line.is(sought):
 			place = agentrun.Place{Row: line.ID}
-			place.Message, _ = line.message()
 		case place.Row != "":
 			if _, from := line.message(); from.Kind == "human" || from.AsUser {
 				place.Later++
@@ -132,22 +174,6 @@ func (c *Claude) path(id string) (string, error) {
 		return "", fmt.Errorf("%q is no ID of a Claude Code conversation", id)
 	}
 	return rolefile.FindBelow(filepath.Join(c.settings.ConfigDir, "projects"), id+".jsonl")
-}
-
-func (c *Claude) took(path, id string) (bool, error) {
-	c.reading.Lock()
-	defer c.reading.Unlock()
-	if c.kept.path != path {
-		c.kept = conversation{path: path, prompts: make(map[string]bool)}
-	}
-	read, err := rows.Read(path, c.kept.read, marks, func(line row) bool {
-		if prompt := line.prompt(); prompt != "" {
-			c.kept.prompts[prompt] = true
-		}
-		return true
-	})
-	c.kept.read = read
-	return c.kept.prompts[id], err
 }
 
 func (c *Claude) cost(id string) (float64, error) {
@@ -187,31 +213,28 @@ func (r row) prompt() string {
 	return ""
 }
 
-func (r row) places(sought agentrun.Sought) (places []agentrun.Place) {
+func (r row) is(sought agentrun.Sought) bool {
+	if sought.ID != "" {
+		return r.ID == sought.ID || r.prompt() == sought.ID
+	}
 	want, whole := written(sought.Blocks)
 	if !whole || !sought.At(r.Timestamp) {
-		return nil
+		return false
 	}
-	place := agentrun.Place{Row: r.ID}
-	place.Message, _ = r.message()
 	held, before := r.content(), beforeAnother(want)
 	for first := range len(held) - len(want) + 1 {
 		end := first + len(want)
-		if shown := held[first:end]; !slices.EqualFunc(shown, want, shows) && (end == len(held) || !slices.EqualFunc(shown, before, shows)) {
-			continue
+		if slices.EqualFunc(held[first:end], want, same) || end < len(held) && slices.EqualFunc(held[first:end], before, same) {
+			return true
 		}
-		if len(held) > len(want) {
-			place.Block, place.Blocks = first, len(want)
-		}
-		places = append(places, place)
 	}
-	return places
+	return false
 }
 
-func shows(held, wanted any) bool {
+func same(held, want any) bool {
 	block, _ := held.(map[string]any)
 	words, _ := block["text"].(string)
-	return reflect.DeepEqual(held, wanted) || strings.HasPrefix(words, lostPicture) && reflect.DeepEqual(wanted, picture)
+	return reflect.DeepEqual(held, want) || reflect.DeepEqual(want, picture) && strings.HasPrefix(words, lostPicture)
 }
 
 func beforeAnother(message []any) []any {
@@ -241,7 +264,7 @@ func (r row) content() []any {
 		return []any{text(content)}
 	case []any:
 		for i, block := range content {
-			if block, ok := block.(map[string]any); ok && block["type"] == "image" {
+			if block, _ := block.(map[string]any); block["type"] == "image" {
 				content[i] = picture
 			}
 		}
@@ -286,4 +309,7 @@ func link(uri string) string {
 	return "[@" + cmp.Or(path[strings.LastIndexByte(path, '/')+1:], path) + "](" + uri + ")"
 }
 
-var marks = []string{`"type":"user"`, `"type":"attachment"`, `"type":"cost-state"`, `"subtype":"compact_boundary"`}
+var (
+	marks   = []string{`"type":"user"`, `"type":"attachment"`, `"type":"cost-state"`, `"subtype":"compact_boundary"`}
+	answers = append(slices.Clone(marks), `"type":"assistant"`)
+)
