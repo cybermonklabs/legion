@@ -288,17 +288,19 @@ export class World {
   readonly logged: string[] = [];
   isBusy = false;
   hasQueue = false;
-  accept: (delivery: DispatchDelivery, signal: AbortSignal) => Promise<Acceptance> = async (
-    delivery
-  ) => ({ kind: "taken", delivery });
+  accept: (
+    delivery: DispatchDelivery,
+    signal: AbortSignal,
+    isNew: () => Promise<boolean>
+  ) => Promise<Acceptance> = async (delivery) => ({ kind: "taken", delivery });
   refusePost: () => Error | undefined = () => undefined;
   replyRoute: ReplyRoute | undefined;
   onPlace: () => void = () => undefined;
   isNeverShown = false;
   readonly rejectsOnce = new Set<string>();
   readonly drops = new Map<string, Promise<void>>();
-  wasRead = true;
   mayHaveSeen: boolean | Promise<boolean> = false;
+  knowsHandOver = false;
   stillHandling: SessionMailHarness["stillHandling"] = () => undefined;
   takesBack: "as it is" | "not-known" | "seen" = "as it is";
   readonly askedBackForStop: boolean[] = [];
@@ -696,9 +698,9 @@ export class Process {
       },
       note: ({ identity, text }) => this.#place(identity, text),
       isCommand: (text) => text.startsWith("!"),
-      accept: async (delivery, signal) => {
+      accept: async (delivery, signal, _rendered, isNew) => {
         if (delivery.mode === "btw") return { kind: "card" };
-        const word = await world.accept(delivery, signal);
+        const word = await world.accept(delivery, signal, isNew);
         if (word.kind === "taken") world.taken.add(attemptOf(delivery));
         return word;
       },
@@ -770,9 +772,9 @@ export class Process {
           throw new DispatchServiceError("REPLY_FORBIDDEN", 403, "the attempt was not accepted");
         world.posts.push({ id: delivery.id, result });
       },
+      knowsHandOver: () => world.knowsHandOver,
       mayHaveSeen: async () => world.mayHaveSeen,
       stillHandling: (identity) => world.stillHandling(identity),
-      wasRead: async () => world.wasRead,
     };
   }
 }

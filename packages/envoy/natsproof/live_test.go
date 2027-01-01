@@ -321,7 +321,7 @@ func TestLiveAccountsOfAServerThatIsAMomentLateAreReadAgain(t *testing.T) {
 			}
 			return r.readAround(ctx, func() { row.while(t) })
 		}
-		digest, err := natsproof.Prove(testwait.Context(t), hub)
+		digest, err := natsproof.Prove(testwait.Context(t), hub, r.look())
 		require.NoError(t, err, row.name)
 		require.Equal(t, 2, reads, row.name)
 		proof, _ := r.proofs.proof(t)
@@ -373,7 +373,7 @@ func TestLiveAccountsAreComparedWithoutALogLine(t *testing.T) {
 	stdout, stderr, logged := os.Stdout, os.Stderr, log.Writer()
 	os.Stdout, os.Stderr = output, output
 	log.SetOutput(output)
-	_, compared := natsproof.Compare(testwait.Context(t), r.hub())
+	_, compared := natsproof.Compare(testwait.Context(t), r.hub(), r.look())
 	os.Stdout, os.Stderr = stdout, stderr
 	log.SetOutput(logged)
 	require.NoError(t, output.Close())

@@ -17,13 +17,7 @@ import (
 
 func DetailReach(t *testing.T, handler http.Handler, key string) string {
 	t.Helper()
-	response := DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key+"?include=reach", nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("read %s: status=%d body=%s", key, response.Code, response.Body.String())
-	}
-	reach := DecodeBody[struct {
-		Reach model.IssueRouteReach `json:"reach"`
-	}](t, response).Reach
+	_, reach := ReadIssuePart[model.IssueRouteReach](t, handler, key, "reach", "alice")
 	return ReachText(reach.RouteStatus, reach.RouteHolder)
 }
 
