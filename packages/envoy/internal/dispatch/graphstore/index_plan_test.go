@@ -97,9 +97,11 @@ const longValueBytes = 3 * 1024
 // planner can see its values scans in production, and either mode alone hides that.
 var planCacheModes = []string{"force_custom_plan", "force_generic_plan"}
 
-// TestEveryCurrentStoreReadRunsThroughTheTupleIndexes holds the four read indexes of the first
+// TestEveryCurrentStoreReadRunsThroughTheTupleIndexes holds the read indexes of the first
 // migration to carrying the reads that storeReads sends, against a log of about 10,800 tuples on
-// which each read held to them keeps the plan it has on a log of a million (planSeedFloor). It
+// which each read held to them keeps the plan it has on a log of a million (planSeedFloor). No read
+// there asks for values alone, so none can use graph_tuples_values, whose predicate is to_kind =
+// 'value': the test holds that index to its declaration alone. It
 // explains each read as the package itself sends it (recordedQueryer), so a statement that is
 // edited is explained as edited rather than against a copy of it kept here; it checks
 // each read's answer against a reference that walks the whole log in Go, so an index that
