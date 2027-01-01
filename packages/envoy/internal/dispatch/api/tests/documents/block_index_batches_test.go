@@ -724,6 +724,58 @@ func TestAReaderOfLaterMentionsMissesNoLink(t *testing.T) {
 		}
 	})
 
+	// Each block that cites again takes three writes, its row and two links. rowsOfABatch is no multiple of three, so
+	// the first batch ends between the row of a block and its last link.
+	t.Run("the links of a block come one batch after its row", func(t *testing.T) {
+		reader := newMentionReader(t, handler, holder)
+		var targets []string
+		var older, newer strings.Builder
+		older.WriteString("The older citations:")
+		for range rowsOfABatch/3 + 2 {
+			pair := []string{createIssue(t, "Cited at the edge of a batch"), createIssue(t, "Cited at the edge of a batch")}
+			targets = append(targets, pair...)
+			fmt.Fprintf(&older, " dispatch://%s dispatch://%s", pair[0], pair[1])
+			fmt.Fprintf(&newer, "The newer citation of dispatch://%s and dispatch://%s.\n\n", pair[0], pair[1])
+		}
+		first := reader.upload("edge-of-a-batch.md", older.String()+"\n\nAnother paragraph.\n")
+		document := first.Artifact.ID
+		reader.start(targets...)
+		newest := reader.upload("edge-of-a-batch.md", newer.String()+older.String()+"\n\nAnother paragraph.\n").Version.Number
+		if stands := apitest.BlockIndexVersion(t, database, document); stands != nil {
+			t.Fatalf("the two versions left the document indexed at %d, want the index of both owed to one pass", *stands)
+		}
+		passUntilIndexed(t, document, func() int { return newest }, func() {})
+		reader.ask()
+		given := 0
+		for text, id := range testserver.BlockIDsByText(t, handler, document) {
+			for link := range reader.given {
+				if strings.HasPrefix(text, "The newer citation") && strings.HasSuffix(link, " from "+reader.refKeys[document]+"#"+id) {
+					given++
+				}
+			}
+		}
+		if given != len(targets) {
+			t.Errorf("the reader of later mentions was given %d newer citations, want all %d", given, len(targets))
+		}
+	})
+
+	t.Run("a write that indexes its own version cites the issue again before any pass", func(t *testing.T) {
+		target := createIssue(t, "Cited by a version of one block")
+		reader := newMentionReader(t, handler, holder)
+		first := reader.upload("one-block.md", "The older citation of dispatch://"+target+".\n\nAnother paragraph.\n")
+		document := first.Artifact.ID
+		if stands := apitest.BlockIndexVersion(t, database, document); stands != nil {
+			t.Fatalf("the first version was indexed at %d by its own write, want its index owed to a pass", *stands)
+		}
+		reader.start(target)
+		second := reader.upload("one-block.md", "The newer citation of dispatch://"+target+".\n")
+		apitest.RequireIndexedAt(t, database, document, second.Version.Number)
+		reader.ask()
+		if citers := reader.requireEveryLinkGiven(target); len(citers) != 1 {
+			t.Errorf("the citers of %s are %v, want the one block of the document", target, citers)
+		}
+	})
+
 	for _, indexed := range []bool{false, true} {
 		t.Run(fmt.Sprintf("a second version before the pass cites the issue in one more block, with an index before: %t", indexed), func(t *testing.T) {
 			target := createIssue(t, "Cited by two versions")

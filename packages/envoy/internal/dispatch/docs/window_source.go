@@ -193,12 +193,16 @@ func (s *Service) lockReadSource(ctx context.Context, source *windowSource, arti
 func (s *Service) writeSourceWindows(ctx context.Context, source *windowSource, artifactID, settings string) (stands bool, err error) {
 	windows := refs.NewDocumentWindows(artifactID, source.text.markdown, source.text.blocks)
 	for {
-		ahead, err := windows.WriteAhead(ctx, source.tx)
+		last, err := windows.Write(ctx, source.tx)
 		if err != nil {
 			return false, err
 		}
-		if !ahead {
-			return true, refs.WriteDocumentWindows(ctx, source.tx, artifactID, source.text.markdown, source.text.blocks)
+		if last {
+			return true, nil
+		}
+		// Read before the commit, since another pass can write the row as soon as the owner is free.
+		if err := source.tx.QueryRow(ctx, latestDocumentStand, artifactID).Scan(&source.stand); err != nil {
+			return false, fmt.Errorf("read the stand of %s after a batch of its windows: %w", artifactID, err)
 		}
 		if s.overtaken(artifactID, source.schema) {
 			return false, nil
@@ -275,7 +279,7 @@ const (
 	settlementComes = `exists (select from doc_settlements_pending p where p.artifact_id = v.artifact_id)
 			and not exists (select from artifact_deletions d where d.artifact_id = v.artifact_id and d.deleted_at is not null)`
 	// documentStand changes with all that windowText reads beside the live text. Each pass over the blocks ends with a
-	// write of their document_block_versions row, so xmin stands for them too.
+	// write of their document_block_versions row, and each batch of their windows writes it, so xmin stands for both.
 	documentStand = `concat_ws(' ', v.number, b.xmin, ` + settlementComes + `)`
 )
 

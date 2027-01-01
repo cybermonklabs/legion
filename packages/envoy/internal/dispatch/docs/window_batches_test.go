@@ -4,6 +4,7 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -72,21 +73,21 @@ func underDocumentOwner(ctx context.Context, database *store.Store, document str
 	return tx.Commit(ctx)
 }
 
-// documentOfManyDroppedWindows answers an indexed document of one heading that still holds the windows of many
-// blocks it lost.
+// documentOfManyDroppedWindows answers an indexed document of one heading whose window is to be written again, and that
+// still holds the windows of many blocks it lost.
 func documentOfManyDroppedWindows(t *testing.T, database *store.Store, service *Service) string {
 	t.Helper()
 	document := writeDocumentThroughTheRequestPath(t, service, database, "many-lost", headingLines(0, 1))
 	settle(t, database, document)
+	passUntilWindowed(t, database, service, document)
 	if err := underDocumentOwner(t.Context(), database, document, `update artifacts set name = '`+titleToWindow+`' where id = $1`); err != nil {
 		t.Fatalf("rename the document: %v", err)
 	}
-	passUntilWindowed(t, database, service, document)
 	if _, err := database.Pool.Exec(t.Context(), `
 		select embedding_windows_enqueue('document_block', $1, (
 			select jsonb_agg(jsonb_build_object('suffix', 'lost-' || n, 'text', 'Lost ' || n, 'covers', jsonb_build_array('lost-' || n)))
 			from generate_series(1, $2::int) n))
-	`, document, manyHeadings); err != nil {
+	`, document, manyHeadings-1); err != nil {
 		t.Fatalf("store the windows of the lost blocks: %v", err)
 	}
 	oweWindows(t, database, document, "the document that lost blocks")
@@ -131,17 +132,20 @@ func TestManyWindowsAreCommittedInTransactionsOfABoundedSize(t *testing.T) {
 				t.Parallel()
 				database, service := blockIndexService(t)
 				document := work.document(t, database, service)
-				_, before := windowsTitled(t, database, document, titleToWindow)
+				written, before := windowsTitled(t, database, document, titleToWindow)
 				if before != manyHeadings {
 					t.Fatalf("the document holds %d windows to write or delete, want %d", before, manyHeadings)
 				}
 				requireStep := func() {
 					t.Helper()
-					_, left := windowsTitled(t, database, document, titleToWindow)
+					titled, left := windowsTitled(t, database, document, titleToWindow)
 					if before-left > windowsOfOneTransaction {
 						t.Errorf("one transaction wrote or deleted %d windows, want at most %d", before-left, windowsOfOneTransaction)
 					}
-					before = left
+					if titled+left < written+before && titled < work.windows {
+						t.Errorf("a transaction deleted windows with %d of %d written, want the deletes last", titled, work.windows)
+					}
+					written, before = titled, left
 				}
 				service.beforeIndexCheck = func(string) {
 					requireStep()
@@ -199,6 +203,28 @@ func TestAChangeThatComesBetweenTwoBatchesOfWindowsIsKept(t *testing.T) {
 			},
 			goesOn: true,
 			title:  titleToWindow, windows: manyHeadings, last: fmt.Sprintf("Heading %d", manyHeadings-1),
+		},
+		{
+			name: "a batch of a pass with another plan, which has not ended",
+			make: func(t *testing.T, database *store.Store, _ *Service, document string) error {
+				tx, err := database.Pool.Begin(t.Context())
+				if err != nil {
+					return err
+				}
+				defer tx.Rollback(t.Context())
+				if _, _, err := lockArtifactOwner(t.Context(), tx, document); err != nil {
+					return err
+				}
+				last, err := refs.NewDocumentWindows(document, "", nil).Write(t.Context(), tx)
+				if err != nil {
+					return err
+				}
+				if last {
+					return errors.New("the other pass ended with its first batch: this test proves nothing")
+				}
+				return tx.Commit(t.Context())
+			},
+			title: titleToWindow, windows: manyHeadings, last: fmt.Sprintf("Heading %d", manyHeadings-1),
 		},
 		{
 			name: "the removal of the document",
