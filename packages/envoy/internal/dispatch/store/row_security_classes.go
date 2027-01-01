@@ -1007,7 +1007,7 @@ var RowSecurityClasses = RowSecurityList{
 	"github_snippet_refs":                  {Class: RowSecurityServer, Holds: "a repository and a path"},
 	"outbox_role_undelivered_notes":        {Class: RowSecurityServer, Holds: "an event, its issue and its role, until a notice names it"},
 	"going_run_grants":                     {Class: RowSecurityServer, Holds: "a run, and the person and the token it acts for", Requests: true},
-	"graph_copies_run":                     {Class: RowSecurityServer, Holds: "the block that a run of `envoy-dispatch graph-copies` reached, and blocks of the documents that it compares"},
+	"graph_copies_run":                     {Class: RowSecurityServer, Holds: "the block that the run of the removed command `graph-copies` reached, and blocks of the documents that it compared"},
 	"issue_facts_computed":                 {Class: RowSecurityServer, Holds: "a project", Requests: true},
 	"key_fill_control":                     {Class: RowSecurityServer, Holds: "whether the background key fill is paused, its pace, and how long it is watched", Requests: true, Surface: "content", Activated: true},
 	"key_fills":                            {Class: RowSecurityServer, Holds: "the row that a key fill reached", Requests: true},
