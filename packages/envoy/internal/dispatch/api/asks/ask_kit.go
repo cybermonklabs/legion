@@ -253,7 +253,7 @@ func (k askKit) MayOpen(r *http.Request, input askroutes.CreateAskInput) error {
 			return err
 		}
 	}
-	if err := asks.WouldRefuseUnread(ctx, q, opening); err != nil {
+	if err := opening.RefuseUnread(ctx, q); err != nil {
 		return err
 	}
 	return conversationkit.Of(k.Server).RefuseAskQuote(ctx, q, own, input.Anchor)
