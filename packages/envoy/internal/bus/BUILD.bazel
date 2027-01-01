@@ -459,6 +459,7 @@ go_test(
         "session_fresh_owner_test.go",
         "session_fresh_test.go",
         "session_gone_mark_test.go",
+        "session_move_hooks_test.go",
         "session_move_test.go",
         "session_own_subjects_test.go",
         "session_private_records_test.go",

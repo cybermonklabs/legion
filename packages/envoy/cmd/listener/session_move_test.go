@@ -621,65 +621,6 @@ func TestARepairLeavesASessionWithoutAPlaceToItsNextRegistration(t *testing.T) {
 	}
 }
 
-func TestATopicAddedBesideACreateUnderWayGetsItsMail(t *testing.T) {
-	t.Parallel()
-	for _, c := range []struct {
-		name          string
-		before, after bool
-	}{
-		{"the records answer", false, false},
-		{"the records fail after the first registration", false, true},
-		{"the records fail before it", true, true},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-			const session = "ses_topic_beside_create"
-			rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
-			rig.deps.clock, rig.deps.consumers.clock = clock.Real(), clock.Real()
-			records := followMoves(t, rig.sessionConsumerRig)
-			records.look(t)
-			standIn := startSessionStandIn(t, rig.url, session, answerDone)
-			rig.relays.setOwned(true)
-			held := holdCreates(t, rig.sessionConsumerRig, session, nil)
-			landed := make(chan string, 1)
-			rig.deps.consumers.afterLand = func(id string) { landed <- id }
-			records.reads.fail.Store(c.before)
-			rig.subscribe(t, consumerRegistration(session, "epoch-1"))
-			records.reads.fail.Store(c.after)
-			rig.subscribe(t, consumerRegistration(session, "epoch-1", otherTopic))
-			held.let()
-			testwait.Receive(t, "the create to land", landed)
-			added, _ := rig.storeEvent(t, otherTopic)
-			own, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(session))
-			if c.after {
-				waitFor(t, "a restart that finds a topic missing", func() bool {
-					return len(linesIn(rig.harness.logs.String(), relayLacksATopic, map[string]any{"session_id": session})) > 0
-				})
-			}
-			rig.subscribe(t, consumerRegistration(session, "epoch-1", otherTopic))
-			for _, want := range []contracts.Envelope{added, own} {
-				if frame := testwait.Receive(t, "the next message", standIn.frames); frame.item.EventID != want.EventID {
-					t.Fatalf("got the message on %s, want the one on %s", frame.item.Topic, want.Topic)
-				}
-			}
-		})
-	}
-}
-
-func TestASideThatIsNotKnownRefusesOtherTopicsBesideACreateUnderWay(t *testing.T) {
-	t.Parallel()
-	const session = "ses_create_under_way"
-	rig := newSessionConsumerRig(t)
-	rig.deps.clock, rig.deps.consumers.clock = clock.Real(), clock.Real()
-	records := followMoves(t, rig)
-	held := holdCreates(t, rig, session, nil)
-	rig.subscribe(t, consumerRegistration(session, "epoch-1"))
-	records.damage(t, session)
-	rig.subscribe(t, consumerRegistration(session, "epoch-1"))
-	rig.refusedSubscribe(t, consumerRegistration(session, "epoch-1", otherTopic)).requireRefused(t, http.StatusServiceUnavailable, "path_unknown")
-	held.let()
-}
-
 func TestASilentSessionComesBackWhileTheSideIsNotKnown(t *testing.T) {
 	t.Parallel()
 	const quiet, silence = "ses_silent", 6 * time.Minute
