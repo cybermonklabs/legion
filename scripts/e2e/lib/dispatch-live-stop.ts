@@ -137,7 +137,7 @@ class NoResponderWarning extends Error {}
 const STOPPED = "The turn stopped.";
 const NOTHING = "There was nothing to stop.";
 const UNSUPPORTED = "This fixture cannot stop its turn.";
-const NO_RESPONDER = "The stop reached no session. Nothing stopped.";
+const NO_RESPONDER = "The stop reached no agent. Nothing stopped.";
 const TEXT_REPLY = "Reply from the stand-in model.";
 const STREAM_TEXT = "Streaming from the stand-in model.";
 const OMP_PLUGIN = "@sjawhar/pi-envoy";
@@ -546,7 +546,7 @@ async function messageResponse(page: Page, session: string): Promise<BrowserResp
 
 function waitForPresence(page: Page, label: "Live" | "Not answering"): Promise<void> {
   return page
-    .getByTitle(`Connection to the session's conversation: ${label}`, { exact: true })
+    .getByTitle(`Connection to the agent's conversation: ${label}`, { exact: true })
     .waitFor();
 }
 

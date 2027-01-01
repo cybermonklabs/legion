@@ -95,7 +95,7 @@ bash scripts/e2e/dispatch-live-stop.sh
   The matching route log names `no_responder`.
   The page shows no late-stop warning and says:
 
-  > The stop reached no session.
+  > The stop reached no agent.
   > Nothing stopped.
 
 - `no-responder-page-negative-control` repeats the same press and positive no-warning assertion against this head's backend.

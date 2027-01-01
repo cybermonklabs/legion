@@ -60,7 +60,7 @@ function refuse(message: string): never {
 const OTHER_PERSON = "bob";
 const BROKEN_MODEL = "rig-broken/broken-model";
 const NO_ANSWER =
-  "No answer came from the session within 30 seconds. The header shows the model and thinking level the session last reported.";
+  "No answer came from the agent within 30 seconds. The header shows the model and thinking level the agent last reported.";
 const SHOWN_WITHIN_MS = 20_000;
 
 type StartOmp = (
@@ -135,7 +135,7 @@ async function pickAndAnswer(
     reply === wantAnswer,
     `the session answered "${body}" with "${reply}", want "${wantAnswer}"`
   );
-  const want = `The session answered: ${wantAnswer}`;
+  const want = `The agent answered: ${wantAnswer}`;
   const { header } = await page.headerUntil(
     `the switch line "${want}"`,
     SHOWN_WITHIN_MS,
@@ -514,14 +514,14 @@ async function pickerDuringTurn(context: Context): Promise<void> {
   const before = await storedIds(services, S);
   const pickedAt = Date.now();
   await page.pickModel(B);
-  const want = `The session answered: Model set to ${B}.`;
+  const want = `The agent answered: Model set to ${B}.`;
   await page.headerUntil(`the switch line "${want}"`, 30_000, (h) => h.status === want);
   const answeredMs = Date.now() - pickedAt;
   const during = await main.state();
   expect(during.isStreaming, "the turn had ended by the time the session answered the switch");
   const stored = await newMessage(services, S, `/model ${B}`, before);
   note(
-    `picked ${B} while the turn ran; the session answered "${want.slice("The session answered: ".length)}" ${answeredMs} ms later (message ${stored.message.id}), with the turn still running (get_state isStreaming ${during.isStreaming}, model ${during.model})`
+    `picked ${B} while the turn ran; the session answered "${want.slice("The agent answered: ".length)}" ${answeredMs} ms later (message ${stored.message.id}), with the turn still running (get_state isStreaming ${during.isStreaming}, model ${during.model})`
   );
   await main.settled(prompt, 300_000);
   await idle(main);
