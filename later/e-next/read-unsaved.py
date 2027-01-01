@@ -1,36 +1,13 @@
-import glob
-import json
-import sys
-
-B = f"/legion/scratch/tmp/tester/cfinal/run-{sys.argv[1]}/"
-SHOW = [
-    "copies", "copiesWhileItWasOpen", "cameBeforeTheServer", "backAfterMs", "save", "refusedSaves", "stopAnsweredAfterMs", "letGoAfterTheStopMs", "wasRefused", "isReplaced",
-    "wasReadBeforeTheStop", "stoppedAfterMs", "isTakenBack", "isNotKnown", "told", "isReadByItself",
-    "startedByItself", "isRead", "isWithdrawn", "requests", "mostInOneRequest", "inTheLastRequest", "timesInTheLastRequest", "doneAfterMs", "next",
-]
-names = glob.glob(B + "**/unsaved-line.jsonl", recursive=True) + glob.glob(B + "**/stopped-on-the-way-in.jsonl", recursive=True)
-for f in sorted(names):
-    for line in open(f):
-        r = json.loads(line)
-        print("==", f.split("/")[-2])
-        for k in SHOW:
-            if k in r:
-                print("  ", k, json.dumps(r[k])[:330])
-        print("   stopped", json.dumps(r.get("stopped"))[:200])
-        print("   rows", len(r.get("rows") or []), [str(x)[37:110] for x in (r.get("rows") or [])])
-        print("   lines", [(x["afterMs"], x["kind"], x["door"]) for x in r.get("lines") or []])
-for f in glob.glob(B + "**/server-came-back-late.jsonl", recursive=True):
-    r = json.loads(open(f).read().splitlines()[-1])
-    print("== a late server")
-    for k in ("cameByItself", "notSent", "awayMs", "wasRefused", "isReplaced", "cameAfterMs"):
-        print("  ", k, json.dumps(r.get(k))[:400])
-    for at in ("whileItWasAway", "inTheSession", "afterARestart"):
-        for name, each in r[at].items():
-            print("  ", at, name, json.dumps(each)[:420])
-for f in glob.glob(B + "**/ended-without-a-server.jsonl", recursive=True):
-    print("== ended without a server", open(f).read()[:900])
-for f in glob.glob(B + "*/evidence/*/verdicts.jsonl"):
-    d = json.loads(open(f).read().splitlines()[-1])
-    for part in (d.get("reason") or "").replace(" ## ", "\n").split("\n"):
-        if part.strip() and not part.strip().startswith("at "):
-            print("VERDICT", part[:190])
+import glob, json, sys
+KEYS = ("copies", "isReplaced", "wasRefused", "readAfterMs", "doneAfterMs", "requests", "mostInOneRequest", "isReadByItself", "isDoneByItself", "questionsBefore", "writeAskedAfterMs", "copyDuringTheQuestion", "wasReadBefore", "inTheNextRequestOfTheTurn", "releasedAfterMs", "stopped", "stopAnsweredAfterMs", "wentOnAfterMs", "toolEndedAfterMs", "startedByItself", "isTakenBack", "isNotKnown", "isRead", "isWithdrawn", "told", "rows", "cameAfterMs", "notSent", "awayMs", "meanwhileDoneMs", "afterwards", "receipts", "standing")
+def short(v):
+    s = json.dumps(v) if not isinstance(v, list) or len(v) < 7 else f"{len(v)} items, first {json.dumps(v[:3])}"
+    return s[:230]
+for run in sys.argv[1:]:
+    root = f"/legion/scratch/tmp/tester/cfinal/run-{run}/"
+    for name in ("unsaved-line", "server-came-back-late", "server-comes-back", "stopped-on-the-way-in", "ended-without-a-server"):
+        for f in sorted(glob.glob(root + f"**/{name}.jsonl", recursive=True)):
+            for l in open(f):
+                s = json.loads(l)
+                print("==", run, f[len(root):].split("/")[0], f.split("/")[-2], "|", s.get("how", ""), s.get("then", ""), s.get("where", ""))
+                print("    " + "; ".join(f"{k} {short(s[k])}" for k in KEYS if k in s and s[k] not in (None, [], {})))
