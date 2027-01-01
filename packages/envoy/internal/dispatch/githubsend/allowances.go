@@ -101,14 +101,10 @@ func lock(ctx context.Context, tx pgx.Tx, uses []Use) error {
 	return Lock(ctx, tx, keys...)
 }
 
-// Minute answers the minute of the database's clock, or the minute of at where at is not zero.
-func Minute(ctx context.Context, tx pgx.Tx, at time.Time) (time.Time, error) {
-	var literal any
-	if !at.IsZero() {
-		literal = at
-	}
+// Minute answers the minute of the database's clock.
+func Minute(ctx context.Context, tx pgx.Tx) (time.Time, error) {
 	var minute time.Time
-	if err := tx.QueryRow(ctx, `select date_trunc('minute', coalesce($1::timestamptz, clock_timestamp()))`, literal).Scan(&minute); err != nil {
+	if err := tx.QueryRow(ctx, `select date_trunc('minute', clock_timestamp())`).Scan(&minute); err != nil {
 		return time.Time{}, fmt.Errorf("read the database's minute: %w", err)
 	}
 	return minute, nil
