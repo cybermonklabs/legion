@@ -577,6 +577,7 @@ go_library(
         "task_cutover_atomic_import.go",
         "task_issue_attribute_write.go",
         "task_pull_binding_read.go",
+        "task_runs.go",
         "task_take_authority.go",
         "test_model.go",
         "testserver_asks.go",
