@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 )
 
 // A body the writer will not send is answered 500 INTERNAL in its place, in the form it was asked
@@ -37,41 +38,41 @@ func TestABodyTheWriterWillNotSendIsInternal(t *testing.T) {
 	code := apicode.AcceptFailed
 	for _, row := range []struct {
 		kind    string
-		form    apirefusal.Form
+		form    refusalform.Form
 		build   func(name string) any
 		problem string
 		v1      string
 	}{
-		{"a struct naming another code", apirefusal.V2, func(string) any { return edit{Code: "OTHER_CODE", Error: canary} }, "another", ""},
-		{"a struct naming the code of another version", apirefusal.V2, func(string) any { return edit{Code: apicode.ParentCycle.V1Name(), Error: canary} }, "another", ""},
-		{"a map with no code", apirefusal.V2, func(string) any { return map[string]any{"error": canary} }, "no code member", ""},
-		{"a map naming another code", apirefusal.V2, func(string) any { return map[string]any{"code": "OTHER_CODE", "error": canary} }, "another", ""},
-		{"a struct whose field is encoded as Code", apirefusal.V2, func(name string) any { return spelled{Code: name, Error: canary} }, "no code member", ""},
-		{"a map with the member spelled CODE", apirefusal.V2, func(name string) any { return map[string]any{"CODE": name, "error": canary} }, "no code member", ""},
-		{"a code that is no string", apirefusal.V2, func(string) any { return map[string]any{"code": 409, "error": canary} }, "another", ""},
-		{"a code that is null", apirefusal.V2, func(string) any { return map[string]any{"code": nil, "error": canary} }, "another", ""},
-		{"a code with the name's letters in another case", apirefusal.V2, func(name string) any { return map[string]any{"code": strings.ToLower(name), "error": canary} }, "another", ""},
-		{"a body that is no object", apirefusal.V2, func(string) any { return []string{canary} }, "no JSON object", ""},
-		{"a nil body", apirefusal.V2, func(string) any { return nil }, "no JSON object", ""},
-		{"a body whose last of two codes is the name", apirefusal.V2, func(name string) any {
+		{"a struct naming another code", refusalform.V2, func(string) any { return edit{Code: "OTHER_CODE", Error: canary} }, "another", ""},
+		{"a struct naming the code of another version", refusalform.V2, func(string) any { return edit{Code: apicode.ParentCycle.V1Name(), Error: canary} }, "another", ""},
+		{"a map with no code", refusalform.V2, func(string) any { return map[string]any{"error": canary} }, "no code member", ""},
+		{"a map naming another code", refusalform.V2, func(string) any { return map[string]any{"code": "OTHER_CODE", "error": canary} }, "another", ""},
+		{"a struct whose field is encoded as Code", refusalform.V2, func(name string) any { return spelled{Code: name, Error: canary} }, "no code member", ""},
+		{"a map with the member spelled CODE", refusalform.V2, func(name string) any { return map[string]any{"CODE": name, "error": canary} }, "no code member", ""},
+		{"a code that is no string", refusalform.V2, func(string) any { return map[string]any{"code": 409, "error": canary} }, "another", ""},
+		{"a code that is null", refusalform.V2, func(string) any { return map[string]any{"code": nil, "error": canary} }, "another", ""},
+		{"a code with the name's letters in another case", refusalform.V2, func(name string) any { return map[string]any{"code": strings.ToLower(name), "error": canary} }, "another", ""},
+		{"a body that is no object", refusalform.V2, func(string) any { return []string{canary} }, "no JSON object", ""},
+		{"a nil body", refusalform.V2, func(string) any { return nil }, "no JSON object", ""},
+		{"a body whose last of two codes is the name", refusalform.V2, func(name string) any {
 			return json.RawMessage(`{"code":"OTHER_CODE","code":"` + name + `","error":"` + canary + `"}`)
 		}, "more than one code member", ""},
-		{"a body with two errors", apirefusal.V2, func(name string) any {
+		{"a body with two errors", refusalform.V2, func(name string) any {
 			return json.RawMessage(`{"code":"` + name + `","error":"m","error":"` + canary + `"}`)
 		}, "more than one error member", ""},
-		{"a body that does not encode", apirefusal.V2, func(string) any { return map[string]any{"code": "ACCEPT_FAILED", "error": make(chan int)} }, "does not encode", ""},
-		{"a problem naming another code", apirefusal.V2Problem, func(string) any { return edit{Code: "OTHER_CODE", Error: canary} }, "another", ""},
-		{"a problem's type member", apirefusal.V2Problem, func(name string) any { return map[string]any{"code": name, "error": "m", "type": canary} }, "header",
+		{"a body that does not encode", refusalform.V2, func(string) any { return map[string]any{"code": "ACCEPT_FAILED", "error": make(chan int)} }, "does not encode", ""},
+		{"a problem naming another code", refusalform.V2Problem, func(string) any { return edit{Code: "OTHER_CODE", Error: canary} }, "another", ""},
+		{"a problem's type member", refusalform.V2Problem, func(name string) any { return map[string]any{"code": name, "error": "m", "type": canary} }, "header",
 			`{"code":"ACCEPT_FAILED","error":"m","type":"` + canary + `"}`},
-		{"a problem's title member", apirefusal.V2Problem, func(name string) any { return map[string]any{"code": name, "error": "m", "title": canary} }, "header",
+		{"a problem's title member", refusalform.V2Problem, func(name string) any { return map[string]any{"code": name, "error": "m", "title": canary} }, "header",
 			`{"code":"ACCEPT_FAILED","error":"m","title":"` + canary + `"}`},
-		{"a problem's status member", apirefusal.V2Problem, func(name string) any { return map[string]any{"code": name, "error": "m", "status": 409} }, "header",
+		{"a problem's status member", refusalform.V2Problem, func(name string) any { return map[string]any{"code": name, "error": "m", "status": 409} }, "header",
 			`{"code":"ACCEPT_FAILED","error":"m","status":409}`},
-		{"a problem's detail member", apirefusal.V2Problem, func(name string) any { return map[string]any{"code": name, "error": "m", "detail": canary} }, "header",
+		{"a problem's detail member", refusalform.V2Problem, func(name string) any { return map[string]any{"code": name, "error": "m", "detail": canary} }, "header",
 			`{"code":"ACCEPT_FAILED","detail":"` + canary + `","error":"m"}`},
-		{"a problem body with no error", apirefusal.V2Problem, func(name string) any { return map[string]any{"code": name, "message": canary} }, "error member",
+		{"a problem body with no error", refusalform.V2Problem, func(name string) any { return map[string]any{"code": name, "message": canary} }, "error member",
 			`{"code":"ACCEPT_FAILED","message":"` + canary + `"}`},
-		{"a problem body whose error is no string", apirefusal.V2Problem, func(name string) any { return map[string]any{"code": name, "error": []string{canary}} }, "error member",
+		{"a problem body whose error is no string", refusalform.V2Problem, func(name string) any { return map[string]any{"code": name, "error": []string{canary}} }, "error member",
 			`{"code":"ACCEPT_FAILED","error":["` + canary + `"]}`},
 	} {
 		t.Run(row.kind, func(t *testing.T) {
@@ -87,7 +88,7 @@ func TestABodyTheWriterWillNotSendIsInternal(t *testing.T) {
 			recorder := &recordingWriter{ResponseRecorder: httptest.NewRecorder()}
 			apirefusal.WriteBody(recorder, request, row.form, code, 0, row.build)
 
-			if row.form == apirefusal.V2Problem {
+			if row.form == refusalform.V2Problem {
 				requireProblem(t, recorder.ResponseRecorder, http.StatusInternalServerError,
 					problemBody(t, "INTERNAL", "Internal Server Error", http.StatusInternalServerError, "internal server error"))
 			} else {
@@ -123,7 +124,7 @@ func TestABodyTheWriterWillNotSendIsInternal(t *testing.T) {
 				return
 			}
 			got := serve(func(w http.ResponseWriter, r *http.Request) {
-				apirefusal.WriteBody(w, r, apirefusal.V1, code, 0, row.build)
+				apirefusal.WriteBody(w, r, refusalform.V1, code, 0, row.build)
 			})
 			requireAnswer(t, got, http.StatusConflict, row.v1+"\n")
 		})
@@ -140,7 +141,7 @@ func TestABodyTheWriterWillNotSendIsInternal(t *testing.T) {
 		request := httptest.NewRequest(http.MethodPost, "/api/v2/scratch", nil)
 		request = request.WithContext(apirefusal.WithHandlerScope(apirefusal.WithRoutePolicy(request.Context(), policy)))
 		got := serve(func(w http.ResponseWriter, _ *http.Request) {
-			apirefusal.WriteBody(w, request, apirefusal.V2, code, 0, func(name string) any {
+			apirefusal.WriteBody(w, request, refusalform.V2, code, 0, func(name string) any {
 				return edit{Code: name, Error: canary, Changed: []string{"x"}}
 			})
 		})
@@ -162,7 +163,7 @@ func TestABodyTheWriterWillNotSendIsInternal(t *testing.T) {
 		ctx := apirefusal.WithHandlerScope(apirefusal.WithRoutePolicy(request.Context(), policy))
 		ctx = apirefusal.WithViolationReport(ctx, func(v apirefusal.Violation) { received = append(received, v) })
 		got := serve(func(w http.ResponseWriter, _ *http.Request) {
-			apirefusal.WriteBody(w, request.WithContext(ctx), apirefusal.V2, code, 0, func(string) any {
+			apirefusal.WriteBody(w, request.WithContext(ctx), refusalform.V2, code, 0, func(string) any {
 				return edit{Code: "OTHER_CODE", Error: canary}
 			})
 		})
@@ -179,7 +180,7 @@ func TestABodyTheWriterWillNotSendIsInternal(t *testing.T) {
 	t.Run("without a policy the body is still not sent", func(t *testing.T) {
 		records := recordLogs(t)
 		got := serve(func(w http.ResponseWriter, r *http.Request) {
-			apirefusal.WriteBody(w, r, apirefusal.V2, code, 0, func(string) any { return edit{Code: "OTHER_CODE", Error: canary} })
+			apirefusal.WriteBody(w, r, refusalform.V2, code, 0, func(string) any { return edit{Code: "OTHER_CODE", Error: canary} })
 		})
 		requireAnswer(t, got, http.StatusInternalServerError, internalBody)
 		if logged := records.Records(); len(logged) != 1 || logged[0].Message != notSentMessage {
@@ -192,8 +193,8 @@ func TestABodyTheWriterWillNotSendIsInternal(t *testing.T) {
 func TestRenderHasNoTrailingNewline(t *testing.T) {
 	t.Run("an answered code", func(t *testing.T) {
 		records := recordLogs(t)
-		status, body := apirefusal.Render(apirefusal.V2, apicode.ParentCycle, "a <b>")
-		want, err := json.Marshal(apirefusal.ErrorBody{Code: "ISSUE_CYCLE", Error: "a <b>"})
+		status, body := apirefusal.Render(refusalform.V2, apicode.ParentCycle, "a <b>")
+		want, err := json.Marshal(refusalform.ErrorBody{Code: "ISSUE_CYCLE", Error: "a <b>"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -209,25 +210,25 @@ func TestRenderHasNoTrailingNewline(t *testing.T) {
 	})
 	t.Run("the v1 name of the code", func(t *testing.T) {
 		recordLogs(t)
-		status, body := apirefusal.Render(apirefusal.V1, apicode.ParentCycle, "m")
+		status, body := apirefusal.Render(refusalform.V1, apicode.ParentCycle, "m")
 		if status != http.StatusConflict || string(body) != `{"code":"PARENT_INPUT","error":"m"}` {
 			t.Errorf("Render = %d %q, want 409 PARENT_INPUT", status, body)
 		}
 	})
 	t.Run("a server code", func(t *testing.T) {
 		recordLogs(t)
-		status, body := apirefusal.Render(apirefusal.V2, apicode.SigninFailed, "m")
+		status, body := apirefusal.Render(refusalform.V2, apicode.SigninFailed, "m")
 		if status != http.StatusBadGateway || string(body) != `{"code":"SIGNIN_FAILED","error":"m"}` {
 			t.Errorf("Render = %d %q, want 502 SIGNIN_FAILED", status, body)
 		}
 	})
 	t.Run("a code the version does not answer", func(t *testing.T) {
 		records := recordLogs(t)
-		status, body := apirefusal.Render(apirefusal.V1, apicode.NoRoute, "m")
+		status, body := apirefusal.Render(refusalform.V1, apicode.NoRoute, "m")
 		if status != http.StatusInternalServerError || string(body) != `{"code":"INTERNAL","error":"m"}` {
 			t.Errorf("Render = %d %q, want 500 INTERNAL", status, body)
 		}
-		requireMisuseLog(t, records.Records(), apicode.NoRoute.String(), apirefusal.V1, 0)
+		requireMisuseLog(t, records.Records(), apicode.NoRoute.String(), refusalform.V1, 0)
 	})
 	t.Run("a relayed code at the edges of the statuses", func(t *testing.T) {
 		records := recordLogs(t)
@@ -240,7 +241,7 @@ func TestRenderHasNoTrailingNewline(t *testing.T) {
 			{99, `{"code":"INTERNAL","error":"m"}`},
 			{600, `{"code":"INTERNAL","error":"m"}`},
 		} {
-			status, body := apirefusal.Render(apirefusal.V2, apicode.Relayed("EDGE", test.status), "m")
+			status, body := apirefusal.Render(refusalform.V2, apicode.Relayed("EDGE", test.status), "m")
 			wantStatus := test.status
 			if test.want == `{"code":"INTERNAL","error":"m"}` {
 				wantStatus = http.StatusInternalServerError

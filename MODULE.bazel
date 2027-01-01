@@ -530,6 +530,21 @@ change_base(
     ],
 )
 
+# Every file the readers of packages/dispatch/web/scripts/ratchets/readers/ read at the base. An
+# archive, since packages/dispatch, packages/proof-editor and tools/moves/registry hold BUILD files.
+change_base(
+    name = "dispatch_ratchets_base",
+    archive = True,
+    paths = [
+        ".dependency-cruiser-known-feature-cycles.json",
+        ".dependency-cruiser-known-violations.json",
+        "lint/biome-limits/",
+        "packages/dispatch/",
+        "packages/proof-editor/",
+        "tools/moves/registry/",
+    ],
+)
+
 change_base(
     name = "envoy_migrations_base",
     names = ["*.up.sql"],
@@ -770,7 +785,3 @@ go_release_platforms_repository(
         "//:.github/go-release-targets.json": "envoy",
     },
 )
-
-skew_packs = use_repo_rule("//bazel:skew_packs.bzl", "skew_packs")
-
-skew_packs(name = "daemon_dispatch_skew_packs")

@@ -256,7 +256,7 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds S
 			index = searchBM25KindIndex("comment")
 		}
 		if !missing.Has(index) {
-			lists = append(lists, searchBM25RankProjectedComments(projects, p, searchBM25TextScoreOf("normalized.text", index), contracts.SearchKindDepth, searchBM25FiltersOn(projects, 0, p, "")))
+			lists = append(lists, searchBM25RankProjectedComments(projects, p, searchBM25TextScoreOf("normalized.text", index), "null::float8", contracts.SearchKindDepth, searchBM25FiltersOn(projects, 0, p, "")))
 		}
 	}
 	if !missing.Has(searchBM25NewestIndex) {
@@ -1004,6 +1004,7 @@ func (s *Server) ReadSearchEngineOf(ctx context.Context, querier searchQuerier, 
 	if len(projects) == 0 {
 		return ReadSearchEngine(ctx, querier, parameters.Text)
 	}
+	defer core.AuthTimeOf(ctx).Span()()
 	var engine searchEngine
 	if err := querier.QueryRow(ctx, searchEngineAndKeysReadingSQL, parameters.Text, projects, access.VisibilityArgument(parameters.Viewer)).
 		Scan(&engine.ranked, &engine.conditions, &engine.phrase, &engine.or, &engine.exclude, &engine.nodes, &engine.keysAlone); err != nil {
@@ -1169,7 +1170,7 @@ func (p SearchParameters) candidateRead(ctx context.Context, tx pgx.Tx, engine s
 }
 
 func (p SearchParameters) bm25Read(path searchBM25Path, parts SearchQueryParts) (read string, names bool) {
-	if p.lists == SearchOneKeywordList && (parts != SearchWordsAlone || p.listDepths != nil) {
+	if p.lists == SearchOneKeywordList && (parts != SearchWordsAlone || p.listDepths != nil || p.liveMean) {
 		return p.keywordListRead(path, p.keywordListDepths(), parts)
 	}
 	statements := p.statements()
