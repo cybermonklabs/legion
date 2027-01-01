@@ -24,6 +24,7 @@ import (
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	apiMoveModel "github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 // What the tests of access alone borrow of this package's private parts. Each goes when the code it
@@ -52,7 +53,7 @@ var ServerDocumentSocketStillReadsRoomForTest = func(apiMoveServer *server, arg0
 	return (&documents.Server{Server: apiMoveServer.Server}).DocumentSocketStillReadsRoom(arg0)
 }
 
-var ServerHiddenDocumentAnswerForTest = func(s *server, route apicore.ApiRoute, of apicore.ProjectPathForAPI, handler apihttp.HandlerFunc) apihttp.HandlerFunc {
+var ServerHiddenDocumentAnswerForTest = func(s *server, route apicore.ApiRoute, of routing.ProjectPath, handler apihttp.HandlerFunc) apihttp.HandlerFunc {
 	return usecases.Of(s.Server).HiddenDocumentAnswer(route, of, handler)
 }
 

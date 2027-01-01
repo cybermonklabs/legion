@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -93,7 +94,7 @@ func (s *Server) recordAnswersRead(w http.ResponseWriter, r *http.Request, sessi
 		return true
 	}
 	if err := s.ReadThroughSession(r, session, func(ctx context.Context) (bool, error) {
-		return s.ReadsRow(ctx, core.ProjectPathSessionForAPI, core.StepPath{"session_id": session})
+		return s.ReadsRow(ctx, routing.ProjectPathSession, core.StepPath{"session_id": session})
 	}); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return false
@@ -194,7 +195,7 @@ func (s *Server) ListSessionAnswers(w http.ResponseWriter, r *http.Request) {
 	reader := s.ReadDisplayTrees(r.Context(), trees)
 	shapeSessionAnswers(reader, response.Items)
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, response)
+	routing.WriteJSON(w, http.StatusOK, response)
 }
 
 func shapeSessionAnswers(reader *texttrees.Reader, items []displaymodel.SessionAnswerWithTrees) {
@@ -245,7 +246,7 @@ func (s *Server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request
 		SessionID: session, Cursor: after.Cursor(), Changed: []displaymodel.SessionAnswerWithTrees{}, Removed: []model.SessionAnswerRef{},
 	}
 	if _, atCut := asof.CutFrom(r.Context()); atCut {
-		core.WriteJSON(w, http.StatusOK, answer)
+		routing.WriteJSON(w, http.StatusOK, answer)
 		return
 	}
 	horizon, _, err := s.SinceHorizon(r.Context(), core.ReferencesSinceWait)
@@ -275,7 +276,7 @@ func (s *Server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request
 	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	shapeSessionAnswers(reader, answer.Changed)
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func parseSessionAnswersSince(query url.Values, now time.Time, atCut bool) (time.Time, error) {

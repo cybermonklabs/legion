@@ -22,8 +22,6 @@ type CheckStateCIFieldsForTest struct {
 
 var CurrentTaskArchitectForTest = CurrentTaskArchitect
 
-const DelegationIssueCommentForTest = DelegationIssueCommentForAPI
-
 func DeliveryHubNoteChannelForTest(v *deliveryHubNote) string { return v.channel }
 
 func DeliveryHubNotePayloadForTest(v *deliveryHubNote) string { return v.payload }
@@ -37,8 +35,6 @@ func DeliverySubscriptionReaderEpochForTest(v *DeliverySubscription) *<-chan str
 }
 
 func DeliveryViewSpecForTest(v *deliveryView) deliveryLiveSpec { return v.spec }
-
-const KindComputationForTest = KindComputationForAPI
 
 type GoingMutationKeyForTest = GoingMutationKey
 

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type relatedCheckStatsV2Query struct {
@@ -68,7 +69,7 @@ func (s *Server) getRelatedCheckStatsV2(w http.ResponseWriter, r *http.Request) 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, relatedCheckStatsV2{
+	routing.WriteJSON(w, http.StatusOK, relatedCheckStatsV2{
 		Project: projects, SourceKind: report.SourceKind, From: report.From, To: report.To,
 		Total: report.Total, BySourceKind: report.BySourceKind, ByOutcome: report.ByOutcome, BySearch: report.BySearch,
 		ByReason: report.ByReason, Completed: report.Completed, SkippedForTime: report.SkippedForTime,

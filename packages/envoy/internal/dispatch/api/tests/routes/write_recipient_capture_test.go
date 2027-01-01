@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func TestWriteRecipientCaptureIsolatedDeduplicatedAndSealed(t *testing.T) {
@@ -88,7 +89,7 @@ func TestWriteRecipientsCanonicalArrayNegotiation(t *testing.T) {
 			original = append(original, '\n')
 			request := httptest.NewRequest(http.MethodPost, "/api/v1/array-write", nil)
 			canonical := core.NewKeyedAnswerForTest(core.KeyedAnswerFieldsForTest{W: httptest.NewRecorder(), Request: request})
-			api.ServerNameWriteRecipientsForTest((&api.ServerForTest{Server: &core.Server{}}), func(w http.ResponseWriter, r *http.Request) { core.WriteJSON(w, http.StatusOK, value) })(canonical, request)
+			api.ServerNameWriteRecipientsForTest((&api.ServerForTest{Server: &core.Server{}}), func(w http.ResponseWriter, r *http.Request) { routing.WriteJSON(w, http.StatusOK, value) })(canonical, request)
 			stored := bytes.Clone(core.KeyedAnswerBodyForTest(canonical).Bytes())
 			if core.KeyedAnswerFinalStatusForTest(canonical) != http.StatusOK || !bytes.Equal(stored, original) {
 				t.Fatalf("old SQL reader would receive %d %q, want 200 %q", core.KeyedAnswerFinalStatusForTest(canonical), stored, original)
@@ -96,7 +97,7 @@ func TestWriteRecipientsCanonicalArrayNegotiation(t *testing.T) {
 			for _, preference := range []bool{false, true, false, true} {
 				request.Header.Del("Prefer")
 				if preference {
-					request.Header.Set("Prefer", core.RecipientPreference)
+					request.Header.Set("Prefer", routing.RecipientPreference)
 				}
 				response := httptest.NewRecorder()
 				if err := core.DeliverWriteAnswerForTest(response, request, core.KeyedAnswerFinalStatusForTest(canonical), canonical.Header(), stored, core.KeyedAnswerRecipientsForTest(canonical)); err != nil {
@@ -134,7 +135,7 @@ func TestWriteRecipientsCanonical204Negotiation(t *testing.T) {
 	for _, firstPrefers := range []bool{false, true} {
 		request := httptest.NewRequest(http.MethodDelete, "/api/v2/follower", nil)
 		if firstPrefers {
-			request.Header.Set("Prefer", core.RecipientPreference)
+			request.Header.Set("Prefer", routing.RecipientPreference)
 		}
 		canonical := core.NewKeyedAnswerForTest(core.KeyedAnswerFieldsForTest{W: httptest.NewRecorder(), Request: request})
 		api.ServerNameWriteRecipientsForTest((&api.ServerForTest{Server: &core.Server{}}), func(w http.ResponseWriter, _ *http.Request) {
@@ -146,7 +147,7 @@ func TestWriteRecipientsCanonical204Negotiation(t *testing.T) {
 		for _, preferred := range []bool{false, true} {
 			request.Header.Del("Prefer")
 			if preferred {
-				request.Header.Set("Prefer", core.RecipientPreference)
+				request.Header.Set("Prefer", routing.RecipientPreference)
 			}
 			response := httptest.NewRecorder()
 			if err := core.DeliverWriteAnswerForTest(response, request, core.KeyedAnswerFinalStatusForTest(canonical), canonical.Header(), core.KeyedAnswerBodyForTest(canonical).Bytes(), core.KeyedAnswerRecipientsForTest(canonical)); err != nil {
@@ -175,7 +176,7 @@ func TestWriteAnswerMergesVaryWithoutLeakingMetadata(t *testing.T) {
 	for _, preferred := range []bool{false, true} {
 		request := httptest.NewRequest(http.MethodPost, "/", nil)
 		if preferred {
-			request.Header.Set("Prefer", core.RecipientPreference)
+			request.Header.Set("Prefer", routing.RecipientPreference)
 		}
 		response := httptest.NewRecorder()
 		response.Header().Add("Vary", "Accept-Encoding")
@@ -224,7 +225,7 @@ func TestKeyedRecipientAnswersKeepRollbackWireShape(t *testing.T) {
 						if row.status == http.StatusNoContent {
 							w.WriteHeader(row.status)
 						} else {
-							core.WriteJSON(w, row.status, row.body)
+							routing.WriteJSON(w, row.status, row.body)
 						}
 					})(w, r)
 				})
@@ -238,7 +239,7 @@ func TestKeyedRecipientAnswersKeepRollbackWireShape(t *testing.T) {
 					request.Header.Set("X-Dispatch-User", "alice")
 					request.Header.Set("Idempotency-Key", "wire-shape")
 					if preferred {
-						request.Header.Set("Prefer", core.RecipientPreference)
+						request.Header.Set("Prefer", routing.RecipientPreference)
 					}
 					response := httptest.NewRecorder()
 					handler.ServeHTTP(response, request)
@@ -294,12 +295,12 @@ func TestWriteRecipientsDeliverAnArrayPastTheKeptLimit(t *testing.T) {
 	for _, preferred := range []bool{false, true} {
 		request := httptest.NewRequest(http.MethodPost, "/array", nil)
 		if preferred {
-			request.Header.Set("Prefer", core.RecipientPreference)
+			request.Header.Set("Prefer", routing.RecipientPreference)
 		}
 		response := httptest.NewRecorder()
 		answer := core.NewKeyedAnswerForTest(core.KeyedAnswerFieldsForTest{W: response, Request: request})
 		api.ServerNameWriteRecipientsForTest((&api.ServerForTest{Server: &core.Server{}}), func(w http.ResponseWriter, _ *http.Request) {
-			core.WriteJSON(w, http.StatusOK, value)
+			routing.WriteJSON(w, http.StatusOK, value)
 		})(answer, request)
 		core.KeyedAnswerDeliverForTest(answer)
 		if !core.KeyedAnswerPassedForTest(answer) || core.KeyedAnswerBodyForTest(answer).Len() != 0 || response.Code != http.StatusOK {

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -108,7 +109,7 @@ func (s *Server) recordIssueAttestation(w http.ResponseWriter, r *http.Request, 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, shownAttestation(r.Context(), written))
+	routing.WriteJSON(w, http.StatusOK, shownAttestation(r.Context(), written))
 }
 
 func shownAttestation(ctx context.Context, attestation workflowstore.Attestation) model.AttestationRecord {
@@ -131,5 +132,5 @@ func (s *Server) listIssueAttestations(w http.ResponseWriter, r *http.Request) {
 	for index, attestation := range attestations {
 		records[index] = shownAttestation(r.Context(), attestation)
 	}
-	core.WriteJSON(w, http.StatusOK, model.IssueAttestations{Issue: key, Attestations: records})
+	routing.WriteJSON(w, http.StatusOK, model.IssueAttestations{Issue: key, Attestations: records})
 }

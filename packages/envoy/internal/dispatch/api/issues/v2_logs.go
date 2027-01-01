@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -93,7 +94,7 @@ func (s *Server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	reader.Resolve()
 	if limited {
 		w.Header().Set("Cache-Control", "private, no-store")
-		core.WriteJSON(w, http.StatusOK, core.ScopedEventPage(events))
+		routing.WriteJSON(w, http.StatusOK, core.ScopedEventPage(events))
 		return
 	}
 	encoded, err := core.EncodeListAnswer(core.ScopedEventPage(events))

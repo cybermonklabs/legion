@@ -14,6 +14,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -139,6 +141,6 @@ func (s *Server) RequireArtifactV2(w http.ResponseWriter, r *http.Request, id st
 	return true
 }
 
-func V2DocumentIDs() *core.IdRoute {
-	return &core.IdRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound}
+func V2DocumentIDs() *routing.IDRoute {
+	return &routing.IDRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound}
 }

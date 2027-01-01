@@ -16,11 +16,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 var (
-	dismissedPosition = core.PositionFieldForAPI{Field: "dismissed_at,thread_id", Type: core.PositionTimeAndID}
+	dismissedPosition = routing.PositionField{Field: "dismissed_at,thread_id", Type: routing.PositionTimeAndID}
 )
 
 type myThreadsV2Query struct {
@@ -91,7 +92,7 @@ func (s *Server) listMyThreadsV2(w http.ResponseWriter, r *http.Request) {
 	if query.State != myRepliesStateDismissed {
 		answer.Total = &response.Total
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func dismissedThreadPosition(name, raw string) (*myRepliesCursor, error) {

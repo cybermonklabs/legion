@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 )
 
@@ -46,7 +47,7 @@ func (s *Server) listAgentPods(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.Deps.PodView == nil {
-		core.WriteJSON(w, http.StatusOK, core.PageOf([]agentPodRow{}, query.PageQuery))
+		routing.WriteJSON(w, http.StatusOK, core.PageOf([]agentPodRow{}, query.PageQuery))
 		return
 	}
 	roster, ok := s.AnsweredRoster(w, r)
@@ -86,7 +87,7 @@ func (s *Server) listAgentPods(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if len(sessions) == 0 {
-		core.WriteJSON(w, http.StatusOK, core.PageOf([]agentPodRow{}, query.PageQuery))
+		routing.WriteJSON(w, http.StatusOK, core.PageOf([]agentPodRow{}, query.PageQuery))
 		return
 	}
 	slices.SortFunc(sessions, func(left, right podview.Session) int { return strings.Compare(left.ID, right.ID) })
@@ -101,7 +102,7 @@ func (s *Server) listAgentPods(w http.ResponseWriter, r *http.Request) {
 	for _, reading := range readings {
 		rows = append(rows, agentPodRowOf(reading))
 	}
-	core.WriteJSON(w, http.StatusOK, core.PageOf(rows, query.PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.PageOf(rows, query.PageQuery))
 }
 
 const podSeriesUnavailable = "the pods' series could not be read from Cloud Monitoring"

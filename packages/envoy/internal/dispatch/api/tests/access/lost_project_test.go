@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -301,9 +302,9 @@ func walkTheRoutesAfterALoss(t *testing.T, version core.ApiVersionForTest, loss 
 	deployments, projects := 0, 0
 	for _, route := range walk.routes {
 		switch route.Scope {
-		case core.ScopeDeploymentForTest:
+		case routing.ScopeDeployment:
 			deployments++
-		case core.ScopeProjectForTest:
+		case routing.ScopeProject:
 			projects++
 		}
 	}
@@ -394,7 +395,7 @@ func holdATokenWithoutAProjectToNone(t *testing.T, walk *gateWalk, token func(jk
 		if held(answer) {
 			t.Errorf("%s %s at %s answers a token that never named a project %s", route.Method, route.Pattern, target.name, answer)
 		}
-		if answer.reached && route.Scope == core.ScopeDeploymentForTest {
+		if answer.reached && route.Scope == routing.ScopeDeployment {
 			deployments++
 		}
 	})

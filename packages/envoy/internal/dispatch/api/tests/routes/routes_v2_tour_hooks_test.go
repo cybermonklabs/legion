@@ -19,9 +19,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -139,7 +139,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 					}
 					response := tour.Serve(sending)
 					contract.HoldRefusalAnswer(t, route, response, apicode.QueryKeyUnknown)
-					refusal := apitest.DecodeBody[core.QueryKeyUnknownBody](t, response)
+					refusal := apitest.DecodeBody[routing.QueryKeyUnknownBody](t, response)
 					if want := testserver.DeclaredQueryKeys(route); response.Code != http.StatusBadRequest || refusal.Code != "QUERY_KEY_UNKNOWN" ||
 						refusal.Key != "zz_undeclared" || !slices.Equal(refusal.Declared, want) {
 						t.Fatalf("answered %d %s, want 400 QUERY_KEY_UNKNOWN naming zz_undeclared and %v", response.Code, response.Body.String(), want)
@@ -168,7 +168,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 			if step.Method == http.MethodGet {
 				continue
 			}
-			if tour.StepRoute(t, step).Body.Kind == requestkit.BodyNoneForTest {
+			if tour.StepRoute(t, step).Body.Kind == routing.BodyNone {
 				continue
 			}
 			t.Run(step.NameMethod(), func(t *testing.T) {
@@ -210,7 +210,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 			for _, missing := range step.Missing {
 				t.Run(step.NameMethod()+" "+missing.Param, func(t *testing.T) {
 					route := tour.StepRoute(t, step)
-					if !slices.Contains(core.PatternWildcards(route.Pattern), missing.Param) {
+					if !slices.Contains(routing.PatternWildcards(route.Pattern), missing.Param) {
 						t.Fatalf("names {%s}, which is no wildcard of %s", missing.Param, route.Pattern)
 					}
 					tour, request := step.SetupMethod(t, tour)
@@ -269,7 +269,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 		}
 		var daemonWrites []string
 		for _, route := range apptest.ReadOnlyTable() {
-			if testserver.Toured(route) && testserver.JudgesItsWriterByBody(route.Caller.Kind) && core.PatternNames(route.Pattern, "key") {
+			if testserver.Toured(route) && testserver.JudgesItsWriterByBody(route.Caller.Kind) && routing.PatternNames(route.Pattern, "key") {
 				daemonWrites = append(daemonWrites, route.Method+" "+route.Pattern)
 			}
 		}
@@ -286,7 +286,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 		steps := testserver.TourSteps()
 		contract := testserver.NewTourContract(t)
 		for _, step := range steps {
-			if tour.StepRoute(t, step).Caller.Kind == core.CallerNoneForTest {
+			if tour.StepRoute(t, step).Caller.Kind == routing.CallerNone {
 				continue
 			}
 			t.Run(step.NameMethod(), func(t *testing.T) {

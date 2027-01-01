@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
@@ -107,7 +108,7 @@ func TestDumpTheV1Answers(t *testing.T) {
 			continue
 		}
 		rows = append(rows, route)
-		if route.Read.Writes == core.ReadWritesStateForTest || route.Pattern == "/api/v1/issues/{key}/results" {
+		if route.Read.Writes == routing.ReadWritesState || route.Pattern == "/api/v1/issues/{key}/results" {
 			writeDBs[route.Pattern] = testdb.DatabaseOn(t, adminURL, cfg.Database, "v1_same")
 		}
 	}
@@ -137,7 +138,7 @@ func TestDumpTheV1Answers(t *testing.T) {
 	for _, route := range rows {
 		row := "GET " + route.Pattern
 		drive, ok := testserver.ReadRowDrives[row]
-		if route.Read.Writes == core.ReadWritesStateForTest {
+		if route.Read.Writes == routing.ReadWritesState {
 			drive, ok = apitest.GetWriteDrives[row]
 		}
 		if !ok {
@@ -550,7 +551,7 @@ func dumpV1Row(t *testing.T, world *testserver.DriveWorld, state v1AnswerState, 
 	deployRepos := map[string]bool{}
 	pairs := world.Pairs()
 	sends := []apitest.DriveSend{pairs[0][0], pairs[0][1], pairs[1][0], pairs[1][1]}
-	if route.Read.Writes == core.ReadWritesStateForTest {
+	if route.Read.Writes == routing.ReadWritesState {
 		sends = []apitest.DriveSend{pairs[0][1]}
 	}
 	count := 0
@@ -652,7 +653,7 @@ func checkV1AnswerStatus(t *testing.T, route core.ApiRouteForTest, drive apitest
 		want = http.StatusOK
 	}
 	var code string
-	passesTheRule := route.Caller.Kind == core.CallerBrowserForTest && strings.HasPrefix(credential.Who, v1HeaderIdentity(""))
+	passesTheRule := route.Caller.Kind == routing.CallerBrowser && strings.HasPrefix(credential.Who, v1HeaderIdentity(""))
 	facts := core.CallerKindFactsOfForTest(route.Caller.Kind)
 	refusesEarly := core.CallerKindFactsRefusesForTest(&facts) != nil || core.CallerKindFactsRefusesUnlistedForTest(&facts)
 	if want == http.StatusForbidden && refusesEarly && (!cut || !passesTheRule) {
