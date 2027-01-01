@@ -117,6 +117,7 @@ func (l *landing) step(ctx context.Context) error {
 		if _, confirmed := confirmedIn(merges, unit); !confirmed && mode != ModeDrain {
 			workflows, profileErr = l.b.membersChangeWorkflows(ctx, l.s.Repo, unit)
 		}
+		now := l.b.now()
 		done, commit, pulls, err := l.landed(ctx, merges, unit, mainAt)
 		if err != nil || done == unitStopped {
 			return err
@@ -157,7 +158,7 @@ func (l *landing) step(ctx context.Context) error {
 		if profileErr != nil {
 			return profileErr
 		}
-		if id, until, waits := directCallMayStillLand(merges, unit, l.b.now()); waits {
+		if id, until, waits := directCallMayStillLand(merges, unit, now); waits {
 			l.b.log().InfoContext(ctx, "dispatch: merge bot: waiting until a merge call with no answer can no longer land",
 				"repo", l.s.Repo, "staging", l.s.ID, "merge", id, "until", until)
 			return nil
@@ -1176,14 +1177,14 @@ func heldInDoubt(merges []MergeAction, except uuid.UUID) map[int]int64 {
 
 func directCallMayStillLand(merges []MergeAction, unit []Member, now time.Time) (int64, time.Time, bool) {
 	for _, a := range merges {
-		if a.Action != MergeFailurePosted || !a.directPending() || a.PostedAt.IsZero() {
+		if !a.directPending() || !a.ConfirmedAt.IsZero() || a.PostedAt.IsZero() {
 			continue
 		}
 		layer := a.Layers[0]
 		if !slices.ContainsFunc(unit, func(m Member) bool { return m.Number == layer.Number && m.Head == layer.Head }) {
 			continue
 		}
-		if until := a.PostedAt.Add(landUnitBudget + mergewindow.GitHubClockSkew); now.Before(until) {
+		if until := a.PostedAt.Add(landUnitBudget + mergewindow.GitHubWorks + mergewindow.GitHubClockSkew); now.Before(until) {
 			return a.ID, until, true
 		}
 	}

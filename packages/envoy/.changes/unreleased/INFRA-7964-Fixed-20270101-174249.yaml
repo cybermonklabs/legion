@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  The merge bot no longer sends a second merge call of a pull request while its first direct merge call, which got no answer, may still land. After such a call the landing waits until the call can no longer land: its unit budget and the clock allowance after the bot posted its success check. If GitHub applied the first call in that time, the landing finds that merge and sends nothing. Otherwise it sends the merge again, as before.
+  The merge bot no longer sends a second merge call of a pull request while its first direct merge call, which got no answer, may still land. After such a call the landing waits until the call can no longer land: the call's budget of 30 seconds, GitHub's 10 seconds to apply a write, and the clock allowance, counted from the bot's success check. The landing reads its clock before it reads the pull request, so it finds a first merge that landed in that time and sends nothing. Otherwise it sends the merge again, as before.
 time: 2027-01-01T17:42:49Z
 custom:
   Issue: INFRA-7964
