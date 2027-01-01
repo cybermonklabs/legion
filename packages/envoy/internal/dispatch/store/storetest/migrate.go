@@ -20,6 +20,16 @@ func MigrateThrough(ctx context.Context, database *store.Store, version int) err
 	return err
 }
 
+// MigrateWithout applies every embedded migration but the one of version, as a database stands where
+// that one comes late.
+func MigrateWithout(ctx context.Context, database *store.Store, version int) error {
+	if err := embedded(version); err != nil {
+		return err
+	}
+	_, err := database.MigrateLoaded(ctx, store.EmbeddedMigrations, func(v int) bool { return v != version })
+	return err
+}
+
 // MigrateVersions applies the embedded migrations of versions and answers those that this call recorded.
 func MigrateVersions(ctx context.Context, database *store.Store, versions []int) ([]int, error) {
 	if err := embedded(versions...); err != nil {

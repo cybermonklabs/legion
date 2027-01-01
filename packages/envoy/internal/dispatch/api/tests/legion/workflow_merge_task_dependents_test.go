@@ -22,6 +22,7 @@ import (
 // protected delivery, and replays of that delivery start nothing more. Exchanging only the two
 // dependencies exchanges which implementer starts at which point.
 func TestAMergeTaskHoldsOnlyTheImplementerThatNamesIt(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, onReport, onDelivery string
 	}{
@@ -29,6 +30,7 @@ func TestAMergeTaskHoldsOnlyTheImplementerThatNamesIt(t *testing.T) {
 		{name: "f needs m and c needs b", onReport: "c", onDelivery: "f"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			const mergePull = apitest.SettlementPull + 1
 			landed := strings.Repeat("d", 40)
 			rig := testserver.NewTaskWorkflowRig(t)

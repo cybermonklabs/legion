@@ -15,13 +15,22 @@ export async function expectClearPresses(controls: Locator, where: string): Prom
 export interface PressRead {
   readonly face: { readonly height: number; readonly width: number };
   readonly faults: readonly string[];
+  readonly free: { readonly height: number; readonly width: number };
   readonly name: string;
   readonly press: { readonly height: number; readonly width: number };
-  readonly under: number;
 }
 
-export function readPresses(controls: Locator, knownCover?: string): Promise<PressRead[]> {
-  return controls.evaluateAll((all, knownCover) => {
+export const TOUCH_PRESS = { height: 44, width: 44 } as const;
+
+export function readPresses(
+  controls: Locator,
+  asked: {
+    readonly cover?: string | undefined;
+    readonly least?: { readonly height: number; readonly width: number };
+  } = {}
+): Promise<PressRead[]> {
+  const reading = { cover: asked.cover, least: asked.least ?? TOUCH_PRESS };
+  return controls.evaluateAll((all, { cover, least }) => {
     interface Area {
       readonly bottom: number;
       readonly left: number;
@@ -74,7 +83,7 @@ export function readPresses(controls: Locator, knownCover?: string): Promise<Pre
     const sizeOf = ({ bottom, left, right, top }: Area) =>
       `${(right - left).toFixed(1)}x${(bottom - top).toFixed(1)} px`;
     const known = (element: Element | null) =>
-      knownCover !== undefined && (element?.closest(knownCover) ?? null) !== null;
+      cover !== undefined && (element?.closest(cover) ?? null) !== null;
     const paints = (element: Element) =>
       !/^rgba\(|\//.test(getComputedStyle(element).backgroundColor);
     const seenAt = (where: Area, control: Element, other: Element): boolean => {
@@ -90,6 +99,33 @@ export function readPresses(controls: Locator, knownCover?: string): Promise<Pre
       element.getClientRects().length > 0 &&
       getComputedStyle(element).visibility === "visible" &&
       element.closest('[hidden="until-found"]') === null;
+    const fits = ({ height, width }: PressRead["free"]) =>
+      Math.min(1, height / least.height, width / least.width);
+    const freeOf = (control: Element, area: Area) => {
+      const [left, top] = [Math.floor(area.left) - 1, Math.floor(area.top) - 1];
+      const across = Math.ceil(area.right) + 1 - left;
+      const above = Array.from({ length: across }, () => 0);
+      let free = { height: 0, width: 0 };
+      for (let y = top; y <= area.bottom; y += 1) {
+        for (let x = 0; x < across; x += 1) {
+          const hit = document.elementFromPoint(left + x, y);
+          above[x] = hit !== null && control.contains(hit) ? (above[x] ?? 0) + 1 : 0;
+        }
+        for (let from = 0; from < across; from += 1) {
+          let height = Number.POSITIVE_INFINITY;
+          for (let to = from; to < across && height > 0; to += 1) {
+            height = Math.min(height, above[to] ?? 0);
+            const width = to - from + 1;
+            const here = { height, width };
+            const better = fits(here) - fits(free);
+            if (better > 0 || (better === 0 && height * width > free.height * free.width)) {
+              free = here;
+            }
+          }
+        }
+      }
+      return free;
+    };
     const nameOf = (element: Element) =>
       (element.getAttribute("aria-label") ?? element.textContent ?? "").trim().slice(0, 40);
 
@@ -100,18 +136,15 @@ export function readPresses(controls: Locator, knownCover?: string): Promise<Pre
       control.style.scrollMarginInline = "";
       const area = pressOf(control);
       const faults = new Set<string>();
-      let under = 0;
       const [across, down] = [control.clientLeft + 1, control.clientTop + 1];
       for (const x of [area.left + across, (area.left + area.right) / 2, area.right - across]) {
         for (const y of [area.top + down, (area.top + area.bottom) / 2, area.bottom - down]) {
           const hit = document.elementFromPoint(x, y);
           if (hit !== null && control.contains(hit)) continue;
-          if (known(hit)) under += 1;
-          else {
-            const at = `${Math.round(x - area.left)}, ${Math.round(y - area.top)}`;
-            const on = hit === null ? "nothing" : `"${nameOf(hit) || hit.tagName}"`;
-            faults.add(`a press at ${at} of ${sizeOf(area)} lands on ${on}`);
-          }
+          if (known(hit)) continue;
+          const at = `${Math.round(x - area.left)}, ${Math.round(y - area.top)}`;
+          const on = hit === null ? "nothing" : `"${nameOf(hit) || hit.tagName}"`;
+          faults.add(`a press at ${at} of ${sizeOf(area)} lands on ${on}`);
         }
       }
       for (const other of document.querySelectorAll(
@@ -144,13 +177,13 @@ export function readPresses(controls: Locator, knownCover?: string): Promise<Pre
       return {
         face: { height: Math.round(face.height), width: Math.round(face.width) },
         faults: [...faults],
+        free: freeOf(control, area),
         name: nameOf(control),
         press: {
           height: Math.round(area.bottom - area.top),
           width: Math.round(area.right - area.left),
         },
-        under,
       };
     });
-  }, knownCover);
+  }, reading);
 }
