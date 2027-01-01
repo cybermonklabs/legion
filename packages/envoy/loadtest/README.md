@@ -963,6 +963,7 @@ It is started by the runner of tests outside the pod: `FROM` names the stored du
 Without a load nothing measures the times of the routes, so part 2 does not pass.
 `OLDER_DAYS` moves the questions, their answers and what people wrote so many days back before the run, as if the dump were older, and their nodes and events with them.
 With `OLDER_DAYS=now` it moves them as many whole days forward as leaves no row in the future.
+With `PLAIN_LOGIN=1` the program, the servers and the load use a login that owns the database and is no superuser, as on Cloud SQL.
 `GIVE_UP=1` gives the first half up before the run, as somebody does whose first copy was lost: then the second half measures both builds.
 `KILL_AT` holds texts of the program's own log, with a semicolon between them: at the first line that holds the text the program is killed, and then it starts again.
 `JUDGE_AGAIN`, such as `1=original 2=fill`, judges the hours of two builds once more after the run, each by the half in which it ran.

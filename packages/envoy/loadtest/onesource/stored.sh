@@ -90,9 +90,41 @@ if [ -n "${MIX:-}" ]; then
   cp "$root/packages/envoy/loadtest/testdata/mix/$MIX" "$W/mix.json"
   "$B/loadgen" seeded-copy -pg-file "$W/first" -out "$W/copy" -credentials "$W/credentials"
 fi
+if [ -n "${PLAIN_LOGIN:-}" ]; then
+  step "a login without special rights"
+  secret >"$W/plain-password"
+  PLAIN=$W/plain-password sql first <<'END'
+\set word `cat "$PLAIN"`
+select format('create role plain login createdb createrole password %L in role pg_monitor', :'word') \gexec
+select format('alter database %I owner to plain', current_database()) \gexec
+with own as materialized (select oid from pg_namespace where nspname !~ '^(pg_|information_schema$)'),
+  held as materialized (select classid, objid from pg_depend where deptype = 'e')
+select format('alter %s %s owner to plain', what, which) from (
+  select 1 as n, 'schema' as what, quote_ident(nspname) as which from pg_namespace join own using (oid) where not exists (select from held where classid = 'pg_namespace'::regclass and objid = oid)
+  union all select 2, case relkind when 'v' then 'view' when 'm' then 'materialized view' when 'S' then 'sequence' else 'table' end, c.oid::regclass::text from pg_class c
+    where relnamespace in (select oid from own) and relkind in ('r', 'p', 'v', 'm', 'S') and not exists (select from held where classid = 'pg_class'::regclass and objid = c.oid)
+      and not (relkind = 'S' and exists (select from pg_depend where classid = 'pg_class'::regclass and objid = c.oid and deptype in ('a', 'i')))
+  union all select 3, 'routine', p.oid::regprocedure::text from pg_proc p where pronamespace in (select oid from own) and not exists (select from held where classid = 'pg_proc'::regclass and objid = p.oid)
+  union all select 4, 'type', format_type(t.oid, null) from pg_type t where typnamespace in (select oid from own) and (typtype in ('d', 'e', 'r') or typtype = 'c' and exists (select from pg_class c where c.oid = typrelid and c.relkind = 'c'))
+    and not exists (select from held where classid = 'pg_type'::regclass and objid = t.oid)
+) each order by n, which \gexec
+END
+  for clone in first second; do
+    python3 -I - "$W" "$clone" <<'END'
+import sys
+from urllib.parse import quote, urlsplit, urlunsplit
+
+where = f"{sys.argv[1]}/{sys.argv[2]}"
+at = urlsplit(open(where).read().strip())
+word = open(f"{sys.argv[1]}/plain-password").read().strip()
+with open(where, "w") as out:
+    print(urlunsplit(at._replace(netloc=f"plain:{quote(word, safe='')}@{at.netloc.rpartition('@')[2]}")), file=out)
+END
+  done
+fi
 sql first -c "vacuum (analyze)"
 if [ "$PROGRAM" = one-source-lists ]; then
-  sql server -c "create database second_half template first_half"
+  sql server -c "create database second_half template first_half ${PLAIN_LOGIN:+owner plain}"
   settings=$(sql server -At -c "select format('alter database second_half set %I = %L;', split_part(s, '=', 1), substr(s, strpos(s, '=') + 1)) from pg_db_role_setting r, unnest(r.setconfig) s, pg_database d where r.setrole = 0 and d.oid = r.setdatabase and d.datname = 'first_half'")
   sql server -c "$settings"
 fi
