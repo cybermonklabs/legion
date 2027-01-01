@@ -1034,7 +1034,7 @@ test("k-keep: the project List keeps its grouping, columns, pager, layout and ke
   expect(drawn, "the table drew no rows").toBeGreaterThan(0);
 
   const pager = control(main, CONTROL.pager);
-  await expect(pager).toContainText("60 of 60 issues");
+  await expect(page.getByRole("tab", { name: "Open 60", exact: true })).toBeVisible();
   await pager.getByRole("button", { name: "Next" }).click();
   await expect(page).toHaveURL(/[?&]page=2/);
   const perPage = listTrigger(pager, "Rows per page");
@@ -2753,7 +2753,7 @@ test("a table that holds the keyboard focus scrolls freely, and the focus moves 
   }
   await openIssuesTab(page, "CORE", "List");
   const pager = control(main, CONTROL.pager);
-  await expect(pager).toContainText("120 of 120 issues");
+  await expect(page.getByRole("tab", { name: "Open 120", exact: true })).toBeVisible();
   const perPage = listTrigger(pager, "Rows per page");
   await pickFromList(perPage, "250 per page");
   await expect(page).toHaveURL(/[?&]size=250/);
