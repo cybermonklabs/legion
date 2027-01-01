@@ -623,4 +623,64 @@ func TestOnlyAnApproverRestatesASettledRequirementAsItsSettler(t *testing.T) {
 	if err != nil || held.State != StateSettled || held.StatedBy.ID != "bob" {
 		t.Fatalf("the requirement is %s, stated by %q (%v), want settled by bob", held.State, held.StatedBy.ID, err)
 	}
+	storetest.LeaveWritersToEvents(t, r.database, AttributeState)
+	held, _, err = ReadConversationNode(r.ctx, r.database.Pool, KindRequirement, id)
+	if err != nil || held.State != StateSettled || held.StatedBy.ID != "bob" {
+		t.Fatalf("with its writers in their events alone the requirement is %s, stated by %q (%v), want settled by bob", held.State, held.StatedBy.ID, err)
+	}
+	if tag, err := r.database.Pool.Exec(r.ctx, `delete from graph_tuples where from_id = $1 and kind = $2`, id, AttributeState); err != nil || tag.RowsAffected() == 0 {
+		t.Fatalf("take the requirement's state rows away: %d rows, %v", tag.RowsAffected(), err)
+	}
+	held, _, err = ReadConversationNode(r.ctx, r.database.Pool, KindRequirement, id)
+	if err != nil || held.StatedBy.ID != "" || held.WasSettled {
+		t.Fatalf("without its state rows the requirement is stated by %q, settled once %t (%v), want no writer and never settled: only a document's block may lack its first state",
+			held.StatedBy.ID, held.WasSettled, err)
+	}
+}
+
+func TestAReadAsksForTheWriterOnlyOfATupleThatItsReaderSees(t *testing.T) {
+	t.Parallel()
+	r := newConversationRules(t)
+	id := r.requirement(r.comment(), StateSettled, model.BrowserActor("alice"))
+	storetest.LeaveWritersToEvents(t, r.database, AttributeState, TupleOfIssue)
+	storetest.HideRowsWithoutWriters(t, r.database)
+	carol := store.WithViewer(r.ctx, store.Viewer{Person: "carol", Sees: []string{conversationRulesProject}})
+	request := storetest.Request(t, r.database).Pool
+	for name, read := range map[string]func(ctx context.Context, q store.Queryer) (int, error){
+		"CurrentOut": func(ctx context.Context, q store.Queryer) (int, error) {
+			tuples, err := CurrentOut(ctx, q, KindRequirement, id, []string{TupleOfIssue})
+			return len(tuples), err
+		},
+		"CurrentIn": func(ctx context.Context, q store.Queryer) (int, error) {
+			tuples, err := CurrentIn(ctx, q, KindIssue, r.issue(1), []string{TupleOfIssue})
+			return len(tuples), err
+		},
+		"History": func(ctx context.Context, q store.Queryer) (int, error) {
+			tuples, err := History(ctx, q, KindRequirement, id, AttributeState)
+			return len(tuples), err
+		},
+		"NewestWritersSQL": func(ctx context.Context, q store.Queryer) (int, error) {
+			rows, err := q.Query(ctx, NewestWritersSQL, KindRequirement, id, []string{AttributeState})
+			if err != nil {
+				return 0, err
+			}
+			defer rows.Close()
+			found := 0
+			for rows.Next() {
+				found++
+			}
+			return found, rows.Err()
+		},
+		"ReadConversationNode": func(ctx context.Context, q store.Queryer) (int, error) {
+			held, _, err := ReadConversationNode(ctx, q, KindRequirement, id)
+			return len(held.StatedBy.ID), err
+		},
+	} {
+		if _, err := read(r.ctx, r.database.Pool); err == nil || !strings.Contains(err.Error(), storetest.HiddenWriterAsked) {
+			t.Errorf("%s for the server, which sees the tuple: %v, want it to ask for the writer", name, err)
+		}
+		if found, err := read(carol, request); err != nil || found != 0 {
+			t.Errorf("%s for a reader who does not see the tuple answers %d (%v), want nothing and no question for its writer", name, found, err)
+		}
+	}
 }
