@@ -10,8 +10,8 @@ body: |-
   `<subject>` that the agent subscribed to by its own name in either process stays.
   It also stays where the agent's subscription to it still runs when the person removes `<subject>.>`,
   and a `task` subagent's subscription that fails after that leaves no topic behind.
-  A topic that the session follows in both spellings of its issue stays at the listener until both are
-  ended. Before, an unsubscribe of one spelling ended both there.
+  A topic that the session follows in both spellings of its issue ends in both when the agent
+  unsubscribes from one. Before, the session went on following the other, which the listener had ended.
 time: 2026-12-31T20:00:00Z
 custom:
   Issue: INFRA-8612

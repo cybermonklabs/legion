@@ -596,8 +596,8 @@ envoy_bun_test(
         script = None,
     )
     for name, pattern in [
-        ("bun_test_nats_credential", "\"a session's connection to a hub behind the auth service.*(a revoked live token|a session switch|NATS_AUTH=broker)\""),
-        ("bun_test_nats_credential_expiry", "\"a session's connection to a hub behind the auth service.*reconnects after the token expires\""),
+        ("bun_test_nats_credential", "\"a session's connection to a hub behind the auth service.*(a token revoked|a session switch|NATS_AUTH=broker)\""),
+        ("bun_test_nats_credential_expiry", "\"a session's connection to a hub behind the auth service.*reconnects after two refusals\""),
     ]
 ]
 

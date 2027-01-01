@@ -488,7 +488,7 @@ describe.skipIf(!envoyStackEnabled)(
     const RECONNECT_ROW_MS = 180_000;
 
     test(
-      "reconnects after the token expires, logging renewal failures and their recovery with no warning",
+      "reconnects after two refusals once a token is live again",
       async () => {
         const started = Date.now();
         const rowDeadline = started + RECONNECT_ROW_MS - ROW_ROOM_MS;
@@ -571,6 +571,12 @@ describe.skipIf(!envoyStackEnabled)(
           if (!(await until(() => hub.refusals() >= 2, refusedBy)))
             throw failed(`natsd had not refused 2 connections by ${into(refusedBy)}`);
           expect(opened.isClosed()).toBe(false);
+          const tradedWhileDown = () =>
+            logged.some((line) => line.includes("could not be renewed"));
+          if (!(await until(tradedWhileDown, rowDeadline - reconnectMs)))
+            throw failed(
+              `the keeper had not logged a failed broker trade by ${into(rowDeadline - reconnectMs)}`
+            );
 
           note("the broker is back");
           const back = Date.now();
@@ -618,7 +624,7 @@ describe.skipIf(!envoyStackEnabled)(
     const REVOKED_ROW_MS = 120_000;
 
     test(
-      "a revoked live token is refused at the server, dropped at the second refusal, and the connection comes back with no warning",
+      "a token revoked before it lapses is dropped at the second refusal, and the connection comes back",
       async () => {
         const started = Date.now();
         const rowDeadline = started + REVOKED_ROW_MS - ROW_ROOM_MS;
