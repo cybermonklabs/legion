@@ -36,6 +36,7 @@ const (
 var (
 	errRecipientPathUnread     = errors.New("the listener cannot read now which path serves the session")
 	errRecipientPresenceUnread = errors.New("the listener cannot read now whether the session runs")
+	errRecipientAbsenceUnknown = errors.New("nobody can say now whether the session runs, since the service that hears it was away")
 )
 
 type nativeRecipient struct {
@@ -108,13 +109,28 @@ func (n *nativeRecipients) look(ctx context.Context, sessionID string, entry ses
 func (n *nativeRecipients) present(ctx context.Context, sessionID string, found nativeRecipient) nativeRecipient {
 	ctx, cancel := clock.WithShownTimeout(n.clock, ctx, sendRequestBound(sendSessionReadTimeout))
 	defer cancel()
-	held, err := n.readPresence(ctx, sessionID, found.last)
+	const line = "listener could not read whether the recipient of a message runs on the new path"
+	reader, err := n.reader(ctx, sessionID, found.last)
+	if err == nil && reader == "" {
+		return found
+	}
+	var held heardPresence
+	if err == nil {
+		held, err = n.readPresence(ctx, reader)
+	}
 	if err != nil {
-		n.unread("listener could not read whether the recipient of a message runs on the new path", sessionID, err)
+		n.unread(line, sessionID, err)
 		found.err = errRecipientPresenceUnread
 		return found
 	}
-	found.runs = held.StateAt(n.clock.Now()) == session.Live
+	now := n.clock.Now()
+	found.runs = held.StateAt(now) == session.Live
+	if !found.runs && !held.service.AbsenceKnown(now) {
+		if held.serviceErr != nil {
+			n.unread(line, sessionID, held.serviceErr)
+		}
+		found.err = errRecipientAbsenceUnknown
+	}
 	for _, process := range held.Entries {
 		at := max(found.known.LastSeen, process.StoredAt.UnixMilli())
 		if record := process.Record; record != nil {
@@ -171,17 +187,21 @@ func (e loggedEntry) registration(sessionID string, now time.Time) (session.Sess
 	}, nil
 }
 
-func (n *nativeRecipients) readPresence(ctx context.Context, sessionID string, last *loggedEntry) (presence.SessionPresence, error) {
-	reader, err := n.reader(ctx, sessionID, last)
-	if err != nil || reader == "" {
-		return presence.SessionPresence{}, err
-	}
+type heardPresence struct {
+	presence.SessionPresence
+	service    presence.ServiceRecord
+	serviceErr error
+}
+
+func (n *nativeRecipients) readPresence(ctx context.Context, sessionID string) (heardPresence, error) {
 	js, err := jetstream.New(n.client.Connection())
 	if err != nil {
-		return presence.SessionPresence{}, err
+		return heardPresence{}, err
 	}
-	held, _, err := bus.BoundedOnConnection(ctx, n.client, func() (presence.SessionPresence, error) {
-		return presence.ReadSession(ctx, js, reader)
+	held, _, err := bus.BoundedOnConnection(ctx, n.client, func() (held heardPresence, err error) {
+		held.service, held.serviceErr = presence.ReadServiceRecord(ctx, js, native.ReadServiceKey)
+		held.SessionPresence, err = presence.ReadSession(ctx, js, sessionID)
+		return held, err
 	})
 	return held, err
 }

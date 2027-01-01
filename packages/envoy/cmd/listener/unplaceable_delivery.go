@@ -190,7 +190,7 @@ func decidedOnNewPath(cfg listenerDeliveryHandlerConfig, message deliveryMessage
 	switch {
 	case recipient.path == onOldPath:
 		return false
-	case recipient.err != nil && sendBackBeforeLast(cfg, message, item, sessionID):
+	case recipient.err != nil && !errors.Is(recipient.err, errRecipientAbsenceUnknown) && sendBackBeforeLast(cfg, message, item, sessionID):
 		return true
 	case recipient.path == pathNotKnown:
 		return false

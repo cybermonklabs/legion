@@ -5,9 +5,12 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -52,6 +55,13 @@ func (p *privateRig) putRawListEntry(t *testing.T, sessionID string, header nats
 	}
 }
 
+func (p *privateRig) putReadServiceRecord(t *testing.T, record []byte) {
+	t.Helper()
+	if _, err := p.harness.client.JS().Publish("$KV."+native.PresenceBucket+"."+native.ReadServiceKey, record, natsgo.Context(testwait.Context(t))); err != nil {
+		t.Fatalf("store the read service's record: %v", err)
+	}
+}
+
 func TestADirectMessageReachesASessionOnTheNewPath(t *testing.T) {
 	t.Parallel()
 	const (
@@ -83,11 +93,18 @@ func TestADirectMessageReachesASessionOnTheNewPath(t *testing.T) {
 			t.Fatalf("write the presence of %s: %v", sessionID, err)
 		}
 	}
+	rig.putReadServiceRecord(t, []byte("{"))
 	rig.rebuildRoutes()
 	shared := rig.harness.config
 	shared.recipients, shared.handoff = rig.deps.delivery.recipients, rig.deps.handoff
 	handle := durableTestHandler(t, shared)
 
+	requireConnectedOnly := func(when, target string, want int) {
+		t.Helper()
+		if only := sendThroughRoutes(t, rig.mux, target, map[string]any{"connected_only": true}); only.status != want {
+			t.Errorf("a message to %s that asks for a running agent only is answered %d %s %s, want %d", target, only.status, only.raw, when, want)
+		}
+	}
 	for _, to := range []struct {
 		session, state string
 		recipientState session.State
@@ -95,10 +112,10 @@ func TestADirectMessageReachesASessionOnTheNewPath(t *testing.T) {
 		stored, handed uint64
 		connectedOnly  int
 	}{
-		{began, sessionStateStopped, session.Gone, http.StatusOK, 1, 0, http.StatusConflict},
+		{began, sessionStateStopped, session.Gone, http.StatusOK, 1, 0, http.StatusServiceUnavailable},
 		{running, sessionStateConnected, session.Live, http.StatusOK, 1, 0, http.StatusOK},
 		{replaced, sessionStateConnected, session.Live, http.StatusOK, 1, 0, http.StatusOK},
-		{agent, sessionStateStopped, session.Gone, http.StatusOK, 1, 0, http.StatusConflict},
+		{agent, sessionStateStopped, session.Gone, http.StatusOK, 1, 0, http.StatusServiceUnavailable},
 		{returned, "", session.Gone, http.StatusOK, 0, 1, http.StatusConflict},
 		{unreadable, "", "", http.StatusServiceUnavailable, 0, 0, http.StatusServiceUnavailable},
 		{unreadableAgent, sessionStateStopped, session.Gone, http.StatusOK, 1, 0, http.StatusServiceUnavailable},
@@ -139,10 +156,20 @@ func TestADirectMessageReachesASessionOnTheNewPath(t *testing.T) {
 				holds("once the listener has handled the stored message")
 			}
 		}
-		if only := sendThroughRoutes(t, rig.mux, to.session, map[string]any{"connected_only": true}); only.status != to.connectedOnly {
-			t.Errorf("a message to %s that asks for a running agent only is answered %d %s, want %d", to.session, only.status, only.raw, to.connectedOnly)
-		}
+		requireConnectedOnly("while the read service's record cannot be read", to.session, to.connectedOnly)
 	}
+
+	now := time.Now()
+	serves, err := native.EncodeReadServiceRecord(native.ReadServiceRecord{Since: now.Add(-time.Hour), Previous: now.Add(-time.Second)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig.putReadServiceRecord(t, serves)
+	for _, sessionID := range []string{began, agent} {
+		requireConnectedOnly("while the read service runs", sessionID, http.StatusConflict)
+	}
+	rig.deps.delivery.recipients.clock = clocktest.WithNow(clock.Real(), func() time.Time { return time.Now().Add(session.LiveWindow + time.Minute) })
+	requireConnectedOnly("once its presence and the read service's record are old", running, http.StatusServiceUnavailable)
 
 	rig.putListEntry(t, hidden, "PRIV", nil)
 	outsider, insider := rig.namedToken(privIntruder, "INFRA"), rig.personToken(privIntruder, "INFRA", "PRIV")
