@@ -22,6 +22,7 @@ func declaration() clikit.Declaration {
 		Arguments: []clikit.Argument{{Name: "ITEM", Binding: "item", Required: true, Description: "The item."}},
 		ExitCodes: []clikit.Exit{{Code: 75, Meaning: "The write may have landed."}},
 		Marks:     clikit.Marks{Writes: true, Idempotent: true},
+		Operation: "sendItem",
 	}
 }
 
