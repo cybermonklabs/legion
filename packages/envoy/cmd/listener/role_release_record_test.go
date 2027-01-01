@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const (
@@ -590,5 +591,47 @@ func TestAStartedListenerRecordsTheRoleThatASessionGivesBack(t *testing.T) {
 	records, err := connectPublisher(t, uri).TakeoverRecords(testwait.Context(t), freedRole)
 	if err != nil || len(records) != 1 || records[0].Record.Previous != freedHolder {
 		t.Fatalf("the stream holds the takeover records %+v (%v), want one of %s", records, err, freedHolder)
+	}
+}
+
+func TestProbeTheRoleOfAHolderThatMovedToTheNativePath(t *testing.T) {
+	t.Parallel()
+	ways := slices.Concat(handBackWays, []handBackWay{{name: "the reaper frees the role"}, {name: "another session claims the role"}})
+	for _, way := range ways {
+		t.Run(way.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCrashRig(t)
+			moves := followMoves(t, &sessionConsumerRig{harness: rig.harness, deps: rig.deps})
+			moves.look(t)
+			holder := rig.freedHolds(answerDone)
+			read := rig.sendTo(freedHolder, freedRole, 1, "on the old path")
+			for _, frame := range crashAwaitEvents(t, holder, read, nil, "the holder, which reads it") {
+				awaitAcked(t, rig.consumers, freedHolder, frame.seq)
+			}
+			moves.put(t, freedHolder, moveEnded(native.SideNative, false))
+			moves.delivery.paths.Ask(rig.ctx, freedHolder, nil)
+			moves.delivery.pathMoved(freedHolder)
+			stopped, _ := relayHandOverLines(relayCancelPathElsewhere)
+			waitFor(t, "the holder's relay to stop", func() bool {
+				return len(linesIn(rig.harness.logs.String(), stopped, map[string]any{"session_id": freedHolder})) > 0
+			})
+			later := rig.sendTo(freedHolder, freedRole, 1, "on the native path")
+			rig.requireHeldBy(freedHolder, "after the move")
+			switch {
+			case way.giveBack != nil:
+				requireStatus(t, way.giveBack(rig), way.done, way.name)
+				rig.requireHeldBy("", "after "+way.name)
+			case way.name == "the reaper frees the role":
+				ageRoleClaim(t, rig.deps, freedRole, 2*session.LiveWindow)
+				sweep, err := rig.harness.registry.ReapRoleClaims(rig.ctx, func(string) bool { return false }, rig.harness.sessions.TTL(), session.LiveWindow)
+				if err != nil || sweep != (store.RoleClaimSweep{Reaped: 1}) {
+					t.Fatalf("the reaper's pass answered %+v (%v)", sweep, err)
+				}
+				rig.requireHeldBy("", "after "+way.name)
+			}
+			t.Logf("PROBE %s: %d records before the next claim", way.name, len(rig.records(freedRole, freedHolder)))
+			rig.nextHolderGets(way.name, later...)
+			t.Logf("PROBE %s: the next holder got the message that the native path had brought, and not the one read before", way.name)
+		})
 	}
 }
