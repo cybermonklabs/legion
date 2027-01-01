@@ -205,6 +205,11 @@ The four share one module, which pins their dependency versions, and one image; 
   Before all that a receipt ends the losses that it names, each in the record that holds it and by a write that needs no list: so a full record gets room, whatever else is wrong with the session.
   A loss that shows while a session's list or its place is put right goes into the record also where 32 stand there, since nothing goes on before it is told: it joins an open one of the same mailbox, or it stands as one more.
   Every other gap waits for room.
+  The write that sets a session's place for a move notes the move's number in the record as `move_lost`, only where the move's record names a loss on the old path (`lost`) and the move brings no gap of its own, which would cover all that was lost before it.
+  Before its copies, a page of mail judges these losses by the rights of its reader, and the write that notes the gap takes `move_lost` out.
+  The gap has the earliest time of what the reader may know of; where that is nothing, or the move's record names another move by then, `move_lost` goes out without one.
+  Where the move's record is gone, nobody can tell any more what was lost, so the gap goes to every reader and begins 72 hours before the page, or earlier.
+  Where that record cannot be read or does not say how the move ended, or one of its losses cannot be judged now, `move_lost` stays for a later page, and until then the mailbox of a replaced session counts as unfinished.
   A copy that its reader's rights hide is passed, and the record keeps its number: whoever reads the mailbox of a replaced session next hears once that mail may be missing, without a look at that copy, and until then that mailbox counts as unfinished.
   A copy that a page has told as missing is still asked for until its 72 hours are over, whatever receipt comes, since a server that was down can bring it: until then the mailbox of a replaced session counts as unfinished, and the session's own mail does not wait for it.
   Whoever goes by the list of a replaced session reads that session's record before the copy of its list, since its sign-in writes the record first and the list last: so a write that rests on an older list fails at the record.
@@ -3048,7 +3053,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The unchanged path itself needs the session's entry and its known-session record, so a hub that is silent on either refuses the heartbeat on both paths, and the listener reads neither in `listenerDeps.hubAnswers`.
   Where only the repair of a change that came during the registration fails, the heartbeat can still be answered `200`, and the listener does not keep that registration (`listenerDeps.keepRegistration`).
   So a filter that a late update makes wrong unseen stays wrong for at most 15 minutes and the wait for the next heartbeat (90 seconds) while the hub answers in that time.
-  Events published meanwhile on a topic that the filter lacks do not come back to the session, and nothing tells the session.
+  Events published meanwhile on a topic that the filter lacks do not come back to the session.
   A late update can also bring back a topic that the session has left, and then the session's client is sent the events on it until the filter is set right, and answers them `done` without showing them.
   The bound costs each live session one full registration in 10 to 15 minutes: about eleven requests to the hub beyond an unchanged heartbeat's, which are nine reads (two of the stream, three of the consumer and four of the stores) and a write each of its interest row and its known-session record, both past their refresh ages by then (`store.InterestRefreshAge`, `session.KnownSessionRefreshAge`).
 
@@ -4222,7 +4227,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   While there is no connection the goodbye could not go either, so an end whose roles are not done waits for each new connection, up to that bound.
 
 - A restore of the role service can bring back an older lease of a role that a program has let go: the session then holds the role again, and the program may hear nothing of it.
-  So `nativeclient` reads each role that it has held and given up once every 5 minutes for as long as the program runs, and gives it up again where the session holds it (`isUnseen` in `lease_due.go`).
+  So `nativeclient` looks at each role that it has asked for and does not hold, also one that it never won, for as long as the program runs, and gives it up where the session holds it (`isUnseen` in `lease_due.go`).
+  A look goes with the first heartbeat that comes 5 minutes or more after the last one, so every 6 minutes on a standing connection.
   That one slow look covers every way in which such a lease comes back, with no rule for each of them.
 
 - In `nativeclient` a wish of the host for a role ends with a definite answer to its own claim or to the look before a claim by force, and never with the word `lost` alone.
@@ -4255,9 +4261,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Each number carries its mailbox, so a change of the mailbox changes no record, and what was known holds again when that mailbox comes back.
   What a page or a live copy that was dropped has said counts too, since nobody else says it: such a message holds the place until a page has gone over its number whose read went out after that word, and until then one read from the start is owed.
   That also holds for a number at or below the answered place, since the service can have been set back without the part's knowing.
-  A mailbox that was set back can keep its id for a while, and then one of its numbers can belong to another message: the one that has lost it holds no place by it and gives none.
+  A mailbox that was set back can keep its id for a while, and then one of its numbers can belong to another message: the one that has lost it holds no place by it and gives none, once the host no longer has it.
   A page takes a number only from a message whose word is older than the page's read, since a word that came while the read was out can be the newer one; it stays, and one more read goes.
-  A live copy of another message under a known number settles nothing, since after a set-back the log places do not say which of the two has the number now: until a page has gone over it, no receipt passes the number and no refusal goes under it.
+  A live copy of another message under a known number settles nothing, since after a set-back the log places do not say which of the two has the number now: until a page has gone over it, no receipt passes the number while the host still has one of the two, and no refusal goes under it.
   A refusal goes only under a number that a page, or a live copy in line, has shown for its message.
   Whether the host takes the mode of a message is asked when the message comes and again each time it goes to the host, since the modes can change while it waits.
   The library refuses by the mode only what came live.
@@ -4272,11 +4278,18 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   All sessions share the numbers of a mailbox's stream, so a hole in them says nothing of a copy that can still come to light below the place.
   Of the messages that it has forgotten the part keeps the last 256 numbers and falls back to the greatest one below such a copy; after a restore that goes back further, the place is unknown until the next copy is finished, as at a first page.
 
+- A reading that a session of `nativeclient` begins anew on the same connection drops what waits in the row, and the service can have lost such a message meanwhile.
+  So what the host has put off, and what a dropped page has brought, stays in memory until the new reading is through, and comes from there if no page shows it.
+  A message of a dropped page does not, where the new reading passes its number without it: another program has confirmed it, or the session may not see it any more.
+  A new connection, new rights and a sign-in that is owed keep nothing, since what the session may see can have changed.
+  Another mailbox identity keeps nothing either, since the service tells of a gap for what such a mailbox lacks.
+
 - Two copies of the service can differ for minutes, as in a rollout: one answers a call with another mailbox, and the page of the next read names the first one again.
   So a call that was sent elsewhere goes to the same mailbox again only with growing pauses.
   They are counted for each kind of call and each mailbox, and only an answer that says how such a call went ends them.
   The page of a read that names no mailbox does not, since it can come from the other copy.
-  A page of another mailbox than its read named, and another mailbox for a read that named none, count as answers that cannot be read, and a page that ends below the number that its read asked for counts like one that says `more`.
+  A page of another mailbox than its read named, and another mailbox for a read that named none, count as answers that cannot be read, and a page that ends below the number that its read asked for owes one more read, as one that says `more` does.
+  Behind such a page a live copy in line still goes on to the host, and behind one that says `more` it waits for the next page.
   A page that answers a read after a number gives the host none of its copies at or below that number, and its gaps are taken as always.
   The loop writes each such copy into the log.
   A receipt that is answered for another mailbox than its own confirms nothing.
@@ -4284,7 +4297,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A right service sends none of them, and one that is wrong must not be asked as fast as it answers.
 
 - A refusal keeps no number of its own: it goes under the lowest one that the present reading has named for its message, and never under one at which something tells of another message.
-  Once a page has gone over that number without showing the message, or another message has it, the refusal holds the place no longer, and it goes only if the message comes under another number.
+  Once a page has gone over that number without showing the message there, the refusal holds the place no longer, and it goes only if the message comes under another number.
+  A live copy that shows another message under the number does not settle that, and asks for the page.
 
 - Each call of a session of `nativeclient` about its topics changes one list that the service keeps for the session (`follows.go`, `follows_recovery.go`, `follows_removal.go`).
   The repeats of one list call are one call: the first answer that settles anything ends it, whichever of them it answers, and settles only what that one carried.

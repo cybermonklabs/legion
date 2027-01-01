@@ -29,7 +29,6 @@ import {
 } from "../theme/shell-classes";
 import { AnchoredPanel } from "./AnchoredPanel";
 import { CONTROL } from "./control-names";
-import { ChevronIcon } from "./DisclosureToggle";
 import { dsControlBox } from "./design-controls";
 import { armHeldClick } from "./held-press";
 import { refusableLook } from "./RefusableButton";
@@ -227,7 +226,9 @@ export function SplitButton({
         title={tooltips ? "More actions" : undefined}
         type="button"
       >
-        <ChevronIcon expanded={menuOpen} />
+        <span className={menuOpen ? "rotate-180" : undefined}>
+          <Icon name="chevron-down" />
+        </span>
       </button>
       {menuOpen ? (
         <AnchoredPanel
