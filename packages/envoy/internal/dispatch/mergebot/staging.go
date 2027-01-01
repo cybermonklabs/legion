@@ -366,6 +366,12 @@ func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, ca
 		b.retireBuild(s, ended, endErr)
 		return stagingCAS(ended, endErr)
 	}
+	if limit, ok := b.testLimit(s); ok && !dbNow.Before(limit) {
+		if err != nil {
+			b.log().Warn("dispatch: merge bot: transition could not move before ending a started test at its limit", "repo", s.Repo, "error", err)
+		}
+		return b.loseUnendedTest(ctx, s, dbNow)
+	}
 	return false, err
 }
 

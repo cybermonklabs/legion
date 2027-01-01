@@ -12,6 +12,14 @@ import (
 
 const StagingStallAfter = 30 * time.Minute
 
+// StagingRunWait is how long the bot waits for the end of a GitHub staging run that it bound: GitHub
+// stops a job on its own runners after 6 hours.
+const StagingRunWait = 6 * time.Hour
+
+// UnendedRunWork is the lost work of a started GitHub staging run that had no result at its test
+// limit.
+const UnendedRunWork = "workflow (no result within its limit)"
+
 func stagingPushPosition(pushes []StagingPush) (int, int64) {
 	if len(pushes) == 0 {
 		return 0, 0
@@ -56,6 +64,46 @@ func (b *Bot) testStarted(ctx context.Context, s Staging) bool {
 	}
 	events, err := b.BuildTester.Journal.BuildEvents(ctx, s.Repo, s.ID, push.N)
 	return err == nil && slices.ContainsFunc(events, func(e BuildEvent) bool { return e.Kind == BuildJobIntent })
+}
+
+// testLimit is the time at which the bot ends the started test of s's last push as lost, and whether
+// that push has one. It is counted only from the push's stored send. A bound GitHub run that GitHub
+// has not ended has StagingStallAfter to bind and StagingRunWait to end. A build has, for the plan
+// Job and then for the part Jobs, the admission limit, the deadline and two end graces, and then
+// StagingStallAfter for the verdict. A build staging with no build tester has no test limit: its test
+// cannot start, so the start limit in stagingStallReason ends it.
+func (b *Bot) testLimit(s Staging) (time.Time, bool) {
+	if s.SHA == "" || len(s.Pushes) == 0 {
+		return time.Time{}, false
+	}
+	push := s.Pushes[len(s.Pushes)-1]
+	if push.SentAt.IsZero() {
+		return time.Time{}, false
+	}
+	if s.Tester != TesterBuild {
+		return push.SentAt.Add(StagingStallAfter + StagingRunWait), push.Run != 0 && push.CompletedAt.IsZero()
+	}
+	if b.BuildTester == nil {
+		return time.Time{}, false
+	}
+	settings := b.BuildTester.Settings.WithDefaults()
+	return push.SentAt.Add(2*(settings.AdmitLimit+settings.Deadline+2*settings.EndGrace) + StagingStallAfter), true
+}
+
+// loseUnendedTest ends the started test of s's last push, which has no result at its test limit, as
+// lost work with no result, and the push runs again, up to CancelLimit runs. The bot then reads the
+// lost run no more.
+func (b *Bot) loseUnendedTest(ctx context.Context, s Staging, dbNow time.Time) (bool, error) {
+	push := s.Pushes[len(s.Pushes)-1]
+	b.log().Warn("dispatch: merge bot: started staging test had no result within its limit",
+		"repo", s.Repo, "staging", s.ID, "push", push.N, "run", push.Run, "tester", s.Tester)
+	if s.Tester != TesterBuild {
+		return b.cancelStaging(ctx, s, push, []string{UnendedRunWork}, []int{}, PushOutsideCancel)
+	}
+	if err := b.BuildTester.loseUnended(ctx, s, push, dbNow); err != nil {
+		return false, err
+	}
+	return b.cancelStaging(ctx, s, push, []string{BuildServiceWork}, []int{}, PushRunsAgain)
 }
 
 func (b *Bot) stagingWorkerError(ctx context.Context, s Staging, err error) (bool, error) {

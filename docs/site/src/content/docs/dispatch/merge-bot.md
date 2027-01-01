@@ -702,6 +702,19 @@ has no start budget, so a good build that runs for hours is not stalled by it. T
 journal only for an unbound push past its start budget, so an unreadable run listing or a build
 that never launches ends the staging stalled instead of waiting for ever.
 
+A test that started has a test limit, counted only from its push's stored send time. A bound
+GitHub run that GitHub has not ended has **6 hours 30 minutes**: 30 minutes to bind, then the
+6 hours after which GitHub stops a job on its own runners. A build has, for the plan Job and then
+for the part Jobs, the admission limit, the deadline and two end graces, and then 30 minutes for
+the verdict: 2 × (`admit_limit` + `deadline` + 2 × `end_grace`) + 30 minutes, **9 hours
+30 minutes** at the default limits. A test that has no result at its limit, which is where a test
+goes whose reads fail at every pass, ends as lost work with no result, and the push runs again
+at once. The lost work is `workflow (no result within its limit)` for a GitHub run and
+`build-service` for a build. A lost build deletes its running Jobs where the manager answers and
+records a result of none. The bot reads the lost run no more, and the third run with no result ends
+the staging `cancelled_three_times`. A build staging whose bot has no build tester has no test
+limit, as its test never starts: the start budget ends it.
+
 The stalled writer compares the evaluated [StagingProgress](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_progress.go):
 SHA, push number, run, send time, completion time, and the number of the push's stored lost works
 and whether it holds a stored timeout. Another process's progress, a recovery or a timeout it stored

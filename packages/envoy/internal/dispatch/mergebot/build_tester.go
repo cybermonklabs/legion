@@ -596,6 +596,27 @@ func (t *BuildTester) abandon(ctx context.Context, s Staging, push int, jobs []*
 	return BuildRead{State: BuildNoResult, Moved: true, Reason: reason}, errors.Join(cleanupErrors...)
 }
 
+// loseUnended ends the started run of push, which has no result at its test limit, with no result.
+// It deletes the run's Jobs that still run where the manager answers, and records a result of none,
+// so the watches follow the run no more. A Job that the bot could not delete stops at its own
+// deadline (activeDeadlineSeconds). A run whose result the journal holds keeps that result.
+func (t *BuildTester) loseUnended(ctx context.Context, s Staging, push StagingPush, dbNow time.Time) error {
+	events, err := t.Journal.BuildEvents(ctx, s.Repo, s.ID, push.N)
+	if err != nil {
+		return err
+	}
+	if _, ok := replayResult(events); ok {
+		return nil
+	}
+	run := foldBuildEvents(events)
+	read, err := t.abandon(ctx, s, push.N, append([]*buildJobState{run.plan()}, run.parts()...), "the build had no result within its test limit")
+	if err != nil {
+		t.log().Warn("merge bot: a build run lost at its test limit kept Jobs that the bot could not delete",
+			"repo", s.Repo, "staging", s.ID, "push", push.N, "error", err)
+	}
+	return t.recordBuildResult(ctx, s, push.N, read, dbNow, false)
+}
+
 func (read BuildRead) forDecision() BuildRead {
 	if read.TargetReports == nil {
 		if read.Replayed && !read.reportsRecorded && (read.State == BuildPassed || read.State == BuildFailed) {
