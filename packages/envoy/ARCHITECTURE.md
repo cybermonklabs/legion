@@ -411,6 +411,13 @@ The four share one module, which pins their dependency versions, and one image; 
   Where several marked texts hold the quote and the named block does not decide between them, the text does not show which one is the copy, so all keep the mark.
   Other marked text stands beside the place and keeps the mark, and where marked text holds the quote, the row then keeps its quote and its block.
   It also keeps its quote where the new one would be that of a text beside the place, which the next settlement would take for a copy.
+  Where the words of a comment are torn apart and only some of them stay in the block that the row names, those become its quote, and the row records beside its anchor each block that holds words of it, with those words (`torn_parts`).
+  Marked text that stands in a recorded block or reads as the recorded words is a part of the comment, and the parts that stand directly beside each other are its place, so the comment stands on all its words again once they are together, also where they changed meanwhile.
+  The row has to record it because the text does not show it: marked text beside a place can be another part of the comment or a changed copy.
+  The id tells them apart, since an edit keeps the id of a block and a pasted block gets a new one, and the words find a part that an upload or a list gave another block.
+  Where neither holds, the text stays out: it keeps its mark beside the place, and the accept of a suggestion is refused.
+  The record goes only in the write that brings the parts together in the quote, so a write that leaves the quote alone, or a deletion that an undo takes back, does not lose it.
+  No answer of the API and no event shows it, and a change of the record alone is told in no event.
   A comment can stand on several table cells, and then it names the block that holds them all, the row or the table.
   A stretch of text never crosses the border of a table cell and holds nothing of the front matter.
   A stretch over several paragraphs begins and ends in one that holds marked words of the comment.
@@ -625,8 +632,37 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - An issue's close or reopen, heard on the room bus or found by the stored-state reread, makes each document process read current state; the message carries no transition identity.
   A process revokes sockets whose admission used the other issue state even when another admission already refreshed the room's record, but a repeated notification leaves correctly admitted sockets and settlement credit intact.
+  The process then closes the document's room and arms the settlement that the document owes again, so a close ends no settlement: the documents that a close only marks have nothing else that settles them soon.
   Admission holds the record before its issue read, and read-start ordering prevents an older result from replacing a newer one.
   A room load reuses an admission's issue read only when the socket that starts the load still holds that same record; other loads read the issue themselves.
+
+- A change that needs a settlement leaves a row in `doc_settlements_pending` in its own transaction.
+  A change of which blocks a document shows leaves such a row, or a block index (`document_blocks`, `document_block_versions`) that is up to date, has no record of the latest version (`document_indexed_versions`), or is empty beside a latest version with text.
+  One exception leaves nothing: an update that waited for another one and is stored after it.
+
+- In one process, the settlements that timers start run one at a time for each issue (`settleLines`).
+  A close or an answer can arm hundreds of them at once, and each would hold a connection while it waits for the issue's lock.
+  One that waits in the line holds no connection and opens no document, and another write to the issue gets the lock between two settlements.
+  The line is not `store.Pool.BeginInTurn`: that serves writers in the order in which they came, so a write would wait for every settlement armed before it.
+  A settlement learns its issue from one short read, and these reads run one at a time in the process too.
+  Where that read fails or takes too long, the document is armed again, because a settlement outside its issue's line would bring the connections back.
+  Settlements that no timer starts run outside the line: those of a close that settles what is owed first, the one after the last browser leaves a document, and those of a shutdown.
+  A shutdown does not open a document that still waits in the line: it refuses the write into the room that most of them need, so opening them would only use up the time of the other documents, and the next process settles them.
+
+- A close, a reopen and the ask repair find the documents to open by those rows and that index, so a writer that leaves neither hides its document from them.
+  Of the documents that only copy a question that it withdraws, a close opens those that its transaction changed.
+  It leaves each other copy a row, in one statement, and the settlement of the copy writes the state.
+  The ask repair opens documents only where it withdraws or restores a question.
+  Where a closed issue only owes settlements, it arms them, because to open those documents itself it would hold the issue's lock until it has written into the last of them.
+  A document that cannot be read is indexed with no block, as one without text is, so the length of the latest version tells the two apart.
+  An index whose version was only cleared, as `rebuild-refs` clears every one, still holds the blocks of the latest version, so they read it as up to date.
+  Their query compares each document's blocks with the question ids as one hashed subquery (`in (select unnest(...)) is true`): PostgreSQL prepares the ids of an `= any(...)` again for each document, and without `is true` it can plan a join.
+  The query asks about each document by itself, with a `limit 1`, because PostgreSQL answers a plain `exists` over the list of block ids by reading the block index of every document in Dispatch, while the issue's lock is held.
+
+- A reopen reads the latest version only of the documents where it can move an approval.
+  Those are the documents approved at an earlier version, those that an open or restored approval request names, and those that its own transaction has versioned or reviewed.
+  One query finds them, because a reopen holds the lock of its issue tree, so a statement for each document would hold up every close and reopen in that tree.
+  The query finds the open requests by their issue: the index of requests by document would read its pending list again for each document of the issue.
 
 - Each document process judges its open sockets' pages against the live processes' block schemas again every live window (`docs.RunSchemaAdmission`), and closes a socket whose answer has changed in either direction, so that its page connects again and is judged anew.
   It leaves a socket that is read-only for another reason: its reconnect would get the same answer, and each later check would close it again.
@@ -901,7 +937,7 @@ The four share one module, which pins their dependency versions, and one image; 
   Those callers take turns, and a settlement does not wait for a turn, because the caller whose turn it is can wait for a connection.
   The queue of that work holds at most 1,024 rooms and issues, or 24 more than the documents that the limit on their memory can keep open when that is more: a change that finds it full makes the process reread all its rooms, and the rooms that a reread finds out of date go in as places come free.
   The room of a retired document closes as soon as it loads, unless a settlement loads it: the settlement needs that room to store what the document still owes.
-  A settlement that finds its document retired or deleted closes the room when it ends with no retry to come.
+  A settlement that finds its document retired or deleted closes the room when it ends without an error; after an error the room stays for the next attempt, or until the reread closes it.
   Neither a message nor a reread writes the document's editor.
 
 - State changes and document queries use only the room bus, so room coordination reads no membership from `pg_stat_activity` and holds no dedicated PostgreSQL sender connection.
@@ -1277,6 +1313,7 @@ The four share one module, which pins their dependency versions, and one image; 
   A plan edit that changes the wait graph takes the deployment's dependency lock shared and locks the issue trees that it reads and changes, before it reads the plans or takes the affected issue locks.
   A take binds its saved request and readiness revision to one immutable attempt and that attempt's input edges.
   The first confirmed launch fixes its location and checkout revision, and a worker proves that launch again before receiving work.
+  A seal closes a launch number that Dispatch never confirmed, and a sealed number counts as no launch: the launch after it is the first one, or the one right after the last confirmed launch, as if the number had not been used.
   The launch right after a checkout mismatch can take a new place, except on an imported worktree.
   The launch right after an ended one takes a new place when the task has an assigned pull request and is a generated merger, a merger that the import converted from the older workflow, or a generated retro.
   For a generated merger, Dispatch checks that pull request's GitHub ids and head as at a first launch.
@@ -1603,12 +1640,12 @@ The four share one module, which pins their dependency versions, and one image; 
   Each such loop's wake is registered on that hub in `cmd/dispatch`'s `configureWakes`, before the hub runs, and passed to the loop, so the wiring of every loop is in one place and a test hands a loop wakes of its own.
   The delivery live hub hears its channels there too, on a goroutine that also serves the document rooms and the access checks, so its handlers only decode and keep what they heard, and never take its lock.
   A loop's own timer checks liveness at constant cost, and does not rescan or rebuild what a change source can name.
-  Two loops do that work on a timer: the refresh of the search term statistics (`api.RunSearchTermStatsRefresh`), and the announcer of deploys (`delivery.RunDeployFanOut`), which also looks once a minute for one that no wake named.
+  Two loops do that work on a timer: the refresh of the search term statistics (`search.RunSearchTermStatsRefresh`), and the announcer of deploys (`delivery.RunDeployFanOut`), which also looks once a minute for one that no wake named.
   The readers of the event log need a timer that does more: each process reads the newest event id every 125 ms and wakes them (`events.LogWaker`), because a NOTIFY for each event write takes one lock of the whole instance, because the readers of an event run in other processes than its writer once the roles are split, and because the rollback of a transaction that held the event horizon back sends no notification.
   Those readers, the relay of the live feeds among them, do not also listen for the insert triggers' notification, so that one commit wakes each of them once.
   So the relay reads an event for the open pages up to about 125 ms after its commit.
   The process looks at the search queue in a statement of its own, after it has woken the readers of the log, so that a slow or locked queue keeps none of them asleep.
-  That read proves a safe horizon of its own, so its wake can come while a reader's horizon still stands below an event, and a transaction that then rolls back brings no other.
+  The read of the event log proves a safe horizon of its own, so its wake can come while a reader's horizon still stands below an event, and a transaction that then rolls back brings no other.
   A reader that must follow its horizon therefore asks for another pass itself while the horizon is held back: the keyword fill (`rereadFirst`) and the suggestion outcome sweep.
   A deadline passing and a process dying write nothing that a change source carries, so the maintenance sweep (`usecases.RunMaintenanceSweep`) finds on a timer the request keys and DPoP proofs past their windows and the answer runs past their deadline, and the delivery sweep (`conversations.RunDeliveryResume`) the owed mentions that can no longer be sent.
 
@@ -1690,11 +1727,72 @@ The four share one module, which pins their dependency versions, and one image; 
   The intake binds the `dispatch-ci` and `dispatch-ci-receipts` the topology declares and creates `dispatch-ci-notifications` itself;
   it deletes and changes none of them, because deleting a consumer of an interest-retention stream can remove its unread messages.
   Do not delete the first two as a repair either: each of those lanes stops until an operator creates its consumer again.
-  Only the intake writes the CI record: the repair (`internal/dispatch/cievents/repair.go`, run by the delivery reconcile's pass) reads from GitHub the one object a later event proves owed and publishes GitHub's answer on the lane for the intake to apply, so a repair and a delivery of one object are ordered by the record's one rule, never by which arrives first.
+  Only the intake writes the CI record: the repair (`internal/dispatch/cievents/repair.go`, run by the delivery reconcile's pass) reads from GitHub each object that a later event proves owed, each commit status of an open pull request's head that a recorded gap in the lane holds, and each object whose copy is proved lost, and publishes GitHub's answer on the lane for the intake to apply, so a repair and a delivery of one object are ordered by the record's one rule, never by which arrives first.
+  The pass closes a recorded gap once the intake has applied a copy that was published after it (`endGaps`), because the intake itself closes one only after a fetch that brought nothing.
+  Under steady deliveries no fetch may be empty for hours, and until the gap is closed its statuses go unread and the next loss widens it.
+  The update compares `gap_to` in its own `where`: it waits for the intake's lock on the row, and a loss that the intake records meanwhile must keep the gap open.
+  The copy must be later than `gap_to`, not as late, because a stream that went back within its epoch gives the gap and the intake's position one time.
   A completed job failure can reach the daemon before the suite settles, including a whole-suite job a check's map names.
   `check.state_changed` carries that failure as evidence without making it the check's verdict.
   A plan, step or role-holder change can change whether an absent-job result counts.
   Its write marks the issue that owns the check for publication and the merge window in the same transaction.
+
+- The loss recovery asks GitHub for commit statuses 20 to a query (`internal/dispatch/cievents/repair_groups.go`), because a pass has a hundred requests and an outage of hours loses more statuses than that many single reads can fetch.
+  A page of statuses is claimed, stored and freed with one statement each, because a round trip to the database for each of 20 objects would take longer than GitHub's answer.
+  The claim of a page takes only the object locks that are free and leaves the other receipts for later: a page that waited for one lock would hold the 19 others.
+  It is written as if its lease had passed already, so a pass that a deploy cuts leaves claims that the next pass frees at once; the write that stores the answers ends the lease, and gives a status without an answer a full one.
+  After a query fails, every status of the pass goes alone, because one status that GitHub cannot answer must not keep the other 19 from being read.
+  Single reads cost a point each, so the row of the pass in `ci_repair_passes` names the installations that needed them, and at most four rows of one window may name an installation: a count in the process would start again at each deploy.
+
+- The loss recovery asks for all other lost objects by GitHub's lists of a commit (`internal/dispatch/cievents/repair_lists.go`), because a commit has tens of them and one page answers up to 100.
+  `requestFor` in `repair_budget.go` decides which list goes out, and the model of the recovery's tests calls it too, so the tests judge the rule that the code follows.
+  The page that a pass asks for is worked out from the ids that the record and the receipts hold, because GitHub names no page for an object: it lists check runs from the newest id and suites from the oldest.
+  The runs of a commit are read before its check runs, because the list of check runs names no attempt, and a guess would store a job under the wrong one.
+  So that list answers a job only where times prove attempt 1 (`firstAttempt`), and a job without that proof costs a request more.
+  The process keeps the time at which a list of runs named attempt 1, because the jobs of 100 runs take more than one pass.
+  Where a list or a query fails with the last request of a pass, the object that it went out for goes alone in the next pass, before that list goes out again: a pass that has one request would otherwise send the same list each time and answer nothing.
+  The process keeps that object in memory, so after a restart the list can go out once more.
+  An object that a list leaves out gives its claim back and goes alone at a later turn, so that a list of 100 that fails does not take 100 turns of its kind in a row, and one whose answer cannot be prepared keeps its claim: without that the next pass would ask for it again before all others.
+  The jobs of one run come 30 to a page, because GitHub answered 2 of 16 pages of 100 with a 502, and the suites too, because a page of 100 comes near the client's largest answer.
+  A pass publishes the stored answers of earlier passes in portions until none is left: with one portion a pass would store more answers than the next one publishes.
+  A claim whose lease is over is given back with no look into the stream, because the answer and the end of its claim are stored in one transaction, before the answer is published.
+  A search there would read the answers of the whole outage for each claim that a deploy cut.
+  The receipts of several commits are read one commit after the other, because the oldest receipts of all of them together make PostgreSQL read every receipt that they owe: 0.5 seconds for 475 commits, and 6 milliseconds one after the other.
+  A turn that its kind of object cannot use is lost, because a kind that kept its turns would take many requests in a row once it has something to send again.
+  The byte limits of a pass count each message with its envelope and are checked before a request, so the last answer can go over them.
+  The model counts a commit status with the most bytes of any other kind, because nobody has measured one.
+
+- Each installation's repair is one loop that asks `nextRead` in `repair_budget.go` before each request whose turn it is (`internal/dispatch/cievents/repair_turns.go`).
+  Its kinds of read take turns: with the objects that the record proves owed always first, those would take every request that a scarce limit leaves, and one lost object would wait for hours.
+  `nextRead` has no database, so the model of the recovery's tests calls the same rule.
+  The turns are stored in `ci_repair_turns`, because a pass that may send one request would otherwise always begin with the same kind.
+  The heads of open pull requests go by their oldest receipt, whether it is read or not: by what is still owed, two heads would change places after each read, and both would be complete late.
+  A question about a silent run goes last, because most of these runs still run, and there can be more of them than the repair may send requests.
+  A pass asks the database for the place of each range once, after all loops, and not each loop for its own part: a loop knows only what it looked at, so the place could otherwise pass a receipt of another installation or of the other limit.
+  That write and the one of the turns go through the fence of the lease (`duty.WriteFenced`), because a process that lost the lease could write its places over those of the next one.
+  A request whose installation is not known yet takes a place of the hundred for every installation, because its answer can name any of them.
+  GitHub names the reset of one counter a second apart across its answers.
+  So `githubrate` keeps the largest count of each reset and leaves the grouping to its readers, because the order of arrival would otherwise decide a count.
+  Nothing sets requests aside for a read's redirects, because the loop sends one read and waits for its end before it chooses the next.
+  The pass looks up one repository that the App does not cover and then reads the App's own lists, because the lookups of 40 such repositories would take every place of the objects that the record proves owed in each pass, and those stay owed for good.
+
+- The two limits in bytes of a pass count the answer of a lost object when `storeAnswers` has stored it, not when it is published.
+  While publishes fail, nothing would count otherwise, and `ci_repair_outbox` would grow by a hundred requests' answers in each pass.
+  `bus.Client.StoredEnvelopeBytes` gives the size of a message that is not yet published by the same rule as `StoredAck.Bytes`, with the storage id that the client gives it.
+
+- The loss recovery takes each sequence from the stream that it belongs to (`internal/dispatch/cievents/repair_loss.go`).
+  The two consumers of the webhook copies have one durable name on two streams, so each has its own row in `ci_event_positions`: one row would mix the sequences of both streams.
+  The stream of the copies gives a read its boundary, and the answers go to the notification stream.
+  A receipt that names no stream is older than the stream of the copies, and the intake accepts it only from the notification stream, so its sequence is one of that stream.
+  An operator's gap is recorded before the purge and does not prove that the purge succeeded, so its range counts as lost only when all of it lies before the first message of the stream.
+  The receipts count as covered up to the time that the broker gave with the end of their stream, because every receipt up to that end is committed: a later receipt does not move that time in the same pass.
+
+- The CI repair stops at 55% of a GitHub limit, by the highest count that an answer named in the last 5 minutes (`internal/dispatch/cievents/repair_budget.go`).
+  GitHub keeps two counters for one limit, and its answers, `GET /rate_limit` included, can name the lower one for many minutes, so the pass goes by the higher one although the newest answer named less.
+  A count that is good for 1 minute alone would end whole passes for that reason, and the lost objects of a long outage would come late.
+  An older count hides more of what other callers have sent since, and no stop can bound that, so the promise is about the count that is known and not about GitHub's own.
+  A limit without such a count stops only its own reads, since the other limit's count says enough about the other reads.
+  One failed `GET /rate_limit` is asked again only while a limit has no good count: one reading serves both limits, and a wait for a limit that has a count could only make it older.
 
 - A review's decision reads a commit's CI record as of one moment, since results that are committed between two statements can hide a check that was pending all the time.
   Its transaction stays `READ COMMITTED`, because it waits for locks after that read and must then see what was committed meanwhile, so it reads with `cievents.ReadEvidence`, which is one statement.
@@ -2111,16 +2209,16 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It asks about the retention durables at a start, after a reconnect and at each keeper pass, and about the ClickHouse durable at a start alone.
   A keeper pass starts with a 10 s answer wait for each durable request, because nothing waits for the pass and a slow hub needs no more requests.
 
-- The listener's owed-copy presence, CI-copy reference resolution and Dispatch's interior CI receipt recovery share one exact-sequence membership proof in the bus, on the stream each caller names.
+- The listener's owed-copy presence and CI-copy reference resolution share one exact-sequence membership proof in the bus, on the stream each caller names.
   An exact message GET's not-found reply alone cannot distinguish removal from unreadable storage.
   Each batch collects its selected exact GETs before at most one final leader-authoritative detailed stream-info response; that response never decides a later GET.
   Readable positives survive unrelated failures.
   No exact GET or final detailed request is asked again, so a transport failure stops the batch with its first cause, and an unanswered request holds the batch until its context ends, which is the client's request wait (10 s by default) when the caller sets no deadline.
-  Absence requires a complete, consistent deletion list or a target below the retained first sequence, bound to the listener's metadata stream identity or CI's recorded epoch on that same response; interior receipt recovery also requires the receipt to remain within that stream's final tail.
+  Absence requires a complete, consistent deletion list or a target below the retained first sequence, bound to the listener's metadata stream identity or CI's recorded epoch on that same response.
   Explicitly lost, above-tail, and in-range unlisted targets remain unresolved without settlement, positive caching, or repair authorization.
   The leader's final state proves an absence in one of two ways, and only once that state passes every check: the deleted count matches the list, the span arithmetic holds, and the list is in order and within bounds.
   The body behind a CI-copy reference whose exact read answers not-found is gone on that proof for the reference's recorded copy-stream epoch.
-  It is also gone where the copy stream's leader answers that final observation at a newer epoch with complete, consistent state that places the reference's sequence below its first sequence, among its listed deletions, or above its last; interior receipt recovery leaves that answer unresolved.
+  It is also gone where the copy stream's leader answers that final observation at a newer epoch with complete, consistent state that places the reference's sequence below its first sequence, among its listed deletions, or above its last.
   An epoch is only the stream's creation time, so an older epoch or an in-range sequence the newer stream does not list proves nothing.
   A server that still holds a deleted stream can answer its older epoch, a restore changes the time, and a receipt can name an older epoch with the live stream's sequence ([recreating `ENVOY_CI_COPIES`](deploy/README.md#recreating-envoy_ci_copies)).
   Those answers, a lost sequence, incomplete state, a missing copy stream and any other not-found are logged and returned to the existing NAK retry.
@@ -2132,24 +2230,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Independently proven loss authorizes a canonical GitHub object read; only its matching usable answer applied by the intake covers matching object debts through the read-start boundary.
   That coverage may include another unreadable raw copy of the same object, without proving that copy absent or delivered.
   A claim, failed read, or unusable answer is not coverage, and canonical recovery does not reconstruct every historical webhook field.
+  The detailed response costs O(B + H log H) server work and O(H) deletion-list bytes for B blocks and H holes, plus lost-data entries; a client deadline does not bound that server work.
+  Membership at that observation is not an anti-rollback guarantee.
 
 - The CI-copy reference's absence rule leaves three cases, each reached only where an operator step was skipped.
   Two skipped recreations: with copy streams E1, E2 and E3 made in turn and E3 live, a receipt can name E1 with E3's sequence, and a server that still holds E2 can answer at E2, newer than E1, with that sequence above its last, so the relay treats the copy body as gone.
   A hub move with a writer running: a restore whose snapshot lacks the copy leads the relay to treat the copy body as gone while only the source hub holds the copy; the move stops every writer first ([the same users](infra/docs/nats-hub.md#the-same-users)).
   The same-epoch paths: in the receipt race, a stale answer at the reference's own epoch with the sequence below its first counts as a gone body, and so does a stale GET that finds an older message at that sequence; both come from the same-epoch proof and the copy's own checks, not from the newer-epoch proof.
-
-- A legacy interior sweep reads at most one page of up to 128 exact targets per pass and keeps its upper sequence bound through a blocked cycle.
-  When selected Unknown proof constrains a pass with zero effective progress, the saved position wraps only when eligible debt remains at or before it and no cancellation or local repair database failure occurred.
-  This includes an ordinary unsent token, read or budget failure that exhausts the attempt allowance before the loop reaches the selected Unknown.
-  An Unknown proof error does not prohibit wrapping, but a claim begin, lock, update, commit, compensating release or skip-record database failure on a page with selected Unknown saves and wraps nothing.
-  The eligibility check adds no exact read or final observation.
-  Claimed, answered and checked debts stay excluded, but readable debts remain eligible, so the gate does not establish an earlier unsent failure.
-  While an Unknown persists, the sweep returns to it after one cycle of the eligible pages before it, so a heal is noticed within that cycle rather than on the next pass.
-  Even a transient Unknown, such as one malformed final snapshot, with owed debt behind the cursor can rescan those pages, never skip a repair or repeat a request for claimed or answered work.
-  This rescan does not preserve the exact cursor prefix, and every retry needs a fresh deletion proof.
-  Clean progress, no-Unknown completion, cancellation, database errors and a stall without earlier eligible debt keep their other checkpoint behavior.
-  The detailed response costs O(B + H log H) server work and O(H) deletion-list bytes for B blocks and H holes, plus lost-data entries; a client deadline does not bound that server work.
-  Membership at that observation is not an anti-rollback guarantee.
 
 - A write of Dispatch waits for the lock of an issue, a document or a project only in `store.Pool.BeginInTurn`, which opens the write's transaction and takes its locks, but for the functions that `outside_turn.txt` lists (below).
   The writers of one process wait for each other in memory, in the order in which they came and with no connection, so one busy issue cannot take the pool's connections from the rest of the process.
@@ -3784,7 +3871,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The write keeps the first refusal of that check (`core.FenceRefusal`), and each writer of a refusal then answers `STALE_EPOCH` in place of its own, so code that drops the error of a refused transaction cannot hide it.
   Those writers do not see a `2xx`, so the settlement and the read of the checks that come before a close ask for that refusal, and the close ends there.
   The refusal of a credential that has ended stands (`core.ForgetEndedCaller`), and names no project and no fence.
-  A record that follows the write's outcome, such as the sweep of a closed issue's asks, takes the check too, and its refusal does not change the answer.
+  A record that follows the write's outcome takes the check too, and its refusal does not change the answer.
   The record of a rate limit that GitHub answered takes the check too; outside a close, its refusal alone does not change a `2xx`.
   The key's own row, which never keeps the fence's refusal; a stored file object that no row names; statements a handler sends outside a transaction to complete a write that committed (the display trees of a text the write stored); and work on a context the write does not derive from its request are not the write's change, and the guarantee does not cover them.
   The short-card replica slot is server-owned scheduling state in `duty_holds`: its acquisition carries the card's cancellation and deadline, each with the second in which a take already sent still gets its answer, but no request values, and its renewal and release stay independent of a refused daemon write.
@@ -4115,8 +4202,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The transaction that takes the access away at Dispatch writes a row for the loss beside it (`access_losses`), so no loss commits without one.
   A worker of Dispatch (`internal/dispatch/access/lossnotes`) tells the broker of each row and deletes it only once the broker has said yes, so none is lost while the broker is away.
   The broker ends the tokens and the stored grants that the loss names.
-  It also turns each kept answer that shows the lost project (`project_standing`) into one that hides it, so nobody sees the project by it while Dispatch is away.
-  An answer that shows a project is stored only while the losses of the person and of the project are as many as before the question, so one that a loss overtook does not show the project again.
+  It also turns each kept answer that shows the lost project (`project_standing`), and the one that there is no such project, into one that hides it, so nobody sees the project by it while Dispatch is away.
+  An answer that shows a project, or that there is no such project, is stored only while the losses of the person and of the project are as many as before the question, so one that a loss overtook does not show the project again.
+  Of a yes that a loss overtook, the broker stores only that the project exists and whether it was public, so an older answer that there is no such project, or that it is public, does not count again.
   An answer in the memory of a copy of the broker counts for 30 seconds.
   Within them, one that lets somebody in counts only while the losses of its person and of its project are as many as before its question (`basis.takes` in `internal/cipher/projectaccess`), and otherwise the copy asks Dispatch again.
   So a release, a request and the decision on it, a list, an airlock's connection, a check of the model judge and an enrolment go by no answer from before a loss, also in a copy that was not told of it.
@@ -4140,6 +4228,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Both take these locks in the order of their keys and before those of the tokens, and the tokens in the order of their signatures, so none waits for another in a circle.
   They are advisory locks: PostgreSQL lets a new share lock of a row join those that stand, past a writer that waits, so the trades of a busy project could keep its loss out for ever.
   A check of a token asks neither Dispatch nor the counts, so it goes on while Dispatch is away.
+
+- Requests that make or end a login at the secrets broker take the locks that they need in one order: the row of the person's sign-in, the lock of the key (`oauthstore.LockKey`), the row of the login, and then the tokens in the order of their signatures.
+  So two of them at the same moment never wait for each other in a circle.
+  One path goes the other way: a read trade of a sign-in locks its login and then the key that its token is bound to.
+  That makes no circle, because this key is never the login's own: the exchange refuses a `DPoP-Holder` proof by the key that proves the sign-in.
 
 - The tables by which the auth service decides a login (`internal/cipher/logindb`: the writer hold, the sessions' paths, their lists of projects, the key of the connections' labels and the ended records) stand in a database that a stack can name apart from the broker's, with a list of migrations of their own.
   They leave the broker with the login in a later release, so no statement reads a table of both databases, and each use of them takes its connection from the login's database.
@@ -4167,6 +4260,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - A service's sign-in asks whether the operator has ended its pod or its account, and is refused where that cannot be read.
   The operator and `connection-cut` are let in then: an end that cannot be read would otherwise keep the connections of the ended ones.
+  Sign-ins that ask at the same moment share one read (`logindb.Together`), and so do those that read the writer hold, since each of these reads has few connections and a crowd of services would run out of its time in the wait for one.
+  None takes the answer of a read that began before it asked: the pod can have ended since.
   Such a login lasts one minute at most, so that the next sign-in asks again: the row that ended the pod can be finished by then, and finds no connection that came later.
   The HTTP routes of the operator and of the move tool ask the same, and answer 503 where it cannot be read.
   A broker pod that is known to have ended gets no login by `connection-cut` either, and another process cuts the one that it has.

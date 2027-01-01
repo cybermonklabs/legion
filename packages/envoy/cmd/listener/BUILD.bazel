@@ -320,6 +320,7 @@ go_library(
         "session_presence.go",
         "session_reading.go",
         "session_relay.go",
+        "session_relay_term.go",
         "session_rewrites.go",
         "session_successors.go",
         "sessions_select.go",
