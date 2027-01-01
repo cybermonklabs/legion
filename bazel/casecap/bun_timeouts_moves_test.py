@@ -12,6 +12,7 @@ from unittest import TestCase, main, mock
 
 from bazel_patterns import RuleGraph
 from casecap.bun_timeouts import applies, check, parse_sources
+from casecap.git_fixture_test_helper import Repository
 
 
 class BunTimeoutMoveTest(TestCase):
@@ -423,10 +424,7 @@ class BunTimeoutMoveTest(TestCase):
             for name, base, head, _, _ in scenarios
             for side, files in (("base", base), ("head", head)) for file, text in files.items()
         }, compiler)
-        commit = [
-            "git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
-            "-c", "core.hooksPath=/dev/null", "commit", "-qm", "comparison base", "--no-gpg-sign", "--allow-empty",
-        ]
+        fixed = ("bazel/casecap/bun_timeouts.py", "bazel/test-case-exceptions.tsv", "test/.keep")
         results = {}
         with (
             TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR")) as directory,
@@ -438,20 +436,21 @@ class BunTimeoutMoveTest(TestCase):
             local_compiler = Path("node_modules/typescript/lib/typescript.js")
             local_compiler.parent.mkdir(parents=True)
             local_compiler.symlink_to(compiler)
-            for name in ("bazel/casecap/bun_timeouts.py", "bazel/test-case-exceptions.tsv", "test/.keep"):
+            for name in fixed:
                 Path(name).parent.mkdir(parents=True, exist_ok=True)
                 Path(name).write_text("")
             subprocess.run(["git", "init", "-q", "--template="], check=True)
             subprocess.run(["git", "add", "--", "bazel", "test"], check=True)
+            # Each comparison base is a commit written with no git process (git_fixture_test_helper), so a
+            # scenario starts one process of its own: the `git add` of its head, which the check reads from the
+            # working tree and the index.
+            repository, base_commit = Repository("."), None
             for name, base, head, options, expected in scenarios:
+                files = {**dict.fromkeys(fixed, b""), **{f"test/{file}": text.encode() for file, text in base.items()}}
+                base_commit = repository.commit(files, base_commit, b"comparison base")
+                repository.detach_head(base_commit)
                 for file in Path("test").glob("*.test.ts"):
                     file.unlink()
-                for file, text in base.items():
-                    Path(f"test/{file}").write_text(text)
-                subprocess.run(["git", "add", "-A", "--", "test"], check=True)
-                subprocess.run(commit, check=True)
-                for file in base.keys() - head.keys():
-                    Path(f"test/{file}").unlink()
                 for file, text in head.items():
                     Path(f"test/{file}").write_text(text)
                 subprocess.run(["git", "add", "-A", "--", "test"], check=True)

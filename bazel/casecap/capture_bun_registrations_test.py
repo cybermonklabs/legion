@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from bazel_patterns import RuleGraph
 from casecap import capture_bun_registrations as capture
+from casecap.git_fixture_test_helper import Repository, working_files
 from casecap.registrations import read_bundle, workflow_identity
 
 
@@ -93,7 +94,10 @@ class CaptureBunRegistrationsTest(TestCase):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        self.git("init", "-q")
+        # The fixture commits are written with no git process (git_fixture_test_helper); the driver reads them
+        # with git.
+        self.repository = Repository(self.root)
+        self.head = None
 
     def git(self, *args):
         return subprocess.check_output(
@@ -108,9 +112,13 @@ class CaptureBunRegistrationsTest(TestCase):
         path.write_text(text)
 
     def commit(self):
-        self.git("add", "--all")
-        self.git("commit", "-qm", "test snapshot")
-        return self.git("rev-parse", "HEAD")
+        """Commit every file of the working tree, as `git add --all` and `git commit` do, and detach HEAD there."""
+        self.head = self.repository.commit(working_files(self.root), self.head, b"test snapshot")
+        self.repository.detach_head(self.head)
+        return self.head
+
+    def tree_of(self, commit):
+        return self.repository.trees[commit]
 
     def copy_fixture(self, *paths):
         for name in paths:
@@ -136,7 +144,7 @@ class CaptureBunRegistrationsTest(TestCase):
         return base, self.commit()
 
     def attest_graph(self, graph, revision):
-        tree = self.git("rev-parse", f"{revision}^{{tree}}")
+        tree = self.tree_of(revision)
         digest = sha256(graph.read_bytes()).hexdigest()
         graph.with_suffix(".snapshot").write_text(f"{tree} {digest} //...\n", encoding="utf-8")
         return tree
@@ -234,6 +242,27 @@ class CaptureBunRegistrationsTest(TestCase):
         result = self.verify_artifact(base, head, artifact, env=env)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn(message, result.stderr)
+
+    def test_the_fixture_commit_is_what_git_writes(self):
+        """commit() stores the tree that `git add --all` and `git write-tree` store for the same working tree, and
+        `git fsck --strict` finds nothing wrong: an executable file, links to a file and to a directory, a
+        directory that holds nothing, names that sort differently by name alone and by Git's order, a name that
+        is not UTF-8, and a second commit beside the objects of the first."""
+        for name, text in {"a.txt": "one\n", "dir/sub/b.ts": "two\n", "dir-x": "three\n", "dir.txt": ""}.items():
+            self.write(name, text)
+        self.write("tool.sh", "#!/bin/sh\n")
+        (self.root / "tool.sh").chmod(0o755)
+        (self.root / "link").symlink_to("a.txt")
+        (self.root / "dirlink").symlink_to("dir")
+        (self.root / "empty").mkdir()
+        (self.root / os.fsdecode(b"caf\xe9.txt")).write_bytes(b"four\n")
+        self.commit()
+        # The second commit is taken when .git holds objects and HEAD, which stay out of it.
+        self.write("dir/sub/b.ts", "five\n")
+        tree = self.tree_of(self.commit())
+        self.git("add", "--all")
+        self.assertEqual(self.git("write-tree"), tree)
+        self.git("fsck", "--strict", "--no-progress")
 
     def test_cross_package_dependency_is_captured_on_both_sides(self):
         for package in ("provider", "consumer", "other"):
@@ -411,7 +440,7 @@ class CaptureBunRegistrationsTest(TestCase):
         original = manifest_path.read_bytes()
         for field, value in (
             ("side", "base"),
-            ("snapshot", self.git("rev-parse", f"{base}^{{tree}}")),
+            ("snapshot", self.tree_of(base)),
             ("invocation", "ea05d67d-a324-4a27-9880-d10ce8b3392a"),
         ):
             with self.subTest(field=field):
@@ -430,8 +459,8 @@ class CaptureBunRegistrationsTest(TestCase):
         unexecuted = "1d016d06-055d-4e6d-a731-260dad069327"
         manifest_path = artifact / "manifest.json"
         manifest = json.loads(manifest_path.read_bytes())
-        before_tree = self.git("rev-parse", f"{base}^{{tree}}")
-        head_tree = self.git("rev-parse", f"{head}^{{tree}}")
+        before_tree = self.tree_of(base)
+        head_tree = self.tree_of(head)
         args = (artifact, "head", before_tree, head_tree, ["//pkg:fixture_test"], ["//pkg:renamed_test"])
         with patch.dict(os.environ, WORKFLOW_ENV, clear=True):
             identity = workflow_identity()
@@ -522,7 +551,7 @@ class CaptureBunRegistrationsTest(TestCase):
         recorder = tuple(capture.read_blob(self.root, trusted, name) for name in capture.RECORDER)
         self.write(capture.RECORDER[0], 'printf "candidate recorder\\n"\n')
         candidate = self.commit()
-        snapshot = self.git("rev-parse", f"{candidate}^{{tree}}")
+        snapshot = self.tree_of(candidate)
         bundle = self.root / "bundle"
         bundle.mkdir()
         output_base = self.root / "output-base"

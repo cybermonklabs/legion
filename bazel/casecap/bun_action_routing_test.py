@@ -23,6 +23,7 @@ from casecap.bun_action_timeouts import (
 from casecap.bun_action_timeouts import main as action_main
 from casecap.bun_timeouts import GitRevisions
 from casecap.capture_bun_registrations_test import write_build_events
+from casecap.git_fixture_test_helper import SIGNATURE, Repository
 from casecap.registrations import Unknown, UnresolvedCallbacks, compare_target
 
 
@@ -30,58 +31,23 @@ def setUpModule():
     serve_ast_answers("casecap.bun_action_timeouts", "bun-action-timeout-ast.cjs")
 
 
-SIGNATURE = b"Fixture <fixture@example.invalid> 0 +0000"
-
-
 def write_history(revisions):
     """Write `revisions` as one line of commits in a new repository in the working directory and return the
     commit and tree ids of each. A revision maps each path it changes to its text, or to None to remove it.
 
-    It writes the objects as Git stores them, with no git process. A commit made with `git add` and `git commit`
-    took three processes, each of which can take a second to start on a loaded machine, and this module writes
+    It writes the objects as Git stores them, with no git process (git_fixture_test_helper): this module writes
     about forty revisions. test_the_fixture_history_is_what_git_writes compares it with git."""
-    git = Path(".git")
-    (git / "refs").mkdir(parents=True)
-
-    def store(kind, body):
-        data = b"%s %d\0%s" % (kind, len(body), body)
-        oid = hashlib.sha1(data).hexdigest()
-        path = git / "objects" / oid[:2] / oid[2:]
-        if not path.exists():
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(zlib.compress(data))
-        return oid
-
-    def tree(directory):
-        # Git sorts the entries by name, and a directory's name as if it ended with "/".
-        entries = sorted((name.encode() + b"/" * isinstance(value, dict), name, value)
-                         for name, value in directory.items())
-        return store(b"tree", b"".join(
-            b"%s %s\0" % (b"40000" if isinstance(value, dict) else b"100644", name.encode())
-            + bytes.fromhex(tree(value) if isinstance(value, dict) else store(b"blob", value))
-            for _, name, value in entries))
-
-    files, history, parent = {}, [], b""
+    repository = Repository(".")
+    files, history, parent = {}, [], None
     for changes in revisions:
         for path, text in changes.items():
             if text is None:
                 files.pop(path, None)
             else:
                 files[path] = text.encode()
-        root = {}
-        for path, data in files.items():
-            *directories, name = path.split("/")
-            node = root
-            for directory in directories:
-                node = node.setdefault(directory, {})
-            node[name] = data
-        tree_id = tree(root)
-        commit = store(b"commit", b"tree %s\n%sauthor %s\ncommitter %s\n\nfixture\n"
-                       % (tree_id.encode(), parent, SIGNATURE, SIGNATURE))
-        parent = b"parent %s\n" % commit.encode()
-        history.append((commit, tree_id))
-    # A detached HEAD is the commit id in .git/HEAD (gitrepository-layout).
-    (git / "HEAD").write_text(f"{history[-1][0]}\n")
+        parent = repository.commit(files, parent)
+        history.append((parent, repository.trees[parent]))
+    repository.detach_head(parent)
     return history
 
 
