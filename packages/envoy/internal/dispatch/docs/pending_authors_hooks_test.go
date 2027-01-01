@@ -200,10 +200,10 @@ func TestARebuildWhoseCommitIsRefusedLeavesTheHistory(t *testing.T) {
 	}
 }
 
-// A write on a document whose room is loading reserves its versions in the load's record, so that
-// the load knows which updates it may miss. Where a step refuses the write's commit, the record
-// holds none of them, and the room stands at the stored head, whether its load reads the store after
-// the refusal or had read it before the write.
+// A write on a document whose room is loading holds its versions in the load's record, or in the
+// room's cursor once the load has read the store, so that the room knows which updates it may miss.
+// Where a step refuses the write's commit, neither holds one of them, and the room stands at the
+// stored head, whether its load reads the store after the refusal or had read it before the write.
 func TestAWriteRefusedWhileItsRoomLoadsLeavesTheLoad(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -225,7 +225,17 @@ func TestAWriteRefusedWhileItsRoomLoadsLeavesTheLoad(t *testing.T) {
 			head := storedHead(t, service.store, artifactID)
 
 			var held []int64
-			tx := beginRefusedAtItsStep(t, service, func() { _, held = loadReservations(t, service, artifactID) })
+			tx := beginRefusedAtItsStep(t, service, func() {
+				load := service.currentLoad(artifactID)
+				load.mu.Lock()
+				instance := load.instance
+				load.mu.Unlock()
+				if row.afterRead {
+					held = inFlightVersions(&instance.cursor)
+					return
+				}
+				_, held = loadReservations(t, service, artifactID)
+			})
 			if _, _, err := lockArtifactOwner(ctx, tx, artifactID); err != nil {
 				t.Fatal(err)
 			}
@@ -240,7 +250,7 @@ func TestAWriteRefusedWhileItsRoomLoadsLeavesTheLoad(t *testing.T) {
 				t.Fatalf("the commit answered %v, want the step's refusal", err)
 			}
 			if len(held) == 0 {
-				t.Fatal("at the refusing step the load's record held none of the write's versions")
+				t.Fatal("at the refusing step the loading room held none of the write's versions")
 			}
 			if appended, reserved := loadReservations(t, service, artifactID); len(appended)+len(reserved) != 0 {
 				t.Errorf("after the refusal the load's record holds %v as stored and %v as reserved, want none", appended, reserved)
