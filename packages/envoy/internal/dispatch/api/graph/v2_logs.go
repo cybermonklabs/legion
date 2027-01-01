@@ -8,7 +8,11 @@ import (
 
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 var (
@@ -18,6 +22,7 @@ var (
 type referencesV2Query struct {
 	core.PageQuery `dispatch:"private"`
 	To             string         `query:"to"`
+	Within         bool           `query:"within"`
 	From           string         `query:"from"`
 	Kind           []string       `query:"kind,comma"`
 	DependencyKind string         `query:"dependency_kind" enum:"build,runtime"`
@@ -26,10 +31,15 @@ type referencesV2Query struct {
 	Sort           core.QuerySort `query:"sort" enum:"created_at,source_seq" default:"-created_at"`
 }
 
+type referenceEdgeV2 struct {
+	GraphEdgeRead `dispatch:"private"`
+	At            *model.GraphNode `json:"at,omitempty"`
+}
+
 type referencesV2 struct {
-	Node                     GraphNodeRead `json:"node"`
-	UnknownKinds             []string      `json:"unknown_kinds,omitempty"`
-	core.Page[GraphEdgeRead] `dispatch:"private"`
+	Node                       GraphNodeRead `json:"node"`
+	UnknownKinds               []string      `json:"unknown_kinds,omitempty"`
+	core.Page[referenceEdgeV2] `dispatch:"private"`
 }
 
 func (s *Server) listReferencesV2(w http.ResponseWriter, r *http.Request) {
@@ -42,6 +52,12 @@ func (s *Server) listReferencesV2(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
+	}
+	if query.Within {
+		if err := readWithin(&edgeQuery, query, ref); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
 	}
 	positions, err := core.IntegerPositions(query.After, query.Before, sourceSeqPosition.Field, s.HighestEventID(r.Context()))
 	if err != nil {
@@ -62,7 +78,23 @@ func (s *Server) listReferencesV2(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	sortReferenceEdges(edges, core.LogOrder(r, query.Sort, sourceSeqPosition.Field, positions))
-	core.WriteJSON(w, http.StatusOK, referencesV2{Node: answer.Node, UnknownKinds: answer.UnknownKinds, Page: core.PageOf(edges, query.PageQuery)})
+	read := make([]referenceEdgeV2, len(edges))
+	for index, edge := range edges {
+		read[index] = referenceEdgeV2{GraphEdgeRead: edge, At: edge.at}
+	}
+	core.WriteJSON(w, http.StatusOK, referencesV2{Node: answer.Node, UnknownKinds: answer.UnknownKinds, Page: core.PageOf(read, query.PageQuery)})
+}
+
+func readWithin(edges *refs.Query, query referencesV2Query, ref text.Ref) error {
+	if edges.Direction != "in" || ref.Kind != "issue" {
+		return core.Errorf(apicode.InvalidReference, "within=true reads what ends inside an issue: give to=<issue>")
+	}
+	if len(query.Kind) == 0 || slices.ContainsFunc(query.Kind, func(kind string) bool { return !slices.Contains(refs.WithinKinds, strings.TrimSpace(kind)) }) {
+		return core.Errorf(apicode.InvalidReference, "within=true takes kind=%s, or one of the two; %q is neither",
+			strings.Join(refs.WithinKinds, ","), strings.Join(query.Kind, ","))
+	}
+	edges.Within = true
+	return nil
 }
 
 func sortReferenceEdges(edges []GraphEdgeRead, sort core.QuerySort) {

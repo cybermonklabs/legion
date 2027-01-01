@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  `decodeEnvoyTransfer` refuses an open record of a session's move at the steps `logins` and `read`
+  that does not name this move's own change to the new path. The fixtures have a row for each case.
+time: 2026-12-31T15:40:00Z
+custom:
+  Issue: INFRA-8537
