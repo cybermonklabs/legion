@@ -4,6 +4,7 @@ import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, writeSync } fr
 import { lstat, readdir, rename, rm, stat } from "node:fs/promises"
 import { createConnection, type Socket } from "node:net"
 import { dirname, isAbsolute, join } from "node:path"
+import { cutText, tailStart } from "@legion/contracts/text-cut"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
 import { z } from "zod"
@@ -124,7 +125,8 @@ export function runQueue(
         const refused =
           code === 1 && signal === null && stdout === "" && stderr === QUEUE_FULL_STDERR
         const Failure = refused ? CodexQueueRefusedError : Error
-        const said = `${stdout}${stderr}`.trim().slice(-500)
+        const combined = `${stdout}${stderr}`.trim()
+        const said = combined.slice(tailStart(combined, Math.max(0, combined.length - 500)))
         reject(new Failure(`${name} exited ${signal ?? code}: ${said}`))
       }
     })
@@ -594,7 +596,7 @@ export function fitArgument(text: string, spillDirectory: string | undefined): s
   }
   const repeat = text.endsWith(REPEAT_LINE) ? REPEAT_LINE : ""
   const ending = spilledEnding(Buffer.byteLength(text), file)
-  return `${text.slice(0, QUEUE_HEAD_CHARS)}${repeat}${ending}`
+  return `${cutText(text, QUEUE_HEAD_CHARS)}${repeat}${ending}`
 }
 
 const SIDE_QUESTION_TIMEOUT_MS = 5 * 60_000
