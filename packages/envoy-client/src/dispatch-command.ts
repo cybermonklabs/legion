@@ -22,12 +22,18 @@ import {
 import { NotUtf8Error } from "./dispatch-file-text";
 import { LOGIN_COMMAND, LOGIN_SENTENCE, loginHelp } from "./dispatch-login-command";
 import { PROXY_COMMAND, PROXY_SENTENCE, proxyHelp } from "./dispatch-proxy-command";
+import {
+  type RetiredCommand,
+  retiredCommand,
+  retiredCommandCall,
+} from "./dispatch-retired-commands";
 import { messageFor } from "./errors";
 import { goSpaceAtEnds, pathNamesNothingPattern } from "./go-space";
 import { shellQuote } from "./shell-quote";
 import { realZodSchemaApi } from "./zod-schema-api";
 
 export type { CommandFlagRow } from "./dispatch-command-help";
+export { retiredCommand } from "./dispatch-retired-commands";
 
 export interface CommandOutsideTheSpecs {
   readonly name: string;
@@ -93,6 +99,7 @@ export type ParsedCommand =
       readonly dryRun: boolean;
     }
   | { readonly kind: "help"; readonly tool?: string }
+  | { readonly kind: "retired"; readonly command: RetiredCommand }
   | {
       readonly kind: "refused";
       readonly tool?: string;
@@ -528,6 +535,8 @@ export function parseCommand(
 ): ParsedCommand {
   const [command] = argv;
   if (command === undefined || command === "--help") return { kind: "help" };
+  const retired = retiredCommand(command);
+  if (retired !== undefined) return { kind: "retired", command: retired };
   const named = commandAt(argv);
   if (named === undefined) {
     const commands = [
@@ -928,6 +937,15 @@ export function commandLine(tool: string, args: Record<string, unknown>): string
     }
   }
   return words.join(" ");
+}
+
+export function retiredCommandRefusal(
+  command: RetiredCommand,
+  session: string | undefined
+): string {
+  const call = commandLine("dispatch_api", retiredCommandCall(command, session));
+  const rule = command.rule === undefined ? "" : `${command.rule} `;
+  return `dispatch ${command.name} was not called: this command is gone. ${rule}With your own values in it, this call does the job: ${call}`;
 }
 
 export function commandFlagTable(tool: string): readonly CommandFlagRow[] {

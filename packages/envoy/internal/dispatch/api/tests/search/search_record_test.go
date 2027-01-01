@@ -1603,7 +1603,7 @@ func TestASearchRecordNamesItsCandidateReadsPathOnTheOneKeywordList(t *testing.T
 	aSearchRecordNamesItsCandidateReadsPath(t, oneList)
 }
 
-func aSearchRecordNamesItsCandidateReadsPath(t *testing.T, lists core.SearchKeywordListsForTest) {
+func aSearchRecordNamesItsCandidateReadsPath(t *testing.T, lists searchkit.SearchKeywordListsForTest) {
 	t.Helper()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, serverOnLists(lists))
 	apitest.CreateInteractionIssue(t, handler, "PATHS", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
