@@ -74,6 +74,14 @@ func (m *sessionDelivery) lastSide(sessionID string, told *sessionpath.Told) ses
 	return m.paths.Last(sessionID, told)
 }
 
+func (m *sessionDelivery) refreshSide(ctx context.Context, sessionID string) {
+	m.askSide(ctx, sessionID, nil)
+}
+
+func (m *sessionDelivery) hasMoved(sessionID string) bool {
+	return m.lastSide(sessionID, nil).HandedOver
+}
+
 func (m *sessionDelivery) lookAtMoves() *sessionpath.Look {
 	if m.paths == nil {
 		return nil
@@ -100,7 +108,7 @@ func (m *sessionDelivery) heardSide(sessionID string, answer sessionpath.Answer)
 	if m.configuredNoGrant() {
 		return
 	}
-	if answer.Delete || m.keptStart(sessionID).start > 0 || m.consumers.HoldsStart(sessionID) {
+	if answer.Delete || m.keptStart(sessionID).start > 0 || m.consumers.HoldsStart(sessionID) || answer.Word && m.untold(sessionID) != "" {
 		m.handedOver.begin(sessionID, m.settleHandedOver)
 	}
 }
@@ -125,6 +133,42 @@ func (m *sessionDelivery) pathMoved(sessionID string) {
 		m.relay.pathChanged(sessionID)
 	}
 	m.heardSide(sessionID, answer)
+}
+
+func (m *sessionDelivery) untold(sessionID string) (admission string) {
+	if m.sessions == nil {
+		return ""
+	}
+	if entry, _ := m.sessions.Lookup(sessionID); !entry.ServedElsewhere() {
+		return entry.AdmissionToken
+	}
+	return ""
+}
+
+func (m *sessionDelivery) followMarks() {
+	m.sessions.OnChange(func(change session.Change) {
+		if change.Entry != nil {
+			m.heardByAnother(change.SessionID, change.Previous)
+		}
+	})
+	held, _ := m.sessions.List(session.IncludeUnresponsive())
+	for _, each := range held {
+		m.heardByAnother(each.SessionID, nil)
+	}
+}
+
+func (m *sessionDelivery) heardByAnother(sessionID string, previous *session.SessionEntry) {
+	if m.paths == nil {
+		return
+	}
+	entry, _ := m.sessions.Lookup(sessionID)
+	elsewhere := entry.ServedElsewhere()
+	if !elsewhere && previous != nil && previous.AdmissionToken == entry.AdmissionToken {
+		return
+	}
+	if m.paths.Hear(sessionID, elsewhere) {
+		m.pathMoved(sessionID)
+	}
 }
 
 func readTransfers(client *bus.Client, edge bool) bus.JetStreamAPI {
@@ -280,11 +324,15 @@ func (m *sessionDelivery) settleHandedOverOnce(ctx context.Context, sessionID st
 		return nil
 	}
 	if !answer.Delete {
+		var told error
+		if admission := m.untold(sessionID); answer.Word && admission != "" {
+			told = m.sessions.MarkServedElsewhere(locked, sessionID, admission, sentSeries(m.checkCounters.EdgeSessionWrites, "kind", "elsewhere_mark"))
+		}
 		noted, err := m.consumers.NoteStart(locked, sessionID, m.keptStart(sessionID).start)
 		if noted {
 			m.forgetKept(sessionID)
 		}
-		return err
+		return errors.Join(told, err)
 	}
 	deleted, err := m.consumers.DeleteHandedOver(locked, sessionID)
 	if err != nil {
@@ -320,7 +368,7 @@ func serveSessionMoves(met *metrics.Registry, paths *sessionpath.Records) {
 			return at.Unix()
 		}
 	}
-	met.NewGaugeFunc("envoy_session_moves_oldest_unfinished_timestamp_seconds", "Since when the oldest record of a session's move that is open, says unknown or does not decode has been so; 0 where none is", seconds(func(m sessionpath.Measurements) time.Time { return m.Oldest }))
+	met.NewGaugeFunc("envoy_session_moves_oldest_unfinished_timestamp_seconds", "Since when the oldest record of a session's move that is open, says unknown or cannot be read has been so; 0 where none is", seconds(func(m sessionpath.Measurements) time.Time { return m.Oldest }))
 	met.NewGaugeFunc("envoy_session_moves_last_way_back_timestamp_seconds", "When a session last went back from the new path to the old one; 0 where none did", seconds(func(m sessionpath.Measurements) time.Time { return m.WentBack }))
 	met.NewGaugeFunc("envoy_session_moves_last_complete_scan_timestamp_seconds", "When the listener last read the records of sessions' moves completely; 0 before the first time", seconds(func(m sessionpath.Measurements) time.Time { return m.Complete }))
 	met.NewGaugeFunc("envoy_session_moves_listener_start_timestamp_seconds", "When the listener began to read the records of sessions' moves", seconds(func(m sessionpath.Measurements) time.Time { return m.Started }))
