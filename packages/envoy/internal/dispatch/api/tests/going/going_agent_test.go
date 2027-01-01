@@ -859,7 +859,7 @@ func TestAgentSocketEndsClaimWithRevokedGrantAndFreesSlot(t *testing.T) {
 	}
 }
 
-func assertAgentClaimEnded(t *testing.T, listener *core.AgentListener, run, instance, state string) {
+func assertAgentClaimEnded(t *testing.T, listener *going.AgentListener, run, instance, state string) {
 	t.Helper()
 	ctx := t.Context()
 	var persisted string
@@ -875,7 +875,7 @@ func assertAgentClaimEnded(t *testing.T, listener *core.AgentListener, run, inst
 		t.Fatalf("refused claim persisted state=%q finished=%t released=%t end_frames=%d; want %q, finished, released, and one end frame",
 			persisted, finished, released, frames, state)
 	}
-	if got, err := core.AgentListenerClaimOneForTest(listener, ctx, instance); err != nil || got != nil {
+	if got, err := going.AgentListenerClaimOneForTest(listener, ctx, instance); err != nil || got != nil {
 		t.Fatalf("terminal run was reclaimable: %+v %v", got, err)
 	}
 }
@@ -1027,7 +1027,7 @@ func TestAgentSocketReplaysRosterAcrossHeartbeatsButNotLostRows(t *testing.T) {
 		roster.Store("[" + strings.Join(rows, ",") + "]")
 		testserver.ExpireStoredRoster(t, served)
 		snapshot := read(t)
-		var initial core.GoingRosterForTest
+		var initial going.GoingRosterForTest
 		if err := json.Unmarshal([]byte(snapshot), &initial); err != nil || initial.Total != 51 || len(initial.Sessions) != 50 || !strings.Contains(snapshot, issue) {
 			t.Fatalf("initial capped roster: total=%d returned=%d contains claim=%t error=%v",
 				initial.Total, len(initial.Sessions), strings.Contains(snapshot, issue), err)
@@ -1142,7 +1142,7 @@ func TestAgentSocketRosterReadsEveryPageOfAgents(t *testing.T) {
 				t.Fatalf("claim = %+v, %v", claim, err)
 			}
 			answer, err := client.Call(t.Context(), agentwire.CallRequest{Run: run, LeaseToken: claim.Run.LeaseToken, Kind: agentwire.KindRoute, Tool: agentwire.ReadRoster})
-			var told core.GoingRosterForTest
+			var told going.GoingRosterForTest
 			if err != nil || answer.Status != http.StatusOK || answer.Cut || json.Unmarshal(answer.Body, &told) != nil {
 				t.Fatalf("read roster = %d %s, %v", answer.Status, answer.Body, err)
 			}
@@ -1256,7 +1256,7 @@ func TestAgentSocketDistinguishesEmptyAndPrivateCutRosterHistory(t *testing.T) {
 func TestAgentRefusalCodesAreReadBackByTheirFrameNames(t *testing.T) {
 	t.Parallel()
 	for _, code := range []apicode.Code{apicode.AgentStaleLease, apicode.AgentGrantEnded, apicode.AgentCallRefused} {
-		if got, ok := core.AgentFrameCodesForTest[apirefusal.AgentError(code, "a refusal", "").Code]; !ok || got != code {
+		if got, ok := going.AgentFrameCodesForTest[apirefusal.AgentError(code, "a refusal", "").Code]; !ok || got != code {
 			t.Errorf("the refusal of %s reads back as %s (%t)", code, got, ok)
 		}
 	}

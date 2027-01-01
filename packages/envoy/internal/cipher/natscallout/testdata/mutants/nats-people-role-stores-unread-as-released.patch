@@ -3,7 +3,7 @@
 # must fail: TestAMissingHoldRowFailsClosed
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -415,6 +415,9 @@
+@@ -412,6 +412,9 @@
  	if errors.Is(unknown, errHoldUnread) {
  		return Decision{}, refuse(labelHoldUnknown, holdUnknownReason).because(unknown)
  	}
