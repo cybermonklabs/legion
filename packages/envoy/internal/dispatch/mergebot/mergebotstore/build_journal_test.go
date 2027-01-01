@@ -483,7 +483,7 @@ func TestALandingFinishesWithoutAMemberThatLeftItAlone(t *testing.T) {
 				ctx := t.Context()
 				g := pushedBuildStaging(t, s, "acme/"+name, false)
 				ref := mergebot.BuildRunRef{Staging: g.ID, Push: 2}
-				if err := s.AppendBuildEvent(ctx, mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: ref.Push, Kind: mergebot.BuildResult, Result: "failed", Bound: true}); err != nil {
+				if err := s.AppendBuildEvent(ctx, mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: ref.Push, Kind: mergebot.BuildResult, Result: "failed"}); err != nil {
 					t.Fatal(err)
 				}
 				cause := &mergebot.Cause{Complete: true, Targets: []mergebot.CauseTarget{{Label: "//pkg:red_test"}}}
