@@ -755,3 +755,22 @@ select pg_advisory_xact_lock(hashtextextended('interaction:' || :'item', 0)) \g 
 select 'command-bar-item', 'exclusive', 'transaction', 'item=' || :'item', * from fixture_advisory_locks;
 rollback;
 \endif
+
+-- a5bb380b with the change that adds these takes: several writers of search items share the lock of
+-- the whole table, and each locks its items and then the counts of their projects
+\set item 'comment 00000000-0000-4000-8000-000000000001'
+begin;
+select pg_advisory_xact_lock_shared(hashtext('dispatch-search-items'), 0) \g /dev/null
+\echo '# captured at a5bb380b (internal/dispatch/store/search_items_writers.go)'
+select 'search-items', 'shared', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+begin;
+select item from unnest(array[:'item']) as chosen (item) where pg_try_advisory_xact_lock(hashtext('dispatch-search-item'), hashtext(item)) \g /dev/null
+\echo '# captured at a5bb380b (internal/dispatch/store/search_items_writers.go)'
+select 'search-item', 'tried', 'transaction', 'item=' || :'item', * from fixture_advisory_locks;
+rollback;
+begin;
+select pg_advisory_xact_lock(hashtext('dispatch-search-word-counts'), project) from (select hashtext(:'project') as project) projects \g /dev/null
+\echo '# captured at a5bb380b (internal/dispatch/store/search_items_writers.go)'
+select 'search-word-counts', 'exclusive', 'transaction', 'project=' || :'project', * from fixture_advisory_locks;
+rollback;

@@ -248,7 +248,18 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &LegionObservations:
 		return LockLegionObservations()
 	case &SearchItems:
+		if mode == Shared {
+			return ShareSearchItems()
+		}
 		return LockSearchItems()
+	case &SearchItem:
+		take := TrySearchItems()
+		try, _ := take.Fragment()
+		return take.Embed(`select item from unnest($1::text[]) as chosen (item) where `+try, []string{in["item"]})
+	case &SearchWordCounts:
+		take := LockSearchWordCounts()
+		lock, _ := take.Fragment()
+		return take.Embed(`select `+lock+` from (select hashtext($1::text) as project) projects`, in["project"])
 	case &SearchIndexBuild:
 		return LockSearchIndexBuild()
 	case &IndexRetirement:

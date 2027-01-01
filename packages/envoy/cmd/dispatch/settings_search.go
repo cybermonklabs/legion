@@ -14,6 +14,7 @@ import (
 
 const (
 	meaningSlotsSetting                = "DISPATCH_MEANING_SLOTS"
+	searchItemsWritersSetting          = "DISPATCH_SEARCH_ITEMS_WRITERS"
 	searchKeywordListSetting           = "DISPATCH_SEARCH_KEYWORD_LIST"
 	searchKeywordListRestrictedSetting = "DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED"
 )
@@ -47,6 +48,13 @@ var _ = declareSettingGroup(settingGroup{
 			Description: "`on` makes a search of the present add, directly above its highest-ranked matching document, an issue that is not itself a hit, as a row of kind `issue` that shows that document's passage, where the search includes issues, the issue meets the status, author and date filters, the query writes no phrase, exclusion or `OR`, and the search did not broaden the query; `off` adds no such row. Either way an issue that is itself a hit ranks directly above its highest-ranked matching document unless it already ranks higher. Read once at boot; any value but `on` or `off` stops the boot."},
 		{Name: "DISPATCH_FILE_SEARCH", Default: "`off`", Required: "no",
 			Description: "Which uploaded text files a search finds by the words in them. `off` writes no file to the search table; `uploads` writes each file whose text Dispatch reads from now on: a new file, a new version, and an older file whose text it has not read yet. That holds from the moment every live process runs with it, and a file uploaded before that moment can stay out until `all`. `all` also writes, one at a time in the background, every text file that the search table lacks, once every live process serves the same build. Dispatch reads and stores the text of files at every value, so `all` later brings in the files that `off` and `uploads` left out. A lower value stops the writes that it leaves out, and files already in the search table can stay there. Read once at boot; any value but `off`, `uploads` or `all` stops the boot."},
+		{Name: searchItemsWritersSetting, Default: "`1`", Required: "no",
+			Integer: &integerRule{Min: 1, Max: store.SearchItemsWritersMost, Expected: fmt.Sprintf("a whole number from 1 to %d", store.SearchItemsWritersMost)},
+			Description: fmt.Sprintf("How many batches the worker that fills the search table writes at the same time, from 1 to %d. Each batch is one transaction on a connection of its own, which it takes from the shared pool while it runs, so the setting opens no further connection to the database. "+
+				"One process at a time fills the search table, under one lease, and all its batches run in that process. Each batch locks the items that it writes, so an older text never replaces a newer one. "+
+				"The counts of the words of one project are written by one batch after the other, so a second batch gains less where most new text belongs to one project. "+
+				"A process whose roles include `worker` refuses to start where this setting is above 1 and leaves fewer than %d connections of `DISPATCH_POOL_SIZE_SHARED`, less the %d of the background index builds, to everything else. Read once at boot.",
+				store.SearchItemsWritersMost, searchItemsWritersLeave, store.IndexBuildConnections)},
 		{Name: searchKeywordListSetting, Default: "`kinds`", Required: "no",
 			Description: fmt.Sprintf("Which keyword list a search of the present ranks. `one` makes one list over every kind that the search asks for: the best %[1]d items that the reader may read, or the best %[2]d of each kind where the search names some of the five kinds, each by its exact score, and of equal scores the newest first. Where the search has a condition or a filter, where its projects hold fewer than %[3]d items, or where a restricted member's search names no project (`DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED`), each kind first gives its best %[2]d by the kind's own word statistics, and the list is made of those, so it then holds at most %[2]d of a kind. `kinds` makes a list of the best %[2]d of each kind and gives the exact score to the best %[4]d of each. "+
 				"With `one`, a server that ranks without pg_textsearch, and one whose index over every kind is missing or still being built, reads as with `kinds`. One whose fill of `search_items_bm25_terms` is not done, or whose table `search_items_unwritten` is missing, makes the lists of `kinds` too, but still chooses its index by the number of items in the projects that the reader may read. To turn `one` on, set it for the `worker` role first, and for the other roles once that worker's first pass has written the keyword indexes out; to turn it off, set the `worker` role last. Only a worker with `one` writes them out often, at 200 saved items or after ten minutes, and one with `kinds` does so at 5,000. Beside such a worker the one list can score a row too low and miss it, such as one that a key fill moved, and it scores up to 5,000 saved rows one by one. Read once at boot; any other value stops the boot.",
@@ -65,6 +73,23 @@ func searchOneKeywordList(env settingValues, name string) (bool, error) {
 		return true, nil
 	default:
 		return false, fmt.Errorf("%s=%q (expected one or kinds)", name, value)
+	}
+}
+
+const searchItemsWritersLeave = 3
+
+func checkSearchItemsWriterConnections(boot bootConfig, problems *settingProblems) {
+	const poolSetting = "DISPATCH_POOL_SIZE_SHARED"
+	if boot.SearchItemsWriters <= 1 || !boot.Roles.Has(roles.Worker) || problems.has(searchItemsWritersSetting, poolSetting) {
+		return
+	}
+	pool, names := defaultSharedPoolSize, []string{searchItemsWritersSetting}
+	if size := boot.PoolSizes.Shared; size != nil {
+		pool, names = *size, append(names, poolSetting)
+	}
+	if free := pool - store.IndexBuildConnections - searchItemsWritersLeave; boot.SearchItemsWriters > free {
+		problems.group("invalid", fmt.Errorf("%s=%d: each writer holds a connection of the shared pool while it writes, and %s=%d leaves the writers %d beside the %d of the background index builds and %d for everything else: lower the writers, or raise the pool",
+			searchItemsWritersSetting, boot.SearchItemsWriters, poolSetting, pool, max(free, 0), store.IndexBuildConnections, searchItemsWritersLeave), names...)
 	}
 }
 

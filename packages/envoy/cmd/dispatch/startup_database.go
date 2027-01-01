@@ -54,7 +54,7 @@ func openServerStore(ctx context.Context, boot bootConfig, leaseCallers *store.L
 	if err != nil {
 		return nil, err
 	}
-	database.FileSearch = boot.FileSearch
+	database.FileSearch, database.SearchItemsWriters = boot.FileSearch, boot.SearchItemsWriters
 	boot.afterPoolOpen(database.Pool)
 	return database, nil
 }

@@ -16,20 +16,18 @@ import (
 )
 
 type searchItemsBatchEnd struct {
-	taken      int
-	more, held bool
-	err        error
+	taken int
+	more  bool
+	err   error
 }
 
 // heldSearchItemsWriter is a writer of a process of its own whose batch the test holds before it sends a
 // statement that holds the text before.
 type heldSearchItemsWriter struct {
-	store   *Store
-	writer  *SearchItemsWriter
 	before  string
 	reached chan uint32
 	release chan struct{}
-	ended   chan searchItemsBatchEnd
+	ended   <-chan searchItemsBatchEnd
 }
 
 func (h *heldSearchItemsWriter) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
@@ -42,15 +40,25 @@ func (h *heldSearchItemsWriter) TraceQueryStart(ctx context.Context, conn *pgx.C
 
 func (*heldSearchItemsWriter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-func (h *heldSearchItemsWriter) batch(ctx context.Context) {
-	taken, more, held, err := h.writer.TryDrainSearchItemsQueue(ctx, versions.HeadForm)
-	h.ended <- searchItemsBatchEnd{taken, more, held, err}
+func startSearchItemsBatch(ctx context.Context, writer *SearchItemsWriter) <-chan searchItemsBatchEnd {
+	ended := make(chan searchItemsBatchEnd, 1)
+	go func() {
+		taken, more, _, err := writer.drainSizedBatch(ctx, versions.HeadForm, false, nil)
+		ended <- searchItemsBatchEnd{taken, more, err}
+	}()
+	return ended
 }
 
-func (h *heldSearchItemsWriter) goOn(t *testing.T) searchItemsBatchEnd {
+func requireBatchOf(t *testing.T, what string, ended <-chan searchItemsBatchEnd, want int) {
 	t.Helper()
+	if end := testwait.Receive(t, what, ended); end.err != nil || end.taken != want {
+		t.Fatalf("%s took %d queue rows (%v), want %d", what, end.taken, end.err, want)
+	}
+}
+
+func (h *heldSearchItemsWriter) goOn() <-chan searchItemsBatchEnd {
 	close(h.release)
-	return testwait.Receive(t, "the held batch", h.ended)
+	return h.ended
 }
 
 func searchItemsProcess(t *testing.T, database *Store, writers int, configure func(*pgxpool.Config)) *Store {
@@ -68,12 +76,11 @@ func firstSearchItemsWriter(s *Store) *SearchItemsWriter {
 
 func holdASearchItemsWriter(t *testing.T, database *Store, before string) (*heldSearchItemsWriter, uint32) {
 	t.Helper()
-	held := &heldSearchItemsWriter{before: before, reached: make(chan uint32, 1), release: make(chan struct{}), ended: make(chan searchItemsBatchEnd, 1)}
-	held.store = searchItemsProcess(t, database, 2, func(config *pgxpool.Config) {
+	held := &heldSearchItemsWriter{before: before, reached: make(chan uint32, 1), release: make(chan struct{})}
+	process := searchItemsProcess(t, database, 2, func(config *pgxpool.Config) {
 		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, held)
 	})
-	held.writer = firstSearchItemsWriter(held.store)
-	go held.batch(testwait.Context(t))
+	held.ended = startSearchItemsBatch(testwait.Context(t), firstSearchItemsWriter(process))
 	return held, testwait.Receive(t, "the held batch to reach "+before, held.reached)
 }
 
@@ -140,26 +147,16 @@ func TestAnOlderTextNeverLandsOverANewerOne(t *testing.T) {
 			rewriteSearchItemsComment(t, database, "version 5", "version 6")
 			addSearchItemsComments(t, database, "another")
 			other := firstSearchItemsWriter(searchItemsProcess(t, database, row.writers, func(*pgxpool.Config) {}))
-			newer := make(chan searchItemsBatchEnd, 1)
-			go func() {
-				taken, more, _, err := other.drainSizedBatch(ctx, versions.HeadForm, false, nil)
-				newer <- searchItemsBatchEnd{taken: taken, more: more, err: err}
-			}()
+			newer := startSearchItemsBatch(ctx, other)
 			if row.writers > 1 {
-				if end := testwait.Receive(t, "the other process's batch", newer); end.err != nil || end.taken != 1 {
-					t.Fatalf("beside a batch that holds the comment the other writer took %d rows (%v), want the other comment's", end.taken, end.err)
-				}
+				requireBatchOf(t, "the other process's batch, beside one that holds the comment,", newer, 1)
 				requireComments(t, "while the first batch runs search_items holds", commentsInTheSearchTable(t, database), "another", "version 4")
 			} else {
-				awaitAnyBlockedBy(t, database, pid)
+				awaitASessionBlockedBy(t, database, pid)
 			}
-			if end := older.goOn(t); end.err != nil || end.taken != 1 {
-				t.Fatalf("the held batch took %d rows (%v), want 1", end.taken, end.err)
-			}
+			requireBatchOf(t, "the held batch", older.goOn(), 1)
 			if row.writers == 1 {
-				if end := testwait.Receive(t, "the batch that waited for the lock", newer); end.err != nil || end.taken != 2 {
-					t.Fatalf("the batch behind the lock took %d rows (%v), want 2", end.taken, end.err)
-				}
+				requireBatchOf(t, "the batch that waited for the lock", newer, 2)
 			}
 			for range 2 {
 				if _, _, _, err := other.TryDrainSearchItemsQueue(ctx, versions.HeadForm); err != nil {
@@ -171,15 +168,15 @@ func TestAnOlderTextNeverLandsOverANewerOne(t *testing.T) {
 	}
 }
 
-func awaitAnyBlockedBy(t *testing.T, database *Store, holder uint32) {
+func awaitASessionBlockedBy(t *testing.T, database *Store, holder uint32) (waiting uint32) {
 	t.Helper()
-	testwait.Until(t, "a session to queue behind the held batch", func() (int, bool) {
-		var waiting int
-		if err := database.Pool.QueryRow(testwait.Context(t), `select count(*) from pg_stat_activity where datname = current_database() and $1::int = any(pg_blocking_pids(pid))`, int32(holder)).Scan(&waiting); err != nil {
-			t.Fatalf("read which sessions wait for backend %d: %v", holder, err)
+	testwait.Until(t, "a session to wait for the one that holds the lock", func() (uint32, bool) {
+		if err := database.Pool.QueryRow(testwait.Context(t), `select coalesce(max(pid), 0) from pg_stat_activity where datname = current_database() and $1::int = any(pg_blocking_pids(pid))`, int32(holder)).Scan(&waiting); err != nil {
+			t.Fatalf("read which session waits for backend %d: %v", holder, err)
 		}
 		return waiting, waiting > 0
 	})
+	return waiting
 }
 
 // A writer whose session ends between its read and its write leaves the item in the queue, and the next
@@ -193,38 +190,18 @@ func TestAWriterCutOffBeforeItsWriteLeavesTheItemToTheNext(t *testing.T) {
 	cut, pid := holdASearchItemsWriter(t, database, beforeItsWrite)
 	rewriteSearchItemsComment(t, database, "version 1", "version 2")
 	seedSearchItemsExec(t, database, "the end of the writer's session", `select pg_terminate_backend($1)`, int32(pid))
-	if end := cut.goOn(t); end.err == nil {
+	if end := testwait.Receive(t, "the cut batch", cut.goOn()); end.err == nil {
 		t.Fatal("control: the cut batch answered no error")
 	}
 	if queued := queuedSearchItems(t, database); len(queued) != 2 {
 		t.Fatalf("after the cut the queue holds %q, want both rows of the comment", queued)
 	}
 	next := firstSearchItemsWriter(searchItemsProcess(t, database, 2, func(*pgxpool.Config) {}))
-	if taken, _, _, err := next.TryDrainSearchItemsQueue(ctx, versions.HeadForm); err != nil || taken != 2 {
-		t.Fatalf("the next writer took %d rows (%v), want 2", taken, err)
-	}
+	requireBatchOf(t, "the next writer's batch", startSearchItemsBatch(ctx, next), 2)
 	requireComments(t, "after the next writer search_items holds", commentsInTheSearchTable(t, database), "version 2")
 }
 
 const beforeItsCommit = "commit"
-
-func requireExactSearchWordCounts(t *testing.T, database *Store) {
-	t.Helper()
-	var wrong []string
-	if err := database.Pool.QueryRow(testwait.Context(t), `
-		with words as (
-		  select s.project_key, w.word, count(*) as items
-		    from search_items s cross join lateral unnest(tsvector_to_array(s.search)) w (word)
-		   where s.project_key is not null group by 1, 2)
-		select coalesce(array_agg(format('%s %s: %s kept, %s in search_items', coalesce(k.project_key, w.project_key), coalesce(k.word, w.word), k.items, w.items)), '{}')
-		  from search_word_counts k full join words w on w.project_key = k.project_key and w.word = k.word
-		 where k.items is distinct from w.items`).Scan(&wrong); err != nil {
-		t.Fatalf("compare the search word counts with search_items: %v", err)
-	}
-	if len(wrong) > 0 {
-		t.Errorf("%d search word counts are wrong: %q", len(wrong), wrong)
-	}
-}
 
 // Two writers count the words of one project at one time. The first stands before its commit, its counts
 // written, while the second writes its own item.
@@ -261,23 +238,55 @@ func TestTwoWritersCountTheWordsOfOneProjectExactly(t *testing.T) {
 			first, pid := holdASearchItemsWriter(t, database, beforeItsCommit)
 			addSearchItemsComments(t, database, "shared second")
 			second := firstSearchItemsWriter(searchItemsProcess(t, database, 2, func(*pgxpool.Config) {}))
-			ended := make(chan searchItemsBatchEnd, 1)
-			go func() {
-				taken, more, _, err := second.drainSizedBatch(ctx, versions.HeadForm, false, nil)
-				ended <- searchItemsBatchEnd{taken: taken, more: more, err: err}
-			}()
-			awaitAnyBlockedBy(t, database, pid)
-			if end := first.goOn(t); end.err != nil || end.taken != 1 {
-				t.Fatalf("the first batch took %d rows (%v), want 1", end.taken, end.err)
-			}
-			if end := testwait.Receive(t, "the second batch", ended); end.err != nil || end.taken != 1 {
-				t.Fatalf("the second batch took %d rows (%v), want 1", end.taken, end.err)
-			}
+			ended := startSearchItemsBatch(ctx, second)
+			awaitASessionBlockedBy(t, database, pid)
+			requireBatchOf(t, "the first batch", first.goOn(), 1)
+			requireBatchOf(t, "the second batch", ended, 1)
 			if _, err := database.FillSearchWordCounts(ctx, map[string]int{}); err != nil {
 				t.Fatal(err)
 			}
 			requireComments(t, "after both batches search_items holds", commentsInTheSearchTable(t, database), "shared first", "shared second")
-			requireExactSearchWordCounts(t, database)
+			requireWordCountsHoldTheirRows(t, database, "after both batches", "SRCH")
 		})
 	}
+}
+
+// PostgreSQL counts the words of one batch's changed items first and those of its new items after them.
+// The first writer has counted one word of its changed comment when the second writer counts a new
+// comment with that word.
+//
+// Negative control: without the lock of the project's counts the second writer holds the project's row
+// and waits for the word, the first then waits for the row, and PostgreSQL ends one batch for a deadlock.
+func TestTwoWritersOfOneProjectNeverWaitForEachOther(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := searchItemsWithComments(t, "mango zebra", "changed")
+	drainSearchItems(t, database)
+	if _, err := database.FillSearchWordCounts(ctx, map[string]int{}); err != nil {
+		t.Fatal(err)
+	}
+	rewriteSearchItemsComment(t, database, "changed", "changed mango zebra")
+	addSearchItemsComments(t, database, "new beside the changed")
+	word, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = word.Rollback(context.Background()) })
+	if tag, err := word.Exec(ctx, `select from search_word_counts where project_key = 'SRCH' and word = 'zebra' for update`); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("hold the count of the word zebra: %v, %v", tag, err)
+	}
+	writer := func() *SearchItemsWriter {
+		return firstSearchItemsWriter(searchItemsProcess(t, database, 2, func(*pgxpool.Config) {}))
+	}
+	mixed := startSearchItemsBatch(ctx, writer())
+	holder := awaitASessionBlockedBy(t, database, word.Conn().PgConn().PID())
+	addSearchItemsComments(t, database, "another mango")
+	added := startSearchItemsBatch(ctx, writer())
+	awaitASessionBlockedBy(t, database, holder)
+	if err := word.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	requireBatchOf(t, "the batch of a changed and a new comment", mixed, 2)
+	requireBatchOf(t, "the batch of another new comment", added, 1)
+	requireWordCountsHoldTheirRows(t, database, "both batches", "SRCH")
 }
