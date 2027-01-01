@@ -18,7 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -49,7 +50,7 @@ var (
 )
 
 // If this test fails because it is brittle, delete it.
-func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
+func TestAFailedCommitDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 	t.Parallel()
 	appKey := apitest.FixtureAppPEM(t)
 
@@ -301,6 +302,12 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 			})
 		}
 	})
+}
+
+// If this test fails because it is brittle, delete it.
+func TestADiscoveryThatGitHubRefusesLeavesTheCheckNotKnown(t *testing.T) {
+	t.Parallel()
+	appKey := apitest.FixtureAppPEM(t)
 
 	t.Run("commit-pulls of the issue's own commit answers 500 while the linked repository's discovery answers, so the linked result reads unknown for read_failed and names no repository, since its own repository's read answered", func(t *testing.T) {
 		t.Parallel()
@@ -335,7 +342,7 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 		t.Parallel()
 		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
 			rig, head := newDiscoveryIssue(t, appKey, false)
-			commits := make([]string, core.ResultsReadConcurrencyForTest+1)
+			commits := make([]string, checkkit.ResultsReadConcurrencyForTest+1)
 			for index := range commits {
 				commits[index] = fmt.Sprintf("%040x", 0xc100+index)
 				rig.Record(t, historicalPass(index), "k1", "pass", commits[index])
@@ -344,8 +351,8 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 			rig.github.Holds(gate.Hold)
 			before := rig.github.Snapshot()
 			response := rig.start(t, t.Context(), caller)
-			started := make([]string, 0, core.ResultsReadConcurrencyForTest)
-			for range core.ResultsReadConcurrencyForTest {
+			started := make([]string, 0, checkkit.ResultsReadConcurrencyForTest)
+			for range checkkit.ResultsReadConcurrencyForTest {
 				started = append(started, testwait.Receive(t, "the read's first discoveries to reach GitHub", gate.arrived))
 			}
 			limited := started[0]
@@ -443,6 +450,12 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 			notKnown(t, rig, read, head)
 		})
 	})
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAnUnattributedPullRequestLeavesTheCheckNotKnown(t *testing.T) {
+	t.Parallel()
+	appKey := apitest.FixtureAppPEM(t)
 
 	t.Run("a pull request at the commit whose commit messages GitHub fails to list is stored without its attribution, so the check reads unknown for read_failed", func(t *testing.T) {
 		t.Parallel()
@@ -720,6 +733,12 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 			})
 		})
 	})
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAFailedRepositoryReadLeavesTheCheckNotKnown(t *testing.T) {
+	t.Parallel()
+	appKey := apitest.FixtureAppPEM(t)
 
 	t.Run("control: a read with no failed discovery, whose discoveries name no pull request, keeps other_commit", func(t *testing.T) {
 		t.Parallel()
@@ -899,6 +918,64 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 		}
 	})
 
+	t.Run("the read of a linked repository answers 500, so a default_branch result at a commit of it reads unknown for read_failed naming it, not repository_unreadable, and the read after GitHub recovers places it at another commit of that repository", func(t *testing.T) {
+		t.Parallel()
+		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+			rig := newDiscoveryRig(t, appKey, "FDL")
+			rig.Upload(t, siblingChecks+"\n"+apitest.AfterMergeAndDefaultChecks)
+			storeParityHead(t, rig.stack.rig.Database, 41, apitest.HeadCommit, rig.issue, rig.clock.Now().Add(-time.Hour))
+			rig.linksTools(t)
+			rig.Record(t, trunkAtLinked, "k5", "pass", linkedUnheadedCommit)
+			if repo := apitest.StoredCommitRepo(t, rig.stack.rig.Database, displaymodel.CheckResult{ID: rig.ids[trunkAtLinked]}); repo == nil || *repo != parityLinkedRepo {
+				t.Fatalf("%s is stored as of %v, want %s", trunkAtLinked, repo, parityLinkedRepo)
+			}
+			repository := parityLinkedCall(parityRepository)
+			rig.github.Answer(repository, discoveryServerError)
+			read, asked := rig.Read(t, caller, "the read whose read of the linked repository GitHub answers 500")
+			wantAsked(t, asked, repository, 1)
+			rig.wantStands(t, read, "k5", trunkAtLinked, notKnownResult+" of "+parityLinkedRepo)
+			rig.github.Answer(repository, linkedRepositoryAnswered)
+			read, asked = rig.Read(t, caller, "the read once GitHub answers the linked repository again")
+			wantAsked(t, asked, repository, 1)
+			rig.wantStands(t, read, "k5", trunkAtLinked, model.CommitOtherCommit+" of "+parityLinkedRepo)
+		})
+	})
+
+	t.Run("control: a repository the App cannot read keeps repository_unreadable", func(t *testing.T) {
+		t.Parallel()
+		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+			rig, head := newDiscoveryIssue(t, appKey, false)
+			rig.recordUnheaded(t)
+			rig.stack.github.loseRepository()
+			read, asked := rig.Read(t, caller, "the read of a repository the App lost")
+			wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 0)
+			unreadable := model.CommitUnknown + " (" + model.ReasonRepositoryUnreadable + ")"
+			rig.wantStands(t, read, "k1", passAtUnheaded, unreadable)
+			rig.wantStands(t, read, "k1", passAtSecond, unreadable)
+			rig.wantStands(t, read, "k1", passAtHead, model.CommitAtBasis+" "+head)
+		})
+	})
+
+	t.Run("control: inside the claim of a read whose discovery answered, the stored rows answer", func(t *testing.T) {
+		t.Parallel()
+		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+			rig, head := newDiscoveryIssue(t, appKey, false)
+			rig.recordUnheaded(t)
+			rig.Read(t, discoveryWriter, "the writer's read that claims the commits")
+			rig.github.Answer(pullsKey(parityRepo, unheadedCommit), discoveryAnswered(parityOpenPull(61, unheadedCommit, rig.issue)))
+			rig.clock.advance(time.Minute)
+			read, asked := rig.Read(t, caller, "the read inside the claim")
+			wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 0)
+			keptAnswer(t, rig, read, head)
+		})
+	})
+}
+
+// If this test fails because it is brittle, delete it.
+func TestResultsThatSpellOneRepositoryTwoWaysAskGitHubOnce(t *testing.T) {
+	t.Parallel()
+	appKey := apitest.FixtureAppPEM(t)
+
 	const (
 		againAtLinked     = "k1's second pass at the commit of the linked repository no head names"
 		capitalLinkedRepo = "Acme/Tools"
@@ -1010,58 +1087,6 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 				})
 			})
 		}
-	})
-
-	t.Run("the read of a linked repository answers 500, so a default_branch result at a commit of it reads unknown for read_failed naming it, not repository_unreadable, and the read after GitHub recovers places it at another commit of that repository", func(t *testing.T) {
-		t.Parallel()
-		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
-			rig := newDiscoveryRig(t, appKey, "FDL")
-			rig.Upload(t, siblingChecks+"\n"+apitest.AfterMergeAndDefaultChecks)
-			storeParityHead(t, rig.stack.rig.Database, 41, apitest.HeadCommit, rig.issue, rig.clock.Now().Add(-time.Hour))
-			rig.linksTools(t)
-			rig.Record(t, trunkAtLinked, "k5", "pass", linkedUnheadedCommit)
-			if repo := apitest.StoredCommitRepo(t, rig.stack.rig.Database, displaymodel.CheckResult{ID: rig.ids[trunkAtLinked]}); repo == nil || *repo != parityLinkedRepo {
-				t.Fatalf("%s is stored as of %v, want %s", trunkAtLinked, repo, parityLinkedRepo)
-			}
-			repository := parityLinkedCall(parityRepository)
-			rig.github.Answer(repository, discoveryServerError)
-			read, asked := rig.Read(t, caller, "the read whose read of the linked repository GitHub answers 500")
-			wantAsked(t, asked, repository, 1)
-			rig.wantStands(t, read, "k5", trunkAtLinked, notKnownResult+" of "+parityLinkedRepo)
-			rig.github.Answer(repository, linkedRepositoryAnswered)
-			read, asked = rig.Read(t, caller, "the read once GitHub answers the linked repository again")
-			wantAsked(t, asked, repository, 1)
-			rig.wantStands(t, read, "k5", trunkAtLinked, model.CommitOtherCommit+" of "+parityLinkedRepo)
-		})
-	})
-
-	t.Run("control: a repository the App cannot read keeps repository_unreadable", func(t *testing.T) {
-		t.Parallel()
-		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
-			rig, head := newDiscoveryIssue(t, appKey, false)
-			rig.recordUnheaded(t)
-			rig.stack.github.loseRepository()
-			read, asked := rig.Read(t, caller, "the read of a repository the App lost")
-			wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 0)
-			unreadable := model.CommitUnknown + " (" + model.ReasonRepositoryUnreadable + ")"
-			rig.wantStands(t, read, "k1", passAtUnheaded, unreadable)
-			rig.wantStands(t, read, "k1", passAtSecond, unreadable)
-			rig.wantStands(t, read, "k1", passAtHead, model.CommitAtBasis+" "+head)
-		})
-	})
-
-	t.Run("control: inside the claim of a read whose discovery answered, the stored rows answer", func(t *testing.T) {
-		t.Parallel()
-		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
-			rig, head := newDiscoveryIssue(t, appKey, false)
-			rig.recordUnheaded(t)
-			rig.Read(t, discoveryWriter, "the writer's read that claims the commits")
-			rig.github.Answer(pullsKey(parityRepo, unheadedCommit), discoveryAnswered(parityOpenPull(61, unheadedCommit, rig.issue)))
-			rig.clock.advance(time.Minute)
-			read, asked := rig.Read(t, caller, "the read inside the claim")
-			wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 0)
-			keptAnswer(t, rig, read, head)
-		})
 	})
 }
 
@@ -1621,7 +1646,7 @@ var linkedRepositoryAnswered = discoveryAnswered(fmt.Sprintf(`{"full_name":%q,"d
 
 func (r *discoveryRig) Read(t *testing.T, caller discoveryCaller, what string) (apitest.IssueResults, map[string]int) {
 	t.Helper()
-	return r.ReadAt(t, caller, core.NoCommitNamedForTest, what)
+	return r.ReadAt(t, caller, checkkit.NoCommitNamedForTest, what)
 }
 
 func (r *discoveryRig) ReadAt(t *testing.T, caller discoveryCaller, at, what string) (apitest.IssueResults, map[string]int) {
@@ -1636,14 +1661,14 @@ func (r *discoveryRig) ReadAt(t *testing.T, caller discoveryCaller, at, what str
 
 func (r *discoveryRig) start(t *testing.T, ctx context.Context, caller discoveryCaller) <-chan *httptest.ResponseRecorder {
 	t.Helper()
-	return r.startAt(t, ctx, caller, core.NoCommitNamedForTest)
+	return r.startAt(t, ctx, caller, checkkit.NoCommitNamedForTest)
 }
 
 func (r *discoveryRig) startAt(t *testing.T, ctx context.Context, caller discoveryCaller, at string) <-chan *httptest.ResponseRecorder {
 	t.Helper()
 	settleAndQuiesce(t, r.stack.rig, r.stack.documentClock)
 	path := "/api/v1/issues/" + r.issue + "/results"
-	if at != core.NoCommitNamedForTest {
+	if at != checkkit.NoCommitNamedForTest {
 		path += "?at=" + at
 	}
 	request := r.caller.Presenting(t, http.MethodGet, path, caller.token, nil).WithContext(ctx)
