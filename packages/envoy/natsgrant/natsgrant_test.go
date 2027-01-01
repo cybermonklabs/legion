@@ -148,6 +148,7 @@ func TestSessionMoveIsExactly(t *testing.T) {
 			"$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers",
 			"$JS.API.STREAM.MSG.GET.KV_envoy_interests",
 			"$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions",
+			"envoy.catchup.v1.move_end.tool.*",
 		},
 		Subscribe: []string{"_INBOX_envoy._session_move.>"},
 	}, natsgrant.SessionMove())

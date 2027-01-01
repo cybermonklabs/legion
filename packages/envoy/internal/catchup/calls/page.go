@@ -188,7 +188,7 @@ func (b *mailbox) judges(v copies.Viewer, entry copies.Entry, step *mailrules.Pa
 		step.Disposition = "noted_fanout_gap"
 		return true
 	}
-	if slices.ContainsFunc(b.numbers.Refused, func(refused mailrules.RefusalReservation) bool { return refused.Told && refused.Seq == entry.Seq }) {
+	if b.hasRefused(entry.Seq) {
 		step.Disposition = "hidden"
 		return true
 	}
@@ -212,6 +212,10 @@ func (b *mailbox) judges(v copies.Viewer, entry copies.Entry, step *mailrules.Pa
 		b.seen = append(b.seen, entry.Seq)
 	}
 	return judged.Disposition != ""
+}
+
+func (b *mailbox) hasRefused(seq uint64) bool {
+	return slices.ContainsFunc(b.numbers.Refused, func(refused mailrules.RefusalReservation) bool { return refused.Told && refused.Seq == seq })
 }
 
 func (b *mailbox) passes(last mailrules.Position, gone uint64) mailrules.Position {
