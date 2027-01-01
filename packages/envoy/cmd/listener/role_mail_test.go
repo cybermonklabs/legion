@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -544,7 +546,7 @@ func TestAListenerAsksTheServiceInItsOwnNameForItsSession(t *testing.T) {
 	held := native.HeldRole{Project: "ACME", Role: "reviewer", HolderEpoch: 7}
 	ended := native.RoleReceiptRequest{HeldRole: held, Copy: strings.Repeat("ab", 32), Seq: 1}
 	ctx := testwait.Context(t)
-	for verb, ask := range map[string]func() error{
+	asks := map[string]func() error{
 		native.RoleHoldersVerb: func() error { _, err := calls.Holders(ctx, native.RoleHoldersRequest{}); return err },
 		native.RoleCallVerbCatchup: func() error {
 			_, err := calls.Catchup(ctx, by, native.RoleCatchupRequest{HeldRole: held})
@@ -555,7 +557,11 @@ func TestAListenerAsksTheServiceInItsOwnNameForItsSession(t *testing.T) {
 			_, err := calls.Refuse(ctx, by, native.RoleRefuseRequest{RoleReceiptRequest: ended, Reason: native.DeadLetterReason{Kind: native.RefuseKindHostRefused}})
 			return err
 		},
-	} {
+	}
+	require.Len(t, asks, reflect.TypeOf(calls).NumMethod(), "a call to the role service has no row")
+	ownName := native.RoleServiceOnBehalfOf(native.RoleCallerListener, calls.listener)
+	mayBearIt := []string{native.RoleCallVerbCatchup, native.RoleCallVerbReceipt, native.RoleCallVerbRefuse}
+	for verb, ask := range asks {
 		refused := ask()
 		require.Error(t, refused, "an answer that says nothing")
 		require.Len(t, asked, 1, "%s: %v", verb, refused)
@@ -572,5 +578,7 @@ func TestAListenerAsksTheServiceInItsOwnNameForItsSession(t *testing.T) {
 		} else {
 			require.Equal(t, &by, authority.Delegated)
 		}
+		bearsIt := authority.Delegated != nil && authority.Delegated.Scope.OnBehalfOf == ownName
+		require.False(t, bearsIt && !slices.Contains(mayBearIt, verb), "%s: the service takes the listener for the holder of a claim or the sender of a message", verb)
 	}
 }
