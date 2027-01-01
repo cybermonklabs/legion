@@ -232,6 +232,12 @@ function activityLines(events: readonly DispatchEvent[]): Map<number, ListedLine
   );
 }
 
+function listedIn(lines: ReadonlyMap<number, ListedLine>, id: number): ListedLine {
+  const line = lines.get(id);
+  if (line === undefined) throw new Error(`Activity lists no line for event ${id}`);
+  return line;
+}
+
 function historyLines(
   events: readonly DispatchEvent[],
   input: Partial<HistoryInput> = {}
@@ -275,8 +281,8 @@ test("each of the 24 kinds the outline once drew is a line of the history as Act
     FORMER_OUTLINE_KINDS.map(([type], index) => {
       const drawn = events[index];
       if (drawn === undefined) throw new Error(`no event of ${type}`);
-      const line = activity.get(drawn.id);
-      expect(line?.person, `Activity draws ${type} with no person`).toEqual(drawn.actor);
+      const line = listedIn(activity, drawn.id);
+      expect(line.person, `Activity draws ${type} with another person`).toEqual(drawn.actor);
       return [type, DRAWN_IN_THE_CONVERSATION.includes(type) ? "not listed" : line];
     })
   );
@@ -316,7 +322,7 @@ test("an answer a later answer replaced is a line of the history, and only the q
   const [, first] = events;
   if (first === undefined) throw new Error("the first answer was not seeded");
 
-  expect([...historyLines(events)]).toEqual([[first.id, activity.get(first.id)]]);
+  expect([...historyLines(events)]).toEqual([[first.id, listedIn(activity, first.id)]]);
 });
 
 test("a document's saved version and a person's edit of it are lines, an upload is one entry and a handoff is no line", () => {
@@ -355,9 +361,9 @@ test("a document's saved version and a person's edit of it are lines, an upload 
     today: "2026-11-15",
   });
 
-  expect([...historyLines(events, { artifacts: [spec, shot], comments: [], messages: [] })]).toEqual(
-    [edited, saved].map((one) => [one.id, activity.get(one.id)])
-  );
+  expect([
+    ...historyLines(events, { artifacts: [spec, shot], comments: [], messages: [] }),
+  ]).toEqual([edited, saved].map((one) => [one.id, listedIn(activity, one.id)]));
   expect(
     flat(days).flatMap((entry) =>
       entry.kind === "uploads" ? entry.files.map((one) => one.id) : []

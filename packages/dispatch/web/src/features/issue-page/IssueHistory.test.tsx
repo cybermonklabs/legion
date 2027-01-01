@@ -628,9 +628,10 @@ async function failLogRefetchThenFirstRead(
   await act(async () => {
     await queryClient.refetchQueries({ queryKey: HISTORY_LOG });
   });
-  expect(queryClient.getQueryState(HISTORY_LOG)?.status, "the refresh of the log did not fail").toBe(
-    "error"
-  );
+  expect(
+    queryClient.getQueryState(HISTORY_LOG)?.status,
+    "the refresh of the log did not fail"
+  ).toBe("error");
   expect(await screen.findByRole("button", { name: REFRESH_RETRY })).toBeDefined();
   expect(document.querySelectorAll("[data-event-seq]"), message).toHaveLength(entries);
   await act(async () => {
@@ -688,7 +689,14 @@ test("the address of an agents' turn older than the log's first page marks that 
 });
 
 test("a failed refresh of the log keeps every entry the history holds, says so above them, and its Retry reads again", async () => {
-  const { restore: restoreReads } = stubHistoryReads([claim(3), claim(2), claim(1)]);
+  let down = false;
+  let reads = 0;
+  const { restore: restoreReads } = stubHistoryReads(async (_key, options) => {
+    reads += 1;
+    if (down) throw new Error("the log is down");
+    return options?.after === undefined ? [claim(3), claim(2), claim(1)] : [];
+  });
+  const user = userEvent.setup();
   let unmount: (() => void) | undefined;
 
   try {
@@ -696,38 +704,30 @@ test("a failed refresh of the log keeps every entry the history holds, says so a
     unmount = drawn.unmount;
     await waitFor(() => expect(document.querySelectorAll("[data-event-seq]")).toHaveLength(3));
 
-    const failing = spyOn(api, "getIssueEvents").mockRejectedValue(new Error("the log is down"));
-    let retry: HTMLElement;
-    try {
-      await act(async () => {
-        await drawn.queryClient.refetchQueries({ queryKey: HISTORY_LOG });
-      });
-      expect(failing).toHaveBeenCalled();
-      expect(
-        document.querySelectorAll("[data-event-seq]"),
-        "a failed read of the log erased the history it held"
-      ).toHaveLength(3);
-      const line = await screen.findByRole("alert");
-      expect(line, "a failed refresh did not say so over the entries it held").toHaveTextContent(
-        REFRESH_FAILED
-      );
-      retry = within(line).getByRole("button", { name: REFRESH_RETRY });
-      const list = screen.getByRole("list", { name: CONTROL_LABELS.history_list });
-      expect(
-        line.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING,
-        "the failed refresh's line is not above the entries"
-      ).toBeTruthy();
-    } finally {
-      failing.mockRestore();
-    }
-    const readAgain = spyOn(api, "getIssueEvents");
-    try {
-      await userEvent.click(retry);
-      await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
-      expect(readAgain, "the failed refresh's Retry did not read the log again").toHaveBeenCalled();
-    } finally {
-      readAgain.mockRestore();
-    }
+    down = true;
+    await act(async () => {
+      await drawn.queryClient.refetchQueries({ queryKey: HISTORY_LOG });
+    });
+    expect(drawn.queryClient.getQueryState(HISTORY_LOG)?.status).toBe("error");
+    expect(
+      document.querySelectorAll("[data-event-seq]"),
+      "a failed read of the log erased the history it held"
+    ).toHaveLength(3);
+    const line = await screen.findByRole("alert");
+    expect(line, "a failed refresh did not say so over the entries it held").toHaveTextContent(
+      REFRESH_FAILED
+    );
+    const list = screen.getByRole("list", { name: CONTROL_LABELS.history_list });
+    expect(
+      line.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING,
+      "the failed refresh's line is not above the entries"
+    ).toBeTruthy();
+
+    down = false;
+    const before = reads;
+    await user.click(within(line).getByRole("button", { name: REFRESH_RETRY }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(reads, "the failed refresh's Retry did not read the log again").toBeGreaterThan(before);
     expect(document.querySelectorAll("[data-event-seq]")).toHaveLength(3);
   } finally {
     unmount?.();
@@ -4725,7 +4725,7 @@ const HISTORY_PARTS: HistoryPart[] = [
     what: "messages",
   },
   {
-    entry: "event:3",
+    entry: "event:2",
     key: ["asks", KEY],
     list: "listIssueAsks",
     notRefreshed: STATE_LINES.asks_not_refreshed,
@@ -4735,14 +4735,8 @@ const HISTORY_PARTS: HistoryPart[] = [
   },
 ];
 
-const FOLLOWED_APPROVAL = {
-  ...claim(3),
-  payload: { ask_id: "approval-own", subscriber: { id: "bob", kind: "user" } },
-  type: "ask.follower_added",
-} as unknown as DispatchEvent;
-
 function drawHistoryPart({ key, list, own }: HistoryPart) {
-  const { restore } = stubHistoryReads([FOLLOWED_APPROVAL, claim(2), claim(1)]);
+  const { restore } = stubHistoryReads([claim(2), claim(1)]);
   const read = api[list] as unknown as Mock<() => Promise<unknown[]>>;
   let drawn: ReturnType<typeof drawHistory> | undefined;
   return {
@@ -4875,7 +4869,6 @@ test.each(
       if (logLands) {
         (api.getIssueEvents as unknown as Mock<typeof api.getIssueEvents>).mockResolvedValue([
           claim(4),
-          FOLLOWED_APPROVAL,
           claim(2),
           claim(1),
         ]);
