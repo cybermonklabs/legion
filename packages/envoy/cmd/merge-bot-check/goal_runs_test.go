@@ -701,3 +701,74 @@ func TestGoalPullStackReadsGraphQLsStackObject(t *testing.T) {
 		})
 	}
 }
+
+// The goal reads, once for each branch, every pull request based on the base branch of an unmerged
+// pull request in no GitHub stack whose base is not main, and keeps those open at some time in the
+// window. A listed pull request on another base fails the read.
+func TestGoalRecordsThePullRequestsBasedOnTheBranchOfEachUnmergedLayer(t *testing.T) {
+	t.Parallel()
+	const h = time.Hour
+	from := goalWeekStart
+	at := func(d time.Duration) string { return from.Add(d).Format(time.RFC3339) }
+	row := func(number int, base, created, closed string) map[string]any {
+		r := map[string]any{"number": number, "created_at": created, "closed_at": nil, "base": map[string]string{"ref": base}}
+		if closed != "" {
+			r["closed_at"] = closed
+		}
+		return r
+	}
+	feature := []map[string]any{row(1, "feature", at(-h), ""), row(2, "feature", at(-2*h), at(25*h)), row(7, "feature", at(25*h), ""),
+		row(8, "feature", at(-3*h), at(0)), row(9, "feature", at(-3*h), at(h))}
+	closedLate, closedIn := from.Add(25*h), from.Add(h)
+	for _, tc := range []struct {
+		name  string
+		lists map[string][]map[string]any
+		want  []goalBase
+		err   string
+	}{
+		{"the branches of open layers", map[string][]map[string]any{"feature": feature, "legion/ACME-6": {}},
+			[]goalBase{{Branch: "feature", PullRequests: []goalBasedPull{{Number: 1, CreatedAt: from.Add(-h)}, {Number: 2, CreatedAt: from.Add(-2 * h), ClosedAt: &closedLate},
+				{Number: 9, CreatedAt: from.Add(-3 * h), ClosedAt: &closedIn}}}, {Branch: "legion/ACME-6", PullRequests: []goalBasedPull{}}}, ""},
+		{"a listed pull request on another base", map[string][]map[string]any{"feature": {row(1, "other", at(-h), "")}, "legion/ACME-6": {}},
+			nil, `GitHub lists #1 among the pull requests based on feature, and its base is "other"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			merged := from.Add(h)
+			r := &goalRecord{From: from, Days: 1, PullRequests: []pullRequest{
+				{Number: 1, Base: "feature", StackRead: true}, {Number: 2, Base: "feature", StackRead: true},
+				{Number: 3, Base: "merged-into", StackRead: true, MergedAt: &merged}, {Number: 4, Base: "stacked", StackRead: true, Stack: &goalStack{Number: 40, Trunk: "main"}},
+				{Number: 5, Base: "main"}, {Number: 6, Base: "legion/ACME-6", StackRead: true}, {Number: 10, Base: "unread"},
+			}}
+			var mu sync.Mutex
+			var read []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				q := req.URL.Query()
+				list, ok := tc.lists[q.Get("base")]
+				if req.URL.Path != "/repos/acme/widgets/pulls" || q.Get("state") != "all" || !ok {
+					t.Errorf("request %s; want the pull requests of acme/widgets of every state based on feature or legion/ACME-6", req.URL)
+					http.NotFound(w, req)
+					return
+				}
+				mu.Lock()
+				read = append(read, q.Get("base"))
+				mu.Unlock()
+				_ = json.NewEncoder(w).Encode(list)
+			}))
+			defer server.Close()
+			client := apiClient{http: server.Client(), github: server.URL}
+			err := client.readGoalBases(t.Context(), "acme/widgets", r)
+			if tc.err != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.err) {
+					t.Fatalf("read bases %+v and %v; want %q", r.Bases, err, tc.err)
+				}
+				return
+			}
+			got, _ := json.Marshal(r.Bases)
+			want, _ := json.Marshal(tc.want)
+			if err != nil || string(got) != string(want) || !slices.Equal(read, []string{"feature", "legion/ACME-6"}) {
+				t.Fatalf("read bases %s and %v after reading %v; want %s after reading feature and legion/ACME-6 once each", got, err, read, want)
+			}
+		})
+	}
+}

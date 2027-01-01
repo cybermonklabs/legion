@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -155,6 +156,19 @@ func (b *goalBuild) record() *goalRecord {
 		}
 	}
 	r.Merged = []int{}
+	r.Bases = nil
+	for _, pr := range r.PullRequests {
+		if !goalReadsBase(pr) || slices.ContainsFunc(r.Bases, func(b goalBase) bool { return b.Branch == pr.Base }) {
+			continue
+		}
+		base := goalBase{Branch: pr.Base, PullRequests: []goalBasedPull{}}
+		for _, other := range r.PullRequests {
+			if other.Base == pr.Base {
+				base.PullRequests = append(base.PullRequests, goalBasedPull{Number: other.Number, CreatedAt: other.CreatedAt, ClosedAt: cmp.Or(other.ClosedAt, other.MergedAt)})
+			}
+		}
+		r.Bases = append(r.Bases, base)
+	}
 	history := &goalHistory{Ref: "origin/main", Tip: r.end().Add(time.Hour), Commits: []goalCommit{goalBoundaryCommit(r.From)}}
 	for i, number := range r.MergedBefore {
 		history.Commits = append(history.Commits, goalMergeCommit(number, "main", fmt.Sprintf("%040d", number), r.From.Add(-goalWeek+time.Duration(i+1)*time.Minute)))
