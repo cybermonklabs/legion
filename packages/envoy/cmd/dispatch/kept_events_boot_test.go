@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -26,6 +27,25 @@ func TestAStartedServerDoesTheWorkOfItsKeptEvents(t *testing.T) {
 		('a-push', 'notifications.github.acme.arch.push', '{"kind":"push","repo":"acme/arch","ref":"refs/heads/main","after":"cafef00d"}', 'push', '', now()),
 		('a-bad-settlement', 'notifications.github.acme.arch.pr.x.checks', '{"kind":"checks","repo":"acme/arch","number":"x"}', 'checks', '', now()),
 		('an-old-push', 'notifications.github.acme.arch.push', '{"kind":"push","repo":"acme/arch","ref":"refs/heads/main"}', 'push', '', now() - interval '28 days 1 minute')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into duty_holds (name, holder, expires_at)
+		values ($1, gen_random_uuid(), now() + interval '1 day')
+	`, delivery.PushIntakeHold()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into architecture_sources (project_key, repo, branch, installation_id, created_by,
+			last_commit, last_sync_at, succeeded_at, answered_at, failed_tree_at, failed_tree_kind)
+		values
+			('ARCH', 'acme/stale', 'main', 1, '{"kind":"session","id":"test"}',
+				repeat('2', 40), now() - interval '2 days', now() - interval '2 days',
+				now() - interval '2 days', null, null),
+			('ARCH', 'acme/refused', 'main', 1, '{"kind":"session","id":"test"}',
+				repeat('3', 40), now() - interval '2 days', '-infinity',
+				now() - interval '2 days', now() - interval '2 days', 'parse')
+	`); err != nil {
 		t.Fatal(err)
 	}
 	_, natsURL := testnats.Start(t)
@@ -51,6 +71,20 @@ func TestAStartedServerDoesTheWorkOfItsKeptEvents(t *testing.T) {
 	}
 	if kept != 0 || !owed || marks != 1 {
 		t.Errorf("after the first pass: kept=%d owed=%t marks=%d, want no kept events and one read mark for ARCH/acme/arch@main", kept, owed, marks)
+	}
+	process.awaitLoggedLine(t, logLineStarting("dispatch architecture: marked each source no answer of GitHub reached for a day"))
+	var stale, refused int64
+	if err := database.Pool.QueryRow(testwait.Context(t), `select
+		(select read_marks from architecture_sources where project_key = 'ARCH' and repo = 'acme/stale'),
+		(select read_marks from architecture_sources where project_key = 'ARCH' and repo = 'acme/refused')
+	`).Scan(&stale, &refused); err != nil {
+		t.Fatal(err)
+	}
+	if stale != 1 {
+		t.Fatalf("the startup backstop marked the stale source %d times, want once", stale)
+	}
+	if refused != 0 {
+		t.Fatalf("the startup backstop marked the refused source %d times while the push intake held its durable, want none", refused)
 	}
 	var unapplied []string
 	printed := map[string]bool{}

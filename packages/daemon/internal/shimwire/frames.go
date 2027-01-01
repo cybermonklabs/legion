@@ -156,6 +156,12 @@ type LauncherHello struct {
 	// Orders names the orders of the controller that this launcher takes, such as
 	// LauncherOrderCompact. The daemon sends no other one, because an unknown frame ends the connection.
 	Orders []string `json:"orders,omitempty"`
+	// SendsReports says that this launcher sends the reports and the waits that its agent saves to Dispatch
+	// itself, and tells UnansweredReports in its state. A launcher from v41.31.0 to v49.2.0 names the programs of
+	// AgentPrograms too, but it gives each report to the daemon in a LauncherSavedReport, which the daemon no
+	// longer takes. launcherconn.Session.TakesAgentRun reads it, so that a start gate can ask it before a start
+	// through ACP (LauncherStart.Agent).
+	SendsReports bool `json:"sendsReports,omitempty"`
 }
 
 // LauncherAdopt binds a warm pod to Issue and hands its launcher what the issue's pod would
@@ -1598,6 +1604,10 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[LauncherTurnEnded](trimmed)
 	case TypeLauncherTurnEndedAnswer:
 		return decodeInto[LauncherTurnEndedAnswer](trimmed)
+	case TypeLauncherSavedReport:
+		return decodeInto[LauncherSavedReport](trimmed)
+	case TypeLauncherSavedReportAnswer:
+		return decodeInto[LauncherSavedReportAnswer](trimmed)
 	case TypeLauncherCancelTurn:
 		return decodeInto[LauncherCancelTurn](trimmed)
 	case TypeLauncherCancelTurnAnswer:
