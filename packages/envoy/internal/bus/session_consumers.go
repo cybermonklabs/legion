@@ -129,6 +129,11 @@ func sessionConsumerNameOf(sessionID string) (string, error) {
 // its plan. nats-server starts on the updates of all connections in the order it received them, but
 // it checks several at a time and makes each one when its check ends, so it can make a short list
 // before a longer one that it received first.
+// The listener forgets the list once it reads the consumer with it, once a later update of the
+// consumer is answered, once the consumer is deleted, or once a call that holds the session's lock
+// finds no consumer. In the fixed naming mode a read without that lock and the answer to a create
+// leave the list, since either can come after a newer update of the consumer of that name was left
+// unanswered.
 //
 // The reads of the stream's state are shared (streamState): a hub that does not answer is asked for
 // four stream reads a second for all sessions together, which share them.
