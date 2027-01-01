@@ -1797,12 +1797,12 @@ tests:
       - series: 'envoy_catchup_answers_refused_total{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
         values: '0+1x40'
     promql_expr_test:
-      - expr: '(sum(last_over_time(envoy_catchup_calls_total{call="list",outcome=~"unavailable|no_place|no_group|not_sent|no_request_id"}[5m]) unless envoy_catchup_calls_total{call="list",outcome=~"unavailable|no_place|no_group|not_sent|no_request_id"} offset 5m or increase(envoy_catchup_calls_total{call="list",outcome=~"unavailable|no_place|no_group|not_sent|no_request_id"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(last_over_time(envoy_catchup_calls_total{call="list",outcome!="end_unavailable"}[5m]) unless envoy_catchup_calls_total{call="list",outcome!="end_unavailable"} offset 5m or increase(envoy_catchup_calls_total{call="list",outcome!="end_unavailable"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) > 19)'
+      - expr: '(sum(last_over_time(envoy_catchup_calls_total{call="list",outcome=~"unavailable|no_place|no_group|not_sent|no_request_id"}[5m]) unless envoy_catchup_calls_total{call="list",outcome=~"unavailable|no_place|no_group|not_sent|no_request_id"} offset 5m or increase(envoy_catchup_calls_total{call="list",outcome=~"unavailable|no_place|no_group|not_sent|no_request_id"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(last_over_time(envoy_catchup_calls_total{call="list",outcome!~"ended|end_unavailable"}[5m]) unless envoy_catchup_calls_total{call="list",outcome!~"ended|end_unavailable"} offset 5m or increase(envoy_catchup_calls_total{call="list",outcome!~"ended|end_unavailable"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) > 19)'
         eval_time: 10m
         exp_samples:
           - labels: '{}'
             value: 0.05
-      - expr: 'sum(last_over_time(envoy_catchup_calls_total{call="list",outcome!="end_unavailable"}[5m]) unless envoy_catchup_calls_total{call="list",outcome!="end_unavailable"} offset 5m or increase(envoy_catchup_calls_total{call="list",outcome!="end_unavailable"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m]))'
+      - expr: 'sum(last_over_time(envoy_catchup_calls_total{call="list",outcome!~"ended|end_unavailable"}[5m]) unless envoy_catchup_calls_total{call="list",outcome!~"ended|end_unavailable"} offset 5m or increase(envoy_catchup_calls_total{call="list",outcome!~"ended|end_unavailable"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m]))'
         eval_time: 10m
         exp_samples:
           - labels: '{}'
@@ -1830,7 +1830,7 @@ tests:
       - series: 'envoy_catchup_answers_refused_total{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
         values: '0+1x40'
     promql_expr_test:
-      - expr: '(sum(last_over_time(envoy_catchup_calls_total{call="list",outcome=~"unavailable|no_place|no_group|not_sent|no_request_id"}[5m]) unless envoy_catchup_calls_total{call="list",outcome=~"unavailable|no_place|no_group|not_sent|no_request_id"} offset 5m or increase(envoy_catchup_calls_total{call="list",outcome=~"unavailable|no_place|no_group|not_sent|no_request_id"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(last_over_time(envoy_catchup_calls_total{call="list",outcome!="end_unavailable"}[5m]) unless envoy_catchup_calls_total{call="list",outcome!="end_unavailable"} offset 5m or increase(envoy_catchup_calls_total{call="list",outcome!="end_unavailable"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) > 19)'
+      - expr: '(sum(last_over_time(envoy_catchup_calls_total{call="list",outcome=~"unavailable|no_place|no_group|not_sent|no_request_id"}[5m]) unless envoy_catchup_calls_total{call="list",outcome=~"unavailable|no_place|no_group|not_sent|no_request_id"} offset 5m or increase(envoy_catchup_calls_total{call="list",outcome=~"unavailable|no_place|no_group|not_sent|no_request_id"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(last_over_time(envoy_catchup_calls_total{call="list",outcome!~"ended|end_unavailable"}[5m]) unless envoy_catchup_calls_total{call="list",outcome!~"ended|end_unavailable"} offset 5m or increase(envoy_catchup_calls_total{call="list",outcome!~"ended|end_unavailable"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) > 19)'
         eval_time: 10m
         exp_samples:
           - labels: '{}'
@@ -1865,7 +1865,7 @@ tests:
       - series: 'envoy_catchup_answers_refused_total{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
         values: '0x40'
     promql_expr_test:
-      - expr: 'sum(last_over_time(envoy_catchup_calls_total{call="list",outcome!="end_unavailable"}[5m]) unless envoy_catchup_calls_total{call="list",outcome!="end_unavailable"} offset 5m or increase(envoy_catchup_calls_total{call="list",outcome!="end_unavailable"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m]))'
+      - expr: 'sum(last_over_time(envoy_catchup_calls_total{call="list",outcome!~"ended|end_unavailable"}[5m]) unless envoy_catchup_calls_total{call="list",outcome!~"ended|end_unavailable"} offset 5m or increase(envoy_catchup_calls_total{call="list",outcome!~"ended|end_unavailable"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m]))'
         eval_time: 10m
         exp_samples:
           - labels: '{}'
@@ -1887,12 +1887,12 @@ tests:
       - series: 'envoy_catchup_answers_refused_total{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
         values: '0x40'
     promql_expr_test:
-      - expr: 'sum(last_over_time(envoy_catchup_calls_total{call="list",outcome!="end_unavailable"}[5m]) unless envoy_catchup_calls_total{call="list",outcome!="end_unavailable"} offset 5m or increase(envoy_catchup_calls_total{call="list",outcome!="end_unavailable"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m]))'
+      - expr: 'sum(last_over_time(envoy_catchup_calls_total{call="list",outcome!~"ended|end_unavailable"}[5m]) unless envoy_catchup_calls_total{call="list",outcome!~"ended|end_unavailable"} offset 5m or increase(envoy_catchup_calls_total{call="list",outcome!~"ended|end_unavailable"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m]))'
         eval_time: 5m
         exp_samples:
           - labels: '{}'
             value: 20
-      - expr: '(sum(last_over_time(envoy_catchup_calls_total{call="list",outcome=~"unavailable|no_place|no_group|not_sent|no_request_id"}[5m]) unless envoy_catchup_calls_total{call="list",outcome=~"unavailable|no_place|no_group|not_sent|no_request_id"} offset 5m or increase(envoy_catchup_calls_total{call="list",outcome=~"unavailable|no_place|no_group|not_sent|no_request_id"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(last_over_time(envoy_catchup_calls_total{call="list",outcome!="end_unavailable"}[5m]) unless envoy_catchup_calls_total{call="list",outcome!="end_unavailable"} offset 5m or increase(envoy_catchup_calls_total{call="list",outcome!="end_unavailable"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) > 19)'
+      - expr: '(sum(last_over_time(envoy_catchup_calls_total{call="list",outcome=~"unavailable|no_place|no_group|not_sent|no_request_id"}[5m]) unless envoy_catchup_calls_total{call="list",outcome=~"unavailable|no_place|no_group|not_sent|no_request_id"} offset 5m or increase(envoy_catchup_calls_total{call="list",outcome=~"unavailable|no_place|no_group|not_sent|no_request_id"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(last_over_time(envoy_catchup_calls_total{call="list",outcome!~"ended|end_unavailable"}[5m]) unless envoy_catchup_calls_total{call="list",outcome!~"ended|end_unavailable"} offset 5m or increase(envoy_catchup_calls_total{call="list",outcome!~"ended|end_unavailable"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) > 19)'
         eval_time: 5m
         exp_samples:
           - labels: '{}'
@@ -1944,11 +1944,11 @@ tests:
       - series: 'envoy_catchup_answers_refused_total{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
         values: '0x40'
     promql_expr_test:
-      - expr: 'sum(last_over_time(envoy_catchup_calls_total{call="list",outcome!="end_unavailable"}[5m]) unless envoy_catchup_calls_total{call="list",outcome!="end_unavailable"} offset 5m or increase(envoy_catchup_calls_total{call="list",outcome!="end_unavailable"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m]))'
+      - expr: 'sum(last_over_time(envoy_catchup_calls_total{call="list",outcome!~"ended|end_unavailable"}[5m]) unless envoy_catchup_calls_total{call="list",outcome!~"ended|end_unavailable"} offset 5m or increase(envoy_catchup_calls_total{call="list",outcome!~"ended|end_unavailable"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m]))'
         eval_time: 10m
         exp_samples:
           - labels: '{}'
-            value: 510
+            value: 410
     alert_rule_test:
       - {eval_time: 30s, alertname: envoy_catchup_lists_failed, exp_alerts: []}
       - {eval_time: 5m, alertname: envoy_catchup_lists_failed, exp_alerts: []}
@@ -1956,6 +1956,39 @@ tests:
       - {eval_time: 20m, alertname: envoy_catchup_lists_failed, exp_alerts: []}
 
   # A program that stops sends its end up to eight times in two seconds, so its tries would outnumber all other calls.
+  - name: 'envoy_catchup_lists_failed: sign-ins without a place beside far more ends'
+    interval: 30s
+    input_series:
+      - series: 'envoy_catchup_calls_total{call="list",outcome="no_place",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+2x40'
+      - series: 'envoy_catchup_calls_total{call="list",outcome="ended",pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0+40x40'
+      - series: 'envoy_catchup_calls_dropped_total{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0x40'
+      - series: 'envoy_catchup_answers_refused_total{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
+        values: '0x40'
+    promql_expr_test:
+      - expr: 'sum(increase(envoy_catchup_calls_total{call="list"}[5m]))'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{}'
+            value: 420
+      - expr: 'sum(last_over_time(envoy_catchup_calls_total{call="list",outcome!~"ended|end_unavailable"}[5m]) unless envoy_catchup_calls_total{call="list",outcome!~"ended|end_unavailable"} offset 5m or increase(envoy_catchup_calls_total{call="list",outcome!~"ended|end_unavailable"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m]))'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{}'
+            value: 20
+    alert_rule_test:
+      - {eval_time: 4m30s, alertname: envoy_catchup_lists_failed, exp_alerts: []}
+      - eval_time: 10m
+        alertname: envoy_catchup_lists_failed
+        exp_alerts:
+          - exp_labels: {}
+            exp_annotations:
+              owner: catchup
+              summary: More than 5 percent of the list calls of 5 minutes were answered unavailable, or no answer reached the session.
+
+  # The same where the ends hear unavailable, and no other call does.
   - name: 'envoy_catchup_lists_failed: ends alone hear unavailable'
     interval: 30s
     input_series:
@@ -1970,12 +2003,12 @@ tests:
       - series: 'envoy_catchup_answers_refused_total{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
         values: '0x40'
     promql_expr_test:
-      - expr: '(sum(last_over_time(envoy_catchup_calls_total{call="list",outcome=~"unavailable|no_place|no_group|not_sent|no_request_id"}[5m]) unless envoy_catchup_calls_total{call="list",outcome=~"unavailable|no_place|no_group|not_sent|no_request_id"} offset 5m or increase(envoy_catchup_calls_total{call="list",outcome=~"unavailable|no_place|no_group|not_sent|no_request_id"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(last_over_time(envoy_catchup_calls_total{call="list",outcome!="end_unavailable"}[5m]) unless envoy_catchup_calls_total{call="list",outcome!="end_unavailable"} offset 5m or increase(envoy_catchup_calls_total{call="list",outcome!="end_unavailable"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) > 19)'
+      - expr: '(sum(last_over_time(envoy_catchup_calls_total{call="list",outcome=~"unavailable|no_place|no_group|not_sent|no_request_id"}[5m]) unless envoy_catchup_calls_total{call="list",outcome=~"unavailable|no_place|no_group|not_sent|no_request_id"} offset 5m or increase(envoy_catchup_calls_total{call="list",outcome=~"unavailable|no_place|no_group|not_sent|no_request_id"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(last_over_time(envoy_catchup_calls_total{call="list",outcome!~"ended|end_unavailable"}[5m]) unless envoy_catchup_calls_total{call="list",outcome!~"ended|end_unavailable"} offset 5m or increase(envoy_catchup_calls_total{call="list",outcome!~"ended|end_unavailable"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) > 19)'
         eval_time: 10m
         exp_samples:
           - labels: '{}'
             value: 0
-      - expr: 'sum(last_over_time(envoy_catchup_calls_total{call="list",outcome!="end_unavailable"}[5m]) unless envoy_catchup_calls_total{call="list",outcome!="end_unavailable"} offset 5m or increase(envoy_catchup_calls_total{call="list",outcome!="end_unavailable"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m]))'
+      - expr: 'sum(last_over_time(envoy_catchup_calls_total{call="list",outcome!~"ended|end_unavailable"}[5m]) unless envoy_catchup_calls_total{call="list",outcome!~"ended|end_unavailable"} offset 5m or increase(envoy_catchup_calls_total{call="list",outcome!~"ended|end_unavailable"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m]))'
         eval_time: 10m
         exp_samples:
           - labels: '{}'
@@ -2001,12 +2034,12 @@ tests:
       - series: 'envoy_catchup_answers_refused_total{pod="envoy-catchup-0",instance="10.0.0.31:8080"}'
         values: '0x40'
     promql_expr_test:
-      - expr: '(sum(last_over_time(envoy_catchup_calls_total{call="list",outcome=~"unavailable|no_place|no_group|not_sent|no_request_id"}[5m]) unless envoy_catchup_calls_total{call="list",outcome=~"unavailable|no_place|no_group|not_sent|no_request_id"} offset 5m or increase(envoy_catchup_calls_total{call="list",outcome=~"unavailable|no_place|no_group|not_sent|no_request_id"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(last_over_time(envoy_catchup_calls_total{call="list",outcome!="end_unavailable"}[5m]) unless envoy_catchup_calls_total{call="list",outcome!="end_unavailable"} offset 5m or increase(envoy_catchup_calls_total{call="list",outcome!="end_unavailable"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) > 19)'
+      - expr: '(sum(last_over_time(envoy_catchup_calls_total{call="list",outcome=~"unavailable|no_place|no_group|not_sent|no_request_id"}[5m]) unless envoy_catchup_calls_total{call="list",outcome=~"unavailable|no_place|no_group|not_sent|no_request_id"} offset 5m or increase(envoy_catchup_calls_total{call="list",outcome=~"unavailable|no_place|no_group|not_sent|no_request_id"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(last_over_time(envoy_catchup_calls_total{call="list",outcome!~"ended|end_unavailable"}[5m]) unless envoy_catchup_calls_total{call="list",outcome!~"ended|end_unavailable"} offset 5m or increase(envoy_catchup_calls_total{call="list",outcome!~"ended|end_unavailable"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) > 19)'
         eval_time: 10m
         exp_samples:
           - labels: '{}'
             value: 0.9090909090909091
-      - expr: 'sum(last_over_time(envoy_catchup_calls_total{call="list",outcome!="end_unavailable"}[5m]) unless envoy_catchup_calls_total{call="list",outcome!="end_unavailable"} offset 5m or increase(envoy_catchup_calls_total{call="list",outcome!="end_unavailable"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m]))'
+      - expr: 'sum(last_over_time(envoy_catchup_calls_total{call="list",outcome!~"ended|end_unavailable"}[5m]) unless envoy_catchup_calls_total{call="list",outcome!~"ended|end_unavailable"} offset 5m or increase(envoy_catchup_calls_total{call="list",outcome!~"ended|end_unavailable"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m]))'
         eval_time: 10m
         exp_samples:
           - labels: '{}'
@@ -2050,17 +2083,17 @@ tests:
       - series: 'envoy_catchup_answers_refused_total{pod="envoy-catchup-3",instance="10.0.0.34:8080"}'
         values: '_x10 0x30'
     promql_expr_test:
-      - expr: '(sum(last_over_time(envoy_catchup_calls_total{call="list",outcome=~"unavailable|no_place|no_group|not_sent|no_request_id"}[5m]) unless envoy_catchup_calls_total{call="list",outcome=~"unavailable|no_place|no_group|not_sent|no_request_id"} offset 5m or increase(envoy_catchup_calls_total{call="list",outcome=~"unavailable|no_place|no_group|not_sent|no_request_id"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(last_over_time(envoy_catchup_calls_total{call="list",outcome!="end_unavailable"}[5m]) unless envoy_catchup_calls_total{call="list",outcome!="end_unavailable"} offset 5m or increase(envoy_catchup_calls_total{call="list",outcome!="end_unavailable"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) > 19)'
+      - expr: '(sum(last_over_time(envoy_catchup_calls_total{call="list",outcome=~"unavailable|no_place|no_group|not_sent|no_request_id"}[5m]) unless envoy_catchup_calls_total{call="list",outcome=~"unavailable|no_place|no_group|not_sent|no_request_id"} offset 5m or increase(envoy_catchup_calls_total{call="list",outcome=~"unavailable|no_place|no_group|not_sent|no_request_id"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) + sum(increase(envoy_catchup_answers_refused_total[5m]))) / (sum(last_over_time(envoy_catchup_calls_total{call="list",outcome!~"ended|end_unavailable"}[5m]) unless envoy_catchup_calls_total{call="list",outcome!~"ended|end_unavailable"} offset 5m or increase(envoy_catchup_calls_total{call="list",outcome!~"ended|end_unavailable"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m])) > 19)'
         eval_time: 5m30s
         exp_samples:
           - labels: '{}'
             value: 1
-      - expr: 'sum(last_over_time(envoy_catchup_calls_total{call="list",outcome!="end_unavailable"}[5m]) unless envoy_catchup_calls_total{call="list",outcome!="end_unavailable"} offset 5m or increase(envoy_catchup_calls_total{call="list",outcome!="end_unavailable"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m]))'
+      - expr: 'sum(last_over_time(envoy_catchup_calls_total{call="list",outcome!~"ended|end_unavailable"}[5m]) unless envoy_catchup_calls_total{call="list",outcome!~"ended|end_unavailable"} offset 5m or increase(envoy_catchup_calls_total{call="list",outcome!~"ended|end_unavailable"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m]))'
         eval_time: 5m30s
         exp_samples:
           - labels: '{}'
             value: 25
-      - expr: 'sum(last_over_time(envoy_catchup_calls_total{call="list",outcome!="end_unavailable"}[5m]) unless envoy_catchup_calls_total{call="list",outcome!="end_unavailable"} offset 5m or increase(envoy_catchup_calls_total{call="list",outcome!="end_unavailable"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m]))'
+      - expr: 'sum(last_over_time(envoy_catchup_calls_total{call="list",outcome!~"ended|end_unavailable"}[5m]) unless envoy_catchup_calls_total{call="list",outcome!~"ended|end_unavailable"} offset 5m or increase(envoy_catchup_calls_total{call="list",outcome!~"ended|end_unavailable"}[5m])) + sum(last_over_time(envoy_catchup_calls_dropped_total[5m]) unless envoy_catchup_calls_dropped_total offset 5m or increase(envoy_catchup_calls_dropped_total[5m]))'
         eval_time: 10m
         exp_samples:
           - labels: '{}'
