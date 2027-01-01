@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -20,7 +21,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"a current or former pull request head of the issue, once its CI record of that commit is settled, whether or not " +
 			"the job ran there: where the job had no runs or only skipped runs, the result decides the check at that commit, " +
 			"and where a counted run of the job ended, Dispatch keeps the result beside it and the run decides the check. " +
-			core.WholeCIJobAbsentText +
+			checkkit.WholeCIJobAbsentText +
 			"Dispatch returns 409 CHECK_PROVED_BY_CI while the job's run at that commit is pending, or while its CI record " +
 			"of that commit is missing, unsettled or unreadable, because the record cannot yet show whether a run decides " +
 			"the check; it takes the result once that record is settled. It also returns 409 CHECK_PROVED_BY_CI where no " +
@@ -71,7 +72,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			resultLineMarksText + " 404 ISSUE_NOT_FOUND.",
 		Handler:  (&Server{Server: s}).recordIssueResultV2,
 		Resource: "results", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.CheckResultInput{}},
+		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: checkkit.CheckResultInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: checkResultRecorded{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
 		Refusals:    checkResultRefusals(core.IssueClosedRefusal, apicode.Refusal{Condition: apicode.CheckReworded, Code: apicode.CheckContended}),

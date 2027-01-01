@@ -1518,7 +1518,7 @@
       "source_symbol": "ArtifactCreatedEventPayload",
       "additional_sources": [
         {
-          "path": "packages/envoy/internal/dispatch/api/artifacts.go",
+          "path": "packages/envoy/internal/dispatch/api/core/requestkit/artifacts.go",
           "symbol": "server.storeArtifact"
         },
         {
@@ -1543,7 +1543,7 @@
       "source_symbol": "ArtifactCreatedEventPayload",
       "additional_sources": [
         {
-          "path": "packages/envoy/internal/dispatch/api/artifacts.go",
+          "path": "packages/envoy/internal/dispatch/api/core/requestkit/artifacts.go",
           "symbol": "server.storeArtifact"
         },
         {
@@ -1568,7 +1568,7 @@
       "source_symbol": "ArtifactCreatedEventPayload",
       "additional_sources": [
         {
-          "path": "packages/envoy/internal/dispatch/api/artifacts.go",
+          "path": "packages/envoy/internal/dispatch/api/core/requestkit/artifacts.go",
           "symbol": "server.storeArtifact"
         },
         {
@@ -1594,7 +1594,7 @@
       "source_symbol": "ArtifactCreatedEventPayload",
       "additional_sources": [
         {
-          "path": "packages/envoy/internal/dispatch/api/artifacts.go",
+          "path": "packages/envoy/internal/dispatch/api/core/requestkit/artifacts.go",
           "symbol": "server.storeArtifact"
         },
         {
@@ -1646,7 +1646,7 @@
       "notes": "loadArtifactRowByID leaves versions nil; the writer stores versions:null.",
       "additional_sources": [
         {
-          "path": "packages/envoy/internal/dispatch/api/artifacts.go",
+          "path": "packages/envoy/internal/dispatch/api/core/requestkit/artifacts.go",
           "symbol": "loadArtifactRowByID"
         },
         {
@@ -1996,14 +1996,14 @@
       "file": "ask.rewrite_failed-writer.json",
       "event_type": "ask.rewrite_failed",
       "construction": "manually_constructed_from_writer",
-      "source_path": "packages/envoy/internal/dispatch/api/ask_rewrite.go",
+      "source_path": "packages/envoy/internal/dispatch/api/asks/ask_rewrite.go",
       "source_symbol": "server.writeAskRewriteFailure"
     },
     {
       "file": "ask.rewriting-writer.json",
       "event_type": "ask.rewriting",
       "construction": "manually_constructed_from_writer",
-      "source_path": "packages/envoy/internal/dispatch/api/ask_rewrite.go",
+      "source_path": "packages/envoy/internal/dispatch/api/asks/ask_rewrite.go",
       "source_symbol": "server.startAskRewrite"
     },
     {
@@ -2223,7 +2223,7 @@
       "file": "comment.created-writer-under.json",
       "event_type": "comment.created",
       "construction": "manually_constructed_from_writer",
-      "source_path": "packages/envoy/internal/dispatch/api/core/comment_create.go",
+      "source_path": "packages/envoy/internal/dispatch/api/core/conversationkit/comment_create.go",
       "source_symbol": "Server.QueueCommentCreated",
       "additional_sources": [
         {
@@ -2286,7 +2286,7 @@
       "file": "comment.edited-writer-artifact.json",
       "event_type": "comment.edited",
       "construction": "manually_constructed_from_writer",
-      "source_path": "packages/envoy/internal/dispatch/api/comment_actions.go",
+      "source_path": "packages/envoy/internal/dispatch/api/core/requestkit/comment_actions.go",
       "source_symbol": "server.editCommentAs",
       "additional_sources": [
         {
@@ -2303,7 +2303,7 @@
       "file": "comment.edited-writer-truncated.json",
       "event_type": "comment.edited",
       "construction": "manually_constructed_from_writer",
-      "source_path": "packages/envoy/internal/dispatch/api/comment_actions.go",
+      "source_path": "packages/envoy/internal/dispatch/api/core/requestkit/comment_actions.go",
       "source_symbol": "server.editCommentAs",
       "notes": "EventBody may retain only this short first paragraph when the following paragraph crosses DispatchEventBodyMax; body_truncated records the omitted remainder.",
       "additional_sources": [
@@ -2317,7 +2317,7 @@
       "file": "comment.edited-writer.json",
       "event_type": "comment.edited",
       "construction": "manually_constructed_from_writer",
-      "source_path": "packages/envoy/internal/dispatch/api/comment_actions.go",
+      "source_path": "packages/envoy/internal/dispatch/api/core/requestkit/comment_actions.go",
       "source_symbol": "server.editCommentAs",
       "additional_sources": [
         {
@@ -2334,7 +2334,7 @@
       "file": "comment.reopened-writer-truncated.json",
       "event_type": "comment.reopened",
       "construction": "manually_constructed_from_writer",
-      "source_path": "packages/envoy/internal/dispatch/api/comment_actions.go",
+      "source_path": "packages/envoy/internal/dispatch/api/core/requestkit/comment_actions.go",
       "source_symbol": "server.reopenCommentAs",
       "notes": "EventBody may retain only this short first paragraph when the following paragraph crosses DispatchEventBodyMax; body_truncated records the omitted remainder.",
       "additional_sources": [
@@ -2348,7 +2348,7 @@
       "file": "comment.reopened-writer.json",
       "event_type": "comment.reopened",
       "construction": "manually_constructed_from_writer",
-      "source_path": "packages/envoy/internal/dispatch/api/comment_actions.go",
+      "source_path": "packages/envoy/internal/dispatch/api/core/requestkit/comment_actions.go",
       "source_symbol": "server.reopenCommentAs",
       "additional_sources": [
         {
@@ -2365,7 +2365,7 @@
       "file": "comment.resolved-writer-truncated.json",
       "event_type": "comment.resolved",
       "construction": "manually_constructed_from_writer",
-      "source_path": "packages/envoy/internal/dispatch/api/comment_actions.go",
+      "source_path": "packages/envoy/internal/dispatch/api/core/requestkit/comment_actions.go",
       "source_symbol": "server.commentActionAs",
       "notes": "EventBody may retain only this short first paragraph when the following paragraph crosses DispatchEventBodyMax; body_truncated records the omitted remainder.",
       "additional_sources": [
@@ -2379,7 +2379,7 @@
       "file": "comment.resolved-writer.json",
       "event_type": "comment.resolved",
       "construction": "manually_constructed_from_writer",
-      "source_path": "packages/envoy/internal/dispatch/api/comment_actions.go",
+      "source_path": "packages/envoy/internal/dispatch/api/core/requestkit/comment_actions.go",
       "source_symbol": "server.commentActionAs",
       "additional_sources": [
         {
@@ -2911,7 +2911,7 @@
       "file": "issue.updated-writer-status-reason.json",
       "event_type": "issue.updated",
       "construction": "manually_constructed_from_writer",
-      "source_path": "packages/envoy/internal/dispatch/api/core/issue_patch.go",
+      "source_path": "packages/envoy/internal/dispatch/api/issues/issuekit/issue_write_scope.go",
       "source_symbol": "IssueWriteTransaction.explain"
     },
     {
@@ -3469,12 +3469,21 @@
       ]
     },
     {
+      "file": "result.superseded-retired-shape.json",
+      "event_type": "result.superseded",
+      "construction": "retired_shape",
+      "source_path": "packages/envoy/internal/dispatch/api/checks/results_supersession.go",
+      "source_symbol": "Server.recordResultSupersession",
+      "notes": "The writer of this source commit also stored commit_sha.",
+      "source_commit": "b44cc3dd716"
+    },
+    {
       "file": "result.superseded-writer.json",
       "event_type": "result.superseded",
       "construction": "manually_constructed_from_writer",
-      "source_path": "packages/envoy/internal/dispatch/api/results_supersession.go",
-      "source_symbol": "server.recordResultSupersession",
-      "notes": "Current writer stores result_id, supersedes, check_block_id and commit_sha only, not the annotation reason/contexts."
+      "source_path": "packages/envoy/internal/dispatch/api/checks/results_supersession.go",
+      "source_symbol": "Server.recordResultSupersession",
+      "notes": "Current writer stores result_id, supersedes and check_block_id only, not the commit or the annotation reason/contexts."
     },
     {
       "file": "role.undelivered-writer-copy-gone.json",
@@ -3683,14 +3692,14 @@
       "file": "suggestion.accepted-writer-artifact.json",
       "event_type": "suggestion.accepted",
       "construction": "manually_constructed_from_writer",
-      "source_path": "packages/envoy/internal/dispatch/api/comment_actions.go",
+      "source_path": "packages/envoy/internal/dispatch/api/core/requestkit/comment_actions.go",
       "source_symbol": "server.commentActionAs"
     },
     {
       "file": "suggestion.accepted-writer-truncated.json",
       "event_type": "suggestion.accepted",
       "construction": "manually_constructed_from_writer",
-      "source_path": "packages/envoy/internal/dispatch/api/comment_actions.go",
+      "source_path": "packages/envoy/internal/dispatch/api/core/requestkit/comment_actions.go",
       "source_symbol": "server.commentActionAs",
       "notes": "EventBody may retain only this short first paragraph when the following paragraph crosses DispatchEventBodyMax; body_truncated records the omitted remainder.",
       "additional_sources": [
@@ -3704,21 +3713,21 @@
       "file": "suggestion.accepted-writer.json",
       "event_type": "suggestion.accepted",
       "construction": "manually_constructed_from_writer",
-      "source_path": "packages/envoy/internal/dispatch/api/comment_actions.go",
+      "source_path": "packages/envoy/internal/dispatch/api/core/requestkit/comment_actions.go",
       "source_symbol": "server.commentActionAs"
     },
     {
       "file": "suggestion.rejected-writer-artifact.json",
       "event_type": "suggestion.rejected",
       "construction": "manually_constructed_from_writer",
-      "source_path": "packages/envoy/internal/dispatch/api/comment_actions.go",
+      "source_path": "packages/envoy/internal/dispatch/api/core/requestkit/comment_actions.go",
       "source_symbol": "server.commentActionAs"
     },
     {
       "file": "suggestion.rejected-writer-truncated.json",
       "event_type": "suggestion.rejected",
       "construction": "manually_constructed_from_writer",
-      "source_path": "packages/envoy/internal/dispatch/api/comment_actions.go",
+      "source_path": "packages/envoy/internal/dispatch/api/core/requestkit/comment_actions.go",
       "source_symbol": "server.commentActionAs",
       "notes": "EventBody may retain only this short first paragraph when the following paragraph crosses DispatchEventBodyMax; body_truncated records the omitted remainder.",
       "additional_sources": [
@@ -3732,7 +3741,7 @@
       "file": "suggestion.rejected-writer.json",
       "event_type": "suggestion.rejected",
       "construction": "manually_constructed_from_writer",
-      "source_path": "packages/envoy/internal/dispatch/api/comment_actions.go",
+      "source_path": "packages/envoy/internal/dispatch/api/core/requestkit/comment_actions.go",
       "source_symbol": "server.commentActionAs"
     },
     {
@@ -3748,14 +3757,14 @@
       "file": "thread.follower_added-writer.json",
       "event_type": "thread.follower_added",
       "construction": "manually_constructed_from_writer",
-      "source_path": "packages/envoy/internal/dispatch/api/thread_followers.go",
+      "source_path": "packages/envoy/internal/dispatch/api/conversations/thread_followers.go",
       "source_symbol": "server.changeThreadFollower"
     },
     {
       "file": "thread.follower_removed-writer.json",
       "event_type": "thread.follower_removed",
       "construction": "manually_constructed_from_writer",
-      "source_path": "packages/envoy/internal/dispatch/api/thread_followers.go",
+      "source_path": "packages/envoy/internal/dispatch/api/conversations/thread_followers.go",
       "source_symbol": "server.changeThreadFollower"
     },
     {
@@ -5756,6 +5765,7 @@
     {
       "event_type": "result.superseded",
       "files": [
+        "result.superseded-retired-shape.json",
         "result.superseded-writer.json"
       ],
       "payload_members": [

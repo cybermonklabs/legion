@@ -98,13 +98,6 @@ func TestMain(m *testing.M) {
 		serveClaudeDescriptionMCP(os.Stdin, os.Stdout)
 		os.Exit(0)
 	}
-	if len(os.Args) > 1 && os.Args[1] == "--test-private-names-graphql-stdin" {
-		if err := privateNamesGraphQLStdin(); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-		os.Exit(0)
-	}
 	if len(os.Args) > 1 && os.Args[1] == "--test-gh-relay-standin" {
 		os.Exit(ghRelayStandIn(os.Args[2:]))
 	}
@@ -114,9 +107,6 @@ func TestMain(m *testing.M) {
 	legiontest.Hermetic()
 	leakguardCurl, leakguardLsRemoteOrigin = leakguardtest.NoCurl, leakguardtest.NoGitHub
 	if os.Getenv(testMainEnv) == "1" {
-		if proven := os.Getenv(testProvenCheckEnv); proven != "" {
-			ghProvenCheckSHA256 = proven
-		}
 		if after := os.Getenv(testConfigChangeEnv); after != "" {
 			ghReadConfig = ghConfigChangedAfter(after)
 		}
@@ -199,6 +189,9 @@ func TestMain(m *testing.M) {
 	if err := os.Setenv("GORACE", copyGORACE); err != nil {
 		fmt.Fprintln(os.Stderr, "TestMain:", err)
 		os.Exit(1)
+	}
+	if os.Getenv("TEST_GH_RELAY_LOCK_PATH") == "" {
+		testwait.SkipChildTests("TestTheCacheLockHolder")
 	}
 	os.Exit(testpg.Main("legion_cmd_test", func() int { return runWithoutTheOperatorsJJConfig(m) }))
 }
@@ -643,7 +636,7 @@ const tmuxCapabilityGaps = "capability secrets is open: the tmux runtime enrolls
 	"capability resource-limits is open: the tmux runtime sets no requests or limits on a pane; to record a decision, add to legion.yaml: capabilities.decided.resource-limits: \"<reason>\"\n"
 
 func productionCheckTesterLine(key string) string {
-	return "projects." + key + ".production_check: tester — a merge that closes one of its issues opens a production check the tester works\n"
+	return "projects." + key + ".production_check: tester — Legion opens no production check, and names the tester as the production check role of the plans it sends Dispatch: where an issue's Verification configures work after the merge (an after_merge or default_branch check without ci_check), Dispatch's generated production task of each merged task needs its own report on that merge, whatever the Verification's checks report\n"
 }
 
 func defaultStepsTodayLine(key string) string {
@@ -745,7 +738,7 @@ func TestConfigCheckPrintsEachProjectsProductionCheck(t *testing.T) {
 	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 	want := "Config OK: project=DEMO design-gate-steps=spec\n" + demoProjectLines +
-		"projects.OTHER.production_check: off — a merge that closes one of its issues opens no production check\n" + defaultStepsTodayLine("OTHER") +
+		"projects.OTHER.production_check: off — Legion opens no production check, and names no production check role in the plans it sends Dispatch, so Dispatch generates no production task\n" + defaultStepsTodayLine("OTHER") +
 		modelsNoneLine + tmuxCapabilityGaps
 	if code != 0 || out.String() != want || errb.Len() != 0 {
 		t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
