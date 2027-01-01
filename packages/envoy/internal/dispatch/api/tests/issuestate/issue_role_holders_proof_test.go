@@ -11,7 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 )
 
@@ -30,21 +30,21 @@ func TestRoleHolderWritesRequireProvenDaemonSession(t *testing.T) {
 				issue := testserver.RoleHolderIssue(t, handler)
 				testserver.SetDaemonWriteTestProvenSessions(t, handler, "ACME", provenSessions)
 				path := route.version + "/issues/" + issue + "/" + route.suffix
-				old := core.IssueRoleHolderSetEntryForTest{Role: "tester", Session: "old-tester"}
-				next := core.IssueRoleHolderSetEntryForTest{Role: "reviewer", Session: "new-reviewer"}
+				old := legionkit.IssueRoleHolderSetEntryForTest{Role: "tester", Session: "old-tester"}
+				next := legionkit.IssueRoleHolderSetEntryForTest{Role: "reviewer", Session: "new-reviewer"}
 				if route.suffix == "role-holder-session-set" {
 					old.Claim, old.WorksStep = testserver.ClaimTokenOf(issue, old.Role), true
 					next.Claim, next.WorksStep = testserver.ClaimTokenOf(issue, next.Role), true
 				}
-				body := func(holder core.IssueRoleHolderSetEntryForTest) map[string]any {
-					return map[string]any{"actor": apitest.DaemonSessionOf("ACME"), "holders": []core.IssueRoleHolderSetEntryForTest{holder}}
+				body := func(holder legionkit.IssueRoleHolderSetEntryForTest) map[string]any {
+					return map[string]any{"actor": apitest.DaemonSessionOf("ACME"), "holders": []legionkit.IssueRoleHolderSetEntryForTest{holder}}
 				}
 				seed := body(old)
 				replace := body(next)
 				apitest.RequireTaken(t, "proven seed", apitest.DaemonStepRequest(t, handler, path, seed), http.StatusOK)
-				readSession := func(t *testing.T) core.IssueRoleHolderSetForTest {
+				readSession := func(t *testing.T) legionkit.IssueRoleHolderSetForTest {
 					t.Helper()
-					got, found, err := core.ReadIssueRoleHolderSet(t.Context(), database.Pool, issue)
+					got, found, err := legionkit.ReadIssueRoleHolderSet(t.Context(), database.Pool, issue)
 					if err != nil || !found {
 						t.Fatalf("read by-session holders of %s: found=%t, %v", issue, found, err)
 					}
@@ -54,7 +54,7 @@ func TestRoleHolderWritesRequireProvenDaemonSession(t *testing.T) {
 					t.Helper()
 					return apitest.CountRows(t, database, `select count(*) from events where issue_key = $1`, issue)
 				}
-				assertStored := func(t *testing.T, want core.IssueRoleHolderSetEntryForTest) {
+				assertStored := func(t *testing.T, want legionkit.IssueRoleHolderSetEntryForTest) {
 					t.Helper()
 					testserver.RequireStoredRoleHolders(t, apitest.ReadStoredRoleHolders(t, database, issue), []issues.IssueRoleHolderForTest{{Role: want.Role, Session: want.Session}})
 					got := readSession(t).Holders
@@ -68,7 +68,7 @@ func TestRoleHolderWritesRequireProvenDaemonSession(t *testing.T) {
 				}
 				assertStored(t, old)
 				beforeLegacy, beforeSession, beforeEvents := apitest.ReadStoredRoleHolders(t, database, issue), readSession(t), events(t)
-				assertUnchanged := func(t *testing.T, legacy []apitest.StoredRoleHolder, session core.IssueRoleHolderSetForTest, eventCount int64) {
+				assertUnchanged := func(t *testing.T, legacy []apitest.StoredRoleHolder, session legionkit.IssueRoleHolderSetForTest, eventCount int64) {
 					t.Helper()
 					if got := apitest.ReadStoredRoleHolders(t, database, issue); !sameStoredRoleHolders(got, legacy) {
 						t.Errorf("legacy holders changed: before %+v, after %+v", legacy, got)
@@ -106,7 +106,7 @@ func TestRoleHolderWritesRequireProvenDaemonSession(t *testing.T) {
 					answer := apitest.DaemonStepRequest(t, handler, path, replace)
 					apitest.RequireTaken(t, stage, answer, http.StatusOK)
 					if route.suffix == "role-holder-session-set" {
-						got := apitest.DecodeBody[core.IssueRoleHolderSetForTest](t, answer)
+						got := apitest.DecodeBody[legionkit.IssueRoleHolderSetForTest](t, answer)
 						want := readSession(t)
 						for i := range want.Holders {
 							want.Holders[i].DaemonProven = false

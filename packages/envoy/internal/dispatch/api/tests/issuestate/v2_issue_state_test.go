@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -570,7 +571,7 @@ func TestIssueStateWaitsForTheDependencyLockToUnlinkCloseReopenOrPark(t *testing
 			t.Fatal(err)
 		}
 		testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
-		if err := core.LockDeploymentIssueDependenciesForTest(t.Context(), tx); err != nil {
+		if err := issuekit.LockDeploymentIssueDependenciesForTest(t.Context(), tx); err != nil {
 			t.Fatal(err)
 		}
 		return tx
@@ -815,7 +816,7 @@ func judgePendingVerification(t *testing.T, stamped bool, refused string) {
 	options.Settle, options.BrowserPeers = time.Hour, true
 	rig := testserver.NewLegionStatusRigOn(t, options)
 	documents := rig.Deps.Docs.(*docs.Service)
-	parent := rig.Issue(t, []string{core.RepoLabelPrefixForTest + apitest.CloseCheckRepo}, "", "in_progress")
+	parent := rig.Issue(t, []string{issuekit.RepoLabelPrefixForTest + apitest.CloseCheckRepo}, "", "in_progress")
 	child := rig.Issue(t, nil, parent, "todo")
 	sibling := rig.Issue(t, nil, parent, "todo")
 	initial := apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary)
@@ -907,21 +908,21 @@ func TestIssueStateRefusesACloseByWhatKeptMoving(t *testing.T) {
 		rig := testserver.NewLegionStatusRigOn(t, testserver.TestServerOptions{Tracer: reads})
 		parent := rig.Issue(t, nil, "", "in_progress")
 		children := []string{rig.Issue(t, nil, parent, "todo")}
-		for range core.CloseCheckAttempts {
+		for range issuekit.CloseCheckAttempts {
 			children = append(children, rig.Issue(t, nil, parent, "done"))
 		}
 		var held map[string]int
 		joined := 0
 		reads.Arm(core.IssueStatusReadForTest, func(issue any) {
-			if joined < core.CloseCheckAttempts && issue == children[joined] {
+			if joined < issuekit.CloseCheckAttempts && issue == children[joined] {
 				joined++
 				moveTo(t, rig, children[joined], "todo")
 				held = issueLastSeqs(t, rig.Database, append(children, parent)...)
 			}
 		}, nil)
 		requireMovingCloseRefused(t, rig, reads, parent, children, &held, http.StatusConflict, "PARENT_CONTENDED")
-		if joined != core.CloseCheckAttempts {
-			t.Errorf("%d issues joined the refused close, want one in each of its %d lookups", joined, core.CloseCheckAttempts)
+		if joined != issuekit.CloseCheckAttempts {
+			t.Errorf("%d issues joined the refused close, want one in each of its %d lookups", joined, issuekit.CloseCheckAttempts)
 		}
 	})
 	t.Run("an issue is closed only while each lookup reads it", func(t *testing.T) {
@@ -944,8 +945,8 @@ func TestIssueStateRefusesACloseByWhatKeptMoving(t *testing.T) {
 			}
 		})
 		requireMovingCloseRefused(t, rig, reads, parent, []string{child}, &held, http.StatusConflict, "PARENT_CONTENDED")
-		if lookups != core.CloseCheckAttempts {
-			t.Errorf("the refused close looked the issue up %d times, want %d", lookups, core.CloseCheckAttempts)
+		if lookups != issuekit.CloseCheckAttempts {
+			t.Errorf("the refused close looked the issue up %d times, want %d", lookups, issuekit.CloseCheckAttempts)
 		}
 	})
 	t.Run("a result is recorded during each lookup", func(t *testing.T) {
@@ -955,7 +956,7 @@ func TestIssueStateRefusesACloseByWhatKeptMoving(t *testing.T) {
 			func(string, string) (int, string) { return http.StatusOK, "diverged" })
 		options.Tracer = reads
 		rig := testserver.NewLegionStatusRigOn(t, options)
-		issue := rig.Issue(t, []string{core.RepoLabelPrefixForTest + apitest.CloseCheckRepo}, "", "in_progress")
+		issue := rig.Issue(t, []string{issuekit.RepoLabelPrefixForTest + apitest.CloseCheckRepo}, "", "in_progress")
 		apitest.CloseCheckDocument(t, rig.Handler, issue, apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary))
 		head := apitest.CloseCheckStoredMerge(t, rig.Database, issue)
 		testserver.CloseCheckResult(t, rig.Daemon, issue, "k1", "pass", head)
@@ -968,8 +969,8 @@ func TestIssueStateRefusesACloseByWhatKeptMoving(t *testing.T) {
 			held = issueLastSeqs(t, rig.Database, issue)
 		})
 		requireMovingCloseRefused(t, rig, reads, issue, nil, &held, http.StatusServiceUnavailable, "ISSUE_CHECKS_CHANGED")
-		if lookups != core.CloseCheckAttempts {
-			t.Errorf("the refused close read its check inputs %d times, want %d", lookups, core.CloseCheckAttempts)
+		if lookups != issuekit.CloseCheckAttempts {
+			t.Errorf("the refused close read its check inputs %d times, want %d", lookups, issuekit.CloseCheckAttempts)
 		}
 	})
 }

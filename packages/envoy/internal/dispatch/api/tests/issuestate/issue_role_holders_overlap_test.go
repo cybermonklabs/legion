@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -35,9 +36,9 @@ func TestARoleHolderWriteThatWaitedForTheOwnerLockRecordsItsPairAfterTheWriteBef
 	handler, database, deps, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{})
 	issue := testserver.RoleHolderIssue(t, handler)
 	owner := store.IssueOwner(issue)
-	first := core.IssueRoleHolderSetEntryForTest{Role: "architect", Session: "ses-first"}
-	second := core.IssueRoleHolderSetEntryForTest{Role: "tester", Session: "ses-second"}
-	publication := func(holders ...core.IssueRoleHolderSetEntryForTest) *http.Request {
+	first := legionkit.IssueRoleHolderSetEntryForTest{Role: "architect", Session: "ses-first"}
+	second := legionkit.IssueRoleHolderSetEntryForTest{Role: "tester", Session: "ses-second"}
+	publication := func(holders ...legionkit.IssueRoleHolderSetEntryForTest) *http.Request {
 		return handler.DaemonRequest(t, "/api/v2/issues/"+issue+"/role-holder-session-set",
 			map[string]any{"holders": holders, "actor": apitest.DaemonSessionOf(core.LegionProjectOfForTest(issue))})
 	}

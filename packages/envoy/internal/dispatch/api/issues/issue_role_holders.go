@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/legionclaim"
@@ -41,15 +42,15 @@ type issueRoleHoldersInput struct {
 	Actor            *model.Actor       `json:"actor"`
 }
 
-func (in issueRoleHoldersInput) asSetInput() core.IssueRoleHolderSetInput {
+func (in issueRoleHoldersInput) asSetInput() legionkit.IssueRoleHolderSetInput {
 	if in.Holders == nil {
-		return core.IssueRoleHolderSetInput{Actor: in.Actor}
+		return legionkit.IssueRoleHolderSetInput{Actor: in.Actor}
 	}
-	holders := make([]core.IssueRoleHolderSetEntry, len(*in.Holders))
+	holders := make([]legionkit.IssueRoleHolderSetEntry, len(*in.Holders))
 	for index, holder := range *in.Holders {
-		holders[index] = core.IssueRoleHolderSetEntry{Role: holder.Role, Session: holder.Session}
+		holders[index] = legionkit.IssueRoleHolderSetEntry{Role: holder.Role, Session: holder.Session}
 	}
-	return core.IssueRoleHolderSetInput{Holders: &holders, Actor: in.Actor}
+	return legionkit.IssueRoleHolderSetInput{Holders: &holders, Actor: in.Actor}
 }
 
 type roleSession struct {
@@ -61,7 +62,7 @@ func provesIssueDaemon(credential *model.Credential, key string) bool {
 }
 
 func readIssueRoleHolders(ctx context.Context, q core.Queryer, issueKey string) (issueRoleHolders, bool, error) {
-	set, revision, found, err := core.ReadIssueRoleHolderSetRevised(ctx, q, issueKey)
+	set, revision, found, err := legionkit.ReadIssueRoleHolderSetRevised(ctx, q, issueKey)
 	if err != nil {
 		return issueRoleHolders{}, false, err
 	}
@@ -107,22 +108,22 @@ func (s *Server) roleHolderPublisher(w http.ResponseWriter, r *http.Request, sup
 
 const maxRoleHolderSessionBytes = 256
 
-func v1RoleHoldersAnswer(issue string, revision int64, storedV1 []model.IssueRoleHolderRecord, _ []core.IssueRoleHolderSetRecord) issueRoleHolders {
+func v1RoleHoldersAnswer(issue string, revision int64, storedV1 []model.IssueRoleHolderRecord, _ []legionkit.IssueRoleHolderSetRecord) issueRoleHolders {
 	return issueRoleHolders{Issue: issue, Holders: storedV1, Revision: revision}
 }
 
-func sessionRoleHoldersAnswer(issue string, _ int64, _ []model.IssueRoleHolderRecord, storedSession []core.IssueRoleHolderSetRecord) core.IssueRoleHolderSet {
-	return core.IssueRoleHolderSet{Issue: issue, Holders: storedSession}
+func sessionRoleHoldersAnswer(issue string, _ int64, _ []model.IssueRoleHolderRecord, storedSession []legionkit.IssueRoleHolderSetRecord) legionkit.IssueRoleHolderSet {
+	return legionkit.IssueRoleHolderSet{Issue: issue, Holders: storedSession}
 }
 
 type roleHolderShape[A any] struct {
 	oneSessionPerRole bool
-	answer            func(issue string, revision int64, storedV1 []model.IssueRoleHolderRecord, storedSession []core.IssueRoleHolderSetRecord) A
+	answer            func(issue string, revision int64, storedV1 []model.IssueRoleHolderRecord, storedSession []legionkit.IssueRoleHolderSetRecord) A
 }
 
 var v1RoleHolderShape = roleHolderShape[issueRoleHolders]{oneSessionPerRole: true, answer: v1RoleHoldersAnswer}
 
-var sessionRoleHolderShape = roleHolderShape[core.IssueRoleHolderSet]{oneSessionPerRole: false, answer: sessionRoleHoldersAnswer}
+var sessionRoleHolderShape = roleHolderShape[legionkit.IssueRoleHolderSet]{oneSessionPerRole: false, answer: sessionRoleHoldersAnswer}
 
 func (s *Server) putIssueRoleHolders(w http.ResponseWriter, r *http.Request) {
 	var input issueRoleHoldersInput
@@ -133,7 +134,7 @@ func (s *Server) putIssueRoleHolders(w http.ResponseWriter, r *http.Request) {
 	putIssueRoleHoldersFrom(s.Server, w, r, input.asSetInput(), input.ExpectedRevision, v1RoleHolderShape, false)
 }
 
-func foldWins(a, b core.IssueRoleHolderSetRecord) bool {
+func foldWins(a, b legionkit.IssueRoleHolderSetRecord) bool {
 	if a.WorksStep != b.WorksStep {
 		return a.WorksStep
 	}
@@ -143,7 +144,7 @@ func foldWins(a, b core.IssueRoleHolderSetRecord) bool {
 	return a.Session > b.Session
 }
 
-func foldRoleHolders(records []core.IssueRoleHolderSetRecord) []model.IssueRoleHolderRecord {
+func foldRoleHolders(records []legionkit.IssueRoleHolderSetRecord) []model.IssueRoleHolderRecord {
 	winner := make(map[string]int, len(records))
 	for index, holder := range records {
 		if best, named := winner[holder.Role]; !named || foldWins(holder, records[best]) {
@@ -155,14 +156,14 @@ func foldRoleHolders(records []core.IssueRoleHolderSetRecord) []model.IssueRoleH
 		fold = append(fold, model.IssueRoleHolderRecord{Role: records[index].Role, Session: records[index].Session, RecordedAt: records[index].RecordedAt})
 	}
 	slices.SortFunc(fold, func(a, b model.IssueRoleHolderRecord) int {
-		return core.CompareRoleHolderOrder(a.Role, a.Session, b.Role, b.Session)
+		return legionkit.CompareRoleHolderOrder(a.Role, a.Session, b.Role, b.Session)
 	})
 	return fold
 }
 
 func putIssueRoleHoldersFrom[A any](
 	s *core.Server, w http.ResponseWriter, r *http.Request,
-	input core.IssueRoleHolderSetInput,
+	input legionkit.IssueRoleHolderSetInput,
 	expectedRevision *int64,
 	shape roleHolderShape[A],
 	checkUnchanged bool,
@@ -185,7 +186,7 @@ func putIssueRoleHoldersFrom[A any](
 				holder.Role, legionclaim.RolePattern, strings.Join(legionclaim.Roles, ", ")))
 			return
 		}
-		if shape.oneSessionPerRole && slices.ContainsFunc(entries[:index], func(e core.IssueRoleHolderSetEntry) bool { return e.Role == holder.Role }) {
+		if shape.oneSessionPerRole && slices.ContainsFunc(entries[:index], func(e legionkit.IssueRoleHolderSetEntry) bool { return e.Role == holder.Role }) {
 			core.WriteError(w, r, apicode.InvalidRoleHolder, fmt.Sprintf(
 				"%s is named twice. Name each role once.", holder.Role))
 			return
@@ -196,7 +197,7 @@ func putIssueRoleHoldersFrom[A any](
 					"%s is no claim of %s. A claim is the Legion claim token of an agent of the issue.", holder.Claim, key))
 				return
 			}
-			if slices.ContainsFunc(entries[:index], func(e core.IssueRoleHolderSetEntry) bool { return e.Claim == holder.Claim }) {
+			if slices.ContainsFunc(entries[:index], func(e legionkit.IssueRoleHolderSetEntry) bool { return e.Claim == holder.Claim }) {
 				core.WriteError(w, r, apicode.InvalidRoleHolder, fmt.Sprintf(
 					"claim %s is named twice. A claim holds one role of an issue.", holder.Claim))
 				return
@@ -217,7 +218,7 @@ func putIssueRoleHoldersFrom[A any](
 				holder.Role, maxRoleHolderSessionBytes))
 			return
 		}
-		if slices.ContainsFunc(entries[:index], func(e core.IssueRoleHolderSetEntry) bool { return e.Session == holder.Session }) {
+		if slices.ContainsFunc(entries[:index], func(e legionkit.IssueRoleHolderSetEntry) bool { return e.Session == holder.Session }) {
 			core.WriteError(w, r, apicode.InvalidRoleHolder, fmt.Sprintf(
 				"session %s is named twice. A session holds one role of an issue.", holder.Session))
 			return
@@ -264,7 +265,7 @@ func putIssueRoleHoldersFrom[A any](
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	before, revision, _, err := core.ReadIssueRoleHolderSetRevised(r.Context(), tx, issue)
+	before, revision, _, err := legionkit.ReadIssueRoleHolderSetRevised(r.Context(), tx, issue)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -348,21 +349,21 @@ func putIssueRoleHoldersFrom[A any](
 	core.WriteJSON(w, http.StatusOK, shape.answer(issue, revision, storedV1, storedSession))
 }
 
-func roleHoldersToStore(entries []core.IssueRoleHolderSetEntry, before []core.IssueRoleHolderSetRecord, now time.Time) ([]core.IssueRoleHolderSetRecord, []model.IssueRoleHolderRecord) {
+func roleHoldersToStore(entries []legionkit.IssueRoleHolderSetEntry, before []legionkit.IssueRoleHolderSetRecord, now time.Time) ([]legionkit.IssueRoleHolderSetRecord, []model.IssueRoleHolderRecord) {
 	kept := make(map[roleSession]time.Time, len(before))
 	for _, holder := range before {
 		kept[roleSession{holder.Role, holder.Session}] = holder.RecordedAt
 	}
-	session := make([]core.IssueRoleHolderSetRecord, len(entries))
+	session := make([]legionkit.IssueRoleHolderSetRecord, len(entries))
 	for index, holder := range entries {
 		at, ok := kept[roleSession{holder.Role, holder.Session}]
 		if !ok {
 			at = now
 		}
-		session[index] = core.IssueRoleHolderSetRecord{Role: holder.Role, Session: holder.Session, Claim: holder.Claim, WorksStep: holder.WorksStep, RecordedAt: at}
+		session[index] = legionkit.IssueRoleHolderSetRecord{Role: holder.Role, Session: holder.Session, Claim: holder.Claim, WorksStep: holder.WorksStep, RecordedAt: at}
 	}
-	slices.SortFunc(session, func(a, b core.IssueRoleHolderSetRecord) int {
-		return core.CompareRoleHolderOrder(a.Role, a.Session, b.Role, b.Session)
+	slices.SortFunc(session, func(a, b legionkit.IssueRoleHolderSetRecord) int {
+		return legionkit.CompareRoleHolderOrder(a.Role, a.Session, b.Role, b.Session)
 	})
 	return session, foldRoleHolders(session)
 }
@@ -372,7 +373,7 @@ func (s *Server) getIssueRoleHolders(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) getIssueRoleHolderSessionSet(w http.ResponseWriter, r *http.Request) {
-	getRoleHolders(s.Server, w, r, core.ReadIssueRoleHolderSet)
+	getRoleHolders(s.Server, w, r, legionkit.ReadIssueRoleHolderSet)
 }
 
 func getRoleHolders[A any](s *core.Server, w http.ResponseWriter, r *http.Request, read func(ctx context.Context, q core.Queryer, key string) (A, bool, error)) {

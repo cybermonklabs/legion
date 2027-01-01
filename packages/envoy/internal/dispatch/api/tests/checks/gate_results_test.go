@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -145,7 +146,7 @@ func (r gateRig) holdCIOKCheck(t *testing.T) {
 	documents := testserver.RoutedDocuments(t, r.served)
 	apitest.WriteBrowserDocument(t, documents, artifact.ID, gateCIOKCheck)
 	apitest.SettleIssue(t, documents, r.issue)
-	checks, err := core.LiveCheckBlocksForTest(ctx, api.ServerDepsForTest(r.served).Store.Pool, api.ServerDepsForTest(r.served).Docs, artifact.ID, nil)
+	checks, err := checkkit.LiveCheckBlocksForTest(ctx, api.ServerDepsForTest(r.served).Store.Pool, api.ServerDepsForTest(r.served).Docs, artifact.ID, nil)
 	if err != nil || len(checks) != 1 || checks[0].CICheck != mergebot.CIOKCheck {
 		t.Fatalf("the settled Verification document of %s holds %+v (%v); want k1 naming %s", r.issue, checks, err, mergebot.CIOKCheck)
 	}
@@ -418,7 +419,7 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 		t.Parallel()
 		check := displaymodel.CheckBlock{BlockID: "k1", When: docs.CheckWhenBeforeMerge,
 			PassStands: displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: model.PassStandsReasonReadFailed}}
-		applicable := checkapply.ChecksForPR(checkapply.DocOf(core.CheckapplyChecksForTest([]displaymodel.CheckBlock{check})), "acme/widgets", "legion/GATE-1")
+		applicable := checkapply.ChecksForPR(checkapply.DocOf(checkkit.CheckapplyChecksForTest([]displaymodel.CheckBlock{check})), "acme/widgets", "legion/GATE-1")
 		results, _ := apiMoveDelivery.GateResultsOfForTest([]displaymodel.CheckBlock{check}, applicable, true, nil, "acme/widgets")
 		want := mergebot.Readiness{Reason: mergebot.LeftOutFactNotRead, Fact: mergebot.LeftOutFactIssueResults}
 		if readiness := botReadiness("GATE-1", apitest.HeadCommit, 70, results); readiness != want || results.Read || !slices.Equal(results.Failing, []string{"k1"}) {
@@ -429,7 +430,7 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 		t.Parallel()
 		check := displaymodel.CheckBlock{BlockID: "k1", When: docs.CheckWhenBeforeMerge, CIRepo: "acme/..",
 			PassStands: displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: model.PassStandsReasonNoResult}}
-		applicable := checkapply.ChecksForPR(checkapply.DocOf(core.CheckapplyChecksForTest([]displaymodel.CheckBlock{check})), "acme/widgets", "legion/GATE-1")
+		applicable := checkapply.ChecksForPR(checkapply.DocOf(checkkit.CheckapplyChecksForTest([]displaymodel.CheckBlock{check})), "acme/widgets", "legion/GATE-1")
 		results, _ := apiMoveDelivery.GateResultsOfForTest([]displaymodel.CheckBlock{check}, applicable, true, nil, "acme/widgets")
 		want := mergebot.Readiness{Reason: mergebot.LeftOutIssueResultsNotPassed}
 		unreadable := []mergebot.UnreadableCIRepo{{Check: "k1", Value: "acme/.."}}
@@ -455,7 +456,7 @@ func TestTheGateWaivesAnAbsentCIResultOnlyWhenEveryAbsentAnswerIsNonProvingCIOK(
 	t.Parallel()
 	check := displaymodel.CheckBlock{
 		BlockID: "c1", When: docs.CheckWhenBeforeMerge, CICheck: mergebot.CIOKCheck,
-		CI:         &model.CheckCI{Case: core.CiCaseAbsentForTest},
+		CI:         &model.CheckCI{Case: checkkit.CiCaseAbsentForTest},
 		PassStands: displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: model.PassStandsReasonNoResult},
 	}
 	for _, row := range []struct {
@@ -466,11 +467,11 @@ func TestTheGateWaivesAnAbsentCIResultOnlyWhenEveryAbsentAnswerIsNonProvingCIOK(
 		{[]bool{true, false}, false},
 		{[]bool{false, true}, false},
 	} {
-		gate := &core.CiGateForTest{}
+		gate := &checkkit.CiGateForTest{}
 		for _, nonProving := range row.answers {
-			core.CiGateNoteAbsentForTest(gate, "c1", nonProving)
+			checkkit.CiGateNoteAbsentForTest(gate, "c1", nonProving)
 		}
-		results, _ := apiMoveDelivery.GateResultsOfForTest([]displaymodel.CheckBlock{check}, []string{"c1"}, true, core.CiGateCiOKAbsentForTest(gate), "acme/widgets")
+		results, _ := apiMoveDelivery.GateResultsOfForTest([]displaymodel.CheckBlock{check}, []string{"c1"}, true, checkkit.CiGateCiOKAbsentForTest(gate), "acme/widgets")
 		if got := slices.Contains(results.NoBranchNoResult, "c1"); got != row.waived {
 			t.Errorf("absent causes %v: waived=%t, want %t", row.answers, got, row.waived)
 		}
@@ -785,7 +786,7 @@ func TestTheGateUsesTheRequestedRepositoryWhenParentAndForkShareAPullRequestNumb
 		t.Fatal(err)
 	}
 	requireRefusal("with the same-numbered merged parent attributed via the fork")
-	got, err := apiMoveDelivery.GateReaderStoredGateHeadForTest(r.gate, ctx, r.issue, parent, number, core.NewGateOpenHeadsForTest(core.GateOpenHeadsFieldsForTest{Repo: parent, Number: number}))
+	got, err := apiMoveDelivery.GateReaderStoredGateHeadForTest(r.gate, ctx, r.issue, parent, number, checkkit.NewGateOpenHeadsForTest(core.GateOpenHeadsFieldsForTest{Repo: parent, Number: number}))
 	if err != nil || got.RowRepo() != parent || got.Repo != r.repo || got.Open || got.HeadRef != parentBranch || got.HeadSHA != apitest.HeadCommit {
 		t.Errorf("stored head for %s#%d = %+v (%v), want the merged parent row read through %s", parent, number, got, err, r.repo)
 	}
@@ -918,7 +919,7 @@ func TestTheGateRequiresACheckWhoseCIRepoIsNoRepositoryAtEveryHead(t *testing.T)
 			t.Parallel()
 			check := displaymodel.CheckBlock{BlockID: "c1", When: docs.CheckWhenBeforeMerge, CIRepo: row.ciRepo,
 				PassStands: displaymodel.CheckPassStands{Answer: model.PassStandsNo}}
-			applicable := checkapply.ChecksForPR(checkapply.DocOf(core.CheckapplyChecksForTest([]displaymodel.CheckBlock{check})), "acme/gadgets", "legion/work")
+			applicable := checkapply.ChecksForPR(checkapply.DocOf(checkkit.CheckapplyChecksForTest([]displaymodel.CheckBlock{check})), "acme/gadgets", "legion/work")
 			if got, _ := apiMoveDelivery.GateResultsOfForTest([]displaymodel.CheckBlock{check}, applicable, true, nil, "acme/gadgets"); !slices.Equal(got.Failing, row.want) {
 				t.Errorf("at an acme/gadgets pull request, c1 with ci_repo %q and no pass: the gate answers failing %v, want %v", row.ciRepo, got.Failing, row.want)
 			}
@@ -1324,11 +1325,11 @@ func TestTheGateTakesACIOKAbsentOnlyWhereEachAbsentAnswerIsOne(t *testing.T) {
 		{answers: []bool{true, false}, want: false},
 		{answers: []bool{false, true}, want: false},
 	} {
-		var gate core.CiGateForTest
+		var gate checkkit.CiGateForTest
 		for _, ciOK := range row.answers {
-			core.CiGateNoteAbsentForTest(&gate, "c1", ciOK)
+			checkkit.CiGateNoteAbsentForTest(&gate, "c1", ciOK)
 		}
-		if got, noted := core.CiGateCiOKAbsentForTest(&gate)["c1"]; !noted || got != row.want {
+		if got, noted := checkkit.CiGateCiOKAbsentForTest(&gate)["c1"]; !noted || got != row.want {
 			t.Errorf("after absent answers whose ci-ok cause is %v the gate notes c1 %t (noted %t); want %t", row.answers, got, noted, row.want)
 		}
 	}

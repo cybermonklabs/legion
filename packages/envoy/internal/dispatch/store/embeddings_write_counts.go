@@ -21,7 +21,7 @@ const EmbeddingsWriteCountsRetention = 35 * 24 * time.Hour
 
 // EmbeddingsWriteCountsSweepLimit is the most rows one pass of the sweep consumes in its fold, and
 // the most it deletes past retention. The triggers append at most one row for each class a write
-// statement wrote, so a pass a minute (api.MaintenanceSweepInterval) folds up to 10,000 of the rows
+// statement wrote, so a pass a minute (usecases.MaintenanceSweepInterval) folds up to 10,000 of the rows
 // they append each minute, and drains a backlog left while no pass ran.
 const EmbeddingsWriteCountsSweepLimit = 10000
 

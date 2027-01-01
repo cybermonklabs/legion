@@ -113,7 +113,7 @@ import {
   viewportAt,
 } from "./issue-page";
 import { blockNode, expectOpeningLanded, focusThePage, nodeRow, tree } from "./issue-page-g";
-import { childrenSection, focusedNodeId } from "./issue-page-i";
+import { childrenSection, focusedNodeId, identityBlockBottom } from "./issue-page-i";
 import { planView } from "./issue-page-k";
 import { expectHandoffLanded, historyPanel } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
@@ -1242,6 +1242,59 @@ test("when another person answers the last question left, the page of a reader w
       await expect(itemsOf(waiting)).toHaveCount(5);
       await expect(itemsOf(waiting).last(), "the last item has the focus").toBeFocused();
       expect(await top(), "the page moved under the reader").toBe(0);
+    }
+  );
+});
+
+// SLOW(>=2s): 6 questions and 14 children seeded, one load of Dashboard, then a live answer from another person.
+test("when another person answers the last question left, the page of a reader who left Show the next five behind the title stays where it is", async ({
+  browser,
+}) => {
+  await phase(
+    browser,
+    async () => {
+      const seed = await seedQuestions(6);
+      for (let index = 1; index <= 14; index += 1) {
+        const child = await createIssue({
+          parent: seed.key,
+          project: "CORE",
+          title: `Part ${index}`,
+        });
+        await patchIssue(child.key, { status: "done" });
+      }
+      return seed;
+    },
+    async (page, { key, oldest }) => {
+      await page.setViewportSize({ height: 500, width: 1280 });
+      await gotoIssue(page, presetPath(key, "dashboard"));
+      const view = issuePage(page);
+      const waiting = waitingOf(view);
+      const more = nextFive(waiting);
+      await expect(itemsOf(waiting)).toHaveCount(5);
+      await view.getByRole("button", { name: new RegExp(`^${TILES.children}`) }).click();
+      const read = view.getByRole("link", { name: /Part 7$/ });
+      await expect(read).toBeVisible();
+      await more.focus();
+      const edge = async (part: Locator, side: "bottom" | "top") =>
+        part.evaluate((element, at) => element.getBoundingClientRect()[at], side);
+      const underTitle = async () =>
+        (await edge(more, "bottom")) - ((await identityBlockBottom(page)) ?? Number.NaN);
+      await page.mouse.move(640, 250);
+      await page.mouse.wheel(0, Math.ceil(await underTitle()) + 4);
+      await expect.poll(underTitle, "the title hides the button").toBeLessThanOrEqual(0);
+      await afterPress(page);
+      await expect(more, "the button stands in the window, behind the title").toBeInViewport();
+      const before = await edge(read, "top");
+      await answerAsk(
+        oldest,
+        { expected_edited_at: null, selected: [], text: "Yes." },
+        { login: "bob" }
+      );
+      await expect(more, "no item is left").toHaveCount(0);
+      await afterPress(page);
+      await expect(itemsOf(waiting).last(), "the last item has the focus").toBeFocused();
+      const moved = Math.abs((await edge(read, "top")) - before);
+      expect(moved, "pixels that the page moved under the reader").toBeLessThan(2);
     }
   );
 });

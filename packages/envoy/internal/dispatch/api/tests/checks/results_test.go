@@ -23,7 +23,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+
 	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -68,17 +70,17 @@ func TestAResultTakesItsRoleFromTheBySessionSet(t *testing.T) {
 	handler, database, _, _ := testserver.NewStepTestServer(t, testserver.TestServerOptions{})
 	issue := testserver.RoleHolderIssue(t, handler)
 	tok := testserver.ClaimTokenOf(issue, "tester")
-	testserver.PublishRoleHolderSessionSet(t, handler, issue, []core.IssueRoleHolderSetEntryForTest{
+	testserver.PublishRoleHolderSessionSet(t, handler, issue, []legionkit.IssueRoleHolderSetEntryForTest{
 		{Role: "tester", Session: "ses-keyed", Claim: tok, WorksStep: true},
 		{Role: "tester", Session: "ses-own"},
 	})
 	for _, session := range []string{"ses-own", "ses-keyed"} {
-		role, err := core.ReadIssueActorRoleForTest(context.Background(), database.Pool, issue, model.Actor{Kind: "session", ID: session})
+		role, err := legionkit.ReadIssueActorRoleForTest(context.Background(), database.Pool, issue, model.Actor{Kind: "session", ID: session})
 		if err != nil {
 			t.Fatalf("read role for %s: %v", session, err)
 		}
-		if core.IssueActorRoleRoleForTest(&role) != "tester" {
-			t.Fatalf("a result of %s stores role %q, want tester", session, core.IssueActorRoleRoleForTest(&role))
+		if legionkit.IssueActorRoleRoleForTest(&role) != "tester" {
+			t.Fatalf("a result of %s stores role %q, want tester", session, legionkit.IssueActorRoleRoleForTest(&role))
 		}
 	}
 }
@@ -500,7 +502,7 @@ func TestResultsStandingKeepsPassStands(t *testing.T) {
 			{ID: "by-subject"},
 		},
 	}
-	core.KeepStandingResultsForTest(&check)
+	checkkit.KeepStandingResultsForTest(&check)
 	var kept []string
 	for _, result := range check.Results {
 		kept = append(kept, result.ID)
@@ -549,7 +551,7 @@ func TestResultsStandingPropertyFixture(t *testing.T) {
 			check.Results = append(check.Results, result)
 		}
 		check.PassStands.Results = []string{strconv.Itoa(int(next() & 7))}
-		core.KeepStandingResultsForTest(&check)
+		checkkit.KeepStandingResultsForTest(&check)
 		for _, result := range check.Results {
 			row, err := strconv.Atoi(result.ID)
 			if err != nil {
@@ -2861,7 +2863,7 @@ func TestCIResultIsUnreadWhenGitHubCannotBeRead(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the results of %s: status=%d body=%s", issue.Key, response.Code, response.Body.String())
 	}
-	assertUnread(t, apitest.CheckOf(t, apitest.DecodeBody[apitest.IssueResults](t, response), "c1"), "no answer within "+core.CiReadDeadlineForTest.String())
+	assertUnread(t, apitest.CheckOf(t, apitest.DecodeBody[apitest.IssueResults](t, response), "c1"), "no answer within "+checkkit.CiReadDeadlineForTest.String())
 
 	keyless, keylessDatabase, deps := testserver.NewTestServer(t, testserver.TestServerOptions{StagedCI: true})
 	if deps.GitHub != nil {
@@ -3558,7 +3560,7 @@ func readResultsTimed(t *testing.T, what string, at time.Time, serve func() *htt
 	if response.Code != http.StatusOK {
 		t.Fatalf("%s: status=%d body=%s", what, response.Code, response.Body.String())
 	}
-	typed := apitest.DecodeBody[core.IssueCheckResultsForTest](t, response)
+	typed := apitest.DecodeBody[checkkit.IssueCheckResultsForTest](t, response)
 	return timedResultsRead{
 		body: response.Body.String(),
 		read: apitest.IssueResults{Issue: typed.Issue, VerificationArtifactID: typed.VerificationArtifactID, Checks: typed.Checks},
@@ -3620,7 +3622,7 @@ func readOnlyThenWriter(t *testing.T, fixture readOnlyResultsFixture, issueKey s
 
 func answerButReadTimes(t *testing.T, who string, answered timedResultsRead) string {
 	t.Helper()
-	var read core.IssueCheckResultsForTest
+	var read checkkit.IssueCheckResultsForTest
 	if err := json.Unmarshal([]byte(answered.body), &read); err != nil {
 		t.Fatalf("decode %s: %v", who, err)
 	}

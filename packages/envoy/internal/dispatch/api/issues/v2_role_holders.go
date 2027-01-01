@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"net/http"
 	"slices"
@@ -29,7 +30,7 @@ func (s *Server) putIssueRoleHolderSessionSet(w http.ResponseWriter, r *http.Req
 	if !s.RequireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
-	body := core.V2Body[core.IssueRoleHolderSetInput](r)
+	body := core.V2Body[legionkit.IssueRoleHolderSetInput](r)
 	putIssueRoleHoldersFrom(s.Server, w, r, body, nil, sessionRoleHolderShape, true)
 }
 
@@ -44,25 +45,25 @@ func (s *Server) authorizeStoredRoleHolders(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *Server) authorizeStoredRoleHolderSessions(w http.ResponseWriter, r *http.Request, _ []byte) bool {
-	_, ok := s.roleHolderPublisher(w, r, core.V2Body[core.IssueRoleHolderSetInput](r).Actor)
+	_, ok := s.roleHolderPublisher(w, r, core.V2Body[legionkit.IssueRoleHolderSetInput](r).Actor)
 	return ok
 }
 
-func roleHolderSetUnchanged[A any](ctx context.Context, s *core.Server, key string, sent core.IssueRoleHolderSetInput, daemonProven bool, shape roleHolderShape[A]) (bool, A, error) {
+func roleHolderSetUnchanged[A any](ctx context.Context, s *core.Server, key string, sent legionkit.IssueRoleHolderSetInput, daemonProven bool, shape roleHolderShape[A]) (bool, A, error) {
 	var zero A
 	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return false, zero, err
 	}
 	defer tx.Rollback(ctx)
-	storedSession, revision, found, err := core.ReadIssueRoleHolderSetRevised(ctx, tx, key)
+	storedSession, revision, found, err := legionkit.ReadIssueRoleHolderSetRevised(ctx, tx, key)
 	if err != nil || !found {
 		return false, zero, err
 	}
 	if !apiform.ChangesNothing(sent.Sorted(), storedSession.AsInput(sent.Actor), apiform.NoSetterRecorded, "") {
 		return false, zero, nil
 	}
-	if slices.ContainsFunc(storedSession.Holders, func(holder core.IssueRoleHolderSetRecord) bool {
+	if slices.ContainsFunc(storedSession.Holders, func(holder legionkit.IssueRoleHolderSetRecord) bool {
 		return holder.DaemonProven != daemonProven
 	}) {
 		return false, zero, nil

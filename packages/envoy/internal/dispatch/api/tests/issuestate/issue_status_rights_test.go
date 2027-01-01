@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -123,15 +124,15 @@ func TestTurningOnProvenSessionsRequiresDaemonPublishedArchitectsForChildTodo(t 
 	daemon := rig.Credential(t, apitest.LegionDaemonToken)
 	legacyRoot := rig.Issue(t, []string{"legion"}, "", "in_progress")
 	provenRoot := rig.Issue(t, []string{"legion"}, "", "in_progress")
-	holder := core.IssueRoleHolderSetEntryForTest{Role: "architect", Session: apitest.ChildStatusArchitect}
+	holder := legionkit.IssueRoleHolderSetEntryForTest{Role: "architect", Session: apitest.ChildStatusArchitect}
 	legacyPath := "/api/v2/issues/" + legacyRoot + "/role-holder-session-set"
 	apitest.RequireTaken(t, "daemon publishes the legacy root's architect", daemon.Send(t, http.MethodPut, legacyPath, map[string]any{
-		"holders": []core.IssueRoleHolderSetEntryForTest{holder},
+		"holders": []legionkit.IssueRoleHolderSetEntryForTest{holder},
 	}), http.StatusOK)
 	testserver.MarkRoleHolderUnproven(t, rig.Database, legacyRoot, holder.Session)
 	apitest.RequireTaken(t, "daemon proves both architects before the switch", daemon.Send(t, http.MethodPut,
 		"/api/v2/issues/"+provenRoot+"/role-holder-session-set", map[string]any{
-			"holders": []core.IssueRoleHolderSetEntryForTest{holder, {Role: "architect", Session: "ses-z-other-architect"}},
+			"holders": []legionkit.IssueRoleHolderSetEntryForTest{holder, {Role: "architect", Session: "ses-z-other-architect"}},
 		}), http.StatusOK)
 
 	patch := childStatusRoutes[1]
@@ -157,7 +158,7 @@ func TestTurningOnProvenSessionsRequiresDaemonPublishedArchitectsForChildTodo(t 
 	t.Run("identical daemon republication grants authority", func(t *testing.T) {
 		before := childStatusSnapshotOf(t, rig, legacyRoot)
 		apitest.RequireTaken(t, "daemon proves the unchanged holder set", daemon.Send(t, http.MethodPut, legacyPath, map[string]any{
-			"holders": []core.IssueRoleHolderSetEntryForTest{holder},
+			"holders": []legionkit.IssueRoleHolderSetEntryForTest{holder},
 		}), http.StatusOK)
 		requireChildStatusUnchanged(t, rig, before, legacyRoot)
 		child := rig.Issue(t, nil, legacyRoot, "triage")
