@@ -176,6 +176,12 @@ func ConversationClauseAmongAsked(alias, viewerParam string) string {
 		else `+ConversationClause(alias, viewerParam)+` end)`)
 }
 
+// FirstPostsSQL selects the first posts whose ids the query ids selects, with the columns that ConversationClauseAmongAsked and
+// FirstPostSessions read.
+func FirstPostsSQL(ids string) string {
+	return `select id, issue_key, artifact_id, direct_session_id, reply_to, author from comments where id = any(array(` + ids + `))`
+}
+
 // DirectEventClause passes an event of a direct conversation as the post that it is of (CommentPartiesSQL). Four events of a message
 // and four of a comment say what the post is. Every other one says what became of it, and has to pass by ConversationPartiesSQL too:
 // an agent may read what it wrote to an agent that it may not see, and a post by an agent that the viewer may not see can stand in a
