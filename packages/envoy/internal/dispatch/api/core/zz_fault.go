@@ -36,6 +36,25 @@ func ZZFault(s *Server, who string, row RouteRow) RouteRow {
 			_, _ = s.Deps.Store.Pool.Exec(r.Context(), "update issues set title = title where key = (select min(key) from issues)")
 			run(w, r)
 		}
+	case "handler-other":
+		row.Handler = func(w http.ResponseWriter, r *http.Request) {
+			rows, err := s.Deps.Store.Pool.Query(r.Context(), "select key, title from issues")
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			defer rows.Close()
+			said := map[string]string{}
+			for rows.Next() {
+				var key, title string
+				if err := rows.Scan(&key, &title); err != nil {
+					http.Error(w, err.Error(), http.StatusInternalServerError)
+					return
+				}
+				said[key] = title
+			}
+			WriteJSON(w, http.StatusOK, said)
+		}
 	case "asof-answers":
 		row.Read.AsOf = routing.AsOfAnswers
 	case "deleg-read":
