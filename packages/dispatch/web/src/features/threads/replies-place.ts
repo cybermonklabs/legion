@@ -9,6 +9,11 @@ const UNREAD_REPLY = "[data-inbox-thread-unread], [data-reply-unread]";
 const REPLIES_TOP_ROOM = 12;
 const READERS_PRESSES = ["click", "pointerdown", "touchmove", "wheel"] as const;
 
+export function typingIn(foot: Element): boolean {
+  const focused = document.activeElement;
+  return focused instanceof HTMLTextAreaElement && foot.contains(focused);
+}
+
 interface HeldPlace {
   readonly keep: () => void;
   readonly letGo: () => void;
@@ -160,9 +165,17 @@ export function useRepliesPlace(
       }
     } else if (landed > 0) {
       const drawn = [...replies.querySelectorAll(REPLY)];
-      if (mine || showsTheEndOf(replies, drawn.at(-landed - 1))) {
-        const first = drawn.at(mine ? -1 : -landed);
-        hold(() => showFrom(replies, first));
+      if (mine) {
+        hold(() => showFrom(replies, drawn.at(-1)));
+        return;
+      }
+      const foot = replies.closest("[data-held-foot]");
+      if (foot !== null && typingIn(foot)) {
+        held.current?.letGo();
+        return;
+      }
+      if (showsTheEndOf(replies, drawn.at(-landed - 1))) {
+        hold(() => showFrom(replies, drawn.at(-landed)));
         return;
       }
     }

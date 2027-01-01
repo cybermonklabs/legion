@@ -539,6 +539,37 @@ for (const [who, author, at, moves] of [
   });
 }
 
+for (const [where, at] of [
+  ["where the replies opened, at their end", undefined],
+  ["who scrolled to the end", 362],
+  ["who scrolled up", 100],
+] as const) {
+  test(`under Oldest first, replies that land while the reader types in the box leave a reader ${where} where they stand`, async () => {
+    const restore = layReplies();
+    const queries = client();
+    const pane = (ids: readonly number[]) => <Pane queries={queries}>{drawnReplies(ids, [])}</Pane>;
+    const view = render(pane([1, 2, 3, 4, 5, 6]));
+    try {
+      const area = repliesArea(view);
+      if (at !== undefined) {
+        area.scrollTop = at;
+        scrolled(area);
+      }
+      const stood = area.scrollTop;
+      const user = userEvent.setup();
+      await user.click(screen.getByRole("textbox", { name: "Box" }));
+      await user.keyboard("Noted");
+      view.rerender(pane([1, 2, 3, 4, 5, 6, 7]));
+      view.rerender(pane([1, 2, 3, 4, 5, 6, 7, 8]));
+      expect(area.scrollTop).toBe(stood);
+      expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Box" }));
+    } finally {
+      view.unmount();
+      restore();
+    }
+  });
+}
+
 test("under Newest first the open conversation starts at its newest reply, also when that and earlier replies turn out to be unread", () => {
   const restore = layReplies();
   const queries = client();

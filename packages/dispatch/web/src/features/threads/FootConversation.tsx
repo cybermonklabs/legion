@@ -26,7 +26,7 @@ import type { PostDeletion } from "../refs/post-marks";
 import { EMPTY_CUT } from "../refs/task-comments";
 import { conversationOpens, openRepliesCap, repliesWords } from "./foot-conversation";
 import { useFootReplySent } from "./held-foot-context";
-import { useRepliesPlace } from "./replies-place";
+import { typingIn, useRepliesPlace } from "./replies-place";
 import type { ThreadOrder } from "./thread-order";
 
 export interface FootReply {
@@ -65,11 +65,6 @@ interface FootState {
   readonly cap: number;
   readonly decided: boolean;
   readonly open: boolean;
-}
-
-function typingIn(foot: HTMLElement): boolean {
-  const focused = document.activeElement;
-  return focused instanceof HTMLTextAreaElement && foot.contains(focused);
 }
 
 interface FootParts {
