@@ -1,0 +1,15 @@
+# nats-calls-receipt-passes-as-the-session-itself: the receipt of another reader counts as one of the replaced session, so the next reader's record does not know who passed the copy.
+# package: ./internal/catchup/calls/
+# must fail: TestAReceiptChangesTheNumbersOfOneMailbox/a_withheld_copy_of_a_replaced_session
+# must fail: TestEachNextReaderHearsOfWhatTheOneBeforeCouldNotSee
+--- a/packages/envoy/internal/catchup/calls/receipt.go
++++ b/packages/envoy/internal/catchup/calls/receipt.go
+@@ -250,7 +250,7 @@
+ 	before, now := numbers.PlaceFor(true).Seq, decision.Places[0].Position
+ 	refused, by := numbers.Refused, ""
+ 	if mailbox.Replaced {
+-		by = c.session
++		by = at.Session
+ 	}
+ 	*numbers = mailrules.MovePlace(*numbers, now, by)
+ 	passed := 0
