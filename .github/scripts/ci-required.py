@@ -142,6 +142,10 @@ RELATED_TESTS = {
 }
 NAMED_LABELS = {f'//{package}:{name}' for package, names in RELATED_TESTS.items() for name in names}
 
+# The comparison base's own rules, with their inputs and outputs, and its BUILD files: base_readers selects each small
+# test of this graph that reads a changed input, so a change selects the tests of other packages that build from it.
+READER_GRAPH = '//... + buildfiles(//...)'
+
 ALWAYS_REQUIRED = {'//packages/envoy:edited_migrations', '//packages/envoy:squawk_migrations'}
 BUILD_SERVICE_REQUIRED = {'//docs/site:typecheck', '//docs/site:build'}
 
@@ -293,7 +297,7 @@ def changed_inputs(base, head, *, exclude_docs=False):
         if package == 'scripts/biome-design' or package.startswith('scripts/biome-design/'):
             sys.exit(f'Design plugins must stay in //scripts, not //{package}')
     packages, modules, native = set(), set(), set()
-    script_tests = set()
+    script_tests, file_inputs = set(), set()
     entries = False
     build_changed = False
     notes_changed = False
@@ -309,6 +313,11 @@ def changed_inputs(base, head, *, exclude_docs=False):
         boundary = PurePosixPath(path).name in ('BUILD', 'BUILD.bazel')
         declaration = boundary or path.endswith('.bzl') or path.startswith('bazel/patches/')
         build_changed |= boundary
+        if (owner := next((parent for parent in parents if parent in before), None)) is not None:
+            whole = boundary or status == 'A'
+            file_inputs.add((owner, None if whole else path.removeprefix(owner + '/' if owner else '')))
+        if boundary and (outer := next((parent for parent in parents if parent in after), None)) is not None:
+            file_inputs.add((outer, None))
         notes_changed |= parents[0] == '.dispatch/architecture' and path.endswith('.md')
         documents_changed |= API_DOCUMENT.fullmatch(path) is not None
         if is_broker_input(path):
@@ -350,7 +359,7 @@ def changed_inputs(base, head, *, exclude_docs=False):
                 native.add(parent)
                 break
     return (packages & before.keys(), packages & after.keys(), modules, native, paths, before, after,
-            entries, build_changed, notes_changed, documents_changed, script_tests)
+            entries, build_changed, notes_changed, documents_changed, file_inputs, script_tests)
 
 
 def root_module(paths):
@@ -559,12 +568,90 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
     return labels
 
 
-def base_tests(base, packages, related, extra_tests, protected):
+def comparison_workspace(base):
     workspace = os.environ.get('GITHUB_WORKSPACE')
     if not workspace or git('-C', workspace, 'rev-parse', 'HEAD').strip() != base:
         sys.exit('GITHUB_WORKSPACE does not match the comparison base')
-    labels = query_labels(packages, 'required', cwd=workspace, related=related, extra_tests=extra_tests)
+    return workspace
+
+
+def base_tests(base, packages, related, extra_tests, protected):
+    labels = query_labels(packages, 'required', cwd=comparison_workspace(base), related=related,
+                          extra_tests=extra_tests)
     return labels.difference(set(KNOWN_FAILURES) - NAMED_LABELS) | (labels & protected)
+
+
+def base_readers(base, inputs, before, changed):
+    """The small nonmanual tests of the comparison base, outside the changed packages, that read a changed input.
+
+    Bazel's graph of the base's own rules gives each rule's direct inputs and output files (READER_GRAPH, the graph
+    that bazel/bazel_patterns.py's RuleGraph reads); asking for them loads no package of another repository. An input
+    is a package and a file of it, or a package and None where the change can alter each target of the package
+    (changed_inputs). A test reads an input where a path of inputs leads from the input to the test and leaves the
+    changed packages once, into the test's own package: the test, or a rule of its package that it reads, reads a
+    target of a changed package that the input reaches. A test that reaches the input only through a third package is
+    left to Main cache, which runs each affected small test after the merge; a path through another repository's
+    target is no path here."""
+    bazel = os.environ.get('LEGION_TARGET_BAZEL') or os.environ.get('BAZEL') or 'bazel'
+    command = [bazel, 'query', '--package_path=%workspace%', '--nokeep_going', '--order_output=no',
+               '--output=streamed_jsonproto', '--noproto:locations', '--proto:rule_inputs_and_outputs',
+               '--proto:output_rule_attrs=size,tags', READER_GRAPH]
+    readers, members, tests, loaded, rules = {}, {}, set(), set(), 0
+    with subprocess.Popen(command, cwd=comparison_workspace(base), stdout=subprocess.PIPE, text=True) as process:
+        for row in process.stdout:
+            entry = json.loads(row)
+            if entry['type'] == 'SOURCE_FILE':
+                package, _, name = entry['sourceFile']['name'].partition(':')
+                if package.startswith('//') and name in ('BUILD', 'BUILD.bazel'):
+                    loaded.add(package[2:])
+                continue
+            if entry['type'] != 'RULE':
+                continue
+            rule = entry['rule']
+            if not rule['name'].startswith('//'):
+                sys.exit(f'Unexpected Bazel target in the graph of the comparison base: {row!r}')
+            label, rules = rule['name'], rules + 1
+            attributes = {attribute['name']: attribute for attribute in rule.get('attribute', [])}
+            if (rule['ruleClass'].endswith('_test') and attributes.get('size', {}).get('stringValue') == 'small' and
+                    'manual' not in attributes.get('tags', {}).get('stringListValue', [])):
+                tests.add(label)
+            for name in (label, *rule.get('ruleInput', []), *rule.get('ruleOutput', [])):
+                if name.startswith('//'):
+                    members.setdefault(name[2:].partition(':')[0], set()).add(name)
+            for name in rule.get('ruleInput', []):
+                readers.setdefault(name, set()).add(label)
+            for name in rule.get('ruleOutput', []):
+                readers.setdefault(label, set()).add(name)
+    if process.returncode:
+        raise subprocess.CalledProcessError(process.returncode, command)
+    if missing := sorted(before - loaded):
+        sys.exit(f"Bazel's graph of the comparison base holds no BUILD file of the changed packages {missing}, so it "
+                 'cannot name the tests that read them')
+    starts = set()
+    for package, name in inputs:
+        starts |= members.get(package, set()) if name is None else {f'//{package}:{name}'}
+    # Each step holds a target and the one package outside the changed packages that the path has entered, if any.
+    seen = {(start, None) for start in starts}
+    walk = list(seen)
+    while walk:
+        node, entered = walk.pop()
+        for reader in readers.get(node, ()):
+            package = reader[2:].partition(':')[0]
+            if entered is None:
+                step = (reader, None if package in changed else package)
+            elif package == entered:
+                step = (reader, entered)
+            else:
+                continue
+            if step not in seen:
+                seen.add(step)
+                walk.append(step)
+    found = {label for label, entered in seen if entered is not None and label in tests}
+    print(f"Tests that read a changed input, in Bazel's graph of the comparison base ({rules} rules, {len(tests)} "
+          f'small tests), outside the changed packages: {len(found)}', file=sys.stderr)
+    for label in sorted(found):
+        print(f'Reads a changed input: {label}', file=sys.stderr)
+    return found
 
 
 def refuse_missing_extra_tests(missing):
@@ -651,32 +738,37 @@ def gazelle_changed(base, head):
 def select(base, head, mode='required'):
     status_pipe = vet_status_pipe() if mode != 'medium' else None
     (before, packages, modules, native, paths, old_tree, new_tree, entries, build_changed,
-     notes_changed, documents_changed, script_tests) = changed_inputs(base, head, exclude_docs=mode == 'medium')
-    related, previous, guarded = set(), set(), set()
+     notes_changed, documents_changed, file_inputs, script_tests) = changed_inputs(
+         base, head, exclude_docs=mode == 'medium')
+    related, previous, guarded, readers = set(), set(), set(), set()
     order = {SUBJECT_ORDER} if mode == 'required' and changes_envoy_module(before | packages) else set()
     extra_tests = set()
     if mode == 'required':
         triggered = {GAZELLE_TEST: build_changed or gazelle_changed(base, head), NOTE_CHECK: notes_changed}
         extra_tests = {label for label, selected in triggered.items() if selected}
         changed = before | packages
-        readers = API_DOCUMENT_READERS if documents_changed else {}
-        related = related_targets(changed, new_tree, script_tests) | labels_in(readers, new_tree)
-        compared = related_targets(changed, old_tree, script_tests) | labels_in(readers, old_tree)
+        document_readers = API_DOCUMENT_READERS if documents_changed else {}
+        related = related_targets(changed, new_tree, script_tests) | labels_in(document_readers, new_tree)
+        compared = related_targets(changed, old_tree, script_tests) | labels_in(document_readers, old_tree)
+        if file_inputs:
+            readers = base_readers(base, file_inputs, before, changed)
         if macros_changed(base, head):
             compared |= labels_in(RELATED_TESTS, old_tree)
-            guarded = {label for label in labels_in(RELATED_TESTS, new_tree) - related
+            guarded = {label for label in labels_in(RELATED_TESTS, new_tree) - related - readers
                        if label[2:].partition(':')[0] not in packages}
         previous = base_tests(base, before | (order & old_tree.keys()), compared, extra_tests, triggered.keys())
     workspace_tests = ()
     if mode != 'medium' and workspace_changed(base, head):
         workspace_tests = ('//bazel/go:check_go_mod_tidy',) if root_module(paths) else WORKSPACE_GUARDS
-    labels = query_labels(packages | (order & new_tree.keys()), mode, related=related | guarded,
+    labels = query_labels(packages | (order & new_tree.keys()), mode, related=related | guarded | readers,
                           extra_tests=extra_tests.union(workspace_tests))
     for package in sorted(packages):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':
         refuse_missing_extra_tests(extra_tests - labels)
         check_demotions(previous - labels, new_tree.keys(), triggered.keys())
+        for label in sorted(readers - labels):
+            print(f'Not a small nonmanual test in the tested commit, so not run: {label}', file=sys.stderr)
         labels.difference_update(guarded)
         vet_native_modules(native, paths, status_pipe)
         required = ALWAYS_REQUIRED | (BUILD_SERVICE_REQUIRED if build_service() else set())
