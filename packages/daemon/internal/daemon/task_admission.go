@@ -110,7 +110,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 		if !fact.AdmissionBound() || rootLostItsLabel(recorded, fact) {
 			if recorded != nil {
 				standing = append(standing, fact)
-				if !waits && !boot && w.taskIssues != nil && recorded.Project == w.dispatchProject && recorded.Behind(fact.Seq) {
+				if !waits && w.taskIssues != nil && recorded.Project == w.dispatchProject && recorded.Behind(fact.Seq) {
 					unseen = append(unseen, fact)
 				}
 			}
