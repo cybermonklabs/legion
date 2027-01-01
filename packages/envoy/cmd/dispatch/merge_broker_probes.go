@@ -35,7 +35,7 @@ type mergeBrokerProbes struct {
 
 	mu             sync.Mutex
 	parked         map[string]*parkedBrokerRepository
-	joint          map[string]bool
+	joint          map[string][]string
 	nextTry        time.Time
 	trying         bool
 	lastUnanswered bool
@@ -53,7 +53,7 @@ type parkedBrokerRepository struct {
 func newMergeBrokerProbes(broker *brokertokens.Client, apiBase string, clk clock.Clock, log *slog.Logger) *mergeBrokerProbes {
 	return &mergeBrokerProbes{
 		broker: broker, apiBase: apiBase, clock: clk, log: log,
-		parked: make(map[string]*parkedBrokerRepository), joint: make(map[string]bool), wake: make(chan struct{}, 1),
+		parked: make(map[string]*parkedBrokerRepository), joint: make(map[string][]string), wake: make(chan struct{}, 1),
 	}
 }
 
@@ -77,29 +77,38 @@ func (p *mergeBrokerProbes) parkJointly(repos []string, profile string) {
 	for _, repo := range repos {
 		p.park(repo, profile)
 	}
-	p.joint[profile] = true
+	p.joint[profile] = slices.Clone(repos)
 }
 
 func (p *mergeBrokerProbes) askedWith(key string, state *parkedBrokerRepository, profile string, now time.Time) []string {
-	repos := []string{state.repo}
-	if !p.joint[profile] {
-		return repos
+	order, joint := p.joint[profile]
+	if !joint {
+		return []string{state.repo}
 	}
-	others := slices.Sorted(maps.Keys(p.parked))
-	for _, other := range others {
+	var repos []string
+	for _, repo := range order {
+		other := strings.ToLower(repo)
 		held := p.parked[other]
-		if other != key && slices.Contains(held.profiles, profile) && !now.Before(p.tryAt(now, held)) {
+		switch {
+		case other == key:
+			repos = append(repos, state.repo)
+		case held != nil && slices.Contains(held.profiles, profile) && !now.Before(p.tryAt(now, held)):
 			repos = append(repos, held.repo)
 		}
+	}
+	if !slices.Contains(repos, state.repo) {
+		repos = append([]string{state.repo}, repos...)
 	}
 	return repos
 }
 
-func (p *mergeBrokerProbes) claimDemand(profiles []string, asked [][]string) map[string][]string {
+func (p *mergeBrokerProbes) claimDemand(repo string, profiles []string, asked [][]string) map[string][]string {
 	covered := map[string][]string{}
 	for i, profile := range profiles {
-		for _, other := range asked[i][1:] {
-			covered[other] = append(covered[other], profile)
+		for _, other := range asked[i] {
+			if other != repo {
+				covered[other] = append(covered[other], profile)
+			}
 		}
 	}
 	claimed := map[string][]string{}
@@ -182,7 +191,7 @@ func (p *mergeBrokerProbes) beforeWrite(ctx context.Context, repo string) error 
 	for i, profile := range profiles {
 		asked[i] = p.askedWith(key, state, profile, now)
 	}
-	claimed := p.claimDemand(profiles, asked)
+	claimed := p.claimDemand(state.repo, profiles, asked)
 	p.mu.Unlock()
 
 	var missing []string
@@ -192,10 +201,23 @@ func (p *mergeBrokerProbes) beforeWrite(ctx context.Context, repo string) error 
 	answeredAfterOutage := false
 	for i, profile := range profiles {
 		read, err := p.broker.ProbeEach(ctx, p.apiBase, asked[i], profile)
+		answers := []error{err}
 		if err == nil {
-			err = read[state.repo]
+			answers = nil
+			for _, other := range asked[i] {
+				if result, wasRead := read[other]; wasRead {
+					answers = append(answers, result)
+				}
+			}
+			var wasRead bool
+			if err, wasRead = read[state.repo]; !wasRead {
+				err = answers[len(answers)-1]
+			}
 		}
-		for _, other := range asked[i][1:] {
+		for _, other := range asked[i] {
+			if other == state.repo {
+				continue
+			}
 			result, wasRead := read[other]
 			if read != nil && !wasRead {
 				continue
@@ -218,10 +240,12 @@ func (p *mergeBrokerProbes) beforeWrite(ctx context.Context, repo string) error 
 			missing = append(missing, profiles[i:]...)
 			break
 		}
-		unanswered := brokertokens.Unanswered(err)
-		answeredAfterOutage = answeredAfterOutage || lastUnanswered && !unanswered
-		lastUnanswered = unanswered
-		if unanswered {
+		for _, answer := range answers {
+			unanswered := brokertokens.Unanswered(answer)
+			answeredAfterOutage = answeredAfterOutage || lastUnanswered && !unanswered
+			lastUnanswered = unanswered
+		}
+		if brokertokens.Unanswered(err) {
 			cause = err
 			missing = append(missing, profiles[i:]...)
 			break

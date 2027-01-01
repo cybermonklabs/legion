@@ -449,7 +449,7 @@ func TestAGroupedLabelProbeIsATryOnlyOfTheRepositoriesItRead(t *testing.T) {
 		ctx, stop := context.WithCancel(t.Context())
 		defer stop()
 		probes := newMergeBrokerProbes(brokerOf(t, boot), boot.GitHubAPIBase, clock.Real(), slog.New(slog.DiscardHandler))
-		labels, err := newMergeWindowLabelsWith(ctx, probes, app, []string{brokerBotRepo, "acme/label-only"})
+		labels, err := newMergeWindowLabelsWith(ctx, probes, app, []string{"acme/label-only", brokerBotRepo})
 		if err != nil {
 			t.Fatalf("label writer blocked startup at the cap: %v", err)
 		}
@@ -498,7 +498,7 @@ func TestAWriteDuringAGroupedLabelProbeKeepsItsTry(t *testing.T) {
 		ctx, stop := context.WithCancel(t.Context())
 		defer stop()
 		probes := newMergeBrokerProbes(brokerOf(t, boot), boot.GitHubAPIBase, clock.Real(), slog.New(slog.DiscardHandler))
-		labels, err := newMergeWindowLabelsWith(ctx, probes, app, []string{brokerBotRepo, "acme/label-only"})
+		labels, err := newMergeWindowLabelsWith(ctx, probes, app, []string{"acme/label-only", brokerBotRepo})
 		if err != nil {
 			t.Fatalf("label writer blocked startup at the cap: %v", err)
 		}
@@ -526,6 +526,92 @@ func TestAWriteDuringAGroupedLabelProbeKeepsItsTry(t *testing.T) {
 		if reads := repositoryReads(stand); stand.grantCount() != grants+1 || !slices.Equal(reads, want) {
 			t.Fatalf("a write of %s during the grouped probe that refused it: %d grant requests after the probe's %d and reads %v, want its own try after %s: 1 more and reads %v",
 				brokerBotRepo, stand.grantCount(), grants, reads, brokerRecoverySpacing, want)
+		}
+	})
+}
+
+// A grouped label probe reads the parked repositories in the configured order, as main's start
+// does, so a repository that goes unanswered ends the probe before the repositories after it.
+func TestAGroupedLabelProbeReadsInTheConfiguredOrder(t *testing.T) {
+	withBrokerProbeStand(t, func(t *testing.T, stand *brokerProbeStand, boot bootConfig, app *auth.AppConfig) {
+		stand.grantStatus = func(call int) int {
+			if call <= brokerStartupProbeCap {
+				return http.StatusServiceUnavailable
+			}
+			return http.StatusOK
+		}
+		stand.readStatus = func(repo, _ string) int {
+			if repo == "acme/label-only" {
+				return http.StatusBadGateway
+			}
+			return http.StatusOK
+		}
+		ctx, stop := context.WithCancel(t.Context())
+		defer stop()
+		probes := newMergeBrokerProbes(brokerOf(t, boot), boot.GitHubAPIBase, clock.Real(), slog.New(slog.DiscardHandler))
+		labels, err := newMergeWindowLabelsWith(ctx, probes, app, []string{"acme/label-only", brokerBotRepo})
+		if err != nil {
+			t.Fatalf("label writer blocked startup at the cap: %v", err)
+		}
+		probes.startRecovery(ctx)
+		time.Sleep(brokerRecoverySpacing + time.Second)
+		_, _ = labels.AddHeld(ctx, brokerBotRepo, 7)
+		synctest.Wait()
+		want := []string{"GET /repos/acme/label-only"}
+		if reads, left := repositoryReads(stand), parkedLabelRepositories(probes); !slices.Equal(reads, want) || stand.grantCount() != brokerStartupProbeCap+1 || len(left) != 2 {
+			t.Fatalf("a write of %s with the unanswered acme/label-only first in the gate: reads %v after %d grant requests with %v parked, want reads %v after %d and both parked, as main's probe stops at its first read",
+				brokerBotRepo, reads, stand.grantCount(), left, want, brokerStartupProbeCap+1)
+		}
+	})
+}
+
+// A later answer ends the outage that the last read saw: when a grouped label probe reads one
+// repository and then goes unanswered on the next, past the 24 hours and with no write demand,
+// an answer for another parked repository queues that repository's try for the end of its hour.
+func TestAnAnswerAfterAGroupsUnansweredReadQueuesThatRepository(t *testing.T) {
+	withBrokerProbeStand(t, func(t *testing.T, stand *brokerProbeStand, boot bootConfig, app *auth.AppConfig) {
+		const other = "acme/other"
+		start := time.Now()
+		window := brokerHourlyRecovery + 2*time.Hour
+		stand.grantStatus = func(int) int {
+			if time.Since(start) < window {
+				return http.StatusServiceUnavailable
+			}
+			return http.StatusOK
+		}
+		stand.readStatus = func(repo, _ string) int {
+			if repo == "acme/label-only" && time.Since(start) < window+time.Minute {
+				return http.StatusBadGateway
+			}
+			return http.StatusOK
+		}
+		ctx, stop := context.WithCancel(t.Context())
+		defer stop()
+		probes := newMergeBrokerProbes(brokerOf(t, boot), boot.GitHubAPIBase, clock.Real(), slog.New(slog.DiscardHandler))
+		labels, err := newMergeWindowLabelsWith(ctx, probes, app, []string{brokerBotRepo, "acme/label-only"})
+		if err != nil {
+			t.Fatalf("label writer blocked startup at the cap: %v", err)
+		}
+		probes.mu.Lock()
+		probes.park(other, brokertokens.GITHUB_MERGE_BOT_STAGE)
+		probes.mu.Unlock()
+		probes.startRecovery(ctx)
+		time.Sleep(time.Until(start.Add(window)))
+		_, _ = labels.AddHeld(ctx, brokerBotRepo, 7)
+		synctest.Wait()
+		if left := parkedLabelRepositories(probes); !slices.Equal(left, []string{"acme/label-only", other}) {
+			t.Fatalf("control: after the grouped probe read %s and then went unanswered on acme/label-only, parked %v, want acme/label-only and %s", brokerBotRepo, left, other)
+		}
+		time.Sleep(brokerRecoverySpacing + time.Second)
+		synctest.Wait()
+		if left := parkedLabelRepositories(probes); !slices.Equal(left, []string{"acme/label-only"}) {
+			t.Fatalf("control: the first answer did not bring %s's try within %s: parked %v", other, brokerRecoverySpacing, left)
+		}
+		time.Sleep(time.Until(start.Add(window + time.Hour + 5*time.Second)))
+		synctest.Wait()
+		if left := parkedLabelRepositories(probes); len(left) != 0 {
+			t.Fatalf("%s's answer after acme/label-only's unanswered read did not queue its try for the end of its hour: parked %v after %d grant requests and reads %v",
+				other, left, stand.grantCount(), repositoryReads(stand))
 		}
 	})
 }
