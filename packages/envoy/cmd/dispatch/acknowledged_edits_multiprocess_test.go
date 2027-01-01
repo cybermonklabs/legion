@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -47,11 +48,13 @@ func TestNoAcknowledgedEditIsLostWhenTheRoomsProcessIsKilled(t *testing.T) {
 	})
 }
 
-// The test holds doc_updates for longer than a room waits for its store, and a settlement that took
-// the document before the held append would keep that append from the lock, so neither comes due here.
+// The test holds doc_updates for longer than a room waits for its store, and on a slow machine for
+// longer than the role's statement_timeout. A settlement that took the document before the held append
+// would keep that append from the lock. So startPairWithAHeldStore lets none of the three come due.
 func TestNoAcknowledgedEditIsLostWhenTheRoomsProcessIsReleased(t *testing.T) {
 	t.Parallel()
-	run := newAcknowledgedEditsRun(t, 2, heldStoreEnv(t))
+	dispatchSlots.reserve(t, 2)
+	run := newAcknowledgedEditsRun(t, startPairWithAHeldStore(t))
 	run.sendWhileTheAgentWrites(t)
 	gate := holdDocUpdates(t, run.pair)
 	held := []*keptEdit{run.browser.send(t, run.ledger.marker(browserWriter))}
@@ -118,7 +121,8 @@ type roomStop struct {
 
 func runAcknowledgedEdits(t *testing.T, stop roomStop) *acknowledgedEditsRun {
 	t.Helper()
-	run := newAcknowledgedEditsRun(t, 3, nil)
+	dispatchSlots.reserve(t, 3)
+	run := newAcknowledgedEditsRun(t, startPair(t, nil))
 	run.sendWhileTheAgentWrites(t)
 	run.pair.a.holdPersistence(t, run.artifactID, stop.hold)
 	run.sendUnansweredBurst(t)
@@ -137,10 +141,8 @@ func (run *acknowledgedEditsRun) sendUnansweredBurst(t *testing.T) [burstEdits]*
 	return edits
 }
 
-func newAcknowledgedEditsRun(t *testing.T, slots int, env map[string]string) *acknowledgedEditsRun {
+func newAcknowledgedEditsRun(t *testing.T, pair *dispatchPair) *acknowledgedEditsRun {
 	t.Helper()
-	dispatchSlots.reserve(t, slots)
-	pair := startPair(t, env)
 	project := uniqueProjectKey(t, "ACK")
 	pair.a.createProject(t, project, "Acknowledged edits")
 	_, artifactID := pair.a.createIssueIn(t, project, "Every acknowledged edit is stored once", "Acknowledged edits.")
@@ -255,7 +257,8 @@ func (run *acknowledgedEditsRun) requireEveryAcknowledgedEditStoredOnce(t *testi
 
 func killWithAnAppendHeld(t *testing.T) {
 	t.Helper()
-	run := newAcknowledgedEditsRun(t, 2, heldStoreEnv(t))
+	dispatchSlots.reserve(t, 2)
+	run := newAcknowledgedEditsRun(t, startPairWithAHeldStore(t))
 	first := run.browser.send(t, run.ledger.marker(browserWriter))
 	if state := run.browser.answer(t, first); state != editAcknowledged {
 		t.Fatalf("the browser's first edit %s is %s, want acknowledged:\n%s", first.marker, state, run.pair.a.Output.String())
@@ -295,7 +298,7 @@ func startReplacement(t *testing.T, pair *dispatchPair) *dispatchProcess {
 func TestABrowserEditIsAnsweredOnlyOnceItIsStored(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
-	pair := startPair(t, heldStoreEnv(t))
+	pair := startPairWithAHeldStore(t)
 	project := uniqueProjectKey(t, "HELD")
 	pair.a.createProject(t, project, "Held edits")
 	_, artifactID := pair.a.createIssueIn(t, project, "A browser's edit is answered once stored", "Held edits.")
@@ -630,13 +633,16 @@ func roomAppendsWaitingOnTheLock(t *testing.T, pair *dispatchPair) []int32 {
 	})
 }
 
-func heldStoreEnv(t *testing.T) map[string]string {
+func startPairWithAHeldStore(t *testing.T) *dispatchPair {
 	t.Helper()
-	return map[string]string{
+	pair := newPair(t)
+	storetest.SetRoleDefault(t, pair.database, testwait.UntilGiveUp(t))
+	pair.start(t, map[string]string{
 		"DISPATCH_TEST_SETTLE_DELAY":             time.Hour.String(),
 		"DISPATCH_TEST_SETTLEMENT_RESUME_PERIOD": time.Hour.String(),
 		"DISPATCH_TEST_STORE_DELIVERY_LIMIT":     testwait.UntilGiveUp(t).String(),
-	}
+	})
+	return pair
 }
 
 func holdDocUpdates(t *testing.T, pair *dispatchPair) pgx.Tx {
