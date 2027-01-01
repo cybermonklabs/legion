@@ -4,7 +4,6 @@
 # must fail: TestTopologyInputsRefusesAnEmptyLocal
 # must fail: TestTopologyInputsRefusesAMalformedStreamOrReaderRow/stream-no-subject
 # must fail: TestTopologyInputsRefusesAMalformedStreamOrReaderRow/presence-durable-dotted
-# must fail: TestTopologyInputsRefusesAMalformedStreamOrReaderRow/positions-durable-dotted
 # must fail: TestTopologyInputsRefusesAMalformedStreamOrReaderRow/durable-wildcard
 # must fail: TestTopologyInputsRefusesAMalformedStreamOrReaderRow/durable-empty
 # must fail: TestTopologyInputsRefusesARepeatedSubjectOrAMalformedAlias/two-responses

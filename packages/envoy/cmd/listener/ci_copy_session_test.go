@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/ghrename"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -101,7 +102,7 @@ func TestACICopyNamesItsRepositoryToTheRelayAsItsBodyDoes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want, named, err := ciFrameRepository(raw)
+		want, named, err := copyrules.CIRepository(raw)
 		if err != nil || !named {
 			t.Fatalf("UNKNOWN: the %s body without its full name names no repository (%v)", name, err)
 		}
@@ -109,7 +110,7 @@ func TestACICopyNamesItsRepositoryToTheRelayAsItsBodyDoes(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: project: %v", name, err)
 		}
-		if got, named, err := ciFrameRepository([]byte(copied)); err != nil || !named || got != want {
+		if got, named, err := copyrules.CIRepository([]byte(copied)); err != nil || !named || got != want {
 			t.Errorf("the %s copy %s names repository %q (named %t, %v) to the relay, the body %q", name, copied, got, named, err, want)
 		}
 	}

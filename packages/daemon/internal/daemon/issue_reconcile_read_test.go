@@ -126,7 +126,7 @@ func (r *issueReconcileRig) prepareConsumedIssue(ctx context.Context, issue inta
 	}
 	if recorded != nil && r.w.engine.TaskRootStatusWaitsForHistory(*recorded, issue) {
 		after := recorded.LastDispatchSeq
-		closed, err := intake.ReadUnobservedTaskClose(ctx, r.consumedIssueHistory, issue.Key, after, issue.Seq)
+		closed, err := intake.ReadUnobservedTaskClose(ctx, r.client.EventsPage, issue.Key, after, issue.Seq)
 		if err != nil {
 			return issue, err
 		}
@@ -138,8 +138,8 @@ func (r *issueReconcileRig) prepareConsumedIssue(ctx context.Context, issue inta
 	return r.w.prepareRepository(ctx, issue)
 }
 
-func (r *issueReconcileRig) consumedIssueHistory(ctx context.Context, issue string, after int64) (dispatch.EventPage, error) {
-	events, err := r.client.EventsAfter(ctx, issue, after)
+func (d *droppingDispatch) EventsPage(ctx context.Context, issue string, after int64) (dispatch.EventPage, error) {
+	events, err := d.EventsAfter(ctx, issue, after)
 	if err != nil {
 		return dispatch.EventPage{}, err
 	}
@@ -745,7 +745,12 @@ func listingOfP1(t *testing.T, key string) (*issueReconcileRig, *listingThenHook
 	t.Helper()
 	rig := newIssueReconcileRig(t)
 	hooked := &listingThenHook{droppingDispatch: rig.client}
-	rig.w.taskIssues = &taskIssueQueue{work: rig.w, client: hooked}
+	queue, err := newTaskIssueQueue(rig.w, hooked, func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
+	if err != nil {
+		t.Fatalf("open the task issue queue: %v", err)
+	}
+	queue.life = t.Context()
+	rig.w.taskIssues = queue
 	rig.w.dispatch = hooked
 	rig.client.showPriority(key, 1)
 	rig.w.reconcileIssues(t.Context(), issueReconcileOnGap, nil)
@@ -851,7 +856,7 @@ func TestAListingRecordsThePriorityOfAnIssueThatComesBackWhileItIsRead(t *testin
 		}); err != nil {
 			t.Errorf("clear the stop of %s, as the issue worker does with the person's todo: %v", reconcileWaiting, err)
 		}
-		rig.deliver(t, "todo", todo)
+		rig.deliver(t, intake.DispatchEventID(1000+todo.Seq), todo)
 		if got := readIssue(t, rig.w.pool, reconcileWaiting); record.OutOfWorkflow(got.Status) || got.Priority == record.P0 {
 			t.Errorf("%s after its todo stands at %s with %s, want it in the workflow and not at P0", reconcileWaiting, got.Status, got.Priority)
 		}

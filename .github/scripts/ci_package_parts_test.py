@@ -519,7 +519,7 @@ class RoutingTest(unittest.TestCase):
 
     def test_api_tests_and_document_tests_run_apart_without_the_dispatch_command(self):
         docs = '//packages/envoy/internal/dispatch/docs:docs_norace_rebuild_past_cap_test'
-        issues = '//packages/envoy/internal/dispatch/api/tests/issues:issue_list_test'
+        issues = '//packages/envoy/internal/dispatch/api/tests/issuelists:issue_list_test'
         routes = '//packages/envoy/internal/dispatch/api/tests/routes:caller_reads_1_test'
         vet = '//packages/envoy:go_vet_linux'
         subjects = '//packages/envoy/checks/subject-order:subject_order_test'

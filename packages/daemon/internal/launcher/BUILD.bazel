@@ -323,6 +323,7 @@ go_test(
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/fixtureenv",
         "//packages/envoy/launcherwire",
+        "//packages/envoy/legionacp",
         "//packages/envoy/testexec",
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",

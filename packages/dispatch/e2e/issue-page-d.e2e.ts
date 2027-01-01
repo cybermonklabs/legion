@@ -861,6 +861,10 @@ test("at 390 px a focus that enters the view row leaves a scrolled page where it
   await phase(browser, seedFrame, async (page, { key }) => {
     await page.setViewportSize(viewportAt(390));
     await gotoIssue(page, `/issues/${key}/conversation`);
+    await expect(
+      page.locator('[data-node-row][data-node-id="spec#b-r1"]'),
+      "the rows are not in their last order: the first one has no focus"
+    ).toBeFocused();
     await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
     await expect
       .poll(() => page.evaluate(() => window.scrollY), {

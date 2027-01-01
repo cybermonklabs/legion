@@ -247,7 +247,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		ledger.owedSettlements = append(ledger.owedSettlements, artifactID)
 	}
 	clients, refused, waiting := len(rebuilt.text.clients), rebuilt.text.refused, rebuilt.text.waiting
-	ledger.onceCommitted(func() { s.logRebuild(artifactID, report, clients, refused, waiting) })
+	ledger.AfterPublish(func() { s.logRebuild(artifactID, report, clients, refused, waiting) })
 	if markdown == nil || latest.holds(canonical) {
 		if err := s.endWithoutVersion(ctx, tx, artifactID, tree, actor, false); err != nil {
 			return RebuildReport{}, VersionResult{}, err

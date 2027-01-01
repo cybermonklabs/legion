@@ -72,7 +72,27 @@ const personNodeNotGone = refs.StoredState + ` is distinct from '` + graphstore.
 
 var tieStoredJoin, _ = refs.StoredNodeJoin("tie.from_kind", "tie.from_id")
 
-var personPageShownQuery = personNodeTies + `
+var personPageShownQuery, personPageShownHidingQuery = personPageShown(false), personPageShown(true)
+
+// The hiding form asks for a node that the reader sees by the rules of the list below, so that a person whose every node
+// is hidden is answered as one who isn't there. It asks for every kind, those that the list leaves out too. A comment and a
+// message go by their own row, since the node of a direct message doesn't name the session that wrote it. The node of any
+// other kind stores all that its own rule asks for.
+func personPageShown(hides bool) string {
+	sight := ""
+	if hides {
+		sight = `
+		  and (case tie.from_kind
+		    when '` + graphstore.KindComment + `'
+		    then exists (select 1 from comments c where c.id = ` + store.CastableUUID("tie.from_id") + ` and ` + access.ItemClause("c", "$3") + `)
+		    when '` + graphstore.KindMessage + `'
+		    then exists (select 1 from messages m where m.id = ` + store.CastableUUID("tie.from_id") + ` and ` + access.MessageClause("m", "$3") + `)
+		    else exists (select 1 from graph_nodes n where n.kind = tie.from_kind and n.id = tie.from_id
+		      and ` + access.StoreNodeClause("n", "$3") + `
+		      and (` + graphstore.AddressKindSQL("n.kind", "n.id") + ` not in (` + store.QuoteLiterals(refs.StandingKinds()) + `)
+		        or ` + access.IssueProjectClause(refs.StandingIssueSQL("n.kind", "n.id", "$3"), "$3") + `)) end)`
+	}
+	return personNodeTies + `
 	select exists (
 		select 1 from graph_nodes
 		where kind = '` + graphstore.KindPerson + `' and id = $1 and state <> '` + graphstore.StateGone + `'
@@ -81,8 +101,9 @@ var personPageShownQuery = personNodeTies + `
 		select 1 from ties tie
 		` + tieStoredJoin + `
 		where ` + refs.VisibleNode("tie.from_kind", "tie.from_id", "$2") + `
-		  and ` + personNodeNotGone + `
+		  and ` + personNodeNotGone + sight + `
 	)`
+}
 
 var personNodeKindsBesideComments = append([]string{graphstore.KindInteraction}, refs.StandingKinds()...)
 
@@ -214,9 +235,13 @@ func (s *Server) ReadPersonNodes(ctx context.Context, caller, credential model.A
 	}
 	defer tx.Rollback(ctx)
 	response := PersonNodes{Person: login, Rows: []PersonNode{}, Limit: limit, Offset: offset}
+	query, isShown, asked := personNodesQuery, personPageShownQuery, []any{login, seen}
+	if !access.SeesEveryRow(*reader.Viewer) {
+		query, isShown, asked = personNodesHidingQuery, personPageShownHidingQuery, append(asked, viewer)
+	}
 	var shown bool
 	stop := AuthTimeOf(ctx).Span()
-	err = tx.QueryRow(ctx, personPageShownQuery, login, seen).Scan(&shown)
+	err = tx.QueryRow(ctx, isShown, asked...).Scan(&shown)
 	stop()
 	if err != nil {
 		return PersonNodes{}, false, err
@@ -224,13 +249,7 @@ func (s *Server) ReadPersonNodes(ctx context.Context, caller, credential model.A
 	if !shown {
 		return response, login == caller.ID, nil
 	}
-	if s.BetweenPersonPageReads != nil {
-		s.BetweenPersonPageReads()
-	}
-	query := personNodesQuery
-	if !access.SeesEveryRow(*reader.Viewer) {
-		query = personNodesHidingQuery
-	}
+	s.Hooks.beforePersonPageRows()
 	rows, err := tx.Query(ctx, query, login, seen, limit, offset, projects, viewer)
 	if err != nil {
 		return PersonNodes{}, false, err

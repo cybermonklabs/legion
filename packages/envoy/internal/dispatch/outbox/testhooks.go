@@ -58,6 +58,14 @@ type depsHooks struct {
 	afterHoldLocked   func()
 	afterIntentSend   func(model.DeliveryIntent)
 	afterIntentSettle func(model.DeliveryIntent)
+	sendEndsTime      time.Duration
+}
+
+func (h depsHooks) endSendsWithin(limit time.Duration) time.Duration {
+	if h.sendEndsTime > 0 {
+		return h.sendEndsTime
+	}
+	return limit
 }
 
 func (h depsHooks) runAfterStoodBy() {
