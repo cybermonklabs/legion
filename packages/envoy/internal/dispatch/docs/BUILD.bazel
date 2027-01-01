@@ -37,6 +37,7 @@ go_library(
         "ask_wording.go",
         "awareness_limit.go",
         "awareness_relay.go",
+        "awareness_relay_inbound.go",
         "awareness_room.go",
         "awareness_seal.go",
         "batch_tree.go",
