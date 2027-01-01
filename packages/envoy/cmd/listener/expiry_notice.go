@@ -211,6 +211,9 @@ func (m *sessionRelays) judgeExpiryNotice(ctx context.Context, sessionID, stream
 			}
 		}
 		report, fresh := expiry.Report(m.permitsExpiry(sessionID), session.ExpiryReportKey(revision), under)
+		if fresh {
+			expiry.ToldWith(report.Key, streamID, ask.first)
+		}
 		for _, gone := range aside {
 			waitOver := !fresh && (!toldBefore || m.frontAnswered(sessionID, gone))
 			expiry.ReportFront(m.permitsExpiry(sessionID), gone, waitOver, time.Time{})
@@ -226,7 +229,6 @@ func (m *sessionRelays) judgeExpiryNotice(ctx context.Context, sessionID, stream
 		}
 		notice = &expiryNotice{key: report.Key, confirms: entry.ConfirmsGap}
 		if fresh {
-			expiry.ToldWith(report.Key, streamID, ask.first)
 			told = report
 		}
 		return nil
