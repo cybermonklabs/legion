@@ -128,7 +128,24 @@ type laneState struct {
 
 const uncoveredReceipts = `ci_receipt_uncovered where repo = lower(asked.repo) and head_sha = asked.sha`
 
-const readLaneStates = `with latest as (
+// receiptsOwedBeforeDeliverySettlement is what ci_receipt_uncovered held of asked before
+// 20270101024001 (its form of 20261224000932): a receipt whose delivery an answer in another copy
+// stream incarnation settled is still owed here. Only the status backfill's paging set reads it
+// (ReadStatusBackfillContexts), so a settled receipt still hides its context from that set, and the
+// backfill pages no further for the context than it did before the settlement.
+const receiptsOwedBeforeDeliverySettlement = `ci_receipt_debts d
+	where d.repo = lower(asked.repo) and d.head_sha = asked.sha and d.raw_seq > d.answered_through
+		and not exists (
+			select 1 from applied_deliveries a
+			where a.delivery_id = d.delivery_guid and a.effect = 'ci_' || d.kind
+				and not exists (select 1 from ci_event_held h where h.delivery_id = a.delivery_id and h.effect = a.effect))
+		and not exists (
+			select 1 from ci_lane_covers c join ci_lane_controls l using (generation)
+			where d.raw_stream = 'ENVOY_NOTIFICATIONS'
+				and c.repo = d.repo and c.head_sha = d.head_sha and l.op = 'activate'
+				and (l.stream_epoch, l.stream_seq) >= (d.stream_epoch, d.raw_seq))`
+
+const laneStatesBeforeReceipts = `with latest as (
 		select generation, recorded_at from ci_lane_controls where op = 'activate' order by generation desc limit 1)
 	select current_setting('transaction_isolation'), coalesce((select op from ci_lane_controls order by generation desc limit 1), ''),
 		coalesce((select generation from latest), 0), (select recorded_at from latest),
@@ -144,10 +161,17 @@ const readLaneStates = `with latest as (
 		select coalesce(array_agg(gap.context order by gap.context), '{}'::text[]) as contexts,
 			coalesce(array_agg(gap.from_status order by gap.context), '{}'::boolean[]) as from_status
 		from (
-			select context, bool_and(kind = 'status') as from_status from ` + uncoveredReceipts + ` group by context
+			select context, bool_and(kind = 'status') as from_status from `
+
+const laneStatesAfterReceipts = ` group by context
 		) gap
 	) receipts on true
 	order by asked.place`
+
+const (
+	readLaneStates         = laneStatesBeforeReceipts + uncoveredReceipts + laneStatesAfterReceipts
+	readBackfillLaneStates = laneStatesBeforeReceipts + receiptsOwedBeforeDeliverySettlement + laneStatesAfterReceipts
+)
 
 func (l *laneState) scanTargets() []any {
 	return []any{&l.isolation, &l.op, &l.activation, &l.activatedAt, &l.covered, &l.heldRow, &l.heldByCheck,
@@ -155,7 +179,11 @@ func (l *laneState) scanTargets() []any {
 }
 
 func lanesOf(ctx context.Context, q store.Queryer, asked askedHeads) ([]laneState, error) {
-	return collect(ctx, q, readLaneStates, (*laneState).scanTargets, asked.repos, asked.shas, contracts.GithubStatusKind)
+	return lanesBy(ctx, q, asked, readLaneStates)
+}
+
+func lanesBy(ctx context.Context, q store.Queryer, asked askedHeads, query string) ([]laneState, error) {
+	return collect(ctx, q, query, (*laneState).scanTargets, asked.repos, asked.shas, contracts.GithubStatusKind)
 }
 
 const holdOnReplace = `insert into ci_lane_head_holds (generation, repo, head_sha, held_at, cause_kind, cause_delivery)
