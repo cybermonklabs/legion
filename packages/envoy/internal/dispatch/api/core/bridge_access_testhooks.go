@@ -7,61 +7,31 @@ import (
 
 	"sync"
 
-	"time"
-
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // What the tests of access alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-var AllowedProjectLoginForTest = AllowedProjectLogin
-
 const AskReadersForTest = askReaders
 
-const AuthBrokerTokenForTest = authBrokerToken
-
-const AuthCookieForTest = authCookie
-
-type AuthCredentialForTest = authCredential
-
 const AuthHeaderForTest = authHeader
-
-const AuthIAPForTest = authIAP
-
-const AuthNoneForTest = authNone
-
-const AuthPersonalTokenForTest = authPersonalToken
-
-const AuthServiceTokenForTest = authServiceToken
-
-const AuthSharedTokenForTest = authSharedToken
-
-func AuthTimeCredentialForTest(v *AuthTime) authCredential { return v.credential }
 
 type AuthTimeFieldsForTest struct {
 	Seconds *metrics.Histogram
 }
 
-type AuthTimeForTest = AuthTime
-
-type AuthTimeKeyForTest = AuthTimeKey
-
-func AuthTimeMuForTest(v *AuthTime) *sync.Mutex { return &v.mu }
-
 var AuthTimeNameForTest = (*AuthTime).Name
 
 var AuthTimeObserveForTest = (*AuthTime).Observe
 
-func AuthTimeOpenForTest(v *AuthTime) int { return v.open }
-
-func AuthTimeSpentForTest(v *AuthTime) time.Duration { return v.spent }
+var AuthTimeSpanForTest = (*AuthTime).Span
 
 var AuthTimeStartForTest = (*AuthTime).Start
 
 var AuthTimeStopForTest = (*AuthTime).Stop
 
-const BlockedByMemberForTest = blockedByMember
+const BlockedByMemberForTest = BlockedByMember
 
 type BrokerSocketKeptForTest = BrokerSocketKept
 
@@ -71,7 +41,9 @@ type BrokerSocketKeptKeyForTest = BrokerSocketKeptKey
 
 func CallerKindFactsBrowserLateOfForTest(v CallerKindFacts) bool { return v.BrowserLate }
 
-const CredentialPersonalTokenForTest = credentialPersonalToken
+const CredentialBrokerTokenForTest = CredentialBrokerToken
+
+const CredentialPersonalTokenForTest = CredentialPersonalToken
 
 const CredentialSharedTokenForTest = credentialSharedToken
 
@@ -81,7 +53,7 @@ var ErrCredentialExpiredForTest = ErrCredentialExpired
 
 type ForeignChildOpenErrorForTest = ForeignChildOpenError
 
-type ForeignChildOpenForTest = foreignChildOpen
+type ForeignChildOpenForTest = ForeignChildOpen
 
 var HoldLegionIssueToSightForTest = holdLegionIssueToSight
 
@@ -97,7 +69,7 @@ type LegionIssueWaitingLineForTest = legionIssueWaitingLine
 
 type LegionIssueWaitingOnForTest = legionIssueWaitingOn
 
-var ListAnswerSightForTest = listAnswerSight
+var ListAnswerSightForTest = ListAnswerSight
 
 var LiveRefusalForTest = LiveRefusal
 
@@ -115,7 +87,7 @@ func NewAuthTimeForTest(f AuthTimeFieldsForTest) *AuthTime {
 }
 
 func NewIssueWaitsInputForTest(f IssueWaitsInputFieldsForTest) *IssueWaitsInput {
-	return &IssueWaitsInput{field: f.Field, Provided: f.Provided, targets: f.Targets}
+	return &IssueWaitsInput{Field: f.Field, Provided: f.Provided, Targets: f.Targets}
 }
 
 func NewLiveStreamFrameForTest(f LiveStreamFrameFieldsForTest) *LiveStreamFrame {
@@ -123,11 +95,11 @@ func NewLiveStreamFrameForTest(f LiveStreamFrameFieldsForTest) *LiveStreamFrame 
 }
 
 func NewParentStatusConflictForTest(f ParentStatusConflictFieldsForTest) *ParentStatusConflict {
-	return &ParentStatusConflict{issues: f.Issues}
+	return &ParentStatusConflict{Issues: f.Issues}
 }
 
-func NewParentStatusConflictIssueForTest(f ParentStatusConflictIssueFieldsForTest) *parentStatusConflictIssue {
-	return &parentStatusConflictIssue{Key: f.Key, Relation: f.Relation, Status: f.Status, Title: f.Title, of: f.Of, reason: f.Reason}
+func NewParentStatusConflictIssueForTest(f ParentStatusConflictIssueFieldsForTest) *ParentStatusConflictIssue {
+	return &ParentStatusConflictIssue{Key: f.Key, Relation: f.Relation, Status: f.Status, Title: f.Title, Of: f.Of, Reason: f.Reason}
 }
 
 func NewRefusedBatchForTest(f RefusedBatchFieldsForTest) *RefusedBatch {
@@ -139,7 +111,7 @@ type ParentStatusConflictBodyForTest = ParentStatusConflictBody
 var ParentStatusConflictBodyForTest2 = (*ParentStatusConflict).Body
 
 type ParentStatusConflictFieldsForTest struct {
-	Issues []parentStatusConflictIssue
+	Issues []ParentStatusConflictIssue
 }
 
 type ParentStatusConflictIssueFieldsForTest struct {
@@ -151,11 +123,9 @@ type ParentStatusConflictIssueFieldsForTest struct {
 	Reason   string
 }
 
-type ParentStatusConflictIssueForTest = parentStatusConflictIssue
+type ParentStatusConflictIssueForTest = ParentStatusConflictIssue
 
 var ProjectKeptIssueKeysForTest = ProjectKeptIssueKeys
-
-var ReadCreateParentForTest = readCreateParent
 
 var ReadNoHistoryForTest = ReadNoHistory
 
@@ -163,27 +133,39 @@ type RefusedBatchFieldsForTest struct {
 	Err error
 }
 
-const RelationParentForTest = relationParent
+const RelationParentForTest = RelationParent
+
+var ReplayedBodyForTest = ReplayedBody
 
 type RouteAnswerForTest = RouteAnswer
 
 func RuleCallerSessionForTest(v *RuleCaller) string { return v.Session }
 
-const SearchFallbackKeywordForTest = searchFallbackKeyword
-
-var SeenDescendantsForTest = seenDescendants
-
 var ServiceTokenClaimsTokenIDForTest = serviceTokenClaims.tokenID
 
 func SessionMoveCurrentSandboxForTest(v *sessionMoveCurrent) string { return v.Sandbox }
 
+type SessionRecordForTest = sessionRecord
+
+func SessionRecordPersonForTest(v *sessionRecord) string { return v.person }
+
 type SessionRecordsForTest = sessionRecords
+
+var ServerLookUpPersonalTokenForTest = (*Server).lookUpPersonalToken
 
 var ServerRecordSessionTokenForTest = (*Server).recordSessionToken
 
 func SessionRecordsItemsForTest(v *sessionRecords) map[string]*list.Element { return v.items }
 
 const SessionRecordsLimitForTest = sessionRecordsLimit
+
+var SessionRecordsMissForTest = (*sessionRecords).miss
+
+const SessionUseTimeoutForTest = sessionUseTimeout
+
+var MissedRecordReasonForTest = missedRecordReason
+
+var ServerRecordNamedSessionForTest = (*Server).recordNamedSession
 
 func SessionRecordsMuForTest(v *sessionRecords) *sync.Mutex { return &v.mu }
 
@@ -197,7 +179,7 @@ const SightDeploymentForTest = SightDeploymentForAPI
 
 const SightOwnForTest = SightOwnForAPI
 
-func SightRowNounForTest(v *sightRow) string { return v.noun }
+func SightRowNounForTest(v *sightRow) string { return v.Noun }
 
 func SightRowValueForTest(v *sightRow) string { return v.value }
 
@@ -211,10 +193,16 @@ var SpecFormRefusalHeldToForTest = (*specFormRefusal).heldTo
 
 var SpecFormResultSummaryForForTest = specFormResult.SummaryFor
 
-var ValidateIssueParentForTest = validateIssueParent
-
 var VerifyServiceTokenForTest = verifyServiceToken
 
-var WriteBlockedByForTest = writeBlockedBy
+var WithoutAuthTimeForTest = WithoutAuthTime
 
 type WriteScopeForTest = writeScope
+
+// What the tests of access alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+// What the tests of access alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+const StoredOwnRefusalForTest = StoredOwnRefusal

@@ -33,7 +33,7 @@ func TestEditedBlockAskSurvivesTheNextDocumentSettlement(t *testing.T) {
 	handler, _ := testserver.BlockAskHandler(t)
 	issue, askID := apitest.SeedBlockAsk(t, handler, "Block ask edit", "decision", apitest.TransportAsk, "Which transport?")
 
-	edited := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+askID, map[string]any{
+	edited := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v2/asks/"+askID, map[string]any{
 		"question": "Which transport ships first?",
 		"options":  []map[string]string{{"label": "REST", "description": "Ship now"}, {"label": "gRPC", "description": "Later"}},
 		"multiple": true,
@@ -88,7 +88,7 @@ func TestEditedBlockAskWritesOneVersionCreditingTheEditor(t *testing.T) {
 
 	published, unsubscribe := deps.Events.Subscribe()
 	defer unsubscribe()
-	edited := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+askID, map[string]any{
+	edited := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v2/asks/"+askID, map[string]any{
 		"question": "Which transport ships first?", "actor": apitest.SessionActor(),
 	})
 	if edited.Code != http.StatusOK {
@@ -140,7 +140,7 @@ func TestAnEditedBlockAskPublishesItsDocumentEventsBeforeItsOwn(t *testing.T) {
 
 	published, unsubscribe := deps.Events.Subscribe()
 	defer unsubscribe()
-	edited := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+askID, map[string]any{
+	edited := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v2/asks/"+askID, map[string]any{
 		"question": "Which transport ships this first, and when?", "actor": apitest.SessionActor(),
 	})
 	if edited.Code != http.StatusOK {
@@ -178,7 +178,7 @@ func TestEditBlockAskRefusesAnOptionLabelTheBlockCannotCarry(t *testing.T) {
 	beforeVersions := len(apitest.DocumentVersions(t, handler, issue.PrimaryArtifactID))
 	beforeMarkdown := testserver.DocumentMarkdown(t, handler, issue.PrimaryArtifactID)
 
-	refused := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+askID, map[string]any{
+	refused := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v2/asks/"+askID, map[string]any{
 		"options": []map[string]string{{"label": "REST: the one", "description": "Ship now"}},
 		"actor":   apitest.SessionActor(),
 	})
@@ -264,7 +264,7 @@ func TestEditBlockAskCarriesAQuestionWhoseLineLooksLikeABlock(t *testing.T) {
 			handler, _ := testserver.BlockAskHandler(t)
 			issue, askID := apitest.SeedBlockAsk(t, handler, "Block ask block-marker line", "decision", apitest.TransportAsk, "Which transport?")
 
-			edited := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+askID, map[string]any{
+			edited := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v2/asks/"+askID, map[string]any{
 				"question": question,
 				"actor":    apitest.SessionActor(),
 			})
@@ -289,7 +289,7 @@ func TestEditBlockAskAcceptsWhatTheBlockCanCarry(t *testing.T) {
 	handler, _ := testserver.BlockAskHandler(t)
 	issue, askID := apitest.SeedBlockAsk(t, handler, "Block ask normalisation", "decision", apitest.TransportAsk, "Which transport?")
 
-	edited := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+askID, map[string]any{
+	edited := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v2/asks/"+askID, map[string]any{
 		"question": "  Which *transport* ships `first`?\nSay which.\n\nSay why.  ",
 		"options": []map[string]any{
 			{"label": "REST"},
@@ -327,8 +327,8 @@ func TestRetractedBlockAskSurvivesTheNextDocumentSettlement(t *testing.T) {
 	handler, _ := testserver.BlockAskHandler(t)
 	issue, askID := apitest.SeedBlockAsk(t, handler, "Block ask retract", "decision", apitest.TransportAsk, "Which transport?")
 
-	resolved := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/resolve", map[string]any{
-		"kind": "retracted", "reason": "answered in the thread", "actor": apitest.SessionActor(),
+	resolved := apitest.SessionRequest(t, handler, http.MethodPut, "/api/v2/asks/"+askID+"/state", map[string]any{
+		"state": "retracted", "reason": "answered in the thread", "actor": apitest.SessionActor(),
 	})
 	if resolved.Code != http.StatusOK {
 		t.Fatalf("retract block ask: status=%d body=%s", resolved.Code, resolved.Body.String())
@@ -353,8 +353,8 @@ func TestResolveBlockAskRefusesTheSettlementReason(t *testing.T) {
 	handler, _ := testserver.BlockAskHandler(t)
 	_, askID := apitest.SeedBlockAsk(t, handler, "Block ask spoof", "decision", apitest.TransportAsk, "Which transport?")
 
-	refused := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/resolve", map[string]any{
-		"kind": "retracted", "reason": "removed from the document in version 9", "actor": apitest.SessionActor(),
+	refused := apitest.SessionRequest(t, handler, http.MethodPut, "/api/v2/asks/"+askID+"/state", map[string]any{
+		"state": "retracted", "reason": "removed from the document in version 9", "actor": apitest.SessionActor(),
 	})
 	if refused.Code != http.StatusBadRequest {
 		t.Fatalf("resolve with the settlement's own reason: status=%d body=%s", refused.Code, refused.Body.String())
@@ -410,7 +410,7 @@ func TestAnsweringAfterAnEditAndSettlementSucceeds(t *testing.T) {
 	handler, _ := testserver.BlockAskHandler(t)
 	issue, askID := apitest.SeedBlockAsk(t, handler, "Block ask answer", "decision", apitest.TransportAsk, "Which transport?")
 
-	edited := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+askID, map[string]any{
+	edited := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v2/asks/"+askID, map[string]any{
 		"question": "Which transport ships first?", "actor": apitest.SessionActor(),
 	})
 	if edited.Code != http.StatusOK {
@@ -419,8 +419,8 @@ func TestAnsweringAfterAnEditAndSettlementSucceeds(t *testing.T) {
 	read := testserver.ReadBlockAsk(t, handler, askID)
 	apitest.SettleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "after-answer-edit")
 
-	answered := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer", map[string]any{
-		"selected": []string{"REST"}, "text": "REST first.", "expected_edited_at": read.EditedAt,
+	answered := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+askID+"/state", map[string]any{
+		"state": "answered", "selected": []string{"REST"}, "text": "REST first.", "expected_edited_at": read.EditedAt,
 	}, "alice")
 	if answered.Code != http.StatusOK {
 		t.Fatalf("answer with the revision the human read: status=%d body=%s", answered.Code, answered.Body.String())
@@ -479,7 +479,7 @@ func TestConcurrentBlockAskEditsAndSettlementsDoNotDeadlock(t *testing.T) {
 			wg.Add(2)
 			go func(round int) {
 				defer wg.Done()
-				edited := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+askID, map[string]any{
+				edited := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v2/asks/"+askID, map[string]any{
 					"question": fmt.Sprintf("Which transport, round %d?", round), "actor": apitest.SessionActor(),
 				})
 				if edited.Code != http.StatusOK {
@@ -523,7 +523,7 @@ func TestUrgencyOnlyEditLeavesTheQuestionsFormattingAlone(t *testing.T) {
 		"Which transport ships first?")
 	before := testserver.DocumentMarkdown(t, handler, issue.PrimaryArtifactID)
 
-	edited := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+askID, map[string]any{
+	edited := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v2/asks/"+askID, map[string]any{
 		"urgency": "high", "actor": apitest.SessionActor(),
 	})
 	if edited.Code != http.StatusOK {
@@ -559,7 +559,7 @@ func TestUrgencyOnlyEditLeavesAnAnchoredCommentAttached(t *testing.T) {
 		t.Fatalf("the seeded comment is not anchored: %#v", comment.Anchor)
 	}
 
-	edited := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+askID, map[string]any{
+	edited := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v2/asks/"+askID, map[string]any{
 		"urgency": "blocking", "actor": apitest.SessionActor(),
 	})
 	if edited.Code != http.StatusOK {
@@ -605,7 +605,7 @@ func TestIdempotentBlockAskEditRewritesNothing(t *testing.T) {
 	for _, option := range current.Options {
 		options = append(options, map[string]string{"label": option.Label, "description": option.Description})
 	}
-	retried := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+askID, map[string]any{
+	retried := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v2/asks/"+askID, map[string]any{
 		"question": current.Question,
 		"options":  options,
 		"multiple": current.Multiple,
@@ -644,7 +644,7 @@ func TestAskBlockOptionsEditKeepingContentSettlesUnchanged(t *testing.T) {
 		":::\n"
 	issue, askID := apitest.SeedBlockAsk(t, handler, "Block ask preserving options", "decision", nestedAsk, "Which transport?")
 
-	edited := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+askID, map[string]any{
+	edited := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v2/asks/"+askID, map[string]any{
 		"options": []map[string]string{
 			{"label": "REST", "description": "Ship now"},
 			{"label": "gRPC", "description": "Adds streaming"},
@@ -710,7 +710,7 @@ func TestEditOfAnAskWhoseBlockHoldsASecondListKeepsTheRowsOptions(t *testing.T) 
 	})
 	peer.Barrier(t)
 
-	edited := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+askID, map[string]any{
+	edited := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v2/asks/"+askID, map[string]any{
 		"question": "Which transport ships this week?", "urgency": "low", "actor": apitest.SessionActor(),
 	})
 	if edited.Code != http.StatusOK {
@@ -754,7 +754,7 @@ func TestEditOfAnAskWhoseBlockHoldsASecondListKeepsTheRowsOptions(t *testing.T) 
 	})
 	peer.Barrier(t)
 
-	withOptions := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+askID, map[string]any{
+	withOptions := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v2/asks/"+askID, map[string]any{
 		"question": "Which transport ships next week?",
 		"options": []map[string]string{
 			{"label": "REST", "description": "Matches the platform"},
@@ -790,7 +790,7 @@ func TestRepeatingABlockAskEditSucceeds(t *testing.T) {
 	_, askID := apitest.SeedBlockAsk(t, handler, "Block ask repeat", "decision", apitest.TransportAsk, "Which transport?")
 
 	for round := range 2 {
-		edited := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+askID, map[string]any{
+		edited := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v2/asks/"+askID, map[string]any{
 			"question": "Which transport ships first?", "actor": apitest.SessionActor(),
 		})
 		if edited.Code != http.StatusOK {

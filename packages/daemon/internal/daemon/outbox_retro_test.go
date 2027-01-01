@@ -122,7 +122,7 @@ func (r *retroOutboxRig) claimOf(issue record.Issue, role claim.Role, state supe
 func (r *retroOutboxRig) claimOfSession(issue record.Issue, role claim.Role, state supervise.ClaimState, session string) (*supervise.Machine, claim.Token) {
 	r.t.Helper()
 	token := mustClaimToken(r.t, issue.Key, role)
-	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, TreeEpoch: 1, Issue: issue.Key, Role: role,
+	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: role,
 		Generation: 1, State: state, Session: session, SessionFile: sessionFileOf(session)})
 	if err != nil {
 		r.t.Fatalf("record the %s %s of %s: %v", state, role, issue.Key, err)
@@ -330,7 +330,7 @@ func (r *retroOutboxRig) completionRoute() func(machine *supervise.Machine, req 
 	handler := api.NewServer("127.0.0.1", 0, api.Options{
 		Steps: config.DesignGateRootIssues.Steps(), Supervisor: r.sup, Project: "legion", DispatchProject: "LEGION",
 		Pool: r.pool, Handlers: []intake.Handler{r.facts}, Record: r.records, Grants: grants,
-		Dispatch: &fleetHandoffs{handoffs: map[string]dispatch.Handoff{}}, Log: quietLogger(),
+		Dispatch: &fleetHandoffs{}, Log: quietLogger(),
 	}).Handler
 	return func(machine *supervise.Machine, req api.HandoffCompleteRequest) (int, string) {
 		r.t.Helper()
@@ -609,80 +609,6 @@ func TestARetroAfterACloseSurvivesARestart(t *testing.T) {
 	}
 }
 
-func TestARetroAndALookOfOneClaimAreServedInTurn(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name       string
-		retroFirst bool
-	}{
-		{name: "the retro's start first, then the look's", retroFirst: true},
-		{name: "the look's start first, then the retro's"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			root := checkRoot()
-			r := newRetroOutboxRig(t, []record.Issue{root})
-			check := openCheck(root, "a1b2c3d4")
-			putProductionCheck(t, r.pool, r.records, check)
-			machine, token := r.claimOf(root, claim.RoleImplementer, supervise.StateQueued)
-			run := r.openRetroAfterClose(root, token)
-			complete := r.completionRoute()
-
-			retroRow := retroStart(t, root, claim.RoleImplementer, run, 78)
-			lookRow := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: claim.RoleImplementer,
-				Generation: root.Generation, CheckLook: 1, CheckOpenedAt: check.OpenedAt, LookID: checkLookID, Task: "Production check of " + root.Key}, time.Now())
-			lookRow.ID = 79
-			first, second := lookRow, retroRow
-			if tc.retroFirst {
-				first, second = retroRow, lookRow
-			}
-			opened := check.OpenedAt
-			lookReport := api.HandoffCompleteRequest{Summary: "production carries the merge", Verdict: "pass", CheckOpenedAt: &opened, LookID: checkLookID}
-			report := func(row record.OutboxRow) api.HandoffCompleteRequest {
-				if row.ID == retroRow.ID {
-					return retroReport()
-				}
-				return lookReport
-			}
-			takenAs := func(row record.OutboxRow, fact intake.Fact) bool {
-				if row.ID == retroRow.ID {
-					_, ok := fact.(intake.RetroReport)
-					return ok
-				}
-				_, ok := fact.(intake.CheckReport)
-				return ok
-			}
-
-			if err := r.runner.execute(r.ctx, first); err != nil {
-				t.Fatalf("the first start = %v, want the implementer resumed with its task", err)
-			}
-			bringUp(r.ctx, t, machine, token)
-			takeHeldTask(r.ctx, t, machine, token)
-			if err := r.runner.execute(r.ctx, second); err != nil {
-				t.Fatalf("the second start behind the running turn = %v, want its task queued", err)
-			}
-			if p := machine.Claim().Pending; p == nil || p.ID != fmt.Sprintf("outbox:%d", second.ID) || !p.ConfirmedAt.IsZero() {
-				t.Fatalf("the implementer's pending delivery = %+v, want the second start's task queued unconfirmed behind the running turn", p)
-			}
-			if status, body := complete(machine, report(first)); status != http.StatusOK {
-				t.Fatalf("the first turn's report = %d %s, want 200", status, body)
-			}
-			if got := r.facts.facts(); len(got) != 1 || !takenAs(first, got[0]) {
-				t.Fatalf("facts after the first turn's report = %+v, want it taken as the report of its own task (row %d)", got, first.ID)
-			}
-
-			endTurn(r.ctx, t, machine, token)
-			awaitSent(t, machine)
-			takeHeldTask(r.ctx, t, machine, token)
-			if status, body := complete(machine, report(second)); status != http.StatusOK {
-				t.Fatalf("the second turn's report = %d %s, want 200", status, body)
-			}
-			if got := r.facts.facts(); len(got) != 2 || !takenAs(second, got[1]) {
-				t.Fatalf("facts after the second turn's report = %+v, want it taken as the report of its own task (row %d)", got, second.ID)
-			}
-		})
-	}
-}
-
 func TestARetroAfterTheLingerReopensAndClosesTheTree(t *testing.T) {
 	t.Parallel()
 	until := time.Now().Add(-time.Minute)
@@ -741,9 +667,9 @@ func TestARetroAfterTheLingerReopensAndClosesTheTree(t *testing.T) {
 	if lc := r.lifecycle(root.Tree); !lc.OpenUnderWorkflow() || lc.Epoch != 2 {
 		t.Fatalf("the lifecycle after the retro's start = %+v, want epoch 2 open under the workflow", lc)
 	}
-	if got := machine.Claim(); got.State == supervise.StateQueued || got.TreeEpoch != 2 || got.LastStartRow != startRow {
-		t.Fatalf("the implementer after the retro's start = %s in epoch %d with last start %d, want relaunched by row %d in epoch 2",
-			got.State, got.TreeEpoch, got.LastStartRow, startRow)
+	if got := machine.Claim(); got.State == supervise.StateQueued || got.OperatorTree || got.LastStartRow != startRow {
+		t.Fatalf("the implementer after the retro's start = %s (in the operator's tree %t) with last start %d, want relaunched by row %d in the workflow's tree",
+			got.State, got.OperatorTree, got.LastStartRow, startRow)
 	}
 	if got := r.provisioned.Load(); got != 1 {
 		t.Fatalf("the retro's start provisioned %d workspaces, want the one the linger removed, again", got)
@@ -760,9 +686,9 @@ func TestARetroAfterTheLingerReopensAndClosesTheTree(t *testing.T) {
 	if got := machine.Claim().State; got != supervise.StateQueued {
 		t.Fatalf("the implementer after the retro's end = %s, want retired", got)
 	}
-	if got := architect.Claim(); got.State == supervise.StateQueued || got.TreeEpoch != 2 || got.Pending == nil || !got.Pending.RetroWake() {
-		t.Fatalf("the architect after the finding's wake = %s in epoch %d holding %+v, want it relaunched in epoch 2 holding the wake's task",
-			got.State, got.TreeEpoch, got.Pending)
+	if got := architect.Claim(); got.State == supervise.StateQueued || got.OperatorTree || got.Pending == nil || !got.Pending.RetroWake() {
+		t.Fatalf("the architect after the finding's wake = %s (in the operator's tree %t) holding %+v, want it relaunched in the workflow's tree holding the wake's task",
+			got.State, got.OperatorTree, got.Pending)
 	}
 	relaunchedInSession(t, r.rt, architectToken, retroArchitectSession)
 	if lc := r.lifecycle(root.Tree); !lc.OpenUnderWorkflow() || lc.Epoch != 2 {

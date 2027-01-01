@@ -79,7 +79,7 @@ func TestAWriteTooLargeWithItsImageLinksIsStoredWithoutThem(t *testing.T) {
 				t.Fatal(err)
 			}
 			underTheOwnersLock(t, service, artifactID, func(ctx context.Context) error {
-				return service.AcceptSuggestion(ctx, artifactID, "s1", prose, alice)
+				return service.AcceptSuggestion(ctx, artifactID, "", "s1", prose, alice)
 			})
 			return ""
 		}},
@@ -135,7 +135,7 @@ func TestAnUploadPastTheBoundByItsImageLinksIsWeighedAsTheTextItStores(t *testin
 	t.Parallel()
 	renderings := func(t *testing.T, line string) (linked, unlinked string) {
 		t.Helper()
-		tree, err := pmdoc.ParseForWrite(line, nil)
+		tree, _, _, err := pmdoc.ParseWritten(line, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -270,9 +270,10 @@ func TestAByteMoreInTheOnlyBlockTakesTheLinkOutAtTheBound(t *testing.T) {
 			service, artifactID := newTestService(t)
 			service.settle = time.Hour
 			seedServiceText(t, service, artifactID, markdown)
+			var answer EditOutcome
 			var err error
 			if method == "replace" {
-				_, err = joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "The end.", With: "The end.."}}, editingSession, nil)
+				answer, err = joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "The end.", With: "The end.."}}, editingSession, nil)
 			} else {
 				if _, err = joinedMarkQuote(service, artifactID, MarkSpec{Kind: MarkSuggestion, ID: "one-byte", By: editingSession}, "The end.", nil); err != nil {
 					t.Fatal(err)
@@ -282,9 +283,12 @@ func TestAByteMoreInTheOnlyBlockTakesTheLinkOutAtTheBound(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the %s = %.600v, want it taken", method, err)
 			}
-			stored, _, err := service.TextWithToken(context.Background(), artifactID)
+			stored, token, err := service.TextWithToken(context.Background(), artifactID)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if method == "replace" && (answer.Token != token || strings.Contains(answer.Written, "https://u.test")) {
+				t.Errorf("the replace answers the token %q and %d bytes with link=%t, want the stored document's %q and no link", answer.Token, len(answer.Written), strings.Contains(answer.Written, "https://u.test"), token)
 			}
 			if len(stored) > pmdoc.MaxDocumentBytes || !strings.HasSuffix(stored, "The end..\n") || strings.Contains(stored, "https://u.test") {
 				t.Errorf("the %s stores %d bytes with link=%t and ending %.20q, want the edit without the picture's link", method, len(stored), strings.Contains(stored, "https://u.test"), stored[max(0, len(stored)-20):])

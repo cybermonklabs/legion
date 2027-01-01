@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -21,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const restoreSession = "ses_restore_approvals_agent"
@@ -57,16 +57,12 @@ func agentUpload(t *testing.T, p *dispatchProcess, issue, name, content string) 
 
 func askOfBlock(t *testing.T, ctx context.Context, database *pgx.Conn, document, block string) string {
 	t.Helper()
-	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(200 * time.Millisecond) {
-		var id string
+	var id string
+	testwait.Until(t, fmt.Sprintf("an open ask to name block %s of %s", block, document), func() (error, bool) {
 		err := database.QueryRow(ctx, `select id::text from asks where block_artifact_id = $1::uuid and block_id = $2 and state = 'open'`, document, block).Scan(&id)
-		if err == nil {
-			return id
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("no open ask names block %s of %s after 30s: %v", block, document, err)
-		}
-	}
+		return err, err == nil
+	})
+	return id
 }
 
 type documentState struct {
@@ -135,18 +131,13 @@ func (run *namedBuildRun) runRestoreExit(t *testing.T, databaseURL string, dry b
 func (run *namedBuildRun) restoreProducerAnnouncement(t *testing.T, ctx context.Context, database *pgx.Conn) string {
 	t.Helper()
 	producer := run.build(t, restoreProducerBuild)
-	deadline := time.Now().Add(60 * time.Second)
-	for time.Now().Before(deadline) {
+	if !testwait.HeldBeforeGiveUp(t, func() bool {
 		if err := database.QueryRow(ctx, `select coalesce((select row_to_json(a)::text from server_build_announcements a order by seq desc limit 1), '')`).Scan(&producer.AnnouncementRead); err != nil {
 			couldNotRun(t, fmt.Sprintf("read the legacy producer's announcement: %v", err))
 		}
-		if producer.AnnouncementRead != "" {
-			break
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
-	if producer.AnnouncementRead == "" {
-		couldNotRun(t, "the legacy producer announced no build within 60s")
+		return producer.AnnouncementRead != ""
+	}) {
+		couldNotRun(t, "the legacy producer announced no build before the test's deadline")
 	}
 	var announced struct {
 		Commit string `json:"commit"`
@@ -217,9 +208,9 @@ func keptBlockOf(t *testing.T, ctx context.Context, database *pgx.Conn, document
 	}
 	switch {
 	case own != "":
-		return keptBlock{block: blockID, ask: own}, true
+		return keptBlock{block: blockID, ask: own, mayLackNode: true}, true
 	case source != "":
-		return keptBlock{block: blockID, ask: source, copied: copied}, true
+		return keptBlock{block: blockID, ask: source, copied: copied, mayLackNode: true}, true
 	}
 	return keptBlock{block: blockID}, false
 }
@@ -347,7 +338,7 @@ func TestTheRestoreCarriesOrSupersedesTheApprovalOfBothDocuments(t *testing.T) {
 	if err := database.QueryRow(ctx, `select slug from artifacts where id = $1::uuid`, questionsC).Scan(&questionsSlug); err != nil {
 		t.Fatalf("read the slug of questions.md of %s: %v", issueC, err)
 	}
-	copySource := keptBlock{block: copyBlock, ask: copiedAsk, copied: "dispatch://" + issueC + "/artifact/" + questionsSlug}
+	copySource := keptBlock{block: copyBlock, ask: copiedAsk, copied: "dispatch://" + issueC + "/artifact/" + questionsSlug, mayLackNode: true}
 
 	issueD, specD := createCensusIssue(t, previous, "RST", "Collisions", "# Collisions\n\n"+restoreAsk("q-dmain", "Which line names a move?"))
 	answerAsk(t, previous, blockAskOf(t, previous, issueD, "q-dmain"), "First", "One line a move.")
@@ -405,18 +396,13 @@ func TestTheRestoreCarriesOrSupersedesTheApprovalOfBothDocuments(t *testing.T) {
 	t.Logf("the legacy producer %s=%s wrote the fixture: spec A approved at version %d, its decisions.md at version %d, B at %d, C at %d, D at %d, E at %d, F at %d",
 		restoreProducerBuild.variable, producerCommit, approvedA.version, approvedDecisions.version, approvedB.version, approvedC.version, approvedD.version, approvedE.version, approvedF.version)
 	stopProcess(t, previous)
-	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(500 * time.Millisecond) {
+	testwait.Until(t, "no process to read live after the legacy producer stopped", func() (string, bool) {
 		var live int
 		if err := database.QueryRow(ctx, `select count(*) from server_processes where heartbeat_at > now() - interval '15 seconds'`).Scan(&live); err != nil {
 			t.Fatalf("read the live processes: %v", err)
 		}
-		if live == 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%d processes still read live after the legacy producer stopped", live)
-		}
-	}
+		return fmt.Sprintf("%d live", live), live == 0
+	})
 
 	asksOfA := []string{mainAsk, movedAsk, keptAsk}
 	beforeWrites := readDatabaseWrites(t, ctx, database)
@@ -502,7 +488,7 @@ func TestTheRestoreCarriesOrSupersedesTheApprovalOfBothDocuments(t *testing.T) {
 			versionMarkdown(specC, number), copySource)
 	}
 	settledOnTheNextLoad(t, ctx, current, database, specC, copyQuestion)
-	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+	testwait.Eventually(t, fmt.Sprintf("a settlement of this build to state the copied_from of the block %s of spec C to the ask %s", copyBlock, copiedAsk), func() bool {
 		var claimed bool
 		if err := database.QueryRow(ctx, `
 			select exists (select 1 from document_blocks d
@@ -511,13 +497,8 @@ func TestTheRestoreCarriesOrSupersedesTheApprovalOfBothDocuments(t *testing.T) {
 		`, specC, copyBlock, copiedAsk).Scan(&claimed); err != nil {
 			t.Fatalf("read the copied_from of the block %s of spec C: %v", copyBlock, err)
 		}
-		if claimed {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("no settlement of this build stated the copied_from of the block %s of spec C to the ask %s within 30s of the load of its room", copyBlock, copiedAsk)
-		}
-	}
+		return claimed
+	})
 
 	keptStates := map[string]bool{}
 	answeredCopies := 0

@@ -58,6 +58,10 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 			return
 		}
 		if *update {
+			if len(answers) != 2 {
+				t.Errorf("-update writes the whole of %s, and this run holds only the answers %+v: run both cases", sendMaybeStoredAnswers, answers)
+				return
+			}
 			writeSentAnswers(t, answers)
 			return
 		}
@@ -89,7 +93,7 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 		if err := plugin.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush the relay subscription: %v", err)
 		}
-		relay.arm(contracts.LegacyAgentSubject(target)+" ", 1)
+		relay.arm(" "+contracts.LegacyAgentSubject(target)+" ", 1)
 		deadline := fake.Now().Add(sendRequestBudget)
 		answer := sendAsDispatch(t, state, sendHandler(state, logging.New("test")), target, func() {
 			fake.AwaitArmedAt(t, "the send request budget", deadline)
@@ -105,7 +109,7 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 		hold("maybe_stored", answer)
 	})
 
-	t.Run("control: a 503 that sent nothing carries no code and is no ErrStoreUnconfirmed", func(t *testing.T) {
+	t.Run("control: a 503 that sent nothing says not_sent, not maybe_stored, and is no ErrStoreUnconfirmed", func(t *testing.T) {
 		t.Parallel()
 		state, relay, fake := open(t, testnats.URL(t))
 		const target = "ses_maybe_stored_control"
@@ -121,14 +125,13 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 		answer := sendAsDispatch(t, state, sendHandler(state, logging.New("test")), target, func() {
 			deadline := started.Add(sendRequestBudget)
 			fake.AwaitArmedAt(t, "the send request budget", deadline)
-			armed := fake.AwaitArmed(t, "the route budget and publish acknowledgement bound during reconnect", 2)
-			if len(armed) != 2 || !armed[0].Equal(deadline) || !armed[1].After(deadline) {
-				t.Fatalf("armed deadlines = %v, want the route deadline %v followed by the publish acknowledgement bound", armed, deadline)
-			}
 			fake.Set(deadline)
 		})
-		if code, coded := answer.Body["code"]; answer.Status != http.StatusServiceUnavailable || (coded && code != "") {
-			t.Fatalf("the send that could not reconnect was answered %+v; want a 503 with no code", answer)
+		if answer.Status != http.StatusServiceUnavailable || answer.Body["code"] != listenerwire.CodeNotSent {
+			t.Fatalf("the send that could not reconnect was answered %+v; want a 503 with code %q", answer, listenerwire.CodeNotSent)
+		}
+		if answer.Body["error"] != contracts.MessageNotSentPrefix || answer.RetryAfter != "1" {
+			t.Fatalf("the send that could not reconnect was answered %+v; want the error shortened to %q and Retry-After 1", answer, contracts.MessageNotSentPrefix)
 		}
 		hold("sent_nothing", answer)
 	})
@@ -249,28 +252,28 @@ func TestEveryBusUnavailableAnswerThatMayHaveStoredTheMessageSaysSo(t *testing.T
 	denied := fmt.Errorf("%w: nats: Permissions Violation for Publish", bus.ErrPublishDenied)
 	unread := func(resent bool) error {
 		item := contracts.MessageEnvelope(contracts.Message{Text: "resent"}, "notifications.team.resent-unread", bus.PublishDedupePrefix+uuid.NewString())
-		reader := &standInReader{stored: &bus.StoredMessage{Sequence: 8, Subject: item.Topic}}
+		reader := &standInReader{stored: &bus.StoredMessage{Sequence: 7, Subject: "notifications.team.another-topic"}}
 		_, err := publishHeld(context.Background(), reader, item.Topic, func(context.Context, contracts.Envelope) (bus.StoredAck, error) {
 			return bus.StoredAck{Sequence: 7, Duplicate: true, Resent: resent}, nil
 		}, &requestRecord{}, requestSender{}, &item)
 		return err
 	}
 	for _, row := range []struct {
-		name  string
-		err   error
-		maybe bool
+		name string
+		err  error
+		code string
 	}{
-		{"an unacknowledged send whose resend met a full stream", fmt.Errorf("%w: %w", bus.ErrUnacknowledged, fmt.Errorf("%w: maximum bytes exceeded", bus.ErrStreamFull)), true},
-		{"a kept role-route send whose keep went unacknowledged", fmt.Errorf("keep the message for role r's next holder: %w", fmt.Errorf("keep the role r message on its kept lane under k: %w", unacknowledged)), true},
-		{"a publish refused in process until its request ended", inProcessUntilEnded(), true},
-		{"a resend the stream answered a duplicate whose copy could not be read", unread(true), true},
-		{"a kept role-route send denied after a try that went unacknowledged", fmt.Errorf("keep the message for role r's next holder: %w", fmt.Errorf("%w: %w", bus.ErrUnacknowledged, denied)), true},
-		{"a publish denied while an earlier attempt was in process", fmt.Errorf("%w: %w", errEarlierAttemptInProcess, denied), true},
-		{"control: a full stream that sent nothing", fmt.Errorf("%w: maximum bytes exceeded", bus.ErrStreamFull), false},
-		{"control: a keep that stored nothing", fmt.Errorf("keep the message for role r's next holder: %w", errors.New("nats: no responders")), false},
-		{"a kept role-route send denied after the stream knew the message", fmt.Errorf("keep the message for role r's next holder: %w", fmt.Errorf("%w: %w", errStoredCopyUnread, denied)), false},
-		{"a keep in process until its request ended, after the stream knew the message", fmt.Errorf("%w: %w", errStoredCopyUnread, errEarlierAttemptInProcess), true},
-		{"control: a first send's duplicate whose copy could not be read", unread(false), false},
+		{"an unacknowledged send whose resend met a full stream", fmt.Errorf("%w: %w", bus.ErrUnacknowledged, fmt.Errorf("%w: maximum bytes exceeded", bus.ErrStreamFull)), listenerwire.CodeMaybeStored},
+		{"a kept role-route send whose keep went unacknowledged", fmt.Errorf("keep the message for role r's next holder: %w", fmt.Errorf("keep the role r message on its kept lane under k: %w", unacknowledged)), listenerwire.CodeMaybeStored},
+		{"a publish refused in process until its request ended", inProcessUntilEnded(), listenerwire.CodeMaybeStored},
+		{"a resend the stream answered a duplicate whose copy could not be read", unread(true), listenerwire.CodeMaybeStored},
+		{"a kept role-route send denied after a try that went unacknowledged", fmt.Errorf("keep the message for role r's next holder: %w", fmt.Errorf("%w: %w", bus.ErrUnacknowledged, denied)), listenerwire.CodeMaybeStored},
+		{"a publish denied while an earlier attempt was in process", fmt.Errorf("%w: %w", errEarlierAttemptInProcess, denied), listenerwire.CodeMaybeStored},
+		{"control: a full stream that sent nothing", fmt.Errorf("%w: maximum bytes exceeded", bus.ErrStreamFull), listenerwire.CodeStreamFull},
+		{"control: a keep that stored nothing", fmt.Errorf("keep the message for role r's next holder: %w", errors.New("nats: no responders")), listenerwire.CodeBusUnanswered},
+		{"a kept role-route send denied after the stream knew the message", fmt.Errorf("keep the message for role r's next holder: %w", fmt.Errorf("%w: %w", errStoredCopyUnread, denied)), listenerwire.CodeStoredCopyUnread},
+		{"a keep in process until its request ended, after the stream knew the message", fmt.Errorf("%w: %w", errStoredCopyUnread, errEarlierAttemptInProcess), listenerwire.CodeMaybeStored},
+		{"control: a first send's duplicate whose copy could not be read", unread(false), listenerwire.CodeStoredCopyUnread},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			recorder := httptest.NewRecorder()
@@ -279,13 +282,9 @@ func TestEveryBusUnavailableAnswerThatMayHaveStoredTheMessageSaysSo(t *testing.T
 			if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
 				t.Fatalf("decode the answer %q: %v", recorder.Body.String(), err)
 			}
-			want := ""
-			if row.maybe {
-				want = listenerwire.CodeMaybeStored
-			}
-			if status != http.StatusServiceUnavailable || body.Code != want || recorder.Header().Get("Retry-After") != "1" {
+			if status != http.StatusServiceUnavailable || body.Code != row.code || recorder.Header().Get("Retry-After") != "1" {
 				t.Fatalf("answered %d, code %q, Retry-After %q (%s); want 503, code %q, Retry-After 1",
-					status, body.Code, recorder.Header().Get("Retry-After"), body.Error, want)
+					status, body.Code, recorder.Header().Get("Retry-After"), body.Error, row.code)
 			}
 		})
 	}

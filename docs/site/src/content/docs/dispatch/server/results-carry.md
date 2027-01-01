@@ -4,9 +4,11 @@ title: Carry a check result to a new commit
 
 Carry a pass only when the earlier check result still applies to the new commit.
 Dispatch does not compare the commits or carry a pass automatically.
-This holds after a merge of `main` too: a check that CI does not run has no result at the merge commit until someone runs it again or records a carry.
-In a Legion issue, the merger decides when it made the merge, else the tester, else the reviewer.
-Until then, the merge gate lists the check as failing.
+When the server runs with `DISPATCH_FORWARD_MERGE_MANUAL_RESULTS=on`, this holds after a merge of `main` too: an applicable `before_merge` check that CI does not run has no result at the merge commit until someone runs it again or records a carry.
+In a Legion issue, the merger decides when it made the merge; otherwise the tester decides, the reviewer when the issue has no tester, or the architect when the plan names neither.
+Until then, the merge gate lists the check as failing, and the merge bot does not let the pull request through, also where the check names no branch.
+While the setting is `off`, its default, the merge gate of a Legion issue still counts the pass at the commit before a merge of `main` for the merge commit when the delivery's evidence carries across that merge.
+It stores no result at the merge commit.
 
 ```sh
 dispatch result --issue DSP-1 --check k1 \
@@ -41,6 +43,9 @@ Use a server that offers it, or run the check and record a fresh result.
 
 - `CHECK_CANNOT_BE_CARRIED`: A check that reads production or another live system needs a new result.
   Results from tests that declare the check also do not carry to another commit.
+
+- `CARRY_BY_IMPLEMENTER`: The session that filed the accepted report delivering the earlier commit to its pull request does not carry that commit's pass.
+  An implementer does not authorize reuse for its own merge: the tester decides, or the reviewer where there is no tester, or the merger for its merge of the base.
 
 - `RESULT_INPUT`: Dispatch refuses a malformed carry, for example one with the same source and destination commit.
 

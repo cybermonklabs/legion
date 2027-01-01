@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats-server/v2/server"
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock"
@@ -141,6 +142,43 @@ func TestTheLagGivesTheOldestMessageTheDaemonHoldsThroughItsRedeliveries(t *test
 	}
 	if sent := reads.taken(t); len(sent) != 0 {
 		t.Errorf("the lag with every waiting message held sent the message reads %+v, want none", sent)
+	}
+}
+
+func TestAKeptWakeUpdatesLastHandledAtWhenItsHandoffIsAcknowledged(t *testing.T) {
+	t.Parallel()
+	js, stream := testJetStream(t)
+	pool := migratedPool(t)
+	createWrites(t, pool)
+	spec := specRedeliveringOnlyWhatIsNaked()
+	handoffs := make(chan func(error), 1)
+	spec.HandoffIssue = func(_ context.Context, hint IssueHint, complete func(error)) bool {
+		if hint.Issue != "CAPTURE-208" || !hint.Reload {
+			t.Errorf("kept wake handoff = %+v, want a reload of CAPTURE-208", hint)
+		}
+		handoffs <- complete
+		return true
+	}
+	consumers := openLagConsumers(t, js, pool, spec)
+	t.Cleanup(consumers.Close)
+	runConsumers(t, consumers, factMarks())
+
+	envelope := envelopeJSON(t, "kept-role-wake", "envoy", fmt.Sprintf(`{"kind":%q,"role":"legion-capture-capture-208-implementer","kept":true,"at":%d}`,
+		ListenerWakeRole, spec.Clock.Now().UnixMilli()))
+	wake := publish(t, js, legionWakeSubject, envelope)
+	complete := testwait.Receive(t, "the kept wake to reach the issue worker", handoffs)
+	if lag := wakeLag(t, consumers); !lag.LastHandledAt.IsZero() || lag.Waiting != 1 {
+		t.Fatalf("before the handoff callback, LastHandledAt = %s and waiting = %d, want zero time and one waiting", lag.LastHandledAt, lag.Waiting)
+	}
+
+	complete(nil)
+	assertAcknowledgedThrough(t, stream, wakeConsumerName(spec.Project), wake)
+	held := heldSequences(wakeProgress(t, consumers))
+	if got := wakeLag(t, consumers).LastHandledAt; got.IsZero() {
+		t.Fatal("LastHandledAt is still zero after the handoff callback acknowledged the wake")
+	}
+	if len(held) != 0 {
+		t.Fatalf("after the handoff callback, held sequences = %v, want none", held)
 	}
 }
 
@@ -405,9 +443,9 @@ func TestTheOldestWaitingMessageIsReadOnlyWhereTheRecordCannotTell(t *testing.T)
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			var read []uint64
-			consumers := &Consumers{spec: ConsumerSpec{Clock: clock.Real()}, stream: numberedStream{get: func(seq uint64) *jetstream.RawStreamMsg {
+			consumers := &Consumers{spec: ConsumerSpec{Clock: clock.Real()}, messages: standInMessages{get: func(_ context.Context, seq uint64) (*nats.RawStreamMsg, error) {
 				read = append(read, seq)
-				return &jetstream.RawStreamMsg{Subject: "a.b", Sequence: seq, Time: storedAt(seq)}
+				return &nats.RawStreamMsg{Subject: "a.b", Sequence: seq, Time: storedAt(seq)}, nil
 			}}}
 			progress := newConsumerProgress("the consumer")
 			for _, seq := range row.held {
@@ -454,13 +492,13 @@ func filtersTake(filters []string, subject string) bool {
 	return slices.ContainsFunc(filters, func(filter string) bool { return server.SubjectMatchesFilter(subject, filter) })
 }
 
-type numberedStream struct {
-	jetstream.Stream
-	get func(seq uint64) *jetstream.RawStreamMsg
+type standInMessages struct {
+	nats.JetStreamContext
+	get func(context.Context, uint64) (*nats.RawStreamMsg, error)
 }
 
-func (s numberedStream) GetMsg(_ context.Context, seq uint64, _ ...jetstream.GetMsgOpt) (*jetstream.RawStreamMsg, error) {
-	return s.get(seq), nil
+func (s standInMessages) GetMsg(_ string, seq uint64, opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
+	return s.get(opts[0].(nats.ContextOpt), seq)
 }
 
 type standInAcks struct {

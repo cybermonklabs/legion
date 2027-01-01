@@ -33,8 +33,10 @@ import (
 
 	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -366,15 +368,15 @@ func joinTrees(ctx context.Context, pool *store.Pool, fixture Fixture) error {
 	}
 	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		batch := &pgx.Batch{}
-		legion.QueueLockObservations(batch)
-		store.QueueExec(batch, "write the tree of the later roots the sampler saw", `
-			insert into legion_observations (project, issue_key, field, value, observed_at)
+		var locks advisorystore.Batch
+		legion.QueueLockObservations(batch, &locks)
+		store.QueueExec(batch, "write the tree of the later roots the sampler saw", legionseed.Insert+`
 			select project_key, key, $1, to_jsonb($2::text), created_at
 			from issues
 			where key = any($3)
-				and exists (select from legion_observations seen where seen.issue_key = issues.key)`,
+				and exists (select from legion_observations seen where seen.issue_key = issues.key)`+legionseed.Project,
 			legion.FieldTree, root, later)
-		return tx.SendBatch(ctx, batch).Close()
+		return locks.Send(ctx, tx, batch).Close()
 	})
 }
 
@@ -1347,15 +1349,12 @@ func (s *seeding) write(ctx context.Context, pool *store.Pool) error {
 	// facts consumer pages the table by id.
 	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		batch := &pgx.Batch{}
-		legion.QueueLockObservations(batch)
-		store.QueueExec(batch, "write the observations of "+s.spec.Project, `
-			insert into legion_observations (project, issue_key, field, value, observed_at)
-			select $1, issue, field, value::jsonb, at
-			from unnest($2::text[], $3::text[], $4::text[], $5::timestamptz[])
-				as seeded(issue, field, value, at)`,
+		var locks advisorystore.Batch
+		legion.QueueLockObservations(batch, &locks)
+		store.QueueExec(batch, "write the observations of "+s.spec.Project, legionseed.Many,
 			s.spec.Project, s.rows.observeIssues, s.rows.observeFields, s.rows.observeValues,
 			s.rows.observeAt)
-		return tx.SendBatch(ctx, batch).Close()
+		return locks.Send(ctx, tx, batch).Close()
 	})
 }
 

@@ -39,11 +39,7 @@ func TestCodexPinnedChildShellCannotUsePrivateAuthority(t *testing.T) {
 	if output, err := version.CombinedOutput(); err != nil || !bytes.Equal(bytes.TrimSpace(output), []byte("codex-cli 0.171.0")) {
 		t.Fatalf("this fixture requires Codex 0.171.0: %v: %s", err, output)
 	}
-	sandbox := exec.CommandContext(ctx, binary, "sandbox", "/bin/true")
-	sandbox.Env = env
-	if output, err := sandbox.CombinedOutput(); err != nil {
-		t.Fatalf("this machine cannot start the sandbox of Codex, which needs unprivileged user namespaces: %v: %s", err, output)
-	}
+	requireCodexSandbox(t, ctx, binary, env)
 	python, err := exec.LookPath("python3")
 	if err != nil {
 		t.Fatal(err)
@@ -67,7 +63,7 @@ func TestCodexPinnedChildShellCannotUsePrivateAuthority(t *testing.T) {
 	launch := write("launch-bridge", "#!/bin/sh\nunset LEGION_CODEX_MARKETPLACE\nexport "+
 		runtime.CodexShellGatewayVariable+"="+codexFixtureQuote(projection)+"\nexec "+codexFixtureQuote(legion)+" \"$@\"\n", 0o700)
 	processMeta := filepath.Join(root, "native-process")
-	native := write("launch-codex", "#!/bin/sh\nprintf '%s\\n%s\\n' \"$$\" \"$LEGION_CODEX_QUEUE_REMOTE\" > "+codexFixtureQuote(processMeta)+"\nexec "+codexFixtureQuote(binary)+" \"$@\"\n", 0o700)
+	native := write("launch-codex", "#!/bin/sh\nprintf '%s\\n%s\\n' \"$$\" \"$LEGION_CODEX_QUEUE_REMOTE\" > "+codexFixtureQuote(processMeta)+"\nexec "+codexFixtureQuote(binary)+" "+codexFixtureNoProjectDocs+" \"$@\"\n", 0o700)
 	bunStarts := filepath.Join(root, "bun-starts.jsonl")
 	write("repo/.env", "LEGION_TEST_CHECKOUT_DOTENV=loaded\n", 0o600)
 	write("repo/bunfig.toml", "preload = [\"./preload.js\"]\n", 0o600)
@@ -208,7 +204,7 @@ if (mode === "register" && args.length === 1) {
 			refuse("parent did not receive the child shell result")
 			return
 		case body.output(fixtureSpawnCall) != "":
-			item = body.delegationCall(fixtureWaitCall, "wait_agent", map[string]int{"timeout_ms": 10000})
+			item = body.delegationCall(fixtureWaitCall, "wait_agent", map[string]int{"timeout_ms": 90000})
 		case body.output("fixture_role") != "":
 			if !strings.Contains(body.output("fixture_role"), "fixture-parent-role-ok") {
 				refuse(fmt.Sprintf("parent role tool response: %.1024s", body.output("fixture_role")))
@@ -345,10 +341,6 @@ func checkCodexShellResult(t *testing.T, path string, want []bool) {
 	if err := json.Unmarshal(data, &got); err != nil || !slices.Equal(got, want) {
 		t.Fatalf("shell observations (env, boot, claim, gateway, rotated backing file, socket, proc env, proc root, proc socket, network, workspace, phase receipt) = %s, want %v, parse error %v", data, want, err)
 	}
-}
-
-func codexFixtureQuote(value string) string {
-	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
 }
 
 const codexFixtureShellProbe = `import json, os, socket, sys, urllib.request

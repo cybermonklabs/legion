@@ -5,6 +5,7 @@ package search_test
 import (
 	"context"
 	"fmt"
+	"html"
 	"net/http"
 	"net/url"
 	"slices"
@@ -12,10 +13,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+
+	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -63,22 +65,20 @@ func TestRelatedRouteGetWithATitleFindsTheRareWordMatchAndWritesNothing(t *testi
 }
 
 //nolint:paralleltest // the document writer's staged schema setting is process-wide.
-func TestRelatedSuggestionConcealsANowPrivatePlanBinding(t *testing.T) {
+func TestRelatedSuggestionPreservesANowPrivatePlanBinding(t *testing.T) {
 	t.Cleanup(pmdoc.CreateStagedForTest())
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Settle: time.Hour})
-	producer := rig.Issue(t, apitest.PrivateTestProject, "First producer", nil)
+	const privateTask = "hidden-input"
+	producer := testserver.PrivatePlanProducer(t, rig, privateTask)
 	public := rig.Issue(t, apitest.BrokerTestProject, "Second producer", nil)
 	consumer := rig.Issue(t, apitest.BrokerTestProject, "Assembly plan", nil)
-	const privateTask = "hidden-input"
-	testserver.CreateIssueDocument(t, rig.Handler, producer, "plan.md",
-		":::plan_task{#"+privateTask+" role=\"implementer\"}\nPrepare the first input.\n:::\n")
 	testserver.CreateIssueDocument(t, rig.Handler, public, "plan.md",
 		":::plan_task{#public-input role=\"implementer\"}\nPrepare the second input.\n:::\n")
 	privateRef := "dispatch://" + producer + "/artifact/plan-md#b-" + privateTask
 	publicRef := "dispatch://" + public + "/artifact/plan-md#b-public-input"
 	const publicProse = "ledger before assembly."
 	plan := testserver.CreateIssueDocument(t, rig.Handler, consumer, "plan.md",
-		":::plan_task{#assemble role=\"implementer\" needs=\""+privateRef+" "+publicRef+"\"}\n"+
+		":::plan_task{#assemble role=\"implementer\" needs=\""+privateRef+" "+publicRef+"\" issue=\"dispatch://"+producer+"\"}\n"+
 			"Record the orrery "+publicProse+"\n:::\n")
 	testserver.SettleServed(t, rig.Served)
 	testserver.RefreshTermStats(t, rig.Database, apitest.BrokerTestProject)
@@ -95,7 +95,7 @@ func TestRelatedSuggestionConcealsANowPrivatePlanBinding(t *testing.T) {
 		i := slices.IndexFunc(answer.Related, func(item displaymodel.WriteSuggestion) bool {
 			return item.Kind == "document" && item.ID == plan.ID && item.Owner.Key == consumer
 		})
-		if answer.Outcome != core.RelatedFoundForTest || answer.Search != core.RelatedKeywordsOnlyForTest || i < 0 {
+		if answer.Outcome != searchkit.RelatedFoundForTest || answer.Search != searchkit.RelatedKeywordsOnlyForTest || i < 0 {
 			t.Fatalf("related check did not find public plan %s by its prose: %s", plan.ID, response.Body)
 		}
 		item := answer.Related[i]
@@ -105,14 +105,14 @@ func TestRelatedSuggestionConcealsANowPrivatePlanBinding(t *testing.T) {
 			if !strings.Contains(part.text, publicProse) || !strings.Contains(part.text, publicRef) {
 				t.Errorf("%s lost the public prose or visible binding %q: %s", part.name, publicRef, part.text)
 			}
-			if seesPrivate {
-				if !strings.Contains(part.text, privateRef) {
-					t.Errorf("%s lost the authorized binding %q: %s", part.name, privateRef, part.text)
-				}
-			} else if strings.Contains(part.text, producer) || strings.Contains(part.text, privateTask) {
-				t.Errorf("%s exposes the now-private plan binding %q: %s", part.name, privateRef, part.text)
+			if !strings.Contains(part.text, privateRef) {
+				t.Errorf("%s lost the typed binding %q: %s", part.name, privateRef, part.text)
+			}
+			if !strings.Contains(html.UnescapeString(part.text), "dispatch://"+producer+`"`) {
+				t.Errorf("%s lost the typed issue attribute: %s", part.name, part.text)
 			}
 		}
+		testserver.AssertPrivatePlanDetailsHidden(t, response.Body.String(), seesPrivate)
 	}
 
 	apitest.RequireTaken(t, "outsider can initially read the producer",
@@ -296,7 +296,7 @@ func seedRelatedChecks(t *testing.T, database *store.Store, askID string, checks
 				 outcome, search, reason, keyword_ms, total_ms)
 			values ($1, $2, $3, $4, $5, $6, 'user', 'alice', $7, $8, $9, $10, $11)
 		`, check.at, check.project, check.kind, check.issue, ask, block, check.outcome,
-			core.NullableTextForTest(check.search), core.NullableTextForTest(check.reason), check.keywordMS, check.totalMS); err != nil {
+			searchkit.NullableTextForTest(check.search), searchkit.NullableTextForTest(check.reason), check.keywordMS, check.totalMS); err != nil {
 			t.Fatalf("seed related_checks %+v: %v", check, err)
 		}
 	}
@@ -437,8 +437,8 @@ func TestRelatedItemsListOpenIssuesBeforeAnyOtherItem(t *testing.T) {
 
 	suggestions := apitest.GetRelated(t, handler, "RORDER", url.Values{"title": {"The " + subject}})
 	owners := apitest.RelatedOwners(suggestions)
-	if len(owners) != core.SuggestionRelatedCountForTest {
-		t.Fatalf("related owners = %v, want %d of them", owners, core.SuggestionRelatedCountForTest)
+	if len(owners) != searchkit.SuggestionRelatedCountForTest {
+		t.Fatalf("related owners = %v, want %d of them", owners, searchkit.SuggestionRelatedCountForTest)
 	}
 	for _, key := range []string{byTitle, bySpec, byComment} {
 		if !slices.Contains(owners, key) {
@@ -491,7 +491,7 @@ func TestRelatedRouteExcludeIssuesLeavesEveryNamedIssueOut(t *testing.T) {
 	if owners := apitest.RelatedOwners(apitest.DecodeBody[apitest.TestSuggestions](t, body)); !slices.Equal(owners, []string{keeper}) {
 		t.Fatalf("POST related owners = %v, want only %s", owners, keeper)
 	}
-	tooMany := make([]string, api.RelatedExcludeLimitForTest+1)
+	tooMany := make([]string, apiMoveSearch.RelatedExcludeLimitForTest+1)
 	for index := range tooMany {
 		tooMany[index] = keeper
 	}
@@ -513,8 +513,8 @@ func TestRelatedRouteExcludedIssuesLeaveTheSearchWindowNotJustItsResults(t *test
 	const keeperWord = "zymurgy"
 	keeper := apitest.CreateSearchIssue(t, handler, "RWIN", "Ledger totals in "+keeperWord, "")
 	words := []string{keeperWord}
-	excluded := make([]string, 0, core.SuggestionSearchDepthForTest+1)
-	for index := range core.SuggestionSearchDepthForTest + 1 {
+	excluded := make([]string, 0, searchkit.SuggestionSearchDepthForTest+1)
+	for index := range searchkit.SuggestionSearchDepthForTest + 1 {
 		first, second := fmt.Sprintf("quo%cvex", 'a'+index), fmt.Sprintf("pli%czor", 'a'+index)
 		words = append(words, first, second)
 		excluded = append(excluded, apitest.CreateSearchIssue(t, handler, "RWIN",

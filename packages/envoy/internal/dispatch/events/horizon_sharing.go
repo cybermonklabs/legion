@@ -37,7 +37,7 @@ func (h *Horizon) observationBoundary() uint64 {
 	h.mu.Lock()
 	after := h.started
 	h.mu.Unlock()
-	h.observationBoundaryRead()
+	h.afterObservationBoundaryForTest()
 	return after
 }
 
@@ -88,7 +88,7 @@ func (h *Horizon) observe(ctx context.Context, after uint64, own *ownRuns) (uint
 		h.mu.Unlock()
 		end := flight.done
 		if joined {
-			h.observationParked()
+			h.afterObservationParkedForTest()
 		} else {
 			go h.run(ctx, flight)
 			if passedOver > 0 {
@@ -98,7 +98,7 @@ func (h *Horizon) observe(ctx context.Context, after uint64, own *ownRuns) (uint
 			if passLag != nil {
 				h.log().Info(LagMeasurement, passLag...)
 			}
-			h.observationStarted()
+			h.afterObservationStartedForTest()
 			end = flight.finished
 		}
 		select {
@@ -142,7 +142,7 @@ func (h *Horizon) ownRunsEnded(ctx context.Context, own *ownRuns) error {
 			continue
 		default:
 		}
-		h.ownRunAwaited()
+		h.beforeOwnRunAwaitedForTest()
 		select {
 		case <-flight.finished:
 		case <-ctx.Done():
@@ -153,5 +153,5 @@ func (h *Horizon) ownRunsEnded(ctx context.Context, own *ownRuns) error {
 	clear(own.started)
 	own.started = own.started[:0]
 	h.mu.Unlock()
-	return nil
+	return ctx.Err() // a starter that left may have found the answer of an observation it did not start
 }

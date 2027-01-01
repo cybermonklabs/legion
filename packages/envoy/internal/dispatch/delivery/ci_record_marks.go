@@ -30,6 +30,10 @@ const (
 	recordWatchLastRetry  = 30 * time.Second
 )
 
+func recordWatchBackoff() *duty.Backoff {
+	return &duty.Backoff{First: recordWatchFirstRetry, Max: recordWatchLastRetry}
+}
+
 const recordWatchForgetEvery = time.Hour
 
 type recordWatch struct {
@@ -40,7 +44,7 @@ type recordWatch struct {
 }
 
 func (w *recordWatch) run(ctx context.Context) {
-	backoff := duty.Backoff{First: recordWatchFirstRetry, Max: recordWatchLastRetry}
+	backoff := recordWatchBackoff()
 	wait := backoff.Next()
 	failing := ""
 	for {
@@ -103,9 +107,7 @@ func (w *recordWatch) watch(ctx context.Context, changed <-chan struct{}) error 
 	if err != nil {
 		return err
 	}
-	if hook := w.tuning.recordWatchAttached.Load(); hook != nil {
-		(*hook)()
-	}
+	w.tuning.runAfterRecordWatchAttach()
 	if err := markOpenHeads(ctx, w.pool); err != nil {
 		return err
 	}

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/dispatchwire/posts"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
@@ -29,9 +30,9 @@ const (
 	// ScopeP0 is the right to make work P0. Setting an issue's own priority to 0 needs it unless
 	// that priority is already 0. A move under another parent or a clear of the issue's own
 	// priority needs it if the issue, or a descendant that inherits its priority, goes to P0
-	// (api's decidePatchP0). A detach never makes an issue P0.
+	// (api's DecidePatchP0). A detach never makes an issue P0.
 	// A new issue with no priority of its own under a parent that reads P0 needs the scope too,
-	// unless the writer's session is that parent's architect (api's refuseNewChildP0WithoutScope).
+	// unless the writer's session is that parent's architect (api's RefuseNewChildP0WithoutScope).
 	// A broker credential that proves the controller session of the written issue's project can
 	// make these P0 writes without the scope, subject to the credential's project restriction.
 	// A person's own sign-in holds it. A personal token holds it only where its maker
@@ -84,9 +85,6 @@ const ScopeLegionStatus = cipheroauth.ScopeLegionStatus
 // requires it, so no recorded act names it either.
 const ScopeRead = "read"
 
-// ReadTokenScopes are the words a read-only personal token may hold.
-var ReadTokenScopes = []string{ScopeRead, ScopePerson}
-
 // ActorAct names the credential or session that acted: a person's agent, an owned session's
 // own broker credential, or the daemon acting for a delegated session. TokenID and TokenName
 // name a personal token. Scopes snapshots the credential's scopes that an approval reader
@@ -124,8 +122,9 @@ func (a *ActorAct) Holds(scope string) bool {
 
 // Credential is the request's credential as optionalActor resolved it: the scopes it holds, the
 // agent it names, what a broker-issued token's project scope lets it write, and whether it may
-// only read. A pointer, so Actor stays comparable with ==, which this package's callers and its
-// tests rely on.
+// only read. LostProjects is a broker token that listed projects and may reach none of them any
+// more, which one that never listed any is not. A pointer, so Actor stays comparable with ==, which
+// this package's callers and its tests rely on.
 type Credential struct {
 	Scopes               []string
 	Session              string
@@ -144,6 +143,7 @@ type Credential struct {
 	BoxMachine           string `json:"-"`
 	KeyThumbprint        string `json:"-"`
 	Projects             []string
+	LostProjects         bool
 	ResultsOnly          bool
 	CI                   *cipheroauth.Run
 	DeploysOnly          bool
@@ -177,8 +177,9 @@ func (c *Credential) IsPerson() bool {
 // that token and never from a request body. It is nil for every other
 // credential and for a token whose scope names no single project. A token that
 // names a project writes every project's objects that a credential naming none
-// may write, a private project it does not name excepted. A target that
-// resolves to no project or to nothing is refused it (api/project_scope.go).
+// may write, except a private project that it does not name or that the person
+// it acts for does not see. A target that resolves to no project or to nothing
+// is refused it (api/usecases/project_scope.go).
 type Actor struct {
 	Kind       string       `json:"kind"`
 	ID         string       `json:"id"`
@@ -251,8 +252,12 @@ var DeliveryRankCutoverActor = Actor{Kind: "system", ID: "delivery-rank-cutover"
 // private or its person is a restricted member, as before projects could be private - and nil
 // otherwise: which projects it would see were its person to see them, which tells a read whether
 // the credential read a project before a change took it away. A later slice's whoami answers it.
+// AtOwnSignIn is a person at their own sign-in (access.AtOwnSignIn): what is shown to the person who
+// made it is shown to this viewer alone, and not to an agent or a personal token of that person. It
+// is false for the viewer of a stored row's author (access.RecordedViewer), whom no request proves.
 type Viewer struct {
 	Person, Session string
+	AtOwnSignIn     bool
 	Restricted      bool
 	Open            bool
 	All             bool
@@ -362,6 +367,26 @@ func (a *Anchor) NamesNoBlock() bool {
 	return a != nil && (a.BlockID == nil || *a.BlockID == "")
 }
 
+// AnchorRefresh is a refresh of an anchor: the anchor that it left, the block id that it cleared, or
+// "", and whether the anchor was orphaned before it.
+type AnchorRefresh struct {
+	Anchor         Anchor
+	ClearedBlockID string
+	OrphanedBefore bool
+}
+
+// AnchorRefreshOf is the refresh that took an anchor from before to after, and whether it changed
+// the anchor's quote, orphaned flag or block id. It records the block id the refresh cleared, where
+// before named a block and after names none, and whether before was orphaned.
+func AnchorRefreshOf(before, after Anchor) (AnchorRefresh, bool) {
+	refresh := AnchorRefresh{Anchor: after, OrphanedBefore: before.Orphaned}
+	if held := before.BlockID; held != nil && *held != "" && after.BlockID == nil {
+		refresh.ClearedBlockID = *held
+	}
+	sameBlock := (before.BlockID == nil) == (after.BlockID == nil) && (before.BlockID == nil || *before.BlockID == *after.BlockID)
+	return refresh, before.Quote != after.Quote || before.Orphaned != after.Orphaned || !sameBlock
+}
+
 // DecodeAnchor decodes a stored anchor row, reading artifact_id only where the stored value is a
 // JSON string. No release writes a non-string artifact_id - the server writes a document's id,
 // which is text - but a row an earlier release wrote could hold one, and a read of such a row
@@ -433,12 +458,7 @@ func DeletedPostMark(at *time.Time, by []byte) (*time.Time, *Actor, error) {
 }
 
 // AnchorInput selects document text by quote or identifies a browser-owned mark.
-type AnchorInput struct {
-	Artifact   string  `json:"artifact" required:"true"`
-	Quote      *string `json:"quote,omitempty"`
-	Occurrence *int    `json:"occurrence,omitempty"`
-	MarkID     *string `json:"mark_id,omitempty"`
-}
+type AnchorInput = posts.AnchorInput
 
 //carry:part projects_model.go
 
@@ -565,6 +585,7 @@ const (
 // read response rather than in it. Every field is null for an issue with no route; RouteHolder
 // names the session when RouteStatus is RouteLive or RouteHolderUnresponsive - the route reaches
 // that session either way - and RouteStatusReason says why only when RouteStatus is RouteUnknown.
+// To a reader who may not see that session, RouteStatus is RouteNoHolder.
 type IssueRouteReach struct {
 	RouteStatus       *string `json:"route_status"`
 	RouteHolder       *string `json:"route_holder"`
@@ -613,7 +634,7 @@ type Artifact struct {
 // ArtifactSlug is the slug Dispatch gives an artifact named name, the word its reference key and
 // every `dispatch://.../artifact/<slug>` reference to it name: the name lower-cased, each run of
 // other characters one dash, no dash at either end, and "artifact" for a name that leaves nothing.
-// An upload's slug (api's nextArtifactSlug) and a priority's id taken from its title
+// An upload's slug (api's NextArtifactSlug) and a priority's id taken from its title
 // (priorityIDFromTitle) are spelled by it.
 func ArtifactSlug(name string) string {
 	var slug strings.Builder
@@ -640,7 +661,7 @@ func ArtifactSlug(name string) string {
 // the one place the two spellings are written. Everything that asks what part a document plays is
 // built from it — api's documentRole, which writes the role on a new row, the SQL predicates that
 // hold a row to a role (documentRolePredicate), documentPlays, which asks the same of a row already
-// read, and documentRoleOf, which names the part one row plays. Read it, never write it.
+// read, and DocumentRoleOf, which names the part one row plays. Read it, never write it.
 var RoleDocumentSlugs = map[string]string{
 	ArtifactRoleVerification: "verification-md",
 	ArtifactRolePlan:         "plan-md",
@@ -1004,15 +1025,19 @@ type AskLastReply struct {
 // `ask.answered` settlement appends when a person's edit restores an ask block it retracted:
 // the ask returns to the state it had, and the event records no new answer (an `ask.answered`
 // restore carries the answer given before the retraction, credited to the editor who restored it).
+// NoQuestion marks a payload read from a stored one whose question is absent or null.
 // Under is the canonical dispatch:// address of the node of its issue's conversation tree an
 // `ask.opened` names as the place its ask was written under, and empty on every other event.
 type AskEventPayload struct {
 	Ask
+	NoQuestion bool `json:"-"`
 	ReferenceChangesPayload
 	Restored        bool     `json:"restored,omitempty"`
 	Quiet           bool     `json:"quiet,omitempty"`
 	ThreadLogins    []string `json:"thread_logins,omitzero"`
 	ScopeArtifactID string   `json:"scope_artifact_id,omitempty"`
+	ClearedBlockID  string   `json:"cleared_block_id,omitempty"`
+	OrphanedBefore  *bool    `json:"orphaned_before,omitempty"`
 	Under           string   `json:"under,omitempty"`
 }
 
@@ -1082,8 +1107,13 @@ type AskAnsweredEventPayload struct {
 // near-copy refusal would have stopped it: Past names the issues that refusal named, and is the
 // empty list when the check did not answer. A forced create the refusal would not have stopped
 // carries no Forced at all, so the three states are told apart (dispatch://INFRA-1160/spec#b-r3).
+//
+// NoTitle marks a payload read from a stored one whose title is absent or null, and
+// NoResolvedPriority one that names no resolved_priority at all: null is an issue with none.
 type IssueEventPayload struct {
 	Issue
+	NoTitle            bool `json:"-"`
+	NoResolvedPriority bool `json:"-"`
 	ReferenceChangesPayload
 	Changed                  []string                `json:"changed,omitzero"`
 	Reason                   *string                 `json:"reason,omitempty"`
@@ -1190,9 +1220,11 @@ func (p IssueEligibilityChangedEventPayload) WithEligibility(unmet []string) any
 }
 
 // AskEditEventPayload is the full edited ask plus its prior mutable content, the actor who made
-// the edit, and what the new question text moved in the reference graph.
+// the edit, and what the new question text moved in the reference graph. NoQuestion marks a payload
+// read from a stored one whose question is absent or null.
 type AskEditEventPayload struct {
 	Ask
+	NoQuestion bool `json:"-"`
 	ReferenceChangesPayload
 	Previous        AskEditPrevious `json:"previous"`
 	EditedBy        Actor           `json:"edited_by"`
@@ -1284,7 +1316,7 @@ func (a *AskAnswer) UnmarshalJSON(data []byte) error {
 // shows: the labels it selected, ", " between them, then " - " and the text it was given, with
 // either half alone where the other is empty, and nothing where both are. An ask's answer part
 // (refs.AskParts), whose text and identity hash its index stores, the summary of an ask.answered
-// event (outbox's askAnswerText) and the Inbox's reply row of an answer (api's answerReplyRows)
+// event (outbox's payloadSummary) and the Inbox's reply row of an answer (api's answerReplyRows)
 // are each this line. The TypeScript client renders its own copy (askAnswerText in
 // packages/envoy-client/src/ask-answer.ts); the shared cases of
 // testdata/cases/ask-answer-lines.json hold both to the same line.
@@ -1593,40 +1625,18 @@ func (c ReferenceChanges) Truncated() bool {
 	return len(c.TruncatedKinds) > 0
 }
 
-// The three wire keys every event that reports reference changes carries. A typed payload spells
-// them in its struct tags through ReferenceChangesPayload and a map payload through
-// NameReferenceChanges, and model_test.go pins the two spellings together.
-// ReferencesChangedTruncatedKey stays beside the kinds for a reader written before them, which
-// falls back for every kind.
-const (
-	ReferencesChangedKey               = "references_changed"
-	ReferencesChangedTruncatedKey      = "references_changed_truncated"
-	ReferencesChangedTruncatedKindsKey = "references_changed_truncated_kinds"
-)
-
 // ReferencedByCountKey is the wire key carrying how many graph_edges rows point at an ask. Ask
-// struct tag, the issue detail's ask rows and the map-shaped event payloads all spell it here,
+// struct tag, the issue detail's ask rows and the event payloads all spell it here,
 // and model/reference_changes_test.go pins the spelling against the struct.
 const ReferencedByCountKey = "referenced_by_count"
 
-// ReferenceChangesPayload is the fields a typed event payload carries, embedded so every payload
-// spells them once.
+// ReferenceChangesPayload is the fields an event payload that reports reference changes carries,
+// embedded so every payload spells them once. ReferencesChangedTruncated stays beside the kinds for a
+// reader written before them, which falls back for every kind.
 type ReferenceChangesPayload struct {
 	ReferencesChanged               []ChangedReference `json:"references_changed,omitempty"`
 	ReferencesChangedTruncated      bool               `json:"references_changed_truncated,omitempty"`
 	ReferencesChangedTruncatedKinds []string           `json:"references_changed_truncated_kinds,omitempty"`
-}
-
-// NameReferenceChanges records what a write moved on a map-shaped event payload, in the same
-// keys the typed payloads carry.
-func NameReferenceChanges(payload map[string]any, changes ReferenceChanges) {
-	if len(changes.Targets) > 0 {
-		payload[ReferencesChangedKey] = changes.Targets
-	}
-	if changes.Truncated() {
-		payload[ReferencesChangedTruncatedKey] = true
-		payload[ReferencesChangedTruncatedKindsKey] = changes.TruncatedKinds
-	}
 }
 
 // ChangedReference is a node whose inbound reference edges one write moved, addressed the way
@@ -1685,11 +1695,13 @@ func EventBodyWithin(body string, bound int) (string, bool) {
 // CommentEventPayload is the wire payload of comment.* and suggestion.* events:
 // the comment's own fields plus the anchored artifact's name. Comment is
 // embedded so the JSON stays flat, which is the shape every consumer reads.
+// NoBody marks a payload read from a stored one whose body is absent or null.
 // Under is the canonical dispatch:// address of the node of its issue's conversation tree a
 // `comment.created` names as the place its comment was written under, and empty on every
 // other event and on a reply, which its reply fields place.
 type CommentEventPayload struct {
 	Comment
+	NoBody             bool      `json:"-"`
 	ReplyBlockProjects *[]string `json:"reply_block_projects,omitempty"`
 
 	BodyTruncated            bool     `json:"body_truncated,omitempty"`
@@ -1708,6 +1720,8 @@ type CommentEventPayload struct {
 	ReferenceChangesPayload
 	ThreadLogins   []string        `json:"thread_logins,omitzero"`
 	RenamedVersion *RenamedVersion `json:"renamed_version,omitempty"`
+	ClearedBlockID string          `json:"cleared_block_id,omitempty"`
+	OrphanedBefore *bool           `json:"orphaned_before,omitempty"`
 	Under          string          `json:"under,omitempty"`
 }
 
@@ -1738,9 +1752,11 @@ type Message struct {
 // characters, ReplyBody), or the preview of the block it names (ReplyBlock), so a reply can
 // render "re: <preview>" without a second lookup. A reply's message.deleted carries neither
 // preview: no ReplyBody, and the ReplyBlock with its routing fields and no text, since a delete
-// event carries no text of another post.
+// event carries no text of another post. NoBody marks a payload read from a stored one whose body
+// is absent or null.
 type MessageEventPayload struct {
 	Message
+	NoBody        bool   `json:"-"`
 	BodyTruncated bool   `json:"body_truncated,omitempty"`
 	ReplyBody     string `json:"reply_body,omitempty"`
 	ThreadTarget  string `json:"thread_target,omitempty"`
@@ -1755,18 +1771,6 @@ type MessageEventPayload struct {
 type UserAgentStateEventPayload struct {
 	Login     string `json:"login"`
 	SessionID string `json:"session_id"`
-}
-
-// PriorityEventPayload is `priority.updated`: one write of one priority committed, through POST
-// /api/v1/priorities or PATCH or DELETE /api/v1/priorities/{id}, or the same writes under
-// /api/v2 (api/priorities.go). It names the priority and which of the three writes it was, and
-// carries nothing else: a reader refetches its priorities reads on every write, and on a delete
-// also the work under that priority, the work under none and every issue read or listing whose rows
-// advance it (packages/dispatch/web/src/api/event-refresh.ts). It names no owner, since a priority
-// belongs to no project, so the outbox publishes it nowhere and it never notifies (events.Quiet).
-type PriorityEventPayload struct {
-	ID     string `json:"id"`
-	Change string `json:"change"`
 }
 
 //carry:part priorities_model.go
@@ -1843,10 +1847,11 @@ var RecordEventTypes = []string{StepRecordedEventType, PlanRecordedEventType}
 
 // RecordEventFields is the fields this build adds to events that existed before it, each
 // `<event type>:<field>`, which a server.started announcement carries as emits_fields and stores
-// in its row: `handoff.recorded`'s `waits_for` (HandoffRecordedEventPayload). A build that adds
-// none says so with an empty list rather than none, so a reader tells it from a build of an
+// in its row: `handoff.recorded`'s `waits_for` (HandoffRecordedEventPayload) and
+// `result.recorded`'s `request_id`, `attempt_id` and `ran` (CheckResultEventPayload). A build that
+// adds none says so with an empty list rather than none, so a reader tells it from a build of an
 // earlier release.
-var RecordEventFields = []string{"handoff.recorded:waits_for"}
+var RecordEventFields = []string{"handoff.recorded:waits_for", "result.recorded:request_id", "result.recorded:attempt_id", "result.recorded:ran"}
 
 // StepRecordedEventPayload is `step.recorded`: one write of one run of one step of an issue's
 // workflow. It carries the record as the read of the issue's steps answers it (StepRecord), but for
@@ -1901,7 +1906,7 @@ type ReferenceLink struct {
 // reads `?to=` and `?from=` of its Ref.
 //
 // Kind is one of the node kinds a read of the graph answers - the kinds the read registry holds a
-// loader for (refs.ResolvableKinds) - and the OpenAPI document closes it over them: a kind a later
+// loader for (refs.ResolvesNodeKind) - and the OpenAPI document closes it over them: a kind a later
 // build resolves is a member that build adds, and api's TestTheGraphNodeKindEnumIsTheRegistrysKinds
 // holds the tag to the registry. A kind the registry holds a predicate for and no loader, a
 // supertag or an attribute of the block schema, is the kind of no node an answer carries, so the
@@ -1912,7 +1917,7 @@ type ReferenceLink struct {
 // ChangedBy and ChangedAt, who last changed its own text or fields and when (its maker while
 // nothing has changed it since); Parent, the node it belongs to; ParentVersion, the version of
 // the parent it belongs to; and State and Visibility, the node state and the visibility the node
-// and tuple store holds for it (graphstore.NodeStates; graphstore.VisibilityProject or
+// and tuple store holds for it (graphstore.StateLive and its siblings; graphstore.VisibilityProject or
 // VisibilityAuthor), which are live and project for a node the store holds no row of. A node
 // reserved for its author reaches that author alone, so only its author reads Visibility author.
 // Every answer of this build carries both, but a server of the release before answers the same

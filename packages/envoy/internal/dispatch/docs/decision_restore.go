@@ -341,7 +341,7 @@ func (s *Service) restoreIssueDecisions(ctx context.Context, tx pgx.Tx, issue st
 		return result, err
 	}
 	if r.convert && r.decisions != nil && r.sectionsLeft == 0 && !r.decisionsHoldAsks {
-		retirement, err := retireDocument(ctx, tx, r.decisions.id, DecisionStepActor,
+		retirement, err := retireDocument(ctx, tx, r.service.events, r.decisions.id, DecisionStepActor,
 			"The decisions step converted every section of the issue's decisions document into the spec's decisions and readings, and moved every ask block it held into the spec.", prior)
 		if err != nil {
 			return result, err
@@ -556,10 +556,8 @@ func (r *issueRestore) writeVersion(ctx context.Context, document issueDocument,
 		return graphstore.NoEvent, nil
 	}
 	*number = written.Version.Number
-	event, err := r.service.events.Append(ctx, r.tx, model.Event{
-		IssueKey: new(r.issue), Type: "artifact.version", Actor: DecisionStepActor,
-		Payload: ArtifactVersionEventPayload(document.id, document.name, written.Version, nil, written.Changes),
-	})
+	event, err := r.service.events.Append(ctx, r.tx, model.ArtifactVersion.New(model.Event{IssueKey: new(r.issue)}, DecisionStepActor,
+		ArtifactVersionEventPayload(document.id, document.name, written.Version, nil, written.Changes)))
 	if err != nil {
 		return graphstore.NoEvent, fmt.Errorf("append the version event of %s: %w", document.address, err)
 	}

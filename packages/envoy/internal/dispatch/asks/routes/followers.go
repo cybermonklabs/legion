@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
@@ -72,6 +73,19 @@ func (h *Routes) Follower(w http.ResponseWriter, r *http.Request, follows bool) 
 	return session, who, ok
 }
 
+// FollowerV2 is Follower for a request on /api/v2, whose body names supplied as who asks.
+func (h *Routes) FollowerV2(w http.ResponseWriter, r *http.Request, follows bool, supplied *model.Actor) (session string, who model.Actor, ok bool) {
+	caller, ok := h.caller(w, r)
+	if !ok {
+		return "", model.Actor{}, false
+	}
+	if session, ok = h.pathSession(w, r, follows); !ok {
+		return "", model.Actor{}, false
+	}
+	who, ok = h.followerWriter(w, r, caller, session, supplied)
+	return session, who, ok
+}
+
 // FollowV2 makes a session follow an ask, on /api/v2.
 func (h *Routes) FollowV2(w http.ResponseWriter, r *http.Request, supplied *model.Actor) {
 	var following *model.AskFollower
@@ -103,19 +117,11 @@ func (h *Routes) UnfollowV2(w http.ResponseWriter, r *http.Request, supplied *mo
 }
 
 func (h *Routes) changeFollowerV2(w http.ResponseWriter, r *http.Request, follows bool, supplied *model.Actor, read func(session string) asking.ReadBack) bool {
-	caller, ok := h.caller(w, r)
-	if !ok {
-		return false
-	}
 	id, ok := h.heldAsk(w, r)
 	if !ok {
 		return false
 	}
-	session, ok := h.pathSession(w, r, follows)
-	if !ok {
-		return false
-	}
-	who, ok := h.followerWriter(w, r, caller, session, supplied)
+	session, who, ok := h.FollowerV2(w, r, follows, supplied)
 	return ok && h.writeFollower(w, r, who, asking.Follow{AskID: id, Session: session, Follows: follows}, read(session))
 }
 
@@ -138,6 +144,11 @@ func FollowerSessionOf(sent string, follows bool) (string, error) {
 	}
 	if follows && !native.ValidSubjectToken(session) {
 		return "", apicode.Refuse(apicode.FollowerInput, "follower session id must be one literal notification address token")
+	}
+	if follows && !graphstore.AddressFits(session) {
+		return "", apicode.Refuse(apicode.FollowerInput,
+			"follower session id is %d bytes, past the %d bytes the id of a follower may hold",
+			len(session), graphstore.MaxAddressBytes)
 	}
 	return session, nil
 }
@@ -168,7 +179,10 @@ func (h *Routes) followerWriter(w http.ResponseWriter, r *http.Request, caller C
 		return model.Actor{}, false
 	}
 	if !asPerson {
-		h.Kit.ChargeWriter(r, charged, supplied)
+		if err := h.Kit.ChargeWriter(r, charged, supplied); err != nil {
+			h.Kit.Refuse(w, r, err)
+			return model.Actor{}, false
+		}
 		return itself, true
 	}
 	person, ok := h.person(w, r)
