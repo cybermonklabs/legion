@@ -212,7 +212,7 @@ const noAcmeValue = "the broker released no " + githubAcmeSlot + " value for " +
 var databaseDown = errors.New("failed to connect to `user=broker database=broker`: 10.20.0.7:5432 (db.internal): dial error: timeout")
 
 // fakeGrants is the proxy's GrantSource: the reads of requests.Machine, answered from maps a
-// row writes, and a count of how often the values were read.
+// row writes, and a count of how often the values were read and the grants checked.
 type fakeGrants struct {
 	mu          sync.Mutex
 	connections map[string]requests.AirlockConnection
@@ -220,6 +220,7 @@ type fakeGrants struct {
 	values      map[string]map[string]requests.AirlockSecret
 	valuesErr   error
 	valueCalls  map[string]int
+	checkCalls  map[string]int
 	connCalls   int
 	// version is the policy version the broker holds now, which every read answers as the one
 	// it ran under. A row moves it to play a policy change the broker took by its periodic
@@ -248,6 +249,7 @@ func newFakeGrants() *fakeGrants {
 		refusals:    map[string]error{},
 		values:      map[string]map[string]requests.AirlockSecret{testGrantID: storedValues(workerName, workerValue)},
 		valueCalls:  map[string]int{},
+		checkCalls:  map[string]int{},
 		version:     "policy-v1",
 		access:      map[string]string{},
 		rules:       testRules(),
@@ -300,6 +302,19 @@ func (f *fakeGrants) AirlockValues(_ context.Context, grantID string) (map[strin
 	return held, f.version, nil
 }
 
+// AirlockCheck is the release checks of AirlockValues with no value read: the refusal refuseValues
+// set, since those checks are what refuse, and else the policy version the fake holds now. Each is
+// counted by grant (checkReads).
+func (f *fakeGrants) AirlockCheck(_ context.Context, grantID string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.checkCalls[grantID]++
+	if f.valuesErr != nil {
+		return "", f.valuesErr
+	}
+	return f.version, nil
+}
+
 func (f *fakeGrants) PolicyVersion() string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -335,6 +350,13 @@ func (f *fakeGrants) valueReads(grantID string) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.valueCalls[grantID]
+}
+
+// checkReads is how often grantID was checked with no value read (AirlockCheck).
+func (f *fakeGrants) checkReads(grantID string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.checkCalls[grantID]
 }
 
 // refuseConnection is what the broker answers for a placeholder from here on: the refusal a
