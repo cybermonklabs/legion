@@ -33,7 +33,21 @@ func resolveIssueRefOn(ctx context.Context, q Queryer, ref string) (string, erro
 	if err != nil {
 		return "", err
 	}
-	return oneIssueRefKey(ref, keys)
+	return importedIssueKey(ctx, ref, keys)
+}
+
+const hiddenLinkHolder = "an issue of another project"
+
+func importedIssueKey(ctx context.Context, ref string, holders []string) (string, error) {
+	if len(holders) < 2 {
+		return oneIssueRefKey(ref, holders)
+	}
+	seen := IssueKeySeen(ctx)
+	named := slices.DeleteFunc(slices.Clone(holders), func(key string) bool { return !seen(key) })
+	if len(named) < len(holders) {
+		named = append(named, hiddenLinkHolder)
+	}
+	return "", ambiguousIssueRef(ref, named)
 }
 
 // oneIssueRefKey applies the same missing and ambiguous reference rules to reads and imports.
@@ -44,13 +58,17 @@ func oneIssueRefKey(ref string, keys []string) (string, error) {
 	case 1:
 		return keys[0], nil
 	default:
-		return "", Errorf(
-			apicode.AmbiguousIssueRef,
-			"external issue reference %q is linked to multiple Dispatch issues: %s",
-			strings.TrimSpace(ref),
-			strings.Join(keys, ", "),
-		)
+		return "", ambiguousIssueRef(ref, keys)
 	}
+}
+
+func ambiguousIssueRef(ref string, named []string) error {
+	return Errorf(
+		apicode.AmbiguousIssueRef,
+		"external issue reference %q is linked to multiple Dispatch issues: %s",
+		strings.TrimSpace(ref),
+		strings.Join(named, ", "),
+	)
 }
 
 func (s *Server) IssueRefKeys(ctx context.Context, ref string) ([]string, error) {
