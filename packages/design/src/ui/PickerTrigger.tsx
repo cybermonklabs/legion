@@ -1,12 +1,13 @@
 import type { ComponentPropsWithRef } from "react";
-import { COMPACT_SECONDARY } from "./button-look";
+import { buttonLook, COMPACT_SECONDARY } from "./button-look";
+import { APP_HEIGHT_FLOOR_OFF, CONTROL_TARGET } from "./control-size";
 import { Icon } from "./Icon";
 import { PICKER_TRIGGER } from "./list-row";
 import { usePaletteMark } from "./PaletteScope";
 import { pressOnce } from "./press-once";
 import { useTooltipsOn } from "./TooltipsOff";
 
-export type PickerTriggerLook = "field" | "compact";
+export type PickerTriggerLook = "field" | "compact" | "plain" | "bare";
 
 export type PickerTriggerProps = Omit<
   ComponentPropsWithRef<"button">,
@@ -20,6 +21,11 @@ export type PickerTriggerProps = Omit<
 
 const WRAPS = "h-auto! min-h-9 py-1 md:min-h-7";
 
+const OWN_WORDS: Readonly<Partial<Record<PickerTriggerLook, string>>> = {
+  plain: `${buttonLook("plain", false)} ${APP_HEIGHT_FLOOR_OFF} min-w-9! justify-center md:min-w-7!`,
+  bare: `${CONTROL_TARGET} ${APP_HEIGHT_FLOOR_OFF} inline-flex min-w-0 max-w-full cursor-pointer items-center self-stretch rounded-[inherit] any-pointer-coarse:min-w-11 aria-disabled:cursor-default aria-disabled:opacity-60`,
+};
+
 export function PickerTrigger({
   "aria-disabled": held,
   children,
@@ -32,10 +38,12 @@ export function PickerTrigger({
   ...props
 }: PickerTriggerProps) {
   const whole = !useTooltipsOn();
+  const own = OWN_WORDS[look];
   const face =
-    look === "compact"
+    own ??
+    (look === "compact"
       ? `${COMPACT_SECONDARY} gap-1`
-      : `${PICKER_TRIGGER} text-left ${sizing === "fill" ? "w-full" : "max-w-full"} ${whole ? WRAPS : ""}`;
+      : `${PICKER_TRIGGER} text-left ${sizing === "fill" ? "w-full" : "max-w-full"} ${whole ? WRAPS : ""}`);
   return (
     <button
       {...props}
@@ -48,13 +56,17 @@ export function PickerTrigger({
       type="button"
     >
       <span
-        className={`min-w-0 grow ${whole ? "wrap-anywhere" : "truncate"}`}
+        className={
+          own === undefined
+            ? `min-w-0 grow ${whole ? "wrap-anywhere" : "truncate"}`
+            : "flex min-w-0 items-center"
+        }
         id={wordsId}
-        title={whole ? undefined : wordsTitle}
+        title={whole || own !== undefined ? undefined : wordsTitle}
       >
         {children}
       </span>
-      <Icon name="chevron-down" />
+      {own === undefined ? <Icon name="chevron-down" /> : null}
     </button>
   );
 }

@@ -24,7 +24,24 @@ test("a trigger cuts a long value and keeps the whole of it in a tooltip, and wh
   expect(whole.classList.contains("truncate")).toBe(false);
 });
 
-test.each(["field", "compact"] as const)(
+test.each(["plain", "bare"] as const)(
+  "a %s trigger shows what it is given, with no arrow, cut or tooltip of its own",
+  (look) => {
+    render(
+      <PickerTrigger look={look} wordsId="shown" wordsTitle="P1, from the epic">
+        <b>P1</b>
+      </PickerTrigger>
+    );
+    const trigger = screen.getByRole("button", { name: "P1" });
+    expect(trigger.querySelector("svg")).toBeNull();
+    const words = document.getElementById("shown");
+    expect(words?.innerHTML).toBe("<b>P1</b>");
+    expect(words?.hasAttribute("title")).toBe(false);
+    expect(words?.classList.contains("truncate")).toBe(false);
+  }
+);
+
+test.each(["field", "compact", "plain", "bare"] as const)(
   "a %s trigger that is disabled says so, takes no press and no focus",
   (look) => {
     let presses = 0;

@@ -7,7 +7,6 @@ import { apiErrorMessage, issuePatchRequest } from "../../api/client";
 import { prioritiesQuery } from "../../api/queries";
 import type { Issue, PriorityRow } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
-import { dsGhostControl, dsHeight } from "../../components/design-controls";
 import { MultiSelect } from "../../components/MultiSelect";
 import { type PageWords, usePageWords, withoutEllipsis } from "../../components/tooltips";
 import { pageFailedText } from "../../theme/classes";
@@ -46,8 +45,8 @@ export function savingPriorityTriggerName(
   return `${withoutEllipsis(words.ANSWER_LINES.saving_priorities)} ${words.CONTROL_LABELS.control_name_of} ${issueKey}`;
 }
 
-const PRIORITY_TRIGGER_AFTER_CHIP =
-  "max-md:not-any-pointer-coarse:[[data-layout-group=advances]:has(>a:last-child)+&]:-ml-3 max-md:not-any-pointer-coarse:[[data-layout-group=advances]:has(>a:last-child)+&]:justify-start max-md:not-any-pointer-coarse:[[data-layout-group=advances]:has(>a:last-child)+&]:pl-2";
+const AFTER_CHIP =
+  "max-md:not-any-pointer-coarse:[[data-layout-group=advances]:has(>a:last-child)+&]:-ml-3";
 
 interface Draft {
   readonly ids: string[];
@@ -153,39 +152,38 @@ export function IssuePriorityLine({
       : savingPriorityTriggerName(issue.key, savingWords);
 
   const picker = (
-    <MultiSelect
-      ariaDisabled={saving}
-      chevron={false}
-      disabled={disabled}
-      emptyMessage={
-        priorities.isPending
-          ? (page?.ANSWER_LINES.loading_priorities ?? "Loading priorities…")
-          : "No priority to choose."
-      }
-      error={inputError}
-      label="Priorities"
-      onChange={changeDraft}
-      onOpenChange={setOpen}
-      open={open}
-      optionLabel={labelOf}
-      options={options}
-      searchLabel={page?.CONTROL_LABELS.priority_to_advance ?? "Priority to advance"}
-      selected={draft?.ids ?? own}
-      triggerAriaLabel={triggerName}
-      triggerClassName={
-        page === null
-          ? `${dsGhostControl} w-7 justify-center px-0 max-md:relative pointer-coarse:w-9 ${PRIORITY_TRIGGER_AFTER_CHIP}`
-          : `ds-control inline-flex ${dsHeight} shrink-0 items-center rounded-md px-2 text-sm whitespace-nowrap outline-none ${addWords === null ? "" : "-ml-2 "}${pageMutedText} not-refused:hover:bg-page-mark not-refused:hover:text-page-ink refused:cursor-not-allowed`
-      }
+    <span
+      className={`inline-flex shrink-0 ${page === null ? AFTER_CHIP : addWords === null ? "" : "-ml-2"}`}
     >
-      {page === null ? (
-        <span>+</span>
-      ) : (
-        <span {...page.pageChrome}>
-          {savingWords === null ? (addWords ?? "+") : savingWords.ANSWER_LINES.saving_priorities}
-        </span>
-      )}
-    </MultiSelect>
+      <MultiSelect
+        ariaDisabled={saving}
+        disabled={disabled}
+        emptyMessage={
+          priorities.isPending
+            ? (page?.ANSWER_LINES.loading_priorities ?? "Loading priorities…")
+            : "No priority to choose."
+        }
+        error={inputError}
+        label="Priorities"
+        onChange={changeDraft}
+        onOpenChange={setOpen}
+        open={open}
+        optionLabel={labelOf}
+        options={options}
+        searchLabel={page?.CONTROL_LABELS.priority_to_advance ?? "Priority to advance"}
+        selected={draft?.ids ?? own}
+        triggerAriaLabel={triggerName}
+        triggerLook="plain"
+      >
+        {page === null ? (
+          <span>+</span>
+        ) : (
+          <span className={pageMutedText} {...page.pageChrome}>
+            {savingWords === null ? (addWords ?? "+") : savingWords.ANSWER_LINES.saving_priorities}
+          </span>
+        )}
+      </MultiSelect>
+    </span>
   );
   const refusals = (
     <>

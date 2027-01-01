@@ -17,11 +17,6 @@ export const dsGhostControlStart = `${dsGhostControl} -ml-2`;
 
 export const dsControlBox = `ds-control inline-flex ${dsHeight} items-center rounded-md px-3 text-sm`;
 
-export const dsGhostTrigger = `${dsGhostControl} min-w-0`;
-export const dsPageGhostTrigger = `${dsPageGhostControl} min-w-0`;
-
-export const dsGhostTriggerFace = "flex items-center";
-
 function StrokeIcon({ children, className }: { children: ReactNode; className?: string }) {
   return (
     <svg

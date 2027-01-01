@@ -327,9 +327,9 @@ html[data-issue-page-drawn] {
     inset: -15px 0 -15px -29px;
   }
 
-  [data-ask-head-controls] > [data-ask-head-priority]:not(:first-child) .ds-control::before {
+  [data-ask-head-priority]:not(:first-child) button[aria-haspopup]::before {
     left: 0;
-    transform: translateY(-50%);
+    translate: 0 -50%;
   }
 }
 
@@ -371,7 +371,10 @@ html[data-issue-page-drawn] {
     transform: translate(-50%, -50%);
   }
 
-  .ds-press-below :is(.ds-control, [data-head-assign] button):not([role="menu"] *)::before {
+  .ds-press-below
+    :is(.ds-control, [data-head-assign] button, [data-ask-head-priority] button[aria-haspopup]):not(
+      [role="menu"] *
+    )::before {
     top: calc(50% + 4px);
     z-index: var(--layer-rail-overlap);
   }

@@ -7,12 +7,9 @@ import type { IssuePriority } from "../../api/types";
 import {
   badgeReachHandlers,
   badgeSelectBadge,
-  badgeSelectHeaderTrigger,
   badgeSelectHeaderWrapper,
   badgeSelectPageBadge,
-  badgeSelectPageTrigger,
   badgeSelectPageWrapper,
-  badgeSelectTrigger,
   badgeSelectWrapper,
 } from "../../features/issue/badge-select";
 import { inheritedPriorityWords, type PriorityView } from "../../features/issue/issue-priority";
@@ -27,12 +24,7 @@ import {
   pageQuietText,
   textMutedOnSurface,
 } from "../../theme/shell-classes";
-import {
-  ChevronDownIcon,
-  dsGhostTrigger,
-  dsGhostTriggerFace,
-  dsPageGhostTrigger,
-} from "../design-controls";
+import { ChevronDownIcon } from "../design-controls";
 import { type ListMarks, type MenuControl, MultiSelect, useMenuOpen } from "../MultiSelect";
 import { QueryError } from "../QueryError";
 import { RefusalHost } from "../refusal-host";
@@ -150,7 +142,7 @@ export function PriorityEditor({
     <>
       <span
         aria-busy={waitsForAnswer || undefined}
-        className={`${variant === "design" ? "inline-flex min-w-0 shrink-0 items-center" : variant === "header" ? badgeSelectHeaderWrapper : page === null ? badgeSelectWrapper : badgeSelectPageWrapper} ${disabled || waitsForAnswer ? "opacity-50" : ""}`}
+        className={`${variant === "design" ? "inline-flex min-w-0 shrink-0 items-center" : variant === "header" ? badgeSelectHeaderWrapper : page === null ? badgeSelectWrapper : badgeSelectPageWrapper} ${waitsForAnswer && !disabled ? "opacity-50" : ""}`}
         data-list-part="priority"
         data-list-form={variant === "badge" ? "control" : variant}
         data-priority-control={variant === "design" ? (priority ?? "none") : undefined}
@@ -158,7 +150,6 @@ export function PriorityEditor({
       >
         <MultiSelect
           ariaDisabled={disabled}
-          chevron={false}
           emptyMessage="No priority matches that."
           menuKeys
           label={`Priority of ${issueKey}`}
@@ -175,19 +166,8 @@ export function PriorityEditor({
           options={PRIORITY_OPTIONS}
           restoreFocusTo={menu.restoreFocusTo}
           searchLabel="Search priorities"
-          triggerClassName={
-            variant === "design"
-              ? page === null
-                ? dsGhostTrigger
-                : dsPageGhostTrigger
-              : variant === "header"
-                ? badgeSelectHeaderTrigger
-                : page === null
-                  ? badgeSelectTrigger
-                  : badgeSelectPageTrigger
-          }
           triggerDescribedBy={levelWords === null ? undefined : sourceId}
-          triggerTextClassName={variant === "design" ? dsGhostTriggerFace : undefined}
+          triggerLook={variant === "design" ? "plain" : "bare"}
           value={value}
         >
           {variant === "design" ? (
