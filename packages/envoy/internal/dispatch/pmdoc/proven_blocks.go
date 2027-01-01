@@ -164,7 +164,7 @@ func changedPartsOf(before, after *Node) (*Node, bool) {
 	if after.Type != "table" {
 		return containerOfChangedChildren(before, after)
 	}
-	kept, stays, ok := unchangedRows(before, after)
+	kept, stays, ok := unchangedRows(before, after, nil)
 	if !ok {
 		return nil, false
 	}
