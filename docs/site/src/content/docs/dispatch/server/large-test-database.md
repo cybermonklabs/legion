@@ -62,26 +62,20 @@ For write measurements of a document, create one through the API and overwrite i
 The profile's block and version counts come from a production census; its issue and thread distributions are synthetic, not measured production percentiles.
 
 With `--no-migrate`, use a schema that already includes project access.
-From the repository root, run the reduced profile test against a private test Postgres:
 
-```sh
-DISPATCH_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?Set a test PostgreSQL URL}" \
-go test -tags testhooks -count=1 -run '^TestExpertPressSeedProfile$' ./packages/envoy/cmd/dispatch-seed
-```
-
-Run the statement-count regression test on a small fixture.
+From the repository root, run the statement-count regression test on a small fixture.
 Keep several comments, ask replies and ask followers in that fixture, so that a query for each row changes the count:
 
 ```sh
 DISPATCH_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?Set a test PostgreSQL URL}" \
-go test $(packages/envoy/scripts/nats-server-stamp.sh) -tags testhooks -count=1 -run '^TestExpertPressStatementCounts$' ./packages/envoy/internal/dispatch/api
+go test $(packages/envoy/scripts/nats-server-stamp.sh) -tags testhooks -count=1 -run '^TestExpertPressStatementCounts$' ./packages/envoy/internal/dispatch/api/tests/search
 ```
 
-Check the response bodies of the same requests, except the four Inbox reads and the `send-at-commit` form of the Send, against the bytes the server answered at the head the baseline names for each:
+From the repository root, check the response bodies of the same requests, except the four Inbox reads and the `send-at-commit` form of the Send, against the bytes the server answered at the head the baseline names for each:
 
 ```sh
 DISPATCH_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?Set a test PostgreSQL URL}" \
-go test $(packages/envoy/scripts/nats-server-stamp.sh) -tags testhooks -count=1 -run '^TestExpertPressAnswerBytesMatchBaseline$' ./packages/envoy/internal/dispatch/api
+go test $(packages/envoy/scripts/nats-server-stamp.sh) -tags testhooks -count=1 -run '^TestExpertPressAnswerBytesMatchBaseline$' ./packages/envoy/internal/dispatch/api/tests/search
 ```
 
 For the negative control, add `-args -expert-press-drop-claimant`.
