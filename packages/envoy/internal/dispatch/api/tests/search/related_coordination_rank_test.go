@@ -232,6 +232,6 @@ func TestTheKeywordMatchProbesTheWordIndexOnEveryRun(t *testing.T) {
 	for run, plan := range matches(t, 7) {
 		apitest.RequireSearchItemsReadByWordProbes(t, fmt.Sprintf("run %d of the match on a connection as the server's pool keeps it", run+1), plan)
 	}
-	generic := matches(t, 1, "set plan_cache_mode = force_generic_plan")[0]
+	generic := matches(t, 1, "set plan_cache_mode = force_generic_plan", "set enable_bitmapscan = off")[0]
 	apitest.RequireSearchItemsReadByWordProbes(t, "the match on a connection whose cached plans are generic", generic)
 }
