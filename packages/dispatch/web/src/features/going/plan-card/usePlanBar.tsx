@@ -976,6 +976,10 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   draftNow.current = draft;
   const [waitShown, setWaitShown] = useState(false);
   const [queued, setQueued] = useState<Queued | undefined>(undefined);
+  const queuedNow = useRef(queued);
+  queuedNow.current = queued;
+  const carryQueue = (from: Ticket, to: Ticket) =>
+    setQueued((now) => (now?.ticket === from ? { ...now, ticket: to } : now));
   const firstShown = useRef<string | undefined>(undefined);
   const [shown, setShown] = useState<Shown | undefined>(undefined);
   const [level, setLevel] = useState<RunLevel>("standard");
@@ -1347,18 +1351,21 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         const vanished = runGone(error);
         if ((runNotLatest(error) || vanished) && ticket.sent?.id !== undefined) {
           if (vanished) markGone(ticket.sent.id);
-          start({
-            back: ticket.back,
-            choices: vanished ? undefined : choices,
-            continues: undefined,
-            earlier,
-            line,
-            lostPlan,
-            place,
-            said: ticket.said,
-            typed,
-            words,
-          });
+          carryQueue(
+            ticket,
+            start({
+              back: ticket.back,
+              choices: vanished ? undefined : choices,
+              continues: undefined,
+              earlier,
+              line,
+              lostPlan,
+              place,
+              said: ticket.said,
+              typed,
+              words,
+            })
+          );
           return;
         }
         const failed = errorWords(error, "Dispatch could not start the change.");
@@ -1379,8 +1386,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
 
   const next = (
     request: Omit<Start, "earlier" | "typed">,
-    onRefused: () => void = () => undefined,
-    started?: (ticket: Ticket) => void
+    onRefused: () => void = () => undefined
   ) => {
     if (shown === undefined || shown.ticket.moved) return;
     const ending = shown.id;
@@ -1415,14 +1421,11 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         lostPlan: was === "review",
         typed: ticket.typed,
       });
-      started?.(made);
+      carryQueue(ticket, made);
     });
   };
 
-  const followUp = (
-    words: string,
-    waited?: { readonly place: RunPlace; readonly started?: (ticket: Ticket) => void }
-  ) => {
+  const followUp = (words: string, waited?: { readonly place: RunPlace }) => {
     const atWork = waited !== undefined;
     if (shown === undefined || shown.ticket.moved) return;
     if (phase === "landing" || local.busy !== undefined) {
@@ -1433,26 +1436,29 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       if (shown.error === undefined && !shown.stopped) return;
       setDraft("");
       shown.ticket.moved = true;
-      start({
-        after: shown.stopped ? shown.ticket.ending : undefined,
-        back: words,
-        carries: shown.stopped,
-        choices: shown.choices,
-        place: shown.place,
-        continues: shown.ticket.continues,
-        earlier: shown.earlier,
-        from: shown.ticket,
-        // Words in place of words that went as Do go on as Do; the run settles the line of others.
-        line: shown.ticket.line === "do" ? "do" : undefined,
-        typed: shown.ticket.typed,
-        words,
-      });
+      carryQueue(
+        shown.ticket,
+        start({
+          after: shown.stopped ? shown.ticket.ending : undefined,
+          back: words,
+          carries: shown.stopped,
+          choices: shown.choices,
+          place: shown.place,
+          continues: shown.ticket.continues,
+          earlier: shown.earlier,
+          from: shown.ticket,
+          // Words in place of words that went as Do go on as Do; the run settles the line of others.
+          line: shown.ticket.line === "do" ? "do" : undefined,
+          typed: shown.ticket.typed,
+          words,
+        })
+      );
       return;
     }
+    const { ticket } = shown;
     if (!atWork) setDraft("");
     const place = waited?.place ?? (input.followsPage === true ? input.place : shown.place);
     if (phase === "working" && !gone && !stopOwed(shown.id) && !runIsGone(shown.id)) {
-      const { ticket } = shown;
       setQueued((now) => ({
         lines: withLine(now?.ticket === ticket ? now.lines : [], { place, words }),
         ticket,
@@ -1473,8 +1479,12 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         line: plans ? "do" : undefined,
         words,
       },
-      () => setDraft((current) => (current.trim() === "" ? words : `${words}\n${current}`)),
-      waited?.started
+      () => {
+        const held = queuedNow.current;
+        const all = held?.ticket === ticket ? `${words}\n${queuedWords(held)}` : words;
+        if (held?.ticket === ticket) setQueued(undefined);
+        setDraft((current) => (current.trim() === "" ? all : `${all}\n${current}`));
+      }
     );
   };
 
@@ -1482,15 +1492,12 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   const sendQueued = useRef(followUp);
   sendQueued.current = followUp;
   useEffect(() => {
-    if (queuedHere === undefined || phase === "working" || phase === "landing") return;
-    if (local.busy !== undefined) return;
+    if (queuedHere === undefined || queuedHere.ticket.moved) return;
+    if (phase === "working" || phase === "landing" || local.busy !== undefined) return;
     const [first, ...rest] = queuedHere.lines;
-    setQueued(undefined);
     if (first === undefined) return;
-    sendQueued.current(first.words, {
-      place: first.place,
-      started: rest.length === 0 ? undefined : (ticket) => setQueued({ lines: rest, ticket }),
-    });
+    setQueued(rest.length === 0 ? undefined : { lines: rest, ticket: queuedHere.ticket });
+    sendQueued.current(first.words, { place: first.place });
   }, [queuedHere, phase, local.busy]);
   const cancelQueued = () => {
     if (queuedHere === undefined) return;
@@ -1765,21 +1772,24 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
             label: ACTION_LABELS.retry,
             run: () =>
               once(ticket, () =>
-                start({
-                  back: ticket.back,
-                  choices: shown.choices,
-                  place: shown.place,
-                  continues: ticket.continues,
-                  earlier: shown.earlier,
-                  from: ticket,
-                  key: shown.retryKey,
-                  level: ticket.level,
-                  line: ticket.line,
-                  lostPlan: shown.lostPlan,
-                  said: ticket.said,
-                  typed: ticket.typed,
-                  words: ticket.words,
-                })
+                carryQueue(
+                  ticket,
+                  start({
+                    back: ticket.back,
+                    choices: shown.choices,
+                    place: shown.place,
+                    continues: ticket.continues,
+                    earlier: shown.earlier,
+                    from: ticket,
+                    key: shown.retryKey,
+                    level: ticket.level,
+                    line: ticket.line,
+                    lostPlan: shown.lostPlan,
+                    said: ticket.said,
+                    typed: ticket.typed,
+                    words: ticket.words,
+                  })
+                )
               ),
           },
           text: startFailed,
