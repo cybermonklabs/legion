@@ -493,7 +493,13 @@ func (s *SessionConsumers) prepare(ctx context.Context, sessionID string, subjec
 	return start, nil, err
 }
 
-func (s *SessionConsumers) UpdateFilter(ctx context.Context, sessionID string, subjects []string) error {
+func (s *SessionConsumers) UpdateFilter(ctx context.Context, sessionID string, subjects []string) ([]SessionConsumerStep, error) {
+	ctx, taken := withConsumerSteps(ctx)
+	err := s.updateFilter(ctx, sessionID, subjects)
+	return taken.steps, err
+}
+
+func (s *SessionConsumers) updateFilter(ctx context.Context, sessionID string, subjects []string) error {
 	if s.fresh != nil {
 		return s.freshUpdateFilter(ctx, sessionID, subjects)
 	}
@@ -505,6 +511,7 @@ func (s *SessionConsumers) UpdateFilter(ctx context.Context, sessionID string, s
 	if err != nil {
 		return err
 	}
+	stepFound(ctx, info)
 	_, err = s.update(ctx, sessionID, name, info, filters)
 	return err
 }
@@ -1628,16 +1635,10 @@ func (s *SessionConsumers) droppedFilterSubjects(config jetstream.ConsumerConfig
 	if s.narrowed == nil {
 		return nil
 	}
-	keptFilters := make([][]string, len(filters))
-	for i, filter := range filters {
-		keptFilters[i] = strings.Split(filter, ".")
-	}
-	kept := func(subject string) bool {
-		return subjectCoveredByFilters(strings.Split(subject, "."), keptFilters)
-	}
+	kept := filterCoverage(filters)
 	var dropped []string
-	for _, subject := range append(slices.Clone(config.FilterSubjects), config.FilterSubject) {
-		if subject == "" || kept(subject) {
+	for _, subject := range filterSubjectsOf(config) {
+		if kept(subject) {
 			continue
 		}
 		namedOnly := contracts.GithubNamedOnlyFromWildcard(subject)
@@ -1655,6 +1656,21 @@ func (s *SessionConsumers) droppedFilterSubjects(config jetstream.ConsumerConfig
 	}
 	slices.Sort(dropped)
 	return slices.Compact(dropped)
+}
+
+func filterSubjectsOf(config jetstream.ConsumerConfig) []string {
+	if config.FilterSubject == "" {
+		return slices.Clone(config.FilterSubjects)
+	}
+	return append(slices.Clone(config.FilterSubjects), config.FilterSubject)
+}
+
+func filterCoverage(filters []string) func(subject string) bool {
+	tokens := make([][]string, len(filters))
+	for i, filter := range filters {
+		tokens[i] = strings.Split(filter, ".")
+	}
+	return func(subject string) bool { return subjectCoveredByFilters(strings.Split(subject, "."), tokens) }
 }
 
 // A terminal > covers one or more tokens. Separate filters can cover the shortest

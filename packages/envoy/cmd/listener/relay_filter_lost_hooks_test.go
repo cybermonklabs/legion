@@ -1,0 +1,252 @@
+//go:build testhooks
+
+package main
+
+import (
+	"context"
+	"fmt"
+	"net/http/httptest"
+	"slices"
+	"testing"
+
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+const (
+	filterLostSession = "ses_filter_lost"
+	filterLostOther   = "notifications.team.filter-lost-other"
+)
+
+type filterLostRig struct {
+	*outcomeRig
+	standIn *sessionStandIn
+}
+
+func newFilterLostRig(t *testing.T, mode consumernames.Mode, topics ...string) *filterLostRig {
+	t.Helper()
+	url := testnats.URL(t)
+	if mode == consumernames.ModeFresh {
+		admin := testnats.Connect(t, url)
+		if _, err := consumernames.CreateSessionBucket(testwait.Context(t), admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+			t.Fatalf("create the selection bucket: %v", err)
+		}
+	}
+	named := []bus.ConnectOption{bus.WithConsumerNames(mode)}
+	consumers := newSessionConsumerRigWithConnections(t, relayRigClient(t, url, named...), url, url, named, nil)
+	r := &filterLostRig{outcomeRig: outcomeRigOver(relayRigOver(t, consumers, url, relayPauseFirst, relayPauseMax, nil))}
+	r.relays.setOwned(true)
+	r.standIn = startSessionStandIn(t, url, filterLostSession, answerByPrefix)
+	r.subscribe(t, consumerRegistration(filterLostSession, "epoch-1", topics...))
+	r.awaitStarted(t, filterLostSession)
+	return r
+}
+
+func (r *filterLostRig) hearsOfAGap(t *testing.T, topic string) bool {
+	t.Helper()
+	var item contracts.Envelope
+	if topic == "" {
+		item, _ = storeAs(t, r.relayRig, filterLostSession, "done-")
+	} else {
+		item = listenerTestEnvelope(topic, "filter-lost-"+id.New())
+		item.EventID = "done-" + id.New()
+		if _, err := r.harness.client.JS().Publish(topic, marshalListenerEnvelope(t, item)); err != nil {
+			t.Fatalf("store a message on %s: %v", topic, err)
+		}
+	}
+	return r.standIn.next(t, item).msg.Header.Get(bus.RelayHeaderGap) == "true"
+}
+
+func (r *filterLostRig) registers(t *testing.T, topics ...string) (toldAGap bool) {
+	t.Helper()
+	answer := r.subscribe(t, consumerRegistration(filterLostSession, "epoch-1", topics...))
+	if answer.Delivery == nil || answer.Delivery.Gap == nil {
+		t.Fatalf("the registration was answered %s, want a delivery that says whether there is a gap", answer.raw)
+	}
+	return *answer.Delivery.Gap
+}
+
+func (r *filterLostRig) losesTheTopic(t *testing.T) {
+	t.Helper()
+	older := []string{contracts.LegacyAgentSubject(filterLostSession), filterLostOther}
+	if _, err := r.consumers.UpdateFilter(testwait.Context(t), filterLostSession, sessionConsumerFilter(filterLostSession, older)); err != nil {
+		t.Fatalf("write an older list on another listener's behalf: %v", err)
+	}
+	r.storeEvent(t, heldAddedMessage)
+	if r.hearsOfAGap(t, "") {
+		t.Fatal("the plant did not take: the session heard of a gap before anyone found the lost topic")
+	}
+}
+
+// A write that lands late, or that carries an older list, takes a topic that the session follows off its
+// consumer, and a message on the topic goes by. Whoever finds that puts the topic back, and the session
+// hears once that messages may be missing. Control: leave out the comparison with the stored row.
+func TestAFilterThatLostATopicTellsAGap(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
+		for _, row := range []struct {
+			name  string
+			finds func(t *testing.T, r *filterLostRig) (told bool)
+		}{
+			{name: "a registration", finds: func(t *testing.T, r *filterLostRig) bool {
+				return r.registers(t, heldAdded, filterLostOther, "notifications.team.filter-lost-further")
+			}},
+			{name: "an unsubscribe of another topic", finds: func(t *testing.T, r *filterLostRig) bool {
+				r.post(t, "/v1/interests/unsubscribe", fmt.Sprintf(`{"session_id":%q,"topics":[%q]}`, filterLostSession, filterLostOther))
+				return false
+			}},
+			{name: "a repair", finds: func(t *testing.T, r *filterLostRig) bool {
+				defer r.deps.consumers.locks.lock(filterLostSession)()
+				repair := r.deps.consumers.repairRegistered(bus.WithLockHeld(testwait.Context(t)), r.deps, filterLostSession, repairFloor{}, repairAfterDelete)
+				if repair.err != nil || !repair.confirmed {
+					t.Fatalf("the plant did not take: the repair = %+v", repair)
+				}
+				return false
+			}},
+			{name: "the relay's restart", finds: func(t *testing.T, r *filterLostRig) bool {
+				r.relays.registered(filterLostSession, true, r.deps.consumers.mark(), relayConsumerFloor{})
+				testwait.Until(t, "the restart to put the topic back", func() ([]string, bool) {
+					filters := r.filters(t, filterLostSession)
+					return filters, slices.Contains(filters, heldAdded)
+				})
+				return false
+			}},
+		} {
+			t.Run(fmt.Sprintf("%s names, found by %s", mode, row.name), func(t *testing.T) {
+				t.Parallel()
+				r := newFilterLostRig(t, mode, heldAdded, filterLostOther)
+				r.losesTheTopic(t)
+				told := row.finds(t, r)
+				if filters := r.filters(t, filterLostSession); !slices.Contains(filters, heldAdded) {
+					t.Fatalf("the consumer follows %v, want the lost topic %s back", filters, heldAdded)
+				}
+				if heard := r.hearsOfAGap(t, heldAddedMessage); told == heard {
+					t.Errorf("the registration told a gap: %t; the next frame told one: %t; want exactly one of the two", told, heard)
+				}
+				if r.hearsOfAGap(t, heldAddedMessage) || r.registers(t, heldAdded) {
+					t.Error("the session heard of the same gap again")
+				}
+			})
+		}
+	}
+	for _, row := range []struct {
+		name                   string
+		registers, noResponder bool
+	}{
+		{name: "gets no answer, and the session registers before the relay restarts again", registers: true},
+		{name: "reaches no server, and the relay restarts again at once", noResponder: true},
+	} {
+		t.Run("fixed names, a topic is followed while the restart's delete "+row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRestartRig(t, consumernames.ModeFixed)
+			held, before, consumers, other := r.leavesMessage(t), r.info(t), r.deps.consumers.consumers, r.otherProcess(t, consumernames.ModeFixed)
+			filters := append(slices.Clone(before.Config.FilterSubjects), heldAdded)
+			var open *bus.SessionPull
+			takesTo := func(seq uint64) {
+				for taken := uint64(0); taken != seq; {
+					msg, err := open.Next(testwait.Context(t))
+					if err != nil {
+						t.Fatalf("take message %d on another process's behalf: %v", seq, err)
+					}
+					taken = msg.StreamSeq
+				}
+			}
+			passes := func() {
+				r.storeEvent(t, heldAddedMessage)
+				_, last := storeAs(t, r.relayRig, landedCreateSession, "later-")
+				takesTo(last)
+				open.Stop()
+			}
+			consumers.SetRequeueHold(func(context.Context) error {
+				consumers.SetRequeueHold(nil)
+				var err error
+				if open, err = other.Pull(testwait.Context(t), landedCreateSession, before.Name, bus.PullRequeued(bus.SessionConsumerMaxAckPending)); err != nil {
+					t.Fatalf("pull on another process's behalf: %v", err)
+				}
+				t.Cleanup(open.Stop)
+				takesTo(held)
+				r.follows(t, heldAdded)
+				if start, err := other.Ensure(testwait.Context(t), landedCreateSession, filters, 0); err != nil || !slices.Contains(r.info(t).Config.FilterSubjects, heldAdded) {
+					t.Fatalf("the plant did not take: the registration at the other process = %+v, %v, and the consumer follows %v", start, err, r.info(t).Config.FilterSubjects)
+				}
+				r.requests(t, true)
+				return nil
+			})
+			var failed landedRestart
+			if row.noResponder {
+				consumers.SetDeleteSendFault(func(string) error {
+					consumers.SetDeleteSendFault(nil)
+					passes()
+					return natsgo.ErrNoResponders
+				})
+				failed = r.restart(t)
+			} else {
+				failed = r.restartWithheld(t, r.stall, "$JS.API.CONSUMER.DELETE."+bus.Stream, func() []byte {
+					passes()
+					r.fake.Set(r.fake.Now().Add(relayRestartCallBudget()))
+					return nil
+				})
+			}
+			if stands := r.info(t); failed.pull != nil || !stands.Created.Equal(before.Created) {
+				t.Fatalf("the plant did not take: the restart = %+v, want no pull and the old consumer", failed)
+			}
+			told := r.deps.consumers.gaps.owesTopicGap(landedCreateSession)
+			if row.registers {
+				answer := r.subscribe(t, consumerRegistration(landedCreateSession, "epoch-1", heldAdded))
+				told = answer.Delivery != nil && answer.Delivery.Gap != nil && *answer.Delivery.Gap
+			}
+			if stands := r.info(t); !slices.Contains(stands.Config.FilterSubjects, heldAdded) {
+				t.Fatalf("the consumer follows %v, want the topic %s back", stands.Config.FilterSubjects, heldAdded)
+			}
+			if !told {
+				t.Error("the message on the followed topic went by, and nobody tells the session of a gap")
+			}
+		})
+	}
+}
+
+// A topic that the session starts to follow was on no list before, so no message on it is missing.
+// Controls: compare the consumer's filter with the topics that the registration is about to store, and
+// compare it also where no pull has reached the consumer.
+func TestAnOrdinaryFollowTellsNoGap(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
+		t.Run(fmt.Sprintf("%s names", mode), func(t *testing.T) {
+			t.Parallel()
+			r := newFilterLostRig(t, mode, filterLostOther)
+			r.hearsOfAGap(t, "")
+			if r.registers(t, filterLostOther, heldAdded) || r.hearsOfAGap(t, heldAddedMessage) {
+				t.Error("the session was told of a gap when it followed a further topic")
+			}
+		})
+	}
+	t.Run("fixed names, while the session's first create is in flight", func(t *testing.T) {
+		t.Parallel()
+		rig, clock, _, start := heldCreateRig(t)
+		rig.deps.consumers.gaps = &gapNotices{delivery: rig.deps.consumers}
+		landed := make(chan string, 1)
+		rig.deps.consumers.afterLand = func(sessionID string) { landed <- sessionID }
+		held := holdCreates(t, rig, filterLostSession, nil)
+		answers := make(chan *httptest.ResponseRecorder, 1)
+		registerInBackground(rig, filterLostSession, answers)
+		testwait.Receive(t, "the registration's create to reach the hub", held.entered)
+		clock.AwaitArmedAt(t, "the registration's grace for its create", start.Add(consumerCreateGrace))
+		clock.Advance(consumerCreateGrace)
+		testwait.Receive(t, "the registration's answer while its create is held", answers)
+		rig.subscribe(t, consumerRegistration(filterLostSession, "epoch-1", heldAdded))
+		held.let()
+		testwait.Receive(t, "the create's landing to return", landed)
+		if filters := rig.filters(t, filterLostSession); !slices.Contains(filters, heldAdded) {
+			t.Fatalf("the landed consumer follows %v, want the topic %s", filters, heldAdded)
+		}
+		if answer := rig.subscribe(t, consumerRegistration(filterLostSession, "epoch-1", heldAdded)); *answer.Delivery.Gap {
+			t.Errorf("the next registration was answered %s, want no gap", answer.raw)
+		}
+	})
+}

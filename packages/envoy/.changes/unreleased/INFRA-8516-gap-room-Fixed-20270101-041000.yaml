@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  A session receives a message whole where only the mark of a lost-message gap made its relay frame
-  too large. Before, the session got the `too_large` notice in the message's place, and its answer to
-  that notice settled the message. The gap now goes with the session's next frame, and
-  `envoy_session_delivery_outcomes_total{outcome="gap"}` counts it there.
-time: 2027-01-01T04:10:00Z
-custom:
-    Issue: INFRA-8516
