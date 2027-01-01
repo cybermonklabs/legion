@@ -38,10 +38,21 @@ func New(conn *nats.Conn, places *Places, kind Kind, asks *bus.LeaderAsks) (*Sto
 	if _, err := places.channel(kind); err != nil {
 		return nil, err
 	}
-	s := &Store{conn: conn, places: places, kind: kind, asks: asks}
+	return (&Store{conn: conn, places: places, kind: kind, asks: asks}).asking(), nil
+}
+
+// For returns a store on the same connection that takes the places of kind and has LeaderAsks of its own. It is for a
+// reading that calls of several kinds wait for, and that goes on without the one that began it.
+func (s *Store) For(kind Kind) *Store {
+	other := *s
+	other.kind, other.asks = kind, new(bus.LeaderAsks)
+	return other.asking()
+}
+
+func (s *Store) asking() *Store {
 	s.api = bus.JetStreamAPI{Requests: s}
 	s.infoAPI = bus.JetStreamAPI{Requests: infoRequests{store: s}}
-	return s, nil
+	return s
 }
 
 // RequestWithContext accounts for each bus request, including index reads and retries.

@@ -215,3 +215,19 @@ func TestAReadingGoesOnWithoutTheCallThatBeganIt(t *testing.T) {
 	testwait.Receive(t, "the reading to end", private.last.ended)
 	require.Equal(t, whole("AA"), private.last.list)
 }
+
+func TestAReadingTakesNoReadOfTheCallThatBeganIt(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	h.createPrivateProjects(t)
+	h.hide(t, "AA")
+	h.finishList(t)
+	conn, store := h.connect(t, h.cluster.URL())
+	for range stores.ReadShares()[stores.SignIn] {
+		held, err := h.places.Take(t.Context(), stores.SignIn)
+		require.NoError(t, err)
+		defer held.Release()
+	}
+	private := NewPrivate(clocktest.New(time.Date(2026, 12, 30, 5, 0, 0, 0, time.UTC)), slog.New(slog.DiscardHandler))
+	require.Equal(t, whole("AA"), private.List(testnats.Context(t), conn, store))
+}

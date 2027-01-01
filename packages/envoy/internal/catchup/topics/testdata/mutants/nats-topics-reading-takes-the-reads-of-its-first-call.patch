@@ -1,0 +1,14 @@
+# nats-topics-reading-takes-the-reads-of-its-first-call: the one reading of the private projects takes the reads of the call that began it, so a change waits for it behind the sign-ins.
+# package: ./internal/catchup/topics/
+# must fail: TestAReadingTakesNoReadOfTheCallThatBeganIt
+--- a/packages/envoy/internal/catchup/topics/private.go
++++ b/packages/envoy/internal/catchup/topics/private.go
+@@ -78,7 +78,7 @@
+ 	defer p.mu.Unlock()
+ 	if p.last == nil || !p.last.counts(conn, reconnects, now) {
+ 		p.last = &reading{conn: conn, reconnects: reconnects, began: now, ended: make(chan struct{})}
+-		go p.read(context.WithoutCancel(ctx), p.last, store.For(stores.PrivateRead))
++		go p.read(context.WithoutCancel(ctx), p.last, store)
+ 	}
+ 	return p.last
+ }
