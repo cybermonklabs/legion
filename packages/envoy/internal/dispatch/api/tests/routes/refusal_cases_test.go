@@ -76,6 +76,16 @@ func decodedAnswers(route core.ApiRouteForTest) routeAnswers {
 	return routeAnswers{core.ApiRouteRefusalFormForTest(route), api.SharedLayerCodesForTest(route)}
 }
 
+func routesAndCases(routes []core.ApiRouteForTest) []core.ApiRouteForTest {
+	judged := slices.Clone(routes)
+	for _, route := range routes {
+		for _, entry := range route.Entries {
+			judged = append(judged, entry.Route)
+		}
+	}
+	return judged
+}
+
 func refusalFaults(cases, pairs []apicode.Refusal, beside, final []string, listed map[string][]string, routes []core.ApiRouteForTest, answersOf func(core.ApiRouteForTest) routeAnswers) []string {
 	codeOf, conditionOf := map[apicode.Condition]string{}, map[string]apicode.Condition{}
 	for _, held := range cases {
@@ -128,10 +138,11 @@ func refusalFaults(cases, pairs []apicode.Refusal, beside, final []string, liste
 	var faults, codes []string
 	answered, kept := map[apicode.Condition][]string{}, make([]bool, len(pairs))
 	for _, route := range routes {
-		if route.Version != core.ApiV2ForTest || route.AtInternal() {
+		method, pattern := route.CalledAddress()
+		if route.Version != core.ApiV2ForTest || strings.HasPrefix(pattern, core.InternalPrefix) {
 			continue
 		}
-		name, answers := apptest.RouteName(route), answersOf(route)
+		name, answers := method+" "+pattern, answersOf(route)
 		lines, hasFile := listed[name]
 		atFinal, underAPair := slices.Contains(final, name), false
 		old := hasFile || !atFinal
@@ -236,6 +247,8 @@ func refusalFaults(cases, pairs []apicode.Refusal, beside, final []string, liste
 // code. It judges what the route's row declares and what the layers that every route shares answer
 // before the handler, each code as it goes out at the route's address (apirefusal.CodeIn): at a final
 // one a code that has a partner is judged as the partner, and one without fails where it is no case's.
+// The entry of a case (RouteRow.Cases) is judged so at the address that is called, and a file under the
+// entry's own address says nothing of it.
 // testdata/v2-refusal-codes-beside.txt names the codes that stand beside the
 // cases, each of which some route answers; a code of 401, 415, 429 or a 5xx status, which says who
 // calls, in which form, how often or what failed on the server's side, needs no line there.
@@ -255,7 +268,7 @@ func refusalFaults(cases, pairs []apicode.Refusal, beside, final []string, liste
 // layers keep their codes.
 func TestEachRefusalOfAV2RouteFollowsTheCases(t *testing.T) {
 	t.Parallel()
-	for _, fault := range refusalFaults(apicode.SharedRefusals(), v2routes.SharedLayerRefusals, refusalLines(t, v2CodesBesideFile), listedRoutes(t, v2Final), listedRefusalFaults(t), apptest.Table(false), decodedAnswers) {
+	for _, fault := range refusalFaults(apicode.SharedRefusals(), v2routes.SharedLayerRefusals, refusalLines(t, v2CodesBesideFile), listedRoutes(t, v2Final), listedRefusalFaults(t), routesAndCases(apptest.Table(false)), decodedAnswers) {
 		t.Error(fault)
 	}
 
@@ -268,6 +281,7 @@ func TestEachRefusalOfAV2RouteFollowsTheCases(t *testing.T) {
 	for _, control := range []struct {
 		name     string
 		pattern  string
+		called   core.RowAddress
 		refusals []apicode.Refusal
 		layers   []apicode.Code
 		pairs    []apicode.Refusal
@@ -532,6 +546,20 @@ func TestEachRefusalOfAV2RouteFollowsTheCases(t *testing.T) {
 			listed:   map[string][]string{"GET /api/v2/ended": {"NOT_FOUND ask missing"}},
 		},
 		{
+			name:     "a case is judged at the address called, and the file of its entry does not excuse it",
+			pattern:  "/api/v2/ended",
+			called:   core.RowAddress{Method: http.MethodGet, Pattern: "/api/v2/scratch"},
+			refusals: []apicode.Refusal{{Condition: apicode.AskMissing, Code: apicode.NotFound}, core.LimitRefusal},
+			listed:   map[string][]string{"GET /api/v2/ended": {"NOT_FOUND ask missing"}},
+			want: []string{"GET /api/v2/scratch has refusals of its own for the cases that many routes meet: " +
+				"NOT_FOUND ask missing (the one code of this condition is ASK_NOT_FOUND)" + followTheCases},
+		},
+		{
+			name:     "a case at an address under /api/internal passes",
+			called:   core.RowAddress{Method: http.MethodGet, Pattern: core.InternalPrefix + "/scratch"},
+			refusals: []apicode.Refusal{{Condition: apicode.AskMissing, Code: apicode.NotFound}},
+		},
+		{
 			name:     "a refusal at an address under /api/internal passes",
 			pattern:  core.InternalPrefix + "/scratch",
 			refusals: []apicode.Refusal{{Condition: apicode.AskMissing, Code: apicode.NotFound}},
@@ -539,7 +567,7 @@ func TestEachRefusalOfAV2RouteFollowsTheCases(t *testing.T) {
 	} {
 		t.Run(control.name, func(t *testing.T) {
 			t.Parallel()
-			route := core.ApiRouteForTest{Method: http.MethodGet, Pattern: cmp.Or(control.pattern, "/api/v2/scratch"), Version: core.ApiV2ForTest, Refusals: control.refusals}
+			route := core.ApiRouteForTest{Method: http.MethodGet, Pattern: cmp.Or(control.pattern, "/api/v2/scratch"), Version: core.ApiV2ForTest, Refusals: control.refusals, Called: control.called}
 			final, answers := []string{"GET /api/v2/scratch"}, routeAnswers{refusalform.V2Final, control.layers}
 			if control.going {
 				final = nil
