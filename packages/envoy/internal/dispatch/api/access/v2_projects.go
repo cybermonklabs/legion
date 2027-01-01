@@ -101,11 +101,6 @@ func (s *Server) listProjectsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	visibility := access.VisibilityArgument(viewer)
-	var total int
-	if err := s.Deps.Store.Pool.QueryRow(r.Context(), projectCountV2SQL, visibility).Scan(&total); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	rows, err := s.Deps.Store.Pool.Query(r.Context(), projectListV2SQL, visibility, query.Limit, query.Offset)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -115,6 +110,14 @@ func (s *Server) listProjectsV2(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
+	}
+	// The count is a trip to the database of its own, and a first page with room left holds every project.
+	total := len(projects)
+	if query.Offset > 0 || total >= query.Limit {
+		if err := s.Deps.Store.Pool.QueryRow(r.Context(), projectCountV2SQL, visibility).Scan(&total); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
 	}
 	routing.WriteJSON(w, http.StatusOK, core.NewPage(projects, total, query.PageQuery))
 }

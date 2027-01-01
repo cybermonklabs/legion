@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  GET /api/v2/projects takes one trip to the database less where its first page has room left: such a page holds every project that the caller sees, so its rows are the total. A full page and a page with an offset are counted as before.
+time: 2027-01-01T17:45:00Z
+custom:
+  Issue: INFRA-10469
