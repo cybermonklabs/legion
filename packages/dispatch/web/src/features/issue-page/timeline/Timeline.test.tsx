@@ -5,11 +5,13 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { jump, onFakeClock } from "../../../__tests__/fake-clock";
 import { api } from "../../../api/client";
 import { issueTimelineQuery } from "../../../api/queries";
 import type { IssueTimeline } from "../../../api/types";
 import { KeymapProvider } from "../../shell/KeymapProvider";
-import { useKeymapScope } from "../../shell/keymap";
+import { appKeymap, useKeymapScope } from "../../shell/keymap";
+import { treeEnterKey } from "../useTreeKeymap";
 import { Timeline, type TimelineProps } from "./Timeline";
 import {
   hoursFromNow,
@@ -24,6 +26,7 @@ import {
 import { TIMELINE_WORDS } from "./timeline-words";
 
 const HOUR = 3_600_000;
+const MINUTE = 60_000;
 
 beforeEach(() => {
   setSystemTime(TIMELINE_NOW);
@@ -282,6 +285,20 @@ test("work that began within 4 days opens on All, and the due date draws its fla
   }
 });
 
+test("an open issue with no due date draws no due flag", () => {
+  const view = renderTimeline(
+    timelineRead([timelineTask("t1", { runs: [timelineRun("implement", -2, null)] })])
+  );
+  try {
+    expect(view.container.querySelector("[data-timeline-due]")).toBeNull();
+    expect(view.container.querySelector("[data-timeline-now]")?.textContent).toBe(
+      TIMELINE_WORDS.now
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
 const CLOSED = timelineRead(
   [
     timelineTask("a", {
@@ -482,5 +499,149 @@ test("a refused read says so with a Retry that reads the timeline again", async 
   } finally {
     view.unmount();
     read.mockRestore();
+  }
+});
+
+test("the now line, a running run, its hours and what is still expected move when a minute passes", async () => {
+  await onFakeClock(async () => {
+    setSystemTime(TIMELINE_NOW);
+    const view = renderTimeline(
+      timelineRead([timelineTask("t1", { runs: [timelineRun("implement", -0.5, null)] })])
+    );
+    try {
+      const row = rowOf(view, "t1");
+      const says = () => [
+        row.querySelector('[role="img"][aria-label^="Implement"]')?.getAttribute("aria-label"),
+        row.querySelector("[data-timeline-hours]")?.textContent,
+        row.querySelector('[aria-label^="Still expected"]')?.getAttribute("aria-label"),
+      ];
+      const nowPlace = () =>
+        Number.parseFloat(
+          view.container.querySelector<HTMLElement>("[data-timeline-now]")?.style.left ?? ""
+        );
+      expect(says()).toEqual([
+        "Implement 30m, running",
+        "30m of 1h expected",
+        "Still expected, 30m",
+      ]);
+      const before = nowPlace();
+      await jump(MINUTE);
+      expect(says()).toEqual([
+        "Implement 31m, running",
+        "31m of 1h expected",
+        "Still expected, 29m",
+      ]);
+      expect(nowPlace()).toBeGreaterThan(before);
+    } finally {
+      view.unmount();
+    }
+  });
+});
+
+test("the timeline's now is never before the read's own time, so a run begun before the read keeps its length", () => {
+  setSystemTime(TIMELINE_NOW - 10 * MINUTE);
+  const view = renderTimeline(
+    timelineRead([timelineTask("t1", { runs: [timelineRun("implement", -5 / 60, null)] })])
+  );
+  try {
+    const row = rowOf(view, "t1");
+    expect([
+      row.querySelector('[role="img"][aria-label^="Implement"]')?.getAttribute("aria-label"),
+      row.querySelector("[data-timeline-hours]")?.textContent,
+    ]).toEqual(["Implement 5m, running", "5m of 1h expected"]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the timeline registers its one tab stop and the outline's keys under the outline's ids", () => {
+  const view = renderTimeline(timelineRead([timelineTask("t1")]));
+  try {
+    const enter = treeEnterKey({ entry: { armed: true }, moveTo: () => {}, rows: () => [] }).id;
+    const issueKeys = appKeymap.describe().filter((binding) => binding.scope === "issue");
+    const keysOf = (id: string) =>
+      issueKeys.filter((binding) => binding.id === id).map((binding) => [...binding.keys]);
+    expect(
+      [
+        enter,
+        "tree-next",
+        "tree-previous",
+        "tree-first",
+        "tree-last",
+        "tree-link",
+        "tree-edit",
+        "tree-leave",
+      ].map((id) => [id, keysOf(id)])
+    ).toEqual([
+      [enter, [["Tab", "Shift+Tab"]]],
+      ["tree-next", [["j", "ArrowDown"]]],
+      ["tree-previous", [["k", "ArrowUp"]]],
+      ["tree-first", [["Home"]]],
+      ["tree-last", [["End"]]],
+      ["tree-link", [["f"]]],
+      ["tree-edit", [["Enter"]]],
+      ["tree-leave", [["Escape"]]],
+    ]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("Escape on a row's link gives the focus back to its row, and Escape on the row leaves the timeline", async () => {
+  const user = userEvent.setup();
+  const view = renderTimeline(
+    timelineRead([timelineTask("t1", { outputs: [pullRequest(4)] }), timelineTask("t2")])
+  );
+  try {
+    act(() => rowOf(view, "t1").focus());
+    await user.keyboard("f");
+    expect(document.activeElement).toBe(rowOf(view, "t1").querySelector("a[href]"));
+    await user.keyboard("{Escape}");
+    expect(focusedRow()).toBe("t1");
+    await user.keyboard("{Escape}");
+    expect(document.activeElement).toBe(document.body);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a started task with no estimate says no estimate, not that it waits for its need's estimate", () => {
+  const view = renderTimeline(
+    timelineRead([
+      timelineTask("y", { estimate_minutes: null }),
+      timelineTask("x", {
+        estimate_minutes: null,
+        needs: ["y"],
+        runs: [timelineRun("implement", -1, null)],
+      }),
+    ])
+  );
+  try {
+    const row = rowOf(view, "x");
+    expect(row.querySelector("[data-timeline-hours]")?.textContent).toBe(
+      `1h · ${TIMELINE_WORDS.no_estimate}`
+    );
+    expect(row.textContent).not.toContain(TIMELINE_WORDS.no_date);
+    expect(row.textContent).not.toContain("by ");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a run with no length is drawn at the narrowest width", () => {
+  const view = renderTimeline(
+    timelineRead([timelineTask("t1", { runs: [timelineRun("implement", 0.05, null)] })])
+  );
+  try {
+    const bar = rowOf(view, "t1").querySelector<HTMLElement>(
+      '[role="img"][aria-label^="Implement"]'
+    );
+    expect([bar?.getAttribute("aria-label"), bar?.style.width, bar?.style.minWidth]).toEqual([
+      "Implement 0m, running",
+      "0%",
+      "3px",
+    ]);
+  } finally {
+    view.unmount();
   }
 });

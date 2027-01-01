@@ -406,23 +406,28 @@ const MINUTE = 60_000;
 /** Every task of the three-task plans below holds a size of 30 minutes. */
 const HALF_HOURS = { t1: 30, t2: 30, t3: 30 } as const;
 
-// The Plan filter opens on the timeline, and its one control switches to the ordered steps: one
-// row per task, each after every task it needs, labelled with the task's first line.
-test("the plan opens on the timeline, and its steps stand after every step they need", async () => {
+// The Plan filter opens on the timeline, whose rows keep the read's plan order, and its one
+// control switches to the ordered steps: one row per task, each after every task it needs,
+// labelled with the task's first line.
+test("the plan opens on the timeline in the read's order, and under Tasks its steps stand after every step they need", async () => {
   setViewport(1440);
   const whole = issue([
     task("t3", { needs: ["t1"], parentLine: serves("r2", "The outline draws one body") }),
     task("t1", { parentLine: serves("r1", "The page draws the conversation") }),
     task("t2", { needs: ["t3"], parentLine: serves("r1", "The page draws the conversation") }),
   ]);
-  const view = renderBody(whole, { sizes: HALF_HOURS, timeline: TIMELINE });
+  const written = ["t2", "t1", "t3"].map((key) => TIMELINE.tasks.find((one) => one.key === key));
+  const view = renderBody(whole, {
+    sizes: HALF_HOURS,
+    timeline: { ...TIMELINE, tasks: written.filter((one) => one !== undefined) },
+  });
   try {
     expect(view.container.querySelectorAll("[data-timeline]")).toHaveLength(1);
     expect(view.getByRole("button", { name: PLAN_WORDS.chart }).getAttribute("aria-pressed")).toBe(
       "true"
     );
     expect(view.getByRole("button", { name: "Tasks" }).getAttribute("aria-pressed")).toBe("false");
-    expect(timelineRows(view.container)).toEqual(["t1", "t3", "t2"]);
+    expect(timelineRows(view.container)).toEqual(["t2", "t1", "t3"]);
     await showSteps(view);
     expect(view.container.querySelectorAll("[data-timeline]")).toHaveLength(0);
     expect(rowIds(view.container)).toEqual([D("t1"), D("t3"), D("t2")]);
@@ -742,6 +747,76 @@ test("the control switches to the ordered steps, which are the outline's own row
     await userEvent.click(view.getByRole("button", { name: PLAN_WORDS.chart }));
     expect(view.container.querySelectorAll("[data-timeline]")).toHaveLength(1);
     expect(document.activeElement).toBe(view.getByRole("button", { name: PLAN_WORDS.chart }));
+  } finally {
+    view.unmount();
+  }
+});
+
+function alsoUnder(statement: ParentLine): NodeChip {
+  return treeContext(planReads([statement])).chipOf(statement.reference ?? "");
+}
+
+test("under Tasks a step names the statement it serves and, as Also under, every other one by its projected line", async () => {
+  setViewport(1440);
+  const view = renderBody(
+    issue([
+      {
+        ...task("t1", {
+          parentLine: serves("r1", "**Stand** the page up first.\n\nThen the rest."),
+        }),
+        alsoUnder: [
+          alsoUnder(serves("r2", "1\\. Number the steps.")),
+          alsoUnder(serves("r3", "Same words")),
+          alsoUnder(serves("r4", "Same words")),
+        ],
+      },
+    ])
+  );
+  try {
+    await showSteps(view);
+    const row = rowOf(view, "t1");
+    const line = row.querySelector("[data-node-parent-line]");
+    expect([line?.getAttribute("data-parent-id"), line?.querySelector("a")?.textContent]).toEqual([
+      blockNodeId(SPEC, "r1"),
+      "Stand the page up first.",
+    ]);
+    await waitFor(() =>
+      expect(
+        [...row.querySelectorAll("[data-node-chip]")]
+          .filter((chip) => chip.textContent?.startsWith(CONTROL_LABELS.also_under))
+          .map((chip) => [chip.textContent, chip.querySelector("a")?.getAttribute("href")])
+      ).toEqual([
+        [`${CONTROL_LABELS.also_under} 1. Number the steps.`, `/issues/${KEY}/spec#b-r2`],
+        [`${CONTROL_LABELS.also_under} Same words`, `/issues/${KEY}/spec#b-r3`],
+        [`${CONTROL_LABELS.also_under} Same words`, `/issues/${KEY}/spec#b-r4`],
+      ])
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+test("under Tasks a step that serves statements with no worded block names each by its kind word", async () => {
+  setViewport(1440);
+  const view = renderBody(
+    issue([
+      { ...task("t1", { parentLine: serves("r1", "") }), alsoUnder: [alsoUnder(serves("r2", ""))] },
+    ])
+  );
+  try {
+    await showSteps(view);
+    const row = rowOf(view, "t1");
+    await waitFor(() =>
+      expect(
+        [
+          row.querySelector("[data-node-parent-line] a"),
+          row.querySelector("[data-node-trail] [data-node-chip] a"),
+        ].map((link) => [link?.textContent, link?.getAttribute("href")])
+      ).toEqual([
+        [NODE_TYPE_NAMES.requirement, `/issues/${KEY}/spec#b-r1`],
+        [NODE_TYPE_NAMES.requirement, `/issues/${KEY}/spec#b-r2`],
+      ])
+    );
   } finally {
     view.unmount();
   }

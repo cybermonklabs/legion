@@ -66,6 +66,16 @@ test("a run with no start counts no time, and an ended run with no end counts no
   });
 });
 
+test("a run's span never ends before its start: a running run begun after now, or one ended before it began", () => {
+  expect([
+    runSpan(timelineRun("implement", 1, null), NOW),
+    runSpan(timelineRun("test", -2, -3), NOW),
+  ]).toEqual([
+    { from: at(1), to: at(1) },
+    { from: at(-2), to: at(-2) },
+  ]);
+});
+
 test("a chain is forecast one task after the other from now", () => {
   const tasks = [
     timelineTask("t1", { estimate_minutes: 60 }),
@@ -77,6 +87,14 @@ test("a chain is forecast one task after the other from now", () => {
     t2: { from: at(1), to: at(2.5) },
     t3: { from: at(2.5), to: at(3) },
   });
+});
+
+test("a task written before the task it needs is forecast as if written after it", () => {
+  const need = timelineTask("t1", { estimate_minutes: 60 });
+  const after = timelineTask("t2", { estimate_minutes: 30, needs: ["t1"] });
+  const planned = { t1: { from: NOW, to: at(1) }, t2: { from: at(1), to: at(1.5) } };
+  expect(Object.fromEntries(forecasts([after, need], NOW))).toEqual(planned);
+  expect(Object.fromEntries(forecasts([need, after], NOW))).toEqual(planned);
 });
 
 test("parallel tasks start together, and a task that waits on both starts after the later", () => {
@@ -152,6 +170,23 @@ test("an arrow joins a task that has not started to the need it waits for", () =
   ];
   expect(needArrows(tasks, forecasts(tasks, NOW), NOW)).toEqual([
     { at: at(1), from: "t1", to: "t2" },
+  ]);
+});
+
+test("an arrow is drawn only from a need forecast to end after now to a task that has a forecast", () => {
+  const tasks = [
+    timelineTask("y", { estimate_minutes: 60 }),
+    timelineTask("w", { estimate_minutes: 30, needs: ["y"] }),
+    timelineTask("x", { estimate_minutes: null, needs: ["y"] }),
+    timelineTask("v", { estimate_minutes: null }),
+    timelineTask("u", { estimate_minutes: 30, needs: ["v"] }),
+    timelineTask("d", { done_at: hoursFromNow(-1) }),
+    timelineTask("e", { estimate_minutes: 30, needs: ["d"] }),
+    timelineTask("o", { estimate_minutes: 60, runs: [timelineRun("implement", -3, -1)] }),
+    timelineTask("p", { estimate_minutes: 30, needs: ["o"] }),
+  ];
+  expect(needArrows(tasks, forecasts(tasks, NOW), NOW)).toEqual([
+    { at: at(1), from: "y", to: "w" },
   ]);
 });
 
