@@ -237,6 +237,76 @@ func TestTheLensReadReadsAnOwedSpecsDecisionAndRefusesItsOtherBlocks(t *testing.
 	}
 }
 
+// TestALensReadOfAnOwedBlockOfADeletedDocumentAnswersMissingUntilARestore: a lens read of a decision of a document whose block index is owed answers 404 while the document is deleted, as it answers a block of an indexed deleted document, and answers the decision again once the document is restored.
+func TestALensReadOfAnOwedBlockOfADeletedDocumentAnswersMissingUntilARestore(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
+		Settle:               time.Hour,
+		DocumentsTestOptions: apitest.DocumentsTestOptions{DocumentDeleteFile: apitest.DocumentDeleteOn(t)},
+	})
+	issue := apitest.CreateInteractionIssue(t, handler, "OWED", "Notes past the block bound", "The spec of the notes past the block bound.\n")
+	owner := "/api/v1/issues/" + issue.Key
+	owing := apitest.UploadDocument(t, handler, owner, "owed-notes.md",
+		strings.Repeat("- x\n", apitest.ItemsOverTheBlockBound)+"\n:::decision{#d1}\nThe heavy notes decide once.\n:::\n").Artifact
+	indexed := apitest.UploadDocument(t, handler, owner, "indexed-notes.md", ":::decision{#d1}\nThe light notes decide once.\n:::\n").Artifact
+	apitest.RequireIndexedAt(t, database, indexed.ID, 1)
+	blockOf := func(document model.Artifact) string {
+		return refs.BlockRef("dispatch://"+issue.Key+"/artifact/"+document.Slug, "d1")
+	}
+	decision, control := blockOf(owing), blockOf(indexed)
+	requireOwed := func(when string) {
+		t.Helper()
+		listed, err := refs.OwedDocuments(context.Background(), database.Pool, []string{owing.RefKey})
+		if err != nil {
+			t.Fatalf("%s, read whether the block index of %s is owed: %v", when, owing.RefKey, err)
+		}
+		if !slices.Equal(listed, []string{owing.RefKey}) {
+			held := "no version"
+			if version := apitest.BlockIndexVersion(t, database, owing.ID); version != nil {
+				held = "version " + strconv.Itoa(*version)
+			}
+			t.Fatalf("%s, the block index of %s is no longer owed (its row holds %s): a lens read of its d1 takes the indexed read, not OwedBlockNode, so this test holds nothing",
+				when, owing.RefKey, held)
+		}
+	}
+	read := func(when, on string) *httptest.ResponseRecorder {
+		t.Helper()
+		requireOwed("before the lens read of " + on + " " + when)
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/lenses?on="+url.QueryEscape(on), nil, "alice")
+		requireOwed("after the lens read of " + on + " " + when)
+		return response
+	}
+	lens := apitest.DecodeBody[issues.LensInvokedForTest](t, apitest.WantStatus(t, "a lens on the owed notes' d1",
+		apitest.DispatchRequest(t, handler, http.MethodPost, owner+"/lenses", map[string]any{"on": decision, "kind": "trade-off"}, "alice"), http.StatusCreated))
+	live := apitest.DecodeBody[graph.NodeLensesForTest](t, apitest.WantStatus(t, "the lens read of the owed notes' d1 while they are live",
+		read("while the notes are live", decision), http.StatusOK))
+	if live.On.Address != decision || live.On.Kind != refs.BlockNodeKind || len(live.Lenses) != 1 || live.Lenses[0].Address != lens.Address {
+		t.Fatalf("the lens read of d1 while the notes are live answers %+v with %d lenses, want d1 at %s with the lens %s",
+			live.On, len(live.Lenses), decision, lens.Address)
+	}
+	apitest.WantStatus(t, "the lens read of the indexed notes' d1 while they are live", read("while the notes are live", control), http.StatusOK)
+
+	for _, document := range []model.Artifact{owing, indexed} {
+		apitest.RemovedDocument(t, handler, document.ID)
+		requireDeletedBy(t, database, document.ID, "user", "alice")
+	}
+	missing := apitest.RequireRefusedNaming(t, "the lens read of the indexed notes' d1 while they are deleted",
+		read("while the notes are deleted", control), http.StatusNotFound, "NOT_FOUND", control)
+	owed := apitest.RequireRefusedNaming(t, "the lens read of the owed notes' d1 while they are deleted",
+		read("while the notes are deleted", decision), http.StatusNotFound, "NOT_FOUND", decision)
+	if got, want := strings.ReplaceAll(owed.Error, decision, "<d1>"), strings.ReplaceAll(missing.Error, control, "<d1>"); got != want {
+		t.Fatalf("the lens read of the owed d1 of the deleted notes is refused %q, want the words of a block of indexed deleted notes, %q", got, want)
+	}
+
+	apitest.RestoredDocument(t, handler, owing.ID)
+	restored := apitest.DecodeBody[graph.NodeLensesForTest](t, apitest.WantStatus(t, "the lens read of the owed notes' d1 once they are restored",
+		read("once the notes are restored", decision), http.StatusOK))
+	if restored.On != live.On || len(restored.Lenses) != 1 || restored.Lenses[0].Address != lens.Address {
+		t.Fatalf("the lens read of d1 once the notes are restored answers %+v with %d lenses, want %+v with the lens %s, as while they were live",
+			restored.On, len(restored.Lenses), live.On, lens.Address)
+	}
+}
+
 func TestTheReferencesReadReadsAnOwedSpecsDecisionAndRefusesItsOtherBlocks(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewOwedSpecRig(t)
