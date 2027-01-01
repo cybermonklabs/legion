@@ -481,6 +481,9 @@ func TestAChildsTodoWaitsForNoReopenedRootTheDaemonDoesNotReadmit(t *testing.T) 
 			if tc.late {
 				t.Logf("the person's edit landed after the daemon's first read of the root's row: %t", edited.Load())
 			}
+			if tc.foreign {
+				t.Logf("diagnostic: the daemon's log for the foreign root:\n%s", r.logs.String())
+			}
 		})
 	}
 }
