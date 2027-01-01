@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -16,7 +17,42 @@ var ErrRowSecurityNotReady = errors.New("nobody can be limited yet")
 
 type rowSecurityCondition func(context.Context, Queryer) ([]string, error)
 
-var rowSecurityConditions = []rowSecurityCondition{keyFillsLeft, partitionsLeftOpen, tablesLeftOpen(RowSecurityClasses), keyChecksMissing}
+var rowSecurityConditions = []rowSecurityCondition{keyFillsLeft, sessionReadersLeft, partitionsLeftOpen, tablesLeftOpen(RowSecurityClasses), keyChecksMissing}
+
+const sessionReadersStep = "agent_sessions_keys"
+
+func sessionReadersLeft(ctx context.Context, q Queryer) ([]string, error) {
+	var open, stopped, paused, unwatched bool
+	if err := q.QueryRow(ctx, `select exists (select from public.key_fills where table_name = $1 and started_at is not null and done_at is null),
+		coalesce((select stopped_because is not null from public.key_fill_control), false),
+		coalesce((select paused from public.key_fill_control), true),
+		coalesce((select `+keyFillUnwatched+` from public.key_fill_control), false)`, sessionReadersStep).Scan(&open, &stopped, &paused, &unwatched); err != nil {
+		return nil, fmt.Errorf("read whether the readers of agent sessions are worked out: %w", err)
+	}
+	if !open {
+		return nil, nil
+	}
+	next := "a server does it within a few minutes"
+	if stopped {
+		next = "the fill has stopped itself, so repair what key_fill_control.stopped_because names and run `envoy-dispatch key-fill clear-stop`"
+	} else if paused || unwatched {
+		var set []string
+		if paused {
+			set = append(set, "paused = false")
+		}
+		if unwatched {
+			set = append(set, "watched_until = now() + interval '1 hour'")
+		}
+		next = "start it with `update key_fill_control set " + strings.Join(set, ", ") + "`"
+	}
+	return []string{"the readers that agent sessions store are still to be worked out, by the step " + sessionReadersStep + " of the key fill: " + next}, nil
+}
+
+// SessionReadersLeft says that the readers which agent sessions store are still to be worked out after row security was
+// turned off, and what starts that, in words for the operator. It answers nothing once that has ended.
+func (s *Store) SessionReadersLeft(ctx context.Context) ([]string, error) {
+	return sessionReadersLeft(ctx, s.Pool)
+}
 
 func keyChecksMissing(context.Context, Queryer) ([]string, error) {
 	return []string{"the database has no validated checks of the stored keys"}, nil
@@ -25,11 +61,12 @@ func keyChecksMissing(context.Context, Queryer) ([]string, error) {
 // RequireRowSecurity answers ErrRowSecurityNotReady while a request can still run without the row policies: row security
 // is off, turning it on is not finished, or a transaction is open that began before it was seen to be on. tx itself
 // counts as such a transaction, and so does one whose start PostgreSQL does not show this login or does not keep
-// (track_activities). A connection that opened later holds none from before.
+// (track_activities). A connection that opened later holds none from before. It answers the same while a session can still
+// store a reader from before row security was last off (sessionReadersLeft).
 //
 // tx then shares the row of the switch until it ends. Turning row security off writes that row before it asks who is
 // limited, so it waits for each write that shares it, and sees whom that one limited. The row needs no place in the order
-// of the locks: such writes share it, and turning row security on or off takes no other lock.
+// of the locks: such writes share it, and turning row security on or off takes no other lock that they wait for.
 func RequireRowSecurity(ctx context.Context, tx pgx.Tx) error {
 	var isolation string
 	if err := tx.QueryRow(ctx, `select current_setting('transaction_isolation')`).Scan(&isolation); err != nil {
@@ -43,6 +80,9 @@ func RequireRowSecurity(ctx context.Context, tx pgx.Tx) error {
 			return fmt.Errorf("share the row of the row security switch: %w", err)
 		}
 		_, gaps, err := switchGaps(ctx, tx)
+		if err == nil && len(gaps) == 0 {
+			gaps, err = sessionReadersLeft(ctx, tx)
+		}
 		if err != nil {
 			return err
 		}
@@ -205,6 +245,12 @@ func (s *Store) noteRowSecuritySeen(ctx context.Context, since time.Time) error 
 
 // TurnRowSecurityOff lets the requests of each later transaction run without the row policies. Where a person is limited,
 // it changes nothing and answers who. A private project does not hold it back: the server's own checks hide that one.
+//
+// It also takes away the time from which every use of a session is known (session_history_complete). While row security is
+// off a use can go unrecorded, and with the old time a session would later name one person where two have used it. The
+// readers that sessions store from that time are worked out again by a step of the key fill, which begins again here
+// (SessionReadersLeft). The lock on agent_sessions waits for each write that still stores such a reader, so that the step
+// sees it. A transaction that writes a session waits for nothing that this one holds.
 func (s *Store) TurnRowSecurityOff(ctx context.Context) (limited []string, err error) {
 	return s.changeRowSecurity(ctx, func(tx pgx.Tx) (limited []string, err error) {
 		written, err := ExecLockWaitTag(ctx, tx, `update public.row_security_switch set turned_on_at = null, seen_at = null`)
@@ -219,7 +265,20 @@ func (s *Store) TurnRowSecurityOff(ctx context.Context) (limited []string, err e
 		).Scan(&limited); err != nil {
 			return nil, fmt.Errorf("read who is limited: %w", err)
 		}
-		return limited, nil
+		if len(limited) > 0 {
+			return limited, nil
+		}
+		for _, change := range []struct{ does, statement string }{
+			{"wait for the open writes of agent sessions", `lock table public.agent_sessions in share mode`},
+			{"end the record of who used each session", `delete from public.session_history_complete`},
+			{"begin the step " + sessionReadersStep + " of the key fill again",
+				`update public.key_fills set next_block = 0, stale = 0, done_at = null where table_name = '` + sessionReadersStep + `'`},
+		} {
+			if err := ExecLockWait(ctx, tx, change.statement); err != nil {
+				return nil, fmt.Errorf("%s: %w", change.does, err)
+			}
+		}
+		return nil, nil
 	})
 }
 

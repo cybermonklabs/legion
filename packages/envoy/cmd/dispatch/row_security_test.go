@@ -53,4 +53,11 @@ func TestRowSecurityCommandTurnsTheSwitchAndSaysWhatStandsInItsWay(t *testing.T)
 	exec(`update people set member_kind = 'full'; insert into projects (key, name, default_assignee, visibility) values ('WID', 'Widgets', 'olga@example.com', 'private')`)
 	run("beside a private project", 0, []string{"row security is off"}, "off")
 	run("after it was turned off", 0, []string{"row security is off"}, "status")
+
+	exec(`insert into key_fills (table_name, started_at, done_at) values ('agent_sessions_keys', now(), now());
+		update key_fill_control set watched_until = now() - interval '1 second'`)
+	const start = "update key_fill_control set watched_until = "
+	run("once the watch of the key fill has ended", 0, []string{"row security is off", start}, "off")
+	run("while the readers are to be worked out", 0, []string{"row security is off", start}, "status")
+	run("while the readers are to be worked out", 1, []string{"row security stays off", start}, "on")
 }

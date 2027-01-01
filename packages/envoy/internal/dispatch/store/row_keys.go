@@ -147,6 +147,9 @@ func (l RowSecurityList) batchStatement(name string) (string, error) {
 
 func (l RowSecurityList) fillRows(name string) string {
 	compared := "(" + l.unfilledRow(name, "t") + ")"
+	if name == "agent_sessions" {
+		compared += " or t.parties <> '{}'"
+	}
 	if markers := l.reachableMarkers()[name]; len(markers) != 0 {
 		compared += " or (" + l[name].holdsMarker("t."+l[name].TargetColumn(), markers) + ")"
 	}

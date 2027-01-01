@@ -67,7 +67,11 @@ func turnRowSecurityOff(ctx context.Context, database *store.Store, stdout, stde
 		return true, nil
 	}
 	fmt.Fprintln(stdout, "row-security: row security is off")
-	return false, nil
+	left, err := database.SessionReadersLeft(ctx)
+	if len(left) > 0 {
+		printReasons(stdout, "row-security: it cannot go on again before this has ended:", left)
+	}
+	return false, err
 }
 
 var (

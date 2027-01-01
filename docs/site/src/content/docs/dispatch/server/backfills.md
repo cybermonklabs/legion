@@ -53,6 +53,7 @@ It reads the entries of one session in pages, each in a transaction of its own, 
 Its `filled` counts the sessions that it looked at, and a session whose entries note no project stays without one.
 At its end it logs `dispatch: the key fill leaves sessions without a project`: `sessions` counts them, and `wrote_in_the_last_30_days` counts the ones among them that wrote in that time.
 The third, `agent_sessions_keys`, fills the keys of the rows themselves.
+It also works out again which readers a session stores, because `envoy-dispatch row-security off` ends the record that made them readers, and begins this step again.
 
 `key_fills` holds a row for each table, and for each further step over a table a row under the step's name: `next_block`, where the next batch starts; `stale`, the rows filled in this walk; `filled`, the rows filled so far; `unsourced`, the rows whose source is not there or not known; `started_at`, when the step first began; and `done_at`, when it was done.
 A server that runs the job stores a row for every step that it knows when it starts, also while the job is paused, so the rows without a `done_at` are what is left to do.

@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `envoy-dispatch row-security off` begins the step `agent_sessions_keys` of the key fill again, which takes each person
+  out of the stored readers of the agent sessions that they alone had used. Until it has ended,
+  `envoy-dispatch row-security on` refuses and nobody's access can be limited. Where the key fill is paused or its watch
+  has ended, `off`, `status` and each refusal name the statement that starts the step.
+time: 2026-12-31T06:00:00Z
+custom:
+  Issue: session-readers-worked-out-again

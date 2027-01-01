@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -351,6 +352,7 @@ func TestRowSecurityStaysOnWhileAPersonIsLimited(t *testing.T) {
 			database := openTestStore(t)
 			plant(t, database, "projects", map[string]any{"key": "ALPHA", "visibility": "private"})
 			turnRowSecurityOnForTest(t, database)
+			setSessionHistory(t, database, "2026-01-02T00:00:00Z")
 			changeRow(t, database, limit)
 			before := switchTimes(t, database)
 			if limited, err := database.TurnRowSecurityOff(t.Context()); err != nil || !slices.Equal(limited, []string{"the person dave@example.com is limited"}) {
@@ -359,11 +361,83 @@ func TestRowSecurityStaysOnWhileAPersonIsLimited(t *testing.T) {
 			if after := switchTimes(t, database); after != before {
 				t.Errorf("the refusal left the switch %q, want %q as before", after, before)
 			}
+			contentWant(t, database, `select count(*)::text from session_history_complete where complete_from = '2026-01-02T00:00:00Z'`, "1")
 			changeRow(t, database, `update people set member_kind = 'full'`)
 			if limited, err := database.TurnRowSecurityOff(t.Context()); err != nil || len(limited) > 0 {
 				t.Errorf("turning it off once nobody is limited names %q (%v), want nobody", limited, err)
 			}
 			requireSwitch(t, database, "after it was turned off", "off")
+			contentWant(t, database, `select count(*)::text from session_history_complete`, "0")
+		})
+	}
+}
+
+// TestTurningRowSecurityOffEndsTheRecordOfWhoUsedEachSession: bob uses carol's session while row security is off, and that
+// use fails, so the session's row names carol alone. The control turns it off and keeps the time, and carol then counts as
+// the only person who used the session.
+func TestTurningRowSecurityOffEndsTheRecordOfWhoUsedEachSession(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, counts string
+		turnOff      func(*testing.T, *Store)
+	}{
+		{"by the command", "nobody", func(t *testing.T, database *Store) {
+			if limited, err := database.TurnRowSecurityOff(t.Context()); err != nil || len(limited) > 0 {
+				t.Fatalf("turn it off = %q, %v", limited, err)
+			}
+		}},
+		{"control: by the switch's row alone", "carol", func(t *testing.T, database *Store) {
+			changeRow(t, database, `update row_security_switch set turned_on_at = null, seen_at = null`)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database := openTestStore(t)
+			use := func(session, person string) error {
+				return pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+					if _, err := tx.Exec(t.Context(), `set local lock_timeout = '50ms'`); err != nil {
+						return err
+					}
+					_, err := RecordSessionUse(t.Context(), tx, SessionUse{Session: session, Person: person})
+					return err
+				})
+			}
+			requireOnlyUser := func(when, session, want string) {
+				t.Helper()
+				var only string
+				if err := database.Pool.QueryRow(t.Context(), `select coalesce(public.dispatch_session_reader_person(person, first_at, seen_before), 'nobody')
+					from agent_sessions where id = $1`, session).Scan(&only); err != nil || only != want {
+					t.Errorf("%s the only person who used %s is %s (%v), want %s", when, session, only, err, want)
+				}
+			}
+			turnRowSecurityOnForTest(t, database)
+			setSessionHistory(t, database, "-infinity")
+			if err := use("shared", "carol"); err != nil {
+				t.Fatalf("record carol's use: %v", err)
+			}
+			requireOnlyUser("while row security is on", "shared", "carol")
+
+			row.turnOff(t, database)
+			if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+				if _, err := tx.Exec(t.Context(), `select from agent_sessions where id = 'shared' for update`); err != nil {
+					return err
+				}
+				if err := use("shared", "bob"); !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+					t.Errorf("bob's use beside a held row is answered %v, want it to give up on the lock", err)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			turnRowSecurityOnForTest(t, database)
+			requireOnlyUser("once it is on again", "shared", row.counts)
+
+			setSessionHistory(t, database, time.Now().UTC().Format(time.RFC3339Nano))
+			if err := use("later", "carol"); err != nil {
+				t.Fatalf("record carol's use of a later session: %v", err)
+			}
+			requireOnlyUser("after a new time was set", "shared", "nobody")
+			requireOnlyUser("after a new time was set", "later", "carol")
 		})
 	}
 }
@@ -491,19 +565,31 @@ func TestTurningOnTwiceAtOnceKeepsTheFirstTime(t *testing.T) {
 	requireSwitch(t, database, "after both", "on")
 }
 
+func holdTransaction(t *testing.T, database *Store) pgx.Tx {
+	t.Helper()
+	tx, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	return tx
+}
+
+func answerBehind[T any](t *testing.T, database *Store, holder pgx.Tx, call func(*Store) T) <-chan T {
+	t.Helper()
+	one, pid := singleConnection(t, database)
+	answered := make(chan T, 1)
+	go func() { answered <- call(one) }()
+	if answer, early := awaitBlockedBy(t, database, BackendPID(holder), pid, answered); early {
+		t.Fatalf("the later one did not wait for the earlier, and was answered %v", answer)
+	}
+	return answered
+}
+
 // TestTurningOffAndAWriteThatLimitsAPersonPassEachOther: the later of the two waits for the earlier, and then sees what it
 // wrote.
 func TestTurningOffAndAWriteThatLimitsAPersonPassEachOther(t *testing.T) {
 	t.Parallel()
-	hold := func(t *testing.T, database *Store) pgx.Tx {
-		t.Helper()
-		tx, err := database.Pool.Begin(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
-		return tx
-	}
 	exec := func(t *testing.T, tx pgx.Tx, statement string) {
 		t.Helper()
 		if _, err := tx.Exec(t.Context(), statement); err != nil {
@@ -511,16 +597,6 @@ func TestTurningOffAndAWriteThatLimitsAPersonPassEachOther(t *testing.T) {
 		}
 	}
 	const limitDave = `insert into people (email, member_kind) values ('dave@example.com', 'restricted')`
-	behind := func(t *testing.T, database *Store, holder pgx.Tx, call func(*Store) string) <-chan string {
-		t.Helper()
-		one, pid := singleConnection(t, database)
-		answered := make(chan string, 1)
-		go func() { answered <- call(one) }()
-		if answer, early := awaitBlockedBy(t, database, BackendPID(holder), pid, answered); early {
-			t.Fatalf("the later one did not wait for the earlier, and was answered %q", answer)
-		}
-		return answered
-	}
 	turnOff := func(one *Store) string {
 		limited, err := one.TurnRowSecurityOff(t.Context())
 		return fmt.Sprintf("%q, %v", limited, err)
@@ -530,11 +606,11 @@ func TestTurningOffAndAWriteThatLimitsAPersonPassEachOther(t *testing.T) {
 		t.Parallel()
 		database := openTestStore(t)
 		turnRowSecurityOnForTest(t, database)
-		write := hold(t, database)
+		write := holdTransaction(t, database)
 		if err := RequireRowSecurity(t.Context(), write); err != nil {
 			t.Fatal(err)
 		}
-		off := behind(t, database, write, turnOff)
+		off := answerBehind(t, database, write, turnOff)
 		exec(t, write, limitDave)
 		if err := write.Commit(t.Context()); err != nil {
 			t.Fatal(err)
@@ -549,9 +625,9 @@ func TestTurningOffAndAWriteThatLimitsAPersonPassEachOther(t *testing.T) {
 		t.Parallel()
 		database := openTestStore(t)
 		turnRowSecurityOnForTest(t, database)
-		off := hold(t, database)
+		off := holdTransaction(t, database)
 		exec(t, off, `update row_security_switch set turned_on_at = null, seen_at = null`)
-		write := behind(t, database, off, func(one *Store) string {
+		write := answerBehind(t, database, off, func(one *Store) string {
 			return fmt.Sprint(pgx.BeginFunc(t.Context(), one.Pool, func(tx pgx.Tx) error { return RequireRowSecurity(t.Context(), tx) }))
 		})
 		if err := off.Commit(t.Context()); err != nil {

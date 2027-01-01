@@ -1155,6 +1155,9 @@ Run each command where the server's `DATABASE_URL` is set, with the release that
    Inserted too early, it makes the one person that Dispatch knows of a reader of a session that somebody else used as well.
    So insert it only when all of this holds:
 
+   - Row security is on.
+     While it is off, a use of a session can go unrecorded, and nothing refuses the row.
+
    - Every server records each use of a session.
      The database refuses the row while a session that it covers names one person although it was used before its row was made, and names that session (`session_history_complete_check`).
      Choose a later time then.
@@ -1170,8 +1173,16 @@ Run each command where the server's `DATABASE_URL` is set, with the release that
 
 7. To turn it off, run `envoy-dispatch row-security off`.
    It refuses, changes nothing and exits 1 while a person is limited, and names each.
-   While row security is off, a use of a session can go unrecorded, so the time of step 6 holds no longer: run `delete from session_history_complete` afterwards, and do step 6 again after the next `on`.
-   A session's stored readers (`agent_sessions.parties`, and the rows that take them from there) then have to be worked out again too, before anybody is limited: a new time changes no row, and no command does this yet.
+   It also deletes the row of step 6, because a use of a session can go unrecorded from then on.
+   Each session then counts as used by an unknown person, so the words of an agent are closed to the limited person who used it.
+   In the same transaction it begins the step `agent_sessions_keys` of the key fill again.
+   That step takes this person out of the readers that the session's own row in `agent_sessions` stores, and so out of each row that takes its readers from there, as in `session_owners`.
+   Until the step has ended, `on` refuses and nobody can be limited.
+   A server runs the step within about five minutes, unless the key fill is paused, has stopped itself, or its watch has ended ("Key fill", below).
+   In these cases `off`, `status` and both refusals name the statement or the command that starts it.
+   Whoever starts it after an ended watch watches the load on the database for the hour that the statement gives.
+   `off` waits for each open write of a session's row, and each new one waits until `off` has ended.
+   Do step 6 again after the next `on`: the new time holds for the sessions that begin after it.
 
 Once a project is private, a person is limited or row security is on, no rollback goes back past the last release that protects rows.
 An older server can name a hidden project in an event and keeps copies in the command bar without their sources, and under the policies it answers 500 for the lists of agents.
