@@ -1761,6 +1761,36 @@ func TestTaskLaunchRetirementRecordsCheckoutMismatch(t *testing.T) {
 	}
 }
 
+func TestALaunchWithNoSessionAndNoRevisionEndsOnlyByAnOrdinaryRetirement(t *testing.T) {
+	rig := testserver.NewTaskWorkflowRig(t)
+	rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
+	team := uuid.NewString()
+	attempt := rig.Take(t, "work", team)
+	path := "/runs/" + attempt + "/launches/"
+	bind := func(number string) (*httptest.ResponseRecorder, string) {
+		t.Helper()
+		binding := report.Binding{BindingID: uuid.NewString(), TeamRun: team, ReadinessRevision: rig.LaunchRevision(t, attempt)}
+		return rig.Call(t, http.MethodPut, path+number+apitest.DurableReportBind, rig.Daemon, binding), binding.BindingID
+	}
+	first, binding := bind("1")
+	confirmed := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "confirm the first launch", first, http.StatusOK))
+	if p := confirmed.Placement; p == nil || p.Workspace != "issue" || p.Revision != "" {
+		t.Fatalf("the first launch is placed at %+v, want the issue's copy with no revision", p)
+	}
+	mismatch := rig.RequestFor(t, http.MethodDelete, path+"1?result="+report.CheckoutMismatch, rig.Daemon, nil)
+	mismatch.Header.Set("X-Dispatch-Task-Binding", binding)
+	apitest.RequireRefused(t, rig.Serve(mismatch), http.StatusConflict, "RUN_REPORT_CONFLICT")
+	early, _ := bind("2")
+	apitest.RequireRefused(t, early, http.StatusConflict, "RUN_REPORT_CONFLICT")
+	ended := apitest.DecodeBody[report.Retirement](t, apitest.WantStatus(t, "retire the first launch",
+		rig.Call(t, http.MethodDelete, path+"1", rig.Daemon, nil), http.StatusOK))
+	if ended != (report.Retirement{}) {
+		t.Fatalf("the ordinary retirement answered %+v, want no result and no receipt", ended)
+	}
+	second, _ := bind("2")
+	apitest.WantStatus(t, "confirm the second launch", second, http.StatusOK)
+}
+
 func TestBuiltInJoinerAcceptsItsBoundImplementationReport(t *testing.T) {
 	const resultHead = "abcdef0123456789abcdef0123456789abcdef01"
 	rig := testserver.NewTaskWorkflowRig(t)

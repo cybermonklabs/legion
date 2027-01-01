@@ -851,7 +851,7 @@ type LaunchTurn struct {
 	Number int64
 	// First is the attempt's first launch, confirmed already or not.
 	First bool
-	// Next is a launch that the attempt does not hold yet and that comes right after its latest one, or is its first.
+	// Next is a launch that the attempt does not hold yet and that is its first, or comes right after its latest one once that one is retired.
 	Next bool
 }
 
@@ -862,6 +862,9 @@ func (w *TaskWorkflow) LaunchTurn(ctx context.Context, q store.Queryer, a *TaskA
 	if latest != nil {
 		if number <= latest.Number {
 			turn.First = number == a.Launches[0].Number
+			return turn, nil
+		}
+		if !latest.Retired {
 			return turn, nil
 		}
 		want = latest.Number + 1
@@ -875,7 +878,7 @@ func (w *TaskWorkflow) LaunchTurn(ctx context.Context, q store.Queryer, a *TaskA
 	return turn, err
 }
 
-func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *TaskAttempt, launch RunLaunch, evidence *report.ReviewComparison, supportsComparison bool) (report.Confirmation, error) {
+func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *TaskAttempt, launch RunLaunch, turn LaunchTurn, evidence *report.ReviewComparison, supportsComparison bool) (report.Confirmation, error) {
 	confirmation := report.Confirmation{Placement: launch.Placement}
 	if launch.DurableReports {
 		confirmation.ReportWriteRoute = report.DurableWriteRoute
@@ -889,11 +892,7 @@ func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *Task
 		return report.Confirmation{}, ErrTaskStale
 	}
 	if latest == nil || launch.Number > latest.Number {
-		turn, err := w.LaunchTurn(ctx, tx, a, launch.Number)
-		if err != nil {
-			return report.Confirmation{}, err
-		}
-		if !turn.Next || latest != nil && !latest.Retired {
+		if !turn.Next {
 			return report.Confirmation{}, ErrTaskStale
 		}
 		var pullBase *string
@@ -908,7 +907,7 @@ func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *Task
 				comparison = evidence
 			}
 		}
-		err = tx.QueryRow(ctx, `insert into workflow_run_launches
+		err := tx.QueryRow(ctx, `insert into workflow_run_launches
 			(issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, agent_key, placement, readiness_revision, review_base, review_comparison, durable_reports)
 			values ($1, $2::uuid, $3, $2::uuid::text, 'task', 0, 1, $4, $5, $6, $7, $8,
 				nullif(coalesce($9::text, (select base_sha from merge_window_repositories where repo = lower($7::jsonb->>'repository'))), ''), $10, $11)
