@@ -64,14 +64,11 @@ func (r *roomSync) connected() {
 
 func (r *roomSync) register(hub *pglisten.Hub) (run func(ctx context.Context)) {
 	catchUps, awareness := r.catchUpLane(), newRoomSyncLane(roomSyncHandler{})
-	hub.Handle(documentAwarenessChannel, func(payload string) {
-		if r.service.roomFaults.DropsLegacy(documentAwarenessChannel) {
-			return
-		}
+	hub.Handle(documentAwarenessChannel, r.service.roomFaults.AroundLegacy(documentAwarenessChannel, func(payload string) {
 		if !awareness.push(func(ctx context.Context) { r.awarenessNotified(ctx, payload) }) {
 			r.service.dropRoomSync(documentAwarenessChannel, 1)
 		}
-	})
+	}))
 	hub.OnConnected(r.connected)
 	reread := r.service.roomReread.start()
 	return func(ctx context.Context) {
@@ -122,8 +119,8 @@ func (r *roomSync) lookAgainAfter(connection envoybus.RoomConnection) time.Durat
 	switch {
 	case connection == envoybus.RoomRenewing:
 		return envoybus.RoomRenewalLimit
-	case connection == envoybus.RoomCut && !r.service.roomFaults.OutageRenewalOff():
-		return r.service.awarenessRelay.outageTimes.renewal
+	case connection == envoybus.RoomCut:
+		return r.service.roomFaults.OutageRenewal(r.service.awarenessRelay.outageTimes.renewal)
 	default:
 		return 0
 	}

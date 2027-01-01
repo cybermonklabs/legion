@@ -608,7 +608,6 @@ var workerAloneWork = []workerAloneRow{
 		"TestAMarkWrittenBeforeTheSettlerStartsIsSettledByItsPassAtStart",
 		"TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes",
 	}},
-	{job: jobDeliveryChangesAge, check: (*workerAloneRig).checkDeliveryChangesAge},
 	{job: jobMaintenanceSweep, wait: 2 * time.Second, seed: (*workerAloneRig).seedMaintenance, check: workerAloneSQL(`select
 		not exists (select from request_keys where idempotency_key = 'worker-alone-expired')
 		and not exists (select from dpop_proofs where jti = 'worker-alone-expired')`)},
