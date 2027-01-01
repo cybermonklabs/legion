@@ -130,7 +130,8 @@ func TestTheReplayRunnerDeliversAKeptRoleCopyToTheRolesHolderWithTheHoldersTake(
 	require.NoError(t, err)
 	sessions, err := rig.js.CreateOrUpdateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: bus.SessionBucket, Storage: jetstream.MemoryStorage})
 	require.NoError(t, err)
-	entry, err := json.Marshal(map[string]any{"session_id": historicalTestSession, "updated_at": time.Now().UnixMilli()})
+	entry, err := json.Marshal(map[string]any{"session_id": historicalTestSession, "machine_id": "historical-mail", "projects": []string{},
+		"updated_at": time.Now().UnixMilli()})
 	require.NoError(t, err)
 	_, err = sessions.Put(ctx, historicalTestSession, entry)
 	require.NoError(t, err)
