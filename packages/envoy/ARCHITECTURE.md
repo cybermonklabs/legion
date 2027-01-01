@@ -667,6 +667,7 @@ The four share one module, which pins their dependency versions, and one image; 
   Code of one subject that other subjects call too stands in a package of its own, so that an edit of it compiles that package and its users, and not all of core and every subject.
   Where a subject lower in the order calls it, that package stands beside core: `core/documentkit`, `core/conversationkit`, `core/legionkit` and `core/checkkit`.
   Otherwise it stands below its subject: `search/searchkit`, `graph/graphkit` and `issues/issuekit`.
+  `core/wirekit` holds how a request is read, how an answer or a refusal is written, and the keys that make a repeated write safe; it needs no `Server`.
   `core/requestkit` holds the steps around every handler that no other code of core calls, such as the keys that make a repeated write safe.
   Each package declares a `Server` that embeds the one of core, and a caller that holds only the one of core calls a method as `searchkit.Of(s.Server).RunKeywordSearch(...)`.
   Such a package imports only what stands before it in `checks/subject-order/depguard.yml`.
@@ -912,7 +913,7 @@ The four share one module, which pins their dependency versions, and one image; 
   The store's triggers move a comment list's watermark with every write that decides a listed document, so for a list at the present the validator reads no comment and a `304` to a reader who sees every row costs the same at any length.
   `GET /api/v2/issues/{key}/comment-threads` with `after` is the exception: it finds the issue's newest thread among all its comments before it compares the `ETag`, because an `after` above that thread is refused and never answered `304`.
   Where a process keeps the rows of a comment list for several readers, a build for another reader first reads again each kept row whose documents can differ by reader: without that read, the row would show one reader the documents of another.
-  One exception is `ReceivingBodies` (`internal/dispatch/api/core/request_key_received.go`), state a later request reads from one process's memory alone: the count of each keyed request body that process is reading, which `GET /api/v2/request-keys/{key}/received` answers to the caller the key belongs to.
+  One exception is `ReceivingBodies` (`internal/dispatch/api/core/wirekit/request_key_received.go`), state a later request reads from one process's memory alone: the count of each keyed request body that process is reading, which `GET /api/v2/request-keys/{key}/received` answers to the caller the key belongs to.
   It is safe there because only the process reading a body can answer how much of it has arrived, no request needs that answer, and every other process answers 404, which tells a client nothing, so the client keeps the silence bound it had.
   A process also keeps its boot's keyword ranking in memory, so a process that started before its database held `pg_textsearch` ranks differently from one that started after.
   Each process reads the database's state again at boot, so a restart loses no state another request needs.
@@ -1622,6 +1623,7 @@ The four share one module, which pins their dependency versions, and one image; 
 - A `/api/v2` row answers a past time only where its own read class says so (`core.AnswersAtACut`), since a handler that reads the present for one part would show present data as past data.
   Its handler reads every part at the cut that the request's context carries (`asof.CutFrom`), except a part that the route's own text gives as a present value, through readers that answer at a cut whether or not the `/api/v1` route calls them there.
   The two issue lists send a statement of their own (`internal/dispatch/api/issues/issue_list_v2_as_of.go`), because the statement of the present list reads tables that keep no past form.
+  `workflow_nodes` and `workflow_tuples` hold no row at a past time, except for a read whose cut asks for them with `WithWorkflowRecords` (`internal/dispatch/asof/shadows_workflow.go`): that read builds each node from the values that its tuples recorded by then.
   Each handler names each member that the records of that time do not give by its place in the `/api/v2` answer.
   The row declares those places in `AbsentFields`, and the `/api/v2` document then requires none of these members in any answer that holds them, except a member whose field says in `StillRequired` which client needs it.
   The document states one requirement for each schema, so where two rows answer the same schema, each of them marks the member.
