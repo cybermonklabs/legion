@@ -256,7 +256,7 @@ func replaySchemas(out io.Writer, release, tree, buildDir, binary, migrationsDir
 	fmt.Fprintln(out, "Run previous daemon database tests on the candidate-migrated schema")
 	migrated, migratedErr := runReplayTests(out, tree, buildDir, binary, migrationsDir, pending, skip)
 	for _, column := range skip {
-		fmt.Fprintf(out, "Subtests named %s not covered: the candidate migrations add that column, and no subtest of that name ran on the untouched %s schema\n", column, release)
+		fmt.Fprintf(out, "Left out on the candidate-migrated schema: any subtest named %s one level below a test; the candidate migrations add that column, and no subtest of that name ran on the untouched %s schema\n", column, release)
 	}
 	return errors.Join(baselineErr, migratedErr, compareReplay(out, release, baseline, migrated))
 }
@@ -366,9 +366,11 @@ func runReplayPackage(out io.Writer, tree, buildDir, binary, migrationsDir, pkg 
 	if err := databases.Close(); err != nil {
 		return replaySuite{}, err
 	}
-	// go test splits a -test.skip pattern at each | and / outside parentheses, and skips a test that the
-	// whole of an alternative matches: one that starts with / matches a subtest one level down whose
-	// name its second element matches, and only part of each test, which still runs.
+	// go test splits a -test.skip pattern at each | and / outside parentheses and tries the alternatives in
+	// order: it skips a test when the first alternative that matches its name matches all of it. An
+	// alternative that starts with / matches each top-level test in part, so it must come after
+	// replayTestSkip, or the two old catalog assertions would run; it matches all of a name only for a
+	// subtest one level down whose own name its second element matches.
 	pattern := replayTestSkip
 	if len(skip) > 0 {
 		pattern += "|/^(" + strings.Join(replayQuoted(skip), "|") + ")$"
