@@ -71,7 +71,6 @@ _GENERATED_SQL = [
     "TestContentRowSecurityMigrationMatchesRegistry",
     "TestEveryFixedKeyTableHasNoMutableProtectionSource",
     "TestEveryTableWhoseRowsAWriteLocksHasAPlaceAndItsPrimaryKey",
-    "TestFunctionsThatHoldOneTextHaveItsClass",
     "TestInstalledStampAndPredecessorAgreeWithQuery",
     "TestNewestSchemaPropagationFunctionsMatchFinalStageByteForByte",
     "TestNoLaterFileTakesTheSettingsOfAKeyFunction",
