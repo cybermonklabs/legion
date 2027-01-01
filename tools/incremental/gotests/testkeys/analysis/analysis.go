@@ -4,7 +4,6 @@
 package analysis
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -86,14 +85,12 @@ type Binary struct {
 	Uses    []Use    `json:"uses"`
 	// Turns are Tests in the order of the source, and Parallel those of them that nothing keeps from running beside each
 	// other. Whoever runs the tests fills them in.
-	Turns    []string          `json:"turns,omitempty"`
-	Parallel []string          `json:"parallel,omitempty"`
-	Keys     map[string]string `json:"keys"`
+	Turns    []string `json:"turns,omitempty"`
+	Parallel []string `json:"parallel,omitempty"`
 	// Dirs are the directories of the packages in which Uses stand, by the packages' paths.
 	Dirs map[string]string `json:"dirs"`
 	// Sources hashes every file that the go command hashes for the binary (Bytes).
 	Sources  string            `json:"sources"`
-	Closed   map[string]string `json:"-"`
 	Packages []*golist.Package `json:"-"`
 	Stats    keys.Stats        `json:"-"`
 	// Versions are the files that decide which version of each module the binary links, there or not. And
@@ -130,12 +127,12 @@ func Load(ctx context.Context, dir, pattern string, o Options) (*Binary, error) 
 	if err != nil {
 		return nil, err
 	}
-	engine := &keys.Engine{Store: kept, Analyser: version, Settings: o.Settings, NeedGraph: true}
+	engine := &keys.Engine{Store: kept, Analyser: version, Settings: o.Settings, OnlyGraph: true}
 	res, err := engine.Run(ctx, listed)
 	if err != nil {
 		return nil, err
 	}
-	b := &Binary{Format: Format, Path: listed.Target, Name: o.Name(listed.Target), Packages: listed.Packages, Stats: res.Stats, Versions: listed.Versions, Repository: res.Repository, Sources: res.Sources, Keys: map[string]string{}, Dirs: map[string]string{}}
+	b := &Binary{Format: Format, Path: listed.Target, Name: o.Name(listed.Target), Packages: listed.Packages, Stats: res.Stats, Versions: listed.Versions, Repository: res.Repository, Sources: res.Sources, Dirs: map[string]string{}}
 	for _, p := range listed.Packages {
 		if p.Own {
 			b.Dirs[p.Path] = p.Dir
@@ -144,10 +141,7 @@ func Load(ctx context.Context, dir, pattern string, o Options) (*Binary, error) 
 	if res.Graph == nil {
 		return nil, fmt.Errorf("%s: the analysis gave no graph", pattern)
 	}
-	for _, t := range res.Tests {
-		b.Unknown = cmp.Or(b.Unknown, t.Unknown)
-		b.Keys[t.Name] = t.Key
-	}
+	b.Unknown = res.Graph.Unknown()
 	for _, s := range res.Summaries {
 		for _, p := range listed.Tests {
 			if s.Path == p.Path {
@@ -160,7 +154,7 @@ func Load(ctx context.Context, dir, pattern string, o Options) (*Binary, error) 
 	b.Settings, b.Inits, b.Starts = res.Graph.Settings(), res.Graph.InitOrder(), res.Graph.Starts()
 	b.Build = store.Key(append([]string{"go-build/v2"}, b.Settings...)...)
 	b.Order = store.Key(append([]string{"go-order/v1"}, b.Inits...)...)
-	b.Uses, b.Closed = res.Graph.Uses(), res.Graph.DeclKeys()
+	b.Uses = res.Graph.Uses()
 	return b, nil
 }
 

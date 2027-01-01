@@ -30,6 +30,9 @@ type binary struct {
 	doubt    string
 }
 
+// errUnbuilt is how each process of a program ends that was not built. What the compiler said is shown once.
+var errUnbuilt = errors.New("its program was not built")
+
 // build builds the program. Its directory is the same each time, so the go command finds what it built there before.
 func (p *plugin) build(ctx context.Context, of listed, a *program) (*binary, error) {
 	began := time.Now()
@@ -43,9 +46,20 @@ func (p *plugin) build(ctx context.Context, of listed, a *program) (*binary, err
 		return nil, err
 	}
 	b := &binary{program: a, file: filepath.Join(at, path.Base(of.Path)+".test"), tables: tables}
-	args := slices.Concat([]string{"test", "-c", "-vet=off", "-buildvcs=false", "-overlay=" + overlay, "-o", b.file}, p.options.args(), []string{of.Path})
-	if _, err := command(ctx, p.root, "go", args...); err != nil {
-		return nil, err
+	test := func(more ...string) error {
+		args := slices.Concat([]string{"test", "-c", "-vet=off", "-buildvcs=false", "-o", b.file}, more, p.options.args(), []string{of.Path})
+		_, err := command(ctx, p.root, "go", args...)
+		return err
+	}
+	if err := test("-overlay=" + overlay); err != nil {
+		// The copies with flags have other names and columns, so what somebody reads comes from a build of the files themselves.
+		if plain := test(); plain != nil {
+			err = plain
+		} else {
+			err = fmt.Errorf("it compiles, and its copy with flags does not, which is a fault of this plug-in:\n%w", err)
+		}
+		p.show("program "+of.Name, err.Error())
+		return nil, errUnbuilt
 	}
 	// The unit of the program can have been kept, and then its record is from the files as they were when the engine looked, which is
 	// after this program began.
@@ -150,7 +164,7 @@ func (p *plugin) runTests(ctx context.Context, w work, r *ran) error {
 		return fmt.Errorf("%s\n%s", strings.Join(bad, ", "), shown.String())
 	}
 	if skipped > 0 {
-		r.Outputs = map[string]inline{"word": {fmt.Sprintf("%d of %d skipped", skipped, len(w.tests))}}
+		r.Outputs = map[string]output{"word": {"text": fmt.Sprintf("%d of %d skipped", skipped, len(w.tests))}}
 	}
 	return p.record(b, w, r, log, flagged, temp)
 }
@@ -223,7 +237,10 @@ func (p *plugin) record(b *binary, w work, r *ran, log, flagged, temp string) er
 		if must := p.makers[w.of.Path].ran; must != "" && record.Ran[must] == "" {
 			return incomplete("it did not run " + must + ", so what the others copy was there already, and nobody knows what made it")
 		}
-		r.Outputs = map[string]inline{outRan: {saysOf(record)}}
+		if r.Outputs == nil {
+			r.Outputs = map[string]output{}
+		}
+		r.Outputs[outRan] = output{"text": saysOf(record)}
 	}
 	return nil
 }

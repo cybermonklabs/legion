@@ -340,7 +340,9 @@ func (p *plugin) one(ctx context.Context, name string) ran {
 	if err != nil {
 		r.Ended, r.Complete = "failed", "it did not end well"
 		r.Word, _, _ = strings.Cut(err.Error(), "\n")
-		p.show(name, err.Error())
+		if !errors.Is(err, errUnbuilt) {
+			p.show(name, err.Error())
+		}
 	}
 	r.Unit, r.ObservedBy, r.TookMS = name, "plug-in", time.Since(began).Milliseconds()
 	return r
@@ -376,11 +378,35 @@ func (p *plugin) runProgram(ctx context.Context, w work, r *ran) error {
 		return err
 	}
 	r.Asked, r.Complete = a.rests, a.complete
-	r.Outputs = map[string]inline{outCode: {table(a.code)}, outBuild: {a.code.Build + " " + a.code.Unknown}, outStart: {a.code.Start}}
+	at, err := p.writeTable(w.of.Name, table(a.code))
+	if err != nil {
+		return err
+	}
+	r.Outputs = map[string]output{outCode: {"path": at}, outBuild: {"text": a.code.Build + " " + a.code.Unknown}, outStart: {"text": a.code.Start}}
 	if p.byUse {
-		r.Outputs[outStart], r.Outputs[outStarts] = inline{a.code.StartByUse}, inline{a.code.Start}
+		r.Outputs[outStart], r.Outputs[outStarts] = output{"text": a.code.StartByUse}, output{"text": a.code.Start}
 	}
 	return nil
+}
+
+// writeTable gives the place of a program's table of keys, from the root. It is a file, because the engine hands out the text of an
+// answer itself where that is all that it has, and each record of a process would hold the table.
+func (p *plugin) writeTable(name, text string) (string, error) {
+	at := filepath.Join(".incremental", "gotests", "tables", digest(name)[:16])
+	whole := filepath.Join(p.root, at)
+	if err := os.MkdirAll(filepath.Dir(whole), 0o755); err != nil {
+		return "", err
+	}
+	beside, err := os.CreateTemp(filepath.Dir(whole), "new-")
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = os.Remove(beside.Name()) }()
+	_, err = beside.WriteString(text)
+	if err := errors.Join(err, beside.Close()); err != nil {
+		return "", err
+	}
+	return at, os.Rename(beside.Name(), whole)
 }
 
 func (p *plugin) program(ctx context.Context, of listed) (*program, error) {

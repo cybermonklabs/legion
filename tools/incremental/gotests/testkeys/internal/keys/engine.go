@@ -62,7 +62,8 @@ import (
 // as the link-time values a Bazel target sets; each joins every key. With Fresh, the engine reads
 // nothing from the store, analyses every package from its source and stores nothing. With
 // NeedGraph, it computes the keys from the summaries even when the store holds them, so the result
-// has the graph that explains them. BazelRoot names the workspace when Bazel builds the binary,
+// has the graph that explains them. With OnlyGraph, it gives the graph and no keys: a walk for each of 7,000 tests takes
+// seconds. BazelRoot names the workspace when Bazel builds the binary,
 // using its pinned C toolchain instead of the compiler that the go command names.
 type Engine struct {
 	Store     store.Store
@@ -71,6 +72,7 @@ type Engine struct {
 	BazelRoot string
 	Fresh     bool
 	NeedGraph bool
+	OnlyGraph bool
 }
 
 // Stats counts the work of a run: the packages of the binary, those of the repository's own
@@ -194,7 +196,7 @@ func (e *Engine) Run(ctx context.Context, bin *golist.Binary) (*Result, error) {
 		settings = append(settings, "header "+path+" "+r.headers[path])
 	}
 	binary := r.binaryKey(settings)
-	if !e.Fresh && !e.NeedGraph {
+	if !e.Fresh && !e.NeedGraph && !e.OnlyGraph {
 		if ks, ok := r.storedKeys(ctx, binary); ok {
 			r.stats.KeysFromStore = true
 			return r.result(binary, ks, nil, nil, start), nil
@@ -212,6 +214,9 @@ func (e *Engine) Run(ctx context.Context, bin *golist.Binary) (*Result, error) {
 	g, err := NewGraph(sums, settings, r.packages(), r.testPaths(), cmp.Or(unknown, r.dependencyReason(ctx)))
 	if err != nil {
 		return nil, err
+	}
+	if e.OnlyGraph {
+		return r.result(binary, &keysetRecord{}, g, sums, start), nil
 	}
 	ks := &keysetRecord{Format: keysetFormat, Tests: g.Keys(), Groups: g.Groups()}
 	r.keepRecord(ctx, binary, ks)

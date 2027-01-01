@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestMain is the plug-in itself where the engine starts this program.
@@ -51,6 +52,7 @@ func (h *host) write(name, text string) {
 // run lets the engine decide and run, and gives the units that ran. One that failed has "failed " before its name.
 func (h *host) run() (ran []string) {
 	h.t.Helper()
+	time.Sleep(3 * tick) // the plug-in doubts a file that changed just before it began
 	args := slices.Concat([]string{"run", "--store", h.store, "--root", h.root, "--", os.Args[0]}, h.args, []string{"."})
 	cmd := exec.Command(os.Getenv("INCREMENTAL_ENGINE"), args...)
 	cmd.Env = append(append(os.Environ(), "GOTESTS_PLUGIN=1"), h.env...)
@@ -79,6 +81,13 @@ func (h *host) run() (ran []string) {
 	h.t.Logf("%s%s", out, said.String())
 	slices.Sort(ran)
 	return ran
+}
+
+func failed(units []string) (out []string) {
+	for _, unit := range units {
+		out = append(out, "failed "+unit)
+	}
+	return out
 }
 
 func (h *host) expect(what string, units ...string) {
@@ -159,7 +168,7 @@ func TestTheEngineRunsWhatUsedAChange(t *testing.T) {
 		{"a start-up variable", "low/low.go", `New("two")`, `New("2")`, all},
 		{"a file", "testdata/words.txt", "one", "two", []string{"m TestReads"}},
 		{"another name for a test", "m_test.go", "func TestTwo", "func TestDeux", []string{made, "m TestDeux", "m TestStarts"}},
-		{"a program that no longer compiles", "m.go", `return "two"`, `return 2`, []string{"failed " + made}},
+		{"a program that no longer compiles", "m.go", `return "two"`, `return 2`, append(failed(all[:7]), made)},
 	} {
 		text := project[c.file]
 		if strings.Count(text, c.old) != 1 {
@@ -187,7 +196,7 @@ func TestAStartUpVariableCountsForItsUsersWhereThatIsSaid(t *testing.T) {
 	h.expect("no edit", "m TestStarts")
 	h.write("low/low.go", strings.Replace(project["low/low.go"], `New("two")`, `New("2")`, 1))
 	h.expect("a first value that no test uses", "program m", "start m", "m TestStarts")
-	h.write("low/low.go", strings.Replace(project["low/low.go"], `"errors"`, "\"errors\"\n\t\"os\"", 1)+"\nfunc init() { os.Exit(3) }\n")
+	h.write("low/low.go", strings.Replace(project["low/low.go"], `"errors"`, "(\n\t\"errors\"\n\t\"os\"\n)", 1)+"\nfunc init() { os.Exit(3) }\n")
 	h.expect("a program that ends before its first test", "program m", "failed start m", "failed m TestOne", "failed m TestTwo", "failed m TestReads", "failed m TestLists", "failed m TestVariable", "failed m TestStarts", "failed m TestSkips")
 }
 

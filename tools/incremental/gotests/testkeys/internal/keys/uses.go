@@ -98,6 +98,9 @@ func (g *Graph) InitOrder() []string { return g.order }
 // Starts are the packages of the binary, by their IDs, with what each runs before the first test.
 func (g *Graph) Starts() []Start { return g.starts }
 
+// Unknown says why nothing about the binary can be trusted, or is empty.
+func (g *Graph) Unknown() string { return g.unknown }
+
 // Settings are what every key of the binary holds of how it is built.
 func (g *Graph) Settings() []string { return g.settings }
 

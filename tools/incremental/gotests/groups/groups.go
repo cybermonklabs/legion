@@ -238,8 +238,9 @@ func (h *byName) Pop() any {
 
 // Cut puts neighbouring tests into groups of about size. tests are in the order of the source.
 //
-// Where a group begins depends on the name of its first test alone. So a test that comes, goes or gets another name changes the group
-// that it is in, or parts it in two, and no other one: nobody has to remember the groups of before.
+// A group begins at each test whose name has a hash that size divides, so nobody has to remember the groups of before. A test that
+// comes, goes or gets another name changes its own group, and the groups after it up to the next such name, where the count of
+// 2*size had to part a long stretch without one.
 func Cut(tests []string, size int) (out [][]string) {
 	from := 0
 	for i, test := range tests {

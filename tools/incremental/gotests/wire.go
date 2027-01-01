@@ -99,17 +99,15 @@ type used struct {
 	Keys [][2][]uint64 `json:"keys"`
 }
 
-// inline is an output that is no file.
-type inline struct {
-	Text string `json:"text"`
-}
+// output has the "path" of a file from the root, or a short "text".
+type output map[string]string
 
 // ran is how a unit ended. Asked holds facts, and questions that the engine looks up after the run.
 type ran struct {
 	Unit       string            `json:"unit"`
 	Ended      string            `json:"ended"`
 	Word       string            `json:"word,omitempty"`
-	Outputs    map[string]inline `json:"outputs,omitempty"`
+	Outputs    map[string]output `json:"outputs,omitempty"`
 	Asked      []any             `json:"asked,omitempty"`
 	Used       *used             `json:"used,omitempty"`
 	Complete   any               `json:"complete"`
