@@ -190,8 +190,13 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	}
 	pod := r.storedPod(s.Name)
 	if s.mode() != modeSuspended && ownedBy(pod, s.UID) && frozen(pod) {
-		if s, err = r.endFrozenPod(bounded, s, pod); err != nil {
-			return fail("end its pod, whose launcher no longer answers", err)
+		if pod, err = r.apiPod(bounded, s.Name); err != nil {
+			return fail("read its pod, whose launcher no longer answers", err)
+		}
+		if ownedBy(pod, s.UID) && frozen(pod) {
+			if s, err = r.endFrozenPod(bounded, s, pod); err != nil {
+				return fail("end its pod, whose launcher no longer answers", err)
+			}
 		}
 	}
 	if spec.WaitForPodRound && !taskPod {

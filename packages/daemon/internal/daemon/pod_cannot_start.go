@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -33,18 +34,33 @@ const podFreezesCountFor = 24 * time.Hour
 // podFailures hands what the runtime says of failed pods to the workflow, which is built after it.
 type podFailures struct {
 	workflow atomic.Pointer[workflowRuntime]
+
+	// recording lets each record count the ones before it.
+	recording sync.Mutex
 }
 
-// failed records the failure. At an error nothing is recorded, and the runtime ends no frozen pod then.
+// failed records the failure. At an error a frozen pod is not recorded, and the runtime does not end it then,
+// so its next look asks again. Nothing asks again about a failed start, so that one is tried until it is recorded.
 func (p *podFailures) failed(ctx context.Context, f runtime.PodFailure) error {
 	w := p.workflow.Load()
 	if w == nil {
 		return errors.New("the daemon has not read its issues yet")
 	}
-	if err := store.Transact(pg.Worker(ctx, pg.ClassSupervise), w.pool, func(ctx context.Context, tx pgx.Tx) error { return w.recordPodFailure(ctx, tx, f) }); err != nil {
-		return err
+	recorded := func(ctx context.Context) error {
+		p.recording.Lock()
+		defer p.recording.Unlock()
+		ctx, cancel := context.WithTimeout(ctx, readyReleaseTimeout)
+		defer cancel()
+		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error { return w.recordPodFailure(ctx, tx, f) }); err != nil {
+			return err
+		}
+		w.wakeOutbox(f.Issue, record.OutboxKindControllerNotice)
+		return nil
 	}
-	w.wakeOutbox(f.Issue, record.OutboxKindControllerNotice)
+	if f.Frozen {
+		return recorded(pg.Worker(ctx, pg.ClassSupervise))
+	}
+	go retryUntilApplied(pg.Worker(w.lifetime(), pg.ClassSupervise), w.log, alertRetryFirst, alertRetryMost, "record the failed start of an issue's pod", recorded)
 	return nil
 }
 
@@ -86,8 +102,8 @@ func (w *workflowRuntime) recordPodFailure(ctx context.Context, tx pgx.Tx, f run
 		return err
 	}
 	var count int
-	if err := tx.QueryRow(ctx, `select count(*) from processed_events where source = $1 and starts_with(event_id, $2) and processed_at > $3`,
-		source, of, lastTold).Scan(&count); err != nil || count < limit {
+	if err := tx.QueryRow(ctx, `select count(*) from processed_events where source = $1 and starts_with(event_id, $2) and processed_at > $3 and processed_at > $4`,
+		source, of, since, lastTold).Scan(&count); err != nil || count < limit {
 		return err
 	}
 	tag, err := tx.Exec(ctx, `insert into processed_events (source, event_id, processed_at) values ($1, $2, $3)

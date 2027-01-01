@@ -93,12 +93,14 @@ frozen_judge='
       (if $run == "restarted" and (.restarts // 0) < 1 then "UNKNOWN the container was not started again" else empty end)
     ] as $missing |
     if $missing != [] then $missing[] else
+    (if $settings != [10, 30] then "the probe asks every \($settings[0]) seconds and gives up after \($settings[1]) failures, want 10 and 30" else empty end),
     (if .wrote != [] then "somebody wrote to the agent: \(.wrote[0])" else empty end),
     (if $run != "sandbox" and .after != .before then "the agent did not go on with the same task in the same conversation" else empty end),
     (if $run != "sandbox" and .architect + .controller != [] then "somebody was told: \(.architect + .controller | first)" else empty end),
     if $run | IN("paused", "sandbox") then
       (if .marked == null then "Kubernetes did not mark the pod"
         elif .ended == null then "the daemon did not end the pod"
+        elif .ended < .marked then "the daemon ended the pod \(.marked - .ended) seconds before the mark"
         elif .ended > .marked + 30 then "the daemon ended the pod \(.ended - .marked) seconds after the mark, want at most 30" else empty end),
       (if .started != null and (.gone == null or .started < .gone) then "an agent started in a new pod before the old one was gone" else empty end),
       if $run == "paused" then
@@ -129,6 +131,9 @@ self_test_frozen() {
     says("Kubernetes did not mark the pod"; "sandbox"; .marked = null | .ended = null),
     says("the daemon did not end the pod"; "paused"; .ended = null),
     says("31 seconds after the mark"; "paused"; .ended = 1031),
+    says("1 seconds before the mark"; "paused"; .ended = 999),
+    says("gives up after 1 failures"; "paused"; .probe.failures = 1),
+    says("asks every 1 seconds"; "sandbox"; .probe.period = 1),
     says("before the old one was gone"; "paused"; .started = 1039),
     says("before the old one was gone"; "sandbox"; .started = 1060),
     says("does not say why"; "paused"; .why = null),

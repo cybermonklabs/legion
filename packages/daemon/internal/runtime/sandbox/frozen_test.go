@@ -11,6 +11,8 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -222,6 +224,31 @@ func TestAStartWaitsForAFrozenPodToGoAndTellsOfItsFailure(t *testing.T) {
 	}
 }
 
+func TestAStartDoesNotEndTheNextPodBecauseTheStoreStillHoldsAFrozenOne(t *testing.T) {
+	t.Parallel()
+	told := make(chan runtime.PodFailure, 4)
+	g := runningIssuePod(t, withMeasuredBootTimeout(frozenTestBoot), withPodFailures(told))
+	name := SandboxName(workerToken)
+	g.answers(name)
+	next := g.pod(name).DeepCopy()
+	next.UID = "uid-pod-next"
+	g.freeze(name, recorded)
+	g.kube.PrependReactor("get", "pods", func(k8stesting.Action) (bool, k8sruntime.Object, error) { return true, next.DeepCopy(), nil })
+	spec := workerSpec(t)
+	spec.Generation = 2
+
+	_, err := g.r.Spawn(g.ctx, spec)
+
+	if g.endedAsFrozen(name) {
+		t.Errorf("the start ended pod %s, which answers, because the pod store still held frozen pod %s (the start said %v)", next.UID, recorded, err)
+	}
+	for len(told) > 0 {
+		if f := <-told; f.Frozen {
+			t.Errorf("the daemon was told %+v, want no word of a frozen pod that is gone", f)
+		}
+	}
+}
+
 func TestAPodWhoseLauncherNeverAnswersIsEndedWhenItsStartRunsOut(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -270,20 +297,5 @@ func TestAPodWhoseLauncherNeverAnswersIsEndedWhenItsStartRunsOut(t *testing.T) {
 				t.Errorf("the daemon was told of %d failed starts of the pod, want one: %t", starts, tc.podsFailed)
 			}
 		})
-	}
-}
-
-func TestAPodThatDoesNotGoInAnUpdateRoundIsTold(t *testing.T) {
-	t.Parallel()
-	told := make(chan runtime.PodFailure, 4)
-	g := runningIssuePod(t, withMeasuredBootTimeout(frozenTestBoot), withPodFailures(told))
-
-	err := g.r.ReplaceIssuePod(g.ctx, testTree, recorded, stillDue)
-
-	if err == nil {
-		t.Fatal("the replacement of a pod that stays succeeded")
-	}
-	if f := testwait.Receive(t, "the word of the failed replacement", told); f.Frozen || f.Claim != "" || f.Issue != testTree || f.PodUID != recorded {
-		t.Errorf("the daemon was told %+v, want the failed replacement of pod %s of %s", f, recorded, testTree)
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 type failedPodRig struct {
@@ -98,6 +99,9 @@ func TestTheControllerIsToldOnceOfAPodThatCannotStart(t *testing.T) {
 		string(record.OutboxKindControllerNotice)).Scan(&reason, &kind); err != nil {
 		t.Fatal(err)
 	}
+	if kind != "worker-died" {
+		t.Errorf("the notice has the kind %q, want worker-died", kind)
+	}
 	for _, want := range []string{"LEGION-1", "3 starts", "agents/legion-1", "uid-stuck", "node-7", "timed out waiting for the pod", "You may delete that pod"} {
 		if !strings.Contains(reason, want) {
 			t.Errorf("the notice %q does not say %q", reason, want)
@@ -111,6 +115,35 @@ func TestTheControllerIsToldOnceOfAPodThatCannotStart(t *testing.T) {
 	r.told(1, "after an agent was ready and two more starts failed")
 	r.startFails(claim.RoleArchitect)
 	r.told(2, "after an agent was ready and a third start failed")
+}
+
+func TestAFailedStartThatTheStoreRefusesIsCountedLater(t *testing.T) {
+	t.Parallel()
+	r := newFailedPodRig(t)
+	r.w.life = t.Context()
+	failures := &podFailures{}
+	failures.workflow.Store(r.w)
+	fails := func(f runtime.PodFailure) error {
+		r.now = r.now.Add(time.Minute)
+		f.Issue, f.Pod, f.At, f.Cause = "LEGION-1", "agents/legion-1", r.now, "timed out waiting for the pod"
+		return failures.failed(t.Context(), f)
+	}
+	r.startFails(claim.RoleTester)
+	r.startFails(claim.RoleTester)
+	if _, err := r.pool.Exec(t.Context(), `alter table processed_events rename to processed_events_away`); err != nil {
+		t.Fatal(err)
+	}
+	if err := fails(runtime.PodFailure{PodUID: "uid-frozen", Frozen: true}); err == nil {
+		t.Error("a frozen pod that the store refused counts as recorded, so the runtime would end it")
+	}
+	if err := fails(runtime.PodFailure{Claim: mustClaimToken(t, "LEGION-1", claim.RoleTester), PodUID: "uid-stuck"}); err != nil {
+		t.Fatal(err)
+	}
+	r.told(0, "while the store refuses the third failed start")
+	if _, err := r.pool.Exec(t.Context(), `alter table processed_events_away rename to processed_events`); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the notice of the third failed start", func() bool { return controllerNoticesOf(t, r.pool, "LEGION-1") == 1 })
 }
 
 func TestThreePodsThatFreezeWithinADayAreToldToTheController(t *testing.T) {
