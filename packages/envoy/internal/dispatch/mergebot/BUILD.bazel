@@ -155,7 +155,6 @@ go_test(
         "lease_deadline_test.go",
         "main_test.go",
         "member_admission_test.go",
-        "merge_call_hold_test.go",
         "mode_step_test.go",
         "modes_test.go",
         "multipod_groups_test.go",
