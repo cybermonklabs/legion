@@ -3,9 +3,10 @@ import { useEffect } from "react";
 import { useLocation } from "react-router-dom";
 
 import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
-import { issueDocumentAsksQuery, issueQuery } from "../../api/queries";
+import { issueDocumentAsksQuery, pageIssueRead } from "../../api/queries";
 import type { IssueDetails } from "../../api/types";
 import { parseIssuePath } from "../refs/page-routes";
+import { useIssuePageChoice } from "./choice";
 
 export function useOpenedDocumentAsks(): void {
   const { pathname, search } = useLocation();
@@ -14,11 +15,15 @@ export function useOpenedDocumentAsks(): void {
     route?.kind === "issue" || route?.kind === "spec" || route?.kind === "artifact";
   const key = opensDocument ? route.key : undefined;
   const slug = route?.kind === "artifact" ? route.slug : undefined;
+  const newPage = useIssuePageChoice()[0] === "outline";
   const documentId = useQuery({
-    ...issueQuery(key),
+    ...pageIssueRead(
+      key,
+      newPage,
+      (issue: IssueDetails) =>
+        (slug === undefined ? primarySpec(issue) : artifactAtAddress(issue.artifacts, slug))?.id
+    ),
     enabled: key !== undefined,
-    select: (issue: IssueDetails) =>
-      (slug === undefined ? primarySpec(issue) : artifactAtAddress(issue.artifacts, slug))?.id,
   }).data;
   const queryClient = useQueryClient();
   useEffect(() => {
