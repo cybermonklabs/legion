@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { join } from "node:path"
-import { cardTo, give, NATIVE, NEXT, startWithTurn, THREAD } from "./codex-native-session"
+import { cardTo, give, LAST, NATIVE, NEXT, startWithTurn, THREAD } from "./codex-native-session"
 import {
   codexConversations,
   PROGRAMS_THREAD,
@@ -27,8 +27,16 @@ interface OtherThread {
   readonly source: "fork" | "resume" | "startup"
   readonly start?: Partial<RolloutStart>
   readonly before?: readonly RolloutRow[]
+  readonly newer?: readonly RolloutRow[]
   readonly turns: readonly RolloutRow[]
 }
+
+const turnThatNamesNext = [
+  turnStartedBy("user"),
+  toolCallRow(),
+  toolResultRow(JSON.stringify({ threadId: NEXT })),
+  turnEnded,
+]
 
 const OTHERS: readonly OtherThread[] = [
   { what: "a thread that a person resumes", source: "resume", turns: [...byPerson, ...byQueue] },
@@ -63,12 +71,13 @@ const OTHERS: readonly OtherThread[] = [
   {
     what: "a thread that the old one's last turn names",
     source: "startup",
-    before: [
-      turnStartedBy("user"),
-      toolCallRow(),
-      toolResultRow(JSON.stringify({ threadId: NEXT })),
-      turnEnded,
-    ],
+    before: turnThatNamesNext,
+    turns: byPerson,
+  },
+  {
+    what: "a thread that the old one's last turn names in a newer rollout file",
+    source: "startup",
+    newer: turnThatNamesNext,
     turns: byPerson,
   },
 ]
@@ -76,7 +85,10 @@ const OTHERS: readonly OtherThread[] = [
 test.each(OTHERS)("$what ends no other session, and replaces none", async (row) => {
   const { run, journal } = await startWithTurn(open(THREAD, { signsIn: true }))
   journal.append(...(row.before ?? []))
-  const next = run.rollout({ made: 2, ...row.start, thread: NEXT })
+  if (row.newer !== undefined) {
+    run.rollout({ made: 2, suffix: LAST, base: journal.here() }).append(...row.newer)
+  }
+  const next = run.rollout({ made: 3, ...row.start, thread: NEXT })
   next.append(...row.turns)
   await run.record(next, row.source === "fork", row.source)
   await run.until("the next session's path to open", () => run.native.hasOpened(NEXT))
