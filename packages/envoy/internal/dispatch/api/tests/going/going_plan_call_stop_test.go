@@ -233,6 +233,15 @@ func TestAStopDuringACallsWriteKeepsWhatTheWriteMadeAndItsUndo(t *testing.T) {
 				if made, row := c.Comments(t, words), c.W.ReadPlan(t, path).Rows[0]; made != 1 || row.State != "done" {
 					t.Fatalf("the Continue of the refused row made %d comments and reads it %s (%q), want one comment and the row done", made, row.State, row.Reason)
 				}
+				var stopped, continued int
+				if err := c.W.Db.Pool.QueryRow(t.Context(), `select
+					(select tries from going_plan_rows where run_id = $1::uuid and row = 0),
+					(select tries from going_plan_rows where run_id = $2::uuid and row = 0)`, c.Id, apitest.RunIDOf(path)).Scan(&stopped, &continued); err != nil {
+					t.Fatal(err)
+				}
+				if stopped != 1 || continued != 1 {
+					t.Fatalf("the stopped run's row counts %d tries and the Continue's %d, want the refused send counted on the stopped run alone: 1 and 1", stopped, continued)
+				}
 				return
 			}
 			if made := c.Comments(t, words); made != 1 {
