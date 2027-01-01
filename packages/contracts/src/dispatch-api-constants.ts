@@ -42,7 +42,7 @@ import { outage } from "./http-status";
  *  access, a document review, a decision's Keep, the
  *  answer of an approval ask, a machine-login decision, a credential-grant, machine-login or
  *  sign-in revoke, and minting, changing or revoking a personal token. `p0` lets a credential make
- *  work P0 (`POST /api/v1/issues` and `PATCH /api/v1/issues/{key}`). It sets an issue's own
+ *  work P0 (`POST /api/v2/issues` and `PATCH /api/v2/issues/{key}`). It sets an issue's own
  *  priority 0. It moves an issue under a parent, or clears an issue's own priority, where that
  *  makes the issue, or an issue under it that takes its priority from it, P0 by the priority it
  *  takes from an issue above it (`resolved_priority`). It also files a new issue with no priority
@@ -145,8 +145,8 @@ export const DISPATCH_TOKEN_SCOPES = [
 export const ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS = 20 * 60 * 1000;
 
 /**
- * The longest issue title, in UTF-16 units, counted after the trim `POST /api/v1/issues` and
- * `PATCH /api/v1/issues/{key}` apply; a longer one is `400 CAP_EXCEEDED`. Production's longest
+ * The longest issue title, in UTF-16 units, counted after the trim `POST /api/v2/issues` and
+ * `PATCH /api/v2/issues/{key}` apply; a longer one is `400 CAP_EXCEEDED`. Production's longest
  * title was 326 characters when this was set. It bounds the `POSSIBLE_DUPLICATE` message, which
  * quotes a candidate's whole title. Generated into Go as
  * `contracts.IssueTitleMax`, which the server enforces, and the dashboard's title fields take it as
@@ -162,7 +162,7 @@ export const MAX_ISSUE_BLOCKERS = 20;
  * priorities one issue states it advances. It counts the issue's own relations alone, never what
  * a child inherits from the issues above it, which is read-side: an issue five deep would
  * otherwise pass the cap without writing anything. Generated into Go as
- * `contracts.MaxIssueAdvances`, which `POST /api/v1/issues` and `PATCH /api/v1/issues/{key}`
+ * `contracts.MaxIssueAdvances`, which `POST /api/v2/issues` and `PATCH /api/v2/issues/{key}`
  * enforce as `400 ADVANCES_INPUT` naming the limit.
  */
 export const MAX_ISSUE_ADVANCES = 20;
@@ -172,9 +172,11 @@ export const MAX_ISSUE_ADVANCES = 20;
  * the most one `labels_add` input names, before duplicates, which differ in case alone,
  * are removed. `labels_add` is held to it twice: the input alone, and the issue's labels with the
  * input added. Generated into Go as
- * `contracts.MaxIssueLabels`, which `POST /api/v1/issues`, `PATCH /api/v1/issues/{key}` and the
- * `label` filter of `GET /api/v1/issues` enforce as `400 LABELS_INPUT` naming the limit, and the
- * issue tools' `labels` and `labels_add` take it as their bound.
+ * `contracts.MaxIssueLabels`, which `POST /api/v2/issues`, `PATCH /api/v2/issues/{key}` and the
+ * `label` filter of `GET /api/v1/issues` enforce as `400 LABELS_INPUT` naming the limit. A create's
+ * `labels` and `labels_add` take it as their bound. An update's `labels` has no bound of its own,
+ * since only the issue tells which `repo:` label is exempt: `dispatch issue-update` reads the issue
+ * and compares, and Going's plan check holds every label to it.
  */
 export const MAX_ISSUE_LABELS = 20;
 
@@ -184,14 +186,15 @@ export const MAX_ISSUE_LABELS = 20;
  * counted after the trim the issue routes apply; a blank or longer one is `400 LABELS_INPUT`.
  * Generated into Go as `contracts.IssueLabelMax`, which those routes enforce, and which the label
  * the dashboard gives an issue it files from a person's typed words (`DISPATCH_NEW_ISSUE_LABEL`) is
- * held to at boot and in the settings; the issue tools' labels take it as each item's bound.
+ * held to at boot and in the settings; the issue tools' labels take it as each item's bound, except
+ * an update's `labels`, as `MAX_ISSUE_LABELS` says.
  */
 export const ISSUE_LABEL_MAX = 40;
 
 /**
  * The most component ids one `components` input of mode `explicit` names, before duplicates are
- * removed. Generated into Go as `contracts.MaxIssueComponents`, which `POST /api/v1/issues` and
- * `PATCH /api/v1/issues/{key}` enforce as `400 COMPONENTS_INPUT` naming the limit, and the issue
+ * removed. Generated into Go as `contracts.MaxIssueComponents`, which `POST /api/v2/issues` and
+ * `PATCH /api/v2/issues/{key}` enforce as `400 COMPONENTS_INPUT` naming the limit, and the issue
  * tools' `components.ids` take it as its bound.
  */
 export const MAX_ISSUE_COMPONENTS = 50;
@@ -274,7 +277,7 @@ export const POST_HISTORY_PAGE_LIMIT = 200;
 
 /**
  * The longest priority id, in characters: an id is ASCII, so in bytes too. Two readers take it,
- * so they hold one number. `POST /api/v1/priorities` refuses an `id` the caller names that is
+ * so they hold one number. `POST /api/v2/priorities` refuses an `id` the caller names that is
  * longer, as `400 PRIORITY_INPUT` naming this bound. The same route cuts the id it derives from
  * the title, when the body names none, to fit it. The cut keeps a slug of at most this many
  * characters whole; it cuts a longer one to its longest start that fits and ends at the end of a
@@ -471,7 +474,7 @@ export const REFERENCE_TARGETS_MAX = 256;
 /**
  * The request header that names one write's intent: the same on every retry of that write, and
  * different for every new press. Dispatch accepts it on the routes that take a key (`KeyedMethod`
- * in `packages/envoy/internal/dispatch/api/core/request_keys.go`): most `POST` and `PATCH` routes,
+ * in `packages/envoy/internal/dispatch/api/usecases/request_keys.go`): most `POST` and `PATCH` routes,
  * and most `PUT` and `DELETE` routes of `/api/v2`. `PUT /api/v2/issues/{key}/runs/{run}/reports`
  * requires one. `PUT /api/v2/issues/{key}/plans/{id}` keeps none where its body names
  * `previous_version`, so a repeat of that write runs again. Without a key, each `DELETE` of
@@ -503,7 +506,7 @@ export const REFERENCE_TARGETS_MAX = 256;
  * can still read `pending`, and a repeat after a lost answer is that replay, never
  * `409 IDEMPOTENCY_KEY_COMMITTED`. An upload's route (`POST` to `/artifacts` of a session, an issue
  * or a project) does the same from the file it stored, where the first answer was lost, was too
- * large to keep or was ended by a delete. `POST /api/v1/issues/{key}/status-change` keeps a
+ * large to keep or was ended by a delete. `PATCH /api/v2/issues/{key}` as a status change keeps a
  * recovery point too: a repeat of a finished call answers its `200` from what its steps stored,
  * each issue as its step's write answered it, and a repeat that takes the key of a call that
  * stopped runs only the steps the point does not hold. A stored 4xx that stops it part way is never
@@ -519,7 +522,9 @@ export const REFERENCE_TARGETS_MAX = 256;
  * first answer's status with `IDEMPOTENCY_ANSWER_NOT_KEPT`, and where one of these routes answers a
  * repeat of an answer a delete so ended from what it made, that replay keeps none of the first
  * answer's other members, such as its `advice`. A post named only in a text, a citation, holds no
- * part of it and ends nothing, and a stored refusal is replayed with its first status and code. A
+ * part of it and ends nothing, and a stored refusal is replayed with its first status and code.
+ * Dispatch stores an `/api/v2` refusal as its plain `{code, error}` form, which a build that
+ * answers no problems can repeat, and repeats it as the problem (RFC 9457) that it first was. A
  * replay leaves out each issue that the caller may not read now, and the stored
  * `Dispatch-Token-Expires`: the answer names the expiry of the personal token that sent the repeat,
  * or none for another credential. Without the header there
@@ -641,9 +646,10 @@ export const RESULT_CARRY_REASON_MAX = 300;
  * 401 and for `403 ISSUE_CREATE_SCOPE_REQUIRED`, which wrote nothing and whose missing grant can be
  * turned on. The page and the `dispatch` command both retry by this rule, and each first takes
  * some answers as Dispatch's refusal, before consulting it. The page takes a Define's 5xx that
- * names a code of Dispatch's own (`INTERNAL`, `DEFINE_NO_MODEL`), and a close's
- * `503 ISSUE_CHECKS_UNREADABLE` (the reads of the issue's checks failed). The command takes an
- * answer that carries `TEXT_REFUSAL_HEADER`.
+ * names a code of Dispatch's own (`INTERNAL`, `DEFINE_NO_MODEL`), a Rewrite's
+ * `503 REWRITE_NO_MODEL` (the deployment configures no model for it; a model busy or down for a
+ * moment never answers it), and a close's `503 ISSUE_CHECKS_UNREADABLE` (the reads of the issue's
+ * checks failed). The command takes an answer that carries `TEXT_REFUSAL_HEADER`.
  */
 export function retriesUnderKey(status: number, code: string | undefined): boolean {
   if (status === 503 && code === CHECK_STATES_UNSETTLED) return false;
@@ -863,9 +869,14 @@ export const ROLE_SEND_UNCONFIRMED_CAUSE =
 export const ROLE_SEND_UNREAD_CAUSE =
   "Envoy stored the message for the role, and no session confirmed in time that it read it; the message may already have been delivered.";
 
+/** The cause of a failed delivery for a reader who may not see the agent: it stands in the place of
+ * every stored cause, so a send with it may have reached the agent. Generated into Go as
+ * `contracts.HiddenDeliveryCause`. */
+export const HIDDEN_DELIVERY_CAUSE = "the delivery failed";
+
 /** The causes whose send may already have reached the recipient, so that re-sending it in another
- * mode delivers it a second time: the one list the dashboard keys that warning on. Generated into Go
- * as `rolesend.PossiblyDeliveredCauses`. */
+ * mode delivers it a second time. The dashboard gives that warning for these and for
+ * `HIDDEN_DELIVERY_CAUSE`. Generated into Go as `rolesend.PossiblyDeliveredCauses`. */
 export const POSSIBLY_DELIVERED_CAUSES: readonly string[] = [
   RECEIPT_TIMEOUT_CAUSE,
   STORE_UNCONFIRMED_CAUSE,
@@ -926,6 +937,13 @@ export const SEARCH_OPERATORS = [
  *  the `dispatch_search` tool's description word it once, here. */
 export const SEARCH_BROADENED_NOTICE =
   "No item met the phrase, -word or OR as written, so those conditions were dropped.";
+
+/** The line a client shows beside the hits of an answer whose keyword half left words out
+ *  (`query.words_left_out`). The dashboard and `dispatch search` word it once, here. */
+export function searchWordsLeftOutNotice(count: number): string {
+  const left = count === 1 ? "1 word was" : `${count} words were`;
+  return `This search has too many different words, so ${left} left out of the keyword search. Items that match only what was left out can be missing from the results and the count.`;
+}
 
 /** The members `GET /api/v1/search` carried before `GET /api/v1/search/results` was added.
  *  `session` is among them because every build's search accepts it, so a request carrying it is one
@@ -1008,8 +1026,8 @@ export const DISPATCH_DELEGATION_ONLY_TOKEN = "DELEGATION_ONLY_TOKEN";
  * read that holds no past answer, except `GET /api/v1/whoami`, `GET /api/v2/me`, the
  * `reference-reads` routes and the caller-introspection routes. A route that answers `as_of`
  * answers such a token as of its cut, whatever `as_of` the request sends. `GET /api/v1/whoami` and
- * `GET /api/v2/me` name the cut; caller-introspection routes, currently `GET /api/v2/openapi`,
- * `GET /api/v2/me/invocations/{id}` and `POST /api/v2/me/capability-checks`, answer with no cut.
+ * `GET /api/v2/me` name the cut; the caller-introspection routes, `GET /api/v2/openapi` and
+ * `GET /api/v2/me/invocations/{id}`, answer with no cut.
  * Dispatch refuses the request and names the cut rather than answering with the present.
  */
 export const DISPATCH_AS_OF_TOKEN_NOT_SERVED = "AS_OF_TOKEN_NOT_SERVED";
@@ -1063,6 +1081,16 @@ export const DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE = 4412;
 /** The reason the document websocket closes with `DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE`.
  *  Generated into Go as `contracts.DocumentAdmissionRevokedCloseReason`. */
 export const DOCUMENT_ADMISSION_REVOKED_CLOSE_REASON = "DOC_ADMISSION_REVOKED";
+
+/**
+ * The attributes of an image that `schema_creatable` leaves out, although a build creates them: the
+ * link around a picture and its title. An editor built before them drops them from its copy of a
+ * document and takes no text with them, so it is judged by the document: it is read-only where one
+ * held a linked picture when its page connected, and writes everywhere else. This is an exception
+ * for these two. The number guards every other element, and an attribute whose loss costs text does
+ * not belong here. Generated into Go as `contracts.UncountedImageAttributes`.
+ */
+export const UNCOUNTED_IMAGE_ATTRIBUTES = ["link", "linkTitle"] as const;
 
 /**
  * The code of the `409` Dispatch answers an id written as a prefix two items or more carry, such as
@@ -1156,6 +1184,16 @@ export function jitteredDelay(ms: number): number {
 export const NO_ROUTE_RETRY_LONGEST_MS =
   NO_ROUTE_RETRY_DELAYS_MS.reduce((total, delay) => total + delay, 0) * (1 + JITTER);
 
+const ACCEPT_TIMEOUT_MS = 10_000;
+
+/** How long a session's take of a post waits on Dispatch before the post arrives as a card. A
+ *  comment's take alone can reach a process of a build without its route, so it alone has time for
+ *  the waits between sends. */
+export const USER_TURN_ACCEPT_TIMEOUT_MS: Readonly<Record<"message" | "comment", number>> = {
+  message: ACCEPT_TIMEOUT_MS,
+  comment: ACCEPT_TIMEOUT_MS + NO_ROUTE_RETRY_LONGEST_MS,
+};
+
 /**
  * Runs `attempt` until a Dispatch process that serves the route answers. An attempt `isNoRoute`
  * recognises is made again after each of `NO_ROUTE_RETRY_DELAYS_MS`, jittered (`jitteredDelay`)
@@ -1208,6 +1246,8 @@ export const DISPATCH_EVENT_TYPES: readonly EventType[] = (
 export function isEventType(value: string): value is EventType {
   return Object.hasOwn(EVENT_TYPE_MEMBERS, value);
 }
+
+export const WITHHELD_EVENT_TYPE = "event.withheld";
 
 /** The known causes of an HTTP Stop refusal with code `AGENT_NO_ANSWER`. */
 export const AGENT_INTERRUPT_NO_ANSWER_CAUSES = ["no_responder", "timeout", "unreadable"] as const;

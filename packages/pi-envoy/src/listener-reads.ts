@@ -1,46 +1,22 @@
-import { messageFor } from "@legion/envoy-client/errors";
-import {
-  EnvoyApiError,
-  type EnvoyClient,
-  type Interest,
-  isBusUnanswered,
-  type UnsubscribeInput,
-} from "@legion/envoy-client/transport";
+import type { SessionRegistry } from "@legion/envoy-client/host/session-registry";
+import { EnvoyApiError, type Interest } from "@legion/envoy-client/transport";
 
 export type InterestRead =
   | { readonly known: false }
   | { readonly known: true; readonly row: Interest | undefined };
 
-export interface ListenerReadsLog {
-  readonly warn: (message: string, fields?: Record<string, unknown>) => void;
-}
-
 export type RoleHolderRead =
   | { readonly known: false }
   | { readonly known: true; readonly holder: string | undefined };
 
-export interface UnregisterWarnings {
-  readonly failed: string;
-  readonly busUnanswered: string;
-}
-
-export type UnregisterTopics = (
-  sessionID: string,
-  topics: readonly string[],
-  warnings: UnregisterWarnings,
-  options?: Pick<UnsubscribeInput, "exactTopics" | "shortRegistryKeys" | "exactShortKeys">
-) => Promise<boolean>;
-
 export interface ListenerReadsDeps {
   readonly guard: () => void;
-  readonly client: () => EnvoyClient;
-  readonly log: ListenerReadsLog;
+  readonly client: () => SessionRegistry;
 }
 
 export function createListenerReads(deps: ListenerReadsDeps): {
   readonly readRoleHolder: (role: string) => Promise<RoleHolderRead>;
   readonly readInterest: (sessionID: string) => Promise<InterestRead>;
-  readonly unregisterTopics: UnregisterTopics;
 } {
   return {
     readRoleHolder: async (role) => {
@@ -70,23 +46,6 @@ export function createListenerReads(deps: ListenerReadsDeps): {
               return { known: true, row: undefined };
             }
             return { known: false };
-          }
-        );
-    },
-    unregisterTopics: async (sessionID, topics, warnings, options) => {
-      deps.guard();
-      return deps
-        .client()
-        .unsubscribe({ sessionID, topics, ...options })
-        .then(
-          () => true,
-          (error: unknown) => {
-            deps.log.warn(isBusUnanswered(error) ? warnings.busUnanswered : warnings.failed, {
-              sessionID,
-              topics,
-              error: messageFor(error),
-            });
-            return false;
           }
         );
     },

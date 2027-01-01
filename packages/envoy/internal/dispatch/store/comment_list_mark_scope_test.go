@@ -405,18 +405,6 @@ func settledScopeBuffers(t testing.TB, what string, measure func() (calls []floa
 	return measured
 }
 
-// measureScopeMarkBuffers counts the shared buffers one call of the production scope function
-// reads once its connection's caches hold what the call needs: the committed call of a
-// measurement whose three calls agree (settledScopeBuffers), after a warm-up. The three calls run
-// the same statement with the same seeds on one connection over the same rows, as the first two
-// roll back, so a function whose reads grow with unrelated comments reads them in each call. The
-// last call commits, so its marks are published and read back (requireScopePublished), and it is
-// the call this test reads its number from, as it was before a measurement took three.
-func measureScopeMarkBuffers(t *testing.T, database *Store) float64 {
-	t.Helper()
-	return settledScopeBuffers(t, "production scope function", scopeMarkMeasurement(t, database))
-}
-
 func scopeMarkMeasurement(t *testing.T, database *Store) func() ([]float64, float64) {
 	t.Helper()
 	ctx := context.Background()
@@ -553,16 +541,29 @@ func TestCommentListMarkScopeSettledMeasurementsReadTheMeasuredCall(t *testing.T
 
 func scopeDatabaseAmong(t *testing.T, unrelated int) *Store {
 	t.Helper()
+	ctx := context.Background()
 	database := openMigratedTestStore(t, latestVersion)
+	reader, err := connectForTest(t, ctx, database).BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reader.Exec(ctx, `select 1`); err != nil {
+		t.Fatalf("take the snapshot that keeps replaced rows readable: %v", err)
+	}
 	facts.LoadHandWrittenRows(t, database.Pool)
 	seedScopeMarkGraph(t, database)
-	if _, err := database.Pool.Exec(context.Background(), `alter table comments set (autovacuum_enabled = off, toast.autovacuum_enabled = off)`); err != nil {
+	if _, err := database.Pool.Exec(ctx, `alter table comments set (autovacuum_enabled = off, toast.autovacuum_enabled = off)`); err != nil {
 		t.Fatal(err)
 	}
 	growScopeUnrelatedComments(t, database, 1, unrelated)
 	return database
 }
 
+// TestCommentListMarkScopeBuffersIgnoreUnrelatedComments: the scope function reads as much among many
+// unrelated comments as among few. Each comment and each mark replaces rows, and PostgreSQL keeps a
+// replaced row while an older transaction of the server may read it. So each database has a reader of
+// its own that is older than all its rows and stays open. Without it, a transaction of another test
+// could keep the replaced rows of one database and not those of the other.
 func TestCommentListMarkScopeBuffersIgnoreUnrelatedComments(t *testing.T) {
 	t.Parallel()
 	small, large := scopeDatabaseAmong(t, 1024), scopeDatabaseAmong(t, 8192)

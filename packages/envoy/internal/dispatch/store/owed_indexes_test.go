@@ -341,6 +341,9 @@ func TestDeclaredIndexesReadsNoneWhereItsTableDoesNotStand(t *testing.T) {
 	shadowed := openWithSearchPath(t, database, "ib_shadow,public")
 	shadowed.migrations = database.migrations
 	for which, store := range map[string]*Store{"the store": database, "a store whose search_path names ib_shadow first": shadowed} {
+		if err := store.SettleFirstTries(ctx); err != nil {
+			t.Errorf("with public.index_build_declarations dropped, %s's SettleFirstTries answered %v, want nil", which, err)
+		}
 		if declared, err := store.DeclaredIndexes(ctx); err != nil || len(declared) != 0 {
 			t.Errorf("with public.index_build_declarations dropped, %s's DeclaredIndexes answered %+v, %v; want no row and no error", which, declared, err)
 		}
@@ -520,7 +523,7 @@ func TestOnlyRetirementTakesAnIndexOutOfTheOwedSet(t *testing.T) {
 	}
 }
 
-// An index an operator built by hand is not owed: graph_tuples_current_in, dropped and built again
+// An index an operator built by hand is not owed: graph_tuples_person_nodes_in, dropped and built again
 // by its own definition without concurrently, is not in OwedIndexes, and BuildOwedIndexes builds
 // nothing. While it is dropped, the control, OwedIndexes holds it.
 func TestAnIndexBuiltByHandIsNotOwed(t *testing.T) {
@@ -528,20 +531,20 @@ func TestAnIndexBuiltByHandIsNotOwed(t *testing.T) {
 	ctx := context.Background()
 	store := openTestStore(t)
 	var definition string
-	if err := store.Pool.QueryRow(ctx, "select pg_get_indexdef('graph_tuples_current_in'::regclass)").Scan(&definition); err != nil {
+	if err := store.Pool.QueryRow(ctx, "select pg_get_indexdef('graph_tuples_person_nodes_in'::regclass)").Scan(&definition); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.Pool.Exec(ctx, "drop index graph_tuples_current_in"); err != nil {
+	if _, err := store.Pool.Exec(ctx, "drop index graph_tuples_person_nodes_in"); err != nil {
 		t.Fatal(err)
 	}
-	if got := owedNames(t, store); !slices.Equal(got, []string{"public.graph_tuples_current_in"}) {
-		t.Fatalf("with graph_tuples_current_in dropped OwedIndexes answered %v, want it alone", got)
+	if got := owedNames(t, store); !slices.Equal(got, []string{"public.graph_tuples_person_nodes_in"}) {
+		t.Fatalf("with graph_tuples_person_nodes_in dropped OwedIndexes answered %v, want it alone", got)
 	}
 	if _, err := store.Pool.Exec(ctx, definition); err != nil {
-		t.Fatalf("build graph_tuples_current_in by hand: %v", err)
+		t.Fatalf("build graph_tuples_person_nodes_in by hand: %v", err)
 	}
 	if got := owedNames(t, store); len(got) != 0 {
-		t.Errorf("with graph_tuples_current_in built by hand OwedIndexes answered %v, want none", got)
+		t.Errorf("with graph_tuples_person_nodes_in built by hand OwedIndexes answered %v, want none", got)
 	}
 	if built, err := store.BuildOwedIndexes(ctx, nil, nil); err != nil || len(built) != 0 {
 		t.Errorf("BuildOwedIndexes answered %q, %v; want nothing built", built, err)

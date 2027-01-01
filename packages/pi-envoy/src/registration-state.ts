@@ -1,27 +1,23 @@
 import { ROLE_TOPIC_PREFIX } from "@legion/contracts";
 import { messageFor } from "@legion/envoy-client/errors";
+import type { RoleClaimAnswer, SessionRegistry } from "@legion/envoy-client/host/session-registry";
 import type { RegistrationVisit } from "@legion/envoy-client/registration-lane";
 import {
   EnvoyApiError,
-  type EnvoyClient,
+  EnvoyUnreachedError,
+  expandSubscriptionTopics,
   listenerRoleKey,
   newClientInstanceID,
   type RoleClaimRetryState,
   roleHeldBy,
   type SetRoleInput,
-  type SetRoleResult,
   type SubscribeInput,
   type SubscribeResult,
   UNNAMED_HOLDER,
 } from "@legion/envoy-client/transport";
 import type { RoleRegainReason } from "@legion/pi-shared/role-claim-bridge";
-import { createHandBackLedger } from "./hand-back-ledger";
-import {
-  createListenerReads,
-  type InterestRead,
-  type RoleHolderRead,
-  type UnregisterTopics,
-} from "./listener-reads";
+import { createHandBackLedger, type Hold } from "./hand-back-ledger";
+import { createListenerReads, type InterestRead, type RoleHolderRead } from "./listener-reads";
 import type { RoleTopicFollows } from "./role-topics";
 import type { SessionInbound } from "./session-inbound";
 import {
@@ -60,7 +56,8 @@ export interface DialLimit {
 }
 
 export interface RegistrationStateDeps {
-  readonly client: () => EnvoyClient;
+  readonly client: () => SessionRegistry;
+  readonly subscribe: (input: SubscribeInput) => Promise<SubscribeResult>;
   readonly sessionOpen: (id: string) => boolean;
   readonly visit: () => RegistrationVisit;
   readonly stopping: () => boolean;
@@ -133,10 +130,10 @@ export interface TaskHandle {
 
   readonly readRoleHolder: (role: string) => Promise<RoleHolderRead>;
   readonly readInterest: (sessionID: string) => Promise<InterestRead>;
-  readonly unregisterTopics: UnregisterTopics;
 
   readonly connect: () => Promise<SessionInbound>;
-  readonly onRedial: (watcher: () => void) => void;
+  readonly onStartReleased: (watcher: () => void) => void;
+  readonly releaseStart: () => boolean;
   readonly subscribe: (topic: string) => Promise<boolean>;
 }
 
@@ -150,6 +147,10 @@ export interface RegistrationState {
   readonly roleMoves: TaskQueue<TaskHandle, TaskRefusal>;
 
   readonly refreshRegistration: (input: RegistrationInput) => Promise<SubscribeResult>;
+  readonly registering: <Answer>(
+    registered: Pick<RegistrationInput, "sessionID" | "topics">,
+    send: () => Promise<Answer>
+  ) => Promise<Answer>;
   readonly registrationFresherThan: (sessionID: string, ms: number) => boolean;
   readonly deregister: (sessionID: string, timeoutMs?: number) => Promise<void>;
   readonly handBackAllHolds: (log: RegistrationStateLog) => Promise<void>;
@@ -159,8 +160,14 @@ export interface RegistrationState {
     recordedRole: string | null | undefined,
     lineage: readonly string[]
   ) => void;
-  readonly markRoleBoundSubjects: (subjects: readonly string[], role: string) => readonly string[];
+  readonly markRoleBoundSubjects: (
+    subjects: readonly string[],
+    role: string,
+    isFollowed?: (subject: string) => boolean
+  ) => readonly string[];
   readonly unmarkRoleBoundSubjects: (subjects: readonly string[]) => void;
+  readonly claimNotices: (topic: string) => readonly string[];
+  readonly releaseNotice: (subject: string) => boolean;
   readonly recordClaimAfterDeadline: (topic: string, sessionID: string) => void;
   readonly adoptClaimAfterSessionMoved: (
     topic: string,
@@ -185,8 +192,7 @@ export interface RegistrationState {
 export function createRegistrationState(deps: RegistrationStateDeps): RegistrationState {
   const clientInstanceID = newClientInstanceID();
 
-  let claimedRoleTopic: string | undefined;
-  let claimedRoleSessionID: string | undefined;
+  let claimed: Hold | undefined;
   let holdUnconfirmed = false;
   const holds = createHandBackLedger({
     client: deps.client,
@@ -200,6 +206,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
   const refusedRoles = new Map<string, string>();
   let roleNoticesFor: string | undefined;
   const roleNoticeSubjects = new Set<string>();
+  const ownNotices = new Set<string>();
   let roleEnds = 0;
   let registeredFor = "";
   let registeredAt = -Infinity;
@@ -208,58 +215,55 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
   const agentSessions = new Set<string>();
   let inboundOpenFor: RegistrationVisit | undefined;
 
-  const heldRole = (): string | undefined => claimedRoleTopic?.slice(ROLE_TOPIC_PREFIX.length);
+  const roleOf = (topic: string): string => topic.slice(ROLE_TOPIC_PREFIX.length);
+  const isSameRole = (topic: string, other: string): boolean =>
+    listenerRoleKey(roleOf(topic)) === listenerRoleKey(roleOf(other));
+  const heldRole = (): string | undefined =>
+    claimed === undefined ? undefined : roleOf(claimed.topic);
   const isRoleBound = (subject: string): boolean =>
-    roleNoticeSubjects.has(subject) || deps.roleTopics.roleOnly(subject);
+    (roleNoticeSubjects.has(subject) && !ownNotices.has(subject)) ||
+    deps.roleTopics.roleOnly(subject);
 
-  const landHold = (topic: string, sessionID: string): void => {
-    claimedRoleTopic = topic;
-    claimedRoleSessionID = sessionID;
-    const role = heldRole();
-    if (role === undefined) return;
-    const dropped = deps.roleTopics.open(role, sessionID);
-    if (dropped.length > 0) deps.closeSubjects(sessionID, dropped);
+  const landHold = (hold: Hold): void => {
+    claimed = hold;
+    const dropped = deps.roleTopics.open(roleOf(hold.topic), hold.id);
+    if (dropped.length > 0) deps.closeSubjects(hold.id, dropped);
   };
 
   const endRole = (): void => {
-    const held = claimedRoleSessionID ?? "";
-    const closed = [...new Set([...roleNoticeSubjects, ...deps.roleTopics.close()])];
-    claimedRoleTopic = undefined;
-    claimedRoleSessionID = undefined;
+    const held = claimed?.id ?? "";
+    const notices = [...roleNoticeSubjects].filter((subject) => !ownNotices.has(subject));
+    const closed = [...new Set([...notices, ...deps.roleTopics.close()])];
+    claimed = undefined;
     roleEnds += 1;
     roleNoticeSubjects.clear();
+    ownNotices.clear();
     if (closed.length > 0) deps.closeSubjects(held, closed);
   };
 
-  const refreshRegistration = (input: RegistrationInput): Promise<SubscribeResult> => {
-    holds.adoptFor(input.sessionID);
-    deps.roleTopics.registered(input.topics);
-    return deps
-      .client()
-      .subscribe({ ...input, clientInstanceID })
-      .then((result) => {
-        registeredFor = input.sessionID;
-        registeredAt = Date.now();
-        return result;
-      });
+  const registering: RegistrationState["registering"] = ({ sessionID, topics }, send) => {
+    holds.adoptFor(sessionID);
+    deps.roleTopics.registered(topics);
+    return send().then((result) => {
+      registeredFor = sessionID;
+      registeredAt = Date.now();
+      return result;
+    });
   };
+  const refreshRegistration = (input: RegistrationInput): Promise<SubscribeResult> =>
+    registering(input, () => deps.subscribe({ ...input, clientInstanceID }));
 
   const moveHold = async (
-    topic: string,
-    sessionID: string,
-    previousTopic: string | undefined,
-    previousHoldID: string | undefined,
+    hold: Hold,
+    previous: Hold | undefined,
     recordClaim?: () => void
   ): Promise<void> => {
-    const movedOff = previousTopic === topic ? undefined : previousTopic;
+    const movedOff = previous?.topic === hold.topic ? undefined : previous;
     if (movedOff !== undefined) endRole();
-    landHold(topic, sessionID);
+    landHold(hold);
     recordClaim?.();
-    if (movedOff !== undefined && previousHoldID) {
-      await holds.handBackOrAbandon(movedOff, previousHoldID, {
-        topic: movedOff,
-        sessionID: previousHoldID,
-      });
+    if (movedOff !== undefined && movedOff.id !== "") {
+      await holds.handBackOrAbandon(movedOff, { topic: movedOff.topic, sessionID: movedOff.id });
     }
   };
 
@@ -308,12 +312,19 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       return bound;
     };
 
-    const sendClaim = async (
+    const sendClaim = (
       claim: Omit<SetRoleInput, "clientInstanceID" | "signal">
-    ): Promise<SetRoleResult> => {
-      await claimEnded;
-      guard();
-      const sent = deps.client().setRole({ ...claim, clientInstanceID, signal: givenUp });
+    ): Promise<RoleClaimAnswer> => {
+      const sent = claimEnded.then(async () => {
+        const { role, sessionID } = claim;
+        guard();
+        await holds.settleUnanswered(role, sessionID);
+        guard();
+        holds.forgetNumber(role, sessionID);
+        const result = await deps.client().setRole({ ...claim, clientInstanceID, signal: givenUp });
+        if (result.claimed) holds.keepNumber(role, sessionID, result.holderEpoch);
+        return result;
+      });
       const ended = (): void => undefined;
       claimEnded = sent.then(ended, ended);
       return sent;
@@ -321,15 +332,12 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
 
     const handBackHeldRole = async (tellUser: boolean): Promise<RoleEnded | undefined> => {
       guard();
-      const role = heldRole();
-      const holdID = claimedRoleSessionID;
-      const topic = claimedRoleTopic;
-      if (role === undefined || topic === undefined) return undefined;
+      const hold = claimed;
+      if (hold === undefined) return undefined;
+      const role = roleOf(hold.topic);
       const pluginHeld = roleNoticeSubjects.size > 0;
       endRole();
-      if (holdID !== undefined && holdID !== "") {
-        await holds.handBackOrAbandon(topic, holdID, { role, sessionID: holdID });
-      }
+      if (hold.id !== "") await holds.handBackOrAbandon(hold, { role, sessionID: hold.id });
       refuseOnceStopping(`the role move ended role ${role} as the session's stop began`);
       if (tellUser) {
         const host = bound ?? "";
@@ -349,25 +357,24 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
 
     const settleEndedHolds = async (wanted: string | undefined): Promise<boolean> => {
       guard();
-      const restored = await holds.settleEnded(acting, (hold) => {
-        if (
-          wanted === undefined ||
-          listenerRoleKey(hold.topic.slice(ROLE_TOPIC_PREFIX.length)) !== listenerRoleKey(wanted) ||
-          !deps.sessionOpen(hold.id)
-        ) {
-          return false;
+      const restored = await holds.settleEnded(
+        acting,
+        (hold) =>
+          wanted !== undefined &&
+          isSameRole(hold.topic, ROLE_TOPIC_PREFIX + wanted) &&
+          deps.sessionOpen(hold.id),
+        (hold) => {
+          landHold(hold);
+          holdUnconfirmed = true;
         }
-        landHold(hold.topic, hold.id);
-        holdUnconfirmed = true;
-        return true;
-      });
+      );
       guard();
       return restored;
     };
 
     const handBackLeftRole = async (topic: string, role: string, left: string): Promise<void> => {
       try {
-        await holds.handBack(topic, left);
+        await holds.handBack({ topic, id: left });
       } catch (error) {
         throw new Error(
           `role ${role} is still held by session ${left}, which this process left, and could not be handed back: ${messageFor(error)}`,
@@ -389,14 +396,11 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
     ): Promise<RoleClaimOutcome> => {
       const id = actingFor();
       guard();
-      const previousTopic = claimedRoleTopic;
+      const previous = claimed;
+      const asked = ROLE_TOPIC_PREFIX + role;
       const topic =
-        previousTopic !== undefined &&
-        listenerRoleKey(previousTopic.slice(ROLE_TOPIC_PREFIX.length)) === listenerRoleKey(role)
-          ? previousTopic
-          : ROLE_TOPIC_PREFIX + role;
-      const previousHoldID = claimedRoleSessionID;
-      const ask = (): Promise<SetRoleResult> =>
+        previous !== undefined && isSameRole(previous.topic, asked) ? previous.topic : asked;
+      const ask = (): Promise<RoleClaimAnswer> =>
         sendClaim({
           sessionID: id,
           role,
@@ -405,7 +409,8 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
           retryUnansweredConditionally: options.retryUnansweredConditionally,
           retryState: options.retryState,
         }).catch((error: unknown) => {
-          if (!live() && !stepWasRefused(error)) holds.recordEndedHold(topic, id);
+          const isUnsent = stepWasRefused(error) || error instanceof EnvoyUnreachedError;
+          if (!live() && !isUnsent) holds.recordEndedHold(topic, id);
           throw error;
         });
       askedFor.add(askedKey(role, id));
@@ -437,7 +442,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       }
       if (!deps.sessionOpen(id)) {
         if (result.claimed) {
-          await moveHold(topic, id, previousTopic, previousHoldID);
+          await moveHold({ topic, id }, previous);
           refusal.claimAdopted = true;
         }
         refuse(`the session moved on while its claim of role ${role} was in flight`);
@@ -471,9 +476,9 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
         );
         return { claimed: false, holder };
       }
-      await moveHold(topic, id, previousTopic, previousHoldID, () =>
+      await moveHold({ topic, id }, previous, () =>
         deps.appendRoleClaimEntry({
-          role: topic.slice(ROLE_TOPIC_PREFIX.length),
+          role: roleOf(topic),
           sessionID: id,
           clientInstanceID,
         })
@@ -484,7 +489,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       return { claimed: true, warnings: result.warnings };
     };
 
-    const listenerReads = createListenerReads({ guard, client: deps.client, log: deps.log });
+    const listenerReads = createListenerReads({ guard, client: deps.client });
 
     const giveBackLeft = async ({
       role,
@@ -497,19 +502,22 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
         other !== undefined && listenerRoleKey(other) === listenerRoleKey(role);
       if (isLeft(heldRole())) return true;
       const topic = ROLE_TOPIC_PREFIX + role;
-      if (leftBy === clientInstanceID && !unanswered) return !holds.owes(topic, sessionID);
+      if (leftBy === clientInstanceID && !unanswered) {
+        return holds.owed(topic, sessionID) === undefined;
+      }
       guard();
       if (heldRole() === undefined && isLeft(deps.roleTopics.role()?.role)) endRole();
       try {
         if (leftBy === undefined) {
           if (sessionID !== id) return true;
+          if (await holds.settleUnanswered(role, sessionID)) return true;
           const read = await listenerReads.readRoleHolder(role);
           if (!read.known) return false;
           if (read.holder !== id) return true;
-          const claimed = await sendClaim({ sessionID: id, role, soft: true });
-          if (!claimed.claimed) return claimed.holder !== id;
+          const result = await sendClaim({ sessionID: id, role, soft: true });
+          if (!result.claimed) return result.holder !== id;
         }
-        await holds.handBack(topic, sessionID, leftBy);
+        await holds.handBack({ topic, id: sessionID }, leftBy);
         return true;
       } catch (error) {
         guard();
@@ -526,7 +534,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       guard();
       const topic = ROLE_TOPIC_PREFIX + role;
       const client = deps.client();
-      const stillHolds = (): boolean => claimedRoleTopic === topic;
+      const stillHolds = (): boolean => claimed?.topic === topic;
       const holding = await client.getRole(role).then(
         (info) => info,
         (error: unknown) => {
@@ -559,6 +567,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
         );
         return { decided: true, lostTo: result.holder };
       }
+      claimed = { topic, id };
       logClaimWarnings(deps.log, role, id, result.warnings);
       deps.log.warn("envoy: role re-asserted after the listener lost the claim", {
         role,
@@ -568,13 +577,17 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       return { decided: true, regain: "reclaimed" };
     };
 
-    let redialed: (() => void) | undefined;
+    let startReleased: (() => void) | undefined;
+    const releaseStart = (): boolean => {
+      startReleased?.();
+      return startReleased !== undefined;
+    };
     const dial = async (): Promise<SessionInbound> => {
       guard();
       const dialled = await deps.dial({
         deadlineAt,
         stopped: () => !acting(),
-        redialed: () => redialed?.(),
+        redialed: releaseStart,
       });
       if (!acting()) {
         await dialled.close().catch(() => {});
@@ -663,9 +676,10 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       },
       ...listenerReads,
       connect,
-      onRedial: (watcher) => {
-        redialed = watcher;
+      onStartReleased: (watcher) => {
+        startReleased = watcher;
       },
+      releaseStart,
       subscribe: async (topic) => {
         guard();
         const opened = await deps.subscribeTopic(topic, connect);
@@ -687,6 +701,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
     ),
 
     refreshRegistration,
+    registering,
     registrationFresherThan: (sessionID, ms) =>
       registeredFor === sessionID && Date.now() - registeredAt < ms,
     deregister: async (sessionID, timeoutMs) => {
@@ -697,30 +712,26 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       });
     },
     handBackAllHolds: (log) =>
-      holds.handBackAll(
-        claimedRoleTopic === undefined || !claimedRoleSessionID
-          ? undefined
-          : { topic: claimedRoleTopic, id: claimedRoleSessionID },
-        (message, context) => log.warn(message, context)
+      holds.handBackAll(claimed?.id === "" ? undefined : claimed, (message, context) =>
+        log.warn(message, context)
       ),
     clearRefusal: (sessionID) => {
       refusedRoles.delete(sessionID);
     },
     endUnwantedRole: (host, recordedRole, lineage) => {
-      const held = heldRole();
-      const topic = claimedRoleTopic;
-      const holdID = claimedRoleSessionID;
-      if (held === undefined || topic === undefined || holdID === undefined) return;
-      const carried = holdID === host || lineage.includes(holdID);
-      const wanted = recordedRole === undefined ? carried : recordedRole === held;
+      if (claimed === undefined) return;
+      const { topic, id } = claimed;
+      const carried = id === host || lineage.includes(id);
+      const wanted = recordedRole === undefined ? carried : recordedRole === roleOf(topic);
       if (wanted) return;
       endRole();
-      if (holdID !== "") holds.recordEndedHold(topic, holdID);
+      if (id !== "") holds.recordEndedHold(topic, id);
     },
-    markRoleBoundSubjects: (subjects, role) => {
+    markRoleBoundSubjects: (subjects, role, isFollowed = () => false) => {
       const marked: string[] = [];
       for (const subject of subjects) {
         if (roleNoticeSubjects.has(subject)) continue;
+        if (isFollowed(subject) && !isRoleBound(subject)) ownNotices.add(subject);
         roleNoticeSubjects.add(subject);
         marked.push(subject);
       }
@@ -728,18 +739,32 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       return marked;
     },
     unmarkRoleBoundSubjects: (subjects) => {
-      for (const subject of subjects) roleNoticeSubjects.delete(subject);
+      for (const subject of subjects) {
+        roleNoticeSubjects.delete(subject);
+        ownNotices.delete(subject);
+      }
     },
+    claimNotices: (topic) => {
+      const claimed = expandSubscriptionTopics([topic]).filter(
+        (subject) => roleNoticeSubjects.has(subject) && !ownNotices.has(subject)
+      );
+      for (const subject of claimed) ownNotices.add(subject);
+      return claimed;
+    },
+    releaseNotice: (subject) => ownNotices.delete(subject),
     recordClaimAfterDeadline: holds.recordEndedHold,
-    adoptClaimAfterSessionMoved: moveHold,
+    adoptClaimAfterSessionMoved: (topic, sessionID, previousTopic, previousHoldID = "") =>
+      moveHold(
+        { topic, id: sessionID },
+        previousTopic === undefined ? undefined : { topic: previousTopic, id: previousHoldID }
+      ),
 
     heldRole,
     holdsRoleTopic: (topic) =>
-      claimedRoleTopic !== undefined &&
+      claimed !== undefined &&
       topic.startsWith(ROLE_TOPIC_PREFIX) &&
-      listenerRoleKey(claimedRoleTopic.slice(ROLE_TOPIC_PREFIX.length)) ===
-        listenerRoleKey(topic.slice(ROLE_TOPIC_PREFIX.length)),
-    holdSessionID: () => claimedRoleSessionID,
+      isSameRole(claimed.topic, topic),
+    holdSessionID: () => claimed?.id,
     isRoleBound,
     pluginRoleSubjects: () => [...roleNoticeSubjects],
     refusalFor: (sessionID) => refusedRoles.get(sessionID),

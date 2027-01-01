@@ -1,0 +1,8 @@
+kind: Changed
+body: >-
+  The first private project waits no 7 days for older runs of the command bar. While a project is private, nobody gets a
+  run that an older server kept without the projects it read. While every project is public, a full member keeps reading
+  all of theirs.
+time: 2027-01-01T00:00:03Z
+custom:
+  Issue: INFRA-10019

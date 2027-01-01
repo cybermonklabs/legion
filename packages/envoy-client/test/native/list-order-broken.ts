@@ -23,8 +23,10 @@ import {
   saving,
   sending,
   Warner,
+  waiting,
   withoutStay,
 } from "./list-order-broken-clients";
+import { SHORTER_WAIT_IN_NEXT_CALL, SHORTER_WAIT_IN_WHOLE_LIST } from "./list-order-calls-repaired";
 import { BEAT, CALL, type Event, SAVE } from "./list-order-events";
 import { BACK, MARK_ENDS } from "./list-order-known";
 import type { ListLibrary } from "./list-order-library";
@@ -299,7 +301,14 @@ export const BROKEN: readonly BrokenList[] = [
     name: "never tells a second refusal of a topic",
     statement: "rule 10: a refused topic is not told",
     Library: OnceTeller,
-    order: ["the service takes t off", "the host follows t", "the list is lost"],
+    order: [
+      "the service takes t off",
+      "the list is lost",
+      ...CALL,
+      ...SAVE,
+      "the list is asked",
+      "the host follows t",
+    ],
   },
   {
     name: "drops the waits of its follows with a remembered whole list",
@@ -321,6 +330,18 @@ export const BROKEN: readonly BrokenList[] = [
       ...SAVE,
       ...CALL,
     ],
+  },
+  {
+    name: "waits for two times of a topic one after the other",
+    statement: "rule 7: a wish of the host does not go",
+    Library: waiting((older, newer) => older + newer),
+    order: SHORTER_WAIT_IN_WHOLE_LIST,
+  },
+  {
+    name: "waits for the older time of a topic also after its follow has gone",
+    statement: "rule 7: a wish of the host does not go",
+    Library: waiting(Math.max),
+    order: SHORTER_WAIT_IN_NEXT_CALL,
   },
   {
     name: "leaves a topic that waits out of the next whole list",

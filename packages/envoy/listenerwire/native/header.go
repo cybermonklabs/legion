@@ -185,15 +185,11 @@ func ValidGapLossHeader(value string) bool {
 }
 
 func validOriginSubject(value string) bool {
-	if value == "" || len(value) > SubjectMaxBytes {
+	if len(value) > SubjectMaxBytes {
 		return false
 	}
-	for token := range strings.SplitSeq(value, ".") {
-		if !ValidSubjectToken(token) {
-			return false
-		}
-	}
-	return true
+	_, refused := RefusedSubjectPart(value)
+	return !refused
 }
 
 func validOriginProject(value string) bool {
@@ -264,7 +260,7 @@ func BuildFanoutCopyHeader(in FanoutCopy) (Headers, error) {
 	if err := checkCopyCommon(in.SourceSubject, in.OriginProject, in.MailboxStreamID); err != nil {
 		return nil, err
 	}
-	_, ctx, isSession := parseSessionMailbox(in.MailboxSubject)
+	_, ctx, isSession := ParseSessionMailbox(in.MailboxSubject)
 	switch {
 	case !isSession:
 		return nil, errors.New("native: a fan-out copy goes to a session mailbox")
@@ -322,7 +318,7 @@ type FanoutMarker struct {
 }
 
 func checkFanoutMarker(m FanoutMarker) error {
-	if _, _, isSession := parseSessionMailbox(m.MailboxSubject); !isSession {
+	if _, _, isSession := ParseSessionMailbox(m.MailboxSubject); !isSession {
 		return errors.New("native: a fan-out marker goes to a session mailbox")
 	}
 	registration := m.SourceStreamID != "" || m.SourceSeq != 0 || m.RegistrationOrigin != "" || m.RegistrationRevision != 0 || m.NotificationsStreamID != ""

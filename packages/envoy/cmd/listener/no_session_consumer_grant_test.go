@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -23,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -30,10 +33,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
-	"github.com/sjawhar/envoy/natslayout"
 )
-
-var storeWords = natslayout.StoreAccountWords()
 
 func grantedHub(t *testing.T) (server *testnats.Server, adminURL, dispatchURL, besideURL, listenerURL string) {
 	t.Helper()
@@ -147,7 +147,7 @@ func startGrantedListenerWithRoutes(t *testing.T, adminURL string, cfg config.Se
 	if private != nil {
 		relays.private, relays.privateWithheld = private, newPrivateWithheldCounter(metrics.New())
 	}
-	relays.setOwned(true)
+	relays.setOwned(endlessTerm())
 	reapClock := &stateClock{}
 	reaper, err := session.OpenSessionRegistry(t.Context(), bustest.Fixture(admin.Conn), session.WithSessionReplicas(1),
 		session.WithSessionRequestWait(untilGiveUp(t)), session.WithSessionClock(reapClock.Now))
@@ -156,18 +156,6 @@ func startGrantedListenerWithRoutes(t *testing.T, adminURL string, cfg config.Se
 	}
 	waitForSessions(t, reaper)
 	return &grantedListener{deps: deps, mux: mux, relays: relays, reaper: reaper, reapClock: reapClock}
-}
-
-func (l *grantedListener) awaitRelayPassEnd(t *testing.T) {
-	t.Helper()
-	for _, pass := range []string{"begin a pass", "end that pass, with its list, and begin the next"} {
-		l.relays.enqueue("ses_beside_no_session", relayResume, 0, relayConsumerFloor{})
-		testwait.Until(t, "the relays to "+pass, func() (int, bool) {
-			l.relays.eventsMu.Lock()
-			defer l.relays.eventsMu.Unlock()
-			return len(l.relays.events), len(l.relays.events) == 0
-		})
-	}
 }
 
 func (l *grantedListener) register(t *testing.T, sessionID, machine string) {
@@ -203,7 +191,7 @@ func (l *grantedListener) reap(t *testing.T, sessionID string, before func()) {
 	_, gone := l.reaper.Windows()
 	l.reapClock.advance(gone + time.Millisecond)
 	reaping := &listenerDeps{client: l.deps.client, registry: l.deps.registry, sessions: l.reaper, consumers: l.deps.consumers, delivery: l.deps.delivery}
-	if reaped := l.reaper.ReapSessions(ctx, session.SessionReaper{DeleteConsumer: func(call context.Context, id string) { l.deps.consumers.deleteConsumer(call, reaping, id, nil) }}); reaped != 1 {
+	if reaped := l.reaper.ReapSessions(ctx, session.SessionReaper{DeleteConsumer: func(call context.Context, id string) { l.deps.consumers.deleteConsumer(call, reaping, id, nil, nil) }}); reaped != 1 {
 		t.Errorf("the reap of %s deleted %d records, want its own", sessionID, reaped)
 	}
 	if _, err := l.reaper.RefreshFromLeader(ctx, sessionID); !errors.Is(err, natsgo.ErrKeyNotFound) {
@@ -321,14 +309,14 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 					}
 				}},
 				{name: "a registration", ask: func(name string) {
-					_, refusal, unlock := l.deps.consumers.consumerFor(ctx, l.deps, listenerwire.SubscribeRequest{
+					_, refused, unlock := l.deps.consumers.consumerFor(ctx, l.deps, listenerwire.SubscribeRequest{
 						SessionID: prefix + "registered", SelfSubscribed: true,
 						Delivery: &listenerwire.SubscribeDelivery{Consumer: true, Epoch: "e"},
-					}, nil, false, nil)
+					}, store.InterestPlan{}, nil, sessionAsked{})
 					unlock()
-					if refusal == nil || refusal.status != http.StatusServiceUnavailable || refusal.Reason != refusedNoGrant {
-						t.Errorf("%s was answered %+v; want 503 %s, as under a refusal", name, refusal, refusedNoGrant)
-					} else if refusal.filtered {
+					if refused == nil || refused.status != http.StatusServiceUnavailable || refused.Reason != refusal.NoGrant {
+						t.Errorf("%s was answered %+v; want 503 %s, as under a refusal", name, refused, refusal.NoGrant)
+					} else if refused.filtered {
 						t.Errorf("%s left a filter for the registration's settle to judge; want none, as under a refusal", name)
 					}
 				}},
@@ -337,9 +325,9 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 					l.reap(t, fmt.Sprintf("%sreaped_%d", prefix, calls), func() {})
 				}},
 				{name: "the relays' list of the session consumers on regaining the durable binding", lists: true, ask: func(string) {
-					l.relays.setOwned(false)
-					l.relays.setOwned(true)
-					l.awaitRelayPassEnd(t)
+					l.relays.clearOwned(nil)
+					l.relays.setOwned(endlessTerm())
+					awaitRelayPassEnd(t, l.relays)
 				}},
 				{name: "an unsubscribe's filter write for a session its consumer delivers", ask: func(name string) {
 					calls++
@@ -407,7 +395,7 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 
 			own := relayRigOver(t, newSessionConsumerRigOn(t, relayRigClient(t, adminURL), adminURL), adminURL, relayPauseFirst, relayPauseMax, nil)
 			own.relays.receiptWait = math.MaxInt64
-			own.relays.setOwned(true)
+			own.relays.setOwned(endlessTerm())
 			claimed := prefix + "claimed"
 			role := beside.kind + "-claim-" + strconv.FormatBool(noGrant)
 			agent := contracts.LegacyAgentSubject(claimed)
@@ -570,20 +558,27 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 
 	for i, walker := range []struct {
 		name  string
+		kind  string
 		walks bool
 		cfg   config.Service
 	}{
-		{"beside envoy-dispatch, as a " + natsgrant.KindDispatch, false, config.Service{MachineID: besideDispatchMachine, NATSURLs: []string{dispatchURL}, NoSessionConsumerGrant: true}},
-		{"beside envoy-dispatch, as a " + natsgrant.KindDispatchListener, false, config.Service{MachineID: besideDispatchMachine, NATSURLs: []string{ownKindURL}, NoSessionConsumerGrant: true}},
-		{"under a shared listener's grant", true, config.Service{MachineID: grantedListenerMachine, NATSURLs: []string{grantedListenerURL}}},
+		{"beside envoy-dispatch, as a " + natsgrant.KindDispatch, natsgrant.KindDispatch, false, config.Service{MachineID: besideDispatchMachine, NoSessionConsumerGrant: true}},
+		{"beside envoy-dispatch, as a " + natsgrant.KindDispatchListener, natsgrant.KindDispatchListener, false, config.Service{MachineID: besideDispatchMachine, NoSessionConsumerGrant: true}},
+		{"under a shared listener's grant", natsgrant.KindListener, true, config.Service{MachineID: grantedListenerMachine}},
 	} {
 		t.Run("a pass of the expiry walk "+walker.name, func(t *testing.T) {
 			const old = 49 * time.Hour
 			ctx := testwait.Context(t)
+			granted, adminURL, dispatchURL, ownKindURL, listenerURL := grantedHub(t)
+			url := map[string]string{
+				natsgrant.KindDispatch:         dispatchURL,
+				natsgrant.KindDispatchListener: ownKindURL,
+				natsgrant.KindListener:         listenerURL,
+			}[walker.kind]
 			own := relayRigOver(t, newSessionConsumerRigOn(t, relayRigClient(t, adminURL), adminURL), adminURL, relayPauseFirst, relayPauseMax, nil)
 			known := openKnownSessionsOn(t, own.harness.client.Conn, time.Now)
 			own.deps.known, own.deps.delivery.known, own.relays.cfg.known = known, known, known
-			own.relays.setOwned(true)
+			own.relays.setOwned(endlessTerm())
 			stopped := fmt.Sprintf("ses_walked_%d", i)
 			startSessionStandIn(t, adminURL, stopped, answerDone)
 			own.subscribe(t, consumerRegistration(stopped, "epoch-1"))
@@ -601,7 +596,7 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 				t.Fatalf("take the settled position off the record of %s: %v", stopped, err)
 			}
 
-			server := testnats.StartUnansweredRelayOn(t, walker.cfg.NATSURLs[0], "expiry.unused")
+			server := testnats.StartUnansweredRelayOn(t, url, "expiry.unused")
 			cfg := walker.cfg
 			cfg.NATSURLs = []string{server.URL()}
 			l := startGrantedListenerWithRoutes(t, adminURL, cfg, time.Now)

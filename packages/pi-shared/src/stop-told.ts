@@ -1,4 +1,5 @@
-import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts";
+import { DELIVERY_DUPLICATE_WINDOW_MS, USER_TURN_ACCEPT_TIMEOUT_MS } from "@legion/contracts";
+import { AGENT_STREAM_LIMITS } from "@legion/contracts/agent-stream";
 import { lazySchema } from "@legion/contracts/lazy-schema";
 import type { ConsumerFrame } from "@legion/envoy-client/consumer-delivery";
 import type { DispatchDelivery } from "@legion/envoy-client/delivery";
@@ -14,12 +15,17 @@ import {
   type PersonIdentity,
   wordsKey,
 } from "@legion/envoy-client/host/identity";
-import type { NoDisplayOutcome, RecordView } from "@legion/envoy-client/host/records";
+import type {
+  ConfirmedOutcome,
+  DispatchAnswer,
+  NoDisplayOutcome,
+  RecordView,
+} from "@legion/envoy-client/host/records";
+import type { StoppedMessage } from "@legion/envoy-client/host/session-mail-host";
 import { z } from "zod";
 import {
   type AcceptedUserTurnDelivery,
   acceptUserTurn,
-  USER_TURN_ACCEPT_TIMEOUT_MS,
   type UserTurnAcceptFrame,
   type UserTurnAcceptOptions,
   type UserTurnRefusal,
@@ -32,6 +38,9 @@ export const OMP_STOP_NOT_KNOWN =
 export const CLAUDE_STOP_NOT_KNOWN =
   "Claude Code already had this message when stopped. Its outcome is not known. Send a new attempt to try again.";
 
+export const CODEX_STOP_NOT_KNOWN =
+  "Codex already had this message when it was stopped. Its outcome is not known. Send a new attempt to try again.";
+
 export const STOP_NOT_SAVED =
   "This session could not save in time what the Stop did to this message. Its outcome is not known, and the session does not run it by itself. Send a new attempt to run it.";
 
@@ -43,6 +52,7 @@ export const STOP_WITHDREW = "A stop withdrew this attempt before it ran.";
 export const STOP_NOTICES: readonly string[] = [
   OMP_STOP_NOT_KNOWN,
   CLAUDE_STOP_NOT_KNOWN,
+  CODEX_STOP_NOT_KNOWN,
   STOP_NOT_SAVED,
   STOP_NOT_SAVED_COMMAND,
 ];
@@ -140,6 +150,19 @@ export async function readAttempt(
   }
 }
 
+export async function attemptShown(
+  dispatch: DispatchSource,
+  sessionId: string,
+  post: Attempt
+): Promise<ShownAttempt | undefined> {
+  try {
+    return await readAttempt(dispatch, sessionId, post);
+  } catch (error) {
+    if (error instanceof StopUnreadError && error.refused) return undefined;
+    throw error;
+  }
+}
+
 export const WITHDRAWN_AT_DISPATCH: StopOutcome = {
   kind: "withdrawn",
   shown: false,
@@ -184,6 +207,20 @@ export async function readStopOutcome(
   return shown === undefined ? undefined : stopOutcome(shown, sessionId, attempt);
 }
 
+export async function findAnswer(
+  dispatch: DispatchSource,
+  sessionId: string,
+  delivery: DispatchDelivery,
+  answered: () => DispatchAnswer
+): Promise<ConfirmedOutcome | undefined> {
+  const shown = await attemptShown(dispatch, sessionId, delivery);
+  if (shown === undefined) return undefined;
+  const stopped = stopOutcome(shown, sessionId, delivery);
+  if (stopped !== undefined) return stopped;
+  if (shown.delivery.reply_id == null) return undefined;
+  return { kind: "answered-command", shown: false, answer: answered() };
+}
+
 const MAY_HIDE_A_STOP: Readonly<Record<string, true>> = {
   ACCEPT_ALREADY_ACCEPTED: true,
   ACCEPT_FAILED: true,
@@ -197,6 +234,7 @@ export interface StoppedUserTurn {
 interface StopAwareAcceptOptions extends UserTurnAcceptOptions {
   readonly frame: (UserTurnAcceptFrame & Pick<ConsumerFrame, "late">) | undefined;
   readonly stoppedAt: () => number | undefined;
+  readonly resumesTake?: () => Promise<boolean>;
 }
 
 export function isBeforeStop(madeAt: number | undefined, stoppedAt: number | undefined): boolean {
@@ -233,8 +271,14 @@ export async function acceptUnlessStopped(
     if (client === undefined) throw new Error("the session no longer has Dispatch settings");
     return client;
   };
-  const stopped = await readStopOutcome(dispatch, options.actorId, refused.delivery);
+  const { delivery } = refused;
+  const shown = await readAttempt(dispatch, options.actorId, delivery);
+  const stopped = shown && stopOutcome(shown, options.actorId, delivery);
   if (stopped !== undefined) return { stopped };
+  if (shown?.delivery.accepted_at != null && (await options.resumesTake?.()) === true) {
+    const mode = delivery.mode === "aside" ? "aside" : "steer";
+    return { delivery, turn: { body: shown.body, messageId: delivery.id, mode } };
+  }
   options.warn(refused);
   return undefined;
 }
@@ -246,6 +290,21 @@ export interface UntoldWithdrawalsHost {
   readonly tell: (delivery: DispatchDelivery, notice: string) => Promise<void>;
   readonly save: (identity: HandledIdentity, outcome: StopOutcome) => Promise<void>;
   readonly failed: (messageId: string, error: unknown) => void;
+}
+
+export interface WithdrawnAttempts {
+  readonly attempts: readonly DispatchDelivery[];
+  readonly names: string[];
+}
+
+export function withdrawnNatively(messages: readonly StoppedMessage[]): WithdrawnAttempts {
+  const isUnsure = (id: string): boolean =>
+    messages.some(({ delivery, end }) => delivery.id === id && end === "not-known");
+  const attempts = messages.flatMap(({ delivery, end }) =>
+    end === "not-run" && !isUnsure(delivery.id) ? [delivery] : []
+  );
+  const names = [...new Set(attempts.map(({ id }) => id))];
+  return { attempts, names: names.slice(0, AGENT_STREAM_LIMITS.withdrawnMessages) };
 }
 
 export async function tellUnmarkedWithdrawn(
@@ -271,77 +330,141 @@ export async function tellUnmarkedWithdrawn(
   );
 }
 
-export function untoldWithdrawals(
+interface UntoldStop {
+  readonly key: string;
+  readonly identity: HandledIdentity;
+  readonly person: PersonIdentity;
+  readonly recordedAt: number;
+  readonly isWithdrawn: boolean;
+}
+
+function savedStops(
   view: RecordView,
   now: number,
-  host: UntoldWithdrawalsHost
-): () => Promise<void> {
-  const { sessionId } = host;
-  const open = new Set(
-    view.completions.flatMap((saved) => {
-      const { person } = saved.identity;
-      const key = wordsKey(saved.identity);
-      return saved.outcome.kind === "withdrawn" &&
-        saved.outcome.knownToDispatch !== true &&
-        now - saved.recordedAt < DELIVERY_DUPLICATE_WINDOW_MS &&
-        isTargetedPost(person) &&
-        key !== undefined &&
-        view.completionByAttempt.get(key) === saved
-        ? [{ identity: saved.identity, person }]
-        : [];
-    })
-  );
-
-  const settle = async ({
-    identity,
-    person,
-  }: {
-    readonly identity: HandledIdentity;
-    readonly person: PersonIdentity;
-  }): Promise<void> => {
-    const shown = await readAttempt(host.dispatch, sessionId, person);
-    if (shown === undefined) return;
-    const { body, delivery, isRetried } = shown;
-    const told = stopOutcome(shown, sessionId, person);
-    if (told?.kind === "withdrawn") return;
-    if (told === undefined) {
-      if (delivery.state === "failed" || delivery.reply_id != null) return;
-      const { resource, id, attempt, mode, target } = person;
-      const direct = resource === "comment";
-      await host.tell(
-        {
-          resource,
-          id,
-          attempt,
-          mode,
-          body,
-          issueKey: null,
-          ...(direct ? { direct, replyFields: { target } } : { replyFields: {} }),
-        },
-        isRetried ? STOP_WITHDREW : host.isCommand(body) ? STOP_NOT_SAVED_COMMAND : STOP_NOT_SAVED
-      );
-      if (isRetried) return;
+  isUntold: (stop: Omit<UntoldStop, "key">) => boolean
+): readonly UntoldStop[] {
+  return view.completions.flatMap((saved) => {
+    const { identity, outcome, recordedAt } = saved;
+    const { person } = identity;
+    const isWithdrawn = outcome.kind === "withdrawn" && outcome.knownToDispatch !== true;
+    if (
+      (!isWithdrawn && outcome.kind !== "stop-not-known") ||
+      !(now - recordedAt < DELIVERY_DUPLICATE_WINDOW_MS) ||
+      !isTargetedPost(person)
+    ) {
+      return [];
     }
-    await host.save(identity, told ?? notKnown(sessionId, person));
-  };
+    const stop = { identity, person, recordedAt, isWithdrawn };
+    if (!isUntold(stop)) return [];
+    const key = wordsKey(identity);
+    return key !== undefined && view.completionByAttempt.get(key) === saved
+      ? [{ ...stop, key }]
+      : [];
+  });
+}
 
+async function tellStop(
+  host: UntoldWithdrawalsHost,
+  { identity, person, isWithdrawn }: UntoldStop,
+  noticeOf: (body: string, isRetried: boolean) => string
+): Promise<void> {
+  const { sessionId } = host;
+  const shown = await readAttempt(host.dispatch, sessionId, person);
+  if (shown === undefined) return;
+  const { body, delivery, isRetried } = shown;
+  const told = stopOutcome(shown, sessionId, person);
+  if (told?.kind === "withdrawn") return;
+  if (told === undefined) {
+    if (delivery.state === "failed" || delivery.reply_id != null) return;
+    const { resource, id, attempt, mode, target } = person;
+    const direct = resource === "comment";
+    await host.tell(
+      {
+        resource,
+        id,
+        attempt,
+        mode,
+        body,
+        issueKey: null,
+        ...(direct ? { direct, replyFields: { target } } : { replyFields: {} }),
+      },
+      noticeOf(body, isRetried)
+    );
+    if (isRetried) return;
+  }
+  if (isWithdrawn) await host.save(identity, told ?? notKnown(sessionId, person));
+}
+
+export type UntoldWithdrawals = (() => Promise<void>) & { readonly untold: () => boolean };
+
+function tellInTurn(
+  host: UntoldWithdrawalsHost,
+  saved: readonly UntoldStop[],
+  read: () => Promise<readonly UntoldStop[] | undefined>,
+  noticeOf: (stop: UntoldStop, body: string, isRetried: boolean) => string
+): UntoldWithdrawals {
+  const ended = new Set<string>();
+  let open = saved;
   let running: Promise<void> | undefined;
-  return () => {
-    running ??= (async () => {
-      for (const withdrawal of open) {
-        try {
-          await settle(withdrawal);
-          open.delete(withdrawal);
-        } catch (error) {
-          if (refusedForGood(error) || (error instanceof StopUnreadError && error.refused)) {
-            open.delete(withdrawal);
-          }
-          host.failed(withdrawal.person.id, error);
+  const tellAll = async (): Promise<void> => {
+    const found = await read();
+    if (found === undefined) return;
+    open = found;
+    for (const stop of open) {
+      if (ended.has(stop.key)) continue;
+      try {
+        await tellStop(host, stop, (body, isRetried) => noticeOf(stop, body, isRetried));
+        ended.add(stop.key);
+      } catch (error) {
+        if (refusedForGood(error) || (error instanceof StopUnreadError && error.refused)) {
+          ended.add(stop.key);
         }
+        host.failed(stop.person.id, error);
       }
-    })().finally(() => {
+    }
+  };
+  const tell = (): Promise<void> => {
+    running ??= tellAll().finally(() => {
       running = undefined;
     });
     return running;
   };
+  return Object.assign(tell, { untold: () => open.some(({ key }) => !ended.has(key)) });
+}
+
+const withdrawalNotice = (host: UntoldWithdrawalsHost, body: string, isRetried: boolean): string =>
+  isRetried ? STOP_WITHDREW : host.isCommand(body) ? STOP_NOT_SAVED_COMMAND : STOP_NOT_SAVED;
+
+export function untoldWithdrawals(
+  view: RecordView,
+  now: number,
+  host: UntoldWithdrawalsHost
+): UntoldWithdrawals {
+  const saved = savedStops(view, now, ({ isWithdrawn }) => isWithdrawn);
+  return tellInTurn(
+    host,
+    saved,
+    async () => saved,
+    (_stop, body, isRetried) => withdrawalNotice(host, body, isRetried)
+  );
+}
+
+export interface UntoldStopsHost extends UntoldWithdrawalsHost {
+  readonly view: () => Promise<RecordView>;
+  readonly now: () => number;
+  readonly wasUnnamed: (person: PersonIdentity) => boolean;
+  readonly notKnown: string;
+}
+
+export function untoldStops(host: UntoldStopsHost): UntoldWithdrawals {
+  const openedAt = host.now();
+  const isUntold = ({ isWithdrawn, recordedAt, person }: Omit<UntoldStop, "key">): boolean =>
+    !isWithdrawn || recordedAt < openedAt || host.wasUnnamed(person);
+  const read = async (): Promise<readonly UntoldStop[] | undefined> => {
+    const view = await host.view().catch(() => undefined);
+    return view === undefined ? undefined : savedStops(view, host.now(), isUntold);
+  };
+  return tellInTurn(host, [], read, ({ isWithdrawn }, body, isRetried) =>
+    isWithdrawn ? withdrawalNotice(host, body, isRetried) : host.notKnown
+  );
 }

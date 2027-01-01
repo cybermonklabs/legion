@@ -5,6 +5,7 @@
   The check `cf-write-counts` of the write counts of `embeddings` (`embeddings_write_counts`, migration `20261224022140_embeddings_write_counts`, and the triggers the maintenance sweep installs), against real `envoy-dispatch` processes built from the checkout and against thirteen compiled wrong builds.
 
 It builds the server and `cmd/dispatch-write-counts-test`, writes each wrong build's changed sources and `go build -overlay` file with the driver's `--mode mutants`, and builds a server and a driver from each, so a wrong build's driver runs that build's own install code.
+A wrong build that changes the migration is built without the baselines that cover it: a server refuses to start with a baseline whose covered file changed, and an empty database takes the baseline's SQL in place of the file.
 The driver's `--mode cases` makes a scratch database for each case on `DATABASE_URL`'s server, starts the server under test on it, which migrates it, and drives the case through SQL, reading every row each statement adds to the table.
 Every case but `i` and `g` starts once its server logged the triggers in place, which its maintenance pass does a minute after the boot.
 The cases:
@@ -13,9 +14,9 @@ The cases:
 
 - `triggers` reads `pg_trigger` for the three statement-level triggers, their transition tables and the one coverage start their comments record.
 
-- `a` commits an insert, an update that replaces the vector, one that gives a row with no vector its first one (`update_embed`), one that sets a vector to null (`update_vector`), one that keeps the vector, the statement of the queue's settle copied from `embedqueue` (whose own call of it runs in `embedqueue`'s tests), a delete, an `INSERT ... ON CONFLICT DO UPDATE` that inserts one row and updates another, and the insert and two title writes of an issue, whose content trigger runs the enqueue, each in a transaction of its own, and reads that each statement adds one row for each class it wrote, with its count, at its transaction's `now()`, and no other row.
+- `a` commits an insert, an update that replaces the vector, one that gives a row with no vector its first one (`update_embed`), one that sets a vector to null (`update_vector`), one that keeps the vector, a delete, and an `INSERT ... ON CONFLICT DO UPDATE` that inserts one row and updates another as the queue stores texts with nothing to embed (`embedqueue`'s own tests run the queue's call of it), each in a transaction of its own, and reads that each statement adds one row for each class it wrote, with its count, at its transaction's `now()`, and no other row.
 
-- `b` makes `a`'s direct writes of `embeddings`, without the issue's, in a transaction that rolls back, and reads that the table holds the rows it held.
+- `b` makes `a`'s writes in a transaction that rolls back, and reads that the table holds the rows it held.
 
 - `c` replaces one row's vector in a transaction that starts before the next hour boundary of the database's clock and writes a second after it, then in a transaction after the boundary, and reads one vector change at each transaction's start and one in each hour; a first transaction that started after its boundary is rolled back and the next boundary tried, at most three times; it then deletes the row, for (d), and reads one delete at its own start and the two vector changes where they were.
 
@@ -38,13 +39,13 @@ Each wrong build runs the one case it must fail, and must exit 1 with every pred
 
 - `separate-transaction` (counts through `dblink`, which commits on its own) fails `b/rollback`.
 
-- `embedded-at` (classifies an update by `embedded_at`) fails `a/settle`, and may also fail `a/update_vector_null`.
+- `embedded-at` (classifies an update by `embedded_at`) fails `a/upsert_update`, and may also fail `a/update_vector_null`.
 
 - `first-vector-as-vector` (counts a first vector as `update_vector`) fails `a/update_embed`.
 
-- `hot-flag` (classifies by the statement's HOT updates) fails `a/update_keep`, `a/settle`, `a/upsert_update` and `a/enqueue_update`, and may also fail `a/update_embed`.
+- `hot-flag` (classifies by the statement's HOT updates) fails `a/update_keep` and `a/upsert_update`, and may also fail `a/update_embed`.
 
-- `no-insert-trigger` fails `a/insert`, `a/upsert_insert` and `a/enqueue_insert`.
+- `no-insert-trigger` fails `a/insert` and `a/upsert_insert`.
 
 - `write-time` (stamps each count when its trigger writes it) and `read-time` (writes each count at `infinity`, which no sweep deletes or folds, and stamps it when the next sweep reads it) each fail `c/first_transaction`, `c/second_transaction`, `c/hourly` and `d/delete`; before it reads a statement's rows, the driver waits, at most three minutes, until every row holds a finite time, and a row that does not is an error of the run.
 
@@ -54,6 +55,6 @@ Each wrong build runs the one case it must fail, and must exit 1 with every pred
 
 Case `c` waits for an hour boundary, more than an hour where it retries; the head, `write-time` and `read-time` wait for it at once, and the other wrong builds run meanwhile, one at a time, so at most fourteen servers share the scratch server.
 Each case writes `verdict.json` and its evidence under `arms/<build>/<case>/`, each server's log under its own directory there, keeps its database where it fails, and drops the database where it passes; `verdict.json` at the top names the head and every wrong build rejected, and the run fails unless it rejected every wrong build `wrong-builds.tsv` names, at least one.
-The script stops every driver still running when it exits, and each driver stops its servers; a server that exited before its driver stopped it, or exited any way other than by the SIGTERM the driver sent, fails its case with an error.
+The script stops every driver still running when it exits, and each driver stops its servers; a server that exited before its driver stopped it, or exited any way other than by the SIGTERM the driver sent, fails its case with an error, which holds the last error of the server's log where the server never served or exited while the driver waited for its triggers.
 Needs a builds Job with `go`, `git`, `jq`, `python3` and `sha256sum`, a disk-backed `TMPDIR`, and `DATABASE_URL` naming a loopback PostgreSQL 18 with pgvector, `dblink` among its extension files, `pg_textsearch` preloaded (`pg_textsearch.compress_segments=off` for pg_textsearch 1.5.1), local socket logins trusted for `dblink`, and `max_connections` of at least 2,000 (fourteen servers whose pools may each open up to 126 connections, and the driver's); its login is a superuser, which creates databases, extensions and the event trigger of case `i`.
 Never run it in an issue pod or on a GitHub-hosted runner.

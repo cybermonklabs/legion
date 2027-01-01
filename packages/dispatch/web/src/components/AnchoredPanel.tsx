@@ -1,4 +1,4 @@
-import { hearPresses, scrollPanelToShow, usePopupLayer } from "@legion/design/ui";
+import { hearPresses, PopupContainer, scrollPanelToShow, usePopupLayer } from "@legion/design/ui";
 import {
   type CSSProperties,
   type ReactNode,
@@ -60,6 +60,7 @@ export function AnchoredPanel({
   returnFocusRef?: RefObject<HTMLElement | null>;
   role?: "dialog" | "menu";
 }): ReactNode {
+  const popupContainer = useContext(PopupContainer) ?? document.body;
   const panelRef = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState<Placement>({ left: 0, top: 0 });
   const dismiss = useRef(onDismiss);
@@ -282,6 +283,6 @@ export function AnchoredPanel({
       {/* biome-ignore lint/a11y/noNoninteractiveTabindex: the panel's own Tab stop after it, which no reader rests on: its focus is answered at once (`followFocus`). */}
       <span ref={endEdge} style={EDGE} tabIndex={0} />
     </>,
-    document.body
+    popupContainer
   );
 }

@@ -36,7 +36,7 @@ export const machineLoginPath = "/credentials/machine";
 
 export const dispatch = {
   machineLoginHeading: (page: Page): Locator =>
-    page.getByRole("heading", { name: "Enter machine login code" }),
+    page.getByRole("heading", { name: "Machine logins" }),
   codeField: (page: Page): Locator => page.getByLabel("Code shown on the machine"),
   lookUp: (page: Page): Locator => page.getByRole("button", { name: "Look up" }),
   machineLoginRecord: (page: Page): Locator =>

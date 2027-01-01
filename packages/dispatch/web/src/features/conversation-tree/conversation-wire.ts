@@ -11,22 +11,29 @@ import type {
 import { ApiError, api, type WriteBounds, type WriteRequest, writeRequest } from "../../api/client";
 import type { Actor, DisplayTree } from "../../api/types";
 
+export { conversationTreeKey } from "./conversation-tree-key";
+
 export type NodeAnswer = Omit<
   NonNullable<IssueTreeNode["answer"]>,
-  "at" | "by" | "first_at" | "selected" | "text_tree"
+  "at" | "by" | "first_at" | "selected" | "selected_trees" | "text_tree"
 > & {
   readonly at?: string;
   readonly by?: Actor;
   readonly first_at?: string;
   readonly selected: readonly string[];
+  readonly selected_trees?: readonly DisplayTree[];
   readonly text_tree?: DisplayTree;
 };
 
 export type ResolutionKind = "resolved" | "retracted" | "declined";
 
-export type NodeResolution = Omit<NonNullable<IssueTreeNode["resolution"]>, "at" | "by"> & {
+export type NodeResolution = Omit<
+  NonNullable<IssueTreeNode["resolution"]>,
+  "at" | "by" | "reason_tree"
+> & {
   readonly at?: string;
   readonly by?: Actor;
+  readonly reason_tree?: DisplayTree;
 };
 
 export type ConversationNode = Omit<
@@ -105,10 +112,6 @@ export function hasChecksOf(
   if (body === undefined) return undefined;
   const { checks } = body;
   return Array.isArray(checks) && checks.every(isString) ? { checks } : {};
-}
-
-export function conversationTreeKey(issueKey: string): readonly unknown[] {
-  return ["conversation-tree", issueKey];
 }
 
 export function nodeAddress(node: Pick<ConversationNode, "kind" | "id">): string {

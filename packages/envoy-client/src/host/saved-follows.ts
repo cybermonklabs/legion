@@ -1,4 +1,13 @@
-import { normalizeSubscriptionTopic } from "@legion/contracts";
+import { createHash, randomUUID } from "node:crypto";
+import { open, rename, rm, writeFile } from "node:fs/promises";
+import {
+  AGENT_TOPIC_PREFIX,
+  normalizeSubscriptionTopic,
+  ROLE_TOPIC_PREFIX,
+  topicForms,
+} from "@legion/contracts";
+import { lazySchema } from "@legion/contracts/lazy-schema";
+import { z } from "zod";
 import type { ConsumerDeliverySnapshot } from "../consumer-delivery";
 import type { LedgerState } from "../delivery-ledger";
 import { rememberedTopics } from "../stream-topics";
@@ -6,18 +15,27 @@ import type { FollowLists, FollowPayload, HostRecordPayloads, RecordView } from 
 
 const UNBOUND_STREAM = "legacy-unbound";
 
-const LISTS = ["topics", "unfollowed", "unreleasedShortKeys"] as const;
+const LISTS = ["topics", "asked", "unfollowed", "unreleasedShortKeys"] as const;
 
-type FollowSets = Readonly<Record<(typeof LISTS)[number], Set<string>>>;
+type FollowSets = Readonly<Record<(typeof LISTS)[number], Set<string>>> & {
+  readonly rowTaken: boolean;
+};
 
 export interface SavedFollows {
   readonly state: LedgerState | undefined;
+  readonly asked: readonly string[];
   readonly position: ConsumerDeliverySnapshot | undefined;
+  readonly addedAt: ReadonlyMap<string, number>;
+  readonly leftAt: ReadonlyMap<string, number | undefined>;
 }
 
-function setsOf(lists: FollowLists | undefined): FollowSets {
+function setsOf(
+  lists: (FollowLists & { readonly rowTaken?: true | undefined }) | undefined
+): FollowSets {
   return {
+    rowTaken: lists?.rowTaken === true,
     topics: new Set(lists?.topics),
+    asked: new Set(lists?.asked),
     unfollowed: new Set(lists?.unfollowed),
     unreleasedShortKeys: new Set(lists?.unreleasedShortKeys),
   };
@@ -25,17 +43,27 @@ function setsOf(lists: FollowLists | undefined): FollowSets {
 
 function changed(sets: FollowSets | undefined, change: FollowPayload): FollowSets {
   if (change.operation === "replace") return setsOf(change);
-  const next = setsOf(undefined);
+  const isRowTaken = sets?.rowTaken === true || change.rowTaken === true;
+  const next = setsOf(isRowTaken ? { rowTaken: true } : undefined);
   for (const list of LISTS) {
     for (const topic of sets?.[list] ?? []) next[list].add(topic);
     for (const topic of change.removed[list] ?? []) next[list].delete(topic);
     for (const topic of change.added[list] ?? []) next[list].add(topic);
   }
   for (const topic of change.added.topics ?? []) {
-    next.unfollowed.delete(normalizeSubscriptionTopic(topic));
+    for (const form of topicForms(normalizeSubscriptionTopic(topic))) next.unfollowed.delete(form);
+  }
+  for (const topic of change.removed.topics ?? []) {
+    if (!next.topics.has(topic)) next.asked.delete(normalizeSubscriptionTopic(topic));
   }
   return next;
 }
+
+const namesAlone = (change: FollowPayload): boolean =>
+  change.operation === "change" &&
+  [change.added, change.removed].every((lists) =>
+    LISTS.every((list) => list === "asked" || lists[list] === undefined)
+  );
 
 export function unfollowChange(topics: readonly string[]): FollowPayload {
   const unfollowed = new Set(rememberedTopics(topics).map(normalizeSubscriptionTopic));
@@ -63,18 +91,45 @@ export function withoutEmptyTopics<Saved extends object>(saved: Saved, leftOut: 
   return named;
 }
 
+function leaveTime(change: FollowPayload, topic: string, savedAt: number): number | undefined {
+  if (change.operation === "change" || change.takenFrom === undefined) return savedAt;
+  const forms = topicForms(normalizeSubscriptionTopic(topic));
+  if (!change.unfollowed?.some((left) => forms.includes(left))) return undefined;
+  return Math.min(askedFileTime(change.takenFrom) ?? savedAt, savedAt);
+}
+
 export function savedFollows({ records }: Pick<RecordView, "records">): SavedFollows {
   let sets: FollowSets | undefined;
+  let isListed = false;
   let position: ConsumerDeliverySnapshot | undefined;
+  const timesAtEnd = new Map<string, number>();
+  const addedAt = new Map<string, number>();
+  const leftAt = new Map<string, number | undefined>();
+  const takenFrom = new Set<string>();
   for (const { record } of records) {
     if (record?.kind === "follow-change") {
       const change = record.payload;
-      sets = changed(sets, change);
+      if (change.operation === "replace" && change.takenFrom !== undefined) {
+        if (takenFrom.has(change.takenFrom)) continue;
+        takenFrom.add(change.takenFrom);
+      }
+      const before = sets;
+      sets = changed(before, change);
+      isListed ||= !namesAlone(change);
+      for (const topic of sets.topics) {
+        if (before?.topics.has(topic) !== true) addedAt.set(topic, record.recordedAt);
+      }
+      for (const topic of before?.topics ?? []) {
+        if (!sets.topics.has(topic)) leftAt.set(topic, leaveTime(change, topic, record.recordedAt));
+        const since = timesAtEnd.get(topic) ?? position?.follows[topic];
+        if (since !== undefined && !sets.topics.has(topic)) timesAtEnd.set(topic, since);
+      }
       if (change.operation === "replace" && change.since !== undefined) {
         position = {
           resume: position?.resume,
           follows: { ...change.since },
           ended: change.ended && { ...change.ended },
+          ...(change.takenFrom === undefined ? {} : { drain: position?.drain }),
         };
       }
     }
@@ -88,8 +143,11 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
     }
     const times = { ...follows };
     for (const topic of sets?.topics ?? []) {
-      const since = position?.follows[topic];
-      if (since !== undefined) times[topic] ??= since;
+      const ended = timesAtEnd.get(topic);
+      const since = ended ?? position?.follows[topic];
+      if (since === undefined) continue;
+      if (ended !== undefined && (times[topic] ?? 0) > ended) timesAtEnd.delete(topic);
+      else times[topic] = since;
     }
     position = {
       resume,
@@ -98,14 +156,28 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
       drain: drain && { ...drain, owed: [...drain.owed] },
     };
   }
-  return { state: sets && stateOf(sets), position };
+  return {
+    state: sets !== undefined && isListed ? stateOf(sets) : undefined,
+    asked: [...(sets?.asked ?? [])],
+    position,
+    addedAt,
+    leftAt,
+  };
 }
 
-function stateOf({ topics, unfollowed, unreleasedShortKeys }: FollowSets): LedgerState {
+function stateOf({
+  topics,
+  asked,
+  unfollowed,
+  unreleasedShortKeys,
+  rowTaken,
+}: FollowSets): LedgerState {
   return {
     topics: [...topics],
+    ...(asked.size === 0 ? {} : { asked: [...asked] }),
     ...(unfollowed.size === 0 ? {} : { unfollowed: [...unfollowed] }),
     ...(unreleasedShortKeys.size === 0 ? {} : { unreleasedShortKeys: [...unreleasedShortKeys] }),
+    ...(rowTaken ? { rowTaken } : {}),
   };
 }
 
@@ -122,9 +194,10 @@ export function followChange(
       })
     );
   const [added, removed] = [missingFrom(before, after), missingFrom(after, before)];
-  return Object.keys(added).length + Object.keys(removed).length === 0
+  const taken = after.rowTaken && !before.rowTaken ? { rowTaken: true as const } : {};
+  return Object.keys({ ...added, ...removed, ...taken }).length === 0
     ? undefined
-    : { operation: "change", added, removed };
+    : { operation: "change", added, removed, ...taken };
 }
 
 export function relayPosition({
@@ -136,4 +209,178 @@ export function relayPosition({
     consumer: resume?.stream_id ?? UNBOUND_STREAM,
     sequence: resume?.seq ?? 0,
   };
+}
+
+/**
+ * Names the file in which `envoy-agent` keeps what the agent asked of it. Legion's launcher sets it for an
+ * agent whose messages that program brought before, and whose plugin brings them now.
+ */
+export const ASKED_FILE_VAR = "ENVOY_ASKED_FILE";
+
+const AskedSchema = /* @__PURE__ */ lazySchema("AskedSchema", () =>
+  z
+    .object({
+      topics: z.array(z.string()).optional(),
+      leaving: z.array(z.string()).optional(),
+      refused: z.unknown().optional(),
+      session: z.string().optional(),
+      taken_over: z.boolean().optional(),
+    })
+    .passthrough()
+);
+
+export interface FollowsOfEnvoyAgent {
+  readonly file: string | undefined;
+  readonly session: string;
+  /** The topics of the listener's row, or undefined where it has none. It throws where the listener does not answer. */
+  readonly row: () => Promise<readonly string[] | undefined>;
+  /** Saves the list. `followed` holds the topics that the agent itself followed through `envoy-agent`. */
+  readonly save: (follows: FollowPayload, followed: readonly string[]) => Promise<void>;
+  readonly log: (message: string, error: unknown) => void;
+}
+
+/**
+ * Brings the saved list to what the session follows now, where `envoy-agent` ran since this plugin ran last: of
+ * the saved topics those that the listener's row still has, and those that the agent followed there. What it
+ * left there and the listener has not removed yet is owed as an unfollow. It answers true when it saved a list.
+ *
+ * The file is the sign for that. It is marked once the list is saved, and keeps all that is not about topics.
+ * `envoy-agent` begins with the row then, as the file names no topic, and drops the mark when it writes the
+ * file again. Where the listener does not answer, or the list is not saved, this throws and the file stays as
+ * it is, so the next try does the same again. A file that names another session is left alone.
+ *
+ * The saved list names the state of the file that it was made from, so each state counts once: where the mark
+ * cannot be written, or a second process of the session makes the list late, the agent's later wishes stay.
+ * Where the file's words are damaged, nobody knows what the agent followed there, so all of the row stays.
+ */
+export async function takeFollowsOfEnvoyAgent(
+  view: Pick<RecordView, "records">,
+  { file, session, row, save, log }: FollowsOfEnvoyAgent
+): Promise<boolean> {
+  if (file === undefined) return false;
+  const read = await readAsked(file);
+  if (read === undefined || read.asked?.taken_over) return false;
+  const { topics: named = [], leaving = [], refused: _, ...others } = read.asked ?? {};
+  if (others.session !== undefined && others.session !== session) return false;
+  const mark = async (): Promise<void> => {
+    if (read.asked === undefined) return;
+    const roles = leaving.filter(isRole);
+    await markTaken(file, read.state, {
+      ...others,
+      ...(roles.length === 0 ? {} : { leaving: roles }),
+      taken_over: true,
+    }).catch((error: unknown) =>
+      log("the file of envoy-agent's topics is not marked; the next start tries it again", error)
+    );
+  };
+  const isTaken = view.records.some(
+    ({ record }) =>
+      record?.kind === "follow-change" &&
+      record.payload.operation === "replace" &&
+      record.payload.takenFrom === read.state
+  );
+  if (isTaken) {
+    await mark();
+    return false;
+  }
+  const registered = await row();
+  if (read.asked === undefined) {
+    log(
+      "the file of envoy-agent's topics is damaged; the listener's row stands for it",
+      read.error
+    );
+  }
+  const followed =
+    read.asked === undefined
+      ? (registered ?? []).filter(
+          (topic) => !isRole(topic) && !topic.startsWith(AGENT_TOPIC_PREFIX)
+        )
+      : named.flatMap(withBase);
+  const isIn = (forms: ReadonlySet<string>, topic: string): boolean =>
+    formsOf(topic).some((form) => forms.has(form));
+  const again = new Set(followed.flatMap(formsOf));
+  const ending = leaving.flatMap(withBase).filter((topic) => !isIn(again, topic));
+  const left = new Set(ending.flatMap(formsOf));
+  const inRow = registered && new Set(registered.flatMap(formsOf));
+  const isKept = (topic: string): boolean =>
+    topic.startsWith(AGENT_TOPIC_PREFIX) || inRow === undefined || isIn(inRow, topic);
+  const { state, position } = savedFollows(view);
+  const topics = new Set(
+    [...(state?.topics.filter(isKept) ?? []), ...followed].filter((topic) => !isIn(left, topic))
+  );
+  const dropped = new Set(state?.topics.filter((topic) => !topics.has(topic)));
+  const keptOf = (times: Readonly<Record<string, number>>) =>
+    Object.fromEntries(Object.entries(times).filter(([topic]) => !dropped.has(topic)));
+  await save(
+    {
+      operation: "replace",
+      takenFrom: read.state,
+      topics: [...topics],
+      asked: [...new Set([...(state?.asked ?? []), ...named])].filter((topic) => topics.has(topic)),
+      unfollowed: [...new Set([...(state?.unfollowed ?? []), ...ending])].filter(
+        (topic) => !isIn(again, topic) && !isRole(topic)
+      ),
+      unreleasedShortKeys: state?.unreleasedShortKeys,
+      ...(state?.rowTaken ? { rowTaken: true } : {}),
+      ...(position === undefined
+        ? {}
+        : { since: keptOf(position.follows), ended: position.ended && { ...position.ended } }),
+    },
+    followed
+  );
+  await mark();
+  return true;
+}
+
+const isRole = (topic: string): boolean => topic.startsWith(ROLE_TOPIC_PREFIX);
+
+/** `envoy-agent` and the listener take a name with a last `.>` for the topic before it as well. */
+function withBase(topic: string): readonly string[] {
+  const base = topic.endsWith(".>") ? topic.slice(0, -2) : "";
+  return base.includes(".") && !/[*>]/.test(base) ? [base, topic] : [topic];
+}
+
+type AskedFile = { readonly state: string } & (
+  | { readonly asked: z.infer<typeof AskedSchema> }
+  | { readonly asked?: undefined; readonly error: unknown }
+);
+
+async function readAsked(file: string): Promise<AskedFile | undefined> {
+  const handle = await open(file, "r").catch((error: unknown) => {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
+    throw error;
+  });
+  if (handle === undefined) return undefined;
+  try {
+    const text = await handle.readFile("utf8");
+    const { mtimeNs } = await handle.stat({ bigint: true });
+    const state = `${createHash("sha256").update(text).digest("hex")}@${mtimeNs}`;
+    try {
+      return { asked: AskedSchema.parse(JSON.parse(text)), state };
+    } catch (error) {
+      return { error, state };
+    }
+  } finally {
+    await handle.close();
+  }
+}
+
+function askedFileTime(state: string): number | undefined {
+  const written = /@(\d+)$/.exec(state)?.[1];
+  return written === undefined ? undefined : Math.floor(Number(written) / 1e6);
+}
+
+async function markTaken(file: string, state: string, asked: object): Promise<void> {
+  if ((await readAsked(file))?.state !== state) return;
+  const written = `${file}.${randomUUID()}`;
+  try {
+    await writeFile(written, JSON.stringify(asked), { mode: 0o600 });
+    await rename(written, file);
+  } finally {
+    await rm(written, { force: true });
+  }
+}
+
+function formsOf(topic: string): readonly string[] {
+  return topicForms(normalizeSubscriptionTopic(topic));
 }

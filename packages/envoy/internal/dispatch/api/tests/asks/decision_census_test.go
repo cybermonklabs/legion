@@ -114,7 +114,7 @@ func TestTheCensusHoldsAnAgentWhoseOnlyActsAreADecisionAndAReading(t *testing.T)
 		t.Fatalf("the agent or its person wrote %d comment, ask or follower row(s), want none: the decision and the reading are their only acts", otherActs)
 	}
 	apitest.RequireTheCensusAgreesOver(t, rig.Database, "over an agent whose only acts are a decision and a reading",
-		graphstore.KindSession, graphstore.KindPerson, graphstore.TupleDecidedBy, refs.TupleShaped, "reading_parent")
+		graphstore.KindSession, graphstore.KindPerson, graphstore.TupleDecidedBy, graphstore.TupleShaped, "reading_parent")
 }
 
 func TestTheCensusHoldsAPersonWhoseAnswerWasTakenOff(t *testing.T) {
@@ -202,7 +202,7 @@ func TestTheCensusHoldsTheAuthorOfAnAskPastTheBound(t *testing.T) {
 	if graphstore.AddressFits(refKey) {
 		t.Fatalf("the document's ref_key fits the store's bound, so this proves nothing")
 	}
-	asked := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document+"/asks", map[string]any{
+	asked := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document+"/asks", map[string]any{
 		"question": "Keep the document's long name?",
 	}, "bob")
 	if asked.Code != http.StatusCreated {

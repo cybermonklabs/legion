@@ -18,7 +18,8 @@ func ThreadLogins(ctx context.Context, q store.Queryer, threadID string) ([]stri
 }
 
 func threadLoginsQuery(param string) string {
-	return `select coalesce(array_agg(login order by login), '{}') from user_threads where thread_id = ` + param + `::uuid`
+	return `select coalesce(array_agg(login order by login), '{}') from user_threads where thread_id = ` + param + `::uuid and ` +
+		store.ProjectThreadPartSQL("user_threads")
 }
 
 type Logins struct {
@@ -52,7 +53,7 @@ func IssueLoginsOf(openAsks, issueKey string, also ...string) *Logins {
 		select coalesce(array_agg(distinct u.login order by u.login), '{}')
 		from user_threads u
 		where u.thread_id in (select a.id from ` + openAsks + ` a where a.issue_key = ` + param + `)
-	`
+		  and ` + store.ProjectThreadPartSQL("u")
 	}}
 }
 

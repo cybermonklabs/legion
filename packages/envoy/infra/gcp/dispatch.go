@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion/statetoken"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/searchbound"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/weborigin"
 )
@@ -126,14 +127,17 @@ type DispatchArgs struct {
 	MergeBotModes                      map[string]string `pulumi:"mergeBotModes,optional"`
 	MergeBotGroupSizes                 map[string]int    `pulumi:"mergeBotGroupSizes,optional"`
 	MergeBotStacks                     []string          `pulumi:"mergeBotStacks,optional"`
+	MergeBotProfiles                   map[string]string `pulumi:"mergeBotProfiles,optional"`
 	MergeWindowCIGateRepos             []string          `pulumi:"mergeWindowCIGateRepos,optional"`
 	MergeBotRunnerGoogleServiceAccount string            `pulumi:"mergeBotRunnerGoogleServiceAccount,optional"`
 	FrontDoorToolsImage                string            `pulumi:"frontDoorToolsImage,optional"`
 
 	NatsUrl        pulumi.StringInput `pulumi:"natsUrl,optional"`
+	NativeNatsUrls []string           `pulumi:"nativeNatsUrls,optional"`
 	NatsSeedSecret pulumi.StringInput `pulumi:"natsSeedSecret,optional"`
 	NatsAudience   string             `pulumi:"natsAudience,optional"`
 	OwnReplyInbox  bool               `pulumi:"ownReplyInbox,optional"`
+	RoleDelivery   string             `pulumi:"roleDelivery,optional"`
 
 	SignInClientId            string             `pulumi:"signInClientId,optional"`
 	SignInClientSecret        pulumi.StringInput `pulumi:"signInClientSecret,optional" provider:"secret"`
@@ -165,6 +169,7 @@ type DispatchArgs struct {
 	NetworkEndpointGroupName  string             `pulumi:"networkEndpointGroupName,optional"`
 
 	RequireOutsideTaskArchitectSession bool `pulumi:"requireOutsideTaskArchitectSession,optional"`
+	ForwardMergeManualResults          bool `pulumi:"forwardMergeManualResults,optional"`
 
 	AgentSecretsUrl      string `pulumi:"agentSecretsUrl,optional"`
 	AgentSecretsAudience string `pulumi:"agentSecretsAudience,optional"`
@@ -229,6 +234,8 @@ type DispatchArgs struct {
 	TerminationGracePeriodSeconds *int               `pulumi:"terminationGracePeriodSeconds,optional"`
 	MigrateDeadlineSeconds        *int               `pulumi:"migrateDeadlineSeconds,optional"`
 
+	ListenerAlarms *ListenerAlarmsArgs `pulumi:"listenerAlarms,optional"`
+
 	ConnectionBudget *DispatchConnectionBudgetArgs `pulumi:"connectionBudget,optional"`
 
 	NatsInCluster           *bool  `pulumi:"natsInCluster,optional"`
@@ -277,6 +284,11 @@ type DispatchArgs struct {
 	AzureEmbedKeepWarmInterval   *string            `pulumi:"azureEmbedKeepWarmInterval,optional"`
 	AzureEmbedKeepWarmDeployment pulumi.StringInput `pulumi:"azureEmbedKeepWarmDeployment,optional"`
 	AzureEmbedTokensPerMinute    *int               `pulumi:"azureEmbedTokensPerMinute,optional"`
+
+	AzureRerankEndpoint   pulumi.StringInput `pulumi:"azureRerankEndpoint,optional"`
+	AzureRerankDeployment pulumi.StringInput `pulumi:"azureRerankDeployment,optional"`
+	RerankTimeout         *string            `pulumi:"rerankTimeout,optional"`
+	RerankEverySearch     *bool              `pulumi:"rerankEverySearch,optional"`
 
 	AzureChatEndpoint        pulumi.StringInput `pulumi:"azureChatEndpoint,optional"`
 	AzureChatDeployment      pulumi.StringInput `pulumi:"azureChatDeployment,optional"`
@@ -457,6 +469,9 @@ func dispatchOutageIssueProjects(projects []string) ([]string, error) {
 }
 
 func dispatchSeededInput(args *DispatchArgs) (string, bool) {
+	if input, ok := args.ListenerAlarms.seededInput("listenerAlarms"); ok {
+		return input, true
+	}
 	for _, value := range []struct {
 		input string
 		value string
@@ -471,6 +486,7 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"mergeWindowImage", args.MergeWindowImage},
 		{"mergeBotRunnerGoogleServiceAccount", args.MergeBotRunnerGoogleServiceAccount},
 		{"natsAudience", args.NatsAudience},
+		{"roleDelivery", args.RoleDelivery},
 		{"signInClientId", args.SignInClientId},
 		{"signInClientSecretName", args.SignInClientSecretName},
 		{"signInClientSecretKey", args.SignInClientSecretKey},
@@ -555,6 +571,11 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 	for i, repo := range args.MergeBotStacks {
 		if bus.HoldsSeed(repo) {
 			return fmt.Sprintf("mergeBotStacks[%d]", i), true
+		}
+	}
+	for repo, prefix := range args.MergeBotProfiles {
+		if bus.HoldsSeed(repo) || bus.HoldsSeed(prefix) {
+			return "mergeBotProfiles", true
 		}
 	}
 	for i, repo := range args.MergeWindowCIGateRepos {
@@ -665,6 +686,9 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 	}
 	if args.AzureFederationAudience != nil && bus.HoldsSeed(*args.AzureFederationAudience) {
 		return "azureFederationAudience", true
+	}
+	if args.RerankTimeout != nil && bus.HoldsSeed(*args.RerankTimeout) {
+		return "rerankTimeout", true
 	}
 	if args.AzureChatApiVersion != nil && bus.HoldsSeed(*args.AzureChatApiVersion) {
 		return "azureChatApiVersion", true
@@ -778,6 +802,7 @@ type dispatchSettings struct {
 	parentStatusRuleProjects                    []string
 	issueCreateScope                            bool
 	requireOutsideTaskArchitectSession          bool
+	forwardMergeManualResults                   bool
 	issueCreateOutageProjects                   []string
 	meaningGraphBuildMemory                     *string
 	meaningGraphBuildCPUs                       *int
@@ -793,8 +818,9 @@ type dispatchSettings struct {
 	agentSecretsURL, agentSecretsAudience       string
 	githubRead                                  dispatchGitHubRead
 	broker                                      dispatchBroker
-	natsAudience                                string
+	nativeNATSURLs, natsAudience                string
 	ownReplyInbox                               bool
+	roleService                                 bool
 	oidcAudience, oidcIssuer                    string
 	sessionMoveConsumers                        string
 	projectOwnerFallback                        string
@@ -870,13 +896,39 @@ type dispatchAzure struct {
 	tokensPerMinute  int
 	audience         string
 	keepWarmInterval string
+	rerankTimeout    time.Duration
+	rerankEvery      *bool
 }
 
 func newDispatchAzure(args *DispatchArgs) (dispatchAzure, error) {
 	keyless := args.AzureTenantId != nil || args.AzureClientId != nil
 	azure := dispatchAzure{embedder: args.AzureEmbedEndpoint != nil, keyless: keyless}
-	if args.AzureEmbedEndpoint == nil && args.AzureChatEndpoint == nil {
-		if err := refuseDispatchInputsWithout("azureEmbedEndpoint or azureChatEndpoint", "the Azure sign-in is shared, read by whichever of the embedder and the answerer is on Azure", []dispatchInput{
+	if args.AzureRerankEndpoint == nil {
+		if err := refuseDispatchInputsWithout("azureRerankEndpoint", "the endpoint enables Azure reranking", []dispatchInput{
+			{"azureRerankDeployment", args.AzureRerankDeployment != nil},
+			{"rerankTimeout", args.RerankTimeout != nil},
+			{"rerankEverySearch", args.RerankEverySearch != nil},
+		}); err != nil {
+			return dispatchAzure{}, err
+		}
+	} else {
+		if args.AzureRerankDeployment == nil {
+			return dispatchAzure{}, core.InputErrorf("azureRerankDeployment", "azureRerankDeployment is required with azureRerankEndpoint")
+		}
+		if args.RerankTimeout == nil {
+			return dispatchAzure{}, core.InputErrorf("rerankTimeout", "rerankTimeout is required with azureRerankEndpoint")
+		}
+		timeout, err := time.ParseDuration(strings.TrimSpace(*args.RerankTimeout))
+		if err != nil || timeout <= 0 || timeout >= searchbound.Statement {
+			return dispatchAzure{}, core.InputErrorf("rerankTimeout", "rerankTimeout must be a positive Go duration below %s; Dispatch refuses a longer one at boot", searchbound.Statement)
+		}
+		if !keyless {
+			return dispatchAzure{}, core.InputErrorf("azureTenantId", "azureRerankEndpoint requires the shared federated sign-in: azureTenantId and azureClientId")
+		}
+		azure.rerankTimeout, azure.rerankEvery = timeout, args.RerankEverySearch
+	}
+	if args.AzureEmbedEndpoint == nil && args.AzureChatEndpoint == nil && args.AzureRerankEndpoint == nil {
+		if err := refuseDispatchInputsWithout("azureEmbedEndpoint, azureChatEndpoint or azureRerankEndpoint", "the Azure sign-in is shared and needs an Azure service that reads it", []dispatchInput{
 			{"azureTenantId", args.AzureTenantId != nil},
 			{"azureClientId", args.AzureClientId != nil},
 			{"azureFederationAudience", args.AzureFederationAudience != nil},
@@ -1105,8 +1157,9 @@ func refuseDispatchMeaningSlotConnections(s dispatchSettings) error {
 		}
 	}
 	size -= shared.indexBuildsShare(mask)
+	size -= min(dispatchRequestPoolConnections, size-dispatchSystemPoolFloor)
 	if *s.meaningSlots > size/dispatchMeaningSlotConnections {
-		return core.InputErrorf("meaningSlots", "meaningSlots %d is too many for the %d connections of pool %s (%s) where api runs: the holder of a slot can have %d at once",
+		return core.InputErrorf("meaningSlots", "meaningSlots %d is too many for the %d connections of the system pool, which pool %s (%s) leaves beside the request pool where api runs: the holder of a slot can have %d at once",
 			*s.meaningSlots, size, shared.name, shared.setting, dispatchMeaningSlotConnections)
 	}
 	return nil
@@ -1211,6 +1264,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"parentStatusRuleProjects", len(args.ParentStatusRuleProjects) > 0},
 		{"issueCreateScope", args.IssueCreateScope},
 		{"requireOutsideTaskArchitectSession", args.RequireOutsideTaskArchitectSession},
+		{"forwardMergeManualResults", args.ForwardMergeManualResults},
 		{"issueCreateOutageProjects", len(args.IssueCreateOutageProjects) > 0},
 		{"meaningGraphBuildMemory", args.MeaningGraphBuildMemory != nil},
 		{"meaningGraphBuildCpus", args.MeaningGraphBuildCpus != nil},
@@ -1237,12 +1291,15 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"mergeBotModes", len(args.MergeBotModes) > 0},
 		{"mergeBotGroupSizes", len(args.MergeBotGroupSizes) > 0},
 		{"mergeBotStacks", len(args.MergeBotStacks) > 0},
+		{"mergeBotProfiles", len(args.MergeBotProfiles) > 0},
 		{"mergeWindowCIGateRepos", len(args.MergeWindowCIGateRepos) > 0},
 		{"mergeBotRunnerGoogleServiceAccount", args.MergeBotRunnerGoogleServiceAccount != ""},
 		{"natsUrl", args.NatsUrl != nil},
+		{"nativeNatsUrls", len(args.NativeNatsUrls) > 0},
 		{"natsSeedSecret", args.NatsSeedSecret != nil},
 		{"natsAudience", args.NatsAudience != ""},
 		{"ownReplyInbox", args.OwnReplyInbox},
+		{"roleDelivery", args.RoleDelivery != ""},
 		{"agentSecretsUrl", args.AgentSecretsUrl != ""},
 		{"agentSecretsAudience", args.AgentSecretsAudience != ""},
 		{"githubReadBrokerProfile", args.GitHubReadBrokerProfile != ""},
@@ -1284,6 +1341,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"roles", args.Roles != nil},
 		{"frontDoorReplicas", args.FrontDoorReplicas != nil},
 		{"listenerReplicas", args.ListenerReplicas != nil},
+		{"listenerAlarms", args.ListenerAlarms != nil},
 		{"preStopSeconds", args.PreStopSeconds != nil},
 		{"terminationGracePeriodSeconds", args.TerminationGracePeriodSeconds != nil},
 		{"connectionBudget", args.ConnectionBudget != nil},
@@ -1319,6 +1377,10 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"azureEmbedKeepWarmDeployment", args.AzureEmbedKeepWarmDeployment != nil},
 		{"azureEmbedTokensPerMinute", args.AzureEmbedTokensPerMinute != nil},
 		{"azureEmbedKeySecret", args.AzureEmbedKeySecret != nil},
+		{"azureRerankEndpoint", args.AzureRerankEndpoint != nil},
+		{"azureRerankDeployment", args.AzureRerankDeployment != nil},
+		{"rerankTimeout", args.RerankTimeout != nil},
+		{"rerankEverySearch", args.RerankEverySearch != nil},
 		{"azureTenantId", args.AzureTenantId != nil},
 		{"azureClientId", args.AzureClientId != nil},
 		{"azureFederationAudience", args.AzureFederationAudience != nil},
@@ -1933,6 +1995,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if args.ClusterOnly != nil && *args.ClusterOnly {
 		return newDispatchClusterOnlySettings(args)
 	}
+	if err := args.ListenerAlarms.check("listenerAlarms"); err != nil {
+		return dispatchSettings{}, err
+	}
 	if err := refuseDispatchHostname(args.Hostname); err != nil {
 		return dispatchSettings{}, err
 	}
@@ -2058,6 +2123,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if err := refuseDispatchRepositoryList("mergeBotStacks", args.MergeBotStacks, args.MergeWindowRepos); err != nil {
 		return dispatchSettings{}, err
 	}
+	if err := refuseDispatchMergeBotProfiles(args.MergeBotProfiles, args.MergeWindowRepos); err != nil {
+		return dispatchSettings{}, err
+	}
 	if err := refuseDispatchRepositoryList("mergeWindowCIGateRepos", args.MergeWindowCIGateRepos, args.MergeWindowRepos); err != nil {
 		return dispatchSettings{}, err
 	}
@@ -2102,6 +2170,10 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	}
 	if args.NatsUrl == nil {
 		return dispatchSettings{}, core.InputErrorf("natsUrl", "natsUrl is required")
+	}
+	nativeNATSURLs, err := core.DispatchNativeNATSURLs(args.NativeNatsUrls)
+	if err != nil {
+		return dispatchSettings{}, err
 	}
 	if err := refuseDispatchNATSCredential(args); err != nil {
 		return dispatchSettings{}, err
@@ -2243,6 +2315,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.parentStatusRuleProjects = args.ParentStatusRuleProjects
 	s.issueCreateScope = args.IssueCreateScope
 	s.requireOutsideTaskArchitectSession = args.RequireOutsideTaskArchitectSession
+	s.forwardMergeManualResults = args.ForwardMergeManualResults
 	if s.issueCreateOutageProjects, err = dispatchOutageIssueProjects(args.IssueCreateOutageProjects); err != nil {
 		return dispatchSettings{}, err
 	}
@@ -2271,8 +2344,16 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.agentSecretsAudience = args.AgentSecretsAudience
 	s.githubRead = githubRead
 	s.broker = broker
+	s.nativeNATSURLs = nativeNATSURLs
 	s.natsAudience = args.NatsAudience
 	s.ownReplyInbox = args.OwnReplyInbox
+	switch args.RoleDelivery {
+	case "", "listener":
+	case "service":
+		s.roleService = true
+	default:
+		return dispatchSettings{}, core.InputErrorf("roleDelivery", "roleDelivery %q must be listener or service", args.RoleDelivery)
+	}
 	s.callerOwnsNetworkAdmissionAndSeedIam = args.CallerOwnsNetworkAdmissionAndSeedIam
 	s.natsSeedGrantsByName = s.natsAudience == "" && !s.callerOwnsNetworkAdmissionAndSeedIam
 	s.natsSeedGrantsByUID = s.natsSeedGrantsByName && (args.NatsSeedGrantsByUid == nil || *args.NatsSeedGrantsByUid)

@@ -1,7 +1,12 @@
 import type { WhoamiResponse } from "@legion/contracts";
 import type { AsOfRead } from "../dispatch-http";
 import { ToolInputError } from "../tool-input-errors";
-import { type DispatchToolResult, optionalString, type SessionContext } from "./context";
+import {
+  type DispatchToolResult,
+  optionalString,
+  type SessionContext,
+  withLineAbove,
+} from "./context";
 
 export const LEFT_OUT = {
   graph: "the reference graph now",
@@ -58,6 +63,7 @@ export const ABSENT_FIELD_WORDS: Readonly<Record<string, string>> = {
   plan_needed_by: "the tasks of other issues that need the issue",
   referenced_by_count: "how many nodes reference each item now",
   conversation_nodes: "whether the issue's conversation holds a requirement or a check",
+  last_event_id: "the id of each issue's last event",
   "components/ids": "the component ids",
   "components/unknown": "the unknown components",
   revision: "the revision of each ask's parts",
@@ -216,5 +222,5 @@ export function withLeftOut(
   const line = cut.line();
   return wholeJson
     ? { ...result, warnings: [...(result.warnings ?? []), line] }
-    : { ...result, text: `${line}\n${result.text}` };
+    : withLineAbove(line, result);
 }

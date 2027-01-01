@@ -1,9 +1,10 @@
 package rolestore_test
 
 import (
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"encoding/json"
 	"log/slog"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -12,6 +13,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/roleservice/storetest"
@@ -19,7 +22,9 @@ import (
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
+	"github.com/sjawhar/envoy/topology"
 )
 
 var moved = time.UnixMilli(1_798_387_200_000).UTC()
@@ -29,46 +34,66 @@ var moved = time.UnixMilli(1_798_387_200_000).UTC()
 func TestRecordsOfOthers(t *testing.T) {
 	r := start(t)
 	client := r.client(t, r.cluster.URL())
-	t.Run("groups", func(t *testing.T) { groupRecords(t, r, r.open(t, client).Groups) })
+	t.Run("groups", func(t *testing.T) { groupRecords(t, r, client) })
 	t.Run("projects", func(t *testing.T) { projectsWithoutAWholeList(t, r, client) })
+	t.Run("a list without its mark", func(t *testing.T) { projectsWithoutTheirMark(t, r) })
 	t.Run("changed while it is read", func(t *testing.T) { changedWhileRead(t, r) })
 	t.Run("a kept answer", func(t *testing.T) { answerIsKept(t, r) })
 	t.Run("notices", func(t *testing.T) { noticeWithoutItsStream(t, r, r.open(t, client).Notices) })
 	t.Run("open", func(t *testing.T) { openRefuses(t, r, client) })
+	t.Run("a stream that is away", func(t *testing.T) { refusalWritesItsLine(t, r) })
 }
 
-func groupRecords(t *testing.T, r *rig, records roleservice.GroupRecords) {
+func refusalWritesItsLine(t *testing.T, r *rig) {
+	rolestoretest.Delete(t, r.conn, native.RoleMailboxStream)
+	lines := eventlinetest.Install(t, eventline.RoleService, "stores", time.Hour)
+	_, end, err := rolestore.Open(testwait.Context(t), r.client(t, r.cluster.URL()), &rolestore.Seen{}, nil, slog.New(slog.DiscardHandler))
+	if err == nil {
+		end()
+		t.Fatal("the stores open without the stream of the mailboxes")
+	}
+	want := []eventlinetest.APIError{{Family: "STREAM.INFO", Caller: "streamInfo", Code: 10059}}
+	if got := lines.APIErrors(t); !slices.Equal(got, want) {
+		t.Errorf("the refused question wrote the lines %+v, want %+v (%v)", got, want, err)
+	}
+}
+
+func groupRecords(t *testing.T, r *rig, client *nats.Conn) {
 	const (
-		small = `{"v":1,"side":"service","from":null,"started_at":null,"leases_lost_at":null,"restored_at":null,"roles":["ACME.reviewer"]}`
-		rest  = `{"v":1,"side":"listener","from":null,"started_at":null,"leases_lost_at":null,"restored_at":null}`
+		small = `{"v":1,"side":"service","from":null,"started_at":null,"leases_lost_at":null,"restored_at":null,"number":1,"roles":["ACME.reviewer"]}`
+		rest  = `{"v":1,"side":"listener","from":null,"started_at":null,"leases_lost_at":null,"restored_at":null,"number":1}`
 	)
-	service, listener := roleservice.Group{Side: roleservice.SideService}, roleservice.Group{Side: roleservice.SideListener}
+	service, listener := roleservice.Group{Side: roleservice.SideService, Number: 1}, roleservice.Group{Side: roleservice.SideListener, Number: 1}
 	inSmall := map[string]bool{"ACME.reviewer": true}
 	for name, c := range map[string]struct {
 		small, rest string
 		want        roleservice.Groups
 		fails       bool
 	}{
-		"both are there":                {small: small, rest: rest, want: roleservice.Groups{Small: service, Rest: listener, InSmall: inSmall}},
-		"the rest has none":             {small: small, want: roleservice.Groups{Small: service, InSmall: inSmall}},
-		"the rest was deleted":          {small: small, rest: "-", want: roleservice.Groups{Small: service, InSmall: inSmall}},
-		"the small group has none":      {rest: rest},
-		"the small group was deleted":   {small: "-", rest: rest},
-		"the small group is unreadable": {small: `{"v":2}`, rest: rest, fails: true},
-		"the rest is unreadable":        {small: small, rest: small, fails: true},
+		"both are there":                        {small: small, rest: rest, want: roleservice.Groups{Small: service, Rest: listener, InSmall: inSmall}},
+		"the rest has none":                     {small: small, want: roleservice.Groups{Small: service, InSmall: inSmall}},
+		"the rest was deleted":                  {small: small, rest: "-", fails: true},
+		"the small group has none":              {rest: rest},
+		"the small group was deleted":           {small: "-", rest: rest, fails: true},
+		"a later release wrote the small group": {small: `{"v":2}`, rest: rest},
+		"a later release wrote the rest":        {small: small, rest: `{"v":2,"side":"service"}`, want: roleservice.Groups{Small: service, InSmall: inSmall}},
+		"the small group is unreadable":         {small: rest, rest: rest, fails: true},
+		"the rest is unreadable":                {small: small, rest: small, fails: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			r.empty(t, groupsStream)
+			r.empty(t, groupsStream, copyStream)
 			for key, value := range map[string]string{bus.RoleGroupSmall: c.small, bus.RoleGroupRest: c.rest} {
-				switch value {
-				case "":
-				case "-":
-					r.drop(t, bus.RoleGroupsBucket, key)
-				default:
-					r.put(t, bus.RoleGroupsBucket, key, []byte(value))
+				for _, bucket := range []string{bus.RoleGroupsBucket, bus.RoleGroupsCopyBucket} {
+					switch value {
+					case "":
+					case "-":
+						r.drop(t, bucket, key)
+					default:
+						r.put(t, bucket, key, []byte(value))
+					}
 				}
 			}
-			got, err := records.Read(t.Context())
+			got, err := r.open(t, client).Groups.Read(t.Context())
 			got.StoreTime = time.Time{}
 			if (err != nil) != c.fails || !reflect.DeepEqual(got, c.want) {
 				t.Errorf("the records are read as %+v (%v), want %+v and an error: %t", got, err, c.want, c.fails)
@@ -88,6 +113,9 @@ func projectsWithoutAWholeList(t *testing.T, r *rig, client *nats.Conn) {
 		"the marker was deleted":       func(t *testing.T) { r.drop(t, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey) },
 		"the marker has another text":  marker("private"),
 		"the marker is an empty value": marker(""),
+
+		"the marker is a time in another zone": marker("2026-12-31T16:05:09.12345678+02:00"),
+		"the marker's fraction ends in a zero": marker("2026-12-31T14:05:09.123456780Z"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			r.empty(t, projectsStream)
@@ -99,7 +127,40 @@ func projectsWithoutAWholeList(t *testing.T, r *rig, client *nats.Conn) {
 					t.Errorf("without a whole list %s is read as %d", project, got)
 				}
 			}
+			if named, err := projects.Named(t.Context()); err == nil {
+				t.Errorf("a list that is not whole is given as %v", named)
+			}
 		})
+	}
+}
+
+func projectsWithoutTheirMark(t *testing.T, r *rig) {
+	r.empty(t, projectsStream)
+	rolestoretest.Private(t, r.conn, "ACME", "CORE")
+	const every, prefix = "$KV." + bus.PrivateProjectsBucket + ".>", "$KV." + bus.PrivateProjectsBucket + "."
+	var only atomic.Pointer[string]
+	relay := testnats.StartPublishRewriteRelayOn(t, r.cluster.Servers[0].URL(), "$JS.API.STREAM.INFO."+projectsStream, func(request []byte) ([]byte, error) {
+		var ask map[string]any
+		if key := only.Load(); key == nil || json.Unmarshal(request, &ask) != nil || ask["subjects_filter"] != every {
+			return request, nil
+		}
+		ask["subjects_filter"] = prefix + *only.Load()
+		return json.Marshal(ask)
+	})
+	projects := r.open(t, r.client(t, relay.URL())).Projects
+	named, err := projects.Named(t.Context())
+	if slices.Sort(named); err != nil || !slices.Equal(named, []string{"ACME", "CORE"}) {
+		t.Fatalf("the private projects are read as %v (%v)", named, err)
+	}
+	for what, key := range map[string]string{"a list with a project alone": "ACME", "a list with nothing": "NOBODY", "a list with its mark alone": bus.PrivateProjectsSyncedKey} {
+		only.Store(&key)
+		if named, err := projects.Named(t.Context()); err == nil {
+			t.Errorf("%s, while the stream holds two projects and the mark, is given as %v", what, named)
+		}
+	}
+	only.Store(nil)
+	if named, err := projects.Named(t.Context()); err != nil || len(named) != 2 {
+		t.Errorf("the whole list is read as %v (%v) again", named, err)
 	}
 }
 
@@ -111,7 +172,7 @@ func changedWhileRead(t *testing.T, r *rig) {
 	}{
 		"the store's clock is not older than the records": {
 			request: "$JS.API.STREAM.MSG.GET." + groupsStream, names: bus.RoleGroupRest,
-			set:    func(t *testing.T) { r.empty(t, groupsStream) },
+			set:    func(t *testing.T) { r.empty(t, groupsStream, copyStream) },
 			change: func(*testing.T) {},
 			check: func(t *testing.T, stores roleservice.Stores, changed func() time.Time) {
 				if got, err := stores.Groups.Read(t.Context()); err != nil || got.StoreTime.Before(changed()) {
@@ -211,12 +272,15 @@ func noticeWithoutItsStream(t *testing.T, r *rig, notices roleservice.Notices) {
 func openRefuses(t *testing.T, r *rig, client *nats.Conn) {
 	refused := func(t *testing.T, stream, why string) {
 		t.Helper()
-		_, _, err := rolestore.Open(testwait.Context(t), client, &rolestore.SeenLeases{}, nil, slog.New(slog.DiscardHandler))
+		_, _, err := rolestore.Open(testwait.Context(t), client, &rolestore.Seen{}, nil, slog.New(slog.DiscardHandler))
 		if err == nil || !strings.Contains(err.Error(), strings.TrimPrefix(stream, "KV_")) || !strings.Contains(err.Error(), why) {
 			t.Errorf("Open says %v, want an error that names %s and says %q", err, stream, why)
 		}
 	}
 	for stream, config := range rolestoretest.Configs() {
+		if stream == groupsStream || stream == copyStream {
+			continue
+		}
 		t.Run("without "+stream, func(t *testing.T) {
 			rolestoretest.Delete(t, r.conn, stream)
 			refused(t, stream, "")
@@ -234,19 +298,27 @@ func openRefuses(t *testing.T, r *rig, client *nats.Conn) {
 		"mail that makes room": {native.RoleMailboxStream, "to make room", func(c *nats.StreamConfig) {
 			c.Discard, c.DiscardNewPerSubject = nats.DiscardOld, false
 		}},
-		"mail with two copies on a subject": {native.RoleMailboxStream, "max_msgs_per_subject", func(c *nats.StreamConfig) { c.MaxMsgsPerSubject = 2 }},
-		"mail that a newer copy replaces":   {native.RoleMailboxStream, "discard_new_per_subject", func(c *nats.StreamConfig) { c.DiscardNewPerSubject = false }},
-		"mail that can be rolled up":        {native.RoleMailboxStream, "allow_rollup_hdrs", func(c *nats.StreamConfig) { c.AllowRollup = true }},
-		"mail that nobody can end":          {native.RoleMailboxStream, "deny_purge", func(c *nats.StreamConfig) { c.DenyPurge = true }},
-		"outcomes that never end":           {outcomesStream, "for 0s", func(c *nats.StreamConfig) { c.MaxAge = 0 }},
-		"outcomes that end after a day":     {outcomesStream, "for 24h", func(c *nats.StreamConfig) { c.MaxAge = 24 * time.Hour }},
-		"leases that keep two values":       {leasesStream, "max_msgs_per_subject", func(c *nats.StreamConfig) { c.MaxMsgsPerSubject = 2 }},
-		"leases that nobody can delete":     {leasesStream, "deny_purge", func(c *nats.StreamConfig) { c.DenyPurge = true }},
-		"links that nobody can delete":      {linksStream, "deny_purge", func(c *nats.StreamConfig) { c.DenyPurge = true }},
-		"groups that nobody can delete":     {groupsStream, "deny_purge", func(c *nats.StreamConfig) { c.DenyPurge = true }},
-		"links that can end by themselves":  {linksStream, "allow_msg_ttl", func(c *nats.StreamConfig) { c.AllowMsgTTL = true }},
-		"groups that a roll-up empties":     {groupsStream, "allow_rollup_hdrs", func(c *nats.StreamConfig) { c.AllowRollup = true }},
-		"outcomes that a roll-up empties":   {outcomesStream, "allow_rollup_hdrs", func(c *nats.StreamConfig) { c.AllowRollup = true }},
+		"mail with two copies on a subject":        {native.RoleMailboxStream, "max_msgs_per_subject", func(c *nats.StreamConfig) { c.MaxMsgsPerSubject = 2 }},
+		"mail that a newer copy replaces":          {native.RoleMailboxStream, "discard_new_per_subject", func(c *nats.StreamConfig) { c.DiscardNewPerSubject = false }},
+		"mail that can be rolled up":               {native.RoleMailboxStream, "allow_rollup_hdrs", func(c *nats.StreamConfig) { c.AllowRollup = true }},
+		"mail that nobody can end":                 {native.RoleMailboxStream, "deny_purge", func(c *nats.StreamConfig) { c.DenyPurge = true }},
+		"outcomes that never end":                  {outcomesStream, "for 0s", func(c *nats.StreamConfig) { c.MaxAge = 0 }},
+		"outcomes that end after a day":            {outcomesStream, "for 24h", func(c *nats.StreamConfig) { c.MaxAge = 24 * time.Hour }},
+		"leases that keep two values":              {leasesStream, "max_msgs_per_subject", func(c *nats.StreamConfig) { c.MaxMsgsPerSubject = 2 }},
+		"leases that nobody can delete":            {leasesStream, "deny_purge", func(c *nats.StreamConfig) { c.DenyPurge = true }},
+		"links that nobody can delete":             {linksStream, "deny_purge", func(c *nats.StreamConfig) { c.DenyPurge = true }},
+		"groups that nobody can delete":            {groupsStream, "deny_purge", func(c *nats.StreamConfig) { c.DenyPurge = true }},
+		"copied groups that nobody can delete":     {copyStream, "deny_purge", func(c *nats.StreamConfig) { c.DenyPurge = true }},
+		"groups that keep two values":              {groupsStream, "max_msgs_per_subject", func(c *nats.StreamConfig) { c.MaxMsgsPerSubject = 2 }},
+		"copied groups that keep two values":       {copyStream, "max_msgs_per_subject", func(c *nats.StreamConfig) { c.MaxMsgsPerSubject = 2 }},
+		"copied groups that can end by themselves": {copyStream, "allow_msg_ttl", func(c *nats.StreamConfig) { c.AllowMsgTTL = true }},
+		"copied groups that a roll-up empties":     {copyStream, "allow_rollup_hdrs", func(c *nats.StreamConfig) { c.AllowRollup = true }},
+		"groups that are not written yet": {groupsStream, "has no records of the groups yet", func(c *nats.StreamConfig) {
+			c.Metadata = map[string]string{topology.RoleGroupKeysMetadataKey: topology.RoleGroupKeysUnwritten}
+		}},
+		"links that can end by themselves": {linksStream, "allow_msg_ttl", func(c *nats.StreamConfig) { c.AllowMsgTTL = true }},
+		"groups that a roll-up empties":    {groupsStream, "allow_rollup_hdrs", func(c *nats.StreamConfig) { c.AllowRollup = true }},
+		"outcomes that a roll-up empties":  {outcomesStream, "allow_rollup_hdrs", func(c *nats.StreamConfig) { c.AllowRollup = true }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			config := rolestoretest.Configs()[c.stream]

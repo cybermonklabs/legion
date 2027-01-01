@@ -13,35 +13,20 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/ends"
+	"github.com/sjawhar/envoy/internal/cipher/logindb"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
-	"github.com/sjawhar/envoy/natsgrant"
 )
 
-var nativeGrantBuild string
-
-func nativeGrant() func(session string) (natsgrant.Permissions, error) {
-	if nativeGrantBuild == "" {
-		return nil
-	}
-	return func(session string) (natsgrant.Permissions, error) {
-		subjects := strings.Split(strings.ReplaceAll(nativeGrantBuild, "SESSION", session), ",")
-		return natsgrant.Permissions{Publish: subjects, Subscribe: subjects}, nil
-	}
-}
-
-func refuseSessionPathSettings(paths config.NATSSessionPaths, granted bool) error {
+func refuseSessionPathSettings(paths config.NATSSessionPaths) error {
 	rules := paths.Rules
 	var faults []string
 	switch rules.Offer {
 	case sessionpath.Restoring:
 		return nil
 	case sessionpath.Offered:
-		if !granted {
-			faults = append(faults, config.NATSSessionProfilesVariable+" offers native, and this release has no grant for a session on native")
-		}
 		if paths.Install == "" {
 			faults = append(faults, config.NATSSessionProfilesVariable+" offers native, and "+config.NATSNativeInstallVariable+" does not say which versions can run it")
 		}
@@ -69,6 +54,9 @@ type sessionPaths struct {
 
 func preparesASignIn(schema string) func(context.Context, *pgx.Conn) error {
 	return func(ctx context.Context, conn *pgx.Conn) error {
+		if err := logindb.PrepareWrites(ctx, conn); err != nil {
+			return err
+		}
 		if err := (sessionpath.Store{Schema: schema}).PrepareAdmit(ctx, conn); err != nil {
 			return err
 		}
@@ -77,8 +65,9 @@ func preparesASignIn(schema string) func(context.Context, *pgx.Conn) error {
 }
 
 func newSessionPaths(pool *pgxpool.Pool, schema string, settings config.NATSSessionPaths, looks bool, metrics *natscallout.Metrics) sessionPaths {
+	writes := logindb.NewWrites(pool)
 	return sessionPaths{
-		store: sessionpath.Store{Pool: pool, Schema: schema}, lists: sessionlist.Store{Pool: pool, Schema: schema, Looks: looks},
+		store: sessionpath.Store{Pool: pool, Schema: schema, Writes: writes}, lists: sessionlist.Store{Pool: pool, Schema: schema, Looks: looks, Writes: writes},
 		rules: settings.Rules, text: settings.Install, metrics: metrics,
 	}
 }

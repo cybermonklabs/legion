@@ -1,4 +1,10 @@
-import { type GraphEntry, GraphEntryError, parseGraphEntry, renderGraphEntry } from "./entry.ts";
+import {
+  type GraphEntry,
+  GraphEntryError,
+  parseGraphEntry,
+  recordedEntry,
+  renderGraphEntry,
+} from "./entry.ts";
 import { field, stringField } from "./json.ts";
 import { type DispatchGet, Unreadable } from "./source.ts";
 
@@ -201,7 +207,9 @@ function placement(doc: RecordDocument, rendered: string): { after: string; mark
 
 function held(doc: RecordDocument | null): Set<string> {
   return new Set(
-    doc === null ? [] : readRecordEntries(doc.markdown).entries.map((e) => JSON.stringify(e))
+    doc === null
+      ? []
+      : readRecordEntries(doc.markdown).entries.map((e) => JSON.stringify(recordedEntry(e)))
   );
 }
 
@@ -210,7 +218,7 @@ export async function appendRecordEntry(
   project: string,
   entry: GraphEntry
 ): Promise<RecordAppend> {
-  const canonical = parseGraphEntry(entry);
+  const canonical = parseGraphEntry(recordedEntry(entry));
   const wanted = JSON.stringify(canonical);
   const rendered = renderGraphEntry(canonical);
   const day = recordDay(entry.at);

@@ -437,7 +437,6 @@
 ["TestARetryWhoseTakeBackWriteFailedKeepsItsID"]	300
 ["TestAReviewTaskLeavesTheWorkingCopyUnchanged"]	300
 ["TestARevivalDuringAReservedCleanupLaunchesNothingAndChargesNoBudget"]	300
-["TestARevivedClaimBindsTheTreesOpenEpochBeforeItLaunches"]	300
 ["TestARevocationTheBrokerRefusesIsNotRetried"]	300
 ["TestARoleStoppedWhileItsWriteIsInFlightIsCountedCancelled"]	300
 ["TestARoleStoppedWhileItsWriteIsQueuedIsCountedCancelled"]	300
@@ -958,7 +957,6 @@
 ["TestUnavailableFailureRecordDoesNotBlockNextLaunch"]	300
 ["TestUncertainIsNeitherAliveNorGone"]	300
 ["TestUnpromptedRefusalsAfterACleanTurnCountWhateverOrderTheyArriveIn"]	300
-["TestUpdateTaskComposesRoundReasonsAndUTCDeadline"]	300
 ["TestViewAnswersWhileARelaunchWaitsInTheRuntime"]	300
 ["TestViewSaysAProcessIsStoppingOnlyWhenItsClaimDoesNotRunAgain"]	300
 ["TestWhatLetsAWaitingRelaunchsClaimGoDropsTheRelaunchWithItsTimer"]	300

@@ -44,6 +44,7 @@ import {
   refuseMissingPost,
   throughPostCorrections,
 } from "./failures";
+import { mentionsViewRead } from "./mentions-view";
 import { planViewRead } from "./plan-view";
 import {
   messageIdOf,
@@ -61,10 +62,12 @@ import {
   graphSections,
   issueCoverageOrReason,
   issueReferencesOrUnavailable,
+  linksEndingInside,
   typedBlockOf,
 } from "./render-graph";
 import {
   childrenSummary,
+  edgesSetOnPurposeIn,
   holdsSession,
   issueSummary,
   liveAgents,
@@ -72,7 +75,6 @@ import {
   olderServerWarnings,
   readIssueReferences,
   routeHeldBySession,
-  STRUCTURAL_EDGES_IN,
 } from "./render-issue";
 import {
   askSummary,
@@ -338,14 +340,13 @@ export async function readCommand(
   if (ownerArguments.ref?.kind === "block") {
     const ref = ownerArguments.ref;
     const blockRef = stringArg(args, "ref");
-    const holder = blockRef.slice(0, blockRef.indexOf("#"));
-    if (cut !== undefined) return blockAtCut(context, ref, holder, cut);
+    if (cut !== undefined) return blockAtCut(context, ref, cut);
     const askOfPart =
       ref.item?.kind === "ask" ? client.getAsk(ref.item.id).catch(() => undefined) : undefined;
     const [incoming, outgoing, partOf, typed] = await Promise.all([
       client.getReferences({ to: blockRef }).catch(async (error: unknown) => {
         if (ref.pin === undefined && dispatchAnswered(error, 404)) {
-          throw new Error(`No block ${ref.block} in ${holder}.${await deletedPostClause(ref)}`);
+          throw new Error(`No block ${ref.block} in ${ref.holder}.${await deletedPostClause(ref)}`);
         }
         throw error;
       }),
@@ -420,6 +421,15 @@ export async function readCommand(
     };
   }
   const issueKey = issue();
+  const referencesDirection = optionalString(args, "references");
+  if (referencesDirection === "in" || referencesDirection === "out") {
+    return mentionsViewRead(
+      client,
+      issueKey,
+      referencesDirection,
+      optionalNumber(args, "offset") ?? 0
+    );
+  }
   const readEvents: IssueReadOptions = {
     events: optionalBoolean(args, "all_events") === true ? "all" : optionalNumber(args, "events"),
   };
@@ -455,25 +465,28 @@ export async function readCommand(
   const referencesPromise = issueReferencesOrUnavailable(client, issueKey, cut);
   const read = await readPromise;
   const issueRef = dispatchIssueRef(read.issue.key);
-  const [references, structuralIn, outgoing, agents, pictures, coverage] = await Promise.all([
-    referencesPromise,
-    graphReferences(client, { to: issueRef, kind: STRUCTURAL_EDGES_IN }, cut),
-    graphReferences(client, { from: issueRef }, cut),
-    liveAgents(client, holdsSession(read.issue.claim) || routeHeldBySession(read.issue), cut),
-    picturesOf([
-      ...(read.issue.open_asks ?? []).flatMap((ask) => {
-        const question: string | undefined = ask.question;
-        return question === undefined ? [] : [{ text: question, at: ask.created_at }];
-      }),
-      ...(await eventTextsWhole(client, read.events, cut)),
-    ]),
-    issueCoverageOrReason(client, read.issue.key, cut),
-  ]);
+  const [references, setOnPurposeIn, inside, outgoing, agents, pictures, coverage] =
+    await Promise.all([
+      referencesPromise,
+      edgesSetOnPurposeIn(client, issueRef, cut),
+      linksEndingInside(client, issueRef, cut),
+      graphReferences(client, { from: issueRef }, cut),
+      liveAgents(client, holdsSession(read.issue.claim) || routeHeldBySession(read.issue), cut),
+      picturesOf([
+        ...(read.issue.open_asks ?? []).flatMap((ask) => {
+          const question: string | undefined = ask.question;
+          return question === undefined ? [] : [{ text: question, at: ask.created_at }];
+        }),
+        ...(await eventTextsWhole(client, read.events, cut)),
+      ]),
+      issueCoverageOrReason(client, read.issue.key, cut),
+    ]);
   return {
     text: issueSummary(
       read.issue,
       read.events,
-      await readIssueReferences(client, issueRef, references, structuralIn, cut),
+      await readIssueReferences(client, read.issue.key, references, setOnPurposeIn, cut),
+      inside,
       pictures.lines,
       outgoing,
       linkBase,
@@ -490,13 +503,12 @@ export async function readCommand(
 async function blockAtCut(
   context: ReadingContext<CommandContext>,
   ref: ParsedDispatchRef,
-  holder: string,
   cut: ReadCut
 ): Promise<DispatchToolResult> {
   const { client, resolveDocument } = context;
   const blockID = ref.block ?? "";
   const missing = (clause = "") =>
-    new Error(`No block ${blockID} in ${holder} at ${cut.asOf}.${clause}`);
+    new Error(`No block ${blockID} in ${ref.holder} at ${cut.asOf}.${clause}`);
   const orMissing = (error: unknown): never => {
     throw dispatchAnswered(error, 404) || error instanceof DocumentNotFoundError
       ? missing()

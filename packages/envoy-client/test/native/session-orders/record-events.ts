@@ -8,33 +8,30 @@ import { receivesChanged } from "./world-wire";
 const PAGE_WAIT_MS = 1_000;
 const GIVEN_BEFORE_MS = 60_000;
 
-/** @internal What a page can say of the record of the session, or bring once more. A full record answers only a read that names its
- * number: the library does not confirm the gaps of one before its first normal page yet. */
+/** @internal What a page can say of the record of the session, or bring once more. */
 export const RECORD_EVENTS = [
   "mail is answered from a full record",
   "mail is answered with a message that is given again",
   "mail is answered with a copy from below its number",
   "the session moves on its path",
+  "the old stay ends, and the session moves on its path",
 ] as const;
 
 /** @internal Plays one of these events, or gives nothing where the event is another one. */
 export function playRecord(world: World, event: string): boolean | undefined {
   switch (event) {
     case "mail is answered from a full record":
-      return (
-        askedFrom(world) !== undefined &&
-        changesPage(world, (page) => ({
-          mailbox_id: page.mailbox_id,
-          log_id: page.log_id,
-          through: new Map(),
-          more: false,
-          gaps: page.gaps,
-          given_again: [],
-          copies: [],
-          retry_after_ms: PAGE_WAIT_MS,
-          gaps_full: true,
-        }))
-      );
+      return changesPage(world, (page) => ({
+        mailbox_id: page.mailbox_id,
+        log_id: page.log_id,
+        through: new Map(),
+        more: false,
+        gaps: page.gaps,
+        given_again: [],
+        copies: [],
+        retry_after_ms: PAGE_WAIT_MS,
+        gaps_full: true,
+      }));
     case "mail is answered with a message that is given again": {
       const copy = earlier(world);
       return (
@@ -53,16 +50,24 @@ export function playRecord(world: World, event: string): boolean | undefined {
         changesPage(world, (page) => ({ ...page, copies: [copy, ...page.copies] }))
       );
     }
-    case "the session moves on its path": {
-      const { cameBy, log } = world.own.plain;
-      if (cameBy.has(SESSION) || log.last === 0n) return false;
-      world.service.move(SESSION, log.last);
+    case "the session moves on its path":
+      return moves(world);
+    case "the old stay ends, and the session moves on its path":
+      if (world.own.plain.cameBy.has(SESSION)) return false;
+      world.service.endStay(SESSION);
       observesLists(world);
-      return true;
-    }
+      return moves(world);
     default:
       return undefined;
   }
+}
+
+function moves(world: World): boolean {
+  const { cameBy, log } = world.own.plain;
+  if (cameBy.has(SESSION) || log.last === 0n) return false;
+  world.service.move(SESSION, log.last);
+  observesLists(world);
+  return true;
 }
 
 function askedFrom(world: World): bigint | undefined {

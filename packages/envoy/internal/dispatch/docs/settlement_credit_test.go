@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -259,7 +260,11 @@ const (
 
 func writeThroughLedger(t *testing.T, service *Service, artifactID string, actor model.Actor, markdown string, version ledgerWriteVersion) {
 	t.Helper()
-	ctx := context.Background()
+	writeThroughLedgerIn(context.Background(), t, service, artifactID, actor, markdown, version)
+}
+
+func writeThroughLedgerIn(ctx context.Context, t *testing.T, service *Service, artifactID string, actor model.Actor, markdown string, version ledgerWriteVersion) {
+	t.Helper()
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin %s's write: %v", actor.ID, err)
@@ -406,9 +411,7 @@ func TestABrowserEditQueuedBehindAnOpenVersionIsNotCreditedAgainAfterAReopen(t *
 	reopenTestIssue(t, service)
 	writeThroughLedger(t, service, artifactID, delta, "Delta's paragraph.\n", withSnapshotVersion)
 
-	if authors := latestVersionAuthors(t, service, artifactID); !reflect.DeepEqual(authors, []model.Actor{delta}) {
-		t.Fatalf("the reopened document's next version credits %+v, want %+v alone", authors, delta)
-	}
+	requireCreditsAfter(t, service, artifactID, result.Version.Number, delta)
 }
 
 func connectBrowser(t *testing.T, serverURL, artifactID, login string) *docstest.Peer {
@@ -557,10 +560,7 @@ func TestATwoPeerBrowserEditQueuedBehindAnOpenVersionIsNotCreditedAgainAfterAReo
 	reopenTestIssue(t, service)
 	writeThroughLedger(t, service, artifactID, delta, "Delta's paragraph.\n", withSnapshotVersion)
 
-	want := []model.Actor{delta, dave}
-	if authors := latestVersionAuthors(t, service, artifactID); !reflect.DeepEqual(authors, want) {
-		t.Fatalf("the reopened document's next version credits %+v, want %+v (dave's own pending credit, not carol's)", authors, want)
-	}
+	requireCreditsAfter(t, service, artifactID, result.Version.Number, delta, dave)
 }
 
 func TestABrowserEditAfterAVersionsCaptureStaysOwed(t *testing.T) {
@@ -730,6 +730,24 @@ func newTestServer(t *testing.T, service *Service) *httptest.Server {
 	server := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
 	testcleanup.Add(t, server.Close)
 	return server
+}
+
+func requireCreditsAfter(t *testing.T, service *Service, artifactID string, number int, want ...model.Actor) {
+	t.Helper()
+	var versions [][]model.Actor
+	credits, once := map[model.Actor]int{}, map[model.Actor]int{}
+	for next := number + 1; next <= latestVersionNumber(t, service, artifactID); next++ {
+		versions = append(versions, versionAuthors(t, service.store, artifactID, next))
+	}
+	for _, author := range slices.Concat(versions...) {
+		credits[author]++
+	}
+	for _, author := range want {
+		once[author] = 1
+	}
+	if !maps.Equal(credits, once) {
+		t.Fatalf("the versions after version %d credit %+v, want each of %+v once over all of them and nobody else", number, versions, want)
+	}
 }
 
 func versionAuthors(t *testing.T, database *store.Store, artifactID string, number int) []model.Actor {
@@ -949,6 +967,8 @@ type cancelAfterCommitTx struct {
 	cancel context.CancelFunc
 }
 
+func (tx cancelAfterCommitTx) Unwrapped() pgx.Tx { return tx.Tx }
+
 func (tx cancelAfterCommitTx) Commit(ctx context.Context) error {
 	err := tx.Tx.Commit(ctx)
 	if err == nil {
@@ -1077,16 +1097,16 @@ func reopenTestIssue(t *testing.T, service *Service) {
 		if _, err := tx.Exec(ctx, `update issues set closed_at = null where key = 'DOC-1'`); err != nil {
 			return fmt.Errorf("clear the issue's closed_at: %w", err)
 		}
-		if err := service.MarkReopenOwedAskDocuments(ctx, "DOC-1", nil); err != nil {
+		versions, err := service.ClosedIssueVersions(ctx, "DOC-1", nil)
+		if err != nil {
 			return err
 		}
-		versions, err := service.ClosedIssueVersions(ctx, "DOC-1")
-		if err != nil {
+		if err := service.MarkReopenOwedAskDocuments(ctx, "DOC-1", nil); err != nil {
 			return err
 		}
 		return service.FollowClosedIssueVersions(ctx, "DOC-1", versions)
 	}); err != nil {
-		t.Fatalf("reopen the issue, mark owed its documents whose ask blocks wait for the reopen and follow its closed versions: %v", err)
+		t.Fatalf("reopen the issue, follow its closed versions and mark owed its documents whose ask blocks wait for the reopen: %v", err)
 	}
 	service.issueOpenChanged(context.Background(), "DOC-1")
 }

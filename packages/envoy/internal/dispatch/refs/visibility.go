@@ -97,7 +97,7 @@ func declareNodeKind(kind string, entry nodeKind) bool {
 var nodeRegistry map[string]nodeKind
 
 // nodeKinds is every node kind nodeRegistry resolves, sorted, as the reads that filter
-// graph_edges in SQL bind it. BacklinkCounts binds it on its mention arm alone, the one arm
+// graph_edges in SQL bind it. QueueBacklinkCounts binds it on its mention arm alone, the one arm
 // whose from_kind is a column; every other arm it reads fixes from_kind as a literal, or a list
 // of literals, this list holds, so the filter would drop nothing there. A kind the registry
 // carries no loader for is the address of no node a read of the graph answers, so it is none of
@@ -311,11 +311,6 @@ func VisibilityKinds() []string {
 func ResolvesNodeKind(kind string) bool {
 	return nodeRegistry[kind].load != nil
 }
-
-// ResolvableKinds is every node kind a read of the graph answers nodes of (ResolvesNodeKind),
-// sorted (nodeKinds): the kinds of VisibilityKinds less those the registry holds a predicate for
-// and no loader, the block schema's supertag and attribute. model.GraphNode's kind enum is these.
-func ResolvableKinds() []string { return slices.Clone(nodeKinds) }
 
 // VisibilityArg is the one argument every rendered predicate binds: the acting credential, as
 // the kinds that compare the whole credential read it, with the author it proved beside it, which
@@ -635,9 +630,11 @@ func VisibleRow(alias, param string) string {
 // VisibleGoneRow is the predicate over a `graph_nodes` row a read already holds that every read
 // answers as gone (GoneOrStaleRow), for a reader the row's own kind admits but for that: its state
 // is gone, or it is a stale node of a standing kind (StaleSQL), and the comparison of its own kind
-// (authorIsOfRow) admits the reader as VisibleRow's does. The one read of it is a write's, which
-// refuses a write on a node it finds so 409 NODE_GONE (api's findWrittenNode), and answers a node
-// the reader may not see, gone or not, with the 404 every read answers it.
+// (authorIsOfRow) admits the reader as VisibleRow's does. Two reads use it. A write refuses a write
+// on a node it finds so 409 NODE_GONE (api's findWrittenNode), and answers a node the reader may not
+// see, gone or not, with the 404 every read answers it. The repeat of a keyed write that took a node
+// to gone replays its kept answer only to a reader the node's row admits (api/graph/graphkit's
+// WithholdsStoredGraphNodes).
 func VisibleGoneRow(alias, param string) string {
 	return GoneOrStaleRow(alias) + ` and ` +
 		VisibilityMarker + `the row's own kind */` + visibleHeldRow(alias, authorIsOfRow(alias, param))

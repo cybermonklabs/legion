@@ -9,6 +9,7 @@ import { conflictWords } from "../writes/conflicts";
 import { plainWrite, type Write, Writes, writeDraft } from "../writes/write-store";
 import { nodeOperationsRequest } from "./conversation-wire";
 import { keptLinesEntry, rowLineKey } from "./kept-lines";
+import { IDS } from "./tree-fixtures";
 import type { Line } from "./tree-lines";
 
 function signedIn(): QueryClient {
@@ -17,7 +18,7 @@ function signedIn(): QueryClient {
   return client;
 }
 
-const NODE = "dispatch://requirement/r1";
+const NODE = `dispatch://requirement/${IDS.r1}`;
 
 const WRITES: readonly {
   readonly what: string;
@@ -107,7 +108,7 @@ const ROWS: Readonly<Record<string, { readonly row: string; readonly kind: Line[
   "the undo of the words of a post": { kind: "post", row: "comment/c1" },
   "the words of a post": { kind: "post", row: "comment/c1" },
   "the words of a question": { kind: "question", row: "ask/a1" },
-  "the words of a requirement": { kind: "requirement", row: "requirement/r1" },
+  "the words of a requirement": { kind: "requirement", row: `requirement/${IDS.r1}` },
 };
 
 function wordsOf({ body }: WriteRequest): string {

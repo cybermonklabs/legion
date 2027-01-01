@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net"
-	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
@@ -179,10 +178,7 @@ func listsSetting(t *testing.T, binary, name string) (listed, read bool) {
 	t.Helper()
 	cached, ok := settingsListings.Load(binary)
 	if !ok {
-		command := exec.Command(binary, "settings")
-		command.Dir = t.TempDir()
-		command.Env = []string{"HOME=" + command.Dir}
-		out, err := command.Output()
+		out, err := dispatchCommand(t, binary, nil, "settings").Output()
 		cached, _ = settingsListings.LoadOrStore(binary, settingsListing{text: string(out), read: err == nil})
 	}
 	listing := cached.(settingsListing)

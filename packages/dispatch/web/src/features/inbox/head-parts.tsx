@@ -1,9 +1,8 @@
+import type { Ask, AskUrgency, InboxThreadType, MyReplyRow } from "@legion/contracts";
 import { useFittedTitle } from "@legion/design/compositions";
-import { KindGlyph } from "@legion/design/ui";
+import { Sign } from "@legion/design/forms";
 import { type ReactNode, type RefObject, useContext, useLayoutEffect, useRef } from "react";
 import { Link } from "react-router-dom";
-
-import type { Ask, AskUrgency, InboxThreadType, MyReplyRow } from "../../api/types";
 import { dsHeight } from "../../components/design-controls";
 import { Timestamp } from "../../components/list/age";
 import { PriorityControl } from "../../components/list/priority";
@@ -215,7 +214,7 @@ function KindLabel({
         className={`inline-flex size-5 shrink-0 items-center justify-center rounded-md border text-xs font-semibold ${pageHairBorder} ${pageMutedText}`}
         data-ask-glyph=""
       >
-        <KindGlyph kind={kind} />
+        <Sign sign={kind} />
       </span>
       <span
         className={
@@ -483,7 +482,7 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
       {stacked || mark === undefined ? null : <Mark mark={mark} moved={drawn.moved} />}
       {urgency.priority === undefined ? null : (
         <span
-          className="inline-flex shrink-0 md:-mx-2 md:ask-tight:-mr-1 md:not-first:ask-tight:-ml-1"
+          className="inline-flex shrink-0 md:-ml-2 md:not-first:ask-tight:-ml-1 md:not-has-[[data-priority-source]]:-mr-2 md:not-has-[[data-priority-source]]:ask-tight:-mr-1"
           data-ask-head-priority=""
           data-ask-priority=""
         >
@@ -525,7 +524,7 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
             aria-hidden="true"
             className="hidden size-5 items-center justify-center md:@max-card-head-replied-word/askhead:inline-flex"
           >
-            <KindGlyph kind="agent" />
+            <Sign sign="agent" />
           </span>
         </span>
       )}

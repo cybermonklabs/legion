@@ -6,6 +6,7 @@ import {
   DELIVERY_DUPLICATE_WINDOW_MS,
   type DeliveryAttemptState,
   failedSendText,
+  HIDDEN_DELIVERY_CAUSE,
   POSSIBLY_DELIVERED_CAUSES,
 } from "@legion/contracts/dispatch-api-constants";
 
@@ -38,19 +39,29 @@ export function deliveryModesOf(capabilities: readonly string[]): MessageDeliver
   return modes;
 }
 
+export type JudgedRow = Pick<AgentStateRow, "capabilities" | "from_record"> & {
+  readonly state?: string;
+};
+
+export function deliveryCapabilities(row: JudgedRow): readonly string[] {
+  const listed = row.capabilities ?? [];
+  const recorded = row.from_record === true || row.state === "stopped";
+  return recorded && listed.length === 0 ? DELIVERY_CAPABILITIES : listed;
+}
+
 export function capabilitiesForTarget(
   target: string | null | undefined,
-  agents: readonly Pick<AgentStateRow, "capabilities" | "roles" | "session_id">[] | undefined
+  agents: readonly (JudgedRow & Pick<AgentStateRow, "roles" | "session_id">)[] | undefined
 ): readonly string[] | undefined {
   if (target === null || target === undefined || agents === undefined) return undefined;
   if (target.startsWith("session:")) {
     const held = agents.find((agent) => `session:${agent.session_id}` === target);
-    return held === undefined ? undefined : (held.capabilities ?? []);
+    return held === undefined ? undefined : deliveryCapabilities(held);
   }
   if (target.startsWith("role:")) {
     const role = target.slice("role:".length);
     const held = agents.find((agent) => (agent.roles ?? []).includes(role));
-    return held === undefined ? undefined : (held.capabilities ?? []);
+    return held === undefined ? undefined : deliveryCapabilities(held);
   }
   return undefined;
 }
@@ -256,6 +267,16 @@ export function answeredErrorText(error: string | null | undefined): string {
 
 export const withdrawnText = "A stop withdrew this message before it ran.";
 
+export function takenFailureText(attempt: {
+  readonly acceptedAs?: string | null;
+  readonly answeredWithError?: boolean;
+  readonly error?: string | null;
+}): string | undefined {
+  if (attempt.answeredWithError === true) return answeredErrorText(attempt.error);
+  if (attempt.acceptedAs !== "user_turn") return undefined;
+  return `${acceptedTurn}. The attempt failed${attempt.error == null ? "." : `: ${attempt.error}`}`;
+}
+
 export function acceptedAttemptFailure(row: {
   readonly accepted_as?: string | null;
   readonly envelope_id: string | null;
@@ -264,9 +285,11 @@ export function acceptedAttemptFailure(row: {
   readonly withdrawn_at?: string | null;
 }): string | undefined {
   if (row.state !== "failed" || row.withdrawn_at != null) return undefined;
-  if (rowAnsweredWithError(row)) return answeredErrorText(row.error);
-  if (row.accepted_as !== "user_turn") return undefined;
-  return `${acceptedTurn}. The attempt failed${row.error === null ? "." : `: ${row.error}`}`;
+  return takenFailureText({
+    acceptedAs: row.accepted_as,
+    answeredWithError: rowAnsweredWithError(row),
+    error: row.error,
+  });
 }
 
 export const KEPT_FOR_ROLE_WINDOW_MS = 3_600_000;
@@ -290,7 +313,8 @@ export function queuedAttemptParts(recipient: AgentPart, kept: boolean): AgentPa
 }
 
 export function safeRetryGuidance(surface: "card" | "mention", cause?: string | null): string {
-  const possiblyDelivered = cause != null && POSSIBLY_DELIVERED_CAUSES.includes(cause);
+  const possiblyDelivered =
+    cause === HIDDEN_DELIVERY_CAUSE || (cause != null && POSSIBLY_DELIVERED_CAUSES.includes(cause));
   if (surface === "mention") {
     return possiblyDelivered
       ? "Retry sends it again, so the session can get it twice."

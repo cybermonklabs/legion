@@ -60,7 +60,10 @@ const (
 	OutboxKindGatewayClass             OutboxKind = "gateway_class"
 	OutboxKindGoalCheckDue             OutboxKind = "goal_check_due"
 	OutboxKindSelectedClaimRefresh     OutboxKind = "selected_claims_refresh"
+	OutboxKindRoleFailure              OutboxKind = "role_failure"
 )
+
+const OutboxKindOutstandingDeliveryCheckRead OutboxKind = "outstanding_delivery_check_read"
 
 type OutboxLane string
 
@@ -79,11 +82,11 @@ const (
 
 var laneKinds = map[OutboxLane][]OutboxKind{
 	LaneLifecycle:    {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindCheckWake, OutboxKindCheckBound, OutboxKindWaitDue, OutboxKindSelectedClaimRefresh},
-	LaneBoard:        {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCoreOutage},
+	LaneBoard:        {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCoreOutage, OutboxKindOutstandingDeliveryCheckRead},
 	LaneRoleMessage:  {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindAgentMessage, OutboxKindReportReturn},
 	LaneClaim:        {OutboxKindClaimRelease},
 	LaneDocuments:    {OutboxKindDesignChanges, OutboxKindGoalCheckDue, OutboxKindReportRead},
-	LaneRecord:       {OutboxKindStepRecord, OutboxKindPlanRecord, OutboxKindAttestationRecord, OutboxKindTaskLaunchExecution},
+	LaneRecord:       {OutboxKindStepRecord, OutboxKindPlanRecord, OutboxKindAttestationRecord, OutboxKindTaskLaunchExecution, OutboxKindRoleFailure},
 	LaneState:        {OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot},
 	LaneWorker:       {OutboxKindWorkerEvent},
 	LaneCorePoint:    {OutboxKindCorePoint},
@@ -107,12 +110,12 @@ func OutboxLanes() []OutboxLane {
 	return slices.Sorted(maps.Keys(laneKinds))
 }
 
-func HeldByProjectRelease(payload OutboxPayload, releaseRound string) bool {
+func HeldByProjectRelease(payload OutboxPayload) bool {
 	switch value := payload.(type) {
 	case SuperviseRequest:
 		return value.Op == "start"
 	case UpdateAsk:
-		return releaseRound == "" || value.Round != releaseRound
+		return true
 	case ControllerNotice:
 		class, _ := ControllerNoticeClass(value.Kind)
 		return class != ClassAlert
@@ -223,11 +226,12 @@ var validNoticeKinds = []NoticeKind{
 	CloseWaitStandingNotice, "checks-unapproved", GoalCheckNotice, TreeStalledNotice,
 	HookPromptUndeliveredNotice,
 	ClosedCheckFailedNotice,
-	OwnerStepNotice, VerificationBranchEntryNotice,
+	OwnerStepNotice, VerificationBranchEntryNotice, ProductionVerificationEndedNotice,
 }
 
 const RefreshHeldNotice NoticeKind = "refresh-held"
 const VerificationBranchEntryNotice NoticeKind = "verification-branch-entry"
+const ProductionVerificationEndedNotice NoticeKind = "production-verification-ended"
 
 var basisNoticeKinds = []NoticeKind{"basis-ended", "basis-changes-requested"}
 
@@ -253,33 +257,45 @@ var controllerNoticeClasses = map[NoticeKind]NoticeClass{
 }
 
 type OutboxRow struct {
-	ID             int64
-	Kind           OutboxKind
-	Issue          string
-	Payload        json.RawMessage
-	Attempts       int
-	NextAt         time.Time
-	LastError      string
-	CreatedAt      time.Time
-	LeaseToken     string
-	LeaseUntil     *time.Time
-	HeldByPause    int64
-	AwaitsPodSince *time.Time
-	Refusals       int
-	StateSeq       int64
-	StateAt        time.Time
-	StateTx        int64
-	FirstPublish   *FirstPublish
+	ID               int64
+	Kind             OutboxKind
+	Issue            string
+	Payload          json.RawMessage
+	Attempts         int
+	NextAt           time.Time
+	LastError        string
+	CreatedAt        time.Time
+	LeaseToken       string
+	LeaseUntil       *time.Time
+	HeldByPause      int64
+	AwaitsPodSince   *time.Time
+	Refusals         int
+	StateSeq         int64
+	StateAt          time.Time
+	StateTx          int64
+	FirstPublish     *FirstPublish
+	TaskCheckFailure *TaskCheckFailure
 }
 
 // FirstPublish is a row's first publication, which each later attempt sends again. Launch is the launch of the role
 // that it is meant for, or 0 where any holder may take it.
 type FirstPublish struct {
-	Message   string `json:"message"`
-	Payload   string `json:"payload"`
-	DedupeKey string `json:"dedupe_key"`
-	Launch    uint64 `json:"launch,omitempty"`
-	Topic     string `json:"topic,omitempty"`
+	Message          string           `json:"message"`
+	Payload          string           `json:"payload"`
+	DedupeKey        string           `json:"dedupe_key"`
+	Launch           uint64           `json:"launch,omitempty"`
+	Topic            string           `json:"topic,omitempty"`
+	QueuedRole       string           `json:"queued_role,omitempty"`
+	TaskNoticeTarget TaskNoticeTarget `json:"task_notice_target,omitzero"`
+}
+
+// TaskNoticeTarget keeps an uncertain send tied to the process it addressed.
+type TaskNoticeTarget struct {
+	claim.TaskLaunch
+	BindingID         string `json:"binding_id"`
+	Session           string `json:"session"`
+	Role              string `json:"role"`
+	WaitingForFailure bool   `json:"waiting_for_failure,omitempty"`
 }
 
 func NewOutboxRow(issue string, payload OutboxPayload, nextAt time.Time) (OutboxRow, error) {
@@ -461,6 +477,12 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
 		payload = value
+	case OutboxKindOutstandingDeliveryCheckRead:
+		value := OutstandingDeliveryCheckRead{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
 	case OutboxKindWaitDue:
 		value := WaitDue{}
 		if err := decoder.Decode(&value); err != nil {
@@ -538,6 +560,12 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 		payload = value
 	case OutboxKindTaskLaunchExecution:
 		value := TaskLaunchExecution{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
+	case OutboxKindRoleFailure:
+		value := RoleFailure{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}

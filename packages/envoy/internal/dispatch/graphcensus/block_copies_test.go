@@ -169,6 +169,14 @@ func connectTraced(t *testing.T, database *store.Store, tracer pgx.QueryTracer) 
 	return conn
 }
 
+// A run sleeps between two batches, so what stands in for the sleep happens between them.
+type betweenBatches struct {
+	clock.Clock
+	do func(context.Context) error
+}
+
+func (c betweenBatches) Sleep(ctx context.Context, _ time.Duration) error { return c.do(ctx) }
+
 func copiesRunOf(t *testing.T, database *store.Store) *CopiesRun {
 	t.Helper()
 	run := NewCopiesRun(connectCopies(t, database), clock.Real(), nil)
@@ -311,7 +319,7 @@ func TestAStoppedRunGoesOnToTheSameSums(t *testing.T) {
 	starts := 0
 	for ; starts < 100; starts++ {
 		run := copiesRunOf(t, database)
-		run.between = func(context.Context) error { return stopped }
+		run.clock = betweenBatches{clock.Real(), func(context.Context) error { return stopped }}
 		report, err := run.Delete(t.Context())
 		if errors.Is(err, stopped) {
 			continue
@@ -576,16 +584,16 @@ func TestTheEndOfARunShowsWhatElseChanged(t *testing.T) {
 			stopped := errors.New("stopped between two batches")
 			run := copiesRunOf(t, database)
 			run.rows = 1
-			run.between = func(ctx context.Context) error {
+			run.clock = betweenBatches{clock.Real(), func(ctx context.Context) error {
 				var left bool
 				if err := database.Pool.QueryRow(ctx, `
 					select exists (select from graph_tuples where from_kind = 'block' and from_id = $1 and kind <> 'state')`, c.after).Scan(&left); err != nil || left {
 					return err
 				}
 				return stopped
-			}
+			}}
 			if c.ended {
-				run.between, stopped = nil, nil
+				run.clock, stopped = clock.Real(), nil
 			}
 			if _, err := run.Delete(t.Context()); !errors.Is(err, stopped) {
 				t.Fatalf("the first start ends with %v, want %v", err, stopped)
@@ -707,7 +715,7 @@ func TestARowWrittenWhileARunGoesKeepsItsBlocksRows(t *testing.T) {
 	}
 	run := copiesRunOf(t, database)
 	wrote := false
-	run.between = func(ctx context.Context) error {
+	run.clock = betweenBatches{clock.Real(), func(ctx context.Context) error {
 		if wrote {
 			return nil
 		}
@@ -720,7 +728,7 @@ func TestARowWrittenWhileARunGoesKeepsItsBlocksRows(t *testing.T) {
 			}
 		}
 		return nil
-	}
+	}}
 	report, err := run.Delete(t.Context())
 	if err != nil {
 		t.Fatalf("delete the copies beside a write: %v", err)
@@ -903,10 +911,10 @@ func TestARunDeletesNothingWhileTheKeyFillCouldMeetIt(t *testing.T) {
 				t.Fatalf("pause the key fill before it has begun: %v", err)
 			}
 			run := copiesRunOf(t, database)
-			run.between = func(ctx context.Context) error {
+			run.clock = betweenBatches{clock.Real(), func(ctx context.Context) error {
 				_, err := database.Pool.Exec(ctx, change)
 				return err
-			}
+			}}
 			report, err := run.Delete(t.Context())
 			if !errors.Is(err, ErrKeyFillHoldsCopies) || report.Batches != 1 {
 				t.Fatalf("the run ends after %d batches with %v, want %v after the first", report.Batches, err, ErrKeyFillHoldsCopies)

@@ -195,6 +195,20 @@ test("the machine-login page finds a pending login by its typed code and Approve
   });
 });
 
+test("the machine-login page is headed Machine logins, with the code form under Log in a machine and the list under Live logins", async ({
+  browser,
+}) => {
+  await withAlice(browser, async (page) => {
+    await page.goto("/credentials/machine");
+    await expect(page.getByRole("heading", { level: 1, name: "Machine logins" })).toBeVisible();
+    await expect(page).toHaveTitle("Machine logins · Dispatch");
+    const form = page.getByRole("region", { name: "Log in a machine" });
+    await expect(form.getByLabel("Code shown on the machine")).toBeVisible();
+    await expect(form.getByRole("button", { name: "Look up" })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Live logins" })).toBeVisible();
+  });
+});
+
 // SLOW(>=2s): the row reloads the page until it is gone after the broker stops the device grant, and again until it is back.
 test("the machine-code page is served only while the broker serves the device grant", async ({
   browser,
@@ -239,7 +253,7 @@ for (const late of [false, true]) {
     const alice = await asUser(browser, "alice");
     try {
       const page = await alice.newPage();
-      const lookupPath = "/api/v1/credential-requests/machine-lookup";
+      const lookupPath = "/api/v2/machine-login-lookups";
       const lookups = watchWrites(page, "POST", lookupPath);
       const prompts: string[] = [];
       page.on("dialog", (dialog) => {

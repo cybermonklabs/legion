@@ -60,10 +60,7 @@
     "asked_of_by": null,
     "asked_of_at": null,
     "scope_artifact_id": "44444444-4444-4444-8444-444444444444",
-    "thread_logins": [
-      "alice@example.com",
-      "bob@example.com"
-    ],
+    "thread_logins": ["alice@example.com", "bob@example.com"],
     "references_changed": [
       {
         "kind": "issue",
@@ -81,9 +78,7 @@
       }
     ],
     "references_changed_truncated": true,
-    "references_changed_truncated_kinds": [
-      "block"
-    ],
+    "references_changed_truncated_kinds": ["block"],
     "anchor_block": {
       "id": "details",
       "type": "paragraph",

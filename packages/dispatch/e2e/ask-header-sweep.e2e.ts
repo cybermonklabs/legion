@@ -39,8 +39,8 @@ import {
   WIDEST,
 } from "./ask-header-reader";
 import {
-  ANSWERED_BLOCK,
   ASK_BODY_WIDE,
+  answeredBlockLayout,
   asker,
   BYLINE,
   CARD_HEADER,
@@ -56,6 +56,7 @@ import { documentEditor, indexedBlockAsk, marginCard, setSheet } from "./editor"
 import { changeItems } from "./hand-written-rows";
 import { askCard, DONE, pressChangeAnswer } from "./inbox-pane";
 import { marginResizeHandle } from "./issue-page";
+import { openView } from "./issue-views";
 import { isPhone } from "./reading-pane";
 import { asUser } from "./users";
 
@@ -412,7 +413,7 @@ test("the margin card's narrow header holds its layout, whoever's turn it is and
   const { alice, page } = await alicePage(browser);
   try {
     await page.goto(`/issues/${issue.key}`);
-    await page.getByRole("tab", { name: "Spec" }).click();
+    await openView(page, "Spec");
     await setSheet(page, testInfo.project.name, true);
     const changingHeader = await changing(marginCard(page, answered.id));
     await holdsNarrow([
@@ -467,7 +468,7 @@ test("narrowing the review margin to its minimum and widening it keeps the heade
     await page.clock.setFixedTime(Date.now());
     await page.setViewportSize({ height: 900, width: 1280 });
     await page.goto(`/issues/${issue.key}`);
-    await page.getByRole("tab", { name: "Spec" }).click();
+    await openView(page, "Spec");
     await expectRootFont(page, DEFAULT_FONT);
     const handle = marginResizeHandle(page);
     await expect(handle).toHaveAttribute("aria-valuenow", String(DEFAULT_MARGIN_WIDTH));
@@ -578,7 +579,7 @@ test("a decision block's narrow headers hold their layout, open, answered, decli
     await expect(resolvedBlock.getByTestId("ask-resolution-badge")).toBeVisible();
     await holdsNarrow([
       {
-        drawn: ANSWERED_BLOCK,
+        drawn: await answeredBlockLayout(page),
         header: answeredBlock.locator("header[data-ask-header]"),
         what: "a closed issue's answered block",
       },
@@ -828,8 +829,7 @@ async function holdsCopiedInMore(card: Locator, issueKey: string, what: string):
   }
 }
 
-// SLOW(>=2s): six asks and two issues of decision blocks seeded, the Inbox, three issue pages and
-// If this test fails because it is brittle, delete it.
+// SLOW(>=2s): seeds ask states and reads copy failures on the Inbox and three issue pages.
 test("a failed copy's words stand on a line of their own under the header's first line, inside the header, with the reference selectable, in the Inbox card, the margin card, a decision block and the records @phone", async ({
   browser,
 }, testInfo) => {
@@ -842,7 +842,7 @@ test("a failed copy's words stand on a line of their own under the header's firs
     await holdsFailedCopyInMore(card, issue.key, "the Inbox card");
 
     await page.goto(`/issues/${issue.key}`);
-    await page.getByRole("tab", { name: "Spec" }).click();
+    await openView(page, "Spec");
     await setSheet(page, testInfo.project.name, true);
     await holdsFailedCopy(
       marginCard(page, yours.id).locator("[data-ask-header]").first(),
@@ -863,7 +863,7 @@ test("a failed copy's words stand on a line of their own under the header's firs
     const answeredBlock = await loadedAnsweredBlock(page);
     await holdsFailedCopy(
       answeredBlock.locator("header[data-ask-header]"),
-      ANSWERED_BLOCK,
+      await answeredBlockLayout(page),
       "a closed issue's answered block"
     );
 
@@ -939,8 +939,7 @@ async function holdsCopied(header: Locator, drawn: Drawn, what: string): Promise
   }
 }
 
-// SLOW(>=2s): six asks, a person's ask and two issues of decision blocks seeded, the Inbox,
-// If this test fails because it is brittle, delete it.
+// SLOW(>=2s): seeds ask states and reads successful copies on the Inbox and three issue pages.
 test("a press of the copy control changes no line of the header and moves no part of it, and confirms in the control's own box, in the Inbox card, the margin card, a decision block and the records, for a person and an agent asker @phone", async ({
   browser,
 }, testInfo) => {
@@ -970,7 +969,7 @@ test("a press of the copy control changes no line of the header and moves no par
     }
 
     await page.goto(`/issues/${issue.key}`);
-    await page.getByRole("tab", { name: "Spec" }).click();
+    await openView(page, "Spec");
     await setSheet(page, testInfo.project.name, true);
     for (const [who, ask, drawn] of [
       ["an agent", yours, CARD_HEADER],
@@ -996,7 +995,7 @@ test("a press of the copy control changes no line of the header and moves no par
     const answeredBlock = await loadedAnsweredBlock(page);
     await holdsCopied(
       answeredBlock.locator("header[data-ask-header]"),
-      ANSWERED_BLOCK,
+      await answeredBlockLayout(page),
       "a closed issue's answered block"
     );
 
@@ -1039,7 +1038,7 @@ test("the narrowest review margin fits the German time label and keeps the copy 
     await page.clock.setFixedTime(Date.now());
     await page.setViewportSize({ height: 900, width: 1280 });
     await page.goto(`/issues/${issue.key}`);
-    await page.getByRole("tab", { name: "Spec" }).click();
+    await openView(page, "Spec");
     await expectRootFont(page, DEFAULT_FONT);
     const handle = marginResizeHandle(page);
     await expect(handle).toHaveAttribute("aria-valuenow", String(DEFAULT_MARGIN_WIDTH));

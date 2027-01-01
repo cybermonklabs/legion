@@ -282,7 +282,7 @@ func refKeyOf(t *testing.T, database *store.Store, id string) string {
 
 func requireProjectComplete(t *testing.T, database *store.Store, want []string, when string) {
 	t.Helper()
-	incomplete, err := graphcensus.ProjectComplete(context.Background(), database.Pool)
+	incomplete, err := graphcensus.ProjectIncomplete(context.Background(), database.Pool, nil)
 	if err != nil {
 		t.Fatalf("take the project census %s: %v", when, err)
 	}
@@ -359,7 +359,7 @@ func requireTheRollTicksObjectPassLockOrder(t *testing.T) {
 	state := lockstep.Hold{Name: ref + "'s state tuple", Step: lockstep.StepTuple, Taken: true, Statement: "with written as ("}
 	lockstep.Begin(t, database, &state)
 	if err := graphstore.Write(ctx, state.Tx, nil, []graphstore.Tuple{{
-		FromKind: graphstore.KindArtifact, FromID: ref, Kind: graphstore.AttributeState,
+		FromKind: graphstore.KindArtifact, FromID: ref, Attribute: graphstore.AttributeState,
 		ToKind: graphstore.KindValue, ToID: graphstore.StateLive,
 		At: now, Who: alice, SourceEvent: created, Asserted: true,
 	}}); err != nil {

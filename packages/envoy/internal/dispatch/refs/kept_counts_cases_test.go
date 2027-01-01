@@ -12,312 +12,11 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
-
-func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
-	t.Parallel()
-	marks := keptChecks{noMarkCheck: true}
-	pending := keptChecks{noPendingCheck: true}
-	storage := keptChecks{noStorageCheck: true}
-	cases := []struct {
-		name string
-		run  func(w *keptWorld)
-	}{
-		{"a comment's citation added, edited and removed", func(w *keptWorld) {
-			c := w.ids.comment
-			w.change(marks, func() {
-				w.write(`insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, kind)
-					values ($1::uuid, 'b1', 'comment/' || $1 || '#b1', 'ask', $2, 'cites')`, c, w.ids.ask)
-			})
-			w.change(marks, func() {
-				w.write(`update comment_block_refs set kind = 'replies_to' where comment_id = $1::uuid and kind = 'cites'`, c)
-			})
-			w.change(marks, func() {
-				w.write(`delete from comment_block_refs where comment_id = $1::uuid and to_id = $2 and kind = 'mentions'`, c, w.ids.ask)
-			})
-		}},
-		{"a message's citation of a part added, edited and removed", func(w *keptWorld) {
-			m, part := w.ids.message, "ask/"+w.ids.ask+"#p1"
-			w.change(marks, func() {
-				w.write(`insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id, kind)
-					values ($1::uuid, 'b1', 'message/' || $1 || '#b1', 'ask_block', $2, 'mentions')`, m, part)
-			})
-			w.change(marks, func() {
-				w.write(`update message_block_refs set to_id = 'ask/' || $2 || '#p9' where message_id = $1::uuid and to_id = $3`, m, w.ids.ask, part)
-			})
-			w.change(marks, func() { w.write(`delete from message_block_refs where message_id = $1::uuid`, m) })
-		}},
-		{"another ask's part citing the ask, added, edited and removed", func(w *keptWorld) {
-			s := w.ids.source
-			w.change(marks, func() {
-				w.write(`insert into ask_block_refs (ask_id, block_id, from_node, to_kind, to_id, kind)
-					values ($1::uuid, 'b1', 'ask/' || $1 || '#b1', 'ask', $2, 'cites')`, s, w.ids.ask)
-			})
-			w.change(marks, func() {
-				w.write(`update ask_block_refs set to_id = $2 where ask_id = $1::uuid and kind = 'cites'`, s, w.ids.other)
-			})
-			w.change(marks, func() { w.write(`delete from ask_block_refs where ask_id = $1::uuid`, s) })
-		}},
-		{"a document version's link and tuple added, edited and removed", func(w *keptWorld) {
-			d, a := w.ids.artifact, w.ids.ask
-			w.change(marks, func() {
-				w.write(`insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
-					values ($1::uuid, 'b3', 'KEPT/doc#b3', 'ask', $2, 'mentions', 2)`, d, a)
-			})
-			w.change(marks, func() {
-				w.write(`update block_refs set to_id = $2 where artifact_id = $1::uuid and block_id = 'b3'`, d, w.ids.other)
-			})
-			w.change(marks, func() {
-				w.write(`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-					values ('block', 'KEPT/doc#b2', 'mentions', 'ask', $1, now(), '{}', 0, false)`, a)
-			})
-			w.change(marks, func() { w.write(`delete from block_refs where artifact_id = $1::uuid and block_id = 'b1'`, d) })
-		}},
-		{"a document version's pointer tuple added, changed and removed", func(w *keptWorld) {
-			w.pointer()
-			w.carried("b7", "pointer-tag", "owner", "ask", w.ids.ask)
-			w.tupleWritten("b7", "owner", "ask", w.ids.ask, w.ids.other)
-		}},
-		{"a deleted comment and a removed document, through their cascades", func(w *keptWorld) {
-			w.replica(`insert into artifacts (id, slug, name, kind, created_by, ref_key, project_key) values ($1::uuid, 'gone', 'Gone', 'doc', '{}', 'KEPT/gone', 'KEPT');
-				insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
-					values ($1::uuid, 'b1', 'KEPT/gone#b1', 'ask', $2, 'mentions', 1)`, "00000000-0000-4000-8000-00000000000d", w.ids.ask)
-			w.settle()
-			w.change(keptChecks{noMarkCheck: true, noPendingCheck: true}, func() {
-				w.write(`delete from refs where from_kind = 'comment' and from_id = $1; delete from comments where id = $1::uuid`, w.ids.comment)
-			})
-			w.change(keptChecks{noMarkCheck: true, noPendingCheck: true}, func() {
-				w.write(`delete from artifacts where id = '00000000-0000-4000-8000-00000000000d'::uuid`)
-			})
-		}},
-		{"a source ask deleted, its parts and their citations going with it", func(w *keptWorld) {
-			w.change(keptChecks{noMarkCheck: true, noPendingCheck: true}, func() { w.write(`delete from asks where id = $1::uuid`, w.ids.source) })
-		}},
-		{"a citing comment's visibility changed, and its author", func(w *keptWorld) {
-			p := w.ids.private
-			w.change(pending, func() {
-				w.write(`update graph_nodes set made_by = '{"kind":"user","id":"bob"}' where kind = 'comment' and id = $1`, p)
-			})
-			w.change(pending, func() { w.write(`update graph_nodes set visibility = 'project' where kind = 'comment' and id = $1`, p) })
-			w.change(pending, func() { w.write(`update graph_nodes set visibility = 'author' where kind = 'comment' and id = $1`, p) })
-		}},
-		{"a write under session_replication_role = replica", func(w *keptWorld) {
-			w.change(marks, func() {
-				w.replica(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'replica-message', 'ask', $1, 'mentions')`, w.ids.ask)
-			})
-			for _, event := range keptCountEvents {
-				w.exec(`alter table refs enable trigger backlink_mark_refs_` + event)
-			}
-			w.replica(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'replica-message-2', 'ask', $1, 'mentions')`, w.ids.ask)
-			w.requireAsLive("after a replica write with the triggers in mode O")
-			w.requireControlDiffers(storage, "after a replica write with the triggers in mode O")
-		}},
-		{"a delete under DISABLE TRIGGER", func(w *keptWorld) {
-			w.change(storage, func() {
-				w.exec(`alter table refs disable trigger backlink_mark_refs_delete`)
-				w.write(`delete from refs where from_kind = 'comment' and from_id = $1 and to_id = $2`, w.ids.comment, w.ids.other)
-				w.exec(`alter table refs enable always trigger backlink_mark_refs_delete`)
-			})
-		}},
-		{"a data-only restore with --disable-triggers", func(w *keptWorld) {
-			path := w.dump("--data-only", "--table=public.refs")
-			w.write(`delete from refs where from_kind = 'comment' and from_id = $1`, w.ids.private)
-			w.settle()
-			w.requireStored(w.ids.ask, "after the delete the restore takes back")
-			w.write(`delete from refs`)
-			w.settle()
-			w.restore(path, "--data-only", "--disable-triggers")
-			w.requireAsLive("after the data-only restore")
-			w.requireControlDiffers(storage, "after the data-only restore")
-		}},
-		{"pg_restore --clean of a dump that left the marks' rows out", func(w *keptWorld) {
-			w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'before-the-dump', 'ask', $1, 'mentions')`, w.ids.ask)
-			path := w.dump("--exclude-table-data=public.backlink_marks")
-			w.restoreTolerant(path, "--clean", "--if-exists")
-			w.reopen()
-			w.requireAsLive("after the restore with --clean")
-			w.requireControlDiffers(storage, "after the restore with --clean")
-			w.settle()
-			w.requireAsLive("after the workers count the restore")
-			w.requireStored(w.ids.ask, "after the workers count the restore")
-		}},
-		{"TRUNCATE of a counted table and a subset reloaded with COPY", func(w *keptWorld) {
-			w.change(keptChecks{noStorageCheck: true, noPendingCheck: true}, func() {
-				w.truncateAndCopy("refs", "to_id <> "+store.QuoteLiteral(w.ids.other))
-			})
-			w.change(keptChecks{noStorageCheck: true, noPendingCheck: true}, func() {
-				w.write(`truncate messages cascade`)
-			})
-		}},
-		{"the database's backends ended after a write no worker counted", func(w *keptWorld) {
-			w.change(marks, func() {
-				w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'before-the-end', 'ask', $1, 'mentions')`, w.ids.ask)
-				w.exec(`select pg_terminate_backend(pid) from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid()`)
-				w.reopen()
-			})
-		}},
-		{"VACUUM FULL of a counted table between a write and its count", func(w *keptWorld) {
-			w.change(keptChecks{noMarkCheck: true, noStorageCheck: true}, func() {
-				w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'vacuumed', 'ask', $1, 'mentions')`, w.ids.ask)
-				w.exec(`vacuum full refs`)
-			})
-		}},
-		{"a cited block removed by an edit and restored", func(w *keptWorld) {
-			c := w.ids.comment
-			w.change(pending, func() {
-				w.write(`update comment_blocks set position = null, removed_at = now() where comment_id = $1::uuid`, c)
-			})
-			w.change(pending, func() {
-				w.write(`update comment_blocks set position = 1, removed_at = null where comment_id = $1::uuid`, c)
-			})
-			w.change(pending, func() { w.write(`delete from comment_blocks where comment_id = $1::uuid`, c) })
-			w.change(pending, func() {
-				w.write(`update ask_blocks set position = null, removed_at = now() where ask_id = $1::uuid`, w.ids.source)
-			})
-		}},
-		{"a pointed block's node gone", func(w *keptWorld) {
-			w.change(pending, func() { w.write(`update graph_nodes set state = 'gone' where kind = 'block' and id = 'KEPT/doc#b2'`) })
-			w.change(pending, func() { w.write(`update graph_nodes set state = 'live' where kind = 'block' and id = 'KEPT/doc#b2'`) })
-		}},
-		{"a pointer's attribute, its supertag's block type and its targets changed", func(w *keptWorld) {
-			w.pointer()
-			w.change(pending, func() { w.write(`update document_blocks set type = 'other-tag' where node_id = $1`, w.ids.ask) })
-			w.change(pending, func() { w.write(`update document_blocks set type = 'ask-tag' where node_id = $1`, w.ids.ask) })
-			w.change(keptChecks{noPendingCheck: true, noStorageCheck: true}, func() {
-				w.write(`update graph_nodes set attributes = '{"name": "owner", "targets": ["nothing"]}' where kind = 'attribute' and id = 'kept-owner'`)
-			})
-		}},
-		{"an artifact row appearing under a link from it, and its ref_key changed", func(w *keptWorld) {
-			private := "00000000-0000-4000-8000-0000000000a1"
-			w.replica(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('artifact', $1, 'ask', $2, 'cites');
-				insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
-					values ('artifact', 'KEPT/private', 'doc', 'author', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0)`, private, w.ids.ask)
-			w.settle()
-			w.change(pending, func() {
-				w.replica(`insert into artifacts (id, slug, name, kind, created_by, ref_key, project_key)
-					values ($1::uuid, 'private', 'Private', 'doc', '{}', 'KEPT/private', 'KEPT')`, private)
-			})
-			w.change(pending, func() { w.replica(`update artifacts set ref_key = 'KEPT/moved' where id = $1::uuid`, private) })
-		}},
-		{"a marking trigger's function replaced", func(w *keptWorld) {
-			w.exec(`create or replace function public.backlink_mark_refs() returns trigger language plpgsql as $$ begin return null; end $$`)
-			w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'unmarked', 'ask', $1, 'mentions')`, w.ids.ask)
-			w.requireAsLive("after a write the replaced function did not mark")
-			w.requireControlDiffers(storage, "after a write the replaced function did not mark")
-			w.settle()
-			w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'unmarked-after', 'ask', $1, 'mentions')`, w.ids.ask)
-			w.requireAsLive("after the workers ran and another unmarked write")
-			var manifest string
-			if err := w.pools[0].QueryRow(w.ctx, keptCountManifestSQL).Scan(&manifest); err != nil {
-				t.Fatal(err)
-			}
-			w.workers[0].manifest, w.workers[1].manifest = manifest, manifest
-			w.settle()
-			w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'unmarked-last', 'ask', $1, 'mentions')`, w.ids.ask)
-			w.requireControlDiffers(keptChecks{}, "after a worker that trusted the replaced trigger counted")
-		}},
-		{"a count stored under another build's definition", func(w *keptWorld) {
-			w.asWorker(`update backlink_counts set definition = 'another build', count = count + 7 where target_id = $1`, w.ids.ask)
-			w.requireAsLive("with the ask's count stored under another definition")
-			w.requireControlDiffers(keptChecks{noDefinitionCheck: true}, "with the ask's count stored under another definition")
-		}},
-		{"the ask's own part cited, removed from the ask and restored", func(w *keptWorld) {
-			a := w.ids.ask
-			w.change(marks, func() {
-				w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'part-citer', 'ask_block', 'ask/' || $1 || '#p1', 'mentions')`, a)
-			})
-			w.change(keptChecks{noMarkCheck: true, noPendingCheck: true}, func() {
-				w.write(`update ask_blocks set position = null, removed_at = now() where ask_id = $1::uuid and block_id = 'p1'`, a)
-			})
-			w.change(keptChecks{noMarkCheck: true, noPendingCheck: true}, func() {
-				w.write(`update ask_blocks set position = 1, removed_at = null where ask_id = $1::uuid and block_id = 'p1'`, a)
-			})
-			w.change(marks, func() { w.write(`delete from refs where from_id = 'part-citer'`) })
-		}},
-		{"a citing node's row inserted after its links and deleted", func(w *keptWorld) {
-			d, a := w.ids.artifact, w.ids.ask
-			w.replica(`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-					values ('block', 'KEPT/doc#b5', 'mentions', 'ask', $2, now(), '{}', 0, true);
-				insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, node_kind, node_address)
-					values ($1::uuid, 'b5', 'KEPT/doc#b5', 'ask', $2, 'mentions', 1, 'block', 'KEPT/doc#b5');
-				insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', '00000000-0000-4000-8000-000000001a7e', 'ask', $2, 'mentions')`, d, a)
-			w.settle()
-			w.change(pending, func() {
-				w.write(`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
-					values ('block', 'KEPT/doc#b5', 'paragraph', 'project', 'live', '{}', now(), '{}', 0)`)
-			})
-			w.change(pending, func() { w.replica(`delete from graph_nodes where kind = 'block' and id = 'KEPT/doc#b5'`) })
-			w.change(pending, func() {
-				w.write(`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
-					values ('comment', '00000000-0000-4000-8000-000000001a7e', 'comment', 'author', 'live', '{}', now(), '{"kind":"user","id":"bob"}', 0)`)
-			})
-			w.change(pending, func() {
-				w.write(`delete from graph_nodes where kind = 'comment' and id = '00000000-0000-4000-8000-000000001a7e'`)
-			})
-		}},
-		{"a read in the transaction of its own write, before its commit", func(w *keptWorld) {
-			tx, err := w.pools[0].Begin(w.ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = tx.Rollback(w.ctx) }()
-			if _, err := tx.Exec(w.ctx, keptSQL(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'in-the-write', 'ask', $1, 'mentions')`, w.ids.ask)); err != nil {
-				t.Fatal(err)
-			}
-			for _, who := range w.readers {
-				statement, args, err := keptAskCountStatement(w.ctx, who, []string{w.ids.ask})
-				if err != nil {
-					t.Fatal(err)
-				}
-				rows, err := tx.Query(w.ctx, statement, args...)
-				if err != nil {
-					t.Fatal(err)
-				}
-				kept := map[string]int{}
-				if err := scanBacklinkCounts(rows, "ask", kept); err != nil {
-					t.Fatal(err)
-				}
-				live, err := BacklinkCounts(w.ctx, tx, who, "ask", []string{w.ids.ask}, AskBacklinkExclusions)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if kept[w.ids.ask] != live[w.ids.ask] {
-					t.Fatalf("a read in the write's own transaction as %+v counts %d, want the live statement's %d", who, kept[w.ids.ask], live[w.ids.ask])
-				}
-			}
-		}},
-		{"a count of zero, stored and after its last link goes", func(w *keptWorld) {
-			w.requireStored(w.ids.bare, "for an ask no link names")
-			w.change(marks, func() {
-				w.write(`delete from refs where from_kind = 'comment' and from_id = $1 and to_id = $2`, w.ids.comment, w.ids.other)
-			})
-			w.requireStored(w.ids.other, "after the other ask's last link went")
-		}},
-		{"the worker's backend ended before its unit commits", func(w *keptWorld) {
-			w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'cut-short', 'ask', $1, 'mentions')`, w.ids.ask)
-			w.workers[0].BeforeCommit = func([]string) {
-				w.exec(`select pg_terminate_backend(pid) from pg_stat_activity
-					where datname = current_database() and pid <> pg_backend_pid() and state = 'idle in transaction'
-						and query like '%delete from backlink_marks%'`)
-			}
-			if _, err := w.workers[0].Pass(w.ctx); err == nil {
-				t.Fatal("a unit whose backend ended before its commit answered no error")
-			}
-			w.workers[0].BeforeCommit = nil
-			w.requireAsLive("after a unit that ended before its commit")
-			w.requireControlDiffers(marks, "after a unit that ended before its commit")
-		}},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-			c.run(newKeptWorld(t))
-		})
-	}
-}
 
 func (w *keptWorld) pointer() {
 	w.t.Helper()
@@ -562,7 +261,7 @@ func TestACountFromAnOlderSnapshotNeverReplacesANewerOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = tx.Rollback(w.ctx)
-	if _, err := w.pools[0].Exec(w.ctx, `begin; set local dispatch.backlink_counts_worker = 'on';
+	if err := storetest.RunScript(w.ctx, w.pools[0], `begin; set local dispatch.backlink_counts_worker = 'on';
 		update backlink_counts set count = `+strconv.FormatInt(count, 10)+`, keys = `+keptTextArray(keys)+`, deltas = `+keptBigintArray(deltas)+` where target_id = `+store.QuoteLiteral(ask)+`;
 		delete from backlink_marks where target_id = `+store.QuoteLiteral(ask)+`; commit`); err != nil {
 		t.Fatal(err)
@@ -846,9 +545,13 @@ func TestTheKeptAskCountMarksEveryRelationItReads(t *testing.T) {
 			}
 		}
 	}
+	markedAlone := []string{"comment_blocks", "message_blocks"}
+	marked := slices.DeleteFunc(slices.Clone(keptCountedRelations), func(relation string) bool {
+		return slices.Contains(markedAlone, relation)
+	})
 	slices.Sort(relations)
-	if relations = slices.Compact(relations); !slices.Equal(relations, keptCountedRelations) {
-		t.Fatalf("the count reads %v, and the kept count marks %v", relations, keptCountedRelations)
+	if relations = slices.Compact(relations); !slices.Equal(relations, marked) {
+		t.Fatalf("the count reads %v, and the kept count marks %v beside %v", relations, marked, markedAlone)
 	}
 	if slices.Sort(called); !slices.Equal(called, keptCountCalled) {
 		t.Fatalf("the count calls %v, and the storage identity hashes %v", called, keptCountCalled)
@@ -1070,7 +773,7 @@ func TestAWriteMarksTheAskWhereverItChangesItsCount(t *testing.T) {
 	}{
 		{"a refs and a graph_tuples row of each kind, written and deleted", func(w *keptWorld) {
 			a := w.ids.ask
-			tupleKinds := slices.Concat(counted, AskBacklinkExclusions, []string{TupleInDocument})
+			tupleKinds := slices.Concat(counted, AskBacklinkExclusions, []string{graphstore.TupleInDocument})
 			for _, kind := range tupleKinds {
 				w.carried("k-"+kind, "paragraph", kind, "ask", a)
 			}
@@ -1156,7 +859,6 @@ func TestAWriteMarksTheAskWhereverItChangesItsCount(t *testing.T) {
 					values ($1::uuid, 'private', 'Private', 'doc', '{}', 'KEPT/private', 'KEPT')`, private, w.ids.ask)
 			w.settle()
 			for _, found := range []struct{ name, statement string }{
-				{"a cited block removed from its comment", keptSQL(`update comment_blocks set position = null, removed_at = now() where comment_id = $1::uuid`, w.ids.comment)},
 				{"a pointing block gone", `update graph_nodes set state = 'gone' where kind = 'block' and id = 'KEPT/doc#b2'`},
 				{"an author-only node's author changed", keptSQL(`update graph_nodes set made_by = '{"kind":"user","id":"bob"}' where kind = 'comment' and id = $1`, w.ids.private)},
 				{"an artifact's ref_key changed by a new slug", keptSQL(`update artifacts set slug = 'moved' where id = $1::uuid`, private)},

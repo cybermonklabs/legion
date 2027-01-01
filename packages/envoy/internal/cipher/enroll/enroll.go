@@ -450,10 +450,16 @@ func (s *Service) Create(ctx context.Context, cred Credential, in Enrollment) (E
 	if err := checkProjectList(in); err != nil {
 		return Enrollment{}, err
 	}
-	if err := s.checkMember(ctx, cred, in); err != nil {
-		return Enrollment{}, err
+	_, err := projectaccess.Settle(ctx, func(ctx context.Context) (struct{}, error) {
+		if err := s.checkMember(ctx, cred, in); err != nil {
+			return struct{}{}, err
+		}
+		return struct{}{}, s.checkProjects(ctx, in)
+	})
+	if errors.Is(err, projectaccess.ErrOvertaken) {
+		err = fmt.Errorf("%w: %w", ErrProjectsUnchecked, err)
 	}
-	if err := s.checkProjects(ctx, in); err != nil {
+	if err != nil {
 		return Enrollment{}, err
 	}
 	in.carry, in.name = s.carryPrincipal(cred, in), s.namePrincipal(cred, in)
@@ -519,7 +525,7 @@ func (s *Service) checkProjects(ctx context.Context, in Enrollment) error {
 		slog.WarnContext(ctx, "broker: a session naming no project enrolled unchecked, since Dispatch could not be asked what kind of member its person is",
 			"person", *in.Operator, "runtime_id", in.RuntimeID, "error", err)
 		return nil
-	case errors.Is(err, projectaccess.ErrUnknownMemberKind):
+	case errors.Is(err, projectaccess.ErrUnknownMemberKind), errors.Is(err, projectaccess.ErrKeptUnread):
 		err = &projectaccess.UnreadKindError{Err: err}
 	}
 	return fmt.Errorf("%w: %w", ErrProjectsUnchecked, err)
@@ -643,12 +649,15 @@ type NameRow struct {
 }
 
 // NamePrincipal is the principal the session name of the enrollment row records binds to. For a
-// pod it is the pod's account's (identity.Subjects.PodPrincipal), also under a person's login,
-// except for a person's pod named for the session its Sandbox recorded, which is the person's: a
-// pod under a person's pod login (podperson.LoginService) whose session is not the broker's name
-// for the pod (exchange.PersonPodNamed). Otherwise it is the person's for an enrollment under a
-// person's login (exchange.PersonPrincipal of the canonical login), and the machine's for a
-// machine's own session. It is "" for any other enrollment, and where subjects is nil.
+// pod whose row records its account (Subject) it is that account's
+// (identity.Subjects.PodPrincipal), also under a person's login, except for a person's pod named
+// for the session its Sandbox recorded, which is the person's: a pod under a person's pod login
+// (podperson.LoginService) whose session is not the broker's name for the pod
+// (exchange.PersonPodNamed). Otherwise it is the person's for an enrollment under a person's login
+// (exchange.PersonPrincipal of the canonical login), a pod whose row records no account included,
+// and the machine's for a machine's own session. It is "" for any other enrollment. Only the pod's
+// account's and the machine's principal are read from subjects: where subjects is nil, those
+// answers are "", and an enrollment whose name is the person's still answers the person.
 //
 // Create binds an enrollment's name to it (namePrincipal), and package requests reads with it
 // whether another principal holds the name an ended request named, so the two read one rule.
@@ -1543,14 +1552,23 @@ func (s *Service) requestReasons(ctx context.Context, live []LiveCredential) err
 }
 
 func (s *Service) RevokeCredential(ctx context.Context, id, person, actor string) error {
-	return s.revokeCredential(ctx, id, person, actor, true)
+	return s.revokeCredential(ctx, id, person, actor, "its machine login was revoked", true)
 }
 
 func (s *Service) RevokeOwnCredential(ctx context.Context, id, person, actor string) error {
-	return s.revokeCredential(ctx, id, person, actor, false)
+	return s.revokeCredential(ctx, id, person, actor, "its machine login was revoked", false)
 }
 
-func (s *Service) revokeCredential(ctx context.Context, id, person, actor string, services bool) error {
+func (s *Service) RevokeOwnCredentialAsOperator(ctx context.Context, id, person, operator string) error {
+	actor, reason := revokedBy(person, operator, "its machine login")
+	err := s.revokeCredential(ctx, id, person, actor, reason, false)
+	if errors.Is(err, ErrNotApprover) {
+		return ErrNoCredential
+	}
+	return err
+}
+
+func (s *Service) revokeCredential(ctx context.Context, id, person, actor, reason string, services bool) error {
 	tx, err := s.Store.Pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -1586,7 +1604,7 @@ func (s *Service) revokeCredential(ctx context.Context, id, person, actor string
 	if revokedAt != nil {
 		return nil
 	}
-	if _, err := s.endCredential(ctx, tx, id, host, service, actor, "its machine login was revoked"); err != nil {
+	if _, err := s.endCredential(ctx, tx, id, host, service, actor, reason); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -1615,7 +1633,7 @@ func (s *Service) RetireCredential(ctx context.Context, id, actor string) error 
 	if _, err := tx.Exec(ctx, `update launcher_credentials set expires_at = now() where id = $1`, id); err != nil {
 		return err
 	}
-	if err := oauthstore.DeleteCredentialTokens(ctx, tx, id); err != nil {
+	if err := oauthstore.RetireCredentialTokens(ctx, tx, id); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `insert into audit (kind, actor, detail) values ('launcher_credential.retired',$1,
@@ -1632,34 +1650,44 @@ func (s *Service) RevokeReusedCredential(ctx context.Context, tx pgx.Tx, id stri
 	return err
 }
 
-func (s *Service) RevokePersonSignIn(ctx context.Context, id, person, actor string) (int, error) {
-	tx, err := s.Store.Pool.Begin(ctx)
-	if err != nil {
-		return 0, err
+func revokedBy(person, operator, what string) (actor, reason string) {
+	if operator != "" {
+		return record.OperatorActor(operator), "the operator revoked " + what
 	}
-	defer tx.Rollback(ctx)
-	_, ended, err := s.endSignIn(ctx, tx, id, person, actor, "the person revoked this machine's sign-in")
-	if err != nil {
-		return 0, err
-	}
-	return ended, tx.Commit(ctx)
+	return record.HumanActor(person), "the person revoked " + what
 }
 
-func (s *Service) endSignIn(ctx context.Context, tx pgx.Tx, id, person, actor, reason string) (bool, int, error) {
-	thumbprint, ended, err := store.RevokePersonSignInTx(ctx, tx, id, person)
-	if err != nil || thumbprint == "" {
-		return false, 0, err
-	}
-	more, err := s.endKeyCredential(ctx, tx, thumbprint, nil, actor, reason)
+func (s *Service) RevokePersonSignIn(ctx context.Context, id, person, operator string) (store.SignInRevoked, error) {
+	tx, err := s.Store.Pool.Begin(ctx)
 	if err != nil {
-		return false, 0, err
+		return store.SignInRevoked{}, err
 	}
-	return true, ended + more, nil
+	defer tx.Rollback(ctx)
+	actor, reason := revokedBy(person, operator, "this machine's sign-in")
+	revoked, err := s.endSignIn(ctx, tx, id, person, actor, reason)
+	if err != nil {
+		return store.SignInRevoked{}, err
+	}
+	return revoked, tx.Commit(ctx)
+}
+
+func (s *Service) endSignIn(ctx context.Context, tx pgx.Tx, id, person, actor, reason string) (store.SignInRevoked, error) {
+	revoked, err := store.RevokePersonSignInTx(ctx, tx, id, person)
+	if err != nil || !revoked.Ended {
+		return revoked, err
+	}
+	more, err := s.endKeyCredential(ctx, tx, revoked.Thumbprint, nil, actor, reason)
+	if err != nil {
+		return store.SignInRevoked{}, err
+	}
+	revoked.Tokens += more
+	return revoked, nil
 }
 
 const NoAccountSignInActor = "broker:sign-in-recording-no-account"
 
 func (s *Service) RecordPersonSignIn(ctx context.Context, tx pgx.Tx, in store.SignInTrade, credentialSubject string) (store.SignInState, error) {
+	in.CredentialSubject = credentialSubject
 	state, err := store.RecordPersonSignIn(ctx, tx, in)
 	if err != nil || !state.Ended {
 		return state, err

@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -8,12 +9,15 @@ import (
 	"time"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestCommittedWindowReadinessReachesNativeTask(t *testing.T) {
@@ -31,14 +35,18 @@ func TestCommittedWindowReadinessReachesNativeTask(t *testing.T) {
 		number     = 7
 		wake       = "workflow.task.github_readiness.changed"
 	)
+	repositoryID, pullID := testRepositoryID(repository), testPullRequestID(repository, number)
 	oldHead, currentHead := strings.Repeat("a", 40), strings.Repeat("b", 40)
 	setHead := func(head string) {
 		t.Helper()
 		if _, err := r.pool.Exec(ctx, `update pull_request_heads
 			set head_sha = $1, issue_key = $2, attribution_complete = true,
 			    event_at = now(), verified_repository_head_sha = $1,
-			    verified_head_repository = repo, verified_repository_event_at = now()
-			where repo = $3 and number = $4`, head, issue, repository, number); err != nil {
+			    verified_head_repository = repo, verified_repository_event_at = now(),
+			    pull_repository_id = $5, pull_request_id = $6,
+			    verified_repository_pull_repository_id = $5,
+			    verified_repository_pull_request_id = $6
+			where repo = $3 and number = $4`, head, issue, repository, number, repositoryID, pullID); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := r.pool.Exec(ctx, `update pull_request_window_facts set head_sha = $1 where repo = $2 and number = $3`,
@@ -67,8 +75,9 @@ func TestCommittedWindowReadinessReachesNativeTask(t *testing.T) {
 	if err := workflowstore.SyncTaskPlan(ctx, tx, issue, nil, &plan, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tx.Exec(ctx, `insert into workflow_task_pull_requests (repo, number, issue_key, task_key)
-		values ($1, $2, $3, 'default/work')`, repository, number, issue); err != nil {
+	if _, err := tx.Exec(ctx, `insert into workflow_task_pull_requests
+		(repo, number, issue_key, task_key, original_repository_id, original_pull_request_id)
+		values ($1, $2, $3, 'default/work', $4, $5)`, repository, number, issue, repositoryID, pullID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tx.Exec(ctx, `update issues set last_seq = 9 where key = $1`, issue); err != nil {
@@ -101,6 +110,15 @@ func TestCommittedWindowReadinessReachesNativeTask(t *testing.T) {
 		}
 		return pull
 	}
+	t.Run("proof supplied by another pull ID leaves the bound head unavailable", func(t *testing.T) {
+		defer setHead(oldHead)
+		if _, err := r.pool.Exec(ctx, `update pull_request_heads
+			set verified_repository_pull_request_id = $3
+			where repo = $1 and number = $2`, repository, number, pullID+1); err != nil {
+			t.Fatal(err)
+		}
+		read(t, "")
+	})
 	if first := read(t, oldHead).GitHubReadiness; first == nil || first.State != "UNKNOWN" {
 		t.Fatalf("configured repository before its first observation: %+v, want UNKNOWN", first)
 	}
@@ -112,7 +130,7 @@ func TestCommittedWindowReadinessReachesNativeTask(t *testing.T) {
 		t.Helper()
 		pull := windowGitHubPull{Number: number, Head: head, BaseRef: "main", State: "OPEN", Mergeable: "MERGEABLE"}
 		observation := &mergewindow.GitHubReadiness{Head: head, BaseRef: "main", Base: "base", Review: review, Conflict: "MERGEABLE",
-			ReadAt: at, Rules: rules, HeadApprovals: approvals, OpenReviewRequests: new(0)}
+			RepositoryID: repositoryID, PullID: pullID, ReadAt: at, Rules: rules, HeadApprovals: approvals, OpenReviewRequests: new(0)}
 		if _, err := r.storeReadinessSubject(ctx, windowReadinessRepo{windowRepo: repo, trunk: "main"}, pull, at, observation, nil); err != nil {
 			t.Fatal(err)
 		}
@@ -324,6 +342,123 @@ func TestCommittedWindowReadinessReachesNativeTask(t *testing.T) {
 	}
 }
 
+func TestARecordedTipMovesOnlyWhenItsCommitChanges(t *testing.T) {
+	t.Parallel()
+	database, ctx := storetest.Open(t), t.Context()
+	record := func(sha string, at time.Time) bool {
+		t.Helper()
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		moved, err := recordWindowTaskBase(ctx, tx, "acme/tips", "main", sha, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		return moved
+	}
+	for _, step := range []struct {
+		name, sha string
+		after     time.Duration
+		moved     bool
+		held      string
+		heldAfter time.Duration
+	}{
+		{name: "the first tip", sha: "one", after: time.Minute, moved: true, held: "one", heldAfter: time.Minute},
+		{name: "the same tip, read later", sha: "one", after: 2 * time.Minute, held: "one", heldAfter: 2 * time.Minute},
+		{name: "another tip, read earlier", sha: "two", after: time.Minute, held: "one", heldAfter: 2 * time.Minute},
+		{name: "another tip, read at the same time", sha: "two", after: 2 * time.Minute, held: "one", heldAfter: 2 * time.Minute},
+		{name: "another tip, read later", sha: "two", after: 3 * time.Minute, moved: true, held: "two", heldAfter: 3 * time.Minute},
+	} {
+		moved := record(step.sha, windowTestStart.Add(step.after))
+		var held string
+		var at time.Time
+		if err := database.Pool.QueryRow(ctx, `select sha, observed_at from workflow_task_readiness_base_tips
+			where repo = 'acme/tips' and base_ref = 'main'`).Scan(&held, &at); err != nil {
+			t.Fatal(err)
+		}
+		if moved != step.moved || held != step.held || !at.Equal(windowTestStart.Add(step.heldAfter)) {
+			t.Errorf("%s: moved=%t and the row holds %s of %s, want moved=%t and %s of %s", step.name,
+				moved, held, at, step.moved, step.held, windowTestStart.Add(step.heldAfter))
+		}
+	}
+}
+
+func TestASweepWaitsForTheSweepThatReadTheTipBeforeIt(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name  string
+		held  bool
+		first time.Duration
+		moved bool
+	}{
+		{name: "the first sweep records the first tip", moved: true},
+		{name: "the first sweep reads the held tip at the same time again", held: true},
+		{name: "the first sweep reads the held tip at an earlier time", held: true, first: -time.Minute},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			database, ctx := storetest.Open(t), testwait.Context(t)
+			begin := func() pgx.Tx {
+				t.Helper()
+				tx, err := database.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+				return tx
+			}
+			if test.held {
+				tx := begin()
+				if _, err := recordWindowTaskBase(ctx, tx, "acme/tips", "main", "one", windowTestStart); err != nil {
+					t.Fatal(err)
+				}
+				if err := tx.Commit(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			first, second := begin(), begin()
+			if moved, err := recordWindowTaskBase(ctx, first, "acme/tips", "main", "one", windowTestStart.Add(test.first)); err != nil || moved != test.moved {
+				t.Fatalf("the first sweep: moved=%t, %v, want moved=%t", moved, err, test.moved)
+			}
+			type answer struct {
+				moved bool
+				err   error
+			}
+			answered := make(chan answer, 1)
+			go func() {
+				moved, err := recordWindowTaskBase(ctx, second, "acme/tips", "main", "two", windowTestStart.Add(time.Minute))
+				answered <- answer{moved, err}
+			}()
+			testwait.UntilBeforeAnswer(t, "the second sweep to queue behind the first", "the second sweep", answered, func() (int, bool) {
+				waiting, err := storetest.LockWaiters(ctx, first)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return waiting, waiting == 1
+			})
+			if err := first.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if got := testwait.Receive(t, "the second sweep to answer", answered); got.err != nil || !got.moved {
+				t.Fatalf("the second sweep: %+v, want a move to its tip", got)
+			}
+			if err := second.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			var sha string
+			var at time.Time
+			if err := database.Pool.QueryRow(ctx, `select sha, observed_at from workflow_task_readiness_base_tips
+				where repo = 'acme/tips' and base_ref = 'main'`).Scan(&sha, &at); err != nil || sha != "two" || !at.Equal(windowTestStart.Add(time.Minute)) {
+				t.Errorf("the tip is %s of %s, %v, want the second sweep's", sha, at, err)
+			}
+		})
+	}
+}
+
 func TestABasePushMarksEveryOpenPullRequestOnThatBase(t *testing.T) {
 	t.Parallel()
 	pulls := []taskReadinessPushPull{
@@ -347,6 +482,82 @@ func TestABasePushMarksEveryOpenPullRequestOnThatBase(t *testing.T) {
 	check(false, []string{"YES", "YES", "YES"})
 	routeTaskReadinessPush(t, r, "main", "base", "base-2", "")
 	check(true, []string{"UNKNOWN", "UNKNOWN", "YES"})
+}
+
+// A ruleset change can change what each pull request of the repository needs, on any branch the
+// ruleset targets, and its delivery carries no rules. So the wake drops the rules each pull
+// request's GitHub facts were read under: a workflow task's readiness of each turns UNKNOWN until a
+// readiness read under the rules GitHub applies now, and each task owes a new readiness answer.
+//
+// Fails where the wake leaves the facts' rules, so a task reads YES under rules that may require
+// more, or where it owes no task a new answer.
+func TestARulesetWakeMarksEveryTaskPullRequestOfItsRepositoryUnknown(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pulls := []taskReadinessPushPull{
+		{number: 7, task: "main", digit: "a", baseRef: "main", baseTip: "base"},
+		{number: 8, task: "release", digit: "b", baseRef: "release/1.0", baseTip: "release-tip"},
+	}
+	r := seedTaskReadinessPushPulls(t, pulls)
+	for _, entry := range pulls {
+		if got := readTaskReadinessPushPull(t, r, entry.number).GitHubReadiness.State; got != "YES" {
+			t.Fatalf("before the ruleset change, pull #%d readiness = %s, want YES", entry.number, got)
+		}
+	}
+	if _, err := r.pool.Exec(ctx, `update workflow_task_github_readiness_owed set pending = false
+		where repository = $1`, taskReadinessPushRepo); err != nil {
+		t.Fatal(err)
+	}
+	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(),
+		windowRepos: []string{taskReadinessPushRepo}, heldDurable: heldDurable{tuning: tuningFor(t)}}
+	wake := readinessDelivery(t, "repository_ruleset", map[string]any{"action": "edited",
+		"repository_ruleset": map[string]any{"id": 71, "target": "branch"},
+		"repository":         map[string]any{"full_name": taskReadinessPushRepo, "name": "widgets", "owner": map[string]any{"login": "acme"}}})
+	if _, err := in.route(ctx, nil, wake); err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range pulls {
+		if got := readTaskReadinessPushPull(t, r, entry.number).GitHubReadiness.State; got != "UNKNOWN" {
+			t.Errorf("after the ruleset change, pull #%d readiness = %s, want UNKNOWN", entry.number, got)
+		}
+	}
+	var owed int
+	if err := r.pool.QueryRow(ctx, `select count(*) from workflow_task_github_readiness_owed
+		where repository = $1 and pending`, taskReadinessPushRepo).Scan(&owed); err != nil {
+		t.Fatal(err)
+	}
+	if owed != len(pulls) {
+		t.Errorf("after the ruleset change %d task readiness answers are owed, want %d", owed, len(pulls))
+	}
+}
+
+// A ruleset change can change GitHub's review decision too: the rule that required a review may be
+// gone. So the wake drops the review decision with the rules, and a task whose pull request GitHub
+// held for a review reads UNKNOWN, not NO, until a readiness read under the rules GitHub applies
+// now.
+//
+// Fails where the wake keeps a review decision of REVIEW_REQUIRED or CHANGES_REQUESTED, so the task
+// reads NO under rules that may no longer require the review.
+func TestARulesetWakeTurnsATaskHeldForAReviewUnknown(t *testing.T) {
+	t.Parallel()
+	for _, decision := range []string{"REVIEW_REQUIRED", "CHANGES_REQUESTED"} {
+		t.Run(decision, func(t *testing.T) {
+			t.Parallel()
+			r := seedTaskReadinessPushPulls(t, []taskReadinessPushPull{{number: 7, task: "main", digit: "a", baseRef: "main", baseTip: "base"}})
+			if _, err := r.pool.Exec(t.Context(), `update pull_request_window_facts
+				set github_readiness = jsonb_set(github_readiness, '{review}', to_jsonb($2::text))
+				where repo = $1 and number = 7`, taskReadinessPushRepo, decision); err != nil {
+				t.Fatal(err)
+			}
+			if got := readTaskReadinessPushPull(t, r, 7).GitHubReadiness.State; got != "NO" {
+				t.Fatalf("setup: with GitHub's review decision %s the task's readiness = %s, want NO", decision, got)
+			}
+			deliverRulesetWake(t, r)
+			if got := readTaskReadinessPushPull(t, r, 7).GitHubReadiness.State; got != "UNKNOWN" {
+				t.Fatalf("after the ruleset change the task held for a review (%s) reads %s, want UNKNOWN", decision, got)
+			}
+		})
+	}
 }
 
 const taskReadinessPushRepo, taskReadinessPushIssue = "acme/widgets", "LINK-1"
@@ -388,7 +599,9 @@ func seedTaskReadinessPulls(t *testing.T, pulls []taskReadinessPushPull) (*Windo
 		if _, err := r.pool.Exec(ctx, `update pull_request_heads
 			set base_ref = $3, head_sha = $4, head_ref = coalesce(nullif($5, ''), head_ref),
 			    verified_repository_head_sha = $4, verified_head_repository = repo,
-			    verified_repository_event_at = now(), event_at = now()
+			    verified_repository_event_at = now(), event_at = now(),
+			    verified_repository_pull_repository_id = pull_repository_id,
+			    verified_repository_pull_request_id = pull_request_id
 			where repo = $1 and number = $2`, taskReadinessPushRepo, pull.number, pull.baseRef, head, pull.headRef); err != nil {
 			t.Fatal(err)
 		}
@@ -419,6 +632,7 @@ func seedTaskReadinessPulls(t *testing.T, pulls []taskReadinessPushPull) (*Windo
 		}
 		if _, err := tx.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha, github_readiness)
 			select repo, number, head_sha, jsonb_build_object('head', head_sha, 'base_ref', base_ref, 'base', $3::text,
+				'repository_id', pull_repository_id, 'pull_id', pull_request_id, 'read_at', now(),
 				'conflict', 'MERGEABLE', 'review', 'NONE', 'open_review_requests', 0,
 				'rules', jsonb_build_object('ref', base_ref, 'reviews', '{}'::jsonb, 'checks', '{"read":true}'::jsonb))
 			from pull_request_heads where repo = $1 and number = $2
@@ -678,9 +892,11 @@ func TestAnApprovalBeforeAMergeOfMainKeepsANativeTaskReady(t *testing.T) {
 			r, fake := seedTaskReadinessPulls(t, []taskReadinessPushPull{{number: 7, task: "work", digit: "a", baseRef: "main", baseTip: "base"}})
 			p := readinessTestPull("MERGEABLE", "base")
 			p["headRefOid"], p["reviewDecision"] = head, row.decision
+			p["fullDatabaseId"] = testPullRequestID(taskReadinessPushRepo, 7)
+			p["repository"] = map[string]any{"fullDatabaseId": testRepositoryID(taskReadinessPushRepo)}
 			p["reviewRequests"] = map[string]any{"totalCount": 0}
 			p["potentialMergeCommit"].(map[string]any)["parents"] = map[string]any{"nodes": []any{map[string]any{"oid": "base"}, map[string]any{"oid": head}}}
-			p["latestOpinionatedReviews"].(map[string]any)["nodes"] = []any{row.review}
+			p["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{row.review}}
 			fake.mu.Lock()
 			fake.pulls = []map[string]any{p}
 			fake.readinessBranchRules = []any{map[string]any{"ruleset_id": 71, "type": "pull_request", "parameters": map[string]any{
@@ -713,9 +929,9 @@ func TestAPassReadsClassicProtectionOncePerRepositoryAndBase(t *testing.T) {
 				p := readinessTestPull("MERGEABLE", "base")
 				p["number"], p["headRefOid"], p["headRefName"] = number, head, fmt.Sprintf("branch-%d", number)
 				p["potentialMergeCommit"].(map[string]any)["parents"] = map[string]any{"nodes": []any{map[string]any{"oid": "base"}, map[string]any{"oid": head}}}
-				p["latestOpinionatedReviews"].(map[string]any)["nodes"] = []any{map[string]any{"id": fmt.Sprintf("review-%d", number),
+				p["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{map[string]any{"id": fmt.Sprintf("review-%d", number),
 					"databaseId": number, "state": "APPROVED", "submittedAt": "2026-09-03T12:00:00Z", "author": map[string]any{"login": "alice"},
-					"commit": map[string]any{"oid": fmt.Sprintf("approved-%d", number)}}}
+					"commit": map[string]any{"oid": fmt.Sprintf("approved-%d", number)}}}}
 				pulls = append(pulls, p)
 			}
 			fake.mu.Lock()

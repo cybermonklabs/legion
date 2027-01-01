@@ -6,21 +6,23 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A counts transaction sets a bound of its own as it begins (countsTransaction) and takes the
+// The kept fold's transaction sets a bound of its own as it begins (countsTransaction) and takes the
 // counts lock through the registry, whose wait keeps a bound its transaction set, so the lock waits
 // under that bound: never under the role's default statement_timeout, and never with that default
-// lifted. The fold or the recount ahead holds the lock through its whole transaction.
+// lifted. Another process's fold holds the lock through its whole transaction.
 //
 //nolint:paralleltest // each case gives the role a default statement_timeout in the test's database.
 func TestTheCoverageCountsLockWaitsUnderItsTransactionsOwnBound(t *testing.T) {
@@ -54,7 +56,7 @@ func TestTheCoverageCountsLockWaitsUnderItsTransactionsOwnBound(t *testing.T) {
 			started := time.Now()
 			answered := make(chan error, 1)
 			go func() {
-				answered <- countsTransaction(ctx, clock.Real(), started.Add(tc.bound), counts, true, func(pgx.Tx) error { return nil })
+				answered <- countsTransaction(ctx, clock.Real(), started.Add(tc.bound), counts, func(tx pgx.Tx) error { return lockCounts(ctx, tx) })
 			}()
 			if err, early := storetest.WaitForQueuedBehind(t, holder, pid, answered); early {
 				t.Fatalf("the counts transaction answered %v before it queued behind the held counts lock", err)
@@ -76,8 +78,7 @@ func TestTheCoverageCountsLockWaitsUnderItsTransactionsOwnBound(t *testing.T) {
 				t.Fatalf("the counts transaction still waits behind the held lock after %s, want SQLSTATE 57014 at its own bound of %s", time.Since(started), tc.bound)
 			}
 			waited := time.Since(started)
-			var pgErr *pgconn.PgError
-			if !errors.As(err, &pgErr) || pgErr.Code != "57014" {
+			if !store.ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
 				t.Fatalf("the counts transaction answered %v after %s behind the held lock, want SQLSTATE 57014 at its own bound of %s", err, waited, tc.bound)
 			}
 			if waited < tc.bound-time.Millisecond || waited >= tc.roleDefault {
@@ -105,7 +106,12 @@ func TestTheQueuesLockWaitsPastTheRolesDefault(t *testing.T) {
 		}
 	}
 	kinds, ids, hashes := []string{"comment"}, []string{"LOCK-1"}, []string{"h1"}
-	tables := func(ctx context.Context, tx pgx.Tx) error { _, err := lockItems(ctx, tx, nil); return err }
+	tables := func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := lockItems(ctx, tx, nil); !errors.Is(err, errNoRowFree) {
+			return err
+		}
+		return nil
+	}
 	vectors := func(ctx context.Context, tx pgx.Tx) error { return lockVectorRows(ctx, tx, kinds, ids) }
 	queued := func(ctx context.Context, tx pgx.Tx) error { return lockQueuedRows(ctx, tx, kinds, ids, hashes) }
 	items := func(ctx context.Context, tx pgx.Tx) error { return lockQueueItemRows(ctx, tx, kinds, ids) }
@@ -116,5 +122,19 @@ func TestTheQueuesLockWaitsPastTheRolesDefault(t *testing.T) {
 		{Name: "an item's queue row (lockQueuedRows)", Hold: queued, Wait: queued},
 		{Name: "an item's queue row for a repair (lockQueueItemRows)", Hold: items, Wait: items},
 		{Name: "the upkeep recount's input tables (lockRecountInputs)", Hold: exclusive("handoffs"), Wait: lockRecountInputs},
+	})
+}
+
+//nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
+func TestTheKeptFoldsSwitchFenceWaitsPastTheRolesDefault(t *testing.T) {
+	fence := func(ctx context.Context, tx pgx.Tx) error {
+		_, err := upkeep.HoldKeptTriggers(ctx, tx)
+		return err
+	}
+	storetest.RequireLockWaitsPastTheRolesDefault(t, storetest.Open(t), []storetest.LockWait{
+		{Name: "the kept fold's switch fence", Hold: func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `lock table public.search_upkeep_switched in exclusive mode`)
+			return err
+		}, Wait: fence},
 	})
 }

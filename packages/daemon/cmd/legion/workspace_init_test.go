@@ -129,6 +129,7 @@ exec "$WINIT_REAL_GIT" "$@"
 
 const fakeCodegraph = `#!/bin/sh
 printf '%s\n' "$*" >> "${0%/bin/codegraph}/codegraph.log"
+[ ! -e .codegraph/legion-warm.build ] || cp .codegraph/legion-warm.build "${0%/bin/codegraph}/codegraph.record"
 `
 
 type issueVolume struct {

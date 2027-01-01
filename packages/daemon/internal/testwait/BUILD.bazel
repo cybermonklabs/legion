@@ -8,6 +8,7 @@ go_library(
         "passed_deadline.go",
         "remaining.go",
         "run.go",
+        "skip_children.go",
         "stacks.go",
         "teardown.go",
         "testwait.go",
@@ -21,6 +22,7 @@ go_test(
     name = "testwait_test",
     size = "small",
     srcs = [
+        "at_deadline_test.go",
         "main_test.go",
         "reserve_test.go",
     ],

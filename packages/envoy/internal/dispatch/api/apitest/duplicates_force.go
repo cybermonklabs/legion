@@ -27,7 +27,7 @@ type duplicateVocabularyTest struct {
 	Score     float64
 }
 
-func NewDuplicateVocabulary(t *testing.T, handler http.Handler, project string, target float64) duplicateVocabularyTest {
+func NewDuplicateVocabulary(t testing.TB, handler http.Handler, project string, target float64) duplicateVocabularyTest {
 	t.Helper()
 	CreateDuplicateTestProject(t, handler, project)
 	total := len(DuplicateWords)

@@ -836,6 +836,14 @@ func TestTheLauncherHelloSaysItsGuardActsAgainAfterAGiveUp(t *testing.T) {
 	}
 }
 
+func TestTheLauncherHelloSaysItSendsTheReportsItself(t *testing.T) {
+	t.Parallel()
+	if hello := newRig(t).hello; !hello.SendsReports {
+		t.Errorf("the hello = %#v, want it to say that the launcher sends saved reports to Dispatch itself, "+
+			"or the daemon gives it no start through ACP", hello)
+	}
+}
+
 func TestAStopOfOneRolesGenerationLeavesTheOtherRoleRunning(t *testing.T) {
 	t.Parallel()
 	requireRoleNamespaces(t)
@@ -1335,7 +1343,6 @@ func TestTheGuardsReapLeavesItsChildrenToTheirWaits(t *testing.T) {
 		pass func(guard *pidGuard) error
 	}{
 		{"the orphan reaper's pass", func(guard *pidGuard) error { return guard.reapOrphans() }},
-		{"the drain's pass", func(guard *pidGuard) error { _, err := guard.reap(); return err }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			guard := &pidGuard{}
@@ -1380,7 +1387,7 @@ func TestControllerDrainPIDOneHelper(t *testing.T) {
 		t.Fatal("the drain helper is not PID 1")
 	}
 	guard := &pidGuard{}
-	m := &manager{cfg: Config{StopGrace: time.Second}, guard: guard}
+	m := &manager{cfg: Config{ReapOrphans: true}, guard: guard, scope: 1}
 	reaping := false
 	held := exec.Command("/bin/sh", "-c", "exit 5")
 	if _, err := guard.start(held); err != nil {
@@ -1395,7 +1402,9 @@ func TestControllerDrainPIDOneHelper(t *testing.T) {
 	awaitZombie(t, held.Process.Pid)
 	awaitZombie(t, other.Process.Pid)
 	reaping = true
-	m.cleanExitedGeneration()
+	if err := m.endScope(1); err != nil {
+		t.Fatal(err)
+	}
 	if err := waitOther(); !reapedByAnother(err) {
 		t.Errorf("the unheld child's own wait answered %v, want ECHILD or ESRCH: the drain left it unreaped", err)
 	}

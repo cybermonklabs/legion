@@ -25,6 +25,8 @@ exports_files(
     ["by-hand.sh"],
     visibility = [
         "//packages/daemon:__subpackages__",
+        "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/infra/serversbuild:__pkg__",
         "//packages/envoy/internal/dispatch:__subpackages__",
     ],
 )
@@ -164,8 +166,10 @@ exports_files(
 exports_files(
     ["module-proxy.sh"],
     visibility = [
+        "//bazel:__pkg__",
         "//packages/envoy/internal/dispatch/store/cmd/baseline:__pkg__",
         "//packages/envoy/scripts:__pkg__",
+        "//scripts:__pkg__",
     ],
 )
 
@@ -238,6 +242,8 @@ go_sdk_command(
         "//packages/envoy/internal/mergestate:__pkg__",
         "//packages/envoy/modelreplay/roleepoch:__pkg__",
         "//packages/envoy/scripts:__pkg__",
+        "//scripts:__pkg__",
+        "//scripts/skew-live:__pkg__",
         "//tools/models/internal/runner:__pkg__",
     ],
 )
@@ -250,6 +256,7 @@ exports_files(
 workspace_import_skeleton(
     name = "workspace_import_skeleton",
     srcs = [
+        "//packages/atefake:go_import_tree",
         "//packages/daemon:go_import_tree",
         "//packages/envoy:go_import_tree",
         "//tools:go_import_tree",

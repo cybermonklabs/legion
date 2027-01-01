@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/state/state.go b/packages/envoy/internal/fanout/state/state.go
+--- a/packages/envoy/internal/fanout/state/state.go
++++ b/packages/envoy/internal/fanout/state/state.go
+@@ -116,7 +116,7 @@
+ 	case err != nil:
+ 		return Answer{Outcome: Unknown}, err
+ 	case previous.Began == nil:
+-		place.Began, notKnown = &native.FanoutBegan{LogID: place.LogID}, true
++		place.Began, notKnown = &native.FanoutBegan{LogID: place.LogID, LogSeq: place.LogSeq}, true
+ 	default:
+ 		place.Began = previous.Began
+ 	}

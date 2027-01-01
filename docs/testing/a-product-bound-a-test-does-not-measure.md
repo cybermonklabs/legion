@@ -35,13 +35,15 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
   The arm then reaches each discovery attempt, key-set read and `IssuerSet.Boot` try of those issuers.
   `ciphertest.NewRig`'s doc names each bound it moves to the test's give-up.
 
-- Give `ciphertoken.Options.WaitArm` `testwait.BoundArm(t)` when the verifier asks the test's own stub broker (`ciphertokentest.StubBroker`), as `StubBrokerTokens` in `internal/dispatch/api/apitest` does.
+- Give `ciphertoken.Options.WaitArm` an arm that ends each introspection at the later of its own bound and the test's give-up when a verifier built in a test asks that test's stub broker (`ciphertokentest.StubBroker`), as `StubBrokerTokens` in `internal/dispatch/api/apitest` does with `stubBrokerArm`.
+  Do not give it `testwait.BoundArm(t)`: that arm ends each introspection at the give-up alone, so each request with a broker token that needs a fresh introspection after the give-up gets 503 `BROKER_UNAVAILABLE` at once from a stub broker that answers.
+  When an introspection runs out on `stubBrokerArm`, the verifier's error carries `the test binary is out of time for broker introspection`.
   An armed verifier's default client has no `Client.Timeout`; the arm holds through the read of the answer's body and is released when the introspection returns.
   `TestAnUnarmedIntrospectionEndsAtFiveSecondsBeforeALateBrokerAnswers` keeps the bound itself, with no arm.
 
 - Build the DPoP proof store with `dpopreplay.NewArmedDPoPProofs(pool, testwait.BoundArm(t))` when a test spends proofs on its own database and does not measure `proofSpendTimeout`, as `newAgentBearerRigWithCheck` in `internal/dispatch/routes` does.
   The arm replaces the 2 s bound with the test's give-up, so a slow machine is not answered as a store that does not answer.
-  `StubBrokerTokens` in `internal/dispatch/api/apitest`, the delegation and person-identity rigs in `apitest/testserver`, and the judge fixture in `api/tests/rest` build theirs with `dpopreplay.NewPatientDPoPProofsForTest`, which only a build with the `testhooks` tag has, and which gives each spend 20 s in place of the 2 s bound.
+  `StubBrokerTokens` in `internal/dispatch/api/apitest`, the delegation and person-identity rigs in `apitest/testserver`, and the judge fixture in `api/tests/writes` build theirs with `dpopreplay.NewPatientDPoPProofsForTest`, which only a build with the `testhooks` tag has, and which gives each spend 20 s in place of the 2 s bound.
   `TestTheSpendGivesUpAtItsTimeout` and the held-lock case of `TestAProofStoreThatHangsRefusesWithinItsBound` keep the bound itself, with `dpopreplay.NewDPoPProofs`.
 
 - Dispatch's own verifier (`brokerTokenVerifier` in `packages/envoy/cmd/dispatch`) arms both of those waits, the introspection and the proof's spend, from `DISPATCH_TEST_BROKER_TOKEN_GIVE_UP` (`brokerTokenGiveUpArm`).
@@ -71,7 +73,7 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
   `appContextFor` gives the membership of the identity it builds `clocktest.TimeoutsAtGiveUp(t, clock.Real())`.
   Unset, every read and refresh in the process keeps its own bound.
 
-- A test that cuts a request knows that Dispatch has had the cut while the route's handler runs from the line that `dispatchd-test`, the build with `-tags testhooks`, writes when a request's context ends before its handler returns (`reportsContextEnd` in `packages/envoy/internal/dispatch/api`).
+- A test that cuts a request knows that Dispatch has had the cut while the route's handler runs from the line that `dispatchd-test`, the build with `-tags testhooks`, writes when a request's context ends before its handler returns (`ReportsContextEnd` in `packages/envoy/internal/dispatch/api`).
   No other build writes it.
   The line names the request's method, path and remote address, and no listener send.
   No request sends a delivery itself: its write commits a delivery intent, and the outbox's relay sends it after the commit on a context of its own, in whichever process holds the publisher hold (`relay_intent.go`), so a cut request cannot end that send.
@@ -89,6 +91,10 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
 
 - The in-process legacy CI-polling fixture also sets `boot.CIReconcilePassDeadline` to `clock.DeadlineAt(testwait.GiveUpAt(t))`: its record writes inherit the pass context, so a writer clock cannot extend the pass's deadline.
   The loop keeps its polling interval and mode-read retry spacing; production keeps its interval-bound pass.
+
+- A server test that counts the CI repair's reads of GitHub gives its server a `DISPATCH_TEST_CI_REPAIR_PASS_LIMIT` that no pass reaches, such as a minute.
+  A repair pass otherwise ends one delivery reconcile interval after it starts.
+  With a test's short interval on a busy machine, that end can fall between GitHub's answer and its storing, and the next pass then reads the same object again.
 
 - A test that publishes the events a process consumes, as the listener publishes them, does not measure the bus's publish bound either.
   `bus.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))` and `bus.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))` hold each publish's bound (`PublishBound`, 5 s on the wall clock) to the give-up: `Publish` and a core publish arm it on the client's clock, and a stored publish on the acknowledgement clock.
@@ -141,7 +147,7 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
   It clears `BROKER_TEST_SECOND` in its broker environments and authenticates an unrelated inactive-token request before starting the six-second future-hold window.
   The released-producer test also clears `BROKER_TEST_SECOND` and polls an authenticated inactive-token read at a one-second pace after each released-broker start until the broker completes its issuer read (retrying `503 ISSUER_UNAVAILABLE`), without arming that released binary.
   Its released-broker starts use `NoWaitForListening` and wait on `broker listening` and `token exchange`.
-  For every release, the released-producer test opts into `projectaccesstest.NewReleasedServer`, which accepts both `/api/v1/projects/{key}/membership` and the old `/api/v1/access/projects/{key}` on the same authenticated handler and mutable fixture state.
-  The candidate-broker verifier test uses `NewServer`, which refuses the old route.
+  For every release, the released-producer test opts into `projectaccesstest.NewReleasedServer`, so `/api/v2/projects/{key}/membership`, `/api/v1/projects/{key}/membership` and the old `/api/v1/access/projects/{key}` read the same mutable state through one authenticated handler.
+  The candidate-broker verifier test uses `NewServer`, which refuses the old routes.
   The released verifier still runs inside that window with its whole-second guard.
   Its `BROKER_TEST_RELEASED_CLIENT` input must name the actual selected release's verifier bundle; a build recipe or matching stamp alone proves no executable provenance.

@@ -18,7 +18,9 @@
 // and the access trees fill issue_resolved and priority_members through the functions their
 // triggers call, in batches, and session_titles in one statement, and the three hold the rows the
 // triggers would write. The fixture freezes the SQL and JSON shapes shared with the base server,
-// without importing its domain packages, so the same corpus builds against both versions.
+// without importing its domain packages, so the same corpus builds against both versions: on a
+// schema without issue_resolved_recompute the seed leaves every trigger on, and it turns off no
+// trigger that the schema lacks.
 //
 // What each row holds is decided in Go first (layout.go) from the profile and each issue's key
 // alone, nothing drawn at random, so every run writes the same corpus: the same keys, statuses,
@@ -26,9 +28,13 @@
 // these that no issue list reads are left out: no issue has a document, an ask or a comment, or
 // the graph node its create writes (graphstore), no project has its project.created event, no
 // architecture import appends its events, and no priority's write appends its ownerless
-// `priority.updated` (the store's own write appends none either). Seed vacuums nothing: a caller
-// that reads plans over the corpus runs `vacuum (analyze)` once it is written, as listseed's
-// callers do.
+// `priority.updated` (the store's own write appends none either). No project has a controller, so
+// the triggers that write a controller's feeds (events_controller_feed) would write nothing, and a
+// profile that fills its tables in batches turns them off too, which saves their query for each
+// create, close and change of priority. The seed analyzes embeddings once the first issues are
+// written, because a trigger searches that table for each new issue and has planned the search
+// without statistics until then. Seed vacuums nothing: a caller that reads plans over the corpus
+// runs `vacuum (analyze)` once it is written, as listseed's callers do.
 package issuelistseed
 
 import (
@@ -60,7 +66,7 @@ func begin(ctx context.Context, db DB) (pgx.Tx, error) {
 }
 
 // Profile is a corpus Seed writes: Production, ProductionAt(n), Tenfold, Tenth, AccessTree,
-// SmallAccessTree, Scale(n) or Sized(n).
+// SmallAccessTree, TinyAccessTree, Scale(n) or Sized(n).
 type Profile struct {
 	name   string
 	issues int
@@ -124,6 +130,9 @@ var (
 	// deep and more than one page of 250 for the outsider: for a test that reads the whole list many
 	// times.
 	SmallAccessTree = Profile{name: "small-access-tree"}
+	// TinyAccessTree is AccessTree with 90 issues under its root in place of 900 and 4 levels deep,
+	// more than one page of 100 for the outsider: for a test that reads every statement of a list.
+	TinyAccessTree = Profile{name: "tiny-access-tree"}
 )
 
 // Scale is one project, PS, of n issues in Production's per-issue shape, its trees and priority
@@ -273,6 +282,8 @@ func layoutOf(profile Profile) (*layout, error) {
 		return accessTreeLayout(profile, accessTreeIssues), nil
 	case profile == SmallAccessTree:
 		return accessTreeLayout(profile, smallAccessTreeIssues), nil
+	case profile == TinyAccessTree:
+		return accessTreeLayout(profile, tinyAccessTreeIssues), nil
 	case profile.name == "scale" && profile.issues > maxRankedNumber:
 		return nil, fmt.Errorf("issuelistseed: %s holds more than %d issues, the most whose ranks keep their numbers' order", profile, maxRankedNumber)
 	case profile.name == "scale" && profile.issues > 0:
@@ -337,6 +348,8 @@ var derivedTriggers = []struct{ table, name string }{
 	{"issue_components", "issue_components_issue_resolved"},
 	{"priority_tuples", "priority_tuples_priority_members"},
 	{"events", "events_session_title"},
+	{"events", "events_controller_feed_lock"},
+	{"events", "events_controller_feed"},
 }
 
 const sessionTitlesStatement = `
@@ -353,11 +366,21 @@ func (l *layout) stopDerivedTriggers(ctx context.Context, tx pgx.Tx) error {
 	if !l.derivedInBatches {
 		return nil
 	}
+	if err := tx.QueryRow(ctx, `select to_regprocedure('public.issue_resolved_recompute(text[],boolean)') is not null`).Scan(&l.derivedInBatches); err != nil || !l.derivedInBatches {
+		return err
+	}
 	return setDerivedTriggers(ctx, tx, "disable")
 }
 
 func setDerivedTriggers(ctx context.Context, tx pgx.Tx, state string) error {
 	for _, trigger := range derivedTriggers {
+		var kept bool
+		if err := tx.QueryRow(ctx, `select exists (select 1 from pg_trigger where tgrelid = to_regclass($1) and tgname = $2)`, trigger.table, trigger.name).Scan(&kept); err != nil {
+			return fmt.Errorf("whether the schema has %s: %w", trigger.name, err)
+		}
+		if !kept {
+			continue
+		}
 		if _, err := tx.Exec(ctx, "alter table "+trigger.table+" "+state+" trigger "+trigger.name); err != nil {
 			return fmt.Errorf("%s %s: %w", state, trigger.name, err)
 		}
@@ -458,12 +481,14 @@ func (l *layout) writeAccess(ctx context.Context, tx pgx.Tx) error {
 	}
 	_, err := tx.Exec(ctx, `
 		with appended as (
-			insert into events (project_key, seq, type, actor, payload, notify, published_at, created_at)
+			insert into events (project_key, seq, type, actor, payload, notify, created_at)
 			select $1, change.seq, 'project.access_changed', $3::jsonb,
-			       jsonb_build_object('project', $1::text, 'change', change.name), false, change.at, change.at
+			       jsonb_build_object('project', $1::text, 'change', change.name), false, change.at
 			from (values (1, $4::text, $6::timestamptz), (2, $5::text, $6::timestamptz + interval '1 minute')) change (seq, name, at)
 			order by change.seq
-			returning id, seq
+			returning id, created_at, seq
+		), appended_delivery as (
+			insert into event_delivery_state (id, published_at) select id, created_at from appended
 		), project as (
 			update projects set last_seq = 2 where key = $1
 		)
@@ -581,8 +606,10 @@ func (l *layout) writeIssues(ctx context.Context, tx pgx.Tx) error {
 	if err := copyIssues(ctx, tx, before); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `discard plans`); err != nil {
-		return fmt.Errorf("plan the issue triggers again: %w", err)
+	for _, statement := range []string{"analyze embeddings", "discard plans"} {
+		if _, err := tx.Exec(ctx, statement); err != nil {
+			return fmt.Errorf("plan the issue triggers again: %s: %w", statement, err)
+		}
 	}
 	return copyIssues(ctx, tx, after)
 }
@@ -741,42 +768,46 @@ func (l *layout) writeEvents(ctx context.Context, tx pgx.Tx) error {
 }
 
 const eventsStatement = `
-	insert into events (issue_key, seq, type, actor, payload, notify, published_at, created_at)
-	select p.issue_key, p.seq, p.type,
-	       case p.type when 'issue.claimed' then i.claimed_by when 'child.added' then c.created_by else i.created_by end,
-	       case p.type
-	           when 'child.added' then jsonb_build_object('child_key', p.child_key)
-	           when 'issue.claimed' then jsonb_build_object(
-	               'key', i.key, 'status', i.status, 'repo', i.repo, 'resolved_repo', coalesce(i.repo, pr.default_repo),
-	               'claim', jsonb_build_object('actor', i.claimed_by, 'at', i.claimed_at), 'reason', 'claimed')
-	           else jsonb_build_object(
-	               'key', i.key, 'project', i.project_key, 'number', i.number, 'title', i.title, 'status', p.status,
-	               'priority', i.priority, 'rank', i.rank, 'labels', to_jsonb(i.labels), 'parent', i.parent_key,
-	               'blocked_by', coalesce(links.keys, '[]'::jsonb), 'route', i.route, 'repo', i.repo,
-	               'assignee', i.assignee, 'claim', null, 'external_links', '[]'::jsonb,
-	               'components', case when ic.issue_key is null
-	                   then '{"mode":"inherit","ids":[],"unknown":[],"reason":null,"inherited_from":null}'::jsonb
-	                   else jsonb_build_object('mode', ic.mode, 'ids', coalesce(members.ids, '[]'::jsonb),
-	                       'unknown', '[]'::jsonb, 'reason', ic.reason, 'inherited_from', null) end,
-	               'due_date', null, 'created_by', i.created_by, 'created_at', i.created_at, 'updated_at', p.at,
-	               'closed_at', p.closed_at, 'primary_artifact_id', '', 'last_seq', p.seq)
-	               || case when p.changed is null then '{}'::jsonb else jsonb_build_object('changed', to_jsonb(p.changed)) end
-	       end,
-	       false, p.at, p.at
-	from issuelistseed_events p
-	join issues i on i.key = p.issue_key
-	join projects pr on pr.key = i.project_key
-	left join issues c on c.key = p.child_key
-	left join issue_components ic on ic.issue_key = i.key
-	left join lateral (
-		select jsonb_agg(l.target_key order by l.target_key) as keys
-		from issue_links l where l.issue_key = i.key and l.kind = 'blocked_by'
-	) links on true
-	left join lateral (
-		select jsonb_agg(m.component_id order by m.component_id) as ids
-		from issue_component_members m where m.issue_key = i.key
-	) members on true
-	order by p.n`
+	with written as (
+		insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+		select p.issue_key, p.seq, p.type,
+		       case p.type when 'issue.claimed' then i.claimed_by when 'child.added' then c.created_by else i.created_by end,
+		       case p.type
+		           when 'child.added' then jsonb_build_object('child_key', p.child_key)
+		           when 'issue.claimed' then jsonb_build_object(
+		               'key', i.key, 'status', i.status, 'repo', i.repo, 'resolved_repo', coalesce(i.repo, pr.default_repo),
+		               'claim', jsonb_build_object('actor', i.claimed_by, 'at', i.claimed_at), 'reason', 'claimed')
+		           else jsonb_build_object(
+		               'key', i.key, 'project', i.project_key, 'number', i.number, 'title', i.title, 'status', p.status,
+		               'priority', i.priority, 'rank', i.rank, 'labels', to_jsonb(i.labels), 'parent', i.parent_key,
+		               'blocked_by', coalesce(links.keys, '[]'::jsonb), 'route', i.route, 'repo', i.repo,
+		               'assignee', i.assignee, 'claim', null, 'external_links', '[]'::jsonb,
+		               'components', case when ic.issue_key is null
+		                   then '{"mode":"inherit","ids":[],"unknown":[],"reason":null,"inherited_from":null}'::jsonb
+		                   else jsonb_build_object('mode', ic.mode, 'ids', coalesce(members.ids, '[]'::jsonb),
+		                       'unknown', '[]'::jsonb, 'reason', ic.reason, 'inherited_from', null) end,
+		               'due_date', null, 'created_by', i.created_by, 'created_at', i.created_at, 'updated_at', p.at,
+		               'closed_at', p.closed_at, 'primary_artifact_id', '', 'last_seq', p.seq)
+		               || case when p.changed is null then '{}'::jsonb else jsonb_build_object('changed', to_jsonb(p.changed)) end
+		       end,
+		       false, p.at
+		from issuelistseed_events p
+		join issues i on i.key = p.issue_key
+		join projects pr on pr.key = i.project_key
+		left join issues c on c.key = p.child_key
+		left join issue_components ic on ic.issue_key = i.key
+		left join lateral (
+			select jsonb_agg(l.target_key order by l.target_key) as keys
+			from issue_links l where l.issue_key = i.key and l.kind = 'blocked_by'
+		) links on true
+		left join lateral (
+			select jsonb_agg(m.component_id order by m.component_id) as ids
+			from issue_component_members m where m.issue_key = i.key
+		) members on true
+		order by p.n
+		returning id, created_at
+	)
+	insert into event_delivery_state (id, published_at) select id, created_at from written`
 
 func (l *layout) writePins(ctx context.Context, tx pgx.Tx) error {
 	rows := make([][]any, len(l.pins))

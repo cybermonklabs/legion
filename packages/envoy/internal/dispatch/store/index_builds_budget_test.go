@@ -73,8 +73,8 @@ func TestTheStepsSmallBuildsShareOneBudget(t *testing.T) {
 	if err := store.migrate(ctx, set); err != nil {
 		t.Fatalf("migrate three small builds under one budget of 3s = %v, want nil", err)
 	}
-	if took := time.Since(started); took < 3*time.Second {
-		t.Errorf("migrate of three stalled small builds returned after %v, want at least the budget, 3s", took)
+	if took, least := time.Since(started), store.budget-indexBuildBudgetFloor; took < least {
+		t.Errorf("migrate of three stalled small builds returned after %v, want at least %v, the budget less the remainder at which the step sends no build", took, least)
 	}
 	if got := recordedVersions(t, store); !slices.Equal(got, []int{1, 2, 3, 4}) {
 		t.Errorf("schema_migrations records %v, want [1 2 3 4]", got)
@@ -93,6 +93,38 @@ func TestTheStepsSmallBuildsShareOneBudget(t *testing.T) {
 	}
 	if _, valid, found := indexValidity(t, store, "t4_k"); !found || !valid {
 		t.Errorf("t4_k found %t, valid %t; want a valid index, built within the second run's own budget", found, valid)
+	}
+}
+
+func TestASmallBuildEndsWithItsCaller(t *testing.T) {
+	t.Parallel()
+	store, _ := openStepTestStore(t)
+	letSitIdle(t, store)
+	store.budget = time.Hour
+	set := fstest.MapFS{"migrations/0001_tables.up.sql": {Data: []byte("create table t1 (k integer)")}}
+	if err := store.migrate(t.Context(), set); err != nil {
+		t.Fatalf("migrate through 0001: %v", err)
+	}
+	set["migrations/0002_t1_k.up.sql"] = &fstest.MapFile{Data: markedBuildText("t1_k", "t1 (k)")}
+	end, _ := holdSnapshot(t, store)
+	caller, leave := context.WithCancel(t.Context())
+	defer leave()
+	migrated := make(chan error, 1)
+	go func() { migrated <- store.migrate(caller, set) }()
+	testwait.UntilBeforeAnswer(t, "the build to wait for the snapshot", "the migration", migrated, func() (int, bool) {
+		var waiting int
+		if err := store.Pool.QueryRow(t.Context(), `select count(*) from pg_stat_progress_create_index
+			where datname = current_database() and phase like 'waiting for%'`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return waiting, waiting == 1
+	})
+	leave()
+	if err := testwait.Receive(t, "the migration to end with its caller", migrated); err == nil {
+		t.Error("a migration whose caller left during its build answered no error")
+	}
+	if err := end(); err != nil {
+		t.Fatalf("the build outlived its caller: the snapshot that it waited for ended first: %v", err)
 	}
 }
 

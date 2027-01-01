@@ -730,6 +730,71 @@ test.each([
   }
 });
 
+const askOfYou: NonNullable<IssueDetails["open_asks"]>[number] = {
+  anchor: null,
+  answer: null,
+  artifact_id: null,
+  asked_of: null,
+  asked_of_at: null,
+  asked_of_by: null,
+  author: { id: "session-1", kind: "session" },
+  block_id: null,
+  created_at: "2026-09-10T00:00:00Z",
+  edited_at: null,
+  id: "ask-open",
+  issue_key: issue.key,
+  kind: "question",
+  last_reply: null,
+  multiple: false,
+  opened_event_id: 1,
+  options: [],
+  question: "Should this ship?",
+  state: "open",
+  urgency: "med",
+  waiting_on: "human",
+};
+
+test("the whose-turn pill that goes keeps its room as an invisible pill that is not read, until another issue is drawn; an issue drawn without it keeps none", async () => {
+  const asked = { ...issue, open_asks: [askOfYou] };
+  const view = renderHeldPatch(asked);
+  const kept = () => view.q.getByTestId("issue-attention").querySelector("[data-kept]");
+  try {
+    const shown = view.q.getByTestId("issue-whose-turn");
+    const shape = [
+      "inline-flex",
+      "rounded-full",
+      "border",
+      "px-3",
+      "py-1",
+      "text-xs",
+      "font-semibold",
+    ];
+    expect(shown.textContent).toBe("Waiting on you (1)");
+    expect([...shown.classList]).toEqual(expect.arrayContaining(shape));
+    expect(kept()).toBeNull();
+    view.rerender(<Header shown={{ ...asked, open_asks: [] }} state={unpinnedState} />);
+    expect(view.q.queryByTestId("issue-whose-turn")).toBeNull();
+    expect(view.q.getByTestId("issue-header").textContent).not.toContain("Waiting on");
+    expect(kept()).toHaveAttribute("aria-hidden", "true");
+    expect(kept()).toHaveAttribute("data-kept", "Waiting on you (1)");
+    expect([...(kept()?.classList ?? [])]).toEqual(expect.arrayContaining([...shape, "invisible"]));
+    expect(kept()?.querySelectorAll("*")).toHaveLength(0);
+
+    view.rerender(
+      <Header shown={{ ...asked, key: "CORE-2", open_asks: [] }} state={unpinnedState} />
+    );
+    expect(kept()).toBeNull();
+  } finally {
+    await view.finish();
+  }
+  const fresh = renderHeldPatch(issue);
+  try {
+    expect(fresh.q.getByTestId("issue-attention").querySelector("[data-kept]")).toBeNull();
+  } finally {
+    await fresh.finish();
+  }
+});
+
 test.each([
   ["Close issue", issue, { closed_at: issue.updated_at, status: "done" }],
   [
@@ -837,7 +902,7 @@ test("Unsubscribe hands the focus on once its write lands", async () => {
     const opener = view.q.getByRole("button", { name: "Unsubscribe" });
     act(() => opener.focus());
     await view.user.keyboard("{Enter}");
-    const dialog = within(await view.q.findByRole("dialog", { name: "Unsubscribe" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Unsubscribe" }));
     act(() => dialog.getByRole("button", { name: "Confirm" }).focus());
     await view.user.keyboard("{Enter}");
     await waitFor(() => expect(unsubscribe).toHaveBeenCalledTimes(1));
@@ -902,7 +967,7 @@ test("Unsubscribe hands the focus on when an earlier read of the subscribers was
     act(() => opener.focus());
     await view.user.keyboard("{Enter}");
     act(() =>
-      within(view.q.getByRole("dialog", { name: "Unsubscribe" }))
+      within(screen.getByRole("dialog", { name: "Unsubscribe" }))
         .getByRole("button", { name: "Confirm" })
         .focus()
     );
@@ -951,7 +1016,7 @@ test("an Unsubscribe the reader stopped is read again, and the read that draws t
     act(() => opener.focus());
     await user.keyboard("{Enter}");
     act(() =>
-      within(view.q.getByRole("dialog", { name: "Unsubscribe" }))
+      within(screen.getByRole("dialog", { name: "Unsubscribe" }))
         .getByRole("button", { name: "Confirm" })
         .focus()
     );
@@ -1001,7 +1066,7 @@ test("the unsubscribe's Retry, walked back onto Unsubscribe, hands the focus on 
     const opener = await openSubscribers(view.user);
     act(() => opener.focus());
     await view.user.keyboard("{Enter}");
-    const dialog = within(await view.q.findByRole("dialog", { name: "Unsubscribe" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Unsubscribe" }));
     act(() => dialog.getByRole("button", { name: "Confirm" }).focus());
     await view.user.keyboard("{Enter}");
     const retry = await view.q.findByRole("button", { name: "Retry" });
@@ -1078,7 +1143,7 @@ test("a choice of the parent-status question hands the focus on once its write l
     const opener = view.q.getByRole("button", { name: "Close issue" });
     act(() => opener.focus());
     await view.user.keyboard("{Enter}");
-    const dialog = within(await view.q.findByRole("dialog", { name: "Move CORE-1 to Done?" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Move CORE-1 to Done?" }));
     const choice = dialog.getByRole("button", { name: "Move them with it" });
     await waitFor(() => expect(choice).not.toHaveAttribute("aria-disabled"));
     act(() => choice.focus());
@@ -1089,7 +1154,7 @@ test("a choice of the parent-status question hands the focus on once its write l
     await act(async () => saved.resolve(answer));
     notifications.tell();
     await afterFrameAndTasks();
-    expect(view.q.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(opener).not.toBeInTheDocument();
     expect(document.activeElement).toBe(view.q.getByRole("button", { name: "Details" }));
   } finally {
@@ -1148,7 +1213,7 @@ test("a choice of the parent-status question that lands with no answer hands the
     const opener = view.q.getByRole("button", { name: "Close issue" });
     act(() => opener.focus());
     await view.user.keyboard("{Enter}");
-    const dialog = within(await view.q.findByRole("dialog", { name: "Move CORE-1 to Done?" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Move CORE-1 to Done?" }));
     const choice = dialog.getByRole("button", { name: "Move them with it" });
     await waitFor(() => expect(choice).not.toHaveAttribute("aria-disabled"));
     act(() => choice.focus());
@@ -1163,7 +1228,7 @@ test("a choice of the parent-status question that lands with no answer hands the
     await afterFrameAndTasks();
     await act(async () => reread.resolve());
     await afterFrameAndTasks();
-    expect(view.q.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(opener).not.toBeInTheDocument();
     expect(
       document.activeElement === view.q.getByRole("button", { name: "Details" }),
@@ -1994,10 +2059,14 @@ test("Details holds Due date directly after Repository, and a closed issue's is 
       });
       if (isClosed) {
         expect(box, "a closed issue's due date box takes a day").toBeDisabled();
-        expect(clear, "a closed issue's due date can be cleared").toBeDisabled();
+        expect(clear, "a closed issue's due date can be cleared").toHaveAttribute(
+          "aria-disabled",
+          "true"
+        );
       } else {
         expect(box).toBeEnabled();
         expect(clear).toBeEnabled();
+        expect(clear).not.toHaveAttribute("aria-disabled");
       }
     } finally {
       view.unmount();

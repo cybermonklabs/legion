@@ -174,6 +174,12 @@ func TestEachWriteThatCanMakeAWindowARepeatQueuesItsOwner(t *testing.T) {
 func textRepeatFixture(t *testing.T) *Store {
 	t.Helper()
 	db := openLabelTestStore(t)
+	seedTextRepeats(t, db)
+	return db
+}
+
+func seedTextRepeats(t *testing.T, db *Store) {
+	t.Helper()
 	ctx := testwait.Context(t)
 	for index, document := range []string{textRepeatDocument, textRepeatOtherDocument} {
 		execFixture(t, ctx, db, "seed a document", `insert into artifacts (id, project_key, slug, name, kind, created_by)
@@ -196,7 +202,6 @@ func textRepeatFixture(t *testing.T) *Store {
 	if err := db.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_p_labl where kind in ('document_block', 'comment_block')`).Scan(&copies); err != nil || copies != 8 {
 		t.Fatalf("LABL's partition holds %d document and comment copies (%v), want the fixture's 8", copies, err)
 	}
-	return db
 }
 
 func repeats(t *testing.T, ctx context.Context, db *Store) []string {
@@ -431,7 +436,7 @@ func TestTheFirstMarkingRunsARangeAgainAfterADeadlock(t *testing.T) {
 	execFixture(t, ctx, db, "end the first mark with a deadlock", `create sequence repeat_marks;
 		create function deadlock_first_mark() returns trigger language plpgsql as $$
 		begin
-		  if nextval('repeat_marks') = 1 then raise exception 'deadlock detected' using errcode = '40P01'; end if;
+		  if nextval('repeat_marks') = 1 then raise exception 'deadlock detected' using errcode = 'deadlock_detected'; end if;
 		  return new;
 		end $$;
 		create trigger deadlock_first_mark before update of text_repeat on meaning_vectors for each row execute function deadlock_first_mark()`)

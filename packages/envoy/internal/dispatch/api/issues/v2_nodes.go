@@ -7,12 +7,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 const nodeIDText = "{id} is the node's store address under the issue (`<ref_key>#<block id>` for a block of a document, " +
 	"`lens/<uuid>`) or its whole dispatch:// address, percent-encoded as one path segment. "
 
-var nodeIDRoute = core.IdRoute{Reason: "a node's store address under the issue, which FindNodeUnderIssue decodes and no prefix shortens"}
+var nodeIDRoute = routing.IDRoute{Reason: "a node's store address under the issue, which FindNodeUnderIssue decodes and no prefix shortens"}
 
 var (
 	nodeMissingRefusal          = apicode.Refusal{Condition: apicode.ReferenceNodeMissing, Code: apicode.NotFound}
@@ -44,7 +45,7 @@ func (s *Server) listIssueConstraintsV2(w http.ResponseWriter, r *http.Request) 
 	}
 	page := core.PageOf(constraints, core.V2Query[issueConstraintsV2Query](r).PageQuery)
 	s.shapeConstraints(r, page.Items)
-	core.WriteJSON(w, http.StatusOK, page)
+	routing.WriteJSON(w, http.StatusOK, page)
 }
 
 type issueNodesV2Query struct {
@@ -76,7 +77,7 @@ func (s *Server) listIssueNodesV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.NewPage(nodes, page.Total, core.PageQuery{Limit: page.Limit, Offset: page.Offset}))
+	routing.WriteJSON(w, http.StatusOK, core.NewPage(nodes, page.Total, core.PageQuery{Limit: page.Limit, Offset: page.Offset}))
 }
 
 func (s *Server) writeConstraintV2(w http.ResponseWriter, r *http.Request) {

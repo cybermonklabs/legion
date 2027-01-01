@@ -42,7 +42,6 @@ export type {
   AskRead,
   AskResolution,
   AskResolutionWithTrees,
-  AskRewriteAnswer,
   AskThread,
   AskTurn,
   AskUrgency,
@@ -91,39 +90,13 @@ export type {
   DecisionLink,
   DecisionResponse,
   DeliveryCapability,
-  DeliveryDailyPoint,
-  DeliveryDeployFlagCounts,
-  DeliveryDeployJobTiming,
-  DeliveryFailingJob,
-  DeliveryFlagCounts,
-  DeliveryJobTiming,
-  DeliveryKpiStatus,
-  DeliveryLeadTimeCell,
-  DeliveryLeadTimeDay,
-  DeliveryLeadTimeTiming,
   DeliveryLiveBody,
-  DeliveryLiveCounts,
   DeliveryLiveDelta,
-  DeliveryLiveFreshness,
-  DeliveryLiveList,
-  DeliveryLiveMap,
   DeliveryLiveResume,
   DeliveryLiveRevChanges,
   DeliveryLiveRevs,
   DeliveryLiveSnapshot,
   DeliveryLiveView,
-  DeliveryPR,
-  DeliveryRun,
-  DeliveryRunJob,
-  DeliveryRunProduction,
-  DeliverySessionGroup,
-  DeliverySpread,
-  DeliveryTargets,
-  DeliveryTimelineWithMeasures,
-  DeliveryTiming,
-  DeliveryTimingCell,
-  DeliveryTimingDay,
-  DeliveryUnownedIssue,
   DispatchEvent,
   DispatchScope,
   DispatchTokenScope,
@@ -191,8 +164,6 @@ export type {
   ItemBlock,
   ItemBlocks,
   KnownSession,
-  LauncherCredentialResp,
-  LauncherCredentialsResponse,
   LegionIssueResponse,
   LegionIssueState,
   LegionIssueWaitingOn,
@@ -230,8 +201,6 @@ export type {
   NewIssueSettings,
   OpenAskOwner,
   ParentStatusConflictIssue,
-  PersonSignInResp,
-  PersonSignInsResponse,
   ProgressCount,
   Project,
   RecordResponse,
@@ -285,16 +254,19 @@ export type {
   ArchitectureTreeRetired,
   ArchitectureTreeSource,
   ArtifactV2,
+  AskRewriteAnswer,
   CreatedAgentToken,
   CreatePriorityInput,
-  DeliverySettings,
-  DeliverySettingsInput,
-  DispatchUser,
+  DefineInput,
+  Definition,
+  DefinitionAgent,
+  LauncherCredentialResp,
   Member,
   PageOfArtifactV2,
   PageOfPersonNode,
   PatchPriorityInput,
   PersonNode,
+  PersonSignInResp,
   PrioritiesV2,
   Priority,
   PriorityAct,
@@ -309,16 +281,9 @@ export type {
   Suggestions,
   WriteSuggestion,
 } from "@legion/contracts/dispatch-api-v2";
-
-import type { IssueCollaboratorAgent, IssueCollaboratorLegion } from "@legion/contracts";
-
-export interface ProjectDefaultAssignee {
-  readonly assignee: string;
-  readonly project: string;
-}
-
-export type IssueCollaboratorLegionAgent = IssueCollaboratorAgent & {
-  readonly legion: IssueCollaboratorLegion;
-};
-
-export type { DefineInput, Definition, DefinitionAgent } from "@legion/contracts/dispatch-api-v2";
+export type {
+  DispatchUser,
+  IssueCollaboratorLegionAgent,
+  ProjectDefaultAssignee,
+  ShownArtifact,
+} from "./read-shapes";

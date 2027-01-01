@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
@@ -153,6 +154,32 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				fmt.Sprintf("DISPATCH_TEST_CI_RECONCILE_INTERVAL=%q (expected a positive Go duration)", invalid))
 		}
 	},
+	"DISPATCH_TEST_CI_OVERDUE_AFTER": func(t *testing.T) {
+		const name = "DISPATCH_TEST_CI_OVERDUE_AFTER"
+		if boot := resolveWith(t, nil); boot.CIOverdueAfter != 0 {
+			t.Errorf("%s unset: CIOverdueAfter = %v, want 0 (production's waits)", name, boot.CIOverdueAfter)
+		}
+		if boot := resolveWith(t, map[string]string{name: "2s"}); boot.CIOverdueAfter != 2*time.Second {
+			t.Errorf("%s=2s: CIOverdueAfter = %v, want 2s", name, boot.CIOverdueAfter)
+		}
+		for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+			refusedWith(t, map[string]string{name: invalid},
+				fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
+		}
+	},
+	"DISPATCH_TEST_CI_REPAIR_PASS_LIMIT": func(t *testing.T) {
+		const name = "DISPATCH_TEST_CI_REPAIR_PASS_LIMIT"
+		if boot := resolveWith(t, nil); boot.CIRepairPassLimit != 0 {
+			t.Errorf("%s unset: CIRepairPassLimit = %v, want 0 (a pass ends with its interval)", name, boot.CIRepairPassLimit)
+		}
+		if boot := resolveWith(t, map[string]string{name: "1m"}); boot.CIRepairPassLimit != time.Minute {
+			t.Errorf("%s=1m: CIRepairPassLimit = %v, want 1m", name, boot.CIRepairPassLimit)
+		}
+		for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+			refusedWith(t, map[string]string{name: invalid},
+				fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
+		}
+	},
 	"DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{}); !boot.CIReconcilePassDeadline.IsZero() {
 			t.Errorf("DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE unset: CIReconcilePassDeadline = %q, want the zero value (the pass bound at its interval)", boot.CIReconcilePassDeadline)
@@ -275,13 +302,23 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		const name = "DISPATCH_TEST_ROOM_OUTAGE_RENEWAL"
 		for raw, want := range map[string]bool{"": false, "on": false, "off": true} {
 			boot := resolveWith(t, map[string]string{name: raw})
-			if boot.RoomOutageRenewalOff != want {
-				t.Errorf("%s=%q: RoomOutageRenewalOff = %t, want %t", name, raw, boot.RoomOutageRenewalOff, want)
+			if got := documentDeps(boot, "https://dispatch.example", docs.Deps{}).RoomFaults.OutageRenewalOff; got != want {
+				t.Errorf("%s=%q: the document service's RoomFaults.OutageRenewalOff = %t, want %t", name, raw, got, want)
 			}
 		}
 		for _, invalid := range []string{"1", "false", "Off"} {
-			refusedWith(t, map[string]string{name: invalid},
-				fmt.Sprintf("%s=%q (expected on or off)", name, invalid))
+			refusedWith(t, map[string]string{name: invalid}, fmt.Sprintf("%s=%q (expected on or off)", name, invalid))
+		}
+	},
+	"DISPATCH_TEST_ROOM_OUTAGE_RENEWAL_PERIOD": func(t *testing.T) {
+		const name = "DISPATCH_TEST_ROOM_OUTAGE_RENEWAL_PERIOD"
+		for raw, want := range map[string]time.Duration{"": 0, "1s": time.Second} {
+			if got := resolveWith(t, map[string]string{name: raw}).RoomOutageRenewalPeriod; got != want {
+				t.Errorf("%s=%q: RoomOutageRenewalPeriod = %s, want %s", name, raw, got, want)
+			}
+		}
+		for _, invalid := range []string{"0", "-1s", "soon"} {
+			refusedWith(t, map[string]string{name: invalid}, fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
 		}
 	},
 	"DISPATCH_TEST_ROOM_DROP_LEGACY": func(t *testing.T) {
@@ -374,6 +411,70 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
 			refusedWith(t, map[string]string{name: invalid},
 				fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
+		}
+	},
+	"DISPATCH_TEST_APPLICATION_NAME": func(t *testing.T) {
+		const name = "DISPATCH_TEST_APPLICATION_NAME"
+		base := storetest.Open(t)
+		dsn := base.Pool.Config().ConnString()
+		before, err := store.PoolConfig(dsn)
+		if err != nil {
+			t.Fatal("parse the supplied connection configuration")
+		}
+		boot, err := resolveBootConfig(bootEnvironment(map[string]string{"DATABASE_URL": dsn}))
+		if err != nil {
+			t.Fatal("resolve the application-name test configuration")
+		}
+		database, err := openServerStore(t.Context(), boot, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		params, identity := database.Pool.Config().ConnConfig.RuntimeParams, database.Pool.Identity()
+		database.Pool.Close()
+		for param, value := range before.ConnConfig.RuntimeParams {
+			if param == "application_name" {
+				value = store.SessionName(value, identity)
+			}
+			if params[param] != value {
+				t.Errorf("an omitted test identity changed the expanded startup parameter %s", param)
+			}
+		}
+		for _, row := range []struct {
+			env  map[string]string
+			want string
+		}{
+			{map[string]string{"DATABASE_URL": dsn, name: "child-name"}, "child-name"},
+			{map[string]string{"DATABASE_URL": dsn, name: ""}, ""},
+		} {
+			boot, err := resolveBootConfig(bootEnvironment(row.env))
+			if err != nil {
+				t.Fatal("resolve the application-name test configuration")
+			}
+			database, err := openServerStore(t.Context(), boot, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var application string
+			err = database.Pool.QueryRow(t.Context(), `select current_setting('application_name')`).Scan(&application)
+			want := store.SessionName(row.want, database.Pool.Identity())
+			database.Pool.Close()
+			if err != nil {
+				t.Fatal("read the server root backend identity")
+			}
+			if application != want {
+				t.Fatalf("server root backend = %q; want %q", application, want)
+			}
+		}
+		for _, dsn := range []string{"host=127.0.0.1 port=1 pool_max_conns=4", "postgres://127.0.0.1:1/none?%20Application_Name=not-an-alias"} {
+			application := "child-name"
+			database, err := openServerStore(t.Context(), bootConfig{DatabaseURL: dsn, Roles: dispatchroles.All, bootTestSettings: bootTestSettings{ApplicationName: &application}}, nil, nil)
+			if err == nil {
+				database.Pool.Close()
+				t.Fatal("an identity override bypassed the DSN guard")
+			}
+			if !strings.Contains(err.Error(), store.DSNSetting) {
+				t.Fatalf("DSN guard did not name its setting: %v", err)
+			}
 		}
 	},
 	"DISPATCH_TEST_EXTRA_LEASE_CALLER": func(t *testing.T) {
@@ -512,25 +613,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		if boot := resolveWith(t, map[string]string{name: "true"}); boot.MigrateWaitOnce {
 			t.Errorf("%s=true: MigrateWaitOnce true, want only 1 to set it", name)
-		}
-	},
-	"DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE": func(t *testing.T) {
-		const name = "DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE"
-		if boot := resolveWith(t, map[string]string{}); !boot.DeliveryReconcilePassDeadline.IsZero() {
-			t.Errorf("%s unset: DeliveryReconcilePassDeadline = %q, want the zero value (the pass bound at its interval)", name, boot.DeliveryReconcilePassDeadline)
-		}
-		for _, want := range []clock.Deadline{
-			clock.DeadlineAt(time.Date(2026, time.December, 7, 12, 0, 0, 123456789, time.UTC), true),
-			clock.DeadlineAt(time.Time{}, false),
-		} {
-			boot := resolveWith(t, map[string]string{name: want.String()})
-			if got := boot.DeliveryReconcilePassDeadline; got.String() != want.String() {
-				t.Errorf("%s=%q: DeliveryReconcilePassDeadline = %q, want %q", name, want, got, want)
-			}
-		}
-		for _, invalid := range []string{"not-a-deadline", "90s", "0", "2026-12-07"} {
-			refusedWith(t, map[string]string{name: invalid},
-				fmt.Sprintf("%s=%q (expected an RFC 3339 moment, or none for no end)", name, invalid))
 		}
 	},
 	"DISPATCH_TEST_DELIVERY_SHORT_HOLDS": func(t *testing.T) {
@@ -878,9 +960,9 @@ func TestDocumentDepsTurnTheDocumentTestHooksOn(t *testing.T) {
 	}
 }
 
-func requireDocumentCap(t *testing.T, documents *docs.Service, capOf func(rooms, connections int) int, name, value string, want int) {
+func requireDocumentCap(t *testing.T, documents *docs.Service, name, value string, want int) {
 	t.Helper()
-	if got := capOf(documents.RoomCapsForTest()); got != want {
+	if got := documents.ConnectionCapForTest(); got != want {
 		t.Errorf("%s=%q: the document service's cap is %d, want %d", name, value, got, want)
 	}
 }

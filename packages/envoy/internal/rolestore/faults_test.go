@@ -10,7 +10,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"strings"
+	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -56,7 +56,7 @@ func TestARecordThatCannotBeReadIsNotAbsent(t *testing.T) {
 	}
 	const broken = 2
 	r := start(t)
-	streams := []string{leasesStream, groupsStream, presenceStream, projectsStream}
+	streams := []string{leasesStream, groupsStream, copyStream, presenceStream, projectsStream}
 	for _, stream := range streams {
 		small := rolestoretest.Configs()[stream]
 		small.MaxBytes = 100_000
@@ -81,14 +81,13 @@ func TestARecordThatCannotBeReadIsNotAbsent(t *testing.T) {
 		blocks = append(blocks, filepath.Join(r.cluster.Servers[broken].StoreDir(), "jetstream", "$G", "streams", stream, "msgs", "1.blk"))
 	}
 	r.spoil(t, leasesStream, "ACME.architect", "an error")
+	written := map[string]uint64{}
+	for _, stream := range streams {
+		written[stream] = r.last(t, stream)
+	}
 	stored := func() {
-		js := r.cluster.JetStream(t)
-		for _, stream := range streams {
-			info, err := js.StreamInfo(stream)
-			if err != nil {
-				t.Fatal(err)
-			}
-			r.cluster.AwaitStreamStored(t, "$G", stream, 3, info.State.LastSeq)
+		for stream, last := range written {
+			r.cluster.AwaitStreamStored(t, "$G", stream, 3, last)
 		}
 	}
 	chmod := func(mode os.FileMode) {
@@ -130,6 +129,9 @@ func TestARecordThatCannotBeReadIsNotAbsent(t *testing.T) {
 			t.Errorf("%s in a block that does not open: %v", name, err)
 		}
 	}
+	if named, err := stores.Projects.Named(testwait.Context(t)); err == nil && !slices.Contains(named, "ACME") {
+		t.Errorf("the private projects are read as %v, without the one in a block that does not open", named)
+	}
 	if record, err := stores.Leases.Read(testwait.Context(t), "nobody"); err != nil || record.Found {
 		t.Errorf("a key that nobody wrote is read as %+v (%v), want none", record, err)
 	}
@@ -152,47 +154,87 @@ func TestARecordThatCannotBeReadIsNotAbsent(t *testing.T) {
 	}
 }
 
-// Such a member has no Raft node yet, names itself as the leader and holds nothing. It passes each question on
-// under a subject that the login of the role service may not use, so the connection here has every right.
-func TestTheStoresDoNotOpenOnAMemberThatIsStillStarting(t *testing.T) {
-	r := start(t)
-	member := testnats.StartStartingMember(t, r.cluster.Servers[0].URL(), bus.Stream)
-	member.Answers(func(bool) bool { return true })
-	conn := testnats.Connect(t, member.URL())
+func askedByAnybody(t *testing.T, url string) *nats.Conn {
+	t.Helper()
+	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
-	_, end, err := rolestore.Open(testwait.Context(t), conn, &rolestore.SeenLeases{}, nil, slog.New(slog.DiscardHandler))
-	if err == nil {
-		end()
+	return conn
+}
+
+// The member had a write error, and answers the first asking of each question until its server is restarted.
+// Where it answers each one, a read ends after the second for which the leader is asked, and not after five.
+func TestTheStoresWorkBesideAMemberThatKnowsNoLeader(t *testing.T) {
+	r := start(t)
+	url := r.cluster.Servers[0].URL()
+	var members []*testnats.LeaderlessMember
+	for _, stream := range []string{leasesStream, presenceStream} {
+		member := testnats.StartLeaderlessMember(t, url, stream)
+		members, url = append(members, member), member.URL()
 	}
-	if err == nil || !strings.Contains(err.Error(), "does not lead") {
-		t.Errorf("open the stores: %v, want an error that says that the leader did not answer", err)
+	r.seen(t, "ses_1", "p1")
+	stores := r.open(t, askedByAnybody(t, url))
+	if landed, err := stores.Leases.Write(testwait.Context(t), "ACME.reviewer", storetest.Record("held"), 0); err != nil || !landed {
+		t.Fatalf("write a lease: %t, %v", landed, err)
+	}
+	reads := map[string]func(ctx context.Context) error{
+		"the lease": func(ctx context.Context) error { return isHeld(ctx, stores, "ACME.reviewer") },
+		"the keys": func(ctx context.Context) error {
+			keys, err := stores.Leases.Keys(ctx, ">")
+			if err == nil && !slices.Equal(keys, []string{"ACME.reviewer"}) {
+				err = fmt.Errorf("they are read as %q", keys)
+			}
+			return err
+		},
+		"the copy": func(ctx context.Context) error {
+			return testwait.Until(t, "the first copy of the leases, which the stores make beside their opening", func() (error, bool) {
+				leases, err := stores.Held.All(ctx)
+				if err == nil && !maps.EqualFunc(leases, map[string][]byte{"ACME.reviewer": storetest.Record("held")}, bytes.Equal) {
+					return fmt.Errorf("it is read as %q", leases), true
+				}
+				return err, err == nil || errors.Is(err, bus.ErrNotFromLeader)
+			})
+		},
+		"the presence": func(ctx context.Context) error {
+			seen, err := stores.Presence.Read(ctx, "ses_1", "p1")
+			if err == nil && seen.Seen.IsZero() {
+				err = fmt.Errorf("it is read as %+v", seen)
+			}
+			return err
+		},
+	}
+	for name, read := range reads {
+		if err := read(testwait.Context(t)); err != nil {
+			t.Errorf("read %s: %v", name, err)
+		}
+	}
+	for _, member := range members {
+		member.Answers(testnats.AnswersAlone, testnats.AnswersAlone)
+	}
+	reads["the copy"] = func(ctx context.Context) error { _, err := stores.Held.All(ctx); return err }
+	for name, read := range reads {
+		started := time.Now()
+		if err := read(testwait.Context(t)); err == nil || errors.Is(err, context.DeadlineExceeded) || time.Since(started) > 4*time.Second {
+			t.Errorf("read %s where a member without a leader answers each question: %v after %s", name, err, time.Since(started))
+		}
 	}
 }
 
-func TestTheStoresDoNotOpenOnAnAnswerOfAnotherCopy(t *testing.T) {
-	const copied = "test.another-copy"
+// A member that has no Raft node yet names itself as the leader and holds nothing. A server can also give
+// one question the answer to another.
+func TestTheStoresDoNotOpenOnAnAnswerThatIsNotTheStreamsOwn(t *testing.T) {
 	r := start(t)
-	url := r.cluster.Servers[0].URL()
-	relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.INFO."+bus.Stream)
-	answers := testnats.Connect(t, url)
-	t.Cleanup(answers.Close)
-	if _, err := answers.Subscribe(copied, func(m *nats.Msg) {
-		_ = m.Respond([]byte(`{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":"` + bus.Stream + `","num_replicas":3},"state":{},"cluster":{"leader":"other","leader_since":"2026-01-01T00:00:00Z","replicas":[{"name":"other","current":true}]}}`))
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := answers.Flush(); err != nil {
-		t.Fatal(err)
-	}
-	relay.Misdirect(0, math.MaxInt, copied)
-	conn := testnats.Connect(t, relay.URL())
-	t.Cleanup(conn.Close)
-	_, end, err := rolestore.Open(testwait.Context(t), conn, &rolestore.SeenLeases{}, nil, slog.New(slog.DiscardHandler))
-	if err == nil {
-		end()
-	}
-	if err == nil || !strings.Contains(err.Error(), "does not lead") {
-		t.Errorf("open the stores: %v, want an error that says that the leader did not answer", err)
+	member := testnats.StartStartingMember(t, r.cluster.Servers[0].URL(), bus.Stream)
+	member.Answers(func(bool) bool { return true })
+	relay := testnats.StartUnansweredRelayOn(t, r.cluster.Servers[0].URL(), "$JS.API.STREAM.INFO."+bus.Stream)
+	relay.Misdirect(0, math.MaxInt, "$JS.API.STREAM.INFO."+native.RoleMailboxStream)
+	for url, want := range map[string]error{member.URL(): bus.ErrNotFromLeader, relay.URL(): bus.ErrOtherAnswer} {
+		stores, end, err := rolestore.Open(testwait.Context(t), askedByAnybody(t, url), &rolestore.Seen{}, nil, slog.New(slog.DiscardHandler))
+		if err == nil {
+			end()
+		}
+		if !errors.Is(err, want) {
+			t.Errorf("the stores open as %+v (%v), want %v", stores, err, want)
+		}
 	}
 }
 
@@ -346,7 +388,7 @@ func TestAStreamThatStandsStill(t *testing.T) {
 // A request compares the clock with its deadline too, and gives its error a moment before the context has
 // one. A read that waited for the context's error took that one for an answer, and ended with time left.
 func TestAReadWhoseTimeIsUpIsAskedAgain(t *testing.T) {
-	const try, tries = time.Second, 5
+	const try, tries = 1250 * time.Millisecond, 4
 	for name, timeIsUp := range map[string]error{
 		"with the context's error":  fmt.Errorf("the window elapsed: %w", context.DeadlineExceeded),
 		"with an error of its own":  errors.New("the window elapsed"),

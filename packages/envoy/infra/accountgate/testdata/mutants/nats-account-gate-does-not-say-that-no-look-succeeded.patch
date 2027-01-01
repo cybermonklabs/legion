@@ -3,12 +3,12 @@
 # must fail: TestAccountGateCompareFailsWhereItCannotLookAtTheServers
 --- a/packages/envoy/infra/accountgate/roll.go
 +++ b/packages/envoy/infra/accountgate/roll.go
-@@ -153,7 +153,7 @@
+@@ -196,7 +196,7 @@
+ 	bounded, cancel := g.clock.WithTimeoutCause(ctx, rollBound, errRollBound)
  	defer cancel()
  	var last look
- 	var refused error
--	problem, said := "no look at its servers has succeeded", false
-+	problem, said := "", false
- 	err = g.until(bounded, func() (bool, error) {
- 		now, err := g.look(bounded)
- 		if bounded.Err() == nil {
+-	problem := "no look at its servers has succeeded"
++	problem := ""
+ 	var saidProblem, saidFailure sync.Once
+ 	sayOnce := func(said *sync.Once, why string) {
+ 		said.Do(func() {

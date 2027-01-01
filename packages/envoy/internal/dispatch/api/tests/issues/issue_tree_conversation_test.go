@@ -20,17 +20,20 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
@@ -150,8 +153,8 @@ func (c cvSeed) place(kind, id, toKind, toID string) {
 func (c cvSeed) constraint(standard string, at time.Time) string {
 	c.t.Helper()
 	id := uuid.NewString()
-	testserver.WriteReasoningAs(c.t, c.database, c.issue, model.BrowserActor("alice"), *core.NewReasoningNodeForTest(core.ReasoningNodeFieldsForTest{
-		Kind: graphstore.KindConstraint, Id: id, ParentKind: graphstore.KindIssue, ParentID: c.issue,
+	testserver.WriteReasoningAs(c.t, c.database, c.issue, model.BrowserActor("alice"), *issuekit.NewReasoningNodeForTest(core.ReasoningNodeFieldsForTest{
+		Type: graphstore.TypeConstraint, Id: id, ParentKind: graphstore.KindIssue, ParentID: c.issue,
 		Attributes: graphstore.ConstraintAttributes{Standard: standard, Reference: "the date and time format"},
 	}))
 	apitest.SeedExec(c.t, c.database, "date the constraint", `update graph_nodes set made_at = $2 where kind = $3 and id = $1`, id, at, graphstore.KindConstraint)
@@ -178,8 +181,8 @@ func (c cvSeed) node(n cvNode) string {
 		n.by = cvAgentActor
 	}
 	tuple := func(kind, toKind, toID string) graphstore.Tuple {
-		return graphstore.Tuple{FromKind: n.kind, FromID: id, Kind: kind, ToKind: toKind, ToID: toID,
-			At: n.at, Who: n.by, SourceEvent: graphstore.NoEvent, Asserted: true}
+		return graphseedtest.Named(kind, graphstore.Tuple{FromKind: n.kind, FromID: id, ToKind: toKind, ToID: toID,
+			At: n.at, Who: n.by, SourceEvent: graphstore.NoEvent, Asserted: true})
 	}
 	tuples := []graphstore.Tuple{
 		tuple("of_issue", graphstore.KindIssue, c.issue),
@@ -196,7 +199,7 @@ func (c cvSeed) node(n cvNode) string {
 		tuples = append(tuples, tuple("serves", "requirement", served))
 	}
 	c.write([]graphstore.Node{{
-		Kind: n.kind, ID: id, Supertag: n.kind, Visibility: graphstore.VisibilityProject, State: n.state, Project: c.project,
+		Type: graphseedtest.Type(n.kind, n.kind), ID: id, Visibility: graphstore.VisibilityProject, State: n.state, Project: c.project,
 		Attributes: graphstore.NoAttributes{}, MadeAt: n.at, MadeBy: n.by, SourceEvent: graphstore.NoEvent,
 	}}, tuples)
 	return id
@@ -205,7 +208,7 @@ func (c cvSeed) node(n cvNode) string {
 func (c cvSeed) restate(kind, id, state string, by model.Actor, at time.Time) {
 	c.t.Helper()
 	c.write([]graphstore.Node{{
-		Kind: kind, ID: id, Supertag: kind, Visibility: graphstore.VisibilityProject, State: state, Project: c.project,
+		Type: graphseedtest.Type(kind, kind), ID: id, Visibility: graphstore.VisibilityProject, State: state, Project: c.project,
 		Attributes: graphstore.NoAttributes{}, MadeAt: at, MadeBy: by, SourceEvent: graphstore.NoEvent, KeepsCause: true, Changed: true,
 	}}, nil)
 }
@@ -224,7 +227,7 @@ func (c cvSeed) goneUnguarded(kind, id string, by model.Actor, at time.Time) {
 
 func (c cvSeed) value(kind, id, name, value string, at time.Time) {
 	c.t.Helper()
-	c.write(nil, []graphstore.Tuple{{FromKind: kind, FromID: id, Kind: name, ToKind: graphstore.KindValue, ToID: value,
+	c.write(nil, []graphstore.Tuple{{FromKind: kind, FromID: id, Attribute: name, ToKind: graphstore.KindValue, ToID: value,
 		At: at, Who: cvAgentActor, SourceEvent: graphstore.NoEvent, Asserted: true}})
 }
 
@@ -397,7 +400,7 @@ func TestConversationViewListsTheExchangeInPreOrder(t *testing.T) {
 	if got, want := cvIDs(page.Nodes), cvNamed(f.ids, cvFixtureOrder...); !slices.Equal(got, want) {
 		t.Fatalf("nodes = %v, want %v", cvNames(f.ids, got), cvFixtureOrder)
 	}
-	if page.View != api.ConversationViewForTest || page.Cursor != nil || page.Remaining != nil {
+	if page.View != requestkit.ConversationViewForTest || page.Cursor != nil || page.Remaining != nil {
 		t.Fatalf("view=%q cursor=%v remaining=%v, want conversation on one page", page.View, page.Cursor, page.Remaining)
 	}
 	byName := map[string]displaymodel.IssueTreeNode{}
@@ -465,6 +468,13 @@ func TestConversationViewListsTheExchangeInPreOrder(t *testing.T) {
 		answered.At.IsZero() || len(answered.TextTree) == 0 {
 		t.Fatalf("ask1's answer = %+v, want alice's choice of Object storage with its words and text_tree", answered)
 	}
+	if len(answered.SelectedTrees) != 1 || len(answered.SelectedTrees[0]) == 0 {
+		t.Errorf("ask1's answer has selected_trees %s, want the tree of its one label", answered.SelectedTrees)
+	}
+	constraint := byName["k1"]
+	if got, want := slices.Sorted(maps.Keys(constraint.AttributeTrees)), []string{"reference", "standard"}; !slices.Equal(got, want) {
+		t.Errorf("k1 has attribute_trees for %v, want %v: the prose of its attributes %v", got, want, constraint.Attributes)
+	}
 	if byName["ask2"].Answer != nil {
 		t.Errorf("the open ask carries an answer %+v", byName["ask2"].Answer)
 	}
@@ -524,8 +534,9 @@ func TestConversationViewListsTheExchangeInPreOrder(t *testing.T) {
 		t.Fatalf("after a write r1 reads revision %q and text %q, want a new revision and the new text", moved.Revision, moved.Text)
 	}
 	for _, node := range again.Nodes {
-		if len(node.TextTree) != 0 || (node.Answer != nil && len(node.Answer.TextTree) != 0) {
-			t.Fatalf("%s/%s carries a text_tree without Dispatch-Trees: 1", node.Kind, node.ID)
+		if len(node.TextTree) != 0 || node.AttributeTrees != nil ||
+			(node.Answer != nil && (len(node.Answer.TextTree) != 0 || node.Answer.SelectedTrees != nil)) {
+			t.Fatalf("%s/%s carries a tree without Dispatch-Trees: 1", node.Kind, node.ID)
 		}
 	}
 
@@ -624,7 +635,7 @@ func TestConversationPagesReadEveryNodeOnceWhilePostsArrive(t *testing.T) {
 		t.Fatalf("decode the first page's cursor %s: %v", raw, err)
 	}
 	stale.Node.ID = uuid.NewString()
-	refused := c.request(*issues.TreeCursorEncodeForTest(stale), asReader("alice", false))
+	refused := c.request(*issues.TreeCursorEncodeForTest(stale, nil), asReader("alice", false))
 	if refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), "read the first page again") {
 		t.Fatalf("a cursor after a node the issue does not hold: status=%d body=%s, want 400", refused.Code, refused.Body.String())
 	}
@@ -1094,7 +1105,7 @@ func TestConversationRefusesACursorOnAPostTheReaderMayNotSeeAsOnOneThatIsNot(t *
 		node := *cursor.Node
 		node.Kind, node.ID = graphstore.KindComment, id
 		cursor.Node = &node
-		return c.request(*issues.TreeCursorEncodeForTest(cursor), asReader(login, false))
+		return c.request(*issues.TreeCursorEncodeForTest(cursor, nil), asReader(login, false))
 	}
 	if own := after("alice", private, true); own.Code != http.StatusOK {
 		t.Fatalf("alice, who wrote the note, pages on after it: status=%d body=%s, want 200", own.Code, own.Body.String())
@@ -1213,6 +1224,10 @@ func TestConversationMarksWhatAPersonRejectedAndWhatItsWriterWithdrew(t *testing
 	c.goneUnguarded("requirement", ids["barred"], bar, cvAt(17))
 
 	page := c.read("alice", "", false)
+	storetest.LeaveWritersToEvents(t, c.database, graphstore.AttributeState)
+	if left := c.read("alice", "", false); !reflect.DeepEqual(left.Nodes, page.Nodes) {
+		t.Errorf("with each writer of a state in its event alone the conversation reads\n%+v\nwant it as with each writer in its tuple\n%+v", left.Nodes, page.Nodes)
+	}
 	order := []string{"post", "kept", "rejected", "rejected-ch", "withdrawn", "withdrawn-ch", "unproven", "own", "own-ch", "acted", "tokened", "barred"}
 	if got := cvIDs(page.Nodes); !slices.Equal(got, cvNamed(ids, order...)) {
 		t.Fatalf("nodes = %v, want %v: a withdrawn requirement with its withdrawn check and nothing else under it is not in the read",
@@ -1625,7 +1640,7 @@ func TestConversationKeepsWhenAnAnswerWasFirstGivenWhileItChanges(t *testing.T) 
 
 	reopen := asks.Reopened()
 	reopen.Who, reopen.At = model.Actor{Kind: "user", ID: "alice"}, time.Now().UTC()
-	apitest.SettleAskAsTheCatchUp(t, c.database, ask.ID, reopen)
+	apitest.SettleAskAsRecorded(t, c.database, ask.ID, reopen)
 	if reopened := nodes()[ask.ID]; reopened.Answer != nil {
 		t.Fatalf("the ask opened again carries an answer %+v", reopened.Answer)
 	}
@@ -1669,7 +1684,7 @@ func TestConversationNamesWhatInformedARequirementWhereItsReaderSeesIt(t *testin
 		return name
 	}
 	inform := func(name string, asserted bool, minute int) {
-		c.write(nil, []graphstore.Tuple{{FromKind: "requirement", FromID: informed, Kind: "informed_by", ToKind: kindOf(name),
+		c.write(nil, []graphstore.Tuple{{FromKind: "requirement", FromID: informed, Kind: graphstore.LinkInformedBy, ToKind: kindOf(name),
 			ToID: ids[name], At: cvAt(minute), Who: cvAgentActor, SourceEvent: graphstore.NoEvent, Asserted: asserted}})
 	}
 	for minute, name := range []string{graphstore.KindMessage, "dropped", graphstore.KindAsk, graphstore.KindConstraint, "private", "deleted", graphstore.KindComment} {

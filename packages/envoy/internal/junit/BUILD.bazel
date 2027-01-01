@@ -13,6 +13,9 @@ go_library(
 go_test(
     name = "junit_test",
     size = "small",
-    srcs = ["elements_test.go"],
+    srcs = [
+        "elements_test.go",
+        "qualified_outcomes_test.go",
+    ],
     embed = [":junit"],
 )

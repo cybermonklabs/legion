@@ -116,7 +116,9 @@ func TestAHandWrittenRowHasTheFactsThatTheServerWrites(t *testing.T) {
 		return nodes, facts
 	}
 	ended := func(t *testing.T, nodes []graphstore.Node, facts []graphstore.Tuple, state string, answer *model.AskAnswer, resolution *model.AskResolution, who model.Actor, at time.Time) ([]graphstore.Node, []graphstore.Tuple) {
-		people, answers, err := asks.AnswerFacts(handID, state, answer, resolution, who, at, graphstore.NoEvent)
+		change := asks.Recorded(state, answer, resolution)
+		change.Who, change.At, change.Event = who, at, graphstore.NoEvent
+		people, answers, err := asks.AnswerFacts(handID, change, nil, nil)
 		if err != nil {
 			t.Fatalf("the facts of the answer: %v", err)
 		}
@@ -266,6 +268,25 @@ func TestAHandWrittenRowWhoseStatementNamesItsNodeIsLeftAsItIs(t *testing.T) {
 	}
 	if nodes != 0 || facts != 0 {
 		t.Errorf("a server that forgets the node gets %d nodes and %d facts from the fixture, want none", nodes, facts)
+	}
+	for _, next := range []struct {
+		id, columns, values string
+		want                bool
+	}{
+		{"0a000000-0000-4000-8000-000000000002", "", "", true},
+		{"0a000000-0000-4000-8000-000000000003", ", node_kind", ", null", false},
+	} {
+		if _, err := tx.Exec(t.Context(), `insert into comments (id, issue_key, author, body`+next.columns+`)
+			values ($1, 'HAND-1', '{"kind":"user","id":"alice"}', 'Here.'`+next.values+`)`, next.id); err != nil {
+			t.Fatalf("insert a later comment of the transaction: %v", err)
+		}
+		var given bool
+		if err := tx.QueryRow(t.Context(), `select exists (select from graph_nodes where kind = 'comment' and id = $1)`, next.id).Scan(&given); err != nil {
+			t.Fatalf("look for the node of the later comment: %v", err)
+		}
+		if given != next.want {
+			t.Errorf("a later comment of the transaction whose statement names the columns body%s has a node: %t, want %t", next.columns, given, next.want)
+		}
 	}
 }
 
