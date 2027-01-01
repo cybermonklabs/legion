@@ -60,6 +60,7 @@ function frameOf(request: Request): Frame | null {
 function watchInFlight(page: Page): {
   count(): number;
   quietFor(ms: number): boolean;
+  restartQuiet(): void;
   started(): number;
 } {
   const inFlight = new Map<Request, Frame | null>();
@@ -108,6 +109,9 @@ function watchInFlight(page: Page): {
   return {
     count: () => inFlight.size,
     quietFor: (ms) => inFlight.size === 0 && Date.now() - lastSettledAt >= ms,
+    restartQuiet: () => {
+      lastSettledAt = Date.now();
+    },
     started: () => started,
   };
 }
@@ -115,7 +119,7 @@ function watchInFlight(page: Page): {
 export function watchTraffic(page: Page): Traffic {
   const gets: string[] = [];
   const issueReads = new Map<string, number>();
-  const { quietFor } = watchInFlight(page);
+  const { quietFor, restartQuiet } = watchInFlight(page);
   page.on("request", (request) => {
     const url = new URL(request.url());
     if (request.method() !== "GET" || !url.pathname.startsWith("/api/")) return;
@@ -132,6 +136,7 @@ export function watchTraffic(page: Page): Traffic {
     quietFor,
     reset: () => {
       gets.length = 0;
+      restartQuiet();
     },
   };
 }
