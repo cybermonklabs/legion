@@ -381,6 +381,7 @@ func preOpenedWatchConns(t *testing.T, store *Store, n int) func(context.Context
 		}
 	})
 	for range n {
+		time.Sleep(1500 * time.Millisecond) // FAULT CONTROL, reverted before merge: the same slow open as the lock watch's dial.
 		conn, err := pgx.ConnectConfig(t.Context(), config.Copy())
 		if err != nil {
 			t.Fatalf("open a connection for the runner's lock watch before the run: %v", err)
@@ -392,6 +393,11 @@ func preOpenedWatchConns(t *testing.T, store *Store, n int) func(context.Context
 		case conn := <-opened:
 			return conn, nil, nil
 		default:
+		}
+		select { // FAULT CONTROL, reverted before merge: the same slow open as the lock watch's dial.
+		case <-time.After(1500 * time.Millisecond):
+		case <-ctx.Done():
+			return nil, nil, ctx.Err()
 		}
 		conn, err := pgx.ConnectConfig(ctx, config.Copy())
 		return conn, nil, err
