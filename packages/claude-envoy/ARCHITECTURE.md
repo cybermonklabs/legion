@@ -32,6 +32,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   - Only a server without a socket asks, once per turn of its timer.
 
   `tests/mod-orders.ts` plays each order of three events against these rules: `/clear`, `/resume`, a new server, a new mod, a sleep and a closed terminal.
+  On a busy machine, its clock can run on while a server's look still waits for its disk or its socket, so the first question of each look counts at the time that the look was due, and each further one when it is asked.
 
 - The session's way to Envoy (`src/native-channel.ts` over `src/claude-session-way.ts`), which is there only for a start that names the native path.
   It opens `@legion/envoy-client`'s session transport over the records of the open session, and the broker decides with each token whether the relay or the library carries the session's mail.
@@ -114,6 +115,19 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Where the listener leaves one of these requests without an answer, nothing is decided, and the next heartbeat asks again.
   A heartbeat first moves a role that is still to move from the older session id, and only then checks the role that it holds.
 
+- On Codex each thread has a plugin server of its own, and only one of them serves the Codex process at a time.
+  After a `/new` or `/resume` the server of the older thread can end before it has moved the role, or still be registered while the next server asks for it.
+  So the hook that records the move also notes which thread the process left (`leftSessionFile`), and a server that starts in the new thread moves the role from there (`leftSession`).
+  Where another process still has the older session registered, the role stays with it, and the server asks again at each heartbeat (`waitsForLeftRole`) until that registration ends or expires.
+  Until then the session counts as having no role, and the claim, the registration and the role record of the older session stay as they are.
+  After `ROLE_CLAIM_WAIT_MS`, which is longer than the registration of a killed process lasts, the older session runs on elsewhere, so the agent is told once who has the role, and told again only if the role comes after all.
+  Where the person moves on to a third thread while the role is still with the older session, the wait goes on there, and the time until the agent is told starts again.
+  For that the server follows the notes from thread to thread up to the first one that has a role record or a noted request for a role (`threadsLeft`), whether it moved on itself or started in the third thread.
+  In the older thread itself, that thread's own role record decides.
+  The wait ends where the session takes another role, and where the older session no longer has that role.
+  A note goes once the move of the role to its thread is settled, so a server that starts after a stop waits on.
+  Claude Code asks once, since there another process with the older session is another terminal.
+
 - A claim that the listener took up before the `/clear` can register the older id again after it.
   That registration carries no client instance id, so the listener also grants the role to the process that starts after a kill.
   A process that takes the role from an older id, or gives back its own claim under one, ends that registration too.
@@ -126,6 +140,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A Claude conversation receipt identifies a complete eligible transcript row, not a queued input or a mod response.
   A message is handled once a request of Claude Code has carried it and its row is on disk.
   While the process lives, the mod reports that request, and no row of the message counts before it (`carriedEnd` in `src/claude-record-delivery.ts`).
+  A retry has the message ID of the first send, so the row of its card is never the row that the first send waits for (`observeEnds` in `src/mod-session.ts`).
   Local confirmation syncs the row; a pod asks its launcher to save it and reads the exact bytes back from the session database.
   The completion record is confirmed separately before the relay receives `done`.
   A step that ends at once without a piece sent no request, so the rows it began with go on waiting (`stepBegins` in `hooks/mod-writer.ts`).
@@ -526,8 +541,10 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 - With host records, a Claude Code session saves that it hands a message over before it writes it: a `hand-over` for a card or a side question, the attempt or the row's name for a person's words.
   The next process reads these at its opening.
   Where no record and no row shows how such a message ended, it comes again with a last line that says that it may be a repeat (`openHandOvers` in `src/claude-record-delivery.ts`).
-  The native path asks the same before it shows a person's message (`mayHaveSeen` in `src/claude-mail-harness.ts`).
+  The native path saves and asks the same (`beginCard` and `mayHaveSeen` in `src/claude-mail-harness.ts`).
   A failed write in a process that lives adds no line, since that process knows that the message was not shown.
+  On the native path that holds for a card after a `/clear` too: the harness keeps the cards that it has begun and not shown for every session of the process (`knowsHandOver`).
+  Where the mod that took a message is gone, no one knows whether it showed, so it comes again with the line in the same process as well.
   A Codex session saves a `hand-over` for a side question only, because the records of its takes decide about each card.
   A comparison of a row with a message's words leaves the line out (`spokenWords` in `src/taken-lines.ts`), because Claude Code can still hold the copy without it.
 
@@ -554,7 +571,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   That connection gives orders only to a reader of its own session, since the live view can change its session before the plugin does.
 
 - After a `/clear` on the native path the old session's way stays until the new session has opened, and the new one claims the held role with the old one's ID.
-  That way takes no more mail from the moment that the plugin knows the new session (`stopTakingMail`), and each card names the session that it came for, so no message of the old session shows in the new one by way of the old one.
+  That way takes no more mail from the moment that the plugin knows the new session (`leave` in `src/native-channel.ts`), and each card names the session that it came for, so no message of the old session shows in the new one by way of the old one.
   So no other session gets the role in between.
   `reassertRole` waits while that claim is open, since its own claim does not name the old ID: after a resume it can reach Envoy first, and while Envoy is silent it fails the heartbeat.
   A session that another `/clear` leaves before it opened ends nothing: the next one claims the role from the session that still holds it (`passOn` in envoy-client's `src/host/session-transport.ts`).

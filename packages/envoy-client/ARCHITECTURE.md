@@ -29,11 +29,14 @@ This package has no `AGENTS.md`.
   It settles each message by the rules that the relay's hosts use for a repeat, a command and a Stop, and the plugin's harness supplies what differs between the programs (`SessionMailHarness`): it shows a line, takes one back, runs a command, and speaks to Dispatch.
   Which messages the program carries out for Dispatch is one rule for every plugin (`isPersonsTurn` in `src/delivery.ts`): a person's direct message, and each side question, whoever asked it.
   A Stop takes back only those that a person wrote, so a side question of another session keeps its place and gets its answer.
+  Mail to the own address of a session that this one did not replace waits for that session, on every host and in both forms of the address (`isOtherSessionsSubject`).
+  It shows nowhere here, and Dispatch is not asked for it.
   Each `save` of the library is one record, so a crash keeps all of it or nothing, and a line that the agent is owed is shown from the record, also after a restart.
   An append that got no answer is looked for in the store by its record id before it is tried again, since what reads `view.records` in an older build applies the second copy too and could so follow an ended topic again.
   A record that its schema refuses never goes to the store: the call that wanted it fails, and a message that needs it is refused for good, so neither holds back other mail.
   That holds for a result of the harness too.
   A `hand-over` record without an end marks its message as a possible repeat at the next start, also one that a program saved for a subagent's message.
+  A harness that saves one for each card says which of these messages it knows not to have shown, and those come again without the mark (`knowsHandOver`).
   Dispatch gives no take for a side question, so the host asks for none and saves a `hand-over` before the question runs: one with that record and no answer is a card at the next start, and does not run again.
   The relay of the same program can still carry out a side question or a command when the path moves.
   The harness names that work with `stillHandling`, and a native copy waits for it and takes its outcome, so nothing is asked, run or answered twice.
@@ -1407,6 +1410,7 @@ A plugin that opens `openSessionMailHost` keeps these rules, which the types do 
 
 - `takeBack`: `taken` is out of the harness's queue and unseen, `seen` is in the conversation, and `not-known` can still come.
   For a Stop (`forStop`) the host ends the running turn in the same step, so the harness also takes back what that turn has taken and not shown.
+  All three hosts make what they place with `place` (`src/host/placed.ts`): once a message is taken back, an error of its work no longer ends it.
 
 - `accept` is called for a Send and an Aside alone, and asks Dispatch until it answers or `signal` is aborted.
   An attempt that this session took before is `taken`, also where an earlier process or another copy asked for it.
@@ -1420,8 +1424,6 @@ A plugin that opens `openSessionMailHost` keeps these rules, which the types do 
 - `mayHaveSeen` also counts a step that has no saved end, and for a Retry such a step of an earlier attempt (`mayRepeat`).
   The host asks it only where the record has no row, no owed answer and no end of the message.
   It has to settle: the message, a Stop and the mail behind wait for it.
-
-- `wasRead` is always true on Claude Code: its records find only a line that a request carried or that the conversation still holds.
 
 - `mailTimes` gives the times of the library's `status()`: those at which a call went out, so that none is too late.
 

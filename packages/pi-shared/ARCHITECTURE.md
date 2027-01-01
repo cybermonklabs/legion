@@ -62,6 +62,7 @@ This file owns the interface between those two plugins and the rules both follow
 - A person's Dispatch post becomes the user's own turn only through `acceptUserTurn`, which every host runs.
   Any session on the bus can publish a frame saying a person wrote it, so only Dispatch's accept makes a turn, with the body Dispatch stored.
   An accept refused with `ACCEPT_ALREADY_ACCEPTED` counts as one that did not land: Dispatch took another attempt, or an earlier request of this session whose answer was lost, and neither showed this frame's message.
+  A host whose records say whether the message was shown asks for its earlier take (`resumesTake`): where Dispatch shows that this session took this attempt, the message is the person's turn.
 
 - A message whose person was told of a Stop neither runs nor shows by itself, and Dispatch can hold what the person was told before the host's records do.
   So a host with a Stop reads the attempt at Dispatch (`src/stop-told.ts`) before it goes on with one that was begun here and has no completion, and after a refused accept that does not itself say that a Stop withdrew it.
