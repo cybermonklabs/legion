@@ -325,3 +325,26 @@ with_tools_test(
         "source_tree",
     ],
 )
+
+# keep
+with_tools_test(
+    name = "envoy_testlines_test",
+    size = "small",
+    args = [
+        "--in",
+        "packages/envoy",
+        "--",
+        "bash",
+        "cmd/envoy/testdata/lint/testlines.sh",
+    ],
+    data = [
+        "testdata/lint/testlines.sh",
+        "//:go_work",
+        "//packages/envoy:go_tree",
+    ],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "go",
+        "source_tree",
+    ],
+)
