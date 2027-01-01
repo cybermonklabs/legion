@@ -269,13 +269,13 @@ A store that the table declares and that nobody has made yet is missing at the h
    answers, its audiences, and the sha256 of the whole token as read from the operator's token file
    (never the token) with its expiry. The intent also records each store that the preflight found
    absent (`expected_absent.<stream>`): a protected stream that the hold's workflow allows to be
-   absent, or a store that is made only on request (`topology.Store.OptIn`). A broker older than this
-   rule does not grant the operator the read of such a store before the hold: `hold set` is then
-   UNKNOWN and says to deploy the broker first. The end of the hold takes
-   no other store as absent, and none that a later run of `hold set` found, whose intent does not name
-   it. The rerun of a killed `hold set` writes a new intent only where it finds such a store. A rerun
-   that finds one and stops before its intent writes an intent and a stop, which records the store.
-   Last, before the intent, the serving broker's read (above):
+   absent, or a store that is made only on request (`topology.Store.OptIn`). A broker older than
+   this rule does not grant the operator the read of such a store before the hold: `hold set` is
+   then UNKNOWN and says to deploy the broker first. The end of the hold takes no other store as
+   absent, and none that a later run of `hold set` found, whose intent does not name it. The rerun
+   of a killed `hold set` writes a new intent only where it finds such a store. A rerun that finds
+   one and stops before its intent writes an intent and a stop, which records the store. Last,
+   before the intent, the serving broker's read (above):
    every running pod of the selected Deployment at `--broker-digest`.
 2. The row moves to `held`; the probe is refused.
 3. Each stream that step 1 took as absent is confirmed ("When a stream is absent"); one that is not
@@ -543,7 +543,9 @@ The table here is every store that the build declares (`streamset.Declared`) and
   One that does not within 60 s is UNKNOWN too, since the hub may have lost its copies.
 
 - A store that every run of the hold's `hold set` recorded as absent (`expected_absent.<stream>`) is not missing, until a `done` or `stop` entry of the hold records that it is there (`made.<stream>`).
-  Each command of the hold that finds the store writes that, also one that stops, whichever run made the store.
+  `hold set`, `hold release` and `hold abort` write it in their `stop` entry for each such store that they found.
+  A `streams` or `buckets` command that runs in the hold writes it in its `done` or `stop` entry, but only for a protected stream: its readings before and after the change cover no other store.
+  `hold prove` writes none.
   A hold with no such record, such as one that an older build set, excepts nothing.
 
 - A store that is made only on request (`topology.Store.OptIn`) is excepted in the same way.
