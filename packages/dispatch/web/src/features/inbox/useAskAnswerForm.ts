@@ -699,6 +699,16 @@ export function useAskAnswerForm({
     takenBackFocus.current = false;
     return owed;
   }, []);
+  const keepChangeWords = (from: AskAnswer) => {
+    const typed = changeWords.read();
+    if (typed.trim() === "") return;
+    const before = (from.text ?? "").trim();
+    setAnswerDraft(ask.id, (note) =>
+      note.trim() === "" || note.trim() === before || note.trim() === typed.trim()
+        ? typed
+        : withStrandedReply(note, typed)
+    );
+  };
   const {
     control: takeBack,
     failure: takeBackFailure,
@@ -719,6 +729,7 @@ export function useAskAnswerForm({
       if (replacing.current?.at === taken.at) {
         replacing.current = undefined;
         changeFocus.current = undefined;
+        keepChangeWords(taken);
         endChange(null);
         setChanging(false);
       }
@@ -729,6 +740,20 @@ export function useAskAnswerForm({
       setLandedOn(undefined);
       mutation.reset();
     },
+  });
+  const changedAnswer = changing ? replacing.current : undefined;
+  const changedAnswerTakenBack =
+    changedAnswer !== undefined && answerTakenBack(changedAnswer, answers, takenBackAt);
+  useLayoutEffect(() => {
+    if (!changedAnswerTakenBack) return;
+    const gone = replacing.current;
+    if (gone === undefined) return;
+    replacing.current = undefined;
+    changeFocus.current = undefined;
+    keepChangeWords(gone);
+    endChange(null);
+    mutation.reset();
+    setChanging(false);
   });
   const startChanging = (takeFocus?: () => boolean) => {
     if (

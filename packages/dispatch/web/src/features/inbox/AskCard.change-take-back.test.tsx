@@ -1,5 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import { waitFor } from "@testing-library/react";
+import { act, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
@@ -80,6 +80,37 @@ test("the Change answer form offers Take back answer, which opens the ask again 
   }
 });
 
+test("Take back answer from the Change answer form keeps the words written there as the open ask's draft", async () => {
+  const user = userEvent.setup();
+  const before = answeredAsk();
+  const reopened = answeredAsk({ answer: null, state: "open" });
+  answerAskStates().mockResolvedValue(reopenedWrite(reopened));
+  const reads = spyOn(api, "getAsk").mockResolvedValue(
+    thread(reopened, [{ ...firstAnswer, withdrawn_at: "2026-10-08T01:30:00Z" }])
+  );
+  const { view } = renderCard(
+    <AskCard ask={before} initialThread={thread(before)} mode="change" />
+  );
+  try {
+    await view.findByRole("button", { name: "Save answer" });
+    const field = view.container.querySelector<HTMLTextAreaElement>("[data-ask-answer]");
+    if (field === null) throw new Error("the Change answer form drew no answer field");
+    await user.clear(field);
+    await user.type(field, "First note, and hold until the audit lands.");
+    await user.click(view.getByRole("button", { name: "Take back answer" }));
+
+    await waitFor(() =>
+      expect(view.queryByRole("button", { name: "Save answer" })).not.toBeInTheDocument()
+    );
+    expect(view.container.querySelector("[data-ask-answer]")).toHaveValue(
+      "First note, and hold until the audit lands."
+    );
+  } finally {
+    view.unmount();
+    reads.mockRestore();
+  }
+});
+
 test("while Take back answer is out, the Change answer form holds Save answer and sends no answer", async () => {
   const user = userEvent.setup();
   const before = answeredAsk();
@@ -111,6 +142,47 @@ test("while Take back answer is out, the Change answer form holds Save answer an
     expect(answers).not.toHaveBeenCalled();
   } finally {
     result.resolve(reopenedWrite(reopened));
+    view.unmount();
+    reads.mockRestore();
+  }
+});
+
+test("a take-back made in another view closes the Change answer form and keeps its words as the open ask's draft", async () => {
+  const user = userEvent.setup();
+  const before = answeredAsk();
+  const reopened = answeredAsk({ answer: null, state: "open" });
+  const withdrawn = thread(reopened, [{ ...firstAnswer, withdrawn_at: "2026-10-08T01:30:00Z" }]);
+  const reads = spyOn(api, "getAsk").mockResolvedValue(withdrawn);
+  let ended = 0;
+  const { queryClient, view } = renderCard(
+    <AskCard
+      ask={before}
+      initialThread={thread(before)}
+      mode="change"
+      onChangeEnd={() => {
+        ended += 1;
+      }}
+    />
+  );
+  try {
+    await view.findByRole("button", { name: "Save answer" });
+    const field = view.container.querySelector<HTMLTextAreaElement>("[data-ask-answer]");
+    if (field === null) throw new Error("the Change answer form drew no answer field");
+    await user.clear(field);
+    await user.type(field, "Hold until the audit lands.");
+
+    act(() => {
+      queryClient.setQueryData(["ask-thread", before.id], withdrawn);
+    });
+
+    await waitFor(() =>
+      expect(view.queryByRole("button", { name: "Save answer" })).not.toBeInTheDocument()
+    );
+    await waitFor(() => expect(ended).toBe(1));
+    const open = view.container.querySelector("[data-ask-answer]");
+    expect(open).toHaveValue("Hold until the audit lands.");
+    expect(document.activeElement).toBe(open);
+  } finally {
     view.unmount();
     reads.mockRestore();
   }
