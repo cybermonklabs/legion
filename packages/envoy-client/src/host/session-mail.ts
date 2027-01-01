@@ -13,9 +13,6 @@ type GapWord = Parameters<Extract<RoleGiven, { readonly kind: "gap" }>["answer"]
 
 type MessageItem = Omit<Extract<LibraryItem, { readonly kind: "message" }>, "mail"> & {
   readonly mail: SessionMessageCopy;
-  readonly from?: string;
-  readonly givenAgain?: true;
-  readonly givenAt?: number;
 };
 type NewsItem = Exclude<LibraryItem, { readonly kind: "message" }>;
 
