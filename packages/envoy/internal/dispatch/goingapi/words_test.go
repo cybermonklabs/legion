@@ -68,6 +68,33 @@ func TestAWriteThatMakesAnothersChangeNamesAWriteOrStandsForItself(t *testing.T)
 	}
 }
 
+// A write that sends to a session on an issue names by Alone a write of the catalogue that sends
+// the same to the session with no issue, and names the session by a Prefix "session:" member.
+func TestAWriteThatSendsToASessionAloneNamesAWriteAndItsSessionMember(t *testing.T) {
+	t.Parallel()
+	agents := Operation{Name: "GET /api/v2/agents", Method: http.MethodGet, Pattern: "/api/v2/agents"}
+	alone := Operation{Name: "POST /api/v2/agents/{session_id}/messages", Method: http.MethodPost, Pattern: "/api/v2/agents/{session_id}/messages"}
+	read := Operation{Name: "GET /api/v2/agents/{session_id}/messages", Method: http.MethodGet, Pattern: "/api/v2/agents/{session_id}/messages"}
+	onIssue := Operation{Name: "POST /api/v2/issues/{key}/messages", Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/messages",
+		Records: map[string]string{"target": agents.Name}, Prefix: map[string]string{"target": "session:"}}
+	for name, tc := range map[string]struct {
+		alone  string
+		prefix map[string]string
+		taken  bool
+	}{
+		"a write, and a session member":      {alone.Name, onIssue.Prefix, true},
+		"a read":                             {read.Name, onIssue.Prefix, false},
+		"no operation of the catalogue":      {"POST /api/v2/agents/{session_id}/notes", onIssue.Prefix, false},
+		"a write, and no member of sessions": {alone.Name, map[string]string{"target": "role:"}, false},
+	} {
+		sends := onIssue
+		sends.Alone, sends.Prefix = tc.alone, tc.prefix
+		if _, err := New([]Operation{agents, alone, read, sends}, nil, nil); (err == nil) != tc.taken {
+			t.Errorf("%s: New answered %v; want it taken into the catalogue: %t", name, err, tc.taken)
+		}
+	}
+}
+
 func TestMembersOnlyOneWriteCarriesStandBesideTheWriteThatMakesItsOtherChanges(t *testing.T) {
 	t.Parallel()
 	change := Operation{Name: "PATCH /api/v2/issues/{key}", Method: http.MethodPatch, Pattern: "/api/v2/issues/{key}"}

@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 const (
@@ -110,6 +111,58 @@ func TestAMessageThatTheWordsSendToSeveralSessionsAsksWhichOne(t *testing.T) {
 		choices := map[string]string{"path:key": "OPS-4", "value:target": "session-impl-02", "several:value:target": tc.many}
 		got := changeplan.FilledForTest(t, catalogue, operation, request, reads, choices, nil, written)
 		if len(got) != 1 || !strings.Contains(got[0], tc.want) {
+			t.Errorf("%s: plan = %s, want %s", name, got, tc.want)
+		}
+	}
+}
+
+// A message to an agent session goes where the session works, whichever of the two message writes
+// the words were first read as: to the session's own messages when it works on no issue, on its one
+// issue when it works on one, and on the issue the words or the page name when it works on several,
+// else a question which. A roster that says nothing of the work leaves the message as it was read.
+func TestAMessageToASessionGoesWhereTheSessionWorks(t *testing.T) {
+	t.Parallel()
+	catalogue := realCatalogue(t)
+	onIssue, held := catalogue.Named(issueMessage)
+	alone, heldAlone := catalogue.Named("POST /api/v2/agents/{session_id}/messages")
+	if !held || !heldAlone {
+		t.Fatalf("the catalogue holds no %s or no POST /api/v2/agents/{session_id}/messages", issueMessage)
+	}
+	roster := func(works string) map[string]string {
+		return map[string]string{rosterRead: `{"items":[{"session_id":"session-one","title":"The session","works_on":` + works + `}],"total":1}`}
+	}
+	agents := going.Page{Path: "/agents"}
+	spec := going.Page{Issue: "DEMO-3", Project: "DEMO", Path: "/issues/DEMO-3/spec"}
+	written := `{"body":"Please look again."}`
+	steer, aside := `{"body":"Please look again.","delivery":"steer"`, `{"body":"Please look again.","delivery":"aside"`
+	for name, tc := range map[string]struct {
+		operation goingapi.Operation
+		words     string
+		page      going.Page
+		works     string
+		choices   map[string]string
+		want      string
+	}{
+		"no issue, read as a message on an issue": {onIssue, "message the session: please look again at OPS-31", agents, `{"issues":[],"more":false}`,
+			map[string]string{"path:key": "OPS-31", "value:target": "session-one"}, "POST agents/session-one/messages " + steer + "}"},
+		"no issue, read as a message to the session": {alone, "message the session: please look again at OPS-31", agents, `{"issues":[],"more":false}`,
+			map[string]string{"path:session_id": "session-one"}, "POST agents/session-one/messages " + aside + "}"},
+		"one issue, read as a message to the session": {alone, "tell the session to look again", agents, `{"issues":["OPS-4"],"more":false}`,
+			map[string]string{"path:session_id": "session-one"}, "POST OPS-4/messages " + aside + `,"target":"session:session-one"}`},
+		"one issue, read as a message on another issue": {onIssue, "tell the session on OPS-9 to look again", agents, `{"issues":["OPS-4"],"more":false}`,
+			map[string]string{"path:key": "OPS-9", "value:target": "session-one"}, "POST OPS-4/messages " + steer + `,"target":"session:session-one"}`},
+		"several issues, the words name one": {alone, "tell the session to look again at DEMO-20", agents, `{"issues":["DEMO-20","DEMO-3"],"more":false}`,
+			map[string]string{"path:session_id": "session-one"}, "POST DEMO-20/messages " + aside + `,"target":"session:session-one"}`},
+		"several issues, the page names one": {onIssue, "ask the session to look again", spec, `{"issues":["DEMO-20","DEMO-3"],"more":false}`,
+			map[string]string{"path:key": "DEMO-3", "value:target": "session-one"}, "POST DEMO-3/messages " + steer + `,"target":"session:session-one"}`},
+		"several issues, none named": {alone, "tell the session to look again", agents, `{"issues":["DEMO-20","DEMO-3"],"more":false}`,
+			map[string]string{"path:session_id": "session-one"}, "Which of the issues session-one works on should it go on: DEMO-20 or DEMO-3?"},
+		"a roster that says nothing of the work": {alone, "tell the session to look again", agents, `null`,
+			map[string]string{"path:session_id": "session-one"}, "POST agents/session-one/messages " + aside + "}"},
+	} {
+		request := changeplan.Request{Words: tc.words, Page: tc.page}
+		got := changeplan.FilledForTest(t, catalogue, tc.operation, request, roster(tc.works), tc.choices, nil, written)
+		if !slices.Equal(got, []string{tc.want}) {
 			t.Errorf("%s: plan = %s, want %s", name, got, tc.want)
 		}
 	}

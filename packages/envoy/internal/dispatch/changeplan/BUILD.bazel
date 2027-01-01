@@ -18,6 +18,7 @@ go_library(
         "listed.go",
         "operations.go",
         "options.go",
+        "placed.go",
         "planner.go",
         "reads.go",
         "targets.go",

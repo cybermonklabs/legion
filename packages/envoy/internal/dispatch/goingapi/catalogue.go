@@ -44,10 +44,13 @@ import (
 // asks for one of them; Edits says the write changes a document's text by a batch the bar
 // builds from a person's words; Evented says each change the write makes appends an event, so
 // a write that answers 2xx and names no event in its write_recipients changed nothing; Copied
-// names the body members a write takes from the record its path names; and Stays, on a write
+// names the body members a write takes from the record its path names; Stays, on a write
 // with no Undo, says that it makes a record of its own, such as a new document, which stays where
 // it is after an Undo of the run, so its row says that it stays rather than that it cannot be
-// undone.
+// undone; and Alone, on a write that sends to the agent session a Prefix "session:" member names
+// on an issue, names the write, as its method and pattern, that sends the same to that session
+// with no issue ("POST /agents/{session_id}/messages"), so the bar sends to a session that works on
+// no issue by that write, and to a session that works on one issue on that issue.
 type Declared struct {
 	LeftOut       string
 	Own           Own
@@ -77,6 +80,7 @@ type Declared struct {
 	Evented       bool
 	Copied        Copied
 	Stays         bool
+	Alone         string
 }
 
 // Copied is how a write fills body members from the record its path names, which the bar reads as
@@ -245,9 +249,9 @@ type Parameter struct {
 // Idempotency-Key, so a request repeated under the key it was first sent with replays that answer
 // rather than writing again; a route that chooses per request whether it keys counts as unkeyed.
 // Records, Prefix, Fills, Choices, People, Label, Of, Noun, Row, Heading, Count, Words, Example,
-// Lead, Same, Beyond, Edits, Evented, Copied and Stays are as the route declares them, Records naming each
-// read, Copied its read and Same a write by the name of its operation in the catalogue, and Of a
-// served pattern; Needs holds the arm's.
+// Lead, Same, Beyond, Edits, Evented, Copied, Stays and Alone are as the route declares them, Records
+// naming each read, Copied its read and Same and Alone a write by the name of its operation in the
+// catalogue, and Of a served pattern; Needs holds the arm's.
 type Operation struct {
 	Name          string
 	Method        string
@@ -287,6 +291,7 @@ type Operation struct {
 	Evented       bool
 	Copied        Copied
 	Stays         bool
+	Alone         string
 }
 
 // Waits is why a write of the operation waits for the person when the run is in Auto-review, or ""
@@ -387,6 +392,10 @@ func New(operations []Operation, left []LeftOut, definitions map[string]json.Raw
 		if at, named := index[operation.Same]; operation.Same != "" && named && !held[at].Writes() {
 			return Catalogue{}, fmt.Errorf("%s says %s makes its change, and that is a read", operation.Name, operation.Same)
 		}
+		if at, named := index[operation.Alone]; operation.Alone != "" && (!named || !held[at].Writes() || !slices.Contains(slices.Collect(maps.Values(operation.Prefix)), "session:")) {
+			return Catalogue{}, fmt.Errorf("%s says %s sends the same to a session with no issue, and names no session by a Prefix \"session:\" member or the catalogue holds no such write",
+				operation.Name, operation.Alone)
+		}
 		for _, member := range slices.Sorted(maps.Keys(operation.Records)) {
 			read := operation.Records[member]
 			if at, named := index[read]; !named || held[at].Method != http.MethodGet {
@@ -396,8 +405,8 @@ func New(operations []Operation, left []LeftOut, definitions map[string]json.Raw
 		}
 		if read := operation.Copied.Read; read != "" {
 			at, named := index[read]
-			if !named || held[at].Method != http.MethodGet || slices.ContainsFunc(placeholders(held[at].Pattern), func(name string) bool {
-				return !slices.Contains(placeholders(operation.Pattern), name)
+			if !named || held[at].Method != http.MethodGet || slices.ContainsFunc(Placeholders(held[at].Pattern), func(name string) bool {
+				return !slices.Contains(Placeholders(operation.Pattern), name)
 			}) {
 				return Catalogue{}, fmt.Errorf("%s copies members from the record %s reads, and the catalogue holds no such read of a record its path names",
 					operation.Name, read)
@@ -410,7 +419,8 @@ func New(operations []Operation, left []LeftOut, definitions map[string]json.Raw
 	return Catalogue{operations: held, definitions: definitions, left: kept, index: index}, nil
 }
 
-func placeholders(pattern string) []string {
+// Placeholders are the names of the placeholders of pattern, in their order ("key" of "/issues/{key}").
+func Placeholders(pattern string) []string {
 	var names []string
 	for _, segment := range strings.Split(pattern, "/") {
 		if name, held := strings.CutPrefix(segment, "{"); held {
