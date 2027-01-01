@@ -562,6 +562,34 @@ func TestTheServerAnswersEveryReadThatTheReplaySends(t *testing.T) {
 		o.Embedder = azureClientFor(t, endpoint, embedKey, embedClient)
 		o.MeaningVectorArms = true
 	})
+	{
+		pairs, err := database.Pool.Query(t.Context(), `select t.artifact_id::text, t.block_id, exists (select 1 from document_blocks b where b.artifact_id = t.artifact_id and b.block_id = t.block_id),
+			(select count(*) from artifact_versions v where v.artifact_id = t.artifact_id) from (select distinct artifact_id, block_id from document_block_texts) t`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		type probed struct {
+			id, block string
+			stands    bool
+			versions  int
+		}
+		all, err := pgx.CollectRows(pairs, func(row pgx.CollectableRow) (probed, error) {
+			var p probed
+			err := row.Scan(&p.id, &p.block, &p.stands, &p.versions)
+			return p, err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		direct := httptest.NewServer(keeper.next)
+		t.Cleanup(direct.Close)
+		client, answers := newAPI(direct.URL, mixAgentToken, 4), map[string]int{}
+		for _, p := range all {
+			res := client.callRetry(t.Context(), "GET", "/api/v1/artifacts/"+p.id+"/blocks/"+p.block, who{}, nil)
+			answers[fmt.Sprintf("stands=%t versions>1=%t status=%d", p.stands, p.versions > 1, res.status)]++
+		}
+		t.Fatalf("PROBE of %d blocks in document_block_texts: %v", len(all), answers)
+	}
 	const draws = 2
 	var reads []*sentRead
 	for _, e := range s.entries {
