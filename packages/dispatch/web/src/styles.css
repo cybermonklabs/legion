@@ -645,6 +645,11 @@ html[data-issue-page-drawn]
 
 .dispatch-markdown pre {
   border-radius: 6px;
+  font-size: var(--text-xs);
+}
+
+.dispatch-markdown pre code {
+  font-size: inherit;
 }
 
 [data-node-words] .dispatch-markdown pre {

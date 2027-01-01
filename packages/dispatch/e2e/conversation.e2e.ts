@@ -150,7 +150,10 @@ test("Conversation owns the route, lists one card per message newest first, and 
     await expect(cards.first()).toContainText("From a disconnected agent");
     await expect(cards.last()).toContainText("First bold line");
     await expect(turn(page, "First bold line").locator("strong")).toHaveText("bold");
-    await expect(turn(page, "const x = 1;").locator("pre code")).toContainText("const x = 1;");
+    const code = turn(page, "const x = 1;").locator("pre code");
+    await expect(code).toContainText("const x = 1;");
+    await expect(code).toHaveCSS("font-size", "12px");
+    await expect(code.locator("..")).toHaveCSS("line-height", "20px");
     await expect(turn(page, "First bold line")).toContainText("Planner (e2e)");
     await expect(turn(page, "From a disconnected agent")).toContainText("session:ghost-se…");
 
