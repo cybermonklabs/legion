@@ -485,7 +485,7 @@ func (r *Reader) probe(ctx context.Context) error {
 	probeCtx, cancel := r.ownWait(ctx)
 	defer cancel()
 	_, err := bus.DefiniteOn(probeCtx, r.dial, func(ctx context.Context, conn *nats.Conn) (*nats.Msg, error) {
-		return bus.PullDefinitely(ctx, conn, &nats.Msg{Subject: r.api("CONSUMER.MSG.NEXT." + r.stream + "." + r.consumer), Data: fmt.Appendf(nil, `{"batch":%d,"no_wait":true}`, r.window+1)})
+		return bus.PullDefinitely(ctx, conn, &nats.Msg{Subject: r.api("CONSUMER.MSG.NEXT." + r.stream + "." + r.consumer), Data: fmt.Appendf(nil, `{"batch":%d,"no_wait":true,"idle_heartbeat":%d}`, r.window+1, time.Second)})
 	})
 	if errors.Is(err, nats.ErrPermissionViolation) && !errors.Is(err, bus.ErrNoDefiniteAnswer) {
 		return err

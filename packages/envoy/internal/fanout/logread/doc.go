@@ -18,11 +18,11 @@
 // first, and only a number that the leader does not hold is a Hole. A start above the number that the log
 // stores next is refused on a durable. A start below the log's first number gives a Hole from Next.
 //
-// One request asks for at most 1,000 messages and 4 MiB, and one reader has one request open. Eight
-// readers share one connection, so their open requests stay below its server-side limit. A message with a
-// reply address is a stored one, whatever its headers say. The reader takes messages from the inbox
-// itself, since the client library reads an empty stored message with a Status header as the server's
-// word.
+// A pull for deliveries asks for at most 1,000 messages and 4 MiB, and one reader has one such pull
+// open. Eight readers share one connection, so their open pulls stay below its server-side limit. A
+// message with a reply address is a stored one, whatever its headers say. The reader takes messages from
+// the inbox itself, since the client library reads an empty stored message with a Status header as the
+// server's word.
 //
 // A lane header is read at the leader before its message is returned, since a delivered header map omits
 // bytes after an empty line. A failed read leaves the message pending, and the next call reads it again
@@ -38,12 +38,13 @@
 //
 // An answer that names another stream, message number or consumer than the one asked for, or another
 // start for a durable, counts as no answer. No send of a request waits longer than the client's own
-// limit, whatever deadline the caller of Next has. With WithDial, a request that goes unanswered goes
-// out once more, within that limit again, and the two sends stay within the caller's deadline where it
-// has one. Next ends with its caller, with Close, and with the few errors that no further request mends:
-// a log that is gone, a missing right, a closed connection, a Hole and ErrSetBack. After every other
-// error it reads on at the next number that it has not returned, after a pause that grows from 10 to
-// 250 ms.
+// limit, whatever deadline the caller of Next has; a pull ends at its own expiry or where its heartbeat
+// goes missing. With WithDial, a request that gets no answer at all goes out once more, within that
+// limit again, and the two sends stay within the caller's deadline where it has one; a reset whose
+// answer names another durable or start does not go out again on a connection of its own. Next ends with
+// its caller, with Close, and with the few errors that no further request mends: a log that is gone, a
+// missing right, a closed connection, a Hole and ErrSetBack. After every other error it reads on at the
+// next number that it has not returned, after a pause that grows from 10 to 250 ms.
 //
 // A new private consumer replaces one that a request lost. The old one's deletion is sent and not waited
 // for, since a consumer whose server is gone answers none and an unused one ends by itself. Each create
@@ -66,11 +67,14 @@
 // them, is the request's answer, and a refusal there, of the request or of its reply subscription, is
 // the request's own and ends the reading. A pull whose heartbeat goes missing, as one does whose publish
 // or reply subscription the server refused, gets a probe on such a connection: a pull of the reader's
-// consumer for one message more than the consumer's limit, under a reply subject of the form that the
-// pull's own subscribes, which the server answers with a status and no message, and whose refusal ends
-// the reading. The reader leaves the pull all the same, and makes another private consumer or sets the
-// durable back at its next number. Where the connection of its own answers nothing too, the request
-// counts as unanswered. Without WithDial no refusal ends the reading.
+// consumer under a reply subject of the form that the pull's own subscribes, with a heartbeat and no
+// expiry, which the server answers with a bad-request status before it delivers anything, whatever the
+// consumer's settings. A refusal of the probe's publish or of its reply subscription ends the reading;
+// that status does not. It asks for one message more than a private consumer's limit too. The reader
+// leaves the pull all the same, and makes another private consumer or sets the durable back at its next
+// number. Where the connection of its own answers nothing too, the request counts as unanswered. Without
+// WithDial, a refusal ends the reading only where the client returns it as the answer to the reader's
+// own request.
 //
 // # A durable that two readings share
 //

@@ -620,6 +620,39 @@ func TestLiveAProbeTakesNoMessage(t *testing.T) {
 	}
 }
 
+func TestLiveAProbeOfAProvisionedDurableTakesNoMessage(t *testing.T) {
+	t.Parallel()
+	rig, dial := newRepeatRig(t)
+	rig.publish(t, 2)
+	name := provision(t, rig, 0)
+	js, err := jetstream.New(rig.conn, jetstream.WithDefaultTimeout(goesOnWithin))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := openDurable(t, liveRig{js: js, conn: rig.conn, stream: rig.stream}, name, 1, WithDial(dial))
+	consumer, err := rig.stream.Consumer(testwait.Context(t), name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := consumer.Info(testwait.Context(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.Config.MaxRequestBatch != 0 || before.NumPending == 0 {
+		t.Fatalf("the provisioned durable limits a request to %d messages and holds %d, want no limit and a message to take", before.Config.MaxRequestBatch, before.NumPending)
+	}
+	if err := r.probe(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	after, err := consumer.Info(testwait.Context(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Delivered.Consumer != before.Delivered.Consumer || after.NumPending != before.NumPending {
+		t.Fatalf("after the probe the durable delivered %d messages and holds %d, want %d delivered and %d held", after.Delivered.Consumer, after.NumPending, before.Delivered.Consumer, before.NumPending)
+	}
+}
+
 // TestLiveAStreamNotFoundAnswersTheRepeatOfARequest deletes the log, leaves a reader's request without an
 // answer on the reader's connection, a read of the log's state or of a message or the create of its next
 // consumer, and passes the request's repeat on a connection of its own to the server, which answers that
