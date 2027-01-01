@@ -680,13 +680,13 @@ Dispatch verifies close when all planned work requiring delivery has reached its
 A manual close or cancellation creates neither a delivery nor a pass.
 The retro can finish after the issue closes.
 
-An `after_merge` read counts when its matching branch basis in the same repository names the recorded merge.
+Outside the task workflow, an `after_merge` read counts when its matching branch basis in the same repository names the recorded merge.
 If the recorded merge went into a side branch, Legion uses the repository's default-branch basis instead.
 If the basis names a different branch or commit, Legion must prove that its merge contains the recorded merge.
 The proof binds both merge commits, the repository and the base branch to that read.
 A missing or failed proof leaves the check unread.
 A `before_merge` check applies at the required pull request's final head. A result for a repair's different revision cannot stand for it.
-For a task plan with recorded delivery, an `after_merge` or `default_branch` check needs a pass at the exact delivered merge for verified close.
+For a task plan with recorded delivery, each approved `after_merge` or `default_branch` check needs a pass at each exact merge that delivers work to which the check applies.
 
 Legion asks Dispatch for verified close once the issue's workflow snapshot shows that the selected tasks have settled.
 Dispatch checks delivery and results against its own records. A required check without a standing pass keeps the issue open.
@@ -765,9 +765,8 @@ It resolves the reasons for the change through independent results, not through 
    The change stays open if such a check has no result, or its answer is unread or unknown.
    An invalidated sole pass, an unresolved conflict or a failing carried check also keeps the change open.
    Defects and requests keep their existing withdrawal requirements.
-   A production check's reason resolves only where a fresh read of the change's own generation passes every `after_merge` and `default_branch` check that names no `ci_check`.
+   A failure reported by the daemon's former production check requires a corrective pull request, as described below.
    A read belongs to the generation the issue stands at when the read begins, whenever it was queued.
-   Where the read names no such check, only the merge of the change's own pull request ends the change.
 6. Once every carried reason resolves, Legion ends every task of the change and returns the issue to `verifying`.
    No fresh reviewer or architect acceptance step follows.
    The remaining [close conditions](#the-close) still apply.
@@ -785,8 +784,9 @@ A read already in progress when the change begins keeps its earlier generation a
 Withdrawing a reason of an active change requests that read immediately, without waiting for an unrelated result event.
 A parked change stays parked: neither a withdrawal nor an already-queued read restarts it or requests a new read or work.
 
-If a corrective pull request delivers the change, Dispatch judges the applicable checks at the corrective delivery.
-An earlier valid result still counts where it satisfies the same check's revision rules.
+A change started by a failure from the daemon's former production check needs a corrective pull request, because the daemon no longer starts assessments of the retained merge.
+That check keeps its recorded outcome, and Dispatch judges the applicable Verification checks at the corrective delivery.
+An earlier result still counts for a check where it meets that check's revision rules.
 
 ### What changes a check, and who else closes an issue
 
@@ -837,32 +837,38 @@ A next change that starts before the root closes leaves its existing check time 
 ## Checks that read a deployment
 
 A Verification check whose `subject` is `production` or `graph` observes the current deployment of its program.
-Use these subjects for programs whose deployments are recorded in Dispatch.
-Use `dispatch results --issue <KEY>` to identify the program's recorded deployment and confirm that it runs the revision the check needs.
-For verified close of a delivered task plan, the passing result must name the exact delivered merge.
-Checks outside the task workflow use the existing deployment rule. The live deployment must contain the required merge, and the result names the deployment commit.
-When Dispatch has no deployment for the program, the check reads `unknown` with the reason `no_deploy` and verified close remains pending.
+Use `dispatch results --issue <KEY>` to identify the deployment recorded in Dispatch and confirm it runs the revision required by the check.
+For verified close of a delivered task plan, the passing result must name the exact delivering merge.
+Outside the task workflow, the deployment must contain the required merge and the result names the deployment commit.
+When Dispatch has no deployment for the program, the check reads `unknown` with the reason `no_deploy`, and verified close remains pending.
 A check with no `subject` uses `code` and needs a passing result at a qualifying commit under [the close rules](#the-close).
+A post-merge pass comes from continuous integration (CI), another program, or an agent who made no commit of the change.
 
-### Retained production looks
+### Reporting previously assigned production work
 
-An agent that already holds a `Production check of` assignment reports the observation with `handoff_complete` and the exact `check_opened_at` and `look_id` from its brief.
-Use the result basis the brief names for each check. Verify that the live deployment contains the required merge before recording a live observation.
-A requirement that is still unobserved is pending. An observed unmet requirement is a failure.
-`legion state` lists any open retained checks.
-An open retained check can keep its session and pod after issue close until the check ends.
+A tester already running a Dispatch production task can finish and report that task, including after verified close if its claim is still live.
+Dispatch creates no new production tester task at delivery.
+
+If a `Production check of` assignment from the daemon still has an open look, report through `handoff_complete` using the exact `check_opened_at` and `look_id` from the brief.
+Use the result basis the brief names for each check and confirm that the live deployment contains the required merge before recording an observation.
+A requirement that is still unobserved is `pending` and closes the daemon check as `not_run`.
+An observed unmet requirement is a `fail`.
+The daemon starts no production look.
+It marks any open daemon checks `not_run` on boot, on issue resume or close as `done`, or at linger expiry.
+`legion state` lists any daemon checks that remain open.
 
 ## The finished tree
 
-A child's pod is deleted at close or once a retro or retained production check that uses it ends.
+A child's close deletes its pod and disk once any retro or previously taken Dispatch production task the close keeps running has finished.
 A root's close releases the admission slots still held once no other issue in its tree is in the workflow.
-The finished tree **lingers** for `linger_hours` (72 by default) in case work resumes. Each member's conversation stays in the session database.
-The root's close deletes the tree's Sandboxes when their sessions have no open retro or retained production check.
+The finished tree **lingers** for `linger_hours` (72 by default) in case work resumes, with each member's conversation kept in the session database.
+The root's close deletes the tree's Sandboxes when their sessions have finished any work the close keeps running.
 
 Closing a root from the Dispatch dashboard starts the linger for the whole tree.
 The conversation and work pushed to the issue's branch survive a stop.
 The workspace lives as long as its pod, and the next pod provisions it from that branch.
-Setting a `done` root back to `todo` starts a [next change](#the-next-change) if Dispatch closed it as verified. Otherwise Legion runs the tree again as a new generation, starting with the architect.
+Setting a `done` root back to `todo` starts a [next change](#the-next-change) if Dispatch closed it as verified.
+Otherwise Legion runs the tree again as a new generation, starting with the architect.
 
 ## The retro after a close
 
@@ -900,9 +906,9 @@ closes one hour later, so that a finding the retro sent at its end still wakes t
 The daemon counts what goes wrong with each agent: launches that fail, deaths while it had work
 outstanding, prompts it acknowledged without taking a turn or answering, and the times it was
 relaunched for that. A prompt the agent refused, answered busy, or ran no turn for is an answer:
-it charges nothing and ends the run of silent prompts. A turn that starts, a pending task that is
-delivered (a turn took it), and a production check look's report each set both counts back to
-zero. Once `prompt_failure_limit` sends of one task have failed with an answer other than
+it charges nothing and ends the run of silent prompts.
+A turn that starts, delivery of a pending task to a turn, or a report for a previously assigned daemon production look resets both counts.
+Once `prompt_failure_limit` sends of one task have failed with an answer other than
 a busy answer, the issue's architect is told once for that task with a `worker-stalled` notice,
 and the agent is kept. The count and the notice's mark stay with the task, so a restart neither
 drops the count nor tells twice, and a notice whose write failed is told at a later sweep. When a

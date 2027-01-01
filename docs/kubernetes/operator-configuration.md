@@ -127,7 +127,8 @@ each issue's pod (every role of it alike) and the image probe's.
   The stop leaves the issue where it stood, in its phase, and the stop frees no slot: an admission slot the issue held stays held, with no worker in it;
   an issue still waiting for a slot leaves the waiting line, because the next admission pass ends the start it was owed, unless a relaunch of that worker queued before the stop is still waiting to run.
   A stop is no claim failure, so the stop writes no workflow fact and the issue's architect is not told.
-  The workflow starts a stopped phase worker when the issue moves back into its phase, when the admission pass returns a parent from `awaiting_children`, or when the tree starts after re-admission.
+  The workflow starts a stopped phase worker when the issue moves back into its phase or when the admission pass returns a parent from `awaiting_children` once none of its Dispatch children are open.
+  Re-admission starts the tree again when the root is promoted or when the admission pass finds the tree running if the design gate opened first.
   Retrying a held issue also starts its worker if something else held the issue after the stop.
   Each of these brings the worker back in the session the claim kept.
 

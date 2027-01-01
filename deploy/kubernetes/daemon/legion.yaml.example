@@ -77,11 +77,8 @@ projects:
                                        # resolves for it, and the project's default is set in Dispatch
   # WIDGETS:                           # optional: a pull request touching a by_hand path is merged by a
   #   merge: { by_hand: ['^migrations/versions/'] } # person; each pattern matches anywhere in a path, so anchor it
-  #   production_check: tester         # optional: who works the production check a merge closing
-  #                                    # one of this project's issues opens: tester (the default,
-  #                                    # and what a project that names no key gets) runs the check
-  #                                    # as the tester; off opens none. The key decides the checks
-  #                                    # opened after a load, never one already open
+  #   production_check: tester         # legacy key accepted and ignored. Define post-merge
+  #                                    # checks in the issue's Verification document.
   #   review_on_github: approve         # optional: approve (default) submits APPROVE or REQUEST_CHANGES.
   #                                    # comment submits COMMENT. In both modes the Dispatch task
   #                                    # report supplies the verdict for the reviewed revision.
@@ -418,6 +415,9 @@ runtime:
     #                                  # stays on storage_class in either sandbox.
     #     keep_volume: false           # true: a non-virtual microVM issue pod's volume outlives the pod.
     #                                  # docs/kubernetes/a-kept-volume-on-a-microvm-pod.md, A kept volume on a microVM pod.
+    #     keep_volume_limit: 20        # optional: at most this many issue Sandboxes own a kept volume;
+    #                                  # a new one past it gets the pod-owned disk. No key: no limit.
+    #                                  # Needs keep_volume: true.
     #     metadata:                    # optional: a microVM pod's launcher serves the metadata
     #                                  # server's paths inside the pod. The pod then gets its
     #                                  # Google credential without the node's own address.

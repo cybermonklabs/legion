@@ -50,7 +50,7 @@ export const VerifiedCloseRequestSchema = /* @__PURE__ */ lazySchema(
 
 /**
  * Dispatch's record of one close request, the answer of the request and of each repeat of its
- * ID, a stale refusal included. `reason` names only keys and counts the record's reader may read.
+ * ID, a stale refusal included. `reason` names only keys the record's reader may read.
  * The route answers 200 with `outcome` closed or already_closed and 409 with `outcome` refused.
  */
 export const VerifiedCloseRecordSchema = /* @__PURE__ */ lazySchema(
@@ -74,13 +74,23 @@ const blocker = /* @__PURE__ */ lazySchema("verifiedCloseBlocker", () =>
     rule: refusalCode.exclude(["CLOSE_REVISION_STALE"]),
     keys: z.array(key),
     count: z.number().int().nonnegative(),
+    checks: z
+      .array(
+        z.object({
+          check: key,
+          repository: key,
+          pull_request: z.number().int().positive().optional(),
+          merge_commit: key,
+        })
+      )
+      .optional(),
   })
 );
 
 /**
  * `GET /api/v2/issues/{key}/close`: what blocks the verified close now, in rule order, and how
  * the issue closed once it has. An open issue with no blocker closes on the next request;
- * `blockers` lists only keys the reader may read and counts the rest. `close_request_id` is the
+ * `blockers` lists and counts only keys the reader may read. `close_request_id` is the
  * request the newest close names: a verified close's or a reasoned cancellation's, and
  * null for a fold, an ordinary close or an open issue. A fold is a cancelled close with no request.
  */

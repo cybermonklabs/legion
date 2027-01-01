@@ -27,15 +27,14 @@ import (
 
 func TestAnExplicitPostMergeWorkersReportAndCheckPermitOneVerifiedClose(t *testing.T) {
 	t.Parallel()
-	f := deliverProductionInput(t, "", map[string]any{"id": "verify", "role": "design", "needs": []string{"input"}})
+	f := deliverProductionInput(t, "")
 	close := testserver.CloseRig{RouteTour: f.RouteTour, Project: core.LegionProjectOfForTest(f.Issue.Key), Issue: f.Issue.Key, Daemon: f.Daemon}
 	close.ApproveVerification(t, ownCheckAfterMerge)
-	if slot := apitest.TaskSlotIn(t, f.Workflow(t), "verify"); slot.Ready {
-		t.Fatalf("the explicit worker was offered before its input was delivered: %+v", slot)
-	}
 	merge := apitest.MergeCommit
 	apitest.WriteKnownMergeOnBase(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, f.Issue.Key, "main", merge)
 	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
+	f.SetPlan(t, map[string]any{"id": "input", "role": "implementer", "merges": true},
+		map[string]any{"id": "verify", "role": "design", "needs": []string{"input"}})
 	attempt := f.Take(t, "verify", f.Team)
 	worker := f.Worker(t, "session-explicit-post-merge-worker")
 	binding := f.ConfirmRevision(t, attempt, worker, merge)

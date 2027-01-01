@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -121,6 +122,16 @@ func TestRetiredAttestedReviewKeepsOnlyItsHistoricalReceipt(t *testing.T) {
 
 func TestRetainedProductionLaunchReportsAsHistoryAfterVerifiedClose(t *testing.T) {
 	t.Parallel()
+	testRetainedProductionLaunchReports(t, true)
+}
+
+func TestRetainedProductionLaunchCanFinishBeforeVerifiedClose(t *testing.T) {
+	t.Parallel()
+	testRetainedProductionLaunchReports(t, false)
+}
+
+func testRetainedProductionLaunchReports(t *testing.T, afterClose bool) {
+	t.Helper()
 	f := deliverProductionInput(t, apitest.CloseDocumentCheck)
 	merge := apitest.MergeCommit
 	apitest.WriteKnownMergeOnBase(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, f.Issue.Key, "main", merge)
@@ -163,6 +174,21 @@ func TestRetainedProductionLaunchReportsAsHistoryAfterVerifiedClose(t *testing.T
 		f.Daemon, apitest.TakeTaskBody(f.Team, uuid.NewString(), 2)), http.StatusConflict)
 	passAfterMerge(t, f, "d1", merge)
 	close := testserver.CloseRig{RouteTour: f.RouteTour, Project: core.LegionProjectOfForTest(f.Issue.Key), Issue: f.Issue.Key, Daemon: f.Daemon}
+	if !afterClose {
+		facts := report.Facts{Summary: "Checked the delivered commit", Body: "{}", Verdict: "pass", Commit: apitest.TaskWorkflowHead}
+		refused := apitest.WantStatus(t, "refuse a retained tester's report at the pull head", f.Submit(t, check, binding, tester, facts), http.StatusBadRequest)
+		if !strings.Contains(refused.Body.String(), "must name its recorded merge commit "+merge) {
+			t.Fatalf("the refusal does not name the retained launch's merge: %s", refused.Body)
+		}
+		facts.Commit = merge
+		receipt := f.ReportFor(t, check, binding, tester, facts)
+		row := apitest.TaskAttemptIn(t, f.Workflow(t), check)
+		if !receipt.ForLaunch(f.Issue.Key, check, 1, tester.Token) || row.Report == nil || row.Report.ID != receipt.ID || !row.PassStands {
+			t.Fatalf("the retained tester's report did not stand at its merge: %+v", row)
+		}
+		requireVerifiedCloseOnce(t, close)
+		return
+	}
 	requireVerifiedCloseOnce(t, close)
 	facts := report.Facts{Summary: "Production found a defect", Body: "{}", Verdict: "fail", Commit: apitest.TaskWorkflowHead}
 	apitest.WantStatus(t, "refuse the retained launch's failure at the unmerged head", f.Submit(t, check, binding, tester, facts), http.StatusConflict)

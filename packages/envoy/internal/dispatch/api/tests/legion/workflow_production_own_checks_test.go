@@ -132,6 +132,71 @@ func TestVerifiedTaskCloseRequiresTheArchitectsPassAtTheDeliveredMerge(t *testin
 	}
 }
 
+func TestVerifiedCloseKeepsOneCheckPerDelivery(t *testing.T) {
+	t.Parallel()
+	for _, when := range []string{"after_merge", "default_branch"} {
+		t.Run(when, func(t *testing.T) {
+			t.Parallel()
+			f := deliverProductionInput(t, "", map[string]any{"id": "second", "role": "implementer", "merges": true})
+			close := testserver.CloseRig{RouteTour: f.RouteTour, Project: core.LegionProjectOfForTest(f.Issue.Key), Issue: f.Issue.Key, Daemon: f.Daemon}
+			close.ApproveVerification(t, ":::check{#k1 when=\""+when+"\"}\nThe delivery works at its merge.\n:::\n")
+			const firstPull, secondPull = apitest.SettlementPull, apitest.SettlementPull + 1
+			first := strings.Repeat("a", 40)
+			second := strings.Repeat("c", 40)
+			apitest.WriteKnownMergeOnBase(t, f.Database, apitest.SettlementRepo, firstPull, apitest.TaskWorkflowHead, f.Issue.Key, "main", first)
+			apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, firstPull)
+
+			f.ServeTaskPullIdentity(apitest.SettlementRepo, secondPull)
+			apitest.WriteHead(t, f.Database, apitest.SettlementRepo, secondPull, apitest.LifecycleNextHead, "open", f.Issue.Key)
+			apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, secondPull)
+			apitest.SeedExec(t, f.Database, "complete the second pull request's attribution", `update pull_request_heads
+				set attribution_complete = true where repo = $1 and number = $2`, apitest.SettlementRepo, secondPull)
+			worker := f.Worker(t, "session-second-delivery")
+			attempt := f.Take(t, "second", f.Team)
+			f.ReportFor(t, attempt, f.Confirm(t, attempt, f.Team, worker), worker, report.Facts{
+				Summary: "Published the second delivery", Body: "{}", Commit: apitest.LifecycleNextHead,
+				PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: secondPull},
+			})
+			apitest.WriteKnownMergeOnBase(t, f.Database, apitest.SettlementRepo, secondPull, apitest.LifecycleNextHead, f.Issue.Key, "main", second)
+			apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, secondPull)
+			for _, task := range []string{"input", "second"} {
+				snapshot := f.Workflow(t)
+				slot := apitest.TaskSlotIn(t, snapshot, task)
+				if !apitest.TaskAttemptIn(t, snapshot, slot.Attempt).Delivered {
+					t.Fatalf("fixture did not deliver %s", task)
+				}
+			}
+
+			passAfterMerge(t, f, "k1", second)
+			testserver.WantCloseRefused(t, close.Close(t, close.Daemon, uuid.NewString(), close.Revision(t)), apicode.CloseCheckPending, "k1")
+
+			type checkDelivery struct {
+				Check       string `json:"check"`
+				Repository  string `json:"repository"`
+				PullRequest int    `json:"pull_request"`
+				MergeCommit string `json:"merge_commit"`
+			}
+			type closeState struct {
+				Blockers []struct {
+					Rule   string          `json:"rule"`
+					Checks []checkDelivery `json:"checks"`
+				} `json:"blockers"`
+			}
+			response := apitest.WantStatus(t, "read which delivery the check still blocks", f.Call(t, http.MethodGet, "/close", f.Daemon, nil), http.StatusOK)
+			state := apitest.DecodeBody[closeState](t, response)
+			want := []checkDelivery{{"k1", apitest.SettlementRepo, firstPull, first}}
+			if len(state.Blockers) != 1 || state.Blockers[0].Rule != apicode.CloseCheckPending.Name() || !slices.Equal(state.Blockers[0].Checks, want) {
+				t.Fatalf("the close blockers name %+v, want only the unchecked first delivery %+v", state.Blockers, want)
+			}
+
+			recordPassAt(t, f, "k1", first, func(w http.ResponseWriter, _ *http.Request) {
+				core.WriteJSON(w, http.StatusOK, map[string]any{"status": "behind"})
+			})
+			requireVerifiedCloseOnce(t, close)
+		})
+	}
+}
+
 func requireVerifiedCloseOnce(t *testing.T, close testserver.CloseRig) {
 	t.Helper()
 	request, revision := uuid.NewString(), close.Revision(t)

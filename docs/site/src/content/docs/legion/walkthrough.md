@@ -1,6 +1,6 @@
 ---
 title: Walkthrough
-description: One issue going through Legion from handover to merge and verified close, with an example daemon in the operator's terminal.
+description: One issue going through Legion from handover to merge and verified close in Dispatch, with an example daemon in the operator's terminal.
 sidebar:
   order: 6
 ---
@@ -51,9 +51,10 @@ The tester and reviewer can start together on the reported revision.
 
 ## 5. The pull request
 
-The pull request's body follows Legion's template. It states the outcome, the reason, the change,
-the evidence and what remains to be proven. Legion's reviewer approves it as the review App.
-The issue's Details panel in Dispatch links to the pull request.
+The pull request's body states the outcome, the reason, the change, the evidence and what remains to be proven.
+Its `Checks:` line points to the Verification results, including checks due after the merge.
+Legion's reviewer approves it as the review App.
+Open the issue's Details panel in Dispatch to find the pull request.
 
 ![The issue header with its Details open, and the pull request Legion opened linked there as #42.](/legion/media/legion/pull-request.png)
 
@@ -72,12 +73,13 @@ which joins every commit message of the branch, puts none of Legion's internal t
 default branch. The merge lands under the repository's own rules, the checks it requires among
 them. Dispatch records delivery and waits for the other planned deliveries and applicable checks before verified close.
 
-## 8. Verified close
+## 8. Checks after the merge and verified close
 
-When the approved Verification requires post-merge checks, Dispatch keeps the issue open until those checks pass at the exact delivered merge.
-Legion sends the close refusal to the architect. The architect can run and record the missing checks or assign them to a task in the plan.
-For checks with `subject` set to `production` or `graph`, use `dispatch results --issue <KEY>` to confirm the program's deployment runs the required commit before observing the result.
+When the approved Verification requires `after_merge` or `default_branch` checks, Dispatch keeps the issue open until those checks pass at each applicable delivering merge.
+Legion sends the close refusal to the architect, who can run and record missing checks or assign them to a task in the plan.
+For checks with `subject` set to `production` or `graph`, use `dispatch results --issue <KEY>` to confirm that the program's deployment runs the required revision.
 The pull request's `Checks:` line gives the command for this issue and the full pull request head.
+A requirement observed as unmet is a `fail`, which Dispatch records as a defect for the architect to address in a new task on the same issue.
 
 When the required deliveries and checks stand, each child is closed and no defect or request remains open, Dispatch sets the issue to `done`.
 

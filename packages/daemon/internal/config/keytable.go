@@ -267,7 +267,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "projects", Default: "none: a file that configures the workflow is refused without it", RequiredBy: "when any of `dispatch_url`, `dispatch_token_file` and `github_apps` is set or `dispatch_token_broker` is true, and when runtime is kubernetes: every pod works one issue of one of the projects it names",
-			Description: "Each Dispatch project the daemon runs, by project key, one of them the daemon's own `project`; it names no repository to work in, since the daemon takes each issue's repository from Dispatch, which resolves it from the issue, its ancestors or the project, and an issue may name any repository both role Apps are installed on. Its block carries what only that project does — its production check, its default steps, its memory group, its experiments and the repositories whose commits carry their issue key.",
+			Description: "Each Dispatch project the daemon runs, by project key, one of them the daemon's own `project`; it names no repository to work in, since the daemon takes each issue's repository from Dispatch, which resolves it from the issue, its ancestors or the project, and an issue may name any repository both role Apps are installed on. Its block carries its default steps, memory group, experiments and the repositories whose commits carry their issue key.",
 			Read: func(value *yaml.Node, key string, file *fileConfig) error {
 				projects, raised, err := readProjects(value, key)
 				if err != nil {
@@ -389,11 +389,6 @@ var topLevelKeys = func() []keyDescriptor {
 			Name: "linger_hours", Default: "`72`", RequiredBy: "no",
 			Description: "How many hours a closed root's tree lingers before the daemon retires it, which is also where a claim carried out of that tree has its stop bounded; decimals allowed.",
 			Read:        reads(readHours, func(f *fileConfig, v *time.Duration) { f.Linger = v }),
-		},
-		{
-			Name: "production_check_hours", Default: "`336`, fourteen days", RequiredBy: "no",
-			Description: "Accepted for compatibility. Existing production checks keep the deadlines they recorded when they opened.",
-			Read:        reads(readHours, func(f *fileConfig, v *time.Duration) { f.ProductionCheckBound = v }),
 		},
 		{
 			Name: "pod_update_grace_minutes", Default: "`30`", RequiredBy: "no",
@@ -611,7 +606,7 @@ var nestedKeys = []memberGroup{
 		{Name: "memory", Default: "no tree of the project is drawn into a memory group", RequiredBy: "no",
 			Description: "What each tree this project opens runs with: which new trees are drawn into the memory group, and the overlays and instructions a drawn tree's roles then carry."},
 		{Name: "production_check", Default: "`tester`", RequiredBy: "no",
-			Description: "Accepted for compatibility. Both `tester` and `off` leave automatic production checks disabled. Verification checks come from the approved Verification document."},
+			Description: "Accepted for compatibility. This setting does not schedule a production check. Verification checks come from the approved Verification document."},
 		{Name: "review_on_github", Default: "`approve`", RequiredBy: "no",
 			Description: "The review this project's reviewer submits on GitHub. `approve` submits an approval or a request for changes. `comment` submits a COMMENT. In both modes the reviewer reports a pass or fail for the reviewed revision to Dispatch."},
 	}},
@@ -1062,6 +1057,8 @@ var nestedKeys = []memberGroup{
 			Description: "The StorageClass a microVM issue pod's own workspace volume is provisioned from; the controller's disk stays on `runtime.kubernetes.storage_class` in either sandbox."},
 		{Name: "keep_volume", Default: "`false`", RequiredBy: "no",
 			Description: "Whether a non-virtual microVM issue pod's workspace volume outlives the pod. The issue's Sandbox owns the claim through pod ends and the release of a pod no claim of the issue uses; deleting the Sandbox deletes the claim. Virtual and gVisor issue pods do not keep a volume under this setting."},
+		{Name: "keep_volume_limit", Default: "no limit", RequiredBy: "no",
+			Description: "The most issue Sandboxes of the project that own a kept claim, a non-negative integer that needs `keep_volume: true`. The daemon counts the project's Sandboxes that own a kept claim, scoped ones included, before it creates an issue Sandbox with one; at the limit it creates the Sandbox with the pod-owned disk `keep_volume: false` gives, records the refusal on the Sandbox, writes a `KeptVolumeLimitReached` Event on it, and tells the issue's roles its disk is not kept. A launch whose Codex workspace needs a kept volume makes no Sandbox at the limit and waits for room. In the first minute after the daemon starts, a launch that would get a kept claim below the limit waits for that minute to end, because a create an earlier daemon sent can still land. A Sandbox that owns a kept claim keeps it when the limit is lowered. A limited Sandbox keeps its pod-owned disk until the Sandbox is deleted; the issue's next new Sandbox is counted again."},
 		{Name: "block_work", Default: "omitted", RequiredBy: "no",
 			Description: "Use an ext4 workspace and seed the worker image's Lean toolchain on a pod-owned block disk. The change takes effect the next time a selected microVM issue pod starts. It requires `keep_volume: false` and reserves the `work-mount` and `workdisk-state` volumes, the `/work` mount, and the worker image's `/usr/local/libexec/legion-workdisk-launcher` and `/usr/local/libexec/legion-seed-lean`."},
 		{Name: "metadata", Default: "a microVM pod's launcher serves no metadata endpoint", RequiredBy: "no",

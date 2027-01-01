@@ -399,9 +399,9 @@ Set `LEGION_GITHUB_QUOTA_METRICS_LISTEN_ADDR` to a TCP `host:port` in the enviro
 `legion start`. An unset or empty value opens no quota port. The daemon refuses to start if it
 cannot bind the address or if it runs without its own workflow GitHub counting transport.
 The daemon reserves the port before booting the workflow and releases it if startup fails.
-Scrape `GET /metrics` on that separate listener. It serves quota metrics only, without
-authentication, so use an address reachable only from the scraper. Do not expose it through
-the daemon API, the worker stream, or a public service.
+Scrape `GET /metrics` on that separate listener.
+It serves the quota metrics and, on a Kubernetes project whose issue Sandboxes keep volumes, the `legion_kept_volume_*` metrics, without authentication, so use an address reachable only from the scraper.
+Do not expose it through the daemon API, the worker stream, or a public service.
 
 The `github_api_rate_limit_*` metrics come from real upstream replies to the daemon's existing
 GitHub traffic, including boot requests. Each reported reset keeps its highest observed
@@ -659,7 +659,9 @@ Dispatch read them, delete the files, then install every App from
   - `pods`: get, list, watch; `pods/log`: get;
   - `services`: list, watch, so a launch checks its repository cache's Service is the cache's
     own before an issue pod is told its address;
-  - `events`: list;
+  - `events`: list, and create for the `KeptVolumeLimitReached` Event that
+    `runtime.kubernetes.sandbox.microvm.keep_volume_limit` writes on a Sandbox it made without a
+    kept claim (without create the daemon logs the missing Event and goes on);
   - and a cluster-scoped get on the CRD `sandboxes.agents.x-k8s.io` and a get on the Deployment
     `agent-sandbox-controller` in `agent-sandbox-system`.
 
@@ -722,9 +724,12 @@ What each part is for:
 
 - **`project`** is the Dispatch project key, and it must also be a key of `projects`, which names
   each Dispatch project the daemon runs ([its repositories](#the-projects-repositories) come from Dispatch).
-- **`projects.<KEY>.production_check`** and **`production_check_hours`** are accepted for compatibility. Retained production checks use their recorded role and deadline.
-  Specify post-merge checks in the issue's Verification and assign a plan task when a worker should run them. Dispatch [verifies the results at delivery](/legion/legion/concepts/#the-close).
-  `projects.<KEY>.deploys` is still accepted and unused. The loader warns once per project that sets it, `legion start` logs the warning, and `legion config check` prints it after `Config OK` and exits 0. Remove the unused key.
+- **`projects.<KEY>.production_check`** accepts `tester` or `off` for compatibility and ignores the value.
+  Define post-merge checks in the issue's approved Verification and assign a task in the plan when a worker should run them.
+  Dispatch [checks the results at delivery](/legion/legion/concepts/#the-close).
+- **`projects.<KEY>.deploys`** is accepted and ignored.
+  The loader warns once per project that sets it, `legion start` logs the warning, and `legion config check` prints it after `Config OK` and exits 0.
+  Remove the unused key.
 - **`projects.<KEY>.review_on_github`** (optional) controls the review the project's reviewer submits
   on GitHub. With `approve`, the default, the reviewer submits `APPROVE` or `REQUEST_CHANGES`, and the
   merger asks for a fresh approval after merging the base where the repository requires it. Where
@@ -1287,6 +1292,9 @@ What each part is for:
   or a person re-admits its issue, a move of it or its root back to `todo`
   ([Supervision](/legion/legion/concepts/#supervision)).
 
+- **`production_check_hours`** is accepted and ignored. The loader warns once when the key is set.
+  `legion start` logs the warning, and `legion config check` prints it after `Config OK` and exits 0.
+  Remove the unused key.
 - **`pod_update_grace_minutes`** (optional, 30 by default) is how many minutes a pod update round
   waits for its roles; decimals are allowed.
   A repository cache that is not ready can keep the pod past that bound.
@@ -1924,7 +1932,7 @@ Closing the terminal leaves the project without one, and the daemon logs
    A claim whose session supervise's `forgetSession` has dropped comes back in a new session
    instead.
    When an issue leaves the workflow (a move to `backlog` or `icebox`), when a claim moves to
-   another tree, for the checking role when a retained production look ends, at a project pause
+   another tree, at a project pause
    and at a root agent's exit, the daemon ends the session and keeps it; when the desired state
    wants the agent again, it starts it, resuming its saved conversation where one is kept.
    A boot session-name conflict fails the claim.
@@ -1959,7 +1967,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   memory: 6 issues — 3 memory (random), 2 none (off), 1 none (random)
   plan-length: 4 issues — 2 control (random), 2 long (random)
   roots waiting on a person: 1, 0 answered and standing in the admission line — WIDGETS-9 waits on ask 7f3c2a10, unanswered
-  open production checks: 1; the oldest, WIDGETS-12 #42 at 4b7d2a1, worked by the tester, look 1 woken by merge at 2026-10-03T10:15:02Z, next look 2026-10-17T10:15:02Z
+  open production checks: none
   open update rounds: none
   agents in a tool call: 1 — WIDGETS-12 tester "bash toolu_01F3 since 2026-10-03T10:41:07Z"
   pending Dispatch status writes: none
@@ -2162,13 +2170,9 @@ Closing the terminal leaves the project without one, and the daemon logs
   what is recorded, and the daemon resumes
   the architect itself on the pass that reads the answer, taking no further slot for it.
 
-  The `open production checks` line counts retained production checks that are still open.
-  When any remain, the line gives the oldest one's pull request, merge commit, role, look number and timing.
-
-  To move a retained check's existing wake earlier, use `legion project reschedule-check --issue <key> --opened-at <openedAt> --looks <looks> --wake-at <time> --operator-token-file <file>`.
-  Read `openedAt` and `looks` from `legion state --json`. The check must be waiting between looks. Give a wake time at least one minute ahead and before its current wake and final bound.
-  A parked check waits for verification to resume. After a failed look, the new wake must be at or after the earliest retry time. Queued start-hold retries keep their scheduled times.
-  Each check accepts one override every two hours. Repeating the same time succeeds without extending that interval.
+  The `open production checks` line counts any remaining production checks in the daemon's records.
+  The daemon marks those checks `not_run` at boot, so the line reads `none` once they are closed.
+  If any remain, the line gives the oldest one's pull request, merge commit, role, look number and timing.
 
   The `agents in a tool call` line names every claim in a turn whose agent is in a tool call the
   daemon has seen the start of and no end of: how many, and each by issue and role with the tool,
@@ -2304,10 +2308,10 @@ Closing the terminal leaves the project without one, and the daemon logs
   An answered root in the admission line reads `waiting`, and an issue at work whose
   worker runs, one `held` and a root whose ask a person has not answered yet, which `waitingOn`
   answers for, read nothing. Neither does an issue the record does not hold in the workflow.
-  For a closed issue whose production check is open, `check` (`repo`, `pullRequest`, `mergeCommit`, `openedAt`, `role` —
-  the role the check recorded as the one that works it — `looks`,
-  `lookOpen`, `lastWake` with its `kind`, `detail` and `at`, `nextWakeAt`, when the next look is
-  due, and `last`), the
+  For a production check that remains open in the daemon, `check` carries `repo`, `pullRequest`,
+  `mergeCommit`, `openedAt`, the recorded `role`, `looks`, `lookOpen`, and `lastWake` with its
+  `kind`, `detail` and `at`. `nextWakeAt` shows the saved wake time, and `last` is always `false`.
+  The JSON also includes the
   `controllerLocator`, `pendingStatusWrites`,
   `heldOutboxRows` ([An issue's stop or start waits behind its own launch](/legion/legion/troubleshooting/#an-issues-stop-or-start-waits-behind-its-own-launch)),
   `wakesWaiting` (each wake the pacing holds until its turn, in claim order: `claim`, `issue`,
@@ -2355,8 +2359,7 @@ Closing the terminal leaves the project without one, and the daemon logs
     registered and said it is ready by then. The first shim hello moves the deadline from the
     launch's provisioning bound to the base registration bound.
   - `launchFailures`: how many of the claim's launches failed since its agent was last ready or the
-    claim was last retried. A retained production check's retry of a claim whose launches ran out keeps the
-    count one short of the limit.
+    claim was last retried.
   - `launchFailureLimit`: `launch_failure_limit`, the count at which the claim fails. That many
     failed launches within an hour also hold its next launch (`launch-held`).
 

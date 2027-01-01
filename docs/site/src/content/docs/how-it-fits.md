@@ -146,13 +146,13 @@ business.
    steps, the planner, implementer, tester and reviewer. A review that requests changes sends it
    back to the implementer, and through the steps after it again.
 6. Where the plan has the architect's acceptance step (in the default steps, once the reviewer
-   approves), the architect reads the evidence and accepts the change (or sends it back).
-   The merger reads the pull request and merges the head it read under the repository's rules.
+   approves), the architect reads the evidence and accepts the change or sends it back.
+   The merger supplies its own merge message and merges the head it read under the repository's rules.
    The retrospective can run alongside the merger.
 7. The coordinator asks Dispatch for verified close once the selected work settles.
-   Dispatch keeps the issue open while an applicable check still needs a pass at delivery.
-   The architect receives the refusal and can run and record the missing checks or assign them to a task in the plan.
-8. Dispatch marks the issue Done once all required deliveries and checks stand and no child, defect or ask is open.
+   Dispatch checks the results required by the approved Verification document at each delivering merge.
+   If a pass is missing, the architect receives the reason for refusal and can run and record the check or assign it to a task in the plan.
+8. Dispatch marks the issue Done once its required deliveries and checks stand and no child, defect or ask is open.
    Dispatch records a check failure after delivery as a defect for the architect to address in a new task on the same issue.
    Repository work needs a new pull request on the same branch.
    A change with no own pull request and only an external record corrected can use

@@ -119,7 +119,8 @@ later phases fill in their own lines:
 - **Look at first** and **Not proven / risk**: written by Legion's reviewer, or by its implementer
   on a task whose plan has no reviewer step, naming where a wrong decision would hurt and, where
   one stands, a risk.
-- **Checks due after delivery** appear in the same read. A check without a passing result at the required revision keeps verified close pending.
+- **Checks due after delivery** appear in that same read.
+  A check has no result until one is recorded, and a requirement observed as unmet is a `fail`.
 - Any line your repository's own instructions derive from the paths the change touches, such as a
   checklist named for each kind of path: after the task's last step, the retro recomputes it for
   the whole change, the way those instructions say.
@@ -145,12 +146,13 @@ A change with no own pull request and only an external record corrected can use 
 Only a new version of the Verification document that you approve removes or rewords a check.
 Where the plan names architect acceptance, that task judges its assigned revisions against the goal, requirements and checks.
 For post-merge checks that still need a pass, Legion sends the close refusal to the architect.
-The architect can run the checks and record the results or assign the work to a task in the plan.
+The architect can run the checks and record the results at each applicable delivering merge or assign the work to a task in the plan.
+The pull request's **Checks** line gives the `dispatch results` command to read the results.
 See the [rules for results at delivery](/legion/legion/concepts/#the-close).
 After the close the tree lingers for three days (`linger_hours`, 72 by default) in case the work
 resumes: its sessions are kept, and under Kubernetes its pods and their disks go at the close, and
 a re-admission makes them afresh.
-An issue whose retro after the close is open keeps its pod past the close, until the retro ends.
+An issue can keep its pod past verified close while its retro or a previously taken Dispatch production task finishes.
 
 ## Stop, park or rerun
 
