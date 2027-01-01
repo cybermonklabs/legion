@@ -356,11 +356,11 @@ func TestAListsQueryIsFilledFromTheSchemaOfEachKeyTheWordsTouch(t *testing.T) {
 	}, `{"query:q":"login","q":"wrong"}`)
 	catalogue := chosenCatalogue(t)
 	operation, _ := catalogue.Named(listAsks)
-	change, _, err := fillOperation(t.Context(), source, catalogue, operation, Request{Words: "my 5 open asks Ana answered on the logo issue that mention login", Project: "DEMO"})
+	changes, _, err := fillOperations(t.Context(), source, catalogue, operation, Request{Words: "my 5 open asks Ana answered on the logo issue that mention login", Project: "DEMO"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	call, err := goingapi.ParseCall(change.Arguments)
+	call, err := goingapi.ParseCall(changes[0].Arguments)
 	if err != nil {
 		t.Fatal(err)
 	}

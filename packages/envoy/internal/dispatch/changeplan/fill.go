@@ -108,14 +108,6 @@ type filler struct {
 	row           string
 }
 
-func fillOperation(ctx context.Context, source Source, catalogue goingapi.Catalogue, operation goingapi.Operation, request Request) (agentwire.PlanChange, string, error) {
-	changes, said, err := fillOperations(ctx, source, catalogue, operation, request)
-	if err != nil {
-		return agentwire.PlanChange{}, "", err
-	}
-	return changes[0], said, nil
-}
-
 func fillOperations(ctx context.Context, source Source, catalogue goingapi.Catalogue, operation goingapi.Operation, request Request) ([]agentwire.PlanChange, string, error) {
 	words, said, _ := request.whole()
 	latest := issueKeys(request.Words)

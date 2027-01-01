@@ -463,17 +463,6 @@ func (c Catalogue) Groups() []string {
 	return groups
 }
 
-// InGroup is every operation of one resource group, ordered by name.
-func (c Catalogue) InGroup(group string) []Operation {
-	var kept []Operation
-	for _, operation := range c.operations {
-		if operation.Group == group {
-			kept = append(kept, operation)
-		}
-	}
-	return kept
-}
-
 // Match is the operation a call of that method and path names, with the values its path
 // placeholders hold. A write whose route has arms is matched on the body member the arms pick, so
 // a body that names no arm, or one the catalogue does not offer, matches nothing.

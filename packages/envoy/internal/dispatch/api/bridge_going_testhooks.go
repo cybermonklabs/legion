@@ -34,8 +34,6 @@ func AgentListenerSForTest(v *core.AgentListener) *server {
 
 var BuildGoingAPIForTest = buildGoingAPI
 
-var GoingAgentReadRouteForTest = goingAgentReadRoute
-
 var GoingAPIArmMemberForTest = goingAPIArmMember
 
 var GoingAPIServedForTest = goingAPIServed

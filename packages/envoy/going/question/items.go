@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -360,9 +359,4 @@ func query(values map[string]string) string {
 		q.Set(name, value)
 	}
 	return q.Encode()
-}
-
-func atoi(text string) int {
-	number, _ := strconv.Atoi(text)
-	return number
 }

@@ -53,7 +53,6 @@ const (
 	peoplePages          = 5
 	rosterPage           = 200
 	rosterPages          = 5
-	rosterPasses         = 3
 )
 
 var issueKey = regexp.MustCompile(`(?i)\b` + text.IssueKeyShape + `\b`)

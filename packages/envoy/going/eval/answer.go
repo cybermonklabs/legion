@@ -386,17 +386,3 @@ func labelBounds(line string, from, to int) bool {
 	}
 	return true
 }
-
-func wholeIndex(line, form string) int {
-	for start := 0; start < len(line); {
-		index := strings.Index(line[start:], form)
-		if index < 0 {
-			return -1
-		}
-		if at := start + index; onWordBounds(line, at, at+len(form)) {
-			return at
-		}
-		start += index + 1
-	}
-	return -1
-}

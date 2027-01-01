@@ -567,7 +567,7 @@ func TestTheAgentGetsOnlyItsModelSettings(t *testing.T) {
 func TestTheAgentRunsAtNiceTenInAProcessGroupOfItsOwn(t *testing.T) {
 	t.Parallel()
 	listener := newStandInListener(t, standInServes)
-	superviseStandIn(t, listener, nil, agentDefaultBounds, clock.Real())
+	superviseStandIn(t, listener, nil, agentBoundsFor(memorybudget.SplitOf(0)), clock.Real())
 	hello := listener.awaitHello(t)
 	awaitCondition(t, "the agent's renewals", 10*time.Second, func() bool { return !listener.LastRenewal().IsZero() })
 	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", hello.pid))

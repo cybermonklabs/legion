@@ -10,6 +10,25 @@ import (
 	"github.com/sjawhar/envoy/going/question"
 )
 
+type decideOnly struct {
+	Source
+	decide Decide
+}
+
+func (d decideOnly) Decide(ctx context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error) {
+	return d.decide(ctx, state, questions)
+}
+
+func readWants(ctx context.Context, decide Decide, request Request) (Wants, error) {
+	p := wantsPlanner(request)
+	p.ctx, p.source = ctx, decideOnly{decide: decide}
+	asked, err := p.intent()
+	if err != nil {
+		return Wants{}, err
+	}
+	return wantsOf(asked), nil
+}
+
 func TestReadWantsReadsTheWordsWithThePlansOwnOperationQuestions(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -31,7 +50,7 @@ func TestReadWantsReadsTheWordsWithThePlansOwnOperationQuestions(t *testing.T) {
 			}
 			return source.Decide(ctx, state, questions)
 		}
-		got, err := ReadWants(t.Context(), decide, Request{Words: row.words, Project: "DEMO"})
+		got, err := readWants(t.Context(), decide, Request{Words: row.words, Project: "DEMO"})
 		if err != nil {
 			t.Fatal(err)
 		}

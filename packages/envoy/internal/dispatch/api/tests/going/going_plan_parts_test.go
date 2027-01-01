@@ -120,13 +120,34 @@ func planJSON(t *testing.T, plan *goingplan.Plan) any {
 	return decoded
 }
 
+const (
+	partShape  = "shape"
+	partWords  = "words"
+	partPlaced = "placed"
+)
+
+var planPartClasses = map[string]string{
+	"run": partShape, "plan": partShape, "mode": partShape, "state": partShape, "version": partShape,
+	"summary": partWords, "titles": partWords,
+	"rows.row": partShape, "rows.tool": partShape, "rows.class": partShape, "rows.state": partShape,
+	"rows.needs": partShape, "rows.created": partShape, "rows.item": partShape, "rows.issue": partShape,
+	"rows.fields": partShape, "rows.undoable": partShape, "rows.editable": partShape, "rows.also": partShape,
+	"rows.unchanged": partShape, "rows.retry": partShape, "rows.outcome_unknown": partShape, "rows.changed_since_approval": partShape,
+	"rows.review.outcome": partShape, "rows.review.reason": partShape, "rows.review.needs_row": partShape,
+	"rows.claim.kind": partShape, "rows.claim.id": partShape,
+	"rows.values.in": partShape, "rows.values.name": partShape, "rows.values.label": partShape, "rows.values.type": partShape,
+	"rows.values.allowed": partShape, "rows.values.editable": partShape, "rows.values.head": partShape, "rows.source.field": partShape,
+	"rows.arguments": partPlaced, "rows.before": partPlaced, "rows.after": partPlaced, "rows.values.value": partPlaced, "rows.was": partPlaced,
+	"rows.reason": partWords, "rows.says": partWords, "rows.values.shown": partWords, "rows.source.record": partWords, "rows.source.words": partWords,
+}
+
 func TestEveryPartOfAPlanIsClassedAndALostReaderSeesItAsItsClassSays(t *testing.T) {
 	t.Parallel()
 	catalogue, err := api.BuildGoingAPIForTest(servedV2Routes())
 	if err != nil {
 		t.Fatal(err)
 	}
-	parts := core.GoingRowPartsForTest
+	parts := planPartClasses
 	walked := map[string]bool{}
 	planParts(reflect.TypeFor[goingplan.Plan](), "", walked)
 	if len(walked) < 20 {
@@ -173,7 +194,7 @@ func TestEveryPartOfAPlanIsClassedAndALostReaderSeesItAsItsClassSays(t *testing.
 			t.Fatal(err)
 		}
 		switch parts[path] {
-		case core.GoingPartShapeForTest:
+		case partShape:
 			if string(before) != string(after) {
 				t.Errorf("the shape %s changed from %s to %s", path, before, after)
 			} else if string(before) != "null" {
@@ -189,7 +210,7 @@ func TestEveryPartOfAPlanIsClassedAndALostReaderSeesItAsItsClassSays(t *testing.
 				continue
 			}
 			hidden++
-			if want, placed := kept[path]; placed && parts[path] == core.GoingPartPlacedForTest && !strings.Contains(string(after), want) {
+			if want, placed := kept[path]; placed && parts[path] == partPlaced && !strings.Contains(string(after), want) {
 				t.Errorf("the placed part %s lost %s, which its route fixes: %s", path, want, after)
 			}
 		}

@@ -3,7 +3,6 @@
 package going_test
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -79,18 +78,6 @@ func (r goingReadsRig) working(t *testing.T, login, words string) (string, strin
 		}
 	})
 	return run, claim.Run.LeaseToken
-}
-
-func (r goingReadsRig) saveToolStep(t *testing.T, run, token string, step int, tool, result string) {
-	t.Helper()
-	body, err := json.Marshal(map[string]any{"call": map[string]string{"tool": tool}, "result": result})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.client.Step(t.Context(), agentwire.StepRequest{Run: run, LeaseToken: token, Step: step,
-		Kind: agentwire.StepTool, Body: body, Note: "read " + tool}); err != nil {
-		t.Fatalf("save the step of %s: %v", tool, err)
-	}
 }
 
 func (r goingReadsRig) webRead(t *testing.T, run, token string, call int, address string) (agentwire.CallAnswer, error) {

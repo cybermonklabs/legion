@@ -268,14 +268,6 @@ const SourceSessionForTest = sourceSession
 
 var RunsMadeFromForTest = runsMadeFrom
 
-var GoingRowPartsForTest = goingRowParts
-
-const GoingPartShapeForTest = goingPartShape
-
-const GoingPartWordsForTest = goingPartWords
-
-const GoingPartPlacedForTest = goingPartPlaced
-
 func AgentListenerSlotsForTest(v *AgentListener) chan struct{} { return v.Slots }
 
 type AgentReadQueueForTest = AgentReadQueue

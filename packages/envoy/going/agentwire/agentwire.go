@@ -58,10 +58,6 @@ const (
 
 var Lines = []string{LineAsk, LineDo, LineFile}
 
-type LineAnswer struct {
-	Line string `json:"line"`
-}
-
 // PlanProposal is a plan the agent asks the server to keep. Filed says that it is the one new
 // issue of the File line, planned after the agent's own reading of the words did not find a
 // change that needs a plan. The server approves such a plan at once only in a run of the kind
@@ -114,14 +110,6 @@ type PlanRun struct {
 	Tool      string          `json:"tool"`
 	Arguments json.RawMessage `json:"arguments"`
 	Step      int             `json:"step,omitempty"`
-}
-
-type PersonStep struct {
-	Plan     int       `json:"plan"`
-	Approved []PlanRun `json:"approved,omitempty"`
-	Unticked []int     `json:"unticked,omitempty"`
-	Revise   string    `json:"revise,omitempty"`
-	Rows     []PlanRun `json:"rows,omitempty"`
 }
 
 const (
@@ -283,7 +271,6 @@ type ClaimedRun struct {
 	LeaseEndsAt  time.Time       `json:"lease_ends_at"`
 	History      []SavedStep     `json:"history"`
 	Rows         []PlanRun       `json:"rows,omitempty"`
-	Turns        []Turn          `json:"turns"`
 	Person       string          `json:"person"`
 	Replied      bool            `json:"replied,omitempty"`
 	Answered     bool            `json:"answered,omitempty"`
@@ -346,32 +333,11 @@ const (
 
 const EarlierTurns = 8
 
-type Turn struct {
-	Run   string   `json:"run"`
-	Words string   `json:"words"`
-	Notes []string `json:"notes"`
-}
-
 type SavedStep struct {
 	Step int             `json:"step"`
 	Kind string          `json:"kind"`
 	Body json.RawMessage `json:"body,omitempty"`
 	Note string          `json:"note"`
-}
-
-const WholeTurns = 8
-
-func WholeFrom(history []SavedStep) int {
-	models := 0
-	for at := len(history) - 1; at >= 0; at-- {
-		if history[at].Kind != StepModel {
-			continue
-		}
-		if models++; models == WholeTurns {
-			return history[at].Step
-		}
-	}
-	return 0
 }
 
 type Lease struct {
@@ -519,16 +485,5 @@ type EndRequest struct {
 }
 
 const OfferContinue = "continue"
-
-const OfferUndo = "undo"
-
-const FrameEnd = "end"
-
-type EndFrame struct {
-	State  string   `json:"state"`
-	Reason string   `json:"reason,omitempty"`
-	Offers []string `json:"offers"`
-	Issue  string   `json:"issue,omitempty"`
-}
 
 type EndAnswer struct{}

@@ -45,9 +45,9 @@ func ReadLine(ctx context.Context, decide Decide, request Request, survive Survi
 // page as this_page, so that words there that say what the document's work should do read as an
 // edit of it; on another page of an issue, its key as this_issue, so that words such as this or
 // it name that issue. Every other page is asked as the bounds of question.FirstLine were set.
-// Questions are those of the words' writes, which ReadWants asks, and question.AsksQuestions; Read
-// reads their answers into a reading, with a nil field for a part whose answers are missing. Words
-// that are an issue key or one quoted phrase have no Questions.
+// Questions are those of the words' writes, which the planner's intent asks, and
+// question.AsksQuestions; Read reads their answers into a reading, with a nil field for a part whose
+// answers are missing. Words that are an issue key or one quoted phrase have no Questions.
 type LineAsk struct {
 	State     map[string]any
 	Questions map[string]agentloop.Question

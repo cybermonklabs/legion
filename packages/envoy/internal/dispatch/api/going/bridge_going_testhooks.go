@@ -65,8 +65,6 @@ const GoingSentNotUndoneWordsForTest = goingSentNotUndoneWords
 
 const GoingStreamPollForTest = goingStreamPoll
 
-var GoingToolsLeftOutForTest = GoingToolsLeftOut
-
 func GoingUnwrittenKindsForTest() []string { return slices.Clone(goingUnwrittenKinds) }
 
 var KeptGoingFieldForTest = keptGoingField
