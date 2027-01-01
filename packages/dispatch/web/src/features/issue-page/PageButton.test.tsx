@@ -25,25 +25,27 @@ test("on the issue page the page's own button takes the page's palette, and a sh
   expect(marked[0]?.getAttribute("data-palette")).toBe("page");
 });
 
-test("the page's button is the small one unless it is given a look, and each look has the page's palette", () => {
+test("the page's button has the looks of the shared button, and each look has the page's palette", () => {
   render(
     <>
       <PageButton>Details</PageButton>
-      <PageButton variant="secondary-small">Small</PageButton>
-      <PageButton variant="secondary">Steps</PageButton>
+      <Button>Shared</Button>
+      <PageButton variant="ghost">Steps</PageButton>
+      <PageButton variant="link">Reply</PageButton>
       <PageButton variant="primary">Chart</PageButton>
     </>
   );
-  const buttons = screen.getAllByRole("button");
-  const [unset, small, secondary, primary] = buttons.map((button) => button.className);
-  expect(unset).toBe(small);
-  expect(new Set([small, secondary, primary]).size).toBe(3);
+  const [unset, shared, ...others] = screen.getAllByRole("button");
+  expect(unset?.className).toBe(shared?.className);
+  expect(shared?.hasAttribute("data-palette")).toBe(false);
+  const buttons = [unset, ...others].flatMap((button) => button ?? []);
+  expect(new Set(buttons.map((button) => button.className)).size).toBe(4);
   expect(buttons.map((button) => button.getAttribute("data-palette"))).toEqual(
     buttons.map(() => "page")
   );
 });
 
-test("the page's small button breaks its words only where it is told to wrap", () => {
+test("the page's button breaks its words only where it is told to wrap", () => {
   render(
     <>
       <PageButton>Fits</PageButton>

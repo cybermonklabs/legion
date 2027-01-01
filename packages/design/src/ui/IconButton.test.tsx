@@ -1,6 +1,5 @@
 import { expect, mock, test } from "bun:test";
 import { fireEvent, render, screen } from "@testing-library/react";
-import { Button } from "./Button";
 import { IconButton } from "./IconButton";
 
 test("an icon button is named by its label and draws only its icon", () => {
@@ -55,24 +54,6 @@ test("an icon button keeps the caller's description when it has no count", () =>
   expect(screen.getByRole("button", { name: "Options" }).getAttribute("aria-description")).toBe(
     "Shows the filters"
   );
-});
-
-test("a small secondary icon button has the box of the small button with words", () => {
-  render(
-    <>
-      <Button variant="secondary-small">Details</Button>
-      <IconButton icon="menu" label="Open navigation" variant="secondary-small" />
-    </>
-  );
-  const words = screen.getByRole("button", { name: "Details" });
-  const icon = screen.getByRole("button", { name: "Open navigation" });
-  expect(icon.className).toBe(words.className);
-});
-
-test("an icon button's type refuses to fill its place with the small look, which has a size of its own", () => {
-  // @ts-expect-error: the small look does not take the size of its place.
-  const filled = <IconButton fill icon="menu" label="Open navigation" variant="secondary-small" />;
-  expect(filled.props.fill).toBe(true);
 });
 
 test("an icon button's type requires its label", () => {

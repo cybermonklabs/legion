@@ -10,14 +10,12 @@ export function ShowNext({
   left,
   onShow,
   ref,
-  variant,
 }: {
   readonly busy: boolean;
   readonly label: string;
   readonly left: number;
   readonly onShow: () => void;
   readonly ref: Ref<HTMLButtonElement>;
-  readonly variant: "secondary" | "secondary-small";
 }): ReactNode {
   if (left <= 0) return null;
   return (
@@ -27,7 +25,6 @@ export function ShowNext({
         onClick={onShow}
         pending={busy}
         ref={ref}
-        variant={variant}
         wrap
       >
         {label}

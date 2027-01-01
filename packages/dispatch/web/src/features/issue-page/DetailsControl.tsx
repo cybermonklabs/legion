@@ -1,9 +1,8 @@
-import { Button, PaletteScope } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
 import type { FocusFallback } from "./focus-keeper";
 import { DETAILS_ATTRIBUTE, useMarginDrawer } from "./margin-slot";
-import { pageChrome } from "./page-structure";
+import { PageButton } from "./PageButton";
 import { CONTROL_LABELS } from "./page-words";
 
 const DETAILS_CONTROL = `button[${DETAILS_ATTRIBUTE}]`;
@@ -15,23 +14,20 @@ export function DetailsControl({ variant }: { variant: "quiet" | "secondary" }):
   const details = useMarginDrawer();
   if (details === undefined) return null;
   return (
-    <PaletteScope name="page">
-      <Button
-        {...pageChrome}
-        aria-expanded={details.open}
-        data-dd-action-name="Issue details"
-        data-testid="issue-details-control"
-        {...{ [DETAILS_ATTRIBUTE]: "" }}
-        onClick={() => {
-          const opening = !details.open;
-          if (opening) details.page?.leaveFocusOnNextOpen();
-          details.setOpen(opening, "reader");
-        }}
-        onMouseDown={(event) => event.preventDefault()}
-        variant={variant === "quiet" ? "ghost" : "secondary"}
-      >
-        {CONTROL_LABELS.details}
-      </Button>
-    </PaletteScope>
+    <PageButton
+      aria-expanded={details.open}
+      data-dd-action-name="Issue details"
+      data-testid="issue-details-control"
+      {...{ [DETAILS_ATTRIBUTE]: "" }}
+      onClick={() => {
+        const opening = !details.open;
+        if (opening) details.page?.leaveFocusOnNextOpen();
+        details.setOpen(opening, "reader");
+      }}
+      onMouseDown={(event) => event.preventDefault()}
+      variant={variant === "quiet" ? "ghost" : "secondary"}
+    >
+      {CONTROL_LABELS.details}
+    </PageButton>
   );
 }

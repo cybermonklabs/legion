@@ -15,7 +15,7 @@ import { pressOnce } from "./press-once";
 import { useTooltipsOn } from "./TooltipsOff";
 
 type LinkVariant = "link" | "link-danger";
-type OwnLookVariant = "secondary-compact" | "secondary-small" | LinkVariant;
+type OwnLookVariant = "secondary-compact" | LinkVariant;
 export type ButtonVariant = SharedLook | OwnLookVariant | "inline";
 export type TextVariant = "text" | "text-muted" | "text-inherit";
 export type TextCorner = "lg" | "full";
@@ -24,12 +24,6 @@ const HELD =
   "aria-disabled:not-data-palette:opacity-60 aria-disabled:data-palette:text-text-disabled";
 
 const COMPACT_SECONDARY = `${CONTROL_TARGET} inline-flex min-h-11 shrink-0 items-center justify-center rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-border-strong text-text-muted not-aria-disabled:hover:border-accent ${HELD}`;
-
-const SMALL_SECONDARY = `${CONTROL_TARGET} inline-flex min-h-6 items-center justify-center gap-1.5 rounded-[7px] border text-xs leading-5 font-medium md:min-h-0 md:py-px border-border bg-surface text-text-muted ${HELD}`;
-
-const SMALL_FITS = "min-w-6 shrink-0 px-2.5 whitespace-nowrap md:min-w-0";
-
-const SMALL_WRAPS = "min-w-0 max-w-full px-[min(0.625rem,10px)] text-left wrap-anywhere";
 
 const TEXT_LINK = `${CONTROL_TARGET} cursor-pointer select-none items-center text-sm font-medium not-aria-disabled:hover:underline aria-disabled:cursor-default aria-disabled:opacity-60`;
 
@@ -77,9 +71,6 @@ function pressLook(
     return `${buttonControlLook(variant, square, fill, size)}${wrap ? ` ${wraps}` : ""}`;
   }
   if (isLink(variant)) return `${TEXT_LINK} ${wrap ? LINK_WRAPS : LINK_FITS} ${LINK_TONE[variant]}`;
-  if (variant === "secondary-small") {
-    return `${SMALL_SECONDARY} ${wrap ? SMALL_WRAPS : SMALL_FITS}`;
-  }
   return OWN_LOOK[variant];
 }
 
@@ -103,9 +94,10 @@ type InlinePresentation =
   | { readonly presentation: "show-more"; readonly surface?: never }
   | { readonly presentation: "retry"; readonly surface: "app" | "page" };
 
-export type SquareLook =
-  | { readonly variant?: StandardButtonVariant | "secondary-small"; readonly fill?: never }
-  | { readonly variant?: StandardButtonVariant; readonly fill?: boolean | undefined };
+export interface SquareLook {
+  readonly variant?: StandardButtonVariant;
+  readonly fill?: boolean | undefined;
+}
 
 type PressButtonProps = Omit<PressProps, "type"> & { readonly children: ReactNode } & (
     | ({
@@ -283,7 +275,7 @@ export type ButtonProps = PressProps &
     | {
         readonly children: string;
         readonly count?: ButtonCount;
-        readonly variant: LinkVariant | "secondary-small";
+        readonly variant: LinkVariant;
         readonly size?: never;
         readonly icon?: never;
         readonly wrap?: boolean;

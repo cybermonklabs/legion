@@ -1,5 +1,4 @@
 import type { Artifact, IssueDetails, UserIssueState } from "@legion/contracts";
-import { Button, PaletteScope } from "@legion/design/ui";
 import { type ReactNode, useRef, useState } from "react";
 import { QueryError } from "../../components/QueryError";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
@@ -28,6 +27,7 @@ import { IssueIdentityRow } from "./IssueIdentityRow";
 import { IssuePropertiesRow } from "./IssuePropertiesRow";
 import { EDIT_TITLE_BUTTON, IssueTitleRow } from "./IssueTitleRow";
 import { HEADER_SCROLLS_QUERY, useIdentityBlock, useTitleGone } from "./identity-block";
+import { PageButton } from "./PageButton";
 import { pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, STATE_LINES } from "./page-words";
 import { SubscribersList } from "./subscribers-list";
@@ -212,18 +212,14 @@ export function IssueHeader({
             {...pageChrome}
           >
             {STATE_LINES.closed}
-            <PaletteScope name="page">
-              <Button
-                data-issue-action="reopen"
-                onClick={() => writes.requestStatus("backlog")}
-                pending={reopening}
-                size="compact"
-                variant="ghost"
-                {...pageChrome}
-              >
-                {reopening ? ANSWER_LINES.saving_reopen : CONTROL_LABELS.reopen_into_backlog}
-              </Button>
-            </PaletteScope>
+            <PageButton
+              data-issue-action="reopen"
+              onClick={() => writes.requestStatus("backlog")}
+              pending={reopening}
+              variant="ghost"
+            >
+              {reopening ? ANSWER_LINES.saving_reopen : CONTROL_LABELS.reopen_into_backlog}
+            </PageButton>
           </p>
         ) : null}
         {narrow ? (

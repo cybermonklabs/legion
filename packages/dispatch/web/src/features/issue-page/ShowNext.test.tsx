@@ -10,7 +10,6 @@ const NEXT = {
   busy: false,
   label: DASHBOARD_WORDS.next_twenty,
   ref: null,
-  variant: "secondary",
 } as const;
 
 test("the control for the next rows marks the number left as a value, and while rows are read it says so, keeps the focus and takes no press", async () => {

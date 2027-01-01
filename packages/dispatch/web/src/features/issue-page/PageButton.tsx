@@ -7,14 +7,14 @@ export type PageButtonProps = Omit<
   Extract<ButtonProps, { readonly children: string }>,
   "icon" | "size" | "variant"
 > & { readonly wrap?: boolean } & (
-    | { readonly variant?: "secondary-small" }
-    | { readonly variant: "primary" | "secondary" }
+    | { readonly variant?: "primary" | "secondary" | "ghost" }
+    | { readonly variant: "link" }
   );
 
 export function PageButton(props: PageButtonProps): ReactNode {
   return (
     <PaletteScope name="page">
-      <Button {...pageChrome} variant="secondary-small" {...props} />
+      <Button {...pageChrome} {...props} />
     </PaletteScope>
   );
 }

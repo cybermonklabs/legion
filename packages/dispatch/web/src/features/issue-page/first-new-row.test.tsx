@@ -65,7 +65,6 @@ function Pages({
         {...control}
         label={DASHBOARD_WORDS.next_twenty}
         left={pages.slice(shown).flat().length}
-        variant="secondary"
       />
       <button ref={stays} type="button">
         Stays

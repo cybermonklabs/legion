@@ -1,5 +1,4 @@
 import type { HandoffSummary } from "@legion/contracts";
-import { Button, PaletteScope } from "@legion/design/ui";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { Timestamp } from "../../components/list/age";
@@ -44,6 +43,7 @@ import type {
 import { useMarginDrawer } from "./margin-slot";
 import { DeletedLine, renderNodeLineName, useNodeLine } from "./node-line";
 import { useOutlineWriter } from "./outline-writer";
+import { PageButton } from "./PageButton";
 import { authorText, pageChrome, pressLine } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
 import { ROW_LINK } from "./row-references";
@@ -559,25 +559,22 @@ function Turn({
       </div>
       {writer === undefined || threads || turn.deleted !== null ? null : (
         <p className={pressLine}>
-          <PaletteScope name="page">
-            <Button
-              data-history-reply={turn.id}
-              onClick={() => {
-                if (phone) drawer?.setOpen(false, "reader");
-                writer.replyTo({
-                  author: turn.author,
-                  id: turn.id,
-                  kind: turn.kind,
-                  questionDocument: turn.questionDocument,
-                  text: turn.body,
-                });
-              }}
-              variant="link"
-              {...pageChrome}
-            >
-              {CONTROL_LABELS.reply}
-            </Button>
-          </PaletteScope>
+          <PageButton
+            data-history-reply={turn.id}
+            onClick={() => {
+              if (phone) drawer?.setOpen(false, "reader");
+              writer.replyTo({
+                author: turn.author,
+                id: turn.id,
+                kind: turn.kind,
+                questionDocument: turn.questionDocument,
+                text: turn.body,
+              });
+            }}
+            variant="link"
+          >
+            {CONTROL_LABELS.reply}
+          </PageButton>
         </p>
       )}
     </article>

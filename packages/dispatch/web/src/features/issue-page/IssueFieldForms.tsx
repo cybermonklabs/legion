@@ -1,10 +1,11 @@
 import type { IssueDetails } from "@legion/contracts";
-import { Button, CONTROL_WRAP, PaletteScope } from "@legion/design/ui";
-import { type ComponentProps, type FormEvent, type ReactNode, useEffect, useRef } from "react";
+import { CONTROL_WRAP } from "@legion/design/ui";
+import { type FormEvent, type ReactNode, useEffect, useRef } from "react";
 import { closedField } from "../../components/held-press";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { pageFailedText } from "../../theme/classes";
 import type { IssueDrafts } from "../issue/useIssueDrafts";
+import { PageButton, type PageButtonProps } from "./PageButton";
 import { PageField } from "./PageField";
 import { HELP_LINES, pageChrome, pressLine } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, STATE_LINES } from "./page-words";
@@ -17,7 +18,7 @@ const ON_PAGE = {
 
 export type IssueField = "parent" | "route";
 
-type Refusal = ComponentProps<typeof Button>["refused"];
+type Refusal = PageButtonProps["refused"];
 
 export function IssueFieldForms({
   field,
@@ -66,35 +67,31 @@ export function FormActions({
 }): ReactNode {
   const closed = closedId === undefined ? undefined : { id: closedId, words: STATE_LINES.closed };
   return (
-    <PaletteScope name="page">
-      <span className={`${CONTROL_WRAP} ${pressLine}`}>
-        <Button
-          pending={saving}
-          refused={closed ?? refusal}
-          type="submit"
-          variant="secondary"
-          wrap
-          {...pageChrome}
-        >
-          {saveLabel}
-        </Button>
-        <Button
-          onClick={cancel}
-          pending={waiting}
-          refused={waiting ? ANSWER_LINES.saving_field : undefined}
-          variant="ghost"
-          wrap
-          {...pageChrome}
-        >
-          {CONTROL_LABELS.cancel}
-        </Button>
-        {closed === undefined ? null : (
-          <span className="sr-only" id={closed.id} {...pageChrome}>
-            {closed.words}
-          </span>
-        )}
-      </span>
-    </PaletteScope>
+    <span className={`${CONTROL_WRAP} ${pressLine}`}>
+      <PageButton
+        pending={saving}
+        refused={closed ?? refusal}
+        type="submit"
+        variant="secondary"
+        wrap
+      >
+        {saveLabel}
+      </PageButton>
+      <PageButton
+        onClick={cancel}
+        pending={waiting}
+        refused={waiting ? ANSWER_LINES.saving_field : undefined}
+        variant="ghost"
+        wrap
+      >
+        {CONTROL_LABELS.cancel}
+      </PageButton>
+      {closed === undefined ? null : (
+        <span className="sr-only" id={closed.id} {...pageChrome}>
+          {closed.words}
+        </span>
+      )}
+    </span>
   );
 }
 

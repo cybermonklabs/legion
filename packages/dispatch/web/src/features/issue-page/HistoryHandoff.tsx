@@ -1,4 +1,3 @@
-import { Button, PaletteScope } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import {
   memo,
@@ -25,6 +24,7 @@ import { DetailsErrorLine, useRetryHandOff } from "./details-error";
 import type { HandoffBodyReads } from "./handoff-band";
 import { type HandoffBodyLoader, handoffBodyQuery } from "./handoff-body-loader";
 import { handoffRows, jsonText } from "./handoff-rows";
+import { PageButton } from "./PageButton";
 import { authorText, pageChrome, pressLine } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, sentenceCase } from "./page-words";
 
@@ -105,19 +105,16 @@ export function HistoryHandoff({
   }, [expanded, handoffId, watch]);
   return (
     <span className="min-w-0 basis-full" ref={place}>
-      <PaletteScope name="page">
-        <span className={pressLine}>
-          <Button
-            aria-controls={expanded ? fieldsId : undefined}
-            aria-expanded={expanded}
-            onClick={() => onFold(expanded)}
-            variant="link"
-            {...pageChrome}
-          >
-            {expanded ? CONTROL_LABELS.hide_fields : CONTROL_LABELS.show_fields}
-          </Button>
-        </span>
-      </PaletteScope>
+      <span className={pressLine}>
+        <PageButton
+          aria-controls={expanded ? fieldsId : undefined}
+          aria-expanded={expanded}
+          onClick={() => onFold(expanded)}
+          variant="link"
+        >
+          {expanded ? CONTROL_LABELS.hide_fields : CONTROL_LABELS.show_fields}
+        </PageButton>
+      </span>
       {expanded ? <HandoffFields handoffId={handoffId} id={fieldsId} loader={loader} /> : null}
     </span>
   );

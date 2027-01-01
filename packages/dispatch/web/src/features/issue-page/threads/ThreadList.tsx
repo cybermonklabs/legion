@@ -483,12 +483,7 @@ export function ThreadList({
           ))}
         </ol>
       )}
-      <ShowNext
-        {...control}
-        label={DASHBOARD_WORDS.next_twenty}
-        left={view.left}
-        variant="secondary"
-      />
+      <ShowNext {...control} label={DASHBOARD_WORDS.next_twenty} left={view.left} />
       <div className={`flex ${pressLine}`}>
         <PageButton onClick={onNewThread} ref={newThread} variant="secondary" wrap>
           {THREADS_WORDS.new_thread}

@@ -380,35 +380,28 @@ test.describe("with a touch screen", () => {
     }
   });
 
-  test("a compact and a small button keep their faces and take a press from 44 px", async ({
-    page,
-  }) => {
+  test("a compact button keeps its face and takes a press from 44 px", async ({ page }) => {
     await open(page, 1280);
     const media = await pointers(page);
     expect(media.anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
     const row = page.locator('[data-row="small"]');
-    for (const [name, height] of [
-      ["+3", 28],
-      ["Details", 24],
-    ] as const) {
-      const button = row.getByRole("button", { exact: true, name });
-      const read = await button.evaluate((face) => {
-        face.scrollIntoView({ block: "center" });
-        const box = face.getBoundingClientRect();
-        const target = getComputedStyle(face, "::before");
-        const x = box.left + box.width / 2;
-        const above = box.top + box.height / 2 - Number.parseFloat(target.height) / 2 + 1;
-        return {
-          height: box.height,
-          hits: document.elementFromPoint(x, above) === face,
-          width: Math.max(box.width, Number.parseFloat(target.width)),
-        };
-      });
-      expect(read.height, `${name}'s face`).toBe(height);
-      expect(await targetHeight(button), `${name}'s target height`).toBe(44);
-      expect(read.width, `${name}'s target width`).toBeGreaterThanOrEqual(44);
-      expect(read.hits, `${name} takes no press above its face`).toBe(true);
-    }
+    const button = row.getByRole("button", { exact: true, name: "+3" });
+    const read = await button.evaluate((face) => {
+      face.scrollIntoView({ block: "center" });
+      const box = face.getBoundingClientRect();
+      const target = getComputedStyle(face, "::before");
+      const x = box.left + box.width / 2;
+      const above = box.top + box.height / 2 - Number.parseFloat(target.height) / 2 + 1;
+      return {
+        height: box.height,
+        hits: document.elementFromPoint(x, above) === face,
+        width: Math.max(box.width, Number.parseFloat(target.width)),
+      };
+    });
+    expect(read.height, "its face").toBe(28);
+    expect(await targetHeight(button), "its target height").toBe(44);
+    expect(read.width, "its target width").toBeGreaterThanOrEqual(44);
+    expect(read.hits, "it takes no press above its face").toBe(true);
   });
 
   for (const { found, gap, height, title } of [
@@ -1265,16 +1258,16 @@ for (const [width, face] of [
   });
 }
 
-test("a small button that wraps stays inside a place narrower than its words, and its words inside it, also in a font of 32 px", async ({
+test("a button that wraps stays inside a place narrower than its words, and its words inside it, also in a font of 32 px", async ({
   page,
 }) => {
   await open(page, 390);
-  const place = page.locator('[data-case="wrapped-small"]');
+  const place = page.locator('[data-case="wrapped-narrow"]');
   for (const font of [16, 32]) {
     await page.addStyleTag({ content: `html { font-size: ${font}px; }` });
     const past = await place.evaluate((line) => {
       const button = line.querySelector("button");
-      if (button === null) throw new Error("the small button is not drawn");
+      if (button === null) throw new Error("the button is not drawn");
       const drawn = document.createRange();
       drawn.selectNodeContents(button);
       const [frame, box, words] = [line, button, drawn].map((one) => one.getBoundingClientRect());

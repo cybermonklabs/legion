@@ -147,8 +147,8 @@ export function Page() {
             Leave it
           </Button>
         </div>
-        <div className="mt-6 flex w-12" data-case="wrapped-small">
-          <Button onClick={press} variant="secondary-small" wrap>
+        <div className="mt-6 flex w-12" data-case="wrapped-narrow">
+          <Button onClick={press} wrap>
             Show the next 20
           </Button>
         </div>
@@ -160,9 +160,6 @@ export function Page() {
           </Button>
           <Button onClick={press} variant="secondary-compact">
             Undo the send
-          </Button>
-          <Button onClick={press} variant="secondary-small">
-            Details
           </Button>
           <Button onClick={press} pending variant="secondary-compact">
             Unfollowing
@@ -196,9 +193,7 @@ export function Page() {
           </div>
           <div className={`flex w-64 flex-col ${CONTROL_CLEARANCE}`}>
             <div className={CONTROL_WRAP}>
-              <Button onClick={press} variant="secondary-small">
-                Restore draft
-              </Button>
+              <Button onClick={press}>Restore draft</Button>
             </div>
             <p className="text-sm">Your draft is kept until you sign in again as alice.</p>
           </div>

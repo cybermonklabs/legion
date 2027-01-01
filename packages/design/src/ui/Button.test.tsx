@@ -41,30 +41,6 @@ test("a compact button has smaller words and sides, and the height and press are
   expect(button.hasAttribute("data-design-focus")).toBe(true);
 });
 
-test("a small secondary button takes the shared target and focus ring, and keeps its label on one line", () => {
-  render(<Button variant="secondary-small">Details</Button>);
-  const button = screen.getByRole("button", { name: "Details" });
-  expect(button.hasAttribute("data-design-focus")).toBe(true);
-  expect(button.className).toContain(CONTROL_TARGET);
-  expect(button.className).toContain("whitespace-nowrap");
-});
-
-test("the compact and the small look fade alike while held, and take the held colour of a named palette in place of the fade", () => {
-  render(
-    <>
-      <Button variant="secondary-compact">Stop</Button>
-      <Button variant="secondary-small">Details</Button>
-    </>
-  );
-  const held = screen
-    .getAllByRole("button")
-    .map((button) => [...button.classList].filter((word) => word.startsWith("aria-disabled:")));
-  expect(held).toEqual([
-    ["aria-disabled:not-data-palette:opacity-60", "aria-disabled:data-palette:text-text-disabled"],
-    ["aria-disabled:not-data-palette:opacity-60", "aria-disabled:data-palette:text-text-disabled"],
-  ]);
-});
-
 test.each([
   ["success", ["not-aria-disabled:hover:text-success-hover"]],
   ["danger", []],
@@ -365,18 +341,13 @@ test("a link button takes a second line in a narrow place only where it is told 
   expect(words()).not.toContain("whitespace-nowrap");
 });
 
-test("a small button breaks its words in a narrow place only where it is told to wrap", () => {
-  const { rerender } = render(<Button variant="secondary-small">Show the next 20</Button>);
+test("a button breaks its words in a narrow place only where it is told to wrap", () => {
+  const breaks = ["min-w-0", "max-w-full", "shrink!", "whitespace-normal!", "wrap-anywhere"];
+  const { rerender } = render(<Button>Show the next 20</Button>);
   const words = () => [...screen.getByRole("button", { name: "Show the next 20" }).classList];
-  const fits = ["min-w-6", "shrink-0", "whitespace-nowrap"];
-  expect(words()).toEqual(expect.arrayContaining(fits));
-  rerender(
-    <Button variant="secondary-small" wrap>
-      Show the next 20
-    </Button>
-  );
-  expect(words()).toEqual(expect.arrayContaining(["min-w-0", "max-w-full", "wrap-anywhere"]));
-  expect(words().filter((word) => fits.includes(word))).toEqual([]);
+  expect(words().filter((word) => breaks.includes(word))).toEqual([]);
+  rerender(<Button wrap>Show the next 20</Button>);
+  expect(words()).toEqual(expect.arrayContaining(breaks));
   expect(words()).toContain("any-pointer-coarse:before:min-h-[min(44px,2.75rem)]");
 });
 

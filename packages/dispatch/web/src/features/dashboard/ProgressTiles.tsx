@@ -182,12 +182,7 @@ function TileList({
           );
         })}
       </ul>
-      <ShowNext
-        {...control}
-        label={DASHBOARD_WORDS.next_twenty}
-        left={left}
-        variant="secondary-small"
-      />
+      <ShowNext {...control} label={DASHBOARD_WORDS.next_twenty} left={left} />
     </div>
   );
 }

@@ -409,7 +409,7 @@ export function WaitingList({
           ))}
         </ol>
       )}
-      <ShowNext {...control} label={DASHBOARD_WORDS.next_five} left={left} variant="secondary" />
+      <ShowNext {...control} label={DASHBOARD_WORDS.next_five} left={left} />
     </section>
   );
 }
