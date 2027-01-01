@@ -2096,6 +2096,9 @@ func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 	}
 	const test = replayModule + "internal/store/TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement"
 	failed := func(name string) string { return "previous daemon test failed after the candidate migrations: " + name }
+	// A new failure in the store package also fails the package on the candidate-migrated schema alone, and the
+	// comparison refuses that too.
+	const packageChanged = replayModule + "internal/store package failure changed after the candidate migrations"
 	for _, tc := range []struct {
 		name string
 		// untouched and migrated are the store package's integer columns on each schema; refused names
@@ -2110,13 +2113,13 @@ func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 			wantNotRun: []string{"claims.architect_exit_streak"}},
 		{name: "a failure on a column both schemas have",
 			untouched: "claims.deaths", migrated: "claims.deaths claims.architect_exit_streak", refused: "claims.deaths", added: []string{"claims.architect_exit_streak"},
-			wantRefusals: []string{failed(test), failed(test + "/claims.deaths")}, wantNotRun: []string{"claims.architect_exit_streak"}},
+			wantRefusals: []string{failed(test), failed(test + "/claims.deaths"), packageChanged}, wantNotRun: []string{"claims.architect_exit_streak"}},
 		{name: "a subtest with no untouched result that names no column the candidate adds",
 			untouched: "claims.deaths", migrated: "claims.deaths claims.other", added: []string{"claims.architect_exit_streak"},
-			wantRefusals: []string{failed(test), "UNKNOWN: " + test + "/claims.other has no untouched result"}, wantNotRun: []string{"claims.architect_exit_streak"}},
+			wantRefusals: []string{failed(test), "UNKNOWN: " + test + "/claims.other has no untouched result", packageChanged}, wantNotRun: []string{"claims.architect_exit_streak"}},
 		{name: "a failure on a column the candidate adds that the untouched schema already has",
 			untouched: "claims.deaths", migrated: "claims.deaths", refused: "claims.deaths", added: []string{"claims.deaths"},
-			wantRefusals: []string{failed(test), failed(test + "/claims.deaths")}},
+			wantRefusals: []string{failed(test), failed(test + "/claims.deaths"), packageChanged}},
 		{name: "no column the candidate adds", untouched: "claims.deaths", migrated: "claims.deaths"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2144,8 +2147,11 @@ func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 			err := replaySchemas(&out, "v49.0.0", tree, buildDir, "", filepath.Join(tree, "migrations"), 2, tc.added)
 			var refusals []string
 			if err != nil {
+				// A refusal's own line starts at the margin; its diagnostic lines are indented, are result lines,
+				// or are a package failure's untouched: and migrated: lines.
 				for line := range strings.SplitSeq(err.Error(), "\n") {
-					if line != "" && !strings.HasPrefix(line, " ") && !strings.HasPrefix(line, "--- ") {
+					if line != "" && !strings.HasPrefix(line, " ") && !strings.HasPrefix(line, "--- ") &&
+						!strings.HasPrefix(line, "untouched: ") && !strings.HasPrefix(line, "migrated: ") {
 						refusals = append(refusals, line)
 					}
 				}
