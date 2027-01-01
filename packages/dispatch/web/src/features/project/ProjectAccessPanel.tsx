@@ -450,7 +450,6 @@ export function ProjectAccessPanel({
       ) : null}
       {askingPublic && canEdit ? (
         <ConfirmDialog
-          body="Everybody can then read it."
           confirmLabel="Make public"
           focusFirst="cancel"
           onCancel={() => setAskingPublic(false)}
@@ -459,15 +458,12 @@ export function ProjectAccessPanel({
             setAskingPublic(false);
           }}
           title={`Make ${project} public?`}
-        />
+        >
+          Everybody can then read it.
+        </ConfirmDialog>
       ) : null}
       {newOwner === undefined || !canEdit ? null : (
         <ConfirmDialog
-          body={
-            <span className={wrap}>
-              Give ownership of {project} to {newOwner}?
-            </span>
-          }
           confirmLabel="Transfer ownership"
           onCancel={() => setNewOwner(undefined)}
           onConfirm={() => {
@@ -475,7 +471,9 @@ export function ProjectAccessPanel({
             setNewOwner(undefined);
           }}
           title="Transfer ownership?"
-        />
+        >
+          {`Give ownership of ${project} to ${newOwner}?`}
+        </ConfirmDialog>
       )}
     </div>
   );
