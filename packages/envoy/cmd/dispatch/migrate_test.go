@@ -907,6 +907,7 @@ func TestAMigrateKilledWhileItCopiesWhatMessagesKnowGoesOnWhereItStopped(t *test
 	db := storetest.Open(t)
 	ctx := testwait.Context(t)
 	for _, statement := range []string{
+		`alter table messages disable trigger write_comment_of_message`,
 		`insert into messages (author, body, target, created_at) select '{"kind":"user","id":"carol"}', 'Words.', 'session:an-agent', now() - interval '1 hour' + n * interval '1 second'
 			from generate_series(1, ` + strconv.Itoa(posts) + `) n`,
 		`create table test_written (id uuid not null)`,
@@ -972,6 +973,7 @@ func TestAMigrateGoesOnPastAPostThatMeetsItsTimeLimit(t *testing.T) {
 	const posts, held = store.MovedPostWritersBatch + 10, 30
 	db := storetest.Open(t)
 	ctx := testwait.Context(t)
+	migrateSQL(t, db, `alter table messages disable trigger write_comment_of_message`)
 	migrateSQL(t, db, `insert into messages (author, body, target, created_at) select '{"kind":"user","id":"carol"}', 'Words.', 'session:an-agent', now() - interval '1 hour' + n * interval '1 second'
 		from generate_series(1, `+strconv.Itoa(posts)+`) n`)
 	if err := storetest.RunScript(ctx, db.Pool, `begin; set local session_replication_role = replica;

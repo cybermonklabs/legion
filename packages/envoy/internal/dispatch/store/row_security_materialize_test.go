@@ -41,6 +41,7 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 	for name, render := range map[string]func() (string, error){
 		"20270101140020_direct_post_stamps":  RowSecurityDirectPostStampsSQL,
 		"20270101140050_direct_post_lookups": RowSecurityDirectPostLookupsSQL,
+		"20270101140200_comment_act_tables":  RowSecurityCommentActTablesSQL,
 	} {
 		sql, err := render()
 		if err != nil {
@@ -69,7 +70,6 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		{"20261231231143_primary_key_stamp_read", RowSecurityPrimaryKeyReadSQL, RowSecurityPrimaryKeyReadDownSQL},
 		{"20270101090000_messages_reach_unseen_agents", RowSecurityUnseenReadersSQL, RowSecurityUnseenReadersDownSQL},
 		{checkInEventsMigration, RowSecurityCheckInEventsSQL, RowSecurityCheckInEventsDownSQL},
-		{"20270101120021_comment_act_event_keys", RowSecurityCommentActsSQL, RowSecurityCommentActsDownSQL},
 		{"20270101125500_insert_pass", RowSecurityInsertPassSQL, RowSecurityInsertPassDownSQL},
 	} {
 		for _, direction := range []string{"up", "down"} {
