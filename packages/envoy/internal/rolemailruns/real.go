@@ -66,10 +66,9 @@ func (w *world) looks() {
 	}
 }
 
-func (w *world) askReal(c call, session, rights string, sentAt time.Time) []byte {
-	r := w.of[c.l]
-	before, open := r.lease, []*stored{}
-	for _, m := range r.mail {
+func (w *world) askReal(c call, session, rights string) []byte {
+	open := []*stored{}
+	for _, m := range w.of[c.l].mail {
 		if !m.ended {
 			open = append(open, m)
 		}
@@ -78,9 +77,6 @@ func (w *world) askReal(c call, session, rights string, sentAt time.Time) []byte
 	w.looks()
 	a := readAnswer(c, raw)
 	if c.verb == native.RoleCallVerbClaim {
-		if r.lease != nil && r.lease != before {
-			w.judgeForce(c, before, sentAt)
-		}
 		if time.Now().Before(w.leasesLost) {
 			w.real.LoseLeases()
 			w.looks()
