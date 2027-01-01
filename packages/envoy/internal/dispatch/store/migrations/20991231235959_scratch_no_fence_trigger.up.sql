@@ -1,0 +1,1 @@
+drop trigger server_processes_legion_fence_activation on server_processes;
