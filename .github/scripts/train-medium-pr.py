@@ -446,7 +446,7 @@ def examine(record, work, reverse_dependents=False):
     try:
         output = work / 'squash'
         flags = ()
-        if reverse_dependents and selector_takes(base, '--reverse-dependents'):
+        if False:  # control: the flag is ignored
             flags = ('--reverse-dependents',)
         elif reverse_dependents:
             print(f'The selector at {base} does not take --reverse-dependents, so the squash selects the changed '

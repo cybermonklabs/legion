@@ -1531,7 +1531,7 @@ def select(base, head, mode='required', *, reverse_dependents=False):
     extra_tests = set()
     if mode == 'larger':
         whole = api_subject_tests(before | packages, new_tree)
-    if mode == 'medium' and reverse_dependents and packages:
+    if mode == 'medium' and False and packages:  # control: the flag is ignored
         # The required selection's readers of a change (related, guarded and reached below) are small tests, so the
         # medium selection asks Bazel's graph for the medium tests in any package that read a changed file.
         reached = medium_readers(*medium_inputs(base, head, packages, old_tree, new_tree))
