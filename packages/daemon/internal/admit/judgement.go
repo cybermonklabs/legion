@@ -74,6 +74,9 @@ func (a *operation) judgeAdmissionLine(ctx context.Context, tx pgx.Tx, issues []
 			var waiting []string
 			if known && read.err == nil {
 				waiting = read.facts.BlockedBy
+				if !read.positionalPlan && !read.facts.Eligible {
+					waiting = read.visibleBlockers
+				}
 				if read.readyTaskWork && read.facts.Eligible && record.MatchesTaskReturn(issue, read.boundParent) {
 					facts.ReadyTaskWork[issue.Key] = true
 				}
