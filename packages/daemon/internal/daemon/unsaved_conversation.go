@@ -115,7 +115,7 @@ func (u *unsavedConversations) keep(ctx context.Context, issue string, token cla
 	slot, _ := token.Slot()
 	since := unsaved.Since.UTC()
 	row, err := record.NewOutboxRow(issue, record.Notice{Kind: record.MessageRefusedNotice, Role: claim.RoleArchitect, Reason: fmt.Sprintf(
-		"The conversation of the %s of %s (agent %s) is not saved outside its pod. Each save since %s failed. The agent works on, and its launcher goes on trying. "+
+		"The conversation of the %s of %s (agent %s) is not saved outside its pod. Each save since %s failed. The agent works on. "+
 			"If the pod ends before a save succeeds, the next agent starts without the turns since then. What the agent pushed is not affected. "+
 			"You get no other notice while this lasts. The error of the last save: %s",
 		slot, issue, token, since.Format(time.RFC3339), storetext.FarSideError(unsaved.Error))}, u.now().UTC())

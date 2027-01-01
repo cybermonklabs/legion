@@ -382,7 +382,8 @@ When each pass of one minute left new lines of the conversation unsaved, the lau
 The daemon then queues one `message-refused` notice for the architect.
 The same failure is told once, also after a restart of the daemon, and an agent causes at most one such notice an hour.
 A conversation whose row another writer moved counts as unsaved until the generation ends, and one that a newer generation keeps does not.
-Where the database cannot be reached but the agent wrote nothing new, nothing is unsaved and nobody is told.
+Where the database cannot be reached but the agent wrote nothing new since a save, nothing is unsaved and nobody is told.
+Before the first save of a start, the conversation counts as unsaved even when the agent wrote nothing.
 
 The plugin asks over a socket that only the generation's own user can open, `claude.sock` in the generation's private directory, which `LEGION_CLAUDE_SAVE_SOCKET` names.
 It names transcript rows, or a handled-message prefix, by position and SHA-256.
