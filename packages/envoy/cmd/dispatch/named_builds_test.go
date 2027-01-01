@@ -290,12 +290,12 @@ func (run *namedBuildRun) recordRestoreSource(t *testing.T, checkout sourceCheck
 	read := restoreSourceRead{Phase: phase}
 	var patch []byte
 	var err error
-	read.Commit, err = checkout.output(nil, "rev-parse", "--verify", "HEAD")
+	read.Commit, err = checkout.output("rev-parse", "--verify", "HEAD")
 	if err == nil && !fullCommitID.MatchString(commit) {
 		err = fmt.Errorf("%s=%q is no full commit id", headVariable, commit)
 	}
 	if err == nil {
-		patch, err = checkout.read(nil, "-c", "core.quotePath=true", "diff", "--binary", "--full-index", "--no-ext-diff", "--no-textconv", commit, "--")
+		patch, err = checkout.read("-c", "core.quotePath=true", "diff", "--binary", "--full-index", "--no-ext-diff", "--no-textconv", commit, "--")
 	}
 	if err == nil {
 		digest := sha256.Sum256(patch)
@@ -340,7 +340,7 @@ func (run *namedBuildRun) recordRestoreSource(t *testing.T, checkout sourceCheck
 }
 
 func (c sourceCheckout) untrackedSource() ([]untrackedSourceFile, error) {
-	paths, err := c.read(nil, "ls-files", "--others", "--exclude-standard", "-z", "--")
+	paths, err := c.read("ls-files", "--others", "--exclude-standard", "-z", "--")
 	if err != nil {
 		return nil, err
 	}
@@ -548,7 +548,7 @@ func openCheckout(t *testing.T) sourceCheckout {
 	}
 	dir := t.TempDir()
 	checkout := sourceCheckout{root: here, dir: dir, env: sourceControlEnv(dir)}
-	root, err := checkout.output(nil, "rev-parse", "--show-toplevel")
+	root, err := checkout.output("rev-parse", "--show-toplevel")
 	if err != nil {
 		couldNotRun(t, fmt.Sprintf("the test's directory %s is in no checkout git reads (%v): the run reads each commit, and the head's files against HEAD_SHA's tree, through git", here, err))
 	}
@@ -563,16 +563,16 @@ func sourceControlEnv(home string) []string {
 	}
 }
 
-func (c sourceCheckout) command(extra []string, args ...string) *exec.Cmd {
+func (c sourceCheckout) command(args ...string) *exec.Cmd {
 	cmd := exec.Command("git", append([]string{"-C", c.root}, args...)...)
 	cmd.Dir = c.dir
-	cmd.Env = append(slices.Clone(c.env), extra...)
+	cmd.Env = slices.Clone(c.env)
 	return cmd
 }
 
-func (c sourceCheckout) read(extra []string, args ...string) ([]byte, error) {
+func (c sourceCheckout) read(args ...string) ([]byte, error) {
 	var stderr strings.Builder
-	cmd := c.command(extra, args...)
+	cmd := c.command(args...)
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
@@ -581,8 +581,8 @@ func (c sourceCheckout) read(extra []string, args ...string) ([]byte, error) {
 	return out, nil
 }
 
-func (c sourceCheckout) output(extra []string, args ...string) (string, error) {
-	out, err := c.read(extra, args...)
+func (c sourceCheckout) output(args ...string) (string, error) {
+	out, err := c.read(args...)
 	return strings.TrimSpace(string(out)), err
 }
 
@@ -596,7 +596,7 @@ func (c sourceCheckout) contains(path string) bool {
 }
 
 func (c sourceCheckout) holds(commit string) error {
-	named, err := c.output(nil, "rev-parse", "--verify", "--quiet", commit+"^{commit}")
+	named, err := c.output("rev-parse", "--verify", "--quiet", commit+"^{commit}")
 	if err != nil || named != commit {
 		return fmt.Errorf("names no commit the checkout %s holds (%v): fetch it, which a shallow clone may lack", c.root, err)
 	}
@@ -606,7 +606,7 @@ func (c sourceCheckout) holds(commit string) error {
 func (c sourceCheckout) archiveSHA256(commit string) (string, error) {
 	digest := sha256.New()
 	var stderr strings.Builder
-	cmd := c.command(nil, "archive", "--format=tar", commit)
+	cmd := c.command("archive", "--format=tar", commit)
 	cmd.Stdout, cmd.Stderr = digest, &stderr
 	if err := cmd.Run(); err != nil {
 		return "", fmt.Errorf("git archive --format=tar %s: %v: %s", commit, err, strings.TrimSpace(stderr.String()))
