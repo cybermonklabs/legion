@@ -318,12 +318,15 @@ describe("the time of the agent's last ask for a topic", () => {
   const wish = (topic: string) => ({
     native: { changes: [{ id: `follow ${topic}`, topic, kind: "follow" as const }] },
   });
+  const follows = (...changes: readonly FollowPayload[]) =>
+    savedFollows({
+      records: changes.map((payload, at) => ({
+        raw: "",
+        record: hostRecord(BINDING, "follow-change", payload, at + 1),
+      })),
+    });
   const askTimes = (...changes: readonly FollowPayload[]) => {
-    const records = changes.map((payload, at) => ({
-      raw: "",
-      record: hostRecord(BINDING, "follow-change", payload, at + 1),
-    }));
-    const { lastAskAt } = savedFollows({ records });
+    const { lastAskAt } = follows(...changes);
     return [ISSUE, WIDE, FULL].map((topic) => lastAskAt.get(topic));
   };
   const asked = [
@@ -347,6 +350,13 @@ describe("the time of the agent's last ask for a topic", () => {
     expect(askTimes(line)).toEqual([undefined, undefined, undefined]);
   });
 
+  test("is the later one where the agent used the name again, and that line changes nothing else", () => {
+    const again = change({ asked: [WIDE] });
+    expect(askTimes(...asked, again)).toEqual([3, 3, 3]);
+    const { lastAskAt: _, ...before } = follows(...asked);
+    expect(follows(...asked, again)).toMatchObject(before);
+  });
+
   test("stays at a later line that brings the topic once more", () => {
     const list = { operation: "replace", topics: [ISSUE, WIDE], asked: [WIDE] } as const;
     expect(askTimes(...asked, list)).toEqual([2, 2, 2]);
@@ -361,5 +371,15 @@ describe("the time of the agent's last ask for a topic", () => {
       undefined,
       undefined,
     ]);
+  });
+
+  test("is the later one where the line of an earlier ask comes late", () => {
+    const line = (payload: FollowPayload, at: number) => ({
+      raw: "",
+      record: hostRecord(BINDING, "follow-change", payload, at),
+    });
+    const again = change({ asked: [WIDE] });
+    const records = [line(asked[0], 1), line(asked[1], 2), line(again, 5), line(again, 4)];
+    expect(savedFollows({ records }).lastAskAt.get(WIDE)).toBe(5);
   });
 });

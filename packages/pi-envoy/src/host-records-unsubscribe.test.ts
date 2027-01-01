@@ -970,6 +970,72 @@ describe("a person's unsubscribe on the native path", () => {
         })()
     );
 
+    const followedTwice = async (label: string) => {
+      const { host } = await followingOnNative(label, {});
+      const between = Date.now() + MINUTE;
+      setSystemTime(new Date(Date.now() + 2 * MINUTE));
+      await host.follow(TOPIC);
+      await settle();
+      return { host, between, after: Date.now() + MINUTE };
+    };
+
+    test.each(ROUTES)(
+      "leaves what the agent followed once more after it, %s",
+      async (route) =>
+        await inRow(async () => {
+          const { host, between } = await followedTwice("twice-after");
+          expect(await restarted("twice-after", host, route, between)).toEqual(FORMS);
+        })()
+    );
+
+    test.each(ROUTES)(
+      "ends what the agent had followed twice before it, %s",
+      async (route) =>
+        await inRow(async () => {
+          const { host, after } = await followedTwice("twice-before");
+          expect(await restarted("twice-before", host, route, after)).toEqual([]);
+        })()
+    );
+
+    test.each(["takes no such line yet", "refuses such a line"])(
+      "leaves the answer to a repeated follow as it is, where the journal %s",
+      async (how) =>
+        await inRow(async () => {
+          const { host } = await followedTwice("twice-unsaved");
+          const usual = await host.follow(TOPIC);
+          await settle();
+          const journal = host.journal();
+          const isRepeat = (row: unknown) => JSON.stringify(row).includes('"added":{"asked"');
+          if (how === "refuses such a line") journal.fail(new Error("the disk is full"), isRepeat);
+          else journal.hold(isRepeat);
+          expect(await host.follow(TOPIC)).toEqual(usual);
+          journal.fail(undefined);
+          journal.release();
+        })()
+    );
+
+    test(
+      "finds no time of a repeated follow that the agent left while its line was saved",
+      inRow(async () => {
+        const { host } = await followedTwice("twice-left");
+        const journal = host.journal();
+        journal.hold((row) => JSON.stringify(row).includes('"added":{"asked"'));
+        await host.follow(TOPIC);
+        const leaving = host.unfollow(TOPIC);
+        await settle();
+        journal.release();
+        await leaving;
+        await settle();
+        const binding = { sessionId: RECORDED_SESSION, journalId: RECORDED_SESSION };
+        const records = followChangesIn(journal.rows).map((change, at) => ({
+          raw: "",
+          record: hostRecord(binding, "follow-change", change as FollowPayload, at + 1),
+        }));
+        const { asked, lastAskAt } = savedFollows({ records });
+        expect([asked, lastAskAt.get(TOPIC)]).toEqual([[], undefined]);
+      })
+    );
+
     test(
       "leaves a topic whose other spelling the agent followed after it, though Envoy refused that one",
       inRow(async () => {
