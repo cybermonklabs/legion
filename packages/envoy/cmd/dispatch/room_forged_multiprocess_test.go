@@ -546,7 +546,14 @@ func startForgeryHub(t *testing.T) forgeryHub {
 			}
 			return account, false, issued, expires, nil
 		})
-	admin := hub.Admin(t)
+	admin, js := provisionCalloutHub(t, hub)
+	interest := testnats.CreateKeyValueOn(t, admin, &natsgo.KeyValueConfig{Bucket: envoybustest.InterestBucket})
+	return forgeryHub{Hub: hub, admin: admin, js: js, interest: interest, dispatchToken: dispatchToken, listenerToken: listenerToken}
+}
+
+func provisionCalloutHub(t *testing.T, hub *testnatscallout.Hub) (admin *natsgo.Conn, js natsgo.JetStreamContext) {
+	t.Helper()
+	admin = hub.Admin(t)
 	js, err := admin.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
@@ -562,8 +569,7 @@ func startForgeryHub(t *testing.T) forgeryHub {
 	if _, err := js.AddConsumer(testnatsstream.NotificationsStream, &durable); err != nil {
 		t.Fatalf("provision the GitHub rate reader's durable: %v", err)
 	}
-	interest := testnats.CreateKeyValueOn(t, admin, &natsgo.KeyValueConfig{Bucket: envoybustest.InterestBucket})
-	return forgeryHub{Hub: hub, admin: admin, js: js, interest: interest, dispatchToken: dispatchToken, listenerToken: listenerToken}
+	return admin, js
 }
 
 func tokenEnvironment(file string) func(string) (string, bool) {

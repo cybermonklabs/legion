@@ -4,7 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"slices"
+
 	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -14,8 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
-	"net/http"
-	"slices"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type AgentResponse struct {
@@ -204,7 +207,6 @@ const ownedPodSessionsStatement = `select listed.id
 	from unnest($1::text[], $2::text[]) as listed (id, pod_owner)
 	where not exists (select from session_projects where session_id = listed.id)
 		and not exists (select from session_reached_projects where session_id = listed.id)
-		and coalesce((select projects->listed.id from route_roster_session_projects where id = true), '[]'::jsonb) = '[]'::jsonb
 		and coalesce((select bool_and(login = $3) from session_owners where session_id = listed.id), listed.pod_owner = $3, true)
 		and not (coalesce(($4::jsonb->>'open')::boolean, false) and exists (
 			select from agent_sessions used
@@ -235,13 +237,16 @@ func (s *Server) ownPodSessions(ctx context.Context, ids []string, visibility Ro
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.Deps.Store.Pool.Query(ctx, ownedPodSessionsStatement, candidates, owners, viewer.Person, access.VisibilityArgument(viewer))
-	if err != nil {
+	var own []string
+	if err := store.AsOwnerIn(ctx, s.Deps.Store.Pool, store.OwnerReadsAccess, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, ownedPodSessionsStatement, candidates, owners, viewer.Person, access.VisibilityArgument(viewer))
+		if err != nil {
+			return err
+		}
+		own, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	}); err != nil {
 		return nil, fmt.Errorf("query the caller's unprojected pod sessions: %w", err)
-	}
-	own, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("read the caller's unprojected pod sessions: %w", err)
 	}
 	return own, nil
 }

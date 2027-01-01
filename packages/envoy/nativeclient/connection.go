@@ -44,19 +44,39 @@ type Events struct {
 }
 
 // Dial opens a connection under rights. It has subscribed the session's own subjects, and the server
-// has taken the subscriptions, when it returns.
+// has taken the subscriptions, when it returns. After an error the session dials again by itself, with pauses that
+// grow.
+//
+// A host's own Dial, around that of NATS, is where it gets the token for each try. It asks for a new one where NATS
+// has refused the last one, always for the same projects, also for one that was taken away: a shorter list is another
+// list, and NATS lets no second list of a session in beside the first. The answer to that request says why a token
+// is refused, and the host tells its agent. A new token can lack a project that the session had. The host then calls
+// SetRights and returns an error, and the session dials again under the new rights.
 type Dial func(ctx context.Context, rights Rights, events Events) (Connection, error)
 
 // Rights are what one sign-in gave the session, as the contracts write them (NewRights). The zero Rights are
 // those of a session that no sign-in has given any. Context is the session's context under them, the last part
 // of each subject. Authority is the text that states them in each call. Projects are the projects that they name.
-// NATS are the options that sign a connection in under them.
+// NamesProjects says that they hold those alone, also where none is left. Without it nobody can see which projects
+// they hold, as with the rights of a person or of the public. NATS are the options that sign a connection in under
+// them.
+//
+// PathChange is the number of the session's newest move between the two paths, as the answer to the token's request
+// names it, and nil where it names none. The host sets it, and never sets 0 for a number that it does not know. Another
+// number alone makes no other rights.
 type Rights struct {
-	Context   string
-	Authority string
-	Projects  []string
-	NATS      []nats.Option
+	Context       string
+	Authority     string
+	Projects      []string
+	NamesProjects bool
+	NATS          []nats.Option
+	PathChange    *uint64
 }
+
+// ErrOldPath is what a host's own Dial returns where the answer to its token's request names the old path, or neither
+// a path nor a reason. A path that is missing with a reason is no such case: any other error has the session dial
+// again. The session then opens no connection any more and tells WordOldPath.
+var ErrOldPath = errors.New("nativeclient: the session is on the old path")
 
 // NewRights are the rights that a sign-in's answer states for session, whose connection signs in with
 // options.
@@ -69,5 +89,16 @@ func NewRights(session string, answer native.TokenAnswer, options ...nats.Option
 	if err != nil {
 		return Rights{}, fmt.Errorf("nativeclient: the session's rights: %w", err)
 	}
-	return Rights{Context: id, Authority: string(authority), Projects: slices.Clone(answer.Projects), NATS: options}, nil
+	return Rights{
+		Context: id, Authority: string(authority), Projects: slices.Clone(answer.Projects),
+		NamesProjects: !slices.Contains([]string{native.RoleScopeAll, native.RoleScopePerson, native.RoleScopePublic}, answer.Scope),
+		NATS:          options,
+	}, nil
+}
+
+func (r Rights) heldProjects() heldProjects {
+	if !r.NamesProjects {
+		return heldProjects{}
+	}
+	return heldProjects{areNamed: true, names: slices.Clone(r.Projects)}
 }
