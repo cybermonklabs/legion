@@ -1,9 +1,30 @@
 import { afterEach, expect } from "bun:test";
+import { encodeRoleClaimAnswer } from "@legion/contracts/envoy-native";
 import { Bench, OTHER_SESSION, SESSION } from "./role-bench";
 
 export const THIRD_SESSION = `${SESSION.slice(0, -2)}98`;
 export const FOURTH_SESSION = `${SESSION.slice(0, -2)}97`;
 const benches: Bench[] = [];
+export const LOST = "reviewer lost to ";
+export const LOST_TO_B = `${LOST}${OTHER_SESSION}`;
+export const HELD = "reviewer held";
+export const PENDING = "reviewer pending";
+export const SOFT = "claim reviewer soft";
+export const HARD = "claim reviewer hard";
+export const NAMELESS = '{"protocol":1,"result":"refused","reason":"held_by_other"}';
+export const OWN_REFUSAL = encodeRoleClaimAnswer({
+  result: "refused",
+  reason: "held_by_other",
+  holder: {
+    session: SESSION,
+    client_instance_id: "process-1",
+    holder_state: "live",
+    last_seen: null,
+    handed_back: false,
+  },
+});
+export const forced = (epoch: bigint) => `${HARD} seen ${epoch}`;
+export const losses = (heard: readonly string[]) => heard.filter((word) => word.startsWith(LOST));
 export const again = (list: readonly string[]) => list.map((name) => `${name}, maybe again`);
 export const epochOf = (bench: Bench, role = "reviewer") => bench.service.role(role).epoch;
 export const holdOf = (bench: Bench) => bench.service.role("reviewer").hold;
@@ -42,6 +63,11 @@ export async function idle(): Promise<Bench> {
   bench.start({ roles: [] });
   await bench.run(1);
   return bench.forgetAsked();
+}
+
+export function hiddenHolder(bench: Bench): void {
+  bench.service.role("reviewer").hidden.add(THIRD_SESSION);
+  bench.service.give("reviewer", THIRD_SESSION);
 }
 
 export async function held(...stored: readonly string[]): Promise<Bench> {
