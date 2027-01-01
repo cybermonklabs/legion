@@ -66,6 +66,16 @@ func TestALossWithoutFactsIsToldToEachSession(t *testing.T) {
 	s.tellsLoss(mover, mover, moveBegan, true)
 }
 
+func TestALossFromTheStartOf1970LeavesThePageValid(t *testing.T) {
+	s := stock(startRig(t))
+	const mover = "ses_a"
+	s.firstListAfter(mover, s.moveThatLost(7, native.TransferLoss{Since: time.UnixMilli(0).UTC()}))
+	page := s.mail(mover, nil)
+	_, err := native.EncodeSessionMailAnswer(native.SessionCallAnswer[native.SessionMailPage]{RequestID: gapID, Result: &page})
+	require.NoError(t, err)
+	s.tellsLoss(mover, mover, time.UnixMilli(1), false)
+}
+
 func TestALossThatTheSessionMayNotKnowIsNotTold(t *testing.T) {
 	s := stock(startRig(t))
 	const mover = "ses_a"

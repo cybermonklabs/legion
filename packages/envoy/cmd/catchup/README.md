@@ -336,8 +336,10 @@ A replica that does not read hands such a `mail` on to the one that does, on `en
 That one judges the call by the rights in its subject, as if the session had asked it, and sends the page to the session itself.
 One word comes back: `answered`, or the milliseconds after which to ask again. No text goes from one replica to another.
 Without a word within 5 seconds the page says when to ask again, and so it does at once where no replica reads, and the case is `reader_silent`.
+The one that reads ends its reading 1 second before that, so that a `mail` whose mailboxes all wait for old mail still gets its page.
 A `mail` that has a copy to give is not handed on. A loss or a copy given again stands on each page until the session confirms it, so neither keeps old mail back.
 Nor is one whose session's record is full, since nothing can be added to it until the session confirms its losses.
+A `refuse` of an old copy is not handed on either. A replica that does not read old mail answers it with `unavailable`, and the session asks again until its call reaches the one that reads.
 
 A copy counts as lost at once where each of the three servers has led the consumer and shown that it lacks the copy.
 Where one of them cannot be asked the mail waits, for at most 10 minutes, and the case is `server_not_asked`.
