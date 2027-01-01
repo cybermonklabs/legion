@@ -17,6 +17,7 @@ import {
   getIssueArtifactText,
 } from "./api";
 import { documentEditor, openSpec, pickVersion, typeAtEnd } from "./editor";
+import { gotoIssue } from "./issue-page";
 import { viewPanel } from "./issue-views";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { pastePicture } from "./sends";
@@ -356,7 +357,7 @@ test("a picture line the browser cannot draw, at a version or not, shows a link;
   }
 });
 
-// SLOW(>=2s): one issue's comment and then its spec are opened, and two files are saved from each.
+// SLOW(>=2s): one issue's comment, its page and its spec are opened, and five files are saved.
 test("a picture and a link stored at an old file address show and save the file in a comment and a spec, and the spec keeps its text through an edit", async ({
   browser,
 }) => {
@@ -416,6 +417,19 @@ test("a picture and a link stored at an old file address show and save the file 
     await expectFileShownAndSaved(thread);
     await thread.getByRole("link", { name: "a missing file" }).click();
     await expect(page).toHaveURL(`/issues/${issue.key}/artifacts/gone-png?v=1`);
+
+    const line = await createComment(issue.key, {
+      body: `[save from a row](${bySlug}?download=true)`,
+    });
+    const issueAddress = `/issues/${issue.key}/conversation?issue_page=new`;
+    await gotoIssue(page, issueAddress);
+    const savedFromRow = page.waitForEvent("download");
+    await page
+      .locator(`[data-node-row][data-node-id="${line.id}"]`)
+      .getByRole("link", { name: "save from a row" })
+      .click();
+    expect((await savedFromRow).suggestedFilename()).toBe("shot.png");
+    await expect(page).toHaveURL(issueAddress);
 
     await editArtifact(
       issue.primary_artifact_id,

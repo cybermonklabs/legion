@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { TextSelection } from "@milkdown/kit/prose/state";
+import type { Window as HappyWindow } from "happy-dom";
 import { press, withMarksEditor } from "./marks-editor";
 import { pasteHtml, withHTMLElementGlobal } from "./paste";
 
@@ -103,3 +104,43 @@ test("a link and a linked picture that the host draws at another address keep an
     }
   );
 });
+
+for (const [shape, href, written, kept] of [
+  ["as a comment draws it", "https://dispatch.example/files/1", "/old/file", "/old/file"],
+  ["as the editor draws it", "/files/1", "/old/file", "/old/file"],
+  [
+    "that opens another file",
+    "https://dispatch.example/files/2",
+    "/old/file",
+    "https://dispatch.example/files/2",
+  ],
+  [
+    "that opens the same path on another host",
+    "https://good.example/files/1",
+    "/old/file",
+    "https://good.example/files/1",
+  ],
+  [
+    "whose written address the host draws nowhere",
+    "https://good.example/a",
+    "https://evil.example/a",
+    "https://good.example/a",
+  ],
+] as const) {
+  test(`an HTML paste of a link ${shape} stores ${kept}`, async () => {
+    await withMarksEditor(
+      "",
+      ({ handle, view }) => {
+        (window as unknown as HappyWindow).happyDOM.setURL("https://dispatch.example/issues/A-1");
+        withHTMLElementGlobal(() =>
+          pasteHtml(
+            view,
+            `<p>see <a href="${href}" data-dispatch-href="${written}">the file</a></p>`
+          )
+        );
+        expect(handle.getMarkdown()).toBe(`see [the file](${kept})\n`);
+      },
+      { nativeLinkPath: (address) => (address === "/old/file" ? "/files/1" : undefined) }
+    );
+  });
+}

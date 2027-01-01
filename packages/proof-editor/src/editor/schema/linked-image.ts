@@ -176,7 +176,7 @@ function drawnAttributes(picture: Element): Attrs {
   return { src: drawnAddress(drawn), ...(title ? { title } : {}) };
 }
 
-function sameAddress(one: string, other: string): boolean {
+export function sameAddress(one: string, other: string): boolean {
   const resolved = (address: string) =>
     URL.canParse(address, window.location.href)
       ? new URL(address, window.location.href).href

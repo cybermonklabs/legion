@@ -157,22 +157,23 @@ describe("Dispatch pictures", () => {
     }
   });
 
-  for (const [name, markdown] of [
+  const SHOT = "![shot.png](dispatch://CORE-1/artifact/shot-png@v1)";
+  for (const [name, markdown, quoted = markdown] of [
     ["a web picture", "[![chart](https://images.example/chart.png)](https://docs.example/chart)"],
     [
       "a web picture linked to an issue",
       "[![chart](https://images.example/chart.png)](dispatch://CORE-2)",
     ],
+    ["an artifact picture", `[${SHOT}](https://docs.example/chart)`],
+    ["an artifact picture linked to an issue", `[${SHOT}](dispatch://CORE-2)`],
+    ["an artifact picture with no link", SHOT],
     [
-      "an artifact picture",
-      "[![shot.png](dispatch://CORE-1/artifact/shot-png@v1)](https://docs.example/chart)",
-    ],
-    [
-      "an artifact picture linked to an issue",
-      "[![shot.png](dispatch://CORE-1/artifact/shot-png@v1)](dispatch://CORE-2)",
+      "a picture at an old address by slug",
+      "![shot.png](/api/v1/issues/CORE-1/artifacts/shot-png/versions/1)",
+      SHOT,
     ],
   ] as const) {
-    test(`a quote of ${name} keeps the picture and its link`, async () => {
+    test(`a quote of ${name} keeps the picture and the link it has`, async () => {
       const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) => ({
         ...issueSummary([]),
         key,
@@ -190,7 +191,7 @@ describe("Dispatch pictures", () => {
         const image = await within(view.container).findByRole("img");
         const range = document.createRange();
         range.selectNode(image);
-        expect(selectionMarkdown(range, view.container)).toEqual([markdown]);
+        expect(selectionMarkdown(range, view.container)).toEqual([quoted]);
       } finally {
         view.unmount();
         getIssueSummary.mockRestore();

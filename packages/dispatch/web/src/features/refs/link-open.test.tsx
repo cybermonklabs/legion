@@ -39,6 +39,7 @@ const summary: IssueReferenceSummary = {
 
 const PINNED = "dispatch://CORE-1/spec#b-x@v2";
 const PINNED_PATH = "/issues/CORE-1/artifacts/design?v=2";
+const OLD_DOWNLOAD = "/api/v1/issues/CORE-1/artifacts/design/versions/2?download=true";
 
 function observeReservedTab() {
   const location = {
@@ -92,6 +93,9 @@ function openerPage() {
         </button>
         <button type="button" onClick={() => open(PINNED, { newTab: true })}>
           Independent tab
+        </button>
+        <button type="button" onClick={() => open(OLD_DOWNLOAD, { newTab: false })}>
+          Slow download
         </button>
       </>
     );
@@ -160,28 +164,35 @@ for (const [next, destination] of [
   });
 }
 
-test("a second opener supersedes an unresolved same-tab link before either read finishes", async () => {
-  const first = Promise.withResolvers<IssueReferenceSummary>();
-  const second = Promise.withResolvers<IssueReferenceSummary>();
-  const read = spyOn(api, "getIssueSummary").mockImplementation((key) =>
-    key === "CORE-1" ? first.promise : second.promise
-  );
-  const { client, user, view } = openerPage();
-  try {
-    await user.click(view.getByRole("button", { name: "Slow pinned" }));
-    await user.click(view.getByRole("button", { name: "Newer pinned" }));
-    expect(read).toHaveBeenCalledTimes(2);
-    await finishRead(client, "CORE-1", () => first.resolve(summary));
-    expect(view.getByTestId("location").textContent).toBe("/");
-    await finishRead(client, "CORE-2", () => second.resolve({ ...summary, key: "CORE-2" }));
-    expect(view.getByTestId("location").textContent).toBe("/issues/CORE-2/artifacts/design?v=2");
-  } finally {
-    first.resolve(summary);
-    second.resolve(summary);
-    view.unmount();
-    read.mockRestore();
-  }
-});
+for (const [older, readable] of [
+  ["Slow pinned", true],
+  ["Slow download", false],
+] as const) {
+  test(`a newer same-tab link supersedes an unresolved ${older} before either read finishes`, async () => {
+    const first = Promise.withResolvers<IssueReferenceSummary>();
+    const second = Promise.withResolvers<IssueReferenceSummary>();
+    const read = spyOn(api, "getIssueSummary").mockImplementation((key) =>
+      key === "CORE-1" ? first.promise : second.promise
+    );
+    const { client, user, view } = openerPage();
+    try {
+      await user.click(view.getByRole("button", { name: older }));
+      await user.click(view.getByRole("button", { name: "Newer pinned" }));
+      expect(read).toHaveBeenCalledTimes(2);
+      await finishRead(client, "CORE-1", () =>
+        readable ? first.resolve(summary) : first.reject(new Error("not allowed"))
+      );
+      expect(view.getByTestId("location").textContent).toBe("/");
+      await finishRead(client, "CORE-2", () => second.resolve({ ...summary, key: "CORE-2" }));
+      expect(view.getByTestId("location").textContent).toBe("/issues/CORE-2/artifacts/design?v=2");
+    } finally {
+      first.resolve(summary);
+      second.resolve(summary);
+      view.unmount();
+      read.mockRestore();
+    }
+  });
+}
 
 test("a failed same-tab pin lookup leaves the reader where they are", async () => {
   const response = Promise.withResolvers<IssueReferenceSummary>();
@@ -226,8 +237,6 @@ for (const [tabLocation, closes] of [
   });
 }
 
-const OLD_DOWNLOAD = "/api/v1/issues/CORE-1/artifacts/design/versions/2?download=true";
-
 function oldDownloadPage() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   function Place() {
@@ -249,25 +258,81 @@ function oldDownloadPage() {
   return { client, user: userEvent.setup(), view };
 }
 
-for (const [gesture, ctrlKey] of [
-  ["a plain click", false],
-  ["a Ctrl click", true],
+test("a plain click on an old download address reads the file's id and downloads that version", async () => {
+  const read = spyOn(api, "getIssueSummary").mockResolvedValue(summary);
+  const assign = spyOn(window.location, "assign").mockImplementation(() => undefined);
+  const { open } = observeReservedTab();
+  const { user, view } = oldDownloadPage();
+  try {
+    expect(read).not.toHaveBeenCalled();
+    await user.click(view.getByRole("link", { name: "The file" }));
+    await waitFor(() =>
+      expect(assign.mock.calls).toEqual([[artifactVersionUrl("a-1", 2, { download: true })]])
+    );
+    expect(read.mock.calls).toEqual([["CORE-1"]]);
+    expect(open).not.toHaveBeenCalled();
+    expect(view.getByTestId("location").textContent).toBe("/");
+  } finally {
+    view.unmount();
+    open.mockRestore();
+    assign.mockRestore();
+    read.mockRestore();
+  }
+});
+
+test("a download asked for while another's file is still being read leaves both to download", async () => {
+  const response = Promise.withResolvers<IssueReferenceSummary>();
+  const read = spyOn(api, "getIssueSummary").mockReturnValue(response.promise);
+  const assign = spyOn(window.location, "assign").mockImplementation(() => undefined);
+  const view = renderHook(useLinkOpener, { wrapper: wrapper(new QueryClient()) });
+  try {
+    act(() => view.result.current(OLD_DOWNLOAD, { newTab: false }));
+    act(() => view.result.current(OLD_DOWNLOAD.replace("/2?", "/1?"), { newTab: false }));
+    response.resolve(summary);
+    await waitFor(() =>
+      expect(assign.mock.calls).toEqual([
+        [artifactVersionUrl("a-1", 2, { download: true })],
+        [artifactVersionUrl("a-1", 1, { download: true })],
+      ])
+    );
+  } finally {
+    response.resolve(summary);
+    view.unmount();
+    assign.mockRestore();
+    read.mockRestore();
+  }
+});
+
+for (const [outcome, readable] of [
+  ["downloads the file and closes the tab", true],
+  ["opens the file's page in the tab where the file cannot be read", false],
 ] as const) {
-  test(`${gesture} on an old download address reads the file's id and downloads that version`, async () => {
-    const read = spyOn(api, "getIssueSummary").mockResolvedValue(summary);
+  test(`a Ctrl click on an old download address reserves its tab at once and ${outcome}`, async () => {
+    const response = Promise.withResolvers<IssueReferenceSummary>();
+    const read = spyOn(api, "getIssueSummary").mockReturnValue(response.promise);
     const assign = spyOn(window.location, "assign").mockImplementation(() => undefined);
-    const { user, view } = oldDownloadPage();
+    const { open, tab } = observeReservedTab();
+    const { client, user, view } = oldDownloadPage();
     try {
-      expect(read).not.toHaveBeenCalled();
-      if (ctrlKey) await user.keyboard("{Control>}");
+      await user.keyboard("{Control>}");
       await user.click(view.getByRole("link", { name: "The file" }));
-      await waitFor(() =>
-        expect(assign.mock.calls).toEqual([[artifactVersionUrl("a-1", 2, { download: true })]])
+      expect(open.mock.calls).toEqual([["about:blank", "_blank"]]);
+      await finishRead(client, "CORE-1", () =>
+        readable ? response.resolve(summary) : response.reject(new Error("not allowed"))
       );
-      expect(read.mock.calls).toEqual([["CORE-1"]]);
+      expect(assign.mock.calls).toEqual(
+        readable ? [[artifactVersionUrl("a-1", 2, { download: true })]] : []
+      );
+      expect(tab.closed).toBe(readable);
+      expect(tab.location.href).toBe(
+        readable ? "about:blank" : `${window.location.origin}${PINNED_PATH}`
+      );
+      expect(open).toHaveBeenCalledTimes(1);
       expect(view.getByTestId("location").textContent).toBe("/");
     } finally {
+      response.resolve(summary);
       view.unmount();
+      open.mockRestore();
       assign.mockRestore();
       read.mockRestore();
     }

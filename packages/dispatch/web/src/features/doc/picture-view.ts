@@ -9,7 +9,7 @@ import {
 
 import { artifactVersionPath } from "../../api/client";
 import { pictureClassName } from "../refs/DispatchPicture";
-import { withLivingPicture } from "../refs/file-address";
+import { withDrawnAddress } from "../refs/file-address";
 import { isPlainClick, openPictureLightbox } from "../refs/picture-lightbox";
 import {
   buildDispatchReference,
@@ -62,7 +62,7 @@ export function pictureView(
   placeCaretAfter: () => void,
   watchPicture: WatchPicture
 ): NodeView {
-  const node = withLivingPicture(stored);
+  const node = withDrawnAddress(stored);
   const pending = pendingPictureSpec(node.attrs);
   if (pending !== undefined) {
     const dom = DOMSerializer.renderSpec(document, pending).dom as HTMLSpanElement;

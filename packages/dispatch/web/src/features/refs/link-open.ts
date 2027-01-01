@@ -5,7 +5,7 @@ import { type Location, useLocation, useNavigate } from "react-router-dom";
 
 import { dispatchOrigins } from "../../api/origins";
 import { artifactVersionUrl } from "../artifacts/version-address";
-import { fileAtVersion } from "./file-address";
+import { downloadsFile, fileAtVersion, writtenTarget } from "./file-address";
 import { isPlainClick } from "./picture-lightbox";
 import { fetchArtifactID, fetchReferenceHref, needsSpecSlug } from "./reference-target";
 import { parseNodeReference, referenceHref } from "./routes";
@@ -86,35 +86,13 @@ export function useLinkOpener(): OpenLink {
       });
     }
 
-    if (!DISPATCH_REFERENCE.test(target)) {
-      const file = fileAtVersion(target);
-      if (file?.downloads === undefined) {
-        open(file?.link ?? target);
-        return;
-      }
-      const { route, version } = file.downloads;
-      const origin = live.current;
-      const pageAddress = window.location.href;
-      void fetchArtifactID(client, route)
-        .catch(() => undefined)
-        .then((id) => {
-          if (id !== undefined) {
-            window.location.assign(artifactVersionUrl(id, version, { download: true }));
-          } else if (live.current === origin && window.location.href === pageAddress) {
-            open(file.link);
-          }
-        });
-      return;
-    }
-    const route = parseNodeReference(target);
-    if (route === undefined) return;
-    if (needsSpecSlug(route)) {
+    function openWhenRead(read: Promise<string | undefined>): void {
       if (newTab) {
-        // The slug read can outlast user activation. Isolate the synchronous blank tab before loading it.
+        // The read can outlast user activation. Isolate the synchronous blank tab before loading it.
         const tab = window.open("about:blank", "_blank");
         if (tab === null) return;
         tab.opener = null;
-        void fetchReferenceHref(client, route, { strictPin: true }).then((href) => {
+        void read.then((href) => {
           if (!stillBlank(tab)) return;
           const url = href === undefined ? undefined : safeURL(href);
           if (url?.origin === window.location.origin) tab.location.replace(url.href);
@@ -127,7 +105,7 @@ export function useLinkOpener(): OpenLink {
       const pageAddress = window.location.href;
       const intent = Symbol();
       lastSameTabLink.set(origin.location, intent);
-      void fetchReferenceHref(client, route, { strictPin: true }).then((href) => {
+      void read.then((href) => {
         if (
           href !== undefined &&
           live.current === origin &&
@@ -137,6 +115,30 @@ export function useLinkOpener(): OpenLink {
           open(href);
         }
       });
+    }
+
+    if (!DISPATCH_REFERENCE.test(target)) {
+      const file = fileAtVersion(target);
+      if (file?.downloads === undefined) {
+        open(file?.link ?? target);
+        return;
+      }
+      const { route, version } = file.downloads;
+      openWhenRead(
+        fetchArtifactID(client, route)
+          .catch(() => undefined)
+          .then((id) => {
+            if (id === undefined) return file.link;
+            window.location.assign(artifactVersionUrl(id, version, { download: true }));
+            return undefined;
+          })
+      );
+      return;
+    }
+    const route = parseNodeReference(target);
+    if (route === undefined) return;
+    if (needsSpecSlug(route)) {
+      openWhenRead(fetchReferenceHref(client, route, { strictPin: true }));
       return;
     }
     const href = referenceHref(route);
@@ -160,11 +162,9 @@ export function LinkClickHost(): ReactNode {
       )
         return;
       const href = anchor.getAttribute("href") ?? "";
-      const metadata = anchor.dataset.dispatchHref ?? anchor.dataset.dispatchRef ?? "";
-      const target = /^(?:dispatch|https?):\/\//iu.test(href) ? href : metadata;
+      const target = writtenTarget(anchor);
       const route = DISPATCH_REFERENCE.test(target) ? parseNodeReference(target) : undefined;
-      const readsFirst =
-        route === undefined ? fileAtVersion(target)?.downloads !== undefined : needsSpecSlug(route);
+      const readsFirst = route === undefined ? downloadsFile(anchor) : needsSpecSlug(route);
       const plain = isPlainClick(event);
       const modified =
         !event.altKey &&
