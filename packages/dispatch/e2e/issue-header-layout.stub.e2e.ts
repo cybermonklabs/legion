@@ -1,7 +1,7 @@
 /** @stack stub
- *  Every tab of the issue page's one row in the layout stress issue is whole once the row shows
- *  it, and opens its panel. The row runs against its recording (packages/dispatch/e2e/stub/README.md,
- *  "The stubbed layer"); re-record after a change to the stress layer or to what the page reads:
+ *  Every tab of the issue page's one row in the layout stress issue is whole and opens its panel.
+ *  The row runs against its recording (packages/dispatch/e2e/stub/README.md, "The stubbed
+ *  layer"); re-record after a change to the stress layer or to what the page reads:
  *  `bun run e2e:stub:record -- issue-header-layout.stub`. */
 import { expect, type Page } from "@playwright/test";
 
@@ -34,7 +34,7 @@ async function openIssue(page: Page, scene: LayoutSeed, width: number): Promise<
   await expect(header.locator('[data-layout-group="labels"] > *').first()).toBeVisible();
   const tabs = issueTabList(page);
   await expect(tabs.getByRole("tab", { exact: true, name: "Artifacts 5" })).toBeVisible();
-  await expect(viewTab(page, "Plan")).toBeAttached();
+  await expect(viewTab(page, "Plan")).toBeVisible();
   await expect(page.getByRole("group", { exact: true, name: "View" })).toHaveCount(0);
   await expect(tabs.getByRole("tab", { selected: true })).toBeVisible();
 }
@@ -55,10 +55,8 @@ test("every issue tab lies inside the tab list and the viewport, and opens its p
       const listLeft = list?.x ?? 0;
       const listRight = listLeft + (list?.width ?? 0);
       for (const tab of await tabs.all()) {
-        await tab.click();
-        await expect(tab).toHaveAttribute("aria-selected", "true");
-        const name = await tab.textContent();
         const box = await tab.boundingBox();
+        const name = await tab.textContent();
         const left = box?.x ?? Number.NEGATIVE_INFINITY;
         const right = left + (box?.width ?? Number.POSITIVE_INFINITY);
         expect(left, `${name} at ${width} px starts inside the tab list`).toBeGreaterThanOrEqual(
@@ -69,8 +67,12 @@ test("every issue tab lies inside the tab list and the viewport, and opens its p
         );
         expect(left, `${name} at ${width} px starts inside the viewport`).toBeGreaterThanOrEqual(0);
         expect(right, `${name} at ${width} px ends inside the viewport`).toBeLessThanOrEqual(width);
+      }
+      for (const tab of await tabs.all()) {
+        await tab.click();
+        await expect(tab).toHaveAttribute("aria-selected", "true");
         const panel = page.locator(`[id="${await tab.getAttribute("aria-controls")}"]`);
-        await expect(panel, `${name}'s panel at ${width} px`).toBeVisible();
+        await expect(panel, `${await tab.textContent()}'s panel at ${width} px`).toBeVisible();
       }
     }
   } finally {
