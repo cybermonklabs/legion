@@ -122,7 +122,7 @@ func (o *turnOrder) passes(t, step *turn) bool {
 		return false
 	}
 	for _, lock := range wait.locks {
-		if mode := t.known[lock]; mode == turnExclusive || mode == turnShared && (t.found[lock] || step.known[lock] == turnShared) {
+		if mode := max(t.known[lock], t.released[lock]); mode == turnExclusive || mode == turnShared && (t.found[lock] || step.known[lock] == turnShared) {
 			return false
 		}
 	}

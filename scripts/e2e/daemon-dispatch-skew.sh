@@ -2,27 +2,36 @@
 set -euo pipefail
 set +x
 
-daemon_ref='' dispatch_ref='' pattern='' group='' count=1 out='' job=false
-root='' work='' daemon_tree='' dispatch_tree='' pg='' password='' verdict_printed=false
+daemon_ref='' dispatch_ref='' pattern='' group='' count=1 out='' job=false test_binary='' prebuilt_envoy='' prebuilt_trees='' test2json=''
+root='' work='' daemon_tree='' dispatch_tree='' pg='' password='' verdict_printed=false worktrees=()
+skew_postgres='' pg_evidence='' pg_private=''
 refuse() { echo "daemon-dispatch-skew: $*" >&2; exit 2; }
 die() { echo "daemon-dispatch-skew: $*" >&2; exit 3; }
+step() {
+  local stamp
+  stamp=$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ) || stamp="UNKNOWN (date exited $?)"
+  echo "daemon-dispatch-skew: step $1 $stamp"
+}
 # shellcheck disable=SC2329 # invoked by the EXIT trap
 cleanup() {
-  local status=$? tree listed leaked scan
+  local status=$? tree listed leaked scan removed=false
   trap - EXIT
   trap '' INT TERM HUP
+  step cleanup-start
   if [ -n "$pg" ]; then
-    timeout --foreground -k 5 90 docker rm --force --volumes "$pg" >/dev/null || {
+    TESTCONTAINERS_RYUK_DISABLED=true timeout --foreground -k 5 90 "$skew_postgres" remove --name "$pg" \
+      --evidence "$pg_evidence" --private "$pg_private" || {
       echo "daemon-dispatch-skew: could not remove the container $pg" >&2
       [ "$status" -ne 0 ] || status=3
     }
+    step pg-removed
   fi
-  for tree in "$daemon_tree" "$dispatch_tree"; do
-    [ -n "$tree" ] || continue
+  for tree in "${worktrees[@]}"; do
     if ! listed=$(git -C "$root" worktree list --porcelain); then
       echo "daemon-dispatch-skew: UNKNOWN: could not read the worktree registry of $root, so cannot tell whether $tree is still registered" >&2
       [ "$status" -ne 0 ] || status=3
     elif grep -Fxq "worktree $tree" <<<"$listed"; then
+      removed=true
       git -C "$root" worktree remove --force "$tree" || {
         echo "daemon-dispatch-skew: could not remove the worktree $tree" >&2
         [ "$status" -ne 0 ] || status=3
@@ -32,6 +41,7 @@ cleanup() {
       [ "$status" -ne 0 ] || status=3
     fi
   done
+  [ "$removed" = false ] || step worktrees-removed
   if [ -n "$password" ] && [ -n "$out" ] && [ -d "$out" ]; then
     scan=0
     leaked=$(grep -rlF -f "$work/password" -- "$out" 2>/dev/null) || scan=$?
@@ -47,6 +57,7 @@ cleanup() {
     echo "daemon-dispatch-skew: could not remove the scratch directory $work" >&2
     [ "$status" -ne 0 ] || status=3
   fi
+  step cleanup-done
   if [ "$verdict_printed" = false ] || [ "$status" -gt 1 ]; then
     [ "$status" != 0 ] || status=3
     echo "SKEW FAIL (exit $status)"
@@ -60,11 +71,13 @@ trap "trap '' INT TERM HUP; exit 129" HUP
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --job) job=true; shift ;;
-    --daemon-ref|--dispatch-ref|--run|--group|--count|--out)
+    --daemon-ref|--dispatch-ref|--run|--group|--count|--out|--test-binary|--prebuilt-envoy|--prebuilt-trees|--test2json)
       [ "$#" -ge 2 ] || refuse "$1 needs a value"
       case "$1" in
         --daemon-ref) daemon_ref=$2 ;; --dispatch-ref) dispatch_ref=$2 ;; --run) pattern=$2 ;;
         --group) group=$2 ;; --count) count=$2 ;; --out) out=$2 ;;
+        --test-binary) test_binary=$2 ;; --prebuilt-envoy) prebuilt_envoy=$2 ;; --prebuilt-trees) prebuilt_trees=$2 ;;
+        --test2json) test2json=$2 ;;
       esac
       shift 2 ;;
     *) refuse "unknown argument: $1" ;;
@@ -78,6 +91,26 @@ fi
 [[ $count =~ ^[1-9][0-9]*$ ]] || refuse '--count must be a positive whole number'
 [ "$job" = false ] || [ -n "$out" ] || refuse '--job needs --out'
 [ "$job" = false ] || [[ $pattern != */* ]] || refuse '--job takes a --run pattern of top-level tests only'
+if [ -n "$test_binary$prebuilt_envoy" ]; then
+  [ -n "$test_binary" ] && [ -n "$prebuilt_envoy" ] || refuse '--test-binary and --prebuilt-envoy go together'
+  [ "$job" = false ] || refuse '--test-binary and --prebuilt-envoy run in local mode, not with --job'
+  resolved=$(realpath -e -- "$test_binary") && [ -f "$resolved" ] && [ -x "$resolved" ] || refuse "--test-binary is no executable file: $test_binary"
+  test_binary=$resolved
+  resolved=$(realpath -e -- "$prebuilt_envoy") && [ -f "$resolved/dispatch" ] && [ -x "$resolved/dispatch" ] ||
+    refuse "--prebuilt-envoy is no directory that holds an executable dispatch: $prebuilt_envoy"
+  prebuilt_envoy=$resolved
+fi
+if [ -n "$prebuilt_trees" ]; then
+  [ -n "$test_binary" ] || refuse '--prebuilt-trees goes with --test-binary and --prebuilt-envoy'
+  resolved=$(realpath -e -- "$prebuilt_trees") && [ -d "$resolved" ] || refuse "--prebuilt-trees is no directory: $prebuilt_trees"
+  prebuilt_trees=$resolved
+fi
+converter='go tool test2json'
+if [ -n "$test2json" ]; then
+  [ -n "$test_binary" ] || refuse '--test2json goes with --test-binary and --prebuilt-envoy'
+  resolved=$(realpath -e -- "$test2json") && [ -f "$resolved" ] && [ -x "$resolved" ] || refuse "--test2json is no executable file: $test2json"
+  test2json=$resolved converter=test2json
+fi
 if [ -n "$out" ] && { [ -e "$out" ] || [ -L "$out" ]; }; then
   [ -d "$out" ] || refuse "--out is not a directory: $out"
   entries=$(find -L "$out" -mindepth 1 -maxdepth 1 -print -quit) || die "UNKNOWN: could not list --out $out (find exited $?)"
@@ -88,6 +121,9 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$(git -C "$here" rev-parse --show-toplevel)
 daemon_commit=$(git -C "$root" rev-parse --verify --quiet "$daemon_ref^{commit}") || refuse "--daemon-ref is not a commit: $daemon_ref"
 dispatch_commit=$(git -C "$root" rev-parse --verify --quiet "$dispatch_ref^{commit}") || refuse "--dispatch-ref is not a commit: $dispatch_ref"
+for commit in "$daemon_commit" "$dispatch_commit"; do
+  [ -z "$prebuilt_trees" ] || [ -d "$prebuilt_trees/$commit" ] || refuse "--prebuilt-trees holds no directory $commit: $prebuilt_trees"
+done
 [ -z "$out" ] || { mkdir -p "$out" && out=$(cd "$out" && pwd); }
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/daemon-dispatch-skew.XXXXXXXX") || die 'could not make a scratch directory'
@@ -97,7 +133,63 @@ daemon_tree="$work/daemon"
 dispatch_tree="$work/dispatch"
 
 add_worktree() {
+  worktrees+=("$1")
   git -C "$root" -c core.hooksPath=/dev/null worktree add --quiet --detach "$1" "$2" || die "could not make a worktree of $2 at $1"
+}
+
+prebuilt_tree() {
+  local commit=$1 other=$2 line blob name found tree differs changed commit_tree other_tree
+  local -a paths
+  line=$(git -C "$root" ls-tree -r "$commit" | awk '!found && /^100(644|755) blob / {print; found = 1}') ||
+    die "could not list the files of $commit"
+  [ -n "$line" ] || die "$commit lists no file by which to find its prebuilt tree"
+  blob=${line:12:40} name=${line#*$'\t'}
+  found=$(realpath -e -- "$prebuilt_trees/$commit/$name") && [ -f "$found" ] ||
+    die "could not read $name in the prebuilt tree $prebuilt_trees/$commit"
+  [ "$(git -C "$root" hash-object --no-filters --stdin <"$found")" = "$blob" ] ||
+    die "$found is not the $name of $commit, so $prebuilt_trees/$commit is no tree of $commit"
+  tree=${found%/"$name"}
+  differs=$work/$commit.differs
+  git -C "$root" diff-tree -r --no-renames --name-only -z "$other" "$commit" >"$differs" ||
+    die "could not list the paths where $commit and $other differ"
+  if [ ! -s "$differs" ]; then
+    commit_tree=$(git -C "$root" rev-parse --verify --quiet "$commit^{tree}") &&
+      other_tree=$(git -C "$root" rev-parse --verify --quiet "$other^{tree}") && [ "$commit_tree" = "$other_tree" ] ||
+      die "UNKNOWN: git diff-tree listed no path where $commit and $other differ"
+    printf '%s\n' "$tree"
+    return
+  fi
+  mapfile -d '' -t paths <"$differs"
+  changed=$(GIT_LITERAL_PATHSPECS=1 tree_changes "$work/$commit.tree-index" "$tree" "$commit" "${paths[@]}") ||
+    die "could not compare $prebuilt_trees/$commit with $commit where $commit and $other differ"
+  [ -z "$changed" ] ||
+    die "$prebuilt_trees/$commit is no tree of $commit: where $commit and $other differ, git status lists ${changed//$'\n'/; }"
+  printf '%s\n' "$tree"
+}
+
+tree_changes() {
+  local index=$1 tree=$2 commit=$3 gitdir listed line
+  shift 3
+  gitdir=$(git -C "$root" rev-parse --absolute-git-dir) || return
+  GIT_INDEX_FILE=$index git -C "$root" read-tree "$commit" || return
+  listed=$(GIT_INDEX_FILE=$index git -C "$tree" --git-dir="$gitdir" --work-tree="$tree" -c core.fileMode=false \
+    status --porcelain --no-renames --untracked-files=all --ignored=matching -- "$@") || return
+  while IFS= read -r line; do
+    case $line in
+      '' | ?' '*) ;;
+      '??'* | '!!'*) printf '%s\n' "$line" ;;
+      *) printf ' %s\n' "${line:1}" ;;
+    esac
+  done <<<"$listed"
+}
+
+sums_changed() {
+  local kind=$1 tree=$2 commit=$3
+  if [ -z "$prebuilt_trees" ]; then
+    git -C "$tree" status --porcelain --untracked-files=all --ignored=matching -- '*.sum'
+    return
+  fi
+  tree_changes "$work/$kind.sums-index" "$tree" "$commit" '*.sum'
 }
 
 stamp_flags() {
@@ -186,6 +278,7 @@ if [ "$job" = true ]; then
   case $status in 1) exit 1 ;; 2) exit 2 ;; *) exit 3 ;; esac
 fi
 
+step local-start
 if [[ ${CC:-} == */zig-cc.sh ]]; then
   [ -n "${LEGION_ZIG:-}" ] || die "CC is $CC, which runs the Zig binary that LEGION_ZIG names, and LEGION_ZIG is empty"
   zig=$(realpath -e -- "$LEGION_ZIG") || die "cannot resolve the Zig binary $LEGION_ZIG"
@@ -208,9 +301,26 @@ case ${docker_daemon:-unix://} in
   unix://*) ;;
   *) die "the Docker daemon is at $docker_daemon, not a local socket: a local run's tests reach its Postgres at the container's address on the Docker daemon's bridge network, which only a daemon on this machine routes here, so the run takes its daemon only through a local socket; use one (unset DOCKER_HOST, or a local docker context), or run in a build Job with --job" ;;
 esac
+[ -z "$docker_daemon" ] || export DOCKER_HOST=$docker_daemon
+skew_postgres=${SKEW_POSTGRES:-}
+if [ -n "$skew_postgres" ]; then
+  [[ $skew_postgres == /* && -f $skew_postgres && -x $skew_postgres ]] ||
+    refuse "SKEW_POSTGRES is $skew_postgres, not the absolute path of an executable file"
+else
+  (cd "$root/packages/envoy" && timeout --foreground -k 10 600 go build -o "$work/skew-postgres" ./internal/skewpostgres/cmd/skew-postgres) ||
+    die "could not build skew-postgres in $root/packages/envoy (exit $?)"
+  skew_postgres=$work/skew-postgres
+fi
 
-add_worktree "$daemon_tree" "$daemon_commit"
-add_worktree "$dispatch_tree" "$dispatch_commit"
+step worktrees-start
+if [ -z "$prebuilt_trees" ]; then
+  add_worktree "$daemon_tree" "$daemon_commit"
+  add_worktree "$dispatch_tree" "$dispatch_commit"
+else
+  daemon_tree=$(prebuilt_tree "$daemon_commit" "$dispatch_commit") || exit 3
+  dispatch_tree=$(prebuilt_tree "$dispatch_commit" "$daemon_commit") || exit 3
+fi
+step worktrees-done
 
 omp=${LEGION_TEST_OMP:-}
 if [ -z "$omp" ]; then
@@ -230,33 +340,29 @@ if [ -z "$omp" ]; then
   omp="$work/omp/bin/omp"
 fi
 echo "omp      $omp ($("$omp" --version 2>&1))"
+step omp-done
 
 image=ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442
-pg="${DAEMON_DISPATCH_SKEW_PG_PREFIX:-daemon-dispatch-skew}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
+log_dir=${out:-$work}
+pg_evidence=${SKEW_ARM_EVIDENCE:-$log_dir/postgres}
+pg_private=${SKEW_ARM_PRIVATE:-$work/postgres-private}
+(umask 077 && mkdir -p "$pg_evidence" "$pg_private") || die "could not make the Postgres evidence directory $pg_evidence and private directory $pg_private"
+prefix=${DAEMON_DISPATCH_SKEW_PG_PREFIX:-daemon-dispatch-skew-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')}
+pg="$prefix-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
 password=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
 [[ $password =~ ^[0-9a-f]{32}$ ]] || die 'could not generate the database password'
 (umask 077 && printf 'POSTGRES_PASSWORD=%s\n' "$password" >"$work/postgres.env" &&
   printf '%s\n' "$password" >"$work/password" && printf 's/%s/[redacted]/g\n' "$password" >"$work/redact.sed") ||
   die 'could not write the private password files'
 redact() { LC_ALL=C sed -u -f "$work/redact.sed"; }
-timeout --foreground -k 10 900 docker run --detach --name "$pg" --network bridge --cpus 2 --memory 2g --shm-size=1g \
-  --mount type=tmpfs,destination=/var/lib/postgresql --env-file "$work/postgres.env" "$image" \
+started_pg=$(TESTCONTAINERS_RYUK_DISABLED=true timeout --foreground -k 10 600 "$skew_postgres" start --image "${SKEW_PG_TAG:-$image}" \
+  --pin "$image" --name "$pg" --prefix "$prefix" --env-file "$work/postgres.env" --evidence "$pg_evidence" --private "$pg_private" -- \
   postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1039 \
-  -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off >/dev/null || die "could not start $pg (docker run exited $?)"
-ready=false
-deadline=$((SECONDS + 300))
-while ((SECONDS < deadline)); do
-  left=$((deadline - SECONDS))
-  ((left <= 10)) || left=10
-  probe=0
-  timeout --foreground -k 2 "$left" docker exec "$pg" pg_isready -q -h 127.0.0.1 -U postgres || probe=$?
-  if ((probe == 0)); then ready=true; break; fi
-  ((probe != 3)) || die "the readiness probe of $pg made no attempt (pg_isready exited 3)"
-  sleep 1
-done
-[ "$ready" = true ] || { timeout --foreground -k 2 30 docker logs "$pg" 2>&1 | redact >&2 || true; die "$pg did not accept connections within 300 s"; }
-address=$(timeout --foreground -k 2 30 docker inspect -f '{{.NetworkSettings.Networks.bridge.IPAddress}}' "$pg") || die "could not inspect $pg (docker inspect exited $?)"
-[ -n "$address" ] || die "$pg has no address on Docker's bridge network"
+  -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off) || die "could not start $pg (skew-postgres start exited $?)"
+step pg-started
+started_form=$'^id=[0-9a-f]{64}\naddress=([0-9a-f.:]+)$'
+[[ $started_pg =~ $started_form ]] || die "skew-postgres start of $pg printed other than one id=<64 hexadecimal digits> line and one address= line"
+address=${BASH_REMATCH[1]}
 login="postgres:$password"
 dsn="postgres://$login@$address:5432/postgres?sslmode=disable"
 pg_query() {
@@ -269,6 +375,12 @@ psql_reason() {
   reason=${reason//$'\n'/ }
   printf 'UNKNOWN (psql exited %s%s)' "$1" "${reason:+: ${reason:0:200}}"
 }
+psql_value() {
+  local value
+  value=$(printf '%s\n' "$1" | redact) || value=''
+  value=${value//$'\n'/ }
+  printf '%s' "${value:0:80}"
+}
 connections=$(pg_query 'show max_connections') || {
   redact <"$work/psql.stderr" >&2 || true
   die "$address:5432, $pg's address on Docker's bridge network, could not be reached from this process (above): the tests reach Postgres there, so the run needs a Docker that shares this machine's network, a rootful Docker on this Linux machine; run in a build Job with --job otherwise"
@@ -279,11 +391,14 @@ shown_dsn=${dsn/":$password@"/"@"}
 [[ $shown_dsn != *"$password"* ]] || die 'could not redact the test DSN'
 echo "test DSN $shown_dsn"
 lsn='^[0-9A-F]+/[0-9A-F]+$'
-wal_before=$(pg_query 'select pg_current_wal_lsn()') || wal_before=$(psql_reason $?)
-[[ $wal_before =~ $lsn || $wal_before == UNKNOWN* ]] || wal_before="UNKNOWN (not an LSN: ${wal_before:0:80})"
+if wal_before=$(pg_query 'select pg_current_wal_lsn()'); then
+  [[ $wal_before =~ $lsn ]] || wal_before="UNKNOWN (not an LSN: $(psql_value "$wal_before"))"
+else
+  wal_before=$(psql_reason $?)
+fi
 echo "wal_lsn_before_go_test=$wal_before"
+step wal-before-done
 
-log_dir=${out:-$work}
 report_py=$(cat <<'PY'
 import json
 import re
@@ -342,26 +457,54 @@ write(f"SUMMARY tests={len(names)} pass={tally['PASS']} fail={tally['FAIL']} ski
 sys.exit(0 if tally["PASS"] == len(names) else 1)
 PY
 )
-echo "go test  -race -count=$count in $daemon_tree/packages/daemon, LEGION_E2E_REPO_ROOT=$dispatch_tree"
+form=go-test
+if [ -n "$test_binary" ]; then
+  form=test-binary
+  goroot=$(go env GOROOT) || die "could not read GOROOT, whose go is on the test binary's PATH"
+  echo "test binary $test_binary -test.count=$count under ${test2json:-go tool test2json} in $daemon_tree/packages/daemon/internal/daemon, LEGION_E2E_REPO_ROOT=$dispatch_tree, LEGION_E2E_PREBUILT_ENVOY=$prebuilt_envoy"
+else
+  echo "go test  -race -count=$count in $daemon_tree/packages/daemon, LEGION_E2E_REPO_ROOT=$dispatch_tree"
+fi
+run_tests() {
+  local -a convert=(go tool test2json)
+  [ -z "$test2json" ] || convert=("$test2json")
+  if [ "$form" = test-binary ]; then
+    cd "$daemon_tree/packages/daemon/internal/daemon" || exit
+    unset LEGION_TEST_BUILD_BAZEL
+    PATH="$goroot/bin:$PATH" PWD="$PWD" LEGION_E2E_REPO_ROOT=$dispatch_tree LEGION_E2E_PREBUILT_ENVOY=$prebuilt_envoy \
+      LEGION_TEST_PG_DSN=$dsn DISPATCH_TEST_DATABASE_URL=$dsn BROKER_TEST_DATABASE_URL=$dsn LEGION_E2E_PG_DSN=$dsn \
+      LEGION_TEST_OMP=$omp GOPROXY=off GOTOOLCHAIN=local GOFLAGS=-mod=readonly SKEW_STATUS_FILE=$log_dir/test-binary.exit \
+      "${convert[@]}" -t -p github.com/sjawhar/legion/daemon/internal/daemon \
+      bash -c '"$@"; status=$?; echo "$status" >"$SKEW_STATUS_FILE"; exit "$status"' skew-test \
+      "$test_binary" -test.v=test2json -test.paniconexit0 -test.timeout="$((60 * count))m" -test.count="$count" -test.run "$pattern"
+  else
+    cd "$daemon_tree/packages/daemon" || exit
+    unset LEGION_TEST_BUILD_BAZEL LEGION_E2E_PREBUILT_ENVOY
+    LEGION_E2E_REPO_ROOT=$dispatch_tree LEGION_TEST_PG_DSN=$dsn DISPATCH_TEST_DATABASE_URL=$dsn \
+      BROKER_TEST_DATABASE_URL=$dsn LEGION_E2E_PG_DSN=$dsn LEGION_TEST_OMP=$omp \
+      go test $(stamp_flags) ./internal/daemon -json -race -count="$count" -timeout "$((60 * count))m" -run "$pattern"
+  fi
+}
 set +e
-(
-  cd "$daemon_tree/packages/daemon" || exit
-  unset LEGION_TEST_BUILD_BAZEL LEGION_E2E_PREBUILT_ENVOY
-  LEGION_E2E_REPO_ROOT=$dispatch_tree LEGION_TEST_PG_DSN=$dsn DISPATCH_TEST_DATABASE_URL=$dsn \
-    BROKER_TEST_DATABASE_URL=$dsn LEGION_E2E_PG_DSN=$dsn LEGION_TEST_OMP=$omp \
-    go test $(stamp_flags) ./internal/daemon -json -race -count="$count" -timeout "$((60 * count))m" -run "$pattern"
-) 2>"$work/go-test.stderr.raw" | redact | tee "$log_dir/go-test.json" | python3 -c "$report_py" "$expected" "$log_dir/verdict.tsv" "$count"
+(run_tests) 2>"$work/$form.stderr.raw" | redact | tee "$log_dir/$form.json" | python3 -c "$report_py" "$expected" "$log_dir/verdict.tsv" "$count"
 statuses=("${PIPESTATUS[@]}")
-redact <"$work/go-test.stderr.raw" >"$log_dir/go-test.stderr.log"
+step tests-done
+redact <"$work/$form.stderr.raw" >"$log_dir/$form.stderr.log"
 stderr_status=$?
 set -e
+status=${statuses[0]}
+if [ "$form" = test-binary ]; then
+  status=UNKNOWN
+  ! read -r value 2>/dev/null <"$log_dir/test-binary.exit" || [[ ! $value =~ ^[0-9]+$ ]] || status=$value
+fi
+printf '%s\n' "$status" >"$log_dir/$form.exit" || die "could not write $log_dir/$form.exit"
 wal_after='UNKNOWN (no reading before go test)' wal_bytes='UNKNOWN (no reading before go test)'
 if [[ $wal_before =~ $lsn ]]; then
   if reading=$(pg_query "select l, pg_wal_lsn_diff(l, '$wal_before') from (select pg_current_wal_lsn() as l) s"); then
     if [[ $reading =~ ^[0-9A-F]+/[0-9A-F]+\ -?[0-9]+$ ]]; then
       wal_after=${reading%% *} wal_bytes=${reading#* }
     else
-      wal_after="UNKNOWN (not an LSN and a byte count: ${reading:0:80})" wal_bytes=$wal_after
+      wal_after="UNKNOWN (not an LSN and a byte count: $(psql_value "$reading"))" wal_bytes=$wal_after
     fi
   else
     wal_after=$(psql_reason $?) wal_bytes=$wal_after
@@ -369,28 +512,35 @@ if [[ $wal_before =~ $lsn ]]; then
 fi
 echo "wal_lsn_after_go_test=$wal_after"
 echo "wal_bytes_during_go_test=$wal_bytes"
-if [ -s "$log_dir/go-test.stderr.log" ]; then
-  echo "--- go test's standard error"
-  cat "$log_dir/go-test.stderr.log"
+if [ -s "$log_dir/$form.stderr.log" ]; then
+  if [ "$form" = go-test ]; then echo "--- go test's standard error"; else echo "--- $converter's standard error"; fi
+  cat "$log_dir/$form.stderr.log"
 fi
-echo "go test exited ${statuses[0]}"
+if [ "$form" = go-test ]; then
+  echo "go test exited $status"
+else
+  echo "test binary exited $status; $converter exited ${statuses[0]}"
+fi
 echo "finished $(date -u +%Y-%m-%dT%H:%M:%SZ) after $((SECONDS - start_seconds)) s"
 [ "${statuses[1]}" = 0 ] && [ "${statuses[2]}" = 0 ] && [ "$stderr_status" = 0 ] || die 'could not write the test log'
 [ "${statuses[3]}" -le 1 ] || die "the result reader failed (exit ${statuses[3]})"
+if [ "$form" = test-binary ] && { [ "$status" = 0 ] || [ "${statuses[0]}" = 0 ]; } && [ "$status" != "${statuses[0]}" ]; then
+  die "$converter exited ${statuses[0]} and the test binary $status: the converter must exit 0 exactly when the binary did"
+fi
 # go in a workspace adds the sum of a module that no sums file of the build pins to go.work.sum, even
 # with -mod=readonly. A sums file that go test changed, added or wrote where .gitignore hides it means
 # a build read a module that its own commit does not pin, so no verdict on the tests holds.
 sums=''
-for tree in "$daemon_tree" "$dispatch_tree"; do
-  changed=$(git -C "$tree" status --porcelain --untracked-files=all --ignored=matching -- '*.sum') ||
-    die "could not read the sums files of the worktree $tree"
+for kind in daemon dispatch; do
+  if [ "$kind" = daemon ]; then tree=$daemon_tree commit=$daemon_commit; else tree=$dispatch_tree commit=$dispatch_commit; fi
+  changed=$(sums_changed "$kind" "$tree" "$commit") || die "could not read the sums files of the $kind tree $tree"
   while IFS= read -r line; do
-    [ -z "$line" ] || sums+=$'\n'"${tree##*/}: $line"
+    [ -z "$line" ] || sums+=$'\n'"$kind: $line"
   done <<<"$changed"
 done
 [ -z "$sums" ] || die "go test changed these sums files, so a build read a module that its own commit does not pin:$sums"
 verdict_printed=true
-if [ "${statuses[0]}" = 0 ] && [ "${statuses[3]}" = 0 ]; then
+if [ "$status" = 0 ] && [ "${statuses[3]}" = 0 ]; then
   echo 'SKEW PASS'
   exit 0
 fi
