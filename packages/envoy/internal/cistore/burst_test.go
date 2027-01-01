@@ -3,6 +3,7 @@
 package cistore
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -484,7 +485,7 @@ func TestALostCompareAndSwapRetriesTheWholeBatch(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestAWriteThatRunsOutOfItsBudgetLogsTheHeadAndItsAttempts(t *testing.T) {
+func TestAWriteThatRunsOutOfItsBudgetLogsItsHeadAndFailsItsLeaderAlone(t *testing.T) {
 	t.Parallel()
 	h := failureHead
 	conn, cleanup := connectNATS(t)
@@ -493,13 +494,19 @@ func TestAWriteThatRunsOutOfItsBudgetLogsTheHeadAndItsAttempts(t *testing.T) {
 	fake, steps, start := onBackoffFake(s)
 	var logs logtest.Buffer
 	s.logger = logging.NewWithWriter("test", &logs)
+	gaveUp := func() []map[string]any { return warnings(&logs, "ci record exceeded its retry budget") }
 	entered, release := make(chan struct{}), make(chan struct{})
+	attempts := 0
 	kv.onWrite(func(call int) error {
 		if call == 1 {
 			close(entered)
 			<-release
 			return nil
 		}
+		if len(gaveUp()) > 0 {
+			return nil
+		}
+		attempts++
 		moved := &natsgo.APIError{Code: 400, ErrorCode: natsgo.JSErrCodeStreamWrongLastSequence, Description: "wrong last sequence: 1"}
 		return fmt.Errorf("%w: %w", moved, natsgo.ErrKeyRevisionMismatch)
 	})
@@ -507,19 +514,15 @@ func TestAWriteThatRunsOutOfItsBudgetLogsTheHeadAndItsAttempts(t *testing.T) {
 	batch.behind(entered, 4)
 	close(release)
 	errs := batch.driven(fake, steps, start, "a write that runs out of its budget")
-	if errs[0] != nil {
-		t.Fatalf("check-0's write failed: %v", errs[0])
+	if err := errs[1]; err == nil || !strings.Contains(err.Error(), "exceeded CAS budget") {
+		t.Fatalf("check-1, which led the write: %v, want its CAS budget error", err)
 	}
-	for i, err := range errs[1:] {
-		if err == nil || !strings.Contains(err.Error(), "exceeded CAS budget") {
-			t.Fatalf("check-%d: %v, want the batch's CAS budget error", i+1, err)
-		}
-	}
-	lines := warnings(&logs, "ci record exceeded its retry budget")
+	errs[1] = nil
+	requireNoErrors(t, "the next write, which takes what the failed one carried", errs)
+	lines := gaveUp()
 	if len(lines) != 1 {
 		t.Fatalf("%d budget lines, want one for the batch's write:\n%s", len(lines), logs.String())
 	}
-	attempts := kv.writeCalls() - 1
 	want := map[string]any{
 		"level": "ERROR", "owner": h.owner, "repo": h.repo, "number": h.number, "sha": h.sha,
 		"checks": 4.0, "attempts": float64(attempts), "observations": 3.0,
@@ -630,6 +633,278 @@ func TestAKVCallInFlightAtAReconnectIsRetriedOnTheNewConnection(t *testing.T) {
 			}
 			if after := getRecord(t, s, h.key()); after.revision != before.revision {
 				t.Fatalf("the record moved from revision %d to %d after the call given up on ended", before.revision, after.revision)
+			}
+		})
+	}
+}
+
+func TestAWriteThatRunsOutOfItsLeadersTimeFailsNoCallWithTimeLeft(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	s, kv := wrapStore(t, conn, 0)
+	fake := clocktest.New(writeStart)
+	s.clock, s.gaps = fake, nil
+	h := failureHead
+	const calls = 5
+	var ended [calls]time.Duration
+	var returned [calls]chan struct{}
+	for i := range returned {
+		returned[i] = make(chan struct{})
+	}
+	record := checkCall(s, h, 500)
+	batch := newCalls(t, s, kv, h.key(), calls, func(i int) error {
+		err := record(i)
+		ended[i] = fake.Now().Sub(writeStart)
+		close(returned[i])
+		return err
+	})
+	began := [3]chan struct{}{make(chan struct{}), make(chan struct{}), make(chan struct{})}
+	first, third, end := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	defer close(end)
+	kv.onWrite(func(call int) error {
+		if call > len(began) {
+			return nil
+		}
+		close(began[call-1])
+		switch call {
+		case 1:
+			<-first
+		case 2:
+			<-end
+			return natsgo.ErrTimeout
+		case 3:
+			<-third
+		}
+		return nil
+	})
+	at := func(since time.Duration) { fake.Set(writeStart.Add(since)) }
+	wait := func(what string, done <-chan struct{}) {
+		t.Helper()
+		testwait.Receive(t, what, done)
+	}
+
+	batch.behind(began[0], 2)
+	at(time.Second)
+	batch.start(2)
+	waitQueued(t, s, kv, h.key(), 2)
+	close(first)
+	wait("call 1's write, which carries call 2", began[1])
+	wait("call 0 to return", returned[0])
+	at(3 * time.Second)
+	batch.queue(3, 5)
+	at(RecordWait)
+	wait("the write of the calls with time left", began[2])
+	wait("call 1 to return at its end", returned[1])
+	at(RecordWait + time.Second)
+	wait("call 2 to return at its end", returned[2])
+	at(RecordWait + 2*time.Second)
+	close(third)
+	errs := batch.wait("the write of the calls with time left")
+
+	want := [calls]struct {
+		fails  error
+		stored bool
+		ended  time.Duration
+	}{
+		{nil, true, time.Second},
+		{errKVUnanswered, false, RecordWait},
+		{context.DeadlineExceeded, true, RecordWait + time.Second},
+		{nil, true, RecordWait + 2*time.Second},
+		{nil, true, RecordWait + 2*time.Second},
+	}
+	checks := getState(t, s, h.owner, h.repo, h.number, h.sha).Checks
+	for i, err := range errs {
+		if _, stored := checks[fmt.Sprintf("check-%d", i)]; !errors.Is(err, want[i].fails) || stored != want[i].stored || ended[i] != want[i].ended {
+			t.Errorf("call %d answered %v after %v and its check is stored %t, want %v after %v and %t", i, err, ended[i], stored, want[i].fails, want[i].ended, want[i].stored)
+		}
+	}
+	if writes := kv.writeCalls(); writes != len(began) {
+		t.Errorf("the calls took %d writes, want %d: the one after the failed write lasts past call 2's end", writes, len(began))
+	}
+}
+
+func carriedByASilentWrite(t *testing.T, n int, queuedAfter time.Duration, call func(s *Store, i int) error) (*Store, *clocktest.Fake, *calls) {
+	t.Helper()
+	conn, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	s, kv := wrapStore(t, conn, 0)
+	fake := clocktest.New(writeStart)
+	s.clock, s.gaps = fake, nil
+	first, silent, answer, end := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() { close(end) })
+	kv.onWrite(func(call int) error {
+		switch call {
+		case 1:
+			close(first)
+			<-answer
+		case 2:
+			close(silent)
+			<-end
+			return natsgo.ErrTimeout
+		}
+		return nil
+	})
+	batch := newCalls(t, s, kv, failureHead.key(), n, func(i int) error { return call(s, i) })
+	batch.behind(first, 2)
+	fake.Set(writeStart.Add(queuedAfter))
+	batch.start(2)
+	waitQueued(t, s, kv, failureHead.key(), 2)
+	close(answer)
+	testwait.Receive(t, "call 1's write, which carries call 2", silent)
+	return s, fake, batch
+}
+
+func TestACallThatEndsWhileAFailingWriteCarriesItKeepsNoLead(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name        string
+		queuedAfter time.Duration
+		leaves      bool
+	}{
+		{"its request ended before the write gave up", time.Second, true},
+		{"its time ends with the leader's", 0, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := failureHead
+			request, leave := context.WithCancel(context.Background())
+			defer leave()
+			left := make(chan struct{})
+			s, fake, batch := carriedByASilentWrite(t, 3, row.queuedAfter, func(s *Store, i int) error {
+				if i != 2 {
+					return checkCall(s, h, 500)(i)
+				}
+				defer close(left)
+				return errorOf(s.Record(request, h.check("check-2", 502, "completed", "success", "2026-09-24T01:00:00Z")))
+			})
+			if row.leaves {
+				leave()
+				testwait.Receive(t, "call 2 to return once its request ended", left)
+			}
+			fake.Set(writeStart.Add(RecordWait))
+			if errs := batch.wait("the write that gives up"); errs[0] != nil || errs[1] == nil || errs[2] == nil {
+				t.Fatalf("the calls answered %v, want the first stored and the two others failed", errs)
+			}
+			if err := recordFor("a later check of the commit", func() error { return checkCall(s, h, 500)(3) }); err != nil {
+				t.Fatalf("a later check of the commit: %v", err)
+			}
+			if waiting := len(s.combiners); waiting != 0 {
+				t.Fatalf("%d records still have a writer or a queue after every call returned", waiting)
+			}
+		})
+	}
+}
+
+func TestCallsHandedBackAreWrittenBeforeTheOnesThatCameLater(t *testing.T) {
+	t.Parallel()
+	decisions := make([]Decision, 4)
+	_, fake, batch := carriedByASilentWrite(t, 4, time.Second, func(s *Store, i int) (err error) {
+		run := min(i, 2)
+		decisions[i], err = s.Record(context.Background(), failureHead.check(fmt.Sprintf("check-%d", run), uint64(500+run), "completed", "success", "2026-09-24T01:00:00Z"))
+		return err
+	})
+	batch.queue(3, 4)
+	fake.Set(writeStart.Add(RecordWait))
+	errs := batch.wait("the write after the one that gives up")
+	if errs[2] != nil || errs[3] != nil || decisions[2] == DecisionRepeat || decisions[3] != DecisionRepeat {
+		t.Fatalf("call 2, handed back, answered %q, %v and call 3, which brought the same check later, %q, %v, want the repeat to be call 3's", decisions[2], errs[2], decisions[3], errs[3])
+	}
+}
+
+func TestTheOldestCallWithAWholeWriteBudgetLeftLeadsNext(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		left  []time.Duration
+		leads int
+	}{
+		{"each has one", []time.Duration{recordBudget, RecordWait, RecordWait}, 0},
+		{"the oldest has less", []time.Duration{recordBudget - time.Millisecond, recordBudget, RecordWait}, 1},
+		{"none has one", []time.Duration{time.Millisecond, time.Second, time.Second - time.Millisecond}, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			fake := clocktest.New(writeStart)
+			s, c := &Store{clock: fake}, &keyCombiner{}
+			for _, left := range row.left {
+				c.queue = append(c.queue, &pendingMutation{end: writeStart.Add(left), done: make(chan combineOutcome, 1)})
+			}
+			s.handOverLocked("a record", c)
+			for i, pending := range c.queue {
+				if leads := len(pending.done) == 1; leads != (i == row.leads) {
+					t.Errorf("the call with %v left leads %t, want call %d of %v to", row.left[i], leads, row.leads, row.left)
+				}
+			}
+		})
+	}
+}
+
+func TestACallWhoseCreateLandedWithoutAnAnswerIsARepeatAtItsNextTry(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name       string
+		handedBack bool
+	}{
+		{"in the same write", false},
+		{"in the next write, once its leader's time is over", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			conn, cleanup := connectNATS(t)
+			defer cleanup()
+			s, kv := wrapStore(t, conn, 0)
+			fake := clocktest.New(writeStart)
+			s.clock, s.gaps = fake, nil
+			h := failureHead
+			noteBeforeRecord(t, s, h, 502)
+			first, landed, answer, end := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
+			defer close(end)
+			kv.onWrite(func(call int) error {
+				if call == 1 {
+					close(first)
+					<-answer
+					return natsgo.ErrMaxPayload
+				}
+				return nil
+			})
+			kv.onAnswer(func(call int) error {
+				if call != 2 {
+					return nil
+				}
+				close(landed)
+				if row.handedBack {
+					<-end
+				}
+				return natsgo.ErrNoResponders
+			})
+			decisions := make([]Decision, 3)
+			batch := newCalls(t, s, kv, h.key(), 3, func(i int) (err error) {
+				decisions[i], err = s.Record(context.Background(), pendingRun(h, fmt.Sprintf("check-%d", i), uint64(500+i)))
+				return err
+			})
+			batch.behind(first, 2)
+			fake.Set(writeStart.Add(time.Second))
+			batch.start(2)
+			waitQueued(t, s, kv, h.key(), 2)
+			close(answer)
+			testwait.Receive(t, "the create that carries calls 1 and 2 to land", landed)
+			if row.handedBack {
+				fake.Set(writeStart.Add(RecordWait))
+			} else {
+				fake.AwaitArmed(t, "the ends of both calls and the pause before the next try", 3)
+				fake.Advance(time.Second)
+			}
+			errs := batch.wait("the create that landed without an answer")
+			if !errors.Is(errs[0], natsgo.ErrMaxPayload) || errors.Is(errs[1], errKVUnanswered) != row.handedBack {
+				t.Errorf("calls 0 and 1 answered %v, want the first refused and the second out of time %t", errs[:2], row.handedBack)
+			}
+			if errs[2] != nil || decisions[2] != DecisionRepeat {
+				t.Errorf("call 2 answered %q, %v at its next try, want a repeat", decisions[2], errs[2])
+			}
+			after := getState(t, s, h.owner, h.repo, h.number, h.sha)
+			if len(after.Checks) != 2 || after.JobAttempts[502] != 2 {
+				t.Errorf("the record holds %d checks and job 502 in attempt %d, want 2 checks and attempt 2 from the pending entry", len(after.Checks), after.JobAttempts[502])
 			}
 		})
 	}
@@ -1102,11 +1377,12 @@ func TestAStoreLeavesOtherWritersATurnAfterAWonWrite(t *testing.T) {
 	})
 
 	for _, tc := range []struct {
-		name        string
-		stall, wait time.Duration
+		name                 string
+		stall, younger, wait time.Duration
 	}{
-		{"a delivery behind a stalled put keeps the time of its own write", 3 * time.Second, 0},
-		{"a delivery behind a slow put waits only while it keeps the time of its own write", 1500 * time.Millisecond, 500 * time.Millisecond},
+		{"a delivery behind a stalled put keeps the time of its own write", 3 * time.Second, 0, 0},
+		{"a delivery behind a stalled put keeps the time of its own write where a younger one leads it", 3400 * time.Millisecond, 400 * time.Millisecond, 0},
+		{"a delivery behind a slow put waits only while it keeps the time of its own write", 1500 * time.Millisecond, 0, 500 * time.Millisecond},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1116,7 +1392,15 @@ func TestAStoreLeavesOtherWritersATurnAfterAWonWrite(t *testing.T) {
 			testwait.Receive(t, "the slow put", entered)
 			behind := r.check(t.Context(), "check-1", 501)
 			waitQueued(t, r.s, r.kv, r.h.key(), 1)
-			r.fake.Advance(tc.stall)
+			r.fake.Advance(tc.stall - tc.younger)
+			want := []string{"check-0", "check-1", "seed"}
+			var younger <-chan error
+			if tc.younger > 0 {
+				younger = r.check(t.Context(), "check-2", 502)
+				waitQueued(t, r.s, r.kv, r.h.key(), 2)
+				r.fake.Advance(tc.younger)
+				want = []string{"check-0", "check-1", "check-2", "seed"}
+			}
 			release()
 			if err := r.returns("the slow put", slow); err != nil {
 				t.Fatalf("the slow put: %v", err)
@@ -1135,7 +1419,12 @@ func TestAStoreLeavesOtherWritersATurnAfterAWonWrite(t *testing.T) {
 			case <-testwait.Context(t).Done():
 				t.Fatalf("%s after it came the delivery is not written", tc.stall+tc.wait)
 			}
-			r.wantChecks("check-0", "check-1", "seed")
+			if younger != nil {
+				if err := r.returns("the younger delivery", younger); err != nil {
+					t.Fatalf("the younger delivery: %v", err)
+				}
+			}
+			r.wantChecks(want...)
 		})
 	}
 
@@ -1182,4 +1471,36 @@ func TestAStoreLeavesOtherWritersATurnAfterAWonWrite(t *testing.T) {
 		}
 		r.wantChecks("check-0", "from-the-second-store", "seed")
 	})
+}
+
+func TestTheRowOfAWriteIsKeptBeforeTheWriteIsSent(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	s, _ := wrapStore(t, conn, 0)
+	h := failureHead
+	sending, kept := "", 0
+	s.casHook = func(key string) {
+		s.written.mu.Lock()
+		record := s.written.keys[key]
+		s.written.mu.Unlock()
+		if record == nil || !bytes.Contains(record.buf, []byte(sending)) {
+			return
+		}
+		if row, held := s.written.rowOf(key, 77, record.buf); held && row.Revision == 77 && row.SHA == h.sha {
+			kept++
+		}
+		if _, _, held := s.written.take(key, record.revision, record.buf); held {
+			t.Error("a write that is not answered yet gives its state to another write")
+		}
+	}
+	for i := range 3 {
+		sending = fmt.Sprintf("check-%d", i)
+		if err := record(s, h.check(sending, uint64(500+i), "completed", "success", "2026-09-24T01:00:00Z")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if kept != 3 {
+		t.Fatalf("%d of 3 writes had kept their row when they were sent, so the store's copy decodes the others", kept)
+	}
 }

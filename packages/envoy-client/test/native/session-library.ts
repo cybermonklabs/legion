@@ -27,6 +27,8 @@ export class LibraryProgram {
   readonly record: SessionRecord;
   readonly rig: Rig;
   readonly calls: { readonly request: SessionRequest; readonly answer: SessionAnswer }[] = [];
+  /** @internal The host leaves what it is given open. */
+  isHeld = false;
   #done = 0;
 
   constructor(
@@ -73,7 +75,7 @@ export class LibraryProgram {
           this.rig,
           this.topics.map((topic) => ({ id: `whole ${topic}`, topic, kind: "follow" }))
         );
-      else if (act.kind === "give")
+      else if (act.kind === "give" && !this.isHeld)
         this.rig.event({ kind: "word", call: act.call, word: "handled" }).run();
     }
     return this;

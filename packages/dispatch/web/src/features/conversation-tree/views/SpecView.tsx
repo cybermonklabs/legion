@@ -1,7 +1,7 @@
 import type { CSSProperties, ReactNode } from "react";
 
 import { occurrenceKeys } from "../../../lib/occurrence-keys";
-import { firstLineIn, type TreeRow } from "../assemble";
+import { chosenWords, firstLineIn, type TreeRow } from "../assemble";
 import { furtherSources, specGroups, stands } from "./tree-views";
 import {
   Byline,
@@ -49,7 +49,7 @@ function Informed({ id }: { readonly id: string }): ReactNode {
   const { tree } = useView();
   const row = tree.rows.get(id);
   if (row === undefined) return null;
-  const words = row.chosen.length > 0 ? row.chosen.join(", ") : firstLineIn(tree, row, 120);
+  const words = chosenWords(row) || firstLineIn(tree, row, 120);
   return (
     <div className="truncate text-xs text-page-quiet" data-view-informed={id}>
       <OpenLink className={INLINE_LINK} id={id} label={VIEW_WORDS.open(words)}>

@@ -1146,7 +1146,9 @@ test("with every page read, Show more counts the threads left to draw", () => {
       </QueryClientProvider>
     </MemoryRouter>
   );
-  expect(screen.getByRole("button", { name: "Show more (5 left)" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: /^Show more/u }).textContent).toBe(
+    "Show more (5 left)"
+  );
 });
 
 test("Agents lists the agents' own comment threads beside their messages by last activity, 20 at a time, and Show more counts both", () => {
@@ -3128,7 +3130,7 @@ for (const press of [
   "without a connection",
   "twice without a connection, after a page that failed,",
 ]) {
-  test(`Show more pressed ${press} hands the focus on once the last page is in`, async () => {
+  test(`Show more pressed ${press} gives the focus to the first new row once the last page is in`, async () => {
     const failed = press.includes("failed");
     const lastPage = { before: null, remaining: 0, threads: [commentThread("c-3", 3)] };
     const next = spyOn(api, "listCommentThreads");
@@ -3169,7 +3171,7 @@ for (const press of [
       await waitFor(() => expect(more).not.toBeInTheDocument());
       expect(next).toHaveBeenCalledTimes(1);
       await afterFrameAndTasks();
-      expect(document.activeElement?.closest("[data-inbox-row]")).toBe(await rowDrawn("reply:c-4"));
+      expect(document.activeElement).toBe(await rowDrawn("reply:c-3"));
     } finally {
       next.mockRestore();
     }
