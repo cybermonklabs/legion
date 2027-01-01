@@ -1,7 +1,6 @@
 package mergebot
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -98,8 +97,10 @@ func (l *landing) compareTestedTrees(ctx context.Context, merges []MergeAction, 
 			if layer.Tree == "" || layer.Parent == "" {
 				continue
 			}
-			tested := cmp.Or(layer.TestedTree, known[layer.Commit])
-			if tested != "" || !turn(layer.Commit) {
+			if layer.TestedTree == "" && known[layer.Commit] != "" {
+				layer.TestedTree, compared = known[layer.Commit], true
+			}
+			if layer.TestedTree != "" || !turn(layer.Commit) {
 				continue
 			}
 			tree, err := l.testedTree(ctx, *layer, moved)
