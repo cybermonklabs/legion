@@ -1139,8 +1139,8 @@ func (p SearchParameters) candidateRead(ctx context.Context, tx pgx.Tx, engine s
 }
 
 func (p SearchParameters) bm25Read(path searchBM25Path, parts core.SearchQueryParts) (read string, names bool) {
-	if p.lists == core.SearchOneKeywordList && parts != core.SearchWordsAlone {
-		return p.keywordListRead(path, searchKeywordListProductionDepths, parts)
+	if p.lists == core.SearchOneKeywordList && (parts != core.SearchWordsAlone || p.listDepths != nil) {
+		return p.keywordListRead(path, p.keywordListDepths(), parts)
 	}
 	statements := p.statements()
 	read = statements.bm25Read[path]
