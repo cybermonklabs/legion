@@ -113,7 +113,7 @@ func (m *Machine) chargeRelaunch(ctx context.Context, o runtime.Outcome) (bool, 
 }
 
 func (m *Machine) exhausts() bool {
-	return m.claim.Role != claim.RoleArchitect
+	return m.claim.Role != claim.Role("")
 }
 
 func (m *Machine) spendRelaunchBudget(o runtime.Outcome) bool {
