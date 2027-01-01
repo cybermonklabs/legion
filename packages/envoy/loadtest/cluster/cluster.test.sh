@@ -463,7 +463,7 @@ part_render() (
   out=$repo/nats.yaml
   mkdir -p "$cluster" "$tools" "$repo/scripts"
   cp -- "$here/../common.sh" "$cluster/.."
-  cp -- "$here"/{cluster.sh,standins.sh,prewindow.sh,cilane.sh,scratch.sh,recall.sh,shapes.sh,failover.sh,render-nats.sh,nats-values.yaml} "$cluster/"
+  cp -- "$here"/{cluster.sh,standins.sh,prewindow.sh,cilane.sh,scratch.sh,recall.sh,shapes.sh,failover.sh,render-nats.sh,nats-values.yaml,commit-look.sql} "$cluster/"
   cp -- "$here"/readiness-*.sql "$cluster/"
   cp --no-preserve=mode -- "$here"/nats-*.tgz "$cluster/"
   chart=("$cluster"/nats-*.tgz)
@@ -2428,6 +2428,11 @@ case $verb in
       *"select to_regclass('public.search_upkeep_state') is not null"*) echo t ;;
       *"from public.search_upkeep_state"*) echo t ;;
       *"max(version)"*) echo 20261101182501 ;;
+      # The look at the commits before a load: its one line of JSON.
+      *" commit-look "*)
+        look='{"start":true}'
+        echo "${FAKE_COMMIT_LOOK-$look}"
+        ;;
       # The seed's counts: every key of common.sh's SEED_COUNTS_SQL (FAKE_DIR/seed-counts.sql) is
       # answered only for exactly that query, so a cluster.sh that counts less than stack.sh does
       # writes a seed.meta.json that lacks those counts; any other json_build_object read gets the
@@ -10391,21 +10396,25 @@ for held_case in "other|FAKE_ATTRIBUTION_STAGED=LGA-7|would stage its pull reque
   "onebyone|FAKE_NO_FAST_BATCH=1|logged that the stream takes no fast batch" \
   "logless|FAKE_SERVER_LOG_UNREAD=1|the log of dispatch-5d9c could not be read" \
   "packing|FAKE_VERSION_PASS=f~7|the version pass still owes 7 documents after 1s" \
+  "slowdisk|FAKE_COMMIT_LOOK={\"slowest_ms\":1222,\"start\":false}|are too slow or too few to start: {\"slowest_ms\":1222,\"start\":false}; no load was started" \
+  "nolook|FAKE_COMMIT_LOOK=|are too slow or too few to start: ; no load was started" \
   "feed|FAKE_PUBLISHED_CONTROLLERS=2|2 projects have a published controller" \
   "unread|FAKE_PUBLISHED_CONTROLLERS=|reading the published controllers failed"; do
   IFS='|' read -r held_name held_env held_words <<<"$held_case"
   export "${held_env//\~/|}"
-  LOADTEST_VERSION_PASS_SECONDS=1 run_cluster replay-mix "$held_name" "${held_args[@]}"
+  LOADTEST_VERSION_PASS_SECONDS=1 LOADTEST_COMMIT_LOOK_SECONDS=1 run_cluster replay-mix "$held_name" "${held_args[@]}"
   unset "${held_env%%=*}"
   { ((RC != 0)) && grep -qF -- "$held_words" "$tmp/out" && ! grep -q '^replay-mix-[a-z0-9]* ' "$fake/runner-starts"; } ||
     fail "a step on the held copy in case $held_name was not stopped before the load naming it (exit $RC): $(tail -n 5 "$tmp/out")"
 done
-pass "a step on a seed's copy that would stage the attribution pass for another issue than the copy gave, lacks an event's row or commit time, has an outbox that sends no batches, still owes the version pass a document, or holds a published controller, stops before the load"
-run_cluster replay-mix ts2 "${held_args[@]}"
+pass "a step on a seed's copy that would stage the attribution pass for another issue than the copy gave, lacks an event's row or commit time, has an outbox that sends no batches, still owes the version pass a document, holds a published controller, or has a PostgreSQL whose commits are slow or were not timed, stops before the load"
+LOADTEST_COMMIT_LOOK_SECONDS=1 run_cluster replay-mix ts2 "${held_args[@]}"
 { ((RC == 0)) && grep -q '^replay-mix-ts2 ' "$fake/runner-starts" && ! grep -q '^replay-mix-ts ' "$fake/runner-starts"; } ||
   fail "a second step did not run on the held copy (exit $RC): $(tail -n 5 "$tmp/out")"
 [ -f "$fake/lock.json" ] || fail "the second step took the held copy down"
 jq -e '.lane_window == 200 and .problems == [] and (.pods | length > 0)' "$(find "$LOADTEST_CLUSTER_ROOT" -path '*/steps/ts2/outbox-healthz.json')" >/dev/null || fail "the second step's outbox-healthz.json does not say that the outbox sends batches"
+jq -e '.start == true' "$(find "$LOADTEST_CLUSTER_ROOT" -path '*/steps/ts2/commit-look.json')" >/dev/null || fail "the second step kept no look at the commits"
+jq -e '.start == false' "$(find "$LOADTEST_CLUSTER_ROOT" -path '*/steps/slowdisk/commit-look.json')" >/dev/null || fail "the look that let no load start was not kept"
 rm -f -- "$LOADTEST_HOLD_ON_FAILURE"
 unset LOADTEST_HOLD_ON_FAILURE
 if wait "$held_pid"; then fail "a held tenfold whose step had stopped exited 0"; fi

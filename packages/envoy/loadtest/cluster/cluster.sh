@@ -9792,6 +9792,7 @@ replay_mix_run() {
   [ "$name" != "$ROUND_TRIP_STEP" ] || shape_round_trip "$ROUND_TRIP_BEFORE_FILE" "before the measured load"
 
   version_pass_check "replay-mix $name"
+  commit_look "replay-mix $name" "$dir"
   [ -n "${OPT[background-multiple]:-}" ] || replay_background "$name" start
   replay_listing "$name"
   replay_bus_stream "$name" "$dir"

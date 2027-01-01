@@ -439,6 +439,22 @@ version_pass_check() {
   note "$1: the version pass owes nothing, after a wait of $((EPOCHSECONDS - began))s"
 }
 
+# A stall of the volume under the load counts as the outbox's. So with LOADTEST_COMMIT_LOOK_SECONDS set, a step starts no load on a volume
+# whose commits are slow before it, while the look writes as much as the load does.
+commit_look() {
+  local file=$2/commit-look.json seconds=${LOADTEST_COMMIT_LOOK_SECONDS:-}
+  [ -n "$seconds" ] || return 0
+  note "$1: timing the commits of the copy's Postgres for ${seconds}s"
+  # shellcheck disable=SC2016 # the Postgres pod's shell expands it
+  postgres_exec -t "$((seconds + 120))" sh -c 'sql=$1; shift; printf "%s\n" "$sql" | psql -X -q -At -U dispatch -d postgres "$@" -f -' commit-look \
+    "$(cat "$here/commit-look.sql")" -v ON_ERROR_STOP=1 -v "seconds=$seconds" -v per_second=10 -v kib=100 \
+    -v "p99_ms=${LOADTEST_COMMIT_LOOK_P99_MS:-50}" -v "max_ms=${LOADTEST_COMMIT_LOOK_SLOWEST_MS:-250}" >"$file" ||
+    die "$1: timing the commits of the copy's Postgres failed; no load was started"
+  jq -e '.start == true' "$file" >/dev/null ||
+    die "$1: the commits of the copy's Postgres are too slow or too few to start: $(cat "$file"); no load was started"
+  note "$1: the commits of the copy's Postgres are within their bounds: $(cat "$file")"
+}
+
 attribution_issue_give() {
   local kind issue
   kind=$(runner_exec cat "$COPY_DIR/copy.json" | jq -er '.source.kind | strings') || die "copy: reading the kind of the copy's source from $COPY_DIR/copy.json failed"
