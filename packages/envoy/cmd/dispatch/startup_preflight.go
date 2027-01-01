@@ -34,10 +34,10 @@ func prepareStartup(build buildOptions) *startupState {
 	log := &switchedLines{direct: build.holds.diagnostics(os.Stderr)}
 	setDefaultLogger(log)
 	env := processSettings()
+	slog.Info("dispatch: starting", "processor", processor.Name())
 	memory := memorybudget.SetFromContainer()
 	slog.Info("dispatch: Go memory limit", "limit_bytes", debug.SetMemoryLimit(-1), "from_container", memory.Server > 0,
 		"agent_ceiling_bytes", memory.AgentCeiling, "agent_limit_bytes", memory.AgentLimit)
-	slog.Info("dispatch: starting", "processor", processor.Name())
 	boot, err := resolveBootConfig(env)
 	if err != nil {
 		slog.Error("dispatch: resolve boot config", "error", err)
