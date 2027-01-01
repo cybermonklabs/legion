@@ -368,9 +368,6 @@ func (t *sessionCredentialTransport) RoundTrip(r *http.Request) (*http.Response,
 		_ = resp.Body.Close()
 		return nil, err
 	}
-	if next.token.AccessToken == access.token.AccessToken {
-		return resp, nil
-	}
 	retry := r.Clone(r.Context())
 	if r.Body != nil && r.Body != http.NoBody {
 		body, err := r.GetBody()
