@@ -360,7 +360,7 @@ activity_bun_tests(
         {
             "name": ("bun_test_surface-" + name if name in _COLLIDING_SURFACE_LANES else target) + ("_" + part if part else ""),
             "srcs": paths,
-            "bun_args": ["--isolate"] if name == "timeline" else [],
+            "bun_args": ["--isolate"] if name == "timeline" and part != "web" else [],
             "data": _TEST_DATA,
         }
         for name, target in _SURFACE_TEST_TARGETS.items()
