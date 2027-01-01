@@ -77,8 +77,7 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 			{graphstore.KindAsk, graphstore.TupleResolution}:  {"ask_resolved"},
 		},
 	}, {
-		Name: "api/decisions.go#keepDecisionNode", Database: r.database,
-		Sites: []string{"api/decisions.go#keepDecisionNode"},
+		Name: "a person's agreement with a decision, whose links the trigger of agreements writes", Database: r.database,
 		Ready: func(t *testing.T) {
 			choices = decoded[struct {
 				Artifact model.Artifact `json:"artifact"`

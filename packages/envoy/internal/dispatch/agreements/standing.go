@@ -1,5 +1,7 @@
 package agreements
 
+import "github.com/sjawhar/envoy/internal/dispatch/model"
+
 // OnAnswers is the relation of the agreements with answers, for a from clause.
 const OnAnswers = `(select login, ask_id, answer_event_id, answer_at, agreed_at, token_id, session from agreements where ask_id is not null)`
 
@@ -13,6 +15,13 @@ const asJSON = `jsonb_build_object('login', held.login, 'token_id', held.token_i
 func Standing(artifact, block string) string {
 	return `(select coalesce(jsonb_agg(` + asJSON + ` order by held.agreed_at desc, held.id desc), '[]')
 		from agreements held where held.artifact_id = ` + artifact + ` and held.block_id = ` + block + `)`
+}
+
+// Keep is the agreement with that decision in the form of the API.
+func (a Agreement) Keep(artifactID, blockID string) model.DecisionKeep {
+	return model.DecisionKeep{
+		ArtifactID: artifactID, BlockID: blockID, KeptBy: a.Login, KeptAt: a.At, TextSHA256: a.TextSHA256, ChangedVersion: a.ChangedVersion,
+	}
 }
 
 // Kept is the newest agreement with the words of that sum, or the newest of all.

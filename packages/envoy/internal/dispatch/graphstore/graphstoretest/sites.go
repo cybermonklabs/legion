@@ -187,10 +187,6 @@ func StoreWriteCallSites() map[string]string {
 		// document.retired and the node's facts under it.
 		"docs/retire.go#retireDocument":   "docs#TestRetireDocumentTakesTheStoreLockOrder",
 		"docs/retire.go#writeRetiredNode": "docs#TestRetireDocumentTakesTheStoreLockOrder",
-		// A person's Keep of an agent's decision: under the issue's owner
-		// row, the person's node, then the decision_keeps row that projects the Keep, then
-		// decision.kept, and the kept_by tuple and the kept_text_sum value under it, through Caused.
-		"api/decisions.go#keepDecisionNode": "api#TestEveryAskTransitionAndKeepTakesTheStoreLockOrder",
 		// A person's own write that takes an answered ask's block out of its document: the person's
 		// node at the sentinel, after the version's block index and before the event that records the
 		// version, and the removed_by tuple appended with the index's facts under that event. A

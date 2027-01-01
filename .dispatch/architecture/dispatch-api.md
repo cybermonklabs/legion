@@ -7,6 +7,7 @@ depends_on:
   contracts: build
   daemon: runtime
   dispatch-agents: build
+  dispatch-agreements: build
   dispatch-architecture: build
   dispatch-asks: build
   dispatch-asks-routes: build

@@ -349,8 +349,8 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 		t.Fatalf("a Keep of the heading %q answered %s, want 404 TARGET_NOT_FOUND: a heading is no decision node", linkedHeading, kept)
 	}
 	var keeps int
-	if err := database.QueryRow(ctx, `select count(*) from decision_keeps where artifact_id = $1::uuid`, decisions).Scan(&keeps); err != nil || keeps != 0 {
-		t.Fatalf("the refused heading Keep left %d decision_keeps rows (%v), want none", keeps, err)
+	if err := database.QueryRow(ctx, `select count(*) from agreements where artifact_id = $1::uuid`, decisions).Scan(&keeps); err != nil || keeps != 0 {
+		t.Fatalf("the refused heading Keep left %d agreements (%v), want none", keeps, err)
 	}
 
 	const server = "https://dispatch.test"
