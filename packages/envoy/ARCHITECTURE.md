@@ -1406,6 +1406,23 @@ The four share one module, which pins their dependency versions, and one image; 
   A new event stream, and a route outside the table that reads a body, has to ask for itself (`CallerStillResolves`, `routes/rum.go`).
   What was admitted whole and in time runs on: a download, a listing from one snapshot, a run already started.
 
+- The bytes of each body longer than 64 KiB that a route table's write brings count toward 256 MiB in each process, from their arrival until its handler returns or the body is refused (`core.LargeBodies`, `internal/dispatch/api/core/requestkit/body_drain.go`), which bounds the memory of request bodies.
+  A write whose next bytes would pass that limit is refused without a wait for room.
+  The count is of bytes, not of memory: an upload in JSON can be held up to three times while it is decoded.
+  Each part of a counted body has one minute to arrive, or a client that stops sending would keep what it sent counted.
+  What the server reads only to throw it away does not count: the rest of a body whose answer is ready or that was refused, and the repeat of a keyed write that still runs, where its route reads nothing from it.
+  Neither do the frames of the document socket and of a session's listener, which have limits of their own.
+  Such a repeat of an agent's upload counts, since the server reads the upload's actor from it, and so does a JSON body that an `/api/v2` route decodes before it looks up the key.
+  A decoded body takes more memory than its bytes, so at its end such a body waits for room beside the other large bodies whose handlers run.
+  The room is 8 MiB of bodies in each process, in which a form counts as at most 1 MiB, since its files are not decoded.
+  The wait comes before the request takes its key, a database connection or a lock, so a body that waits holds up none that has room.
+  A change that a person approved in the command bar holds a connection and a lock before its body is read, so it takes no room and never waits.
+  After ten seconds the wait ends in a refusal.
+  Each of these refusals is 503 `REQUEST_BODIES_BUSY`, and the same request can be sent again.
+  A request whose body is refused while it is read stores nothing: the refusal ends its context, which each of its writes uses.
+  A client that does not read its answer keeps the room until the write deadline of every answer ends it (`httpanswer.WholeBound`).
+  So a handler reads its body to the end before it decodes any of it (`ReadWholeJSON`, `ReadPastForm`, `readUpload`, `ReadBounded`).
+
 - The source issue owns task custody, confirmation, release, reports and failure rounds.
   A write that needs current authority from a different executing issue locks both owners in key order.
   A plan edit that changes the wait graph takes the deployment's dependency lock shared and locks the issue trees that it reads and changes, before it reads the plans or takes the affected issue locks.
