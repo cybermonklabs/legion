@@ -1,5 +1,5 @@
+import type { Message } from "@legion/contracts";
 import { api } from "../../api/client";
-import type { Message } from "../../api/types";
 import { deliveryOutcomeState, failedSendWords } from "../conversation/delivery";
 import type { Attempt, Writes } from "../writes/write-store";
 import { press } from "./offer";
