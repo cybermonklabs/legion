@@ -31,7 +31,14 @@
 //!
 //! A unit `helped:<file>:<line>` reads the file, marks its end, and only then gives the line to a shell: a process outside the units
 //! that the unit started. The plug-in says before it runs that it needs that file, and says that it ended only once `memory/wrote`
-//! and `memory/back` are there.
+//! and `memory/back` are there. A unit `leaves:<file>:<line>` is the same, but leaves the shell running: the plug-in says that it
+//! ended at once, then makes `memory/said`, and reads no more requests until `memory/wrote` and `memory/back` are there. A unit
+//! `outlives:<file>:<line>` is the same as `leaves:`, but after `memory/said` the plug-in waits only until the shell made
+//! `memory/alive`: the run can end while the shell still runs. A unit `makes:<file>:<line>` is the same as `leaves:`, but it
+//! writes the file in capitals into `<file>.made`, its output, as `copy:` does. A unit `makesearly:<file>:<line>` is the same as
+//! `makes:`, but it starts the shell before it marks its end, so that the shell still runs at the mark. A unit
+//! `makeslate:<file>:<line>` is the same as `makes:`, but the plug-in says before it runs that it needs `late` too, which the unit
+//! itself never reads.
 //!
 //! With `HAND_OUT` a unit can lose its end: the line of `cut:<line>` ends the process that marks the unit, the plug-in ends that of
 //! `limited:<line>` once the file `started` is there, and `unbuilt:` never gets a process. Each of them failed.
@@ -106,7 +113,17 @@ fn work(name: &str, how: &str, what: &str) -> Value {
             incremental::clock::settle(&[PathBuf::from(what)]);
             return json!({"file": {"path": what}});
         }
-        "helped" => text(std::fs::read_to_string(what.split_once(':').expect("a file and a line").0)),
+        "helped" | "leaves" | "outlives" => {
+            text(std::fs::read_to_string(what.split_once(':').expect("a file and a line").0))
+        }
+        // Writes the file in capitals into `<file>.made`, as `copy:` does.
+        "makes" | "makesearly" | "makeslate" => {
+            let file = what.split_once(':').expect("a file and a line").0;
+            let made = format!("{file}.made");
+            std::fs::write(&made, text(std::fs::read_to_string(file)).to_uppercase()).expect("its output");
+            incremental::clock::settle(&[PathBuf::from(&made)]);
+            return json!({"file": {"path": made}});
+        }
         "shell" | "by" | "unless" | "needs" | "claims" | "cut" | "limited" => {
             let is_whole = ["shell", "cut", "limited"].contains(&how);
             let line = if is_whole { what } else { what.split_once(':').expect("programs or a file, and a line").1 };
@@ -276,11 +293,20 @@ fn main() {
             remember(name);
         }
         let outputs = work(name, how, what);
-        mark("end", name);
-        if how == "helped" {
-            let line = what.split_once(':').expect("a file and a line").1;
-            let done = std::process::Command::new("/bin/sh").args(["-c", line]).status().expect("a shell");
+        let line = what.split_once(':').map(|(_, line)| line);
+        // The shell of a unit other than `helped:` puts the line in the background, and so leaves it running.
+        let shell = |line: &str| {
+            let line =
+                if how == "helped" { line.to_owned() } else { format!("( {line} ) </dev/null >/dev/null 2>&1 &") };
+            let done = std::process::Command::new("/bin/sh").args(["-c", &line]).status().expect("a shell");
             assert!(done.success(), "{line} failed");
+        };
+        if let ("makesearly", Some(line)) = (how, line) {
+            shell(line);
+        }
+        mark("end", name);
+        if let ("helped" | "leaves" | "outlives" | "makes" | "makeslate", Some(line)) = (how, line) {
+            shell(line);
         }
         return say(&outputs);
     }
@@ -337,10 +363,18 @@ fn main() {
             let answer = |question: &Value| match question {
                 _ if question.get("units").is_some() => json!({"value": all}),
                 _ if question.get("asks").is_some() => {
-                    let needs = question["asks"].as_str().map(how_of).and_then(|how| {
-                        how.strip_prefix("needs:").or_else(|| how.strip_prefix("helped:"))?.split(':').next()
+                    let how = question["asks"].as_str().map(how_of);
+                    let needs = how.and_then(|how| {
+                        let kinds =
+                            ["needs:", "helped:", "leaves:", "outlives:", "makes:", "makesearly:", "makeslate:"];
+                        let file = kinds.iter().find_map(|kind| how.strip_prefix(kind));
+                        file?.split(':').next()
                     });
-                    json!({"value": needs.map_or(json!({}), |path| json!({"asks": [{"file": path}]}))})
+                    let is_late = how.is_some_and(|how| how.starts_with("makeslate:"));
+                    let asks = |path| {
+                        if is_late { json!([{"file": path}, {"file": "late"}]) } else { json!([{"file": path}]) }
+                    };
+                    json!({"value": needs.map_or(json!({}), |path| json!({"asks": asks(path)}))})
                 }
                 _ if question.get("own") == Some(&json!(["line", "plan.txt"])) => {
                     json!({"answer": first_line(), "rests_on": [{"made": null}], "complete": true})
@@ -413,6 +447,16 @@ fn main() {
                     late.push(ran)
                 } else {
                     say(&ran)
+                }
+                if ["leaves", "outlives", "makes", "makesearly", "makeslate"].contains(&how) {
+                    std::fs::write("memory/said", "").expect("a file of its memory");
+                    let is_done = || match how {
+                        "outlives" => is_there("memory/alive"),
+                        _ => is_there("memory/wrote") && is_there("memory/back"),
+                    };
+                    while !is_done() {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
                 }
                 continue;
             }

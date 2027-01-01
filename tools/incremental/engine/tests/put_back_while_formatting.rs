@@ -253,3 +253,181 @@ fn a_formatter_that_writes_by_another_name_runs_again_where_somebody_put_back_wh
         "WRONG KEEP: the unit was kept on the text put back: {second}; in {now:?}"
     );
 }
+
+/// A unit of this kind that reads `in` and writes it in capitals into `in.made`, its output. It then leaves a shell that does
+/// `line` once the plug-in said that the unit ended and 300 ms more passed: after the record of the unit is made. The run ends only
+/// after the shell wrote `memory/wrote`.
+fn leaving(kind: &str, line: &str) -> String {
+    format!("own={kind}:in:while ! test -e memory/said; do sleep 0.01; done; sleep 0.3; {line}; : > memory/wrote")
+}
+
+/// The bytes of this file of the scratch, where it is there.
+fn bytes_of(scratch: &Scratch, file: &str) -> Option<String> {
+    fs::read(scratch.path(file)).ok().map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// What a build from nothing leaves in `in.made`: the unit runs once in a new scratch that holds these files.
+fn from_nothing(files: &[(String, String)], unit: &str) -> String {
+    let scratch = Scratch::new();
+    for (file, text) in files {
+        scratch.write(file, text);
+    }
+    std::thread::sleep(Duration::from_millis(60));
+    let said = once(&scratch, unit, None);
+    assert!(said.starts_with("ran"), "UNKNOWN: a build from nothing did not run it: {said}");
+    assert!(scratch.path("memory/wrote").exists(), "UNKNOWN: in a build from nothing the shell did not end");
+    bytes_of(&scratch, "in.made").expect("UNKNOWN: a build from nothing made no output")
+}
+
+/// What one case shows: what the next run says, what the shell read after the record in the first run, the bytes of `in.made`
+/// after the next run, and those that a build from nothing leaves on the files as they are before that run.
+#[derive(Debug)]
+struct Shown {
+    read: Option<String>,
+    second: String,
+    made: String,
+    nothing: String,
+}
+
+/// Runs the unit with `in` at 1 and `late` at `late`. `stranger` runs 100 ms after the shell wrote, while the run goes on, and
+/// `after` is what a person writes into a file after the run. Then the next run, and a build from nothing beside it.
+fn after_the_record(unit: &str, late: &str, stranger: Option<&str>, after: Option<(&str, &str)>) -> Shown {
+    let scratch = Scratch::new();
+    scratch.write("in", "1\n");
+    scratch.write("late", late);
+    std::thread::sleep(Duration::from_millis(60));
+    let first = once(&scratch, unit, stranger);
+    assert!(first.starts_with("ran"), "UNKNOWN: it did not run: {first}");
+    assert!(scratch.path("memory/said").exists(), "UNKNOWN: the plug-in did not say that the unit ended");
+    assert!(scratch.path("memory/wrote").exists(), "UNKNOWN: the shell did not end before the run ended");
+    let read = bytes_of(&scratch, "memory/read");
+    if let Some((file, text)) = after {
+        std::thread::sleep(Duration::from_millis(60));
+        scratch.write(file, text);
+    }
+    std::thread::sleep(Duration::from_millis(60));
+    let files: Vec<(String, String)> =
+        ["in", "late"].iter().map(|file| ((*file).to_owned(), scratch.read(file))).collect();
+    let second = once(&scratch, unit, None);
+    let made = bytes_of(&scratch, "in.made").expect("UNKNOWN: no output after the next run");
+    let nothing = from_nothing(&files, unit);
+    let shown = Shown { read, second, made, nothing };
+    println!("test note: {unit:?}, late {late:?}, stranger {stranger:?}, after {after:?}: first {first}; {shown:?}");
+    shown
+}
+
+/// A file that the unit declares still decides where only a late process reads it. The unit declares `late`, and only the shell
+/// that it left reads it, after the plug-in said that the unit ended: at first it holds the bytes that the unit wrote, and the
+/// shell writes them into the output again. After the run a person edits `late`: the next run starts the unit, and the output is
+/// that of a build from nothing. Beside it, the same declared file that nobody reads starts the unit too.
+#[test]
+fn a_declared_file_that_only_a_late_process_reads_starts_its_unit() {
+    let _turn = TURNS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let read = after_the_record(
+        &leaving("makeslate", "cat late > in.made; cp late memory/read"),
+        "1\n",
+        None,
+        Some(("late", "B\n")),
+    );
+    assert_eq!(read.read.as_deref(), Some("1\n"), "UNKNOWN: the late shell did not read `late`: {read:?}");
+    assert!(read.second.starts_with("ran"), "a change of a declared file did not start the unit: {read:?}");
+    assert_eq!(read.made, read.nothing, "the output is not that of a build from nothing: {read:?}");
+    let unread = after_the_record(&leaving("makeslate", "true"), "1\n", None, Some(("late", "B\n")));
+    assert!(unread.second.starts_with("ran"), "a change of a declared file did not start the unit: {unread:?}");
+}
+
+/// What a process that the unit started after its end mark writes into the unit's input after the plug-in said that the unit
+/// ended counts as somebody else's. Alone, it is a change of the input and the next run starts the unit. Where somebody puts back
+/// what the unit read while the run goes on, the next run keeps the unit, and the output is that of a build from nothing.
+#[test]
+fn what_a_late_process_writes_into_the_input_of_its_unit_is_somebody_elses() {
+    let _turn = TURNS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let unit = leaving("makes", "echo 2 > in");
+    let alone = after_the_record(&unit, "1\n", None, None);
+    assert!(
+        alone.second.starts_with("ran"),
+        "a change of the input by a late process did not start the unit: {alone:?}"
+    );
+    let back = after_the_record(&unit, "1\n", Some("echo 1 > in"), None);
+    assert!(back.second.starts_with("kept"), "the next run did not keep the unit: {back:?}");
+    assert_eq!(back.made, back.nothing, "the kept output is not that of a build from nothing: {back:?}");
+}
+
+/// What a late process writes into the unit's output after the plug-in said that the unit ended is somebody else's change of the
+/// output: the next run puts back the recorded output. Where somebody puts back the unit's bytes while the run goes on, it keeps.
+#[test]
+fn a_late_process_that_changes_the_output_of_its_unit_gets_the_recorded_output_put_back() {
+    let _turn = TURNS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let unit = leaving("makes", "cat late > in.made");
+    let alone = after_the_record(&unit, "A\n", None, None);
+    assert!(alone.second.starts_with("restored") && alone.made == "1\n", "the output was not put back: {alone:?}");
+    let back = after_the_record(&unit, "A\n", Some("echo 1 > in.made"), None);
+    assert!(back.second.starts_with("kept") && back.made == "1\n", "the put-back output was not kept: {back:?}");
+}
+
+/// The limit. A late process reads a file that the unit does not declare, after the plug-in said that the unit ended, and writes
+/// the bytes that the unit wrote. A later change of that file does not start the unit, though a build from nothing then leaves
+/// other bytes. The same process started before the end mark makes the record unusable, and the next run starts the unit.
+#[test]
+fn what_a_late_process_reads_does_not_start_its_unit_and_one_running_at_the_end_mark_does() {
+    let _turn = TURNS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let reads = "cat late > in.made; cp late memory/read";
+    let late = after_the_record(&leaving("makes", reads), "1\n", None, Some(("late", "B\n")));
+    assert_eq!(late.read.as_deref(), Some("1\n"), "UNKNOWN: the late shell did not read `late`: {late:?}");
+    assert!(
+        late.second.starts_with("kept") && late.made == "1\n" && late.nothing == "B\n",
+        "not the stated limit: {late:?}"
+    );
+    let early = after_the_record(&leaving("makesearly", reads), "1\n", None, Some(("late", "B\n")));
+    assert!(
+        early.second.starts_with("ran") && early.second.contains("left the process"),
+        "a process running at the end mark did not make the record unusable: {early:?}"
+    );
+    assert_eq!(early.made, early.nothing, "the output is not that of a build from nothing: {early:?}");
+}
+
+/// The run ends a process that its unit left with itself: a shell that is to write only after the run never writes. The scene
+/// also says whether the shell is still there after the run, and in what state.
+#[test]
+fn the_run_ends_a_process_that_its_unit_left_with_itself() {
+    let _turn = TURNS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let scratch = with_one();
+    let line = ": > memory/alive; while ! test -e memory/over; do sleep 0.01; done; echo 2 > in; : > memory/wrote";
+    let first = once(&scratch, &format!("own=outlives:in:{line}"), None);
+    assert!(first.starts_with("ran"), "UNKNOWN: it did not run: {first}");
+    assert!(scratch.path("memory/alive").exists(), "UNKNOWN: the shell did not start before the run ended");
+    scratch.write("memory/over", "");
+    std::thread::sleep(Duration::from_secs(10));
+    let now = scratch.read("in");
+    let is_the_shell = |cmdline: &[u8]| cmdline.windows(11).any(|part| part == b"memory/over");
+    let look = || -> Vec<String> {
+        fs::read_dir("/proc")
+            .unwrap()
+            .filter_map(|entry| {
+                let dir = entry.ok()?.path();
+                is_the_shell(&fs::read(dir.join("cmdline")).ok()?).then(|| {
+                    let status = fs::read_to_string(dir.join("status")).unwrap_or_default();
+                    let of =
+                        |key: &str| status.lines().find(|line| line.starts_with(key)).unwrap_or_default().to_owned();
+                    format!("{}: {}, {}", dir.display(), of("State:"), of("TracerPid:"))
+                })
+            })
+            .collect()
+    };
+    let there = look();
+    // The look at /proc can see such a shell: one that the scene starts itself, outside the engine.
+    let mut own = Command::new("/bin/sh").args(["-c", "sleep 5; : memory/over"]).spawn().unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    let seen = look();
+    let _ = own.kill();
+    let _ = own.wait();
+    assert!(!seen.is_empty(), "UNKNOWN: the look at /proc does not see a shell of the scene's own");
+    println!(
+        "test note: a shell that is to write after the run: wrote {}; in {now:?}; still there: {there:?}",
+        scratch.path("memory/wrote").exists()
+    );
+    assert!(
+        !scratch.path("memory/wrote").exists() && now == "1\n",
+        "a process that the unit left wrote after the run: {now:?}"
+    );
+}
