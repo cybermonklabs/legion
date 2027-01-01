@@ -1,0 +1,149 @@
+package redeliver
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
+)
+
+// callsDispatch answers a sweep's call reports as Dispatch's webhook redelivery service does,
+// counting a batch it counted already as nothing, and fails the requests fail names by their number,
+// counted from 1.
+type callsDispatch struct {
+	mu        sync.Mutex
+	fail      func(asked int) bool
+	asked     int
+	oversized int
+	failed    []string
+	counted   map[string]bool
+	calls     []bus.RedeliveryCall
+	holds     int
+}
+
+func (d *callsDispatch) RequestDispatchRedelivery(_ context.Context, request bus.DispatchRedeliveryRequest) (bus.DispatchRedeliveryAnswer, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.asked++
+	if data, err := json.Marshal(request); err != nil || len(data) > bus.DispatchRedeliveryRequestBytes {
+		d.oversized++
+	}
+	if d.fail != nil && d.fail(d.asked) {
+		d.failed = append(d.failed, request.Batch)
+		return bus.DispatchRedeliveryAnswer{}, errors.New("Dispatch did not answer")
+	}
+	if request.Operation != bus.RedeliveryCalls || request.Batch == "" || d.counted[request.Batch] {
+		return bus.DispatchRedeliveryAnswer{OK: true}, nil
+	}
+	if d.counted == nil {
+		d.counted = map[string]bool{}
+	}
+	d.counted[request.Batch] = true
+	d.calls = append(d.calls, request.Calls...)
+	d.holds += len(request.Holds)
+	return bus.DispatchRedeliveryAnswer{OK: true}, nil
+}
+
+func (d *callsDispatch) counts() (asked, calls int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.asked, len(d.calls)
+}
+
+func sweepAnswer() githubapp.RequestAnswer {
+	return githubapp.RequestAnswer{
+		Method: http.MethodPost, PathTemplate: "/app/hook/deliveries/{delivery_id}/attempts", Answer: http.StatusAccepted, Took: time.Millisecond,
+		Rate: githubapp.RateHeaders{Resource: "core", Limit: 5000, Remaining: 4000, Used: 1000, Reset: 1_767_225_600,
+			HasResource: true, HasLimit: true, HasRemaining: true, HasUsed: true, HasReset: true},
+	}
+}
+
+// Main's Dispatch counted each call of the sweep it ran as GitHub answered it. The listener's
+// sweep sends Dispatch each batch of calls as it fills, in requests of at most
+// bus.DispatchRedeliveryRequestBytes, and keeps a request Dispatch did not answer, with those
+// after it, for the next send, under its batch: so each call is counted once, a failed request
+// drops none after it, and an unanswered call carries its outcome. Fails with the control that
+// reports the calls only when the sweep ends (controls/counter-report-only-at-end.patch).
+func TestTheSweepReportsEachBatchAsItFillsAndKeepsWhatDispatchMissed(t *testing.T) {
+	t.Parallel()
+	dispatch := &callsDispatch{fail: func(asked int) bool { return asked == 2 }}
+	s := &Sweeper{Dispatch: dispatch, Logger: slog.New(slog.DiscardHandler)}
+	calls := s.newSweepCalls(t.Context())
+	now := time.Now()
+	calls.hold(limitstate.Limit{StartedAt: now, Until: now.Add(time.Minute)}, 1)
+	const sent = 200
+	for i := range sent {
+		answer := sweepAnswer()
+		switch i {
+		case 7:
+			answer.Answer, answer.Rate, answer.Unanswered = 0, githubapp.RateHeaders{}, "timeout"
+		case 8:
+			answer.Answer, answer.Rate, answer.Unanswered = 0, githubapp.RateHeaders{}, "canceled"
+		}
+		calls.observe(answer)
+	}
+	asked, counted := dispatch.counts()
+	if asked < 3 || counted == 0 || counted >= sent {
+		t.Fatalf("before the sweep ended Dispatch was asked %d times and counted %d of the %d calls, want each full batch sent as it filled",
+			asked, counted, sent)
+	}
+	calls.finish()
+	dispatch.mu.Lock()
+	defer dispatch.mu.Unlock()
+	if len(dispatch.calls) != sent || dispatch.holds != 1 || dispatch.oversized != 0 {
+		t.Fatalf("Dispatch counted %d calls and %d holds, %d requests past %d bytes, want the %d calls and the hold, no request too large",
+			len(dispatch.calls), dispatch.holds, dispatch.oversized, bus.DispatchRedeliveryRequestBytes, sent)
+	}
+	if len(dispatch.failed) != 1 || !dispatch.counted[dispatch.failed[0]] {
+		t.Errorf("the requests Dispatch failed, %q, were not all counted later under their batch", dispatch.failed)
+	}
+	outcomes := map[string]int{}
+	for _, call := range dispatch.calls {
+		if call.Status == 0 {
+			outcomes[call.Unanswered]++
+		}
+	}
+	if len(outcomes) != 2 || outcomes["timeout"] != 1 || outcomes["canceled"] != 1 {
+		t.Errorf("the unanswered calls Dispatch counted have the outcomes %v, want one timeout and one canceled", outcomes)
+	}
+	if kept, holds := reportSize(s.reports.kept); kept != 0 || holds != 0 {
+		t.Errorf("the sweeper keeps %d calls and %d holds after Dispatch counted all of them", kept, holds)
+	}
+}
+
+// While Dispatch answers no report, the sweeper keeps at most maxUnreportedCalls calls and holds,
+// the newest, and sends them with its next report once Dispatch answers.
+func TestTheSweepKeepsABoundedReportForTheNextSend(t *testing.T) {
+	t.Parallel()
+	down := true
+	dispatch := &callsDispatch{}
+	dispatch.fail = func(int) bool { return down }
+	s := &Sweeper{Dispatch: dispatch, Logger: slog.New(slog.DiscardHandler)}
+	calls := s.newSweepCalls(t.Context())
+	for range 3 * maxUnreportedCalls {
+		calls.observe(sweepAnswer())
+	}
+	calls.finish()
+	kept, _ := reportSize(s.reports.kept)
+	if kept == 0 || kept > maxUnreportedCalls {
+		t.Fatalf("with Dispatch down the sweeper keeps %d calls, want some and at most %d", kept, maxUnreportedCalls)
+	}
+	dispatch.mu.Lock()
+	down = false
+	dispatch.mu.Unlock()
+	s.newSweepCalls(t.Context()).finish()
+	if _, counted := dispatch.counts(); counted != kept {
+		t.Errorf("the next sweep's report counted %d calls, want the %d kept", counted, kept)
+	}
+	if left, _ := reportSize(s.reports.kept); left != 0 {
+		t.Errorf("the sweeper keeps %d calls after Dispatch counted them", left)
+	}
+}

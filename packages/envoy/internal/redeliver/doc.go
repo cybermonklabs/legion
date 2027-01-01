@@ -211,13 +211,18 @@
 //     the sweeper that holds it, and until, when it lapses on that sweeper's clock, which a holder
 //     that stops sets to its own now (releaseLease). Only a sweeper with a Holder reads or writes
 //     it, by compare-and-set over the revision it read from the stream's leader.
-//   - validator (validatorKey): the answer GitHub gave the first page of the delivery listing, with
-//     its ETag and headers, prefixed by the key the client's conditional reads keep it under
-//     (ListingValidator, githubapp.ConditionalReads.KeepDurably), so a listener started later
-//     sends that page with the kept ETag and GitHub answers an unchanged listing with a 304, which
-//     does not count against the App's rate limit. The listener writes it by Put after each full
-//     answer that carries an ETag, at most once a sweep, and reads it once a sweep, before the
-//     first page. Dispatch and the operator's command neither read nor write it.
+//   - validator (validatorKey) and validator.<slot>[.<part>]: the answers GitHub gave the pages of
+//     the delivery listing a sweep read, with their ETags and headers, so a listener started later
+//     sends each such page with the kept ETag and GitHub answers an unchanged page with a 304, which
+//     does not count against the App's rate limit (ListingValidator,
+//     githubapp.ConditionalReads.KeepDurably). validator is the index, JSON: slots, each a page,
+//     the hex of the first 16 bytes of the SHA-256 of the key the client's conditional reads keep
+//     it under, and its slot, from 0 to validatorSlots-1, most recently used first.
+//     validator.<slot> holds that key, the count of parts, the SHA-256 of the packed answer and the
+//     answer's first validatorPartBytes; validator.<slot>.<part> holds each later share, up to
+//     validatorParts in all. The listener writes them by Put after each full answer that carries an
+//     ETag, and reads the index and the page's slot before each page. Dispatch and the operator's
+//     command neither read nor write them.
 //
 // The rules the bytes do not carry:
 //

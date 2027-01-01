@@ -42,7 +42,9 @@ const (
 // attempt, Failed is whether the sweep's read of GitHub failed, Kind is the githubreads.Kind of that
 // failure and Cause its words, which Dispatch logs and does not store (githubreads.Failure.Public).
 // For calls, Calls are GitHub calls the sweep sent, which Dispatch counts on its GitHub rate counter
-// as main's Dispatch counted the calls of the sweep it ran.
+// as main's Dispatch counted the calls of the sweep it ran, and Batch names the request: a sweep
+// sends a request Dispatch did not answer again under its Batch, and Dispatch counts a Batch it
+// counted already as nothing.
 type DispatchRedeliveryRequest struct {
 	Operation RedeliveryOperation  `json:"operation"`
 	Hook      string               `json:"hook"`
@@ -52,6 +54,7 @@ type DispatchRedeliveryRequest struct {
 	Failed    bool                 `json:"failed,omitempty"`
 	Kind      string               `json:"kind,omitempty"`
 	Cause     string               `json:"cause,omitempty"`
+	Batch     string               `json:"batch,omitempty"`
 	Calls     []RedeliveryCall     `json:"calls,omitempty"`
 	Holds     []RedeliveryCallHold `json:"holds,omitempty"`
 }
@@ -70,6 +73,10 @@ type RedeliveryCall struct {
 	Reset     *int64 `json:"reset,omitempty"`
 	// TookMicros is how long GitHub took to answer, in microseconds, for the counter's duration.
 	TookMicros int64 `json:"took_us,omitempty"`
+	// Unanswered is how a request GitHub did not answer ended, as githubrate's native receipts
+	// name it (githubrate.UnansweredOutcome): timeout, canceled or transport. An empty one with
+	// no Status, from a sweep that does not send it, is a transport failure.
+	Unanswered string `json:"unanswered,omitempty"`
 	// Refused is a call the sweep's client refused under a held limit and never sent; Resource is
 	// the limit's resource, and no other field is set.
 	Refused bool `json:"refused,omitempty"`

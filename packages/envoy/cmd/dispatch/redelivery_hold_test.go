@@ -851,44 +851,246 @@ func TestADispatchAppCallGoesOutWhileTheBucketCannotBeRead(t *testing.T) {
 // the report (controls/item4.patch).
 func TestTheListenersSweepCallsCountOnDispatchsGitHubCounter(t *testing.T) {
 	t.Parallel()
+	// The sweep asks GitHub to redeliver 151 failed deliveries: more calls than one report request
+	// of bus.DispatchRedeliveryRequestBytes holds, so the listener reports them in several requests.
+	// The listener's transport fails three POSTs as main's native receipts tell them apart: a network
+	// timeout, a cancellation and a reset connection. Dispatch's counter must record each call once,
+	// count each answered one under the App's JWT, and give each unanswered one the outcome main's
+	// receipt gave it, replaying the calls with no request to GitHub. Fails with the control that
+	// replays each unanswered call as one generic failure (controls/counter-generic-outcome.patch).
+	sweep := startCountedSweep(t, map[int64]error{
+		10: sweepCallTimeout{},
+		20: context.Canceled,
+		30: errors.New("the test reset the listener's connection to GitHub"),
+	}, 0)
+	// Dispatch records all the calls only once the sweep sends the last report request: until then
+	// the report holds at least the call it took last.
+	for deadline := time.Now().Add(30 * time.Second); sweep.recorded.Load() == 0 || sweep.recorded.Load() != sweep.faults.sent.Load(); {
+		if time.Now().After(deadline) {
+			t.Fatalf("Dispatch's counter recorded %d calls under webhook_redelivery after the listener's sweep sent %d, want each call",
+				sweep.recorded.Load(), sweep.faults.sent.Load())
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	sweep.cancel()
+	<-sweep.done
+	sent, answered := sweep.faults.sent.Load(), sweep.faults.answered.Load()
+	if posts := sweep.faults.posts.Load(); posts < 30 || sent-answered != 3 {
+		t.Fatalf("UNKNOWN: the sweep sent %d POSTs, %d of its %d requests unanswered, want at least 30 POSTs and the 3 the test failed",
+			posts, sent-answered, sent)
+	}
+	if got := sweep.recorded.Load(); got != sent {
+		t.Errorf("Dispatch's counter recorded %d calls under webhook_redelivery, want the %d the sweep sent", got, sent)
+	}
+	if got := int64(sweep.counter.AppJWT()[string(githubreads.WebhookRedelivery)]); got != answered {
+		t.Errorf("Dispatch's counter counted %d App JWT calls under webhook_redelivery, want the %d GitHub answered", got, answered)
+	}
+	receipts := &sweep.receipts
+	if receipts.attempts.Load() != sent || receipts.answers.Load() != answered {
+		t.Errorf("Dispatch's native receipts hold %d attempts and %d answers, want the sweep's %d calls and %d answers",
+			receipts.attempts.Load(), receipts.answers.Load(), sent, answered)
+	}
+	if receipts.timeout.Load() != 1 || receipts.canceled.Load() != 1 || receipts.transport.Load() != 1 || receipts.other.Load() != 0 {
+		t.Errorf("Dispatch's native receipts hold %d timeout, %d canceled, %d transport and %d other unanswered calls, want one of each of the first three, as main's receipts",
+			receipts.timeout.Load(), receipts.canceled.Load(), receipts.transport.Load(), receipts.other.Load())
+	}
+	if sweep.requests.Load() < 2 || sweep.carried.Load() != sent || sweep.unnamed.Load() != 0 || sweep.repeated.Load() != 0 {
+		t.Errorf("the listener reported %d calls in %d requests, %d with no batch and %d repeating one, want the %d calls in at least 2 requests, each with a batch of its own",
+			sweep.carried.Load(), sweep.requests.Load(), sweep.unnamed.Load(), sweep.repeated.Load(), sent)
+	}
+}
+
+// A listener stopped while its sweep still asks GitHub leaves counted on Dispatch's GitHub rate
+// counter each batch of calls it reported before it stopped, as main's counter had each call it
+// counted as GitHub answered it. Fails with the control that reports the calls only when the sweep
+// ends (controls/counter-report-only-at-end.patch).
+func TestAListenerStoppedMidSweepLeavesItsReportedBatchesCounted(t *testing.T) {
+	t.Parallel()
+	sweep := startCountedSweep(t, nil, 100)
+	select {
+	case <-sweep.faults.held:
+	case <-time.After(30 * time.Second):
+		t.Fatalf("UNKNOWN: the sweep sent %d POSTs in 30 seconds, want the 100th held", sweep.faults.posts.Load())
+	}
+	// The listener sends each batch it fills, and Dispatch counts it, before the sweep sends its
+	// next request: what Dispatch has counted while the 100th POST is open is what a listener killed
+	// now leaves counted.
+	counted, requests, before := sweep.recorded.Load(), sweep.requests.Load(), sweep.faults.sent.Load()-1
+	sweep.stop()
+	sweep.cancel()
+	<-sweep.done
+	if counted == 0 || requests == 0 || counted > before {
+		t.Fatalf("Dispatch counted %d calls in %d report requests while the 100th POST was open, after %d calls, want the calls of each batch the listener filled",
+			counted, requests, before)
+	}
+	if got := sweep.recorded.Load(); got != counted {
+		t.Errorf("Dispatch's counter recorded %d calls after it stopped, want the %d it had counted", got, counted)
+	}
+}
+
+// countedSweep is one sweep of the listener's over 151 failed deliveries, which reports its calls
+// to a Dispatch webhook redelivery service that counts them on its own GitHub rate counter.
+type countedSweep struct {
+	h        *handoff
+	faults   *sweepCallFaults
+	counter  *githubrate.Counter
+	receipts sweepCallReceipts
+	// recorded counts the calls Dispatch's counter recorded under webhook_redelivery; requests the
+	// report requests of calls Dispatch counted, carried their calls, unnamed those of them with no
+	// batch, and repeated those that named a batch counted already.
+	recorded, requests, carried, unnamed, repeated atomic.Int64
+	stop                                           func()
+	cancel                                         context.CancelFunc
+	done                                           chan struct{}
+}
+
+func startCountedSweep(t *testing.T, fail map[int64]error, hold int64) *countedSweep {
+	t.Helper()
 	ctx := t.Context()
 	h := newHandoff(t, "")
-	counter := githubrate.NewCounter()
+	h.webhook.SetRateBudget(5000)
+	for i := range 150 {
+		h.webhook.Record(githubtest.Attempt{GUID: "guid-batch-" + strconv.Itoa(i), Event: "check_run", Payload: []byte(`{}`)}, "completed", 7,
+			http.StatusServiceUnavailable, h.clock.Now().Add(-time.Minute))
+	}
+	sweep := &countedSweep{h: h, counter: githubrate.NewCounter(), done: make(chan struct{}),
+		faults: &sweepCallFaults{base: http.DefaultTransport, fail: fail, hold: hold, held: make(chan struct{})}}
+	listener, err := githubapp.New(&auth.AppConfig{ClientID: handoffClientID, PEM: h.pem}, h.webhook.URL(),
+		githubapp.WithHTTPClient(&http.Client{Transport: sweep.faults}), githubapptest.WithRateLimitClock(clocktest.WithNow(clock.Real(), h.clock.Now)))
+	if err != nil {
+		t.Fatalf("the listener's App client: %v", err)
+	}
+	h.listener.GitHub = listener
+	counter := sweep.counter
 	counter.SetAccumulator(githubrate.NewAccumulator(dispatchGitHubCallers...), false)
-	var recorded atomic.Int64
 	counter.SetRecorder(func(call githubrate.Call) {
 		if call.Caller == string(githubreads.WebhookRedelivery) {
-			recorded.Add(1)
+			sweep.recorded.Add(1)
 		}
 	})
+	counter.SetReceiptStream(githubrate.NewReceiptStream(githubrate.ProcessIdentity{Program: "dispatch"}, slog.New(&sweep.receipts), nil))
 	authority := redeliveryAuthority{hook: h.hook, limits: h.limits, attempts: githubreads.NewAttempts(h.pool),
 		calls: newRedeliveryCallCounter(counter, &auth.AppConfig{ClientID: handoffClientID})}
-	stop, err := bus.ServeDispatchRedelivery(ctx, connectSettingsBus(t, h.natsURL), authority.handle)
+	batches := make(chan map[string]bool, 1)
+	batches <- map[string]bool{}
+	stop, err := bus.ServeDispatchRedelivery(ctx, connectSettingsBus(t, h.natsURL),
+		func(ctx context.Context, request bus.DispatchRedeliveryRequest) (bus.DispatchRedeliveryAnswer, error) {
+			answer, err := authority.handle(ctx, request)
+			if err == nil && request.Operation == bus.RedeliveryCalls && len(request.Calls) > 0 {
+				seen := <-batches
+				switch {
+				case request.Batch == "":
+					sweep.unnamed.Add(1)
+				case seen[request.Batch]:
+					sweep.repeated.Add(1)
+				}
+				seen[request.Batch] = true
+				batches <- seen
+				sweep.requests.Add(1)
+				sweep.carried.Add(int64(len(request.Calls)))
+			}
+			return answer, err
+		})
 	if err != nil {
 		t.Fatal(err)
 	}
+	sweep.stop = stop
 	t.Cleanup(stop)
 	h.listener.Dispatch = connectSettingsBus(t, h.natsURL)
 	runCtx, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
+	sweep.cancel = cancel
 	go func() {
-		defer close(done)
+		defer close(sweep.done)
 		h.listener.Run(runCtx, time.Hour)
 	}()
 	t.Cleanup(func() {
 		cancel()
-		<-done
+		<-sweep.done
 	})
-	for deadline := time.Now().Add(30 * time.Second); recorded.Load() == 0 || counter.AppJWT()[string(githubreads.WebhookRedelivery)] == 0; {
-		if time.Now().After(deadline) {
-			t.Fatalf("Dispatch's counter recorded %d calls and App JWT counts %v under webhook_redelivery after the listener's sweep listed %d times, want the sweep's calls",
-				recorded.Load(), counter.AppJWT(), h.webhook.Listings())
+	return sweep
+}
+
+// sweepCallFaults carries the listener's requests to GitHub's stand-in, and fails or holds the POSTs
+// whose number it names, counted from 1. sent counts the requests it carried, and answered those
+// the stand-in answered, the free /rate_limit aside.
+type sweepCallFaults struct {
+	base                  http.RoundTripper
+	fail                  map[int64]error
+	hold                  int64
+	held                  chan struct{}
+	sent, answered, posts atomic.Int64
+}
+
+func (f *sweepCallFaults) RoundTrip(request *http.Request) (*http.Response, error) {
+	counted := !strings.HasSuffix(request.URL.Path, "/rate_limit")
+	if counted {
+		f.sent.Add(1)
+	}
+	if request.Method == http.MethodPost {
+		n := f.posts.Add(1)
+		err, failed := f.fail[n]
+		if n == f.hold {
+			close(f.held)
+			<-request.Context().Done()
+			err, failed = request.Context().Err(), true
 		}
-		time.Sleep(50 * time.Millisecond)
+		if failed {
+			if request.Body != nil {
+				_ = request.Body.Close()
+			}
+			return nil, err
+		}
 	}
-	if h.webhook.Listings() == 0 {
-		t.Errorf("UNKNOWN: the sweep listed nothing, yet Dispatch counted %d calls", recorded.Load())
+	response, err := f.base.RoundTrip(request)
+	if counted && err == nil {
+		f.answered.Add(1)
 	}
+	return response, err
+}
+
+// sweepCallTimeout is a network timeout, as a net.Error reports one.
+type sweepCallTimeout struct{}
+
+func (sweepCallTimeout) Error() string   { return "the listener's connection to GitHub timed out" }
+func (sweepCallTimeout) Timeout() bool   { return true }
+func (sweepCallTimeout) Temporary() bool { return true }
+
+// sweepCallReceipts tallies the native receipts of Dispatch's counter: each attempt under
+// webhook_redelivery, each answer, and each unanswered call by its outcome.
+type sweepCallReceipts struct {
+	attempts, answers, timeout, canceled, transport, other atomic.Int64
+}
+
+func (r *sweepCallReceipts) Enabled(context.Context, slog.Level) bool { return true }
+func (r *sweepCallReceipts) WithAttrs([]slog.Attr) slog.Handler       { return r }
+func (r *sweepCallReceipts) WithGroup(string) slog.Handler            { return r }
+
+func (r *sweepCallReceipts) Handle(_ context.Context, record slog.Record) error {
+	fields := map[string]string{}
+	record.Attrs(func(attr slog.Attr) bool {
+		fields[attr.Key] = attr.Value.String()
+		return true
+	})
+	switch fields["kind"] {
+	case "attempt":
+		if fields["caller"] == string(githubreads.WebhookRedelivery) {
+			r.attempts.Add(1)
+		}
+	case "answer":
+		r.answers.Add(1)
+	case "unanswered":
+		switch fields["outcome"] {
+		case "timeout":
+			r.timeout.Add(1)
+		case "canceled":
+			r.canceled.Add(1)
+		case "transport":
+			r.transport.Add(1)
+		default:
+			r.other.Add(1)
+		}
+	}
+	return nil
 }
 
 // D5a: main's envoy-dispatch redeliver-webhooks --since ran with the database and NATS while no

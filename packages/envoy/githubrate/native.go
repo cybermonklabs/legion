@@ -255,20 +255,28 @@ func (a *nativeAttempt) answered(req *http.Request, response *http.Response, err
 	}
 }
 
+// UnansweredOutcome names how a request that got no answer ended, as its unanswered receipt names
+// it: timeout where its deadline passed or the network timed out, canceled where its caller
+// stopped it, and transport for any other failure. A process that counts a call another process
+// sent replays this outcome (cmd/dispatch counts the listener's webhook redelivery sweep so).
+func UnansweredOutcome(err error) string {
+	var timeout net.Error
+	if errors.Is(err, context.DeadlineExceeded) || errors.As(err, &timeout) && timeout.Timeout() {
+		return "timeout"
+	}
+	if errors.Is(err, context.Canceled) {
+		return "canceled"
+	}
+	return "transport"
+}
+
 func (a *nativeAttempt) recordAnswer(arrived time.Time, response *http.Response, err error) {
 	s := a.stream
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if response == nil {
-		outcome := "transport"
-		var timeout net.Error
-		if errors.Is(err, context.DeadlineExceeded) || errors.As(err, &timeout) && timeout.Timeout() {
-			outcome = "timeout"
-		} else if errors.Is(err, context.Canceled) {
-			outcome = "canceled"
-		}
 		s.open--
-		s.emit(Receipt{Kind: "unanswered", At: arrived, Attempt: a.id, Outcome: outcome})
+		s.emit(Receipt{Kind: "unanswered", At: arrived, Attempt: a.id, Outcome: UnansweredOutcome(err)})
 		return
 	}
 	a.timeout = response.StatusCode == http.StatusRequestTimeout || response.StatusCode == http.StatusGatewayTimeout

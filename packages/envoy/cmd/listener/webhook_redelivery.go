@@ -80,11 +80,12 @@ func (r *webhookRedelivery) refreshKey(logger *slog.Logger) {
 	}
 }
 
-// keepListingDurably keeps the answer to the first page of the delivery listing in the
+// keepListingDurably keeps the answer to each page of the delivery listing a sweep reads in the
 // redelivery bucket state opens as well as in the process's conditional reads
-// (redeliver.ListingValidator), so a listener started later sends that page with the kept ETag
-// and GitHub answers an unchanged listing with a 304, as main's Dispatch got while its one process
-// kept the answer: at most one read and one write of the bucket a sweep.
+// (redeliver.ListingValidator), so a listener started later sends each such page with the kept
+// ETag and GitHub answers an unchanged page with a 304, as main's Dispatch got while its one
+// process kept every page's answer; ListingValidator states the bucket's bound on reads, writes
+// and keys.
 func (r *webhookRedelivery) keepListingDurably(state func(context.Context) (bus.KeyValue, error)) {
 	r.conditional.KeepDurably(redeliver.ListingValidator(state, r.hook))
 }

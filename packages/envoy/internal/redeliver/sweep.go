@@ -241,8 +241,10 @@ type Sweeper struct {
 	Sweeps     *metrics.Counter
 	ReportHold func(limitstate.Limit, int)
 	// reportedHolds collects the holds reportHold reports during a sweep that reports its calls to
-	// Dispatch (sweepAndReport), for Dispatch's GitHub rate counter.
+	// Dispatch (sweepAndReport), for Dispatch's GitHub rate counter; reports keeps, across sweeps,
+	// the requests of those reports Dispatch did not answer, for the next send (reportQueue).
 	reportedHolds   *sweepCalls
+	reports         reportQueue
 	Clock           clock.Clock
 	Pace            time.Duration
 	ListingPace     time.Duration
@@ -328,12 +330,13 @@ func (s *Sweeper) sweepAndReport(ctx context.Context, takeIdle bool) (Report, er
 		var attempt *githubreads.Attempt
 		ctx, attempt = githubreads.Begin(ctx, githubreads.WebhookRedelivery)
 		defer githubreads.Finish(caller, attempt, s.recordAttempt, s.Logger)
-		calls := &sweepCalls{}
+		// The report sends each batch of calls as it fills, during the sweep, and the rest here.
+		calls := s.newSweepCalls(caller)
 		ctx = githubapp.WithRequestReport(ctx, calls.observe)
 		s.reportedHolds = calls
 		defer func() {
 			s.reportedHolds = nil
-			s.reportCalls(caller, calls)
+			calls.finish()
 		}()
 	}
 	report, err := s.sweep(ctx, takeIdle)

@@ -2,7 +2,11 @@ package redeliver
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
+	"slices"
+	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -10,21 +14,61 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
 )
 
+// maxUnreportedCalls bounds the calls and holds a sweeper keeps for Dispatch after requests
+// Dispatch did not answer (reportQueue), about 1 MiB of memory at most: past it the oldest requests
+// are dropped, and the log says how many calls and holds Dispatch's counter misses.
+const maxUnreportedCalls = 4096
+
+// batchIDBytes bounds a report request's batch ID: rand.Text's 26 characters, a dot and a count.
+const batchIDBytes = 26 + 1 + 20
+
 // sweepCalls collects what one sweep's App client would have counted on Dispatch's GitHub rate
 // counter, so that Dispatch counts it under the caller kind githubreads.WebhookRedelivery, as main's
 // Dispatch counted the sweep it ran (main's webhookSweeper gave the sweep's App client Dispatch's
 // counter, and its ReportHold the client's ReportCallerHold): each request GitHub answered or the
-// transport failed, with its duration, as the client hands it to the sweep's request report
+// transport failed, with its duration and, for one GitHub did not answer, how it ended
+// (githubapp.RequestAnswer.Unanswered), as the client hands it to the sweep's request report
 // (githubapp.WithRequestReport); each call the client refused under a held limit; and each hold of
 // the sweep's own (reportHold).
+//
+// Main's counter counted each call as GitHub answered it. So the report sends Dispatch each batch
+// of calls as it fills, a request of at most bus.DispatchRedeliveryRequestBytes, during the sweep,
+// with the holds set since the last batch, and what is left when the sweep ends (finish): a listener
+// stopped mid-sweep has had every full batch counted, and loses at most the batch it was filling.
 type sweepCalls struct {
+	s     *Sweeper
+	ctx   context.Context
+	batch string
+	room  int
+
 	mu    sync.Mutex
 	calls []bus.RedeliveryCall
+	used  int
 	holds []bus.RedeliveryCallHold
+	sent  int
+}
+
+// newSweepCalls starts the call report of a sweep that ctx runs. The report's requests to Dispatch
+// outlive ctx's cancellation, each bounded by its own timeout, so that a sweep stopped while GitHub
+// answered still has what GitHub answered counted.
+func (s *Sweeper) newSweepCalls(ctx context.Context) *sweepCalls {
+	return &sweepCalls{s: s, ctx: context.WithoutCancel(ctx), batch: rand.Text(), room: callRoom(s.Hook)}
+}
+
+// callRoom is the room for calls, with their separators, in one request of hook's report.
+func callRoom(hook string) int {
+	envelope, err := json.Marshal(bus.DispatchRedeliveryRequest{Operation: bus.RedeliveryCalls, Hook: hook, Batch: strings.Repeat("0", batchIDBytes)})
+	if err != nil {
+		return 0
+	}
+	return bus.DispatchRedeliveryRequestBytes - len(envelope) - len(`,"calls":[]`)
 }
 
 func (c *sweepCalls) observe(answer githubapp.RequestAnswer) {
 	call := bus.RedeliveryCall{Method: answer.Method, Path: answer.PathTemplate, Status: answer.Answer, Refused: answer.Refused}
+	if call.Status == 0 && !call.Refused {
+		call.Unanswered = answer.Unanswered
+	}
 	if answer.Took > 0 {
 		call.TookMicros = answer.Took.Microseconds()
 	}
@@ -47,9 +91,25 @@ func (c *sweepCalls) observe(answer githubapp.RequestAnswer) {
 			*field.into = &value
 		}
 	}
+	data, err := json.Marshal(call)
+	size := len(data) + len(",")
+	if err != nil || size > c.room {
+		// A call too large for a request of its own, which the bounded fields of
+		// bus.RedeliveryCall cannot make, is left out.
+		return
+	}
 	c.mu.Lock()
-	c.calls = append(c.calls, call)
+	var full []bus.RedeliveryCall
+	var holds []bus.RedeliveryCallHold
+	if c.used+size > c.room {
+		full, holds = c.calls, c.holds
+		c.calls, c.used, c.holds = nil, 0, nil
+	}
+	c.calls, c.used = append(c.calls, call), c.used+size
 	c.mu.Unlock()
+	if full != nil {
+		c.report(full, holds)
+	}
 }
 
 func (c *sweepCalls) hold(limit limitstate.Limit, struck int) {
@@ -60,66 +120,88 @@ func (c *sweepCalls) hold(limit limitstate.Limit, struck int) {
 	c.mu.Unlock()
 }
 
-func (c *sweepCalls) take() ([]bus.RedeliveryCall, []bus.RedeliveryCallHold) {
+// finish sends Dispatch what the report still holds when the sweep ends: its holds and the calls
+// of the batch not yet full, after any requests an earlier send kept.
+func (c *sweepCalls) finish() {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	calls, holds := c.calls, c.holds
-	c.calls, c.holds = nil, nil
-	return calls, holds
+	c.calls, c.used, c.holds = nil, 0, nil
+	c.mu.Unlock()
+	c.report(calls, holds)
 }
 
-// reportCalls sends Dispatch what the sweep's client would have counted (bus.RedeliveryCalls): its
-// holds in one request, where it set any, then its calls, batched into as few requests as hold
-// them within bus.DispatchRedeliveryRequestBytes each (callBatches). It sends no GitHub request.
-// The first request Dispatch does not answer stops the report, and what is left is logged as not
-// counted.
-func (s *Sweeper) reportCalls(ctx context.Context, collected *sweepCalls) {
-	calls, holds := collected.take()
+func (c *sweepCalls) nextBatch() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.sent++
+	return c.batch + "." + strconv.Itoa(c.sent)
+}
+
+// report sends Dispatch holds in one request, where there are any, then calls in another, each
+// named by a batch ID of its own (bus.DispatchRedeliveryRequest.Batch), after the requests an
+// earlier send kept (reportQueue.send). It sends no GitHub request.
+func (c *sweepCalls) report(calls []bus.RedeliveryCall, holds []bus.RedeliveryCallHold) {
 	var requests []bus.DispatchRedeliveryRequest
 	if len(holds) > 0 {
-		requests = append(requests, bus.DispatchRedeliveryRequest{Operation: bus.RedeliveryCalls, Hook: s.Hook, Holds: holds})
+		requests = append(requests, bus.DispatchRedeliveryRequest{Operation: bus.RedeliveryCalls, Hook: c.s.Hook, Batch: c.nextBatch(), Holds: holds})
 	}
-	for _, batch := range callBatches(s.Hook, calls) {
-		requests = append(requests, bus.DispatchRedeliveryRequest{Operation: bus.RedeliveryCalls, Hook: s.Hook, Calls: batch})
+	if len(calls) > 0 {
+		requests = append(requests, bus.DispatchRedeliveryRequest{Operation: bus.RedeliveryCalls, Hook: c.s.Hook, Batch: c.nextBatch(), Calls: calls})
 	}
-	for i, request := range requests {
+	c.s.reports.send(c.ctx, c.s, requests)
+}
+
+// reportQueue keeps, oldest first, the requests of the sweeper's call reports that Dispatch did not
+// answer, for the next send, at most maxUnreportedCalls calls and holds in all.
+type reportQueue struct {
+	mu   sync.Mutex
+	kept []bus.DispatchRedeliveryRequest
+}
+
+// send sends Dispatch the requests an earlier send kept, oldest first, then requests, one at a
+// time. The first request Dispatch does not answer ends the send: it and every request after it
+// are kept for the next send, the next batch of this sweep or the end of this or a later sweep, so
+// a failed request drops none after it, and a Dispatch that does not answer costs one request's
+// timeout a send. A kept request goes again under its batch ID, which Dispatch counts once, where
+// Dispatch counted it and its answer was lost.
+func (q *reportQueue) send(ctx context.Context, s *Sweeper, requests []bus.DispatchRedeliveryRequest) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	pending := append(q.kept, requests...)
+	q.kept = nil
+	for i, request := range pending {
 		if _, err := s.Dispatch.RequestDispatchRedelivery(ctx, request); err != nil {
-			leftCalls, leftHolds := 0, 0
-			for _, unsent := range requests[i:] {
-				leftCalls, leftHolds = leftCalls+len(unsent.Calls), leftHolds+len(unsent.Holds)
+			q.kept = slices.Clone(pending[i:])
+			droppedCalls, droppedHolds := q.bound()
+			keptCalls, keptHolds := reportSize(q.kept)
+			s.Logger.Warn("webhook redelivery GitHub calls not yet counted in Dispatch's GitHub rate counter; the sweeper sends them with its next report",
+				append(s.hookAttrs(), "calls", keptCalls, "holds", keptHolds, "error", err)...)
+			if droppedCalls+droppedHolds > 0 {
+				s.Logger.Warn("webhook redelivery GitHub calls not counted in Dispatch's GitHub rate counter",
+					append(s.hookAttrs(), "calls", droppedCalls, "holds", droppedHolds, "kept_at_most", maxUnreportedCalls)...)
 			}
-			s.Logger.Warn("webhook redelivery GitHub calls not counted in Dispatch's GitHub rate counter",
-				append(s.hookAttrs(), "calls", leftCalls, "holds", leftHolds, "error", err)...)
 			return
 		}
 	}
 }
 
-// callBatches splits calls, in order, into the fewest runs whose request to Dispatch, with hook,
-// fits bus.DispatchRedeliveryRequestBytes. A call too large for a request of its own, which the
-// bounded fields of bus.RedeliveryCall cannot make, is left out.
-func callBatches(hook string, calls []bus.RedeliveryCall) [][]bus.RedeliveryCall {
-	envelope, err := json.Marshal(bus.DispatchRedeliveryRequest{Operation: bus.RedeliveryCalls, Hook: hook})
-	if err != nil {
-		return nil
-	}
-	room := bus.DispatchRedeliveryRequestBytes - len(envelope) - len(`,"calls":[]`)
-	var batches [][]bus.RedeliveryCall
-	var batch []bus.RedeliveryCall
-	used := 0
-	for _, call := range calls {
-		data, err := json.Marshal(call)
-		size := len(data) + len(",")
-		if err != nil || size > room {
-			continue
+// bound drops the oldest kept requests until those left hold at most maxUnreportedCalls calls and
+// holds, and answers the calls and holds it dropped.
+func (q *reportQueue) bound() (calls, holds int) {
+	for len(q.kept) > 0 {
+		keptCalls, keptHolds := reportSize(q.kept)
+		if keptCalls+keptHolds <= maxUnreportedCalls {
+			break
 		}
-		if used+size > room {
-			batches, batch, used = append(batches, batch), nil, 0
-		}
-		batch, used = append(batch, call), used+size
+		calls, holds = calls+len(q.kept[0].Calls), holds+len(q.kept[0].Holds)
+		q.kept = q.kept[1:]
 	}
-	if len(batch) > 0 {
-		batches = append(batches, batch)
+	return calls, holds
+}
+
+func reportSize(requests []bus.DispatchRedeliveryRequest) (calls, holds int) {
+	for _, request := range requests {
+		calls, holds = calls+len(request.Calls), holds+len(request.Holds)
 	}
-	return batches
+	return calls, holds
 }

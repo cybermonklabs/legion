@@ -743,6 +743,160 @@ func TestANewListenerSendsTheListingValidatorAnEarlierOneKept(t *testing.T) {
 	}
 }
 
+// listingGitHub answers the App webhook's listing as GitHub answers conditional reads of a listing
+// that does not change: each page in full, a 200 with the page's own ETag, and a 304 to a request
+// whose If-None-Match names that ETag. Each page but the last links to the next by its cursor. It
+// counts the full answers, which count against the App's rate limit, and the 304s, which do not.
+type listingGitHub struct {
+	server            *httptest.Server
+	pages             []string
+	mu                sync.Mutex
+	full, notModified int
+}
+
+func listingCursor(page int) string { return "v1_" + strings.Repeat("9", page) }
+
+func newListingGitHub(t *testing.T, pages ...string) *listingGitHub {
+	t.Helper()
+	g := &listingGitHub{pages: pages}
+	g.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/app/hook/deliveries" {
+			http.NotFound(w, r)
+			return
+		}
+		page := 0
+		for i := 1; i < len(g.pages); i++ {
+			if r.URL.Query().Get("cursor") == listingCursor(i) {
+				page = i
+			}
+		}
+		if page+1 < len(g.pages) {
+			w.Header().Set("Link", `<`+g.server.URL+`/app/hook/deliveries?per_page=100&cursor=`+listingCursor(page+1)+`>; rel="next"`)
+		}
+		etag := `"page-` + listingCursor(page) + `"`
+		w.Header().Set("ETag", etag)
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if r.Header.Get("If-None-Match") == etag {
+			g.notModified++
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		g.full++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(g.pages[page]))
+	}))
+	t.Cleanup(g.server.Close)
+	return g
+}
+
+func (g *listingGitHub) answered() (full, notModified int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.full, g.notModified
+}
+
+// listingPage is a listing page of one successful attempt at at, whose action is action.
+func listingPage(id, guid, action string, at time.Time) string {
+	return `[{"id":` + id + `,"guid":"` + guid + `","delivered_at":"` + at.UTC().Format(time.RFC3339) +
+		`","redelivery":false,"status":"OK","status_code":202,"event":"push","action":"` + action + `","repository_id":7}]`
+}
+
+// restartedListeners answers a function that starts a listener process whose sweep reads GitHub at
+// apiBase, each with its own settings and conditional reads, and the redelivery bucket they all
+// keep their listing's answers in, as a listener and the one that replaces it share it.
+func restartedListeners(t *testing.T, apiBase string) (func() redeliver.GitHub, bus.KeyValue) {
+	t.Helper()
+	_, url := testnats.Start(t)
+	conn := testnats.Connect(t, url)
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("JetStream: %v", err)
+	}
+	state, err := redeliver.OpenState(t.Context(), conn, js, 1)
+	if err != nil {
+		t.Fatalf("open the redelivery bucket as the listener's sweep does: %v", err)
+	}
+	env := redeliveryOn(t, map[string]string{webhookRedeliveryAPIBaseEnv: apiBase})
+	return func() redeliver.GitHub {
+		t.Helper()
+		settings, err := webhookRedeliverySetting(redeliveryEnv(env))
+		if err != nil || settings == nil {
+			t.Fatalf("read the sweep's settings: %+v, %v", settings, err)
+		}
+		settings.keepListingDurably(func(context.Context) (bus.KeyValue, error) { return state, nil })
+		return settings.gitHub()
+	}, state
+}
+
+// D2: main's Dispatch ran the sweep and kept the answer of every listing page it read in memory,
+// so after a listener restart, with Dispatch up, main's next sweep revalidated each page: 304s,
+// which do not count against the App's rate limit. The listener keeps each page's answer in the
+// redelivery bucket (redeliver.ListingValidator). Here the listing has two pages of recent
+// successful attempts, within the sweep's cursor overlap, that do not change, and two listener
+// processes share one bucket: the first sweeps, then the second, whose memory holds nothing. The
+// second sweep must send GitHub 2 requests, both answered 304, so it is charged for none, as main's
+// was. Fails where only the first page is kept durably (controls/d2-first-page-only.patch): the
+// second page goes out without its validator, a 200 that counts.
+func TestARestartedListenersSweepRevalidatesEveryListingPage(t *testing.T) {
+	t.Parallel()
+	at := time.Now().Add(-10 * time.Second)
+	github := newListingGitHub(t, listingPage("3002", "page-one", "", at), listingPage("3001", "page-two", "", at))
+	process, state := restartedListeners(t, github.server.URL)
+	logger, _ := sweepLogger()
+	sweep := func(gitHub redeliver.GitHub) {
+		t.Helper()
+		sweeper := &redeliver.Sweeper{GitHub: gitHub, Logger: logger, Open: func(context.Context) (bus.KeyValue, error) { return state, nil }}
+		if _, err := sweeper.Sweep(t.Context()); err != nil {
+			t.Fatalf("the sweep: %v", err)
+		}
+	}
+	sweep(process())
+	if full, notModified := github.answered(); full != 2 || notModified != 0 {
+		t.Fatalf("UNKNOWN: GitHub answered the first listener's sweep %d pages in full and %d with 304, want 2 and 0: the sweep did not read both pages", full, notModified)
+	}
+	sweep(process())
+	full, notModified := github.answered()
+	if sent, charged := full+notModified-2, full-2; sent != 2 || charged != 0 {
+		t.Fatalf("after a restart the sweep sent GitHub %d listing requests and was charged for %d (%d answered in full and %d with 304 in all), want 2 and 0, as main's sweep revalidated both pages from memory",
+			sent, charged, full, notModified)
+	}
+}
+
+// D2: main's Dispatch kept in memory any listing answer up to its response limit, 1 MiB. The
+// listener keeps each answer in the redelivery bucket compressed, and in parts past 256 KiB, so it
+// keeps an answer past the 512 KiB where a kept answer once stopped. Here the listing's one page is
+// about 700 KiB of text that compresses little, and a listener started later must be answered 304
+// for it, as main's Dispatch was. Fails where an answer past 512 KiB is kept in memory alone
+// (controls/d2-half-mebibyte-cap.patch).
+func TestARestartedListenerRevalidatesAListingPagePastHalfAMebibyte(t *testing.T) {
+	t.Parallel()
+	noise := make([]byte, 525<<10)
+	if _, err := rand.Read(noise); err != nil {
+		t.Fatalf("random bytes: %v", err)
+	}
+	page := listingPage("4001", "large-page", base64.StdEncoding.EncodeToString(noise), time.Now())
+	if len(page) <= 512<<10 || len(page) >= 1<<20 {
+		t.Fatalf("UNKNOWN: the page holds %d bytes, want between 512 KiB and 1 MiB", len(page))
+	}
+	github := newListingGitHub(t, page)
+	process, _ := restartedListeners(t, github.server.URL)
+	if _, err := process().DeliveryPage(t.Context(), ""); err != nil {
+		t.Fatalf("the first listener's listing: %v", err)
+	}
+	if full, notModified := github.answered(); full != 1 || notModified != 0 {
+		t.Fatalf("UNKNOWN: GitHub answered the first listener %d listings in full and %d with 304, want 1 and 0", full, notModified)
+	}
+	if _, err := process().DeliveryPage(t.Context(), ""); err != nil {
+		t.Fatalf("the restarted listener's listing: %v", err)
+	}
+	if full, notModified := github.answered(); full != 1 || notModified != 1 {
+		t.Fatalf("after a restart GitHub answered %d listings of the %d-byte page in full and %d with 304, want 1 and 1: the kept answer was not kept outside the first listener, so the page went out without its ETag, a 200 that counts where main's Dispatch got a 304",
+			full, len(page), notModified)
+	}
+}
+
 // The sweep's GitHub client is swapped while requests use it: requests from many goroutines while
 // sweeps start and the file changes key every few of them each go out signed with one of the two
 // keys, and the race detector finds no unsynchronised read of the client. Fails, under -race, if

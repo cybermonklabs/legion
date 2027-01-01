@@ -7,15 +7,18 @@ body: |-
   the redelivery bucket, record it as the sweep's forward records it, and then read the database and
   hold the call: one bucket read and one database read per such call. Where Dispatch cannot read the
   bucket, a process's App calls go out one at a time, so GitHub refuses at most one of them. The
-  listener keeps the answer to the first page of the delivery listing, with its ETag, under the
-  bucket key `validator`, so a restarted listener sends that page conditionally and GitHub answers
-  an unchanged listing with a free 304: one read and at most one write of the key a sweep.
+  listener keeps the answer to each page of the delivery listing a sweep reads, with its ETag,
+  compressed, in the bucket keys `validator` (an index) and `validator.<slot>[.<part>]`, at most 32
+  pages and 1+32*8 keys, so a restarted listener sends each page conditionally and GitHub answers an
+  unchanged page with a free 304: for a page of one part, 3 reads and at most 2 writes of the keys.
   `envoy-dispatch redeliver-webhooks --since <d> [--dry-run]` and `--continuous` run the sweep with
   the database and NATS while no Dispatch server runs, as before the move; the `ci-backfill` Job now
   carries `DISPATCH_REDELIVERY_HOOK`. A dry run saves no backoff and no strike. Each sweep reports
-  its GitHub calls, their durations, the calls its client refused and its own holds to Dispatch over
-  NATS, in batches of at most 8 KiB, and Dispatch counts them on its GitHub rate counter under the
-  caller `webhook_redelivery`, as it counted the sweep it ran.
+  its GitHub calls, their durations, how each call GitHub did not answer ended (timeout, canceled or
+  transport), the calls its client refused and its own holds to Dispatch over NATS, each batch of at
+  most 8 KiB as it fills during the sweep. A batch Dispatch does not answer is sent again with the
+  next one, at most 4096 calls kept, and Dispatch counts each batch once on its GitHub rate counter
+  under the caller `webhook_redelivery`, as it counted the sweep it ran.
 time: 2027-01-01T10:40:27Z
 custom:
   Issue: INFRA-3663

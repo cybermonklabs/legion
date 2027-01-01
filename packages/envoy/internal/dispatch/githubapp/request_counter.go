@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/sjawhar/envoy/githubrate"
 )
 
 type RequestAnswer struct {
@@ -20,6 +22,10 @@ type RequestAnswer struct {
 	Rate                 RateHeaders
 	// Took is how long the request took to answer or fail; zero for a refused call.
 	Took time.Duration
+	// Unanswered is how a request GitHub did not answer ended, as the rate counter's native
+	// receipts name it (githubrate.UnansweredOutcome): timeout, canceled or transport; empty where
+	// GitHub answered and for a refused call.
+	Unanswered string
 	// Refused is a call the client refused under a held limit and never sent (a request report
 	// alone receives these; see WithRequestReport); Rate.Resource names the limit's resource.
 	Refused bool
@@ -96,6 +102,8 @@ func (t requestObserverTransport) RoundTrip(req *http.Request) (*http.Response, 
 	if response != nil {
 		answer.Answer = response.StatusCode
 		answer.Rate = rateHeadersOf(response.Header)
+	} else if err != nil {
+		answer.Unanswered = githubrate.UnansweredOutcome(err)
 	}
 	if observe != nil {
 		observe(answer)

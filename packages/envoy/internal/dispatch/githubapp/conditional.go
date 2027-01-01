@@ -2,6 +2,7 @@ package githubapp
 
 import (
 	"bytes"
+	"compress/flate"
 	"context"
 	"encoding/binary"
 	"io"
@@ -31,35 +32,50 @@ type ConditionalReads struct {
 	logged                        time.Time
 	loggedNotModified, loggedKept int64
 	durable                       DurableRead
-	durableRevision               uint64
+	// synced holds, for at most durableSynced durable reads, the revision of the answer the
+	// client last loaded from durable or saved in it for the read (noteSynced).
+	synced map[string]uint64
 }
 
-// DurableRead keeps one conditional read's answer outside the process, so that a process started
-// later sends that read with the validator an earlier process kept, where GitHub answers an
-// unchanged resource with a 304, which does not count against the App's rate limit. Load answers
-// the value kept and its revision, a nil value where none is kept; Save keeps value in place of it
-// and answers the revision written. A revision grows with each Save.
+// DurableRead keeps conditional reads' answers outside the process, each under its read's key, so
+// that a process started later sends each such read with the validator an earlier process kept,
+// where GitHub answers an unchanged resource with a 304, which does not count against the App's
+// rate limit. Load answers the value kept for key and its revision, a nil value where none is kept;
+// Save keeps value for key in place of any earlier one and answers the revision written. A revision
+// grows with each Save, of any key.
 type DurableRead interface {
-	Load(ctx context.Context) (value []byte, revision uint64, err error)
-	Save(ctx context.Context, value []byte) (revision uint64, err error)
+	Load(ctx context.Context, key string) (value []byte, revision uint64, err error)
+	Save(ctx context.Context, key string, value []byte) (revision uint64, err error)
 }
 
 // DurableReadTimeout bounds each Load and Save of a DurableRead.
 const DurableReadTimeout = 2 * time.Second
 
-// durableReadBytes bounds the answer a DurableRead keeps; a larger one is kept in memory alone.
-const durableReadBytes = 512 << 10
+// durableSynced bounds the reads whose last loaded or saved revision the client remembers
+// (ConditionalReads.synced). A read it forgot takes the kept answer of any revision.
+const durableSynced = 64
 
-// KeepDurably keeps the answer of the reads that ask for it (the first page of the App webhook's
-// delivery listing, DeliveryPage) in store as well as in memory: before such a read the client
-// loads store, once per read, and takes the answer kept there where memory holds none for the read
-// or store holds one saved since the client last loaded or saved it; after GitHub answers the read
-// in full with an ETag, the client saves that answer. A 304 saves nothing. A failed Load or Save is
-// logged and leaves the read to memory alone. Each such read therefore costs at most one Load and
-// one Save.
+// durableAnswerBytes bounds the answer a kept value unpacks to (unpackDurable): the answers keep
+// keeps, a body of at most responseLimit and GitHub's headers, which hold a few KiB.
+const durableAnswerBytes = 2 * responseLimit
+
+// durableFlate marks a value packDurable packed: the encoded answer compressed with DEFLATE.
+const durableFlate = 1
+
+// KeepDurably keeps the answer of the reads that ask for it (each page of the App webhook's
+// delivery listing, DeliveryPage) in store as well as in memory, under the read's key, compressed
+// (packDurable) so that any answer memory keeps can be kept there too: before such a read the
+// client loads the read's answer from store and takes it where memory holds none for the read or
+// store holds one saved since the client last loaded or saved it; after GitHub answers the read in
+// full with an ETag, the client saves that answer. A 304 saves nothing. Each such read therefore
+// costs at most one Load and one Save.
+//
+// Named limit: a Load or Save that fails, times out or finds a value it cannot read is logged and
+// leaves the read to memory alone. So a read whose answer was not kept sends no validator and is
+// answered in full, a 200 as a process started afresh gets, never a wrong answer.
 func (r *ConditionalReads) KeepDurably(store DurableRead) {
 	r.mu.Lock()
-	r.durable, r.durableRevision = store, 0
+	r.durable, r.synced = store, nil
 	r.mu.Unlock()
 }
 
@@ -126,29 +142,28 @@ func (c *Client) conditionalRoundTrip(call *restCall, base http.RoundTripper, re
 	return kept, nil
 }
 
-func (r *ConditionalReads) durableStore() (DurableRead, uint64) {
+func (r *ConditionalReads) durableStore() DurableRead {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.durable, r.durableRevision
+	return r.durable
 }
 
-// adoptDurable loads the answer the client's DurableRead keeps and takes it for key where memory
-// holds none for key or the store holds one saved since the client last loaded or saved it. A kept
-// answer of another key (another scope, Accept or URL) is not taken.
+// adoptDurable loads the answer the client's DurableRead keeps for key and takes it for key where
+// memory holds none for key or the store holds one saved since the client last loaded or saved it.
 func (r *ConditionalReads) adoptDurable(ctx context.Context, key string) {
-	store, synced := r.durableStore()
+	store := r.durableStore()
 	if store == nil {
 		return
 	}
 	loadCtx, cancel := context.WithTimeout(ctx, DurableReadTimeout)
-	value, revision, err := store.Load(loadCtx)
+	value, revision, err := store.Load(loadCtx, key)
 	cancel()
 	if err != nil {
 		slog.Warn("github conditional reads: the kept answer of a durable read was not loaded; the read uses the answer this process kept", "error", err)
 		return
 	}
-	keptKey, encoded, ok := cutString(value)
-	if len(value) == 0 || !ok || keptKey != key {
+	encoded, ok := unpackDurable(value)
+	if !ok {
 		return
 	}
 	if _, decoded := decodeAnswer(encoded); !decoded {
@@ -156,36 +171,87 @@ func (r *ConditionalReads) adoptDurable(ctx context.Context, key string) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	synced := r.synced[key]
 	if _, held := r.kept.Get(key); held && revision <= synced {
 		return
 	}
-	if r.durable != store || revision < r.durableRevision {
+	if r.durable != store || revision < synced {
 		return
 	}
-	owned := slices.Clone(encoded)
-	r.kept.Replace(key, owned, conditionalEntrySize(key, owned))
-	r.durableRevision = revision
+	r.kept.Replace(key, encoded, conditionalEntrySize(key, encoded))
+	r.noteSynced(key, revision)
 }
 
 // saveDurable saves the answer value, encoded as memory keeps it, for key in the client's
-// DurableRead, unless it is larger than durableReadBytes.
+// DurableRead, packed by packDurable.
 func (r *ConditionalReads) saveDurable(ctx context.Context, key string, value []byte) {
-	store, _ := r.durableStore()
-	if store == nil || stringSize(key)+len(value) > durableReadBytes {
+	store := r.durableStore()
+	if store == nil {
 		return
 	}
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), DurableReadTimeout)
-	revision, err := store.Save(saveCtx, append(appendString(nil, key), value...))
+	revision, err := store.Save(saveCtx, key, packDurable(value))
 	cancel()
 	if err != nil {
 		slog.Warn("github conditional reads: the answer of a durable read was not kept outside this process; a process started later sends the read unconditional", "error", err)
 		return
 	}
 	r.mu.Lock()
-	if r.durable == store && revision > r.durableRevision {
-		r.durableRevision = revision
+	if r.durable == store {
+		r.noteSynced(key, revision)
 	}
 	r.mu.Unlock()
+}
+
+// noteSynced remembers revision as the one the client last loaded or saved for key, forgetting the
+// read of the lowest revision where it already remembers durableSynced others. The caller holds
+// r.mu.
+func (r *ConditionalReads) noteSynced(key string, revision uint64) {
+	if r.synced == nil {
+		r.synced = make(map[string]uint64)
+	}
+	if _, known := r.synced[key]; !known && len(r.synced) >= durableSynced {
+		oldest, lowest := "", ^uint64(0)
+		for read, kept := range r.synced {
+			if kept < lowest {
+				oldest, lowest = read, kept
+			}
+		}
+		delete(r.synced, oldest)
+	}
+	if revision > r.synced[key] {
+		r.synced[key] = revision
+	}
+}
+
+// packDurable compresses an encoded answer for a DurableRead: a delivery page's JSON shrinks to a
+// small part of its size, and an answer as large as memory keeps, responseLimit, stays within what
+// the store keeps.
+func packDurable(value []byte) []byte {
+	var packed bytes.Buffer
+	packed.WriteByte(durableFlate)
+	writer, err := flate.NewWriter(&packed, flate.BestSpeed)
+	if err != nil {
+		return nil
+	}
+	_, _ = writer.Write(value)
+	_ = writer.Close()
+	return packed.Bytes()
+}
+
+// unpackDurable answers the encoded answer packDurable packed into value, and false for a value it
+// did not pack or one that unpacks past durableAnswerBytes.
+func unpackDurable(value []byte) ([]byte, bool) {
+	if len(value) == 0 || value[0] != durableFlate {
+		return nil, false
+	}
+	reader := flate.NewReader(bytes.NewReader(value[1:]))
+	defer reader.Close()
+	encoded, err := io.ReadAll(io.LimitReader(reader, durableAnswerBytes+1))
+	if err != nil || len(encoded) > durableAnswerBytes {
+		return nil, false
+	}
+	return encoded, true
 }
 
 func conditionalKey(scope, accept, url string) string {
