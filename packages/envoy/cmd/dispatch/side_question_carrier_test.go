@@ -28,18 +28,26 @@ const (
 )
 
 type release70Listener struct {
-	mu      sync.Mutex
-	routine int
-	sends   []listenerwire.SendRequest
-	refuse  int
-	refusal string
-	kept    bool
+	mu           sync.Mutex
+	routine      int
+	sends        []listenerwire.SendRequest
+	refuse       int
+	refusal      string
+	kept         bool
+	roles        []string
+	rolesOnSend  []string
+	registryRead int
 }
 
 func (l *release70Listener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if session, found := strings.CutPrefix(r.URL.Path, "/v1/registry/"); found && r.Method == http.MethodGet {
+		l.registryRead++
+		_ = json.NewEncoder(w).Encode(listenerwire.SessionInfo{SessionID: session, State: listenerwire.SessionLive, Roles: slices.Clone(l.roles)})
+		return
+	}
 	if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/send" {
 		if r.URL.Path == "/v1/messages/send/routine-v1" {
 			l.routine++
@@ -55,6 +63,7 @@ func (l *release70Listener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	l.sends = append(l.sends, send)
+	l.roles = append(l.roles, l.rolesOnSend...)
 	if l.refuse != 0 {
 		w.WriteHeader(l.refuse)
 		_, _ = w.Write([]byte(cmp.Or(l.refusal, `{"error":"the listener refuses the classless send"}`)))
@@ -470,5 +479,52 @@ func TestTheCarrierDeliversOnceAQuestionThatTCommittedAndNeverTried(t *testing.T
 	}
 	if sends, _ := rig.listener.taken(); len(sends) != 1 || sends[0].TargetSession != carriedWriter || sends[0].Message != carriedQuestion {
 		t.Fatalf("the listener took %+v, want the one question to %s", sends, carriedWriter)
+	}
+}
+
+const carriedController = "legion-carry-controller"
+
+func TestTheCarrierSendsNoQuestionToAControllerAsTheForwardPathSendsNone(t *testing.T) {
+	t.Parallel()
+	rig := newCarrierRig(t)
+	rig.sendAsThisRelease(t)
+	rig.age(t, time.Hour)
+	rig.lapseAsRelease82(t)
+	rig.listener.mu.Lock()
+	rig.listener.roles = []string{"legion-carry-architect", carriedController}
+	rig.listener.mu.Unlock()
+	code, printed := rig.carry(t)
+	line := "definition " + rig.id + ": session " + carriedWriter + ": controller: the recipient holds the controller role " + carriedController
+	summary := "delivered 0, kept 0, owed 0, unsent 0, gone 0, controller 1"
+	if code != 0 || !strings.Contains(printed, line) || !strings.Contains(printed, summary) || !strings.Contains(printed, "; rule: ") {
+		t.Fatalf("carry-side-questions exited %d, want 0 with %q, its rule and %q\n%s", code, line, summary, printed)
+	}
+	if sends, _ := rig.listener.taken(); len(sends) != 0 {
+		t.Fatalf("the listener took %+v, want no send to a session that holds a controller role", sends)
+	}
+	if got := rig.read(t); got != (carriedRow{}) {
+		t.Fatalf("after the carrier: %+v, want it settled unsent as ResumeSideQuestion settles the guarded route's refusal", got)
+	}
+}
+
+func TestTheCarrierFailsARunWhoseRecipientTookAControllerRoleDuringTheSend(t *testing.T) {
+	t.Parallel()
+	rig := newCarrierRig(t)
+	rig.sendAsThisRelease(t)
+	rig.age(t, time.Hour)
+	rig.lapseAsRelease82(t)
+	rig.listener.mu.Lock()
+	rig.listener.rolesOnSend = []string{carriedController}
+	rig.listener.mu.Unlock()
+	code, printed := rig.carry(t)
+	line := "definition " + rig.id + ": session " + carriedWriter + ": unproven: "
+	if code != 3 || !strings.Contains(printed, line) || !strings.Contains(printed, carriedController) {
+		t.Fatalf("carry-side-questions exited %d, want 3 with %q naming %s\n%s", code, line, carriedController, printed)
+	}
+	rig.listener.mu.Lock()
+	reads := rig.listener.registryRead
+	rig.listener.mu.Unlock()
+	if reads < 2 {
+		t.Fatalf("the carrier read the recipient's roles %d times, want once before and once after the send", reads)
 	}
 }
