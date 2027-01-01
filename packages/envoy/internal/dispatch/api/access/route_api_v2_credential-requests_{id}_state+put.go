@@ -44,8 +44,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"broker does not let decide or dismiss a request is 403 NOT_APPROVER, with Dispatch's own message for that code; a request that can " +
 			"still be decided is 409 RECORD_PENDING to a dismissal, and one that was decided, or cancelled before " +
 			"its deadline, is 409 RECORD_TERMINAL to a decision and a dismissal alike; and while the broker cannot " +
-			"ask Dispatch what kind of member the caller is, and did not keep the caller as a full member within the " +
-			"hour, a deny of a service's machine login, and a dismissal " +
+			"ask Dispatch what kind of member the caller is, and did not keep the caller as a full member, " +
+			"a deny of a service's machine login, and a dismissal " +
 			"of a secret request or of a service's machine login, is 503 MEMBER_KIND_UNCHECKABLE, writing nothing. " +
 			"A decision of a machine login is 503 DATABASE_UNAVAILABLE, deciding nothing, while the broker " +
 			"cannot read the keys it signs its tokens with. " +

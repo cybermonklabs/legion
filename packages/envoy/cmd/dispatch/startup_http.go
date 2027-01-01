@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -14,13 +13,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
@@ -34,7 +29,6 @@ import (
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -128,33 +122,6 @@ func (state *startupState) joinProcessRegistry() (*processes.Registration, error
 	return registration, err
 }
 
-const slashRequeueLine = "dispatch: queued the search items named with a '/' again, for the worker to write as this build names them"
-
-func agreedOnBuild(commit string, cutover func(context.Context, pgx.Tx) (func(), error)) func(context.Context, pgx.Tx) (func(), error) {
-	return func(ctx context.Context, tx pgx.Tx) (func(), error) {
-		queued, requeue := store.RequeueSlashNamedSearchItems(ctx, tx, commit)
-		handed, err := cutover(ctx, tx)
-		if err != nil {
-			return nil, err
-		}
-		var committed func()
-		if queued > 0 || handed != nil {
-			committed = func() {
-				if queued > 0 {
-					slog.Info(slashRequeueLine, "rows", queued)
-				}
-				if handed != nil {
-					handed()
-				}
-			}
-		}
-		if requeue != nil {
-			return committed, fmt.Errorf("%w: %w", startup.ErrAgreedUndone, requeue)
-		}
-		return committed, nil
-	}
-}
-
 func (state *startupState) embedderIdentity() string {
 	if state.embedder == nil {
 		return ""
@@ -176,8 +143,7 @@ func (state *startupState) prepareServer() {
 	announcer := startup.New(startup.Deps{
 		Pool: database.Pool, Publisher: announcements, Commit: buildCommit, TupleKinds: refs.TupleKinds,
 		MembershipWake: state.wakes.announcerMembership, AnnouncedWake: state.wakes.announcerAnnounced,
-		Lists:  startup.BuildLists{Emits: model.RecordEventTypes, EmitsFields: model.RecordEventFields},
-		Agreed: agreedOnBuild(buildCommit, issues.DeliveryRankCutover(core.Deps{Store: database, Events: state.broker}, buildCommit)),
+		Lists: startup.BuildLists{Emits: model.RecordEventTypes, EmitsFields: model.RecordEventFields},
 	})
 
 	routesHandler, background := routes.New(appCtx, app.MountAPI, boot.Roles)
