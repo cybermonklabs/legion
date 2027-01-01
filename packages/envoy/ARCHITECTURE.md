@@ -474,7 +474,10 @@ The four share one module, which pins their dependency versions, and one image; 
   `core/requestkit` holds the steps around every handler that no other code of core calls, such as the keys that make a repeated write safe.
   Each package declares a `Server` that embeds the one of core, and a caller that holds only the one of core calls a method as `searchkit.Of(s.Server).RunKeywordSearch(...)`.
   Such a package imports only what stands before it in `checks/subject-order/depguard.yml`.
-  The GitHub HTTP handlers and their route declarations live in `internal/dispatch/api/github`.
+  Above it, the subjects have packages under `api` for their handlers and route declarations.
+  The routes of asks, and some that join several subjects, stay in `api` itself, and `usecases` declares no route.
+  From the lowest to the highest the packages are `platform`, `access`, `github`, `search`, `graph`, `inbox`, `issues`, `conversations`, `documents`, `legion`, `checks`, `delivery`, `going` and `usecases`.
+  None of them imports one that stands after it, or `api` itself, which assembles the server; `checks/subject-order` refuses such an import.
   `api/allroutes` imports each package that registers routes.
   The `api` and `app` packages import it before they mount routes or render the route index and OpenAPI documents.
 
@@ -987,7 +990,7 @@ The four share one module, which pins their dependency versions, and one image; 
 - The test-gated Dispatch serving and migration paths and plain seed executable accept a separate explicit root PostgreSQL application name.
   The store applies that typed option once after DSN, environment and service expansion, without rewriting the connection string or opaque startup options.
 
-- A route is one route file in package `api`, whose declaration states its policy; its module's defaults fill each policy field the declaration leaves at its zero value.
+- A route is one route file, in its subject's package under `internal/dispatch/api` or in `api` itself, whose declaration states its policy; its module's defaults fill each policy field the declaration leaves at its zero value.
   A new route is a `/api/v2` row file, or a `route_api_internal_` file where the call stands under `/api/internal` alone, and only a test hook is a new `/api/v1` file.
   Its caller answers stand in `internal/dispatch/api/testdata/caller_answers/<subject>.json`, or in that folder's `frozen.json` for a `v1legacy` route, and a capture with `-capture-caller-module=<subject>` writes that file alone.
   `internal/dispatch/api/testdata/v1-routes/` holds one empty file for each `/api/v1` route that is left, and a test refuses any other, so that list only gets shorter.
@@ -1587,7 +1590,7 @@ The four share one module, which pins their dependency versions, and one image; 
   Each such loop's wake is registered on that hub in `cmd/dispatch`'s `configureWakes`, before the hub runs, and passed to the loop, so the wiring of every loop is in one place and a test hands a loop wakes of its own.
   The delivery live hub hears its channels there too, on a goroutine that also serves the document rooms and the access checks, so its handlers only decode and keep what they heard, and never take its lock.
   A loop's own timer checks liveness at constant cost, and does not rescan or rebuild what a change source can name.
-  Two loops do that work on a timer: the refresh of the search term statistics (`api.RunSearchTermStatsRefresh`), and the announcer of deploys (`delivery.RunDeployFanOut`), which also looks once a minute for one that no wake named.
+  Two loops do that work on a timer: the refresh of the search term statistics (`search.RunSearchTermStatsRefresh`), and the announcer of deploys (`delivery.RunDeployFanOut`), which also looks once a minute for one that no wake named.
   The readers of the event log need a timer that does more: each process reads the newest event id every 125 ms and wakes them (`events.LogWaker`), because a NOTIFY for each event write takes one lock of the whole instance, because the readers of an event run in other processes than its writer once the roles are split, and because the rollback of a transaction that held the event horizon back sends no notification.
   Those readers, the relay of the live feeds among them, do not also listen for the insert triggers' notification, so that one commit wakes each of them once.
   So the relay reads an event for the open pages up to about 125 ms after its commit.

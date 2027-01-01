@@ -390,7 +390,7 @@ func (s *Store) claimFileTexts(ctx context.Context, lane FileTextLane) ([]fileTe
 }
 
 // errNoFileBytes is a version whose row holds no bytes where no file store can serve them: none
-// is configured, or the row names no hash to read the object by (api's bytelessVersionRefusal).
+// is configured, or the row names no hash to read the object by (api's BytelessVersionRefusal).
 var errNoFileBytes = errors.New("the version's row holds no bytes and names no object a file store holds")
 
 // readFileText reads claim's version's bytes and answers WriteFileText's state and text for them.

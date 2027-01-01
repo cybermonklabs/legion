@@ -62,7 +62,7 @@ const (
 	FieldAdmission = "admission"
 	// FieldSettings is the settings the daemon reports, observed under AdmissionKey beside the
 	// admission block: they belong to the project's daemon, not to an issue, and the board
-	// carries them (api/legion_board.go).
+	// carries them (api/core/legion_board.go).
 	FieldSettings = "settings"
 	// ClaimFieldPrefix starts the field of one role's claim state: `claim.architect`,
 	// `claim.implementer`.

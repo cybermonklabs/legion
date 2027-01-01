@@ -19,7 +19,7 @@ var updateAbsentFields = flag.Bool("update", false, "rewrite ../asof/testdata/ab
 const absentFieldsFixture = "../asof/testdata/absent-fields.json"
 
 // TestTheAbsentFieldsFixtureIsTheDeclarations holds ../asof/testdata/absent-fields.json to the
-// absent fields that the composed routes declare (api.Policy.AbsentFields): an object that names,
+// absent fields that the composed routes declare (core.Policy.AbsentFields): an object that names,
 // by route, each pointer the route's past-time answer can name in Dispatch-As-Of-Absent, sorted.
 // The file is the bytes this test writes. A change to a route's list, or a hand edit of the file,
 // is red here until the file is written again:
