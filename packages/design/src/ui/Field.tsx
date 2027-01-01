@@ -141,6 +141,13 @@ export function Input({
     // biome-ignore lint/a11y/noStaticElementInteractions: the frame forwards a press around the input to it; the input itself takes the keys.
     <span
       className={INPUT_FRAME}
+      ref={(node) => {
+        // probe: a native listener makes the browser count the frame as a tap target
+        if (node !== null && !(node as unknown as { __probeTap?: boolean }).__probeTap) {
+          (node as unknown as { __probeTap?: boolean }).__probeTap = true;
+          node.addEventListener("mousedown", () => undefined);
+        }
+      }}
       onMouseDown={(event) => {
         if (event.target === input.current) return;
         event.preventDefault();
