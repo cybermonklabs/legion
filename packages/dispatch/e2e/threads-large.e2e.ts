@@ -17,6 +17,7 @@ declare global {
     __threadsFirstRows?: number;
     __threadsHeldFrames?: number;
     __threadsMovedFrames?: number;
+    __probeLog?: unknown[];
   }
 }
 
@@ -256,14 +257,82 @@ async function largestThread(key: string): Promise<{ id: string; replies: number
   return { id, replies: Number(replies) };
 }
 
+interface Probe {
+  readonly cpu?: number;
+  readonly listDelay?: number;
+  readonly name: string;
+  readonly rowDelay?: number;
+}
+
+const PROBE_LOOK = (ul: Element) => {
+  const box = ul.closest("[data-issue-threads-scroller]") as HTMLElement;
+  const rows = [...ul.querySelectorAll("[data-inbox-row]")];
+  const sb = box.getBoundingClientRect();
+  const last = rows.at(-1);
+  const name = (row: Element | null | undefined) =>
+    (row?.getAttribute("data-inbox-row") ?? "").slice(-6);
+  return {
+    boxTop: Math.round(sb.top),
+    clientHeight: box.clientHeight,
+    focus:
+      name(document.activeElement?.closest("[data-inbox-row]")) ||
+      `${document.activeElement?.tagName}:${(document.activeElement?.textContent ?? "").slice(0, 20)}`,
+    lastId: name(last),
+    lastTop: Math.round(last?.getBoundingClientRect().top ?? -1),
+    n: rows.length,
+    rows: rows
+      .map((row, index) => {
+        const b = row.getBoundingClientRect();
+        return [
+          index,
+          name(row),
+          Math.round(b.top),
+          Math.round(b.height),
+          row.hasAttribute("data-inbox-row-held") ? "H" : "",
+        ] as const;
+      })
+      .filter(([, , top, height]) => top + height > sb.top - 300 && top < sb.bottom + 300),
+    scrollHeight: box.scrollHeight,
+    scrollTop: Math.round(box.scrollTop),
+  };
+};
+
 async function threadsHoldTheLargestIssue(
   browser: Browser,
   seed: LargeConversation,
-  options: ContextOptions
+  options: ContextOptions,
+  probe: Probe = { name: "plain" }
 ): Promise<void> {
   const context = await asUser(browser, "alice", options);
   try {
     const page = await context.newPage();
+    const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
+    if (probe.listDelay !== undefined) {
+      const delay = probe.listDelay;
+      await page.route(
+        (url) =>
+          /\/api\/v1\/issues\/[^/]+\/comments$/u.test(url.pathname) &&
+          url.searchParams.has("before"),
+        async (route) => {
+          await wait(delay);
+          await route.continue();
+        }
+      );
+    }
+    if (probe.rowDelay !== undefined) {
+      const delay = probe.rowDelay;
+      await page.route(
+        (url) => /^\/api\/v1\/comments\/[0-9a-f-]{36}$/u.test(url.pathname),
+        async (route) => {
+          await wait(delay);
+          await route.continue();
+        }
+      );
+    }
+    if (probe.cpu !== undefined) {
+      const cdp = await context.newCDPSession(page);
+      await cdp.send("Emulation.setCPUThrottlingRate", { rate: probe.cpu });
+    }
     const watch = await watchPage(page, seed.key);
     const requests = watchApiRequests(page);
     await page.goto(`${buildIssuePath({ key: seed.key, kind: "issue" })}?threads=1`);
@@ -293,14 +362,56 @@ async function threadsHoldTheLargestIssue(
       const oldest = list(page)
         .locator("[data-inbox-row]")
         .nth(drawn - 1);
+      const lookBefore = await list(page).evaluate(PROBE_LOOK);
+      await list(page).evaluate((ul) => {
+        const box = ul.closest("[data-issue-threads-scroller]") as HTMLElement;
+        const rows = ul.querySelectorAll("[data-inbox-row]");
+        const last = rows[rows.length - 1];
+        const log: unknown[] = [];
+        window.__probeLog = log;
+        const at0 = performance.now();
+        let was = "";
+        const frame = () => {
+          const now = `${Math.round(box.scrollTop)} ${Math.round(last?.getBoundingClientRect().top ?? -1)} ${ul.querySelectorAll("[data-inbox-row]").length} ${box.scrollHeight} ${(ul.querySelector("[data-issue-threads-more]")?.textContent ?? "-").slice(0, 12)}`;
+          if (now !== was) log.push(`${Math.round(performance.now() - at0)}: ${now}`);
+          was = now;
+          if (log.length < 200 && window.__probeLog === log) {
+            requestAnimationFrame(frame);
+          }
+        };
+        box.addEventListener(
+          "scroll",
+          () =>
+            log.push(`${Math.round(performance.now() - at0)}: scroll ${Math.round(box.scrollTop)}`),
+          { passive: true }
+        );
+        requestAnimationFrame(frame);
+      });
       clicks.push(Math.round((await page.evaluate(() => performance.now())) - pressedAt));
       await more.click();
       await expect
         .poll(() => list(page).locator("[data-inbox-row]").count(), { timeout: 30_000 })
         .toBeGreaterThan(drawn);
-      moved.push(
-        Math.abs((await oldest.evaluate((row) => row.getBoundingClientRect().top)) - before)
+      const shift = Math.abs(
+        (await oldest.evaluate((row) => row.getBoundingClientRect().top)) - before
       );
+      moved.push(shift);
+      const lookAfter = await list(page).evaluate(PROBE_LOOK);
+      const frames = await page.evaluate(() => {
+        const log = window.__probeLog ?? [];
+        window.__probeLog = [];
+        return log;
+      });
+      const sameLast = lookBefore.lastId;
+      const lastNow = lookAfter.rows.find(([, id]) => id === sameLast);
+      console.log(
+        `PROBE ${probe.name} press ${clicks.length - 1} shift ${Math.round(shift)} last ${sameLast} ${lookBefore.lastTop}->${lastNow?.[2] ?? "gone"} scrollTop ${lookBefore.scrollTop}->${lookAfter.scrollTop} n ${lookBefore.n}->${lookAfter.n} focus ${lookBefore.focus}->${lookAfter.focus}`
+      );
+      if (shift > 1 || (lastNow !== undefined && Math.abs(lastNow[2] - lookBefore.lastTop) > 1)) {
+        console.log(`PROBE ${probe.name} BEFORE ${JSON.stringify(lookBefore)}`);
+        console.log(`PROBE ${probe.name} AFTER ${JSON.stringify(lookAfter)}`);
+        console.log(`PROBE ${probe.name} FRAMES ${JSON.stringify(frames)}`);
+      }
     }
     await list(page).focus();
     await page.keyboard.press("End");
@@ -448,4 +559,34 @@ test.describe(() => {
     test.setTimeout(ROW_MS);
     await threadsHoldTheLargestIssue(browser, seed, PHONE);
   });
+});
+
+test.describe(() => {
+  test.use({
+    // biome-ignore lint/correctness/noEmptyPattern: the override takes no fixture.
+    freshDatabase: async ({}, use) => {
+      await use(undefined);
+    },
+  });
+
+  let seed: LargeConversation;
+
+  test.beforeAll(async () => {
+    test.setTimeout(ROW_MS);
+    await resetDatabase();
+    seed = await seedLargeConversation();
+  });
+
+  for (const [name, options, probe] of [
+    ["p390-list", PHONE, { listDelay: 1_500, name: "p390-list" }],
+    ["p390-row", PHONE, { name: "p390-row", rowDelay: 1_500 }],
+    ["p390-cpu", PHONE, { cpu: 6, name: "p390-cpu" }],
+    ["p1440-list", DESKTOP, { listDelay: 1_500, name: "p1440-list" }],
+    ["p1440-row", DESKTOP, { name: "p1440-row", rowDelay: 1_500 }],
+  ] as const) {
+    test(`probe ${name}`, async ({ browser }) => {
+      test.setTimeout(ROW_MS);
+      await threadsHoldTheLargestIssue(browser, seed, options, probe);
+    });
+  }
 });
