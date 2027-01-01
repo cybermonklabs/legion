@@ -1117,9 +1117,11 @@ jobs:
       # A pull request that changes daemon migrations or the rollback check (CHECK in
       # .github/scripts/ci-daemon-rollback.py, or this step) passes only with the Daemon rollback run
       # for the same pull request and head. The wait comes last, after the test reports are uploaded,
-      # so a slow run cannot cost them. Any other pull request waits for nothing here.
+      # so a slow run cannot cost them. Any other pull request waits for nothing here. The if: reads the
+      # event and the selection, as prepare-packages' does, and no env, which an earlier step could change
+      # through $GITHUB_ENV.
       - name: Wait for the daemon rollback check
-        if: github.job == 'ci' && env.LEGION_PACKAGE_TESTS == 'required'
+        if: github.job == 'ci' && github.event_name == 'pull_request' && (!inputs.selection || inputs.selection == 'required')
         timeout-minutes: 80
         env:
           GH_TOKEN: ${{ github.token }}

@@ -64,9 +64,10 @@ TITLE_FIELDS = {"{0}", "{1}", "{2}"}
 # WORKFLOW_PATH, and Bazel gives that test only the files in its data.
 WORKFLOW_MOVE = (f"ci's wait runs the base's copy of .github/scripts/ci-daemon-rollback.py, which reads {WORKFLOW_PATH} "
                  "at the merge and waits for its runs: move it in three pull requests. Add the new file, with a "
-                 "concurrency group of its own, and keep this one; then set WORKFLOW, and WORKFLOW_PATH in "
-                 ".github/scripts/ci_daemon_rollback_test.py, to the new file, and add the new file to that test's "
-                 "data in BUILD.bazel; then delete this one, and its entry in that data.")
+                 "concurrency group of its own, and keep this one; then set WORKFLOW to the new file's name and "
+                 "WORKFLOW_PATH in .github/scripts/ci_daemon_rollback_test.py to its path from the repository root, "
+                 "and add the new file to that test's data in BUILD.bazel; then delete this one, its entry in that "
+                 "data, and the docs and comments that name it.")
 # The if: of a job that a plan output gates.
 GATE = re.compile(r"\s*(?:\$\{\{\s*)?needs\.plan\.outputs\.(\w+)\s*==\s*'true'\s*(?:\}\}\s*)?")
 

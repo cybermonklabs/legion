@@ -601,7 +601,17 @@ class WorkflowMoveTest(PlanJobCase):
     """ci's wait runs the base's copy, which reads the merge's daemon-rollback.yaml and waits for that file's
     runs: a move of the file passes in three pull requests, each past the wait of the one before."""
 
-    NEW = "rollback-check.yaml"
+    @property
+    def new(self):
+        """The moved file's name: never WORKFLOW's, whatever WORKFLOW is, so the test holds mid-move too."""
+        return f"moved-{rollback.WORKFLOW}"
+
+    @staticmethod
+    def group(text):
+        """The concurrency group of text's workflow for the first attempt of a run of pull request 5."""
+        pull_request = {"number": 5, "draft": False, "head": {"sha": "a" * 40}}
+        github = {"run_id": "1", "run_attempt": "1", "event": {"pull_request": pull_request}}
+        return expressions().entry(yaml.safe_load(text)["concurrency"], {"github": github, "inputs": {}, "vars": {}})[0]
 
     def stage(self, files, delete=()):
         """Commit files on the current head, less delete, with one more migration; return the commit."""
@@ -611,9 +621,9 @@ class WorkflowMoveTest(PlanJobCase):
         return self.repo.commit(dict(files, **{f"{rollback.MIGRATIONS}{stamp}_x.up.sql": "select 1;\n"}))
 
     def moved(self):
-        """The script, with WORKFLOW naming NEW."""
+        """The script, with WORKFLOW naming the moved file."""
         script = SCRIPT.read_text()
-        moved = script.replace(f'WORKFLOW = "{rollback.WORKFLOW}"', f'WORKFLOW = "{self.NEW}"')
+        moved = script.replace(f'WORKFLOW = "{rollback.WORKFLOW}"', f'WORKFLOW = "{self.new}"')
         self.assertNotEqual(script, moved)
         return moved
 
@@ -628,12 +638,14 @@ class WorkflowMoveTest(PlanJobCase):
         return result, calls, printed.getvalue()
 
     def test_a_move_in_three_pull_requests_passes_each_wait(self):
-        new_path = f".github/workflows/{self.NEW}"
+        new_path = f".github/workflows/{self.new}"
         # 1. Add the new file, with a concurrency group of its own, and keep the old one: the base's wait reads
         # the old one. A group is shared across workflows, so the same group would cancel one of the two runs.
-        new_text = WORKFLOW_TEXT.replace("daemon-rollback-pr-", "rollback-check-pr-")
-        groups = [yaml.safe_load(text)["concurrency"]["group"] for text in (WORKFLOW_TEXT, new_text)]
-        self.assertNotEqual(*groups)
+        # The new group is a literal here, not derived from the live one, which a move itself changes.
+        new_text, count = re.subn(r"(?m)^  group: .*$", "  group: moved-rollback-pr-${{ github.event.pull_request.number }}",
+                                  WORKFLOW_TEXT)
+        self.assertEqual(1, count)
+        self.assertNotEqual(self.group(WORKFLOW_TEXT), self.group(new_text))
         self.assertIn("a concurrency group of its own", rollback.WORKFLOW_MOVE)
         first = self.stage({new_path: new_text})
         result, calls, printed = self.wait(rollback, self.base, first)
@@ -641,8 +653,10 @@ class WorkflowMoveTest(PlanJobCase):
         self.assertIn(f"/workflows/{rollback.WORKFLOW}/runs?", calls[0])
         # 2. Set WORKFLOW to the new file: the base's wait still reads the old one, which the merge keeps. The
         # merge's own tests read the file at this file's WORKFLOW_PATH, from the test's data in BUILD.bazel.
-        self.assertIn(f"WORKFLOW_PATH in .github/scripts/{Path(__file__).name}", rollback.WORKFLOW_MOVE)
-        self.assertIn("data in BUILD.bazel; then delete this one, and its entry in that data", rollback.WORKFLOW_MOVE)
+        self.assertIn(f"WORKFLOW to the new file's name and WORKFLOW_PATH in .github/scripts/{Path(__file__).name} to "
+                      "its path from the repository root, and add the new file to that test's data in BUILD.bazel",
+                      rollback.WORKFLOW_MOVE)
+        self.assertIn("its entry in that data, and the docs and comments that name it", rollback.WORKFLOW_MOVE)
         self.base, second = first, self.stage({COPY: self.moved()})
         self.assertEqual(["migrations=true", "templates=true"], self.run_plan(second))
         result, calls, printed = self.wait(rollback, first, second)
@@ -653,10 +667,10 @@ class WorkflowMoveTest(PlanJobCase):
         self.assertEqual(["migrations=true", "templates=true"], self.run_plan(third))
         result, calls, printed = self.wait(self.merge_copy(second), second, third)
         self.assertEqual(0, result, printed)
-        self.assertIn(f"/workflows/{self.NEW}/runs?", calls[0])
+        self.assertIn(f"/workflows/{self.new}/runs?", calls[0])
 
     def test_a_move_in_one_pull_request_fails_the_wait_with_the_staged_remedy(self):
-        merge = self.stage({f".github/workflows/{self.NEW}": WORKFLOW_TEXT, COPY: self.moved()}, delete=[WORKFLOW_PATH])
+        merge = self.stage({f".github/workflows/{self.new}": WORKFLOW_TEXT, COPY: self.moved()}, delete=[WORKFLOW_PATH])
         # The plan job runs the merge's copy, which names the new file: only ci's wait can refuse the move.
         self.assertEqual(["migrations=true", "templates=true"], self.run_plan(merge))
 
@@ -939,58 +953,40 @@ class WorkflowTest(unittest.TestCase):
         self.assertNotEqual(wanted(5, "a" * 40), title(True))
 
     def test_the_wait_runs_on_each_ready_pull_request(self):
-        # The wait step's if: reads the ci job's env, and the job has an if: of its own; plan compares the step
-        # alone. This evaluates the job's if:, the env that the step's if: reads, and the step's if:, for a
-        # ready pull request from a branch, whose package jobs are skipped, and from a fork, whose run them.
+        # The ci job's if: and the wait step's if: decide whether the wait runs; plan compares the step alone.
+        # This evaluates both for a ready pull request from a branch, whose package jobs are skipped, and from a
+        # fork, whose run them, and the step's if: for the other selections and a push. The step's if: reads no
+        # env, which an earlier step could change through $GITHUB_ENV.
         model = expressions()
         job = yaml.safe_load((WORKFLOWS / "ci.yaml").read_text())["jobs"]["ci"]
         step = wait_step()
-        read = sorted(set(re.findall(r"\benv\.(\w+)", step["if"])))
-        self.assertEqual(["LEGION_PACKAGE_TESTS"], read)
+        self.assertNotRegex(step["if"], r"\benv\.")
         condition = job["if"].strip().removeprefix("${{").removesuffix("}}")
         if not any(f"{name}(" in condition for name in model.STATUS_FUNCTIONS):
             condition = f"success() && ({condition})"  # GitHub adds success() to an if: with no status function
+
+        def context(fork=False, result="skipped", event="pull_request", selection=None):
+            pull_request = {"number": 5, "draft": False, "user": {"login": "someone"},
+                            "head": {"sha": "a" * 40, "repo": {"full_name": "fork/r" if fork else "o/r"}}}
+            return {"github": {"event_name": event, "event": {"pull_request": pull_request} if event == "pull_request" else {},
+                               "repository": "o/r", "job": "ci"},
+                    "inputs": {} if selection is None else {"selection": selection}, "vars": {},
+                    "needs": {name: {"result": result} for name in job["needs"]},
+                    "status": {"needs": [result for _ in job["needs"]], "cancelled": False}}
+
+        def runs(expression, given):
+            return model.truthy(model.Expression(expression, given).evaluate())
+
         for fork, result in ((False, "skipped"), (True, "success")):
             with self.subTest(fork=fork):
-                pull_request = {"number": 5, "draft": False, "user": {"login": "someone"},
-                                "head": {"sha": "a" * 40, "repo": {"full_name": "fork/r" if fork else "o/r"}}}
-                context = {"github": {"event_name": "pull_request", "event": {"pull_request": pull_request},
-                                      "repository": "o/r", "job": "ci"},
-                           "inputs": {}, "vars": {}, "needs": {name: {"result": result} for name in job["needs"]},
-                           "status": {"needs": [result for _ in job["needs"]], "cancelled": False}}
-                self.assertTrue(model.truthy(model.Expression(condition, context).evaluate()), condition)
-                context["env"] = {name: model.interpolate(job["env"][name], context) for name in read}
-                self.assertTrue(model.truthy(model.Expression(step["if"], context).evaluate()), context["env"])
-
-    def test_no_step_before_the_wait_sets_the_env_its_if_reads(self):
-        # A step can set a variable for the steps after it by appending to $GITHUB_ENV, over the job's env. This
-        # reads each append in the bash of the ci job's steps before the wait, and each repository script whose
-        # output an append copies as whole lines, so that the script writes the names; it does not read actions,
-        # or scripts that append to $GITHUB_ENV themselves.
-        steps = yaml.safe_load((WORKFLOWS / "ci.yaml").read_text())["jobs"]["ci"]["steps"]
-        names = set(re.findall(r"\benv\.(\w+)", wait_step()["if"]))
-        appends, scripts = 0, set()
-        for step in steps[:steps.index(wait_step())]:
-            lines = step.get("run", "").splitlines()
-            for index, line in enumerate(lines):
-                if not re.search(r'>>\s*"?\$\{?GITHUB_ENV\b', line):
-                    continue
-                start = index
-                if line.lstrip().startswith("}"):
-                    start = max(i for i in range(index) if lines[i].strip() == "{")
-                write = "\n".join(lines[start:index + 1])
-                appends += 1
-                # A substring, not a word: in printf's format "...\nNAME=", a word boundary does not come before NAME.
-                for name in names:
-                    self.assertNotIn(name, write, step.get("name"))
-                for copied in re.findall(r"""(?:printf\s+'%s\\n'|echo)\s+"\$\{?(\w+)\}?"\s*>>""", write):
-                    for command in re.findall(rf"^\s*{copied}=\$\((.*)\)\s*$", "\n".join(lines), re.M):
-                        scripts.update(re.findall(r"\$\{?GITHUB_WORKSPACE\}?/([\w./-]+)", command))
-        self.assertGreater(appends, 0, "read no append to $GITHUB_ENV: the check is blind")
-        self.assertIn("bazel/tools/test-docker.sh", scripts, "read no script whose output is copied: the check is blind")
-        for script in sorted(scripts):
-            for name in names:
-                self.assertNotIn(name, (SCRIPT.parents[2] / script).read_text(), script)
+                self.assertTrue(runs(condition, context(fork, result)), condition)
+                self.assertTrue(runs(step["if"], context(fork, result)), step["if"])
+        self.assertTrue(runs(step["if"], context(selection="required")), step["if"])
+        # ci-full.yaml calls ci.yaml with the larger selection; a push is the merge bot's staging run.
+        for case, given in {"larger": context(selection="larger"), "affected": context(selection="affected"),
+                            "a push": context(event="push")}.items():
+            with self.subTest(case=case):
+                self.assertFalse(runs(step["if"], given), step["if"])
 
     def test_the_plan_reads_the_step_that_runs_the_wait(self):
         self.assertEqual(WORKFLOWS / "ci.yaml", SCRIPT.parents[2] / CI)
@@ -1068,7 +1064,8 @@ class WorkflowTest(unittest.TestCase):
         steps = [step for step in workflow["jobs"]["ci"]["steps"] if step.get("name") == WAIT_STEP]
         self.assertEqual(1, len(steps))
         step = steps[0]
-        self.assertEqual("github.job == 'ci' && env.LEGION_PACKAGE_TESTS == 'required'", step["if"])
+        self.assertEqual("github.job == 'ci' && github.event_name == 'pull_request' && "
+                         "(!inputs.selection || inputs.selection == 'required')", step["if"])
         self.assertEqual({"GH_TOKEN": "${{ github.token }}", "PR_HEAD": "${{ github.event.pull_request.head.sha }}",
                           "PR_NUMBER": "${{ github.event.pull_request.number }}"}, step["env"])
         self.assertFalse(step.get("continue-on-error", False))
