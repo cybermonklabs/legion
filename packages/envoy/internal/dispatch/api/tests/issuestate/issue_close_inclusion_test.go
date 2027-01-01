@@ -47,8 +47,6 @@ func newInclusionCloseRigWithCompare(t *testing.T, compare func(base, head strin
 	return rig
 }
 
-// newCountedInclusionCloseRig is newInclusionCloseRigWithCompare over the conflict worker worker,
-// nil for none, and answers the counter of every request the GitHub fake took.
 func newCountedInclusionCloseRig(t *testing.T, worker *conflicts.Client, compare func(base, head string) (int, string), routes ...apitest.GitHubRoute) (*inclusionCloseRig, *githubtest.Counter) {
 	t.Helper()
 	rig := &inclusionCloseRig{}

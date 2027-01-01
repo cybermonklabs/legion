@@ -21,11 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// closeStore is an origin with a reported commit, a finalized head whose history holds it, and a
-// head beside it, mirrored into a conflict worker's store of apitest.CloseRepo as the merge
-// window's own fetches leave it; later is a head on the finalized head made after the mirror, so
-// the store lacks it. The worker's origin answers every fetch 404 and counts it, and the worker
-// keeps the path of each request Dispatch sends it.
 type closeStore struct {
 	reported, head, beside, later string
 	worker                        *conflicts.Client
@@ -34,7 +29,7 @@ type closeStore struct {
 	paths                         []string
 }
 
-func newCloseStore(t *testing.T) *closeStore {
+func newCloseStore(t *testing.T, repos ...string) *closeStore {
 	t.Helper()
 	o := mergewindowtest.NewOrigin(t)
 	work := o.Clone(t)
@@ -44,7 +39,9 @@ func newCloseStore(t *testing.T) *closeStore {
 	s.head = o.Commit(t, work, s.reported, "the finalized head", map[string]string{"head.txt": "head\n"})
 	s.beside = o.Commit(t, work, main, "a head beside the report", map[string]string{"beside.txt": "beside\n"})
 	gitDir := t.TempDir()
-	o.Git(t, gitDir, "clone", "--quiet", "--mirror", "--", o.Repository(), filepath.Join(gitDir, filepath.FromSlash(apitest.CloseRepo)))
+	for _, repo := range repos {
+		o.Git(t, gitDir, "clone", "--quiet", "--mirror", "--", o.Repository(), filepath.Join(gitDir, filepath.FromSlash(repo)))
+	}
 	s.later = o.Commit(t, work, s.head, "a head the store has not fetched", map[string]string{"later.txt": "later\n"})
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.fetches.Add(1)
@@ -66,14 +63,12 @@ type closeRoundTrip func(*http.Request) (*http.Response, error)
 
 func (f closeRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-// workerPaths are the paths of the requests the worker took after the first n.
 func (s *closeStore) workerPaths(n int) []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.paths[n:])
 }
 
-// compare answers GitHub's compare of head...reported as the origin's graph does.
 func (s *closeStore) compare(base, head string) (int, string) {
 	if head == s.reported && (base == s.head || base == s.later) {
 		return http.StatusOK, "behind"
@@ -81,16 +76,9 @@ func (s *closeStore) compare(base, head string) (int, string) {
 	return http.StatusOK, "diverged"
 }
 
-// closeRequests are the GitHub requests one close sent: the compares, the token acquisitions
-// (installation lookups and token mints), and every request.
-type closeRequests struct{ compares, tokens, total int }
+type closeRequests struct{ compares, lookups, mints, total int }
 
-func (c closeRequests) plus(d closeRequests) closeRequests {
-	return closeRequests{compares: c.compares + d.compares, tokens: c.tokens + d.tokens, total: c.total + d.total}
-}
-
-// others are the requests that are neither a compare nor a token acquisition.
-func (c closeRequests) others() int { return c.total - c.compares - c.tokens }
+func (c closeRequests) others() int { return c.total - c.compares - c.lookups - c.mints }
 
 func closeRequestsSince(counter *githubtest.Counter, n int) closeRequests {
 	var counted closeRequests
@@ -99,20 +87,26 @@ func closeRequestsSince(counter *githubtest.Counter, n int) closeRequests {
 		switch {
 		case strings.Contains(r.Path, "/compare/"):
 			counted.compares++
-		case strings.HasSuffix(r.Path, "/installation"), strings.HasSuffix(r.Path, "/access_tokens"):
-			counted.tokens++
+		case strings.HasSuffix(r.Path, "/installation"):
+			counted.lookups++
+		case strings.HasSuffix(r.Path, "/access_tokens"):
+			counted.mints++
 		}
 	}
 	return counted
 }
 
-// closeSide is one close rig: main's, with no conflict worker, or head's, over the store's.
 type closeSide struct {
 	rig     *inclusionCloseRig
 	counter *githubtest.Counter
 }
 
-// closed is one close of a side: its answer, the GitHub requests it sent, and the worker's paths.
+func newCloseSide(t *testing.T, s *closeStore, worker *conflicts.Client) closeSide {
+	t.Helper()
+	rig, counter := newCountedInclusionCloseRig(t, worker, s.compare)
+	return closeSide{rig: rig, counter: counter}
+}
+
 type closed struct {
 	response *httptest.ResponseRecorder
 	requests closeRequests
@@ -128,28 +122,23 @@ func (side closeSide) close(t *testing.T, s *closeStore) closed {
 
 // TestAVerifiedCloseReadsInclusionFromTheMergeWindowStore runs each close twice over the same
 // GitHub fake: on main's path, with no conflict worker, and on head's, with the merge window's
-// store. Where the store holds both commits, head answers as GitHub does with no compare; where it
-// lacks one, or holds no store of the repository, head sends main's compare. Each close sends main's
-// other requests, and head's running total stays at or under main's: a token acquisition head
-// skipped in a warm close can come in a later cold one. The worker never fetches, and Dispatch
-// asks it nothing but the ancestry of the pair.
+// store of apitest.CloseRepo. Where the store holds both commits, head answers as GitHub does with
+// no compare and no token request; where it lacks one, or holds no store of the repository, head
+// sends main's requests. No close of head sends more than main's same close. The worker never
+// fetches, and Dispatch asks it nothing but the ancestry of the pair.
 func TestAVerifiedCloseReadsInclusionFromTheMergeWindowStore(t *testing.T) {
 	t.Parallel()
-	s := newCloseStore(t)
-	side := func(worker *conflicts.Client) closeSide {
-		rig, counter := newCountedInclusionCloseRig(t, worker, s.compare)
-		return closeSide{rig: rig, counter: counter}
-	}
-	main, head := side(nil), side(s.worker)
-	var mainSum, headSum closeRequests
+	s := newCloseStore(t, apitest.CloseRepo)
+	main, head := newCloseSide(t, s, nil), newCloseSide(t, s, s.worker)
+	var counted int
 	for i, tc := range []struct {
-		name, repo, head string
-		warm, closes     bool
+		name, repo, head          string
+		warm, closes, emptyTokens bool
 	}{
-		{"the store holds the report and the head", apitest.CloseRepo, s.head, true, true},
-		{"the store holds a head beside the report", apitest.CloseRepo, s.beside, true, false},
-		{"the store lacks the head", apitest.CloseRepo, s.later, false, true},
-		{"the worker holds no store of the repository", apitest.InclusionRepo, s.head, false, true},
+		{"the store holds the report and the head", apitest.CloseRepo, s.head, true, true, false},
+		{"the store holds a head beside the report", apitest.CloseRepo, s.beside, true, false, false},
+		{"the store lacks the head", apitest.CloseRepo, s.later, false, true, false},
+		{"the worker holds no store of the repository, and no token is cached for it", apitest.InclusionRepo, s.head, false, true, true},
 	} {
 		number := inclusionPull + i
 		var attempts [2]string
@@ -157,6 +146,8 @@ func TestAVerifiedCloseReadsInclusionFromTheMergeWindowStore(t *testing.T) {
 			attempts[j] = one.rig.setupReport(t, tc.repo, s.reported, tc.head, apitest.MergeCommit, number)
 		}
 		onMain, onHead := main.close(t, s), head.close(t, s)
+		t.Logf("close %q: head %+v, main %+v", tc.name, onHead.requests, onMain.requests)
+		counted += onMain.requests.total
 		if tc.closes {
 			testserver.WantClosed(t, onMain.response, core.CloseOutcomeClosedForTest)
 			testserver.WantClosed(t, onHead.response, core.CloseOutcomeClosedForTest)
@@ -168,57 +159,83 @@ func TestAVerifiedCloseReadsInclusionFromTheMergeWindowStore(t *testing.T) {
 		}
 		main.rig.requireDelivered(t, attempts[0], tc.closes)
 		head.rig.requireDelivered(t, attempts[1], tc.closes)
-		wantCompares := 1
+		if onMain.requests.compares != 1 {
+			t.Errorf("%s: main sent %+v, want its one compare", tc.name, onMain.requests)
+		}
+		if tc.emptyTokens && onMain.requests.lookups+onMain.requests.mints == 0 {
+			t.Errorf("%s: main sent %+v with no token request, so the close cannot show a token acquired as main acquires it", tc.name, onMain.requests)
+		}
+		want := onMain.requests
 		if tc.warm {
-			wantCompares = 0
+			want = closeRequests{total: onMain.requests.others()}
 		}
-		if onMain.requests.compares != 1 || onHead.requests.compares != wantCompares {
-			t.Errorf("%s: head sent %d compares and main %d, want %d and 1", tc.name, onHead.requests.compares, onMain.requests.compares, wantCompares)
+		if onHead.requests != want {
+			t.Errorf("%s: head sent %+v and main %+v, want head's %+v", tc.name, onHead.requests, onMain.requests, want)
 		}
-		if onHead.requests.others() != onMain.requests.others() {
-			t.Errorf("%s: head sent %+v and main %+v, want main's requests besides the compare and the token", tc.name, onHead.requests, onMain.requests)
-		}
-		t.Logf("close %q: head %+v, main %+v", tc.name, onHead.requests, onMain.requests)
-		if onHead.requests.total > onMain.requests.total {
-			t.Logf("close %q: head sent %d requests over main's same close, token acquisitions %d to main's %d", tc.name, onHead.requests.total-onMain.requests.total, onHead.requests.tokens, onMain.requests.tokens)
-		}
-		mainSum, headSum = mainSum.plus(onMain.requests), headSum.plus(onHead.requests)
-		if headSum.compares > mainSum.compares || headSum.total > mainSum.total {
-			t.Errorf("%s: head has sent %+v, over main's %+v", tc.name, headSum, mainSum)
+		if onHead.requests.compares > onMain.requests.compares || onHead.requests.total > onMain.requests.total {
+			t.Errorf("%s: head sent %+v, over main's same close %+v", tc.name, onHead.requests, onMain.requests)
 		}
 		if !slices.Equal(onHead.paths, []string{"/v1/ancestry"}) {
 			t.Errorf("%s: head asked the worker %v, want one ancestry request", tc.name, onHead.paths)
 		}
 	}
-	if mainSum.compares == 0 || mainSum.total == 0 {
-		t.Errorf("main sent %+v: the GitHub fake counted nothing, so the bound shows nothing", mainSum)
+	if counted == 0 {
+		t.Error("main's closes sent no request the GitHub fake counted, so the bound shows nothing")
 	}
 	if got := s.fetches.Load(); got != 0 {
 		t.Errorf("the worker fetched %d times, want none: a missing commit waits for the merge window's own fetch", got)
 	}
 }
 
+// TestAVerifiedCloseAnswersAWarmPairWithNoTokenWhereNoneIsCached closes a pull request of a
+// repository whose installation token no close has acquired yet. Main acquires it and sends the
+// compare; head, whose worker's store holds both commits, sends neither.
+func TestAVerifiedCloseAnswersAWarmPairWithNoTokenWhereNoneIsCached(t *testing.T) {
+	t.Parallel()
+	s := newCloseStore(t, apitest.InclusionRepo)
+	main, head := newCloseSide(t, s, nil), newCloseSide(t, s, s.worker)
+	var attempts [2]string
+	for j, one := range []closeSide{main, head} {
+		attempts[j] = one.rig.setupReport(t, apitest.InclusionRepo, s.reported, s.head, apitest.MergeCommit, inclusionPull)
+	}
+	onMain, onHead := main.close(t, s), head.close(t, s)
+	t.Logf("close with no cached token: head %+v, main %+v", onHead.requests, onMain.requests)
+	testserver.WantClosed(t, onMain.response, core.CloseOutcomeClosedForTest)
+	testserver.WantClosed(t, onHead.response, core.CloseOutcomeClosedForTest)
+	main.rig.requireDelivered(t, attempts[0], true)
+	head.rig.requireDelivered(t, attempts[1], true)
+	if onMain.requests.compares != 1 || onMain.requests.lookups+onMain.requests.mints == 0 {
+		t.Fatalf("main sent %+v, want a compare and a token request, or the close cannot show head skipping them", onMain.requests)
+	}
+	if want := (closeRequests{total: onMain.requests.others()}); onHead.requests != want {
+		t.Errorf("head sent %+v and main %+v, want head's %+v: no compare and no token request", onHead.requests, onMain.requests, want)
+	}
+	if !slices.Equal(onHead.paths, []string{"/v1/ancestry"}) || s.fetches.Load() != 0 {
+		t.Errorf("head asked the worker %v and the worker fetched %d times, want one ancestry request and no fetch", onHead.paths, s.fetches.Load())
+	}
+}
+
 // TestAVerifiedCloseAsksTheStoreOnceForAnInclusion: a close that records an inclusion and is
 // refused for another reason leaves the answer stored, so the next close asks neither GitHub nor
-// the worker for it, on head as on main.
+// the worker for it.
 func TestAVerifiedCloseAsksTheStoreOnceForAnInclusion(t *testing.T) {
 	t.Parallel()
-	s := newCloseStore(t)
-	rig, counter := newCountedInclusionCloseRig(t, s.worker, s.compare)
-	head := closeSide{rig: rig, counter: counter}
+	s := newCloseStore(t, apitest.CloseRepo)
+	head := newCloseSide(t, s, s.worker)
+	rig := head.rig
 	attempt := rig.setupReport(t, apitest.CloseRepo, s.reported, s.head, apitest.MergeCommit, inclusionPull)
 	child := apitest.CreateChildIssue(t, rig.Handler, rig.Project, rig.Issue, "A child spec\n")
 	first := head.close(t, s)
 	testserver.WantCloseRefused(t, first.response, apicode.CloseChildOpen, child.Key)
 	rig.requireDelivered(t, attempt, true)
-	if first.requests.compares != 0 || !slices.Equal(first.paths, []string{"/v1/ancestry"}) {
-		t.Errorf("the first close sent %+v and asked the worker %v, want no compare and one ancestry request", first.requests, first.paths)
+	if first.requests.compares+first.requests.lookups+first.requests.mints != 0 || !slices.Equal(first.paths, []string{"/v1/ancestry"}) {
+		t.Errorf("the first close sent %+v and asked the worker %v, want no compare, no token request and one ancestry request", first.requests, first.paths)
 	}
 	apitest.CloseIssue(t, rig.Handler, child.Key)
 	second := head.close(t, s)
 	testserver.WantClosed(t, second.response, core.CloseOutcomeClosedForTest)
-	if second.requests.compares != 0 || len(second.paths) != 0 {
-		t.Errorf("the second close sent %+v and asked the worker %v, want neither", second.requests, second.paths)
+	if second.requests != (closeRequests{}) || len(second.paths) != 0 {
+		t.Errorf("the second close sent %+v and asked the worker %v, want no request and no ancestry request", second.requests, second.paths)
 	}
 	if got := s.fetches.Load(); got != 0 {
 		t.Errorf("the worker fetched %d times, want none", got)

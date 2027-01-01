@@ -331,8 +331,6 @@ func storeCommitHolds(ctx context.Context, pool *store.Pool, repoFull, commit, m
 	}
 }
 
-// storedHoldsBound is how long StoredHolds waits for the merge window's worker before it asks
-// GitHub instead.
 const storedHoldsBound = 5 * time.Second
 
 // StoredHolds answers whether commit's history holds ancestor in repoFull from the merge window's

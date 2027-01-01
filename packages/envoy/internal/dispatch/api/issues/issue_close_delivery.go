@@ -53,9 +53,6 @@ func (s *Server) readCloseMergeInclusions(ctx context.Context, issue string, exp
 	return answers, nil
 }
 
-// askMergeInclusion answers whether inclusion's head holds its reported commit: from the merge
-// window's Git store where it holds both (delivery.StoredHolds), with no GitHub request and no
-// token, else with GitHub's compare.
 func askMergeInclusion(ctx context.Context, client *githubapp.Client, worker *conflicts.Client, repository string, inclusion workflowstore.MergeInclusion) (bool, error) {
 	if included, known := delivery.StoredHolds(ctx, worker, repository, inclusion.Reported, inclusion.Head); known {
 		return included, nil

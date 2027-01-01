@@ -3,6 +3,7 @@ package delivery_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -28,9 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// holdsRequests counts the GitHub requests of one ask from the fake App's request log
-// (githubtest.Counter): compares apart, and in total with the installation lookup and the token
-// mint, each of which takes a request permit as the compare does.
 type holdsRequests struct {
 	compares, lookups, mints, total int
 }
@@ -39,8 +37,6 @@ func (r holdsRequests) String() string {
 	return fmt.Sprintf("%d compares, %d installation lookups, %d token mints, %d in total", r.compares, r.lookups, r.mints, r.total)
 }
 
-// atMostMain is the request bound: an ask sends at most main's compares and at most main's
-// requests in total.
 func atMostMain(head, main holdsRequests) error {
 	if head.compares > main.compares || head.total > main.total {
 		return fmt.Errorf("head sent %v, over main's %v", head, main)
@@ -48,7 +44,6 @@ func atMostMain(head, main holdsRequests) error {
 	return nil
 }
 
-// holdsGitHub is a GitHub App whose compare answers as answer does.
 type holdsGitHub struct {
 	counter *githubtest.Counter
 	key     string
@@ -97,7 +92,6 @@ func (g *holdsGitHub) answering(answer func(base, head string) (int, string)) {
 	g.answer = answer
 }
 
-// client is a new process's client of the App, so its token cache holds no token.
 func (g *holdsGitHub) client(t *testing.T) *githubapp.Client {
 	t.Helper()
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.holds", PEM: g.key}, g.counter.URL())
@@ -107,7 +101,6 @@ func (g *holdsGitHub) client(t *testing.T) *githubapp.Client {
 	return client
 }
 
-// since counts the requests the App took after the first n.
 func (g *holdsGitHub) since(n int) holdsRequests {
 	var counted holdsRequests
 	for _, r := range g.counter.Requests()[n:] {
@@ -124,8 +117,6 @@ func (g *holdsGitHub) since(n int) holdsRequests {
 	return counted
 }
 
-// holdsStore is the merge window's conflict worker over an origin served as GitHub serves a fetch,
-// which counts the git transport requests it takes, with the commits of one graph.
 type holdsStore struct {
 	origin                                        *mergewindowtest.Origin
 	served                                        *mergewindowtest.StallingOrigin
@@ -151,8 +142,6 @@ func newHoldsStore(t *testing.T) *holdsStore {
 	return s
 }
 
-// workerOver serves a conflict worker that keeps its stores in gitDir and fetches from the
-// counted origin, and answers a client that counts each request the worker takes.
 func (s *holdsStore) workerOver(t *testing.T, gitDir string) *conflicts.Client {
 	t.Helper()
 	server := httptest.NewServer(conflicts.NewHandler(gitDir, s.served.URL, 1))
@@ -168,9 +157,6 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-// fetchByTheWindow has the worker fetch commits as the merge window's forward-merge questions make
-// it, and fails the test unless the origin took a request for it, so an unchanged origin count
-// later stands for no fetch.
 func (s *holdsStore) fetchByTheWindow(t *testing.T, commits ...string) {
 	t.Helper()
 	before := s.served.Taken()
@@ -186,7 +172,6 @@ func (s *holdsStore) fetchByTheWindow(t *testing.T, commits ...string) {
 	}
 }
 
-// keptHold reads commit_holds' answer for the pair.
 func keptHold(t *testing.T, pool *store.Pool, repo, commit, merge string) (holds, found bool) {
 	t.Helper()
 	err := pool.QueryRow(t.Context(), `
@@ -201,8 +186,6 @@ func keptHold(t *testing.T, pool *store.Pool, repo, commit, merge string) (holds
 	return holds, true
 }
 
-// holdsAsk is one ask of CommitHolds with its answer, its GitHub requests and the git transport
-// requests the origin took during it.
 type holdsAsk struct {
 	answer    delivery.HoldAnswer
 	err       error
@@ -361,8 +344,6 @@ func TestCommitHoldsAsksMainsOneCompareForAPairTheStoreLacks(t *testing.T) {
 	}
 }
 
-// writeCommitObject writes commit sha's object alone, from the origin's repository, into a bare
-// store: the store holds the commit and not its parents.
 func writeCommitObject(t *testing.T, o *mergewindowtest.Origin, store, sha string) {
 	t.Helper()
 	body := o.Git(t, o.Repository(), "cat-file", "commit", sha)
@@ -500,6 +481,55 @@ func TestCommitHoldsRequestBoundCatchesAPlantedExcess(t *testing.T) {
 		}
 		if err := atMostMain(measure(s.worker, tc.commit, tc.plant), main); err == nil {
 			t.Errorf("%s: the bound passed an ask over main's %v", tc.name, main)
+		}
+	}
+}
+
+// TestCommitHoldsAWorkerThatCannotAnswerSendsMainsRequests: an older worker with no ancestry
+// route, a worker that fails, and a worker whose answer is no ancestry answer for the pair each
+// leave the ask on main's path, with main's requests and main's answer, which is kept.
+func TestCommitHoldsAWorkerThatCannotAnswerSendsMainsRequests(t *testing.T) {
+	t.Parallel()
+	g, s := newHoldsGitHub(t), newHoldsStore(t)
+	main := ask(t, g, s, storetest.Open(t).Pool, g.client(t), nil, "o/r", s.later, s.merge, false)
+	if main.answer != delivery.Holds || main.requests != (holdsRequests{compares: 1, lookups: 1, mints: 1, total: 3}) {
+		t.Fatalf("main answered %v with %v, want holds with one compare, lookup and mint", main.answer, main.requests)
+	}
+	answering := func(answer func(req conflicts.AncestryRequest) map[string]string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			var req conflicts.AncestryRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(answer(req))
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		serve http.HandlerFunc
+	}{
+		{"an older worker with no ancestry route", http.NotFound},
+		{"a worker that fails", func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "the worker failed", http.StatusInternalServerError)
+		}},
+		{"a worker that answers an unknown status", answering(func(req conflicts.AncestryRequest) map[string]string {
+			return map[string]string{"repo": req.Repo, "ancestor": req.Ancestor, "commit": req.Commit, "status": "maybe"}
+		})},
+		{"a worker that answers for another pair", answering(func(req conflicts.AncestryRequest) map[string]string {
+			return map[string]string{"repo": req.Repo, "ancestor": req.Commit, "commit": req.Ancestor, "status": "does_not_hold"}
+		})},
+	} {
+		server := httptest.NewServer(tc.serve)
+		t.Cleanup(server.Close)
+		pool := storetest.Open(t).Pool
+		head := ask(t, g, s, pool, g.client(t), conflicts.NewClient(server.URL, server.Client()), "o/r", s.later, s.merge, false)
+		if head.answer != main.answer || head.requests != main.requests || head.transport != 0 {
+			t.Errorf("%s: head answered %v with %v and %d git transport requests, want main's %v with %v", tc.name, head.answer, head.requests, head.transport, main.answer, main.requests)
+		}
+		if holds, found := keptHold(t, pool, "o/r", s.later, s.merge); !found || !holds {
+			t.Errorf("%s: kept %v, %v, want main's yes kept", tc.name, holds, found)
 		}
 	}
 }

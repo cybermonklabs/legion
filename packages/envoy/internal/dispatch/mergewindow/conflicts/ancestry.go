@@ -35,7 +35,6 @@ type ancestryAnswer struct {
 	Status AncestryStatus `json:"status"`
 }
 
-// ancestryBound is how long the worker reads its store for one AncestryRequest.
 const ancestryBound = 5 * time.Second
 
 // Ancestry answers req from the worker's store of the repository, which the merge window's own
@@ -83,10 +82,6 @@ func (h *handler) ancestry(w http.ResponseWriter, r *http.Request) {
 	respond(w, ancestryAnswer{AncestryRequest: req, Status: status})
 }
 
-// storedAncestry answers whether commit's history holds ancestor from the objects the store holds,
-// with git reads that replace no object and fetch no missing one (fileListGraph). merge-base exits
-// 1 only for a whole walk that does not reach ancestor; a commit or an object of the walk that the
-// store lacks exits 128, which answers missing.
 func (r *repository) storedAncestry(ctx context.Context, ancestor, commit string) AncestryStatus {
 	if _, err := os.Stat(filepath.Join(r.dir, "HEAD")); err != nil {
 		return AncestryMissing

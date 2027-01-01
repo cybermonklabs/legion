@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
 
-// ancestryGraph is a merge, a later commit whose history holds it, a commit beside it, a commit
-// with no common history, and a commit on the merge that the worker's store does not hold until a
-// fetch of the merge window's own brings it.
 type ancestryGraph struct {
 	main, merge, later, beside, unrelated, absent string
 }
@@ -33,9 +30,6 @@ func newAncestryGraph(t *testing.T, o *mergewindowtest.Origin) ancestryGraph {
 	return g
 }
 
-// fetchByTheWindow has the worker fetch commits as the merge window's forward-merge questions make
-// it fetch them, and fails the test unless the origin took a request for it, so a count of zero
-// origin requests later stands for no fetch and not for an origin that counts nothing.
 func fetchByTheWindow(t *testing.T, client *conflicts.Client, served *mergewindowtest.StallingOrigin, base string, commits ...string) {
 	t.Helper()
 	before := served.Taken()
@@ -168,7 +162,31 @@ func TestAncestryWithAMissingObjectInTheWalkAnswersMissingAndFetchesNothing(t *t
 	}
 }
 
-// copyCommitObject writes commit sha's object alone, from the origin's repository, into store.
+// A shallow store cannot say where a history ends, so the worker answers missing for it, where a
+// whole store answers the same pair.
+func TestAncestryFromAShallowStoreAnswersMissing(t *testing.T) {
+	t.Parallel()
+	o := mergewindowtest.NewOrigin(t)
+	gitDir := t.TempDir()
+	url := o.URL() + "/o/r.git"
+	o.Git(t, gitDir, "clone", "--quiet", "--bare", "--", url, filepath.Join(gitDir, "o", "whole"))
+	o.Git(t, gitDir, "clone", "--quiet", "--bare", "--depth", "1", "--", url, filepath.Join(gitDir, "o", "shallow"))
+	shallow := filepath.Join(gitDir, "o", "shallow")
+	if got := o.Git(t, shallow, "rev-parse", "--is-shallow-repository"); got != "true" {
+		t.Fatalf("the depth-1 clone is shallow %q, want true", got)
+	}
+	tip := o.Git(t, shallow, "rev-parse", "HEAD")
+	server := httptest.NewServer(conflicts.NewHandler(gitDir, url, 1))
+	t.Cleanup(server.Close)
+	client := conflicts.NewClient(server.URL, server.Client())
+	if got := askAncestry(t, client, "o/whole", tip, tip); got != conflicts.AncestryHolds {
+		t.Fatalf("the whole store answered %q for its tip holding itself, want %q", got, conflicts.AncestryHolds)
+	}
+	if got := askAncestry(t, client, "o/shallow", tip, tip); got != conflicts.AncestryMissing {
+		t.Errorf("the shallow store answered %q, want %q", got, conflicts.AncestryMissing)
+	}
+}
+
 func copyCommitObject(t *testing.T, o *mergewindowtest.Origin, store, sha string) {
 	t.Helper()
 	body := o.Git(t, o.Repository(), "cat-file", "commit", sha)
