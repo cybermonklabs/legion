@@ -2809,6 +2809,39 @@ test("a handoff's opened fields are not read again when every read of the page i
   }
 });
 
+test("a handoff's fields are read once it nears the box that scrolls the history now, after the box that held the history stopped scrolling", async () => {
+  const near = installIntersectionObserver();
+  const bodies = spyOn(api, "getHandoffBodies").mockResolvedValue(bodiesOf("Second pass"));
+  handoffsRead().mockResolvedValue([listedHandoff("handoff-1", 0)]);
+  const { restore: restoreReads } = stubHistoryReads([]);
+  const page = document.body.appendChild(document.createElement("div"));
+  page.style.overflowY = "auto";
+  const details = page.appendChild(document.createElement("div"));
+  details.style.overflowY = "auto";
+  const drawn = drawHistory(undefined, { container: details });
+
+  try {
+    const user = userEvent.setup();
+    const fold = await screen.findByRole("button", { name: CONTROL_LABELS.hide_fields });
+    details.style.overflowY = "visible";
+    await user.click(fold);
+    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.show_fields }));
+    expect(bodies).not.toHaveBeenCalled();
+
+    await act(async () => {
+      for (const element of near.observed()) near.away(element, 1, page);
+    });
+    expect(await screen.findByText("Second pass")).toBeInTheDocument();
+  } finally {
+    drawn.unmount();
+    drawn.queryClient.clear();
+    page.remove();
+    near.restore();
+    bodies.mockRestore();
+    restoreReads();
+  }
+});
+
 test("a handoff's Retry taken away by a read the reader did not press for leaves the focus on the page's body", async () => {
   const near = installIntersectionObserver();
   const bodies = spyOn(api, "getHandoffBodies")
