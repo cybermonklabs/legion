@@ -1077,10 +1077,11 @@ labelled `api` (`v1` or `v2`), `form` (`summary` or `full`, the read that the ha
 `code`. A read that fails counts under the form that it tried, and one refused before a form was
 chosen is not counted.
 
-`envoy_dispatch_overload_refusals_total` counts each `EDIT_QUEUE_FULL` that the web server answers, labelled `method`, `route` and `code` as the histogram above, and `error`, the refusal's code.
+`envoy_dispatch_overload_refusals_total` counts each `EDIT_QUEUE_FULL` and each `REQUEST_BODIES_BUSY` that the web server answers, labelled `method`, `route` and `code` as the histogram above, and `error`, the refusal's code.
 An answer counts once, however many of its parts were refused.
 `EDIT_QUEUE_FULL` is a write that found too many others waiting for its issue, document or project, and the server sets no limit on them.
 A write of an approved Going row that waited 10 seconds for other writes of its issue, document or project gets the same code from the listener of its agent, which counts nothing here: `envoy_dispatch_owner_turn_wait_seconds` has it as `expired`, and the row then tries again.
+`REQUEST_BODIES_BUSY` is a write whose large body found no room beside the others, or whose body stopped arriving.
 A series appears at the first refusal.
 
 Four series show how writes wait for their turn on an issue, a document or a project, labelled `writer`: `request` for a request that has committed nothing yet, `committed` for one that has, and `server` for the server's own writes.
@@ -1628,7 +1629,7 @@ On `envoy-infra`'s `gcp:Dispatch`, the input `roles` renders one Deployment for 
 
 Every role serves `GET /healthz`, `GET /livez` and `GET /metrics`.
 Send document socket requests to processes that include `rooms`, and every other application request to processes that include `api`.
-Both search fills, the keyword fill and the BM25 counts fill, run only in processes whose roles include `worker`: `DISPATCH_SEARCH_FILL` and `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` act only there, and only their logs hold the lines of a pause.
+Both search fills, the keyword fill and the BM25 counts fill, run only in processes whose roles include `worker`: `DISPATCH_SEARCH_FILL`, `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` and `DISPATCH_TEXT_FILL_WAL_BYTES_PER_SECOND` act only there, and only their logs hold the lines of a pause.
 [Moving the search fills to `worker`](#moving-the-search-fills-to-worker) says what to do for a deploy or a rollback that crosses the release which moved them there.
 The `search counts` job runs the search word counts' walk and the BM25 counts fill, on one lease caller, each under a lease of its own: `search-word-counts-fill` and `search-items-fill`.
 The keyword fill and the BM25 counts fill pause while at least `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` other clients of the whole database are in a transaction, or while that number cannot be read.
@@ -1959,10 +1960,10 @@ Otherwise searches, issue lists, priorities, session names and the Legion board 
 With `priority=` it leaves that issue out.
 
 A server's own backup or point-in-time recovery brings back its roles with the database; a dump does not.
-Before you restore a dump of a Dispatch database, look for the three roles that its migrations make on the target server:
+Before you restore a dump of a Dispatch database, look for the four roles that its migrations make on the target server:
 
 ```sql
-SELECT role, pg_catalog.to_regrole(role) FROM unnest(ARRAY['dispatch_reader', 'dispatch_app', 'dispatch_row_limited']) AS role;
+SELECT role, pg_catalog.to_regrole(role) FROM unnest(ARRAY['dispatch_reader', 'dispatch_app', 'dispatch_open', 'dispatch_row_limited']) AS role;
 ```
 
 Make each role that it shows without a second value, as a login that may make roles:
@@ -1970,11 +1971,15 @@ Make each role that it shows without a second value, as a login that may make ro
 ```sql
 CREATE ROLE dispatch_reader NOLOGIN;
 CREATE ROLE dispatch_app NOLOGIN NOBYPASSRLS NOINHERIT;
+CREATE ROLE dispatch_open NOLOGIN NOBYPASSRLS NOINHERIT;
 CREATE ROLE dispatch_row_limited NOLOGIN;
 ```
 
-Then let Dispatch's login act as `dispatch_app`, as its requests do: `GRANT dispatch_app TO <service login> WITH SET TRUE, INHERIT FALSE`.
-No dump holds the roles or this grant, because both belong to the server.
+No migration makes a fifth role, `dispatch_dump_reader`, which an administrator gives to [a login that dumps the database](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/gcp-dispatch-inputs.md#database-roles-on-an-instance-of-your-own).
+Where the dumped database's server had it, make it on the target server too, because the dump holds a grant to it: `CREATE ROLE dispatch_dump_reader NOLOGIN`.
+
+Then let Dispatch's login act as `dispatch_app` and as `dispatch_open`, the two roles of its requests: `GRANT dispatch_app, dispatch_open TO <service login> WITH SET TRUE, INHERIT FALSE`.
+No dump holds the roles or these grants, because both belong to the server.
 The dump holds the database's grants and row policies for the roles, so without a role each statement that names it fails, for example with `role "dispatch_reader" does not exist`.
 Restore a dump with its grants into an existing database and in one transaction, so that the first such error stops the restore and leaves the database as it was: `pg_restore --single-transaction --dbname=<database> <archive>` for an archive, `psql -X --dbname=<database> --single-transaction --set=ON_ERROR_STOP=1 --file=<dump>` for plain SQL, where `-X` keeps a `psqlrc` file from changing the restore's settings.
 Neither command can make the database inside its transaction, so make the database first, owned by Dispatch's login as the AWS bootstrap makes it (`CREATE DATABASE <database> OWNER <service login>`, as a login that may make databases and is a member of Dispatch's login, such as an administrator), and do not use `pg_restore --create` or a plain dump that `pg_dump --create` wrote.
@@ -2261,7 +2266,7 @@ is. Dispatch judges every recorded migration again before each one it applies, s
 finds such a row only then, because another server recorded it meanwhile, stops before that
 migration and keeps the ones it applied. A refused database that ran another branch's or an earlier
 commit's migration, or an edit of one, and need not keep its data, such as a test or preview database, is reset: drop it,
-create it empty, install the `vector` extension and create the roles `dispatch_reader`, `dispatch_app` and `dispatch_row_limited` where the server's login may not, let that login take `dispatch_app` (`GRANT dispatch_app TO <login> WITH SET TRUE, INHERIT FALSE`), and migrate it from the release's newest baseline, with `envoy-dispatch migrate`
+create it empty, install the `vector` extension and create the roles `dispatch_reader`, `dispatch_app`, `dispatch_open` and `dispatch_row_limited` where the server's login may not, let that login take `dispatch_app` and `dispatch_open` (`GRANT dispatch_app, dispatch_open TO <login> WITH SET TRUE, INHERIT FALSE`), and migrate it from the release's newest baseline, with `envoy-dispatch migrate`
 or a start with the step off. This includes a
 fresh preview or development database that a newer build created, where that build recorded as
 applied a text that the older build's file neither is nor names: the older build refuses it, and you
@@ -2612,7 +2617,7 @@ Take these steps for each deploy and each rollback that crosses `legion-envoy-v6
   At the default pool sizes that is at most 81 for a process with `api` and without `worker`, at most 142 for one with `worker` and without `api`, and at most 145 for one with both.
   Those are the numbers of `legion-envoy-v66.0.0` and the release before it; a later release can need fewer.
 
-- Where you set each process's environment by hand, set `DISPATCH_SEARCH_FILL` and `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` on the processes with `worker`.
+- Where you set each process's environment by hand, set `DISPATCH_SEARCH_FILL`, `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` and `DISPATCH_TEXT_FILL_WAL_BYTES_PER_SECOND` on the processes with `worker`.
   Keep them on those with `api` until you no longer plan a rollback, since an earlier release reads them there.
 
 - Where you deploy each process by hand, start a new `worker` and wait until it answers `200` on `/readyz` before you stop the last old `api`.
