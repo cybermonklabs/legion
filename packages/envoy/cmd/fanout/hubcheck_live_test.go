@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsversion"
+	"github.com/sjawhar/envoy/topology"
 )
 
 func TestOneSetTakesThreeConnectionsAndTwoSetsTakeFive(t *testing.T) {
@@ -187,6 +188,21 @@ func TestASecondProcessTakesTheSlicesWhileTheLogsServersAreAway(t *testing.T) {
 	if lost < native.FanoutSlices/2 {
 		t.Errorf("%v claims counted as lost, want at least %d", lost, native.FanoutSlices/2)
 	}
+}
+
+func TestAReplicaWithoutALivenessKeyIsNotReady(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, 1)
+	p := r.start(t, tokenUntil(t, start.Add(time.Hour)))
+	p.awaitServing(t, native.FanoutSlices)
+	js, err := r.mailboxes.conn.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := js.DeleteKeyValue(topology.FanoutLivenessBucket); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the replica to be not ready", func() bool { return !p.ready() })
 }
 
 func TestALoginWithoutAKnownEndNeverServes(t *testing.T) {

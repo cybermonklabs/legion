@@ -49,7 +49,8 @@ While they are refused, it tries again every second.
 
 `/healthz` answers 200 for as long as the process works, because a restart helps against no refusal of a server.
 `/readyz` answers 200 only while the connections of both logins are open and have passed [their checks](../../internal/fanout/service/README.md), and once each slice that the process holds has read the lists of its sessions.
-Otherwise it answers 503, and its body names the login and the refusal, or a slice whose lists do not stand.
+A process whose liveness key does not stand isn't ready either, since it can own no slice.
+Otherwise it answers 503, and its body names the login and the refusal, the key, or a slice whose lists do not stand.
 
 ## Metrics
 

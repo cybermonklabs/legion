@@ -1,13 +1,13 @@
 # Envoy architecture
 
-The Go module `github.com/sjawhar/envoy` holds four of Legion's servers: the listener (Envoy, the event bus agents coordinate over), the role service, the Dispatch server and the secrets broker.
+The Go module `github.com/sjawhar/envoy` holds six of Legion's servers: the listener (Envoy, the event bus agents coordinate over), the role service, the read service, fan-out, the Dispatch server and the secrets broker.
 Agent host plugins reach the listener and Dispatch through `@legion/envoy-client`.
-The daemon calls both servers and reads Envoy's stream.
+The daemon calls the listener and Dispatch, and reads Envoy's stream.
 `AGENTS.md` says how to work here, and `docs/site/src/content/docs/dispatch/envoy.md` at the repository root lists the topics and payloads a subscriber receives.
 
 ## Parts
 
-The four share one module, which pins their dependency versions, and one image; the module is no component boundary.
+The six share one module, which pins their dependency versions, and one image; the module is no component boundary.
 
 - The listener (`cmd/listener`) takes webhooks in, routes events over NATS JetStream and delivers them to sessions.
   Its durable state lives in NATS JetStream, in key-value buckets and the notification stream; the process keeps copies and short-lived records that a restart may lose.

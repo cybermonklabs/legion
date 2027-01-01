@@ -133,7 +133,10 @@ func (n *side) createPrivateProjects(t *testing.T) {
 
 func (n *side) createNativeStores(t *testing.T, age time.Duration) {
 	t.Helper()
-	testnats.CreateStreamOn(t, n.conn, nats.StreamConfig{Name: native.MailboxStream, Subjects: []string{native.SessionMailboxPrefix + ">"}, Storage: nats.MemoryStorage})
+	stores := topology.Declared()
+	mailboxes := stores[slices.IndexFunc(stores, func(s topology.Store) bool { return s.Name() == native.MailboxStream })].Config()
+	mailboxes.Storage, mailboxes.Replicas, mailboxes.MaxBytes = nats.MemoryStorage, 1, -1
+	testnats.CreateStreamOn(t, n.conn, mailboxes)
 	testnats.CreateKeyValueOn(t, n.conn, &nats.KeyValueConfig{Bucket: native.FanoutBucket, History: 64, Storage: nats.MemoryStorage})
 	testnats.CreateKeyValueOn(t, n.conn, &nats.KeyValueConfig{Bucket: topology.FanoutLivenessBucket, TTL: age, Storage: nats.MemoryStorage})
 }

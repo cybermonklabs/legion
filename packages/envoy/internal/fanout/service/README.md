@@ -9,7 +9,6 @@ It answers Dispatch through `followers`, and gives the slices back when `ctx` en
 The shell itself reads no message of the log and writes no copy, row or place.
 `Service` knows a slice only as the interface `Slice`, and no other package of fan-out imports the shell.
 `Copying(values)` is the `take` of the real program: it makes each slice from `internal/fanout/slice` and the old-log pass beside it.
-It alone knows whether the log and the mailboxes stand on the same servers.
 `topology.ServersOf` says on which servers a store stands, the presences, the session records and Legion's agents included, and there is no second table.
 The series of the slices come from `internal/fanout/metrics`, one `Values` for the process, and nothing here decides by them.
 

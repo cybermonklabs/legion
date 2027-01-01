@@ -42,7 +42,7 @@ type Taken struct {
 // return at once.
 //
 // Move gives the slice the next connections. It writes on them alone from then on, and renews its claim
-// first where a write on the old ones has no answer yet, since that one can still be stored.
+// first, since a write on the old ones that has no answer yet can still be stored.
 //
 // Stand ends the copying until the next Move. The slice stores its place with stop and moves neither
 // position for it.
