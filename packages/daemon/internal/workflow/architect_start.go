@@ -177,7 +177,7 @@ func writeGateOpen(task *strings.Builder, start ArchitectStart) {
 	fmt.Fprintf(task, "%s is yours and %s: %s. "+
 		"Take it up in this turn, as your role says: claim it in Dispatch and take the tree up from where it stands. "+
 		"The daemon starts its first phase itself once it holds an admission slot and nothing holds that phase back. "+
-		"An open child under it holds that phase back, and so does an issue it is blocked by. "+
+		"An open child under it holds that phase back, and so does an issue that it needs. "+
 		"Each open child under it that is not released yet waits for its plan and its release, which you give once its work is ready, "+
 		"as your role says, so do not wait for that phase.",
 		start.Root.Key, ArchitectGateOpenLabel, gateStanding(start.Gate))

@@ -598,7 +598,7 @@ export const OUTLINE = [
   "Summary",
   "Problem",
   "Goals and non-goals",
-  "Requirements",
+  "Statements",
   "Verification",
   "Design",
   "Decisions",
@@ -2024,7 +2024,7 @@ const indented = (text: string, depth = 6) =>
     .map((line) => `${" ".repeat(depth)}${line}`)
     .join("\n");
 
-const DESIGN_HEADINGS = ["requirements", "design"];
+const DESIGN_HEADINGS = ["statements", "requirements", "design"];
 
 function statesDesign(spec: string): boolean {
   const text = withoutFences(spec);

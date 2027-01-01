@@ -5,7 +5,7 @@ Do not skip it, substitute a value, broaden access or waive checks.
 
 1. **Route the wait.**
    If the same deployment workflows apply both changes and only deployment needs the other change, order the deploys by their resource dependency.
-   Add no blocker and no start, merge or acceptance hold for this dependency.
+   Do not record that one issue needs the other, and add no start, merge or acceptance hold for this dependency.
    For other deploy waits, use the existing route for the issue, person or service you wait on (`skill://using-dispatch`, “Keep waits visible”).
 
 2. **Choose how to read the resource.**

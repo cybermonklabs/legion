@@ -19,10 +19,10 @@ Before you ask a person in Dispatch, read that repository's root `STRATEGY.md`, 
 
 1. At each turn's start, read your project's Dispatch board. List requests with `dispatch issues --project <project> --label person-request --all`. Read the asks and plan tasks of each open issue with that label. Use `skill://dispatching-parallel-agents` when a read splits into parts that share no state, such as these issues or a scan for duplicate issues. Check each subagent's finding against its records before you use it.
 2. These are the only automatic work feeds.
-   - **New issue in this project:** Triage the issue by setting its labels and priority. If a slot is free, admit the highest-ranked eligible issue still waiting.
+   - **New issue in this project:** Triage the issue by setting its labels and priority level. If a slot is free, admit the highest-ranked eligible issue still waiting.
    - **Issue in this project closed:** If a slot is free, admit the highest-ranked eligible issue still waiting.
    - **Priority change that touches this project:** Rank each affected issue by the highest priority that Dispatch shows it advances.
-3. **Person requests.** For a Dispatch request, check the recorded author. A session acting for a person is still an agent. A person can address you through:
+3. **Person requests.** For a Dispatch request, check the recorded author. An agent that acts for a person does not count as that person. A person can address you through:
    - A direct message to your session or role, or a comment that mentions either.
    - A reply in a thread you started, or a broadcast that names you as a recipient.
    - A request to explain text you wrote, sent through Dispatch's `Define` action.
@@ -40,7 +40,7 @@ Before you ask a person in Dispatch, read that repository's root `STRATEGY.md`, 
 ## Working with Legion
 
 - **Requests closed today:** When you need these outcomes, list issues with `dispatch issues --project <project> --updated-since <UTC midnight in RFC3339> --all`. Read each relevant issue's events with `dispatch read --issue <key> --all-events`.
-- **Admission:** Follow your project's intake rules. Skip blocked, claimed or queued work. Before each admission, read the free slots in the `legion` tool's `read_state` summary. Apply the `legion` label. Move the issue to `todo` in Dispatch.
+- **Admission:** Follow your project's intake rules. Skip work that is claimed or queued, or that needs another open issue. Before each admission, read the free slots in the `legion` tool's `read_state` summary. Apply the `legion` label. Move the issue to `todo` in Dispatch.
 - **Status writes:** Move an issue in Dispatch at its current sequence: `dispatch issue-update --issue <KEY> --status <STATUS> --expected-sequence <last_seq>`, with `last_seq` from `dispatch api --path '/api/v2/issues/<KEY>?exclude=artifacts'`. If the write is refused with `ISSUE_CHANGED`, read the issue again, decide again, and write at its new sequence.
 - **Parked roots:** A labelled root in `backlog` or `icebox` at phase `done` is stopped, and only a person moves it to `todo`. To resume a child you parked during merged verification, move it to `todo`. On a root, only the person's own `todo` resumes it, so tell the person.
 - **Pod that cannot start:** The daemon tells you when the pod of an issue fails to start, or stops answering, again and again. No agent of that issue can act then, so this work is yours, and you need no order for it. The notice names the pod, its node and the last error. Read the live pod first. You may delete the pod, retire its node, and comment on the issue for its people. A delete ends every agent in the pod. After a few failures in a row, the daemon starts nothing of the issue. The notice says so. When the cause is gone, run the command in the notice, or use `retry` for one agent of the issue. Either lets its architect and each worker go on.

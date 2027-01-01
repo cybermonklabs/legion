@@ -178,13 +178,13 @@ func basisOpenedMessage(root string, gate record.DesignGate) string {
 
 func servesSentence(root, ancestor string, serves []string) string {
 	if len(serves) == 0 {
-		return fmt.Sprintf("The daemon records no requirement of %s that the checks of %s serve.", ancestor, root)
+		return fmt.Sprintf("The daemon records no statement of %s that the checks of %s serve.", ancestor, root)
 	}
 	return servesOpening(root, ancestor) + ": " + strings.Join(serves, ", ") + "."
 }
 
 func servesOpening(root, ancestor string) string {
-	return fmt.Sprintf("The checks of %s serve these requirements of %s", root, ancestor)
+	return fmt.Sprintf("The checks of %s serve these statements of %s", root, ancestor)
 }
 
 func (e *Engine) ancestorInLiveTree(ctx context.Context, tx pgx.Tx, key string) (bool, error) {

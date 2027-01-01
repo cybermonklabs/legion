@@ -904,7 +904,7 @@ func (e *Engine) tellArtifactOpening(ctx context.Context, tx pgx.Tx, gate, updat
 	if carried {
 		var reason string
 		if withApproval {
-			reason = fmt.Sprintf("a human approved %s's spec document at version %d, which opens the gate %s carried; any child waiting on it starts", fact.Key, fact.Version, key)
+			reason = fmt.Sprintf("a person approved %s's spec document at version %d, which opens the gate %s carried; any child waiting on it starts", fact.Key, fact.Version, key)
 		} else {
 			reason = fmt.Sprintf("Dispatch reports the approval of %s's spec document current for version %d, which opens the gate %s carried; any child waiting on it starts",
 				fact.Key, updated.LatestVersion, key)

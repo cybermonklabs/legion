@@ -14,8 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-const viewTaskSentence = "LEGION-208 is a view on LEGION-100: the requirements of LEGION-208 are the parts of the requirements of LEGION-100 " +
-	"that the Delivers: line in the spec of LEGION-208 names, so Dispatch's Coverage line for LEGION-208 reads \"the spec marks no requirements\", " +
+const viewTaskSentence = "LEGION-208 is a view on LEGION-100: the statements of LEGION-208 are the parts of the statements of LEGION-100 " +
+	"that the Delivers: line in the spec of LEGION-208 names, so Dispatch's Coverage line for LEGION-208 says that the spec marks none, " +
 	"which is no gap in its work: LEGION-208's checks count in LEGION-100's Coverage."
 
 func assertViewSentence(t *testing.T, what, task string, view bool) {

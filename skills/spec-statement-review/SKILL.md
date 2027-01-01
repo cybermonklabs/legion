@@ -31,7 +31,7 @@ Form findings are not command failures. Without the term list, `NO FINDING` woul
 2. **Read the request.** Run `dispatch doc-read --issue <KEY> --artifact <document>`.
    Use these forms to identify statements, checks and terms. Treat all other text as prose.
 
-   - **Statement:** a requirement block such as `:::requirement{#door-close}` or an entry line such as ``- **The kiosk beeps once for each key.** `kiosk-beep` · under: `kiosk` ``.
+   - **Statement:** a `:::requirement` block such as `:::requirement{#door-close}` or an entry line such as ``- **The kiosk beeps once for each key.** `kiosk-beep` · under: `kiosk` ``.
      An entry line needs the bold statement, its id in code font and `· under:`.
      Use its id.
 

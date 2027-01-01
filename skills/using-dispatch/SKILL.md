@@ -89,10 +89,10 @@ A link to an issue does not notify anyone by itself.
   Track waits for CI, a runtime, an agent or the broker in the tool for that service or agent.
   Use Dispatch asks for people, not for that wait.
 
-- **An issue dependency.**
-  Record it with `dispatch issue blocker add` and retain it while the dependency holds.
+- **An issue that needs another issue.**
+  Record the need with `dispatch issue blocker add` and keep it while the issue needs the other.
   When replacing it, add the replacement before running `dispatch issue blocker remove` on the old link.
-  For a code dependency, stack the branches instead only if the deployment permits it.
+  If the issue needs the other's code, stack the branches instead only if the deployment permits it.
 
 - **Deploy waits and dependencies.**
   Read `skill://using-dispatch/references/deploy-dependencies.md`.

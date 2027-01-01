@@ -3878,7 +3878,7 @@ test("rebuild answers the real dispatch CLI's reads of a planning case from its 
     `/api/v1/comments/6b1f0a52-3c4d-4e5f-8a6b-7c8d9e0f1a2b?${atTheCut}`
   );
   const [issueRead, specRead, notesRead, , , designRead, , , plansRead] = runs;
-  expect(issueRead?.stdout).toContain("Documents:\n- spec-md (spec.md, doc)\n- notes-txt");
+  expect(issueRead?.stdout).toContain("Artifacts:\n- spec-md (spec.md, doc)\n- notes-txt");
   expect(specRead?.stdout).toContain("# Spec of DEMO-21");
   expect(notesRead?.stdout).toContain("Notes on DEMO-21.");
   expect(designRead?.stdout).toContain("# Design of DEMO-20");
@@ -4251,7 +4251,7 @@ test("rebuild answers a planning case's document edit and approval request", asy
   expect(runs[2]?.stdout).toStartWith(
     "Approval requested for spec.md (document id art-21) at version 2"
   );
-  expect(runs[3]?.stdout).toContain("Spec approval: awaiting, waiting on human");
+  expect(runs[3]?.stdout).toContain("Spec approval: awaiting, waiting on person");
   const writes = await writeRows(run);
   expect(writes.map(({ method, path, answered }) => [method, path, answered])).toEqual([
     ["POST", "/api/v1/artifacts/art-21/edits", true],

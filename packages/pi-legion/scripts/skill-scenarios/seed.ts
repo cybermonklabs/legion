@@ -455,7 +455,7 @@ export async function testerProofIssue(file: string): Promise<void> {
         "",
         "`greet(name)` returns `Hello, <name>!`, and `bun greet.ts <name>` prints it.",
         "",
-        "## Requirements",
+        "## Statements",
         "",
         ":::requirement{#r1}",
         "**R1.** `bun greet.ts Ada` prints `Hello, Ada!` and exits 0. From: the issue.",

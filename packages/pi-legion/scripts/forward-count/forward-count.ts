@@ -445,7 +445,7 @@ const BLOCK_WORDS = [
 const CI_WORDS = ["failed_checks", "merge_group", "required check"];
 
 const CHECK_WORDS = ["check", "verification"];
-const GOAL_WORDS = ["requirement", "unmet", "the goal"];
+const GOAL_WORDS = ["statement", "requirement", "unmet", "the goal"];
 
 const PERSON_WORDS = ["person", "owner", "human", "operator"];
 const ASK_WORDS = ["request", "requested", "asked", "asks", "wants"];

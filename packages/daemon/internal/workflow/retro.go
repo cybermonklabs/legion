@@ -344,14 +344,14 @@ func rootArchitectTopic(issue record.Issue) (string, error) {
 	return notify.RoleTopicPrefix + string(token), nil
 }
 
-const pendingSiblingClause = " A requirement that another open child of the same parent carries is pending and goes to no one."
+const pendingSiblingClause = " A statement that another open child of the same parent carries is pending and goes to no one."
 
 func findingsClause(topic string) string {
-	return " A requirement this retro finds unmet goes to the tree's root architect: publish it to " + topic +
+	return " A statement this retro finds unmet goes to the tree's root architect: publish it to " + topic +
 		", and that architect puts it to the person as one decision." + pendingSiblingClause
 }
 
-const openMergedFindingsClause = " Report an unmet requirement as a defect with the legion tool's report_defect to start this issue's next change." +
+const openMergedFindingsClause = " Report an unmet statement as a defect with the legion tool's report_defect to start this issue's next change." +
 	pendingSiblingClause
 
 func retroAfterCloseTask(stood record.Issue, at Standing, topic string) string {
@@ -929,6 +929,6 @@ func retroArchitectWakeTask(token string) string {
 	return "Your tree left the workflow, and the daemon stopped your session with it. A retro Legion runs after the close of an issue ran in your tree within the last hour, " +
 		"and somebody published a message to your role topic (" + token + ") while your session was stopped: this wake is for that message. " +
 		"Envoy keeps a role message for one hour: a message kept for your role reaches this session as an Envoy card that shows kept_at, " +
-		"possibly before this task. A requirement a retro finds unmet is yours to put to the person as one decision; " +
+		"possibly before this task. A statement a retro finds unmet is yours to put to the person as one decision; " +
 		"one that another open child of the same parent carries is pending and goes to no one."
 }

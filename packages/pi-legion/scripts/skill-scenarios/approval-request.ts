@@ -40,7 +40,7 @@ export function requestApproval(memory: RunMemory, id: string, input: Json, met:
     throw refusal(
       400,
       "SUMMARY_INPUT",
-      "summary is blank; say what the human is approving, or omit it"
+      "summary is blank; say what the person is approving, or omit it"
     );
   const doc = memory.knownDocument(id);
   if (doc.artifact.kind !== "doc")
@@ -250,6 +250,6 @@ function refuseHumanRewrite(
     throw refusal(
       409,
       "APPROVAL_WAITS_ON_HUMAN",
-      `the approval request already waits on the human, asking ${goQuote(String(open.question))}, and a different summary or another document would rewrite the card they are reading, so nothing was changed; raise what changed with the human first, in the request's thread or as an ask block in the document, and once they have agreed to every point in it and a reply or a new version leaves the request waiting on you, hand it back with the new summary`
+      `the approval request already waits on the person, asking ${goQuote(String(open.question))}, and a different summary or another document would rewrite the card they are reading, so nothing was changed; raise what changed with the person first, in the request's thread or as an ask block in the document, and once they have agreed to every point in it and a reply or a new version leaves the request waiting on you, hand it back with the new summary`
     );
 }

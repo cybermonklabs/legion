@@ -37,7 +37,7 @@ Part | Content
 `Summary` | The change in the reader's terms, at most 100 words
 `Problem` | What goes wrong, for whom, with counts
 `Goals and non-goals` | What is in and out of scope
-`Requirements` | One `:::requirement` block per outcome, with its limits and `From:` source. Number the requirements from `**R1.**`.
+`Statements` | One statement per outcome, with its limits and `From:` source. Write each statement as a `:::requirement` block, and number them from `**R1.**`.
 `Verification` | Point to the issue's `verification.md` for observable failures and evidence for the outcomes.
 `Design` | How it meets them; a value and its reason for each limit, size and time
 `Decisions` | The choices the spec rests on (Decisions below)
@@ -58,8 +58,8 @@ Part | Content
   Define no check for a whole suite or all of CI.
 
 - **Link blocks.**
-  In `serves`, link the requirements the block covers. In `needs`, link the tasks it depends on.
-  Use block references on this issue or an ancestor, such as `dispatch://KEY/spec#b-<id>` for a requirement.
+  In `serves`, link the statements the block covers. In `needs`, link the tasks that must finish first.
+  Use block references on this issue or an ancestor, such as `dispatch://KEY/spec#b-<id>` for a statement.
 
 - **Keep children few and independent.**
   Before keeping a proposed child, argue why it should not exist.
@@ -69,11 +69,11 @@ Part | Content
   A spec states the outcomes the person cares about and their limits, not the steps to reach them.
 
 - **Label what an agent added.**
-  In `From:`, link the person's words that ask for the outcome. A child's spec links the parent's approved requirement, an exception to the link rule below.
-  Where no source asks for an outcome, or a guarantee is stronger than its source supports, give it a requirement block of its own with `From: agent-added proposal (not approved)`. It keeps that label in a child's spec.
-  Only the person's approval through the root route makes it a requirement. Then link that approval in place of the label.
-  A parent architect's approval does not make it one, and neither does the same text in another child's spec.
-  Without the person's approval, remove the proposal alone. Keep each requirement that the person approved.
+  In `From:`, link the person's words that ask for the outcome. A child's spec links the parent's approved statement, an exception to the link rule below.
+  Where no source asks for an outcome, or a guarantee is stronger than its source supports, give it a statement of its own with `From: agent-added proposal (not approved)`. It keeps that label in a child's spec.
+  Only the person's approval through the root route makes it an approved statement. Then link that approval in place of the label.
+  A parent architect's approval does not, and neither does the same text in another child's spec.
+  Without the person's approval, remove the proposal alone. Keep each statement that the person approved.
   An engineering choice that keeps the approved outcomes and adds no outcome or stronger guarantee needs no label. Put it in `Design` or the plan.
 
 - **Give each delivery a finish line.**
@@ -117,7 +117,7 @@ Part | Content
    Read its answer with `wait`.
 
 3. **Name the version.** Use `dispatch doc-edit --summary`.
-   Notify workers only of changed requirements, verification or assigned work.
+   Notify workers only of changed statements, verification or assigned work.
 
 ## Old specs
 
@@ -134,7 +134,7 @@ Rewrite the affected parts in the outline and move their ask blocks with `doc-ed
   Send it once every ask block in the documents has an answer or waiver and you have checked each claim.
   An unrun check never delays the request.
 
-- **Renew approval for changed requirement wording.** A person approves again only when the requirement wording changes. Test names go in the plan.
+- **Renew approval when the wording of a statement changes.** A person approves again only then. Test names go in the plan.
   A new version number alone does not warrant renewed approval.
 
 - **After approval.** Read `skill://dispatch-writing-specs/references/approved-specs.md` before deciding where or whether to record a change to the spec or `verification.md`.

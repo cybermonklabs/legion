@@ -32,7 +32,7 @@ metadata:
    - A record line in the form a skill specifies for a program, with any mentions that form requires.
 
    Each write returns the thread to the Inbox of each person in it. Omit acknowledgements and unsolicited status.
-   Treat a request as an agent's if Dispatch lists a session as its author.
+   Treat a request as an agent's if Dispatch gives its author as `session <id>`.
    Use the harness's local address for a subagent, such as `agent://<id>` in Oh My Pi.
    Use Envoy for other agents. Do not reply to an agent in an ask thread, even if it asks you to.
 

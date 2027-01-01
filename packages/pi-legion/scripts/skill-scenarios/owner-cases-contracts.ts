@@ -74,7 +74,7 @@ export const OwnerCase = z
     const named = links.map(({ child, blocker }) => `${child} ← ${blocker}`);
     if (new Set(named).size !== named.length) fault("links", "a link is named twice");
     for (const { child, blocker } of links) {
-      if (child === blocker) fault("links", `${child} cannot be blocked by itself`);
+      if (child === blocker) fault("links", `${child} cannot need itself`);
       if (child === kase.owner || blocker === kase.owner)
         fault("links", `the owner's issue ${kase.owner} is no child of its own work`);
     }

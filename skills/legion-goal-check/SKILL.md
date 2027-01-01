@@ -51,12 +51,12 @@ The council studies the plan Legion runs, not a draft.
      Which `needs` entries lack evidence of a dependency?
 
    - **Dropped-work check.**
-     Compare the approved requirements with the running plans across the tree.
-     Which requirement has no task, no active worker or no next step?
+     Compare the approved statements with the running plans across the tree.
+     Which statement has no task, no active worker or no next step?
      Compare each running plan with its two preceding saved versions in Dispatch, where available.
      Name any outcome that disappeared or was deferred without a way to restart it.
      Distinguish missing work from an approved decision, work a child issue carries, delivered work and work that is still scheduled.
-     Name missing `serves` links and links on tasks that no longer deliver their requirement.
+     Name missing `serves` links and links on tasks that no longer deliver their statement.
      Which task the records show as running has made no progress since the last goal check: no step run, commit, review or message?
      For each open task with no worker, why is it not running now?
      If it waits on something, has that already happened, has the task's own result already been delivered, or does it not need the wait at all?
@@ -111,7 +111,7 @@ The council studies the plan Legion runs, not a draft.
    If nothing changed, write `No change: <reason>`, including any refusal.
    If you could not confirm the result, say what remains unconfirmed and why.
    Use `dispatch artifact --issue <ROOT> --name goal-check.md --content-file <FILE>` for a first write.
-   The first creation can appear to people or sessions that follow the issue.
+   The first creation can appear to people or agents that follow the issue.
    To replace an existing version, read its `Document token:` with `dispatch doc-read --issue <ROOT> --artifact goal-check-md`.
    Add `--force --precondition-json '{"document":"<TOKEN>"}'` to the upload.
    Leave recipients unspecified and read the recipients line after each write.

@@ -405,8 +405,8 @@ export const PHASE_OP_SENTENCES = {
     "). If the defect concerns a check, set `check` to its block ID. " +
     "The result gives the defect ID. Read `nextChange` to see which change carries it. " +
     "`state` is `recorded` for a new defect, `same` for a matching defect, or `joined` if a check already tracks it. " +
-    "In a retro after a merge into another issue's branch or a join branch, leave requirements covered by an open sibling issue pending. " +
-    "Send only the other unmet requirements to the root architect. " +
+    "In a retro after a merge into another issue's branch or a join branch, leave statements covered by an open sibling issue pending. " +
+    "Send only the other unmet statements to the root architect. " +
     "On `DEFECT_LIMIT_REACHED`, 20 reported defects are open. Tell the architect if one already covers this defect or can be withdrawn.\n\n",
   readBuild:
     "read_build reports the package and version this process loaded and the API contract it supports. " +
@@ -475,7 +475,7 @@ export function legionToolDescription(host: {
     "For a plan with ordered steps, you can use the cleanup head where you recorded valid reused results.\n" +
     "In an ordinary test handoff, give `implementerProof` with `verdict` (`verified` or `rejected`) and `how`. " +
     "A missing implementer pass rejects its proof, not your test result. Use `how` to explain missing or inadequate proof. " +
-    "Give `failures` as entries with `check` and `evidence`. If there is no check, name the requirement or test in `check`. Give the count as `failed`. " +
+    "Give `failures` as entries with `check` and `evidence`. If there is no check, name the statement or test in `check`. Give the count as `failed`. " +
     "Use the report for the phase you worked, even if the task has moved on. " +
     "A custom `step` normally omits `report`. Omit `report` for a retro that runs as a phase. The tool reads the working-copy commit. " +
     "If your custom check's brief says to use the issue's working copy for read-only inspection, give `report` as JSON text with `head` set to the commit you checked. The tool sends that commit without opening a task working copy or writing a handoff report.\n\n" +
@@ -505,7 +505,7 @@ export function legionToolDescription(host: {
     "Keep the opening time's format (RFC 3339) and microseconds. `check_opened_at` selects the production check path. " +
     "Use `look_id` only with `check_opened_at`. " +
     "Use `summary` and a `verdict` of `pass`, `fail` or `pending`. Omit `task_report`, `report`, `return_to` and `failed_tasks`. " +
-    "Report `pending` if production is not running the merge or a requirement still needs evidence from production. " +
+    "Report `pending` if production is not running the merge or a statement still needs evidence from production. " +
     "Omit `wake_at`. Each report closes the check, a `pending` one as not run: no look follows it. These reports complete no phase.\n\n" +
     "The daemon first checks the opening time, then the assigned role, then whether `look_id` names the current look. " +
     "Use the current look task to correct the opening time or ID. Only the assigned role can report. " +

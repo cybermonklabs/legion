@@ -139,7 +139,7 @@ func (t Task) reviewForm() reportForm {
 	form := reportForm{
 		before: "If your task tells you to post a review on GitHub, post it first.\n\n",
 		fields: []reportField{
-			{"summary", "The retry loop meets both requirements. No finding blocks it.", "what you reviewed and what you found."},
+			{"summary", "The retry loop meets both statements. No finding blocks it.", "what you reviewed and what you found."},
 			{"verdict", "pass", "`pass` or `fail`. It decides the task."},
 			t.checkedCommit("reviewed"),
 		},
@@ -157,13 +157,13 @@ func (t Task) productionForm() reportForm {
 		before: "Report only what you saw in production. If production does not run the merge yet, or evidence is missing, send no report and tell the architect what is missing.\n\n",
 		fields: []reportField{
 			{"summary", "Production runs the merge. A worker that fails five times now stops with an error.", "what you saw in production, and where."},
-			{"verdict", "pass", "`pass`, or `fail` for a requirement that production does not meet."},
+			{"verdict", "pass", "`pass`, or `fail` for a statement that production does not meet."},
 			{"commit", cmp.Or(t.Revision, shownMerge), "the merge commit that you checked. " + onlyThisCommit(t.Revision)},
 		},
 	}
 	if report.HandoffPhase(t.Role) != "" {
 		form.fields = append(form.fields, reportField{"body", `{"evidence": ["The log of worker-7 at 14:02:11Z: stopped after 5 tries"]}`,
-			"one JSON object, written as text. Name the evidence for each requirement that you checked."})
+			"one JSON object, written as text. Name the evidence for each statement that you checked."})
 	}
 	return form
 }

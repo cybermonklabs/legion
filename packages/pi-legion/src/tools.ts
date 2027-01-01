@@ -241,8 +241,8 @@ const SUMMARY_LEGEND =
   "the P0 issues holding a slot outside the cap and the P0 bound in force, with the value set " +
   "while the daemon runs that stands; active/waiting/trees/blocked/held, trees <root>... naming the root of every " +
   "live tree, blocked <issue> on <issue>... [cycle <issue>] one per issue a Dispatch link " +
-  "or an open child holds, cycle naming the issue above it that its own blocked_by link " +
-  "names while that issue waits for it, which no wait ends by itself: a person ends it by " +
+  "or an open child holds, cycle naming the issue above it that it needs " +
+  "while that issue waits for it, which no wait ends by itself: a person ends it by " +
   "removing that link, by closing, icing or moving the child, or by finishing the issue above, " +
   "and held <issue> <reason> [by <issue>...] one per issue the workflow holds that is " +
   "neither active nor waiting; wakes waiting <count> [next <earliest due time>], the " +
@@ -780,11 +780,11 @@ export function createLegionTool(deps: {
         "  - To fold a child, read its `last_seq` with `dispatch api --path '/api/v2/issues/<child>?exclude=artifacts'`. From the current parent's proven session run " +
         "`dispatch issue-update --issue <child> --status done --folded-into <carrier> --reason '<why>' --expected-sequence <last_seq>`. " +
         "If the reply is lost, repeat the same command with the original sequence. The carrier is the issue that takes over the work. " +
-        "For each issue that waits on this child, change its blocker before you message the child's architect: `dispatch issue blocker add --issue <dependent> --blocked-by <carrier>`, " +
+        "For each issue that needs this child, make it need the carrier before you message the child's architect: `dispatch issue blocker add --issue <dependent> --blocked-by <carrier>`, " +
         "then `dispatch issue blocker remove --issue <dependent> --blocked-by <child>`. " +
-        "Dispatch counts a cancelled blocker as met, so work that waits on the child can start after the close: before an ended close, move or remove the link of each issue that waits on the child: " +
+        "Dispatch counts a need for a cancelled issue as met, so work that needs the child can start after the close: before an ended close, move or remove the link of each issue that needs the child: " +
         "point it at the issue that now carries the work, or remove the link only if it can run without the child's work. " +
-        "Find dependent issues under Referenced by in `dispatch read`. Leaving blockers on the child can let dependent work start too soon. " +
+        "Find these issues under Referenced by in `dispatch read`. A link left on the child can let their work start too soon. " +
         "Have the worker push any work the carrier needs before you message the child's architect.\n" +
         "  - For an administrative close, or when Dispatch refuses the ended close with `CLOSE_CALLER_FORBIDDEN`, ask the project controller (`escalate`) or a person to set the child to `done` in Dispatch.\n" +
         "- If the child's open pull request should not merge, remove it from the merge queue first (`dequeuePullRequest` in GraphQL). " +

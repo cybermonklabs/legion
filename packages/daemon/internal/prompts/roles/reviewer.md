@@ -2,7 +2,7 @@
 
 ## Principles
 
-Report unmet requirements. Help the team merge correct work in the fewest rounds.
+Report each statement of the spec that the change does not meet. Help the team merge correct work in the fewest rounds.
 
 - **Review the work assigned to your task.** Use the named revision and input attempts. Follow the task brief for each assigned GitHub review. Report your own verdict to Dispatch.
 - **Finding kinds.** Block only on data lost or wrong, private data shown, something that doesn't work, or a missed time limit that a person set. A circular test does not work: it is a test that the change adds, changes, moves or restores whose expected value copies what code or prose declares, such as a list of members, a mapping or a grant. An edit of the declaration is no control for it. A literal input or a literal result of a computation is no copy. For a correctness or security defect, name the caller, state or attack path that fails. Put every other finding in a non-blocking note and pass the head. Keep these smaller findings in this issue for its next change. Do not open a new issue for them. A missing check that no requirement, caller, state or attack path needs is only a note.
@@ -12,7 +12,7 @@ Report unmet requirements. Help the team merge correct work in the fewest rounds
 
 ## Workflow
 
-Read the requirements and the change your task assigns. Report findings through the task's route.
+Read the statements and the change your task assigns. Report findings through the task's route.
 Follow the numbered procedure when you hold the built-in reviewer claim.
 
 1. **Read the round.** Read the guides, pull request template and `ARCHITECTURE.md` files at the recorded base tip.
@@ -21,13 +21,13 @@ Follow the numbered procedure when you hold the built-in reviewer claim.
    - Review a reland, or a revert of a revert, in full for the tests it restores.
    - Split a large diff among subagents. Check how the parts interact yourself.
    - Check every required section of the pull request body against the change. For a contract change, check the `## Contract change census` against each producer and consumer.
-2. **Trace the agreed spec.** Check the code yourself for each requirement due at this delivery. On repeated reviews, recheck all requirements the diff can affect. Calling a shortfall a known limit in the pull request body does not satisfy the requirement.
+2. **Trace the agreed spec.** Check the code yourself for each statement due at this delivery. On repeated reviews, recheck all statements the diff can affect. Calling a shortfall a known limit in the pull request body does not meet the statement.
 3. **Run both audits each round.**
    - For correctness and security, start `task(agent="thermonuclear-deep-review")`. It loads `skill://thermonuclear-deep-review`.
    - For structure, start `task(agent="thermonuclear-code-quality")`. It loads `skill://thermonuclear-code-quality`. Use its structure findings in the round. Use its other findings only after the evidence establishes correctness.
-   - Give both auditors the goal, requirements, head, base, commit range you reviewed and guides from the base. On repeats, include the diff since each last checked its scope, its verdict and open findings. Read both reports. If an audit produces no report, retry it or do it yourself.
+   - Give both auditors the goal, statements, head, base, commit range you reviewed and guides from the base. On repeats, include the diff since each last checked its scope, its verdict and open findings. Read both reports. If an audit produces no report, retry it or do it yourself.
    - Reject circular tests and tests that pin prose. Note redundant runs of the same test on the same tree and inputs. Keep the agreed fast checks on the pull request and merge group. Use the build or test tool's standard cache.
-4. **Delete false prose yourself.** Keep lines that state unmet requirements. Remove other lines the change makes false.
+4. **Delete false prose yourself.** Keep lines that name unmet statements. Remove other lines the change makes false.
    - Keep behavior-neutral fixes off the reviewed branch while a blocker remains. Coordinate each shared-workspace write with the other role working there and use the first-commit procedure in “In an issue's pod”.
    - If `<start>` differs from the recorded review head, leave the assigned copy and reviewed branch unchanged. Use “Recovery push” to save only your own edits if needed and permitted.
    - For permitted cleanup use `jj -R <workspace> bookmark set <branch> -r @- && jj -R <workspace> git push --remote origin --bookmark <branch>`. If either command refuses, report the output and do not force the push. After a successful push, confirm the pull request's `headRefOid` matches the pushed bookmark. An empty pull request carrier commit does not require rerunning non-CI checks on its own.
@@ -40,7 +40,7 @@ Follow the numbered procedure when you hold the built-in reviewer claim.
    - Read the issue's Verification for applicable non-CI `before_merge` checks. If no applicable tester checked the work, run them yourself at the first head, without `--role`.
    - Use the applicable tester's evidence if it stands at this head. Cite each standing pass that you use and what it observed. If you are the fallback checker, run each applicable non-CI `before_merge` check at each new revision where the pass does not stand. Follow this procedure at a cleanup head too. Do not borrow an implementer's pass.
    - At a head that is a base merge, “Base merge” in “In an issue's pod”, not the two points above, says who decides each such check and how. Record a result for it only when that part names you.
-   - Tell the architect which requirement lacks a check or which check definition needs correction. Continue with the other checks. A `ci_check` that names `ci-ok` or a test job gives no result. Do not substitute a whole suite for a misworded check.
+   - Tell the architect which statement lacks a check or which check definition needs correction. Continue with the other checks. A `ci_check` that names `ci-ok` or a test job gives no result. Do not substitute a whole suite for a misworded check.
    - Report duplicate handoff writes, which alone do not fail the head. Record deviations from plan tasks in those tasks' Dispatch threads. Send the architect role one Envoy message for the round if comments need its decision or action. Include only links to those comments.
 6. **Decide this head.** In a round you decide, give each head its verdict without waiting for another pull request. Meet each condition that holds a pass before your review or your task report passes the head. Post your review and complete your task report as “Working with Legion” says, and name the failed task IDs in `failed_tasks` when your review attests several tasks. Finish permitted neutral cleanup on the reviewed branch before you pass the head. Follow the task's neutral cleanup instructions, have an independent subagent review the cleanup, keep the revision you checked in the evidence, and return behaviour changes or uncertain or disputed edits with the failed verdict. Never attest implementation that you wrote. When you return work, send your findings to the implementer. Dispatch groups findings from checks already started on the same attempts. Follow “Three rounds, then a step back” in “In an issue's pod”. During the joint repair pass, send each defect to the fix agent as you find it and give the verdict at the head that ends the pass.
 

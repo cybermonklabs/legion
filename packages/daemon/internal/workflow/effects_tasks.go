@@ -161,6 +161,9 @@ var legacyBranchInputs = regexp.MustCompile(
 		"(?: GitHub could not (?:join the work of |merge the join branch )[^\\r\\n]*?" +
 		"(?: start your own work after it with `[^`\\r\\n]+ new`\\.|; your first commit on [^\\s]+ is from that join\\.))?")
 
+const legacyViewSentence = "%[1]s is a view on %[2]s: the requirements of %[1]s are the parts of the requirements of %[2]s that the Delivers: line in the spec of %[1]s names," +
+	" so Dispatch's Coverage line for %[1]s reads \"the spec marks no requirements\", which is no gap in its work: %[1]s's checks count in %[2]s's Coverage."
+
 func refreshInputReading(issue record.Issue, at Standing, saved, name, line, body string, kind copyOfferKind) string {
 	if line == "" {
 		return saved
@@ -177,7 +180,11 @@ func refreshInputReading(issue record.Issue, at Standing, saved, name, line, bod
 	if view != "" {
 		view = " " + view
 	}
-	rest, ok := generatedContinueTail(body, continuePhase(issue.Key, at.phase)+view+at.offerHeader)
+	phaseLine := continuePhase(issue.Key, at.phase)
+	rest, ok := generatedContinueTail(body, phaseLine+view+at.offerHeader)
+	if !ok && view != "" {
+		rest, ok = generatedContinueTail(body, phaseLine+" "+fmt.Sprintf(legacyViewSentence, issue.Key, issue.ViewOf)+at.offerHeader)
+	}
 	if !ok {
 		return saved
 	}
@@ -358,7 +365,7 @@ const ownerAcceptanceGuidance = "\n\nRead the current issue record and decision 
 	"Read the `base-merged` notice if Legion tracks the prerequisite. Otherwise confirm the merge on GitHub. Read the diff from that merge. " +
 	"On a repeated notice, check the current phase and approved version. For a parent, confirm that the tested base contains each needed child merge. " +
 	"Check that a role independent of any neutral cleanup judged the carried results. Record each passing check that you decide before `sign_off`. " +
-	"If a requirement is unmet, use `request_backward_move`. Give the approved version and requirement."
+	"If a statement is unmet, use `request_backward_move`. Give the approved version and statement."
 
 func WithOwnerAcceptanceGuidance(task string) string {
 	before, _, _, hasPlanText := ownersPart(task)
@@ -413,8 +420,8 @@ func viewSentence(issue record.Issue) string {
 	if issue.ViewOf == "" {
 		return ""
 	}
-	return fmt.Sprintf("%[1]s is a view on %[2]s: the requirements of %[1]s are the parts of the requirements of %[2]s that the Delivers: line in the spec of %[1]s names,"+
-		" so Dispatch's Coverage line for %[1]s reads \"the spec marks no requirements\", which is no gap in its work: %[1]s's checks count in %[2]s's Coverage.",
+	return fmt.Sprintf("%[1]s is a view on %[2]s: the statements of %[1]s are the parts of the statements of %[2]s that the Delivers: line in the spec of %[1]s names,"+
+		" so Dispatch's Coverage line for %[1]s says that the spec marks none, which is no gap in its work: %[1]s's checks count in %[2]s's Coverage.",
 		issue.Key, issue.ViewOf)
 }
 

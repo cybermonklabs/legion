@@ -28,7 +28,7 @@ The retro is a task with no phase.
    - Use the exact assigned delivery revision as `<head>`, not the merge commit. Read the change at `<head>` and give each reader that diff, even if the merger has already pushed. If the pull request's head moved, assess and report the assigned revision.
    - For each `before_merge` check on the assigned pull request, read the standing result at its required head. Match `#<n>` in the issue's repository, otherwise `<owner>/<repo>#<n>`. After a merge, use `dispatch results --json` and its `compared_with` field if the ordinary output omits it. Do not use `--at` to make a result stand.
    - A `ci_check` derives its result from CI. A failure, skip, neutral or cancelled run is no pass. Record unfinished runs for step 3. Do not wait for them or treat them as successes or failures.
-2. **Start the goal check if the plan assigns no acceptance for this work.** Give `task(agent="goal-red-team")` the goal, each requirement of the agreed spec, the plan, the pull request body and the diff at `<head>`.
+2. **Start the goal check if the plan assigns no acceptance for this work.** Give `task(agent="goal-red-team")` the goal, each statement of the agreed spec, the plan, the pull request body and the diff at `<head>`.
 
 3. **Account for review threads and unfinished runs.**
 
@@ -51,7 +51,7 @@ The retro is a task with no phase.
 
    - After close, publish the finding to the tree's root architect role topic named in the retro brief.
      Use the same route if `report_defect` returns `DEFECT_ISSUE_CLOSED` during the retro, and continue.
-     The root architect puts an unmet requirement to the person as one decision.
+     The root architect puts an unmet statement to the person as one decision.
 
    - For a merge into another issue's branch or a join branch, or without authority to record a defect, send the finding to the tree's root architect role topic.
      A `Task report identity:` alone grants no authority to record a defect.
@@ -61,7 +61,7 @@ The retro is a task with no phase.
 
    | What you found | What to do |
    | --- | --- |
-   | An unmet requirement | Report it unless another open child of the same parent carries it. If so, leave it pending without a report. |
+   | An unmet statement | Report it unless another open child of the same parent carries it. If so, leave it pending without a report. |
    | A failed `ci_check` | Leave it to the merger. |
    | A `ci_check` that names `ci-ok`, a test job or a name no run can answer, or a check that runs a full suite | On an open issue, send the finding to the architect's topic on your `Legion addressing` line. After close, send it to the tree's root architect. |
    | An applicable `before_merge` check with no qualifying pass | Report the defect, except for unfinished runs and the cases above. |
