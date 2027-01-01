@@ -532,7 +532,8 @@ func (h *DeliveryHub) joinedUncheckedLocked(g *hubGeneration, sub *deliverySub, 
 func (h *DeliveryHub) answerLocked(g *hubGeneration, sub *deliverySub) bool {
 	sent := h.answerBodyLocked(sub)
 	misses := g.missesLocked(sub.conn, sub.epoch)
-	owed := g.countAnsweredLocked(sub) && misses || sub.needsVerdict
+	countChanged := g.countAnsweredLocked(sub)
+	owed := countChanged && misses || sub.needsVerdict
 	sub.needsVerdict = false
 	if owed && g.known {
 		g.sendFreshnessLocked(sub.conn, misses)

@@ -1116,14 +1116,14 @@ func (p SearchParameters) readScan(scan []string) []string {
 	return append(slices.Clip(scan), searchBM25ReadPlanSettings)
 }
 
-func (p SearchParameters) countScan(plansAfter string) (set, reset []string) {
+func (p SearchParameters) countScan() (set, reset []string) {
 	switch {
 	case p.countsAuthorFirst() && p.builtin:
 		return searchAuthorCountScan, []string{searchCountWorkMemReset}
 	case p.countsAuthorFirst():
 		return searchAuthorCountScan, searchAuthorCountReset
 	case p.lists == SearchOneKeywordList:
-		set, reset = []string{searchCustomPlans}, []string{cmp.Or(plansAfter, core.SearchDefaultPlans)}
+		set, reset = []string{searchCustomPlans}, []string{core.SearchDefaultPlans}
 		if p.namesProjects() {
 			set, reset = append(set, searchCountWorkMem), append(reset, searchCountWorkMemReset)
 		}
@@ -1620,7 +1620,7 @@ func (s *Server) runSearchStages(ctx context.Context, trace *SearchTrace, parame
 			return displaymodel.SearchResponse{}, err
 		}
 		parameters.builtin, parameters.missingIndexes = read.Builtin, read.Missing
-		parameters.lists, parameters.wideRows = s.searchKeywordLists(ctx, read, parameters), s.KeywordListWideRows
+		parameters.lists, parameters.wideRows, parameters.lookedRows = s.searchKeywordLists(ctx, read), s.KeywordListWideRows, s.KeywordListLookedRows
 		if read.Missing.LeavesOut() {
 			indexStep.end(contracts.SearchDegradedIndexesBuilding)
 		}
@@ -1915,7 +1915,7 @@ func (s *Server) RunKeywordSearch(ctx context.Context, parameters SearchParamete
 		return searchPage{}, SearchEndedAt(err, bound)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if ctx, parameters.Viewer, err = core.SnapshotViewerOf(ctx, tx); err != nil {
+	if ctx, parameters, err = s.searchReaderIn(ctx, tx, parameters); err != nil {
 		return searchPage{}, SearchEndedAt(err, bound)
 	}
 	if parameters.ownKeys, err = parameters.leadKeys(ctx, tx); err != nil {
@@ -1935,11 +1935,7 @@ func (s *Server) RunKeywordSearch(ctx context.Context, parameters SearchParamete
 		if err != nil {
 			return searchPage{}, SearchEndedAt(err, bound)
 		}
-		read, err = countBM25Recorded(ctx, tx, parameters, read, outcome)
-		if err != nil {
-			return searchPage{}, SearchEndedAt(err, bound)
-		}
-		arguments = searchBM25StatementArguments(arguments, read, s.Deps.SearchAddedIssues)
+		arguments = searchBM25StatementArguments(arguments, parameters.beforeCount(read), s.Deps.SearchAddedIssues)
 		broadened = read.broadened
 	}
 	pageStarted := clock.Now()
@@ -1957,6 +1953,9 @@ func (s *Server) RunKeywordSearch(ctx context.Context, parameters SearchParamete
 		return searchPage{}, SearchEndedAt(err, bound)
 	}
 	response.Query.Broadened = broadened
+	if err := countAfterPage(ctx, tx, parameters, read, &response, outcome); err != nil {
+		return searchPage{}, SearchEndedAt(err, bound)
+	}
 	response.TookMS = time.Since(started).Milliseconds()
 	return response, nil
 }
@@ -2007,7 +2006,7 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 		return searchPage{}, SearchEndedAt(err, bound)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if ctx, parameters.Viewer, err = core.SnapshotViewerOf(ctx, tx); err != nil {
+	if ctx, parameters, err = s.searchReaderIn(ctx, tx, parameters); err != nil {
 		return searchPage{}, SearchEndedAt(err, bound)
 	}
 	if parameters.ownKeys, err = parameters.leadKeys(ctx, tx); err != nil {
@@ -2102,11 +2101,6 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 		if err != nil {
 			return searchPage{}, SearchEndedAt(err, bound)
 		}
-		read.plansAfter = searchCustomPlans
-		read, err = countBM25Recorded(ctx, tx, parameters, read, outcome)
-		if err != nil {
-			return searchPage{}, SearchEndedAt(err, bound)
-		}
 	}
 	degraded := ""
 	var arguments []any
@@ -2150,7 +2144,7 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 		}
 	}
 	if parameters.Versions == nil {
-		arguments = searchBM25StatementArguments(arguments, read, s.Deps.SearchAddedIssues)
+		arguments = searchBM25StatementArguments(arguments, parameters.beforeCount(read), s.Deps.SearchAddedIssues)
 	}
 	if meaning && queue != nil {
 		if parameters.Versions == nil {
@@ -2200,6 +2194,9 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	}
 	response.Query.Broadened = read.broadened
 	s.Hooks.AfterSearchScan(response.SearchResponse)
+	if err := countAfterPage(ctx, tx, parameters, read, &response, outcome); err != nil {
+		return searchPage{}, SearchEndedAt(err, bound)
+	}
 	if meaning && queue != nil {
 		queue.markMoved(ctx, tx)
 		for _, cause := range queue.degraded() {

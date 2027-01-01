@@ -1,0 +1,14 @@
+# nats-account-gate-waits-for-the-end-of-a-roll-on-delete: a hub whose StatefulSet restarts no server by itself (OnDelete) never compares, since its StatefulSet counts no roll as ended.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateCompareOnAHubThatRestartsOnDelete
+--- a/packages/envoy/infra/accountgate/roll.go
++++ b/packages/envoy/infra/accountgate/roll.go
+@@ -120,7 +120,7 @@
+ }
+ 
+ func startsWithTemplate(hub *appsv1.StatefulSet, place int) bool {
+-	return hub.Status.CurrentRevision == hub.Status.UpdateRevision || onDelete(hub) || inRoll(hub, place)
++	return hub.Status.CurrentRevision == hub.Status.UpdateRevision || inRoll(hub, place)
+ }
+ 
+ func inRoll(hub *appsv1.StatefulSet, place int) bool {

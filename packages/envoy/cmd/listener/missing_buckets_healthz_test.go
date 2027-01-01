@@ -85,7 +85,7 @@ func TestHealthzNamesOnlyTheBucketsAReadFindsMissing(t *testing.T) {
 		func(_ context.Context, msg *natsgo.Msg) { _ = msg.Ack() }, testReceiveTiming(), testLeaseTiming())
 	rig.awaitState(t, receiveActive, 10*time.Second)
 	subscribeRoleLane(t, client)
-	if err := bustest.Provision(client.Conn, 1); err != nil {
+	if err := bustest.ProvisionOn(t, client.Conn, 1); err != nil {
 		t.Fatalf("provision: %v", err)
 	}
 	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
@@ -135,7 +135,7 @@ func TestAWatcherEndedByADeletedBucketIsAnsweredAsTheMissingBucket(t *testing.T)
 		func(_ context.Context, msg *natsgo.Msg) { _ = msg.Ack() }, testReceiveTiming(), testLeaseTiming())
 	rig.awaitState(t, receiveActive, 10*time.Second)
 	subscribeRoleLane(t, client)
-	if err := bustest.Provision(client.Conn, 1); err != nil {
+	if err := bustest.ProvisionOn(t, client.Conn, 1); err != nil {
 		t.Fatalf("provision: %v", err)
 	}
 	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))

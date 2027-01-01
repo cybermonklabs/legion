@@ -145,6 +145,8 @@ func relayEndCause(reason relayCancelReason) string {
 		return "binding_lost"
 	case relayCancelListenerStopping:
 		return "listener_stopping"
+	case relayCancelPathElsewhere:
+		return "path_elsewhere"
 	}
 	return relayCauseOther
 }
