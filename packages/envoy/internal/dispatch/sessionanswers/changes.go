@@ -338,8 +338,8 @@ func readableDirectEvent(viewerParam string) string {
 // index of its events' payload ids, by the types of that index's predicate: events_ask_payload_id
 // (migration 0030), events_comment_created_id, events_message_state. reached says whether the
 // event is one of query's S1 for the session as of the position $9: a row of event_recipients
-// addresses the session $1 as a session, of a person's words, from an hour before the window's
-// start $2, of an answer's or a decline's event only at or below $9 (recipientsArm, answerBound),
+// addresses the session $1 as a session, of a person's words, from the window's start $2, or from an
+// hour before it for a comment, of an answer's or a decline's event only at or below $9 (recipientsArm, answerBound),
 // read by event_recipients_key, whose md5(addressee) the test names. The offset keeps that read a
 // probe of each touched event's rows: without it Postgres can read the session's rows from that
 // hour once, hashed by event, which from the reach's start, -infinity, is every row the session
@@ -350,18 +350,19 @@ func readableDirectEvent(viewerParam string) string {
 // events_person_words_with_declines, which hold the
 // session's whole window, and one that held the asks' types to ask.answered and ask.resolved
 // implies that of events_issue_ask_turns, which holds every ask turn of every issue.
-var touchedEvents = touchedEventsOf(`('ask.opened', 'ask.answered', 'ask.resolved', 'ask.edited')`, "$3") + `
-		union all` + touchedEventsOf(`('comment.created')`, "$4") + `
-		union all` + touchedEventsOf(`('message.created', 'message.answered', 'message.edited', 'message.deleted')`, "$5")
+var touchedEvents = touchedEventsOf(`('ask.opened', 'ask.answered', 'ask.resolved', 'ask.edited')`, "$3", windowStart) + `
+		union all` + touchedEventsOf(`('comment.created')`, "$4", deliveredSince) + `
+		union all` + touchedEventsOf(`('message.created', 'message.answered', 'message.edited', 'message.deleted')`, "$5", windowStart)
 
-// touchedEventsOf is touchedEvents' read of the events of types whose payload id is one of ids.
-func touchedEventsOf(types, ids string) string {
+// touchedEventsOf is touchedEvents' read of the events of types whose payload id is one of ids. They
+// reach the session from the time since on.
+func touchedEventsOf(types, ids, since string) string {
 	return `
 		select e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution,
 		       exists (select from event_recipients r
 		               where r.event_id = e.id and r.addressee_kind = '` + model.RecipientKindSession + `'
 		                 and md5(r.addressee) = md5($1) and r.addressee = $1
-		                 and r.person_words and r.event_at >= ` + deliveredSince + `
+		                 and r.person_words and r.event_at >= ` + since + `
 		               offset 0) and ` + answerBound("e", "$9") + ` as reached
 		from events e
 		where e.type in ` + types + ` and e.payload->>'id' = any(` + ids + `::text[])`

@@ -326,43 +326,50 @@ func TestAnItemIsListedFromItsOwnTime(t *testing.T) {
 	requireListedItems(t, "the changes after a position from a nanosecond later", listedItems(change.Changed), itemSet())
 }
 
-// The answer that reached the session lies in the hour before the window. The one that replaced it
-// lies in the window and reached a role alone. The list holds an ask with its current answer.
-func TestAnAskThatReachedTheSessionIsListedWithTheAnswerThatReplacedThatOne(t *testing.T) {
+// The list holds an ask with its current answer. Here the first answer reached the session, and the one that
+// replaced it reached a role alone. So the ask is the session's to read from the time of the first answer.
+func TestAnAskIsListedWithItsCurrentAnswerWhileOneThatReachedTheSessionIsInTheWindow(t *testing.T) {
 	t.Parallel()
 	f := newCommandAnswersFixture(t)
 	ctx := t.Context()
 	f.exec(`insert into projects (key, name, default_assignee) values ('AN', 'Answers', 'alice')`)
 	f.issue("AN-1", 1, "An agent's question", nil, nil)
 	since := f.now.Add(-2 * time.Hour)
-	ask := f.ask(issueOwner("AN-1"), asker, "Which pool?", since.Add(-time.Hour))
-	f.answer(ask, alice, "The small one.", since.Add(-30*time.Minute), agentTopic(answersReader))
-	f.answer(ask, alice, "The large one.", since.Add(30*time.Minute), roleTopic)
+	var asked []*fixtureAsk
+	answeredFirst := func(at time.Time) *fixtureAsk {
+		ask := f.ask(issueOwner("AN-1"), asker, "Which pool?", since.Add(-time.Hour))
+		f.answer(ask, alice, "The small one.", at, agentTopic(answersReader))
+		f.answer(ask, alice, "The large one.", since.Add(30*time.Minute), roleTopic)
+		asked = append(asked, ask)
+		return ask
+	}
+	answeredFirst(since.Add(-30 * time.Minute))
+	answeredFirst(since.Add(-time.Microsecond))
+	listed := answeredFirst(since)
 	f.send()
 
-	for _, read := range []struct {
-		name string
-		list func() ([]model.SessionAnswer, error)
-	}{
-		{"the list at the present", func() ([]model.SessionAnswer, error) {
-			return List(ctx, f.database.Pool, *model.ServerViewer, answersReader, since, false)
-		}},
-		{"the list at a past time", func() ([]model.SessionAnswer, error) {
-			return List(asof.WithCut(ctx, asof.CutAt(since.Add(time.Hour))), f.database.Pool, *model.ServerViewer, answersReader, since, false)
-		}},
-		{"the list as of a position", func() ([]model.SessionAnswer, error) {
-			_, items, err := ListAsOf(ctx, f.database.Pool, *model.ServerViewer, answersReader, f.newest(t), since, since, false)
-			return items, err
-		}},
-	} {
-		items, err := read.list()
+	requireTheListed := func(name string, items []model.SessionAnswer, err error) {
+		t.Helper()
 		if err != nil {
-			t.Fatalf("%s: %v", read.name, err)
+			t.Fatalf("%s: %v", name, err)
 		}
-		if len(items) != 1 || items[0].ID != ask.ID || items[0].Text != "The large one." || !items[0].Replaced {
-			t.Errorf("%s holds %+v, want the ask %s alone, with its newer answer, marked as replaced", read.name, items, ask.ID)
+		if len(items) != 1 || items[0].ID != listed.ID || items[0].Text != "The large one." || !items[0].Replaced {
+			t.Errorf("%s holds %+v, want the ask %s alone, with its newer answer, marked as replaced", name, items, listed.ID)
 		}
 	}
+	items, err := List(ctx, f.database.Pool, *model.ServerViewer, answersReader, since, false)
+	requireTheListed("the list at the present", items, err)
+	items, err = List(asof.WithCut(ctx, asof.CutAt(since.Add(time.Hour))), f.database.Pool, *model.ServerViewer, answersReader, since, false)
+	requireTheListed("the list at a past time", items, err)
+	position, items, err := ListAsOf(ctx, f.database.Pool, *model.ServerViewer, answersReader, f.newest(t), since, since, false)
+	requireTheListed("the list as of a position", items, err)
+
+	for _, ask := range asked {
+		f.rewordAsk(ask, "Which of the two pools?", f.now)
+	}
+	f.send()
+	change, err := Changes(ctx, f.database.Pool, *model.ServerViewer, answersReader, false, position, f.newest(t), since, false)
+	requireTheListed("the changes after a position", change.Changed, err)
 }
 
 // A message stays in the list through a Retry in another mode: its own intent lists it while its

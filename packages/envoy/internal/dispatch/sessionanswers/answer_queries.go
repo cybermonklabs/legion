@@ -7,8 +7,11 @@ import (
 
 // recipientsArm is the select of S1 (reached_by_destination): the event of each row of
 // event_recipients that addresses the session $1 as a session, of a person's event of the five
-// types created since an hour before the window's start $2, by its type, the id its payload names
-// and the resolution an ask.resolved carries. itemRows holds each item to the window by the item's
+// types created since the window's start $2, or a comment's since an hour before it, by its type, the
+// id its payload names and the resolution an ask.resolved carries. A comment alone has a later time
+// than its event (query). An answer has the time of its event, and the list holds an ask with its
+// current answer: an answer from before the window that reached the session would list a newer one
+// that did not. itemRows holds each item to the window by the item's
 // own time, for the reason that query gives. Its tests of the row repeat the predicate of
 // event_recipients_session (a session's row of a person's words) and name both of its keys, the
 // addressee and the event's time, so the planner reads the session's rows in the window from that
@@ -36,7 +39,8 @@ func recipientsArm(atCut bool, bound string) string {
 		from event_recipients r
 		join events e on e.id = r.event_id
 		where r.addressee_kind = '` + model.RecipientKindSession + `' and r.person_words
-		  and r.addressee = $1 and r.event_at >= ` + deliveredSince
+		  and r.addressee = $1 and r.event_at >= ` + deliveredSince + `
+		  and (r.event_at >= ` + windowStart + ` or e.type = 'comment.created')`
 	if atCut {
 		return arm + ` and r.event_at <= $3::timestamptz
 		  and (r.at_commit or (select case when d.id is not null then d.published_at else e.published_at end
@@ -64,8 +68,8 @@ func answerBound(event, bound string) string {
 //   - S1 (reached_by_destination, recipientsArm): events a person wrote of a type that carries a
 //     person's words to a session - ask.answered, comment.created, message.created,
 //     message.answered (a reply to a message) and ask.resolved, of which the list takes the
-//     declines alone (an ask a person chose not to answer) - created since an hour before the
-//     window's start, of which event_recipients holds a row that addresses the session: the route,
+//     declines alone (an ask a person chose not to answer) - created since the window's start, or an
+//     hour before it for a comment, of which event_recipients holds a row that addresses the session: the route,
 //     claimant, credit, author, follower and answer-party rows the write records at the event's
 //     commit, and the rows the outbox's lookup path records for an event with no mark once the
 //     session's copy reached the session and those the catch-up pass records for an event an older
