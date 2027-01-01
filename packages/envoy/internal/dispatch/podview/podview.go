@@ -18,6 +18,8 @@ import (
 
 	"golang.org/x/sync/errgroup"
 	"golang.org/x/sync/singleflight"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -247,7 +249,7 @@ type Reader struct {
 
 // New uses client for the server's authorized Google requests. BigQuery sources require db,
 // the Dispatch database shared by all replicas. Refreshes run on lifetime.
-func New(lifetime context.Context, cfg Config, client *http.Client, now func() time.Time, db MetricsDB) *Reader {
+func New(lifetime context.Context, cfg Config, client *http.Client, now func() time.Time, db *store.Pool) *Reader {
 	cfg.MonitoringAPI = cmp.Or(cfg.MonitoringAPI, defaultMonitoringAPI)
 	cfg.BigQueryAPI = cmp.Or(cfg.BigQueryAPI, defaultBigQueryAPI)
 	r := &Reader{cfg: cfg, client: client, lifetime: lifetime, now: now, series: map[Session]podSeries{}}
