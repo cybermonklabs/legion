@@ -241,7 +241,7 @@ func TestAFiledIssueWhoseTitleItsParentAlreadyHasIsPlannedWithANote(t *testing.T
 	if got, want := filedOrAsked(t, outcome), `{"parent":"DEMO-24","project":"DEMO","title":"Write down the rota"}`; got != want {
 		t.Errorf("filed or asked %s, want %s", got, want)
 	}
-	if note := "DEMO-30 under DEMO-24 has the same title"; !slices.Contains(notes, note) {
+	if note := "Found DEMO-30 under DEMO-24 with the same title"; !slices.Contains(notes, note) {
 		t.Errorf("the notes are %q; want %q", notes, note)
 	}
 }

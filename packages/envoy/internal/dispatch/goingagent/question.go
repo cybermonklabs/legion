@@ -272,7 +272,7 @@ func (w questionWork) GetEach(ctx context.Context, labels, paths []string) ([]qu
 	}
 	for n := range held {
 		held[n].step, held[n].call, held[n].shown = w.step+1+n, 1, true
-		if err := w.Show(ctx, question.FrameStep, question.StepData{Label: held[n].label, Step: held[n].step, Call: 1, State: question.StepRunning}); err != nil {
+		if err := w.Show(ctx, question.FrameStep, question.StartedStep(held[n].label, held[n].step, 1)); err != nil {
 			return nil, err
 		}
 	}
@@ -387,7 +387,7 @@ func (w questionWork) starts(ctx context.Context, label string) (int, error) {
 		return 0, err
 	}
 	step := w.step + 1
-	return step, w.Show(ctx, question.FrameStep, question.StepData{Label: label, Step: step, Call: 1, State: question.StepRunning})
+	return step, w.Show(ctx, question.FrameStep, question.StartedStep(label, step, 1))
 }
 
 func (w questionWork) ended(ctx context.Context, read heldRead, err error) (question.Read, error) {

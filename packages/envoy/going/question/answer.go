@@ -1675,17 +1675,17 @@ func (a *answer) sayNoWork(ctx context.Context, scope string) error {
 		return values
 	}
 	of := "the open issues " + scopeWords(scope)
-	all, counted, err := a.count(ctx, "/api/v2/issues", "Count "+of, open("", ""))
+	all, counted, err := a.count(ctx, "/api/v2/issues", "Counted "+of, open("", ""))
 	if err != nil || !counted {
 		return a.unconfirmedWork(scope, err)
 	}
-	unclaimed, counted, err := a.count(ctx, "/api/v2/issues", "Count "+of+" that no agent session claims", open("claim", "unclaimed"))
+	unclaimed, counted, err := a.count(ctx, "/api/v2/issues", "Counted "+of+" that no agent session claims", open("claim", "unclaimed"))
 	if err != nil || !counted {
 		return a.unconfirmedWork(scope, err)
 	}
 	routed := 0
 	for _, state := range []string{"live", "holder_unresponsive", "no_holder"} {
-		held, counted, err := a.count(ctx, "/api/v2/issues", "Count "+of+" whose route stands "+strings.ReplaceAll(state, "_", " "), open("route_status", state))
+		held, counted, err := a.count(ctx, "/api/v2/issues", "Counted "+of+" whose route stands "+strings.ReplaceAll(state, "_", " "), open("route_status", state))
 		if err != nil || !counted {
 			return a.unconfirmedWork(scope, err)
 		}
