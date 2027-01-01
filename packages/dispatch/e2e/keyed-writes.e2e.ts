@@ -545,7 +545,7 @@ for (const way of ["its Retry", "a reload"] as const) {
 
 const REVIEW_REASON = "Name the rollback step.";
 
-// SLOW(>=2s): an Inbox load with its card and its document, then an Approve that waits out its deadline.
+// SLOW(>=2s): an Inbox load with its card and its document, an Approve that waits out its deadline, and a second load that reads the kept Approve.
 test("by touch, Discard of an unconfirmed Approve in the Inbox and the buttons under it each take a press of 44 px that meets no other", async ({
   browser,
 }) => {
@@ -569,9 +569,11 @@ test("by touch, Discard of an unconfirmed Approve in the Inbox and the buttons u
     await page.clock.fastForward(SEND_DEADLINE_MS);
     await stopTrying(page, "Approval of spec.md").click();
     await expect(card).toContainText("Dispatch has not confirmed your approval");
+    await page.reload();
 
     const discard = card.getByRole("button", { exact: true, name: "Discard" });
     const changes = card.getByRole("button", { exact: true, name: "Request changes" });
+    await expect(discard).toBeVisible();
     const [above, under] = await Promise.all([paintedBox(discard), paintedBox(changes)]);
     expect(
       (under?.y ?? 0) - ((above?.y ?? 0) + (above?.height ?? 0)),
