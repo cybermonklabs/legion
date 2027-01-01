@@ -131,7 +131,7 @@ func (s *Server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 		}
 		s.readThroughPullRequests(r.Context(), request.check.IssueKey, written.result.CommitSHA, readThrough)
 	}
-	s.Publish(r.Context(), written.event)
+	s.PublishAt(r.Context(), written.committedAt, written.event)
 	if written.result.Verdict == "fail" && written.check.Attributes.When == checkkit.CheckWhenAfterMerge {
 		issuekit.Of(s.Server).SettleCheckDefectsOf(r.Context(), request.check.IssueKey)
 	}
@@ -333,7 +333,11 @@ func (s *Server) resolveResultRequestCommit(ctx context.Context, request *result
 	}
 	check := request.check
 	check.checkResolution = resolution
-	resolved, err := s.resolveResultCommit(ctx, check, request.repo, request.input.Commit)
+	var resolved checkResolution
+	err := refuseStagingTargetResult(check)
+	if err == nil {
+		resolved, err = s.resolveResultCommit(ctx, check, request.repo, request.input.Commit)
+	}
 	if err != nil {
 		if accessErr := RefuseHiddenResultCheck(ctx, s.Deps.Store.Pool, request.callerProject, check.IssueKey, request.input.Check); accessErr != nil {
 			return checkResolution{}, accessErr
@@ -397,10 +401,11 @@ func RefuseHiddenResultCheck(ctx context.Context, q core.Queryer, caller core.Pr
 const checkContendedRetryAfter = 1
 
 type recordedCheckResult struct {
-	result displaymodel.CheckResult
-	event  model.Event
-	check  ResolvedCheck
-	role   legionkit.IssueActorRole
+	result      displaymodel.CheckResult
+	event       model.Event
+	committedAt time.Time
+	check       ResolvedCheck
+	role        legionkit.IssueActorRole
 }
 
 func (s *Server) recordResultWithFreshWords(ctx context.Context, request *resultRequest) (recordedCheckResult, error) {
@@ -616,11 +621,13 @@ func (s *Server) recordResultUnderOwnerLocks(
 	if err := tx.Commit(ctx); err != nil {
 		return recordedCheckResult{}, err
 	}
+	committedAt := s.Deps.Events.CommitReturned()
 	return recordedCheckResult{
-		result: result,
-		event:  event,
-		check:  ResolvedCheck{CheckBlockRef: check, checkResolution: resolved},
-		role:   role,
+		result:      result,
+		event:       event,
+		committedAt: committedAt,
+		check:       ResolvedCheck{CheckBlockRef: check, checkResolution: resolved},
+		role:        role,
 	}, nil
 }
 
@@ -818,7 +825,18 @@ func IsCIResultCheck(ctx context.Context, q core.Queryer, check ResolvedCheck) (
 	return rule == "" && err == nil, err
 }
 
+func refuseStagingTargetResult(check ResolvedCheck) error {
+	if _, _, staging := docs.StagingTargetSelector(check.Attributes.CICheck); staging && docs.CICheckRule(check.Attributes) == "" {
+		return core.Errorf(apicode.CheckProvedByCI, "check %s requires a build-service staging report for %q. No agent result was recorded",
+			check.BlockID, check.Attributes.CICheck)
+	}
+	return nil
+}
+
 func refuseCheckProvedByCI(ctx context.Context, q core.Queryer, check ResolvedCheck, sha string) error {
+	if err := refuseStagingTargetResult(check); err != nil {
+		return err
+	}
 	if check.ciAbsent {
 		return RefuseSupersededCIResult(ctx, q, check, *check.commitRepo, sha)
 	}

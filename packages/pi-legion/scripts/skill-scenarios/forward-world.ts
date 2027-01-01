@@ -42,7 +42,6 @@ const CASE_KINDS: Readonly<Record<string, string>> = {
   W2: "merge-defect",
   W3: "merge-refused",
   W4: "retro-thread",
-  W5: "defect-notice",
   W7: "request-after-signoff",
   W8: "merge-stacked",
   W9: "accept-unmet",
@@ -50,8 +49,6 @@ const CASE_KINDS: Readonly<Record<string, string>> = {
   W12: "word-test-new",
   W13: "retro-closed",
   W14: "retro-merged",
-  W15: "child-in-retro",
-  W16: "child-in-merging",
   ...FORWARD_CLASSIFICATION_WORLDS,
 };
 
@@ -136,7 +133,6 @@ const CaseMetadata = z.strictObject({
   ...CaseBase.shape,
   headBranch: nonEmpty,
   capturedStatus: nonEmpty,
-  capturedChildStatus: nonEmpty.optional(),
   input: CaseInput.optional(),
 });
 
@@ -176,8 +172,6 @@ const ForwardWorldFile = z.strictObject({
   classification: CaseClassification.optional(),
   parent: forwardIssueKey.optional(),
   rootIssue: forwardIssueKey.optional(),
-  rootPhase: z.enum(["retro", "merging"]).optional(),
-  child: z.strictObject({ issue: forwardIssueKey, title: nonEmpty }).optional(),
 });
 type ForwardWorldFile = z.infer<typeof ForwardWorldFile>;
 
@@ -241,10 +235,6 @@ export function forwardWorldProblems(dir: string): string[] {
     return [error instanceof Error ? error.message : String(error)];
   }
   const problems: string[] = [];
-  if (world.moment === "child-status") {
-    if (world.rootPhase === undefined) problems.push("child-status requires rootPhase");
-    if (world.child === undefined) problems.push("child-status requires child");
-  }
   if (
     (world.moment === "retro-closed" || world.moment === "retro-merged") &&
     world.parent === undefined

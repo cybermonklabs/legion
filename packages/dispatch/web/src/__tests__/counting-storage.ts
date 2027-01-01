@@ -28,3 +28,11 @@ export function installCountingStorage(
     writes,
   };
 }
+
+export function refuseToStore(): { mockRestore: () => void } {
+  const storage = installCountingStorage();
+  window.localStorage.setItem = () => {
+    throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+  };
+  return { mockRestore: storage.restore };
+}

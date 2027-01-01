@@ -10,6 +10,6 @@
 -			if !s.knowsEnd(ctx, p.answer, judged.answer) {
 -				return native.SessionMailPage{}, errNoKnownEnd
 -			}
- 			return s.calls.Mail(ctx, p.conns(), caller, request)
- 		},
- 		encode:  native.EncodeSessionMailAnswer,
+ 			page, err := s.calls.Mail(ctx, p.conns(), caller, request)
+ 			if errors.Is(err, calls.ErrElsewhere) {
+ 				return s.handsOn(ctx, p, msg, caller, request.RequestID, page)

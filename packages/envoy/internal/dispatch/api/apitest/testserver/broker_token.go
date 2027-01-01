@@ -77,7 +77,6 @@ type BrokerTokenRig struct {
 	Database *store.Store
 	Broker   *ciphertokentest.StubBroker
 	Served   *api.ServerForTest
-	wire     *apitest.CapabilityWire
 }
 
 func NewBrokerTokenRig(t *testing.T, options ...func(*ciphertoken.Options)) *BrokerTokenRig {
@@ -107,6 +106,17 @@ func (r *BrokerTokenRig) AgentOf(t *testing.T, person string, projects ...string
 	r.Broker.Says(token, answer)
 	return func(method, path string, body any) *httptest.ResponseRecorder {
 		t.Helper()
+		return r.Serve(caller.Presenting(t, method, path, token, body))
+	}
+}
+
+func (r *BrokerTokenRig) Agent(t *testing.T, session, person, token string) apitest.Sender {
+	t.Helper()
+	caller := NewBrokerCaller(t)
+	answer := apitest.LiveNamedToken(caller.Jkt)
+	answer.Session, answer.Person = session, person
+	r.Broker.Says(token, answer)
+	return func(method, path string, body any) *httptest.ResponseRecorder {
 		return r.Serve(caller.Presenting(t, method, path, token, body))
 	}
 }
