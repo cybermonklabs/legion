@@ -24,6 +24,7 @@ interface Handle {
 declare global {
   interface Window {
     __loadHandle?: Handle;
+    __loadTasks?: { at: number; ms: number; blocks: number }[];
   }
 }
 
@@ -39,7 +40,11 @@ function capturing(source: string): { code: string; rewritten: number } {
   return { code, rewritten };
 }
 
+test.describe.configure({ mode: "default" });
+
 for (const { count, rate } of [
+  { count: 10000, rate: 1 },
+  { count: 20000, rate: 1 },
   { count: 5000, rate: 4 },
   { count: 10000, rate: 4 },
   { count: 20000, rate: 2 },
@@ -85,6 +90,16 @@ for (const { count, rate } of [
         .toBe(true);
       await alice.close();
       const reader = await bob.newPage();
+      await reader.addInitScript(() => {
+        const tasks: { at: number; ms: number; blocks: number }[] = [];
+        window.__loadTasks = tasks;
+        new PerformanceObserver((list) => {
+          const blocks = document.querySelector(".ProseMirror")?.childElementCount ?? 0;
+          for (const { duration, startTime } of list.getEntries()) {
+            tasks.push({ at: Math.round(startTime), blocks, ms: Math.round(duration) });
+          }
+        }).observe({ buffered: true, type: "longtask" });
+      });
       await (await bob.newCDPSession(reader)).send("Emulation.setCPUThrottlingRate", { rate });
       began = Date.now();
       await reader.goto(`/issues/${issue.key}/spec`);
@@ -96,6 +111,15 @@ for (const { count, rate } of [
       told.push(`${whole ? "opened in" : "NOT open after"} ${Date.now() - began} ms, ${paragraphs} paragraphs`);
       told.push(
         `authored ${await documentEditor(reader).locator("span[data-proof='authored']").count()}`
+      );
+      told.push(
+        await reader.evaluate(() => {
+          const tasks = window.__loadTasks ?? [];
+          const say = ({ at, blocks, ms }: { at: number; ms: number; blocks: number }) =>
+            `${blocks}@${at}+${ms}`;
+          const longest = [...tasks].sort((left, right) => right.ms - left.ms).slice(0, 8);
+          return `${tasks.length} long tasks; longest ${longest.map(say).join(" ")}; first ${tasks.slice(0, 14).map(say).join(" ")}; last ${tasks.slice(-8).map(say).join(" ")}`;
+        })
       );
       if (whole) {
         await documentEditor(reader).click();
