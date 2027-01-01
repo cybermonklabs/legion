@@ -61,7 +61,7 @@ func LeftPodClose(view pods.IdleView) IdleDecision {
 	if !view.Found {
 		return IdleDecision{Hold: IdleHoldNoPod}
 	}
-	if !leftUnderRunningTree(view) || view.RoleStopQueued || view.CheckLookOpen || view.RetroHolds {
+	if !leftToThePodPass(view) || view.RoleStopQueued || view.CheckLookOpen || view.RetroHolds {
 		return IdleDecision{Hold: IdleHoldTreeNotLive}
 	}
 	claims := liveReleaseClaims(view)
@@ -108,10 +108,14 @@ func liveReleaseClaims(view pods.IdleView) []store.ReleasedClaim {
 	return live
 }
 
-func leftUnderRunningTree(view pods.IdleView) bool {
-	return !view.IsRoot() && view.Phase == phase.Done && record.OutOfWorkflow(view.Status) &&
-		view.LingerUntil == nil && view.Root.LingerUntil == nil &&
-		view.RootStanding().InWorkflow(record.OutOfWorkflow)
+func leftToThePodPass(view pods.IdleView) bool {
+	if view.Phase != phase.Done || !record.OutOfWorkflow(view.Status) {
+		return false
+	}
+	if view.Root.LingerUntil != nil {
+		return view.Status == record.DoneStatus
+	}
+	return !view.IsRoot() && view.LingerUntil == nil && view.RootStanding().InWorkflow(record.OutOfWorkflow)
 }
 
 func idleStateReleasable(c pods.IdleClaim) bool {
