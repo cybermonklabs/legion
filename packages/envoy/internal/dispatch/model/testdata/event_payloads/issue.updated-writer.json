@@ -10,9 +10,7 @@
     "resolved_priority": 0,
     "priority_from": null,
     "rank": "a0",
-    "labels": [
-      "legion"
-    ],
+    "labels": ["legion"],
     "parent": null,
     "blocked_by": [],
     "needs": [],
@@ -45,9 +43,7 @@
     },
     "components": {
       "mode": "explicit",
-      "ids": [
-        "widget-service"
-      ],
+      "ids": ["widget-service"],
       "unknown": [],
       "reason": null,
       "inherited_from": null
@@ -102,19 +98,10 @@
       }
     ],
     "references_changed_truncated": true,
-    "references_changed_truncated_kinds": [
-      "block"
-    ],
-    "changed": [
-      "status",
-      "labels",
-      "priority",
-      "resolved_priority"
-    ],
+    "references_changed_truncated_kinds": ["block"],
+    "changed": ["status", "labels", "priority", "resolved_priority"],
     "ancestors": [],
-    "thread_logins": [
-      "alice@example.com"
-    ],
+    "thread_logins": ["alice@example.com"],
     "status_rights": true,
     "status_role": "controller",
     "legion_label_change": "added",

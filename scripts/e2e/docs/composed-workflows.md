@@ -4,7 +4,12 @@ This driver exercises composed workflows through real Dispatch, the full daemon,
 The default selects the available `readers` case.
 The `upgrade` case checks task import on databases written by `legion-v34.1.0` and `legion-v35.2.2`.
 
-`//scripts:composed_workflows_test` runs `--cases readers,upgrade` on x86_64 for Oh My Pi: the `readers` case, then the `upgrade` case.
+`//scripts:composed_workflows_test` runs `--cases readers,upgrade` on x86_64 for Oh My Pi: the `readers` case and the `upgrade` case at the same time, each in a process of its own.
+The `readers` case runs at a lower CPU priority, so that it does not slow the upgrade tests.
+The output of the `readers` case follows that of the `upgrade` case, and stands in `readers.log` of the evidence directory while it runs.
+Each driver run writes its Go report to a file of its own, and at the end the script joins those reports into the test's one JUnit report.
+So `bazel/slow_tests.py` times each top-level test against its limit of 60 seconds ([which tests a CI job ran](../../../docs/testing/which-tests-a-ci-job-ran.md)).
+If the runs pass but a run wrote no report of its own, or a report is missing or holds another test, the test fails.
 The reader build takes the earlier server, CLI and daemon reader from one pinned archive and its frozen dependencies.
 The upgrade build compiles each writer from its release's pinned source, module proxy and order stamp ([scripts/e2e/lib/composed-upgrade.bzl](../lib/composed-upgrade.bzl)).
 It packs each writer's own pi-envoy and pi-legion with that release's frozen lockfile: that one action downloads the locked Bun packages, as the release source's own fetch does.
@@ -33,7 +38,7 @@ Only agents/runtime, the external listener and GitHub's external API have substi
 The reader case uses `githubtest.GitRepository` and real Git.
 The reader case uses public admission and seeds no issue, claim or progress rows.
 
-The available cases are `readers`, `child-wait-defaults`, `needs`, `unplanned-takeover`, `handover`, `subset`, `outside-verified-close`, `outside-backlog`, `launch-identity`, `review-pass-first`, `review-pass-merge-only`, `review-pass-ci-ok`, `review-pass-ci-ok-after-merge`, `nested-join` and `upgrade`.
+The available cases are `readers`, `child-wait-defaults`, `needs`, `unplanned-takeover`, `handover`, `subset`, `outside-verified-close`, `outside-backlog`, `launch-identity`, `review-pass-first`, `review-pass-merge-only`, `review-pass-ci-ok`, `review-pass-ci-ok-after-merge`, `nested-join`, `pod-plan-to-close` and `upgrade`.
 The outside-work driver exercises child waits, qualified dependencies, takeovers, handovers and limited grants.
 It uses project-scoped credentials from the real test broker and distinct PostgreSQL databases for Dispatch and both project daemons.
 The controlled worker runs as a separate process and confirms the actual delivery through the daemon’s worker stream and task route before reporting to Dispatch as its own session.
@@ -58,6 +63,9 @@ It checks that Dispatch stores the event's repository ID, pull request ID and he
 `review-pass-ci-ok` and `review-pass-ci-ok-after-merge` require the same authored pass to stand only after `ci-ok` succeeds, including when the pull request has already merged.
 `nested-join` binds a parent task to a child issue whose two independent tasks start at once under the child's own team, and whose third task joins both on a protected pull request.
 The parent's waiting task must stay unready through the protected merge, then start after the child's verified close in a worktree placed at the protected head that holds the joined head and both inputs.
+`pod-plan-to-close` runs one issue from its owner plan to the daemon's close on a pod runtime that keeps the sandbox runtime's launcher-slot rules.
+A planner, an implementer, a reviewer, the generated merger and the generated production tester each report at once, and no claim may start while its earlier process runs.
+Each pod refuses each start it lacks the slot of once, and that start runs in the next pod within 10 seconds, while the orphan sweep keeps its production interval of one minute.
 `upgrade` runs alone or after `readers`.
 A requested unknown, unavailable, duplicate, skipped, unmatched or incomplete case fails.
 All available cases except `upgrade` use `TestComposedWorkflowsLive` subtests.
@@ -111,7 +119,8 @@ The broader workflow verification also needs the protected delivery and real-age
 
 ## Reader release
 
-The previous Dispatch build creates and migrates the reader case's database.
+The previous Dispatch build creates the reader case's database.
+The last release that holds the covered migrations then serves on it until it has copied the delivery state of the older events, since the current build refuses a database that lacks a covered migration or that copy.
 The server built with `testhooks` migrates it forward before the case's first step.
 The `issue` attribute is readable from schema 17, and this build can create it.
 The reader case writes the new issue attribute with that build itself, through the real CLI and with no test hook.
@@ -171,13 +180,28 @@ bash scripts/e2e/composed-workflows.sh --cases upgrade --seed writers --evidence
 ```
 
 Each release's writer populates its own databases and runs an implementer in Oh My Pi.
-The two releases run at the same time, each with its own broker, databases and daemons, and `upgrade-exit.tsv` records each release's exit status.
-The candidate retains the running pane and receives its legacy report during the import.
-The test stops the candidate daemon at the Dispatch import transaction's commit, at the committed import reply, and at the committed report reply.
-It reads the original worker's workspace path from the process and checks the same directory and report identity after recovery.
-The evidence contains a `task-import-complete.json` and process logs for each writer.
+The last Dispatch release that holds the covered migrations then serves on the writer's Dispatch database until it has copied the delivery state of the older events.
+The candidate imports that work in three top-level tests, each in a driver run of its own, with its own broker, databases and daemons:
 
-In the Bazel run, `LEGION_E2E_UPGRADE_WRITERS` names each writer's build, and `LEGION_E2E_UPGRADE_CLIENT` names the candidate's.
+- `TestTaskWorkflowImportContinuesAReleasedWriterLive` imports the `legion-v34.1.0` writer's work.
+
+- `TestTaskWorkflowImportContinuesAnOpenTurnLive` imports the `legion-v35.2.2` writer's work while the implementer's turn is open.
+
+- `TestTaskWorkflowImportContinuesAnIdleImplementerLive` imports the `legion-v35.2.2` writer's work while the implementer is idle between two turns.
+
+The imports run one after another, so that they do not compete for the machine.
+An import that fails does not stop the next one.
+`upgrade-exit.tsv` records each release's exit status.
+Each import declares ClickHouse's reader of the notification stream, as a deployment has one, so a daemon stops without a 5-second wait for that reader.
+The candidate retains the running pane and receives its legacy report during the import.
+The test stops the candidate daemon before the Dispatch import transaction commits and checks that the transaction rolled back.
+It then stops the candidate daemon at the committed import reply and at the committed report reply.
+It reads the original worker's workspace path from the process and checks the same directory and report identity after recovery.
+The evidence contains a `task-import-complete.json` and process logs for each import.
+The idle import of `legion-v35.2.2` keeps its evidence in `legion-v35.2.2/idle_between_turns/`.
+
+In the Bazel run, `LEGION_E2E_COVERED_MIGRATIONS_DISPATCH` names the server of that last release, and the script builds it from its commit when the variable is unset.
+`LEGION_E2E_UPGRADE_WRITERS` names each writer's build, and `LEGION_E2E_UPGRADE_CLIENT` names the candidate's.
 The candidate's build is a Git bundle of its sources, with its legion and legiond linked to that bundle's commit and to the candidate's order of the contract entries ([owner_order.txt](../../../packages/daemon/internal/daemon/owner_order.txt)).
 The script clones the bundle as the client's tree, so the expected client identities are the bundle's.
 `LEGION_E2E_UPGRADE_PLUGINS` holds the candidate's plugins, which the upgrade case alone takes as `LEGION_TEST_CHAIN_PLUGINS`; the server profile installs the writer's own.

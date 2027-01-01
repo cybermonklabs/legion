@@ -19,6 +19,9 @@ func (r *Registry) LegacyTopicWarnings(sessionID string, topics []string) []stri
 			continue
 		}
 		advice := "; register " + canonical
+		if _, mapped := contracts.CanonicalTopic(topic); !mapped && strings.HasPrefix(canonical, contracts.DispatchIssueTopicPrefix) {
+			advice = " and hears no event of an issue" + advice
+		}
 		if role, isRole := strings.CutPrefix(canonical, contracts.RoleTopicPrefix); isRole {
 			advice = "; a role's lane delivers nothing to an interest: claim " + role + " through POST /v1/roles/set"
 		}

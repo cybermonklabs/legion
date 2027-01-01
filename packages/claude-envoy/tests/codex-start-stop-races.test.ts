@@ -1,6 +1,7 @@
 import { expect, jest, test } from "bun:test"
 import { legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
+import { SHUTDOWN_SETTLE_MS } from "@legion/envoy-client/envoy-settings"
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
 import {
   DIRECT_POST,
@@ -14,8 +15,17 @@ import { ANSWER, heldResponses, SESSION, useAnsweringSessions } from "./answerin
 import { FakeNats, noInterest, recordingClient } from "./channel-session-harness"
 import { personPostFrame } from "./dispatch-frames"
 
-const { machineOf, machineThatOpens, machineWithHeldSave, pass, passThrough, passUntil, start } =
-  useAnsweringSessions()
+const {
+  machineOf,
+  machineThatOpens,
+  machineWithHeldSave,
+  pass,
+  passStoreTime,
+  passThrough,
+  passUntil,
+  start,
+  storeCallsAreOver,
+} = useAnsweringSessions()
 
 const post = (body: string, mode: "steer" | "btw" = "steer"): string =>
   personPostFrame({
@@ -24,6 +34,17 @@ const post = (body: string, mode: "steer" | "btw" = "steer"): string =>
     postId: DIRECT_POST,
     body,
     mode,
+  })
+
+const peerMail = (label: string): string =>
+  JSON.stringify({
+    event_id: `evt-${label}`,
+    source: "agent",
+    source_session: "ses_peer",
+    topic: legacyAgentSubject(SESSION),
+    dedupe_key: `delivery-${label}`,
+    issued_at: Date.now(),
+    payload_summary: `peer message ${label}`,
   })
 
 class RelayedOnSubscribe extends FakeNats {
@@ -53,17 +74,7 @@ class StoredMail extends FakeNats {
   private deliveries = 0
 
   publishPeer(label: string): void {
-    this.stored.push(
-      JSON.stringify({
-        event_id: `evt-${label}`,
-        source: "agent",
-        source_session: "ses_peer",
-        topic: legacyAgentSubject(SESSION),
-        dedupe_key: `delivery-${label}`,
-        issued_at: Date.now(),
-        payload_summary: `peer message ${label}`,
-      }),
-    )
+    this.stored.push(peerMail(label))
   }
 
   handOver(): void {
@@ -236,6 +247,28 @@ test("a stop of a Codex session waits for the record of a command that its route
   expect(await machine.completions()).toEqual(["answered-command"])
 })
 
+test("a stop of a Codex session waits for the record of a plain message that waits behind a slower save", async () => {
+  const { machine, order, release } = await machineWithHeldSave("Codex", "completion")
+  const session = await start(
+    machine,
+    directReplyStandIn(() => "stored"),
+  )
+  session.relay(peerMail("one"))
+  await passUntil("the save of the message's record", () => order.length > 0)
+
+  const stopped = session.end().then(() => order.push("stopped"))
+  for (let turns = 20; turns > 0; turns -= 1) await turn()
+  jest.advanceTimersByTime(2 * SHUTDOWN_SETTLE_MS)
+  for (let turns = 20; turns > 0; turns -= 1) await turn()
+  expect(order).toEqual(["the save began"])
+  release()
+  await turnsUntil("the save", () => order.length > 1)
+  await passThrough("the session's end", stopped)
+
+  expect(order).toEqual(["the save began", "committed", "stopped"])
+  expect(await machine.completions()).toEqual(["conversation"])
+})
+
 const REPLIES_PATH = "/direct-replies"
 const LATE_ROW_GUARD_MS = 20_000
 
@@ -247,6 +280,10 @@ async function lateAnswer(
 ): Promise<void> {
   let kinds: readonly string[] = []
   const state = (): string => Bun.inspect({ tries, kinds })
+  await turnsUntil("each store call to end on the fake clock", storeCallsAreOver, {
+    each: passStoreTime(0),
+    state,
+  })
   jest.useRealTimers()
   try {
     release()
@@ -257,6 +294,7 @@ async function lateAnswer(
         kinds = await completions()
       },
     })
+    await turnsUntil("each store call to end", storeCallsAreOver, { state })
   } finally {
     jest.useFakeTimers()
   }

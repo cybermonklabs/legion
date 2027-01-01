@@ -4,6 +4,10 @@ import { resolve } from "node:path";
 import { DISPATCH_SETTINGS, dispatchSettingWriteMethods } from "./dispatch-api-core";
 
 const OMITTED: Record<string, string> = {
+  "GET /api/v2/settings/delivery":
+    "No command and no page reads these settings; the route answers those of an earlier release.",
+  "PUT /api/v2/settings/delivery":
+    "No command and no page writes these settings; the route answers those of an earlier release.",
   "GET /api/v2/settings/text-model":
     "Reports only whether a text model is configured; it does not expose the model's configuration or credentials.",
   "GET /api/v2/settings/credential-broker":
@@ -17,6 +21,8 @@ const OMITTED: Record<string, string> = {
     "Computes a delivery order without writing a setting.",
   "POST /api/v2/projects/{key}/related-searches":
     "Searches related issues without writing a setting.",
+  "POST /api/v2/projects/{key}/spec-check-results":
+    "Records a CI job's result of a spec file's check, not a configuration setting.",
   "POST /api/v2/projects/{key}/legion-outages":
     "The daemon's outage report, an operational publication rather than a setting.",
   "PUT /api/v2/projects/{key}/legion/fence":
@@ -29,6 +35,10 @@ const OMITTED: Record<string, string> = {
     "Removes one person's sight of the project; access control, not a setting.",
   "PUT /api/v2/projects/{key}/privacy-state/acks/{store}":
     "A listed store's acknowledgement of the project's open privacy revision, an operational publication rather than a setting.",
+  "PUT /api/v2/projects/{key}/spec-sources/{owner}/{repo}":
+    "Names one spec source; dispatch config writes the setting on /api/v1.",
+  "DELETE /api/v2/projects/{key}/spec-sources/{owner}/{repo}":
+    "Removes one spec source; dispatch config writes the setting on /api/v1.",
 };
 
 type OpenApiPaths = Record<string, Record<string, unknown>>;
@@ -142,22 +152,20 @@ test("every declared operation is present in the server catalogue", () => {
 });
 
 test("new-issue write schema requires non-null label and session strings", () => {
-  for (const file of ["dispatch-openapi.json", "dispatch-openapi-v2.json"]) {
-    const doc = readOpenAPI(file) as {
-      components: {
-        schemas: Record<
-          string,
-          { properties: Record<string, { type?: unknown }>; required?: string[] }
-        >;
-      };
+  const doc = readOpenAPI("dispatch-openapi-v2.json") as {
+    components: {
+      schemas: Record<
+        string,
+        { properties: Record<string, { type?: unknown }>; required?: string[] }
+      >;
     };
-    const schema = doc.components.schemas["PutNewIssueSettingsInput"];
-    expect(schema).toBeDefined();
-    expect(schema?.required).toContain("label");
-    expect(schema?.required).toContain("session");
-    expect(schema?.properties["label"]?.type).toBe("string");
-    expect(schema?.properties["session"]?.type).toBe("string");
-  }
+  };
+  const schema = doc.components.schemas["PutNewIssueSettingsInput"];
+  expect(schema).toBeDefined();
+  expect(schema?.required).toContain("label");
+  expect(schema?.required).toContain("session");
+  expect(schema?.properties["label"]?.type).toBe("string");
+  expect(schema?.properties["session"]?.type).toBe("string");
 });
 
 type SchemaRef = { $ref?: string; anyOf?: SchemaRef[]; properties?: Record<string, unknown> };
@@ -183,23 +191,24 @@ function schemaMembers(doc: SettingsOpenApi, schema: SchemaRef | undefined, labe
   return Object.keys(resolved?.properties ?? {});
 }
 
-test("object settings declare their write and read-only members", () => {
+test("object settings declare the members their routes write and read", () => {
   const doc = readOpenAPI("dispatch-openapi-v2.json") as SettingsOpenApi;
   for (const [name, entry] of Object.entries(DISPATCH_SETTINGS)) {
     if (entry.shape !== "object") continue;
     const read =
       doc.paths[entry.read]?.get?.responses?.["200"]?.content?.["application/json"]?.schema;
     const write = doc.paths[entry.write]?.put?.requestBody?.content["application/json"]?.schema;
-    const writeMembers = schemaMembers(doc, write, `${name} write`);
-    expect(writeMembers.filter((member) => member !== "actor").sort(), `${name} write`).toEqual(
-      [...entry.fields].sort()
-    );
-    expect(
-      schemaMembers(doc, read, `${name} read`)
-        .filter((member) => !writeMembers.includes(member) && member !== "write_recipients")
-        .sort(),
-      `${name} read`
-    ).toEqual([...entry.readOnlyFields].sort());
+    for (const [label, schema] of [
+      [`${name} write`, write],
+      [`${name} read`, read],
+    ] as const) {
+      expect(
+        schemaMembers(doc, schema, label)
+          .filter((member) => member !== "actor" && member !== "write_recipients")
+          .sort(),
+        label
+      ).toEqual([...entry.fields].sort());
+    }
   }
 });
 
@@ -317,29 +326,10 @@ test("every write of a declared setting needs the settings scope, and gated step
   ]);
 });
 
-test("the new-issue write route declares INVALID_BODY in v1 and v2", () => {
-  for (const [version, file] of [
-    ["v1", "dispatch-openapi.json"],
-    ["v2", "dispatch-openapi-v2.json"],
-  ] as const) {
-    const doc = readOpenAPI(file) as {
-      paths: Record<
-        string,
-        {
-          put?: {
-            description?: string;
-            responses?: Record<string, unknown>;
-            "x-refusal-codes"?: Record<string, number>;
-          };
-        }
-      >;
-    };
-    const put = doc.paths[`/api/${version}/settings/new-issue`]?.put;
-    if (version === "v1") {
-      expect(put?.description).toContain("400 INVALID_BODY");
-      expect(put?.responses?.["400"]).toBeDefined();
-    } else {
-      expect(put?.["x-refusal-codes"]?.["INVALID_BODY"]).toBe(400);
-    }
-  }
+test("the new-issue write route declares INVALID_BODY", () => {
+  const doc = readOpenAPI("dispatch-openapi-v2.json") as {
+    paths: Record<string, { put?: { "x-refusal-codes"?: Record<string, number> } }>;
+  };
+  const put = doc.paths["/api/v2/settings/new-issue"]?.put;
+  expect(put?.["x-refusal-codes"]?.["INVALID_BODY"]).toBe(400);
 });

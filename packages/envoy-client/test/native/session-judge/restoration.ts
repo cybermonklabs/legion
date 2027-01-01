@@ -14,6 +14,8 @@ export interface ListObservation {
   readonly told: readonly string[];
   /** @internal The host did not know its list: the one of the service stands, and nothing is added back. */
   readonly isUnknown: boolean;
+  /** @internal The first answer to a program without a saved list and without a mark: it tells the host that the service knew one. */
+  readonly saysKnown: boolean;
 }
 
 export const startOwed = (facts: Facts): boolean =>
@@ -28,6 +30,18 @@ export function needsStart(facts: Facts): boolean {
     (facts.startNeededAfter !== undefined && facts.startNeededAfter >= stored.call) ||
     (facts.logHeard !== undefined && facts.logHeard !== stored.list.log_id)
   );
+}
+
+/** @internal The saved list counts as it will stand once the waiting saves are through. */
+export function savedSoon<T extends Pick<Host, "at" | "topics">>(
+  { expected }: Pick<Facts, "expected">,
+  host: T
+): T {
+  const last = expected.at(-1);
+  if (last === undefined) return host;
+  const { logId, listSeq, write, cameBy, topics } = last;
+  const at = { logId, listSeq, write, ...(cameBy === undefined ? {} : { cameBy }) };
+  return { ...host, at, topics };
 }
 
 /** @internal A list of another stay on the path proves nothing about the saved one. */
@@ -69,6 +83,10 @@ export function restoredTopics({
     )
     .map(({ topic }) => topic);
 }
+
+/** @internal Whether the next list waits until the host has saved this answer. */
+export const holdsSignIn = (observation: ListObservation): boolean =>
+  (observation.saysKnown && !observation.wasSaved) || restoredTopics(observation).length > 0;
 
 export function matches(news: SessionNews, observation: ListObservation): boolean {
   return isAt(news.list?.at, atOf(observation.list));

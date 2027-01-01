@@ -7,28 +7,32 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/workflow/import/continuation", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight:       core.SightPathForAPI,
+		Method: http.MethodPut, Pattern: "/issues/{key}/workflow/import/continuation", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight:       routing.SightPath,
 		Description: "Continue one worker the earlier daemon started during rollback. The selected import, team, inputs, positional run and session must still match. An exact retry returns the stored run identity.",
-		Handler:     (&Server{Server: s}).continueTaskImport, Resource: "workflow-import-continuation", Kind: core.KindItemForAPI,
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: workflowstore.TaskImportContinuation{}},
+		Handler:     (&Server{Server: s}).continueTaskImport, Resource: "workflow-import-continuation", Kind: routing.KindItem,
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: workflowstore.TaskImportContinuation{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: workflowstore.TaskContinuationReceipt{}},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
 		NoCommand: "program-only:workflow-import-continuation",
-		Refusals:  core.DocumentRefusals(core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.RunReportInputRefusal, core.RunReportForbiddenRefusal, core.RunReportConflictRefusal),
+		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, legionkit.RunReportInputRefusal, legionkit.RunReportForbiddenRefusal, core.RunReportNoSessionRefusal, legionkit.RunReportConflictRefusal,
+			core.ProjectNotCoveredRefusal)...),
 	}
 })
 
 func (s *Server) continueTaskImport(w http.ResponseWriter, r *http.Request) {
 	s.mutateTask(w, r, false, func(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow, _ string) (any, bool, error) {
 		if !writer.ProvesProjectDaemon(workflow.Project) {
-			return nil, false, core.ErrReportDaemon
+			return nil, false, legionkit.ErrReportDaemon
 		}
 		input := core.V2Body[workflowstore.TaskImportContinuation](r)
 		if len(input.Attempt.Launches) != 1 || !text.IsSessionID(input.Attempt.Launches[0].Session) {

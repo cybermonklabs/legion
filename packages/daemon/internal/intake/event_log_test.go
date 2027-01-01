@@ -92,6 +92,42 @@ func TestHandoverHistoryKeepsAnInheritedStopUntilThePersonsTodo(t *testing.T) {
 	}
 }
 
+func TestHandoverHistoryRequiresConfirmationOfTheCurrentStop(t *testing.T) {
+	t.Parallel()
+	events := []json.RawMessage{
+		logEvent(1, "issue.created", "user", `{"key":"LEGION-755","status":"in_progress","labels":["legion"]}`),
+		logEvent(2, "issue.updated", "user", `{"key":"LEGION-755","status":"backlog","labels":["legion"]}`),
+		logEvent(3, "issue.updated", "session", `{"key":"LEGION-755","status":"todo","labels":["legion"]}`),
+		logEvent(4, "issue.updated", "user", `{"key":"LEGION-755","status":"todo","labels":[]}`),
+		logEvent(5, "issue.updated", "user", `{"key":"LEGION-755","status":"todo","labels":["legion"]}`),
+		logEvent(6, "issue.updated", "session", `{"key":"LEGION-755","status":"todo","labels":["legion"],"todo_after_stop":4}`),
+		logEvent(7, "issue.updated", "user", `{"key":"LEGION-755","status":"todo","labels":["legion"],"todo_after_stop":2}`),
+		logEvent(8, "issue.updated", "user", `{"key":"LEGION-755","status":"todo","labels":["legion"],"todo_after_stop":4}`),
+	}
+	for _, tc := range []struct{ through, want int64 }{{5, 4}, {6, 4}, {7, 4}, {8, 0}} {
+		if got, err := HandoverStopSequence(events, tc.through); err != nil || got != tc.want {
+			t.Errorf("hold at revision %d = %d, %v, want %d", tc.through, got, err, tc.want)
+		}
+	}
+}
+
+func TestHandoverHistoryDoesNotResumeARootFromAnUnlabelledTodo(t *testing.T) {
+	t.Parallel()
+	events := []json.RawMessage{
+		logEvent(1, "issue.created", "user", `{"key":"LEGION-755","status":"todo","labels":["legion"]}`),
+		logEvent(2, "issue.updated", "user", `{"key":"LEGION-755","status":"todo","labels":["inventory"]}`),
+		logEvent(3, "issue.updated", "user", `{"key":"LEGION-755","status":"backlog","labels":["inventory"]}`),
+		logEvent(4, "issue.updated", "user", `{"key":"LEGION-755","status":"todo","labels":["inventory"]}`),
+		logEvent(5, "issue.updated", "user", `{"key":"LEGION-755","status":"todo","labels":["legion"]}`),
+		logEvent(6, "issue.updated", "user", `{"key":"LEGION-755","status":"todo","labels":["legion"],"todo_after_stop":2}`),
+	}
+	for _, tc := range []struct{ through, want int64 }{{4, 2}, {5, 2}, {6, 0}} {
+		if got, err := HandoverStopSequence(events, tc.through); err != nil || got != tc.want {
+			t.Errorf("hold at revision %d = %d, %v, want %d", tc.through, got, err, tc.want)
+		}
+	}
+}
+
 func TestHandoverHistoryChecksIssuePayloadsOnlyThroughItsRead(t *testing.T) {
 	t.Parallel()
 	events := []json.RawMessage{

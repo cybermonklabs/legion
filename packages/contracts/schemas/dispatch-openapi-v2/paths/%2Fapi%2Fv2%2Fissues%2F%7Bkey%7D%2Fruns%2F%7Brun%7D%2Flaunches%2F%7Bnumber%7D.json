@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "Check an exact confirmed task launch. The executing project daemon sends X-Dispatch-Task-Session, X-Dispatch-Task-Team and X-Dispatch-Task-Binding together to check whether the worker may receive work. The bound worker proves its own session and omits those headers when receiving notices about its launch. task_text says when a text of the task was saved with the launch and when the worker first read it, without the text.",
+    "description": "Check an exact confirmed task launch. The executing project daemon sends X-Dispatch-Task-Session, X-Dispatch-Task-Team and X-Dispatch-Task-Binding together to check whether the worker may receive work. The bound worker proves its own session and omits those headers when receiving notices about its launch. task_text says when the text was saved and first read. Only the executing daemon with all three matching proofs receives the saved text.",
     "operationId": "getApiV2IssuesByKeyRunsByRunLaunchesByNumber",
     "parameters": [
       {
@@ -46,7 +46,7 @@
     ],
     "responses": {
       "default": {
-        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
@@ -57,9 +57,9 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/ErrorBody"
+              "$ref": "#/components/schemas/Problem"
             }
           }
         }
@@ -107,14 +107,14 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblem"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBody"
+                  "$ref": "#/components/schemas/Problem"
                 }
               ]
             }
@@ -127,6 +127,7 @@
       "no_command": "program-only:task-workflow"
     },
     "x-refusal-codes": {
+      "ACTOR_KIND": 400,
       "APPROVE_ONLY_TOKEN": 403,
       "AS_OF_TOKEN_NOT_SERVED": 403,
       "BROKER_TOKEN_KEY_MISMATCH": 401,
@@ -145,8 +146,11 @@
       "NUL_CHARACTER": 400,
       "OIDC_ISSUER_UNAVAILABLE": 503,
       "OIDC_TOKEN_INVALID": 401,
+      "PROJECT_SCOPE": 403,
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
+      "READ_ONLY_TOKEN": 403,
+      "REQUEST_TIMEOUT": 503,
       "RESULTS_ONLY_TOKEN": 403,
       "RUN_REPORT_CONFLICT": 409,
       "RUN_REPORT_FORBIDDEN": 403,
@@ -321,6 +325,7 @@
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
       "READ_ONLY_TOKEN": 403,
+      "REQUEST_BODIES_BUSY": 503,
       "REQUEST_BODY_UNREADABLE": 400,
       "REQUEST_TOO_LARGE": 413,
       "RESULTS_ONLY_TOKEN": 403,
@@ -335,7 +340,8 @@
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
       "TRANSACTION_TIMEOUT": 503,
-      "UNAUTHORIZED": 401
+      "UNAUTHORIZED": 401,
+      "WRITE_CONFLICT": 503
     },
     "x-write-scope": "project"
   },
@@ -517,7 +523,8 @@
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
       "TRANSACTION_TIMEOUT": 503,
-      "UNAUTHORIZED": 401
+      "UNAUTHORIZED": 401,
+      "WRITE_CONFLICT": 503
     },
     "x-write-scope": "project"
   }

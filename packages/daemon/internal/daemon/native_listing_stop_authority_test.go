@@ -197,7 +197,7 @@ func TestRecordedStopListingDecodesOnlyThroughItsCapture(t *testing.T) {
 			client := &eventLogDispatch{logs: map[string][]json.RawMessage{
 				tc.recorded.Key: {tc.event, json.RawMessage(`{"seq":4,"type":17}`)},
 			}}
-			w := &workflowRuntime{dispatch: client, dispatchProject: "LEGION", pool: isolatedOutboxPool(t)}
+			w := &workflowRuntime{dispatch: client, dispatchProject: "LEGION", pool: isolatedOutboxPool(t), records: record.NewStore()}
 			read := w.listingHoldsStoppedTodo
 			if tc.recorded.Parent != nil {
 				read = w.listingPassesOwnStop

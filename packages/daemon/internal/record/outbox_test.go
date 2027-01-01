@@ -401,13 +401,13 @@ func TestPersonHandoverPendingCountsOnlyMarkedStatusRows(t *testing.T) {
 
 func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 	t.Parallel()
-	records := []OutboxKind{OutboxKindStepRecord, OutboxKindPlanRecord, OutboxKindAttestationRecord, OutboxKindTaskLaunchExecution}
+	records := []OutboxKind{OutboxKindStepRecord, OutboxKindPlanRecord, OutboxKindAttestationRecord, OutboxKindTaskLaunchExecution, OutboxKindRoleFailure}
 	every := append(records, OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindSupervise,
 		OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindLingerClose, OutboxKindIssueSuspend, OutboxKindWorkspaceRemove,
 		OutboxKindCheckWake, OutboxKindCheckBound, OutboxKindRoleMessage, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk,
 		OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindClaimRelease, OutboxKindDesignGatesPublish,
 		OutboxKindDesignChanges, OutboxKindRoleHoldersPublish,
-		OutboxKindAgentMessage, OutboxKindReportRead, OutboxKindReportReturn,
+		OutboxKindAgentMessage, OutboxKindReportRead, OutboxKindReportReturn, OutboxKindOutstandingDeliveryCheckRead,
 		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot, OutboxKindWaitDue, OutboxKindCoreOutage,
 		OutboxKindCorePoint, OutboxKindGatewayClass, OutboxKindWorkerEvent, OutboxKindGoalCheckDue, OutboxKindSelectedClaimRefresh)
 	oracle := []OutboxLane{LaneBoard, LaneClaim, LaneCorePoint, LaneDocuments, LaneGatewayClass, LaneLifecycle, LaneRecord, LaneRoleMessage, LaneState, LaneWorker}
@@ -491,6 +491,7 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		OutboxKindPlanRecord:               "",
 		OutboxKindAttestationRecord:        "",
 		OutboxKindTaskLaunchExecution:      "",
+		OutboxKindRoleFailure:              "",
 		OutboxKindDesignChanges:            "",
 		OutboxKindStateChange:              "",
 		OutboxKindStateAdmission:           "",
@@ -502,6 +503,8 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		OutboxKindGoalCheckDue:             "every row",
 		OutboxKindCoreOutage:               "",
 		OutboxKindCorePoint:                "",
+
+		OutboxKindOutstandingDeliveryCheckRead: "",
 	}
 	for _, lane := range OutboxLanes() {
 		for _, kind := range LaneKinds(lane) {
@@ -607,7 +610,6 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "an agent-decision notice naming no decision", payload: ControllerNotice{Kind: AgentDecisionNotice, AgentDecision: &AgentDecision{Issue: "LEGION-209"}}, reason: "names its decision's id"},
 		{name: "a parked-decision notice to the controller", payload: ControllerNotice{Kind: "parked-decision", Decision: DecisionAskAnswered,
 			Root: "LEGION-1", Ref: "dispatch://LEGION-1/ask/a", Actor: "user:a"}, reason: "unknown controller notice kind"},
-		{name: "a tree-stalled notice for an architect", payload: Notice{Kind: "tree-stalled"}, reason: "unknown notice kind"},
 		{name: "an unslotted notice to the controller", payload: ControllerNotice{Kind: "unslotted", Reason: "LEGION-208 was in_progress"}, reason: "unknown controller notice kind"},
 		{name: "an awaiting-person notice to the controller", payload: ControllerNotice{Kind: "awaiting-person", Reason: "LEGION-208 waits on a person"}, reason: "unknown controller notice kind"},
 		{name: "an architect-stalled notice for an architect", payload: Notice{Kind: ArchitectStalledNotice}, reason: "unknown notice kind"},
@@ -761,6 +763,16 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "a message for a released agent with no text", payload: AgentMessage{Role: claim.RoleImplementer, Session: "ses_implementer"}, reason: "carries the text the agent is told"},
 		{name: "a message for a released agent carrying a decision with no id", payload: AgentMessage{Role: claim.RoleImplementer, Session: "ses_implementer",
 			Text: "Thanks.", Decision: &AgentMessageDecision{Asker: "user:person@example.com", Text: "Selected: B"}}, reason: "names the decision's id"},
+		{name: "the words of a start with no text", payload: AgentMessage{Role: claim.RoleImplementer, Start: true}, reason: "carries the text the agent is told"},
+		{name: "the words of a start that name a session", payload: AgentMessage{Role: claim.RoleImplementer, Start: true, Session: "ses_implementer", Text: "Thanks."}, reason: "carry no session and no decision of their own"},
+		{name: "the words of a start that carry a decision", payload: AgentMessage{Role: claim.RoleImplementer, Start: true, Text: "Thanks.",
+			Decision: &AgentMessageDecision{ID: "dispatch:34"}}, reason: "carry no session and no decision of their own"},
+		{name: "a start's message with a text and its start", payload: AgentMessage{Role: claim.RoleImplementer, Start: true, Text: "Thanks.",
+			Of: &StartOf{Agent: "legion-legion-legion-208-implementer"}}, reason: "only a start's message without a text names the start"},
+		{name: "a start's message whose start names no agent", payload: AgentMessage{Role: claim.RoleImplementer, Start: true, Of: &StartOf{}},
+			reason: "and the agent of that start"},
+		{name: "a message for a released agent that names a start", payload: AgentMessage{Role: claim.RoleImplementer, Session: "ses_implementer",
+			Of: &StartOf{Agent: "legion-legion-legion-208-implementer"}}, reason: "only a start's message without a text names the start"},
 		{name: "a state change of no project", payload: stateChange("", "run", phaseMoved), reason: `the project "", which is no bare Dispatch project key`},
 		{name: "a state change keyed by an issue rather than its project", payload: stateChange("LEGION-208", "run", phaseMoved), reason: `the project "LEGION-208", which is no bare Dispatch project key`},
 		{name: "a state change of a one-letter project", payload: stateChange("L", "run", phaseMoved), reason: `the project "L", which is no bare Dispatch project key`},
@@ -1114,6 +1126,14 @@ func TestAnAgentMessageRowDecodesWithAndWithoutADecision(t *testing.T) {
 				`"decision":{"id":"dispatch:34","asker":"user:person@example.com","ref":"dispatch://LEGION-208/ask/a-1","text":"Selected: B",` +
 				`"answered":true,"askKind":"question","askIssue":"LEGION-208"}}`,
 			want: decided},
+		{name: "the words of a start, for the session its claim runs",
+			payload: `{"role":"architect","claim":"legion-legion-legion-208-architect","session":"","start":true,"text":"Your wait ended by answer."}`,
+			want:    AgentMessage{Role: claim.RoleArchitect, Claim: "legion-legion-legion-208-architect", Start: true, Text: "Your wait ended by answer."}},
+		{name: "a start whose text is not written yet",
+			payload: `{"role":"architect","session":"","start":true,"text":"","of":{"agent":"legion-legion-legion-208-architect","news":true,` +
+				`"request":{"op":"start","tree":"LEGION-208","role":"architect","generation":3,"news":true}}}`,
+			want: AgentMessage{Role: claim.RoleArchitect, Start: true, Of: &StartOf{Agent: "legion-legion-legion-208-architect", News: true,
+				Request: SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 3, News: true}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			row := OutboxRow{ID: 71, Kind: OutboxKindAgentMessage, Issue: "LEGION-208", Payload: json.RawMessage(tc.payload)}
@@ -1618,7 +1638,7 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 		{Kind: "checks-red", Role: claim.RoleArchitect, Phase: phase.Testing, Reason: "CI is red at head: pytest"},
 		{Kind: "review-stuck", Role: claim.RoleReviewer, Phase: phase.Reviewing, Summary: "alice", Reason: "the review round has not ended",
 			Topic: "notifications.role.legion-LEGION-208-reviewer"},
-		{Kind: "close-refused", Role: claim.RoleArchitect, Reason: "Dispatch did not close LEGION-208, and the daemon will not ask again: CLOSE_CHECK_PENDING. The issue stays open; once what blocks the close is gone, close_root asks Dispatch again."},
+		{Kind: "close-refused", Role: claim.RoleArchitect, Reason: "Dispatch did not close LEGION-208, and the daemon will not ask again: CLOSE_CHECK_PENDING. The issue stays open; once what blocks the close is gone, ask for the close again."},
 		{Kind: AgentDecisionNotice, Role: claim.RoleTester, AgentDecision: &AgentDecision{
 			ID: "dispatch:34", Issue: "LEGION-209", Session: "ses_tester", Asker: "user:person",
 			Ref: "dispatch://LEGION-209/ask/a-1", Text: "Selected: B"}},
@@ -1653,6 +1673,9 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 		{Kind: VerificationBranchEntryNotice, Role: claim.RoleArchitect, Version: 1,
 			Reason: "Check c-input names branch legion/LEGION-208. Task source uses that branch and does not merge separately."},
 		{Kind: GoalCheckNotice, Role: claim.RoleArchitect, GoalCheck: &NoticeGoalCheck{Opening: "LEGION-208:3:1000000"}},
+		{Kind: TreeStalledNotice, Role: claim.RoleArchitect, Reason: "LEGION-208 has stopped. The tree has been quiet for 7.0 hours."},
+		{Kind: ProductionVerificationEndedNotice, Role: claim.RoleArchitect,
+			Reason: "acme/widgets#42 at c0de still needs a passing result for merge-smoke."},
 		{Kind: HookPromptUndeliveredNotice, Role: claim.RoleArchitect,
 			Reason: "Legion hook back-to-implementing's prompt to the implementer of LEGION-208 was not delivered, because the implementer's claim is failed."},
 		{Kind: VolumeNearFullNotice, Role: claim.RoleArchitect,

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -93,13 +94,13 @@ func (s *Store) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Cl
 	var err error
 	if claim.IsController(c.Role, c.Issue, c.Tree) {
 		err = Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-			c.TreeEpoch = 0
+			c.OperatorTree = false
 			var err error
 			c.Over, err = s.putClaim(ctx, tx, c)
 			return err
 		})
 	} else {
-		checkMovedTree := c.State == supervise.StateFailed || (c.State == supervise.StateQueued && c.Launched())
+		checkMovedTree := supervise.IsGone(c.State) || (c.State == supervise.StateQueued && c.Launched())
 		bind := func(ctx context.Context, tx pgx.Tx) error {
 			if checkMovedTree {
 				var tree string
@@ -110,20 +111,30 @@ func (s *Store) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Cl
 					if err != nil {
 						return err
 					}
-					if previous.Epoch != c.TreeEpoch || !previous.HeldByOperator() {
+					left, err := claimLeftItsTree(ctx, tx, c.Token)
+					if err != nil {
+						return err
+					}
+					if left || !c.OperatorTree || !previous.HeldByOperator() {
 						c.Tree = tree
 					}
 				case err != nil && !errors.Is(err, pgx.ErrNoRows):
 					return fmt.Errorf("read the current tree of %s: %w", c.Issue, err)
 				}
 			}
-			epoch, err := treelifecycle.BindWork(ctx, tx, c.Project, c.Tree)
+			lifecycle, err := treelifecycle.BindWork(ctx, tx, c.Project, c.Tree)
 			if err != nil {
 				return err
 			}
-			c.TreeEpoch = epoch
-			c.Over, err = s.putClaim(ctx, tx, c)
-			return err
+			c.OperatorTree = lifecycle.Authority == treelifecycle.AuthorityOperator
+			if c.Over, err = s.putClaim(ctx, tx, c); err != nil {
+				return err
+			}
+			// No decision of this release reads tree_epoch; a daemon of the release before reads it after a rollback.
+			if _, err := tx.Exec(ctx, `update claims set tree_epoch = $2, tree_left = false where token = $1`, string(c.Token), int64(lifecycle.Epoch)); err != nil {
+				return fmt.Errorf("record the epoch claim %s joined for the release before: %w", c.Token, err)
+			}
+			return nil
 		}
 		if c.Role == claim.RoleArchitect && claim.IsTreeRoot(c.Issue, c.Tree) && !checkMovedTree {
 			err = Transact(ctx, s.pool, bind)
@@ -137,12 +148,28 @@ func (s *Store) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Cl
 	return c, nil
 }
 
+func claimLeftItsTree(ctx context.Context, tx pgx.Tx, token claim.Token) (bool, error) {
+	var left bool
+	err := tx.QueryRow(ctx, `select coalesce(tree_left, false) from claims where token = $1`, string(token)).Scan(&left)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return false, fmt.Errorf("read whether claim %s left its tree: %w", token, err)
+	}
+	return left, nil
+}
+
 func (s *Store) CheckLaunch(ctx context.Context, c supervise.Claim) error {
 	if claim.IsController(c.Role, c.Issue, c.Tree) {
 		return nil
 	}
 	check := func(ctx context.Context, tx pgx.Tx) error {
-		if err := treelifecycle.CheckWork(ctx, tx, c.Project, c.Tree, c.TreeEpoch); err != nil {
+		left, err := claimLeftItsTree(ctx, tx, c.Token)
+		if err != nil {
+			return err
+		}
+		if left {
+			return fmt.Errorf("launch claim %s: tree %s was opened again since the claim joined it: %w", c.Token, c.Tree, treelifecycle.ErrLifecycleClosed)
+		}
+		if err := treelifecycle.CheckWork(ctx, tx, c.Project, c.Tree, c.OperatorTree); err != nil {
 			return fmt.Errorf("launch claim %s: %w", c.Token, err)
 		}
 		stop, err := ClaimStartStop(ctx, tx, c.Token, c.LastStartRow)
@@ -372,6 +399,50 @@ func (s *Store) ExpectPlanAgents(issue string, agents map[claim.Agent]claim.Role
 		return
 	}
 	s.plannedAgents.Store(issue, maps.Clone(agents))
+}
+
+// PlannedRole is a role that a plan defines, for the agents of one issue.
+type PlannedRole struct {
+	Issue               string
+	Role                claim.Role
+	Type, Model, Prompt string
+	TypeOnly            bool
+}
+
+// ExpectPlanRoles records the roles that the plan of an issue defines, as the issue's Dispatch snapshot names them,
+// in place of the ones that an earlier snapshot of it named. Like the slots of ExpectPlanAgents, they are kept in
+// memory only.
+func (s *Store) ExpectPlanRoles(source string, roles []PlannedRole) {
+	if len(roles) == 0 {
+		s.plannedRoles.Delete(source)
+		return
+	}
+	s.plannedRoles.Store(source, slices.Clone(roles))
+}
+
+// PlannedRoleOf is the role of an agent of the issue that the issue's own plan defines, or else the plan of another
+// issue whose task the agent does. The type of a role decides its permissions, so it finds none where two of these
+// definitions have different types. A definition that is TypeOnly is the type of an agent that runs and has its role
+// from elsewhere: it is never the answer, and it counts as a type, also when that type is empty because nobody
+// recorded it.
+func (s *Store) PlannedRoleOf(issue string, role claim.Role) (PlannedRole, bool) {
+	var chosen PlannedRole
+	var from string
+	types := map[string]bool{}
+	s.plannedRoles.Range(func(key, roles any) bool {
+		source := key.(string)
+		for _, planned := range roles.([]PlannedRole) {
+			if planned.Issue != issue || planned.Role != role {
+				continue
+			}
+			types[planned.Type] = true
+			if !planned.TypeOnly && (from == "" || from != issue && (source == issue || source < from)) {
+				chosen, from = planned, source
+			}
+		}
+		return true
+	})
+	return chosen, from != "" && len(types) == 1
 }
 
 func (s *Store) RunningTaskBranches(ctx context.Context, project, issue string) ([]string, error) {

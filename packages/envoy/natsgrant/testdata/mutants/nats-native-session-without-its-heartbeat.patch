@@ -4,21 +4,12 @@
 # must fail: TestANativeSessionIsBoundToItsSessionAndItsContext
 --- a/packages/envoy/natsgrant/native_session.go
 +++ b/packages/envoy/natsgrant/native_session.go
-@@ -12,7 +12,7 @@
- 	if err != nil {
- 		return Permissions{}, err
- 	}
--	heartbeat, err := native.SessionServiceSubject(native.HeartbeatVerb, sessionID, contextID)
-+	_, err = native.SessionServiceSubject(native.HeartbeatVerb, sessionID, contextID)
- 	if err != nil {
- 		return Permissions{}, err
- 	}
-@@ -21,7 +21,7 @@
- 		return Permissions{}, err
- 	}
- 	view := viewers(sessionID)
--	grant.Publish = append(append(grant.Publish, heartbeat), view.Publish...)
-+	grant.Publish = append(grant.Publish, view.Publish...)
- 	grant.Subscribe = append(append(grant.Subscribe, answers+".>"), view.Subscribe...)
- 	return built(grant), nil
+@@ -3,7 +3,7 @@
+ import "github.com/sjawhar/envoy/listenerwire/native"
+ 
+ var sessionServiceVerbs = []string{
+-	native.HeartbeatVerb, native.SessionCallVerbList, native.SessionCallVerbMail,
++	native.SessionCallVerbList, native.SessionCallVerbMail,
+ 	native.SessionCallVerbReceipt, native.SessionCallVerbRefuse, native.SessionCallVerbRead,
  }
+ 

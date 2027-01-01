@@ -55,7 +55,6 @@ readonly issue_counts='{referenced_by_count, last_seq, artifacts: (.artifacts | 
   children: (.children | length)}'
 
 work_dir
-printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 
 issues=()
 cleanup() {
@@ -84,7 +83,7 @@ lens_body() {
 
 seed() {
   local section="setup:$1" document trigger="" read
-  request agent POST /api/v1/issues "$(jq -cn --arg p "$project" --arg s "$spec_text" --argjson a "$(actor)" \
+  request agent POST /api/v2/issues "$(jq -cn --arg p "$project" --arg s "$spec_text" --argjson a "$(actor)" \
     '{project: $p, title: "Node visibility check", force: true, actor: $a, spec: $s}')"
   want_status 201 "$section" "create the issue"
   key="$(jq -er '.key' "$work/body")" || fail "$section" "create the issue" "no key: $(body)"
@@ -504,16 +503,16 @@ expect C6 "the same read holds the public comments of both issues, by their ids 
 
 for login in "$second" "$first"; do
   for word in "$hidden_word" "$risk_word" "$run_word"; do
-    request "cookie:$login" GET "/api/v1/search?q=$(q "$word")"
+    request "cookie:$login" GET "/api/v2/search-results?q=$(q "$word")"
     want_status 200 C7 "$login searches for $word"
     expect C7 "$login's search for $word, which only a hidden node carries, answers no hit and a total of zero" \
-      '{"hits":[],"total":0}' '{hits: .results, total}'
+      '{"hits":[],"total":0}' '{hits: .items, total}'
   done
-  request "cookie:$login" GET "/api/v1/search?q=$(q "$public_word")"
+  request "cookie:$login" GET "/api/v2/search-results?q=$(q "$public_word")"
   want_status 200 C7 "$login searches for $public_word"
   expect C7 "$login's search for $public_word, which the public comments carry, finds both comments" \
     "$(jq -cnS --arg a "$comment_id" --arg b "$twin_comment_id" '{hits: ([$a, $b] | sort), total: 2}')" \
-    '{hits: ([.results[].id] | sort), total}'
+    '{hits: ([.items[].id] | sort), total}'
 done
 
 
@@ -564,9 +563,9 @@ wider() {
 wider "$first's second risk, written with visibility project under her pre-mortem $premortem" "/api/v1/issues/$key/risks" \
   "$(jq -cn --arg l "$premortem" '{lens: $l, heading: "A project risk under a hidden lens", early_warning: "A sign of it",
     prevention: "A guard against it", visibility: "project"}')" "dispatch://risk/" "$premortem"
-wider "$first's lens written with visibility project on her pre-mortem $premortem" "/api/v1/issues/$key/lenses" \
+wider "$first's lens written with visibility project on her pre-mortem $premortem" "/api/v2/issues/$key/lenses" \
   "$(jq -cn --arg on "$premortem" '{on: $on, kind: "botec", visibility: "project"}')" "dispatch://lens/" "$premortem"
-wider "$first's lens written with visibility project on $finding, the finding of her pre-mortem" "/api/v1/issues/$key/lenses" \
+wider "$first's lens written with visibility project on $finding, the finding of her pre-mortem" "/api/v2/issues/$key/lenses" \
   "$(jq -cn --arg on "$finding" '{on: $on, kind: "botec", visibility: "project"}')" "dispatch://lens/" "$finding"
 as_first C9 "$first reads the lenses on the spec $spec" "/api/v1/lenses?on=$(q "$spec")"
 expect C9 "the pre-mortem holds her one risk $risk still, so the refused risk was not stored" "[\"$risk\"]" \

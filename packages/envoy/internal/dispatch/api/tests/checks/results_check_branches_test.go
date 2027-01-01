@@ -530,7 +530,9 @@ func TestCheckBranchesSchemaServesNamesAndRefusesInvalidValues(t *testing.T) {
 		{"Acme/Widgets.GIT:main", `invalid repository-qualified branch "Acme/Widgets.GIT:main"`},
 	} {
 		w := apitest.UploadVerification(t, rig.Handler, rig.Issue, apitest.CiCheckBlock("part", `branches="`+row.value+`"`))
-		apitest.ExpectRefusal(t, fmt.Sprintf("write branches %q", row.value), w, http.StatusBadRequest, "INVALID_CHECK_BRANCHES", row.message)
+		t.Run(fmt.Sprintf("write branches %q", row.value), func(t *testing.T) {
+			apitest.RequireRefused(t, w, http.StatusBadRequest, "INVALID_CHECK_BRANCHES", row.message)
+		})
 	}
 }
 
@@ -615,8 +617,7 @@ func TestAFailedDiscoveryLeavesABranchCheckNotKnown(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			for _, caller := range discoveryCallers {
 				t.Run(caller.who, func(t *testing.T) {
-					rig := newDiscoveryRig(t, appKey, "FDR")
-					rig.Upload(t, branchCheck)
+					rig := newDiscoveryRig(t, appKey, "FDR", branchCheck)
 					storeParityHead(t, rig.stack.rig.Database, 41, apitest.HeadCommit, rig.issue, rig.clock.Now().Add(-time.Hour))
 					rig.Record(t, branchPass, "b1", "pass", unheadedCommit)
 					if row.fails {
@@ -646,8 +647,7 @@ func TestAFailedDiscoveryLeavesABranchCheckNotKnown(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			for _, caller := range discoveryCallers {
 				t.Run(caller.who, func(t *testing.T) {
-					rig := newDiscoveryRig(t, appKey, "FDR")
-					rig.Upload(t, apitest.CiCheckBlock("named", `branches="legion/work"`)+"\n"+apitest.CiCheckBlock("whole", ""))
+					rig := newDiscoveryRig(t, appKey, "FDR", apitest.CiCheckBlock("named", `branches="legion/work"`)+"\n"+apitest.CiCheckBlock("whole", ""))
 					storeParityHead(t, rig.stack.rig.Database, 41, apitest.HeadCommit, rig.issue, rig.clock.Now().Add(-time.Hour))
 					rig.Record(t, "whole pass", "whole", "pass", unheadedCommit)
 					if row.fails {

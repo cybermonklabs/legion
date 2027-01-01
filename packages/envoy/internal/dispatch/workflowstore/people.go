@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewbasis"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -121,7 +122,8 @@ func workflowStatusOf(ctx context.Context, q store.Queryer, issue string) (Workf
 			select e.id, e.seq, e.created_at, e.actor, e.payload
 			from events e where e.issue_key = i.key
 			  and (e.type in ('issue.created', 'issue.closed', 'issue.reopened')
-			    or (e.type = 'issue.updated' and e.payload->'changed' @> '"status"'::jsonb))
+			    or (e.type = 'issue.updated' and e.payload->'changed' @> '"status"'::jsonb)
+			    or `+legion.PersonTodoAfterStopSQL+`)
 			order by e.seq desc limit 1
 		) change on change.payload->>'status' = i.status
 		where i.key = $1

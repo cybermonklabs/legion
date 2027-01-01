@@ -23,6 +23,8 @@ func TestSteerReadsEveryOutcome(t *testing.T) {
 	}{
 		{name: "injected", answer: `{"outcome":"injected"}`},
 		{name: "promptRequired", answer: `{"outcome":"promptRequired","reason":"noRunningTurn"}`, want: ErrIdle},
+		{name: "promptRequired without a reason", answer: `{"outcome":"promptRequired"}`, want: ErrIdle},
+		{name: "promptRequired, and a stop holds it", answer: `{"outcome":"promptRequired","reason":"stopped"}`, want: ErrHeld},
 		{name: "failed", answer: `{"outcome":"failed"}`, want: ErrSteerRefused},
 		{name: "startedNewTurn", answer: `{"outcome":"startedNewTurn"}`, want: ErrSteerStartedTurn},
 		{name: "one this package does not know", answer: `{"outcome":"queuedForLater"}`, want: ErrSteerUnknown},
@@ -30,7 +32,7 @@ func TestSteerReadsEveryOutcome(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			c, a := connect(t, resumeAndLoad, steeringMeta(t), newRecorder())
+			c, a := connect(t, loads, steeringMeta(t), newRecorder())
 			s := newSession(t, c, a, "ses-1", "")
 			done := make(chan error, 1)
 			go func() { done <- s.Steer(t.Context(), []acp.ContentBlock{acp.TextBlock("take this")}, nil) }()
@@ -49,12 +51,44 @@ func TestSteerReadsEveryOutcome(t *testing.T) {
 				t.Fatalf("Steer answered %q = %v, want %v", tc.answer, err, tc.want)
 			}
 			// Each name is its own: no other answer may read as this one.
-			for _, other := range []error{ErrIdle, ErrSteerRefused, ErrSteerStartedTurn, ErrSteerUnknown} {
+			for _, other := range []error{ErrIdle, ErrHeld, ErrSteerRefused, ErrSteerStartedTurn, ErrSteerUnknown} {
 				if other != tc.want && errors.Is(err, other) {
 					t.Errorf("Steer answered %q reads as %v as well as %v", tc.answer, other, tc.want)
 				}
 			}
 		})
+	}
+}
+
+// Legion's launcher refuses some messages for good. A caller that keeps a message until it is in the
+// conversation must be able to tell these from a refusal that another try can change.
+func TestARefusalForGoodHasAName(t *testing.T) {
+	t.Parallel()
+	for reason, want := range map[string]bool{"taken_back": true, "plan_mode": true, "program_died": true, "stopped": false, "session_busy": false, "shell_busy": false} {
+		for method, call := range map[string]func(*Session) error{
+			legionacp.MethodSteering: func(s *Session) error {
+				return s.Steer(t.Context(), []acp.ContentBlock{acp.TextBlock("take this")}, nil)
+			},
+			acp.AgentMethodSessionPrompt: func(s *Session) error {
+				_, err := s.Prompt(t.Context(), acp.PromptRequest{Prompt: []acp.ContentBlock{acp.TextBlock("take this")}})
+				return err
+			},
+		} {
+			t.Run(method+" "+reason, func(t *testing.T) {
+				t.Parallel()
+				c, a := connect(t, loads, steeringMeta(t), newRecorder())
+				done := make(chan error, 1)
+				go func() { done <- call(c.Session("joined-1")) }()
+				m := a.next(method)
+				if !containsString(string(m.Params), `"sessionId":"joined-1"`) {
+					t.Errorf("the call names another session than the joined one: %s", m.Params)
+				}
+				a.replyError(m.ID, -32600, "refused", fmt.Sprintf(`{"reason":%q}`, reason))
+				if err := <-done; err == nil || errors.Is(err, ErrNeverTaken) != want {
+					t.Errorf("%s answered with the reason %s = %v, ErrNeverTaken: want %t", method, reason, err, want)
+				}
+			})
+		}
 	}
 }
 
@@ -68,14 +102,6 @@ func TestACallTheCallerStoppedReadsAsCancelled(t *testing.T) {
 		call func(*testing.T, *Conn, *Session, context.Context) error
 		wait string
 	}{
-		{
-			name: "Resume",
-			wait: acp.AgentMethodSessionResume,
-			call: func(_ *testing.T, c *Conn, _ *Session, ctx context.Context) error {
-				_, err := c.Resume(ctx, "ses-1", ReopenRequest{Cwd: "/w"})
-				return err
-			},
-		},
 		{
 			name: "Load",
 			wait: acp.AgentMethodSessionLoad,
@@ -94,7 +120,7 @@ func TestACallTheCallerStoppedReadsAsCancelled(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			c, a := connect(t, resumeAndLoad, steeringMeta(t), newRecorder())
+			c, a := connect(t, loads, steeringMeta(t), newRecorder())
 			s := newSession(t, c, a, "ses-1", "")
 
 			ctx, cancel := context.WithCancel(t.Context())
@@ -120,19 +146,19 @@ func TestACallTheCallerStoppedReadsAsCancelled(t *testing.T) {
 // The control: the same calls, answered by the agent, carry no cancellation.
 func TestControlAnAnsweredCallIsNotCancelled(t *testing.T) {
 	t.Parallel()
-	c, a := connect(t, resumeAndLoad, steeringMeta(t), newRecorder())
+	c, a := connect(t, loads, steeringMeta(t), newRecorder())
 	done := make(chan error, 1)
 	go func() {
-		_, err := c.Resume(t.Context(), "ses-1", ReopenRequest{Cwd: "/w"})
+		_, err := c.Load(t.Context(), "ses-1", ReopenRequest{Cwd: "/w"})
 		done <- err
 	}()
-	m := a.next(acp.AgentMethodSessionResume)
+	m := a.next(acp.AgentMethodSessionLoad)
 	a.replyError(m.ID, -32002, "Session not found: ses-1", `{"sessionId":"ses-1"}`)
 	err := <-done
 	if errors.Is(err, context.Canceled) {
-		t.Fatalf("an answered Resume read as cancelled: %v", err)
+		t.Fatalf("an answered Load read as cancelled: %v", err)
 	}
 	if !errors.Is(err, ErrNoSession) {
-		t.Fatalf("Resume = %v, want ErrNoSession", err)
+		t.Fatalf("Load = %v, want ErrNoSession", err)
 	}
 }

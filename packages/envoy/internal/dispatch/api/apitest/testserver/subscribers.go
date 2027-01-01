@@ -134,6 +134,21 @@ func NewFakeListener(t *testing.T, interests map[string][]string, sessions []map
 		}
 		core.WriteJSON(w, http.StatusOK, rows)
 	})
+	mux.HandleFunc("GET /v1/sessions/{session}/successors", func(w http.ResponseWriter, r *http.Request) {
+		session := r.PathValue("session")
+		if state.SuccessorsPending(session) {
+			core.WriteJSON(w, http.StatusOK, listenerwire.SessionSuccessors{SessionID: session, Successors: []string{}, ReadPending: true})
+			return
+		}
+		state.Mu.Lock()
+		defer state.Mu.Unlock()
+		successors, replaced := state.Successors[session]
+		if !replaced {
+			http.NotFound(w, r)
+			return
+		}
+		core.WriteJSON(w, http.StatusOK, listenerwire.SessionSuccessors{SessionID: session, Successors: successors})
+	})
 	mux.HandleFunc("/v1/registry/", func(w http.ResponseWriter, r *http.Request) {
 		sessionID := strings.TrimPrefix(r.URL.Path, "/v1/registry/")
 		state.Mu.Lock()
@@ -200,7 +215,7 @@ func CreateTestIssue(t *testing.T, handler http.Handler, project, title string) 
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
 	}
-	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
+	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", map[string]string{
 		"project": project, "title": title,
 	}, "alice")
 	if created.Code != http.StatusCreated {

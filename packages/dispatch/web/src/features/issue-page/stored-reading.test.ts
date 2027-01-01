@@ -1,6 +1,6 @@
 import { beforeAll, expect, test } from "bun:test";
+import type { DisplayTree } from "@legion/contracts";
 import { pmdocFixtures } from "../../__tests__/pmdoc-fixtures";
-import type { DisplayTree } from "../../api/types";
 import {
   isPlainText,
   parsedReading,

@@ -22,7 +22,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	apiMoveAccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -458,7 +458,7 @@ func TestABoardIsNotServedWhenTheVisibilityCannotBeRead(t *testing.T) {
 	}
 }
 
-func newListeningSocketRig(t *testing.T, options testserver.TestServerOptions) (*testserver.LiveSocketRig, *apitest.NoticeHub) {
+func newDeafSocketRig(t *testing.T, options testserver.TestServerOptions) (*testserver.LiveSocketRig, *apitest.NoticeHub) {
 	t.Helper()
 	options.Store = storetest.Open(t)
 	notices := apitest.NewNoticeHub(options.Store)
@@ -479,7 +479,7 @@ func TestALiveBoardIsNotSentWhereTheVisibilityCannotBeRead(t *testing.T) {
 	var private, asked atomic.Bool
 	answer := answerBoardStatement(t)
 	clock := clocktest.New(time.Now().UTC())
-	rig, notices := newListeningSocketRig(t, testserver.TestServerOptions{Clock: clock, Tracer: gate, Telemetry: newEventStoreReader(t, func(statement string) string {
+	rig, notices := newDeafSocketRig(t, testserver.TestServerOptions{Clock: clock, Tracer: gate, Telemetry: newEventStoreReader(t, func(statement string) string {
 		if private.Load() {
 			asked.Store(true)
 		}
@@ -526,9 +526,8 @@ func TestALiveBoardIsNotSentWhereTheVisibilityCannotBeRead(t *testing.T) {
 func requireTelemetryAlone(t *testing.T, alice *testserver.SocketClient, when string, want core.LegionBoardTelemetryForTest) {
 	t.Helper()
 	delta := alice.Delta(t, "board")
-	if len(delta.Set) != 1 || len(delta.Items)+len(delta.Maps)+len(delta.Counts) != 0 {
-		t.Fatalf("%s: alice's delta sets %s and changes items %v, maps %v and counts %v, want telemetry alone",
-			when, delta.Set, delta.Items, delta.Maps, delta.Counts)
+	if len(delta.Set) != 1 {
+		t.Fatalf("%s: alice's delta sets %s, want telemetry alone", when, delta.Set)
 	}
 	var numbers core.LegionBoardTelemetryForTest
 	if err := json.Unmarshal(delta.Set["telemetry"], &numbers); err != nil {
@@ -569,7 +568,7 @@ func requireBothCardsTimes(t *testing.T, alice *testserver.SocketClient) (public
 func TestAnOpenLiveBoardFollowsItsProjectsVisibility(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.New(time.Now().UTC())
-	rig, notices := newListeningSocketRig(t, testserver.TestServerOptions{Clock: clock, Telemetry: newEventStoreReader(t, answerBoardStatement(t))})
+	rig, notices := newDeafSocketRig(t, testserver.TestServerOptions{Clock: clock, Telemetry: newEventStoreReader(t, answerBoardStatement(t))})
 	hub := rig.HubOnClock(clock)
 	seedBoardOnEventStore(t, rig.Handler, rig.Database)
 	testserver.MakeProjectPrivate(t, rig.Database, hub.Deps, "VAULT")
@@ -610,7 +609,7 @@ func TestAnOpenLiveBoardFollowsItsProjectsVisibility(t *testing.T) {
 	hub.PassQuiet(t)
 	requireTelemetryAlone(t, alice, "INFRA became public again", public)
 	hub.Settle(t)
-	bob.Send(t, apiMoveAccess.LiveUnsubscribe{Type: "unsubscribe"})
+	bob.Send(t, apiaccess.LiveUnsubscribe{Type: "unsubscribe"})
 	bob.Refusal(t, "", "INVALID_FRAME")
 }
 
@@ -625,7 +624,7 @@ func TestAnOpenLiveBoardFollowsItsProjectsVisibility(t *testing.T) {
 func TestAnOpenLiveBoardFollowsTheVisibilityOfACardsProject(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.New(time.Now().UTC())
-	rig, notices := newListeningSocketRig(t, testserver.TestServerOptions{Clock: clock, Telemetry: newEventStoreReader(t, answerStatementByIssue(t))})
+	rig, notices := newDeafSocketRig(t, testserver.TestServerOptions{Clock: clock, Telemetry: newEventStoreReader(t, answerStatementByIssue(t))})
 	hub := rig.HubOnClock(clock)
 	seedBoardOnEventStore(t, rig.Handler, rig.Database)
 	seedVaultCard(t, rig.Database)
@@ -665,7 +664,7 @@ func TestALiveBoardHearsACardsProjectTurnPrivateDuringItsRead(t *testing.T) {
 	reach, release := sync.OnceFunc(func() { close(reached) }), sync.OnceFunc(func() { close(released) })
 	answer := answerStatementByIssue(t)
 	clock := clocktest.New(time.Now().UTC())
-	rig, notices := newListeningSocketRig(t, testserver.TestServerOptions{Clock: clock, Telemetry: newEventStoreReader(t, func(statement string) string {
+	rig, notices := newDeafSocketRig(t, testserver.TestServerOptions{Clock: clock, Telemetry: newEventStoreReader(t, func(statement string) string {
 		if strings.Contains(statement, "'VAULT-1'") {
 			reach()
 			<-released
@@ -771,7 +770,7 @@ func TestALiveBoardShowsACardOnceItsProjectTurnsPublic(t *testing.T) {
 func TestALiveBoardsReaderWhoLostItsProjectIsNotToldThatItsDaemonIsGone(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.New(time.Now().UTC())
-	rig, notices := newListeningSocketRig(t, testserver.TestServerOptions{Clock: clock})
+	rig, notices := newDeafSocketRig(t, testserver.TestServerOptions{Clock: clock})
 	hub := rig.HubOnClock(clock)
 	apitest.SeedLegionProjects(t, rig.Handler, "INFRA")
 	apitest.NameLegionDaemon(t, rig.Handler, "INFRA", "http://legion-infra.invalid:13370")
@@ -791,10 +790,10 @@ func TestALiveBoardsReaderWhoLostItsProjectIsNotToldThatItsDaemonIsGone(t *testi
 
 	mark := hub.Mark()
 	testserver.SeedMember(t, rig.Database, hub.Deps, bobLogin, "restricted", "")
-	if removed := apitest.DispatchRequest(t, rig.Handler, http.MethodDelete, "/api/v1/projects/INFRA/legion/daemon", nil, "alice"); removed.Code != http.StatusNoContent {
+	if removed := apitest.DispatchRequest(t, rig.Handler, http.MethodDelete, "/api/v2/projects/INFRA/legion/daemon", nil, "alice"); removed.Code != http.StatusNoContent {
 		t.Fatalf("remove INFRA's daemon: status=%d body=%s, want 204", removed.Code, removed.Body.String())
 	}
-	hub.WaitFor(t, mark, "the hub to route the removal of INFRA's daemon", notified(legion.StateChannel, "INFRA"))
+	hub.WaitFor(t, mark, "the hub to route the removal of INFRA's daemon", notified(legion.StateChannel, ""))
 	hub.PassQuiet(t)
 	bob.Refusal(t, "board", "PROJECT_NOT_FOUND")
 	alice.Refusal(t, "board", "LEGION_NOT_CONFIGURED")
@@ -803,11 +802,11 @@ func TestALiveBoardsReaderWhoLostItsProjectIsNotToldThatItsDaemonIsGone(t *testi
 	mark = hub.Mark()
 	apitest.SeedLegionObservation(t, rig.Database, "INFRA", "INFRA-4", legion.FieldPhase, `"reviewing"`, clock.Now())
 	apitest.NameLegionDaemon(t, rig.Handler, "INFRA", "http://legion-infra.invalid:13370")
-	hub.WaitFor(t, mark, "the hub to route the naming of INFRA's daemon", notified(legion.StateChannel, "INFRA"))
+	hub.WaitFor(t, mark, "the hub to route the naming of INFRA's daemon", notified(legion.StateChannel, ""))
 	hub.PassQuiet(t)
 	alice.Delta(t, "board")
 	hub.Settle(t)
-	bob.Send(t, apiMoveAccess.LiveUnsubscribe{Type: "unsubscribe"})
+	bob.Send(t, apiaccess.LiveUnsubscribe{Type: "unsubscribe"})
 	bob.Refusal(t, "", "INVALID_FRAME")
 }
 

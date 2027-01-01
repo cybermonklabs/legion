@@ -14,6 +14,14 @@ load(":forced-order.bzl", "forced_order_binaries")  # keep
 load(":lastseqfault.bzl", "lastseqfault_tests")
 
 harness_test(
+    name = "dispatch_build_test_test",
+    size = "small",
+    src = "dispatch-build-test.test.sh",
+    data = ["dispatch-build-test.sh"],
+    tags = ["block-network"],
+)
+
+harness_test(
     name = "scoped_daemon_proof_test",
     size = "small",
     src = "//bazel/sh:python-unittest.sh",
@@ -245,11 +253,14 @@ filegroup(
     srcs = glob(["fixtures/github/recorded/*"]),
     visibility = [
         "//packages/dispatch:__pkg__",
+        "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/cmd/listener:__pkg__",
         "//packages/envoy/contractshape:__pkg__",
         "//packages/envoy/githubbody:__pkg__",
+        "//packages/envoy/internal/cistore:__pkg__",
         "//packages/envoy/internal/contracts:__pkg__",
         "//packages/envoy/internal/dispatch/cievents:__pkg__",
+        "//packages/envoy/internal/dispatch/delivery:__pkg__",
         "//packages/envoy/internal/intake/intaketest:__pkg__",
         "//packages/envoy/internal/webhook:__pkg__",
         "//packages/envoy/loadtest/cmd/ci-webhook-replay:__pkg__",
@@ -277,7 +288,7 @@ exports_files(
     ],
 )
 
-_AIRLOCK_MUTANTS_APPLY_PARTS = 4
+_AIRLOCK_MUTANTS_APPLY_PARTS = 8
 
 # keep
 [
@@ -341,6 +352,13 @@ _GATE_READER_GOLDENS = ["//packages/envoy/infra/core:testdata/authorization-%s.g
     "first-hold-private",
     "login-level-0",
     "login-level-1",
+    "login-level-2",
+    "login-level-3",
+    "login-level-4",
+    "login-level-5",
+    "login-level-6",
+    "login-level-7",
+    "login-level-8",
     "login-level-none",
     "login-level-none-queued",
     "no-callout-before-timeout",
@@ -431,11 +449,11 @@ go_module_seed(
     ],
     module = "packages/envoy",
     deps = [
-        "//packages/envoy/cmd/dispatch:dispatch_test",
-        "//packages/envoy/cmd/listener:listener_test",
-        "//packages/envoy/consumernames:consumernames_test",
-        "//packages/envoy/internal/bus:bus_test",
-        "//packages/envoy/internal/dispatch/legion:legion_test",
+        "//packages/envoy/cmd/dispatch:dispatch_test_shard_1",
+        "//packages/envoy/cmd/listener:listener_test_shard_1",
+        "//packages/envoy/consumernames:consumernames_test_shard_1",
+        "//packages/envoy/internal/bus:bus_test_shard_1",
+        "//packages/envoy/internal/dispatch/legion:legion_test_shard_1",
     ],
 )
 
@@ -498,6 +516,40 @@ with_tools_test(
     tools = ["jq"],
 )
 
+_OLD_POD_LIVES_ON_NATURAL = "TestForcedOrderATakeOverWhoseOldPodLivesOnSendsTheNextOwnerEveryMessageOnceInStreamOrder/natural"
+
+# keep
+[
+    with_tools_test(
+        name = name,
+        size = "small",
+        args = [
+            "packages/envoy",
+            "github.com/sjawhar/envoy",
+            "$(rootpath :forced_order_dispatch_binaries)",
+            "$(rootpath //bazel/go:test2json)",
+            "./cmd/listener",
+        ],
+        data = _FORCED_ORDER_DISPATCH_SOURCES + [
+            "go-test-report.sh",
+            ":forced_order_dispatch_binaries",
+            "//bazel/go:test2json",
+        ],
+        env = {
+            "FORCED_ORDER_CASE": _OLD_POD_LIVES_ON_NATURAL,
+            "FORCED_ORDER_COUNT": "20",
+            "GO_TEST_TIMEOUT": "55s",
+        },
+        tags = [
+            "cpu:2",
+            "resources:memory:3300",
+        ],
+        test = ":forced-order-run.sh",
+        tools = ["jq"],
+    )
+    for name in ["forced_order_old_pod_lives_on_test"] + ["forced_order_old_pod_lives_on_stress_%d_test" % part for part in range(10)]
+]
+
 # keep
 [
     with_tools_test(
@@ -553,6 +605,23 @@ with_tools_test(
 
 # keep
 tool_harness_test(
+    name = "sign_in_files_test",
+    size = "small",
+    src = "sign-in-files.test.sh",
+    data = [
+        "airlock-check.sh",
+        "airlock/k7-consumers.sh",
+        "lib/dispatch-export.sh",
+        "listener-deploy-probe.sh",
+        "//bazel/sh:load-function.sh",
+        "//bazel/sh:sign-in-watch.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tools = ["jq"],
+)
+
+# keep
+tool_harness_test(
     name = "go_test_report_test",
     size = "small",
     src = "go-test-report.test.sh",
@@ -577,7 +646,7 @@ tool_harness_test(
 go_srcs(
     name = "forced_order_go_srcs",
     testonly = True,
-    deps = ["//packages/envoy/consumernames:consumernames_test"],
+    deps = ["//packages/envoy/consumernames:consumernames_test_shard_1"],
 )
 
 # keep
@@ -585,8 +654,8 @@ go_srcs(
     name = "forced_order_linked_go_srcs",
     testonly = True,
     deps = [
-        "//packages/envoy/consumernames:consumernames_test",
-        "//packages/envoy/internal/bus:bus_test",
+        "//packages/envoy/consumernames:consumernames_test_shard_1",
+        "//packages/envoy/internal/bus:bus_test_shard_1",
     ],
 )
 
@@ -595,9 +664,9 @@ go_srcs(
     name = "forced_order_dispatch_go_srcs",
     testonly = True,
     deps = [
-        "//packages/envoy/cmd/dispatch:dispatch_test",
-        "//packages/envoy/cmd/listener:listener_test",
-        "//packages/envoy/internal/dispatch/legion:legion_test",
+        "//packages/envoy/cmd/dispatch:dispatch_test_shard_1",
+        "//packages/envoy/cmd/listener:listener_test_shard_1",
+        "//packages/envoy/internal/dispatch/legion:legion_test_shard_1",
     ],
 )
 
@@ -669,7 +738,7 @@ go_module_seed(
     ],
     module = "packages/envoy",
     deps = [
-        "//packages/envoy/cmd/listener:listener_test",
+        "//packages/envoy/cmd/listener:listener_test_shard_1",
         "//packages/envoy/internal/lastseqfault:lastseqfault_test",
     ],
 )
@@ -760,7 +829,7 @@ go_srcs(
 go_srcs(
     name = "lastseqfault_listener_go_srcs",
     testonly = True,
-    deps = ["//packages/envoy/cmd/listener:listener_test"],
+    deps = ["//packages/envoy/cmd/listener:listener_test_shard_1"],
 )
 
 # keep
@@ -873,15 +942,31 @@ exports_files(
 )
 
 exports_files(
-    ["dispatch-build-test.sh"],
+    [
+        "dispatch-build-test.sh",
+        "lib/dispatch-export.sh",
+        "near-copy-replay.sh",
+    ],
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
 sh_binary(
-    name = "require_one_go_test_pass",
-    srcs = ["require-one-go-test-pass.sh"],
+    name = "require_each_go_test_pass",
+    srcs = ["require-each-go-test-pass.sh"],
     data = ["//bazel/go:test2json"],
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
+
+tool_harness_test(
+    name = "release_fetch_test",
+    size = "small",
+    src = "release-fetch.test.sh",
+    data = [
+        "release-fetch.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tags = ["block-network"],
+    tools = ["bun"],
 )
 
 tool_harness_test(
@@ -912,28 +997,38 @@ filegroup(
 [
     dispatch_release_build(
         name = "dispatch_%s_release" % build,
-        # That release compiles go-pgquery's parser from WebAssembly at each start, for about 1.5 s of
-        # CPU; with this tag the same module links the C parser.
-        cgo_gotags = ["pgquery_cgo"] if build == "base" else [],
         commit = PINS[pin],
         recipe = dispatch_release_recipe("dispatch_%s_release_source" % build),
         source = "@dispatch_%s_release_source//:release" % build,
         tags = ["manual"],
         visibility = ["//packages/envoy/cmd/dispatch:__pkg__"] + (
-            ["//packages/dispatch:__pkg__"] if build == "previous" else []
+            ["//packages/dispatch:__pkg__"] if build in ("earlier_page", "previous") else []
         ),
     )
     for build, pin in [
-        ("base", "BASE_COMMIT"),
+        ("earlier_page", "EARLIER_PAGE_COMMIT"),
         ("previous", "PREVIOUS_RELEASE_COMMIT"),
         ("rollback_floor", "ROLLBACK_FLOOR_COMMIT"),
     ]
 ]
 
+# A release that holds the migrations the newest baseline covers.
 dispatch_release_build(
-    name = "issue_create_producer",
-    recipe = dispatch_release_recipe("dispatch_issue_create_source"),
-    source = "@dispatch_issue_create_source//:release",
+    name = "dispatch_covered_migrations",
+    recipe = dispatch_release_recipe("dispatch_covered_migrations_source"),
+    source = "@dispatch_covered_migrations_source//:release",
+    tags = ["manual"],
+    visibility = [
+        "//packages/dispatch:__pkg__",
+        "//scripts:__pkg__",
+    ],
+)
+
+dispatch_release_build(
+    name = "dispatch_recipient_order_previous",
+    commit = "175e90fbc9c371544dd8a0ee3032ca1a0b3d7705",
+    recipe = dispatch_release_recipe("dispatch_recipient_order_previous_source"),
+    source = "@dispatch_recipient_order_previous_source//:release",
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
@@ -974,6 +1069,7 @@ sh_binary(
         "//packages/envoy/internal/cipher:__subpackages__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
         "//packages/envoy/internal/dispatch/docs:__pkg__",
+        "//packages/envoy/internal/dispatch/github:__pkg__",
         "//packages/envoy/internal/dispatch/githubapi:__pkg__",
         "//packages/envoy/internal/dispatch/githubreads:__pkg__",
         "//packages/envoy/internal/dispatch/inbox/integration:__pkg__",
@@ -995,7 +1091,9 @@ sh_binary(
     ],
     visibility = [
         "//packages/envoy/internal/dispatch/api:__subpackages__",
+        "//packages/envoy/internal/dispatch/apirefusal:__pkg__",
         "//packages/envoy/internal/dispatch/docs:__pkg__",
+        "//packages/envoy/internal/dispatch/docs/roombus:__pkg__",
         "//packages/envoy/internal/dispatch/embedqueue:__pkg__",
         "//packages/envoy/internal/dispatch/legion:__pkg__",
         "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
@@ -1039,17 +1137,15 @@ filegroup(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-tool_harness_test(
+harness_test(
     name = "squawk_migrations_test",
     size = "small",
     src = "squawk-migrations.test.sh",
     data = [
         "squawk-migrations.sh",
-        "//:.squawk.toml",
         "//bazel:change-base.sh",
         "//bazel/sh:test-lib.sh",
     ],
-    tools = ["squawk"],
 )
 
 tool_harness_test(
@@ -1058,6 +1154,7 @@ tool_harness_test(
     src = "forced-order-module.test.sh",
     data = [
         "forced-order.sh",
+        "forced-order-run.sh",
         "go-test-report.sh",
     ],
     tags = ["block-network"],

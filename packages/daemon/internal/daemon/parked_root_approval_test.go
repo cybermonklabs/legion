@@ -455,9 +455,9 @@ func checkHistoryRootAdmissionRead(t *testing.T) {
 		r.onTheBus(todo.Key, resume)
 		return todo, resume
 	}
-	closed, _ := moveToTodo(makeParkedRoot("Closed after the listing", ""))
-	skewed, _ := moveToTodo(makeParkedRoot("Closed after the history read", ""))
-	retitledRoot := makeParkedRoot("Retitled after the listing", "")
+	closed, _ := moveToTodo(makeParkedRoot("Collect the depot receipts", ""))
+	skewed, _ := moveToTodo(makeParkedRoot("Archive the safety advisories", ""))
+	retitledRoot := makeParkedRoot("Route the missing freight vouchers", "")
 	retitled, _ := moveToTodo(retitledRoot)
 	blocker := r.create(asSession, "Unfinished blocker", nil)
 	bootBlocked := makeParkedRoot("Archive the quarterly billing records", blocker.Key)
@@ -683,6 +683,10 @@ func checkHistoryRootAdmissionRead(t *testing.T) {
 }
 
 func historyRootPrepared(ctx context.Context, r *personHandoverRig, key string, approval int64) error {
+	return historyRootPreparedInGeneration(ctx, r, key, approval, 1)
+}
+
+func historyRootPreparedInGeneration(ctx context.Context, r *personHandoverRig, key string, approval, wantGeneration int64) error {
 	var keptSeq, generation int64
 	if err := r.pool.QueryRow(ctx, `select kept.seq, issue.generation
 		from parked_decisions kept join issues issue on issue.key = kept.issue
@@ -690,8 +694,8 @@ func historyRootPrepared(ctx context.Context, r *personHandoverRig, key string, 
 		key, dispatch.DocumentRef(key, true, "")).Scan(&keptSeq, &generation); err != nil {
 		return err
 	}
-	if keptSeq != approval || generation != 1 {
-		return fmt.Errorf("%s kept approval %d in generation %d, want approval %d in generation 1", key, keptSeq, generation, approval)
+	if keptSeq != approval || generation != wantGeneration {
+		return fmt.Errorf("%s kept approval %d in generation %d, want approval %d in generation %d", key, keptSeq, generation, approval, wantGeneration)
 	}
 	return nil
 }
@@ -880,6 +884,244 @@ func TestFirstArchitectOfABlockedTodoGetsOnlyTheStandingReview(t *testing.T) {
 	}
 }
 
+func TestFirstArchitectOfAReadmittedBlockedTodoGetsThePersonsNewReview(t *testing.T) {
+	t.Parallel()
+	t.Run("delivered review", func(t *testing.T) {
+		firstArchitectOfAReadmittedBlockedTodo(t, false)
+	})
+	t.Run("review committed before release but missing from the local record", func(t *testing.T) {
+		firstArchitectOfAReadmittedBlockedTodo(t, true)
+	})
+}
+
+func firstArchitectOfAReadmittedBlockedTodo(t *testing.T, missed bool) {
+	t.Helper()
+	r := newPersonHandoverRig(t, 1)
+	blocker := r.create(asSession, "Receive the safety inspection list", nil)
+	root := newHistoryReadmissionRoot(r, blocker.Key, "Inspect the safety cabinets", "Inspect every cabinet on the list.")
+	key, artifact := root.issue.Key, root.issue.PrimaryArtifactID
+	if missed {
+		r.tune = func(o *overrides) {
+			o.dropConsumedEvent = func(fact intake.Fact) bool {
+				review, ok := fact.(intake.DispatchArtifact)
+				return ok && review.Key == key && review.Kind == intake.DispatchArtifactChangesRequested
+			}
+		}
+	}
+	observer := observeHistoryReadmission(r, key)
+	observer.awaitParked(root)
+
+	firstTodo := historyPersonStatusEvent(r, r.setStatus(key, "todo"), "issue.updated")
+	if firstTodo.Seq <= root.approved.Seq {
+		t.Fatalf("premise: first Todo %d must follow approval %d", firstTodo.Seq, root.approved.Seq)
+	}
+	observer.handled(key, firstTodo)
+	observer.statusFrom(key, firstTodo, true)
+	observer.blockedGeneration(key, blocker.Key, firstTodo)
+	if err := historyRootPrepared(t.Context(), r, key, root.approved.Seq); err != nil {
+		t.Fatalf("premise: blocked generation 1 must hold approval %s: %v", root.approved.factID(), err)
+	}
+	observer.noGate(root.issue)
+
+	park := historyPersonStatusEvent(r, r.setStatus(key, "backlog"), "issue.updated")
+	if park.Seq <= firstTodo.Seq {
+		t.Fatalf("premise: Backlog %d must follow first Todo %d", park.Seq, firstTodo.Seq)
+	}
+	observer.handled(key, park)
+	testwait.WithinPolling(t, 20*time.Second, testwait.Poll, "the blocked root to record the person's Backlog in generation 1", func() bool {
+		row := readIssue(t, r.pool, key)
+		return row != nil && row.Generation == 1 && row.LastDispatchSeq >= park.Seq && row.Status == "backlog"
+	})
+	requireNoHistoryRootStart(t, r, key)
+
+	secondTodo := historyPersonStatusEvent(r, r.setStatus(key, "todo"), "issue.updated")
+	if secondTodo.Seq <= park.Seq {
+		t.Fatalf("premise: second Todo %d must follow Backlog %d", secondTodo.Seq, park.Seq)
+	}
+	observer.handled(key, secondTodo)
+	observer.statusFrom(key, secondTodo, true)
+	row := observer.blockedAtGeneration(key, blocker.Key, secondTodo, 2)
+	if row.TreeRun() != 2 || row.ReadmittedGeneration != 2 || row.ReadmittedSeq != secondTodo.Seq {
+		t.Fatalf("premise: generation 2 of %s must come from the person's Todo %s at %d, got %+v", key, secondTodo.factID(), secondTodo.Seq, row)
+	}
+	if err := historyRootPreparedInGeneration(t.Context(), r, key, root.approved.Seq, 2); err != nil {
+		t.Fatalf("premise: readmission must leave approval %s available for replacement: %v", root.approved.factID(), err)
+	}
+	observer.noGate(root.issue)
+
+	review := r.requestChanges(artifact, "List who will verify each inspection.")
+	if review.Version != root.review.Version || review.CarriesVersion != nil {
+		t.Fatalf("premise: want a direct changes request on approved version %d of %s, got %+v", root.review.Version, artifact, review)
+	}
+	changed := historyPersonReviewEvent(r, root.issue, review, secondTodo.Seq)
+	observer.handled(key, changed)
+	r.applied(changed)
+	observer.currentReview(root.issue, review, changed)
+	if missed {
+		if err := historyRootPreparedInGeneration(t.Context(), r, key, root.approved.Seq, 2); err != nil {
+			t.Fatalf("premise: Dispatch holds the newer review %s, but the blocked local root must still hold the old approval: %v", changed.factID(), err)
+		}
+	}
+
+	ctx := testwait.Context(t)
+	for _, event := range []scratchEvent{changed, root.approved} {
+		subject := dispatchSubject(key, event.Type)
+		seq, _ := historyAdmissionNotification(t, observer.stream, subject, event, 0)
+		message, err := observer.stream.GetMsg(ctx, seq)
+		if err != nil {
+			t.Fatalf("read the original %s for replay: %v", event.factID(), err)
+		}
+		ack, err := observer.js.Publish(ctx, subject, message.Data)
+		if err != nil {
+			t.Fatalf("replay %s: %v", event.factID(), err)
+		}
+		if ack.Duplicate || ack.Sequence <= seq {
+			t.Fatalf("replay of %s was not a fresh stream delivery after %d: %+v", event.factID(), seq, ack)
+		}
+		dispatchHandled(t, observer.js, r.cfg.Project, ack.Sequence)
+	}
+	observer.currentReview(root.issue, review, changed)
+	observer.blockedAtGeneration(key, blocker.Key, secondTodo, 2)
+	observer.noGate(root.issue)
+
+	closed, after := observer.closeBlocker(blocker.Key)
+	observer.released(key, closed, after)
+	start := observer.firstStartOfGeneration(t, key, 2)
+	if start.Kept == nil || start.Kept.Approved != 0 || len(start.Kept.Decisions) != 1 {
+		t.Fatalf("the first architect of %s received %+v, want only the changes request %s at %d with approval %s absent",
+			key, start.Kept, changed.factID(), changed.Seq, root.approved.factID())
+	}
+	got := start.Kept.Decisions[0]
+	ref := dispatch.DocumentRef(key, true, "")
+	if got.Issue != key || got.Ref != ref || got.Decision != record.DecisionDesignChangesRequested ||
+		got.Actor != "user:smoke" || !got.At.Equal(review.CreatedAt) || got.Artifact != artifact ||
+		got.Version != review.Version || got.Seq != changed.Seq {
+		t.Fatalf("the first architect of %s received %+v, want changes request %s for %s version %d at %s by user:smoke, sequence %d, with approval %s at %d absent",
+			key, got, changed.factID(), artifact, review.Version, review.CreatedAt, changed.Seq, root.approved.factID(), root.approved.Seq)
+	}
+	if named := fmt.Sprintf("%s (%s by user:smoke)", ref, record.DecisionDesignChangesRequested); !strings.Contains(start.Task, named) {
+		t.Fatalf("the first architect of %s did not receive the changes request %s in its task: %q", key, named, start.Task)
+	}
+}
+
+func TestFirstArchitectOfAReadmittedBlockedTodoGetsACommittedApproval(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		beforeTodo bool
+	}{
+		{name: "first approval committed after Todo but missing from the local record"},
+		{name: "new approval committed during the label stop but missing from the local record", beforeTodo: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newPersonHandoverRig(t, 1)
+			blocker := r.create(asSession, "Receive the laboratory inspection list", nil)
+			root := newHistoryParkedRoot(r, blocker.Key, "Inspect the laboratory cabinets", "Inspect every cabinet on the list.")
+			key, artifact := root.issue.Key, root.issue.PrimaryArtifactID
+			var previous scratchEvent
+			var previousVersion int
+			if tc.beforeTodo {
+				review := r.approve(artifact)
+				previous = historyPersonReviewEvent(r, root.issue, review, root.park.Seq)
+				previousVersion = review.Version
+			}
+			r.tune = func(o *overrides) {
+				o.dropConsumedEvent = func(fact intake.Fact) bool {
+					review, ok := fact.(intake.DispatchArtifact)
+					return ok && review.Key == key && review.ArtifactID == artifact &&
+						review.Kind == intake.DispatchArtifactApproved && review.Version > previousVersion
+				}
+			}
+			observer := observeHistoryReadmission(r, key)
+			observer.handled(key, root.park)
+			if tc.beforeTodo {
+				observer.handled(key, previous)
+			}
+			requireNoHistoryRootAdmission(t, r, key, "backlog")
+
+			firstTodo := historyPersonStatusEvent(r, r.setStatus(key, "todo"), "issue.updated")
+			observer.handled(key, firstTodo)
+			observer.blockedGeneration(key, blocker.Key, firstTodo)
+			if tc.beforeTodo {
+				if err := historyRootPrepared(t.Context(), r, key, previous.Seq); err != nil {
+					t.Fatalf("premise: generation 1 must retain the prior approval %s: %v", previous.factID(), err)
+				}
+			}
+			observer.noGate(root.issue)
+
+			stop := historyPersonStatusEvent(r, r.addLabel(key, asPerson, "inspection"), "issue.updated")
+			observer.handled(key, stop)
+			requireHeldRootBeforeSecondStart(t, r, key, stop.Seq)
+			requireNoHistoryRootStart(t, r, key)
+
+			var review scratchReview
+			var approved scratchEvent
+			if tc.beforeTodo {
+				version := r.editDocument(artifact, insertAtEnd("Record each cabinet number in the inspection log."))
+				review = r.approve(artifact)
+				approved = historyPersonReviewEvent(r, root.issue, review, stop.Seq)
+				if version <= previousVersion || review.Version != version {
+					t.Fatalf("premise: the new review must approve the revised version %d after %d, got %+v", version, previousVersion, review)
+				}
+				observer.handled(key, approved)
+				r.applied(approved)
+				requireHeldRootBeforeSecondStart(t, r, key, stop.Seq)
+				requireNoHistoryRootStart(t, r, key)
+			}
+
+			restored := historyPersonStatusEvent(r, r.addLabel(key, asPerson, dispatch.LegionLabel), "issue.updated")
+			observer.handled(key, restored)
+			requireHeldRootBeforeSecondStart(t, r, key, stop.Seq)
+			todo := historyPersonStatusEvent(r, r.setStatus(key, "todo"), "issue.updated")
+			var payload struct {
+				TodoAfterStop int64 `json:"todo_after_stop"`
+			}
+			if err := json.Unmarshal(todo.Payload, &payload); err != nil || payload.TodoAfterStop != stop.Seq {
+				t.Fatalf("premise: person Todo %s must name the label stop at %d, got %+v (%v)", todo.factID(), stop.Seq, payload, err)
+			}
+			observer.handled(key, todo)
+			observer.statusFrom(key, todo, true)
+			row := observer.blockedAtGeneration(key, blocker.Key, todo, 2)
+			if row.TreeRun() != 2 || row.ReadmittedGeneration != 2 || row.ReadmittedSeq != todo.Seq {
+				t.Fatalf("premise: generation 2 of %s must come from person Todo %s at %d, got %+v", key, todo.factID(), todo.Seq, row)
+			}
+			if tc.beforeTodo {
+				if approved.Seq >= todo.Seq {
+					t.Fatalf("premise: approval at %d must precede Todo at %d", approved.Seq, todo.Seq)
+				}
+				if err := historyRootPreparedInGeneration(t.Context(), r, key, previous.Seq, 2); err != nil {
+					t.Fatalf("premise: the blocked root must still hold the older approval %s: %v", previous.factID(), err)
+				}
+			} else {
+				review = r.approve(artifact)
+				approved = historyPersonReviewEvent(r, root.issue, review, todo.Seq)
+				observer.handled(key, approved)
+				r.applied(approved)
+				var kept bool
+				err := r.pool.QueryRow(t.Context(), `select exists (select from parked_decisions where issue = $1 and ref = $2)`,
+					key, dispatch.DocumentRef(key, true, "")).Scan(&kept)
+				if err != nil || kept {
+					t.Fatalf("premise: %s must have no retained primary review, found=%t (%v)", key, kept, err)
+				}
+			}
+			if review.CarriesVersion != nil {
+				t.Fatalf("premise: %s must be a direct approval, got %+v", approved.factID(), review)
+			}
+			observer.currentReview(root.issue, review, approved)
+			observer.blockedAtGeneration(key, blocker.Key, todo, 2)
+			observer.noGate(root.issue)
+
+			closed, after := observer.closeBlocker(blocker.Key)
+			observer.released(key, closed, after)
+			start := observer.firstStartOfGeneration(t, key, 2)
+			requireHistoryStartApproval(t, key, start, root.issue, review, approved)
+			if ref := dispatch.DocumentRef(key, true, ""); !strings.Contains(start.Task, ref) {
+				t.Fatalf("the first architect of %s did not receive the reviewed specification %s in its task: %q", key, ref, start.Task)
+			}
+		})
+	}
+}
+
 type historyReadmissionRoot struct {
 	issue    scratchIssue
 	park     scratchEvent
@@ -889,6 +1131,14 @@ type historyReadmissionRoot struct {
 
 func newHistoryReadmissionRoot(r *personHandoverRig, blocker, title, spec string) historyReadmissionRoot {
 	r.t.Helper()
+	root := newHistoryParkedRoot(r, blocker, title, spec)
+	root.review = r.approve(root.issue.PrimaryArtifactID)
+	root.approved = historyPersonReviewEvent(r, root.issue, root.review, root.park.Seq)
+	return root
+}
+
+func newHistoryParkedRoot(r *personHandoverRig, blocker, title, spec string) historyReadmissionRoot {
+	r.t.Helper()
 	issue := r.create(asSession, title, map[string]any{"labels": []string{dispatch.LegionLabel}, "spec": "# Spec\n\n" + spec + "\n"})
 	r.patch(issue.Key, asPerson, map[string]any{"blocked_by": []string{blocker}})
 	firstTodo := historyPersonStatusEvent(r, r.setStatus(issue.Key, "todo"), "issue.updated")
@@ -896,9 +1146,7 @@ func newHistoryReadmissionRoot(r *personHandoverRig, blocker, title, spec string
 	if park.Seq <= firstTodo.Seq {
 		r.t.Fatalf("premise: %s was parked after its first Todo %d, got %+v", issue.Key, firstTodo.Seq, park)
 	}
-	review := r.approve(issue.PrimaryArtifactID)
-	approved := historyPersonReviewEvent(r, issue, review, park.Seq)
-	return historyReadmissionRoot{issue: issue, park: park, review: review, approved: approved}
+	return historyReadmissionRoot{issue: issue, park: park}
 }
 
 func historyPersonStatusEvent(r *personHandoverRig, changed scratchIssue, kind string) scratchEvent {
@@ -931,6 +1179,10 @@ type historyReadmissionObserver struct {
 }
 
 func observeHistoryReadmission(r *personHandoverRig, keys ...string) historyReadmissionObserver {
+	return observeHistoryReadmissionOfGeneration(r, 0, keys...)
+}
+
+func observeHistoryReadmissionOfGeneration(r *personHandoverRig, generation uint64, keys ...string) historyReadmissionObserver {
 	t := r.t
 	t.Helper()
 	recordOutboxWrites(t, r.pool)
@@ -940,9 +1192,13 @@ func observeHistoryReadmission(r *personHandoverRig, keys ...string) historyRead
 		starts[key] = make(chan record.SuperviseRequest, 1)
 		first[key] = new(sync.Once)
 	}
+	tune := r.tune
 	r.tune = func(o *overrides) {
+		if tune != nil {
+			tune(o)
+		}
 		o.beforeStartTask = func(_ context.Context, row record.OutboxRow, start record.SuperviseRequest) {
-			if once := first[row.Issue]; once != nil && start.Role == claim.RoleArchitect {
+			if once := first[row.Issue]; once != nil && start.Role == claim.RoleArchitect && (generation == 0 || start.Generation == generation) {
 				once.Do(func() { starts[row.Issue] <- start })
 			}
 		}
@@ -999,6 +1255,10 @@ func (o historyReadmissionObserver) statusFrom(key string, event scratchEvent, o
 }
 
 func (o historyReadmissionObserver) blockedGeneration(key, blocker string, todo scratchEvent) {
+	o.blockedAtGeneration(key, blocker, todo, 1)
+}
+
+func (o historyReadmissionObserver) blockedAtGeneration(key, blocker string, todo scratchEvent, generation uint64) *record.Issue {
 	r, t := o.r, o.r.t
 	t.Helper()
 	view, err := o.client.WorkflowSnapshot(t.Context(), key)
@@ -1009,12 +1269,13 @@ func (o historyReadmissionObserver) blockedGeneration(key, blocker string, todo 
 	var row *record.Issue
 	testwait.WithinPolling(t, 20*time.Second, testwait.Poll, fmt.Sprintf("%s to record the person's Todo at %d", key, todo.Seq), func() bool {
 		row = readIssue(t, r.pool, key)
-		return row != nil && row.LastDispatchSeq >= todo.Seq
+		return row != nil && row.LastDispatchSeq >= todo.Seq && row.Generation >= generation
 	})
-	if row.Generation != 1 || row.Tree != key || row.Status != "todo" || row.StoppedBy != "" {
-		t.Fatalf("premise: %s has a first generation at the person's Todo and no local stop, got %+v", key, row)
+	if row.Generation != generation || row.Tree != key || row.Status != "todo" || row.StoppedBy != "" {
+		t.Fatalf("premise: %s has generation %d at the person's Todo and no local stop, got %+v", key, generation, row)
 	}
 	requireNoHistoryRootStart(t, r, key)
+	return row
 }
 
 func (o historyReadmissionObserver) currentReview(issue scratchIssue, review scratchReview, event scratchEvent) {
@@ -1068,8 +1329,13 @@ func (o historyReadmissionObserver) released(key string, closed scratchEvent, af
 
 func (o historyReadmissionObserver) firstStart(t *testing.T, key string) record.SuperviseRequest {
 	t.Helper()
+	return o.firstStartOfGeneration(t, key, 1)
+}
+
+func (o historyReadmissionObserver) firstStartOfGeneration(t *testing.T, key string, generation uint64) record.SuperviseRequest {
+	t.Helper()
 	var start record.SuperviseRequest
-	testwait.WithinPolling(t, 20*time.Second, testwait.Poll, "the first architect to start after the blocker closed", func() bool {
+	testwait.WithinPolling(t, 20*time.Second, testwait.Poll, "the architect's first task", func() bool {
 		select {
 		case start = <-o.starts[key]:
 			return true
@@ -1077,8 +1343,8 @@ func (o historyReadmissionObserver) firstStart(t *testing.T, key string) record.
 			return false
 		}
 	})
-	if start.Generation != 1 {
-		t.Fatalf("the first architect of %s started in generation %d, want 1: %+v", key, start.Generation, start)
+	if start.Generation != generation {
+		t.Fatalf("the first architect of %s started in generation %d, want %d: %+v", key, start.Generation, generation, start)
 	}
 	return start
 }

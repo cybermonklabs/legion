@@ -2,6 +2,7 @@
 set -euo pipefail
 
 PYTHONDONTWRITEBYTECODE=1 python3 - "${1:-.}" <<'PY'
+import re
 import sys
 from pathlib import Path
 
@@ -11,6 +12,8 @@ root = Path(sys.argv[1])
 CI = ".github/workflows/ci.yaml"
 MAIN_CACHE = ".github/workflows/main-cache.yaml"
 OWN_BASE = "Find the comparison base"
+# A pull request's ci waits for its Daemon rollback run (ci-daemon-rollback.py); main has no such run.
+OWN_ROLLBACK_WAIT = "Wait for the daemon rollback check"
 MAIN_CACHE_JOBS = {
     "select": {OWN_BASE, "Divide the selection into parts", "Keep the selection for the parts"},
     "main-cache": {"Fetch the run's selection", "Take this part of the selection"},
@@ -26,6 +29,9 @@ TAILNET_SECRET = "BUILD_SERVICE_TAILNET"
 READ_STEP, JOIN_STEP = "Read the build service's private network", "Join the build service's private network"
 TAILNET_STEPS = {READ_STEP, JOIN_STEP}
 TAILNET_GATE = "[[ -z $BUILD_SERVICE ]] || "
+SECRET_READ = re.compile(r"secrets\.BUILD_SERVICE(?![A-Za-z0-9_])", re.IGNORECASE)
+BASE_GATE = "env.LEGION_BASE_SIGNS_IN != 'false'"
+FREE_DISK_STEP = "Free disk space"
 
 
 def job_settings(path, job):
@@ -72,7 +78,7 @@ def mirrors(ci_step, cache_step):
     return ci_step == cache_step or permits_ci_cache_skip(ci_step, cache_step)
 
 
-ci_timeout, ci = shared(CI, "ci", {OWN_BASE})
+ci_timeout, ci = shared(CI, "ci", {OWN_BASE, OWN_ROLLBACK_WAIT})
 problems = []
 mirrored = set()
 for job, own in MAIN_CACHE_JOBS.items():
@@ -102,6 +108,10 @@ for path in (CI, MAIN_CACHE):
                 problems.append(f"{path}: job {job}'s step {label(step)} names {TAILNET_SECRET}, which Bazel would publish")
             if step.get("name") == READ_STEP and not str(step.get("run") or "").startswith(TAILNET_GATE):
                 problems.append(f"{path}: job {job}'s step {label(step)} runs without the BUILD_SERVICE gate, so a run that cannot sign in would join the private network")
+            env = step.get("env") or {}
+            for value in env.values() if isinstance(env, dict) else [env]:
+                if SECRET_READ.search(str(value)) and BASE_GATE not in str(value) and step.get("name") != FREE_DISK_STEP:
+                    problems.append(f"{path}: job {job}'s step {label(step)} reads BUILD_SERVICE without {BASE_GATE}, so a comparison base that cannot sign in would get it")
         if TAILNET_SECRET in str({key: value for key, value in settings.items() if key != "steps"}).upper():
             problems.append(f"{path}: job {job} names {TAILNET_SECRET} outside its steps, which Bazel would publish")
     if TAILNET_SECRET in str({key: value for key, value in doc.items() if key != "jobs"}).upper():

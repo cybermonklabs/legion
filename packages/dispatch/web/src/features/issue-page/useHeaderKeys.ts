@@ -1,9 +1,9 @@
-import type { IssuePriority } from "../../api/types";
+import type { IssuePriority } from "@legion/contracts";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
 import { STATUS_TRIGGER_SELECTOR } from "../../components/list/status-select";
 import { outsideAskCard } from "../inbox/ask-card";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
-import { useKeymap } from "../shell/keymap";
+import { takesPageKeys, useKeymap } from "../shell/keymap";
 import { ACTION_WORDS, CHIP_ACTIONS, chipBox } from "./approval-chip-box";
 import { ISSUE_ACTIONS_BUTTON } from "./IssueActionsMenu";
 import { EDIT_TITLE_BUTTON } from "./IssueTitleRow";
@@ -42,7 +42,7 @@ function focusedApprovalAction(action: keyof typeof ACTION_WORDS): HTMLButtonEle
 }
 
 function outsideInputsAndAskCards(): boolean {
-  return !(document.activeElement instanceof HTMLInputElement) && outsideAskCard();
+  return !takesPageKeys(document.activeElement) && outsideAskCard();
 }
 
 export function useHeaderKeys(

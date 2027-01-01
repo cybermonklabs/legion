@@ -1,10 +1,11 @@
 /** @stack real the priority's description editor loads the description the server stores, and the
  *  server stores what a paste writes back and keeps each version in the priority's history */
 import { SAVE_AFTER_MS } from "../web/src/features/priorities/InPlaceField";
-import { createPriority, getPriorityHistory, listPriorities } from "./api";
+import { createPriority, listPriorities, listPriorityActs } from "./api";
+import { dragAcrossCells, tableCell } from "./editor";
 import { engineTables } from "./read-back";
 import { spendPageClock } from "./round-trips";
-import { expect, type Locator, type Page, test } from "./test";
+import { expect, type Locator, test } from "./test";
 import { watchApiRequests } from "./traffic";
 import { asUser } from "./users";
 
@@ -18,23 +19,6 @@ function cellsPerRow(editor: Locator): Promise<number[]> {
     .evaluateAll((rows) => rows.map((row) => row.querySelectorAll("th, td").length));
 }
 
-async function dragAcrossCells(page: Page, editor: Locator, from: string, to: string) {
-  const middle = async (text: string) => {
-    const cell = editor.locator("th, td").filter({ hasText: new RegExp(`^${text}$`) });
-    await expect(cell, `the editor draws no one cell holding ${text}`).toHaveCount(1);
-    await expect(cell, `the cell holding ${text} is not drawn`).toBeVisible();
-    const box = await cell.boundingBox();
-    if (box === null) throw new Error(`the cell holding ${text} has no layout`);
-    return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-  };
-  const start = await middle(from);
-  const end = await middle(to);
-  await page.mouse.move(start.x, start.y);
-  await page.mouse.down();
-  await page.mouse.move(end.x, end.y, { steps: 10 });
-  await page.mouse.up();
-}
-
 // SLOW(>=2s): one open of a priority's page, a mouse drag and Ctrl+C, the editor's save wait spent
 test("a copy of b to d across the short row of a table in a priority's description, pasted into 1 of the table after it, writes b, an empty cell and d there and no other cell, and the drag and the copy write no version", async ({
   browser,
@@ -45,9 +29,9 @@ test("a copy of b to d across the short row of a table in a priority's descripti
     title: "Copy across a short row",
   });
   const storedDescription = async () =>
-    (await listPriorities()).priorities?.find((row) => row.id === priority.id)?.description;
+    (await listPriorities()).find((row) => row.id === priority.id)?.description;
   const descriptionVersions = async () =>
-    (await getPriorityHistory(priority.id)).filter((act) => act.field === "description").length;
+    (await listPriorityActs(priority.id)).filter((act) => act.field === "description").length;
   const stored = await storedDescription();
   const versions = await descriptionVersions();
 
@@ -78,7 +62,7 @@ test("a copy of b to d across the short row of a table in a priority's descripti
       });
     });
 
-    await dragAcrossCells(page, editor, "b", "d");
+    await dragAcrossCells(page, tableCell(editor, "b"), tableCell(editor, "d"));
     await expect(
       editor.locator(".selectedCell"),
       "the drag selected other cells than b and d"

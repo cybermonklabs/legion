@@ -166,3 +166,132 @@ func TestTheWaitingLineExplainsReadyTasksInDispatchRank(t *testing.T) {
 		}
 	}
 }
+
+func TestTheWaitingLineExplainsWhatGoesAheadOfANewStart(t *testing.T) {
+	t.Parallel()
+	const owed, fresh, task = "LEGION-30", "LEGION-20", "LEGION-10"
+	owedAt := projectedAt.Add(-time.Hour)
+	ready := treeRoot(task, "in_progress", phase.Testing)
+	ready.LastDispatchSeq = 4
+	store := projectionStore{
+		issues: []record.Issue{
+			treeRoot(owed, "in_progress", phase.Implementing),
+			treeRoot(fresh, "todo", phase.Admitted),
+			ready,
+		},
+		lifecycles: []string{owed, task},
+		owed:       []record.OwedStart{{Issue: owed, ID: 1, CreatedAt: owedAt}},
+		visible:    map[string]record.VisibleBlockers{task: {Revision: 4, ReadyTaskWork: true}},
+		rank: record.RankState{Decision: &record.RankDecision{
+			Project: "LEGION", Setting: record.BoardRankAlone, ReadAt: projectedAt,
+			Committed: &record.CommittedOrder{Revision: 1, Keys: []string{fresh, task, owed}},
+		}},
+	}
+	state, err := Project(t.Context(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
+	if err != nil {
+		t.Fatalf("project the ranked line: %v", err)
+	}
+	if got, want := state.Admission.Waiting, []string{owed, fresh, task}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("waiting line = %v, want %v", got, want)
+	}
+	line := state.Issues[owed].WaitingLine
+	if line == nil || line.Place != 1 || line.Length != 3 {
+		t.Fatalf("owed issue's waiting line = %+v, want place 1 of 3", line)
+	}
+	want := "Its work came back at " + owedAt.UTC().Format(time.RFC3339) +
+		". It is 1st of 2 issues whose work came back, and it takes a free slot before the issues that have not started."
+	if line.Reason != want {
+		t.Errorf("owed issue's waiting line explains %q, want %q", line.Reason, want)
+	}
+}
+
+func TestTheWaitingLineCountsReadyTasksBeforeNewStarts(t *testing.T) {
+	t.Parallel()
+	const owed, fresh, task, secondOwed, higher = "LEGION-30", "LEGION-20", "LEGION-10", "LEGION-40", "LEGION-50"
+	owedAt := projectedAt.Add(-time.Hour)
+	for _, tc := range []struct {
+		name        string
+		bands       bool
+		line        []string
+		owedReason  string
+		freshReason string
+	}{
+		{
+			name:       "committed order",
+			line:       []string{owed, task, fresh},
+			owedReason: "It is 1st of 2 issues whose work came back, and they take the free slots before the issues that have not started.",
+			freshReason: "It has not started. It is 1st of 1 issue that has not started, in Dispatch's delivery rank, " +
+				"and 2 issues whose work came back stand ahead of all of them.",
+		},
+		{
+			name:  "priority bands",
+			bands: true,
+			line:  []string{higher, owed, secondOwed, task, fresh},
+			owedReason: "It waits at P1, its own priority. It is 1st of 3 issues at P1 whose work came back, " +
+				"and they take the free slots before the issues at P1 that have not started.",
+			freshReason: "It has not started. It waits at P1, its own priority. " +
+				"It is 1st of 1 issue at P1 that has not started, in Dispatch's delivery rank, " +
+				"and 3 issues at P1 whose work came back stand ahead of all of them.",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ready := treeRoot(task, "in_progress", phase.Testing)
+			ready.LastDispatchSeq = 4
+			ready.MovedAt = projectedAt.Add(-time.Minute)
+			decision := &record.RankDecision{
+				Project: "LEGION", Setting: record.BoardRankAlone, ReadAt: projectedAt,
+				Committed: &record.CommittedOrder{Revision: 1, Keys: []string{task, fresh, owed}},
+			}
+			store := projectionStore{
+				issues: []record.Issue{
+					treeRoot(owed, "in_progress", phase.Implementing),
+					treeRoot(fresh, "todo", phase.Admitted),
+					ready,
+				},
+				lifecycles: []string{owed, task},
+				owed:       []record.OwedStart{{Issue: owed, ID: 1, CreatedAt: owedAt}},
+				visible:    map[string]record.VisibleBlockers{task: {Revision: 4, ReadyTaskWork: true}},
+				rank:       record.RankState{Decision: decision},
+			}
+			if tc.bands {
+				store.issues = append(store.issues, treeRoot(secondOwed, "in_progress", phase.Implementing))
+				for i := range store.issues {
+					store.issues[i].Priority = record.P1
+				}
+				early := treeRoot(higher, "todo", phase.Admitted)
+				early.Priority = record.P0
+				store.issues = append(store.issues, early)
+				store.lifecycles = append(store.lifecycles, secondOwed)
+				store.owed = append(store.owed, record.OwedStart{Issue: secondOwed, ID: 2, CreatedAt: owedAt.Add(time.Minute)})
+				*decision = record.RankDecision{
+					Project: "LEGION", Setting: record.PriorityFirst, ReadAt: projectedAt,
+					Bands: []record.RankBand{
+						{Band: "P0", Starting: []string{higher}},
+						{Band: "P1", Returned: []string{owed, secondOwed, task}, Starting: []string{fresh}},
+					},
+					First: higher, Waiting: []string{task, fresh, owed, secondOwed, higher},
+				}
+			}
+			state, err := Project(t.Context(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
+			if err != nil {
+				t.Fatalf("project the ranked line: %v", err)
+			}
+			if got := state.Admission.Waiting; !reflect.DeepEqual(got, tc.line) {
+				t.Fatalf("waiting line = %v, want %v", got, tc.line)
+			}
+			for key, want := range map[string]string{
+				owed:  "Its work came back at " + owedAt.UTC().Format(time.RFC3339) + ". " + tc.owedReason,
+				fresh: tc.freshReason,
+			} {
+				line := state.Issues[key].WaitingLine
+				if line == nil {
+					t.Fatalf("%s carries no waiting line", key)
+				}
+				if line.Reason != want {
+					t.Errorf("%s waiting line explains %q, want %q", key, line.Reason, want)
+				}
+			}
+		})
+	}
+}

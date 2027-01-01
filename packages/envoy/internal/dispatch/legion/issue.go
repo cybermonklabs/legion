@@ -4,8 +4,8 @@ package legion
 // an issue's newest observations read as its phase, its slot, what it waits on and the claims of
 // its roles (IssueState), and where the project's admission block puts it (AdmissionOf, and
 // Admission's Place, Blockers and BlockersOf). Two readers take an issue through it: the Legion
-// board, whose cards are every issue of the project (api/legion_board.go), and one issue's read,
-// GET /api/v1/issues/{key}/legion, which reads that issue alone (ReadIssue). One rule stated twice
+// board, whose cards are every issue of the project (api/core/legion_board.go), and one issue's read,
+// GET /api/v2/issues/{key}?include=legion, which reads that issue alone (ReadIssue). One rule stated twice
 // is two rules, and a card that put an issue in one phase, or a role in a turn, while the issue's
 // own answer said another would be two answers about the same issue a page draws side by side (the
 // spec's R1: "the card and the answer agree on the phase, the roles in a turn and the slot").
@@ -77,9 +77,8 @@ type RoleClaim struct {
 // field the newest good read no longer carries (recordObservations), so it clears the slot, the
 // wait and a role's claim; a claim whose value is not a string names no state, and is no claim
 // either. A field this does not name, such as the issue's `tree`, is not part of its state. The
-// slot is decoded by the one decode of the field (ParseSlot), which the stored per-issue facts
-// read it by too. The wait keeps value's own bytes, so a caller hands value over and does not
-// write to it again.
+// slot is decoded by the one decode of the field (ParseSlot). The wait keeps value's own bytes, so a
+// caller hands value over and does not write to it again.
 func (s *IssueState) Observe(field string, value []byte, at time.Time) {
 	switch {
 	case field == FieldPhase:
@@ -176,10 +175,9 @@ func (a *Admission) Place(key string) (place, length int, ok bool) {
 
 // AdmissionOf is the admission block a newest `admission` value holds, or nil where the value does
 // not decode as one. The board and one issue's read both take the project's `admission` row
-// through it (api/legion_board.go's observeProject, ReadIssue), so both read a value of another
+// through it (api/core/legion_board.go's observeProject, ReadIssue), so both read a value of another
 // shape as no block: the daemon owns the wire shape, and a reader of one names what it expects
-// rather than trusting it. It is the one decode of the block, which the metrics and the stored
-// per-issue facts read it by too.
+// rather than trusting it.
 func AdmissionOf(value []byte) *Admission {
 	var admission Admission
 	if err := json.Unmarshal(value, &admission); err != nil {
@@ -234,6 +232,28 @@ const RecordedStopReasonSQL = `case
 		then case when ` + personOrControllerEventSQL + ` then ` + statusStopReasonSQL + `
 			else 'Dispatch cannot verify the last stop.' end
 end`
+
+const personEventSQL = `(actor->>'kind' = 'user' and actor->>'id' <> '')`
+
+// PersonTodoAfterStopSQL recognizes an explicit Todo that changed the status authority without changing its value.
+const PersonTodoAfterStopSQL = `(type = 'issue.updated' and payload->>'status' = 'todo' and ` + personEventSQL + `
+	and payload->'todo_after_stop' between '1'::jsonb and to_jsonb(seq - 1))`
+
+// UnclearedRootStop reads the stop an explicit person Todo must clear, through the issue's locked revision.
+func UnclearedRootStop(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, key string, through int) (int64, error) {
+	var stop int64
+	err := q.QueryRow(ctx, `select coalesce((
+		select stop.stop_seq from public.workflow_task_stop_before($1, $2::bigint + 1) stop
+		where not stop.child and not exists (
+			select from public.workflow_task_issue_lifecycle resumed
+			where resumed.issue_key = $1 and resumed.seq > stop.stop_seq and resumed.seq <= $2
+				and not resumed.stops_work
+		)
+	), 0)`, key, through).Scan(&stop)
+	return stop, err
+}
 
 // ManagingParentParkNoticeSQL checks an event against the exact ancestor park that issued the notice.
 // The actor and source role must agree, since a managing session can also write as a controller.
@@ -309,9 +329,8 @@ func UnclearedChildStop(ctx context.Context, q interface {
 // in the order the daemon stored it, never sorted, and nil for a nil Admission. It is the one rule
 // of which entry names an issue's blockers: the map is filled in the block's stored order, so an
 // issue two entries name, which no daemon sends, takes the last of them. The waiting line the
-// board and the stored facts place their issues by reads the whole map once (NewWaitingLine), and
-// BlockersOf reads one issue's list from it. Each list is the block's own; a caller reads it and
-// does not change it.
+// board places its issues by reads the whole map once (NewWaitingLine), and BlockersOf reads one
+// issue's list from it. Each list is the block's own; a caller reads it and does not change it.
 func (a *Admission) Blockers() map[string][]string {
 	if a == nil {
 		return nil

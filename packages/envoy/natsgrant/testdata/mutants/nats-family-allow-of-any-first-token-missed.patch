@@ -1,0 +1,14 @@
+# nats-family-allow-of-any-first-token-missed: an allow that begins with *. gets no deny of a family.
+# package: ./natsgrant/
+# must fail: TestAnAllowOfAnyFirstTokenIsDeniedEachFamily
+--- a/packages/envoy/natsgrant/families.go
++++ b/packages/envoy/natsgrant/families.go
+@@ -353,7 +353,7 @@
+ 		}
+ 	}
+ 	for _, allow := range allows {
+-		if overlap(allow, capture) && admitsSubject(patternOf(capture), patternOf(allow), denies) {
++		if !strings.HasPrefix(allow, "*.") && overlap(allow, capture) && admitsSubject(patternOf(capture), patternOf(allow), denies) {
+ 			return false
+ 		}
+ 	}

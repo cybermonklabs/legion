@@ -18,13 +18,14 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -175,20 +176,20 @@ func TestAProvenWorkerReportsTheCurrentLaunchWithoutTheDaemon(t *testing.T) {
 	started := apitest.ImplementerStart(apitest.DaemonSessionOf(apitest.BrokerTestProject))
 	start(older, started)
 
-	legacy := apitest.WantStatus(t, "write an ordinary handoff on the old route",
-		rig.Serve(worker.Presenting(t, http.MethodPost, "/api/v1/issues/"+issue+"/handoffs/implement", "reporting-worker",
-			map[string]any{"body": ordinaryBody})), http.StatusCreated)
-	ordinary := apitest.DecodeBody[model.HandoffSummary](t, legacy)
+	ordinaryAnswer := apitest.WantStatus(t, "write an ordinary handoff",
+		rig.Serve(worker.Presenting(t, http.MethodPost, "/api/v2/issues/"+issue+"/handoffs", "reporting-worker",
+			map[string]any{"phase": "implement", "body": ordinaryBody})), http.StatusCreated)
+	ordinary := apitest.DecodeBody[model.HandoffSummary](t, ordinaryAnswer)
 	readHandoff := func(id string) model.Handoff {
 		t.Helper()
 		return apitest.DecodeBody[model.Handoff](t, apitest.WantStatus(t, "read handoff "+id,
-			rig.AsPerson(t, http.MethodGet, "/api/v1/handoffs/"+id, nil), http.StatusOK))
+			rig.AsPerson(t, http.MethodGet, "/api/v2/handoffs/"+id, nil), http.StatusOK))
 	}
 	if ordinary.ID == "" || ordinary.Version != 1 || readHandoff(ordinary.ID).Body != ordinaryBody {
-		t.Fatalf("the old route did not store ordinary handoff text: %s", legacy.Body.String())
+		t.Fatalf("the handoff write did not store ordinary handoff text: %s", ordinaryAnswer.Body.String())
 	}
-	if fields := apitest.DecodeBody[map[string]json.RawMessage](t, legacy); fields["run"] != nil || fields["launch"] != nil || fields["receipt"] != nil {
-		t.Fatalf("the old route answered a report receipt: %s", legacy.Body.String())
+	if fields := apitest.DecodeBody[map[string]json.RawMessage](t, ordinaryAnswer); fields["run"] != nil || fields["launch"] != nil || fields["receipt"] != nil {
+		t.Fatalf("the handoff write answered a report receipt: %s", ordinaryAnswer.Body.String())
 	}
 	reportEvents := func() int64 {
 		t.Helper()
@@ -485,21 +486,26 @@ func TestAProvenWorkerReportsTheCurrentLaunchWithoutTheDaemon(t *testing.T) {
 	if !apitest.Replayed(keptBlock) || keptBlock.Body.String() != blockedAnswer.Body.String() {
 		t.Fatalf("handoff refusal after sweep = %s, replayed = %t, want %s", keptBlock.Body.String(), apitest.Replayed(keptBlock), blockedAnswer.Body.String())
 	}
-	_, err = rig.Database.Pool.Exec(t.Context(), `
-		insert into request_keys (login, idempotency_key, request_digest, method, path)
-		select key_owner, request_key, request_digest, 'PUT', $2
-		from workflow_run_report_refusals where request_key = $1
-	`, refusedKey, path)
-	if !issues.IsReportRefusalKeyForTest(err) {
-		t.Fatalf("the report-only trigger did not refuse a new ordinary claim for the kept key on %s: %v", path, err)
-	}
-	_, err = rig.Database.Pool.Exec(t.Context(), `
-		insert into request_keys (login, idempotency_key, request_digest, method, path)
-		select key_owner, request_key, request_digest, 'PUT', $2
-		from workflow_run_report_acceptances where request_key = $1
-	`, ordinaryKey, path)
-	if !issues.IsReportAcceptanceKeyForTest(err) {
-		t.Fatalf("the report-only trigger allowed a new ordinary claim for the accepted key on %s: %v", path, err)
+	for _, claimed := range []struct{ method, path string }{
+		{http.MethodPut, path},
+		{http.MethodPost, core.InternalPrefix + strings.TrimPrefix(path, "/api/v2")},
+	} {
+		_, err = rig.Database.Pool.Exec(t.Context(), `
+			insert into request_keys (login, idempotency_key, request_digest, method, path)
+			select key_owner, request_key, request_digest, $2, $3
+			from workflow_run_report_refusals where request_key = $1
+		`, refusedKey, claimed.method, claimed.path)
+		if !issues.IsReportRefusalKeyForTest(err) {
+			t.Fatalf("the report-only trigger did not refuse a new ordinary claim for the kept key on %s %s: %v", claimed.method, claimed.path, err)
+		}
+		_, err = rig.Database.Pool.Exec(t.Context(), `
+			insert into request_keys (login, idempotency_key, request_digest, method, path)
+			select key_owner, request_key, request_digest, $2, $3
+			from workflow_run_report_acceptances where request_key = $1
+		`, ordinaryKey, claimed.method, claimed.path)
+		if !issues.IsReportAcceptanceKeyForTest(err) {
+			t.Fatalf("the report-only trigger allowed a new ordinary claim for the accepted key on %s %s: %v", claimed.method, claimed.path, err)
+		}
 	}
 	commentPath := "/api/v1/issues/" + issue + "/comments"
 	commentBody := map[string]any{"body": "An unrelated write under an expired report key"}

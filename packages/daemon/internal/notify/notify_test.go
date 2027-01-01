@@ -230,6 +230,7 @@ func TestAPublishTheListenerRefusesIsMarkedByItsStatusAlone(t *testing.T) {
 		{"404 whose complete body exceeds the diagnostic limit", http.StatusNotFound, strings.Repeat("Z", 5000), false, true, "", 4096},
 		{"control: 404 cut off after the diagnostic limit", http.StatusNotFound, strings.Repeat("Z", 5000), true, false, "unreadable", 0},
 		{"control: 401", http.StatusUnauthorized, `{"error":"unauthorized"}`, false, false, "error_401", 0},
+		{"control: 410 whose body is no JSON", http.StatusGone, `<html><body>410 Gone</body></html>`, false, false, "error_410", 0},
 		{"control: 421", http.StatusMisdirectedRequest, `{"error":"request Host is not a host this listener serves"}`, false, false, "error_421", 0},
 		{"control: 500", http.StatusInternalServerError, `{"error":"nats: no response from stream"}`, false, false, "error_500", 0},
 		{"control: 503", http.StatusServiceUnavailable, `{"error":"envoy: the message bus did not answer"}`, false, false, "error_503", 0},
@@ -268,6 +269,30 @@ func TestAPublishTheListenerRefusesIsMarkedByItsStatusAlone(t *testing.T) {
 		})
 	}
 }
+
+func TestAPublishThatTheListenerCallsEndedIsOver(t *testing.T) {
+	const said = "envoy: the message to role legion-demo-implementer under this key has ended unread (expired)"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusGone)
+		_, _ = w.Write([]byte(`{"error":"` + said + `"}`))
+	}))
+	defer server.Close()
+	publisher := New(server.URL, "")
+	for name, publish := range map[string]func(context.Context, string, string, any, string) (Published, error){"kept": publisher.PublishKept, "not kept": publisher.Publish} {
+		t.Run(name, func(t *testing.T) {
+			taken, err := publish(t.Context(), "notifications.role.legion-demo-implementer", "held on DEMO-1", nil, "legion-outbox:11")
+			var ended *EndedError
+			if !errors.As(err, &ended) || ended.Reason != said || taken != (Published{}) {
+				t.Fatalf("the publish answered %+v, %v; want the end with the listener's words", taken, err)
+			}
+			if errors.Is(err, ErrPublishRefused) || errors.As(err, new(*UndecidedError)) {
+				t.Errorf("%v reads as a refusal, which goes out again under a new key, or as no decision, which goes out again under its own", err)
+			}
+		})
+	}
+}
+
 func TestHTTPPublisherPublishKeptTellsAKeptMessageFromADeliveredOne(t *testing.T) {
 	long := strings.Repeat("x", refusalBodyLimit+1)
 	for _, tc := range []struct {
@@ -495,7 +520,7 @@ func TestSendRefusesForGoodOnlyA4xxThatIsNoOutage(t *testing.T) {
 				w.WriteHeader(tc.status)
 			}))
 			defer server.Close()
-			err := New(server.URL, "").Send(context.Background(), Message{Target: "ses_asker", SourceSession: "ses_tester", Text: "Plum.", IdempotencyKey: "k1"})
+			err := newTestPublisher(server, "").Send(context.Background(), Message{Target: "ses_asker", SourceSession: "ses_tester", Text: "Plum.", IdempotencyKey: "k1"})
 			if err == nil || !strings.Contains(err.Error(), strconv.Itoa(tc.status)) {
 				t.Fatalf("a send answered %d = %v, want an error naming the status", tc.status, err)
 			}
@@ -538,7 +563,7 @@ func TestSendTellsARefusalOfTheMessageItselfApart(t *testing.T) {
 				_, _ = w.Write([]byte(tc.body))
 			}))
 			defer server.Close()
-			err := New(server.URL, "").Send(context.Background(), Message{Target: "ses_merger", SourceSession: "ses_daemon", Text: "Plum.", IdempotencyKey: "k1", LiveOnly: true})
+			err := newTestPublisher(server, "").Send(context.Background(), Message{Target: "ses_merger", SourceSession: "ses_daemon", Text: "Plum.", IdempotencyKey: "k1", LiveOnly: true})
 			if !errors.Is(err, ErrRefused) {
 				t.Fatalf("a send answered %d = %v, want ErrRefused, which every caller of Send reads", tc.status, err)
 			}

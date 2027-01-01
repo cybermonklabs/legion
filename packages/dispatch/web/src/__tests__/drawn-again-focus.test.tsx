@@ -95,7 +95,6 @@ function shellAt(
   api.whoAmI = async () => ({ event_head: "0", kind: "user", login: "alice" });
   api.listMyReplies = async () => ({ as_of: "", limit: 0, offset: 0, rows: [], total: 0 });
   api.getCredentialPending = async () => null;
-  api.getAsksWaitingCount = async () => ({ count: 0 });
   api.getMyState = async () => ({});
   api.getMyAgentState = async () => ({});
   api.listAgents = async () => [];
@@ -113,7 +112,7 @@ function shellAt(
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
     spyOn(api, "listSteps").mockResolvedValue({ issue: issue.key, tasks: [] }),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
-    spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+    spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
     spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]),
     spyOn(api, "getIssueCollaborators").mockResolvedValue({
       agents: [],

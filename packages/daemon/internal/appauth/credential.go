@@ -227,7 +227,11 @@ func ControllerCredential(source Source, served func(ghrepo.Repository) bool, re
 		if err != nil {
 			return ghconfig.Bundle{}, err
 		}
-		owners, err := source.InstalledOwners(ctx, appRole)
+		owner := strings.ToLower(defaultOwner)
+		owners, err := installedOwnersHolding(ctx, source, appRole, func(owners []string) bool {
+			layout, _ := bundleDirs(owners, served, renames, ghrepo.Repository{})
+			return owner == "" || layout.owners[owner]
+		})
 		if err != nil {
 			return ghconfig.Bundle{}, fmt.Errorf("read the owners the %s App is installed on for %s: %w", appRole, claim.RoleController, err)
 		}
@@ -238,7 +242,6 @@ func ControllerCredential(source Source, served func(ghrepo.Repository) bool, re
 		if err != nil {
 			return ghconfig.Bundle{}, err
 		}
-		owner := strings.ToLower(defaultOwner)
 		if owner != "" && !ghconfig.IsOwner(owner) {
 			return ghconfig.Bundle{}, noDirectoryName(owner)
 		}
@@ -251,6 +254,15 @@ func ControllerCredential(source Source, served func(ghrepo.Repository) bool, re
 		}
 		return bundle, err
 	}
+}
+
+func installedOwnersHolding(ctx context.Context, source OwnerInstallations, role AppRole, holds func([]string) bool) ([]string, error) {
+	if holding, ok := source.(interface {
+		installedOwnersHolding(context.Context, AppRole, func([]string) bool) ([]string, error)
+	}); ok {
+		return holding.installedOwnersHolding(ctx, role, holds)
+	}
+	return source.InstalledOwners(ctx, role)
 }
 
 func installedLayout(ctx context.Context, installations OwnerInstallations, appRole AppRole, role claim.Role,
@@ -499,9 +511,12 @@ func dirEntry(ctx context.Context, tokens Tokens, appRole AppRole, hold dirLease
 func LaunchFailure(err error) error {
 	var trouble *TransientError
 	var failed *commandFailed
+	var parked *ParkedRead
 	switch {
 	case err == nil, errors.As(err, new(*runtime.CredentialRefused)), errors.As(err, new(*runtime.CredentialWaits)):
 		return err
+	case errors.As(err, &parked):
+		return &runtime.CredentialWaits{Err: err, RetryAfter: parked.RetryAfter}
 	case errors.As(err, &trouble):
 		return &runtime.CredentialWaits{Err: err, RetryAfter: rateLimitWait(err)}
 	case errors.Is(err, runtime.ErrNoGitHubOwner) || leaveOutReason(err) != "" || errors.As(err, new(*brokerRefused)):

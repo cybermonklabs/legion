@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
@@ -37,24 +36,7 @@ func createDirectReader(t *testing.T, nc *nats.Conn, name, deliver string) {
 	t.Helper()
 	_, err := nc.SubscribeSync(deliver)
 	require.NoError(t, err)
-	request, err := json.Marshal(server.CreateConsumerRequest{Stream: "ORDERS", Config: server.ConsumerConfig{Name: name, DeliverSubject: deliver, Direct: true}})
-	require.NoError(t, err)
-	require.NoError(t, testnats.AwaitReply(t, "create the direct consumer "+name, func(wait time.Duration) error {
-		msg, err := nc.Request("$JS.API.CONSUMER.CREATE.ORDERS."+name, request, wait)
-		if err != nil {
-			return err
-		}
-		var answer struct {
-			Error *nats.APIError `json:"error"`
-		}
-		if err := json.Unmarshal(msg.Data, &answer); err != nil {
-			return err
-		}
-		if answer.Error != nil {
-			return answer.Error
-		}
-		return nil
-	}))
+	testnats.CreateConsumerOn(t, nc, "ORDERS", server.ConsumerConfig{Name: name, DeliverSubject: deliver, Direct: true})
 }
 
 func TestTheReadersCommandNamesEachReaderOfALiveHubAndExitsZero(t *testing.T) {
@@ -82,6 +64,11 @@ func TestTheReadersCommandNamesEachReaderOfALiveHubAndExitsZero(t *testing.T) {
 	createDirectReader(t, nc, "measured", "envoy-measure.reader")
 	code, stdout, stderr = readersCommand(t, servers...)
 	require.Zero(t, code, stderr)
+	require.Contains(t, stdout, "total: 2 found, 1 now and 1 only after the deploy\n", "a hub without the notification stream has no store that takes what the consumer early delivers")
+
+	testnats.CreateStreamOn(t, nc, nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.example.>"}, Storage: nats.MemoryStorage, Replicas: 3})
+	code, stdout, stderr = readersCommand(t, servers...)
+	require.Zero(t, code, stderr)
 	require.Empty(t, stderr)
 	for _, line := range []string{
 		`found, now: account "$G", store "AUDIT" takes "audit.in", where the direct consumer "tap" of stream "ORDERS" delivers; seen on server "n`,
@@ -96,7 +83,7 @@ func TestTheReadersCommandNamesEachReaderOfALiveHubAndExitsZero(t *testing.T) {
 	code, stdout, stderr = readersCommand(t, servers...)
 	require.Equal(t, 1, code)
 	require.Empty(t, stdout)
-	require.Contains(t, stderr, fmt.Sprintf("%q did not answer: ", hub.Name(1)))
+	require.Contains(t, stderr, fmt.Sprintf("%q did not answer /healthz", hub.Name(1)))
 	require.Contains(t, stderr, "the reading is not complete, so it says nothing of the consumers")
 }
 
@@ -110,27 +97,34 @@ func TestTheReadersCommandTakesNoAnswerButTheServersOwn(t *testing.T) {
 	require.Zero(t, code, stderr)
 	require.Equal(t, "answered: server \"n-0\", id \"ID-n-0\"\ntotal: 0 found, 0 now and 0 only after the deploy\n", stdout)
 
-	for name, answer := range map[string]http.HandlerFunc{
-		"a refusal": func(w http.ResponseWriter, _ *http.Request) {
+	for name, row := range map[string]struct {
+		answer http.HandlerFunc
+		says   string
+	}{
+		"a refusal": {func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_, _ = w.Write(whole)
-		},
-		"a redirect": func(w http.ResponseWriter, r *http.Request) {
+		}, `"n-0" answered /jsz with the status 503`},
+		"a redirect": {func(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, good.URL+"/jsz", http.StatusFound)
-		},
-		"a short body": func(w http.ResponseWriter, _ *http.Request) {
+		}, `"n-0" answered /jsz with the status 302`},
+		"a short body": {func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Length", fmt.Sprint(len(whole)+1))
 			_, _ = w.Write(whole)
-		},
+		}, `"n-0" did not answer /jsz`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			bad := httptest.NewServer(answer)
+			bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/jsz" {
+					row.answer(w, r)
+				}
+			}))
 			t.Cleanup(bad.Close)
 			code, stdout, stderr := readersCommand(t, "--server", "n-0="+bad.URL)
 			require.Equal(t, 1, code)
 			require.Empty(t, stdout)
-			require.Contains(t, stderr, `"n-0" did not answer: `)
+			require.Contains(t, stderr, row.says)
 		})
 	}
 

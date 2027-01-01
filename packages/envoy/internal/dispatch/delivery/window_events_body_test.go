@@ -165,18 +165,20 @@ func TestAWindowEventMovesTheStateWithNoFullRead(t *testing.T) {
 	if err := r.pool.QueryRow(ctx, `select coalesce(string_agg(number || ' ' || reason, ', ' order by number), '') from merge_window_repairs where repo = 'acme/widgets'`).Scan(&owed); err != nil {
 		t.Fatalf("read the repairs owed: %v", err)
 	}
-	if facts != 0 || owed != "7 mergeable, 8 marker" {
-		t.Errorf("after the marker of #8: %d facts rows of #8 and repairs owed %q, want none and a mergeable read of #7 for its push and one read of #8 for its marker", facts, owed)
+	if facts != 0 || owed != "8 marker" {
+		t.Errorf("after the marker of #8: %d facts rows of #8 and repairs owed %q, want none and one read of #8 for its marker", facts, owed)
 	}
 	if got := fake.requests.Load(); got != requests {
 		t.Errorf("the events made %d requests to GitHub, want none", got-requests)
 	}
 }
 
-// A deletion of a branch sent as a marker moves its base at the push time its envelope's fields
-// carry. Where those fields carry the push's force flag, the move is known; without it, the move
-// is one the window cannot judge. A tag's push marks no base.
-func TestAPushWithoutItsBodyMarksTheBaseOfADeletedBranchAndNoneForATag(t *testing.T) {
+// Each push to a branch below, sent as a marker, moves its base at the push time its envelope's
+// fields carry. A deletion of the branch moves it as a confirmed rewrite, whether or not those
+// fields carry the push's force flag: a push that deletes the branch confirms the rewrite by
+// itself. For any other push, where those fields carry the force flag, the move is known; without
+// it, the move is one the window cannot judge. A tag's push marks no base.
+func TestAPushWithoutItsBodyMarksTheBaseOfABranchAndNoneForATag(t *testing.T) {
 	t.Parallel()
 	const pushedAt = 1788433500
 	for _, tc := range []struct {
@@ -184,9 +186,12 @@ func TestAPushWithoutItsBodyMarksTheBaseOfADeletedBranchAndNoneForATag(t *testin
 		keepFlag                       bool
 	}{
 		{"a branch deleted with its force flag", "refs/heads/release", "4", "0", "release uncertain=false at the push time=true", true},
-		{"a branch deleted without a force flag", "refs/heads/release", "4", "0", "release uncertain=true at the push time=true", false},
+		{"a branch deleted without a force flag", "refs/heads/release", "4", "0", "release uncertain=false at the push time=true", false},
 		{"a tag deleted", "refs/tags/release", "4", "0", "", true},
 		{"a tag made", "refs/tags/release", "0", "5", "", true},
+		{"a branch made with its force flag", "refs/heads/release", "0", "5", "release uncertain=false at the push time=true", true},
+		{"a branch moved without a force flag", "refs/heads/release", "4", "5", "release uncertain=true at the push time=true", false},
+		{"a tag moved without a force flag", "refs/tags/release", "4", "5", "", false},
 	} {
 		for format, digits := range map[string]int{"SHA-1": 40, "SHA-256": 64} {
 			t.Run(tc.name+", "+format, func(t *testing.T) {

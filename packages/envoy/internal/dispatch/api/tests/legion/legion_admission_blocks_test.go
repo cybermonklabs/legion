@@ -13,7 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	apiMoveLegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
+	apilegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
@@ -38,7 +38,7 @@ func TestLegionAdmissionBlocksRouteReadsConfiguredProjects(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("list admission blocks: %d %s", response.Code, response.Body.String())
 	}
-	answer := apitest.DecodeStrict[apiMoveLegion.LegionAdmissionBlocksResponseForTest](t, response)
+	answer := apitest.DecodeStrict[apilegion.LegionAdmissionBlocksResponseForTest](t, response)
 	want := []string{apitest.BrokerTestProject, "EMPTY", apitest.PrivateTestProject}
 	if len(answer.Projects) != len(want) {
 		t.Fatalf("admission projects: %s", response.Body.String())
@@ -71,8 +71,8 @@ func TestLegionAdmissionBlocksRouteReadsConfiguredProjects(t *testing.T) {
 			t.Fatalf("rank from newest block: %s", response.Body.String())
 		}
 	}
-	apitest.AssertRankRouteRefusal(t, rig.Send(t, apitest.ScopedToken, http.MethodGet, path, nil), http.StatusForbidden, "PROJECT_SCOPE")
-	apitest.AssertRankRouteRefusal(t, rig.Serve(apitest.BrokerRequest(t, http.MethodGet, path, nil, "", "")), http.StatusUnauthorized, "NO_IDENTITY")
+	apitest.RequireRefused(t, rig.Send(t, apitest.ScopedToken, http.MethodGet, path, nil), http.StatusForbidden, "PROJECT_SCOPE")
+	apitest.RequireRefused(t, rig.Serve(apitest.BrokerRequest(t, http.MethodGet, path, nil, "", "")), http.StatusUnauthorized, "NO_IDENTITY")
 }
 
 // TestLegionAdmissionBlocksFilterProjectsAndIssueReferences gives two projects' daemons the same admission, with a P0 issue of each
@@ -90,7 +90,7 @@ func TestLegionAdmissionBlocksFilterProjectsAndIssueReferences(t *testing.T) {
 	at := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
 	for _, project := range []string{apitest.BrokerTestProject, apitest.PrivateTestProject} {
 		apitest.RequireTaken(t, "name the admission daemon", rig.AsPerson(t, http.MethodPut,
-			"/api/v1/projects/"+project+"/legion/daemon",
+			"/api/v2/projects/"+project+"/legion/daemon",
 			map[string]any{"state_url": "http://legion-" + strings.ToLower(project) + ".internal:13370"}), http.StatusOK)
 		apitest.SeedLegionObservation(t, rig.Database, project, legion.AdmissionKey, legion.FieldAdmission,
 			fmt.Sprintf(`{"cap":2,"p0Holders":2,"active":[%[1]q,%[2]q,%[3]q],"waiting":[%[1]q,%[2]q],"trees":[%[1]q,%[2]q],
@@ -116,7 +116,7 @@ func TestLegionAdmissionBlocksFilterProjectsAndIssueReferences(t *testing.T) {
 	if fields := apitest.LeakedFields(inside.Body.String(), []string{hidden}, apitest.SightCall{}); !slices.Equal(fields, wantFields) {
 		t.Fatalf("the owner finds %s in %q, want it in %q: %s", hidden, fields, wantFields, inside.Body)
 	}
-	whole := apitest.DecodeBody[apiMoveLegion.LegionAdmissionBlocksResponseForTest](t, inside).Projects
+	whole := apitest.DecodeBody[apilegion.LegionAdmissionBlocksResponseForTest](t, inside).Projects
 	if len(whole) != 2 {
 		t.Fatalf("the owner of both projects gets %d admission blocks, want 2: %s", len(whole), inside.Body)
 	}
@@ -140,7 +140,7 @@ func TestLegionAdmissionBlocksFilterProjectsAndIssueReferences(t *testing.T) {
 	if agent.Body.String() != outside.Body.String() {
 		t.Errorf("an agent of the owner's whose token names %s alone gets %s, want the reader's %s", apitest.BrokerTestProject, agent.Body, outside.Body)
 	}
-	held := apitest.DecodeBody[apiMoveLegion.LegionAdmissionBlocksResponseForTest](t, outside).Projects
+	held := apitest.DecodeBody[apilegion.LegionAdmissionBlocksResponseForTest](t, outside).Projects
 	if len(held) != 1 || held[0].Admission == nil || held[0].Admission.P0Holders == nil || *held[0].Admission.P0Holders != 1 || held[0].ObservedAt != nil {
 		t.Fatalf("want one admission block with one P0 holder and no time: %s", outside.Body)
 	}

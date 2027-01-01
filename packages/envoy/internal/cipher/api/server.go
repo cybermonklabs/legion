@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/appops"
 	"github.com/sjawhar/envoy/internal/cipher/approval"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
+	"github.com/sjawhar/envoy/internal/cipher/groups"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
@@ -59,7 +60,11 @@ type Deps struct {
 	// token, the one every machine of the deployment already holds a token for for a Google one.
 	// Empty is a broker that trusts no issuer for its API callers, where no caller reaches an
 	// accountAuth route at all (ACCOUNT_TOKENS_OFF).
-	Callers      []identity.CallerVerifier
+	Callers []identity.CallerVerifier
+	// Groups is the set of group members the broker keeps in its store, which PUT /v1/groups
+	// replaces (groups.Directory.Replace). Nil answers that route 503 GROUPS_OFF. No admission
+	// check reads it.
+	Groups       *groups.Directory
 	Enroll       *enroll.Service
 	Machine      *requests.Machine
 	MachineLogin *machine.Service
@@ -240,6 +245,8 @@ type Deps struct {
 	// as the App BROKER_GITHUB_APP_OPERATIONS binds its caller to (appops.Executor). Nil binds no
 	// caller, so that route refuses every operation 503 APP_OPERATIONS_UNBOUND.
 	AppOperations *appops.Executor
+	// OrdinaryGrades is the optional broker-owned ordinary grade service.
+	OrdinaryGrades *OrdinaryGrades
 	// Clock is the clock the server arms its request timers on. The server's clock and the answer
 	// recorder's (answer.MiddlewareOn) are one clock; nil is clock.Real().
 	Clock clock.Clock
@@ -397,7 +404,7 @@ func Register(mux *http.ServeMux, deps Deps) {
 		s.verificationURI = deps.OAuth.VerificationURL()
 	}
 	for _, route := range routes() {
-		if deps.OAuth == nil && (strings.HasPrefix(route.Pattern, oauthRoutes) || route.Pattern == metadataPath) {
+		if deps.OAuth == nil && (strings.HasPrefix(route.Pattern, oauthRoutes) || route.Pattern == metadataPath || route.Pattern == accessLossesPath) {
 			continue
 		}
 		if deps.OAuth != nil && !deps.OAuth.DeviceGrant() && route.Pattern == deviceAuthorizationPath {
@@ -456,11 +463,12 @@ const (
 // because its issuer's discovery document or key set could not be read, is no bad credential
 // either: 503 ISSUER_UNAVAILABLE with Retry-After (refuseIssuerUnavailable), issuer_unavailable on
 // the NATS writer hold's and a session path's routes. A route a ServiceAccount token authenticates —
-// one a listed caller's token does (accountAuth), one a service's own login token does (serviceAuth)
-// and one an edge listener's token does (edgeListenerAuth) — first spends its source address's
-// bucket. A route declaring readsTokensBack spends DefaultIntrospectionLimit, and the other
-// classes spend DefaultAccountLimit. Either bucket's refusal is 429 RATE_LIMITED with Retry-After.
-// Forged tokens past the bucket cost no verification and no fetch of the issuer's keys.
+// one a listed caller's token does (accountAuth), or the operator's beside it
+// (accountOrOperatorAuth), one a service's own login token does (serviceAuth) and one an edge
+// listener's token does (edgeListenerAuth) — first spends its source address's bucket. A route
+// declaring readsTokensBack spends DefaultIntrospectionLimit, and the other classes spend
+// DefaultAccountLimit. Either bucket's refusal is 429 RATE_LIMITED with Retry-After. Forged tokens
+// past the bucket cost no verification and no fetch of the issuer's keys.
 // A listed caller must then hold the power its row declares, a service's token must name an
 // account BROKER_SERVICE_LOGINS lists and BROKER_POD_OPERATORS does not map (serviceCaller), and
 // an edge listener's must name an account an edge-listener entry of BROKER_NATS_SERVICES names
@@ -478,14 +486,12 @@ func (s *server) authenticate(w http.ResponseWriter, r *http.Request, route apiR
 		if s.refuseAccountAddress(w, r, route.Handler.power) {
 			return caller{}, false
 		}
-		who, ok := s.accountCaller(w, r)
-		if !ok {
+		return s.accountWithPower(w, r, route)
+	case authAccountOrOperator:
+		if s.refuseAccountAddress(w, r, route.Handler.power) {
 			return caller{}, false
 		}
-		if refuseWithoutPower(w, who.account, route.Handler.power, route.Method+" "+route.Pattern) {
-			return caller{}, false
-		}
-		return who, true
+		return s.accountOrOperatorCaller(w, r, route)
 	case authService:
 		if s.refuseAccountAddress(w, r, route.Handler.power) {
 			return caller{}, false
@@ -550,8 +556,7 @@ func serviceIdentity(account machine.ServiceAccount) string {
 
 // refuseWithoutPower writes 403 ACCOUNT_LACKS_POWER and reports true when the listed caller who
 // does not hold needs, the power route declares ("POST /v1/oauth/revoke", the method and the
-// pattern the broker mounted). authenticate calls it for every accountAuth row before the
-// handler runs.
+// pattern the broker mounted). accountWithPower calls it before the handler runs.
 func refuseWithoutPower(w http.ResponseWriter, who Account, needs power, route string) bool {
 	if who.may(needs) {
 		return false
@@ -655,16 +660,48 @@ func (s *server) refuseHeld(w http.ResponseWriter, r *http.Request, person strin
 	if person == "" {
 		return false
 	}
-	switch v := s.deps.Hold.Decide(r.Context(), person); v.Kind {
+	return writeVerdictRefusal(w, s.deps.Hold.Decide(r.Context(), person))
+}
+
+// writeVerdictRefusal is refuseHeld's answer for the verdict v.
+func writeVerdictRefusal(w http.ResponseWriter, v hold.Verdict) bool {
+	switch v.Kind {
 	case hold.Served:
 		return false
 	case hold.Held:
 		writeError(w, http.StatusForbidden, "MEMBERSHIP_HELD", v.Words())
 	default:
-		slog.Error("broker: whether Dispatch holds a person cannot be read, so their credential is refused", "person", person, "error", v.Err)
+		slog.Error("broker: whether Dispatch holds a person cannot be read, so their credential is refused", "person", v.Person, "error", v.Err)
 		writeError(w, http.StatusServiceUnavailable, "HOLD_UNCHECKABLE", v.Words())
 	}
 	return true
+}
+
+func (s *server) accountWithPower(w http.ResponseWriter, r *http.Request, route apiRoute) (caller, bool) {
+	who, ok := s.accountCaller(w, r)
+	if !ok || refuseWithoutPower(w, who.account, route.Handler.power, route.Method+" "+route.Pattern) {
+		return caller{}, false
+	}
+	return who, true
+}
+
+// heldAgain is the verdict that refuses a release which its route's hold step let in, found as the
+// release asked the hold again (recheckHold).
+type heldAgain struct{ hold.Verdict }
+
+func (h heldAgain) Error() string { return h.Words() }
+
+// recheckHold is the hold step of a release that waited (requests.ReleaseCall.Recheck): it asks
+// Dispatch, past the answer in memory that the first one may have gone by, and answers heldAgain for
+// a person whom the hold step would refuse.
+func (s *server) recheckHold(ctx context.Context, person string) error {
+	if person == "" {
+		return nil
+	}
+	if v := s.deps.Hold.Decide(projectaccess.Fresh(ctx), person); v.Kind != hold.Served {
+		return heldAgain{v}
+	}
+	return nil
 }
 
 // accountCaller authenticates a listed caller's own identity token for authenticate, the
@@ -736,8 +773,8 @@ func issuerNamed(w http.ResponseWriter, verified identity.Caller, issuers []stri
 // the token's key, and is otherwise oidc.ErrIssuerUnavailable, the route's 503 ISSUER_UNAVAILABLE
 // with Retry-After. Without it the wait runs to the read's own timeout, 10 seconds for either read
 // (oidc.DefaultKeysFetchTimeout, and the bound of one discovery attempt), longer than the bound of
-// every bounded route that checks such a token (wire.RelayedDeadline's 4 seconds,
-// wire.OAuthDeadline's 8): the bound ends the request first, and a check whose request has ended
+// each bounded route that checks such a token (wire.RelayedDeadline's 4 seconds,
+// wire.OAuthDeadline's 8) but POST /v1/access-losses (wire.LossesDeadline's 15): the bound ends the request first, and a check whose request has ended
 // is oidc.ErrCancelled, a 401 refusal of a token that may be sound. The 503 needs only to be
 // written, which takes milliseconds of the reserve even on a loaded pod. The rest is for a wait the
 // cached set answered, whose route goes on to its own work: 2 seconds is what the token exchange
@@ -761,8 +798,9 @@ const identityKeysReserve = 2 * time.Second
 // handle arms a route's bound before the check, so a request reaches its check with a little
 // less than its bound left. Under wire.RelayedDeadline's 4 seconds that is less than twice the
 // reserve: the request keeps a little under 2 seconds, and its wait ends halfway from its check to
-// the bound. Under wire.OAuthDeadline's 8 it keeps the whole 2 seconds. A route with no bound of
-// its own runs under wire.RequestDeadline, 45 seconds, and keeps the whole 2 seconds too, but its
+// the bound. Under wire.OAuthDeadline's 8 it keeps the whole 2 seconds. A route under
+// wire.LossesDeadline's 15, or one with no bound of its own, which runs under
+// wire.RequestDeadline, 45 seconds, keeps the whole 2 seconds too, but its
 // wait never reaches that keys deadline: each read's own timeout, 10 seconds, ends it first. A ctx
 // with no deadline is answered as it is, as ReadContext answers one: the wait then ends with the
 // request or at the read's own timeout.
@@ -899,7 +937,7 @@ func bearer(r *http.Request) string {
 	return strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 }
 
-// maxJSONBodyBytes caps every JSON request body the broker reads, as Dispatch's own decodeJSON does.
+// maxJSONBodyBytes caps every JSON request body the broker reads, as Dispatch's own core.DecodeJSON does.
 const maxJSONBodyBytes = 1 << 20
 
 func decodeJSONBody(w http.ResponseWriter, r *http.Request, v any) error {

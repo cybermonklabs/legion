@@ -10,14 +10,19 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
-	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/cipherwire"
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -40,10 +45,16 @@ func TestEveryBrokerRouteNotesTheActingAgentWhereItActs(t *testing.T) {
 		core.WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	}))
 	testcleanup.Add(t, broker.Close)
-	configured := testserver.NewCredentialTestHandler(t, broker.URL)
-	unconfigured := testserver.NewCredentialTestHandler(t, "")
-	configuredToken := apitest.MintPersonalToken(t, configured, "alice", apitest.ActingTokenName, nil).Token
-	unconfiguredToken := apitest.MintPersonalToken(t, unconfigured, "alice", apitest.ActingTokenName, nil).Token
+	type dispatch struct {
+		handler http.Handler
+		token   string
+	}
+	serving := func(brokerURL string) dispatch {
+		handler := testserver.NewCredentialTestHandler(t, brokerURL)
+		return dispatch{handler: handler, token: apitest.MintPersonalToken(t, handler, "alice", apitest.ActingTokenName, nil).Token}
+	}
+	configured := map[string]dispatch{"/api/v1": serving(broker.URL), "/api/v2": serving(broker.URL)}
+	unconfigured := serving("")
 	code := map[string]any{"code": "ABCD-1234"}
 	for _, route := range []struct {
 		method, path  string
@@ -56,15 +67,12 @@ func TestEveryBrokerRouteNotesTheActingAgentWhereItActs(t *testing.T) {
 		{http.MethodPost, "/api/v1/credential-requests/machine-lookup", code, ""},
 		{http.MethodGet, "/api/v1/credential-grants?approver=me", nil, ""},
 		{http.MethodPost, "/api/v1/credential-grants/grant1/revoke", nil, ""},
-		{http.MethodGet, "/api/v1/machine-logins", nil, ""},
-		{http.MethodPost, "/api/v1/machine-logins/cred1/revoke", nil, ""},
-		{http.MethodGet, "/api/v1/signins", nil, ""},
-		{http.MethodPost, "/api/v1/signins/signin1/revoke", nil, ""},
 		{http.MethodGet, "/api/v1/credential-requests?approver=me", nil, "null"},
 		{http.MethodGet, "/api/v1/credentials/capabilities", nil, `{"machine_code_page":false,"dispatch_sign_in":false}`},
 		{http.MethodGet, "/api/v2/credential-requests", nil, ""},
 		{http.MethodPut, "/api/v2/credential-requests/rec1/state", map[string]any{"state": "approved"}, ""},
 		{http.MethodPut, "/api/v2/credential-requests/rec1/state", map[string]any{"state": "dismissed"}, ""},
+		{http.MethodPut, "/api/v2/credential-requests/rec1/state", map[string]any{"state": "denied"}, ""},
 		{http.MethodPost, "/api/v2/machine-login-lookups", code, ""},
 		{http.MethodGet, "/api/v2/credential-grants", nil, ""},
 		{http.MethodDelete, "/api/v2/credential-grants/grant1", nil, ""},
@@ -72,6 +80,7 @@ func TestEveryBrokerRouteNotesTheActingAgentWhereItActs(t *testing.T) {
 		{http.MethodDelete, "/api/v2/machine-logins/cred1", nil, ""},
 		{http.MethodGet, "/api/v2/me/signins", nil, ""},
 		{http.MethodDelete, "/api/v2/me/signins/signin1", nil, ""},
+		{http.MethodGet, "/api/v2/settings/credential-broker", nil, `{"machine_code_page":false,"dispatch_sign_in":false}`},
 	} {
 		t.Run(route.method+" "+route.path, func(t *testing.T) {
 			logged := apitest.CaptureLog(t)
@@ -81,7 +90,8 @@ func TestEveryBrokerRouteNotesTheActingAgentWhereItActs(t *testing.T) {
 			}
 			target := route.path + separator + "session=" + apitest.ActingSession
 			calls := brokerCalls.Load()
-			on := apitest.AgentRequest(t, configured, route.method, target, route.body, configuredToken)
+			serves := configured[route.path[:len("/api/v2")]]
+			on := apitest.AgentRequest(t, serves.handler, route.method, target, route.body, serves.token)
 			if on.Code != http.StatusOK && on.Code != http.StatusNoContent {
 				t.Fatalf("with broker: status = %d, want success: %s", on.Code, on.Body.String())
 			}
@@ -89,7 +99,7 @@ func TestEveryBrokerRouteNotesTheActingAgentWhereItActs(t *testing.T) {
 				t.Fatalf("with broker: %d broker calls, want 1", got)
 			}
 
-			off := apitest.AgentRequest(t, unconfigured, route.method, target, route.body, unconfiguredToken)
+			off := apitest.AgentRequest(t, unconfigured.handler, route.method, target, route.body, unconfigured.token)
 			if route.withoutBroker == "" {
 				want := core.ErrorBodyForTest{Code: "FEATURE_OFF", Error: "agent-secrets is not configured on this Dispatch"}
 				if off.Code != http.StatusNotFound || apitest.DecodeBody[core.ErrorBodyForTest](t, off) != want {
@@ -142,6 +152,26 @@ func TestListCredentialPendingWithAndWithoutABroker(t *testing.T) {
 			t.Fatalf("broker was called %d times, want 1", rig.Calls)
 		}
 	})
+	t.Run("without a broker, on /api/v2", func(t *testing.T) {
+		handler := testserver.NewCredentialTestHandler(t, "")
+		apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/credential-requests", nil, "alice"),
+			http.StatusNotFound, "FEATURE_OFF")
+		apitest.RequireRefused(t, apitest.AgentRequest(t, handler, http.MethodGet, "/api/v2/credential-requests", nil, "agent-token"),
+			http.StatusForbidden, apicode.OAuthScopeRequired.Name())
+	})
+	t.Run("with a broker, on /api/v2", func(t *testing.T) {
+		rig := apitest.NewFakeBrokerRig(t)
+		rig.BodyByRoute["GET /v1/pending"] = `{"pending":[]}`
+		handler := testserver.NewCredentialTestHandler(t, rig.Server.URL)
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/credential-requests", nil, "alice")
+		page := apitest.DecodeBody[core.PageForTest[cipherwire.PendingEntry]](t, response)
+		if response.Code != http.StatusOK || page.Items == nil || len(page.Items) != 0 || page.Total != 0 {
+			t.Fatalf("request list = %d %s, want 200 with no item", response.Code, response.Body.String())
+		}
+		if rig.Calls != 1 {
+			t.Fatalf("broker was called %d times, want 1", rig.Calls)
+		}
+	})
 }
 
 func TestCredentialRouteForwardsBrokerSuccessBodyAndAuth(t *testing.T) {
@@ -150,7 +180,7 @@ func TestCredentialRouteForwardsBrokerSuccessBodyAndAuth(t *testing.T) {
 		name, brokerRoute, dispatchPath, body string
 	}{
 		{
-			"the pending list", "GET /v1/pending", "/api/v1/credential-requests?approver=me",
+			"the pending list", "GET /v1/pending", "/api/v2/credential-requests",
 			`{"pending":[{"record_id":"rec1","kind":"agent_secret","approve_url":"https://secrets.example.com/approve/rec1"}]}`,
 		},
 	} {
@@ -163,8 +193,12 @@ func TestCredentialRouteForwardsBrokerSuccessBodyAndAuth(t *testing.T) {
 			if response.Code != http.StatusOK {
 				t.Fatalf("status = %d, want 200: %s", response.Code, response.Body.String())
 			}
-			if response.Body.String() != tc.body {
-				t.Fatalf("body = %s, want the broker's body verbatim", response.Body.String())
+			var sent cipherwire.PendingResponse
+			if err := json.Unmarshal([]byte(tc.body), &sent); err != nil {
+				t.Fatalf("read the broker's body: %v", err)
+			}
+			if page := apitest.DecodeBody[core.PageForTest[cipherwire.PendingEntry]](t, response); page.Total != len(sent.Pending) || !reflect.DeepEqual(page.Items, sent.Pending) {
+				t.Fatalf("body = %s, want the broker's requests as items", response.Body.String())
 			}
 			if rig.LastAuth != "Bearer "+apitest.CredentialTestAccountToken {
 				t.Fatalf("broker saw Authorization = %q, want Dispatch's own ServiceAccount token", rig.LastAuth)
@@ -187,15 +221,15 @@ func TestCredentialRouteRelaysBrokerRefusalWithFixedMessage(t *testing.T) {
 		Error:      "a secret request is decided only on the secrets broker's own page, not through Dispatch",
 		ApproveURL: "https://secrets.example.com/approve/rec1",
 	}
-	for _, action := range []string{"approve", "deny"} {
+	for action, state := range map[string]string{"approve": "approved", "deny": "denied"} {
 		t.Run(action, func(t *testing.T) {
 			rig := apitest.NewFakeBrokerRig(t)
 			rig.StatusByRoute["POST /v1/credential-requests/rec1/"+action] = http.StatusForbidden
 			rig.BodyByRoute["POST /v1/credential-requests/rec1/"+action] = refusal
 			handler := testserver.NewCredentialTestHandler(t, rig.Server.URL)
 
-			response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/credential-requests/rec1/"+action,
-				map[string]any{}, "alice")
+			response := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/credential-requests/rec1/state",
+				map[string]any{"state": state}, "alice")
 			if response.Code != http.StatusForbidden {
 				t.Fatalf("status = %d, want 403: %s", response.Code, response.Body.String())
 			}
@@ -216,7 +250,7 @@ func TestACredentialRouteRelaysTheBrokersRetryAfter(t *testing.T) {
 		{"the broker's 503 asking 90 s", "90"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			outage := unreadablekeysettest.Read(t).JSONRoute.Asking(row.retryAfter)
+			outage := ciphertest.ReadUnreadableKeySet(t).JSONRoute.Asking(row.retryAfter)
 			rig := apitest.NewFakeBrokerRig(t)
 			const route = "GET /v1/pending"
 			rig.StatusByRoute[route] = outage.Status
@@ -224,10 +258,13 @@ func TestACredentialRouteRelaysTheBrokersRetryAfter(t *testing.T) {
 			rig.HeaderByRoute[route] = http.Header{"Content-Type": {outage.ContentType}, "Retry-After": {outage.RetryAfter}}
 			handler := testserver.NewCredentialTestHandler(t, rig.Server.URL)
 
-			response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/credential-requests?approver=me", nil, "alice")
-			var answered map[string]any
-			_ = json.Unmarshal(response.Body.Bytes(), &answered)
-			want := map[string]any{"code": apicode.IssuerUnavailable.Name(), "error": core.BrokerFixedMessagesForTest[apicode.IssuerUnavailable]}
+			response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/credential-requests", nil, "alice")
+			answered := apitest.DecodeBody[map[string]any](t, response)
+			fixed := access.BrokerFixedMessagesForTest[apicode.IssuerUnavailable]
+			want := map[string]any{
+				"type": dispatchwire.ProblemType(apicode.IssuerUnavailable.Name()), "title": apicode.IssuerUnavailable.Title(), "status": float64(http.StatusServiceUnavailable),
+				"detail": fixed, "code": apicode.IssuerUnavailable.Name(), "error": fixed,
+			}
 			if response.Code != http.StatusServiceUnavailable || response.Header().Get("Retry-After") != row.retryAfter || !maps.Equal(answered, want) {
 				t.Fatalf("the pending list = %d, Retry-After %q, %s; want the broker's 503 with Retry-After %s and %v",
 					response.Code, response.Header().Get("Retry-After"), response.Body.String(), row.retryAfter, want)
@@ -241,7 +278,7 @@ func TestCredentialRouteRelaysRequestBodyVerbatim(t *testing.T) {
 	rig := apitest.NewFakeBrokerRig(t)
 	handler := testserver.NewCredentialTestHandler(t, rig.Server.URL)
 
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/credential-requests/machine-lookup",
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/machine-login-lookups",
 		map[string]any{"code": "ABCD-1234"}, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("status = %d: %s", response.Code, response.Body.String())
@@ -274,7 +311,7 @@ func TestEachBrokerCallOfTheCredentialRoutesCarriesTheBrowserHeaderForTheBrowser
 						request = apitest.WithPerson(apitest.BrokerRequest(t, row.Method, row.Path, row.Body, "", ""), apitest.BrokerTestPerson)
 					}
 					if strings.Contains(kind, "client header") {
-						request.Header.Set(strings.ToLower(wire.HeaderApproverBrowser), "true")
+						request.Header.Set(strings.ToLower(cipherwire.HeaderApproverBrowser), "true")
 					}
 					before := broker.Calls
 					response := rig.Serve(request)
@@ -286,7 +323,7 @@ func TestEachBrokerCallOfTheCredentialRoutesCarriesTheBrowserHeaderForTheBrowser
 						t.Fatalf("broker saw %d relays, want %v", len(relays), row.Relays)
 					}
 					for i, relay := range relays {
-						values := relay.Headers.Values(wire.HeaderApproverBrowser)
+						values := relay.Headers.Values(cipherwire.HeaderApproverBrowser)
 						if relay.Route != row.Relays[i] {
 							t.Errorf("relay %d reached %s, want %s", i, relay.Route, row.Relays[i])
 						}
@@ -300,6 +337,64 @@ func TestEachBrokerCallOfTheCredentialRoutesCarriesTheBrowserHeaderForTheBrowser
 			}
 		}
 	}
+}
+
+func TestALimitedMemberApprovesNoMachineLoginWithAnyCredential(t *testing.T) {
+	t.Parallel()
+	const guest, project = "guest@outside.example", "OPEN"
+	broker, rig := testserver.NewCredentialRelayRig(t)
+	id := strings.Repeat("a", 64)
+	broker.BodyByRoute["POST /v1/machine-logins/lookup"] = `{"record_id":"` + id + `","state":"pending"}`
+	apitest.RequireTaken(t, "create "+project, rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}), http.StatusCreated)
+	byBearer := func(token string) apitest.Sender {
+		return func(method, path string, body any) *httptest.ResponseRecorder {
+			return rig.Serve(apitest.BrokerRequest(t, method, path, body, "Bearer "+token, ""))
+		}
+	}
+	caller := testserver.NewBrokerCaller(t)
+	byBroker := func(token string, answer ciphertoken.Introspection) apitest.Sender {
+		answer.Person = guest
+		rig.Broker.Says(token, answer)
+		return func(method, path string, body any) *httptest.ResponseRecorder {
+			return rig.Serve(caller.Presenting(t, method, path, token, body))
+		}
+	}
+	atBrowser := func(method, path string, body any) *httptest.ResponseRecorder {
+		return rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, method, path, body, "", ""), guest))
+	}
+	credentials := map[string]apitest.Sender{
+		"the browser":           atBrowser,
+		"a personal token":      byBearer(testserver.PersonalTokenOwnedBy(t, rig.Database, guest, model.ScopePerson, model.ScopeApprove)),
+		"an approve-only token": byBroker("approve-only", apitest.ApproveOnlyAnswer(caller.Jkt)),
+	}
+	approve := func(whose string, wantStatus int, wantCode string, relays func(whole []string) []string) {
+		t.Helper()
+		for name, send := range credentials {
+			for _, row := range apitest.MachineCredentialRelays(id, "ABCD-2345", "approve") {
+				if !strings.Contains(row.Path, id) || strings.HasSuffix(row.Path, "/deny") {
+					continue
+				}
+				before := broker.Calls
+				response := send(row.Method, row.Path, row.Body)
+				var relayed []string
+				for _, relay := range broker.RelaysSince(before) {
+					relayed = append(relayed, relay.Route)
+				}
+				if response.Code != wantStatus || !strings.Contains(response.Body.String(), wantCode) || !slices.Equal(relayed, relays(row.Relays)) {
+					t.Errorf("%s %s with %s of %s = %d %s, and the broker was asked %q; want %d %s and %q",
+						row.Method, row.Path, name, whose, response.Code, response.Body.String(), relayed, wantStatus, wantCode, relays(row.Relays))
+				}
+			}
+		}
+	}
+	approve("a full member", http.StatusOK, "", func(whole []string) []string { return whole })
+
+	testserver.SeedMember(t, rig.Database, rig.Deps, guest, "restricted", project)
+	minted := atBrowser(http.MethodPost, "/api/v1/me/agent-tokens",
+		map[string]any{"name": "approves", "scopes": []string{model.ScopePerson, model.ScopeApprove}, "projects": []string{project}})
+	apitest.RequireTaken(t, "a limited member makes a token that holds approve", minted, http.StatusCreated)
+	credentials["a token that they made as a limited member"] = byBearer(apitest.DecodeBody[apitest.AgentTokenResponse](t, minted).Token)
+	approve("a limited member", http.StatusForbidden, apicode.RestrictedMember.V1Name(), func([]string) []string { return nil })
 }
 
 func TestTheBrowserHeaderLeavesAnOlderBrokersDecisionsWorking(t *testing.T) {
@@ -322,7 +417,7 @@ func TestTheBrowserHeaderLeavesAnOlderBrokersDecisionsWorking(t *testing.T) {
 				var input any = &oldDecision{}
 				code := invalidDecision
 				if lookup {
-					input, code = &wire.MachineLookupRequest{}, invalidLookup
+					input, code = &cipherwire.MachineLookupRequest{}, invalidLookup
 				}
 				decoder := json.NewDecoder(r.Body)
 				decoder.DisallowUnknownFields()
@@ -330,7 +425,7 @@ func TestTheBrowserHeaderLeavesAnOlderBrokersDecisionsWorking(t *testing.T) {
 					core.WriteJSON(w, http.StatusBadRequest, map[string]string{"code": code})
 					return
 				}
-				if r.Header.Get(wire.HeaderApproverBrowser) != "true" {
+				if r.Header.Get(cipherwire.HeaderApproverBrowser) != "true" {
 					t.Error("the legacy broker saw no browser header")
 				}
 				answer := map[string]any{"record_id": id, "kind": "launcher_credential", "state": "pending"}
@@ -375,33 +470,19 @@ func TestTheBrowserHeaderLeavesAnOlderBrokersDecisionsWorking(t *testing.T) {
 func TestTheSignInListsPassApproveThrough(t *testing.T) {
 	t.Parallel()
 	broker := apitest.NewFakeBrokerRig(t)
-	const body = `{"signins":[{"signin_id":"confirmed","approve":true},{"signin_id":"ordinary","approve":false}]}`
-	broker.BodyByRoute["GET /v1/person-signins"] = body
+	broker.BodyByRoute["GET /v1/person-signins"] = `{"signins":[{"signin_id":"confirmed","approve":true},{"signin_id":"ordinary","approve":false}]}`
 	handler := testserver.NewCredentialTestHandler(t, broker.Server.URL)
-	for path, list := range map[string]string{"/api/v1/signins": "signins", "/api/v2/me/signins": "items"} {
-		t.Run(path, func(t *testing.T) {
-			response := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
-			type signIn struct {
-				ID      string `json:"signin_id"`
-				Approve *bool  `json:"approve"`
-			}
-			answer := apitest.DecodeBody[struct {
-				SignIns []signIn `json:"signins"`
-				Items   []signIn `json:"items"`
-			}](t, response)
-			got := answer.Items
-			if list == "signins" {
-				got = answer.SignIns
-			}
-			if response.Code != http.StatusOK || len(got) != 2 ||
-				got[0].ID != "confirmed" || got[0].Approve == nil || !*got[0].Approve ||
-				got[1].ID != "ordinary" || got[1].Approve == nil || *got[1].Approve {
-				t.Fatalf("%s = %d %s, want both sign-ins with their respective approve values", path, response.Code, response.Body.String())
-			}
-			if list == "signins" && response.Body.String() != body {
-				t.Fatalf("v1 sign-ins = %s, want the broker body verbatim", response.Body.String())
-			}
-		})
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/signins", nil, "alice")
+	got := apitest.DecodeBody[struct {
+		Items []struct {
+			ID      string `json:"signin_id"`
+			Approve *bool  `json:"approve"`
+		} `json:"items"`
+	}](t, response).Items
+	if response.Code != http.StatusOK || len(got) != 2 ||
+		got[0].ID != "confirmed" || got[0].Approve == nil || !*got[0].Approve ||
+		got[1].ID != "ordinary" || got[1].Approve == nil || *got[1].Approve {
+		t.Fatalf("the sign-ins = %d %s, want both with their respective approve values", response.Code, response.Body.String())
 	}
 }
 
@@ -410,30 +491,85 @@ func TestDecisionsNameTheCallerNeverTheBrowsersApprover(t *testing.T) {
 	t.Parallel()
 	browserBody := map[string]any{"approver": "bob", "code": "ABCD-1234", "assertion": map[string]string{"id": "x"}}
 	browserScopes := map[string]any{"approver": "bob", "code": "ABCD-1234", "scopes": []string{"person"}, "assertion": map[string]string{"id": "x"}}
+	const (
+		grantRevoke = "POST /v1/grants/grant1/revoke-by-approver"
+		loginRevoke = "POST /v1/launcher-credentials/cred1/revoke-by-approver"
+	)
+	decision := func(verb string) string { return "POST /v1/credential-requests/rec1/" + verb }
+	deciding := func(state string, body map[string]any) map[string]any {
+		decided := maps.Clone(body)
+		decided["state"] = state
+		return decided
+	}
 	for _, tc := range []struct {
-		path     string
-		body     any
-		wantBody string
+		method, path string
+		body         any
+		brokerRoute  string
+		wantBody     string
 	}{
-		{"/api/v1/credential-requests/rec1/approve", browserBody, `{"approver":"alice","code":"ABCD-1234"}`},
-		{"/api/v1/credential-requests/rec1/approve", browserScopes, `{"approver":"alice","code":"ABCD-1234","scopes":["person"]}`},
-		{"/api/v1/credential-requests/rec1/deny", browserBody, `{"approver":"alice","code":"ABCD-1234"}`},
-		{"/api/v1/credential-requests/rec1/deny", browserScopes, `{"approver":"alice","code":"ABCD-1234"}`},
-		{"/api/v1/credential-requests/rec1/approve", nil, `{"approver":"alice"}`},
-		{"/api/v1/credential-requests/rec1/dismiss", browserBody, `{"approver":"alice"}`},
-		{"/api/v1/credential-requests/rec1/dismiss", nil, `{"approver":"alice"}`},
-		{"/api/v1/credential-grants/grant1/revoke", browserBody, `{"approver":"alice"}`},
-		{"/api/v1/machine-logins/cred1/revoke", browserBody, `{"approver":"alice"}`},
+		{http.MethodPost, "/api/v1/credential-requests/rec1/approve", browserBody, decision("approve"), `{"approver":"alice","code":"ABCD-1234"}`},
+		{http.MethodPost, "/api/v1/credential-requests/rec1/approve", browserScopes, decision("approve"), `{"approver":"alice","code":"ABCD-1234","scopes":["person"]}`},
+		{http.MethodPost, "/api/v1/credential-requests/rec1/deny", browserBody, decision("deny"), `{"approver":"alice","code":"ABCD-1234"}`},
+		{http.MethodPost, "/api/v1/credential-requests/rec1/deny", browserScopes, decision("deny"), `{"approver":"alice","code":"ABCD-1234"}`},
+		{http.MethodPost, "/api/v1/credential-requests/rec1/approve", nil, decision("approve"), `{"approver":"alice"}`},
+		{http.MethodPost, "/api/v1/credential-requests/rec1/dismiss", browserBody, decision("dismiss"), `{"approver":"alice"}`},
+		{http.MethodPost, "/api/v1/credential-requests/rec1/dismiss", nil, decision("dismiss"), `{"approver":"alice"}`},
+		{http.MethodPost, "/api/v1/credential-grants/grant1/revoke", browserBody, grantRevoke, `{"approver":"alice"}`},
+		{http.MethodDelete, "/api/v2/machine-logins/cred1", browserBody, loginRevoke, `{"approver":"alice"}`},
+		{http.MethodPut, "/api/v2/credential-requests/rec1/state", deciding("approved", browserBody), decision("approve"), `{"approver":"alice","code":"ABCD-1234"}`},
+		{http.MethodPut, "/api/v2/credential-requests/rec1/state", deciding("approved", browserScopes), decision("approve"), `{"approver":"alice","code":"ABCD-1234","scopes":["person"]}`},
+		{http.MethodPut, "/api/v2/credential-requests/rec1/state", deciding("denied", browserBody), decision("deny"), `{"approver":"alice","code":"ABCD-1234"}`},
+		{http.MethodPut, "/api/v2/credential-requests/rec1/state", map[string]any{"state": "approved"}, decision("approve"), `{"approver":"alice"}`},
+		{http.MethodPut, "/api/v2/credential-requests/rec1/state", deciding("dismissed", browserBody), decision("dismiss"), `{"approver":"alice"}`},
+		{http.MethodPut, "/api/v2/credential-requests/rec1/state", map[string]any{"state": "dismissed"}, decision("dismiss"), `{"approver":"alice"}`},
+		{http.MethodDelete, "/api/v2/credential-grants/grant1", browserBody, grantRevoke, `{"approver":"alice"}`},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			rig := apitest.NewFakeBrokerRig(t)
+			rig.BodyByRoute["POST /v1/machine-logins/lookup"] = `{"record_id":"rec1","state":"pending"}`
 			handler := testserver.NewCredentialTestHandler(t, rig.Server.URL)
-			response := apitest.DispatchRequest(t, handler, http.MethodPost, tc.path, tc.body, "Alice")
-			if response.Code != http.StatusOK {
+			response := apitest.DispatchRequest(t, handler, tc.method, tc.path, tc.body, "Alice")
+			if response.Code != http.StatusOK && response.Code != http.StatusNoContent {
 				t.Fatalf("status = %d: %s", response.Code, response.Body.String())
 			}
-			if rig.LastBody != tc.wantBody {
-				t.Fatalf("broker saw body %s, want %s", rig.LastBody, tc.wantBody)
+			var bodies []string
+			for _, relay := range rig.RelaysSince(0) {
+				if relay.Route == tc.brokerRoute {
+					bodies = append(bodies, relay.Body)
+				}
+			}
+			if !slices.Equal(bodies, []string{tc.wantBody}) {
+				t.Fatalf("broker saw at %s the bodies %q, want %s alone", tc.brokerRoute, bodies, tc.wantBody)
+			}
+		})
+	}
+}
+
+func TestAV2DecisionSendsTheBrokerScopesForAnApprovalAlone(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, body, wantBody string
+		wantStatus           int
+	}{
+		{"an approval that names scopes", `{"state":"approved","scopes":["person","approve"]}`, `{"approver":"alice","scopes":["person","approve"]}`, http.StatusOK},
+		{"an approval of no scope", `{"state":"approved","scopes":[]}`, `{"approver":"alice","scopes":[]}`, http.StatusOK},
+		{"an approval with null scopes", `{"state":"approved","scopes":null}`, `{"approver":"alice"}`, http.StatusOK},
+		{"a denial with null scopes", `{"state":"denied","scopes":null}`, `{"approver":"alice"}`, http.StatusOK},
+		{"a denial that names scopes", `{"state":"denied","scopes":["person"]}`, "", http.StatusBadRequest},
+		{"a denial with an empty list", `{"state":"denied","scopes":[]}`, "", http.StatusBadRequest},
+		{"a dismissal that names scopes", `{"state":"dismissed","scopes":["person"]}`, "", http.StatusBadRequest},
+		{"an approval whose scopes are no list", `{"state":"approved","scopes":"person"}`, "", http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := apitest.NewFakeBrokerRig(t)
+			handler := testserver.NewCredentialTestHandler(t, rig.Server.URL)
+			response := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/credential-requests/rec1/state", json.RawMessage(tc.body), "Alice")
+			if response.Code != tc.wantStatus || rig.LastBody != tc.wantBody {
+				t.Fatalf("PUT %s answered %d %s and sent the broker %q, want %d and %q",
+					tc.body, response.Code, response.Body.String(), rig.LastBody, tc.wantStatus, tc.wantBody)
+			}
+			if tc.wantBody == "" && rig.Calls != 0 {
+				t.Fatalf("PUT %s was refused after %d broker calls, want none", tc.body, rig.Calls)
 			}
 		})
 	}
@@ -443,7 +579,7 @@ func TestCredentialRouteTransportFailureIsAgentSecretsUnavailable(t *testing.T) 
 	t.Parallel()
 	handler := testserver.NewCredentialTestHandler(t, "http://"+testport.Refused(t))
 
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/credential-grants?approver=me", nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/credential-grants", nil, "alice")
 	if response.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d, want 503: %s", response.Code, response.Body.String())
 	}
@@ -452,6 +588,25 @@ func TestCredentialRouteTransportFailureIsAgentSecretsUnavailable(t *testing.T) 
 	}](t, response)
 	if body.Code != "AGENT_SECRETS_UNAVAILABLE" {
 		t.Fatalf("code = %q, want AGENT_SECRETS_UNAVAILABLE", body.Code)
+	}
+}
+
+func TestARevokeThatTheBrokersAddressRedirectsIsNotReportedAsDone(t *testing.T) {
+	t.Parallel()
+	const revoke = "POST /v1/launcher-credentials/cred1/revoke-by-approver"
+	elsewhere, broker := apitest.NewFakeBrokerRig(t), apitest.NewFakeBrokerRig(t)
+	broker.HeaderByRoute[revoke] = http.Header{"Location": {elsewhere.Server.URL}}
+	handler := testserver.NewCredentialTestHandler(t, broker.Server.URL)
+	for _, status := range []int{http.StatusFound, http.StatusTemporaryRedirect} {
+		broker.StatusByRoute[revoke] = status
+		before := len(elsewhere.RelaysSince(0))
+		response := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/machine-logins/cred1", nil, "alice")
+		if response.Code < http.StatusMultipleChoices {
+			t.Errorf("the delete answers %d %s after the broker's address sent a %d, want no success", response.Code, response.Body, status)
+		}
+		for _, relay := range elsewhere.RelaysSince(before) {
+			t.Errorf("a %d took %s with Authorization %q to another address", status, relay.Route, relay.Headers.Get("Authorization"))
+		}
 	}
 }
 
@@ -468,7 +623,7 @@ func TestCredentialRouteWithAnUnreadableAccountTokenNamesDispatchsOwnCredential(
 	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
 	testcleanup.Add(t, accesslog.SetOutput(logs))
 
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/credential-grants?approver=me", nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/credential-grants", nil, "alice")
 	if response.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want 500: %s", response.Code, response.Body.String())
 	}
@@ -499,14 +654,12 @@ func TestListCredentialPendingResolvesApproverMeToCallerCanonicalLogin(t *testin
 	rig := apitest.NewFakeBrokerRig(t)
 	handler := testserver.NewCredentialTestHandler(t, rig.Server.URL)
 
-	for _, target := range []string{"/api/v1/credential-requests?approver=me", "/api/v1/credential-requests?approver=me&state=pending"} {
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "Alice")
-		if response.Code != http.StatusOK {
-			t.Fatalf("GET %s: status = %d: %s", target, response.Code, response.Body.String())
-		}
-		if want := "approver=alice&state=pending&state=expired"; rig.LastQuery != want {
-			t.Fatalf("GET %s: broker saw query %q, want %s", target, rig.LastQuery, want)
-		}
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/credential-requests", nil, "Alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", response.Code, response.Body.String())
+	}
+	if want := "approver=alice&state=pending&state=expired"; rig.LastQuery != want {
+		t.Fatalf("broker saw query %q, want %s", rig.LastQuery, want)
 	}
 }
 
@@ -515,7 +668,7 @@ func TestListCredentialGrantsResolvesApproverMeToCallerCanonicalLogin(t *testing
 	rig := apitest.NewFakeBrokerRig(t)
 	handler := testserver.NewCredentialTestHandler(t, rig.Server.URL)
 
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/credential-grants?approver=me", nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/credential-grants", nil, "Alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("status = %d: %s", response.Code, response.Body.String())
 	}
@@ -529,18 +682,16 @@ func TestApproverLiteralOtherValueIsRejectedBeforeReachingTheBroker(t *testing.T
 	rig := apitest.NewFakeBrokerRig(t)
 	handler := testserver.NewCredentialTestHandler(t, rig.Server.URL)
 
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/credential-requests?approver=bob", nil, "alice")
-	if response.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d, want 400: %s", response.Code, response.Body.String())
-	}
-	body := apitest.DecodeBody[struct {
-		Code string `json:"code"`
-	}](t, response)
-	if body.Code != "APPROVER_ME_ONLY" {
-		t.Fatalf("code = %q, want APPROVER_ME_ONLY", body.Code)
-	}
-	if rig.Calls != 0 {
-		t.Fatalf("broker was called %d times, want 0: a literal approver must never reach it", rig.Calls)
+	for target, code := range map[string]string{
+		"/api/v1/credential-requests?approver=bob":  "APPROVER_ME_ONLY",
+		"/api/v2/credential-requests?approver=bob":  apicode.QueryKeyUnknown.Name(),
+		"/api/v2/credential-requests?approver=me":   apicode.QueryKeyUnknown.Name(),
+		"/api/v2/credential-requests?state=pending": apicode.QueryKeyUnknown.Name(),
+	} {
+		apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice"), http.StatusBadRequest, code)
+		if rig.Calls != 0 {
+			t.Fatalf("GET %s: broker was called %d times, want 0: an approver or a state the browser names must never reach it", target, rig.Calls)
+		}
 	}
 }
 
@@ -550,7 +701,7 @@ func TestSignInRoutesNameTheCallerNeverTheBrowser(t *testing.T) {
 	t.Run("the list asks for the caller's own sign-ins", func(t *testing.T) {
 		rig := apitest.NewFakeBrokerRig(t)
 		handler := testserver.NewCredentialTestHandler(t, rig.Server.URL)
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/signins", nil, "Alice")
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/signins", nil, "Alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("status = %d: %s", response.Code, response.Body.String())
 		}
@@ -561,7 +712,7 @@ func TestSignInRoutesNameTheCallerNeverTheBrowser(t *testing.T) {
 	t.Run("the revoke names the caller whatever the browser sends", func(t *testing.T) {
 		rig := apitest.NewFakeBrokerRig(t)
 		handler := testserver.NewCredentialTestHandler(t, rig.Server.URL)
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/signins/signin1/revoke",
+		response := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/me/signins/signin1",
 			map[string]any{"person": "bob"}, "Alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("status = %d: %s", response.Code, response.Body.String())
@@ -610,7 +761,7 @@ func TestOnePersonReachesNoneOfAnothersSignIns(t *testing.T) {
 	testcleanup.Add(t, broker.Close)
 	handler := testserver.NewCredentialTestHandler(t, broker.URL)
 
-	listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/signins", nil, "alice")
+	listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/signins", nil, "alice")
 	if listed.Code != http.StatusOK {
 		t.Fatalf("alice's list: status = %d: %s", listed.Code, listed.Body.String())
 	}
@@ -618,7 +769,7 @@ func TestOnePersonReachesNoneOfAnothersSignIns(t *testing.T) {
 		t.Fatalf("alice's list = %s, want hers alone", body)
 	}
 
-	refused := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/signins/signin-bob/revoke", nil, "alice")
+	refused := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/me/signins/signin-bob", nil, "alice")
 	if refused.Code != http.StatusNotFound {
 		t.Fatalf("alice revoking bob's sign-in: status = %d, want 404: %s", refused.Code, refused.Body.String())
 	}
@@ -626,7 +777,7 @@ func TestOnePersonReachesNoneOfAnothersSignIns(t *testing.T) {
 		t.Fatalf("bob's sign-in was revoked by alice")
 	}
 
-	own := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/signins/signin-alice/revoke", nil, "alice")
+	own := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/me/signins/signin-alice", nil, "alice")
 	if own.Code != http.StatusOK {
 		t.Fatalf("alice revoking her own sign-in: status = %d: %s", own.Code, own.Body.String())
 	}
@@ -644,7 +795,7 @@ func TestCredentialCapabilitiesFollowTheBrokersMetadata(t *testing.T) {
 	}
 	ask := func(t *testing.T, handler http.Handler) answer {
 		t.Helper()
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/credentials/capabilities", nil, "alice")
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/settings/credential-broker", nil, "alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("status = %d, want 200: %s", response.Code, response.Body.String())
 		}
@@ -689,7 +840,7 @@ func TestCredentialCapabilitiesFollowTheBrokersMetadata(t *testing.T) {
 	t.Run("a bearer is refused as every credential page is", func(t *testing.T) {
 		rig := apitest.NewFakeBrokerRig(t)
 		handler := testserver.NewCredentialTestHandler(t, rig.Server.URL)
-		response := apitest.AgentRequest(t, handler, http.MethodGet, "/api/v1/credentials/capabilities", nil, "agent-token")
+		response := apitest.AgentRequest(t, handler, http.MethodGet, "/api/v2/settings/credential-broker", nil, "agent-token")
 		if response.Code != http.StatusForbidden {
 			t.Fatalf("agent bearer = %d %s, want 403", response.Code, response.Body.String())
 		}
@@ -699,11 +850,11 @@ func TestCredentialCapabilitiesFollowTheBrokersMetadata(t *testing.T) {
 func TestTheGrantsListAnswersFeatureOffWithNoBroker(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewCredentialTestHandler(t, "")
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/credential-grants", map[string]any{}, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/credential-grants", map[string]any{}, "alice")
 	answer := apitest.DecodeBody[struct {
 		Code string `json:"code"`
 	}](t, response)
 	if response.Code != http.StatusNotFound || answer.Code != "FEATURE_OFF" {
-		t.Fatalf("GET /api/v1/credential-grants with no broker: status=%d body=%s, want 404 FEATURE_OFF", response.Code, response.Body.String())
+		t.Fatalf("GET /api/v2/credential-grants with no broker: status=%d body=%s, want 404 FEATURE_OFF", response.Code, response.Body.String())
 	}
 }

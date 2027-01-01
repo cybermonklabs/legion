@@ -3,9 +3,9 @@
 # must fail: TestLiveAccountsThatDifferOnTwoServersAreAllNamed
 --- a/packages/envoy/natsproof/readings.go
 +++ b/packages/envoy/natsproof/readings.go
-@@ -170,7 +170,7 @@
- 		return reading{files: r.files, cause: fmt.Errorf("read the servers' accounts: %w", failure)}
+@@ -176,7 +176,7 @@
  	}
+ 	causes = append(undeclared, causes...)
  	if r.complete {
 -		for _, name := range servers {
 +		for _, name := range servers[1:] {

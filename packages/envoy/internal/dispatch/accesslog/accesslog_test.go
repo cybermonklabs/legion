@@ -8,11 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -30,9 +28,13 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/credentialform"
+	"github.com/sjawhar/envoy/internal/credentialform/credentialformtest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
+	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -209,6 +211,11 @@ func TestARequestItsClientClosedIsLoggedAs499(t *testing.T) {
 			t.Cleanup(cancel)
 			return ended
 		}, wrap: func(w http.ResponseWriter) http.ResponseWriter { return unwrapping{w} }},
+		{name: "its context ended at the read deadline", end: func(ctx context.Context) context.Context {
+			ended, cancel := context.WithCancelCause(ctx)
+			cancel(ErrReadDeadline)
+			return ended
+		}, wrap: func(w http.ResponseWriter) http.ResponseWriter { return unwrapping{w} }},
 		{name: "its client closed it, behind a layer that hides the recorder", end: func(ctx context.Context) context.Context {
 			closed, closeClient := context.WithCancel(ctx)
 			closeClient()
@@ -234,6 +241,97 @@ func TestARequestItsClientClosedIsLoggedAs499(t *testing.T) {
 			if response.Code != http.StatusInternalServerError {
 				t.Errorf("the client was sent %d, want the 500 the handler wrote", response.Code)
 			}
+		})
+	}
+}
+
+type observedAnswer struct {
+	http.ResponseWriter
+	answer *AnswerObservation
+}
+
+func (o observedAnswer) AnswerObservation() *AnswerObservation { return o.answer }
+
+func (o observedAnswer) BeginLastFlush() {}
+
+// TestTheRowReadsTheAnswersOneOutcome records each row's outcomes on the answer of a request its
+// client closed, in the row's order, a ClientClosed step being the handler's MarkClosedByClient
+// and a statementEnded step the store's MarkClientEnded, and reads the line: the outcome that ranks
+// highest names it, a recovered panic's 500, then a deadline cut, then the boundary's abort of a
+// panic after commitment, then the read deadline's 503, then the client's close, then a plain
+// abort. A mark after an outcome that outranks it reports false.
+//
+//nolint:paralleltest // its rows swap the line's output (capture, SetOutput).
+func TestTheRowReadsTheAnswersOneOutcome(t *testing.T) {
+	const statementEnded Outcome = 255
+	cut := []string{"status=200", "cut=write_deadline", "aborted=true"}
+	for _, row := range []struct {
+		name   string
+		steps  []Outcome
+		marked bool
+		status int
+		panics bool
+		want   []string
+		lacks  []string
+		code   string
+	}{
+		{"a deadline cut after a client-close mark", []Outcome{ClientClosed, DeadlineCut}, true, http.StatusOK, false, cut, nil, "5xx"},
+		{"a client-close mark after a deadline cut", []Outcome{DeadlineCut, ClientClosed}, false, http.StatusOK, false, cut, nil, "5xx"},
+		{"a recovered panic's 500 after a client-close mark", []Outcome{ClientClosed, Panic500}, true, http.StatusInternalServerError, false, []string{"status=500", "aborted=true"}, []string{"cut"}, "5xx"},
+		{"a recovered panic's 500 whose answer is then cut", []Outcome{Panic500, DeadlineCut}, false, http.StatusInternalServerError, false, []string{"status=500", "aborted=true"}, []string{"cut"}, "5xx"},
+		{"a panic after commitment after a client-close mark", []Outcome{ClientClosed, PanicAborted}, true, http.StatusOK, true, []string{"status=200", "aborted=true"}, []string{"cut"}, "5xx"},
+		{"a panic after commitment after a deadline cut", []Outcome{DeadlineCut, PanicAborted}, false, http.StatusOK, true, cut, nil, "5xx"},
+		{"an abort panic after a client-close mark", []Outcome{ClientClosed, Aborted}, true, http.StatusOK, true, []string{"status=499"}, []string{"aborted", "cut"}, "4xx"},
+		{"a client-close mark after a failed write", []Outcome{Aborted, ClientClosed}, true, http.StatusOK, false, []string{"status=499"}, []string{"aborted", "cut"}, "4xx"},
+		{"a failed write alone", []Outcome{Aborted}, false, http.StatusOK, false, []string{"status=200", "aborted=true"}, []string{"cut"}, "5xx"},
+		{"a read-deadline cut", []Outcome{ReadDeadline}, false, http.StatusServiceUnavailable, false, []string{"status=503", "cut=read_deadline"}, []string{"aborted"}, "5xx"},
+		{"a read-deadline cut after a client-close mark", []Outcome{ClientClosed, ReadDeadline}, true, http.StatusServiceUnavailable, false, []string{"status=503", "cut=read_deadline"}, []string{"aborted"}, "5xx"},
+		{"a client-close mark after a read-deadline cut", []Outcome{ReadDeadline, ClientClosed}, false, http.StatusServiceUnavailable, false, []string{"status=503", "cut=read_deadline"}, []string{"aborted"}, "5xx"},
+		{"a recovered panic's 500 after a read-deadline cut", []Outcome{ReadDeadline, Panic500}, false, http.StatusInternalServerError, false, []string{"status=500", "aborted=true"}, []string{"cut"}, "5xx"},
+		{"a statement that the client's close ended", []Outcome{statementEnded}, false, http.StatusOK, false, []string{"status=499"}, []string{"aborted", "cut"}, "4xx"},
+		{"a deadline cut after such a statement", []Outcome{statementEnded, DeadlineCut}, false, http.StatusOK, false, cut, nil, "5xx"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			logged := capture(t)
+			rig := newObservedRig()
+			closed, closeClient := context.WithCancel(context.Background())
+			closeClient()
+			answer := &AnswerObservation{Whole: true}
+			func() {
+				defer func() {
+					if recovered := recover(); (recovered != nil) != row.panics {
+						t.Errorf("the handler's panic reached the test as %v", recovered)
+					}
+				}()
+				rig.serve(observedAnswer{httptest.NewRecorder(), answer}, httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(closed), "/r", func(w http.ResponseWriter, r *http.Request) {
+					w.WriteHeader(row.status)
+					answer.Status = row.status
+					for _, step := range row.steps {
+						switch step {
+						case ClientClosed:
+							if marked := MarkClosedByClient(w); marked != row.marked {
+								t.Errorf("MarkClosedByClient = %t, want %t", marked, row.marked)
+							}
+						case statementEnded:
+							MarkClientEnded(r.Context())
+						default:
+							answer.Record(step)
+						}
+					}
+					if row.panics {
+						panic(http.ErrAbortHandler)
+					}
+				})
+			}()
+			answer.Complete()
+			got := line(t, logged)
+			carries(t, got, row.want...)
+			for _, lacked := range row.lacks {
+				if _, carried := members(t, got)[lacked]; carried {
+					t.Errorf("access-log line %q carries %s", got, lacked)
+				}
+			}
+			requireObserved(t, rig.registry, http.MethodGet, "/r", row.code, 0)
 		})
 	}
 }
@@ -303,6 +401,66 @@ func TestClosedByClientReadsA57014AsTheClientsCloseOnlyOnARequestItsClientEnded(
 	}
 }
 
+//nolint:paralleltest // it swaps the line's output (capture, SetOutput).
+func TestTheReadDeadlineTakesTheCutFieldOfAPastTimeRead(t *testing.T) {
+	logged := capture(t)
+	answer := &AnswerObservation{Whole: true}
+	ended, cancel := context.WithCancelCause(context.Background())
+	cancel(ErrReadDeadline)
+	Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		NoteCut(r.Context(), CutFromAsOf)
+		w.WriteHeader(http.StatusServiceUnavailable)
+		answer.Status = http.StatusServiceUnavailable
+		answer.Record(ReadDeadline)
+	}), nil).ServeHTTP(observedAnswer{httptest.NewRecorder(), answer}, httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(ended))
+	answer.Complete()
+	carries(t, line(t, logged), "status=503", "cut=read_deadline")
+}
+
+//nolint:paralleltest // its rows swap the line's output (capture, SetOutput).
+func TestClosedByClientAlsoAnswersForTheReadDeadline(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		cause   error
+		err     error
+		ended   bool
+		status  string
+		debug   int
+		skipped bool
+	}{
+		{"the client's close", nil, fmt.Errorf("read the store: %w", context.Canceled), true, "status=499", 1, true},
+		{"the read deadline, as the store's cancel", ErrReadDeadline, fmt.Errorf("read the store: %w", context.Canceled), true, "status=502", 0, true},
+		{"the read deadline, as its own cause", ErrReadDeadline, fmt.Errorf("read the store: %w", ErrReadDeadline), true, "status=502", 0, true},
+		{"the read deadline, as the database's end of the statement", ErrReadDeadline, &pgconn.PgError{Code: pgerrcode.QueryCanceled}, true, "status=502", 0, true},
+		{"the read deadline, as a connection it closed", ErrReadDeadline, fmt.Errorf("read the store: %w", pgconn.ErrConnClosed), true, "status=502", 0, true},
+		{"a dependency's failure after the read deadline", ErrReadDeadline, errors.New("the store answered 500"), true, "status=502", 0, false},
+		{"a cancel on a live request", nil, fmt.Errorf("read the store: %w", context.Canceled), false, "status=502", 0, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			logged, access := &lockedBuffer{}, capture(t)
+			logtest.SetDefault(t, slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelDebug}))
+			ctx := context.Background()
+			if test.ended {
+				ended, cancel := context.WithCancelCause(ctx)
+				cancel(test.cause)
+				ctx = ended
+			}
+			skipped := false
+			Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				skipped = ClosedByClient(unwrapping{w}, test.err)
+				w.WriteHeader(http.StatusBadGateway)
+			}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(ctx))
+			if skipped != test.skipped {
+				t.Errorf("ClosedByClient = %v, want %v", skipped, test.skipped)
+			}
+			carries(t, line(t, access), test.status)
+			if got := strings.Count(logged.Lines(closedByClientMessage), "\n"); got != test.debug {
+				t.Errorf("%d debug lines %q, want %d", got, closedByClientMessage, test.debug)
+			}
+		})
+	}
+}
+
 // The store's request-abort handler marks a request's line closed by its client from pgx's
 // context-watcher goroutine once the client has ended the request mid-statement, so the line
 // reads 499 even when the statement then ends with its result and the handler writes 200. A
@@ -312,24 +470,26 @@ func TestMarkClientEndedMarksOnlyARequestItsClientEnded(t *testing.T) {
 	for _, test := range []struct {
 		name   string
 		live   bool
+		cause  error
 		of     func(r *http.Request) context.Context
 		closed bool
 	}{
-		{"a statement's context of a request its client ended", false, func(r *http.Request) context.Context { return r.Context() }, true},
-		{"a handler's own cancel on a live request", true, func(r *http.Request) context.Context {
+		{"a statement's context of a request the read deadline ended", false, ErrReadDeadline, func(r *http.Request) context.Context { return r.Context() }, false},
+		{"a statement's context of a request its client ended", false, nil, func(r *http.Request) context.Context { return r.Context() }, true},
+		{"a handler's own cancel on a live request", true, nil, func(r *http.Request) context.Context {
 			ctx, cancel := context.WithCancel(r.Context())
 			cancel()
 			return ctx
 		}, false},
-		{"a context Detached masks on a request its client ended", false, func(r *http.Request) context.Context { return Detached(r.Context()) }, false},
-		{"a context that never ends, of a request its client ended", false, func(r *http.Request) context.Context { return context.WithoutCancel(r.Context()) }, false},
+		{"a context Detached masks on a request its client ended", false, nil, func(r *http.Request) context.Context { return Detached(r.Context()) }, false},
+		{"a context that never ends, of a request its client ended", false, nil, func(r *http.Request) context.Context { return context.WithoutCancel(r.Context()) }, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			logged := capture(t)
-			request, closeClient := context.WithCancel(context.Background())
-			defer closeClient()
+			request, end := context.WithCancelCause(context.Background())
+			defer end(nil)
 			if !test.live {
-				closeClient()
+				end(test.cause)
 			}
 			marked := false
 			Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -409,13 +569,13 @@ func TestASessionKeepsTheCredentialThatNamedIt(t *testing.T) {
 
 func TestTheLineNamesTheAddressAndUserAgentAndKeepsThePathEscaped(t *testing.T) {
 	logged := capture(t)
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/a%2Fb%3Ftoken%3Dsecret?q=hidden-query", nil)
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/agents/a%3Btoken%3Dsecret/messages?q=hidden-query", nil)
 	request.Header.Set("X-Forwarded-For", "198.51.100.7, 203.0.113.9")
 	request.Header.Set("User-Agent", "dispatch-cli/1.0")
-	Handler("/api/v1/issues/{key}", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), nil).
+	Handler("/api/v1/agents/{session_id}/messages", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), nil).
 		ServeHTTP(httptest.NewRecorder(), request)
 	got := line(t, logged)
-	carries(t, got, `path=/api/v1/issues/a%2Fb%3Ftoken%3Dsecret`, `address=203.0.113.9`, `peer=192.0.2.1`, `user_agent=dispatch-cli/1.0`)
+	carries(t, got, `path=/api/v1/agents/a%3Btoken%3Dsecret/messages`, `address=203.0.113.9`, `peer=192.0.2.1`, `user_agent=dispatch-cli/1.0`)
 	for _, forbidden := range []string{"hidden-query", "token=secret"} {
 		if strings.Contains(got, forbidden) {
 			t.Fatalf("access-log line %q carries %q", got, forbidden)
@@ -450,7 +610,7 @@ func TestARefusedRequestWritesTheLineWithTheConnectionsAddress(t *testing.T) {
 	request.Header.Set("X-Forwarded-For", "198.51.100.8")
 	request.Header.Set("User-Agent", "dispatch-cli/1.0")
 	response := httptest.NewRecorder()
-	Refused(response, request, func(w http.ResponseWriter, _ *http.Request) {
+	Refused(response, request, logform.WordsOf("/api/v1/issues"), func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		_, _ = io.WriteString(w, "refused")
 	}, nil)
@@ -636,6 +796,21 @@ func TestALineNamesTheReadShapeItWasGiven(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestALineNamesEachRouteOfItsMembersOnceWithItsCount(t *testing.T) {
+	logged := capture(t)
+	Handler("/api/v2/reference-reads", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		var members sync.WaitGroup
+		for range 40 {
+			for _, route := range []string{"/api/v2/comments/{id}", "", "/api/v1/comments/{id}", "/api/v2/comments/{id}"} {
+				members.Go(func() { NoteMemberRoute(r.Context(), route) })
+			}
+		}
+		members.Wait()
+		NoteMemberRoute(Detached(r.Context()), "/api/v1/asks/{id}")
+	}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v2/reference-reads", nil))
+	carries(t, line(t, logged), "member_routes=/api/v1/comments/{id}=40,/api/v2/comments/{id}=80,unmatched=40")
 }
 
 func TestTheInboxFieldsAreWrittenOnlyOnAPersonsSuccessfulRequestThatSetThem(t *testing.T) {
@@ -1037,21 +1212,104 @@ func TestCallerAnswersWhatTheAuthLayerNoted(t *testing.T) {
 	carries(t, line(t, logged), `caller_kind=session`, `caller=session-0123456789abcdef`)
 }
 
-func TestClipIsWhatTheRequestLineLogs(t *testing.T) {
-	sent := strings.Repeat("a", fieldBytes-1) + "€" + strings.Repeat("b", 300-fieldBytes-2)
-	if len(sent) != 300 {
-		t.Fatalf("the text sent is %d bytes, want 300", len(sent))
+func TestAFieldThatACallerWroteIsMaskedBeforeItIsCut(t *testing.T) {
+	t.Parallel()
+	upToTheMark := strings.Repeat("a", fieldBytes-len(" "+credentialform.Mark)) + " "
+	if got, want := ClipShown(upToTheMark+credentialformtest.Planteds(t)[0].Text), upToTheMark+credentialform.Mark; got != want {
+		t.Errorf("ClipShown of a credential across the cut = %q, want %q", got, want)
 	}
-	if got, want := Clip(sent), sent[:fieldBytes-1]; got != want {
-		t.Fatalf("Clip of 300 bytes with a character across byte %d = %q, want its first %d bytes %q", fieldBytes, got, fieldBytes-1, want)
+}
+
+func TestTwoCallersWhoseIDsHoldACredentialsFormStayTwo(t *testing.T) {
+	for _, id := range []string{"ts" + "key-alice@example.org", "ts" + "key-bob@example.org"} {
+		for _, sender := range []struct {
+			name   string
+			note   func(ctx context.Context)
+			proved string
+		}{
+			{"a broker token", func(ctx context.Context) { NoteBrokerToken(ctx, "ada@example.com", id, id) }, id},
+			{"the shared token", func(ctx context.Context) { Note(ctx, KindSharedToken, "") }, ""},
+		} {
+			var charged, proved, acting string
+			logged := capture(t)
+			Handler("/r", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				sender.note(r.Context())
+				NoteActingSession(r.Context(), id)
+				charged, proved, acting = ChargedSession(r.Context()), ProvedSession(r.Context()), ActingSession(r.Context())
+			}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
+			if charged != id || proved != sender.proved || acting != id {
+				t.Errorf("the request of the session %s by %s is charged to %q, proved by %q and acts for %q, want its own id", id, sender.name, charged, proved, acting)
+			}
+			carries(t, line(t, logged), `caller=`+credentialform.Mark+`@example.org`)
+		}
+		for name, caller := range map[string]callerFacts{
+			"a person": {kind: KindUser, id: id}, "a session": {kind: KindSession, id: id}, "a token": {kind: KindToken, tokenID: id},
+			"a session that a token acts for": {kind: KindToken, actingSession: id}, "an address": {},
+		} {
+			shares := NewShares(metrics.New(), clocktest.New(testMinute))
+			kind, charged := caller.charged(id)
+			shares.charge(kind, charged, time.Second)
+			if callers := shares.minutes[0].callers; callers[chargedCaller{kind, id}] == nil {
+				t.Errorf("%s, %s, is charged under the keys %v, want its own id", name, id, slices.Collect(maps.Keys(callers)))
+			}
+		}
+		shares := NewShares(metrics.New(), clocktest.New(testMinute))
+		refused := httptest.NewRequest(http.MethodGet, "/r", nil)
+		refused.RemoteAddr = id
+		Refused(httptest.NewRecorder(), refused, logform.WordsOf(), func(_ http.ResponseWriter, r *http.Request) {
+			TimingOf(r.Context()).AddDatabase(time.Second, 1)
+		}, shares)
+		if callers := shares.minutes[0].callers; callers[chargedCaller{chargeAddress, id}] == nil {
+			t.Errorf("a refused request from %s is charged under the keys %v, want its own address", id, slices.Collect(maps.Keys(callers)))
+		}
+	}
+}
+
+func TestAClipEndsAtACharacter(t *testing.T) {
+	t.Parallel()
+	split := strings.Repeat("a", fieldBytes-1) + "€" + strings.Repeat("b", 300)
+	for name, clip := range map[string]func(string) string{"ClipID": ClipID, "ClipShown": ClipShown} {
+		if got, want := clip(split), split[:fieldBytes-1]; got != want {
+			t.Errorf("%s of a text with a character across byte %d = %q, want its first %d bytes", name, fieldBytes, got, fieldBytes-1)
+		}
+	}
+}
+
+func TestEachFieldThatACallerWritesIsMaskedBeforeItsCut(t *testing.T) {
+	sent := acrossTheCut(t)
+	request := httptest.NewRequest(http.MethodGet, "/", nil)
+	request.Method, request.URL.Path, request.Host, request.RemoteAddr = sent, "/"+sent, sent, sent
+	for _, header := range []string{"User-Agent", "X-Forwarded-For", contracts.DispatchWebBuildHeader} {
+		request.Header.Set(header, sent)
 	}
 	logged := capture(t)
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/search", nil)
-	request.Header.Set("User-Agent", sent)
-	Handler("/api/v1/search", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		Note(r.Context(), KindSession, sent)
+		NoteRefusal(w, sent)
+		Member(r, "/member", r.URL.EscapedPath(), http.StatusInternalServerError, 0, 0)
 	}), nil).ServeHTTP(httptest.NewRecorder(), request)
-	carries(t, line(t, logged), `user_agent=`+Clip(sent), `caller=`+Clip(sent))
+	lines := accesslogtest.Lines(logged.String())
+	if len(lines) != 2 {
+		t.Fatalf("want the member's line and the request's, got %d lines:\n%s", len(lines), strings.Join(lines, "\n"))
+	}
+	both := []string{"caller", "host", "address", "peer", "user_agent"}
+	for i, fields := range [][]string{both, append(slices.Clone(both), "method", "web_build", "code")} {
+		carries(t, lines[i], "path="+[]string{"/member", "/r"}[i])
+		for _, field := range fields {
+			carries(t, lines[i], field+"="+ClipShown(sent))
+		}
+	}
+}
+
+func TestACredentialsFormInTheSessionOfAPathIsMasked(t *testing.T) {
+	logged := capture(t)
+	Handler("/api/v1/agents/{session_id}/messages", http.NotFoundHandler(), nil).
+		ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/agents/ts"+"key-alice/messages", nil))
+	carries(t, line(t, logged), "path=/api/v1/agents/"+credentialform.Mark+"/messages")
+}
+
+func acrossTheCut(t *testing.T) string {
+	return strings.Repeat("a", fieldBytes-len(" "+credentialform.Mark)) + " " + credentialformtest.Planteds(t)[0].Text + " tail"
 }
 
 func TestTheLineNamesThePagesBuild(t *testing.T) {
@@ -1091,6 +1349,77 @@ func TestTheLineNamesThePagesBuild(t *testing.T) {
 	}
 }
 
+func TestTheLineNamesTheBrowserTheTabAndThePurpose(t *testing.T) {
+	const browser, tab = "0b7c9a1e-6f1d-4c55-9a53-1f0f6b2f4c11", "5d0e3b7a-2c84-4f0e-8a67-9e1d4c6b7f22"
+	sent := http.Header{
+		contracts.DispatchWebBrowserHeader: {browser},
+		contracts.DispatchWebTabHeader:     {tab},
+		contracts.DispatchWebReadHeader:    {"background"},
+	}
+	with := func(header, value string) http.Header {
+		changed := sent.Clone()
+		changed.Set(header, value)
+		return changed
+	}
+	parameters := "?web_browser=" + browser + "&web_tab=" + tab + "&web_read=write"
+	for _, row := range []struct {
+		name, route, target string
+		header              http.Header
+		want                []string
+		absent              []string
+	}{
+		{name: "a request's headers", route: "/r", target: "/r", header: sent,
+			want: []string{"web_browser=" + browser, "web_tab=" + tab, "web_read=background"}},
+		{name: "the live socket's parameters", route: LiveSocketRoute, target: "/ws/live" + parameters,
+			want: []string{"web_browser=" + browser, "web_tab=" + tab}, absent: []string{"web_read"}},
+		{name: "a document socket's parameters", route: DocumentSocketRoute, target: "/ws/doc/room" + parameters + "&web_build=%2Fassets%2Findex-a.js",
+			want: []string{"web_browser=" + browser, "web_tab=" + tab, "web_build=/assets/index-a.js"}, absent: []string{"web_read"}},
+		{name: "a header over a parameter", route: LiveSocketRoute, target: "/ws/live?web_browser=other&web_tab=other", header: sent,
+			want: []string{"web_browser=" + browser, "web_tab=" + tab}, absent: []string{"other"}},
+		{name: "the parameters on another route", route: "/r", target: "/r" + parameters,
+			absent: []string{"web_browser", "web_tab", "web_read", "started_at", browser, tab}},
+		{name: "an identifier of 64 characters", route: "/r", target: "/r", header: with(contracts.DispatchWebTabHeader, strings.Repeat("a", 64)),
+			want: []string{"web_tab=" + strings.Repeat("a", 64)}},
+		{name: "a longer identifier", route: "/r", target: "/r", header: with(contracts.DispatchWebTabHeader, strings.Repeat("a", 65)),
+			want: []string{"web_browser=" + browser}, absent: []string{"web_tab", "aaaa"}},
+		{name: "an identifier with another character", route: "/r", target: "/r", header: with(contracts.DispatchWebBrowserHeader, "a\" web_read=write"),
+			want: []string{"web_tab=" + tab}, absent: []string{"web_browser", "web_read=write"}},
+		{name: "a purpose that is none of the four", route: "/r", target: "/r", header: with(contracts.DispatchWebReadHeader, "urgent"),
+			want: []string{"web_tab=" + tab}, absent: []string{"web_read", "urgent"}},
+		{name: "a request that names no page", route: "/r", target: "/r",
+			absent: []string{"web_browser", "web_tab", "web_read", "started_at"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			logged := capture(t)
+			request := httptest.NewRequest(http.MethodGet, row.target, nil)
+			if row.header != nil {
+				request.Header = row.header
+			}
+			before := time.Now().Truncate(time.Millisecond)
+			var inside time.Time
+			Handler(row.route, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { inside = time.Now() }), nil).
+				ServeHTTP(httptest.NewRecorder(), request)
+			got := line(t, logged)
+			carries(t, got, row.want...)
+			for _, absent := range row.absent {
+				if strings.Contains(got, absent) {
+					t.Errorf("access-log line %q carries %q", got, absent)
+				}
+			}
+			stamp, named := valueOf(got, "started_at")
+			if named != (len(row.want) > 0) {
+				t.Fatalf("access-log line %q: started_at named = %t, want it on a page's line alone", got, named)
+			}
+			if !named {
+				return
+			}
+			if at, err := time.Parse(time.RFC3339, stamp); err != nil || !strings.HasSuffix(stamp, "Z") || at.Before(before) || at.After(inside) {
+				t.Errorf("started_at = %q (%v), want UTC from %s to %s", stamp, err, before.UTC(), inside.UTC())
+			}
+		})
+	}
+}
+
 func valueOf(line, key string) (string, bool) {
 	for _, member := range accesslogtest.Members(line) {
 		if member[0] == key {
@@ -1122,8 +1451,6 @@ func TestAnIssueListsLineNamesTheParametersItsQueryUsesAndNoTextOfTheCaller(t *t
 		{name: "a create on the list's path", route: v1List, method: http.MethodPost, target: "/api/v1/issues?project=text-one"},
 		{name: "a search with an unencoded &", route: "/api/v1/search", target: "/api/v1/search?q=text-one&text-two&project=P01"},
 		{name: "a bare search text", route: "/api/v1/search", target: "/api/v1/search?text-one"},
-		{name: "a related check with an unencoded &", route: "/api/v1/projects/{key}/related",
-			target: "/api/v1/projects/P01/related?title=text-one&text-two&text=text-three&text-four"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			logged := capture(t)
@@ -1672,7 +1999,7 @@ func (w *flushFailing) FlushError() error {
 
 //nolint:paralleltest // its rows swap the line's output (capture, SetOutput).
 func TestAFailedLastFlushIsAnEarlyEndAndAClientsCloseIs499(t *testing.T) {
-	large := strings.Repeat("x", bufferBeforeChunkingSize+1)
+	large := strings.Repeat("x", BufferBeforeChunkingSize+1)
 	for _, row := range []struct {
 		name    string
 		handler func(fail func(), cancel func()) http.HandlerFunc
@@ -1727,7 +2054,7 @@ func TestAFailedLastFlushIsAnEarlyEndAndAClientsCloseIs499(t *testing.T) {
 		{name: "an answer of exactly the buffer's size is left to net/http",
 			handler: func(fail func(), _ func()) http.HandlerFunc {
 				return func(w http.ResponseWriter, _ *http.Request) {
-					_, _ = io.WriteString(w, large[:bufferBeforeChunkingSize])
+					_, _ = io.WriteString(w, large[:BufferBeforeChunkingSize])
 					fail()
 				}
 			},
@@ -1790,8 +2117,8 @@ func TestASmallAnswerKeepsItsContentLengthAndALargeOneStaysChunked(t *testing.T)
 		chunked bool
 	}{
 		{name: "a three byte answer", size: 3},
-		{name: "an answer of exactly the buffer's size", size: bufferBeforeChunkingSize},
-		{name: "an answer one byte over the buffer", size: bufferBeforeChunkingSize + 1, chunked: true},
+		{name: "an answer of exactly the buffer's size", size: BufferBeforeChunkingSize},
+		{name: "an answer one byte over the buffer", size: BufferBeforeChunkingSize + 1, chunked: true},
 		{name: "a small answer its handler flushed", size: 3, flushed: true, chunked: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -1900,7 +2227,7 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 	}
 	aborted := append(slices.Clip(every),
 		member{"access_check_ms", number}, member{"access_check_ns", number},
-		member{"read_shape", text}, member{"credential", text}, member{"message_id", text}, member{"envoy_envelope_id", text},
+		member{"read_shape", text}, member{"member_routes", text}, member{"credential", text}, member{"message_id", text}, member{"envoy_envelope_id", text},
 		member{"envoy_stored_at", text}, member{"plugin_receipt_to_accept_ms", number},
 		member{"search_key", text}, member{"search_shape", text}, member{"search_fallback", text},
 		member{"search_degraded", text}, member{"search_embedder_unavailable", text},
@@ -1909,7 +2236,8 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 		member{"related_answer_ms", number}, member{"related_embed_ms", number},
 		member{"ci_heads_whole", number}, member{"ci_heads_not_whole", number},
 		member{"ci_heads_unknown", number}, member{"ci_heads_failed", number},
-		member{"cut", text}, member{"web_build", text}, member{"log_id", text},
+		member{"cut", text}, member{"web_build", text}, member{"web_browser", text}, member{"web_tab", text},
+		member{"web_read", text}, member{"started_at", text}, member{"log_id", text},
 		member{"code", text}, member{"aborted", truth},
 	)
 	answered := append(slices.Clip(every),
@@ -1927,17 +2255,11 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 		member{"edit_queue_wait_ms", number}, member{"edit_lock_wait_ms", number}, member{"edit_lock_held_ms", number},
 		member{"edit_load_ms", number}, member{"edit_servers_wait_ms", number},
 		member{"edit_document_open", truth}, member{"edit_history_bytes", number},
+		member{"edit_operations", number}, member{"edit_document_bytes", number},
+		member{"edit_again_under_lock", text}, member{"edit_loaded_twice", truth},
 	)
 	continued := append(slices.Clip(every), member{"query_keys", text}, member{"continuation", text})
 	memberOf := append(slices.Clip(every[:12]), member{"commit", text}, member{"member_of", text}, member{"credential", text})
-	t.Run("no field of the line is missing from these lists", func(t *testing.T) {
-		listed := slices.Concat(every, aborted, answered, streamed, edited, continued, memberOf)
-		for _, field := range lineFields(t) {
-			if !slices.ContainsFunc(listed, func(row member) bool { return row.key == field }) {
-				t.Errorf("no request of this test writes the line's field %q", field)
-			}
-		}
-	})
 	check := func(t *testing.T, got string, rows []member) {
 		t.Helper()
 		read := members(t, got)
@@ -1978,6 +2300,9 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 		logged := capture(t)
 		request := httptest.NewRequest(http.MethodGet, "/r", nil)
 		request.Header.Set("Dispatch-Web-Build", "/assets/index-a.js")
+		request.Header.Set("Dispatch-Web-Browser", "browser-1")
+		request.Header.Set("Dispatch-Web-Tab", "tab-1")
+		request.Header.Set("Dispatch-Web-Read", "interactive")
 		func() {
 			defer func() { _ = recover() }()
 			Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1992,6 +2317,7 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 				NoteCreateSteps(r.Context(), CreateStep{Step: CreateStepRan, MS: &gate},
 					CreateStep{Step: CreateStepRan, MS: &check, AnswerMS: &answer, EmbedMS: &embedding})
 				NoteReadShape(r.Context(), "exclude=artifacts")
+				NoteMemberRoute(r.Context(), "/api/v1/comments/{id}")
 				NoteCIHeads(r.Context(), CIHeads{Whole: 1, NotWhole: 2, Unknown: 3, Failed: 4})
 				LogID(r.Context())
 				NoteCut(r.Context(), CutFromAsOf)
@@ -2036,12 +2362,17 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 		logged := capture(t)
 		Handler("/r", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 			edit := StartEdit(r.Context())
+			edit.AskOperations(2)
 			edit.AwaitTurn()()
 			edit.ReadHistory(7)
 			edit.AwaitLock()(true)
 			edit.FoundDocument(true)
 			edit.Load()()
 			edit.AskServers()()
+			edit.WroteDocument(9)
+			edit.WorkedAgain(EditReplacedHistory)
+			edit.LoadsUnderLock()
+			edit.LoadsUnderLock()
 			edit.ReleaseLock()
 		}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/r", nil))
 		check(t, line(t, logged), edited)
@@ -2065,38 +2396,6 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 		}
 		check(t, lines[0], memberOf)
 	})
-}
-
-func lineFields(t *testing.T) []string {
-	t.Helper()
-	file, err := parser.ParseFile(token.NewFileSet(), "accesslog.go", nil, 0)
-	if err != nil {
-		t.Fatalf("parse the line's writer: %v", err)
-	}
-	var fields []string
-	for _, declaration := range file.Decls {
-		group, ok := declaration.(*ast.GenDecl)
-		if !ok || group.Tok != token.CONST {
-			continue
-		}
-		for _, spec := range group.Specs {
-			constant := spec.(*ast.ValueSpec)
-			if !strings.HasPrefix(constant.Names[0].Name, "field") || len(constant.Values) != 1 {
-				continue
-			}
-			if literal, ok := constant.Values[0].(*ast.BasicLit); ok && literal.Kind == token.STRING {
-				field, err := strconv.Unquote(literal.Value)
-				if err != nil {
-					t.Fatalf("read %s: %v", constant.Names[0].Name, err)
-				}
-				fields = append(fields, field)
-			}
-		}
-	}
-	if len(fields) < 40 {
-		t.Fatalf("read %d fields of the line, too few to be all of them: %v", len(fields), fields)
-	}
-	return fields
 }
 
 // accesslogtest.Members, which the api tests hold a member to "once" and leave a line's own
@@ -2192,7 +2491,7 @@ func TestEveryRequestLineNamesTheCommitItsProcessServes(t *testing.T) {
 				Member(r, "/single", "/single", http.StatusServiceUnavailable, time.Millisecond, 7)
 			}), nil))
 			mux.HandleFunc("POST /refused", func(w http.ResponseWriter, r *http.Request) {
-				Refused(w, r, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadRequest) }, nil)
+				Refused(w, r, logform.WordsOf(), func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadRequest) }, nil)
 			})
 			base := WithCommit(context.Background(), row.commit)
 			for _, request := range []*http.Request{

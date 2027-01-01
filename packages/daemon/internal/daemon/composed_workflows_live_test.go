@@ -58,6 +58,7 @@ func TestComposedWorkflowsLive(t *testing.T) {
 		"review-pass-ci-ok":             composedReviewPassCIOK,
 		"review-pass-ci-ok-after-merge": composedReviewPassCIOKAfterMerge,
 		"nested-join":                   composedNestedJoin,
+		"pod-plan-to-close":             composedPodPlanToClose,
 	}
 	seen := map[string]bool{}
 	for _, name := range strings.Split(cases, ",") {
@@ -86,6 +87,9 @@ func composedReaders(t *testing.T) {
 	if previousReader == "" {
 		t.Fatal("reader proof requires the previous daemon client's reader, built from the previous archive")
 	}
+	if os.Getenv(coveredMigrationsDispatchEnv) == "" {
+		t.Fatal("reader proof requires the last Dispatch release that holds the covered migrations")
+	}
 	root := liveCLICheckout(t)
 	previousCLI := filepath.Join(previousRoot, "packages", "envoy-client", "bin", "dispatch.ts")
 	board := startScratchDispatchOn(t, scratchDispatchOptions{
@@ -97,6 +101,7 @@ func composedReaders(t *testing.T) {
 	if !board.stop() {
 		t.Fatal("previous Dispatch did not stop before starting current Dispatch")
 	}
+	runCoveredRelease(t, board)
 	board.binary = testbuild.EnvoyBinary(t, "./cmd/dispatch")
 	board.dir = filepath.Join(root, "packages", "envoy")
 	board.webDist = filepath.Join(root, "packages", "dispatch", "web", "dist")
@@ -130,7 +135,7 @@ func composedReaders(t *testing.T) {
 	documentRef := dispatch.DocumentRef(parent.Key, false, "binding-md")
 	reference := "dispatch://" + child.Key
 	markdown := ":::plan_task{#child steps=\"implementer\" issue=\"" + reference + "\"}\nBuild the parser.\n:::\n"
-	schemaBody := composedHTTP(t, r, "readers-schema.json", http.MethodGet, "/api/v1/schema/blocks", nil, http.StatusOK)
+	schemaBody := composedHTTP(t, r, "readers-schema.json", http.MethodGet, "/api/v2/block-schema", nil, http.StatusOK)
 	var schema struct {
 		Version int `json:"version"`
 		Types   []struct {

@@ -553,7 +553,7 @@ func (e *Engine) dispatchArtifact(ctx context.Context, tx pgx.Tx, fact intake.Di
 		return intake.Result{}, err
 	}
 	if !slices.ContainsFunc(gates, func(gate record.DesignGate) bool { return gate.Issue == fact.Key }) {
-		if err := e.refreshHeldFirstSpecReview(ctx, tx, fact); err != nil {
+		if err := e.refreshHeldFirstSpecReview(ctx, tx, fact, false); err != nil {
 			return intake.Result{}, err
 		}
 	}
@@ -596,7 +596,7 @@ func (e *Engine) dispatchArtifact(ctx context.Context, tx pgx.Tx, fact intake.Di
 	return intake.Result{}, nil
 }
 
-func (e *Engine) refreshHeldFirstSpecReview(ctx context.Context, tx pgx.Tx, fact intake.DispatchArtifact) error {
+func (e *Engine) refreshHeldFirstSpecReview(ctx context.Context, tx pgx.Tx, fact intake.DispatchArtifact, personTodo bool) error {
 	if fact.Mark.Seq <= 0 || !dispatch.ByPerson(fact.Actor, fact.ReviewKind) {
 		return nil
 	}
@@ -612,30 +612,105 @@ func (e *Engine) refreshHeldFirstSpecReview(ctx context.Context, tx pgx.Tx, fact
 	default:
 		return nil
 	}
+	if fact.LabelStopSeq > 0 {
+		return e.keepLabelStoppedSpecReview(ctx, tx, fact, decision)
+	}
 	root, err := e.recordedRoot(ctx, tx, fact.Key)
-	if err != nil || root == nil || root.Generation != 1 || root.Status != "todo" {
+	if err != nil || root == nil || root.Status != "todo" || root.StoppedBy != "" {
 		return err
 	}
+	if root.Generation != 1 {
+		readmitted := root.Readmitted()
+		if readmitted == nil || readmitted.Seq <= 0 || (!personTodo && readmitted.Seq >= fact.Mark.Seq) {
+			return nil
+		}
+		if err := e.store.KeepIssue(ctx, tx, *root); err != nil {
+			return err
+		}
+		waiting, err := record.WaitsForSlot(ctx, tx, e.store, *root, e.cfg.Steps)
+		if err != nil || !waiting {
+			return err
+		}
+		rows, err := e.store.Phases(ctx, tx, root.Key)
+		if err != nil || record.ArchitectRow(rows).EntryTask != "" {
+			return err
+		}
+	}
+	allowNew := false
+	if personTodo {
+		retained, err := e.store.ParkedDecisions(ctx, tx, root.Key)
+		if err != nil {
+			return err
+		}
+		ref := dispatch.DocumentRef(root.Key, true, "")
+		allowNew = !slices.ContainsFunc(retained, func(kept record.ParkedDecision) bool {
+			return kept.Issue == root.Key && kept.Ref == ref
+		})
+	}
+	return e.keepFirstSpecReview(ctx, tx, *root, fact, decision, allowNew)
+}
+
+// RefreshReadmittedSpecReview keeps the outstanding primary spec review before the checked
+// admission gives the root its first architect. A proven person Todo can owe a first review.
+func (e *Engine) RefreshReadmittedSpecReview(ctx context.Context, tx pgx.Tx, expected record.Readmission, fact intake.DispatchArtifact, personTodo bool) error {
+	root, err := e.recordedRoot(ctx, tx, fact.Key)
+	if err != nil || root == nil {
+		return err
+	}
+	if resume := root.Readmitted(); resume == nil || *resume != expected {
+		return nil
+	}
+	gates, err := e.store.Gates(ctx, tx, []string{root.Key})
+	if err != nil || len(gates[root.Key]) != 0 {
+		return err
+	}
+	return e.refreshHeldFirstSpecReview(ctx, tx, fact, personTodo)
+}
+
+func (e *Engine) keepFirstSpecReview(ctx context.Context, tx pgx.Tx, root record.Issue, fact intake.DispatchArtifact,
+	decision record.DecisionKind, allowNew bool,
+) error {
 	ref := dispatch.DocumentRef(fact.Key, true, "")
 	decisions, _, err := e.store.UnclaimedKept(ctx, tx, root.Key)
 	if err != nil {
 		return err
 	}
 	for _, kept := range decisions {
-		if kept.Issue == root.Key && kept.Ref == ref && kept.Artifact == fact.ArtifactID && kept.Seq > 0 && kept.Seq < fact.Mark.Seq &&
+		if kept.Issue == root.Key && kept.Ref == ref && kept.Artifact == fact.ArtifactID && kept.Seq > 0 &&
 			(kept.Decision == record.DecisionDesignApproved || kept.Decision == record.DecisionDesignChangesRequested) {
+			if kept.Seq >= fact.Mark.Seq {
+				return nil
+			}
 			forgotten, err := e.store.ForgetKeptDecisions(ctx, tx, root.Key, record.KeptDecisions{
 				Decisions: []record.DecisionMark{kept.Mark()},
 			}, 0)
 			if err != nil || len(forgotten.Decisions) != 1 {
 				return err
 			}
-			return e.store.AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: root.Key, Ref: ref,
-				Decision: decision, Actor: fact.Actor.Name(), At: e.decidedAt(fact.Mark),
-				Seq: fact.Mark.Seq, Artifact: fact.ArtifactID, Version: fact.Version})
+			allowNew = true
+			break
 		}
 	}
+	if allowNew {
+		return e.store.AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: root.Key, Ref: ref,
+			Decision: decision, Actor: fact.Actor.Name(), At: e.decidedAt(fact.Mark),
+			Seq: fact.Mark.Seq, Artifact: fact.ArtifactID, Version: fact.Version})
+	}
 	return nil
+}
+
+func (e *Engine) keepLabelStoppedSpecReview(ctx context.Context, tx pgx.Tx, fact intake.DispatchArtifact, decision record.DecisionKind) error {
+	if fact.Carry() || fact.Mark.Seq <= fact.LabelStopSeq || fact.Mark.At.IsZero() {
+		return nil
+	}
+	root, err := e.recordedRoot(ctx, tx, fact.Key)
+	if err != nil || root == nil || root.StoppedBy != root.Key || root.StopSeq != fact.LabelStopSeq {
+		return err
+	}
+	if err := e.store.KeepIssue(ctx, tx, *root); err != nil {
+		return err
+	}
+	return e.keepFirstSpecReview(ctx, tx, *root, fact, decision, true)
 }
 
 func (e *Engine) refuseHandover(ctx context.Context, tx pgx.Tx, fact intake.DispatchArtifact, handover handoverDecision, step record.DesignStep) error {

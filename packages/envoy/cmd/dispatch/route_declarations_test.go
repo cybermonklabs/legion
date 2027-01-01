@@ -14,6 +14,7 @@ type printedDeclaration struct {
 	NoRequestKey        *bool  `json:"no_request_key"`
 	CallerIntrospection *bool  `json:"caller_introspection"`
 	AnswersAsOf         *bool  `json:"answers_as_of"`
+	ReleasesRefusals    *bool  `json:"releases_refusals"`
 }
 
 func routeDeclarations(t *testing.T) []printedDeclaration {
@@ -29,8 +30,8 @@ func routeDeclarations(t *testing.T) []printedDeclaration {
 		t.Fatalf("read route declarations: %v", err)
 	}
 	for _, row := range printed.Routes {
-		if row.NoRequestKey == nil || row.CallerIntrospection == nil || row.AnswersAsOf == nil {
-			t.Fatalf("%s %s is printed without no_request_key, caller_introspection or answers_as_of", row.Method, row.Path)
+		if row.NoRequestKey == nil || row.CallerIntrospection == nil || row.AnswersAsOf == nil || row.ReleasesRefusals == nil {
+			t.Fatalf("%s %s is printed without no_request_key, caller_introspection, answers_as_of or releases_refusals", row.Method, row.Path)
 		}
 	}
 	return printed.Routes
@@ -70,20 +71,29 @@ func TestRouteDeclarationsListsTheRoutesOfGETAPIV2InItsOrder(t *testing.T) {
 
 func TestRouteDeclarationsMarksWhatEachRowDeclares(t *testing.T) {
 	t.Parallel()
-	type marks struct{ noRequestKey, callerIntrospection, answersAsOf bool }
+	type marks struct{ noRequestKey, callerIntrospection, answersAsOf, releasesRefusals bool }
 	got := map[string]marks{}
 	for _, row := range routeDeclarations(t) {
-		got[row.Method+" "+row.Path] = marks{*row.NoRequestKey, *row.CallerIntrospection, *row.AnswersAsOf}
+		got[row.Method+" "+row.Path] = marks{*row.NoRequestKey, *row.CallerIntrospection, *row.AnswersAsOf, *row.ReleasesRefusals}
 	}
 	for name, want := range map[string]marks{
-		"POST /api/v2/delivery-rank":                {noRequestKey: true},
-		"POST /api/v2/projects/{key}/delivery-rank": {noRequestKey: true},
-		"POST /api/v2/me/capability-checks":         {noRequestKey: true, callerIntrospection: true},
-		"GET /api/v2/openapi":                       {callerIntrospection: true},
-		"GET /api/v2/me/invocations/{id}":           {callerIntrospection: true},
-		"POST /api/v2/issues":                       {},
-		"GET /api/v2/me/inbox":                      {answersAsOf: true},
-		"GET /api/v2/artifacts/{id}":                {answersAsOf: true},
+		"POST /api/v2/delivery-rank":                    {noRequestKey: true},
+		"POST /api/v2/projects/{key}/delivery-rank":     {noRequestKey: true},
+		"GET /api/v2/openapi":                           {callerIntrospection: true},
+		"GET /api/v2/me/invocations/{id}":               {callerIntrospection: true},
+		"POST /api/v2/issues":                           {},
+		"GET /api/v2/me/inbox":                          {answersAsOf: true},
+		"GET /api/v2/artifacts/{id}":                    {answersAsOf: true},
+		"GET /api/v2/agents/{session_id}/answers":       {answersAsOf: true},
+		"POST /api/v2/issues/{key}/lenses":              {releasesRefusals: true},
+		"POST /api/v2/issues/{key}/risks":               {releasesRefusals: true},
+		"POST /api/v2/issues/{key}/constraints":         {releasesRefusals: true},
+		"POST /api/v2/issues/{key}/nodes/{id}/findings": {releasesRefusals: true},
+		"POST /api/v2/issues/{key}/nodes/{id}/pointers": {releasesRefusals: true},
+		"PUT /api/v2/issues/{key}/nodes/{id}/state":     {releasesRefusals: true},
+		"GET /api/v2/issues":                            {answersAsOf: true},
+		"GET /api/v2/issues/{key}":                      {answersAsOf: true},
+		"GET /api/v2/projects/{key}/issues":             {answersAsOf: true},
 	} {
 		have, listed := got[name]
 		if !listed {
@@ -91,7 +101,7 @@ func TestRouteDeclarationsMarksWhatEachRowDeclares(t *testing.T) {
 			continue
 		}
 		if have != want {
-			t.Errorf("%s: no_request_key, caller_introspection and answers_as_of are %+v, want %+v", name, have, want)
+			t.Errorf("%s: no_request_key, caller_introspection, answers_as_of and releases_refusals are %+v, want %+v", name, have, want)
 		}
 	}
 }

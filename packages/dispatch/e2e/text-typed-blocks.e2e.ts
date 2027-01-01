@@ -66,6 +66,9 @@ test("a comment's callout shows the document's header with its kind and title", 
     await expect(title).toHaveText("Read this");
     await expect(title).toBeVisible();
     expect((await title.boundingBox())?.width).toBeGreaterThan(0);
+    await expect(title).toHaveCSS("font-size", "14px");
+    await expect(title).toHaveCSS("line-height", "20px");
+    expect((await badge.boundingBox())?.height, "the badge's height").toBe(20);
 
     expect((await header.boundingBox())?.height).toBeLessThanOrEqual(40);
 

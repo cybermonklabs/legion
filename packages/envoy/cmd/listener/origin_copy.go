@@ -97,8 +97,10 @@ func reportOriginCopyTooLarge(cfg listenerDeliveryHandlerConfig, level slog.Leve
 type endedOriginCopy struct {
 	path, origin   string
 	role, replaced string
+	subject        string
 	addressed      string
 	sequence       uint64
+	delivered      uint64
 	item           contracts.Envelope
 	refusal        error
 }
@@ -110,6 +112,10 @@ func (e endedOriginCopy) sentTo() string {
 	return "session " + e.replaced
 }
 
+func (e endedOriginCopy) counted() countedDelivery {
+	return countedDelivery{streamSeq: e.sequence, subject: e.subject, role: e.role, session: e.replaced, deliveryCount: e.delivered}
+}
+
 func (e endedOriginCopy) told() (addressed, received string) {
 	if e.role != "" {
 		if e.path != originCopyLane || errors.Is(e.refusal, errRepeatTooLarge) {
@@ -117,7 +123,7 @@ func (e endedOriginCopy) told() (addressed, received string) {
 		}
 		return rolenotice.ShownValue(e.sentTo()), received
 	}
-	session := rolenotice.ShownValue(sessionNamedBy(e.addressed))
+	session := rolenotice.ShownValue(contracts.SubjectSession(e.addressed))
 	if session == "" {
 		return "a session", "The session that the message was sent to, or a session that replaced it, may have received the message."
 	}
@@ -153,6 +159,7 @@ func (e endedOriginCopy) end(ctx context.Context, cfg listenerDeliveryHandlerCon
 			attrs = append(attrs, slog.String("dead_letter_refused", refusal.Error()))
 		} else {
 			level = slog.LevelWarn
+			cfg.outcomes.deadLetter(e.counted())
 			attrs = append(attrs, slog.String("dead_letter_event_id", letter.EventID))
 		}
 	}
@@ -216,11 +223,11 @@ func (e endedOriginCopy) deadLetter(at time.Time) (contracts.Envelope, string) {
 	}, key
 }
 
-func endLaneMessage(cfg listenerDeliveryHandlerConfig, role, origin string, item contracts.Envelope, refusal error) {
+func endLaneMessage(cfg listenerDeliveryHandlerConfig, role, origin string, sequence uint64, item contracts.Envelope, refusal error) {
 	ctx, cancel := context.WithTimeout(context.Background(), roleForwardTimeout)
 	defer cancel()
-	ended := endedOriginCopy{path: originCopyLane, role: role, origin: origin, item: item, refusal: refusal}
+	ended := endedOriginCopy{path: originCopyLane, role: role, origin: origin, subject: origin, sequence: sequence, item: item, refusal: refusal}
 	if err := ended.end(ctx, cfg); err != nil {
-		reportOriginCopyTooLarge(cfg, slog.LevelError, originCopyLane, origin, 0, item, slog.String("sent_to", ended.sentTo()), slog.String("error", errors.Join(refusal, err).Error()))
+		reportOriginCopyTooLarge(cfg, slog.LevelError, originCopyLane, origin, sequence, item, slog.String("sent_to", ended.sentTo()), slog.String("error", errors.Join(refusal, err).Error()))
 	}
 }

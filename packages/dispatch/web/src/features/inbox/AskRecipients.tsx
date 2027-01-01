@@ -1,11 +1,16 @@
-import { Button } from "@legion/design/ui";
+import type { Ask, AskFollower, AskRead, IssueDetails, Subscriber } from "@legion/contracts";
+import { Button, Icon } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useContext, useEffect, useRef, useState } from "react";
-
-import { api, askFollowerRequest, isListenerUnreachable, type WriteBounds } from "../../api/client";
+import {
+  api,
+  askFollowerRequest,
+  isListenerUnreachable,
+  type SubscriberList,
+  subscribersIn,
+  type WriteBounds,
+} from "../../api/client";
 import { useReadBound } from "../../api/read-bound";
-import type { Ask, AskFollower, AskRead, IssueDetails, Subscriber } from "../../api/types";
-import { ChevronIcon } from "../../components/DisclosureToggle";
 import { dsGhostControl } from "../../components/design-controls";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
@@ -38,7 +43,7 @@ import {
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { ReferenceReadsHeld } from "../refs/reference-reads-held";
 import { sessionChipClassName } from "../refs/SessionChip";
-import { endedWithoutVerdict, stoppedWriteNote } from "../writes/keyed-write";
+import { stoppedNote } from "../writes/keyed-write";
 import { useListedWrite } from "../writes/useListedWrite";
 import { unfollowWrite } from "./unfollow-write";
 
@@ -46,8 +51,6 @@ const removeAskFollower = (askId: string, sessionId: string, bounds: WriteBounds
   api.removeAskFollower(askId, sessionId, bounds);
 
 const followersOf = (askId: string) => `followers:${askId}`;
-
-const EMPTY_SUBSCRIBERS: readonly Subscriber[] = [];
 
 const RECIPIENTS_NOT_LOADED = "Could not load the recipients.";
 
@@ -66,7 +69,7 @@ function useStayedOn(id: string | undefined): boolean {
 type AskOwner = Pick<Ask, "artifact_id" | "issue_key">;
 
 interface OwnerSubscription extends Subscribed {
-  readonly list: () => Promise<Subscriber[]>;
+  readonly list: () => Promise<SubscriberList>;
   readonly noun: "issue" | "document";
 }
 
@@ -237,7 +240,7 @@ export function AskRecipients({
     staleTime: 30_000,
     subscribed,
   });
-  const subscriberRows = subscribersQuery.data ?? EMPTY_SUBSCRIBERS;
+  const subscriberRows = subscribersIn(subscribersQuery.data);
   const tooltips = useTooltips();
   const { count, issueRows, routeSession, subscribers, unknownRoute } = reachRows({
     claimant,
@@ -342,7 +345,7 @@ export function AskRecipients({
       }}
     >
       {disclosure ? (
-        // biome-ignore lint/plugin/native-control: the Reaches disclosure, the card's ghost control (dsGhostControl: 8 px inset, 28 px tall, 36 px on touch) with main's chevron; the design DisclosureButton draws another look and a triangle, and Button takes only a string child
+        // biome-ignore lint/plugin/native-control: the Reaches disclosure, the card's ghost control (dsGhostControl: 8 px inset, 28 px tall, 36 px on touch) with a chevron; the design DisclosureButton draws another look and a triangle, and Button takes only a string child
         <button
           aria-expanded={opened}
           className={`${dsGhostControl} -ml-2 ${textMutedOnSurface}`}
@@ -363,7 +366,9 @@ export function AskRecipients({
               }
             />
           </span>
-          <ChevronIcon expanded={opened} />
+          <span className={opened ? "rotate-180" : undefined}>
+            <Icon name="chevron-down" />
+          </span>
         </button>
       ) : (
         <h3 className={`text-xs font-semibold ${textMutedOnSurface}`}>{heading}</h3>
@@ -430,7 +435,7 @@ export function AskRecipients({
       )}
       {!listed || subscription === undefined || subscribers.length === 0 ? null : (
         <>
-          <p className={`mt-1.5 text-xs italic ${textMutedOnSurface}`}>{viaLabel}</p>
+          <p className={`mt-2 text-xs italic ${textMutedOnSurface}`}>{viaLabel}</p>
           <ul
             aria-label={`Via ${subscription.noun} subscription`}
             className="mt-1 flex flex-wrap gap-2"
@@ -499,12 +504,8 @@ export function AskRecipients({
         <div className="mt-2">
           <QueryError
             message={
-              unfollow.error !== null && endedWithoutVerdict(unfollow.error)
-                ? stoppedWriteNote("the unfollow", "made", {
-                    method: "DELETE",
-                    stopped: unfollow.error,
-                  })
-                : "Could not unfollow."
+              stoppedNote({ error: unfollow.error, method: "DELETE" }, "the unfollow", "made") ??
+              "Could not unfollow."
             }
             onRetry={unfollow.retry}
             retrying={unfollow.isPending}

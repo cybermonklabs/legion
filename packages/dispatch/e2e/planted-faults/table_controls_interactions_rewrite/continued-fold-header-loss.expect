@@ -1,0 +1,22 @@
+[
+  {
+    "runner": "playwright",
+    "target": "//packages/dispatch:e2e_full_shard_2140",
+    "tests": [
+      {
+        "id": "e2e/table-controls-interactions.e2e.ts › folding a group that continues from the page before hands the focus from its fold toggle to the fold toggle of the heading line now at its place, never the column head or the body, at 1440 and 390 @webkit › chromium › ",
+        "assertion": "the focus is on Project issues table, not on Collapse P2"
+      }
+    ]
+  },
+  {
+    "runner": "playwright",
+    "target": "//packages/dispatch:e2e_full_shard_2144",
+    "tests": [
+      {
+        "id": "e2e/table-controls-interactions.e2e.ts › folding a group that continues from the page before hands the focus from its fold toggle to the fold toggle of the heading line now at its place, never the column head or the body, at 1440 and 390 @webkit › webkit › ",
+        "assertion": "the focus is on Project issues table, not on Collapse P2"
+      }
+    ]
+  }
+]

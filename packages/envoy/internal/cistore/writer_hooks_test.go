@@ -72,6 +72,8 @@ func TestAWriterRecordSettlesThroughTheListenersSummaryLoop(t *testing.T) {
 		Status:     "completed",
 		Conclusion: "success",
 		ObservedAt: "2026-09-07T03:01:05Z",
+
+		SuiteNoRuns: true,
 	}}, nil); err != nil {
 		t.Fatalf("the writer's check suite: %v", err)
 	}

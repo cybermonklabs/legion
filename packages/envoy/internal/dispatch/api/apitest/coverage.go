@@ -31,6 +31,17 @@ func ReadCoverage(t *testing.T, handler http.Handler, issueKey string) displaymo
 	return DecodeBody[displaymodel.IssueCoverage](t, response)
 }
 
+// OwedSlugs are the slugs of the documents that an answer names as behind in the block index.
+func OwedSlugs(owed *displaymodel.IndexOwed) []string {
+	slugs := []string{}
+	if owed != nil {
+		for _, document := range owed.Documents {
+			slugs = append(slugs, document.Slug)
+		}
+	}
+	return slugs
+}
+
 func RequirementOf(t *testing.T, coverage displaymodel.IssueCoverage, blockID string) displaymodel.RequirementCoverage {
 	t.Helper()
 	for _, requirement := range coverage.Requirements {
@@ -43,9 +54,10 @@ func RequirementOf(t *testing.T, coverage displaymodel.IssueCoverage, blockID st
 }
 
 type approvalAnswer struct {
-	Ask            *model.Ask `json:"ask"`
-	Coverage       []string   `json:"coverage"`
-	CoverageUnread bool       `json:"coverage_unread"`
+	Ask            *model.Ask              `json:"ask"`
+	Coverage       []string                `json:"coverage"`
+	CoverageUnread bool                    `json:"coverage_unread"`
+	IndexOwed      *displaymodel.IndexOwed `json:"index_owed"`
 }
 
 func RequestSpecApproval(t *testing.T, handler http.Handler, artifactID string) approvalAnswer {

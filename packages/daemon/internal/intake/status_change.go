@@ -13,6 +13,7 @@ import (
 type StatusChange struct {
 	Seq                int64
 	Changed            bool
+	TodoAfterStop      int64
 	Actor              dispatch.Actor
 	DaemonActor        bool
 	Requester          claim.Role
@@ -48,17 +49,19 @@ func statusChangeOfEvent(event dispatchEvent) (StatusChange, error) {
 		return change, nil
 	}
 	var issue struct {
-		Changed    []string              `json:"changed"`
-		Status     string                `json:"status"`
-		Close      issueCloseDisposition `json:"close"`
-		StatusRole string                `json:"status_role"`
+		Changed       []string              `json:"changed"`
+		Status        string                `json:"status"`
+		Close         issueCloseDisposition `json:"close"`
+		StatusRole    string                `json:"status_role"`
+		TodoAfterStop int64                 `json:"todo_after_stop"`
 	}
 	if len(event.Payload) > 0 {
 		if err := json.Unmarshal(event.Payload, &issue); err != nil {
 			return StatusChange{}, fmt.Errorf("decode the issue payload of Dispatch event %d: %w", event.Seq, err)
 		}
 	}
-	change.Changed = statusChanged(event.Type, issue.Changed)
+	change.TodoAfterStop = event.personTodoAfterStop(issue.Status, issue.TodoAfterStop)
+	change.Changed = statusChanged(event.Type, issue.Changed) || change.TodoAfterStop != 0
 	change.CancelledCloseSeq = event.cancelledCloseSeq(issue.Status, issue.Close)
 	change.FoldedCloseSeq = event.foldedCloseSeq(issue.Status, issue.Close)
 	if change.Actor.Kind == "session" && !change.DaemonActor {
@@ -237,6 +240,22 @@ func StopNoticeBetween(events []json.RawMessage, after, upTo int64) (bool, error
 	return false, nil
 }
 
+// StatusReachedBetween is the sequence of the first issue event after after and up to upTo that shows
+// the issue at status, or 0 where none does. It reads each event's sequence before it decodes the
+// event: it decodes no event at or before after, and it ends at the first event past upTo, so a
+// malformed event past upTo fails no scan.
+func StatusReachedBetween(events []json.RawMessage, after, upTo int64, status string) (int64, error) {
+	for event, err := range walkIssueEventsWhere(events, &eventBounds{after: after, upTo: upTo}) {
+		if err != nil {
+			return 0, err
+		}
+		if event.Status == status {
+			return event.Seq, nil
+		}
+	}
+	return 0, nil
+}
+
 func (a DispatchArtifact) NeedsEventLog() bool {
 	return a.MayQueueHandover() && a.Mark.Seq > 0
 }
@@ -260,7 +279,7 @@ func statusChangedAfter(events []json.RawMessage, seq, through int64) (int64, er
 		if err != nil {
 			return 0, err
 		}
-		if event.Seq > seq && known && event.Status != status {
+		if event.Seq > seq && known && (event.Status != status || event.TodoAfterStop != 0) {
 			return event.Seq, nil
 		}
 		status, known = event.Status, true

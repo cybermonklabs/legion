@@ -1,0 +1,14 @@
+# nats-daemon-takes-listener-families: the service issues a daemon's login with the families of a listener, so it is refused the GitHub rate reports that it writes.
+# package: ./internal/cipher/natscallout/
+# must fail: TestLoginLevelRecordIssued
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -306,7 +306,7 @@
+ 		return natsgrant.FamilyGrantDispatchListener
+ 	case config.NATSEdgeListener:
+ 		return natsgrant.FamilyGrantEdge
+-	case config.NATSListener, config.NATSWebhookListener:
++	case config.NATSListener, config.NATSWebhookListener, config.NATSDaemon:
+ 		return natsgrant.FamilyGrantListener
+ 	case config.NATSRoleStorage:
+ 		return natsgrant.FamilyGrantRoleStorage

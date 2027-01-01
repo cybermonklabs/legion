@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/fanouttest/sets.go b/packages/envoy/internal/fanout/fanouttest/sets.go
+--- a/packages/envoy/internal/fanout/fanouttest/sets.go
++++ b/packages/envoy/internal/fanout/fanouttest/sets.go
+@@ -21,7 +21,7 @@
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	if servers == topology.LogServers {
++	if servers == topology.LogServers && stream == "" {
+ 		return s.Log, nil
+ 	}
+ 	return s.Mailboxes, nil

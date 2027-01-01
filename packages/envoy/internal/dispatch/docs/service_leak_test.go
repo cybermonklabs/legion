@@ -88,6 +88,10 @@ func reportLeakedServices() bool {
 	builtServicesMu.Lock()
 	built := slices.Clone(builtServices)
 	builtServicesMu.Unlock()
+	if len(built) == 0 {
+		fmt.Fprintln(os.Stderr, "docs: no service was counted, as in each build without -tags testhooks, so none was checked for a leak")
+		return false
+	}
 	return leakCheck{built: built, budget: leakWaitBudget, deadline: deadline, bounded: bounded, out: os.Stderr}.fails(start)
 }
 
@@ -165,6 +169,11 @@ func (c leakCheck) tellWaiting(live []liveService) {
 	}
 }
 
+// The check flushes the stopped timers before each look (flushStoppedTimers): one P takes over the
+// timers of the others, which drops the stopped ones, and then clears its own, because the check has
+// just stopped more timers than a quarter of its heap. The check therefore does not show a stopped
+// timer that keeps a service in memory for hours.
+//
 //nolint:paralleltest // the check sets the whole process's GOMAXPROCS, and a case puts its timers on one processor.
 func TestTheLeakCheckFailsForAServiceThatMoreThanAStoppedTimerHolds(t *testing.T) {
 	for _, arm := range []struct {
@@ -222,10 +231,13 @@ func holdNewService(test string, shutDown bool, hold func(*Service) func()) (bui
 	return builtService{service: weak.Make(service), test: test}, hold(service)
 }
 
+func collectTimersEarlierTestsStopped() { runtime.GC() }
+
 func stoppedTimerHolds(service *Service) func() {
 	held := weak.Make(service)
 	procs := runtime.GOMAXPROCS(1)
 	defer runtime.GOMAXPROCS(procs)
+	collectTimersEarlierTestsStopped()
 	running := make([]*time.Timer, 100)
 	for i := range running {
 		running[i] = time.AfterFunc(time.Hour, func() {})

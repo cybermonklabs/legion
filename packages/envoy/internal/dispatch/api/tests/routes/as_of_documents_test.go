@@ -20,8 +20,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -69,7 +70,7 @@ func TestADocumentReadAtACutIsTheVersionThen(t *testing.T) {
 			t.Fatalf("GET %s at the cut: status=%d body=%s", read.target, then[index].Status, then[index].Body)
 		}
 	}
-	var thenText core.ArtifactTextForTest
+	var thenText documentkit.ArtifactTextForTest
 	if err := json.Unmarshal(then[1].Body, &thenText); err != nil {
 		t.Fatalf("decode the text read at the cut: %v", err)
 	}
@@ -81,7 +82,7 @@ func TestADocumentReadAtACutIsTheVersionThen(t *testing.T) {
 	testcleanup.Add(t, peer.Close)
 	peer.AppendParagraph(t, "Typed after the cut and versioned by nobody.")
 	apitest.WaitForLiveText(t, documentService, notes.ID, "versioned by nobody")
-	var present core.ArtifactTextForTest
+	var present documentkit.ArtifactTextForTest
 	if err := json.Unmarshal(apitest.DocumentRead(t, handler, text+"?blocks=true").Body, &present); err != nil {
 		t.Fatalf("decode the present text: %v", err)
 	}
@@ -170,6 +171,39 @@ func TestADocumentReadAtACutIsTheVersionThen(t *testing.T) {
 				t.Errorf("the answer at the cut lists %d blocks of the text %q, want the 2 the version holds", repeated, repeatedBlockText)
 			}
 		})
+	}
+}
+
+// The index keeps the marker that a list had when its words last changed, and the version at the cut has the other one.
+func TestAListWhoseMarkerChangedGivesItsIDAtACut(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "ASDL", "Lists read at a cut", "# Spec\n\nThe spec.\n")
+	notes := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "notes.md", "Intro.\n\n- One.\n- Two.\n\n* Three.\n").Artifact
+	testserver.EditIssueDocument(t, handler, issue.Key, notes.Slug, []map[string]any{{"op": "insert", "after": "Intro.", "markdown": "- Added."}})
+	text := "/api/v1/artifacts/" + notes.ID + "/text?blocks=true"
+	idsOf := func(what string, answer apitest.AsOfAnswer) map[string]string {
+		t.Helper()
+		var read documentkit.ArtifactTextForTest
+		if err := json.Unmarshal(answer.Body, &read); err != nil || answer.Status != http.StatusOK || read.Blocks == nil {
+			t.Fatalf("%s: status=%d, %v: %s", what, answer.Status, err, apitest.AbbreviateAnswer(answer.Body))
+		}
+		ids := map[string]string{}
+		for _, block := range *read.Blocks {
+			ids[read.Markdown[block.From:block.To]] = block.ID
+		}
+		return ids
+	}
+	present := idsOf("the present text", apitest.DocumentRead(t, handler, text))
+	for _, list := range []string{"- Added.", "* One.\n* Two.", "- Three."} {
+		if present[list] == "" {
+			t.Fatalf("the present text has the blocks %v, want a list %q", present, list)
+		}
+	}
+	cut := apitest.DatabaseCut(t, database)
+	apitest.AwaitDatabasePast(t, database, cut.Time())
+	if then := idsOf("the text at the cut", apitest.DocumentRead(t, handler, testserver.WithAsOf(t, text, cut))); !maps.Equal(then, present) {
+		t.Errorf("the blocks at the cut have the ids %v, want %v", then, present)
 	}
 }
 
@@ -295,15 +329,15 @@ func TestAVersionThatNamesNoTypeIsRefusedAtACut(t *testing.T) {
 						return
 					}
 
-					var version core.ArtifactVersionTextForTest
+					var version documents.ArtifactVersionTextForTest
 					what, answer := read(numbered)
 					answered(t, what, answer, &version)
-					var plain, withBlocks core.ArtifactTextForTest
+					var plain, withBlocks documentkit.ArtifactTextForTest
 					what, answer = read(text)
 					answered(t, what, answer, &plain)
 					what, answer = read(text + "?blocks=true")
 					answered(t, what, answer, &withBlocks)
-					var both core.ArtifactV2
+					var both documentkit.ArtifactV2
 					what, answer = read(document + "?include=text,blocks")
 					answered(t, what, answer, &both)
 					if core.DerefForTest(both.Markdown) != c.markdown || both.Markdown == nil || both.Blocks == nil || len(*both.Blocks) != len(*withBlocks.Blocks) {
@@ -346,12 +380,12 @@ func TestAVersionThatNamesNoTypeIsRefusedAtACut(t *testing.T) {
 						t.Errorf("at the cut the results route reads the checks %v, want %v", checks, want)
 					}
 
-					var now core.ArtifactVersionTextForTest
+					var now documents.ArtifactVersionTextForTest
 					if answer := apitest.DocumentRead(t, handler, numbered); answer.Status != http.StatusOK || json.Unmarshal(answer.Body, &now) != nil || now.Markdown != c.markdown {
 						t.Errorf("GET %s now answers %d %s, want 200 with the stored %q", numbered, answer.Status, apitest.AbbreviateAnswer(answer.Body), c.markdown)
 					}
 					if c.write == "" {
-						var live core.ArtifactTextForTest
+						var live documentkit.ArtifactTextForTest
 						if answer := apitest.DocumentRead(t, handler, text); answer.Status != http.StatusOK || json.Unmarshal(answer.Body, &live) != nil || live.Markdown != c.markdown {
 							t.Errorf("GET %s now answers %d %s, want 200 with the stored %q", text, answer.Status, apitest.AbbreviateAnswer(answer.Body), c.markdown)
 						}
@@ -454,9 +488,10 @@ func TestACopiedAskAtACutNamesItsSource(t *testing.T) {
 	}
 }
 
-// TestAMovedAskBlockStandsAtACutWhereItStoodThen: the decisions step moves an ask's block to another
-// document of its issue and leaves no event. The text at a cut before the move shows the ask in the
-// document that its newest event names, and in a copy of that document.
+// TestAMovedAskBlockStandsAtACutWhereItStoodThen: an ask's block can stand in another document of
+// its issue than the one its newest event names, with no event of the move. The text at a
+// cut before the move shows the ask in the document that its newest event names, and in a copy of
+// that document.
 func TestAMovedAskBlockStandsAtACutWhereItStoodThen(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true, Clock: clock.Real(), Settle: 20 * time.Millisecond})
@@ -915,8 +950,10 @@ func TestAReviewHashTheBootFillPinnedIsAbsentAtEveryCut(t *testing.T) {
 
 	world.Settle(t)
 	newest := apitest.LastEventID(t, api.ServerDepsForTest(world.Served).Store)
-	if filled, err := docs.FillReviewContentHashes(ctx, pool); err != nil || filled != (docs.ReviewHashFill{Filled: 1, Unhashable: 0}) {
-		t.Fatalf("the fill = %+v, %v; want the notes' review alone filled and none left unhashable", filled, err)
+	if filled, err := pool.Exec(ctx, `
+		update artifact_reviews set content_sha256 = artifact_version_text_sha256(artifact_id, version)
+		where content_sha256 is null`); err != nil || filled.RowsAffected() != 1 {
+		t.Fatalf("the fill = %s, %v; want the notes' review alone filled", filled, err)
 	}
 	if after := apitest.LastEventID(t, api.ServerDepsForTest(world.Served).Store); after != newest {
 		t.Fatalf("the newest event was %d before the fill and is %d after it, want the fill to append none", newest, after)

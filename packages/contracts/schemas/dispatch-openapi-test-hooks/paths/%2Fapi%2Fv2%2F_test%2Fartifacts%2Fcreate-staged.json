@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Test hook: {on, image_links_only} makes this process create, or no longer create, each element that its block schema reads and stages for a later version, or with image_links_only the link around a picture alone. The schema that it serves stays as it is, so no document connection closes. Answers 204; a body without on is 400 INVALID_BODY.",
+    "description": "Test hook: {on} makes this process create, or no longer create, each element that its block schema reads and stages for a later version. The schema that it serves stays as it is, so no document connection closes. Answers 204; a body without on is 400 INVALID_BODY.",
     "operationId": "putApiV2TestArtifactsCreateStaged",
     "parameters": [
       {
@@ -56,6 +56,9 @@
       }
     },
     "x-auth": "any",
+    "x-refusal-codes": {
+      "WRITE_CONFLICT": 503
+    },
     "x-test-hook": true,
     "x-write-scope": "deployment"
   }

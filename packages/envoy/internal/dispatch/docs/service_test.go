@@ -25,9 +25,12 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -42,10 +45,42 @@ import (
 
 var testSigningKey = auth.SingleSigningKey("signing-key")
 
+var testRoomSeal = roomSealOf(testSigningKey)
+
+func roomSealOf(keys auth.SigningKeys) envoybus.RoomSeal {
+	seal, err := envoybus.NewRoomSeal(keys.Derive(roombus.KeysInfo))
+	if err != nil {
+		panic(err)
+	}
+	return seal
+}
+
 var testOrigins = text.NewOrigins("https://dispatch.example")
 
 func headerIdentity(database *store.Store) identity.HeaderIdentity {
 	return identity.HeaderIdentity{People: peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)}
+}
+
+var signalWires sync.Map
+
+func signalWireOf(database *store.Store) *docstest.SignalWire {
+	wire, _ := signalWires.LoadOrStore(database.Pool.Config().ConnConfig.Database, docstest.NewSignalWire())
+	return wire.(*docstest.SignalWire)
+}
+
+func signalFromAnotherProcess(t *testing.T, database *store.Store, signals ...roombus.Signal) {
+	t.Helper()
+	bus := roombus.New(signalWireOf(database), "another process", roombus.Options{})
+	for _, signal := range signals {
+		bus.PublishSignal(signal)
+	}
+	bus.Flush(testwait.Context(t))
+}
+
+func storeOfAnotherProcess(database *store.Store) *PgVersioned {
+	versioned := NewPgVersioned(database)
+	versioned.roomBus = roombus.New(signalWireOf(database), "another process", roombus.Options{})
+	return versioned
 }
 
 func testServiceDeps(database *store.Store) Deps {
@@ -55,6 +90,8 @@ func testServiceDeps(database *store.Store) Deps {
 		Identity: headerIdentity(database),
 		Origins:  testOrigins,
 		Settle:   20 * time.Millisecond,
+		Rooms:    signalWireOf(database),
+		RoomSeal: testRoomSeal,
 	}
 }
 
@@ -464,9 +501,14 @@ func respellLatestVersion(t *testing.T, database *store.Store, artifactID, markd
 	t.Helper()
 	var number int
 	if err := database.Pool.QueryRow(context.Background(), `
-		update artifact_versions set markdown = $2, renderer_version = $3
-		where artifact_id = $1 and number = (select max(number) from artifact_versions where artifact_id = $1)
-		returning number
+		with respelled as (
+			update artifact_versions set markdown = $2, renderer_version = $3
+			where artifact_id = $1 and number = (select max(number) from artifact_versions where artifact_id = $1)
+			returning id, number
+		), unnamed as (
+			update artifact_version_forms form set schema_digest = '' from respelled where form.version_id = respelled.id
+		)
+		select number from respelled
 	`, artifactID, markdown, renderer).Scan(&number); err != nil {
 		t.Fatalf("store renderer version %d's spelling as the latest version: %v", renderer, err)
 	}
@@ -586,7 +628,7 @@ func TestSettlementRepairsServerOwnedAskAttributesOncePerVersion(t *testing.T) {
 		t.Fatalf("encode answer: %v", err)
 	}
 	if _, err := service.store.Pool.Exec(context.Background(), `
-		update asks set state = 'answered', answer = $2 where id = $1
+		select by_hand.settle($1, 'answered', $2)
 	`, askID, answerJSON); err != nil {
 		t.Fatalf("answer indexed ask: %v", err)
 	}
@@ -3416,7 +3458,7 @@ func answerIndexedAsk(t *testing.T, service *Service, artifactID, blockID string
 		t.Fatalf("encode answer: %v", err)
 	}
 	if _, err := service.store.Pool.Exec(context.Background(), `
-		update asks set state = 'answered', answer = $3 where block_artifact_id = $1 and block_id = $2
+		select by_hand.settle(id, 'answered', $3) from asks where block_artifact_id = $1 and block_id = $2
 	`, artifactID, blockID, answerJSON); err != nil {
 		t.Fatalf("answer indexed ask: %v", err)
 	}
@@ -3619,14 +3661,12 @@ func resolveOpenAsksUnder(t *testing.T, service *Service, artifactID string, ask
 				return
 			}
 			if _, err := service.store.Pool.Exec(context.Background(), `
-				update asks
-				set state = 'resolved', answer = null,
-				    resolution = jsonb_build_object(
+				select by_hand.settle(id, 'resolved', null, jsonb_build_object(
 				      'kind', 'resolved',
 				      'reason', 'repaired by the delete the refusal names',
 				      'actor', jsonb_build_object('kind', 'user', 'id', 'alice'),
 				      'at', now()
-				    )
+				    )) from asks
 				where block_artifact_id = $1 and block_id = $2 and state = 'open'
 			`, artifactID, decision); err != nil {
 				t.Fatalf("resolve the open ask of the decision %q the delete drops: %v", decision, err)
@@ -4362,38 +4402,6 @@ func TestFailedSettlementDoesNotDiscardSuccessorRoomUpdate(t *testing.T) {
 	waitForPersistedProofText(t, database, artifactID, "successor\n")
 }
 
-func TestBackfillStampsClosedIssueDocument(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "before")
-	seedUnidentifiedProofDocument(t, database, artifactID, "before")
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
-	testcleanup.Add(t, func() {
-		drainToGiveUp(t, service)
-		if err := service.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
-	if _, err := database.Pool.Exec(context.Background(), `update issues set closed_at = now() where key = 'DOC-1'`); err != nil {
-		t.Fatalf("close document issue: %v", err)
-	}
-	service.issueOpenChanged(context.Background(), "DOC-1")
-
-	reports, err := service.BackfillBlockIDs(context.Background())
-	if err != nil {
-		t.Fatalf("backfill closed document: %v", err)
-	}
-	if len(reports) != 1 {
-		t.Fatalf("backfill reports = %#v, want one document", reports)
-	}
-	if reports[0].Stamped != 1 {
-		t.Fatalf("closed document stamped = %d, want 1", reports[0].Stamped)
-	}
-	if repairs := pmdoc.BlockIDRepairCount(persistedProofTree(t, database, artifactID)); repairs != 0 {
-		t.Fatalf("backfill persisted document with %d unstamped blocks", repairs)
-	}
-}
-
 // A closed issue's document stays readable: GET /blocks reads it as GET /text does
 // (readDocument), rather than asking the room, whose inject gate refuses a closed issue, and
 // failing the room over that refusal.
@@ -4427,7 +4435,7 @@ func TestAClosedIssuesDocumentReadsItsBlocksWithoutFailingItsRoom(t *testing.T) 
 	}
 }
 
-func TestBackfillDoesNotBypassClosedIssueForConcurrentApplyOps(t *testing.T) {
+func TestALoadOfAClosedIssuesRoomForItsOwnerLetsNoConcurrentEditThrough(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
@@ -4460,14 +4468,8 @@ func TestBackfillDoesNotBypassClosedIssueForConcurrentApplyOps(t *testing.T) {
 		}
 		return service.allowInject(ctx, info)
 	}
-	type result struct {
-		err error
-	}
-	backfill := make(chan result, 1)
-	go func() {
-		_, err := service.BackfillBlockIDs(context.Background())
-		backfill <- result{err: err}
-	}()
+	loaded := make(chan error, 1)
+	go func() { loaded <- service.warmLiveDocument(withOwnerVerified(context.Background()), artifactID) }()
 	<-entered
 	_, applyErr := joinedApplyOps(service, artifactID, []model.EditOp{{
 		Op:   "replace",
@@ -4478,115 +4480,11 @@ func TestBackfillDoesNotBypassClosedIssueForConcurrentApplyOps(t *testing.T) {
 	if released.CompareAndSwap(false, true) {
 		close(release)
 	}
-	backfillResult := <-backfill
-	if backfillResult.err != nil {
-		t.Fatalf("backfill document: %v", backfillResult.err)
+	if err := <-loaded; err != nil {
+		t.Fatalf("load the closed issue's room: %v", err)
 	}
 	if !errors.Is(applyErr, ErrIssueClosed) {
-		t.Fatalf("concurrent edit during closed-document backfill = %v, want ErrIssueClosed", applyErr)
-	}
-}
-
-func TestBackfillReportsStoppingDocumentAsSkipped(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "before")
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
-	testcleanup.Add(t, func() {
-		drainToGiveUp(t, service)
-		if err := service.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
-	service.stopping.Store(true)
-
-	reports, err := service.BackfillBlockIDs(context.Background())
-	if err != nil {
-		t.Fatalf("backfill stopping service: %v", err)
-	}
-	if len(reports) != 1 {
-		t.Fatalf("backfill reports = %#v, want one document", reports)
-	}
-	if reports[0].ArtifactID != artifactID {
-		t.Fatalf("backfill artifact = %q, want %q", reports[0].ArtifactID, artifactID)
-	}
-	if reports[0].Skipped != "service stopping" {
-		t.Fatalf("backfill skip = %q, want service stopping", reports[0].Skipped)
-	}
-}
-
-// The block-id backfill lists the live documents alone. A deleted document's room does not load
-// (issueOpen), and the identity closure runs in a room, so a list that held one would fail the
-// document: backfill-block-ids would exit 1, and backfill-anchor-blocks would stop before its
-// anchor pass. Here a document is seeded unidentified and deleted, and the backfill runs on a
-// fresh service beside a live document that needs the same stamp: it reports no error, reports
-// nothing for the deleted document, stamps the live one, and writes nothing to the deleted
-// document's history.
-func TestBackfillLeavesOutADeletedDocument(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	live := createIssueDocument(t, database, 1, "before")
-	seedUnidentifiedProofDocument(t, database, live, "before")
-	deleted := createIssueDocument(t, database, 2, "gone")
-	seedUnidentifiedProofDocument(t, database, deleted, "gone")
-	markDocumentDeleted(t, database, "DOC-2", deleted)
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
-	testcleanup.Add(t, func() {
-		drainToGiveUp(t, service)
-		if err := service.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
-
-	reports, err := service.BackfillBlockIDs(context.Background())
-	if err != nil {
-		t.Fatalf("backfill documents: %v", err)
-	}
-	if len(reports) != 1 || reports[0].ArtifactID != live || reports[0].Err != nil || reports[0].Skipped != "" || reports[0].Stamped == 0 {
-		t.Fatalf("backfill reports = %#v, want the live document %s stamped and no report for the deleted one %s", reports, live, deleted)
-	}
-	var updates int
-	if err := database.Pool.QueryRow(context.Background(), `select count(*) from doc_updates where artifact_id = $1`, deleted).Scan(&updates); err != nil {
-		t.Fatalf("count the deleted document's updates: %v", err)
-	}
-	if updates != 1 {
-		t.Fatalf("the deleted document holds %d updates after the backfill, want the 1 it was seeded with", updates)
-	}
-}
-
-func TestBackfillReportsDocumentPersistenceFailure(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "before")
-	seedUnidentifiedProofDocument(t, database, artifactID, "before")
-	service := New(Deps{
-		Store: database,
-		Persistence: failingBackfillVersionedStore{
-			VersionedStore: NewPgVersioned(database),
-			err:            errors.New("persist identity update"),
-		},
-		Events: events.NewBroker(),
-		Settle: time.Hour,
-	})
-	testcleanup.Add(t, func() {
-		drainToGiveUp(t, service)
-		if err := service.Shutdown(context.Background()); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
-	})
-
-	reports, err := service.BackfillBlockIDs(context.Background())
-	if err != nil {
-		t.Fatalf("backfill persistence failure: %v", err)
-	}
-	if len(reports) != 1 {
-		t.Fatalf("backfill reports = %#v, want one document", reports)
-	}
-	if !errors.Is(reports[0].Err, service.persistence.(failingBackfillVersionedStore).err) {
-		t.Fatalf("backfill error = %v, want persistence error", reports[0].Err)
-	}
-	if repairs := pmdoc.BlockIDRepairCount(persistedProofTree(t, database, artifactID)); repairs == 0 {
-		t.Fatal("failed backfill persisted identity updates")
+		t.Fatalf("concurrent edit during the load = %v, want ErrIssueClosed", applyErr)
 	}
 }
 
@@ -5015,11 +4913,17 @@ func roomAppendCounts(service *Service, room string) (pending int, durable int64
 }
 
 func settleNow(service *Service, artifactID string) {
-	state := service.room(artifactID)
+	service.settleRoom(artifactID, roomGenerationOf(service.room(artifactID)))
+}
+
+func settleAtOnce(ctx context.Context, service *Service, artifactID string) settleOutcome {
+	return service.settleRoomWithin(ctx, artifactID, roomGenerationOf(service.room(artifactID)), false)
+}
+
+func roomGenerationOf(state *roomState) uint64 {
 	state.mu.Lock()
-	generation := state.roomGeneration
-	state.mu.Unlock()
-	service.settleRoom(artifactID, generation)
+	defer state.mu.Unlock()
+	return state.roomGeneration
 }
 
 func appendBlocks(t *testing.T, markdown string) func(*pmdoc.Node) *pmdoc.Node {
@@ -5636,15 +5540,6 @@ func (s failingVersionedStore) AppendRoomFlush(ctx context.Context, room string,
 	return s.VersionedStore.AppendRoomFlush(ctx, room, flush, through, credit)
 }
 
-type failingBackfillVersionedStore struct {
-	VersionedStore
-	err error
-}
-
-func (s failingBackfillVersionedStore) AppendUpdateTx(_ context.Context, _ pgx.Tx, _ string, _ []byte, _ bool) (persistence.Version, error) {
-	return 0, s.err
-}
-
 type captureAppendUpdateTxStore struct {
 	VersionedStore
 	captured chan<- []byte
@@ -5770,9 +5665,6 @@ func joinedWriteContext(ctx context.Context, service *Service, write func(ctx co
 
 func loadEdit(ctx context.Context, service *Service, artifactID string) (context.Context, error) {
 	loaded, load := service.LoadBeforeLock(ctx, artifactID, store.ArtifactOwner(artifactID))
-	if !load.Needed() {
-		return loaded, nil
-	}
 	return loaded, load.Load(ctx)
 }
 
@@ -5874,7 +5766,7 @@ func quoteBlock(ctx context.Context, service *Service, artifactID, quote string)
 	if err != nil {
 		return "", err
 	}
-	r, err := pmdoc.FindQuote(tree, quote, nil, nil)
+	r, err := pmdoc.FindQuote(tree, quote, nil)
 	if err != nil {
 		return "", err
 	}
@@ -6324,56 +6216,6 @@ func assertTableCellPipeVersionAndEventCounts(t *testing.T, database *store.Stor
 	}
 	if versions != wantVersions || events != wantEvents {
 		t.Fatalf("document counts = versions:%d events:%d, want versions:%d events:%d", versions, events, wantVersions, wantEvents)
-	}
-}
-
-func TestTheBlockIDBackfillAndASettlementBothFinish(t *testing.T) {
-	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, "Alpha beta.\n\nOutro.\n")
-	settleCurrentGeneration(t, service, artifactID)
-	held := anchorCommentOn(t, service, artifactID, "beta")
-
-	editAsPeer(t, service, artifactID, splitKeepingTheBlockID(t, "beta"))
-	waitForLandedAppends(t, service, artifactID)
-
-	var both sync.WaitGroup
-	both.Add(2)
-	var reports []BlockIDBackfill
-	var backfillErr error
-	go func() {
-		defer both.Done()
-		reports, backfillErr = service.BackfillBlockIDs(context.Background())
-	}()
-	go func() {
-		defer both.Done()
-		settleNow(service, artifactID)
-	}()
-	both.Wait()
-	if backfillErr != nil {
-		t.Fatalf("run the block id backfill beside the settlement: %v", backfillErr)
-	}
-	for _, report := range reports {
-		if report.Err != nil {
-			t.Fatalf("the block id backfill beside the settlement reported %v for document %s", report.Err, report.ArtifactID)
-		}
-	}
-	requireNoSuppressedSlots(t, service, artifactID, "after the backfill and the settlement both finished")
-
-	repaired := persistedProofTree(t, service.store, artifactID)
-	if repairs := pmdoc.BlockIDRepairCount(repaired); repairs != 0 {
-		t.Fatalf("the stored document still holds %d repeated block ids", repairs)
-	}
-	if len(repaired.Children) != 3 {
-		t.Fatalf("the stored document holds %d blocks, want the two halves of the split and the paragraph after them", len(repaired.Children))
-	}
-	later := repaired.Children[1].ID()
-	if later == "" || later == held {
-		t.Fatalf("the repair left the marked half holding %q, want an id of its own", later)
-	}
-	if block, _ := anchorBlockAndClear(t, service, "comments", anchoredStageComment); block != later {
-		t.Errorf("after the backfill and the settlement the comment names the block %q, want %q, the half its mark lies in", block, later)
 	}
 }
 

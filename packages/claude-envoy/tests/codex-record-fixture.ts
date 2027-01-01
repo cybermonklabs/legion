@@ -22,6 +22,7 @@ import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { renderInbound } from "@legion/envoy-client/delivery"
 import type { UnsubscribeRequest } from "@legion/envoy-client/dispatch-http"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
+import type { FollowListener } from "@legion/envoy-client/test/follow-answers-conformance"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import type { DeliveryRequest, EnvoyGapKey } from "@legion/envoy-client/transport"
 import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch"
@@ -45,6 +46,8 @@ import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
 import { codexRoleBindingPath } from "../src/legion/codex-role-binding"
 import { sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import { runStops, type Stop } from "./cleanup-sequence"
+import type { NativeSettings } from "./codex-native-entry"
+import { NativeLink } from "./codex-native-link"
 import {
   clientIdOf,
   holdFiles,
@@ -65,6 +68,7 @@ import { type Collected, collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
+const nativeEntry = resolve(import.meta.dir, "codex-native-entry.ts")
 const toolHookEntry = resolve(import.meta.dir, "..", "hooks", "codex-tool-hook.ts")
 const sessionHookEntry = resolve(import.meta.dir, "..", "hooks", "codex-hook.ts")
 const promptHookEntry = resolve(import.meta.dir, "..", "hooks", "codex-prompt-hook.ts")
@@ -82,7 +86,7 @@ export interface HistoryBase {
 export interface RolloutRow {
   readonly type: string
   readonly payload: Readonly<Record<string, unknown>>
-  readonly at?: number
+  readonly at?: number | null
 }
 
 export interface Rollout {
@@ -99,7 +103,14 @@ export interface RolloutStart {
   readonly suffix?: string
   readonly base?: HistoryBase
   readonly forkedFrom?: string
+  readonly client?: Readonly<Record<string, unknown>>
 }
+
+export const PROGRAMS_THREAD = {
+  originator: "legion",
+  source: "vscode",
+  thread_source: undefined,
+} as const
 
 export function writeRollout(home: string, of: RolloutStart): Rollout {
   const day = join(home, "sessions", "2026", "12", "27")
@@ -113,7 +124,8 @@ export function writeRollout(home: string, of: RolloutStart): Rollout {
     for (const { at = Date.now(), type, payload } of rows) {
       const named =
         payload["type"] === "item_completed" ? { ...payload, thread_id: of.thread } : payload
-      const row = { timestamp: new Date(at).toISOString(), ordinal, type, payload: named }
+      const time = at === null ? {} : { timestamp: new Date(at).toISOString() }
+      const row = { ...time, ordinal, type, payload: named }
       writeSync(file, `${JSON.stringify(row)}\n`)
       ordinal += 1
     }
@@ -131,6 +143,7 @@ export function writeRollout(home: string, of: RolloutStart): Rollout {
       thread_source: "user",
       model_provider: "standin",
       history_mode: "paginated",
+      ...of.client,
       ...(of.base === undefined ? {} : { history_base: of.base }),
       ...(of.forkedFrom === undefined
         ? {}
@@ -258,6 +271,14 @@ export const turnStarted: RolloutRow = {
   payload: { type: "task_started", turn_id: TURN, root_turn_id: TURN },
 }
 
+export const turnStartedBy = (trigger: "queue" | "user"): RolloutRow => ({
+  ...turnStarted,
+  payload: {
+    ...turnStarted.payload,
+    turn_attribution: { turn_id: TURN, turn_trigger: trigger },
+  },
+})
+
 export const turnEnded: RolloutRow = {
   type: "event_msg",
   payload: { type: "task_complete", turn_id: TURN, last_agent_message: null },
@@ -326,6 +347,7 @@ export interface PersonOptions {
   readonly post?: boolean
   readonly mode?: "steer" | "aside" | "btw"
   readonly editedAt?: string
+  readonly issuedAt?: number
 }
 
 export interface RecordedAttempt {
@@ -345,6 +367,11 @@ interface HeldRequest {
   readonly answer: () => Promise<void>
 }
 
+interface CodexFixtureRemoval {
+  readonly topics: readonly string[]
+  readonly left: readonly string[]
+}
+
 interface CodexFixtureRegistration {
   readonly instance: string
   readonly topics: readonly string[]
@@ -353,7 +380,7 @@ interface CodexFixtureRegistration {
 
 export interface ToolAnswer {
   readonly id?: number
-  readonly result?: unknown
+  readonly result?: { readonly content: readonly { readonly text?: string }[] } | null
   readonly error?: { readonly message: string }
 }
 
@@ -374,8 +401,11 @@ export function codexConversations() {
     thread: string,
     options: {
       readonly follows?: readonly string[]
+      readonly listener?: FollowListener
       readonly managed?: boolean
       readonly podSession?: string
+      readonly signsIn?: boolean
+      readonly roleHolder?: string
     } = {},
   ) => {
     const root = makeDirectory()
@@ -394,7 +424,10 @@ export function codexConversations() {
             CODEX_ENVOY_POD_REGISTRATION_PID: String(process.pid),
           }
 
-    const hub = new FakeNatsServer(options.managed === true ? { nonce: crypto.randomUUID() } : {})
+    const signsIn = options.managed === true || options.signsIn === true
+    const hub = new FakeNatsServer(signsIn ? { nonce: crypto.randomUUID() } : {})
+    const native = new NativeLink()
+    const tokenRequests: { readonly body: string; readonly token: string }[] = []
     const dispatch = new RecordedDispatch()
     const holds = new Map<DispatchStep, (request: HeldRequest) => void>()
     const registrations: CodexFixtureRegistration[] = []
@@ -402,13 +435,26 @@ export function codexConversations() {
     const interests = new Set(options.follows)
     const unsubscribes: UnsubscribeRequest[] = []
     const unsubscribeReports: string[] = []
+    const heldReports: {
+      readonly at: number
+      readonly count: unknown
+      readonly reason: unknown
+    }[] = []
     const releases: string[] = []
+    const removals: CodexFixtureRemoval[] = []
+    const listed = new Map<string, Set<string>>()
+    const listedFor = (id: string): Set<string> => {
+      const topics = listed.get(id) ?? new Set<string>()
+      listed.set(id, topics)
+      return topics
+    }
     const roleClaims: { readonly role: string; readonly session_id: string }[] = []
     const sends: { readonly from: unknown; readonly to: unknown; readonly message: unknown }[] = []
     let gap: EnvoyGapKey | undefined
     let hasGapWithoutKey = false
     let firstRegistration = 0
     let refusesRegistrations = false
+    let refusedCount = 0
     let refusesReleases = false
     const services = Bun.serve({
       port: 0,
@@ -418,8 +464,10 @@ export function codexConversations() {
         const url = new URL(request.url)
         const { pathname } = url
         if (pathname === TOKEN_PATH) {
+          const token = fixtureSecret("envoy")
+          tokenRequests.push({ body: await request.text(), token })
           return Response.json({
-            access_token: fixtureSecret("envoy"),
+            access_token: token,
             issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
             token_type: "DPoP",
             expires_in: 600,
@@ -434,15 +482,24 @@ export function codexConversations() {
           if (refusesReleases) {
             return Response.json({ error: "the listener ends no follow" }, { status: 503 })
           }
+          const isLeaving = request.method === "DELETE"
+          if (isLeaving) await options.listener?.leave()
+          const failure = isLeaving ? undefined : options.listener?.failure()
+          if (failure !== undefined) return failure
           const ended = read.body["topics"]
           const removed: readonly string[] = Array.isArray(ended) ? ended : []
           for (const topic of removed) interests.delete(topic)
-          if (request.method !== "DELETE") return Response.json({ removed })
+          if (!isLeaving) {
+            const row = listedFor(read.body["session_id"] as string)
+            for (const topic of removed) row.delete(topic)
+            removals.push({ topics: removed, left: [...row] })
+            return Response.json({ removed })
+          }
         }
         if (options.managed !== true && pathname.startsWith("/v1/roles/")) {
           if (request.method === "GET") {
             const role = decodeURIComponent(pathname.slice("/v1/roles/".length))
-            const holder = roleClaims.at(-1)?.session_id ?? session()
+            const holder = options.roleHolder ?? roleClaims.at(-1)?.session_id ?? session()
             return Response.json({ role, holder, last_seen: 1 })
           }
           const claim = read.body as { role: string; session_id: string }
@@ -470,13 +527,17 @@ export function codexConversations() {
         }
         if (pathname === "/v1/interests/subscribe") {
           if (refusesRegistrations) {
+            refusedCount += 1
             return Response.json({ error: "the listener takes no session" }, { status: 409 })
           }
           const asking = read.body["session_id"] as string
           const delivery = read.body["delivery"] as DeliveryRequest
           const topics = read.body["topics"] as string[]
+          const failure = options.listener?.failure(topics)
+          if (failure !== undefined) return failure
           const instance = read.body["client_instance_id"] as string
           registrations.push({ instance, topics, delivery })
+          for (const topic of topics) listedFor(asking).add(topic)
           const confirmed = delivery.confirmed_gap
           if (
             gap !== undefined &&
@@ -492,6 +553,7 @@ export function codexConversations() {
             ...interest,
             session_id: asking,
             topics: read.body["topics"],
+            ...options.listener?.warnings(asking),
             delivery: {
               ...consumerDelivery(asking),
               ...(gap === undefined ? withoutKey : { gap: true, gap_key: gap }),
@@ -500,6 +562,14 @@ export function codexConversations() {
         }
         if (pathname === `/v1/interests/${session()}`) {
           return Response.json({ ...interest, topics: [...interests] })
+        }
+        if (request.method === "PATCH" && pathname === `/api/v2/agents/${session()}`) {
+          const { held_messages: held } = (await request.json()) as {
+            readonly held_messages?: { readonly count?: unknown; readonly reason?: unknown }
+          }
+          heldReports.push({ at: Date.now(), count: held?.count, reason: held?.reason })
+          const key = request.headers.get("Idempotency-Key") ?? ""
+          return Response.json({ outcome: "changed" }, { headers: { "Idempotency-Key": key } })
         }
         if (pathname.includes("/unsubscribe-requests")) {
           const reported = /\/unsubscribe-requests\/([^/]+)\/report$/.exec(pathname)?.[1]
@@ -510,7 +580,8 @@ export function codexConversations() {
           unsubscribeReports.push(reported)
           const at = unsubscribes.findIndex(({ event_id }) => event_id === reported)
           if (at >= 0) unsubscribes.splice(at, 1)
-          return new Response(null, { status: 204 })
+          const key = request.headers.get("Idempotency-Key") ?? ""
+          return new Response(null, { status: 204, headers: { "Idempotency-Key": key } })
         }
         const respond = async (): Promise<Response> =>
           (await dispatch.answer(url, {
@@ -641,7 +712,11 @@ exit "$(cat "$call/exit")"
     }
     stops.push(stopServer)
 
-    const record = async (transcript: Rollout, isFork = false): Promise<void> => {
+    const record = async (
+      transcript: Rollout,
+      isFork = false,
+      source: "fork" | "resume" | "startup" = "startup",
+    ): Promise<void> => {
       const started = processStarted(codexPid)
       if (started === undefined) throw new Error("this process's start cannot be read")
       running = transcript
@@ -651,7 +726,7 @@ exit "$(cat "$call/exit")"
         codex_started: started,
         cwd: root,
         session_id: transcript.thread,
-        source: "startup",
+        source,
         transcript_path: transcript.path,
       })
       await writeSessionHandoff(sessionHandoffFile(state, codexPid), transcript.thread, isFork)
@@ -664,17 +739,23 @@ exit "$(cat "$call/exit")"
       CODEX_HOME: home,
       PLUGIN_DATA: state,
       ENVOY_NATS_URL: hub.url,
+      ENVOY_NATIVE_NATS_URL: hub.url,
       ENVOY_URL: services.url.origin,
       ENVOY_HEARTBEAT_MS: "200",
       DISPATCH_URL: services.url.origin,
-      ...(options.managed === true ? {} : { DISPATCH_TOKEN: fixtureSecret("codex") }),
+      ...(signsIn ? {} : { DISPATCH_TOKEN: fixtureSecret("codex") }),
+      ...(options.signsIn === true ? { ...signInEnv(), NATS_AUTH: "broker" } : {}),
       DISPATCH_STATE_DIR: join(root, "dispatch-state"),
       ...NO_TRANSPILER_CACHE,
       ...podEnv,
     })
     const start = async (
       transcript: Rollout,
-      launch: { readonly env?: Readonly<Record<string, string>>; readonly preload?: string } = {},
+      launch: {
+        readonly env?: Readonly<Record<string, string>>
+        readonly preload?: string
+        readonly native?: NativeSettings
+      } = {},
     ): Promise<void> => {
       const privateQueue = launch.env?.["LEGION_CODEX_QUEUE_REMOTE"] !== undefined
       const childFile = join(root, "envoy-child")
@@ -697,22 +778,25 @@ exit "$(cat "$call/exit")"
             : []),
           process.execPath,
           ...(launch.preload === undefined ? [] : ["--preload", launch.preload]),
-          channelEntry,
-          "--host",
-          "codex",
+          ...(launch.native === undefined ? [channelEntry, "--host", "codex"] : [nativeEntry]),
         ],
         {
           cwd: root,
           env: {
             ...serverEnv(),
+            ...(launch.native === undefined
+              ? {}
+              : { LEGION_TEST_CODEX_NATIVE: JSON.stringify(launch.native) }),
             ...(privateQueue ? { LEGION_TEST_CODEX_ENVOY_CHILD: childFile } : {}),
             ...launch.env,
           },
           stdin: "pipe",
           stdout: "pipe",
           stderr: "pipe",
+          ...(launch.native === undefined ? {} : { ipc: native.answered }),
         },
       )
+      native.opened((call) => child.send(call))
       server = child
       stdout = collected(child.stdout)
       stderr = collected(child.stderr)
@@ -730,7 +814,15 @@ exit "$(cat "$call/exit")"
         if (child.exitCode !== null || child.signalCode !== null) {
           throw new Error("the Codex Envoy server exited while starting")
         }
-        return (subscribed() && registrations.length > before) || takesNoMail()
+        if (launch.env?.["ENVOY_NATS_URL"] === "") return true
+        if (launch.native?.path === "native" && launch.env?.["ENVOY_NATIVE_NATS_URL"] === "") {
+          return true
+        }
+        return (
+          (subscribed() && registrations.length > before) ||
+          takesNoMail() ||
+          native.hasOpened(transcript.thread)
+        )
       })
     }
 
@@ -757,16 +849,58 @@ exit "$(cat "$call/exit")"
           .find((answer) => answer.id === id),
       )
     }
+    const askServer = async (
+      name: string,
+      args: Readonly<Record<string, unknown>>,
+    ): Promise<ToolAnswer> => {
+      if (server === undefined) throw new Error("no Codex Envoy server runs")
+      return await callOnce(server, stdout, name, args)
+    }
     const callTool = async (
       name: string,
       args: Readonly<Record<string, unknown>>,
     ): Promise<NonNullable<ToolAnswer["result"]>> => {
       const answered = await waitUntil(`a result of ${name}`, async () => {
-        if (server === undefined) throw new Error("no Codex Envoy server runs")
-        const { result } = await callOnce(server, stdout, name, args)
+        const { result } = await askServer(name, args)
         return result == null ? undefined : { result }
       })
       return answered.result
+    }
+    const startBeside = async (transcript: Rollout) => {
+      const before = registrations.length
+      const codex = Bun.spawn(
+        [
+          "/bin/sh",
+          "-c",
+          'exec 3<&0; "$@" <&3 & wait "$!"',
+          "codex-beside",
+          process.execPath,
+          channelEntry,
+          "--host",
+          "codex",
+        ],
+        { cwd: root, env: serverEnv(), stdin: "pipe", stdout: "pipe", stderr: "ignore" },
+      )
+      stops.push(async () => {
+        await codex.stdin.end()
+        await codex.exited
+      })
+      const said = collected(codex.stdout)
+      const own = codexPid
+      codexPid = codex.pid
+      try {
+        await record(transcript)
+      } finally {
+        codexPid = own
+      }
+      await waitUntil("the second Codex to register", () =>
+        registrations.slice(before).some(({ instance }) => instance !== registrations[0]?.instance),
+      )
+      return (name: string, args: Readonly<Record<string, unknown>>) =>
+        waitUntil(`a result of ${name} in the second Codex`, async () => {
+          const { result } = await callOnce(codex, said, name, args)
+          return result ?? undefined
+        })
     }
     const startWaiting = async ({ thread: caller }: Rollout) => {
       const servers = codexServersDirectory(state, codexPid)
@@ -831,13 +965,17 @@ exit "$(cat "$call/exit")"
       )
     }
 
-    const relay = async (frame: RelayedFrame): Promise<Fate> => {
+    const relayUntilTaken = async (frame: RelayedFrame): Promise<Fate> => {
       for (;;) {
         const fate = await relayOnce(frame)
-        if (fate === "nak") continue
-        if (fate === "queued") (await nextRun()).end()
-        return fate
+        if (fate !== "nak") return fate
       }
+    }
+
+    const relay = async (frame: RelayedFrame): Promise<Fate> => {
+      const fate = await relayUntilTaken(frame)
+      if (fate === "queued") (await nextRun()).end()
+      return fate
     }
 
     const holdStep = (step: DispatchStep): Promise<HeldRequest> => {
@@ -869,10 +1007,11 @@ exit "$(cat "$call/exit")"
       return read as Record<Name, Fate>
     }
 
-    const waiting = (): number => {
+    const waitingEntries = (): readonly string[] => {
       const directory = join(inbox(), "waiting")
-      return existsSync(directory) ? readdirSync(directory).length : 0
+      return existsSync(directory) ? readdirSync(directory) : []
     }
+    const waiting = (): number => waitingEntries().length
 
     const nativeRuns: {
       readonly thread: string
@@ -978,31 +1117,46 @@ exit "$(cat "$call/exit")"
       return { LEGION_CODEX_QUEUE_REMOTE: `unix://${socket}` }
     }
 
-    const managedRole = (transcript: Rollout, generation = 1): Readonly<Record<string, string>> => {
-      const marker = join(home, `thread-${generation}.json`)
-      const machineToken = join(root, "machine-token")
-      const { privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" })
-      const files = {
-        [marker]: JSON.stringify({ threadId: thread, transcriptPath: transcript.path }),
-        [codexRoleBindingPath(marker)]: JSON.stringify({
-          threadId: thread,
-          claimToken: MANAGED_ROLE,
-        }),
-        [machineToken]: `${fixtureSecret("project")}\n`,
-        [join(home, ROLE_KEY_FILE)]: privateKey.export({ type: "pkcs8", format: "pem" }),
-      }
+    const writePrivate = (files: Readonly<Record<string, string>>): void => {
       for (const [path, content] of Object.entries(files)) {
         writeFileSync(path, content, { mode: 0o600 })
       }
+    }
+
+    const signInEnv = (): Readonly<Record<string, string>> => {
+      const machineToken = join(root, "machine-token")
+      const { privateKey } = generateKeyPairSync("ec", {
+        namedCurve: "P-256",
+        privateKeyEncoding: { type: "pkcs8", format: "pem" },
+        publicKeyEncoding: { type: "spki", format: "pem" },
+      })
+      writePrivate({
+        [machineToken]: `${fixtureSecret("project")}\n`,
+        [join(home, ROLE_KEY_FILE)]: privateKey,
+      })
       return {
-        CODEX_HOME: home,
-        LEGION_CODEX_THREAD_FILE: marker,
-        LEGION_GENERATION: String(generation),
         DISPATCH_TOKEN_BROKER: "1",
         AGENT_SECRETS_URL: services.url.origin,
         AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
         AGENT_SECRETS_MACHINE_TOKEN_FILE: machineToken,
         AGENT_SECRETS_KEY_DIR: home,
+      }
+    }
+
+    const managedRole = (transcript: Rollout, generation = 1): Readonly<Record<string, string>> => {
+      const marker = join(home, `thread-${generation}.json`)
+      writePrivate({
+        [marker]: JSON.stringify({ threadId: thread, transcriptPath: transcript.path }),
+        [codexRoleBindingPath(marker)]: JSON.stringify({
+          threadId: thread,
+          claimToken: MANAGED_ROLE,
+        }),
+      })
+      return {
+        CODEX_HOME: home,
+        LEGION_CODEX_THREAD_FILE: marker,
+        LEGION_GENERATION: String(generation),
+        ...signInEnv(),
       }
     }
 
@@ -1040,16 +1194,27 @@ exit "$(cat "$call/exit")"
     }
 
     const clockThatJumps = (ahead = 0) => {
-      const jumped = join(root, "the-clock-jumped")
+      const jumps = join(root, "clock-jumps")
+      writeFileSync(jumps, "")
       const preload = join(root, "clock-that-jumps.ts")
       writeFileSync(
         preload,
-        `import { existsSync } from "node:fs"
+        `import { spyOn } from "bun:test"
+import { statSync } from "node:fs"
+import * as timers from "node:timers/promises"
 const now = Date.now
-Date.now = () => now() + ${ahead} + (existsSync(${JSON.stringify(jumped)}) ? 120_000 : 0)
+Date.now = () => now() + ${ahead} + statSync(${JSON.stringify(jumps)}).size * 120_000
+const delay = timers.setTimeout
+spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
+  const end = Date.now() + ms
+  do {
+    await delay(Math.max(0, Math.min(20, end - Date.now())), undefined, options)
+  } while (Date.now() < end)
+  return value
+})
 `,
       )
-      return { preload, jump: () => writeFileSync(jumped, "") }
+      return { preload, jump: () => appendFileSync(jumps, "1") }
     }
 
     const runHook = async (
@@ -1086,11 +1251,7 @@ Date.now = () => now() + ${ahead} + (existsSync(${JSON.stringify(jumped)}) ? 120
       trigger: "queue" | "user",
     ): Promise<string | undefined> => {
       const words = "Go on in this thread."
-      const turn_attribution = { turn_id: TURN, turn_trigger: trigger }
-      transcript.append({
-        ...turnStarted,
-        payload: { ...turnStarted.payload, turn_attribution },
-      })
+      transcript.append(turnStartedBy(trigger))
       await runHook([promptHookEntry], {
         session_id: transcript.thread,
         turn_id: TURN,
@@ -1129,6 +1290,22 @@ Date.now = () => now() + ${ahead} + (existsSync(${JSON.stringify(jumped)}) ? 120
       }
     }
 
+    const holdQueueRemovals = (): (() => void) => {
+      const { removalHold } = holdFiles(queue)
+      writeFileSync(removalHold, "")
+      return () => rmSync(removalHold)
+    }
+
+    const holdSideQuestions = (): (() => void) => {
+      const { forkHold } = holdFiles(queue)
+      writeFileSync(forkHold, "")
+      return () => rmSync(forkHold)
+    }
+    const sideQuestions = (): number => {
+      const { forks } = holdFiles(queue)
+      return existsSync(forks) ? completeLines(readFileSync(forks, "utf8")).length : 0
+    }
+
     const breakQueueReads = (): (() => void) => {
       const broken = `${queue}.broken`
       writeFileSync(broken, "")
@@ -1137,6 +1314,9 @@ Date.now = () => now() + ${ahead} + (existsSync(${JSON.stringify(jumped)}) ? 120
 
     return {
       holdQueueReads,
+      holdQueueRemovals,
+      holdSideQuestions,
+      sideQuestions,
       breakQueueReads,
       clockAhead: () => clockMovedBy(CLOCK_AHEAD_MS),
       clockBehind: () => clockMovedBy(-CLOCK_AHEAD_MS),
@@ -1147,6 +1327,10 @@ Date.now = () => now() + ${ahead} + (existsSync(${JSON.stringify(jumped)}) ? 120
       home,
       state,
       registrations,
+      native,
+      tokenRequests,
+      hubTokens: () => hub.connects.map((frame) => frame["auth_token"]),
+      signatures: hub.signatures,
       confirmedGaps,
       releases,
       refuseReleases: (next: boolean): void => {
@@ -1154,6 +1338,8 @@ Date.now = () => now() + ${ahead} + (existsSync(${JSON.stringify(jumped)}) ? 120
       },
       unsubscribes,
       unsubscribeReports,
+      heldReports,
+      removals,
       roleClaims,
       firstRegistration: () => registrations[firstRegistration],
       reportGap: (loss: EnvoyGapKey): void => {
@@ -1187,25 +1373,39 @@ Date.now = () => now() + ${ahead} + (existsSync(${JSON.stringify(jumped)}) ? 120
       nativeQueue,
       relay,
       relayOnce,
+      relayUntilTaken,
       killAt,
       fates,
       queuedRuns,
       waiting,
+      waitingEntries,
       postToolUse,
       prompt,
+      askServer,
       callTool,
+      startBeside,
       startWaiting,
       sends,
+      dropConnections: () => hub.dropClients(),
+      terminate: (): void => server?.kill("SIGTERM"),
+      listed: (): readonly string[] => [...listedFor(session())],
       managedRole,
       completions,
       recorded,
       dispatch,
       outage: async (): Promise<void> => {
-        const before = waiting()
+        const beforeRefused = refusedCount
+        const beforeAccepted = registrations.length
         refusesRegistrations = true
-        await waitUntil("the outage to wait for the hook", () => waiting() === before + 1)
+        await waitUntil(
+          "the outage to refuse at least one registration",
+          () => refusedCount > beforeRefused,
+        )
         refusesRegistrations = false
-        await waitUntil("the end of the outage to wait as well", () => waiting() === before + 2)
+        await waitUntil(
+          "the recovery to accept a registration",
+          () => registrations.length > beforeAccepted,
+        )
       },
       unstage: (): void => rmSync(join(inbox(), "waiting"), { recursive: true }),
       until: waitUntil,
@@ -1229,7 +1429,7 @@ Date.now = () => now() + ${ahead} + (existsSync(${JSON.stringify(jumped)}) ? 120
         payload: issueMessageFrame({ eventId, messageId: crypto.randomUUID(), body: words }),
       }),
       person: (messageId: string, words: string, options: PersonOptions = {}): RelayedFrame => {
-        const { attempt = 1, post = false, mode = "steer", editedAt } = options
+        const { attempt = 1, post = false, mode = "steer", editedAt, issuedAt } = options
         const payload = (body: string): string => {
           const copy = attempt === 1 ? messageId : `${messageId}-${attempt}`
           const eventId = `event-${copy}${editedAt === undefined ? "" : "-edited"}`
@@ -1240,6 +1440,7 @@ Date.now = () => now() + ${ahead} + (existsSync(${JSON.stringify(jumped)}) ? 120
             isCut: body !== words,
             attempt,
             mode,
+            ...(issuedAt === undefined ? {} : { issuedAt }),
           }
           return post
             ? personPostFrame({

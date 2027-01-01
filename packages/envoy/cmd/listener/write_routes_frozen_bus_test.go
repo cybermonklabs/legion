@@ -189,64 +189,62 @@ func TestTheWriteRoutesAnswerABusThatStoppedAnsweringInsideTheBudget(t *testing.
 	interest := func(id string) string { return "/v1/interests/" + id }
 	sessionPath := func(id string) string { return "/v1/sessions/" + id }
 	claim := func(id string) string { return `{"session_id":"` + id + `","role":"write-routes"}` }
-	t.Run("frozen", func(t *testing.T) {
-		for _, row := range []struct {
-			name, method string
-			path, body   func(string) string
-			want         int
-			registered   bool
-			cached       bool
-		}{
-			{"subscribe", http.MethodPost, func(string) string { return "/v1/interests/subscribe" }, func(id string) string { return subscribe(id, topic) }, http.StatusOK, false, false},
-			{"subscribe a cached session", http.MethodPost, func(string) string { return "/v1/interests/subscribe" }, func(id string) string { return subscribe(id, "notifications.team.write-routes-new") }, http.StatusOK, false, true},
-			{"unsubscribe", http.MethodPost, func(string) string { return "/v1/interests/unsubscribe" }, func(id string) string { return unsubscribe(id, topic) }, http.StatusOK, false, false},
-			{"unsubscribe a cached session", http.MethodPost, func(string) string { return "/v1/interests/unsubscribe" }, func(id string) string { return unsubscribe(id, otherTopic) }, http.StatusOK, false, true},
-			{"delete interests", http.MethodDelete, interest, func(string) string { return "" }, http.StatusNoContent, false, false},
-			{"claim a role", http.MethodPost, func(string) string { return "/v1/roles/set" }, claim, http.StatusOK, true, false},
-			{"delete a session", http.MethodDelete, sessionPath, func(string) string { return "" }, http.StatusOK, true, false},
-		} {
-			t.Run(row.name, func(t *testing.T) {
-				t.Parallel()
-				fake := clocktest.New(time.Unix(0, 0))
-				rig := newWriteRouteRig(t, fake)
-				rig.register(t, control)
-				if row.registered {
-					rig.register(t, target)
+	for _, row := range []struct {
+		name, method string
+		path, body   func(string) string
+		want         int
+		registered   bool
+		cached       bool
+	}{
+		{"subscribe", http.MethodPost, func(string) string { return "/v1/interests/subscribe" }, func(id string) string { return subscribe(id, topic) }, http.StatusOK, false, false},
+		{"subscribe a cached session", http.MethodPost, func(string) string { return "/v1/interests/subscribe" }, func(id string) string { return subscribe(id, "notifications.team.write-routes-new") }, http.StatusOK, false, true},
+		{"unsubscribe", http.MethodPost, func(string) string { return "/v1/interests/unsubscribe" }, func(id string) string { return unsubscribe(id, topic) }, http.StatusOK, false, false},
+		{"unsubscribe a cached session", http.MethodPost, func(string) string { return "/v1/interests/unsubscribe" }, func(id string) string { return unsubscribe(id, otherTopic) }, http.StatusOK, false, true},
+		{"delete interests", http.MethodDelete, interest, func(string) string { return "" }, http.StatusNoContent, false, false},
+		{"claim a role", http.MethodPost, func(string) string { return "/v1/roles/set" }, claim, http.StatusOK, true, false},
+		{"delete a session", http.MethodDelete, sessionPath, func(string) string { return "" }, http.StatusOK, true, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			fake := clocktest.New(time.Unix(0, 0))
+			rig := newWriteRouteRig(t, fake)
+			rig.register(t, control)
+			if row.registered {
+				rig.register(t, target)
+			}
+			seed := func(id string) {
+				t.Helper()
+				if _, err := rig.registry.Upsert(store.Interest{SessionID: id, MachineID: "test-machine", Dir: "/test/" + id}, []string{contracts.LegacyAgentSubject(id), topic, otherTopic}); err != nil {
+					t.Fatalf("write %s's interest record: %v", id, err)
 				}
-				seed := func(id string) {
-					t.Helper()
-					if _, err := rig.registry.Upsert(store.Interest{SessionID: id, MachineID: "test-machine", Dir: "/test/" + id}, []string{contracts.LegacyAgentSubject(id), topic, otherTopic}); err != nil {
-						t.Fatalf("write %s's interest record: %v", id, err)
-					}
-				}
-				seed(control)
-				if row.cached {
-					seed(target)
-				}
-				var leaderRead <-chan context.Context
-				if row.method == http.MethodDelete && row.path(target) == sessionPath(target) {
-					leaderRead = observeSessionLeaderRead(t, rig.consumers, rig.sessions, target)
-				}
-				if recorder := testwait.Receive(t, "the control "+row.name+" to answer", rig.answer(t, row.method, row.path(control), row.body(control))); recorder.Code != row.want {
-					t.Fatalf("%s %s with the bus answering: status %d, body %s; want %d", row.method, row.path(control), recorder.Code, recorder.Body.String(), row.want)
-				}
-				if _, cached := rig.registry.Cached(target); cached != row.cached {
-					t.Fatalf("%s's interest record cached = %t, want %t", target, cached, row.cached)
-				}
-				awaitConsumerDeletes(t, rig.consumers, "the relay freezes")
+			}
+			seed(control)
+			if row.cached {
+				seed(target)
+			}
+			var leaderRead <-chan context.Context
+			if row.method == http.MethodDelete && row.path(target) == sessionPath(target) {
+				leaderRead = observeSessionLeaderRead(t, rig.consumers, rig.sessions, target)
+			}
+			if recorder := testwait.Receive(t, "the control "+row.name+" to answer", rig.answer(t, row.method, row.path(control), row.body(control))); recorder.Code != row.want {
+				t.Fatalf("%s %s with the bus answering: status %d, body %s; want %d", row.method, row.path(control), recorder.Code, recorder.Body.String(), row.want)
+			}
+			if _, cached := rig.registry.Cached(target); cached != row.cached {
+				t.Fatalf("%s's interest record cached = %t, want %t", target, cached, row.cached)
+			}
+			awaitConsumerDeletes(t, rig.consumers, "the relay freezes")
 
-				rig.relay.arm(target, 1)
-				req := httptest.NewRequest(row.method, row.path(target), strings.NewReader(row.body(target)))
-				answerFrozenRouteAtBudget(t, fake, rig.relay, rig.mux.ServeHTTP, req, sendRequestBudget)
-				if leaderRead != nil {
-					readCtx := testwait.Receive(t, "the frozen session leader read's context", leaderRead)
-					if err := readCtx.Err(); err != context.DeadlineExceeded {
-						t.Fatalf("the frozen session leader read's context ended with %v, want the route's deadline (%v), not the leader read's own wait", err, context.DeadlineExceeded)
-					}
+			rig.relay.arm(target, 1)
+			req := httptest.NewRequest(row.method, row.path(target), strings.NewReader(row.body(target)))
+			answerFrozenRouteAtBudget(t, fake, rig.relay, rig.mux.ServeHTTP, req, sendRequestBudget)
+			if leaderRead != nil {
+				readCtx := testwait.Receive(t, "the frozen session leader read's context", leaderRead)
+				if err := readCtx.Err(); err != context.DeadlineExceeded {
+					t.Fatalf("the frozen session leader read's context ended with %v, want the route's deadline (%v), not the leader read's own wait", err, context.DeadlineExceeded)
 				}
-			})
-		}
-	})
+			}
+		})
+	}
 }
 
 func TestAClaimWhoseRoleStoreStopsAnsweringIsAnsweredInsideTheBudget(t *testing.T) {

@@ -4,17 +4,17 @@ import (
 	"encoding/json"
 	"fmt"
 	"iter"
-	"math"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
 type issueEvent struct {
-	Seq       int64
-	Type      string
-	ActorKind string
-	Status    string
-	Labels    []string
+	Seq           int64
+	Type          string
+	ActorKind     string
+	Status        string
+	Labels        []string
+	TodoAfterStop int64
 }
 
 type historyEvent struct {
@@ -27,36 +27,61 @@ func decodeHistoryEventThrough(raw json.RawMessage, through int64) (historyEvent
 	if err != nil || seq > through {
 		return historyEvent{}, false, err
 	}
+	event, err := decodeHistoryEventAt(raw, seq)
+	return event, err == nil, err
+}
+
+func decodeHistoryEventAt(raw json.RawMessage, seq int64) (historyEvent, error) {
 	event, err := decodeDispatchEventAt(raw, seq)
 	if err != nil {
-		return historyEvent{}, false, err
+		return historyEvent{}, err
 	}
 	member, err := dispatch.EventMember(raw, "project")
 	if err != nil {
-		return historyEvent{}, false, err
+		return historyEvent{}, err
 	}
 	var project string
 	if member != nil {
 		if err := json.Unmarshal(member, &project); err != nil || project == "" {
-			return historyEvent{}, false, fmt.Errorf("Dispatch event project must be a nonempty string")
+			return historyEvent{}, fmt.Errorf("Dispatch event project must be a nonempty string")
 		}
 	}
-	return historyEvent{dispatchEvent: event, project: project}, true, nil
+	return historyEvent{dispatchEvent: event, project: project}, nil
+}
+
+type eventBounds struct {
+	after, upTo int64
 }
 
 func walkIssueEvents(events []json.RawMessage) iter.Seq2[issueEvent, error] {
-	return walkIssueStatusHistory(events, math.MaxInt64, false)
+	return walkIssueEventsWhere(events, nil)
+}
+
+func walkIssueEventsWhere(events []json.RawMessage, bounds *eventBounds) iter.Seq2[issueEvent, error] {
+	return walkIssueHistoryWhere(events, bounds, false)
 }
 
 func walkIssueStatusHistory(events []json.RawMessage, through int64, includeStops bool) iter.Seq2[issueEvent, error] {
+	return walkIssueHistoryWhere(events, &eventBounds{upTo: through}, includeStops)
+}
+
+func walkIssueHistoryWhere(events []json.RawMessage, bounds *eventBounds, includeStops bool) iter.Seq2[issueEvent, error] {
 	return func(yield func(issueEvent, error) bool) {
 		for i, raw := range events {
-			event, within, err := decodeHistoryEventThrough(raw, through)
+			seq, err := dispatch.EventSequence(raw)
 			if err != nil {
 				yield(issueEvent{}, &dispatch.EventLogError{Event: i + 1, Err: fmt.Errorf("decode Dispatch event %d of %d: %w", i+1, len(events), err)})
 				return
 			}
-			if !within {
+			if bounds != nil && seq <= bounds.after {
+				continue
+			}
+			if bounds != nil && seq > bounds.upTo {
+				return
+			}
+			event, err := decodeHistoryEventAt(raw, seq)
+			if err != nil {
+				yield(issueEvent{}, &dispatch.EventLogError{Event: i + 1, Seq: seq, Err: fmt.Errorf("decode Dispatch event %d of %d: %w", i+1, len(events), err)})
 				return
 			}
 			if includeStops && event.Type == StopReachedEventType {
@@ -74,15 +99,17 @@ func walkIssueStatusHistory(events []json.RawMessage, through int64, includeStop
 				return
 			}
 			var issue struct {
-				Status string   `json:"status"`
-				Labels []string `json:"labels"`
+				Status        string   `json:"status"`
+				Labels        []string `json:"labels"`
+				TodoAfterStop int64    `json:"todo_after_stop"`
 			}
 			if err := json.Unmarshal(event.Payload, &issue); err != nil {
 				yield(issueEvent{}, &dispatch.EventLogError{Event: i + 1, Seq: event.Seq,
 					Err: fmt.Errorf("decode Dispatch issue payload of event %d of %d: %w", i+1, len(events), err)})
 				return
 			}
-			if !yield(issueEvent{Seq: event.Seq, Type: event.Type, ActorKind: event.Actor.Kind, Status: issue.Status, Labels: issue.Labels}, nil) {
+			if !yield(issueEvent{Seq: event.Seq, Type: event.Type, ActorKind: event.Actor.Kind, Status: issue.Status, Labels: issue.Labels,
+				TodoAfterStop: event.personTodoAfterStop(issue.Status, issue.TodoAfterStop)}, nil) {
 				return
 			}
 		}
@@ -117,7 +144,7 @@ func LastHandoverStop(events []json.RawMessage, through int64) (stop, resumedAt 
 		case wasLabelled && !labelled,
 			moved && (wasLabelled || labelled) && !TaskIssueParked(previous.Status) && TaskIssueParked(event.Status):
 			stop, resumedAt = event.Seq, 0
-		case stop != 0 && resumedAt == 0 && moved && event.Status == "todo" && event.ActorKind == "user":
+		case stop != 0 && resumedAt == 0 && labelled && (moved || event.TodoAfterStop >= stop) && event.Status == "todo" && event.ActorKind == "user":
 			resumedAt = event.Seq
 		}
 		previous = event
