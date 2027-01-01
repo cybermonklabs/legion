@@ -57,7 +57,7 @@ type Kit interface {
 	// has let them name it.
 	ChargeActing(r *http.Request, session string) error
 	UnderReader(r *http.Request) (model.Actor, error)
-	// MayNameSession refuses a session that person names and that acts for somebody else.
+	// MayNameSession refuses a session that person names and that acts for somebody else or is a Legion daemon's.
 	MayNameSession(ctx context.Context, person model.Actor, session string) error
 	// Viewer is what the caller may see, read once for the whole request.
 	Viewer(ctx context.Context, caller model.Actor) (model.Viewer, error)

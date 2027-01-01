@@ -1,4 +1,4 @@
-import { foldAnchor } from "@legion/proof-editor/fold-anchor";
+import { foldAnchor, openSourceAround } from "@legion/proof-editor/fold-anchor";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Component,
@@ -90,6 +90,7 @@ function bringMarkIntoView(content: HTMLElement, markId: string, column: HTMLEle
   let top = Number.POSITIVE_INFINITY;
   let bottom = Number.NEGATIVE_INFINITY;
   for (const span of spans) {
+    openSourceAround(span);
     const rect = foldAnchor(span).getBoundingClientRect();
     top = Math.min(top, rect.top);
     bottom = Math.max(bottom, rect.bottom);

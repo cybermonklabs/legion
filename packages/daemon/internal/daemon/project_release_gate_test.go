@@ -368,8 +368,11 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 		record.OutboxKindCoreOutage:               {{"the open or close of the project's outage issue", record.CoreOutage{}, false}},
 		record.OutboxKindCorePoint:                {{"a point of an obligation the workflow core keeps", record.CorePoint{}, false}},
 		record.OutboxKindGatewayClass:             {{"a gateway-class mark that starts no role", record.GatewayClass{}, false}},
-		record.OutboxKindGoalCheckDue:             {{"a goal check's time, whose notice the release holds", record.GoalCheckDue{}, false}},
-		record.OutboxKindSelectedClaimRefresh:     {{"the time to refresh a selected worker, which starts no role", record.SelectedClaimRefresh{}, false}},
+		record.OutboxKindOutstandingDeliveryCheckRead: {
+			{"a read of a delivery's outstanding checks, whose notice the release holds", record.OutstandingDeliveryCheckRead{}, false},
+		},
+		record.OutboxKindGoalCheckDue:         {{"a goal check's time, whose notice the release holds", record.GoalCheckDue{}, false}},
+		record.OutboxKindSelectedClaimRefresh: {{"the time to refresh a selected worker, which starts no role", record.SelectedClaimRefresh{}, false}},
 	}
 	for _, lane := range record.OutboxLanes() {
 		for _, kind := range record.LaneKinds(lane) {
