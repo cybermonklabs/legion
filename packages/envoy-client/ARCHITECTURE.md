@@ -1509,6 +1509,7 @@ A plugin that opens `openSessionMailHost` keeps these rules, which the types do 
 
 - A removed command keeps its name as data in `src/dispatch-retired-commands.ts`: its route, its method, an example body and, where the server takes the call only from some callers, that rule.
   The parser answers the name with one line that holds the whole `dispatch api` call, so an agent that learned the command from an older text can still do the job.
+  Where the caller's shell names no usable session, or a host that the program does not know, the line first says what to set right.
   A test looks each such call up in the server's OpenAPI documents, so the change that removes a route also changes the line that names it.
 
 - A client never leaves a topic out of a registration for being outside the stream subjects it was built with; the listener judges each topic against the deployed stream.

@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 import { appendFileSync } from "node:fs";
 import type { PiApi } from "@legion/pi-shared/pi-types";
+import { plainTimers } from "../../src/session-timers";
 import { type BranchEntry, createStandInHost, type EventHandler } from "../../test/stand-in-host";
 
 const ROLE_CLAIM_ENTRY = "envoy-role-claim";
@@ -28,7 +29,28 @@ const heartbeatMs = Number(ENVOY_HEARTBEAT_MS);
 let sessionID = "";
 const armed = Promise.withResolvers<() => void>();
 let heartbeatPass = armed.promise;
+let heartbeatTimer: Timer | undefined;
 let ticking: Timer | undefined;
+
+// The registry heartbeat runs on a plain timer (src/session-timers.ts) of the plugin this tree
+// holds. The driver holds it and runs it only when asked, as it did the host's timer; the host's
+// timers here run nothing, and the hand-back's one shares the heartbeat's cadence.
+const runPlainInterval = plainTimers.setInterval;
+const stopPlainInterval = plainTimers.clearInterval;
+plainTimers.setInterval = (run: () => void, delayMs: number): Timer => {
+  if (delayMs !== heartbeatMs) return runPlainInterval(run, delayMs);
+  armed.resolve(run);
+  heartbeatPass = Promise.resolve(run);
+  heartbeatTimer = runPlainInterval(() => undefined, delayMs);
+  return heartbeatTimer;
+};
+plainTimers.clearInterval = (handle: Timer): void => {
+  if (handle === heartbeatTimer) {
+    heartbeatPass = Promise.resolve(() => undefined);
+    heartbeatTimer = undefined;
+  }
+  stopPlainInterval(handle);
+};
 const { entries, handlers, messages, pi, tools, userMessages } = createStandInHost();
 const journal: object[] = [];
 const appendEntry = pi.appendEntry;
@@ -60,11 +82,7 @@ const context = {
   sessionManager,
   isIdle: () => true,
   hasPendingMessages: () => false,
-  setInterval: (callback: () => void, intervalMs: number) => {
-    if (intervalMs !== heartbeatMs) return;
-    armed.resolve(callback);
-    heartbeatPass = Promise.resolve(callback);
-  },
+  setInterval: () => undefined,
   setTimeout: (callback: () => void) => {
     setTimeout(callback, 0);
   },
@@ -162,8 +180,9 @@ async function run(command: Command): Promise<Record<string, unknown>> {
     }
     case "heartbeats": {
       if (ticking !== undefined) throw new Error("heartbeats are already ticking");
-      const pass = await heartbeatPass;
-      ticking = setInterval(() => pass(), command.everyMs ?? heartbeatMs);
+      await armed.promise;
+      const beat = (): void => void heartbeatPass.then((pass) => pass());
+      ticking = setInterval(beat, command.everyMs ?? heartbeatMs);
       return { session: sessionID };
     }
     case "heartbeats-stop": {
