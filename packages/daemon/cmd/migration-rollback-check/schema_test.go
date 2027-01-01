@@ -406,10 +406,15 @@ func TestAnIndexInASchemaOtherThanPublicRefusesBeforeTheReplay(t *testing.T) {
 // constraint or an index named claims. A temporary table of the previous release is in pg_temp, which
 // a name with no schema finds first: a DROP or a rename of that name keeps the table of the name in
 // public, and neither the temporary table nor its index adds a name. An index created only if it did
-// not exist, whose name a table had, leaves that table in place when its own table is dropped. A DROP
-// of a temporary index, also after a rename of its table, keeps the index of its name in public, and so
-// does a DROP of a temporary table renamed to a name in public; the control is a name in public that a
-// second DROP removes.
+// not exist, whose name a table had, leaves that table in place when its own table is dropped. The
+// index of a named constraint and the sequence that SEQUENCE NAME names in a previous migration count
+// too, also where ALTER TABLE adds the constraint, after a RENAME CONSTRAINT, whose new name PostgreSQL
+// gives the index, and after a move of the table to public, and so does the new name of a RENAME
+// CONSTRAINT of a constraint with no index, which the check does not tell apart; their controls pass:
+// the index of a constraint that ALTER TABLE drops, of one whose table a DROP removes and of one of a
+// temporary table, and the old name of a RENAME CONSTRAINT. A DROP of a temporary index, also after a
+// rename of its table, keeps the index of its name in public, and so does a DROP of a temporary table
+// renamed to a name in public; the control is a name in public that a second DROP removes.
 func TestAnUnqualifiedCreateOfANameThePreviousReleaseHasRefuses(t *testing.T) {
 	const previous = "create table claims (token text primary key);\n" +
 		"create type claim_state as enum ('open');\n" +
@@ -443,6 +448,21 @@ func TestAnUnqualifiedCreateOfANameThePreviousReleaseHasRefuses(t *testing.T) {
 		"alter type side.arrival_state set schema public;\n" +
 		"create type departure_state as enum ('a');\n" +
 		"alter type departure_state set schema side;\n" +
+		"create table shed (id integer constraint shed_key unique);\n" +
+		"create table pen (id integer);\n" +
+		"alter table pen add constraint pen_key unique (id);\n" +
+		"create table silo (id bigint generated always as identity (sequence name silo_ids));\n" +
+		"create table coop (id integer constraint coop_key unique);\n" +
+		"drop table coop;\n" +
+		"create table awning (id integer, constraint awning_key unique (id));\n" +
+		"alter table awning drop constraint awning_key;\n" +
+		"create table barn (id integer constraint barn_old unique);\n" +
+		"alter table barn rename constraint barn_old to barn_new;\n" +
+		"create table stable (id integer constraint stable_check check (id > 0));\n" +
+		"alter table stable rename constraint stable_check to stable_rule;\n" +
+		"create temp table hutch (id integer constraint hutch_key unique);\n" +
+		"create table side.loft (id integer constraint loft_key unique);\n" +
+		"alter table side.loft set schema public;\n" +
 		"create index old_by_token on claims (token);\n" +
 		"alter index old_by_token rename to new_by_token;\n" +
 		"create view old_view as select 1 as id;\n" +
@@ -599,6 +619,16 @@ func TestAnUnqualifiedCreateOfANameThePreviousReleaseHasRefuses(t *testing.T) {
 		{"control: a table of the name of a temporary table", "create table scratch_host (id integer);", nil, nil},
 		{"control: a table of the name of an index of a temporary table", "create table scratch_by_id (id integer);", nil, nil},
 		refuses("a table that takes the name of a table that an index created only if it did not exist left in place", "CREATE", "held", "create table held (id integer);"),
+		refuses("a table that takes the name of the index of a named UNIQUE constraint", "CREATE", "shed_key", "create table shed_key (id integer);"),
+		refuses("a table that takes the name of the index of a UNIQUE constraint that ALTER TABLE adds", "CREATE", "pen_key", "create table pen_key (id integer);"),
+		refuses("a table that takes the name of the sequence that an identity column names", "CREATE", "silo_ids", "create table silo_ids (id integer);"),
+		{"control: a table of the name of the index of a constraint whose table was dropped", "create table coop_key (id integer);", nil, nil},
+		{"control: a table of the name of the index of a constraint that ALTER TABLE drops", "create table awning_key (id integer);", nil, nil},
+		refuses("a table that takes the name that a RENAME CONSTRAINT gives the index of a constraint", "CREATE", "barn_new", "create table barn_new (id integer);"),
+		{"control: a table of the name that a RENAME CONSTRAINT takes away", "create table barn_old (id integer);", nil, nil},
+		refuses("a table that takes the name that a RENAME CONSTRAINT gives a constraint with no index", "CREATE", "stable_rule", "create table stable_rule (id integer);"),
+		{"control: a table of the name of the index of a constraint of a temporary table", "create table hutch_key (id integer);", nil, nil},
+		refuses("a table that takes the name of the index of a constraint whose table was moved to public", "CREATE", "loft_key", "create table loft_key (id integer);"),
 		refuses("a table that takes the name of an index that a DROP of a temporary index of that name keeps", "CREATE", "stall_by_id", "create table stall_by_id (id integer);"),
 		{"control: a table of the name of a table that a second DROP removes after the DROP of a temporary table of that name", "create table yard (id integer);", nil, nil},
 		refuses("a table that takes the name of a table that a DROP of a temporary table renamed to that name keeps", "CREATE", "veranda_new", "create table veranda_new (id integer);"),
@@ -747,9 +777,14 @@ func TestTheStoreTablesOfTheShippedMigrationsAreNamesThePreviousReleaseHas(t *te
 // the go tool ignores, one of the name that the rename takes away, one of a name that a string creates
 // in another schema, as a temporary table or as an index on one, and one of a name in a string that
 // does not parse, which the check cannot read. So does a file that the go tool ignores and that is not
-// Go: one under testdata, or under a directory whose name starts with _ or with a dot. A previous
-// daemon with no Go source, with only a test file, or with only a Go file under testdata, fails the
-// check, which then cannot read these names.
+// Go: one under testdata, or under a directory whose name starts with _ or with a dot. A table whose
+// named PRIMARY KEY, UNIQUE or EXCLUDE constraint, or whose identity column's SEQUENCE NAME, takes such
+// a name refuses too, with both reasons where the table names no schema and with the second in public,
+// also where an ALTER TABLE adds the constraint, and so does the name of the index of a PRIMARY KEY
+// that a string creates, also on a table that the string then moves to public. Their controls pass: a
+// PRIMARY KEY of a new name, one of a temporary table, and one of a temporary table that a string
+// creates. A previous daemon with no Go source, with only a test file, or with only a Go file under
+// testdata, fails the check, which then cannot read these names.
 func TestANameThePreviousDaemonGivesAtRunTimeRefuses(t *testing.T) {
 	const previous = daemon + "/internal/store/migrations/20260101000000_previous.up.sql"
 	const source = "package store\n\n" +
@@ -786,6 +821,12 @@ func TestANameThePreviousDaemonGivesAtRunTimeRefuses(t *testing.T) {
 	const hashIndex = "create index claims_architect on claims using hash (token);"
 	const scratchIndex = "create temp table claims_scratch (token text);\ncreate index claims_architect on claims_scratch using hash (token);"
 	const split = "create table claims_split_token (id integer);"
+	const keyed = "create table t (id integer constraint claims_architect primary key);"
+	const keyedInPublic = "create table public.t (id integer constraint claims_architect primary key);"
+	const unique = "create table public.claim_release_stops (project text, constraint claims_release_stopped unique (project));"
+	const exclude = "create table public.t (token text, constraint claims_architect exclude using hash (token with =));"
+	const identity = "create table public.t (id bigint generated always as identity (sequence name claims_architect));"
+	const addUnique = "alter table public.t add constraint claims_architect unique (token);"
 	table := func(name string) string { return "create table " + name + " (id integer);" }
 	refuses := func(name string) []refusal { return []refusal{{"CREATE", table(name), createsRunTimeName(name)}} }
 	for _, tc := range []struct {
@@ -817,6 +858,24 @@ func TestANameThePreviousDaemonGivesAtRunTimeRefuses(t *testing.T) {
 		{"a hash index of the name of an index that the previous daemon builds", hashIndex, true, []refusal{{"INDEX", hashIndex, createsRunTimeName("claims_architect")}}, "", nil},
 		{"control: a hash index of a new name", "create index claims_other on claims using hash (token);", true, nil, "", nil},
 		{"control: a hash index of the name of an index that the previous daemon builds, on a temporary table", scratchIndex, true, nil, "", nil},
+		{"a table whose PRIMARY KEY takes the name of an index that the previous daemon builds", keyed, true, []refusal{{"CREATE", keyed, createsRunTimeName("claims_architect")}}, "", nil},
+		{"control: a table whose PRIMARY KEY has a name that the previous daemon does not use", "create table t (id integer constraint t_key primary key);", true, nil, "", nil},
+		{"a table in public whose PRIMARY KEY takes the name of an index that the previous daemon builds", keyedInPublic, true,
+			[]refusal{{"CREATE", keyedInPublic, takesRunTimeName("claims_architect")}}, "", nil},
+		{"a table in public whose UNIQUE constraint takes the name of another index that it builds", unique, true, []refusal{{"CREATE", unique, takesRunTimeName("claims_release_stopped")}}, "", nil},
+		{"a table in public whose EXCLUDE constraint takes the name of an index that the previous daemon builds", exclude, true, []refusal{{"CREATE", exclude, takesRunTimeName("claims_architect")}}, "", nil},
+		{"a table in public whose identity column's sequence takes the name of an index that the previous daemon builds", identity, true,
+			[]refusal{{"CREATE", identity, takesRunTimeName("claims_architect")}}, "", nil},
+		{"a UNIQUE constraint that ALTER TABLE adds to a table in public that takes the name of an index that the previous daemon builds", "create table public.t (token text);\n" + addUnique, true,
+			[]refusal{{"ALTER TABLE", addUnique, takesRunTimeName("claims_architect")}}, "", nil},
+		{"control: a temporary table whose PRIMARY KEY takes the name of an index that the previous daemon builds", "create temp table t (id integer constraint claims_architect primary key);", true, nil, "", nil},
+		{"a table of the name of the index of a PRIMARY KEY that a string creates", table("claims_keyed_pkey"), true, refuses("claims_keyed_pkey"), "",
+			form("const keyed = `create table claims_keyed (id integer constraint claims_keyed_pkey primary key)`")},
+		{"a table of the name of the index of a PRIMARY KEY that one string creates on a table in another schema and then moves to public with its table", table("claims_held_pkey"), true,
+			refuses("claims_held_pkey"), "",
+			form("const held = `create table staging.claims_held (id integer constraint claims_held_pkey primary key); alter table staging.claims_held set schema public`")},
+		{"control: a table of the name of the index of a PRIMARY KEY of a temporary table that a string creates", table("claims_scratch_pkey"), true, nil, "",
+			form("const scratchKeyed = `create temp table claims_scratch_keyed (id integer constraint claims_scratch_pkey primary key)`")},
 		{"a table of the name that an upper-case CREATE after white space gives", table("claims_spaced"), true, refuses("claims_spaced"), "", spaced},
 		{"a table of the name in a + of constants", table("claims_joined"), true, refuses("claims_joined"), "", joined},
 		{"a table of a name that a string creates in public", table("claims_public"), true, refuses("claims_public"), "",
@@ -884,10 +943,11 @@ func TestANameThePreviousDaemonGivesAtRunTimeRefuses(t *testing.T) {
 
 // TestARenameOrAMoveToANameThePreviousDaemonGivesAtRunTimeRefusesForIt runs check where the previous
 // daemon's Go source builds the index claims_architect at run time, on a migration that renames a table
-// or an index to that name, or moves a table of that name to public with ALTER ... SET SCHEMA public.
-// Each statement refuses for its own reason too, so the test wants its refusal to hold the reason of a
-// name that the previous daemon gives at run time. Their controls, the same statements with a new name,
-// refuse without that reason.
+// or an index to that name, or moves a table of that name to public with ALTER ... SET SCHEMA public,
+// or renames a constraint of a table in public to that name, which PostgreSQL gives the index of a
+// PRIMARY KEY, UNIQUE or EXCLUDE constraint too. Each statement refuses for its own reason too, so the
+// test wants its refusal to hold the reason of a name that the previous daemon gives at run time. Their
+// controls, the same statements with a new name, refuse without that reason.
 func TestARenameOrAMoveToANameThePreviousDaemonGivesAtRunTimeRefusesForIt(t *testing.T) {
 	const previous = daemon + "/internal/store/migrations/20260101000000_previous.up.sql"
 	const source = "package store\n\nconst build = `create index concurrently if not exists claims_architect on claims (token)`\n"
@@ -902,6 +962,8 @@ func TestARenameOrAMoveToANameThePreviousDaemonGivesAtRunTimeRefusesForIt(t *tes
 		{"control: a rename of an index to a new name", "create index probe_by_token on claims using hash (token);\nalter index probe_by_token rename to probe_renamed;", ""},
 		{"a move of a table to public", "alter table side.claims_architect set schema public;", "claims_architect"},
 		{"control: a move of a table of a new name to public", "alter table side.probe_moved set schema public;", ""},
+		{"a rename of a constraint", "create table public.probe (id integer constraint probe_key unique);\nalter table public.probe rename constraint probe_key to claims_architect;", "claims_architect"},
+		{"control: a rename of a constraint to a new name", "create table public.probe (id integer constraint probe_key unique);\nalter table public.probe rename constraint probe_key to probe_unique;", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := maps.Clone(claimsReader)
