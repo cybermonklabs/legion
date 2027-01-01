@@ -97,6 +97,7 @@ function isStringList(value: unknown): value is readonly string[] {
 function isSettings(frame: Record<string, unknown>): boolean {
   if (frame.reported === false) return true;
   if (frame.reported !== true) return false;
+  if (frame.settable !== undefined && frame.settable !== true) return false;
   if (frame.model !== undefined && typeof frame.model !== "string") return false;
   if (!isStringList(frame.models)) return false;
   const { thinking } = frame;
