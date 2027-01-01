@@ -15,6 +15,8 @@ import (
 //
 // Session holds the role with Epoch, and an Epoch of 0 says that the service has lost its leases. A
 // Silent service answers no call but Holders, and an Unsettled one answers that nobody can say now.
+// ClaimedItself says that the session's own process has claimed the role at the service: a listener gets
+// no page for it any more, and its receipts still count.
 // A session sees the copy Hidden only with rights in the project OTHER, and nobody can judge the copy
 // Unjudged. During runs once, after the
 // next page is read and before it is answered.
@@ -29,8 +31,9 @@ type Service struct {
 	PageSize int
 	HeldBy   []native.RoleHeldBy
 
-	Silent    bool
-	Unsettled bool
+	Silent        bool
+	Unsettled     bool
+	ClaimedItself bool
 
 	Hidden   string
 	Unjudged string
@@ -116,6 +119,9 @@ func (s *Service) Catchup(ctx context.Context, by native.VerifiedDelegatedCaller
 	defer s.mu.Unlock()
 	if refused, err := s.refuses(ctx, by, ask.HeldRole); refused != "" || err != nil {
 		return native.RoleCatchupAnswer{Result: refused, RetryAfterMs: 1000}, err
+	}
+	if s.ClaimedItself {
+		return native.RoleCatchupAnswer{Result: native.RoleCatchupResultSuperseded}, nil
 	}
 	s.asked = append(s.asked, ask.After)
 	page := native.RoleCatchupAnswer{Result: native.RoleCatchupResultPage, Next: ask.After, GapAt: s.GapAt}

@@ -300,6 +300,7 @@ func TestAGapReachesItsHolderOnceAlsoAfterARestart(t *testing.T) {
 	require.Equal(t, "Messages to your role reviewer may be missing.", word.PayloadSummary)
 	require.Contains(t, word.Payload, "At 2026-12-31T09:30:00Z")
 	require.NotContains(t, word.Payload+word.PayloadSummary, "ACME", "the word names the role's project")
+	require.Empty(t, word.Role, "the relay takes a word with a role's mark for a message of the role, and asks who holds it")
 	require.Equal(t, item.EventID, frames[1].item.EventID)
 	stored, err := rig.harness.client.JS().GetMsg(bus.Stream, frames[0].seq)
 	require.NoError(t, err)
@@ -311,6 +312,24 @@ func TestAGapReachesItsHolderOnceAlsoAfterARestart(t *testing.T) {
 	later := rig.keeps(t, 6, "b", "")
 	restarted.reader.Push(rig.word(7))
 	require.Equal(t, later.EventID, standIn.receive(t, 1)[0].item.EventID)
+}
+
+func TestAnEdgeTellsOfAGapOnlyWhereTheTokenNamesTheRolesProject(t *testing.T) {
+	t.Parallel()
+	rig := newIdleHolderRig(t)
+	host := roleMailHost{cfg: rig.relays.cfg, projects: []string{"INFRA", "PRIV"}}
+	subject := contracts.LegacyAgentSubject(mailHolder)
+	for _, role := range []string{"reviewer", "legion-priv-priv-1-tester"} {
+		require.NoError(t, host.TellGap(testwait.Context(t), mailHolder, native.HeldRole{Project: "PRIV", Role: role, HolderEpoch: 7}, 1))
+		stored := rig.lastOn(t, subject)
+		require.NotNil(t, stored)
+		require.Contains(t, string(stored.Data), "Messages to your role "+role+" may be missing.")
+		frame, refusal := copyrules.ReadStoredFrame(stored.Subject, stored.Data)
+		require.Empty(t, refusal)
+		scope := checkedCopyScope(mailHolder, subject, frame)
+		require.Equal(t, frameDrop, edgeFrameVerdict(nil, []string{"INFRA"}, scope).action, "a token that hides PRIV reads the name of the role %s", role)
+		require.Equal(t, framePass, edgeFrameVerdict(nil, []string{"INFRA", "PRIV"}, scope).action, "a token that names PRIV hears nothing of the role %s", role)
+	}
 }
 
 func TestTheWordThatMailWaitsReachesEveryListener(t *testing.T) {
@@ -602,8 +621,9 @@ func TestAClaimThatIsPassedOnBringsTheMailThatWaits(t *testing.T) {
 	rig.deps.delivery.roleMail = mail
 	sender := rig.register(t, sidesOther, "epoch-1", "INFRA")
 	requireStatus(t, rig.publish(t, sender, sidesOther, sidesRole, "waits"), http.StatusAccepted, "a send to a role that nobody holds")
-	rig.takes(t, rig.register(t, sidesHolder, "epoch-1", "INFRA"), sidesHolder, sidesRole)
-	testwait.Until(t, "the message on the subject of the session that claimed the role", func() (string, bool) {
+	rig.heartbeat(t, rig.signedInOn(t, sidesHolder, "PRIV"), sidesHolder, "epoch-1")
+	rig.takes(t, rig.signedInOn(t, sidesHolder, "INFRA", "PRIV"), sidesHolder, sidesRole)
+	testwait.Until(t, "the message on the subject of the session whose claim is the first to name the role's project", func() (string, bool) {
 		stored, err := rig.harness.client.JS().GetLastMsg(bus.Stream, contracts.LegacyAgentSubject(sidesHolder))
 		if err != nil {
 			return err.Error(), false

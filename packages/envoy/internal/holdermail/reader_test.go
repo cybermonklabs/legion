@@ -352,6 +352,26 @@ func TestAReceiptWithoutAnAnswerGoesOutAtTheNextWord(t *testing.T) {
 	})
 }
 
+func TestAnOwedReceiptArrivesAfterTheSessionHasClaimedTheRoleItself(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		service := newService()
+		r := owing(t, service, "a", "b")
+		service.Does(func() { service.ClaimedItself, service.Unsettled = true, true })
+		r.Push(push(7))
+		synctest.Wait()
+		service.Does(func() { service.Unsettled, service.Unjudged = false, "a" })
+		time.Sleep(mostPause)
+		synctest.Wait()
+		require.Equal(t, []string{"b"}, service.Receipts())
+		service.Does(func() { service.Unjudged = "" })
+		time.Sleep(mostPause)
+		synctest.Wait()
+		require.Equal(t, []string{"b", "a"}, service.Receipts(), "a receipt that the service did not take is forgotten with the role")
+		require.Empty(t, service.Copies)
+		require.Empty(t, r.boxes, "a role that the session has claimed itself is read on")
+	})
+}
+
 func owing(t *testing.T, service *holdermailtest.Service, ids ...string) *Reader {
 	for i, id := range ids {
 		keep(service, uint64(i+1), id, bodyOf(id, ""))
