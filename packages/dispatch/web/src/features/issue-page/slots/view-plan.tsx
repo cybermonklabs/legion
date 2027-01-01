@@ -93,6 +93,7 @@ export function ViewPlanSlot({
         ? { state: "answered" }
         : { state: "waiting" };
   const retried = useRef<AbortController | undefined>(undefined);
+  const panel = useRef<HTMLDivElement>(null);
   useEffect(() => () => retried.current?.abort(), []);
   const stepsState: PlanStepsRead = standsFailed(stepsRead)
     ? {
@@ -101,7 +102,17 @@ export function ViewPlanSlot({
           read: "steps",
           retry: () => {
             retried.current?.abort();
-            retried.current = abortOnReaderAct();
+            const grant = abortOnReaderAct();
+            retried.current = grant;
+            document.addEventListener(
+              "focusin",
+              ({ target }) => {
+                if (!(target instanceof Node && panel.current?.contains(target) === true)) {
+                  grant.abort();
+                }
+              },
+              { capture: true, signal: grant.signal }
+            );
             void stepsRead.refetch();
           },
           retrying: stepsRead.isFetching,
@@ -194,7 +205,10 @@ export function ViewPlanSlot({
   return (
     <NoTooltips>
       {}
-      <div className="mx-auto flex w-full max-w-[1300px] min-w-0 flex-col max-[761px]:max-w-[calc(100%-20px)]">
+      <div
+        className="mx-auto flex w-full max-w-[1300px] min-w-0 flex-col max-[761px]:max-w-[calc(100%-20px)]"
+        ref={panel}
+      >
         <PlanFilterBody
           {...(acts === undefined ? {} : { addressActs: acts })}
           artifacts={artifacts}
@@ -262,7 +276,13 @@ export function ViewPlanSlot({
                     replaced={task !== undefined && taskIds.has(task) && !addressedOther}
                   >
                     {otherTasks.length === 0 ? (
-                      <StepHistory hasPlan={artifact !== undefined} tasks={otherTasks} />
+                      <AddressedRuns
+                        acts={acts}
+                        arrival={addressedOther ? arrival : undefined}
+                        retried={retried}
+                      >
+                        <StepHistory hasPlan={artifact !== undefined} tasks={otherTasks} />
+                      </AddressedRuns>
                     ) : (
                       <div className="min-w-0 space-y-4">
                         {otherTasks.map((rows) => (

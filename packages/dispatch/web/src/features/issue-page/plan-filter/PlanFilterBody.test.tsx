@@ -2539,7 +2539,7 @@ test.each([
   ["with plan tasks", [taskBlock("t1"), taskBlock("t2")]],
   ["with no plan task", []],
 ] as const)(
-  "a Steps address %s says a refused steps read failed with its Retry, whose read again opens its runs, with the focus in a task's runs where the plan has tasks",
+  "a Steps address %s says a refused steps read failed with its Retry, whose read again opens its runs with the focus in them",
   async (_, planBlocks) => {
     setViewport(1440);
     const listSteps = spyOn(api, "listSteps")
@@ -2560,14 +2560,12 @@ test.each([
       await userEvent.setup().click(retryOf(view, "steps"));
       await waitFor(() => expect(view.container.querySelector("details[open]")).not.toBeNull());
       expect(view.container.querySelector('[data-plan-unreadable="steps"]')).toBeNull();
-      if (planBlocks.length > 0) {
-        await waitFor(() =>
-          expect(
-            document.activeElement?.closest("details[open]"),
-            "the focus is not in the task's runs"
-          ).not.toBeNull()
-        );
-      }
+      await waitFor(() =>
+        expect(
+          document.activeElement?.closest("details[open]"),
+          "the focus is not in the runs"
+        ).not.toBeNull()
+      );
     } finally {
       view.unmount();
       listSteps.mockRestore();
@@ -2599,5 +2597,53 @@ test("under Tasks a step draws no Also under chip before the store holds the sta
     );
   } finally {
     view.unmount();
+  }
+});
+
+test("a focus moved while the steps Retry waits stays where it went when the read answers", async () => {
+  setViewport(1440);
+  let answer: (steps: typeof NO_STEPS) => void = () => undefined;
+  const listSteps = spyOn(api, "listSteps")
+    .mockRejectedValueOnce(new ApiError(403, { code: "FORBIDDEN", error: "forbidden" }))
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        })
+    )
+    .mockResolvedValue(NO_STEPS);
+  const names = spyNames();
+  const following = new AbortController();
+  const elsewhere = document.createElement("button");
+  document.body.append(elsewhere);
+  const view = renderSlot(
+    slotClient({ steps: null, timeline: timelineRead([timelineTask("t1")], { omitted_tasks: 1 }) }),
+    issueRead(),
+    {
+      acts: { current: following },
+      path: `/issues/${KEY}/plan?task=t2`,
+      route: { key: KEY, kind: "plan" },
+    }
+  );
+  try {
+    await waitFor(() => expect(retryOf(view, "steps").textContent).toBe(CONTROL_LABELS.retry));
+    following.abort();
+    await userEvent.setup().click(retryOf(view, "steps"));
+    await waitFor(() => expect(listSteps).toHaveBeenCalledTimes(2));
+    act(() => elsewhere.focus());
+    await act(async () => answer(NO_STEPS));
+    await waitFor(() =>
+      expect(
+        view.container.querySelector<HTMLDetailsElement>('details[data-plan-task="t2"]')?.open
+      ).toBe(true)
+    );
+    await new Promise((settle) => requestAnimationFrame(() => settle(undefined)));
+    await new Promise((settle) => setTimeout(settle, 50));
+    expect(document.activeElement, "the answer took the focus back").toBe(elsewhere);
+  } finally {
+    view.unmount();
+    elsewhere.remove();
+    listSteps.mockRestore();
+    names.mockRestore();
   }
 });
