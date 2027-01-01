@@ -345,8 +345,8 @@ func (m *sessionDelivery) clk() clock.Clock {
 // sets another). The registration's own create, sent before this call (sendCreate), can meet the
 // same race and is not retried either: its caller is answered 503 consumer_error before the row or
 // the entry is written, or, where NATS refuses the create only after consumerCreateGrace, 200 with
-// the start kept for the next registration (keptCreate). The fresh naming mode creates each
-// consumer under a new name, so it never meets the race.
+// its start, which the session's record then promises (promisedStart). The fresh naming mode creates
+// each consumer under a new name, so it never meets the race.
 //
 // unlock is the release of the session's lock the registration holds. A repair whose read or call
 // lost its connection (bus.ErrRequestLostWithConnection) is made again once the connection is

@@ -331,6 +331,8 @@ func (d *listenerDeps) tellExpiry(r *http.Request, final time.Time, body listene
 	}
 	gone := outcome.frontGone()
 	start, creating := d.consumers.consumerCreating(body.SessionID)
+	// Where another call's consumer serves the session, its registration kept no notice for later (registeredExpiry).
+	creating = creating && outcome.creating
 	var notice *expiryNotice
 	var err error
 	if !creating {

@@ -2237,6 +2237,7 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   Nor does the walk: what lies at or before the floor that such a session's consumer starts from is read, and what lies after it is owed (`sessionRelays.expiryStartFloor`).
   A create that brought no answer counts as one still being made.
   Neither counts once the session's record names a consumer that another call made since: the walk then reads the session's place from that one.
+  A registration that is served by such a consumer tells its front gap, and takes the session's confirmation, in its own answer (`listenerDeps.tellExpiry`).
   The walk does ask about a live session that has no relay yet.
   A front gap goes out with the first frame, under its own key, and the write of the record runs beside it.
   A registration that tells that gap alone has the same key on its answer, whichever of the two comes first and on whichever listener, so a client shows the gap once ("Gap notices", below, says when it has another key).
