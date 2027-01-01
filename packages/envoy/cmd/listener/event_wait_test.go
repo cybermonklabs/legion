@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -17,7 +18,9 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/ghrename"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -298,6 +301,134 @@ func startEventWait(t *testing.T, client *bus.Client, handler http.Handler, subj
 	answer := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answer <- serveEventWait(handler, path) }()
 	testwait.Eventually(t, "the wait to hold a pending pull", func() bool {
+		select {
+		case reply := <-answer:
+			t.Fatalf("wait returned before publication: HTTP %d %s", reply.Code, reply.Body)
+		default:
+		}
+		for info := range client.JS().ConsumersInfo(bus.Stream, nats.Context(testwait.Context(t))) {
+			if info.Config.FilterSubject == subject && strings.HasPrefix(info.Name, "event-wait-") && info.NumWaiting > 0 {
+				return true
+			}
+		}
+		return false
+	})
+	return answer
+}
+
+// Tester gap test (scratch/agent-event-wait-tester): the checks wait's
+// TestCIWaitRechecksTheBrokerGrantBeforeReleasingASettlement, for the event wait.
+func TestEventWaitRechecksTheBrokerGrantBeforeReleasingAnEvent(t *testing.T) {
+	t.Parallel()
+	rig := newEdgeRig(t)
+	rig.repositories.answer("PRIV", "acme/private_repo")
+	for i, tc := range []struct {
+		name   string
+		change func(*ciphertoken.Introspection)
+		want   int
+	}{
+		{"unchanged grant", nil, http.StatusOK},
+		{"revoked token", func(grant *ciphertoken.Introspection) { *grant = ciphertoken.Introspection{} }, http.StatusUnauthorized},
+		{"held membership", func(grant *ciphertoken.Introspection) { grant.Held = true }, http.StatusUnauthorized},
+		{"changed projects", func(grant *ciphertoken.Introspection) { grant.Projects = []string{"OTHER", "PRIV"} }, http.StatusUnauthorized},
+		{"changed proof key", func(grant *ciphertoken.Introspection) { grant.Thumbprint += "-changed" }, http.StatusUnauthorized},
+		{"unavailable broker", nil, http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			session := fmt.Sprintf("ses_event_wait_grant_%d", i)
+			token := "token-" + session
+			grant := sessionAnswer(session, "outside@example.com", rig.caller.JKT())
+			grant.Projects = []string{"PRIV"}
+			grant.ExpiresAt = time.Now().Add(time.Minute).Unix()
+			rig.broker.Says(token, grant)
+			subject := fmt.Sprintf("notifications.github.acme.private_repo.pr.%d.comment", 42+i)
+			client := rig.harness.client
+			request := brokerTokenRequest(t, rig.caller, http.MethodGet, eventWaitPath(subject, time.Now(), "10s", "match", "key=grant"), token, "")
+			answer := startEventWaitFor(t, client, rig.handler, request, subject)
+
+			if tc.change != nil {
+				tc.change(&grant)
+				rig.broker.Says(token, grant)
+			}
+			if tc.want == http.StatusServiceUnavailable {
+				rig.broker.Answers(token, func(w http.ResponseWriter) { w.WriteHeader(http.StatusServiceUnavailable) })
+			}
+			want, _ := publishEventWaitFixture(t, client, subject, `{"repo":"acme/private_repo","key":"grant"}`)
+			reply := testwait.Receive(t, "the wait's answer after the event's publication", answer)
+			if reply.Code != tc.want {
+				t.Fatalf("HTTP %d %s, want %d after %s", reply.Code, reply.Body, tc.want, tc.name)
+			}
+			if tc.want == http.StatusOK && strings.TrimSpace(reply.Body.String()) != want {
+				t.Fatalf("unchanged grant received %s, want %s", reply.Body, want)
+			}
+			if tc.want != http.StatusOK && strings.Contains(reply.Body.String(), `"payload"`) {
+				t.Fatalf("the refused wait received an envelope: %s", reply.Body)
+			}
+		})
+	}
+}
+
+// Tester gap test (scratch/agent-event-wait-tester): a CI-kind wait at an edge listener is held to
+// the repository the envelope names, exactly (a name that reads the same in a subject is another
+// repository), and a CI copy under a repository's former name reaches only a caller of the current
+// name (the rename canonicalization in eventWaitAccess.shows).
+func TestEventWaitHoldsAnEdgeCIWaitToTheEnvelopesRepository(t *testing.T) {
+	t.Parallel()
+	rig := newEdgeRig(t)
+	renames, err := ghrename.Parse("acme/oldwidgets=acme/widgets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig.reader.renames = renames
+	token := rig.personToken("ses_event_wait_ci", "PRIV")
+	client := rig.harness.client
+	since := time.Now()
+	const (
+		collided = "notifications.github.acme.visible_repo.ci.check_run.completed"
+		alias    = "notifications.github.acme.oldwidgets.ci.check_run.completed"
+	)
+	publishEventWaitFixture(t, client, collided, `{"repository":{"full_name":"acme/visible.repo"},"check_run":{"id":71}}`)
+	own, _ := publishEventWaitFixture(t, client, collided, `{"repository":{"full_name":"acme/visible_repo"},"check_run":{"id":72}}`)
+	renamed, _ := publishEventWaitFixture(t, client, alias, `{"repository":{"full_name":"acme/widgets"},"check_run":{"id":73}}`)
+	for _, test := range []struct {
+		name         string
+		repositories []string
+		subject      string
+		match        string
+		status       int
+		want         string
+	}{
+		{"a CI envelope of another repository whose name reads the same in a subject", []string{"acme/visible_repo"}, collided, "check_run.id=71", http.StatusRequestTimeout, ""},
+		{"a CI envelope of the caller's repository", []string{"acme/visible_repo"}, collided, "check_run.id=72", http.StatusOK, own},
+		{"a CI copy under a former name to a caller of the former name alone", []string{"acme/oldwidgets"}, alias, "check_run.id=73", http.StatusRequestTimeout, ""},
+		{"a CI copy under a former name to a caller of both names", []string{"acme/oldwidgets", "acme/widgets"}, alias, "check_run.id=73", http.StatusOK, renamed},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			rig.repositories.answer("PRIV", test.repositories...)
+			timeout := "5s"
+			if test.status != http.StatusOK {
+				timeout = "1s"
+			}
+			reply := rig.call(t, http.MethodGet, token, eventWaitPath(test.subject, since, timeout, "match", test.match), "")
+			if reply.Code != test.status || (test.status == http.StatusOK && strings.TrimSpace(reply.Body.String()) != test.want) {
+				t.Fatalf("HTTP %d %s, want %d", reply.Code, reply.Body, test.status)
+			}
+			if test.status != http.StatusOK && strings.Contains(reply.Body.String(), `"payload"`) {
+				t.Fatalf("the refused wait received an envelope: %s", reply.Body)
+			}
+		})
+	}
+}
+
+func startEventWaitFor(t *testing.T, client *bus.Client, handler http.Handler, request *http.Request, subject string) <-chan *httptest.ResponseRecorder {
+	t.Helper()
+	answer := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		reply := httptest.NewRecorder()
+		handler.ServeHTTP(reply, request)
+		answer <- reply
+	}()
+	testwait.Eventually(t, "the admitted wait to hold a pending pull", func() bool {
 		select {
 		case reply := <-answer:
 			t.Fatalf("wait returned before publication: HTTP %d %s", reply.Code, reply.Body)
