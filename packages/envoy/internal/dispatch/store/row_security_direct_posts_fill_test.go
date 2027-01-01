@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const unpauseKeyFill = `update key_fill_control set paused = false`
-
 // TestNoPostIsFilledWhileItsMessageWaits: the message cannot be written in any try of its step, as behind a lock. The stamp
 // gives a post no keys before its message has some, so a walk over the comments would write the post again in each pass and
 // never end. The test stops such a walk at the tenth row.

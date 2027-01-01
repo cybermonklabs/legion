@@ -73,6 +73,7 @@ def _dispatch_release_source_impl(ctx):
             ctx.attr.floor,
             str(ctx.attr.include_pi_shared),
             archive.dirname,
+            ctx.attr.npm_mirror,
         ],
         inputs = depset(
             [ctx.file._bun, ctx.file._git, sdk.go, sdk.root_file, sdk.package_list] +
@@ -98,6 +99,7 @@ dispatch_release_source = rule(
         "commit": attr.string(mandatory = True),
         "floor": attr.string(mandatory = True),
         "include_pi_shared": attr.bool(),
+        "npm_mirror": attr.string(doc = "An npm registry's base URL for the first Bun install, or empty for the registry that Bun's configuration names (npm's by default)."),
         "remote": attr.string(mandatory = True),
         "_bun": attr.label(default = "@bun//:bun", allow_single_file = True, cfg = "exec"),
         "_git": attr.label(default = "//bazel/tools:git", allow_single_file = True, cfg = "exec"),
@@ -106,20 +108,15 @@ dispatch_release_source = rule(
         for name, file in DISPATCH_RELEASE_RECIPE_FILES.items()
     },
     toolchains = ["@rules_go//go:toolchain"],
-    doc = "A Dispatch commit's source.tar, node_modules.tar and goproxy/, fetched from their origins.",
+    doc = "A Dispatch commit's source.tar, node_modules.tar and goproxy/, fetched from their origins, the first Bun install from npm_mirror where it is set.",
 )
-
-_FETCH_COMMAND = """
-set -euo pipefail
-curl -fsSL --retry 5 --retry-all-errors --connect-timeout 30 --speed-limit 1024 --speed-time 60 -o "$1" "$2"
-sha256sum --check --quiet - <<<"$3  $1"
-"""
 
 def _dispatch_release_fetch_impl(ctx):
     archive = ctx.actions.declare_file(ctx.label.name + ".tar.zst")
     ctx.actions.run_shell(
-        command = _FETCH_COMMAND,
-        arguments = [archive.path, ctx.attr.url, ctx.attr.sha256],
+        command = "exec /bin/bash \"$@\"",
+        arguments = [ctx.file._script.path, archive.path, ctx.attr.sha256] + ctx.attr.urls,
+        inputs = [ctx.file._script],
         outputs = [archive],
         env = {"PATH": "/usr/bin:/bin"},
         execution_requirements = {"no-remote-exec": "1", "requires-network": "1"},
@@ -137,9 +134,10 @@ dispatch_release_fetch = rule(
     attrs = {
         "commit": attr.string(mandatory = True),
         "sha256": attr.string(mandatory = True),
-        "url": attr.string(mandatory = True),
+        "urls": attr.string_list(mandatory = True, allow_empty = False, doc = "The archive's URLs in the order to ask them: a mirror's before the origin."),
+        "_script": attr.label(default = "//packages/envoy/scripts:release-fetch.sh", allow_single_file = True),
     },
-    doc = "A published archive of a Dispatch release's inputs, held to its SHA-256.",
+    doc = "A published archive of a Dispatch release's inputs, from the first of its URLs that serves the bytes of its SHA-256.",
 )
 
 _MEMBER_COMMAND = """

@@ -13,8 +13,28 @@ import (
 func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 	rendered := map[string]bool{}
 	matchRequestRules(t, rendered)
-	matchDirectPosts(t, rendered)
+	posts, err := RowSecurityDirectPostMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, migration := range posts {
+		path := "migrations/" + migration.Name + ".up.sql"
+		rendered[path] = true
+		matchContentMigration(t, path, migration.Up)
+	}
 	requireNoOtherContentFile(t, rendered)
+	for name, render := range map[string]func() (string, error){
+		"20270101140020_direct_post_stamps":  RowSecurityDirectPostStampsSQL,
+		"20270101140050_direct_post_lookups": RowSecurityDirectPostLookupsSQL,
+		"20270101160000_going_rows_closed":   RowSecurityClosedRowsSQL,
+		"20270101161000_reply_event_keys":    RowSecurityReplyPreviewsSQL,
+	} {
+		sql, err := render()
+		if err != nil {
+			t.Fatal(err)
+		}
+		matchContentMigration(t, "migrations/"+name+".up.sql", sql)
+	}
 	for _, stage := range []struct {
 		name string
 		up   func() (string, error)
@@ -63,11 +83,18 @@ func requireNoOtherContentFile(t *testing.T, rendered map[string]bool) {
 	if *updateContentRowSecurity {
 		files = os.DirFS(".")
 	}
-	held, err := fs.Glob(files, "migrations/*_"+contentPolicies.Step+"*.up.sql")
-	if err != nil {
-		t.Fatal(err)
+	var held []string
+	for _, step := range []string{contentStampsAlone.Step, contentPolicies.Step, directPostColumns.Step, directPostPolicies.Step} {
+		found, err := fs.Glob(files, "migrations/*_"+step+"*.up.sql")
+		if err != nil {
+			t.Fatal(err)
+		}
+		held = append(held, found...)
 	}
-	for _, path := range append(held, directPostFiles(t, files)...) {
+	for _, file := range newestBaseline(t, shippedMigrations(t)).Baseline.Covers {
+		rendered["migrations/"+file.Identity.Name] = true
+	}
+	for _, path := range held {
 		if rendered[path] {
 			continue
 		}
@@ -80,10 +107,10 @@ func requireNoOtherContentFile(t *testing.T, rendered map[string]bool) {
 }
 
 // TestTheReleaseBeforeWritesAfterEachFileOfTheStamps: its servers write while the files are applied, and they name no
-// key. After each file, a new row and a changed older one get the project of their issue.
+// key. From the file with the triggers on, a new row and a changed older one get the project of their issue.
 func TestTheReleaseBeforeWritesAfterEachFileOfTheStamps(t *testing.T) {
-	migrations := shippedMigrations(t)
-	last := migrations[0].Version - 1
+	const first, triggers = 20261229080204, 20261229080211
+	last := migrationBefore(t, first)
 	database := openMigratedTestStore(t, last)
 	seedContentProjects(t, database)
 	write := func(body string) {
@@ -100,13 +127,19 @@ func TestTheReleaseBeforeWritesAfterEachFileOfTheStamps(t *testing.T) {
 		return held
 	}
 	write("older")
-	for _, migration := range migrations {
+	for _, migration := range shippedMigrations(t) {
+		if migration.Version < first {
+			continue
+		}
 		migrateAbove(t, database, last, migration.Version)
 		last = migration.Version
 		write(migration.Name)
 		changeRow(t, database, `update messages set edited_at = now() where body = 'older'`)
 		changeRow(t, database, `update comments set edited_at = now() where body = 'older'`)
-		const want = "SEEDA SEEDB"
+		want := "none none"
+		if migration.Version >= triggers {
+			want = "SEEDA SEEDB"
+		}
 		for _, body := range []string{migration.Name, "older"} {
 			if held := keys(body); held != want {
 				t.Errorf("after %s the message and the comment %q hold %s, want %s", migration.Name, body, held, want)

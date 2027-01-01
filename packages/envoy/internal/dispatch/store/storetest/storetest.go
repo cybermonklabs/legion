@@ -1161,6 +1161,8 @@ func makeBuilt(built Built, end time.Time, bounded bool) (string, error) {
 // session would bury the key.
 const leftOpenQueryShown = 200
 
+const leftOpenGrace = 5 * time.Second
+
 // noSessionLeftOpen answers an error where a Filled's Fill, whose key is key, returned leaving a
 // session connected to its template, the database template names. Postgres refuses to clone a
 // database another session is connected to: each clone waits five seconds for the session to end,
@@ -1177,8 +1179,9 @@ const leftOpenQueryShown = 200
 // closed, and of those the Fill took out of them and closed (fillThroughStore), which Postgres can
 // still list for a moment. It waits through testwait (InHelper, whose one bound is the binary's
 // deadline less testwait's margin) until none of them is listed, which comes true as soon as
-// Postgres has ended them; any session listed then is one the Fill left open, and it fails at
-// once.
+// Postgres has ended them. Any other session has leftOpenGrace to end: a pool that closes cancels
+// the connections it is still opening, and those are in no record. One listed after that is one
+// the Fill left open.
 //
 // Only a Fill supplies the backend identifiers to this check. It cannot tell a migration
 // backend that is still ending from a connection the migration left open. It would fail
@@ -1191,10 +1194,11 @@ func noSessionLeftOpen(key, template string, closed []int32, end time.Time, boun
 	defer connection.Release()
 	var sessions []templateSession
 	var readErr error
+	graceEnds := time.Now().Add(leftOpenGrace)
 	what := fmt.Sprintf("Postgres to end the backends of the %d connections that the pools of Filled %q closed, or its Fill took out of them and closed, as its Fill returned, on its template %s", len(closed), key, template)
 	if err := testwait.InHelper("storetest", what, func() bool {
 		sessions, readErr = templateSessions(context.Background(), connection, template)
-		return readErr != nil || !slices.ContainsFunc(sessions, func(session templateSession) bool {
+		return readErr != nil || len(sessions) == 0 || time.Now().After(graceEnds) && !slices.ContainsFunc(sessions, func(session templateSession) bool {
 			return slices.Contains(closed, session.pid)
 		})
 	}); err != nil {

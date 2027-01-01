@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -42,62 +43,51 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		embeddedByName[m.Name] = m
 	}
 	for _, name := range lockForms {
-		if _, embedded := embeddedByName[name]; !embedded {
+		if _, embedded := embeddedByName[name]; !embedded && !pgmigratetest.CoveredAndGone(allMigrations, name) {
 			t.Errorf("testdata/lock_form_migrations.txt names %s, which is no migration", name)
 		}
 	}
 
-	baseline := newestBaseline(t, allMigrations)
+	// A deployed database records every file that the newest baseline covers, so only the others are still to run.
+	// allMigrations is in version order, so pending keeps that order.
+	recorded := map[int]bool{}
+	for _, file := range newestBaseline(t, allMigrations).Baseline.Covers {
+		recorded[file.Version] = true
+	}
 	var pending []pgmigrate.Migration
 	pendingSet := map[string]bool{}
+	pendingVersions := map[int]bool{}
 	for _, m := range allMigrations {
-		if m.Baseline == nil {
-			pending = append(pending, m)
-			pendingSet[strings.TrimSuffix(m.Name, ".up.sql")] = true
+		if m.Baseline != nil || recorded[m.Version] {
+			continue
 		}
+		pending = append(pending, m)
+		pendingSet[strings.TrimSuffix(m.Name, ".up.sql")] = true
+		pendingVersions[m.Version] = true
 	}
 
 	// wantAboveAccessRead is the exact locks above ACCESS SHARE that a migration takes on relations of
 	// the baseline, keyed by migration stem, with each relation's lock modes in ascending alphabetical
 	// order.
 	wantAboveAccessRead := map[string]map[string][]string{
-		"20261231101500_issues_search_spec_trigger_off": {},
-		"20261223213700_issues_project_status": {
-			"issues": {"ShareUpdateExclusiveLock"},
-		},
-		"20261229080401_issues_open_role": {
-			"issues": {"AccessExclusiveLock"},
-		},
-		// The qualified-need reader floor: create trigger on server_processes, which no read waits on.
-		"20261229101900_drop_issues_open_notify": {
-			"issues": {"AccessExclusiveLock"},
-		},
-		// Only rights of functions change, so a writer of events waits for neither.
-		"20261230085000_delivery_trigger_functions_closed":  {},
-		"20261230085001_delivery_trigger_owners":            {},
-		"20261230225200_embedding_window_membership_repair": {},
-		"20261230225300_embedding_queue_by_owner":           {},
-		"20261230232000_search_upkeep_switch_functions": {
-			"search_upkeep_state": {"ShareRowExclusiveLock"},
-		},
-		"20261231110458_graph_tuples_person_nodes_in": {
-			"graph_tuples": {"ShareUpdateExclusiveLock"},
-		},
 		"20261230110130_merge_bot_staging_departure_issues": {
 			"merge_bot_stagings": {"AccessExclusiveLock"},
 		},
 		"20261230231800_merge_window_repairs_read_owed": {
 			"merge_window_repairs": {"AccessExclusiveLock"},
 		},
+		"20261231234500_event_actor_reader": {},
 		"20261231202300_graph_edges_block_membership": {
 			"graph_edges": {"AccessExclusiveLock"},
 		},
-		"20261231234500_event_actor_reader": {},
 		"20270101082500_drop_search_queue_notifications": {
 			"search_items_queue": {"AccessExclusiveLock"},
 		},
 		"20270101082501_drop_event_notifications": {
 			"events": {"AccessExclusiveLock"},
+		},
+		"20270101151037_events_issue_stopped": {
+			"events": {"ShareUpdateExclusiveLock"},
 		},
 	}
 
@@ -114,7 +104,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	}
 
 	db := openEmptyTestStore(t)
-	if _, err := db.applyPending(ctx, allMigrations, func(version int) bool { return version == baseline.Version }); err != nil {
+	if _, err := db.applyPending(ctx, allMigrations, func(version int) bool { return !pendingVersions[version] }); err != nil {
 		t.Fatalf("migrate through the baseline alone: %v", err)
 	}
 

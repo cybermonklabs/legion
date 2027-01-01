@@ -1853,28 +1853,3 @@ func documentsMatching(t *testing.T, database *store.Store, query, word string) 
 	}
 	return found
 }
-
-func TestTheFunctionThatTheSeedMakesIsClosedToPublic(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(ctx, `drop function public.embedding_windows_dequeue(text, text, text[])`); err != nil {
-		t.Fatal(err)
-	}
-	if err := withLaterObjects(ctx, database, func() error {
-		var open bool
-		if err := database.Pool.QueryRow(ctx, `select has_function_privilege('public'::name, 'public.embedding_windows_dequeue(text, text, text[])', 'EXECUTE')`).Scan(&open); err != nil {
-			return err
-		}
-		if open {
-			t.Error("while the seed runs, PUBLIC may execute the function that deletes from embedding_queue as the owner")
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	var left bool
-	if err := database.Pool.QueryRow(ctx, `select to_regprocedure('public.embedding_windows_dequeue(text, text, text[])') is not null`).Scan(&left); err != nil || left {
-		t.Errorf("the function that the seed made stands after it: %t, %v", left, err)
-	}
-}

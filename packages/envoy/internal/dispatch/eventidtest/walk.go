@@ -101,6 +101,11 @@ func (w *sqlWalker) visitNode(kind string, body json.RawMessage) error {
 	return nil
 }
 
+// FormatCall returns a plain format(template, args...) call's template and argument nodes.
+func FormatCall(expr json.RawMessage) (string, []json.RawMessage, bool) {
+	return formatCall(expr)
+}
+
 // PlainStringConstant returns a plain A_Const string literal's value.
 func PlainStringConstant(expr json.RawMessage) (string, bool) {
 	return plainStringConstant(expr)
