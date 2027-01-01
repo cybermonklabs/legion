@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { mkdir, writeFile } from "node:fs/promises"
+import { mkdir, rm, writeFile } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { refusingOrigin } from "@legion/test-fixtures/refused-port"
@@ -282,19 +282,23 @@ test.each(CODEX_TOOLS)(
   },
 )
 
-test("Codex's question tool is denied where broker token files beside DISPATCH_URL sign Dispatch in", async () => {
+test("Codex's question tool is denied where broker token files beside DISPATCH_URL sign Dispatch in, and left to Codex once a file is gone", async () => {
   const files = makeDirectory()
-  const result = await runHook(
-    {
-      DISPATCH_URL: refusingOrigin(),
-      DISPATCH_BROKER_TOKEN_FILE: join(files, "token"),
-      DISPATCH_BROKER_DPOP_KEY_FILE: join(files, "dpop-key"),
-    },
-    { ...askCall, tool_name: "request_user_input_async" },
-    ["--host", "codex"],
-  )
-  expect(result.exitCode).toBe(0)
-  expect(JSON.parse(result.stdout).hookSpecificOutput.permissionDecision).toBe("deny")
+  const env = {
+    DISPATCH_URL: refusingOrigin(),
+    DISPATCH_BROKER_TOKEN_FILE: join(files, "token"),
+    DISPATCH_BROKER_DPOP_KEY_FILE: join(files, "dpop-key"),
+  }
+  const ask = () =>
+    runHook(env, { ...askCall, tool_name: "request_user_input_async" }, ["--host", "codex"])
+  await writeFile(env.DISPATCH_BROKER_TOKEN_FILE, "token")
+  await writeFile(env.DISPATCH_BROKER_DPOP_KEY_FILE, "key")
+  const signedIn = await ask()
+  expect(signedIn.exitCode).toBe(0)
+  expect(JSON.parse(signedIn.stdout).hookSpecificOutput.permissionDecision).toBe("deny")
+
+  await rm(env.DISPATCH_BROKER_TOKEN_FILE)
+  expect(await ask()).toMatchObject({ exitCode: 0, stdout: "" })
 })
 
 test("Codex runs the hook before its own question tools alone", () => {

@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs"
 import { delimiter, isAbsolute, resolve } from "node:path"
 import { SESSION_VARIABLES } from "@legion/envoy-client/dispatch-session-directory"
 import { type SessionConfigFile, sessionDispatchUrl } from "@legion/envoy-client/session-settings"
@@ -21,10 +22,19 @@ const DISPATCH_TOOL_PATHS: Readonly<Record<string, boolean>> = {
   XDG_STATE_HOME: false,
 }
 
-export function namesRelativePath(env: Readonly<Record<string, string | undefined>>): boolean {
-  return Object.keys(DISPATCH_TOOL_PATHS).some((name) => {
+const DISPATCH_CREDENTIAL_FILES = new Set([
+  "DISPATCH_BROKER_DPOP_KEY_FILE",
+  "DISPATCH_BROKER_TOKEN_FILE",
+  "DISPATCH_TOKEN_FILE",
+])
+
+export function findsCredentialPaths(env: Readonly<Record<string, string | undefined>>): boolean {
+  return Object.keys(DISPATCH_TOOL_PATHS).every((name) => {
     const path = env[name]?.trim() ?? ""
-    return path !== "" && !isAbsolute(path)
+    return (
+      path === "" ||
+      (isAbsolute(path) && (!DISPATCH_CREDENTIAL_FILES.has(name) || existsSync(path)))
+    )
   })
 }
 

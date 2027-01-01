@@ -54,7 +54,7 @@ import { claudeProjectDirectory, configuredValue, pluginDataDirectory } from "..
 import { claudeSources } from "../src/claude-transcript-sources"
 import { codexHome, commandLine } from "../src/codex/codex-session-record"
 import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
-import { namesRelativePath, ownDispatchCommand } from "../src/codex/dispatch-command-env"
+import { findsCredentialPaths, ownDispatchCommand } from "../src/codex/dispatch-command-env"
 import { readRecordedTakes, readRecordedTakesFile } from "../src/recorded-takes"
 import {
   procStarted,
@@ -359,7 +359,7 @@ async function nativeAskDispatch({
   cwd = process.cwd(),
 }: z.infer<typeof NoNativeAskInput>) {
   if (HOST === "codex") {
-    if (namesRelativePath(process.env)) return undefined
+    if (!findsCredentialPaths(process.env)) return undefined
     const pluginDirectory = configuredValue(process.env["PLUGIN_ROOT"])
     if (pluginDirectory === undefined) {
       throw new Error("PLUGIN_ROOT is unset; Codex sets it for every plugin hook")

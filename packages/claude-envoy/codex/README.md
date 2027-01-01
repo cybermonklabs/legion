@@ -78,9 +78,9 @@ messages come, and the one that they come again, show only at a tool call until 
 
 The plugin's `PreToolUse` hook is new too, and needs the same approval.
 While the `dispatch` tool has a Dispatch server, it turns down Codex's own question tools (`request_user_input`, `request_user_input_async` and `send_message_to_user_async`) before they run, and tells the model to ask with `dispatch ask`.
-So a question reaches the person in Dispatch and not in the Codex terminal.
+So a question reaches the person in Dispatch and not in the Codex terminal; when `dispatch ask` fails, the refusal tells the model to ask in its reply.
 Where the `dispatch` tool says that Dispatch is off, Codex keeps the three tools.
-It also keeps them where a credential file or sign-in directory is set as a relative path, which only the server can resolve.
+It also keeps them where a credential file is missing, and where a credential file or sign-in directory is set as a relative path, which only the server can resolve.
 Until a person approves the hook, and while Codex runs with its hooks off, the tools still work beside Dispatch.
 
 ```bash
