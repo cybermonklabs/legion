@@ -1171,7 +1171,7 @@ The four share one module, which pins their dependency versions, and one image; 
   The digest of a keyed write covers the public address at both (`ApiRoute.KeyedAddress`), so a write sent again at the row's other address gets its first answer.
   The `Link` to the document stays the one of the address in hand, also on a kept answer.
   The row names each program that the call is for; the names are shown in the document and give no right.
-  The index `GET /api/v2`, the public OpenAPI documents, the capability check and the going catalogue leave these addresses out, and `GET /api/internal/openapi` describes them alone.
+  The index `GET /api/v2`, the public OpenAPI documents and the going catalogue leave these addresses out, and `GET /api/internal/openapi` describes them alone.
   They change together with the program that calls them, so they carry no promise to another client.
   `internal/dispatch/api/testdata/internal-routes/` holds one empty file for each of these addresses, and `TestTheInternalCallsAreListedAndFew` holds their number down: a call that a public one can answer belongs there.
   The server does not start with such an address that names no program, or whose path values are not those of its row.
