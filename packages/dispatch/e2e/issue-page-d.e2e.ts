@@ -165,9 +165,11 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
       await expectOpeningLanded(page, { timeout: 15_000 });
     });
 
-    const columnWidth = (await boxOf(issuePage(page), "the page")).width;
+    const pageWidth = (await boxOf(issuePage(page), "the page")).width;
 
-    await expect(marginShell(page), "Details is open on a fresh load").toBeHidden();
+    await expect(marginShell(page), "Details is not open on a fresh load at 1440 px").toBeVisible();
+    await closeDetails(page);
+    const shut = await boxOf(page.getByTestId("issue-column"), "the issue's column");
     await presetToggle(page, "conversation").focus();
     await page.keyboard.press("Shift+M");
     await expect(marginShell(page), "Shift+M did not open Details").toBeVisible();
@@ -178,9 +180,15 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
       page.getByTestId("details-shade"),
       "Details shades the page at 1440 px"
     ).toBeHidden();
-    expect((await boxOf(issuePage(page), "the page")).width, "Details took a column").toBe(
-      columnWidth
-    );
+    expect(
+      (await boxOf(issuePage(page), "the page")).width,
+      "Details changed the page's width"
+    ).toBe(pageWidth);
+    const docked = await boxOf(page.getByTestId("issue-column"), "the issue's column");
+    expect(
+      Math.abs(shut.x + shut.width - (docked.x + docked.width) - drawerWidth),
+      "Details at 1440 px does not stand beside the issue's column in a column of its own"
+    ).toBeLessThanOrEqual(1);
     await page.keyboard.press("Escape");
     await expect(marginShell(page), "Escape did not close Details").toBeHidden();
     await expect(presetToggle(page, "conversation")).toBeFocused();
@@ -202,7 +210,10 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
     await page.reload();
     await issueRead(page);
     await expectOpeningLanded(page);
-    await expect(marginShell(page), "a load opened Details").toBeHidden();
+    await expect(
+      marginShell(page),
+      "a load did not keep Details open as the reader left it"
+    ).toBeVisible();
     await openDetails(page);
     expect((await boxOf(marginShell(page), "Details")).width, "the width was not kept").toBeCloseTo(
       resized,
@@ -229,7 +240,11 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
     await page.goBack();
     await expect(page).toHaveURL(addressOf(key, "conversation"));
     await issueRead(page);
-    await expect(marginShell(page), "coming back to the issue found Details open").toBeHidden();
+    await expect(
+      marginShell(page),
+      "coming back to the issue did not keep Details open as the reader left it"
+    ).toBeVisible();
+    await closeDetails(page);
 
     await expect(contentsPane(page), "Conversation draws no Contents pane").toBeVisible();
     await gotoIssue(page, presetPath(key, "spec"));

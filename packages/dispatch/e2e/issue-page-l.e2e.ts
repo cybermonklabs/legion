@@ -94,7 +94,13 @@ import {
   sendWithKeys,
   wordsInField,
 } from "./issue-page-l";
-import { daemonOf, focusedNodeFacts, historyItem, historyPanel } from "./issue-page-m";
+import {
+  daemonOf,
+  focusedNodeFacts,
+  historyItem,
+  historyPanel,
+  showWholeHistory,
+} from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import { runClockUntil, watchWrites } from "./keyed-writes";
 import { commentWithBody } from "./margin-helpers";
@@ -722,6 +728,7 @@ test("what the reader sends from the box as a reply to a turn of the daemon's th
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
     await openDetails(page);
+    await showWholeHistory(page);
     const turn = historyItem(page, seeded.daemon.id);
     await expect(turn, "the panel's history draws no turn of the daemon's thread").toHaveCount(1);
     await turn.locator(`[data-history-reply="${seeded.daemon.id}"]`).click();
@@ -763,6 +770,7 @@ test("what the reader sends from the box as a reply to an agent's comment in the
       "the outline draws the agent's comment before a person wrote in its thread"
     ).toHaveCount(0);
     await openDetails(page);
+    await showWholeHistory(page);
     const turn = historyItem(page, seeded.agent.id);
     await expect(turn, "the panel's history draws no agent's comment").toHaveCount(1);
     await turn.locator(`[data-history-reply="${seeded.agent.id}"]`).click();
@@ -874,6 +882,7 @@ test("a reply to a turn of the history that lands after a live update took away 
       await expectIssuePageDrawn(page);
       await expectOpeningLanded(page);
       await openDetails(page);
+      await showWholeHistory(page);
       const turn = historyItem(page, seeded.daemon);
       await expect(turn, "the panel's history draws no turn of the daemon's thread").toHaveCount(1);
       await turn.locator(`[data-history-reply="${seeded.daemon}"]`).click();
@@ -1552,6 +1561,7 @@ test("the box at the foot is never drawn in Threads, and under Threads Details d
         focusedNodeFacts(page).getByRole("button", { exact: true, name: CONTROL_LABELS.edit }),
         `Details' facts of the reader's own comment draw Edit in Threads ${at}`
       ).toHaveCount(0);
+      await showWholeHistory(page);
       await expect(
         panelEntry(page, seeded.daemon.words),
         `Details' history draws no turn of the daemon's in Threads, so the row proves nothing ${at}`

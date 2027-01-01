@@ -48,7 +48,7 @@ import {
 import { asPlanner } from "./issue-page-h";
 import { focusBranchControl } from "./issue-page-j";
 import { composer, composerField } from "./issue-page-l";
-import { focusedRowFacts } from "./issue-page-m";
+import { focusedRowFacts, showWholeHistory } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import { issueHeader } from "./issue-page-p";
 import {
@@ -640,6 +640,7 @@ test("on a touch screen each Retry of the failed reads that stand under each oth
     await gotoIssue(page, presetPath(key, "conversation"));
     await expectIssuePageDrawn(page);
     await openDetails(page);
+    await showWholeHistory(page);
     for (const [where, lines] of [
       ["the outline", issuePage(page).locator("[data-failed-read]")],
       ["History", page.getByTestId("issue-history")],
@@ -679,8 +680,8 @@ test("on a touch screen the controls of Details' parent, claim, route and commen
     const edit = await control(CONTROL_LABELS.edit_parent).boundingBox();
     const key = await details.getByRole("link", { exact: true, name: parent.key }).boundingBox();
     expect(
-      (key?.y ?? 0) - ((edit?.y ?? 0) + (edit?.height ?? 0)),
-      "the parent's key does not stand under its Edit"
+      (edit?.y ?? 0) - ((key?.y ?? 0) + (key?.height ?? 0)),
+      "the parent's Edit does not stand under its key"
     ).toBeGreaterThan(0);
     for (const name of [
       CONTROL_LABELS.edit_parent,
