@@ -22,6 +22,8 @@ type BackendInfo struct {
 	Why        string
 	Runtimes   []string
 	PromptPart string
+	// Ordered says that the pod's launcher can start the program for an agent that gets its task with a command.
+	Ordered bool
 }
 
 var Backends = map[Backend]BackendInfo{
@@ -30,9 +32,11 @@ var Backends = map[Backend]BackendInfo{
 		Name:  "Claude Code",
 		Roles: []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger},
 		Why: "the architect's loop and the controller's are proven only on Oh My Pi; " +
-			"Legion's live proofs cover the phase workers' loops on Claude Code",
+			"Legion's live proofs cover the phase workers' loops on Claude Code. " +
+			"The architect runs on it where acp_roles names the architect",
 		Runtimes:   []string{"tmux", "kubernetes"},
 		PromptPart: "claude-mechanics.md",
+		Ordered:    true,
 	},
 	BackendCodex: {
 		Name:       "Codex",
@@ -75,6 +79,11 @@ func LookupBackend(backend Backend) (BackendInfo, error) {
 
 func (b BackendInfo) Runs(role claim.Role) bool {
 	return b.Roles == nil || slices.Contains(b.Roles, role)
+}
+
+// RunsOrdered says that b runs role where the pod's launcher starts its program.
+func (b BackendInfo) RunsOrdered(role claim.Role) bool {
+	return b.Runs(role) || b.Ordered && claim.ByCommand(role)
 }
 
 func (b BackendInfo) RunsWhat() string {
