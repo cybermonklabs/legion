@@ -24,8 +24,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"seconds without calling the listener again. Neither refusal is an empty list.",
 		core.WholeDurationUnits(core.RouteRosterTTL, time.Second), core.EnvoyRefillingRetryAfter,
 		core.WholeDurationUnits(core.RouteRosterSilenceTTL, time.Second)),
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).listAgents(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).listAgents(arg0, arg1)
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/agents"),
 	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},

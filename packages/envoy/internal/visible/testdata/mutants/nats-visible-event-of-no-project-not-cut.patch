@@ -4,8 +4,8 @@
 # must fail: TestJudgeShowsOfAnEventWhatItsReaderMaySee/direct-message-through-another-session
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -232,7 +232,7 @@
- 		worst = max(worst, min(unread, reader.seesEvery(private)))
+@@ -271,7 +271,7 @@
+ 		worst = max(worst, reader.seesEvery(private))
  	}
  	var event *eventFacts
 -	if text.Event != nil {

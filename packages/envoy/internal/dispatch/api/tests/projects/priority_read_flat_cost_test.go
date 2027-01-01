@@ -115,13 +115,16 @@ func growFlatCostFixture(t *testing.T, database *store.Store, extra int) {
 				lpad(number::text, 8, '0') || '/' || md5(project || '-' || number), 1, created_at, 1
 			from extra order by number
 			returning key, project_key, number, title, status, parent_key, rank, created_at
+		), written as (
+			insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+			select key, 1, 'issue.created', $2::jsonb, jsonb_build_object(
+				'key', key, 'project', project_key, 'number', number, 'title', title, 'status', status,
+				'parent', parent_key, 'rank', rank, 'last_seq', 1
+			), false, created_at
+			from added
+			returning id, created_at
 		)
-		insert into events (issue_key, seq, type, actor, payload, notify, published_at, created_at)
-		select key, 1, 'issue.created', $2::jsonb, jsonb_build_object(
-			'key', key, 'project', project_key, 'number', number, 'title', title, 'status', status,
-			'parent', parent_key, 'rank', rank, 'last_seq', 1
-		), false, created_at, created_at
-		from added
+		insert into event_delivery_state (id, published_at) select id, created_at from written
 	`, extra, apitest.SeededWriter)
 		added = result.RowsAffected()
 		return err

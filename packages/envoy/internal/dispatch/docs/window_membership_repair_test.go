@@ -1232,7 +1232,11 @@ func TestTheWindowMembershipRepairEndsBesideADocumentTheIndexLeavesOwed(t *testi
 // is not stored yet, so it proves no document unchanged. A stored change decides at once.
 func TestWindowMembershipRepairWaitsForTheRoomOfAnUnchangedDocument(t *testing.T) {
 	t.Parallel()
-	for name, changed := range map[string]bool{"no change": false, "a later change of content": true} {
+	for name, tc := range map[string]struct{ changed, behind bool }{
+		"no change":                 {},
+		"a later change of content": {changed: true},
+		"an index that is behind":   {behind: true},
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			database, service := blockIndexService(t)
@@ -1241,24 +1245,30 @@ func TestWindowMembershipRepairWaitsForTheRoomOfAnUnchangedDocument(t *testing.T
 			settle(t, database, document)
 			storeSpacedOlder(t, database, document)
 			newRoomPeer(t, service, document, 1, reuseAlice, nil)
-			if changed {
+			if tc.changed {
 				membershipExec(t, database, laterChangeOfContent, document)
+			}
+			if tc.behind {
+				membershipExec(t, database, `update document_block_versions set version = null where artifact_id = $1`, document)
 			}
 			membershipExec(t, database, `insert into embedding_window_membership_owed (kind, id) values ('document', $1)`, document)
 
 			settled, err := service.repairWindowOwner(t.Context(), "document", document)
 			want := ""
-			if changed {
+			if tc.changed {
 				want = string(refusedIndex)
 			}
-			if reason, listed := membershipReasons(t, database)[document]; settled || !listed || reason != want || (err != nil) != changed {
+			if reason, listed := membershipReasons(t, database)[document]; settled || !listed || reason != want || (err != nil) != tc.changed {
 				t.Fatalf("beside the open room the repair answered %t, %v and lists the document %t with the reason %q, want it listed with %q", settled, err, listed, reason, want)
 			}
-			if changed {
+			if tc.changed {
 				return
 			}
 			if err := service.Evict(t.Context(), document); err != nil {
 				t.Fatalf("close the document's room: %v", err)
+			}
+			if tc.behind {
+				reconcileBlockIndex(t, service, "")
 			}
 			if settled, err := service.repairWindowOwner(t.Context(), "document", document); err != nil || !settled {
 				t.Fatalf("after the room closed the repair answered %t, %v, want the document settled", settled, err)

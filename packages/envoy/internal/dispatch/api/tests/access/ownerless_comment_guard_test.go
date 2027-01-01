@@ -372,6 +372,7 @@ func TestEveryCommentRouteRefusesAnOwnerlessComment(t *testing.T) {
 func TestEveryCommentRouteAnswersACommentThatHasAnOwner(t *testing.T) {
 	t.Parallel()
 	thread := newOwnerlessThread(t)
+	thread.tour.ShareCommentIssue(t)
 	walk := newOwnerlessWalk(t, thread)
 	walk.readEach(t)
 	requireBodyPolicy(t, thread, walk)

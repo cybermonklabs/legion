@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  With `DISPATCH_ROLE_DELIVERY=service`, a write's answer says `will_keep` for a role whose holder
+  does not respond, since the role service keeps that copy. It said `pending`, as with the listener.
+time: 2027-01-01T02:20:00Z
+custom:
+  Issue: write-recipients-at-role-service

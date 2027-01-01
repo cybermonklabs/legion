@@ -160,6 +160,8 @@ func (m *Memory) Sets(sessionID string) []Change {
 	return slices.Clone(m.setSeen[sessionID])
 }
 
+func (m *Memory) Connecting(string) bool { return false }
+
 func (m *Memory) Watch(sessionID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -173,7 +175,7 @@ func (m *Memory) Watches(sessionID string) int {
 	return m.watchSeen[sessionID]
 }
 
-func (m *Memory) Disconnected() <-chan struct{} {
+func (m *Memory) Disconnected(string) <-chan struct{} {
 	return nil
 }
 

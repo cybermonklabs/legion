@@ -277,7 +277,8 @@ func TestASessionOnNativeIsRefusedWhereAStepPlacesItInClients(t *testing.T) {
 // (natsgrant.GlobalSourceMoveRows). Each store account's operator user is refused: no account holds
 // a store without a step. Two users are the exception, both placed in the system account: the hold's
 // census user, while the hold row reads held and refused otherwise, and the connection-cut login, which
-// is refused while the row reads held.
+// is refused while the row reads held. The session watch, which only a step places, in CLIENTS, is
+// refused session_watch_unplaced.
 func TestWithNoTagEveryUserIsPlacedAsOnMain(t *testing.T) {
 	t.Parallel()
 	kinds := config.NATSServiceKinds()
@@ -285,13 +286,16 @@ func TestWithNoTagEveryUserIsPlacedAsOnMain(t *testing.T) {
 	r := newPlacementRig(t, kinds...)
 	r.setPhase(t, natsgrant.OperatorPhaseReleased)
 	for _, kind := range kinds {
-		if kind == config.NATSOperator || kind == config.NATSConnectionCut {
+		if kind == config.NATSOperator || kind == config.NATSConnectionCut || kind == config.NATSSessionWatch {
 			continue
 		}
 		t.Run(string(kind), func(t *testing.T) {
 			require.Equal(t, placementAccount, r.account(t, serviceOccupant(kind)))
 		})
 	}
+	t.Run("session-watch", func(t *testing.T) {
+		r.refusedAs(t, "session_watch_unplaced", serviceOccupant(config.NATSSessionWatch))
+	})
 	t.Run("clickhouse", func(t *testing.T) {
 		require.Equal(t, placementAccount, r.account(t, clickHouseOccupant))
 	})
@@ -762,7 +766,7 @@ func crossings(layout natslayout.Layout, account, subject string) []natslayout.S
 		return nil
 	}
 	return slices.DeleteFunc(importing.ServiceImports, func(imported natslayout.ServiceImport) bool {
-		return !server.SubjectMatchesFilter(subject, imported.LocalSubject())
+		return !server.SubjectMatchesFilter(subject, imported.Subject)
 	})
 }
 

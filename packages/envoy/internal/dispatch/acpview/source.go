@@ -126,15 +126,17 @@ func (s *Source) view(sessionID string) *view {
 // subagents from live frames alone, so those two follow the answer as such, as the plugins send them.
 func (s *Source) Replay(ctx context.Context, sessionID string) (agentstream.Frame, error) {
 	v := s.view(sessionID)
+	var plugins error
 	if v == nil || v.joined() == nil {
 		answer, err := s.others.Replay(ctx, sessionID)
-		if v == nil || !errors.Is(err, agentstream.ErrNoResponder) {
+		if v == nil || !mayDial(err) {
 			return answer, err
 		}
+		plugins = err
 	}
 	for {
 		if err := v.join(ctx); err != nil {
-			return nil, err
+			return nil, nobodyEither(plugins, err)
 		}
 		answer, lists := v.replay()
 		if answer == nil {
@@ -149,11 +151,13 @@ func (s *Source) Replay(ctx context.Context, sessionID string) (agentstream.Fram
 
 // Interrupt asks the agent to stop the turn, in the writer's name, and answers when the turn has ended.
 func (s *Source) Interrupt(send, reply context.Context, sessionID, turnID, writer string) (agentstream.Frame, error) {
+	var plugins error
 	if v := s.view(sessionID); v == nil || v.joined() == nil {
 		answer, err := s.others.Interrupt(send, reply, sessionID, turnID, writer)
-		if !errors.Is(err, agentstream.ErrNoResponder) {
+		if !mayDial(err) || errors.Is(err, agentstream.ErrNoAnswer) {
 			return answer, err
 		}
+		plugins = err
 	}
 	ended := make(chan string, 1)
 	c, err := s.join(send, sessionID, writer, func(l line) {
@@ -162,7 +166,7 @@ func (s *Source) Interrupt(send, reply context.Context, sessionID, turnID, write
 		}
 	})
 	if err != nil {
-		return nil, err
+		return nil, nobodyEither(plugins, err)
 	}
 	defer func() { _ = c.conn.Close() }()
 	reason := ""
@@ -259,8 +263,21 @@ func (s *Source) TakeBack(ctx context.Context, sessionID, cursor string, seq int
 // Watch keeps the plugin of the session publishing. An agent behind a launcher needs no such call.
 func (s *Source) Watch(sessionID string) error { return s.others.Watch(sessionID) }
 
-// Disconnected closes when the connection that the plugins' stream uses is lost.
-func (s *Source) Disconnected() <-chan struct{} { return s.others.Disconnected() }
+// Connecting tells whether a dial of the session, or the join after it, still goes on.
+func (s *Source) Connecting(sessionID string) bool {
+	v := s.view(sessionID)
+	if v == nil {
+		return false
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.joining != nil
+}
+
+// Disconnected closes when the connection that the plugins' stream of the session uses is lost.
+func (s *Source) Disconnected(sessionID string) <-chan struct{} {
+	return s.others.Disconnected(sessionID)
+}
 
 // History answers the page before a place, a piece of a picture, or whether there are pages at all.
 func (s *Source) History(ctx context.Context, sessionID, before string) (agentstream.Frame, error) {
@@ -270,16 +287,38 @@ func (s *Source) History(ctx context.Context, sessionID, before string) (agentst
 	if v := s.view(sessionID); v != nil {
 		c = v.joined()
 	}
+	var plugins error
 	if known := ours || probe; c == nil || !known {
 		answer, err := s.others.History(ctx, sessionID, before)
-		if !known || !errors.Is(err, agentstream.ErrNoResponder) {
+		if !known || !mayDial(err) {
 			return answer, err
 		}
+		plugins = err
 	}
 	if !ours || at.picture != noPicture {
-		return s.history(ctx, c, sessionID, at, ours)
+		answer, err := s.history(ctx, c, sessionID, at, ours)
+		return answer, nobodyEither(plugins, err)
 	}
-	return s.oneRead(s.ctx, sessionID, at, func() (agentstream.Frame, error) { return s.history(s.ctx, c, sessionID, at, ours) })
+	answer, err := s.oneRead(s.ctx, sessionID, at, func() (agentstream.Frame, error) { return s.history(s.ctx, c, sessionID, at, ours) })
+	return answer, nobodyEither(plugins, err)
+}
+
+// mayDial tells whether an agent behind a launcher may still answer over ACP after the plugins' stream gave err.
+// Only an answer of a plugin, or the end of the plugins' wait, leaves nothing to dial. The word that no plugin
+// serves the session leaves it to be dialled, and so does any other error, as where one of two sets of servers is
+// down: such an error says nothing of the agent. A request that has already ended still reaches the join, which
+// tells it that the agent is being connected to.
+func mayDial(err error) bool {
+	return err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
+}
+
+// nobodyEither answers the plugins' error where the dial after it found nobody: nobody is known to serve the
+// session only where the plugins' stream said so too.
+func nobodyEither(plugins, dialed error) error {
+	if plugins != nil && !errors.Is(plugins, agentstream.ErrNoResponder) && errors.Is(dialed, agentstream.ErrNoResponder) {
+		return plugins
+	}
+	return dialed
 }
 
 func (s *Source) history(ctx context.Context, c *client, sessionID string, at place, ours bool) (agentstream.Frame, error) {

@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
@@ -108,7 +109,7 @@ var (
 
 func issueFieldRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append([]apicode.Refusal{
-		core.UndeclaredKeyRefusal, core.ValuePastBoundRefusal, core.AssigneeNotSignedInRefusal, PriorityInvalidRefusal,
+		core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.ValuePastBoundRefusal, core.AssigneeNotSignedInRefusal, PriorityInvalidRefusal,
 		LabelsInvalidRefusal,
 		{Condition: apicode.PriorityZeroWithoutP0Scope, Code: apicode.OAuthScopeRequired},
 		{Condition: apicode.AdvancesInvalid, Code: apicode.AdvancesInput},
@@ -129,7 +130,7 @@ var (
 
 func claimCycleRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append([]apicode.Refusal{
-		core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, claimHolderMovedRefusal, issueHeldByAnotherRefusal,
+		core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, documentkit.IssueMissingRefusal, claimHolderMovedRefusal, issueHeldByAnotherRefusal,
 		core.EnvoyUnreachableRefusal, apicode.Refusal{Condition: apicode.IssueSequenceMoved, Code: apicode.IssueChanged},
 	}, more...)
 }
@@ -157,13 +158,13 @@ var (
 
 func stepWriteRefusals() []apicode.Refusal {
 	return []apicode.Refusal{
-		core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, stepMissingRefusal, stepInputInvalidRefusal,
+		core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, documentkit.IssueMissingRefusal, stepMissingRefusal, stepInputInvalidRefusal,
 		stepOfAnotherIssueRefusal, stepWriterRefusal,
 	}
 }
 
 func attestationWriteRefusals() []apicode.Refusal {
-	return []apicode.Refusal{core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, stepInputInvalidRefusal, stepWriterRefusal}
+	return []apicode.Refusal{core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, documentkit.IssueMissingRefusal, stepInputInvalidRefusal, stepWriterRefusal}
 }
 
 const issueClaimText = "The status does not move. Answers the issue with legion_managed_status beside it: true when " +
@@ -176,18 +177,21 @@ var (
 )
 
 type issueListV2Query struct {
+	core.AsOfQuery `dispatch:"private"`
 	IssueFiltersV2 `dispatch:"private"`
 	Project        []string `query:"project"`
 	Ref            *string  `query:"ref"`
 }
 
 type projectIssuesV2Query struct {
+	core.AsOfQuery `dispatch:"private"`
 	IssueFiltersV2 `dispatch:"private"`
 }
 
 type IssueReadV2Query struct {
-	Include []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence,plan_needs,pull_request,approval_gate,conversation_nodes"`
-	Exclude []string `query:"exclude,comma" enum:"artifacts"`
+	core.AsOfQuery `dispatch:"private"`
+	Include        []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence,plan_needs,pull_request,approval_gate,conversation_nodes"`
+	Exclude        []string `query:"exclude,comma" enum:"artifacts"`
 }
 
 type IssueReadV2 struct {
@@ -374,14 +378,18 @@ type referenceRowV2 struct {
 	AlsoReferences bool                     `json:"also_references,omitempty"`
 }
 
+type referenceSummaryV2Query struct {
+	Mentions bool `query:"mentions" default:"true"`
+}
+
 type referenceSummaryV2 struct {
 	Links      referenceDirectionV2 `json:"links"`
 	LinkedFrom referenceDirectionV2 `json:"linked_from"`
 }
 
 type referenceDirectionV2 struct {
-	Deliberate []referenceSummaryRowV2          `json:"deliberate"`
-	Mentions   core.Page[referenceSummaryRowV2] `json:"mentions"`
+	Deliberate []referenceSummaryRowV2           `json:"deliberate"`
+	Mentions   *core.Page[referenceSummaryRowV2] `json:"mentions"`
 }
 
 type referenceSummaryRowV2 struct {
@@ -496,12 +504,13 @@ type issueStepTasksV2Query struct {
 }
 
 func (s *Server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
+	core.DeclareReadBoundAtCut(w, r, issueListingAtCutReadBound)
 	caller, human, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
 	}
 	query := core.V2Query[issueListV2Query](r)
-	if issueListContinuationRefused(w, r, query.IssueFiltersV2) {
+	if RefuseIssueListAtCut(w, r, query.IssueFiltersV2) || issueListContinuationRefused(w, r, query.IssueFiltersV2) {
 		return
 	}
 	projects := make([]string, 0, len(query.Project))
@@ -517,6 +526,7 @@ func (s *Server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
+	core.DeclareReadBoundAtCut(w, r, issueListingAtCutReadBound)
 	caller, human, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
@@ -532,7 +542,7 @@ func (s *Server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	filters := core.V2Query[projectIssuesV2Query](r).IssueFiltersV2
-	if issueListContinuationRefused(w, r, filters) {
+	if RefuseIssueListAtCut(w, r, filters) || issueListContinuationRefused(w, r, filters) {
 		return
 	}
 	s.AnswerIssueListV2(w, r, viewer, []string{key}, nil, filters, core.RequestKeyLogin(caller, human))
@@ -735,35 +745,61 @@ func (s *Server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) getIssueReferenceSummaryV2(w http.ResponseWriter, r *http.Request) {
-	core.NoteReadShape(r.Context(), core.ReadShape{Members: []core.ReadShapeMember{{Name: "relation", Value: "summary"}}})
-	out, in, err := s.closureSummary(r.Context(), s.RequestReader(r), r.PathValue("key"))
+	mentions := core.V2Query[referenceSummaryV2Query](r).Mentions
+	shape := core.ReadShape{Members: []core.ReadShapeMember{{Name: "relation", Value: "summary"}}}
+	if !mentions {
+		shape.Members = append(shape.Members, core.ReadShapeMember{Name: "mentions", Value: "false"})
+	}
+	core.NoteReadShape(r.Context(), shape)
+	answer, err := s.readReferenceSummaryV2(r.Context(), s.RequestReader(r), r.PathValue("key"), mentions)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	answer := referenceSummaryV2{Links: newReferenceDirectionV2(out), LinkedFrom: newReferenceDirectionV2(in)}
 	texttrees.ShapeBuilt(texttrees.Wanted(r), func(reader *texttrees.Reader) {
-		for _, rows := range [...][]referenceSummaryRowV2{answer.Links.Deliberate, answer.Links.Mentions.Items, answer.LinkedFrom.Deliberate, answer.LinkedFrom.Mentions.Items} {
-			for index := range rows {
-				reader.TextIn(graphkit.GraphTextMode(rows[index].Node), &rows[index].NameTree, rows[index].Name)
+		for _, direction := range [...]referenceDirectionV2{answer.Links, answer.LinkedFrom} {
+			shapeSummaryNames(reader, direction.Deliberate)
+			if direction.Mentions != nil {
+				shapeSummaryNames(reader, direction.Mentions.Items)
 			}
 		}
 	})
 	core.WriteJSON(w, http.StatusOK, answer)
 }
 
+func (s *Server) readReferenceSummaryV2(ctx context.Context, who model.Actor, issueKey string, mentions bool) (referenceSummaryV2, error) {
+	if !mentions {
+		out, in, err := s.closureDeliberate(ctx, who, issueKey)
+		return referenceSummaryV2{
+			Links:      referenceDirectionV2{Deliberate: newReferenceSummaryRowsV2(out)},
+			LinkedFrom: referenceDirectionV2{Deliberate: newReferenceSummaryRowsV2(in)},
+		}, err
+	}
+	out, in, err := s.closureSummary(ctx, who, issueKey)
+	return referenceSummaryV2{Links: newReferenceDirectionV2(out), LinkedFrom: newReferenceDirectionV2(in)}, err
+}
+
+func shapeSummaryNames(reader *texttrees.Reader, rows []referenceSummaryRowV2) {
+	for index := range rows {
+		reader.TextIn(graphkit.GraphTextMode(rows[index].Node), &rows[index].NameTree, rows[index].Name)
+	}
+}
+
 func newReferenceDirectionV2(links refs.DirectionSummary) referenceDirectionV2 {
-	rows := func(links []refs.SummaryLink) []referenceSummaryRowV2 {
-		listed := make([]referenceSummaryRowV2, len(links))
-		for index, link := range links {
-			listed[index] = referenceSummaryRowV2{ReferenceLink: link.ReferenceLink, AlsoReferences: link.AlsoReferences}
-		}
-		return listed
-	}
 	return referenceDirectionV2{
-		Deliberate: rows(links.Deliberate),
-		Mentions:   core.Page[referenceSummaryRowV2]{Items: rows(links.Mentions), Total: links.MentionCount, Limit: summaryMentions},
+		Deliberate: newReferenceSummaryRowsV2(links.Deliberate),
+		Mentions: &core.Page[referenceSummaryRowV2]{
+			Items: newReferenceSummaryRowsV2(links.Mentions), Total: links.MentionCount, Limit: summaryMentions,
+		},
 	}
+}
+
+func newReferenceSummaryRowsV2(links []refs.SummaryLink) []referenceSummaryRowV2 {
+	listed := make([]referenceSummaryRowV2, len(links))
+	for index, link := range links {
+		listed[index] = referenceSummaryRowV2{ReferenceLink: link.ReferenceLink, AlsoReferences: link.AlsoReferences}
+	}
+	return listed
 }
 
 func (s *Server) recordIssueResultV2(w http.ResponseWriter, r *http.Request) {
@@ -1101,9 +1137,7 @@ var IssueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	issuekit.IssuePriorityFields, core.MaxListLimitForAPI, core.MaxListLimitForAPI, core.MaxListLimitForAPI, core.MaxListLimitForAPI, core.MaxListLimitForAPI, 2*core.MaxListLimitForAPI,
 	core.MaxListLimitForAPI, DefaultListLimitForAPI)
 
-const IssueListTotalText = " total counting every readable issue the filters match (null under changed_after). This " +
-	"route does not read at a past cut: it refuses an undeclared query key, as_of among them, with 400 " +
-	"QUERY_KEY_UNKNOWN, and a read-only token that carries a cut with 403 " + contracts.DispatchAsOfTokenNotServed + "."
+const IssueListTotalText = " total counting every readable issue the filters match (null under changed_after)."
 
 const IssueListContinuationText = " continuation=true on a first page keeps the keys of the whole filtered list in its order for 15 minutes and " +
 	`answers Link: <...>; rel="next" where rows stay after the page; a first page without it, or one that holds ` +
@@ -1297,6 +1331,22 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		core.WriteJSON(w, http.StatusOK, newIssueListPageV2(nil, 0, filters.PageQuery))
 		return
 	}
+	shared := func() []any {
+		return []any{
+			projects, statuses, parent,
+			store.MicrosecondCeiling(filters.UpdatedFrom), labels, open,
+			priorities, unsetPriority,
+			store.MicrosecondCeiling(filters.ClosedFrom), store.MicrosecondCeiling(filters.ClosedTo),
+			advances, noAdvances, anyAdvances,
+			filters.Moved, filters.Own, labelsFrom, labelsTo,
+			store.MicrosecondCeiling(filters.UpdatedTo),
+			viewerArg,
+		}
+	}
+	if cut, atCut := asof.CutFrom(r.Context()); atCut {
+		s.answerIssueListV2AtCut(w, r, cut, order, shared(), keySet, filters.PageQuery)
+		return
+	}
 	noProjectSeen := false
 	if filterSet.ChangedAfter && len(projects) > 0 && !viewer.All {
 		projects = slices.DeleteFunc(projects, func(project string) bool { return !slices.Contains(viewer.Sees, project) })
@@ -1310,17 +1360,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 			priorities, unsetPriority = []int16{}, false
 		}
 	}
-	common := []any{
-		projects, statuses, parent,
-		store.MicrosecondCeiling(filters.UpdatedFrom), labels, open,
-		priorities, unsetPriority,
-		store.MicrosecondCeiling(filters.ClosedFrom), store.MicrosecondCeiling(filters.ClosedTo),
-		advances, noAdvances, anyAdvances,
-		filters.Moved, filters.Own, labelsFrom, labelsTo,
-		store.MicrosecondCeiling(filters.UpdatedTo),
-		viewerArg,
-		q, filters.OpenAsks, unreadLogin, filters.Roots, blockingClaimHolders, unclaimed,
-	}
+	common := append(shared(), q, filters.OpenAsks, unreadLogin, filters.Roots, blockingClaimHolders, unclaimed)
 	namesAdvances := len(advances) > 0 || noAdvances || anyAdvances
 	namesPriority := len(priorities) > 0 || unsetPriority
 	boardIndex := board && !filters.OpenAsks && !order.rank()

@@ -35,6 +35,7 @@ const newest = (applied: AgentConversation["applied"]) => Math.max(...Object.val
 export function useTakeBack(
   sessionId: string,
   { applied, messages }: Pick<AgentConversation, "applied" | "messages">,
+  rowsSince: number | undefined,
   say: (text: string) => void
 ): { readonly ask: (cursor: string) => void; readonly dialog: ReactNode } {
   const [question, setQuestion] = useState<{ cursor: string; seq?: number } | null>(null);
@@ -86,10 +87,13 @@ export function useTakeBack(
   if (question === null) return { ask, dialog: null };
   const { cursor, seq } = question;
   const place = messages.findIndex(({ takeBackCursor }) => takeBackCursor === cursor);
-  if (place === -1) return { ask, dialog: null };
+  const message = messages[place];
+  if (message === undefined) return { ask, dialog: null };
   const later = messages.slice(place + 1).filter(({ author }) => author?.kind === "user").length;
-  const also =
-    later === 0
+  const complete = rowsSince !== undefined && rowsSince <= message.at;
+  const also = !complete
+    ? ", also later messages that this page may not have loaded"
+    : later === 0
       ? ""
       : later === 1
         ? ", also 1 later message from a person"
@@ -100,7 +104,6 @@ export function useTakeBack(
     ask,
     dialog: (
       <ConfirmDialog
-        body={`This message and everything after it leave the conversation${also}. The turn stops. What the agent has changed or sent stays.`}
         busyLabel={isPending ? "Taking back…" : undefined}
         confirmLabel="Take back"
         onCancel={() => {
@@ -121,7 +124,9 @@ export function useTakeBack(
         }}
         problem={isPending ? undefined : problem}
         title="Take this message back?"
-      />
+      >
+        {`This message and everything after it leave the conversation${also}. The turn stops. What the agent has changed or sent stays.`}
+      </ConfirmDialog>
     ),
   };
 }

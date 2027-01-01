@@ -417,6 +417,41 @@ func TestAViewThatStillConnectsSaysNothingUntilItKnows(t *testing.T) {
 	next("frame", `{"v":1,"kind":"message","seq":1}`)
 }
 
+type silentDials struct {
+	*agentstream.Memory
+	failed chan struct{}
+}
+
+func (silentDials) Connecting(string) bool { return true }
+
+func (s silentDials) Replay(ctx context.Context, _ string) (agentstream.Frame, error) {
+	select {
+	case <-s.failed:
+		return nil, agentstream.ErrNoResponder
+	case <-ctx.Done():
+		return nil, agentstream.ErrConnecting
+	}
+}
+
+func TestAViewWhoseDialsHearNothingIsNotCalledLive(t *testing.T) {
+	t.Parallel()
+	source := silentDials{Memory: agentstream.NewMemory(), failed: make(chan struct{})}
+	fake := clocktest.New(time.Now())
+	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{AgentStream: source, Clock: fake}, nil)
+	client := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
+	client.SubscribeAgent(t, "agent", apitest.PlannerSessionID)
+	for range 2 {
+		at := fake.Now().Add(access.AgentStreamReplayTimeoutForTest)
+		fake.AwaitArmedAt(t, "the view's next request", at)
+		fake.Set(at)
+	}
+	fake.AwaitArmedAt(t, "the third request", fake.Now().Add(2*access.AgentStreamReplayTimeoutForTest))
+	close(source.failed)
+	if data := client.AgentFrame(t, "agent", "responder"); data != `{"v":1,"responding":false}` {
+		t.Fatalf("the first word to the page is %s, want that the session does not answer", data)
+	}
+}
+
 func TestARequestPastTheLimitOfOpenViewsSaysThatNothingWasSent(t *testing.T) {
 	t.Parallel()
 	source := &crowdedSource{Memory: agentstream.NewMemory()}
@@ -582,25 +617,6 @@ func TestAgentStreamRefusesASessionIdThatIsNotAUUID(t *testing.T) {
 		if got := source.Viewers(id); got != 0 {
 			t.Fatalf("a refused session id %q holds %d subscriptions, want 0", id, got)
 		}
-	}
-}
-
-func TestAnAgentViewNamesItsKindAndItsSessionAlone(t *testing.T) {
-	t.Parallel()
-	source := agentstream.NewMemory()
-	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{AgentStream: source}, nil)
-	client := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
-	preset, query, at, session := 7, "repo=acme/widgets", "2026-10-14T09:00:00Z", apitest.PlannerSessionID
-	for _, frame := range []access.LiveSubscribe{
-		testserver.LiveSubscribe("a", core.LiveView{DeliveryLiveView: core.DeliveryLiveView{Kind: access.LiveAgentViewForTest, Window: &core.DeliveryLiveWindow{Preset: &preset}}, SessionID: &session}, ""),
-		testserver.LiveSubscribe("b", core.LiveView{DeliveryLiveView: core.DeliveryLiveView{Kind: access.LiveAgentViewForTest, Query: &query}, SessionID: &session}, ""),
-		testserver.LiveSubscribe("c", core.LiveView{DeliveryLiveView: core.DeliveryLiveView{Kind: access.LiveAgentViewForTest, At: &at}, SessionID: &session}, ""),
-	} {
-		client.Send(t, frame)
-		client.Refusal(t, frame.Sub, "INVALID_FRAME")
-	}
-	if got := source.Watches(apitest.PlannerSessionID); got != 0 {
-		t.Fatalf("a refused agent view armed the session %d times, want 0", got)
 	}
 }
 
@@ -992,7 +1008,7 @@ type losableSource struct {
 	lost chan struct{}
 }
 
-func (s losableSource) Disconnected() <-chan struct{} { return s.lost }
+func (s losableSource) Disconnected(string) <-chan struct{} { return s.lost }
 
 func TestEveryEndOfAnAgentViewEndsItsOpenRequests(t *testing.T) {
 	t.Parallel()

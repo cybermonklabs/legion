@@ -324,6 +324,51 @@ func TestAStepRefusedAfterItWroteOutsideTheDatabaseIsNamed(t *testing.T) {
 	}
 }
 
+type takenBack struct {
+	*agentstream.Memory
+	then   func()
+	answer error
+}
+
+func (s takenBack) TakeBack(context.Context, string, string, int64, string) ([]string, error) {
+	s.then()
+	return nil, s.answer
+}
+
+func TestATakeBackWhoseCallerLostTheAgentMeanwhileIsNamed(t *testing.T) {
+	t.Parallel()
+	for name, answer := range map[string]error{
+		"taken back":                 nil,
+		"refused after a turn's end": &agentstream.Refused{Reason: "A background job of the agent still runs."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			takeBackLosingTheAgent(t, answer)
+		})
+	}
+}
+
+func takeBackLosingTheAgent(t *testing.T, answer error) {
+	t.Helper()
+	var loses func()
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: takenBack{agentstream.NewMemory(), func() { loses() }, answer}})
+	apitest.CreateArtifactIssue(t, handler)
+	testserver.MakeProjectPrivate(t, database, deps, "TEST")
+	apitest.SeedExec(t, database, "give the project to a stranger", `update projects set owner = 'stranger@example.com' where key = 'TEST'`)
+	apitest.SeedExec(t, database, "an open project", `insert into projects (key, name, default_assignee) values ('OPEN', 'Open', 'alice')`)
+	apitest.SeedSession(t, database, apitest.InterruptTestSession, "OPEN")
+	loses = func() { apitest.SeedSession(t, database, apitest.InterruptTestSession, "TEST") }
+	send := invocationSender(t, handler, "lost-the-agent")
+	back := send(http.MethodPatch, "/agents/"+apitest.InterruptTestSession, map[string]any{"take_back_turn": map[string]any{"cursor": "before:1", "seq": 1}}, "back")
+	if back.Code != http.StatusConflict || !strings.Contains(back.Body.String(), "no session is listening") {
+		t.Fatalf("the take back whose caller lost the agent: %d %s, want 409 as for an unknown agent", back.Code, back.Body)
+	}
+	later := send(http.MethodDelete, "/comments/"+uuid.NewString(), nil, "later")
+	if found, want := stepsNamed(t, later)["back"], fmt.Sprintf("%s %d", requestkit.InvocationStateAnsweredForTest, http.StatusConflict); found != want {
+		t.Errorf("a later refusal shows the take back as %q, want %q: %s", found, want, later.Body)
+	}
+}
+
 func TestARepeatedRefusalNamesTheEarlierStepsOnEachReplay(t *testing.T) {
 	t.Parallel()
 	secrets := apitest.NewTourSecretsBroker(t)

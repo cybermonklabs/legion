@@ -25,7 +25,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testtmp"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/envoy/listenerservertest"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/stretchr/testify/require"
@@ -37,19 +39,21 @@ const (
 	natsVar     = "BESIDE_TEST_NATS"
 	dispatchVar = "BESIDE_TEST_DISPATCH"
 	stateVar    = "BESIDE_TEST_STATE"
+	agentVar    = "BESIDE_TEST_AGENT"
+	roleVar     = "BESIDE_TEST_ROLE"
 )
 
 // TestMain runs the program instead of the tests in a process that a test started for it.
 func TestMain(m *testing.M) {
+	firstTurnWait = 10 * time.Second
 	if os.Getenv(socketVar) != "" {
-		err := Run(context.Background(), Settings{
-			Socket: os.Getenv(socketVar), ListenerURL: os.Getenv(listenerVar), NATSURLs: []string{os.Getenv(natsVar)},
-			DispatchURL: os.Getenv(dispatchVar), StateDir: os.Getenv(stateVar), Title: "INFRA-12 implementer", Dir: "/work", Version: "test",
+		os.Exit(Main(context.Background(), Settings{
+			Resumed: os.Getenv(legionacp.ResumedVariable) == "1",
+			Socket:  os.Getenv(socketVar), ListenerURL: os.Getenv(listenerVar), NATSURLs: []string{os.Getenv(natsVar)},
+			DispatchURL: os.Getenv(dispatchVar), StateDir: os.Getenv(stateVar), AgentSocket: os.Getenv(agentVar), Title: "INFRA-12 implementer", Dir: "/work", Version: "test", Role: os.Getenv(roleVar),
 			Login: func(string) (http.RoundTripper, []bus.DialOption, error) { return bearer{}, nil, nil },
 			Log:   slog.New(slog.NewTextHandler(os.Stderr, nil)),
-		})
-		fmt.Fprintln(os.Stderr, "the program ended:", err)
-		os.Exit(1)
+		}))
 	}
 	os.Exit(listenerservertest.Main(m))
 }
@@ -64,13 +68,17 @@ func (bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 
 type pod struct {
 	*hub
-	server   *listenerservertest.Server
-	wire     *testnats.Proxy
-	dispatch *httptest.Server
-	socket   string
-	state    string
-	program  *cmdtest.Process
-	sent     []string
+	server      *listenerservertest.Server
+	listener    string
+	resumed     bool
+	wire        *testnats.Proxy
+	dispatch    *httptest.Server
+	socket      string
+	state       string
+	role        string
+	agentSocket string
+	program     *cmdtest.Process
+	sent        []string
 }
 
 func startPod(t *testing.T, dispatch http.Handler) *pod {
@@ -82,11 +90,22 @@ func startPod(t *testing.T, dispatch http.Handler) *pod {
 
 func newPod(t *testing.T, dispatch http.Handler, change func(*hub)) *pod {
 	t.Helper()
-	p := &pod{hub: startHub(t), server: listenerservertest.Start(t), dispatch: httptest.NewServer(dispatch)}
+	return newPodAs(t, "", dispatch, change)
+}
+
+func newPodAs(t *testing.T, role string, dispatch http.Handler, change func(*hub)) *pod {
+	t.Helper()
+	server := listenerservertest.Start(t)
+	return newPodAt(t, server, server.URL, role, dispatch, change)
+}
+
+func newPodAt(t *testing.T, server *listenerservertest.Server, listener, role string, dispatch http.Handler, change func(*hub)) *pod {
+	t.Helper()
+	p := &pod{hub: startHub(t), role: role, server: server, listener: listener, dispatch: httptest.NewServer(dispatch)}
 	t.Cleanup(p.dispatch.Close)
 	p.wire = testnats.StartProxy(t, p.server.NATSURL())
 	change(p.hub)
-	p.socket, p.state = p.listen(), t.TempDir()
+	p.socket, p.state, p.agentSocket = p.listen(), t.TempDir(), testtmp.Socket(t, "agent")
 	p.startProgram(t)
 	return p
 }
@@ -125,7 +144,7 @@ func TestTheProgramGoesToAServerOnAnotherMachine(t *testing.T) {
 
 func (p *pod) another(t *testing.T, session string) *pod {
 	t.Helper()
-	q := &pod{hub: startHub(t), server: p.server, dispatch: p.dispatch, wire: p.wire, state: t.TempDir()}
+	q := &pod{hub: startHub(t), server: p.server, listener: p.listener, dispatch: p.dispatch, wire: p.wire, state: t.TempDir()}
 	q.session = session
 	q.socket = q.listen()
 	q.startProgram(t)
@@ -137,7 +156,10 @@ func (p *pod) startProgram(t *testing.T) {
 	self, err := os.Executable()
 	require.NoError(t, err)
 	cmd := exec.Command(self)
-	cmd.Env = append(os.Environ(), socketVar+"="+p.socket, listenerVar+"="+p.server.URL, natsVar+"="+p.wire.URL(), dispatchVar+"="+p.dispatch.URL, stateVar+"="+p.state)
+	cmd.Env = append(os.Environ(), socketVar+"="+p.socket, listenerVar+"="+p.listener, natsVar+"="+p.wire.URL(), dispatchVar+"="+p.dispatch.URL, stateVar+"="+p.state, agentVar+"="+p.agentSocket, roleVar+"="+p.role)
+	if p.resumed {
+		cmd.Env = append(cmd.Env, legionacp.ResumedVariable+"=1")
+	}
 	p.program = cmdtest.Start(t, "the program", cmd)
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -344,9 +366,9 @@ func TestADroppedMessageWaitsForTheNextTurnAlsoAfterARestartOfThePod(t *testing.
 			p.killProgram(t)
 			p.stop()
 			p.start()
-			before := p.registered(t).ClientInstanceID
+			before := p.registered(t).LastSeen
 			p.startProgram(t)
-			testwait.Eventually(t, "the new program to be registered", func() bool { return p.registered(t).ClientInstanceID != before })
+			testwait.Eventually(t, "the new program to be registered", func() bool { return p.registered(t).LastSeen > before })
 			testwait.Span(t, 2*time.Second, "the message comes again within a second of the registration, and nothing says that it starts no turn")
 			p.mu.Lock()
 			turns := p.turns

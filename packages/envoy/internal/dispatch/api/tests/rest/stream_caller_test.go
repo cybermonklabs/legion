@@ -18,10 +18,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/going"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -438,7 +439,7 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 		caller := testserver.NewBrokerCaller(t)
 		const token = "a-token-that-loses-a-project"
 		listing := apitest.LiveNamedToken(caller.Jkt)
-		listing.ProjectScope, listing.Projects = ciphertoken.ProjectScopePerson, []string{"KEPT", "LOST"}
+		listing.ProjectScope, listing.Projects = cipheroauth.ProjectScopePerson, []string{"KEPT", "LOST"}
 		rig.Broker.Says(token, listing)
 		run := apitest.StartCommandBarRun(t, rig.Handler, apitest.BrokerTestPerson)
 		var passed atomic.Int64

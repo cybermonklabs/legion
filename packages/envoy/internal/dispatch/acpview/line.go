@@ -55,8 +55,9 @@ type update struct {
 	Cursor            string          `json:"cursorId"`
 	Command           string          `json:"command"`
 	legionacp.ShellResult
-	Capabilities struct {
+	Capabilities *struct {
 		Rewind json.RawMessage `json:"rewind"`
+		Cancel json.RawMessage `json:"cancel"`
 	} `json:"capabilities"`
 	Meta updateMeta `json:"_meta"`
 }

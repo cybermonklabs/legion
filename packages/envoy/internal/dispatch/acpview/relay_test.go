@@ -139,12 +139,7 @@ func TestAPageHearsThatTheLastOpeningFailedWhileTheNextGoesOn(t *testing.T) {
 	watch(t, source)
 	joins := func(what string, want bool) {
 		t.Helper()
-		testwait.Eventually(t, what, func() bool {
-			v := source.view(dispatchSession)
-			v.mu.Lock()
-			defer v.mu.Unlock()
-			return (v.joining != nil) == want
-		})
+		testwait.Eventually(t, what, func() bool { return source.Connecting(dispatchSession) == want })
 	}
 	hears := func(when string, want error) {
 		t.Helper()

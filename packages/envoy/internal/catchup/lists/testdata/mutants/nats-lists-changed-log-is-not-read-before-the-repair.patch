@@ -1,0 +1,21 @@
+# nats-lists-changed-log-is-not-read-before-the-repair: a call that meets an unfinished list of the log before writes the older one again without a look into the new log. A list that did come into the log counts as a stranger's, and a first one is lost.
+# package: ./internal/catchup/lists/
+# must fail: TestAQuietSessionsListOutlivesALossInTheLog/the_log_has_a_list_that_the_copy_still_calls_unfinished
+# must fail: TestAQuietSessionsListOutlivesALossInTheLog/the_log_has_the_first_list_of_a_session_whose_copy_still_calls_it_unfinished
+--- a/packages/envoy/internal/catchup/lists/settle.go
++++ b/packages/envoy/internal/catchup/lists/settle.go
+@@ -344,14 +344,6 @@
+ func (k *Keeper) meets(ctx context.Context, c *call, r *reading) (bool, error) {
+ 	w := r.Copy.Writing
+ 	if w.LogID != r.Log.Name {
+-		got, err := c.store.ReadList(ctx, r.Session)
+-		if err != nil {
+-			return false, k.failed(r.Session, "the last entry was not read", fromLog(err))
+-		}
+-		if r.landing, err = k.entry(c, r, got); err != nil {
+-			return false, err
+-		}
+-		r.met = true
+ 		taken, err := k.rewrite(ctx, c, r, nil, nil, r.Mark)
+ 		if err != nil || taken {
+ 			return false, err
