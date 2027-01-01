@@ -2651,7 +2651,8 @@ _UPKEEP_RESERVATIONS = [
         ("removal_comment_window", "TestTheUpkeepRemovalKeepsReturnedCommentWindowsBesideAndAfterARollback"),
         ("removal_document_window", "TestTheUpkeepRemovalKeepsReturnedDocumentWindowsBesideAndAfterARollback"),
         ("removal_issue", "TestTheUpkeepRemovalKeepsReturnedIssueTextBesideAndAfterARollback"),
-        ("removal_model", "TestTheUpkeepRemovalStoresTheSameTextUnderEachBuildsModel"),
+        ("removal_own_model", "TestTheUpkeepRemovalStoresTheSameTextUnderThisBuildsModel"),
+        ("removal_earlier_model", "TestTheUpkeepRemovalStoresTheSameTextUnderTheEarlierBuildsModel"),
     ]
 ]
 
