@@ -4208,6 +4208,7 @@ test("one press of Retry draws a decision's document whose text could not be ope
 
 test("a decision whose document was refused while an older text of it was cached opens it on Retry", async () => {
   const user = userEvent.setup();
+  getArtifact.mockResolvedValue(document());
   getArtifactText.mockRejectedValue(
     new ApiError(409, { code: "DOCUMENT_UNLOADABLE", error: "the history cannot load" })
   );
