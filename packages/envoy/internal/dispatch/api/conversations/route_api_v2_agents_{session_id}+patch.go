@@ -16,7 +16,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Description: "Change one setting of an agent, its model or its thinking level, under the same caller rules as " +
 			"sending the session a message. The body holds exactly one of model and thinking, with the new value, one of " +
 			"the values that the live view lists. A body that names neither, names both, names another member or gives " +
-			"an empty value is 400 SETTING_INPUT. The route serves the sessions whose settings in the live view carry " +
+			"an empty value is 400 INVALID_BODY. The route serves the sessions whose settings in the live view carry " +
 			"settable; a person changes those of any other session with a message, and here it answers 409 " +
 			"AGENT_NO_ANSWER with cause no_responder, as for a session that the caller may not see. " +
 			"Dispatch sends the change to the agent in the caller's name and waits up to " +
@@ -37,7 +37,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal,
 			{Condition: apicode.InterruptSessionNotUUID, Code: apicode.SessionIDInput},
-			{Condition: apicode.SettingInvalid, Code: apicode.SettingInput},
+			{Condition: apicode.SettingInvalid, Code: apicode.InvalidBody},
 			{Condition: apicode.InterruptUnanswered, Code: apicode.AgentNoAnswer},
 			{Condition: apicode.InterruptUnavailable, Code: apicode.StreamUnavailable},
 		},

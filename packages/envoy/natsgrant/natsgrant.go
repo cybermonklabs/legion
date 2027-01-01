@@ -110,9 +110,8 @@ func Presence() []string {
 // connects as Dispatch's user, so Dispatch holds that read too.
 // Then come the session consumers' selection bucket's leader read and key writes (KVRecordStore of
 // consumernames.SessionBucket), which the fresh consumer naming mode keeps and the operator alone
-// creates, then the repair claims' calls (ConsumerRepairs), then the calls on the items that wait
-// because their receiver cannot be judged (WaitingItems), with the answers to an edge's handoff, then
-// those of the sessions' presence records (Presence), of which Host holds none and Dispatch the two
+// creates, then the repair claims' calls (ConsumerRepairs), then those of the sessions' presence
+// records (Presence), of which Host holds none and Dispatch the two
 // reads alone: the role service judges a role's holder by its record, so a user a host's sessions
 // share may write none, and a listener under either set registers no session. The direct Send
 // receipts' two subjects follow, then the two leader reads of the records of moves (TransferReads),
@@ -122,7 +121,7 @@ func Presence() []string {
 // not in listenerGrant, since Host is built on that and a host's sessions share Host's user.
 // ListenerHost, WebhookListener and WebhookListenerHost hold these calls too, and Host and Dispatch
 // hold no call of the successors. Edge narrows the selection writes to the sessions' records, holds no
-// repair-bucket create and no call on the waiting items, and takes out the read of the names.
+// repair-bucket create, and takes out the read of the names.
 // A hub that renders this set for its own listener gives that listener consumer delivery.
 // A listener connecting as a host or Dispatch user has none, and has no session of its own registered
 // at all: every registration it cannot give a consumer is refused by name and writes nothing.
@@ -146,15 +145,6 @@ func Presence() []string {
 // own machine's inbox. Host reads no record of a move, and the privacy answer on the inbox that every host's user sees: a
 // host's sessions share its user, and who sees an address can answer on it.
 //
-// Listener and the listener variants built on it, but not Edge, reach the waiting items (bus.WaitingItemsBucket) and the
-// addresses under bus.WaitingItemsReplyPrefix on which the server answers about them. An item can hold text of a project
-// that a host, a session, an edge or another service may not see, and no other grant here names a read of one or an
-// address of those answers. While the hub's clients share one account, or import the whole JetStream API, that does not
-// keep Dispatch's user out: it may update the listener's buckets (KVWrite) and read their messages, so it can add the
-// waiting items to one of them as a source and read each item's text there. JSRead, Measure and Topology list the keys
-// through the stream's info.
-// They also take edge handoff requests on bus.EdgeWaitingSubjects in bus.EdgeWaitingQueue and answer under
-// bus.EdgeWaitingReplyPrefix. Edge holds only its own machine's request publication and reply subscription.
 // Listener holds the exact $JS.API.STREAM.INFO.ENVOY_CI_COPIES beside the copy GET, and supplies it to ListenerHost and
 // Edge, not to the base shared by Host and Dispatch.
 func Listener(machineID string, storeWords []string) Permissions {
@@ -166,13 +156,11 @@ func Listener(machineID string, storeWords []string) Permissions {
 	grant.Publish = append(grant.Publish, KVRecordStore(consumernames.SessionBucket)...)
 	grant.Publish = append(grant.Publish, bus.DispatchSessionAccessSubject)
 	grant.Publish = append(grant.Publish, ConsumerRepairs()...)
-	grant.Publish = append(grant.Publish, WaitingItems()...)
-	grant.Publish = append(grant.Publish, bus.EdgeWaitingReplyPrefix+"*.>")
 	grant.Publish = append(grant.Publish, Presence()...)
 	grant.Publish = append(grant.Publish, bus.DirectSendOriginSubject, bus.DirectSendHandledSubject)
 	grant.Publish = append(grant.Publish, TransferReads()...)
 	grant.Publish = append(grant.Publish, roleCall(native.RoleChainSubject(native.RoleChainCallerListener, bus.ListenerSpelling(machineID)))...)
-	grant.Subscribe = append(grant.Subscribe, bus.DispatchSessionAccessReplyPrefix+">", bus.PrivacyAnswerReplyPrefix+">", bus.TransferReplyPrefix+">", bus.WaitingItemsReplyPrefix+">", bus.EdgeWaitingSubjects+" "+bus.EdgeWaitingQueue)
+	grant.Subscribe = append(grant.Subscribe, bus.DispatchSessionAccessReplyPrefix+">", bus.PrivacyAnswerReplyPrefix+">", bus.TransferReplyPrefix+">")
 	grant.Subscribe = append(grant.Subscribe, accountReplies(machineID, storeWords)...)
 	return built(grant)
 }
@@ -289,16 +277,12 @@ func EdgeRelayReplyPrefix(machineID string) string {
 // listener must create the spent-proof and consumer repair buckets before an edge can use them.
 // An edge has neither the delivery lease nor the shared last-seen store; run one edge pod per
 // machine id. It holds the presence records' calls (Presence), for the sessions registered at the
-// edge. The selection writes cover a session's record and the edge's own durable's record but not
-// the sentinel: the sweep on a shared listener alone may end the bucket's replay mode.
+// edge. The selection writes cover a session's record alone, neither the record of the edge's own
+// durable nor the sentinel: the sweep on a shared listener alone may end the bucket's replay mode.
 //
 // It holds no subject of the Legion task bucket, as Listener holds none.
 // Nor does it hold the merge-state bucket's purge: an edge listener mounts no GitHub webhook route,
 // so it retires no merge-state record.
-// Nor does it hold a call on the waiting items (WaitingItems) or the address of their answers, since an
-// edge server stands at a public address and an item can hold text of a project that it does not serve.
-// It instead publishes bus.EdgeWaitingSubject(machineID) and subscribes bus.EdgeWaitingMachineReplyPrefix(machineID),
-// so the cluster can keep an item for it without giving the edge a read or write of the waiting store.
 //
 // It holds the read of the successors of a role's holder under its own machine id, as Listener holds
 // it under its own.
@@ -413,8 +397,6 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	removed = append(removed, LastSeen()...)
 	removed = append(removed, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
 	removed = append(removed, migrationNames)
-	removed = append(removed, WaitingItems()...)
-	removed = append(removed, bus.EdgeWaitingReplyPrefix+"*.>")
 	publish := []string{contracts.AgentTopicPrefix + ">"}
 	for _, project := range projects {
 		publish = append(publish, contracts.RoleTopicPrefix+project+".>")
@@ -444,10 +426,9 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 			publish = append(publish, entry)
 		}
 	}
-	publish = append(publish, bus.EdgeWaitingSubject(machineID))
 	return built(Permissions{
 		Publish:     publish,
-		Subscribe:   []string{EdgeInboxPrefix(machineID) + ".>", bus.DeliverSubjectPrefix + "*", EdgeRelayReplyPrefix(machineID) + ".>", bus.EdgeSessionAccessReplyPrefix(machineID) + ">", bus.EdgeWaitingMachineReplyPrefix(machineID) + ">"},
+		Subscribe:   []string{EdgeInboxPrefix(machineID) + ".>", bus.DeliverSubjectPrefix + "*", EdgeRelayReplyPrefix(machineID) + ".>", bus.EdgeSessionAccessReplyPrefix(machineID) + ">"},
 		PublishDeny: listener.PublishDeny,
 	}), nil
 }
@@ -480,16 +461,6 @@ func KVRead(bucket string) []string {
 		jsAPI + "STREAM.INFO." + stream,
 		jsAPI + "STREAM.MSG.GET." + stream,
 	}
-}
-
-// WaitingItems grants the calls on the waiting items (bus.WaitingItemsBucket): the stream's info, which counts the items
-// and lists their keys, the leader's read of one, the store of one and the delete of one. It holds no direct get, no
-// consumer and no purge, so each answer that carries an item's text goes to the asker's reply address alone.
-func WaitingItems() []string {
-	return append(KVRead(bus.WaitingItemsBucket),
-		kvSubjects+bus.WaitingItemsBucket+".>",
-		jsAPI+"STREAM.MSG.DELETE."+kvStream+bus.WaitingItemsBucket,
-	)
 }
 
 func ListenerState(machineID string) []string {
