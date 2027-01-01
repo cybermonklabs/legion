@@ -88,13 +88,7 @@ func (l RowSecurityList) copiedSourcesReadyFrom(name string, read stampReader) s
 		ready = "(" + ready + ") and (" + goingEvidenceSourcePresent(l, name, read) + ")"
 	}
 	if slices.Contains(goingRunRecords, name) {
-		run, noted := l[name].Parents[0], fmt.Sprintf("p.shape >= %d", GoingRunShapeWithSources)
-		if read != nil {
-			noted = read.exists(run, noted)
-		} else {
-			noted = "exists (select from public." + run.Table + " p where (" + run.On + ") and " + noted + ")"
-		}
-		ready = "(" + ready + ") and " + noted
+		ready = "(" + ready + ") and " + l.runNotesSources(name, read)
 	}
 	return ready
 }
@@ -135,11 +129,29 @@ func (l RowSecurityList) missingSource(edges []RowSecurityParent, read stampRead
 	return strings.Join(missing, " or ")
 }
 
+func (l RowSecurityList) missingCopy(name string, read stampReader) string {
+	switch {
+	case name == "going_request_sources" || name == "going_events":
+		return "not (" + goingEvidenceSourcePresent(l, name, read) + ")"
+	case l[name].ClosedUnplaced && slices.Contains(goingRunRecords, name):
+		return "not " + l.runNotesSources(name, read)
+	}
+	return l.missingSource(edgesThatCopy(l[name].edges(), true), read)
+}
+
+func (l RowSecurityList) missesSource(name string) bool {
+	return l.missingSource(edgesThatCopy(l[name].edges(), false), nil) != "" || l.missingCopy(name, nil) != ""
+}
+
 func (l RowSecurityList) missingTarget(name string, read stampReader) string {
 	missing := l.missingSource(edgesThatCopy(l[name].edges(), false), read)
-	copied := l.missingSource(edgesThatCopy(l[name].edges(), true), read)
-	if name == "going_request_sources" || name == "going_events" {
-		copied = "not (" + goingEvidenceSourcePresent(l, name, read) + ")"
+	copied := l.missingCopy(name, read)
+	if l[name].ClosedUnplaced {
+		if closed := l.closedCopies(name, read); copied != "" && closed != "" {
+			copied += " or " + closed
+		} else {
+			copied += closed
+		}
 	}
 	if copied == "" {
 		return missing

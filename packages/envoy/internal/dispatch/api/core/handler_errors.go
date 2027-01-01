@@ -170,8 +170,9 @@ type longValue struct {
 	Code apicode.Code `json:"-" dispatch:"private"`
 }
 
-// The check and the call both read longValueOf: PostgreSQL names the index only for a row of less
-// than 8,192 bytes. human says the caller is a person, whose write stores no actor of the body.
+// longValueOf names the value of the request that an index may refuse, since PostgreSQL names the
+// index only for a row of less than 8,192 bytes. human says the caller is a person, whose write
+// stores no actor of the body.
 func longValueOf(pattern string, path PathValues, body any, human bool) *longValue {
 	if actor := bodyField[*model.Actor](body, "Actor"); !human && actor != nil && len(actor.ID) > indexedBytes {
 		return &longValue{"actor.id", apicode.ActorKind}
@@ -255,6 +256,10 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		return
 	}
 	err = s.uploadRefusal(err)
+	conflicted := AnswersConflict(r, err)
+	if conflicted {
+		err = answeredConflictOf(r).refusal()
+	}
 	if r != nil {
 		err = s.RefuseWriteConflict(r.Context(), err)
 	}
@@ -263,7 +268,7 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		s.LogHandlerError(r, slog.LevelWarn, "dispatch: an index refused a value that the request names", err)
 		return
 	}
-	unlogged := accesslog.ClosedByClient(w, err) || callerLogsFailure(w)
+	unlogged := accesslog.ClosedByClient(w, err) || callerLogsFailure(w) || conflicted
 	var formRefusal *specFormRefusal
 	if errors.As(err, &formRefusal) {
 		WriteBody(w, r, apicode.SpecForm, 0, func(name string) any {
@@ -612,6 +617,7 @@ func init() {
 		(*Server).WriteEnvoyError,
 		(*Server).WriteMissingMessage,
 		(*Server).RefuseKeyed,
+		RecoverableWrite[StatusChangeRecovery].refuseKeyed,
 		RefusalConversionFields,
 		refuseFullQueue,
 		WriteError,
