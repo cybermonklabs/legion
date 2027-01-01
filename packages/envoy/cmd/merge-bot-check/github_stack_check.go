@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -103,10 +104,10 @@ func checkFaultPlanted(out *result, fault string, g *stackGroup, bot string, t g
 	}
 }
 
-// movedLayerUnready says why the group's moved head was not ready to merge by the group's call,
-// or returns "" when it was: approved by the bot, ci and the window's check read passed there,
-// and the configured check posted there. Then GitHub, if it refused the call, refused it for the
-// pin alone, and the run demonstrates that the pin holds.
+// movedLayerUnready says why the group's call does not show the pin, or returns "" when it does:
+// the moved head was ready to merge by the call (approved by the bot, ci and the window's check
+// read passed there, and the configured check posted there), and GitHub refused the call for the
+// pin alone.
 func movedLayerUnready(g *stackGroup, bot string, t githubStackTarget) string {
 	top, call := g.Stack[len(g.Stack)-1], g.MergeAsync
 	what := fmt.Sprintf("layer #%d", top.Number)
@@ -129,7 +130,11 @@ func movedLayerUnready(g *stackGroup, bot string, t githubStackTarget) string {
 	if why := strings.Join(append(posted.failures, posted.unknown...), "; "); why != "" {
 		return why
 	}
-	if text := strings.TrimSpace(cmp.Or(call.ResultMessage, call.Message)); call.pinRefused() && !slices.Equal(refusalReasons(text, t, call.SHA, g.MovedHead), []string{reasonPin}) {
+	text := strings.TrimSpace(cmp.Or(call.ResultMessage, call.Message))
+	switch {
+	case !call.pinRefused():
+		return fmt.Sprintf("GitHub did not refuse the group's call for the pin: the call answered HTTP %d, and the request reads %s", call.HTTPStatus, call.Result)
+	case !slices.Equal(refusalReasons(text, call.SHA, g.MovedHead), []string{reasonPin}):
 		return "GitHub refused the group's call for another reason than the pin: " + text
 	}
 	return ""
@@ -177,6 +182,9 @@ func checkStackRules(out *result, rules *[]branchRule, t githubStackTarget) {
 				out.unread("%s's rules record no strict_required_status_checks_policy (ruleset %d)", t.MainRef, rule.RulesetID)
 			case *strict:
 				out.unread("%s's rules require branches to be up to date before a merge (strict_required_status_checks_policy, ruleset %d): the plain squash moves main before the stack merges, so GitHub would refuse the stack", t.MainRef, rule.RulesetID)
+			}
+			if len(rule.Parameters.RequiredChecks) == 0 {
+				out.unread("%s's rules hold a required_status_checks rule that lists no check (ruleset %d)", t.MainRef, rule.RulesetID)
 			}
 			for _, check := range rule.Parameters.RequiredChecks {
 				app, ok := want[check.Context]
@@ -252,6 +260,9 @@ func checkStackProtection(out *result, protection *branchProtection, statusCheck
 		}
 	case statusChecks == nil:
 		out.unread("%s omits required_status_checks, and the record holds no read of %s's required status checks", where, t.MainRef)
+		return
+	case statusChecks.HTTPStatus == http.StatusNotFound && statusChecks.Message == "Required status checks not enabled" && (statusChecks.Contexts != nil || statusChecks.Checks != nil):
+		out.unread("%s's required status checks answered HTTP %d %q and also list checks", t.MainRef, statusChecks.HTTPStatus, statusChecks.Message)
 		return
 	case statusChecks.HTTPStatus == http.StatusNotFound && statusChecks.Message == "Required status checks not enabled":
 		return
@@ -760,32 +771,53 @@ const (
 	reasonPin         = "the pin"
 )
 
-// refusalReasons lists each reason GitHub's refusal text gives, in a fixed order: merge commits
-// not allowed, each of the profile's required checks the text quotes (or "a required check" for a
-// status check it names none of), a review, and the pin. A negative case passes only when the text
-// gives its one reason, so a refusal that also names another cannot pass for it. heads are the
-// shas whose mention names the pin.
-func refusalReasons(text string, t githubStackTarget, heads ...string) []string {
-	lower := strings.ToLower(text)
+// quotedName matches a name a refusal quotes.
+var quotedName = regexp.MustCompile(`"([^"]*)"`)
+
+// refusalReasons lists each reason GitHub's refusal text gives, once, in the order it gives them.
+// It reads the text a sentence at a time and skips GitHub's framing ("Repository rule violations
+// found", "Review and try the merge again"). A sentence gives merge commits not allowed, each
+// required check it quotes (or "a required check" when it quotes none), a review, or the pin. A
+// sentence that gives none of them is a reason of its own, so a refusal that also gives a reason
+// the checker does not know cannot pass. heads are the shas whose mention names the pin.
+func refusalReasons(text string, heads ...string) []string {
 	var reasons []string
-	if strings.Contains(lower, "merge commits are not allowed") {
-		reasons = append(reasons, reasonMergeMethod)
-	}
-	named := false
-	for _, check := range t.requiredChecks() {
-		if strings.Contains(text, strconv.Quote(check.name)) {
-			reasons = append(reasons, "the required check "+check.name)
-			named = true
+	for line := range strings.Lines(text) {
+		line = strings.TrimLeft(strings.TrimSpace(line), "-* ")
+		for sentence := range strings.SplitSeq(line, ". ") {
+			sentence = strings.TrimSuffix(strings.TrimSpace(sentence), ".")
+			lower := strings.ToLower(sentence)
+			if sentence == "" || strings.HasPrefix(lower, "repository rule violations found") || lower == "review and try the merge again" {
+				continue
+			}
+			var given []string
+			if strings.Contains(lower, "merge commits are not allowed") {
+				given = append(given, reasonMergeMethod)
+			}
+			if strings.Contains(lower, "status check") {
+				quoted := quotedName.FindAllStringSubmatch(sentence, -1)
+				for _, name := range quoted {
+					given = append(given, "the required check "+name[1])
+				}
+				if len(quoted) == 0 {
+					given = append(given, "a required check")
+				}
+			}
+			if strings.Contains(lower, "approv") || strings.Contains(lower, "code owner") || strings.Contains(lower, "review required") || strings.Contains(lower, "review is required") {
+				given = append(given, "a review")
+			}
+			if namesPin(sentence, heads...) {
+				given = append(given, reasonPin)
+			}
+			if len(given) == 0 {
+				given = append(given, "a reason the checker does not know: "+sentence)
+			}
+			for _, reason := range given {
+				if !slices.Contains(reasons, reason) {
+					reasons = append(reasons, reason)
+				}
+			}
 		}
-	}
-	if !named && strings.Contains(lower, "status check") {
-		reasons = append(reasons, "a required check")
-	}
-	if strings.Contains(lower, "approv") || strings.Contains(lower, "code owner") || strings.Contains(lower, "review required") || strings.Contains(lower, "review is required") {
-		reasons = append(reasons, "a review")
-	}
-	if namesPin(text, heads...) {
-		reasons = append(reasons, reasonPin)
 	}
 	return reasons
 }
@@ -844,7 +876,7 @@ func checkNegative(out *result, n *negativeCase, bot string, t githubStackTarget
 			want, other, heads = reasonPin, "the pin", []string{call.SHA, n.MovedHead}
 		}
 		switch {
-		case !slices.Equal(refusalReasons(text, t, heads...), []string{want}):
+		case !slices.Equal(refusalReasons(text, heads...), []string{want}):
 			out.unread("%s: GitHub refused it for another reason than %s: %s", n.Name, other, text)
 		case n.Name == caseMovedHead:
 			out.summary = append(out.summary, fmt.Sprintf("%s: GitHub refused it for the pin: %s", n.Name, text))

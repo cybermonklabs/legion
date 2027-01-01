@@ -1,28 +1,33 @@
 kind: Changed
 body: |-
   `merge-bot-check github-stack --profile cutover` requires the checks `required-set --profile
-  cutover` requires on `main`: `ci` from `--ci-app-id`, the configured check from
-  `--merge-bot-app-id` and the window's check (`--window-check`, default `merge-window`) from
-  `--window-app-id`, and no other check. `merge-bot` from App 5341240 alone no longer passes. A
-  missing check, a check from another App or from any App, any other required check, a `workflows`
-  rule, and a classic branch protection that requires a status check refuse a live run before its
-  first write and give UNKNOWN on a record. The run posts only the configured check: before it posts
-  for a merge call, it reads each head the call needs, in passes, until one pass shows `ci` and the
-  window's check passed at every head from their Apps (completed as success, neutral or skipped),
-  for up to 10 minutes, and records each read in `required_reads`. A negative case whose last read
-  of each head before its call does not show both passed is UNKNOWN. After each list of a head's
-  check runs the run reads the head's check-suite count (`check_suites`): GitHub lists check runs
-  from at most 1,000 check suites, so a head with more stops a live run, and a read with no count or
-  a count over 1,000 is UNKNOWN. A negative case passes only when GitHub's refusal gives its one
-  reason (merge commits not allowed, the configured check, or the pin); a refusal that gives
-  another reason as well is UNKNOWN. When main's classic branch protection answers 200 without
+  cutover` requires on `main`: `ci` (`--ci-check`, default `ci`, as in `required-set`) from
+  `--ci-app-id`, the configured check from `--merge-bot-app-id` and the window's check
+  (`--window-check`, default `merge-window`) from `--window-app-id`, and no other check. The record
+  keeps `ci_check`, and a record without it means `ci`. `merge-bot` from App 5341240 alone no
+  longer passes. A missing check, a check from another App or from any App, any other required
+  check, a `workflows` rule, a `required_status_checks` rule that lists no check, and a classic
+  branch protection that requires a status check refuse a live run before its first write and give
+  UNKNOWN on a record. The run posts only the configured check: before it posts for a merge call,
+  it reads each head the call needs, in passes, until one pass shows `ci` and the window's check
+  passed at every head from their Apps (completed as success, neutral or skipped), for up to 10
+  minutes, and records each read in `required_reads`. A negative case whose last read of each head
+  before its call does not show both passed is UNKNOWN, and a read with no time counts as no read.
+  After each list of a head's check runs the run reads the head's check-suite count
+  (`check_suites`): GitHub lists check runs from at most 1,000 check suites, so a head with more
+  stops a live run, and a read with no count or a count over 1,000 is UNKNOWN. A negative case
+  passes only when GitHub's refusal gives its one reason (merge commits not allowed, the configured
+  check, or the pin); a refusal that gives another reason as well, or a sentence the checker does
+  not know, is UNKNOWN. When main's classic branch protection answers 200 without
   `required_status_checks`, the run reads `.../protection/required_status_checks` into
-  `main_status_checks`, and a protection answer whose shape contradicts itself is UNKNOWN.
-  `--moved-layer` now approves the moved head, waits for `ci` and the window's check there and posts
-  the configured check on it before the group's call at the tested head, and the record must show
-  all three and a refusal for the pin alone. When GitHub does not merge a call, or the run stops
-  after a post (a cancelled context included), the run posts the configured check failed on each
-  head it posted on, on a context of its own.
+  `main_status_checks`, and a protection answer whose shape contradicts itself is UNKNOWN, as is a
+  404 "Required status checks not enabled" that also lists checks. `--moved-layer` now approves
+  the moved head, waits for `ci` and the window's check there and posts the configured check on it
+  before the group's call at the tested head, and the record must show all three and a refusal for
+  the pin alone; a group call GitHub did not refuse is UNKNOWN. When GitHub does not merge a call,
+  or the run stops during or after a post (a cancelled context included), the run posts the
+  configured check failed on each head it posted on, on a context of its own with a budget for
+  each post.
 time: 2027-01-01T11:17:10Z
 custom:
   Issue: INFRA-7964

@@ -10,17 +10,19 @@ import (
 
 const stackProfileCutover = "cutover"
 
-// stackCICheck is the name of ci, the check whose App --ci-app-id names.
+// stackCICheck is the default name of ci, the check --ci-check names. A record whose target holds
+// no ci_check means it.
 const stackCICheck = "ci"
 
 // githubStackTarget holds the operator's settings for a run: the App whose bot user posts the
-// check and merges, the check's name, the App that posts ci, the App that posts the window's check
-// and that check's name, the scratch repository's default branch, and the production repository
-// that the run refuses to write to.
+// check and merges, the check's name, the App that posts ci and ci's name, the App that posts the
+// window's check and that check's name, the scratch repository's default branch, and the
+// production repository that the run refuses to write to.
 type githubStackTarget struct {
 	AppID          int64  `json:"app_id"`
 	CheckName      string `json:"check_name"`
 	CIAppID        int64  `json:"ci_app_id"`
+	CICheck        string `json:"ci_check"`
 	WindowAppID    int64  `json:"window_app_id"`
 	WindowCheck    string `json:"window_check"`
 	MainRef        string `json:"main_ref"`
@@ -38,7 +40,7 @@ func (c stackCheck) String() string { return fmt.Sprintf("%s from App %d", c.nam
 // requiredChecks lists the required checks of the profile cutover: ci, the configured check and
 // the window's check, each from its App.
 func (t githubStackTarget) requiredChecks() []stackCheck {
-	return []stackCheck{{stackCICheck, t.CIAppID}, {t.CheckName, t.AppID}, {t.WindowCheck, t.WindowAppID}}
+	return []stackCheck{{t.CICheck, t.CIAppID}, {t.CheckName, t.AppID}, {t.WindowCheck, t.WindowAppID}}
 }
 
 func (t githubStackTarget) requiredSet() string {
@@ -49,7 +51,7 @@ func (t githubStackTarget) requiredSet() string {
 // besideChecks are the required checks the run does not post: ci and the window's check. The run
 // waits for them before it posts the configured check for a merge call.
 func (t githubStackTarget) besideChecks() []stackCheck {
-	return []stackCheck{{stackCICheck, t.CIAppID}, {t.WindowCheck, t.WindowAppID}}
+	return []stackCheck{{t.CICheck, t.CIAppID}, {t.WindowCheck, t.WindowAppID}}
 }
 
 // requiredRead is one read of a head's check runs that the run makes before a merge call. It
@@ -116,12 +118,13 @@ func (r requiredRead) unpassed(t githubStackTarget) string {
 
 // requiredUnmet judges the last read of head at or before by: it returns what unmet says of that
 // read, or "" when the read shows both checks passed. found is false when no read of head was made
-// by then, and unmet then names ci. Only the last read counts, so a later read that shows a check
-// failed overrides an earlier pass, and both checks must pass in one read.
+// by then, and unmet then names ci. A read with no time counts as no read. Only the last read
+// counts, so a later read that shows a check failed overrides an earlier pass, and both checks
+// must pass in one read.
 func requiredUnmet(reads []requiredRead, head string, by time.Time, t githubStackTarget) (unmet string, found bool) {
 	var last *requiredRead
 	for i := range reads {
-		if r := &reads[i]; r.Head == head && !r.At.After(by) && (last == nil || !r.At.Before(last.At)) {
+		if r := &reads[i]; r.Head == head && !r.At.IsZero() && !r.At.After(by) && (last == nil || !r.At.Before(last.At)) {
 			last = r
 		}
 	}

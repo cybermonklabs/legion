@@ -43,7 +43,7 @@ repository, and refuses the repository that `--production-repo` names.
 go run ./cmd/merge-bot-check github-stack --repo OWNER/SCRATCH --profile cutover \
   --production-repo OWNER/REPO --main-ref main \
   --merge-bot-app-id "$MERGE_BOT_APP_ID" --merge-bot-check merge-bot \
-  --ci-app-id "$CI_APP_ID" --window-app-id "$WINDOW_APP_ID" --window-check merge-window \
+  --ci-app-id "$CI_APP_ID" --ci-check ci --window-app-id "$WINDOW_APP_ID" --window-check merge-window \
   --record stack.json
 ```
 
@@ -53,8 +53,8 @@ check and the window's check, each from its App, from rulesets, and its classic 
 must require no status check. The run posts only the bot's check, so a workflow must post `ci`
 and the window must post its check there: before each merge call the run waits up to 10 minutes
 for both, and stops on a head with more than 1,000 check suites, since GitHub lists check runs
-from at most 1,000. When GitHub does not merge a call, or the run stops after a post, it posts the
-bot's check failed on each head it posted on.
+from at most 1,000. When GitHub does not merge a call, or the run stops during or after a post, it
+posts the bot's check failed on each head it posted on.
 
 Supply `--actions-config` to `staging`, `cause`, `untouched` and `goal` for live reads.
 In that JSON, `workflow` is the filename under `.github/workflows/`, such as `ci.yaml`.

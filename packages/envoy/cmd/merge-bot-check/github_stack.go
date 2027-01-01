@@ -23,11 +23,11 @@ import (
 
 func githubStackCommand() subcommand {
 	command := newSubcommand("github-stack", `Checks that a GitHub App lands a group of one plain pull request and a native GitHub stack at their tested heads. A separate author opens the pull requests. The reviewer token approves their tested heads and the bot token posts the configured check and makes the pinned squash calls. The checker reads the squash history, stack closure, and final tree, as well as GitHub's decisions in the missing merge method, missing lower-layer check, and moved-head cases.
-Rules: linear history, squash alone, no merge queue or up-to-date requirement, one approving review with a code owner's review, no code owner on the files the run writes, and the required checks of the profile cutover: ci from --ci-app-id, the configured check from the configured App and the window's check from --window-app-id, and no other check. Classic branch protection must require no status check. When its answer leaves required_status_checks out, the run reads them from their own endpoint.
+Rules: linear history, squash alone, no merge queue or up-to-date requirement, one approving review with a code owner's review, no code owner on the files the run writes, and the required checks of the profile cutover: ci from --ci-app-id, the configured check from the configured App and the window's check from --window-app-id, and no other check. ci is the check --ci-check names, ci by default. Each required_status_checks rule must list its checks. Classic branch protection must require no status check. When its answer leaves required_status_checks out, the run reads them from their own endpoint.
 Required checks: The run posts only the configured check. Before it posts the configured check for a merge call, it reads the check runs of each head the call needs, in passes, until one pass shows ci and the window's check passed at every head from their Apps, for up to 10 minutes, and records each read. After each list it reads the head's check-suite count: GitHub lists check runs from at most 1,000 check suites, so a head with more stops the run. A negative case whose last read of each head before its call does not show both passed, or has no count or a count over 1,000, is UNKNOWN, since GitHub may have refused it for one of those checks.
-Refusals: A negative case passes only when GitHub's refusal gives its one reason: merge commits not allowed for the missing merge method, the configured check for the missing lower-layer check, and the pin for the moved head. A refusal that gives another reason as well, such as another required check, a review or the pin, is UNKNOWN.
+Refusals: A negative case passes only when GitHub's refusal gives its one reason: merge commits not allowed for the missing merge method, the configured check for the missing lower-layer check, and the pin for the moved head. A refusal that gives another reason as well, such as another required check, a review or the pin, is UNKNOWN. Each sentence of the refusal must give one of those reasons or be GitHub's framing, such as "Repository rule violations found": a sentence the checker does not know counts as another reason. A --moved-layer record whose group call GitHub did not refuse is UNKNOWN, since it does not show the pin.
 Faults: --no-merge-method, --lower-unposted, --moved-layer or --wrong-staging plants one fault in the group and opens no negative case. --moved-layer readies the moved head as the route would (approved, ci and the window's check passed, the configured check posted) before the call at the tested head, so a refusal shows the pin. A record that names a fault it does not show is UNKNOWN.
-Cleanup: When GitHub does not merge a call, or the run stops after a post, the run posts the configured check failed on each head it posted on, on a context of its own, so GitHub cannot merge those heads later.
+Cleanup: When GitHub does not merge a call, or the run stops after a post or during one, the run posts the configured check failed on each head it posted on, on a context of its own with a budget for each post, so GitHub cannot merge those heads later.
 Tokens: GH_AUTHOR_TOKEN holds the separate author's token, GH_REVIEWER_TOKEN holds the configured App's reviewer token, and GH_TOKEN holds its installation token. The installation token must read current_user_can_bypass never on each applicable ruleset.
 Writes to the scratch repository.`,
 		collectGithubStack, checkGithubStack)
@@ -46,6 +46,7 @@ Writes to the scratch repository.`,
 		fs.Int64Var(&o.stackTarget.AppID, "merge-bot-app-id", 0, "GitHub App ID of the bot and reviewer")
 		fs.StringVar(&o.stackTarget.CheckName, "merge-bot-check", "", "required check name posted by the bot")
 		fs.Int64Var(&o.stackTarget.CIAppID, "ci-app-id", 0, "GitHub App ID that posts ci; main's rules must require ci from this App")
+		fs.StringVar(&o.stackTarget.CICheck, "ci-check", stackCICheck, "the name of ci, the check the branch requires from --ci-app-id")
 		fs.Int64Var(&o.stackTarget.WindowAppID, "window-app-id", 0, "GitHub App ID that posts the window's check, the check --window-check names; main's rules must require it from this App")
 		fs.StringVar(&o.stackTarget.WindowCheck, "window-check", checknames.MergeWindowCheck, "the name of the window's check")
 		fs.StringVar(&o.stackTarget.MainRef, "main-ref", "", "default branch of the scratch repository")
@@ -89,11 +90,13 @@ Writes to the scratch repository.`,
 		return validateReplayArguments(fs,
 			replayArgument{"merge-bot-app-id", t.AppID > 0, "be a positive GitHub App ID"},
 			replayArgument{"merge-bot-check", strings.TrimSpace(t.CheckName) != "", "name the required check"},
-			replayArgument{"merge-bot-check", t.CheckName != stackCICheck, "name the bot's check, not ci"},
+			replayArgument{"merge-bot-check", t.CheckName != t.CICheck, "name the bot's check, not ci"},
+			replayArgument{"ci-check", validCICheck(t.CICheck, t.WindowCheck) == nil, "name a check other than " + checknames.MergeBotCheck + " and the window's check"},
 			replayArgument{"ci-app-id", t.CIAppID > 0, "be a positive GitHub App ID"},
 			replayArgument{"window-app-id", t.WindowAppID > 0, "be a positive GitHub App ID"},
 			replayArgument{"window-check", strings.TrimSpace(t.WindowCheck) != "", "name the window's check"},
-			replayArgument{"window-check", t.WindowCheck != stackCICheck, "name the window's check, not ci"},
+			replayArgument{"window-check", t.WindowCheck != t.CICheck, "name the window's check, not ci"},
+			replayArgument{"window-check", t.WindowCheck != t.CheckName, "name a check other than the one --merge-bot-check names"},
 			replayArgument{"main-ref", validStackMainRef(t.MainRef), "name a literal branch without refs/heads/"},
 			replayArgument{"production-repo", repoName.MatchString(t.ProductionRepo), "name the operator's production repository as owner/repository"},
 		)
@@ -114,6 +117,7 @@ Writes to the scratch repository.`,
 			{"merge-bot-app-id", strconv.FormatInt(target.AppID, 10), strconv.FormatInt(flags.AppID, 10), target.AppID != 0},
 			{"merge-bot-check", target.CheckName, flags.CheckName, target.CheckName != ""},
 			{"ci-app-id", strconv.FormatInt(target.CIAppID, 10), strconv.FormatInt(flags.CIAppID, 10), target.CIAppID != 0},
+			{"ci-check", target.CICheck, flags.CICheck, target.CICheck != ""},
 			{"window-app-id", strconv.FormatInt(target.WindowAppID, 10), strconv.FormatInt(flags.WindowAppID, 10), target.WindowAppID != 0},
 			{"window-check", target.WindowCheck, flags.WindowCheck, target.WindowCheck != ""},
 			{"main-ref", target.MainRef, flags.MainRef, target.MainRef != ""},
@@ -150,12 +154,12 @@ func (t githubStackTarget) validate() error {
 		return errors.New("--window-check must name the window's check")
 	case t.WindowCheck == t.CheckName:
 		return fmt.Errorf("--window-check names %s, the check --merge-bot-check names, not the window's", t.WindowCheck)
-	case t.WindowCheck == stackCICheck:
-		return errors.New("--window-check names ci, not the window's check")
-	case t.CheckName == stackCICheck:
-		return errors.New("--merge-bot-check names ci, not the bot's check")
+	case t.WindowCheck == t.CICheck:
+		return fmt.Errorf("--window-check and --ci-check both name %s: the window's check and ci are two checks", t.WindowCheck)
+	case t.CheckName == t.CICheck:
+		return fmt.Errorf("--merge-bot-check and --ci-check both name %s: the bot's check and ci are two checks", t.CheckName)
 	}
-	return nil
+	return validCICheck(t.CICheck, t.WindowCheck)
 }
 
 func validStackMainRef(ref string) bool {
@@ -186,6 +190,7 @@ func recordedStackTarget(r *githubStackRecord, o options) (githubStackTarget, er
 		t.AppID = cmp.Or(t.AppID, flags.AppID)
 		t.CheckName = cmp.Or(t.CheckName, flags.CheckName)
 		t.CIAppID = cmp.Or(t.CIAppID, flags.CIAppID)
+		t.CICheck = cmp.Or(t.CICheck, flags.CICheck)
 		t.WindowAppID = cmp.Or(t.WindowAppID, flags.WindowAppID)
 		t.WindowCheck = cmp.Or(t.WindowCheck, flags.WindowCheck)
 		t.MainRef = cmp.Or(t.MainRef, flags.MainRef)
@@ -369,7 +374,7 @@ func (c *githubStackClient) landGroup(ctx context.Context, author, reviewer *api
 	}
 	post, err := c.postAfterRead(ctx, repo, base, plain.Number, plain.Head, &g.MainReads)
 	if err != nil {
-		return err
+		return c.abandon(ctx, repo, []mergeBotPost{post}, &g.FailurePosts, err)
 	}
 	g.Posts = append(g.Posts, post)
 	if r.App, err = c.checkApp(ctx, repo, post.Check.ID); err != nil {
@@ -396,7 +401,7 @@ func (c *githubStackClient) landGroup(ctx context.Context, author, reviewer *api
 		}
 		post, err := c.postAfterRead(ctx, repo, g.PlainMerge.MergeSHA, layer.Number, layer.Head, &g.MainReads)
 		if err != nil {
-			return c.abandon(ctx, repo, layerPosts, &g.FailurePosts, err)
+			return c.abandon(ctx, repo, append(layerPosts, post), &g.FailurePosts, err)
 		}
 		layerPosts = append(layerPosts, post)
 		g.Posts = append(g.Posts, post)
@@ -448,6 +453,7 @@ func (c *githubStackClient) plantMovedLayer(ctx context.Context, author, reviewe
 	}
 	post, err := c.postAfterRead(ctx, repo, g.PlainMerge.MergeSHA, top.Number, g.MovedHead, &g.MainReads)
 	if err != nil {
+		*posts = append(*posts, post)
 		return err
 	}
 	*posts = append(*posts, post)
@@ -505,7 +511,7 @@ func (c *githubStackClient) runNegative(ctx context.Context, author, reviewer *a
 	for _, i := range posting {
 		post, err := c.postAfterRead(ctx, repo, base, n.Stack[i].Number, heads[i], &n.MainReads)
 		if err != nil {
-			return c.abandon(ctx, repo, n.Posts, &n.FailurePosts, err)
+			return c.abandon(ctx, repo, append(n.Posts, post), &n.FailurePosts, err)
 		}
 		n.Posts = append(n.Posts, post)
 	}
@@ -531,6 +537,9 @@ func testedPulls(stack []stackPull) []pullRequest {
 	return prs
 }
 
+// postAfterRead posts the configured check passed on head once main reads expected. When the post
+// returns an error, GitHub may still have made the check, so the post names head and the caller
+// fails it. When main has moved, it returns no post.
 func (c *githubStackClient) postAfterRead(ctx context.Context, repo, expected string, number int, head string, reads *[]headRead) (mergeBotPost, error) {
 	sha, err := c.mainSHA(ctx, repo, c.target.MainRef)
 	if err != nil {
@@ -540,7 +549,11 @@ func (c *githubStackClient) postAfterRead(ctx context.Context, repo, expected st
 	if sha != expected {
 		return mergeBotPost{}, fmt.Errorf("%s is %s, not %s, before %s on #%d, so the run stops", c.target.MainRef, sha, expected, c.target.CheckName, number)
 	}
-	return c.postMergeBot(ctx, repo, number, head, "success")
+	post, err := c.postMergeBot(ctx, repo, number, head, "success")
+	if err != nil {
+		post.Check.HeadSHA = head
+	}
+	return post, err
 }
 
 // awaitRequired reads the check runs of every head a merge call needs, in passes, until one pass
@@ -566,7 +579,7 @@ func (c *githubStackClient) awaitRequired(ctx context.Context, repo string, head
 			}
 			read := requiredRead{Head: h.Head, At: time.Now().UTC(), Runs: []checkRun{}}
 			for _, run := range runs {
-				if run.Name == stackCICheck || run.Name == c.target.WindowCheck {
+				if run.Name == c.target.CICheck || run.Name == c.target.WindowCheck {
 					read.Runs = append(read.Runs, run)
 				}
 			}
@@ -633,19 +646,24 @@ func (c *githubStackClient) postMergeBot(ctx context.Context, repo string, numbe
 	return post, nil
 }
 
-// standingCleanupBudget bounds the calls that fail a run's standing posts. Tests shorten it.
+// standingCleanupBudget bounds each call that fails one of a run's standing posts. Tests shorten it.
 var standingCleanupBudget = 30 * time.Second
 
 // failStanding posts the configured check failed on each post's head, so GitHub cannot merge a
 // head the run stopped on. It runs on a context of its own, since the run's context may have
-// ended, which is when cleanup matters most, and it tries every post before it reports errors.
+// ended, which is when cleanup matters most, and gives each post its own budget, so a post that
+// hangs leaves the next their time. It tries every post before it reports errors, and skips a
+// post that names no head.
 func (c *githubStackClient) failStanding(ctx context.Context, repo string, posts []mergeBotPost) ([]mergeBotPost, error) {
-	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), standingCleanupBudget)
-	defer cancel()
 	var failed []mergeBotPost
 	var errs []error
 	for _, post := range posts {
+		if post.Check.HeadSHA == "" {
+			continue
+		}
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), standingCleanupBudget)
 		failure, err := c.postMergeBot(cleanup, repo, post.Number, post.Check.HeadSHA, "failure")
+		cancel()
 		if err != nil {
 			errs = append(errs, err)
 			continue

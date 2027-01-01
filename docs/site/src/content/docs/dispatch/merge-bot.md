@@ -1347,7 +1347,7 @@ retains the collected evidence, including an unsuccessful check.
   cases on their own stacks: no merge method (or a merge that leaves no merge commit), a lower layer without `merge-bot`, and a top head
   moved after its test, which the pinned `sha` must refuse. `main`'s rules must hold exactly one
   approving review with a code owner's review, as ruleset 12331919 does, and require exactly the
-  checks of the profile `cutover`, as `required-set --profile cutover` does: `ci` from
+  checks of the profile `cutover`, as `required-set --profile cutover` does: `ci` (`--ci-check`) from
   `--ci-app-id`, `merge-bot` from App 5341240 and `merge-window` (`--window-check`) from
   `--window-app-id`, with no other required check, no `workflows` rule and no classic protection
   that requires a status check. When the classic protection answer leaves out
@@ -1362,7 +1362,8 @@ retains the collected evidence, including an unsuccessful check.
   case whose last read of each head before its call does not show both passed, or has no count or
   a count over 1,000, is UNKNOWN, since GitHub may have refused it for one of those checks. A
   negative case passes only when GitHub's refusal gives its one reason (merge commits not allowed,
-  `merge-bot`, or the pin), not another reason as well. So the scratch repository needs a workflow
+  `merge-bot`, or the pin), not another reason as well: each sentence of the refusal must give one
+  of those reasons or be GitHub's framing. So the scratch repository needs a workflow
   that posts `ci` and the window serving it. It also refuses before its first write unless
   `GH_TOKEN` reads `current_user_can_bypass` `never` on each ruleset that applies `main`'s
   linear-history, `pull_request` or required-check rule: a bot token that may bypass a ruleset
@@ -1370,9 +1371,10 @@ retains the collected evidence, including an unsuccessful check.
   `--wrong-staging` plants that fault in a live run's group instead, and the check must then fail.
   `--moved-layer` approves the moved head, waits for `ci` and `merge-window` there and posts
   `merge-bot` on it before the call at the tested head, so GitHub can refuse the call only for the
-  pin. When GitHub does not merge a call, or the run stops after a post, the run posts `merge-bot`
-  failure on each head it posted on, on a context of its own, so a cancelled run leaves no success
-  standing. It refuses the production repository by name or by GitHub's id, any `--repo` that
+  pin, and the record must show that refusal. When GitHub does not merge a call, or the run stops
+  during or after a post, the run posts `merge-bot` failure on each head it posted on, on a context
+  of its own with a budget for each post, so a cancelled run leaves no success standing. It
+  refuses the production repository by name or by GitHub's id, any `--repo` that
   GitHub answers under another name, and any write that GitHub redirects. Never use this check as a
   read-only production query.
 - `writer` checks that every commit of `main`'s first-parent history that landed on a UTC day (by the update of `main`
