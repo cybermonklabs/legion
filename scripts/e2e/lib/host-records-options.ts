@@ -170,6 +170,7 @@ const schedules: readonly Schedule[] = [
   { case: "handled", name: "late-cards", placement: ["local"] },
   { case: "handled", name: "late-quote", placement: ["local"] },
   { case: "handled", name: "unsaved-line", placement: ["local"] },
+  { case: "handled", name: "card-at-a-lost-link", placement: ["local"] },
   { case: "handled", name: "server-away-after-a-clear", placement: ["local"] },
   { case: "handled", name: "while-the-link-moves", placement: ["local"] },
   { case: "handled", name: "two-terminals-after-a-lost-server", placement: ["local"] },

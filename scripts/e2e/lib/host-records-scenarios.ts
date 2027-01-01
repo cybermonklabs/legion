@@ -107,6 +107,7 @@ import {
   claudeWaitsBehindALine,
 } from "./host-records-claude-early-end";
 import { claudeCardBeforeTheStep } from "./host-records-claude-before-the-step";
+import { claudeCardAtALostLink } from "./host-records-claude-lost-link";
 import { claudeCarriedThenCompacted } from "./host-records-claude-carried-compacted";
 import { claudeLateCards } from "./host-records-claude-late-cards";
 import { claudeBesideABackgroundAgent } from "./host-records-claude-background-agent";
@@ -1123,6 +1124,7 @@ export class Scenarios {
       "late-cards": claudeLateCards,
       "late-quote": claudeLateQuote,
       "unsaved-line": claudeUnsavedLine,
+      "card-at-a-lost-link": claudeCardAtALostLink,
       "server-away-after-a-clear": claudeServerAwayAfterAClear,
       "while-the-link-moves": claudeWhileTheLinkMoves,
       "two-terminals-after-a-lost-server": claudeTwoTerminalsAfterALostServer,

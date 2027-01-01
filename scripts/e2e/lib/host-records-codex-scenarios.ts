@@ -58,6 +58,7 @@ import {
   codexWorkerPluginRestart,
 } from "./host-records-codex-review-cases";
 import { codexLoadedRoleResume, codexRoleResumeWithALateServer, codexRoleResumeWithAnEarlyServer } from "./host-records-codex-role-resume";
+import { codexOlderSessionRunsOnElsewhere } from "./host-records-codex-two-terminals";
 import { CodexModel } from "./host-records-codex-model";
 import { backUpStream, restoreStream } from "./host-records-codex-nats";
 import { runClosed } from "./host-records-codex-closed";
@@ -874,6 +875,9 @@ export class CodexScenarios {
           break;
         case "handled/late-role-resume":
           await codexRoleResumeWithALateServer(this, dir);
+          break;
+        case "handled/older-session-runs-on-elsewhere":
+          await codexOlderSessionRunsOnElsewhere(this, dir);
           break;
         case "handled/loaded-role-resume":
           await codexLoadedRoleResume(this, dir);
