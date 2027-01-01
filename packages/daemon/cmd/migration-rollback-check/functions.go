@@ -190,7 +190,6 @@ func (c *columnCatalog) read(tree *pgquery.ParseResult) []int {
 				case cmd.GetSubtype() == pgquery.AlterTableType_AT_AddColumn && def != nil:
 					c.columns[tableColumn{id, def.GetColname()}] = true
 				case cmd.GetSubtype() == pgquery.AlterTableType_AT_DropColumn:
-					delete(c.columns, tableColumn{id, cmd.GetName()})
 				}
 			}
 		case rename != nil && rename.GetRenameType() == pgquery.ObjectType_OBJECT_COLUMN:
