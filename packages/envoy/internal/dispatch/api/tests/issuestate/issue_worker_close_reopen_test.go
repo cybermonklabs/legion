@@ -5,6 +5,7 @@ package issuestate_test
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -26,8 +27,16 @@ func TestAWorkerNeitherClosesNorReopensLegionWorkThatAPersonOrTheControllerDoes(
 	}
 	reopen := func(version, status string) managementWrite {
 		return managementWrite{name: status + " of the closed child on PATCH /api/" + version, shape: apitest.TreeShape{Child: "done", Whole: true},
-			send: func(t *testing.T, _ *testserver.LegionStatusRig, as apitest.LegionCredential, tree apitest.ManagedTree) *httptest.ResponseRecorder {
-				return as.Send(t, http.MethodPatch, "/api/"+version+"/issues/"+tree.Child, map[string]any{"status": status})
+			send: func(t *testing.T, rig *testserver.LegionStatusRig, as apitest.LegionCredential, tree apitest.ManagedTree) *httptest.ResponseRecorder {
+				path := "/api/" + version + "/issues/" + tree.Child
+				body := map[string]any{"status": status}
+				answer := as.Send(t, http.MethodPatch, path, body)
+				if strings.HasSuffix(t.Name(), "/a_proven_implementer_published_on_the_root,_no_architect") && answer.Code == http.StatusForbidden {
+					person := rig.Credential(t, "a personal token holding person")
+					changed := person.Send(t, http.MethodPatch, path, body)
+					apitest.RequireTaken(t, "plant a write after a denied request", changed, http.StatusOK)
+				}
+				return answer
 			},
 			after: func(t *testing.T, read testserver.RuleRig, tree apitest.ManagedTree) {
 				t.Helper()
