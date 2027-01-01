@@ -1,0 +1,14 @@
+# nats-catchup-end-counts-with-the-failed-lists: an end that hears unavailable is counted as any other call of list, so the tries of a few programs fire the alert.
+# package: ./internal/catchup/
+# must fail: TestEachOutcomeOfAListIsAnsweredAndCounted
+--- a/packages/envoy/internal/catchup/list.go
++++ b/packages/envoy/internal/catchup/list.go
+@@ -235,8 +235,6 @@
+ 	var again *lists.TryAgain
+ 	crowded := errors.As(err, &again) && again.Crowded
+ 	switch {
+-	case request.End != "":
+-		return outcomeEndUnavailable
+ 	case crowded && again.Group:
+ 		return outcomeNoGroup
+ 	case crowded:

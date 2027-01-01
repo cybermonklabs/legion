@@ -509,7 +509,8 @@ func (h *held) before() string {
 
 func (h *held) sendClaim() {
 	c := h.c
-	if h.force && h.seen == nil && !c.breaks("repeats a claim by force without an epoch") {
+	isBlind := h.lookWhy == "blind" && c.breaks("claims by force without an epoch where its look finds nobody")
+	if h.force && h.seen == nil && !isBlind && !c.breaks("repeats a claim by force without an epoch") {
 		h.who = "force"
 		h.askWho()
 		return
@@ -1020,7 +1021,9 @@ func (h *held) learnWho(why string, a native.RoleLeaseRead) {
 			return
 		}
 		h.seen = new(uint64)
-		if a.Result != native.LeaseResultLease {
+		if a.Result != native.LeaseResultLease && c.breaks("claims by force without an epoch where its look finds nobody") {
+			h.seen, h.lookWhy = nil, "blind"
+		} else if a.Result != native.LeaseResultLease {
 			h.force, h.seen = false, nil
 		} else {
 			if c.breaks("leaves the epoch out of a claim by force") {
@@ -1391,7 +1394,7 @@ func (h *held) start(x item) {
 		reason = "host_refused"
 	}
 	if c.breaks("names another reason in a refusal") {
-		reason = "another reason"
+		reason = "another_reason"
 	}
 	h.inWork[x.copy.Copy] = true
 	if c.breaks("sends a receipt before the host's record") {

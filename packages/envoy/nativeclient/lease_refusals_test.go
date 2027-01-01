@@ -629,8 +629,7 @@ func TestLeaseAYoungClaimByForceOutlivesALookBehindIt(t *testing.T) {
 		h := newLeaseHand(t)
 		h.tellsLost, h.wrong = true, func(what string) { t.Errorf("stored %v: %s", isStored, what) }
 		h.claim(true, scriptTime(10))
-		h.answered(h.goesAt(10, "read"), leaseAnswer{result: "no_lease"}, scriptTime(10.1))
-		h.goesAt(10.1, "claim")
+		h.blindAt(10, 10.1)
 		h.disconnects(scriptTime(10.8))
 		h.connects(scriptTime(10.9))
 		h.answered(h.sent(leaseCall{verb: "read"}, 0, scriptTime(10.9)), leaseOf(leaseB, 2), scriptTime(11))
@@ -778,8 +777,8 @@ func TestLeaseNoClaimGoesWhileAYoungOneCanStillWin(t *testing.T) {
 
 func TestLeaseTheLooksGoOnWhileAForceWaits(t *testing.T) {
 	playLeaseScripts(t, []leaseScript{
-		{"S95 a claim by force has to wait for half an hour, and the read behind it is lost", "none", 90, "claim@0-0.5 lost, claim@4.9-9 waits 1800 answers 13.4, read@9-12.9 lost", "0 host claim, 1 host force, 400 B takes", 1000, "lost B@451", "B", "none", ""},
-		{"the same, and that read says nobody: the soft claim wins", "none", 90, "claim@0-0.5 lost, claim@4.9-9 waits 1800 answers 13.4", "0 host claim, 1 host force, 400 B takes", 1000, "held@12, lost B@451", "B", "none", ""},
+		{"S95 a claim by force has to wait for half an hour, and the read behind it is lost", "none", 90, "claim@0-0.5 lost, claim@4.9-12 waits 1800 answers 13.4, read@9-12.9 lost", "0 host claim, 1 host force, 400 B takes", 1000, "lost B@451", "B", "", ""},
+		{"only the first try has to wait, and the next one wins", "none", 90, "claim@0-0.5 lost, claim@4.9-9 waits 1800 answers 13.4", "0 host claim, 1 host force, 400 B takes", 1000, "held@12, lost B@451", "B", "", ""},
 	})
 }
 
@@ -889,12 +888,13 @@ func TestLeaseAForceThatNamesAnEpochOutlivesALookThatNamesANewerHolder(t *testin
 func TestLeaseAYoungClaimByForceIsNotFollowedWhileItCanWin(t *testing.T) {
 	h := newLeaseHand(t)
 	h.claim(true, scriptTime(0))
-	h.answered(h.goesAt(0, "read"), leaseAnswer{result: "no_lease"}, scriptTime(0.25))
-	h.goesAt(0.25, "claim")
+	h.blindAt(0, 0.25)
 	h.changesRights(scriptTime(0.5))
 	h.connects(scriptTime(0.5))
-	h.answered(h.goesAt(0.5, "read"), leaseAnswer{result: "no_lease"}, scriptTime(0.75))
-	if due := h.dueAt(0.75); due.call.verb != "" || due.at.Before(scriptTime(5.25)) {
+	for _, at := range []float64{0.5, 0.75} {
+		h.answered(h.goesAt(at, "read"), leaseNone, scriptTime(at+0.25))
+	}
+	if due := h.dueAt(1); due.call.verb != "" || due.at.Before(scriptTime(5.25)) {
 		t.Errorf("the claim by force is half a second old, and %+v is due", due)
 	}
 }
