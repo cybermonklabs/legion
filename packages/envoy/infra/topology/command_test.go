@@ -151,7 +151,6 @@ func madeLines() []string {
 		"made stream ENVOY_MEASURE",
 		"made stream KV_legion_tasks",
 		"made stream KV_envoy_private_projects",
-		"made stream KV_envoy_privacy_answer",
 		"made stream ENVOY_CI_EVENTS",
 		"made consumer clickhouse-ci on stream ENVOY_CI_EVENTS",
 		"made stream ENVOY_INTAKE_DELIVERIES",

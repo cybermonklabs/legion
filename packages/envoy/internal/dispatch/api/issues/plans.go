@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/treelocks"
@@ -145,7 +146,7 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 		if taskForm && !unchanged(held) || !taskForm && !input.MatchesLegacyPlan(held) {
 			return false
 		}
-		core.WriteJSON(w, http.StatusOK, core.PlanRecord(held))
+		routing.WriteJSON(w, http.StatusOK, core.PlanRecord(held))
 		return true
 	}
 	graphWrite := false
@@ -329,7 +330,7 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 				s.WriteHandlerError(w, r, err)
 				return
 			}
-			core.WriteJSON(w, http.StatusOK, core.PlanRecord(*previous))
+			routing.WriteJSON(w, http.StatusOK, core.PlanRecord(*previous))
 			return
 		}
 		previous.CarryTaskSlotKeys(planID, input.Source, input.Generation, tasks)
@@ -379,11 +380,6 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 			}
 		}
 	}
-	carried, err := readCarriedPlanWorkflow(ctx, tx, key, previous)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	checkAttestations := taskForm && holder.Current
 	var priorWorkflow *workflowstore.TaskWorkflow
 	if checkAttestations && previous.TaskForm() && !previous.FixedGroup() {
@@ -392,6 +388,11 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 			s.WriteHandlerError(w, r, err)
 			return
 		}
+	}
+	carried, err := readCarriedPlanWorkflow(ctx, tx, key, previous, priorWorkflow)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
 	}
 	written, set, err := workflowstore.PutPlan(r.Context(), tx, workflowstore.PlanWrite{
 		ID: planID, Issue: key, Project: &project, Source: input.Source,
@@ -478,7 +479,7 @@ func (s *Server) answerPlanDispositionReplay(w http.ResponseWriter, r *http.Requ
 		for _, eventID := range eventIDs {
 			events.ObserveCommittedID(r.Context(), eventID)
 		}
-		core.WriteJSON(w, http.StatusOK, record)
+		routing.WriteJSON(w, http.StatusOK, record)
 	}
 	return true
 }
@@ -528,8 +529,8 @@ func (s *Server) commitPlanDisposition(w http.ResponseWriter, r *http.Request, t
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.Publish(ctx, committed...)
-	core.WriteJSON(w, http.StatusOK, record)
+	s.PublishAt(ctx, ledger.CommittedAt(), committed...)
+	routing.WriteJSON(w, http.StatusOK, record)
 }
 
 // refuseLegacyPlanWrite runs under the issue owner lock, before a positional plan is written. Once the
@@ -624,7 +625,7 @@ func (s *Server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
 	}
 	if changesTaskPlanGraph(write.previous, selected.ID, selected.Tasks) {
 		if _, err := tx.Exec(ctx, `select check_states_owe($1) where exists (
-			select from workflow_task_attempt_inputs where issue_key = $1 and not attests)`, write.issue); err != nil {
+			select from workflow_task_attempt_inputs where issue_key = $1)`, write.issue); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -652,8 +653,8 @@ func (s *Server) commitPlanWithNotices(w http.ResponseWriter, r *http.Request, t
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.Publish(ctx, append(core.AppendedEvents(append([]*model.Event{planEvent}, notices...)...), appended...)...)
-	core.WriteJSON(w, http.StatusOK, record)
+	s.PublishAt(ctx, ledger.CommittedAt(), append(core.AppendedEvents(append([]*model.Event{planEvent}, notices...)...), appended...)...)
+	routing.WriteJSON(w, http.StatusOK, record)
 }
 
 func changesTaskPlanGraph(previous *workflowstore.Plan, planID string, tasks []workflowstore.PlanTask) bool {
@@ -824,7 +825,7 @@ func (s *Server) putImportedPlanText(w http.ResponseWriter, r *http.Request, tx 
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		core.WriteJSON(w, http.StatusOK, reply)
+		routing.WriteJSON(w, http.StatusOK, reply)
 		return
 	}
 	if held.Document.Version != *input.PreviousVersion {

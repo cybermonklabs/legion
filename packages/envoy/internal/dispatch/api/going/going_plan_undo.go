@@ -21,10 +21,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func (s *Server) authorizeGoingReversal(w http.ResponseWriter, r *http.Request) bool {
-	if _, ok := s.SignedRunGrant(w, r, core.CallerRule{Kind: core.CallerSignInPersonForAPI}); !ok {
+	if _, ok := s.SignedRunGrant(w, r, routing.Caller{Kind: routing.CallerSignInPerson}); !ok {
 		return false
 	}
 	if _, ok := parseGoingRunID(w, r); !ok {
@@ -195,7 +196,7 @@ func (s *Server) reverseGoingRun(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		s.WriteHandlerError(w, r, err)
 	default:
-		core.WriteJSON(w, http.StatusOK, undone)
+		routing.WriteJSON(w, http.StatusOK, undone)
 	}
 }
 
@@ -534,6 +535,10 @@ func (s *Server) prepareGoingUndo(ctx context.Context, reader *PlanBackend, run 
 	}
 	body := map[string]json.RawMessage{}
 	for _, field := range effect.Fields {
+		if field == "advances" && !reader.viewer.Open {
+			line.Fields = append(line.Fields, keptGoingField(field, nil))
+			continue
+		}
 		writer, newer, err := goingLaterWriter(ctx, reader.Q, issue.Key, run, goingplan.IssueField(field), effect.Sequence, effect.Kind == "create")
 		if err != nil {
 			return goingplan.Call{}, nil, err

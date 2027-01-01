@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/nats-io/nats.go"
@@ -32,7 +33,7 @@ func plantConsumerSkip(t *testing.T, rig liveRig, r *Reader, from uint64) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.handle, r.consumer = consumer, consumer.CachedInfo().Name
+	r.consumer = consumer.CachedInfo().Name
 	r.deliverySeq = 0
 }
 
@@ -89,12 +90,8 @@ func TestLiveASkippedMessageWithABrokenHeaderIsTheOneThatADeliveryGives(t *testi
 
 func TestLiveReaderReportsOnlyLeaderConfirmedHole(t *testing.T) {
 	rig := newLiveRig(t)
-	rig.publish(t, 6)
-	for _, seq := range []uint64{3, 4} {
-		if err := rig.stream.DeleteMsg(testwait.Context(t), seq); err != nil {
-			t.Fatal(err)
-		}
-	}
+	rig.publish(t, 5)
+	rig.deleteThenPublish(t, 6, 3, 4)
 	r := openReader(t, rig, 2)
 	plantConsumerSkip(t, rig, r, 6)
 	got, err := r.Next(testwait.Context(t))
@@ -157,16 +154,47 @@ func TestLiveAReaderTakesNoOtherStreamForItsLog(t *testing.T) {
 	}
 }
 
+func TestLiveTheLogsStateIsTakenFromItsLeaderAlone(t *testing.T) {
+	rig := newOneServerRig(t)
+	rig.publish(t, 3)
+	member := testnats.StartStartingMember(t, rig.conn.ConnectedUrl(), "LOG")
+	conn := testnats.Connect(t, member.URL())
+	t.Cleanup(conn.Close)
+	js, err := jetstream.New(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := testwait.Context(t)
+	member.Answers(func(bool) bool { return true })
+	if info, err := ReadInfo(ctx, js, "LOG"); !errors.Is(err, bus.ErrNotFromLeader) {
+		t.Fatalf("a member that has just started says that the log goes from %d to %d (%v), want no answer", info.First, info.Last, err)
+	}
+	if _, err := Open(ctx, js, "LOG", 1); !errors.Is(err, bus.ErrNotFromLeader) {
+		t.Fatalf("a reader opens by the answer of a member that has just started: %v", err)
+	}
+	member.Answers(nil)
+	if info, err := ReadInfo(ctx, js, "LOG"); err != nil || info.First != 1 || info.Last != 3 || info.Lead.Server == "" {
+		t.Fatalf("the leader says that the log goes from %d to %d under %+v (%v), want 1 to 3", info.First, info.Last, info.Lead, err)
+	}
+}
+
 func TestLiveAReaderTakesNoOtherConsumerForItsOwn(t *testing.T) {
 	rig := newOneServerRig(t)
 	rig.publish(t, 2)
 	if _, err := rig.js.CreateConsumer(testwait.Context(t), "LOG", jetstream.ConsumerConfig{Name: "other", AckPolicy: jetstream.AckNonePolicy}); err != nil {
 		t.Fatal(err)
 	}
-	rig.crossFirst(t, "$JS.API.CONSUMER.CREATE.LOG.", "$JS.API.CONSUMER.INFO.LOG.other", "")
+	rig.crossFirst(t, apiCreate+"LOG.", "$JS.API.CONSUMER.INFO.LOG.other", "")
 	if _, err := Open(testwait.Context(t), rig.js, "LOG", 1); !unanswered.Is(err) {
 		t.Fatalf("Open got another reader's consumer and answers %v, want a missing answer", err)
 	}
+	testwait.Eventually(t, "the consumer whose making got another's answer is gone", func() bool {
+		var names []string
+		for name := range rig.stream.ConsumerNames(testwait.Context(t)).Name() {
+			names = append(names, name)
+		}
+		return slices.Equal(names, []string{"other"})
+	})
 	if got, err := openReader(t, rig, 1).Next(testwait.Context(t)); err != nil || got.Seq != 1 {
 		t.Fatalf("the next reader's first message: %d, %v", got.Seq, err)
 	}
