@@ -268,7 +268,6 @@ func walkDownRanges(t *testing.T, migrations []pgmigrate.Migration, ranges []dow
 	t.Run("migration ranges", func(t *testing.T) {
 		for part, r := range ranges {
 			t.Run(fmt.Sprintf("%d–%d", migrations[r.start].Version, migrations[r.last].Version), func(t *testing.T) {
-				t.Parallel()
 				began := time.Now()
 				ran, failures := checkDownFiles(t, t.Context(), migrations, ladder, r.start, r.end)
 				walks[part] = downWalk{ran: ran, began: began, ended: time.Now()}
