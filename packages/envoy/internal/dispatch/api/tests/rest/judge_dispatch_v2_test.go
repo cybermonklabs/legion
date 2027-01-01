@@ -10,9 +10,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
@@ -160,7 +160,7 @@ func TestTheJudgeIsRefusedEveryOtherQueryOfItsV2Reads(t *testing.T) {
 		t.Helper()
 		response := f.rig.Serve(f.Class(judgeFixtureService).Request(t, http.MethodGet, target, nil))
 		refusal := apitest.GateRefusalOf(response)
-		if got := (*api.NewHandlerRefusalForTest(api.HandlerRefusalFieldsForTest{Status: response.Code, Code: refusal.Code, Message: refusal.Error})); got != want {
+		if got := (*requestkit.NewHandlerRefusalForTest(requestkit.HandlerRefusalFieldsForTest{Status: response.Code, Code: refusal.Code, Message: refusal.Error})); got != want {
 			t.Errorf("GET %s answered the judge %+v, want %+v", target, got, want)
 		}
 	}

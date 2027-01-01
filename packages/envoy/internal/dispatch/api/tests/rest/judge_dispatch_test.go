@@ -41,6 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -468,25 +469,25 @@ func TestTheJudgeCredentialServesOnlyJudgeReads(t *testing.T) {
 	} {
 		f.expectStatus(t, f.judge, tc.method, tc.path, http.StatusUnauthorized)
 	}
-	f.expectStatus(t, f.judge, http.MethodGet, api.OpenAPIV2Path, http.StatusOK)
+	f.expectStatus(t, f.judge, http.MethodGet, requestkit.OpenAPIV2Path, http.StatusOK)
 	f.expectStatus(t, f.other, http.MethodGet, "/api/v2/me", http.StatusOK)
-	f.expectStatus(t, f.other, http.MethodGet, api.OpenAPIV2Path, http.StatusOK)
+	f.expectStatus(t, f.other, http.MethodGet, requestkit.OpenAPIV2Path, http.StatusOK)
 	f.expectStatus(t, f.other, http.MethodGet, "/api/v1/issues/"+issue, http.StatusOK)
 }
 
-func serviceTokenRefusal(t *testing.T, served *api.ServerForTest, service string) api.HandlerRefusalForTest {
+func serviceTokenRefusal(t *testing.T, served *api.ServerForTest, service string) requestkit.HandlerRefusalForTest {
 	t.Helper()
 	switch service {
 	case judgeFixtureService:
-		return *api.NewHandlerRefusalForTest(api.HandlerRefusalFieldsForTest{Status: http.StatusUnauthorized, Code: "UNAUTHORIZED", Message: "invalid bearer token"})
+		return *requestkit.NewHandlerRefusalForTest(requestkit.HandlerRefusalFieldsForTest{Status: http.StatusUnauthorized, Code: "UNAUTHORIZED", Message: "invalid bearer token"})
 	case publisherFixtureService:
 		if (*api.ServerPublisherRefusalForTest(served)) == "" {
 			t.Fatal("the registered server has no publisher refusal")
 		}
-		return *api.NewHandlerRefusalForTest(api.HandlerRefusalFieldsForTest{Status: http.StatusForbidden, Code: "READ_ONLY_TOKEN", Message: (*api.ServerPublisherRefusalForTest(served))})
+		return *requestkit.NewHandlerRefusalForTest(requestkit.HandlerRefusalFieldsForTest{Status: http.StatusForbidden, Code: "READ_ONLY_TOKEN", Message: (*api.ServerPublisherRefusalForTest(served))})
 	}
 	t.Fatalf("no refusal is declared for the service %q", service)
-	return api.HandlerRefusalForTest{}
+	return requestkit.HandlerRefusalForTest{}
 }
 
 func mountedIntrospectionRoutes(t *testing.T, served *api.ServerForTest) []core.ApiRouteForTest {
@@ -561,7 +562,7 @@ func TestAMalformedServiceTokenIsRefusedOnItsReadsAndCallerIntrospection(t *test
 					request := caller.Presenting(t, route.Method, probe.path, row.name, probe.body)
 					response := rig.Serve(request)
 					refusal := apitest.GateRefusalOf(response)
-					if got := (*api.NewHandlerRefusalForTest(api.HandlerRefusalFieldsForTest{Status: response.Code, Code: refusal.Code, Message: refusal.Error})); got != want {
+					if got := (*requestkit.NewHandlerRefusalForTest(requestkit.HandlerRefusalFieldsForTest{Status: response.Code, Code: refusal.Code, Message: refusal.Error})); got != want {
 						t.Errorf("the mounted route answered %+v, want %+v", got, want)
 					}
 					judged, err := api.ServerJudgeLimitedTokenForTest(rig.Served, t.Context(), nil, judgedCaller,
@@ -607,7 +608,7 @@ func TestCallerIntrospectionKeepsEachServiceShapeCondition(t *testing.T) {
 					response := httptest.NewRecorder()
 					api.WithAPIVersionForTest(route.Version, gate).ServeHTTP(response, request)
 					refusal := apitest.GateRefusalOf(response)
-					if got := (*api.NewHandlerRefusalForTest(api.HandlerRefusalFieldsForTest{Status: response.Code, Code: refusal.Code, Message: refusal.Error})); got != want || ran != 0 {
+					if got := (*requestkit.NewHandlerRefusalForTest(requestkit.HandlerRefusalFieldsForTest{Status: response.Code, Code: refusal.Code, Message: refusal.Error})); got != want || ran != 0 {
 						t.Errorf("the shape gate answered %+v and ran its handler %d times, want %+v and no handler run", got, ran, want)
 					}
 				})
@@ -635,7 +636,7 @@ func TestAServiceTokenGetsAdviceButStillCannotWrite(t *testing.T) {
 			answered := rig.Ask(t, class, "dispatch_issue_update", targets, policy)
 			want := apitest.CapabilityStepForTest{
 				Method: http.MethodPatch, Route: "/api/v2/issues/{key}", Path: "/api/v2/issues/" + issue,
-				Verdict: "denied", Code: api.HandlerRefusalCodeForTest(&refusal), Message: api.HandlerRefusalMessageForTest(&refusal),
+				Verdict: "denied", Code: requestkit.HandlerRefusalCodeForTest(&refusal), Message: requestkit.HandlerRefusalMessageForTest(&refusal),
 			}
 			if step := apitest.OneStep(t, issue, answered.Answer); step != want || answered.Answer.Decision != "denied" || len(answered.Answer.Gaps) != 0 {
 				t.Errorf("%s's advice on %s is %+v, want the one step %+v and no gap", service, issue, answered.Answer, want)
@@ -645,7 +646,7 @@ func TestAServiceTokenGetsAdviceButStillCannotWrite(t *testing.T) {
 			if err := json.Unmarshal([]byte(call.Body), &refused); err != nil {
 				t.Fatalf("%s's PATCH of %s answered %d %s, which is no refusal: %v", service, issue, call.Status, call.Body, err)
 			}
-			if got := (*api.NewHandlerRefusalForTest(api.HandlerRefusalFieldsForTest{Status: call.Status, Code: refused.Code, Message: refused.Error})); got != refusal ||
+			if got := (*requestkit.NewHandlerRefusalForTest(requestkit.HandlerRefusalFieldsForTest{Status: call.Status, Code: refused.Code, Message: refused.Error})); got != refusal ||
 				call.Method != want.Method || call.Path != want.Path {
 				t.Errorf("%s's %s %s answered %+v, want PATCH %s refused %+v", service, call.Method, call.Path, got, want.Path, refusal)
 			}
@@ -653,7 +654,7 @@ func TestAServiceTokenGetsAdviceButStillCannotWrite(t *testing.T) {
 		}
 		t.Run(service, func(t *testing.T) {
 			t.Run("openapi", func(t *testing.T) {
-				apitest.RequireTaken(t, service+" reads the API document", f.rig.Serve(class.Request(t, http.MethodGet, api.OpenAPIV2Path, nil)), http.StatusOK)
+				apitest.RequireTaken(t, service+" reads the API document", f.rig.Serve(class.Request(t, http.MethodGet, requestkit.OpenAPIV2Path, nil)), http.StatusOK)
 			})
 			t.Run("title-update", func(t *testing.T) {
 				advice(t, public)
@@ -669,7 +670,7 @@ func TestAServiceTokenGetsAdviceButStillCannotWrite(t *testing.T) {
 					answered := rig.Ask(t, class, "dispatch_comment", nil,
 						map[string]any{"reply_to": replyTo})
 					requireReplyOnEachRoute(t, "reply_to-only advice", answered.Answer,
-						apitest.CapabilityStepForTest{Verdict: "denied", Code: api.HandlerRefusalCodeForTest(&refusal), Message: api.HandlerRefusalMessageForTest(&refusal)})
+						apitest.CapabilityStepForTest{Verdict: "denied", Code: requestkit.HandlerRefusalCodeForTest(&refusal), Message: requestkit.HandlerRefusalMessageForTest(&refusal)})
 					answers[i] = strings.ReplaceAll(answered.Response.Body.String(), replyTo, "<supplied-comment>")
 				}
 				if answers[0] != answers[1] {
@@ -701,7 +702,7 @@ func TestTheJudgeTokenIsRefusedOnEveryRouteButItsReadsAndCallerIntrospection(t *
 	response := httptest.NewRecorder()
 	mux.ServeHTTP(response, request)
 	got := apitest.GateRefusalOf(response)
-	if want := serviceTokenRefusal(t, f.rig.Served, judgeFixtureService); (*api.NewHandlerRefusalForTest(api.HandlerRefusalFieldsForTest{Status: response.Code, Code: got.Code, Message: got.Error})) != want {
+	if want := serviceTokenRefusal(t, f.rig.Served, judgeFixtureService); (*requestkit.NewHandlerRefusalForTest(requestkit.HandlerRefusalFieldsForTest{Status: response.Code, Code: got.Code, Message: got.Error})) != want {
 		t.Errorf("another artifact's text answered the judge's token %d %s, want %+v", response.Code, response.Body.String(), want)
 	}
 }
@@ -712,15 +713,15 @@ func TestTheLegionPublisherTokenIsRefusedOnEveryRouteButItsStagingAndCallerIntro
 		"GET /api/v2/merge-bot/staging": "/api/v2/merge-bot/staging?day=2026-12-07&repo=cybermonklabs%2Flegion",
 	})
 	routeNames := regexp.MustCompile(`(?:GET|POST|PUT|PATCH|DELETE) /[^ ,;)]+`)
-	gotRoutes := routeNames.FindAllString(api.HandlerRefusalMessageForTest(&refusal), -1)
+	gotRoutes := routeNames.FindAllString(requestkit.HandlerRefusalMessageForTest(&refusal), -1)
 	slices.Sort(gotRoutes)
 	slices.Sort(admitted)
 	if !slices.Equal(gotRoutes, admitted) {
-		t.Errorf("publisher refusal %q names %v, want the admitted routes %v", api.HandlerRefusalMessageForTest(&refusal), gotRoutes, admitted)
+		t.Errorf("publisher refusal %q names %v, want the admitted routes %v", requestkit.HandlerRefusalMessageForTest(&refusal), gotRoutes, admitted)
 	}
 }
 
-func requireServiceTokenHeldToItsRoutes(t *testing.T, f judgeDispatchFixture, service string, own map[string]string) ([]string, api.HandlerRefusalForTest) {
+func requireServiceTokenHeldToItsRoutes(t *testing.T, f judgeDispatchFixture, service string, own map[string]string) ([]string, requestkit.HandlerRefusalForTest) {
 	t.Helper()
 	served, class := f.rig.Served, f.Class(service)
 	expectedRefusal := serviceTokenRefusal(t, served, service)
@@ -744,7 +745,7 @@ func requireServiceTokenHeldToItsRoutes(t *testing.T, f judgeDispatchFixture, se
 			return admitted
 		}
 		refusal := apitest.GateRefusalOf(response)
-		return testserver.LayerVerdict{Passed: ran != 0, Refusal: *api.NewHandlerRefusalForTest(api.HandlerRefusalFieldsForTest{Status: response.Code, Code: refusal.Code, Message: refusal.Error})}
+		return testserver.LayerVerdict{Passed: ran != 0, Refusal: *requestkit.NewHandlerRefusalForTest(requestkit.HandlerRefusalFieldsForTest{Status: response.Code, Code: refusal.Code, Message: refusal.Error})}
 	}
 
 	table := apptest.ReadOnlyTable()
