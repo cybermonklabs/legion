@@ -1120,19 +1120,6 @@ function createLink(): SessionLink {
     return stored
   }
 
-  const tokenOf = (claim: AppendClaim | undefined): string | undefined =>
-    claim?.name?.token ?? claim?.token
-
-  const attributeEntering = async (
-    claim: AppendClaim,
-    row: ModRowAttribution,
-  ): Promise<ModRowAttributionAnswer> => {
-    const answer = await attribute(row)
-    const token = tokenOf(claim)
-    if (answer.saved || token === undefined || token === row.token) return answer
-    return await attributeEntering(claim, { ...row, token })
-  }
-
   const appended: SessionLink["appended"] = async (...given) => {
     const [e, door, next] = given
     const { content } = e.message
@@ -1154,20 +1141,14 @@ function createLink(): SessionLink {
       refuseSend(armed)
       return await withText(UNTAKEN_ROW, given)
     }
-    const token = tokenOf(claim)
+    const token = claim?.name?.token ?? claim?.token
     if (token === undefined && door !== "prompt") {
       row(arrived, claim)
       return await next(e)
     }
     if (claim !== undefined && token !== undefined) {
       const submitted = wasSubmitted(arrived)
-      const answer = await attributeEntering(claim, {
-        token,
-        uuid: e.uuid,
-        door,
-        submitted,
-        phase: "before-next",
-      })
+      const answer = await attribute({ token, uuid: e.uuid, door, submitted, phase: "before-next" })
       if (!answer.saved || (armed !== undefined && isOver(armed))) {
         writer.rowRefused(claim, "unsaved")
         if (armed !== undefined) refuseSend(armed)
