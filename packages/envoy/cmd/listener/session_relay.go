@@ -4308,6 +4308,9 @@ func (m *sessionRelays) keepDirectSendRecord(within time.Duration, write func(co
 	defer cancel()
 	for pause := directSendRecordPause; ; pause = min(2*pause, time.Second) {
 		ctx, cancel := clock.WithShownTimeout(clk, context.Background(), directSendProofWriteBudget)
+		if lasting.Err() != nil {
+			time.Sleep(300 * time.Millisecond)
+		}
 		err := write(ctx)
 		cancel()
 		if err == nil || errors.Is(err, bus.ErrCursorMoved) || errors.Is(err, bus.ErrInvalidSubject) {
