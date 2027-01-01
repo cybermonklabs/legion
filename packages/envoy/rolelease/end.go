@@ -2,10 +2,12 @@ package rolelease
 
 import "github.com/sjawhar/envoy/listenerwire/native"
 
-// How a message ends without a receipt: 72 hours passed, or its holder can never take it.
+// How a message ends: its holder confirmed it, 72 hours passed without a receipt, or its holder can
+// never take it. Only the last two are told to its sender.
 const (
-	EndExpired = "expired"
-	EndRefused = "recipient_refused"
+	EndConfirmed = "confirmed"
+	EndExpired   = "expired"
+	EndRefused   = "recipient_refused"
 )
 
 // Notice is what the sender of a message is told of its end. A repeat has the same ids.

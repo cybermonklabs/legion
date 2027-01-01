@@ -73,6 +73,7 @@ import {
   liveAgents,
   logSummary,
   olderServerWarnings,
+  readIssueCheckIn,
   readIssueReferences,
   routeOf,
   sessionsNamedBy,
@@ -472,6 +473,7 @@ export async function readCommand(
       ? client.read(issueKey, [...WHOLE_ISSUE, "reach"], readEvents)
       : client.read(issueKey, WHOLE_ISSUE, readEvents, cut);
   const referencesPromise = issueReferencesOrUnavailable(client, issueKey, cut);
+  const checkInPromise = readIssueCheckIn(client, issueKey, cut);
   const read = await readPromise;
   if (read.issue.route !== null) cut?.absent(ROUTE_REACH);
   if (sessionsOf([read.issue.claim?.actor]).length > 0) cut?.absent(HOLDER_REACH);
@@ -505,7 +507,8 @@ export async function readCommand(
       coverage,
       legion,
       agents,
-      cut?.asOf
+      cut?.asOf,
+      await checkInPromise
     ),
     details: { issue: read.issue.key },
     ...showImages(pictures),

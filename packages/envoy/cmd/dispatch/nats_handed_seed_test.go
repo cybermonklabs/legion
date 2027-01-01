@@ -55,7 +55,7 @@ var serverConnections = map[string]dialServerConnection{
 		return dialedConnection{conn.IsConnected, conn.Close}, nil
 	},
 	"outbox": func(urls []string, lookup func(string) (string, bool), credential natscred.Credential, logger envoybustest.DialOption) (dialedConnection, error) {
-		path, err := dialOutbox(urls, lookup, credential, natsgrant.DispatchOutboxInbox("example-dispatch"), nil, logger)
+		path, err := dialOutbox(urls, lookup, credential, natsgrant.DispatchOutboxInbox("example-dispatch"), unobserved, logger)
 		if err != nil {
 			return dialedConnection{}, err
 		}

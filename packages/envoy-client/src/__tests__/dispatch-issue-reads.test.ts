@@ -3,6 +3,7 @@ import { type FakeDispatchFetch, fakeDispatchFetch } from "../../test/fake-dispa
 import { onlyAsked } from "../../test/issue-answers";
 import { pageOf } from "../../test/page-answer";
 import { bearerCredential } from "../bearer";
+import { LEFT_OUT } from "../dispatch-commands/as-of";
 import { DispatchClient } from "../dispatch-http";
 import {
   callsAtCutProblems,
@@ -137,17 +138,22 @@ describe("dispatch read of an issue at a past time", () => {
     }
   });
 
-  test("asks who holds the route and the claim, and what Legion does, at the present only, and names all three as left out", async () => {
+  test("asks who holds the route and the claim, what Legion does and when the agent checks in at the present only, and names all four as left out", async () => {
     const present = await standIn.run(READ_FORMS.issue);
     const past = await standIn.run([...READ_FORMS.issue, "--as-of", CUT]);
 
-    expect(includesOf(present)).toEqual([["open_asks", "progress", "reach"], ["legion"]]);
+    expect(includesOf(present)).toEqual([
+      ["check_in"],
+      ["open_asks", "progress", "reach"],
+      ["legion"],
+    ]);
     expect(includesOf(past)).toEqual([["open_asks", "progress"]]);
     expect(leftOutParts(past.stdout, CUT)).toEqual(
       expect.arrayContaining([
         "the route's state now",
         "whether the claim's holder runs now",
         "what Legion does with the issue now",
+        LEFT_OUT.checkIn,
       ])
     );
   });

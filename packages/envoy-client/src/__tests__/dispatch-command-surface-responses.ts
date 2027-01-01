@@ -71,6 +71,7 @@ export function issueReadBody(key = ISSUE, parts: readonly string[] = []) {
     ...(parts.includes("progress") ? { progress } : {}),
     ...(parts.includes("open_asks") ? { open_asks } : {}),
     ...(parts.includes("children") ? { children } : {}),
+    ...(parts.includes("check_in") ? { check_in: null } : {}),
     ...(parts.includes("reach")
       ? {
           reach: {

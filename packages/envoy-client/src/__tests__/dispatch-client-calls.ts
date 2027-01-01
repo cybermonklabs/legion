@@ -168,6 +168,7 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   mergeBotShadow: (client) => client.mergeBotShadow("acme/widgets", "2026-12-07"),
   mergeBotStaging: (client) => client.mergeBotStaging("acme/widgets", "2026-12-07"),
   issueCoverage: (client) => client.issueCoverage("DSP-1"),
+  issueCheckIn: (client) => client.issueCheckIn("DSP-1"),
   sessionCheckIns: (client) => client.sessionCheckIns("session-1"),
   recordCheckInReminder: (client) =>
     client.recordCheckInReminder("session-1", "DSP-1", "check-in-1"),

@@ -37,7 +37,7 @@ import { PATH_KEEPS_BYTES } from "@legion/contracts/dispatch-tools-constants";
 import { URL_NOT_PRINTED } from "@legion/contracts/log-text";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
-import { asksForLegion, onlyAsked, withoutVersions } from "../../test/issue-answers";
+import { asksForLegion, onlyAsked, partsAskedIn, withoutVersions } from "../../test/issue-answers";
 import { type KeyedLayerOptions, keyedLayer, keyInFlight } from "../../test/keyed-layer";
 import { problemAnswer, routeAnswer } from "../../test/route-answers";
 import { UPLOAD_MATRIX_NAMES, UPLOAD_MATRIX_PATHS } from "../../test/upload-type-matrix";
@@ -451,7 +451,8 @@ describe("executeDispatchTool", () => {
   test("hands the agent the request and status, not a gateway's HTML, when Dispatch's host answers non-2xx", async () => {
     const requests: string[] = [];
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      requests.push(`${init?.method ?? "GET"} ${new URL(String(url)).pathname}`);
+      const target = new URL(String(url));
+      requests.push(`${init?.method ?? "GET"} ${target.pathname}${target.search}`);
       return new Response(
         "<html><head><title>502 Bad Gateway</title></head><body>nginx</body></html>",
         {
@@ -23043,7 +23044,10 @@ describe("executeDispatchTool", () => {
     });
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === "/api/v2/issues/DSP-42") {
+      if (
+        target.pathname === "/api/v2/issues/DSP-42" &&
+        !partsAskedIn(target.searchParams).includes("check_in")
+      ) {
         issueRequested.resolve();
         return issue.promise;
       }
