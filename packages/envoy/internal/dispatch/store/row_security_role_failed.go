@@ -23,7 +23,7 @@ const roleFailedKeysDownHead = `-- Puts back events_row_security_stamp as 202612
 func beforeRoleFailed(classes RowSecurityList) RowSecurityList {
 	staged := beforeCheckIns(cloneRowSecurityClasses(classes))
 	events := staged["events"]
-	events.EveryProjectWhen = eventsOfEveryProject(slices.DeleteFunc(withoutCheckInEvents(judgedEventTypes), func(kind string) bool {
+	events.EveryProjectWhen = eventsOfEveryProject(slices.DeleteFunc(withoutCheckInEvents(judgedWithDeployed()), func(kind string) bool {
 		return kind == roleFailedEventType
 	}), withoutCheckInEvents(ownerlessEventTypes))
 	staged["events"] = events

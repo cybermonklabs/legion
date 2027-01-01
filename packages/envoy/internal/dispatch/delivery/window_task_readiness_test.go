@@ -513,7 +513,7 @@ func TestARulesetWakeMarksEveryTaskPullRequestOfItsRepositoryUnknown(t *testing.
 	wake := readinessDelivery(t, "repository_ruleset", map[string]any{"action": "edited",
 		"repository_ruleset": map[string]any{"id": 71, "target": "branch"},
 		"repository":         map[string]any{"full_name": taskReadinessPushRepo, "name": "widgets", "owner": map[string]any{"login": "acme"}}})
-	if _, err := in.route(ctx, nil, wake); err != nil {
+	if err := in.route(ctx, wake); err != nil {
 		t.Fatal(err)
 	}
 	for _, entry := range pulls {
@@ -676,7 +676,7 @@ func routeTaskReadinessPush(t *testing.T, r *WindowReconcile, branch, before, af
 	if topicRepo != "" {
 		push.Topic = strings.Replace(push.Topic, "acme.widgets.", topicRepo+".", 1)
 	}
-	if _, err := in.route(t.Context(), nil, push); err != nil {
+	if err := in.route(t.Context(), push); err != nil {
 		t.Fatal(err)
 	}
 }

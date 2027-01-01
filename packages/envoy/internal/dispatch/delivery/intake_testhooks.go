@@ -16,8 +16,6 @@ type intakeHooks struct {
 	attempted           atomic.Pointer[func(d *heldDurable)]
 	retrying            atomic.Pointer[func(d *heldDurable, wait time.Duration)]
 	checked             atomic.Pointer[func()]
-	awaitingSettings    atomic.Pointer[func()]
-	settingsWaiting     atomic.Pointer[func(retrying bool)]
 	recordWatchAttached atomic.Pointer[func()]
 }
 
@@ -80,14 +78,6 @@ func (h *intakeHooks) runBeforeRetryWait(d *heldDurable, wait time.Duration) {
 }
 
 func (h *intakeHooks) runAfterCheck() { runHook(&h.checked) }
-
-func (h *intakeHooks) runBeforeSettingsWait() { runHook(&h.awaitingSettings) }
-
-func (h *intakeHooks) runAfterSettingsPass(retrying bool) {
-	if hook := h.settingsWaiting.Load(); hook != nil {
-		(*hook)(retrying)
-	}
-}
 
 func (h *intakeHooks) runAfterRecordWatchAttach() { runHook(&h.recordWatchAttached) }
 

@@ -89,7 +89,7 @@ func TestMergeGroupCancelIntake(t *testing.T) {
 		logs := captureIntakeLogs(t)
 		natsClient := intakeTestClient(t)
 		intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), noGitHubRequests(t), events.NewBroker(),
-			loadedSettingsCache(t, ctx, pool), NewAttributor())
+			NewAttributor())
 		intake.cancels = cancelTestEntries
 		startIntake(t, intake)
 		awaitBoundDurable(t, natsClient)
@@ -162,8 +162,8 @@ func TestMergeGroupCancelIntake(t *testing.T) {
 		fields := mergeGroupFields("acme/widgets", "checks_requested", "h1")
 		deliver := func(step string) cancelEventRow {
 			t.Helper()
-			if handled, err := in.route(ctx, nil, mergeGroupEnvelope(t, "guid-repeated", fields)); handled || err != nil {
-				t.Fatalf("%s: route = %t, %v; want not handled and no error", step, handled, err)
+			if err := in.route(ctx, mergeGroupEnvelope(t, "guid-repeated", fields)); err != nil {
+				t.Fatalf("%s: route = %v; want no error", step, err)
 			}
 			rows := cancelEvents(t, ctx, pool)
 			if len(rows) != 1 {
@@ -227,7 +227,7 @@ func TestMergeGroupCancelIntake(t *testing.T) {
 
 		in := &Intake{pool: pool, attributor: NewAttributor(), windowRepos: []string{"acme/window"}, cancels: cancelTestEntries,
 			heldDurable: heldDurable{tuning: tuningFor(t)}}
-		if _, err := in.route(ctx, nil, mergeGroupEnvelope(t, "guid-window", mergeGroupFields("acme/window", "checks_requested", "hw"))); err != nil {
+		if err := in.route(ctx, mergeGroupEnvelope(t, "guid-window", mergeGroupFields("acme/window", "checks_requested", "hw"))); err != nil {
 			t.Fatalf("route the window's merge group: %v", err)
 		}
 		if rows := cancelEvents(t, ctx, pool); len(rows) != 0 {
@@ -237,7 +237,7 @@ func TestMergeGroupCancelIntake(t *testing.T) {
 		if !strings.Contains(windowOnly, "group hw ") {
 			t.Fatalf("the window's rows = %q, want its merge group hw", windowOnly)
 		}
-		if _, err := in.route(ctx, nil, group); err != nil {
+		if err := in.route(ctx, group); err != nil {
 			t.Fatalf("route the cancel's merge group: %v", err)
 		}
 		if rows := cancelEvents(t, ctx, pool); len(rows) != 1 || rows[0].guid != "guid-key" {
@@ -271,7 +271,7 @@ func TestMergeGroupCancelIntakeRedeliversARefusedWrite(t *testing.T) {
 	redeliverHeadWritesSoon(t)
 	natsClient := intakeTestClient(t)
 	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), noGitHubRequests(t), events.NewBroker(),
-		loadedSettingsCache(t, ctx, pool), NewAttributor())
+		NewAttributor())
 	intake.cancels = cancelTestEntries
 	startIntake(t, intake)
 	awaitBoundDurable(t, natsClient)
@@ -384,8 +384,8 @@ func TestMergeGroupCancelIntakeRecordsTheRunsOfItsWorkflows(t *testing.T) {
 	}
 	before := time.Now()
 	for _, guid := range []string{"guid-requested", "guid-in-progress", "guid-dispatch", "guid-other-file", "guid-main", "guid-other-repo"} {
-		if handled, err := in.route(ctx, nil, workflowEnvelope(t, guid, envelopes[guid])); handled || err != nil {
-			t.Fatalf("route %s = %t, %v; want not handled and no error", guid, handled, err)
+		if err := in.route(ctx, workflowEnvelope(t, guid, envelopes[guid])); err != nil {
+			t.Fatalf("route %s = %v; want no error", guid, err)
 		}
 	}
 	after := time.Now()

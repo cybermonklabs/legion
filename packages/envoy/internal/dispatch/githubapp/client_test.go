@@ -53,8 +53,6 @@ type fakeGitHub struct {
 	graphQLResponse                 any
 	lastGraphQLQuery                string
 	lastGraphQLVariables            map[string]any
-	actionsPermissions              map[string]string
-	pullRequestsPermissions         map[string]string
 	tokenPermissions                map[string]string
 	tokenBodies                     []string
 	installationGranted             map[string]string
@@ -77,12 +75,6 @@ func (f *fakeGitHub) handler() http.Handler {
 		permissions := map[string]string{"metadata": "read"}
 		if contents != "" {
 			permissions["contents"] = contents
-		}
-		if actions := f.actionsPermissions[name]; actions != "" {
-			permissions["actions"] = actions
-		}
-		if pullRequests := f.pullRequestsPermissions[name]; pullRequests != "" {
-			permissions["pull_requests"] = pullRequests
 		}
 		if f.installationGranted != nil {
 			permissions = f.installationGranted
@@ -1375,44 +1367,6 @@ func TestContentsPermissionGatesTheCheck(t *testing.T) {
 			}
 			if err != nil {
 				t.Fatalf("contents %q: %v", test.contents, err)
-			}
-		})
-	}
-}
-
-func TestDeliveryPermissionsGatesActionsAndPullRequests(t *testing.T) {
-	for _, test := range []struct {
-		name                   string
-		actionsPermission      string
-		pullRequestsPermission string
-		wantErr                error
-	}{
-		{name: "both granted", actionsPermission: "read", pullRequestsPermission: "read"},
-		{name: "write satisfies read", actionsPermission: "write", pullRequestsPermission: "write"},
-		{name: "actions missing", actionsPermission: "", pullRequestsPermission: "read", wantErr: ErrNoActionsRead},
-		{name: "actions none", actionsPermission: "none", pullRequestsPermission: "read", wantErr: ErrNoActionsRead},
-		{name: "neither granted, actions checked first", actionsPermission: "", pullRequestsPermission: "", wantErr: ErrNoActionsRead},
-		{name: "pull requests missing", actionsPermission: "read", pullRequestsPermission: "", wantErr: ErrNoPullRequestsRead},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			fake := &fakeGitHub{
-				t:                       t,
-				installations:           map[string]string{"legion/delivery": "read"},
-				actionsPermissions:      map[string]string{"legion/delivery": test.actionsPermission},
-				pullRequestsPermissions: map[string]string{"legion/delivery": test.pullRequestsPermission},
-				installationID:          11,
-				tokenExpiresAt:          time.Now().Add(time.Hour),
-			}
-			client := newTestClient(t, fake)
-			_, err := client.DeliveryPermissions(context.Background(), "legion", "delivery")
-			if test.wantErr != nil {
-				if !errors.Is(err, test.wantErr) {
-					t.Fatalf("got %v, want %v", err, test.wantErr)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("unexpected error: %v", err)
 			}
 		})
 	}

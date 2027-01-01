@@ -308,6 +308,7 @@ func startIntakeProcessWithDayLongRows(t *testing.T, pool *store.Pool, natsURL s
 
 func startIntakeProcessOn(t *testing.T, pool *store.Pool, natsURL string, block func(number int) bool, before func(*Intake), dayLong bool, options ...envoybustest.ConnectOption) *intakeProcess {
 	t.Helper()
+	seedDeliveryProject(t, t.Context(), pool)
 	second := storetest.SecondProcess(t, &store.Store{Pool: pool})
 	var leasePool DurableLeases = deliveryTestLeases(t, second.Pool)
 	if dayLong {
@@ -322,7 +323,7 @@ func startIntakeProcessOn(t *testing.T, pool *store.Pool, natsURL string, block 
 
 	held := make(chan struct{})
 	fake := newFakeGitHub(t)
-	fake.handle("GET /repos/{owner}/{repo}/pulls/{number}", func(w http.ResponseWriter, r *http.Request) {
+	fake.handle("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, r *http.Request) {
 		number, err := strconv.Atoi(r.PathValue("number"))
 		if err != nil {
 			t.Errorf("parse pull request number %q: %v", r.PathValue("number"), err)
@@ -345,7 +346,7 @@ func startIntakeProcessOn(t *testing.T, pool *store.Pool, natsURL string, block 
 	process.release = sync.OnceFunc(func() { close(held) })
 	t.Cleanup(process.release)
 
-	intake := newIntake(tuningFor(t), client, second.Pool, process.leases, github, events.NewBroker(), loadedSettingsCache(t, t.Context(), second.Pool), NewAttributor())
+	intake := newIntake(tuningFor(t), client, second.Pool, process.leases, github, events.NewBroker(), NewAttributor())
 	process.intake = intake
 	if before != nil {
 		before(intake)
@@ -625,10 +626,8 @@ func keepHoldRowLive(t *testing.T, pool *store.Pool, holder uuid.UUID) {
 
 func publishMergedPullRequest(t *testing.T, publisher *envoybustest.Client, number int) uint64 {
 	t.Helper()
-	return publishPullRequestEnvelope(t, publisher, "acme", "widgets", number, map[string]string{
-		"kind": "pr", "action": "closed", "merged": "true", "repo": "acme/widgets",
-		"number": strconv.Itoa(number), "author": "octocat",
-	})
+	const appliedAtEachDelivery = ""
+	return publishPullRequestDelivery(t, publisher, "acme", "widgets", number, appliedAtEachDelivery, mergedPullRequest(number))
 }
 
 func consumerState(publisher *envoybustest.Client) string {
@@ -696,8 +695,7 @@ func TestAGracefulStopHandsTheBufferedMessagesToTheStandby(t *testing.T) {
 	t.Parallel()
 	ackWaitPastTheRun(t)
 	tuningFor(t).maxAckPending = 5
-	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
+	pool, _ := deliveryTestPool(t)
 	natsURL := testnats.URL(t)
 	publisher := intakeTestClient(t)
 
@@ -751,8 +749,7 @@ const withheldHandBack = "dispatch delivery: the hold no longer covers this deli
 
 func TestAStopPastTheHoldsLapsePublishesNoHandBackAndTheStandbyHandlesEachMessageOnce(t *testing.T) {
 	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
+	pool, _ := deliveryTestPool(t)
 	natsURL := testnats.URL(t)
 	publisher := intakeTestClient(t)
 	answers := durableAnswers(t, publisher)
@@ -820,8 +817,7 @@ func TestAStopPastTheHoldsLapsePublishesNoHandBackAndTheStandbyHandlesEachMessag
 func TestAMessagePushedToADrainingHolderPastItsHoldsLapseIsLeftToTheStandby(t *testing.T) {
 	t.Parallel()
 	records := captureIntakeLogs(t)
-	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
+	pool, _ := deliveryTestPool(t)
 	natsURL := testnats.URL(t)
 	publisher := intakeTestClient(t)
 	answers := durableAnswers(t, publisher)
@@ -929,7 +925,6 @@ func TestAnAbandonedHoldersMessagesReachTheStandbyWithinTheHoldsLapse(t *testing
 	logs := captureIntakeLogs(t)
 	ackWaitPastTheRun(t)
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
 	natsURL := testnats.URL(t)
 	publisher := intakeTestClient(t)
 
@@ -1010,8 +1005,7 @@ func TestAnAbandonedHoldersMessagesReachTheStandbyWithinTheHoldsLapse(t *testing
 
 func TestAHolderCutOffAndRestoredHandlesNothingTheStandbyTookOver(t *testing.T) {
 	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
+	pool, _ := deliveryTestPool(t)
 	natsURL := testnats.URL(t)
 	publisher := intakeTestClient(t)
 
@@ -1110,8 +1104,7 @@ func TestAHolderCutOffAndRestoredHandlesNothingTheStandbyTookOver(t *testing.T) 
 
 func TestATakeOverCreatesTheDurableAlreadyBound(t *testing.T) {
 	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
+	pool, _ := deliveryTestPool(t)
 	natsURL := testnats.URL(t)
 	intakeTestClient(t)
 
@@ -1159,7 +1152,6 @@ const previousGitHubIntakeSubject = "notifications.github.>"
 func TestAStandbyOfAnOlderGenerationLeavesANewerConsumerAlone(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
 	natsURL := testnats.URL(t)
 	publisher := intakeTestClient(t)
 
@@ -1237,8 +1229,7 @@ func TestAStandbyOfAnOlderGenerationLeavesANewerConsumerAlone(t *testing.T) {
 
 func TestANewBuildStandbyWaitsForABindingNoHoldRecorded(t *testing.T) {
 	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
+	pool, _ := deliveryTestPool(t)
 	natsURL := testnats.URL(t)
 	publisher := intakeTestClient(t)
 
@@ -1457,7 +1448,6 @@ func TestATakeOverWhoseCreateFailsCreatesTheDurableAtItsFloorOnTheNextAttempt(t 
 	t.Parallel()
 	logs := captureIntakeLogs(t)
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
 	natsURL := testnats.URL(t)
 	publisher := intakeTestClient(t)
 	const acknowledged, unacknowledged = 5, 4
@@ -1497,7 +1487,6 @@ func TestATakeOverWhoseCreateFailsCreatesTheDurableAtItsFloorOnTheNextAttempt(t 
 func TestATakeOverWhoseCreateFailsLeavesTheFloorToTheNextHolder(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
 	natsURL := testnats.URL(t)
 	publisher := intakeTestClient(t)
 	const acknowledged, unacknowledged = 5, 4
@@ -1620,7 +1609,6 @@ func (p *previousBuild) stop() {
 func TestATakeOverWhoseCreateFailsCreatesTheDurableBeforeAPreviousBuildReconciles(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
 	natsURL := testnats.URL(t)
 	publisher := intakeTestClient(t)
 	const acknowledged, unacknowledged = 5, 4

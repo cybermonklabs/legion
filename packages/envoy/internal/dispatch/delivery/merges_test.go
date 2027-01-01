@@ -180,14 +180,14 @@ func TestTheNewestMergeIsTheLastToMergeNotTheLastEdited(t *testing.T) {
 		t.Parallel()
 		pool, ctx := deliveryTestPool(t)
 		issue := seedHeadIssue(t, ctx, pool, 51)
-		intake := newIntake(tuningFor(t), nil, pool, nil, newFakeGitHub(t).newTestClient(), nil, nil, NewAttributor())
+		intake := newIntake(tuningFor(t), nil, pool, nil, newFakeGitHub(t).newTestClient(), nil, NewAttributor())
 		deliver := func(number int, body map[string]any) {
 			t.Helper()
 			payload := envelopePayload(t, body)
 			if payload["number"] != strconv.Itoa(number) {
 				t.Fatalf("the envelope of #%d names number %q", number, payload["number"])
 			}
-			if _, err := intake.recordPullRequestHead(ctx, payload, number); err != nil {
+			if err := intake.recordPullRequestHead(ctx, payload, number); err != nil {
 				t.Fatalf("record #%d from its envelope: %v", number, err)
 			}
 		}

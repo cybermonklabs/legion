@@ -1,5 +1,5 @@
 ---
-title: Delivery timeline intake and reconcile
+title: GitHub event intake and reconcile
 parent: dispatch-deploys
 depends_on:
   clock: build
@@ -35,7 +35,6 @@ paths:
   - packages/envoy/internal/dispatch/mergebot
   - packages/envoy/internal/dispatch/prclose
   - packages/envoy/mergegroupcancel
-  - packages/envoy/internal/dispatch/api/apicode/delivery_codes.go
   - packages/envoy/internal/dispatch/api/apicode/delivery_conditions.go
   - packages/envoy/internal/contracts/github_authority_event.go
   - packages/envoy/internal/contracts/github_authority_event_test.go
@@ -63,7 +62,6 @@ paths:
   - packages/envoy/cmd/dispatch/settings_delivery.go
   - packages/envoy/cmd/dispatch/settings_delivery_test.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/module_delivery.go
-  - packages/envoy/internal/dispatch/api/testdata/issue_key_census/delivery.txt
   - packages/envoy/internal/dispatch/api/tests/access/module_delivery_test.go
   - packages/envoy/internal/dispatch/api/tests/routes/module_delivery_test.go
 ---

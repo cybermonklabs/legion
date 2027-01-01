@@ -32,10 +32,10 @@ func TestAnEventRechecksAttributionAfterWaitingForTheHeadLock(t *testing.T) {
 	if _, err := holder.Exec(ctx, `select from pull_request_heads where repo = 'acme/widgets' and number = 20 for no key update`); err != nil {
 		t.Fatal(err)
 	}
-	intake := newIntake(tuningFor(t), nil, pool, nil, r.github, events.NewBroker(), nil, r.attributor)
+	intake := newIntake(tuningFor(t), nil, pool, nil, r.github, events.NewBroker(), r.attributor)
 	done := make(chan error, 1)
 	go func() {
-		_, err := intake.recordPullRequestHead(ctx, withTestIDs(map[string]string{
+		err := intake.recordPullRequestHead(ctx, withTestIDs(map[string]string{
 			"kind": "pr", "action": "edited", "repo": "acme/widgets", "number": "20",
 			"title": "LINK-3: the work", "body": "", "head_ref": "branch-20",
 			"head_repo": "acme/widgets", "head_sha": "head-20", "base_ref": "main",

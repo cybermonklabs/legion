@@ -1,0 +1,19 @@
+kind: Removed
+body: |-
+  Dispatch no longer keeps its record of merges and deploy runs, which only a deployment that saved the delivery settings ever filled. A deployment that never saved them needs to do nothing. `GET` and `PUT /api/v2/settings/delivery` answer `410 API_ROUTE_ENDED`, `GET /api/v1/settings/delivery` answers `410 API_V1_ENDED`, and the refusal codes `DELIVERY_SETTINGS_ACCESS` and `DELIVERY_SETTINGS_INPUT` are gone. The metric `envoy_dispatch_delivery_unapplied_total` no longer has the value `deploy_run` of its label `part`: remove it from panels and alerts that name it.
+
+  The server sends no statement to the eleven tables of the record any more, and the next release deletes them with their rows. To keep the rows, export them before you install that release, as the tables' owner: `pg_dump "$DATABASE_URL" --data-only --format=custom --file=delivery-record.dump -t public.delivery_settings -t public.delivery_pull_requests -t public.delivery_runs -t public.delivery_run_jobs -t public.delivery_run_warnings -t public.delivery_reconcile_progress -t public.delivery_session_groups -t public.delivery_session_group_members -t public.pull_request_deploys -t public.delivery_changes -t public.delivery_changes_pending`.
+
+  In a deployment that saved the settings, this changes now:
+
+  - Dispatch no longer records a run of your deploy workflow as a deploy of the program `delivery`. Record each deploy with `dispatch deploy --repo <owner>/<repo> --program delivery --commit <commit>`. `DISPATCH_DEPLOY_RECORDER_ROWS` can now name the program `delivery`, so a token that can only record deploys can do it. If you record under another program name, change each check that names `delivery` or no program to the new name.
+  - Dispatch no longer writes the event `issue.deployed` on an issue. To see which commit of a program is deployed now, use `dispatch deploys`. The stored events are still shown. Where a project is private, the live feed sends one only to a reader who sees every project. There is nothing to do.
+  - The deploys that Dispatch recorded from these runs stay. When Dispatch applies its row rules to the table `deploys`, only a reader who sees every project sees them. There is nothing to do: the next deploy that you record follows the project of its repository.
+  - Dispatch does not read a merged pull request again to find another issue for it. The pull request keeps the issue that it has. To tie it to another issue too, link the pull request from that issue.
+  - A pull request with a row in this record and no stored head no longer starts from its earlier issue. To keep that issue, name it in the pull request's branch or body, or link the pull request from it.
+  - The stored settings, merges, deploy runs and session groups are deleted with the tables. Export them as above to keep them.
+
+  The other differences of such a deployment came with an earlier release and stand in its notes, under "Dispatch reads who may see a pull request".
+time: 2027-01-01T16:45:00Z
+custom:
+  Issue: INFRA-10519

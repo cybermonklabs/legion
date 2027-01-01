@@ -998,7 +998,7 @@ func TestOwnerAppendsPreserveOrderedFailurePrefixes(t *testing.T) {
 	issue := issueUpdated("PP-1")
 	first := model.PlanRecorded.New(issue, issue.Actor, model.PlanRecordedEventPayload{})
 	second := model.StepRecorded.New(issue, issue.Actor, model.StepRecordedEventPayload{})
-	badJSON := model.IssueDeployed.New(issue, issue.Actor, model.IssueDeployedEventPayload{CompletedAt: time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)})
+	badJSON := model.IssuePullRequestClosed.New(issue, issue.Actor, model.IssuePullRequestClosedEventPayload{Since: time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)})
 	missingBadJSON := badJSON
 	missingBadJSON.IssueKey = new("PP-404")
 	badOwner := first
@@ -1325,7 +1325,7 @@ func TestOwnerRunsWriteWhatOneAppendAtATimeWrites(t *testing.T) {
 			model.StepRecorded.New(carrier, carrier.Actor, model.StepRecordedEventPayload{Changed: []string{"third"}}),
 			model.ArtifactRenamed.New(artifact, artifact.Actor, model.ArtifactRenamedEventPayload{PreviousName: "fourth"}),
 			model.ArtifactRemoved.New(artifact, artifact.Actor, model.ArtifactRemovalEventPayload{Artifact: model.Artifact{Name: "fifth"}}),
-			carrier, model.IssueDeployed.New(carrier, carrier.Actor, model.IssueDeployedEventPayload{Repo: "sixth"}),
+			carrier, model.IssuePullRequestClosed.New(carrier, carrier.Actor, model.IssuePullRequestClosedEventPayload{Repo: "sixth"}),
 			withdrawn, model.HandoffRecorded.New(withdrawn, withdrawn.Actor, model.HandoffRecordedEventPayload{Phase: "seventh"}), withdrawn,
 			model.SpecSourceUpdated.New(project, project.Actor, model.SpecSourceEventPayload{Deleted: true}),
 			model.ProjectDefaultAssigneeUpdated.New(project, project.Actor, model.ProjectDefaultAssigneeEventPayload{Assignee: "eighth"}),

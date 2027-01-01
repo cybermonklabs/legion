@@ -270,20 +270,6 @@ func LockDeployProgramSet(repo string, mode Mode) Take {
 	return take(&DeployProgramSet, mode, Transaction, repo, repo)
 }
 
-func LockDeliverySessionGroups() Take {
-	return take(&DeliverySessionGroups, Exclusive, Transaction, "")
-}
-
-func LockDeliveryChangeLog() Take { return take(&DeliveryChangeLog, Exclusive, Transaction, "") }
-
-// DeliveryChangeLogCall is a call of delivery_change_log, which takes the change log's lock in SQL,
-// untimed, and logs one delivery change. Each argument is an SQL expression for the function's
-// parameter in that position. A statement embeds the call to log a change as a write of the changed
-// row would log it.
-func DeliveryChangeLogCall(kind, runKind, repo, ref, before, after string) string {
-	return "delivery_change_log(" + strings.Join([]string{kind, runKind, repo, ref, before, after}, ", ") + ")"
-}
-
 func LockLegionObservations() Take {
 	return take(&LegionObservations, Exclusive, Transaction, "", ObservationsLockKey)
 }

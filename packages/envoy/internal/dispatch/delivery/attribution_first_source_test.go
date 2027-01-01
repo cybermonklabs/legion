@@ -167,38 +167,8 @@ func serveFirstSourcePullWith(t *testing.T, fake *fakeGitHub, number int, pull *
 	return &commitReads
 }
 
-func storeFirstSourceDelivery(t *testing.T, ctx context.Context, pool *store.Pool, number int, pull firstSourcePull, issue *string) {
-	t.Helper()
-	inputs := attributionInputsFrom(attributionFacts{
-		Repo: "acme/gadgets", URL: firstSourceURL(number), Title: pull.title, Body: pull.body, HeadRef: pull.branch,
-		CommitMessages: pull.commits,
-	})
-	headRepo := pull.headRepository()
-	if strings.EqualFold(headRepo, pull.baseRepository()) {
-		headRepo = "acme/gadgets"
-	}
-	inputs.HeadRepo = &headRepo
-	if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
-		Repo: "acme/gadgets", Number: number, Title: pull.title, URL: firstSourceURL(number), Author: "octocat",
-		CreatedAt: &firstSourceMerged, MergedAt: &firstSourceMerged, IssueKey: issue,
-		Sessions: sessionTrailers(pull.commits), Attribution: &inputs,
-	}); err != nil {
-		t.Fatalf("store #%d as a merged delivery row: %v", number, err)
-	}
-}
-
-func eraseFirstSourceTrailerKeys(t *testing.T, ctx context.Context, pool *store.Pool, number int) {
-	t.Helper()
-	if _, err := pool.Exec(ctx, `
-		update delivery_pull_requests set attribution_body_trailer_keys = null, attribution_commit_trailer_keys = null
-		where repo = 'acme/gadgets' and number = $1`, number); err != nil {
-		t.Fatalf("store #%d as a row with no trailer keys: %v", number, err)
-	}
-}
-
 type firstSourcePicks struct {
 	head, stored firstSourcePick
-	batch        string
 	commitReads  int32
 }
 
@@ -229,17 +199,6 @@ func attributeEachWay(t *testing.T, ctx context.Context, pool *store.Pool, numbe
 	}
 	key, source := resolvedKey(t, ctx, pool, facts)
 	picks.stored = firstSourcePick{key: key, source: source}
-
-	storeFirstSourceDelivery(t, ctx, pool, number, pull, nil)
-	if _, err := NewAttributor().AttributePullRequests(ctx, pool, nil, AttributionResolveBatch); err != nil {
-		t.Fatalf("attribute the stored rows: %v", err)
-	}
-	var batch *string
-	if err := pool.QueryRow(ctx, `select issue_key from delivery_pull_requests where repo = 'acme/gadgets' and number = $1`,
-		number).Scan(&batch); err != nil {
-		t.Fatalf("read the stored pull request #%d: %v", number, err)
-	}
-	picks.batch = creditedTo(batch)
 	return picks
 }
 
@@ -276,27 +235,9 @@ func wantAttributedEachWay(t *testing.T, ctx context.Context, pool *store.Pool, 
 	if picks.stored != want {
 		t.Errorf("one stored pull request: #%d is credited to %q from %q, want %q from %q", tc.number, picks.stored.key, picks.stored.source, want.key, want.source)
 	}
-	if picks.batch != tc.want {
-		t.Errorf("the stored rows' batch: #%d is credited to %q, want %q", tc.number, picks.batch, tc.want)
-	}
 	if reads := picks.commitReads > 0; reads != tc.readsCommits {
 		t.Errorf("the refresh read #%d's commits %d times, want reads %v: they are read only where no source above them names an issue",
 			tc.number, picks.commitReads, tc.readsCommits)
-	}
-	pull := PullRequestKey{Repo: "acme/gadgets", Number: tc.number}
-	resolved, err := NewAttributor().ResolvedCandidates(ctx, pool, []PullRequestKey{pull})
-	if err != nil {
-		t.Fatalf("resolve bulk candidates: %v", err)
-	}
-	resolvedIssue := ""
-	for _, candidate := range resolved[pull] {
-		if !candidate.TooDeep && (candidate.OwnedHere || candidate.Owned == "" && candidate.Project == "GDGT") {
-			resolvedIssue = candidate.Key
-			break
-		}
-	}
-	if resolvedIssue != tc.want {
-		t.Errorf("bulk resolved candidates credit %q, want %q", resolvedIssue, tc.want)
 	}
 	for _, issue := range []string{issues.own, issues.bystander} {
 		if holds, credited := headSetHolds(t, ctx, pool, issue, tc.number), issue == tc.want; holds != credited {
@@ -483,7 +424,7 @@ func TestAttributionStopsAtTheFirstSourceThatNamesAnIssue(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// Not parallel: the rows share the test's one database, every stored row of which each
+			// Not parallel: the rows share the test's one database.
 			wantAttributedEachWay(t, ctx, pool, issues, tc)
 		})
 	}
@@ -527,7 +468,7 @@ func TestACutEnvelopeBodyIsAttributedFromTheInputsTheListenerCarries(t *testing.
 				name, number = tc.name+", from a listener that sends no body inputs", tc.number+100
 			}
 			t.Run(name, func(t *testing.T) {
-				// Not parallel: the rows share the test's one database, every unread row of which each
+				// Not parallel: the rows share the test's one database, and a pass reads every unread row.
 				pull := firstSourcePull{title: "feat: the work", body: tc.earlier, branch: "topic", commits: []string{"Do the work"}}
 				fake := newFakeGitHub(t)
 				serveFirstSourcePull(t, fake, number, &pull)
@@ -544,8 +485,7 @@ func TestACutEnvelopeBodyIsAttributedFromTheInputsTheListenerCarries(t *testing.
 				}
 
 				pull.body = tc.body
-				intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), client, events.NewBroker(), nil, NewAttributor())
-				settings := DeliverySettings{DeployRepo: "acme/widgets", PopulationAuthors: []string{"octocat"}}
+				intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), client, events.NewBroker(), NewAttributor())
 				for minute, action := range tc.actions {
 					pull.merged, pull.updated = action == "closed", fmt.Sprintf("2026-11-28T12:%02d:00Z", 58+minute)
 					payload := firstSourceEnvelope(t, number, action, pull)
@@ -559,9 +499,8 @@ func TestACutEnvelopeBodyIsAttributedFromTheInputsTheListenerCarries(t *testing.
 					if !carried {
 						delete(payload, "body_inputs")
 					}
-					wrote, err := intake.handlePullRequestEnvelope(ctx, &settings, payload)
-					if err != nil || wrote != pull.merged {
-						t.Fatalf("handle the %s envelope of #%d = stored a delivery row %v, %v; want %v, nil", action, number, wrote, err, pull.merged)
+					if err := intake.handlePullRequestEnvelope(ctx, payload); err != nil {
+						t.Fatalf("handle the %s envelope of #%d: %v", action, number, err)
 					}
 				}
 				fromEnvelopes := readHead(t, ctx, pool, "acme/gadgets", number)
@@ -579,13 +518,6 @@ func TestACutEnvelopeBodyIsAttributedFromTheInputsTheListenerCarries(t *testing.
 				if creditedTo(after.IssueKey) != issues.own || after.AttributionSource != string(sourceTitleBody) {
 					t.Fatalf("after a reconcile pass #%d is credited to %q from %q, want %s from the whole body's trailer",
 						number, creditedTo(after.IssueKey), after.AttributionSource, issues.own)
-				}
-				if !pull.merged {
-					return
-				}
-				if delivery := storedIssueKey(t, ctx, pool, "acme/gadgets", number); delivery != issues.own {
-					t.Errorf("#%d's delivery row, which its merge stored, is credited to %q and its head row to %s: both are read from the whole body",
-						number, delivery, issues.own)
 				}
 			})
 		}
@@ -672,8 +604,8 @@ func TestAReadThroughTakesCommitTrailersAboveBodyMentions(t *testing.T) {
 			if got := readHead(t, ctx, pool, "acme/gadgets", number); creditedTo(got.IssueKey) != want {
 				t.Errorf("read-through credits %q, want %q", creditedTo(got.IssueKey), want)
 			}
-			intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), client, events.NewBroker(), nil, NewAttributor())
-			if _, err := intake.recordPullRequestHead(ctx, firstSourceEnvelope(t, number, "opened", pull), number); err != nil {
+			intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), client, events.NewBroker(), NewAttributor())
+			if err := intake.recordPullRequestHead(ctx, firstSourceEnvelope(t, number, "opened", pull), number); err != nil {
 				t.Fatalf("write the live head: %v", err)
 			}
 			if got := readHead(t, ctx, pool, "acme/gadgets", number); creditedTo(got.IssueKey) != want {
@@ -697,8 +629,8 @@ func TestACommitReadFailureDoesNotCreditAProvisionalMention(t *testing.T) {
 		w.WriteHeader(http.StatusInternalServerError)
 		return true
 	})
-	intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), nil, NewAttributor())
-	if _, err := intake.recordPullRequestHead(ctx, firstSourceEnvelope(t, number, "opened", pull), number); err != nil {
+	intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), NewAttributor())
+	if err := intake.recordPullRequestHead(ctx, firstSourceEnvelope(t, number, "opened", pull), number); err != nil {
 		t.Fatalf("write the incomplete head: %v", err)
 	}
 	got := readHead(t, ctx, pool, "acme/gadgets", number)

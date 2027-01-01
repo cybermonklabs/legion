@@ -35,8 +35,8 @@ import (
 // HeldRepositoryID is GitHub's id of the head repository a pull request held to its head
 // repository is attributed by (pullIdentity.storedHeldID: a parent's pull request read through the
 // fork its head is in), and 0 for every other pull request and where the read named no id of the
-// head. The write stores it as held_repository_id, null for 0, and the pass over stored rows holds
-// the pull request by it in place of PullRepositoryID (attributionRowColumns).
+// head. The write stores it as held_repository_id, null for 0, and it holds the pull request in
+// place of PullRepositoryID.
 type PullRequestHead struct {
 	Repo                     string
 	Number                   int
@@ -408,20 +408,16 @@ func envelopeHeadState(payload map[string]string) (state string, stated bool) {
 //
 // The events are appended only where this write may replace the row's issue (AttributionComplete
 // above), and only where it did: the row's issue is read under its own lock before the write, and
-// the two are compared after it. A pull request without a head row is credited to the issue of its
-// delivery row, also where no read had that row's attribution inputs, since nothing else holds the
-// issue then (attributionBefore). The write first inserts a row with that issue, dated before every
-// event, so that its own event counts as newer than what stood before it. An incomplete write
+// the two are compared after it. A pull request without a head row is credited to no issue. The
+// write first inserts a row with none, dated before every event, so that its own event counts as
+// newer than what stood before it. An incomplete write
 // cannot move an attribution, a write the event-time guard refused changed no row, and a write that
 // stores the issue the row already held moved nothing — none of the three appends anything.
 //
 // An applied upsert batches its commit-key/read-input metadata, any attribution-effect claim,
-// sorted primary owner locks, event appends and the unpark of the owed link read. A complete one
-// then writes the head row's issue to the pull request's delivery row (followHeadIssue) in a
-// statement of its own, after that batch and every other write, as the last statement before the
-// commit. An issue PATCH locks its owner before writing that same owed row, and
-// RecordDeployedEvents locks its owner before it writes the delivery row, so the head write
-// takes its sorted primary owner locks before the appends and unpark execute.
+// sorted primary owner locks, event appends and the unpark of the owed link read. An issue PATCH
+// locks its owner before writing that same owed row, so the head write takes its sorted primary
+// owner locks before the appends and unpark execute.
 //
 // An event, a refresh or a results read-through also supplies the attribution inputs it read. After
 // taking the row lock, the write checks those inputs against Dispatch again, with no GitHub call. A
@@ -561,19 +557,14 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 		return headWritten{}, err
 	}
 	if !stored {
-		before, err := attributionBefore(ctx, tx, head.Repo, head.Number)
-		if err != nil {
-			return headWritten{}, err
-		}
-		left = before.issue
 		if !head.AttributionComplete {
-			head.IssueKey, head.AttributionSource = before.issue, before.source
+			head.IssueKey, head.AttributionSource = nil, string(sourceNone)
 		}
 		if head.attributionCheck != nil {
 			credited, uncredited := head.attributionRules()
 			if _, err := tx.Exec(ctx, insertHeadForAttribution,
 				head.Repo, head.Number, head.HeadSHA, head.HeadRef, head.BaseRef, head.State,
-				head.CheckedAt, credited, left, before.source, uncredited, head.EventAt != nil); err != nil {
+				head.CheckedAt, credited, left, string(sourceNone), uncredited, head.EventAt != nil); err != nil {
 				return headWritten{}, err
 			}
 			if left, _, err = headIssueBefore(ctx, tx, head.Repo, head.Number); err != nil {
@@ -675,19 +666,6 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	}
 	if seedsBranch {
 		if err := writeBranchCommit(ctx, tx, head.Repo, head.BaseRef, head.MergeCommitSHA, true, time.Now()); err != nil {
-			return headWritten{}, err
-		}
-	}
-	if head.Reopened && head.EventAt != nil {
-		if _, err := tx.Exec(ctx, `
-			delete from delivery_pull_requests
-			where lower(repo) = lower($1) and number = $2
-				and coalesce(merge_event_at, merged_at) < $3
-		`, head.Repo, head.Number, head.EventAt); err != nil {
-			return headWritten{}, err
-		}
-	} else if applied && head.AttributionComplete {
-		if _, err := tx.Exec(ctx, followHeadIssue, head.Repo, head.Number, head.IssueKey); err != nil {
 			return headWritten{}, err
 		}
 	}
@@ -904,19 +882,6 @@ func writeHeadAttributionAndLinkRead(
 	return changes, nil
 }
 
-var followHeadIssue = `
-	update delivery_pull_requests pr
-	set issue_key = $3::text, attribution_inputs_stale = true, attribution_gone_since = null, attribution_retry_after = null,
-		updated_at = greatest(clock_timestamp(), pr.updated_at + interval '1 microsecond')
-	from (
-		select stored.repo, stored.number, h.repo as head_repo
-		from delivery_pull_requests stored
-		` + followedHeadJoin("stored") + `
-		where lower(stored.repo) = lower($1) and stored.number = $2
-	) followed
-	where pr.repo = followed.repo and pr.number = followed.number and followed.head_repo = $1
-		and pr.issue_key is distinct from $3::text`
-
 func headIssueBefore(ctx context.Context, tx pgx.Tx, repoFull string, number int) (issue *string, stored bool, err error) {
 	if err := store.ReadLockedRows(ctx, tx, func(row pgx.CollectableRow) error {
 		stored = true
@@ -934,28 +899,14 @@ type creditBefore struct {
 }
 
 func attributionBefore(ctx context.Context, db store.Queryer, repoFull string, number int) (creditBefore, error) {
-	var headed bool
-	var headIssue, headSource, recordIssue, movedBy *string
-	var pullID int64
+	before := creditBefore{source: string(sourceNone)}
 	err := db.QueryRow(ctx, `
-		select h.repo is not null, h.issue_key, h.attribution_source, coalesce(h.pull_request_id, 0), r.issue_key,
-			(select e.payload->>'source' from events e
-			where e.issue_key = r.issue_key and e.type = $3 and e.payload->>'to' = r.issue_key
-				and lower(e.payload->>'repo') = lower(pr.repo) and e.payload->>'number' = pr.number::text
-			order by e.seq desc limit 1)
-		from (select $1::text as repo, $2::int as number) pr
-		`+followedHeadJoin("pr")+`
-		`+recordRowJoin("pr"), repoFull, number, model.IssuePullRequestAttributionChanged.Type()).Scan(&headed, &headIssue, &headSource, &pullID, &recordIssue, &movedBy)
-	if err != nil {
+		select issue_key, attribution_source, coalesce(pull_request_id, 0) from pull_request_heads
+		where lower(repo) = lower($1) and number = $2`, repoFull, number).Scan(&before.issue, &before.source, &before.pullID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return creditBefore{}, fmt.Errorf("read what %s#%d is credited to: %w", repoFull, number, err)
 	}
-	switch {
-	case headed:
-		return creditBefore{issue: headIssue, source: *headSource, pullID: pullID}, nil
-	case recordIssue != nil && movedBy != nil:
-		return creditBefore{issue: recordIssue, source: *movedBy}, nil
-	}
-	return creditBefore{issue: recordIssue, source: string(sourceNone)}, nil
+	return before, nil
 }
 
 func rollbackOnItsOwnContext(ctx context.Context, tx pgx.Tx) { _ = store.RollbackDetached(ctx, tx) }
@@ -2044,12 +1995,8 @@ const PullRequestHeadBatch = 200
 //
 // A merged row is revisited from GitHub by nothing but this pass: a merged row is written once
 // more at most, by an envelope or a read-through, and a recorded result reads through only for a
-// commit no head Dispatch knows. The walk of the stored rows (AttributePullRequests) judges the
-// issue of a merged pull request of the delivery population again from the inputs its delivery
-// row stores, where those name the head repository, and so moves its head row when a link, a
-// reparent or a project's default repository changes what those inputs name; it reads nothing from
-// GitHub. So a merged row whose last write did not decide its issue, and that no stored inputs
-// judge, stays as that write left it: a merge delivered by a `pull_request` envelope naming no head
+// commit no head Dispatch knows. So a merged row whose last write did not decide its issue stays as
+// that write left it: a merge delivered by a `pull_request` envelope naming no head
 // repository, or carrying a body the listener cut from a pull request whose head is this
 // repository's, is one such row (recordPullRequestHead attributes nothing from either), and so is
 // every pull request merged under an older attribution rule. Such a row credited to nobody leaves
@@ -3602,17 +3549,17 @@ func (h PullRequestHead) deliveryEffect() string {
 	return effectPullRequestHead
 }
 
-func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload map[string]string, number int) ([]string, error) {
+func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload map[string]string, number int) error {
 	repoFull := payload["repo"]
 	owner, repo, err := refs.SplitGitHubRepo(repoFull)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", errMalformedPayload, err)
+		return fmt.Errorf("%w: %w", errMalformedPayload, err)
 	}
 	headEvent := PullRequestHead{eventOnly: w.github == nil}
 	if written, err := effectClaimed(ctx, w.pool, headEvent.deliveryEffect()); err != nil {
-		return nil, fmt.Errorf("read whether the delivery wrote the head of %s#%d: %w", repoFull, number, err)
+		return fmt.Errorf("read whether the delivery wrote the head of %s#%d: %w", repoFull, number, err)
 	} else if written {
-		return nil, nil
+		return nil
 	}
 	facts := attributionFacts{
 		Repo: repoFull, URL: payload["url"], Title: payload["title"], Body: payload["body"],
@@ -3634,14 +3581,14 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 	switch {
 	case deleted:
 		if attributed, err = w.attributor.headAttribution(ctx, w.log, w.pool, facts, ""); err != nil {
-			return nil, err
+			return err
 		}
 		attributed.complete = true
 	case !read:
 		if headRepo != "" && !headInOwnRepository(repoFull, headRepo) {
 			attributed, err = w.attributor.headAttribution(ctx, w.log, w.pool, facts, headRepo)
 			if err != nil {
-				return nil, err
+				return err
 			}
 		}
 	case state == "merged" && facts.ids.heldID() <= 0:
@@ -3650,7 +3597,7 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 		// the row the issue it holds (keepUnidentified), and leaves the row's identity refresh
 		// due (upsertHeadEnvelopeIdentityDue), whose read of GitHub brings the ids.
 		if attributed, err = w.attributor.headAttribution(ctx, w.log, w.pool, facts, headRepo); err != nil {
-			return nil, err
+			return err
 		}
 	default:
 		commits := headCommitRead{
@@ -3675,7 +3622,7 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 			attributed, err = headAttributionResult{source: string(sourceNone)}, nil
 		}
 		if err != nil {
-			return nil, err
+			return err
 		}
 	}
 	var checkedAt *time.Time
@@ -3695,7 +3642,7 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 		claim = dispatchClaimKeyOf(slices.Values(facts.bodyTrailerLines()))
 	}
 	ids := facts.ids
-	return attributed.messages, UpsertPullRequestHead(ctx, w.pool, w.events, PullRequestHead{
+	return UpsertPullRequestHead(ctx, w.pool, w.events, PullRequestHead{
 		Repo: repoFull, Number: number, HeadSHA: payload["head_sha"], HeadRef: payload["head_ref"],
 		VerifiedHeadRepository: headRepo,
 		headRepositoryDeleted:  deleted,

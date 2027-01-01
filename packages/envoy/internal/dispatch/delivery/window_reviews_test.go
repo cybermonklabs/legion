@@ -401,7 +401,7 @@ func TestARefusedReadinessRepairLeavesADismissedApprovalUnread(t *testing.T) {
 	body["action"] = "dismissed"
 	wake := listenConn(t, ctx, r.pool, MergeWindowRefreshChannel)
 	event := windowBodyEnvelope(t, "dismissed", "pr.7.review", "pull_request_review", body)
-	if _, err := in.route(ctx, nil, event); err != nil {
+	if err := in.route(ctx, event); err != nil {
 		t.Fatal(err)
 	}
 	nextNotification(t, wake, "the committed dismissal's refresh wake")

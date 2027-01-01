@@ -22,13 +22,12 @@ const (
 	partPullRequest eventPart = "pull_request"
 	partPush        eventPart = "push"
 	partChecks      eventPart = "checks"
-	partDeployRun   eventPart = "deploy_run"
 	partMergeWindow eventPart = "merge_window"
 	partMergeGroup  eventPart = "merge_group"
 	partAuthority   eventPart = "authority"
 )
 
-var eventParts = []eventPart{partEnvelope, partPullRequest, partPush, partChecks, partDeployRun, partMergeWindow, partMergeGroup, partAuthority}
+var eventParts = []eventPart{partEnvelope, partPullRequest, partPush, partChecks, partMergeWindow, partMergeGroup, partAuthority}
 
 type partFailure struct {
 	part eventPart
@@ -50,13 +49,11 @@ func (f fate) String() string {
 func fateOf(f partFailure, spent bool) fate {
 	switch _, limited := githubapp.AsRateLimit(f.err); {
 	case errors.Is(f.err, errMalformedPayload), store.ReadSQLState(f.err).DataException(),
-		errors.Is(f.err, githubapp.ErrNoInstallation) && !errors.Is(f.err, errDeployNotInstalled):
+		errors.Is(f.err, githubapp.ErrNoInstallation):
 		return giveUp
 	case f.part == partAuthority, errors.Is(f.err, errWindowLegacyUnread):
 		return handBack
-	case limited, errors.Is(f.err, githubapp.ErrRepositoryUnreadable), errors.Is(f.err, ErrRunRefused),
-		errors.Is(f.err, ErrPullRequestNotFound), errors.Is(f.err, ErrRunNotFound),
-		errors.Is(f.err, errDeployNotInstalled), errors.Is(f.err, errUnclassifiedPullRequest), errors.Is(f.err, errWindowMalformed):
+	case limited, errors.Is(f.err, githubapp.ErrRepositoryUnreadable), errors.Is(f.err, errWindowMalformed):
 		return keep
 	case !spent:
 		return handBack
@@ -106,7 +103,7 @@ const (
 	eventTooOldLine     = "dispatch delivery: owed envelope expired with its work still owed"
 )
 
-func (in *Intake) settle(handling context.Context, msg *natsgo.Msg, envelope *contracts.Envelope, failures []partFailure) (end deliverEnd, arrived bool) {
+func (in *Intake) settle(handling context.Context, msg *natsgo.Msg, envelope *contracts.Envelope, failures []partFailure) (end deliverEnd) {
 	log := in.tuning.log.With("delivery_guid", envelope.SourceEventID, "subject", msg.Subject)
 	delivered, spent := headWriteDeliveriesSpent(in.tuning.log, msg, in.tuning.headWriteMaxDeliveries)
 	goesBack := func(failed ...partFailure) deliverEnd {
@@ -130,16 +127,13 @@ func (in *Intake) settle(handling context.Context, msg *natsgo.Msg, envelope *co
 
 	failed, fates := failedParts(failures, spent)
 	if slices.Contains(fates, handBack) {
-		return goesBack(failed...), false
+		return goesBack(failed...)
 	}
 	keeping, cancel := context.WithTimeout(withDeliveryID(handling, envelope.SourceEventID), intakeMessageTimeout)
 	defer cancel()
 	if meta, err := msg.Metadata(); err == nil {
 		keeping = withStreamSeq(keeping, meta.Sequence.Stream)
 	}
-	arrived = !slices.ContainsFunc(failures, func(f partFailure) bool {
-		return !errors.Is(f.err, errWindowMalformed)
-	})
 	var givenUp []partFailure
 	for i, f := range failed {
 		var kept bool
@@ -153,7 +147,7 @@ func (in *Intake) settle(handling context.Context, msg *natsgo.Msg, envelope *co
 		if err != nil {
 			f.err = fmt.Errorf("%w; not kept: %w", f.err, err)
 			if fateOf(partFailure{f.part, err}, true) != giveUp && !store.ReadSQLState(err).IntegrityConstraintViolation() {
-				return goesBack(f), false
+				return goesBack(f)
 			}
 		}
 		malformed := errors.Is(f.err, errWindowMalformed)
@@ -173,20 +167,19 @@ func (in *Intake) settle(handling context.Context, msg *natsgo.Msg, envelope *co
 			in.outcomes.count(f.part, outcomeKept)
 		case fates[i] == giveUp || err != nil:
 			givenUp = append(givenUp, f)
-			arrived = arrived && !malformed
 		}
 	}
 	if len(givenUp) == 0 {
-		return end, arrived
+		return end
 	}
 	if handling.Err() != nil {
-		return deliverHandBack, false
+		return deliverHandBack
 	}
 	for _, f := range givenUp {
 		log.Error(eventGivenUpLine, "part", f.part, "delivery", delivered, "error", githubapp.ShownErr(f.err))
 		in.outcomes.count(f.part, outcomeGaveUp)
 	}
-	return deliverGiveUp, arrived
+	return deliverGiveUp
 }
 
 func failedParts(failures []partFailure, spent bool) (failed []partFailure, fates []fate) {

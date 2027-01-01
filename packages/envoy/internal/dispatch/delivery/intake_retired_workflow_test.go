@@ -23,7 +23,7 @@ func TestWorkflowCompletionDoesNotReadRetiredCIResultsRuns(t *testing.T) {
 		http.NotFound(w, r)
 	})
 	natsClient := intakeTestClient(t)
-	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), github.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
+	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), github.newTestClient(), events.NewBroker(), NewAttributor()))
 	awaitBoundDurable(t, natsClient)
 
 	for i, row := range []struct{ file, event, branch string }{

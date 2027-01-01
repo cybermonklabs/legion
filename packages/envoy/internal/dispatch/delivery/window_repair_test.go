@@ -93,7 +93,7 @@ func TestALostEventIsCaughtByTheRepairPassWithinItsBound(t *testing.T) {
 				Topic: contracts.GithubTopicPrefix + "acme.widgets.pr.7", GithubEvent: "pull_request",
 				GithubBodyOmitted: &contracts.EnvelopeGithubBodyOmitted{BodyOmitted: "past max_payload", BodyBytes: 2 << 20, Event: "pull_request",
 					Action: "synchronize", Delivery: "delivery-marker-7", Repository: "acme/widgets", Number: "7", HeadSha: "head-7b"}}
-			if _, err := in.route(t.Context(), nil, marker); err != nil {
+			if err := in.route(t.Context(), marker); err != nil {
 				t.Fatalf("route the marker: %v", err)
 			}
 		}},
@@ -102,7 +102,7 @@ func TestALostEventIsCaughtByTheRepairPassWithinItsBound(t *testing.T) {
 			settlement := &contracts.Envelope{EventID: "settlement-7b", Source: "github", SourceEventID: "settlement-7b",
 				Topic:   contracts.GithubTopicPrefix + "acme.widgets.pr.7.checks",
 				Payload: `{"kind":"checks","repo":"acme/widgets","number":"7","sha":"head-7b","failed":{"checks":["ci-ok"]}}`}
-			if _, err := in.route(t.Context(), nil, settlement); err != nil {
+			if err := in.route(t.Context(), settlement); err != nil {
 				t.Fatalf("route the settlement: %v", err)
 			}
 		}},
@@ -200,7 +200,7 @@ func TestAPushToAPullRequestHasItsMergeableReadAtTheNextRepairPass(t *testing.T)
 	fake.direct[7]["mergeable"] = "UNKNOWN"
 	fake.rest[7] = windowRESTPullAt(7, "a change", "main", "head-7b")
 	fake.mu.Unlock()
-	if _, err := in.route(ctx, nil, windowBodyEnvelope(t, "delivery-push-7", "pr.7", "pull_request",
+	if err := in.route(ctx, windowBodyEnvelope(t, "delivery-push-7", "pr.7", "pull_request",
 		windowPullRequestBody("synchronize", 7, "head-7b", "2026-12-31T12:00:00Z", 1, 1, 0))); err != nil {
 		t.Fatalf("route #7's synchronize: %v", err)
 	}
@@ -243,7 +243,7 @@ func TestAPushToTheBaseHasEveryMergeableReadAtTheNextRepairPass(t *testing.T) {
 	fake.pulls[0]["mergeable"] = "MERGEABLE"
 	fake.mu.Unlock()
 	lists := windowGitHubReadsOf(fake).lists
-	if _, err := in.route(ctx, nil, windowBodyEnvelope(t, "delivery-push-main", "push.branch.main", "push", windowPushBody("base", "base-2", "a.go"))); err != nil {
+	if err := in.route(ctx, windowBodyEnvelope(t, "delivery-push-main", "push.branch.main", "push", windowPushBody("base", "base-2", "a.go"))); err != nil {
 		t.Fatalf("route the push to main: %v", err)
 	}
 	fake.mu.Lock()
@@ -283,7 +283,7 @@ func TestARepairReadThatMovesTheHeadForgetsTheOldCounts(t *testing.T) {
 	t.Parallel()
 	r, fake, in := windowRepairTestRig(t)
 	ctx := t.Context()
-	if _, err := in.route(ctx, nil, windowBodyEnvelope(t, "delivery-labeled-7", "pr.7", "pull_request",
+	if err := in.route(ctx, windowBodyEnvelope(t, "delivery-labeled-7", "pr.7", "pull_request",
 		windowPullRequestBody("labeled", 7, "head-7", "2026-12-31T12:00:00Z", 3, 40, 2))); err != nil {
 		t.Fatalf("route #7's labeled: %v", err)
 	}
@@ -359,7 +359,7 @@ func TestARepairOwedAgainDuringItsReadIsStillOwed(t *testing.T) {
 	ctx := t.Context()
 	seedWindowHead(t, ctx, r.pool, "acme/widgets", 8, "main")
 	owe := func(delivery string, number int) {
-		if _, err := in.route(ctx, nil, &contracts.Envelope{EventID: delivery, Source: "github", SourceEventID: delivery,
+		if err := in.route(ctx, &contracts.Envelope{EventID: delivery, Source: "github", SourceEventID: delivery,
 			Topic: fmt.Sprintf("%sacme.widgets.pr.%d", contracts.GithubTopicPrefix, number), GithubEvent: "pull_request",
 			GithubBodyOmitted: &contracts.EnvelopeGithubBodyOmitted{BodyOmitted: "past max_payload", BodyBytes: 2 << 20, Event: "pull_request",
 				Action: "synchronize", Delivery: delivery, Repository: "acme/widgets", Number: strconv.Itoa(number)}}); err != nil {
@@ -490,7 +490,7 @@ func TestAPushMarkerMovesTheBaseByItsForceFlag(t *testing.T) {
 			fake.mu.Unlock()
 			in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
 			marker := windowTestPushMarker(t, "main", "base", "base-2", row.forced)
-			if _, err := in.route(ctx, nil, &marker); err != nil {
+			if err := in.route(ctx, &marker); err != nil {
 				t.Fatalf("route the marker: %v", err)
 			}
 			if err := callPastPageRetries(t, r, func() error { return r.Repair(ctx) }); err != nil {
@@ -642,7 +642,7 @@ func TestAnAnswerTheListCannotGiveOwesNoRetry(t *testing.T) {
 	seedWindowHead(t, ctx, r.pool, "acme/widgets", 9, "main")
 	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"},
 		heldDurable: heldDurable{tuning: tuningFor(t)}}
-	if _, err := in.route(ctx, nil, windowBodyEnvelope(t, "delivery-opened-9", "pr.9", "pull_request",
+	if err := in.route(ctx, windowBodyEnvelope(t, "delivery-opened-9", "pr.9", "pull_request",
 		windowPullRequestBody("opened", 9, "head-9", "2026-12-31T12:00:00Z", 1, 1, 0))); err != nil {
 		t.Fatalf("route #9's opened: %v", err)
 	}

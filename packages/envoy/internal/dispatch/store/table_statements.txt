@@ -125,8 +125,8 @@ dashboard_build_assets link | which files belong to which build of the web app
 dashboard_builds node | the builds of the web app that are or were in use
 decision_keeps judgement | that a person keeps a decision, and the digest of the text that the decision had then | until one table holds who agrees with an answer or a decision, then INFRA-10505 deletes it
 definitions text | each explanation of words that a person asked the model for
-delivery_changes event | each recent change of a pull request, a CI run, an evaluation or another fact that an open delivery page shows | until no release reads or writes the delivery record, then INFRA-10519 deletes it
-delivery_changes_pending duty | the changes of facts about issues and evaluations that still wait for their place in delivery_changes | until no release reads or writes the delivery record, then INFRA-10519 deletes it
+delivery_changes event | changes of the delivery record that an earlier release logged for its open delivery pages; no part of this build reads or moves a row | until no release reads or writes the delivery record, then INFRA-10519 deletes it
+delivery_changes_pending duty | changes of issue_facts and issue_filings that an earlier release moved to delivery_changes; no part of this build reads or moves a row | until no release reads or writes the delivery record, then INFRA-10519 deletes it
 delivery_intents delivery | each sending of a comment, message or broadcast that is committed with the post, with its tries and how it ended at Envoy | until one table holds every delivery of a post, then INFRA-10505 deletes it
 delivery_owed_envelopes duty | the events of GitHub about pull requests, pushes, checks and workflow runs whose facts could not be stored yet, kept whole for another try
 delivery_pull_requests observation | each merged pull request that the delivery view counts: its title, author, times, size, issue, sessions and deploy | until no release reads or writes the delivery record, then INFRA-10519 deletes it | into pull_request_heads

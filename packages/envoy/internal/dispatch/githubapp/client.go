@@ -59,11 +59,8 @@ var (
 	// or "none". Read and write both satisfy read.
 	ErrNoContentsRead = githubreads.OfKind(githubreads.Refused, errors.New("the installation lacks Contents: read"))
 	// ErrNoActionsRead is an installation whose Actions permission is missing or
-	// "none" (LEGION-567's reconcile needs it to list workflow runs and jobs).
+	// "none".
 	ErrNoActionsRead = githubreads.OfKind(githubreads.Refused, errors.New("the installation lacks Actions: read"))
-	// ErrNoPullRequestsRead is an installation whose Pull requests permission is
-	// missing or "none" (LEGION-567's reconcile needs it to read merged PRs).
-	ErrNoPullRequestsRead = githubreads.OfKind(githubreads.Refused, errors.New("the installation lacks Pull requests: read"))
 	// ErrNoBranch is GitHub's 422 for a configured branch that does not exist,
 	// or its 404 for a repository it cannot find or the installation cannot see;
 	// Branch also answers it for a name that is not exactly a branch's (see Branch).
@@ -171,7 +168,7 @@ var readPermissions = map[string]string{
 // Installation is the slice of GitHub's repository-installation response
 // dispatch inspects. AccountLogin (the installation's own account -- a user or an org) is set
 // only by ListInstallations (GET /app/installations), which is account-less in its own answer
-// shape; RepositoryToken's own installation()/DeliveryPermissions() lookups never set it, since
+// shape; RepositoryToken's own installation() lookups never set it, since
 // they already know the account from the owner/repo they resolved. AppID is the App's numeric id
 // as the installation object names it, 0 where it names none. Permissions is the part of the
 // installation's permissions Dispatch reads; Granted is every permission GitHub named for it, with
@@ -761,28 +758,8 @@ func (c *Client) Installation(ctx context.Context, owner, repo string) (Installa
 	return installation, nil
 }
 
-// DeliveryPermissions resolves the App installation covering owner/repo and checks its Actions
-// and Pull-requests permissions (LEGION-567's delivery timeline: the reconcile lists workflow
-// runs/jobs and merged pull requests, never Contents). A GitHub 404 is ErrNoInstallation; a
-// missing or "none" Actions permission is ErrNoActionsRead; a missing or "none" Pull-requests
-// permission is ErrNoPullRequestsRead -- checked in that order, so a caller showing one error at
-// a time names Actions first.
-func (c *Client) DeliveryPermissions(ctx context.Context, owner, repo string) (Installation, error) {
-	installation, err := c.installation(ctx, owner, repo)
-	if err != nil {
-		return Installation{}, err
-	}
-	if installation.Permissions.Actions != "read" && installation.Permissions.Actions != "write" {
-		return Installation{}, fmt.Errorf("%w on %s/%s", ErrNoActionsRead, owner, repo)
-	}
-	if installation.Permissions.PullRequests != "read" && installation.Permissions.PullRequests != "write" {
-		return Installation{}, fmt.Errorf("%w on %s/%s", ErrNoPullRequestsRead, owner, repo)
-	}
-	return installation, nil
-}
-
 // Installed says whether the App is installed on owner/repo, from the same installation lookup
-// Installation and DeliveryPermissions make, with no permission check: GitHub's 404 is false. A
+// Installation makes, with no permission check: GitHub's 404 is false. A
 // nil client is ErrNoAppKey; any other failure of the lookup is returned as it is.
 func (c *Client) Installed(ctx context.Context, owner, repo string) (bool, error) {
 	if _, err := c.installation(ctx, owner, repo); err != nil {
@@ -873,8 +850,8 @@ func (a *installationPermissionAccess) UnmarshalJSONFrom(dec *jsontext.Decoder) 
 // UnmarshalJSON decodes GitHub's permissions object into both its forms. The whole form is read
 // as values of any kind and keeps the strings: GitHub documents a string for every permission
 // today, and a value of another kind, a permission GitHub adds later, must fail no decode of an
-// installation, which every path that resolves one shares (RepositoryToken, DeliveryPermissions,
-// CheckSource, Installed).
+// installation, which every path that resolves one shares (RepositoryToken, CheckSource,
+// Installed).
 func (p *installationPermissions) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &p.read); err != nil {
 		return err

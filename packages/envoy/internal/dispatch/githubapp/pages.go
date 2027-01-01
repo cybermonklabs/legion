@@ -277,31 +277,6 @@ func (c *Client) linkedPage(header http.Header, relation string, page int) (int,
 // and GitHub's total_count.
 type ActionsPageDecode func([]byte) (count, total int, err error)
 
-// WorkflowPath resolves a workflow file name or path to the path GitHub sends in workflow_run.
-func (c *Client) WorkflowPath(ctx context.Context, token, owner, repo, workflow string) (string, error) {
-	if c == nil {
-		return "", ErrNoAppKey
-	}
-	target := c.base + RepoPath(owner, repo) + "/actions/workflows/" + url.PathEscape(workflow)
-	body, status, _, err := c.readREST(ctx, http.MethodGet, target, token, restOptions{scope: c.TokenScope(token)})
-	if err != nil {
-		return "", err
-	}
-	if err := checkStatus(status, body); err != nil {
-		return "", fmt.Errorf("GET %s: %w", ShownBody(target), err)
-	}
-	var answer struct {
-		Path string `json:"path"`
-	}
-	if err := json.Unmarshal(body, &answer); err != nil {
-		return "", fmt.Errorf("decode workflow from %s: %w", ShownBody(target), ShownErr(err))
-	}
-	if answer.Path == "" {
-		return "", fmt.Errorf("workflow from %s has no path", ShownBody(target))
-	}
-	return answer.Path, nil
-}
-
 // WorkflowRunsPageSize is the page size of a listing of workflow runs whose caller names no other.
 const WorkflowRunsPageSize = 10
 
@@ -314,10 +289,8 @@ const MaxWorkflowRunsPage = 50
 // empty and of every event where it is, perPage runs to a page (WorkflowRunsPageSize where perPage
 // is not positive, and at most MaxWorkflowRunsPage). When splitAt is nonnegative and the first page
 // reports more runs, it stops after that page so the caller can narrow the window without paying
-// to fetch the remaining pages. before, where it is not nil, runs before each page's token is
-// minted, and an error it answers ends the listing as a failed page does, with no mint for that
-// page.
-func (c *Client) ListWorkflowRuns(ctx context.Context, owner, repo, workflow, event string, since, until time.Time, perPage, splitAt int, before func() error, retry PageRetry, decode ActionsPageDecode) (int, error) {
+// to fetch the remaining pages.
+func (c *Client) ListWorkflowRuns(ctx context.Context, owner, repo, workflow, event string, since, until time.Time, perPage, splitAt int, retry PageRetry, decode ActionsPageDecode) (int, error) {
 	created := since.UTC().Format(time.RFC3339) + ".." + until.UTC().Format(time.RFC3339)
 	path := RepoPath(owner, repo) + "/actions/workflows/" + url.PathEscape(workflow) + "/runs?created=" + url.QueryEscape(created)
 	if event != "" {
@@ -330,7 +303,7 @@ func (c *Client) ListWorkflowRuns(ctx context.Context, owner, repo, workflow, ev
 	if perPage > WorkflowRunsPageSize {
 		limit = PollResponseLimit
 	}
-	return c.listActionsPages(ctx, owner, repo, path, "workflow runs", min(perPage, MaxWorkflowRunsPage), splitAt, limit, false, before, retry, decode)
+	return c.listActionsPages(ctx, owner, repo, path, "workflow runs", min(perPage, MaxWorkflowRunsPage), splitAt, limit, false, retry, decode)
 }
 
 // ListWorkflowRunsAtHead lists the runs of workflow that event started at headSHA, and requires a
@@ -338,7 +311,7 @@ func (c *Client) ListWorkflowRuns(ctx context.Context, owner, repo, workflow, ev
 func (c *Client) ListWorkflowRunsAtHead(ctx context.Context, owner, repo, workflow, event, headSHA string, retry PageRetry, decode ActionsPageDecode) error {
 	path := RepoPath(owner, repo) + "/actions/workflows/" + url.PathEscape(workflow) + "/runs?event=" + url.QueryEscape(event) + "&head_sha=" + url.QueryEscape(headSHA)
 	what := fmt.Sprintf("%s runs of %s/%s at %s", event, owner, repo, headSHA)
-	_, err := c.listActionsPages(ctx, owner, repo, path, what, WorkflowRunsPageSize, -1, 0, true, nil, retry, decode)
+	_, err := c.listActionsPages(ctx, owner, repo, path, what, WorkflowRunsPageSize, -1, 0, true, retry, decode)
 	return err
 }
 
@@ -346,7 +319,7 @@ func (c *Client) ListWorkflowRunsAtHead(ctx context.Context, owner, repo, workfl
 func (c *Client) ListWorkflowRunJobs(ctx context.Context, owner, repo string, runID int64, perPage int, retry PageRetry, decode ActionsPageDecode) error {
 	path := RepoPath(owner, repo) + fmt.Sprintf("/actions/runs/%d/jobs?filter=latest", runID)
 	what := fmt.Sprintf("jobs of %s/%s run %d", owner, repo, runID)
-	_, err := c.listActionsPages(ctx, owner, repo, path, what, perPage, -1, 0, false, nil, retry, decode)
+	_, err := c.listActionsPages(ctx, owner, repo, path, what, perPage, -1, 0, false, retry, decode)
 	return err
 }
 
@@ -354,7 +327,7 @@ func (c *Client) ListWorkflowRunJobs(ctx context.Context, owner, repo string, ru
 func (c *Client) ListWorkflowRunAttemptJobs(ctx context.Context, owner, repo string, runID int64, attempt, perPage int, retry PageRetry, decode ActionsPageDecode) error {
 	path := RepoPath(owner, repo) + fmt.Sprintf("/actions/runs/%d/attempts/%d/jobs", runID, attempt)
 	what := fmt.Sprintf("jobs of %s/%s run %d attempt %d", owner, repo, runID, attempt)
-	_, err := c.listActionsPages(ctx, owner, repo, path, what, perPage, -1, 0, true, nil, retry, decode)
+	_, err := c.listActionsPages(ctx, owner, repo, path, what, perPage, -1, 0, true, retry, decode)
 	return err
 }
 
@@ -367,7 +340,7 @@ func (c *Client) ListWorkflowRunArtifacts(ctx context.Context, owner, repo strin
 		path += "?name=" + url.QueryEscape(name)
 		what += fmt.Sprintf(" named %q", name)
 	}
-	_, err := c.listActionsPages(ctx, owner, repo, path, what, perPage, -1, 0, true, nil, retry, decode)
+	_, err := c.listActionsPages(ctx, owner, repo, path, what, perPage, -1, 0, true, retry, decode)
 	return err
 }
 
@@ -377,18 +350,13 @@ type ActionsPageStatusError struct{ *StatusError }
 
 func (e *ActionsPageStatusError) Unwrap() error { return e.StatusError }
 
-func (c *Client) listActionsPages(ctx context.Context, owner, repo, path, what string, perPage, splitAt int, limit int64, whole bool, before func() error, retry PageRetry, decode ActionsPageDecode) (int, error) {
+func (c *Client) listActionsPages(ctx context.Context, owner, repo, path, what string, perPage, splitAt int, limit int64, whole bool, retry PageRetry, decode ActionsPageDecode) (int, error) {
 	if c == nil {
 		return 0, ErrNoAppKey
 	}
 	var listed, total, lastPage int
 	err := c.walkPages(path, pageWalk{perPage: perPage}, func(target string, page int) (*github.Response, bool, error) {
 		lastPage = page
-		if before != nil {
-			if err := before(); err != nil {
-				return nil, false, fmt.Errorf("list %s (page %d): %w", what, page, err)
-			}
-		}
 		token, err := c.RepositoryToken(ctx, owner, repo)
 		if err != nil {
 			return nil, false, fmt.Errorf("mint installation token for %s (page %d): %w", what, page, err)

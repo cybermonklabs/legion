@@ -158,7 +158,6 @@ GET /api/v1/search-records
 GET /api/v1/search/coverage
 GET /api/v1/search/results
 GET /api/v1/settings/architecture-sources
-GET /api/v1/settings/delivery
 GET /api/v1/settings/new-issue
 GET /api/v1/settings/project-default-assignees
 GET /api/v1/signins
@@ -303,7 +302,6 @@ GET /api/v2/search-records
 GET /api/v2/search-results
 GET /api/v2/server-processes
 GET /api/v2/settings/credential-broker
-GET /api/v2/settings/delivery
 GET /api/v2/settings/new-issue
 GET /api/v2/settings/text-model
 GET /api/v2/source-maps/{file}
@@ -540,5 +538,4 @@ PUT /api/v2/projects/{key}/privacy-state/acks/{store}
 PUT /api/v2/projects/{key}/spec-sources/{owner}/{repo}
 PUT /api/v2/results/{id}/state
 PUT /api/v2/results/{id}/supersession
-PUT /api/v2/settings/delivery
 PUT /api/v2/settings/new-issue

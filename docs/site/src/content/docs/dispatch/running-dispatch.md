@@ -823,7 +823,7 @@ A failed read by a worker using the broker reader appears in the ERROR line `dis
 An attempt is one pass of a loop, on the server that holds the loop's lease. It is recorded when
 the pass ends, in place of the attempt before it. A pass records nothing when it sent GitHub
 nothing and met no failure: for example, the sweep before NATS connects, an architecture import
-with no source to read, or a delivery reconcile with no delivery settings, no pull request to read
+with no source to read, or a delivery reconcile with no pull request to read
 again and no repository a project defaults to. While a server runs the delivery intake,
 a push of a source's branch imports that source at once, and the architecture import leaves a
 source alone for an hour after its last sync, if that sync succeeded,
@@ -863,14 +863,10 @@ The second kind is a part of its read that a loop gives up:
   installation token, its branch head, its directory listing or its files. That includes the App
   not installed on the source's repository, a missing Contents permission, and a branch that
   GitHub does not have.
-- The delivery reconcile: the App's permission check of the deploy repository fails; a step that
-  reads GitHub fails (partial pull requests, pull request heads, the pull requests of a fork's
-  parent, the close of stale pull requests, the PR-checks workflow runs, the attribution inputs of
-  stored pull requests, the replay of owed deliveries, or the attribution of merged pull requests to
-  deploys); or the pass
-  gives up one row of such a step: a pull request head it cannot read again, a head it attributes
-  without its commit messages, a partial pull request it cannot complete, or a stored pull request
-  whose attribution inputs it cannot read.
+- The delivery reconcile: a step that reads GitHub fails (pull request heads, the pull requests of a
+  fork's parent, the close of stale pull requests, or the replay of owed deliveries); or the pass
+  gives up one row of such a step: a pull request head it cannot read again, or a head it attributes
+  without its commit messages.
   The hourly App coverage check also reports default repositories with a missing or suspended installation.
   Its warnings name missing repositories in `repositories_without_app` and defaults on suspended accounts in `defaults_unchecked`.
 
@@ -2566,7 +2562,7 @@ Dispatch serves two versions of its API side by side. `/api/v2`, from the first 
 release that carries pull request #4274, is the one to call: every list answers
 `{items, total, limit, offset}`, a query key a route does not
 declare is refused `400 QUERY_KEY_UNKNOWN`, and its `POST`, `PATCH`, `PUT` and `DELETE` routes support keyed writes with an optional `Idempotency-Key`, unless declared with `NoRequestKey`.
-`GET` and `PUT /api/v2/settings/delivery`, `GET /api/v2/projects/{key}/legion/board`,
+`GET /api/v2/projects/{key}/legion/board`,
 `GET /api/v2/projects/{key}/legion/observations`, and `GET`, `PUT` and
 `DELETE /api/v2/projects/{key}/legion/daemon` keep their `/api/v1` shape, so the OpenAPI document
 lists no refusal codes for them, a query key they do not declare is not refused, and their `PUT`

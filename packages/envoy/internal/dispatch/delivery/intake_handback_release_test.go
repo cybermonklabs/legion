@@ -169,9 +169,8 @@ func stopWithAHeldHandBack(t *testing.T) heldHandBack {
 	ackWaitPastTheRun(t)
 	tuning := tuningFor(t)
 	var row heldHandBack
-	pool, ctx := deliveryTestPool(t)
+	pool, _ := deliveryTestPool(t)
 	row.pool = pool
-	seedDeliverySettings(t, ctx, pool)
 	natsURL := testnats.URL(t)
 	link := testnats.StartHandshakeHold(t, natsURL)
 	t.Cleanup(link.Restore)
