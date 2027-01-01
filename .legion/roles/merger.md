@@ -16,8 +16,8 @@
 - **A base merge into an accepted pull request, on every route below.**
   Use the merger prompt's conflict worker classification to decide whether the planned attestations and acceptance stand.
   Check any approval GitHub requires at the new head separately.
-  On the train route, wait for no review of a join by hand.
-  If it changes program code in a way you are not sure of, send the architect its head for review beside the landing.
+  On the train route and the merge bot's route, wait for no review of a join by hand.
+  If it changes program code in a way you are not sure of, send the architect its head for a comment-only review beside the landing (`COMMENT`, never `REQUEST_CHANGES`), so that nothing of that review holds the head.
   Repair what that review finds, after the landing if it landed first.
 
 - **Choose the route from those rules before handling an open pull request, including one from a fork.**
