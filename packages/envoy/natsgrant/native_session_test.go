@@ -19,7 +19,7 @@ func TestANativeSessionIsBoundToItsSessionAndItsContext(t *testing.T) {
 			"envoy.roles.v1.send" + own, "envoy.roles.v1.claim" + own, "envoy.roles.v1.read" + own, "envoy.roles.v1.catchup" + own,
 			"envoy.roles.v1.receipt" + own, "envoy.roles.v1.refuse" + own, "envoy.roles.v1.release" + own,
 			"envoy.catchup.v1.heartbeat" + own, "envoy.catchup.v1.list" + own, "envoy.catchup.v1.mail" + own,
-			"envoy.catchup.v1.receipt" + own, "envoy.catchup.v1.refuse" + own,
+			"envoy.catchup.v1.receipt" + own, "envoy.catchup.v1.refuse" + own, "envoy.catchup.v1.read" + own,
 			"_INBOX.*.ses_a.>", "agentstream.ses_a.frames", "envoy.acp.ses_a.up.*",
 		},
 		Subscribe: []string{

@@ -74,10 +74,10 @@ func TestAReportThatCameTooLateComesWithTheNextStartOfItsTask(t *testing.T) {
 		if answer := r.mayStart(launchOf("a1", 2)); answer.EarlierReport != first[0] {
 			t.Errorf("the next launch gets the report %q, want %q: it does the same work again", answer.EarlierReport, first[0])
 		}
-		second := r.turnThatSaves("m2", reportOf("a1", 2, 2*time.Hour), reportOf("a1", 1, time.Hour))
+		second := r.turnThatSaves("m2", reportOf("a1", 1, time.Hour), reportOf("a1", 2, 2*time.Hour))
 		answer := r.mayStart(launchOf("a1", 3))
-		if answer.EarlierReport != second[0] {
-			t.Errorf("the next launch gets the report %q, want the newest one, %q", answer.EarlierReport, second[0])
+		if answer.EarlierReport != second[1] {
+			t.Errorf("the next launch gets the report %q, want the newest one, %q", answer.EarlierReport, second[1])
 		}
 		if _, err := os.Stat(answer.EarlierReport); err != nil {
 			t.Error(err)

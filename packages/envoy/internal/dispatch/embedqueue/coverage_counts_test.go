@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refsindex"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -453,12 +453,12 @@ func testEveryWriteKeepsTheCounts(t *testing.T, dropped, running bool) {
 		name, markdown string
 		blocks         []pmdoc.BlockOffset
 	}{
-		{"a document's windows inserted (refs.WriteDocumentWindows)", twoSections, twoSectionsBlocks},
-		{"a document's window rewritten (refs.WriteDocumentWindows)", rewritten, rewrittenBlocks},
-		{"a document's window dropped (refs.WriteDocumentWindows)", oneSection, oneSectionBlocks},
+		{"a document's windows inserted (refsindex.WriteDocumentWindows)", twoSections, twoSectionsBlocks},
+		{"a document's window rewritten (refsindex.WriteDocumentWindows)", rewritten, rewrittenBlocks},
+		{"a document's window dropped (refsindex.WriteDocumentWindows)", oneSection, oneSectionBlocks},
 	} {
 		checkWrite(write.name, func(tx pgx.Tx) int64 {
-			if err := refs.WriteDocumentWindows(ctx, tx, notes, write.markdown, write.blocks); err != nil {
+			if err := refsindex.WriteDocumentWindows(ctx, tx, notes, write.markdown, write.blocks); err != nil {
 				t.Fatalf("%s: %v", write.name, err)
 			}
 			return 0
