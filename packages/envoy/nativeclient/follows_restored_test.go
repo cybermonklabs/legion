@@ -73,7 +73,7 @@ func TestFollows_FO6_WhatProvesThatATopicIsBack(t *testing.T) {
 					case "the saved list":
 						saved.topics, isBack = []string{topicC}, base.isComparable
 					case "the mark of an older wish":
-						c.before = []followChange{{topic: topicC, number: 39, wasFollowed: true}}
+						c.before = []followChange{{topic: topicC, number: 38, wasFollowed: true}, {topic: topicC, ends: true, number: 39}}
 					case "the service's own word":
 						c.wasFollowed, answer.TakenOff = true, map[string][]string{closedWord: {topicC}}
 					}
@@ -902,6 +902,31 @@ func TestFollows_MV2_TwoStartsBeforeTheWordIsSavedTellATopicOnce(t *testing.T) {
 	}
 }
 
+func TestFollows_MV2_ASaveThatTellsTheMoveAndStandsAloneIsNotToldAgainByTheNext(t *testing.T) {
+	t.Parallel()
+	r := runsWith(t, savedList(10, topicC))
+	r.brings("list start, on l1:10")
+	r.hears(storedList("l1", 11, topicC))
+	r.brings("save l1:11 [c]")
+	for seq := uint64(12); seq < 14; seq++ {
+		r.beats("l1", seq-1, wantsNames)
+		r.now = r.now.Add(5 * time.Second)
+		r.brings(fmt.Sprintf("list start, on l1:%d", seq-1))
+		a := storedList("l1", seq, topicC, topicB)
+		a.Added, a.PathChangeSaved = []string{topicB}, "7.l1"
+		if seq == 12 {
+			a = withGap(a)
+		}
+		r.hears(a)
+	}
+	r.saves()
+	var told []string
+	r.nextList(&told)
+	if want := []string{"save l1:12 [c b], on b move, gap", "save l1:13 [c b]"}; !slices.Equal(told, want) {
+		t.Fatalf("the host hears %q, want %q", told, want)
+	}
+}
+
 func TestFollows_MV2_AStartWithoutTheWordHearsOnceWhatWasNotTakenOver(t *testing.T) {
 	t.Parallel()
 	r := runsWith(t, savedList(10, topicC))
@@ -1263,7 +1288,7 @@ func TestFollows_FO17_AnEndLeavesNoFollowOfTheLibrarysOwn(t *testing.T) {
 	}
 }
 
-func TestFollows_FO21_WhatAnOwnTryBroughtInSilenceMayGoInSilence(t *testing.T) {
+func TestFollows_FO21_WhatAnOwnTryBroughtInSilenceGoesInSilenceUntilItIsSaved(t *testing.T) {
 	t.Parallel()
 	for _, believes := range []bool{false, true} {
 		for _, isJoined := range []bool{false, true} {
@@ -1289,7 +1314,7 @@ func TestFollows_FO21_WhatAnOwnTryBroughtInSilenceMayGoInSilence(t *testing.T) {
 				if isJoined {
 					r.saves()
 				}
-				want := map[bool]string{false: "save l1:13 [d]", true: "save l1:13 [d], off c changed_elsewhere"}[believes]
+				want := map[bool]string{false: "save l1:13 [d]", true: "save l1:13 [d], off c changed_elsewhere"}[believes || !isJoined]
 				if due := r.f.next(r.now, false); due.news == nil || saveText(due.news) != want {
 					t.Fatalf("%+v comes, want %q", due.news, want)
 				}
