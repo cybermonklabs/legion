@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/model/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -47,7 +47,7 @@ func TestInboxReaderSeedsTheReadersInbox(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `insert into people (email, member_kind) values ($1, 'full')`, reader); err != nil {
 		t.Fatalf("register the Inbox reader: %v", err)
 	}
-	actor := model.BrowserActor(reader)
+	actor := modeltest.BrowserActor(reader)
 	credential, err := access.CredentialArgument(actor)
 	if err != nil {
 		t.Fatalf("bind the Inbox reader credential: %v", err)

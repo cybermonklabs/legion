@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, jest, test } from "bun:test";
 
+import { sendMade } from "../../lib/key-send";
 import { beginRead, endRead, FIRST_LOAD_CAP_MS, READS_QUIET_MS } from "../../lib/read-observation";
 import { appKeymap } from "./keymap";
 import {
@@ -14,7 +15,6 @@ import {
   leftCursor,
   onHeldKeys,
   onLeaving,
-  sendMade,
 } from "./typing-hold";
 
 async function settled(): Promise<void> {

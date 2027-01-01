@@ -747,6 +747,25 @@ func awaitReady(t *testing.T, name string, p *cmdtest.Process, ready func(*cmdte
 	})
 }
 
+func (s *hubServer) startReloader(t *testing.T, reloader string, args []string) {
+	t.Helper()
+	pid := s.proc.Cmd.Process.Pid
+	s.reloader = startLogged(t, s.name+" reloader", exec.Command(reloader, args...))
+	t.Logf("%s: nats-server-config-reloader %s, watching pid %d", s.name, strings.Join(args, " "), pid)
+	s.reloader.WaitForOutput(t, fmt.Sprintf("Live, ready to kick pid %d", pid))
+}
+
+func (s *hubServer) stop(t *testing.T) {
+	t.Helper()
+	if s.reloader != nil {
+		s.reloader.Terminate(t)
+		s.reloader.WaitExit(t, "SIGTERM before the pod's server stops")
+		s.reloader = nil
+	}
+	s.proc.Terminate(t)
+	s.proc.WaitExit(t, "SIGTERM")
+}
+
 func (s *hubServer) kill(t *testing.T) {
 	t.Helper()
 	require.NoError(t, s.proc.Cmd.Process.Signal(syscall.SIGKILL))
@@ -1467,32 +1486,18 @@ func TestClusteredNatsHubReload(t *testing.T) {
 	reloaderArgs := stringList(t, r.container(t, "reloader")["args"])
 	startReloader := func(s *hubServer) {
 		t.Helper()
-		pid := s.proc.Cmd.Process.Pid
-		args := podArgs(t, reloaderArgs, map[string]string{"/var/run/nats/": s.dir + "/", "/etc/nats-config/": s.dir + "/"})
-		s.reloader = startLogged(t, s.name+" reloader", exec.Command(reloader, args...))
-		t.Logf("%s: nats-server-config-reloader %s, watching pid %d", s.name, strings.Join(args, " "), pid)
-	}
-	awaitReloader := func(s *hubServer) {
-		t.Helper()
-		s.reloader.WaitForOutput(t, fmt.Sprintf("Live, ready to kick pid %d", s.proc.Cmd.Process.Pid))
+		s.startReloader(t, reloader, podArgs(t, reloaderArgs, map[string]string{"/var/run/nats/": s.dir + "/", "/etc/nats-config/": s.dir + "/"}))
 	}
 	pids := make([]int, len(servers))
 	for i, s := range servers {
 		pids[i] = s.proc.Cmd.Process.Pid
 		startReloader(s)
 	}
-	for _, s := range servers {
-		awaitReloader(s)
-	}
 	restartPod := func(s *hubServer) {
 		t.Helper()
-		s.reloader.Terminate(t)
-		s.reloader.WaitExit(t, "SIGTERM before the pod's server stops")
-		s.proc.Terminate(t)
-		s.proc.WaitExit(t, "SIGTERM")
+		s.stop(t)
 		s.start(t)
 		startReloader(s)
-		awaitReloader(s)
 	}
 	var disconnects atomic.Int64
 	throughout := connectHub(t, urls[:1], r.keys.operatorSeed,

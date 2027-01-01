@@ -105,19 +105,6 @@ func RecordTaskLaunchIdentity(ctx context.Context, tx pgx.Tx, issue, attempt str
 	return tag.RowsAffected() == 1, err
 }
 
-// TaskLaunchOwner checks the team identity and exact readiness revision of a launch request.
-func (w *TaskWorkflow) TaskLaunchOwner(id, team, project string, revision int64) (*TaskAttempt, error) {
-	a := w.Attempt(id)
-	if a == nil {
-		return nil, ErrTaskMissing
-	}
-	slot := w.Slot(a.TaskKey)
-	if !taskTeamMatches(a.TeamRun, a.TeamProject, team, project) || slot == nil || slot.ReadinessRevision != revision {
-		return nil, ErrTaskStale
-	}
-	return a, nil
-}
-
 // ReviewComparisonSubject selects a review's frozen pull base and preceding report from the snapshot.
 func (w *TaskWorkflow) ReviewComparisonSubject(a *TaskAttempt, placement *report.Placement) *report.ReviewComparison {
 	if placement == nil || placement.PullRequest <= 0 || !report.IsReviewTaskRole(a.Definition.Role, a.Definition.Type) {

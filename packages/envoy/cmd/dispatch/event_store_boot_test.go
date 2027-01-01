@@ -426,7 +426,7 @@ func requireOneRowPerEvent(t *testing.T, store *telemetrytest.Store, database *p
 		var want []string
 		switch {
 		case e.issue != "" && !e.document:
-			want = []string{contracts.LegacyDispatchIssueSubject(e.issue, e.kind), contracts.DispatchIssueSubject(project, e.issue, e.kind)}
+			want = []string{contracts.DispatchIssueSubject(project, e.issue, e.kind)}
 		case e.document:
 			if len(subjects) == 1 && strings.HasPrefix(subjects[0], envoybustest.DispatchTopicPrefix+"document."+project+".") {
 				want = subjects

@@ -432,6 +432,14 @@ func (w *TaskWorkflow) NeedsIndependentPass(task PlanTask) bool {
 // MergeProducer returns the one current attempt whose result binds the pull request and that
 // merges separately. It returns nil when no attempt binds the pull request or when more than one does.
 func (w *TaskWorkflow) MergeProducer(repo string, number int) *TaskAttempt {
+	producer := w.pullProducer(repo, number)
+	if producer == nil || !w.SeparatelyMerges(*w.Plan.TaskByKey(producer.TaskKey)) {
+		return nil
+	}
+	return producer
+}
+
+func (w *TaskWorkflow) pullProducer(repo string, number int) *TaskAttempt {
 	var producer *TaskAttempt
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
@@ -442,9 +450,6 @@ func (w *TaskWorkflow) MergeProducer(repo string, number int) *TaskAttempt {
 			return nil
 		}
 		producer = a
-	}
-	if producer == nil || !w.SeparatelyMerges(*w.Plan.TaskByKey(producer.TaskKey)) {
-		return nil
 	}
 	return producer
 }

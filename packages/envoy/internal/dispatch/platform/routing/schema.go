@@ -361,7 +361,7 @@ func MultipartSchema(writesContent bool) map[string]any {
 		},
 		contracts.DispatchUploadSourceField: map[string]any{
 			"type": "string",
-			"description": "Only POST /api/v1/agents/{session_id}/artifacts uses this field for access log attribution. " +
+			"description": "Only an upload to an agent's conversation uses this field, for access log attribution. " +
 				"Send exactly one value equal to `" + contracts.DispatchFilePickerUploadSource + "` to mark a file picker upload.",
 		},
 	}
