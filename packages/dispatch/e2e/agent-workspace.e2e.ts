@@ -231,6 +231,7 @@ test("the buttons of a pane stand on one line in two panes; over one conversatio
         }));
         return { buttons, name: middle(name) };
       });
+  const softly = expect.configure({ soft: true });
   for (const width of [1440, 1680]) {
     await page.setViewportSize({ height: 900, width });
     for (const side of ["left", "right"] as const) {
@@ -239,7 +240,7 @@ test("the buttons of a pane stand on one line in two panes; over one conversatio
       const { buttons } = await middles(side);
       const own = buttons.filter(({ label }) => / pane$/.test(label));
       expect(own, where).toHaveLength(2);
-      expect.soft(new Set(own.map(({ at }) => at)).size, `the lines of ${where}`).toBe(1);
+      softly(new Set(own.map(({ at }) => at)).size, `the lines of ${where}`).toBe(1);
     }
   }
   for (const width of [1024, 800]) {
@@ -249,17 +250,17 @@ test("the buttons of a pane stand on one line in two panes; over one conversatio
       const { buttons, name } = await middles("left");
       return buttons.filter(({ at }) => Math.abs(at - name) > 3).map(({ label }) => label);
     };
-    await expect.poll(offTheLine, `one pane at ${width} px`).toEqual([]);
+    await softly.poll(offTheLine, `one pane at ${width} px`).toEqual([]);
   }
   const name = pane(page, "left").getByRole("heading", { level: 1 });
-  await expect(name).toHaveCSS("font-size", "20px");
-  await expect(name).toHaveAttribute("title", first.name);
+  await softly(name).toHaveCSS("font-size", "20px");
+  await softly(name).toHaveAttribute("title", first.name);
   for (const width of [390, 280]) {
     await page.setViewportSize({ height: 900, width });
-    await expect(name).toBeInViewport({ ratio: 1 });
+    await softly(name).toBeInViewport({ ratio: 1 });
     const sideways = () =>
       page.locator("html").evaluate((html) => html.scrollWidth - html.clientWidth);
-    await expect.poll(sideways, `what the page scrolls sideways at ${width} px`).toBe(0);
+    await softly.poll(sideways, `what the page scrolls sideways at ${width} px`).toBe(0);
   }
 });
 
