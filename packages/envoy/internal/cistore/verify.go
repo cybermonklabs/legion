@@ -2,10 +2,14 @@ package cistore
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -135,7 +139,7 @@ type settlementPublication struct {
 }
 
 func (s *Store) preparedPublication(ctx context.Context, claimID string) (settlementPublication, error) {
-	entry, err := s.kv().GetFromLeader(ctx, settlementPublicationPrefix+claimID)
+	entry, err := s.kv().GetListedFromLeader(ctx, settlementPublicationPrefix+claimID)
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return settlementPublication{}, nil
 	}
@@ -156,6 +160,25 @@ func (p settlementPublication) validateClaim(claimID string) error {
 		return errors.New("cistore: prepared settlement does not match the claim")
 	}
 	return nil
+}
+
+func (s *Store) reportHash(st State) string {
+	merges := s.mergeRunIDs(st)
+	st.Checks, st.ChecksByApp, st.Runs = maps.Clone(st.Checks), maps.Clone(st.ChecksByApp), maps.Clone(st.Runs)
+	maps.DeleteFunc(st.Checks, func(_ string, run Check) bool { return merges[run.CheckRunID] })
+	for name, runs := range st.ChecksByApp {
+		st.ChecksByApp[name] = maps.Clone(runs)
+		maps.DeleteFunc(st.ChecksByApp[name], func(app string, run AppRun) bool {
+			return merges[run.CheckRunID] || s.mergeRun(Check{Name: name, AppID: app})
+		})
+	}
+	for name, runs := range st.Runs {
+		st.Runs[name] = slices.DeleteFunc(slices.Clone(runs), func(run Check) bool { return merges[run.CheckRunID] })
+	}
+	st.RepositoryID, st.RepositoryNodeID = "", ""
+	data, _ := json.Marshal(settledSummary(st))
+	digest := sha256.Sum256(data)
+	return hex.EncodeToString(digest[:])
 }
 
 func (s *Store) preparePublication(ctx context.Context, state State, requested uint64, env contracts.Envelope) (settlementPublication, error) {
@@ -487,6 +510,11 @@ func (z *summarizer) ask(ctx context.Context, logger *logging.Logger, key string
 		cancel()
 		if err != nil {
 			logger.Warn("checks prepared publication not read", slog.String("error", err.Error()), slog.String("sha", head.SHA))
+			if errors.Is(err, bus.ErrUnreadableSubject) {
+				z.dropWait(ctx, key, wait)
+				z.release(logger, key, head.SHA, wait.generation, wait.claimID, wait.claimedAt)
+				return
+			}
 			z.keepWait(key, wait)
 			return
 		}
@@ -495,9 +523,7 @@ func (z *summarizer) ask(ctx context.Context, logger *logging.Logger, key string
 			if err := publication.validateClaim(wait.claimID); err != nil {
 				logger.Error("checks invalid envelope", slog.String("error", err.Error()), slog.String("sha", head.SHA))
 				z.dropWait(ctx, key, wait)
-				if _, err := z.store.ReleaseClaim(key, wait.generation, wait.claimID, wait.claimedAt); err != nil {
-					logger.Warn("checks release failed", slog.String("error", err.Error()), slog.String("sha", head.SHA))
-				}
+				z.release(logger, key, head.SHA, wait.generation, wait.claimID, wait.claimedAt)
 				return
 			}
 			wait.requested, wait.retryAt, wait.prepared = publication.Requested, now, true
@@ -547,9 +573,7 @@ func (z *summarizer) checkVerify(ctx context.Context, pub Publisher, logger *log
 			return
 		}
 		z.dropWait(ctx, key, wait)
-		if _, err := z.store.ReleaseClaim(key, wait.generation, wait.claimID, wait.claimedAt); err != nil {
-			logger.Warn("checks release failed", slog.String("error", err.Error()), slog.String("sha", st.SHA))
-		}
+		z.release(logger, key, st.SHA, wait.generation, wait.claimID, wait.claimedAt)
 		return
 	}
 	retaken := false
