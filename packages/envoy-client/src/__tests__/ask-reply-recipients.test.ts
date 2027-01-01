@@ -62,9 +62,9 @@ function cardOf(copy: AskReplyCopy, session: string): Card {
 
 function expectOwnersCard(card: Card, askID = fixture.ask_id): void {
   expect({
-    relation: card.envoy.dispatch.relation,
-    reply_with: card.envoy.reply_with,
-    waiting_on: card.envoy.dispatch.waiting_on,
+    relation: card.envoy.dispatch["relation"],
+    reply_with: card.envoy["reply_with"],
+    waiting_on: card.envoy.dispatch["waiting_on"],
   }).toEqual({
     relation: "replied on your ask",
     reply_with: {
@@ -76,9 +76,9 @@ function expectOwnersCard(card: Card, askID = fixture.ask_id): void {
 
 function expectOthersCard(card: Card): void {
   expect({
-    relation: card.envoy.dispatch.relation,
-    reply_with: card.envoy.reply_with,
-    waiting_on: card.envoy.dispatch.waiting_on,
+    relation: card.envoy.dispatch["relation"],
+    reply_with: card.envoy["reply_with"],
+    waiting_on: card.envoy.dispatch["waiting_on"],
   }).toEqual({ relation: "commented on an issue", reply_with: undefined, waiting_on: undefined });
 }
 
@@ -98,10 +98,10 @@ describe("a person's reply on A's ask, as each session's card reads the copy it 
     const card = cardOf(copy, B);
 
     expectOthersCard(card);
-    expect(card.envoy.re).toBe(`dispatch://${fixture.issue_key}/ask/${fixture.ask_id}`);
-    expect(card.envoy.dispatch.question).toBe("Which database backs the queue?");
-    expect(card.envoy.dispatch.reply).toBe("Which pool size do you need?");
-    expect(card.envoy.dispatch.state).toBe("open");
+    expect(card.envoy["re"]).toBe(`dispatch://${fixture.issue_key}/ask/${fixture.ask_id}`);
+    expect(card.envoy.dispatch["question"]).toBe("Which database backs the queue?");
+    expect(card.envoy.dispatch["reply"]).toBe("Which pool size do you need?");
+    expect(card.envoy.dispatch["state"]).toBe("open");
   });
 
   test("a subscriber of the issue reads a comment on an issue, and A, which also subscribes to the issue, its own ask", () => {
@@ -123,7 +123,7 @@ describe("a person's reply on A's ask, as each session's card reads the copy it 
       "third A",
     ]);
     for (const copy of recorded) {
-      expect(cardOf(copy, fixture.sessions[copy.reader]).envoy.dispatch.relation).toBe(
+      expect(cardOf(copy, fixture.sessions[copy.reader]).envoy.dispatch["relation"]).toBe(
         sessionAnswerRelationPhrase(copy.relation)
       );
     }
@@ -154,7 +154,7 @@ describe("a reply too large for the bus, on an ask seven sessions own, as each s
 
       expectOwnersCard(arrived, standIn.ask_id);
       expectOwnersCard(whole, standIn.ask_id);
-      expect(whole.envoy.dispatch.reply).toBe(wholeBody);
+      expect(whole.envoy.dispatch["reply"]).toBe(wholeBody);
     }
   });
 
@@ -166,7 +166,7 @@ describe("a reply too large for the bus, on an ask seven sessions own, as each s
   test("every stand-in's card names the relation the reader's answers read gives the reply", () => {
     for (const copy of standIn.copies) {
       for (const card of standInCards(copy)) {
-        expect(card.envoy.dispatch.relation).toBe(sessionAnswerRelationPhrase(copy.relation));
+        expect(card.envoy.dispatch["relation"]).toBe(sessionAnswerRelationPhrase(copy.relation));
       }
     }
   });

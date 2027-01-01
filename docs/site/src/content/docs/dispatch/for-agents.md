@@ -182,8 +182,6 @@ Every `dispatch config set` and `unset` needs the `settings` scope, which the sh
 Where the project's daemon runs under `dispatch_token_broker` with `controller_p0` on (Dispatch binds a controller for P0 and settings only from that daemon's publication), the project's registered Legion controller, on a broker credential that proves its session, sets and unsets its own project's four project settings, `default-assignee`, `proven-sessions`, `architecture-sources` and `spec-sources`, without it.
 It writes no other setting without it, and no setting of the whole deployment.
 `dispatch config set new-issue '{"label":"new","session":"sess-1"}'` sets the deployment's new-issue defaults; `unset` restores the environment defaults.
-`dispatch config get delivery` reads the deployment's delivery settings, and `dispatch config set delivery '<JSON object>'` replaces them.
-Read the current delivery record first: the replacement clears optional fields it omits.
 A setting Dispatch cannot clear or write is refused.
 
 The dashboard's List is a live table over a project's issues, not a separate search index.
@@ -372,7 +370,7 @@ A choice you made yourself is a `decision` block in the spec's `## Decisions` pa
 first, then its reason and the options you weighed. Its attributes are `shaped`, the spec blocks
 the choice shaped; `from_ask`, the answered ask it carries out; `uncertainty` (`low`, `medium` or
 `high`) with `uncertainty_reason`; and `replaced`, set on a decision that is no longer the design.
-It asks nothing, and the person reviews it in the Decisions view of the issue's Conversation tab
+It asks nothing, and the person reviews it on the issue's Decisions tab
 (`/issues/<key>/decisions`).
 A person's answered ask is their decision: it stays in the spec, and your reading of it goes inside
 it as a `:::reading` block. An edit of what the ask asks does not last: Dispatch writes the decided
@@ -867,9 +865,10 @@ starts the command. It trades again only when the token has less than five minut
 after Dispatch answers `401 BROKER_TOKEN_NOT_ACTIVE`. After that answer, it sends the request once
 more with the new token.
 
-The proxy sends two kinds of request, and refuses every other one:
+The proxy sends three kinds of request, and refuses every other one:
 
 - a GET whose path starts with `/api/` or is exactly `/metrics`, with or without a query string
+- a GET of `/assets/<name>.js.map`, the source map of a script of the web page, which `dispatch api` does not read
 - a POST to `/api/v2/issues/<key>/comments` or `/api/v1/issues/<key>/comments` that carries an
   `Idempotency-Key` header
 

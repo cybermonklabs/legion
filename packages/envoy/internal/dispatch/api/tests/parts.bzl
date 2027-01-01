@@ -8,7 +8,8 @@ none, needs no edit of a BUILD file.
 A part runs the binary of its package's go_test, which the race detector instruments. The parts that
 hold a test to a plan, a count or a time that the race detector changes run one plain build of the
 package, which they share. So does each part that _PARTS lists after the package's first plain part: a
-part whose tests need the race detector comes before it.
+part whose tests need the race detector comes before it. The parts caller_writes_N and sight_walk_N run
+plain because the race detector makes them too slow, and no other target runs their tests.
 """
 
 load("//bazel/go:defs.bzl", "anchored", "go_test_part")
@@ -155,7 +156,7 @@ _PARTS = {
             "resources:memory:5000",
         ],
     )
-    for group in ["caller_reads_%d" % part for part in range(1, 11)] + ["route_inventory_%d" % part for part in range(1, 3)] + [
+    for group in ["caller_reads_%d" % part for part in range(1, 11)] + ["route_inventory_%d" % part for part in range(1, 3)] + ["second_addresses_%d" % part for part in range(1, 7)] + [
         "branch_discovery",
         "carried_results",
         "defined_terms",
@@ -184,6 +185,7 @@ _PARTS = {
         check = _SKIPS_CHECK,
     )
     for group in [
+        "condition_words",
         "cut_asks_messages",
         "cut_candidate_reads",
         "cut_nearest_items",
@@ -202,6 +204,7 @@ _PARTS = {
         "index_builds",
         "index_missing",
         "joined_meaning_plans",
+        "moving_vectors",
         "one_list_depth",
         "one_list_depth_counts",
         "one_list_equal_scores",
@@ -228,7 +231,6 @@ _PARTS = {
         "one_list_scan_counts",
         "one_list_scores",
         "one_list_settings",
-        "one_list_tied_rows",
         "one_list_ties",
         "one_list_totals",
         "one_list_twins",
