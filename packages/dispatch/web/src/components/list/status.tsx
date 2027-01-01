@@ -11,7 +11,7 @@ import {
 } from "../../theme/classes";
 import { borderDefault } from "../../theme/shell-classes";
 import { Pill } from "../Pill";
-import type { PageWords } from "../tooltips";
+import { type PageWords, useTooltips } from "../tooltips";
 import {
   GLYPH_BOX,
   GLYPH_VIEW_BOX,
@@ -168,6 +168,7 @@ export function StatusBadge({ status }: { status: string }): ReactNode {
 
 export function StatusMark({ status, testId }: { status: string; testId?: string }): ReactNode {
   const words = statusText(status);
+  const tooltips = useTooltips();
   return (
     <>
       <span
@@ -175,7 +176,7 @@ export function StatusMark({ status, testId }: { status: string; testId?: string
         className={`inline-flex shrink-0 ${statusTone(status)}`}
         data-status={status}
         data-testid={testId}
-        title={words}
+        title={tooltips ? words : undefined}
       >
         <StatusGlyph decorative status={status} testId={false} />
       </span>
