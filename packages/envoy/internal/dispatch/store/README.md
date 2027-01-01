@@ -321,7 +321,11 @@ The test compares words, so only a reader can see that two sentences mean one th
 A dropped table also leaves `RowSecurityClasses`.
 If the tests of the migrations that are made from that list then find a difference, move its entry to `droppedTables` (`row_security_content.go`), because those migrations never change.
 
-**A migration drops a table that the key fill walks only while no row of `key_fills` has a `started_at`, or once the table's own row has a `done_at`.**
+**A migration drops a table that the key fill walks only while the fill has never started, or once the table's own row has a `done_at`.**
+The fill has never started while no row of `key_fills` has a `started_at` that differs from its `done_at`: `started_at is not null and done_at is distinct from started_at` finds no row.
+The same moment in both is no start: the migration of a new table writes it, because the table has nothing to fill, as `20270101114856_check_ins` does.
+The fill itself stores the two in separate transactions.
+A migration that refuses at each `started_at` stops in production at such a row, and every later release waits behind it.
 `select table_name from key_fills` in production and `keyFills()` (`key_fill.go`) in the release that runs name the tables that it walks; read both again right before the merge.
 In the first case the migration also ends the table's row there: it sets `done_at`, inserts the row where there is none, and leaves `started_at` empty.
 It does not delete the row, because an older server adds a missing one again at each start (`NameKeyFillSteps`), and a row without a `done_at` keeps the fill from being done.
@@ -712,7 +716,8 @@ Take this form only if all of this holds, and test it with the previous release 
   A number that new gives by itself has no default in the view, so that the sequence of new numbers the row.
 
 - No key fill writes old after the change, because the fill finds its rows by `ctid`.
-  The migration refuses unless every step of the fill is done, because an open step of another table can write keys into old too, or no step has ever started, and in the second case it also takes old out of the fill.
+  The migration refuses unless every step of the fill is done, because an open step of another table can write keys into old too, or the fill has never started, which it asks as [Rolling releases](#rolling-releases) says.
+  In the second case it also takes old out of the fill.
   It does not ask for a paused fill, because a new database runs every migration with the fill not paused.
   The row of old stays in `key_fills` with its `done_at`, because an older build adds a missing row again at each start (`NameKeyFillSteps`), and nobody starts the step of old again while such a build can run.
   The view shows the key columns under their old names, because the fill of an older build can count the rows of old after a later step (`countAfterTheLastSource`).

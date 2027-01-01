@@ -1,11 +1,35 @@
 package statements
 
 import (
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
 
 const standingKindsSum = "34204736f8b09681613e65473d6679d49e215e83868bea0143d49253ade02521"
+
+func (kinds kindStatements) refusals() []string {
+	problems := kinds.faults
+	refuse := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
+	for _, statement := range kinds.set.Stated {
+		sort, kind, _ := strings.Cut(statement.Name, "/")
+		if sort != "node" && sort != "link" || kind == "" {
+			refuse("%s names neither a node nor a link: begin the name with node/ or link/", statement.Name)
+		}
+		if strings.HasPrefix(kind, InventedKind) {
+			refuse("%s begins with %s, as only a kind that a test invents does: give it another name", statement.Name, InventedKind)
+		}
+		switch of := "node/" + statement.Kind; {
+		case statement.Kind == "":
+		case sort == "link":
+			refuse("%s gives a kind, and only a type of node has one: take \"kind\" out", statement.Name)
+		case !slices.Contains(kinds.set.Standing, of):
+			refuse("%s gives its nodes the kind %s, which is new: a new kind gets a line of its own, %s", statement.Name, statement.Kind, of)
+		}
+	}
+	return append(problems, kinds.set.Refusals()...)
+}
 
 func TestEveryKindSaysWhatItIs(t *testing.T) {
 	t.Parallel()
