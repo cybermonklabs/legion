@@ -166,6 +166,38 @@ async function expectClear(controls: Locator, count: number, where: string, cove
   }
 }
 
+async function expectDrawnChipsAmidTheirPress(links: Locator, where: string): Promise<void> {
+  const read = await links.evaluateAll((all) =>
+    all.map((link) => {
+      link.scrollIntoView({ behavior: "instant", block: "center" });
+      const drawn = link.firstElementChild?.getBoundingClientRect() ?? new DOMRect();
+      const middle = { x: drawn.left + drawn.width / 2, y: drawn.top + drawn.height / 2 };
+      const reach = (across: number, down: number) => {
+        let px = 0;
+        const hit = () =>
+          document.elementFromPoint(middle.x + across * (px + 1), middle.y + down * (px + 1));
+        while (px < 44 && link.contains(hit())) px += 1;
+        return px;
+      };
+      const next = link.nextElementSibling;
+      const chip = next?.matches("a") ? next.firstElementChild?.getBoundingClientRect() : undefined;
+      const beside = chip !== undefined && Math.abs(chip.top - drawn.top) < 1;
+      return {
+        gap: beside ? Math.round(chip.left - drawn.right) : 24,
+        name: link.textContent,
+        sides: [reach(-1, 0), reach(1, 0), reach(0, -1), reach(0, 1)],
+      };
+    })
+  );
+  for (const { gap, name, sides } of read) {
+    const from = `the press from the middle of the drawn ${name}: left, right, up, down, ${where}`;
+    for (const side of sides) {
+      expect.soft(Math.abs(side - 22), `${from}: ${sides}`).toBeLessThanOrEqual(1);
+    }
+    expect.soft(gap, `the space between the drawn ${name} and the next, ${where}`).toBe(24);
+  }
+}
+
 async function showOnlyKeys(page: Page): Promise<void> {
   await page.getByRole("button", { exact: true, name: "Columns" }).click();
   const shown = page
@@ -305,6 +337,37 @@ for (const width of WIDTHS) {
     }
   });
 }
+
+// SLOW(>=2s): twelve priorities are seeded, and an issue's Details are opened at three widths.
+test("by touch, each priority's chip in an issue's Details stands in the middle of a 44 px press that meets no other control, with three of them and with twelve", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const few = await createIssue({ project: "CORE", title: "It advances three priorities" });
+  const many = await createIssue({ project: "CORE", title: "It advances twelve priorities" });
+  const advances: string[] = [];
+  for (const index of TWELVE) {
+    advances.push((await createPriority({ owner: "alice", title: `P ${index}` })).id);
+    await patchIssue(many.key, { advances });
+    if (index <= 2) await patchIssue(few.key, { advances });
+  }
+  for (const width of [390, 800, 1280]) {
+    await byTouch(browser, width, async (page) => {
+      for (const { chips, controls, key } of [
+        { chips: 3, controls: 4, key: few.key },
+        { chips: 10, controls: 12, key: many.key },
+      ]) {
+        await page.goto(`/issues/${key}`);
+        await openIssueDetails(page);
+        const line = page.getByTestId("issue-advances");
+        await expect(line.getByRole("link")).toHaveCount(chips);
+        const where = `the ${chips} chips of an issue at ${width} px`;
+        await expectClear(line.locator("a, button"), controls, where);
+        await expectDrawnChipsAmidTheirPress(line.getByRole("link"), where);
+      }
+    });
+  }
+});
 
 const CHOICE_HEIGHTS = [
   [1440, 28],
