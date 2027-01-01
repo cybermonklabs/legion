@@ -641,7 +641,7 @@ func (s *Server) openIssueCreate(
 			return opened, err
 		}
 		repo, number, _ := strings.Cut(reference, "#")
-		if err := lockGitHubIssueLink(ctx, tx, githubIssueLockKey(repo, number)); err != nil {
+		if err := lockGitHubIssueLinks(ctx, tx, []string{githubIssueLockKey(repo, number)}); err != nil {
 			return opened, err
 		}
 		_, err := externalIssueForImport(ctx, tx, input.External, input.Project, repo, number)
@@ -682,22 +682,10 @@ func (s *Server) openIssueCreate(
 		return opened, err
 	}
 	store.ClaimNewOwner(tx, store.IssueOwner(fmt.Sprintf("%s-%d", input.Project, opened.number)))
-	if err := lockFedProject(ctx, tx, input.Project); err != nil {
+	if err := (core.ControllerFeed{Projects: []string{input.Project}}).LockProjects(ctx, tx); err != nil {
 		return opened, err
 	}
-	return opened, boardrank.LockLast(ctx, tx, input.Project)
-}
-
-// lockFedProject takes the row of project where a controller is published. The trigger
-// events_controller_feed_lock takes the same row when the create's event is stored, and would wait
-// there with the create's connection and its other locks.
-func lockFedProject(ctx context.Context, tx pgx.Tx, project string) error {
-	_, err := store.LockRows(ctx, tx, `
-		select 1 from projects p
-		where p.key = $1
-			and exists (select 1 from project_controllers c where c.project_key = p.key and c.publication_revision is not null)
-		for no key update of p`, project)
-	return err
+	return opened, boardrank.Lock(ctx, tx, input.Project)
 }
 
 // readCreateParent reads, under a create's locks, the parent that the create names: the project
