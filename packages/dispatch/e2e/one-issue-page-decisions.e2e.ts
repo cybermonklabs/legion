@@ -197,7 +197,9 @@ test("only a decision that rests on a statement waits for review, and the foot h
 
       const foot = part(page, AGENTS);
       await expect(foot, `${at}: the foot is folded or missing`).toBeVisible();
-      await expect(foot.getByRole("heading")).toHaveText(`2 ${DECISIONS_WORDS.agents_many}`);
+      await expect(foot.getByRole("heading", { level: 2 })).toHaveText(
+        `2 ${DECISIONS_WORDS.agents_many}`
+      );
       expect((await cardsIn(foot)).sort(), `${at}: the foot's decisions`).toEqual(
         [seeded.tiedToNote, seeded.untied].sort()
       );
@@ -248,6 +250,12 @@ test("a sent Change moves its decision to the reader's own with Changed by, and 
         `${at}: the changed decision is not among the reader's own`
       ).toHaveCount(1);
       await expect(stateOf(changed)).toHaveText(`${DECISION_STATE_WORDS.changed_by} alice`);
+      if (size === DESKTOP) {
+        await expect(
+          headingLink(changed),
+          `${at}: the focus did not stay on the changed decision where it now stands`
+        ).toBeFocused();
+      }
       await expect(changed.locator("[data-decision-act]")).toHaveCount(0);
       const thread = changed.locator("[data-decision-change-thread]");
       await expect(thread, `${at}: the Change's thread is not beside its decision`).toContainText(
