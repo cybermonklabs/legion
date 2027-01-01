@@ -71,7 +71,7 @@ func (p *repeatCIEffects) PublishStoredEachWithin(ctx context.Context, item cont
 	return p.Client.PublishStoredEachWithin(ctx, item, stream, id, published)
 }
 
-// PublishCICopyWithin counts the CI copy, which the listener stores fenced to the copy stream's epoch.
+// PublishCICopyWithin counts the CI copy, which the listener stores for the copy stream's epoch.
 func (p *repeatCIEffects) PublishCICopyWithin(ctx context.Context, item contracts.Envelope, key string, epoch int64, published func(string, bool, bool, int)) (uint64, error) {
 	p.copies++
 	return p.Client.PublishCICopyWithin(ctx, item, key, epoch, published)
@@ -327,7 +327,7 @@ type lostSessionReceiptAck struct {
 	copyEventIDs []string
 }
 
-// PublishCICopyWithin records the fenced copy's key and event ID, as PublishStoredEachWithin does for
+// PublishCICopyWithin records the copy's key and event ID, as PublishStoredEachWithin does for
 // the other keyed sites.
 func (p *lostSessionReceiptAck) PublishCICopyWithin(ctx context.Context, item contracts.Envelope, key string, epoch int64, published func(string, bool, bool, int)) (uint64, error) {
 	site := cievidence.CopiesStream + " " + item.Topic

@@ -46,18 +46,18 @@ func heldOnSubject(t *testing.T, stream, subject string) (held, last uint64) {
 	return info.State.Subjects[subject], msg.Sequence
 }
 
-// The test server is one server, where nats-server checks a publish's expected last subject
-// sequence before its message id. The fence's check is on a marker subject that the copy's store
-// does not move, so the resend of a stored copy still reaches the message id check. A write whose
-// check is on its own subject is moved by its own store, so it stays sent once.
-func TestAFencedCICopyWhoseAckTheDropLostIsSentAgainAndAnsweredAsTheCopyItStored(t *testing.T) {
+// A CI copy is stored under its message id with no sequence check, so the resend of a stored copy
+// whose acknowledgement the drop lost reaches the stream's message id check and is answered as the
+// copy the first send stored. A publish with no message id, and a write whose sequence check is on
+// its own subject (the test server, one server, checks that before the message id), stay sent once.
+func TestACICopyWhoseAckTheDropLostIsSentAgainAndAnsweredAsTheCopyItStored(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name, stream, subject string
 		send                  func(ctx context.Context, c *Client, subject string, epoch int64) (StoredAck, error)
 		resent                bool
 	}{
-		{"a fenced CI copy", ciCopyStream, "envoy.ci.copies.acme.widgets.workflow_job.completed", func(ctx context.Context, c *Client, subject string, epoch int64) (StoredAck, error) {
+		{"a CI copy", ciCopyStream, "envoy.ci.copies.acme.widgets.workflow_job.completed", func(ctx context.Context, c *Client, subject string, epoch int64) (StoredAck, error) {
 			item := ciTestEnvelope
 			item.Topic = subject
 			var ack StoredAck
@@ -127,23 +127,23 @@ func TestACICopyGivenNoEpochOfTheCopyStreamIsRefusedAndNothingIsSent(t *testing.
 		}},
 		{"a copy published as a stored message of any other stream", func(ctx context.Context, c *Client) (uint64, error) {
 			item := ciTestEnvelope
-			item.Topic = "envoy.ci.copies.acme.widgets.workflow_job.unfenced"
-			return c.PublishStoredEachWithin(ctx, item, ciCopyStream, "unfenced", nil)
+			item.Topic = "envoy.ci.copies.acme.widgets.workflow_job.no_receipt_epoch"
+			return c.PublishStoredEachWithin(ctx, item, ciCopyStream, "no-receipt-epoch", nil)
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			client, _ := countedClient(t)
 			addCICopyStream(t, client)
-			if sequence, err := row.publish(rowWait(t), client); !errors.Is(err, errCICopyUnfenced) {
-				t.Fatalf("the copy answered sequence %d, %v, want errCICopyUnfenced", sequence, err)
+			if sequence, err := row.publish(rowWait(t), client); !errors.Is(err, errCICopyWithoutEpoch) {
+				t.Fatalf("the copy answered sequence %d, %v, want errCICopyWithoutEpoch", sequence, err)
 			}
 			info, err := client.JS().StreamInfo(ciCopyStream, testnats.MaxWait(t))
 			if err != nil {
 				t.Fatalf("read the CI copy stream: %v", err)
 			}
 			if info.State.Msgs != 0 {
-				t.Fatalf("the CI copy stream holds %d messages, want none: neither a copy nor a fence marker", info.State.Msgs)
+				t.Fatalf("the CI copy stream holds %d messages, want none", info.State.Msgs)
 			}
 		})
 	}

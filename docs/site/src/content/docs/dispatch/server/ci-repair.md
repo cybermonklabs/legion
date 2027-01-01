@@ -186,7 +186,7 @@ A gap that no covered range holds still marks every status that nothing proved a
 The intake records a gap's extent when it measures a lost prefix, and the purge command records the extent of what it removes; a gap recorded for a message left unworked past the stream's age limit, for a consumer or a stream re-created under it, and every gap row a build before this one wrote other than an operator purge's, has an unknown extent.
 A gap recorded for a copy left unworked past the age limit names the first copy the copy durable had not acknowledged (`unapplied_from`), and a lost prefix measured later that holds that copy proves it lost, so the gap takes that copy as its extent and the range that covers the prefix clears it; a prefix that does not hold that copy, as after a copy handed back below the applied position, leaves the gap's extent unknown.
 A merge-window view stamped with a gap end later than the live one is not current, so a covered range that moves the gap end back makes the window read the head again.
-The intake keeps two measured losses with an applied copy between them as two gap rows, so the loss range of each can clear its own.
+A measured loss extends the newest open measured gap row, as an earlier release extends the newest open row, so losses that the intake sees before it applies a copy from after them are one gap; no one loss range holds a row of two losses whole, so that row keeps marking statuses until the gap closes.
 
 ## How it reads
 

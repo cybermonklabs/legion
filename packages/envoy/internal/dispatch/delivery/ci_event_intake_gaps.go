@@ -318,10 +318,12 @@ func storeCIGaps(ctx context.Context, tx pgx.Tx, finding ciGapFinding) (map[int6
 			unappliedFrom = &from
 		}
 		// Once a lost prefix is recorded, observing the same range again does not
-		// change its time or invalidate status reads made after it.
+		// change its time or invalidate status reads made after it. A measured loss extends the
+		// newest open measured row, as an earlier release extends the newest open row, so losses that
+		// the intake sees before it applies a copy from after them stay one gap. An age alarm
+		// extends only the open alarm row that names the same unapplied copy.
 		err := tx.QueryRow(ctx, `with prior as materialized (
 			select id from ci_event_gaps where stream_epoch = $1 and closed_at is null and unmeasured = $7
-				and ($7 or (first_seq <= $3::bigint + 1 and last_seq + 1 >= $2::bigint))
 				and (not $7 or unapplied_from is not distinct from $8::bigint)
 			order by id desc limit 1 for update
 		), extended as (

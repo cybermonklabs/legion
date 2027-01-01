@@ -115,6 +115,13 @@ func (o githubOptions) storeCICopy(ctx context.Context, failures *failedDeliveri
 		}
 	}
 	sizes := o.ciCopySizes[input.Event]
+	// The acknowledgement names the stream and the sequence, not which
+	// incarnation of the stream (its creation epoch) took the copy. A cached
+	// epoch can predate a replacement, and a read alone can finish after one.
+	// So take the epoch before the first receipt and ask the stream's leader again
+	// after the acknowledgement: a deleted stream never returns, so the same epoch
+	// on both sides is the stream that took this sequence. Otherwise answer 503,
+	// store no copy_accepted receipt, and let the redelivery copy the delivery again.
 	epoch := o.ciCopyEpoch()
 	var err error
 	if epoch <= 0 {

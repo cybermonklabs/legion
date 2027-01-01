@@ -66,8 +66,8 @@ body: |-
   before the latest activation on, keeps every range under that activation from covering, and
   Dispatch logs it. A record read takes its facts and receipt debts from one snapshot. A lane gap
   that no covered range holds marks a status that nothing proved after the gap's end
-  (`ci_status_proved_at`), as before. Two measured losses with an applied copy between them stay two gap rows, and
-  measured and unmeasured gaps never merge. A `ci-backfill --statuses-only` status read whose copy
+  (`ci_status_proved_at`), as before. A measured loss extends the newest open measured gap row, as
+  before, and measured and unmeasured gaps never merge. A `ci-backfill --statuses-only` status read whose copy
   boundary reaches a receipt's copy sequence, in the same copy stream incarnation, settles that
   receipt.
 time: 2026-12-25T05:53:19Z

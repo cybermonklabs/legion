@@ -540,13 +540,14 @@ func TestAMeasuredPrefixHoldingTheAgeAlarmsAnchorResolvesItsRow(t *testing.T) {
 	}
 }
 
-// Two measured losses with a copy the intake applied between them stay two rows: a loss range of
-// each covers only its own, so a merged row no covered range holds whole would keep every status
-// before its end marked. A loss adjacent to or inside an open row still extends it, also past the
-// 32-bit sequence boundary.
-// Mutants: measured losses merged across an applied copy (one row 101..110; fails); the row
-// lookup's sequence arithmetic typed as integer (a loss ending at 2147483647 overflows; fails).
-func TestMeasuredLossesAcrossAnAppliedCopyStaySeparate(t *testing.T) {
+// Measured losses extend the newest open measured row, as an earlier release's losses extend the
+// newest open row, also across a copy the intake applied between them: losses that the intake sees
+// before it applies a copy from after them are one gap (TestAGapEndsWhileCopiesKeepComing). No one
+// loss range holds such a row whole, so it keeps every status before its end marked until the gap
+// closes. A loss after the row closed starts a row of its own, and losses across the 32-bit
+// sequence boundary extend one row.
+// Mutant: measured losses kept apart across an applied copy (rows 101..105 and 107..110; fails).
+func TestMeasuredLossesExtendTheOpenMeasuredRow(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
 	ctx := t.Context()
@@ -577,13 +578,20 @@ func TestMeasuredLossesAcrossAnAppliedCopyStaySeparate(t *testing.T) {
 	}
 	store(7, 101, 105)
 	store(7, 107, 110)
-	if got := rows(7); got != "101..105 107..110" {
-		t.Errorf("losses 101..105 and 107..110 with copy 106 applied between them are stored as %q, want two rows", got)
+	if got := rows(7); got != "101..110" {
+		t.Errorf("losses 101..105 and 107..110 with copy 106 applied between them are stored as %q, want the open row extended to 101..110", got)
 	}
 	store(7, 111, 112)
 	store(7, 108, 109)
-	if got := rows(7); got != "101..105 107..112" {
-		t.Errorf("an adjacent loss 111..112 and one inside the open row are stored as %q, want the open row extended to 107..112", got)
+	if got := rows(7); got != "101..112" {
+		t.Errorf("an adjacent loss 111..112 and one inside the open row are stored as %q, want the open row extended to 101..112", got)
+	}
+	if _, err := pool.Exec(ctx, `update ci_event_gaps set closed_at = $2 where stream_epoch = $1`, int64(7), base.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	store(7, 120, 121)
+	if got := rows(7); got != "101..112 120..121" {
+		t.Errorf("a loss after the row closed is stored as %q, want a row of its own 120..121", got)
 	}
 	store(8, 2147483640, 2147483647)
 	store(8, 2147483648, 3000000000)

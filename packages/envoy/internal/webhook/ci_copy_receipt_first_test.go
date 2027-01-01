@@ -11,7 +11,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -26,6 +25,7 @@ type steppedStoredPublisher struct {
 	*bus.Client
 	refuse   func(stream string, attempt int) bool
 	before   func(stream string, attempt int)
+	after    func(stream string, attempt int)
 	attempts map[string]int
 	stored   []string
 }
@@ -52,6 +52,9 @@ func (p *steppedStoredPublisher) publishStepped(stream string, publish func() (u
 	seq, err := publish()
 	if err == nil {
 		p.stored = append(p.stored, stream)
+		if p.after != nil {
+			p.after(stream, p.attempts[stream])
+		}
 	}
 	return seq, err
 }
@@ -322,13 +325,77 @@ func TestADeliveryToACopyStreamOfAnotherIdentityStoresNothing(t *testing.T) {
 	}
 }
 
-// A replacement with the same subject layout cannot accept a copy fenced to the old stream.
+// The copy stream replaced between a copy's publish and its acknowledgement: the stream that took
+// the copy is gone and the acknowledgement names its sequence. The publisher here replaces the stream
+// once the old stream stored the copy and before the acknowledgement reaches the listener, which is
+// what the listener sees when the replacement lands between the two. The listener reads the stream's
+// epoch again after the acknowledgement, finds the replacement, and answers 503 with no copy_accepted
+// receipt, so no receipt names a copy that the replacement does not hold and Dispatch's ledger gets no
+// coverage from the attempt. The redelivery stores a receipt, the copy and a copy_accepted receipt,
+// each naming the replacement.
+// Mutant: the epoch read after the acknowledgement dropped (the listener answers 200 and a
+// copy_accepted receipt names the replaced stream's copy; fails).
+func TestACopyStreamReplacedBetweenACopysPublishAndItsAckIsAnswered503(t *testing.T) {
+	t.Parallel()
+	rig := newCILaneRig(t, nil)
+	epoch := addCopyStream(t, rig.js, 12*time.Hour)
+	original, replace := epoch, true
+	publisher := &steppedStoredPublisher{Client: rig.client, after: func(stream string, _ int) {
+		if stream == receiptFirstCopies && replace {
+			replace = false
+			if err := rig.js.DeleteStream(receiptFirstCopies); err != nil {
+				t.Fatal(err)
+			}
+			addCopyStream(t, rig.js, 12*time.Hour)
+		}
+	}}
+	reads := 0
+	handler := GitHubHandler("s", "@legion", "", publisher, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
+		WithCICopies(true, func() int64 { return epoch }, func(ctx context.Context) (int64, error) {
+			reads++
+			state, err := rig.client.CIStreamInfo(ctx, receiptFirstCopies)
+			if err == nil {
+				epoch = state.Epoch
+			}
+			return state.Epoch, err
+		}), WithCILane(nil, nil), WithCISessionFollowers(nil))
+	delivery, body := uuid.NewString(), recordedJob(t, "completed")
+	if result := serveSigned(handler, "workflow_job", delivery, body, "", ""); result.Code != http.StatusServiceUnavailable || reads != 1 || epoch == original {
+		t.Fatalf("a copy stream replaced between the copy's publish and its acknowledgement answered HTTP %d after %d epoch reads (identity %d, was %d), want 503 after one: %s",
+			result.Code, reads, epoch, original, result.Body.String())
+	}
+	if receipts := rig.receiptsOf(t, delivery); len(receipts) != 1 || receipts[0].CopyAccepted || receipts[0].RawEpoch != original {
+		t.Fatalf("the attempt whose copy the replaced stream took left receipts %+v, want only its first receipt, naming the replaced stream %d, and no copy_accepted receipt", receipts, original)
+	}
+	if copies := rig.copiesOf(t, delivery); len(copies) != 0 {
+		t.Fatalf("the replacement holds %d copies of a delivery whose copy the replaced stream took", len(copies))
+	}
+	if result := serveSigned(handler, "workflow_job", delivery, body, "", ""); result.Code != http.StatusOK {
+		t.Fatalf("the redelivery answered HTTP %d: %s", result.Code, result.Body.String())
+	}
+	copies, receipts := rig.copiesOf(t, delivery), rig.receiptsOf(t, delivery)
+	if len(copies) != 1 || len(receipts) != 3 || !bounds(receipts, copies[0], epoch) || receipts[0].RawEpoch != original {
+		t.Fatalf("the redelivery left %d copies and receipts %+v, want a receipt of the replaced stream %d and two bounding the copy in the replacement %d", len(copies), receipts, original, epoch)
+	}
+}
+
+// The copy stream replaced between a delivery's first receipt and its copy's publish: the copy lands in
+// the replacement, under the copy subjects it shares with the replaced stream, and the listener's epoch
+// read after the acknowledgement finds the replacement and answers 503 with no copy_accepted receipt.
+// The redelivery's copy is the one the replacement holds, and its copy_accepted receipt names that
+// sequence. Named limit: until then the replacement holds that copy with no receipt of its own epoch,
+// and the redelivery's first receipt names the sequence after it, so no first receipt of the
+// replacement bounds it from below; only copy_accepted names it. At most one copy per delivery in
+// flight across the replacement; the operator replaces the stream only with the CI lane suspended and
+// its copy writers drained.
+// Mutant: the epoch read after the acknowledgement dropped (the listener answers 200 and a
+// copy_accepted receipt names the replaced stream with the replacement's sequence; fails).
 func TestACopyStreamReplacedBetweenTheReceiptAndTheCopyIsAnswered503(t *testing.T) {
 	t.Parallel()
 	rig := newCILaneRig(t, nil)
 	epoch := addCopyStream(t, rig.js, 12*time.Hour)
 	original := epoch
-	refreshes := 0
+	reads := 0
 	publisher := &steppedStoredPublisher{Client: rig.client, before: func(stream string, attempt int) {
 		if stream == receiptFirstCopies && attempt == 2 {
 			if err := rig.js.DeleteStream(receiptFirstCopies); err != nil {
@@ -339,7 +406,7 @@ func TestACopyStreamReplacedBetweenTheReceiptAndTheCopyIsAnswered503(t *testing.
 	}}
 	handler := GitHubHandler("s", "@legion", "", publisher, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
 		WithCICopies(true, func() int64 { return epoch }, func(ctx context.Context) (int64, error) {
-			refreshes++
+			reads++
 			state, err := rig.client.CIStreamInfo(ctx, receiptFirstCopies)
 			if err == nil {
 				epoch = state.Epoch
@@ -348,44 +415,23 @@ func TestACopyStreamReplacedBetweenTheReceiptAndTheCopyIsAnswered503(t *testing.
 		}), WithCILane(nil, nil), WithCISessionFollowers(nil))
 	delivery, body := uuid.NewString(), recordedJob(t, "completed")
 	if result := serveSigned(handler, "workflow_job", uuid.NewString(), body, "", ""); result.Code != http.StatusOK {
-		t.Fatalf("establish the old stream's fence: HTTP %d: %s", result.Code, result.Body)
+		t.Fatalf("store a copy in the old stream: HTTP %d: %s", result.Code, result.Body)
 	}
-	refreshes = 0
-	if result := serveSigned(handler, "workflow_job", delivery, body, "", ""); result.Code != http.StatusServiceUnavailable || refreshes != 1 || epoch == original {
-		t.Fatalf("a copy stream replaced between the receipt and the copy answered HTTP %d after %d refreshes (identity %d, was %d), want 503 after one refresh: %s",
-			result.Code, refreshes, epoch, original, result.Body.String())
+	reads = 0
+	if result := serveSigned(handler, "workflow_job", delivery, body, "", ""); result.Code != http.StatusServiceUnavailable || reads != 1 || epoch == original {
+		t.Fatalf("a copy stream replaced between the receipt and the copy answered HTTP %d after %d epoch reads (identity %d, was %d), want 503 after one: %s",
+			result.Code, reads, epoch, original, result.Body.String())
 	}
-	if copies := rig.copiesOf(t, delivery); len(copies) != 0 {
-		t.Fatalf("the replacement stored %d copies before an acknowledged receipt of its own", len(copies))
+	if receipts := rig.receiptsOf(t, delivery); len(receipts) != 1 || receipts[0].CopyAccepted || receipts[0].RawEpoch != original {
+		t.Fatalf("the attempt whose copy the replacement took left receipts %+v, want only its first receipt, naming the replaced stream %d, and no copy_accepted receipt", receipts, original)
 	}
 	if result := serveSigned(handler, "workflow_job", delivery, body, "", ""); result.Code != http.StatusOK {
 		t.Fatalf("the redelivery answered HTTP %d: %s", result.Code, result.Body.String())
 	}
 	copies, receipts := rig.copiesOf(t, delivery), rig.receiptsOf(t, delivery)
-	if len(copies) != 1 || len(receipts) != 3 || !bounds(receipts, copies[0], epoch) || receipts[0].RawEpoch != original {
-		t.Fatalf("the redelivery left %d copies and receipts %+v, want a receipt of the replaced stream %d and one naming the replacement %d", len(copies), receipts, original, epoch)
-	}
-}
-
-func TestCICopyRebindsAfterItsFenceIsPurged(t *testing.T) {
-	t.Parallel()
-	rig := newCILaneRig(t, nil)
-	epoch := addCopyStream(t, rig.js, 12*time.Hour)
-	handler := receiptFirstHandler(rig.client, func() int64 { return epoch })
-	body := recordedJob(t, "completed")
-	if result := serveSigned(handler, "workflow_job", uuid.NewString(), body, "", ""); result.Code != http.StatusOK {
-		t.Fatalf("establish the stream's fence: HTTP %d: %s", result.Code, result.Body)
-	}
-	if err := rig.js.PurgeStream(receiptFirstCopies, &nats.StreamPurgeRequest{Subject: cievidence.CopiesFenceSubjectPrefix + ">"}); err != nil {
-		t.Fatal(err)
-	}
-	delivery := uuid.NewString()
-	if result := serveSigned(handler, "workflow_job", delivery, body, "", ""); result.Code != http.StatusOK {
-		t.Fatalf("copy after the fence was purged: HTTP %d: %s", result.Code, result.Body)
-	}
-	copies, receipts := rig.copiesOf(t, delivery), rig.receiptsOf(t, delivery)
-	if len(copies) != 1 || len(receipts) != 2 || !bounds(receipts, copies[0], epoch) {
-		t.Fatalf("the delivery left %d copies and receipts %+v, want one copy and two receipts of epoch %d", len(copies), receipts, epoch)
+	if len(copies) != 1 || len(receipts) != 3 || receipts[0].RawEpoch != original || receipts[1].CopyAccepted || receipts[1].RawEpoch != epoch ||
+		!receipts[2].CopyAccepted || receipts[2].RawEpoch != epoch || receipts[2].RawSequence != copies[0].Sequence || receipts[1].RawSequence <= copies[0].Sequence {
+		t.Fatalf("the redelivery left %d copies and receipts %+v, want a receipt of the replaced stream %d, a first receipt of the replacement %d past its copy and a copy_accepted receipt naming the copy", len(copies), receipts, original, epoch)
 	}
 }
 
