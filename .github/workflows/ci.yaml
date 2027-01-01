@@ -9,7 +9,7 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   # The merge bot tests a group by pushing it to automation/merge-bot/<staging>/<n> and judging this
-  # workflow's run at that commit. Only ci runs on a staging push.
+  # workflow's run at that commit. Only ci runs on a staging push. Build-service refs start none.
   push:
     branches: ['automation/merge-bot/**']
 

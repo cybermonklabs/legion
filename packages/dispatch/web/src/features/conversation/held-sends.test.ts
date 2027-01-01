@@ -10,7 +10,6 @@ import {
 } from "@tanstack/react-query";
 import { act, render, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
-
 import { disarm } from "../../__tests__/armed-press";
 import { onFakeClock, settle } from "../../__tests__/fake-clock";
 import {
@@ -19,6 +18,7 @@ import {
   pressedLongAgo,
   UnloadTarget,
 } from "../../__tests__/kept-sends-harness";
+import { lostThenRefused } from "../../__tests__/late-endings";
 import { ApiError, api, commentBodyRequest, NetworkError } from "../../api/client";
 import { agentMessagesQuery } from "../../api/queries";
 import type { Comment, Message } from "../../api/types";
@@ -29,6 +29,7 @@ import { loadDraftParties } from "../refs/draft-party-reader";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { commentQuery, messageQuery } from "../refs/reference-target";
 import {
+  endedWithoutVerdict,
   FIRST_BACKOFF_MS,
   SEND_DEADLINE_MS,
   SendExpiredError,
@@ -46,7 +47,7 @@ import {
 } from "./held-sends";
 import { agentKey, agentSend, heldOf, request, signedIn, verdict } from "./held-sends-fixture";
 import { PendingSendTurn } from "./PendingSendTurn";
-import { type SentRequest, saveCommentEdit } from "./send-request";
+import { SendMovedError, type SentRequest, saveCommentEdit } from "./send-request";
 import { unsentDraftsOf } from "./unsent-drafts";
 import { type SessionSends, useSessionSends } from "./useSessionSends";
 
@@ -562,6 +563,32 @@ test("a comment edit keeps its request through two reloads and through a reload 
   }
 });
 
+for (const status of [400, 428]) {
+  test(`a comment edit refused ${status} for its missing ETag is saved again at a reload`, async () => {
+    const tab = keptTab();
+    const saveCommentBody = spyOn(api, "saveCommentBody").mockRejectedValueOnce(
+      new ApiError(status, { code: "PRECONDITION_REQUIRED", error: "name the ETag" })
+    );
+    try {
+      const before = heldOf(tab).held;
+      before.send(editKey, editSend);
+      await waitFor(() => expect(before.get(editKey)?.status).toBe("refused"));
+      saveCommentBody.mockReturnValue(Promise.withResolvers<never>().promise);
+
+      const { held: after, writes } = heldOf(tab);
+      writes.resume("alice");
+      await settle();
+      expect({
+        saves: saveCommentBody.mock.calls.map(([made]) => made),
+        status: after.get(editKey)?.status,
+      }).toEqual({ saves: [editPut, editPut], status: "sending" });
+    } finally {
+      saveCommentBody.mockRestore();
+      tab.close();
+    }
+  });
+}
+
 test("a held statement keeps its row across a reload, and a record with a malformed statement is dropped", async () => {
   const tab = keptTab();
   const createComment = spyOn(api, "createComment").mockReturnValue(
@@ -922,6 +949,105 @@ test("a late send can be stopped, and its Retry goes under its key", async () =>
       expect(held.get(agentKey)).toBeUndefined();
     } finally {
       createAgentMessage.mockRestore();
+    }
+  });
+});
+
+test("a message that may have arrived keeps its doubt when it is sent again unchanged, and an edited one starts without it", async () => {
+  await onFakeClock(async () => {
+    const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
+      lostThenRefused("/api/v1/agents/planner-session/messages")
+    );
+    const { held } = heldOf();
+    const sentAs = async (send: SentRequest) => {
+      held.send(agentKey, send);
+      await settle();
+      jest.advanceTimersByTime(FIRST_BACKOFF_MS);
+      await settle();
+      const refused = held.get(agentKey);
+      return {
+        doubted: refused?.status === "refused" && endedWithoutVerdict(refused.refusal),
+        tries: createAgentMessage.mock.calls.length,
+      };
+    };
+    try {
+      expect(await sentAs(agentSend)).toEqual({ doubted: true, tries: 2 });
+      expect(await sentAs({ ...agentSend, sendKey: "send-2" })).toEqual({
+        doubted: true,
+        tries: 3,
+      });
+      const edited = { body: "Another message", replacement: "" };
+      expect(await sentAs({ ...agentSend, draft: edited, sendKey: "send-3" })).toEqual({
+        doubted: false,
+        tries: 4,
+      });
+    } finally {
+      createAgentMessage.mockRestore();
+    }
+  });
+});
+
+test("a message that may have arrived keeps its doubt through a Retry, a stop and a second Retry under the same key", async () => {
+  await onFakeClock(async () => {
+    const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
+      lostThenRefused("/api/v1/agents/planner-session/messages")
+    );
+    const { held } = heldOf();
+    const doubted = () => {
+      const refused = held.get(agentKey);
+      return refused?.status === "refused" && endedWithoutVerdict(refused.refusal);
+    };
+    try {
+      held.send(agentKey, agentSend);
+      await settle();
+      jest.advanceTimersByTime(FIRST_BACKOFF_MS);
+      await settle();
+      expect(doubted()).toBe(true);
+
+      createAgentMessage.mockImplementation(down);
+      retryHeld(held, agentKey);
+      await pastTheDeadline();
+      expect(held.stop(agentKey)).toBe(true);
+      await settle();
+      const second = held.get(agentKey)?.request.sendKey;
+      expect(second).not.toBe(agentSend.sendKey);
+      expect(doubted()).toBe(true);
+
+      createAgentMessage.mockRejectedValue(
+        new ApiError(403, { code: "FORBIDDEN", error: "not yours" })
+      );
+      retryHeld(held, agentKey);
+      await settle();
+      expect(createAgentMessage.mock.calls.at(-1)?.[2].key).toBe(second);
+      expect(doubted()).toBe(true);
+    } finally {
+      createAgentMessage.mockRestore();
+    }
+  });
+});
+
+test("a comment that may have been posted says where it may be once it is carried to another issue", async () => {
+  await onFakeClock(async () => {
+    const createComment = spyOn(api, "createComment").mockImplementation(
+      lostThenRefused("/api/v1/issues/CORE-1/comments")
+    );
+    const { held } = heldOf();
+    const name: MutationKey = ["conversation-composer", "CORE-1"];
+    try {
+      held.send(name, request);
+      await settle();
+      jest.advanceTimersByTime(FIRST_BACKOFF_MS);
+      await settle();
+      held.carry(name, request, {
+        owner: { issueKey: "CORE-2", kind: "issue" },
+        replyTo: null,
+        statement: undefined,
+      });
+      const carried = held.get(name);
+      expect(carried?.status === "refused" && carried.refusal).toBeInstanceOf(SendMovedError);
+      expect(carried?.request.sendKey).not.toBe(request.sendKey);
+    } finally {
+      createComment.mockRestore();
     }
   });
 });
