@@ -16,7 +16,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Description: "Open this job's census request {id} for the census of one workflow's dispatched runs, read its state again, or " +
 			"close its census with the receipt. {id} is 32 lower-case hex digits that the job draws at random for each census it needs. " +
 			"The body is version 1 and a scope of a lower-case owner/name repository, a workflow file under .github/workflows/, the " +
-			"branch main and the event workflow_dispatch. Without receipt, the first call records the request (201) and a later one " +
+			"branch main and the event workflow_dispatch. Without receipt (absent or null), the first call records the request (201) and a later one " +
 			"records nothing (200). Each answers the request's state: produce, with the census_id and the request_ids bound to it, where " +
 			"this request was elected to capture the listing; pending while another request's census is open; complete, with the " +
 			"published receipt; and unavailable, with a reason, for a census past its deadline or a request too old to bind. The first " +

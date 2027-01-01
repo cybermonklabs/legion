@@ -329,6 +329,15 @@ func TestPutOpensReadsAndClosesACensus(t *testing.T) {
 	if _, _, err := Put(ctx, db, b, second, CensusRequest{Version: 1, Scope: exampleScope, Receipt: json.RawMessage(`{}`)}, morning); !errors.Is(err, ErrRequestNotFound) {
 		t.Errorf("a receipt under an id no request holds = %v, want ErrRequestNotFound", err)
 	}
+	var refusal *InputError
+	if _, _, err := Put(ctx, db, b, "0123456789ABCDEF0123456789ABCDEF", CensusRequest{Version: 1, Scope: exampleScope, Receipt: json.RawMessage(`{}`)}, morning); !errors.As(err, &refusal) {
+		t.Errorf("a receipt under an id of another form = %v, want an *InputError", err)
+	}
+	uncounted := CensusRequest{Version: 1, Scope: exampleScope, Receipt: json.RawMessage(`{}`)}
+	uncounted.Scope.Workflow = ".github/workflows/runbook.yaml"
+	if _, _, err := Put(ctx, db, b, second, uncounted, morning); !errors.Is(err, ErrScopeRefused) {
+		t.Errorf("a receipt of a scope the grant does not count = %v, want ErrScopeRefused", err)
+	}
 	if created, err := Register(ctx, db, b, second, censusRequest(), morning); err != nil || !created {
 		t.Fatalf("Register = %v, %v", created, err)
 	}
@@ -361,6 +370,10 @@ func TestPutOpensReadsAndClosesACensus(t *testing.T) {
 	}
 	if follower, created, err := Put(ctx, db, b, second, censusRequest(), morning.Add(5*time.Second)); err != nil || created || follower.State != StateComplete {
 		t.Errorf("the follower's open after the receipt = %+v, %v, %v, want complete, not recorded", follower, created, err)
+	}
+	null := CensusRequest{Version: 1, Scope: exampleScope, Receipt: json.RawMessage(" null ")}
+	if follower, created, err := Put(ctx, db, b, second, null, morning.Add(6*time.Second)); err != nil || created || follower.State != StateComplete {
+		t.Errorf("the follower's open with a null receipt = %+v, %v, %v, want an open: complete, not recorded", follower, created, err)
 	}
 }
 

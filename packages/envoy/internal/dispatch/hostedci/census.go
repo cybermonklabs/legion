@@ -1,6 +1,7 @@
 package hostedci
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -52,16 +53,10 @@ var requestIDForm = regexp.MustCompile(`^[0-9a-f]{32}$`)
 // request of the same scope, an *InputError for another scope, or ErrRequestNotFound where another
 // identity holds it.
 func Register(ctx context.Context, db DB, caller Caller, id string, request CensusRequest, now time.Time) (bool, error) {
-	if err := request.Check(); err != nil {
+	if err := checkCensusCall(caller, id, request); err != nil {
 		return false, err
 	}
-	if !requestIDForm.MatchString(id) {
-		return false, &InputError{Reason: "the census request id must be 32 lower-case hex digits"}
-	}
 	scope := request.Scope
-	if !caller.Grant.CountsScope(scope.Repository, scope.Workflow) {
-		return false, ErrScopeRefused
-	}
 	// In a transaction of its own, not a statement the pool commits by itself, so a check the caller
 	// puts before a write and before its commit (store.WithBeforeWrite) judges this one.
 	tx, err := db.Begin(ctx)
@@ -96,15 +91,31 @@ func Register(ctx context.Context, db DB, caller Caller, id string, request Cens
 	return true, nil
 }
 
-// Put is the census call of caller under its request id. Without a receipt it opens the request
-// (Register) and answers its state (ReadRequest), which may elect it producer; the same call again
-// opens nothing and answers the state again. With a receipt it publishes that receipt for the census
-// the request is bound to (PublishReceipt), as the producer: ErrRequestNotFound where caller holds no
-// request of this id, an *InputError where it holds one of another scope, and ErrNotProducer where
-// the request is bound to no census yet; it then answers the state, complete. created says that this
-// call recorded the request or the receipt.
+// checkCensusCall refuses a census call that breaks the census contract, or whose id is not 32
+// lower-case hex digits, with an *InputError, and one of a scope caller's grant does not count with
+// ErrScopeRefused. It reads nothing.
+func checkCensusCall(caller Caller, id string, request CensusRequest) error {
+	if err := request.Check(); err != nil {
+		return err
+	}
+	if !requestIDForm.MatchString(id) {
+		return &InputError{Reason: "the census request id must be 32 lower-case hex digits"}
+	}
+	if !caller.Grant.CountsScope(request.Scope.Repository, request.Scope.Workflow) {
+		return ErrScopeRefused
+	}
+	return nil
+}
+
+// Put is the census call of caller under its request id. Without a receipt (absent or null) it
+// opens the request (Register) and answers its state (ReadRequest), which may elect it producer; the
+// same call again opens nothing and answers the state again. With a receipt it publishes that
+// receipt for the census the request is bound to (PublishReceipt), as the producer: after the checks
+// of Register, ErrRequestNotFound where caller holds no request of this id, an *InputError where it
+// holds one of another scope, and ErrNotProducer where the request is bound to no census yet; it then
+// answers the state, complete. created says that this call recorded the request or the receipt.
 func Put(ctx context.Context, db DB, caller Caller, id string, request CensusRequest, now time.Time) (Answer, bool, error) {
-	if len(request.Receipt) == 0 {
+	if receipt := bytes.TrimSpace(request.Receipt); len(receipt) == 0 || bytes.Equal(receipt, []byte("null")) {
 		created, err := Register(ctx, db, caller, id, request, now)
 		if err != nil {
 			return Answer{}, false, err
@@ -112,7 +123,7 @@ func Put(ctx context.Context, db DB, caller Caller, id string, request CensusReq
 		answer, err := ReadRequest(ctx, db, caller, id, now)
 		return answer, created, err
 	}
-	if err := request.Check(); err != nil {
+	if err := checkCensusCall(caller, id, request); err != nil {
 		return Answer{}, false, err
 	}
 	held, found, err := readCensusRequest(ctx, db, id, false)

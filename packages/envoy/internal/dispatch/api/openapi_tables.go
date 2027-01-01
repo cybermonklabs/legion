@@ -211,11 +211,11 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 	{reflect.TypeOf(documents.PremortemConvertInput{}), "prevented_by"}: rawField{GoType: []documents.PremortemEntry{}},
 	{reflect.TypeOf(apiissues.PatchPriorityExpected{}), "title"}:        rawField{Fragment: openAPIExpectedValues, Nullable: true},
 	{reflect.TypeOf(apiissues.PatchPriorityExpected{}), "description"}:  rawField{Fragment: openAPIExpectedValues, Nullable: true},
-	{reflect.TypeOf(hostedci.CensusRequest{}), "receipt"}: rawField{Fragment: map[string]any{
+	{reflect.TypeOf(hostedci.CensusRequest{}), "receipt"}: rawField{Nullable: true, Fragment: map[string]any{
 		"type":                 "object",
 		"additionalProperties": map[string]any{},
 		"description": "the complete census receipt of the census contract, version 1, which the census's producer " +
-			"publishes to close it; absent to open the request or to read its state",
+			"publishes to close it; absent or null to open the request or to read its state",
 	}},
 	{reflect.TypeOf(hostedci.Answer{}), "receipt"}: rawField{Fragment: map[string]any{
 		"type":                 "object",
