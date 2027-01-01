@@ -278,8 +278,8 @@ A number of an earlier identity means something only through `look.Ancestry`.
 A row of an earlier log comes under the present one as a whole, with the mailbox changed or not:
 
 - A log number above the last one that both logs have becomes that one, the row counts as a gap, and its time is the gap's own or else that of the newest entry.
-- The removal's number is lowered to the same limit.
-- The note of a move's start goes if its list's number is above the limit, since that list can be written back at another number and the messages before it are then owed.
+- The removal's number is lowered to the same limit, and where the log is read again from a lower number, to that one.
+- The note of a move's start goes if its list's number is above both, since that list can be written back at another number and the messages before it are then owed.
 - Under an unknown log the row keeps no number and no note.
 
 ## Signs of loss
@@ -336,12 +336,22 @@ A new owner that never held the message at its place writes its stored time alon
 A hole of the log is judged by the same look: mail that ended by its age gives `stood_still`, and a hole inside the log waits.
 `Runner.Lost` takes the same report from the old-log pass for one session's mark.
 
+Where the mailboxes alone have a new identity, the log gets a new loss value as well, although it lost nothing.
+Each position in the log then belongs to an earlier identity, and that sends the slices back to the messages whose copies are gone.
+The log keeps its `envoy_stream_id`, and `loss.log.through` is its last number.
+This value is a hash of the value before it and of the mailboxes' identity, so each owner finds the same one and no second one is drawn.
+`Take` writes it before the mailboxes' value and reads the two keys in the other order, so nobody sees the mailboxes' new value without it.
+Before that, `Take` looks whether the log lost messages too: whether a note of it stands, or its leader lacks the highest number that a place names.
+Then `Take` leaves a note and draws neither value until the log has its own new identity, since a new value would end the note.
+
 ## A recovery
 
-After a recovery both loss values are drawn, each with the last number that is proven under the value before.
+After a recovery of both stores or of the mailboxes alone, both loss values are drawn, each with the last number that is proven under the value before.
+A slice sees such a recovery in each look and in each round of a wait, also while a note stands, and ends with `ErrStoreChanged`, so that its service takes it again.
 The slice goes on from the lowest of its own place, the log's proven number and the last message before the mailboxes' proven time.
 One place write stores that point under the new identities, before any copy.
 A row's copy numbers are read anew from the mailbox, and a mark's position goes through `look.Ancestry.Owed`.
+A copy from before the mailboxes' recovery no longer says that the start of its session's mail was copied, since the copies behind it can be gone.
 `History` gives the list of a session whose row names only lists above that point.
 Where `Entries` lacks the list entry that a row names under the present log, `Take` reads it from the log.
 
