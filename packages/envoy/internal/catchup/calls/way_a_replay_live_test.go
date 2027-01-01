@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -81,14 +80,19 @@ func TestAWayAChangeStandsOnceInEachOrder(t *testing.T) {
 	}
 }
 
-// wayASteps gives the body of each of the model's step actions, and fails on one that is not written as the others are.
-func wayASteps(t *testing.T, code string) []string {
+// wayASteps names the model's actions that only choose among others. Each other action needs a carrier.
+var wayASteps = []string{"systemStep", "envStep", "replicaStep", "storeStep", "readerStep", "serviceStep"}
+
+// wayAStepBodies gives the body of each of wayASteps, and fails on one that is not written as the others are.
+func wayAStepBodies(t *testing.T, code string) []string {
 	t.Helper()
-	head := regexp.MustCompile(`^  action \w+: bool = (?:nondet \w+ = \w+\.oneOf\(\) )*(?:any|all) \{`)
+	head := regexp.MustCompile(`^action \w+: bool = (?:nondet \w+ = \w+\.oneOf\(\) )*(?:any|all) \{`)
 	next := regexp.MustCompile(`^\s*\n\s*(?:\}|(?:action|assume|const|def|export|import|pure|run|temporal|type|val|var)\b)`)
 	var bodies []string
-	for _, at := range regexp.MustCompile(`(?m)^  action (\w+Step)\b`).FindAllStringSubmatchIndex(code, -1) {
-		name, rest := code[at[2]:at[3]], code[at[0]:]
+	for _, name := range wayASteps {
+		at := regexp.MustCompile(`\baction ` + name + `\b`).FindStringIndex(code)
+		require.NotNil(t, at, "the model has no action %s", name)
+		rest := code[at[0]:]
 		begin := len(head.FindString(rest))
 		require.NotZero(t, begin, "%s begins in a form that this test does not read", name)
 		end := begin
@@ -102,6 +106,7 @@ func wayASteps(t *testing.T, code string) []string {
 			}
 		}
 		require.True(t, next.MatchString(rest[end:]), "%s goes on after its closing brace", name)
+		require.NotContains(t, rest[begin:end], "'", "%s changes a variable itself", name)
 		bodies = append(bodies, rest[begin:end])
 	}
 	return bodies
@@ -117,11 +122,11 @@ func TestEachActionOfTheWayAModelHasOneCarrier(t *testing.T) {
 	require.NoError(t, err)
 	code := regexp.MustCompile(`//[^\n]*|"[^"\n]*"`).ReplaceAllString(string(model), "")
 	declared := map[string]bool{}
-	for _, found := range regexp.MustCompile(`(?m)^  action (\w+)`).FindAllStringSubmatch(code, -1) {
-		declared[found[1]] = !strings.HasSuffix(found[1], "Step")
+	for _, found := range regexp.MustCompile(`\baction\s+(\w+)`).FindAllStringSubmatch(code, -1) {
+		declared[found[1]] = !slices.Contains(wayASteps, found[1])
 	}
 	var taken, carried []string
-	for _, step := range wayASteps(t, code) {
+	for _, step := range wayAStepBodies(t, code) {
 		for _, word := range regexp.MustCompile(`\w+`).FindAllString(step, -1) {
 			if declared[word] {
 				taken = append(taken, word)
