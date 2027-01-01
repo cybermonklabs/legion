@@ -267,48 +267,89 @@ func (h *historyRig) parentInRecord() string {
 	return intake.ParentKey(got.Parent)
 }
 
-func TestALinkBehindALostEventIsTakenByTheNextListing(t *testing.T) {
+func TestAStopAfterAnEditOfTheLinkBehindAnEventThatDispatchCannotReturnEndsTheRoot(t *testing.T) {
 	t.Parallel()
-	for _, then := range []string{"", "a stop by the new parent, read after the listing", "a stop by the new parent, read before the listing"} {
-		t.Run(then, func(t *testing.T) {
-			t.Parallel()
-			h := newHistoryRig(t, linkUnderALiveTree)
-			h.deliver(h.store(parkRoot))
-			h.admit()
-			todo := h.store(todoRoot)
-			lost := h.store(rootStep{})
-			h.store(editRoot)
-			later := h.store(rootStep{})
-			board := gapLogBoard{h.served, lost.Revision}
-			h.w.dispatch, h.queue.client = board, board
-			h.deliver(later)
-			h.admit()
-			h.deliver(todo)
-			h.admit()
-			if got := h.issue(); got.StoppedBy != "" || got.ReadmittedSeq != todo.Revision || h.parentInRecord() != "" || len(h.failing) > 0 {
-				t.Fatalf("before the next listing the root has parent %q, fails %v and is %+v, want it running with no parent", h.parentInRecord(), h.failing, got)
+	for _, readmitted := range []bool{false, true} {
+		for _, link := range []struct {
+			rootEdit
+			how    string
+			step   rootStep
+			before string
+		}{
+			{linkUnderALiveTree, "by its event", editRoot, ""},
+			{linkUnderALiveTree, "by a listing", editRoot, ""},
+			{linkUnderALiveTree, "with a move in one event", rootStep{edits: true, status: "testing", session: "ses_other"}, ""},
+			{linkUnderALiveTree, "after another link, both read late", editRoot, idleParent},
+			{unlink, "by a listing", editRoot, ""},
+		} {
+			listed := link.how == "by a listing"
+			for _, tc := range []struct {
+				name   string
+				stop   rootStep
+				by     string
+				listed bool
+			}{
+				{name: "a park", stop: parkRoot, by: xpRoot},
+				{name: "a park that only a listing shows", stop: parkRoot, by: xpRoot, listed: true},
+				{name: "a stop from above", stop: stopFromAbove, by: liveParent},
+			} {
+				if tc.by == liveParent && link.after == "" {
+					continue
+				}
+				t.Run(fmt.Sprintf("readmitted %t, %s %s, %s", readmitted, link.name, link.how, tc.name), func(t *testing.T) {
+					t.Parallel()
+					h := newHistoryRig(t, link.rootEdit)
+					if readmitted {
+						h.deliver(h.store(parkRoot))
+						h.admit()
+						h.deliver(h.store(todoRoot))
+						h.admit()
+					}
+					h.deliver(h.store(begunBySome))
+					lost := h.store(rootStep{})
+					var edits []intake.IssueHint
+					if link.before != "" {
+						h.edit = rootEdit{field: "parent", after: link.before}
+						edits = append(edits, h.store(editRoot))
+						h.edit = link.rootEdit
+					}
+					edits = append(edits, h.store(link.step))
+					board := gapLogBoard{h.served, lost.Revision}
+					h.w.dispatch, h.queue.client = board, board
+					if listed {
+						h.list(false)
+					} else {
+						h.deliver(edits...)
+					}
+					h.admit()
+					generation := h.issue().Generation
+
+					stop := h.store(tc.stop)
+					if tc.listed {
+						h.list(false)
+					} else {
+						h.deliver(stop)
+					}
+					h.admit()
+					if got := h.issue(); got.StoppedBy != tc.by || h.slotted() || len(h.failing) > 0 {
+						t.Fatalf("after the stop the root fails %v, slotted %t, and is %+v, want it stopped by %s", h.failing, h.slotted(), got, tc.by)
+					}
+					if tc.by == liveParent && h.parentInRecord() == "" {
+						return
+					}
+
+					todo := h.store(todoRoot)
+					h.deliver(todo)
+					h.admit()
+					if got := h.issue(); got.StoppedBy != "" || got.ReadmittedSeq != todo.Revision || got.Generation != generation+1 || h.parentInRecord() != link.after {
+						t.Errorf("after a person's todo the root has parent %q and is %+v, want it to run again with parent %q", h.parentInRecord(), got, link.after)
+					}
+					if got := h.end(); got.Ends != "runs" || got.Failing != "" {
+						t.Errorf("the root ends at\n%+v\nwant it running", got)
+					}
+				})
 			}
-			h.store(begunBySome)
-			want, stop := "runs", intake.IssueHint{}
-			if then != "" {
-				want, stop = "stopped", h.store(stopFromAbove)
-			}
-			if then == "a stop by the new parent, read before the listing" {
-				h.deliver(stop)
-			}
-			h.list(false)
-			h.admit()
-			if got := h.parentInRecord(); got != liveParent {
-				t.Errorf("after the next listing the record has parent %q, want %q", got, liveParent)
-			}
-			if then == "a stop by the new parent, read after the listing" {
-				h.deliver(stop)
-				h.admit()
-			}
-			if got := h.end(); got.Ends != want || got.Failing != "" || want == "stopped" && got.StoppedBy != liveParent {
-				t.Errorf("the root ends at\n%+v\nwant it %s", got, want)
-			}
-		})
+		}
 	}
 }
 
