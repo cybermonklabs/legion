@@ -580,7 +580,12 @@ func TestReadingARunAddsNoStatementWhileEveryProjectIsPublic(t *testing.T) {
 	}
 }
 
-var restrictedHidingReads = map[string]int{}
+var restrictedHidingReads = map[string]int{
+	"GET /api/v2/going-runs/{run}":        8,
+	"GET /api/v2/going-runs/{run}/plan":   8,
+	"PUT /api/v2/going-runs/{run}/state":  8,
+	"GET /api/v2/going-runs/{run}/events": 4,
+}
 
 func TestARestrictedMemberWhoLostAPublicProjectReadsNoWordsOfItInARun(t *testing.T) {
 	t.Parallel()
