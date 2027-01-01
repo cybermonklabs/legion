@@ -159,11 +159,16 @@ func TestCodegraphAirlockReadFollowsNoRedirectToAnotherOrigin(t *testing.T) {
 		sameOrigin     bool
 	}{
 		{name: "to the Git host", location: "https://" + airlockTestGitHost + "/example/sandbox.git/info/refs?service=git-upload-pack"},
-		{name: "same origin", location: "https://" + airlockTestAPIHost + fmt.Sprintf("/repositories/%d", airlockTestRepoID), sameOrigin: true},
+		{name: "same origin", sameOrigin: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newAirlockRig(t)
+			location := row.location
+			if row.sameOrigin {
+				// The API base carries the rig's port, so the same origin is that host and port.
+				location = "https://" + net.JoinHostPort(airlockTestAPIHost, rig.directPort) + fmt.Sprintf("/repositories/%d", airlockTestRepoID)
+			}
 			var connects, requests redirectRecord
 			proxy := tunnelProxy(t, rig, &connects, func(host string, w http.ResponseWriter, r *http.Request) {
 				requests.add(host + " " + r.Method + " " + r.URL.Path)
@@ -172,7 +177,7 @@ func TestCodegraphAirlockReadFollowsNoRedirectToAnotherOrigin(t *testing.T) {
 				case host != airlockTestAPIHost:
 					_, _ = io.WriteString(w, "001e# service=git-upload-pack\n0000")
 				case r.URL.Path == "/repos/example/sandbox":
-					http.Redirect(w, r, row.location, http.StatusFound)
+					http.Redirect(w, r, location, http.StatusFound)
 				case r.URL.Path == fmt.Sprintf("/repositories/%d", airlockTestRepoID):
 					_, _ = fmt.Fprintf(w, `{"id":%d,"full_name":"example/sandbox","private":true,"default_branch":"main"}`, airlockTestRepoID)
 				case r.URL.Path == "/repos/example/sandbox/git/ref/heads/main":
