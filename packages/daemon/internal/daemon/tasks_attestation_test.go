@@ -684,7 +684,7 @@ func mergeAttestationInput(r *tasksRig, target, input string) string {
 	return merge.SHA
 }
 
-func newAttestationRig(t *testing.T) (*tasksRig, *dispatch.HTTPClient) {
+func newAttestationRig(t *testing.T, configure ...func(*tasksRig)) (*tasksRig, *dispatch.HTTPClient) {
 	t.Helper()
 	nats := workflowNATS(t)
 	proof := newLiveProofOn(t, nats)
@@ -695,8 +695,28 @@ func newAttestationRig(t *testing.T) (*tasksRig, *dispatch.HTTPClient) {
 	app := newRigGitHubCore(t, r.repo.Head(t, "main"))
 	routes := http.NewServeMux()
 	app.registerRoutes(routes, repository)
-	routes.HandleFunc("GET "+repository+"/contents/"+repositoryRolePath(claim.RolePlanner), func(w http.ResponseWriter, _ *http.Request) {
-		app.write(w, http.StatusNotFound, map[string]string{"message": "Not Found"})
+	roleContents := repository + "/contents/" + repositoryRolesDir
+	routes.HandleFunc("GET "+roleContents, func(w http.ResponseWriter, req *http.Request) {
+		ref := req.URL.Query().Get("ref")
+		out, err := r.git.Try(r.repo.Dir(), "git", "ls-tree", "--name-only", ref+":"+repositoryRolesDir)
+		if err != nil {
+			app.write(w, http.StatusNotFound, map[string]string{"message": "Not Found"})
+			return
+		}
+		var entries []map[string]string
+		for name := range strings.Lines(out) {
+			entries = append(entries, map[string]string{"name": strings.TrimSpace(name), "type": "file"})
+		}
+		app.write(w, http.StatusOK, entries)
+	})
+	routes.HandleFunc("GET "+roleContents+"/{name}", func(w http.ResponseWriter, req *http.Request) {
+		ref := req.URL.Query().Get("ref")
+		out, err := r.git.Try(r.repo.Dir(), "git", "show", "--no-ext-diff", ref+":"+repositoryRolesDir+"/"+req.PathValue("name"))
+		if err != nil {
+			app.write(w, http.StatusNotFound, map[string]string{"message": "Not Found"})
+			return
+		}
+		_, _ = fmt.Fprint(w, out)
 	})
 	r.githubURL = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
 		if r.repo.Handler(w, req) {
@@ -722,6 +742,9 @@ func newAttestationRig(t *testing.T) (*tasksRig, *dispatch.HTTPClient) {
 	r.ownerStepsRig = seededOwnerStepsRig(t, proof, board, 1, config.Project{}, nil)
 	r.cfg.DispatchTokenBroker = true
 	r.cfg.DispatchTokenFile = ""
+	for _, setup := range configure {
+		setup(r)
+	}
 	client := typedPlanDispatchClient(t, r.cfg)
 	r.boot()
 	r.registerArchitects()

@@ -1,9 +1,12 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -13,11 +16,139 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
+
+func TestSelectedCustomRolesAttestTheImplementation(t *testing.T) {
+	t.Parallel()
+	const listed, unlisted = "test-provider/listed", "test-provider/unlisted"
+	const checkerPrompt = "Check the implementation using the repository's procedure."
+	const taskText = "Inspect the output of the build."
+	for _, tc := range []struct {
+		name      string
+		role      claim.Role
+		planModel string
+		repoModel string
+		reason    string
+	}{
+		{name: "plan/available", role: "prober", planModel: listed},
+		{name: "plan/model unavailable", role: "prober", planModel: unlisted, reason: `uses unavailable model "` + unlisted + `"`},
+		{name: "plan/undefined", role: "prober", reason: "is undefined"},
+		{name: "repository/available", role: "checker", repoModel: listed},
+		{name: "repository/undefined checker", role: "checker", reason: "is undefined"},
+		{name: "repository/model unavailable", role: "checker", repoModel: unlisted, reason: `uses unavailable model "` + unlisted + `"`},
+		{name: "repository/undefined prober", role: "prober", repoModel: listed, reason: "is undefined"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, client := newAttestationRig(t, func(r *tasksRig) {
+				r.cfg.Models = []string{listed}
+				r.cfg.LaunchFailureLimit = 1
+				if tc.repoModel != "" {
+					body := fmt.Sprintf("---\ntype: testing\nmodel: %s\n---\n%s\n", tc.repoModel, checkerPrompt)
+					r.repo.Commit(t, "main", map[string]string{repositoryRolePath("checker"): body}, "Define the repository checker")
+				}
+			})
+			base := r.repo.Head(t, "main")
+			build := "dispatch://" + r.key + "/artifact/plan-md#b-build"
+			markdown := fmt.Sprintf(`:::plan_task{#build role="implementer" merges="false" workspace="worktree"}
+Build the change.
+:::
+
+:::plan_task{#check role=%[1]q needs=%[2]q attests=%[2]q}
+%[3]s
+:::
+`, tc.role, build, taskText)
+			if tc.planModel != "" {
+				markdown = fmt.Sprintf(":::plan_role{#prober type=\"testing\" model=%q}\n%s\n:::\n\n", tc.planModel, planProberPrompt) + markdown
+			}
+			artifact := r.document("plan.md", markdown)
+			if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
+				t.Fatalf("select the %s plan = %d %s, want 200", tc.role, status, body)
+			}
+			view := readTypedPlan(t, client, r.key)
+			if view.Plan == nil || view.Plan.ArtifactID == nil || *view.Plan.ArtifactID != artifact ||
+				view.Plan.Version == nil || *view.Plan.Version != 1 || len(view.Plan.Tasks) != 2 {
+				t.Fatalf("Dispatch did not select the exact two-task plan: %+v", view.Plan)
+			}
+			index := slices.IndexFunc(view.Plan.Tasks, func(task dispatch.WorkflowTask) bool { return task.ID == "check" })
+			if index < 0 {
+				t.Fatalf("the selected plan lacks check: %+v", view.Plan.Tasks)
+			}
+			definition := view.Plan.Tasks[index]
+			if definition.Role != string(tc.role) || !slices.Equal(definition.Needs, []string{"build"}) ||
+				!slices.Equal(definition.Attests, []string{"build"}) {
+				t.Fatalf("the selected %s task must both need and attest build: %+v", tc.role, definition)
+			}
+			requireTaskNotStarted(r, view, "check")
+			approveTypedPlan(r)
+
+			work := takeAttestationTask(r, client, "build", claim.RoleImplementer, base, 0)
+			requireTaskNotStarted(r, readTypedPlan(t, client, r.key), "check")
+			head := r.repo.Commit(t, "checked-build", map[string]string{"work.txt": "built change\n"}, "Build the change")
+			finished := work.submit(t, client, report.Facts{Summary: "The build produced the expected output.", Commit: head, Body: "{}"})
+			work.worker.endTurn()
+
+			if tc.reason != "" {
+				topic := notify.RoleTopicPrefix + string(r.token(claim.RoleArchitect))
+				testwait.Eventually(t, "the architect to receive the failed launch", func() bool {
+					for _, call := range r.rt.Calls() {
+						if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Issue == r.key && call.Spec.Role == tc.role {
+							t.Fatalf("refused role %s started process %s", tc.role, call.Spec.Claim)
+						}
+					}
+					for _, message := range r.notices.acceptedOn(topic) {
+						if message.Message != "worker-died on "+r.key {
+							continue
+						}
+						var notice record.Notice
+						if err := json.Unmarshal([]byte(message.Payload), &notice); err != nil {
+							t.Fatal(err)
+						}
+						if notice.Role != tc.role || notice.Failure == nil || notice.Failure.Cause != string(supervise.CauseLaunchRefused) ||
+							!strings.Contains(notice.Failure.Detail, fmt.Sprintf("task role %q %s", tc.role, tc.reason)) {
+							t.Fatalf("unexpected failed-launch notice: %+v with failure %+v", notice, notice.Failure)
+						}
+						return true
+					}
+					return false
+				})
+				view = readTypedPlan(t, client, r.key)
+				requireAttestationInputs(t, view, typedPlanSlot(t, view, "check").Attempt, []dispatch.WorkflowInput{{Attempt: finished.Run, Attests: true}})
+				return
+			}
+
+			check := takeAttestationTask(r, client, "check", tc.role, head, 0)
+			view = readTypedPlan(t, client, r.key)
+			requireAttestationInputs(t, view, check.start.Run, []dispatch.WorkflowInput{{Attempt: finished.Run, Attests: true}})
+			attempt := attestationAttempt(t, view, check.start.Run)
+			if roleType := cmp.Or(attempt.RoleType, attempt.Definition.Type); roleType != "testing" {
+				t.Fatalf("recorded role type = %q for %s, want testing", roleType, tc.role)
+			}
+			launch := lastLaunch(t, r.rt, check.worker.token)
+			prompt, err := runtime.ComposePrompt(launch.Prompt)
+			wantPrompt := checkerPrompt
+			if tc.planModel != "" {
+				wantPrompt = planProberPrompt
+				if got := launch.Env[runtime.RoleTypeVariable]; got != "testing" {
+					t.Fatalf("runtime role type = %q for %s, want testing", got, tc.role)
+				}
+			}
+			if launch.Model != listed || err != nil || !strings.Contains(prompt, wantPrompt) {
+				t.Fatalf("%s model = %q and prompt = %q (%v), want %q and %q", tc.role, launch.Model, prompt, err, listed, wantPrompt)
+			}
+			if !strings.Contains(check.message, taskText) || !strings.Contains(check.message, finished.Summary) {
+				t.Fatalf("%s task prompt lacks the task text or implementation report: %q", tc.role, check.message)
+			}
+		})
+	}
+}
 
 func TestATaskWhoseRoleCannotLaunchTellsTheArchitectWhileOtherTasksStart(t *testing.T) {
 	t.Parallel()
