@@ -91,3 +91,22 @@ test("a program reads a module on disk as it is now, not as an earlier program p
   onDisk("value.ts", 'export const value = "two";\n');
   expect(typeOfCopy()).toBe('"two"');
 });
+
+test("a program reads TypeScript's own default library, not a library package in node_modules", () => {
+  const dir = join(root, "library");
+  mkdirSync(join(dir, "node_modules/@typescript/lib-dom"), { recursive: true });
+  onDisk("library/node_modules/@typescript/lib-dom/package.json", '{ "types": "index.d.ts" }\n');
+  onDisk(
+    "library/node_modules/@typescript/lib-dom/index.d.ts",
+    "declare const document: { title: 42 };\n"
+  );
+  const scanned = { path: "title.ts", text: "export const title = document.title;\n" };
+  const program = new ScriptIndex([scanned]).program(dir);
+  const statement = program.getSourceFile(join(dir, scanned.path))?.statements[0];
+  if (statement === undefined || !ts.isVariableStatement(statement))
+    throw new Error("no statement");
+  const [title] = statement.declarationList.declarations;
+  if (title === undefined) throw new Error("no declaration");
+  const checker = program.getTypeChecker();
+  expect(checker.typeToString(checker.getTypeAtLocation(title.name))).toBe("string");
+});

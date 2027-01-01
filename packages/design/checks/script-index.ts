@@ -87,6 +87,9 @@ export class ScriptIndex {
       jsx: ts.JsxEmit.ReactJSX,
       module: ts.ModuleKind.ESNext,
       moduleResolution: ts.ModuleResolutionKind.Bundler,
+      // The default library is TypeScript's own. Without this, every program looks for a
+      // `@typescript/lib-*` package in each folder above the root for each library file.
+      libReplacement: false,
       noEmit: true,
       skipLibCheck: true,
       strict: true,
