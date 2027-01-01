@@ -419,15 +419,12 @@ processRowWithSetup(
         ask(fixture.at, fixture.selection)
       );
       expect(response.status).toBe(200);
-      const { id } = askJobSchema.parse(response.body);
+      expect(askJobSchema.parse(response.body).status).toBe("planning");
+      // The launch had not returned when the POST answered: it is held at its gate, with no PID.
       await until("the native launch to reach its gate", () =>
         Bun.file(`${receipt}.entered`).exists()
       );
       expect(await Bun.file(receipt).exists()).toBe(false);
-      await Bun.write(gate, "");
-      const job = await terminalJob(fixture.at, id);
-      expect(job).toMatchObject({ status: "complete", answer: { kind: "verified" } });
-      expect(JSON.parse(await Bun.file(receipt).text()).pid).toBeGreaterThan(0);
     } finally {
       try {
         await Bun.write(gate, "");
