@@ -1588,6 +1588,31 @@ pub fn main() {
             let mut first: *mut ifaddrs = std::ptr::null_mut();
             println!("{}", getifaddrs(&raw mut first));
         },
+        // Listens to the first path, for all that there is or for changes alone, and looks at the file at the second in each way. Says what it
+        // heard.
+        "listens-to" => unsafe {
+            let news = must(inotify_init1(IN_NONBLOCK).into(), "inotify_init1") as i32;
+            let what = if s(1) == "all" { IN_ALL_EVENTS } else { IN_MODIFY | IN_ATTRIB | IN_CREATE | IN_DELETE };
+            must(inotify_add_watch(news, c(s(2)).as_ptr(), what).into(), "inotify_add_watch");
+            let (file, mut there) = (c(s(3)), std::mem::zeroed());
+            stat(file.as_ptr(), &raw mut there);
+            access(file.as_ptr(), R_OK);
+            let held = open(file.as_ptr(), O_RDONLY);
+            let mut text = [0u8; 4096];
+            read(held, text.as_mut_ptr().cast(), 1);
+            close(held);
+            let dir = std::path::Path::new(s(3)).parent().unwrap();
+            println!("{} names", std::fs::read_dir(dir).unwrap().count());
+            stat(file.as_ptr(), &raw mut there);
+            let (mut heard, mut at) = (vec![], 0);
+            let size = read(news, text.as_mut_ptr().cast(), text.len()).max(0) as usize;
+            while at < size {
+                let one: inotify_event = std::ptr::read_unaligned(text.as_ptr().add(at).cast());
+                heard.push(format!("{:x}", one.mask));
+                at += size_of::<inotify_event>() + one.len as usize;
+            }
+            println!("{}", heard.join(" "));
+        },
         // Asks for the routes, which are no interfaces.
         "netlink" | "netlink-list" | "netlink-send" => unsafe {
             let s1 = socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE);

@@ -168,7 +168,8 @@ without the right to write there: `{"may":["data.txt","write"]}`.
   taken away or moved.
 - `run`: a program that was started, and a directory that a process went into, or that refused a look at what is in it.
 - `read`: a directory that was opened and not listed, or watched. What is read or listed is a question already.
-- `access` and its like, for the right that was asked for. They have the same answer where the right was missing and is given.
+- `access` and its like, for the right that was asked for. They have the same answer where the right was missing and is given. They
+  tell nothing of what a file holds, so what it holds is no question for them.
 
 The kernel says it for this user (`faccessat2`), so a list of rights, a disk that nobody may write to and the capabilities of
 root all count, and the mode bits alone never do. Three things are no question. The right to write to a unit's own result:
@@ -363,6 +364,11 @@ pairs by_chance` takes other pairs than the 400 of each run, and says for each o
 - **A file system that the work serves itself** (FUSE). The recorder looks at a file before the work opens it, and the calls of the
   program that serves the file wait for the recorder meanwhile. If that program needs one of them to answer the look, both wait for good.
   This is so by reading the code: no machine at hand has `/dev/fuse`. Do not have such work watched.
+- **A program that hears of each open.** At the first look at a file the recorder opens it, to ask who writes to it, and later to read
+  it. A program can have the kernel tell it of each open, read and close (`inotify`, `fanotify`). Where the work does that, the recorder
+  opens nothing there from then on, and the record is incomplete where it had to. One outside the work hears the recorder, and so does
+  the work of another recorder. Of the libraries for this, `watchdog` (Python) and `notify` (Rust) ask for opens by themselves. libuv
+  (Node), Bun, `fsnotify` (Go) and Watchman do not, and `watchfiles` (Python) drops what it hears of them.
 - **A file that a process holds for itself** (`F_SETLEASE` with `F_WRLCK`). To open it takes until that process lets go of it. The
   recorder does not wait, so the content is not known and the record is incomplete.
 - **Ending all of the work where the recorder itself is killed.** There is no record then, and the process that the recorder started is

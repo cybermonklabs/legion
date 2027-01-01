@@ -8,7 +8,7 @@
 use crate::looks::{self, look};
 use crate::nobody::stands_after;
 use crate::own::split;
-use crate::{Ask, Got, mem};
+use crate::{Ask, Got, mem, opens};
 use libc::*;
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
@@ -206,8 +206,29 @@ pub fn directory(path: &[u8]) -> Option<Directory> {
 
 /// Opens a file to read it. Where another process holds it (`F_WRLCK` as a lease) this fails with `EAGAIN` at once: to wait would hold up
 /// the recorder, and where the work is that process, the call with which it lets go waits for the recorder.
-pub fn open(at: &[u8]) -> Result<File, i32> {
-    look(looks::BYTES, at, || File::options().read(true).custom_flags(O_NONBLOCK).open(path(at)))
+pub fn open(at: &[u8]) -> Result<Open, i32> {
+    let pass = opens::pass(looks::BYTES, at)?;
+    let file = look(looks::BYTES, at, || File::options().read(true).custom_flags(O_NONBLOCK).open(path(at)))?;
+    Ok(Open { file, _pass: pass })
+}
+
+/// A file that the recorder has open.
+pub struct Open {
+    /// Closed before the pass goes.
+    pub file: File,
+    _pass: opens::Pass,
+}
+
+/// The entries of a directory.
+fn entries(at: &[u8]) -> Result<Vec<std::fs::DirEntry>, i32> {
+    let _pass = opens::pass(looks::NAMES, at)?;
+    look(looks::NAMES, at, || std::fs::read_dir(path(at))?.collect())
+}
+
+/// Whether anything is in a directory.
+pub fn has_any(at: &[u8]) -> Result<bool, i32> {
+    let _pass = opens::pass(looks::NAMES, at)?;
+    look(looks::NAMES, at, || std::fs::read_dir(path(at)).map(|mut names| names.next().is_some()))
 }
 
 /// The stamp of what a look found.
@@ -616,7 +637,7 @@ pub fn stands(path: &[u8], there: &stat64) -> Stands {
     let told = if me == 0 || there.st_uid == me {
         match open(path) {
             Err(EAGAIN) => Ok(true),
-            file => file.and_then(|file| is_open_for_writing(&file)),
+            open => open.and_then(|open| is_open_for_writing(&open.file)),
         }
     } else {
         Err(EACCES)
@@ -643,16 +664,16 @@ pub fn digest_at(path: &[u8]) -> Result<String, i32> {
 /// The digest of a file's bytes, and whether somebody has it open for writing ([`is_open_for_writing`]): then its stamp does
 /// not say for how long it holds that.
 pub fn hash(path: &[u8]) -> Result<(String, bool), i32> {
-    let file = open(path)?;
-    let is_held = is_open_for_writing(&file) == Ok(true);
-    Ok((digest_of(path, file)?, is_held))
+    let open = open(path)?;
+    let is_held = is_open_for_writing(&open.file) == Ok(true);
+    Ok((digest_of(path, open)?, is_held))
 }
 
-fn digest_of(path: &[u8], mut file: File) -> Result<String, i32> {
+fn digest_of(path: &[u8], mut open: Open) -> Result<String, i32> {
     let mut hash = Sha256::new();
     let mut part = vec![0u8; 1 << 17];
     loop {
-        match look(looks::BYTES, path, || file.read(&mut part))? {
+        match look(looks::BYTES, path, || open.file.read(&mut part))? {
             0 => return Ok(hex(hash)),
             size => hash.update(&part[..size]),
         }
@@ -792,8 +813,7 @@ fn add(list: &mut Vec<u8>, part: &[u8]) {
 /// may say `unknown` in the listing itself.
 pub fn names(path: &[u8]) -> Result<Vec<(Vec<u8>, u32)>, i32> {
     let mut found = Vec::new();
-    let read = || std::fs::read_dir(self::path(path))?.collect::<std::io::Result<Vec<_>>>();
-    for entry in look(looks::NAMES, path, read)? {
+    for entry in entries(path)? {
         let name = entry.file_name().into_encoded_bytes();
         let kind = look(looks::NAMES, path, || entry.file_type())?;
         let mode = if kind.is_dir() {

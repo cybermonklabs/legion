@@ -584,8 +584,14 @@ fn cases() -> Vec<Case> {
         has(case("the clock", &["/bin/date", "+%N"], Want::Same), "the clock"),
     ];
     // Each call that the recorder reads, made as this very call.
-    for call in ["open", "openat", "stat", "lstat", "newfstatat", "access", "faccessat2", "inotify_add_watch"] {
+    for call in ["open", "openat", "stat", "lstat", "newfstatat"] {
         all.push(odd("a file by one call", &["raw", call, "{d}/a"], changed("file a")).setup(old()).change(new()));
+    }
+    // These tell nothing of what the file holds.
+    for call in ["access", "faccessat2", "inotify_add_watch"] {
+        let asks = |want| odd("whether a file is there", &["raw", call, "{d}/a"], want).setup(old());
+        all.push(asks(changed("link a")).change(remove("a")));
+        all.push(asks(Want::Same).change(new()));
     }
     for call in ["readlink", "readlinkat"] {
         let step = odd("a link by one call", &["raw", call, "{d}/l"], changed("link l"));
@@ -1197,6 +1203,68 @@ fn what_comes_in_by_standard_error_is_a_gap() {
             let is_named = gaps.iter().any(|gap| gap.starts_with("descriptor: descriptor 2 "));
             if is_named != scratch.at.join("said").exists() {
                 wrong.push(format!("{way}, {words:?}: {gaps:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A program that listens to a file hears each open of it, also one that the recorder makes. So it makes none there, and the record says
+/// what it does not know for that. Who hears of changes alone has a whole record.
+#[test]
+fn a_program_that_listens_hears_what_it_hears_when_nobody_watches() {
+    let mut wrong = Vec::new();
+    for (what, at) in [("all", "s/file"), ("all", "s"), ("all", "s/link"), ("changes", "s/file"), ("changes", "s")] {
+        let scratch = common::Scratch::new("listens-to");
+        scratch.write("s/file", "A");
+        std::os::unix::fs::symlink("file", scratch.at.join("s/link")).unwrap();
+        let words = ["listens-to", what, at, "s/file"];
+        let alone = Command::new(*ODD).args(words).current_dir(&scratch.at).output().unwrap();
+        let alone = String::from_utf8(alone.stdout).unwrap();
+        assert!(alone.starts_with("2 names\n") && (what == "changes") == (alone == "2 names\n\n"), "it hears: {alone}");
+        for way in ways() {
+            let record = record_of(way, &scratch.at, &words, Stdio::null(), || {});
+            let said = std::fs::read_to_string(scratch.at.join("out")).unwrap();
+            let (_, gaps) = gaps_of(&record);
+            let is_named =
+                gaps.iter().any(|gap| gap.starts_with("look: ") && gap.contains("the work hears of each open"));
+            if said != alone || is_named != (what == "all") || !is_named && !gaps.is_empty() {
+                wrong.push(format!("{way}, {words:?}: {said:?} and not {alone:?}, with {gaps:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Who only asks whether a file is there, or what may be done with it, learns nothing of what it holds. So the recorder does not open it,
+/// and a record of that holds when the file has another content.
+#[test]
+fn nobody_opens_a_file_where_a_program_only_asks_what_it_may_do_there() {
+    let mut wrong = Vec::new();
+    for way in ways() {
+        for (call, right) in
+            [("access", "0"), ("access", "4"), ("access", "6"), ("faccessat", "4"), ("faccessat2", "2")]
+        {
+            let scratch = common::Scratch::new("only-asks");
+            let at = scratch.write("file", "A");
+            let name = std::ffi::CString::new(at.to_str().unwrap()).unwrap();
+            let news = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+            assert!(unsafe { libc::inotify_add_watch(news, name.as_ptr(), libc::IN_ALL_EVENTS) } >= 0);
+            let record = record_of(way, &scratch.at, &["may", call, right, at.to_str().unwrap()], Stdio::null(), || {});
+            let mut heard = [0u8; 4096];
+            let size = unsafe { libc::read(news, heard.as_mut_ptr().cast(), heard.len()) };
+            unsafe { libc::close(news) };
+            let holds = || {
+                let check =
+                    Command::new(*OBSERVE).args(["check", "record.json"]).current_dir(&scratch.at).output().unwrap();
+                check.status.success()
+            };
+            let before = holds();
+            scratch.write("file", "B");
+            let (edited, (is_whole, gaps)) = (holds(), gaps_of(&record));
+            fs::remove_file(&at).unwrap();
+            if size > 0 || !is_whole || [before, edited, holds()] != [true, true, false] {
+                wrong.push(format!("{way}, {call} {right}: {size} bytes of news, {before}, {edited}: {gaps:?}"));
             }
         }
     }

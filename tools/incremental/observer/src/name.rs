@@ -338,7 +338,7 @@ fn is_in_between(dir: &[u8], found: &Directory) -> bool {
     #[cfg(test)]
     tests::BEFORE_THE_LOCK.take().into_iter().for_each(|does| does());
     for at in [split(dir).0, dir] {
-        let _ = std::fs::read_dir(answer::path(at)).map(|mut names| names.next());
+        let _ = answer::has_any(at);
     }
     is_its(answer::directory(dir))
 }

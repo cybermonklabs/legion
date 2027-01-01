@@ -46,7 +46,7 @@ pub fn forms() -> Vec<Form> {
             ("stat", "file s/gone"),
             ("lstat", "link s/gone"),
             ("readlink", "link s/gone"),
-            ("access", "file s/gone"),
+            ("access", "link s/gone"),
             ("openat", "file s/gone"),
         ] {
             let words = [how, "{d}/s", "9", "tries", call, "/proc/self/fd/9/gone"];
