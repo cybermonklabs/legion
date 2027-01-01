@@ -152,6 +152,10 @@ Before the worker starts, here and in `prepare`, a table that came from another 
 A server build before legion#10962 runs the decisions step, which walks whole tables in the first tick of each worker.
 So no load starts before each server whose log line `dispatch: jobs` names that step has logged `dispatch: decisions step finished tick` with `succeeded=true` since its start: after 30 minutes the run ends with the server named, and a build without the step is not waited for.
 *start-tables.json* holds each such server's seconds from its start to that line, the time from the worker's start until the count was reached, the count before the load, and how many documents have a row in `document_scope_questions`, which holds no run.
+Between that count and the first request `loadgen run` makes its lists from the copy, which takes up to an hour.
+So with the lists made it counts `search_items_unwritten` once more, waiting at most 60 s for 500 rows, and times about 200 single blocks of `search_items` and its indexes, chosen at random by size (`-load-start-tables`).
+*meta.json*'s `load_start_tables` holds what stood then and each time in microseconds, and no value of it stops or voids a run.
+The blocks are read past shared buffers, as the server's own read does it, so they show whether the machine's memory still holds the table.
 With `--expect-search-read TEXT`, the message that a server logs once it has read the pages of `search_items` into the database machine's memory, the load also waits for that line: a worker reads them once after each start of the database.
 A line from before the database's start does not count, and after 2 hours the run ends with the line named, or at once where a server says that no read will come, which a worker's last failed try says only for itself, so each worker must have logged it; the campaign takes those 2 hours from a run's life.
 They hold an hour for the prewarm of the meaning graphs and, beside it, the read at 40 MB/s, the slowest rate that the worker allows itself: 29 minutes for 65 GiB, 80 minutes for 178 GiB.

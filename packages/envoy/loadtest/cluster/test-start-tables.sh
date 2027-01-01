@@ -71,6 +71,7 @@ in_order "search-prepare=$(rline 'cat /work/logs/search-prepare-ready.rc')" "dec
 args=$(grep -A12 -- '^start-tables-ready ' "$fake/runner-starts")
 grep -qE -- ' -limit 1800s -worker-start /work/worker-start-tables\.json -scope-questions -decisions-step /work/steps/ready/decisions-step\.json -search-read /work/steps/ready/search-read\.json -out /work/steps/ready/start-tables\.json$' <<<"$args" ||
   fail "the wait before the load has no limit, does not carry the worker's start or reads no document_scope_questions: $args"
+grep -qE -- '^replay-mix-ready .* -load-start-tables 60s( |$)' "$fake/runner-starts" || fail "the load does not read both tables once more at its start: $(grep '^replay-mix-ready ' "$fake/runner-starts")"
 jq -e '.servers | length > 0 and all(.[]; .runs_step and .finished_at != null)' "$run_dir/steps/ready/decisions-step.json" >/dev/null ||
   fail "the run's record does not say when each server finished a tick of its decisions step: $(cat "$run_dir/steps/ready/decisions-step.json")"
 pass "replay-mix starts its load only after each worker's decisions step and loadgen start-tables have ended well, once its search text is prepared"
@@ -255,6 +256,7 @@ FAKE_DECISIONS_STEP=absent FAKE_RC_FAIL_JOB=start-tables-other start_tables_repl
 args=$(grep -A12 -- '^start-tables-other ' "$fake/runner-starts")
 [[ $args == *" -no-wait the run's servers do not have DISPATCH_SEARCH_KEYWORD_LIST at one"*" -scope-questions -decisions-step /work/steps/other/decisions-step.json -search-read /work/steps/other/search-read.json -out /work/steps/other/start-tables.json"* && $args != *" -limit "* ]] ||
   fail "a build that does not list DISPATCH_SEARCH_KEYWORD_LIST waited, or its record does not say why it did not: $args"
+grep -qE -- '^replay-mix-other .* -load-start-tables 0s( |$)' "$fake/runner-starts" || fail "the load waits for a table that no server of it clears: $(grep '^replay-mix-other ' "$fake/runner-starts")"
 grep -qE "replay-mix other: none of the [1-9][0-9]* Dispatch servers names the decision step" "$tmp/out" || fail "replay-mix does not say that it waited for no decisions step: $(cat "$tmp/out")"
 jq -e '. == {expected: false}' "$run_dir/steps/other/search-read.json" >/dev/null || fail "the record of a run with no --expect-search-read does not say that nothing was waited for: $(cat "$run_dir/steps/other/search-read.json")"
 grep -qF "replay-mix other: loadgen start-tables failed, so the run's record lacks start-tables.json" "$tmp/out" || fail "replay-mix does not say that its record lacks the count: $(cat "$tmp/out")"

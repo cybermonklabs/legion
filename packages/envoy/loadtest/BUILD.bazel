@@ -463,6 +463,7 @@ go_library(
         "live.go",
         "live_deliveries.go",
         "live_documents.go",
+        "load_start_tables.go",
         "lockprobe.go",
         "locksampler.go",
         "logger.go",
@@ -3269,12 +3270,14 @@ go_test_part(
 )
 
 # gazelle:exclude search_lists_test.go
+# gazelle:exclude load_start_tables_test.go
 # gazelle:exclude start_tables_test.go
 # keep
 go_test(
     name = "loadtest_start_tables_test",
     size = "small",
     srcs = [
+        "load_start_tables_test.go",
         "search_lists_test.go",
         "start_tables_test.go",
         "testmain_test.go",

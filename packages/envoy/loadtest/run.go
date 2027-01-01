@@ -29,6 +29,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -74,6 +75,7 @@ type runConfig struct {
 	windowEndFile                    string
 	endFilePoll                      time.Duration
 	groupWarmup                      time.Duration
+	loadStartWait                    *time.Duration
 	duration                         time.Duration
 	grace                            time.Duration
 	mix                              eventMix
@@ -251,6 +253,13 @@ Files under -out:
   samples.json records %s resource samples. run.log records progress and failures.
   If the step cannot capture a file, it leaves the file out and logs the reason in run.log.
   A profile download that starts and then fails can leave a partial file.
+  With -load-start-tables, meta.json's load_start_tables gives what
+  search_items_unwritten held before the first request (rows, first_rows, and
+  search_items_unwritten_unread where the count or the wait failed) and
+  search_items_reads: for the table, its long texts and each index the sorted
+  times of single blocks' reads, in microseconds on the database's clock.
+  pg_prewarm reads them past shared buffers, so a block that the machine's
+  memory holds answers sooner than one from the disk.
   arrivals.json sums all populations and replay actions. Its warmup and window
   arrays have one row per second, with second counted from the start of that
   span. Rows have requests_scheduled, requests_sent, events_scheduled and
@@ -312,6 +321,7 @@ Other environment:
 	warmup := fs.Duration("warmup", loadWarmupDefault, "warm-up before the measured window; with -warmup-end-file, the longest warm-up")
 	warmupMin := fs.Duration("warmup-min", 0, "with -warmup-end-file, the shortest warm-up: the first look for the file is this long after the start; 0 to -warmup")
 	warmupEndFile := fs.String("warmup-end-file", "", "a file whose appearance ends the warm-up: looked for every -end-file-poll from -warmup-min on, the window opening at the first look that finds it, or at -warmup")
+	loadStartWait := fs.Duration(loadStartTablesFlag, 0, fmt.Sprintf("with -source mix, once its lists are made and before its first request: count "+searchUnwrittenTable+", waiting at most this long until it holds %d rows or fewer, and time the reads of about %d random blocks of search_items and its indexes, all into meta.json's load_start_tables; neither stops the run (default: no reading)", startUnwrittenMost, loadStartBlocks))
 	warmupFrom := fs.String("warmup-from", "", "an RFC 3339 time, such as the one in neighbour-drive -full-minute's \"driving\" line, that the warm-up counts from in place of this command's own start, so that two loads open their windows at one moment; "+fullMinuteUsage)
 	groupWarmup := fs.Duration("group-warmup", 0, "each group's warm-up, for a -route-mix whose rows run in groups (a row's group=<n>): the groups run one after another, each for its warm-up and then its judged minutes, group 1's warm-up the last of -warmup and the window running from group 1's judged start to the last group's judged end, so each group's judged minutes are -duration less the later groups' warm-ups, over the groups; a row of a group runs in its group's span alone, a row with no group throughout, and a request in a warm-up is sent and not recorded")
 	duration := fs.Duration("duration", loadDurationDefault, "measured window; must be greater than 0 and -restart-at even when a replay measures its own window; with -window-end-file, the longest window")
@@ -558,6 +568,8 @@ Other environment:
 		return fmt.Errorf("-warmup-min %s is more than -warmup %s: -warmup is the longest warm-up", *warmupMin, *warmup)
 	case *poll <= 0:
 		return fmt.Errorf("-end-file-poll must be more than 0, not %s", *poll)
+	case given[loadStartTablesFlag] && (!fromMix || *loadStartWait < 0):
+		return fmt.Errorf("-%s applies only to -source mix and must be 0 or more, not %s", loadStartTablesFlag, *loadStartWait)
 	case *warmupFrom != "" && !fromMix:
 		return errors.New("-warmup-from applies only to -source mix")
 	case *warmupEndFile != "" && replay:
@@ -816,6 +828,9 @@ Other environment:
 	if err := os.MkdirAll(*out, 0o755); err != nil {
 		return err
 	}
+	if !given[loadStartTablesFlag] {
+		loadStartWait = nil
+	}
 	return execute(runConfig{
 		journal: journal,
 		ep:      ep, allowForeign: ef.allowForeign, name: *name, out: *out, seedPath: *seedPath,
@@ -828,8 +843,8 @@ Other environment:
 		warmup: *warmup, groupWarmup: *groupWarmup, warmupMin: *warmupMin, warmupEndFile: *warmupEndFile, warmupFrom: warmFrom, windowEndFile: *windowEndFile, endFilePoll: *poll,
 		duration: *duration, grace: *grace, mix: mix, routes: routes, tokens: tokens,
 		readersPath: *readersPath, readers: readers, beforeGenerators: *beforeGenerators,
-		listenerPopulation: listenerPlan,
-		loopFactor:         *loopFactor, generatorRole: *generatorRole,
+		loadStartWait: loadStartWait, listenerPopulation: listenerPlan,
+		loopFactor: *loopFactor, generatorRole: *generatorRole,
 
 		human: *human, live: *live, liveResume: *liveResume, liveStale: *liveStale,
 		restartAt: *restartAt, stackSh: stackSh, mentionFrac: *mentionFrac, mentions: *mentions,
@@ -1092,6 +1107,7 @@ type metaFile struct {
 	Args                 []string          `json:"args"`
 	Start                time.Time         `json:"start"`
 	WindowStart          time.Time         `json:"window_start"`
+	LoadStartTables      *loadStartTables  `json:"load_start_tables,omitempty"`
 	WindowEnd            time.Time         `json:"window_end"`
 	End                  time.Time         `json:"end,omitzero"`
 	Nproc                int               `json:"nproc"`
@@ -1213,6 +1229,9 @@ func execute(cfg runConfig, sf seedFile) error {
 		}
 		if err := st.prepareMix(ctx); err != nil {
 			return err
+		}
+		if cfg.loadStartWait != nil {
+			meta.LoadStartTables = readLoadStartTables(ctx, clock.Real(), cfg.ep.pg, *cfg.loadStartWait, lg)
 		}
 	}
 	if cfg.replay != nil {
