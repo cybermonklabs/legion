@@ -288,6 +288,7 @@ type fakeCampaignCluster struct {
 	disks            map[string]string
 	crashAt          int
 	crashWhen        func(*campaignState) bool
+	logs             map[string]string
 	atOnce           map[string]int
 	peak, peakLarger int
 	yields           map[string]string
@@ -652,6 +653,14 @@ func (f *fakeCampaignCluster) Room(_ context.Context, runs []string) (campaignRo
 		line(name, hard, hard-taken[name])
 	}
 	return room, nil
+}
+
+func (f *fakeCampaignCluster) Log(_ context.Context, name string) (string, error) {
+	log, ok := f.logs[f.jobs[name].copy]
+	if !ok && f.logs != nil {
+		return "", errors.New("the pod of the Job is gone")
+	}
+	return log, nil
 }
 
 func (f *fakeCampaignCluster) FetchLog(ctx context.Context, name, dir string) error {
@@ -1937,6 +1946,8 @@ func newTestCampaign(t *testing.T, outcomes map[string][]string) *testCampaign {
 		"-neighbour-tier", file("neighbour-cpu.json", map[string]any{"tier": map[string]any{"name": "db-custom-8-32768"}}),
 		"-neighbour-releases", file("neighbour-releases.json", []any{}),
 		"-copy-tier", "db-custom-96-638976", "-hyperdisk-copy-tier", "db-custom-N4-80-655360",
+		"-prepare-stop-first", "483", "-first-runs-by", "2027-01-14T07:00:00Z",
+		"-prepare-hours", testPrepareHours,
 		"-copy-time", "2h", "-clone", "10m", "-warmup", "30m", "-window", "1h", "-scope-bytes", "3.6e12", "-cold-read-rate", "2e9",
 		"-prewarm-duration", "20m", "-prewarm-at", "35m", "-harness-loadgen", filepath.Join(root, "loadgen"),
 		"-degraded-mark-evidence", file("request-lines.log", []byte(evidence)), "-rules-seed-dsn-file", file("seed.dsn", []byte("postgres://example.invalid/seed\n")),
@@ -2046,9 +2057,11 @@ func testOnTheDump(tc *testCampaign, start []string) []string {
 }
 
 func testDryRunStart(start []string) []string {
-	return append(dropFlags(start, "-hub-growth", "-recall-dry-run", "-dry-run-steps", "-dry-run-alone", "-dry-run-shared",
+	return append(dropFlags(start, "-hub-growth", "-prepare-stop-first", "-prepare-hours", "-first-runs-by", "-recall-dry-run", "-dry-run-steps", "-dry-run-alone", "-dry-run-shared",
 		"-sql-proxy-image", "-sql-proxy-service-account", "-sql-proxy-admin-address", "-sql-proxy-version"), "-dry-run")
 }
+
+const testPrepareHours = "before-sets=0.4/0.5,sets=0.6/0.8/1,after-sets=0.4/0.5/0.6,fill=0.4/0.5/0.6,indexes=0.5/0.8/1,after-indexes=0.4/0.6/0.8,clone=0.5/1,runs=1/2"
 
 const testScheduleFullCount = "dispatch://example/comment/full-count"
 
