@@ -3550,3 +3550,52 @@ for (const moved of [false, true]) {
     }
   });
 }
+
+test("Stop trying pressed by key on an Approve that then lands keeps the focus on Approve while the document is read, and hands it on when Approve goes", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const firstAttempt = Promise.withResolvers<ArtifactReview>();
+  answerArtifactReviews().mockImplementation(() => firstAttempt.promise);
+  const readAgain = Promise.withResolvers<Artifact>();
+  const queryClient = signedInClient();
+  const awaiting = artifact({ latest_version: 3, state: "awaiting" });
+  const read = ["artifact", awaiting.id];
+  queryClient.setQueryData(read, awaiting);
+  function Header() {
+    const { data } = useQuery({
+      queryFn: () => readAgain.promise,
+      queryKey: read,
+      staleTime: Number.POSITIVE_INFINITY,
+    });
+    return <ApprovalChip artifact={data ?? awaiting} read={read} variant="header" />;
+  }
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      <main id="main-content" tabIndex={-1}>
+        <Header />
+      </main>
+      <PendingWritesIndicator />
+    </QueryClientProvider>
+  );
+  try {
+    act(() => screen.getByRole("button", { name: "Approve" }).focus());
+    await user.keyboard("{Enter}");
+    await tick(SEND_DEADLINE_MS);
+    const pending = within(screen.getByTestId("pending-writes"));
+    act(() => pending.getByRole("button", { name: "Stop trying" }).focus());
+    await user.keyboard("{Enter}");
+    await act(async () => firstAttempt.resolve(approvedReview));
+    await tick(1_000);
+    expect(screen.queryByTestId("pending-writes")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Approve" })).toHaveFocus();
+
+    await act(async () => readAgain.resolve(artifact({ latest_version: 3, state: "approved" })));
+    await tick(1_000);
+    expect(screen.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Request changes" })).toHaveFocus();
+  } finally {
+    writesOf(queryClient).clear();
+    view.unmount();
+    realClock();
+  }
+});

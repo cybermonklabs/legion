@@ -22,6 +22,7 @@ import {
   causedByReader,
   controlOfPress,
   focusOwnStop,
+  giveFocusOnWhenGone,
   inSightNow,
   isIdle,
   outOfSight,
@@ -312,7 +313,9 @@ function usePanelFocusReturn(): RefObject<HTMLElement | null> {
       from.current = back;
       return;
     }
-    if (!focusFirst([back !== null && inSightNow(back, clips) ? back : null])) landOnPage();
+    if (back !== null && inSightNow(back, clips) && focusFirst([back])) {
+      giveFocusOnWhenGone(pressOfWrite(), back, landOnPage);
+    } else landOnPage();
   });
   return panel;
 }

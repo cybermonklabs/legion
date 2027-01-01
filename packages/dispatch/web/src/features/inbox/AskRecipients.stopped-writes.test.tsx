@@ -1,5 +1,5 @@
 import { beforeAll, expect, jest, mock, spyOn, test } from "bun:test";
-import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: user-event turns React's act environment off while its press runs, so a Retry pressed through it would start its re-read outside act; each Retry below is a bare click for that reason.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
@@ -17,8 +17,9 @@ import {
   NetworkError,
   type WriteBounds,
 } from "../../api/client";
+import type { AskFollower } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { SEND_DEADLINE_MS, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
 import { followers, renderRecipients, subscriber } from "./ask-recipients-fixture";
@@ -441,5 +442,56 @@ test("AskRecipients says what became of an unsubscribe only on an ask of the iss
     page.unmount();
     page.queryClient.clear();
     unsubscribeIssueSession.mockRestore();
+  }
+});
+
+test("Stop trying pressed by key on an unfollow that then lands keeps the focus on its Unfollow while the ask is read, and hands it to the page when that follower goes", async () => {
+  const [, second] = followers;
+  if (second === undefined) throw new Error("the fixture has two followers");
+  const removed = Promise.withResolvers<void>();
+  const readAgain = Promise.withResolvers<readonly AskFollower[]>();
+  const page = await renderRecipients({ removeFollower: () => removed.promise });
+  const thread = new QueryObserver(page.queryClient, {
+    initialData: followers as readonly AskFollower[],
+    queryFn: () => readAgain.promise,
+    queryKey: ["ask-thread", "ask-1"],
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+  const stopReading = thread.subscribe(() => undefined);
+  const pending = render(
+    <QueryClientProvider client={page.queryClient}>
+      <main id="main-content" tabIndex={-1} />
+      <PendingWritesIndicator />
+    </QueryClientProvider>
+  );
+  const recipients = within(screen.getByRole("region", { name: "Recipients" }));
+  try {
+    const [unfollow] = recipients.getAllByRole("button", { name: "Unfollow" });
+    act(() => unfollow?.focus());
+    await page.user.keyboard("{Enter}");
+    const confirm = within(screen.getByRole("dialog")).getByRole("button", { name: "Confirm" });
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    act(() => confirm.focus());
+    await user.keyboard("{Enter}");
+    await tick(SEND_DEADLINE_MS);
+    act(() => within(pending.container).getByRole("button", { name: "Stop trying" }).focus());
+    await user.keyboard("{Enter}");
+    await act(async () => removed.resolve());
+    await tick(1_000);
+    expect(screen.queryByTestId("pending-writes")).not.toBeInTheDocument();
+    expect(unfollow).toHaveFocus();
+
+    await act(async () => readAgain.resolve([second]));
+    page.rerender({ followers: [second] });
+    await tick(1_000);
+    expect(unfollow).not.toBeInTheDocument();
+    expect(screen.getByRole("main")).toHaveFocus();
+  } finally {
+    realClock();
+    stopReading();
+    pending.unmount();
+    page.unmount();
+    page.queryClient.clear();
   }
 });

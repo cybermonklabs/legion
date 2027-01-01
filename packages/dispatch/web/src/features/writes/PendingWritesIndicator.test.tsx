@@ -1783,3 +1783,32 @@ test("nothing went out: a write a reload interrupted before its request went out
     unmount();
   }
 });
+
+for (const reader of ["stays", "clicks text"] as const) {
+  test(`when the reader ${reader}, a control that Stop trying gave the focus back to leaves it on ${reader === "stays" ? "the page's main content" : "the body"} as it goes a second later`, async () => {
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const stopBlurring = emulateChromiumFocusFixup();
+    const attempt = Promise.withResolvers<never>();
+    const { dropElsewhere, unmount, writes } = mountOnPage({ pressRule: true });
+    try {
+      await lateInlineWrite(writes, attempt.promise);
+      const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
+      act(() => elsewhere.focus());
+      await user.tab();
+      await user.keyboard("{Enter}");
+      attempt.reject(refusal);
+      await settle();
+      expect(elsewhere).toHaveFocus();
+      if (reader === "clicks text") await user.click(screen.getByText("Page text"));
+      await jump(1_000);
+      act(() => dropElsewhere());
+      await settle();
+      expect(reader === "stays" ? screen.getByRole("main") : document.body).toHaveFocus();
+    } finally {
+      unmount();
+      stopBlurring();
+      realClock();
+    }
+  });
+}

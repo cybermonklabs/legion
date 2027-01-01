@@ -1026,7 +1026,7 @@ let armed: ArmedPress | null = null;
 let walking = false;
 
 interface FocusGiven {
-  readonly back: () => void;
+  readonly back: () => boolean;
   readonly control: HTMLElement;
   readonly path: string;
   readonly sight: Sight;
@@ -2136,6 +2136,32 @@ export function handFocusOn(
   });
 }
 
+function giveFocusOn({ back, control, path, until }: FocusGiven, otherwise?: () => void): void {
+  if (control.isConnected || !focusLost()) return;
+  if (resolveHeldControlLoss(control) !== "unhandled") return;
+  if (path !== window.location.pathname) return;
+  if (!back()) otherwise?.();
+  const { activeElement } = document;
+  if (activeElement instanceof HTMLElement && !focusLost()) noteFocusGiven(activeElement, until);
+}
+
+export function giveFocusOnWhenGone(
+  press: WritePress,
+  control: HTMLElement,
+  otherwise: () => void
+): void {
+  pressOf(press)?.follow(control);
+  const from = focusGiven;
+  if (from?.control !== control) return;
+  const watcher = new MutationObserver(() => {
+    if (control.isConnected) return;
+    dropFocusGiven();
+    if (Date.now() <= from.until()) giveFocusOn(from, otherwise);
+  });
+  from.watching.signal.addEventListener("abort", () => watcher.disconnect(), { once: true });
+  watcher.observe(document.body, { childList: true, subtree: true });
+}
+
 export function giveFocusBack(control: HTMLElement, answered: () => boolean): void {
   const from = focusGiven;
   if (from?.control !== control) return;
@@ -2145,17 +2171,7 @@ export function giveFocusBack(control: HTMLElement, answered: () => boolean): vo
   readSight(from.sight);
   const unseen = from.sight.scrolls === null || !from.sight.seen;
   if (unseen && wayBackOfError.has(control)) wayBackOfError.set(control, "part");
-  queueMicrotask(() => {
-    if (control.isConnected || !focusLost()) return;
-    const loss = resolveHeldControlLoss(control);
-    if (loss !== "unhandled") return;
-    if (from.path !== window.location.pathname) return;
-    from.back();
-    const { activeElement } = document;
-    if (activeElement instanceof HTMLElement && !focusLost()) {
-      noteFocusGiven(activeElement, from.until);
-    }
-  });
+  queueMicrotask(() => giveFocusOn(from));
 }
 
 export function pressMadeIn(place: Element): boolean {
