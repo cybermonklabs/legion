@@ -122,11 +122,11 @@ func TestGuardKeepsTheTwoVariablesOfTheRunsDeadlineByTheirExactNames(t *testing.
 		t.Errorf("after Guard, testwait.OuterDeadline() = %s, %t; want %s, true: testwait reads it from LEGION_DEADLINE_END", got, bounded, end)
 	}
 	if got, bounded := shared.OuterBudget(); !bounded || got != budget {
-		t.Errorf("after Guard, testwait.OuterBudget() = %s, %t; want %s, true: testwait reads it from LEGION_DEADLINE_BUDGET while LEGION_DEADLINE_END is set, else from TEST_TIMEOUT, here 3", got, bounded, budget)
+		t.Errorf("after Guard, testwait.OuterBudget() = %s, %t; want %s, true: testwait reads it from LEGION_DEADLINE_BUDGET while LEGION_DEADLINE_END is set, else from TEST_TIMEOUT", got, bounded, budget)
 	}
 	for _, name := range cleared {
 		if got, set := os.LookupEnv(name); set {
-			t.Errorf("after Guard, %s is %q; want it unset: Guard keeps only the two variables of the run's deadline, by their exact names", name, got)
+			t.Errorf("after Guard, %s is %q; want it unset: of the run's deadline variables, Guard keeps only the two exact names that testwait reads", name, got)
 		}
 	}
 	fixtureenv.RequireGuarded(t)
