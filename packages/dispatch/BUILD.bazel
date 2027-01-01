@@ -475,6 +475,17 @@ bun_test(
     tools = ["postgresql"],
 )
 
+# The tree's "stood still" reading over painted frames and its one-step form: too few frames, a
+# frame without the row, a jump of 1 px or more and a step of another size or frame each fail it.
+bun_test(
+    name = "tree_still_test",
+    size = "small",
+    srcs = ["e2e/__tests__/tree-still.test.ts"],
+    bun_args = ["e2e/__tests__/tree-still.test.ts"],
+    data = ["e2e/tree-still.ts"],
+    script = "test:harness",
+)
+
 bun_test(
     name = "local_instance_support_test",
     size = "small",
