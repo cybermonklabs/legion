@@ -1241,6 +1241,166 @@ func TestTheFakeLogsEachRequestItCountsAndNoNameOfTheCopy(t *testing.T) {
 	}
 }
 
+// On a copy of production the fake's log may hold counts, kinds and ids only. So a made-up word in
+// an owner, a repository, a branch, a file, a method, a query and a merge comes out in no line of the
+// log and in no error the fake returns, and the line for a request it cannot answer names the
+// method, the path's shape, the status and the place in the query.
+func TestTheFakesLogAndItsErrorsHoldNoTextOfTheCopy(t *testing.T) {
+	t.Parallel()
+	const word, repository = "plover", "plover-works/plover-ledger"
+	holdsNone := func(what, text string) {
+		t.Helper()
+		if strings.Contains(strings.ToLower(text), word) {
+			t.Errorf("%s: %q holds %q, text of the copy", what, text, word)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	reader, writer := io.Pipe()
+	done := make(chan error, 1)
+	go func() {
+		done <- githubfake.Serve(ctx, githubfake.Command{Listen: "127.0.0.1:0", Options: githubfake.Options{
+			Repositories: []string{repository, "plover-works/teams", "teams/pulls"}, Latency: githubfake.LatencyNone,
+			Heads: []githubfake.Head{{Repository: repository, Number: 7, SHA: headSHA, State: "open", IssueKey: "PLOVER-7"}},
+		}}, writer)
+		_ = writer.Close()
+	}()
+	lines := make(chan string, 64)
+	go func() {
+		defer close(lines)
+		for scanner := bufio.NewScanner(reader); scanner.Scan(); {
+			lines <- scanner.Text()
+		}
+	}()
+	next := func(what string) string {
+		t.Helper()
+		select {
+		case line := <-lines:
+			holdsNone(what, line)
+			return line
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s: the fake wrote no line", what)
+			return ""
+		}
+	}
+
+	first := next("the first line")
+	address := regexp.MustCompile(`listening on (127\.0\.0\.1:[0-9]+)`).FindStringSubmatch(first)
+	if address == nil {
+		t.Fatalf("the first line %q names no address", first)
+	}
+	if want := "githubfake: listening on " + address[1] + ", latency 0, installations 2, repositories 3, heads 1"; first != want {
+		t.Errorf("the first line is\n%s\nwant\n%s", first, want)
+	}
+	base := "http://" + address[1]
+
+	for _, row := range []struct{ method, path, want string }{
+		{http.MethodGet, "/repos/" + repository + "/teams", "GET /repos/{owner}/{repo}/teams"},
+		{http.MethodGet, "/repos/" + repository + "/teams?name=plover", "GET /repos/{owner}/{repo}/teams"},
+		{http.MethodDelete, "/repos/" + repository, "DELETE /repos/{owner}/{repo}"},
+		{http.MethodDelete, "/repos/plo%76er-works/plover%2Fledger", "DELETE /repos/{owner}/{repo}"},
+		{http.MethodGet, "/repos/teams/pulls/pulls/7/requested_reviewers", "GET /repos/{owner}/{repo}/pulls/{number}/requested_reviewers"},
+		{http.MethodDelete, "/repos/" + repository + "/contents/docs/plover.md", "DELETE /repos/{owner}/{repo}/contents/{path}"},
+		{http.MethodDelete, "/repos/" + repository + "/git/refs/heads/plover/teams", "DELETE /repos/{owner}/{repo}/git/refs/heads/{branch}"},
+		{http.MethodGet, "/repos/" + repository + "/plover/7", "GET /repos/{owner}/{repo}/{other}/{other}"},
+		{http.MethodGet, "/repos/" + repository + "/", "GET /repos/{owner}/{repo}/"},
+		{http.MethodGet, "/orgs/plover-works/teams/plover-crew/members", "GET /orgs/{org}/teams/{team_slug}/members"},
+		{http.MethodGet, "/users/plover/repos", "GET /users/{username}/repos"},
+		{http.MethodGet, "/plover/teams", "GET /{other}/{other}"},
+		{"PLOVER", "/repos/" + repository, "{method} /repos/{owner}/{repo}"},
+	} {
+		what := row.method + " " + row.path
+		if response, body := call(t, row.method, base+row.path, appJWT, nil, nil); response.StatusCode != http.StatusNotImplemented {
+			t.Fatalf("%s answered %d %s; want 501", what, response.StatusCode, body)
+		}
+		if line, want := next(what), "githubfake: no handler for "+row.want+" 501"; line != want {
+			t.Errorf("%s is logged as\n%s\nwant\n%s", what, line, want)
+		}
+	}
+
+	for _, row := range []struct{ query, from, want string }{
+		{`mutation plover { plover }`, `mutation`, "a query it cannot read: an operation other than query"},
+		{`{ rateLimit { cost } } plover`, `plover`, "a query it cannot read: text after the operation"},
+		{`{ repository(owner "plover") { id } }`, `"plover`, `a query it cannot read: no ":" where one belongs`},
+		{`{ "plover" }`, `"plover`, "a query it cannot read: no name where one belongs"},
+		{`{ repository(owner: "plover) { id } }`, `"plover`, "a query it cannot read: a string with no end"},
+		{`{ repository(owner: "plover\q") { id } }`, `"plover`, "a query it cannot read: a string that does not decode"},
+		{`{ ...plover }`, `plover`, "a query it cannot read: a fragment spread"},
+		{`{ plover @include(if: true) { id } }`, `@`, "a query it cannot read: a directive"},
+		{`{ teams: plover { login } }`, `plover`, "a query it cannot answer: a field that Query does not hold"},
+		{`{ ... on Plover { id } }`, `Plover`, "a query it cannot answer: a fragment on a type that the fake does not hold"},
+		{`{ plover: rateLimit }`, `rateLimit`, "a query it cannot answer: a field of Query with no selection"},
+		{`{ plover: rateLimit { cost { plover } } }`, `cost`, "a query it cannot answer: a selection of a scalar field of RateLimit"},
+	} {
+		if response, body := call(t, http.MethodPost, base+"/graphql", appJWT, map[string]string{"query": row.query}, nil); response.StatusCode != http.StatusNotImplemented {
+			t.Fatalf("the query %s answered %d %s; want 501", row.query, response.StatusCode, body)
+		}
+		want := fmt.Sprintf("githubfake: no handler for POST /graphql 501: %s, at byte %d of the query with SHA-256 %s", row.want, strings.Index(row.query, row.from), sha256Hex(row.query))
+		if line := next(row.query); line != want {
+			t.Errorf("the query %s is logged as\n%s\nwant\n%s", row.query, line, want)
+		}
+	}
+	call(t, http.MethodPost, base+"/graphql", appJWT, word, nil)
+	if line, want := next("a body that is a string"), "githubfake: no handler for POST /graphql 501: a body that is no GraphQL request"; line != want {
+		t.Errorf("a body that is a string is logged as\n%s\nwant\n%s", line, want)
+	}
+
+	for _, row := range []struct {
+		method, path string
+		body         any
+	}{
+		{http.MethodGet, "/repos/" + repository + "/contents/docs/plover.md", nil},
+		{http.MethodGet, "/repos/" + repository + "/branches/plover/teams", nil},
+		{http.MethodGet, "/repos/" + repository + "/compare/main...plover", nil},
+		{http.MethodPut, githubfake.LimitsPath, map[string]int{"core": 100}},
+		{http.MethodPost, githubfake.CIMadePath, nil},
+	} {
+		if response, body := call(t, row.method, base+row.path, appJWT, row.body, nil); response.StatusCode != http.StatusOK {
+			t.Errorf("%s %s answered %d %s; want 200", row.method, row.path, response.StatusCode, body)
+		}
+		next(row.method + " " + row.path)
+	}
+
+	if response, body := call(t, http.MethodPost, base+githubfake.MergesPath, "", map[string]string{"merged_at": word}, nil); response.StatusCode != http.StatusBadRequest {
+		t.Errorf("a merge at no time answered %d %s; want 400", response.StatusCode, body)
+	} else {
+		holdsNone("the answer to a merge at no time", string(body))
+	}
+	tell := func(base string, merge githubfake.Merge) error {
+		return githubfake.TellMerge(t.Context(), testClient, base, merge)
+	}
+	gone := httptest.NewServer(http.NotFoundHandler())
+	gone.Close()
+	_, unowned := githubfake.New(githubfake.Options{Repositories: []string{word}, Latency: githubfake.LatencyNone})
+	_, listed := githubfake.ParseCommand(t.Context(), []string{"-repos", "acme/widgets," + word})
+	_, extra := githubfake.ParseCommand(t.Context(), []string{"-repos", "acme/widgets", repository})
+	now := time.Now()
+	for what, err := range map[string]error{
+		"a fake of a repository without an owner": unowned,
+		"-repos with an entry without an owner":   listed,
+		"an argument after the flags":             extra,
+		"a merge in no repository":                tell(base, githubfake.Merge{Repository: word, Number: 7, Author: word, MergedAt: now}),
+		"a merge of no pull request":              tell(base, githubfake.Merge{Repository: repository, Author: word, MergedAt: now}),
+		"a merge by nobody":                       tell(base, githubfake.Merge{Repository: repository, Number: 7, MergedAt: now}),
+		"a merge at no time":                      tell(base, githubfake.Merge{Repository: repository, Number: 7, Author: word}),
+		"a merge told to a fake that is gone":     tell(gone.URL, githubfake.Merge{Repository: repository, Number: 7, Author: word, MergedAt: now}),
+	} {
+		if err == nil {
+			t.Errorf("%s was taken; want an error", what)
+			continue
+		}
+		holdsNone(what, err.Error())
+	}
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Errorf("Serve ended with %v; want nil once its context ended", err)
+	}
+	for line := range lines {
+		t.Errorf("the fake wrote the line %q for no request", line)
+	}
+}
+
 // A request no route names, and a GraphQL query of a field the fake does not hold, are answered
 // 501 with the fake's message and counted unhandled, so an endpoint the table missed shows in the
 // first run as a count, not as nothing; and no request the server's code sends is one of them.
@@ -1278,8 +1438,8 @@ func TestTheFakeAnswersAPathItDoesNotKnowWith501AndCountsItUnhandled(t *testing.
 	if total(counts) != 3 {
 		t.Errorf("the fake counted %v; want the three requests as unhandled alone", counts.Requests)
 	}
-	if !strings.Contains(log.String(), "DELETE /repos/acme/widgets") || !strings.Contains(log.String(), "Query.viewer") {
-		t.Errorf("the fake logged %q; want each unhandled request named, the query by the field it does not hold", log.String())
+	if !strings.Contains(log.String(), "DELETE /repos/{owner}/{repo} 501\n") || !strings.Contains(log.String(), "a field that Query does not hold, at byte 2 ") {
+		t.Errorf("the fake logged %q; want each unhandled request named, the query by the place of the field it does not hold", log.String())
 	}
 	for _, request := range serverRequests(t) {
 		log.Reset()

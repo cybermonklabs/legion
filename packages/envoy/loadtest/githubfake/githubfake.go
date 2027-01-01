@@ -280,10 +280,10 @@ func New(options Options) (*Fake, error) {
 		}
 	}
 	owners := map[string][]string{}
-	for _, repository := range options.Repositories {
-		owner, err := ownerOf(repository)
-		if err != nil {
-			return nil, err
+	for i, repository := range options.Repositories {
+		owner, ok := ownerOf(repository)
+		if !ok {
+			return nil, fmt.Errorf("githubfake: repository %d is not owner/name", i+1)
 		}
 		owners[strings.ToLower(owner)] = append(owners[strings.ToLower(owner)], repository)
 	}
@@ -305,12 +305,12 @@ func New(options Options) (*Fake, error) {
 	return fake, nil
 }
 
-func ownerOf(repository string) (string, error) {
+func ownerOf(repository string) (string, bool) {
 	owner, name, ok := strings.Cut(repository, "/")
 	if !ok || owner == "" || name == "" || strings.Contains(name, "/") {
-		return "", fmt.Errorf("githubfake: repository %q is not owner/name", repository)
+		return "", false
 	}
-	return owner, nil
+	return owner, true
 }
 
 // ServeHTTP answers r as GitHub would, in the shape the server reads, after the sample's time,
@@ -426,12 +426,13 @@ func (f *Fake) refuse(w http.ResponseWriter, r *http.Request, why string) {
 	f.mu.Lock()
 	f.unhandled++
 	f.mu.Unlock()
-	line := "githubfake: no handler for " + r.Method + " " + r.URL.EscapedPath()
+	refused := jsonAnswer(http.StatusNotImplemented, map[string]string{"message": "githubfake: no handler"})
+	line := fmt.Sprintf("githubfake: no handler for %s %s %d", methodShape(r.Method), pathShape(r.URL.EscapedPath()), refused.status)
 	if why != "" {
 		line += ": " + why
 	}
 	_, _ = fmt.Fprintln(f.log, line)
-	writeAnswer(w, jsonAnswer(http.StatusNotImplemented, map[string]string{"message": "githubfake: no handler"}))
+	writeAnswer(w, refused)
 }
 
 func (f *Fake) switchLimits(r *http.Request) answer {

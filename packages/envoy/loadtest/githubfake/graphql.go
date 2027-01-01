@@ -56,9 +56,7 @@ func prepareGraphQLCosts(table []GraphQLCost) ([]GraphQLCost, []byte, error) {
 	return prepared, encoded, nil
 }
 
-func (f *Fake) graphQLPrice(query string, set []selection, variables map[string]any) (GraphQLCost, string) {
-	sum := sha256.Sum256([]byte(query))
-	fingerprint := hex.EncodeToString(sum[:])
+func (f *Fake) graphQLPrice(fingerprint string, set []selection, variables map[string]any) GraphQLCost {
 	for _, entry := range f.graphQLCosts[fingerprint] {
 		matched := true
 		for name, want := range entry.Variables {
@@ -69,10 +67,10 @@ func (f *Fake) graphQLPrice(query string, set []selection, variables map[string]
 			}
 		}
 		if matched {
-			return entry, fingerprint
+			return entry
 		}
 	}
-	return GraphQLCost{Cost: graphQLQuery{variables: variables}.formulaCost(set)}, fingerprint
+	return GraphQLCost{Cost: graphQLQuery{variables: variables}.formulaCost(set)}
 }
 
 const graphQLPageMax = 100
@@ -106,17 +104,19 @@ func (c *call) graphQL() answer {
 		Variables map[string]any `json:"variables"`
 	}
 	if err := json.NewDecoder(io.LimitReader(c.request.Body, 1<<20)).Decode(&request); err != nil {
-		return unhandledAnswer("a body that is no GraphQL request: " + err.Error())
+		return unhandledAnswer("a body that is no GraphQL request")
 	}
+	sum := sha256.Sum256([]byte(request.Query))
+	fingerprint := hex.EncodeToString(sum[:])
 	set, err := parseGraphQL(request.Query)
 	if err != nil {
-		return unhandledAnswer("a query it cannot read: " + err.Error())
+		return unhandledAnswer(fmt.Sprintf("a query it cannot read: %v of the query with SHA-256 %s", err, fingerprint))
 	}
-	price, fingerprint := c.fake.graphQLPrice(request.Query, set, request.Variables)
+	price := c.fake.graphQLPrice(fingerprint, set, request.Variables)
 	query := graphQLQuery{variables: request.Variables, types: c.fake.graphQLTypes()}
 	data, err := query.answer(c.fake.queryRoot(price.Cost), set)
 	if err != nil {
-		return unhandledAnswer("a query it cannot answer: " + err.Error())
+		return unhandledAnswer(fmt.Sprintf("a query it cannot answer: %v of the query with SHA-256 %s", err, fingerprint))
 	}
 	c.fake.mu.Lock()
 	if price.Kind == "" {
@@ -132,6 +132,7 @@ func (c *call) graphQL() answer {
 
 type selection struct {
 	alias, name string
+	at          int
 	arguments   map[string]any
 	on          string
 	children    []selection
@@ -165,7 +166,7 @@ func (q graphQLQuery) answer(object *graphQLObject, set []selection) (map[string
 			if s.on != object.typename && !slices.Contains(object.interfaces, s.on) {
 				of, ok := q.types[s.on]
 				if !ok {
-					return nil, fmt.Errorf("a fragment on %s, a type the fake does not hold", s.on)
+					return nil, refusedAt(s.at, "a fragment on a type that the fake does not hold")
 				}
 				if _, err := q.answer(of, s.children); err != nil {
 					return nil, err
@@ -186,7 +187,7 @@ func (q graphQLQuery) answer(object *graphQLObject, set []selection) (map[string
 		}
 		field, ok := object.fields[s.name]
 		if !ok {
-			return nil, fmt.Errorf("the field %s.%s", object.typename, s.name)
+			return nil, refusedAt(s.at, "a field that "+object.typename+" does not hold")
 		}
 		arguments := make(map[string]any, len(s.arguments))
 		for name, value := range s.arguments {
@@ -207,10 +208,10 @@ func (q graphQLQuery) shape(value any, s selection, parent string) (any, error) 
 	_, isList := value.(graphQLList)
 	if isObject || isNull || isList {
 		if len(s.children) == 0 {
-			return nil, fmt.Errorf("the field %s.%s with no selection", parent, s.name)
+			return nil, refusedAt(s.at, "a field of "+parent+" with no selection")
 		}
 	} else if len(s.children) != 0 {
-		return nil, fmt.Errorf("a selection of the scalar field %s.%s", parent, s.name)
+		return nil, refusedAt(s.at, "a selection of a scalar field of "+parent)
 	}
 	switch value := value.(type) {
 	case *graphQLObject:
@@ -684,7 +685,7 @@ func (f *Fake) reviewByNodeID(id string) *graphQLObject {
 	if !ours || !numbered || !indexed || numberErr != nil || indexErr != nil || number < 1 || index < 1 {
 		return nil
 	}
-	if _, err := ownerOf(full); err != nil {
+	if _, ok := ownerOf(full); !ok {
 		return nil
 	}
 	head := f.pullOf(full, number).head

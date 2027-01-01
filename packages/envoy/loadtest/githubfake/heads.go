@@ -297,7 +297,7 @@ type Merge struct {
 func (f *Fake) takeMerge(r *http.Request) answer {
 	var told Merge
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&told); err != nil {
-		return jsonAnswer(http.StatusBadRequest, map[string]string{"message": "githubfake: a merge's body is no Merge: " + err.Error()})
+		return jsonAnswer(http.StatusBadRequest, map[string]string{"message": "githubfake: a merge's body is no Merge"})
 	}
 	if err := f.merge(told); err != nil {
 		return jsonAnswer(http.StatusBadRequest, map[string]string{"message": err.Error()})
@@ -306,16 +306,16 @@ func (f *Fake) takeMerge(r *http.Request) answer {
 }
 
 func (f *Fake) merge(told Merge) error {
-	if _, err := ownerOf(told.Repository); err != nil {
-		return err
-	}
+	_, owned := ownerOf(told.Repository)
 	switch {
+	case !owned:
+		return fmt.Errorf("githubfake: the merge of pull request %d names a repository that is not owner/name", told.Number)
 	case told.Number < 1:
-		return fmt.Errorf("githubfake: a merge of %s names the pull request %d", told.Repository, told.Number)
+		return fmt.Errorf("githubfake: a merge names the pull request %d", told.Number)
 	case told.Author == "":
-		return fmt.Errorf("githubfake: a merge of %s#%d names no author", told.Repository, told.Number)
+		return fmt.Errorf("githubfake: the merge of pull request %d names no author", told.Number)
 	case told.MergedAt.IsZero():
-		return fmt.Errorf("githubfake: a merge of %s#%d names no time", told.Repository, told.Number)
+		return fmt.Errorf("githubfake: the merge of pull request %d names no time", told.Number)
 	}
 	f.headsMu.Lock()
 	defer f.headsMu.Unlock()
@@ -353,12 +353,12 @@ func TellMerge(ctx context.Context, client *http.Client, base string, m Merge) e
 	request.Header.Set("Content-Type", "application/json")
 	response, err := client.Do(request)
 	if err != nil {
-		return fmt.Errorf("tell the GitHub fake of the merge of %s#%d: %w", m.Repository, m.Number, err)
+		return fmt.Errorf("tell the GitHub fake of the merge of pull request %d: %w", m.Number, err)
 	}
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != http.StatusNoContent {
 		answer, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
-		return fmt.Errorf("tell the GitHub fake of the merge of %s#%d: it answered %s %s", m.Repository, m.Number, response.Status, bytes.TrimSpace(answer))
+		return fmt.Errorf("tell the GitHub fake of the merge of pull request %d: it answered %s %s", m.Number, response.Status, bytes.TrimSpace(answer))
 	}
 	return nil
 }

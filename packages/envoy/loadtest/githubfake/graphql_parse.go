@@ -2,7 +2,6 @@ package githubfake
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -15,7 +14,7 @@ func parseGraphQL(document string) ([]selection, error) {
 	}
 	if p.token.kind == tokenName {
 		if p.token.text != "query" {
-			return nil, fmt.Errorf("the operation %q", p.token.text)
+			return nil, refusedAt(p.token.at, "an operation other than query")
 		}
 		if err := p.advance(); err != nil {
 			return nil, err
@@ -36,7 +35,7 @@ func parseGraphQL(document string) ([]selection, error) {
 		return nil, err
 	}
 	if p.token.kind != tokenEnd {
-		return nil, fmt.Errorf("%q after the operation", p.token.text)
+		return nil, refusedAt(p.token.at, "text after the operation")
 	}
 	return set, nil
 }
@@ -54,7 +53,12 @@ const (
 type graphQLToken struct {
 	kind tokenKind
 	text string
+	at   int
 }
+
+// refusedAt is the refusal of a query for what stands at its byte at. It goes to the log, so what
+// holds no text of the query.
+func refusedAt(at int, what string) error { return fmt.Errorf("%s, at byte %d", what, at) }
 
 type graphQLParser struct {
 	source string
@@ -68,14 +72,14 @@ func (p *graphQLParser) is(punctuator string) bool {
 
 func (p *graphQLParser) expect(punctuator string) error {
 	if !p.is(punctuator) {
-		return fmt.Errorf("%q where %q belongs", p.token.text, punctuator)
+		return refusedAt(p.token.at, fmt.Sprintf("no %q where one belongs", punctuator))
 	}
 	return p.advance()
 }
 
 func (p *graphQLParser) name() (string, error) {
 	if p.token.kind != tokenName {
-		return "", fmt.Errorf("%q where a name belongs", p.token.text)
+		return "", refusedAt(p.token.at, "no name where one belongs")
 	}
 	name := p.token.text
 	return name, p.advance()
@@ -94,7 +98,7 @@ func (p *graphQLParser) advance() error {
 			return p.read()
 		}
 	}
-	p.token = graphQLToken{kind: tokenEnd}
+	p.token = graphQLToken{kind: tokenEnd, at: p.at}
 	return nil
 }
 
@@ -103,24 +107,24 @@ func (p *graphQLParser) read() error {
 	switch {
 	case strings.HasPrefix(p.source[p.at:], "..."):
 		p.at += 3
-		p.token = graphQLToken{kind: tokenPunctuator, text: "..."}
+		p.token = graphQLToken{kind: tokenPunctuator, text: "...", at: start}
 	case strings.IndexByte("!$():=@[]{}|&", c) >= 0:
 		p.at++
-		p.token = graphQLToken{kind: tokenPunctuator, text: string(c)}
+		p.token = graphQLToken{kind: tokenPunctuator, text: string(c), at: start}
 	case c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z':
 		for p.at < len(p.source) && isNameByte(p.source[p.at]) {
 			p.at++
 		}
-		p.token = graphQLToken{kind: tokenName, text: p.source[start:p.at]}
+		p.token = graphQLToken{kind: tokenName, text: p.source[start:p.at], at: start}
 	case c == '-' || c >= '0' && c <= '9':
 		p.at++
 		for p.at < len(p.source) && strings.IndexByte("0123456789.eE+-", p.source[p.at]) >= 0 {
 			p.at++
 		}
-		p.token = graphQLToken{kind: tokenNumber, text: p.source[start:p.at]}
+		p.token = graphQLToken{kind: tokenNumber, text: p.source[start:p.at], at: start}
 	case c == '"':
 		if strings.HasPrefix(p.source[p.at:], `"""`) {
-			return errors.New("a block string")
+			return refusedAt(start, "a block string")
 		}
 		p.at++
 		for p.at < len(p.source) && p.source[p.at] != '"' {
@@ -130,12 +134,12 @@ func (p *graphQLParser) read() error {
 			p.at++
 		}
 		if p.at >= len(p.source) {
-			return errors.New("a string with no end")
+			return refusedAt(start, "a string with no end")
 		}
 		p.at++
-		p.token = graphQLToken{kind: tokenString, text: p.source[start:p.at]}
+		p.token = graphQLToken{kind: tokenString, text: p.source[start:p.at], at: start}
 	default:
-		return fmt.Errorf("the character %q", c)
+		return refusedAt(start, "a character that begins no token")
 	}
 	return nil
 }
@@ -148,7 +152,7 @@ func (p *graphQLParser) skipVariables() error {
 	for depth := 0; ; {
 		switch {
 		case p.token.kind == tokenEnd:
-			return errors.New("variable definitions with no end")
+			return refusedAt(p.token.at, "variable definitions with no end")
 		case p.is("("):
 			depth++
 		case p.is(")"):
@@ -170,7 +174,7 @@ func (p *graphQLParser) selectionSet() ([]selection, error) {
 	var set []selection
 	for !p.is("}") {
 		if p.token.kind == tokenEnd {
-			return nil, errors.New("a selection set with no end")
+			return nil, refusedAt(p.token.at, "a selection set with no end")
 		}
 		s, err := p.selection()
 		if err != nil {
@@ -179,7 +183,7 @@ func (p *graphQLParser) selectionSet() ([]selection, error) {
 		set = append(set, s)
 	}
 	if len(set) == 0 {
-		return nil, errors.New("an empty selection set")
+		return nil, refusedAt(p.token.at, "an empty selection set")
 	}
 	return set, p.advance()
 }
@@ -190,27 +194,30 @@ func (p *graphQLParser) selection() (selection, error) {
 			return selection{}, err
 		}
 		if p.token.kind != tokenName || p.token.text != "on" {
-			return selection{}, fmt.Errorf("the fragment spread %q", p.token.text)
+			return selection{}, refusedAt(p.token.at, "a fragment spread")
 		}
 		if err := p.advance(); err != nil {
 			return selection{}, err
 		}
+		at := p.token.at
 		on, err := p.name()
 		if err != nil {
 			return selection{}, err
 		}
 		children, err := p.selectionSet()
-		return selection{on: on, children: children}, err
+		return selection{on: on, at: at, children: children}, err
 	}
+	at := p.token.at
 	first, err := p.name()
 	if err != nil {
 		return selection{}, err
 	}
-	s := selection{name: first, arguments: map[string]any{}}
+	s := selection{name: first, at: at, arguments: map[string]any{}}
 	if p.is(":") {
 		if err := p.advance(); err != nil {
 			return selection{}, err
 		}
+		s.at = p.token.at
 		if s.name, err = p.name(); err != nil {
 			return selection{}, err
 		}
@@ -237,7 +244,7 @@ func (p *graphQLParser) selection() (selection, error) {
 		}
 	}
 	if p.is("@") {
-		return selection{}, fmt.Errorf("a directive on the field %s", s.name)
+		return selection{}, refusedAt(p.token.at, "a directive")
 	}
 	if p.is("{") {
 		if s.children, err = p.selectionSet(); err != nil {
@@ -263,7 +270,7 @@ func (p *graphQLParser) value() (any, error) {
 		list := []any{}
 		for !p.is("]") {
 			if p.token.kind == tokenEnd {
-				return nil, errors.New("a list with no end")
+				return nil, refusedAt(p.token.at, "a list with no end")
 			}
 			item, err := p.value()
 			if err != nil {
@@ -293,13 +300,13 @@ func (p *graphQLParser) value() (any, error) {
 	case token.kind == tokenString:
 		var text string
 		if err := json.Unmarshal([]byte(token.text), &text); err != nil {
-			return nil, fmt.Errorf("the string %s: %w", token.text, err)
+			return nil, refusedAt(token.at, "a string that does not decode")
 		}
 		return text, p.advance()
 	case token.kind == tokenNumber:
 		number, err := strconv.ParseFloat(token.text, 64)
 		if err != nil {
-			return nil, fmt.Errorf("the number %s", token.text)
+			return nil, refusedAt(token.at, "a number that does not decode")
 		}
 		return number, p.advance()
 	case token.kind == tokenName:
@@ -314,5 +321,5 @@ func (p *graphQLParser) value() (any, error) {
 		}
 		return value, p.advance()
 	}
-	return nil, fmt.Errorf("%q where a value belongs", token.text)
+	return nil, refusedAt(token.at, "no value where one belongs")
 }
