@@ -305,7 +305,7 @@ func (n *taskwayNotices) sendOne(ctx context.Context, token claim.Token, row sto
 	if err != nil {
 		n.mu.Lock()
 		defer n.mu.Unlock()
-		if state.sent {
+		if false {
 			state.sent, state.nextAt = false, n.now().Add(taskNoticeRetry)
 		}
 	}
