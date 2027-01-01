@@ -153,13 +153,20 @@ func sameEndsWithALink(t *testing.T, order string, rest []rootEdit, part int) {
 				want.Ends == "runs" && want.Generation > 1 && want.Start != "starts" && want.Start != firstRun {
 				t.Errorf("with %s the root ends at\n%+v\nwant it %s with %d kept failures", renameOfAFreeRoot.name, want, ends, history.keptIn(order))
 			}
+			onLog := endOfHistoryOnTheLog(t, renameOfAFreeRoot, history, order)
+			if onLog.Ends != want.Ends || onLog.Slotted != want.Slotted || onLog.Kept != want.Kept || onLog.Failing != "" {
+				t.Errorf("read from its log, %s ends at\n%+v\nwant the same end as from its current state,\n%+v", renameOfAFreeRoot.name, onLog, want)
+			}
 			for _, edit := range edits {
 				got := endOfHistory(t, edit, history, order)
-				if history.unlistedWithoutALink && got.Cursor > want.Cursor || history.placeHeld && order == "by a listing after each step" && got.Cursor < want.Cursor {
-					got.DispatchStatus, got.Cursor = want.DispatchStatus, want.Cursor
+				if edit.after == "" && got == want {
+					continue
 				}
-				if got != want {
-					t.Errorf("with %s the root ends at\n%+v\nwant, as with %s,\n%+v", edit.name, got, renameOfAFreeRoot.name, want)
+				if history.unlistedWithoutALink && got.Cursor > onLog.Cursor || history.placeHeld && order == "by a listing after each step" && got.Cursor < onLog.Cursor {
+					got.DispatchStatus, got.Cursor = onLog.DispatchStatus, onLog.Cursor
+				}
+				if got != onLog {
+					t.Errorf("with %s the root ends at\n%+v\nwant, as with %s,\n%+v", edit.name, got, renameOfAFreeRoot.name, onLog)
 				}
 			}
 			sameEndWhereATaskBinds(t, boundEdits[(i+turn)%len(boundEdits)], history, order, want)

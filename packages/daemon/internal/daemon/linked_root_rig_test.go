@@ -655,7 +655,18 @@ func (h *historyRig) storeAll(steps []rootStep) []intake.IssueHint {
 
 func endOfHistory(t *testing.T, edit rootEdit, history rootHistory, order string) rootEnd {
 	t.Helper()
+	return newHistoryRig(t, edit).endOf(history, order)
+}
+
+func endOfHistoryOnTheLog(t *testing.T, edit rootEdit, history rootHistory, order string) rootEnd {
+	t.Helper()
 	h := newHistoryRig(t, edit)
+	h.served.omitLifecycle = true
+	return h.endOf(history, order)
+}
+
+func (h *historyRig) endOf(history rootHistory, order string) rootEnd {
+	h.t.Helper()
 	for _, step := range history.steps[:history.known] {
 		h.deliver(h.store(step))
 		if !history.waits {
