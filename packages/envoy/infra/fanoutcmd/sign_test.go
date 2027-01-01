@@ -56,6 +56,7 @@ func TestSignRefusesWhatItCannotUse(t *testing.T) {
 		{"second-statefulset-alone", with("--native-statefulset", "mail"), url, "", 2, "NATIVE_NATS_URLS, --native-namespace and --native-statefulset go together"},
 		{"second-namespace-alone", with("--native-namespace", "mail"), url, "", 2, "NATIVE_NATS_URLS, --native-namespace and --native-statefulset go together"},
 		{"second-set-without-a-namespace", with("--native-statefulset", "mail"), url, url, 2, "NATIVE_NATS_URLS, --native-namespace and --native-statefulset go together"},
+		{"second-sets-login-alone", with("--native-stepdown-token-file", "token"), url, "", 2, "--native-stepdown-token-file is for the servers of NATIVE_NATS_URLS"},
 		{"one-namespace-twice", with("--native-namespace", "hub", "--native-statefulset", "mail"), url, url, 2, "--namespace and --native-namespace name one namespace"},
 		{"one-name-in-two-namespaces", with("--native-namespace", "mail", "--native-statefulset", "log"), url, url, 1, "usable explicit Kubernetes configuration"},
 		{"address-with-a-credential", whole, url + ",nats://somebody:secret@127.0.0.1:1", "", 2, "NATS_URLS entry 2: it holds a credential"},

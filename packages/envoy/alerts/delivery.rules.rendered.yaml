@@ -242,6 +242,12 @@ groups:
         annotations:
           owner: fanout
           summary: Processes of fan-out lost their claim on a slice more often in 15 minutes than a restart of the NATS servers explains.
+      - alert: envoy_fanout_stopped
+        expr: max by (partition, cause) (envoy_fanout_partition_stopped{cause!="hub_refused"}) > 0
+        for: 1m
+        annotations:
+          owner: fanout
+          summary: For a minute a slice of fan-out has stood still, and the label cause says why.
       - alert: envoy_fanout_late
         expr: max by (partition) (last_over_time(envoy_fanout_partition_late_seconds[1m])) > 2
         for: 2m
