@@ -153,9 +153,9 @@ test("an answer to a receipt from before an answered one ends no pause of the ne
 
 test("such a gap waits too where the lower answer came to a receipt that named no place", () => {
   const b = repeats();
-  b.judge.connects(b.now);
+  b.now += 6_250;
   const isBack = { ...page(), through: new Map([[SESSION, place(0)]]), gaps: [gap()] };
-  const anew = { mailbox_id: "mailbox-1", after: new Map(), reach: 1n };
+  const anew = { mailbox_id: "mailbox-1", after: new Map() };
   b.answer(b.send({ verb: "mail", request: anew }), isBack);
   const { request } = receipt() as Extract<SessionRequest, { verb: "receipt" }>;
   const alone: SessionRequest = {
@@ -177,7 +177,7 @@ test("such a gap waits too where the lower answer came to a receipt that named n
   expect(hasty.judge.faults).toEqual([
     "receipts: a gap that a receipt has named goes again before its pause",
   ]);
-  b.now += 6_250;
+  b.now += 12_500;
   b.judge.rests(b.seen);
   expect(b.judge.faults).toEqual([owed]);
 });
@@ -234,4 +234,119 @@ test("a receipt called malformed goes again at once after the regular heartbeat,
     }
     expect(b.judge.faults).toEqual(isMalformed && !isLower ? [] : [early]);
   }
+});
+
+const saysNothing = (b: Bench, call: number): void => {
+  const request = b.requests.get(call);
+  if (request === undefined) throw new Error("no call to answer");
+  const request_id = call.toString(16).padStart(32, "0");
+  b.judge.answered(
+    call,
+    { request_id, refusal: { code: "other_mailbox", mailbox_id: "mailbox-1" } },
+    request,
+    [],
+    b.seen
+  );
+};
+
+test("the answer to an older receipt leaves the pause of a newer one whose answer was of no use", () => {
+  const again = "calls: one_at_a_time (receipt)";
+  for (const isNewerOut of [false, true]) {
+    const b = new Bench();
+    b.signed();
+    b.read([copy(1), copy(2)]);
+    b.host = { ...b.host, handled: new Set([ID(1)]) };
+    const older = b.send(receipt(1));
+    b.now += 6_250;
+    b.host = { ...b.host, handled: new Set([ID(1), ID(2)]) };
+    b.judge.said(ID(2), "done", false, b.now);
+    if (isNewerOut) saysNothing(b, b.send(receipt(2)));
+    b.answer(older, {
+      mailbox_id: "mailbox-1",
+      log_id: "log-1",
+      places: new Map([[SESSION, place(1)]]),
+    });
+    b.judge.rests(b.seen);
+    const unsent = "receipts: a place that was never sent does not go at once";
+    expect(b.judge.faults.includes(unsent)).toBe(!isNewerOut);
+    b.send(receipt(2));
+    expect(b.judge.faults.includes(again)).toBe(isNewerOut);
+  }
+});
+
+test("the answer to an older try of a receipt may end the pause of a newer try of the same one, and of no other receipt", () => {
+  const again = "calls: one_at_a_time (receipt)";
+  for (const [seq, lower] of [
+    [1, 0],
+    [1, 1],
+    [2, 0],
+  ] as const) {
+    const b = new Bench();
+    b.signed();
+    b.read([copy(1), copy(2)]);
+    b.host = { ...b.host, handled: new Set([ID(1)]) };
+    const older = b.send(receipt(1));
+    b.now += 6_250;
+    if (seq === 1) saysNothing(b, b.send(receipt(seq)));
+    b.host = { ...b.host, handled: new Set([ID(1), ID(2)]) };
+    b.judge.said(ID(2), "done", false, b.now);
+    if (seq === 2) saysNothing(b, b.send(receipt(seq)));
+    b.answer(older, {
+      mailbox_id: "mailbox-1",
+      log_id: "log-1",
+      places: new Map([[SESSION, place(lower)]]),
+    });
+    b.judge.rests(b.seen);
+    expect(b.judge.faults).toEqual([]);
+    b.send(receipt(2));
+    expect(b.judge.faults).toEqual(seq === 1 ? [] : [again]);
+  }
+});
+
+test("a wait that the service names to an older receipt holds the next one, also where a newer one has heard of another mailbox", () => {
+  const early = "calls: before_wait (receipt)";
+  for (const isNamed of [false, true]) {
+    const b = new Bench();
+    b.signed();
+    b.read([copy(1)]);
+    b.host = { ...b.host, handled: new Set([ID(1)]) };
+    const older = b.send(receipt(1));
+    b.now += 6_250;
+    b.refuse(b.send(receipt(1)), "unavailable");
+    b.now += 6_250;
+    const newer = b.send(receipt(1));
+    const request = b.requests.get(newer);
+    if (request === undefined) throw new Error("no receipt");
+    b.judge.answered(
+      newer,
+      {
+        request_id: newer.toString(16).padStart(32, "0"),
+        refusal: { code: "other_mailbox", mailbox_id: "mailbox-2" },
+      },
+      request,
+      [],
+      b.seen
+    );
+    if (isNamed) b.refuse(older, "unavailable", 60_000);
+    b.store = "mailbox-2";
+    b.read([copy(1)]);
+    b.now += 40_000;
+    b.send(receipt(1, null, "mailbox-2"));
+    expect(b.judge.faults.includes(early)).toBe(isNamed);
+  }
+});
+
+test("a place whose receipt an earlier connection has lost goes at once on the new one", () => {
+  const unsent = "receipts: a place that was never sent does not go at once";
+  const b = new Bench();
+  b.signed();
+  b.read([copy(1)]);
+  b.host = { ...b.host, handled: new Set([ID(1)]) };
+  b.send(receipt(1));
+  b.judge.rests(b.seen);
+  expect(b.judge.faults).toEqual([]);
+  b.judge.connects(b.now);
+  b.answer(b.send({ verb: "mail", request: { after: new Map() } }), page([copy(1)]));
+  b.judge.rests(b.seen);
+  expect(b.judge.faults).toContain(unsent);
 });

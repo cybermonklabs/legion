@@ -54,7 +54,7 @@ type rig struct {
 
 type replica struct {
 	rig   *rig
-	conn  *nats.Conn
+	conn  stores.Conns
 	store *stores.Store
 	calls *Calls
 
@@ -125,9 +125,9 @@ func (r *rig) startReplica(url string) *replica {
 	conn, err := testnats.AwaitConnectSeed(r.t, url, "", nats.UserInfo("store", "store"), nats.CustomInboxPrefix(natsgrant.CatchupStoreInbox), nats.ReconnectBufSize(-1))
 	require.NoError(r.t, err)
 	r.t.Cleanup(conn.Close)
-	p := &replica{rig: r, conn: conn}
+	p := &replica{rig: r, conn: stores.Conns{Log: conn, Native: conn}}
 	places := stores.NewPlaces()
-	p.store, err = stores.New(conn, places, stores.Duties, new(bus.LeaderAsks))
+	p.store, err = stores.New(p.conn, places, stores.Duties, new(bus.LeaderAsks))
 	require.NoError(r.t, err)
 	note := func(c lists.Case, _ string) {
 		p.mu.Lock()
@@ -341,6 +341,7 @@ func (r *rig) changeRecord(session string, change func(*stores.Session)) {
 	if at.Value.Data == nil {
 		record.MailboxID, record.LogID, record.RecordsID, record.FanoutID = mailIdentity, logIdentity, recordsID, fanoutID
 	}
+	record.Leaving = nil
 	change(&record)
 	written, err := r.store.WriteSession(ctx, time.Second, at, record, false)
 	require.NoError(r.t, err)
@@ -375,6 +376,31 @@ func (r *rig) beginsToWrite(session string, list *native.SessionList, why lists.
 	})
 }
 
+func (r *rig) beginsToLead(session string, list listentry.List, landed bool) {
+	r.t.Helper()
+	finished := r.copy(session).Newest
+	entry := listentry.Entry{Write: newID(), Count: finished.Count + 1, Before: finished.Seq, WriteBefore: finished.Write, List: list}
+	header, body, err := listentry.Encode(entry)
+	require.NoError(r.t, err)
+	r.changeCopy(session, func(copied *stores.ListCopy) {
+		copied.Writing = &stores.WritingList{
+			LogID: logIdentity, Write: entry.Write, Count: entry.Count, After: finished.Seq, WriteBefore: finished.Write, Why: string(lists.Change),
+			Above: finished.Seq, Since: r.clock.Now().Add(30 * time.Second).UnixMilli(), List: body,
+		}
+	})
+	if landed {
+		_, err = r.js.PublishMsg(&nats.Msg{Subject: native.SessionListPrefix + session, Header: header, Data: body})
+		require.NoError(r.t, err)
+	}
+}
+
+func (r *rig) leadsNowhere(session string) listentry.List {
+	r.t.Helper()
+	list := r.handover(session, "", 0)
+	list.Handover = nil
+	return list
+}
+
 func (r *rig) gaps(session string) []stores.StoredGap {
 	r.t.Helper()
 	gaps, err := stores.DecodeGaps(r.record(session).Gaps)
@@ -400,6 +426,12 @@ func (r *rig) listsPrivate(projects ...string) {
 	r.advance(topics.PrivateFor + time.Second)
 }
 
+func (r *rig) unfinishesList() {
+	r.t.Helper()
+	synced := "$KV." + bus.PrivateProjectsBucket + "." + bus.PrivateProjectsSyncedKey
+	require.NoError(r.t, kvpublish.Delete(testnats.Context(r.t), r.admin, synced, testnats.LastSequence(r.t, r.admin, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey)))
+}
+
 func (r *rig) advance(d time.Duration) {
 	r.moving.Lock()
 	defer r.moving.Unlock()
@@ -414,6 +446,21 @@ func (r *rig) context() context.Context {
 	return ctx
 }
 
+func (p *replica) takesEachRead(of stores.Kind) {
+	p.rig.t.Helper()
+	p.takes(stores.ReadShares()[of], of, p.calls.settings.Places.Take)
+}
+
+func (p *replica) takes(places int, of stores.Kind, take func(context.Context, stores.Kind) (stores.Place, error)) {
+	p.rig.t.Helper()
+	ctx := p.rig.context()
+	for range places {
+		held, err := take(ctx, of)
+		require.NoError(p.rig.t, err)
+		p.rig.t.Cleanup(held.Release)
+	}
+}
+
 func noPresence(context.Context) error { return nil }
 
 func callerOf(t *testing.T, session string, scope native.CanonicalScope) Caller {
@@ -425,7 +472,19 @@ func callerOf(t *testing.T, session string, scope native.CanonicalScope) Caller 
 
 func (p *replica) try(session string, request native.SessionListRequest) (native.SessionListResult, error) {
 	p.rig.t.Helper()
-	return p.calls.List(p.rig.context(), p.conn, callerOf(p.rig.t, session, fullScope), request, noPresence)
+	ctx := p.rig.context()
+	if request.Start {
+		waiting, stop := p.rig.clock.WithTimeout(ctx, lists.SignInWait)
+		defer stop()
+		awaitGroup, err := p.calls.Queue(waiting, p.conn, session)
+		if awaitGroup != nil {
+			err = awaitGroup(waiting)
+		}
+		if err != nil {
+			return native.SessionListResult{}, err
+		}
+	}
+	return p.calls.List(ctx, p.conn, callerOf(p.rig.t, session, fullScope), request, noPresence)
 }
 
 func (p *replica) ask(session, status string, request native.SessionListRequest) native.SessionListResult {
