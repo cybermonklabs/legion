@@ -292,10 +292,28 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - One binary runs as roles: `DISPATCH_ROLES` names `api`, `rooms` and `worker`, or `all`, the default, which runs all three.
   `api` serves every route but the document socket, `rooms` serves the document socket, and `worker` runs the background loops that work for the whole fleet; every role takes part in room sync over a NATS connection of its own for document rooms, and serves its health and metrics routes.
-  `api` also works on the queued command-bar runs that change issues: each read and write that a run makes for the person who started it goes through the route table as that person, and only `api` has that table.
+  `api` also starts the command-bar agent, the process the next item describes, and answers its calls: each read and write that a run makes for the person who started it goes through the route table as that person, and only `api` has that table.
   The job table (`cmd/dispatch/roles.go`) is where each job's roles are decided, and the pool table (`internal/dispatch/store/role_pools.go`) is where each pool's are.
   A process reserves only its roles' lease callers and opens only their pools, and it refuses to start when its reservations differ from what its roles declare or a pool size is below its floor.
   The keyword fill and the BM25 counts fill run in `worker` and pause on the load of the whole database: how many other clients are in a transaction, without the sessions that write no row (`store.WritingClientBackend`).
+
+- The command-bar agent is a second process that works on command-bar runs: a run is one request a person typed in the command bar, and it waits in the database until the agent claims it (`cmd/dispatch/agent_main.go`, `internal/dispatch/goingagent`).
+  The agent works on at most four runs at a time.
+  It calls the chat model, which writes the words of plans and answers, itself; the server calls the decision model, which answers a run's typed questions, for it.
+  The `api` role starts it through the change-planner job, and only when the server has both models (`PlansChanges`).
+  It is the same binary, started as `envoy-dispatch agent` in a process group of its own at nice 10; on Linux the kernel kills it when the server process dies (`Pdeathsig`).
+  The server listens on a Unix socket, `agent.sock`, in a new directory under the temporary directory, and the agent connects to it; the server does not start the agent when another user may open that directory.
+  The server writes a 32-byte secret to the agent's standard input, and the agent sends that secret with each call; the agent exits when its standard input closes.
+  The socket carries the protocol of the Go package `going/agentwire`, version `agent/v1`: the agent says hello, claims runs, renews the leases that hold its claims (each renewal also reports its health), saves the steps of a run, sends the events of the run's stream that the person's page shows, makes calls and ends runs.
+  A call runs an HTTP route of the Dispatch API as the person who started the run, reads GitHub or the web, searches the web, stores a plan, a block of the answer or the line (ask or do) the run settled on, asks the decision model, or checks before the agent calls the chat model that the person may still see all that the run read.
+  The server's end of the socket, `core.AgentListener`, checks each call against the run's lease and the person's grant: the sign-in or token the run acts with, which ends when the person signs out, the sign-in expires, the token expires or is revoked, or the person may no longer use Dispatch.
+  The agent opens no database connection and holds no credential of Dispatch's database: its environment holds only the socket's path, the command-bar model's settings, the model quotas, three test settings, and `GOMEMLIMIT` and `GOMAXPROCS`.
+  The server reads the agent process's proportional set size (PSS) every 50 ms and kills its process group above the agent's memory ceiling: a sixth of the container's memory limit, at most 4 GiB (`memorybudget.SplitOf`).
+  The agent's Go memory limit, `GOMEMLIMIT`, is three quarters of that ceiling.
+  When the agent exits or is killed, the server gives back its runs: a run whose lease is still live goes back to the queue, and a crash while the agent worked on one run alone counts against that run, which ends on its third such crash (`goingrun.ReleaseInstance`).
+  The server then starts the agent again after 1 s, doubling the wait up to 30 s; a life of a minute sets the wait back to 1 s.
+  The server also kills an agent that sends no renewal for 30 s, and two memory kills within an hour, not counting a kill while the agent worked on one run alone, halve its four runs for an hour.
+  When the server shuts down, it closes the agent's standard input, kills the process group if the agent has not exited after 2 s, and waits for it at most 5 s in all (`cmd/dispatch/agent_supervisor.go`).
 
 - A whole-document Markdown upload uses one block alignment for id carry and anchor placement, so the identity a reference follows and the block that stands for a commented one come from the same comparison.
   It compares both texts as their Markdown reads back, so typed text that Markdown writes otherwise, such as a bare web address or a line break at the end of a paragraph, counts as unchanged.

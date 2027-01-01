@@ -1963,6 +1963,7 @@ issues.stepWriteInput started_at none
 issues.stepWriteInput step none
 issues.stepWriteInput task none
 issues.stepWriteInput type none
+going.stopGoingRunStateInput reason none
 going.stopGoingRunStateInput state none
 documents.storedVersionInput markdown none
 documents.storedVersionInput task_progress none

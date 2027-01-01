@@ -203,7 +203,7 @@ var sideBySideGuards = map[string][]sideBySideGuard{
 			},
 			later: func(t *testing.T, g *guarding) {
 				t.Helper()
-				retitle(t, g, readsGoingPlan(t, g).Rows[0].Arguments.Issue)
+				retitle(t, g, readsGoingPlan(t, g).issue())
 				g.caller(t, g.built.send)
 			},
 		},

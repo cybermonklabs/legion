@@ -167,7 +167,7 @@ var storedTextRegistry = []apitest.StoredTextField{
 	{Row: issues.ConstraintReadForTest{}, Field: "TakenWhere", Form: apitest.TreeSibling, Mode: nil, Reads: "the constraints read and its write", Only: nil},
 	{Row: going.GoingRequestForTest{}, Field: "Words", Form: apitest.TreeSibling, Mode: nil, Reads: "the going requests' writes", Only: nil},
 	{
-		Row: goingrun.Run{}, Field: "Words", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v2/going-runs/{id}", Only: nil},
+		Row: goingrun.Run{}, Field: "Words", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v2/going-runs/{id} and the turns of GET /api/v2/going-conversations/{id}", Only: nil},
 	{Row: issues.DecisionEntryForTest{}, Field: "Selected", Form: apitest.TreeSiblingList, Mode: nil, Reads: "GET /api/v1/issues/{key}/decisions", Only: nil},
 	{Row: issues.DecisionReadingForTest{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/issues/{key}/decisions", Only: nil},
 	{Row: conversations.CommentBodyV2ForTest{}, Field: "Body", Form: apitest.TreeSibling, Mode: bodyMode, Reads: "GET /api/v2/comments/{id}/body", Only: nil},

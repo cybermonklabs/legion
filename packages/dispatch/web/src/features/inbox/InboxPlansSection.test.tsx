@@ -7,6 +7,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { holdStreams } from "../../__tests__/held-streams";
+import { layPlanRowsApart } from "../../__tests__/laid-out-rows";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, type WriteRequest } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
@@ -378,6 +379,37 @@ test("opening a waiting plan shows its plan card, and approving it sends the ver
   } finally {
     page.restore();
   }
+});
+
+async function enterOnFirstTick(below: boolean): Promise<readonly unknown[]> {
+  const laid = layPlanRowsApart(below ? window.innerHeight : 120, 2);
+  const page = openSection([waitingPlan("run-1")]);
+  const user = userOnFakeClock();
+  try {
+    await flush();
+    await user.click(within(item("run-1")).getByRole("button", { name: "Review" }));
+    await flush();
+    await planSeen();
+    const first = within(item("run-1"))
+      .getByTestId("plan-run")
+      .querySelector<HTMLElement>("[data-plan-tick]");
+    if (first === null) throw new Error("no tick on the first row");
+    first.focus();
+    await user.keyboard("{Enter}");
+    await flush();
+    return reviews(page, "run-1");
+  } finally {
+    page.restore();
+    laid();
+  }
+}
+
+test("in the Inbox, Enter on a row approves nothing while a later row was never in view", async () => {
+  expect(await enterOnFirstTick(true)).toEqual([]);
+});
+
+test("in the Inbox, Enter on a row approves once every row was in view", async () => {
+  expect(await enterOnFirstTick(false)).toHaveLength(1);
 });
 
 test("a plan rejected in the Inbox sends a rejection, and a closed answered plan leaves the list", async () => {

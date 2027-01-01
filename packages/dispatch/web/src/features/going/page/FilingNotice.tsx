@@ -7,7 +7,6 @@ import { borderDefault, surfaceBg, textMutedOnSurface } from "../../../theme/she
 import { buildIssuePath } from "../../refs/page-routes";
 import {
   filedIssue,
-  filedTitle,
   leftOut,
   MAY_HAVE_BEEN_MADE,
   notFiledYetWords,
@@ -26,8 +25,8 @@ export const FILED_SHOWN_MS = 10_000;
 
 const CARD = `pointer-events-auto flex w-full max-w-[min(28rem,calc(100vw-2rem))] items-center gap-3 rounded-lg border px-3 py-2 text-sm shadow-lg ${surfaceBg} ${borderDefault} ${textPrimaryOnSurface}`;
 
-function filedWords(issue: string, title: string, notes: readonly string[]): string {
-  const named = title === "" ? `Filed ${issue}.` : `Filed ${issue} “${title}”.`;
+function filedWords(issue: string, notes: readonly string[]): string {
+  const named = `Filed ${issue}.`;
   return [named, ...notes].join(" ");
 }
 
@@ -73,11 +72,7 @@ function Notice({
         : undone
           ? `Filed ${issue} and closed it again.`
           : [
-              filedWords(
-                issue,
-                filedTitle(run),
-                leftOut(live.local.steps.map((step) => step.label))
-              ),
+              filedWords(issue, leftOut(live.local.steps.map((step) => step.label))),
               ...(reversed === undefined
                 ? []
                 : [reversed.said.endsWith(".") ? reversed.said : `${reversed.said}.`]),
