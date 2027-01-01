@@ -62,6 +62,19 @@ function quotedLines(text: string | null | undefined, pad: string): string[] {
     .map((line) => (line === "" ? `${pad}${QUOTE}` : `${pad}${QUOTE} ${line}`));
 }
 
+function answerLines(
+  answer: Pick<NonNullable<IssueTreeNode["answer"]>, "by" | "at" | "selected" | "text">,
+  pad: string,
+  withdrawnAt?: string
+): string[] {
+  const chose = answer.selected.map(oneLineJson).join(", ");
+  const withdrawal = withdrawnAt === undefined ? "" : ` (withdrawn at ${inline(withdrawnAt)})`;
+  return [
+    `${pad}  answer by ${writer(answer.by)} at ${inline(answer.at)}${chose === "" ? "" : `, chose ${chose}`}${withdrawal}`,
+    ...quotedLines(answer.text, `${pad}    `),
+  ];
+}
+
 function nodeLines(issue: string, node: IssueTreeNode, depth: number): string[] {
   const pad = "  ".repeat(depth);
   const state = stateOf(node);
@@ -97,12 +110,9 @@ function nodeLines(issue: string, node: IssueTreeNode, depth: number): string[] 
       lines.push(`${pad}  ${inline(name)}:`, ...quotedLines(value, `${pad}  `));
     }
   }
-  if (node.answer !== undefined) {
-    const chose = node.answer.selected.map(oneLineJson).join(", ");
-    lines.push(
-      `${pad}  answer by ${writer(node.answer.by)} at ${inline(node.answer.at)}${chose === "" ? "" : `, chose ${chose}`}`,
-      ...quotedLines(node.answer.text, `${pad}    `)
-    );
+  if (node.answer !== undefined) lines.push(...answerLines(node.answer, pad));
+  if (node.withdrawn_answer !== undefined) {
+    lines.push(...answerLines(node.withdrawn_answer, pad, node.withdrawn_answer.withdrawn_at));
   }
   if (node.resolution !== undefined) {
     lines.push(
@@ -159,7 +169,7 @@ export async function conversationViewRead(
   const lines = [
     `Conversation tree of ${issueKey}: ${nodes.length} node${nodes.length === 1 ? "" : "s"}, read in ${pages.length} page${pages.length === 1 ? "" : "s"}.`,
     "Each node shows its kind, state, address and writer, and stands under the node it answers or is placed under. A proposed requirement or check waits for a person to accept it in the issue's Conversation tab; a rejected one names the person who turned it down, and a withdrawn one the writer who took it back.",
-    "An ask is open only while nobody has answered it and nobody has closed it: an answered one carries its answer, and a closed one the kind of close, its writer and the reason, so count your open questions from the open ones alone.",
+    "An ask is open while it holds neither a current answer nor a resolution. A withdrawn answer shows when it was taken back. A closed ask shows who closed it, how, and why.",
     `A line whose first sign after its indentation is \`${QUOTE}\` quotes what a writer wrote: the words of a node or an answer, or the value of a check's field. This command starts no line of its own with \`${QUOTE}\`, so such a line is never a state, a writer or a node of the tree. Chosen options and quotes from a document stand in double quotes.`,
     "`under` is the address a post was placed under, and `responds to` the earlier ask or comment beside it that the post responds to.",
     "`informed by` lists what informed a requirement beside its source; an edit of that list replaces it, so name again each address to keep, and give the node's revision from this read.",

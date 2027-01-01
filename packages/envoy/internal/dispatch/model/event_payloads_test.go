@@ -105,7 +105,8 @@ func TestEveryEventTypeHasStoredPayloadRecordings(t *testing.T) {
 	for _, kind := range contracts.DispatchEventTypes {
 		known[kind] = false
 	}
-	recordedMembers := map[reflect.Type]map[string]bool{}
+	opening, common := reflect.TypeFor[AskOpenedEventPayload](), reflect.TypeFor[AskEventPayload]()
+	recordedMembers := map[reflect.Type]map[string]bool{opening: {}, common: {}}
 	shapes := map[string]reflect.Type{}
 	for _, path := range paths {
 		if strings.HasSuffix(path, "event_payloads_sources.json") {
@@ -172,7 +173,6 @@ func TestEveryEventTypeHasStoredPayloadRecordings(t *testing.T) {
 			t.Errorf("%s (%s): stored value changed on round trip", path, recorded.Type)
 		}
 	}
-	opening, common := reflect.TypeFor[AskOpenedEventPayload](), reflect.TypeFor[AskEventPayload]()
 	for _, name := range declaredMembers(common) {
 		if recordedMembers[opening][name] || recordedMembers[common][name] {
 			recordedMembers[opening][name] = true

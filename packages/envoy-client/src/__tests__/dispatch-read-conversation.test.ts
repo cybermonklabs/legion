@@ -90,6 +90,13 @@ const SECOND_PAGE = [
     text: "Which store keeps the rows?",
     under: "dispatch://DSP-1",
     responds_to: `dispatch://DSP-1/ask/${ASK}`,
+    withdrawn_answer: {
+      by: PERSON,
+      at: "2026-12-01T10:00:00Z",
+      selected: ["Use the local database"],
+      text: "Keep one copy.",
+      withdrawn_at: "2026-12-01T12:00:00Z",
+    },
   }),
   node("ask", CLOSED, ["issue", "DSP-1"], {
     author: [PERSON],
@@ -134,6 +141,8 @@ const OUTLINE = [
   "    | Which store keeps the rows?",
   "    under dispatch://DSP-1",
   `    responds to dispatch://DSP-1/ask/${ASK}`,
+  '    answer by person u-person at 2026-12-01T10:00:00Z, chose "Use the local database" (withdrawn at 2026-12-01T12:00:00Z)',
+  "      | Keep one copy.",
   `  - [ask, closed] dispatch://DSP-1/ask/${CLOSED} by person u-person`,
   "    | Which reader asked for this?",
   "    closed, resolved, by person u-person at 2026-12-01T13:00:00Z",
