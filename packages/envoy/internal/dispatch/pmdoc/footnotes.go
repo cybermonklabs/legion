@@ -59,18 +59,31 @@ func CalledFootnoteLabels(block *Node) []string {
 func FootnoteDefinitionLabels(doc *Node) []string {
 	var defined []string
 	seen := map[string]struct{}{}
-	Walk(doc, func(node *Node) bool {
-		if node.Type != "footnote_definition" {
-			return true
-		}
-		label, ok := attrsOf[FootnoteAttrs](node.Attrs.Core).Label.Get()
-		if _, repeated := seen[label]; ok && !repeated {
+	for _, label := range definitionLabels(doc) {
+		if _, repeated := seen[label]; !repeated {
 			seen[label] = struct{}{}
 			defined = append(defined, label)
 		}
+	}
+	return defined
+}
+
+func definitionLabels(doc *Node) []string {
+	var labels []string
+	Walk(doc, func(node *Node) bool {
+		if label, ok := definitionLabel(node); ok {
+			labels = append(labels, label)
+		}
 		return true
 	})
-	return defined
+	return labels
+}
+
+func definitionLabel(node *Node) (string, bool) {
+	if node.Type != "footnote_definition" {
+		return "", false
+	}
+	return attrsOf[FootnoteAttrs](node.Attrs.Core).Label.Get()
 }
 
 type FootnoteLabelKeys struct {
