@@ -180,6 +180,7 @@ func TestEachDispatchOperationRoundTripsItsVectors(t *testing.T) {
 		listenerwire.DispatchOutcomeRegistration:        "read for a live move",
 		listenerwire.DispatchOutcomeNotFound:            "read for a live move",
 		listenerwire.DispatchOutcomeOwner:               "read for a stopped move",
+		listenerwire.DispatchOutcomeStillRegistered:     "read for a stopped move",
 		listenerwire.DispatchOutcomeStoppedRegistration: "read for a stopped move's registration",
 	}
 	for _, row := range vectors.Answers {
