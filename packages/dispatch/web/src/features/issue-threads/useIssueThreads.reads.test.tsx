@@ -2808,7 +2808,7 @@ for (const [change, targets] of Object.entries(ACCESS_CHANGES)) {
     });
   }
 
-  test(`under Agents, when ${change}, an open handoff that the reader may no longer read says that the thread is not on this issue, and its text does not come back`, async () => {
+  test(`under Agents, when ${change}, an open handoff that the reader may no longer read says that they can no longer see it, and its text does not come back`, async () => {
     const listReads = spyOn(api, "listHandoffs").mockResolvedValue([]);
     const detailReads = spyOn(api, "getHandoff").mockRejectedValue(
       new ApiError(403, { code: "FORBIDDEN", error: "forbidden" })
@@ -2819,7 +2819,7 @@ for (const [change, targets] of Object.entries(ACCESS_CHANGES)) {
       await handoffSays("Written before");
 
       act(() => refreshQueries(client, targets));
-      expect(await screen.findByText("That thread is not on this issue.")).toBeVisible();
+      expect(await screen.findByText("You can no longer see this item.")).toBeVisible();
       expect(screen.queryByText("Written before")).toBeNull();
       expect(detailReads).toHaveBeenCalled();
       expect(client.getQueryData(handoffQuery(OPEN_HANDOFF.id).queryKey)).toBeUndefined();

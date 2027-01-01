@@ -1,7 +1,6 @@
 export { withHeld } from "./hold-rows";
 export type {
   HoldInput,
-  ItemQuery,
   ListAddress,
   ListKeys,
   ListMarks,

@@ -18,6 +18,7 @@ import { Link, type NavigateFunction, useLocation, useNavigate } from "react-rou
 import { api } from "../../api/client";
 import { issueQuery, userStateQuery, whoAmIQuery } from "../../api/queries";
 import type { MyReplyRow } from "../../api/types";
+import { useWithdrawnItems } from "../../api/withdrawn-items";
 import { JumpToLatest } from "../../components/JumpToLatest";
 import { LoadingLine } from "../../components/LoadingLine";
 import {
@@ -72,6 +73,7 @@ import { useHeldThread } from "./held-thread";
 import type { IssueOfThreads, IssuePriorities } from "./issue-thread-rows";
 import { ConversationPin, NewThreadPane, useThreadActions } from "./ThreadActions";
 import { ThreadsControls } from "./ThreadsControls";
+import { threadsItemQuery } from "./threads-item-query";
 import { shownThreads, type ThreadsView, threadsSearch, threadsViewOf } from "./threads-view";
 import {
   entryRecord,
@@ -384,6 +386,8 @@ function emptyWords(view: ThreadsView, more: boolean): string {
 
 const NEW_THREAD = "new-thread";
 
+const NO_ROWS: readonly ThreadsRow[] = [];
+
 const NO_FACTS: RowFacts = { answers: false, copyOpens: false, options: 0, replies: false };
 
 function threadsRowFacts(row: ThreadsRow): RowFacts {
@@ -590,6 +594,14 @@ function ThreadsOfIssue({
     )
   );
   const factsOf = (row: InboxListRow) => factOf.get(rowId(row)) ?? row;
+  const [unlisted, setUnlisted] = useState<readonly ThreadsRow[]>(NO_ROWS);
+  const refusedOpen =
+    opened?.kind === "missing" && record !== undefined ? rowsSeen.current.get(record) : undefined;
+  const withdrawn = useWithdrawnItems({
+    idOf: threadsRowId,
+    itemQuery: threadsItemQuery(issueKey),
+    reads: list.openUnlisted && listed !== undefined ? [...unlisted, listed.row] : unlisted,
+  });
   const closedOf = (row: ThreadsRow) =>
     row.kind === "handoff" ||
     (row.kind === "ask"
@@ -904,6 +916,7 @@ function ThreadsOfIssue({
       >
         <ListPane<ThreadsRow>
           active={tabShown}
+          afterSettle={(listPane) => setUnlisted(listPane.unlisted)}
           address={threadsAddress({
             composing,
             entry: mark,
@@ -980,6 +993,7 @@ function ThreadsOfIssue({
           search={{ field: searchField, label: "Search threads" }}
           stillListed={(id) => entryOf.has(id)}
           subject={() => readingRow}
+          withdrawn={(id) => withdrawn(id) || id === refusedOpen}
         />
       </div>
     </PaintMark>

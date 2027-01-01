@@ -162,6 +162,7 @@ export interface IssueThreadList {
   readonly refreshFailed: boolean;
   readonly retry: () => Promise<unknown>;
   readonly retrying: boolean;
+  readonly openUnlisted: boolean;
   readonly rows: readonly IssueThreadsEntry[];
   readonly settled: boolean;
   readonly waiting: number | undefined;
@@ -512,6 +513,10 @@ export function useIssueThreads(
         ].map((read) => read.refetch())
       ),
     retrying,
+    openUnlisted:
+      merged !== undefined &&
+      !merged.rows.some((entry) => entryRecord(entry) === open) &&
+      steady.some((entry) => entryRecord(entry) === open),
     rows: paged.rows,
     settled: !reads.some((read) => read.isError || read.isFetching || firstPageLost(read)),
     waiting: waiting?.length,

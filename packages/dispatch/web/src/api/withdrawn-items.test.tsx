@@ -1,0 +1,396 @@
+import { expect, test } from "bun:test";
+import { QueryClient, QueryClientProvider, queryOptions, useQuery } from "@tanstack/react-query";
+import { act, renderHook, waitFor } from "@testing-library/react";
+import type { ReactNode } from "react";
+
+import { ApiError } from "./client";
+import { type ItemQuery, useWithdrawnItems } from "./withdrawn-items";
+
+interface Row {
+  readonly id: string;
+  readonly key?: string;
+}
+
+interface Answer {
+  readonly promise: Promise<string>;
+  readonly reject: (reason: unknown) => void;
+  readonly resolve: (words: string) => void;
+}
+
+interface Read {
+  readonly answer: Answer;
+  readonly id: string;
+}
+
+const ROW: Row = { id: "item-a" };
+
+function keyOf(row: Row): readonly string[] {
+  return ["withdrawn-items-test", row.id, row.key ?? "first"];
+}
+
+function drawn(rows: readonly Row[], options: { readonly staleTime?: number } = {}) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const reads: Read[] = [];
+  const itemQuery = (row: Row): ItemQuery =>
+    queryOptions({
+      queryFn: () => {
+        const answer = Promise.withResolvers<string>();
+        reads.push({ answer, id: row.id });
+        return answer.promise;
+      },
+      queryKey: keyOf(row),
+      staleTime: options.staleTime ?? 0,
+    });
+  const view = renderHook(
+    ({ rows: held }: { rows: readonly Row[] }) =>
+      useWithdrawnItems({ idOf: (row: Row) => row.id, itemQuery, reads: held }),
+    {
+      initialProps: { rows },
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    }
+  );
+  const latest = (): Read => {
+    const read = reads.at(-1);
+    if (read === undefined) throw new Error("no read started");
+    return read;
+  };
+  return {
+    client,
+    reads,
+    refuse: async (status: number) => {
+      await act(async () => {
+        latest().answer.reject(new ApiError(status, { error: `refused ${status}` }));
+      });
+    },
+    succeed: async (words: string) => {
+      await act(async () => {
+        latest().answer.resolve(words);
+      });
+    },
+    view,
+    withdrawn: (id: string) => view.result.current(id),
+  };
+}
+
+async function settle(): Promise<void> {
+  await act(async () => {
+    await Promise.resolve();
+  });
+}
+
+test("a read that Dispatch answers 403 marks the item withdrawn", async () => {
+  const page = drawn([ROW]);
+  try {
+    await waitFor(() => expect(page.reads.length).toBe(1));
+    expect(page.withdrawn(ROW.id)).toBe(false);
+    await page.refuse(403);
+    await waitFor(() => expect(page.withdrawn(ROW.id)).toBe(true));
+  } finally {
+    page.view.unmount();
+  }
+});
+
+test("a read that Dispatch answers 404 marks the item withdrawn", async () => {
+  const page = drawn([ROW]);
+  try {
+    await waitFor(() => expect(page.reads.length).toBe(1));
+    await page.refuse(404);
+    await waitFor(() => expect(page.withdrawn(ROW.id)).toBe(true));
+  } finally {
+    page.view.unmount();
+  }
+});
+
+test("a read that fails with 500 does not mark the item withdrawn", async () => {
+  const page = drawn([ROW]);
+  try {
+    await waitFor(() => expect(page.reads.length).toBe(1));
+    await page.refuse(500);
+    await waitFor(() => expect(page.client.getQueryState(keyOf(ROW))?.status).toBe("error"));
+    await settle();
+    expect(page.withdrawn(ROW.id)).toBe(false);
+  } finally {
+    page.view.unmount();
+  }
+});
+
+test("a read with no answer yet does not mark the item withdrawn", async () => {
+  const page = drawn([ROW]);
+  try {
+    await waitFor(() => expect(page.reads.length).toBe(1));
+    await settle();
+    expect(page.client.getQueryState(keyOf(ROW))?.fetchStatus).toBe("fetching");
+    expect(page.withdrawn(ROW.id)).toBe(false);
+  } finally {
+    page.view.unmount();
+  }
+});
+
+test("the words of an older read that land after the refusal keep the item withdrawn", async () => {
+  const page = drawn([ROW]);
+  try {
+    await waitFor(() => expect(page.reads.length).toBe(1));
+    await page.refuse(403);
+    await waitFor(() => expect(page.withdrawn(ROW.id)).toBe(true));
+    const refusedAt = page.client.getQueryState(keyOf(ROW))?.errorUpdatedAt ?? 0;
+    act(() => {
+      page.client.setQueryData(keyOf(ROW), "Words read before the refusal", {
+        updatedAt: refusedAt - 1,
+      });
+    });
+    await settle();
+    expect(page.client.getQueryState(keyOf(ROW))?.status).toBe("success");
+    expect(page.withdrawn(ROW.id)).toBe(true);
+  } finally {
+    page.view.unmount();
+  }
+});
+
+test("a read that starts after the refusal keeps no words while pending, and puts them back when it succeeds", async () => {
+  const page = drawn([ROW]);
+  try {
+    await waitFor(() => expect(page.reads.length).toBe(1));
+    await page.refuse(403);
+    await waitFor(() => expect(page.withdrawn(ROW.id)).toBe(true));
+    act(() => {
+      void page.client.invalidateQueries({ queryKey: keyOf(ROW) });
+    });
+    await waitFor(() => expect(page.reads.length).toBe(2));
+    await settle();
+    expect(page.withdrawn(ROW.id)).toBe(true);
+    await page.succeed("Words read after the refusal");
+    await waitFor(() => expect(page.withdrawn(ROW.id)).toBe(false));
+  } finally {
+    page.view.unmount();
+  }
+});
+
+test("a pending read of the item under another query keeps no words once one read was refused", async () => {
+  const page = drawn([ROW]);
+  try {
+    await waitFor(() => expect(page.reads.length).toBe(1));
+    await page.refuse(404);
+    await waitFor(() => expect(page.withdrawn(ROW.id)).toBe(true));
+    page.view.rerender({ rows: [{ ...ROW, key: "second" }] });
+    await waitFor(() => expect(page.reads.length).toBe(2));
+    await settle();
+    expect(page.withdrawn(ROW.id)).toBe(true);
+    await page.succeed("Words read after the refusal");
+    await waitFor(() => expect(page.withdrawn(ROW.id)).toBe(false));
+  } finally {
+    page.view.unmount();
+  }
+});
+
+test("a failed read after the refusal keeps the item withdrawn", async () => {
+  const page = drawn([ROW]);
+  try {
+    await waitFor(() => expect(page.reads.length).toBe(1));
+    await page.refuse(403);
+    await waitFor(() => expect(page.withdrawn(ROW.id)).toBe(true));
+    act(() => {
+      void page.client.invalidateQueries({ queryKey: keyOf(ROW) });
+    });
+    await waitFor(() => expect(page.reads.length).toBe(2));
+    await page.refuse(500);
+    await waitFor(() =>
+      expect(page.client.getQueryState(keyOf(ROW))?.fetchFailureReason).toBeInstanceOf(ApiError)
+    );
+    await settle();
+    expect(page.withdrawn(ROW.id)).toBe(true);
+  } finally {
+    page.view.unmount();
+  }
+});
+
+test("a row whose read the cache holds fresh is read again once it is held", async () => {
+  const page = drawn([], { staleTime: Number.POSITIVE_INFINITY });
+  try {
+    act(() => {
+      page.client.setQueryData(keyOf(ROW), "Words the list read");
+    });
+    page.view.rerender({ rows: [ROW] });
+    await waitFor(() => expect(page.reads.length).toBe(1));
+    await page.refuse(403);
+    await waitFor(() => expect(page.withdrawn(ROW.id)).toBe(true));
+  } finally {
+    page.view.unmount();
+  }
+});
+
+test("an item that leaves the held rows is no longer withdrawn", async () => {
+  const page = drawn([ROW]);
+  try {
+    await waitFor(() => expect(page.reads.length).toBe(1));
+    await page.refuse(403);
+    await waitFor(() => expect(page.withdrawn(ROW.id)).toBe(true));
+    page.view.rerender({ rows: [] });
+    await settle();
+    expect(page.withdrawn(ROW.id)).toBe(false);
+  } finally {
+    page.view.unmount();
+  }
+});
+
+test("the words of an older read that land while a newer read is pending keep the item withdrawn", async () => {
+  const page = drawn([ROW]);
+  try {
+    await waitFor(() => expect(page.reads.length).toBe(1));
+    await page.refuse(403);
+    await waitFor(() => expect(page.withdrawn(ROW.id)).toBe(true));
+    const refusedAt = page.client.getQueryState(keyOf(ROW))?.errorUpdatedAt ?? 0;
+    act(() => {
+      void page.client.invalidateQueries({ queryKey: keyOf(ROW) });
+    });
+    await waitFor(() => expect(page.reads.length).toBe(2));
+    act(() => {
+      page.client.setQueryData(keyOf(ROW), "Words read before the refusal", {
+        updatedAt: refusedAt - 1,
+      });
+    });
+    await settle();
+    expect(page.client.getQueryState(keyOf(ROW))?.status).toBe("success");
+    expect(page.withdrawn(ROW.id)).toBe(true);
+    await page.succeed("Words read after the refusal");
+    await waitFor(() => expect(page.withdrawn(ROW.id)).toBe(false));
+  } finally {
+    page.view.unmount();
+  }
+});
+
+test("a refusal the cache holds when the row is held withdraws the item before its own read answers", async () => {
+  const page = drawn([]);
+  try {
+    await act(async () => {
+      await page.client.prefetchQuery({
+        queryFn: () => Promise.reject(new ApiError(403, { error: "refused 403" })),
+        queryKey: keyOf(ROW),
+      });
+    });
+    expect(page.client.getQueryState(keyOf(ROW))?.status).toBe("error");
+    page.view.rerender({ rows: [ROW] });
+    await waitFor(() => expect(page.reads.length).toBe(1));
+    await settle();
+    expect(page.withdrawn(ROW.id)).toBe(true);
+    await page.succeed("Words read after the refusal");
+    await waitFor(() => expect(page.withdrawn(ROW.id)).toBe(false));
+  } finally {
+    page.view.unmount();
+  }
+});
+
+test("the item is withdrawn in the render that draws the refusal", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const reads: Answer[] = [];
+  const query = queryOptions({
+    queryFn: () => {
+      const answer = Promise.withResolvers<string>();
+      reads.push(answer);
+      return answer.promise;
+    },
+    queryKey: keyOf(ROW),
+  });
+  const renders: { readonly refused: boolean; readonly withdrawn: boolean }[] = [];
+  const view = renderHook(
+    () => {
+      const pane = useQuery({ ...query, enabled: false });
+      const withdrawn = useWithdrawnItems({
+        idOf: (row: Row) => row.id,
+        itemQuery: () => query,
+        reads: [ROW],
+      });
+      renders.push({ refused: pane.status === "error", withdrawn: withdrawn(ROW.id) });
+      return withdrawn;
+    },
+    {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    }
+  );
+  try {
+    await waitFor(() => expect(reads.length).toBe(1));
+    await act(async () => {
+      reads[0]?.reject(new ApiError(403, { error: "refused 403" }));
+    });
+    await waitFor(() => expect(view.result.current(ROW.id)).toBe(true));
+    expect(renders.some((render) => render.refused && render.withdrawn)).toBe(true);
+    expect(renders.filter((render) => render.refused && !render.withdrawn)).toEqual([]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a read of the item that started before the refusal and succeeds after it keeps the item withdrawn", async () => {
+  const page = drawn([ROW]);
+  const second: Row = { ...ROW, key: "second" };
+  const older = Promise.withResolvers<string>();
+  try {
+    await waitFor(() => expect(page.reads.length).toBe(1));
+    act(() => {
+      void page.client.prefetchQuery({ queryFn: () => older.promise, queryKey: keyOf(second) });
+    });
+    await page.refuse(403);
+    await waitFor(() => expect(page.withdrawn(ROW.id)).toBe(true));
+    page.view.rerender({ rows: [second] });
+    await settle();
+    expect(page.reads.length).toBe(1);
+    await act(async () => {
+      older.resolve("Words read before the refusal");
+    });
+    await waitFor(() => expect(page.client.getQueryState(keyOf(second))?.status).toBe("success"));
+    await settle();
+    expect(page.withdrawn(ROW.id)).toBe(true);
+    act(() => {
+      void page.client.invalidateQueries({ queryKey: keyOf(second) });
+    });
+    await waitFor(() => expect(page.reads.length).toBe(2));
+    await page.succeed("Words read after the refusal");
+    await waitFor(() => expect(page.withdrawn(ROW.id)).toBe(false));
+  } finally {
+    page.view.unmount();
+  }
+});
+
+test("a refusal the cache holds over earlier words withdraws the item in the first render that holds it", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const query = queryOptions({
+    queryFn: () => new Promise<string>(() => undefined),
+    queryKey: keyOf(ROW),
+  });
+  const renders: { readonly held: boolean; readonly withdrawn: boolean }[] = [];
+  const view = renderHook(
+    ({ rows }: { rows: readonly Row[] }) => {
+      const withdrawn = useWithdrawnItems({
+        idOf: (row: Row) => row.id,
+        itemQuery: () => query,
+        reads: rows,
+      });
+      renders.push({ held: rows.length > 0, withdrawn: withdrawn(ROW.id) });
+      return withdrawn;
+    },
+    {
+      initialProps: { rows: [] as readonly Row[] },
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    }
+  );
+  try {
+    client.setQueryData(keyOf(ROW), "Words read before the refusal");
+    await act(async () => {
+      await client.prefetchQuery({
+        queryFn: () => Promise.reject(new ApiError(403, { error: "refused 403" })),
+        queryKey: keyOf(ROW),
+      });
+    });
+    expect(client.getQueryState(keyOf(ROW))?.status).toBe("error");
+    view.rerender({ rows: [ROW] });
+    await settle();
+    expect(renders.find((render) => render.held)).toEqual({ held: true, withdrawn: true });
+  } finally {
+    view.unmount();
+  }
+});

@@ -73,6 +73,7 @@ export function holdRows<Row extends ListRow>({
   repliesOut,
   snoozing,
   takeLanded,
+  withdrawn,
   words,
   writtenHere,
 }: {
@@ -100,6 +101,7 @@ export function holdRows<Row extends ListRow>({
   repliesOut: ReadonlySet<string>;
   snoozing: ReadonlySet<string>;
   takeLanded: (id: string) => boolean;
+  withdrawn: (id: string) => boolean;
   words: readonly string[];
   writtenHere: RefObject<ReadonlyMap<string, number | null>>;
 }) {
@@ -177,6 +179,7 @@ export function holdRows<Row extends ListRow>({
   let cardsLeft: Set<string> | undefined;
   for (const placed of presented.current) {
     const id = idOf(placed.row);
+    if (withdrawn(id)) continue;
     const listed = byId.get(id);
     // A row whose ask the list draws under another id has moved there (`askMovedTo`), so the hand
     // holds no second copy of it where it stood.

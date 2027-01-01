@@ -1,4 +1,4 @@
-import { awaitsDecision } from "@legion/contracts/dispatch-api-constants";
+import { awaitsDecision, inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { Button, IconButton } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -14,8 +14,14 @@ import {
   useState,
 } from "react";
 import { flushSync } from "react-dom";
-import { askThreadQuery, inboxRowSnapshotAt, whoAmIQuery } from "../../api/queries";
+import {
+  agentMessageThreadQuery,
+  askThreadQuery,
+  inboxRowSnapshotAt,
+  whoAmIQuery,
+} from "../../api/queries";
 import type { InboxRow, MyReplyRow } from "../../api/types";
+import { type ItemQuery, useWithdrawnItems } from "../../api/withdrawn-items";
 import { BarAction, type BarActionProps } from "../../components/BarAction";
 import { type ControlSize, controlPadding } from "../../components/control-names";
 import type { DisplayMenuProps, DisplayMenuSection } from "../../components/DisplayMenu";
@@ -82,6 +88,7 @@ import { CopyRefButton } from "../refs/CopyRefButton";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { INBOX_FILTER_FIELDS, type InboxFilterField } from "../refs/page-routes";
 import { IndependentReadTogether } from "../refs/reference-reads-together";
+import { commentQuery, messageQuery } from "../refs/reference-target";
 import {
   INBOX_ANSWERED_BY,
   INBOX_GROUP_BYS,
@@ -244,6 +251,8 @@ const NEW_MESSAGE_GLYPH = "pencil";
 /** The size the Inbox draws its selection bar at, the comfortable one: the one value the bar
  *  takes (`SelectionBar`'s `size`) and its actions' chrome reads, so the two cannot drift apart. */
 const BAR_SIZE: ControlSize = "comfortable";
+
+const NO_UNLISTED: readonly InboxListRow[] = [];
 
 /** The chrome of the selection bar's actions - **Select all**, **Clear selection** and the
  *  thread's **Dismiss** - in the recipe of the size the bar is drawn at (`BAR_SIZE`). */
@@ -2317,6 +2326,8 @@ function InboxBody({
       </RowsLeftContext>
     </RowDismissContext>
   );
+  const [unlisted, setUnlisted] = useState<readonly InboxListRow[]>(NO_UNLISTED);
+  const withdrawn = useWithdrawnItems({ idOf: rowId, itemQuery: inboxItemQuery, reads: unlisted });
   const listPane = {
     acts: {
       barSnoozing: bulkSnoozing,
@@ -2334,6 +2345,7 @@ function InboxBody({
     address: inboxAddress(filter, viewer, savedEntry, navigate),
     answerKeysReach: "page" as const,
     afterSettle: (list: InboxListPane) => {
+      setUnlisted(list.unlisted);
       recordTakes(list);
       noteBarShown();
       handPhoneBar(list);
@@ -2417,6 +2429,7 @@ function InboxBody({
           leavingNow(id) || askWriteOut(id, list.own) || folding.current?.has(id) === true,
       };
     },
+    withdrawn,
   };
   const pending = inbox.isPending || whoAmI.isPending;
   if (pending || inbox.isError || viewer === undefined || place === undefined) {
@@ -3405,4 +3418,23 @@ function InboxBody({
       place={placeBands}
     />
   );
+}
+
+export function listRowItemQuery(
+  row: InboxListRow,
+  issueKey: string | undefined
+): ItemQuery | undefined {
+  if (row.kind === "ask") return askThreadQuery(row.ask.id);
+  if (row.kind === "answered") return askThreadQuery(row.answered.id);
+  const thread = inboxThreadRow(row.thread);
+  if (thread.kind === "agent") return agentMessageThreadQuery(thread.session.id, thread.thread_id);
+  if (thread.kind === "ask") return askThreadQuery(thread.thread_id);
+  if (thread.kind === "comment") return commentQuery(thread.thread_id);
+  if (thread.kind !== "message") return undefined;
+  const key = issueKey ?? thread.issue?.key;
+  return key === undefined ? undefined : messageQuery(key, thread.thread_id);
+}
+
+function inboxItemQuery(row: InboxListRow): ItemQuery | undefined {
+  return listRowItemQuery(row, undefined);
 }

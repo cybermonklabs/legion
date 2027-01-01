@@ -183,7 +183,6 @@ function ThreadsTabStub({
       facts={(row) => (row.kind === "handoff" ? NO_FACTS : THREAD_FACTS)}
       head={controlsOf}
       idOf={threadsRowId}
-      itemQuery={() => undefined}
       keymapScope="threads"
       label="Issue threads"
       list={listBody}

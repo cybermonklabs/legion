@@ -1,4 +1,4 @@
-import { type QueryKey, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,
   type RefObject,
@@ -44,6 +44,8 @@ const MARK_SELECTOR = '[role="checkbox"]';
 const NO_LANDING: MarkedPlace = { land: () => false, rows: () => [] };
 
 const NOTHING: ReadonlySet<string> = new Set();
+
+const NO_ROWS: readonly never[] = [];
 
 export interface PageActs<Row extends ListRow> {
   readonly barSnoozing: ReadonlySet<string>;
@@ -98,10 +100,6 @@ export interface Placement<Row extends ListRow, Bands> {
 }
 
 export type RowWindow = DismissedWindowHandle;
-
-export interface ItemQuery {
-  readonly queryKey: QueryKey;
-}
 
 export interface UndrawnRows {
   readonly indexOf: (id: string) => number;
@@ -192,6 +190,7 @@ export interface ListPaneState<Row extends ListRow> extends PaneSelection<Row> {
   listQuery: string | undefined;
   replying: ReadonlySet<string>;
   subject: Row | undefined;
+  unlisted: readonly Row[];
 }
 
 export interface ListPaneProps<Row extends ListRow, Bands> {
@@ -219,7 +218,6 @@ export interface ListPaneProps<Row extends ListRow, Bands> {
   // biome-ignore lint/plugin/free-element-prop: the head line, which the page draws from its controls and the handle
   readonly head?: (list: ListPaneState<Row>) => ReactNode;
   readonly hold?: HoldInput<Row>;
-  readonly itemQuery?: (row: Row) => ItemQuery | undefined;
   readonly itemControlsHosts?: {
     readonly column: HTMLSpanElement | null;
     readonly phone: HTMLSpanElement | null;
@@ -262,6 +260,7 @@ export interface ListPaneProps<Row extends ListRow, Bands> {
   readonly viewport?: (list: ListPaneState<Row>) => ListViewport;
   // biome-ignore lint/plugin/free-element-prop: what the page shows while its reads are loading or failed, in the list's place
   readonly waiting?: ReactNode;
+  readonly withdrawn?: (id: string) => boolean;
 }
 
 const NO_ELEMENT: RefObject<HTMLElement | null> = { current: null };
@@ -336,7 +335,7 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
   backLabel,
   bar,
   beforeSettle,
-  candidates,
+  candidates: candidatesGiven,
   composing,
   dismissRows = doNothing,
   documentAddress = noAddress,
@@ -374,6 +373,7 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
   undrawn = NO_UNDRAWN,
   viewport: pageViewport,
   waiting,
+  withdrawn = never,
 }: ListPaneProps<Row, Bands>): ReactNode {
   const ownList = useRef<HTMLElement>(null);
   const ownScroller = useRef<HTMLElement>(null);
@@ -382,6 +382,11 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
   const drawn = drawnGiven ?? ownDrawn;
   const ownHandle = useRef<ListPaneState<Row>>(null);
   const handle = handleGiven ?? ownHandle;
+  const candidates = useMemo(() => {
+    const kept = candidatesGiven.filter((row) => !withdrawn(idOf(row)));
+    return kept.length === candidatesGiven.length ? candidatesGiven : kept;
+  }, [candidatesGiven, idOf, withdrawn]);
+  const unlisted = useRef<readonly Row[]>(NO_ROWS);
   const candidatesById = useMemo(
     () => new Map(candidates.map((row) => [idOf(row), row])),
     [candidates, idOf]
@@ -806,6 +811,7 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
     rows,
     subject: undefined,
     tightHead,
+    unlisted: unlisted.current,
     viewportAnchor: (children) => {
       const reasons = pageViewport?.(list) ?? NO_REASONS;
       return (
@@ -894,6 +900,19 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
       ? { id: page.id, row: page }
       : { id: idOf(page), row: inboxRowOf(page) };
   };
+  const readingPane = (shown: ShownItem | undefined): ReactNode =>
+    shown !== undefined && withdrawn(shown.id) ? (
+      <div
+        className="min-h-0 flex-1 overflow-y-auto p-4 text-sm outline-none"
+        data-inbox-pane-scroller=""
+        data-testid="inbox-pane-scroller"
+        tabIndex={-1}
+      >
+        <p>You can no longer see this item.</p>
+      </div>
+    ) : (
+      paneContent?.(list)
+    );
   const frame = (listColumn: ReactNode, loaded: boolean): ReactNode => (
     <ListPaneFrame
       aboveList={loaded ? aboveList?.(list) : null}
@@ -921,7 +940,7 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
       phoneItemControlsHost={itemControlsHosts.phone}
       phonePage={phonePage}
       pressHandlers={pressHandlers}
-      readingPane={loaded ? paneContent?.(list) : null}
+      readingPane={loaded ? readingPane(shownItem(loaded)) : null}
       regionRef={regionRef}
       setListWidth={setListWidth}
       shown={shownItem(loaded)}
@@ -962,6 +981,7 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
       repliesOut: hold.repliesOut,
       snoozing: acts.snoozing,
       takeLanded: hold.takeLanded,
+      withdrawn,
       words: hold.words,
       writtenHere: hold.writtenHere,
     });
@@ -989,6 +1009,24 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
   };
   const placed: Placement<Row, Bands | undefined> = place === undefined ? inOrder() : place(list);
   list.subject = paneSelection.showing(placed.listed);
+  const gone = [
+    ...list.held.map((kept) => kept.row),
+    ...(list.subject === undefined ? [] : [list.subject]),
+  ].filter((row, index, rows) => {
+    const id = idOf(row);
+    return !rowsById.has(id) && rows.findIndex((each) => idOf(each) === id) === index;
+  });
+  const was = unlisted.current;
+  if (
+    gone.length !== was.length ||
+    gone.some((row, index) => {
+      const before = was[index];
+      return before === undefined || idOf(before) !== idOf(row);
+    })
+  ) {
+    unlisted.current = gone;
+  }
+  list.unlisted = unlisted.current;
   return (
     <>
       {columns ? null : head?.(list)}
