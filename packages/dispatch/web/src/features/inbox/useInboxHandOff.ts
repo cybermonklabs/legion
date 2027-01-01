@@ -33,9 +33,9 @@ import { askMovedTo, changedAskOf } from "./answer-changes";
 import { ROW_SELECTOR } from "./inbox-row";
 import { changeEndAfterKeep, pressAfterKeep } from "./keep-start";
 import type { InboxListRow } from "./list-row";
-import { landAmongRows } from "./own-send-landing";
 import type { PaneSelection } from "./pane-selection";
 import { PANE_CONTENT_SELECTOR } from "./ReadingView";
+import { landAmongRows } from "./send-form-landing";
 import type { InboxDismissRow } from "./useInboxDismiss";
 
 const dismissSelector = "[data-inbox-dismiss]";
