@@ -2870,6 +2870,12 @@ func (s *Store) migrateSet(ctx context.Context, load func() ([]pgmigrate.Migrati
 func profileStoreReplay(ctx context.Context, t *testing.T) (context.Context, func()) {
 	t.Helper()
 	profile := make(map[string]storeReplayTiming)
+	ctx = pgmigrate.WithReplayLeafProbe(ctx, func(phase string, elapsed time.Duration) {
+		value := profile[phase]
+		value.count++
+		value.elapsed += elapsed
+		profile[phase] = value
+	})
 	return context.WithValue(ctx, storeReplayProbeKey{}, profile), func() {
 		for _, phase := range slices.Sorted(maps.Keys(profile)) {
 			value := profile[phase]

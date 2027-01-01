@@ -667,9 +667,11 @@ func (l Locking) Exec(ctx context.Context, tx pgx.Tx, migration Migration, signI
 	if err := migration.statementTimeoutRefusal(); err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}
+	finishPreExecutionPin := replayLeaf(ctx, "pre-execution-pin")
 	if err := l.Pin(ctx, tx); err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}
+	finishPreExecutionPin()
 	if end := leadingAccessShareNowait(migration.SQL); end != 0 {
 		if err := setDeclaredStatementTimeout(ctx, tx, migration); err != nil {
 			return err
@@ -697,9 +699,11 @@ func (l Locking) Exec(ctx context.Context, tx pgx.Tx, migration Migration, signI
 	if err := l.execWatched(ctx, tx.Conn(), migration, signIn, nil, nil); err != nil {
 		return err
 	}
+	finishPostExecutionPin := replayLeaf(ctx, "post-execution-pin")
 	if err := l.Pin(ctx, tx); err != nil {
 		return fmt.Errorf("migration %s: after its statements: %w", migration.Name, err)
 	}
+	finishPostExecutionPin()
 	return nil
 }
 
@@ -746,7 +750,9 @@ func leadingAccessShareNowait(sql string) int {
 }
 
 func (l Locking) takeFirstLocks(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) error {
+	finishFirstLockPlanning := replayLeaf(ctx, "first-lock-planning")
 	tables, err := firstLockTables(ctx, tx, migration.SQL)
+	finishFirstLockPlanning()
 	if err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}
@@ -769,10 +775,12 @@ func (l Locking) takeFirstLocks(ctx context.Context, tx pgx.Tx, migration Migrat
 	}
 	lock := "lock table " + strings.Join(qualified, ", ") + " in share update exclusive mode"
 	bound := LockTimeoutError{Migration: migration.Name, FirstLock: true, Timeout: firstTimeout}
+	finishFirstLockWatched := replayLeaf(ctx, "first-lock-watched")
 	err = l.watchExec(ctx, tx.Conn(), bound, signIn, false, func(ctx context.Context) error {
 		_, err := tx.Exec(ctx, lock)
 		return err
 	})
+	finishFirstLockWatched()
 	if err != nil {
 		return err
 	}
@@ -812,14 +820,18 @@ func (l Locking) execWatched(ctx context.Context, conn *pgx.Conn, migration Migr
 				sent()
 			}
 			started := time.Now()
+			finish := replayLeaf(ctx, "wire-nontransactional-sql")
 			_, err = conn.Exec(statementCtx, migration.SQL)
+			finish()
 			elapsed := time.Since(started)
 			err = statementCancellation(err, statementTimeout == 0 || elapsed < time.Duration(statementTimeout)*time.Millisecond)
 			if _, fromPostgres := errors.AsType[*pgconn.PgError](err); answered != nil && (err == nil || fromPostgres) {
 				answered(err)
 			}
 		} else {
+			finish := replayLeaf(ctx, "wire-transactional-sql")
 			_, err = conn.Exec(ctx, migration.SQL)
+			finish()
 		}
 		return err
 	}, opts...)
@@ -1490,4 +1502,19 @@ func (w *watch) stop(err error) (wait *LockWait, cancelled bool, watchErr error)
 	<-w.done
 	w.abandon()
 	return w.wait, w.cancelled, w.err
+}
+
+type replayLeafProbeKey struct{}
+
+func WithReplayLeafProbe(ctx context.Context, record func(string, time.Duration)) context.Context {
+	return context.WithValue(ctx, replayLeafProbeKey{}, record)
+}
+
+func replayLeaf(ctx context.Context, phase string) func() {
+	record, _ := ctx.Value(replayLeafProbeKey{}).(func(string, time.Duration))
+	if record == nil {
+		return func() {}
+	}
+	started := time.Now()
+	return func() { record(phase, time.Since(started)) }
 }

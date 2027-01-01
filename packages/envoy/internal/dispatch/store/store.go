@@ -631,17 +631,24 @@ func (s *Store) inMigrationLockTx(ctx context.Context, fn func(context.Context, 
 }
 
 func (s *Store) withSessionKey(ctx context.Context, key int64, name string, fn func(context.Context, *pgxpool.Conn) error) error {
+	finishAcquire := measureStoreReplay(ctx, "session-acquire")
 	conn, err := s.Pool.Acquire(ctx)
+	finishAcquire()
 	if err != nil {
 		return err
 	}
 	ctx, unmark := poolguard.HoldsConnection(ctx)
 	defer unmark()
+	finishKey := measureStoreReplay(ctx, "session-key")
 	if err := s.pollSessionKey(ctx, conn.Conn(), key, name); err != nil {
 		closeAndDrop(ctx, conn, s.lockTimeout())
 		return err
 	}
-	defer unlockSessionKey(conn, key, name)
+	finishKey()
+	defer func() {
+		defer measureStoreReplay(ctx, "session-unlock-reset")()
+		unlockSessionKey(conn, key, name)
+	}()
 	return fn(ctx, conn)
 }
 
