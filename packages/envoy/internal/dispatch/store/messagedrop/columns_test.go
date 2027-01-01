@@ -23,8 +23,6 @@ const (
 	dismissed    = `id = (select message_id from user_agent_thread_dismissed)`
 )
 
-// counterparts has, for each column of a message table that the comment side holds too, changes of the comment side. The comparison
-// names the post, with this reason, after each of them.
 var counterparts = map[string][]struct {
 	post    string
 	changes []string
@@ -99,7 +97,6 @@ var counterparts = map[string][]struct {
 
 const keyColumns = ` project_key owner parties target_project_keys target_owner_required target_parties copied_project_keys copied_owner_required copied_parties`
 
-// withoutCounterpart has the other columns, by the reason that each has none.
 var withoutCounterpart = []struct{ reason, table, columns string }{
 	{"the rules work the keys of a comment out from the comment", "messages", keyColumns + " writer_decides"},
 	{"the rules work the keys of a comment out from the comment", "message_deliveries", strings.Replace(keyColumns, " copied_project_keys", "", 1)},

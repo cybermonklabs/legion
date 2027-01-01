@@ -10,6 +10,9 @@
 \if :{?copies_for_each_later_edit} \else \set copies_for_each_later_edit 20 \endif
 
 set session_replication_role = replica;
+set statement_timeout = 0;
+set transaction_timeout = 0;
+set lock_timeout = 0;
 set synchronous_commit = off;
 set maintenance_work_mem = '512MB';
 

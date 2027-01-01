@@ -44,6 +44,7 @@ go_test(
     data = glob(["testdata/**"]),
     deadline = 60,  # keep
     services = ["postgres"],
+    shared_inner = True,  # keep
     tags = ["cpu:3"],  # keep
     deps = [
         ":messagedrop",

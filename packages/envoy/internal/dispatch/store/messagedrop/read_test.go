@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/messagedrop"
 )
 
-// inReplica gives work a transaction, rolled back after it, in which no trigger and no foreign key acts.
 func inReplica(t *testing.T, database *store.Store, work func(pgx.Tx)) {
 	t.Helper()
 	tx, err := database.Pool.Begin(t.Context())
@@ -38,7 +37,6 @@ func execIn(t *testing.T, tx pgx.Tx, statements ...string) {
 	}
 }
 
-// readAll gives the lines of the whole file.
 func readAll(t *testing.T, tx pgx.Tx) (lines [][2]string) {
 	t.Helper()
 	for statement := range strings.SplitAfterSeq(strings.TrimSuffix(messagedrop.CompareSQL, "\n"), ";\n") {
