@@ -111,15 +111,6 @@ var v1RoleHolderShape = roleHolderShape[issueRoleHolders]{oneSessionPerRole: tru
 
 var sessionRoleHolderShape = roleHolderShape[core.IssueRoleHolderSet]{oneSessionPerRole: false, answer: sessionRoleHoldersAnswer}
 
-func (s *Server) putIssueRoleHolders(w http.ResponseWriter, r *http.Request) {
-	var input issueRoleHoldersInput
-	if err := core.DecodeJSON(r, &input); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	putIssueRoleHoldersFrom(s.Server, w, r, input.asSetInput(), input.ExpectedRevision, v1RoleHolderShape, false)
-}
-
 func foldWins(a, b core.IssueRoleHolderSetRecord) bool {
 	if a.WorksStep != b.WorksStep {
 		return a.WorksStep
@@ -152,7 +143,6 @@ func putIssueRoleHoldersFrom[A any](
 	input core.IssueRoleHolderSetInput,
 	expectedRevision *int64,
 	shape roleHolderShape[A],
-	checkUnchanged bool,
 ) {
 	writer, err := s.RequestWriter(r, input.Actor)
 	if err != nil {
@@ -217,7 +207,7 @@ func putIssueRoleHoldersFrom[A any](
 			*expectedRevision, key))
 		return
 	}
-	if checkUnchanged && expectedRevision == nil {
+	if expectedRevision == nil {
 		same, stored, err := roleHolderSetUnchanged(r.Context(), s, key, input, writer.Actor.Proven, shape)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)

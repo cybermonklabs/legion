@@ -63,7 +63,7 @@ func (s *Server) listArtifactEvents(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := core.EventPageAtTheCut(r.Context(), events); err != nil {
+	if err := core.EventPageAtTheCut(r.Context(), events, ""); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}

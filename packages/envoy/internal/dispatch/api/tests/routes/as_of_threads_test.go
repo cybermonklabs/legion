@@ -16,12 +16,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -29,6 +30,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -158,6 +161,13 @@ func TestAPostDeletedAfterTheCutReadsAsDeletedInEveryThread(t *testing.T) {
 		{"the deleted message under its issue", issue + "/messages/" + message, true, []string{message}},
 		{"the deleted message's own read", "/api/v1/messages/" + message, true, []string{message}},
 		{"the quoting message's own read", "/api/v1/messages/" + quote, true, []string{message}},
+		{"the issue's /api/v2 comments", "/api/v2/issues/" + world.Issue + "/comments", true, []string{reply, askReply}},
+		{"the thread root's /api/v2 read", "/api/v2/comments/" + root, true, []string{reply}},
+		{"the deleted reply's /api/v2 read", "/api/v2/comments/" + reply, true, []string{reply}},
+		{"the deleted ask reply's /api/v2 read", "/api/v2/comments/" + askReply, true, []string{askReply}},
+		{"the issue's /api/v2 messages", "/api/v2/issues/" + world.Issue + "/messages", true, []string{message}},
+		{"the deleted message's /api/v2 read", "/api/v2/messages/" + message, true, []string{message}},
+		{"the quoting message's /api/v2 read", "/api/v2/messages/" + quote, true, []string{message}},
 		{"the issue's asks with their threads", issue + "/asks?thread=1", true, []string{askReply}},
 		{"the ask's own read", "/api/v1/asks/" + ask, true, []string{askReply}},
 		{"the inbox", "/api/v1/inbox?assignee=me", true, []string{askReply}},
@@ -221,11 +231,13 @@ func TestAPostDeletedAfterTheCutReadsAsDeletedInEveryThread(t *testing.T) {
 	for _, history := range []struct{ name, target string }{
 		{"the deleted reply's history", "/api/v1/comments/" + reply + "/history"},
 		{"the deleted message's history", "/api/v1/messages/" + message + "/history"},
+		{"the deleted reply's /api/v2 corrections", "/api/v2/comments/" + reply + "/corrections"},
+		{"the deleted message's /api/v2 corrections", "/api/v2/messages/" + message + "/corrections"},
 	} {
 		t.Run(history.name, func(t *testing.T) {
 			doc, _ := world.ReadAt(t, history.target, cut)
 			read, _ := doc.(map[string]any)
-			entries, _ := read["entries"].([]any)
+			entries := correctionsIn(doc)
 			if read["deleted_at"] == nil || len(entries) != 1 {
 				t.Fatalf("the history at the cut is %s, want the post's deleted_at and the one entry its edit before the cut wrote", apitest.AbbreviateValue(doc))
 			}
@@ -263,6 +275,8 @@ func TestAnIssueMessageEditedBeforeAndAfterTheCutReadsItsTextThen(t *testing.T) 
 		{"the issue's messages", issue + "/messages"},
 		{"the message under its issue", issue + "/messages/" + message},
 		{"the message's own read", "/api/v1/messages/" + message},
+		{"the issue's /api/v2 messages", "/api/v2/issues/" + world.Issue + "/messages"},
+		{"the message's /api/v2 read", "/api/v2/messages/" + message},
 	} {
 		t.Run(read.name, func(t *testing.T) {
 			if posts := apitest.PostsByID(world.ReadNow(t, read.target))[message]; len(posts) != 1 || posts[0].Object["body"] != "The draft as edited after the cut." {
@@ -292,6 +306,15 @@ func TestAnIssueMessageEditedBeforeAndAfterTheCutReadsItsTextThen(t *testing.T) 
 			t.Errorf("the history at the cut is %s, want the one body the edit before the cut replaced", apitest.AbbreviateValue(doc))
 		}
 	})
+}
+
+func correctionsIn(doc any) []any {
+	read, _ := doc.(map[string]any)
+	if items, paged := read["items"].([]any); paged {
+		return items
+	}
+	entries, _ := read["entries"].([]any)
+	return entries
 }
 
 // TestAPostsHistoryAtACutHoldsTheEntriesThen: both history routes answer at a cut the entries the
@@ -334,9 +357,8 @@ func TestAPostsHistoryAtACutHoldsTheEntriesThen(t *testing.T) {
 	world.Settle(t)
 
 	bodies := func(doc any) []any {
-		entries, _ := doc.(map[string]any)["entries"].([]any)
 		bodies := []any{}
-		for _, entry := range entries {
+		for _, entry := range correctionsIn(doc) {
 			bodies = append(bodies, entry.(map[string]any)["body"])
 		}
 		return bodies
@@ -354,6 +376,13 @@ func TestAPostsHistoryAtACutHoldsTheEntriesThen(t *testing.T) {
 		{"a comment deleted after the cut", "/api/v1/comments/" + doomed + "/history", []any{"", ""}, []any{""}, true},
 		{"a comment an older build edited before the history began", "/api/v1/comments/" + legacy + "/history",
 			[]any{"The comment as an older build edited it."}, []any{}, false},
+		{"a comment edited before and after the cut, on /api/v2", "/api/v2/comments/" + comment + "/corrections",
+			[]any{"The comment as edited before the cut.", "The comment as first written."}, []any{"The comment as first written."}, false},
+		{"a message edited before and after the cut, on /api/v2", "/api/v2/messages/" + message + "/corrections",
+			[]any{"The message as edited before the cut.", "The message as first written."}, []any{"The message as first written."}, false},
+		{"a comment deleted after the cut, on /api/v2", "/api/v2/comments/" + doomed + "/corrections", []any{"", ""}, []any{""}, true},
+		{"a comment an older build edited before the history began, on /api/v2", "/api/v2/comments/" + legacy + "/corrections",
+			[]any{"The comment as an older build edited it."}, []any{}, false},
 	} {
 		t.Run(row.what, func(t *testing.T) {
 			if got := bodies(world.ReadNow(t, row.target)); !slices.Equal(got, row.present) {
@@ -366,7 +395,11 @@ func TestAPostsHistoryAtACutHoldsTheEntriesThen(t *testing.T) {
 			if marked := doc.(map[string]any)["deleted_at"] != nil; marked != row.deleted {
 				t.Errorf("the history at the cut carries a deleted_at %t, want %t: the mark is the post's present one", marked, row.deleted)
 			}
-			paged, _ := world.ReadAt(t, row.target+"?"+url.Values{"before": {later.Format(time.RFC3339Nano)}}.Encode(), cut)
+			before := later.Format(time.RFC3339Nano)
+			if strings.HasPrefix(row.target, "/api/v2/") {
+				before += ",1"
+			}
+			paged, _ := world.ReadAt(t, row.target+"?"+url.Values{"before": {before}}.Encode(), cut)
 			if got := bodies(paged); !slices.Equal(got, row.then) {
 				t.Errorf("the page before a later time at the cut is %v, want %v", got, row.then)
 			}
@@ -777,18 +810,18 @@ func TestTheOpenAsksAtACutAreTheOnesOpenThen(t *testing.T) {
 	apitest.CloseIssue(t, world.Handler, twice)
 	reopen(twice)
 	apitest.CloseIssue(t, world.Handler, late)
-	apitest.AsOfWrite(t, world.Handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "ASOP", "name": "One closed ask"}, "alice")
-	apitest.AsOfWrite(t, world.Handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "ASOQ", "name": "Kept from alice"}, "alice")
+	apitest.AsOfWrite(t, world.Handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": "ASOP", "name": "One closed ask"}, "alice")
+	apitest.AsOfWrite(t, world.Handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": "ASOQ", "name": "Kept from alice"}, "alice")
 	setAuthor := func(ask, session string) {
 		t.Helper()
-		exec(`update asks set author = jsonb_set(author, '{id}', to_jsonb($2::text)) where id = $1`, ask, session)
+		facts.ExecItems(t, database.Pool, `update asks set author = jsonb_set(author, '{id}', to_jsonb($2::text)) where id = $1`, ask, session)
 	}
 	setAuthor(open(issue("ASOQ", "Kept from alice"), "in a project that alice may not see"), "asks-out-of-sight")
 	exec(`update projects set owner = 'bob', visibility = 'private' where key = 'ASOQ'`)
 	alone := open(issue("ASOP", "One closed ask"), "opened and closed three hours before the cut")
 	answer(alone)
 	exec(`update events set created_at = created_at - interval '3 hours' where type in ('ask.opened', 'ask.answered') and payload->>'id' = $1`, alone)
-	exec(`update asks set created_at = created_at - interval '3 hours',
+	facts.ExecItems(t, database.Pool, `update asks set created_at = created_at - interval '3 hours',
 		answer = jsonb_set(answer, '{at}', to_jsonb((answer->>'at')::timestamptz - interval '3 hours')) where id = $1`, alone)
 
 	cut := takeCut()
@@ -804,7 +837,7 @@ func TestTheOpenAsksAtACutAreTheOnesOpenThen(t *testing.T) {
 	setAuthor(open(late, "opened after the cut"), "asks-after-the-cut")
 	exec(`update asks set answer = jsonb_set(answer, '{at}', to_jsonb($2::timestamptz)) where id = $1`, stampedEarly, cut.Time().Add(-30*time.Minute))
 	exec(`update asks set resolution = resolution - 'at' where id = $1`, unstamped)
-	exec(`update asks set created_at = $2 where id = $1`, datedLate, cut.Time().Add(30*time.Minute))
+	facts.ExecItems(t, database.Pool, `update asks set created_at = $2 where id = $1`, datedLate, cut.Time().Add(30*time.Minute))
 	world.Settle(t)
 
 	listed := func(doc any) []string {
@@ -886,15 +919,14 @@ func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testi
 	t.Parallel()
 	recorder := &testserver.EventReads{}
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: apitest.NewAsOfListener(t), Tracer: recorder, Clock: clock.Real()})
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "ASOL", "name": "A long log"}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": "ASOL", "name": "A long log"}, "alice")
 	world := &testserver.AsOfThreadWorld{Handler: handler, Served: served}
 	world.Issue = apitest.AsOfIssue(t, handler, map[string]any{"project": "ASOL", "title": "The issue read"}).Key
 	other := apitest.AsOfIssue(t, handler, map[string]any{"project": "ASOL", "title": "Another issue"}).Key
+	facts.LetRowsDiffer(t, database.Pool)
 	exec := func(statement string, args ...any) {
 		t.Helper()
-		if _, err := database.Pool.Exec(t.Context(), statement, args...); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
+		apitest.SeedExec(t, database, "the log", statement, args...)
 	}
 	now := apitest.DatabaseClock(t, database)
 	exec(deliveredPosts, other, 700, now.Add(-sessionanswers.Window-2*time.Hour), apitest.AsOfListenerSession, false)
@@ -912,19 +944,36 @@ func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testi
 		return took
 	}
 	const added = 1000
-	lengthen := func() {
+	vacuum := func(tables string) {
 		t.Helper()
-		for _, from := range []time.Time{cut.Time().Add(-10 * time.Minute), cut.Time().Add(time.Millisecond)} {
-			exec(`insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at)
-				select $1, (select max(seq) from events where issue_key = $1) + g, 'result.recorded', '{"kind":"user","id":"alice"}',
-					jsonb_build_object('id', gen_random_uuid()), false, $3::timestamptz + g * interval '1 millisecond', $3::timestamptz + g * interval '1 millisecond'
-				from generate_series(1, $2::int) g`, world.Issue, added, from)
-			exec(deliveredPosts, other, added, from, "another-agent", true)
-		}
-		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum (analyze)`); err != nil {
+		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum (analyze)`+tables); err != nil {
 			t.Fatal(err)
 		}
 	}
+	lengthen := func() {
+		t.Helper()
+		if err := storetest.WithoutStatementTimeout(t.Context(), database.Pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(t.Context(), `set local session_replication_role = replica`); err != nil {
+				return err
+			}
+			for _, from := range []time.Time{cut.Time().Add(-10 * time.Minute), cut.Time().Add(time.Millisecond)} {
+				if _, err := tx.Exec(t.Context(), `insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at)
+					select $1, (select max(seq) from events where issue_key = $1) + g, 'result.recorded', '{"kind":"user","id":"alice"}',
+						jsonb_build_object('id', gen_random_uuid()), false, $3::timestamptz + g * interval '1 millisecond', $3::timestamptz + g * interval '1 millisecond'
+					from generate_series(1, $2::int) g`, world.Issue, added, from); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(t.Context(), deliveredPosts, other, added, from, "another-agent", true); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("lengthen the log: %v", err)
+		}
+		vacuum(" events, comments, comment_deliveries, messages, message_deliveries")
+	}
+	vacuum("")
 	lengthen()
 	apitest.RequireNoMoreWork(t, targets, 0, read, lengthen)
 }
@@ -948,7 +997,7 @@ func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: recorder, Clock: clock.Real()})
 	issues := map[string]string{}
 	for _, project := range []string{"BUSY", "QUIET", "OTHER"} {
-		apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "Asks at a cut"}, "alice")
+		apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": project, "name": "Asks at a cut"}, "alice")
 		issues[project] = apitest.AsOfIssue(t, handler, map[string]any{"project": project, "title": "Asks at a cut"}).Key
 	}
 	cut := apitest.DatabaseCut(t, database)
@@ -964,7 +1013,7 @@ func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 	ask("BUSY", 1, since.Add(time.Minute), "asks-here", true)
 	ask("QUIET", 5, since.Add(-time.Hour), "asks-rarely", false)
 	sinceThen := "&since=" + url.QueryEscape(since.Format(time.RFC3339))
-	const project, agent = "/api/v1/asks/open?project=", "/api/v1/asks/open?author_session="
+	const project, agent, v2 = "/api/v1/asks/open?project=", "/api/v1/asks/open?author_session=", "/api/v2/asks?sort=created_at&include=thread&"
 	want := map[string]askroutes.OpenAsksResponse{
 		project + "BUSY" + sinceThen:      {Count: 40, OpenedSince: true},
 		project + "QUIET":                 {Count: 5},
@@ -972,6 +1021,9 @@ func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 		agent + "asks-here":               {Count: 40},
 		agent + "asks-here" + sinceThen:   {Count: 40, OpenedSince: true},
 		agent + "asks-rarely" + sinceThen: {Count: 5},
+		v2 + "project=BUSY":               {Count: 40},
+		v2 + "project=QUIET":              {Count: 5},
+		v2 + "author_session=asks-here":   {Count: 40},
 	}
 	read := func(target string, tables ...string) apitest.RowsRead {
 		t.Helper()
@@ -1584,23 +1636,31 @@ func TestAnAnchoredReadAtACutLeavesTheBlocksPlaceOut(t *testing.T) {
 	})).ID
 	cut := takeCut()
 	for _, read := range []struct{ name, target, object string }{
-		{"the comment's own read", "/api/v1/comments/" + comment, "comment"},
-		{"the ask's own read", "/api/v1/asks/" + ask, "ask"},
+		{"the comment's own read", "/api/v1/comments/" + comment, "/comment"},
+		{"the ask's own read", "/api/v1/asks/" + ask, "/ask"},
+		{"the comment's /api/v2 read", "/api/v2/comments/" + comment, ""},
 	} {
 		t.Run(read.name, func(t *testing.T) {
-			if present, _ := world.ReadNow(t, read.target).(map[string]any)[read.object].(map[string]any); present["anchor_block"] == nil {
+			anchored := func(doc any) map[string]any {
+				object, _ := doc.(map[string]any)
+				if member := strings.TrimPrefix(read.object, "/"); member != "" {
+					object, _ = object[member].(map[string]any)
+				}
+				return object
+			}
+			if present := anchored(world.ReadNow(t, read.target)); present["anchor_block"] == nil {
 				t.Fatalf("the present read gives no anchor_block: %s", apitest.AbbreviateValue(present))
 			}
 			doc, absent := world.ReadAt(t, read.target, cut)
-			object, _ := doc.(map[string]any)[read.object].(map[string]any)
+			object := anchored(doc)
 			if value, given := object["anchor_block"]; given {
-				t.Errorf("/%s/anchor_block at the cut is %s, which no record at the cut gives: the read leaves it out", read.object, apitest.AbbreviateValue(value))
+				t.Errorf("%s/anchor_block at the cut is %s, which no record at the cut gives: the read leaves it out", read.object, apitest.AbbreviateValue(value))
 			}
-			if !apitest.NamedAbsent(absent, "/"+read.object+"/anchor_block") {
-				t.Errorf("the answer at the cut names %v absent, want /%s/anchor_block", absent, read.object)
+			if !apitest.NamedAbsent(absent, read.object+"/anchor_block") {
+				t.Errorf("the answer at the cut names %v absent, want %s/anchor_block", absent, read.object)
 			}
 			if object["anchor"] == nil {
-				t.Errorf("/%s/anchor at the cut is not given: the anchor is the row's", read.object)
+				t.Errorf("%s/anchor at the cut is not given: the anchor is the row's", read.object)
 			}
 		})
 	}
@@ -1853,6 +1913,11 @@ func TestADirectThreadAtACutIsReadByTheSessionRuleThen(t *testing.T) {
 		{"a session whose reply came after the cut", "/api/v1/messages/" + root.ID + "?session=s2", http.StatusForbidden, "THREAD_FORBIDDEN", http.StatusOK},
 		{"a conversation written after the cut", "/api/v1/messages/" + laterID + "?session=s1", http.StatusNotFound, "", http.StatusOK},
 		{"a read that names no session", "/api/v1/messages/" + root.ID, http.StatusBadRequest, "SESSION_REQUIRED", http.StatusBadRequest},
+		{"the root's session, on /api/v2", "/api/v2/messages/" + root.ID + "?session=s1", http.StatusOK, "", http.StatusOK},
+		{"a session whose reply came after the cut, on /api/v2", "/api/v2/messages/" + root.ID + "?session=s2", http.StatusForbidden, "THREAD_FORBIDDEN", http.StatusOK},
+		{"a conversation written after the cut, on /api/v2", "/api/v2/messages/" + laterID + "?session=s1", http.StatusNotFound, "MESSAGE_NOT_FOUND", http.StatusOK},
+		{"a read that names no session, on /api/v2", "/api/v2/messages/" + root.ID, http.StatusBadRequest, "SESSION_REQUIRED", http.StatusBadRequest},
+		{"the corrections of a session whose reply came after the cut", "/api/v2/messages/" + root.ID + "/corrections?session=s2", http.StatusForbidden, "THREAD_FORBIDDEN", http.StatusOK},
 	} {
 		t.Run(row.what, func(t *testing.T) {
 			if now := read(t, row.target, false); now.Code != row.nowStatus {
@@ -1869,9 +1934,15 @@ func TestADirectThreadAtACutIsReadByTheSessionRuleThen(t *testing.T) {
 				if named := then.Header().Get(contracts.DispatchAsOfHeader); named != cut.String() {
 					t.Errorf("the read at the cut names %s %q, want the cut %s", contracts.DispatchAsOfHeader, named, cut)
 				}
-				thread := apitest.DecodeBody[conversations.MessageReadForTest](t, then)
-				if thread.Message.ID != root.ID || len(thread.Replies) != 1 {
-					t.Errorf("the thread at the cut is %s with %d replies, want %s with s1's one reply", thread.Message.ID, len(thread.Replies), root.ID)
+				thread := apitest.DecodeBody[struct {
+					ID      string `json:"id"`
+					Message struct {
+						ID string `json:"id"`
+					} `json:"message"`
+					Replies []json.RawMessage `json:"replies"`
+				}](t, then)
+				if id := thread.ID + thread.Message.ID; id != root.ID || len(thread.Replies) != 1 {
+					t.Errorf("the thread at the cut is %s with %d replies, want %s with s1's one reply", id, len(thread.Replies), root.ID)
 				}
 			}
 		})

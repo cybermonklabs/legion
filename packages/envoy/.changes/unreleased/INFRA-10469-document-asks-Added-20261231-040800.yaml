@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `GET /api/v2/issues/{key}/asks` takes `artifact=<document id>`, which keeps the asks about one document
+  of the issue, and `include_issue_open=true`, which adds the issue's other open asks to them.
+  `state` filters what the two keep, and the answer is a page with an exact `total`. An `artifact`
+  that is no full id, and `include_issue_open=true` with no `artifact`, are 400 `INVALID_QUERY`.
+time: 2026-12-31T04:08:00Z
+custom:
+  Issue: INFRA-10469

@@ -26,6 +26,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"?after=<cursor> answers what changed since the read that answered it, {session_id, cursor, changed, removed}: changed is each item a write since touched that this list renders over the last 7 days, at its current words, newest first; " +
 		"removed names by kind and id each such item the caller may read that the session reached but the list no longer renders; cursor is the next read's. " +
 		"An item that changed through no event naming it, such as its issue's title or its document's name, keeps what the session last read until it reads the whole list again, and so does one whose event, written more than 72 hours before the cursor, the outbox published only after the read that answered the cursor. " +
+		"An item whose copy the outbox recorded as sent to the session only after it had published the item's event can be missing until the session reads the whole list again. " +
 		"after beside since or max_chars, a second after, or an after no read answered is 400 INVALID_QUERY; a cursor the event log no longer holds (its event gone, or its id naming another event once the log was reset, or the log after it older than 7 days), or one more than 250 events behind the log's horizon, is 409 ANSWERS_CURSOR_STALE, and the caller reads the whole list again.",
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: apiMoveServer}).ListSessionAnswers(arg0, arg1)
@@ -36,10 +37,5 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		Status: http.StatusOK, Response: displaymodel.SessionAnswersResponse{}, Params: apiaccess.SessionAnswersQuery{},
 		Also: []core.RouteAnswer{{Status: http.StatusOK, Body: displaymodel.SessionAnswersChanges{}}},
 	},
-	AbsentFields: []asof.AbsentField{
-		{Pointer: "/items", Reason: asof.ReasonSessionPublication},
-		{Pointer: "/items/*/ask/question", Reason: asof.ReasonAskWording},
-		{Pointer: "/items/*/ask/question_tree", Reason: asof.ReasonAskWording},
-		{Pointer: "/total", Reason: asof.ReasonSessionPublication},
-	},
+	AbsentFields: asof.SessionAnswersFields(),
 })

@@ -3,7 +3,6 @@ package api
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
@@ -13,7 +12,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
-		Read:  core.ReadNoHistory,
+		Read:  core.AnswersAtACut(core.ReadNoHistory, apiissues.IssueReadAtACutText),
 		Judge: &core.JudgeAdmission{Queries: []string{"", "exclude=artifacts"}},
 		Description: "Read one issue: its own fields, and artifacts, its documents, files and images in " +
 			"creation order as GET /api/v2/issues/{key}/artifacts lists them. exclude=artifacts leaves artifacts " +
@@ -54,7 +53,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"its Legion state from what the Legion intake recorded of the daemon of its project, the body a " +
 			"/ws/live legion_issue view of it carries. In legion, configured is whether that project names a Legion " +
 			"daemon, state is null where the daemon does not record the issue, read is the newest read of the daemon, " +
-			"{at, ok, error}, or null where none was recorded, and runs_revision counts the tuples of its runs, 0 with no " +
+			"{at, ok, error}, for a caller who does not see every project the newest one about projects they see, " +
+			"or null where none was recorded, and runs_revision counts the tuples of its runs, 0 with no " +
 			"run, and grows with each write of a run that stores something new; a write sent again leaves it. " +
 			"In state, phase_since is when Dispatch stored the phase, and phase_start_seen is false where that phase is " +
 			"the first that Dispatch stored for the issue; roles has one entry for each role with a claim, [] when none " +
@@ -88,15 +88,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"includes cancelled_close_seq from its latest close event. This read does not query documents, versions, asks, " +
 			"comments or children. If Dispatch-Trees: 1 is set " +
 			"and the components attachment has mode none, the response also has the stored reason tree in " +
-			"components_reason_tree. The Legion daemon uses exclude=artifacts for its IssueRow read. This route " +
-			"does not read at a past cut. A read-only token that carries a cut receives 403 " +
-			contracts.DispatchAsOfTokenNotServed + ". This route rejects undeclared query keys with 400 QUERY_KEY_UNKNOWN " +
+			"components_reason_tree. The Legion daemon uses exclude=artifacts for its IssueRow read. This route rejects undeclared query keys with 400 QUERY_KEY_UNKNOWN " +
 			"before any issue lookup. A server that predates exclude names that key in the refusal.",
 		Handler:  (&server{Server: s}).getIssueV2,
 		Resource: "issues", Kind: core.KindItemForAPI, Key: "{key}",
-		Query:       apiissues.IssueReadV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: apiissues.IssueReadV2{}},
-		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, core.IssueMissingRefusal},
-		RefusalForm: core.RefusalProblem,
+		Query:        apiissues.IssueReadV2Query{},
+		Shape:        core.RouteShape{Status: http.StatusOK, Response: apiissues.IssueReadV2{}},
+		AbsentFields: apiissues.IssueReadAbsentFields(),
+		Refusals:     []apicode.Refusal{core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.FormNotServedAtACutRefusal},
 	}
 })

@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `GET /api/v2/comments/{id}` takes `delivery_session`, `delivery_target` and `delivery_attempt`, and
+  `GET /api/v2/messages/{id}` answers a session that took over the thread. Both name the session it
+  took over in `replaced_session`, as their `/api/v1` reads do.
+time: 2026-12-31T14:05:00Z
+custom:
+  Issue: INFRA-10465

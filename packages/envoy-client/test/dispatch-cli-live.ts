@@ -154,7 +154,7 @@ export function dispatchCliLive(options: DispatchCliLiveOptions): DispatchCliLiv
     holders: Readonly<Record<string, string>>
   ): Promise<void> => {
     const project = issue.split("-", 1)[0];
-    await asMachine("PUT", `/api/v1/issues/${issue}/role-holders`, {
+    await asMachine("PUT", `/api/v2/issues/${issue}/role-holder-set`, {
       holders: Object.entries(holders).map(([role, holder]) => ({ role, session: holder })),
       actor: { kind: "session", id: `legion-daemon:${project}` },
     });

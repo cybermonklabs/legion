@@ -8,8 +8,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -43,8 +43,8 @@ func TestUnderTaskSynchronizationNewsQueuesNoStartOfAWorkerTheTaskPathHoldsNoLau
 			r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, 1)
 			worker := r.holder(reconcileChild, claim.RoleImplementer, supervise.StateIdle, 1)
 			r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateWorking, 0)
-			r.client.answer = func(pair record.VersionPair) (dispatch.ArtifactChanges, error) {
-				return dispatch.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To, DecisionOnly: true}, nil
+			r.client.answer = func(pair record.VersionPair) (documents.ArtifactChanges, error) {
+				return documents.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To, DecisionOnly: true}, nil
 			}
 			logs, log := watchedLog()
 			r.runner.log = log

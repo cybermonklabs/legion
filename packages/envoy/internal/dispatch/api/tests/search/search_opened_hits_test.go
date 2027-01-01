@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -219,6 +220,17 @@ func holderOf(t *testing.T, rig *testserver.BrokerTokenRig, machine *testserver.
 	}
 }
 
+func signedInAs(t *testing.T, rig *testserver.BrokerTokenRig, login string) sendAs {
+	t.Helper()
+	return func(method, target string, body any) *httptest.ResponseRecorder {
+		t.Helper()
+		if method == http.MethodPost {
+			return apitest.KeyedRequest(t, rig.Handler, method, target, body, login, uuid.NewString())
+		}
+		return apitest.DispatchRequest(t, rig.Handler, method, target, body, login)
+	}
+}
+
 func searchPageAs(t *testing.T, rig *testserver.BrokerTokenRig, send sendAs, target string) (string, []displaymodel.SearchResult) {
 	t.Helper()
 	response := send(http.MethodGet, target, nil)
@@ -299,7 +311,7 @@ func TestAnOpenedHitTheCallersTokenMayNotReadIsRefusedAsAWrongGuess(t *testing.T
 		storedOpenedHit{Rank: seenRank, Kind: "issue", ItemID: seen.Key}, storedOpenedHit{Rank: hiddenRank, Kind: "issue", ItemID: hidden.Key})
 }
 
-func TestAnOpenedHitOfAnotherSessionsConversationIsAnsweredAsNoRecord(t *testing.T) {
+func TestAnOpenedHitOfAConversationsCommentIsStoredForItsOwnSessionAlone(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRig(t)
 	for _, project := range []string{"HOME", "AWAY"} {
@@ -334,12 +346,7 @@ func TestAnOpenedHitOfASearchTheCallerMayNotListIsAnsweredAsNoRecord(t *testing.
 	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, "VAULT")
 	machine := testserver.NewBrokerCaller(t)
 	maker, other := listingAgent(t, rig, machine, "ses_c3c3c3c3c3c3"), listingAgent(t, rig, machine, "ses_b2b2b2b2b2b2", "OPEN")
-	alice := func(method, target string, body any) *httptest.ResponseRecorder {
-		if method == http.MethodPost {
-			return apitest.KeyedRequest(t, rig.Handler, method, target, body, "alice", uuid.NewString())
-		}
-		return apitest.DispatchRequest(t, rig.Handler, method, target, body, "alice")
-	}
+	alice := signedInAs(t, rig, "alice")
 	search, page := searchPageAs(t, rig, maker, "/api/v1/search?q=lanternwick")
 	rank := rankOnPage(t, page, "issue", open.Key)
 	own, ownPage := searchPageAs(t, rig, alice, "/api/v1/search?q=lanternwick")
@@ -356,6 +363,56 @@ func TestAnOpenedHitOfASearchTheCallerMayNotListIsAnsweredAsNoRecord(t *testing.
 	stored := storedOpenedHit{Rank: rank, Kind: "issue", ItemID: open.Key}
 	requireOpenedHits(t, rig.Database, "the hits of the agent's search", search, stored, stored)
 	requireOpenedHits(t, rig.Database, "the hits of alice's search", own, storedOpenedHit{Rank: ownRank, Kind: "issue", ItemID: open.Key})
+}
+
+// TestAPersonalTokenOrAServiceAccountOpensAHitOfItsOwnSearchWhileAProjectIsHiddenFromIt: VAULT is
+// private and alice's, so bob, a full member, and a service account may not read it. bob's personal
+// token, whose list names no project, and the service account each search over every project. A
+// broker agent of bob is answered for a hit of the token's search as for a search id no record has,
+// and so is bob's token for a hit of the service account's search; each stores none. The token and
+// the service account each store their hit of their own search.
+func TestAPersonalTokenOrAServiceAccountOpensAHitOfItsOwnSearchWhileAProjectIsHiddenFromIt(t *testing.T) {
+	t.Parallel()
+	issuer := apitest.NewServiceTokenIssuer(t)
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Oidc: issuer.Verifier(t)})
+	open := apitest.CreateInteractionIssue(t, rig.Handler, "OPEN", "Ferngallow harbour wall", "Notes on the harbour wall.")
+	apitest.CreateInteractionIssue(t, rig.Handler, "VAULT", "Ferngallow tide tables", "Notes on the tide tables.")
+	apitest.SeedExec(t, rig.Database, "alice and bob, full members",
+		`insert into people (email, member_kind) values ('alice', 'full'), ('bob', 'full') on conflict (email) do update set member_kind = excluded.member_kind`)
+	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, "VAULT")
+	bobToken := bearerOf(t, rig, apitest.MintPersonalToken(t, rig.Handler, "bob", "bob's reader", nil).Token)
+	service := bearerOf(t, rig, issuer.MintMethod(t, apitest.ServiceTokenAudience))
+	machine := testserver.NewBrokerCaller(t)
+	answer := apitest.PersonScopedTokenAnswer(machine.Jkt)
+	answer.Person, answer.Session = "bob", "ses_d4d4d4d4d4d4"
+	rig.Broker.Says("a-token-of-bob", answer)
+	bobAgent := holderOf(t, rig, machine, "a-token-of-bob")
+	search, page := searchPageAs(t, rig, bobToken, "/api/v1/search?q=ferngallow")
+	rank := rankOnPage(t, page, "issue", open.Key)
+	serviceSearch, servicePage := searchPageAs(t, rig, service, "/api/v1/search?q=ferngallow")
+	serviceRank := rankOnPage(t, servicePage, "issue", open.Key)
+	if record := oneSearchRecord(t, rig.Database, "id = $1::uuid", serviceSearch); record.CallerKind != "service" {
+		t.Fatalf("the service account's search is recorded for a caller of kind %s, want service", record.CallerKind)
+	}
+
+	requireAnsweredAsNoRecord(t, rig, bobAgent, "while VAULT is private, a broker agent of bob on his token's search", search, "issue", open.Key, rank)
+	requireAnsweredAsNoRecord(t, rig, bobToken, "while VAULT is private, bob's token on the service account's search", serviceSearch, "issue", open.Key, serviceRank)
+	requireOpenedBy(t, "while VAULT is private, bob's token on its own search", bobToken, search, "issue", open.Key, rank)
+	requireOpenedBy(t, "while VAULT is private, the service account on its own search", service, serviceSearch, "issue", open.Key, serviceRank)
+	requireOpenedHits(t, rig.Database, "the hits of bob's token's search", search, storedOpenedHit{Rank: rank, Kind: "issue", ItemID: open.Key})
+	requireOpenedHits(t, rig.Database, "the hits of the service account's search", serviceSearch, storedOpenedHit{Rank: serviceRank, Kind: "issue", ItemID: open.Key})
+}
+
+func bearerOf(t *testing.T, rig *testserver.BrokerTokenRig, token string) sendAs {
+	t.Helper()
+	return func(method, target string, body any) *httptest.ResponseRecorder {
+		t.Helper()
+		request := apitest.NewAgentRequest(t, method, target, body, token)
+		if method == http.MethodPost {
+			request.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
+		}
+		return rig.Serve(request)
+	}
 }
 
 func TestALimitedMemberOpensAHitOfTheirOwnSearch(t *testing.T) {
@@ -377,19 +434,20 @@ func TestALimitedMemberOpensAHitOfTheirOwnSearch(t *testing.T) {
 		}
 		return nil
 	})
-	signedIn := func(login string) sendAs {
-		return func(method, target string, body any) *httptest.ResponseRecorder {
-			if method == http.MethodPost {
-				return apitest.KeyedRequest(t, rig.Handler, method, target, body, login, uuid.NewString())
-			}
-			return apitest.DispatchRequest(t, rig.Handler, method, target, body, login)
-		}
-	}
-	maker, other, full := signedIn(frank), signedIn(carol), signedIn(erin)
+	maker, other, full := signedInAs(t, rig, frank), signedInAs(t, rig, carol), signedInAs(t, rig, erin)
 	bar, barPage := searchPageAs(t, rig, maker, "/api/v1/search?q=quillmarsh")
 	barRank := rankOnPage(t, barPage, "issue", roster.Key)
 	named, namedPage := searchPageAs(t, rig, maker, "/api/v1/search?q=quillmarsh&project=LOST")
 	namedRank := rankOnPage(t, namedPage, "issue", lost.Key)
+	keyed, keyedPage := searchPageAs(t, rig, maker, "/api/v1/search?kind=issue&q="+roster.Key)
+	keyedRank := rankOnPage(t, keyedPage, "issue", roster.Key)
+	lostKey, lostKeyPage := searchPageAs(t, rig, maker, "/api/v1/search?kind=issue&q="+lost.Key)
+	lostKeyRank := rankOnPage(t, lostKeyPage, "issue", lost.Key)
+	for _, id := range []string{keyed, lostKey} {
+		if record := oneSearchRecord(t, rig.Database, "id = $1::uuid", id); record.Shape != core.SearchShapeIssueKey {
+			t.Fatalf("frank's search for an issue key has the shape %s, want %s", record.Shape, core.SearchShapeIssueKey)
+		}
+	}
 
 	requireAnsweredAsNoRecord(t, rig, other, "while every project is public, another restricted member on frank's search from the command bar", bar, "issue", roster.Key, barRank)
 	hits := "/api/v2/search-records/" + bar + "/opened-hits"
@@ -398,6 +456,7 @@ func TestALimitedMemberOpensAHitOfTheirOwnSearch(t *testing.T) {
 	requireOpenedBy(t, "while every project is public, frank's hit on his own search from the command bar", maker, bar, "issue", roster.Key, barRank)
 	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, "VAULT")
 	requireOpenedBy(t, "while VAULT is private, frank's hit on his own search from the command bar", maker, bar, "issue", roster.Key, barRank)
+	requireOpenedBy(t, "while VAULT is private, frank's hit on his own search for ROSTER's key, with no project", maker, keyed, "issue", roster.Key, keyedRank)
 	requireRefusedAsNoRecord(t, full, "while VAULT is private, a full member who may not see VAULT on frank's search from the command bar", bar, "issue", roster.Key, barRank)
 	apitest.AccessWrite(t, rig.Database, "take LOST from frank", func(tx pgx.Tx) error {
 		_, _, err := access.RemovePrincipal(context.Background(), tx, rig.Deps.Events, "LOST", access.PrincipalPerson, frank, by)
@@ -405,8 +464,10 @@ func TestALimitedMemberOpensAHitOfTheirOwnSearch(t *testing.T) {
 	})
 	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, "LOST")
 	requireAnsweredAsNoRecord(t, rig, maker, "once frank has lost LOST, frank on his own search of LOST", named, "issue", lost.Key, namedRank)
+	requireAnsweredAsNoRecord(t, rig, maker, "once frank has lost LOST, frank on his own search for LOST's key, with no project", lostKey, "issue", lost.Key, lostKeyRank)
 	stored := storedOpenedHit{Rank: barRank, Kind: "issue", ItemID: roster.Key}
 	requireOpenedHits(t, rig.Database, "the hits of frank's search from the command bar", bar, stored, stored)
+	requireOpenedHits(t, rig.Database, "the hits of frank's search for ROSTER's key", keyed, storedOpenedHit{Rank: keyedRank, Kind: "issue", ItemID: roster.Key})
 }
 
 func TestAnOpenedHitOfEachKindIsStoredUntilItsItemIsGone(t *testing.T) {

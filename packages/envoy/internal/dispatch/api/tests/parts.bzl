@@ -7,8 +7,7 @@ none, needs no edit of a BUILD file.
 
 A part runs the binary of its package's go_test, which the race detector instruments. The parts that
 hold a test to a plan, a count or a time that the race detector changes run one plain build of the
-package, which they share. So does each part that _PARTS lists after the package's first plain part: a
-part whose tests need the race detector comes before it.
+package, which they share: each says plain = True.
 """
 
 load("//bazel/go:defs.bzl", "anchored", "go_test_part")
@@ -144,7 +143,7 @@ _NO_DATABASE = {
 }
 
 # Each part by its target's name. `limit` is for a package that names the part in long_parts; in every
-# other package the part ends at 60 s.
+# other package the part ends at 60 s. The caller_reads groups hold tests of about the same total time.
 _PARTS = {
     group + "_test": _part(
         [group],
@@ -154,12 +153,13 @@ _PARTS = {
             "resources:memory:5000",
         ],
     )
-    for group in ["caller_reads_%d" % part for part in range(1, 13)] + ["route_inventory_1", "route_inventory_2"]
+    for group in ["caller_reads_%d" % part for part in range(1, 13)] + ["route_inventory_%d" % part for part in range(1, 3)]
 } | {
     "access_cases_test": _part(
         ["access_cases"],
         limit = _limit("medium", "long", 900),
         check = _SKIPS_CHECK,
+        tags = ["resources:memory:9600"],
     ),
     "architecture_notes_test": _part(
         ["architecture_notes"],
@@ -282,6 +282,14 @@ _PARTS = {
         ["independent_attestation"],
         check = _SKIPS_CHECK,
     ),
+    "kept_items_test": _part(
+        ["kept_items"],
+        check = _SKIPS_CHECK,
+        tags = [
+            "cpu:4",
+            "resources:memory:5000",
+        ],
+    ),
     # A change of cmd/listener runs this part and no shard.
     "listener_sends_test": _part(
         ["listener_sends"],
@@ -296,6 +304,18 @@ _PARTS = {
         check = _SKIPS_CHECK,
         tags = ["resources:memory:4000"],
     ),
+    # Each of these tests holds a live view to 1 s from a commit. Beside the package's other tests on
+    # their PostgreSQL server the view can be later than that.
+    "live_on_time_test": _part(
+        ["live_on_time"],
+        check = _SKIPS_CHECK,
+        tags = _MEMORY + ["cpu:4"],
+    ),
+    "live_visibility_test": _part(
+        ["live_visibility"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
+    ),
     "long_queue_test": _part(
         ["long_queue"],
         limit = _SHORT,
@@ -306,6 +326,59 @@ _PARTS = {
         check = _SKIPS_CHECK,
     ),
     "no_database_test": _part(["no_database"], **_NO_DATABASE),
+    # Package search's tests of the one keyword list, in parts that each end well inside 60 s.
+    "one_list_depth_test": _part(
+        ["one_list_depth"],
+        check = _SKIPS_CHECK,
+    ),
+    "one_list_indexes_test": _part(
+        ["one_list_indexes"],
+        check = _SKIPS_CHECK,
+    ),
+    "one_list_kind_scans_test": _part(
+        ["one_list_kind_scans"],
+        check = _SKIPS_CHECK,
+    ),
+    "one_list_order_test": _part(
+        ["one_list_order"],
+        check = _SKIPS_CHECK,
+    ),
+    "one_list_private_full_test": _part(
+        ["one_list_private_full"],
+        check = _SKIPS_CHECK,
+    ),
+    "one_list_private_keywords_test": _part(
+        ["one_list_private_keywords"],
+        check = _SKIPS_CHECK,
+    ),
+    "one_list_scores_test": _part(
+        ["one_list_scores"],
+        check = _SKIPS_CHECK,
+    ),
+    "one_list_settings_test": _part(
+        ["one_list_settings"],
+        check = _SKIPS_CHECK,
+    ),
+    "one_list_ties_test": _part(
+        ["one_list_ties"],
+        check = _SKIPS_CHECK,
+    ),
+    "one_list_totals_test": _part(
+        ["one_list_totals"],
+        check = _SKIPS_CHECK,
+    ),
+    "one_list_twins_test": _part(
+        ["one_list_twins"],
+        check = _SKIPS_CHECK,
+    ),
+    "one_list_upkeep_test": _part(
+        ["one_list_upkeep"],
+        check = _SKIPS_CHECK,
+    ),
+    "one_list_ways_test": _part(
+        ["one_list_ways"],
+        check = _SKIPS_CHECK,
+    ),
     # Package routes' tests that render the OpenAPI documents themselves, in two parts: most of the time
     # of its tests that use no database, which cannot all run inside 60 s beside the other tests of a CI
     # run.
@@ -317,6 +390,10 @@ _PARTS = {
     ),
     "plan_deliveries_test": _part(
         ["plan_deliveries"],
+        check = _SKIPS_CHECK,
+    ),
+    "private_projects_lists_test": _part(
+        ["private_projects_lists"],
         check = _SKIPS_CHECK,
     ),
     "reads_rest_on_test": _part(
@@ -469,6 +546,11 @@ _PARTS = {
         check = _CASES_CHECK,
         plain = True,
     ),
+    "edit_time_test": _part(
+        ["edit_time"],
+        check = _CASES_CHECK,
+        plain = True,
+    ),
     "issue_list_test": _part(
         ["issue_list_gathering"],
         check = _SKIPS_CHECK,
@@ -534,16 +616,19 @@ _PARTS = {
         env = {"DISPATCH_API_ISSUE_LIST_CORPORA": "access-tree"},
         plain = True,
     ),
-    "norace_test": _part(
-        [
-            "norace",
-            "issue_list_scale",
-        ],
+    "issue_list_scale_test": _part(
+        ["issue_list_scale"],
         check = _SKIPS_CHECK,
         env = {
             "DISPATCH_API_ISSUE_LIST_CORPORA": "production",
             "DISPATCH_ISSUE_LIST_SCALE_TESTS": "1",
         },
+        plain = True,
+        tags = _ALONE,
+    ),
+    "norace_test": _part(
+        ["norace"],
+        check = _SKIPS_CHECK,
         plain = True,
     ),
     "on_request_test": _part(
@@ -555,13 +640,12 @@ _PARTS = {
             "DISPATCH_BENCH_OUT",
             "DISPATCH_BENCH_PASS",
             "DISPATCH_BENCH_TIMING",
+            "DISPATCH_MARK_COST_MEASURE",
             "DISPATCH_PRIORITIES_ANSWER_FILE",
             "DISPATCH_PRIORITIES_CORPUS_URL",
             "DISPATCH_PRIORITIES_HEAVY",
             "DISPATCH_READS_ANALYZED",
             "DISPATCH_READS_QUERY_SALT",
-            "DISPATCH_RECORD_BASE",
-            "DISPATCH_RECORD_GOLDENS",
             "DISPATCH_SEARCH_BACKLOG_MEASURE",
             "DISPATCH_SEARCH_WORKERS_MEASURE",
             "V1_ANSWERS_CHANGE_REPLY",
@@ -603,6 +687,14 @@ _PARTS = {
         plain = True,
         tags = _ALONE,
     ),
+} | {
+    "sight_walk_%d_test" % part: _part(
+        ["sight_walk_%d" % part],
+        check = _SKIPS_CHECK,
+        plain = True,
+        tags = _MEMORY + ["cpu:4"],
+    )
+    for part in range(1, 13)
 }
 
 # These parts add a build, a server or a setting to a test, or hold one that the race build leaves
@@ -612,6 +704,7 @@ _KEPT_BY_THE_GO_TEST = [
     "bm25_project_access",
     "bm25_ranker",
     "continued_walk",
+    "edit_time",
     "edit_time_rig",
     "edit_time_rows",
     "either_ranker",
@@ -660,7 +753,7 @@ def _declare(name, part, pattern, plain, long, capped, groups):
         name = name,
         size = limit.size,
         timeout = limit.timeout,
-        of = plain or _go_test_name(),
+        of = (part.plain and plain) or _go_test_name(),
         args = [
             "-test.run",
             pattern,
@@ -669,7 +762,7 @@ def _declare(name, part, pattern, plain, long, capped, groups):
         check = part.check,
         data = data or None,
         deadline = limit.deadline,
-        env = _ENV if name == "norace_test" and "issue_list_scale" not in groups else part.env,
+        env = part.env,
         env_inherit = part.env_inherit,
         services = part.services,
         shared = not own_build,

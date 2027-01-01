@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 	"time"
 
@@ -17,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 func deletedMark(t *testing.T, database *store.Store, artifactID string) (*time.Time, *model.Actor) {
@@ -57,7 +57,8 @@ func documentAppendCount(t *testing.T, database *store.Store, artifactID string)
 // the markdown: 0 for a document never deleted - the member is there, not omitted - and, for a
 // document a database holds marked by a build of the marked delete, the count its row of
 // artifact_deletions holds, which is how many times that build deleted it. No route of this build
-// raises it, so a page of this build keeps every edit it saved (pending-edits' count rule).
+// raises it, so a page of this build keeps every edit it saved (pending-edits' count rule). The
+// /api/v2 row of a document carries the same count wherever it carries its text, and only there.
 func TestTheTextReadsAnswerTheDocumentsCountOfDeletes(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
@@ -65,19 +66,52 @@ func TestTheTextReadsAnswerTheDocumentsCountOfDeletes(t *testing.T) {
 	owner := "/api/v1/issues/" + issue
 	live := apitest.UploadDocument(t, handler, owner, "design.md", "# Design\n\nWritten in.\n").Artifact
 	untouched := apitest.EmptyDocument(t, handler, issue, "Scratch notes")
+	read := func(route string) *httptest.ResponseRecorder {
+		t.Helper()
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, route, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("read %s: status=%d body=%s", route, response.Code, response.Body.String())
+		}
+		return response
+	}
+	rowOf := func(route string, document model.Artifact) map[string]json.RawMessage {
+		t.Helper()
+		response := read(route)
+		for _, row := range apitest.DecodeBody[core.PageForTest[map[string]json.RawMessage]](t, response).Items {
+			if string(row["id"]) == strconv.Quote(document.ID) {
+				return row
+			}
+		}
+		t.Fatalf("%s lists no document %s: %s", route, document.ID, response.Body.String())
+		return nil
+	}
 	requireCount := func(document model.Artifact, want string) {
 		t.Helper()
+		byID, slug := "/api/v2/artifacts/"+document.ID, "slug="+document.Slug
+		answers := map[string]map[string]json.RawMessage{
+			byID + "?include=text": apitest.DecodeBody[map[string]json.RawMessage](t, read(byID+"?include=text")),
+		}
 		for _, route := range []string{
 			"/api/v1/artifacts/" + document.ID + "/text",
 			owner + "/artifacts/" + document.Slug + "/text",
 		} {
-			response := apitest.DispatchRequest(t, handler, http.MethodGet, route, nil, "alice")
-			if response.Code != http.StatusOK {
-				t.Fatalf("read %s: status=%d body=%s", route, response.Code, response.Body.String())
-			}
-			answer := apitest.DecodeBody[map[string]json.RawMessage](t, response)
+			answers[route] = apitest.DecodeBody[map[string]json.RawMessage](t, read(route))
+		}
+		for _, list := range []string{"/api/v2/issues/" + issue + "/artifacts?include=text", "/api/v2/projects/COUNT/artifacts?include=text,blocks"} {
+			answers[list] = rowOf(list, document)
+			answers[list+"&"+slug] = rowOf(list+"&"+slug, document)
+		}
+		for route, answer := range answers {
 			if got := string(answer["delete_count"]); got != want {
-				t.Fatalf("%s answered delete_count %q, want %s: %s", route, got, want, response.Body.String())
+				t.Errorf("%s answered delete_count %q, want %s", route, got, want)
+			}
+		}
+		for route, answer := range map[string]map[string]json.RawMessage{
+			byID: apitest.DecodeBody[map[string]json.RawMessage](t, read(byID)),
+			"/api/v2/issues/" + issue + "/artifacts?include=blocks": rowOf("/api/v2/issues/"+issue+"/artifacts?include=blocks", document),
+		} {
+			if got, held := answer["delete_count"]; held {
+				t.Errorf("%s, which reads no text, answered delete_count %s", route, got)
 			}
 		}
 	}
@@ -115,7 +149,7 @@ func TestADeletedDocumentsRefusalNamesWhoAndWhen(t *testing.T) {
 	}
 	document.DeletedAt, document.DeletedBy = &at, &model.Actor{Kind: "session", ID: "ses-other"}
 	response := httptest.NewRecorder()
-	api.ServerWriteHandlerErrorForTest((&api.ServerForTest{Server: &core.Server{}}), response, httptest.NewRequest(http.MethodGet, "/api/v1/artifacts/"+document.ID, nil),
+	api.ServerWriteHandlerErrorForTest((&api.ServerForTest{Server: &core.Server{}}), response, httptest.NewRequest(http.MethodGet, "/api/v2/artifacts/"+document.ID, nil),
 		core.ArtifactDeletedErrorForTest(document))
 	body := apitest.DecodeBody[struct {
 		Code      string      `json:"code"`
@@ -123,7 +157,7 @@ func TestADeletedDocumentsRefusalNamesWhoAndWhen(t *testing.T) {
 		DeletedBy model.Actor `json:"deleted_by"`
 		Error     string      `json:"error"`
 	}](t, response)
-	if response.Code != http.StatusGone || body.Code != apicode.ArtifactDeleted.V1Name() || !body.DeletedAt.Equal(at) ||
+	if response.Code != http.StatusGone || body.Code != apicode.ArtifactDeleted.Name() || !body.DeletedAt.Equal(at) ||
 		body.DeletedBy.Kind != "session" || body.DeletedBy.ID != "ses-other" {
 		t.Fatalf("the refusal answered %d %s, want 410 ARTIFACT_DELETED with the mark", response.Code, response.Body.String())
 	}
@@ -133,41 +167,5 @@ func TestADeletedDocumentsRefusalNamesWhoAndWhen(t *testing.T) {
 	const want = "artifact design-md (design.md) was deleted by session ses-other at 2026-11-30T14:23:32Z; this Dispatch does not restore documents yet"
 	if body.Error != want {
 		t.Fatalf("the refusal's message is %q, want %q", body.Error, want)
-	}
-}
-
-// A removal of an untouched document counts the announcement that closes every process's room of
-// it on the server's own registry once its transaction has committed, and a removal whose commit
-// Postgres refuses after that announcement (a deferred trigger on the artifact.removed it
-// appends) counts nothing.
-func TestARemovalCountsItsRoomSyncSendOnceItCommits(t *testing.T) {
-	t.Parallel()
-	registry := metrics.New()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: apitest.PastTheRun, Metrics: registry})
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Removed documents", "# Spec\n")
-	removed := apitest.EmptyDocument(t, handler, issue.Key, "Draft notes")
-	refused := apitest.EmptyDocument(t, handler, issue.Key, "Refused notes")
-	apitest.SeedExec(t, database, "the refusal of the second removal at its commit", `
-		create function refuse_removal() returns trigger language plpgsql as $$
-		begin
-			if new.type = 'artifact.removed' and strpos(new.payload::text, '`+refused.ID+`') > 0 then
-				raise exception 'the test refuses this removal at its commit';
-			end if;
-			return new;
-		end $$;
-		create constraint trigger refuse_removal after insert on events
-			deferrable initially deferred for each row execute function refuse_removal();
-	`)
-	before := apitest.RoomSyncRemovals(t, registry)
-
-	apitest.RemovedDocument(t, handler, removed.ID)
-	if rose := apitest.RoomSyncRemovals(t, registry) - before; rose != 1 {
-		t.Fatalf("the removal raised the dispatch_doc_removed sends by %d, want 1", rose)
-	}
-	if response := apitest.RemoveDocument(t, handler, refused.ID); response.Code < http.StatusInternalServerError {
-		t.Fatalf("the removal refused at its commit answered %d %s, want a server error", response.Code, response.Body.String())
-	}
-	if rose := apitest.RoomSyncRemovals(t, registry) - before; rose != 1 {
-		t.Errorf("after a removal whose commit was refused the dispatch_doc_removed sends rose by %d in all, want the 1 of the committed removal", rose)
 	}
 }

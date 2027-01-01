@@ -29,7 +29,7 @@ func TestAnIssueCreateHoldsItsTreesAgainAfterAnInstallOvertakesIt(t *testing.T) 
 		}
 	}
 	passes, steps := 0, map[int]int{}
-	served.NearCopyGateRun = func() {
+	served.Hooks.NearCopyGateRun = func() {
 		passes++
 		if passes == 2 {
 			requireHeld("between the two passes", false)

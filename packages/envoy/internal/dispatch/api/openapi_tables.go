@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/dispatchwire/invocations"
 	"github.com/sjawhar/envoy/dispatchwire/issues"
+	legionwire "github.com/sjawhar/envoy/dispatchwire/legion"
 	"github.com/sjawhar/envoy/internal/contracts"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
@@ -35,6 +36,11 @@ import (
 )
 
 var schemaNames = map[reflect.Type]string{
+	reflect.TypeOf(issues.RankBand{}):    "BandEntries",
+	reflect.TypeOf(issues.RankHolder{}):  "Holder",
+	reflect.TypeOf(issues.RankReadSet{}): "ReadSet",
+	reflect.TypeOf(issues.RankUnread{}):  "Unread",
+
 	reflect.TypeOf(core.IssueSummary{}):                  "IssueReferenceSummary",
 	reflect.TypeOf(askroutes.OpenAskOwner{}):             "OpenAskItemOwner",
 	reflect.TypeOf(displaymodel.MyAnswerV2{}):            "MyAnswerRow",
@@ -50,7 +56,6 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(core.AcceptedComment{}):          "AcceptSuggestionResponse",
 	reflect.TypeOf(core.AcceptedDelivery{}):         "AcceptedMessageDelivery",
 	reflect.TypeOf(core.AgentResponse{}):            "Agent",
-	reflect.TypeOf(askroutes.UserAskSnooze{}):       "AskSnooze",
 	reflect.TypeOf(core.ClaimAnswer{}):              "ClaimedIssue",
 	reflect.TypeOf(core.CommentInput{}):             "CreateCommentInput",
 	reflect.TypeOf(core.CreateAgentTokenResponse{}): "CreatedAgentToken",
@@ -73,12 +78,15 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(displaymodel.AskEditRead{}):              "AskEditWithTrees",
 	reflect.TypeOf(displaymodel.AskEditPreviousRead{}):      "AskEditPreviousWithTrees",
 	reflect.TypeOf(displaymodel.ShapedComment{}):            "CommentWithTrees",
+	reflect.TypeOf(displaymodel.SuggestionRead{}):           "SuggestionWithTrees",
 	reflect.TypeOf(core.ShapedMessage{}):                    "MessageWithTrees",
 	reflect.TypeOf(displaymodel.ReplyBlockRead{}):           "ReplyBlockWithTrees",
 	reflect.TypeOf(core.ArtifactRead{}):                     "ArtifactWithTrees",
 	reflect.TypeOf(displaymodel.ArtifactApprovalWithTree{}): "ArtifactApprovalWithTrees",
 	reflect.TypeOf(core.GraphExcerptRead{}):                 "GraphExcerptWithTrees",
 	reflect.TypeOf(core.GraphEdgeRead{}):                    "GraphEdgeWithTrees",
+	reflect.TypeOf(displaymodel.GraphNodeWithTree{}):        "GraphNodeWithTrees",
+	reflect.TypeOf(core.RunReportRead{}):                    "ReceiptWithTrees",
 	reflect.TypeOf(displaymodel.AskRewriteRead{}):           "TextRewriteWithTrees",
 	reflect.TypeOf(displaymodel.RewriteWordingRead{}):       "TextWordingWithTrees",
 	reflect.TypeOf(core.ArchitectureTreeRead{}):             "ArchitectureTree",
@@ -173,31 +181,32 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 	{reflect.TypeOf(conversations.AcceptDeliveryStateInput{}), "envoy_stored_at"}:             rawField{Fragment: openAPITimestamp},
 	{reflect.TypeOf(conversations.AcceptDeliveryStateInput{}), "plugin_receipt_to_accept_ms"}: rawField{Fragment: openAPIPluginReceiptToAccept},
 
-	{reflect.TypeOf(askroutes.AnswerAskInput{}), "expected_answer_at"}:      rawField{Fragment: openAPITimestamp, Nullable: true},
-	{reflect.TypeOf(askroutes.AnswerAskInput{}), "expected_edited_at"}:      rawField{Fragment: openAPITimestamp, Nullable: true},
-	{reflect.TypeOf(apiinbox.AskMarkV2Input{}), "snoozed_until"}:            rawField{Fragment: openAPITimestamp, Nullable: true},
-	{reflect.TypeOf(core.CreateIssueInput{}), "assignee"}:                   rawField{Fragment: openAPIPersonEmail, Nullable: true},
-	{reflect.TypeOf(apiissues.PatchIssueV2Input{}), "design_gates_open"}:    rawField{Fragment: map[string]any{"type": "boolean"}, Nullable: true},
-	{reflect.TypeOf(core.UpdateIssueInput{}), "assignee"}:                   rawField{Fragment: openAPIPersonEmail, Nullable: true},
-	{reflect.TypeOf(core.CreateIssueInput{}), "components"}:                 rawField{GoType: core.IssueComponentsInput{}, Nullable: true},
-	{reflect.TypeOf(core.UpdateIssueInput{}), "components"}:                 rawField{GoType: core.IssueComponentsInput{}, Nullable: true},
-	{reflect.TypeOf(core.UpdateIssueInput{}), "parent"}:                     rawField{Fragment: openAPIIssueKey, Nullable: true},
-	{reflect.TypeOf(core.CreateIssueInput{}), "priority"}:                   rawField{Fragment: openAPIIssuePriority, Nullable: true},
-	{reflect.TypeOf(core.UpdateIssueInput{}), "priority"}:                   rawField{Fragment: openAPIIssuePriority, Nullable: true},
-	{reflect.TypeOf(core.CreateIssueInput{}), "repo"}:                       rawField{Fragment: openAPIRepository, Nullable: true},
-	{reflect.TypeOf(core.UpdateIssueInput{}), "repo"}:                       rawField{Fragment: openAPIRepository, Nullable: true},
-	{reflect.TypeOf(apiaccess.ProjectDefaultRepositoryInput{}), "repo"}:     rawField{Fragment: openAPIRepository, Nullable: true},
-	{reflect.TypeOf(apiaccess.PatchProjectV2Input{}), "default_repository"}: rawField{Fragment: openAPIRepository, Nullable: true},
-	{reflect.TypeOf(core.CreateIssueInput{}), "due_date"}:                   rawField{Fragment: openAPIDay, Nullable: true},
-	{reflect.TypeOf(core.UpdateIssueInput{}), "due_date"}:                   rawField{Fragment: openAPIDay, Nullable: true},
-	{reflect.TypeOf(core.CreateIssueInput{}), "blocked_by"}:                 rawField{Fragment: openAPICreateIssueDependencies},
-	{reflect.TypeOf(core.UpdateIssueInput{}), "blocked_by"}:                 rawField{Fragment: openAPIUpdateIssueDependencies},
-	{reflect.TypeOf(core.CreateIssueInput{}), "needs"}:                      rawField{Fragment: openAPICreateIssueDependencies},
-	{reflect.TypeOf(core.UpdateIssueInput{}), "needs"}:                      rawField{Fragment: openAPIUpdateIssueDependencies},
-	{reflect.TypeOf(core.ProjectControllerInput{}), "session"}:              rawField{Fragment: map[string]any{"type": "string", "minLength": 1}, Nullable: true},
-	{reflect.TypeOf(core.ProjectControllerInput{}), "revision"}:             rawField{Fragment: map[string]any{"type": "integer", "minimum": 0}},
-	{reflect.TypeOf(core.JsonArtifactUpload{}), "primary"}:                  uploadPrimaryField,
-	{reflect.TypeOf(core.JsonAgentArtifactUpload{}), "primary"}:             uploadPrimaryField,
+	{reflect.TypeOf(askroutes.AnswerAskInput{}), "expected_answer_at"}:       rawField{Fragment: openAPITimestamp, Nullable: true},
+	{reflect.TypeOf(askroutes.AnswerAskInput{}), "expected_edited_at"}:       rawField{Fragment: openAPITimestamp, Nullable: true},
+	{reflect.TypeOf(askroutes.DeclineAskStateInput{}), "expected_edited_at"}: rawField{Fragment: openAPITimestamp, Nullable: true},
+	{reflect.TypeOf(apiinbox.AskMarkV2Input{}), "snoozed_until"}:             rawField{Fragment: openAPITimestamp, Nullable: true},
+	{reflect.TypeOf(core.CreateIssueInput{}), "assignee"}:                    rawField{Fragment: openAPIPersonEmail, Nullable: true},
+	{reflect.TypeOf(apiissues.PatchIssueV2Input{}), "design_gates_open"}:     rawField{Fragment: map[string]any{"type": "boolean"}, Nullable: true},
+	{reflect.TypeOf(core.UpdateIssueInput{}), "assignee"}:                    rawField{Fragment: openAPIPersonEmail, Nullable: true},
+	{reflect.TypeOf(core.CreateIssueInput{}), "components"}:                  rawField{GoType: core.IssueComponentsInput{}, Nullable: true},
+	{reflect.TypeOf(core.UpdateIssueInput{}), "components"}:                  rawField{GoType: core.IssueComponentsInput{}, Nullable: true},
+	{reflect.TypeOf(core.UpdateIssueInput{}), "parent"}:                      rawField{Fragment: openAPIIssueKey, Nullable: true},
+	{reflect.TypeOf(core.CreateIssueInput{}), "priority"}:                    rawField{Fragment: openAPIIssuePriority, Nullable: true},
+	{reflect.TypeOf(core.UpdateIssueInput{}), "priority"}:                    rawField{Fragment: openAPIIssuePriority, Nullable: true},
+	{reflect.TypeOf(core.CreateIssueInput{}), "repo"}:                        rawField{Fragment: openAPIRepository, Nullable: true},
+	{reflect.TypeOf(core.UpdateIssueInput{}), "repo"}:                        rawField{Fragment: openAPIRepository, Nullable: true},
+	{reflect.TypeOf(apiaccess.ProjectDefaultRepositoryInput{}), "repo"}:      rawField{Fragment: openAPIRepository, Nullable: true},
+	{reflect.TypeOf(apiaccess.PatchProjectV2Input{}), "default_repository"}:  rawField{Fragment: openAPIRepository, Nullable: true},
+	{reflect.TypeOf(core.CreateIssueInput{}), "due_date"}:                    rawField{Fragment: openAPIDay, Nullable: true},
+	{reflect.TypeOf(core.UpdateIssueInput{}), "due_date"}:                    rawField{Fragment: openAPIDay, Nullable: true},
+	{reflect.TypeOf(core.CreateIssueInput{}), "blocked_by"}:                  rawField{Fragment: openAPICreateIssueDependencies},
+	{reflect.TypeOf(core.UpdateIssueInput{}), "blocked_by"}:                  rawField{Fragment: openAPIUpdateIssueDependencies},
+	{reflect.TypeOf(core.CreateIssueInput{}), "needs"}:                       rawField{Fragment: openAPICreateIssueDependencies},
+	{reflect.TypeOf(core.UpdateIssueInput{}), "needs"}:                       rawField{Fragment: openAPIUpdateIssueDependencies},
+	{reflect.TypeOf(legionwire.ProjectControllerWrite{}), "session"}:         rawField{Fragment: map[string]any{"type": "string", "minLength": 1}, Nullable: true},
+	{reflect.TypeOf(legionwire.ProjectControllerWrite{}), "revision"}:        rawField{Fragment: map[string]any{"type": "integer", "minimum": 0}},
+	{reflect.TypeOf(core.JsonArtifactUpload{}), "primary"}:                   uploadPrimaryField,
+	{reflect.TypeOf(core.JsonAgentArtifactUpload{}), "primary"}:              uploadPrimaryField,
 	{reflect.TypeOf(conversations.CreateBroadcastInput{}), "idempotency_key"}: rawField{Fragment: map[string]any{
 		"type": "string",
 		"description": "refused whenever present (400 INVALID_JSON): a broadcast's idempotency " +
@@ -305,7 +314,7 @@ func MultipartSchema(writesContent bool) map[string]any {
 		},
 		contracts.DispatchUploadSourceField: map[string]any{
 			"type": "string",
-			"description": "Only POST /api/v1/agents/{session_id}/artifacts uses this field for access log attribution. " +
+			"description": "Only an upload to an agent's conversation uses this field, for access log attribution. " +
 				"Send exactly one value equal to `" + contracts.DispatchFilePickerUploadSource + "` to mark a file picker upload.",
 		},
 	}

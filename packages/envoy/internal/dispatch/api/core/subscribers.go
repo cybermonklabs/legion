@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -274,18 +275,6 @@ func (s *Server) SubscriptionRemover(w http.ResponseWriter, r *http.Request, nam
 
 var errRemoverNotAdmitted = errors.New("api: a subscriber removal reached its handler with neither a person nor a credential that proves the path's session, which its caller rule refuses")
 
-func (s *Server) SubscriptionRemoverV1(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
-	_, human, ok := s.AdmittedCaller(w, r)
-	if !ok {
-		return model.Actor{}, false
-	}
-	var input ActorInput
-	if !human && !s.DecodeOptionalJSON(w, r, &input) {
-		return model.Actor{}, false
-	}
-	return s.SubscriptionRemover(w, r, input.Actor)
-}
-
 type UnsubscribeAnswer struct{}
 
 func SubscriptionOwnerColumn(own Owner) (column string, value any, err error) {
@@ -456,8 +445,10 @@ func (s *Server) WriteEnvoyError(w http.ResponseWriter, r *http.Request, err err
 		return
 	}
 	if errors.Is(err, envoy.ErrUnavailable) {
-		s.Log().Warn("dispatch: the Envoy listener did not answer",
-			append([]any{"operation", RouteName(r.Context()), "code", apicode.EnvoyUnavailable.Name()}, apirefusal.LogFields(err)...)...)
+		if !accesslog.ClosedByClient(w, err) {
+			s.Log().Warn("dispatch: the Envoy listener did not answer",
+				append([]any{"operation", RouteName(r.Context()), "code", apicode.EnvoyUnavailable.Name()}, apirefusal.LogFields(err)...)...)
+		}
 		WriteError(w, r, apicode.EnvoyUnavailable, listenerUnansweredMessage)
 		return
 	}

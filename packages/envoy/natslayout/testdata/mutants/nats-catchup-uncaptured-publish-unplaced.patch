@@ -1,0 +1,17 @@
+# nats-catchup-uncaptured-publish-unplaced: a notification publish of the storage grant that no capture holds finds no stream, so the grant's lists and dead letters are refused.
+# package: ./natslayout/
+# must fail: TestEachCatchupPublishGoesToTheStreamWhoseCaptureHoldsIt/no-capture
+# must fail: TestTopologyInputsDerivesCatchupStorageCallsFromTheProductionGrant
+--- a/packages/envoy/natslayout/catchup.go
++++ b/packages/envoy/natslayout/catchup.go
+@@ -35,10 +35,6 @@
+ 			if stream, err = capturingStream(captures, subject); err != nil {
+ 				return Inputs{}, err
+ 			}
+-			if stream == "" && strings.HasPrefix(subject, bus.NotificationTopicPrefix) {
+-				stream = bus.Stream
+-				in.CatchupStreamSubjects[stream] = append(in.CatchupStreamSubjects[stream], subject)
+-			}
+ 		}
+ 		if _, ok := targets[stream]; !ok {
+ 			return Inputs{}, fmt.Errorf("natslayout: catch-up's storage grant permits %s, which names no catch-up store", subject)

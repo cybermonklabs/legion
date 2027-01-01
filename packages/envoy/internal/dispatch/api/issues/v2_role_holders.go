@@ -7,8 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"net/http"
 	"slices"
-
-	"github.com/jackc/pgx/v5"
 )
 
 const issueRoleHoldersText = "holders, Legion's six roles in workflow order and then each other role, a " +
@@ -24,7 +22,7 @@ func (s *Server) putIssueRoleHoldersV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body := core.V2Body[issueRoleHoldersInput](r)
-	putIssueRoleHoldersFrom(s.Server, w, r, body.asSetInput(), body.ExpectedRevision, v1RoleHolderShape, true)
+	putIssueRoleHoldersFrom(s.Server, w, r, body.asSetInput(), body.ExpectedRevision, v1RoleHolderShape)
 }
 
 func (s *Server) putIssueRoleHolderSessionSet(w http.ResponseWriter, r *http.Request) {
@@ -32,12 +30,12 @@ func (s *Server) putIssueRoleHolderSessionSet(w http.ResponseWriter, r *http.Req
 		return
 	}
 	body := core.V2Body[core.IssueRoleHolderSetInput](r)
-	putIssueRoleHoldersFrom(s.Server, w, r, body, nil, sessionRoleHolderShape, true)
+	putIssueRoleHoldersFrom(s.Server, w, r, body, nil, sessionRoleHolderShape)
 }
 
 func roleHolderSetUnchanged[A any](ctx context.Context, s *core.Server, key string, sent core.IssueRoleHolderSetInput, daemonProven bool, shape roleHolderShape[A]) (bool, A, error) {
 	var zero A
-	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return false, zero, err
 	}

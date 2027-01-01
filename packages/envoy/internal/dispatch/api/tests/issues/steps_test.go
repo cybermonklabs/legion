@@ -31,6 +31,7 @@ import (
 	apiMoveAccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
@@ -113,6 +114,274 @@ func TestARunsSessionReportAndGenerationComeBackAsWritten(t *testing.T) {
 	}
 	if steps := apitest.StepsOf(t, handler, issue); len(steps) != 1 || apitest.AsJSON(t, steps[0]) != apitest.AsJSON(t, want) {
 		t.Fatalf("the read lists %+v, want the one record\n%s", steps, apitest.AsJSON(t, want))
+	}
+}
+
+func TestStepsWithholdRosterOnlyConversation(t *testing.T) {
+	t.Parallel()
+	tour := testserver.NewRouteTour(t)
+	issue := tour.Issue(t)
+	const agent = "same-worker-name"
+	const rosterOnly = "4f2f1e23-e67a-4d02-9df8-4cb99e36aa10"
+	const unknown = "4f2f1e23-e67a-4d02-9df8-4cb99e36aa11"
+	const liveSession = "4f2f1e23-e67a-4d02-9df8-4cb99e36aa12"
+	const firstSession = "first-worker-conversation"
+	const secondSession = "second-worker-conversation"
+
+	tour.Listener.Mu.Lock()
+	tour.Listener.Sessions = []map[string]any{
+		{"session_id": rosterOnly, "title": agent, "roles": []string{}, "state": "live"},
+		{"session_id": liveSession, "title": agent, "roles": []string{}, "state": "live"},
+	}
+	tour.Listener.Mu.Unlock()
+	tour.AgentStream.SetResponder(rosterOnly, false)
+	tour.AgentStream.SetReplay(liveSession, []byte(`{"v":1,"type":"replay","frames":[]}`))
+	tour.AgentStream.SetHistory(liveSession, contracts.AgentStreamHistoryProbe,
+		[]byte(`{"v":1,"kind":"history","session_id":"`+liveSession+`","frames":[]}`))
+	roster := apitest.WantStatus(t, "read the actual roster", apitest.DispatchRequest(t, tour.Handler,
+		http.MethodGet, "/api/v1/agents", nil, "alice"), http.StatusOK)
+	rows := apitest.DecodeBody[[]struct {
+		Session string `json:"session_id"`
+	}](t, roster)
+	listed := func(session string) bool {
+		for _, row := range rows {
+			if row.Session == session {
+				return true
+			}
+		}
+		return false
+	}
+	if len(rows) != 2 || !listed(rosterOnly) || !listed(liveSession) {
+		t.Fatalf("roster = %s, want %q and %q", roster.Body, rosterOnly, liveSession)
+	}
+
+	firstRoot := seedStepConversation(t, tour.Database, issue.Key, firstSession, "The first run kept the parser.")
+	secondRoot := seedStepConversation(t, tour.Database, issue.Key, secondSession, "The second run replaced the parser.")
+	nameRoot := seedStepConversation(t, tour.Database, issue.Key, agent, "A different conversation under the agent name.")
+	runs := []struct {
+		id, session, root string
+	}{
+		{uuid.NewString(), firstSession, firstRoot},
+		{uuid.NewString(), secondSession, secondRoot},
+		{uuid.NewString(), rosterOnly, ""},
+		{uuid.NewString(), unknown, ""},
+		{uuid.NewString(), liveSession, ""},
+	}
+	for i, run := range runs {
+		started := apitest.StepStart.Add(time.Duration(i) * time.Hour)
+		tour.WriteStep(t, issue, run.id, apitest.WithFields(apitest.TourStepStart(), map[string]any{
+			"agent": agent, "session": run.session, "started_at": started,
+			"ended_at": started.Add(time.Minute), "result": "passed",
+		}))
+	}
+
+	for _, version := range stepRouteVersions {
+		t.Run(strings.TrimPrefix(version, "/api/"), func(t *testing.T) {
+			records, eligible := readStepConversations(t, tour.Handler, version, issue.Key, "alice")
+			if len(records) != len(runs) {
+				t.Fatalf("Steps returned %+v, want %d runs", records, len(runs))
+			}
+			for _, run := range runs {
+				index := slices.IndexFunc(records, func(record model.StepRecord) bool { return record.ID == run.id })
+				if index < 0 {
+					t.Fatalf("Steps did not return run %s", run.id)
+				}
+				record := records[index]
+				if record.Agent != agent || record.Session != run.session {
+					t.Errorf("run %s returned agent %q and session %q, want %q and %q", run.id, record.Agent, record.Session, agent, run.session)
+				}
+				checkStepConversationDestination(t, tour.Handler, version, "alice", record.Session, run.root)
+			}
+			checkStepConversationDestination(t, tour.Handler, version, "alice", agent, nameRoot)
+			liveProbe := apitest.DispatchRequest(t, tour.Handler, http.MethodGet,
+				version+"/agents/"+liveSession+"/stream/history?before="+contracts.AgentStreamHistoryProbe, nil, "alice")
+			apitest.WantStatus(t, "the live session's history probe", liveProbe, http.StatusOK)
+			for _, session := range []string{rosterOnly, unknown} {
+				get := apitest.DispatchRequest(t, tour.Handler, http.MethodGet,
+					version+"/agents/"+session+"/stream/history?before="+contracts.AgentStreamHistoryProbe, nil, "alice")
+				apitest.ExpectRefusal(t, "an unanswered history probe for "+session, get, http.StatusConflict, apicode.AgentHistoryNoAnswer.Name())
+			}
+			if want := []string{liveSession, firstSession, secondSession}; version == "/api/v1" && !slices.Equal(eligible, want) {
+				t.Errorf("conversation_sessions = %v, want %v; roster-only %s and unknown %s have empty destinations", eligible, want, rosterOnly, unknown)
+			}
+		})
+	}
+
+	t.Run("private executing team", checkStepsWithholdPrivateExecutingTeamConversation)
+}
+
+func checkStepsWithholdPrivateExecutingTeamConversation(t *testing.T) {
+	t.Helper()
+	source := testserver.NewTaskWorkflowRig(t)
+	executor, team, attempt := issuestest.TakeNativeStepFromPrivateTeam(t, source)
+	apitest.SeedSnapshotReader(t, source.Database)
+	const session = "private-executing-team-conversation"
+	const unknown = "unknown-executing-team-conversation"
+	worker := executor.Worker(t, session)
+	apitest.WantStatus(t, "confirm the private team's launch", source.Call(t, http.MethodPut,
+		"/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, executor.Daemon, map[string]any{
+			"team_run": team, "session": worker.Token, "binding_id": uuid.NewString(),
+			"readiness_revision": source.LaunchRevision(t, attempt),
+		}), http.StatusOK)
+	root := seedStepConversation(t, source.Database, executor.Issue.Key, session, "The private team's implementation.")
+	apitest.SeedExec(t, source.Database, "record the private team's project as the one its worker works in",
+		`insert into session_projects (session_id, project_key) values ($1, $2) on conflict do nothing`,
+		session, core.LegionProjectOfForTest(executor.Issue.Key))
+
+	login := apitest.SnapshotReader
+	reader := testserver.TourPerson(login)
+	apitest.WantStatus(t, "verify the viewer cannot read the executing team's issue", executor.Call(t,
+		http.MethodGet, "/workflow", reader, nil), http.StatusNotFound)
+	for _, version := range stepRouteVersions {
+		records, eligible := readStepConversations(t, source.Handler, version, source.Issue.Key, login)
+		if len(records) != 0 || len(eligible) != 0 {
+			t.Errorf("%s leaked the private team's run or conversation: records=%+v, conversation_sessions=%v", version, records, eligible)
+		}
+		checkStepConversationDestination(t, source.Handler, version, login, session, "")
+		checkStepConversationDestination(t, source.Handler, version, login, unknown, "")
+	}
+
+	grant := "/api/v2/projects/" + core.LegionProjectOfForTest(executor.Issue.Key) + "/access/persons/" + login
+	apitest.WantStatus(t, "grant the same viewer access to the executing team", apitest.DispatchRequest(t, source.Handler,
+		http.MethodPut, grant, nil, "alice"), http.StatusOK)
+	apitest.WantStatus(t, "verify the viewer can now read the executing team's issue", executor.Call(t,
+		http.MethodGet, "/workflow", reader, nil), http.StatusOK)
+	for _, version := range stepRouteVersions {
+		records, eligible := readStepConversations(t, source.Handler, version, source.Issue.Key, login)
+		if len(records) != 1 || records[0].ID != attempt || records[0].Session != session {
+			t.Fatalf("%s after granting team access returned %+v, want run %s for session %s", version, records, attempt, session)
+		}
+		if version == "/api/v1" && !slices.Equal(eligible, []string{session}) {
+			t.Errorf("%s after granting team access: conversation_sessions = %v, want [%s]", version, eligible, session)
+		}
+		checkStepConversationDestination(t, source.Handler, version, login, records[0].Session, root)
+	}
+}
+
+// A session whose conversation the reader cannot open is not named to it, though the session ran on
+// a public issue and its conversation's root is a message on that issue: the conversation page
+// answers that reader with no root, because the session also worked in a private project that the
+// reader does not see. Steps names each session to a reader who sees every row, as the page shows
+// it each root.
+func TestStepsNameAConversationOnlyToAReaderWhoMayOpenIt(t *testing.T) {
+	t.Parallel()
+	const (
+		member, outsider              = apitest.BrokerTestPerson, "outsider@example.com"
+		publicProject, privateProject = apitest.BrokerTestProject, apitest.PrivateTestProject
+		publicWorker                  = "ses_a_worked_in_the_public_project"
+		bothWorker                    = "ses_b_worked_in_both_projects"
+	)
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	testserver.SeedMember(t, rig.Database, rig.Deps, outsider, "full", "")
+	issue := rig.Issue(t, publicProject, "A public issue with recorded runs", nil)
+	daemon := testserver.NewBrokerCaller(t)
+	daemonToken := "steps-daemon-" + daemon.Jkt
+	rig.Broker.Says(daemonToken, testserver.LiveDaemonTokenOf(daemon.Jkt, publicProject))
+	roots := map[string]string{}
+	for i, session := range []string{publicWorker, bothWorker} {
+		started := apitest.StepStart.Add(time.Duration(i) * time.Hour)
+		run := apitest.WithFields(apitest.ImplementerStart(apitest.DaemonSessionOf(publicProject)), map[string]any{
+			"session": session, "started_at": started, "ended_at": started.Add(time.Minute), "result": "passed",
+		})
+		apitest.WantStatus(t, "record the run of "+session, rig.Serve(daemon.Presenting(t, http.MethodPut,
+			"/api/v1/issues/"+issue+"/steps/"+uuid.NewString(), daemonToken, run)), http.StatusOK)
+		roots[session] = seedStepConversation(t, rig.Database, issue, session, "The run of "+session+".")
+	}
+	apitest.SeedExec(t, rig.Database, "record where the sessions worked", `
+		insert into session_projects (session_id, project_key) values ($1, $3), ($2, $3), ($2, $4)
+		on conflict do nothing`, publicWorker, bothWorker, publicProject, privateProject)
+	apitest.SeedExec(t, rig.Database, "mark the session pairs filled", `insert into session_projects_filled default values on conflict do nothing`)
+
+	check := func(t *testing.T, login string, want []string) {
+		t.Helper()
+		records, named := readStepConversations(t, rig.Handler, "/api/v1", issue, login)
+		if len(records) != 2 {
+			t.Fatalf("Steps as %s returned %+v, want the two runs", login, records)
+		}
+		if !slices.Equal(named, want) {
+			t.Errorf("Steps as %s names conversation_sessions %v, want %v", login, named, want)
+		}
+		for _, session := range []string{publicWorker, bothWorker} {
+			root := ""
+			if slices.Contains(want, session) {
+				root = roots[session]
+			}
+			checkStepConversationDestination(t, rig.Handler, "/api/v1", login, session, root)
+		}
+	}
+	t.Run("while no project is private", func(t *testing.T) {
+		check(t, outsider, []string{publicWorker, bothWorker})
+		check(t, member, []string{publicWorker, bothWorker})
+	})
+	rig.MakePrivate(t)
+	t.Run("once a project is private", func(t *testing.T) {
+		check(t, outsider, []string{publicWorker})
+		check(t, member, []string{publicWorker, bothWorker})
+	})
+}
+
+func seedStepConversation(t *testing.T, database *store.Store, issue, session, body string) string {
+	t.Helper()
+	id := uuid.NewString()
+	apitest.SeedExec(t, database, "store the session's conversation root", `
+		insert into messages (id, issue_key, author, body, target)
+		values ($1, $2, '{"kind":"user","id":"alice"}', $3, $4)`, id, issue, body, "session:"+session)
+	return id
+}
+
+func readStepConversations(t *testing.T, handler http.Handler, version, issue, login string) ([]model.StepRecord, []string) {
+	t.Helper()
+	base := version + "/issues/" + issue
+	get := func(path string) *httptest.ResponseRecorder {
+		t.Helper()
+		return apitest.WantStatus(t, "read "+path+" as "+login,
+			apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, login), http.StatusOK)
+	}
+	read := get(base + "/steps")
+	if version == "/api/v1" {
+		answer := apitest.DecodeBody[struct {
+			Tasks    []model.StepTask `json:"tasks"`
+			Eligible []string         `json:"conversation_sessions"`
+		}](t, read)
+		return core.StepRecordsOf(answer.Tasks), answer.Eligible
+	}
+	steps := apitest.DecodeBody[core.PageForTest[model.StepRecord]](t, read)
+	tasks := apitest.DecodeBody[core.PageForTest[model.StepTask]](t, get(base+"/step-tasks"))
+	if steps.Total != len(steps.Items) || !slices.EqualFunc(steps.Items, core.StepRecordsOf(tasks.Items), func(a, b model.StepRecord) bool {
+		return a.ID == b.ID && a.Agent == b.Agent && a.Session == b.Session
+	}) {
+		t.Fatalf("v2 Steps and step-tasks disagree on the recorded runs: %+v, %+v", steps, tasks)
+	}
+	return steps.Items, nil
+}
+
+func checkStepConversationDestination(t *testing.T, handler http.Handler, version, login, session, root string) {
+	t.Helper()
+	path := version + "/agents/" + session + "/messages"
+	response := apitest.WantStatus(t, "read "+path+" as "+login,
+		apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, login), http.StatusOK)
+	var ids []string
+	if version == "/api/v1" {
+		for _, row := range apitest.DecodeBody[[]struct {
+			Message model.Message `json:"message"`
+		}](t, response) {
+			ids = append(ids, row.Message.ID)
+		}
+	} else {
+		page := apitest.DecodeBody[core.PageForTest[model.Message]](t, response)
+		if page.Total != len(page.Items) {
+			t.Errorf("%s as %s returned a count outside its page: %s", path, login, response.Body)
+		}
+		for _, item := range page.Items {
+			ids = append(ids, item.ID)
+		}
+	}
+	var want []string
+	if root != "" {
+		want = []string{root}
+	}
+	if !slices.Equal(ids, want) {
+		t.Errorf("%s as %s returned roots %v, want %v", path, login, ids, want)
 	}
 }
 
@@ -780,7 +1049,7 @@ func TestAStepOfAnotherIssueIsRefused(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	issues := []string{
 		testserver.CreateTestIssue(t, handler, "LEG", "A run of steps"),
-		apitest.CreateAdvancingIssue(t, handler, map[string]any{"project": "LEG", "title": "Another run of steps"}, "alice").Key,
+		apitest.CreateIssue(t, handler, map[string]any{"project": "LEG", "title": "Another run of steps"}, "alice").Key,
 	}
 	id := uuid.NewString()
 	apitest.PutStepOK(t, handler, issues[0], id, apitest.ImplementerStart(apitest.DaemonSessionOf("LEG")))
@@ -871,7 +1140,7 @@ func issueRecordWrites() []issueRecordWrite {
 		},
 		{
 			name: "the role holders", refusal: "ROLE_HOLDER_FORBIDDEN",
-			path: func(issue string) string { return "/api/v1/issues/" + issue + "/role-holders" },
+			path: func(issue string) string { return "/api/v2/issues/" + issue + "/role-holder-set" },
 			body: func(actor map[string]any) map[string]any { return map[string]any{"holders": holders, "actor": actor} },
 			landed: func(t *testing.T, handler http.Handler, issue string) {
 				t.Helper()
@@ -886,7 +1155,7 @@ func issueRecordWrites() []issueRecordWrite {
 
 func expectNoRecordWritten(t *testing.T, database *store.Store, write issueRecordWrite, send func() *httptest.ResponseRecorder) {
 	t.Helper()
-	workflow, holders := workflowRows(t, database), countRoleHolders(t, database)
+	workflow, holders := workflowRows(t, database), issuestest.CountRoleHolders(t, database)
 	refused := send()
 	if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusForbidden || code != write.refusal {
 		t.Errorf("%s: status=%d body=%s, want 403 %s", write.name, refused.Code, refused.Body.String(), write.refusal)
@@ -894,7 +1163,7 @@ func expectNoRecordWritten(t *testing.T, database *store.Store, write issueRecor
 	if after := workflowRows(t, database); after != workflow {
 		t.Errorf("the refused write took the workflow store from %d rows to %d, want none written", workflow, after)
 	}
-	if after := countRoleHolders(t, database); after != holders {
+	if after := issuestest.CountRoleHolders(t, database); after != holders {
 		t.Errorf("the refused write took the role holders from %d rows to %d, want none written", holders, after)
 	}
 }
@@ -1444,4 +1713,74 @@ func TestStepRecordUsesTheEventQueryGrantSnapshot(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Two runs carry one agent name and two sessions. The Steps read names each run's own session as one
+// a reader can open only while the reader may see where that conversation began, never the agent
+// name and never a session with no conversation.
+func TestStepsNameEachRunsOwnReadableConversation(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	apitest.CreateTestProject(t, handler, "VAULT")
+	const reader = "steps-reader@example.com"
+	testserver.SeedMember(t, database, deps, reader, "full", "")
+	issue := testserver.CreateTestIssue(t, handler, "LEG", "Runs that share an agent name")
+	source := testserver.CreateProjectIssue(t, handler, "VAULT", "Where a private conversation began", "")
+	const agent = "parser-worker"
+	runs := map[string]string{
+		uuid.NewString(): "ses-first-run",
+		uuid.NewString(): "ses-second-run",
+		uuid.NewString(): "ses-missing-run",
+		uuid.NewString(): "ses-private-run",
+	}
+	minute := 0
+	for id, session := range runs {
+		apitest.PutStepOK(t, handler, issue, id, apitest.WithFields(apitest.ImplementerStart(apitest.DaemonSessionOf("LEG")),
+			map[string]any{"agent": agent, "session": session, "started_at": apitest.StepStart.Add(time.Duration(minute) * time.Minute)}))
+		minute++
+	}
+	for session, began := range map[string]string{"ses-first-run": issue, "ses-second-run": issue, "ses-private-run": source} {
+		apitest.SeedExec(t, database, "begin the conversation of "+session, `
+			insert into messages (issue_key, author, body, target)
+			values ($1, '{"kind":"user","id":"alice"}', 'Take the run.', 'session:' || $2)`, began, session)
+		apitest.SeedExec(t, database, "record that "+session+" works where its conversation began", `
+			insert into session_projects (session_id, project_key) values ($1, split_part($2, '-', 1))
+			on conflict do nothing`, session, began)
+	}
+	apitest.SeedExec(t, database, "mark the session pairs filled", `insert into session_projects_filled default values on conflict do nothing`)
+	testserver.MakeProjectPrivate(t, database, deps, "VAULT")
+
+	read := func(login string, want ...string) {
+		t.Helper()
+		response := apitest.WantStatus(t, "the steps of "+issue+" as "+login,
+			apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/steps", nil, login), http.StatusOK)
+		steps := apitest.DecodeBody[model.IssueSteps](t, response)
+		if !slices.Equal(steps.ConversationSessions, want) {
+			t.Errorf("%s reads conversation_sessions %q, want %q", login, steps.ConversationSessions, want)
+		}
+		recorded := map[string]string{}
+		for _, task := range steps.Tasks {
+			for _, run := range task.Steps {
+				if run.Agent != agent {
+					t.Errorf("run %s reads agent %q, want %q", run.ID, run.Agent, agent)
+				}
+				recorded[run.ID] = run.Session
+			}
+		}
+		if !maps.Equal(recorded, runs) {
+			t.Errorf("%s reads the runs' sessions %v, want %v", login, recorded, runs)
+		}
+		if !slices.Contains(want, "ses-private-run") && strings.Contains(response.Body.String(), source) {
+			t.Errorf("%s, who may not see %s, reads it in %s", login, source, response.Body.String())
+		}
+	}
+	read("alice", "ses-first-run", "ses-private-run", "ses-second-run")
+	read(reader, "ses-first-run", "ses-second-run")
+	testserver.SeedMember(t, database, deps, reader, "full", "VAULT")
+	read(reader, "ses-first-run", "ses-private-run", "ses-second-run")
+	apitest.AccessWrite(t, database, "take the reader off VAULT's access list", func(tx pgx.Tx) error {
+		_, _, err := access.RemovePrincipal(t.Context(), tx, deps.Events, "VAULT", access.PrincipalPerson, reader, model.Actor{Kind: "user", ID: "alice"})
+		return err
+	})
+	read(reader, "ses-first-run", "ses-second-run")
 }

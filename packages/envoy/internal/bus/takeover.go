@@ -333,8 +333,8 @@ func (c *Client) sessionReadFloor(ctx context.Context, sessionID string, last la
 	if err != nil {
 		return SessionFloor{}, err
 	}
-	floor, known, err := reader.resumeFloorBy(ctx, sessionID, state.id, last)
-	return SessionFloor{Floor: floor, Known: known}, err
+	record, known, err := reader.resumeRecordBy(ctx, sessionID, state.id, last)
+	return SessionFloor{Floor: record.Floor, Known: known}, err
 }
 
 // ReadSessionConsumersThrough makes c ask for a session's consumer over the connection of consumers, which refuses the

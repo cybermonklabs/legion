@@ -16,6 +16,7 @@ import (
 	pgx "github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
@@ -40,7 +41,7 @@ const AdviceBoundForTest = adviceBound
 
 const AgentTokenUseForTest = agentTokenUse
 
-const SessionUseBeginForTest = sessionUseBegin
+const SessionUseBeginForTest = "begin isolation level read committed; " + sessionUseSettings
 
 type AmbiguousIDErrorForTest = ambiguousIDError
 
@@ -55,7 +56,6 @@ var ApiRouteDecodedForTest = ApiRoute.Decoded
 type ApiRouteFieldsForTest struct {
 	Successor Successor
 	Version   ApiVersion
-	Columns   bool
 	Ref       RouteRef
 	RouteRow  RouteRow
 }
@@ -120,7 +120,11 @@ const AuthServiceTokenForTest = authServiceToken
 
 const AuthSharedTokenForTest = authSharedToken
 
+func AuthTimeCredentialForTest(v *AuthTime) authCredential { return v.credential }
+
 type AuthTimeForTest = AuthTime
+
+type AuthTimeKeyForTest = AuthTimeKey
 
 func AuthTimeMuForTest(v *AuthTime) *sync.Mutex { return &v.mu }
 
@@ -304,8 +308,6 @@ const CloseOutcomeClosedForTest = closeOutcomeClosed
 
 const CloseOutcomeRefusedForTest = closeOutcomeRefused
 
-var CollectDeclaredMembersForTest = collectDeclaredMembers
-
 type CommentInputForTest = CommentInput
 
 type CommentReadForTest = CommentRead
@@ -408,7 +410,7 @@ func DeliveryHubNoteViewForTest(v *deliveryHubNote) string { return v.view }
 
 func DeliveryHubNoteWhatForTest(v *deliveryHubNote) string { return v.what }
 
-func DeliveryHubObserveForTest(v *DeliveryHub) *func(deliveryHubNote) { return &v.observe }
+func DeliveryHubObserveForTest(v *DeliveryHub) *func(deliveryHubNote) { return &v.hooks.observe }
 
 func DeliveryHubWaitFuncForTest(v *DeliveryHub) func() { return v.Wait }
 
@@ -765,6 +767,8 @@ const MaxJSONRequestBytesForTest = MaxJSONRequestBytes
 
 const MaxNewArtifactKeyBytesForTest = MaxNewArtifactKeyBytes
 
+const MaxNewArtifactNameBytesForTest = MaxNewArtifactNameBytes
+
 const MeaningEveryProjectForTest = meaningEveryProject
 
 const MeaningOneProjectForTest = meaningOneProject
@@ -795,7 +799,7 @@ var NearCopyCheckNotMadeForTest = nearCopyCheckNotMade
 const NearCopyNotMadeBoundForTest = NearCopyNotMadeBound
 
 func NewApiRouteForTest(f ApiRouteFieldsForTest) *ApiRoute {
-	return &ApiRoute{Successor: f.Successor, Version: f.Version, Columns: f.Columns, Ref: f.Ref, RouteRow: f.RouteRow}
+	return &ApiRoute{Successor: f.Successor, Version: f.Version, Ref: f.Ref, RouteRow: f.RouteRow}
 }
 
 func NewCheckStateHeadForTest(f CheckStateHeadFieldsForTest) *CheckStateHead {
@@ -905,7 +909,7 @@ func NewRuleStepForTest(f RuleStepFieldsForTest) *RuleStep {
 }
 
 func NewSearchParametersForTest(f SearchParametersFieldsForTest) *SearchParameters {
-	return &SearchParameters{Author: f.Author, KeywordsOnly: f.KeywordsOnly, Kinds: f.Kinds, Limit: f.Limit, missingIndexes: f.MissingIndexes, NumberProject: f.NumberProject, Offset: f.Offset, ownKeys: f.OwnKeys, Project: f.Project, Projects: f.Projects, Reading: f.Reading, Since: f.Since, Status: f.Status, Text: f.Text, Trees: f.Trees, Until: f.Until, Versions: f.Versions, Viewer: f.Viewer, Who: f.Who}
+	return &SearchParameters{Author: f.Author, KeywordsOnly: f.KeywordsOnly, lists: f.Lists, Kinds: f.Kinds, Limit: f.Limit, missingIndexes: f.MissingIndexes, NumberProject: f.NumberProject, Offset: f.Offset, ownKeys: f.OwnKeys, Project: f.Project, Projects: f.Projects, Reading: f.Reading, Since: f.Since, Status: f.Status, Text: f.Text, Trees: f.Trees, Until: f.Until, Versions: f.Versions, Viewer: f.Viewer, Who: f.Who, wideRows: f.WideRows}
 }
 
 func NewSpecFormDocumentForTest(f SpecFormDocumentFieldsForTest) *specFormDocument {
@@ -954,7 +958,9 @@ const OptionIncludeChildrenForTest = OptionIncludeChildren
 
 const OptionUnlinkChildrenForTest = OptionUnlinkChildren
 
-var OutsideProjectScopeErrorForTest = OutsideProjectScopeError
+func OutsideProjectScopeErrorForTest(covers string) *apicode.Refused {
+	return OutsideProjectScopeError(TiedTo(covers))
+}
 
 func OwnerEventForTest(own Owner, eventType string, actor model.Actor, payload any) model.Event {
 	event := own.Event(actor)
@@ -1068,6 +1074,8 @@ const ProjectPathSessionForTest = ProjectPathSessionForAPI
 const ProjectPrivacyAckPatternForTest = ProjectPrivacyAckPattern
 
 const ProjectPrivacyStatePatternForTest = ProjectPrivacyStatePattern
+
+const PullRequestIssuesSQLForTest = pullRequestIssuesSQL
 
 type QueryerForTest = Queryer
 
@@ -1338,6 +1346,8 @@ const SearchFusionKForTest = searchFusionK
 
 var SearchIndexedKindsForTest = SearchIndexedKinds
 
+var SearchKeyFormsForTest = searchKeyForms
+
 var SearchKeywordRankForTest = searchKeywordRank
 
 var SearchKeywordScanForTest = &searchKeywordScan
@@ -1346,7 +1356,11 @@ var SearchKindsCandidateKindsForTest = SearchKinds.candidateKinds
 
 type SearchKindsForTest = SearchKinds
 
-var SearchKindsStatementsForTest = SearchKinds.statements
+func SearchKindsStatementsForTest(kinds SearchKinds) *searchStatements {
+	return kinds.statements(searchKindLists)
+}
+
+var SearchKindsStatementsOfForTest = SearchKinds.statements
 
 const SearchMeaningFloorForTest = searchMeaningFloor
 
@@ -1360,15 +1374,24 @@ const SearchMeaningSeenParamForTest = searchMeaningSeenParam
 
 var SearchParametersBm25CountForTest = SearchParameters.bm25Count
 
-var SearchParametersBm25ReadForTest = SearchParameters.bm25Read
+func SearchParametersBm25ReadForTest(p SearchParameters, path searchBM25Path) (read string, names bool) {
+	parts := searchWordsAlone
+	if p.Engine != nil {
+		parts = p.Engine.parts()
+	}
+	return p.bm25Read(path, parts)
+}
 
 func SearchParametersBuiltinForTest(v *SearchParameters) *bool { return &v.builtin }
 
-var SearchParametersCountScanForTest = SearchParameters.countScan
+func SearchParametersCountScanForTest(parameters SearchParameters) (set, reset []string) {
+	return parameters.countScan("")
+}
 
 type SearchParametersFieldsForTest struct {
 	Author         string
 	KeywordsOnly   bool
+	Lists          searchKeywordLists
 	Kinds          SearchKinds
 	Limit          int
 	MissingIndexes store.SearchIndexSet
@@ -1385,10 +1408,15 @@ type SearchParametersFieldsForTest struct {
 	Until          *time.Time
 	Versions       *store.TextVersions
 	Viewer         model.Viewer
+	WideRows       int
 	Who            model.Actor
 }
 
 type SearchParametersForTest = SearchParameters
+
+func SearchParametersListsForTest(v *SearchParameters) *searchKeywordLists { return &v.lists }
+
+func SearchParametersWideRowsForTest(v *SearchParameters) *int { return &v.wideRows }
 
 func SearchParametersKindsForTest(v *SearchParameters) *SearchKinds { return &v.Kinds }
 
@@ -1445,6 +1473,7 @@ type ServerFieldsForTest struct {
 	DeploysRefusal         string
 	Deps                   Deps
 	Lifetime               context.Context
+	ServerQuestionsState   ServerQuestionsStateFieldsForTest
 	ServerSearchState      ServerSearchStateFieldsForTest
 	Telemetry              *telemetry.Reader
 }
@@ -1497,6 +1526,8 @@ type SpecFormResultFieldsForTest struct {
 }
 
 var SpecFormResultRefusalForTest = specFormResult.refusal
+
+func SpecFormRootsForTest(v *SpecForm) []string { return v.Roots }
 
 var SpecFormSpecFormOfForTest = SpecForm.SpecFormOf
 
@@ -1649,3 +1680,6 @@ type TaskNoticeMessageFieldsForTest struct {
 }
 
 type TaskNoticeMessageForTest = TaskNoticeMessage
+
+// Ref is the reference of the declaration the route was mounted from.
+func (r Route) Ref() RouteRef { return r.Route.Ref }

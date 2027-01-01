@@ -10,7 +10,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/comments", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
-		Read:  s.DeclaredRead("GET /api/v1/issues/{key}/comments"),
+		Read:  core.AnswersAtACut(s.DeclaredRead("GET /api/v1/issues/{key}/comments"), asOfIssueCommentsV2AtACut),
 		Description: "List an issue's comments, oldest first: its own, those anchored in its documents, the replies and " +
 			"the ask threads' comments. " +
 			"artifact=<document id> keeps the comments anchored in one document of the issue, which are its root comments " +
@@ -21,9 +21,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"no proven when the request only named it. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
 		Handler:  (&Server{Server: s}).listIssueCommentsV2,
 		Resource: "comments", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Query:       issueCommentsV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.ShapedComment]{}},
-		Refusals:    core.ListRefusals(core.IssueMissingRefusal),
-		RefusalForm: core.RefusalProblem,
+		Query:        issueCommentsV2Query{},
+		Shape:        core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.ShapedComment]{}},
+		AbsentFields: commentFieldsV2("/items/*"),
+		Refusals:     core.ListRefusals(core.IssueMissingRefusal),
 	}
 })

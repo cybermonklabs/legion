@@ -44,19 +44,22 @@ const ArtifactRowText = "Each artifact is one row: its own fields " +
 	"version, latest_version_at, when that version was written, and latest_version_size, the bytes it stores (each " +
 	"null for an artifact with no version, and the size null for a version that records none), version_count, how " +
 	"many versions it holds, and a document's approval; " +
-	"its versions are GET /api/v2/artifacts/{id}/versions."
+	"its versions are GET /api/v2/artifacts/{id}/versions. " +
+	"A retired document's row carries retired: true, and any other row has no such member."
 
 const ArtifactIncludeText = "include=text adds to each document its canonical markdown, its whole-document token, " +
 	"its version, the newest version whose stored markdown is that markdown, and unsettled, false there; " +
 	UnsettledText + " (unsettled is null on a row read without include=text); and asks, one entry per ask block in " +
-	"document order, its state and answer read from its ask. A reader that sends Dispatch-Asks: 1 is served markdown " +
+	"document order, its state and answer read from its ask; and delete_count, how many times the document was " +
+	"deleted, which a write of its content sends back. A reader that sends Dispatch-Asks: 1 is served markdown " +
 	"with none of an ask block's eight server-owned attributes, which it can upload back unchanged; a request without " +
 	"that header is served the form kept for one release, with selected, answer and invalid taken off every ask block " +
 	"and state, answered_by, answered_at, copied_from and copied_from_document as the document holds them; both forms " +
 	"answer the same token. include=blocks adds its blocks; " +
 	"include=text,blocks " +
 	"reads all of them from one tree, so another session's write cannot split the blocks' ranges from the markdown " +
-	"they index. A file or an image carries neither."
+	"they index. A file or an image carries neither. A document outside the document schema has no text and no " +
+	"blocks: a read that asks for them is 409 DOC_SCHEMA with the delete_count of the first such document."
 
 var ArtifactIncludeRead = ReadNoHistoryNoted("include=text or blocks reads live document text or blocks. " + DocsCompactionNote)
 
@@ -90,7 +93,8 @@ func ArtifactUploadRefusals(moreInput string) string {
 	return "A body that is neither JSON nor multipart is 415 JSON_CONTENT_TYPE, and an empty JSON body 400 " +
 		"INVALID_JSON; 400 ARTIFACT_INPUT (primary given, content beside a file, blank content under an existing " +
 		"document's name" + moreInput + "), ARTIFACT_KIND_MISMATCH, INVALID_ARTIFACT (no name, no " +
-		"file, a new name or key over 2692 bytes), 413 REQUEST_TOO_LARGE past 25 MB or a markdown document past 1 MiB."
+		"file, a new name over " + strconv.Itoa(MaxNewArtifactNameBytes) + " bytes or a new key over " +
+		strconv.Itoa(MaxNewArtifactKeyBytes) + " bytes), 413 REQUEST_TOO_LARGE past 25 MB or a markdown document past 1 MiB."
 }
 
 func UploadBodyRefusals(more ...apicode.Refusal) []apicode.Refusal {
@@ -125,6 +129,7 @@ type ArtifactV2 struct {
 	Role              string                                 `json:"role,omitempty"`
 	CreatedBy         model.Actor                            `json:"created_by"`
 	CreatedAt         time.Time                              `json:"created_at"`
+	Retired           bool                                   `json:"retired,omitempty"`
 	DeletedAt         *time.Time                             `json:"deleted_at,omitempty"`
 	DeletedBy         *model.Actor                           `json:"deleted_by,omitempty"`
 	LatestVersion     *int                                   `json:"latest_version"`
@@ -135,6 +140,7 @@ type ArtifactV2 struct {
 	Markdown          *string                                `json:"markdown,omitempty"`
 	MarkdownTree      displaymodel.DisplayTree               `json:"markdown_tree,omitempty"`
 	Token             *string                                `json:"token,omitempty"`
+	DeleteCount       *int64                                 `json:"delete_count,omitempty"`
 	Version           *int                                   `json:"version,omitempty"`
 	Unsettled         *bool                                  `json:"unsettled"`
 	Asks              []displaymodel.TextAskWithTrees        `json:"asks,omitzero"`
@@ -155,7 +161,7 @@ func NewArtifactV2(ctx context.Context, artifact model.Artifact, head ArtifactHe
 		ID: artifact.ID, IssueKey: artifact.IssueKey, Project: artifact.Project, SessionID: artifact.SessionID,
 		RefKey: artifact.RefKey, Slug: artifact.Slug, Name: artifact.Name, Kind: artifact.Kind,
 		Primary: artifact.Primary, Role: artifact.Role, CreatedBy: artifact.CreatedBy, CreatedAt: artifact.CreatedAt,
-		DeletedAt: artifact.DeletedAt, DeletedBy: artifact.DeletedBy,
+		Retired: artifact.Retired, DeletedAt: artifact.DeletedAt, DeletedBy: artifact.DeletedBy,
 		LatestVersion: head.Number, LatestVersionAt: head.WrittenAt, LatestVersionSize: head.Size, VersionCount: head.Count,
 	}
 	row.Approval = ArtifactApprovalWithTree(artifact.Approval)
@@ -197,7 +203,7 @@ func (s *Server) ArtifactRowsV2(ctx context.Context, r *http.Request, artifacts 
 		case include.blocks:
 			blocks, err := s.documentBlocks(ctx, row.ID, at(index)+"/blocks")
 			if err != nil {
-				return nil, err
+				return nil, unreadDocument(row.ID, err)
 			}
 			row.Blocks = textBlocks(blocks)
 		}
@@ -208,10 +214,14 @@ func (s *Server) ArtifactRowsV2(ctx context.Context, r *http.Request, artifacts 
 		if err != nil {
 			return nil, err
 		}
+		deletes, err := s.documentDeleteCounts(ctx, ids)
+		if err != nil {
+			return nil, err
+		}
 		for position, index := range textRows {
 			row, text := &rows[index], &texts[position]
 			row.Markdown, row.Token, row.Version, row.Unsettled, row.Blocks = &text.Markdown, &text.Token, text.Version, &text.Unsettled, text.Blocks
-			row.Asks = text.Asks
+			row.Asks, row.DeleteCount = text.Asks, &deletes[position]
 		}
 	}
 	reader := s.ReadDisplayTrees(ctx, texttrees.Wanted(r))
@@ -228,9 +238,36 @@ func (s *Server) ArtifactRowsV2(ctx context.Context, r *http.Request, artifacts 
 	return rows, nil
 }
 
+// WriteArtifactRowsError answers err, a failure of ArtifactRowsV2. A document outside the Proof
+// schema is answered with its count of deletes, which the upload that repairs it names.
+func (s *Server) WriteArtifactRowsError(w http.ResponseWriter, r *http.Request, err error) {
+	if unread, ok := errors.AsType[*outsideSchemaDocument](err); ok {
+		s.writeOutsideSchemaText(w, r, unread.artifactID, unread.cause, func(err error) error { return err })
+		return
+	}
+	s.WriteHandlerError(w, r, err)
+}
+
+type outsideSchemaDocument struct {
+	artifactID string
+	cause      *docs.OutsideSchemaError
+}
+
+func (e *outsideSchemaDocument) Error() string { return e.cause.Error() }
+
+func (e *outsideSchemaDocument) Unwrap() error { return e.cause }
+
+func unreadDocument(artifactID string, err error) error {
+	if outside, ok := errors.AsType[*docs.OutsideSchemaError](err); ok {
+		return &outsideSchemaDocument{artifactID: artifactID, cause: outside}
+	}
+	return err
+}
+
 type ArtifactList struct {
 	conditions []string
 	arguments  []any
+	sort       QuerySort
 }
 
 func (list *ArtifactList) Argument(value any) string {
@@ -242,8 +279,14 @@ func (list *ArtifactList) Where(condition string) {
 	list.conditions = append(list.conditions, condition)
 }
 
+func (list *ArtifactList) Sort(sort QuerySort) {
+	list.sort = sort
+}
+
+const standingArtifact = "not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id)"
+
 func (list *ArtifactList) Standing() {
-	list.Where("not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id)")
+	list.Where(standingArtifact)
 }
 
 func (list *ArtifactList) BySlugOrStanding(slug string) {
@@ -252,7 +295,7 @@ func (list *ArtifactList) BySlugOrStanding(slug string) {
 		return
 	}
 	placeholder := list.Argument(slug)
-	list.Where("(slug = " + placeholder + " or (kind = 'doc' and name = " + placeholder + "))")
+	list.Where("(slug = " + placeholder + " or (kind = 'doc' and name = " + placeholder + " and " + standingArtifact + "))")
 }
 
 func (list *ArtifactList) Live() {
@@ -267,11 +310,12 @@ func (s *Server) AnswerArtifactList(w http.ResponseWriter, r *http.Request, list
 		s.WriteHandlerError(w, r, fmt.Errorf("count the artifacts: %w", err))
 		return
 	}
+	direction := SqlDirection(list.sort)
 	limit, offset := list.Argument(query.Limit), list.Argument(query.Offset)
 	rows, err := pool.Query(ctx, `
 		select `+docs.ArtifactColumns+`
 		from artifacts`+docs.ArtifactDeletionJoin+` where `+clause+`
-		order by created_at, id limit `+limit+` offset `+offset, list.arguments...)
+		order by created_at `+direction+`, id `+direction+` limit `+limit+` offset `+offset, list.arguments...)
 	if err != nil {
 		s.WriteHandlerError(w, r, fmt.Errorf("read the artifacts: %w", err))
 		return
@@ -288,7 +332,7 @@ func (s *Server) AnswerArtifactList(w http.ResponseWriter, r *http.Request, list
 	}
 	items, err := s.ArtifactRowsV2(ctx, r, artifacts, heads, ArtifactIncludeOf(include), asof.ElementsOf("/items"))
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
+		s.WriteArtifactRowsError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, NewPage(items, total, query))
@@ -386,6 +430,7 @@ func formUploadInput(body JsonArtifactUpload, file *UploadFile) (artifactUploadI
 		summary:      strings.TrimSpace(body.Summary),
 		Supplied:     body.Actor,
 		file:         true,
+		filePicker:   file.FilePicker,
 	}, nil
 }
 

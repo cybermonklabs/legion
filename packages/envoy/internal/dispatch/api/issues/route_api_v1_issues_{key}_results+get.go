@@ -26,8 +26,10 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"ci_repo, repository applicability for ordinary and CI-derived checks (owner/repo), is served as written and absent where the block names none. " +
 		"Each serves reference appears as the block writes it, in the block's order. The field is absent where the block names none. " +
 		"The check carries the version its words last changed in, their digest, and every result recorded against it from any issue. " +
+		"A read leaves out the results of the issues that its caller does not see; pass_stands is judged on every result, and names its evidence among the results shown. " +
 		"Each check carries repo, the repository of its own issue as the read resolves it (the issue's own repository, the nearest one above it, or its project's default), which a basis of that repository does not name, so a client reads it here in place of a read of the issue. " +
 		"A result that another issue records against the check does not change it. repo is absent where the issue resolves to no repository, where that resolve did not answer, and at a cut. " +
+		"exclude=results returns empty result lists and keeps the check verdicts, deciding result IDs and comparison bases. Use it without results or check. " +
 		"results=standing keeps each check's newest result and the evidence its state uses, with result_count for its complete history. " +
 		"check=<block id> returns just that check with its complete history, or no checks when the ID is not in the document. Give at most one of results or check. " +
 		"With results=standing, comparisons=none omits the list of comparison bases and per-subject evidence, without changing the overall result. " +
@@ -40,11 +42,12 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"A merged basis contains the final head. learned_at uses the later of checked_at (read_at) and the update time from the latest pull request webhook (updated_at). " +
 		"A pull request linked in another repository also names that repository as repo (owner/name), to distinguish pull requests with the same number. " +
 		"Without ?at=, a before_merge check with branches compares only with matching heads. A branch name matches in every repository of the issue; `<owner>/<repo>:<branch>` matches only in that repository. Repository names ignore case. Branch names match exactly. " +
-		"If branch filtering leaves no heads, compared_nothing and pass_stands.reason are no_pull_request_on_branches. Repository scope is applied first: an empty ci_repo scope keeps no_pull_request_or_branch, repository_unreadable or read_failed instead. " +
+		"If branch filtering leaves no heads, compared_nothing and pass_stands.reason are no_pull_request_on_branches. Repository scope is applied first: an empty ci_repo scope keeps no_pull_request_or_branch, repository_unreadable, no_github_reader or read_failed instead. " +
 		"A before_merge check without branches compares only with the heads of pull requests on a branch that no check of the Verification document names, in any when, a branch counting as named only in the naming check's ci_repo repository where that check carries one; one that carries ci_repo uses that repository's heads alone. Where the issue has heads in its scope but none such, compared_nothing and pass_stands.reason are no_pull_request_on_branches. A check whose ci_repo is not a repository compares with nothing. This read answers a check that names no branch as it does any other. " +
-		"An after_merge check uses only merges that bring the issue's work to the repository's default branch. " +
+		"An after_merge pass requires a merge that brought the work to the repository's default branch. " +
+		core.AfterMergeCurrencyText +
 		"A default_branch check compares with the default branch alone. " +
-		"Other compared_nothing reasons are no_pull_request_or_branch (no repository or no pull request), repository_unreadable (the App cannot read the repository), read_failed and not_merged. " +
+		"Other compared_nothing reasons are no_pull_request_or_branch (no repository or no pull request), repository_unreadable (Dispatch's GitHub reader cannot read the repository: GitHub refused it, or a broker-backed reader serves another repository), no_github_reader (Dispatch holds no GitHub reader: no GitHub App key and no broker-backed reader), read_failed and not_merged. " +
 		"Each check carries pass_stands {answer, roles, no_role, reason, subjects}. The answer is yes, no or unknown. " +
 		"A pass stands when its result matches a basis, keeps the check's words, and has no retraction. " +
 		"The answer is unknown if Dispatch cannot read the repository and has no comparison basis. A check CI proves with no subjects answers unknown (read_failed) if its CI is unread. " +
@@ -52,10 +55,10 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"For a check, such a failed discovery answers read_failed in place of no_pull_request_on_branches, since the head it missed could be on a branch the check applies to. " +
 		"For a branch check with no known eligible merge, a failed discovery in a repository the check " +
 		"uses for merge selection leaves its results and pass_stands unknown for read_failed, even where it " +
-		"has no result. An unreadable linked repository keeps repository_unreadable. A scoped after_merge " +
+		"has no result. The exact stored merge can still read at_basis as described above. An unreadable linked repository keeps repository_unreadable. A scoped after_merge " +
 		"check uses only its named repository. It gives compared_nothing read_failed instead of not_merged " +
 		"when a discovery there failed. " +
-		"With a known merge, only results of a repository whose discovery failed become unknown for read_failed, while other repositories' results and checks with none in the failed repository keep their answers, and pass_stands follows the newest deciding result unless a newer unknown precedes it (not_placed). " +
+		"With a known merge, the same exact-result exception applies. Other results of a repository whose discovery failed become unknown for read_failed, while other repositories' results and checks with none in the failed repository keep their answers, and pass_stands follows the newest deciding result unless a newer unknown precedes it (not_placed). " +
 		"A result left unknown for read_failed by a failed discovery names a linked repository in repo only where the result is of that repository and its discovery failed, and names none for the issue's own repository. " +
 		"For a before_merge check, the open heads it compares with are subjects. If none is open, the only subject is the final head of the last of those pull requests to merge. " +
 		"If Dispatch cannot order the merges, the check has no subject and reads unknown (read_failed). " +
@@ -63,9 +66,10 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"A subject reads yes for a pass, no for fail or no_result, or unknown for pass_and_fail or read_failed. Its results are the IDs that decide that state. " +
 		"A pass stands only when one stands at every subject. roles lists the roles whose passes stand at each subject. no_role is true only if each subject has a standing pass from a session with no role. " +
 		"roles never includes an empty role. An unknown answer takes the reason pass_and_fail when a subject holds a pass and a fail. " +
-		"Each result's commit_stands is at_basis with the matched basis, other_commit, or unknown with a reason (repository_unreadable or read_failed). " +
+		"Each result's commit_stands is at_basis with the matched basis, other_commit, or unknown with a reason (repository_unreadable, no_github_reader or read_failed). " +
 		"For a branch basis, the branch must carry the commit. An at_basis decision names the linked repository on the basis if it matches there, whether that basis is a pull request head or a branch. " +
-		"An other_commit or unknown decision by a linked repository names that repository in commit_stands.repo. " +
+		"An other_commit or unknown decision by a linked repository names that repository in commit_stands.repo, also for a check whose ci_repo names that repository. " +
+		"Where Dispatch holds no GitHub reader, it makes no discovery read, so no discovery fails, and a linked repository it could not read gives no_github_reader in place of repository_unreadable. " +
 		"check_words_moved is false when the result's check_sha256 or check_version still matches the check's digest or version. " +
 		"If both differ, Dispatch compares the current block with the block recorded at the result's check_version, ignoring only the branches attribute. If the recorded block is missing, the words count as moved. A database read error fails the request. " +
 		"A retracted result carries retracted {reason, actor, created_at} and does not count. " +
@@ -149,24 +153,26 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"only a linked repository holds.\n\n" +
 		"GitHub can return 404 if asked to compare a commit that the requested repository does not hold.\n\n" +
 		"compared_nothing gives the reason a check has no bases. no_pull_request_or_branch means there is no " +
-		"basis to compare. repository_unreadable means the App cannot read the repository and Dispatch has no " +
-		"usable branch basis. read_failed means a Dispatch read failed. With merged work but no cached " +
-		"default branch name, Dispatch must learn the branch from GitHub before it can select an after_merge " +
-		"basis. Without a GitHub reader this stays repository_unreadable or read_failed. not_merged means " +
-		"the issue's work has not merged into a default branch.\n\n" +
+		"basis to compare. repository_unreadable means Dispatch's GitHub reader cannot read the repository (GitHub " +
+		"refused it, or a broker-backed reader serves another repository) and Dispatch has no usable branch " +
+		"basis. no_github_reader means Dispatch holds no GitHub reader at all, neither a GitHub " +
+		"App key nor a broker-backed reader, so it made no read of the repository. read_failed means a " +
+		"Dispatch read failed. With merged work but no cached default branch name, Dispatch must learn the " +
+		"branch from GitHub before it can select an after_merge basis. Without a GitHub reader this stays " +
+		"no_github_reader or read_failed. not_merged means the issue's work has not merged into a default branch.\n\n" +
 		"For a branch basis, the commit must be on the branch and meet its merge requirement. A commit holds " +
 		"a merge if that merge is an ancestor or the same commit. Equality needs no GitHub read. Branch " +
 		"membership alone does not place a result if a required merge is unknown or absent.\n\n" +
-		"Stored yes answers in branch_commits and commit_holds do not expire and remain usable without App " +
-		"access. Dispatch does not store a failed read as no. If a needed read fails, the commit is unknown. " +
-		"A known absent merge or an after_merge check without a merge needs no commit lookup. " +
+		"Stored yes answers in branch_commits and commit_holds do not expire. To reuse stored branch membership " +
+		"for a descendant on a recorded non-default base, Dispatch also checks that the branch still exists. " +
+		"Dispatch does not store a failed read as no. If a needed read fails, the commit is unknown. " +
+		"An after_merge check without any merged pull request needs no commit lookup. " +
 		"Failed branch reads leave the answer unknown. GitHub's 422 not_available to a compare read " +
 		"(a diff too long to generate) means the branch does not carry the commit, as ahead does. " +
 		"The result reads other_commit, not unknown.\n\n" +
-		"The same 422 not_available answer applies when Branches.CommitHolds, called by comparisonReader.holds, " +
-		"reads whether a commit holds a merge. landingOf and the basis loop treat that commit as not holding " +
-		"the merge (mergeAbsent, BranchDoesNotCarry), not as unknown. A writer's read stores that answer in " +
-		"commit_holds permanently.\n\n" +
+		"The same 422 not_available answer means a commit does not hold the required merge. " +
+		"The landing walk and basis comparison treat this as a known absence. A writer's read stores that " +
+		"answer in commit_holds permanently.\n\n" +
 		"If the issue resolves to no repository, an unmatched result reads other_commit unless it is a " +
 		"before_merge result with a stored linked repository. A before_merge result assigned to a linked " +
 		"repository is unknown if the App cannot read that repository. If it is readable and no head matches, " +
@@ -386,18 +392,5 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: core.IssueCheckResults{}, Params: issueResultsQuery{},
 	},
-	AbsentFields: []asof.AbsentField{
-		{Pointer: "/checks/*/compared_with", Reason: asof.ReasonGitHub},
-		{Pointer: "/checks/*/compared_nothing", Reason: asof.ReasonGitHub},
-		{Pointer: "/checks/*/pass_stands", Reason: asof.ReasonGitHub},
-		{Pointer: "/checks/*/ci", Reason: asof.ReasonGitHub},
-		{Pointer: "/checks/*/ci_unread", Reason: asof.ReasonGitHub},
-		{Pointer: "/checks/*/results/*/commit_stands", Reason: asof.ReasonGitHub},
-		{Pointer: "/checks/*/results/*/currency", Reason: asof.ReasonGitHub},
-		{Pointer: "/checks/*/results/*/not_counted", Reason: asof.ReasonResultQualification},
-		{Pointer: "/checks/*/version", Reason: asof.ReasonUndatedBlockIndex},
-		{Pointer: "/checks/*/sha256", Reason: asof.ReasonUndatedBlockIndex},
-		{Pointer: "/checks/*/results/*/check_words_moved", Reason: asof.ReasonUndatedBlockIndex},
-		{Pointer: "/checks/*/repo", Reason: asof.ReasonCheckRepository},
-	},
+	AbsentFields: asof.CheckFields("/checks/*"),
 })

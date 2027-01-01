@@ -453,6 +453,72 @@ func TestTheSpecFormTellsNoReaderATermOrFindingOfAHiddenIssue(t *testing.T) {
 	}
 }
 
+func galeUnderHiddensRoot(t *testing.T) (f *testserver.SightFixture, root string) {
+	t.Helper()
+	root = apitest.SightHidden + "-1"
+	f = testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, SpecRoots: root}), func(f *testserver.SightFixture) {
+		terms := testserver.UploadFormDocument(t, f.Rig.Handler, f.Hidden.Issue, "terms.md", apitest.TermsMd(apitest.TermLine("gale", "A strong wind.")))
+		apitest.ApproveFormDocument(t, f.Rig.Handler, terms.ID)
+	})
+	if f.Hidden.Issue != root {
+		t.Fatalf("HIDDEN's issue is %s, and the server's spec root is %s", f.Hidden.Issue, root)
+	}
+	return f, root
+}
+
+func seenSpecUnder(t *testing.T, f *testserver.SightFixture, root, title, spec string) string {
+	t.Helper()
+	issue := apitest.CreatedIssue(t, "file a SEEN issue under HIDDEN's root", apitest.DispatchRequest(t, f.Rig.Handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": apitest.SightSeen, "title": title, "parent": root, "force": true, "spec": spec}, "alice"))
+	testserver.AwaitSettled(t, f.Rig.Database, issue.PrimaryArtifactID)
+	return issue.PrimaryArtifactID
+}
+
+func approvalRequester(t *testing.T, f *testserver.SightFixture) func(path, key, project string) *httptest.ResponseRecorder {
+	t.Helper()
+	caller := testserver.NewBrokerCaller(t)
+	return func(path, key, project string) *httptest.ResponseRecorder {
+		token := "sightControl's token naming " + project
+		answer := apitest.LiveNamedToken(caller.Jkt)
+		answer.Person, answer.Projects = apitest.SightControl, []string{project}
+		f.Rig.Broker.Says(token, answer)
+		request := caller.Presenting(t, http.MethodPost, path, token, map[string]any{})
+		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		response := httptest.NewRecorder()
+		f.Rig.Handler.ServeHTTP(response, request)
+		return response
+	}
+}
+
+func TestAKeyedRepeatOfAnApprovalRequestTellsItsFormToAReaderOfEveryProjectAlone(t *testing.T) {
+	t.Parallel()
+	f, root := galeUnderHiddensRoot(t)
+	send := approvalRequester(t, f)
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			path := "/api/" + version + "/artifacts/" + seenSpecUnder(t, f, root, "Asked for on "+version, "# The Spec\n\nThe design of the written account.\n") + "/approval-requests"
+			key := uuid.NewString()
+			first := send(path, key, apitest.SightHidden)
+			opened := testserver.RequireFormRequestOpened(t, first)
+			if apitest.Replayed(first) || opened.SpecForm == nil || opened.SpecForm.Root != root || opened.SpecForm.Terms != 1 {
+				t.Fatalf("the first request (replayed %t) answers spec_form %+v, want the root %s and its one term", apitest.Replayed(first), opened.SpecForm, root)
+			}
+			if again := send(path, key, apitest.SightHidden); !apitest.Replayed(again) || again.Body.String() != first.Body.String() {
+				t.Errorf("the repeat by the token naming HIDDEN (replayed %t) answers\n  %s\nwant the first answer\n  %s",
+					apitest.Replayed(again), again.Body.String(), first.Body.String())
+			}
+			repeat := send(path, key, apitest.SightSeen)
+			held := testserver.RequireFormRequestOpened(t, repeat)
+			if !apitest.Replayed(repeat) || held.Ask.ID != opened.Ask.ID {
+				t.Fatalf("the repeat by the token naming SEEN (replayed %t) answers the ask %s, want a replay of %s", apitest.Replayed(repeat), held.Ask.ID, opened.Ask.ID)
+			}
+			if held.SpecForm != nil || strings.Contains(repeat.Body.String(), root) {
+				t.Errorf("the repeat by the token naming SEEN answers spec_form %+v, want none and nothing of the root %s: %s", held.SpecForm, root, repeat.Body.String())
+			}
+		})
+	}
+}
+
 func TestARestoredRequestsReasonNamesNoHiddenIssue(t *testing.T) {
 	t.Parallel()
 	root := apitest.SightHidden + "-1"

@@ -3,6 +3,7 @@ package documents
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
@@ -20,13 +21,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"version_to. Then each version, in that order, must store Markdown: recorded empty Markdown is valid; " +
 			"a version that stores a file is 400 NOT_DOCUMENT naming the version, without a file-store read. " +
 			"A version with no Markdown, no bytes and no hash answers as GET of that version does: 500 FILE_MISSING " +
-			"with a file store, or 503 FILE_STORE_UNCONFIGURED when no file store is configured " +
-			"(503 FILE_STORE_UNAVAILABLE on /api/v1). Neither non-Markdown row is compared as empty text. A version " +
+			"with a file store, or 503 FILE_STORE_UNCONFIGURED when no file store is configured. Neither non-Markdown row is compared as empty text. A version " +
 			"holding content a newer build wrote, which this build cannot read, is 409 DOC_NEWER_CONTENT.",
 		Handler:  (&Server{Server: s}).getArtifactChangesV2,
 		Resource: "changes", Kind: core.KindReportForAPI,
 		Query: artifactChangesV2Query{},
-		Shape: core.RouteShape{Status: http.StatusOK, Response: artifactChanges{}},
+		Shape: core.RouteShape{Status: http.StatusOK, Response: documents.ArtifactChanges{}},
 		IDs:   core.V2DocumentIDs(),
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, core.DocumentDeletedRefusal, core.ArtifactNotDocumentRefusal,

@@ -158,7 +158,10 @@ func (s *Server) readCommentThread(ctx context.Context, who model.Actor, id stri
 	}
 	var applySides func()
 	var applyCut func() map[string]bool
-	reply := asof.ElementsOf("/replies")
+	head, reply := "/comment", asof.ElementsOf("/replies")
+	if opts.v2 {
+		head = ""
+	}
 	stages := func(send func(*pgx.Batch) pgx.BatchResults) error {
 		if err := send(&first).Close(); err != nil {
 			return err
@@ -170,7 +173,7 @@ func (s *Server) readCommentThread(ctx context.Context, who model.Actor, id stri
 		}
 		applyCut = core.QueueCommentsAtTheCut(ctx, &second, comments, func(index int) string {
 			if index == 0 {
-				return "/comment"
+				return head
 			}
 			return reply(index - 1)
 		}, opts.trees)
@@ -182,7 +185,7 @@ func (s *Server) readCommentThread(ctx context.Context, who model.Actor, id stri
 	pool := s.Deps.Store.Pool
 	var err error
 	if opts.includeBlocks {
-		err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		err = pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 			return stages(func(b *pgx.Batch) pgx.BatchResults { return pool.SendTxBatchInOneTrip(ctx, tx, b) })
 		})
 	} else {
@@ -202,7 +205,7 @@ func (s *Server) readCommentThread(ctx context.Context, who model.Actor, id stri
 	applySides()
 	undatedBlocks := applyCut()
 	root := &comments[0]
-	root.AnchorPosition, err = docs.PositionOf(ctx, s.Deps.Docs, root.Anchor, "/comment", undatedBlocks[root.ID])
+	root.AnchorPosition, err = docs.PositionOf(ctx, s.Deps.Docs, root.Anchor, head, undatedBlocks[root.ID])
 	if err != nil {
 		return core.CommentRead{}, nil, err
 	}
@@ -304,12 +307,12 @@ func (s *Server) hydrateWrittenComment(ctx context.Context, tx pgx.Tx, ledger *d
 	return comments[0], nil
 }
 
-func (s *Server) freshComment(ctx context.Context, who model.Actor, id string) (model.Comment, error) {
-	comment, err := s.LoadComment(ctx, s.Deps.Store.Pool, id)
+func (s *Server) freshComment(ctx context.Context, q core.Queryer, who model.Actor, id string) (model.Comment, error) {
+	comment, err := s.LoadComment(ctx, q, id)
 	if err != nil {
 		return model.Comment{}, err
 	}
-	comments, err := s.HydrateCommentSideTables(ctx, s.Deps.Store.Pool, who, []model.Comment{comment})
+	comments, err := s.HydrateCommentSideTables(ctx, q, who, []model.Comment{comment})
 	if err != nil {
 		return model.Comment{}, err
 	}
@@ -321,12 +324,36 @@ func (s *Server) rereadComment(w http.ResponseWriter, r *http.Request, id string
 	if !ok {
 		return
 	}
-	comment, err := s.freshComment(r.Context(), who, id)
+	comment, err := s.freshComment(r.Context(), s.Deps.Store.Pool, who, id)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	s.WriteRefreshed(w, r, status, stored, texttrees.NewShapedComment(comment, texttrees.Wanted(r)))
+}
+
+func (s *Server) rereadEditedComment(w http.ResponseWriter, r *http.Request, id string, status int, stored []byte) {
+	who, ok := s.ActingReader(w, r)
+	if !ok {
+		return
+	}
+	var revision string
+	var comment model.Comment
+	err := s.InReadSnapshot(r.Context(), func(tx pgx.Tx) error {
+		var err error
+		if revision, err = refs.WordsRevision(r.Context(), tx, refs.ItemComment, id); err != nil {
+			return err
+		}
+		comment, err = s.freshComment(r.Context(), tx, who, id)
+		return err
+	})
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	s.WriteRefreshed(w, r, status, stored, displaymodel.EditedComment{
+		ShapedComment: texttrees.NewShapedComment(comment, texttrees.Wanted(r)), WordsRevision: revision,
+	})
 }
 
 func (s *Server) rereadCommentReply(w http.ResponseWriter, r *http.Request, id string, status int, stored []byte) {
@@ -342,7 +369,7 @@ func (s *Server) rereadDeletedComment(w http.ResponseWriter, r *http.Request, id
 	if !ok {
 		return
 	}
-	comment, err := s.freshComment(r.Context(), who, id)
+	comment, err := s.freshComment(r.Context(), s.Deps.Store.Pool, who, id)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

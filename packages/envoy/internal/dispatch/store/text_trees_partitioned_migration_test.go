@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
@@ -42,7 +43,7 @@ func insertTextTrees(t *testing.T, store *Store, version, count int, from string
 func flushTableStats(t *testing.T, pool *Pool) {
 	t.Helper()
 	ctx := context.Background()
-	for _, conn := range pool.AcquireAllIdle(ctx) {
+	for _, conn := range pool.pool.AcquireAllIdle(ctx) {
 		_, err := conn.Exec(ctx, `select pg_stat_force_next_flush()`)
 		conn.Release()
 		if err != nil {
@@ -362,17 +363,16 @@ func textTreesLegacyCheck(t *testing.T, store *Store) (definition string, valida
 func runInOneTransaction(t *testing.T, store *Store, statements ...string) error {
 	t.Helper()
 	ctx := context.Background()
-	tx, err := store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, statement := range statements {
-		if _, err := tx.Exec(ctx, statement); err != nil {
-			_ = tx.Rollback(ctx)
-			return err
-		}
-	}
-	return tx.Commit(ctx)
+	return store.Pool.AcquireFunc(ctx, func(conn *pgxpool.Conn) error {
+		return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+			for _, statement := range statements {
+				if _, err := tx.Exec(ctx, statement); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+	})
 }
 
 // runTextTreesDown runs M3's .down.sql alone on store's database in one transaction, as a revert's
@@ -719,7 +719,7 @@ func textTreesLocksHeldAfter(t *testing.T, store *Store, statements ...string) [
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
 	for _, statement := range statements {
-		if _, err := tx.Exec(ctx, statement); err != nil {
+		if _, err := pgxConnOf(tx).Exec(ctx, statement); err != nil {
 			t.Fatalf("run %.60q: %v", statement, err)
 		}
 	}
@@ -827,7 +827,7 @@ func TestTheSwapsRollbackWaitsOnALeftoverHoldingNoLockOnTextTrees(t *testing.T) 
 		tx, err := store.Pool.Begin(ctx)
 		if err == nil {
 			if _, err = tx.Exec(ctx, `set local lock_timeout = '3s'`); err == nil {
-				_, err = tx.Exec(ctx, down)
+				_, err = pgxConnOf(tx).Exec(ctx, down)
 			}
 			_ = tx.Rollback(context.Background())
 		}

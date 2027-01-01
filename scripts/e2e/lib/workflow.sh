@@ -8,8 +8,13 @@ dispatch_get() {
 dispatch_get_v2() {
   curl -sS --fail-with-body --max-time 20 -H "@$work/dispatch-auth-header" "$(dispatch_url)/api/v2/$1"
 }
-dispatch_get_v2() {
-  curl -sS --fail-with-body --max-time 20 -H "@$work/dispatch-auth-header" "$(dispatch_url)/api/v2/$1"
+issue_close_read() { dispatch_get_v2 "issues/$1/close"; }
+dispatch_steps() {
+  local page
+  page=$(dispatch_get_v2 "issues/$1/step-tasks?limit=200") || return 1
+  jq -c --arg issue "$1" '(.items // []) as $tasks
+    | if .total > ($tasks | length) then error("\($issue) has \(.total) step tasks, more than one page holds")
+      else {issue: $issue, tasks: $tasks} end' <<<"$page"
 }
 session_actor_body() { jq -c --arg id "$1" '. + {actor: {kind: "session", id: $id}}' <<<"$2"; }
 proof_human_body() {
@@ -130,15 +135,26 @@ role_app() {
   printf '%s' "$login"
 }
 
+gh_seconds=120
+gh_bounded() { timeout "$gh_seconds" gh "$@" 2>"$work/gh-bounded.err"; }
+gh_said() {
+  local said
+  if [ "$1" = 124 ]; then
+    printf 'gh gave no answer within %ss' "$gh_seconds"
+  else
+    said=$(tr '\n' ' ' <"$work/gh-bounded.err")
+    printf 'gh exited %s: %s' "$1" "${said%"${said##*[! ]}"}"
+  fi
+}
 
 proof_human_login='sjawhar-agent[bot]'
 proof_human=
 require_proof_human() {
   local login found said status=0
-  login=$(GH_REPO="$repo" timeout 60 gh api graphql -f query='{viewer{login}}' --jq .data.viewer.login 2>"$work/proof-human.err") ||
+  login=$(GH_REPO="$repo" timeout "$gh_seconds" gh api graphql -f query='{viewer{login}}' --jq .data.viewer.login 2>"$work/proof-human.err") ||
     { status=$?; login=; }
   found=${login:-no account}
-  [ "$status" != 124 ] || found="no account (gh gave no answer within 60 s)"
+  [ "$status" != 124 ] || found="no account (gh gave no answer within $gh_seconds s)"
   said=$(<"$work/proof-human.err")
   said=${said//$'\n'/ }
   [ "$login" = "$proof_human_login" ] ||
@@ -149,7 +165,7 @@ require_proof_human() {
 
 smoke_branch_state() {
   local refs
-  refs=$(timeout 60 gh api "repos/$repo/git/matching-refs/heads/$1" --jq ".[] | select(.ref == \"refs/heads/$1\") | .ref") || return 1
+  refs=$(timeout "$gh_seconds" gh api "repos/$repo/git/matching-refs/heads/$1" --jq ".[] | select(.ref == \"refs/heads/$1\") | .ref") || return 1
   if [ -n "$refs" ]; then echo present; else echo absent; fi
 }
 smoke_rate_limit_wait=900
@@ -158,14 +174,14 @@ smoke_commit_files() {
   err=$(mktemp)
   for attempt in 1 2; do
     status=0
-    out=$(timeout 60 gh api "repos/$repo/commits/$commit" --jq '.files[].filename' 2>"$err") || status=$?
+    out=$(timeout "$gh_seconds" gh api "repos/$repo/commits/$commit" --jq '.files[].filename' 2>"$err") || status=$?
     if [ "$status" = 0 ]; then
       rm -f "$err"
       printf '%s\n' "$out"
       return 0
     fi
     if grep -qi 'rate limit' "$err" && [ "$attempt" = 1 ]; then
-      reset=$(timeout 60 gh api rate_limit --jq '.resources.core.reset' 2>/dev/null) || reset=
+      reset=$(timeout "$gh_seconds" gh api rate_limit --jq '.resources.core.reset' 2>/dev/null) || reset=
       case "$reset" in '' | *[!0-9]*) break ;; esac
       wait=$((reset - $(date +%s) + 5))
       if [ "$wait" -gt "$smoke_rate_limit_wait" ]; then break; fi
@@ -188,24 +204,32 @@ smoke_commit_files() {
 
 
 run_pull_requests() {
-  gh pr list -R "$repo" --state open --limit 1000 --json number,headRefName,isCrossRepository \
+  gh_bounded pr list -R "$repo" --state open --limit 1000 --json number,headRefName,isCrossRepository \
     --jq "[.[] | select(.isCrossRepository == false and (.headRefName | startswith(\"legion/$project-\"))) | .number] | .[]"
 }
 close_run_pull_requests() {
-  local prs pr out refused=0
+  local prs pr said state refused=0
   prs=$(run_pull_requests) || {
-    printf "could not list the open pull requests on %s (gh's reason is on stderr)\n" "$repo"
+    printf 'could not list the open pull requests on %s: %s\n' "$repo" "$(gh_said $?)"
     return 1
   }
   for pr in $prs; do
-    if out=$(gh pr close "$pr" -R "$repo" --delete-branch 2>&1); then
+    if gh_bounded pr close "$pr" -R "$repo" --delete-branch >/dev/null; then
       printf 'closed %s#%s and deleted its branch\n' "$repo" "$pr"
-    elif [ "$(gh pr view "$pr" -R "$repo" --json state --jq .state 2>/dev/null)" = CLOSED ]; then
-      printf 'closed %s#%s; its branch was not deleted: %s\n' "$repo" "$pr" "$out"
+      continue
     else
-      printf 'could not close %s#%s: %s\n' "$repo" "$pr" "$out"
-      refused=1
+      said=$(gh_said $?)
     fi
+    if state=$(gh_bounded pr view "$pr" -R "$repo" --json state --jq .state); then
+      if [ "$state" = CLOSED ]; then
+        printf 'closed %s#%s; its branch was not deleted: %s\n' "$repo" "$pr" "$said"
+        continue
+      fi
+      printf 'could not close %s#%s: %s; GitHub shows it %s\n' "$repo" "$pr" "$said" "${state:-with no state}"
+    else
+      printf 'could not close %s#%s: %s; its state could not be read: %s\n' "$repo" "$pr" "$said" "$(gh_said $?)"
+    fi
+    refused=1
   done
   return "$refused"
 }
