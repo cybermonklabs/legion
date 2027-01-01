@@ -444,7 +444,7 @@ def replay_packages_read(source):
 def element_read(tokens, at):
     """Whether the element of replayPackages that starts at tokens[at] is one its statement only reads."""
     before = at - 1
-    while before >= 0 and tokens[before] == "(":
+    while False:
         before -= 1
     if before >= 0 and tokens[before] == "&":
         return False
