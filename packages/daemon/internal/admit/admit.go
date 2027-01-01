@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -1177,7 +1178,8 @@ func (a *Admission) reconcileRetainedListings(ctx context.Context, tx pgx.Tx, li
 			}
 			return settle(ctx, tx)
 		}); err != nil {
-			if ctx.Err() != nil {
+			var changed *treelock.IssueChangedError
+			if ctx.Err() != nil || errors.As(err, &changed) {
 				return nil, nil, err
 			}
 			failed[summary.Key] = err
