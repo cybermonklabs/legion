@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sjawhar/legion/tools/incremental/gotests/compiled"
 	"github.com/sjawhar/legion/tools/incremental/gotests/flags"
 	"github.com/sjawhar/legion/tools/incremental/gotests/testkeys/analysis"
 )
@@ -192,6 +193,51 @@ func (p *Program) decide(all []flags.Decision) {
 	if len(nowhere) > 0 {
 		p.Build = hash(append([]string{"decided", p.Build}, nowhere...))
 	}
+}
+
+// Home gives the declarations of ours that can hold a function of the compiler: those in which it begins, and after which it is named. Two variables in
+// one line can both hold a function without a name.
+func (p *Program) Home(f *compiled.Function) (ids []string) {
+	name := bare(f.Name)
+	for _, file := range slices.Compact(slices.Clone(f.Files)) {
+		for _, s := range p.at[file] {
+			if s.from > f.Line {
+				break
+			}
+			if f.Line <= s.to && !slices.Contains(ids, s.id) && named(name, s.id) {
+				ids = append(ids, s.id)
+			}
+		}
+	}
+	return ids
+}
+
+// bare is the compiler's name of a function without the types that a generic one got, and without what tells a method of a pointer from others.
+func bare(name string) string {
+	var b strings.Builder
+	depth := 0
+	for _, c := range name {
+		switch {
+		case c == '[':
+			depth++
+		case c == ']':
+			depth--
+		case depth == 0 && !strings.ContainsRune("(*)", c):
+			b.WriteRune(c)
+		}
+	}
+	return strings.ReplaceAll(b.String(), "%2e", ".")
+}
+
+// named says whether a function with the name is a declaration, or is in it. An init function and a variable without a name have a name here that the
+// compiler does not know, and a function in the first value of a variable is not named after that.
+func named(name, id string) bool {
+	if strings.Contains(id, "#") {
+		return true
+	}
+	id = bare(id)
+	rest, is := strings.CutPrefix(name, id)
+	return is && (rest == "" || rest[0] == '.' || rest[0] == '-') || compiled.Numbered(name)
 }
 
 // reach holds what start-up code can have used so far. Go gives a variable its value before the code that names it runs, and not before
