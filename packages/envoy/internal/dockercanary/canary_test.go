@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -95,6 +96,27 @@ func diagSysctl() string {
 func TestMain(m *testing.M) {
 	stop := make(chan struct{})
 	done := make(chan struct{})
+	if !slices.ContainsFunc(os.Args, func(arg string) bool { return strings.HasPrefix(arg, "-test.list") }) {
+		go func() {
+			conn, err := net.ListenPacket("udp4", "127.0.0.1:0")
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "DIAG flood: %v\n", err)
+				return
+			}
+			target := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 9}
+			sent := 0
+			for {
+				select {
+				case <-stop:
+					fmt.Fprintf(os.Stderr, "DIAG flood sent %d datagrams\n", sent)
+					return
+				default:
+				}
+				_, _ = conn.WriteTo([]byte{0}, target)
+				sent++
+			}
+		}()
+	}
 	go func() {
 		defer close(done)
 		last := icmpStat()
