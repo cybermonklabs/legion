@@ -4,11 +4,13 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -132,4 +134,38 @@ func TestAKeystrokeTakenBeforeTheIssueClosedIsStoredWhenACompactionFoldedTheHist
 	if failed.Load() {
 		t.Fatal("the keystroke's append failed task A's room")
 	}
+}
+
+func TestAnIssueClosedWhileTheListenerWasDownClosesItsRoomsOnTheReconnect(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "before")
+	service, server := newTestServiceInstance(t, database)
+	setRoomFaults(t, service, roombus.FaultSettings{RereadTicksOff: true})
+	seedServiceText(t, service, artifactID, "before")
+	waitForLandedAppends(t, service, artifactID)
+	hub := newListenerHub(service)
+	up := make(chan struct{})
+	var dials atomic.Int32
+	dial := hub.Dial
+	hub.Dial = func(ctx context.Context) (*pgx.Conn, error) {
+		if dials.Add(1) == 1 {
+			return nil, errors.New("the listener hub has no connection")
+		}
+		select {
+		case <-up:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		return dial(ctx)
+	}
+	startRoomSync(t, hub, newRoomSync(service))
+	alice := connectWithScope(t, server.URL, artifactID, "alice", "read-write", "before\n")
+	room := service.srv.GetDoc(artifactID)
+
+	storeIssueClosed(t, database, "DOC-1", true)
+	close(up)
+	requireEnds(t, alice, "the issue closed while the listener was down, and the reconnect left alice's browser connected")
+	waitForRoomGone(t, service, artifactID, "DOC-1", room)
+	connectWithScope(t, server.URL, artifactID, "alice", "readonly", "before\n")
 }
