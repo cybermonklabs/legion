@@ -188,18 +188,19 @@ func TestTheLogOfAChangeLeavesOutTheValue(t *testing.T) {
 	}
 }
 
-// The change of an agent has the sight of the stop of its turn, whatever member a later release adds to it.
+// The change of a setting has the sight of the stop of its turn, whatever member a later release adds to it. It is
+// the entry of the case setting of PATCH /api/v2/agents/{session_id}, whose name is no address.
 func TestTheChangeOfAnAgentHasTheSightOfItsStop(t *testing.T) {
 	t.Parallel()
 	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	sights := map[string]core.SightClassForTest{}
-	for _, route := range api.ServerRoutesForTest(served) {
+	for _, route := range core.RoutesAndEntries(api.ServerRoutesForTest(served)) {
 		sights[route.Method+" "+route.Pattern] = route.Sight
 	}
 	stop, stopMounted := sights["POST /api/v2/agents/{session_id}/interrupts"]
-	change, changeMounted := sights["PATCH /api/v2/agents/{session_id}"]
+	change, changeMounted := sights["PATCH /api/v2/agents/{session_id}/settings"]
 	if !stopMounted || !changeMounted {
-		t.Fatalf("the server mounts the stop: %t, the change: %t; want both", stopMounted, changeMounted)
+		t.Fatalf("the server mounts the stop: %t, the change of a setting: %t; want both", stopMounted, changeMounted)
 	}
 	if stop != core.SightOpenOnlyForTest || change != stop {
 		t.Errorf("the change of an agent is classed %v and the stop %v, want both %v", change, stop, core.SightOpenOnlyForTest)
