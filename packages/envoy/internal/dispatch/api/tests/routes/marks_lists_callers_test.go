@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -42,16 +43,19 @@ func (w *callerWorld) answeredByAlice(t *testing.T, issue, question string) stri
 	return apitest.AnswerPartAsk(t, w.handler, apitest.DecodeBody[model.Ask](t, opened), "alice", nil, "Left.").ID
 }
 
-// markSessionFile stores a file of an agent's conversation and an answered question on it, which has no issue.
 func (w *callerWorld) markSessionFile(t *testing.T, session string) marksOnProject {
 	t.Helper()
 	file := w.strings(t, `insert into artifacts (session_id, slug, name, kind, created_by)
 		values ($1, 'cover-png', 'cover.png', 'image', jsonb_build_object('kind', 'session', 'id', $1::text)) returning id::text`, session)[0]
-	ask := w.strings(t, `insert into asks (artifact_id, author, question)
-		values ($1::uuid, jsonb_build_object('kind', 'session', 'id', $2::text), 'Which photo goes on the cover?') returning id::text`, file, session)[0]
-	read := apitest.DispatchRequest(t, w.handler, http.MethodGet, "/api/v1/asks/"+ask, nil, "alice")
-	apitest.RequireTaken(t, "read the question on the file", read, http.StatusOK)
-	apitest.AnswerPartAsk(t, w.handler, apitest.DecodeBody[model.Ask](t, read), "alice", nil, "The red one.")
+	ask := w.strings(t, `
+		with asked as (
+			insert into asks (artifact_id, author, question, state, answer)
+			values ($1::uuid, jsonb_build_object('kind', 'session', 'id', $2::text), 'Which photo goes on the cover?', 'answered',
+				jsonb_build_object('user', 'alice', 'text', 'The red one.', 'at', now())) returning *
+		)
+		insert into events (artifact_id, seq, type, actor, payload, notify, published_at, published_destinations)
+		select artifact_id, 1, 'ask.answered', '{"kind":"user","id":"alice"}', to_jsonb(asked), true, now(), array[$3::text] from asked
+		returning payload->>'id'`, file, session, contracts.LegacyAgentSubject(session))[0]
 	return marksOnProject{document: file, ask: ask}
 }
 
@@ -62,7 +66,7 @@ func (w *callerWorld) storeMarks(t *testing.T, login string, marked marksOnProje
 		`insert into user_document_reads (login, artifact_id, version) values ($1, $2::uuid, 1)`:                                            marked.document,
 		`insert into user_agent_pin (login, session_id, pinned_at) values ($1, $2, now())`:                                                  marked.session,
 		`insert into answer_agreements (login, ask_id, answer_event_id, answer_at)
-			select $1, $2::uuid, id, (payload->'answer'->>'at')::timestamptz from events where type = 'ask.answered' and payload->>'id' = $2`: marked.ask,
+			select $1, $2::uuid, id, (payload->'answer'->>'at')::timestamptz from events where type = 'ask.answered' and payload->>'id' = $2::text`: marked.ask,
 	} {
 		if id != "" {
 			apitest.SeedExec(t, w.database, "store a mark of "+login, statement, login, id)
@@ -119,9 +123,9 @@ func marksSeenIn(t *testing.T, response *httptest.ResponseRecorder, list string,
 // TestEveryCallerListsTheMarksThatTheOldListsHold stores the same marks for each person that a caller of capturedCallers acts
 // for: on things of a private project that alice reads, of the one that the limited member reads, of a public one, on a file of
 // an agent's conversation with a question on it, and on things that were made after the moment of the token that has one. Each
-// caller then gets from GET /me/marks the rows and the total of the old list, or the refusal of the old list. An agent mark names only the session, so a person
-// keeps theirs on every agent. One difference is wanted: a limited member reads what they have read of a document at the old
-// route, and /me/marks refuses them, as it does every mark of theirs.
+// caller then gets from GET /me/marks the rows and the total of the old list, or the refusal of the old list. An agent mark
+// names only the session, so a person keeps theirs on every agent. One difference is wanted: a limited member reads what they
+// have read of a document at the old route, and /me/marks refuses them, as it does every mark of theirs.
 func TestEveryCallerListsTheMarksThatTheOldListsHold(t *testing.T) {
 	t.Parallel()
 	_, logs := apitest.ServerLog()
