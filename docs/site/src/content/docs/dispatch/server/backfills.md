@@ -321,7 +321,8 @@ Postgres reuses that space for the rows written after it, so new versions fill i
 ### Copying old tables into a new one
 
 Where a new table takes the place of old ones, a release first makes both stand side by side.
-Triggers on the old tables copy each new write at its commit, and one job for each copy brings over the rows from before the triggers and then compares both places (`store.TableCopyJob`).
+Triggers on the old tables copy each new write at its commit, except that they leave a large text to the job of the copy.
+That job also brings over the rows from before the triggers and then compares both places (`store.TableCopyJob`).
 No answer reads the new table in that release.
 
 | Copy | Old tables | Job |
@@ -330,7 +331,8 @@ No answer reads the new table in that release.
 
 Each process with the `worker` role runs the jobs.
 A job takes no lease: each of its steps is one short transaction that holds the copy's row of `table_copies`, where the copy goes on from.
-`DISPATCH_TABLE_COPIES=off` starts none of them, and the triggers go on.
+`DISPATCH_TABLE_COPIES=off` starts none of them.
+The triggers go on then, but each large text that a save changes waits until a job runs again.
 
 The job fills the new table under the lock that a save of the same text takes, so a save waits for at most one batch.
 Then it compares every row in both directions, and once a day again.
@@ -356,4 +358,13 @@ To read where a copy stands:
 
 The counts of `text_links` also name what the old tables hold and no reader sees: `block_gone` for links whose block is gone, `node_gone` for those whose node is gone, `fact_taken_back` and `fact_missing` for those whose fact in `graph_tuples` is taken back or missing, and `unknown_text` for rows of `refs` that start at no text.
 
-The log lines `dispatch: a table copy is filled` and `dispatch: a table copy is compared` report each end, and `dispatch: a step of a table copy failed` and `dispatch: a table copy could not do texts again` each failure, with the code of a database error and never its message.
+The log lines `dispatch: a table copy is filled` and `dispatch: a table copy is compared` report each end.
+These lines report a failure, with the code of a database error and never its message:
+
+- `dispatch: a step of a table copy failed`: the job waits 30 seconds and goes on from the same place.
+
+- `dispatch: a table copy took too long for a text`: `text` names the text, which stays in `table_copy_open`.
+
+- `dispatch: a table copy could not do texts again`: how many texts one round left for each reason, and the last one of them.
+
+- `dispatch: a table copy could not compare a text again`: `text` names a text that stands as `differs` and keeps its mark.

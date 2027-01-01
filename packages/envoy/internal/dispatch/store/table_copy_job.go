@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -37,8 +38,8 @@ const (
 // message can quote a person's words.
 //
 // Fill copies the next batch of the texts that stood in the old tables before the triggers, and says how
-// many it copied and whether it was the last one. Again copies one text whose copy failed or that a save
-// left to the job, and takes it out of table_copy_open. more says that it copied a part of a large text
+// many it copied and whether it was the last one. Again copies one text whose copy failed or that Fill or
+// a save left to the job, and takes it out of table_copy_open. more says that it copied a part of a large text
 // and left its mark, and the next step goes on with that text. Any other text whose mark it leaves waits
 // for the next round. Compare compares the next batch of texts on both sides and holds up no save. Equal
 // takes the lock that a save of one text takes and then says whether both sides of it are the same, and
@@ -282,6 +283,9 @@ func (j *TableCopyJob) tryOpenText(ctx context.Context) (bool, error) {
 		if err != nil {
 			failure = tableCopyError(err)
 		}
+		if ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
+			LogSlowTableCopyItem(j.log, j.name, *item)
+		}
 		if failure != "" {
 			if j.round.left == nil {
 				j.round.left = map[string]int{}
@@ -417,6 +421,12 @@ func (j *TableCopyJob) endComparison(ctx context.Context, tx pgx.Tx, held *Table
 	j.log.Info("dispatch: a table copy is compared", "copy", j.name, "equal", held.ComparedAt != nil, "counts", place.Counts)
 	*place = tableCopyPlace{Fill: place.Fill, Texts: place.Texts, EndedAt: &now}
 	return nil
+}
+
+// LogSlowTableCopyItem names an item of the copy name whose copy ran into the time limit of a statement. A
+// TableCopier calls it where its Fill leaves such an item to Again.
+func LogSlowTableCopyItem(log *slog.Logger, name string, item OpenTableCopyItem) {
+	log.Error("dispatch: a table copy took too long for a text", "copy", name, "text", item.Kind+" "+item.ID)
 }
 
 func tableCopyError(err error) string {
