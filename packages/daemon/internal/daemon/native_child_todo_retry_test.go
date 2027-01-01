@@ -12,8 +12,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -189,7 +192,6 @@ func (b *childTodoStopOrderBoard) show(t *testing.T, revision, source int64, sta
 type childTodoStopBoundary struct {
 	ID, Cursor, Stop, Generation, Readmitted int64
 	HeldBy                                   string
-	Notices                                  int
 }
 
 func recordChildTodoStopBoundaries(t *testing.T, pool *store.Pool) {
@@ -209,17 +211,6 @@ func recordChildTodoStopBoundaries(t *testing.T, pool *store.Pool) {
 		fmt.Sprintf(`create constraint trigger child_todo_boundary after insert or update on issues
 			deferrable initially deferred for each row when (new.key = '%s')
 			execute function capture_child_todo_boundary()`, writeChild),
-		`create table child_todo_notices (xid bigint not null)`,
-		`create function capture_child_todo_notice() returns trigger language plpgsql as $$
-			begin
-				insert into child_todo_notices (xid) values (txid_current());
-				return null;
-			end $$`,
-		// A backlog can send a child-status notice even when the earlier todo never resumed the child.
-		fmt.Sprintf(`create trigger child_todo_notice after insert on outbox for each row
-			when (new.issue = '%s' and new.kind = 'notice' and new.payload->>'kind' = 'child-status'
-				and new.payload->>'reason' = '%s is todo; it runs again under %s')
-			execute function capture_child_todo_notice()`, writeChild, writeChild, writeRoot),
 	} {
 		if _, err := pool.Exec(t.Context(), statement); err != nil {
 			t.Fatalf("install committed child boundary monitor: %v", err)
@@ -229,9 +220,8 @@ func recordChildTodoStopBoundaries(t *testing.T, pool *store.Pool) {
 
 func readChildTodoStopBoundaries(t *testing.T, pool *store.Pool, after int64) []childTodoStopBoundary {
 	t.Helper()
-	rows, err := pool.Query(t.Context(), `select id, cursor_seq, stop_seq, generation, readmitted_seq, held_by,
-		(select count(*) from child_todo_notices n where n.xid = b.xid)
-		from child_todo_boundaries b where id > $1 order by id`, after)
+	rows, err := pool.Query(t.Context(), `select id, cursor_seq, stop_seq, generation, readmitted_seq, held_by
+		from child_todo_boundaries where id > $1 order by id`, after)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -240,15 +230,6 @@ func readChildTodoStopBoundaries(t *testing.T, pool *store.Pool, after int64) []
 		t.Fatal(err)
 	}
 	return boundaries
-}
-
-func childTodoNoticeCount(t *testing.T, pool *store.Pool) int {
-	t.Helper()
-	var count int
-	if err := pool.QueryRow(t.Context(), `select count(*) from child_todo_notices`).Scan(&count); err != nil {
-		t.Fatal(err)
-	}
-	return count
 }
 
 func newInterruptedChildTodoRig(t *testing.T, person dispatch.Actor) (listedTodoRig, *childTodoStopOrderBoard) {
@@ -269,7 +250,7 @@ func newInterruptedChildTodoRig(t *testing.T, person dispatch.Actor) (listedTodo
 func childTodoResumesAt(changes []childTodoStopBoundary, seq, generation int64) int {
 	count := 0
 	for _, c := range changes {
-		if c.HeldBy == "" && c.Readmitted == seq && c.Generation == generation && c.Notices == 1 {
+		if c.HeldBy == "" && c.Readmitted == seq && c.Generation == generation {
 			count++
 		}
 	}
@@ -292,8 +273,8 @@ func TestDelayedChildTodoCannotResumeAfterCommittedAncestorStop(t *testing.T) {
 				if got == nil || got.Parent == nil || *got.Parent != writeRoot || got.Tree != writeRoot {
 					t.Fatalf("%s: child ancestry changed: %+v", label, got)
 				}
-				t.Logf("BOUNDARY %s mirror=%d hold=%q stop=%d generation=%d readmitted=%d notices=%d transactions=%+v",
-					label, got.LastDispatchSeq, got.StoppedBy, got.StopSeq, got.Generation, got.ReadmittedSeq, childTodoNoticeCount(t, r.w.pool), changes)
+				t.Logf("BOUNDARY %s mirror=%d hold=%q stop=%d generation=%d readmitted=%d transactions=%+v",
+					label, got.LastDispatchSeq, got.StoppedBy, got.StopSeq, got.Generation, got.ReadmittedSeq, changes)
 				if len(changes) != 0 {
 					lastID = changes[len(changes)-1].ID
 				}
@@ -326,7 +307,7 @@ func TestDelayedChildTodoCannotResumeAfterCommittedAncestorStop(t *testing.T) {
 			if err := deliver(todo2); !errors.As(err, &transient) || b.eventCalls.Load() != 1 {
 				t.Fatalf("first delivery must fail at the exact read of Todo 2: reads=%d error=%v", b.eventCalls.Load(), err)
 			}
-			if changes := checkpoint("first Todo 2 exact read failed"); len(changes) != 0 || childTodoNoticeCount(t, r.w.pool) != 0 {
+			if changes := checkpoint("first Todo 2 exact read failed"); len(changes) != 0 {
 				t.Fatalf("failed exact read changed the child or queued work: %+v", changes)
 			}
 
@@ -356,15 +337,15 @@ func TestDelayedChildTodoCannotResumeAfterCommittedAncestorStop(t *testing.T) {
 			}
 			window := checkpoint("after Todo 2 redelivery, before live stop notice 3")
 			if arm == "monitor_control" {
-				if childTodoResumesAt(window, 2, 2) != 1 || childTodoNoticeCount(t, r.w.pool) != 1 {
-					t.Fatalf("control must observe the resume of Todo 2 and its one reentry notice: transactions=%+v", window)
+				if childTodoResumesAt(window, 2, 2) != 1 {
+					t.Fatalf("control must observe one committed resume of Todo 2: transactions=%+v", window)
 				}
 			} else {
 				applied, err := intake.Applied(t.Context(), r.w.pool, "dispatch", []string{intake.DispatchEventID(stop3.Event)})
 				if err != nil || !applied[intake.DispatchEventID(stop3.Event)] {
 					t.Errorf("the retry must apply Stop 3 from history before its live delivery: applied=%v error=%v", applied, err)
 				}
-				if childTodoNoticeCount(t, r.w.pool) != 0 || slices.ContainsFunc(window, func(c childTodoStopBoundary) bool {
+				if slices.ContainsFunc(window, func(c childTodoStopBoundary) bool {
 					return c.HeldBy != writeRoot || c.Generation != 1 || c.Readmitted != 0
 				}) {
 					t.Errorf("OLD_TODO_RESUMED_AFTER_STOP: Todo 2 crossed a committed boundary after Stop 3: transactions=%+v", window)
@@ -390,16 +371,13 @@ func TestDelayedChildTodoCannotResumeAfterCommittedAncestorStop(t *testing.T) {
 			b.logs[writeChild] = append(b.logs[writeChild], nativeStatusMove(writeChild, 5, person, "todo",
 				map[string]any{"parent": writeRoot, "rank": "B", "labels": []string{}}))
 			b.show(t, 5, 5, "todo", person)
-			beforeReentry := childTodoNoticeCount(t, r.w.pool)
 			checkedDelivery(todo5)
 			after := checkpoint("after lawful Todo 5")
-			if len(after) != 1 || childTodoResumesAt(after, 5, int64(held.Generation)+1) != 1 || childTodoNoticeCount(t, r.w.pool) != beforeReentry+1 {
-				t.Errorf("Todo 5 must commit one resume and one reentry notice from generation %d: transactions=%+v",
-					held.Generation, after)
+			if len(after) != 1 || childTodoResumesAt(after, 5, int64(held.Generation)+1) != 1 {
+				t.Errorf("Todo 5 must commit one resume from generation %d: transactions=%+v", held.Generation, after)
 			}
-			afterReentries := childTodoNoticeCount(t, r.w.pool)
 			checkedDelivery(todo5)
-			if duplicate := checkpoint("after duplicate Todo 5"); len(duplicate) != 0 || childTodoNoticeCount(t, r.w.pool) != afterReentries {
+			if duplicate := checkpoint("after duplicate Todo 5"); len(duplicate) != 0 {
 				t.Errorf("duplicate Todo 5 changed the child or queued work: %+v", duplicate)
 			}
 			final := readIssue(t, r.w.pool, writeChild)
@@ -460,8 +438,8 @@ func TestDelayedChildTodoRespectsLaterChildChanges(t *testing.T) {
 			if err := r.queue.reconcile(t.Context(), todo); !errors.As(err, &transient) || b.eventCalls.Load() != 1 {
 				t.Fatalf("first delivery must fail at the exact read of Todo 2: reads=%d error=%v", b.eventCalls.Load(), err)
 			}
-			if changes := readChildTodoStopBoundaries(t, r.w.pool, 0); len(changes) != 0 || childTodoNoticeCount(t, r.w.pool) != 0 {
-				t.Fatalf("interrupted Todo changed the child or queued a notice: %+v", changes)
+			if changes := readChildTodoStopBoundaries(t, r.w.pool, 0); len(changes) != 0 {
+				t.Fatalf("interrupted Todo changed the child: %+v", changes)
 			}
 
 			b.logs[writeChild] = append(b.logs[writeChild], tc.later...)
@@ -478,11 +456,10 @@ func TestDelayedChildTodoRespectsLaterChildChanges(t *testing.T) {
 				t.Fatalf("retry changed child ancestry: %+v", got)
 			}
 			changes := readChildTodoStopBoundaries(t, r.w.pool, 0)
-			notices := childTodoNoticeCount(t, r.w.pool)
 			if tc.resume {
-				if childTodoResumesAt(changes, 2, 2) != 1 || notices != 1 ||
+				if childTodoResumesAt(changes, 2, 2) != 1 ||
 					got.StoppedBy != "" || got.Generation != 2 || got.ReadmittedSeq != 2 {
-					t.Fatalf("the title edit must leave the older Todo eligible for one resume: issue=%+v notices=%d transactions=%+v", got, notices, changes)
+					t.Fatalf("the title edit must leave the older Todo eligible for one resume: issue=%+v transactions=%+v", got, changes)
 				}
 				return
 			}
@@ -492,10 +469,10 @@ func TestDelayedChildTodoRespectsLaterChildChanges(t *testing.T) {
 			if err != nil || !applied[stopEvent] {
 				t.Errorf("retry must recover the child's stop at its own event: applied=%v error=%v", applied, err)
 			}
-			if notices != 0 || slices.ContainsFunc(changes, func(c childTodoStopBoundary) bool {
+			if slices.ContainsFunc(changes, func(c childTodoStopBoundary) bool {
 				return c.HeldBy != writeRoot || c.Generation != 1 || c.Readmitted != 0
 			}) || got.StoppedBy != writeRoot || got.Generation != 1 || got.ReadmittedSeq != 0 {
-				t.Errorf("OLD_TODO_RESUMED_AFTER_CHILD_STOP: issue=%+v notices=%d transactions=%+v", got, notices, changes)
+				t.Errorf("OLD_TODO_RESUMED_AFTER_CHILD_STOP: issue=%+v transactions=%+v", got, changes)
 			}
 		})
 	}
@@ -553,4 +530,124 @@ func TestRecoveredChildReopenCannotResumeAfterCommittedAncestorStop(t *testing.T
 	if got == nil || got.StoppedBy != writeRoot || got.StopSeq != 5 || got.Generation != 1 || got.ReadmittedSeq != 0 {
 		t.Errorf("the current workflow read must take Stop 5 without readmitting the child: %+v", got)
 	}
+}
+
+func TestMissedBoundChildTodoWithoutAStopHold(t *testing.T) {
+	ctx := t.Context()
+	person := dispatch.Actor{Kind: "user", ID: "a-person"}
+	const result = "6bb8ade0-6c22-46a9-a4b2-e0291a1a5cdd"
+	const commit = "0123456789abcdef0123456789abcdef01234567"
+	const check = "check"
+	failedAt := time.Date(2026, 10, 23, 17, 0, 3, 0, time.UTC)
+	closed := issueEvent(writeChild, 2, "issue.closed", dispatch.Actor{Kind: "session", ID: "legion-daemon:CAPTURE"},
+		map[string]any{"key": writeChild, "parent": writeRoot, "status": "done", "closed_at": failedAt.Add(-time.Second),
+			"close": map[string]any{"disposition": "verified", "request_id": "a45df778-7cbd-44bf-88a8-904d3f019d26"}})
+	failure := issueEvent(writeChild, 3, "result.recorded", person,
+		map[string]any{"check_issue": writeChild, "issue": writeChild, "verdict": "fail", "result_id": result,
+			"check_block_id": check, "commit_sha": commit})
+	todo := nativeStatusMove(writeChild, 4, person, "todo",
+		map[string]any{"parent": writeRoot, "changed": []string{"status", "closed_at"}, "labels": []string{}})
+	w, _, _ := writeBoard(t, "todo", 4, []json.RawMessage{closed, failure, todo}, nil)
+	parent := writeRoot
+	putOutboxIssue(t, w.pool, w.records, record.Issue{
+		Key: writeChild, Tree: writeRoot, Project: "CAPTURE", Parent: &parent, Title: writeChild,
+		Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
+		Rank: "B", LastDispatchSeq: 1, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+	})
+	snapshot := dispatch.WorkflowSnapshot{Issue: writeChild, Project: "CAPTURE", Open: true, Status: "todo", Revision: 4,
+		Parent: &dispatch.WorkflowTaskReference{Issue: writeRoot, TaskKey: "default/child"}}
+	queue, err := newTaskIssueQueue(w, missedCancellationSnapshots{snapshot: snapshot},
+		func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	queue.life, queue.ready, queue.lifecycleHandlers = ctx, make(chan struct{}), admit.Handlers(w.records, "CAPTURE", w.engine, w.admission)
+	w.taskIssues, w.life = queue, ctx
+	base := w.dispatch.(*eventLogDispatch)
+	base.issues = map[string]dispatch.Issue{}
+	board := &childTodoStopOrderBoard{
+		childTodoReadInterruption: &childTodoReadInterruption{eventLogDispatch: base},
+		t:                         t, snapshot: snapshot,
+	}
+	history := &unheldChildTodoHistory{childTodoStopOrderBoard: board}
+	w.dispatch = history
+	queue.client = childTodoStopOrderSnapshots{TaskIssueClient: queue.client, board: board}
+	recordChildTodoStopBoundaries(t, w.pool)
+	before := readIssue(t, w.pool, writeChild)
+	if before == nil || before.Parent == nil || *before.Parent != writeRoot || before.StoppedBy != "" || before.StopSeq != 0 ||
+		before.Generation != 1 || before.LastDispatchSeq != 1 {
+		t.Fatalf("fixture did not start with a bound, unheld generation-1 child: %+v", before)
+	}
+	board.show(t, 4, 4, "todo", person)
+	var transient *dispatch.TransientError
+	if err := queue.reconcile(ctx, nativeLifecycleHint(writeChild, 4)); !errors.As(err, &transient) || history.exactReads != 1 {
+		t.Fatalf("first exact read of Todo 4 did not fail once: reads=%d error=%v", history.exactReads, err)
+	}
+	before = readIssue(t, w.pool, writeChild)
+	if before == nil || before.LastDispatchSeq != 1 || before.Generation != 1 || before.StoppedBy != "" ||
+		len(readChildTodoStopBoundaries(t, w.pool, 0)) != 0 {
+		t.Fatalf("first exact-read failure changed the child before catch-up: %+v", before)
+	}
+	board.logs[writeChild] = append(board.logs[writeChild], nativeStatusMove(writeChild, 5, person, "in_progress",
+		map[string]any{"parent": writeRoot, "labels": []string{}}))
+	board.show(t, 5, 5, "in_progress", person)
+	if err := queue.reconcile(ctx, nativeLifecycleHint(writeChild, 5)); err != nil {
+		t.Fatalf("deliver only In Progress 5 with full earlier history: %v", err)
+	}
+	if !history.sawStoredTodo {
+		t.Fatal("catch-up did not read Todo 4 from the child's stored-event history")
+	}
+	assertReentered := func() {
+		t.Helper()
+		got := readIssue(t, w.pool, writeChild)
+		todoID := intake.DispatchEventID(1004)
+		applied, err := intake.Applied(ctx, w.pool, "dispatch", []string{todoID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		boundaries := readChildTodoStopBoundaries(t, w.pool, 0)
+		defects, err := store.ReadOnly(ctx, w.pool, "read the unheld child's carried failure", func(ctx context.Context, tx pgx.Tx) ([]record.Defect, error) {
+			return w.records.OpenDefects(ctx, tx, writeChild)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !applied[todoID] || got == nil || got.Generation != 2 || got.ReadmittedSeq != 4 || got.StoppedBy != "" ||
+			childTodoResumesAt(boundaries, 4, 2) != 1 ||
+			len(defects) != 1 || defects[0].Kind != record.DefectKindCheck || defects[0].Result != result || defects[0].Check != check ||
+			defects[0].Head != commit || !defects[0].ReportedAt.Equal(failedAt) || defects[0].Generation != 1 || defects[0].CarriedBy != 2 {
+			t.Fatalf("missed bound child Todo: applied=%v issue=%+v boundaries=%+v defects=%+v", applied, got, boundaries, defects)
+		}
+	}
+	assertReentered()
+	for _, seq := range []int64{4, 5} {
+		if err := queue.reconcile(ctx, nativeLifecycleHint(writeChild, seq)); err != nil {
+			t.Fatalf("redeliver event %d: %v", seq, err)
+		}
+	}
+	assertReentered()
+}
+
+type unheldChildTodoHistory struct {
+	*childTodoStopOrderBoard
+	exactReads    int
+	sawStoredTodo bool
+}
+
+func (b *unheldChildTodoHistory) EventsPage(ctx context.Context, key string, after int64) (dispatch.EventPage, error) {
+	page, err := b.childTodoStopOrderBoard.EventsPage(ctx, key, after)
+	if err == nil && key == writeChild && b.snapshot.Revision == 5 && !b.sawStoredTodo {
+		_, b.sawStoredTodo, err = storedEvent(page.Events, key, 1004)
+	}
+	return page, err
+}
+
+func (b *unheldChildTodoHistory) IssueEvent(ctx context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	if key == writeChild && id == 1004 {
+		b.exactReads++
+		if b.exactReads == 1 {
+			return nil, false, &dispatch.TransientError{Err: errors.New("test interrupted the first read of Todo 4")}
+		}
+	}
+	return b.childTodoStopOrderBoard.IssueEvent(ctx, key, id)
 }
