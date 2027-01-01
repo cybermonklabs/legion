@@ -1090,9 +1090,10 @@ if (binary) {
   // Each native scenario row runs one scenario in one phase on databases of its own: built from
   // the setup, and compacted first for the compacted phase. The row then runs the scenario on the
   // saved answers of its group and phase and checks that the native run asks exactly the requests
-  // the saved answers lead it to ask. The last row of each group checks that the group's scenarios
-  // ask for every saved answer, so together the rows produce every recorded answer. A recording
-  // run has no saved answers to compare: its last row collects the native answers instead.
+  // the saved answers lead it to ask. The last row of each group checks that the group's scenarios,
+  // run on the saved answers, ask for every saved answer, so together the rows ask every recorded
+  // request. A recording run has no saved answers to compare: its last row collects the native
+  // answers instead.
   type NativeRun = { recordings: Recording[]; failure?: { error: unknown } };
   const nativeRuns = new Map<Scenario, Map<Phase, Promise<NativeRun>>>();
   function nativeRun(entry: Scenario, phase: Phase) {
@@ -1166,7 +1167,7 @@ if (binary) {
           expect(recordings.map(key)).toEqual(expected.map(key));
         });
 
-    test(`Skills replacement native, ${group}: the rows produce every recorded answer`, async () => {
+    test(`Skills replacement native, ${group}: the rows ask every recorded request`, async () => {
       const snapshots: Snapshots = { retained: [], compacted: [] };
       if (record) {
         const failures: Error[] = [];

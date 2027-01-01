@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
+import { until } from "@legion/test-fixtures/wait";
 import type { Subprocess } from "bun";
 import { createHandler } from "../../http";
 import { openModel } from "../../model";
@@ -428,9 +430,10 @@ export type Census = {
   visits: NativeRow[];
 };
 
-function serverConfig(root: string, port: number) {
+function serverConfig(root: string, port: number, name: string) {
   return `<clickhouse>
   <logger><level>warning</level><log>${root}/server.log</log><errorlog>${root}/error.log</errorlog><console>0</console></logger>
+  <display_name>${name}</display_name>
   <listen_host>127.0.0.1</listen_host>
   <http_port>${port}</http_port>
   <path>${root}/data/</path>
@@ -458,10 +461,102 @@ function freePort() {
   return port;
 }
 
+// The server runs under this shell: its first argument is the server's data directory, the rest
+// is the server command. The shell ignores SIGTERM, which Bun sends to every live child of the test
+// process when a row times out, so the server outlives that row. A watcher reads the shell's
+// stdin, which only the test process holds open: when that process ends, even by SIGKILL, or
+// `stop` closes it, the read ends and the watcher kills the server. The shell exits with the
+// server's exit code, and removes the server's data when the server was killed.
+const supervisor = `root=$1; shift
+trap '' TERM
+exec 3<&0
+(trap - TERM; exec "$@") <&- 3<&- </dev/null >"$root/stdout.log" 2>"$root/stderr.log" &
+server=$!
+(while read -r _; do :; done; kill -KILL "$server" 2>/dev/null) <&3 3<&- &
+watcher=$!
+exec 3<&-
+wait "$server"
+code=$?
+kill -KILL "$watcher" 2>/dev/null
+if [ "$code" -eq 137 ]; then rm -rf -- "$root"; fi
+exit "$code"`;
+
+type Launch = { root: string; child: Subprocess<"pipe", "ignore", "ignore">; url: string };
+type LaunchState = { stopped: boolean; child?: Subprocess<"pipe", "ignore", "ignore"> };
+
+function running(child: Subprocess) {
+  return child.exitCode === null && child.signalCode === null;
+}
+
+function tail(root: string, name: string) {
+  try {
+    return readFileSync(join(root, name), "utf8").slice(-2_000).trim();
+  } catch {
+    return "";
+  }
+}
+
+/** Start a ClickHouse server on a free loopback port, with its data in a new tmpfs directory. */
+async function launch(binary: string, state: LaunchState): Promise<Launch> {
+  const root = mkdtempSync(join(memoryRoot(), "activity-skills-clickhouse-"));
+  const exits: string[] = [];
+  try {
+    // Another process can take the free port before the server binds it: start again on a new one.
+    for (let attempt = 1; attempt <= 3 && !state.stopped; attempt++) {
+      const port = freePort();
+      // The server answers with this name, so a foreign listener on the port is not taken for it.
+      const name = `activity-skills-${randomUUID()}`;
+      writeFileSync(join(root, "config.xml"), serverConfig(root, port, name));
+      const child = Bun.spawn(
+        ["sh", "-c", supervisor, "sh", root, binary, "server", "--config-file=config.xml"],
+        {
+          cwd: root,
+          env: { ...process.env, CLICKHOUSE_WATCHDOG_ENABLE: "0" },
+          stdio: ["pipe", "ignore", "ignore"],
+        }
+      );
+      state.child = child;
+      const url = `http://127.0.0.1:${port}/`;
+      const outcome = await until<"answers" | "exited" | "stopped" | false>(
+        `the ClickHouse server on port ${port} answers as ${name}`,
+        () => {
+          if (state.stopped) return "stopped";
+          if (!running(child)) return "exited";
+          return fetch(`${url}?query=${encodeURIComponent("SELECT displayName()")}`, {
+            signal: AbortSignal.timeout(1_000),
+          })
+            .then(async (answer) =>
+              answer.ok && (await answer.text()).trim() === name ? "answers" : false
+            )
+            .catch(() => false as const);
+        }
+      );
+      if (outcome === "answers") return { root, child, url };
+      exits.push(outcome === "exited" ? `exit ${child.exitCode ?? child.signalCode}` : outcome);
+    }
+    throw new Error(`The ClickHouse server did not start (${exits.join(", ") || "stopped"})`);
+  } catch (error) {
+    state.child?.stdin.end();
+    await state.child?.exited;
+    const logs = [
+      ["stderr", tail(root, "stderr.log")],
+      ["error log", tail(root, "error.log")],
+    ]
+      .filter(([, text]) => text)
+      .map(([source, text]) => `${source}:\n${text}`);
+    rmSync(root, { recursive: true, force: true });
+    throw new Error([String(error instanceof Error ? error.message : error), ...logs].join("\n"), {
+      cause: error,
+    });
+  }
+}
+
 /** One ClickHouse server that a file's native rows share, with its data on tmpfs. */
 export type NativeServer = {
-  /** Resolves to the server's URL once it answers, or rejects with its error log. */
-  ready: Promise<string>;
+  /** Resolves to the server's URL once it answers, or rejects with its output and error log. */
+  readonly ready: Promise<string>;
+  /** Starts a new server when the current one has exited, for example killed by a crash. */
+  revive(): Promise<void>;
   /** Runs one statement and returns its output. */
   query(sql: string, params?: BoundParameters): Promise<string>;
   /** Kills the server and removes its data. */
@@ -470,56 +565,60 @@ export type NativeServer = {
   holder?: object;
 };
 
-/** Start a ClickHouse server on a free loopback port. */
+/** Start the file's ClickHouse server. */
 export function startNativeServer(binary: string): NativeServer {
-  const root = mkdtempSync(join(memoryRoot(), "activity-skills-clickhouse-"));
-  let server: Subprocess | undefined;
-  let stopped = false;
-  const ready = (async () => {
-    // Another process can take the free port before the server binds it: start again on a new one.
-    for (let attempt = 1; attempt <= 3 && !stopped; attempt++) {
-      const port = freePort();
-      writeFileSync(join(root, "config.xml"), serverConfig(root, port));
-      server = Bun.spawn([binary, "server", "--config-file=config.xml"], {
-        cwd: root,
-        env: { ...process.env, CLICKHOUSE_WATCHDOG_ENABLE: "0" },
-        stdio: ["ignore", "ignore", "ignore"],
-      });
-      const url = `http://127.0.0.1:${port}/`;
-      while (!stopped && server.exitCode === null && server.signalCode === null) {
-        const answer = await fetch(`${url}ping`).catch(() => undefined);
-        if (answer?.ok) return url;
-        await Bun.sleep(20);
-      }
-    }
-    let log = "";
-    try {
-      log = readFileSync(join(root, "error.log"), "utf8").slice(-2_000);
-    } catch {}
-    throw new Error(`The ClickHouse server did not start:\n${log}`);
-  })();
+  let state: LaunchState = { stopped: false };
+  let current = launch(binary, state);
   // A start that `stop` ends may have no waiter left; its rejection is expected then.
-  ready.catch(() => undefined);
+  current.catch(() => undefined);
+  async function end(launching: Promise<Launch>, of: LaunchState) {
+    of.stopped = true;
+    of.child?.stdin.end();
+    const started = await launching.catch(() => undefined);
+    if (started === undefined) return;
+    await started.child.exited;
+    rmSync(started.root, { recursive: true, force: true });
+  }
   return {
-    ready,
+    get ready() {
+      return current.then(({ url }) => url);
+    },
+    async revive() {
+      const started = await current.catch(() => undefined);
+      if (started !== undefined && running(started.child)) return;
+      assert(!state.stopped, "The ClickHouse server was stopped");
+      await end(current, state);
+      state = { stopped: false };
+      current = launch(binary, state);
+      current.catch(() => undefined);
+      await current;
+    },
     async query(sql: string, params: BoundParameters = []) {
-      const url = new URL(await ready);
+      const { child, url: base } = await current;
+      const url = new URL(base);
       url.searchParams.set("wait_end_of_query", "1");
       for (const [name, value] of params) url.searchParams.set(`param_${name}`, value);
-      const response = await fetch(url, {
-        method: "POST",
-        body: sql,
-        signal: AbortSignal.timeout(15_000),
-      });
+      let response: Response;
+      try {
+        response = await fetch(url, {
+          method: "POST",
+          body: sql,
+          signal: AbortSignal.timeout(15_000),
+        });
+      } catch (error) {
+        const server = running(child)
+          ? "the server is running"
+          : `the server exited (${child.exitCode ?? child.signalCode})`;
+        throw new Error(`ClickHouse request failed for ${sql} (${server}): ${String(error)}`, {
+          cause: error,
+        });
+      }
       const text = await response.text();
       assert.equal(response.status, 200, `ClickHouse failed for ${sql}\n${text}`);
       return text;
     },
     async stop() {
-      stopped = true;
-      server?.kill("SIGKILL");
-      await server?.exited;
-      rmSync(root, { recursive: true, force: true });
+      await end(current, state);
     },
   };
 }
@@ -548,6 +647,8 @@ export function nativeFixture(server: NativeServer) {
   return {
     async prepare() {
       server.holder = fixture;
+      // A new server when the current one has exited, so one row's loss does not fail the rest.
+      await server.revive();
       await runAll([...resetDatabases, ...setup]);
     },
     read: (sql: string, params: BoundParameters) => run(`${sql} FORMAT JSONEachRow`, params),
