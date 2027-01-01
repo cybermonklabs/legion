@@ -146,7 +146,7 @@ type unavailableLedger struct{}
 
 var errLedgerDown = errors.New("nats: timeout")
 
-func (unavailableLedger) Attempt(string, string) (dedupe.Attempt, error) {
+func (unavailableLedger) Attempt(string, string, ...dedupe.Forward) (dedupe.Attempt, error) {
 	return dedupe.Attempt{}, errLedgerDown
 }
 
@@ -428,11 +428,11 @@ type failingOnceLedger struct {
 	failed atomic.Bool
 }
 
-func (l *failingOnceLedger) Attempt(dedupeKey, sessionID string) (dedupe.Attempt, error) {
+func (l *failingOnceLedger) Attempt(dedupeKey, sessionID string, intended ...dedupe.Forward) (dedupe.Attempt, error) {
 	if l.failed.CompareAndSwap(false, true) {
 		return dedupe.Attempt{}, errLedgerDown
 	}
-	return l.Ledger.Attempt(dedupeKey, sessionID)
+	return l.Ledger.Attempt(dedupeKey, sessionID, intended...)
 }
 
 // A durable message whose ledger call failed while the ledger's connection was reconnecting is

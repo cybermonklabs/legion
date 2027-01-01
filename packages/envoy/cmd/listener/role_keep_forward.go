@@ -59,6 +59,29 @@ func forwardRecord(holder string, item, forward contracts.Envelope, sequence uin
 	return []dedupe.Forward{{Digest: forwardDigest(holder, forward.SourceSession, item.DedupeKey, forward), Holder: holder, Sequence: sequence}}
 }
 
+func (f roleForward) intent() []dedupe.Forward {
+	if publisherNamesMessage(f.item) {
+		return nil
+	}
+	forwarded := f.forwarded()
+	return []dedupe.Forward{{Digest: forwardDigest(f.sessionID, f.item.SourceSession, forwarded.DedupeKey, forwarded), Holder: f.sessionID, MsgID: f.msgID(contracts.LegacyAgentSubject(f.sessionID))}}
+}
+
+func (f roleForward) storedAs(keep bus.Keep, sent contracts.Envelope, msgID string) string {
+	senders := []string{f.item.SourceSession}
+	if provenDaemons(f.item, keep) {
+		senders = append(senders, "")
+	}
+	for _, doubt := range f.attempt.InDoubt {
+		for _, sender := range senders {
+			if doubt.Holder == f.sessionID && doubt.MsgID != "" && doubt.Digest == forwardDigest(f.sessionID, sender, sent.DedupeKey, sent) {
+				return doubt.MsgID
+			}
+		}
+	}
+	return msgID
+}
+
 func recordForwarded(cfg listenerDeliveryHandlerConfig, holder string, item contracts.Envelope, attempt dedupe.Attempt, recorded []dedupe.Forward) {
 	if attempt.Verdict == dedupe.Proceed {
 		recordLedgerAttempt(cfg, item, holder, attempt, recorded...)
@@ -197,7 +220,7 @@ func forwardKeptCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, rol
 	if byCallersKey {
 		first = bus.KeyedMsgID(forward, subject)
 	}
-	sent, keep, msgID, recovered, duplicate := forward, kept, first, false, false
+	sent, keep, msgID, recovered, duplicate := forward, kept, handed.storedAs(stored.Keep, forward, first), false, false
 	for {
 		if !recovered {
 			keep.Receipt = keptCopyReceipt(role, msgID, stored, handed.item)

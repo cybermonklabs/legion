@@ -540,18 +540,18 @@ func recordLedgerAttempt(cfg listenerDeliveryHandlerConfig, item contracts.Envel
 	}
 }
 
-func ledgerAttempt(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) (attempt dedupe.Attempt, deliver bool, retryIn time.Duration) {
-	return askLedger(cfg, message, item, sessionID, false)
+func ledgerAttempt(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, intended ...dedupe.Forward) (attempt dedupe.Attempt, deliver bool, retryIn time.Duration) {
+	return askLedger(cfg, message, item, sessionID, false, intended...)
 }
 
 func reportLedgerAttempt(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) (attempt dedupe.Attempt, deliver bool, retryIn time.Duration) {
 	return askLedger(cfg, message, item, sessionID, message.metadata != nil && cfg.lastTry(message))
 }
 
-func askLedger(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, decideAtLast bool) (attempt dedupe.Attempt, deliver bool, retryIn time.Duration) {
+func askLedger(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, decideAtLast bool, intended ...dedupe.Forward) (attempt dedupe.Attempt, deliver bool, retryIn time.Duration) {
 	durable := message.mode == durableDelivery
 	key := bus.MsgIDKey(item).String()
-	attempt, err := cfg.ledger.Attempt(key, sessionID)
+	attempt, err := cfg.ledger.Attempt(key, sessionID, intended...)
 	if err != nil && durable && cfg.ledgerReconnected != nil {
 		ctx := message.ctx
 		if ctx == nil {
@@ -559,7 +559,7 @@ func askLedger(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item 
 		}
 		if cfg.ledgerReconnected(ctx) {
 			first := err
-			if attempt, err = cfg.ledger.Attempt(key, sessionID); err == nil {
+			if attempt, err = cfg.ledger.Attempt(key, sessionID, intended...); err == nil {
 				cfg.logger.Info("delivery ledger answered once its connection was back", slog.String("session_id", sessionID), slog.String("event_id", item.EventID), slog.String("first_error", first.Error()))
 			}
 		}
@@ -925,7 +925,8 @@ func resolveRoleForward(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 		})
 		return roleForward{}, false
 	}
-	attempt, deliver, _ := ledgerAttempt(cfg, message, item, sessionID)
+	forward := roleForward{item: item, sessionID: sessionID, holderEpoch: holderEpoch, resolvedAt: resolvedAt, origin: origin, frame: frame}
+	attempt, deliver, _ := ledgerAttempt(cfg, message, item, sessionID, forward.intent()...)
 	if !deliver {
 		return roleForward{}, false
 	}
@@ -935,7 +936,8 @@ func resolveRoleForward(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 		applyDeliveryOutcome(cfg, item, outcome)
 		return roleForward{}, false
 	}
-	return roleForward{item: item, sessionID: sessionID, holderEpoch: holderEpoch, attempt: attempt, resolvedAt: resolvedAt, origin: origin, frame: frame}, true
+	forward.attempt = attempt
+	return forward, true
 }
 
 func roleLaneProjectError(lane string) error {

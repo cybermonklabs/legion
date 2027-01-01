@@ -846,6 +846,51 @@ func TestALedgersRecordKeepsTheLastForwardsOfOneWrite(t *testing.T) {
 	}
 }
 
+func TestALedgersTakeOverAnswersTheForwardsTheAttemptItTookOverIntended(t *testing.T) {
+	kv := openTestBucket(t)
+	intended := Forward{Digest: "\x00\xff digest of the stopped pod's forward", Holder: "ses_target", MsgID: "event-1:agent.ses_target"}
+	ours := Forward{Digest: "digest of the take-over's forward", Holder: "ses_target", MsgID: "envoy.caller.key:agent.ses_target"}
+	for name, pods := range map[string]func(clock *testClock) (stopped, taker Ledger){
+		"memory": func(clock *testClock) (Ledger, Ledger) { memory := newTestMemory(clock); return memory, memory },
+		"kv": func(clock *testClock) (Ledger, Ledger) {
+			return newTestKV(kv, "boot-a", clock), newTestKV(kv, "boot-b", clock)
+		},
+		"joining": func(clock *testClock) (Ledger, Ledger) {
+			joining := NewJoining(testTakeoverAfter)
+			joining.Join(newTestKV(kv, "boot-a", clock))
+			return joining, newTestKV(kv, "boot-b", clock)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			clock := newTestClock()
+			stopped, taker := pods(clock)
+			key := "publish.in-doubt-" + name
+			if got := mustAttempt(t, stopped, key, "ses_target", Proceed, intended).InDoubt; len(got) != 0 {
+				t.Fatalf("a first attempt has %+v in doubt, want nothing", got)
+			}
+			clock.Advance(testTakeoverAfter + time.Second)
+			over := mustAttempt(t, taker, key, "ses_target", Proceed, ours)
+			if !slices.Equal(over.InDoubt, []Forward{intended}) {
+				t.Fatalf("the take-over has %+v in doubt, want the forward the attempt it took over intended", over.InDoubt)
+			}
+			if err := taker.Clear(over); err != nil {
+				t.Fatalf("Clear of the take-over: %v", err)
+			}
+			again := mustAttempt(t, taker, key, "ses_target", Proceed)
+			if !slices.Equal(again.InDoubt, []Forward{intended, ours}) {
+				t.Fatalf("the attempt after a cleared take-over has %+v in doubt, want both intended forwards", again.InDoubt)
+			}
+			if err := taker.Record(again); err != nil {
+				t.Fatalf("Record: %v", err)
+			}
+			clock.Advance(DeliveredAge + time.Second)
+			if got := mustAttempt(t, taker, key, "ses_target", Proceed).InDoubt; len(got) != 0 {
+				t.Fatalf("an attempt over a delivered record has %+v in doubt, want nothing", got)
+			}
+		})
+	}
+}
+
 // A listener that joins the machine's lease after it started without the bucket keeps every pair
 // it forwarded, attempted or kept in process before the join out of a second delivery for as long
 // as that record stops one (Joining): a pair its Memory delivered, or has an attempt of in flight,
