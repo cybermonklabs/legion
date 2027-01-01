@@ -159,6 +159,7 @@ go_test(
         "mode_step_test.go",
         "modes_test.go",
         "multipod_groups_test.go",
+        "operator_stop_sends_test.go",
         "operator_stop_test.go",
         "order_delegation_test.go",
         "order_partial_test.go",

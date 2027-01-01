@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package mergebot_test
 
 import (
@@ -6,9 +8,11 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
@@ -18,9 +22,14 @@ import (
 
 var operator = model.Actor{Kind: "user", ID: "octo"}
 
+func stopperOn(r *stagingRig, sends mergebotstore.OperatorStopSendsForTest) *mergebotstore.Store {
+	sends.Clock = clocktest.New(time.Now())
+	return r.s.WithOperatorStopSendsForTest(sends)
+}
+
 func stopLandings(t *testing.T, r *stagingRig, reason string) {
 	t.Helper()
-	if _, changed, err := r.s.SetOperatorStop(t.Context(), stagingRepo, operator, reason, true); err != nil || !changed {
+	if _, changed, err := stopperOn(r, mergebotstore.OperatorStopSendsForTest{}).SetOperatorStop(t.Context(), stagingRepo, operator, reason, true); err != nil || !changed {
 		t.Fatalf("stop the landings of %s: changed=%t error=%v", stagingRepo, changed, err)
 	}
 }
@@ -120,7 +129,7 @@ func (s *stopsAtTheMerge) SendUnlessStopped(ctx context.Context, repo string, se
 	s.armed = false
 	return s.landingStore.SendUnlessStopped(ctx, repo, func(ctx context.Context) error {
 		waiting := make(chan struct{})
-		stopper := s.r.s.WithOperatorStopSendsForTest(mergebotstore.OperatorStopSendsForTest{
+		stopper := stopperOn(s.r, mergebotstore.OperatorStopSendsForTest{
 			Waits: func([]string, int) { close(waiting) },
 		})
 		s.stopAnswer = setStopAside(s.t, stopper, "a bad change landed")
@@ -131,7 +140,7 @@ func (s *stopsAtTheMerge) SendUnlessStopped(ctx context.Context, repo string, se
 }
 
 func (s *stopsAtTheMerge) stop() {
-	_, _, s.stopErr = s.r.s.SetOperatorStop(s.t.Context(), stagingRepo, operator, "a bad change landed", true)
+	_, _, s.stopErr = stopperOn(s.r, mergebotstore.OperatorStopSendsForTest{}).SetOperatorStop(s.t.Context(), stagingRepo, operator, "a bad change landed", true)
 	s.stoppedAt = time.Now()
 }
 
@@ -139,7 +148,11 @@ func (s *stopsAtTheMerge) stop() {
 // posted merge-bot success on each head of its second unit. It sets the stop either before the merge
 // send is recorded, or once the send is recorded and has read the stop, before it guards the merge.
 // The unit's merge is not sent, its success is taken back, and the staging waits until resumed.
-// The control sends the merge with no stop.
+// The control sends the merge with no stop. The stop's own clock never moves, so where the stop
+// waits for the guarded send it answers only on the proof that the send returned.
+//
+// Fails where a stop set during a landing lets its next merge call go, or where the stop answers
+// only once its bound has passed.
 func TestMergeBotStopSetDuringALandingStopsItBeforeItsNextMergeCall(t *testing.T) {
 	for _, row := range []struct {
 		name, at string
@@ -203,6 +216,13 @@ func TestMergeBotStopSetDuringALandingStopsItBeforeItsNextMergeCall(t *testing.T
 	}
 }
 
+// TestMergeBotRechecksReadinessAfterRecordingAMergeSend changes the window's input once the bot has
+// recorded its direct merge of #1, or its stack merge of #1 and #2, and before that send reads the
+// stop. The bot sends no merge, takes back the success on head-1 and keeps the staging in flight;
+// once the input is restored, its next step merges.
+//
+// Fails where the bot checks readiness only before it records the send, so that a change of
+// readiness between the record and the send lets the merge go.
 func TestMergeBotRechecksReadinessAfterRecordingAMergeSend(t *testing.T) {
 	for _, row := range []struct {
 		name         string
@@ -255,15 +275,61 @@ func setStopAside(t *testing.T, stopper *mergebotstore.Store, reason string) <-c
 	return stopped
 }
 
+type stopRechecks struct {
+	mu      sync.Mutex
+	pending []int
+}
+
+func (s *stopRechecks) add(pending int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pending = append(s.pending, pending)
+}
+
+func (s *stopRechecks) read() []int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.pending)
+}
+
+const otherNotices = 3
+
+func holdThroughOtherNotices(t *testing.T, r *stagingRig, stopped <-chan error, rechecks *stopRechecks) {
+	t.Helper()
+	for notice := 1; notice <= otherNotices; notice++ {
+		seen := len(rechecks.read())
+		if _, err := r.p.Exec(t.Context(), `select pg_notify($1, $2)`, mergebotstore.OperatorStopSendsChannel, stagingRepo); err != nil {
+			t.Fatalf("notify %s of %s: %v", mergebotstore.OperatorStopSendsChannel, stagingRepo, err)
+		}
+		what := fmt.Sprintf("the stop to classify the held send again after notice %d of %d on the send channel, which no settle of that send made", notice, otherNotices)
+		pending := testwait.UntilBeforeAnswer(t, what, "SetOperatorStop", stopped, func() ([]int, bool) {
+			read := rechecks.read()
+			return read, len(read) > seen
+		})
+		if slices.ContainsFunc(pending, func(left int) bool { return left != 1 }) {
+			t.Fatalf("while the send was held the stop counted %v sends still pending at its classifications; want 1 at each", pending)
+		}
+	}
+	select {
+	case err := <-stopped:
+		t.Fatalf("the stop answered %v while the send it read was still held", err)
+	default:
+	}
+}
+
 // TestMergeBotStopSetWhileASendRunsAnswersOnceItReturnsAndStopsTheNextOne sets the stop while the
 // bot's success post on head-2, its merge call of #2, or its merge call of the stack of #2 and #3, is
-// on its way to GitHub. The stop commits, reads the record of that send and waits it out, and the call
-// that set it answers only once the send has returned: a merge it waited for stays merged, a success
-// that no merge holds is taken back, and no later step sends a merge until the stop is cleared. After
-// the resume every member lands.
+// on its way to GitHub. The stop commits and reads the record of that send. While the send is held,
+// three notices on the send channel that name the repository, as another send's settle would, make
+// the stop classify the record again, and it still counts the send pending and does not answer. Once
+// the send is let go, the stop answers with its own clock never moved: a merge it waited for stays
+// merged, a success that no merge holds is taken back, and no later step sends a merge until the
+// stop is cleared. After the resume every member lands.
 //
 // Fails where the call that sets a stop answers while a send that began before it is still on its
-// way, so that the bot can send after the answer.
+// way (at once after its read of the records, or on a notice that its send did not make), so that
+// the bot can send after the answer; or where the stop answers only once its bound has passed on its
+// own clock, and not on the proof that the send returned.
 func TestMergeBotStopSetWhileASendRunsAnswersOnceItReturnsAndStopsTheNextOne(t *testing.T) {
 	for _, row := range []struct {
 		name   string
@@ -284,7 +350,11 @@ func TestMergeBotStopSetWhileASendRunsAnswersOnceItReturnsAndStopsTheNextOne(t *
 				r, g = newLandingRig(t, 2, 3)
 			}
 			waits := make(chan int, 1)
-			stopper := r.s.WithOperatorStopSendsForTest(mergebotstore.OperatorStopSendsForTest{Waits: func(_ []string, sends int) { waits <- sends }})
+			rechecks := &stopRechecks{}
+			stopper := stopperOn(r, mergebotstore.OperatorStopSendsForTest{
+				Waits:     func(_ []string, sends int) { waits <- sends },
+				Rechecked: rechecks.add,
+			})
 			var stopped <-chan error
 			var waited bool
 			var sends int
@@ -302,6 +372,7 @@ func TestMergeBotStopSetWhileASendRunsAnswersOnceItReturnsAndStopsTheNextOne(t *
 						return 0, false
 					}
 				})
+				holdThroughOtherNotices(t, r, stopped, rechecks)
 			}
 			g.mu.Lock()
 			if row.post {
@@ -322,7 +393,7 @@ func TestMergeBotStopSetWhileASendRunsAnswersOnceItReturnsAndStopsTheNextOne(t *
 			if !waited || sends != 1 {
 				t.Fatalf("the stop did not wait out the send of #%d in flight: sent=%t, sends waited out=%d, calls=%v", row.at, waited, sends, g.calls)
 			}
-			if err := testwait.Receive(t, "the stop to answer once the send returned", stopped); err != nil {
+			if err := testwait.Receive(t, "the stop to answer once the send returned, with its own clock never moved", stopped); err != nil {
 				t.Fatalf("the stop set during the send failed: %v", err)
 			}
 			if got := g.merges(); !slices.Equal(got, row.merged) {
