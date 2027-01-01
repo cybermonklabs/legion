@@ -1960,10 +1960,10 @@ Otherwise searches, issue lists, priorities, session names and the Legion board 
 With `priority=` it leaves that issue out.
 
 A server's own backup or point-in-time recovery brings back its roles with the database; a dump does not.
-Before you restore a dump of a Dispatch database, look for the three roles that its migrations make on the target server:
+Before you restore a dump of a Dispatch database, look for the four roles that its migrations make on the target server:
 
 ```sql
-SELECT role, pg_catalog.to_regrole(role) FROM unnest(ARRAY['dispatch_reader', 'dispatch_app', 'dispatch_row_limited']) AS role;
+SELECT role, pg_catalog.to_regrole(role) FROM unnest(ARRAY['dispatch_reader', 'dispatch_app', 'dispatch_open', 'dispatch_row_limited']) AS role;
 ```
 
 Make each role that it shows without a second value, as a login that may make roles:
@@ -1971,11 +1971,15 @@ Make each role that it shows without a second value, as a login that may make ro
 ```sql
 CREATE ROLE dispatch_reader NOLOGIN;
 CREATE ROLE dispatch_app NOLOGIN NOBYPASSRLS NOINHERIT;
+CREATE ROLE dispatch_open NOLOGIN NOBYPASSRLS NOINHERIT;
 CREATE ROLE dispatch_row_limited NOLOGIN;
 ```
 
-Then let Dispatch's login act as `dispatch_app`, as its requests do: `GRANT dispatch_app TO <service login> WITH SET TRUE, INHERIT FALSE`.
-No dump holds the roles or this grant, because both belong to the server.
+No migration makes a fifth role, `dispatch_dump_reader`, which an administrator gives to [a login that dumps the database](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/gcp-dispatch-inputs.md#database-roles-on-an-instance-of-your-own).
+Where the dumped database's server had it, make it on the target server too, because the dump holds a grant to it: `CREATE ROLE dispatch_dump_reader NOLOGIN`.
+
+Then let Dispatch's login act as `dispatch_app` and as `dispatch_open`, the two roles of its requests: `GRANT dispatch_app, dispatch_open TO <service login> WITH SET TRUE, INHERIT FALSE`.
+No dump holds the roles or these grants, because both belong to the server.
 The dump holds the database's grants and row policies for the roles, so without a role each statement that names it fails, for example with `role "dispatch_reader" does not exist`.
 Restore a dump with its grants into an existing database and in one transaction, so that the first such error stops the restore and leaves the database as it was: `pg_restore --single-transaction --dbname=<database> <archive>` for an archive, `psql -X --dbname=<database> --single-transaction --set=ON_ERROR_STOP=1 --file=<dump>` for plain SQL, where `-X` keeps a `psqlrc` file from changing the restore's settings.
 Neither command can make the database inside its transaction, so make the database first, owned by Dispatch's login as the AWS bootstrap makes it (`CREATE DATABASE <database> OWNER <service login>`, as a login that may make databases and is a member of Dispatch's login, such as an administrator), and do not use `pg_restore --create` or a plain dump that `pg_dump --create` wrote.
@@ -2262,7 +2266,7 @@ is. Dispatch judges every recorded migration again before each one it applies, s
 finds such a row only then, because another server recorded it meanwhile, stops before that
 migration and keeps the ones it applied. A refused database that ran another branch's or an earlier
 commit's migration, or an edit of one, and need not keep its data, such as a test or preview database, is reset: drop it,
-create it empty, install the `vector` extension and create the roles `dispatch_reader`, `dispatch_app` and `dispatch_row_limited` where the server's login may not, let that login take `dispatch_app` (`GRANT dispatch_app TO <login> WITH SET TRUE, INHERIT FALSE`), and migrate it from the release's newest baseline, with `envoy-dispatch migrate`
+create it empty, install the `vector` extension and create the roles `dispatch_reader`, `dispatch_app`, `dispatch_open` and `dispatch_row_limited` where the server's login may not, let that login take `dispatch_app` and `dispatch_open` (`GRANT dispatch_app, dispatch_open TO <login> WITH SET TRUE, INHERIT FALSE`), and migrate it from the release's newest baseline, with `envoy-dispatch migrate`
 or a start with the step off. This includes a
 fresh preview or development database that a newer build created, where that build recorded as
 applied a text that the older build's file neither is nor names: the older build refuses it, and you
@@ -2508,9 +2512,8 @@ autoscaler whose target is at zero.
 Once a new version has migrated, an image rollback runs against the migrated database: go back only
 to a version that [Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)
 allows, and otherwise fix the new version forward.
-Do not roll Dispatch back past `legion-envoy-v65.6.0` (`14607803e07e`), the rollback floor: an earlier build can leave text without its vector
+Do not roll Dispatch back past `legion-envoy-v79.0.0` (`8651a9fd6b8b`), the rollback floor: an earlier build uses tables that this version drops
 ([Running more than one process](/legion/dispatch/server/processes/#running-more-than-one-process)).
-A build without cybermonklabs/legion#16183 does not hear on the room bus that an issue closed or reopened, or that a document changed, and this version announces those changes nowhere else ([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)).
 Do not deploy a release with cybermonklabs/legion#6846 where a build with #13801's admission regression serves.
 Where a release with #6846 serves, in production or on staging, do not deploy such a build, and do not roll back to one.
 These are the builds with source change `993265ea`, first released as `legion-envoy-v59.8.0` (`9c78591d`), and each untagged or otherwise composed build that behaves the same.

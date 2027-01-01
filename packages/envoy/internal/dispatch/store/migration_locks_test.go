@@ -21,7 +21,7 @@ import (
 // holds: at the end of its transaction, or while it waits for a holder where it builds or drops an index concurrently,
 // which no transaction may. None takes ACCESS EXCLUSIVE on a relation of the held list, the tables that long reads hold,
 // but those that testdata/lock_form_migrations.txt names. Each of these also runs behind a holder of each relation whose
-// saves or reads it holds up, and has to show one of the two lock forms (lockTrace).
+// saves or reads it holds up, and has to show one of the lock forms (lockTrace).
 func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -245,8 +245,11 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261225194950_issue_row_security": {
 			"issues": {"AccessExclusiveLock"},
 		},
-		"20261225194952_issue_inheritance_function":         {},
-		"20261225194953_issue_search_function":              {},
+		"20261225194952_issue_inheritance_function": {},
+		"20261225194953_issue_search_function":      {},
+		"20261229080401_issues_open_role": {
+			"issues": {"AccessExclusiveLock"},
+		},
 		"20261227193000_priority_members_lock_shared_grant": {},
 		"20261228185300_rank_revision_readers":              {},
 		// The qualified-need reader floor: create trigger on server_processes, which no read waits on.
@@ -279,6 +282,10 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		},
 		"20261231110458_graph_tuples_person_nodes_in": {
 			"graph_tuples": {"ShareUpdateExclusiveLock"},
+		},
+		"20270101051004_drop_repo_projects": {
+			"projects":      {"AccessExclusiveLock"},
+			"repo_projects": {"AccessExclusiveLock"},
 		},
 	}
 
@@ -409,7 +416,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := heldRelationLockErrors(controlLocks, existingRelations, heldRelations); !slices.Equal(got, []string{"comments"}) {
+	if got := heldRelationLockErrors(controlLocks, existingRelations, nil, heldRelations); !slices.Equal(got, []string{"comments"}) {
 		t.Fatalf("a transaction that alters comments and reads messages violates the rule on %v, want [comments]; its locks: %v", got, controlLocks)
 	}
 	if err := control.Rollback(ctx); err != nil {
@@ -435,7 +442,8 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		for relation := range standing {
 			existing[relation] = true
 		}
-		for _, relation := range heldRelationLockErrors(locks, existing, heldRelations) {
+		dropped := droppedRelations(standing, readRelationShapes(t, ctx, runnerConn))
+		for _, relation := range heldRelationLockErrors(locks, existing, dropped, heldRelations) {
 			t.Errorf("%s took AccessExclusiveLock on held relation %s beside another existing relation", name, relation)
 		}
 		aboveRead := map[string][]string{}

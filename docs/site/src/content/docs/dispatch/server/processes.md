@@ -21,11 +21,10 @@ Check each process's commit through `/healthz` to confirm that every process run
 This version removes PostgreSQL room state, query and issue notifications, so rollback requires a release that holds the bridge.
 An open page shows changes made by `premortem-convert`, `backfill-block-ids`, `backfill-anchor-blocks` or the parent status repair in `migrate` within 15 seconds through the periodic reread.
 
-Do not roll Dispatch back past `legion-envoy-v65.6.0` (`14607803e07e`), the deployment's rollback floor; fix forward instead.
-A build without cybermonklabs/legion#6816 looks for text that needs a vector in `embeddings` alone, so text that waits in `embedding_queue` gets no vector from it.
-Such a build also leaves the block IDs of a stored window as they were when its text stays the same, and the repair of those block IDs runs only once ([The switch to search upkeep](/legion/dispatch/server/search/#the-switch-to-search-upkeep)).
-A build without cybermonklabs/legion#16141 reads from `embeddings` alone whether a block has its vector, so it can call a block current whose new text still waits.
-A build without cybermonklabs/legion#16183 does not hear on the room bus that an issue closed or reopened, or that a document changed, and this version announces those changes nowhere else.
+Do not roll Dispatch back past `legion-envoy-v79.0.0` (`8651a9fd6b8b`), the deployment's rollback floor; fix forward instead.
+An earlier build uses tables that this version drops.
+On this schema, a build without cybermonklabs/legion#17591 fails each document edit that has a `precondition`, and a build without cybermonklabs/legion#19099 fails each search for lost CI events.
+For the same reason, deploy the floor or a later release to every serving Dispatch process before you deploy this version.
 Do not deploy a release with cybermonklabs/legion#6846 where a build with #13801's admission regression serves.
 Where a release with #6846 serves, in production or on staging, do not deploy such a build, and do not roll back to one.
 These are the builds with source change `993265ea`, first released as `legion-envoy-v59.8.0` (`9c78591d`), and each untagged or otherwise composed build that behaves the same.

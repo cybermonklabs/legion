@@ -217,8 +217,7 @@ func TestASessionThatMovesRolesTakesTheTimeOfTheMove(t *testing.T) {
 // Under a credential that proves no session, only the daemon's own session for the issue's project
 // writes the set. A role session, the daemon of another project and a person are each refused, and
 // no row is written. The daemon's publication then stores the set on /api/v1, and the same set
-// again on /api/v2, which changes nothing: neither marks the issue's project in
-// project_role_holder_marks, and no pair it stores has daemon_proven true.
+// again on /api/v2, which changes nothing. No pair it stores has daemon_proven true.
 func TestUnderACredentialThatProvesNoSessionOnlyTheIssuesDaemonNamesTheRoleHolders(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
@@ -252,7 +251,6 @@ func TestUnderACredentialThatProvesNoSessionOnlyTheIssuesDaemonNamesTheRoleHolde
 	if len(stored) == 0 {
 		t.Fatalf("the daemon's publication of %v stored no pair", holders)
 	}
-	requireNoRoleHolderMark(t, database, "ACME")
 	apitest.AwaitDatabasePast(t, database, stored[0].RecordedAt)
 	unchanged := apitest.BearerRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/role-holder-set", map[string]any{
 		"holders": holders, "actor": apitest.DaemonSessionOf("ACME"),
@@ -260,14 +258,6 @@ func TestUnderACredentialThatProvesNoSessionOnlyTheIssuesDaemonNamesTheRoleHolde
 	apitest.RequireTaken(t, "the daemon's /api/v2 publication of the stored set", unchanged, http.StatusOK)
 	if after := apitest.ReadStoredRoleHolders(t, database, issue); !sameStoredRoleHolders(after, stored) {
 		t.Errorf("the daemon's /api/v2 publication of the stored set left %+v, want every pair and its time kept: %+v", after, stored)
-	}
-	requireNoRoleHolderMark(t, database, "ACME")
-}
-
-func requireNoRoleHolderMark(t *testing.T, database *store.Store, project string) {
-	t.Helper()
-	if marks := apitest.CountRows(t, database, `select count(*) from project_role_holder_marks where project_key = $1`, project); marks != 0 {
-		t.Errorf("project_role_holder_marks holds %d rows of %s, want none: no publication marks its project", marks, project)
 	}
 }
 
@@ -320,7 +310,6 @@ func TestOnlyTheDaemonsSessionPublishesRoleHolders(t *testing.T) {
 	if !sameStoredRoleHolders(kept, first) {
 		t.Errorf("the daemon's own token's publication of the same set left %+v, want every pair and its time kept: %+v", kept, first)
 	}
-	requireNoRoleHolderMark(t, rig.Database, apitest.BrokerTestProject)
 
 	for _, credential := range rig.Credentials {
 		if credential.Name == apitest.LegionDaemonToken || credential.Name == sharedAsTheDaemon {
