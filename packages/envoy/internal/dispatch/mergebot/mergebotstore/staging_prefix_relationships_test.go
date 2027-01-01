@@ -5,23 +5,22 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func TestABuiltBatchKeepsAPrefixForEachOfItsMembers(t *testing.T) {
+func TestABuiltBatchKeepsTheCommitOfEachOfItsMembers(t *testing.T) {
 	t.Parallel()
-	s, pool := openStore(t)
+	s, _ := openStore(t)
 	staging := mergebot.Staging{
 		Repo: "acme/widgets", ID: uuid.Must(uuid.NewV7()), Group: uuid.Must(uuid.NewV7()), BaseSHA: "base",
 		Members: []mergebot.Member{{Number: 7, Head: "first"}, {Number: 8, Head: "second"}, {Number: 9, Head: "third"}},
@@ -29,27 +28,21 @@ func TestABuiltBatchKeepsAPrefixForEachOfItsMembers(t *testing.T) {
 	if started, err := s.StartStaging(t.Context(), staging, nil); err != nil || !started {
 		t.Fatalf("start staging: %t, %v", started, err)
 	}
-	retained := func() []string {
+	requireCommits := func(when, sha string, want ...string) {
 		t.Helper()
-		var prefixes []string
-		if err := pool.QueryRow(t.Context(), `select array_agg(prefix_key order by prefix_length) from merge_bot_staging_prefixes where repo=$1 and staging=$2`, staging.Repo, staging.ID).Scan(&prefixes); err != nil {
-			t.Fatal(err)
+		read, found, err := s.Staging(t.Context(), staging.Repo, staging.ID)
+		if err != nil || !found || read.SHA != sha || !slices.Equal(read.Commits, want) {
+			t.Fatalf("%s the batch has the commit %q and for its members %q (found %t, %v); want %q and %q", when, read.SHA, read.Commits, found, err, sha, want)
 		}
-		return prefixes
 	}
-	if prefixes := retained(); len(prefixes) != 0 {
-		t.Fatalf("unbuilt staging retained %v; want none", prefixes)
-	}
-	if built, err := s.RecordStagingBuild(t.Context(), staging.Repo, staging.ID, "commit", "tree", nil); err == nil || built {
+	if built, err := s.RecordStagingBuild(t.Context(), staging.Repo, staging.ID, "commit", "tree", []string{}); err == nil || built {
 		t.Fatalf("empty staging build = %t, %v; want refusal", built, err)
 	}
+	requireCommits("before its build", "")
 	if built, err := s.RecordStagingBuild(t.Context(), staging.Repo, staging.ID, "commit", "tree", []string{"one", "two", "commit"}); err != nil || !built {
 		t.Fatalf("build staging: %t, %v", built, err)
 	}
-	want := []string{`[[7, "first"]]`, `[[7, "first"], [8, "second"]]`, `[[7, "first"], [8, "second"], [9, "third"]]`}
-	if prefixes := retained(); !reflect.DeepEqual(prefixes, want) {
-		t.Fatalf("built staging retained %v; want %v", prefixes, want)
-	}
+	requireCommits("after its build", "commit", "one", "two", "commit")
 }
 
 func batchOf(t *testing.T, repo string, size int, stack bool) mergebot.Staging {
@@ -115,13 +108,13 @@ func TestABatchOfTheLargestGroupIsStoredFromItsStartToItsEnd(t *testing.T) {
 					t.Errorf("%s: the %s of the batch fails: %v", name, write, err)
 					continue
 				}
-				var units, prefixes int
-				if err := pool.QueryRow(t.Context(), `select unit_count, (select count(*) from merge_bot_staging_prefixes where repo=$1 and staging=$2)
-					from merge_bot_stagings where repo=$1 and id=$2`, batch.Repo, batch.ID).Scan(&units, &prefixes); err != nil {
+				var units, commits int
+				if err := pool.QueryRow(t.Context(), `select unit_count, jsonb_array_length(commits)
+					from merge_bot_stagings where repo=$1 and id=$2`, batch.Repo, batch.ID).Scan(&units, &commits); err != nil {
 					t.Fatal(err)
 				}
-				if prefixes != size || (units == 1) != stack {
-					t.Errorf("%s: the batch has %d retained prefixes and %d units", name, prefixes, units)
+				if commits != size || (units == 1) != stack {
+					t.Errorf("%s: the batch has %d commits and %d units", name, commits, units)
 				}
 				remembered := func(members []mergebot.Member) bool {
 					t.Helper()
@@ -174,7 +167,7 @@ func TestEachKeyThatNamesTheHeadsRefusesTheLargestGroup(t *testing.T) {
 		{"merge_bot_stagings_cooldown", "end", false, mergebot.StagingCancelledThrice, restoredByDownFile},
 		{"merge_bot_stagings_unit_cooldown", "end", true, mergebot.StagingCancelledThrice, restoredByDownFile},
 		{"merge_bot_staging_prefixes_pkey", "build", false, mergebot.StagingUnknown, func(string) string {
-			return downFile("20261225193813_merge_bot_staging_prefixes_key")
+			return downFile("20270101032400_drop_merge_bot_staging_prefix_index") + downFile("20261225193813_merge_bot_staging_prefixes_key")
 		}},
 	} {
 		t.Run(key.index, func(t *testing.T) {
@@ -188,8 +181,7 @@ func TestEachKeyThatNamesTheHeadsRefusesTheLargestGroup(t *testing.T) {
 				t.Fatal(err)
 			}
 			write, err := storeBatch(t, s, batchOf(t, "acme/widgets", 64, key.stack), 101, key.verdict)
-			var refused *pgconn.PgError
-			if write != key.write || !errors.As(err, &refused) || refused.Code != "54000" || !strings.Contains(refused.Message, `"`+key.index+`"`) {
+			if write != key.write || !store.ReadSQLState(err).Is(pgerrcode.ProgramLimitExceeded) || !strings.Contains(err.Error(), `"`+key.index+`"`) {
 				t.Errorf("the write %q fails with %v; want the %s refused by %s", write, err, key.write, key.index)
 			}
 		})
