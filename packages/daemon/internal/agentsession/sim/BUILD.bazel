@@ -169,7 +169,10 @@ go_test_binary(
     embed = [":sim"],
     embedsrcs = glob(["testdata/**/*.itf.json"]),
     gotags = ["simstop"],
-    tags = ["manual"],
+    tags = [
+        "ci-inner",
+        "manual",
+    ],
     visibility = ["//packages/daemon/internal/agentsession/credentialtest:__pkg__"],
     deps = [
         "//packages/daemon/internal/agentsession/agentdef",

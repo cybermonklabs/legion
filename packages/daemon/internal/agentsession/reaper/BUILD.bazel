@@ -34,6 +34,7 @@ go_library(
 
 go_test(
     name = "reaper_test",
+    size = "small",  # keep
     srcs = glob(["*_test.go"]),  # keep
     embed = [":reaper"],
     deps = [

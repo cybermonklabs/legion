@@ -23,6 +23,7 @@ go_library(
 
 go_test(
     name = "procreap_test",
+    size = "small",  # keep
     srcs = [
         "procreap_linux_test.go",
         "tree_linux_test.go",

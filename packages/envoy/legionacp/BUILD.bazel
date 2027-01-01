@@ -13,6 +13,7 @@ go_library(
 
 go_test(
     name = "legionacp_test",
+    size = "small",  # keep
     srcs = ["stop_test.go"],
     embed = [":legionacp"],
 )

@@ -1,4 +1,7 @@
 load("@rules_go//go:def.bzl", "go_test_binary")
+load("//bazel/go:defs.bzl", "all_files")  # keep
+
+all_files()
 
 # gazelle:exclude probe_linux_test.go
 # gazelle:exclude observe_linux_test.go
@@ -15,7 +18,10 @@ go_test_binary(
     # a source added to the list by replacing another reads correctly either way, and no local
     # go build or vet can catch it, because only Bazel compiles this list.
     srcs = glob(["*_linux_test.go"]),  # keep
-    tags = ["manual"],
+    tags = [
+        "ci-inner",
+        "manual",
+    ],
     visibility = ["//packages/daemon/internal/agentsession/credentialtest:__pkg__"],
     deps = [
         "//packages/daemon/internal/agentsession/reaper",

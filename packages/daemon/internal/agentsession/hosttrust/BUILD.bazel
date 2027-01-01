@@ -9,6 +9,7 @@ go_library(
 
 go_test(
     name = "hosttrust_test",
+    size = "small",  # keep
     srcs = ["trust_test.go"],
     embed = [":hosttrust"],
 )

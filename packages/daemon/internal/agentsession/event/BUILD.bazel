@@ -19,6 +19,7 @@ go_library(
 
 go_test(
     name = "event_test",
+    size = "small",  # keep
     srcs = [
         "ids_test.go",
         "uses_test.go",
