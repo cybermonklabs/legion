@@ -544,8 +544,10 @@ func TestAnOperatorsSuspendReachesTheRealRuntimeThroughTheOperatorRoute(t *testi
 		return recorder
 	}
 	answer := suspend()
-	var outcome actors.Outcome
-	if answer.Code != http.StatusOK || json.Unmarshal(answer.Body.Bytes(), &outcome) != nil || outcome != (actors.Outcome{Actor: "controller-aaaaaaaa", UID: uid, State: "SUSPENDED"}) {
+	var outcome struct {
+		Result actors.Outcome `json:"result"`
+	}
+	if answer.Code != http.StatusOK || json.Unmarshal(answer.Body.Bytes(), &outcome) != nil || outcome.Result != (actors.Outcome{Actor: "controller-aaaaaaaa", UID: uid, State: "SUSPENDED"}) {
 		t.Fatalf("the route's answer to dev-box's suspend = %d %s, want 200 with the controller actor SUSPENDED", answer.Code, answer.Body)
 	}
 	operate.Store(false)
