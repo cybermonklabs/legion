@@ -89,6 +89,7 @@ func checkBuildShadow(r *buildShadowRecord, _ options) result {
 		case g.Mode != "stage":
 			out.fail("group %s of staging %s was admitted in %s mode, not stage", s.GroupID, s.ID, g.Mode)
 		}
+		checkShadowMembers(&out, s)
 		if g := groupOf[s.ID]; g != nil && s.SHA == r.Group {
 			checkShadowSize(&out, s, g)
 		}
@@ -104,6 +105,8 @@ func checkBuildShadow(r *buildShadowRecord, _ options) result {
 	queries := shadowQueryJudge{}
 	if len(build) > 0 {
 		checkShadowRuns(&out, r, build, queries)
+	} else if len(judged) > 0 {
+		out.unread("no selected staging was tested by the build service, so its run rules judged nothing")
 	}
 	said := map[string]bool{}
 	for _, s := range judged {
@@ -372,6 +375,9 @@ func checkShadowPush(out *result, r *buildShadowRecord, s shadowStaging, p build
 		checkReadParts(out, what, s, g.Evidence.Parts)
 		if len(p.Named) == 0 {
 			checkSizeFilters(out, what, attempted(g.Evidence.Parts))
+			if wholeBEPs(p.Build, g.Evidence.Parts) && j.queries.usable(out, s.SHA, g.Query, g.QueryRun, g.QueryError) {
+				checkCoverage(out, what, g.Query, attempted(g.Evidence.Parts))
+			}
 		}
 		j.checkCaches(out, what, g.Evidence.Parts)
 		return
@@ -476,6 +482,20 @@ func checkReadParts(out *result, what string, s shadowStaging, parts []buildPart
 		}
 	}
 	underRun(out, what, sub)
+}
+
+func wholeBEPs(build *buildService, parts []buildPartRead) bool {
+	if len(parts) == 0 {
+		return false
+	}
+	read := map[string]bool{}
+	for _, part := range parts {
+		if part.BEP == nil || !part.BEP.Complete {
+			return false
+		}
+		read[part.Job] = true
+	}
+	return !slices.ContainsFunc(build.Jobs, func(job buildJob) bool { return job.Role == "part" && job.End == "complete" && !read[job.Name] })
 }
 
 type shadowQueryJudge map[string]bool
@@ -639,7 +659,7 @@ func readShadowBase(out *result, r *buildShadowRecord, s shadowStaging, said map
 	}
 	b.runs = len(mains)
 	unusable := func(why string) {
-		b.trainWhy = fmt.Sprintf("main's run at base %s failed, but the bot could not use its failure records for staging %s, so the train's new failures are unknown: part %s",
+		b.trainWhy = fmt.Sprintf("main's run at base %s failed, but the bot could not use its failure records for staging %s, so the train's new failures are unknown: %s",
 			s.BaseSHA, s.ID, why)
 	}
 	noBase := fmt.Sprintf("Dispatch lists no accepted run of main at base %s that ended before the bot decided on staging %s", s.BaseSHA, s.ID)
@@ -664,9 +684,13 @@ func readShadowBase(out *result, r *buildShadowRecord, s shadowStaging, said map
 	if mainRun.Build.Result.Outcome != "failed" {
 		return b
 	}
+	if !slices.ContainsFunc(mainRun.Build.Jobs, func(job buildJob) bool { return job.Role == "part" }) {
+		unusable("it lists no part Job")
+		return noRecords("main's run at base %s failed but lists no part Job, so, like the bot, the check reads no failure records at the base", s.BaseSHA)
+	}
 	for _, job := range mainRun.Build.Jobs {
 		if job.Role == "part" && job.End != "complete" {
-			unusable(fmt.Sprintf("Job %s ended %s", job.Name, job.End))
+			unusable(fmt.Sprintf("part Job %s ended %s", job.Name, job.End))
 			return noRecords("main's run at base %s has part Job %s that ended %s, so, like the bot, the check reads no failure records at the base", s.BaseSHA, job.Name, job.End)
 		}
 	}
@@ -700,6 +724,13 @@ func readShadowBase(out *result, r *buildShadowRecord, s shadowStaging, said map
 			return unknown("main's run at base %s: part %s has no result, so the base's failure records are unknown", s.BaseSHA, job.Name)
 		}
 	}
+	for _, part := range run.Parts {
+		for _, label := range slices.Sorted(maps.Keys(part.BEP.Tests)) {
+			if test := part.BEP.Tests[label]; test.Status == "FAILED" && len(test.Attempts) == 0 {
+				return unknown("main's run at base %s: part %s's recorded BEP holds no attempts of %s, so the base's failure records are unknown", s.BaseSHA, part.Job, label)
+			}
+		}
+	}
 	b.recordless = map[string]bool{}
 	for _, part := range run.Parts {
 		for _, label := range slices.Sorted(maps.Keys(part.BEP.Tests)) {
@@ -724,7 +755,7 @@ func readShadowBase(out *result, r *buildShadowRecord, s shadowStaging, said map
 				return unknown("main's run at base %s: part %s's test.xml files were not read, so the base's failure records are unknown", s.BaseSHA, part.Job)
 			}
 			if _, held := part.TestXML[label]; !held {
-				unusable(fmt.Sprintf("%s holds no whole test.xml output of %s", part.Job, label))
+				unusable(fmt.Sprintf("part %s holds no whole test.xml output of %s", part.Job, label))
 				return noRecords("main's run at base %s: part %s holds no whole test.xml output of %s, so, like the bot (missing test output), the check reads no failure records at the base",
 					s.BaseSHA, part.Job, label)
 			}
@@ -736,7 +767,7 @@ func readShadowBase(out *result, r *buildShadowRecord, s shadowStaging, said map
 		}
 		file, listed := run.FailedTargets[part.Job]
 		if why := baseFileUnused(file, listed); why != "" {
-			unusable(part.Job + " " + why)
+			unusable("part " + part.Job + " " + why)
 			return noRecords("main's run at base %s: part %s %s, so, like the bot, the check reads no failure records at the base", s.BaseSHA, part.Job, why)
 		}
 	}
@@ -981,11 +1012,10 @@ func recordless(label string, test bepTest) string {
 	if test.Aborted {
 		return "reports an attempt of " + label + " twice, or at a run, shard or attempt below 1"
 	}
-	if len(test.Attempts) == 0 {
-		return "records no summary of " + label + " with a run count"
-	}
 	for _, config := range slices.Sorted(maps.Keys(test.Attempts)) {
 		switch a := test.Attempts[config]; {
+		case len(a.Repeated) > 0:
+			return fmt.Sprintf("repeats the %s of %s in configuration %s", strings.Join(a.Repeated, " and the "), label, config)
 		case a.Runs == nil && a.Positions == 0:
 			return fmt.Sprintf("builds %s in configuration %s, but holds no summary of it there", label, config)
 		case a.Runs == nil:
@@ -1189,6 +1219,11 @@ func analyzeShadowStaging(out *result, r *buildShadowRecord, s shadowStaging, ba
 		entries, uncompared = firstRunEntries(firstRead.FailedTargets)
 		for _, part := range firstRead.Evidence.Parts {
 			for _, label := range slices.Sorted(maps.Keys(part.BEP.Tests)) {
+				if test := part.BEP.Tests[label]; test.Status == "FAILED" && len(test.Attempts) == 0 {
+					out.unread("run %s/%d: part %s's recorded BEP holds no attempts of %s, so the target set is unknown", s.ID, first.N, part.Job, label)
+					setKnown = false
+					continue
+				}
 				why := recordless(label, part.BEP.Tests[label])
 				if _, said := uncompared[label]; part.BEP.Tests[label].Status == "FAILED" && why != "" && !said {
 					uncompared[label] = shadowUncompared{part.Job, "its BEP " + why + ", so the bot's writer gives it no failure records"}
@@ -1285,7 +1320,7 @@ func analyzeShadowStaging(out *result, r *buildShadowRecord, s shadowStaging, ba
 	return a
 }
 
-func checkShadowSize(out *result, s shadowStaging, g *shadowGroup) {
+func checkShadowMembers(out *result, s shadowStaging) {
 	in := map[int]int{}
 	for _, m := range s.Members {
 		in[m.Number]++
@@ -1294,6 +1329,13 @@ func checkShadowSize(out *result, s shadowStaging, g *shadowGroup) {
 		if in[number] > 1 {
 			out.fail("staging %s holds #%d %d times; a group holds each pull request once", s.ID, number, in[number])
 		}
+	}
+}
+
+func checkShadowSize(out *result, s shadowStaging, g *shadowGroup) {
+	in := map[int]int{}
+	for _, m := range s.Members {
+		in[m.Number]++
 	}
 	n := len(in)
 	if g.Size == nil {
@@ -1471,6 +1513,11 @@ func checkShadowTrain(out *result, r *buildShadowRecord, a *shadowAnalysis, base
 		for _, label := range trainFailedLabels(part) {
 			trainFailed = append(trainFailed, label)
 			if status[label] != "FAILED" {
+				continue
+			}
+			if len(part.BEP.Tests[label].Attempts) == 0 {
+				out.unread("train part %s: its recorded BEP holds no attempts of %s, so the check cannot tell whether %s has failure records", part.URL, label, label)
+				missing = true
 				continue
 			}
 			if why := recordless(label, part.BEP.Tests[label]); why != "" {

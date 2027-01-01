@@ -312,8 +312,9 @@ type bepTest struct {
 }
 
 type bepAttempts struct {
-	Runs      *int `json:"runs"`
-	Positions int  `json:"positions"`
+	Runs      *int     `json:"runs"`
+	Positions int      `json:"positions"`
+	Repeated  []string `json:"repeated,omitempty"`
 }
 
 type queryTarget struct {
@@ -1312,6 +1313,7 @@ type bepLabelEvents struct {
 	runs      map[string]int
 	attempts  map[string]map[bepPosition]bepAttemptEvent
 	built     map[string]bool
+	builds    map[string]int
 	aborted   bool
 }
 
@@ -1328,7 +1330,8 @@ func readBEP(r io.Reader) (bepRead, error) {
 	events := map[string]*bepLabelEvents{}
 	of := func(label string) *bepLabelEvents {
 		if events[label] == nil {
-			events[label] = &bepLabelEvents{summaries: map[string][]string{}, runs: map[string]int{}, attempts: map[string]map[bepPosition]bepAttemptEvent{}, built: map[string]bool{}}
+			events[label] = &bepLabelEvents{summaries: map[string][]string{}, runs: map[string]int{}, attempts: map[string]map[bepPosition]bepAttemptEvent{}, built: map[string]bool{},
+				builds: map[string]int{}}
 		}
 		return events[label]
 	}
@@ -1373,13 +1376,16 @@ func readBEP(r io.Reader) (bepRead, error) {
 			bep.Tests[label] = test
 		case e.ID.Completed != nil && e.Completed != nil && e.Completed.Success:
 			built[label] = true
-			of(label).built[e.ID.Completed.Configuration.ID] = true
+			l := of(label)
+			l.built[e.ID.Completed.Configuration.ID] = true
+			l.builds[e.ID.Completed.Configuration.ID]++
 		case e.ID.Completed != nil && e.Completed != nil:
 			failure := "not built"
 			if detail := e.Completed.FailureDetail; detail != nil && detail.Message != "" {
 				failure = detail.Message
 			}
 			bep.Failed[label] = failure
+			of(label).builds[e.ID.Completed.Configuration.ID]++
 		}
 		return nil
 	})
@@ -1409,6 +1415,12 @@ func (l *bepLabelEvents) judge(test bepTest) bepTest {
 		a := bepAttempts{Positions: len(l.attempts[config])}
 		if runs, summarized := l.runs[config]; summarized {
 			a.Runs = &runs
+		}
+		if len(l.summaries[config]) > 1 {
+			a.Repeated = append(a.Repeated, "summary")
+		}
+		if l.builds[config] > 1 {
+			a.Repeated = append(a.Repeated, "build result")
 		}
 		test.Attempts[config] = a
 	}

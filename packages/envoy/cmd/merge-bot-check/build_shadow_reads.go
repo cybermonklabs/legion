@@ -507,13 +507,14 @@ func readTrainPart(ctx context.Context, cmd commandRunner, at string, query []qu
 		return unread(buildReadError(g))
 	case record.TestRun == nil:
 		return unread(errors.New("its run record holds no test_run"))
-	case record.TestRun.Evidence == nil || !validBuildObjects(record.TestRun.Evidence.Object) || len(record.TestRun.Evidence.SHA256) != sha256.Size*2:
-		return unread(errors.New("its run record names no gs:// evidence object with a SHA-256"))
 	}
 	run := record.TestRun
 	part.Commit, part.Exit = run.Commit, run.Exit
 	for _, label := range run.Labels {
 		part.Labels = append(part.Labels, strings.TrimPrefix(label, "@@"))
+	}
+	if run.Evidence == nil || !validBuildObjects(run.Evidence.Object) || len(run.Evidence.SHA256) != sha256.Size*2 {
+		return unread(errors.New("its run record names no gs:// evidence object with a SHA-256"))
 	}
 	part.Object, part.SHA256 = run.Evidence.Object, run.Evidence.SHA256
 	archive, err := cmd(ctx, "gcloud", "storage", "cat", part.Object)
