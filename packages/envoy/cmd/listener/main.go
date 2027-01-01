@@ -1417,6 +1417,7 @@ func main() {
 			relays.setLog(relayLog)
 			return relays, nil
 		})
+	deliveryConfig.recipients = &nativeRecipients{client: client, clock: clock.Real(), delivery: delivery, logger: logger}
 	observeSessionConsumers(delivery.consumers)
 	serveInterestRowsHeld(met, delivery)
 	serveSessionMoves(met, delivery.paths)

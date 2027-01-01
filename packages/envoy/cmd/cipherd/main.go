@@ -31,6 +31,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -465,6 +466,7 @@ func main() {
 	paths := newSessionPaths(pathPool, login.Schema, cfg.NATS.SessionPaths, cfg.NATS.ServerNames != nil, natsMetrics)
 	paths.store.PoolReadsByKey = pathPool != login.Pool
 	paths.log()
+	watchPathPool(registry, pathPool, login.Pool)
 	provider, err := oauth.New(oauth.Config{
 		DeviceLifetime:  machineLoginPendingTTL,
 		AccessLifetime:  time.Duration(cfg.AccessTokenSeconds) * time.Second,
@@ -641,12 +643,13 @@ func main() {
 			slog.Info("NATS workload sessions", "state", "on", "issuers", len(cfg.NATS.Workloads.Issuers), "accounts", len(cfg.NATS.Workloads.Accounts),
 				"schema", login.Schema)
 		}
-		var cut *connectionCut
+		startCut := func() {}
 		if cfg.NATS.ServerNames != nil {
 			deps.Ended = ends.Store{Pool: endsPool, Schema: login.Schema}.IsEndedTogether(endsPoolSize - connectionsOfALook)
-			cut, err = newConnectionCut(cfg.NATS, login, endsPool, oauthStore, registry)
+			cut, err := newConnectionCut(cfg.NATS, login, endsPool, oauthStore, registry)
 			fatal(err)
-			slog.Info("NATS connection cut", "state", "on", "servers", strings.Join(cfg.NATS.ServerNames, ","))
+			startCut = sync.OnceFunc(func() { cut.run(ctx) })
+			slog.Info("NATS connection cut", "state", "on", "servers", strings.Join(slices.Concat(cfg.NATS.ServerNames, cfg.NATS.NativeServerNames), ","))
 		} else {
 			slog.Info("NATS connection cut", "state", "off",
 				"detail", "BROKER_NATS_SERVER_NAMES is unset and BROKER_NATS_SERVICES lists no connection-cut entry, so no connection is cut: one whose right has ended stays until its login ends")
@@ -656,7 +659,7 @@ func main() {
 		fatal(err)
 		callout.today.Store(service)
 		if cfg.NATS.NativeURLs != nil {
-			go callout.answerNewServers(ctx, cfg.NATS, onNewServers(deps))
+			go callout.answerNewServers(ctx, cfg.NATS, onNewServers(deps), startCut)
 		}
 		go func() {
 			level, err := service.Answering(ctx)
@@ -668,9 +671,7 @@ func main() {
 			}
 			slog.Info("broker: the NATS auth service is answering", "servers", strings.Join(cfg.NATS.URLs, ","), "services", len(cfg.NATS.Services),
 				"login_level", level)
-			if cut != nil {
-				cut.run(ctx)
-			}
+			startCut()
 		}()
 	} else {
 		slog.Info("NATS auth service", "state", "off", "edge_listeners", len(edgeListeners),

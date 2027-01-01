@@ -1166,8 +1166,8 @@ type Config struct {
 	// BROKER_NATS_HOLD_POOL_SIZE, BROKER_NATS_PATH_POOL_SIZE, BROKER_NATS_LOGIN_DATABASE_URL,
 	// BROKER_NATS_WORKLOAD_ISSUERS, BROKER_NATS_WORKLOAD_ACCOUNTS,
 	// BROKER_NATS_LEGION_PROJECTS, BROKER_NATS_LISTENER_MACHINE_IDS, BROKER_NATS_SERVER_NAMES,
-	// BROKER_NATS_SESSION_PROFILES, BROKER_NATS_NATIVE_SESSIONS, BROKER_NATS_NEW_SESSION_PATH,
-	// BROKER_NATS_NATIVE_INSTALL, BROKER_NATS_PATHS_LET_IN: the NATS
+	// BROKER_NATIVE_NATS_SERVER_NAMES, BROKER_NATS_SESSION_PROFILES, BROKER_NATS_NATIVE_SESSIONS,
+	// BROKER_NATS_NEW_SESSION_PATH, BROKER_NATS_NATIVE_INSTALL, BROKER_NATS_PATHS_LET_IN: the NATS
 	// auth service the broker runs (internal/cipher/natscallout), which the Envoy hub sends the authorization of every
 	// connection its configuration lists no static user for, and which answers each with a NATS
 	// user of that connection's own, and the NATS writer hold it decides by. BROKER_NATS_URLS is
@@ -1394,6 +1394,11 @@ type Config struct {
 	// audience of BROKER_NATS_K8S_AUDIENCE, by which the broker signs in at the hub to list and end
 	// connections. Without both, no connection is cut, the operator can end no pod and no account, and the
 	// start says so in one log line.
+	// BROKER_NATIVE_NATS_SERVER_NAMES is the same for the servers of BROKER_NATIVE_NATS_URLS, and the broker
+	// refuses to start with it where that setting or BROKER_NATS_SERVER_NAMES is unset, or with a name that
+	// stands in both lists. With it, connections are cut on both sets and a cut is done once each server of
+	// both has answered. Without it, the new servers are not asked, what today's answer finishes no cut, and
+	// the start says so.
 	//
 	// BROKER_NATS_LOGIN_DATABASE_URL is the Postgres database of the login's own tables
 	// (internal/cipher/logindb): the writer hold, the sessions' mail paths, their lists of projects and
@@ -1663,7 +1668,7 @@ type NATSCallout struct {
 	HoldPoolSize, PathPoolSize             int
 	Account                                string
 	ClickHouseIssuer                       string
-	ServerNames                            []string
+	ServerNames, NativeServerNames         []string
 	ServiceTokenFile                       string
 	SessionPaths                           NATSSessionPaths
 	PathsLetIn                             []sessionpath.Path

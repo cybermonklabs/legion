@@ -244,6 +244,7 @@ func (v *Verifier) introspect(ctx context.Context, token string) (Introspection,
 	}
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	request.Header.Set("Authorization", "Bearer "+account)
+	request.Header[sendableAgain] = nil
 	sent := v.elapsed()
 	response, err := v.http.Do(request)
 	if err != nil {
