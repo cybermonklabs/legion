@@ -19,10 +19,11 @@ import (
 )
 
 // AdvisoryLock is a transaction's advisory lock on something that is no owner, which a write takes
-// before its owner's lock (LockAdvisory). Key is the SQL of the lock's key, in which $1 is Arg and $2
-// is Second. A key that LockAdvisories takes several of is a bigint. With a Space the lock is one of
-// two numbers, Space and Key, and Key is an int4. Last marks a lock that the write takes after its
-// last owner's lock. A writer of BeginInTurn waits in Postgres for such a lock alone, so that it never
+// before its owner's lock (LockAdvisory), or after it where only the locked owner names it, as a
+// project document names its project. Key is the SQL of the lock's key, in which $1 is Arg and $2 is
+// Second. A key that LockAdvisories takes several of is a bigint. With a Space the lock is one of two
+// numbers, Space and Key, and Key is an int4. Last marks a lock that the write takes after its last
+// owner's lock. A writer of BeginInTurn waits in Postgres for such a lock alone, so that it never
 // waits for another lock while it holds this one.
 type AdvisoryLock struct {
 	Space  int32
@@ -288,6 +289,7 @@ type turnWriter struct {
 	start     TransactionStart
 	opening   func(ctx context.Context, tx pgx.Tx) error
 	options   pgx.TxOptions
+	settings  string
 	step      *stepWait
 	committed func()
 	turn      *turn
@@ -417,6 +419,11 @@ func (w *turnWriter) expired(elsewhere turnLock) error {
 }
 
 func (w *turnWriter) try(ctx context.Context, inLine bool, busy turnLock) (_ pgx.Tx, elsewhere turnLock, err error) {
+	if !inLine {
+		if err := w.admit(ctx, false); err != nil {
+			return nil, turnLock{}, err
+		}
+	}
 	var tx *turnTx
 	w.firstHeld = time.Time{}
 	granted := false
@@ -444,7 +451,7 @@ func (w *turnWriter) try(ctx context.Context, inLine bool, busy turnLock) (_ pgx
 			answered(granted)
 		}
 	}()
-	opened, err := w.pool.conn.BeginTx(withWriteChecked(ctx, w.committed), BeginOptions{TxOptions: w.options})
+	opened, err := w.pool.conn.BeginTx(withWriteChecked(ctx, w.committed), BeginOptions{TxOptions: w.options, Settings: w.settings})
 	if err != nil {
 		return nil, turnLock{}, err
 	}
@@ -677,6 +684,17 @@ func advisoryArgs(locks []turnLock) []any {
 // BeginInTurn opens the transaction.
 func LockAdvisory(ctx context.Context, tx pgx.Tx, lock AdvisoryLock) error {
 	return lockAdvisories(ctx, tx, []turnLock{{advisory: lock}}, turnExclusive, false)
+}
+
+// LockAdvisoryTake is LockAdvisory for a lock that the registry times: take is the registry's take of
+// lock. The registry sends it, and only notes its grant where BeginInTurn opens the transaction.
+func LockAdvisoryTake(ctx context.Context, tx pgx.Tx, lock AdvisoryLock, take advisorystore.Take) error {
+	turn := openingTurn(tx)
+	if turn == nil {
+		_, err := take.Exec(ctx, tx)
+		return err
+	}
+	return turn.takeTimed(ctx, tx, []turnLock{{advisory: lock}}, []advisorystore.Take{take}, turnExclusive, false)
 }
 
 // LockAdvisoryShared takes lock as LockAdvisory does, and stands beside each other write that shares it.

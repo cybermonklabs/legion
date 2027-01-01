@@ -362,6 +362,7 @@ The four share one module, which pins their dependency versions, and one image; 
   The tokens that a caller names are compared with the document as the caller could read it, before those marks come off.
   A refusal names tokens of that same document, because it puts the marks back, and any other token would refuse the next try as well.
   A read, and a page that only opens the document, changes nothing.
+  The settlement before a page's edit lets no write go first. Only the settlement of an issue's close or of a shutdown takes its place, and the edit then waits for that one. The waits end after 150 s in all, and the edit then lands without a settlement.
 
 - Request-time diagnostic writes and access lines never wait for the log pipe.
   Their bounded queues keep separate accounting, so diagnostic loss cannot appear as a lost access line.
@@ -1926,7 +1927,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A write that finds a row busy lets those turns go first too if they had their place before it, since it cannot stand in line for a row and tries again from time to time.
   A turn that takes its place behind such a write waits for as long as the row is busy.
   The queue keeps no note of who waits for what: each change of a turn reads it anew for all turns (`turnOrder`), since a note goes stale when a third turn comes or goes.
-  What follows from something that has already happened, such as the outcome of a send, lets no write go first: it takes its place in the order when it comes, and no limit applies to it.
+  What follows from something that has already happened, such as the outcome of a send or the close of a deleted document's room, lets no write go first: it takes its place in the order when it comes, and no limit applies to it.
 
 - After an edit and its events are out, Dispatch reads the document again to answer whether the edit's text is still there, and another read of that document can make this take seconds.
   The write has given its issue back by then, and keeps only its claim on the document (`store.ClaimDocument`, `store.LeaveOwners`), so the next write of the issue does not wait for a check.

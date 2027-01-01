@@ -162,6 +162,53 @@ func TestTheStepsOfAPassLetTheWritesGoFirstForOneTime(t *testing.T) {
 	}
 }
 
+func TestAStepThatIsNotAdmittedHoldsUpNoWrite(t *testing.T) {
+	t.Parallel()
+	database, issues := openTestStore(t), turnIssues(1)
+	for _, giveWay := range []time.Duration{0, -1} {
+		process := newTurnProcess(t, database, fmt.Sprintf("step-admit%d", giveWay), quickTurns)
+		holder := process.begin(turnRequestContext(t), "the holder", issues[0])
+		asked, let := make(chan struct{}), make(chan struct{})
+		var gaveBack atomic.Int64
+		step := process.startStep(turnBackground(t), BackgroundStep{
+			Name: "settlement", GiveWay: giveWay, Opening: lockAtMost(issues), Work: noWork,
+			Admit: func(_ context.Context, keep bool) error {
+				if keep {
+					close(asked)
+					<-let
+				}
+				return nil
+			},
+			GiveBack: func() { gaveBack.Add(1) },
+		})
+		testwait.Receive(t, "the step to ask for its place", asked)
+		if gaveBack.Load() == 0 {
+			t.Error("the step kept what it was given while it had no place")
+		}
+		write := process.start(turnRequestContext(t), "a write that comes before the step is admitted", lockEach(issues[0]))
+		process.awaitCounts("the write behind the holder", turnCounts{inMemory: 2, working: 1})
+		requireTurnCommit(t, holder)
+		requireTurnCommit(t, process.granted(write, "the write that comes before the step is admitted"))
+		close(let)
+		requireStep(t, "the step", step)
+		process.requireNobodyLeft()
+	}
+}
+
+func TestAStepThatIsRefusedEndsWithThatError(t *testing.T) {
+	t.Parallel()
+	database, issues := openTestStore(t), turnIssues(1)
+	process := newTurnProcess(t, database, "step-refused", quickTurns)
+	err := process.pool.InBackground(turnBackground(t), BackgroundStep{
+		Name: "settlement", Opening: lockAtMost(issues), Work: noWork,
+		Admit: func(context.Context, bool) error { return errStepWork },
+	})
+	if !errors.Is(err, errStepWork) {
+		t.Fatalf("a step that is not admitted: %v, want %v", err, errStepWork)
+	}
+	process.requireNobodyLeft()
+}
+
 func TestAStepOfManyOwnersEndsWhileRequestsKeepComing(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {

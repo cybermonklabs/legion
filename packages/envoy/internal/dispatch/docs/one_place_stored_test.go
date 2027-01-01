@@ -403,6 +403,7 @@ func TestAPagesFirstEditDoesNotWaitForTheCloseOfItsOwnRoom(t *testing.T) {
 
 func settleWhileTheCopyLockIsBusy(t *testing.T, service *Service, artifactID string) {
 	t.Helper()
+	service.settlementLimits.giveWay = time.Millisecond
 	ctx := testwait.Context(t)
 	holder, err := service.store.Pool.Begin(ctx)
 	if err != nil {
@@ -417,7 +418,7 @@ func settleWhileTheCopyLockIsBusy(t *testing.T, service *Service, artifactID str
 		settleNow(service, artifactID)
 		settled <- nil
 	}()
-	waitForLockWait(t, ctx, service.store, copyLockWait, settled)
+	waitForLockWait(t, ctx, service.store, settlementCopyLockWait, settled)
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("release DOC's copy lock: %v", err)
 	}

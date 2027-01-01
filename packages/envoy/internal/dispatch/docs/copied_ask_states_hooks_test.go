@@ -18,7 +18,7 @@ func TestACopyAndItsSourcesAnswerTakingTheCopyLockInEitherOrderBothFinish(t *tes
 	for _, order := range []string{"answer first", "settlement first"} {
 		t.Run(order, func(t *testing.T) {
 			service, _ := newTestService(t)
-			service.settle = time.Hour
+			service.settle, service.settlementLimits.giveWay = time.Hour, time.Millisecond
 			ctx := testwait.Context(t)
 			shared := ":::ask{#shared urgency=\"med\" multiple=\"false\"}\nWhich region?\n:::\n"
 			original := createProjectDocument(t, service.store, "# Original")
@@ -45,7 +45,7 @@ func TestACopyAndItsSourcesAnswerTakingTheCopyLockInEitherOrderBothFinish(t *tes
 			case "answer first":
 				if err := answerSource(ctx, service, original, source, func() {
 					go settle()
-					waitForLockWait(t, ctx, service.store, copyLockWait, settled)
+					waitForLockWait(t, ctx, service.store, settlementCopyLockWait, settled)
 				}); err != nil {
 					t.Fatal(err)
 				}

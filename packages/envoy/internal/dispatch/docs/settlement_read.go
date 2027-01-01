@@ -53,6 +53,9 @@ func (st *settlement) readLocked(ctx context.Context) (settleStep, settleOutcome
 	head, historyGeneration := stored.head, stored.generation
 	st.readHead = head
 	if st.cursor != nil && roomOffHistory(st.cursor.stand(), stored) {
+		if err := st.changes(); err != nil {
+			return settleDone, st.stoppedShort(err)
+		}
 		outcome, err := s.catchUpRoom(ctx, tx, room, st.doc)
 		switch {
 		case err != nil:
@@ -63,9 +66,10 @@ func (st *settlement) readLocked(ctx context.Context) (settleStep, settleOutcome
 			_ = tx.Rollback(ctx)
 			refusal := fmt.Errorf("%w: room %s holds the document through update %d of history generation %d, and the stored history was replaced under it (head %d, generation %d)",
 				ErrRoomBehindHead, room, st.cursor.heldThrough(), st.cursor.historyGeneration(), head, historyGeneration)
-			if st.parent.Err() != nil || onPeerReadLoop(st.parent) {
+			if st.parent.Err() != nil || onPeerReadLoop(st.parent) || st.pageWaits {
 				return settleDone, st.stoppedShort(refusal)
 			}
+			st.slot.giveBack()
 			s.reloadReplacedRoom(st.parent, room, state, st.generation, st.doc, refusal)
 			return settleDone, settleOutcome{next: settleReloaded}
 		}

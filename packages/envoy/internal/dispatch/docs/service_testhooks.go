@@ -149,6 +149,7 @@ type serviceSeams struct {
 	beforeParkedAppend          func(room string)
 	awaitingParkedAppends       func()
 	whileComputing              func()
+	awaitingSettlement          func(room string)
 	settlementWoke              func(room string)
 	admissionRendered           func(room string)
 	afterSocketIssueRead        func(room string)
@@ -190,6 +191,8 @@ func (h *serviceSeams) runAfterEditNoticeIDs(ids []string) { runHook(h.afterEdit
 func (h *serviceSeams) runAfterEditNoticeRead(artifactID string) {
 	runHook(h.afterEditNoticeRead, artifactID)
 }
+
+func (h *serviceSeams) runAwaitingSettlement(room string) { runHook(h.awaitingSettlement, room) }
 
 func (h *serviceSeams) runAfterSettleWarm(room string) { runHook(h.afterSettleWarm, room) }
 

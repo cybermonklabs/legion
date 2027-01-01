@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -13,13 +14,16 @@ import (
 
 	"github.com/jackc/pgerrcode"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // A project document's settlement takes its project's copy lock (project-copies) on two paths:
@@ -296,7 +300,7 @@ func TestASettlementThatReconcilesNoCopiedAskTakesNoCopyLock(t *testing.T) {
 						return err, true
 					default:
 					}
-					if waiting := lockWaits(t, ctx, service.store, copyLockWait); waiting > 0 {
+					if waiting := lockWaits(t, ctx, service.store, settlementCopyLockWait); waiting > 0 {
 						t.Fatalf("%d statements wait for %s while the settlement of a document that reconciles no copied ask runs", waiting, hold.Name)
 					}
 					return nil, false
@@ -339,6 +343,7 @@ func TestASettlementThatReconcilesNoCopiedAskTakesNoCopyLock(t *testing.T) {
 		t.Run(order.name, func(t *testing.T) {
 			t.Parallel()
 			service, _ := newTestService(t)
+			service.settlementLimits.giveWay = time.Millisecond
 			service.settle = time.Hour
 			ctx := testwait.Context(t)
 			document := createProjectDocument(t, service.store, "# Asking")
@@ -376,6 +381,7 @@ func TestASettlementRefusedTheCopyLockPutsDecidedWordsBackOnce(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			service, _ := newTestService(t)
+			service.settlementLimits.giveWay = time.Millisecond
 			ctx := testwait.Context(t)
 			document := createProjectDocument(t, service.store, "# Parcels")
 			openParcels(t, service, document, parcelsDocument+"\n"+crewAsk)
@@ -419,7 +425,7 @@ func TestASettlementRefusedTheCopyLockPutsDecidedWordsBackOnce(t *testing.T) {
 				settleNow(service, document)
 				settled <- nil
 			}()
-			waitForLockWait(t, ctx, service.store, copyLockWait, settled)
+			waitForLockWait(t, ctx, service.store, settlementCopyLockWait, settled)
 			if planned := plans.Load(); planned != 0 {
 				t.Errorf("the refused run finished %d plans, want none", planned)
 			}
@@ -487,8 +493,11 @@ func TestARestartedSettlementStopsShortOnItsOwnState(t *testing.T) {
 	`, document); err != nil {
 		t.Fatalf("remove the document: %v", err)
 	}
-	attempt := &settlement{settledRoom: settledRoom{service: service, room: document, parent: ctx}, tx: first}
-	if outcome := attempt.again().stoppedShort(errors.New("begin document transaction: refused")); outcome.next != settleEnded || outcome.err != nil {
+	_, limit := service.limitSettlement(ctx)
+	defer limit.close()
+	attempt := &settlement{settledRoom: settledRoom{service: service, room: document, state: service.room(document), parent: ctx, limit: limit}, settlementTry: settlementTry{tx: first, over: make(chan struct{})}}
+	attempt.again()
+	if outcome := attempt.stoppedShort(errors.New("begin document transaction: refused")); outcome.next != settleEnded || outcome.err != nil {
 		t.Fatalf("the restart of a removed document's settlement stopped with next %v and error %v, want it ended", outcome.next, outcome.err)
 	}
 }
@@ -564,4 +573,142 @@ func holdDuplicateForDelivery(t *testing.T, service *Service, document string, u
 		t.Fatalf("offer a duplicate stamp while store-before-delivery holds document frames: %v", err)
 	}
 	return release
+}
+
+type heldCopyLock struct {
+	service  *Service
+	fake     *clocktest.Fake
+	document string
+	waits    chan struct{}
+	release  func()
+}
+
+func oweUnderHeldCopyLock(t *testing.T) *heldCopyLock {
+	t.Helper()
+	ctx := context.Background()
+	held := &heldCopyLock{fake: clocktest.New(time.Now()), waits: make(chan struct{}, 8)}
+	service := newSlotService(t, storetest.Open(t), held.fake)
+	service.settlementLimits.giveWay = time.Millisecond
+	holdRoomsResident(t, service)
+	document := createProjectDocument(t, service.store, "# Asking")
+	seedServiceText(t, service, document, "Context\n\n:::ask{#region urgency=\"med\" multiple=\"false\"}\nWhich region?\n:::\n")
+	settleCurrentGeneration(t, service, document)
+	if open := openAsksUnder(t, service, "region"); len(open) != 1 {
+		t.Fatalf("the settled document holds open asks %v at its block, want one", open)
+	}
+	editLiveTree(t, service, document, func(tree *pmdoc.Node) *pmdoc.Node {
+		tree.Children = tree.Children[:1]
+		return tree
+	})
+	waitForLandedAppends(t, service, document)
+	holder, err := service.store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the copy lock's holder: %v", err)
+	}
+	held.release = func() { _ = holder.Rollback(ctx) }
+	testcleanup.Add(t, held.release)
+	if err := storetest.LetSitIdle(ctx, holder); err != nil {
+		t.Fatalf("keep the copy lock's holder idle: %v", err)
+	}
+	if _, err := advisorystore.LockProjectCopies("DOC").Exec(ctx, holder); err != nil {
+		t.Fatalf("take DOC's copy lock: %v", err)
+	}
+	service.awaitingSettlement = func(string) { held.waits <- struct{}{} }
+	held.service, held.document = service, document
+	return held
+}
+
+func (h *heldCopyLock) settle() <-chan error {
+	settled := make(chan error, 1)
+	go func() {
+		settleNow(h.service, h.document)
+		settled <- nil
+	}()
+	return settled
+}
+
+func (h *heldCopyLock) closeRoom() <-chan struct{} {
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		ctx := poolguard.WithTransactionTracking(context.Background())
+		h.service.closeRoomForIssue(ctx, h.document, h.service.currentLoad(h.document))
+	}()
+	return closed
+}
+
+func (h *heldCopyLock) requireClosedAndSettledLater(t *testing.T, settled <-chan error) {
+	t.Helper()
+	if roomResident(h.service, h.document) {
+		t.Error("the document's room is open after its close")
+	}
+	h.release()
+	testwait.Receive(t, "the settlement that waited to end", settled)
+	h.service.SettleNow(h.document)
+	awaitNoneOwed(t, h.service.store, []string{h.document})
+}
+
+func TestARoomClosesAfterThreeSecondsWhileItsSettlementWaitsAgainForTheCopyLock(t *testing.T) {
+	t.Parallel()
+	t.Run("the settlement waits again before the close begins", func(t *testing.T) {
+		t.Parallel()
+		held := oweUnderHeldCopyLock(t)
+		settled := held.settle()
+		waitForLockWait(t, testwait.Context(t), held.service.store, settlementCopyLockWait, settled)
+		closed := held.closeRoom()
+		testwait.Receive(t, "the close to wait for the settlement", held.waits)
+		held.fake.Advance(issueSettleBudget - time.Nanosecond)
+		if !roomResident(held.service, held.document) {
+			t.Fatalf("the room closed before %v, while its settlement waited", issueSettleBudget)
+		}
+		held.fake.Advance(time.Nanosecond)
+		testwait.Receive(t, "the close to go on after its three seconds", closed)
+		held.requireClosedAndSettledLater(t, settled)
+	})
+	t.Run("the three seconds end during the first try", func(t *testing.T) {
+		t.Parallel()
+		held := oweUnderHeldCopyLock(t)
+		locked, proceed := make(chan struct{}), make(chan struct{})
+		goOn := sync.OnceFunc(func() { close(proceed) })
+		testcleanup.Add(t, goOn)
+		var first sync.Once
+		held.service.afterSettleLock = func(string) {
+			first.Do(func() {
+				close(locked)
+				<-proceed
+			})
+		}
+		settled := held.settle()
+		testwait.Receive(t, "the settlement's first try to have its document's lock", locked)
+		closed := held.closeRoom()
+		testwait.Receive(t, "the close to wait for the first try", held.waits)
+		held.fake.Advance(issueSettleBudget)
+		testwait.Receive(t, "the close to wait for the end of that try alone", held.waits)
+		goOn()
+		waitForLockWait(t, testwait.Context(t), held.service.store, settlementCopyLockWait, settled)
+		testwait.Receive(t, "the close to go on once the first try ended", closed)
+		held.requireClosedAndSettledLater(t, settled)
+	})
+}
+
+func TestANewerSettlementTakesThePlaceOfOneThatWaitsAgainForTheCopyLock(t *testing.T) {
+	t.Parallel()
+	held := oweUnderHeldCopyLock(t)
+	settled := held.settle()
+	waitForLockWait(t, testwait.Context(t), held.service.store, settlementCopyLockWait, settled)
+	older := waitingSettlement(held.service, held.document)
+	held.service.SettleNow(held.document)
+	testwait.Until(t, "a newer settlement to wait in place of the one that waits again", func() (string, bool) {
+		state := held.service.lockState(held.document)
+		defer held.service.unlockState(held.document, state)
+		waiting := state.settlementWaiting
+		return fmt.Sprintf("one waits: %t, the older one: %t, a newer one is put off: %t", waiting != nil, waiting == older, state.settleDeferred),
+			waiting != nil && waiting != older
+	})
+	testwait.Receive(t, "the older settlement to end", settled)
+	if cause, _ := older.limit.ended(); !errors.Is(cause, errSettlementOvertaken) {
+		t.Errorf("the older settlement was ended by %v, want %v", cause, errSettlementOvertaken)
+	}
+	held.release()
+	awaitNoneOwed(t, held.service.store, []string{held.document})
 }

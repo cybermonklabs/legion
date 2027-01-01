@@ -886,6 +886,8 @@ func copiedFromStated(t *testing.T, service *Service, document, blockID string) 
 
 var copyLockWait = waitingOn(advisorystore.LockProjectCopies(""))
 
+var settlementCopyLockWait = fmt.Sprintf("%%select pg_advisory_xact_lock(%d, hashtext($1))%%", advisorystore.ProjectCopiesNamespace)
+
 func roomGeneration(t *testing.T, service *Service, document string) uint64 {
 	t.Helper()
 	ctx := testwait.Context(t)

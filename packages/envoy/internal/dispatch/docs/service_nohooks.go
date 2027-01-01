@@ -33,6 +33,8 @@ func (*serviceSeams) runAfterEditNoticeIDs([]string) {}
 
 func (*serviceSeams) runAfterEditNoticeRead(string) {}
 
+func (*serviceSeams) runAwaitingSettlement(string) {}
+
 func (*serviceSeams) runAfterSettleWarm(string) {}
 
 func (*serviceSeams) runAfterReadWarm(string) {}

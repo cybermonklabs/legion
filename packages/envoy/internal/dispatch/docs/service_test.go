@@ -4974,7 +4974,19 @@ func settleCurrentGeneration(t *testing.T, service *Service, artifactID string) 
 	t.Helper()
 	awaitRoomAppends(t, service, artifactID, "reach persistence", service.waitForPendingUpdates)
 	awaitRoomAppends(t, service, artifactID, "become durable", service.waitForDurableAppends)
+	settleBesideItsTimer(service, artifactID)
+}
+
+func settleBesideItsTimer(service *Service, artifactID string) {
+	awaitSettlementEnd(service, artifactID, false)
 	settleNow(service, artifactID)
+	awaitSettlementEnd(service, artifactID, true)
+}
+
+func awaitSettlementEnd(service *Service, artifactID string, orWaiting bool) {
+	for end := service.settlementEnd(artifactID, orWaiting); end != nil; end = service.settlementEnd(artifactID, orWaiting) {
+		<-end
+	}
 }
 
 const appendStall = 16 * time.Second

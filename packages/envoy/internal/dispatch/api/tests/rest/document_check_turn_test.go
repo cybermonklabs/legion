@@ -3,6 +3,7 @@
 package rest_test
 
 import (
+	"context"
 	"net/http"
 	"slices"
 	"strings"
@@ -51,10 +52,10 @@ func (p *turnProcess) sendWhileReadsHang(t *testing.T, document string, write tu
 	return check, release
 }
 
-func (p *turnProcess) endPauseOf(t *testing.T, what string) {
+func (p *turnProcess) endPauseOf(t *testing.T, what string, atMost time.Duration) {
 	t.Helper()
 	var next time.Time
-	soon := p.documentClock.Now().Add(100 * time.Millisecond)
+	soon := p.documentClock.Now().Add(atMost)
 	p.documentClock.AwaitArmedWhere(t, what, func(armed []time.Time) bool {
 		if len(armed) == 0 {
 			return false
@@ -217,13 +218,13 @@ func TestACloseThatWaitsForTheCheckOfItsDocumentHoldsUpNoMessage(t *testing.T) {
 	for _, test := range []struct {
 		name    string
 		write   func(issue, name string, status map[string]any) turnRequest
-		settles int
+		settles bool
 		earlier int
 	}{
-		{"a patch", turnPatch, 3, 0},
-		{"a patch behind a waiting edit", turnPatch, 3, 1},
-		{"a state write", turnState, 0, 0},
-		{"a state write behind a waiting edit", turnState, 0, 1},
+		{"a patch", turnPatch, true, 0},
+		{"a patch behind a waiting edit", turnPatch, true, 1},
+		{"a state write", turnState, false, 0},
+		{"a state write behind a waiting edit", turnState, false, 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -236,8 +237,8 @@ func TestACloseThatWaitsForTheCheckOfItsDocumentHoldsUpNoMessage(t *testing.T) {
 			earlier := process.sendAll(t, slices.Repeat([]turnRequest{turnReplace(document, turnParagraph(1), "edited before the close")}, test.earlier))
 			process.awaitPlaces(t, "the earlier edit to wait for the check", earlier...)
 			closing := process.send(t, test.write(issue.Key, "the close", done))
-			for try := 1; try < test.settles; try++ {
-				process.endPauseOf(t, "the settlement before the close to try again")
+			if test.settles {
+				process.endPauseOf(t, "the settlement before the close to end its wait", 4*time.Second)
 			}
 			testwait.Eventually(t, "the close to stand in the queue", func() bool {
 				return process.store.Pool.WritersInMemoryForTest() > test.earlier
@@ -250,4 +251,23 @@ func TestACloseThatWaitsForTheCheckOfItsDocumentHoldsUpNoMessage(t *testing.T) {
 			requireTurnsSucceed(t, append(earlier, check, closing)...)
 		})
 	}
+}
+
+func TestASettlementThatWaitsForTheCheckOfItsDocumentHoldsUpNoMessage(t *testing.T) {
+	t.Parallel()
+	process, issue := openHungDocument(t, turnParagraphs(2))
+	check, release := process.sendWhileReadsHang(t, issue.PrimaryArtifactID, turnReplace(issue.PrimaryArtifactID, turnParagraph(0), "checked"), "checked")
+	other := newTurnProcess(t, process.seen, "turn-two", turnPoolSize)
+	other.requireAnswered(t, other.send(t, turnReplace(issue.PrimaryArtifactID, turnParagraph(1), "of the other process")), "while the text is checked")
+	settlement := process.run(t, "the settlement", func(ctx context.Context) error {
+		return process.documents.SettleIssueDocuments(ctx, issue.Key)
+	})
+	if places := process.awaitPlaces(t, "the settlement to wait for the check of its document", settlement); places.InMemory != 1 {
+		t.Errorf("while the document's text is checked, the settlement %s; want it in memory", places)
+	}
+	process.requireAnswered(t, process.send(t, turnMessage(issue.Key, "sent meanwhile")), "while a settlement waits for the check of its document")
+	release()
+	requireTurnsSucceed(t, check)
+	process.endPauseOf(t, "the settlement to begin again after the edit that it waited for", 100*time.Millisecond)
+	requireTurnsSucceed(t, settlement)
 }

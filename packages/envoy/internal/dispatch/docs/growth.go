@@ -245,7 +245,7 @@ const itemCountAttempts = 3
 
 var errEditsOutranItemCount = errors.New("an edit landed after the last count of the document's items, before the server's own write")
 
-func (s *Service) transactWithinItemLimit(ctx context.Context, doc *crdt.Doc, rewrite liveRewrite, origin any) error {
+func (s *Service) transactWithinItemLimit(ctx context.Context, doc *crdt.Doc, rewrite liveRewrite, origin any, changes func() error) error {
 	log := doc.OpenUpdateLogWithoutBase()
 	defer log.Close()
 	for outrun := 0; outrun < itemCountAttempts; {
@@ -271,7 +271,12 @@ func (s *Service) transactWithinItemLimit(ctx context.Context, doc *crdt.Doc, re
 			if log.Pending() > 0 {
 				return errEditsOutranItemCount
 			}
-			return rewrite(transaction, func() error { return schemaMovedFrom(schema) })
+			return rewrite(transaction, func() error {
+				if err := schemaMovedFrom(schema); err != nil || changes == nil {
+					return err
+				}
+				return changes()
+			})
 		}, origin)
 		switch {
 		case errors.Is(err, errEditsOutranItemCount):

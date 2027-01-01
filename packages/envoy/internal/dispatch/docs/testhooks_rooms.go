@@ -571,3 +571,9 @@ func (e *socketEnd) framesWrittenBeforeEnd() (int, bool) {
 	e.noteEnd()
 	return e.framesBeforeEnd, e.ended
 }
+
+// SettlementWaitsForTest reports whether a settlement of the document has started and does not have
+// its lock yet.
+func (s *Service) SettlementWaitsForTest(artifactID string) bool {
+	return s.settlementEnd(artifactID, true) != nil && s.settlementEnd(artifactID, false) == nil
+}

@@ -27,7 +27,7 @@ func LockDependencyGraph(ctx context.Context, tx pgx.Tx, mode advisorystore.Mode
 		return err
 	}
 	lock := turnLock{advisory: AdvisoryLock{Key: "hashtext($1), 0", Arg: "dispatch-issue-dependencies-deployment"}}
-	return turn.takeTimed(ctx, tx, []turnLock{lock}, []advisorystore.Take{take}, turnModeOf(mode))
+	return turn.takeTimed(ctx, tx, []turnLock{lock}, []advisorystore.Take{take}, turnModeOf(mode), true)
 }
 
 // LockDependencyTrees takes the lock of each of trees, which stand in the order of their numbers. It
@@ -60,14 +60,14 @@ func LockDependencyTrees(ctx context.Context, tx pgx.Tx, trees []DependencyTree)
 		if len(locks) == 0 {
 			continue
 		}
-		if err := turn.takeTimed(ctx, tx, locks, takes, mode); err != nil {
+		if err := turn.takeTimed(ctx, tx, locks, takes, mode, true); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (t *turnTx) takeTimed(ctx context.Context, tx pgx.Tx, locks []turnLock, takes []advisorystore.Take, mode turnMode) error {
+func (t *turnTx) takeTimed(ctx context.Context, tx pgx.Tx, locks []turnLock, takes []advisorystore.Take, mode turnMode, listed bool) error {
 	w, now := t.writer, time.Now()
 	if w.asked == nil {
 		w.asked = map[turnLock]time.Time{}
@@ -77,7 +77,7 @@ func (t *turnTx) takeTimed(ctx context.Context, tx pgx.Tx, locks []turnLock, tak
 			w.asked[lock] = now
 		}
 	}
-	if err := t.take(ctx, tx, locks, mode, true, nil); err != nil {
+	if err := t.take(ctx, tx, locks, mode, listed, nil); err != nil {
 		return err
 	}
 	for index, lock := range locks {
