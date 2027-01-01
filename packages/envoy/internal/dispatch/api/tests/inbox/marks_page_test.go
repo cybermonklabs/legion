@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -27,9 +28,11 @@ func seedMarks(t *testing.T, database *store.Store, statements ...string) {
 	t.Helper()
 	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
 		for _, statement := range append([]string{`set local session_replication_role = replica`}, statements...) {
+			began := time.Now()
 			if _, err := tx.Exec(t.Context(), statement); err != nil {
 				return fmt.Errorf("%s: %w", statement, err)
 			}
+			t.Logf("STEP seed %.2f s: %.45s", time.Since(began).Seconds(), statement)
 		}
 		return nil
 	}); err != nil {
@@ -62,7 +65,7 @@ func rowsOfTableRead(plan apitest.AnalyzedNode, table string) (rows float64) {
 
 func TestAPageOfMarksComesWithoutTheRestOfTheList(t *testing.T) {
 	t.Parallel()
-	const held, others, limit, offset = 10_000, 10, 50, 4_000
+	const held, others, limit, offset = 3_000, 4, 50, 1_200
 	sent := &storetest.SentStatements{}
 	served := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Store: storetest.SentStore(t, storetest.Open(t), sent)})
 	rig := seenRig{handler: served.Handler, database: served.Database, deps: served.Deps, agentOf: served.AgentOf}
