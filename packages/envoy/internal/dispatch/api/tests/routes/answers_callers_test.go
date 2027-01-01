@@ -319,6 +319,18 @@ func TestTheAnswersLeaveOutWhatAMembersListHides(t *testing.T) {
 		apitest.RequireTaken(t, "GET "+target, response, http.StatusOK)
 		return listedIn(t, response.Body.Bytes())
 	}
+	apitest.SeedExec(t, rig.Database, "hang the public review on the private issue",
+		`update artifact_reviews set parent_issue_key = $2 where artifact_id = $1::uuid`, rig.Public.Document, rig.Private.Issue)
+	parents := func() int {
+		t.Helper()
+		named := 0
+		for _, answer := range append(read("/api/v2/answers"), read("/api/v2/answers?artifact="+rig.Public.Document)...) {
+			if answer["parent_issue_key"] != nil {
+				named++
+			}
+		}
+		return named
+	}
 	both := func() (int, int) {
 		t.Helper()
 		return len(read("/api/v2/me/answers")) + len(read("/api/v2/me/reviews")), len(read("/api/v2/answers"))
@@ -326,12 +338,18 @@ func TestTheAnswersLeaveOutWhatAMembersListHides(t *testing.T) {
 	if old, now := both(); old != 4 || now != 4 {
 		t.Fatalf("the old lists hold %d and /answers %d, want 4 in both", old, now)
 	}
+	if named := parents(); named != 2 {
+		t.Fatalf("/answers names the parent of the public review %d times, want it in both reads", named)
+	}
 	apitest.AccessWrite(t, rig.Database, "take the person off the private project's list", func(tx pgx.Tx) error {
 		_, _, err := access.RemovePrincipal(t.Context(), tx, rig.Deps.Events, rig.Private.Project, access.PrincipalPerson, apitest.ListedPerson, model.Actor{Kind: "user", ID: "alice"})
 		return err
 	})
 	if old, now := both(); old != 2 || now != 2 {
 		t.Errorf("off the list the old lists hold %d and /answers %d, want the 2 of the public project in both", old, now)
+	}
+	if named := parents(); named != 0 {
+		t.Errorf("off the list /answers names the parent of the public review %d times, want it left out", named)
 	}
 	for _, answer := range read("/api/v2/answers") {
 		if strings.Contains(string(answer["artifacts"])+string(answer["ask"]), rig.Private.Project+"-") {
