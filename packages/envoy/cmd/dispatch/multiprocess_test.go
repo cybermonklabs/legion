@@ -620,6 +620,10 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	if _, err := pair.database.Pool.Exec(context.Background(), `insert into projects (key, name, default_assignee) values ('LEASE', 'Lease', 'alice')`); err != nil {
 		t.Fatalf("create the project the term-statistics refresh rebuilds: %v", err)
 	}
+	if _, err := pair.database.Pool.Exec(context.Background(), `insert into artifacts (project_key, slug, name, kind, created_by)
+		values ('LEASE', 'walked-bin', 'walked.bin', 'file', '{"kind":"user","id":"alice"}')`); err != nil {
+		t.Fatalf("store the file that the reference-excerpt pass walks past, without which it ends before its lock: %v", err)
+	}
 	gate := lockTables(t, pair.database, "exclusive", "search_term_totals")
 	excerptGate := lockTables(t, pair.database, "access exclusive", "reference_excerpt_freshness")
 	blockGate := lockTables(t, pair.database, "access exclusive", "document_block_versions", "block_grammar_owed")
