@@ -513,10 +513,10 @@ alter table outbox set (autovacuum_enabled = false)`)
 }
 
 // The meter's refusal of a run whose index searches of claims differ from its plan's while its planning read no shared
-// block, and its refusal of a statement that each of its measured runs planned again.
+// block, and its refusal of a statement whose 3 runs each differ so while each run's planning read shared blocks.
 const (
-	refusedSearchOutsideThePlan = "though PostgreSQL did not plan it again in the run (its planning read no block), so its counts and its plan disagree"
-	refusedEveryRunPlannedAgain = "PostgreSQL planned it again with a search of the indexes of claims in each of 3 runs"
+	refusedSearchOutsideThePlan = "its planning read no shared block, so no planning searched an index"
+	refusedEveryRunPlannedAgain = "a number of times that differs from their plans' in each of 3 runs, and each run's planning read shared blocks"
 )
 
 // meterRefusals takes the errors that a meter reports to its test, and fails nothing, so that a test can require them.
