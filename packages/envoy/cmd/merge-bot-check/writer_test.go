@@ -239,7 +239,7 @@ func TestWriterFromFile(t *testing.T) {
 		{"found-done-other-parent", "day-pass", func(r *writerRecord) {
 			insertBelow(r, sha("c104"), sha("c1b1"), "2026-12-22T02:30:00Z", "2026-12-22T02:30:00Z", "pr_merge")
 			r.Merges[sha("c1b1")] = []writerPull{mergedPull(111, sha("a111"), sha("c1b1"), "2026-12-22T02:30:00Z", &runActor{Login: "sjawhar", ID: 5074378})}
-		}, 1, "the row of #104 read main at " + sha("c103") + ", which main no longer held: " + sha("c1b1") + " replaced it at 2026-12-22T02:30:00Z, before the row's write at 2026-12-22T03:00:00.4Z"},
+		}, 1, "commit " + sha("c1b1") + " on main (#111, merged by sjawhar at 2026-12-22T02:30:00Z) has no journal row"},
 		{"success-standing", "day-pass", func(r *writerRecord) {
 			r.Checks[sha("a106")] = append(r.Checks[sha("a106")], botRun(9108, "success", "2026-12-22T05:00:00Z"))
 		}, 1, "a merge-bot success from App 5341240 (check run 9108, posted 2026-12-22T05:00:00Z) stands at the day's end on #106's head " + sha("a106") + ", which the bot is not merging"},
@@ -358,7 +358,7 @@ func TestWriterFromFile(t *testing.T) {
 			stackPartial(r)
 			insertBelow(r, sha("c102"), sha("c1b3"), "2026-12-22T01:00:00Z", "2026-12-22T01:00:00Z", "pr_merge")
 			r.Merges[sha("c1b3")] = []writerPull{mergedPull(113, sha("a113"), sha("c1b3"), "2026-12-22T01:00:00Z", &runActor{Login: "sjawhar", ID: 5074378})}
-		}, 1, "the row of #102+#103 read main at " + sha("0a0a") + ", which main no longer held: " + sha("c1b3") + " replaced it at 2026-12-22T01:00:00Z, before the row's write at 2026-12-22T02:00:00.25Z"},
+		}, 1, "commit " + sha("c1b3") + " on main (#113, merged by sjawhar at 2026-12-22T01:00:00Z) has no journal row"},
 		{"stack-run-gap", "day-pass", func(r *writerRecord) {
 			stackFailed(r, 0, 103, "2026-12-22T02:00:11Z")
 			r.Journal[0].Layers[0].Commit = ""

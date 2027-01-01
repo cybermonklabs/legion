@@ -1502,8 +1502,10 @@ retains the collected evidence, including an unsuccessful check.
 - `writer` checks that every commit of `main`'s first-parent history that landed on a UTC day (by the update of `main`
   that brought it, as main's activity log records it, not by its committer date or its pull
   request's `merged_at`) is the squash commit of a layer of a journal row the bot
-  counts as its merge, merged by `legion-implementer[bot]` at the tested head on the commit main
-  held at the row's write (a higher layer: on the squash commit of the layer below), with the bot's `merge-bot` success standing there; that no `merge-bot`
+  counts as its merge (or of a failure row and the row that later confirmed the same merge),
+  merged by `legion-implementer[bot]` at the tested head on the commit the row read on `main`, or on a
+  later commit of `main` with no merge the journal records between them, where no such merge replaced
+  the read before the row's write (a higher layer: on the squash commit of the layer below), with the bot's `merge-bot` success standing there; that no `merge-bot`
   run GitHub lets through stands at the day's end on the head of a pull request open when the check runs, or one in the day's journal, that the bot was not merging; and checks the
   bypass list as `required-set` does. It reads `main` with git at `--main-ref`, fetched after the
   day, which GitHub's `main` must hold.
