@@ -60,12 +60,6 @@ exports_files(
 
 exports_files(["legion_release_modules.BUILD"])
 
-# The required selection keys Bazel's graph by the build constraints that this script reads in Go files.
-exports_files(
-    ["vet_tag_matrix.py"],
-    visibility = ["//:__pkg__"],
-)
-
 _GO_NAME_LISTS_PARTS = [
     "query-graph",
     "coverage",
@@ -173,6 +167,7 @@ exports_files(
     visibility = [
         "//packages/envoy/internal/dispatch/store/cmd/baseline:__pkg__",
         "//packages/envoy/scripts:__pkg__",
+        "//scripts:__pkg__",
     ],
 )
 

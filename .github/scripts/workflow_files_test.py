@@ -1,5 +1,4 @@
-"""Check workflow and action pins, workflow file sizes, safe use of background steps, and that ci restores the graph
-that main keeps."""
+"""Check workflow and action pins, workflow file sizes, and safe use of background steps."""
 
 import json
 import os
@@ -203,6 +202,18 @@ class WorkflowFilesTest(unittest.TestCase):
                         with self.subTest(filename=filename, job=job, path=step["with"].get("path")):
                             self.assertEqual("1048576", step.get("env", {}).get("GIT_HTTP_LOW_SPEED_LIMIT"))
                             self.assertEqual("120", step.get("env", {}).get("GIT_HTTP_LOW_SPEED_TIME"))
+
+    def test_the_merge_checkout_keeps_the_stall_limits(self):
+        # The merge checkout fetches with git, not actions/checkout; ci_trusted_helpers_test runs its retry.
+        for filename in ("ci.yaml", "main-cache.yaml"):
+            workflow = yaml.safe_load((ROOT / ".github/workflows" / filename).read_text())
+            steps = [step for settings in workflow["jobs"].values() for step in settings["steps"]
+                     if step.get("name") == "Check out the pull request merge commit"]
+            with self.subTest(filename=filename):
+                self.assertTrue(steps, "no merge checkout step")
+                for step in steps:
+                    self.assertEqual("1048576", step.get("env", {}).get("GIT_HTTP_LOW_SPEED_LIMIT"))
+                    self.assertEqual("120", step.get("env", {}).get("GIT_HTTP_LOW_SPEED_TIME"))
 
     def test_an_unpinned_use_is_refused(self):
         for uses in (
@@ -487,98 +498,3 @@ class PushInventoryStartupTest(unittest.TestCase):
                     option = "--host_jvm_args=-Xmx8g " if heap else ""
                     self.assertEqual([f"{tree} {option}query //...", f"{tree}/pkg {option}info bazel-bin",
                                       f"{other} --batch query //..."], calls.read_text().splitlines())
-
-
-class DispatchGraphCacheTest(unittest.TestCase):
-    """A ci selection finds the graph of its comparison base's inputs only at the path, key and runner where main saved
-    it, and main starts no Bazel for a commit whose inputs a kept graph has."""
-
-    def keeper(self):
-        return yaml.safe_load((ROOT / ".github/workflows/dispatch-graph.yaml").read_bytes())["jobs"]["dispatch-graph"]
-
-    def test_the_required_selection_restores_the_graph_that_main_keeps(self):
-        keeper = self.keeper()
-        inputs, = [step for step in keeper["steps"] if "ci-required.py graph-key " in step.get("run", "")]
-        read, = [step for step in keeper["steps"] if "ci-required.py graph " in step.get("run", "")]
-        restored, = [step for step in keeper["steps"] if step.get("uses", "").startswith("actions/cache/restore@")]
-        save, = [step for step in keeper["steps"] if step.get("uses", "").startswith("actions/cache/save@")]
-        self.assertIn('"$GITHUB_SHA"', inputs["run"])
-        self.assertIn('"$GITHUB_SHA"', read["run"])
-        key = "dispatch-graph-${{ steps.%s.outputs.key }}-" % inputs["id"]
-        self.assertEqual(key + "${{ github.sha }}", save["with"]["key"])
-        self.assertEqual({"path": save["with"]["path"], "key": key + "${{ github.sha }}", "restore-keys": key},
-                         restored["with"])
-        self.assertEqual(Path(save["with"]["path"]), Path(read["env"]["LEGION_DISPATCH_GRAPH"]).parent)
-        ci = yaml.safe_load((ROOT / ".github/workflows/ci.yaml").read_bytes())["jobs"]
-        for job in ("ci", "package-part"):
-            with self.subTest(job=job):
-                self.assertEqual(keeper["runs-on"], ci[job]["runs-on"])
-                steps = ci[job]["steps"]
-                select = [step.get("id") for step in steps].index("affected")
-                named, = [step for step in steps[:select] if "ci-required.py graph-key " in shell_run(step)]
-                restore, = [step for step in steps[:select] if step.get("uses", "").startswith("actions/cache/restore@")]
-                self.assertEqual(steps.index(named) + 1, steps.index(restore))
-                # The key step names the inputs' part of the key that main saves under. The restore takes the graph
-                # that main kept for the base itself, and else the newest graph of the same inputs.
-                self.assertEqual({"path": save["with"]["path"],
-                                  "key": "${{ env.LEGION_GRAPH_KEY }}${{ env.LEGION_BASE_SHA }}",
-                                  "restore-keys": "${{ env.LEGION_GRAPH_KEY }}"}, restore["with"])
-                self.assertEqual("env.LEGION_GRAPH_KEY", restore["if"])
-                self.assertNotIn("LEGION_DISPATCH_GRAPH", steps[select].get("env", {}))
-        # The key step writes LEGION_DISPATCH_GRAPH from RUNNER_TEMP, where these name the graph from runner.temp.
-        self.assertEqual("${{ runner.temp }}/dispatch-graph", save["with"]["path"])
-        self.assertEqual("${{ runner.temp }}/dispatch-graph/graph.json", read["env"]["LEGION_DISPATCH_GRAPH"])
-
-    def test_the_key_step_names_the_key_of_the_base_for_a_required_selection_alone(self):
-        steps = yaml.safe_load((ROOT / ".github/workflows/ci.yaml").read_bytes())["jobs"]["ci"]["steps"]
-        named, = [step for step in steps if "ci-required.py graph-key " in shell_run(step)]
-        current = "import sys\nif sys.argv[1:] != ['graph-key', 'a' * 40]:\n    sys.exit(sys.argv)\nprint('k' * 64)\n"
-        broken = "import sys\nsys.exit('graph-key failed')  # 'graph-key'\n"
-        old = "import sys\nsys.exit('ran the selector of a base without the key')\n"
-        written = f"LEGION_GRAPH_KEY=dispatch-graph-{'k' * 64}-\nLEGION_DISPATCH_GRAPH={{runner}}/dispatch-graph/graph.json\n"
-        for name, selector, mode, status, expected in (("required", current, "required", 0, written),
-                                                       ("larger", current, "larger", 0, ""),
-                                                       ("push", current, "", 0, ""),
-                                                       ("a base without the key", old, "required", 0, ""),
-                                                       ("a key that fails", broken, "required", 1, "")):
-            with self.subTest(name), tempfile.TemporaryDirectory() as temp:
-                temp = Path(temp).resolve()
-                (temp / "base/.github/scripts").mkdir(parents=True)
-                (temp / "base/.github/scripts/ci-required.py").write_text(selector)
-                (temp / "runner").mkdir()
-                (temp / "env").write_text("")
-                environment = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "GITHUB_WORKSPACE": str(temp / "base"),
-                               "GITHUB_ENV": str(temp / "env"), "RUNNER_TEMP": str(temp / "runner"),
-                               "LEGION_BASE_SHA": "a" * 40, "LEGION_PACKAGE_TESTS": mode}
-                ran = subprocess.run(["bash", "-c", named["run"]], cwd=ROOT, env=environment, capture_output=True,
-                                     text=True, timeout=30)
-                self.assertEqual(status, ran.returncode, ran.stdout + ran.stderr)
-                self.assertEqual(expected.format(runner=temp / "runner"), (temp / "env").read_text())
-
-    def test_main_reads_a_graph_only_for_new_inputs_and_saves_it_before_it_checks_the_table(self):
-        # A broken row then fails the job, while each selection on that commit still reads the saved graph.
-        steps = self.keeper()["steps"]
-
-        def index(found):
-            at, = [i for i, step in enumerate(steps) if found(step)]
-            return at
-
-        inputs = index(lambda step: "ci-required.py graph-key " in step.get("run", ""))
-        restore = index(lambda step: step.get("uses", "").startswith("actions/cache/restore@"))
-        saved = index(lambda step: "ci-required.py graph-saved " in step.get("run", ""))
-        setup = index(lambda step: step.get("uses") == "./.github/actions/setup-bazel")
-        read = index(lambda step: "ci-required.py graph " in step.get("run", ""))
-        save = index(lambda step: step.get("uses", "").startswith("actions/cache/save@"))
-        check = index(lambda step: "ci-required.py graph-check " in step.get("run", ""))
-        self.assertEqual(sorted([inputs, restore, saved, setup, read, save, check]),
-                         [inputs, restore, saved, setup, read, save, check])
-        self.assertIn('"$GITHUB_SHA"', steps[saved]["run"])
-        self.assertIn('"$GITHUB_SHA"', steps[check]["run"])
-        for at in (setup, read):
-            self.assertEqual("steps.%s.outputs.graph != 'true'" % steps[saved]["id"], steps[at]["if"])
-        # Each commit keeps the graph under its own key, also a graph that it took from a commit with the same
-        # inputs, so a selection whose base is that commit restores the graph of its base exactly.
-        for at in (inputs, restore, saved, save, check):
-            self.assertNotIn("if", steps[at])
-        for at in (saved, check):
-            self.assertEqual(steps[read]["env"]["LEGION_DISPATCH_GRAPH"], steps[at]["env"]["LEGION_DISPATCH_GRAPH"])
