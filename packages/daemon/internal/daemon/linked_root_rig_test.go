@@ -1,0 +1,671 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/testcheckout"
+
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+)
+
+type rootEdit struct {
+	name, field, before, after string
+	bound, binds, unbinds      bool
+}
+
+const (
+	liveParent = "LEGION-541"
+	idleParent = "LEGION-542"
+)
+
+var renameOfAFreeRoot = rootEdit{name: "a rename of a root with no parent", field: "title"}
+
+type rootStep struct {
+	edits            bool
+	status           string
+	unlabels, labels bool
+	session, role    string
+	asked            bool
+	closes, fails    bool
+	unverified       bool
+	stopFrom         string
+}
+
+var (
+	editRoot      = rootStep{edits: true}
+	parkRoot      = rootStep{status: "backlog"}
+	todoRoot      = rootStep{status: "todo"}
+	verifiedClose = rootStep{status: record.DoneStatus, closes: true, session: dispatch.DaemonSession(xpRoot)}
+	failedCheck   = rootStep{fails: true}
+	otherClose    = rootStep{status: record.DoneStatus, closes: true, unverified: true}
+	begunBySome   = rootStep{status: "in_progress", session: "ses_other"}
+	askedTodo     = rootStep{status: "todo", session: dispatch.DaemonSession(xpRoot), asked: true}
+	begunByPerson = rootStep{status: "in_progress"}
+	sessionTodo   = rootStep{status: "todo", session: "ses_other"}
+	sessionPark   = rootStep{status: "backlog", session: "ses_other"}
+	controlTodo   = rootStep{status: "todo", session: "ses_controller", role: "controller"}
+	stopFromAbove = rootStep{stopFrom: liveParent}
+	unlabelled    = rootStep{unlabels: true}
+	relabelled    = rootStep{labels: true}
+)
+
+func (s rootStep) withEdit() rootStep {
+	s.edits = true
+	return s
+}
+
+type rootHistory struct {
+	name  string
+	known int
+	waits bool
+	steps []rootStep
+	ends  string
+	kept  int
+
+	endsUndelivered       string
+	failureReadOnReopen   bool
+	unlistedWithoutALink  bool
+	closeUnreadWhereBound bool
+	endsBound             string
+	placeHeld             bool
+}
+
+func (h rootHistory) endsIn(order string) string {
+	if h.endsUndelivered != "" && (order == "only by listings" || order == "by a listing after each step") {
+		return h.endsUndelivered
+	}
+	return h.ends
+}
+
+func (h rootHistory) keptIn(order string) int {
+	if h.failureReadOnReopen && order == "by a listing after each step" {
+		return h.kept - 1
+	}
+	return h.kept
+}
+
+var rootHistories = []rootHistory{
+	{name: "edit", steps: []rootStep{editRoot}, ends: "runs"},
+	{name: "edit, park", steps: []rootStep{editRoot, parkRoot}, ends: "stopped"},
+	{name: "park, edit", steps: []rootStep{parkRoot, editRoot}, ends: "stopped"},
+	{name: "edit and park in one event", steps: []rootStep{parkRoot.withEdit()}, ends: "stopped"},
+	{name: "park, todo", steps: []rootStep{parkRoot, todoRoot}, ends: "runs"},
+	{name: "park, edit, todo", steps: []rootStep{parkRoot, editRoot, todoRoot}, ends: "runs"},
+	{name: "park, todo, edit", steps: []rootStep{parkRoot, todoRoot, editRoot}, ends: "runs"},
+	{name: "park, edit and todo in one event", steps: []rootStep{parkRoot, todoRoot.withEdit()}, ends: "runs"},
+	{name: "edit and park in one event, todo", steps: []rootStep{parkRoot.withEdit(), todoRoot}, ends: "runs"},
+	{name: "park, todo, park, edit", steps: []rootStep{parkRoot, todoRoot, parkRoot, editRoot}, ends: "stopped"},
+	{name: "park, todo, park, edit, todo", steps: []rootStep{parkRoot, todoRoot, parkRoot, editRoot, todoRoot}, ends: "runs"},
+	{name: "known park, edit, todo", known: 1, steps: []rootStep{parkRoot, editRoot, todoRoot}, ends: "runs"},
+	{name: "known park, todo, edit", known: 1, steps: []rootStep{parkRoot, todoRoot, editRoot}, ends: "runs"},
+	{name: "park, edit, a session's todo", steps: []rootStep{parkRoot, editRoot, {status: "todo", session: "ses_other"}}, ends: "stopped"},
+	{name: "label removed, edit", steps: []rootStep{{unlabels: true}, editRoot}, ends: "stopped"},
+	{name: "close, edit", steps: []rootStep{verifiedClose, editRoot}, ends: "stopped"},
+	{name: "close, edit, todo", steps: []rootStep{verifiedClose, editRoot, todoRoot}, ends: "runs"},
+	{name: "close, todo, edit", steps: []rootStep{verifiedClose, todoRoot, editRoot}, ends: "runs"},
+	{name: "close, failed check, edit, todo", steps: []rootStep{verifiedClose, failedCheck, editRoot, todoRoot}, ends: "runs", kept: 1},
+	{name: "known close, edit, todo", known: 1, steps: []rootStep{verifiedClose, editRoot, todoRoot}, ends: "runs"},
+	{name: "known close, todo, edit", known: 1, steps: []rootStep{verifiedClose, todoRoot, editRoot}, ends: "runs"},
+	{name: "close, todo, edit and park in one event", steps: []rootStep{verifiedClose, todoRoot, parkRoot.withEdit()}, ends: "stopped"},
+	{name: "close, park, edit", steps: []rootStep{verifiedClose, parkRoot, editRoot}, ends: "stopped"},
+	{name: "close, park, edit, todo", steps: []rootStep{verifiedClose, parkRoot, editRoot, todoRoot}, ends: "runs"},
+	{name: "close, a person's in_progress, edit and park in one event", steps: []rootStep{verifiedClose, {status: "in_progress"}, parkRoot.withEdit()}, ends: "stopped"},
+	{name: "close, a person's in_progress, park, edit, todo", steps: []rootStep{verifiedClose, {status: "in_progress"}, parkRoot, editRoot, todoRoot}, ends: "runs"},
+	{name: "close, a session's in_progress, edit, park", steps: []rootStep{verifiedClose, begunBySome, editRoot, parkRoot}, ends: "stopped"},
+	{name: "a waiting root, edit", known: 2, waits: true, steps: []rootStep{parkRoot, todoRoot, editRoot}, ends: "runs"},
+	{name: "a waiting root, edit, park", known: 2, waits: true, steps: []rootStep{parkRoot, todoRoot, editRoot, parkRoot}, ends: "stopped"},
+	{name: "a waiting root, edit and park in one event", known: 2, waits: true, steps: []rootStep{parkRoot, todoRoot, parkRoot.withEdit()}, ends: "stopped"},
+	{name: "a waiting root, park, edit, todo", known: 2, waits: true, steps: []rootStep{parkRoot, todoRoot, parkRoot, editRoot, todoRoot}, ends: "runs"},
+	{name: "park, edit, the todo a person asked the daemon for", steps: []rootStep{parkRoot, editRoot, askedTodo}, ends: "runs"},
+	{name: "park, the todo a person asked the daemon for, edit", steps: []rootStep{parkRoot, askedTodo, editRoot}, ends: "runs"},
+	{name: "known park, the todo a person asked the daemon for, edit", known: 1, steps: []rootStep{parkRoot, askedTodo, editRoot}, ends: "runs"},
+	{name: "known park, the todo a person asked the daemon for, edit, park", known: 1, steps: []rootStep{parkRoot, askedTodo, editRoot, parkRoot}, ends: "stopped"},
+	{name: "known park, the todo a person asked the daemon for, edit, park, todo", known: 1, steps: []rootStep{parkRoot, askedTodo, editRoot, parkRoot, todoRoot}, ends: "runs"},
+	{name: "close, todo, close, edit, todo", steps: []rootStep{verifiedClose, todoRoot, verifiedClose, editRoot, todoRoot}, ends: "runs"},
+	{name: "known close, todo, close, edit, todo", known: 1, steps: []rootStep{verifiedClose, todoRoot, verifiedClose, editRoot, todoRoot}, ends: "runs"},
+	{name: "known close, todo, close, edit, park", known: 1, steps: []rootStep{verifiedClose, todoRoot, verifiedClose, editRoot, parkRoot}, ends: "stopped"},
+	{name: "close, todo, close, edit, park", steps: []rootStep{verifiedClose, todoRoot, verifiedClose, editRoot, parkRoot}, ends: "stopped"},
+	{name: "close, a person's in_progress, edit", steps: []rootStep{verifiedClose, {status: "in_progress"}, editRoot}},
+	{name: "known close, a person's in_progress, edit, park, todo", known: 1, steps: []rootStep{verifiedClose, {status: "in_progress"}, editRoot, parkRoot, todoRoot}, ends: "runs"},
+	{name: "label removed, edit, label and todo", steps: []rootStep{{unlabels: true}, editRoot, {labels: true}, parkRoot, todoRoot}, ends: "runs"},
+	{name: "park, todo, label removed, edit, label", steps: []rootStep{parkRoot, todoRoot, {unlabels: true}, editRoot, {labels: true}}, ends: "stopped", placeHeld: true},
+	{name: "park, todo, label removed, edit, label, park, todo",
+		steps: []rootStep{parkRoot, todoRoot, {unlabels: true}, editRoot, {labels: true}, parkRoot, todoRoot}, ends: "runs"},
+	{name: "close, a session's in_progress, edit, todo", steps: []rootStep{verifiedClose, begunBySome, editRoot, todoRoot}, ends: "runs"},
+	{name: "close, a session's in_progress, edit, a session's todo", steps: []rootStep{verifiedClose, begunBySome, editRoot, {status: "todo", session: "ses_other"}}},
+	{name: "close, a person's in_progress, todo, park, edit", steps: []rootStep{verifiedClose, {status: "in_progress"}, todoRoot, parkRoot, editRoot}, ends: "stopped"},
+	{name: "close, failed check, a session's in_progress, edit, todo", steps: []rootStep{verifiedClose, failedCheck, begunBySome, editRoot, todoRoot}, ends: "runs", kept: 1},
+	{name: "close, failed check, todo, close, failed check, edit, todo",
+		steps: []rootStep{verifiedClose, failedCheck, todoRoot, verifiedClose, failedCheck, editRoot, todoRoot}, ends: "runs", kept: 2},
+	{name: "known close, failed check, todo, close, failed check, edit, todo", known: 1,
+		steps: []rootStep{verifiedClose, failedCheck, todoRoot, verifiedClose, failedCheck, editRoot, todoRoot}, ends: "runs", kept: 2},
+	{name: "close, failed check, todo, close, failed check, edit, park",
+		steps: []rootStep{verifiedClose, failedCheck, todoRoot, verifiedClose, failedCheck, editRoot, parkRoot}, ends: "stopped", kept: 2, failureReadOnReopen: true},
+	{name: "close, failed check, todo, close, failed check, edit, park, todo",
+		steps: []rootStep{verifiedClose, failedCheck, todoRoot, verifiedClose, failedCheck, editRoot, parkRoot, todoRoot}, ends: "runs", kept: 2},
+	{name: "close, todo, a person's close, edit, todo", steps: []rootStep{verifiedClose, todoRoot, otherClose, editRoot, todoRoot}, ends: "runs"},
+	{name: "park, todo, edit, label removed", steps: []rootStep{parkRoot, todoRoot, editRoot, {unlabels: true}}, ends: "stopped"},
+	{name: "known park, todo, edit, label removed", known: 1, steps: []rootStep{parkRoot, todoRoot, editRoot, {unlabels: true}}, ends: "stopped"},
+	{name: "a waiting root, edit, label removed", known: 2, waits: true, steps: []rootStep{parkRoot, todoRoot, editRoot, {unlabels: true}}, ends: "stopped"},
+	{name: "label removed, edit, todo", steps: []rootStep{{unlabels: true}, editRoot, todoRoot}, ends: "stopped", unlistedWithoutALink: true},
+	{name: "label removed, edit, park", steps: []rootStep{{unlabels: true}, editRoot, parkRoot}, ends: "stopped"},
+	{name: "label removed, edit, a person's close", steps: []rootStep{{unlabels: true}, editRoot, otherClose}, ends: "stopped"},
+	{name: "a person's close, edit, todo", steps: []rootStep{otherClose, editRoot, todoRoot}, ends: "runs"},
+	{name: "park, todo, a person's in_progress, edit", steps: []rootStep{parkRoot, todoRoot, begunByPerson, editRoot}, ends: "runs"},
+	{name: "park, todo, a session's in_progress, edit", steps: []rootStep{parkRoot, todoRoot, begunBySome, editRoot}, ends: "runs"},
+	{name: "close, todo, a person's in_progress, edit", steps: []rootStep{verifiedClose, todoRoot, begunByPerson, editRoot}, ends: "runs"},
+	{name: "close, todo, a session's in_progress, edit", steps: []rootStep{verifiedClose, todoRoot, begunBySome, editRoot}, ends: "runs"},
+	{name: "known park and todo, a person's close, todo, edit", known: 2, steps: []rootStep{parkRoot, todoRoot, otherClose, todoRoot, editRoot}, ends: "runs"},
+	{name: "known park and todo, a person's close, a session's todo, edit", known: 2, steps: []rootStep{parkRoot, todoRoot, otherClose, sessionTodo, editRoot}, ends: "runs"},
+	{name: "known park and todo, park, todo, edit", known: 2, steps: []rootStep{parkRoot, todoRoot, parkRoot, todoRoot, editRoot}, ends: "runs"},
+	{name: "close, a session's todo, edit", steps: []rootStep{verifiedClose, sessionTodo, editRoot}, ends: "stopped", closeUnreadWhereBound: true},
+	{name: "a person's close, a session's todo, edit", steps: []rootStep{otherClose, sessionTodo, editRoot}, ends: "runs"},
+	{name: "edit, an asked todo, park", steps: []rootStep{editRoot, askedTodo, parkRoot}, ends: "stopped"},
+	{name: "a stop from above, edit, an asked todo", steps: []rootStep{stopFromAbove, editRoot, askedTodo}, ends: "runs"},
+	{name: "a stop from above, edit", steps: []rootStep{stopFromAbove, editRoot}, ends: "stopped", endsUndelivered: "runs"},
+	{name: "a stop from above, todo, edit", steps: []rootStep{stopFromAbove, todoRoot, editRoot}, ends: "runs"},
+	{name: "a stop from above, todo, park, edit", steps: []rootStep{stopFromAbove, todoRoot, parkRoot, editRoot}, ends: "stopped"},
+	{name: "a stop from above, todo, label removed, edit, label", steps: []rootStep{stopFromAbove, todoRoot, unlabelled, editRoot, relabelled}, ends: "stopped", placeHeld: true},
+	{name: "a stop from above, todo, park, edit, a session's todo", steps: []rootStep{stopFromAbove, todoRoot, parkRoot, editRoot, sessionTodo}, ends: "stopped"},
+	{name: "park, todo, a stop from above, edit", steps: []rootStep{parkRoot, todoRoot, stopFromAbove, editRoot}, ends: "stopped"},
+	{name: "park, a stop from above, todo, edit", steps: []rootStep{parkRoot, stopFromAbove, todoRoot, editRoot}, ends: "runs"},
+	{name: "close, an asked todo, a person's close, a session's todo, edit", steps: []rootStep{verifiedClose, askedTodo, otherClose, sessionTodo, editRoot}, ends: "runs"},
+	{name: "close, failed check, a person's close, edit, todo", steps: []rootStep{verifiedClose, failedCheck, askedTodo, otherClose, editRoot, todoRoot}, ends: "runs", kept: 1},
+	{name: "a known person's close, todo, label removed, edit, label", known: 1, steps: []rootStep{otherClose, todoRoot, unlabelled, editRoot, relabelled}, ends: "stopped"},
+	{name: "a known person's close, todo, a stop from above, edit", known: 1, steps: []rootStep{otherClose, todoRoot, stopFromAbove, editRoot}, ends: "stopped"},
+	{name: "a known person's park, todo, close, edit, a session's in_progress", known: 1, steps: []rootStep{parkRoot, todoRoot, otherClose, editRoot, begunBySome}, ends: "stopped"},
+	{name: "known park and todo, a person's close, edit, a session's in_progress", known: 2, steps: []rootStep{parkRoot, todoRoot, otherClose, editRoot, begunBySome}, ends: "stopped"},
+	{name: "known park and todo, close, edit, a session's in_progress", known: 2, steps: []rootStep{parkRoot, todoRoot, verifiedClose, editRoot, begunBySome}, ends: "stopped"},
+	{name: "a known person's close, a stop from above, edit, todo", known: 1, steps: []rootStep{otherClose, stopFromAbove, editRoot, todoRoot}, ends: "runs"},
+	{name: "known park and todo, park, a person's close, edit, a session's in_progress", known: 2, steps: []rootStep{parkRoot, todoRoot, parkRoot, otherClose, editRoot, begunBySome}, ends: "stopped"},
+	{name: "known park and todo, a person's close, a stop from above, edit, a session's in_progress", known: 2, steps: []rootStep{parkRoot, todoRoot, otherClose, stopFromAbove, editRoot, begunBySome}, ends: "stopped"},
+	{name: "a person's close, todo, a session's in_progress, edit", steps: []rootStep{otherClose, todoRoot, begunBySome, editRoot}, ends: "runs"},
+	{name: "park, close, label removed, an asked todo, edit, label", steps: []rootStep{parkRoot, verifiedClose, unlabelled, askedTodo, editRoot, relabelled}, ends: "stopped", endsBound: "runs"},
+	{name: "a stop from above, an asked todo, a stop from above, a person's close, edit", steps: []rootStep{stopFromAbove, askedTodo, stopFromAbove, otherClose, editRoot}, ends: "stopped"},
+	{name: "a session's park, edit, the session's todo", steps: []rootStep{sessionPark, editRoot, sessionTodo}, ends: "stopped", endsBound: "runs"},
+	{name: "label removed, a session's todo, edit, a session's in_progress, todo, label",
+		steps: []rootStep{unlabelled, sessionTodo, editRoot, begunBySome, todoRoot, relabelled}, ends: "runs"},
+}
+
+type historyBoard struct {
+	*xpBoard
+	closes          int
+	reads           atomic.Int64
+	workflows       atomic.Int64
+	omitLifecycle   bool
+	omitReadmission bool
+	filled, asked   atomic.Int64
+	pool            *store.Pool
+	query           string
+}
+
+func (b *historyBoard) EventsPage(ctx context.Context, key string, after int64) (dispatch.EventPage, error) {
+	b.reads.Add(1)
+	return b.xpBoard.EventsPage(ctx, key, after)
+}
+
+func (b *historyBoard) EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error) {
+	b.reads.Add(1)
+	return b.xpBoard.EventsAfter(ctx, key, after)
+}
+
+func (b *historyBoard) WorkflowSnapshot(ctx context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+	if key == xpRoot {
+		b.workflows.Add(1)
+	}
+	snapshot, err := b.xpBoard.WorkflowSnapshot(ctx, key)
+	if err != nil {
+		return snapshot, err
+	}
+	page, err := b.xpBoard.EventsPage(ctx, key, 0)
+	if err != nil {
+		return snapshot, err
+	}
+	snapshot.People = &dispatch.WorkflowPeople{Status: dispatch.WorkflowStatus{Value: snapshot.Status, IssueRevision: snapshot.Revision}}
+	fold := report.TaskLifecycleFold{Bound: snapshot.Parent != nil}
+	var stored []json.RawMessage
+	for _, raw := range page.Events {
+		var event struct {
+			report.TaskLifecycleInput
+			At time.Time `json:"created_at"`
+		}
+		if err := json.Unmarshal(raw, &event); err != nil {
+			return snapshot, err
+		}
+		if event.Seq > snapshot.Revision {
+			continue
+		}
+		stored = append(stored, raw)
+		if !b.omitLifecycle {
+			if err := fold.Apply(key, event.TaskLifecycleInput); err != nil {
+				return snapshot, err
+			}
+		}
+		var payload struct {
+			Changed []string `json:"changed"`
+		}
+		if err := json.Unmarshal(event.Payload, &payload); err != nil {
+			return snapshot, err
+		}
+		if event.Type == "issue.closed" || slices.Contains(payload.Changed, "status") {
+			actor := dispatch.Actor{Kind: event.Actor.Kind, ID: event.Actor.ID}
+			snapshot.People.Status.Changed = &dispatch.WorkflowPeopleSource{EventID: event.ID, Sequence: event.Seq, At: event.At, Actor: actor}
+		}
+	}
+	if !b.omitLifecycle {
+		snapshot.Lifecycle = &fold.TaskLifecycle
+		if !b.omitReadmission {
+			events, err := json.Marshal(append([]json.RawMessage{}, stored...))
+			if err != nil {
+				return snapshot, err
+			}
+			var fact report.TaskReadmission
+			if err := b.pool.QueryRow(ctx, b.query, key, dispatch.DaemonSession(key), max(fold.OwnStop, fold.CloseSeq), fold.Bound,
+				fold.ParentSeq, events, snapshot.Revision).Scan(&fact); err != nil {
+				return snapshot, err
+			}
+			fact.ParentChangeSeq = fold.ParentSeq
+			fact.RootStartFenceSeq = max(fact.RootStartFenceSeq, fold.ParentSeq, fold.LabelSeq)
+			snapshot.Lifecycle.Readmission = &fact
+			if key == xpRoot {
+				b.asked.Add(1)
+				if fact.Close != nil && fact.Todo != nil {
+					b.filled.Add(1)
+				}
+			}
+		}
+	}
+	return snapshot, nil
+}
+
+func (b *historyBoard) DeliveryRank(ctx context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
+	listed, err := b.ListIssues(ctx, project, nil)
+	return rankFromListing(project, returned, starting, holding, waiting, listed), err
+}
+
+type historyRig struct {
+	*xpRig
+	served         *historyBoard
+	edit           rootEdit
+	parent, status string
+	labeled        bool
+	owed           []intake.IssueHint
+	failing        []string
+	broken         []string
+	rounds         int
+}
+
+func newHistoryRig(t *testing.T, edit rootEdit) *historyRig {
+	t.Helper()
+	return historyRigOf(t, edit, xpShape{})
+}
+
+func historyRigOf(t *testing.T, edit rootEdit, shape xpShape) *historyRig {
+	t.Helper()
+	h := &historyRig{xpRig: newXPRig(t, shape), edit: edit, parent: edit.before, status: "in_progress", labeled: true}
+	h.exec(`update issues set parent = nullif($2, ''), handout_seq = last_dispatch_seq where key = $1`, xpRoot, edit.before)
+	putOutboxIssue(t, h.pool, record.NewStore(), record.Issue{Key: liveParent, Tree: liveParent, Project: "LEGION", Title: liveParent, Repo: gcRepo,
+		DefaultBranch: "main", GitHubRepo: gcRepo, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
+		Rank: "A", LastDispatchSeq: 1, HandedOver: true})
+	h.exec(`insert into slots (issue, index, admitted_at) values ($1, 1, now())`, liveParent)
+	trees := []string{liveParent, xpRoot}
+	for _, tree := range trees {
+		if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), h.pool, func(ctx context.Context, tx pgx.Tx) error { return openTreeTx(ctx, tx, "LEGION", tree) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.served = &historyBoard{xpBoard: h.board, omitLifecycle: os.Getenv("LEGION_TEST_OMIT_LIFECYCLE") == "1", pool: h.pool}
+	sql, err := os.ReadFile(filepath.Join(testcheckout.RepositoryRoot(t), "packages/envoy/internal/dispatch/workflowstore/task_readmission.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.served.query = `with events as (
+		select * from jsonb_to_recordset($6::jsonb) as e(id bigint, seq bigint, type text, issue_key text, actor jsonb, payload jsonb)
+		where seq <= $7
+	) select (` + string(sql) + ")"
+	h.w.dispatch, h.queue.client, h.queue.apply = h.served, h.served, h.wakeForAdmission
+	h.board.put(liveParent, "in_progress", "", true)
+	h.board.put(idleParent, "in_progress", "", false)
+	h.board.mu.Lock()
+	h.board.issues[xpRoot].parent, h.board.issues[xpRoot].taskParent = edit.before, edit.bound
+	h.board.mu.Unlock()
+	return h
+}
+
+func (h *historyRig) wakeForAdmission(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
+	local, err := h.w.readLocalTaskIssueFacts(ctx, snapshot.Issue)
+	if err != nil {
+		return err
+	}
+	waits := snapshot.Open && snapshot.Admission.Eligible || snapshot.Status == "todo" && (snapshot.Labeled || snapshot.Parent != nil)
+	if local.stoppedBy == "" && !local.admitted && waits {
+		h.w.wakeIssueReconcile(snapshot.Issue)
+	}
+	return nil
+}
+
+func (h *historyRig) store(step rootStep) intake.IssueHint {
+	h.t.Helper()
+	kind, actor := "issue.updated", gcPerson
+	if step.session != "" {
+		actor = dispatch.Actor{Kind: "session", ID: step.session}
+	}
+	if step.stopFrom != "" {
+		return h.board.store(xpRoot, intake.StopReachedEventType, actor, map[string]any{"by": step.stopFrom, "by_seq": h.board.revision(xpRoot), "cause": "backlog"})
+	}
+	if step.fails {
+		return h.board.store(xpRoot, "result.recorded", actor, map[string]any{"issue": xpRoot, "check_issue": xpRoot,
+			"result_id": fmt.Sprintf("3ab0fc1f-926a-4b93-a902-%012d", h.board.revision(xpRoot)), "check_block_id": "default-doc", "verdict": "fail",
+			"commit_sha": "8d393bec13e211a3d9c8d00b5ea2fa543897ebea"})
+	}
+	if step.asked {
+		recordOwnWriteIn(h.t, h.pool, record.OwnWriteAsker{Issue: xpRoot, ReadingSeq: h.board.revision(xpRoot), Status: step.status,
+			Requester: record.RequesterPerson, Person: gcPerson.ID, Operation: fmt.Sprintf("asked-at-%d", h.board.revision(xpRoot))})
+	}
+	var changed []string
+	payload := map[string]any{"key": xpRoot, "title": xpRoot, "rank": "Y", "resolved_repo": gcRepo}
+	if step.role != "" {
+		payload["status_role"] = step.role
+	}
+	if step.edits {
+		h.parent, changed = h.edit.after, append(changed, h.edit.field)
+	}
+	if step.unlabels {
+		h.labeled = false
+		payload["legion_label_change"] = "removed"
+		changed = append(changed, "labels")
+	}
+	if step.labels {
+		h.labeled = true
+		payload["legion_label_change"] = "added"
+		changed = append(changed, "labels")
+	}
+	if step.status != "" {
+		changed = append(changed, "status")
+		if h.status == record.DoneStatus {
+			changed = append(changed, "closed_at")
+			payload["closed_at"] = nil
+		}
+		h.status = step.status
+	}
+	if step.closes {
+		kind = "issue.closed"
+		payload["closed_at"] = time.Date(2026, 12, 27, 12, 0, int(h.board.revision(xpRoot))+1, 0, time.UTC)
+		payload["close"] = map[string]any{"disposition": "verified", "request_id": "a45df778-7cbd-44bf-88a8-904d3f019d26"}
+		if step.unverified {
+			payload["close"] = map[string]any{"disposition": "ordinary", "request_id": nil}
+		}
+	}
+	labels := []string{}
+	if h.labeled {
+		labels = append(labels, dispatch.LegionLabel)
+	}
+	payload["labels"], payload["status"], payload["changed"], payload["parent"] = labels, h.status, changed, nil
+	if h.parent != "" {
+		payload["parent"] = h.parent
+	}
+	h.board.mu.Lock()
+	issue := h.board.issues[xpRoot]
+	issue.parent, issue.status, issue.labeled = h.parent, h.status, h.labeled
+	if step.edits {
+		issue.taskParent = (issue.taskParent || h.edit.binds) && !h.edit.unbinds
+	}
+	h.board.mu.Unlock()
+	hint := h.board.store(xpRoot, kind, actor, payload)
+	hint.ParentChanged = slices.Contains(changed, "parent")
+	hint.Lifecycle = kind == "issue.updated" && (step.unlabels || step.status == "backlog" || step.status == "todo")
+	return hint
+}
+
+func (h *historyRig) settle() {
+	h.t.Helper()
+	for range 4 {
+		(&gcRig{t: h.t, queue: h.queue}).settle()
+		switch {
+		case h.w.owesIssueReconcile():
+			h.w.reconcileOwed(h.t.Context())
+		case h.queue.owesRetry():
+			h.queue.retry(h.t.Context())
+		default:
+			return
+		}
+	}
+	(&gcRig{t: h.t, queue: h.queue}).settle()
+}
+
+func (h *historyRig) deliver(hints ...intake.IssueHint) {
+	h.t.Helper()
+	h.owed = append(h.owed, hints...)
+	for range 3 {
+		var again []intake.IssueHint
+		h.failing = nil
+		for _, hint := range h.owed {
+			done := make(chan error, 1)
+			if !h.queue.offer(h.t.Context(), hint, func(err error) { done <- err }) {
+				h.t.Fatalf("the issue worker refused event %d of %s", hint.Event, xpRoot)
+			}
+			if err := <-done; err != nil {
+				again, h.failing = append(again, hint), append(h.failing, fmt.Sprintf("event %d: %v", hint.Revision, err))
+			}
+			h.settle()
+		}
+		if h.owed = again; len(again) == 0 {
+			return
+		}
+	}
+}
+
+func (h *historyRig) list(boot bool) {
+	h.t.Helper()
+	rows, err := h.board.ListIssues(h.t.Context(), "LEGION", nil)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	if err := h.w.reconcileTaskAdmission(h.t.Context(), rows, boot); err != nil {
+		h.broken = append(h.broken, fmt.Sprintf("listing: %v", err))
+	}
+	if boot {
+		h.catchUp()
+	}
+	h.settle()
+}
+
+func (h *historyRig) catchUp() {
+	h.t.Helper()
+	err := h.w.catchUpAwaiting(h.t.Context())
+	if dispatch.Unreachable(err) {
+		err = h.w.catchUpAwaiting(h.t.Context())
+	}
+	if err != nil {
+		h.broken = append(h.broken, fmt.Sprintf("catch-up: %v", err))
+	}
+}
+
+func (h *historyRig) restart() {
+	h.t.Helper()
+	h.restartOn(h.served)
+}
+
+func (h *historyRig) restartOn(client dispatch.TaskIssueClient) {
+	h.t.Helper()
+	queue, err := newTaskIssueQueue(h.w, client, h.wakeForAdmission)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	queue.life, queue.lifecycleHandlers = h.w.life, h.w.handlers
+	h.w.taskIssues, h.queue = queue, queue
+	h.w.caughtUp = nil
+	h.list(true)
+	if h.labeled && (h.status == "todo" || h.status == "in_progress") {
+		h.deliver(intake.IssueHint{Issue: xpRoot, Revision: h.board.revision(xpRoot), Reload: true})
+	}
+}
+
+func (h *historyRig) admit() {
+	h.t.Helper()
+	h.passes++
+	if _, err := h.w.applyOwedAdmissionPass(h.t.Context(), fmt.Sprintf("history-%d", h.passes), intake.OwedPass{Since: time.Now()}); err != nil {
+		h.broken = append(h.broken, fmt.Sprintf("admission: %v", err))
+	}
+	drainFixtureRank(h.t, h.pool, h.w.admission, h.served, h.w.handlers...)
+	h.settle()
+}
+
+type rootEnd struct {
+	Ends, Tree, Phase, Status, DispatchStatus, StoppedBy string
+	Generation                                           uint64
+	ReadmittedSeq, StopSeq, Cursor                       int64
+	ClosedOnChecks, Lingers, Slotted                     bool
+	Kept, Carried                                        int
+	Start, Failing                                       string
+}
+
+func (h *historyRig) end() rootEnd {
+	h.t.Helper()
+	end := h.readEnd()
+	if end.Ends == "runs" && end.Start != firstRun && end.Start != "starts" {
+		h.settle()
+		h.admit()
+		end = h.readEnd()
+	}
+	return end
+}
+
+func (h *historyRig) readEnd() rootEnd {
+	h.t.Helper()
+	got := h.issue()
+	end := rootEnd{Tree: got.Tree, Phase: string(got.Phase), Status: got.Status, DispatchStatus: got.DispatchStatus, StoppedBy: got.StoppedBy,
+		Generation: got.Generation, ReadmittedSeq: got.ReadmittedSeq, StopSeq: got.StopSeq, Cursor: got.LastDispatchSeq,
+		ClosedOnChecks: got.ClosedOnChecksAt != nil, Lingers: got.Lingers(), Slotted: h.slotted(), Failing: strings.Join(append(h.failing, h.broken...), "; ")}
+	if err := h.pool.QueryRow(h.t.Context(), `select count(*), count(*) filter (where carried_by = $2) from defects where issue = $1 and kind = 'check'`,
+		xpRoot, got.Generation).Scan(&end.Kept, &end.Carried); err != nil {
+		h.t.Fatal(err)
+	}
+	switch {
+	case record.InWorkflow(got) && end.Slotted && got.StoppedBy == "":
+		end.Ends, end.Start = "runs", h.start(got)
+	case !end.Slotted && (!record.InWorkflow(got) || got.Phase == phase.Admitted && got.StoppedBy != ""):
+		end.Ends = "stopped"
+	default:
+		end.Ends = "between"
+	}
+	return end
+}
+
+const firstRun = "its first run"
+
+func (h *historyRig) start(root record.Issue) string {
+	if root.Readmitted() == nil {
+		return firstRun
+	}
+	if err := h.startReadmittedArchitect(root.Generation - 1); err != nil {
+		return err.Error()
+	}
+	return "starts"
+}
+
+var readOrders = map[string]func(*historyRig, []rootStep){
+	"in order": func(h *historyRig, steps []rootStep) {
+		for _, step := range steps {
+			h.deliver(h.store(step))
+		}
+	},
+	"late": func(h *historyRig, steps []rootStep) { h.deliver(h.storeAll(steps)...) },
+	"late, the newest first": func(h *historyRig, steps []rootStep) {
+		hints := h.storeAll(steps)
+		slices.Reverse(hints)
+		h.deliver(hints...)
+	},
+	"late, after a listing": func(h *historyRig, steps []rootStep) {
+		hints := h.storeAll(steps)
+		h.list(false)
+		h.deliver(hints...)
+	},
+	"late, after a listing and an admission pass": func(h *historyRig, steps []rootStep) {
+		hints := h.storeAll(steps)
+		h.list(false)
+		h.admit()
+		h.deliver(hints...)
+	},
+	"late, after a restart": func(h *historyRig, steps []rootStep) {
+		hints := h.storeAll(steps)
+		h.restart()
+		h.deliver(hints...)
+	},
+	"in order, each todo lost": func(h *historyRig, steps []rootStep) {
+		for _, step := range steps {
+			if hint := h.store(step); step.status != "todo" {
+				h.deliver(hint)
+				h.admit()
+			}
+		}
+	},
+	"by a listing after each step": func(h *historyRig, steps []rootStep) {
+		for _, step := range steps {
+			h.store(step)
+			h.listsUntilSettled()
+		}
+	},
+	"only by listings": func(h *historyRig, steps []rootStep) {
+		h.storeAll(steps)
+		h.listsUntilSettled()
+	},
+}
+
+func (h *historyRig) listsUntilSettled() {
+	h.t.Helper()
+	for before := h.end(); ; {
+		h.list(false)
+		h.admit()
+		h.deliver()
+		after := h.end()
+		if after == before {
+			return
+		}
+		if h.rounds++; h.rounds > 12 {
+			h.t.Fatalf("listings of an unchanged Dispatch do not settle: %+v, then %+v", before, after)
+		}
+		before = after
+	}
+}
+
+func (h *historyRig) storeAll(steps []rootStep) []intake.IssueHint {
+	hints := make([]intake.IssueHint, 0, len(steps))
+	for _, step := range steps {
+		hints = append(hints, h.store(step))
+	}
+	return hints
+}
+
+func endOfHistory(t *testing.T, edit rootEdit, history rootHistory, order string) rootEnd {
+	t.Helper()
+	h := newHistoryRig(t, edit)
+	for _, step := range history.steps[:history.known] {
+		h.deliver(h.store(step))
+		if !history.waits {
+			h.admit()
+		}
+	}
+	readOrders[order](h, history.steps[history.known:])
+	h.list(false)
+	h.admit()
+	h.deliver()
+	h.admit()
+	return h.end()
+}
