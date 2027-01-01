@@ -93,6 +93,60 @@ func TestSandboxTaskScopeEndUsesTheRecordedTerminatedPodAfterRestart(t *testing.
 	}
 }
 
+func TestTerminalPodNeedsProofOfTheRolesEnd(t *testing.T) {
+	t.Parallel()
+	const roles = runtime.IssuePodContainer
+	stopped := corev1.ContainerStatus{Name: roles, State: corev1.ContainerState{
+		Terminated: &corev1.ContainerStateTerminated{ExitCode: 137},
+	}}
+	running := corev1.ContainerStatus{Name: roles, State: corev1.ContainerState{
+		Running: &corev1.ContainerStateRunning{},
+	}}
+	otherRunning := running
+	otherRunning.Name = "other-role"
+	otherStopped := stopped
+	otherStopped.Name = "other-role"
+
+	for _, tc := range []struct {
+		name       string
+		node       string
+		statuses   []corev1.ContainerStatus
+		gone       bool
+		twoRoles   bool
+		namedEnded bool
+		allEnded   bool
+	}{
+		{name: "failed with running role", node: "node", statuses: []corev1.ContainerStatus{running}},
+		{name: "failed with terminated role", node: "node", statuses: []corev1.ContainerStatus{stopped}, namedEnded: true, allEnded: true},
+		{name: "failed before scheduling", namedEnded: true, allEnded: true},
+		{name: "failed after scheduling with no status", node: "node"},
+		{name: "pod gone", gone: true, namedEnded: true, allEnded: true},
+		{name: "one of two roles still running", node: "node", twoRoles: true, statuses: []corev1.ContainerStatus{stopped, otherRunning}, namedEnded: true},
+		{name: "one of two roles missing status", node: "node", twoRoles: true, statuses: []corev1.ContainerStatus{otherStopped}},
+		{name: "both roles terminated", node: "node", twoRoles: true, statuses: []corev1.ContainerStatus{stopped, otherStopped}, namedEnded: true, allEnded: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var pod *corev1.Pod
+			if !tc.gone {
+				pod = &corev1.Pod{
+					Spec:   corev1.PodSpec{NodeName: tc.node, Containers: []corev1.Container{{Name: roles}}},
+					Status: corev1.PodStatus{Phase: corev1.PodFailed, ContainerStatuses: tc.statuses},
+				}
+				pod.UID = "recorded-pod"
+				if tc.twoRoles {
+					pod.Spec.Containers = append(pod.Spec.Containers, corev1.Container{Name: "other-role"})
+				}
+			}
+			if ended := taskScopeEndedInPod(pod, roles, time.Time{}); ended != tc.namedEnded {
+				t.Errorf("named role ended %t, want %t", ended, tc.namedEnded)
+			}
+			if ended := taskScopeEndedInPod(pod, "", time.Time{}); ended != tc.allEnded {
+				t.Errorf("all roles ended %t, want %t", ended, tc.allEnded)
+			}
+		})
+	}
+}
+
 func TestAPodThatTheClusterNoLongerKnowsHasEndedItsTask(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)

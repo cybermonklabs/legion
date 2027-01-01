@@ -953,13 +953,32 @@ func taskScopeEndedInPod(pod *corev1.Pod, container string, launchKnownAt time.T
 		return false
 	}
 	if terminal(pod) {
-		return true
+		if len(pod.Status.ContainerStatuses) == 0 {
+			return pod.Spec.NodeName == ""
+		}
+		if container != "" {
+			return taskContainerTermination(pod, container) != nil
+		}
+		for _, role := range pod.Spec.Containers {
+			if taskContainerTermination(pod, role.Name) == nil {
+				return false
+			}
+		}
+		return len(pod.Spec.Containers) != 0
 	}
 	if launchKnownAt.IsZero() || !privatePodPID(pod) {
 		return false
 	}
+	ended := taskContainerTermination(pod, container)
+	return ended != nil && ended.FinishedAt.Time.After(launchKnownAt)
+}
+
+func taskContainerTermination(pod *corev1.Pod, container string) *corev1.ContainerStateTerminated {
 	status := containerStatus(pod, container)
-	return status != nil && status.State.Terminated != nil && status.State.Terminated.FinishedAt.Time.After(launchKnownAt)
+	if status == nil || status.State.Running != nil {
+		return nil
+	}
+	return status.State.Terminated
 }
 
 func privatePodPID(pod *corev1.Pod) bool {

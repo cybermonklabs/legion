@@ -101,7 +101,10 @@ func (r *Runtime) ReadPreparedTaskStart(ctx context.Context, loc runtime.Locator
 	if loc.PreparedOn != nil {
 		preparedAt = loc.PreparedOn.PreparedAt
 	}
-	return false, absent || taskScopeEndedInPod(pod, loc.Sandbox.Container, preparedAt), nil
+	if absent || taskScopeEndedInPod(pod, loc.Sandbox.Container, preparedAt) {
+		return false, true, nil
+	}
+	return found, false, nil
 }
 
 // ReadLegacyTaskStart checks the issue's regular and adopted Pods for a launch saved without a Pod UID.
