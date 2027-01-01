@@ -30,7 +30,8 @@ func (on TestHooks) state() *testHooks {
 }
 
 type faultDeps struct {
-	RoomFaults roombus.FaultSettings
+	RoomFaults        roombus.FaultSettings
+	NoCompactionQueue bool
 }
 
 func (deps faultDeps) roomFaults(on TestHooks) *roombus.Faults {
@@ -45,6 +46,12 @@ func (deps faultDeps) roomFaults(on TestHooks) *roombus.Faults {
 		panic(err)
 	}
 	return faults
+}
+
+func (deps faultDeps) shutCompactions(queue *compactionQueue) {
+	if deps.NoCompactionQueue {
+		queue.shutDown()
+	}
 }
 
 func (s *Service) parkCompactions(pg *PgVersioned) {
