@@ -436,6 +436,15 @@ func TestMergeBotRecoveryAJobNamedLikeAFixedCauseKeepsItsNamesUnknown(t *testing
 	}
 }
 
+// stillRunningChecks is the default list at the staging commit with ci-ok still running. Listed
+// checks that all passed at the staging commit pass it with no run bound (spec R21), so the cases
+// that read whether a run outside the push's ref is bound keep a listed check running.
+func stillRunningChecks() []mergebot.StagingCheck {
+	checks := passingChecks()
+	checks[0] = check(checks[0].ID, checks[0].Name, checks[0].App, "")
+	return checks
+}
+
 func TestMergeBotRecoveryAdmitsNoRunOutsideItsRef(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ name, branch string }{
@@ -447,12 +456,14 @@ func TestMergeBotRecoveryAdmitsNoRunOutsideItsRef(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			r := newStagingRig(t)
 			r.g.runs = []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 100, Attempt: 1, Completed: true, Conclusion: "success"}, Branch: row.branch}}
+			r.atStagingCommit(stillRunningChecks(), verdictStatus)
 			r.step(t)
 			s := r.first(t)
 			if len(s.Pushes) != 1 || s.Pushes[0].Run != 0 || !s.Pushes[0].CompletedAt.IsZero() || len(s.Cancels) != 0 || s.Verdict != "" {
 				t.Fatalf("a run listed outside its ref was bound or completed the push: %+v", s)
 			}
 			r.g.runs[0].Branch = s.Pushes[0].Ref
+			r.atStagingCommit(passingChecks(), verdictStatus)
 			for range 3 {
 				if r.first(t).Verdict != "" {
 					break
@@ -479,11 +490,13 @@ func TestMergeBotRecoveryAdmitsNoRunOnItsOwnNumberUnderTheBuildServicePrefix(t *
 	r.g.noRuns = false
 	r.g.runs = []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 100, Attempt: 1, Completed: true, Conclusion: "success"},
 		Branch: "automation/merge-bot-build/" + build}}
+	r.atStagingCommit(stillRunningChecks(), verdictStatus)
 	r.step(t)
 	if s := r.first(t); len(s.Pushes) != 1 || s.Pushes[0].Run != 0 || !s.Pushes[0].CompletedAt.IsZero() || len(s.Cancels) != 0 || s.Verdict != "" {
 		t.Fatalf("a run on %s was bound or completed the push to %s: %+v", r.g.runs[0].Branch, own, s)
 	}
 	r.g.runs[0].Branch = own
+	r.atStagingCommit(passingChecks(), verdictStatus)
 	for range 3 {
 		if r.first(t).Verdict != "" {
 			break
