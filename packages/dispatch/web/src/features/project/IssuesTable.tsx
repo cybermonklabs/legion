@@ -791,12 +791,15 @@ export function IssuesTable({
 
       {loading ? <LoadingSkeleton label="Loading issues" /> : null}
       {failed ? (
-        <p className={ERROR_LINE} role="alert">
-          {ISSUES_NOT_LOADED}{" "}
-          <Button onClick={firstPress.onClick} variant="link">
-            Retry loading issues
-          </Button>
-        </p>
+        <>
+          <FocusBeforeRemoval onRemoval={handFocusOn} />
+          <p className={ERROR_LINE} role="alert">
+            {ISSUES_NOT_LOADED}{" "}
+            <Button onClick={firstPress.onClick} variant="link">
+              Retry loading issues
+            </Button>
+          </p>
+        </>
       ) : null}
       {loaded ? (
         <AllInContext.Provider value={issues.allIn}>

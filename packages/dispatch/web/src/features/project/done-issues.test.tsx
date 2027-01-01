@@ -549,6 +549,24 @@ test("the focus stays in the page when a lost connection clears the rows under i
   await waitFor(() => expect(keysShown()[0]).toBe("CORE-60"));
 });
 
+test("the focus stays in the page when Done is read again under a Retry that nobody pressed", async () => {
+  const server = answerDoneReads({ failing: true, issues: doneIssues(1) });
+  const client = openProject();
+  const retry = await screen.findByRole("button", { name: "Retry loading issues" });
+  act(() => retry.focus());
+  const held = Promise.withResolvers<void>();
+  server.failing = false;
+  server.hold = { pages: held.promise };
+
+  act(() => refreshQueries(client, accessSensitiveReads));
+  await waitFor(() => expect(retry).not.toBeInTheDocument());
+  expect(screen.getByRole("region", { name: "Done issues" })).toHaveFocus();
+
+  held.resolve();
+  await waitFor(() => expect(keysShown()).toEqual(["CORE-1"]));
+  expect(screen.getByRole("region", { name: "Done issues" })).toHaveFocus();
+});
+
 test("a failed read of the facts leaves the rows, and a retry that succeeds clears it", async () => {
   const server = answerDoneReads({ issues: doneIssues(30) });
   openProject("/projects/CORE/issues?view=done&sort=title&size=25");
