@@ -577,6 +577,9 @@ func (l RowSecurityList) takesKeysFrom(name string) []string {
 	if name == "search_opened_hits" {
 		tables = append(tables, "search_records")
 	}
+	if name == "events" {
+		tables = append(tables, "comment_mentions")
+	}
 	return tables
 }
 

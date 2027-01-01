@@ -287,13 +287,14 @@ func TestTheCommentThreadsListTakesPersonNone(t *testing.T) {
 		daemonNote = "5d0f7a10-3b2c-4e51-9a64-0c1d2e3f4a07"
 	)
 	execAll(t, database, "write the base's message to an agent, a note that an edit mentions an agent in, and the daemon's",
-		[]any{`insert into messages (id, issue_key, author, body, target) values
-		       ($1, $4, '{"kind":"session","id":"s-alpha"}', 'To an agent.', 'role:reviewer'),
-		       ($2, $4, '{"kind":"session","id":"s-alpha"}', 'To nobody.', null),
-		       ($3, $4, jsonb_build_object('kind', 'session', 'id', $5::text), 'Planning started.', null)`,
+		[]any{`insert into comments (id, issue_key, author, body, moved) values
+		       ($1, $4, '{"kind":"session","id":"s-alpha"}', 'To an agent.', true),
+		       ($2, $4, '{"kind":"session","id":"s-alpha"}', 'To nobody.', true),
+		       ($3, $4, jsonb_build_object('kind', 'session', 'id', $5::text), 'Planning started.', true)`,
 			addressed, editedNote, daemonNote, key, core.LegionDaemonSessionOfForTest(key)},
-		[]any{`insert into message_deliveries (message_id, attempt, delivery, session_id, state)
-		       values ($1, 1, 'btw', '', 'sent')`, addressed},
+		[]any{`insert into comment_mentions (comment_id, target, delivery) values ($1, 'role:reviewer', 'btw')`, addressed},
+		[]any{`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
+		       values ($1, 'role:reviewer', 1, 'btw', '', 'sent')`, addressed},
 		[]any{`insert into comment_mentions (comment_id, target, delivery, added_at)
 		       values ($1, 'role:reviewer', 'steer', now())`, editedNote},
 	)
