@@ -61,8 +61,8 @@ func (s *sleepOwners) set(change func(*sleepOwners)) {
 	change(s)
 }
 
-// idle says that the record holds the actor running, with no transition, no open owed and no resume owed.
-func idle(sleep Sleep) bool {
+// runsFree says that the record holds the actor running, with no transition, no open owed and no resume owed.
+func runsFree(sleep Sleep) bool {
 	return !sleep.Suspended && sleep.Transition == "" && sleep.Phase == "" && len(sleep.Opens) == 0 && !sleep.ResumeOwed
 }
 
@@ -277,7 +277,7 @@ func TestAQuietActorSuspendsAndResumesWithTheSameProcesses(t *testing.T) {
 	if after := q.pids(); !slices.Equal(after, before) {
 		t.Errorf("the actor's processes are %v after the resume, want the same %v", after, before)
 	}
-	if sleep := q.sleeps.sleepOf(q.actor.UID); !idle(sleep) {
+	if sleep := q.sleeps.sleepOf(q.actor.UID); !runsFree(sleep) {
 		t.Errorf("the owner record holds %+v after the wake, want the actor running with nothing owed", sleep)
 	}
 	if got := orderNames(q.launchers.Orders()); got[len(got)-1] != string(q.tester.Token)+" open" {
@@ -332,7 +332,7 @@ func TestAWakeDuringTheReleaseKeepsTheActorRunning(t *testing.T) {
 			if q.suspendSent() {
 				t.Errorf("the owner records were %+v, want no record of the actor suspended: SuspendActor must not be sent", q.sleeps.written())
 			}
-			if sleep := q.sleeps.sleepOf(q.actor.UID); !idle(sleep) {
+			if sleep := q.sleeps.sleepOf(q.actor.UID); !runsFree(sleep) {
 				t.Errorf("the owner record holds %+v, want the actor running with nothing owed", sleep)
 			}
 			if !q.gateOpen() {
@@ -480,7 +480,7 @@ func TestASuspendWhoseRecordDidNotComeIsSettledAsleepByTheBoot(t *testing.T) {
 	if state := q.state(); state.State != substrate.StateRunning {
 		t.Fatalf("the actor is %s after the wake, want running", state.State)
 	}
-	if sleep := q.sleeps.sleepOf(q.actor.UID); !idle(sleep) || !q.gateOpen() {
+	if sleep := q.sleeps.sleepOf(q.actor.UID); !runsFree(sleep) || !q.gateOpen() {
 		t.Errorf("the owner record holds %+v and the gate %+v after the wake, want the actor running with its gate open", sleep,
 			q.launchers.Status(q.tester.Token))
 	}
@@ -525,7 +525,7 @@ func TestAFailedResumeKeepsTheActorRecordedSuspended(t *testing.T) {
 	if state := q.state(); state.State != substrate.StateRunning {
 		t.Fatalf("the actor is %s after the next settle, want running", state.State)
 	}
-	if recorded := q.sleeps.sleepOf(q.actor.UID); !idle(recorded) || !q.gateOpen() {
+	if recorded := q.sleeps.sleepOf(q.actor.UID); !runsFree(recorded) || !q.gateOpen() {
 		t.Errorf("the owner record holds %+v and the gate %+v, want the actor running with its gate open", recorded, q.launchers.Status(q.tester.Token))
 	}
 }
@@ -553,7 +553,7 @@ func TestAWakeRecordedBeforeTheSuspendsRecordCallsItOff(t *testing.T) {
 	if q.suspendSent() {
 		t.Errorf("the owner records were %+v, want no record of the actor suspended: SuspendActor must not be sent", q.sleeps.written())
 	}
-	if sleep := q.sleeps.sleepOf(q.actor.UID); !idle(sleep) || !q.gateOpen() {
+	if sleep := q.sleeps.sleepOf(q.actor.UID); !runsFree(sleep) || !q.gateOpen() {
 		t.Errorf("the owner record holds %+v and the gate %+v, want the actor running with its gate open", sleep, q.launchers.Status(q.tester.Token))
 	}
 }
@@ -591,7 +591,7 @@ func TestAWakeDuringTheSuspendResumesTheActorRightAfterIt(t *testing.T) {
 			if state := q.state(); state.State != substrate.StateRunning {
 				t.Fatalf("the actor is %s after a wake during its suspend, want running", state.State)
 			}
-			if sleep := q.sleeps.sleepOf(q.actor.UID); !idle(sleep) || !q.gateOpen() {
+			if sleep := q.sleeps.sleepOf(q.actor.UID); !runsFree(sleep) || !q.gateOpen() {
 				t.Errorf("the owner record holds %+v and the gate %+v, want the actor running with its gate open", sleep, q.launchers.Status(q.tester.Token))
 			}
 			if got := q.d.Phase(testIssue); got != "awake" {
@@ -647,7 +647,7 @@ func TestAWriteInATransitionThatAWakeChangedIsWrittenAgain(t *testing.T) {
 		if state := q.state(); state.State != substrate.StateRunning {
 			t.Fatalf("the actor is %s, want running", state.State)
 		}
-		if recorded := q.sleeps.sleepOf(q.actor.UID); !idle(recorded) || !q.gateOpen() {
+		if recorded := q.sleeps.sleepOf(q.actor.UID); !runsFree(recorded) || !q.gateOpen() {
 			t.Errorf("the owner record holds %+v and the gate %+v, want the actor running with its gate open", recorded, q.launchers.Status(q.tester.Token))
 		}
 	})
@@ -775,7 +775,7 @@ func TestAStartSettlesAClosingOrSuspendingRecordByItsPhase(t *testing.T) {
 				if q.suspendSent() {
 					t.Errorf("the owner records were %+v, want no record of the actor suspended", q.sleeps.written())
 				}
-				if sleep := q.sleeps.sleepOf(q.actor.UID); !idle(sleep) || !q.gateOpen() {
+				if sleep := q.sleeps.sleepOf(q.actor.UID); !runsFree(sleep) || !q.gateOpen() {
 					t.Errorf("the owner record holds %+v and the gate %+v, want the actor running with its gate open", sleep, q.launchers.Status(q.tester.Token))
 				}
 			case SleepSuspending:
@@ -794,7 +794,7 @@ func TestAStartSettlesAClosingOrSuspendingRecordByItsPhase(t *testing.T) {
 				if state := q.state(); state.State != substrate.StateRunning {
 					t.Fatalf("the actor is %s after the wake, want running", state.State)
 				}
-				if sleep := q.sleeps.sleepOf(q.actor.UID); !idle(sleep) || !q.gateOpen() {
+				if sleep := q.sleeps.sleepOf(q.actor.UID); !runsFree(sleep) || !q.gateOpen() {
 					t.Errorf("the owner record holds %+v and the gate %+v, want the actor running with its gate open", sleep, q.launchers.Status(q.tester.Token))
 				}
 			}
@@ -845,7 +845,7 @@ func TestTheControllerActorSleepsAndWakesAsAQuietKey(t *testing.T) {
 	if state, held := q.actorState(controller); !held || state.State != substrate.StateRunning {
 		t.Fatalf("the controller's actor is %s (held %t) after the wake, want running", state.State, held)
 	}
-	if sleep := q.sleeps.sleepOf(controller.UID); !idle(sleep) {
+	if sleep := q.sleeps.sleepOf(controller.UID); !runsFree(sleep) {
 		t.Errorf("the controller's record holds %+v after the wake, want it running with nothing owed", sleep)
 	}
 	if status := q.launchers.Status(token); status.Closed || status.Released {
