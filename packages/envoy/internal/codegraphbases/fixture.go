@@ -217,7 +217,7 @@ func (c Consumer) findFixture(ctx context.Context, repo, engine, generation stri
 			}
 			return fixtureChain{repo, repositoryID, index.Engine}, nil
 		}
-		objects := c.Objects.Client.Bucket(bucket).Objects(ctx, &storage.Query{
+		objects := c.Objects.Client.Bucket(bucket).Retryer(storage.WithMaxAttempts(MaxStoreRequests)).Objects(ctx, &storage.Query{
 			Prefix: prefix, MatchGlob: "v1/*/*/*/repositories/*/engines/*/index.json",
 		})
 		for {

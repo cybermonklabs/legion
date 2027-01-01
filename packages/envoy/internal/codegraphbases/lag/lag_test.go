@@ -173,8 +173,8 @@ func TestBehindPaginatesUntilCutoffIsProved(t *testing.T) {
 		{"cutoff already proved", update("push", merged, base, 2*time.Hour), nil, http.StatusForbidden, 0, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			client := lagTestClient(t, "", func(w http.ResponseWriter, r *http.Request) {
-				checkLagRequest(t, r, "")
+			client := lagTestClient(t, "fixture-token", func(w http.ResponseWriter, r *http.Request) {
+				checkLagRequest(t, r, "fixture-token")
 				switch r.URL.Path {
 				case lagPath + "activity":
 					switch cursor := r.URL.Query().Get("after"); cursor {
@@ -224,8 +224,8 @@ func TestBehindRefusesUnprovedLag(t *testing.T) {
 		{"ref history has a gap", []activityRow{update("push", fork, base, time.Minute), update("push", merged, base, 3*time.Hour)}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			client := lagTestClient(t, "", func(w http.ResponseWriter, r *http.Request) {
-				checkLagRequest(t, r, "")
+			client := lagTestClient(t, "fixture-token", func(w http.ResponseWriter, r *http.Request) {
+				checkLagRequest(t, r, "fixture-token")
 				switch {
 				case r.URL.Path == lagPath+"activity":
 					writeLagJSON(t, w, tc.updates)

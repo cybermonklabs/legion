@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -108,6 +109,9 @@ func run(ctx context.Context, args []string, out, diag io.Writer) error {
 	}
 	if err := o.validate(command); err != nil {
 		return err
+	}
+	if (command == "lag" || command == "ready") && githubToken() == "" {
+		return fmt.Errorf("%w: set GH_TOKEN or GITHUB_TOKEN", lag.ErrTokenRequired)
 	}
 	if command == "sources" || command == "marks" {
 		refreshCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
@@ -251,10 +255,10 @@ func (o commandOptions) execute(ctx context.Context, command string, consumer co
 	}
 }
 
+func githubToken() string {
+	return cmp.Or(os.Getenv("GH_TOKEN"), os.Getenv("GITHUB_TOKEN"))
+}
+
 func newLagClient() *lag.Client {
-	token := os.Getenv("GH_TOKEN")
-	if token == "" {
-		token = os.Getenv("GITHUB_TOKEN")
-	}
-	return lag.NewClient(token)
+	return lag.NewClient(githubToken())
 }

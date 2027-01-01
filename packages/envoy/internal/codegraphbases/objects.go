@@ -436,7 +436,7 @@ func readStoreJSONBody[T any](ctx context.Context, s Store, bucket, name string,
 	if objectGeneration > 0 {
 		o = o.Generation(objectGeneration)
 	}
-	r, err := o.NewReader(ctx)
+	r, err := o.NewReader(LimitStoreRequests(ctx))
 	if err != nil {
 		return result, 0, nil, fmt.Errorf("read gs://%s/%s: %w", bucket, name, err)
 	}
@@ -493,7 +493,7 @@ func (s Store) CheckEntry(ctx context.Context, bucket, repo string, repositoryID
 		if err != nil {
 			return err
 		}
-		attrs, err := o.Generation(ref.ObjectGeneration).Attrs(ctx)
+		attrs, err := o.Generation(ref.ObjectGeneration).Retryer(storage.WithMaxAttempts(MaxStoreRequests)).Attrs(LimitStoreRequests(ctx))
 		if err != nil {
 			return fmt.Errorf("read metadata gs://%s/%s generation %d: %w", bucket, ref.Object, ref.ObjectGeneration, err)
 		}
@@ -602,7 +602,7 @@ func (s Store) exactReader(ctx context.Context, bucket string, ref ObjectRef) (*
 	if err != nil {
 		return nil, err
 	}
-	r, err := o.Generation(ref.ObjectGeneration).NewReader(ctx)
+	r, err := o.Generation(ref.ObjectGeneration).NewReader(LimitStoreRequests(ctx))
 	if err != nil {
 		return nil, fmt.Errorf("read gs://%s/%s generation %d: %w", bucket, ref.Object, ref.ObjectGeneration, err)
 	}

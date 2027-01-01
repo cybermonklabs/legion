@@ -24,7 +24,6 @@ import (
 	"unicode/utf8"
 
 	"cloud.google.com/go/storage"
-	"github.com/google/go-github/v93/github"
 	"github.com/sjawhar/envoy/internal/codegraphbases/lag"
 	"google.golang.org/api/option"
 )
@@ -209,12 +208,7 @@ func gateTestClients(t *testing.T, fixture gateStorageFixture, githubAvailable b
 		}
 	}))
 	t.Cleanup(githubServer.Close)
-	baseURL := githubServer.URL + "/"
-	githubClient, err := github.NewClient(github.WithHTTPClient(githubServer.Client()), github.WithURLs(&baseURL, nil), github.WithDisableRateLimitCheck())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return Store{Client: storageClient}, &lag.Client{GitHub: githubClient}
+	return Store{Client: storageClient}, lag.NewClientForURL("fixture-token", githubServer.URL+"/")
 }
 
 func gateTestRegistration(t *testing.T) {

@@ -32,6 +32,7 @@ go_test(
         "main_test.go",
         "output_withholding_cli_test.go",
         "prepare_offline_exit_test.go",
+        "read_reopen_bound_cli_test.go",
         "review_fixes_cli_test.go",
         "sources_fallback_exit_test.go",
     ],

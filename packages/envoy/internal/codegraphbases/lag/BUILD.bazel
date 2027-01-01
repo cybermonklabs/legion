@@ -14,6 +14,9 @@ go_library(
 go_test(
     name = "lag_test",
     size = "small",
-    srcs = ["lag_test.go"],
+    srcs = [
+        "lag_auth_test.go",
+        "lag_test.go",
+    ],
     embed = [":lag"],
 )

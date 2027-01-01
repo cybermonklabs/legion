@@ -118,7 +118,7 @@ func indexReadLagSample(t *testing.T, store lagWithdrawalStore, wrap func(http.H
 	t.Cleanup(github.Close)
 	consumer := codegraphbases.Consumer{Buckets: lagWithdrawalBuckets, Objects: codegraphbases.Store{Client: client}}
 	var out bytes.Buffer
-	err = lagSample(t.Context(), consumer, lag.NewClientForURL("", github.URL+"/"), lagWithdrawalRepo, lagWithdrawalEngine, &out)
+	err = lagSample(t.Context(), consumer, lag.NewClientForURL("fixture-token", github.URL+"/"), lagWithdrawalRepo, lagWithdrawalEngine, &out)
 	return strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n"), err
 }
 

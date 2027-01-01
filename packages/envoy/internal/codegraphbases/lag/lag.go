@@ -19,6 +19,9 @@ import (
 // Window is the age of the branch tip that a usable base must cover.
 const Window = time.Hour
 
+// ErrTokenRequired means a branch-activity client has no GitHub token, so it sends no request.
+var ErrTokenRequired = errors.New("a GitHub token is required")
+
 // Client reads branch activity through a GitHub client.
 type Client struct {
 	GitHub  *github.Client
@@ -26,12 +29,14 @@ type Client struct {
 	initErr error
 }
 
-// NewClient opens a GitHub client that uses token when it is nonempty.
+// NewClient opens a GitHub client that sends token on every request. A client
+// without a token refuses every request with ErrTokenRequired.
 func NewClient(token string) *Client {
 	return NewClientForURL(token, "https://api.github.com/")
 }
 
-// NewClientForURL opens a branch-activity client at the supplied GitHub API URL.
+// NewClientForURL opens a branch-activity client at the supplied GitHub API URL,
+// with the token rule of NewClient.
 func NewClientForURL(token, baseURL string) *Client {
 	httpClient := &http.Client{
 		Timeout: 30 * time.Second,
@@ -277,13 +282,14 @@ func validCommit(commit string) bool {
 }
 
 func (c *Client) request(ctx context.Context, path string) (*http.Request, error) {
+	if c.token == "" {
+		return nil, ErrTokenRequired
+	}
 	req, err := c.GitHub.NewRequest(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		return nil, err
 	}
-	if c.token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.token)
-	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
 	return req, nil
 }
 

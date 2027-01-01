@@ -85,6 +85,7 @@ go_test(
         "publish_sources_scheduler_reset_test.go",
         "publish_test.go",
         "publish_update_index_test.go",
+        "read_reopen_bound_test.go",
         "receipt_contract_test.go",
         "recovery_audit_test.go",
         "registration_contract_test.go",
@@ -100,7 +101,6 @@ go_test(
     deps = [
         "//packages/envoy/fixtureenv",
         "//packages/envoy/internal/codegraphbases/lag",
-        "@com_github_google_go_github_v93//github",
         "@com_github_klauspost_compress//zstd",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
         "@com_google_cloud_go_storage//:storage",

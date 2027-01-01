@@ -125,7 +125,7 @@ func TestReadyRejectsSameNameForgeReplacement(t *testing.T) {
 
 			var out bytes.Buffer
 			image := gateImageIdentity(t, gateDescriptor)
-			err = Ready(t.Context(), Store{Client: objects}, gateBuckets, image, lag.NewClientForURL("", server.URL+"/"), &out)
+			err = Ready(t.Context(), Store{Client: objects}, gateBuckets, image, lag.NewClientForURL("fixture-token", server.URL+"/"), &out)
 			if (err == nil) != tc.ready {
 				t.Fatalf("Ready for enrolled repository ID %d with forge ID %d = %v, want ready=%t\n%s",
 					expectedID, tc.forgeID, err, tc.ready, &out)

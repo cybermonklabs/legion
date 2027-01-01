@@ -11,6 +11,7 @@ import (
 	"slices"
 
 	"cloud.google.com/go/storage"
+	"github.com/sjawhar/envoy/internal/codegraphbases"
 )
 
 // ValidateTargets checks the configured sets before connecting to storage.
@@ -77,7 +78,7 @@ func VerifyRoles(ctx context.Context, client *storage.Client, targets map[string
 }
 
 func verifyMarker(ctx context.Context, client *storage.Client, bucket, role string) error {
-	reader, err := client.Bucket(bucket).Object("v1/bucket-role.json").NewReader(ctx)
+	reader, err := client.Bucket(bucket).Object("v1/bucket-role.json").Retryer(storage.WithMaxAttempts(codegraphbases.MaxStoreRequests)).NewReader(codegraphbases.LimitStoreRequests(ctx))
 	if err != nil {
 		return err
 	}
