@@ -11,7 +11,7 @@ import {
   useSensor,
   useSensors,
 } from "@dnd-kit/core";
-import { IconButton } from "@legion/design/ui";
+import { CONTROL_ROW, IconButton } from "@legion/design/ui";
 import {
   type ComponentProps,
   lazy,
@@ -25,11 +25,7 @@ import {
 
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import { refusedFor } from "../../components/held-press";
-import {
-  focusVisibleRing,
-  pressClearanceAcross,
-  workspaceDropTarget,
-} from "../../theme/shell-classes";
+import { focusVisibleRing, workspaceDropTarget } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
@@ -82,7 +78,7 @@ function PaneControls({
   const next = workspace.nextAgent;
   const unavailable = workspace.besideUnavailable(next);
   return (
-    <div className={`ml-auto flex shrink-0 items-center gap-1 ${pressClearanceAcross}`}>
+    <div className={`ml-auto ${CONTROL_ROW} shrink-0`}>
       {workspace.right === null ? (
         <IconButton
           icon="square-plus"
