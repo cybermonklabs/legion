@@ -30,6 +30,7 @@ import {
   keptWithin,
   reaperStarted,
   reapIfAbandoned,
+  replaceReaping,
   stopReaping,
 } from "./harness-reaper";
 import { harnessSignIn } from "./harness-signin";
@@ -397,15 +398,22 @@ function clearRunDir(keepLogs: boolean): void {
   if (runDir === "") return;
   const root = runDir;
   runDir = "";
-  const keep =
+  clearRunDirectory(
+    root,
     keepLogs &&
-    (process.env.DISPATCH_E2E_KEEP_LOGS === "1" ||
-      stacks.some((stack) => stack.logDir !== undefined));
-  const entries = keep ? entriesOf(root) : [];
-  if (keep && entries !== undefined) console.error(`${named}: the stacks' logs are in ${root}`);
+      (process.env.DISPATCH_E2E_KEEP_LOGS === "1" ||
+        stacks.some((stack) => stack.logDir !== undefined))
+  );
+}
+
+// A stop's clear of the run directory `root`: all of it, or, when its logs stay, each stack's
+// data and bus store in it, and then it says where the logs are.
+export function clearRunDirectory(root: string, keepLogs: boolean): void {
+  const entries = keepLogs ? entriesOf(root) : [];
+  if (keepLogs && entries !== undefined) console.error(`${named}: the stacks' logs are in ${root}`);
   clearDirectory(
     root,
-    keep
+    keepLogs
       ? (entries ?? []).flatMap((entry) => [
           join(root, entry, "pgdata"),
           join(root, entry, "nats-store"),
@@ -414,21 +422,36 @@ function clearRunDir(keepLogs: boolean): void {
   );
 }
 
-// Removes each of `paths`, also after another removal failed, and then ends the reaper's watch on
-// `root` only if every path went: the reaper removes what is left once this process is gone
-// (reapRunDir). A path that a held reaper entry's commands still read (keptWithin), such as the
-// data of a Postgres whose stop failed, stays with the directories that lead to it, and the rest
-// around it goes. Throws each failure and each path that stayed.
+// Removes each of `paths`, also after another removal failed. A path that a held reaper entry's
+// commands still read (keptWithin), such as the data of a Postgres whose stop failed, stays with
+// the directories that lead to it, and the rest around it goes. Then `watch` gets each path that
+// did not go; its default sets the reaper's entry for `root` to remove those (watchWhatIsLeft).
+// Throws each failure and each path that stayed.
 export function clearDirectory(
   root: string,
   paths: readonly string[],
   remove: (path: string) => void = (path) => rmSync(path, { force: true, recursive: true }),
-  release: (root: string) => void = (directory) => stopReaping(directoryKey(directory))
+  watch: (root: string, left: readonly string[]) => void = watchWhatIsLeft
 ): void {
-  const failures = paths.flatMap((path) => removeAround(path, remove));
+  const results = paths.map((path) => ({ failures: removeAround(path, remove), path }));
+  watch(
+    root,
+    results.filter(({ failures }) => failures.length > 0).map(({ path }) => path)
+  );
+  const failures = results.flatMap((result) => result.failures);
   const [first, ...rest] = failures;
   if (failures.length > 0) throw joinErrors(first, rest, `${root} was not cleared`);
-  release(root);
+}
+
+// The reaper's entry for `root` after a clear of it: none when every path went, else one that
+// removes only `left`, the paths the clear was asked to remove and did not. What the reaper removes
+// after a path was held is so never more than the clear itself removes in its mode: the logs a
+// keep-logs clear keeps stay also after the reaper. The entry keeps its place in the reaper's list,
+// before the entry of each server in `root`, so the reaper stops those servers first.
+function watchWhatIsLeft(root: string, left: readonly string[]): void {
+  const key = directoryKey(root);
+  if (left.length === 0) stopReaping(key);
+  else replaceReaping(key, { commands: [["rm", "-rf", "--", ...left]] });
 }
 
 // Removes `path`, or, when a held reaper entry still reads a path at or below it, everything in
@@ -477,7 +500,7 @@ function entriesOf(root: string): string[] | undefined {
   }
 }
 
-function reapRunDir(root: string, count: number): void {
+export function reapRunDir(root: string, count: number): void {
   const command =
     count === 1
       ? ["rm", "-rf", "--", root]

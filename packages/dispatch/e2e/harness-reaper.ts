@@ -151,6 +151,15 @@ export function stopReaping(key: string): void {
   if (reaper.failed === undefined && existsSync(dirname(reaper.list))) writeList(reaper.list);
 }
 
+// Gives the held entry `key` new commands. The entry keeps its place in the list, so the reaper
+// still runs them after the commands of every entry registered after it (it runs the list in
+// reverse). Does nothing when `key` is not held: a new entry would run before those.
+export function replaceReaping(key: string, cleanup: Cleanup): void {
+  if (reaper === undefined || !held.has(key)) return;
+  held.set(key, cleanup);
+  if (reaper.failed === undefined && existsSync(dirname(reaper.list))) writeList(reaper.list);
+}
+
 export function groupKey(pgid: number): string {
   return `process group ${pgid}`;
 }
