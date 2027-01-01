@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 
@@ -43,34 +44,36 @@ var (
 )
 
 func (s *Server) SettleOwedDeliveries(ctx context.Context) error {
-	if core.SweepStopped(ctx) {
-		return nil
-	}
 	if s.Deps.Envoy == nil {
 		s.resumeStoppedDefinitions(ctx)
 		return nil
 	}
-	s.Detached.Begin(1)
+	if !s.Detached.Begin(1) {
+		return nil
+	}
 	defer s.Detached.Done()
-	if err := (&graph.Server{Server: s.Server}).SettleLapsedSideQuestions(ctx); err != nil {
-		return core.SweepPassError(ctx, err)
+	questions := &graph.Server{Server: s.Server}
+	if err := core.RunSweep(ctx, "lapsed side questions", func() error { return questions.SettleLapsedSideQuestions(ctx) }); err != nil {
+		return err
 	}
-	owed, err := (&graph.Server{Server: s.Server}).OwedSideQuestions(ctx)
-	if err != nil {
-		return core.SweepPassError(ctx, err)
+	var owed []string
+	if err := core.RunSweep(ctx, "owed side questions", func() (err error) {
+		owed, err = questions.OwedSideQuestions(ctx)
+		return err
+	}); err != nil {
+		return err
 	}
-	sent := (&graph.Server{Server: s.Server}).SendOwedSideQuestions(ctx, owed)
+	sent := questions.SendOwedSideQuestions(ctx, owed)
 	s.resumeStoppedDefinitions(ctx)
-	err = s.settleUnsendableMentions(ctx)
-	sent()
-	return err
+	err := s.settleUnsendableMentions(ctx)
+	return errors.Join(err, core.SweepFailure(ctx, "owed side questions", sent()))
 }
 
 func (s *Server) settleUnsendableMentions(ctx context.Context) error {
-	if err := s.SettleUndeliverable(ctx); err != nil {
-		return core.SweepPassError(ctx, err)
+	if err := core.RunSweep(ctx, "undeliverable mentions", func() error { return s.SettleUndeliverable(ctx) }); err != nil {
+		return err
 	}
-	return core.SweepPassError(ctx, s.SettleSupersededMentions(ctx))
+	return core.RunSweep(ctx, "superseded mentions", func() error { return s.SettleSupersededMentions(ctx) })
 }
 
 type UndeliverableAttempt struct {
@@ -87,7 +90,7 @@ func (s *Server) SettleUndeliverable(ctx context.Context) error {
 			slog.Info("dispatch: settled owed deliveries nothing can send", "attempts", total)
 		}
 	}()
-	for !core.SweepStopped(ctx) {
+	for {
 		undeliverable, full, err := s.UndeliverableDeliveries(ctx)
 		if err != nil {
 			return err
@@ -95,7 +98,8 @@ func (s *Server) SettleUndeliverable(ctx context.Context) error {
 		settled := 0
 		for _, attempt := range undeliverable {
 			if core.SweepStopped(ctx) {
-				break
+				total += settled
+				return core.ErrSweepCutoff
 			}
 			done, err := s.SettleUndeliverableMention(ctx, attempt)
 			if err != nil {
@@ -113,10 +117,9 @@ func (s *Server) SettleUndeliverable(ctx context.Context) error {
 		}
 		total += settled
 		if !full || settled == 0 {
-			break
+			return nil
 		}
 	}
-	return nil
 }
 
 func (s *Server) SettleSupersededMentions(ctx context.Context) error {
@@ -126,19 +129,22 @@ func (s *Server) SettleSupersededMentions(ctx context.Context) error {
 			slog.Info("dispatch: settled comment mention attempts a later attempt superseded", "attempts", total)
 		}
 	}()
-	for !core.SweepStopped(ctx) {
+	for {
+		if core.SweepStopped(ctx) {
+			return core.ErrSweepCutoff
+		}
 		rows, err := s.Deps.Store.Pool.Query(ctx, `
 			select `+inboxsql.CommentDeliveryColumns+`
 			from comment_deliveries d
 			where `+supersededCommentAttempt+`
 			order by d.created_at
 			limit $1
-		`, s.SweepBatchSize())
+		`, conversationkit.Of(s.Server).SweepBatchSize())
 		if err != nil {
 			return fmt.Errorf("read the superseded comment mention attempts: %w", err)
 		}
 		overtaken, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.CommentDelivery, error) {
-			return core.ScanCommentDelivery(row)
+			return conversationkit.ScanCommentDelivery(row)
 		})
 		if err != nil {
 			return fmt.Errorf("read the superseded comment mention attempts: %w", err)
@@ -146,7 +152,8 @@ func (s *Server) SettleSupersededMentions(ctx context.Context) error {
 		settled := 0
 		for _, attempt := range overtaken {
 			if core.SweepStopped(ctx) {
-				break
+				total += settled
+				return core.ErrSweepCutoff
 			}
 			done, err := s.settleSupersededMention(ctx, attempt)
 			if err != nil {
@@ -163,18 +170,17 @@ func (s *Server) SettleSupersededMentions(ctx context.Context) error {
 			}
 		}
 		total += settled
-		if len(overtaken) < s.SweepBatchSize() || settled == 0 {
-			break
+		if len(overtaken) < conversationkit.Of(s.Server).SweepBatchSize() || settled == 0 {
+			return nil
 		}
 	}
-	return nil
 }
 
 func (s *Server) settleSupersededMention(ctx context.Context, attempt model.CommentDelivery) (bool, error) {
 	if core.SweepStopped(ctx) {
 		return false, core.ErrSweepCutoff
 	}
-	comment, err := s.LoadComment(ctx, s.Deps.Store.Pool, attempt.CommentID)
+	comment, err := conversationkit.Of(s.Server).LoadComment(ctx, s.Deps.Store.Pool, attempt.CommentID)
 	if err != nil {
 		return false, err
 	}
@@ -188,7 +194,7 @@ func (s *Server) settleSupersededMention(ctx context.Context, attempt model.Comm
 
 func (s *Server) UndeliverableDeliveries(ctx context.Context) ([]UndeliverableAttempt, bool, error) {
 	if core.SweepStopped(ctx) {
-		return nil, false, nil
+		return nil, false, core.ErrSweepCutoff
 	}
 	rows, err := s.Deps.Store.Pool.Query(ctx, `
 		select d.comment_id::text, d.target, d.attempt, `+commentAttemptMentionGone+`
@@ -197,7 +203,7 @@ func (s *Server) UndeliverableDeliveries(ctx context.Context) ([]UndeliverableAt
 		  and (`+commentAttemptMentionGone+` or `+commentAttemptDocumentGone+`)
 		order by d.created_at
 		limit $1
-	`, s.SweepBatchSize())
+	`, conversationkit.Of(s.Server).SweepBatchSize())
 	if err != nil {
 		return nil, false, fmt.Errorf("read the undeliverable comment mention attempts: %w", err)
 	}
@@ -216,14 +222,14 @@ func (s *Server) UndeliverableDeliveries(ctx context.Context) ([]UndeliverableAt
 	if err != nil {
 		return nil, false, fmt.Errorf("read the undeliverable comment mention attempts: %w", err)
 	}
-	return mentions, len(mentions) == s.SweepBatchSize(), nil
+	return mentions, len(mentions) == conversationkit.Of(s.Server).SweepBatchSize(), nil
 }
 
 func (s *Server) SettleUndeliverableMention(ctx context.Context, undeliverable UndeliverableAttempt) (bool, error) {
 	if core.SweepStopped(ctx) {
 		return false, core.ErrSweepCutoff
 	}
-	comment, err := s.LoadComment(ctx, s.Deps.Store.Pool, undeliverable.commentID)
+	comment, err := conversationkit.Of(s.Server).LoadComment(ctx, s.Deps.Store.Pool, undeliverable.commentID)
 	if err != nil {
 		return false, err
 	}
@@ -236,7 +242,7 @@ func (s *Server) SettleUndeliverableMention(ctx context.Context, undeliverable U
 		model.CommentDelivery{Target: undeliverable.target, Attempt: undeliverable.attempt})); err != nil {
 		return false, err
 	}
-	failed, err := core.ScanCommentDelivery(tx.QueryRow(ctx, `
+	failed, err := conversationkit.ScanCommentDelivery(tx.QueryRow(ctx, `
 		update comment_deliveries d set state = 'failed', error = $4, claimed_at = now()
 		where d.comment_id = $1 and d.target = $2 and d.attempt = $3 and d.state = 'pending' and `+model.DeliveryClaimFreeSQL+`
 		  and not `+model.LaterReleaseCommentAttemptSQL("d")+`
@@ -289,6 +295,8 @@ type settlementTx struct {
 	pgx.Tx
 	cutoff core.SweepCutoff
 }
+
+func (t *settlementTx) Unwrapped() pgx.Tx { return t.Tx }
 
 func (t *settlementTx) before(ctx context.Context) error {
 	left := t.cutoff.At.Sub(t.cutoff.Clock.Now())

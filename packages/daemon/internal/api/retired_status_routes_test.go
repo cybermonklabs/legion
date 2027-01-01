@@ -43,16 +43,19 @@ func TestTheRetiredRoutesAnswerGoneAndNameWhatToDoInstead(t *testing.T) {
 	if strings.Contains(unknown.Body.String(), "ROUTE_REMOVED") {
 		t.Fatalf("the unknown route already names ROUTE_REMOVED, so this test cannot tell the two apart: %s", unknown.Body)
 	}
+	// The resume a managing architect may make itself: Dispatch moves a child its own proven session
+	// parked back to todo, so the child routes' answers must name it beside what else to do.
+	const ownResume = "A child you parked in backlog yourself can go back to todo from the same proven session"
 	for _, retired := range []struct {
 		path  string
 		body  map[string]any
-		names string
+		names []string
 	}{
 		// Each body is one the route took before its retirement: a live grant of the role the route
 		// asked for, on an issue of this project, so a route still served would write.
-		{"/legion/v1/issues/status", map[string]any{"grantId": controller.GrantID, "issue": "LEGION-209", "status": "todo", "expectedSequence": 4}, "dispatch issue-update"},
-		{"/legion/v1/waves/release", map[string]any{"grantId": architect, "issues": []string{"LEGION-209"}}, "dispatch issue-update --issue <child> --status todo"},
-		{"/legion/v1/children/rerun", map[string]any{"grantId": architect, "issue": "LEGION-209"}, "escalate"},
+		{"/legion/v1/issues/status", map[string]any{"grantId": controller.GrantID, "issue": "LEGION-209", "status": "todo", "expectedSequence": 4}, []string{"dispatch issue-update"}},
+		{"/legion/v1/waves/release", map[string]any{"grantId": architect, "issues": []string{"LEGION-209"}}, []string{"dispatch issue-update --issue <child> --labels-add legion --status todo", ownResume, "escalate"}},
+		{"/legion/v1/children/rerun", map[string]any{"grantId": architect, "issue": "LEGION-209"}, []string{ownResume, "escalate"}},
 	} {
 		t.Run(retired.path, func(t *testing.T) {
 			response := h.request(http.MethodPost, retired.path, retired.body, nil)
@@ -74,8 +77,10 @@ func TestTheRetiredRoutesAnswerGoneAndNameWhatToDoInstead(t *testing.T) {
 			}
 			// The reason, not just the code: a released operator reads this sentence and must
 			// learn where the operation went.
-			if !strings.Contains(failure.Error, retired.names) {
-				t.Errorf("POST %s does not name %q, so its operator is told nothing to do instead: %s", retired.path, retired.names, failure.Error)
+			for _, names := range retired.names {
+				if !strings.Contains(failure.Error, names) {
+					t.Errorf("POST %s does not name %q, so its operator is told nothing to do instead: %s", retired.path, names, failure.Error)
+				}
 			}
 			if len(statuses.writes) != 0 {
 				t.Errorf("POST %s wrote Dispatch %+v, want no write", retired.path, statuses.writes)

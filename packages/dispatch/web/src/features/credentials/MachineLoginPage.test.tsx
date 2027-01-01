@@ -159,8 +159,10 @@ test("pressing Approve with approve unticked sends no scope and shows the broker
   }
 });
 
-test("Deny on a box-approve request posts the code", async () => {
-  const deny = spyOn(api, "denyCredentialRecord").mockResolvedValue({ state: "denied" });
+test("Deny on a box-approve request sends the code", async () => {
+  const deny = spyOn(api, "denyCredentialRecord").mockResolvedValue(
+    machineRecord({ state: "denied" })
+  );
   try {
     await lookUpBoxApprove(async (user, queryClient) => {
       const invalidate = spyOn(queryClient, "invalidateQueries");
@@ -250,7 +252,7 @@ test.each([
 ])("$title", async ({ busy, name }) => {
   const user = userEvent.setup();
   const approval = Promise.withResolvers<DecisionResponse>();
-  const denial = Promise.withResolvers<{ state: "denied" }>();
+  const denial = Promise.withResolvers<RecordResponse>();
   const lookup = spyOn(api, "lookupMachineCredential").mockResolvedValue(machineRecord());
   const logins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
   const approve = spyOn(api, "approveCredentialRecord").mockReturnValue(approval.promise);
@@ -274,7 +276,7 @@ test.each([
   } finally {
     await act(async () => {
       approval.resolve({ credential_id: "cred-9", state: "approved" });
-      denial.resolve({ state: "denied" });
+      denial.resolve(machineRecord({ state: "denied" }));
     });
     cleanup();
     lookup.mockRestore();
@@ -292,7 +294,9 @@ test.each(["Approve", "Deny"])("%s hands the focus on once its decision lands", 
     credential_id: "cred-9",
     state: "approved",
   });
-  const deny = spyOn(api, "denyCredentialRecord").mockResolvedValue({ state: "denied" });
+  const deny = spyOn(api, "denyCredentialRecord").mockResolvedValue(
+    machineRecord({ state: "denied" })
+  );
   const stopFixup = emulateChromiumFocusFixup();
   try {
     renderPage();
@@ -374,7 +378,7 @@ test.each([
     const user = userEvent.setup();
     const out = Promise.withResolvers<Response>();
     const fetched = spyOn(globalThis, "fetch").mockImplementation(((input: RequestInfo | URL) =>
-      press !== undefined && String(input).endsWith("/machine-lookup")
+      press !== undefined && String(input).endsWith("/machine-login-lookups")
         ? Promise.resolve(Response.json(machineRecord()))
         : out.promise) as typeof fetch);
     const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
@@ -892,6 +896,7 @@ test("a denial the reader stopped says it may have been made, not that it failed
   try {
     const user = await stoppedPage(queryClient, lookedUp.resolve);
     await user.click(screen.getByRole("button", { name: "Deny" }));
+    expect(writesOf(queryClient).rows()).toMatchObject([{ keyed: true, status: "sending" }]);
     await stopTheLateWrite(queryClient);
     expect(
       screen.getByText(

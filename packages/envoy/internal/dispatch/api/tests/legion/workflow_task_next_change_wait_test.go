@@ -17,7 +17,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -94,9 +96,9 @@ func TestTheNextChangeDoesNotStartWhileACurrentTaskIsUnfinished(t *testing.T) {
 // on to its own merge. p and q are independent and each merges by itself. p merges while q's
 // implementer runs, and the check of p's tester then fails at p's head, so Dispatch records a defect
 // of delivered p. The owner records the next change, x, which fixes that defect. x is held while q's
-// run is the one unfinished task, and then, once the owner adds q's review, while that review waits
-// for q. When q's review passes, every current task is done: x is ready with the defect standing, and
-// q's own merge task is ready beside it and delivers q's original attempt.
+// run is the one unfinished task, then, once the owner adds q's review, while that review waits for q,
+// and then while q's own merge task, ready once the review passes, delivers q's original attempt.
+// Only then is every current task done, and x is ready with the defect standing.
 //
 // Case 2: the next change is x, a tester and a reviewer that attest x, and a task that needs x by its
 // qualified reference; none names a defect. While x is unfinished they belong to the next change, so
@@ -173,8 +175,8 @@ func TestTheNextChangeAfterAFailedCheckWaitsForTheRunningTask(t *testing.T) {
 			review, reviewBinding, reviewer := q.launch(t, f, "q-review", "session-q-review")
 			f.ReportFor(t, review, reviewBinding, reviewer, report.Facts{Summary: "Independent review of q", Verdict: "pass", Commit: q.head, Body: "{}"})
 			done := f.Workflow(t)
-			if slot := apitest.TaskSlotIn(t, done, "x"); !tc.withdraw && (!slot.Ready || slot.Attempt != "") {
-				t.Fatalf("with every current task done and the defect standing, the next change's x is not ready: %+v", slot)
+			if !tc.withdraw {
+				requireNextChangeHeld(t, done, "while q, which merges on its own, is reviewed but not delivered", "x")
 			}
 			merger := nextChangeMergerOf(t, done, "q")
 			if !merger.Ready {
@@ -254,14 +256,14 @@ func TestTheNextChangeAfterAFailedCheckWaitsForTheRunningTask(t *testing.T) {
 
 // R22 and R23 beside a run: A, B, Y and W each merge by themselves. Before A merges, Y's implementer
 // declares a task wait of 24 hours, the longest Dispatch takes, and its attempt stays current. A
-// merges while B's implementer runs, and A's retro and production check start beside the merge. While
-// B and the retro run, three defects of A come: a reviewer's failed report after the merge, the check
-// of A's tester failing after the merge, and A's production check failing. Each is on the issue at
-// the first read after it came. B and the retro go on with their one attempt and their reports are
-// taken. The next change, one task for each defect, is held while B runs; after B merged and the retro
-// ended, while Y's waiting attempt is the one unfinished task; once the owner adds W, which needs Y,
-// while Y waits and W needs Y; and once Y's pass stands, while W has not run. It is ready once Y and W
-// are delivered and no planned work is left.
+// merges while B's implementer runs, and A's retro starts beside the merge. While B and the retro run,
+// three defects of A come: a reviewer's failed report after the merge, the check of A's tester failing
+// after the merge, and the failure of A's production check, which runs once the Verification lists work
+// after the merge. Each is on the issue at the first read after it came. B and the retro go on with
+// their one attempt and their reports are taken. The next change, one task for each defect, is held
+// while B runs; after B merged and the retro ended, while Y's waiting attempt is the one unfinished
+// task; once the owner adds W, which needs Y, while Y waits and W needs Y; and once Y's pass stands,
+// while W has not run. It is ready once Y and W are delivered and no planned work is left.
 func TestDefectsBesideARunHoldTheNextChangeUntilTheWaitingWorkIsDelivered(t *testing.T) {
 	a := nextChangeWork{head: apitest.TaskWorkflowHead, merge: strings.Repeat("a", 40), pull: apitest.SettlementPull}
 	b := nextChangeWork{head: apitest.LifecycleNextHead, merge: strings.Repeat("e", 40), pull: apitest.SettlementPull + 1}
@@ -319,23 +321,20 @@ func TestDefectsBesideARunHoldTheNextChangeUntilTheWaitingWorkIsDelivered(t *tes
 
 	merged := f.Workflow(t)
 	aKey := apitest.TaskSlotIn(t, merged, "a").Key
-	generated := func(role string) workflowstore.TaskSlot {
+	generated := func(read workflowstore.TaskWorkflow, role string) workflowstore.TaskSlot {
 		t.Helper()
-		for _, slot := range merged.Tasks {
+		for _, slot := range read.Tasks {
 			if slot.Role == role && slot.Serves != nil && *slot.Serves == aKey && slot.Ready {
 				return slot
 			}
 		}
-		t.Fatalf("UNKNOWN: A's merge started no ready %s: %+v", role, merged.Tasks)
+		t.Fatalf("UNKNOWN: A's merge started no ready %s: %+v", role, read.Tasks)
 		return workflowstore.TaskSlot{}
 	}
-	retroSlot, productionSlot := generated("retro"), generated("tester")
+	retroSlot := generated(merged, "retro")
 	retro := testserver.TakeGeneratedRolesTask(t, f, retroSlot)
 	retroWorker := f.Worker(t, "session-a-retro")
 	retroBinding := a.confirm(t, f, retro, retroWorker, a.head)
-	production := testserver.TakeGeneratedRolesTask(t, f, productionSlot)
-	productionWorker := f.Worker(t, "session-a-production")
-	productionBinding := a.confirm(t, f, production, productionWorker, a.merge)
 
 	var recorded []report.TaskDefect
 	record := func(what string, receipt string) {
@@ -355,6 +354,12 @@ func TestDefectsBesideARunHoldTheNextChangeUntilTheWaitingWorkIsDelivered(t *tes
 	(*apidelivery.CheckStateAtReasonForTest(&check)) = "fail"
 	f.PublishAt(t, a.head, nil, check)
 	record("the failed check after the merge", testReport.ID)
+	// The Verification is listed only now: the settlements above publish the tester's check for an
+	// issue without one.
+	listAfterMergeCheck(t, f)
+	production := testserver.TakeGeneratedRolesTask(t, f, generated(f.Workflow(t), "tester"))
+	productionWorker := f.Worker(t, "session-a-production")
+	productionBinding := a.confirm(t, f, production, productionWorker, a.merge)
 	productionFailure := f.ReportFor(t, production, productionBinding, productionWorker, report.Facts{Summary: "A's production check fails",
 		Verdict: "fail", Commit: a.merge, Body: "{}", FailedTasks: []string{"a"}})
 	record("the failed production check", productionFailure.ID)
@@ -530,7 +535,7 @@ func requireNextChangeWithdrawn(t *testing.T, w workflowstore.TaskWorkflow, stag
 func requireNoOpenDefect(t *testing.T, closing testserver.CloseRig, stage string) {
 	t.Helper()
 	state := closing.CloseState(t, closing.Daemon)
-	if slices.ContainsFunc(state.Blockers, func(blocker core.IssueCloseBlockerForTest) bool {
+	if slices.ContainsFunc(state.Blockers, func(blocker issuekit.IssueCloseBlockerForTest) bool {
 		return blocker.Rule == apicode.CloseDefectOpen.Name()
 	}) {
 		t.Fatalf("%s close still holds a defect open: %+v", stage, state.Blockers)
@@ -737,7 +742,7 @@ func selectRemedyCustodyPlan(t *testing.T, f testserver.TaskSettlementFixture, d
 
 func readRemedyCustodyWorkflow(t *testing.T, f testserver.TaskSettlementFixture, caller testserver.TourCaller, plan string, defect report.TaskDefect) workflowstore.TaskWorkflow {
 	t.Helper()
-	view := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the original issue's workflow",
+	view := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the original issue's workflow",
 		f.Call(t, http.MethodGet, "/workflow", caller, nil), http.StatusOK))
 	if view.TaskWorkflow == nil || view.TaskWorkflow.Issue != f.Issue.Key || view.Plan == nil || view.Plan.ID != plan ||
 		!slices.ContainsFunc(view.Plan.Tasks, func(task report.PlanTask) bool { return task.ID == "x" && task.FixesDefect == defect.Receipt }) ||

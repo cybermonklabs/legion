@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -558,10 +559,10 @@ func TestTaskWorkflowReadsTheReportedPullInItsOwnRepository(t *testing.T) {
 }
 
 // TestAPlanOfABotsOpenPullRequestDeliversItsAcceptedHeadByItsMerge runs an issue whose work is the
-// open pull request P that a bot pushed on deps/x, with no implementer: the owner's plan, and the
-// default of the issue Dispatch opened for P, each a review and the owner's acceptance that names P.
-// The review passes at P's head and the owner accepts that head. P's merge at that head is the
-// delivery of the acceptance alone, and a merge at a later head delivers nothing.
+// open pull request P that a bot pushed on deps/x, with no implementer: the owner's plan, a review
+// and the owner's acceptance that names P, and the default of the issue Dispatch opened for P, which
+// adds a test. The checks pass at P's head and the owner accepts that head. P's merge at that head is
+// the delivery of the acceptance alone, and a merge at a later head delivers nothing.
 func TestAPlanOfABotsOpenPullRequestDeliversItsAcceptedHeadByItsMerge(t *testing.T) {
 	t.Parallel()
 	const repo = "acme/widgets"
@@ -580,12 +581,19 @@ func TestAPlanOfABotsOpenPullRequestDeliversItsAcceptedHeadByItsMerge(t *testing
 			rig.ServeRepositoryRead(repo)
 			testserver.SetDefaultRepository(t, rig.Handler, project, repo)
 			testserver.ServeOriginalPull(t, rig, http.StatusOK, repo)
+			checks := []string{"review"}
 			plan := map[string]any{"source": "default", "generation": 1, "tasks": []map[string]any{
 				{"id": "review", "role": "reviewer"},
-				{"id": "acceptance", "role": "acceptance", "agent": "owner", "needs": []string{"review"}, "repository": repo, "pull_request": 73, "merges": true},
+				{"id": "acceptance", "role": "acceptance", "agent": "owner", "needs": checks, "repository": repo, "pull_request": 73, "merges": true},
 			}}
 			take := func(task, team string) string { return rig.Take(t, task, team) }
 			if tc.opened {
+				checks = []string{"test", "review"}
+				plan["tasks"] = []map[string]any{
+					{"id": "test", "role": "tester"},
+					{"id": "review", "role": "reviewer"},
+					{"id": "acceptance", "role": "acceptance", "agent": "owner", "needs": checks, "repository": repo, "pull_request": 73, "merges": true},
+				}
 				rig.Github.Answer(http.MethodGet, "/repos/acme/widgets/issues/73", func(w http.ResponseWriter, _ *http.Request) {
 					fmt.Fprint(w, `{"number":73,"repository_url":"https://api.github.com/repos/acme/widgets","pull_request":{"url":"https://api.github.com/repos/acme/widgets/pulls/73"}}`)
 				})
@@ -613,24 +621,26 @@ func TestAPlanOfABotsOpenPullRequestDeliversItsAcceptedHeadByItsMerge(t *testing
 			}
 			owner := rig.Worker(t, "session-owner")
 			apitest.WantStatus(t, "name the owner's session as the architect", rig.Call(t, http.MethodPut, "/role-holder-session-set", rig.Daemon,
-				map[string]any{"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: owner.Token}}}), http.StatusOK)
+				map[string]any{"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: owner.Token}}}), http.StatusOK)
 			team := uuid.NewString()
 			run := func(task string, worker testserver.TourCaller, body string) string {
 				t.Helper()
 				attempt := take(task, team)
-				binding := rig.Confirm(t, attempt, team, worker)
+				binding := rig.ConfirmAuthor(t, attempt, team, worker)
 				apitest.WantStatus(t, "report "+task+" at P's head", rig.Submit(t, attempt, binding, worker, report.Facts{
 					Summary: "Passed " + task, Verdict: "pass", Commit: apitest.TaskWorkflowHead, Body: body,
 				}), http.StatusOK)
 				return attempt
 			}
-			run("review", rig.Worker(t, "session-review"), "{}")
+			for _, check := range checks {
+				run(check, rig.Worker(t, "session-"+check), "{}")
+			}
 			settled := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Settler: apidelivery.NewCheckStatesSettlerForTest((*api.ServerDepsForTest(rig.Served)), nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})}
 			checked := *apidelivery.NewHeadStatesForTest(apidelivery.HeadStatesFieldsForTest{Repo: repo, Head: apitest.TaskWorkflowHead, PullRequests: []int{73}})
 			if _, err := apidelivery.CheckStatesSettlerPublishForTest(settled.Settler, t.Context(), rig.Issue.Key, nil, 0, *apidelivery.NewCheckStatesComputedForTest(apidelivery.CheckStatesComputedFieldsForTest{
 				Artifact: &rig.Issue.Document, PullScopeOwed: settled.ScopeMarks(t), Heads: []apidelivery.HeadStatesForTest{checked},
 			})); err != nil {
-				t.Fatalf("settle the review's report at P's head: %v", err)
+				t.Fatalf("settle the checks' reports at P's head: %v", err)
 			}
 			acceptance := run("acceptance", owner, "")
 			landed := apitest.TaskWorkflowHead
@@ -645,22 +655,38 @@ func TestAPlanOfABotsOpenPullRequestDeliversItsAcceptedHeadByItsMerge(t *testing
 			})); err != nil {
 				t.Fatal(err)
 			}
-			merged := read()
-			var delivered []string
-			for _, attempt := range merged.Attempts {
-				if attempt.Delivered {
-					delivered = append(delivered, attempt.ID)
+			var merged workflowstore.TaskWorkflow
+			for _, pruned := range []bool{false, true} {
+				if pruned {
+					computed, err := apidelivery.CheckStatesSettlerComputeForTest(settled.Settler, t.Context(), rig.Issue.Key)
+					if err != nil {
+						t.Fatalf("compute the check states after P's merge: %v", err)
+					}
+					(*apidelivery.CheckStatesComputedPullScopeOwedForTest(&computed)) = settled.ScopeMarks(t)
+					if _, err := apidelivery.CheckStatesSettlerPublishForTest(settled.Settler, t.Context(), rig.Issue.Key, nil, 0, computed); err != nil {
+						t.Fatalf("drop P's check set after its merge: %v", err)
+					}
 				}
-			}
-			for _, slot := range merged.Tasks {
-				ready := slot.DeliveryReady != nil && *slot.DeliveryReady
-				if want := slot.ID == "acceptance" && !tc.later; ready != want || slices.Contains(delivered, slot.Attempt) != want {
-					t.Fatalf("P's merge at %s left the task %s delivery ready %t and its attempt delivered %t, want %t: the acceptance alone, at P's accepted head",
-						landed, slot.ID, ready, slices.Contains(delivered, slot.Attempt), want)
+				merged = read()
+				if pruned && len(merged.Checks) != 0 {
+					t.Fatalf("the settlement after P's merge kept the check sets %+v", merged.Checks)
 				}
-			}
-			if !tc.later && len(delivered) != 1 {
-				t.Fatalf("P's merge delivered the attempts %v, want the acceptance %s alone", delivered, acceptance)
+				var delivered []string
+				for _, attempt := range merged.Attempts {
+					if attempt.Delivered {
+						delivered = append(delivered, attempt.ID)
+					}
+				}
+				for _, slot := range merged.Tasks {
+					ready := slot.DeliveryReady != nil && *slot.DeliveryReady
+					if want := slot.ID == "acceptance" && !tc.later; ready != want || slices.Contains(delivered, slot.Attempt) != want {
+						t.Fatalf("P's merge at %s (check set dropped: %t) left the task %s delivery ready %t and its attempt delivered %t, want %t: the acceptance alone, at P's accepted head",
+							landed, pruned, slot.ID, ready, slices.Contains(delivered, slot.Attempt), want)
+					}
+				}
+				if !tc.later && len(delivered) != 1 {
+					t.Fatalf("P's merge (check set dropped: %t) delivered the attempts %v, want the acceptance %s alone", pruned, delivered, acceptance)
+				}
 			}
 			accepted := apitest.TaskAttemptIn(t, merged, acceptance)
 			if launch := accepted.LatestLaunch(); launch == nil || launch.Placement == nil ||

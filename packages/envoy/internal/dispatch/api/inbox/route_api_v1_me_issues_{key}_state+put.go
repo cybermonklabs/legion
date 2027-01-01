@@ -11,7 +11,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Method:      http.MethodPut,
 	Pattern:     "/api/v1/me/issues/{key}/state",
 	Caller:      core.CallerRule{Kind: core.CallerPersonForAPI},
-	Sight:       core.SightOpenOnlyForAPI,
+	Sight:       core.SightPathForAPI,
+	ProjectOf:   core.ProjectPathIssueForAPI,
 	Description: "Update the caller's read state for an issue. last_read_seq is from 0 to 2147483647 (the largest event position the store holds); any other is 400 INVALID_STATE.",
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).putUserState(arg0, arg1)

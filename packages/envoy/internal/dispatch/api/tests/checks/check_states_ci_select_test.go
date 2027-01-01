@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
@@ -27,12 +28,12 @@ import (
 func settlerCIOf(t *testing.T, rig *testserver.CheckStatesRig, number int, sha string) *model.CheckCI {
 	t.Helper()
 	answers, err := apidelivery.CheckStatesCIAtForTest(t.Context(), cievents.StoreReader{Queryer: rig.Database.Pool}, cievents.DispatchChecks{},
-		*core.NewCheckStateHeadForTest(core.CheckStateHeadFieldsForTest{Repo: apitest.CiJobRepository, Sha: sha, Checks: []displaymodel.CheckBlock{apitest.StateCheckBlock("k3", apitest.CheckStatesJob)},
-			PullRequests: []core.CheckStatePullRequestForTest{*core.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: number})}}))
+		*checkkit.NewCheckStateHeadForTest(checkkit.CheckStateHeadFieldsForTest{Repo: apitest.CiJobRepository, Sha: sha, Checks: []displaymodel.CheckBlock{apitest.StateCheckBlock("k3", apitest.CheckStatesJob)},
+			PullRequests: []checkkit.CheckStatePullRequestForTest{*checkkit.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: number})}}))
 	if err != nil {
 		t.Fatalf("the settler's read of #%d at %.7s: %v", number, sha, err)
 	}
-	return core.CheckStateCICiOfForTest(answers["k3"])
+	return checkkit.CheckStateCICiOfForTest(answers["k3"])
 }
 
 func shortSuite(t *testing.T, rig *testserver.CheckStatesRig, sha string, id int64) {
@@ -56,7 +57,7 @@ func TestTheSettlerReadsUnreadWhereTheRecordLacksASuite(t *testing.T) {
 	rig.Ci.ActionsRun(apitest.CiJobRepository, apitest.EachHeadH1, apitest.CheckStatesJob, 901, 501, "completed", "success", apitest.CiRunStartedAt, apitest.CiRunCompletedAt)
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
 	apitest.WantEvents(t, "suite 501 has no facts", apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", apitest.EachHeadH1), apitest.StateWant{Check: "k3", Head: apitest.EachHeadH1, State: "unknown", Reason: "read_failed"})
-	if ci := settlerCIOf(t, rig, 70, apitest.EachHeadH1); ci.Case != core.CiCaseReadFailedForTest || !strings.Contains(ci.Detail, "501") {
+	if ci := settlerCIOf(t, rig, 70, apitest.EachHeadH1); ci.Case != checkkit.CiCaseReadFailedForTest || !strings.Contains(ci.Detail, "501") {
 		t.Fatalf("k3 reads %s/%s %q, want unread for read_failed naming suite 501", ci.State, ci.Case, ci.Detail)
 	}
 
@@ -84,7 +85,7 @@ func TestTheSettlerReadsUnreadWhereTheRunsAreNotWhole(t *testing.T) {
 	shortSuite(t, rig, apitest.EachHeadH1, 901)
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
 	apitest.WantEvents(t, "runs not whole", apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k3", apitest.EachHeadH1), apitest.StateWant{Check: "k3", Head: apitest.EachHeadH1, State: "unknown", Reason: "read_failed"})
-	if ci := settlerCIOf(t, rig, 70, apitest.EachHeadH1); ci.Case != core.CiCaseReadFailedForTest || !strings.Contains(ci.Detail, "counts more runs") {
+	if ci := settlerCIOf(t, rig, 70, apitest.EachHeadH1); ci.Case != checkkit.CiCaseReadFailedForTest || !strings.Contains(ci.Detail, "counts more runs") {
 		t.Fatalf("k3 reads %s/%s %q, want unread for read_failed saying suite 901 counts more runs than the record holds", ci.State, ci.Case, ci.Detail)
 	}
 
@@ -182,14 +183,14 @@ func wholeReadAsked(t *testing.T, rig *testserver.CheckStatesRig, number int) st
 
 func listenerSettlerCIOf(t *testing.T, rig *testserver.CheckStatesRig, number int, sha, wholeRead string) (*model.CheckCI, apidelivery.CiWholeReadsForTest) {
 	t.Helper()
-	answers, _, whole, err := apidelivery.CheckStatesListenerCIAtForTest(t.Context(), rig.Listener.Reader, *core.NewCheckStateHeadForTest(core.CheckStateHeadFieldsForTest{Repo: apitest.CiJobRepository, Sha: sha,
+	answers, _, whole, err := apidelivery.CheckStatesListenerCIAtForTest(t.Context(), rig.Listener.Reader, *checkkit.NewCheckStateHeadForTest(checkkit.CheckStateHeadFieldsForTest{Repo: apitest.CiJobRepository, Sha: sha,
 		Checks:       []displaymodel.CheckBlock{apitest.StateCheckBlock("k3", apitest.CheckStatesJob)},
-		PullRequests: []core.CheckStatePullRequestForTest{*core.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: number, WholeRead: wholeRead})}}))
+		PullRequests: []checkkit.CheckStatePullRequestForTest{*checkkit.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: number, WholeRead: wholeRead})}}))
 
 	if err != nil {
 		t.Fatalf("the settler's read of #%d at %.7s: %v", number, sha, err)
 	}
-	return core.CheckStateCICiOfForTest(answers["k3"]), whole
+	return checkkit.CheckStateCICiOfForTest(answers["k3"]), whole
 }
 
 func rewriteAsBuildBefore(t *testing.T, rig *testserver.CheckStatesRig, number int, sha string) {
@@ -245,7 +246,7 @@ func TestTheSettlerReadsUnreadWhereTheRecordLacksASuiteInLegacyMode(t *testing.T
 	if asked := wholeReadAsked(t, rig, 70); asked != apitest.EachHeadH1 {
 		t.Fatalf("#70's row asks a whole read of %q, want H1", asked)
 	}
-	if ci, _ := listenerSettlerCIOf(t, rig, 70, apitest.EachHeadH1, apitest.EachHeadH1); ci.Case != core.CiCaseReadFailedForTest || !strings.Contains(ci.Detail, "501") {
+	if ci, _ := listenerSettlerCIOf(t, rig, 70, apitest.EachHeadH1, apitest.EachHeadH1); ci.Case != checkkit.CiCaseReadFailedForTest || !strings.Contains(ci.Detail, "501") {
 		t.Fatalf("k3 reads %s/%s %q, want unread for read_failed naming suite 501", ci.State, ci.Case, ci.Detail)
 	}
 
@@ -298,7 +299,7 @@ func TestTheSettlerReadsUnreadWhereTheRecordLacksASuiteInLegacyMode(t *testing.T
 	if _, err := rig.Listener.Writer().RecordWorkflowRuns(testnats.Context(t), listed, nil, nil); err != nil {
 		t.Fatalf("the listing of #71's workflow runs: %v", err)
 	}
-	if ci, _ := listenerSettlerCIOf(t, rig, 71, eachHeadH2, ""); ci.Case != core.CiCaseReadFailedForTest ||
+	if ci, _ := listenerSettlerCIOf(t, rig, 71, eachHeadH2, ""); ci.Case != checkkit.CiCaseReadFailedForTest ||
 		!strings.Contains(ci.Detail, "listing of the head's workflow runs did not give check suite 503") {
 		t.Fatalf("k3 at H2 reads %s/%s %q, want unread for read_failed naming the listing that did not give suite 503", ci.State, ci.Case, ci.Detail)
 	}
@@ -327,7 +328,7 @@ func TestTheSettlerReadsUnreadWhereTheRunsAreNotWholeInLegacyMode(t *testing.T) 
 	if asked := wholeReadAsked(t, rig, 70); asked != apitest.EachHeadH1 {
 		t.Fatalf("#70's row asks a whole read of %q, want H1", asked)
 	}
-	if ci, _ := listenerSettlerCIOf(t, rig, 70, apitest.EachHeadH1, apitest.EachHeadH1); ci.Case != core.CiCaseReadFailedForTest || !strings.Contains(ci.Detail, "whole") {
+	if ci, _ := listenerSettlerCIOf(t, rig, 70, apitest.EachHeadH1, apitest.EachHeadH1); ci.Case != checkkit.CiCaseReadFailedForTest || !strings.Contains(ci.Detail, "whole") {
 		t.Fatalf("k3 reads %s/%s %q, want unread for read_failed saying the runs are not whole", ci.State, ci.Case, ci.Detail)
 	}
 

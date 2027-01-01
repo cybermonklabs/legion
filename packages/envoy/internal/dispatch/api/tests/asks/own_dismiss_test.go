@@ -9,7 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	apiinbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -72,10 +72,10 @@ func requireOwnAgentReplyReadMarks(t *testing.T, f *testserver.OwnDismissFixture
 	apitest.RequireOwnWriteStatus(t, followed, http.StatusCreated)
 	second := apitest.DecodeBody[model.Message](t, followed)
 	otherRoot, otherReply := apitest.AgentThread(t, f.Handler, "btw", "Can you check the canary too?", "Still checking.")
-	state := func() core.UserAgentStateForTest {
-		response := apitest.DispatchRequest(t, f.Handler, http.MethodGet, "/api/v1/me/agents/state", nil, "alice")
+	state := func() apiinbox.UserAgentStateForTest {
+		response := apitest.DispatchRequest(t, f.Handler, http.MethodGet, "/api/v2/me/marks/agent/s1", nil, "alice")
 		apitest.RequireOwnWriteStatus(t, response, http.StatusOK)
-		return apitest.DecodeBody[map[string]core.UserAgentStateForTest](t, response)["s1"]
+		return apitest.DecodeBody[apiinbox.UserAgentStateForTest](t, response)
 	}
 	before := state()
 	if before.ReadThrough != nil || before.UnreadReplies < 3 {
@@ -116,7 +116,7 @@ func requireOwnAgentReplyReadMarks(t *testing.T, f *testserver.OwnDismissFixture
 func requireOwnDismissalClears(t *testing.T) {
 	t.Helper()
 	f := testserver.NewOwnDismissFixture(t)
-	ask := f.CreateAsk(t, "bob", "v1")
+	ask := f.CreateAsk(t, "bob", "v2")
 	apitest.CreateThreadComment(t, f.Handler, f.Issue, map[string]any{"body": "Do we keep the flag?", "ask_id": ask.ID}, "alice")
 	apitest.CreateThreadComment(t, f.Handler, f.Issue, map[string]any{"body": "One release more.", "ask_id": ask.ID}, "carol")
 	f.RequireInboxThread(t, ask.ID)
@@ -187,7 +187,7 @@ func TestAnOwnWriteOnAThreadTheInboxDoesNotListWritesNoDismissal(t *testing.T) {
 		own  func(*testing.T) (rootID, commentsPath, replyField string)
 	}{
 		{"answer", func(t *testing.T) (string, string, string) {
-			ask := f.CreateAsk(t, "bob", "v1")
+			ask := f.CreateAsk(t, "bob", "v2")
 			apitest.AnswerAskForChange(t, f.Handler, ask.ID, "alice", "Ship", nil)
 			return ask.ID, path, "ask_id"
 		}},

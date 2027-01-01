@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -48,7 +49,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Delegation: core.DelegationCommentReplyForAPI,
 	ID:         &core.IdRoute{Kind: "comment", NotFound: apicode.CommentNotFound},
 	Shape: core.RouteShape{
-		Status: http.StatusCreated, Response: core.CommentWriteResponse{}, Request: commentReplyInput{},
+		Status: http.StatusCreated, Response: conversationkit.CommentWriteResponse{}, Request: commentReplyInput{},
 		Also: []core.RouteAnswer{
 			{Status: http.StatusOK, Body: model.Comment{}},
 			{Status: http.StatusOK, Body: model.CommentDelivery{}},

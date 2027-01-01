@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apisearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -50,6 +52,7 @@ type searchIndexWorld struct {
 	*searchAtCutWorld
 	project, comment string
 	cut              asof.Cut
+	lists            core.SearchKeywordListsForTest
 }
 
 func newSearchIndexWorld(t *testing.T, project string) searchIndexWorld {
@@ -59,6 +62,11 @@ func newSearchIndexWorld(t *testing.T, project string) searchIndexWorld {
 	cut := w.Cut(t)
 	w.Fill(t, cut)
 	return searchIndexWorld{searchAtCutWorld: w, project: project, comment: comment, cut: cut}
+}
+
+func (w searchIndexWorld) onLists(lists core.SearchKeywordListsForTest) searchIndexWorld {
+	w.lists, w.served.Deps.SearchOneKeywordList, w.served.Deps.SearchOneListRestricted = lists, lists == oneList, lists == oneList
+	return w
 }
 
 func (w searchIndexWorld) query(q, keywordsOnly string) string {
@@ -76,7 +84,8 @@ func (w searchIndexWorld) requireAnswersFrom(t *testing.T, built map[string]bool
 		mark = ""
 	}
 	names := built["search_items_name_bm25"] && built["search_items_name_bm25_issue"] && built["search_items_name_bm25_document"]
-	wantIssue, wantComment := built["search_items_bm25_issue"] || names, built["search_items_bm25_comment"]
+	shared := w.lists == oneList && built[searchkit.SearchBM25IndexForTest]
+	wantIssue, wantComment := built["search_items_bm25_issue"] || names || shared, built["search_items_bm25_comment"] || shared
 	for _, path := range searchIndexPaths {
 		for _, kind := range []string{"", "comment", "issue"} {
 			for _, keywordsOnly := range []string{"true", "false"} {
@@ -101,7 +110,7 @@ func (w searchIndexWorld) requireAnswersFrom(t *testing.T, built map[string]bool
 		}
 	}
 	conditions := apitest.DecodeBody[searchIndexAnswer](t, apitest.SearchRequestOn(t, w.handler, "/api/v1/search", w.query("the -ferry", "true")))
-	if want := built[core.SearchBM25NewestIndexForTest]; conditions.has("issue", w.issue) != want || conditions.Degraded != mark {
+	if want := built[searchkit.SearchBM25NewestIndexForTest]; conditions.has("issue", w.issue) != want || conditions.Degraded != mark {
 		t.Fatalf("%s: a query of conditions alone answered %+v, degraded %q; want the issue %s %t, degraded %q",
 			state, conditions.Results, conditions.Degraded, w.issue, want, mark)
 	}
@@ -150,7 +159,19 @@ func buildSearchIndex(t *testing.T, database *store.Store, index store.SearchInd
 // and answers 200 throughout.
 func TestASearchOfThePresentAnswersWhileItsSearchIndexesAreBuilt(t *testing.T) {
 	t.Parallel()
-	w := newSearchIndexWorld(t, "RIDXB")
+	aSearchOfThePresentAnswersWhileItsSearchIndexesAreBuilt(t, kindLists)
+}
+
+// TestASearchOfThePresentAnswersWhileItsSearchIndexesAreBuiltOnTheOneKeywordList builds the same indexes with
+// DISPATCH_SEARCH_KEYWORD_LIST=one, where the index over every kind finds the issue and the comment too.
+func TestASearchOfThePresentAnswersWhileItsSearchIndexesAreBuiltOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	aSearchOfThePresentAnswersWhileItsSearchIndexesAreBuilt(t, oneList)
+}
+
+func aSearchOfThePresentAnswersWhileItsSearchIndexesAreBuilt(t *testing.T, lists core.SearchKeywordListsForTest) {
+	t.Helper()
+	w := newSearchIndexWorld(t, "RIDXB").onLists(lists)
 	indexes := store.SearchIndexes()
 	for _, index := range indexes {
 		dropSearchIndex(t, w.database, index.Name)
@@ -174,7 +195,19 @@ func TestASearchOfThePresentAnswersWhileItsSearchIndexesAreBuilt(t *testing.T) {
 // there, and the comment once its own index is.
 func TestASearchOfThePresentAnswersWithAnyOneSearchIndexMissing(t *testing.T) {
 	t.Parallel()
-	w := newSearchIndexWorld(t, "RIDXO")
+	aSearchOfThePresentAnswersWithAnyOneSearchIndexMissing(t, kindLists)
+}
+
+// TestASearchOfThePresentAnswersWithAnyOneSearchIndexMissingOnTheOneKeywordList drops the same indexes with
+// DISPATCH_SEARCH_KEYWORD_LIST=one, where the index over every kind finds the issue and the comment too.
+func TestASearchOfThePresentAnswersWithAnyOneSearchIndexMissingOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	aSearchOfThePresentAnswersWithAnyOneSearchIndexMissing(t, oneList)
+}
+
+func aSearchOfThePresentAnswersWithAnyOneSearchIndexMissing(t *testing.T, lists core.SearchKeywordListsForTest) {
+	t.Helper()
+	w := newSearchIndexWorld(t, "RIDXO").onLists(lists)
 	for _, missing := range store.SearchIndexes() {
 		dropSearchIndex(t, w.database, missing.Name)
 		built := map[string]bool{store.SearchAuthorIndex: true}
@@ -192,11 +225,23 @@ func TestASearchOfThePresentAnswersWithAnyOneSearchIndexMissing(t *testing.T) {
 // one more match than its candidate depth makes a full-table count distinguishable.
 func TestMissingGINCountsOnlyReachableHits(t *testing.T) {
 	t.Parallel()
-	w := newSearchIndexWorld(t, "RIDXL")
+	missingGINCountsOnlyReachableHits(t, kindLists)
+}
+
+// TestMissingGINCountsOnlyReachableHitsOnTheOneKeywordList counts the same hits with
+// DISPATCH_SEARCH_KEYWORD_LIST=one.
+func TestMissingGINCountsOnlyReachableHitsOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	missingGINCountsOnlyReachableHits(t, oneList)
+}
+
+func missingGINCountsOnlyReachableHits(t *testing.T, lists core.SearchKeywordListsForTest) {
+	t.Helper()
+	w := newSearchIndexWorld(t, "RIDXL").onLists(lists)
 	for range contracts.SearchKindDepth {
 		w.searchAtCutWorld.Comment(t, "Orrery calibration")
 	}
-	dropSearchIndex(t, w.database, core.SearchBM25CountIndexForTest)
+	dropSearchIndex(t, w.database, searchkit.SearchBM25CountIndexForTest)
 	query := w.query("orrery", "true") + "&kind=comment&limit=1"
 	answer := apitest.SearchResponseOn(t, w.handler, "/api/v1/search", query)
 	if answer.Total != contracts.SearchKindDepth || answer.Reachable != contracts.SearchKindDepth || answer.TotalCapped {
@@ -208,8 +253,20 @@ func TestMissingGINCountsOnlyReachableHits(t *testing.T) {
 // whose text fails an excluded-word condition. The unpaginated count must equal reachable hits.
 func TestMissingGINCountsFusedHitsOnce(t *testing.T) {
 	t.Parallel()
-	w := newSearchIndexWorld(t, "RIDXC")
-	dropSearchIndex(t, w.database, core.SearchBM25CountIndexForTest)
+	missingGINCountsFusedHitsOnce(t, kindLists)
+}
+
+// TestMissingGINCountsFusedHitsOnceOnTheOneKeywordList counts the same hits with
+// DISPATCH_SEARCH_KEYWORD_LIST=one.
+func TestMissingGINCountsFusedHitsOnceOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	missingGINCountsFusedHitsOnce(t, oneList)
+}
+
+func missingGINCountsFusedHitsOnce(t *testing.T, lists core.SearchKeywordListsForTest) {
+	t.Helper()
+	w := newSearchIndexWorld(t, "RIDXC").onLists(lists)
+	dropSearchIndex(t, w.database, searchkit.SearchBM25CountIndexForTest)
 	ctx := context.Background()
 	if err := api.ServerDrainSearchItemsBeforeSearchForTest(w.served, ctx); err != nil {
 		t.Fatal(err)
@@ -218,10 +275,10 @@ func TestMissingGINCountsFusedHitsOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	answer, err := api.ServerRunKeywordSearchForTest(w.served, core.WithHeldViewerForTest(ctx, apitest.EveryProjectViewer), *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{
+	answer, err := api.ServerRunKeywordSearchForTest(w.served, core.WithHeldViewerForTest(ctx, apitest.EveryProjectViewer), *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{
 		Text: w.issue + " -calibration", Project: "RIDXC", OwnKeys: []string{w.issue},
-		Limit: 20, Viewer: apitest.EveryProjectViewer, MissingIndexes: missing,
-	}), core.SearchStatementBoundForTest)
+		Limit: 20, Viewer: apitest.EveryProjectViewer, MissingIndexes: missing, Lists: lists,
+	}), searchkit.SearchStatementBoundForTest)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,12 +292,12 @@ func TestMissingGINCountsFusedHitsOnce(t *testing.T) {
 func TestMissingIndexIsRecorded(t *testing.T) {
 	t.Parallel()
 	w := newSearchIndexWorld(t, "RIDXR")
-	dropSearchIndex(t, w.database, core.SearchBM25CountIndexForTest)
+	dropSearchIndex(t, w.database, searchkit.SearchBM25CountIndexForTest)
 	response := apitest.SearchRequestOn(t, w.handler, "/api/v1/search", w.query("orrery", "true"))
 	id := apitest.SearchIDOf(t, "search with missing index", response)
 	testserver.AwaitBackgroundWrites(t, w.served)
 	record := oneSearchRecord(t, w.database, "id = $1::uuid", id)
-	if !slices.ContainsFunc(record.Steps, func(step core.SearchStepForTest) bool {
+	if !slices.ContainsFunc(record.Steps, func(step searchkit.SearchStepForTest) bool {
 		return step.Name == "search_indexes" && step.Outcome == contracts.SearchDegradedIndexesBuilding
 	}) {
 		t.Fatalf("search record steps %+v do not identify the missing index", record.Steps)
@@ -469,5 +526,142 @@ func TestTheSearchIndexBuildGetsItsTurnBeforeTheMeaningGraphs(t *testing.T) {
 	graphs.AwaitArmed(t, "the graph loop's wait after its second pass", 1)
 	if names := standing(); len(names) != 1+len(store.MeaningGraphKinds) {
 		t.Fatalf("after the graph loop's second pass %q stand, want the search index and the partition's %d graphs", names, len(store.MeaningGraphKinds))
+	}
+}
+
+// TestAFinishedSearchIndexChangeKeepsNoFirstTry: two workers change a search index's definition. The
+// second has read that the replacement, <name>_next, is needed, and records its first try only after
+// the first has swapped the names, which deletes that row. Once the second's build task has ended,
+// no such row stands: where its pass finds every index built, and where another session holds the
+// build's key, so that the task ends a minute later, at its read of the catalog.
+func TestAFinishedSearchIndexChangeKeepsNoFirstTry(t *testing.T) {
+	t.Parallel()
+	const index = "search_items_kind_written_at"
+	for _, row := range []struct {
+		name string
+		held bool
+	}{
+		{"its pass finds every index built", false},
+		{"it reads that another process built them", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, stop := context.WithCancel(testwait.Context(t))
+			defer stop()
+			database := storetest.Open(t)
+			if _, err := database.Pool.Exec(ctx, "drop index "+index+"; create index "+index+" on search_items (kind)"); err != nil {
+				t.Fatal(err)
+			}
+			firstTries := func() (names []string) {
+				t.Helper()
+				if err := database.Pool.QueryRow(ctx, "select coalesce(array_agg(index_name order by index_name), '{}') from index_build_declarations where version = 0").Scan(&names); err != nil {
+					t.Fatal(err)
+				}
+				return names
+			}
+			arrived, resume := make(chan struct{}), make(chan struct{})
+			release := sync.OnceFunc(func() { close(resume) })
+			defer release()
+			insert := &apitest.HoldConversationStatement{Prefix: "insert into public.index_build_declarations"}
+			hold := func() {
+				close(arrived)
+				<-resume
+			}
+			insert.Before.Store(&hold)
+			second := storetest.TracedStore(t, database, insert)
+			fake := clocktest.New(time.Now())
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				apisearch.RunSearchIndexBuildOnForTest(ctx, fake, slog.New(&logtest.Recorder{}), second, time.Minute)
+			}()
+			testwait.Receive(t, "the second worker's insert, after its read of the names", arrived)
+			if built, err := database.BuildSearchIndexes(ctx); err != nil || len(built) != 1 {
+				t.Fatalf("the first worker's pass built %+v, %v; want %s alone", built, err, index)
+			}
+			if names := firstTries(); len(names) != 0 {
+				t.Fatalf("the first tries %q stand after the swap of the names; want none", names)
+			}
+			if row.held {
+				holder, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig.Copy())
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer holder.Close(context.Background())
+				if _, err := holder.Exec(ctx, "select pg_advisory_lock($1)", store.SearchIndexLockKey); err != nil {
+					t.Fatal(err)
+				}
+				release()
+				fake.AwaitArmed(t, "the second worker's wait after the pass that found the key held", 1)
+				if names := firstTries(); !slices.Equal(names, []string{index + "_next"}) {
+					t.Fatalf("the first tries %q stand after the second worker's pass; want the replacement's, so that this case can fail", names)
+				}
+				fake.Advance(time.Minute)
+			}
+			release()
+			testwait.Receive(t, "the second worker's build task to end", done)
+			if names := firstTries(); len(names) != 0 {
+				t.Errorf("the first tries %q stand once both workers are done; want none", names)
+			}
+		})
+	}
+}
+
+func TestTheSearchIndexBuildLoopLogsNoFailureForAGiveWay(t *testing.T) {
+	t.Parallel()
+	const index = "search_items_kind_written_at"
+	ctx := testwait.Context(t)
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, "drop index "+index); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig.Copy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Close(context.Background())
+	if _, err := holder.Exec(ctx, "begin isolation level repeatable read; select 1"); err != nil {
+		t.Fatal(err)
+	}
+	records := &logtest.Recorder{}
+	fake := clocktest.New(time.Now())
+	loop, stop := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		apisearch.RunSearchIndexBuildOnForTest(loop, fake, slog.New(records), database, time.Minute)
+	}()
+	testcleanup.Add(t, func() {
+		stop()
+		testwait.Receive(t, "the loop to end with the test", done)
+	})
+	testwait.Until(t, "the build to wait for the snapshot and be cancelled", func() (bool, bool) {
+		var cancelled bool
+		if err := database.Pool.QueryRow(ctx, `select coalesce((select pg_cancel_backend(pid) from pg_stat_progress_create_index
+			where index_relid = to_regclass($1) and phase = 'waiting for old snapshots'), false)`, "public."+index).Scan(&cancelled); err != nil {
+			t.Fatal(err)
+		}
+		return cancelled, cancelled
+	})
+	fake.AwaitArmed(t, "the loop's wait after the give-way", 1)
+	gaveWay := 0
+	for _, record := range records.Records() {
+		if record.Level >= slog.LevelWarn {
+			t.Errorf("the loop wrote %q at %s for a give-way; want nothing at WARN or above", record.Message, record.Level)
+		}
+		if record.Level == slog.LevelInfo && strings.Contains(record.Message, "gave way to a migration") {
+			gaveWay++
+		}
+	}
+	if gaveWay != 1 {
+		t.Errorf("the loop wrote %d give-way lines at INFO; want 1", gaveWay)
+	}
+	if _, err := holder.Exec(ctx, "rollback"); err != nil {
+		t.Fatal(err)
+	}
+	fake.Advance(time.Minute)
+	testwait.Receive(t, "the loop to end once the index stands", done)
+	if found, _ := apitest.IndexStands(t, database, index); !found {
+		t.Fatalf("%s does not stand after the next round", index)
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	apidocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -93,7 +94,7 @@ func newBrokenTestHookServer(t *testing.T) (http.Handler, *store.Store, core.Dep
 func seedBlockAskNow(t *testing.T, handler http.Handler, deps core.Deps, title, blockID, markdown, question string) (issueKey, spec, askID string) {
 	t.Helper()
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", title, "Context\n")
-	written := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	written := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"actor": apitest.SessionActor(),
 		"ops":   []map[string]string{{"op": "insert", "after": "end", "markdown": markdown}},
 	})
@@ -219,11 +220,11 @@ func (f *contentWriteFixture) Text(document string) string {
 	if err := f.deps.Docs.Evict(context.Background(), document); err != nil {
 		f.t.Fatalf("evict %s's room: %v", document, err)
 	}
-	read := apitest.DispatchRequest(f.t, f.handler, http.MethodGet, "/api/v1/artifacts/"+document+"/text", nil, "alice")
+	read := apitest.DispatchRequest(f.t, f.handler, http.MethodGet, "/api/v2/artifacts/"+document+"?include=text", nil, "alice")
 	if read.Code != http.StatusOK {
 		f.t.Fatalf("read %s's text: %d %s", document, read.Code, read.Body.String())
 	}
-	return apitest.DecodeBody[core.ArtifactTextForTest](f.t, read).Markdown
+	return apitest.DecodeBody[documentkit.ArtifactTextForTest](f.t, read).Markdown
 }
 
 func (f *contentWriteFixture) newestVersion(document string) string {
@@ -289,7 +290,7 @@ func TestEveryContentWriteNamesItsDeleteCount(t *testing.T) {
 	count := func(n int64) *int64 { return &n }
 	clauses := []string{"Alpha clause", "Beta clause", "Gamma clause"}
 	for _, clause := range clauses {
-		if written := apitest.DispatchRequest(t, f.handler, http.MethodPost, "/api/v1/artifacts/"+f.spec+"/edits", map[string]any{
+		if written := apitest.DispatchRequest(t, f.handler, http.MethodPost, "/api/v2/artifacts/"+f.spec+"/edits", map[string]any{
 			"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": clause + "."}},
 		}, "alice"); written.Code != http.StatusOK {
 			t.Fatalf("write %q into the spec: %d %s", clause, written.Code, written.Body.String())
@@ -455,16 +456,16 @@ func TestTheCountRidesBesideThePreconditionAndChangesNoCheckOfIt(t *testing.T) {
 	document := testserver.CreateIssueDocument(t, handler, issue.Key, "notes.md", "Notes.\n")
 	markDeletedAndRestored(t, handler, database, document.ID, 1)
 
-	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document.ID+"/text", nil, "alice")
-	token := apitest.DecodeBody[core.ArtifactTextForTest](t, read).Token
-	guarded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+document.ID+"?include=text", nil, "alice")
+	token := apitest.DecodeBody[documentkit.ArtifactTextForTest](t, read).Token
+	guarded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
 		"name": "notes.md", "content": "Notes, guarded.\n", "precondition": map[string]string{"document": token}, "delete_count": 1,
 	}, "alice")
 	if guarded.Code != http.StatusCreated {
 		t.Fatalf("an upload naming the document's token and its count answered %d %s, want 201", guarded.Code, guarded.Body.String())
 	}
 
-	target := "/api/v1/issues/" + issue.Key + "/artifacts"
+	target := "/api/v2/issues/" + issue.Key + "/artifacts"
 	first := apitest.MultipartRequest(t, handler, target, map[string]string{"name": "data.bin"}, "data.bin", "application/octet-stream", []byte{1, 2, 3}, "alice")
 	if first.Code != http.StatusCreated {
 		t.Fatalf("the file's first upload answered %d %s, want 201", first.Code, first.Body.String())
@@ -479,7 +480,7 @@ func TestTheCountRidesBesideThePreconditionAndChangesNoCheckOfIt(t *testing.T) {
 		{"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "Unguarded, with the count."}}, "precondition": map[string]any{}, "delete_count": 1},
 		{"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "Unguarded, no count."}}, "precondition": map[string]any{}},
 	} {
-		edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/edits", body, "alice")
+		edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document.ID+"/edits", body, "alice")
 		if code, _ := testserver.RefusalOf(t, edited); edited.Code != http.StatusBadRequest || code != "INVALID_PRECONDITION" {
 			t.Fatalf("an edit whose precondition names neither token, %v, answered %d %s, want 400 INVALID_PRECONDITION", body, edited.Code, edited.Body.String())
 		}
@@ -510,7 +511,7 @@ func TestARepairOfARestoredDocumentOutsideTheSchemaNamesTheCountItsReadAnswers(t
 	})
 
 	read := pageRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document.ID+"/text", nil, apitest.CurrentPageBuild, true)
-	refused := apitest.DecodeBody[core.OutsideSchemaTextForTest](t, read)
+	refused := apitest.DecodeBody[apidocuments.OutsideSchemaTextForTest](t, read)
 	if read.Code != http.StatusConflict || refused.Code != "DOC_SCHEMA" || refused.DeleteCount == nil || *refused.DeleteCount != 1 {
 		t.Fatalf("the text read of the document outside the schema answered %d %s, want 409 DOC_SCHEMA naming delete_count 1",
 			read.Code, read.Body.String())
@@ -518,7 +519,7 @@ func TestARepairOfARestoredDocumentOutsideTheSchemaNamesTheCountItsReadAnswers(t
 
 	upload := func(body map[string]any) (int, string) {
 		t.Helper()
-		answered := pageRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", body, apitest.CurrentPageBuild, true)
+		answered := pageRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", body, apitest.CurrentPageBuild, true)
 		code, _ := testserver.RefusalOf(t, answered)
 		return answered.Code, code
 	}
@@ -532,8 +533,8 @@ func TestARepairOfARestoredDocumentOutsideTheSchemaNamesTheCountItsReadAnswers(t
 	if status, code := upload(map[string]any{"name": "notes.md", "content": "Notes, repaired.\n", "delete_count": *refused.DeleteCount}); status != http.StatusCreated {
 		t.Fatalf("the repair naming the count its read answered answered %d %s, want 201", status, code)
 	}
-	repaired := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document.ID+"/text", nil, "alice")
-	if text := apitest.DecodeBody[core.ArtifactTextForTest](t, repaired); repaired.Code != http.StatusOK || text.Markdown != "Notes, repaired.\n" {
+	repaired := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+document.ID+"?include=text", nil, "alice")
+	if text := apitest.DecodeBody[documentkit.ArtifactTextForTest](t, repaired); repaired.Code != http.StatusOK || text.Markdown != "Notes, repaired.\n" {
 		t.Fatalf("after the repair the text read answered %d %s, want the repaired text", repaired.Code, repaired.Body.String())
 	}
 }

@@ -169,12 +169,12 @@ func (rig *lostProjectRig) broker() *events.Broker { return api.ServerDepsForTes
 
 func (rig *lostProjectRig) passAccessRefresh(t *testing.T) {
 	t.Helper()
-	due := rig.fake.Now().Add(api.SocketAccessRefreshIntervalForTest)
+	due := rig.fake.Now().Add(apiaccess.SocketAccessRefreshIntervalForTest)
 	rig.fake.AwaitArmedAt(t, "the check of open sockets' access", due)
 	readers := api.ServerSocketAccessForTest(rig.Served).Epoch()
 	rig.fake.Set(due)
 	testwait.Receive(t, "the end of the readers from before the check", readers)
-	rig.fake.AwaitArmedAt(t, "the check after this one", due.Add(api.SocketAccessRefreshIntervalForTest))
+	rig.fake.AwaitArmedAt(t, "the check after this one", due.Add(apiaccess.SocketAccessRefreshIntervalForTest))
 }
 
 func (rig *lostProjectRig) write(t *testing.T, what string, change func(tx pgx.Tx, broker *events.Broker, by model.Actor) error) {
@@ -610,8 +610,8 @@ func TestARemovedMembersFeedNamesNothingOfTheProject(t *testing.T) {
 				return err
 			})
 			apitest.RenameIssue(t, rig.Handler, rig.vault, "A title after the removal")
-			apitest.RequireTaken(t, "give VAULT a repository", apitest.DispatchRequest(t, rig.Handler, http.MethodPut,
-				"/api/v1/projects/VAULT/default-repository", map[string]any{"repo": "acme/works"}, "alice"), http.StatusOK)
+			apitest.RequireTaken(t, "give VAULT a repository", apitest.DispatchRequest(t, rig.Handler, http.MethodPatch,
+				"/api/v2/projects/VAULT", map[string]any{"default_repository": "acme/works"}, "alice"), http.StatusOK)
 			last := apitest.SeedEvents(t, rig.Database, rig.public, 1, 0)
 			if tc.away {
 				open(&since)

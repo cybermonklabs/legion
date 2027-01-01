@@ -10,10 +10,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	apisearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 )
 
 func TestTheSweepDeletesARecordPastNinetyDaysWithItsOpenedHits(t *testing.T) {
@@ -79,7 +79,7 @@ func TestTheMaintenancePassSweepsSearchRecords(t *testing.T) {
 	_, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	records := apitest.SeedSearchRecords(t, database, apitest.SeededSearchRecord{CallerID: "alice"}, apitest.SeededSearchRecord{CallerID: "alice"})
 	apitest.AgeSearchRecord(t, database, records[0], "90 days 1 second")
-	api.MaintenancePassForTest(context.Background(), database.Pool)
+	usecases.MaintenancePassForTest(context.Background(), database.Pool)
 	if left := testserver.SearchRecordsLeft(t, database); !slices.Equal(left, records[1:]) {
 		t.Fatalf("after a maintenance pass the records %v are left, want the one inside its 90 days alone, %s", left, records[1])
 	}

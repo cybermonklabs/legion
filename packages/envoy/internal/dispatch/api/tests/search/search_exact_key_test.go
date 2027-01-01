@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -33,8 +34,8 @@ const (
 )
 
 var searchStepsOfAFullSearch = []string{
-	core.SearchStepNumnodeForTest, core.SearchStepMeaningSlotForTest, core.SearchStepEmbedForTest, core.SearchStepEmbedWaitForTest, core.SearchStepBM25ReadForTest,
-	core.SearchStepStatementForTest, core.SearchStepKeywordFallbackForTest,
+	searchkit.SearchStepNumnodeForTest, searchkit.SearchStepMeaningSlotForTest, searchkit.SearchStepEmbedForTest, searchkit.SearchStepEmbedWaitForTest, searchkit.SearchStepBM25ReadForTest,
+	searchkit.SearchStepStatementForTest, searchkit.SearchStepKeywordFallbackForTest,
 }
 
 type issueKeyAnswer struct {
@@ -103,7 +104,7 @@ func requireAnsweredByKeyAlone(t *testing.T, what string, answer issueKeyAnswer,
 		t.Errorf("%s answers query %v, want no text operator for an accepted issue key", what, answer.whole["query"])
 	}
 	steps := searchStepNames(answer.record.Steps)
-	if !slices.Contains(steps, core.SearchStepKeysForTest) || slices.ContainsFunc(steps, func(step string) bool {
+	if !slices.Contains(steps, searchkit.SearchStepKeysForTest) || slices.ContainsFunc(steps, func(step string) bool {
 		return slices.Contains(searchStepsOfAFullSearch, step)
 	}) {
 		t.Errorf("%s records the steps %v, want the key's read and no step of the full search", what, steps)
@@ -112,16 +113,16 @@ func requireAnsweredByKeyAlone(t *testing.T, what string, answer issueKeyAnswer,
 	if answer.record.Total != nil {
 		recorded = *answer.record.Total
 	}
-	if answer.record.Shape != core.SearchShapeIssueKey || answer.record.Status != core.SearchOutcomeOKForTest || recorded != total ||
+	if answer.record.Shape != searchkit.SearchShapeIssueKey || answer.record.Status != core.SearchOutcomeOKForTest || recorded != total ||
 		!slices.Equal(answer.record.ResultIDs, ids) {
 		t.Errorf("%s records the shape %q, status %q, total %d and results %v; want %q, ok, %d and %v", what,
-			answer.record.Shape, answer.record.Status, recorded, answer.record.ResultIDs, core.SearchShapeIssueKey, total, ids)
+			answer.record.Shape, answer.record.Status, recorded, answer.record.ResultIDs, searchkit.SearchShapeIssueKey, total, ids)
 	}
 }
 
 func requireFullSearch(t *testing.T, what string, answer issueKeyAnswer) {
 	t.Helper()
-	if steps := searchStepNames(answer.record.Steps); !slices.Contains(steps, core.SearchStepStatementForTest) {
+	if steps := searchStepNames(answer.record.Steps); !slices.Contains(steps, searchkit.SearchStepStatementForTest) {
 		t.Errorf("%s records the steps %v, want the full search's statement among them", what, steps)
 	}
 }
@@ -446,7 +447,7 @@ func TestAnExactKeySearchKeepsItsRemainingDeadline(t *testing.T) {
 				apitest.DrainSearchItems(t, t.Context(), w.database)
 				alice := model.BrowserActor("alice")
 				ctx := core.WithRequestViewerForTest(t.Context(), alice)
-				parameters := core.SearchParameters{Text: w.issue, Kinds: core.SearchIssuesAloneForTest, Limit: core.SearchDefaultLimitForTest,
+				parameters := searchkit.SearchParameters{Text: w.issue, Kinds: searchkit.SearchIssuesAloneForTest, Limit: searchkit.SearchDefaultLimitForTest,
 					Viewer: apitest.EveryProjectViewer, Who: alice, Clock: fake, Deadline: fake.Now().Add(row.left)}
 				sent := func(sql string) string { return sql }
 				if name == "past text" {
@@ -466,8 +467,8 @@ func TestAnExactKeySearchKeepsItsRemainingDeadline(t *testing.T) {
 						return bound
 					}
 				}
-				page, _ := core.SearchParametersIssueKeyStatementForTest(parameters, ctx)
-				projectStatement := sent(core.SearchKeyProjectReadableSQLForTest)
+				page, _ := searchkit.SearchParametersIssueKeyStatementForTest(parameters, ctx)
+				projectStatement := sent(searchkit.SearchKeyProjectReadableSQLForTest)
 				trace.observe(projectStatement, "project access")
 				trace.observe(sent(page), "key page")
 				accessHeld := trace.HoldStart(t, sent(access.VisibleProjectsSQL))

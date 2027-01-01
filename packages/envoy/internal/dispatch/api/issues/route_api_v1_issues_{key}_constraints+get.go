@@ -15,6 +15,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).listIssueConstraints(arg0, arg1)
 	},
-	Read:  core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
-	Shape: core.RouteShape{Status: http.StatusOK, Response: issueConstraints{}},
+	Successor: core.SuccessorIs(http.MethodGet, "/issues/{key}/constraints"),
+	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
+	Shape:     core.RouteShape{Status: http.StatusOK, Response: issueConstraints{}},
 })

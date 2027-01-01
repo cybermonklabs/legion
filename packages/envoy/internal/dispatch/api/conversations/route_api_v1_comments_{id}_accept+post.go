@@ -25,7 +25,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 			pmdoc.MaxDocumentBytes>>20, pmdoc.MaxDocumentElements) +
 		"removes the change before version rendering, the accept returns 409 EDIT_LOST_TO_CONCURRENT_CHANGE " +
 		"and leaves the suggestion open. If it removes the change after rendering but before the version " +
-		"reaches the room, the accept stands and returns 200 with lost: true.",
+		"reaches the room, the accept stands and returns 200 with lost: true. " +
+		core.PlanDocumentWriteText("Accepting a suggestion in"),
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).acceptComment(arg0, arg1)
 	},
@@ -38,7 +39,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	ID:         &core.IdRoute{Kind: "comment", NotFound: apicode.NotFound},
 	HidesRow:   core.MissingRowV1,
 	Shape: core.RouteShape{
-		Status: http.StatusOK, Response: core.AcceptedComment{}, Request: core.ActorInput{}, OptionalRequest: true,
+		Status: http.StatusOK, Response: AcceptedComment{}, Request: core.ActorInput{}, OptionalRequest: true,
 		Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: core.EditLostError{}}},
 	},
 })

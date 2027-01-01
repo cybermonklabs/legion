@@ -17,5 +17,5 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/projects/{key}/architecture"),
 	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
-	Shape:     core.RouteShape{Status: http.StatusOK, Response: core.ArchitectureTreeRead{}},
+	Shape:     core.RouteShape{Status: http.StatusOK, Response: ArchitectureTreeRead{}},
 })

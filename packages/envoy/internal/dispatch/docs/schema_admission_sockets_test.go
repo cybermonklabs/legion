@@ -443,7 +443,7 @@ func (credentialExpiredStandIn) CloseCode() (int, string) {
 // PeerClose's code, and with 4205 for a refusal that is no PeerClose, so this pins that a page
 // refused on a revoke, a schema switch or an expired credential reads its cause's own code, the
 // one that cause's close frame carries and the page reconnects on, and never 4205. A cause with no
-// CloseCode, the plain cancel whileCallerResolves makes once a credential stops resolving, is the
+// CloseCode, the plain cancel WhileCallerResolves makes once a credential stops resolving, is the
 // refusal itself, and an update on a live socket is not refused.
 func TestSchemaAdmissionRefusesAClosedSocketsUpdateWithItsCausesCloseCode(t *testing.T) {
 	t.Parallel()
@@ -502,7 +502,7 @@ func sendProbe(t *testing.T, connection *gws.Conn, artifactID string) {
 	doc := crdt.New()
 	var update []byte
 	doc.OnUpdate(func(u []byte, _ any) { update = append([]byte(nil), u...) })
-	probe := doc.GetMap("admission-probe")
+	probe := doc.GetMap(marksMapName)
 	doc.Transact(func(txn *crdt.Transaction) { probe.Set(txn, "probe", "value") })
 	sendUpdate(t, connection, artifactID, update)
 }

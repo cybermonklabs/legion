@@ -38,12 +38,12 @@ var RoutePostV1AgentsSessionIdArtifacts = core.DeclareRoute(core.RouteDecl{
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).uploadAgentArtifact(arg0, arg1)
 	},
-	Replay:     core.UploadReplayV1,
+	Replay:     UploadReplayV1,
 	BodyLimit:  core.UploadBodyLimit,
 	Successor:  core.SuccessorIs(http.MethodPost, "/agents/{session_id}/artifacts"),
 	WriteClass: core.ScopeSessionForAPI,
 	Shape: core.RouteShape{
-		Status: http.StatusCreated, Response: core.ArtifactUploadResponse{},
-		Request: core.JsonAgentArtifactUpload{}, Multipart: true,
+		Status: http.StatusCreated, Response: ArtifactUploadResponse{},
+		Request: JsonAgentArtifactUpload{}, Multipart: true,
 	},
 })

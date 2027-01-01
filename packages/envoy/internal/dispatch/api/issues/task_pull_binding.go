@@ -24,7 +24,7 @@ import (
 type taskPullReads struct {
 	observed      map[report.ResultPullRequest]*delivery.PullRequestHead
 	inherited     string
-	callerProject string
+	callerProject core.ProjectTie
 }
 
 func normalizeTaskPullRequests(ctx context.Context, q store.Queryer, issue string, tasks []workflowstore.PlanTask) (inherited string, until int, err error) {
@@ -70,7 +70,7 @@ func (pulls originalTaskPulls) read(ctx context.Context, s *core.Server, ref rep
 	return pull.head, pull.err
 }
 
-func (s *Server) prepareTaskPullRequests(ctx context.Context, issue, callerProject string, tasks []workflowstore.PlanTask,
+func (s *Server) prepareTaskPullRequests(ctx context.Context, issue string, callerProject core.ProjectTie, tasks []workflowstore.PlanTask,
 	pulls originalTaskPulls, prepareSlots func([]workflowstore.PlanTask),
 ) (taskPullReads, error) {
 	pool := s.Deps.Store.Pool
@@ -215,7 +215,7 @@ func (reads taskPullReads) bindTaskPull(ctx context.Context, tx pgx.Tx, broker *
 		return unidentifiedTaskPull(task, repository)
 	}
 	// GitHub's ids name the pull request, and its repository's id must be the one the issue's
-	// project recorded from GitHub's repository read (ruling (a)): another id binds nothing.
+	// project recorded from a GitHub answer naming the repository (ruling (a)): another id binds nothing.
 	if held, reason, err := delivery.RepositoryIDHeld(ctx, tx, issue, current.RepositoryID); err != nil {
 		return err
 	} else if !held {
@@ -278,7 +278,7 @@ func (reads taskPullReads) checkTaskPullBinding(ctx context.Context, q store.Que
 		from issues i join projects p on p.key = i.project_key
 		left join workflow_task_slots slot on slot.issue_key = i.key and slot.task_key = $2
 		where i.key = $1`, boundIssue, boundTask).Scan(&project, &private, &taskID)
-	if err == nil && core.ReferenceSeen(ctx)(project) && (!private || reads.callerProject == "" || reads.callerProject == project) {
+	if err == nil && core.ReferenceSeen(ctx)(project) && (!private || reads.callerProject.Allows(project)) {
 		return core.Errorf(apicode.PlanInput, "pull request %s#%d is already bound to task %s in %s", task.Repository, task.PullRequest, taskID, boundIssue)
 	}
 	return core.Errorf(apicode.PlanInput, "pull request %s#%d is already bound to another task", task.Repository, task.PullRequest)

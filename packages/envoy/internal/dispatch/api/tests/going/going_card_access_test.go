@@ -90,7 +90,7 @@ func TestShortCardDoesNotReplayRevokedCitations(t *testing.T) {
 						contract.Hold(t, route, response)
 						frames = apitest.DecodeBody[apigraph.ReferencesV2ForTest](t, response).Node.Frames
 					} else {
-						frames = apitest.DecodeBody[core.GraphReferencesReadForTest](t, response).Node.Frames
+						frames = apitest.DecodeBody[apigraph.GraphReferencesReadForTest](t, response).Node.Frames
 					}
 					if last := len(frames) - 1; trees && last >= 0 {
 						ending := frames[last]

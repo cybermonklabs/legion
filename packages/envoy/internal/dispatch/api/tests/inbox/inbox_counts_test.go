@@ -78,7 +78,7 @@ func TestTheInboxCountRulesMatchTheSharedTable(t *testing.T) {
 				asks = append(asks, ask.InboxCountRowForTest)
 			}
 		}
-		if got := core.AsksWaitingOnForTest(asks, row.Viewer, row.Now); got != row.WaitingCount {
+		if got := apiinbox.AsksWaitingOnForTest(asks, row.Viewer, row.Now); got != row.WaitingCount {
 			t.Errorf("%s: asksWaitingOn = %d, want %d", row.Name, got, row.WaitingCount)
 		}
 		got, err := json.Marshal(apiinbox.SessionAskCountsForTest(asks, row.Viewer, row.Now))
@@ -260,7 +260,7 @@ func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 			}
 			holdCount := func(target string, body []byte, rows []core.InboxCountRowForTest, scope string, now time.Time) {
 				t.Helper()
-				want := core.AsksWaitingOnForTest(rows, login, now)
+				want := apiinbox.AsksWaitingOnForTest(rows, login, now)
 				if answer := fmt.Sprintf("{\"count\":%d}\n", want); string(body) != answer {
 					t.Errorf("GET %s as %s answered %q, want %q: asksWaitingOn over the rows the Inbox lists %s", target, login, body, answer, login)
 				}
@@ -328,7 +328,7 @@ func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 					rows = inboxOf("/api/v1/inbox?project=" + project)
 					if project == countsPrivateProject {
 						t.Logf("%s's /api/v1/inbox lists %d asks of the private project %s, of which %d wait on %s",
-							login, len(rows), project, core.AsksWaitingOnForTest(rows, login, now), login)
+							login, len(rows), project, apiinbox.AsksWaitingOnForTest(rows, login, now), login)
 					}
 				}
 				for _, version := range []string{"v1", "v2"} {
@@ -446,13 +446,13 @@ func checkOpenAsksOf(t *testing.T, handler http.Handler, contract *testserver.To
 		}
 	}
 	var ids []string
-	for _, row := range apitest.DecodeBody[[]core.InboxAskForTest](t, read("/api/v1/inbox")) {
+	for _, row := range apitest.DecodeBody[[]apiinbox.InboxAskForTest](t, read("/api/v1/inbox")) {
 		ids = append(ids, row.ID)
 	}
 	checkIDs("Inbox", ids)
 	count := read("/api/v2/me/asks/waiting-count")
 	contract.Hold(t, testserver.TableRoute(t, "GET /api/v2/me/asks/waiting-count"), count)
-	if got := apitest.DecodeBody[core.AsksWaitingCountForTest](t, count).Count; got != waiting {
+	if got := apitest.DecodeBody[apiinbox.AsksWaitingCountForTest](t, count).Count; got != waiting {
 		t.Errorf("waiting count: %d, want %d", got, waiting)
 	}
 	var counted []apiinbox.SessionAskCountForTest
@@ -529,9 +529,9 @@ func readUnifiedInboxAs(t *testing.T, handler http.Handler, login, query string)
 	return apitest.DecodeBody[apiinbox.MeInboxForTest](t, response)
 }
 
-func readInboxAsks(t *testing.T, handler http.Handler, login, query string) []core.InboxAskForTest {
+func readInboxAsks(t *testing.T, handler http.Handler, login, query string) []apiinbox.InboxAskForTest {
 	t.Helper()
-	asks := []core.InboxAskForTest{}
+	asks := []apiinbox.InboxAskForTest{}
 	for _, item := range readUnifiedInboxAs(t, handler, login, query).Items {
 		if item.Ask != nil {
 			asks = append(asks, item.Ask.InboxAsk)

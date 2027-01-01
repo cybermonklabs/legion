@@ -11,6 +11,8 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
@@ -36,7 +38,7 @@ func (a *workflowAskRead) shape(ask workflowstore.WorkflowAsk, reader *texttrees
 		return texttrees.AskWordingTreeField(&a.QuestionTree, a.Options, text)
 	})
 	a.Answer = texttrees.NewAskAnswer(ask.Answer, reader)
-	a.Resolution = core.NewAskResolutionWithTree(ask.Resolution, reader)
+	a.Resolution = documentkit.NewAskResolutionWithTree(ask.Resolution, reader)
 }
 
 type workflowIssueAskRead struct {
@@ -45,8 +47,8 @@ type workflowIssueAskRead struct {
 }
 
 type workflowIssueWaitRead struct {
-	core.WorkflowIssueWait `dispatch:"private"`
-	Answer                 *displaymodel.AskAnswerWithTree `json:"answer"`
+	legionkit.WorkflowIssueWait `dispatch:"private"`
+	Answer                      *displaymodel.AskAnswerWithTree `json:"answer"`
 }
 
 type workflowPeopleRead struct {
@@ -58,7 +60,7 @@ type workflowPeopleRead struct {
 
 type workflowApprovalRead struct {
 	workflowstore.WorkflowApproval
-	Review *core.ArtifactReviewRead `json:"review"`
+	Review *documentkit.ArtifactReviewRead `json:"review"`
 }
 
 type workflowWaitRead struct {
@@ -78,7 +80,7 @@ func newWorkflowPeopleRead(people workflowstore.WorkflowPeople, reader *texttree
 		line := &read.Approvals[index]
 		line.WorkflowApproval = approval
 		if review := approval.Review; review != nil {
-			line.Review = &core.ArtifactReviewRead{ArtifactReview: *review}
+			line.Review = &documentkit.ArtifactReviewRead{ArtifactReview: *review}
 			line.Review.Shape(reader)
 		}
 	}
@@ -89,7 +91,7 @@ func newWorkflowPeopleRead(people workflowstore.WorkflowPeople, reader *texttree
 		read.Waits[index] = workflowWaitRead{
 			WorkflowWait: wait,
 			Answer:       texttrees.NewAskAnswer(wait.Answer, reader),
-			Resolution:   core.NewAskResolutionWithTree(wait.Resolution, reader),
+			Resolution:   documentkit.NewAskResolutionWithTree(wait.Resolution, reader),
 		}
 	}
 	return read
@@ -144,7 +146,7 @@ func (s *Server) writeWorkflowWait(w http.ResponseWriter, r *http.Request, write
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	role, err := core.ReadIssueActorRole(ctx, tx, issue, writer.Actor)
+	role, err := legionkit.ReadIssueActorRole(ctx, tx, issue, writer.Actor)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -276,7 +278,7 @@ func requireUnstoppedWaitSession(ctx context.Context, tx pgx.Tx, issue, session 
 		launches = []sessionLaunch{{run: uuid.Nil.String(), team: issue}}
 	}
 	for _, launch := range launches {
-		if err := core.RequireUnstoppedTaskLaunch(ctx, tx, core.RunReportTarget{Issue: issue, Run: launch.run}, launch.launch, launch.team); err != nil {
+		if err := legionkit.RequireUnstoppedTaskLaunch(ctx, tx, core.RunReportTarget{Issue: issue, Run: launch.run}, launch.launch, launch.team); err != nil {
 			return err
 		}
 	}

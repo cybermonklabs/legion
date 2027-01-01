@@ -129,7 +129,7 @@ func (s *Store) tryStepSessionTuples(ctx context.Context, session, turn string, 
 		}
 	}
 	if turn != "" {
-		if err := endBatchTurn(ctx, tx, turn); err != nil {
+		if err := endBatchTurn(ctx, tx, turn, walkedBlocks{}); err != nil {
 			return SessionTuplesState{}, err
 		}
 	}

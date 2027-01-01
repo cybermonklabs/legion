@@ -12,18 +12,17 @@ import (
 	pgx "github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
 // What the tests of issues alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
-
-var ControllerRuleFaultsForTest = controllerRuleFaults
-
-const ConversationViewForTest = conversationView
 
 type IssueStreamFieldsForTest struct {
 	Reader *apiissues.IssueBlock
@@ -40,17 +39,7 @@ func ReplayRecoveredForTest[T core.RecoveryPoint](
 	return core.ReplayRecovered[T](s.Server, replay)
 }
 
-var RunParentStatusRepairAtBootForTest = func(arg0 context.Context, arg1 core.Deps) (*server, error) {
-	result0, result1 := usecases.RunParentStatusRepairAtBootForAPI(arg0, arg1)
-	return func(state *core.Server) *server {
-		if state == nil {
-			return nil
-		}
-		return &server{Server: state}
-	}(result0), result1
-}
-
-var ServerAskUsesForTest = (*server).AskUses
+var ServerAskUsesForTest = func(s *server) *asking.Asks { return conversationkit.Of(s.Server).AskUses() }
 
 func ServerConfiguredNewIssueForTest(v *server, r *http.Request) (core.NewIssueSettings, error) {
 	return apiissues.ServerConfiguredNewIssueForTest(&apiissues.Server{Server: v.Server}, r)
@@ -70,12 +59,12 @@ func ServerGetNewIssueSettingsFuncForTest(v *server) func(w http.ResponseWriter,
 	return (&apiissues.Server{Server: v.Server}).GetNewIssueSettings
 }
 
-var ServerInPlainReadSnapshotForTest = (*server).InPlainReadSnapshot
-
-var ServerInReadSnapshotForTest = (*server).InReadSnapshot
+var ServerInPlainReadSnapshotForTest = func(s *server, ctx context.Context, read func(pgx.Tx) error) error {
+	return apiissues.Of(s.Server).InPlainReadSnapshot(ctx, read)
+}
 
 func ServerIssueStreamBeforeFetchForTest(v *server) *func(ctx context.Context, fetch int, tx pgx.Tx) error {
-	return &v.IssueStreamBeforeFetch
+	return &v.Hooks.IssueStreamBeforeFetch
 }
 
 func ServerIssueStreamBlockCapForTest(v *server) *int { return &v.IssueStreamBlockCap }
@@ -90,9 +79,11 @@ func ServerIssueStreamStatementTimeoutForTest(v *server) *time.Duration {
 
 var ServerListRouteRosterForTest = (*server).ListRouteRoster
 
-var ServerLoadIssueWithProgressForTest = (*server).LoadIssueWithProgress
+var ServerLoadIssueWithProgressForTest = func(s *server, ctx context.Context, q core.Queryer, key string) (model.Issue, model.IssueProgress, error) {
+	return issuekit.Of(s.Server).LoadIssueWithProgress(ctx, q, key)
+}
 
-func ServerPriorityPageOffForTest(v *server) *bool { return &v.PriorityPageOff }
+func ServerPriorityPageOffForTest(v *server) *bool { return &v.Hooks.PriorityPageOff }
 
 func ServerPublishPendingRankOrderForTest(v *server, ctx context.Context) (bool, error) {
 	return apiissues.ServerPublishPendingRankOrderForTest(&apiissues.Server{Server: v.Server}, ctx)
@@ -106,7 +97,7 @@ var ServerQueryListingAtCutForTest = func(s *server, arg0 context.Context, arg1 
 	return (&apiissues.Server{Server: s.Server}).QueryListingAtCut(arg0, arg1, arg2, arg3)
 }
 
-var ServerReadIssueForTest = func(s *server, arg0 context.Context, arg1 model.Actor, arg2 string, arg3 bool, arg4 apiissues.IssueReadParts) (core.IssueDetail, error) {
+var ServerReadIssueForTest = func(s *server, arg0 context.Context, arg1 model.Actor, arg2 string, arg3 bool, arg4 apiissues.IssueReadParts) (apiissues.IssueDetail, error) {
 	return (&apiissues.Server{Server: s.Server}).ReadIssue(arg0, arg1, arg2, arg3, arg4)
 }
 
@@ -144,4 +135,6 @@ var ServerShapeComponentsReasonsForTest = func(s *server, arg0 *http.Request, ar
 
 var ServerSinceHorizonForTest = (*server).SinceHorizon
 
-var ServerWriteIssueForTest = (*server).WriteIssue
+var ServerWriteIssueForTest = func(s *server, ctx context.Context, call core.IssueWriteCall) (issuekit.IssueWriteResult, error) {
+	return issuekit.Of(s.Server).WriteIssue(ctx, call)
+}

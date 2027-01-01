@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -651,7 +652,7 @@ func TestGoingRequestGivesItsRunAConnectionMarkOfItsOwn(t *testing.T) {
 
 	marked := poolguard.WithTransactionTracking(context.Background())
 	request := httptest.NewRequestWithContext(marked, http.MethodPost, "/api/v2/going-requests", nil)
-	request = api.WithDecodedV2ForTest(request, core.NewV2RequestForTest(core.V2RequestFieldsForTest{BodyRead: true, Body: apigoing.CreateGoingRequestInputForTest{Words: "who holds the connection?"}}))
+	request = requestkit.WithDecodedV2ForTest(request, core.NewV2RequestForTest(core.V2RequestFieldsForTest{BodyRead: true, Body: apigoing.CreateGoingRequestInputForTest{Words: "who holds the connection?"}}))
 	request.Header.Set("X-Dispatch-User", "alice")
 	response := httptest.NewRecorder()
 	api.ServerCreateGoingRequestV2ForTest(rig.Server, response, testserver.WithAdmittedCaller(t, rig.Server, request))
@@ -686,7 +687,7 @@ func TestGoingRequestAnswersTheFailureWhenItsRunCannotBeDetached(t *testing.T) {
 	defer release()
 
 	request := httptest.NewRequestWithContext(held, http.MethodPost, "/api/v2/going-requests", nil)
-	request = api.WithDecodedV2ForTest(request, core.NewV2RequestForTest(core.V2RequestFieldsForTest{BodyRead: true, Body: apigoing.CreateGoingRequestInputForTest{Words: "who answers a run nothing can detach?"}}))
+	request = requestkit.WithDecodedV2ForTest(request, core.NewV2RequestForTest(core.V2RequestFieldsForTest{BodyRead: true, Body: apigoing.CreateGoingRequestInputForTest{Words: "who answers a run nothing can detach?"}}))
 	request.Header.Set("X-Dispatch-User", "alice")
 	response := httptest.NewRecorder()
 	api.ServerCreateGoingRequestV2ForTest(rig.Server, response, request)
