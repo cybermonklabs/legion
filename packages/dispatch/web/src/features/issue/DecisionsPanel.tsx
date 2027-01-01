@@ -400,35 +400,30 @@ function PartsList({
   spec: Artifact | undefined;
 }): ReactNode {
   const list = useRef<HTMLDivElement>(null);
-  const kept = useRef<string | undefined>(undefined);
+  const held = useRef<Element | undefined>(undefined);
   useEffect(() => {
     const root = list.current;
-    const pressed = (event: MouseEvent) => {
+    const focused = (event: FocusEvent) => {
       const target = event.target instanceof Element ? event.target : null;
-      if (target?.closest('[data-decision-act="keep"]') == null) return;
-      kept.current = target.closest("[data-decision]")?.getAttribute("data-decision") ?? undefined;
+      held.current = target?.closest("li[data-decision]") ?? undefined;
     };
     root?.addEventListener("keydown", pressDecisionKey);
-    root?.addEventListener("click", pressed, true);
+    root?.addEventListener("focusin", focused);
     return () => {
       root?.removeEventListener("keydown", pressDecisionKey);
-      root?.removeEventListener("click", pressed, true);
+      root?.removeEventListener("focusin", focused);
     };
   }, []);
   useLayoutEffect(() => {
-    const id = kept.current;
+    const item = held.current;
     const root = list.current;
-    if (id === undefined || root === null) return;
+    if (item === undefined || root === null || item.isConnected) return;
+    held.current = undefined;
     const active = document.activeElement;
-    if (active !== null && active !== document.body) {
-      if (active.closest("[data-decision]")?.getAttribute("data-decision") !== id) {
-        kept.current = undefined;
-      }
-      return;
-    }
-    kept.current = undefined;
+    if (active !== null && active !== document.body) return;
+    const id = item.getAttribute("data-decision") ?? "";
     root
-      .querySelector<HTMLElement>(`[data-decision="${CSS.escape(id)}"] [data-decision-card] h3 a`)
+      .querySelector<HTMLElement>(`li[data-decision="${CSS.escape(id)}"] [data-decision-card] h3 a`)
       ?.focus({ preventScroll: true });
   });
   const drawn = decisionParts(entries, parts.rules);
