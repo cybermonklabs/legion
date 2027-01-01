@@ -1,0 +1,1802 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"os"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+)
+
+const (
+	genParent = "LEGION-541"
+	genIdle   = "LEGION-542"
+	genFiller = "LEGION-543"
+)
+
+var (
+	genOther      = dispatch.Actor{Kind: "session", ID: "ses_other"}
+	genThird      = dispatch.Actor{Kind: "session", ID: "ses_third"}
+	genWorker     = dispatch.Actor{Kind: "session", ID: "ses-" + xpRoot}
+	genController = dispatch.Actor{Kind: "session", ID: "ses_controller"}
+	genPod        = dispatch.Actor{Kind: "session", ID: "ses_of_a_person"}
+	genDaemon     = dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(xpRoot)}
+)
+
+type genState struct {
+	status, parent       string
+	labeled, bound, free bool
+	parentStatus         string
+	parentLabeled        bool
+	fails                int
+}
+
+type genEvent struct {
+	key, kind string
+	actor     dispatch.Actor
+	payload   map[string]any
+	asked     bool
+	after     genState
+}
+
+func (s *genState) ancestors() []string {
+	switch s.parent {
+	case "":
+		return []string{}
+	case xpParent:
+		return []string{xpParent, xpStopped}
+	}
+	return []string{s.parent}
+}
+
+func (s *genState) root(kind string, actor dispatch.Actor, changed []string, extra map[string]any) genEvent {
+	labels := []string{}
+	if s.labeled {
+		labels = []string{dispatch.LegionLabel}
+	}
+	payload := map[string]any{"key": xpRoot, "title": xpRoot, "rank": "Y", "resolved_repo": gcRepo, "labels": labels, "status": s.status, "changed": changed, "parent": nil, "ancestors": s.ancestors()}
+	if s.parent != "" {
+		payload["parent"] = s.parent
+	}
+	for k, v := range extra {
+		payload[k] = v
+	}
+	return genEvent{key: xpRoot, kind: kind, actor: actor, payload: payload, after: *s}
+}
+
+func (s *genState) above(kind string, changed []string, extra map[string]any) genEvent {
+	labels := []string{}
+	if s.parentLabeled {
+		labels = []string{dispatch.LegionLabel}
+	}
+	payload := map[string]any{"key": genParent, "title": genParent, "rank": "A", "resolved_repo": gcRepo, "labels": labels, "status": s.parentStatus, "changed": changed, "parent": nil, "ancestors": []string{}}
+	for k, v := range extra {
+		payload[k] = v
+	}
+	return genEvent{key: genParent, kind: kind, actor: gcPerson, payload: payload, after: *s}
+}
+
+type genStep func(s *genState) []genEvent
+
+func genMove(status string, actor dispatch.Actor, role string) genStep {
+	return func(s *genState) []genEvent {
+		if s.status == status {
+			return nil
+		}
+		if role == "" && actor.Kind == "session" && actor.ID != genDaemon.ID && s.parent != "" && dispatch.Parked(status) {
+			if status != "backlog" || !slices.Contains([]string{"in_progress", "testing", "retro"}, s.status) {
+				return nil
+			}
+			role = "managing_parent"
+		}
+		changed, extra := []string{"status"}, map[string]any{}
+		if s.status == record.DoneStatus {
+			changed, extra["closed_at"] = append(changed, "closed_at"), nil
+		}
+		if role != "" {
+			extra["status_role"] = role
+		}
+		s.status = status
+		return []genEvent{s.root("issue.updated", actor, changed, extra)}
+	}
+}
+
+func genClose(disposition string) genStep {
+	return func(s *genState) []genEvent {
+		if s.status == record.DoneStatus {
+			return nil
+		}
+		s.status = record.DoneStatus
+		s.fails++
+		close := map[string]any{"disposition": disposition, "request_id": nil}
+		actor := gcPerson
+		switch disposition {
+		case "verified":
+			close["request_id"], actor = "a45df778-7cbd-44bf-88a8-904d3f019d26", genDaemon
+		case "cancelled":
+			close["reason"] = "The work is not wanted."
+		}
+		return []genEvent{s.root("issue.closed", actor, []string{"status", "closed_at"},
+			map[string]any{"closed_at": time.Date(2026, 12, 27, 13, s.fails, 0, 0, time.UTC), "close": close})}
+	}
+}
+
+func genParentCloses(disposition string) genStep {
+	return func(s *genState) []genEvent {
+		if s.free || s.parentStatus != "in_progress" {
+			return nil
+		}
+		s.parentStatus = record.DoneStatus
+		request := any(nil)
+		if disposition == "verified" {
+			request = "a45df778-7cbd-44bf-88a8-904d3f019d26"
+		}
+		event := s.above("issue.closed", []string{"status", "closed_at"}, map[string]any{"closed_at": time.Date(2026, 12, 27, 14, 0, 0, 0, time.UTC),
+			"close": map[string]any{"disposition": disposition, "request_id": request}})
+		if disposition == "verified" {
+			event.actor = genDaemon
+		}
+		return []genEvent{event}
+	}
+}
+
+func genFail(retracts bool) genStep {
+	return func(s *genState) []genEvent {
+		if s.status != record.DoneStatus {
+			return nil
+		}
+		s.fails++
+		payload := map[string]any{"issue": xpRoot, "check_issue": xpRoot, "result_id": fmt.Sprintf("3ab0fc1f-926a-4b93-a902-%012d", s.fails),
+			"check_block_id": "default-doc", "verdict": "fail", "commit_sha": "8d393bec13e211a3d9c8d00b5ea2fa543897ebea"}
+		events := []genEvent{{key: xpRoot, kind: "result.recorded", actor: gcPerson, payload: payload, after: *s}}
+		if retracts {
+			events = append(events, genEvent{key: xpRoot, kind: "result.retracted", actor: gcPerson, payload: payload, after: *s})
+		}
+		return events
+	}
+}
+
+func genLabel(on bool, actor dispatch.Actor, role string) genStep {
+	return func(s *genState) []genEvent {
+		if s.labeled == on {
+			return nil
+		}
+		s.labeled = on
+		extra := map[string]any{"legion_label_change": "added"}
+		if !on {
+			extra["legion_label_change"] = "removed"
+		}
+		if role != "" {
+			extra["status_role"] = role
+		}
+		return []genEvent{s.root("issue.updated", actor, []string{"labels"}, extra)}
+	}
+}
+
+func (s *genState) stopBelow(cause string) []genEvent {
+	if s.parent != genParent || s.status == record.DoneStatus {
+		return nil
+	}
+	return []genEvent{{key: xpRoot, kind: intake.StopReachedEventType, actor: gcPerson, payload: map[string]any{"by": genParent, "cause": cause}, after: *s}}
+}
+
+func genEdit(parent string, actor dispatch.Actor, role string, binds bool) genStep {
+	return func(s *genState) []genEvent {
+		if s.free {
+			return []genEvent{s.root("issue.updated", gcPerson, []string{"title"}, nil)}
+		}
+		if s.parent == parent {
+			return nil
+		}
+		s.parent, s.bound = parent, binds
+		var extra map[string]any
+		if role != "" {
+			extra = map[string]any{"status_role": role}
+		}
+		return []genEvent{s.root("issue.updated", actor, []string{"parent"}, extra)}
+	}
+}
+
+func genQuiet(bound bool) genStep {
+	return func(s *genState) []genEvent {
+		if s.parent == "" || s.bound == bound {
+			return nil
+		}
+		s.bound = bound
+		return []genEvent{{after: *s}}
+	}
+}
+
+var genSteps = map[string]genStep{
+	"P": genMove("backlog", gcPerson, ""), "Pi": genMove("icebox", gcPerson, ""), "Pg": genMove("triage", gcPerson, ""),
+	"Ps": genMove("backlog", genOther, ""), "Pc": genMove("backlog", genController, "controller"),
+	"T": genMove("todo", gcPerson, ""), "Tc": genMove("todo", genController, "controller"), "Ts": genMove("todo", genOther, ""),
+	"Tw": genMove("todo", genWorker, ""), "Tt": genMove("todo", genThird, ""), "Tp": genMove("todo", genPod, "person"),
+	"Ta": func(s *genState) []genEvent {
+		events := genMove("todo", genDaemon, "")(s)
+		for i := range events {
+			events[i].asked = true
+		}
+		return events
+	},
+	"I": genMove("in_progress", gcPerson, ""), "Is": genMove("in_progress", genOther, ""), "Id": genMove("in_progress", genDaemon, ""),
+	"E": genMove("testing", genOther, ""), "R": genMove("retro", genDaemon, ""),
+	"U": genLabel(false, gcPerson, ""), "Uc": genLabel(false, genController, "controller"), "L": genLabel(true, gcPerson, ""), "Ls": genLabel(true, genOther, ""),
+	"UP": func(s *genState) []genEvent {
+		if !s.labeled || dispatch.Parked(s.status) || s.status == record.DoneStatus {
+			return nil
+		}
+		s.labeled, s.status = false, "backlog"
+		return []genEvent{s.root("issue.updated", gcPerson, []string{"status", "labels"}, map[string]any{"legion_label_change": "removed"})}
+	},
+	"LT": func(s *genState) []genEvent {
+		if s.labeled || s.status == "todo" || s.status == record.DoneStatus {
+			return nil
+		}
+		s.labeled, s.status = true, "todo"
+		return []genEvent{s.root("issue.updated", gcPerson, []string{"status", "labels"}, map[string]any{"legion_label_change": "added"})}
+	},
+	"V": genClose("verified"), "O": genClose("ordinary"), "X": genClose("cancelled"), "F": genFail(false), "Fr": genFail(true),
+	"B": func(s *genState) []genEvent {
+		if s.status != "backlog" {
+			return nil
+		}
+		if s.free || s.parent == "" {
+			return []genEvent{s.root("issue.updated", gcPerson, []string{}, nil)}
+		}
+		return []genEvent{s.root("issue.updated", gcPerson, []string{}, map[string]any{"status_rights": true})}
+	},
+	"C": func(s *genState) []genEvent {
+		return []genEvent{s.root("issue.updated", genOther, []string{"priority"}, nil)}
+	},
+	"Nb": func(s *genState) []genEvent {
+		if s.free || s.parentStatus != "in_progress" {
+			return nil
+		}
+		s.parentStatus = "backlog"
+		return append([]genEvent{s.above("issue.updated", []string{"status"}, nil)}, s.stopBelow("backlog")...)
+	},
+	"Nl": func(s *genState) []genEvent {
+		if s.free || !s.parentLabeled || s.parentStatus != "in_progress" {
+			return nil
+		}
+		s.parentLabeled = false
+		return append([]genEvent{s.above("issue.updated", []string{"labels"}, map[string]any{"legion_label_change": "removed"})}, s.stopBelow("label_removed")...)
+	},
+	"Nc": func(s *genState) []genEvent {
+		if s.free || s.parentStatus != "in_progress" {
+			return nil
+		}
+		s.parentStatus = record.DoneStatus
+		return append([]genEvent{s.above("issue.closed", []string{"status", "closed_at"}, map[string]any{"closed_at": time.Date(2026, 12, 27, 14, 0, 0, 0, time.UTC),
+			"close": map[string]any{"disposition": "cancelled", "request_id": nil, "reason": "The work is not wanted."}})}, s.stopBelow("cancelled")...)
+	},
+	"No": genParentCloses("ordinary"), "Nv": genParentCloses("verified"),
+	"Nh": func(s *genState) []genEvent {
+		if s.free || s.parent != genIdle || s.status == record.DoneStatus {
+			return nil
+		}
+		return []genEvent{{key: xpRoot, kind: intake.StopReachedEventType, actor: gcPerson, payload: map[string]any{"cause": "backlog"}, after: *s}}
+	},
+	"Nx": func(s *genState) []genEvent {
+		if s.free || s.parent != xpParent || s.status == record.DoneStatus {
+			return nil
+		}
+		return []genEvent{{key: xpRoot, kind: intake.StopReachedEventType, actor: gcPerson, payload: map[string]any{"by": xpStopped, "by_seq": xpBySeq, "cause": "backlog"}, after: *s}}
+	},
+	"Nt": func(s *genState) []genEvent {
+		if s.free || s.parentStatus != "backlog" {
+			return nil
+		}
+		s.parentStatus = "todo"
+		return []genEvent{s.above("issue.updated", []string{"status"}, nil)}
+	},
+	"Ll": genEdit(genParent, gcPerson, "", false), "Li": genEdit(genIdle, gcPerson, "", false), "Ln": genEdit("", gcPerson, "", false),
+	"Lx": genEdit(xpParent, gcPerson, "", false), "Lf": genEdit(genFiller, gcPerson, "", false),
+	"Lc": genEdit(genParent, genController, "controller", false), "Lb": genEdit(genParent, gcPerson, "", true),
+	"Qb": genQuiet(true), "Qe": genQuiet(false),
+}
+
+type genStart struct {
+	name   string
+	state  genState
+	row    string
+	member bool
+	unseen bool
+}
+
+func genBegins(name string) genStart {
+	at := genStart{name: name, state: genState{status: "in_progress", labeled: true, parentStatus: "in_progress", parentLabeled: true}}
+	base, row, _ := strings.Cut(name, "/")
+	switch base {
+	case "free":
+		at.state.free = true
+	case "own":
+	case "linked":
+		at.state.parent = genParent
+	case "bound":
+		at.state.parent, at.state.bound = genParent, true
+	case "member":
+		at.state.parent, at.state.bound, at.member = genParent, true, true
+	case "loose":
+		at.state.parent, at.member = genParent, true
+	case "unseen", "unseenlinked":
+		at.unseen = true
+		if base == "unseenlinked" {
+			at.state.parent = genParent
+		}
+	case "foreign":
+		at.state.parent = xpParent
+	case "foreignbound":
+		at.state.parent, at.state.bound = xpParent, true
+	default:
+		panic("no start " + name)
+	}
+	if at.row = row; row == "queued" {
+		at.state.status = "todo"
+	}
+	if at.unseen {
+		at.state.status, at.state.labeled = "triage", false
+	}
+	return at
+}
+
+func genRuns(start genStart, codes []string) ([][]genEvent, bool) {
+	state := start.state
+	var steps [][]genEvent
+	for _, code := range codes {
+		events := genSteps[code](&state)
+		if len(events) == 0 {
+			return nil, false
+		}
+		steps = append(steps, events)
+	}
+	return steps, true
+}
+
+type genBoard struct {
+	*xpBoard
+	failing sync.Mutex
+	method  byte
+	left    int
+	fired   bool
+	reads   int
+	hidden  int64
+}
+
+// hide takes one revision of the root out of every read of its log, as a history that Dispatch no longer holds whole.
+func (b *genBoard) hide(revision int64) {
+	b.failing.Lock()
+	defer b.failing.Unlock()
+	b.hidden = revision
+}
+
+func (b *genBoard) shown(key string, events []json.RawMessage) []json.RawMessage {
+	b.failing.Lock()
+	defer b.failing.Unlock()
+	if key != xpRoot || b.hidden == 0 {
+		return events
+	}
+	var kept []json.RawMessage
+	for _, raw := range events {
+		var at struct {
+			Seq int64 `json:"seq"`
+		}
+		if err := json.Unmarshal(raw, &at); err != nil {
+			panic(err)
+		}
+		if at.Seq != b.hidden {
+			kept = append(kept, raw)
+		}
+	}
+	return kept
+}
+
+func (b *genBoard) snapshotReads() int {
+	b.failing.Lock()
+	defer b.failing.Unlock()
+	return b.reads
+}
+
+// arm makes the nth read of the root by the method that point names fail once: p a page of its log, a its
+// log after a sequence, e one event, s its workflow, i its row. Point "none" makes none fail.
+func (b *genBoard) arm(point string) {
+	b.failing.Lock()
+	defer b.failing.Unlock()
+	b.method, b.left = 0, 0
+	if point != "" && point != "none" {
+		b.method, b.left = point[0], int(point[1]-'0')
+	}
+}
+
+func (b *genBoard) fails(method byte, key string) error {
+	b.failing.Lock()
+	defer b.failing.Unlock()
+	if key == xpRoot && method == 's' {
+		b.reads++
+	}
+	if key != xpRoot || method != b.method || b.left == 0 {
+		return nil
+	}
+	if b.left--; b.left != 0 {
+		return nil
+	}
+	b.fired = true
+	return &dispatch.TransientError{Err: errors.New("the tester's stand-in Dispatch does not answer this read once")}
+}
+
+func (b *genBoard) EventsPage(ctx context.Context, key string, after int64) (dispatch.EventPage, error) {
+	if err := b.fails('p', key); err != nil {
+		return dispatch.EventPage{}, err
+	}
+	page, err := b.xpBoard.EventsPage(ctx, key, after)
+	page.Events = b.shown(key, page.Events)
+	return page, err
+}
+
+func (b *genBoard) EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error) {
+	if err := b.fails('a', key); err != nil {
+		return nil, err
+	}
+	events, err := b.xpBoard.EventsAfter(ctx, key, after)
+	return b.shown(key, events), err
+}
+
+func (b *genBoard) IssueEvent(ctx context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	if err := b.fails('e', key); err != nil {
+		return nil, false, err
+	}
+	return b.xpBoard.IssueEvent(ctx, key, id)
+}
+
+func (b *genBoard) WorkflowSnapshot(ctx context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+	if err := b.fails('s', key); err != nil {
+		return dispatch.WorkflowSnapshot{}, err
+	}
+	snapshot, err := b.xpBoard.WorkflowSnapshot(ctx, key)
+	return genLifecycle(ctx, b.xpBoard, key, snapshot, err)
+}
+
+func (b *genBoard) DeliveryRank(ctx context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
+	listed, err := b.ListIssues(ctx, project, nil)
+	return rankFromListing(project, returned, starting, holding, waiting, listed), err
+}
+
+func (b *genBoard) IssueRow(ctx context.Context, key string) (dispatch.Issue, error) {
+	if err := b.fails('i', key); err != nil {
+		return dispatch.Issue{}, err
+	}
+	issue, err := b.xpBoard.IssueRow(ctx, key)
+	if err == nil {
+		issue.Project, _, _ = strings.Cut(key, "-")
+	}
+	return issue, err
+}
+
+type genRig struct {
+	*xpRig
+	served          *genBoard
+	notices         []string
+	moves           []int64
+	unread          bool
+	row             string
+	alone           bool
+	state           genState
+	owed            []intake.IssueHint
+	failing, broken []string
+	rounds, seen    int
+}
+
+func newGenRig(t *testing.T, start genStart) *genRig {
+	t.Helper()
+	g := &genRig{xpRig: newXPRig(t, xpShape{}), state: start.state, row: start.row}
+	g.run(`update issues set parent = nullif($2, ''), handout_seq = last_dispatch_seq where key = $1`, xpRoot, start.state.parent)
+	putOutboxIssue(t, g.pool, record.NewStore(), record.Issue{Key: genParent, Tree: genParent, Project: "LEGION", Title: genParent, Repo: gcRepo,
+		DefaultBranch: "main", GitHubRepo: gcRepo, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
+		Rank: "A", LastDispatchSeq: 1, HandedOver: true})
+	g.run(`insert into slots (issue, index, admitted_at) values ($1, 1, now())`, genParent)
+	g.run(`update issues set handout_seq = last_dispatch_seq where key = $1`, genParent)
+	approved := 1
+	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), g.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutGate(ctx, tx, record.DesignGate{Issue: genParent, Step: record.DesignStepSpec, ArtifactID: "7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26",
+			LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	open := []string{genParent, xpRoot}
+	if start.row == "queued" {
+		open = open[:1]
+		g.run(`delete from slots where issue = $1`, xpRoot)
+		g.run(`delete from claims where issue = $1`, xpRoot)
+		g.run(`delete from issues where key = $1`, xpRoot)
+		if start.unseen {
+			g.forget(xpRoot)
+		} else {
+			putOutboxIssue(t, g.pool, record.NewStore(), record.Issue{Key: xpRoot, Tree: xpRoot, Parent: record.ParentOf(start.state.parent), Project: "LEGION", Title: xpRoot, Repo: gcRepo,
+				DefaultBranch: "main", GitHubRepo: gcRepo, Phase: phase.Admitted, Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: "C", LastDispatchSeq: 1, HandedOver: true})
+		}
+	}
+	if start.member {
+		open = open[:1]
+		g.run(`update issues set tree = $2, handout_seq = 0 where key = $1`, xpRoot, genParent)
+		g.run(`update claims set tree = $2 where issue = $1`, xpRoot, genParent)
+	}
+	if start.member && start.row != "queued" {
+		putOutboxIssue(t, g.pool, record.NewStore(), record.Issue{Key: genFiller, Tree: genFiller, Project: "LEGION", Title: genFiller, Repo: gcRepo,
+			DefaultBranch: "main", GitHubRepo: gcRepo, Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog", Rank: "B", LastDispatchSeq: 1})
+		g.board.put(genFiller, "backlog", "", false)
+	}
+	for _, tree := range open {
+		if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), g.pool, func(ctx context.Context, tx pgx.Tx) error { return openTreeTx(ctx, tx, "LEGION", tree) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g.served = &genBoard{xpBoard: g.board}
+	g.w.dispatch, g.queue.client = g.served, g.served
+	g.board.put(genParent, "in_progress", "", true)
+	g.board.put(genIdle, "in_progress", "", false)
+	g.show(start.state)
+	if start.unseen || start.member {
+		g.board.mu.Lock()
+		g.board.issues[xpRoot].seq = 0
+		g.board.mu.Unlock()
+		labels := []string{}
+		if start.state.labeled {
+			labels = append(labels, dispatch.LegionLabel)
+		}
+		g.board.store(xpRoot, "issue.created", gcPerson, map[string]any{"key": xpRoot, "title": xpRoot, "rank": "Y", "resolved_repo": gcRepo,
+			"status": start.state.status, "parent": start.state.parent, "labels": labels})
+	}
+	switch start.row {
+	case "":
+	case "queued":
+		if start.unseen {
+			if got := readIssue(t, g.pool, xpRoot); got != nil {
+				t.Fatalf("the new issue is recorded already: %+v", got)
+			}
+		} else if got := g.issue(); got.Phase != phase.Admitted || got.Status != "todo" {
+			t.Fatalf("the waiting root is %+v", got)
+		}
+		putOutboxIssue(t, g.pool, record.NewStore(), record.Issue{Key: genFiller, Tree: genFiller, Project: "LEGION", Title: genFiller, Repo: gcRepo,
+			DefaultBranch: "main", GitHubRepo: gcRepo, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
+			Rank: "B", LastDispatchSeq: 1, HandedOver: true})
+		g.run(`insert into slots (issue, index, admitted_at) values ($1, 0, now())`, genFiller)
+		g.run(`update issues set handout_seq = last_dispatch_seq where key = $1`, genFiller)
+		g.board.put(genFiller, "in_progress", "", true)
+	case "held":
+		g.run(`update issues set phase = 'held', held_from = 'implementing', hold_reason = 'escalated' where key = $1`, xpRoot)
+	default:
+		g.run(`update issues set phase = $2 where key = $1`, xpRoot, start.row)
+	}
+	return g
+}
+
+// forget leaves no row of the issue in any table that names an issue, as before Legion ever saw it.
+func (g *genRig) forget(key string) {
+	g.t.Helper()
+	g.run(fmt.Sprintf(`do $$
+declare at record; left_over bigint;
+begin
+	for round in 1..4 loop
+		for at in select c.table_name as name from information_schema.columns c join information_schema.tables t using (table_schema, table_name)
+			where c.table_schema = current_schema() and c.column_name = 'issue' and t.table_type = 'BASE TABLE' loop
+			begin
+				execute format('delete from %%I where issue = %%L', at.name, '%[1]s');
+			exception when foreign_key_violation then null;
+			end;
+		end loop;
+	end loop;
+	for at in select c.table_name as name from information_schema.columns c join information_schema.tables t using (table_schema, table_name)
+		where c.table_schema = current_schema() and c.column_name = 'issue' and t.table_type = 'BASE TABLE' loop
+		execute format('select count(*) from %%I where issue = %%L', at.name, '%[1]s') into left_over;
+		if left_over > 0 then raise exception '%% rows of %% are left in %%', left_over, '%[1]s', at.name; end if;
+	end loop;
+end $$`, key))
+}
+
+func (g *genRig) run(query string, args ...any) {
+	g.t.Helper()
+	if _, err := g.pool.Exec(g.t.Context(), query, args...); err != nil {
+		g.t.Fatalf("%s: %v", query, err)
+	}
+}
+
+func (g *genRig) show(state genState) {
+	g.board.mu.Lock()
+	defer g.board.mu.Unlock()
+	root, above := g.board.issues[xpRoot], g.board.issues[genParent]
+	root.status, root.parent, root.labeled, root.taskParent = state.status, state.parent, state.labeled, state.bound
+	above.status, above.labeled = state.parentStatus, state.parentLabeled
+	g.state = state
+}
+
+func (g *genRig) store(events []genEvent) []intake.IssueHint {
+	g.t.Helper()
+	var hints []intake.IssueHint
+	for _, event := range events {
+		if event.kind == "" {
+			g.show(event.after)
+			continue
+		}
+		if event.asked {
+			recordOwnWriteIn(g.t, g.pool, record.OwnWriteAsker{Issue: xpRoot, ReadingSeq: g.board.revision(xpRoot), Status: "todo",
+				Requester: record.RequesterPerson, Person: gcPerson.ID, Operation: fmt.Sprintf("asked-at-%d", g.board.revision(xpRoot))})
+		}
+		if event.payload["by"] == genParent {
+			event.payload["by_seq"] = g.board.revision(genParent)
+		}
+		g.show(event.after)
+		hint := g.board.store(event.key, event.kind, event.actor, event.payload)
+		changed, _ := event.payload["changed"].([]string)
+		status, _ := event.payload["status"].(string)
+		hint.ParentChanged = slices.Contains(changed, "parent")
+		hint.Lifecycle = event.kind == "issue.updated" && (event.payload["legion_label_change"] == "removed" ||
+			slices.Contains(changed, "status") && (dispatch.Parked(status) || status == "triage" || status == "todo"))
+		hints = append(hints, hint)
+		if event.key == xpRoot && slices.Contains(changed, "status") {
+			g.moves = append(g.moves, hint.Revision)
+		}
+		if event.kind == intake.StopReachedEventType && event.key == xpRoot {
+			g.notices = append(g.notices, intake.DispatchEventID(hint.Event))
+		}
+	}
+	return hints
+}
+
+func (g *genRig) untaken() int {
+	g.t.Helper()
+	if len(g.notices) == 0 {
+		return 0
+	}
+	taken, err := intake.Applied(g.t.Context(), g.pool, "dispatch", g.notices)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	left := 0
+	for _, id := range g.notices {
+		if !taken[id] {
+			left++
+		}
+	}
+	return left
+}
+
+func (g *genRig) settle() {
+	g.t.Helper()
+	for range 6 {
+		(&gcRig{t: g.t, queue: g.queue}).settle()
+		switch {
+		case g.w.owesIssueReconcile():
+			g.w.reconcileOwed(g.t.Context())
+		case g.queue.owesRetry():
+			g.queue.retry(g.t.Context())
+		default:
+			return
+		}
+	}
+	(&gcRig{t: g.t, queue: g.queue}).settle()
+}
+
+func (g *genRig) deliver(hints ...intake.IssueHint) {
+	g.t.Helper()
+	g.owed = append(g.owed, hints...)
+	for range 3 {
+		var again []intake.IssueHint
+		g.failing = nil
+		for _, hint := range g.owed {
+			done := make(chan error, 1)
+			if !g.queue.offer(g.t.Context(), hint, func(err error) { done <- err }) {
+				g.t.Fatalf("the issue worker refused event %d of %s", hint.Event, hint.Issue)
+			}
+			if err := <-done; err != nil {
+				again, g.failing = append(again, hint), append(g.failing, fmt.Sprintf("%s event %d: %v", hint.Issue, hint.Revision, err))
+			}
+			g.settle()
+		}
+		if g.owed = again; len(again) == 0 {
+			return
+		}
+	}
+}
+
+// genMovesRoot says that a step moves the root's status.
+func genMovesRoot(code string) bool {
+	return strings.ContainsRune("PTIERVOX", rune(code[0])) || code == "UP" || code == "LT"
+}
+
+// genListsMoves says that a listing of this history can show two or more status moves of the root that
+// the daemon has not read, as far as its order alone tells.
+func genListsMoves(c genCase) bool {
+	kind, which, _ := strings.Cut(c.order, ":")
+	unread := 0
+	switch kind {
+	case "order", "admits", "late", "newest", "twice", "between":
+		return false
+	case "mode", "fail":
+		letters, _, _ := strings.Cut(which, ":")
+		for i, code := range c.codes {
+			if genMovesRoot(code) {
+				unread++
+			}
+			switch letters[min(i, len(letters)-1)] {
+			case 'D', 'd':
+				unread = 0
+			case 'L', 'l', 'r', 'b', 'B':
+				if unread >= 2 {
+					return true
+				}
+				unread = 0
+			}
+		}
+		return unread >= 2
+	}
+	for _, code := range c.codes {
+		if genMovesRoot(code) {
+			unread++
+		}
+	}
+	return unread >= 2
+}
+
+// sees notes a listing that shows two or more status moves of a recorded root past its cursor.
+func (g *genRig) sees() {
+	g.t.Helper()
+	recorded := readIssue(g.t, g.pool, xpRoot)
+	if recorded == nil {
+		return
+	}
+	unread := 0
+	for _, at := range g.moves {
+		if at > recorded.LastDispatchSeq {
+			unread++
+		}
+	}
+	g.unread = g.unread || unread >= 2
+}
+
+func (g *genRig) list(boot bool) {
+	g.t.Helper()
+	g.sees()
+	rows, err := g.board.ListIssues(g.t.Context(), "LEGION", nil)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	stepped := boot && os.Getenv("GEN_CATCHUP") == "1"
+	if stepped {
+		g.w.caughtUp = nil
+	}
+	if err := g.w.reconcileTaskAdmission(g.t.Context(), rows, boot); err != nil {
+		g.broken = append(g.broken, fmt.Sprintf("listing: %v", err))
+	}
+	if stepped {
+		if err := g.w.catchUpAwaiting(g.t.Context()); err != nil {
+			g.broken = append(g.broken, fmt.Sprintf("catch-up: %v", err))
+		}
+		if held := g.w.admission.CatchUpHeld(); len(held) > 0 {
+			g.broken = append(g.broken, fmt.Sprintf("the boot still holds %v", held))
+		}
+	}
+	g.settle()
+}
+
+func (g *genRig) restart() {
+	g.t.Helper()
+	queue, err := genQueue(newTaskIssueQueue, g.w, g.served)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	queue.life, queue.lifecycleHandlers = g.w.life, g.w.handlers
+	g.w.taskIssues, g.queue = queue, queue
+	g.list(true)
+	if g.state.labeled && slices.Contains([]string{"todo", "in_progress", "testing", "retro"}, g.state.status) {
+		g.deliver(intake.IssueHint{Issue: xpRoot, Revision: g.board.revision(xpRoot), Reload: true})
+	}
+}
+
+func (g *genRig) admit() {
+	g.t.Helper()
+	g.passes++
+	if _, err := g.w.applyOwedAdmissionPass(g.t.Context(), fmt.Sprintf("generated-%d", g.passes), intake.OwedPass{Since: time.Now()}); err != nil {
+		g.broken = append(g.broken, fmt.Sprintf("admission: %v", err))
+	}
+	drainFixtureRank(g.t, g.pool, g.w.admission, g.served, g.w.handlers...)
+	g.settle()
+}
+
+type genEnd struct {
+	Ends, Tree, Phase, Status, DispatchStatus, StoppedBy, Parent, Told string
+	Generation                                                         uint64
+	ReadmittedSeq, StopSeq, Cursor                                     int64
+	ClosedOnChecks, Lingers, Slotted, Fired                            bool
+	Kept, Carried, Starts, AboveStarts, AboveNotices                   int
+	Gate, Above, Failing                                               string
+}
+
+// writesInProgress says that the daemon queued its own move of the root from todo to in_progress and none
+// of a later status, which its outbox takes to Dispatch before the first architect starts.
+func (g *genRig) writesInProgress() bool {
+	g.t.Helper()
+	var status string
+	if err := g.pool.QueryRow(g.t.Context(), `select coalesce((select payload->>'status' from outbox where issue = $1 and kind = 'dispatch_status' order by id desc limit 1), '')`,
+		xpRoot).Scan(&status); err != nil {
+		g.t.Fatal(err)
+	}
+	return status == "in_progress"
+}
+
+func (g *genRig) gate(got record.Issue) string {
+	g.t.Helper()
+	serving := got.Generation - 1
+	if got.Readmitted() == nil {
+		if g.row != "queued" || got.Phase != phase.Admitted {
+			return "first run"
+		}
+		serving = 0
+	}
+	start := func() error {
+		return g.w.checkArchitectProcessStart(g.t.Context(), supervise.Claim{Token: mustClaimToken(g.t, xpRoot, claim.RoleArchitect), Project: "legion", Tree: got.Tree, Issue: xpRoot,
+			Role: claim.RoleArchitect, Generation: got.Generation, ServingGeneration: serving, State: supervise.StateLaunching})
+	}
+	err := start()
+	if err != nil && g.writesInProgress() {
+		g.board.setStatus(xpRoot, "in_progress")
+		err = start()
+		g.board.setStatus(xpRoot, g.state.status)
+	}
+	if err != nil {
+		return "waits, " + strings.NewReplacer("|", "/", ":", ",", "}", ")", "{", "(").Replace(err.Error())
+	}
+	return "starts"
+}
+
+// heldAtEnd names the change after the readmission of a root that holds a slot, up to Dispatch's newest revision, which its start gate refuses.
+func (g *genRig) heldAtEnd() string {
+	g.t.Helper()
+	got := readIssue(g.t, g.pool, xpRoot)
+	if got == nil || !g.slotted() || got.ReadmittedSeq == 0 || !claim.IsTreeRoot(got.Key, got.Tree) {
+		return ""
+	}
+	return genHeldBy(g, got.ReadmittedSeq)
+}
+
+func (g *genRig) end() genEnd {
+	g.t.Helper()
+	if readIssue(g.t, g.pool, xpRoot) == nil {
+		return genEnd{Ends: "unrecorded", Failing: strings.Join(append(slices.Clone(g.failing), g.broken...), "; ")}
+	}
+	got := g.issue()
+	end := genEnd{Tree: got.Tree, Phase: string(got.Phase), Status: got.Status, DispatchStatus: got.DispatchStatus, StoppedBy: got.StoppedBy, Parent: intake.ParentKey(got.Parent), Told: got.ToldParent,
+		Generation: got.Generation, ReadmittedSeq: got.ReadmittedSeq, StopSeq: got.StopSeq, Cursor: got.LastDispatchSeq,
+		ClosedOnChecks: got.ClosedOnChecksAt != nil, Lingers: got.Lingers(), Slotted: g.slotted(), Fired: g.served.fired, Failing: strings.Join(append(slices.Clone(g.failing), g.broken...), "; ")}
+	if err := g.pool.QueryRow(g.t.Context(), `select (select count(*) from defects where issue = $1 and kind = 'check'),
+		(select count(*) from defects where issue = $1 and kind = 'check' and carried_by = $2),
+		(select count(*) from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'),
+		(select count(*) from outbox where issue = $3 and kind = 'supervise' and payload->>'op' = 'start'),
+		(select count(*) from outbox where issue = $3 and kind = 'notice')`,
+		xpRoot, got.Generation, genParent).Scan(&end.Kept, &end.Carried, &end.Starts, &end.AboveStarts, &end.AboveNotices); err != nil {
+		g.t.Fatal(err)
+	}
+	if above := readIssue(g.t, g.pool, genParent); above != nil {
+		end.Above = fmt.Sprintf("%s/%s/%s/%d", above.Phase, above.Status, above.StoppedBy, above.Generation)
+	}
+	switch {
+	case !claim.IsTreeRoot(got.Key, got.Tree) && record.InWorkflow(got) && got.StoppedBy == "":
+		end.Ends = "memberruns"
+	case !claim.IsTreeRoot(got.Key, got.Tree) && !record.InWorkflow(got):
+		end.Ends = "memberstopped"
+	case record.InWorkflow(got) && end.Slotted && got.StoppedBy == "":
+		end.Ends = "runs"
+	case !end.Slotted && (!record.InWorkflow(got) || got.Phase == phase.Admitted && got.StoppedBy != ""):
+		end.Ends = "stopped"
+	default:
+		end.Ends = "between"
+	}
+	if end.Ends == "runs" || end.Ends == "memberruns" && got.Phase == phase.Admitted && end.Starts > 0 {
+		end.Gate = g.gate(got)
+	}
+	return end
+}
+
+func (g *genRig) play(letter byte, step []genEvent) (late []intake.IssueHint) {
+	g.t.Helper()
+	hints := g.store(step)
+	switch letter {
+	case 'd':
+		g.deliver(hints...)
+	case 'D':
+		g.deliver(hints...)
+		g.admit()
+	case 'l':
+		g.list(false)
+	case 'L':
+		g.list(false)
+		g.admit()
+	case 'b':
+		g.list(false)
+		g.deliver(hints...)
+		g.admit()
+	case 'B':
+		g.list(false)
+		g.admit()
+		g.deliver(hints...)
+		g.admit()
+	case 'r':
+		g.restart()
+	case 'q':
+		return hints
+	case 'x':
+	default:
+		g.t.Fatalf("no mode %q", letter)
+	}
+	return nil
+}
+
+func (g *genRig) read(order string, steps [][]genEvent) {
+	g.t.Helper()
+	all := func() []intake.IssueHint {
+		var hints []intake.IssueHint
+		for _, step := range steps {
+			hints = append(hints, g.store(step)...)
+		}
+		return hints
+	}
+	kind, which, _ := strings.Cut(order, ":")
+	switch kind {
+	case "order":
+		for _, step := range steps {
+			g.deliver(g.store(step)...)
+		}
+	case "admits":
+		for _, step := range steps {
+			g.deliver(g.store(step)...)
+			g.admit()
+		}
+	case "late":
+		g.deliver(all()...)
+	case "newest":
+		hints := all()
+		slices.Reverse(hints)
+		g.deliver(hints...)
+	case "listed":
+		hints := all()
+		g.list(false)
+		g.deliver(hints...)
+	case "listedpass":
+		hints := all()
+		g.list(false)
+		g.admit()
+		g.deliver(hints...)
+	case "restart":
+		hints := all()
+		g.restart()
+		g.deliver(hints...)
+	case "between":
+		for _, step := range steps {
+			hints := g.store(step)
+			g.list(false)
+			g.deliver(hints...)
+		}
+	case "twice":
+		hints := all()
+		g.deliver(append(slices.Clone(hints), hints...)...)
+	case "mode", "gap", "lost":
+		var late []intake.IssueHint
+		for i, step := range steps {
+			late = append(late, g.play(which[min(i, len(which)-1)], step)...)
+			if kind == "gap" && i == 1 || kind == "lost" && i == 0 {
+				g.served.hide(g.board.revision(xpRoot))
+			}
+		}
+		g.deliver(late...)
+	case "fail":
+		letters, point, _ := strings.Cut(which, ":")
+		g.alone = true
+		var late []intake.IssueHint
+		for i, step := range steps {
+			if i == len(steps)-1 {
+				g.served.arm(point)
+			}
+			late = append(late, g.play(letters[min(i, len(letters)-1)], step)...)
+		}
+		g.deliver(late...)
+		g.settle()
+		g.served.arm("none")
+	case "only":
+		hints := all()
+		if n, _ := strconv.Atoi(which); n < len(hints) {
+			g.deliver(hints[n])
+		}
+	case "but":
+		hints := all()
+		if n, _ := strconv.Atoi(which); n < len(hints) {
+			g.deliver(slices.Delete(slices.Clone(hints), n, n+1)...)
+		}
+	case "listings":
+		all()
+		for before := g.end(); ; {
+			g.list(false)
+			g.admit()
+			g.deliver()
+			after := g.end()
+			if after == before {
+				break
+			}
+			if g.rounds++; g.rounds > 12 {
+				g.broken = append(g.broken, "listings do not settle")
+				break
+			}
+			before = after
+		}
+	default:
+		g.t.Fatalf("no order %q", order)
+	}
+}
+
+func genFinish(g *genRig) genEnd {
+	g.t.Helper()
+	g.broken = nil
+	if g.row == "queued" {
+		g.run(`delete from slots where issue = $1`, genFiller)
+		g.run(`delete from issues where key = $1`, genFiller)
+		g.board.setStatus(genFiller, record.DoneStatus)
+	}
+	if g.alone {
+		g.admit()
+		g.settle()
+		g.admit()
+		return g.end()
+	}
+	g.list(false)
+	g.admit()
+	g.deliver()
+	g.admit()
+	return g.end()
+}
+
+type genCase struct {
+	set, start, order string
+	codes             []string
+}
+
+func genCases() []genCase {
+	var cases []genCase
+	seen := map[string]bool{}
+	add := func(set, start string, orders []string, codes ...string) {
+		if _, ok := genRuns(genBegins(start), codes); !ok {
+			return
+		}
+		for _, order := range orders {
+			key := start + " " + strings.Join(codes, ".") + " " + order
+			if slices.Contains([]string{"heldrule", "queuedchild", "sessiontodo", "firstlabel", "labelfirst", "rootnotice", "listedtodo", "gap", "ownsession"}, set) {
+				key = set + " " + key
+			}
+			if !seen[key] {
+				seen[key] = true
+				cases = append(cases, genCase{set: set, start: start, order: order, codes: slices.Clone(codes)})
+			}
+		}
+	}
+	var unseen []string
+	for _, x := range "DqxrL" {
+		for _, y := range "DqxrL" {
+			unseen = append(unseen, "mode:"+string(x)+string(y))
+			for _, z := range "DqxrL" {
+				unseen = append(unseen, "mode:"+string(x)+string(y)+string(z))
+			}
+		}
+	}
+	for _, above := range []string{"Nb", "Nl", "Nc"} {
+		orders := append([]string{"order", "admits", "late", "newest", "listed", "listedpass", "restart", "between", "twice"}, unseen...)
+		add("unseen", "unseen/queued", orders, above, "Ll", "LT")
+		add("unseen", "unseen/queued", orders, "Ll", above, "LT")
+		add("unseen", "unseen/queued", orders, "Ll", "LT")
+		add("unseen", "unseen/queued", orders, "LT")
+		add("unseen", "unseenlinked/queued", orders, above, "LT")
+		add("unseenstop", "unseenlinked/queued", orders, "LT", above)
+		add("unseenstop", "unseen/queued", orders, "Ll", "LT", above)
+		add("unseenstop", "unseen/queued", orders, "LT", "Ll", above)
+		for _, stop := range []string{"P", "U", "X"} {
+			add("unseenstop", "unseen/queued", orders, "LT", stop)
+			add("unseenstop", "unseenlinked/queued", orders, "LT", stop)
+			add("unseenstop", "unseen/queued", orders, above, "Ll", "LT", stop)
+			add("unseenstop", "unseenlinked/queued", orders, above, "LT", stop)
+		}
+	}
+	missed := []string{"mode:DxD", "mode:DxL", "mode:xxD", "mode:Dqd", "mode:DqD", "mode:DDD"}
+	for _, start := range []string{"free", "own", "linked", "bound", "foreign", "foreignbound"} {
+		for _, x := range []string{"P", "Pi", "Ps", "Pc", "O", "V", "U", "Nb", "Nx"} {
+			for _, y := range []string{"T", "Ta", "LT", "Tc", "Ts"} {
+				for _, edit := range []string{"Ln", "Ll", "Lx", "Li", "Lc", "Lb"} {
+					add("missed", start, missed, x, y, edit)
+				}
+			}
+		}
+	}
+	steps := []string{"P", "Pi", "Pg", "Ps", "Pc", "T", "Tc", "Ts", "Tt", "Tp", "Ta", "I", "Is", "Id", "E", "R", "U", "Uc", "L", "Ls", "UP", "LT", "V", "O", "X", "F", "Fr", "B", "C", "Nb", "Nl", "Nc", "Nh", "Nt"}
+	few := []string{"P", "Ps", "Pi", "T", "Tc", "Ts", "U", "L", "V", "O", "Is", "B", "F"}
+	common := []string{"order", "late", "listed", "listings"}
+	rare := []string{"newest", "listedpass", "restart", "between", "twice", "admits", "only:0", "only:1", "only:2", "but:0", "but:1", "but:2"}
+	variants := func(set string, orders []string, before []string, last string) {
+		n := len(before)
+		put := func(edit string, at int) []string {
+			return slices.Insert(slices.Clone(append(slices.Clone(before), last)), at, edit)
+		}
+		add(set, "free", orders, put("Ln", 1)...)
+		for at := 0; at <= n+1; at++ {
+			add(set, "own", orders, put("Ll", at)...)
+		}
+		add(set, "linked", orders, put("Ln", 1)...)
+		add(set, "linked", orders, put("Li", 1)...)
+		add(set, "own", orders, put("Li", 1)...)
+		add(set, "own", orders, put("Lb", 1)...)
+		add(set, "bound", orders, append(slices.Clone(before), last)...)
+		add(set, "bound", orders, append(append(slices.Clone(before), last), "Qe")...)
+		add(set, "bound", orders, put("Ln", 1)...)
+		add(set, "linked", orders, put("Qb", 1)...)
+		add(set, "linked", orders, slices.Concat([]string{"Ln"}, before, []string{"Ll", last})...)
+		add(set, "own", orders, slices.Concat([]string{"Ll"}, before, []string{"Ln", last})...)
+		add(set, "own", orders, slices.Concat([]string{"Ll"}, before, []string{last, "Ln"})...)
+		add(set, "own", orders, slices.Concat([]string{"Lc"}, before, []string{last})...)
+	}
+	minor := []string{"Uc", "Ls", "Fr", "C", "E", "R", "Id", "Tt", "I", "O", "Pc"}
+	for _, x := range steps {
+		for _, y := range steps {
+			if !slices.Contains(minor, x) || !slices.Contains(minor, y) {
+				variants("pairs", common, []string{x}, y)
+			}
+		}
+	}
+	for _, x := range few {
+		for _, y := range few {
+			for _, z := range []string{"T", "P", "V"} {
+				put := []string{x, y, z}
+				add("triples", "free", common[1:], slices.Insert(slices.Clone(put), 1, "Ln")...)
+				for at := range 4 {
+					add("triples", "own", common[1:], slices.Insert(slices.Clone(put), at, "Ll")...)
+				}
+				add("triples", "linked", common[1:], slices.Insert(slices.Clone(put), 2, "Ln")...)
+				add("triples", "bound", common[1:], put...)
+			}
+		}
+	}
+	for _, x := range few {
+		for _, y := range []string{"T", "P", "V", "Ts", "U"} {
+			variants("orders", rare, []string{x}, y)
+		}
+	}
+	modes := func(n int, of string) []string {
+		out := []string{""}
+		for range n {
+			var next []string
+			for _, head := range out {
+				for _, mode := range of {
+					next = append(next, head+string(mode))
+				}
+			}
+			out = next
+		}
+		for i := range out {
+			out[i] = "mode:" + out[i]
+		}
+		return out
+	}
+	some := []string{"P", "Ps", "T", "Ts", "Tc", "Ta", "V", "O", "I", "Is", "U", "L", "LT", "B", "Nb"}
+	three, four := modes(3, "DLxq"), modes(4, "DLx")
+	for _, x := range some {
+		for _, y := range some {
+			add("modes", "free", three, x, "Ln", y)
+			add("modes", "own", three, x, "Ll", y)
+			add("modes", "own", three, x, y, "Ll")
+			add("modes", "linked", three, x, "Ln", y)
+			add("modes", "bound", modes(2, "DLxq"), x, y)
+			for _, z := range some {
+				if !strings.HasPrefix(x+y+z, "T") && !strings.Contains(y+z, "T") {
+					continue
+				}
+				add("modes3", "free", three, x, y, z)
+				add("modes3", "linked", three, x, y, z)
+				add("modes3", "bound", modes(3, "DLx"), x, y, z)
+				if len(x+y+z) <= 4 {
+					add("modes3", "own", four, x, "Ll", y, z)
+				}
+			}
+		}
+	}
+	for _, x := range []string{"P", "Ps", "V"} {
+		for _, y := range []string{"T", "Ta"} {
+			for _, z := range []string{"P", "O", "V", "X", "U"} {
+				for _, last := range []string{"T", "Tc", "Ts", "Ta"} {
+					add("modes4", "free", four, x, y, z, last)
+					add("modes4", "linked", four, x, y, z, last)
+				}
+			}
+		}
+	}
+	every := slices.Concat(common, rare)
+	for _, x := range []string{"P", "Pi", "Ps", "Pc", "O", "V", "U", "I", "Nx"} {
+		for _, y := range []string{"T", "Ta", "Tc", "Ts", "P", "V"} {
+			for _, start := range []string{"foreign", "foreignbound", "linked"} {
+				add("foreign", start, every, x, "Ln", y)
+				add("foreign", start, every, x, y, "Ln")
+				add("foreign", start, every, "Ln", x, y)
+				add("foreign", start, three, x, "Ln", y)
+				add("foreign", start, three, x, y, "Ln")
+				if start == "foreignbound" || !slices.Contains([]string{"P", "Ps", "O", "V"}, x) || y != "T" && y != "Ta" {
+					continue
+				}
+				for _, z := range []string{"I", "P", "O", "T"} {
+					add("foreign", start, four, x, "Ln", y, z)
+				}
+			}
+			add("foreign", "linked", every, x, "Lx", y)
+			add("foreign", "own", every, x, "Lx", y)
+			add("foreign", "own", every, "Lx", x, "Ln", y)
+			add("foreign", "own", four, "Lx", x, "Ln", y)
+			add("foreign", "foreign", every, x, y)
+			add("foreign", "foreignbound", every, x, y)
+			add("foreign", "foreign", every, x, "Ll", y)
+			add("foreign", "foreign", three, x, "Ll", y)
+			add("foreign", "linked", three, x, "Lx", y)
+			add("foreign", "own", three, x, "Lx", y)
+		}
+	}
+	two := modes(2, "DLxqr")
+	for _, start := range []string{"free", "own", "linked", "bound", "foreign"} {
+		for _, x := range []string{"P", "Pi", "Ps", "Pc", "U", "Uc", "V", "O", "X", "Nb", "Nl", "Nc", "Nx", "I", "Is", "Ll", "Ln", "Lx", "Qb", "C"} {
+			add("queued", start+"/queued", append([]string{"order", "listings", "restart"}, modes(1, "DLxqr")...), x)
+			add("attodo", start, append([]string{"listings"}, two...), "T", x)
+			for _, y := range []string{"T", "Ta", "Tc", "Ts", "P", "LT", "Nb", "Nc", "Ln", "Ll"} {
+				add("queued", start+"/queued", append(slices.Clone(every), two...), x, y)
+				add("attodo", start, append(slices.Clone(every), three...), "T", x, y)
+			}
+		}
+	}
+	short := modes(3, "DLx")
+	for _, start := range []string{"own", "linked", "foreign"} {
+		for _, a := range []string{"Ll", "Li", "Lx", "Ln", "Lc"} {
+			for _, b := range []string{"Ll", "Li", "Lx", "Ln", "Lc"} {
+				if a == b {
+					continue
+				}
+				add("parents", start, append(slices.Clone(every), two...), a, b)
+				for _, x := range []string{"P", "T", "V", "Nb"} {
+					add("parents", start, append(slices.Clone(common), short...), x, a, b)
+					add("parents", start, append(slices.Clone(common), short...), a, x, b)
+					add("parents", start, append(slices.Clone(common), short...), a, b, x)
+				}
+				add("parents", start, four, "P", a, b, "T")
+				add("parents", start, four, a, "P", b, "T")
+			}
+		}
+	}
+	for _, start := range []string{"bound", "foreignbound", "linked", "own"} {
+		var bind []string
+		switch start {
+		case "linked":
+			bind = []string{"Qb"}
+		case "own":
+			bind = []string{"Lb"}
+		}
+		for _, first := range []string{"V", "O"} {
+			for _, x := range []string{"P", "Ps", "T", "Ts", "Tc", "Ta", "I", "Is", "F", "U", "Qe", "Ln"} {
+				for _, again := range []string{"O", "X", "V"} {
+					put := append(slices.Clone(bind), first, x, again)
+					add("bclose", start, append(slices.Clone(every), short...), put...)
+					for _, last := range []string{"T", "Ta", "Tc", "Ts", "P", "Ln", "Qe"} {
+						add("bclose", start, slices.Concat(common, []string{"restart", "listedpass", "newest", "between", "twice", "admits", "mode:DxL", "mode:xDL", "mode:DLD", "mode:xxL"}), append(slices.Clone(put), last)...)
+					}
+				}
+			}
+		}
+		for _, x := range []string{"T", "Ta", "Tc", "Ts", "P", "Qe", "Ln"} {
+			add("bclose", start, append(slices.Clone(every), two...), append(slices.Clone(bind), "O", x)...)
+			add("bclose", start, append(slices.Clone(every), two...), append(slices.Clone(bind), "V", x)...)
+		}
+	}
+	for _, start := range []string{"own", "linked", "foreign"} {
+		for _, x := range []string{"V", "P", "O"} {
+			for _, y := range []string{"T", "Tc", "Ta"} {
+				for _, edit := range []string{"Ll", "Ln", "Lx", "Li"} {
+					for _, lost := range modes(3, "Dqx") {
+						add("heal", start, []string{lost + "D", lost + "L"}, x, y, edit, "Id")
+						add("heal", start, []string{lost + "D", lost + "L"}, x, edit, y, "Id")
+					}
+				}
+			}
+		}
+	}
+	points := []string{"none", "p1", "p2", "p3", "p4", "a1", "a2", "s1", "s2", "s3", "i1", "i2", "e1"}
+	failed := func(first, last string) (orders []string) {
+		for _, a := range first {
+			for _, b := range last {
+				for _, point := range points {
+					orders = append(orders, fmt.Sprintf("fail:%c%c:%s", a, b, point))
+				}
+			}
+		}
+		return orders
+	}
+	for _, start := range []string{"free", "own", "linked", "bound", "foreign"} {
+		for _, x := range []string{"P", "Ps", "V", "O", "U", "T", "Nb", "Nx"} {
+			for _, y := range []string{"T", "Ta", "P", "O", "V", "U"} {
+				add("fails", start, failed("Dx", "LDr"), x, y)
+				switch start {
+				case "own":
+					add("fails", start, failed("Dx", "LD"), "Ll", x, y)
+				case "linked", "foreign":
+					add("fails", start, failed("Dx", "LD"), "Ln", x, y)
+				case "bound":
+					add("fails", start, failed("Dx", "LD"), "Qe", x, y)
+				}
+				if x == "V" || x == "O" {
+					for _, z := range []string{"O", "V", "T"} {
+						if y != z {
+							add("fails", start, failed("Dx", "L"), x, y, z)
+						}
+					}
+				}
+			}
+		}
+		for _, x := range []string{"P", "V", "O", "T", "U", "Ln", "Ll", "Lx", "Qb"} {
+			add("fails", start, failed("D", "LDr"), x)
+		}
+	}
+	leaves := []string{"Ln", "Lx", "Li", "Lf"}
+	for _, start := range []string{"member", "loose"} {
+		alone := []string{"P", "Pi", "Ps", "Pc", "T", "Ta", "Tc", "Ts", "Tt", "Tp", "LT", "UP", "U", "Uc", "L", "Ls", "V", "O", "X", "F", "Nb", "Nl", "Nc", "Nt", "I", "Id", "Is", "C", "E", "R", "Ll", "Lb", "Qb", "Qe"}
+		pair := append(slices.Clone(common), "admits", "restart", "between", "mode:DD", "mode:DL", "mode:LD", "mode:Dr", "mode:rD", "mode:xD", "mode:qD", "mode:xr")
+		for _, x := range alone {
+			add("stays", start, append(slices.Clone(every), two...), x)
+			for _, y := range alone {
+				add("stays", start, pair, x, y)
+			}
+		}
+		some := []string{"P", "Ps", "T", "Ta", "Ts", "V", "O", "U", "L", "Nb", "Nc", "Nt", "C"}
+		for _, x := range some {
+			for _, y := range some {
+				for _, z := range some {
+					add("stays3", start, append(slices.Clone(common), "admits", "restart", "between"), x, y, z)
+				}
+			}
+		}
+	}
+	for _, off := range []string{"U", "Uc"} {
+		for _, on := range []string{"L", "LT"} {
+			for _, tail := range [][]string{{}, {"C"}, {"C", "C"}, {"C", "C", "C"}} {
+				for _, start := range []string{"member", "loose"} {
+					for _, leave := range []string{"Ln", "Lf"} {
+						add("leftwait", start, []string{"order", "mode:dxxD", "mode:dxxL", "mode:dxxr", "mode:dxxDL", "mode:dxxDr", "mode:dxxDLD", "mode:dxxDrD", "mode:DxxDL"}, append([]string{leave, off, on}, tail...)...)
+					}
+				}
+				for _, start := range []string{"own", "linked", "own/queued", "linked/queued"} {
+					add("leftwait", start, []string{"order", "mode:xxD", "mode:xxL", "mode:xxDL", "mode:xxDr", "mode:xxDLD"}, append([]string{off, on}, tail...)...)
+					add("leftwait", start, []string{"order", "mode:DDxxD", "mode:DDxxL", "mode:DDxxDL", "mode:DDxxDr", "mode:DDxxDLD", "mode:dxxxDL"}, append([]string{"P", "T", off, on}, tail...)...)
+				}
+			}
+		}
+	}
+	for _, start := range []string{"own", "free", "linked", "foreign", "bound", "own/queued", "free/queued", "linked/queued", "foreign/queued", "bound/queued", "member", "loose"} {
+		orders := append([]string{"order", "admits", "late", "newest", "listed", "listedpass", "restart", "between", "listings", "twice"}, modes(2, "DLxqr")...)
+		for _, off := range []string{"U", "Uc", "UP"} {
+			for _, back := range [][]string{{"LT"}, {"L", "T"}, {"L", "Ta"}, {"Ta", "L"}, {"T", "L"}, {"P", "LT"}, {"P", "L", "T"}, {"P", "T", "L"}, {"L", "P", "T"}} {
+				add("labeltodo", start, orders, append([]string{off}, back...)...)
+			}
+			for _, x := range []string{"Ll", "Ln", "Nb", "C"} {
+				add("labeltodo", start, orders, x, off, "LT")
+				add("labeltodo", start, orders, off, x, "LT")
+				add("labeltodo", start, orders, off, "LT", x)
+				if x == "Ll" || x == "Ln" {
+					add("labeltodo", start, []string{"order", "restart", "listings", "mode:DL", "mode:Dr", "mode:DLD", "mode:DrD", "mode:DD"}, x, off)
+				}
+			}
+		}
+	}
+	parkoff := []string{"order", "admits", "between", "late", "listings", "restart", "mode:dddd", "mode:ddDD", "mode:DDDD", "mode:ddLL", "mode:ddrr", "mode:ddxD"}
+	then := [][]string{{}, {"T"}, {"Ta"}, {"LT"}, {"L"}, {"L", "T"}, {"T", "L"}, {"V"}, {"C"}, {"UP"}}
+	for _, start := range []string{"own/queued", "free/queued", "linked/queued", "foreign/queued", "own", "linked", "bound"} {
+		for _, x := range then {
+			add("parkoff", start, parkoff, append([]string{"UP"}, x...)...)
+			add("parkoff", start, parkoff, append([]string{"P", "T", "UP"}, x...)...)
+			add("parkoff", start, parkoff, append([]string{"C", "UP"}, x...)...)
+		}
+	}
+	for _, start := range []string{"member", "loose"} {
+		for _, leave := range [][]string{{"Ln"}, {"Lf"}, {"Nb", "T"}, {"Nc", "Ta"}, {"Nb", "Ps", "T"}, {"X", "Nc", "T"}, {"T", "Ln"}} {
+			for _, x := range then {
+				add("parkoff", start, parkoff, append(append(slices.Clone(leave), "UP"), x...)...)
+			}
+		}
+	}
+	for _, start := range []string{"member", "loose"} {
+		orders := []string{"order", "admits", "between", "late", "listings", "restart", "mode:dddd", "mode:dddD", "mode:ddDD", "mode:dDDD", "mode:DDDD", "mode:ddLL", "mode:ddrr", "mode:ddxD", "mode:dxxD"}
+		for _, leave := range []string{"Ln", "Lf"} {
+			for _, off := range []string{"U", "Uc"} {
+				add("leftlabel", start, orders, leave, off)
+				for _, x := range []string{"L", "LT", "T", "C", "P", "V", "O", "Nb"} {
+					add("leftlabel", start, orders, leave, off, x)
+					for _, y := range []string{"L", "LT", "T", "Ta", "C"} {
+						add("leftlabel", start, orders, leave, off, x, y)
+					}
+				}
+			}
+		}
+	}
+	for _, start := range []string{"free", "own", "linked", "bound", "foreign", "foreignbound", "free/queued", "own/queued", "linked/queued", "bound/queued", "foreign/queued", "member", "loose"} {
+		threes := []string{"mode:DDD", "mode:DDL", "mode:DLD", "mode:LDD", "mode:LLL", "mode:xDD", "mode:xxD", "mode:DxD", "mode:qDD", "mode:DqD", "mode:DDr", "mode:Drr", "mode:rrr", "mode:xLD", "mode:DLL", "mode:xxL"}
+		for _, off := range []string{"U", "Uc"} {
+			for _, on := range []string{"L", "Ls"} {
+				add("labelback", start, append(slices.Clone(every), two...), off, on)
+				for _, x := range []string{"C", "E", "R", "P", "Ps", "T", "Nb", "Nc", "Ll", "Ln", "Id"} {
+					orders := append([]string{"order", "admits", "late", "newest", "listed", "listings", "restart", "between"}, threes...)
+					add("labelback", start, orders, x, off, on)
+					add("labelback", start, orders, off, x, on)
+					add("labelback", start, orders, off, on, x)
+				}
+				add("labelback", start, []string{"order", "listings", "restart", "between", "mode:DDDD", "mode:LLLL", "mode:xxxL", "mode:DDxx", "mode:xxDD"}, off, on, off, on)
+			}
+		}
+	}
+	for _, start := range []string{"free", "own", "linked", "bound", "foreign", "foreignbound", "own/queued", "linked/queued", "member", "loose"} {
+		for _, end := range []string{"V", "O", "X"} {
+			for _, off := range []string{"U", "Uc"} {
+				for _, back := range []string{"T", "Ta", "Tc", "Ts", "Tt", "L", "LT"} {
+					orders := append(slices.Clone(every), "mode:DDD", "mode:DDL", "mode:DLD", "mode:LDD", "mode:LLL", "mode:DqD", "mode:qDD", "mode:DxD", "mode:xDD", "mode:DDr", "mode:Drr", "mode:rrr")
+					add("closedoff", start, orders, end, off, back)
+					add("closedoff", start, orders, end, off, back, "L")
+				}
+			}
+		}
+	}
+	for _, start := range []string{"member", "loose"} {
+		for _, leave := range leaves {
+			add("members", start, append(slices.Clone(every), two...), leave)
+			for _, x := range []string{"P", "Ps", "Pc", "T", "Ta", "Tc", "Ts", "U", "V", "O", "X", "Nb", "Nc", "Id", "Is", "C", "E", "Ll", "Lb"} {
+				add("members", start, append(slices.Clone(every), two...), leave, x)
+				add("members", start, append(slices.Clone(every), two...), x, leave)
+			}
+			fewer := []string{"P", "Ps", "T", "Ta", "V", "O", "U", "Nb", "Ll", "Lb", "C"}
+			for _, x := range fewer {
+				for _, y := range fewer {
+					orders := append(slices.Clone(common), "admits", "restart", "between")
+					add("members", start, orders, leave, x, y)
+					add("members", start, orders, x, leave, y)
+					add("members", start, orders, x, y, leave)
+				}
+			}
+			if leave != "Ln" && leave != "Lf" {
+				continue
+			}
+			add("memberfails", start, failed("Dx", "LDr"), leave)
+			for _, x := range []string{"P", "Ps", "T", "U", "V", "O", "C", "Nb"} {
+				add("memberfails", start, failed("Dx", "LDr"), leave, x)
+				add("memberfails", start, failed("Dx", "LDr"), x, leave)
+			}
+		}
+	}
+	for _, start := range []string{"member/queued", "loose/queued"} {
+		for _, codes := range [][]string{{"U"}, {"Uc"}, {"UP"}, {"P"}, {"U", "L"}, {"U", "C"}, {"C", "U"}, {"UP", "LT"}, {"P", "T"}, {"Ln", "U"}, {"U", "Ln"}, {"Nb"}} {
+			add("queuedchild", start, []string{"order", "admits", "late", "listed", "listings", "restart", "mode:D", "mode:L", "mode:r", "mode:x", "mode:DL", "mode:Dr", "mode:LD", "mode:xL"}, codes...)
+		}
+	}
+	for _, start := range []string{"free", "own", "linked", "bound", "foreign", "own/queued", "linked/queued", "bound/queued"} {
+		for _, off := range []string{"P", "Ps", "O", "V", "U"} {
+			for _, back := range [][]string{{"T"}, {"Tc"}, {"LT"}, {"L", "P", "T"}} {
+				for _, then := range [][]string{{"U", "L"}, {"Uc", "L"}, {"UP", "L"}, {"P"}, {"Ps"}, {"Nb"}, {"O"}, {"V"}, {"Ps", "Ta"}, {"U", "L", "C"}, {"P", "C"}} {
+					codes := slices.Concat([]string{off}, back, then)
+					orders := []string{"order", "late", "listed", "listedpass", "listings", "restart", "mode:" + strings.Repeat("x", len(codes)-1) + "L", "mode:D" + strings.Repeat("x", len(codes)-1), "mode:L" + strings.Repeat("x", len(codes)-1),
+						"mode:D" + strings.Repeat("x", len(codes)-2) + "L", "mode:D" + strings.Repeat("x", len(codes)-2) + "r"}
+					add("heldrule", start, orders, codes...)
+				}
+			}
+		}
+	}
+	for _, start := range []string{"own", "linked", "bound", "foreign", "own/queued", "linked/queued"} {
+		for _, back := range [][]string{{"P", "T"}, {"U", "LT"}, {"O", "T"}, {"V", "T"}, {"T"}} {
+			for _, stop := range []string{"O", "X", "V"} {
+				for _, then := range [][]string{{"I"}, {"Is"}, {"I", "C"}, {"I", "T"}, {"Is", "T"}, {"I", "P", "T"}} {
+					codes := slices.Concat(back, []string{stop}, then)
+					n := len(codes)
+					add("heldrule", start, []string{"order", "late", "newest", "listed", "listedpass", "listings", "restart", "mode:" + strings.Repeat("x", n-1) + "L",
+						"mode:" + strings.Repeat("D", n-2) + "xD", "mode:" + strings.Repeat("D", n-2) + "xL", "mode:" + strings.Repeat("D", n-2) + "qD", "mode:" + strings.Repeat("D", n-2) + "xr"}, codes...)
+				}
+			}
+			for _, above := range []string{"Nb", "Nl", "Nc"} {
+				codes := append(slices.Clone(back), above)
+				n := len(codes)
+				add("heldrule", start, []string{"order", "late", "newest", "listings", "restart", "mode:" + strings.Repeat("D", n-2) + "qD", "mode:" + strings.Repeat("D", n-2) + "xD", "mode:" + strings.Repeat("D", n-2) + "xL", "mode:" + strings.Repeat("L", n-2) + "qD"}, codes...)
+			}
+		}
+	}
+	for _, start := range []string{"own", "linked", "bound", "foreign"} {
+		for _, off := range []string{"P", "Ps"} {
+			for _, closes := range []string{"O", "X"} {
+				for _, edit := range [][]string{nil, {"C"}, {"Ll"}, {"Ln"}, {"Qb"}} {
+					for _, by := range []string{"Ts", "Tc"} {
+						codes := slices.Concat([]string{off, "T", closes}, edit, []string{by})
+						n := len(codes) - 2
+						add("sessiontodo", start, []string{"order", "late", "newest", "listed", "listings", "restart", "mode:D" + strings.Repeat("x", n) + "D", "mode:D" + strings.Repeat("x", n) + "L",
+							"mode:D" + strings.Repeat("q", n) + "D", "mode:DD" + strings.Repeat("x", n-1) + "D"}, codes...)
+					}
+				}
+			}
+		}
+	}
+	labelOrders := append([]string{"order", "admits", "late", "newest", "listed", "listedpass", "restart", "between", "twice"}, unseen...)
+	for _, closes := range []string{"Nc", "No", "Nv"} {
+		add("firstlabel", "unseenlinked/queued", labelOrders, "T", closes, "L")
+		add("firstlabel", "unseenlinked/queued", labelOrders, closes, "T", "L")
+		add("firstlabel", "unseenlinked/queued", labelOrders, "T", "Qb", closes, "L")
+		add("firstlabel", "unseen/queued", labelOrders, "T", "Ll", closes, "L")
+		add("firstlabel", "unseen/queued", labelOrders, "T", closes, "Ll", "L")
+	}
+	firstOrders := []string{"order", "admits", "late", "newest", "listed", "listedpass", "restart", "between", "twice", "listings"}
+	for _, x := range "DqxrLbB" {
+		for _, y := range "DqxrLbB" {
+			firstOrders = append(firstOrders, "mode:"+string(x)+string(y))
+			for _, z := range "DqxrLbB" {
+				firstOrders = append(firstOrders, "mode:"+string(x)+string(y)+string(z))
+			}
+		}
+	}
+	for _, start := range []string{"unseen/queued", "unseenlinked/queued"} {
+		for _, codes := range [][]string{{"L", "T"}, {"P", "L", "T"}, {"L", "P", "T"}, {"L", "C", "T"}, {"L", "T", "C"}, {"P", "L", "C", "T"}, {"P", "L", "T", "C"},
+			{"L", "T", "P", "T"}, {"L", "Ts"}, {"L", "Tc"}, {"P", "L", "Ts"}, {"P", "L", "Tc"}, {"P", "L", "Ll", "T"}, {"P", "L", "Nb", "T"}, {"P", "L", "T", "P"}} {
+			add("labelfirst", start, firstOrders, codes...)
+		}
+	}
+	for _, start := range []string{"own", "linked", "bound", "foreign"} {
+		for _, closes := range []string{"O", "X"} {
+			for _, codes := range [][]string{{closes, "Tw"}, {closes, "C", "Tw"}, {closes, "Tw", "C"}, {"P", "T", closes, "Tw"}} {
+				n := len(codes) - 1
+				add("ownsession", start, []string{"order", "late", "newest", "listed", "listedpass", "listings", "restart", "twice", "mode:" + strings.Repeat("D", n) + "L", "mode:" + strings.Repeat("D", n) + "xL",
+					"mode:" + strings.Repeat("D", n) + "b", "mode:" + strings.Repeat("D", n) + "r"}, codes...)
+			}
+		}
+	}
+	noticeOrders := []string{"order", "admits", "late", "newest", "listed", "listedpass", "restart", "between", "twice", "listings"}
+	for _, x := range "DqxrLbB" {
+		for _, y := range "DqxrLbB" {
+			noticeOrders = append(noticeOrders, "mode:D"+string(x)+string(y), "mode:D"+string(x)+string(x)+string(y), "mode:"+string(x)+string(x)+string(y))
+		}
+	}
+	for _, start := range []string{"linked", "foreign", "linked/queued", "bound"} {
+		for _, closes := range []string{"O", "V"} {
+			for _, stop := range []string{"Nb", "Nx"} {
+				for _, then := range [][]string{{}, {"C"}, {"P", "T"}, {"C", "P", "T"}, {"P", "T", "C"}, {"I", "T"}} {
+					rows := [][]string{{closes, "T", stop}, {closes, "U", "T", stop}, {"U", closes, "T", stop}}
+					for i, row := range rows {
+						if i > 0 && (len(then) == 3 || slices.Contains(then, "I")) {
+							continue
+						}
+						codes := slices.Concat(row, then)
+						if _, ok := genRuns(genBegins(start), codes); !ok && (stop == "Nb" || start == "foreign") {
+							panic("the notice set holds a history that cannot happen: " + start + " " + strings.Join(codes, "."))
+						}
+						add("rootnotice", start, noticeOrders, codes...)
+					}
+				}
+			}
+		}
+	}
+	for _, start := range []string{"linked", "linked/queued", "foreign"} {
+		for _, closes := range []string{"O", "X", "V"} {
+			for _, then := range [][]string{{"Nb", "I", "T"}, {"I", "Nb", "T"}, {"Nb", "I", "T", "C"}, {"I", "Nb", "T", "C"}} {
+				codes := slices.Concat([]string{closes, "T"}, then)
+				if _, ok := genRuns(genBegins(start), codes); !ok {
+					panic("the listed todo set holds a history that cannot happen: " + start + " " + strings.Join(codes, "."))
+				}
+				add("listedtodo", start, noticeOrders, codes...)
+			}
+		}
+	}
+	for _, start := range []string{"free", "own", "linked", "foreign", "bound"} {
+		for _, closes := range []string{"O", "X", "V"} {
+			for _, then := range [][]string{{"C", "T"}, {"C", "T", "I", "T"}, {"T", "I", "T"}, {"C", "T", "C"}, {"C", "P"}, {"C", "T", "P"}, {"T", "I", "P"}, {"C", "T", "I", "T", "P"}} {
+				codes := slices.Concat([]string{closes}, then)
+				if _, ok := genRuns(genBegins(start), codes); !ok {
+					continue
+				}
+				unseen := "D" + strings.Repeat("x", len(codes)-2)
+				var orders []string
+				for _, last := range "lLr" {
+					orders = append(orders, "gap:"+unseen+string(last), "lost:"+unseen+string(last), "mode:"+unseen+string(last))
+				}
+				add("gap", start, orders, codes...)
+			}
+		}
+	}
+	seed, _ := strconv.ParseUint(os.Getenv("GEN_SEED"), 10, 64)
+	childDice := rand.New(rand.NewPCG(seed, 8527))
+	draw := func(of ...string) string { return of[childDice.IntN(len(of))] }
+	for tries, found := 0, 0; found < 3500 && tries < 1000000; tries++ {
+		start := draw("member", "loose")
+		var codes []string
+		var mode strings.Builder
+		for range 4 + childDice.IntN(2) {
+			step := draw("P", "Pi", "Ps", "Pc", "T", "Ta", "Tc", "Ts", "Tt", "LT", "U", "Uc", "L", "Ls", "UP", "V", "O", "X", "F", "Fr", "Nb", "Nl", "Nc", "Nt", "I", "Id", "Is", "C", "E", "R", "Lb", "Qb", "Qe")
+			if childDice.IntN(3) == 0 {
+				step = draw("T", "P", "V", "F", "Nb", "Ts", "Ps")
+			}
+			codes = append(codes, step)
+			mode.WriteByte("dDDlLxqr"[childDice.IntN(8)])
+		}
+		before := len(cases)
+		add("staysrandom", start, []string{"order", "late", "newest", "restart", "between", "listings", "mode:" + mode.String()}, codes...)
+		if len(cases) > before {
+			found++
+		}
+	}
+	dice := rand.New(rand.NewPCG(seed, 8526))
+	edits := []string{"Ll", "Li", "Ln", "Lc", "Lb", "Qb", "Qe"}
+	pick := func(of []string) string { return of[dice.IntN(len(of))] }
+	for tries, found := 0, 0; found < 40000 && tries < 4000000; tries++ {
+		start := pick([]string{"free", "own", "own", "linked", "linked", "bound"})
+		var codes []string
+		var mode strings.Builder
+		for range 3 + dice.IntN(4) {
+			step := pick(steps)
+			if dice.IntN(4) == 0 {
+				step = pick(edits)
+			} else if dice.IntN(3) == 0 {
+				step = pick([]string{"T", "P", "T", "V", "O", "Ta"})
+			}
+			codes = append(codes, step)
+			mode.WriteByte("dDDlLxqr"[dice.IntN(8)])
+		}
+		before := len(cases)
+		add("random", start, []string{"mode:" + mode.String()}, codes...)
+		found += len(cases) - before
+	}
+	for _, row := range []string{"held", "planning", "testing", "reviewing", "verifying", "retro", "merging", "accepting"} {
+		for _, x := range few {
+			for _, y := range []string{"T", "P", "Tc", "Ts", "V"} {
+				for _, start := range []string{"free/" + row, "own/" + row} {
+					edit := "Ll"
+					add("starts", start, common, x, edit, y)
+				}
+				add("starts", "linked/"+row, common, x, "Ln", y)
+			}
+		}
+	}
+	return cases
+}
+
+func TestAPersonsTodoOnANewIssueStartsAfterARestart(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ name, start, codes, order string }{
+		{"kind 1: linked to a parked parent, all of it first read at a restart", "unseen/queued", "Nb.Ll.LT", "restart"},
+		{"kind 1: under a parent whose close was lost", "unseenlinked/queued", "Nc.LT", "mode:xr"},
+		{"kind 2: under a parent whose park was lost", "unseenlinked/queued", "Nb.LT", "mode:xr"},
+		{"control: a new issue with no parent at a restart", "unseen/queued", "LT", "restart"},
+		{"control: kind 1 with the todo delivered", "unseen/queued", "Nb.Ll.LT", "mode:xD"},
+		{"control: the closed parent with the todo delivered", "unseenlinked/queued", "Nc.LT", "mode:xD"},
+		{"control: kind 2 with the todo delivered", "unseenlinked/queued", "Nb.LT", "mode:xD"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			start := genBegins(c.start)
+			steps, ok := genRuns(start, strings.Split(c.codes, "."))
+			if !ok {
+				t.Fatal("the history cannot happen")
+			}
+			g := newGenRig(t, start)
+			g.read(c.order, steps)
+			if got := genFinish(g); got.Ends != "runs" && got.Ends != "memberruns" || got.Gate != "starts" {
+				t.Errorf("the person's todo never starts: %+v", got)
+			}
+		})
+	}
+}
+
+func genRestarts(order string) bool {
+	kind, letters, _ := strings.Cut(order, ":")
+	return kind == "restart" || (kind == "mode" || kind == "fail") && strings.Contains(strings.SplitN(letters, ":", 2)[0], "r")
+}
+
+func genBoundRoot(c genCase) bool {
+	return strings.HasPrefix(c.start, "bound") || strings.HasPrefix(c.start, "foreignbound") || slices.Contains(c.codes, "Lb") || slices.Contains(c.codes, "Qb")
+}
+
+func genClosedThenMoved(codes []string) bool {
+	closed := slices.IndexFunc(codes, func(code string) bool { return slices.Contains([]string{"V", "O", "X"}, code) })
+	return closed >= 0 && slices.ContainsFunc(codes[closed+1:], func(code string) bool {
+		return slices.Contains([]string{"I", "Is", "Id", "Nb", "Nl", "Nc", "Nh", "Nx"}, code)
+	})
+}
+
+func TestGeneratedRootHistories(t *testing.T) {
+	t.Parallel()
+	part, _ := strconv.Atoi(os.Getenv("GEN_PART"))
+	parts, _ := strconv.Atoi(os.Getenv("GEN_PARTS"))
+	set, only := os.Getenv("GEN_SET"), os.Getenv("GEN_ONLY")
+	n, taken := 0, 0
+	for _, c := range genCases() {
+		if set != "" && !slices.Contains(strings.Split(set, ","), c.set) {
+			continue
+		}
+		name := c.start + " " + strings.Join(c.codes, ".") + " " + c.order
+		if only != "" && !slices.ContainsFunc(strings.Split(only, "|"), func(part string) bool { return strings.Contains(name, part) }) {
+			continue
+		}
+		if os.Getenv("GEN_RESTARTS") == "1" && c.set != "queuedchild" && !genRestarts(c.order) && !genClosedThenMoved(c.codes) && !genBoundRoot(c) {
+			continue
+		}
+		if touch := os.Getenv("GEN_TOUCH"); touch != "" && (touch == "yes") != genListsMoves(c) {
+			continue
+		}
+		if n++; parts > 1 && n%parts != part {
+			continue
+		}
+		taken++
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			start := genBegins(c.start)
+			steps, ok := genRuns(start, c.codes)
+			if !ok {
+				t.Fatal("the history cannot happen")
+			}
+			g := newGenRig(t, start)
+			g.read(c.order, steps)
+			first := g.end()
+			got := genFinish(g)
+			held := g.heldAtEnd()
+			again := genFinish(g)
+			if later := g.heldAtEnd(); later != "" {
+				t.Errorf("GENHELD|%s|%s|%s|%s|holds a slot though %s|before the last pass %s", c.set, c.start, strings.Join(c.codes, "."), c.order, later, held)
+			}
+			t.Logf("GEN|%s|%s|%s|%s|%+v", c.set, c.start, strings.Join(c.codes, "."), c.order, got)
+			if again.Ends != got.Ends || again.Generation != got.Generation || again.Starts != got.Starts {
+				t.Logf("GENMOVES|%s|%s|%s|%s|%+v|first %+v", c.set, c.start, strings.Join(c.codes, "."), c.order, again, first)
+			}
+			g.list(false)
+			g.list(false)
+			before := g.served.snapshotReads()
+			g.list(false)
+			if g.unread {
+				t.Logf("GENTOUCH|%s|%s|%s|%s", c.set, c.start, strings.Join(c.codes, "."), c.order)
+			}
+			if reads, left := g.served.snapshotReads()-before, g.untaken(); reads > 0 || left > 0 || c.set == "rootnotice" || c.set == "listedtodo" || c.set == "gap" {
+				at, labelled, stop, listed := int64(-1), false, int64(0), g.board.revision(xpRoot)
+				if recorded := readIssue(g.t, g.pool, xpRoot); recorded != nil {
+					at, labelled, stop = recorded.LastDispatchSeq, recorded.HandedOver, recorded.StopSeq
+				}
+				t.Logf("GENREREAD|%s|%s|%s|%s|%d|%d|read %d of %d|board label %t|record label %t|stop at %d%s", c.set, c.start, strings.Join(c.codes, "."), c.order, reads, left, at, listed, g.state.labeled, labelled, stop, genShowsLifecycle(g))
+			}
+		})
+	}
+	t.Logf("GENCOUNT|%s|part %d of %d|%d of %d cases", set, part, parts, taken, n)
+}
+
+func genQueue[F any](build func(*workflowRuntime, dispatch.TaskIssueClient, F) (*taskIssueQueue, error), w *workflowRuntime, client dispatch.TaskIssueClient) (*taskIssueQueue, error) {
+	var apply F
+	kind := reflect.TypeOf(apply)
+	reflect.ValueOf(&apply).Elem().Set(reflect.MakeFunc(kind, func([]reflect.Value) []reflect.Value { return []reflect.Value{reflect.Zero(kind.Out(0))} }))
+	return build(w, client, apply)
+}
+
+func genHeldBy(*genRig, int64) string { return "" }
+
+func genLifecycle(_ context.Context, _ *xpBoard, _ string, snapshot dispatch.WorkflowSnapshot, err error) (dispatch.WorkflowSnapshot, error) {
+	return snapshot, err
+}
+
+func genShowsLifecycle(*genRig) string { return "" }
