@@ -123,12 +123,22 @@ func TestARefusedRequestIsLoggedWithNoCaller(t *testing.T) {
 
 func TestConversationUploadLogsOnlyACommittedFilePickerUpload(t *testing.T) {
 	t.Parallel()
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		t.Run(version, func(t *testing.T) {
+			t.Parallel()
+			logsOnlyACommittedFilePickerUpload(t, version)
+		})
+	}
+}
+
+func logsOnlyACommittedFilePickerUpload(t *testing.T, version string) {
+	t.Helper()
 	logged, logger := apitest.ServerLog()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Logger: logger})
 	const filenamePrefix = "private-attachment-name-"
 	const fileText = "private attachment content"
 	const unknownSource = "private unrecognized upload source"
-	base := "/api/v1/agents/" + apitest.AgentSession + "/artifacts"
+	base := version + "/agents/" + apitest.AgentSession + "/artifacts"
 
 	checkLine := func(t *testing.T, line string, want []string) {
 		t.Helper()
@@ -175,6 +185,9 @@ func TestConversationUploadLogsOnlyACommittedFilePickerUpload(t *testing.T) {
 			path, mime, wantStatus := base, "text/plain", http.StatusCreated
 			if row.queryAndHeader {
 				path += "?upload_source=file-picker"
+				if version == "/api/v2" {
+					wantStatus = http.StatusBadRequest
+				}
 			}
 			if row.bearer {
 				fields["actor"] = `{"kind":"session","id":"uploader-session"}`
@@ -236,7 +249,7 @@ func TestConversationUploadLogsOnlyACommittedFilePickerUpload(t *testing.T) {
 					t.Fatalf("picker upload stored version %d, want version 2", created.Version.Number)
 				}
 				want = []string{
-					"method=POST", "route=/api/v1/agents/{session_id}/artifacts", "path=" + base,
+					"method=POST", "route=" + version + "/agents/{session_id}/artifacts", "path=" + base,
 					"caller_kind=user", "user_agent=Mozilla/5.0", "web_build=/assets/index-chooser.js", "status=201",
 					"upload_source=file-picker", "artifact_id=" + created.Artifact.ID, fmt.Sprintf("artifact_version=%d", created.Version.Number),
 				}
