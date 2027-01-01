@@ -913,7 +913,7 @@ func reportKeptRoleDrain(cfg listenerDeliveryHandlerConfig, role string, err err
 	}
 	unconfirmed := false
 	for _, lane := range failure.lanes {
-		if failure.shutDown && !lane.unconfirmed && unanswered(lane.err) && !errors.Is(lane.err, bus.ErrPublishDenied) {
+		if failure.shutDown && !lane.unconfirmed && unanswered(lane.err) && !errors.Is(lane.err, bus.ErrPublishDenied) && !errors.Is(lane.err, bus.ErrPublishUncertain) {
 			cfg.logger.Warn("listener kept role drain stopped at the listener's shutdown on a failure of its NATS connection",
 				slog.String("role", role),
 				slog.String("failed", lane.failed),

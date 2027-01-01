@@ -66,8 +66,10 @@ func TestAnUpdateTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
 	replyWait := func() { waited = true }
 	client.replyWaitBegins.Store(&replyWait)
 	_, err = client.UpdateExistingConsumer(ctx, stream, config)
-	if !errors.Is(err, ErrPublishDenied) {
-		t.Fatalf("an update the grant refuses = %v, want ErrPublishDenied", err)
+	// The bus does not send an update twice, since a second copy could overwrite a newer
+	// configuration, so the refusal on the shared connection stays uncertain.
+	if !errors.Is(err, ErrPublishUncertain) || errors.Is(err, ErrPublishDenied) {
+		t.Fatalf("an update the grant refuses = %v, want ErrPublishUncertain and not ErrPublishDenied", err)
 	}
 	if want := `Permissions Violation for Publish to "` + jsAPI("CONSUMER.CREATE", stream, durable, filter) + `"`; !strings.Contains(err.Error(), want) {
 		t.Fatalf("the refused update = %v, want it to name %q", err, want)

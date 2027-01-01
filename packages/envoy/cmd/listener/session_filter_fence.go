@@ -445,6 +445,9 @@ func consumerCallAnswered(err error) bool {
 		errors.Is(err, bus.ErrNoSessionConsumerName)
 }
 
+// unanswered reports whether err leaves a consumer call without its answer: the connection was lost or
+// reconnecting, or a refusal of its subject that can be another send's made it uncertain
+// (bus.ErrPublishUncertain), so the server may have applied it.
 func unanswered(err error) bool {
-	return errors.Is(err, bus.ErrReconnecting) || errors.Is(err, bus.ErrRequestLostWithConnection)
+	return errors.Is(err, bus.ErrReconnecting) || errors.Is(err, bus.ErrRequestLostWithConnection) || errors.Is(err, bus.ErrPublishUncertain)
 }

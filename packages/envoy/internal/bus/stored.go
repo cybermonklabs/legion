@@ -1182,17 +1182,16 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 				return reply, refused
 			}
 		}
-		if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
-			return nil, err
-		}
-		if errors.Is(err, ErrPublishUncertain) {
-			// The flush read a refusal of the subject: the request ends on it as it arrives, unless its
-			// reply came first.
+		if err != nil {
+			// A reply that came before the send ended wins over what ended it. A refusal of the subject
+			// that the flush read, or that ended the send, ends the request as it arrives.
 			if reply, refused := readyReply(replies); reply != nil || refused != nil {
 				replied = reply != nil
 				return reply, refused
 			}
-			return nil, err
+			if !errors.Is(err, ErrPublishUnconfirmed) || errors.Is(err, ErrPublishUncertain) {
+				return nil, err
+			}
 		}
 		reply, unanswered, waitErr := c.nextReply(requestCtx, replies, wait)
 		if heard := uncertainThatEnded(ctx); waitErr != nil && heard != nil {

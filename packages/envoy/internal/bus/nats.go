@@ -2761,7 +2761,9 @@ func (c *Client) PublishCoreContext(ctx context.Context, subject string, item co
 		return err
 	}
 	conn := c.Connection()
-	err = c.publishConfirmed(ctx, conn, msg, conn.PublishMsg)
+	sent := openPublishOn(conn, subjectIs(subject))
+	err = outcomeBeside(sent, c.publishConfirmed(withOpenPublish(ctx, sent), conn, msg, conn.PublishMsg))
+	sent.close()
 	if err == nil || errors.Is(err, ErrPublishUnconfirmed) {
 		return err
 	}

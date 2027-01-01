@@ -527,6 +527,18 @@ func (w *window) definitely(msg *nats.Msg, heard error, deadline time.Time) (*na
 	if !sendsSafelyTwice(msg) {
 		return nil, uncertain
 	}
+	// The second send is a write of the window like the first: a stopped, fenced or expired window
+	// makes none, and none runs past the window's deadline.
+	written, err := w.admit()
+	if err != nil {
+		return nil, uncertain
+	}
+	defer written()
+	if w.deadline != nil {
+		if until := w.deadline(); !until.IsZero() && until.Before(deadline) {
+			deadline = until
+		}
+	}
 	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
 	reply, err := answeredDefinitely(ctx, w.client, nil, heard, func(ctx context.Context, nc *nats.Conn) (*nats.Msg, error) {
