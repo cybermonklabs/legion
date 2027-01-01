@@ -1,13 +1,17 @@
-import type { ArtifactVersionContent, ArtifactVersionText } from "./types";
+import type { ArtifactText, ArtifactVersionContent, Version } from "./types";
 
-export function isText(
-  content: ArtifactVersionContent | undefined
-): content is ArtifactVersionText {
+export function versionsNewestFirst(versions: readonly Version[] | null): Version[] {
+  return [...(versions ?? [])].sort((left, right) => right.number - left.number);
+}
+
+export function isText<Content extends ArtifactText | ArtifactVersionContent>(
+  content: Content | undefined
+): content is Extract<Content, { markdown: string }> {
   return content !== undefined && "markdown" in content;
 }
 
 export interface ComparedRead {
-  readonly data: ArtifactVersionContent | undefined;
+  readonly data: ArtifactText | ArtifactVersionContent | undefined;
   readonly isError: boolean;
   readonly isSuccess: boolean;
 }
