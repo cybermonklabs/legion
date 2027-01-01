@@ -84,8 +84,12 @@ func newListedProofRig(t *testing.T, log []json.RawMessage, child record.Issue, 
 	t.Helper()
 	w, client, _ := writeBoard(t, "todo", child.LastDispatchSeq, log, nil)
 	w.dispatch = listedProofLog{client}
+	// A handed-over child's todo reads its closed root's row from Dispatch (taskIssueQueue.closedRootReopened).
+	client.issues = make(map[string]dispatch.Issue, len(roots))
 	for _, root := range roots {
 		putOutboxIssue(t, w.pool, w.records, root)
+		client.issues[root.Key] = dispatch.Issue{Key: root.Key, Project: root.Project, Title: root.Title, Status: root.DispatchStatus,
+			Rank: root.Rank, HandedOver: root.HandedOver, LastSeq: root.LastDispatchSeq}
 	}
 	putOutboxIssue(t, w.pool, w.records, child)
 	snaps := &listedProofSnapshots{snapshot: dispatch.WorkflowSnapshot{Issue: writeChild, Project: "CAPTURE", Open: true, Status: "todo",
