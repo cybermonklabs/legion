@@ -725,13 +725,13 @@ func (w *TaskWorkflow) SettleProducerCI(ctx context.Context, tx pgx.Tx, source *
 	if pull == nil || pull.State != "open" || source.Report.Commit != pull.Head {
 		return nil
 	}
-	if !source.Current {
+	kept := w.keptResult(slot, source)
+	if !source.Current && !kept {
 		original := w.DeliveryPull(source)
 		if original == nil || original.RepositoryID != pull.RepositoryID || original.PullID != pull.PullID {
 			return nil
 		}
 	}
-	kept := w.keptResult(slot, source)
 	set, ids, known := w.producerCIChecks(pull)
 	if !known {
 		return nil
