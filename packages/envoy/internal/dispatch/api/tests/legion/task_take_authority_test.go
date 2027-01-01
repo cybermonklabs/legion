@@ -553,9 +553,10 @@ func TestOutsideTaskOpenRequiresRetiredPredecessorEndAfterCIRepair(t *testing.T)
 				"repository": apitest.SettlementRepo, "pull_request": apitest.SettlementPull, "revision": apitest.TaskWorkflowHead,
 				"readiness_revision": source.LaunchRevision(t, grant.Attempt),
 			}), http.StatusOK)
-			source.ReportFor(t, grant.Attempt, binding, worker,
+			produced := source.ReportFor(t, grant.Attempt, binding, worker,
 				report.Facts{Summary: "Joined the work", Verdict: "pass", Commit: apitest.TaskWorkflowHead})
 			source.PublishAt(t, apitest.TaskWorkflowHead, nil, testserver.FailedBuild())
+			takeReturnedTaskAs(t, source.TaskWorkflowRig, taker.Daemon, "join", "session-architect", produced, nil, "build")
 			workflow := source.Workflow(t)
 			slot := apitest.TaskSlotIn(t, workflow, "join")
 			fix := apitest.TaskAttemptIn(t, workflow, slot.Attempt)
@@ -648,11 +649,12 @@ func TestOutsideTaskOpenRequiresRetiredPredecessorEndAfterFailedReview(t *testin
 	work := take("work", "implementer")
 	worker := taker.Worker(t, "session-outside-failed-review-producer")
 	binding := confirm(work, worker)
-	source.ReportFor(t, work, binding, worker, report.Facts{Summary: "Produced the input", Commit: apitest.TaskWorkflowHead, Body: "{}"})
+	produced := source.ReportFor(t, work, binding, worker, report.Facts{Summary: "Produced the input", Commit: apitest.TaskWorkflowHead, Body: "{}"})
 	review := take("review", "reviewer")
 	reviewer := taker.Worker(t, "session-outside-failed-review-reviewer")
-	source.ReportFor(t, review, confirm(review, reviewer), reviewer,
+	failed := source.ReportFor(t, review, confirm(review, reviewer), reviewer,
 		report.Facts{Summary: "The input needs a correction", Verdict: "fail", Commit: apitest.TaskWorkflowHead, Body: "{}"})
+	takeReturnedTaskAs(t, source.TaskWorkflowRig, taker.Daemon, "work", "session-architect", produced, []string{failed.ID})
 	workflow := source.Workflow(t)
 	slot := apitest.TaskSlotIn(t, workflow, "work")
 	next := apitest.TaskAttemptIn(t, workflow, slot.Attempt)

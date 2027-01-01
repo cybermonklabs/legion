@@ -50,7 +50,7 @@ func TestGeneratedMergerWaitsForItsOwnChecksNotAnotherPulls(t *testing.T) {
 
 	implementer := f.Worker(t, "session-scoped-implementer")
 	work := f.Take(t, "work", f.Team)
-	f.ReportFor(t, work, f.ConfirmAt(t, work, implementer, apitest.TaskWorkflowHead), implementer,
+	original := f.ReportFor(t, work, f.ConfirmAt(t, work, implementer, apitest.TaskWorkflowHead), implementer,
 		report.Facts{Summary: "Implemented the intended change", Commit: apitest.TaskWorkflowHead, Body: "{}"})
 	tester := f.Worker(t, "session-scoped-tester")
 	test := f.Take(t, "test", f.Team)
@@ -117,10 +117,14 @@ func TestGeneratedMergerWaitsForItsOwnChecksNotAnotherPulls(t *testing.T) {
 	publish(apitest.SettlementPull, "no", "fail", "failure")
 	requireMerger("the required check failed on this pull", false)
 	failed := f.Workflow(t)
-	if len(failed.CIFailures) != 1 || failed.CIFailures[0].Source != work || failed.CIFailures[0].Head != apitest.TaskWorkflowHead {
-		t.Fatalf("the failure did not open one repair on the exact subject: %+v", failed.CIFailures)
+	if len(failed.CIFailures) != 1 || failed.CIFailures[0].Source != work || failed.CIFailures[0].Head != apitest.TaskWorkflowHead ||
+		failed.CIFailures[0].Fix != "" || apitest.TaskSlotIn(t, failed, "work").Attempt != work {
+		t.Fatalf("the failed check did not leave one pending repair on the exact subject: %+v", failed)
 	}
-	fix := failed.CIFailures[0].Fix
+	fix := takeReturnedTask(t, f.TaskWorkflowRig, "work", "", original, nil, "build")
+	if active := f.Workflow(t); len(active.CIFailures) != 1 || active.CIFailures[0].Fix != fix {
+		t.Fatalf("the signed return did not assign the exact repair: %+v", active.CIFailures)
+	}
 	f.ReportFor(t, fix, f.ConfirmAt(t, fix, implementer, apitest.TaskWorkflowHead), implementer,
 		report.Facts{Summary: "Requested a rerun without changing the revision", Commit: apitest.TaskWorkflowHead, Body: "{}"})
 	requireMerger("finishing the fix does not pass the failed check", false)
@@ -459,7 +463,7 @@ func TestTaskTesterFailureAfterReportOpensOneFailureRound(t *testing.T) {
 	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
 	producer := f.Take(t, "join", f.Team)
 	joiner := f.Worker(t, "session-joiner")
-	f.ReportFor(t, producer, f.ConfirmAt(t, producer, joiner, apitest.TaskWorkflowHead), joiner,
+	produced := f.ReportFor(t, producer, f.ConfirmAt(t, producer, joiner, apitest.TaskWorkflowHead), joiner,
 		report.Facts{Summary: "Joined work", Verdict: "pass", Commit: apitest.TaskWorkflowHead,
 			PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull}})
 	test := f.Take(t, "test", f.Team)
@@ -488,9 +492,16 @@ func TestTaskTesterFailureAfterReportOpensOneFailureRound(t *testing.T) {
 		t.Fatalf("publishing and replaying the failure opened %+v, want one round holding the tester and reviewer", opened)
 	}
 	f.ReportFor(t, review, reviewBinding, reviewer, report.Facts{Summary: "Review complete", Verdict: "pass", Commit: apitest.TaskWorkflowHead, Body: "{}"})
+	settled := f.Workflow(t)
+	if len(settled.FailureRounds) != 1 || settled.FailureRounds[0].ID != opened[0].ID || len(settled.Attempts) != 3 ||
+		apitest.TaskSlotIn(t, settled, "join").Attempt != producer {
+		t.Fatalf("the owed review changed the return before the daemon requested it: %+v", settled)
+	}
+	replacement := takeReturnedTask(t, f.TaskWorkflowRig, "join", "", produced, []string{receipt.ID})
 	finished := f.Workflow(t)
-	if len(finished.FailureRounds) != 0 || len(finished.Attempts) != 4 {
-		t.Fatalf("the owed review did not reopen the producer once: %+v", finished)
+	if len(finished.FailureRounds) != 0 || len(finished.Attempts) != 4 ||
+		apitest.TaskSlotIn(t, finished, "join").Attempt != replacement {
+		t.Fatalf("the signed return did not reopen the producer once: %+v", finished)
 	}
 }
 
@@ -565,29 +576,33 @@ func TestTaskCIFailureOnFixHeadOpensNewRoundAfterPriorRoundCloses(t *testing.T) 
 	f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "join", "role": "joiner", "merges": true})
 	producer := f.Take(t, "join", f.Team)
 	worker := f.Worker(t, "session-joiner")
-	f.ReportFor(t, producer, f.ConfirmAt(t, producer, worker, apitest.TaskWorkflowHead), worker,
+	original := f.ReportFor(t, producer, f.ConfirmAt(t, producer, worker, apitest.TaskWorkflowHead), worker,
 		report.Facts{Summary: "Joined work", Verdict: "pass", Commit: apitest.TaskWorkflowHead})
 	failedCI := *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "build", State: "no", Reason: "fail", CiCase: "failure", Version: 1})
 	f.PublishAt(t, apitest.TaskWorkflowHead, nil, failedCI)
 	first := f.Workflow(t)
-	if len(first.CIFailures) != 1 || len(first.FailureRounds) != 1 || first.CIFailures[0].Source != producer {
-		t.Fatalf("the first CI failure did not open a fix: %+v", first)
+	if len(first.CIFailures) != 1 || len(first.FailureRounds) != 1 || first.CIFailures[0].Source != producer ||
+		first.CIFailures[0].Fix != "" {
+		t.Fatalf("the first CI failure did not record one pending repair: %+v", first)
 	}
 	prior := first.CIFailures[0]
-	f.ReportFor(t, prior.Fix, f.ConfirmAt(t, prior.Fix, worker, apitest.TaskWorkflowHead), worker,
+	firstFix := takeReturnedTask(t, f.TaskWorkflowRig, "join", "", original, nil, "build")
+	fixed := f.ReportFor(t, firstFix, f.ConfirmAt(t, firstFix, worker, apitest.TaskWorkflowHead), worker,
 		report.Facts{Summary: "Applied the first CI fix", Verdict: "pass", Commit: fixedHead})
 	if closed := f.Workflow(t); len(closed.FailureRounds) != 0 {
 		t.Fatalf("the first fix left a round open: %+v", closed.FailureRounds)
 	}
 	apitest.WriteHead(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, fixedHead, "open", f.Issue.Key)
 	f.PublishAt(t, fixedHead, nil, failedCI)
+	secondFix := takeReturnedTask(t, f.TaskWorkflowRig, "join", "", fixed, nil, "build")
 	f.PublishAt(t, fixedHead, nil, failedCI)
 	after := f.Workflow(t)
 	if len(after.CIFailures) != 2 || len(after.FailureRounds) != 1 || len(after.Attempts) != 3 {
 		t.Fatalf("the new CI failure and its replay did not open exactly one new fix: %+v", after)
 	}
 	next := after.CIFailures[1]
-	if next.Source != prior.Fix || next.Fix == prior.Fix || next.Head != fixedHead || next.Round == prior.Round {
+	if after.CIFailures[0].Fix != firstFix || next.Source != firstFix || next.Fix != secondFix ||
+		next.Fix == firstFix || next.Head != fixedHead || next.Round == prior.Round {
 		t.Fatalf("new failure %+v did not start a different round and fix on %s after %+v", next, fixedHead, prior)
 	}
 }
@@ -617,10 +632,11 @@ func TestTaskProducerConsumesCIRecordedBeforeItsReport(t *testing.T) {
 	if replay := f.ReportFor(t, producer, binding, worker, facts); replay.ID != first.ID {
 		t.Fatalf("report replay returned %s, want %s", replay.ID, first.ID)
 	}
-	after := f.Workflow(t)
-	if len(after.CIFailures) != 1 || len(after.FailureRounds) != 1 || len(after.Attempts) != 2 ||
-		after.CIFailures[0].Source != producer || after.CIFailures[0].Head != apitest.TaskWorkflowHead {
-		t.Fatalf("the producer's report did not consume exactly one recorded CI failure: %+v", after)
+	pending := f.Workflow(t)
+	if len(pending.CIFailures) != 1 || len(pending.FailureRounds) != 1 || len(pending.Attempts) != 1 ||
+		pending.CIFailures[0].Source != producer || pending.CIFailures[0].Head != apitest.TaskWorkflowHead ||
+		pending.CIFailures[0].Fix != "" {
+		t.Fatalf("the producer's report did not retain exactly one pending repair from the earlier CI failure: %+v", pending)
 	}
 	var published int
 	if err := f.Database.Pool.QueryRow(t.Context(), `select count(*) from events where issue_key = $1 and type = $2`,
@@ -628,13 +644,37 @@ func TestTaskProducerConsumesCIRecordedBeforeItsReport(t *testing.T) {
 		t.Fatalf("reporting published %d check events, want the same %d events from the earlier publication: %v", published, len(events), err)
 	}
 
-	fix := after.CIFailures[0].Fix
+	fix := takeReturnedTask(t, f.TaskWorkflowRig, "join", "", first, nil, "build")
+	after := f.Workflow(t)
+	if len(after.CIFailures) != 1 || len(after.FailureRounds) != 1 || len(after.Attempts) != 2 ||
+		after.CIFailures[0].Source != producer || after.CIFailures[0].Head != apitest.TaskWorkflowHead || after.CIFailures[0].Fix != fix {
+		t.Fatalf("the signed return did not consume exactly one recorded CI failure: %+v", after)
+	}
 	f.ReportFor(t, fix, f.ConfirmAt(t, fix, worker, apitest.TaskWorkflowHead), worker,
 		report.Facts{Summary: "Fix kept the same revision", Verdict: "pass", Commit: apitest.TaskWorkflowHead})
 	f.PublishAt(t, apitest.TaskWorkflowHead, nil, failedCI)
 	unchanged := f.Workflow(t)
 	if len(unchanged.CIFailures) != 1 || len(unchanged.FailureRounds) != 0 || len(unchanged.Attempts) != 2 {
 		t.Fatalf("the same reported revision and check started a second fix: %+v", unchanged)
+	}
+	for i, result := range []struct{ state, reason, ci string }{
+		{state: "yes", ci: "success"},
+		{state: "no", reason: "fail", ci: "failure"},
+	} {
+		f.PublishAt(t, apitest.TaskWorkflowHead, nil, *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{
+			Check: "build", State: result.state, Reason: result.reason, CiCase: result.ci, Version: i + 2,
+		}))
+		view := f.Workflow(t)
+		if !slices.ContainsFunc(view.Checks, func(set report.TaskCheckSet) bool {
+			return set.Head == apitest.TaskWorkflowHead && set.Repository == apitest.SettlementRepo &&
+				slices.ContainsFunc(set.Checks, func(check report.TaskCheck) bool { return check.ID == "build" && check.State == result.state })
+		}) {
+			t.Fatalf("build at %s did not record %s: %+v", apitest.TaskWorkflowHead, result.state, view.Checks)
+		}
+		if len(view.CIFailures) != 1 || view.CIFailures[0].Fix != fix || len(view.Attempts) != 2 {
+			t.Fatalf("build at the same revision recorded %s and changed the fix: %+v", result.state, view.CIFailures)
+		}
+		t.Logf("build at %s is %s with one fix %s", apitest.TaskWorkflowHead, result.state, fix)
 	}
 }
 
@@ -644,7 +684,7 @@ func TestAnUnchangedCIFixKeepsTheAuthoredTestPass(t *testing.T) {
 		map[string]any{"id": "test", "role": "tester", "attests": []string{"work"}})
 	work := f.Take(t, "work", f.Team)
 	implementer := f.Worker(t, "session-unchanged-implementer")
-	f.ReportFor(t, work, f.ConfirmAt(t, work, implementer, apitest.TaskWorkflowHead), implementer,
+	original := f.ReportFor(t, work, f.ConfirmAt(t, work, implementer, apitest.TaskWorkflowHead), implementer,
 		report.Facts{Summary: "Implemented the change", Verdict: "pass", Commit: apitest.TaskWorkflowHead, Body: "{}"})
 	test := f.Take(t, "test", f.Team)
 	tester := f.Worker(t, "session-unchanged-tester")
@@ -657,14 +697,20 @@ func TestAnUnchangedCIFixKeepsTheAuthoredTestPass(t *testing.T) {
 	})
 	failed := *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "build", State: "no", Reason: "fail", CiCase: "failure", Version: 1})
 	f.PublishAt(t, apitest.TaskWorkflowHead, nil, failed)
+	pending := f.Workflow(t)
+	if len(pending.CIFailures) != 1 || pending.CIFailures[0].Source != work ||
+		pending.CIFailures[0].Head != apitest.TaskWorkflowHead || pending.CIFailures[0].Fix != "" {
+		t.Fatalf("the required job did not record one pending repair for the tested work: %+v", pending.CIFailures)
+	}
+	fix := takeReturnedTask(t, f.TaskWorkflowRig, "work", "", original, nil, "build")
 	view := f.Workflow(t)
-	if len(view.CIFailures) != 1 || view.CIFailures[0].Source != work || view.CIFailures[0].Head != apitest.TaskWorkflowHead {
-		t.Fatalf("the required job did not open one fix for the tested work: %+v", view.CIFailures)
+	if len(view.CIFailures) != 1 || view.CIFailures[0].Source != work || view.CIFailures[0].Head != apitest.TaskWorkflowHead ||
+		view.CIFailures[0].Fix != fix {
+		t.Fatalf("the signed return did not open one fix for the tested work: %+v", view.CIFailures)
 	}
 	if got := apitest.TaskAttemptIn(t, view, test); got.Report == nil || got.Report.ID != pass.ID || got.Decision == "fail" {
 		t.Fatalf("the failed CI job supplanted the tester's authored pass: %+v", got)
 	}
-	fix := view.CIFailures[0].Fix
 	f.ReportFor(t, fix, f.ConfirmAt(t, fix, implementer, apitest.TaskWorkflowHead), implementer,
 		report.Facts{Summary: "Inspected the failure without changing the work", Verdict: "pass", Commit: apitest.TaskWorkflowHead, Body: "{}"})
 	f.PublishAt(t, apitest.TaskWorkflowHead, nil, failed)
@@ -719,7 +765,7 @@ func TestUnchangedCIFixNotifiesOnlyItsArchitectWhileTheFailureStands(t *testing.
 			}
 			worker := f.Worker(t, "session-unresolved-job-implementer")
 			work := f.Take(t, "work", f.Team)
-			f.ReportFor(t, work, f.ConfirmAt(t, work, worker, apitest.TaskWorkflowHead), worker,
+			original := f.ReportFor(t, work, f.ConfirmAt(t, work, worker, apitest.TaskWorkflowHead), worker,
 				report.Facts{Summary: "Implemented the work", Commit: apitest.TaskWorkflowHead, Body: "{}"})
 			const logURL = "https://github.com/example-org/source/actions/runs/21/job/34"
 			failed := *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "build", State: "no", Reason: "fail", CiCase: "failure",
@@ -747,8 +793,9 @@ func TestUnchangedCIFixNotifiesOnlyItsArchitectWhileTheFailureStands(t *testing.
 			}
 			publish(failed, true)
 			view := f.Workflow(t)
-			if len(view.CIFailures) != 1 || view.CIFailures[0].Source != work || view.CIFailures[0].Head != apitest.TaskWorkflowHead {
-				t.Fatalf("no exact current repair for the reported head: %+v", view.CIFailures)
+			if len(view.CIFailures) != 1 || view.CIFailures[0].Source != work || view.CIFailures[0].Head != apitest.TaskWorkflowHead ||
+				view.CIFailures[0].Fix != "" {
+				t.Fatalf("no exact pending repair for the reported head: %+v", view.CIFailures)
 			}
 			jobNotices := func() []taskCIDelivery {
 				var selected []taskCIDelivery
@@ -759,7 +806,10 @@ func TestUnchangedCIFixNotifiesOnlyItsArchitectWhileTheFailureStands(t *testing.
 				}
 				return selected
 			}
-			fix := view.CIFailures[0].Fix
+			fix := takeReturnedTask(t, f.TaskWorkflowRig, "work", architect, original, nil, "build")
+			if active := f.Workflow(t); len(active.CIFailures) != 1 || active.CIFailures[0].Fix != fix {
+				t.Fatalf("the signed return did not assign the exact repair: %+v", active.CIFailures)
+			}
 			binding := f.ConfirmAt(t, fix, worker, apitest.TaskWorkflowHead)
 			if notices := jobNotices(); len(notices) != 0 {
 				t.Fatalf("the repair had not reported but the job already had a notice: %+v", notices)
@@ -837,23 +887,25 @@ func TestTaskCIActiveFixReceivesEachManualFinding(t *testing.T) {
 		map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}})
 	work := f.Take(t, "work", f.Team)
 	worker := f.Worker(t, "session-ci-findings-implementer")
-	f.ReportFor(t, work, f.ConfirmAt(t, work, worker, apitest.TaskWorkflowHead), worker,
+	workReceipt := f.ReportFor(t, work, f.ConfirmAt(t, work, worker, apitest.TaskWorkflowHead), worker,
 		report.Facts{Summary: "Implemented work", Commit: apitest.TaskWorkflowHead, Body: "{}"})
 	test, review := f.Take(t, "test", f.Team), f.Take(t, "review", f.Team)
 	tester, reviewer := f.Worker(t, "session-ci-findings-tester"), f.Worker(t, "session-ci-findings-reviewer")
 	testBinding := f.ConfirmAt(t, test, tester, apitest.TaskWorkflowHead)
 	reviewBinding := f.ConfirmAt(t, review, reviewer, apitest.TaskWorkflowHead)
 	f.PublishAt(t, apitest.TaskWorkflowHead, nil, testserver.FailedBuild())
-	view := f.Workflow(t)
-	if len(view.CIFailures) != 1 || view.CIFailures[0].Source != work || len(view.FailureRounds) != 1 {
-		t.Fatalf("UNKNOWN: no current CI fix for %s: %+v", work, view.CIFailures)
+	before := f.Workflow(t)
+	if len(before.CIFailures) != 1 || before.CIFailures[0].Source != work || before.CIFailures[0].Fix != "" || len(before.FailureRounds) != 1 {
+		t.Fatalf("CI did not record exactly one pending return for the held implementation %s: %+v", work, before.CIFailures)
 	}
-	fix := view.CIFailures[0].Fix
+	fix := takeReturnedTask(t, f.TaskWorkflowRig, "work", "", workReceipt, nil, "build")
 	fixer := f.Worker(t, apitest.TourRecipient)
 	fixBinding := f.ConfirmAt(t, fix, fixer, apitest.TaskWorkflowHead)
-	held := apitest.TaskAttemptIn(t, f.Workflow(t), fix)
+	view := f.Workflow(t)
+	held := apitest.TaskAttemptIn(t, view, fix)
 	launch := held.LatestLaunch()
-	if !held.Current || held.Report != nil || launch == nil || launch.Session != fixer.Token {
+	if !held.Current || held.Report != nil || launch == nil || launch.Session != fixer.Token || held.Previous != work ||
+		len(view.CIFailures) != 1 || view.CIFailures[0].Fix != fix {
 		t.Fatalf("UNKNOWN: the known recipient does not hold the live fix: %+v", held)
 	}
 	initialNotices := len(taskCIFailureDeliveries(t, f))
@@ -991,17 +1043,21 @@ func TestTaskCIFindingMailboxRetryRequiresActiveRepair(t *testing.T) {
 				map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}})
 			work := f.Take(t, "work", f.Team)
 			implementer := f.Worker(t, "session-mailbox-implementer")
-			f.ReportFor(t, work, f.ConfirmAt(t, work, implementer, apitest.TaskWorkflowHead), implementer,
+			workReceipt := f.ReportFor(t, work, f.ConfirmAt(t, work, implementer, apitest.TaskWorkflowHead), implementer,
 				report.Facts{Summary: "Implemented work", Commit: apitest.TaskWorkflowHead, Body: "{}"})
 			review := f.Take(t, "review", f.Team)
 			reviewer := f.Worker(t, "session-mailbox-reviewer")
 			reviewBinding := f.ConfirmAt(t, review, reviewer, apitest.TaskWorkflowHead)
 			f.PublishAt(t, apitest.TaskWorkflowHead, nil, testserver.FailedBuild())
 			view := f.Workflow(t)
-			if len(view.CIFailures) != 1 || view.CIFailures[0].Source != work || len(view.FailureRounds) != 1 {
-				t.Fatalf("UNKNOWN: the provider did not start one exact repair: %+v", view.CIFailures)
+			if len(view.CIFailures) != 1 || view.CIFailures[0].Source != work || len(view.FailureRounds) != 1 ||
+				view.CIFailures[0].Fix != "" {
+				t.Fatalf("UNKNOWN: the provider did not record one exact pending repair: %+v", view.CIFailures)
 			}
-			fix := view.CIFailures[0].Fix
+			fix := takeReturnedTask(t, f.TaskWorkflowRig, "work", "", workReceipt, nil, "build")
+			if active := f.Workflow(t); len(active.CIFailures) != 1 || active.CIFailures[0].Fix != fix || len(active.FailureRounds) != 1 {
+				t.Fatalf("UNKNOWN: the signed return did not assign one exact repair: %+v", active.CIFailures)
+			}
 			fixer := f.Worker(t, apitest.TourRecipient)
 			fixBinding := f.ConfirmAt(t, fix, fixer, apitest.TaskWorkflowHead)
 			finding := f.ReportFor(t, review, reviewBinding, reviewer, report.Facts{

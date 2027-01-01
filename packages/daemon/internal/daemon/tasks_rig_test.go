@@ -582,13 +582,16 @@ func (r *tasksRig) copyFor(branch string) toldCopy {
 	return toldCopy{branch: branch, dir: r.taskDir(branch)}
 }
 
-func (r *tasksRig) attach() {
+func (r *tasksRig) attach(roles ...claim.Role) {
 	r.t.Helper()
 	calls := r.rt.Calls()
 	last := map[claim.Token]runtime.SpawnSpec{}
 	var order []claim.Token
 	for _, call := range calls {
 		if call.Method != "Spawn" && call.Method != "Resume" {
+			continue
+		}
+		if len(roles) != 0 && !slices.Contains(roles, call.Spec.Role) {
 			continue
 		}
 		if _, seen := last[call.Spec.Claim]; !seen {

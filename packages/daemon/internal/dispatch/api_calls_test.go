@@ -29,6 +29,7 @@ import (
 type documentedCall struct {
 	send        func(context.Context, *dispatch.HTTPClient, *apiDocument) error
 	answer      map[string]any
+	headers     map[string]string
 	answerOf    string
 	fullPage    bool
 	dropsAnswer bool
@@ -611,17 +612,34 @@ var documentedCalls = map[string]documentedCall{
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.WorkflowSnapshot(ctx, callIssue))
 		},
-		answer: map[string]any{"issue": callIssue},
-		routes: []string{"GET /api/v2/issues/{key}/workflow"},
+		answer: map[string]any{"issue": callIssue, "attempts.round_state.failed": []string{"build"},
+			"ci_failures.current.cursor": 7, "failure_rounds.superseded": false},
+		routes:  []string{"GET /api/v2/issues/{key}/workflow"},
+		headers: map[string]string{"Legion-Task-Return": "grouped"},
 	},
 	"TakeTask": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
 			take := sampled[dispatch.TaskTake](d, "TaskTake")
 			take.TeamRun, take.HeldAttempt = callUUID, ""
+			take.Retry = nil
 			return errorOf(c.TakeTask(ctx, callIssue, "build", take))
 		},
-		answer: map[string]any{"task": "build", "team_run": callUUID},
-		routes: []string{"POST /api/v2/issues/{key}/tasks/{task}/take"},
+		answer:  map[string]any{"task": "build", "team_run": callUUID},
+		routes:  []string{"POST /api/v2/issues/{key}/tasks/{task}/take"},
+		headers: map[string]string{"Legion-Task-Return": "grouped"},
+	},
+	"TakeTask returning held work": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
+			take := sampled[dispatch.TaskTake](d, "TaskTake")
+			take.TeamRun, take.RequestID, take.HeldAttempt = callUUID, callUUID, ""
+			take.Capability = nil
+			take.Retry = &report.TaskRetry{Attempt: callUUID, Receipt: callUUID, Inputs: []report.AttemptInput{}, Findings: []string{}}
+			return errorOf(c.TakeTask(ctx, callIssue, "build", take))
+		},
+		answer:   map[string]any{"task": "build", "team_run": callUUID},
+		refusals: []string{"QUERY_KEY_UNKNOWN"},
+		routes:   []string{"POST /api/v2/issues/{key}/tasks/{task}/take"},
+		headers:  map[string]string{"Legion-Task-Return": "grouped"},
 	},
 	"PutTaskLaunchExecution": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
@@ -651,7 +669,9 @@ var documentedCalls = map[string]documentedCall{
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.TaskLaunchText(ctx, callLaunch, "session", callProof))
 		},
-		routes: []string{"GET /api/v2/issues/{key}/runs/{run}/launches/{number}"},
+		answer:   map[string]any{"task_text.text": "Build the change."},
+		routes:   []string{"GET /api/v2/issues/{key}/runs/{run}/launches/{number}"},
+		refusals: []string{"RUN_REPORT_CONFLICT", "RUN_REPORT_FORBIDDEN", "RUN_REPORT_NOT_FOUND"},
 	},
 	"CloseTaskRelease": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
@@ -794,7 +814,7 @@ var fieldExceptions = map[exception]map[string][]string{
 			"IssueListItemV2 cancelled_close_seq rank_revision",
 			patchedIssue + " admission_checked cancelled_close_seq rank_revision",
 			"IssueReadV2 cancelled_close_seq rank_revision",
-			"IssueWorkflowSnapshot checks ci_failures defects failure_rounds issue open opening_github_reference plan_task project pull_requests repository revision tasks",
+			"IssueWorkflowSnapshot checks ci_failures defects failure_rounds issue lifecycle open opening_github_reference plan_task project pull_requests repository revision tasks",
 			"LaunchEnd binding_id",
 			"OpeningGitHubReference kind",
 			"PlanRecord attempts plan_group text_edit_base_version",
@@ -810,7 +830,7 @@ var fieldExceptions = map[exception]map[string][]string{
 			"TaskRelease closed_at retired_without_end scope_end_census",
 			"TaskSlot attempt closed_at completed_without_commit delivery_ready dependency_inputs release_id release_required take_repository team_run",
 			"WorkflowAskRead waiting_on",
-			"WorkflowAttemptRead check_serial checks_not_passed custody_previous decision fix_check held_work legacy_review_id plan_id plan_version prepared_placement previous_attempt report role_type started_at team_issue team_project team_run tested_commit",
+			"WorkflowAttemptRead bound_pull check_serial checks_not_passed custody_previous decision failure_round fix_check held_work legacy_review_id plan_id plan_version prepared_placement previous_attempt report role_type round_state started_at team_issue team_project team_run tested_commit",
 			"WorkflowIssueAskRead waiting_on",
 			"WorkflowIssueWaitRead deadline",
 			"WorkflowNotice attempt original_session sequence session source_event_id thread_version",
@@ -842,8 +862,10 @@ var fieldExceptions = map[exception]map[string][]string{
 		"no pull request is of the empty repository":                         {"IssueReadV2 resolved_repo"},
 	},
 	neverNil: {
-		"the daemon makes the list before it fills it":         {"DeliveryRankRequest returned starting", "TaskOpenInput ended"},
-		"a retained task without inputs is refused beforehand": {"PreparedPullCheckInput inputs"},
+		"the daemon makes the list before it fills it":              {"DeliveryRankRequest returned starting", "TaskOpenInput ended"},
+		"a retained task without inputs is refused beforehand":      {"PreparedPullCheckInput inputs"},
+		"the return uses a failure round read from Dispatch":        {"TaskFailureRound failed inputs members released reports"},
+		"the daemon initializes both lists before sending a return": {"TaskRetry findings inputs"},
 	},
 	notSent: {
 		"Dispatch reads a task of an imported plan without it": {"PlanTask attesters guidance role_prompt"},
@@ -957,14 +979,11 @@ var ownStructs = map[string][]string{
 		"dispatch.TaskReleaseOpen",
 		"dispatch.TaskTake",
 		"dispatch.WorkflowAdmission",
-		"dispatch.WorkflowCIFailure",
 		"dispatch.WorkflowCheck",
 		"dispatch.WorkflowCheckSet",
 		"dispatch.WorkflowChild",
 		"dispatch.WorkflowDefect",
 		"dispatch.WorkflowDependencyInput",
-		"dispatch.WorkflowFailureRound",
-		"dispatch.WorkflowInput",
 		"dispatch.WorkflowIssueState",
 		"dispatch.WorkflowLaunch",
 		"dispatch.WorkflowOpeningGitHubReference",
@@ -1259,6 +1278,11 @@ func (s *documentedServer) serve(path string, operation *apiOperation) http.Hand
 		for _, parameter := range operation.Parameters {
 			if parameter.In == "header" && parameter.Required && r.Header.Get(parameter.Name) == "" {
 				s.fault("the request lacks the header %s", parameter.Name)
+			}
+		}
+		for name, want := range s.call.headers {
+			if got := r.Header.Get(name); got != want {
+				s.fault("the request header %s is %q, want %q", name, got, want)
 			}
 		}
 		for _, code := range s.call.refusals {

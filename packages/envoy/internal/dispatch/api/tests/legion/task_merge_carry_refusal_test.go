@@ -4,11 +4,13 @@ package legion_test
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 )
 
 // TestTheImplementerCannotCarryAPassToItsOwnMergeOfMain is the rule that an implementer does not
@@ -52,6 +54,48 @@ func TestTheImplementerCannotCarryAPassToItsOwnMergeOfMain(t *testing.T) {
 	if recorded.CommitSHA != r.forward || recorded.Verdict != "pass" || recorded.Session != "session-approval-tester" {
 		t.Fatalf("the tester's carry is %+v (%s); want a pass at %s by session-approval-tester", recorded, carried.Body, r.forward)
 	}
+}
+
+func TestPossibleAuthorCannotCarryFromAnotherSession(t *testing.T) {
+	t.Parallel()
+	r := newApprovalCommitRig(t)
+	f := r.f
+	r.readHead(t, r.forward, "main")
+	r.Settle(t)
+	apitest.SeedExec(t, f.Database, "retain the converted definition and the older launch type", `
+		update workflow_task_attempts
+		set task = task || '{"attests":["previous-work"],"type":"implementation","launch_role_types":{"1":"implementation"}}'::jsonb
+		where issue_key = $1 and id = $2`, f.Issue.Key, r.join)
+	apitest.SeedExec(t, f.Database, "record another authenticated session for the same agent", `
+		update workflow_run_launches set agent_key = 'repository-author'
+		where issue_key = $1 and run_id in ($2, $3)`, f.Issue.Key, r.join, r.accept)
+
+	carry := map[string]any{
+		"check": "proof", "commit": r.forward, "carried_from": r.reported,
+		"reason": "The merge of main changed no file that proof exercises.",
+	}
+	original := sessionToken(t, f, "session-approval-joiner")
+	replacement := f.Worker(t, "session-author-reappeared")
+	claim := "legion-" + strings.ToLower(core.LegionProjectOfForTest(f.Issue.Key)) + "-" + strings.ToLower(f.Issue.Key) + "-repository-author"
+	apitest.WantStatus(t, "record the same claim in a session without a launch", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
+		map[string]any{"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "implementer", Session: replacement.Token, Claim: claim}}}), http.StatusOK)
+	for _, tc := range []struct {
+		name   string
+		caller testserver.TourCaller
+	}{
+		{"original session", original},
+		{"new session with a bound launch", r.owner},
+		{"new session with the same proven claim", replacement},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			refused := apitest.WantStatus(t, "the possible author carries the pass to its own work",
+				f.Call(t, http.MethodPost, "/result-carries/dry-run", tc.caller, carry), http.StatusConflict)
+			apitest.WantCode(t, refused, "CARRY_BY_IMPLEMENTER")
+		})
+	}
+	independent := sessionToken(t, f, "session-approval-tester")
+	apitest.WantStatus(t, "the independent tester carries the pass",
+		f.Call(t, http.MethodPost, "/result-carries", independent, carry), http.StatusCreated)
 }
 
 // sessionToken is a second broker token of the rig's agent session: the rig keeps none of the

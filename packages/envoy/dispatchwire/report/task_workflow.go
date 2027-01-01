@@ -1,6 +1,16 @@
 package report
 
-import "time"
+import (
+	"cmp"
+	"strings"
+	"time"
+)
+
+// TaskReturnModeHeader identifies the Return behavior supported by the caller.
+const TaskReturnModeHeader = "Legion-Task-Return"
+
+// GroupedTaskReturnMode tells Dispatch that the daemon sends explicit grouped Returns.
+const GroupedTaskReturnMode = "grouped"
 
 // TaskTake requests custody at the readiness revision returned by the snapshot.
 type TaskTake struct {
@@ -12,6 +22,30 @@ type TaskTake struct {
 	HeldAttempt       string                 `json:"held_attempt,omitempty"`
 	Capability        *TaskCapability        `json:"capability,omitempty"`
 	DependencyInputs  []TaskDependencyResult `json:"dependency_inputs,omitempty"`
+	Retry             *TaskRetry             `json:"retry,omitempty"`
+}
+
+// TaskRetry compares the failed attempt and the evidence on which its holder decided to return it.
+type TaskRetry struct {
+	Attempt  string            `json:"attempt" required:"true"`
+	Receipt  string            `json:"receipt" required:"true"`
+	Inputs   []AttemptInput    `json:"inputs" nullable:"false"`
+	Round    *TaskFailureRound `json:"round,omitempty"`
+	Findings []string          `json:"findings" nullable:"false"`
+	CI       []TaskCIResult    `json:"ci,omitempty"`
+}
+
+// TaskCIResult identifies a failed job in the applicable check set of the producer's pull and head.
+type TaskCIResult struct {
+	Repository   string `json:"repository"`
+	Number       int    `json:"number"`
+	RepositoryID int64  `json:"repository_id,omitempty"`
+	PullID       int64  `json:"pull_id,omitempty"`
+	Head         string `json:"head"`
+	Check        string `json:"check"`
+	Serial       int64  `json:"serial"`
+	Cursor       int64  `json:"cursor"`
+	Result       string `json:"result,omitempty"`
 }
 
 // TaskCapability is the repository and role that a take names for execution.
@@ -78,7 +112,7 @@ type TaskLaunchQuery struct {
 // TaskLaunchEligibility confirms that the exact bound launch may receive work.
 type TaskLaunchEligibility struct {
 	Eligible bool           `json:"eligible"`
-	TaskText *SavedTaskText `json:"task_text,omitempty" description:"When the launch's task text was saved and first read. It never holds the text."`
+	TaskText *SavedTaskText `json:"task_text,omitempty" description:"When the task text was saved and first read. Includes the saved text for the executing daemon with exact launch proof."`
 }
 
 // IssueWorkflowSnapshot is the answer to GET /api/v2/issues/{key}/workflow.
@@ -95,6 +129,46 @@ type WorkflowIssueFacts struct {
 	Parent    *WorkflowParentTask     `json:"parent"`
 	Children  []WorkflowChildSnapshot `json:"children" nullable:"false"`
 	Admission WorkflowAdmissionFacts  `json:"admission"`
+	Lifecycle *TaskLifecycle          `json:"lifecycle,omitempty"`
+}
+
+// TaskLifecycle shows the stop boundary and whether that stop still holds the issue.
+type TaskLifecycle struct {
+	Last             *TaskLifecycleEvent    `json:"last"`
+	Holding          *TaskLifecycleEvent    `json:"holding"`
+	Resumed          *TaskLifecycleEvent    `json:"resumed"`
+	HoldSeq          int64                  `json:"hold_sequence,omitempty"`
+	CloseSeq         int64                  `json:"close_sequence,omitempty"`
+	UnattributedTodo *TaskLifecycleEventRef `json:"unattributed_todo,omitempty"`
+}
+
+// TaskLifecycleEventRef names the stored event without assigning it an effect on the hold.
+type TaskLifecycleEventRef struct {
+	ID  int64 `json:"event_id"`
+	Seq int64 `json:"sequence"`
+}
+
+// TaskLifecycleEvent identifies the committed stop or Todo in the issue's own sequence.
+type TaskLifecycleEvent struct {
+	ID           int64              `json:"event_id"`
+	Seq          int64              `json:"sequence"`
+	Cause        string             `json:"cause,omitempty"`
+	By           string             `json:"by,omitempty"`
+	BySeq        int64              `json:"by_seq,omitempty"`
+	Actor        TaskLifecycleActor `json:"actor"`
+	WriterRole   string             `json:"writer_role,omitempty"`
+	Status       string             `json:"status,omitempty" closedset:"issue_status"`
+	Parent       string             `json:"parent,omitempty"`
+	Labeled      bool               `json:"labeled"`
+	StopProof    int64              `json:"todo_after_stop,omitempty"`
+	ExplicitStop bool               `json:"explicit_stop,omitempty"`
+	ClearsSeq    int64              `json:"clears_sequence,omitempty"`
+}
+
+// TaskLifecycleActor identifies the person or session that wrote a stop or Todo.
+type TaskLifecycleActor struct {
+	Kind string `json:"kind,omitempty"`
+	ID   string `json:"id,omitempty"`
 }
 
 // WorkflowParentTask identifies the task that owns this issue.
@@ -198,6 +272,167 @@ type AttemptInput struct {
 	Attests bool   `json:"attests"`
 }
 
+// InputRevision gives the saved report and inputs of an attempt for checkout selection.
+type InputRevision struct {
+	Head       string
+	Repository string
+	Inputs     []AttemptInput
+	Delivered  bool
+}
+
+// ReportingInputRepository identifies the checkout repository independently of the report's output pull.
+func ReportingInputRepository(placement *Placement, definition, issue string, output *ResultPullRequest) string {
+	var checkout, pullRepository string
+	if placement != nil {
+		checkout = placement.Repository
+	}
+	if output != nil {
+		pullRepository = output.Repository
+	}
+	return cmp.Or(checkout, definition, issue, pullRepository)
+}
+
+type inputRevisionBasis struct {
+	repository   string
+	required     map[string]bool
+	lastReported string
+}
+
+func attestedRevisionBasis(inputs []AttemptInput, repository string, lookup func(string) (InputRevision, bool)) (inputRevisionBasis, bool) {
+	basis := inputRevisionBasis{repository: repository, required: map[string]bool{}}
+	for _, input := range inputs {
+		if !input.Attests {
+			continue
+		}
+		source, reported := lookup(input.Attempt)
+		if reported {
+			basis.lastReported = source.Head
+		}
+		if source.Delivered || source.Head == "" {
+			continue
+		}
+		if basis.repository == "" {
+			basis.repository = source.Repository
+		} else if !inputRevisionInRepository(source, basis.repository) {
+			return inputRevisionBasis{}, false
+		}
+		basis.required[source.Head] = true
+	}
+	return basis, true
+}
+
+func inputRevisionInRepository(source InputRevision, repository string) bool {
+	return source.Repository == "" || strings.EqualFold(repository, source.Repository)
+}
+
+func containedInputRevisions(attempt, repository string, lookup func(string) (InputRevision, bool)) map[string]bool {
+	seen, contained := map[string]bool{}, map[string]bool{}
+	var visit func(string)
+	visit = func(id string) {
+		if seen[id] {
+			return
+		}
+		seen[id] = true
+		source, _ := lookup(id)
+		if !inputRevisionInRepository(source, repository) {
+			return
+		}
+		if !source.Delivered && source.Head != "" {
+			contained[source.Head] = true
+		}
+		for _, edge := range source.Inputs {
+			visit(edge.Attempt)
+		}
+	}
+	visit(attempt)
+	return contained
+}
+
+func containsInputRevisions(contained, required map[string]bool) bool {
+	for head := range required {
+		if !contained[head] {
+			return false
+		}
+	}
+	return true
+}
+
+// CoveringInputRevision selects a saved revision that contains every undelivered attested revision.
+// A needed input can supply that revision. If all reports have landed, use the last attested report.
+func CoveringInputRevision(inputs []AttemptInput, repository string, lookup func(string) (InputRevision, bool)) (string, bool) {
+	basis, compatible := attestedRevisionBasis(inputs, repository, lookup)
+	if !compatible {
+		return "", false
+	}
+	switch len(basis.required) {
+	case 0:
+		return basis.lastReported, true
+	case 1:
+		for revision := range basis.required {
+			return revision, true
+		}
+	}
+	type candidate struct {
+		head     string
+		contains map[string]bool
+	}
+	var candidates []candidate
+	for _, input := range inputs {
+		source, _ := lookup(input.Attempt)
+		if source.Delivered || source.Head == "" {
+			continue
+		}
+		contained := containedInputRevisions(input.Attempt, basis.repository, lookup)
+		if containsInputRevisions(contained, basis.required) {
+			candidates = append(candidates, candidate{source.Head, contained})
+		}
+	}
+
+	var revision string
+	for _, candidate := range candidates {
+		covers := true
+		for _, other := range candidates {
+			covers = covers && candidate.contains[other.head]
+		}
+		if covers {
+			if revision != "" && revision != candidate.head {
+				return "", false
+			}
+			revision = candidate.head
+		}
+	}
+	return revision, revision != ""
+}
+
+// InputRevisionCovers checks a confirmed head against saved inputs and their outstanding attestation work.
+func InputRevisionCovers(inputs []AttemptInput, repository, head string, lookup func(string) (InputRevision, bool)) bool {
+	basis, compatible := attestedRevisionBasis(inputs, repository, lookup)
+	if head == "" || !compatible {
+		return false
+	}
+	for _, input := range inputs {
+		source, reported := lookup(input.Attempt)
+		if !reported || source.Head != head {
+			continue
+		}
+		if len(basis.required) == 0 {
+			if input.Attests || inputRevisionInRepository(source, repository) {
+				return true
+			}
+			continue
+		}
+		if !inputRevisionInRepository(source, basis.repository) {
+			continue
+		}
+		contained := containedInputRevisions(input.Attempt, basis.repository, lookup)
+		contained[head] = true
+		if containsInputRevisions(contained, basis.required) {
+			return true
+		}
+	}
+	return false
+}
+
 // AttemptLaunch names one saved launch and its bound worker and placement.
 type AttemptLaunch struct {
 	Number            int64             `json:"number"`
@@ -248,10 +483,13 @@ type TaskAttempt struct {
 	Inputs            []AttemptInput         `json:"inputs" nullable:"false"`
 	Launches          []AttemptLaunch        `json:"launches" nullable:"false"`
 	PreparedPlacement *Placement             `json:"prepared_placement,omitempty"`
+	BoundPull         *ResultPullRequest     `json:"bound_pull,omitempty" description:"The assigned pull's recorded GitHub IDs and its newest observed repository name. The name is empty when no current observation can be shown for those IDs."`
 	LegacyReviewID    int64                  `json:"legacy_review_id,omitempty"`
 	Report            *Receipt               `json:"report,omitempty"`
+	FailureRound      string                 `json:"failure_round,omitempty"`
 	Decision          TaskDecision           `json:"decision,omitempty"`
 	CheckSerial       int64                  `json:"check_serial,omitempty"`
+	RoundState        *TaskRoundState        `json:"round_state,omitempty"`
 	TestedCommit      string                 `json:"tested_commit,omitempty" description:"For a testing task's report: the commit whose checks decide it. That is the commit the report names, or else the head of the task's pull request when the report arrived."`
 	ChecksNotPassed   []string               `json:"checks_not_passed,omitempty" description:"For a testing task's report that the checks failed: each applicable check, other than CI, that did not pass at the tested commit."`
 	Current           bool                   `json:"current"`
@@ -261,6 +499,15 @@ type TaskAttempt struct {
 	Findings          []string               `json:"findings" nullable:"false"`
 	ReviewChecks      []ReviewCheckReadiness `json:"review_checks,omitempty"`
 	Step              *StepRecord            `json:"step,omitempty"`
+}
+
+// TaskRoundState describes an attempt's individual standing in a retained failure round.
+type TaskRoundState struct {
+	Selected      string   `json:"selected,omitempty"`
+	Excused       bool     `json:"excused,omitempty"`
+	LeftHead      bool     `json:"left_head,omitempty"`
+	Failed        []string `json:"failed,omitempty"`
+	InputsChanged bool     `json:"inputs_changed,omitempty"`
 }
 
 // ReviewCheckReadiness is the readiness of the checks at one pull request head that a review covers.
@@ -282,12 +529,13 @@ func (a *TaskAttempt) LatestLaunch() *AttemptLaunch {
 
 // TaskFailureRound holds the failed input attempts and the checks that owe a report.
 type TaskFailureRound struct {
-	ID       string   `json:"id"`
-	Inputs   []string `json:"inputs" nullable:"false"`
-	Members  []string `json:"members" nullable:"false"`
-	Failed   []string `json:"failed" nullable:"false"`
-	Reports  []string `json:"reports" nullable:"false"`
-	Released []string `json:"released" nullable:"false"`
+	ID         string   `json:"id"`
+	Inputs     []string `json:"inputs" nullable:"false"`
+	Members    []string `json:"members" nullable:"false"`
+	Failed     []string `json:"failed" nullable:"false"`
+	Reports    []string `json:"reports" nullable:"false"`
+	Released   []string `json:"released" nullable:"false"`
+	Superseded bool     `json:"superseded,omitempty"`
 }
 
 // TaskCheck describes one applicable check and its recorded evidence cursor.
@@ -334,13 +582,16 @@ type TaskDefect struct {
 
 // TaskCIFailure identifies the exact check failure and the fix opened for it.
 type TaskCIFailure struct {
-	Source     string  `json:"source"`
-	Fix        string  `json:"fix"`
-	Round      string  `json:"round"`
-	Repository string  `json:"repository"`
-	Head       string  `json:"head"`
-	Check      string  `json:"check"`
-	Serial     int64   `json:"serial"`
-	LogURL     *string `json:"log_url"`
-	JobName    *string `json:"job_name"`
+	Source      string        `json:"source"`
+	Fix         string        `json:"fix"`
+	Round       string        `json:"round"`
+	Repository  string        `json:"repository"`
+	Head        string        `json:"head"`
+	Check       string        `json:"check"`
+	Serial      int64         `json:"serial"`
+	LogURL      *string       `json:"log_url"`
+	JobName     *string       `json:"job_name"`
+	Current     *TaskCIResult `json:"current,omitempty"`
+	EventCursor int64         `json:"-"`
+	ResultID    string        `json:"-"`
 }

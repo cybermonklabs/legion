@@ -1316,6 +1316,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 				ci.Webhook(repo, runnerHead, runnerCIJob, runnerCIRun+1, "completed", "failure", apitest.CiRunCompletedAt)
 				settle("publish the runner's required CI failure")
 				requireRunnerCI("no", "failure")
+				takeReturnedTask(t, f.TaskWorkflowRig, "runner", owner.Token, runnerWork, nil, runnerCICheck)
 				failures := currentWorkflow().CIFailures
 				if len(failures) != 1 || failures[0].Source != runnerWork.Run || failures[0].Head != runnerHead {
 					t.Fatalf("runner CI did not reopen the original component work: %+v", failures)

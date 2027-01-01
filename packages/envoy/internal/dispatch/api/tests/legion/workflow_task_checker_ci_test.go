@@ -4,8 +4,11 @@ package legion_test
 
 import (
 	"net/http"
+	"net/url"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -20,7 +23,7 @@ import (
 // head a checker of work on its own pull can test.
 type checkerDelivery struct {
 	testserver.TaskSettlementFixture
-	inputs  map[string]string
+	inputs  map[string]report.Receipt
 	deliver string
 	tester  testserver.TourCaller
 	binding string
@@ -33,13 +36,12 @@ func newCheckerDelivery(t *testing.T, inputs ...string) checkerDelivery {
 		tasks = append(tasks, map[string]any{"id": input, "role": "implementer", "merges": false})
 	}
 	tasks = append(tasks, map[string]any{"id": "deliver", "role": "tester", "attests": inputs, "merges": true})
-	d := checkerDelivery{TaskSettlementFixture: testserver.NewTaskSettlementFixture(t, tasks...), inputs: map[string]string{}}
+	d := checkerDelivery{TaskSettlementFixture: testserver.NewTaskSettlementFixture(t, tasks...), inputs: map[string]report.Receipt{}}
 	implementer := d.Worker(t, "session-unmerged-implementer")
 	for _, input := range inputs {
 		attempt := d.Take(t, input, d.Team)
-		d.ReportFor(t, attempt, d.ConfirmAt(t, attempt, implementer, apitest.TaskWorkflowHead), implementer,
+		d.inputs[input] = d.ReportFor(t, attempt, d.ConfirmAt(t, attempt, implementer, apitest.TaskWorkflowHead), implementer,
 			report.Facts{Summary: "Unmerged work of " + input, Commit: apitest.TaskWorkflowHead, Body: "{}"})
-		d.inputs[input] = attempt
 	}
 	d.deliver = d.Take(t, "deliver", d.Team)
 	d.tester = d.Worker(t, "session-delivering-tester")
@@ -55,8 +57,8 @@ func (d checkerDelivery) requireHeld(t *testing.T, label string) {
 	if len(w.CIFailures) != 0 || len(w.FailureRounds) != 0 || len(w.Defects) != 0 || len(w.Attempts) != len(d.inputs)+1 {
 		t.Fatalf("%s started work: failures=%+v rounds=%+v defects=%+v attempts=%d", label, w.CIFailures, w.FailureRounds, w.Defects, len(w.Attempts))
 	}
-	for task, attempt := range d.inputs {
-		if slot := apitest.TaskSlotIn(t, w, task); slot.Attempt != attempt || !apitest.TaskAttemptIn(t, w, attempt).Current {
+	for task, original := range d.inputs {
+		if slot := apitest.TaskSlotIn(t, w, task); slot.Attempt != original.Run || !apitest.TaskAttemptIn(t, w, original.Run).Current {
 			t.Fatalf("%s returned input %s: %+v", label, task, slot)
 		}
 	}
@@ -78,18 +80,21 @@ func (d checkerDelivery) authored() []string {
 
 // requireNamedReturn fails unless named returned exactly once, as the tester's return and not
 // as a CI fix, and every other input still holds its first attempt with no return.
-func (d checkerDelivery) requireNamedReturn(t *testing.T, named string) {
+func (d checkerDelivery) requireNamedReturn(t *testing.T, named string, finding report.Receipt) {
 	t.Helper()
+	original := d.inputs[named]
+	replacement := takeReturnedTask(t, d.TaskWorkflowRig, named, "", original, []string{finding.ID})
 	w := d.Workflow(t)
-	returned := returnsOf(w, d.inputs[named])
-	if len(returned) != 1 || apitest.TaskSlotIn(t, w, named).Attempt != returned[0].ID || returned[0].FixCheck != "" {
+	returned := returnsOf(w, original.Run)
+	if len(returned) != 1 || returned[0].ID != replacement || apitest.TaskSlotIn(t, w, named).Attempt != replacement ||
+		returned[0].FixCheck != "" || !slices.Equal(returned[0].Findings, []string{finding.ID}) {
 		t.Fatalf("the tester's report returned %s %d times, want once as its own return: %+v", named, len(returned), returned)
 	}
-	for task, attempt := range d.inputs {
+	for task, other := range d.inputs {
 		if task == named {
 			continue
 		}
-		if kept := apitest.TaskAttemptIn(t, w, attempt); apitest.TaskSlotIn(t, w, task).Attempt != attempt || !kept.Current || len(returnsOf(w, attempt)) != 0 {
+		if kept := apitest.TaskAttemptIn(t, w, other.Run); apitest.TaskSlotIn(t, w, task).Attempt != other.Run || !kept.Current || len(returnsOf(w, other.Run)) != 0 {
 			t.Fatalf("input %s, which the tester did not name, lost its work: %+v", task, kept)
 		}
 	}
@@ -101,7 +106,7 @@ func (d checkerDelivery) requireNamedReturn(t *testing.T, named string) {
 
 // reportNaming submits the tester's report at its bound head naming one input, settles its
 // failing proof check and requires the fail decision and the same receipt on a replay.
-func (d checkerDelivery) reportNaming(t *testing.T, named string, failed delivery.CheckStateAtForTest) {
+func (d checkerDelivery) reportNaming(t *testing.T, named string, failed delivery.CheckStateAtForTest) report.Receipt {
 	t.Helper()
 	facts := report.Facts{Summary: "The work of " + named + " fails", Commit: apitest.TaskWorkflowHead, Body: "{}", FailedTasks: []string{named}}
 	receipt := d.ReportFor(t, d.deliver, d.binding, d.tester, facts)
@@ -113,6 +118,7 @@ func (d checkerDelivery) reportNaming(t *testing.T, named string, failed deliver
 	if replay := d.ReportFor(t, d.deliver, d.binding, d.tester, facts); replay.ID != receipt.ID {
 		t.Fatalf("the same report replayed with receipt %s, want %s", replay.ID, receipt.ID)
 	}
+	return receipt
 }
 
 func failedBuild() delivery.CheckStateAtForTest {
@@ -173,8 +179,8 @@ func TestACIFailureAtAContainingTestersHeadStartsNoFixAndItsReportReturnsP(t *te
 	requireFailureRecorded(t, d.Workflow(t), apitest.TaskWorkflowHead)
 	d.requireHeld(t, "the required job failing at P's former head")
 
-	d.reportNaming(t, "contained", failedBuild())
-	d.requireNamedReturn(t, "contained")
+	finding := d.reportNaming(t, "contained", failedBuild())
+	d.requireNamedReturn(t, "contained", finding)
 }
 
 // Unmerged work has no implementer of its own only when checking tasks that attest it merge it
@@ -201,9 +207,9 @@ func TestACIFailureStartsNoFixOfUnmergedWorkOnlyItsAttestingCheckersMerge(t *tes
 		{"a producer that needs it merges nowhere", []map[string]any{work,
 			{"id": "aside", "role": "implementer", "needs": []string{"work"}, "merges": false},
 			{"id": "deliver", "role": "tester", "attests": []string{"work"}, "merges": true}}, []string{"work"}, nil},
-		{"the control: a joiner that attests it merges", []map[string]any{work,
+		{"a merging checker with a joiner role", []map[string]any{work,
 			{"id": "join", "role": "joiner", "attests": []string{"work"}, "merges": true},
-			{"id": "deliver", "role": "tester", "attests": []string{"work"}, "merges": true}}, []string{"work"}, []string{"work"}},
+			{"id": "deliver", "role": "tester", "attests": []string{"work"}, "merges": true}}, []string{"work"}, nil},
 		{"the control: the merging tester only needs it", []map[string]any{work,
 			{"id": "deliver", "role": "tester", "needs": []string{"work"}, "merges": true}}, []string{"work"}, []string{"work"}},
 	} {
@@ -211,9 +217,10 @@ func TestACIFailureStartsNoFixOfUnmergedWorkOnlyItsAttestingCheckersMerge(t *tes
 			t.Parallel()
 			f := testserver.NewTaskSettlementFixture(t, row.tasks...)
 			worker := f.Worker(t, "session-carried-work")
+			originals := make(map[string]report.Receipt, len(row.reporters))
 			for _, task := range row.reporters {
 				attempt := f.Take(t, task, f.Team)
-				f.ReportFor(t, attempt, f.ConfirmAt(t, attempt, worker, apitest.TaskWorkflowHead), worker,
+				originals[task] = f.ReportFor(t, attempt, f.ConfirmAt(t, attempt, worker, apitest.TaskWorkflowHead), worker,
 					report.Facts{Summary: "Unmerged work of " + task, Commit: apitest.TaskWorkflowHead, Body: "{}"})
 			}
 			f.PublishAt(t, apitest.TaskWorkflowHead, nil, failedBuild(), pendingProof())
@@ -221,10 +228,23 @@ func TestACIFailureStartsNoFixOfUnmergedWorkOnlyItsAttestingCheckersMerge(t *tes
 			requireFailureRecorded(t, w, apitest.TaskWorkflowHead)
 			var fixed []string
 			for _, failure := range w.CIFailures {
+				if failure.Fix != "" {
+					t.Fatalf("check publication assigned a fix before the daemon requested one: %+v", failure)
+				}
 				fixed = append(fixed, apitest.TaskAttemptIn(t, w, failure.Source).Task)
 			}
 			if len(row.fixed) == 0 && len(fixed) != 0 || slices.ContainsFunc(row.fixed, func(task string) bool { return !slices.Contains(fixed, task) }) {
-				t.Fatalf("the failure started fixes of %v, want fixes of %v: %+v", fixed, row.fixed, w.CIFailures)
+				t.Fatalf("the failure recorded return evidence for %v, want %v: %+v", fixed, row.fixed, w.CIFailures)
+			}
+			for _, task := range row.fixed {
+				original := originals[task]
+				fix := takeReturnedTask(t, f.TaskWorkflowRig, task, "", original, nil, "build")
+				after := f.Workflow(t)
+				if !slices.ContainsFunc(after.CIFailures, func(failure workflowstore.TaskCIFailure) bool {
+					return failure.Source == original.Run && failure.Fix == fix
+				}) {
+					t.Fatalf("the Return did not record CI fix %s for %s: %+v", fix, task, after.CIFailures)
+				}
 			}
 		})
 	}
@@ -241,8 +261,8 @@ func TestACIFailureAtAnUnmergedDeliveryReturnsOnlyTheInputItsCheckerNames(t *tes
 	requireFailureRecorded(t, d.Workflow(t), apitest.TaskWorkflowHead)
 	d.requireHeld(t, "the required job failing at F's head")
 
-	d.reportNaming(t, "named", failedBuild())
-	d.requireNamedReturn(t, "named")
+	finding := d.reportNaming(t, "named", failedBuild())
+	d.requireNamedReturn(t, "named", finding)
 }
 
 // E has no implementer, and its tester attests Q and merges it. The tester passes at E's
@@ -305,7 +325,7 @@ func TestAMergerRefusalOfAnUnmergedDeliveryReachesTheTesterBeforeQReturns(t *tes
 		t.Fatalf("UNKNOWN: Dispatch holds no failed startup at the candidate, so the test shows nothing: %+v", held.Checks)
 	}
 	if len(held.CIFailures) != 0 || len(held.FailureRounds) != 0 || len(held.Attempts) != 3 ||
-		apitest.TaskSlotIn(t, held, "q").Attempt != d.inputs["q"] || apitest.TaskSlotIn(t, held, "deliver").Attempt != d.deliver {
+		apitest.TaskSlotIn(t, held, "q").Attempt != d.inputs["q"].Run || apitest.TaskSlotIn(t, held, "deliver").Attempt != d.deliver {
 		t.Fatalf("the CI result alone returned work: failures=%+v rounds=%+v attempts=%d", held.CIFailures, held.FailureRounds, len(held.Attempts))
 	}
 
@@ -313,14 +333,30 @@ func TestAMergerRefusalOfAnUnmergedDeliveryReachesTheTesterBeforeQReturns(t *tes
 		Commit: candidate, Verdict: "fail", FailedTasks: []string{apitest.TaskSlotIn(t, held, "deliver").Key}}
 	refusal := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "accept the merger's report of the refused merge",
 		d.Submit(t, merger, mergerBinding, mergerWorker, facts), http.StatusOK))
+	task, early := readTaskRetry(t, d.TaskWorkflowRig, "deliver", "", receipt, []string{refusal.ID})
+	rejected := d.Call(t, http.MethodPost, "/tasks/"+url.PathEscape(task)+"/take?return=true", d.Daemon, early)
+	apitest.RequireRefused(t, rejected, http.StatusConflict, "RUN_REPORT_CONFLICT")
+	if !strings.Contains(rejected.Body.String(), "a merger still holds the failed attempt") {
+		t.Fatalf("the early Return was refused for another reason: %s", rejected.Body)
+	}
+	stillHeld := d.Workflow(t)
+	if selected := apitest.TaskSlotIn(t, stillHeld, "deliver").Attempt; selected != d.deliver || len(returnsOf(stillHeld, d.deliver)) != 0 {
+		t.Fatalf("the early Return changed the tester's work: current attempt %s", selected)
+	}
+	endedAt := time.Now().UTC()
+	apitest.WantStatus(t, "record the end of the merger's launch 1", d.Call(t, http.MethodPut,
+		"/runs/"+merger+"/launches/1/execution", d.Daemon,
+		report.LaunchExecution{BindingID: mergerBinding, TeamRun: d.Team, EndedAt: &endedAt}), http.StatusOK)
+	replacement := takeReturnedTask(t, d.TaskWorkflowRig, "deliver", "", receipt, []string{refusal.ID})
 	returned := d.Workflow(t)
 	again := returnsOf(returned, d.deliver)
-	if len(again) != 1 || apitest.TaskSlotIn(t, returned, "deliver").Attempt != again[0].ID || !slices.Contains(again[0].Findings, refusal.ID) ||
+	if len(again) != 1 || again[0].ID != replacement || apitest.TaskSlotIn(t, returned, "deliver").Attempt != replacement ||
+		!slices.Contains(again[0].Findings, refusal.ID) ||
 		again[0].FixCheck != "" || len(returned.CIFailures) != 0 {
 		t.Fatalf("the merger's refusal did not return the tester's work once with receipt %s and no CI fix: returns=%+v failures=%+v",
 			refusal.ID, again, returned.CIFailures)
 	}
-	if apitest.TaskSlotIn(t, returned, "q").Attempt != d.inputs["q"] || len(returnsOf(returned, d.inputs["q"])) != 0 || len(returned.Defects) != 0 {
+	if apitest.TaskSlotIn(t, returned, "q").Attempt != d.inputs["q"].Run || len(returnsOf(returned, d.inputs["q"].Run)) != 0 || len(returned.Defects) != 0 {
 		t.Fatalf("the merger's refusal returned Q or recorded a defect: %+v", returned)
 	}
 
@@ -329,8 +365,10 @@ func TestAMergerRefusalOfAnUnmergedDeliveryReachesTheTesterBeforeQReturns(t *tes
 	publish(failed, [2]string{"no", "fail"})
 	named := d.ReportFor(t, d.deliver, d.binding, d.tester, naming)
 	d.RequireStoredDecision(t, named.ID, "fail")
+	original := d.inputs["q"]
+	replacement = takeReturnedTask(t, d.TaskWorkflowRig, "q", "", original, []string{named.ID})
 	after := d.Workflow(t)
-	if back := returnsOf(after, d.inputs["q"]); len(back) != 1 || apitest.TaskSlotIn(t, after, "q").Attempt != back[0].ID {
+	if back := returnsOf(after, original.Run); len(back) != 1 || back[0].ID != replacement || apitest.TaskSlotIn(t, after, "q").Attempt != replacement {
 		t.Fatalf("the tester's report returned Q %d times, want once: returns=%+v rounds=%+v", len(back), back, after.FailureRounds)
 	}
 }

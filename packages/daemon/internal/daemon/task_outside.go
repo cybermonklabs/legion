@@ -111,6 +111,9 @@ func (q *taskIssueQueue) takeOutsideTask(ctx context.Context, teamIssue, teamRun
 	if err != nil {
 		return dispatch.TaskGrant{}, err
 	}
+	if saved.ReturnBasis != "" {
+		return dispatch.TaskGrant{}, store.ErrTaskCustodyChanged
+	}
 	var take dispatch.TaskTake
 	if err := json.Unmarshal([]byte(saved.TakeBasis), &take); err != nil {
 		return dispatch.TaskGrant{}, err
@@ -386,11 +389,14 @@ func (w *workflowRuntime) applyOutsideTask(ctx context.Context, source dispatch.
 			LaunchReady: attempt.Report == nil && !waitingAttempts[slot.Attempt] && (slot.LaunchReady || unselectedPlan),
 		}},
 	}
+	fillTaskReturnFacts(source, &facts)
 	for _, action := range taskgraph.Decide(facts) {
 		switch action.Kind {
 		case taskgraph.Release:
 			id := outsideTeamTaskReleaseID(attempt.TeamIssue, source.Issue, slot)
 			return w.releaseTaskGrant(ctx, client, source, slot, attempt.TeamRun, id)
+		case taskgraph.Return:
+			return w.returnSelectedTask(ctx, source, slot, action)
 		case taskgraph.Launch:
 			allowed, err := w.taskLaunchAllowed(ctx, attempt.TeamIssue)
 			if err != nil || !allowed {

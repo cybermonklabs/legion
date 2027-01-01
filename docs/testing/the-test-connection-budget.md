@@ -8,7 +8,7 @@ Dispatch test binaries that use one Postgres server and one budget directory sha
 A slot is one test at work on a test database, `testdb.SlotConnections` (20) connections.
 `api`'s tests at `-parallel 8` peaked at 128, 117 and 126 client backends in the three legs of merge-group run 46794168303, about 15 a test.
 A test that holds more than one slot's connections at once runs serial, so no other test of its binary runs beside it and it holds every test slot its binary took.
-`TestADocumentTextReadNamesTheVersionOfItsText` in `internal/dispatch/api/tests/documents` held 76 connections at once in its document service's shutdown, about 4 slots: `docs.Service.Shutdown` settles every room the service holds at once on the store's shared pool.
+`TestADocumentTextReadNamesTheVersionOfItsText` in `internal/dispatch/api/tests/artifacts` held 76 connections at once in its document service's shutdown, about 4 slots: `docs.Service.Shutdown` settles every room the service holds at once on the store's shared pool.
 A Dispatch process that `cmd/dispatch` or `infra/core`'s natslive tests start is one slot too.
 A binary asks for one slot for each test it runs at once (its `-test.parallel`), one for its harness (its template connection, its admin pool and the copies of itself that its tests start), and, in `cmd/dispatch` and `infra/core`'s natslive tests, one for each Dispatch process it runs at once (`testlimits.MaxProcessesAtOnce` in `cmd/dispatch`, and two for each image of `testnats.Images` in `infra/core`).
 Where the command line names no `-parallel`, a binary counts at most `testdb.TestsAtWork` (8) tests and sets its `-test.parallel` to that, because go test's default, GOMAXPROCS, would make each binary on a many-core machine take every slot.

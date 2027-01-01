@@ -479,9 +479,11 @@ workflow_task_failure_rounds judgement | each round in which a step failed work,
 workflow_task_github_readiness_owed duty | the last facts about the readiness of each pull request of an issue, and whether the issue's checks have still to be worked out from them
 workflow_task_import_continuations event | each older start of an agent that went on after the taking over of its issue
 workflow_task_imports event | each taking over of an issue's work from the workflow before tasks, with its contents
+workflow_task_pending_ci_failures observation | the failed CI result on a task attempt while its holder has yet to request a fix | nearest workflow_task_ci_failures: it records which attempt fixes the failure, which is not known before the holder requests it
 workflow_task_pull_requests link | the pull requests that belong to a task
 workflow_task_readiness_base_tips observation | the newest commit that Dispatch knows of each branch in the repositories that it watches for readiness
 workflow_task_readiness_repositories setting | the repositories for which Dispatch works out the readiness of tasks itself
+workflow_task_return_refusals event | each refused request to return a task when no attempt can hold its saved answer | nearest workflow_task_take_requests: it requires an attempt to exist
 workflow_task_slots node | the place that a task of a plan holds on an issue, and its present attempt
 workflow_task_take_requests event | each request to take a task, and the grant that its repeat gets again | nearest request_keys: it forgets an answer after 24 hours unless the issue is in progress
 workflow_task_waits event | each statement of an agent about what it waits for and when it looks again, and when that wait ended

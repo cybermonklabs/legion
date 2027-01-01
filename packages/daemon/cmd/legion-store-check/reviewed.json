@@ -509,6 +509,11 @@
       "name": "task_launch_prepared_pod",
       "sha256": "e1f5e60f8e42baf4b85e70d4a85bd82099fddda6f83f356a279f4e280cfa200c",
       "effect": "adds"
+    },
+    {
+      "name": "outbox_task_check_failure",
+      "sha256": "e8905b552c23ab8df16d91c65cff50ad835de7c84d34238d4b3b3620a67233d8",
+      "effect": "adds"
     }
   ],
   "maps": {

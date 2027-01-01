@@ -90,6 +90,10 @@ func TestTaskReviewerReportDecidesAtBoundHead(t *testing.T) {
 			if !receipt.ForLaunch(f.Issue.Key, attempt, 1, reviewer.Token) || receipt.HandoffID == "" {
 				t.Fatalf("receipt = %+v, want a review handoff for the bound reviewer launch", receipt)
 			}
+			if tc.decision == report.TaskFail {
+				produced := apitest.TaskAttemptIn(t, f.Workflow(t), join).Report
+				takeReturnedTask(t, f.TaskWorkflowRig, "join", "", *produced, []string{receipt.ID})
+			}
 			workflow := f.Workflow(t)
 			review := apitest.TaskAttemptIn(t, workflow, attempt)
 			if review.Definition.Role != "reviewer" || review.Decision != tc.decision || review.PassStands != tc.passStands || review.Report == nil ||
@@ -150,8 +154,9 @@ func TestOrdinaryReviewerStillRequiresItsCommitWithACustomType(t *testing.T) {
 		Definition: report.AttemptPlanTask{Role: "reviewer", Type: "production"},
 	}
 	placement := &report.Placement{Revision: apitest.TaskWorkflowHead}
-	_, err := legionkit.TaskReportDecisionForTest(&workflowstore.TaskWorkflow{}, attempt, placement, report.Facts{Verdict: "pass"}, true, true)
-	if err == nil || !strings.Contains(err.Error(), "a review task requires the commit it reviewed") {
+	workflow := &workflowstore.TaskWorkflow{}
+	_, err := legionkit.TaskReportDecisionForTest(workflow, attempt, workflow.TaskForAttempt(attempt), placement, report.Facts{Verdict: "pass"}, true, true)
+	if err == nil || !strings.Contains(err.Error(), "a check task requires the commit it checked") {
 		t.Fatalf("ordinary reviewer report without its commit: %v", err)
 	}
 }

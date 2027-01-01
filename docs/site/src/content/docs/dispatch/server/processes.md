@@ -298,6 +298,10 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   Retrying on a compatible process cannot recover a cancellation reason for a task the previous write removed.
   Before rolling back, disable writes that depend on these fields and keep the expanded database schema so forward redeployment can read the recorded reasons and replay answers.
 
+  Deploy the Dispatch task Return receiver before enabling the daemon sender.
+  The sender includes `return=true` on each Return and keeps the same request pending if a Dispatch replica refuses that query key.
+  During rollback, keep the expanded request table so a compatible receiver can recover its original answer when it returns.
+
 - **Routes.**
   Remove a route of `/api/v1` or `/api/v2` only when nothing calls it, in the code and in what runs: [the architecture of `packages/envoy`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/ARCHITECTURE.md) says how to find out.
   An open page of the web app does not hold a route.

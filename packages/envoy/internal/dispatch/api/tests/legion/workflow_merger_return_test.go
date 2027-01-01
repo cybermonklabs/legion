@@ -7,9 +7,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -238,6 +240,25 @@ func (m boundMergerFixture) requireHeldFailure(t *testing.T) {
 	}
 }
 
+func (m boundMergerFixture) requireLiveMergerHoldingWork(t *testing.T, workflow workflowstore.TaskWorkflow) {
+	t.Helper()
+	merger := apitest.TaskAttemptIn(t, workflow, m.merger)
+	launch := merger.LatestLaunch()
+	if launch == nil || launch.Number != 1 || launch.Session != m.mergerWorker.Token ||
+		launch.Retired || launch.EndedAt != nil || launch.ScopeEndedAt != nil || merger.HeldWork == nil || *merger.HeldWork != m.work {
+		t.Fatalf("merger %s does not have a live launch 1 holding work %s: %+v", m.merger, m.work, merger)
+	}
+}
+
+func (m boundMergerFixture) returnHeldWork(t *testing.T, findings []string, checks ...string) {
+	t.Helper()
+	work := apitest.TaskAttemptIn(t, m.Workflow(t), m.work)
+	if work.Report == nil {
+		t.Fatalf("work %s has no report to return", m.work)
+	}
+	takeReturnedTask(t, m.TaskWorkflowRig, "work", "", *work.Report, findings, checks...)
+}
+
 // requireOneReturn proves the work came back exactly once, as the one CI fix of the failed check,
 // in a round that carries the merger's receipt, with no defect for a next change.
 func (m boundMergerFixture) requireOneReturn(t *testing.T, receipt string) workflowstore.TaskAttempt {
@@ -290,9 +311,10 @@ func (m boundMergerFixture) requireOneReturn(t *testing.T, receipt string) workf
 }
 
 // R7a, R13, R23, R52 and v-forward-judge: during merge a required check that fails on the change
-// starts no separate fix. The launched merger's own report names the failed check and the
-// distinct defect, and the engine returns the task once from that report. A replay returns the
-// same answer with no other effect, and the defect opens no next change.
+// starts no separate fix. The merger's accepted failing report names the failed check and the
+// distinct defect, but the original attempt stays held until launch 1 ends. A grouped Return
+// then grants exactly one fix. The report and Return can each be replayed, and the defect opens
+// no next change.
 func TestABoundMergerReturnsAFailedRequiredCheckOnce(t *testing.T) {
 	t.Parallel()
 	m := newBoundMergerFixture(t)
@@ -306,7 +328,80 @@ func TestABoundMergerReturnsAFailedRequiredCheckOnce(t *testing.T) {
 		!receipt.Facts.SameAs(facts) || !strings.Contains(receipt.Summary, "CI / Startup") || !strings.Contains(receipt.Summary, mergerReturnDefect) {
 		t.Fatalf("the merger's answer does not name its failed check and distinct defect: %+v", receipt)
 	}
+	held := apitest.DecodeBody[workflowstore.TaskWorkflow](t, apitest.WantStatus(t, "read the daemon's Return evidence while the merger is live",
+		m.Call(t, http.MethodGet, "/workflow", m.Daemon, nil), http.StatusOK))
+	work := apitest.TaskAttemptIn(t, held, m.work)
+	if work.Report == nil || len(held.CIFailures) != 1 {
+		t.Fatalf("want the original work receipt and one pending check after the merger's report: work=%+v failures=%+v", work, held.CIFailures)
+	}
+	pending := held.CIFailures[0]
+	if pending.Source != m.work || pending.Check != "startup" || pending.Head != apitest.TaskWorkflowHead || pending.Fix != "" {
+		t.Fatalf("the merger's report changed the held work or its check: %+v", pending)
+	}
+	var earlyChecks []string
+	if pending.Current != nil {
+		earlyChecks = []string{"startup"}
+	}
+	slot, early := readTaskRetry(t, m.TaskWorkflowRig, "work", "", *work.Report, []string{receipt.ID}, earlyChecks...)
+	path := "/tasks/" + url.PathEscape(slot) + "/take?return=true"
+	before := m.lastSeq(t)
+	refused := m.Call(t, http.MethodPost, path, m.Daemon, early)
+	apitest.RequireRefused(t, refused, http.StatusConflict, "RUN_REPORT_CONFLICT")
+	if pending.Current != nil {
+		t.Errorf("the still-live merger offered its held check for Return: %+v", pending.Current)
+	}
+	stillHeld := m.Workflow(t)
+	m.requireLiveMergerHoldingWork(t, stillHeld)
+	if slot := apitest.TaskSlotIn(t, stillHeld, "work"); slot.Attempt != m.work ||
+		slices.ContainsFunc(stillHeld.Attempts, func(a workflowstore.TaskAttempt) bool { return a.Previous == m.work }) ||
+		len(stillHeld.CIFailures) != 1 || stillHeld.CIFailures[0].Fix != "" {
+		t.Fatalf("the refused Return changed the held work: slot=%+v failures=%+v", slot, stillHeld.CIFailures)
+	}
+	if now := m.lastSeq(t); now != before {
+		t.Fatalf("the early Return wrote issue events: sequence changed from %d to %d", before, now)
+	}
+	if rows := apitest.CountRows(t, m.Database, `select count(*) from workflow_task_take_requests
+		where issue_key = $1 and request_id = $2 and attempt = $3 and readiness_revision = 0
+		  and refusal is not null and event_id is null`,
+		m.Issue.Key, early.RequestID, m.work); rows != 1 {
+		t.Fatalf("the early Return request %s has %d stored refusals without a grant, want one", early.RequestID, rows)
+	}
+
+	endedAt := time.Now().UTC().Truncate(time.Microsecond)
+	m.recordMergerEnd(t, endedAt)
+	_, fresh := readTaskRetry(t, m.TaskWorkflowRig, "work", "", *work.Report, []string{receipt.ID}, "startup")
+	if !reflect.DeepEqual(early.Retry.Round, fresh.Retry.Round) {
+		t.Fatalf("the merger's end changed the failure round: before=%+v after=%+v", early.Retry.Round, fresh.Retry.Round)
+	}
+	if ci := fresh.Retry.CI[0]; ci.Serial != pending.Serial || ci.Repository != pending.Repository ||
+		!slices.ContainsFunc(held.Checks, func(set workflowstore.TaskCheckSet) bool {
+			return set.Current && set.Repository == ci.Repository && set.Head == ci.Head &&
+				slices.ContainsFunc(set.Checks, func(check workflowstore.TaskCheck) bool {
+					return check.ID == ci.Check && check.Cursor == ci.Cursor
+				})
+		}) {
+		t.Fatalf("the merger's end changed the failed check evidence: before=%+v after=%+v", pending, ci)
+	}
+	if fresh.ReadinessRevision != early.ReadinessRevision+1 {
+		t.Fatalf("recording the merger's end changed the work's readiness from %d to %d, want one advance",
+			early.ReadinessRevision, fresh.ReadinessRevision)
+	}
+	m.recordMergerEnd(t, endedAt)
+	if revision := m.Revision(t, "work"); revision != fresh.ReadinessRevision {
+		t.Fatalf("replaying the merger's recorded end changed the work's readiness from %d to %d", fresh.ReadinessRevision, revision)
+	}
+	if replay := m.Call(t, http.MethodPost, path, m.Daemon, early); replay.Code != refused.Code || replay.Body.String() != refused.Body.String() {
+		t.Fatalf("the same early Return request replayed as %d %s, want %d %s", replay.Code, replay.Body, refused.Code, refused.Body)
+	}
+	grant := apitest.DecodeBody[report.TaskGrant](t, apitest.WantStatus(t, "return the work after the merger's launch ends",
+		m.Call(t, http.MethodPost, path, m.Daemon, fresh), http.StatusOK))
+	repeated := apitest.DecodeBody[report.TaskGrant](t, apitest.WantStatus(t, "replay the exact granted Return request",
+		m.Call(t, http.MethodPost, path, m.Daemon, fresh), http.StatusOK))
 	fix := m.requireOneReturn(t, receipt.ID)
+	if grant.Attempt != fix.ID || repeated.Attempt != fix.ID || grant.Task != slot || repeated.Task != slot ||
+		grant.TeamRun != fresh.TeamRun || repeated.TeamRun != fresh.TeamRun {
+		t.Fatalf("Return granted %+v and replayed %+v, want the same fix %s of task %s for team %s", grant, repeated, fix.ID, slot, fresh.TeamRun)
+	}
 
 	replay := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "replay the merger's return after a lost reply",
 		m.Submit(t, m.merger, m.binding, m.mergerWorker, facts), http.StatusOK))
@@ -385,6 +480,7 @@ func TestARetiredMergerReleasesTheHeldCIFailure(t *testing.T) {
 	m.requireHeldFailure(t)
 	apitest.WantStatus(t, "retire the merger's launch without a report",
 		m.Call(t, http.MethodDelete, "/runs/"+m.merger+"/launches/1", m.Daemon, nil), http.StatusOK)
+	m.returnHeldWork(t, nil, "startup")
 	released := m.Workflow(t)
 	if len(released.CIFailures) != 1 || released.CIFailures[0].Source != m.work || released.CIFailures[0].Check != "startup" ||
 		apitest.TaskSlotIn(t, released, "work").Attempt != released.CIFailures[0].Fix {
@@ -472,6 +568,7 @@ func TestAnEndedRetrospectiveReleasesOnlyACurrentCIFailure(t *testing.T) {
 				m.requireNoFix(t, "after the retrospective reported on a passing head")
 				return
 			}
+			m.returnHeldWork(t, nil, "startup")
 			m.requireOneFixStarted(t)
 			fix := apitest.TaskSlotIn(t, m.Workflow(t), "work").Attempt
 			m.publish("no", "fail", "failure")
@@ -480,6 +577,67 @@ func TestAnEndedRetrospectiveReleasesOnlyACurrentCIFailure(t *testing.T) {
 				t.Fatalf("the repeated failure replaced the fix %s with %s", fix, current)
 			}
 		})
+	}
+}
+
+func TestALateRetrospectiveHoldsThePendingCIReturn(t *testing.T) {
+	t.Parallel()
+	m := reviewedWorkAt(t, apitest.TaskWorkflowHead, "")
+	slots := generatedRoleSlots(m.Workflow(t), "work", "review")
+	at := slices.IndexFunc(slots, func(slot workflowstore.TaskSlot) bool { return slot.Role == "retro" && slot.Ready })
+	if at < 0 {
+		t.Fatalf("the reviewed work has no ready retrospective: %+v", slots)
+	}
+	retro := testserver.TakeGeneratedRolesTask(t, m.TaskSettlementFixture, slots[at])
+	m.publish("no", "fail", "failure")
+	work := apitest.TaskAttemptIn(t, m.Workflow(t), m.work)
+	slot, input := readTaskRetry(t, m.TaskWorkflowRig, "work", "", *work.Report, nil, "startup")
+	worker := m.Worker(t, "session-retrospective")
+	binding := m.ConfirmAt(t, retro, worker, apitest.TaskWorkflowHead)
+	live := apitest.TaskAttemptIn(t, m.Workflow(t), retro)
+	if launch := live.LatestLaunch(); launch == nil || launch.Session == "" || launch.Retired || live.Report != nil {
+		t.Fatalf("the retrospective did not start on the failed work: %+v", live)
+	}
+
+	held := apitest.DecodeBody[workflowstore.TaskWorkflow](t, apitest.WantStatus(t, "read Return evidence during the retrospective",
+		m.Call(t, http.MethodGet, "/workflow", m.Daemon, nil), http.StatusOK))
+	if len(held.CIFailures) != 1 || held.CIFailures[0].Source != work.ID || held.CIFailures[0].Check != "startup" ||
+		held.CIFailures[0].Fix != "" || held.CIFailures[0].Current != nil {
+		t.Errorf("the live retrospective must keep the failed check recorded without offering it for Return: %+v", held.CIFailures)
+	}
+	path := "/tasks/" + url.PathEscape(slot) + "/take?return=true"
+	refused := m.Call(t, http.MethodPost, path, m.Daemon, input)
+	apitest.RequireRefused(t, refused, http.StatusConflict, "RUN_REPORT_CONFLICT")
+	if current := apitest.TaskSlotIn(t, m.Workflow(t), "work").Attempt; current != work.ID {
+		t.Fatalf("the refused return replaced attempt %s with %s", work.ID, current)
+	}
+	if count := apitest.CountRows(t, m.Database, `select count(*) from workflow_task_take_requests
+		where issue_key = $1 and request_id = $2 and attempt = $3 and readiness_revision = 0
+		  and refusal is not null and event_id is null`,
+		m.Issue.Key, input.RequestID, work.ID); count != 1 {
+		t.Fatalf("the in-flight request %s has %d stored refusals, want one", input.RequestID, count)
+	}
+
+	m.ReportFor(t, retro, binding, worker, report.Facts{Summary: "Reviewed the workflow of the change."})
+	_, fresh := readTaskRetry(t, m.TaskWorkflowRig, "work", "", *work.Report, nil, "startup")
+	if !slices.Equal(fresh.Retry.CI, input.Retry.CI) || fresh.ReadinessRevision <= input.ReadinessRevision {
+		t.Errorf("ending the retrospective must renew readiness for the same failure: before %+v at %d, after %+v at %d",
+			input.Retry.CI, input.ReadinessRevision, fresh.Retry.CI, fresh.ReadinessRevision)
+	}
+	replay := m.Call(t, http.MethodPost, path, m.Daemon, input)
+	if replay.Code != refused.Code || replay.Body.String() != refused.Body.String() {
+		t.Fatalf("the original refusal replayed as HTTP %d %s, want HTTP %d %s", replay.Code, replay.Body, refused.Code, refused.Body)
+	}
+	grant := apitest.DecodeBody[report.TaskGrant](t, apitest.WantStatus(t, "return with a fresh request after the retrospective",
+		m.Call(t, http.MethodPost, path, m.Daemon, fresh), http.StatusOK))
+	repeated := apitest.DecodeBody[report.TaskGrant](t, apitest.WantStatus(t, "replay the fresh Return request",
+		m.Call(t, http.MethodPost, path, m.Daemon, fresh), http.StatusOK))
+	if repeated.Attempt != grant.Attempt {
+		t.Fatalf("replaying the fresh request gave attempt %s, want %s", repeated.Attempt, grant.Attempt)
+	}
+	m.requireOneFixStarted(t)
+	if current := apitest.TaskSlotIn(t, m.Workflow(t), "work").Attempt; current != grant.Attempt {
+		t.Fatalf("the fresh request granted %s but the task holds %s", grant.Attempt, current)
 	}
 }
 
@@ -495,6 +653,7 @@ func TestAMergersTaskClosedAndOpenedReleasesTheHeldCIFailure(t *testing.T) {
 	closed := m.closeTask(t, m.merger)
 	m.requireHeldFailure(t)
 	m.openTask(t, closed)
+	m.returnHeldWork(t, nil, "startup")
 	m.requireOneFixStarted(t)
 }
 
@@ -599,10 +758,12 @@ func TestAReleasedTasksFailedCheckMakesItReadyForItsFix(t *testing.T) {
 				}
 			case "its fix held, then closed and opened":
 				m.publish("no", "fail", "failure")
+				m.returnHeldWork(t, nil, "startup")
 				m.requireOneFixStarted(t)
 				m.openTask(t, m.closeTask(t, apitest.TaskSlotIn(t, m.Workflow(t), "work").Attempt))
 			case "held by its team":
 				m.publish("no", "fail", "failure")
+				m.returnHeldWork(t, nil, "startup")
 				m.requireOneFixStarted(t)
 				m.requireFixPassEndsItsRound(t, apitest.TaskSlotIn(t, m.Workflow(t), "work").Attempt)
 				return
@@ -917,6 +1078,9 @@ func TestCustody81BoundMergerReturnsAConflictAtTheCurrentBaseOnce(t *testing.T) 
 			if receipt.ID == "" || receipt.Status != report.Accepted || !receipt.ForLaunch(m.Issue.Key, m.merger, 1, m.mergerWorker.Token) {
 				t.Fatalf("expected the receipt of the bound merger's return: %+v", receipt)
 			}
+			m.requireLiveMergerHoldingWork(t, m.Workflow(t))
+			m.recordMergerEnd(t, time.Now().UTC())
+			m.returnHeldWork(t, []string{receipt.ID})
 			replay := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "replay the accepted return",
 				m.Submit(t, m.merger, m.binding, m.mergerWorker, facts), http.StatusOK))
 			if replay.ID != receipt.ID {
@@ -985,6 +1149,9 @@ func TestARetryAfterAReturnedMergeStartsOnlyTheMerger(t *testing.T) {
 			m.publish("no", "fail", "failure")
 			returned := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "accept the merger's return",
 				m.Submit(t, m.merger, m.binding, m.mergerWorker, m.returnFacts(t)), http.StatusOK))
+			m.requireLiveMergerHoldingWork(t, m.Workflow(t))
+			m.recordMergerEnd(t, time.Now().UTC())
+			m.returnHeldWork(t, []string{returned.ID}, "startup")
 			fix := m.requireOneReturn(t, returned.ID)
 			requireOneRetro("after the merger's return", m.Workflow(t))
 

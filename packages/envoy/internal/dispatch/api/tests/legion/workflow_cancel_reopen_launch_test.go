@@ -58,14 +58,15 @@ func TestARetryGrantedToACancelledTeamDoesNotLaunchAfterTheReopen(t *testing.T) 
 		taker.Daemon, apitest.OutsideTaskTakeBody(taker.Issue.Key, team, source.Revision(t, "work"), apitest.SettlementRepo, "implementer")), http.StatusOK)).Attempt
 	worker := taker.Worker(t, "session-cancelled-team-worker")
 	apitest.WantStatus(t, "launch the work", firstLaunch(t, source.TaskWorkflowRig, work, team, taker.Daemon, worker), http.StatusOK)
-	source.ReportFor(t, work, work, worker, report.Facts{Summary: "Produced the input", Commit: apitest.TaskWorkflowHead, Body: "{}"})
+	produced := source.ReportFor(t, work, work, worker, report.Facts{Summary: "Produced the input", Commit: apitest.TaskWorkflowHead, Body: "{}"})
 	review := source.Take(t, "review", source.Team)
 	reviewer := source.Worker(t, "session-source-reviewer")
 	apitest.WantStatus(t, "launch the source team's review", firstLaunch(t, source.TaskWorkflowRig, review, source.Team, source.Daemon, reviewer), http.StatusOK)
 
-	cancel()
-	source.ReportFor(t, review, review, reviewer,
+	failed := source.ReportFor(t, review, review, reviewer,
 		report.Facts{Summary: "The input needs a correction", Verdict: "fail", Commit: apitest.TaskWorkflowHead, Body: "{}"})
+	takeReturnedTaskAs(t, source.TaskWorkflowRig, taker.Daemon, "work", "session-architect", produced, []string{failed.ID})
+	cancel()
 	workflow := source.Workflow(t)
 	retry := apitest.TaskAttemptIn(t, workflow, apitest.TaskSlotIn(t, workflow, "work").Attempt)
 	if retry.ID == work || retry.Previous != work || retry.TeamIssue != taker.Issue.Key {

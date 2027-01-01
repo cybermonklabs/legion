@@ -181,11 +181,12 @@ func TestTheCommentOnAnUndeliveredDeliveryNamesThePeopleBehindTheDelivery(t *tes
 func TestATaskNoticeNamesThePersonWhoseReportCausedIt(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask(), apitest.ReviewOfJoin("owed"))
-	joiner := f.ReportJoin(t, f.Take(t, "join", f.Team), apitest.TaskWorkflowHead, apitest.TaskWorkflowHead)
+	join := f.Take(t, "join", f.Team)
+	joiner := f.ReportJoin(t, join, apitest.TaskWorkflowHead, apitest.TaskWorkflowHead)
 	owed, reviewer := f.Take(t, "owed", f.Team), f.Worker(t, "session-reviewer")
 	binding := f.ConfirmAt(t, owed, reviewer, apitest.TaskWorkflowHead)
 	f.PublishAt(t, apitest.TaskWorkflowHead, nil, testserver.FailedBuild())
-	f.ConfirmAt(t, f.Workflow(t).CIFailures[0].Fix, joiner, apitest.TaskWorkflowHead)
+	f.ConfirmAt(t, f.TakeLegacyCIFix(t, "join", join), joiner, apitest.TaskWorkflowHead)
 	before := apitest.CountRows(t, f.Database, `select coalesce(max(id), 0) from events`)
 	f.ReportReview(t, owed, binding, reviewer, "fail")
 	var causes string
