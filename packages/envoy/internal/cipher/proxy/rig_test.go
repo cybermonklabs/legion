@@ -692,6 +692,11 @@ func newServedRig(t *testing.T, also []string, rules proxyrules.Rules, o Options
 	o.Resolve = r.resolve
 	o.UpstreamRoots = r.service.Authority().Pool()
 	r.proxy = New(o)
+	if o.Watch > lostContact {
+		// The row keeps the watch from reading, and lets its calls stand longer than they may
+		// without a reading.
+		r.proxy.lostContact = 2 * o.Watch
+	}
 
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -879,11 +884,10 @@ func (r *rig) fake(t *testing.T) *clocktest.Fake {
 
 // watchTick moves the rig's fake clock one watch interval on once the watch of a grant that a
 // carried call depends on has its timer armed on it, and so wakes each grant's watch armed then
-// once, for one more read of its grant (watchGrant). A grant's watch arms its timer again only
-// after a read has returned and its calls are checked, at the first moment of its grid after that
-// read's start (publishCarried), so an arm one interval from now says the last read has returned; a
-// row that counts the reads of the tick it made still waits on the count, since the move returns
-// before the read it wakes. The wait is for a timer due one interval from now, which is a watch's,
+// once, for one more read of its grant (watchGrant). A grant's watch arms its timer again as it
+// starts a reading, at the first moment of its grid after that start, so an arm one interval from
+// now says that the last reading has started; a row that reads what the tick it made did waits for
+// the reading to end (awaitWatchesArmed). The wait is for a timer due one interval from now, which is a watch's,
 // rather than for any timer: the value cache arms one of its own on the same clock once it holds a
 // grant's values (valueCache), at that grant's end or an hour on.
 func (r *rig) watchTick(t *testing.T) {
