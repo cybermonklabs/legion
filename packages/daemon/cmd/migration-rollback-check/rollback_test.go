@@ -1811,9 +1811,10 @@ func TestAReplayThatReadsNoStoreLoggerRecordIsUnknown(t *testing.T) {
 		return stream.String()
 	}
 	for _, tc := range []struct {
-		name                     string
-		untouched, migrated      map[string][]string
-		wantUnknown, wantRefusal bool
+		name                string
+		untouched, migrated map[string][]string
+		wantUnknown         bool
+		wantRefusal         string
 	}{
 		{name: "no record on either schema", wantUnknown: true},
 		{
@@ -1839,8 +1840,16 @@ func TestAReplayThatReadsNoStoreLoggerRecordIsUnknown(t *testing.T) {
 				"2026/12/31 01:14:18 ERROR store: the pool closed before the store said whether a transaction committed; its commit hooks did not run transaction=277473 hooks=1",
 			}},
 		},
-		{name: "an outbox notice on the untouched schema only", untouched: map[string][]string{store: {notice}}, wantRefusal: true},
-		{name: "an outbox notice on the candidate-migrated schema only", migrated: map[string][]string{store: {notice}}, wantRefusal: true},
+		{
+			name:        "an outbox notice on the untouched schema only",
+			untouched:   map[string][]string{store: {notice}},
+			wantRefusal: store + " store logger records differ after the candidate migrations\non the untouched schema only: " + notice,
+		},
+		{
+			name:        "an outbox notice on the candidate-migrated schema only",
+			migrated:    map[string][]string{store: {notice}},
+			wantRefusal: store + " store logger records differ after the candidate migrations\non the candidate-migrated schema only: " + notice,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1862,8 +1871,10 @@ func TestAReplayThatReadsNoStoreLoggerRecordIsUnknown(t *testing.T) {
 				t.Errorf("compareReplay = %v, want it to hold %q", err, unknown)
 			case !tc.wantUnknown && err != nil && strings.Contains(err.Error(), unknown):
 				t.Errorf("compareReplay = %v, want no %q", err, unknown)
-			case !tc.wantUnknown && tc.wantRefusal != (err != nil):
-				t.Errorf("compareReplay = %v, want a refusal %t", err, tc.wantRefusal)
+			case !tc.wantUnknown && tc.wantRefusal == "" && err != nil:
+				t.Errorf("compareReplay = %v, want no refusal", err)
+			case !tc.wantUnknown && tc.wantRefusal != "" && (err == nil || err.Error() != tc.wantRefusal):
+				t.Errorf("compareReplay = %v, want %q", err, tc.wantRefusal)
 			}
 		})
 	}
