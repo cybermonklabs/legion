@@ -45,10 +45,10 @@ export interface GroupedToolCount {
 }
 
 function foundCall(found: Element, box: HTMLElement): HTMLElement | undefined {
-  const call = found instanceof HTMLElement ? found.dataset.call : undefined;
+  const call = found instanceof HTMLElement ? found.dataset.toolCallId : undefined;
   if (call === undefined) return undefined;
-  return [...box.querySelectorAll<HTMLElement>("[data-call]")].find(
-    (row) => row.dataset.call === call
+  return [...box.querySelectorAll<HTMLElement>("[data-tool-call-id]")].find(
+    (row) => row.dataset.toolCallId === call
   );
 }
 
@@ -106,7 +106,7 @@ export function ToolGroup({
           <div className={`flex flex-col border-l pl-2 ${borderDefault}`}>{children}</div>
         ) : (
           folded.map(({ id, words }) => (
-            <div data-call={id} key={id} ref={holdUntilFound}>
+            <div data-tool-call-id={id} key={id} ref={holdUntilFound}>
               {words}
             </div>
           ))

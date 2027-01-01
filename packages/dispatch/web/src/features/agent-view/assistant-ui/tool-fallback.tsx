@@ -130,7 +130,7 @@ export function ToolFallback({
   return (
     <div
       className={`my-1 rounded-lg border px-3 py-1 ${surfaceBg} ${status.failed ? calloutDangerBorder : borderDefault}`}
-      data-call={call}
+      data-tool-call-id={call}
       data-kind={kind}
       data-slot="tool-fallback-root"
       data-status={status.name}

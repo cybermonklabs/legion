@@ -10,7 +10,7 @@ import type {
   AgentStreamSubagent,
   AgentStreamToolResult,
 } from "@legion/contracts";
-import { cleanup, type RenderResult, screen, within } from "@testing-library/react";
+import { act, cleanup, type RenderResult, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
@@ -124,6 +124,18 @@ function draw(
 function heldWords(run: HTMLElement): (string | null)[] {
   const box = run.querySelector('[hidden="until-found"]');
   return [...(box?.children ?? [])].map((call) => call.textContent);
+}
+
+async function expectFindLands(run: HTMLElement, words: string): Promise<void> {
+  const box = run.querySelector('[hidden="until-found"]');
+  const held = [...(box?.children ?? [])].find((call) => call.textContent === words);
+  if (held === undefined) throw new Error(`the folded run holds no ${words}`);
+  expect(screen.queryByRole("button", { name: "Jump to latest" })).toBeNull();
+  act(() => {
+    held.dispatchEvent(new Event("beforematch", { bubbles: true }));
+  });
+  expect(await screen.findByRole("button", { name: "Jump to latest" })).toBeDefined();
+  expect(within(run).getByTestId("agent-tool-run-header")).toHaveAttribute("aria-expanded", "true");
 }
 
 function planCall(toolCallId: string): CallPart {
@@ -294,6 +306,24 @@ describe("a to-do update's line", () => {
         .getAllByTestId("agent-tool-call")
         .map((row) => row.textContent)
     ).toEqual(['To-do · "Read the notes" in progress', 'To-do · "Count the files" in progress']);
+  });
+
+  test("a find of a change in a folded run opens the run and lands on that update's line", async () => {
+    draw(
+      [planCall("plan-1"), planCall("plan-2")],
+      ["Read the notes", "Count the files"].map((content, index) => ({
+        isError: false,
+        output: "Updated the list",
+        status: "completed",
+        toolCallId: `plan-${index + 1}`,
+        view: {
+          changes: [{ content, from: "pending", to: "in_progress" }],
+          kind: "plan",
+          plan: PLAN,
+        },
+      }))
+    );
+    await expectFindLands(screen.getByTestId("agent-tool-run"), '"Count the files" in progress');
   });
 });
 
@@ -654,5 +684,13 @@ describe("a subagent start's line", () => {
         .getAllByTestId("agent-subagent-line")
         .map((line) => line.textContent)
     ).toEqual(["Read the notes · explorer · done", "Count the files · done"]);
+  });
+
+  test("a find of a subagent's title in a folded run opens the run and lands on that call's lines", async () => {
+    draw(
+      [agentCall("call-1"), agentCall("call-2")],
+      [started("call-1", [READER]), started("call-2", [{ ...COUNTER, state: "completed" }])]
+    );
+    await expectFindLands(screen.getByTestId("agent-tool-run"), "Count the files");
   });
 });

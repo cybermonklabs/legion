@@ -54,7 +54,7 @@ function ToolRun({
   const setOpen = useCallback(
     (next: boolean, found?: Element) => {
       store?.setRunOpen(ids, next);
-      const call = found instanceof HTMLElement ? found.dataset.call : undefined;
+      const call = found instanceof HTMLElement ? found.dataset.toolCallId : undefined;
       if (call !== undefined) store?.setRowOpen(call, "result", true);
     },
     [ids, store]
