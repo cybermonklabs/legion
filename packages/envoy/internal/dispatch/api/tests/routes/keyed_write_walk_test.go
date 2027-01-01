@@ -422,12 +422,12 @@ func TestEveryKeyedComputationLeavesTheRowsAsTheyWere(t *testing.T) {
 				if !call.chosen {
 					continue
 				}
+				if err := call.caseInItsWords(input.name); err != nil {
+					t.Fatal(err)
+				}
 				before := call.stateBefore(t)
 				sent := call.request(t)
-				answer, reached := call.serve(t, sent, input.name)
-				if !reached {
-					continue
-				}
+				answer := call.tour.Serve(sent)
 				visits.Add(route)
 				if !call.succeeded(answer) {
 					t.Fatalf("%s answered %d %s, want %s", input.name, answer.Code, apitest.CutBody(answer.Body.String()), call.Want())
@@ -491,9 +491,21 @@ func walkDealtKeyedWrites(t *testing.T) {
 			if keyedRestore(route) {
 				refused := false
 				for _, input := range sent {
-					for _, servers := range []*keyedServers{plain, twin, failing} {
-						refused = requireRestoreRefused(t, route, input, servers) || refused
+					calls := []keyedCall{input.make(t, plain), input.make(t, twin), input.make(t, failing)}
+					chosen, err := chosenByAll(input.name, calls...)
+					if err == nil && chosen {
+						err = calls[0].caseInItsWords(input.name)
 					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					if !chosen {
+						continue
+					}
+					for _, call := range calls {
+						requireRestoreRefused(t, input.name, route, call)
+					}
+					refused = true
 				}
 				if !refused {
 					t.Fatal(noKeyedInput(route))
@@ -515,17 +527,37 @@ func holdToOneLanding(t *testing.T, route core.ApiRouteForTest, inputs []keyedIn
 	landed := false
 	for _, input := range inputs {
 		one, same, retried := input.make(t, plain), input.make(t, twin), input.make(t, failing)
-		if !one.chosen {
+		chosen, err := chosenByAll(input.name, one, same, retried)
+		if err != nil {
+			return nil, err
+		}
+		if !chosen {
 			continue
 		}
-		once, reached := one.sentOnce(t, input.name)
-		twice, _ := same.sentOnce(t, input.name)
-		if !reached {
-			retried.sentOnce(t, input.name)
+		once, reached, err := one.sentOnce(t, input.name)
+		if err != nil {
+			return nil, err
+		}
+		twice, second, err := same.sentOnce(t, input.name)
+		if err != nil {
+			return nil, err
+		}
+		var third string
+		if reached == one.lookedUp {
+			once.varying = once.variesFrom(twice)
+			third, err = retried.requireOneLanding(t, input.name, once, report)
+		} else {
+			_, third, err = retried.sentOnce(t, input.name)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if second != reached || third != reached {
+			return nil, fmt.Errorf("the request of %s reached %s, %s and %s on the three servers of the walk, want one case", input.name, reached, second, third)
+		}
+		if reached != one.lookedUp {
 			continue
 		}
-		once.varying = once.variesFrom(twice)
-		retried.requireOneLanding(t, input.name, once, report)
 		sent = append(sent, input.name)
 		landed = landed || !once.Empty()
 	}
@@ -533,64 +565,65 @@ func holdToOneLanding(t *testing.T, route core.ApiRouteForTest, inputs []keyedIn
 		return nil, noKeyedInput(route)
 	}
 	if !landed {
-		t.Fatalf("no request of %s changes a row or asks the secrets broker or GitHub for a change, so its first try has no commit to fail",
+		return nil, fmt.Errorf("no request of %s changes a row or asks the secrets broker or GitHub for a change, so its first try has no commit to fail",
 			apptest.RouteName(route))
 	}
 	return sent, nil
 }
 
-func requireRestoreRefused(t *testing.T, route core.ApiRouteForTest, input keyedInput, servers *keyedServers) bool {
-	t.Helper()
-	call := input.make(t, servers)
-	if !call.chosen {
-		return false
+func chosenByAll(name string, calls ...keyedCall) (bool, error) {
+	for _, call := range calls {
+		if call.chosen != calls[0].chosen {
+			return false, fmt.Errorf("the words of %s choose the case on one server of the walk and not on another", name)
+		}
 	}
+	return calls[0].chosen, nil
+}
+
+func requireRestoreRefused(t *testing.T, name string, route core.ApiRouteForTest, call keyedCall) {
+	t.Helper()
 	before := call.stateBefore(t)
 	sent := call.request(t)
-	answer, reached := call.serve(t, sent, input.name)
-	if !reached {
-		return false
-	}
+	answer := call.tour.Serve(sent)
 	want, status, _ := apirefusal.VersionPair(core.ApiRouteRefusalFormForTest(route), apicode.RestoreNotAvailable)
 	if code, _ := testserver.RefusalOf(t, answer); answer.Code != status || code != want {
 		t.Fatalf("%s answered %d %s, want %d %s: once Dispatch restores a document, give the walk a restore that writes and drop its exception",
-			input.name, answer.Code, apitest.CutBody(answer.Body.String()), status, want)
+			name, answer.Code, apitest.CutBody(answer.Body.String()), status, want)
 	}
 	for _, problem := range call.refusedProblems(t, sent, before, call.State(t)) {
-		t.Errorf("%s, refused as unavailable, %s", input.name, problem)
+		t.Errorf("%s, refused as unavailable, %s", name, problem)
 	}
-	return true
 }
 
-func (call keyedCall) sentOnce(t *testing.T, name string) (keyedChange, bool) {
+func (call keyedCall) sentOnce(t *testing.T, name string) (change keyedChange, reached string, err error) {
 	t.Helper()
 	before := call.stateBefore(t)
-	answer, reached := call.serve(t, call.request(t), name)
+	answer, reached, err := call.serve(call.request(t), name, nil)
+	if err != nil {
+		return keyedChange{}, "", err
+	}
 	if !call.succeeded(answer) {
 		t.Fatalf("%s, with no commit failed, answered %d %s, want %s", name, answer.Code, apitest.CutBody(answer.Body.String()), call.Want())
 	}
-	return before.change(t, call.withoutRewriteLog(t, before, call.State(t))), reached
+	return before.change(t, call.withoutRewriteLog(t, before, call.State(t))), reached, nil
 }
 
-func (call keyedCall) serve(t *testing.T, sent *http.Request, name string) (*httptest.ResponseRecorder, bool) {
-	t.Helper()
+func (call keyedCall) serve(sent *http.Request, name string, step store.BeforeCommit) (answer *httptest.ResponseRecorder, reached string, err error) {
 	if call.lookedUp == "" {
-		return call.tour.Serve(sent), true
+		if step != nil {
+			sent = sent.WithContext(store.WithStepsObserverForTest(sent.Context(), step))
+		}
+		return call.tour.Serve(sent), "", nil
 	}
-	answer, reached, err := call.serveLookedUp(sent, name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return answer, reached == call.lookedUp
-}
-
-func (call keyedCall) serveLookedUp(sent *http.Request, name string) (answer *httptest.ResponseRecorder, reached string, err error) {
 	var served atomic.Pointer[core.ApiRouteForTest]
-	answer = call.tour.Serve(sent.WithContext(store.WithStepsObserverForTest(sent.Context(), func(ctx context.Context, _ pgx.Tx) error {
+	answer = call.tour.Serve(sent.WithContext(store.WithStepsObserverForTest(sent.Context(), func(ctx context.Context, tx pgx.Tx) error {
 		if route, mounted := core.MountedRoute(ctx); mounted && route.Ref.Entry {
 			served.CompareAndSwap(nil, route)
 		}
-		return nil
+		if step == nil {
+			return nil
+		}
+		return step(ctx, tx)
 	})))
 	entry := served.Load()
 	if entry == nil {
@@ -600,7 +633,14 @@ func (call keyedCall) serveLookedUp(sent *http.Request, name string) (answer *ht
 	return answer, apptest.RouteName(*entry), nil
 }
 
-func (call keyedCall) requireOneLanding(t *testing.T, name string, once keyedChange, report func(format string, args ...any)) {
+func (call keyedCall) caseInItsWords(name string) error {
+	if call.lookedUp == "" {
+		return nil
+	}
+	return fmt.Errorf("%s writes nothing, so no transaction tells the walk which case the server looked up for it: the walk holds no such request to %s", name, call.lookedUp)
+}
+
+func (call keyedCall) requireOneLanding(t *testing.T, name string, once keyedChange, report func(format string, args ...any)) (reached string, err error) {
 	t.Helper()
 	before := call.stateBefore(t)
 	failed := &failedCommit{}
@@ -612,7 +652,10 @@ func (call keyedCall) requireOneLanding(t *testing.T, name string, once keyedCha
 	if external {
 		call.tour.Secrets.FailAfterChange()
 	}
-	first := call.tour.Serve(sent.WithContext(store.WithStepsObserverForTest(sent.Context(), failed.step)))
+	first, reached, err := call.serve(sent, name, failed.step)
+	if err != nil || reached != call.lookedUp {
+		return reached, err
+	}
 	rawRefused := call.State(t)
 	failedTables, failedProblem := failed.Result()
 	if failedProblem != nil {
@@ -655,7 +698,7 @@ func (call keyedCall) requireOneLanding(t *testing.T, name string, once keyedCha
 		final.tables["writing_check_events"] = before.tables["writing_check_events"]
 	}
 	if external {
-		call.requireAskedOfBroker(t, name, before, final)
+		call.requireAskedOfBroker(t, name, before, final, report)
 	}
 	landed := before.change(t, final)
 	for _, table := range slices.Sorted(maps.Keys(merged(once.tables, landed.tables))) {
@@ -680,6 +723,7 @@ func (call keyedCall) requireOneLanding(t *testing.T, name string, once keyedCha
 	t.Logf("%s: the first try answered %d with the commit of %v failed, and the second %d (replayed %t); both tries changed %v, %v and %v; two ordinary writes differ in %v",
 		name, first.Code, failedTables, again.Code, apitest.Replayed(again), slices.Sorted(maps.Keys(landed.tables)), landed.counts, landed.broker,
 		slices.Sorted(maps.Keys(once.varying)))
+	return reached, nil
 }
 
 const brokerChanges = "changes at the secrets broker"
@@ -689,7 +733,7 @@ func brokerKeepsItsRefusal(request *http.Request) bool {
 	return decides && request.Method == http.MethodPost && (strings.HasSuffix(action, "/approve") || strings.HasSuffix(action, "/deny"))
 }
 
-func (call keyedCall) requireAskedOfBroker(t *testing.T, name string, before, after keyedState) {
+func (call keyedCall) requireAskedOfBroker(t *testing.T, name string, before, after keyedState, report func(format string, args ...any)) {
 	t.Helper()
 	want := apitest.TourBrokerEffect{State: "revoked", Approver: cmp.Or(call.approver, "alice"), Events: 1}
 	asked := call.request(t)
@@ -718,7 +762,7 @@ func (call keyedCall) requireAskedOfBroker(t *testing.T, name string, before, af
 		}
 		if effect.State != want.State || effect.Approver != want.Approver || len(effect.Scopes) != 0 ||
 			effect.Credentials != want.Credentials || effect.Events != want.Events {
-			t.Errorf("%s: the secrets broker holds %+v at %s, want %+v", name, effect, record, want)
+			report("%s: the secrets broker holds %+v at %s, want %+v", name, effect, record, want)
 		}
 	}
 }
@@ -833,9 +877,12 @@ func (table keyedTable) inputs(t *testing.T, routes []core.ApiRouteForTest, side
 	t.Helper()
 	steps := map[string][]testserver.TourStep{}
 	for _, step := range table.steps {
-		if step.Status >= http.StatusOK && step.Status < http.StatusMultipleChoices || step.Method == http.MethodPost && step.Pattern == "/artifacts/{id}/restores" {
-			steps[step.Route()] = append(steps[step.Route()], step)
-		}
+		steps[step.Route()] = append(steps[step.Route()], step)
+	}
+	stepsOf := func(route core.ApiRouteForTest, address string) []testserver.TourStep {
+		return slices.DeleteFunc(slices.Clone(steps[address]), func(step testserver.TourStep) bool {
+			return !keyedRestore(route) && (step.Status < http.StatusOK || step.Status >= http.StatusMultipleChoices)
+		})
 	}
 	shared := callerfixture.CallerTourWrites(table.steps)
 	inputs := map[string][]keyedInput{}
@@ -845,17 +892,13 @@ func (table keyedTable) inputs(t *testing.T, routes []core.ApiRouteForTest, side
 		if mount.At != nil {
 			method, pattern = route.CalledAddress()
 		}
-		sent := steps[method+" "+pattern]
-		write, ok := table.written[mount.Name()]
-		if !ok {
-			write, ok = table.written[name]
-		}
-		if ok && (len(sent) == 0 || mount.At != nil) {
+		sent := stepsOf(route, method+" "+pattern)
+		if write, _, ok := callerfixture.CallerRequestOf(table.written, mount); ok && (len(sent) == 0 || mount.At != nil) {
 			inputs[name] = append(inputs[name], keyedCallerInput(mount, write, table.answers))
 		} else if step, ok := shared[name]; ok && len(sent) == 0 {
-			sent = steps[step.Route()]
-		} else if keyedRestore(route) {
-			sent = steps[testserver.TourStep{Method: route.Method, Pattern: "/artifacts/{id}/restores"}.Route()]
+			sent = stepsOf(route, step.Route())
+		} else if keyedRestore(route) && len(sent) == 0 && mount.At == nil {
+			sent = stepsOf(route, testserver.TourStep{Method: route.Method, Pattern: "/artifacts/{id}/restores"}.Route())
 		}
 		for _, step := range sent {
 			inputs[name] = append(inputs[name], keyedTourInput(mount, step))
@@ -906,12 +949,17 @@ func keyedTourInput(mount callerfixture.CallerMount, step testserver.TourStep) k
 			if route.Version == core.ApiV1ForTest {
 				status = 0
 			}
+			chosen := mount.At == nil || request.Chooses(t, tour, route, mount.At.Entry)
+			var log *keyedRewriteLog
+			if chosen {
+				log = keyedRewriteLogOf(t, tour, mount.Route, keyedStepID(t, mount, request), request.As.Login)
+			}
 			return keyedCall{
 				tour: tour, status: status, tie: tour.ExpectedTie(request.As.Token), writer: tour.WriterSession(request),
 				reads:   servers.readsOf(tour.Database),
-				log:     keyedRewriteLogOf(t, tour, mount.Route, request.Path["id"], request.As.Login),
+				log:     log,
 				request: func(t *testing.T) *http.Request { return tour.Request(t, route, request, key) },
-				chosen:  mount.At == nil || request.Chooses(t, tour, route, mount.At.Entry), lookedUp: lookedUpCase(mount),
+				chosen:  chosen, lookedUp: lookedUpCase(mount),
 			}
 		},
 	}
@@ -938,7 +986,7 @@ func keyedCallerInput(mount callerfixture.CallerMount, write callerfixture.Calle
 		make: func(t *testing.T, servers *keyedServers) keyedCall {
 			t.Helper()
 			world := servers.callers
-			built := write.ToItsCase()(t, world, mount)(t)
+			built := write(t, world, mount)(t)
 			tie, writer, person := "", "", "alice"
 			switch caller.Id {
 			case "session-own":
@@ -1081,6 +1129,27 @@ func (call keyedCall) refusedProblems(t *testing.T, sent *http.Request, before, 
 
 type keyedRewriteLog struct {
 	route, method, actor, project string
+}
+
+func keyedStepID(t *testing.T, mount callerfixture.CallerMount, request testserver.TourRequest) string {
+	t.Helper()
+	field := "id"
+	if mount.At != nil {
+		field = mount.At.Entry.Path[field]
+	}
+	if id := cmp.Or(request.Path[field], request.Query.Get(field)); id != "" || request.Body == nil || mount.At == nil {
+		return id
+	}
+	encoded, err := json.Marshal(request.Body)
+	if err != nil {
+		t.Fatalf("encode the body of a step of %s: %v", mount.Name(), err)
+	}
+	var members map[string]any
+	if err := json.Unmarshal(encoded, &members); err != nil {
+		t.Fatalf("read the body of a step of %s: %v", mount.Name(), err)
+	}
+	id, _ := members[field].(string)
+	return id
 }
 
 func keyedPathID(target string) string {

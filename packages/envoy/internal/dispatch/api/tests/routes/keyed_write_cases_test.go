@@ -8,10 +8,12 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -57,16 +59,33 @@ func TestTheWalkOfTheKeyedWritesTakesEachCase(t *testing.T) {
 
 const raiseKeyedCount = `update projects set last_seq = last_seq + 1 where key = (select project_key from issues where key = $1)`
 
-func keyedPosts(pattern, suffix string, by core.CaseChoice, reached *sync.Map) func(*core.Server) core.RouteRow {
+type keyedSends struct {
+	mu       sync.Mutex
+	byServer map[*core.Server][]string
+}
+
+func (sends *keyedSends) add(s *core.Server, r *http.Request) {
+	sends.mu.Lock()
+	defer sends.mu.Unlock()
+	sends.byServer[s] = append(sends.byServer[s], r.URL.Path+" as "+r.Pattern)
+}
+
+func (sends *keyedSends) of(tour *testserver.RouteTour) []string {
+	sends.mu.Lock()
+	defer sends.mu.Unlock()
+	return slices.Clone(sends.byServer[tour.Served.Server])
+}
+
+func keyedPosts(pattern, suffix string, by func(*core.Server) core.CaseChoice, sends *keyedSends) func(*core.Server) core.RouteRow {
 	return func(s *core.Server) core.RouteRow {
 		row := faultPosts()
-		row.Pattern, row.By, row.Query, row.DryRun = pattern, by, nil, nil
+		row.Pattern, row.By, row.Query, row.DryRun = pattern, by(s), nil, nil
 		for name, countsAside := range map[string]bool{"note": false, "vote": true} {
 			changeCase(&row, name, func(held *core.Case) {
 				held.Takes = []string{"kind"}
 				held.Entry.Pattern += suffix
 				held.Entry.Handler = func(w http.ResponseWriter, r *http.Request) {
-					reached.Store(r.URL.Path+" as "+r.Pattern, true)
+					sends.add(s, r)
 					const post = `insert into comments (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', 'A made-up post.')`
 					pool, issue := s.Deps.Store.Pool, r.PathValue("key")
 					if countsAside {
@@ -88,6 +107,22 @@ func keyedPosts(pattern, suffix string, by core.CaseChoice, reached *sync.Map) f
 		}
 		return row
 	}
+}
+
+type keyedOtherNotePost struct {
+	Kind  string `json:"kind" enum:"vote"`
+	Issue string `json:"issue"`
+	faultNote
+}
+
+func keyedLookUp(pick func(kind string) string) core.CaseChoice {
+	return core.CaseChoice{Fields: []string{"kind"}, Names: []string{"note", "vote"},
+		Pick: func(_ *http.Request, sent *core.CaseFields, viewer func() (model.Viewer, error)) (string, error) {
+			if _, err := viewer(); err != nil {
+				return "", err
+			}
+			return pick(sent.Text("kind")), nil
+		}}
 }
 
 func keyedPostStep(pattern, kind string, body map[string]any, shared map[*testserver.RouteTour]bool) testserver.TourStep {
@@ -112,23 +147,36 @@ func keyedPostStep(pattern, kind string, body map[string]any, shared map[*testse
 // that are for that case, and is held there to one landing. A case whose repeat raises the count of its
 // project again is reported, although the set-up of each step on a server raises that count too.
 // A case that no request reaches is reported, also where the route's own function chooses by what the
-// server stores, which no step's words show.
+// server stores, which no step's words show, and so is a request that reaches one case on two servers of
+// the walk and another on the third. Each of the three gets the same requests in the same order, and the
+// one whose commit fails gets each once more.
 func TestAKeyedWriteThatIsACaseLandsOnceThroughARetry(t *testing.T) {
 	t.Parallel()
-	const posts, lookedUp = "/made-up-posts", "/made-up-posts-looked-up"
+	const posts, lookedUp, unlike = "/made-up-posts", "/made-up-posts-looked-up", "/made-up-posts-unlike"
 	const notes, votes = "POST /api/v2/issues/{key}/made-up-notes", "POST /api/v2/issues/{key}/made-up-votes"
 	note, vote := map[string]any{"text": "A note."}, map[string]any{"weight": 1}
 	shared := map[*testserver.RouteTour]bool{}
-	var reached sync.Map
+	sends := &keyedSends{byServer: map[*core.Server][]string{}}
+	var odd atomic.Pointer[core.Server]
+	unlikePosts := keyedPosts(unlike, "-unlike", func(s *core.Server) core.CaseChoice {
+		return keyedLookUp(func(kind string) string {
+			if odd.Load() == s {
+				return "vote"
+			}
+			return kind
+		})
+	}, sends)
 	rows := []func(*core.Server) core.RouteRow{
-		keyedPosts(posts, "", core.CaseChoice{Value: "kind"}, &reached),
-		keyedPosts(lookedUp, "-looked-up", core.CaseChoice{Fields: []string{"kind"}, Names: []string{"note", "vote"},
-			Pick: func(_ *http.Request, sent *core.CaseFields, viewer func() (model.Viewer, error)) (string, error) {
-				if _, err := viewer(); err != nil {
-					return "", err
-				}
-				return sent.Text("kind"), nil
-			}}, &reached),
+		keyedPosts(posts, "", func(*core.Server) core.CaseChoice { return core.CaseChoice{Value: "kind"} }, sends),
+		keyedPosts(lookedUp, "-looked-up", func(*core.Server) core.CaseChoice {
+			return keyedLookUp(func(kind string) string { return kind })
+		}, sends),
+		func(s *core.Server) core.RouteRow {
+			row := unlikePosts(s)
+			row.Body.Arms["vote"] = reflect.TypeFor[keyedOtherNotePost]()
+			changeCase(&row, "vote", func(held *core.Case) { held.Entry.Body = row.Cases["note"].Entry.Body })
+			return row
+		},
 	}
 	server := callerfixture.CallerServer{Public: true}
 	admitted := callerAnswer{Method: http.MethodPost, Pattern: "/api/v2" + posts, Case: "note", Hooks: callerfixture.CallerSetting(server.Hooks),
@@ -136,6 +184,7 @@ func TestAKeyedWriteThatIsACaseLandsOnceThroughARetry(t *testing.T) {
 	table := keyedTable{
 		steps: []testserver.TourStep{
 			keyedPostStep(posts, "note", note, shared), keyedPostStep(posts, "vote", vote, shared), keyedPostStep(lookedUp, "note", note, shared),
+			keyedPostStep(unlike, "note", note, shared),
 		},
 		written: map[string]callerfixture.CallerRequest{
 			notes: func(_ *testing.T, w *callerfixture.CallerWorld, mount callerfixture.CallerMount) func(*testing.T) callerfixture.CallerBuilt {
@@ -152,6 +201,7 @@ func TestAKeyedWriteThatIsACaseLandsOnceThroughARetry(t *testing.T) {
 	plain, twin, failing := &keyedServers{beside: rows}, &keyedServers{beside: rows}, &keyedServers{beside: rows}
 	routes := table.routes(keyedWrite)
 	inputs := table.inputs(t, routes, plain, twin, failing)
+	odd.Store(failing.tour.Served.Server)
 	sent, reported := map[string][]string{}, map[string][]string{}
 	for _, route := range routes {
 		name := apptest.RouteName(route)
@@ -163,7 +213,11 @@ func TestAKeyedWriteThatIsACaseLandsOnceThroughARetry(t *testing.T) {
 		}
 		sent[name] = names
 	}
+	const unlikeNote = "the tour's POST /api/v2" + unlike + ": note"
+	apart := "the request of " + unlikeNote + " reached " + notes + "-unlike, " + notes + "-unlike and " + votes + "-unlike on the three servers of the walk, want one case"
 	if want := map[string][]string{
+		notes + "-unlike":    {apart},
+		votes + "-unlike":    {apart},
 		notes:                {"the callerWrites request as personal-person", "the tour's POST /api/v2" + posts + ": note"},
 		votes:                {"the tour's POST /api/v2" + posts + ": vote"},
 		notes + "-looked-up": {"the tour's POST /api/v2" + lookedUp + ": note"},
@@ -179,15 +233,24 @@ func TestAKeyedWriteThatIsACaseLandsOnceThroughARetry(t *testing.T) {
 	if len(reported) > 0 {
 		t.Errorf("the walk reports %q of cases that land once, want nothing", reported)
 	}
-	answered := map[string]bool{}
-	reached.Range(func(at, _ any) bool {
-		answered[at.(string)] = true
-		return true
-	})
-	if want := map[string]bool{
-		"/api/v2" + posts + " as " + notes: true, "/api/v2" + posts + " as " + votes: true, "/api/v2" + lookedUp + " as " + notes + "-looked-up": true,
-	}; !maps.Equal(answered, want) {
-		t.Errorf("the requests of the walk are answered at %v, want %v", answered, want)
+	noted, voted := "/api/v2"+posts+" as "+notes, "/api/v2"+posts+" as "+votes
+	looked, one, other := "/api/v2"+lookedUp+" as "+notes+"-looked-up", "/api/v2"+unlike+" as "+notes+"-unlike", "/api/v2"+unlike+" as "+votes+"-unlike"
+	for _, side := range []struct {
+		name    string
+		servers *keyedServers
+		callers []string
+		tour    []string
+	}{
+		{"plain", plain, []string{noted}, []string{noted, voted, looked, looked, one, one}},
+		{"twin", twin, []string{noted}, []string{noted, voted, looked, looked, one, one}},
+		{"failing", failing, []string{noted, noted}, []string{noted, noted, voted, voted, looked, looked, looked, other, other}},
+	} {
+		if got := sends.of(side.servers.callers.Tour); !slices.Equal(got, side.callers) {
+			t.Errorf("the %s server of the callers' write answers %q, want %q", side.name, got, side.callers)
+		}
+		if got := sends.of(side.servers.tour); !slices.Equal(got, side.tour) {
+			t.Errorf("the %s server of the steps answers %q, want %q", side.name, got, side.tour)
+		}
 	}
 }
 
@@ -196,8 +259,71 @@ func TestAKeyedWriteThatIsACaseLandsOnceThroughARetry(t *testing.T) {
 func TestTheWalkStopsWhereItCannotTellTheCaseOfARequest(t *testing.T) {
 	t.Parallel()
 	tour := &testserver.RouteTour{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { core.WriteJSON(w, http.StatusOK, []string{}) })}
-	_, reached, err := keyedCall{tour: tour}.serveLookedUp(httptest.NewRequest(http.MethodPost, "/api/v2/made-up-posts", nil), "a made-up step")
+	call := keyedCall{tour: tour, lookedUp: "POST /api/v2/issues/{key}/made-up-notes"}
+	_, reached, err := call.serve(httptest.NewRequest(http.MethodPost, "/api/v2/made-up-posts", nil), "a made-up step", nil)
 	if want := "the walk cannot tell which case the request of a made-up step reached: it answered 200 "; err == nil || !strings.HasPrefix(err.Error(), want) {
 		t.Errorf("a request with no transaction is for the case %q with the error %v, want an error that starts %q", reached, err, want)
+	}
+	if err := call.caseInItsWords("a made-up dry run"); err == nil || !strings.HasPrefix(err.Error(), "a made-up dry run writes nothing, so no transaction tells the walk which case") {
+		t.Errorf("a dry run whose case is looked up gives the error %v, want one that says why no walk can read its case", err)
+	}
+	if err := (keyedCall{}).caseInItsWords("a made-up dry run"); err != nil {
+		t.Errorf("a dry run whose words choose its case gives the error %v, want none", err)
+	}
+}
+
+// The words of a step that are for the case on one server of the walk and not on another end the walk
+// before a request is sent, because the three servers would then not get the same ones.
+func TestTheWalkHoldsItsThreeServersToOneCase(t *testing.T) {
+	t.Parallel()
+	plain, twin, failing := &keyedServers{}, &keyedServers{}, &keyedServers{}
+	route := core.ApiRouteForTest{RouteRow: faultEntry(http.MethodPost, "/made-up-posts", faultNote{})}
+	for name, other := range map[string]*keyedServers{"the second": twin, "the third": failing} {
+		input := keyedInput{name: "a made-up step", make: func(_ *testing.T, servers *keyedServers) keyedCall {
+			return keyedCall{chosen: servers == other}
+		}}
+		if _, err := holdToOneLanding(t, route, []keyedInput{input}, plain, twin, failing, t.Errorf); err == nil || !strings.HasPrefix(err.Error(), "the words of a made-up step choose the case on one server") {
+			t.Errorf("a step that is for the case on %s server alone gives the error %v, want one that says so", name, err)
+		}
+	}
+}
+
+// What the walk knows of a route by its name holds for the case that has that name: a restore is sent
+// by the steps that are refused, and the record of an asked rewrite is found by the id of its ask, which
+// the address of a case takes from the query or the body.
+func TestTheWalkKeepsItsExceptionsForACase(t *testing.T) {
+	t.Parallel()
+	row := faultPosts()
+	row.Query, row.DryRun = nil, nil
+	changeCase(&row, "note", func(held *core.Case) {
+		held.Entry.Pattern, held.Path = "/artifacts/{id}/restores", map[string]string{"id": "issue"}
+	})
+	table := keyedTable{served: requestkit.MountRowForTest(row), steps: []testserver.TourStep{
+		{Method: http.MethodPost, Pattern: "/made-up-posts", Name: "refused", Status: http.StatusConflict},
+		{Method: http.MethodPost, Pattern: "/made-up-posts", Name: "stored", Status: http.StatusOK},
+	}}
+	const restore, vote = "POST /api/v2/artifacts/{id}/restores", "POST /api/v2/issues/{key}/made-up-votes"
+	routes := table.routes(keyedWrite)
+	sent := map[string][]string{}
+	for name, inputs := range table.inputs(t, routes) {
+		for _, input := range inputs {
+			sent[name] = append(sent[name], input.name)
+		}
+	}
+	refused, stored := "the tour's POST /api/v2/made-up-posts: refused", "the tour's POST /api/v2/made-up-posts: stored"
+	if want := map[string][]string{restore: {refused, stored}, vote: {stored}}; !reflect.DeepEqual(sent, want) {
+		t.Errorf("the steps of the cases are %q, want the refused one for the restore alone: %q", sent, want)
+	}
+	at := slices.IndexFunc(routes, func(route core.ApiRouteForTest) bool { return apptest.RouteName(route) == restore })
+	if at < 0 {
+		t.Fatalf("the walk takes %q, want %s among them", routeNames(routes), restore)
+	}
+	mount := table.mountOf(t, routes[at])
+	for where, request := range map[string]testserver.TourRequest{
+		"query": {Query: url.Values{"issue": {"an-id"}}}, "body": {Body: map[string]any{"issue": "an-id"}}, "path": {Path: map[string]string{"issue": "an-id"}},
+	} {
+		if id := keyedStepID(t, mount, request); id != "an-id" {
+			t.Errorf("the id in the %s of a step for a case is read as %q, want an-id", where, id)
+		}
 	}
 }

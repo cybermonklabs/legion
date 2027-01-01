@@ -135,23 +135,19 @@ func CallerRequests(t *testing.T, mounts []CallerMount) map[string]CallerRequest
 	return requests
 }
 
-// DealCallerRequests gives each case of mounts its own request, or the one that stands under the name
-// of its entry. It answers the mounts that have none, and the names whose request no mount takes.
+// DealCallerRequests gives each case of mounts its CallerRequestOf under its own name. It answers the
+// mounts that have none, and the names whose request no mount takes.
 func DealCallerRequests(requests map[string]CallerRequest, mounts []CallerMount) (missing, stray []string) {
 	mounted := map[string]bool{}
 	for _, mount := range mounts {
 		mounted[mount.Name()] = true
-		request, ok := requests[mount.Name()]
-		if !ok && mount.At != nil {
-			entry := mount.Method + " " + mount.Pattern
-			request, ok = requests[entry]
-			mounted[entry] = true
-		}
+		request, name, ok := CallerRequestOf(requests, mount)
 		if !ok {
 			missing = append(missing, mount.Name())
-		} else if mount.At != nil {
-			requests[mount.Name()] = request.ToItsCase()
+			continue
 		}
+		mounted[name] = true
+		requests[mount.Name()] = request
 	}
 	for name := range requests {
 		if !mounted[name] {
@@ -161,6 +157,24 @@ func DealCallerRequests(requests map[string]CallerRequest, mounts []CallerMount)
 	slices.Sort(missing)
 	slices.Sort(stray)
 	return missing, stray
+}
+
+// CallerRequestOf is the request of mount among requests and the name that it stands under. A case
+// takes its own, and else the one under the name of its entry, which is then sent to the case.
+func CallerRequestOf(requests map[string]CallerRequest, mount CallerMount) (request CallerRequest, name string, ok bool) {
+	name = mount.Name()
+	request, ok = requests[name]
+	if mount.At == nil {
+		return request, name, ok
+	}
+	if !ok {
+		name = mount.Method + " " + mount.Pattern
+		request, ok = requests[name]
+	}
+	if !ok {
+		return nil, "", false
+	}
+	return request.ToItsCase(), name, true
 }
 
 func (w *CallerWorld) HoldParentArchitect(t *testing.T, child, session string) {
