@@ -872,7 +872,7 @@ of the change, never from the implementer: the tester qualifies.
 **A check that reads production.**
 A check whose `subject` is `production` or `graph` is decided by the current deploy of the program it reads, which Dispatch holds only where the deployment records that program's deploys there (`deploy.recorded`).
 So mark a check `production` or `graph` only for a program whose deploys the deployment records in Dispatch.
-A deployment whose delivery settings read `null` (`GET /api/v2/settings/delivery`) has set no deploy repository in Dispatch.
+`dispatch deploys --repo <owner>/<repo>` lists the current deploy of each program of that repository, and says `Dispatch holds no deploys for <owner>/<repo>.` where the deployment records none.
 A check marked for a program whose deploys nobody records reads `unknown` with the reason `no_deploy`.
 The close still waits.
 The project controller reads that reason in Dispatch and asks a person if the wait passes its time limit.
