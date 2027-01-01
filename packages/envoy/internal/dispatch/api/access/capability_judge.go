@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var JudgeReadsTargets = core.JudgeOption{ReadsTargets: true}
@@ -30,7 +31,7 @@ const (
 )
 
 func ReadBodyProject(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (StepTargetRead, error) {
-	if step.Route.Scope != core.ScopeProjectInBodyForAPI || step.Decoded == nil {
+	if step.Route.Scope != routing.ScopeProjectInBody || step.Decoded == nil {
 		return TargetsRead, nil
 	}
 	var body struct {
@@ -43,7 +44,7 @@ func ReadBodyProject(ctx context.Context, q core.Queryer, caller core.RuleCaller
 	if project == "" {
 		return TargetsRead, nil
 	}
-	found, sees, err := core.ReadCallerRow(ctx, q, core.ProjectPathProjectForAPI, core.StepPath{"key": project}, caller.Viewer)
+	found, sees, err := core.ReadCallerRow(ctx, q, routing.ProjectPathProject, core.StepPath{"key": project}, caller.Viewer)
 	if err != nil || !found || !sees {
 		return TargetUnread, err
 	}

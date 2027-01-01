@@ -4,8 +4,8 @@
 # must fail: TestNoReaderAccountImportsTheSystemAPIRouteAfterAReload
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -420,6 +420,9 @@
- 				reads = append(reads, stepDowns...)
+@@ -371,6 +371,9 @@
+ 				reads = append(reads, StepDownCalls(b.at(account).JetStream.Streams)...)
  			}
  			for _, read := range reads {
 +				if account == storeAccounts[1] && read == jsAPI+"INFO" {

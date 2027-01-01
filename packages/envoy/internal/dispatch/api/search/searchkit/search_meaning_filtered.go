@@ -19,6 +19,8 @@ const (
 	meaningFilteredCommentPassFraction  = 7.0 / 8
 )
 
+const MeaningScanTuples = 20000
+
 func meaningFilteredBudgetFor(key string, allowance time.Duration, passFraction float64) core.MeaningFilteredBudget {
 	kind, _ := store.MeaningGraphKindOf(key)
 	return core.MeaningFilteredBudget{Allowance: allowance, PassFraction: passFraction,
@@ -68,10 +70,6 @@ type meaningFilteredSlice struct {
 	deadline time.Time
 	count    int64
 	counted  map[string]bool
-}
-
-func (q *meaningQueue) filteredSearch() bool {
-	return q.cutItems == nil && q.parameters.filtered()
 }
 
 func meaningFilteredArm(arm *meaningVectorArmKind) bool {
@@ -162,7 +160,7 @@ func (q *meaningQueue) filteredTimeout(item *meaningItem) (time.Duration, bool) 
 	now := q.clock.Now()
 	share := q.shareLocked(now)
 	if item.kind == meaningKeptItem {
-		timeout := share / core.MeaningKeptOrWalked
+		timeout := share / MeaningKeptOrWalked
 		return timeout, timeout > 0
 	}
 	var deadline *time.Time
@@ -332,7 +330,7 @@ func (a meaningItemArm) passStatement(filters meaningFilters) meaningItemStateme
 	}
 	author := ""
 	if filters&meaningFilterAuthor != 0 {
-		author = "\n     and " + meaningVectorTestNeutral(core.MeaningItemsAuthorTest)
+		author = "\n     and " + meaningVectorTestNeutral(MeaningItemsAuthorTest)
 	}
 
 	body := name + `_gate as materialized (
@@ -345,7 +343,7 @@ func (a meaningItemArm) passStatement(filters meaningFilters) meaningItemStateme
   select i.*
     from unnest(` + projects + `) as p(project_key)
     cross join lateral (
-      select i.project_key, i.key, ` + core.MeaningListedIssueFromHeap + `
+      select i.project_key, i.key, ` + MeaningListedIssueFromHeap + `
         from issues i, q
        where ` + gate + ` and i.project_key = p.project_key and i.project_key = any(` + projects + `) and i.status = q.status_filter
        limit ` + rows + ` + 1
@@ -366,9 +364,9 @@ func (a meaningItemArm) passStatement(filters meaningFilters) meaningItemStateme
 `
 		counted = "select (select count(*) from " + name + "_issues) + (select count(*) from " + name + "_items) as n"
 	} else {
-		tests := meaningItemsWritten(filters, "p.project_key", "'"+itemKind+"'") + "\n       order by " + core.MeaningItemsWrittenOrder
+		tests := meaningItemsWritten(filters, "p.project_key", "'"+itemKind+"'") + "\n       order by " + MeaningItemsWrittenOrder
 		if filters&meaningFilterAuthor != 0 {
-			tests = core.MeaningItemsOfAuthor("p.project_key", "'"+itemKind+"'") + written()
+			tests = MeaningItemsOfAuthor("p.project_key", "'"+itemKind+"'") + written()
 		}
 		body += name + `_items as materialized (
   select s.project_key, s.id
@@ -395,7 +393,7 @@ func (a meaningItemArm) passStatement(filters meaningFilters) meaningItemStateme
        where v.kind = '` + k.kind + `' and v.owner_id = s.id and v.project_key = any(` + projects + `)
          and v.` + k.graph.Column + ` is not null and v.model = $11
       offset 0
-    ) v` + k.reads + meaningVectorSourceRead(k.kind, "$11", "") + `, q
+    ) v` + k.reads + meaningVectorSourceRead(k.kind, "$11") + `, q
    where (select n from ` + name + `_counted) <= ` + rows + `
      and ` + k.live(credential) + `
      and ` + k.readable + k.filters(a.window) + `

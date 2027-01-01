@@ -24,7 +24,7 @@ function rig() {
   const signIn = brokerSignIn({
     env: {},
     session: SESSION,
-    servers: ["nats://unused"],
+    servers: { urls: ["nats://unused"], setting: "ENVOY_NATIVE_NATS_URL" },
     connectionName: "test",
     clock,
     warn: () => {},

@@ -215,13 +215,16 @@ func TestSessionWritesSinceHumanReadsThroughItsIndexes(t *testing.T) {
 			select issue_key, id, 'alice', $2, 'Report.', 1, 'active', now(), now(), now(),
 				coalesce((select max(id) from events), 0) from thread
 			returning id, issue_key, thread_id, session_id
+		), reminders as (
+			insert into events (seq, type, actor, payload, notify)
+			select 0, 'check_in.reminded', jsonb_build_object('kind', 'session', 'id', ci.session_id),
+				jsonb_build_object('issue', ci.issue_key, 'check_in_id', ci.id, 'thread_id', ci.thread_id,
+					'session_id', ci.session_id, 'text', 'Report.', 'due_at', at, 'recorded_at', at,
+					'inserted_at', to_char(at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')), false
+			from check_in ci cross join generate_series(now() - interval '72 hours', now(), interval '1 hour') at
+			returning id
 		)
-		insert into events (seq, type, actor, payload, notify, published_at)
-		select 0, 'check_in.reminded', jsonb_build_object('kind', 'session', 'id', ci.session_id),
-			jsonb_build_object('issue', ci.issue_key, 'check_in_id', ci.id, 'thread_id', ci.thread_id,
-				'session_id', ci.session_id, 'text', 'Report.', 'due_at', at, 'recorded_at', at,
-				'inserted_at', to_char(at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')), false, now()
-		from check_in ci cross join generate_series(now() - interval '72 hours', now(), interval '1 hour') at`,
+		insert into event_delivery_state (id, published_at) select id, now() from reminders`,
 		reminded, adviceCountCaller)
 	apitest.SettleSpeedCorpus(t, database)
 

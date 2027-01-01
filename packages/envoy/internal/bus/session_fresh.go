@@ -439,6 +439,9 @@ func (s *SessionConsumers) freshUpdateFilter(ctx context.Context, sessionID stri
 	if err != nil {
 		return err
 	}
+	if err := s.beginFreshStay(ctx, sessionID); err != nil {
+		return err
+	}
 	sel, err := s.freshCurrent(ctx, sessionID)
 	if err != nil {
 		return err

@@ -3,6 +3,7 @@ package bus
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sync/atomic"
 	"testing"
 
@@ -44,11 +45,19 @@ func TestASessionThatCameBackStartsWhereItsRecordSays(t *testing.T) {
 						if _, err := consumers.RestartAtFloor(ctx, session, []string{subject}); !errors.Is(err, ErrSessionConsumerNotFound) {
 							t.Fatalf("a restart over the consumer of an earlier stay = %v, want %v", err, ErrSessionConsumerNotFound)
 						}
+						if asked == 6 {
+							if steps, err := consumers.UpdateFilter(ctx, session, []string{subject, "notifications.team.followed-there"}); !errors.Is(err, ErrSessionConsumerNotFound) || foundAConsumer(steps) {
+								t.Fatalf("a new filter for the consumer of an earlier stay = %+v, %v; want %v and no consumer found", steps, err, ErrSessionConsumerNotFound)
+							}
+						}
 					}
 
 					start, err := prepareAt(t, consumers, session, asked, AtOwnStart)
 					if err != nil || !start.Created || start.StartSeq != 4 || start.Unplaced || start.Gap {
 						t.Fatalf("the first registration of this stay = %+v, %v; want a new consumer that starts at 4 without a gap", start, err)
+					}
+					if foundAConsumer(start.Steps) {
+						t.Fatalf("the first registration of this stay found %+v, want the consumer of an earlier stay to count as none", start.Steps)
 					}
 					made := consumerInfo(t, consumers, session)
 					if _, err := prepareAt(t, consumers, session, 2, AtOwnStart); err != nil {
@@ -94,6 +103,10 @@ func requireReadUpTo(t *testing.T, owner *Client, session string, floor uint64) 
 
 // A return that becomes known between two steps of a registration must not leave a consumer that bears the number of
 // the new stay and starts where an earlier one ended.
+func foundAConsumer(steps []SessionConsumerStep) bool {
+	return slices.ContainsFunc(steps, func(step SessionConsumerStep) bool { return step.Kind == ConsumerFound })
+}
+
 func TestAReturnThatBecomesKnownDuringARegistrationCountsAtTheNext(t *testing.T) {
 	t.Parallel()
 	inEachNamingMode(t, func(t *testing.T, owner *Client, consumers *SessionConsumers) {

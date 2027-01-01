@@ -49,7 +49,7 @@ func searchKeywordListKindIndex(kind string, path searchBM25Path, missing store.
 }
 
 func searchKeywordListScoreOf(probe, held, byText string) string {
-	return fmt.Sprintf(`coalesce(case when (select bool_and(probe_known.idf is not null and (probe_known.idf = 0 or probe_known.avgdl is not null) and probe_known.stamp is not null and probe_known.lexeme <> '`+core.SearchBM25ProbePadding+`') from %[1]s probe_known) then
+	return fmt.Sprintf(`coalesce(case when (select bool_and(probe_known.idf is not null and (probe_known.idf = 0 or probe_known.avgdl is not null) and probe_known.stamp is not null and probe_known.lexeme <> '`+SearchBM25ProbePadding+`') from %[1]s probe_known) then
    (select -coalesce(sum(probe_stat.idf * %[2]s * probe_stat.qf), 0)
       from (with held_row as materialized (%[3]s) select * from held_row) held
      cross join %[1]s probe_stat
@@ -80,7 +80,7 @@ func searchKeywordListOwnProbes(kinds []string) string {
 }
 
 func searchKeywordListOwnTextScore() string {
-	return core.SearchBM25TextScoreIn(core.SearchBM25CandidateText, store.QuoteLiteral(searchBM25KindIndex(""))+" || c.kind")
+	return SearchBM25TextScoreIn(SearchBM25CandidateText, store.QuoteLiteral(searchBM25KindIndex(""))+" || c.kind")
 }
 
 var searchKeywordListMiscounted = fmt.Sprintf(`case when octet_length(s.text) >= %[1]d and (select count(*) from %[2]s) = 1
@@ -194,7 +194,7 @@ func searchKeywordListCounts(kinds SearchKinds, missing store.SearchIndexSet, pa
 	return path == searchBM25Wide && kinds == 0 && !missing.Has(searchBM25CountIndex) && !missing.Has(searchBM25NewestIndex)
 }
 
-func searchKeywordListReadSQL(projects searchProjectScope, window searchWindow, kinds SearchKinds, missing store.SearchIndexSet, path searchBM25Path, depths SearchKeywordListDepths, parts core.SearchQueryParts) (read string, names bool) {
+func searchKeywordListReadSQL(projects searchProjectScope, window searchWindow, kinds SearchKinds, missing store.SearchIndexSet, path searchBM25Path, depths SearchKeywordListDepths, parts SearchQueryParts) (read string, names bool) {
 	p := searchBM25ReadParams(window)
 	viewer := searchParam(p.viewer)
 	label := searchBM25Label(projects)
@@ -565,7 +565,7 @@ func scanKeywordList(rows pgx.Rows, engine searchEngine) (read searchBM25Read, o
 	return read, open, nil
 }
 
-func (p SearchParameters) keywordListRead(path searchBM25Path, depths SearchKeywordListDepths, parts core.SearchQueryParts) (read string, names bool) {
+func (p SearchParameters) keywordListRead(path searchBM25Path, depths SearchKeywordListDepths, parts SearchQueryParts) (read string, names bool) {
 	window := searchSince
 	if p.Until != nil {
 		window = searchUntil
