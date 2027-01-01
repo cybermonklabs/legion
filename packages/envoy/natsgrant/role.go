@@ -195,7 +195,7 @@ func ListenerEntry(kind, machineID string, storeWords []string, allProjects bool
 	var privateProjects []string
 	switch kind {
 	case KindDispatch:
-		static, privateProjects, staged = Dispatch(machineID, storeWords), PrivateProjectsWrite(), DispatchStaged()
+		static, privateProjects, staged = Dispatch(machineID, storeWords), PrivateProjectsWrite(), Permissions{}
 	case KindDispatchListener:
 		static, privateProjects = DispatchListener(machineID, storeWords), PrivateProjectsRead()
 	case KindListener:
