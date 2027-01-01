@@ -1,0 +1,14 @@
+# nats-calls-unfinished-refusal-is-passed: a refused copy is passed although nobody has told its sender.
+# package: ./internal/catchup/calls/
+# must fail: TestARefusedCopyIsPassedOnlyOnceItsSenderIsTold
+--- a/packages/envoy/internal/catchup/calls/page.go
++++ b/packages/envoy/internal/catchup/calls/page.go
+@@ -226,7 +226,7 @@
+ 		step.Disposition = "noted_fanout_gap"
+ 		return true
+ 	}
+-	if slices.ContainsFunc(b.numbers.Refused, func(refused mailrules.RefusalReservation) bool { return refused.Told && refused.Seq == entry.Seq }) {
++	if slices.ContainsFunc(b.numbers.Refused, func(refused mailrules.RefusalReservation) bool { return refused.Seq == entry.Seq }) {
+ 		step.Disposition = "hidden"
+ 		return true
+ 	}
