@@ -157,6 +157,11 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 		}
 	}
 	fmt.Fprintf(out, "Daemon rollback check compared %s with %s: %d new migrations, %d schema changes to check\n", previous, candidate, len(loaded), len(targets))
+	given := "none"
+	if len(atRunTime) > 0 {
+		given = strings.Join(slices.Sorted(maps.Keys(atRunTime)), ", ")
+	}
+	fmt.Fprintf(out, "Daemon rollback check read %d names that the previous daemon's Go source gives in public at run time: %s\n", len(atRunTime), given)
 	fmt.Fprint(out, accepted.String())
 	if len(targets) > 0 {
 		problems = append(problems, checkReferences(out, found, loaded, targets))

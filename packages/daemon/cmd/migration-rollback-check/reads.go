@@ -22,9 +22,10 @@ import (
 
 var queryPrefix = regexp.MustCompile(`(?is)^(?:[\s(]+|--[^\n]*\n|/\*.*?\*/)*(?:select|with|update|insert|delete|merge|copy|table)\b`)
 
-// namePrefix matches a string whose first statement can give a relation or type a name: a CREATE, or
-// an ALTER that renames or moves one.
-var namePrefix = regexp.MustCompile(`(?is)^(?:[\s(]+|--[^\n]*\n|/\*.*?\*/)*(?:create|alter)\b`)
+// nameWord matches a string that holds CREATE or ALTER as a word, in any case, anywhere in it: each
+// string that can hold a statement that gives a relation or type a name, also after another statement.
+// runtimeNames parses each such string and skips one that does not parse, such as a message.
+var nameWord = regexp.MustCompile(`(?i)\b(?:create|alter)\b`)
 
 // daemonString is a distinct constant string of the previous daemon's Go source, with the position of
 // its first use.
@@ -113,7 +114,7 @@ func previousReads(found []daemonString, targets []columnChange) (map[column]str
 func runtimeNames(found []daemonString) map[string]bool {
 	names := map[string]bool{}
 	for _, s := range found {
-		if !namePrefix.MatchString(s.text) {
+		if !nameWord.MatchString(s.text) {
 			continue
 		}
 		parsed, err := pgquery.Parse(s.text)
