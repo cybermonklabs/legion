@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -126,6 +127,7 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	}
 	diagCPU, diagLoad := diagRead("/sys/fs/cgroup/cpu.stat"), diagRead("/proc/loadavg")
 	t.Logf("DIAG cgroup cpu.max %s; NumCPU %d", diagRead("/sys/fs/cgroup/cpu.max"), runtime.NumCPU())
+	diagEventsBefore := diagQuery(source, diagEventsQuery)
 	if !t.Run("Migrate", func(t *testing.T) {
 		t.Run("Source", func(t *testing.T) {
 			t.Parallel()
@@ -145,6 +147,8 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	t.Logf("DIAG cgroup cpu.stat before the restores: %s", diagCPU)
 	t.Logf("DIAG cgroup cpu.stat after the restores: %s", diagRead("/sys/fs/cgroup/cpu.stat"))
 	t.Logf("DIAG loadavg before %s, after %s", diagLoad, diagRead("/proc/loadavg"))
+	t.Logf("DIAG source events over the restores (event, delta):\n%s", diagDelta(diagEventsBefore, diagQuery(source, diagEventsQuery)))
+	t.Logf("DIAG Keeper storage: %s", diagStorage())
 	for i, host := range diagKeepers {
 		t.Logf("DIAG Keeper %d at %s over the restores: %s", i, host, diagMntr(diagFourLetter(host, "mntr")))
 	}
@@ -254,6 +258,7 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 			r.query(t, eventstore.ReaderUser, passwords.Reader, "SELECT count() FROM events.legion_schema_versions FINAL"), r.name)
 	}
 	t.Logf("checking both replicas took %s", time.Since(checking))
+	t.Logf("DIAG Keeper storage at the end: %s", diagStorage())
 	ensemble := 0
 	for _, log := range keeperLogs {
 		ensemble += leadersElected(t, log)
@@ -661,4 +666,68 @@ func diagQuery(s *server, statement string) string {
 		return err.Error()
 	}
 	return strings.TrimSpace(string(body))
+}
+
+const diagEventsQuery = "SELECT event, value FROM system.events WHERE event ILIKE '%keeper%' OR event ILIKE '%changelog%' " +
+	"OR event ILIKE '%raft%' OR event ILIKE '%FileSync%' OR event ILIKE 'WriteBufferFromFileDescriptorWrite%' " +
+	"OR event ILIKE 'DiskWrite%' OR event ILIKE '%ContextLock%' FORMAT TSV"
+
+var diagKeeperStore string
+
+func diagDelta(before, after string) string {
+	values := map[string]int64{}
+	for _, line := range strings.Split(before, "\n") {
+		var name string
+		var value int64
+		if _, err := fmt.Sscanf(line, "%s\t%d", &name, &value); err == nil {
+			values[name] = value
+		}
+	}
+	var out []string
+	for _, line := range strings.Split(after, "\n") {
+		var name string
+		var value int64
+		if _, err := fmt.Sscanf(line, "%s\t%d", &name, &value); err == nil && value != values[name] {
+			out = append(out, fmt.Sprintf("%s\t%d", name, value-values[name]))
+		}
+	}
+	if len(values) == 0 || len(out) == 0 {
+		return fmt.Sprintf("UNKNOWN: before %q, after %q", before, after)
+	}
+	return strings.Join(out, "\n")
+}
+
+func diagStorage() string {
+	if diagKeeperStore == "" {
+		return "under each server's data directory on " + diagMount(os.TempDir())
+	}
+	var files, bytes int64
+	_ = filepath.WalkDir(diagKeeperStore, func(_ string, entry os.DirEntry, err error) error {
+		if err == nil && !entry.IsDir() {
+			if info, err := entry.Info(); err == nil {
+				files, bytes = files+1, bytes+info.Size()
+			}
+		}
+		return nil
+	})
+	return fmt.Sprintf("%s on %s: %d files, %d bytes", diagKeeperStore, diagMount(diagKeeperStore), files, bytes)
+}
+
+func diagMount(path string) string {
+	best, kind := "", "UNKNOWN"
+	data, err := os.ReadFile("/proc/mounts")
+	if err != nil {
+		return err.Error()
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) > 2 && strings.HasPrefix(path, fields[1]) && len(fields[1]) > len(best) {
+			best, kind = fields[1], fields[2]
+		}
+	}
+	var stat syscall.Statfs_t
+	if err := syscall.Statfs(best, &stat); err != nil {
+		return best + " (" + kind + ", " + err.Error() + ")"
+	}
+	return fmt.Sprintf("%s (%s, %d of %d bytes used)", best, kind, (stat.Blocks-stat.Bfree)*uint64(stat.Bsize), stat.Blocks*uint64(stat.Bsize))
 }
