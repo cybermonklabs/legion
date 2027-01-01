@@ -269,6 +269,11 @@ genrule(
         cd "$$project"
         "$$lean" -o "$$out" Helpers.lean
     """,
+    # The action runs the x86_64 Linux r26 binary.
+    exec_compatible_with = [
+        "@platforms//cpu:x86_64",
+        "@platforms//os:linux",
+    ],
     target_compatible_with = [
         "@platforms//cpu:x86_64",
         "@platforms//os:linux",

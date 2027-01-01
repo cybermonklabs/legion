@@ -184,13 +184,13 @@ const r26HelpersOlean = "leanreader/r26/Helpers.olean"
 var r26ImportAnswer = leanOracleCase{Declarations: []leanOracleDeclaration{{Name: "t", Kind: "theorem", Const: "thm", Count: new(uint32(1))}}}
 
 // stageR26Import stages ImportedSorryAxTerm pinned to r26, with its r26-built Helpers.olean where
-// Lake puts it, and returns the project and that directory.
+// Lake puts it, and returns the project and that directory. Outside Bazel, which builds the
+// olean, it compiles Helpers.lean with LEAN_READER_R26 instead.
 func stageR26Import(t *testing.T) (project, leanPath string) {
 	t.Helper()
 	olean, err := os.ReadFile(r26HelpersOlean)
-	if errors.Is(err, fs.ErrNotExist) && os.Getenv("TEST_SRCDIR") == "" {
-		t.Skipf("run the Bazel target, which builds %s with r26", r26HelpersOlean)
-	} else if err != nil {
+	compile := errors.Is(err, fs.ErrNotExist) && os.Getenv("TEST_SRCDIR") == ""
+	if err != nil && !compile {
 		t.Fatal(err)
 	}
 	project = stageLeanFixture(t, "ImportedSorryAxTerm")
@@ -202,7 +202,16 @@ func stageR26Import(t *testing.T) (project, leanPath string) {
 	if err := os.MkdirAll(leanPath, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(leanPath, "Helpers.olean"), olean, 0o600); err != nil {
+	helpers := filepath.Join(leanPath, "Helpers.olean")
+	if compile {
+		r26 := readerToolchain(t, "LEAN_READER_R26")
+		build := fixtureLeanCommand(t, r26, project, r26, "-o", helpers, "Helpers.lean")
+		if output, err := build.CombinedOutput(); err != nil {
+			t.Fatalf("compile the r26 import: %v\n%s", err, output)
+		}
+		return project, leanPath
+	}
+	if err := os.WriteFile(helpers, olean, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return project, leanPath
@@ -378,7 +387,7 @@ func readFixtureJSON(t *testing.T, cmd *exec.Cmd, result any) {
 	if err != nil {
 		cut := ""
 		if deadline, bounded := t.Deadline(); bounded && !time.Now().Before(deadline.Add(-testwait.CleanupShare())) {
-			cut = ", at the Lean deadline (the test binary's deadline less testwait.CleanupShare)"
+			cut = ", returned at or after the Lean deadline (the test binary's deadline less testwait.CleanupShare)"
 		}
 		t.Fatalf("%v: %v after %.2f s%s\n%s\n%s", cmd.Args, err, time.Since(start).Seconds(), cut, output, &stderr)
 	}
