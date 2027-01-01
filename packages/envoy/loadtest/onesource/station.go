@@ -28,6 +28,7 @@ type Station struct {
 	Agent    string
 	Runs     int
 	Idle     time.Duration
+	Calm     time.Duration
 	Deferred time.Duration
 	Now      func() time.Time
 	Family   func(method, path string) Route
@@ -411,11 +412,15 @@ func (s *Station) Alone(ctx context.Context, build Build, pass Pass) (items []It
 	return items, err
 }
 
-func (s *Station) alone(ctx context.Context, build Build, o *opened, pass Pass) (items []Item, err error) {
-	if s.machine == nil {
-		s.machine = &Machine{Takes: func(ctx context.Context) float64 { return speed(ctx, s.Log, s.Database) }, Every: machineEvery}
+func (s *Station) calm() *Machine {
+	if s.machine == nil && s.Calm > 0 {
+		s.machine = &Machine{Takes: func(ctx context.Context) float64 { return speed(ctx, s.Log, s.Database) }, Every: machineEvery, Within: s.Calm, Log: s.Log}
 	}
-	o.Machine = s.machine
+	return s.machine
+}
+
+func (s *Station) alone(ctx context.Context, build Build, o *opened, pass Pass) (items []Item, err error) {
+	o.Machine = s.calm()
 	can, without := s.comparable(pass.Only...)
 	asked, err := o.withRuns(ctx, can)
 	if err != nil {

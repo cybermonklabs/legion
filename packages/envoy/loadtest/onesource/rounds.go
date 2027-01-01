@@ -95,7 +95,7 @@ func (b *Bench) Measure(ctx context.Context, turns []*Turn, pass Pass, anew func
 }
 
 func (b *Bench) measure(ctx context.Context, turns []*Turn, pass Pass, anew func(ctx context.Context, group int) ([]*Turn, error)) ([]Item, error) {
-	left := machineWithin
+	left := b.Machine.within()
 	for i := range rounds {
 		if err := b.round(ctx, turns, shareOf(b.Runs, i), pass.set(i), &left); err != nil {
 			return nil, err

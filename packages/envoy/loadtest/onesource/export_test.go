@@ -387,6 +387,8 @@ func SayBuilt(log *Log, said string) { log.built(linesWith(strings.NewReader(sai
 // AtBest says what the fixed calculation of a machine has taken at its best.
 func AtBest(m *Machine, best float64) { m.best = best }
 
+func (s *Station) CalmForTest() *Machine { return s.calm() }
+
 // Column reads the one column of a query.
 func Column(ctx context.Context, db *pgx.Conn, sql string) ([]string, error) {
 	return column(ctx, db, sql)

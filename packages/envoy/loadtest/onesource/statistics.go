@@ -180,13 +180,14 @@ func otherThan(ctx context.Context, db *pgx.Conn, set int) ([]string, error) {
 func DriftFrom(ctx context.Context, db *pgx.Conn) (drift Drift, err error) {
 	if drift.Gone, err = column(ctx, db, `select k.relation from `+statisticsIn+`.relations k where k.set = 1 and not exists (select from (`+relationsNow+`) n where n.relation = k.relation)
 		union select k.relation || '.' || k.attribute from `+statisticsIn+`.columns k join (`+relationsNow+`) n using (relation)
-			where k.set = 1 and not exists (select from pg_attribute a where a.attrelid = n.oid and a.attname = k.attribute and not a.attisdropped)
-		order by 1`); err == nil {
-		drift.Newer, err = column(ctx, db, `select n.relation from (`+relationsNow+`) n where not exists (select from `+statisticsIn+`.relations k where k.set = 1 and k.relation = n.relation) order by 1`)
+			where k.set = 1 and not exists (select from pg_attribute a where a.attrelid = n.oid and a.attname = k.attribute and not a.attisdropped)`); err == nil {
+		drift.Newer, err = column(ctx, db, `select n.relation from (`+relationsNow+`) n where not exists (select from `+statisticsIn+`.relations k where k.set = 1 and k.relation = n.relation)`)
 	}
 	if err != nil {
 		return Drift{}, Fail("what the kept statistics hold beside what the database has", err)
 	}
+	slices.Sort(drift.Gone)
+	slices.Sort(drift.Newer)
 	return drift, nil
 }
 

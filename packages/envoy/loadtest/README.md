@@ -1020,7 +1020,8 @@ A machine can be slow for some minutes, and the items that it meets then are not
 So the items that run alone run in rounds: ten runs of each list and each write, then ten of each again, three times for `-runs 30`.
 The median of all runs counts, and the record keeps each round, with the time of the fixed calculation before and after it.
 That calculation runs right before and right after the turn of each item.
-Where it is over a tenth slower than at its best, a turn waits for a calm machine, in all at most 15 minutes for one pass.
+Where it is over a tenth slower than at its best, a turn waits for a calm machine, in all at most `-calm-within` for one pass, which is 15 minutes unless the command says otherwise.
+With `-calm-within 0` nobody runs the calculation, and no list has another turn: for a trial that asks only whether each step works.
 A list whose turn ended beside a slow machine has another one, at most two times.
 The calculation alone decides that, and the record keeps the turn that does not count.
 A write has no second turn, since it would write more than the other build did.

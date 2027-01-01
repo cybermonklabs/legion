@@ -1,6 +1,7 @@
 package onesource_test
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"reflect"
@@ -87,19 +88,23 @@ func TestATurnWaitsForAMachineThatIsAsFastAsAtItsBest(t *testing.T) {
 		fixed  [2]float64
 		again  int
 		waited float64
+		within time.Duration
+		said   int
 	}{
-		{"a machine as fast as ever", onesource.OfReads, []float64{100, 110}, 1, [2]float64{100, 110}, 0, 0},
-		{"it is slow before the turn", onesource.OfReads, []float64{100, 200, 111, 105, 100}, 1, [2]float64{105, 100}, 0, 2},
-		{"it is slow after the turn", onesource.OfReads, []float64{100, 150, 150, 100, 100}, 2, [2]float64{100, 100}, 1, 1},
-		{"it is slow after each turn", onesource.OfReads, []float64{100, 150, 100, 150, 100, 150}, 3, [2]float64{100, 150}, 2, 0},
-		{"a write has one turn alone", 0, []float64{100, 150}, 1, [2]float64{100, 150}, 0, 0},
-		{"nobody knows how fast it is", onesource.OfReads, []float64{0, 0}, 1, [2]float64{}, 0, 0},
+		{"a machine as fast as ever", onesource.OfReads, []float64{100, 110}, 1, [2]float64{100, 110}, 0, 0, time.Minute, 0},
+		{"it is slow before the turn", onesource.OfReads, []float64{100, 200, 111, 105, 100}, 1, [2]float64{105, 100}, 0, 2, time.Minute, 1},
+		{"it is slow after the turn", onesource.OfReads, []float64{100, 150, 150, 100, 100}, 2, [2]float64{100, 100}, 1, 1, time.Minute, 1},
+		{"it is slow after each turn", onesource.OfReads, []float64{100, 150, 100, 150, 100, 150}, 3, [2]float64{100, 150}, 2, 0, time.Minute, 0},
+		{"the pass has no more time to wait", onesource.OfReads, []float64{100, 150, 150, 100}, 2, [2]float64{150, 100}, 1, 0, 0, 0},
+		{"a write has one turn alone", 0, []float64{100, 150}, 1, [2]float64{100, 150}, 0, 0, time.Minute, 0},
+		{"nobody knows how fast it is", onesource.OfReads, []float64{0, 0}, 1, [2]float64{}, 0, 0, time.Minute, 0},
 	} {
 		takes, ran := c.takes, 0
 		if c.name == "it is slow before the turn" {
 			takes = takes[1:]
 		}
-		machine := &onesource.Machine{Every: time.Millisecond, Takes: func(context.Context) float64 {
+		var said bytes.Buffer
+		machine := &onesource.Machine{Every: time.Millisecond, Within: c.within, Log: onesource.NewLog(&said, time.Now), Takes: func(context.Context) float64 {
 			if len(takes) == 0 {
 				t.Errorf("%s: the calculation runs too often", c.name)
 				return 0
@@ -120,11 +125,25 @@ func TestATurnWaitsForAMachineThatIsAsFastAsAtItsBest(t *testing.T) {
 		if round := items[0].Rounds[0]; ran != c.ran || len(items[0].Rounds) != 1 || round.Fixed != c.fixed || len(round.BesideSlow) != c.again || round.WaitedMs != c.waited || round.Median != float64(c.ran) || len(takes) != 0 {
 			t.Errorf("%s: it ran %d times, and the round is %+v with %v left; want %d turns, %v and %d more", c.name, ran, round, takes, c.ran, c.fixed, c.again)
 		}
+		if waits := strings.Count(said.String(), "so a turn waits"); waits != c.said {
+			t.Errorf("%s: the log says %d times that a turn waits; want %d", c.name, waits, c.said)
+		}
 		for i, slow := range items[0].Rounds[0].BesideSlow {
 			if slow.Median != float64(i+1) || slow.Fixed[1] != 150 {
 				t.Errorf("%s: the turn %d that does not count is %+v", c.name, i+1, slow)
 			}
 		}
+	}
+}
+
+func TestATrialThatWaitsForNoCalmMachineRunsNoCalculation(t *testing.T) {
+	t.Parallel()
+	if machine := (&onesource.Station{}).CalmForTest(); machine != nil {
+		t.Errorf("without a time to wait the machine is %+v; want none", machine)
+	}
+	station := &onesource.Station{Calm: time.Minute}
+	if machine := station.CalmForTest(); machine == nil || machine.Within != time.Minute || machine != station.CalmForTest() {
+		t.Errorf("with a minute to wait the machine is %+v; want one that each pass shares, with that minute", machine)
 	}
 }
 

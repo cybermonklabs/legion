@@ -71,7 +71,7 @@ type listsInputs struct {
 	record, load                         string
 	attend, cluster                      string
 	runs, half                           int
-	idle, warm, hour, five               time.Duration
+	idle, calm, warm, hour, five         time.Duration
 	indexed                              time.Duration
 	list, write, writing, ready          time.Duration
 	processors                           float64
@@ -122,6 +122,7 @@ func (in *listsInputs) flags(fs *flag.FlagSet) {
 	fs.DurationVar(&in.list, "list-every", listEvery, "the time from one request for a list to the next, beside the load")
 	fs.DurationVar(&in.write, "write-every", writeEvery, "the time from one write of a kind to the next, beside the load")
 	fs.DurationVar(&in.writing, "migration-write-every", 100*time.Millisecond, "the pause between two writes beside a migration")
+	fs.DurationVar(&in.calm, "calm-within", calmWithin, "how long the turns of one pass may wait, all together, for a machine as fast as at its best; 0 leaves out the calculation that tells it, and no list runs a second turn")
 	fs.DurationVar(&in.idle, "idle", 65*time.Second, "how long a server is watched before anybody asks it, to tell its own statements from those of a request")
 	fs.Float64Var(&in.processors, "processors", float64(runtime.NumCPU()), "the processors of the database, of which the report gives the share of a background pass")
 	fs.BoolVar(&in.masked, "masked", false, "the clones hold masked rows of production: stop unless the database's log keeps every row out")
@@ -205,6 +206,7 @@ func (in *listsInputs) ofATrial() (only []string) {
 	}{
 		{in.goOn, "-faults-go-on"}, {in.noLimits, "-every-limit-missed"}, {in.pages, "-judge-control-by-pages"}, {Build(in.head) != Graph, "-head fill"},
 		{in.hour < time.Hour, "-hour under 1h"}, {in.warm < 10*time.Minute, "-warm under 10m"}, {in.list > listEvery, "-list-every over 2.4s"}, {in.write > writeEvery, "-write-every over 10s"},
+		{in.calm < calmWithin, "-calm-within under 15m"},
 	} {
 		if one.taken {
 			only = append(only, one.name)
@@ -216,6 +218,7 @@ func (in *listsInputs) ofATrial() (only []string) {
 const (
 	listEvery  = 2400 * time.Millisecond
 	writeEvery = 10 * time.Second
+	calmWithin = 15 * time.Minute
 )
 
 func (in *listsInputs) pacing() Pacing {
@@ -343,7 +346,7 @@ func (in *listsInputs) measuring(log *Log, needed []Build) (*Station, error) {
 			return nil, Refuse("-server is missing for the build " + Word(build))
 		}
 	}
-	station.Runs, station.Idle = in.runs, in.idle
+	station.Runs, station.Idle, station.Calm = in.runs, in.idle, in.calm
 	return station, nil
 }
 
