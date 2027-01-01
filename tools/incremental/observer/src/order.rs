@@ -22,6 +22,7 @@ use libc::*;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering::*};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::Thread;
 use std::time::{Duration, Instant};
@@ -346,20 +347,25 @@ impl Heard {
         self.until(|| self.places.get().is_some()).then(|| self.places.get().unwrap_or(NONE))
     }
 
-    /// Whether the kernel can still be at it.
+    /// Whether the kernel can still be at it. Where it says no, this is certain: the time that the thread ran since says nothing about it.
     pub fn is_on_its_way(&self) -> bool {
         let is_seen = || self.done.get().is_some_and(Done::is_seen);
-        if !self.is_over() && (is_seen() || self.way.get_or_init(|| Way::of(&self.call)).is_over()) {
+        if !self.is_over() && (is_seen() || self.way().is_over() == Some(true)) {
             self.is_over.store(true, SeqCst);
         }
         !self.is_over()
     }
 
+    fn way(&self) -> &Way {
+        self.way.get_or_init(|| Way::of(&self.call))
+    }
+
     /// Waits until the kernel is through with it, and says whether it is. Nobody says when that is, so it asks again and again. Where that
-    /// takes longer, another thread serves meanwhile.
-    pub fn ends(&self) -> bool {
+    /// takes longer, another thread serves meanwhile. About a thread that goes on without a wait the kernel says nothing, so `leaves` stops
+    /// it behind its call, where it can.
+    pub fn ends(&self, leaves: impl Fn(&Call) -> Option<Receiver<()>>) -> bool {
         const SOON: Duration = Duration::from_micros(200);
-        let (began, mut aside) = (Instant::now(), None);
+        let (began, mut aside, mut left) = (Instant::now(), None, None);
         while self.is_on_its_way() {
             let waited = began.elapsed();
             if waited >= mem::MADE_WITHIN {
@@ -367,9 +373,18 @@ impl Heard {
             }
             if waited < SOON {
                 std::thread::yield_now();
-            } else {
-                aside.get_or_insert_with(notify::stands_aside);
-                std::thread::sleep((waited / 8).min(Duration::from_millis(1)));
+                continue;
+            }
+            aside.get_or_insert_with(notify::stands_aside);
+            if left.is_none() && self.way().has_run_on() {
+                left = leaves(&self.call);
+            }
+            let pause = (waited / 8).min(Duration::from_millis(1));
+            match left.as_ref().map(|left| left.recv_timeout(pause)) {
+                Some(Ok(())) => self.is_over.store(true, SeqCst),
+                Some(Err(RecvTimeoutError::Timeout)) => {}
+                Some(Err(RecvTimeoutError::Disconnected)) => left = None,
+                None => std::thread::sleep(pause),
             }
         }
         true
@@ -651,12 +666,12 @@ mod tests {
             let heard = READS.with_borrow(|reads| reads.as_ref().map(|reads| reads.heard.clone())).unwrap();
             let began = Instant::now();
             assert_eq!(heard.span(), None, "nobody says whose it is");
-            assert!(!heard.ends(), "nobody writes into the pipe");
+            assert!(!heard.ends(|_| None), "nobody writes into the pipe");
             assert!(began.elapsed() >= 2 * mem::MADE_WITHIN, "{:?}", began.elapsed());
             is_read();
             assert_eq!(heard.span(), Some(None), "it asked for nothing");
             to.write_all(b"x").unwrap();
-            assert!(heard.ends(), "it is over");
+            assert!(heard.ends(|_| None), "it is over");
         });
     }
 
@@ -681,5 +696,42 @@ mod tests {
         assert_eq!(reads(call(one, SYS_openat, look)), [two]);
         assert_eq!(reads(call(two, SYS_stat, look)), [], "that one looks");
         assert_eq!(reads(call(one, SYS_stat, look)), [], "its thread has made another call since");
+    }
+
+    /// A thread that runs says nothing of where it is, and it can be in its call for any time. Only who sees it behind the call ends the wait.
+    #[test]
+    fn the_time_for_which_a_thread_runs_says_nothing_about_its_call() {
+        let (say, said) = std::sync::mpsc::channel();
+        let is_over = AtomicBool::new(false);
+        let (mut without, mut with) = ((true, Duration::ZERO), false);
+        std::thread::scope(|threads| {
+            threads.spawn(|| {
+                say.send(unsafe { gettid() }).unwrap();
+                while !is_over.load(SeqCst) {
+                    std::hint::spin_loop();
+                }
+            });
+            let order = Order::default();
+            order.comes(&Call { tid: said.recv().unwrap(), nr: SYS_openat as i32, arch: 0, args: [0; 6] });
+            let heard = READS.with_borrow(|reads| reads.as_ref().map(|reads| reads.heard.clone())).unwrap();
+            is_read();
+            let (stops, began) = (std::cell::RefCell::new(Vec::new()), Instant::now());
+            without = (
+                heard.ends(|_| {
+                    let (stop, left) = std::sync::mpsc::channel();
+                    stops.borrow_mut().push(stop);
+                    Some(left)
+                }),
+                began.elapsed(),
+            );
+            with = heard.ends(|_| {
+                let (stop, left) = std::sync::mpsc::channel();
+                stop.send(()).unwrap();
+                Some(left)
+            });
+            is_over.store(true, SeqCst);
+        });
+        assert!(!without.0, "after {:?} it counts as over, and nobody saw that", without.1);
+        assert!(with, "somebody saw that it is over");
     }
 }

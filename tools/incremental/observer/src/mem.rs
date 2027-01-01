@@ -3,6 +3,7 @@
 use crate::answer::{errno, open, path as path_of, read_link};
 use crate::looks::{self, look as look_at};
 use crate::span::Files;
+use crate::trace;
 use crate::world::Call;
 use libc::*;
 use std::cell::RefCell;
@@ -12,7 +13,7 @@ use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::ffi::OsStringExt;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 const PAGE: usize = 4096;
@@ -261,36 +262,53 @@ impl Way {
         Self { call: *call, had: Mutex::new((Instant::now(), has_run(call.tid))) }
     }
 
-    /// Whether the kernel is through with it. Before it makes the call, the thread can have to wait long for a processor. One that runs is
-    /// through once it has run for a while: no call that makes a file takes a processor for so long. But an `open` that waits until another
-    /// process lets go of the file looks for that at each tick of the clock. So the while begins anew when it is seen in the call.
-    pub fn is_over(&self) -> bool {
-        const RUNS_FOR: Duration = Duration::from_millis(2);
-        let mut had = self.had.lock().unwrap_or_else(|held| held.into_inner());
+    /// Whether the kernel is through with it. `None` where nobody can tell, since the thread runs or waits for a processor. Then only a stop
+    /// behind the call says that for certain ([`crate::guard`], [`crate::trace`]).
+    pub fn is_over(&self) -> Option<bool> {
+        if trace::is_behind(self.call.tid) {
+            return Some(true);
+        }
         let is_in = is_in_call(&self.call);
         if is_in == Some(true) {
-            *had = (Instant::now(), has_run(self.call.tid));
+            *self.had() = (Instant::now(), has_run(self.call.tid));
         }
-        let has_run_on = || match (had.1, has_run(self.call.tid)) {
+        is_in.map(|is_in| !is_in)
+    }
+
+    /// Whether the thread ran for a while since somebody first asked or last saw it in the call. Most often it is through then. But this is
+    /// not certain: on a machine with many others, threads ran for up to 38 ms until their call was seen as made. An `open` that waits until
+    /// another process lets go of the file looks for that at each tick of the clock, so the while begins anew when it is seen in the call.
+    pub fn has_run_on(&self) -> bool {
+        const RUNS_FOR: Duration = Duration::from_millis(2);
+        let had = self.had();
+        match (had.1, has_run(self.call.tid)) {
             (Some(had), Some(now)) => now >= had + RUNS_FOR || now < had, // or it is another thread by now
             _ => had.0.elapsed() >= RUNS_FOR,                             // the kernel does not count it
-        };
-        !is_in.unwrap_or_else(|| !has_run_on())
+        }
+    }
+
+    fn had(&self) -> MutexGuard<'_, (Instant, Option<Duration>)> {
+        self.had.lock().unwrap_or_else(|held| held.into_inner())
     }
 }
 
-/// Waits until the kernel is through with a call that the recorder let go on.
+/// Waits until the kernel is through with a call that the recorder let go on, or most likely is. Who finds after this that the call made
+/// nothing says so in the record.
 pub fn until_made(call: &Call) {
     let (way, began) = (Way::of(call), Instant::now());
-    while !way.is_over() && began.elapsed() < MADE_WITHIN {
+    while !way.is_over().unwrap_or_else(|| way.has_run_on()) && began.elapsed() < MADE_WITHIN {
         std::thread::sleep(Duration::from_micros(200));
     }
 }
 
 /// Whether a thread is in this very call. `None` where it runs or waits for a processor, since then the kernel says nothing about a call.
-fn is_in_call(call: &Call) -> Option<bool> {
-    if text_of(format!("/proc/{}/stat", call.tid)).map_or_else(|_| is_gone(call.tid), |stat| goes_on(&stat).is_none()) {
-        return Some(false);
+pub fn is_in_call(call: &Call) -> Option<bool> {
+    match text_of(format!("/proc/{}/stat", call.tid)) {
+        // Some kernels stop a traced thread right before the call too. The one that traces it hears of each stop.
+        Ok(stat) if state(&stat) == Some('t') && trace::is_here() => return None,
+        Ok(stat) if goes_on(&stat).is_none() => return Some(false),
+        Err(_) if is_gone(call.tid) => return Some(false),
+        _ => {}
     }
     let text = text_of(format!("/proc/{}/syscall", call.tid)).ok()?;
     let mut words = text.split_ascii_whitespace();
@@ -309,10 +327,15 @@ fn has_run(tid: i32) -> Option<Duration> {
     text.split_ascii_whitespace().next()?.parse().ok().map(Duration::from_nanos)
 }
 
+/// The state of a thread by its `stat`.
+fn state(stat: &str) -> Option<char> {
+    stat[stat.rfind(')').map_or(0, |at| at + 1)..].trim_start().chars().next()
+}
+
 /// The state of a thread that can be in the middle of a call. `None` where it has ended or is ending, and where it is stopped: then it waits
 /// for the tracer behind its call, or with one that nobody has read yet.
 fn goes_on(stat: &str) -> Option<char> {
-    let state = stat[stat.rfind(')').map_or(0, |at| at + 1)..].trim_start().chars().next()?;
+    let state = state(stat)?;
     (!"ZXTt".contains(state) && state_in(stat).is_none_or(|end| !end.is_near)).then_some(state)
 }
 
@@ -1436,11 +1459,12 @@ mod tests {
                     continue;
                 }
                 let way = Way::of(&call);
+                let is_over = || way.is_over().unwrap_or_else(|| way.has_run_on());
                 std::thread::sleep(Duration::from_millis(5));
                 let seen = Instant::now();
-                wrong += usize::from(way.is_over());
+                wrong += usize::from(is_over());
                 let other = File::options().read(true).custom_flags(O_NONBLOCK).open(&pipe).unwrap();
-                let is_over = way.is_over();
+                let is_over = is_over();
                 // Only a thread that waits for the processor all the while says something, and only right after the call was seen.
                 let waits = is_in_call(&call).is_none() && !is_made.load(SeqCst);
                 if waits && seen.elapsed() < Duration::from_millis(2) {

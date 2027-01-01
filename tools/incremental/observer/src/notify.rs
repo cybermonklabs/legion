@@ -279,9 +279,9 @@ impl Shared {
             self.world.take(&taken);
             #[cfg(test)]
             tests::fail(call);
-            if let Some(guard) = self.world.guard.get().filter(|guard| guard.is_on()) {
+            if let Some(guard) = self.world.guard.get() {
                 self.lets_go(guard, call, &mut answer);
-                waits = guard.takes(tid, call.nr, call.args, call.ip);
+                waits = guard.is_on() && guard.takes(tid, call.nr, call.args, call.ip);
             }
             // Before the answer, so that the thread stops behind its call and before its program goes on.
             asks = self.world.awaits(tid, call.nr);

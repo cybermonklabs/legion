@@ -753,10 +753,27 @@ fn meets(shape: &str, dir: &str, rounds: u64) {
     let held = std::cell::Cell::new(-1);
     // One of them waits once both are there, for no longer than about what the other one takes. To make a file or a directory takes longest.
     let most = if matches!(shape, "lists" | "counts") { 1_000_000 } else { 150_000 };
+    let of_clock = |clock| {
+        let mut now = timespec { tv_sec: 0, tv_nsec: 0 };
+        assert_eq!(unsafe { clock_gettime(clock, &raw mut now) }, 0);
+        now.tv_sec * 1_000_000_000 + now.tv_nsec
+    };
+    // The clock of what the first one runs. It stands still while the recorder reads its call, and goes on with the kernel.
+    let mut runs = 0;
+    assert_eq!(unsafe { pthread_getcpuclockid(pthread_self(), &raw mut runs) }, 0);
     let meet = |round: u64, is_first: bool| {
         came.fetch_add(1, SeqCst);
         while came.load(SeqCst) < 2 * round + 2 {
             std::hint::spin_loop();
+        }
+        if shape == "slow" {
+            let from = of_clock(runs);
+            while match (round % 2, is_first) {
+                (0, false) => of_clock(runs) < from + 500_000,
+                (1, true) => done.load(SeqCst) <= round,
+                _ => false,
+            } {}
+            return;
         }
         let chance = round.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 40;
         if chance % 2 == u64::from(is_first) {
@@ -779,6 +796,7 @@ fn meets(shape: &str, dir: &str, rounds: u64) {
             *saw.borrow_mut() = std::fs::metadata(at("one")).unwrap().nlink().to_string();
         }
         "links" => *saw.borrow_mut() = read(&at("ll/f")),
+        "slow" => std::fs::rename(at("s0/new"), at("l")).unwrap(),
         "directory" => *saw.borrow_mut() = read(&at("one/f")),
         "goes" => *saw.borrow_mut() = read("f"),
         "open" => unsafe {
@@ -794,7 +812,16 @@ fn meets(shape: &str, dir: &str, rounds: u64) {
         "moves" => drop(std::fs::rename(at("a"), at("b"))),
         other => panic!("odd: no shape named {other}"),
     };
+    let after = std::sync::Mutex::new(String::new());
     let other = |at: &dyn Fn(&str) -> String| match shape {
+        // Again and again until the link has turned. Where it can turn beside such a read, this meets that moment sooner or later.
+        "slow" => loop {
+            let text = read(&at("l/f"));
+            if text == "2" || came.load(SeqCst) % 4 == 0 {
+                *after.lock().unwrap() = text;
+                break Ok(());
+            }
+        },
         "directory" | "behind" => {
             std::fs::rename(at("one"), at("old")).and_then(|()| std::fs::rename(at("two"), at("one")))
         }
@@ -826,6 +853,9 @@ fn meets(shape: &str, dir: &str, rounds: u64) {
             first(&at);
             while done.load(SeqCst) <= round {
                 std::hint::spin_loop();
+            }
+            if shape == "slow" {
+                saw.borrow_mut().push_str(&after.lock().unwrap());
             }
             let left = || ["one/f", "two/f", "one/g", "two/g", "b"].map(|name| read(&at(name))).join(" ");
             println!("{}", if matches!(shape, "removes" | "makes" | "moves") { left() } else { saw.take() });

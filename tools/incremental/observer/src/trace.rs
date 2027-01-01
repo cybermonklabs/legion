@@ -2,9 +2,12 @@
 //! answers only the thread that traces. It is the only way under gVisor.
 
 use crate::child;
+use crate::guard::waits_again;
+use crate::mem;
 use crate::world::{Asks, Call, World};
 use libc::*;
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Error, Result};
 use std::sync::Arc;
 use std::sync::mpsc::channel;
@@ -32,6 +35,70 @@ struct Info {
     args: [u64; 6],
     data: u32,
     pad2: u32,
+}
+
+/// What the one thread that traces has to know in the middle of a call.
+#[derive(Default)]
+struct Stopped {
+    /// The threads that stand still, each with what the kernel said of it. Their turn comes after this call.
+    round: VecDeque<(i32, i32)>,
+    /// Those that are to stop behind the call in which they are ([`stops`]).
+    asked: HashSet<i32>,
+}
+
+thread_local! {
+    static STOPPED: RefCell<Option<Stopped>> = const { RefCell::new(None) };
+}
+
+/// What `does` says of the stopped threads. Nothing on a thread that does not trace.
+fn with_stopped<T>(does: impl FnOnce(&mut Stopped) -> T) -> Option<T> {
+    STOPPED.with_borrow_mut(|stopped| stopped.as_mut().map(does))
+}
+
+/// Whether this thread of the recorder is the one that traces.
+pub fn is_here() -> bool {
+    with_stopped(|_| ()).is_some()
+}
+
+/// Whether this thread has stopped behind its last call, or ended. Only the one that traces can say so. What it finds keeps its turn.
+pub fn is_behind(tid: i32) -> bool {
+    let is_behind = |stopped: &mut Stopped| {
+        if let Some(at) = stopped.round.iter().position(|(one, _)| *one == tid) {
+            if !stands_before_call(tid, stopped.round[at].1) {
+                return true;
+            }
+            stopped.round.remove(at);
+            unsafe { ptrace(PTRACE_SYSCALL, tid, 0, 0) };
+        }
+        let mut status = 0;
+        while unsafe { waitpid(tid, &raw mut status, __WALL | __WNOTHREAD | WNOHANG) } == tid {
+            if !stands_before_call(tid, status) {
+                stopped.round.push_back((tid, status));
+                return true;
+            }
+            unsafe { ptrace(PTRACE_SYSCALL, tid, 0, 0) };
+        }
+        false
+    };
+    with_stopped(is_behind).unwrap_or(false)
+}
+
+/// Whether the kernel stopped this thread right before the call that the recorder let go on. An old one does so for a call behind which the
+/// thread is to stop too.
+fn stands_before_call(tid: i32, status: i32) -> bool {
+    let mut regs: user_regs_struct = unsafe { std::mem::zeroed() };
+    WIFSTOPPED(status)
+        && (WSTOPSIG(status), status >> 16) == (SIGTRAP | 0x80, 0)
+        && unsafe { ptrace(PTRACE_GETREGS, tid, 0, &raw mut regs) } == 0
+        && regs.rax.cast_signed() == -i64::from(ENOSYS)
+}
+
+/// Lets the thread of this call stop behind it, where this one traces it and nobody can tell where it is. To stop one that sleeps could cut
+/// short what it waits for.
+pub fn stops(call: &Call) {
+    if mem::is_in_call(call).is_none() && with_stopped(|stopped| stopped.asked.insert(call.tid)) == Some(true) {
+        unsafe { ptrace(PTRACE_INTERRUPT, call.tid, 0, 0) };
+    }
 }
 
 /// The call at which a process is stopped. The first way is Linux 5.3; gVisor has only the second. The error is ESRCH where
@@ -77,24 +144,25 @@ pub fn watch(pid: i32, world: Arc<World>) -> Result<JoinHandle<(i32, bool)>> {
 /// Serves in rounds: all that have stopped, and only then any of them again. The kernel names the newest thread first, so
 /// threads that ask all the time would else leave an older one no turn.
 fn serve(first: i32, world: &World) -> (i32, bool) {
+    STOPPED.set(Some(Stopped::default()));
     let mut ended: Option<(i32, Instant)> = None;
-    let mut round = Vec::new();
     let mut behind = HashMap::new();
     loop {
         let mut status = 0;
-        let is_quick = ended.is_some() || !round.is_empty();
+        let has_round = with_stopped(|stopped| !stopped.round.is_empty()) == Some(true);
+        let is_quick = ended.is_some() || has_round;
         let flags = __WALL | __WNOTHREAD | if is_quick { WNOHANG } else { 0 };
         let tid = unsafe { waitpid(-1, &raw mut status, flags) };
         if tid > 0 {
-            round.push((tid, status));
-        } else if !round.is_empty() {
-            round.drain(..).for_each(|(tid, status)| {
+            with_stopped(|stopped| stopped.round.push_back((tid, status)));
+        } else if has_round {
+            while let Some((tid, status)) = with_stopped(|stopped| stopped.round.pop_front()).flatten() {
                 if !WIFSTOPPED(status) && tid == first {
                     ended = Some((child::code(status), Instant::now()));
-                    crate::mem::disown(first);
+                    mem::disown(first);
                 }
                 stopped(tid, status, world, &mut behind);
-            });
+            }
         } else {
             match (tid, ended) {
                 (0, Some((code, at))) if at.elapsed() > LINGER => return (code, true),
@@ -137,6 +205,8 @@ impl Behind {
 /// Lets a stopped thread go on. One that has ended needs nothing, but nobody saw what the call gave that it was in. `behind` has
 /// the calls of which that counts, by their threads.
 fn stopped(tid: i32, status: i32, world: &World, behind: &mut HashMap<i32, Behind>) {
+    // Any stop is the one for which somebody asked.
+    let was_asked = with_stopped(|stopped| stopped.asked.remove(&tid)) == Some(true);
     if !WIFSTOPPED(status) {
         if let Some(lost) = behind.remove(&tid) {
             lost.lose(world);
@@ -161,6 +231,7 @@ fn stopped(tid: i32, status: i32, world: &World, behind: &mut HashMap<i32, Behin
             Err(_) => world.blind("a stopped call could not be read".to_owned()),
         },
         EVENT_STOP if [SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU].contains(&signal) => how = PTRACE_LISTEN,
+        EVENT_STOP if was_asked => waits_again(tid),
         0 if signal == SIGTRAP | 0x80 => {
             if let Some(one) = behind.remove(&tid) {
                 match gave(tid, &one.call) {
@@ -227,5 +298,57 @@ mod tests {
         assert!(behind.is_empty());
         let gaps = world.gaps_of_all();
         assert!(gaps.len() == 1 && gaps[0].contains("nobody could see whether the work got the address"), "{gaps:?}");
+    }
+
+    /// The kernel stops this thread before its call and behind it. Only the second stop says that it left the call.
+    #[test]
+    fn a_stop_before_a_call_is_none_behind_it() {
+        let alone = mem::STARTS.lock().unwrap_or_else(|held| held.into_inner());
+        let pid = unsafe { fork() };
+        if pid == 0 {
+            // SAFETY: the process has only this thread, and calls nothing that takes a lock or memory.
+            unsafe {
+                raise(SIGSTOP);
+                syscall(SYS_getppid);
+                _exit(0)
+            }
+        }
+        drop(alone);
+        let stops = || {
+            let mut status = 0;
+            assert_eq!(unsafe { waitpid(pid, &raw mut status, __WALL | WUNTRACED) }, pid);
+            status
+        };
+        stops();
+        assert_eq!(unsafe { ptrace(PTRACE_SEIZE, pid, 0, PTRACE_O_TRACESYSGOOD as c_ulong) }, 0);
+        unsafe { kill(pid, SIGCONT) };
+        // Until it is at the call, before it.
+        let mut number = None;
+        while number != Some(SYS_getppid as u64) {
+            let status = stops();
+            assert!(WIFSTOPPED(status), "it ended");
+            if stands_before_call(pid, status) {
+                let mut regs: user_regs_struct = unsafe { std::mem::zeroed() };
+                assert_eq!(unsafe { ptrace(PTRACE_GETREGS, pid, 0, &raw mut regs) }, 0);
+                number = Some(regs.orig_rax);
+                STOPPED.set(Some(Stopped { round: VecDeque::from([(pid, status)]), asked: HashSet::new() }));
+            } else {
+                assert_eq!(unsafe { ptrace(PTRACE_SYSCALL, pid, 0, 0) }, 0);
+            }
+        }
+        let (mut is_first, began) = (true, Instant::now());
+        while !is_behind(pid) {
+            is_first = false;
+            assert!(began.elapsed() < Duration::from_secs(10), "nobody let it go on");
+            std::thread::yield_now();
+        }
+        let round = with_stopped(|stopped| stopped.round.clone()).unwrap();
+        let gave = gave(pid, &Call { tid: pid, nr: SYS_getppid as i32, arch: 0, args: [0; 6] });
+        unsafe {
+            kill(pid, SIGKILL);
+            while waitpid(pid, std::ptr::null_mut(), __WALL) == pid {}
+        }
+        assert_eq!(gave, Some(std::process::id().into()), "the kernel is through with the call");
+        assert!(round.len() == 1 && round[0].0 == pid, "the stop keeps its turn: {round:?}, {is_first}");
     }
 }

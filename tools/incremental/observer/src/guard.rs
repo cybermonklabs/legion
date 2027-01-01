@@ -11,10 +11,12 @@
 //! after each handler (`ERESTARTNOINTR`). For the program the signal then came just before its call. Beside its signals and its
 //! forks nothing of such a process stops for the guard.
 //!
-//! Only one can trace a thread, so the guard is also the one that reads what the kernel gave for a call ([`Guard::tells`]).
+//! Only one can trace a thread, so the guard is also the one that reads what the kernel gave for a call ([`Guard::tells`]), and that says
+//! for certain that a thread which runs has left its call ([`Guard::leaves`]).
 
 use crate::filter::{ARCH_X86_64, Filter, RET_USER_NOTIF};
 use crate::mem;
+use crate::world;
 use libc::*;
 use std::collections::{HashMap, HashSet};
 use std::io::Error;
@@ -69,6 +71,8 @@ enum Order {
     LetGo(i32, bool),
     /// Stop this thread when its call has ended. Says whether it will.
     Tell(i32, Asked),
+    /// Say when the thread of this call is behind it, and let it go on at once. Says whether it will.
+    Leave(world::Call, Sender<()>),
 }
 
 /// Who waits for what the kernel gives for a call.
@@ -154,7 +158,7 @@ impl Guard {
     /// Another process is about to trace this one, and only one can. Says whether the guard did until now. With `waits` it
     /// comes back once each thread is let go. The thread that asks can not wait for itself.
     pub fn lets_go(&self, pid: i32, waits: bool) -> bool {
-        self.is_on() && self.ask(|| Order::LetGo(mem::group(pid), waits), Some(WITHIN))
+        self.running.get().is_some() && self.ask(|| Order::LetGo(mem::group(pid), waits), Some(WITHIN))
     }
 
     /// What the kernel will give for this call, in which the recorder holds the thread. Nothing where the kernel refuses to
@@ -167,6 +171,14 @@ impl Guard {
         let asked = Asked { call: (nr, next), gave: say, goes_on };
         let is_told = self.ask(|| Order::Tell(tid, asked), None);
         self.running.get().filter(|_| is_told).map(|running| Told { gave, _goes_on: lets, tid, by: running.tid })
+    }
+
+    /// Says once the thread of this call is behind it, or ends. The kernel stops a thread only there, however long it takes for the call.
+    /// Nothing where it refuses to trace the thread, as for [`Guard::tells`], and where the thread sleeps. Then the kernel says itself where
+    /// it is, and the stop could cut short what it waits for, such as the end of a long `write` into a pipe.
+    pub fn leaves(&self, call: &world::Call) -> Option<Receiver<()>> {
+        let (say, said) = channel();
+        self.ask(|| Order::Leave(*call, say), Some(WITHIN)).then_some(said)
     }
 
     /// The recorder has taken this call and lets it go on. Says whether it can wait.
@@ -189,7 +201,7 @@ impl Guard {
             let ((orders, ordered), (say, said), shared) = (channel(), channel(), self.shared.clone());
             let serves = move || {
                 let _ = say.send(gettid());
-                Tracer { shared, leaving: HashSet::new(), awaited: Vec::new(), asked: HashMap::new() }.serve(&ordered);
+                Tracer::new(shared).serve(&ordered);
             };
             let thread = std::thread::Builder::new().spawn(serves).ok()?;
             let _ = self.running.set(Running { orders, tid: said.recv().unwrap_or(0), thread: Some(thread) });
@@ -237,9 +249,15 @@ struct Tracer {
     awaited: Vec<(HashSet<i32>, Sender<bool>)>,
     /// The threads whose next stop is behind a call that counts.
     asked: HashMap<i32, Asked>,
+    /// Who waits until a thread is behind its call.
+    left: HashMap<i32, Vec<Sender<()>>>,
 }
 
 impl Tracer {
+    fn new(shared: Arc<Shared>) -> Self {
+        Self { shared, leaving: HashSet::new(), awaited: Vec::new(), asked: HashMap::new(), left: HashMap::new() }
+    }
+
     fn serve(&mut self, orders: &Receiver<(Order, Sender<bool>)>) {
         let mut has_any = false;
         loop {
@@ -268,7 +286,9 @@ impl Tracer {
         match order {
             Order::Hold(pid) => {
                 self.shared.is_on.store(true, SeqCst);
-                let is_held = seize(pid);
+                // One that is let go at its next stop is not held, and nothing that it starts until then is.
+                let is_leaving = self.left.keys().any(|tid| mem::group(*tid) == pid);
+                let is_held = !is_leaving && seize(pid);
                 if is_held {
                     lock(&self.shared.held).insert(pid);
                     // One that was traced for its call alone stays so.
@@ -284,6 +304,21 @@ impl Tracer {
                 if is_traced {
                     unsafe { ptrace(PTRACE_INTERRUPT, tid, 0, 0) };
                     self.asked.insert(tid, asked);
+                    if !is_held {
+                        self.leaving.insert(tid);
+                    }
+                }
+                let _ = say.send(is_traced);
+            }
+            Order::Leave(call, left) => {
+                let (tid, runs) = (call.tid, mem::is_in_call(&call).is_none());
+                let is_held = runs && is_own(tid);
+                // Nothing that it starts is traced. But with a new program it can get the number of another thread, and is let go then too.
+                let options = c_ulong::from(PTRACE_O_TRACEEXEC as u32);
+                let is_traced = is_held || runs && unsafe { ptrace(PTRACE_SEIZE, tid, 0, options) } == 0;
+                if is_traced {
+                    unsafe { ptrace(PTRACE_INTERRUPT, tid, 0, 0) };
+                    self.left.entry(tid).or_default().push(left);
                     if !is_held {
                         self.leaving.insert(tid);
                     }
@@ -307,6 +342,8 @@ impl Tracer {
     }
 
     fn stopped(&mut self, tid: i32, status: i32) {
+        // Each stop is behind the call in which the thread was, and its end is so too.
+        let was_asked = self.is_behind(tid);
         if !WIFSTOPPED(status) {
             mem::heard(tid, status);
             lock(&self.shared.held).remove(&tid);
@@ -327,6 +364,8 @@ impl Tracer {
         if event == 0 {
             deliver = signal;
             spare(tid, signal, |regs| self.is_lost(tid, regs));
+        } else if was_asked {
+            waits_again(tid);
         }
         let is_stop = event == EVENT_STOP && [SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU].contains(&signal);
         let how = if event == EVENT_EXEC {
@@ -344,6 +383,15 @@ impl Tracer {
         if how == PTRACE_DETACH {
             self.left(tid);
         }
+    }
+
+    /// Tells those who wait for it that this thread is behind its call. Says whether anybody did.
+    fn is_behind(&mut self, tid: i32) -> bool {
+        let left = self.left.remove(&tid);
+        for left in left.iter().flatten() {
+            let _ = left.send(());
+        }
+        left.is_some()
     }
 
     /// This thread is not traced any more.
@@ -400,6 +448,24 @@ pub fn spare(tid: i32, signal: c_int, is_lost: impl Fn(&user_regs_struct) -> boo
     }
 }
 
+/// This traced thread was stopped and has no signal. It can have begun to wait by then, and some waits end for good with each stop, such as
+/// `epoll_wait`. So the kernel makes that call again, unless a signal comes for which the process has a handler.
+pub fn waits_again(tid: i32) {
+    let mut regs: user_regs_struct = unsafe { std::mem::zeroed() };
+    let is_read = unsafe { ptrace(PTRACE_GETREGS, tid, 0, &raw mut regs) } == 0;
+    if is_read && (regs.orig_rax as i64) >= 0 && regs.rax as i64 == -i64::from(EINTR) && has_no_handler_to_run(tid) {
+        regs.rax = -i64::from(ERESTARTNOINTR) as u64;
+        unsafe { ptrace(PTRACE_SETREGS, tid, 0, &raw const regs) };
+    }
+}
+
+/// Whether no signal waits for this thread for which its process has a handler.
+fn has_no_handler_to_run(tid: i32) -> bool {
+    let Ok(said) = mem::text_of(format!("/proc/{tid}/status")) else { return false };
+    let set = |key: &str| mem::set_in(&said, key).unwrap_or(0);
+    (set("SigPnd") | set("ShdPnd")) & !set("SigBlk") & set("SigCgt") == 0
+}
+
 /// Whether what is at a path can let somebody wait who opens it.
 fn can_wait(path: &[u8]) -> bool {
     let there = crate::answer::stat(path, true);
@@ -445,14 +511,14 @@ fn is_ignored(tid: i32, signal: c_int) -> bool {
     let Ok(said) = mem::text_of(format!("/proc/{tid}/status")) else { return false };
     let set = |key: &str| mem::set_in(&said, key).unwrap_or(0);
     let bit = 1u64 << (signal - 1);
-    let caught = set("SigCgt");
     let is_none = [SIGCHLD, SIGCONT, SIGURG, SIGWINCH].contains(&signal) || set("SigIgn") & bit != 0;
-    caught & bit == 0 && is_none && (set("SigPnd") | set("ShdPnd")) & !set("SigBlk") & caught == 0
+    set("SigCgt") & bit == 0 && is_none && has_no_handler_to_run(tid)
 }
 
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    use std::sync::atomic::AtomicI32;
     use std::time::Instant;
 
     /// A process whose first thread is in a call that only a fatal signal ends, and whose other thread waits to start a program.
@@ -548,5 +614,105 @@ pub mod tests {
         drop(guard); // also lets go whoever still waits
         waits.join().unwrap().ok();
         assert_eq!(gave, Ok(None), "the thread is gone, and nobody can say what the kernel gave for its call");
+    }
+
+    /// What a process that runs and waits in turn says of itself, in memory that it shares with the test.
+    #[derive(Default)]
+    struct Said {
+        /// Its waits that ended with `EINTR`.
+        cut_short: AtomicI32,
+        turns: AtomicI32,
+    }
+
+    /// The thread of no other process can be stopped so often for a call that it left, and none of its waits ends by that.
+    #[test]
+    fn a_stop_behind_a_call_ends_no_wait_that_the_thread_began_since() {
+        can_wake();
+        let memory = unsafe {
+            let (may, how) = (PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS);
+            mmap(std::ptr::null_mut(), size_of::<Said>(), may, how, -1, 0)
+        };
+        assert_ne!(memory, MAP_FAILED);
+        // SAFETY: new memory is all zero, and nobody takes it away before the end.
+        let said: &Said = unsafe { &*memory.cast() };
+        let alone = mem::STARTS.lock().unwrap_or_else(|held| held.into_inner());
+        let pid = unsafe { fork() };
+        if pid == 0 {
+            // SAFETY: the process has only this thread, and calls nothing that takes a lock or memory.
+            unsafe {
+                prctl(PR_SET_PDEATHSIG, SIGKILL);
+                let waits = epoll_create1(0);
+                loop {
+                    for _ in 0..20_000 {
+                        std::hint::spin_loop();
+                    }
+                    let mut event = epoll_event { events: 0, u64: 0 };
+                    if epoll_wait(waits, &raw mut event, 1, 1) < 0 {
+                        said.cut_short.fetch_add(1, SeqCst);
+                    }
+                    said.turns.fetch_add(1, SeqCst);
+                }
+            }
+        }
+        drop(alone);
+        let guard = Guard::new(crate::filter::build(RET_USER_NOTIF, &[], false));
+        let call = world::Call { tid: pid, nr: SYS_open as i32, arch: ARCH_X86_64, args: [0; 6] };
+        let (began, mut stops, mut is_silent) = (Instant::now(), 0, false);
+        while stops < 2000 && !is_silent && began.elapsed() < Duration::from_secs(20) {
+            if let Some(left) = guard.leaves(&call) {
+                is_silent = left.recv_timeout(Duration::from_secs(5)).is_err();
+                stops += 1;
+            }
+        }
+        let turns = said.turns.load(SeqCst);
+        while said.turns.load(SeqCst) == turns && began.elapsed() < Duration::from_secs(40) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let (goes_on, cut_short) = (said.turns.load(SeqCst) > turns, said.cut_short.load(SeqCst));
+        let tracer = mem::status(pid, "TracerPid");
+        unsafe {
+            kill(pid, SIGKILL);
+            waitpid(pid, std::ptr::null_mut(), __WALL);
+            munmap(memory, size_of::<Said>());
+        }
+        assert!(!is_silent, "it runs outside of its call, and nobody says so");
+        assert!(stops > 100, "UNKNOWN: it was stopped only {stops} times");
+        assert!(goes_on, "it does not go on");
+        assert_eq!(tracer, Some(0), "it is let go");
+        assert_eq!(cut_short, 0, "of {stops} stops so many ended a wait");
+    }
+
+    /// The kernel says itself that it is in another call. A stop could cut short what it waits for.
+    #[test]
+    fn a_thread_that_sleeps_is_not_stopped() {
+        let two = Two::new();
+        can_wake();
+        let guard = Guard::new(crate::filter::build(RET_USER_NOTIF, &[], false));
+        let call = world::Call { tid: two.pid, nr: SYS_open as i32, arch: ARCH_X86_64, args: [0; 6] };
+        assert!(guard.leaves(&call).is_none());
+        assert_eq!(mem::status(two.pid, "TracerPid"), Some(0));
+    }
+
+    /// One that is let go at its next stop is not held, and would get a signal in the middle of a call.
+    #[test]
+    fn a_process_is_not_held_while_a_thread_of_it_is_about_to_be_let_go() {
+        let two = Two::new();
+        let filter = crate::filter::build(RET_USER_NOTIF, &[], false);
+        let shared = Shared { filter, taken: Mutex::default(), held: Mutex::default(), is_on: AtomicBool::new(false) };
+        let holds = || {
+            let mut tracer = Tracer::new(Arc::new(shared));
+            let holds = |tracer: &mut Tracer| {
+                let (say, said) = channel();
+                tracer.obey(Order::Hold(two.pid), say);
+                said.recv().unwrap()
+            };
+            tracer.left.insert(two.pid, Vec::new());
+            let while_it_leaves = holds(&mut tracer);
+            tracer.left.clear();
+            (while_it_leaves, holds(&mut tracer))
+        };
+        // With that thread all that it traces goes on.
+        let held = std::thread::scope(|threads| threads.spawn(holds).join().unwrap());
+        assert_eq!(held, (false, true));
     }
 }

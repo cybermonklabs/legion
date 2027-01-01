@@ -7,11 +7,33 @@ mod common;
 use common::Scratch;
 use observer::{Ask, Settings, Way};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 
-const ROUNDS: usize = 100;
+/// The kernel follows no more links on one way.
+const LINKS: usize = 40;
+
+fn rounds(shape: &str) -> usize {
+    if shape == "slow" { 10 } else { 100 }
+}
 
 /// What the record says of a directory that the unit gave another name. Then the unit is never kept.
 const MOVED: &str = ": the work moved a directory that it did not make";
+
+/// The longest path from here to `next`, by way of the directory `x` again and again. From a place in `/sys` on, the kernel takes a lock at each
+/// step.
+fn to_and_fro(from: &str, next: &str) -> String {
+    from.to_owned() + &"x/../".repeat((4095 - from.len() - next.len()) / "x/../".len()) + next
+}
+
+/// Ends the threads beside a test, also where it fails.
+struct Ends(Arc<AtomicBool>);
+
+impl Drop for Ends {
+    fn drop(&mut self) {
+        self.0.store(true, SeqCst);
+    }
+}
 
 /// What a unit saw that its record does not name, in all rounds, and how often it saw each. `named` gives for each thing that it can have
 /// seen the file that has to be in a question then.
@@ -20,9 +42,12 @@ fn not_named(
     named: &dyn Fn(&str) -> Vec<&'static str>,
     way: Way,
 ) -> (Vec<String>, BTreeMap<String, usize>) {
+    let rounds = rounds(shape);
     let scratch = Scratch::new(&format!("meets-{shape}"));
     let dir = scratch.at.join("in");
-    for round in 0..ROUNDS {
+    std::fs::create_dir_all(dir.join("x")).unwrap();
+    let around = format!("/sys/fs/../..{}/", dir.display());
+    for round in 0..rounds {
         let at = dir.join(round.to_string());
         for (name, what) in [("one/f", "1"), ("two/f", "2"), ("a", "a"), ("b", "b")] {
             std::fs::create_dir_all(at.join(name).parent().unwrap()).unwrap();
@@ -31,6 +56,23 @@ fn not_named(
         for (name, to) in [("l", "one"), ("ll", "l"), ("new", "two")] {
             std::os::unix::fs::symlink(to, at.join(name)).unwrap();
         }
+        // Each goes to and fro beside the rounds, and then to the next one.
+        for link in (0..LINKS).filter(|_| shape == "slow") {
+            let from = if link == 0 { around.clone() } else { "../".to_owned() };
+            let next = if link + 1 < LINKS { format!("{round}/s{}", link + 1) } else { round.to_string() };
+            std::os::unix::fs::symlink(to_and_fro(&from, &next), at.join(format!("s{link}"))).unwrap();
+        }
+    }
+    // Others who go the same way make it longer: about 10 ms until the kernel is at its end.
+    let is_over = Arc::new(AtomicBool::new(false));
+    let _ends = Ends(is_over.clone());
+    for _ in 0..if shape == "slow" { 2 } else { 0 } {
+        let (way, is_over) = (to_and_fro(&around, ""), is_over.clone());
+        std::thread::spawn(move || {
+            while !is_over.load(SeqCst) {
+                std::fs::metadata(&way).expect("the way to and fro");
+            }
+        });
     }
     let settings = Settings {
         way,
@@ -38,7 +80,7 @@ fn not_named(
         variables: vec!["PATH".to_owned()],
         ..common::settings(&scratch.at)
     };
-    let line = format!("{} meets {shape} {} {ROUNDS} > said", env!("CARGO_BIN_EXE_odd"), dir.display());
+    let line = format!("{} meets {shape} {} {rounds} > said", env!("CARGO_BIN_EXE_odd"), dir.display());
     let (ended, seen) = common::run(&scratch.at, &settings, &line);
     assert_eq!(ended, 0, "{shape}");
     let facts = common::all(&seen);
@@ -84,7 +126,7 @@ fn each_is_named(shape: &str, named: &dyn Fn(&str) -> Vec<&'static str>) {
     let mut all = Vec::new();
     for way in ways {
         let (bad, saw) = not_named(shape, named, way);
-        println!("{shape}, {way:?}: {} of {ROUNDS} are wrong; it saw {saw:?}", bad.len());
+        println!("{shape}, {way:?}: {} of {} are wrong; it saw {saw:?}", bad.len(), rounds(shape));
         assert!(saw.len() > 1, "{shape}, {way:?}: the order was always the same, so this shows nothing");
         all.extend(bad);
     }
@@ -133,6 +175,13 @@ fn a_file_that_is_read_in_a_directory_that_another_thread_leaves() {
 #[test]
 fn a_file_that_is_read_by_a_second_name_of_its_directory_while_another_one_comes_there() {
     each_is_named("second", &read);
+}
+
+/// The kernel takes long until it comes to what it turns the link to, and the thread runs all the while. So nobody can see that it is still in
+/// its call.
+#[test]
+fn a_file_that_is_read_through_a_link_while_that_turns_late() {
+    each_is_named("slow", &read);
 }
 
 /// Another thread of the unit makes a name there. The unit can have seen the directory with it or without it, and the record has the directory

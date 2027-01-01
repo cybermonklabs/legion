@@ -26,7 +26,7 @@ use crate::order::{self, Done, Heard, Order, Places};
 use crate::own::{Doer, Owned, Owner, below, join, number_of, split, ups};
 use crate::races::{self, Look as Looked};
 use crate::span::{By, FILE, GONE, Gap, Item, LINK, Mark, NAMES, READ, RUN, SHARED, Spans, UNKNOWN, WRITE, right};
-use crate::{Ask, Digest, Fact, Got, Raced, Seen, Settings, Way, mem, net};
+use crate::{Ask, Digest, Fact, Got, Raced, Seen, Settings, Way, mem, net, trace};
 use libc::*;
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -35,6 +35,7 @@ use std::ffi::OsString;
 use std::net::{IpAddr, SocketAddr, SocketAddrV6};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering::*};
+use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 const EMPTY: u64 = AT_EMPTY_PATH as u64;
@@ -957,6 +958,16 @@ impl World {
         Places::from(places.to_vec()).meets(own, changes).is_some()
     }
 
+    /// Stops the thread of this call behind it, and says when it is there ([`crate::guard::Guard::leaves`]). The thread that traces hears that
+    /// itself ([`trace::is_behind`]).
+    fn leaves(&self, call: &Call) -> Option<Receiver<()>> {
+        if trace::is_here() {
+            trace::stops(call);
+            return None;
+        }
+        self.guard.get()?.leaves(call)
+    }
+
     /// Waits for an earlier call of the unit that meets this one at this path ([`order`]). Says whether it did. Then the path can lead
     /// elsewhere, and another call can be the next to wait for.
     fn waits_for_earlier(&self, tid: i32, path: &[u8]) -> bool {
@@ -1020,7 +1031,7 @@ impl World {
             // name that one of them makes would ask that. So only one that meets this call is asked. If it is over by now, this call can lead
             // elsewhere since, and begins anew too.
             if places.meets(&own, [changes, one.changes()]).is_some_and(is_file) {
-                if !one.ends() {
+                if !one.ends(|call| self.leaves(call)) {
                     is_late(
                         "an earlier call of the unit that meets this one here took too long, so nobody knows which one came first",
                     );
