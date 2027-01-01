@@ -201,11 +201,9 @@ func (s *Server) DiscoverIssueChecks(
 		if finishLearning != nil {
 			finishLearning()
 		}
-		headCI, err := s.DeriveCIResults(ctx, reader, issueKey, checks, gate)
-		if err != nil {
+		if err := reader.PrepareAnswers(ctx, issueKey, checks, gate); err != nil {
 			return IssueCheckResults{}, nil, err
 		}
-		reader.HeadCI = headCI
 		for index := range checks {
 			if compared[index], err = reader.Answer(ctx, &checks[index]); err != nil {
 				return IssueCheckResults{}, reader, err
@@ -446,6 +444,9 @@ func (s *Server) VerificationDocumentOfRead(ctx context.Context, issueKey string
 
 func ValidCICheck(check displaymodel.CheckBlock, hasOrdinaryResult bool) bool {
 	attributes := docs.CheckAttributesOfBlock(check)
+	if _, _, staging := docs.StagingTargetSelector(attributes.CICheck); staging {
+		return false
+	}
 	return docs.CarriesCICheck(attributes) && docs.CICheckRule(attributes) == "" && !hasOrdinaryResult
 }
 

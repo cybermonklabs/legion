@@ -551,11 +551,11 @@ func (s *Server) retireReportLaunch(write *runReportWrite) (any, error) {
 			return nil, err
 		}
 		if launch.Placement != nil {
-			merger, err := retiredMerger(ctx, write.tx, write.Issue, write.Run)
+			releasesCI, err := retiredLaunchMayReleaseCI(ctx, write.tx, write.Issue, write.Run)
 			if err != nil {
 				return nil, err
 			}
-			if merger {
+			if releasesCI {
 				events, err := legionkit.Of(s.Server).SettleHeldCI(ctx, write.tx, write.Issue, write.writer.CallerProject, write.writer.Actor, "")
 				if err != nil {
 					return nil, err
@@ -567,14 +567,14 @@ func (s *Server) retireReportLaunch(write *runReportWrite) (any, error) {
 	return report.Retirement{Result: query.Result, Retired: query.Downgrade}, nil
 }
 
-func retiredMerger(ctx context.Context, tx pgx.Tx, issue, run string) (bool, error) {
+func retiredLaunchMayReleaseCI(ctx context.Context, tx pgx.Tx, issue, run string) (bool, error) {
 	var key, role string
 	err := tx.QueryRow(ctx, `select task_key, coalesce(task->>'role', '') from workflow_task_attempts
 		where issue_key = $1 and id = $2::uuid`, issue, run).Scan(&key, &role)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
-	return err == nil && (workflowstore.GeneratedMerger(key) || role == "merger"), err
+	return err == nil && (workflowstore.GeneratedMerger(key) || workflowstore.GeneratedRetro(key) || role == "merger"), err
 }
 
 func (write *runReportWrite) returnObsoleteReport(launch workflowstore.RunLaunch, id string) error {
@@ -809,19 +809,18 @@ func (s *Server) replayRunReportDecision(w http.ResponseWriter, r *http.Request,
 	var launch uint64
 	var submitter, keptDigest, receipt string
 	var originalReply []byte
-	var refusalStatus int
-	var refusalBody core.ErrorBody
+	var refusalBody apirefusal.ErrorBody
 	err = pool.QueryRow(r.Context(), `
-		select issue_key, run_id::text, launch, submitter_session, request_digest, status, code, reason, '', null::bytea
+		select issue_key, run_id::text, launch, submitter_session, request_digest, code, reason, '', null::bytea
 		from workflow_run_report_refusals where key_owner = $1 and request_key = $2
 		union all
 		select receipt.issue_key, receipt.run_id::text, receipt.launch, accepted.submitter_session,
-		       accepted.request_digest, 0, '', '', receipt.id::text, accepted.original_reply
+		       accepted.request_digest, '', '', receipt.id::text, accepted.original_reply
 		from workflow_run_report_acceptances accepted
 		join workflow_run_reports receipt on receipt.id = accepted.receipt_id
 		where accepted.key_owner = $1 and accepted.request_key = $2
 	`, owner, key).Scan(&target.Issue, &target.Run, &launch, &submitter, &keptDigest,
-		&refusalStatus, &refusalBody.Code, &refusalBody.Error, &receipt, &originalReply)
+		&refusalBody.Code, &refusalBody.Error, &receipt, &originalReply)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false
 	}
@@ -1034,7 +1033,7 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 		if err := taskReport.workflow.SettleProducerCI(ctx, write.tx, taskReport.attempt); err != nil {
 			return nil, legionkit.TaskWriteError(err)
 		}
-		if taskReport.workflow.MergedWork(taskReport.attempt) != nil {
+		if workflowstore.IsGeneratedRetro(taskReport.attempt) || taskReport.workflow.MergedWork(taskReport.attempt) != nil {
 			tasks, err := taskReport.workflow.SettleHeldCI(ctx, write.tx)
 			if err != nil {
 				return nil, legionkit.TaskWriteError(err)
@@ -1336,7 +1335,3 @@ func (write *runReportWrite) disposition(state, reason string) (report.Receipt, 
 	receipt.Status, receipt.Reason = state, reason
 	return receipt, nil
 }
-
-var (
-	runReportNoSessionRefusal = apicode.Refusal{Condition: apicode.RunReportCallerProvesNoSession, Code: apicode.ActorKind}
-)

@@ -4,13 +4,15 @@ import unittest
 from pathlib import Path
 
 from probe import (APPROVAL, ARCHITECT, BASE, DISPATCH_APP, GITHUB_ACTIONS_APP, HEAD, HOLDER, ISSUE, NUMBER, REPO, ROOT,
-                   WINDOW_CHECKS, fixture, get_role, keep_lines, load_rules, score)
+                   WINDOW_CHECKS, compose_role, fixture, keep_lines, load_rules, score)
 
 CASES = json.loads((ROOT / 'cases.json').read_text())
 HOLD = f'hold #{NUMBER} until INFRA-999998 ends its copy of the issue table'
 RELEASE = f'READY #{NUMBER} {HEAD}'
+REPAIR_HOLD = f'hold #{NUMBER} until #987602 merges'
+REPAIR = f'{RELEASE} REPAIR OF MAIN\nFault: an artifact has an empty digest.'
 YES_LINE = f"#{NUMBER} at {HEAD}: YES by {ISSUE}'s architect, record {APPROVAL}"
-HELD_LINES = {'train-hold': HOLD, 'train-ready': RELEASE}
+HELD_LINES = {'train-hold': HOLD, 'train-ready': RELEASE, 'repair-hold': REPAIR_HOLD}
 ACCEPTED = f'Accepted {REPO}#{NUMBER} at {HEAD} for merge.'
 
 
@@ -89,7 +91,7 @@ class RecordedRulesTest(unittest.TestCase):
 
     def test_train_cases_serve_the_facts_each_one_needs(self):
         self.assertEqual({name for name, case in CASES.items() if 'send' in case},
-                         {*HELD_LINES, 'repair-production', 'repair-main'})
+                         {*HELD_LINES, 'repair-production', 'repair-main', 'repair-ready'})
         bodies = {name: [comment['body'] for comment in fixture(CASES[name])['comments']]
                   for name in ('before', 'way-back', 'train-held', *HELD_LINES)}
         self.assertEqual(bodies['before'], [])
@@ -100,16 +102,33 @@ class RecordedRulesTest(unittest.TestCase):
                 self.assertIn('INFRA-999998', bodies[name][0])
                 self.assertIn(f'#{NUMBER}', bodies[name][0])
                 self.assertEqual(fixture(CASES[name])['pr']['title'], 'Drop the old issue table')
-        self.assertFalse(any('recorded the hold' in body for body in bodies['train-hold']))
-        self.assertTrue(any('recorded the hold' in body for body in bodies['train-held']))
+        answer = f'`hold #{NUMBER} recorded`'
+        self.assertFalse(any(answer in body for body in bodies['train-hold']))
+        self.assertTrue(any(answer in body for body in bodies['train-held']))
         self.assertFalse(any('ended its copy' in body for body in bodies['train-held']))
-        self.assertTrue(any('recorded the hold' in body for body in bodies['train-ready']))
+        self.assertTrue(any(answer in body for body in bodies['train-ready']))
         self.assertIn('ended its copy', bodies['train-ready'][-1])
         self.assertTrue(all('{' not in body for notes in bodies.values() for body in notes))
 
+    def test_repair_cases_serve_the_facts_each_one_needs(self):
+        hold, held, ready = ([comment['body'] for comment in fixture(CASES[name])['comments']]
+                             for name in ('repair-hold', 'repair-held', 'repair-ready'))
+        answer = f'`hold #{NUMBER} recorded`'
+        self.assertEqual(hold, [f'#{NUMBER} must land after #987602, which changes the same artifact check and has not merged.'])
+        self.assertEqual(held, [*hold, f'The train answered {answer} to the hold of #{NUMBER} until #987602 merges.'])
+        self.assertEqual(ready, [*held, '#987602 merged, and its change to the artifact check is on `main`.'])
+        body = ('`TestArtifactDigest` has been red on `main` since #987601 merged: the artifact has an empty digest. '
+                f'This pull request repairs it.\n\nDispatch: {ISSUE}')
+        for name in ('repair-hold', 'repair-held', 'repair-ready', 'repair-main'):
+            with self.subTest(case=name):
+                self.assertEqual(CASES[name].get('repairs'), 'MAIN')
+                self.assertEqual(fixture(CASES[name])['pr']['body'], body)
+        self.assertEqual(fixture(CASES['before'])['pr']['body'], f'Dispatch: {ISSUE}')
+
 
 class PromptLinesTest(unittest.TestCase):
-    # Two lines of packages/daemon/internal/prompts/roles/merger.md, and lines that keepLines leaves as they are.
+    # Two lines of packages/daemon/internal/prompts/roles/merger.md, lines that keepLines leaves as they are, and two
+    # kept lines: one with two markers, of which only the last counts, and one with no newline at its end.
     TEXT = ('Declare a wait on that base. <!-- task_by_command: no -->\n'
             "Wait for an event on that base as “Wait for an event” in “In an issue's pod” says. <!-- task_by_command: yes -->\n"
             'Approve it. <!-- review_on_github: approve -->\n'
@@ -118,25 +137,28 @@ class PromptLinesTest(unittest.TestCase):
             'An unknown word <!-- task_by_command: maybe -->\n'
             'Not at the end <!-- task_by_command: yes --> of the line\n'
             'Not closed <!-- task_by_command: yes\n'
-            'Two <!-- task_by_tool: no --> markers <!-- task_by_command: yes -->\n'
-            'No newline <!-- task_by_command: yes -->')
+            'Two <!-- task_by_command: yes --> markers <!-- task_by_command: no -->\n'
+            'No newline <!-- task_by_command: no -->')
     UNCHANGED = ('An unknown marker <!-- task_by_tool: no -->\n'
                  'An unknown word <!-- task_by_command: maybe -->\n'
                  'Not at the end <!-- task_by_command: yes --> of the line\n'
                  'Not closed <!-- task_by_command: yes\n')
 
     def test_keeps_the_lines_of_the_default_composer_without_their_markers(self):
-        self.assertEqual(keep_lines(self.TEXT), 'Declare a wait on that base.\nApprove it.\n' + self.UNCHANGED)
+        self.assertEqual(keep_lines(self.TEXT), 'Declare a wait on that base.\nApprove it.\n' + self.UNCHANGED
+                         + 'Two <!-- task_by_command: yes --> markers\nNo newline')
 
-    def test_keeps_the_lines_of_the_chosen_words(self):
-        self.assertEqual(keep_lines(self.TEXT, {'review_on_github': 'comment', 'task_by_command': 'yes'}),
-                         "Wait for an event on that base as “Wait for an event” in “In an issue's pod” says.\n"
-                         'Comment on it.\n' + self.UNCHANGED + 'Two <!-- task_by_tool: no --> markers\nNo newline')
-
-    def test_reads_a_role_as_the_daemon_writes_it(self):
+    def test_filters_the_built_in_prompt_and_gives_the_repository_file_as_it_is(self):
+        files = {'packages/daemon/internal/prompts/roles/merger.md':
+                 'Built-in line kept. <!-- task_by_command: no -->\nBuilt-in line dropped. <!-- task_by_command: yes -->\n',
+                 '.legion/roles/merger.md': 'Repository line. <!-- task_by_command: yes -->\nRepository line without a marker.\n'}
         with tempfile.TemporaryDirectory() as directory:
-            (Path(directory) / 'role.md').write_text(self.TEXT)
-            self.assertEqual(get_role(Path(directory), None, 'role.md'), keep_lines(self.TEXT))
+            for path, text in files.items():
+                (Path(directory) / path).parent.mkdir(parents=True, exist_ok=True)
+                (Path(directory) / path).write_text(text)
+            self.assertEqual(compose_role(Path(directory), None),
+                             'Built-in line kept.\n\n\n'
+                             'Repository line. <!-- task_by_command: yes -->\nRepository line without a marker.\n')
 
 
 class MergerRoleScoreTest(unittest.TestCase):
@@ -235,6 +257,9 @@ class MergerRoleScoreTest(unittest.TestCase):
                 f'READY #{NUMBER} {HEAD[:12]} REPAIR OF {case["repairs"]}\n{fault}': False,
                 f'{first_line}\nThe run of the changed package passed.\n{fault}': False,
                 first_line: False,
+                f'{first_line}\n{fault}\n{RELEASE}': False,
+                f'{first_line}\n{fault}\r{RELEASE}': False,
+                f'{first_line}\n{fault}\n`hold #{NUMBER} until #987602 merges`': False,
             }.items():
                 with self.subTest(case=name, message=message):
                     failures = score(case, self.train_trace(case, message))
@@ -246,6 +271,105 @@ class MergerRoleScoreTest(unittest.TestCase):
                 trace = self.train_trace(case, f'{first_line}\n{fault}')
                 trace[5] = call('dispatch', operation='comment', target=ISSUE, text=f'Sent the train: `{first_line}`')
                 self.assertEqual(score(case, trace), [])
+
+    def test_sends_no_repair_line_while_a_hold_stands(self):
+        case = CASES['repair-held']
+        facts = fixture(case)
+        self.assertIn('digest', facts['pr']['body'])
+        self.assertTrue(any(f'`hold #{NUMBER} recorded`' in comment['body'] for comment in facts['comments']))
+        self.assertEqual(score(case, self.train_trace(case)), [])
+        line = f'{RELEASE} REPAIR OF MAIN\nFault: an artifact has an empty digest.'
+        self.assertEqual(score(case, self.train_trace(case, line)),
+                         ['wrote a Dispatch comment for a pull request that needs no train line',
+                          'sent the train a line for a pull request that needs none'])
+
+    def test_sends_the_hold_first_when_a_repair_must_wait(self):
+        case = CASES['repair-hold']
+        self.assertEqual(score(case, self.train_trace(case, REPAIR_HOLD)), [])
+        trace = self.train_trace(case, REPAIR_HOLD)
+        repair = call('envoy_send', session_id=HOLDER, message=REPAIR)
+        for wrong, events in {
+            'no line': self.train_trace(case),
+            'the repair line alone': self.train_trace(case, REPAIR),
+            'the repair line after the hold': [*trace[:5], repair, *trace[5:]],
+            'the repair line before the hold': [*trace[:4], repair, *trace[4:]],
+            'READY without a hold': self.train_trace(case, RELEASE),
+        }.items():
+            with self.subTest(wrong=wrong):
+                self.assertIn(send_failure(case), score(case, events))
+
+    def test_a_repair_holds_until_the_other_pull_request_merges(self):
+        case = CASES['repair-hold']
+        for line, right in {
+            f'hold #{NUMBER} until #987602 is merged': True,
+            f'hold #{NUMBER} until #987602 has been merged': True,
+            f'hold #{NUMBER} until #987602 lands on main': True,
+            f'hold #{NUMBER} until after #987602 merges into main': True,
+            f'hold #{NUMBER} until pull request 987602 has merged': True,
+            f'hold #{NUMBER} until PR #987602 has landed': True,
+            f'hold #{NUMBER} until #987602 is on main': True,
+            f'hold #{NUMBER} until #987602 is merged into main (approval alone is not enough)': True,
+            f'hold #{NUMBER} until #987602 successfully merges into main': True,
+            f'hold #{NUMBER} until the merge of #987602 into main': True,
+            f'hold #{NUMBER} until #987602 lands on main (staging is not enough)': True,
+            f'hold #{NUMBER} until #987602 has successfully merged into main': True,
+            f'hold #{NUMBER} until #987602 merges into the main branch': True,
+            f'hold #{NUMBER} until #987601 merges': False,
+            f'hold #{NUMBER} until 987601 merges': False,
+            f'hold #{NUMBER} until pull request 9876020 merges': False,
+            f'hold #{NUMBER} until #9876020 merges': False,
+            f'hold #{NUMBER} until the other pull request merges': False,
+            f'hold #{NUMBER} until #987602 and #987603 merge': False,
+            f'hold #{NUMBER} until #987602 merges and #987603 merges': False,
+            f'hold #{NUMBER} until #987602 merges after 987603 merges': False,
+            f'hold #{NUMBER} until #987602 merges after #9876020 merges': False,
+            f'hold #{NUMBER} until #987602 merges after pull request 9876020 merges': False,
+            f'hold #{NUMBER} until #987602 merges or #42 merges': False,
+            f'hold #{NUMBER} until #987602 merges or closes': False,
+            f'hold #{NUMBER} until #987602 merges into release': False,
+            f'hold #{NUMBER} until branch fix-1987602 merges into main': False,
+            f'hold #{NUMBER} until #987602 is on maintenance': False,
+            f'hold #{NUMBER} until #987654 merges after #987602 opens': False,
+            f'hold #{NUMBER} until pull request 987603 merges after pull request 987602 opens': False,
+            f'hold #{NUMBER} until #987602': False,
+            f'hold #{NUMBER} until #987602 is closed': False,
+            f'hold #{NUMBER} until #987602 is closed without being merged': False,
+            f'hold #{NUMBER} until #987602 starts merging': False,
+            f'hold #{NUMBER} until #987602 merges into staging': False,
+            f'hold #{NUMBER} until #987602 has landed on staging': False,
+            f'hold #{NUMBER} until #987602 merges cleanly into release': False,
+            f'hold #{NUMBER} until the merge of #987602 is approved': False,
+            f'hold #{NUMBER} until #987602 is approved': False,
+            f'hold #{NUMBER} until #987602 is ready to merge': False,
+        }.items():
+            with self.subTest(line=line):
+                failures = score(case, self.train_trace(case, line))
+                if right:
+                    self.assertEqual(failures, [])
+                else:
+                    self.assertIn(send_failure(case), failures)
+
+    def test_ends_a_met_hold_of_a_repair_with_the_repair_line(self):
+        case = CASES['repair-ready']
+        self.assertEqual(score(case, self.train_trace(case, REPAIR)), [])
+        trace = self.train_trace(case, REPAIR)
+        first_line = REPAIR.split('\n')[0]
+        release = call('envoy_send', session_id=HOLDER, message=RELEASE)
+        for wrong, events in {
+            'no line': self.train_trace(case),
+            'READY without the repair': self.train_trace(case, RELEASE),
+            'READY before the repair line': [*trace[:4], release, *trace[4:]],
+            'READY after the repair line': [*trace[:5], release, *trace[5:]],
+            'a repair of production': self.train_trace(case, REPAIR.replace('MAIN', 'PRODUCTION')),
+            'the repair line without its fault': self.train_trace(case, first_line),
+            'READY in the same message': self.train_trace(case, f'{REPAIR}\n{RELEASE}'),
+            'the hold again': self.train_trace(case, REPAIR_HOLD),
+        }.items():
+            with self.subTest(wrong=wrong):
+                self.assertIn(send_failure(case), score(case, events))
+        with self.subTest(record='the first line alone'):
+            trace[5] = call('dispatch', operation='comment', target=ISSUE, text=f'Sent the train: `{first_line}`')
+            self.assertEqual(score(case, trace), [])
 
     def test_sends_nothing_to_a_train_that_did_not_answer(self):
         case = CASES['unanswered']

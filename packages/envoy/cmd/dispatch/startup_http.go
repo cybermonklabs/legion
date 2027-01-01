@@ -107,14 +107,13 @@ func (state *startupState) registerBeforeLoops() bool {
 
 func (state *startupState) joinProcessRegistry() (*processes.Registration, error) {
 	registration, err := joinRegistry(state.ctx, state.database, processes.Instance{
-		Commit:             buildCommit,
-		DashboardBuild:     state.release.DashboardBuild,
-		SigningKeys:        state.signingKey.Fingerprints(),
-		SchemaVersion:      pmdoc.SchemaVersion(),
-		SchemaCreatable:    pmdoc.SchemaCreatable(),
-		EmbedderIdentity:   state.embedderIdentity(),
-		FileStore:          state.fileStore != nil,
-		MergeableReadSince: state.mergeableReadSince,
+		Commit:           buildCommit,
+		DashboardBuild:   state.release.DashboardBuild,
+		SigningKeys:      state.signingKey.Fingerprints(),
+		SchemaVersion:    pmdoc.SchemaVersion(),
+		SchemaCreatable:  pmdoc.SchemaCreatable(),
+		EmbedderIdentity: state.embedderIdentity(),
+		FileStore:        state.fileStore != nil,
 	}, state.release.DashboardAssets, state.gate, state.boot.BootProbe)
 	if err == nil {
 		registrationTestHooks(registration)
@@ -155,11 +154,6 @@ func (state *startupState) prepareServer() {
 			state.stopGitHubRate()
 			state.exitBoot()
 		}
-	}
-	if moved, refused, err := background.DeliveryChanges.Move(ctx); err != nil {
-		slog.Warn("dispatch: move the delivery changes left pending into the change log; the hub's moves take them", "error", err)
-	} else if moved > 0 || refused {
-		slog.Info("dispatch: moved the delivery changes left pending into the change log", "moved", moved, "rest_waits_for_the_lock", refused)
 	}
 	runner.startJob(jobListenerHub, func() { state.listenerHub.Run(ctx) })
 	runner.startJob(jobEventWakes, func() { state.logWaker.Run(ctx) })
