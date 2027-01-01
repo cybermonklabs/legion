@@ -121,7 +121,7 @@ type heldMessageRig struct {
 	runTask func() error
 }
 
-func newHeldMessageRig(t *testing.T, podTries func(context.Context, supervise.Claim) error) heldMessageRig {
+func newHeldMessageRig(t *testing.T, checkStart func(context.Context, supervise.Claim) error) heldMessageRig {
 	t.Helper()
 	ctx := t.Context()
 	r := newIssueRig(t)
@@ -135,8 +135,8 @@ func newHeldMessageRig(t *testing.T, podTries func(context.Context, supervise.Cl
 	}
 	r.sup.deps.Specs = specs{stateDir: t.TempDir(), project: r.project, prompts: composer, commandPrompts: command, appOwners: noAppOwners, agentRole: func(claim.Role) bool { return true }, backendFor: func(claim.Role) runtime.Backend { return runtime.BackendClaude }}
 	st := taskCustodyTestStore(t)
-	r.sup.store, r.sup.deps.Store = st, launchGatedStore{Store: st, release: &projectRelease{}, podTries: podTries}
-	r.sup.deps.TaskClaim = st.HasTaskClaim
+	r.sup.store, r.sup.deps.Store = st, st
+	r.sup.deps.TaskClaim, r.sup.deps.CheckProcessStart = st.HasTaskClaim, checkStart
 	_, err = st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
 	if err != nil {
 		t.Fatal(err)
