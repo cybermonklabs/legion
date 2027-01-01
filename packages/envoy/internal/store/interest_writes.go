@@ -67,6 +67,9 @@ func (r *Registry) reconcileDeleted(ctx context.Context, kv bus.KeyValue, epoch 
 		r.mu.Unlock()
 		return
 	}
+	if latest.Op == kvwatch.OpDelete {
+		latest.Revision = revision
+	}
 	_, malformed := r.cache.Apply(r.watcher, epoch, latest)
 	r.mu.Unlock()
 	if malformed != nil {
