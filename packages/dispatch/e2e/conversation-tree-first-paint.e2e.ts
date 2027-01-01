@@ -144,14 +144,49 @@ const TYPED = "ZZZZZZZZZZZZZZZZ";
 /** The letter after which the questions' read is let go, so the tree draws while the reader types. */
 const LET_GO_AFTER = 3;
 
+/** How many posts stand above the waiting question, so that the first focus has to scroll to it. */
+const POSTS_ABOVE = 15;
+
+/** Scrolls, as a program does, a box beside the tree: the sidebar where it can scroll, and a box
+ *  added for it, which can scroll at every width. */
+function scrollBesideTheTree(): void {
+  const beside = document.createElement("div");
+  beside.style.cssText =
+    "position:fixed;left:0;bottom:0;width:40px;height:40px;overflow-y:auto;opacity:0;pointer-events:none";
+  beside.innerHTML = '<div style="height:400px"></div>';
+  document.body.append(beside);
+  beside.scrollTop = 200;
+  for (const box of document.querySelectorAll<HTMLElement>("nav, aside")) {
+    if (box.scrollHeight > box.clientHeight) box.scrollTop += 40;
+  }
+}
+
+interface TreeRowScrolls {
+  treeRowsScrolled: string[];
+}
+
+/** From the page's first script on, records each tree row that is asked to scroll into view. */
+function recordTreeRowScrolls(): void {
+  const page = window as unknown as TreeRowScrolls;
+  page.treeRowsScrolled = [];
+  const own = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = function (this: Element, ...options) {
+    const row = this.closest("[data-tree-row]")?.getAttribute("data-tree-row");
+    if (row != null) page.treeRowsScrolled.push(row);
+    own.apply(this, options);
+  };
+}
+
 // SLOW(>=2s): four page loads, each with the questions' read held back.
-test("a reader who opens Edit title with the keyboard while the tree waits for its questions keeps the focus and every letter typed across the tree's first paint, at 390 and 1440 px; with nobody busy, the first focus goes to the waiting question's row", async ({
+test("a reader who opens Edit title with the keyboard while the tree waits for its questions keeps the focus and every letter typed across the tree's first paint, at 390 and 1440 px; with nobody busy and a program's scroll beside the tree, the first focus brings the waiting question's row into sight", async ({
   page,
 }) => {
   await createProject({ key: "FIRSTFOCUS", name: "A reader's focus" });
   const key = (await createIssue({ project: "FIRSTFOCUS", title: "Review the spec" })).key;
+  for (let index = 0; index < POSTS_ABOVE; index += 1) {
+    await post(key, `${index + 1}. ${POSTS[index % POSTS.length]}`);
+  }
   const open = await ask(key, "Which order does the reader see after a restart?", OPEN);
-  await post(key, POSTS[0]);
 
   let letGo = Promise.withResolvers<void>();
   let held = 0;
@@ -166,6 +201,7 @@ test("a reader who opens Edit title with the keyboard while the tree waits for i
   const row = page.locator(`[data-tree-row="ask/${open}"]`);
   const edit = page.getByRole("button", { name: "Edit title", exact: true });
   const editor = page.getByRole("textbox", { name: "Issue title" });
+  await page.addInitScript(recordTreeRowScrolls);
 
   for (const size of [
     { height: 844, width: 390 },
@@ -196,13 +232,24 @@ test("a reader who opens Edit title with the keyboard while the tree waits for i
       );
       await page.keyboard.press("Escape");
     });
-    await test.step(`${size.width} px, nobody busy`, async () => {
+    await test.step(`${size.width} px, nobody busy, a program scrolls beside the tree`, async () => {
       letGo = Promise.withResolvers<void>();
+      const treeRead = page.waitForResponse(
+        (response) => new URL(response.url()).pathname === `/api/v2/issues/${key}/tree`
+      );
       await page.goto(`/issues/${key}/conversation?conversation=tree`);
-      await expect(edit).toBeVisible();
+      await treeRead;
       await expect(row, "the tree was drawn before its questions' read was let go").toHaveCount(0);
+      await page.evaluate(scrollBesideTheTree);
+      await page.waitForTimeout(100);
+      await expect(row, "the tree was drawn before the program's scroll").toHaveCount(0);
       letGo.resolve();
       await expect(row, "the first focus did not go to the waiting question's row").toBeFocused();
+      await expect(row, "the first focus left the waiting question out of sight").toBeInViewport();
+      expect(
+        await page.evaluate(() => (window as unknown as TreeRowScrolls).treeRowsScrolled),
+        "after the program's scroll, the first focus did not bring the waiting question into view"
+      ).toContain(`ask/${open}`);
     });
   }
 });
