@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -41,6 +42,37 @@ func logUnderTwoHeads(paragraphs int, head, last string, added bool) blockDoc {
 	return blockDoc{markdown: markdown.String(), blocks: blocks}
 }
 
+func (d parentDocument) planEdit(t *testing.T, number int, doc blockDoc, stored versionRecord) (parents []string, statements []recordedStatement) {
+	t.Helper()
+	d.inTransaction(t, "plan the edit", func(ctx context.Context, tx pgx.Tx) error {
+		recorder := &statementRecorder{Queryer: tx}
+		index, err := ReadBlockIndex(ctx, recorder, d.artifact)
+		if err != nil {
+			return err
+		}
+		indexing, err := PlanBlocks(ctx, recorder, versions.HeadForm, index, BlockIndexMarkingRule, time.Now(), VersionBlocks{
+			ArtifactID: d.artifact, Record: IndexedVersion{RefKey: d.refKey, Writer: stored.writer, Issue: d.issue},
+			Number: number, At: stored.at, Markdown: doc.markdown, Blocks: doc.blocks,
+		})
+		if err != nil {
+			return err
+		}
+		for _, tuple := range indexing.Stated().Tuples {
+			if tuple.Kind != graphstore.TuplePartOf {
+				continue
+			}
+			verb := "leaves"
+			if tuple.Asserted {
+				verb = "joins"
+			}
+			parents = append(parents, strings.TrimPrefix(tuple.FromID, d.address(""))+" "+verb+" "+tuple.ToKind+" "+tuple.ToID)
+		}
+		statements = recorder.statements
+		return nil
+	})
+	return parents, statements
+}
+
 func TestAnEditReadsNoParentOfABlockItLeavesInPlace(t *testing.T) {
 	t.Parallel()
 	const paragraphs, few = 2000, 50
@@ -64,37 +96,10 @@ func TestAnEditReadsNoParentOfABlockItLeavesInPlace(t *testing.T) {
 	}
 	edit := func(t *testing.T) (tuplesRead float64) {
 		t.Helper()
-		var statements []recordedStatement
-		document.inTransaction(t, "plan the edit", func(ctx context.Context, tx pgx.Tx) error {
-			recorder := &statementRecorder{Queryer: tx}
-			index, err := ReadBlockIndex(ctx, recorder, document.artifact)
-			if err != nil {
-				return err
-			}
-			indexing, err := PlanBlocks(ctx, recorder, versions.HeadForm, index, BlockIndexMarkingRule, time.Now(), VersionBlocks{
-				ArtifactID: document.artifact, Record: IndexedVersion{RefKey: document.refKey, Writer: stored.writer, Issue: document.issue},
-				Number: 2, At: stored.at, Markdown: after.markdown, Blocks: after.blocks,
-			})
-			if err != nil {
-				return err
-			}
-			var parents []string
-			for _, tuple := range indexing.Stated().Tuples {
-				if tuple.Kind != graphstore.TuplePartOf {
-					continue
-				}
-				verb := "leaves"
-				if tuple.Asserted {
-					verb = "joins"
-				}
-				parents = append(parents, strings.TrimPrefix(tuple.FromID, document.address(""))+" "+verb+" "+tuple.ToKind+" "+tuple.ToID)
-			}
-			if !slices.Equal(parents, wantParents) {
-				t.Errorf("the edit states the parents %q, want %q", parents, wantParents)
-			}
-			statements = recorder.statements
-			return nil
-		})
+		parents, statements := document.planEdit(t, 2, after, stored)
+		if !slices.Equal(parents, wantParents) {
+			t.Errorf("the edit states the parents %q, want %q", parents, wantParents)
+		}
 		for _, statement := range statements {
 			plan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, statement.sql, []string{"set local enable_seqscan = off"}, statement.args...)
 			for _, scan := range explaintest.ScanReads(t, plan) {
@@ -114,5 +119,34 @@ func TestAnEditReadsNoParentOfABlockItLeavesInPlace(t *testing.T) {
 	}
 	if read := edit(t); read < paragraphs {
 		t.Errorf("an edit of a document that is owed its index reads %g tuples, want the parent of each of its %d paragraphs", read, paragraphs)
+	}
+}
+
+func TestAReadingWhoseAskHoldsItNoLongerMovesUnderItsBlock(t *testing.T) {
+	t.Parallel()
+	const ask = "7f3c1d52-6f0e-4a53-9a51-2b6f0c8d4e11"
+	document := newParentDocument(t, parentDatabase(t), "READING", "log")
+	doc := blockDoc{markdown: "xy\n", blocks: []pmdoc.BlockOffset{
+		{ID: "holder", Type: "paragraph", From: 0, To: 3},
+		{ID: "r1", Type: readingType, From: 0, To: 2},
+	}}
+	stored := document.writeVersion(t, 1, doc.markdown, model.Actor{Kind: "user", ID: "alice"})
+	document.inTransaction(t, "index the reading under its ask", func(ctx context.Context, tx pgx.Tx) error {
+		_, won, write, err := IndexBlocks(ctx, tx, versions.HeadForm, document.artifact, 1, stored.at, doc.markdown, doc.blocks, nil, nil, text.Origins{},
+			TypedFacts{askParents: map[string]string{"r1": ask}})
+		if err != nil {
+			return err
+		}
+		if !won {
+			t.Error("the document's first index did not become the version its blocks stand at")
+		}
+		return graphstore.Caused(ctx, tx, write, stored.event)
+	})
+	if held := document.currentParent(t, "r1"); held.ToKind != graphstore.KindAsk || held.ToID != ask {
+		t.Fatalf("the reading stands under %s/%s, want its ask, so nothing here is tested", held.ToKind, held.ToID)
+	}
+	want := []string{"r1 leaves ask " + ask, "r1 joins block " + document.address("holder")}
+	if parents, _ := document.planEdit(t, 2, doc, stored); !slices.Equal(parents, want) {
+		t.Errorf("the next edit states the parents %q, want %q", parents, want)
 	}
 }
