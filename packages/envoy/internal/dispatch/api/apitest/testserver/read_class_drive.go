@@ -95,8 +95,6 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 		Statement: apitest.StatementOf(`\bfrom\s+merge_bot_groups\b`), Status: http.StatusBadGateway},
 	"GET /api/v2/merge-bot/staging": {Target: "/api/v2/merge-bot/staging?repo=" + apitest.DriveWindowRepo + "&day=2026-12-07",
 		Statement: apitest.StatementOf(`\bfrom\s+merge_bot_stagings\b`)},
-	"GET /api/v2/merge-bot/tree-checks": {Target: "/api/v2/merge-bot/tree-checks?repo=" + apitest.DriveWindowRepo + "&day=2026-12-07",
-		Statement: apitest.StatementOf(`\bfrom\s+merge_bot_tree_checks\b`)},
 	"GET /api/v2/merge-bot/journal": {Target: "/api/v2/merge-bot/journal?repo=" + apitest.DriveWindowRepo + "&day=2026-12-07",
 		Statement: apitest.StatementOf(`\bfrom\s+merge_bot_merges\b`)},
 	"GET /api/v1/me/agent-tokens": {Target: "/api/v1/me/agent-tokens", Statement: apitest.StatementOf(`\bfrom\s+agent_read_tokens\s+where\s+owner\s*=\s*\$1\b`)},
@@ -113,7 +111,7 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 	"GET /api/v1/priorities":              {Target: "/api/v1/priorities", Statement: apitest.StatementOf(`\bfrom\s+priority_nodes\s+where\s+kind\s*=\s*'priority'\s+and\s+state\b`)},
 	"GET /api/v1/priorities/{id}/history": {Target: "/api/v1/priorities/$priority/history", Statement: apitest.StatementOf(`\bfrom\s+priority_nodes\s+where\s+kind\s*=\s*'priority'\s+and\s+id\b`)},
 	"GET /api/v1/issues":                  {Target: "/api/v1/issues?project=$project", Statement: apitest.StatementOf(`\bwith\s+recursive\s+advances_originating\s+as\b`)},
-	"GET /api/v1/issues/resolve":          {Target: "/api/v1/issues/resolve?ref=$issue", Statement: apitest.StatementOf(`\bselect\s+key\s+from\s+issues\s+where\s+key\s*=\s*\$1\b`)},
+	"GET /api/v1/issues/resolve":          {Target: "/api/v1/issues/resolve?ref=$issue", Statement: apitest.StatementOf(`\bselect\s+exists\s+\(select\s+1\s+from\s+issues\s+where\s+key\s*=\s*\$1\)`)},
 	"GET /api/v1/issues/{key}":            {Target: "/api/v1/issues/$issue", Statement: apitest.StatementOf(`\bfrom\s+design_gates\s+where\s+issue\b`)},
 	"GET /api/v1/issues/{key}/map":        {Target: "/api/v1/issues/$issue/map", Statement: apitest.IssueMapReadStatement},
 	"GET /api/v2/issues/{key}/close":      {Target: "/api/v2/issues/$issue/close", Statement: apitest.StatementOf(`\bfrom\s+issue_close_requests\b`)},
@@ -123,7 +121,7 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 	"GET /api/v2/issues/{key}/workflow": {
 		Target:        "/api/v2/issues/$workflowIssue/workflow",
 		Statement:     apitest.TaskSlotReadStatement,
-		AlsoStatement: apitest.StatementOf(`\bfrom\s+workflow_task_pull_requests\s+b\s+where\s+b\.issue_key\s*=\s*\$1\b.*\bleft\s+join\s+merge_window_repositories\s+r\b`),
+		AlsoStatement: apitest.StatementOf(`\bfrom\s+workflow_task_pull_requests\s+b\s+left\s+join\s+requested\s+r\b.*\bwhere\s+b\.issue_key\s*=\s*\$1\b.*\bleft\s+join\s+merge_window_repositories\s+r\b`),
 	},
 	apitest.TaskLaunchReadRow: {
 		Target:        "/api/v2/issues/$liveLaunchIssue/runs/$liveLaunchRun/launches/1?task=" + apitest.ReadProbeTask,

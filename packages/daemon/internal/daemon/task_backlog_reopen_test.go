@@ -345,8 +345,11 @@ func TestRepositoryCorrectionStartsOneTaskWorkerAfterDaemonRestart(t *testing.T)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := r.client.ConfirmTaskLaunch(r.ctx, r.issue, launch.Attempt, launch.Launch,
-					taskLaunchBinding(snapshot, attempt, slot, launch, taskAgentKey(snapshot, attempt))); err != nil {
+				binding, err := taskLaunchBinding(snapshot, attempt, slot, launch, taskAgentKey(snapshot, attempt))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := r.client.ConfirmTaskLaunch(r.ctx, r.issue, launch.Attempt, launch.Launch, binding); err != nil {
 					t.Fatal(err)
 				}
 			}

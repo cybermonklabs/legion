@@ -5,9 +5,6 @@ import (
 
 	"fmt"
 
-	"slices"
-	"strconv"
-
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -15,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -260,16 +257,15 @@ text_kept as materialized (
 )`
 }
 
-func rankWordsAtACut(ctx context.Context, tx pgx.Tx, parameters SearchParameters, kinds SearchKinds) (core.RankedWords, error) {
+func (s *Server) rankWordsAtACut(ctx context.Context, tx pgx.Tx, parameters SearchParameters, kinds SearchKinds) (core.RankedWords, error) {
 	var words core.RankedWords
-	if _, err := tx.Exec(ctx, core.SearchWordsMemory); err != nil {
-		return words, err
-	}
-	if err := tx.QueryRow(ctx, searchAsOfWordsQuery(*parameters.Versions, kinds), searchAsOfWordsArguments(parameters)...).
-		Scan(&words.Standing, &words.Bounds, &words.Documents, &words.Others); err != nil {
-		return words, err
-	}
-	_, err := tx.Exec(ctx, core.SearchWordsMemoryReset)
+	batch := &pgx.Batch{}
+	batch.Queue(core.SearchWordsMemory)
+	batch.Queue(searchAsOfWordsQuery(*parameters.Versions, kinds), searchAsOfWordsArguments(parameters)...).QueryRow(func(row pgx.Row) error {
+		return row.Scan(&words.Standing, &words.Bounds, &words.Documents, &words.Others)
+	})
+	batch.Queue(core.SearchWordsMemoryReset)
+	err := s.SendInOneTrip(ctx, tx, batch).Close()
 	return words, err
 }
 
@@ -452,13 +448,20 @@ func searchAsOfDocumentLegs(cut string) string {
 		searchRowFilters("i.status", "a.created_by", "v.created_at", searchSince))
 }
 
+const searchAsOfDocumentWords = `(case when $2 = '' or querytree(q.tsq) = 'T' then q.tsq else ` + searchAsOfQueryWords + ` end)`
+
+const searchAsOfPriceOfWords = `
+     and (case when v.number < 0 then to_tsvector('english', v.number::text)::text else '' end) is not null`
+
 func searchAsOfDocumentsThen(cut, columns, issue, issueOfChanged, filters string) string {
 	return columns + `
     from document_search v
     join artifacts a on a.id = v.artifact_id` + issue + `
     join projects p on p.key = a.project_key, q
    where a.kind = 'doc' and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
-     and v.search @@ q.tsq and ` + searchOneProject.ofReadable("p.key") + ` and v.created_at <= ` + cut + filters + `
+     and v.search @@ ` + searchAsOfDocumentWords + searchAsOfPriceOfWords + `
+     and (case when ` + searchAsOfDocumentWords + ` = q.tsq then true when a.project_key = $2 then v.search @@ q.tsq else false end)
+     and ` + searchOneProject.ofReadable("p.key") + ` and v.created_at <= ` + cut + filters + `
   union all
 ` + columns + `
     from q cross join document_search d
@@ -619,45 +622,19 @@ var searchAskBlocksMovedStatement = `select k.id::text from ` + askrows.Judged(a
 	  and (select max(n.number) from artifact_versions n where n.artifact_id = k.block_artifact_id)
 	      is distinct from (select max(p.number) from public.artifact_versions p where p.artifact_id = k.block_artifact_id)`
 
-// searchAsksAtTheCut leaves out of a page at a past time what no read gives as it stood then: the
-// link of an ask whose block's document changed since, and the text of an ask whose wording then is
-// not known. asks are the page's asks that the reads after it found. Any other is an ask of a project
-// that the reader lost while the search ran, so neither is known of it and both are left out.
-func (s *Server) searchAsksAtTheCut(ctx context.Context, reads store.Queryer, results []displaymodel.SearchResult, asks []string, trees bool) error {
-	cut, atCut := asof.CutFrom(ctx)
-	if !atCut {
-		return nil
-	}
-	var moved []string
-	var wordingUnknown map[string]bool
-	if len(asks) > 0 {
-		rows, err := reads.Query(ctx, searchAskBlocksMovedStatement, asks)
+func queueAsksAtTheCut(batch *pgx.Batch, asks []string, cut asof.Cut) *core.AsksAtTheCut {
+	read := &core.AsksAtTheCut{}
+	batch.Queue(searchAskBlocksMovedStatement, asks).Query(func(rows pgx.Rows) error {
+		moved, err := pgx.CollectRows(rows, pgx.RowTo[string])
 		if err != nil {
 			return fmt.Errorf("read which asks' block documents changed after the cut: %w", err)
 		}
-		if moved, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
-			return fmt.Errorf("read which asks' block documents changed after the cut: %w", err)
+		read.Moved = map[string]bool{}
+		for _, id := range moved {
+			read.Moved[id] = true
 		}
-		if wordingUnknown, err = asof.IDsAt(ctx, reads, asof.AsksWordingUnknownStatement, asks, cut); err != nil {
-			return fmt.Errorf("read which asks of a search have no wording at the cut: %w", err)
-		}
-	}
-	for index, result := range results {
-		if result.Kind != "ask" {
-			continue
-		}
-		place := "/results/" + strconv.Itoa(index)
-		lost := !slices.Contains(asks, result.ID)
-		if lost || slices.Contains(moved, result.ID) {
-			asof.LeaveOut(ctx, place+"/href")
-		}
-		if lost || wordingUnknown[result.ID] {
-			asof.LeaveOut(ctx, place+"/snippet")
-			if trees {
-				asof.LeaveOut(ctx, place+"/snippet_tree")
-				asof.LeaveOut(ctx, place+"/snippet_tree_task_comments")
-			}
-		}
-	}
-	return nil
+		return nil
+	})
+	asof.QueueIDsAt(batch, asof.AsksWordingUnknownStatement, asks, cut, &read.WordingUnknown)
+	return read
 }

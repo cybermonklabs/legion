@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+    A declared wait ends as soon as the agent that declared it starts another turn, for agents whose
+    launcher says their turns. A wait for the agent's own background job ends as soon as its process
+    is gone, and the next launch starts then. Before, both stood until their time. The message that
+    the time of a wait came has a key made from the wait's own ID, so it reaches the agent once. While
+    such an agent waits, the daemon holds the message that another task waits for it, and sends it when
+    the wait has ended.
+time: 2027-01-01T02:02:00Z
+custom:
+    Issue: INFRA-8609
