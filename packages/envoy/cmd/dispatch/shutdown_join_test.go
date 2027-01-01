@@ -248,7 +248,7 @@ func TestThePlannedShutdownKeepsThePoolsOpenWhileTheAPIsJoinIsHeld(t *testing.T)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		shutdown(state.planShutdown(new(sync.WaitGroup), func() {}), exitDeadline)
+		shutdown(state.planShutdown(new(sync.WaitGroup), func() {}).withTimingDefaults(), exitDeadline)
 	}()
 	t.Cleanup(func() {
 		releaseJoin()
