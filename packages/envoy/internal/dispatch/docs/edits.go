@@ -662,30 +662,57 @@ func tokenOf(sum [sha256.Size]byte) string {
 }
 
 func blockTokens(tree pmdoc.ValidDocument, ids ...string) (map[string]string, error) {
-	named := make(map[string]*pmdoc.Node, len(ids))
+	tokens, named := make(map[string]string, len(ids)), make(map[string]struct{}, len(ids))
 	for _, id := range ids {
-		named[id] = nil
+		named[id] = struct{}{}
 	}
-	pmdoc.Walk(tree.Node(), func(node *pmdoc.Node) bool {
-		if id := node.ID(); id != "" {
-			if _, wanted := named[id]; wanted {
-				named[id] = node
+	isNamed := func(id string) bool {
+		_, named := named[id]
+		return named && id != ""
+	}
+	write := tree.BlockTokenWriter()
+	var add func(block *pmdoc.Node) error
+	add = func(block *pmdoc.Node) error {
+		if !isNamed(block.ID()) {
+			for _, child := range block.Children {
+				if err := add(child); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		if !holdsBlock(block, isNamed) {
+			token, err := writtenToken(func(out io.Writer) error { return write(block, out) })
+			tokens[block.ID()] = token
+			return err
+		}
+		var spans []pmdoc.TokenSpan
+		encoded, err := tree.BlockTokenJSON(block, &spans)
+		if err != nil {
+			return err
+		}
+		for _, span := range spans {
+			if isNamed(span.ID) {
+				tokens[span.ID] = tokenHash(encoded[span.Start:span.End])
 			}
 		}
-		return true
-	})
-	tokens := make(map[string]string, len(named))
-	for id, block := range named {
-		if block == nil {
-			continue
-		}
-		token, err := writtenToken(func(out io.Writer) error { return tree.WriteBlockToken(block, out) })
-		if err != nil {
-			return nil, err
-		}
-		tokens[id] = token
+		return nil
+	}
+	if err := add(tree.Node()); err != nil {
+		return nil, err
 	}
 	return tokens, nil
+}
+
+func holdsBlock(block *pmdoc.Node, named func(id string) bool) bool {
+	holds := false
+	for _, child := range block.Children {
+		pmdoc.Walk(child, func(node *pmdoc.Node) bool {
+			holds = holds || named(node.ID())
+			return !holds
+		})
+	}
+	return holds
 }
 
 func spanTokens(encoded []byte, spans []pmdoc.TokenSpan) (document string, blocks map[string]string) {
@@ -765,29 +792,10 @@ func ValidateUploadPrecondition(precondition model.EditPrecondition) error {
 }
 
 func checkEditPrecondition(tree *pmdoc.Node, precondition model.EditPrecondition) error {
-	if err := validateEditPrecondition(precondition); err != nil {
+	valid, err := checkedDocument(tree, precondition)
+	if err != nil || precondition.Document != "" {
 		return err
 	}
-	valid, err := pmdoc.ValidateDocument(tree, "EncodeTokenJSON")
-	if err != nil {
-		return err
-	}
-	if precondition.Document != "" {
-		currentDocument, err := validToken(valid)
-		if err != nil {
-			return err
-		}
-		if precondition.Document == currentDocument {
-			return nil
-		}
-		return &ErrPreconditionFailed{
-			CurrentDocument: currentDocument,
-			Mismatches: []model.EditPreconditionMismatch{{
-				Scope: "document", Expected: precondition.Document, Current: &currentDocument,
-			}},
-		}
-	}
-
 	ids := make([]string, len(precondition.Blocks))
 	for index, block := range precondition.Blocks {
 		ids[index] = block.ID
@@ -796,8 +804,44 @@ func checkEditPrecondition(tree *pmdoc.Node, precondition model.EditPrecondition
 	if err != nil {
 		return err
 	}
+	return checkBlocks(precondition.Blocks, current, func() (string, error) { return validToken(valid) })
+}
+
+func checkedToken(tree *pmdoc.Node, precondition model.EditPrecondition) (string, error) {
+	valid, err := checkedDocument(tree, precondition)
+	if err != nil || precondition.Document != "" {
+		return precondition.Document, err
+	}
+	tokens := documentTokens(valid)
+	if tokens.documentErr != nil {
+		return "", tokens.documentErr
+	}
+	return tokens.document, checkBlocks(precondition.Blocks, tokens.blocks, func() (string, error) { return tokens.document, nil })
+}
+
+func checkedDocument(tree *pmdoc.Node, precondition model.EditPrecondition) (pmdoc.ValidDocument, error) {
+	if err := validateEditPrecondition(precondition); err != nil {
+		return pmdoc.ValidDocument{}, err
+	}
+	valid, err := pmdoc.ValidateDocument(tree, "EncodeTokenJSON")
+	if err != nil || precondition.Document == "" {
+		return valid, err
+	}
+	current, err := validToken(valid)
+	if err != nil || precondition.Document == current {
+		return valid, err
+	}
+	return pmdoc.ValidDocument{}, &ErrPreconditionFailed{
+		CurrentDocument: current,
+		Mismatches: []model.EditPreconditionMismatch{{
+			Scope: "document", Expected: precondition.Document, Current: &current,
+		}},
+	}
+}
+
+func checkBlocks(blocks []model.EditBlockPrecondition, current map[string]string, document func() (string, error)) error {
 	mismatches := make([]model.EditPreconditionMismatch, 0)
-	for _, expected := range precondition.Blocks {
+	for _, expected := range blocks {
 		token, found := current[expected.ID]
 		if !found {
 			mismatches = append(mismatches, model.EditPreconditionMismatch{
@@ -815,7 +859,7 @@ func checkEditPrecondition(tree *pmdoc.Node, precondition model.EditPrecondition
 	if len(mismatches) == 0 {
 		return nil
 	}
-	currentDocument, err := validToken(valid)
+	currentDocument, err := document()
 	if err != nil {
 		return err
 	}
