@@ -969,6 +969,29 @@ func TestAFanoutListGapNeedsANewLostRowNumber(t *testing.T) {
 	}
 }
 
+func TestAWayBackIsNotedOnceUntilTheSessionComesAgain(t *testing.T) {
+	t.Parallel()
+	open := []Gap{{ID: gapOne, Kind: "went_back", Session: "s"}, {ID: gapTwo, Kind: "lost", Session: "l"}}
+	for _, tc := range []struct {
+		name       string
+		unfinished []string
+		session    string
+		want       bool
+	}{
+		{"noted", []string{"x"}, "s", true},
+		{"come and gone once more", []string{"x", "s"}, "s", false},
+		{"another session", nil, "a", false},
+		{"a gap of another kind", nil, "l", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := WentBackNoted(open, tc.unfinished, tc.session); got != tc.want {
+				t.Fatalf("noted %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestASessionThatWentBackAlwaysHasItsOneGap(t *testing.T) {
 	t.Parallel()
 	open := fullGapRecord()

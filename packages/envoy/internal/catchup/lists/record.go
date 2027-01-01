@@ -37,14 +37,11 @@ func (k *Keeper) NoteGap(ctx context.Context, store *stores.Store, at State, gap
 // unfinished ones, this is a repeat, and nothing is written. Where back has come and gone once more since that gap, the
 // two are joined.
 func (k *Keeper) NoteWentBack(ctx context.Context, store *stores.Store, at State, back string, since int64) (State, error) {
-	open, err := stores.DecodeGaps(at.Record.Gaps)
+	numbers, err := forms.Numbers(at.Session, at.Record)
 	if err != nil {
 		return State{}, k.failed(at.Session, "the session's record is not readable", err)
 	}
-	noted := slices.ContainsFunc(open, func(gap stores.StoredGap) bool {
-		return gap.Kind == native.SessionMailGapKindWentBack && gap.Session == back
-	})
-	if noted && !slices.Contains(at.Record.Unfinished, back) {
+	if mailrules.WentBackNoted(numbers.Gaps, at.Record.Unfinished, back) {
 		return at, nil
 	}
 	gap := mailrules.Gap{Kind: native.SessionMailGapKindWentBack, Session: back, MailboxID: at.Mailboxes.Name, Since: since}

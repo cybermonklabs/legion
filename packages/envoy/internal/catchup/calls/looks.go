@@ -209,7 +209,13 @@ func (c *Calls) goThrough(ctx context.Context, store *stores.Store, session stri
 	}
 	record := readMove(ctx, store, session)
 	facts := c.lookFacts(ctx, store, at, forms.Look(stored), own, record, unread == nil)
-	switch decision := mailrules.JudgeLook(facts); decision.Do {
+	decision := mailrules.JudgeLook(facts)
+	if decision.Reader != "" {
+		if err := c.opensLeftClosed(ctx, store, decision.Reader, session); err != nil {
+			return err
+		}
+	}
+	switch decision.Do {
 	case "end":
 		if decision.Reader != "" {
 			if stands, err := c.bringNames(ctx, store, own, decision.Reader); err != nil || !stands {
@@ -260,24 +266,17 @@ func (c *Calls) lookAsker(ctx context.Context, store *stores.Store, of lists.Sta
 	if err != nil {
 		return out
 	}
-	out.Way, out.Kept = end, at.RecordAt.Value.Data != nil
+	kept := at.RecordAt.Value.Data != nil
 	if end.End != "" {
 		if at, err = c.settings.Keeper.Finished(ctx, store, end.End, nil); err != nil {
-			out.Kept = true
 			return out
 		}
-		out.Kept = out.Kept || at.RecordAt.Value.Data != nil
+		kept = kept || at.RecordAt.Value.Data != nil
 	}
-	if at.Newest == nil {
-		return out
-	}
+	out.Way, out.Kept = end, kept
 	scope, err := scopeOf(at.State)
-	if err != nil {
-		return out
-	}
-	whose := proof(scope, of)
-	out.Other = whose == "other"
-	if end.Nowhere || whose != "same" || sideOf(readMove(ctx, store, at.Session), at.State) != "new" {
+	out.Other = err != nil || proof(scope, of) != "same"
+	if end.Nowhere || out.Other || sideOf(readMove(ctx, store, at.Session), at.State) != "new" {
 		return out
 	}
 	out.Where, _ = c.whereabouts(ctx, at.Session)
@@ -355,13 +354,13 @@ func (c *Calls) noteWay(ctx context.Context, store *stores.Store, look mailrules
 	if err != nil {
 		return err
 	}
-	numbers, err := forms.Numbers(at.Session, at.Record)
-	if err != nil {
-		return c.failed(at.Session, "the session's record is not readable", err)
-	}
 	if gap.Kind == native.SessionMailGapKindWentBack {
 		_, err = c.settings.Keeper.NoteWentBack(ctx, store, at, own.Session, look.Since)
 		return err
+	}
+	numbers, err := forms.Numbers(at.Session, at.Record)
+	if err != nil {
+		return c.failed(at.Session, "the session's record is not readable", err)
 	}
 	if mailrules.WayGapNoted(numbers.Gaps, gap, own.Session) {
 		return nil

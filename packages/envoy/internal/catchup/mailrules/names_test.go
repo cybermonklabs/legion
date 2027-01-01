@@ -199,6 +199,31 @@ func TestClosedNamesTakeNothing(t *testing.T) {
 	}
 }
 
+func TestNamesAreLeftClosedOnceNoTakeoverCanRun(t *testing.T) {
+	t.Parallel()
+	const now = int64(1_000_000)
+	closed := CloseNames(Names{}, 12)
+	at := func(kind string) *ListEntry { return &ListEntry{LogID: "l", Number: 12, WriteID: "w", Kind: kind} }
+	for _, row := range []struct {
+		name      string
+		names     Names
+		last      *ListEntry
+		writtenAt int64
+		want      bool
+	}{
+		{"more than a minute ago", closed, at("list"), now - 60001, true},
+		{"a minute ago", closed, at("list"), now - 60000, false},
+		{"its handover has come", closed, at("handover"), 0, false},
+		{"the session has ended", closed, at("session_end"), 0, false},
+		{"no entry stands", closed, nil, 0, false},
+		{"open names", Names{}, at("list"), 0, false},
+	} {
+		if got := LeftClosed(row.names, row.last, row.writtenAt, now); got != row.want {
+			t.Fatalf("%s: left closed %v", row.name, got)
+		}
+	}
+}
+
 func TestOpenedNamesCountWhatCameMeanwhile(t *testing.T) {
 	t.Parallel()
 	full := fullNames()

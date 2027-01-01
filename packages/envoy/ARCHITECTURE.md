@@ -144,10 +144,12 @@ The four share one module, which pins their dependency versions, and one image; 
   `internal/catchup/forms` (`stores`, `mailrules`, `listentry`, `jsonobject`) turns stored values into those of the rules and back.
   `internal/catchup/topics` (`stores`, `mailrules`) judges what a session may follow, by its rights and the private projects; a topic that cannot be judged now waits, and is never refused for that.
   `internal/catchup/lists` (`forms`, `stores`, `mailrules`, `listentry`) keeps one session's list right across the log, its copy and fan-out's row.
+  It also follows the handovers from one session to the next, and notes in the reader's record the sessions whose mail comes to it.
   `internal/catchup/copies` (none of the others) reads one stored entry of a mailbox, and says what of it a session may get.
   `internal/catchup/chains` (`copies`, `stores`, `mailrules`) reads what a session lacks of one mailbox, and gives out only copies that fit without a doubt.
   `internal/catchup/duties` (`lists`, `stores`) does what one replica at a time does for all sessions.
   `internal/catchup/calls` (`lists`, `topics`, `chains`, `copies`, `forms`, `stores`, `mailrules`, `listentry`) answers what a session asks, and knows no subject of a call, no login and no metric.
+  The duties get two of its steps as functions, since both judge replaced sessions: the one through an open look, and the one through the names of a renewed list.
   `internal/catchup/stores` (`listentry`, `jsonobject`) reads and writes the stores of the session mail.
   `internal/catchup/listentry` (`jsonobject`) holds the form of a list's entry in the log, which fan-out reads too.
   `internal/catchup/jsonobject` (none of the others) reads and writes a JSON object, and keeps the fields that this build does not know.
@@ -215,6 +217,8 @@ The four share one module, which pins their dependency versions, and one image; 
   The names of the sessions that one replaced, `replaced.<session>`, are written once a day while its own last entry stands, also where that entry is an end.
   `duty.lists` compares every list with the log after the log or the records have a new identity.
   `duty.looks` goes once a minute through the open requests for the mail of replaced sessions, `look.<session>`, and hands the mail over once the replaced session is gone.
+  A takeover closes the names of the session that it replaces, so that none comes in that it has not taken along.
+  Where its handover never came, the duty opens them again before it puts a name in: once the session's own list still is its last entry a minute after the closing, which is longer than any takeover runs.
 
 - The read service's storage login, `catchup-store`, has these rights on the stores and no others (`natsgrant.CatchupStore`), on each set of NATS servers that it signs in to:
 

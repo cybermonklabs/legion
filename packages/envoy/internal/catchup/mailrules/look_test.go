@@ -398,7 +398,7 @@ func TestAGoneSessionIsOneOfWhichEverythingIsRead(t *testing.T) {
 
 func TestAGapOfTheWayIsNotedOnce(t *testing.T) {
 	t.Parallel()
-	open := []Gap{{ID: "1", Kind: "lost", Session: "n", Since: 50}, {ID: "2", Kind: "went_to", Session: "s", To: "e"}, {ID: "3", Kind: "went_back", Session: "s"}}
+	open := []Gap{{ID: "1", Kind: "lost", Session: "n", Since: 50}, {ID: "2", Kind: "went_to", Session: "s", To: "e"}}
 	for _, tc := range []struct {
 		name string
 		of   string
@@ -408,8 +408,6 @@ func TestAGapOfTheWayIsNotedOnce(t *testing.T) {
 		{"the same", "s", WayGap{Session: "n", Kind: "went_to", To: "e"}, true},
 		{"to another session", "s", WayGap{Session: "n", Kind: "went_to", To: "x"}, false},
 		{"of another session", "a", WayGap{Session: "n", Kind: "went_to", To: "e"}, false},
-		{"back", "s", WayGap{Session: "n", Kind: "went_back"}, true},
-		{"back, of another session", "a", WayGap{Session: "n", Kind: "went_back"}, false},
 		{"a loss from then on", "s", WayGap{Session: "n", Kind: "lost", Since: 50}, true},
 		{"a loss that began earlier", "s", WayGap{Session: "n", Kind: "lost", Since: 49}, false},
 		{"a loss of another mailbox", "s", WayGap{Session: "x", Kind: "lost", Since: 60}, false},

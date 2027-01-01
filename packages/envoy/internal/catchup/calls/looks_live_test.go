@@ -4,6 +4,7 @@ package calls
 
 import (
 	"cmp"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -81,10 +82,11 @@ func TestALookEndsOnlyOnceTheReaderHasTheNames(t *testing.T) {
 	s := startHandovers(t)
 	for _, names := range []struct {
 		older, replaced, reader, next string
-		closed                        bool
+		closed, left                  bool
 	}{
-		{"ses_a0", "ses_s0", "ses_w0", "ses_v0", false},
-		{"ses_a1", "ses_s1", "ses_w1", "ses_v1", true},
+		{"ses_a0", "ses_s0", "ses_w0", "ses_v0", false, false},
+		{"ses_a1", "ses_s1", "ses_w1", "ses_v1", true, false},
+		{"ses_a2", "ses_s2", "ses_w2", "ses_v2", true, true},
 	} {
 		s.starts(names.replaced, names.reader, names.next)
 		s.startsAndLeaves(names.older)
@@ -99,9 +101,12 @@ func TestALookEndsOnlyOnceTheReaderHasTheNames(t *testing.T) {
 			}
 		})
 		s.changeRecord(names.reader, func(record *stores.Session) { record.Unfinished = nil })
+		if names.left {
+			s.advance(time.Minute)
+		}
 
 		s.isGoneThrough(names.replaced)
-		if names.closed {
+		if names.closed && !names.left {
 			s.isLookedFor(names.replaced, names.reader)
 			require.Empty(t, s.namesOf(names.reader))
 		} else {
@@ -298,6 +303,41 @@ func TestALookNeverNamesAnotherPersonsSession(t *testing.T) {
 		require.Empty(t, gaps[0].To)
 	}
 	require.Equal(t, uint64(12), s.replacedBy(session).Sessions[0].BackBy, "a name that a move led back is not judged again")
+
+	for i, row := range []struct {
+		name          string
+		spoils, mends func(reader string)
+	}{
+		{"a read of the reader fails", s.spoilsTheMark, func(reader string) { s.marks(reader, 0) }},
+		{"nobody can read the reader's rights", func(reader string) {
+			list := s.leadsNowhere(reader)
+			list.Scope = []byte(`{"on_behalf_of":7}`)
+			s.plant(reader, list)
+		}, nil},
+	} {
+		asker, reader, replaced := fmt.Sprintf("ses_a%d", i), fmt.Sprintf("ses_r%d", i), fmt.Sprintf("ses_s%d", i)
+		s.starts(asker, reader, replaced)
+		s.hearsLater(asker, replaced)
+		s.leaves(asker)
+		s.takes(reader, asker)
+		look := s.isLookedFor(replaced, asker)
+		s.changeRecord(reader, func(record *stores.Session) { record.Gaps = nil })
+		s.belongsToAnother(replaced)
+		s.handsOver(replaced, next)
+		row.spoils(reader)
+		if row.mends != nil {
+			s.isGoneThrough(replaced)
+			s.isLookedFor(replaced, asker)
+			require.Empty(t, s.gaps(reader), row.name)
+			row.mends(reader)
+		}
+		s.isGoneThrough(replaced)
+		s.isNotLookedFor(replaced)
+		gaps := s.gaps(reader)
+		require.Len(t, gaps, 1, row.name)
+		require.Equal(t, []string{native.SessionMailGapKindLost, reader, ""}, []string{gaps[0].Kind, gaps[0].Session, gaps[0].To}, row.name)
+		require.Equal(t, look.Since, gaps[0].Since, row.name)
+	}
 }
 
 func TestASessionThatWentBackIsToldOnce(t *testing.T) {

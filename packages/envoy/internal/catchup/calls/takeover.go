@@ -112,6 +112,9 @@ func (c *Calls) judgeNames(ctx context.Context, store *stores.Store, by asker, n
 		}
 		read, err := c.settleReplaced(ctx, store, by.at, []string{name.Session})
 		if err != nil {
+			if at, unread := c.settings.Keeper.Copied(ctx, store, name.Session, by.at); unread == nil && at.NewestList.Handover == nil && proof(by.scope, at) == "other" {
+				return name.says(native.SessionReplacedStatusUnknown, nil)
+			}
 			return name.says(native.SessionReplacedStatusTryAgain, err)
 		}
 		return c.judgeName(ctx, store, by, read[0])
@@ -262,10 +265,26 @@ func (c *Calls) closeNames(ctx context.Context, store *stores.Store, at lists.St
 	if err != nil {
 		return mailrules.Names{}, err
 	}
-	if next := mailrules.CloseNames(held.Names, at.Newest.Number); next.ClosedAt != held.ClosedAt {
-		_, err = c.settings.Keeper.PutNames(ctx, store, at.Session, held, next)
-	}
+	_, err = c.settings.Keeper.PutNames(ctx, store, at.Session, held, mailrules.CloseNames(held.Names, at.Newest.Number))
 	return held.Names, err
+}
+
+func (c *Calls) opensLeftClosed(ctx context.Context, store *stores.Store, session, takes string) error {
+	now := c.settings.Clock.Now().UnixMilli()
+	held, err := c.settings.Keeper.Names(ctx, store, session)
+	if err != nil || held.ClosedAt == 0 {
+		return err
+	}
+	at, err := c.settings.Keeper.Settle(ctx, store, session, lists.Ask{})
+	if err != nil || !mailrules.LeftClosed(held.Names, at.Newest, held.WrittenAt().UnixMilli(), now) {
+		return err
+	}
+	next, out, _ := mailrules.OpenNames(session, held.Names, at.Record.Unfinished, []string{takes}, now)
+	if _, err = c.settings.Keeper.PutNames(ctx, store, session, held, next); err != nil {
+		return err
+	}
+	c.endLeftOut(ctx, store, at, session, out)
+	return nil
 }
 
 func (c *Calls) addNames(ctx context.Context, store *stores.Store, reader string, taken []mailrules.TakenNames) (mailrules.NamesTaken, error) {

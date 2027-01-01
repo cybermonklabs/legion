@@ -2,6 +2,7 @@ package lists
 
 import (
 	"context"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/catchup/forms"
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
@@ -14,6 +15,9 @@ type Names struct {
 	stored stores.Replaced
 	at     stores.Record
 }
+
+// WrittenAt is when the server stored the value that Keeper.Names has read.
+func (n Names) WrittenAt() time.Time { return n.at.Value.StoredAt }
 
 // Names reads the sessions that session has replaced.
 func (k *Keeper) Names(ctx context.Context, store *stores.Store, session string) (Names, error) {

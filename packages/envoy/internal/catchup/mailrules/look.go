@@ -107,7 +107,8 @@ func WakingLook(held *Look, former string, over ListEntry, now int64) Look {
 
 // LookAsker is one session of a look. Its reader is the session at the end of its Way, or itself if nobody has replaced it.
 // Where is the reader's Whereabouts. Kept says that the record of the asker or of its reader stands, or can't be read.
-// Other says that the replaced session belongs to another person than the reader.
+// Its Way is unknown also where the reader could not be read.
+// Other says that nothing proves the replaced session and the reader to belong to the same person.
 type LookAsker struct {
 	Session string
 	Way     ChainEnd
@@ -166,7 +167,7 @@ type LookDecision struct {
 // While the handover in Over is still the last entry, the sign-in over it has not finished, so the look stays for five minutes.
 // Then the first asker whose reader is there gets the mail. A former reader's turn comes only once the session has been gone for five minutes.
 // A look does not end while the way of an asker is unread, since nobody knows then in whose record its gap belongs.
-// Where the session belongs to another person now, a gap says that mail was lost and not where it went.
+// Where the session is not proven to belong to the reader's person, the gap says that mail was lost and not where it went.
 func JudgeLook(f LookFacts) LookDecision {
 	wait := LookDecision{Do: "wait", Again: f.Now-f.WrittenAt >= lookAgainMS && slices.ContainsFunc(f.Askers, func(each LookAsker) bool { return each.Kept })}
 	end := func(gap WayGap) LookDecision {
@@ -219,7 +220,8 @@ func lookGaps(askers []LookAsker, way WayGap, since int64) (gaps []WayGap) {
 	return gaps
 }
 
-// WayGapNoted finds an open gap that says what gap would say, so that a repeat adds none. The gap is of the mail of the session replaced.
+// WayGapNoted finds an open gap that says what a lost or went_to gap would say, so that a repeat adds none. The gap is of the mail of the session replaced.
+// WentBackNoted does it for went_back.
 func WayGapNoted(open []Gap, gap WayGap, replaced string) bool {
 	return slices.ContainsFunc(open, func(held Gap) bool {
 		if held.Kind != gap.Kind {

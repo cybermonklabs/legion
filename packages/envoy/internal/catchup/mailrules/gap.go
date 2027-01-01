@@ -148,6 +148,12 @@ func AddWentBack(open []Gap, next Gap, joinedID string) []Gap {
 	return AddLoss(open, next, joinedID)
 }
 
+// WentBackNoted says that an open gap tells already that session is on the old path again, so that a repeat adds none. A
+// session that stands among the unfinished ones has come and gone once more since that gap.
+func WentBackNoted(open []Gap, unfinished []string, session string) bool {
+	return !slices.Contains(unfinished, session) && slices.ContainsFunc(open, func(gap Gap) bool { return gap.Kind == "went_back" && gap.Session == session })
+}
+
 // AddGap inserts next in noted order, using the fresh joinedID if overflow joins two losses.
 func AddGap(open []Gap, next Gap, joinedID string) GapDecision {
 	out := make([]Gap, len(open)+1)

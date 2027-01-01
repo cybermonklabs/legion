@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 )
 
 type attendance struct {
@@ -196,6 +197,12 @@ func (r *rig) handsOver(session, to string) uint64 {
 	at, err = keeper.HandOver(r.context(), r.store, at, to)
 	require.NoError(r.t, err)
 	return at.Newest.Number
+}
+
+func (r *rig) spoilsTheMark(session string) {
+	r.t.Helper()
+	key, err := native.FanoutBehindKey(topology.FanoutSliceOf(session), session)
+	r.putFanout(key, err, func() ([]byte, error) { return []byte("{}"), nil })
 }
 
 func (r *rig) belongsToAnother(session string) {

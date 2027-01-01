@@ -24,7 +24,7 @@ func TestEachNameGetsItsWord(t *testing.T) {
 	const (
 		session, gone, live, held, holder, first, second = "ses_n", "ses_gone", "ses_live", "ses_held", "ses_holder", "ses_first", "ses_second"
 		foreign, old, moving, nobody, unread             = "ses_foreign", "ses_old", "ses_moving", "ses_nobody", "ses_unread"
-		foreignHeld, unsure                              = "ses_foreign_held", "ses_unsure"
+		foreignHeld, foreignUnread, unsure               = "ses_foreign_held", "ses_foreign_unread", "ses_unsure"
 	)
 	tooLong := strings.Repeat("s", 201)
 	s.starts(session, live, holder)
@@ -34,12 +34,14 @@ func TestEachNameGetsItsWord(t *testing.T) {
 	s.belongsToAnother(foreign)
 	s.belongsToAnother(foreignHeld)
 	s.handsOver(foreignHeld, holder)
+	s.belongsToAnother(foreignUnread)
+	s.spoilsTheMark(foreignUnread)
 	s.moved(old, movedAway(7))
 	s.moved(moving, openMove(7))
 	s.moved(unsure, native.Transfer{State: native.TransferUnknown})
 	s.put(recordsBucket+"list."+unread, []byte("{}"))
 
-	got := s.ask(session, native.SessionListStatusStored, s.naming(session, gone, live, held, first, second, foreign, foreignHeld, old, moving, nobody, unread, unsure, session, tooLong))
+	got := s.ask(session, native.SessionListStatusStored, s.naming(session, gone, live, held, first, second, foreign, foreignHeld, foreignUnread, old, moving, nobody, unread, unsure, session, tooLong))
 	require.NotNil(t, got.List)
 	again := func(name string) native.SessionReplaced {
 		t.Helper()
@@ -53,7 +55,7 @@ func TestEachNameGetsItsWord(t *testing.T) {
 		held:    {Status: native.SessionReplacedStatusHeld, By: holder},
 		unread:  again(unread),
 		unsure:  again(unsure),
-		foreign: unknown, foreignHeld: unknown, old: unknown, moving: unknown, nobody: unknown, session: unknown, tooLong: unknown,
+		foreign: unknown, foreignHeld: unknown, foreignUnread: unknown, old: unknown, moving: unknown, nobody: unknown, session: unknown, tooLong: unknown,
 	}, got.Replaced)
 	for _, name := range []string{gone, first, second} {
 		require.Equal(t, session, s.leadsTo(name), name)
@@ -61,7 +63,7 @@ func TestEachNameGetsItsWord(t *testing.T) {
 	}
 	require.NotContains(t, s.record(session).Unfinished, session)
 	require.NotContains(t, s.record(session).Unfinished, tooLong)
-	s.isNotLookedFor(gone, first, second, held, foreign, foreignHeld, old, moving, nobody, unread, unsure)
+	s.isNotLookedFor(gone, first, second, held, foreign, foreignHeld, foreignUnread, old, moving, nobody, unread, unsure)
 	s.isLookedFor(live, session)
 	require.Nil(t, s.lastEntry(live).Handover)
 	require.Nil(t, s.lastEntry(foreign).Handover)
@@ -496,6 +498,70 @@ func TestAClosedValueTakesNoNames(t *testing.T) {
 		require.Nil(t, s.replacedBy(replaced).ClosedAt, way.name)
 		s.isLookedFor(replaced, session)
 	}
+}
+
+func TestNamesThatWereLeftClosedOpen(t *testing.T) {
+	s := startHandovers(t)
+	const session, reader, replaced = "ses_c", "ses_b", "ses_y"
+	s.starts(session, replaced)
+	s.startsAndLeaves(reader)
+	request, awake := s.naming(session, reader), startOn(s.base(reader))
+	awake.Replaces = []string{replaced}
+	network := testnats.StartProxy(t, s.cluster.URLs()[0])
+	p := s.equips(s.startReplica(network.URL()))
+	held := network.Withhold(recordsBucket+"look."+reader, "")
+	caller, ctx := callerOf(t, session, fullScope), s.context()
+	words := make(chan native.SessionReplaced, 1)
+	go func() {
+		got, _ := p.calls.List(ctx, p.conn, caller, request, noPresence)
+		words <- got.Replaced[reader]
+	}()
+	testwait.Receive(t, "the takeover to have judged the session gone", held.Held())
+	s.runs(reader)
+	later := native.SessionReplaced{Status: native.SessionReplacedStatusLater}
+	require.Equal(t, later, s.ask(reader, native.SessionListStatusStored, awake).Replaced[replaced])
+	held.Release()
+	require.Equal(t, later, testwait.Receive(t, "the answer", words))
+	require.Nil(t, s.lastEntry(reader).Handover)
+	require.NotNil(t, s.replacedBy(reader).ClosedAt)
+
+	s.leaves(replaced)
+	s.isGoneThrough(replaced)
+	require.Nil(t, s.lastEntry(replaced).Handover, "the takeover can still run")
+	s.isLookedFor(replaced, reader)
+	s.advance(time.Minute)
+	s.isGoneThrough(replaced)
+	require.Equal(t, reader, s.leadsTo(replaced))
+	require.Nil(t, s.replacedBy(reader).ClosedAt)
+	require.Equal(t, []string{replaced}, s.namesOf(reader))
+	require.Contains(t, s.record(reader).Unfinished, replaced)
+	s.isNotLookedFor(replaced)
+}
+
+func TestNamesThatAreClosedAgainDoNotOpen(t *testing.T) {
+	s := startHandovers(t)
+	const session, reader, replaced = "ses_c", "ses_b", "ses_y"
+	s.starts(session, reader, replaced)
+	s.hearsLater(reader, replaced)
+	number, _ := s.entry(reader)
+	s.keepsNames(reader, func(value *stores.Replaced) { value.ClosedAt = &number }, replaced)
+	s.leaves(replaced)
+	s.advance(time.Minute)
+	network := testnats.StartProxy(t, s.cluster.URLs()[0])
+	p := s.equips(s.startReplica(network.URL()))
+	held := network.Withhold(recordsBucket+"replaced."+reader, "")
+	looked := make(chan error, 1)
+	go func() { looked <- p.goesThrough(replaced) }()
+	testwait.Receive(t, "the names to stand still before they open", held.Held())
+	s.leaves(reader)
+	s.takes(session, reader)
+	held.Release()
+	<-looked
+	require.NotNil(t, s.replacedBy(reader).ClosedAt)
+	require.Nil(t, s.lastEntry(replaced).Handover, "its name would be missing where the mail goes")
+	s.isGoneThrough(replaced)
+	require.Equal(t, session, s.leadsTo(replaced))
+	require.ElementsMatch(t, []string{reader, replaced}, s.namesOf(session))
 }
 
 func TestAClosedValueOpensOnlyOnTheSessionsOwnList(t *testing.T) {

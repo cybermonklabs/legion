@@ -8,6 +8,8 @@ import (
 // NamesMax is how many replaced sessions a session names. The newest count.
 const NamesMax = 1000
 
+const takeoverOverMS = 60000
+
 // Name is one session that was replaced, and when. BackBy is the change that led it back to the old path, and 0 without one.
 // Led says that a call has followed its handovers to the session that names it. Without it a name is only what a host stated.
 type Name struct {
@@ -70,10 +72,18 @@ func OpenNames(own string, n Names, unfinished, stated []string, now int64) (nex
 	return next, out, true
 }
 
-// CloseNames keeps further names out, since the handover that follows gives away those that stand here now.
+// CloseNames keeps further names out, since the handover that follows gives away those that stand here now. The caller
+// writes names that are closed already once more, since LeftClosed goes by the time of the last write.
 func CloseNames(n Names, entry uint64) Names {
 	n.ClosedAt = entry
 	return n
+}
+
+// LeftClosed says that the handover for which n was closed never came: the session's own list still is its last entry,
+// and n was written more than a minute before now, while no takeover runs that long. now is a time before n was read, and
+// last was read after n, so that a handover that came late would stand there.
+func LeftClosed(n Names, last *ListEntry, writtenAt, now int64) bool {
+	return n.ClosedAt != 0 && last != nil && last.Kind == "list" && now-writtenAt > takeoverOverMS
 }
 
 // NamesTaken is what became of the names. Open is false where they were closed: then nothing was taken.
