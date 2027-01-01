@@ -7,6 +7,9 @@ A row of Dispatch belongs to a project or to an owner, which its key columns nam
 A migration adds those columns empty, with a trigger that sets them on each later insert, and one background job of the server fills the rows stored before it (`store.FillKeysInBackground`).
 The job starts after boot and holds the lease `key-fill`, so one process fills at a time.
 On a database that already held rows when the job's control row was made, the job starts paused, and an operator starts it with one statement; on a new database it runs at once.
+The release that brings the table `agreements` has two limits for the operator.
+Start or continue no key fill until you will not return to a release before it; it is not enough that every server runs it.
+If your key fill has begun and has not ended, let the servers of the release before end it, and then upgrade: `envoy-dispatch migrate` refuses an unfinished fill and changes nothing.
 It keeps to a share of the time and a write-ahead log rate, which `duty` and `wal_bytes_per_second` of the same row (`key_fill_control`) set.
 An operator changes them with one SQL statement, `update key_fill_control set duty = 0.125, wal_bytes_per_second = 1048576;`, and the job keeps to the new pace from its next batch, with no restart.
 Where `watched_until` of that row holds a time, a program watches the fill and moves the time on.

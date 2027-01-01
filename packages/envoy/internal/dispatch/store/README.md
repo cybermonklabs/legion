@@ -448,6 +448,7 @@ With `roles`, each entry has a Deployment of its own, so two builds can serve at
 During a roll the new build's required migrations run, in `envoy-dispatch migrate` before the rollout or at the new build's boot with `DISPATCH_MIGRATE_STEP` off, while the previous build is still serving, and the previous build's queries also run against the new schema if that build is restarted for a compatible rollback.
 Spread a schema change over two or more releases: the expanding migration adds with a default or a backfill, and its release writes both shapes.
 Stop writing the old shape no earlier than the release after the one that stops reading it, and drop it no earlier than the release after that and once no running build uses it, because a migration runs while an earlier release still serves, and a run applies every migration that is pending.
+An old place that only triggers keep can go earlier, as the list below says.
 In the same release as the code that depends on a migration, only add: a table, index, trigger, nullable or defaulted column, or a constraint declared `NOT VALID`.
 `NOT VALID` skips only the scan of the stored rows, and a later update of a row that breaks the constraint fails, so a constraint or a unique index that a write of the release before can break comes in a later release.
 The migration-lock test refuses ACCESS EXCLUSIVE, which a new column, a new check and `SET NOT NULL` take, on a table of its held list: keep the new data in a table of its own, as `issue_folds` does.
@@ -488,6 +489,22 @@ In the release of that code, do not drop or rename a table or column, change a c
   Keep the column names, order, types, collations and grants, and list the `security_invoker` view as an asker repository in `table_classes.txt`.
   Test the roll and image rollback with a shipped build that reads the relation, including a read through a prepared statement opened before the migration.
   Plan the shipped reader's queries against the view with representative parameters and verify that their filters still bound the scans of the underlying tables.
+
+- A table that running builds write and lock may become a same-name view in one release too, if the view is plain: columns of one table without an expression, and at most a condition on its rows.
+  PostgreSQL then passes each insert, update, delete, `on conflict` and row lock of those builds on to the table.
+  The view has `security_invoker` and each column that those builds name, and the table keeps a unique constraint for each of their conflict targets.
+  A test runs a shipped build on the view: its statements are prepared before the migration, it writes while the migration runs, and no write fails or waits over 3 seconds (`TestThePreviousReleaseAgreesAcrossTheMigration`, for `answer_agreements`).
+
+- An old place may go in the release after the one that stops using it, if production cannot go back behind that first release, the program of the first release neither reads nor writes the place, and no job or login outside the server names it.
+  The key fill of the first release may still list the place, if no fill runs from the merge of the release that deletes it until every server runs that release.
+
+- Until the release that deletes them, `decision_keeps`, the link `kept_by` and the value `kept_text_sum` show one agreement of each decision to a build that does not know `agreements`.
+  The triggers `agreements_state_old_decision` and `decision_keeps_make_agreement` keep them in step with `agreements` at each commit, whichever build writes.
+  They name the newest agreement with the words that somebody agreed with last, because no trigger knows the present words: the program makes those from the document.
+  So after the text changes, and until somebody agrees again, such a build can differ in two cases.
+  Where the text returns to words that only an earlier agreement has, it says that the decision waits for review, and this build says that somebody agreed.
+  Where nobody agreed with the present words, both say that it waits, but the two can name different people.
+  Neither ever says that somebody agreed with the present words when nobody did.
 
 Split a change that cannot be made this way across releases that can; do not add stop-the-world exceptions.
 See the headers of migrations [`0113`](migrations/0113_repo_projects_default_and_issue_repo.up.sql), [`0117`](migrations/0117_architecture_sources_per_repo.up.sql) and [`20261111210103`](migrations/20261111210103_projects_default_assignee_not_null.up.sql) for the stop-the-world upgrade requirements when crossing them.
@@ -961,7 +978,7 @@ These rules hold in the generator (`row_security_*.go`), and a change of it has 
 - A table without a row in `key_fills` has a fill that has not begun: the fill stores that row before its first block, and then waits for each transaction that could have missed it.
 - A function that gives a row its keys plans each statement once in a connection (`plan_cache_mode = force_generic_plan`) and searches an index where there is one (`enable_seqscan = off`). PL/pgSQL would otherwise plan a statement anew at each of its first five runs, which costs a connection's first saves more than the statements themselves. The one plan is made without the row's values and kept until a table is analyzed. Made on a table of a few rows it would read the whole table, also when the table has grown, which the second setting prevents. A new function names both settings in its own text and joins `onePlanFunctions`, once `TestOnePlanForEveryRowReadsNoMoreThanARowsOwnPart1` or its `Part2` covers it, or it stands with a reason in `withoutOnePlan`. The list of `20261231060000_one_plan` itself (`firstOnePlanFunctions`) stays as it is. It must look no whole key up that another index serves in part (`TestAFunctionWithOnePlanLooksUpNoKeyThatALooserIndexServes`): on a small table both cost the same, and the one plan can take the wrong one. It must write nothing, because the triggers of others would run under its settings, and it must not read a partitioned table, because one plan locks every partition.
 - A table whose trigger needs what a later migration makes gets no trigger before that migration, because the key fill would pass over a row with the keys of an earlier form (`contentStampedLater`).
-- The registry that renders the content stage's files leaves `doc_room_state` and `issue_role_holder_revisions` open, because those files are older than their keys. A later file each has the columns and the trigger, and that of `doc_room_state` passes a document's keys on to it (`contentMigrationRegistry`, `RowSecurityDocumentRoomsSQL`, `RowSecurityRoleHolderRevisionsSQL`).
+- The registry that renders the content stage's files leaves `agreements`, `doc_room_state` and `issue_role_holder_revisions` open, because those files are older than their keys. A later file each has the columns and the trigger, and that of `doc_room_state` passes a document's keys on to it (`contentMigrationRegistry`, `RowSecurityDocumentRoomsSQL`, `RowSecurityRoleHolderRevisionsSQL`).
 - A table that has a column `owner` for something else keeps the owner of a row under another name (`OwnerKey`): `doc_room_state.owner` is the server process that holds the document, and `owner_key` is whose document it is.
 - What a writer sees is judged by the list of projects alone, because a session can name a project that Dispatch does not hold (`writerKeysSQL`).
 - A policy reads the reader's projects in a subquery that names no column of the row: PostgreSQL then hashes the list once, and it can copy the policy of a partitioned table onto a partition (`seesProject`, `seesProjects`).
@@ -1340,7 +1357,8 @@ Run it as the login that owns `search_items`: for a login that may not vacuum th
 
 One background job of the server (`search.RunKeyFill`) fills the keys of rows stored before their table had key columns.
 The [backfill guide](../../../../../docs/site/src/content/docs/dispatch/server/backfills.md#filling-the-keys-of-stored-rows) describes its batches and the progress that `key_fills` holds.
-A release that takes a step out of the fill deletes the step's row in a migration, because every row without a `done_at` keeps the fill from being done.
+A release that takes a step out of the fill sets the `done_at` of the step's row in a migration, because every row without one keeps the fill from being done.
+It leaves the row there while a build that still names the step can start, because that build would add a deleted row again, without a `done_at`.
 
 `key_fill_control` holds one row: `paused` says whether that job may run, `duty` and `wal_bytes_per_second` give its pace, and `watched_until` says how long somebody watches it.
 Its migration makes the row: paused on a database where `projects`, `issues`, `events` or `agent_sessions` holds a row, and not paused on a new one.
