@@ -1,0 +1,14 @@
+# nats-calls-proven-loss-is-still-asked-for: a number that all three servers lack is still asked for.
+# package: ./internal/catchup/calls/
+# must fail: TestALostNumberGoesByNumberAndAge/no_server_has_any_of_them
+--- a/packages/envoy/internal/catchup/calls/losses.go
++++ b/packages/envoy/internal/catchup/calls/losses.go
+@@ -134,7 +134,7 @@
+ 	unproven := slices.DeleteFunc(slices.Clone(numbers), func(number uint64) bool { return slices.Contains(j.Nowhere, number) })
+ 	goesOn := len(unproven) == 0 || j.waitedEnough(unproven[len(unproven)-1])
+ 	if last >= j.Run.First {
+-		j.verdict.MustAsk = unproven
++		j.verdict.MustAsk = numbers
+ 		if !goesOn {
+ 			j.verdict.EndsBefore = last
+ 			j.found(ServerNotAsked)

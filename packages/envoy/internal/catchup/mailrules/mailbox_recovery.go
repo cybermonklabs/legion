@@ -68,7 +68,8 @@ type MailboxSeq struct {
 }
 
 // MailboxNumbers contains the record fields changed with a mailbox recovery gap. Withheld are the copies above Place
-// that a reader's rights hid from it, as NoteWithheld joins them.
+// that a reader's rights hid from it, as NoteWithheld joins them. LastGivenAt is the given_at of the showing that ended
+// last, which nothing here changes.
 type MailboxNumbers struct {
 	MailboxID          string
 	Place              Position
@@ -78,6 +79,7 @@ type MailboxNumbers struct {
 	Refused            []RefusalReservation
 	Late               []LateCopy
 	GivenAgain         *ReplayStretch
+	LastGivenAt        int64
 	NotedLost          []NumberRange
 	MustAsk            []CopyQuestion
 	Withheld           []NumberRange
@@ -97,6 +99,40 @@ func (n MailboxNumbers) PlaceFor(replaced bool) Position {
 // Noted says that a session was told that the copy with this number is missing.
 func (n MailboxNumbers) Noted(number uint64) bool {
 	return slices.ContainsFunc(n.NotedLost, func(lost NumberRange) bool { return lost.From <= number && number <= lost.To })
+}
+
+// MayComeLate has the numbers of MustAsk whose copies a server can still bring: the session was told that they are
+// missing, the place of the reader has passed them, and their 72 hours are not over.
+func (n MailboxNumbers) MayComeLate(replaced bool, now int64) (numbers []uint64) {
+	place := n.PlaceFor(replaced).Seq
+	for _, question := range n.MustAsk {
+		if question.Seq <= place && n.Noted(question.Seq) && !question.endedBy(now) {
+			numbers = append(numbers, question.Seq)
+		}
+	}
+	return numbers
+}
+
+const lateMax = 256
+
+// NoteLate moves copies that a server has brought from MustAsk to Late, each dated after every given_at of the record.
+// Where Late is full, a copy stays in MustAsk until a receipt has made room.
+func NoteLate(record MailboxNumbers, came []Position, now int64) MailboxNumbers {
+	last := record.LastGivenAt
+	if record.GivenAgain != nil {
+		last = max(last, record.GivenAgain.GivenAt)
+	}
+	for _, late := range record.Late {
+		last = max(last, late.GivenAt)
+	}
+	came = came[:min(len(came), lateMax-min(len(record.Late), lateMax))]
+	record.Late, record.MustAsk = slices.Clone(record.Late), slices.Clone(record.MustAsk)
+	for _, at := range came {
+		last = NextGivenAt(now, last)
+		record.Late = append(record.Late, LateCopy{Position: at, GivenAt: last})
+		record.MustAsk = slices.DeleteFunc(record.MustAsk, func(question CopyQuestion) bool { return question.Seq == at.Seq })
+	}
+	return record
 }
 
 // MailboxRecoveryPart contains the old part and the recovery boundary for one changed identity part.

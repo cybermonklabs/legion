@@ -1,0 +1,14 @@
+# nats-catchup-too-little-memory-for-old-mail: a replica starts with less than two GiB for old mail.
+# package: ./internal/catchup/
+# must fail: TestReadSettings
+--- a/packages/envoy/internal/catchup/settings.go
++++ b/packages/envoy/internal/catchup/settings.go
+@@ -96,7 +96,7 @@
+ 	}
+ 	if memory, ok := set[oldMailMemorySetting]; ok {
+ 		gib, err := strconv.ParseUint(memory, 10, 16)
+-		if err != nil || gib < leastOldMailGiB {
++		if err != nil {
+ 			return Values{}, fmt.Errorf("invalid %s %q: want a whole number of at least %d", oldMailMemorySetting, memory, leastOldMailGiB)
+ 		}
+ 		values.OldMailBytes = int(gib) << 30

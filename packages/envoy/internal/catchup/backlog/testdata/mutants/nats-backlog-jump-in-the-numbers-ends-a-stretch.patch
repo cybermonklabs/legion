@@ -1,0 +1,15 @@
+# nats-backlog-jump-in-the-numbers-ends-a-stretch: a jump in the copies' own numbers ends the stretch although the delivery numbers fit.
+# package: ./internal/catchup/backlog/
+# must fail: TestFullPlayConsumerBeginsAboveRequested/in_the_middle
+# must fail: TestAStretchEndsAtACopyWhoseDeliveryNumberDoesNotFit
+--- a/packages/envoy/internal/catchup/backlog/feed.go
++++ b/packages/envoy/internal/catchup/backlog/feed.go
+@@ -42,7 +42,7 @@
+ 	switch {
+ 	case f.ended:
+ 		return false
+-	case number <= f.through, delivery != f.delivered+1 && !f.trusts && !f.goesOnAt(f.through+1):
++	case number <= f.through, f.delivered != 0 && number != f.through+1, delivery != f.delivered+1 && !f.trusts && !f.goesOnAt(f.through+1):
+ 		f.ended, f.stands = true, false
+ 		return false
+ 	}

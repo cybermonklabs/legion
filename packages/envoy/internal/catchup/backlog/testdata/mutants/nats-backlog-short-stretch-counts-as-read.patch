@@ -1,0 +1,14 @@
+# nats-backlog-short-stretch-counts-as-read: a stretch that stops short of the end of the mailboxes counts as examined at once.
+# package: ./internal/catchup/oldmail/
+# must fail: TestTheReaderBringsAllThatASessionLacks/the_leader_stops_short_of_the_end
+--- a/packages/envoy/internal/catchup/backlog/feed.go
++++ b/packages/envoy/internal/catchup/backlog/feed.go
+@@ -76,7 +76,7 @@
+ 	case f.came == f.count || f.through >= f.until:
+ 		f.shorts = 0
+ 		return f.through, false
+-	case last > f.through && f.shorts < EndsAtMost:
++	case last > f.through && f.shorts < 0:
+ 		f.shorts++
+ 		f.stands = false
+ 		return f.through, true

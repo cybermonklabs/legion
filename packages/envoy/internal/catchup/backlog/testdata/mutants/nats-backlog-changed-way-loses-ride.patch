@@ -1,0 +1,12 @@
+# nats-backlog-changed-way-loses-ride: a session that changes ways does not ride on the new one.
+# package: ./internal/catchup/backlog/
+# must fail: TestFullPlayChanges
+--- a/packages/envoy/internal/catchup/backlog/mail.go
++++ b/packages/envoy/internal/catchup/backlog/mail.go
+@@ -301,5 +301,5 @@
+ 	default:
++		m.distrusts(w)
+ 		w.rides = false
+-		m.distrusts(w)
+ 	}
+ 	return false

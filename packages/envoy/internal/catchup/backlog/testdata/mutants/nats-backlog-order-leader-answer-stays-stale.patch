@@ -1,0 +1,9 @@
+# nats-backlog-order-leader-answer-stays-stale: the leader answer does not update session order.
+# package: ./internal/catchup/backlog/
+# must fail: TestReaderLeaderAnswerReorders
+--- a/packages/envoy/internal/catchup/backlog/mail.go
++++ b/packages/envoy/internal/catchup/backlog/mail.go
+@@ -556,3 +556,2 @@
+ 	m.goesOut(now, w)
+-	m.ordered(now, w)
+ }

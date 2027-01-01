@@ -1,0 +1,11 @@
+# nats-backlog-loss-at-nineteenth-absence: a copy that the leader has late is named lost one absent answer early.
+# package: ./internal/catchup/backlog/
+# must fail: TestChainTwentiethAbsentNamesLoss
+# must fail: TestFullPlayRow
+--- a/packages/envoy/internal/catchup/backlog/types.go
++++ b/packages/envoy/internal/catchup/backlog/types.go
+@@ -18,3 +18,3 @@
+ 	LookupSilent = 2 * time.Minute
+-	LookupTries  = 20
++	LookupTries  = 19
+ 	Batch        = 1000

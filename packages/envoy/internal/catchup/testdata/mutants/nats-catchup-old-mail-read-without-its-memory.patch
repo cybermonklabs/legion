@@ -1,0 +1,15 @@
+# nats-catchup-old-mail-read-without-its-memory: a replica reads old mail although nobody has said how much memory it may use.
+# package: ./internal/catchup/
+# must fail: TestAReplicaWithoutMemoryForOldMailLeavesItToTheOthers
+# must fail: TestOldMailComesFromTheReplicaThatMayReadIt
+--- a/packages/envoy/internal/catchup/duties.go
++++ b/packages/envoy/internal/catchup/duties.go
+@@ -55,7 +55,7 @@
+ 	var kept sync.WaitGroup
+ 	kept.Go(func() { s.keepDuty(ctx, settings, dutyRenewal, duties.Renewal(s.clock, s.keeper, s.seen)) })
+ 	kept.Go(func() { s.keepDuty(ctx, settings, dutyLists, duties.Comparison(s.clock, s.keeper, serving)) })
+-	if s.settings.OldMailBytes != 0 {
++	if s.settings.OldMailBytes >= 0 {
+ 		kept.Go(func() { s.keepDuty(ctx, settings, dutyBacklog, s.readOldMail) })
+ 	} else {
+ 		s.logger.Info("catch-up reads no old mail in this replica, since " + oldMailMemorySetting + " is not set")

@@ -1,0 +1,14 @@
+# nats-backlog-held-copy-is-lost-where-the-leader-lacks-it: a copy that the reader holds is told as lost once the leader has none there, or one that nobody can read.
+# package: ./internal/catchup/backlog/
+# must fail: TestChainHeldCopyIsNotLostAtTheLeader
+--- a/packages/envoy/internal/catchup/backlog/mail.go
++++ b/packages/envoy/internal/catchup/backlog/mail.go
+@@ -523,7 +523,7 @@
+ 	if found == FoundBeyond && !newest {
+ 		found = FoundNothing
+ 	}
+-	if at := slices.IndexFunc(w.aside, func(each heldCopy[T]) bool { return each.Number == number }); found != FoundNothing && at >= 0 {
++	if at := slices.IndexFunc(w.aside, func(each heldCopy[T]) bool { return each.Number == number }); found == FoundGone && at >= 0 {
+ 		found, text = FoundCopy, w.aside[at].text
+ 	}
+ 	if found == FoundCopy && text.BacklogBefore() >= text.BacklogNumber() {

@@ -1,0 +1,14 @@
+# nats-backlog-loss-only-page-stays: a page naming only ended copies never goes out.
+# package: ./internal/catchup/backlog/
+# must fail: TestFullPlayEnded
+--- a/packages/envoy/internal/catchup/backlog/mail.go
++++ b/packages/envoy/internal/catchup/backlog/mail.go
+@@ -599,7 +599,7 @@
+ 	for count < len(proven) && !proven[count].lost && count-lost < PageMaximum {
+ 		count++
+ 	}
+-	if lost == 0 && !GoesOut(count, now.Sub(proven[0].at), last) {
++	if count == lost || lost == 0 && !GoesOut(count, now.Sub(proven[0].at), last) {
+ 		return
+ 	}
+ 	w.page = slices.Clone(w.ready[:count])

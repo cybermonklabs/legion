@@ -1,0 +1,11 @@
+# nats-backlog-trusts-list: the list counts as proof.
+# package: ./internal/catchup/backlog/
+# must fail: TestFullPlayRow
+--- a/packages/envoy/internal/catchup/backlog/mail.go
++++ b/packages/envoy/internal/catchup/backlog/mail.go
+@@ -301,4 +301,3 @@
+ 	default:
+-		w.rides = false
+-		m.distrusts(w)
++		return true
+ 	}

@@ -1,0 +1,15 @@
+# nats-calls-late-copies-are-asked-for-each-time: each question of a session asks all servers for what can come late.
+# package: ./internal/catchup/calls/
+# must fail: TestACopyComesLateOnceItsServerIsBack
+# must fail: TestOneQuestionNamesAHundredNumbersAndTheLostOnesFirst
+--- a/packages/envoy/internal/catchup/calls/late.go
++++ b/packages/envoy/internal/catchup/calls/late.go
+@@ -74,7 +74,7 @@
+ 	now := c.settings.Clock.Now()
+ 	c.mu.Lock()
+ 	defer c.mu.Unlock()
+-	if at, asked := c.asked[session]; asked && now.Sub(at) < lateEvery {
++	if at, asked := c.asked[session]; asked && now.Before(at) {
+ 		return false
+ 	}
+ 	if len(c.asked) >= askedMax {

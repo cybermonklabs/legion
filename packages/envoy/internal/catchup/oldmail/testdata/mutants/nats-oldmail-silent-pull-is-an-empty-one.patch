@@ -1,0 +1,14 @@
+# nats-oldmail-silent-pull-is-an-empty-one: a pull that no server has ended counts as one that found nothing more.
+# package: ./internal/catchup/oldmail/
+# must fail: TestTheConsumerIsResetOnlyOnceAPullIsOver
+--- a/packages/envoy/internal/catchup/oldmail/consumer.go
++++ b/packages/envoy/internal/catchup/oldmail/consumer.go
+@@ -121,7 +121,7 @@
+ 	over, err := bus.PullOwn(ctx, c.conn, c.clock, c.own, most, within, func(msg *nats.Msg, meta *nats.MsgMetadata) {
+ 		take(delivery{number: meta.Sequence.Stream, delivered: meta.Sequence.Consumer, storedAt: meta.Timestamp, msg: msg})
+ 	})
+-	if err == nil && !over {
++	if err == nil && !over && false {
+ 		err = errSilent
+ 	}
+ 	if err != nil {

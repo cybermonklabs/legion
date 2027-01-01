@@ -1,0 +1,21 @@
+# nats-calls-each-question-names-the-same-late-numbers: each question names the same 100 of the numbers that can come late.
+# package: ./internal/catchup/calls/
+# must fail: TestOneQuestionNamesAHundredNumbersAndTheLostOnesFirst
+--- a/packages/envoy/internal/catchup/calls/late.go
++++ b/packages/envoy/internal/catchup/calls/late.go
+@@ -3,7 +3,6 @@
+ import (
+ 	"context"
+ 	"maps"
+-	"math/rand/v2"
+ 	"time"
+ 
+ 	"github.com/sjawhar/envoy/internal/catchup/chains"
+@@ -57,7 +56,6 @@
+ 	}
+ 	if len(late) != 0 && (m.asksLate || m.lateIsDue(m.caller.Session)) {
+ 		m.asksLate = true
+-		rand.Shuffle(len(late), func(i, j int) { late[i], late[j] = late[j], late[i] })
+ 		wanted = append(wanted, late...)
+ 	}
+ 	wanted = wanted[:min(len(wanted), oldAtOnce)]

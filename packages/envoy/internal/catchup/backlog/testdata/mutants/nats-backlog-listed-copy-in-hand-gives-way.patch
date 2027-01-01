@@ -1,0 +1,13 @@
+# nats-backlog-listed-copy-in-hand-gives-way: a listed copy that the reader holds and has not chained yet gives way to one that the list lacks.
+# package: ./internal/catchup/backlog/
+# must fail: TestChainUnlistedCopyPassesNoListedOneInHand
+--- a/packages/envoy/internal/catchup/backlog/mail.go
++++ b/packages/envoy/internal/catchup/backlog/mail.go
+@@ -460,6 +460,7 @@
+ 			passed, at = slices.Delete(passed, at, at+1), -1
+ 		}
+ 	}
++	passed = nil
+ 	return slices.ContainsFunc(slices.Concat(w.ready, passed), func(each heldCopy[T]) bool {
+ 		return !each.lost && each.Number > before && each.Number < copied.Number && w.lists(each.Number)
+ 	})

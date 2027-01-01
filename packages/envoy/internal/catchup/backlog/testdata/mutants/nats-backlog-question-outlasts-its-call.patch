@@ -1,0 +1,14 @@
+# nats-backlog-question-outlasts-its-call: two questions in a row take longer than the call that is handed on, whose page is then lost.
+# package: ./internal/catchup/oldmail/
+# must fail: TestTwoQuestionsInARowEndWithinACallThatIsHandedOn
+--- a/packages/envoy/internal/catchup/backlog/types.go
++++ b/packages/envoy/internal/catchup/backlog/types.go
+@@ -10,7 +10,7 @@
+ 	RetryMost  = 30 * time.Second
+ 	// QuestionHold is how long a question waits for its copies. One call that a replica hands on to another can ask two in
+ 	// a row. Both end within its 5 seconds, each up to 0.1 seconds late, and leave 0.3 for the page.
+-	QuestionHold = 2250 * time.Millisecond
++	QuestionHold = 2700 * time.Millisecond
+ 	PageMinimum  = 20
+ 	PageMaximum  = 100
+ 	PageKeep     = 15 * time.Second

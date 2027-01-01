@@ -1,0 +1,14 @@
+# nats-oldmail-two-servers-are-asked: a question for a number asks two servers only.
+# package: ./internal/catchup/oldmail/
+# must fail: TestAServerLacksACopyOnlyWhereItLedBeforeAndAfterTheAnswer/all_three_lack_it
+# must fail: TestAServerLacksACopyOnlyWhereItLedBeforeAndAfterTheAnswer/the_last_one_asked_has_it
+--- a/packages/envoy/internal/catchup/oldmail/find.go
++++ b/packages/envoy/internal/catchup/oldmail/find.go
+@@ -41,6 +41,7 @@
+ 			names = append(names, other.Name)
+ 		}
+ 	}
++	names = names[:min(len(names), 2)]
+ 	var silent []error
+ 	for _, server := range names {
+ 		err := f.asks(ctx, server, numbers, found)

@@ -1,0 +1,19 @@
+# nats-oldmail-changed-lead-counts: a server counts as asked although the lead has changed before its answer.
+# package: ./internal/catchup/oldmail/
+# must fail: TestAServerLacksACopyOnlyWhereItLedBeforeAndAfterTheAnswer/another_server_leads_at_the_answer
+# must fail: TestAServerLacksACopyOnlyWhereItLedBeforeAndAfterTheAnswer/the_same_server_has_begun_to_lead_anew
+--- a/packages/envoy/internal/catchup/oldmail/find.go
++++ b/packages/envoy/internal/catchup/oldmail/find.go
+@@ -96,11 +96,7 @@
+ 	if len(without) == 0 {
+ 		return nil
+ 	}
+-	after, err := f.wire.leads(ctx)
+-	if err != nil {
+-		return err
+-	}
+-	if before.since.IsZero() || after.server != before.server || !after.since.Equal(before.since) {
++	if before.since.IsZero() {
+ 		return errLeadStays
+ 	}
+ 	for _, i := range without {

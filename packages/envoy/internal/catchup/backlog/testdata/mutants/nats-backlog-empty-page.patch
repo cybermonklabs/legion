@@ -1,0 +1,10 @@
+# nats-backlog-empty-page: a question without old copies gets neither a page nor a wait.
+# package: ./internal/catchup/backlog/
+# must fail: TestQuestionWithoutOldCopiesWaits
+--- a/packages/envoy/internal/catchup/backlog/mail.go
++++ b/packages/envoy/internal/catchup/backlog/mail.go
+@@ -134,3 +134,3 @@
+ 		if w = m.enters(now, id, request); w == nil {
+-			answer(Answer[T]{RetryAfter: m.retry().Milliseconds(), Why: Nothing})
++			answer(Answer[T]{Why: Nothing})
+ 			return

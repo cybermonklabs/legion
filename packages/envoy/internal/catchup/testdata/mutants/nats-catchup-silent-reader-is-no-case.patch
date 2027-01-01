@@ -1,0 +1,13 @@
+# nats-catchup-silent-reader-is-no-case: nobody is told that the reader of old copies has no consumer.
+# package: ./internal/catchup/
+# must fail: TestAReaderWithoutItsConsumerIsAnAlarmAndLosesNothing
+--- a/packages/envoy/internal/catchup/duties.go
++++ b/packages/envoy/internal/catchup/duties.go
+@@ -67,7 +67,6 @@
+ }
+ 
+ func (s *Service) oldMailSilent(err error) {
+-	s.series.cases.Inc(string(oldmail.ReaderSilent))
+ 	s.sayAtTimes(string(oldmail.ReaderSilent), "catch-up has found what an operator has to know", "case", string(oldmail.ReaderSilent), "error", err)
+ }
+ 

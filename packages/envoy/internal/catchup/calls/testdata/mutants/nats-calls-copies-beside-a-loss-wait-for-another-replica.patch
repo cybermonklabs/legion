@@ -1,0 +1,14 @@
+# nats-calls-copies-beside-a-loss-wait-for-another-replica: a page that has copies is handed on where it tells of a loss too, so the copies come later than they can.
+# package: ./internal/catchup/calls/
+# must fail: TestAPageIsHandedOnUnlessItHasACopy/a_copy_beside_a_loss
+--- a/packages/envoy/internal/catchup/calls/elsewhere.go
++++ b/packages/envoy/internal/catchup/calls/elsewhere.go
+@@ -52,7 +52,7 @@
+ 	switch {
+ 	case !m.elsewhere.Load():
+ 		return false
+-	case len(page.Copies) == 0 && !page.GapsFull:
++	case (len(page.Copies) == 0 || len(page.Gaps) != 0) && !page.GapsFull:
+ 		return m.asksLate || page.RetryAfterMs != 0
+ 	case m.asksLate:
+ 		m.mu.Lock()

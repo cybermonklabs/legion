@@ -1,0 +1,13 @@
+# nats-calls-question-names-any-number-of-copies: one question names more than 100 numbers.
+# package: ./internal/catchup/calls/
+# must fail: TestOneQuestionNamesAHundredNumbersAndTheLostOnesFirst
+--- a/packages/envoy/internal/catchup/calls/late.go
++++ b/packages/envoy/internal/catchup/calls/late.go
+@@ -60,7 +60,6 @@
+ 		rand.Shuffle(len(late), func(i, j int) { late[i], late[j] = late[j], late[i] })
+ 		wanted = append(wanted, late...)
+ 	}
+-	wanted = wanted[:min(len(wanted), oldAtOnce)]
+ 	for i, read := range m.walker.Entries(ctx, mailboxes, wanted) {
+ 		box := of[wanted[i].Session]
+ 		if box.old == nil {

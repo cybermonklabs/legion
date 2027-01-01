@@ -1,0 +1,14 @@
+# nats-backlog-beside-is-handed-out: a copy beside the chain is handed out.
+# package: ./internal/catchup/backlog/
+# must fail: TestFullPlayBeside
+--- a/packages/envoy/internal/catchup/backlog/mail.go
++++ b/packages/envoy/internal/catchup/backlog/mail.go
+@@ -271,7 +271,7 @@
+ 		return
+ 	}
+ 	copied := m.keeps(now, w, text)
+-	if before < w.last() && w.taken {
++	if before < w.last() && false {
+ 		m.found(w, number)
+ 		if len(w.missing) == 0 {
+ 			m.passesBy(now, w, copied)

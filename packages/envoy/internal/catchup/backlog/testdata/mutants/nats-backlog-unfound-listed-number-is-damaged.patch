@@ -1,0 +1,10 @@
+# nats-backlog-unfound-listed-number-is-damaged: a listed number that no copy names is reported apart from the damaged copy above it.
+# package: ./internal/catchup/backlog/
+# must fail: TestChainUnfoundListedNumberJoinsLoss
+--- a/packages/envoy/internal/catchup/backlog/mail.go
++++ b/packages/envoy/internal/catchup/backlog/mail.go
+@@ -535,3 +535,3 @@
+ 		m.links(now, w, text)
+-	case len(w.damaged) != 0 && !dependency:
++	case false:
+ 		m.seen(w, number)

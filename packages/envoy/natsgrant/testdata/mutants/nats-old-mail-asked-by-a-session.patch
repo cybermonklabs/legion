@@ -1,0 +1,16 @@
+# nats-old-mail-asked-by-a-session: a session may publish a question for old mail.
+# package: ./natsgrant/
+# must fail: TestTheAnsweringLoginAloneReachesTheQuestionsForOldMailAndTheirWords
+--- a/packages/envoy/natsgrant/natsgrant.go
++++ b/packages/envoy/natsgrant/natsgrant.go
+@@ -848,7 +848,9 @@
+ 	if !SessionToken(sessionID) {
+ 		return Permissions{}, fmt.Errorf("session id %q is not one subject token", sessionID)
+ 	}
+-	return session(sessionID, viewers(sessionID)), nil
++	grant := session(sessionID, viewers(sessionID))
++	grant.Publish = append(grant.Publish, CatchupOldMail)
++	return grant, nil
+ }
+ 
+ func SessionToken(id string) bool {

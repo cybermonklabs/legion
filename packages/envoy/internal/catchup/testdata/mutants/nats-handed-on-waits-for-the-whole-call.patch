@@ -1,0 +1,14 @@
+# nats-handed-on-waits-for-the-whole-call: the replica that was asked waits for the other one for as long as its call has.
+# package: ./internal/catchup/
+# must fail: TestAReaderThatAnswersLateIsNotWaitedFor
+--- a/packages/envoy/internal/catchup/hand_on.go
++++ b/packages/envoy/internal/catchup/hand_on.go
+@@ -72,8 +72,6 @@
+ 	if connection := p.answer.connection(); connection == 0 || p.answer.refusedHandOn.Load() == connection {
+ 		return 0, nats.ErrPermissionViolation
+ 	}
+-	ctx, cancel := clock.WithShownTimeout(s.clock, ctx, handedOnFor)
+-	defer cancel()
+ 	word, err := p.answer.RequestMsgWithContext(ctx, question)
+ 	if err != nil {
+ 		return 0, natsconn.ConnectionError(err)

@@ -1,0 +1,14 @@
+# nats-calls-gap-comes-late: a gap that fan-out has told in place of a copy comes as a late copy.
+# package: ./internal/catchup/calls/
+# must fail: TestWhatOtherServersSayOfALateNumber/one_has_a_gap_there
+--- a/packages/envoy/internal/catchup/calls/late.go
++++ b/packages/envoy/internal/catchup/calls/late.go
+@@ -33,7 +33,7 @@
+ 	for _, number := range numbers {
+ 		switch read, asked := o[number]; {
+ 		case !asked || read.Found == chains.NoAnswer:
+-		case read.Found == chains.Here && read.Entry.Gap == nil:
++		case read.Found == chains.Here:
+ 			came = append(came, mailrules.Position{Seq: number, LogID: read.Entry.Header.LogID, LogSeq: read.Entry.Header.LogSeq})
+ 		default:
+ 			gone = append(gone, number)

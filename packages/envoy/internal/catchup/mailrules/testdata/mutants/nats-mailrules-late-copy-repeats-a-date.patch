@@ -1,0 +1,15 @@
+# nats-mailrules-late-copy-repeats-a-date: a late copy can have the time of another one, so that a receipt for one ends both.
+# package: ./internal/catchup/mailrules/
+# must fail: TestALateCopyIsDatedAfterEachOneThatTheRecordNames/after_a_late_copy
+--- a/packages/envoy/internal/catchup/mailrules/mailbox_recovery.go
++++ b/packages/envoy/internal/catchup/mailrules/mailbox_recovery.go
+@@ -122,9 +122,6 @@
+ 	if record.GivenAgain != nil {
+ 		last = max(last, record.GivenAgain.GivenAt)
+ 	}
+-	for _, late := range record.Late {
+-		last = max(last, late.GivenAt)
+-	}
+ 	came = came[:min(len(came), lateMax-min(len(record.Late), lateMax))]
+ 	record.Late, record.MustAsk = slices.Clone(record.Late), slices.Clone(record.MustAsk)
+ 	for _, at := range came {

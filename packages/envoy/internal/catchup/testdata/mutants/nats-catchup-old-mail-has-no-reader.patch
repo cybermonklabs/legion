@@ -1,0 +1,15 @@
+# nats-catchup-old-mail-has-no-reader: the service has no reader of old copies.
+# package: ./internal/catchup/
+# must fail: TestOldMailComesFromTheReplicaThatMayReadIt
+# must fail: TestAReaderWithoutItsConsumerIsAnAlarmAndLosesNothing
+--- a/packages/envoy/internal/catchup/service.go
++++ b/packages/envoy/internal/catchup/service.go
+@@ -152,7 +152,7 @@
+ 	s.old = oldmail.New(oldmail.Settings{Clock: c, Logger: logger, Places: s.requestPlaces, Bytes: settings.OldMailBytes, Silent: s.oldMailSilent})
+ 	s.calls = calls.New(calls.Settings{
+ 		Clock: c, Places: s.requestPlaces, Keeper: s.keeper, Private: topics.NewPrivate(c, logger), MayFollow: mayFollow, Found: s.found,
+-		Walker: &chains.Walker{Clock: c, Old: s.old}, Copies: func(what calls.Fate, n int) { s.series.copies.Add(int64(n), string(what)) },
++		Walker: &chains.Walker{Clock: c}, Copies: func(what calls.Fate, n int) { s.series.copies.Add(int64(n), string(what)) },
+ 	})
+ 	return s
+ }

@@ -1,0 +1,14 @@
+# nats-mailrules-late-number-has-no-age: a number is asked for although its 72 hours are over.
+# package: ./internal/catchup/mailrules/
+# must fail: TestACopyComesLateOnlyForANumberThatWasToldAsMissing/younger_than_72_hours
+--- a/packages/envoy/internal/catchup/mailrules/mailbox_recovery.go
++++ b/packages/envoy/internal/catchup/mailrules/mailbox_recovery.go
+@@ -106,7 +106,7 @@
+ func (n MailboxNumbers) MayComeLate(replaced bool, now int64) (numbers []uint64) {
+ 	place := n.PlaceFor(replaced).Seq
+ 	for _, question := range n.MustAsk {
+-		if question.Seq <= place && n.Noted(question.Seq) && !question.endedBy(now) {
++		if question.Seq <= place && n.Noted(question.Seq) {
+ 			numbers = append(numbers, question.Seq)
+ 		}
+ 	}

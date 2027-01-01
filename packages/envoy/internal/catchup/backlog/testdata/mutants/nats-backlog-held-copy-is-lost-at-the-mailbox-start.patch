@@ -1,0 +1,16 @@
+# nats-backlog-held-copy-is-lost-at-the-mailbox-start: a copy that the reader holds is told as lost once the mailbox begins above it.
+# package: ./internal/catchup/backlog/
+# must fail: TestChainHeldCopyIsNotLostAtTheMailboxStart
+--- a/packages/envoy/internal/catchup/backlog/mail.go
++++ b/packages/envoy/internal/catchup/backlog/mail.go
+@@ -470,9 +470,7 @@
+ 	for way := m.wayOf(w); w.rides && m.wayOf(w) == way && len(w.missing) != 0 && w.next() < reached; {
+ 		switch next := w.next(); {
+ 		case next < m.first:
+-			if m.follows(now, w, next) {
+-				m.found(w, next)
+-			}
++			m.loses(w, next)
+ 		case next == w.newest:
+ 			m.asksFor(now, w, next, w.blind)
+ 		default:

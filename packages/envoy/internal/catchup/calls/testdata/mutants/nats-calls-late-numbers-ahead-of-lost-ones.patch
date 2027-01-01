@@ -1,0 +1,14 @@
+# nats-calls-late-numbers-ahead-of-lost-ones: numbers that can come late take the place of the ones that a page waits for.
+# package: ./internal/catchup/calls/
+# must fail: TestOneQuestionNamesAHundredNumbersAndTheLostOnesFirst
+--- a/packages/envoy/internal/catchup/calls/late.go
++++ b/packages/envoy/internal/catchup/calls/late.go
+@@ -58,7 +58,7 @@
+ 	if len(late) != 0 && (m.asksLate || m.lateIsDue(m.caller.Session)) {
+ 		m.asksLate = true
+ 		rand.Shuffle(len(late), func(i, j int) { late[i], late[j] = late[j], late[i] })
+-		wanted = append(wanted, late...)
++		wanted = append(late, wanted...)
+ 	}
+ 	wanted = wanted[:min(len(wanted), oldAtOnce)]
+ 	for i, read := range m.walker.Entries(ctx, mailboxes, wanted) {

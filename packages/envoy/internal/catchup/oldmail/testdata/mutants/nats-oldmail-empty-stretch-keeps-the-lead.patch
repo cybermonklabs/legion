@@ -1,0 +1,16 @@
+# nats-oldmail-empty-stretch-keeps-the-lead: a server that has nothing of a stretch keeps the lead.
+# package: ./internal/catchup/oldmail/
+# must fail: TestTheReaderBringsAllThatASessionLacks/the_leader_has_nothing_of_the_stretch
+--- a/packages/envoy/internal/catchup/oldmail/hold.go
++++ b/packages/envoy/internal/catchup/oldmail/hold.go
+@@ -305,7 +305,9 @@
+ 	case unread != nil:
+ 		_ = h.Clock.Sleep(ctx, readsAgain)
+ 	case again:
+-		h.movesOn(ctx)
++		if len(h.came) != 0 {
++			h.movesOn(ctx)
++		}
+ 		_ = h.Clock.Sleep(ctx, tick)
+ 	}
+ }

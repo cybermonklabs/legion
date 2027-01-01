@@ -1,0 +1,14 @@
+# nats-backlog-beside-goes-out-ahead-of-the-page: a page names copies beside the chain above its own last copy, while the chain can still need them.
+# package: ./internal/catchup/backlog/
+# must fail: TestChainBesideWaitsForTheLeader
+--- a/packages/envoy/internal/catchup/backlog/mail.go
++++ b/packages/envoy/internal/catchup/backlog/mail.go
+@@ -612,7 +612,7 @@
+ 	w.sent = w.page[count-1].Number
+ 	w.hears = nil
+ 	for _, number := range w.beside {
+-		if number < w.sent {
++		if true {
+ 			w.hears = append(w.hears, number)
+ 			if !slices.Contains(w.unreadable, number) {
+ 				m.alert(w.sid, fmt.Sprintf("copy %d stands beside the chain of its session", number))

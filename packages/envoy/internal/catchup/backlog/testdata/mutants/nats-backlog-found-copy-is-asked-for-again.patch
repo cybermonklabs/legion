@@ -1,0 +1,16 @@
+# nats-backlog-found-copy-is-asked-for-again: a copy that the leader gave is thrown away while no copy is damaged, and is asked for again.
+# package: ./internal/catchup/backlog/
+# must fail: TestChainOmittedRun
+--- a/packages/envoy/internal/catchup/backlog/mail.go
++++ b/packages/envoy/internal/catchup/backlog/mail.go
+@@ -554,7 +554,9 @@
+ 	switch {
+ 	case found == FoundCopy:
+ 		m.seen(w, number)
+-		m.keeps(now, w, text)
++		if len(w.damaged) != 0 {
++			m.keeps(now, w, text)
++		}
+ 		m.links(now, w, text)
+ 	case len(w.damaged) != 0 && !dependency:
+ 		m.seen(w, number)

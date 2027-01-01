@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/catchup/duties"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
+	"github.com/sjawhar/envoy/internal/catchup/oldmail"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/presence"
@@ -19,6 +20,7 @@ import (
 const (
 	dutyRenewal = "renewal"
 	dutyLists   = stores.DutyLists
+	dutyBacklog = "backlog"
 )
 
 func (s *Service) keepDuties(ctx context.Context) {
@@ -52,8 +54,29 @@ func (s *Service) keepDuties(ctx context.Context) {
 	var kept sync.WaitGroup
 	kept.Go(func() { s.keepDuty(ctx, settings, dutyRenewal, duties.Renewal(s.clock, s.keeper, s.seen)) })
 	kept.Go(func() { s.keepDuty(ctx, settings, dutyLists, duties.Comparison(s.clock, s.keeper, serving)) })
+	if s.settings.OldMailBytes != 0 {
+		kept.Go(func() { s.keepDuty(ctx, settings, dutyBacklog, s.readOldMail) })
+	} else {
+		s.logger.Info("catch-up reads no old mail in this replica, since " + oldMailMemorySetting + " is not set")
+	}
 	kept.Go(func() { s.wanted.Renew(ctx, settings, s.keeper, s.seen) })
 	kept.Wait()
+}
+
+func (s *Service) readOldMail(ctx context.Context, _ func() (*stores.Store, error), _ *duties.Held) error {
+	p, release := s.hold()
+	defer release()
+	stop, err := s.takesHandedOn(p)
+	if err != nil {
+		return err
+	}
+	defer stop()
+	return s.old.Read(ctx, p.conns())
+}
+
+func (s *Service) oldMailSilent(err error) {
+	s.series.cases.Inc(string(oldmail.ReaderSilent))
+	s.sayAtTimes(string(oldmail.ReaderSilent), "catch-up has found what an operator has to know", "case", string(oldmail.ReaderSilent), "error", err)
 }
 
 func (s *Service) seen(ctx context.Context, sid string) (lists.Attendance, error) {

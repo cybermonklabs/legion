@@ -1,0 +1,13 @@
+# nats-oldmail-short-server-keeps-the-lead: the reader stays on a server whose mailboxes end too early.
+# package: ./internal/catchup/oldmail/
+# must fail: TestTheReaderBringsAllThatASessionLacks/the_leader_stops_short_of_the_end
+--- a/packages/envoy/internal/catchup/oldmail/hold.go
++++ b/packages/envoy/internal/catchup/oldmail/hold.go
+@@ -299,7 +299,6 @@
+ 	case unread != nil:
+ 		_ = h.Clock.Sleep(ctx, readsAgain)
+ 	case again:
+-		h.movesOn(ctx)
+ 		_ = h.Clock.Sleep(ctx, tick)
+ 	}
+ }

@@ -1,0 +1,15 @@
+# nats-old-mail-only-from-the-replica-that-reads: a session gets no old mail through a replica that does not read it.
+# package: ./internal/catchup/
+# must fail: TestThePageOfAnotherReplicaIsTheOnlyAnswer
+# must fail: TestOldMailComesFromTheReplicaThatMayReadIt
+--- a/packages/envoy/internal/catchup/mail.go
++++ b/packages/envoy/internal/catchup/mail.go
+@@ -31,7 +31,7 @@
+ 			}
+ 			page, err := s.calls.Mail(ctx, p.store.Conn, caller, request)
+ 			if errors.Is(err, calls.ErrElsewhere) {
+-				return s.handsOn(ctx, p, msg, caller, request.RequestID, page)
++				err = nil
+ 			}
+ 			return page, err
+ 		},

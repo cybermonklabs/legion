@@ -1,0 +1,25 @@
+# nats-oldmail-reset-before-the-hand-over: the consumer is set to the number before another server takes the lead, so its answer begins at an older place.
+# package: ./internal/catchup/oldmail/
+# must fail: TestAServerLacksACopyOnlyWhereItLedBeforeAndAfterTheAnswer/all_three_lack_it
+--- a/packages/envoy/internal/catchup/oldmail/find.go
++++ b/packages/envoy/internal/catchup/oldmail/find.go
+@@ -75,6 +75,9 @@
+ 		return nil
+ 	}
+ 	slices.SortFunc(open, func(a, b int) int { return cmp.Compare(numbers[a], numbers[b]) })
++	if err := f.wire.resets(ctx, numbers[open[0]]); err != nil {
++		return err
++	}
+ 	before, err := f.brings(ctx, server)
+ 	if err != nil {
+ 		return err
+@@ -142,9 +145,6 @@
+ }
+ 
+ func (f finder) first(ctx context.Context, number uint64) (*delivery, error) {
+-	if err := f.wire.resets(ctx, number); err != nil {
+-		return nil, err
+-	}
+ 	var first *delivery
+ 	err := f.wire.pulls(ctx, 2, firstWithin, func(d delivery) {
+ 		if first == nil {

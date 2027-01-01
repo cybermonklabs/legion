@@ -1,0 +1,15 @@
+# nats-oldmail-failed-question-is-not-said: nobody hears that a question for a number had no answer.
+# package: ./internal/catchup/oldmail/
+# must fail: TestAConsumerWithoutAWordIsSaid/a_number_has_no_answer
+--- a/packages/envoy/internal/catchup/oldmail/hold.go
++++ b/packages/envoy/internal/catchup/oldmail/hold.go
+@@ -214,9 +214,6 @@
+ 	}
+ 	h.feed.Fails()
+ 	found, err := h.finder.finds(asked, q.numbers)
+-	if err != nil && asked.Err() == nil {
+-		h.Silent(err)
+-	}
+ 	if at, unread := h.identifies(ctx); err != nil || unread != nil || at.Name != q.mailbox {
+ 		found = nil
+ 	}

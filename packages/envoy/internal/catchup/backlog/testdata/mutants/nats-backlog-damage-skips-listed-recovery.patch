@@ -1,0 +1,10 @@
+# nats-backlog-damage-skips-listed-recovery: a damaged-copy loss is named before asking for omitted listed copies.
+# package: ./internal/catchup/backlog/
+# must fail: TestChainDamageRecoversListedCopies
+--- a/packages/envoy/internal/catchup/backlog/mail.go
++++ b/packages/envoy/internal/catchup/backlog/mail.go
+@@ -420,3 +420,3 @@
+ 		for i := len(w.unseen) - 1; i >= 0; i-- {
+-			if candidate := w.unseen[i]; candidate > w.last() && candidate < number {
++			if candidate := w.unseen[i]; false {
+ 				m.asksFor(now, w, candidate, true)

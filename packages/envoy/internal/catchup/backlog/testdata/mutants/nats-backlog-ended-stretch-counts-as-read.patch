@@ -1,0 +1,15 @@
+# nats-backlog-ended-stretch-counts-as-read: a stretch that a copy has ended counts as examined up to its planned end.
+# package: ./internal/catchup/backlog/
+# must fail: TestFullPlayConsumerBeginsAboveRequested/in_the_middle_as_the_delivery_number_shows
+# must fail: TestAStretchEndsAtACopyWhoseDeliveryNumberDoesNotFit
+--- a/packages/envoy/internal/catchup/backlog/feed.go
++++ b/packages/envoy/internal/catchup/backlog/feed.go
+@@ -72,7 +72,7 @@
+ func (f *Feed) Ends(last uint64) (through uint64, again bool) {
+ 	switch {
+ 	case f.ended:
+-		return f.through, true
++		return f.until, true
+ 	case f.came == f.count || f.through >= f.until:
+ 		f.shorts = 0
+ 		return f.through, false

@@ -1,0 +1,14 @@
+# nats-backlog-last-try-is-not-said: nobody learns that one more answer of the leader makes a number lost.
+# package: ./internal/catchup/oldmail/
+# must fail: TestTheReaderBringsAllThatASessionLacks/the_mailboxes_leader_lacks_one
+--- a/packages/envoy/internal/catchup/backlog/mail.go
++++ b/packages/envoy/internal/catchup/backlog/mail.go
+@@ -504,7 +504,7 @@
+ 	for i, w := range m.asking {
+ 		if !w.askAt.After(now) {
+ 			m.asking = slices.Delete(m.asking, i, i+1)
+-			return Lookup[T]{Session: w.session, SID: w.sid, Number: w.asks, Last: w.tries == LookupTries-1, waiting: w}, true
++			return Lookup[T]{Session: w.session, SID: w.sid, Number: w.asks, waiting: w}, true
+ 		}
+ 	}
+ 	return Lookup[T]{}, false

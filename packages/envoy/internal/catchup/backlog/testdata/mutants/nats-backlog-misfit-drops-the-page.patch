@@ -1,0 +1,23 @@
+# nats-backlog-misfit-drops-the-page: a repeated question does not get its page again once the replica says that the row does not fit.
+# package: ./internal/catchup/backlog/
+# must fail: TestChainRepeatedQuestionGetsItsPageThoughTheRowMisfits
+--- a/packages/envoy/internal/catchup/backlog/mail.go
++++ b/packages/envoy/internal/catchup/backlog/mail.go
+@@ -133,14 +133,14 @@
+ 		m.touch(w)
+ 		m.waits(w, Reading)
+ 		switch {
++		case request.Misfit && !w.distrusts, w.wrong != 0 && len(request.Listed) != 0 && w.wrong != request.Listed[0]:
++			m.drop(w)
++			w = nil
+ 		case len(w.page) != 0 && request.After == w.after:
+ 			w.asked, w.question = now, answer
+ 			m.answersPage(now, w)
+ 			m.ordered(now, w)
+ 			return
+-		case request.Misfit && !w.distrusts, w.wrong != 0 && len(request.Listed) != 0 && w.wrong != request.Listed[0]:
+-			m.drop(w)
+-			w = nil
+ 		case w.sent != 0 && request.After == w.sent:
+ 			m.forgetsPage(w)
+ 			w.after, w.sent, w.hears = w.sent, 0, nil

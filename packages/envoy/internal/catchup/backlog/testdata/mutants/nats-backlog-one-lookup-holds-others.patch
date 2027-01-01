@@ -1,0 +1,12 @@
+# nats-backlog-one-lookup-holds-others: one unanswered lookup retains the first turn.
+# package: ./internal/catchup/backlog/
+# must fail: TestFullPlayMute
+--- a/packages/envoy/internal/catchup/backlog/mail.go
++++ b/packages/envoy/internal/catchup/backlog/mail.go
+@@ -372,4 +372,4 @@
+ 	if found == FoundNothing || found == FoundAbsent && w.tries < LookupTries {
+-		w.askAt = now.Add(LookupPause)
+-		m.asking = append(m.asking, w)
++		w.askAt = now
++		m.asking = slices.Insert(m.asking, 0, w)
+ 		m.ordered(now, w)

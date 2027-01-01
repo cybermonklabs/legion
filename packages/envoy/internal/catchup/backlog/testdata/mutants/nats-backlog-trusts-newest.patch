@@ -1,0 +1,10 @@
+# nats-backlog-trusts-newest: a wrong newest number counts as an ordinary missing copy.
+# package: ./internal/catchup/backlog/
+# must fail: TestFullPlayNewest
+--- a/packages/envoy/internal/catchup/backlog/mail.go
++++ b/packages/envoy/internal/catchup/backlog/mail.go
+@@ -384,3 +384,3 @@
+ 		m.loses(w, number)
+-	case newest && (found == FoundOther || found == FoundBeyond):
++	case newest && false:
+ 		w.wrong = number

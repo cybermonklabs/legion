@@ -1,0 +1,15 @@
+# nats-oldmail-broken-header-is-no-answer: a copy of which the leader has only a broken header is looked for again and again, and never at the other servers.
+# package: ./internal/catchup/oldmail/
+# must fail: TestTheReaderBringsAllThatASessionLacks/the_mailboxes_leader_has_one_with_a_broken_header
+--- a/packages/envoy/internal/catchup/oldmail/hold.go
++++ b/packages/envoy/internal/catchup/oldmail/hold.go
+@@ -381,9 +381,6 @@
+ 	asked, cancel := h.Clock.WithTimeout(ctx, readsFor)
+ 	defer cancel()
+ 	got, err := h.store.ReadMailbox(asked, next.Number)
+-	if errors.Is(err, bus.ErrBrokenHeader) {
+-		err = nil
+-	}
+ 	if err != nil && !stores.MissingNumber(err) || got.Info.ID != at.Info.ID {
+ 		return backlog.FoundNothing, text{}, 0
+ 	}

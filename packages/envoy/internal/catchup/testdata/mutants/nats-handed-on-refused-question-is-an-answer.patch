@@ -1,0 +1,14 @@
+# nats-handed-on-refused-question-is-an-answer: a question that the hub refuses is counted as an answer that a session has lost.
+# package: ./internal/catchup/
+# must fail: TestAHubWithoutTheRightToAskKeepsAllOtherMail
+--- a/packages/envoy/internal/catchup/logins.go
++++ b/packages/envoy/internal/catchup/logins.go
+@@ -206,7 +206,7 @@
+ 			}
+ 			return
+ 		}
+-		if refusesHandOn(err) {
++		if refusesHandOn(err) && refusesSubscription(err) {
+ 			l.refusedHandOn.Store(l.connection())
+ 			s.sayAtTimes("hand_on", "the NATS server refuses catch-up the questions for old mail between its replicas", "error", natsconn.ConnectionError(err))
+ 			return

@@ -1,0 +1,14 @@
+# nats-calls-young-proven-loss-is-no-case: a copy that no server has any more, although nothing shows its age, is no case.
+# package: ./internal/catchup/calls/
+# must fail: TestALostNumberGoesByNumberAndAge/no_server_has_what_nothing_shows_the_age_of
+--- a/packages/envoy/internal/catchup/calls/losses.go
++++ b/packages/envoy/internal/catchup/calls/losses.go
+@@ -157,8 +157,6 @@
+ 	}
+ 	if known {
+ 		j.settles(last)
+-	} else if len(unproven) == 0 {
+-		j.found(CopyTooYoung)
+ 	}
+ 	j.verdict.Expired = numbers
+ 	since, open := mailrules.LostGapStart(j.Now, nil)

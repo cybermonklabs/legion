@@ -2,6 +2,7 @@ package chains
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"time"
 
@@ -11,12 +12,43 @@ import (
 
 const oldWithin = 3 * time.Second
 
-// Old is the reader of old copies. Both functions end with their context, which leaves them three seconds: the reader
-// holds a question for up to two, and each way takes up to half a second. Entry says Nowhere only where all three
-// servers have answered one question, and NoAnswer while one of them is silent.
+// ErrElsewhere is what each function of Old returns where another replica reads the old copies now.
+var ErrElsewhere = errors.New("chains: another replica reads the old mail")
+
+// Old is the reader of old copies. Each function ends with its context, which leaves it three seconds: the reader holds a
+// question for up to 2.35, and the rest is for the two ways. Entry and Entries say Nowhere only where all three servers
+// have answered one question, and NoAnswer while one of them is silent. Entries asks for all of wanted in one question
+// and answers in their order.
 type Old interface {
 	Run(ctx context.Context, q Question) (OldRun, error)
 	Entry(ctx context.Context, mailbox stores.Identity, session string, seq uint64) (copies.Entry, Found, error)
+	Entries(ctx context.Context, mailbox stores.Identity, wanted []Wanted) ([]Reading, error)
+}
+
+// Wanted is the number of one entry in the mailbox of a session.
+type Wanted struct {
+	Session string
+	Seq     uint64
+}
+
+// Reading is what a question has shown of one Wanted. Entry is set for Here alone.
+type Reading struct {
+	Entry copies.Entry
+	Found Found
+}
+
+// Entries asks Old for each of wanted, whatever the leader has of it. Without an answer it returns nil.
+func (w *Walker) Entries(ctx context.Context, mailbox stores.Identity, wanted []Wanted) []Reading {
+	if w.Old == nil || len(wanted) == 0 || ctx.Err() != nil {
+		return nil
+	}
+	ctx, cancel := w.Clock.WithTimeout(ctx, oldWithin)
+	defer cancel()
+	read, err := w.Old.Entries(ctx, mailbox, wanted)
+	if err != nil {
+		return nil
+	}
+	return read
 }
 
 // Question is what the reader has to know of one mailbox. Listed has the numbers above After, the newest first, and is a

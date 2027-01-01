@@ -1,0 +1,14 @@
+# nats-backlog-short-row-counts-as-whole: a short row is read from its list instead of its place.
+# package: ./internal/catchup/backlog/
+# must fail: TestFullPlayFaults/an_hour_and_every_row_was_made_anew
+--- a/packages/envoy/internal/catchup/backlog/mail.go
++++ b/packages/envoy/internal/catchup/backlog/mail.go
+@@ -195,7 +195,7 @@
+ 	w := &session[T]{
+ 		sid: request.SID, session: id, came: now, after: request.After,
+ 		dueIndex: -1, pageIndex: -1,
+-		newest: listed[0], rowed: request.Rowed, listed: listed, missing: listed[old:], unseen: slices.Clone(listed), blind: !request.Whole, whole: request.Whole,
++		newest: listed[0], rowed: request.Rowed, listed: listed, missing: listed[old:], unseen: slices.Clone(listed), blind: false, whole: request.Whole,
+ 	}
+ 	m.sessions[id] = w
+ 	m.prunesArrivals(now)

@@ -1,0 +1,15 @@
+# nats-handed-on-heard-by-each-replica: a replica takes questions for old mail without the right to read it.
+# package: ./internal/catchup/
+# must fail: TestOnlyTheHolderOfTheRightHearsQuestionsForOldMail
+--- a/packages/envoy/internal/catchup/duties.go
++++ b/packages/envoy/internal/catchup/duties.go
+@@ -52,6 +52,9 @@
+ 		},
+ 	}
+ 	serving := func(ctx context.Context) error { return s.standing().serving(ctx) }
++	p, release := s.hold()
++	defer release()
++	_, _ = s.takesHandedOn(p)
+ 	var kept sync.WaitGroup
+ 	kept.Go(func() { s.keepDuty(ctx, settings, dutyRenewal, duties.Renewal(s.clock, s.keeper, s.seen)) })
+ 	kept.Go(func() { s.keepDuty(ctx, settings, dutyLists, duties.Comparison(s.clock, s.keeper, serving)) })

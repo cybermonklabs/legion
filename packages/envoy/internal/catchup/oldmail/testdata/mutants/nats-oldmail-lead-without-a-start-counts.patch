@@ -1,0 +1,14 @@
+# nats-oldmail-lead-without-a-start-counts: a server counts as asked although no answer says since when it leads.
+# package: ./internal/catchup/oldmail/
+# must fail: TestAServerLacksACopyOnlyWhereItLedBeforeAndAfterTheAnswer/no_answer_says_since_when_it_leads
+--- a/packages/envoy/internal/catchup/oldmail/find.go
++++ b/packages/envoy/internal/catchup/oldmail/find.go
+@@ -100,7 +100,7 @@
+ 	if err != nil {
+ 		return err
+ 	}
+-	if before.since.IsZero() || after.server != before.server || !after.since.Equal(before.since) {
++	if after.server != before.server || !after.since.Equal(before.since) {
+ 		return errLeadStays
+ 	}
+ 	for _, i := range without {

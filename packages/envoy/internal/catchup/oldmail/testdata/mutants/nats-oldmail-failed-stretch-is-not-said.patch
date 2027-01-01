@@ -1,0 +1,13 @@
+# nats-oldmail-failed-stretch-is-not-said: nobody hears that a stretch had no answer.
+# package: ./internal/catchup/oldmail/
+# must fail: TestAConsumerWithoutAWordIsSaid/a_run_has_no_answer
+--- a/packages/envoy/internal/catchup/oldmail/hold.go
++++ b/packages/envoy/internal/catchup/oldmail/hold.go
+@@ -294,7 +294,6 @@
+ 	switch {
+ 	case ctx.Err() != nil:
+ 	case err != nil:
+-		h.Silent(err)
+ 		_ = h.Clock.Sleep(ctx, readsAgain)
+ 	case unread != nil:
+ 		_ = h.Clock.Sleep(ctx, readsAgain)

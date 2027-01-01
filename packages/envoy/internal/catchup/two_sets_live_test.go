@@ -141,6 +141,27 @@ func TestAPageIsNotSentOnceOneOfItsThreeConnectionsWasReplaced(t *testing.T) {
 	}
 }
 
+func TestOldMailComesFromTheServersOfTheMail(t *testing.T) {
+	const session = "ses_reads"
+	h := startTwoSets(t)
+	h.declaresTheReader()
+	signed, places := h.signsIn(h.login(everyone), 3, session)
+	s, own := signed[0], seqsOf(places[0])
+	h.loses(session, own[1])
+	other := h.run(runsAs{noOldMail: true})
+	reads := h.run(runsAs{duties: true})
+	h.comes("the replica to hold the right to read", reads, func() bool { return reads.holds(t, "backlog") })
+	require.NoError(t, reads.service.LeaveQueues())
+	p := s.program(other)
+	p.reads()
+	require.Equal(t, []uint64{own[0], own[2]}, p.got[session])
+	require.Len(t, p.told, 1)
+	for _, gap := range p.told {
+		require.Equal(t, own[1], gap.LastLost)
+	}
+	require.NotZero(t, other.metric(t, `envoy_catchup_calls_total{call="mail",outcome="handed_on"}`))
+}
+
 func (h *hub) stops(t *testing.T) (startsAgain func() *natsgo.Conn) {
 	t.Helper()
 	held := map[string]string{}

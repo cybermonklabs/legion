@@ -1,0 +1,14 @@
+# nats-oldmail-numbers-of-other-mailboxes-count: what the servers have now is said of the numbers of earlier mailboxes.
+# package: ./internal/catchup/oldmail/
+# must fail: TestTheReaderSaysOfEachNumberWhatTheServersHave/not_of_other_mailboxes
+--- a/packages/envoy/internal/catchup/oldmail/hold.go
++++ b/packages/envoy/internal/catchup/oldmail/hold.go
+@@ -211,7 +211,7 @@
+ 	if err != nil && asked.Err() == nil {
+ 		h.Silent(err)
+ 	}
+-	if at, unread := h.identifies(ctx); err != nil || unread != nil || at.Name != q.mailbox {
++	if at, unread := h.identifies(ctx); err != nil || unread != nil || at.Name == "" {
+ 		found = nil
+ 	}
+ 	q.answer <- found

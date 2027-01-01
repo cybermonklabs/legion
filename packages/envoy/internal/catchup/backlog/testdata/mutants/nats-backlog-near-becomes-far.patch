@@ -1,0 +1,12 @@
+# nats-backlog-near-becomes-far: mailbox growth makes a waiting near session far.
+# package: ./internal/catchup/backlog/
+# must fail: TestFullPlayNear
+--- a/packages/envoy/internal/catchup/backlog/position.go
++++ b/packages/envoy/internal/catchup/backlog/position.go
+@@ -33,4 +33,4 @@
+ func (m *Mail[T]) comesNear(w *session[T]) {
+-	if !w.near && m.needsNear(w) {
+-		w.near = true
++	if m.needsNear(w) != w.near {
++		w.near = !w.near
+ 		m.joins(w)

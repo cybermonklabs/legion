@@ -1,0 +1,14 @@
+# nats-stores-broken-copy-is-no-answer: a page gives nothing of an entry with a broken header.
+# package: ./internal/catchup/stores/
+# must fail: TestAPageOfCopiesCountsOnlyBetweenTwoReadings
+--- a/packages/envoy/internal/catchup/stores/mailbox_page.go
++++ b/packages/envoy/internal/catchup/stores/mailbox_page.go
+@@ -33,7 +33,7 @@
+ // bus.ErrBrokenHeader.
+ func (p *MailboxPage) Read(ctx context.Context, seq uint64) (bus.StreamValue, error) {
+ 	got, err := bus.ReadExactValue(ctx, p.store.api, native.MailboxStream, seq)
+-	if err != nil && !errors.Is(err, bus.ErrBrokenHeader) {
++	if err != nil || errors.Is(err, bus.ErrBrokenHeader) {
+ 		return bus.StreamValue{}, err
+ 	}
+ 	p.mu.Lock()

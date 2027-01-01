@@ -1,0 +1,23 @@
+# nats-backlog-page-ends-on-a-stray: a page can end on an unlisted copy inside the list, and pushes out the listed one.
+# package: ./internal/catchup/backlog/
+# must fail: TestChainPageEndsOnNoStrayInsideTheList
+--- a/packages/envoy/internal/catchup/backlog/mail.go
++++ b/packages/envoy/internal/catchup/backlog/mail.go
+@@ -92,16 +92,7 @@
+ 	if len(w.ready) == 0 || len(w.missing) == 0 {
+ 		return w.ready
+ 	}
+-	copies := w.ready[:len(w.ready)-1]
+-	for n := len(copies); n != 0 && len(copies)-n < PageMinimum; n-- {
+-		if number := copies[n-1].Number; copies[n-1].lost || !w.lacks(number) {
+-			return copies[:n]
+-		}
+-	}
+-	if len(copies) < PageMinimum {
+-		return nil
+-	}
+-	return copies
++	return w.ready[:len(w.ready)-1]
+ }
+ 
+ func (w *session[T]) next() uint64 {

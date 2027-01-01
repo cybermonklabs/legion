@@ -36,12 +36,14 @@ NATS_MUTANT_PACKAGES=(
 	internal/catchup
 	internal/catchup/mailrules
 	internal/catchup/stores
+	internal/catchup/backlog
 	internal/catchup/calls
 	internal/catchup/chains
 	internal/catchup/copies
 	internal/catchup/duties
 	internal/catchup/forms
 	internal/catchup/lists
+	internal/catchup/oldmail
 	internal/catchup/topics
 	internal/kvpublish
 	internal/roleservice
@@ -94,7 +96,7 @@ A nats-*.patch lives in the testdata/mutants of natsgrant, natslayout, natslayou
 natslayout/verify, natscensus, natsproof, listenerwire/native, internal/cipher/natscallout, internal/cipher/closer,
 internal/cipher/ends, internal/cipher/sessionlist,
 internal/cipher/sessionpath, internal/cipher/oauthstore, internal/cipher/api, internal/cipher/oauth,
-internal/cipher/projectaccess, internal/dispatch/access, internal/ciphertoken, internal/cipherclient, natscred, internal/bus, internal/catchup, internal/catchup/calls, internal/catchup/chains, internal/catchup/copies, internal/catchup/duties, internal/catchup/forms, internal/catchup/lists, internal/catchup/mailrules, internal/catchup/stores, internal/catchup/topics, internal/kvpublish, internal/roleservice, scripts/testdata/revocation-probe, infra/core,
+internal/cipher/projectaccess, internal/dispatch/access, internal/ciphertoken, internal/cipherclient, natscred, internal/bus, internal/catchup, internal/catchup/backlog, internal/catchup/calls, internal/catchup/chains, internal/catchup/copies, internal/catchup/duties, internal/catchup/forms, internal/catchup/lists, internal/catchup/mailrules, internal/catchup/oldmail, internal/catchup/stores, internal/catchup/topics, internal/kvpublish, internal/roleservice, scripts/testdata/revocation-probe, infra/core,
 infra/gcp, infra/barrierread, infra/census, infra/hubfile, infra/accountgate or infra/provider.
 Its header names each package whose tests must fail,
 `# package: ./<dir>/` (a directory of packages/envoy, such as ./natsgrant/ or ./infra/core/),

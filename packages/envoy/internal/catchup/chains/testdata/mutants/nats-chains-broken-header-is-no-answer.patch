@@ -1,0 +1,14 @@
+# nats-chains-broken-header-is-no-answer: an entry with a broken header counts as one of which the leader says nothing, so no other server is asked for it.
+# package: ./internal/catchup/chains/
+# must fail: TestASingleGetSaysWhatStandsThere/a_broken_header
+--- a/packages/envoy/internal/catchup/chains/fetch.go
++++ b/packages/envoy/internal/catchup/chains/fetch.go
+@@ -104,7 +104,7 @@
+ 	}
+ 	for try := 1; ctx.Err() == nil; try++ {
+ 		value, err := w.once(ctx, from, seq)
+-		if err == nil || errors.Is(err, bus.ErrBrokenHeader) {
++		if err == nil {
+ 			read := readAs(session, value)
+ 			if read.found == Here {
+ 				w.took(read.entry)
