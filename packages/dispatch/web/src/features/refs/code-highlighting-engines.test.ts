@@ -16,6 +16,8 @@ const corpus = {
   python: true,
   typescript: true,
   javascript: true,
+  tsx: true,
+  jsx: true,
   json: true,
   yaml: true,
   toml: true,

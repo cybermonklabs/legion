@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  In an agent's live view, a code diff of a .tsx, .jsx, .mjs, .cjs, .mts, .cts, .h, .hh, .hpp, .cc,
+  .cxx or .v file now shows in the colours of its language, as a .ts diff did, and a GitHub snippet
+  of a .v file shows in Coq's colours. A .tsx or .jsx file, and a Markdown code block marked tsx or
+  jsx, now takes the colours of TSX or JSX, so the lines that hold markup read right.
+time: 2027-01-01T17:35:08Z
+custom:
+  Issue: LINUX-2501

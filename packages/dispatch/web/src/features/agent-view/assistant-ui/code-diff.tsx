@@ -48,6 +48,7 @@ import {
 } from "../../../theme/classes";
 import { dangerText, textPrimaryOnCanvas } from "../../../theme/shell-classes";
 import { requestCodeHighlighting } from "../../refs/code-highlighting";
+import { type CodeLanguage, fileLanguage } from "../../refs/code-languages";
 
 type DiffKind = AgentStreamDiffHunk["lines"][number]["kind"];
 
@@ -65,12 +66,6 @@ const LINE_LOOK: Record<DiffKind, string> = {
 
 export const DIFF_NAME = "Changed lines";
 
-function extensionOf(path: string): string | undefined {
-  const name = path.slice(path.lastIndexOf("/") + 1);
-  const dot = name.lastIndexOf(".");
-  return dot <= 0 ? undefined : name.slice(dot + 1);
-}
-
 function tokenStyle(style: string): CSSProperties {
   const properties: Record<string, string> = {};
   for (const declaration of style.split(";")) {
@@ -81,7 +76,7 @@ function tokenStyle(style: string): CSSProperties {
   return properties;
 }
 
-function useCodeTokens(text: string, language: string | undefined): readonly CodeToken[] {
+function useCodeTokens(text: string, language: CodeLanguage | undefined): readonly CodeToken[] {
   const key = `${language ?? ""}\n${text}`;
   const [drawn, setDrawn] = useState<{ key: string; tokens: readonly CodeToken[] }>();
   useEffect(() => {
@@ -126,7 +121,7 @@ function Hunk({
   language,
 }: {
   hunk: AgentStreamDiffHunk;
-  language: string | undefined;
+  language: CodeLanguage | undefined;
 }): ReactNode {
   const text = hunk.lines.map((line) => line.text).join("\n");
   const tokens = useCodeTokens(text, language);
@@ -179,7 +174,7 @@ function counts(file: AgentStreamDiffFile): { added: number; removed: number } {
 
 export function CodeDiff({ file }: { file: AgentStreamDiffFile }): ReactNode {
   const { added, removed } = counts(file);
-  const language = extensionOf(file.path);
+  const language = fileLanguage(file.path);
   const keys = occurrenceKeys(file.hunks, ({ newStart, oldStart }) => `${oldStart}-${newStart}`);
   return (
     <div
