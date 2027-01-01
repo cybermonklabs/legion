@@ -1,11 +1,11 @@
---- a/packages/envoy/cmd/listener/private_frames.go
-+++ b/packages/envoy/cmd/listener/private_frames.go
-@@ -90,7 +90,7 @@
- }
- 
- func privateListVerdict(originFamily string, present func() bool) frameVerdict {
--	if originFamily != otherOrigin && !present() {
-+	if originFamily == slackOrigin && !present() {
- 		return frameGivesBack()
+--- a/packages/envoy/cmd/listener/expiry_access.go
++++ b/packages/envoy/cmd/listener/expiry_access.go
+@@ -119,5 +119,8 @@
+ 	if m.private == nil && !facts.PrivateRecord && facts.Login == "" {
+ 		return framePasses()
  	}
- 	return framePasses()
++	if facts.OriginFamily == "" {
++		facts.OriginFamily = string(visible.OtherOrigin)
++	}
+ 	return privateAnswerVerdict(visible.JudgeRecorded(privateReader(sessionID, m.privateScope(sessionID)), m.private.visibilityList(), facts.Recorded()))
+ }

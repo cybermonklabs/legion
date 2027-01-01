@@ -112,16 +112,14 @@ type grouped struct {
 	effect  string
 	step    step
 	claimed bool
-	pending bool
+	held    bool
 	next    decided
 	applied []Applied
 }
 
-func (g *grouped) refused() bool { return g.claimed && !g.pending }
-
 func (g *grouped) result() Result {
 	result := Result{Kind: g.msg.Kind, Replay: g.msg.Replayed, Repair: g.msg.Repair}
-	if g.refused() {
+	if g.claimed && !g.held {
 		result.Refused, result.Err = RefusedDuplicate, &Refusal{Reason: RefusedDuplicate, Err: errApplied}
 		return result
 	}
@@ -155,11 +153,6 @@ func (g *goneBack) Unwrap() error { return g.err }
 
 var errOvertaken = errors.New("cievents: another transaction stored a row of the batch between its read and its write")
 
-const (
-	saveBatch    = `savepoint ci_batch`
-	restoreBatch = `rollback to savepoint ci_batch`
-)
-
 type batchApply struct {
 	pool     *store.Pool
 	tx       pgx.Tx
@@ -167,13 +160,12 @@ type batchApply struct {
 	messages []decoded
 	results  []Result
 
+	savepoint pgx.Tx
 	saved     int
-	open      bool
 	stretch   []*grouped
 	rounds    [][]*grouped
 	after     map[string]int
 	overtaken bool
-	held      []func()
 }
 
 func (b *batchApply) inGroups(ctx context.Context) error {
@@ -193,17 +185,12 @@ func (b *batchApply) inGroups(ctx context.Context) error {
 			at += len(receipts) - 1
 			continue
 		}
-		if err := b.alone(ctx, at, d); err != nil {
+		var err error
+		if b.results[at], err = applyOne(ctx, b.tx, b.registry, d, false); err != nil {
 			return err
 		}
 	}
-	if err := b.sendStretch(ctx); err != nil {
-		return err
-	}
-	for _, hold := range b.held {
-		hold()
-	}
-	return nil
+	return b.sendStretch(ctx)
 }
 
 func (b *batchApply) add(next *grouped) {
@@ -247,26 +234,18 @@ func (b *batchApply) storeReceipts(ctx context.Context, at int, receipts []Messa
 	return nil
 }
 
-func (b *batchApply) alone(ctx context.Context, at int, d decoded) error {
-	if hold := d.raw.Hold; b.open && hold != nil {
-		d.raw.Hold = func(id, effect string, work func(HeldMessage)) {
-			b.held = append(b.held, func() { hold(id, effect, work) })
-		}
-	}
-	var err error
-	b.results[at], err = applyOne(ctx, b.tx, b.registry, d, false)
-	return err
-}
-
 func (b *batchApply) sendStretch(ctx context.Context) error {
 	if len(b.stretch) == 0 {
 		return nil
 	}
-	var group pgx.Batch
-	if !b.open {
-		b.open, b.saved = true, b.stretch[0].at
-		group.Queue(saveBatch)
+	if b.savepoint == nil {
+		savepoint, err := b.tx.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		b.savepoint, b.saved = savepoint, b.stretch[0].at
 	}
+	var group pgx.Batch
 	for i, round := range b.rounds {
 		queueRoundReads(&group, round)
 		if err := b.send(ctx, &group); err != nil {
@@ -274,7 +253,7 @@ func (b *batchApply) sendStretch(ctx context.Context) error {
 		}
 		group = pgx.Batch{}
 		for _, g := range round {
-			if !g.refused() {
+			if !g.claimed {
 				g.next = g.step.decide()
 				g.applied = []Applied{g.next.applied}
 			}
@@ -331,11 +310,9 @@ func queueRoundReads(group *pgx.Batch, round []*grouped) {
 	}
 	group.Queue(readClaims, ids, effects).Query(func(rows pgx.Rows) error {
 		for i := 0; rows.Next(); i++ {
-			var claimed, held bool
-			if err := rows.Scan(&claimed, &held); err != nil {
+			if err := rows.Scan(&round[i].claimed, &round[i].held); err != nil {
 				return err
 			}
-			round[i].claimed, round[i].pending = claimed, claimed && held
 		}
 		return rows.Err()
 	})
@@ -358,14 +335,11 @@ func (b *batchApply) queueRoundWrites(group *pgx.Batch, round []*grouped) {
 		})
 	}
 	for _, g := range round {
-		if g.refused() {
+		if g.claimed {
 			continue
 		}
 		for _, w := range g.next.writes {
 			b.queueWrite(group, w)
-		}
-		if g.pending {
-			group.Queue(dropHeldClaim, g.msg.ID, g.effect)
 		}
 		if readsDebt(g.msg, g.effect, g.applied[0]) {
 			group.Queue(readDebt, g.msg.ID, g.msg.Kind).QueryRow(func(row pgx.Row) error {

@@ -43,6 +43,8 @@ const (
 
 var typedKinds = []string{graphstore.TupleDecidedBy, TupleFromAsk, TupleShaped}
 
+var typedSupertags = []string{DecisionSupertag, ReadingSupertag}
+
 var decisionValues = [...]string{ValueUncertainty, ValueUncertaintyReason, ValueReplaced}
 
 type TypedFacts struct {
@@ -395,14 +397,18 @@ func (d *DecisionIndexing) planTies(ctx context.Context, q store.Queryer, index 
 	blocks := index.blocks
 	if len(d.blocks.placedIDs) > 0 {
 		blocks = maps.Clone(index.blocks)
+		if blocks == nil {
+			blocks = make(map[string]storedBlock, len(d.blocks.placedIDs))
+		}
 		for _, id := range d.blocks.placedIDs {
-			if row, stored := blocks[id]; stored {
+			if row, stored := blocks[id]; stored || index.partial {
 				row.node = blockNodeAddress(d.blocks.refKey, id)
 				blocks[id] = row
 			}
 		}
+		d.blocks.numberHeld(blocks)
 	}
-	d.held = BlockIndex{blocks: blocks, respellable: index.respellable, links: held, stand: index.stand, placed: placed}
+	d.held = BlockIndex{blocks: blocks, respellable: index.respellable, links: held, stand: index.stand, placed: placed, partial: index.partial}
 	return nil
 }
 
@@ -430,29 +436,29 @@ func (d DecisionIndexing) Queue(batch *store.WriteBatch) error {
 
 func unheldTypedNodes(ctx context.Context, q store.Queryer, artifactID string, document IndexedVersion, versionAt time.Time, version versionNodes, supertags map[string]string) ([]graphstore.Node, error) {
 	refKey := document.RefKey
+	prefix := refKey + "#"
+	typed := store.QuoteLiterals(typedSupertags)
 	rows, err := q.Query(ctx, `
-		with candidates as (
-			select d.node_address as id from document_blocks d
-			where d.artifact_id = $1::uuid and d.node_kind = $3 and d.type = any($4::text[])
-			union
-			select part.from_id from (`+graphstore.CurrentTupleRead(`t.kind, t.from_kind, t.from_id`, `t.from_kind, t.from_id, t.asserted`,
-		`t.to_kind = 'artifact' and t.to_id = $2 and t.kind = '`+graphstore.TuplePartOf+`'`)+`) part
-			where part.asserted and part.from_kind = $3
-			union
-			select r.node_address from block_refs r where r.artifact_id = $1::uuid and r.node_kind = $3
-		),
-		typed as (
-			select node.id, node.supertag from candidates c
-			cross join lateral (
-				select g.id, g.supertag from graph_nodes g
-				where g.kind = $3 and g.id = c.id and g.state <> $5 and g.supertag = any($4::text[])
-				offset 0
-			) node
+		with typed as materialized (
+			select node.id, node.supertag from graph_nodes node
+			where node.kind = '`+BlockNodeKind+`' and node.supertag in (`+typed+`) and node.state <> '`+graphstore.StateGone+`'
+			and node.id ~>=~ ($2::text || '#') and node.id ~<~ ($2::text || '$')
+			and exists (
+				select 1 from document_blocks d
+				where d.node_kind = '`+BlockNodeKind+`' and d.node_address = node.id and d.artifact_id = $1::uuid and d.type in (`+typed+`)
+				union all
+				select 1 from block_refs r
+				where r.node_kind = '`+BlockNodeKind+`' and r.node_address = node.id and r.artifact_id = $1::uuid
+				union all
+				select 1 from (`+graphstore.CurrentTupleRead(`t.kind, t.from_kind, t.from_id`, `t.asserted`,
+		`t.from_kind = '`+BlockNodeKind+`' and t.from_id = node.id and t.to_kind = 'artifact' and t.to_id = $2 and t.kind = '`+graphstore.TuplePartOf+`'`)+`) part
+				where part.asserted
+			)
 		),
 		holders as (
-			select $3::text as kind, id from typed where supertag = $6
+			select '`+BlockNodeKind+`' as kind, id from typed where supertag = '`+DecisionSupertag+`'
 			union all
-			select $7::text, q.id::text from asks q where q.block_artifact_id = $1::uuid
+			select '`+graphstore.KindAsk+`', q.id::text from asks q where q.block_artifact_id = $1::uuid
 		)
 		select id, supertag from typed
 		union
@@ -461,12 +467,11 @@ func unheldTypedNodes(ctx context.Context, q store.Queryer, artifactID string, d
 		`t.to_kind = h.kind and t.to_id = h.id and t.kind = '`+graphstore.TuplePartOf+`' and t.to_kind <> '`+graphstore.KindValue+`'`)+`) part
 		cross join lateral (
 			select g.id, g.supertag from graph_nodes g
-			where g.kind = $3 and g.id = part.from_id and g.state <> $5 and g.supertag = $8
+			where g.kind = '`+BlockNodeKind+`' and g.id = part.from_id and g.state <> '`+graphstore.StateGone+`' and g.supertag = '`+ReadingSupertag+`'
 			offset 0
 		) node
-		where part.asserted and part.from_kind = $3
-	`, artifactID, refKey, BlockNodeKind, []string{DecisionSupertag, ReadingSupertag}, graphstore.StateGone,
-		DecisionSupertag, graphstore.KindAsk, ReadingSupertag)
+		where part.asserted and part.from_kind = '`+BlockNodeKind+`'
+	`, artifactID, refKey)
 	if err != nil {
 		return nil, fmt.Errorf("read the decisions and readings the store places in %s: %w", refKey, err)
 	}
@@ -477,7 +482,7 @@ func unheldTypedNodes(ctx context.Context, q store.Queryer, artifactID string, d
 			rows.Close()
 			return nil, fmt.Errorf("scan a decision or a reading the store places in %s: %w", refKey, err)
 		}
-		if strings.HasPrefix(address, refKey+"#") {
+		if strings.HasPrefix(address, prefix) {
 			held[address] = supertag
 		}
 	}
@@ -652,7 +657,7 @@ func PlanQuestionCitations(ctx context.Context, q store.Queryer, index BlockInde
 		b.ids, b.types, b.sums = append(b.ids, block.ID), append(b.types, block.Type), append(b.sums, sum)
 		b.excerpts = append(b.excerpts, BlockExcerpt(body, origins))
 		b.textIDs, b.texts = append(b.textIDs, block.ID), append(b.texts, &body)
-		held[block.ID] = storedBlock{sum: sum, joined: now, node: namedNode(refKey, block.ID, nodes.fits(position))}
+		held[block.ID] = storedBlock{sum: sum, typ: block.Type, joined: now, node: namedNode(refKey, block.ID, nodes.fits(position))}
 		if !nodes.fits(position) {
 			continue
 		}
@@ -660,13 +665,14 @@ func PlanQuestionCitations(ctx context.Context, q store.Queryer, index BlockInde
 		placed = append(placed, blockNode(address, record, at, graphstore.StateLive, typed.supertag(block.ID, block.Type), true))
 		members = append(members, membership(address, refKey, now, record.Writer))
 	}
-	if err := b.planTextSince(ctx, q, index); err != nil {
+	if err := b.planTextSince(ctx, q, index, nil); err != nil {
 		return QuestionCitations{}, err
 	}
 	parents, placement, err := b.planBlockParents(ctx, q, index, nodes, typed.askParents, added, record.Writer)
 	if err != nil {
 		return QuestionCitations{}, err
 	}
+	b.numberHeld(held)
 	links, heldLinks, err := b.planBlockRefs(ctx, q, index, record.Writer)
 	if err != nil {
 		return QuestionCitations{}, fmt.Errorf("plan the links of the blocks of %s citing a question its settlement opened: %w", artifactID, err)

@@ -26,7 +26,6 @@ let project: {
 };
 let assignee: string;
 let sources: Record<string, Record<string, string>>;
-let delivery: Record<string, unknown> | null;
 let newIssue: { label: string; session: string };
 let otherProjects: number;
 
@@ -36,7 +35,6 @@ beforeEach(() => {
   project = { key: "CORE", gated_steps: [], proven_sessions: false };
   assignee = "old@example.com";
   sources = { "architecture-sources": {}, "spec-sources": {} };
-  delivery = null;
   otherProjects = 0;
   newIssue = { label: "", session: "" };
   server = Bun.serve({
@@ -48,7 +46,7 @@ beforeEach(() => {
       const text = await request.text();
       const body = text ? (JSON.parse(text) as Record<string, unknown>) : null;
       requests.push({ method: request.method, path, query: url.search, body });
-      const writer = body?.actor;
+      const writer = body?.["actor"];
       if (
         request.method !== "GET" &&
         (!writer ||
@@ -86,22 +84,9 @@ beforeEach(() => {
           { ...project, ...(assigned ? { default_assignee: assignee } : {}) },
         ]);
       }
-      if (path === "/api/v2/settings/delivery") {
-        if (request.method === "PUT") {
-          const { last_event_at, last_reconcile_at, last_error } = delivery ?? {};
-          delivery = {
-            ...body,
-            actor: undefined,
-            ...(last_event_at === undefined ? {} : { last_event_at }),
-            ...(last_reconcile_at === undefined ? {} : { last_reconcile_at }),
-            ...(last_error === undefined ? {} : { last_error }),
-          };
-        }
-        return Response.json(delivery);
-      }
       if (path === "/api/v2/settings/new-issue") {
         if (request.method === "PUT") {
-          newIssue = { label: String(body?.label), session: String(body?.session) };
+          newIssue = { label: String(body?.["label"]), session: String(body?.["session"]) };
         }
         if (request.method === "DELETE") {
           newIssue = { label: "environment", session: "env-session" };
@@ -134,8 +119,8 @@ beforeEach(() => {
       }
       const name = `${owner}/${repo}`;
       if (request.method === "PUT") {
-        table[name] = body?.branch as string;
-        return Response.json({ repo: name, branch: body?.branch });
+        table[name] = body?.["branch"] as string;
+        return Response.json({ repo: name, branch: body?.["branch"] });
       }
       if (request.method === "DELETE") {
         delete table[name];
@@ -154,7 +139,7 @@ async function run(...args: string[]) {
       ...bunCacheOff,
       HOME: home,
       XDG_CONFIG_HOME: join(home, "config"),
-      PATH: process.env.PATH ?? "",
+      PATH: process.env["PATH"] ?? "",
       DISPATCH_URL: server.url.origin,
       DISPATCH_TOKEN: fixtureSecret("dsp"),
       DISPATCH_STATE_DIR: home,
@@ -218,8 +203,11 @@ describe("config setting shapes through the CLI", () => {
       value: "correct@example.com",
     });
     expect(
-      requests.filter(({ path }) => path === "/api/v2/projects").map(({ query }) => query)
-    ).toEqual(["?limit=200&offset=0", "?include=default_assignee&limit=200&offset=0"]);
+      requests
+        .filter(({ path }) => path === "/api/v2/projects")
+        .map(({ query }) => query)
+        .sort()
+    ).toEqual(["?include=default_assignee&limit=200&offset=0", "?limit=200&offset=0"]);
 
     const missing = await run("get", "default-repository", "--project", "ABSENT");
     expect(missing.code).toBe(1);
@@ -335,7 +323,7 @@ describe("config setting shapes through the CLI", () => {
     expect(
       requests
         .filter((request) => request.method !== "GET")
-        .map(({ method, path, body }) => ({ method, path, branch: body?.branch ?? null }))
+        .map(({ method, path, body }) => ({ method, path, branch: body?.["branch"] ?? null }))
     ).toEqual([
       { method: "PUT", path: `${base}/acme/widgets`, branch: "main" },
       { method: "DELETE", path: `${base}/acme/widgets`, branch: null },
@@ -409,87 +397,33 @@ describe("config setting shapes through the CLI", () => {
     );
   });
 
-  test("sets delivery settings but refuses to clear them", async () => {
-    const value = {
-      deploy_repo: "acme/widgets",
-      deploy_workflow_path: ".github/workflows/deploy.yml",
-      production_job_names: ["deploy"],
-      pr_checks_workflow_path: ".github/workflows/ci.yml",
-      population_authors: ["bot"],
-    };
-    expect((await run("set", "delivery", JSON.stringify(value))).code).toBe(0);
-    const read = await run("get", "delivery");
+  test("writes back a new-issue read", async () => {
+    const value = { label: "intake", session: "session-1" };
+    newIssue = value;
+    const read = await run("get", "new-issue");
     expect(read.code).toBe(0);
-    expect(JSON.parse(read.stdout)).toEqual(value);
-    expect((await run("unset", "delivery")).code).toBe(2);
-    expect(requests.filter((request) => request.method !== "GET")).toHaveLength(1);
+    const set = await run("set", "new-issue", read.stdout);
+    expect(set.code, set.stdout + set.stderr).toBe(0);
+    expect(requests.filter(({ method }) => method === "PUT").map(({ body }) => body)).toEqual([
+      { ...value, actor: expect.objectContaining({ kind: "session", id: actor }) },
+    ]);
   });
-
-  test.each(["new-issue", "delivery"])(
-    "writes back a %s read without server fields",
-    async (setting) => {
-      const writable =
-        setting === "new-issue"
-          ? { label: "intake", session: "session-1" }
-          : {
-              deploy_repo: "acme/widgets",
-              deploy_workflow_path: ".github/workflows/deploy.yml",
-              production_job_names: ["deploy"],
-              pr_checks_workflow_path: ".github/workflows/ci.yml",
-              population_authors: ["bot"],
-            };
-      if (setting === "new-issue") newIssue = writable as { label: string; session: string };
-      else
-        delivery = {
-          ...writable,
-          last_event_at: null,
-          last_reconcile_at: "2025-01-01T00:00:00Z",
-          last_error: "previous error",
-          updated_by: { kind: "session", id: "other" },
-          updated_at: "2025-01-01T00:00:00Z",
-        };
-      const read = await run("get", setting);
-      expect(read.code).toBe(0);
-      const set = await run("set", setting, read.stdout);
-      expect(set.code, set.stdout + set.stderr).toBe(0);
-      const writes = requests.filter(({ method }) => method === "PUT");
-      expect(writes).toHaveLength(1);
-      expect(writes[0]?.body).toEqual({
-        ...writable,
-        actor: expect.objectContaining({ kind: "session", id: actor }),
-      });
-      const after = await run("get", setting);
-      expect(JSON.parse(after.stdout)).toEqual(
-        setting === "new-issue"
-          ? writable
-          : {
-              ...writable,
-              last_event_at: null,
-              last_reconcile_at: "2025-01-01T00:00:00Z",
-              last_error: "previous error",
-            }
-      );
-    }
-  );
 
   test.each([
     "actor",
     "Actor",
     "ACTOR",
-    "deploy_repo_typo",
+    "label_typo",
     "__proto__",
     "constructor",
     "write_recipients",
-  ])("refuses a %s key that no delivery field declares, and sends nothing", async (key) => {
+  ])("refuses a %s key that no new-issue field declares, and sends nothing", async (key) => {
     const value = {
       [key]: { kind: "session", id: "another-session" },
-      deploy_repo: "acme/widgets",
-      deploy_workflow_path: ".github/workflows/deploy.yml",
-      production_job_names: ["deploy"],
-      pr_checks_workflow_path: ".github/workflows/ci.yml",
-      population_authors: ["bot"],
+      label: "intake",
+      session: "session-1",
     };
-    const refused = await run("set", "delivery", JSON.stringify(value));
+    const refused = await run("set", "new-issue", JSON.stringify(value));
     expect(refused.code, refused.stdout + refused.stderr).toBe(2);
     expect(refused.stdout + refused.stderr).toContain(`"${key}"`);
     expect(requests).toEqual([]);

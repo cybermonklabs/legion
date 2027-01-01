@@ -29,7 +29,7 @@ var (
 			"pull_requests": {}, "repository": {"id": whole},
 		},
 		contracts.GithubWorkflowRun: {
-			"id": whole, "run_attempt": whole, "check_suite_id": whole, "head_sha": whole, "head_branch": whole,
+			"id": whole, "name": whole, "run_attempt": whole, "check_suite_id": whole, "head_sha": whole, "head_branch": whole,
 			"path": whole, "event": whole, "status": whole, "conclusion": whole,
 			"run_started_at": whole, "updated_at": whole, "repository": {"full_name": whole, "default_branch": whole},
 		},

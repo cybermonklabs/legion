@@ -7,15 +7,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/contracts"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
@@ -39,16 +35,14 @@ func (s *Server) ResolveDeliveryTarget(ctx context.Context, route model.Route, d
 	if err != nil {
 		return DeliveryTarget{resolveError: deliveryErrorText(err)}
 	}
-	if target.State == dispatchenvoy.StateGone {
-		return DeliveryTarget{
-			sessionID: target.SessionID, title: target.Title, resolveError: contracts.NoLiveSession + " " + target.SessionID,
-		}
+	found := DeliveryTarget{sessionID: target.SessionID, title: target.Title, holderEpoch: target.HolderEpoch}
+	switch {
+	case target.State == dispatchenvoy.StateGone:
+		found.resolveError = contracts.NoLiveSession + " " + target.SessionID
+	case !apiaccess.AdvertisesDelivery(target, delivery):
+		found.resolveError = modeRefusalText(target.SessionID, target.Title, delivery)
 	}
-	if !apiaccess.AdvertisesDelivery(target, delivery) {
-		return DeliveryTarget{sessionID: target.SessionID, title: target.Title,
-			resolveError: modeRefusalText(target.SessionID, target.Title, delivery)}
-	}
-	return DeliveryTarget{sessionID: target.SessionID, title: target.Title}
+	return found
 }
 
 func modeRefusalText(sessionID, title, delivery string) string {
@@ -57,8 +51,10 @@ func modeRefusalText(sessionID, title, delivery string) string {
 
 type DeliveryTarget struct {
 	sessionID, title, resolveError string
+	holderEpoch                    uint64
 	redirect                       *handoffRedirect[DeliveryTarget]
 	unheldRole                     string
+	nobodyHolds                    bool
 }
 
 type handoffRedirect[A any] struct {
@@ -75,14 +71,14 @@ func unknownSessionTarget(sessionID string, err error) DeliveryTarget {
 }
 
 func unheldRoleTarget(roleToken string, err error) DeliveryTarget {
-	answer := DeliveryTarget{resolveError: deliveryErrorText(err)}
+	answer := DeliveryTarget{resolveError: deliveryErrorText(err), nobodyHolds: true}
 	if !dispatchenvoy.RoleAnswers(err) {
 		if _, _, _, ok := legionclaim.CutClaimToken(roleToken); ok {
 			answer.unheldRole = roleToken
 		}
 		return answer
 	}
-	return DeliveryTarget{redirect: &handoffRedirect[DeliveryTarget]{keepForRole: roleToken, listenerAnswer: answer}}
+	return DeliveryTarget{nobodyHolds: true, redirect: &handoffRedirect[DeliveryTarget]{keepForRole: roleToken, listenerAnswer: answer}}
 }
 
 const listenerNotConfiguredText = "envoy listener: ENVOY_URL is not configured"
@@ -142,63 +138,4 @@ func receiptError(failure *string) string {
 		return ""
 	}
 	return *failure
-}
-
-func settleDeliveryAttempt[T any](
-	ctx context.Context,
-	s *apiMoveCore.Server,
-	reported T,
-	settle func(context.Context, pgx.Tx) (T, error),
-	answered func(context.Context, pgx.Tx) (row T, mine bool, replyID *string, err error),
-	receiptOf func(T) model.Event,
-	stated func(b *store.WriteBatch, attempt T) error,
-) (T, error) {
-	var zero T
-	tx, err := (&Server{Server: s}).beginDeliverySettlement(ctx)
-	if err != nil {
-		return zero, err
-	}
-	defer tx.Rollback(ctx)
-	if err := s.Deps.Events.LockOwners(ctx, tx, receiptOf(reported)); err != nil {
-		return zero, err
-	}
-	var attempt T
-	wrote := false
-	if settle != nil {
-		attempt, err = settle(ctx, tx)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return zero, err
-		}
-		wrote = err == nil
-	}
-	if !wrote {
-		settled, mine, replyID, err := answered(ctx, tx)
-		if err != nil {
-			return zero, err
-		}
-		if !mine || replyID == nil {
-			if err := tx.Commit(ctx); err != nil {
-				return zero, err
-			}
-			return settled, nil
-		}
-		attempt = settled
-	}
-	var event model.Event
-	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		if err := s.Deps.Events.QueueAppend(b, receiptOf(attempt), func(written model.Event) { event = written }); err != nil {
-			return err
-		}
-		if stated == nil || !wrote {
-			return nil
-		}
-		return stated(b, attempt)
-	}); err != nil {
-		return zero, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return zero, err
-	}
-	s.Publish(ctx, event)
-	return attempt, nil
 }

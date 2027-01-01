@@ -19,7 +19,6 @@ func TestAnOrdinaryCIEventIsAppliedWhileTheAnswersStandStill(t *testing.T) {
 	ctx := t.Context()
 	r := newCIRig(t, cievents.Default(), ciRigOptions{noDurable: true})
 	r.standIn()
-	makeDedicatedTestStream(t, r.js, cievidence.CopiesStream, cievidence.CopiesSubjects)
 	makeDedicatedTestConsumer(t, r.js, cievidence.CopiesStream, envoybustest.DispatchCIDurable, cievidence.CopiesSubjects)
 
 	held := r.tuning
@@ -54,7 +53,6 @@ func TestAnOrdinaryCIEventIsAppliedWhileTheAnswersStandStill(t *testing.T) {
 	}
 	event := ciEnvelope(contracts.GithubCheckRun, "ordinary",
 		runSeed{id: 9000, suite: 6, sha: ordinary, status: "completed", conclusion: "success", at: time.Now()}.delivery("completed"))
-	event.Topic = contracts.GitHubCICopyReferenceStreamSubject(event.Topic)
 	r.publish(event)
 	testwait.Until(t, "the ordinary event to be recorded while the answers stand still", func() (string, bool) {
 		n := recorded(ordinary)

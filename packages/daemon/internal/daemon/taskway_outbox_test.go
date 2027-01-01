@@ -3,6 +3,7 @@ package daemon
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -77,27 +78,19 @@ func TestUnboundWordsLeaveTheNextCommandTaskFreeToBind(t *testing.T) {
 					payload.Task, payload.Phase = "", phase.Implementing
 				}
 				row := leasedOutboxRow(t, st.Pool(), records, mustOutboxRow(t, issue.Key, payload, time.Now()))
-				if err := runner.execute(ctx, row); err != nil {
+				var words *finishedWith
+				if err := runner.execute(ctx, row); err != nil && !errors.As(err, &words) {
 					t.Fatal(err)
 				}
-				if err := runner.finish(ctx, row, nil); err != nil {
+				if err := runner.finish(ctx, row, words); err != nil {
 					t.Fatal(err)
 				}
 				held := machine.Claim()
-				if payload.News {
-					if held.LastStartRow != before.LastStartRow || held.Generation != before.Generation {
-						t.Fatalf("news-only row changed its start: before=%+v after=%+v", before, held)
-					}
-					if !strings.Contains(logs.String(), "this role takes its tasks by command") {
-						t.Fatalf("missing news refusal reason: %s", logs.String())
-					}
-				} else {
-					if held.LastStartRow != row.ID {
-						t.Fatalf("start row=%d, want %d", held.LastStartRow, row.ID)
-					}
-					if strings.Count(logs.String(), "outbox start words were not sent because the task comes from Dispatch") != 1 || !strings.Contains(logs.String(), `"level":"WARN"`) {
-						t.Fatalf("missing one warning: %s", logs.String())
-					}
+				if held.LastStartRow != row.ID || held.Generation != before.Generation {
+					t.Fatalf("start row=%d of process %d, want %d and the same process %d", held.LastStartRow, held.Generation, row.ID, before.Generation)
+				}
+				if queued, _, held := rowUnder(t, st.Pool(), row.ID); !held || queued.Kind != record.OutboxKindAgentMessage || !strings.Contains(string(queued.Payload), payload.Task) {
+					t.Fatalf("the start left %s %s under its row, want its words as one message", queued.Kind, queued.Payload)
 				}
 			}
 			if held := machine.Claim(); held.Pending != nil {
@@ -147,10 +140,9 @@ func TestAStartWithWordsStillStartsItsProcessWithoutACommandDelivery(t *testing.
 			r.holder(reconcileRoot, claim.RoleImplementer, supervise.StateQueued, 1)
 			r.sup.deps.TaskByCommand = func(supervise.Claim) bool { return byCommand }
 			machine := r.machine(reconcileRoot, claim.RoleImplementer, supervise.StateQueued, 1)
-			logs := &syncBuffer{}
-			r.runner.log = slog.New(slog.NewJSONHandler(logs, nil))
 			row := leasedOutboxRow(t, r.pool, r.records, mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer, Generation: 1, Task: "Implement the selected task."}, time.Now()))
-			if err := r.runner.execute(r.ctx, row); err != nil {
+			var words *finishedWith
+			if err := r.runner.execute(r.ctx, row); err != nil && !errors.As(err, &words) {
 				t.Fatal(err)
 			}
 			if c := machine.Claim(); c.LastStartRow != row.ID || (c.Pending == nil) != byCommand {
@@ -159,9 +151,8 @@ func TestAStartWithWordsStillStartsItsProcessWithoutACommandDelivery(t *testing.
 			testwait.Eventually(t, "the start launches its process", func() bool {
 				return len(r.rt.CallsOf("Spawn"))+len(r.rt.CallsOf("Resume")) == 1
 			})
-			warned := strings.Count(logs.String(), "outbox start words were not sent because the task comes from Dispatch")
-			if want := map[bool]int{false: 0, true: 1}[byCommand]; warned != want {
-				t.Fatalf("warnings=%d, want %d: %s", warned, want, logs.String())
+			if (words != nil) != byCommand || byCommand && !strings.Contains(string(words.successor.Payload), "Implement the selected task.") {
+				t.Fatalf("the start left the message %+v, want one with its words for a command process alone", words)
 			}
 		})
 	}

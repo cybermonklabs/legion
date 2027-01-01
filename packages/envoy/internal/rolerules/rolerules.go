@@ -7,7 +7,9 @@ package rolerules
 // promises nothing. Each value keeps the promises of the values below it:
 //
 //   - 0: the listener takes hand-overs from the role service.
+//   - 1: the listener reads who serves a role, itself or the role service. It passes a send, a claim, a
+//     release and a lookup of a role of the service on, and does nothing for a role that is moving.
 //
 // The release whose listener first keeps a further promise raises the value, here and in
 // docker/Dockerfile, and adds its line.
-const RoleRules = 0
+const RoleRules = 1

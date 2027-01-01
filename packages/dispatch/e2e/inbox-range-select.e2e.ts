@@ -41,7 +41,7 @@ import { asUser } from "./users";
 
 const DISMISS_PATH = "/api/v1/me/inbox/dismiss";
 
-const SNOOZE_PATH = /^\/api\/v1\/me\/asks\/([^/]+)\/snooze$/;
+const SNOOZE_PATH = /^\/api\/v2\/me\/marks\/ask\/([^/]+)$/;
 
 async function inboxPage(
   context: BrowserContext,
@@ -388,7 +388,7 @@ test("a shift-click selects the drawn rows between two checkboxes", async ({ bro
     const snoozed: string[] = [];
     page.on("request", (request) => {
       const ask = SNOOZE_PATH.exec(new URL(request.url()).pathname)?.[1];
-      if (request.method() === "PUT" && ask !== undefined) snoozed.push(ask);
+      if (request.method() === "PATCH" && ask !== undefined) snoozed.push(ask);
     });
     await mark(page, band[0] ?? "").click();
     await mark(page, band[3] ?? "").click({ modifiers: ["Shift"] });
@@ -654,7 +654,7 @@ test("one Dismiss over a range of 300 rows is one request", async ({ browser }) 
     await seedBulkReplyThreads({ count: 4, issueKey: backup.key, prefix: "Backup" });
     await page.reload();
     await expect(rows(page)).toHaveCount(50 + 4 + 4);
-    await page.route("**/api/v1/me/asks/*/snooze", () => undefined);
+    await page.route("**/api/v2/me/marks/ask/*", () => undefined);
     await selectRow(page, ask);
     await pickFromList(page.locator("[data-inbox-snooze]").first(), "Tomorrow");
     await inboxList(page)
@@ -1596,7 +1596,7 @@ test("the drawer makes the same range by click and by key", async ({ browser }) 
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1280 });
     await page.goto("/agents");
-    await expect(page.getByRole("heading", { name: "Agents" })).toBeVisible();
+    await expect(page.getByRole("heading", { exact: true, name: "Agents" })).toBeVisible();
     await page.locator("body").focus();
     await page.keyboard.press("i");
     const peek = drawer(page);

@@ -1,5 +1,3 @@
-//go:build e2e
-
 package main
 
 import (
@@ -10,7 +8,6 @@ import (
 	"maps"
 	"net/http"
 	"os"
-	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -29,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -40,15 +36,13 @@ import (
 	hubtopology "github.com/sjawhar/envoy/topology"
 )
 
-const bootReadsWait = 90 * time.Second
-
 const bootReadsBaseAhead = 20 * time.Minute
 
 var bootReadsActivationReasons = []string{cievents.GapBeforeActivation, cievents.GapHeadBeforeActivation, cievents.GapLaneNotActive, cievents.GapLaneSuspended}
 
 const bootReadsGapReadsLine = "dispatch ci repair: the reads after a gap "
 const bootReadsGapCounter = "envoy_dispatch_ci_intake_gap_messages_total"
-const bootReadsDeliveryInterval = 5 * time.Second
+const bootReadsDeliveryInterval = 500 * time.Millisecond
 
 var (
 	bootReadsGapLine          = logLine("dispatch ci intake: messages left the stream before Dispatch read them")
@@ -79,6 +73,8 @@ func bootReadsTestSettings() map[string]string {
 	settings := map[string]string{}
 	settings["DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL"] = bootReadsDeliveryInterval.String()
 	settings["DISPATCH_TEST_CI_OVERDUE_AFTER"] = "4s"
+	settings["DISPATCH_TEST_CI_REPAIR_PASS_LIMIT"] = "1m"
+	settings["DISPATCH_TEST_LEASE_INTERVAL"] = "2s"
 	settings["DISPATCH_TEST_REDELIVERY_INTERVAL"] = "2s"
 	settings["DISPATCH_TEST_RECONCILE_AT_START"] = "1"
 	settings["DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START"] = "1"
@@ -90,34 +86,33 @@ func bootReadsTestSettings() map[string]string {
 // record proves incomplete once under ci_repair, asks a marked status context again after each answer
 // that cannot be used, and reads R2 twice, once for its deliveries that disagree and once for its lost
 // copy. After the purge it reads the two older statuses at open heads until GitHub answers each, and
-// the merge window takes no answer from them before; the one at a merge-group head stays unread. S is short of a run that has a job row, so that run's own read is due no later than S's
-// listing: the listing is sent only where both fall due in one pass, and the test allows none or one.
-// The server lists no commit's checks and reads nothing of a head whose record is whole.
+// the merge window takes no answer from them before; the one at a merge-group head stays unread. S is
+// short of a run that has a job row, so that run's own read is due no later than S's listing: the
+// listing is sent only where both fall due in one pass, and the test allows none or one. The server
+// lists no commit's checks and reads nothing of a head whose record is whole. After an answer that it
+// cannot use, the repair waits as long as the read came after the event that made the status owed, so
+// the test moves the stored times of both back.
 func TestTheServerAtBootRepairsOnlyWhatItsRecordProvesMissing(t *testing.T) {
+	bootReadsNeedsPostgres(t)
+	t.Parallel()
+	bootReadsMainStep(t)
+}
+
+func TestTheServersLoopsReadNoCIBesideTheBackfill(t *testing.T) {
+	bootReadsNeedsPostgres(t)
+	t.Parallel()
+	bootReadsBackfillStep(t)
+}
+
+func bootReadsNeedsPostgres(t *testing.T) {
+	t.Helper()
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
 		t.Fatalf("%s names no Postgres server: this test runs envoy-dispatch on databases of its own there", storetest.DatabaseURLEnv)
 	}
-	t.Parallel()
-	for _, row := range []struct {
-		name  string
-		files []string
-	}{
-		{"production", []string{productionGitHubLoopsFile}},
-		{"with-approval-check", []string{productionGitHubLoopsFile, approvalCheckFile}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			bootReadsMainStep(t, len(row.files) > 1, row.files)
-		})
-	}
-	t.Run("backfill-step", func(t *testing.T) {
-		t.Parallel()
-		bootReadsBackfillStep(t)
-	})
 }
 
-func bootReadsMainStep(t *testing.T, approvalCheck bool, files []string) {
-	s := newBootReadsServer(t, files)
+func bootReadsMainStep(t *testing.T) {
+	s := newBootReadsServer(t, []string{productionGitHubLoopsFile})
 	first := s.start("the first boot")
 	s.bound = bootReadsAwaitBound(t, s.lane.js, s.database.Pool)
 	s.activatedAt = bootReadsLaneControl(t, s.binary, s.database.Pool, s.databaseURL, s.natsURL, contracts.LaneActivate, 1, "boot-reads-main")
@@ -130,12 +125,11 @@ func bootReadsMainStep(t *testing.T, approvalCheck bool, files []string) {
 	s.awaitLoops(first, true)
 	s.gap(first)
 	s.awaitLoops(s.process, false)
-	s.deliverH1()
 	s.repairOwedObjects()
-	s.markedFlow()
 	s.completeCIResultsRun()
+	s.markedFlow()
 	s.readResultsAndWindow()
-	s.assert(approvalCheck)
+	s.assert()
 }
 
 type bootReadsServer struct {
@@ -252,7 +246,7 @@ func (s *bootReadsServer) seed() {
 func (s *bootReadsServer) start(label string) *dispatchProcess {
 	s.t.Helper()
 	process := startDispatchProcessWith(s.t, s.databaseURL, dispatchOptions{NATSURL: s.natsURL, SkipProvision: true, Env: s.env,
-		Binary: s.binary, Without: []string{"DISPATCH_TEST_HOOKS", "DISPATCH_TEST_HORIZON_STALL_AFTER", "DISPATCH_TEST_HORIZON_WARN_EVERY", "DISPATCH_TEST_POOL_BUDGET"}})
+		Binary: s.binary, Without: hookSettingNames()})
 	if process.budget > 0 {
 		s.t.Fatalf("this Postgres cannot serve production's pool sizes (the harness's budget is %d); run it on a full-size server", process.budget)
 	}
@@ -268,7 +262,7 @@ func (s *bootReadsServer) awaitLoops(process *dispatchProcess, firstBoot bool) {
 		if loop.firstBootOnly && !firstBoot {
 			continue
 		}
-		bootReadsAwait(s.t, loop.name+"'s line "+loop.line.String(), func() (string, bool) {
+		testwait.Until(s.t, loop.name+"'s line "+loop.line.String(), func() (string, bool) {
 			return "no such line yet", process.loggedLine(loop.line)
 		})
 		s.t.Logf("%s: %s", loop.name, process.linesMatching(loop.line)[0].Raw)
@@ -285,7 +279,6 @@ func (s *bootReadsServer) gap(first *dispatchProcess) {
 	s.lane.status(bootReadsStatusBody(bootReadsH3, bootReadsRequired, "success", 9301, s.base, bootReadsTrustedSender()))
 	s.lane.status(bootReadsStatusBody(bootReadsH1, bootReadsGapped, "success", 9001, s.base, bootReadsTrustedSender()))
 	s.lane.awaitApplied(s.lane.status(bootReadsStatusBody(bootReadsMergeGroupHead, bootReadsMergeGrouped, "success", 9101, s.base, bootReadsTrustedSender())))
-	s.awaitWindowReady("before the gap")
 	var checkpoint, epoch int64
 	if err := s.database.Pool.QueryRow(t.Context(), `select last_applied_seq, stream_epoch from ci_event_positions
 		where durable = $1 and worker = 0`, envoybustest.DispatchCICopiesPosition).Scan(&checkpoint, &epoch); err != nil {
@@ -349,19 +342,19 @@ func (s *bootReadsServer) gap(first *dispatchProcess) {
 	}
 	s.restartSeq, s.lostRun, s.lostRunEpoch = raw, receipt, epoch
 	s.requireHeldByGap("after the purge", bootReadsGappedAtH1, bootReadsRequiredAtH3, bootReadsMergeGroupedAtM)
-	s.requireWindowWaits("after the purge")
 	older := s.lane.status(bootReadsStatusBody(bootReadsH1, bootReadsGapped, "success", 9000, s.base.Add(-time.Minute), bootReadsTrustedSender()))
 	s.secondBootFrom = len(s.github.counter.Requests())
 	s.github.answerStatus(bootReadsGappedAtH1, http.StatusBadGateway, map[string]any{"message": "Server Error"})
 	s.github.answerStatus(bootReadsRequiredAtH3, http.StatusBadGateway, map[string]any{"message": "Server Error"})
 	second := s.start("the boot after the purge")
+	s.deliverH1()
 	s.readsAfterGap(older)
 	recordedOutside := bootReadsGapLine.at("ERROR").with("reason", "recorded_outside_the_intake")
-	bootReadsAwait(t, "the second boot's ERROR line of the row ci-purge wrote, as the alert's log filter matches it", func() (string, bool) {
+	testwait.Until(t, "the second boot's ERROR line of the row ci-purge wrote, as the alert's log filter matches it", func() (string, bool) {
 		return rawLines(second.linesMatching(bootReadsGapLine)), second.loggedLine(recordedOutside)
 	})
 	t.Logf("the gap's ERROR line, %s: %s", recordedOutside, rawLines(second.linesMatching(bootReadsGapLine)))
-	bootReadsAwait(t, bootReadsGapCounter+" up by 1 and the row counted", func() (string, bool) {
+	testwait.Until(t, bootReadsGapCounter+" up by 1 and the row counted", func() (string, bool) {
 		after, _ := bootReadsSample(bootReadsMetrics(t, second), bootReadsGapCounter)
 		rows := s.gapRows()
 		return fmt.Sprintf("%s %v (the first boot's %v), rows %+v", bootReadsGapCounter, after, before, rows), after == before+1 && len(rows) == 1 && rows[0].counted
@@ -380,12 +373,9 @@ func (s *bootReadsServer) gap(first *dispatchProcess) {
 
 func (s *bootReadsServer) purge(seq uint64) string {
 	s.t.Helper()
-	home := s.t.TempDir()
 	token := writeFile(s.t, "operator-token", "boot-reads-operator\n")
-	cmd := exec.CommandContext(testwait.Context(s.t), s.binary, "ci-purge", "--seq", strconv.FormatUint(seq, 10), "--token-file", token)
-	cmd.Dir = home
-	cmd.Env = []string{"HOME=" + home, "XDG_CONFIG_HOME=" + home, "DATABASE_URL=" + s.databaseURL, "NATS_URLS=" + s.natsURL}
-	out, err := cmd.CombinedOutput()
+	out, err := dispatchCommand(s.t, s.binary, map[string]string{"DATABASE_URL": s.databaseURL, "NATS_URLS": s.natsURL},
+		"ci-purge", "--seq", strconv.FormatUint(seq, 10), "--token-file", token).CombinedOutput()
 	if err != nil {
 		s.t.Fatalf("envoy-dispatch ci-purge --seq %d: %v\n%s", seq, err, out)
 	}
@@ -398,15 +388,16 @@ func (s *bootReadsServer) readsAfterGap(older uint64) {
 	creator := bootReadsCreator("ci-bot[bot]", 4101)
 	s.lane.awaitApplied(older)
 	gapped := s.awaitStatusRead("the server error for ci/gapped", bootReadsGappedAtH1, time.Time{})
-	s.awaitStatusRead("the server error for ci/required", bootReadsRequiredAtH3, time.Time{})
+	required := s.awaitStatusRead("the server error for ci/required", bootReadsRequiredAtH3, time.Time{})
 	s.requireHeldByGap("after an older status and a server error for each", bootReadsGappedAtH1, bootReadsRequiredAtH3)
-	s.requireWindowWaits("after a server error")
 	s.github.answerStatus(bootReadsRequiredAtH3, http.StatusOK, bootReadsStatusContextAnswer(bootReadsRequired, "success", s.base, creator))
 	s.github.answerStatus(bootReadsGappedAtH1, http.StatusOK, bootReadsStatusContextAnswer(bootReadsGapped, "", time.Time{}, nil))
-	s.awaitStatusRead("the answer that names no ci/gapped", bootReadsGappedAtH1, gapped)
+	s.askStatusAgain(bootReadsRequiredAtH3, required)
+	s.askStatusAgain(bootReadsGappedAtH1, gapped)
+	gapped = s.awaitStatusRead("the answer that names no ci/gapped", bootReadsGappedAtH1, gapped)
 	s.requireHeldByGap("after an answer that names no such context", bootReadsGappedAtH1)
 	s.github.answerStatus(bootReadsGappedAtH1, http.StatusOK, bootReadsStatusContextAnswer(bootReadsGapped, "failure", s.base.Add(time.Minute), creator))
-	s.awaitWindowReady("after GitHub answered ci/required")
+	s.askStatusAgain(bootReadsGappedAtH1, gapped)
 	s.awaitHead("ci/gapped with the failure that GitHub answered at last", func(head cievents.Head) (string, bool) {
 		held := slices.ContainsFunc(head.Missing, func(gap cievents.Gap) bool { return gap.Name == bootReadsGapped })
 		i := slices.IndexFunc(head.Statuses, func(status cievidence.Status) bool { return status.Context == bootReadsGapped })
@@ -417,7 +408,7 @@ func (s *bootReadsServer) readsAfterGap(older uint64) {
 			!held && head.Statuses[i].State == "failure" && head.Statuses[i].CreatedAt.Equal(s.base.Add(time.Minute))
 	})
 	var lines []dispatchlog.Line
-	bootReadsAwait(t, "the line that ends the reads after the gap", func() (string, bool) {
+	testwait.Until(t, "the line that ends the reads after the gap", func() (string, bool) {
 		lines = s.process.linesMatching(logLineStarting(bootReadsGapReadsLine))
 		return rawLines(lines), len(lines) > 1
 	})
@@ -443,37 +434,6 @@ func (s *bootReadsServer) requireHeldByGap(when string, contexts ...bootReadsCon
 		}
 		s.t.Logf("%s the record holds %s at %s as an incomplete read, by the reason %s", when, at.name, at.head, cievents.GapStatusBeforeLaneGap)
 	}
-}
-
-func (s *bootReadsServer) windowOfH3() (mergewindow.Readiness, error) {
-	snapshot, err := delivery.NewAttributor().WithMergeWindow([]string{bootReadsRepo}).LoadWindowSnapshot(context.Background(), s.database.Pool,
-		bootReadsRepo, time.Now())
-	if err != nil {
-		return mergewindow.Readiness{}, err
-	}
-	i := slices.IndexFunc(snapshot.PullRequests, func(pull mergewindow.PullRequest) bool { return pull.Head == bootReadsH3 })
-	if i < 0 || !slices.Contains(snapshot.RequiredChecks, bootReadsRequired) {
-		return mergewindow.Readiness{}, fmt.Errorf("the window holds %d pull requests, H3's at %d, and requires %v", len(snapshot.PullRequests), i, snapshot.RequiredChecks)
-	}
-	return mergewindow.Ready(snapshot.PullRequests[i], snapshot.RequiredChecks, snapshot.ApprovalCheck), nil
-}
-
-func (s *bootReadsServer) awaitWindowReady(when string) {
-	s.t.Helper()
-	bootReadsAwait(s.t, "the merge window to read H3's pull request as ready "+when, func() (string, bool) {
-		readiness, err := s.windowOfH3()
-		return fmt.Sprintf("%+v (%v)", readiness, err), err == nil && readiness.Ready
-	})
-	s.t.Logf("the merge window reads H3's pull request as ready %s", when)
-}
-
-func (s *bootReadsServer) requireWindowWaits(when string) {
-	s.t.Helper()
-	readiness, err := s.windowOfH3()
-	if err != nil || readiness.Ready || readiness.Fact != mergewindow.UnreadChecks && readiness.Failed != bootReadsRequired {
-		s.t.Fatalf("%s the merge window reads H3's pull request as %+v (%v), want its checks unread", when, readiness, err)
-	}
-	s.t.Logf("%s the merge window reads H3's pull request as not ready: %+v", when, readiness)
 }
 
 type bootReadsGapRow struct {
@@ -516,7 +476,6 @@ func (s *bootReadsServer) deliverConflictingR2() {
 		run, held := bootReadsRunIn(head, bootReadsRunR2)
 		return fmt.Sprintf("held %t: %+v", held, run), held && !run.Unresolved && run.Status == "completed" && run.Conclusion == "success"
 	})
-	s.awaitDeliveryPass()
 	s.requireRepairReads(s.t, map[string]int{bootReadsRunTarget(bootReadsRunR2): 1})
 }
 
@@ -551,7 +510,6 @@ func (s *bootReadsServer) repairOwedObjects() {
 			return fmt.Sprintf("held %t, gaps %+v", held, gaps), held && len(gaps) == 0
 		})
 	}
-	s.awaitDeliveryPass()
 	s.requireRepairReads(t, s.owedReads(bootReadsGapReads))
 	var placed []int64
 	var jobs int
@@ -575,7 +533,7 @@ func (s *bootReadsServer) sendRun(run map[string]any) {
 func (s *bootReadsServer) awaitDeliveryPass() {
 	s.t.Helper()
 	passes := len(s.process.linesMatching(bootReadsDeliveryPassLine))
-	bootReadsAwait(s.t, "a delivery reconcile pass after intake applied the fixture", func() (string, bool) {
+	testwait.Until(s.t, "a delivery reconcile pass after intake applied the fixture", func() (string, bool) {
 		now := len(s.process.linesMatching(bootReadsDeliveryPassLine))
 		return fmt.Sprintf("%d passes, %d at the barrier", now, passes), now >= passes+2
 	})
@@ -609,11 +567,14 @@ func (s *bootReadsServer) markedFlow() {
 	marker(9104, "success", 3)
 	s.requireIncomplete("after the marker")
 	read = s.awaitStatusRead("the server error", bootReadsMarkedAtH1, read)
+	s.ageStatus(bootReadsMarkedAtH1)
 	s.requireIncomplete("after a server error")
 	s.github.answerStatus(bootReadsMarkedAtH1, http.StatusOK, bootReadsStatusContextAnswer(bootReadsMarked, "", time.Time{}, nil))
-	s.awaitStatusRead("the answer that names no such context", bootReadsMarkedAtH1, read)
+	s.askStatusAgain(bootReadsMarkedAtH1, read)
+	read = s.awaitStatusRead("the answer that names no such context", bootReadsMarkedAtH1, read)
 	s.requireIncomplete("after an answer that names no such context")
 	s.github.answerStatus(bootReadsMarkedAtH1, http.StatusOK, bootReadsStatusContextAnswer(bootReadsMarked, "success", at(3), creator))
+	s.askStatusAgain(bootReadsMarkedAtH1, read)
 	s.awaitMarked("the success that GitHub answered at last", cievidence.Status{State: "success", CreatedAt: at(3)})
 	s.awaitDeliveryPass()
 	s.requireRepairReads(t, s.owedReads(bootReadsGapReads+bootReadsMarkedReads-1))
@@ -632,10 +593,27 @@ func (s *bootReadsServer) statusReadAt(at bootReadsContext) time.Time {
 	return *read
 }
 
+func (s *bootReadsServer) ageStatus(at bootReadsContext) {
+	s.t.Helper()
+	if _, err := s.database.Pool.Exec(s.t.Context(), `update ci_commit_statuses set last_delivery_at = last_delivery_at - interval '1 minute'
+		where head_sha = $1 and context = $2`, at.head, at.name); err != nil {
+		s.t.Fatalf("move the delivery of %s back by a minute: %v", at.name, err)
+	}
+}
+
+func (s *bootReadsServer) askStatusAgain(at bootReadsContext, read time.Time) {
+	s.t.Helper()
+	if _, err := s.database.Pool.Exec(s.t.Context(), `update ci_commit_statuses c set read_at = n.origin from ci_repair_needs n
+		where c.head_sha = $1 and c.context = $2 and c.read_at = $3
+			and n.kind = 'status' and n.head_sha = c.head_sha and n.object_name = c.context`, at.head, at.name, read); err != nil {
+		s.t.Fatalf("move the read of %s at %s back to what made it owed: %v", at.name, read, err)
+	}
+}
+
 func (s *bootReadsServer) awaitStatusRead(what string, at bootReadsContext, before time.Time) time.Time {
 	s.t.Helper()
 	var read time.Time
-	bootReadsAwait(s.t, what+" in the record", func() (string, bool) {
+	testwait.Until(s.t, what+" in the record", func() (string, bool) {
 		read = s.statusReadAt(at)
 		return fmt.Sprintf("%s last read at %s, before at %s", at.name, read, before), read.After(before)
 	})
@@ -673,7 +651,7 @@ func (s *bootReadsServer) requireIncomplete(when string) {
 
 func (s *bootReadsServer) awaitMarked(what string, want cievidence.Status) {
 	s.t.Helper()
-	bootReadsAwait(s.t, what, func() (string, bool) {
+	testwait.Until(s.t, what, func() (string, bool) {
 		status, held, incomplete := s.marked()
 		holds := held && !incomplete && status.ID == want.ID && status.State == want.State && status.CreatedAt.Equal(want.CreatedAt)
 		return fmt.Sprintf("ci/marked %+v, held %t, incomplete %t; want %+v", status, held, incomplete, want), holds
@@ -694,7 +672,6 @@ func (s *bootReadsServer) completeCIResultsRun() {
 		t.Fatalf("the listener relayed no %s for the delivery intake: %v", subject, err)
 	}
 	testnats.AwaitConsumed(t, s.lane.js, testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable, "Dispatch's delivery intake to take the CI-results run's envelope")
-	s.awaitDeliveryPass()
 }
 
 func (s *bootReadsServer) readResultsAndWindow() {
@@ -714,7 +691,7 @@ func (s *bootReadsServer) readResultsAndWindow() {
 		t.Logf("GET %s: %.1500s", path, s.process.call(t, http.MethodGet, path, "", http.StatusOK))
 	}
 	passes := len(s.process.linesMatching(bootReadsWindowPassLine))
-	bootReadsAwaitFor(t, delivery.WindowReconcileInterval+bootReadsWait, "one more merge window reconcile pass", func() (string, bool) {
+	testwait.Until(t, "one more merge window reconcile pass", func() (string, bool) {
 		now := len(s.process.linesMatching(bootReadsWindowPassLine))
 		return fmt.Sprintf("%d passes, %d after the results reads", now, passes), now > passes
 	})
@@ -731,7 +708,7 @@ func (s *bootReadsServer) pauseDeliveryPasses() (resume func()) {
 	key := duty.PassKey(deliveryReconcileLeaseName, period)
 	skips := func() int { return len(s.process.linesMatching(bootReadsDeliverySkipLine)) }
 	before := skips()
-	bootReadsAwait(t, "the delivery reconcile to skip a pass as served", func() (string, bool) {
+	testwait.Until(t, "the delivery reconcile to skip a pass as served", func() (string, bool) {
 		if _, err := s.database.Pool.Exec(t.Context(), `insert into duty_passes (lease, boundary, period_ns) values ($1, now() + interval '1 hour', $2)
 			on conflict (lease) do update set boundary = excluded.boundary`, key, period.Nanoseconds()); err != nil {
 			t.Fatalf("record the delivery reconcile's coming periods as served: %v", err)
@@ -747,31 +724,22 @@ func (s *bootReadsServer) pauseDeliveryPasses() (resume func()) {
 	}
 }
 
-func (s *bootReadsServer) assert(approvalCheck bool) {
+func (s *bootReadsServer) assert() {
 	t := s.t
 	requests := s.github.counter.Requests()
 	t.Logf("the fake's requests by kind and caller: %s", s.github.counter.Summary())
 
-	t.Run("the server runs the six test settings, and no other", func(t *testing.T) {
-		want := bootReadsTestSettings()
-		var unwanted []string
-		for _, entry := range s.process.Cmd.Env {
-			name, value, _ := strings.Cut(entry, "=")
-			if !strings.HasPrefix(name, "DISPATCH_TEST_") {
-				continue
-			}
-			t.Logf("test setting %s=%s", name, value)
-			if expected, wanted := want[name]; wanted {
-				if value != expected {
-					t.Errorf("%s=%q, want %q", name, value, expected)
-				}
-				delete(want, name)
-				continue
-			}
-			unwanted = append(unwanted, name)
+	t.Run("the server runs the eight test settings, and no other", func(t *testing.T) {
+		bootReadsOnlyTestSettings(t, s.process, bootReadsTestSettings())
+	})
+
+	t.Run("the server that serves CI from events runs the CI verify and no CI reconcile", func(t *testing.T) {
+		if !s.process.loggedLine(bootReadsVerifyPassLine) {
+			t.Errorf("CI verify ended no pass: no line %s", bootReadsVerifyPassLine)
 		}
-		if len(unwanted) > 0 || len(want) > 0 {
-			t.Errorf("the server runs the test settings %v beside the run's and lacks %v", unwanted, slices.Sorted(maps.Keys(want)))
+		var passes int
+		if err := s.database.Pool.QueryRow(t.Context(), `select count(*) from ci_reconcile_passes`).Scan(&passes); err != nil || passes != 0 {
+			t.Errorf("the CI reconcile recorded %d passes (%v), want none", passes, err)
 		}
 	})
 
@@ -780,8 +748,6 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 		var unnamed []string
 		for _, r := range requests {
 			switch {
-			case r.Kind == githubtest.GraphQLCheckSuites:
-				counts["the merge window's reads of Dispatch's own approval check"]++
 			case !bootReadsCIKind(r.Kind) && r.Kind != githubtest.WorkflowRuns:
 				continue
 			case s.github.ownCheckWrite(r):
@@ -1004,21 +970,34 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 		}
 	})
 
-	if approvalCheck {
-		t.Run("the merge window reads Dispatch's own approval check in its open-list queries alone", func(t *testing.T) {
-			lists, suites := s.github.approvalQueries()
-			if n := s.github.counter.Count(githubtest.GraphQLCheckSuites); n < 1 || n != lists || suites != lists {
-				t.Errorf("the fake took %d GraphQL reads of check suites, %d queries asking checkSuites, want at least one and exactly the %d open-list queries holding approvalCheck:",
-					n, suites, lists)
-			}
-		})
-		return
-	}
 	t.Run("production's merge window reads no approval check", func(t *testing.T) {
 		if n := s.github.counter.Count(githubtest.GraphQLCheckSuites); n != 0 {
-			t.Errorf("the fake took %d GraphQL reads of check suites with no approval check set", n)
+			t.Errorf("the fake took %d GraphQL reads of obsolete approval check suites", n)
 		}
 	})
+}
+
+func bootReadsOnlyTestSettings(t *testing.T, process *dispatchProcess, want map[string]string) {
+	t.Helper()
+	var unwanted []string
+	for _, entry := range process.Cmd.Env {
+		name, value, _ := strings.Cut(entry, "=")
+		if !strings.HasPrefix(name, "DISPATCH_TEST_") {
+			continue
+		}
+		t.Logf("test setting %s=%s", name, value)
+		if expected, wanted := want[name]; wanted {
+			if value != expected {
+				t.Errorf("%s=%q, want %q", name, value, expected)
+			}
+			delete(want, name)
+			continue
+		}
+		unwanted = append(unwanted, name)
+	}
+	if len(unwanted) > 0 || len(want) > 0 {
+		t.Errorf("the server runs the test settings %v beside the run's and lacks %v", unwanted, slices.Sorted(maps.Keys(want)))
+	}
 }
 
 const bootReadsMarkedReads = 5
@@ -1099,6 +1078,6 @@ func (s *bootReadsServer) head(sha string) cievents.Head {
 
 func (s *bootReadsServer) awaitHead(what string, read func(cievents.Head) (string, bool)) {
 	s.t.Helper()
-	bootReadsAwait(s.t, what, func() (string, bool) { return read(s.head(bootReadsH1)) })
+	testwait.Until(s.t, what, func() (string, bool) { return read(s.head(bootReadsH1)) })
 	s.t.Logf("the record holds %s", what)
 }

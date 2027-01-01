@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"net"
@@ -19,28 +21,20 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func releaseCommand(t *testing.T, env map[string]string, args ...string) *exec.Cmd {
 	t.Helper()
-	ctx := testwait.Context(t)
-	home := t.TempDir()
 	values := map[string]string{
-		"HOME": home, "XDG_CONFIG_HOME": home, "XDG_DATA_HOME": home,
 		"DATABASE_URL": "postgres://dispatch@127.0.0.1:5432/dispatch", "DISPATCH_AGENT_TOKEN": "agent-token",
-		"DISPATCH_WEB_DIST": home,
+		"DISPATCH_WEB_DIST": t.TempDir(),
 	}
 	maps.Copy(values, env)
-	cmd := exec.CommandContext(ctx, cmdtest.Build(t, "envoy-dispatch", serverTag), args...)
-	cmd.Dir = home
-	for name, value := range values {
-		cmd.Env = append(cmd.Env, name+"="+value)
-	}
-	return cmd
+	return dispatchCommand(t, cmdtest.Build(t, "envoy-dispatch", serverTag), values, args...)
 }
 
 func runReleaseCommand(t *testing.T, env map[string]string, args ...string) (int, string, string) {
@@ -49,16 +43,22 @@ func runReleaseCommand(t *testing.T, env map[string]string, args ...string) (int
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut
 	err := cmd.Run()
+	return exitCode(t, cmd, err, out.String()+errOut.String()), out.String(), errOut.String()
+}
+
+// exitCode ends the test for a command that a signal ended, whose ExitCode is -1: read as a code,
+// that is a refusal to a test that wants any code but 0.
+func exitCode(t testing.TB, cmd *exec.Cmd, err error, output string) int {
+	t.Helper()
 	var exit *exec.ExitError
 	switch {
 	case err == nil:
-		return 0, out.String(), errOut.String()
+		return 0
 	case errors.As(err, &exit) && exit.ExitCode() >= 0:
-		return exit.ExitCode(), out.String(), errOut.String()
-	default:
-		t.Fatalf("%v: %v\n%s%s", args, err, &out, &errOut)
-		return -1, "", ""
+		return exit.ExitCode()
 	}
+	t.Fatalf("%v ended without an exit code: %v\n%s", cmd.Args, err, output)
+	return -1
 }
 
 func requireConfigCheck(t *testing.T, env map[string]string, code int, want ...string) (string, string) {
@@ -79,10 +79,13 @@ func TestConfigCheckNamesEveryUnknownAndRemovedDispatchVariableInOneRun(t *testi
 	t.Parallel()
 	env := map[string]string{
 		"DISPATCH_FOO": "secretvalue", "DISPATCH_PORT_FILE": "secretvalue",
-		"DISPATCH_MERGE_BOT_RETRY_RECORD": "secretvalue",
+		"DISPATCH_MERGE_BOT_RETRY_RECORD":       "secretvalue",
+		"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK":  "secretvalue",
+		"DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID": "secretvalue",
 	}
 	want := []string{
 		"DISPATCH_FOO: unknown", "DISPATCH_PORT_FILE: unknown", "DISPATCH_MERGE_BOT_RETRY_RECORD: unknown",
+		"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK: unknown", "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID: unknown",
 	}
 	for _, row := range removedSettings {
 		env[row.Name] = "secretvalue"
@@ -151,8 +154,8 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_PORT":                              {"invalid-secret", nil},
 	"DISPATCH_LISTEN_FD":                         {"invalid-secret", nil},
 	"DISPATCH_PPROF_PORT":                        {"invalid-secret", nil},
-	"DISPATCH_MAX_LIVE_ROOMS":                    {"invalid-secret", nil},
 	"DISPATCH_MAX_DOC_CONNECTIONS":               {"invalid-secret", nil},
+	"DISPATCH_OPEN_DOCUMENTS_LIMIT":              {"invalid-secret", nil},
 	"DISPATCH_OUTBOX_LANE_WINDOW":                {"invalid-secret", nil},
 	"DISPATCH_CONNECTION_BUDGET":                 {"invalid-secret", nil},
 	"DISPATCH_CONNECTION_PROCESSES":              {"invalid-secret", nil},
@@ -165,25 +168,27 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_CONVERSATION_FRAME_ORIGINS":        {"http://invalid-secret.example", nil},
 	"DISPATCH_TRUSTED_PROXY_RANGES":              {"invalid-secret", nil},
 	"NATS_URLS":                                  {"http://invalid-secret.example", nil},
+	"DISPATCH_NATIVE_NATS_URLS":                  {"http://invalid-secret.example", nil},
 	"NATS_NKEY_SEED":                             {"invalid-secret", nil},
 	"NATS_SERVICE_TOKEN_FILE":                    {"unread-on-purpose", map[string]string{"NATS_SERVICE_GOOGLE_AUDIENCE": "audience"}},
 	"NATS_SERVICE_GOOGLE_AUDIENCE":               {"invalid-secret", map[string]string{"NATS_SERVICE_TOKEN_FILE": "unread-on-purpose"}},
 	"ENVOY_NATS_SOCKS5_PROXY":                    {"invalid-secret", map[string]string{"ENVOY_ALLOW_REMOTE_NATS": "1"}},
+	"ENVOY_MESSAGE_ID_KEY_FILE":                  {"invalid-secret", nil},
 	"ENVOY_NATS_REPLICAS":                        {"invalid-secret", nil},
 	"ENVOY_MACHINE_ID":                           {`host"1`, nil},
 	"ENVOY_STREAMS_OPERATOR_MADE":                {"invalid-secret", nil},
+	"DISPATCH_ROLE_DELIVERY":                     {"invalid-secret", nil},
 	"DISPATCH_MERGE_WINDOW_REPOS":                {"invalid-secret", nil},
 	"DISPATCH_MERGE_WINDOW_WORKER_URL":           {"https://user:secret@worker.example", nil},
 	"DISPATCH_MERGE_WINDOW_QUEUE_CAPS":           {"invalid-secret", nil},
 	"DISPATCH_MERGE_BOT_MODES":                   {"invalid-secret", nil},
 	"DISPATCH_MERGE_BOT_GROUP_SIZES":             {"invalid-secret", nil},
 	"DISPATCH_MERGE_BOT_STACKS":                  {"invalid-secret", nil},
+	"DISPATCH_MERGE_BOT_PROFILES":                {"invalid-secret", nil},
 	"DISPATCH_MERGE_WINDOW_CI_GATE":              {"invalid-secret", nil},
 	"DISPATCH_BROKER_URL":                        {"invalid-secret", map[string]string{"DISPATCH_BROKER_PROXY_URL": "https://proxy.example", "DISPATCH_BROKER_CA_FILE": "unread-on-purpose"}},
 	"DISPATCH_BROKER_PROXY_URL":                  {"https://user:secret@proxy.example", map[string]string{"DISPATCH_BROKER_URL": "https://broker.example", "DISPATCH_BROKER_CA_FILE": "unread-on-purpose"}},
 	"DISPATCH_BROKER_CA_FILE":                    {"/nonexistent/invalid-secret.pem", map[string]string{"DISPATCH_BROKER_URL": "https://broker.example", "DISPATCH_BROKER_PROXY_URL": "https://proxy.example"}},
-	"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK":       {"invalid-secret", nil},
-	"DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID":      {"invalid-secret", map[string]string{"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK": "dispatch-approval"}},
 	"DISPATCH_MERGE_GROUP_CANCELS":               {"invalid-secret", nil},
 	"DISPATCH_CANCEL_APP_CLIENT_ID":              {"", map[string]string{"DISPATCH_CANCEL_APP_ID": "4242", "DISPATCH_CANCEL_APP_PEM_B64": "invalid-secret"}},
 	"DISPATCH_CANCEL_APP_ID":                     {"invalid-secret", map[string]string{"DISPATCH_CANCEL_APP_CLIENT_ID": "client", "DISPATCH_CANCEL_APP_PEM_B64": "invalid-secret"}},
@@ -194,9 +199,12 @@ var configCheckCases = map[string]configCheckCase{
 	"ENVOY_SESSION_LIVE_WINDOW":                  {"-6572ms", nil},
 	"ENVOY_SESSION_GONE_HORIZON":                 {"-6572ms", nil},
 	"DISPATCH_PROJECT_OWNER_FALLBACK":            {"invalid-secret", nil},
+	"DISPATCH_NEW_ISSUE_LABEL":                   {strings.Repeat("invalid-secret", 4), nil},
+	"DISPATCH_NEW_ISSUE_SESSION":                 {"invalid secret", nil},
 	"DISPATCH_SPEC_ROOTS":                        {"invalid-secret", nil},
 	"DISPATCH_PARENT_STATUS_RULE_PROJECTS":       {"invalid-secret", nil},
 	"DISPATCH_MIGRATE_STEP":                      {"invalid-secret", nil},
+	"DISPATCH_RECIPIENTS_AT_COMMIT":              {"invalid-secret", nil},
 	"DISPATCH_APP_PEM_B64":                       {"invalid-secret", map[string]string{"DISPATCH_APP_CLIENT_ID": "client"}},
 	"DISPATCH_APP_ID":                            {"invalid-secret", map[string]string{"DISPATCH_APP_CLIENT_ID": "client"}},
 	"DISPATCH_VERDICT_APP_ID":                    {"invalid-secret", nil},
@@ -212,6 +220,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_SESSION_MOVE_CONSUMERS":            {"invalid-secret=other", nil},
 	"DISPATCH_ACCESS_ACCOUNTS":                   {"invalid-secret=other", nil},
 	"DISPATCH_PRIVACY_STORES":                    {"archive/invalid-secret=other", nil},
+	"DISPATCH_PRIVATE_SWITCH":                    {"invalid-secret", nil},
 	"DISPATCH_ADMINS":                            {"invalid-secret", nil},
 	"DISPATCH_EXCLUSION_ROSTER_READERS":          {"invalid-secret", nil},
 	"DISPATCH_AGENT_SECRETS_URL":                 {"https://example.com/invalid-secret", nil},
@@ -219,14 +228,29 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_PROOF_ORIGINS":                     {"https://example.com/invalid-secret", nil},
 	"DISPATCH_SEARCH_FILL":                       {"invalid-secret", nil},
 	"DISPATCH_FILE_SEARCH":                       {"invalid-secret", nil},
-	"DISPATCH_SEARCH_HEDGE_AFTER":                {"invalid-secret", nil},
 	"DISPATCH_ISSUE_STREAM_BOUND":                {"invalid-secret", nil},
 	"DISPATCH_SEARCH_ADDED_ISSUES":               {"invalid-secret", nil},
+	"DISPATCH_RERANKER":                          {"invalid-secret", nil},
+	"DISPATCH_AZURE_RERANK_ENDPOINT":             {"invalid-secret", nil},
+	"DISPATCH_AZURE_RERANK_DEPLOYMENT":           {"invalid-secret", nil},
+	"DISPATCH_RERANK_TIMEOUT":                    {"invalid-secret", nil},
+	"DISPATCH_RERANK_EVERY_SEARCH":               {"invalid-secret", nil},
+	"DISPATCH_SEARCH_KEYWORD_LIST":               {"invalid-secret", nil},
+	"DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED":    {"invalid-secret", nil},
+	"DISPATCH_SEARCH_KEYWORD_MEAN":               {"invalid-secret", nil},
 	"DISPATCH_TEXT_TREE_FILL":                    {"invalid-secret", nil},
+	"DISPATCH_MEANING_VECTOR_ARMS":               {"invalid-secret", nil},
+	"DISPATCH_MEANING_SLOTS":                     {"invalid-secret", nil},
 	"DISPATCH_VERSION_PASS":                      {"invalid-secret", nil},
 	"DISPATCH_TEXT_FILL_PAUSE_BACKENDS":          {"invalid-secret", nil},
+	"DISPATCH_TEXT_FILL_WAL_BYTES_PER_SECOND":    {"invalid-secret", nil},
 	"DISPATCH_MEANING_FILL_DUTY":                 {"invalid-secret", nil},
 	"DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND": {"invalid-secret", nil},
+	"DISPATCH_MEANING_PREWARM_SCOPE":             {"invalid-secret", nil},
+	"DISPATCH_MEANING_PREWARM_SESSIONS":          {"invalid-secret", nil},
+	"DISPATCH_MEANING_GRAPH_BUILD_MEMORY":        {"invalid-secret", nil},
+	"DISPATCH_MEANING_GRAPH_BUILD_CPUS":          {"invalid-secret", nil},
+	"DISPATCH_MEANING_GRAPH_BUILD_WORKERS":       {"invalid-secret", nil},
 	"DISPATCH_SEARCH_COVERAGE_ITEMS_PER_MINUTE":  {"invalid-secret", nil},
 	"DISPATCH_SEARCH_COVERAGE_WINDOW_FLOOR":      {"invalid-secret", nil},
 	"DISPATCH_INVOCATIONS":                       {"invalid-secret", nil},
@@ -234,6 +258,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_CONVERSATION_TREE":                 {"invalid-secret", nil},
 	"DISPATCH_ISSUE_CREATE_SCOPE":                {"invalid-secret", nil},
 	"DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS":      {"invalid-secret", nil},
+	"DISPATCH_FORWARD_MERGE_MANUAL_RESULTS":      {"invalid-secret", nil},
 	"DISPATCH_EMBEDDER":                          {"invalid-secret", nil},
 	"DISPATCH_AZURE_EMBED_ENDPOINT":              {"invalid-secret", map[string]string{"DISPATCH_EMBEDDER": "azure", "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE": "100", "DISPATCH_AZURE_EMBED_KEY": "key"}},
 	"DISPATCH_AZURE_EMBED_DEPLOYMENT":            {"invalid-secret", nil},
@@ -300,6 +325,70 @@ func TestConfigCheckNamesEachInvalidSettingWithoutItsValue(t *testing.T) {
 	}
 }
 
+func TestConfigCheckValidatesMessageIDKeyWithoutNATSCredentials(t *testing.T) {
+	t.Parallel()
+	const setting = "ENVOY_MESSAGE_ID_KEY_FILE"
+	valid, malformed := strings.Repeat("a", 64), strings.Repeat("!", 64)
+	for mode, nats := range map[string]map[string]string{
+		"NATS on":  nil,
+		"NATS off": {"DISPATCH_NATS_DISABLED": "1"},
+	} {
+		for _, row := range []struct {
+			name    string
+			key     map[string]string
+			problem string
+		}{
+			{"unset", nil, ""},
+			{"valid", map[string]string{setting: writeFile(t, "public-message-id-key", valid)}, ""},
+			{"empty path", map[string]string{setting: ""}, "empty"},
+			{"missing", map[string]string{setting: filepath.Join(t.TempDir(), "never-print-this-key-path")}, "invalid"},
+			{"malformed", map[string]string{setting: writeFile(t, "invalid-message-id-key", malformed)}, "invalid"},
+		} {
+			t.Run(mode+"/"+row.name, func(t *testing.T) {
+				t.Parallel()
+				code, want := 0, "OK"
+				if row.problem != "" {
+					code, want = 1, setting+": "+row.problem
+				}
+				out, errOut := requireConfigCheck(t, withOverrides(nats, row.key), code, want)
+				for _, forbidden := range []string{row.key[setting], valid, malformed} {
+					if forbidden != "" && strings.Contains(out+errOut, forbidden) {
+						t.Error("config check printed the key path or contents")
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestTheServerRefusesABrokenMessageIDKeyWithNATSOffBeforeAnyConnection(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int64
+	peer := releaseNetworkRecorder(t, &calls, false)
+	malformed := strings.Repeat("!", 64)
+	for name, path := range map[string]string{
+		"missing":   filepath.Join(t.TempDir(), "never-print-this-key-path"),
+		"malformed": writeFile(t, "invalid-message-id-key", malformed),
+	} {
+		t.Run(name, func(t *testing.T) {
+			code, out, errOut := runReleaseCommand(t, map[string]string{
+				"DATABASE_URL":              "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch",
+				"DISPATCH_NATS_DISABLED":    "1",
+				"ENVOY_MESSAGE_ID_KEY_FILE": path,
+			})
+			if code != 1 || !strings.Contains(errOut, "ENVOY_MESSAGE_ID_KEY_FILE") {
+				t.Errorf("the server exited %d, want 1 with a refusal naming ENVOY_MESSAGE_ID_KEY_FILE:\n%s%s", code, out, errOut)
+			}
+			if strings.Contains(out+errOut, path) || strings.Contains(out+errOut, malformed) {
+				t.Error("the server printed the key path or contents")
+			}
+		})
+	}
+	if n := calls.Load(); n != 0 {
+		t.Errorf("the refused server made %d connections, want none", n)
+	}
+}
+
 func TestConfigCheckRefusesABlankInheritedDescriptor(t *testing.T) {
 	t.Parallel()
 	for _, value := range []string{"", " ", "\t\n"} {
@@ -361,6 +450,8 @@ var configCheckTogetherUnnamed = map[string]configCheckException{
 		"refused only without a URL, which the URL's own case sets in the run, and taken as any user beside one"},
 	"NATS_URLS": {[]string{"ENVOY_ALLOW_REMOTE_NATS"}, map[string]string{"ENVOY_ALLOW_REMOTE_NATS": "1"},
 		"a remote server is refused only without ENVOY_ALLOW_REMOTE_NATS=1, which the run holds as a companion of ENVOY_NATS_SOCKS5_PROXY's case"},
+	"DISPATCH_NATIVE_NATS_URLS": {[]string{"ENVOY_ALLOW_REMOTE_NATS"}, map[string]string{"ENVOY_ALLOW_REMOTE_NATS": "1"},
+		"a remote server is refused only without ENVOY_ALLOW_REMOTE_NATS=1, as in NATS_URLS"},
 }
 
 var configCheckSignInGoverning = []string{
@@ -782,6 +873,11 @@ func TestConfigCheckJudgesEachSetValueBesideARefusedChoice(t *testing.T) {
 	rum := func(overrides map[string]string) map[string]string {
 		return withOverrides(rumFixtureSettings(), overrides)
 	}
+	devSignIn := func(overrides map[string]string) map[string]string {
+		return withOverrides(map[string]string{
+			"DISPATCH_DEV_SIGNIN": "1", "DISPATCH_LISTEN_HOST": "127.0.0.1", "DISPATCH_SERVER_URL": devSignInOrigin,
+		}, overrides)
+	}
 	var calls atomic.Int64
 	peer := releaseNetworkRecorder(t, &calls, false)
 	for _, row := range []struct {
@@ -884,6 +980,16 @@ func TestConfigCheckJudgesEachSetValueBesideARefusedChoice(t *testing.T) {
 			"DISPATCH_SIGNIN_ISSUER": "https://issuer.example", "DISPATCH_SIGNIN_CLIENT_ID": "client", "DISPATCH_SIGNIN_CLIENT_SECRET": "secret",
 			"DISPATCH_SIGNIN_GROUP": "admins", "DISPATCH_SIGNIN_DOMAIN": "example.com",
 		}, []string{"DISPATCH_SIGNIN_DOMAIN: conflict", "DISPATCH_SIGNIN_GROUP: conflict"}},
+		{"dev sign-in on a loopback address beside a port of no form", devSignIn(map[string]string{"DISPATCH_PORT": "http"}),
+			[]string{"DISPATCH_PORT: invalid"}},
+		{"dev sign-in on an address that is no loopback one", devSignIn(map[string]string{"DISPATCH_LISTEN_HOST": "0.0.0.0", "DISPATCH_PORT": "8080"}),
+			[]string{"DISPATCH_LISTEN_HOST: invalid"}},
+		{"dev sign-in under IAP identity", devSignIn(map[string]string{"DISPATCH_IDENTITY": "iap", "DISPATCH_IAP_AUDIENCE": testIAPAudience}),
+			[]string{"DISPATCH_IDENTITY: conflict", "DISPATCH_SIGNIN_DOMAIN: required"}},
+		{"dev sign-in beside an IAP audience", devSignIn(map[string]string{"DISPATCH_IAP_AUDIENCE": testIAPAudience}),
+			[]string{"DISPATCH_IAP_AUDIENCE: conflict"}},
+		{"dev sign-in beside a sign-in client alone", devSignIn(map[string]string{"DISPATCH_SIGNIN_CLIENT_ID": "client"}),
+			[]string{"DISPATCH_SIGNIN_CLIENT_SECRET: required", "DISPATCH_SIGNIN_DOMAIN: required", "DISPATCH_SIGNIN_GROUP: required", "DISPATCH_SIGNIN_ISSUER: required"}},
 		{"a dev sign-in flag of no form beside a loopback RUM intake origin",
 			rum(map[string]string{"DISPATCH_DEV_SIGNIN": "yes", "DISPATCH_TEST_RUM_INTAKE_ORIGIN": "http://127.0.0.1:9"}),
 			[]string{"DISPATCH_DEV_SIGNIN: invalid"}},
@@ -921,6 +1027,288 @@ func TestConfigCheckJudgesEachSetValueBesideARefusedChoice(t *testing.T) {
 	}
 	if n := calls.Load(); n != 0 {
 		t.Errorf("commands beside a refused choice made %d connections, want none", n)
+	}
+}
+
+func TestConfigCheckNamesBesideARefusedSettingWhatItsRepairLeavesRefused(t *testing.T) {
+	t.Parallel()
+	const (
+		processRoles = "DISPATCH_ROLES"
+		poolSize     = "DISPATCH_POOL_SIZE_"
+		server       = "DISPATCH_SERVER_URL"
+		served       = "DISPATCH_SERVED_ORIGINS"
+		former       = "DISPATCH_FORMER_ORIGINS"
+		userConfig   = "XDG_CONFIG_HOME"
+		issuer       = "DISPATCH_OIDC_ISSUER"
+		audience     = "DISPATCH_OIDC_AUDIENCE"
+		stores       = "DISPATCH_PRIVACY_STORES"
+		accounts     = "DISPATCH_ACCESS_ACCOUNTS"
+		readers      = "DISPATCH_PROJECT_REPOSITORY_READERS"
+		consumers    = "DISPATCH_SESSION_MOVE_CONSUMERS"
+		overTheMost  = "2147483648"
+	)
+	refusedServer, refusedIssuer := configCheckCases[server].value, configCheckCases[issuer].value
+	var calls atomic.Int64
+	peer := releaseNetworkRecorder(t, &calls, false)
+	for _, row := range []struct {
+		name        string
+		set, repair map[string]string
+		hiding      string
+		still       []string
+	}{
+		{
+			name: "pool sizes below the floor of every role beside an unknown role",
+			set: map[string]string{
+				processRoles: "web", poolSize + "COMPACTION": "0", poolSize + "SHARED": "1", poolSize + "OUTBOX": "1", poolSize + "ROOMS": "0",
+				poolSize + "ROOM_APPENDS": "0", poolSize + "EVENT_HORIZON": "0", poolSize + "TEXT_TREES": "0",
+			},
+			repair: map[string]string{processRoles: "all"},
+			hiding: processRoles + ": invalid",
+			still: []string{
+				poolSize + "COMPACTION: invalid", poolSize + "SHARED: invalid", poolSize + "OUTBOX: invalid", poolSize + "ROOMS: invalid",
+				poolSize + "ROOM_APPENDS: invalid", poolSize + "EVENT_HORIZON: invalid", poolSize + "TEXT_TREES: invalid",
+			},
+		},
+		{
+			name: "pool sizes over the most a pool holds beside an unknown role",
+			set: map[string]string{
+				processRoles: "web", poolSize + "COMPACTION": overTheMost, poolSize + "SHARED": overTheMost, poolSize + "OUTBOX": overTheMost, poolSize + "ROOMS": overTheMost,
+				poolSize + "ROOM_APPENDS": overTheMost, poolSize + "EVENT_HORIZON": overTheMost, poolSize + "TEXT_TREES": overTheMost, poolSize + "LEASES": overTheMost,
+			},
+			repair: map[string]string{processRoles: "worker"},
+			hiding: processRoles + ": invalid",
+			still: []string{
+				poolSize + "COMPACTION: invalid", poolSize + "SHARED: invalid", poolSize + "OUTBOX: invalid", poolSize + "ROOMS: invalid",
+				poolSize + "ROOM_APPENDS: invalid", poolSize + "EVENT_HORIZON: invalid", poolSize + "TEXT_TREES: invalid", poolSize + "LEASES: invalid",
+			},
+		},
+		{
+			name:   "a pool size only one role takes beside an unknown role",
+			set:    map[string]string{processRoles: "web", poolSize + "LEASES": "0"},
+			repair: map[string]string{processRoles: "rooms"},
+			hiding: processRoles + ": invalid",
+		},
+		{
+			name:   "a served host given twice beside a refused server URL",
+			set:    map[string]string{server: refusedServer, served: "https://a.example,https://a.example:8443"},
+			repair: map[string]string{server: "https://dispatch.example"},
+			hiding: server + ": invalid",
+			still:  []string{served + ": conflict"},
+		},
+		{
+			name:   "a former host given twice beside a broken envoy.json",
+			set:    map[string]string{userConfig: userEnvoyJSON(t, "{"), former: "https://a.example,https://a.example:8443"},
+			repair: map[string]string{userConfig: userEnvoyJSON(t, `{"dispatch":{"serverUrl":"https://dispatch.example"}}`)},
+			hiding: userConfig + ": invalid",
+			still:  []string{former + ": conflict"},
+		},
+		{
+			name:   "a server URL and a NATS address that are none beside a broken envoy.json",
+			set:    map[string]string{userConfig: userEnvoyJSON(t, "{"), server: refusedServer, "NATS_URLS": " "},
+			repair: map[string]string{userConfig: userEnvoyJSON(t, "{}")},
+			hiding: userConfig + ": invalid",
+			still:  []string{server + ": invalid", "NATS_URLS: invalid"},
+		},
+		{
+			name:   "a former host that is a served one beside a refused server URL",
+			set:    map[string]string{server: refusedServer, served: "https://a.example", former: "https://a.example:8443"},
+			repair: map[string]string{server: "https://dispatch.example"},
+			hiding: server + ": invalid",
+			still:  []string{former + ": conflict"},
+		},
+		{
+			name:   "hosts of their own beside a refused server URL",
+			set:    map[string]string{server: refusedServer, served: "https://a.example,https://b.example", former: "https://c.example"},
+			repair: map[string]string{server: "https://dispatch.example"},
+			hiding: server + ": invalid",
+		},
+		{
+			name:   "one account of two stores beside a missing issuer",
+			set:    map[string]string{audience: "agents", stores: "archive/agent,mirror/agent"},
+			repair: map[string]string{issuer: "https://issuer.example"},
+			hiding: issuer + ": required",
+			still:  []string{stores + ": invalid"},
+		},
+		{
+			name:   "one named issuer's account of two stores beside a refused issuer",
+			set:    map[string]string{issuer: refusedIssuer, audience: "agents", stores: "archive/agent=cipher,mirror/agent=cipher"},
+			repair: map[string]string{issuer: "cipher=https://issuer.example"},
+			hiding: issuer + ": invalid",
+			still:  []string{stores + ": invalid"},
+		},
+		{
+			name: "lists of which only some entries name an issuer beside a refused issuer",
+			set: map[string]string{
+				issuer: refusedIssuer, audience: "agents", accounts: "agent,reader=cipher", readers: "agent reader=cipher",
+				consumers: "reader=cipher agent", stores: "archive/agent,mirror/reader=cipher",
+			},
+			repair: map[string]string{issuer: "cipher=https://issuer.example"},
+			hiding: issuer + ": invalid",
+			still:  []string{accounts + ": invalid", readers + ": invalid", consumers + ": invalid", stores + ": invalid"},
+		},
+		{
+			name:   "an issuer name no issuer can have beside a missing issuer",
+			set:    map[string]string{audience: "agents", accounts: "reader=Cipher"},
+			repair: map[string]string{issuer: "cipher=https://issuer.example"},
+			hiding: issuer + ": required",
+			still:  []string{accounts + ": invalid"},
+		},
+		{
+			name: "lists that named issuers take beside a refused issuer",
+			set: map[string]string{
+				issuer: refusedIssuer, audience: "agents", accounts: "agent=cipher,reader=mirror", readers: "agent=cipher",
+				consumers: "reader=mirror", stores: "archive/agent=cipher,mirror/agent=mirror",
+			},
+			repair: map[string]string{issuer: "cipher=https://a.example,mirror=https://b.example"},
+			hiding: issuer + ": invalid",
+		},
+		{
+			name:   "lists that one bare issuer takes beside a refused issuer",
+			set:    map[string]string{issuer: refusedIssuer, audience: "agents", accounts: "agent,reader", stores: "archive/agent,mirror/reader"},
+			repair: map[string]string{issuer: "https://issuer.example"},
+			hiding: issuer + ": invalid",
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			env := map[string]string{"DATABASE_URL": "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch"}
+			maps.Copy(env, row.set)
+			still := slices.Sorted(slices.Values(row.still))
+			requireReleaseCommandRefusal(t, env, strings.Join(slices.Sorted(slices.Values(append(still, row.hiding))), "\n")+"\n")
+			maps.Copy(env, row.repair)
+			if len(still) == 0 {
+				requireConfigCheck(t, env, 0, "OK")
+				return
+			}
+			requireReleaseCommandRefusal(t, env, strings.Join(still, "\n")+"\n")
+		})
+	}
+	if n := calls.Load(); n != 0 {
+		t.Errorf("commands beside a refused setting and its repair made %d connections, want none", n)
+	}
+}
+
+func userEnvoyJSON(t *testing.T, content string) string {
+	t.Helper()
+	home := t.TempDir()
+	if err := os.Mkdir(filepath.Join(home, "legion"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "legion", "envoy.json"), []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return home
+}
+
+func TestConfigCheckNamesWhatABootRefusesOnceItsDatabaseIsOpen(t *testing.T) {
+	t.Parallel()
+	const (
+		repo         = "acme/widgets"
+		modes        = "DISPATCH_MERGE_BOT_MODES"
+		gate         = "DISPATCH_MERGE_WINDOW_CI_GATE"
+		processRoles = "DISPATCH_ROLES"
+		clientID     = "DISPATCH_APP_CLIENT_ID"
+		key          = "DISPATCH_APP_PEM_B64"
+		server       = "DISPATCH_SERVER_URL"
+	)
+	ca := filepath.Join(t.TempDir(), "ca.crt")
+	if err := os.WriteFile(ca, testAuthorityPEM(t), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, pem := githubtest.Key(t)
+	fileOf := func(key string) map[string]string {
+		t.Helper()
+		home := t.TempDir()
+		dataDir := filepath.Join(home, ".local", "share", "dispatch")
+		if err := os.MkdirAll(dataDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		content, err := json.Marshal(map[string]string{"clientId": "Iv1.file", "pem": key})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dataDir, "app.json"), content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return map[string]string{"HOME": home}
+	}
+	var calls atomic.Int64
+	peer := releaseNetworkRecorder(t, &calls, false)
+	app := map[string]string{clientID: "Iv1.primary", key: pem}
+	broker := map[string]string{
+		"DISPATCH_BROKER_URL": "https://broker.example", "DISPATCH_BROKER_PROXY_URL": "http://secrets.internal.example:3128", "DISPATCH_BROKER_CA_FILE": ca,
+	}
+	account := map[string]string{"DISPATCH_BROKER_SERVICE_ACCOUNT": "dispatch@example.iam.gserviceaccount.com"}
+	accessTokens := map[string]string{"DISPATCH_AGENT_SECRETS_URL": "https://broker.example", "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": "read-on-use"}
+	printing := map[string]string{modes: repo + "=print"}
+	together := func(parts ...map[string]string) map[string]string {
+		env := map[string]string{}
+		for _, part := range parts {
+			maps.Copy(env, part)
+		}
+		return env
+	}
+	stagingWith := func(parts ...map[string]string) map[string]string {
+		return together(append([]map[string]string{{
+			"DISPATCH_MERGE_WINDOW_REPOS": repo, "DISPATCH_MERGE_WINDOW_WORKER_URL": peer.URL,
+			modes: repo + "=stage", "DISPATCH_MERGE_BOT_GROUP_SIZES": repo + "=4",
+		}}, parts...)...)
+	}
+	noApp := []string{clientID + ": required", key + ": required"}
+	noBroker := []string{"DISPATCH_BROKER_CA_FILE: required", "DISPATCH_BROKER_PROXY_URL: required", "DISPATCH_BROKER_URL: required"}
+	type row struct {
+		name string
+		set  map[string]string
+		want []string
+	}
+	rows := []row{
+		{"a merge bot that writes, with an App and no key", stagingWith(broker, map[string]string{clientID: "Iv1.primary"}), []string{key + ": required"}},
+		{"a merge bot that writes, with neither", stagingWith(), slices.Concat(noApp, noBroker)},
+		{"a merge bot that writes, with a key of no form and no broker", stagingWith(app, map[string]string{key: "not a key"}), slices.Concat([]string{key + ": invalid"}, noBroker)},
+		{"a merge bot of an unknown mode, with neither", stagingWith(map[string]string{modes: repo + "=act"}), []string{modes + ": invalid"}},
+		{"a merge bot that writes, with no broker beside an unknown role", stagingWith(app, map[string]string{processRoles: "web"}), slices.Concat(noBroker, []string{processRoles + ": invalid"})},
+		{"a merge bot that writes, with no broker in the rooms role", stagingWith(app, map[string]string{processRoles: "rooms"}), noBroker},
+		{"a merge bot that prints, with neither", stagingWith(printing), nil},
+		{"a CI gate with no broker", stagingWith(app, printing, map[string]string{gate: repo}), noBroker},
+		{"a CI gate with no broker in the api role", stagingWith(app, printing, map[string]string{gate: repo, processRoles: "api"}), noBroker},
+		{"a CI gate with no broker in the rooms role", stagingWith(app, printing, map[string]string{gate: repo, processRoles: "rooms"}), noBroker},
+		{"a CI gate with neither, whose window is off", stagingWith(printing, map[string]string{gate: repo}), nil},
+		{"a CI gate with the broker and no App, whose window is off", stagingWith(printing, broker, map[string]string{gate: repo}), nil},
+		{"an app.json with a key of no form", fileOf("not a key"), []string{clientID + ": invalid"}},
+		{"a NATS list of two transports", map[string]string{"NATS_URLS": "nats://127.0.0.1:4222,ws://127.0.0.1:8080"}, []string{"NATS_URLS: invalid"}},
+		{"a broker of access tokens with no server URL", accessTokens, []string{server + ": required"}},
+		{"a broker of access tokens with an envoy.json server URL that has a path",
+			together(accessTokens, map[string]string{"XDG_CONFIG_HOME": userEnvoyJSON(t, `{"dispatch":{"serverUrl":"https://dispatch.example/path"}}`)}),
+			[]string{server + ": invalid"}},
+		{"a broker of access tokens with a server URL", together(accessTokens, map[string]string{server: "https://dispatch.example"}), nil},
+	}
+	for _, mode := range []string{mergebot.ModeStage, mergebot.ModeLand, mergebot.ModeDrain + ":rollback-1"} {
+		for _, roles := range []string{"", "api"} {
+			writing := map[string]string{modes: repo + "=" + mode, processRoles: roles}
+			name := fmt.Sprintf("a merge bot in %s mode in the roles %q, ", mode, roles)
+			rows = append(rows,
+				row{name + "with the App key, the broker and its service account", stagingWith(writing, app, broker, account), nil},
+				row{name + "with the App key, the broker and no service account", stagingWith(writing, app, broker), nil},
+				row{name + "with the App key in app.json and the broker", stagingWith(writing, fileOf(pem), broker), nil},
+				row{name + "with no App", stagingWith(writing, broker), noApp},
+				row{name + "with no broker", stagingWith(writing, app), noBroker},
+			)
+		}
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			env := map[string]string{"DATABASE_URL": "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch"}
+			maps.Copy(env, row.set)
+			if len(row.want) == 0 {
+				requireConfigCheck(t, env, 0, "OK")
+				return
+			}
+			requireReleaseCommandRefusal(t, env, strings.Join(row.want, "\n")+"\n")
+			env["DISPATCH_FOO"] = "secretvalue"
+			requireReleaseCommandRefusal(t, env, strings.Join(slices.Sorted(slices.Values(append(slices.Clone(row.want), "DISPATCH_FOO: unknown"))), "\n")+"\n")
+		})
+	}
+	if n := calls.Load(); n != 0 {
+		t.Errorf("commands judging what a boot refuses once its database is open made %d connections, want none", n)
 	}
 }
 
@@ -1011,15 +1399,13 @@ func TestConfigCheckNamesOnlyTheInvalidMergeWindowSetting(t *testing.T) {
 	for _, name := range []string{"DISPATCH_MERGE_WINDOW_REPOS", "DISPATCH_MERGE_WINDOW_QUEUE_CAPS", "DISPATCH_MERGE_BOT_MODES", "DISPATCH_MERGE_BOT_GROUP_SIZES", "DISPATCH_MERGE_BOT_STACKS"} {
 		t.Run(name, func(t *testing.T) {
 			env := map[string]string{
-				"DATABASE_URL":                          "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch",
-				"DISPATCH_MERGE_WINDOW_REPOS":           "acme/widgets",
-				"DISPATCH_MERGE_WINDOW_WORKER_URL":      peer.URL,
-				"DISPATCH_MERGE_WINDOW_QUEUE_CAPS":      "acme/widgets=3",
-				"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK":  "dispatch-approval",
-				"DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID": "123456",
-				"DISPATCH_MERGE_BOT_MODES":              "acme/widgets=print",
-				"DISPATCH_MERGE_BOT_GROUP_SIZES":        "acme/widgets=4",
-				"DISPATCH_MERGE_BOT_STACKS":             "acme/widgets",
+				"DATABASE_URL":                     "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch",
+				"DISPATCH_MERGE_WINDOW_REPOS":      "acme/widgets",
+				"DISPATCH_MERGE_WINDOW_WORKER_URL": peer.URL,
+				"DISPATCH_MERGE_WINDOW_QUEUE_CAPS": "acme/widgets=3",
+				"DISPATCH_MERGE_BOT_MODES":         "acme/widgets=print",
+				"DISPATCH_MERGE_BOT_GROUP_SIZES":   "acme/widgets=4",
+				"DISPATCH_MERGE_BOT_STACKS":        "acme/widgets",
 			}
 			env[name] = configCheckCases[name].value
 			requireReleaseCommandRefusal(t, env, name+": invalid\n")
@@ -1037,8 +1423,6 @@ func TestConfigCheckReportsIndependentMergeWindowErrors(t *testing.T) {
 	const (
 		repos = "DISPATCH_MERGE_WINDOW_REPOS"
 		caps  = "DISPATCH_MERGE_WINDOW_QUEUE_CAPS"
-		check = "DISPATCH_MERGE_WINDOW_APPROVAL_CHECK"
-		appID = "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID"
 		modes = "DISPATCH_MERGE_BOT_MODES"
 		sizes = "DISPATCH_MERGE_BOT_GROUP_SIZES"
 		stack = "DISPATCH_MERGE_BOT_STACKS"
@@ -1048,15 +1432,13 @@ func TestConfigCheckReportsIndependentMergeWindowErrors(t *testing.T) {
 		env  map[string]string
 		want []string
 	}{
-		{"an approval check alone", map[string]string{caps: "acme/widgets=3", check: "dispatch-approval"}, []string{appID, check, repos}},
-		{"an approval App id that is no number", map[string]string{caps: "acme/widgets=3", check: "dispatch-approval", appID: "app-1"}, []string{appID, check, repos}},
-		{"a malformed queue cap", map[string]string{caps: configCheckCases[caps].value, check: "dispatch-approval", appID: "123456"}, []string{caps, repos}},
-		{"an entry with no cap after a valid one", map[string]string{caps: "acme/widgets=3,acme/gadgets", check: "dispatch-approval", appID: "123456"}, []string{caps, repos}},
-		{"a cap of zero after a valid one", map[string]string{caps: "acme/widgets=3,acme/gadgets=0", check: "dispatch-approval", appID: "123456"}, []string{caps, repos}},
-		{"a repository capped twice", map[string]string{caps: "acme/widgets=3,ACME/Widgets=4", check: "dispatch-approval", appID: "123456"}, []string{caps, repos}},
-		{"a repository that is no owner/name", map[string]string{caps: "widgets=3", check: "dispatch-approval", appID: "123456"}, []string{caps, repos}},
-		{"a repository of three parts after a valid one", map[string]string{caps: "acme/widgets=3,a/b/c=3", check: "dispatch-approval", appID: "123456"}, []string{caps, repos}},
-		{"an approval check alone beside a list refused for NATS", map[string]string{repos: "acme/widgets", "DISPATCH_NATS_DISABLED": "1", caps: "acme/widgets=3", check: "dispatch-approval"}, []string{appID, check, caps, repos}},
+		{"a malformed queue cap", map[string]string{caps: configCheckCases[caps].value}, []string{caps, repos}},
+		{"an entry with no cap after a valid one", map[string]string{caps: "acme/widgets=3,acme/gadgets"}, []string{caps, repos}},
+		{"a cap of zero after a valid one", map[string]string{caps: "acme/widgets=3,acme/gadgets=0"}, []string{caps, repos}},
+		{"a repository capped twice", map[string]string{caps: "acme/widgets=3,ACME/Widgets=4"}, []string{caps, repos}},
+		{"a repository that is no owner/name", map[string]string{caps: "widgets=3"}, []string{caps, repos}},
+		{"a repository of three parts after a valid one", map[string]string{caps: "acme/widgets=3,a/b/c=3"}, []string{caps, repos}},
+		{"a queue cap beside a list refused for NATS", map[string]string{repos: "acme/widgets", "DISPATCH_NATS_DISABLED": "1", caps: "acme/widgets=3"}, []string{caps, repos}},
 		{"a merge bot mode the bot does not have", map[string]string{modes: "acme/widgets=act"}, []string{modes, repos}},
 		{"a merge bot group size of zero", map[string]string{sizes: "acme/widgets=0"}, []string{sizes, repos}},
 		{"a print mode with no group size", map[string]string{modes: "acme/widgets=print", sizes: ""}, []string{repos}},
@@ -1118,7 +1500,11 @@ func TestConfigCheckNamesEachRefusedSettingOfAPair(t *testing.T) {
 		{"a pool size below its floor for the roles, with no connection budget", map[string]string{"DISPATCH_ROLES": "worker", "DISPATCH_POOL_SIZE_COMPACTION": "0"}, []string{"DISPATCH_POOL_SIZE_COMPACTION"}},
 		{"a pool size for a pool the roles do not open, with no connection budget", map[string]string{"DISPATCH_ROLES": "api", "DISPATCH_POOL_SIZE_OUTBOX": "2"}, []string{"DISPATCH_POOL_SIZE_OUTBOX"}},
 		{"two pool sizes, one below its floor and one for a pool the roles do not open", map[string]string{"DISPATCH_ROLES": "api", "DISPATCH_POOL_SIZE_COMPACTION": "0", "DISPATCH_POOL_SIZE_OUTBOX": "2"}, []string{"DISPATCH_POOL_SIZE_COMPACTION", "DISPATCH_POOL_SIZE_OUTBOX"}},
+		{"the role service with NATS off", map[string]string{roleDeliverySetting: roleDeliveryService, machineIDSetting: "dispatch", "DISPATCH_NATS_DISABLED": "1"}, []string{roleDeliverySetting}},
+		{"the role service with a dot in the id", map[string]string{roleDeliverySetting: roleDeliveryService, machineIDSetting: "example.dispatch"}, []string{machineIDSetting}},
 		{"a pool size that is no number beside one below its floor", map[string]string{"DISPATCH_ROLES": "worker", "DISPATCH_POOL_SIZE_COMPACTION": "0", "DISPATCH_POOL_SIZE_SHARED": "many"}, []string{"DISPATCH_POOL_SIZE_COMPACTION", "DISPATCH_POOL_SIZE_SHARED"}},
+		{"more meaning slots than the default shared pool serves", map[string]string{"DISPATCH_MEANING_SLOTS": "1000"}, []string{"DISPATCH_MEANING_SLOTS"}},
+		{"more meaning slots than the shared pool's size serves", map[string]string{"DISPATCH_MEANING_SLOTS": "4", "DISPATCH_POOL_SIZE_SHARED": "19"}, []string{"DISPATCH_MEANING_SLOTS", "DISPATCH_POOL_SIZE_SHARED"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			env := map[string]string{"DATABASE_URL": "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch"}
@@ -1196,17 +1582,18 @@ func TestConfigCheckPrintsNoValueAndNoPathOnEitherStream(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "never-print-this-path")
 	out, errOut := requireConfigCheck(t, map[string]string{
 		"DISPATCH_FOO": "secretvalue", "DISPATCH_PARENT_STATUS_RULE_PROJECTS": "maybe",
-		"DISPATCH_MAX_LIVE_ROOMS": "fiftysecretrooms", "DISPATCH_AZURE_EMBED_KEY_FILE": path,
+		"DISPATCH_MAX_DOC_CONNECTIONS": "fiftysecretrooms", "DISPATCH_AZURE_EMBED_KEY_FILE": path,
 		"NATS_NKEY_SEED_FILE": path, "NATS_NKEY_SEED": "", "NATS_URLS": "not-a-nats-url://hidden",
-		"DISPATCH_SERVER_URL": "https://example.com/secret-path", "DATABASE_URL": "",
+		"ENVOY_MESSAGE_ID_KEY_FILE": path,
+		"DISPATCH_SERVER_URL":       "https://example.com/secret-path", "DATABASE_URL": "",
 		"DISPATCH_EMBEDDER": "azure", "DISPATCH_AZURE_EMBED_ENDPOINT": "hidden-embed-url",
 		"DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE": "hidden-embed-quota",
 		"ENVOY_SESSION_LIVE_WINDOW":              "hidden-warning-duration", "DISPATCH_REVIEWER_APP_ID": "hidden-warning-id",
 		"DISPATCH_MERGE_WINDOW_QUEUE_CAPS": "hidden-window-cap", "DISPATCH_MERGE_GROUP_CANCELS": "hidden-cancel-list",
 		"DISPATCH_CANCEL_APP_CLIENT_ID": "Iv1.cancel", "DISPATCH_CANCEL_APP_ID": "hidden-cancel-id", "DISPATCH_CANCEL_APP_PEM_B64": "hidden-cancel-key",
-	}, 1, "DISPATCH_FOO: unknown", "DISPATCH_PARENT_STATUS_RULE_PROJECTS: invalid", "DISPATCH_MAX_LIVE_ROOMS: invalid",
+	}, 1, "DISPATCH_FOO: unknown", "DISPATCH_PARENT_STATUS_RULE_PROJECTS: invalid", "DISPATCH_MAX_DOC_CONNECTIONS: invalid",
 		"DISPATCH_AZURE_EMBED_KEY_FILE: it does not exist", "NATS_NKEY_SEED_FILE: it does not exist", "NATS_NKEY_SEED: empty", "NATS_URLS:", "DISPATCH_SERVER_URL:", "DATABASE_URL: required",
-		"DISPATCH_AZURE_EMBED_ENDPOINT: invalid", "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE: invalid",
+		"DISPATCH_AZURE_EMBED_ENDPOINT: invalid", "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE: invalid", "ENVOY_MESSAGE_ID_KEY_FILE: invalid",
 		"DISPATCH_MERGE_WINDOW_QUEUE_CAPS: invalid", "DISPATCH_MERGE_GROUP_CANCELS: invalid", "DISPATCH_CANCEL_APP_ID: invalid")
 	for _, forbidden := range []string{"secretvalue", "maybe", "fiftysecretrooms", "never-print-this-path", path, "hidden", "secret-path"} {
 		if strings.Contains(out, forbidden) || strings.Contains(errOut, forbidden) {
@@ -1242,6 +1629,44 @@ func TestConfigCheckPassesAValidEnvironment(t *testing.T) {
 	}
 	if code, out, errOut := runReleaseCommand(t, nil, "config", "typo"); code != 2 || !strings.Contains(out+errOut, "Usage:") {
 		t.Errorf("config typo: %d, %q, %q; want usage, exit 2", code, out, errOut)
+	}
+}
+
+func requireDatabaseURLRefusals(t *testing.T, args ...string) {
+	t.Helper()
+	var calls atomic.Int64
+	peer := releaseNetworkRecorder(t, &calls, false)
+	address := "postgres://dispatch:hidden-password@" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch"
+	for _, row := range []struct{ parameter, value, want string }{
+		{"default_query_exec_mode", "cache_describe", "DATABASE_URL: invalid; remove default_query_exec_mode from it\n"},
+		{"default_query_exec_mode", "describe_exec", "DATABASE_URL: invalid; remove default_query_exec_mode from it\n"},
+		{"default_query_exec_mode", "exec", "DATABASE_URL: invalid; remove default_query_exec_mode from it\n"},
+		{"default_query_exec_mode", "simple_protocol", "DATABASE_URL: invalid; remove default_query_exec_mode from it\n"},
+		{"default_query_exec_mode", "hidden-mode", "DATABASE_URL: invalid\n"},
+		{"connect_timeout", "hidden-timeout", "DATABASE_URL: invalid\n"},
+	} {
+		t.Run(row.parameter+"="+row.value, func(t *testing.T) {
+			env := map[string]string{"DATABASE_URL": releaseDSN(t, address, row.parameter, row.value)}
+			code, out, errOut := runReleaseCommand(t, env, args...)
+			if code != 1 || out != "" || errOut != row.want {
+				t.Errorf("%v: exit %d, stdout %q, stderr %q; want exit 1, no stdout and the stderr %q", args, code, out, errOut, row.want)
+			}
+		})
+	}
+	if n := calls.Load(); n != 0 {
+		t.Errorf("%v with a refused DATABASE_URL made %d connections, want none", args, n)
+	}
+}
+
+func TestConfigCheckNamesTheQueryModeToRemoveFromTheDatabaseURL(t *testing.T) {
+	t.Parallel()
+	requireDatabaseURLRefusals(t, "config", "check")
+	address := "postgres://dispatch:hidden-password@127.0.0.1:5432/dispatch"
+	for _, accepted := range []string{address, releaseDSN(t, address, "default_query_exec_mode", "cache_statement")} {
+		code, out, errOut := runReleaseCommand(t, map[string]string{"DATABASE_URL": accepted}, "config", "check")
+		if code != 0 || out != "config check: OK\n" || errOut != "" {
+			t.Errorf("config check of %s: exit %d, stdout %q, stderr %q; want OK alone", accepted, code, out, errOut)
+		}
 	}
 }
 

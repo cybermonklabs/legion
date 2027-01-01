@@ -15,7 +15,7 @@
     },
     "attempts": {
       "items": {
-        "$ref": "#/components/schemas/TaskAttempt"
+        "$ref": "#/components/schemas/WorkflowAttemptRead"
       },
       "type": "array"
     },
@@ -93,7 +93,7 @@
     "plan": {
       "anyOf": [
         {
-          "$ref": "#/components/schemas/PlanRecord"
+          "$ref": "#/components/schemas/PlanRecordWithTrees"
         },
         {
           "type": "null"
@@ -148,6 +148,7 @@
     }
   },
   "required": [
+    "attempts",
     "status",
     "labeled",
     "parent",

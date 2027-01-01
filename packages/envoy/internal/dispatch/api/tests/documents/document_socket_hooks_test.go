@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -58,7 +58,7 @@ func TestADocumentSocketAdmitsABrokerTokenAsItsSession(t *testing.T) {
 			value := fmt.Sprintf("a-token-that-opens-its-own-document-%d", index)
 			rig.Broker.Says(value, token.answer(caller.Jkt))
 
-			edited := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v1/artifacts/"+room+"/edits", value, map[string]any{
+			edited := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v2/artifacts/"+room+"/edits", value, map[string]any{
 				"ops": []map[string]string{{"op": "replace", "find": token.first, "with": token.second}},
 			}))
 			if edited.Code != http.StatusOK {

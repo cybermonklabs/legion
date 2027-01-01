@@ -93,8 +93,10 @@ type RepairStep struct {
 	answers *metrics.Counter
 
 	mu                sync.Mutex
-	seen              map[giveUpKey]bool
-	primed            bool
+	given             map[HeadRef][]givenUp
+	givenWhole        []givenUp
+	commitsPerLook    int
+	looksLast         time.Duration
 	gaveUp            []metrics.GaugeSample
 	owed              owedReport
 	streamStops       streamStops
@@ -175,7 +177,15 @@ func (s *RepairStep) Run(ctx context.Context, deadline time.Time) {
 	stop := ctx
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
-	needs, err := s.listNeeds(ctx)
+	if err := s.endGaps(ctx); err != nil && !errors.Is(err, errNeedsReadLimit) {
+		s.log().Error("dispatch ci repair: end the gaps that the intake is past", "error", err)
+	}
+	moment, err := s.intakeMoment(ctx)
+	search := s.searchNeeds(ctx, moment)
+	var needs []owed
+	if err == nil {
+		needs, err = s.listNeeds(ctx, moment, search)
+	}
 	if err != nil && !errors.Is(err, errNeedsReadLimit) {
 		s.log().Error("dispatch ci repair: list the owed objects", "error", err)
 	}
@@ -187,7 +197,7 @@ func (s *RepairStep) Run(ctx context.Context, deadline time.Time) {
 	if err := s.releaseLapsedClaims(ctx); err != nil {
 		s.log().Error("dispatch ci loss recovery: release lapsed claims", "error", err)
 	}
-	if err := s.noteGaveUp(ctx, s.now()); err != nil && !errors.Is(err, errNeedsReadLimit) {
+	if err := s.noteGaveUp(ctx, search, s.now()); err != nil {
 		s.log().Error("dispatch ci repair: report the objects that gave up", "error", err)
 	}
 	pass.due = needs

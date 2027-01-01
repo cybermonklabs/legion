@@ -29,6 +29,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/processor"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -163,7 +164,7 @@ func runLoad(args []string) error {
 	driverTopics := fs.Int("driver-topics", 614, "issue topics the driver session follows: every proposal the loop's driver is live on first, then the others by their number of part documents, then of requirement ids, the most first; at least 1. The driver session starts only with -unit-starts above 0")
 	receiptDeadline := fs.Duration("receipt-deadline", time.Second, "the deadline a receipt is expected by, from the write's commit: a session whose unsubscribe was acknowledged inside it is counted on the boundary, not lost (the pass rule judges delivery p99 from arrival at 1,000 ms)")
 	loopFactor := fs.Float64("loop-factor", 0, "the load factor of its series' grid that this step stands at, recorded in summary.json as config.loop_factor: loadgen curves draws the step's curve at it (0 leaves the factor to the step's own rates, requests/s ÷ 60 or events/s ÷ 4, which is the cluster series' baseline; loadgen curves -series loop takes 0 as factor 0)")
-	generatorRole := fs.String("generator-role", "", "the cgroup.json role of the machine that runs this generator (vm-<host>, as loadgen vm-sample names a VM's own series), recorded in summary.json as config.generator_role: loadgen curves voids a step whose generator was starved, and the application VMs report a vm- role too, so no name can be guessed")
+	generatorRole := fs.String("generator-role", "", "the cgroup.json role of the machine or container that runs this generator (runner on a cluster copy), recorded in summary.json as config.generator_role: loadgen curves -series loop voids a step whose generator was starved or that records none")
 	buildCommit := fs.String("build-commit", "", "commit Dispatch was built from, for meta.json")
 	buildDirty := fs.Bool("build-dirty", false, "the build's tree had uncommitted changes, for meta.json")
 	boxBusyBefore := fs.Float64("box-busy-before", -1, "the box's busy fraction read before Dispatch started (loadgen box-busy); default: read it now")
@@ -614,6 +615,7 @@ type routeSummary struct {
 	Refusals           map[string]int          `json:"refusals,omitempty"`
 	Cursor             *cursorSummary          `json:"cursor,omitempty"`
 	Whole              *wholeSummary           `json:"whole,omitempty"`
+	LaterPages         *int                    `json:"later_pages,omitempty"`
 	Values             map[string]routeSummary `json:"values,omitempty"`
 }
 
@@ -821,6 +823,9 @@ func execute(cfg runConfig, sf seedFile) error {
 			p.name, p.seedPath, p.events, p.mix.Name, p.requests, p.routes.Source, p.eventStream, p.requestStream)
 	}
 	a := newAPI(cfg.ep.dispatch, cfg.ep.token, 2048)
+	if err := st.readLaterPages(ctx, a); err != nil {
+		return err
+	}
 	if cfg.replay != nil {
 		if err := st.prepareReplay(ctx, a); err != nil {
 			return err
@@ -1024,7 +1029,7 @@ func checkPreflightMix(m routeMix) error {
 			return fmt.Errorf("route mix %s: %s reads with a person's own token, which the preflight does not load", m.Source, rt.Name)
 		}
 		for _, hole := range rt.holes {
-			if !slices.Contains(seedPlaceholders, hole) && !isRouteSeedID(hole) {
+			if hole != laterPageHole && !slices.Contains(seedPlaceholders, hole) && !isRouteSeedID(hole) {
 				return fmt.Errorf("route mix %s: %s uses {%s}, which the preflight does not fill", m.Source, rt.Name, hole)
 			}
 		}
@@ -1064,6 +1069,9 @@ func preflightRouteMix(ep endpoints, routes routeMix, seedPath, readersPath, mod
 }
 
 func preflightRoutes(ctx context.Context, a *api, routes routeMix, sf seedFile, readers []string, mode string, seed uint64, out io.Writer) error {
+	if err := routes.readLaterPages(ctx, a, sf.Issues); err != nil {
+		return err
+	}
 	rng := rand.New(rand.NewPCG(seed, requestStream))
 	for _, rt := range routes.Routes {
 		path := rt.render(sf.Issues[rng.IntN(len(sf.Issues))], sf.Projects[rng.IntN(len(sf.Projects))], rng, "")
@@ -1090,13 +1098,8 @@ func reportedSubscriberRefusal(template, mode string, res callResult) bool {
 		}
 		return "{id}"
 	})
-	if !reportOnly("GET "+route, mode) || res.status != http.StatusServiceUnavailable {
-		return false
-	}
-	if strings.HasPrefix(route, "/api/v1/") {
-		return res.code == apicode.EnvoyUnavailable.V1Name() || res.code == apicode.EnvoyRefilling.V1Name()
-	}
-	return res.code == apicode.EnvoyUnavailable.Name() || res.code == apicode.EnvoyRefilling.Name()
+	return reportOnly("GET "+route, mode) && res.status == http.StatusServiceUnavailable &&
+		(res.code == apicode.EnvoyUnavailable.Name() || res.code == apicode.EnvoyRefilling.Name())
 }
 
 type step struct {
@@ -1784,7 +1787,7 @@ func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar,
 			ServerCPUs: cfg.serverCPUs, GeneratorCPUs: cfg.generatorCPUs,
 		},
 		Events:   events,
-		Requests: summarizeRequests(reqs, dropped, st.routeSchedules(), st.requestTarget(), durS),
+		Requests: st.summarizeSent(reqs, dropped, durS),
 		Sessions: sessionsSummary{
 			Registered: int(reg.ok.Load()), RegisterErrors: int(reg.errs.Load()), HeartbeatErrors: reg.heartbeatErrs.Load(),
 			NATSSubscriptions: ns.subs, NATSConnections: len(ns.conns), StreamConsumers: st.consumers,
@@ -1930,11 +1933,13 @@ func (st *step) populationSummaries(commits []commitRow, receipts []receipt, wat
 			join.windows = windows
 		}
 		events, _ := join.join()
+		requests := summarizeRequests(p.rs, int(p.reqs.dropped.Load()), p.reqs.routes, st.populationRequestTarget(p), durS)
+		requests.countLaterPages(p)
 		out = append(out, populationSummary{
 			Name: p.name, Seed: p.seedPath, EventMix: p.mix, RouteMix: p.routes.Source,
 			EventsPerS: p.events, RequestsPerS: p.requests,
 			Events:   events,
-			Requests: summarizeRequests(p.rs, int(p.reqs.dropped.Load()), p.reqs.routes, st.populationRequestTarget(p), durS),
+			Requests: requests,
 		})
 	}
 	return out
@@ -1983,6 +1988,12 @@ func errStreamConsumers(s sessionsSummary) error {
 	}
 	return fmt.Errorf("%s gained %d consumers over the step, %d at its start and %d at its end (summary.json sessions.stream_consumers), above the %d that the %d sessions this step registered allow: the stream's consumers follow the step's churn rather than its sessions",
 		testnatsstream.NotificationsStream, gained, *start, *end, bound, s.Registered)
+}
+
+func (st *step) summarizeSent(reqs []reqRec, dropped int, durationS float64) requestsSummary {
+	out := summarizeRequests(reqs, dropped, st.routeSchedules(), st.requestTarget(), durationS)
+	out.countLaterPages(st.pops...)
+	return out
 }
 
 func summarizeRequests(reqs []reqRec, dropped int, routes map[string]routeSchedule, target, durationS float64) requestsSummary {
@@ -2125,15 +2136,7 @@ func collectMeta(ctx context.Context, cfg runConfig, lg *log.Logger) metaFile {
 	m := metaFile{
 		Step: cfg.name, Args: cfg.args, Nproc: runtime.NumCPU(), BuildCommit: cfg.buildCommit, BuildDirty: cfg.buildDirty,
 		Stack: cfg.ep.stack, PGDirect: cfg.ep.pgDirect, EnvoyRTT: cfg.ep.envoyRTT, AllowForeign: cfg.allowForeign, PIDs: cfg.ep.pids,
-		ServerCPUs: cfg.serverCPUs, GeneratorCPUs: cfg.generatorCPUs,
-	}
-	if b, err := os.ReadFile("/proc/cpuinfo"); err == nil {
-		for line := range strings.SplitSeq(string(b), "\n") {
-			if k, v, ok := strings.Cut(line, ":"); ok && strings.TrimSpace(k) == "model name" {
-				m.CPUModel = strings.TrimSpace(v)
-				break
-			}
-		}
+		ServerCPUs: cfg.serverCPUs, GeneratorCPUs: cfg.generatorCPUs, CPUModel: processor.Name(),
 	}
 	if b, err := os.ReadFile("/proc/sys/kernel/osrelease"); err == nil {
 		m.Kernel = strings.TrimSpace(string(b))

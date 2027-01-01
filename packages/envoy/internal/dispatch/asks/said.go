@@ -69,11 +69,11 @@ func saidItem(topIssue func(issue string) string) string {
 // that it holds now. One that is gone, or that is another person's, then has none.
 func (r *Reads) SaidBy(ctx context.Context, who model.Actor, viewer model.Viewer, filters ownhistory.Filters, page Page) ([]Said, int, error) {
 	args := []any{model.CanonicalLogin(who.ID), page.Limit, page.Offset, refs.VisibilityArg(who)}
-	seen, under, topIssue := "", refs.IssuesUnder, refs.TopIssueOf
+	seen := ""
+	topIssue, under := refs.IssueWalks(viewer, "$5")
 	if !access.SeesEveryRow(viewer) {
 		args = append(args, access.VisibilityArgument(viewer))
 		seen = " and " + access.ProjectClause("mine.project_key", "$5")
-		under, topIssue = refs.IssuesUnderSeen("$5"), refs.TopIssueSeen("$5")
 	}
 	mine := `
 			from person_answers mine

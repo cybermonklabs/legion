@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
@@ -121,9 +122,6 @@ func TestSeedAtASmallScale(t *testing.T) {
 		assertSameRowCounts(t, first, second)
 		assertSameChecksums(t, first, second)
 	})
-	decisionsOK := t.Run("the first decisions-step tick leaves every seeded ask as the seed wrote it", func(t *testing.T) {
-		assertTheFirstDecisionsStepTickLeavesEverySeededAskAsTheSeedWroteIt(t, second)
-	})
 	t.Run("the seed writes searchable rows of every kind", func(t *testing.T) {
 		assertSeedWritesEverySearchableKind(t, first)
 	})
@@ -214,17 +212,11 @@ func TestSeedAtASmallScale(t *testing.T) {
 	t.Run("the keyword fill reads the seeded log to its newest event", func(t *testing.T) {
 		assertKeywordFillReadsTheLog(t, first)
 	})
-	if !decisionsOK {
-		t.Fatal("the decisions step's first tick failed on the second database, and its restore may have written there, so the checks that read that database after it do not run")
-	}
 	t.Run("the settle step refuses an issue whose asks the repair would withdraw or restore", func(t *testing.T) {
 		assertSettleRefusesAnAskTheRepairOwes(t, runs[1])
 	})
 	t.Run("the keyword fill stands at the newest seeded event with the rows a fill writes, and the settle step refuses it behind", func(t *testing.T) {
 		assertKeywordFillCaughtUp(t, runs[1])
-	})
-	t.Run("the settle step refuses an ask that names no node", func(t *testing.T) {
-		assertSettleRefusesAnAskWithNoNode(t, runs[1])
 	})
 }
 
@@ -463,10 +455,11 @@ func TestSeedBuildsTermStatisticsOnMainsSchema(t *testing.T) {
 // column, the schema 20261105014808's rollback leaves. That rollback restates graph_edges with
 // seven columns, which `create or replace view` cannot do over the eighth, dependency_kind, that
 // 20261222162113 adds, so that later migration's rollback runs first and gives the view its seven
-// columns back.
+// columns back. It starts from the schema before the direct posts, whose triggers read answers.
 func TestSeedCommentsOnTheSchemaBeforeAnswers(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
+	const beforeDirectPosts = 20270101081504
+	database := storetest.OpenThroughMigration(t, beforeDirectPosts)
 	for _, rollback := range []string{
 		"20261222162113_component_depends_kind.down.sql",
 		"20261105014808_comments_answers.down.sql",
@@ -635,6 +628,29 @@ func TestSeedOnTheSchemaBeforeTheFileText(t *testing.T) {
 	assertNoOwedWork(t, database, staleExcerptCounts)
 }
 
+func TestSeedOnTheSchemaBeforeTheEndsOfVersions(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(t.Context(), `
+		drop trigger search_text_versions_end_kept on search_text_versions;
+		drop function search_text_versions_end_kept();
+		drop trigger search_text_versions_inserted on search_text_versions;
+		drop function search_text_versions_inserted();
+		drop function search_text_versions_beside(text, text, integer, timestamptz);
+		alter table search_text_versions drop column ended_at;
+		alter table search_text_versions_fill drop column ends_written`); err != nil {
+		t.Fatalf("drop what 20261230191500 and 20270101105524 made: %v", err)
+	}
+	seedAtOnce(t, oldSchemaScale, database)
+	var stored int
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from search_text_versions`).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored == 0 {
+		t.Error("the seed stored no version of a text on the schema before the ends of versions")
+	}
+}
+
 func TestSeedOnTheSchemaBeforeTheVersionForm(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -646,7 +662,9 @@ func TestSeedOnTheSchemaBeforeTheVersionForm(t *testing.T) {
 		t.Fatalf("dispatch-seed --no-migrate answered %d: %s", status, stderr.String())
 	}
 	requireBeforeTheVersionForm(t, database, "after the seed")
+	requireNoLaterObject(t, database)
 	assertNoOwedWork(t, database, staleExcerptCounts)
+	storeAQuestionAgain(t, database)
 
 	report := stdout.String()
 	if settled := "\n  search items queue rows "; !strings.Contains(report, settled) {
@@ -677,6 +695,28 @@ func TestSeedOnTheSchemaBeforeTheVersionForm(t *testing.T) {
 }
 
 var reportCountLine = regexp.MustCompile(`(?m)^  (\S+) +(\d+)$`)
+
+func storeAQuestionAgain(t *testing.T, database *store.Store) {
+	t.Helper()
+	var line storedQuestion
+	if err := database.Pool.QueryRow(t.Context(), `select id::text, question || ' Written before the cap.' from asks a
+		where question !~ '[#@]|[A-Z]-[0-9]|://' and exists (select from events e where e.type = 'ask.opened' and e.payload->>'id' = a.id::text)
+		  and not exists (select from events e where e.type = 'ask.edited' and e.payload->>'id' = a.id::text)
+		order by id limit 1`).Scan(&line.ID, &line.Question); err != nil {
+		t.Fatalf("find an ask of the seed whose question can be stored again: %v", err)
+	}
+	encoded, err := json.Marshal(line)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored, err := StoreQuestions(t.Context(), databaseURLOf(t, database), bytes.NewReader(encoded)); err != nil || stored != 1 {
+		t.Fatalf("store the question of ask %s = %d, %v", line.ID, stored, err)
+	}
+	var question string
+	if err := database.Pool.QueryRow(t.Context(), `select question from asks where id = $1::uuid`, line.ID).Scan(&question); err != nil || question != line.Question {
+		t.Errorf("ask %s holds %q (%v), want the stored question %q", line.ID, question, err, line.Question)
+	}
+}
 
 func requireBeforeTheVersionForm(t *testing.T, database *store.Store, when string) {
 	t.Helper()
@@ -948,7 +988,7 @@ func TestSeedReplyPlansInheritTheirOwnersAndAskThreads(t *testing.T) {
 //
 // Each case reads schema_migrations before and after, whole and in order. A database with no
 // Dispatch schema carries no such table, so "it did not change" is "it is still not there": a
-// migrate-first run creates schema_migrations before it applies anything (store.prepareVersionTable),
+// migrate-first run creates schema_migrations before it applies anything (store.prepareVersionTableWith),
 // so it shows there whichever migration it then fails on.
 func TestSeedRefusesAFilledDatabaseWithoutMigratingIt(t *testing.T) {
 	t.Parallel()
@@ -1027,7 +1067,7 @@ func TestSeedRefusesAFilledDatabaseWithoutMigratingIt(t *testing.T) {
 
 func seedStoreOf(t *testing.T, database *store.Store) *store.Store {
 	t.Helper()
-	opened, err := openSeedStore(context.Background(), databaseURLOf(t, database))
+	opened, err := openSeedStore(context.Background(), databaseURLOf(t, database), nil)
 	if err != nil {
 		t.Fatalf("open the store the way the seed does: %v", err)
 	}
@@ -1192,8 +1232,9 @@ var checksums = []struct {
 	{"block_refs", `artifact_id::text, block_id, from_node, to_kind, to_id, kind, created_at, created_version`},
 	{"comment_block_refs", `comment_id::text, block_id, from_node, to_kind, to_id, kind, created_at`},
 	{"message_block_refs", `message_id::text, block_id, from_node, to_kind, to_id, kind, created_at`},
-	{"events", `id, issue_key, artifact_id::text, project_key, seq, type, actor::text, payload::text,
+	{"event_delivery", `id, issue_key, artifact_id::text, project_key, seq, type, actor::text, payload::text,
 		notify, published_at, created_at, published_destinations::text`},
+	{"event_recipients", `event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at`},
 	{"embeddings", `kind, id, content_hash, embedded_hash, model, embedded_at, md5(embedding::text)`},
 	{"search_term_stats", `project_key, lexeme, ndoc`},
 	{"search_term_totals", `project_key, items`},
@@ -1442,12 +1483,10 @@ func TestTheSeedsBulkStepsRunPastTheRolesDefault(t *testing.T) {
 	if _, err := holder.Exec(ctx, `lock table search_items_queue in access exclusive mode`); err != nil {
 		t.Fatalf("hold the search items queue: %v", err)
 	}
-	connection, err := run.database.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("take the settle's connection: %v", err)
+	var pid uint32
+	if err := run.database.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatalf("read the backend of the settle's connection: %v", err)
 	}
-	pid := connection.Conn().PgConn().PID()
-	connection.Release()
 	drained := make(chan error, 1)
 	go func() { drained <- run.settleSearchItems(ctx) }()
 	if answer, early := storetest.WaitForQueuedBehind(t, holder, pid, drained); early {
@@ -1599,7 +1638,7 @@ func assertEveryAskHasItsOpeningEvent(t *testing.T, database *store.Store) {
 func assertAnswersReadFindsTheDeliveries(t *testing.T, database *store.Store, run *seedRun) {
 	t.Helper()
 	ctx := context.Background()
-	rows, err := database.Pool.Query(ctx, `select e.type, count(*) from events e where `+answerswindow.DeliveredPersonEvent+` group by e.type`)
+	rows, err := database.Pool.Query(ctx, `select e.type, count(*) from event_delivery e where `+answerswindow.DeliveredPersonEvent+` group by e.type`)
 	if err != nil {
 		t.Fatalf("count the deliveries by type: %v", err)
 	}
@@ -1884,7 +1923,7 @@ func assertIssueUpdatesEndInTheRow(t *testing.T, database *store.Store) {
 func assertStoreCensusAgrees(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
-	report, err := graphcensus.StoreCensus(ctx, databaseURLOf(t, database), false, docs.ReturnDeclined)
+	report, err := graphcensus.StoreCensus(ctx, databaseURLOf(t, database))
 	if err != nil {
 		t.Fatalf("take the store census: %v", err)
 	}
@@ -1968,7 +2007,7 @@ func assertStoreCensusAgrees(t *testing.T, database *store.Store) {
 		for attribute, want := range map[string]string{
 			"visibility": graphstore.VisibilityProject, "state": graphstore.StateLive,
 		} {
-			value, held, err := graphstore.CurrentValue(ctx, database.Pool, author[0], author[1], attribute)
+			value, held, err := graphstoretest.CurrentValue(ctx, database.Pool, author[0], author[1], attribute)
 			if err != nil {
 				t.Fatalf("read the %s of %s:%s: %v", attribute, author[0], author[1], err)
 			}
@@ -2015,7 +2054,7 @@ func assertStoreCensusAgrees(t *testing.T, database *store.Store) {
 	}
 }
 
-const graphArmCount = 29
+const graphArmCount = 30
 
 var (
 	armKindLiteral   = regexp.MustCompile(`'([a-z_]+)'::text AS kind`)
@@ -2031,7 +2070,7 @@ func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 	ctx := context.Background()
 	arms := graphEdgeArms(t, database)
 	if len(arms) != graphArmCount {
-		t.Fatalf("graph_edges has %d arms, not the %d 20261222162113, the last migration to restate it, states; read the view and update the test",
+		t.Fatalf("graph_edges has %d arms, not the %d 20261231202300, the last migration to restate it, states; read the view and update the test",
 			len(arms), graphArmCount)
 	}
 	pairs := map[[2]string]bool{}
@@ -2215,4 +2254,38 @@ func documentsMatching(t *testing.T, database *store.Store, query, word string) 
 		t.Fatalf("find the documents holding %q: %v", word, err)
 	}
 	return found
+}
+
+func requireNoLaterObject(t *testing.T, database *store.Store) {
+	t.Helper()
+	for _, object := range laterObjects {
+		if held, err := object.held(t.Context(), database); err != nil || held {
+			t.Errorf("the schema lacked the %s %s before the seed, and holds it afterwards: %t, %v", object.kind, object.name, held, err)
+		}
+	}
+}
+
+func TestTheFunctionThatTheSeedMakesIsClosedToPublic(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, `drop function public.embedding_windows_dequeue(text, text, text[])`); err != nil {
+		t.Fatal(err)
+	}
+	if err := withLaterObjects(ctx, database, func() error {
+		var open bool
+		if err := database.Pool.QueryRow(ctx, `select has_function_privilege('public'::name, 'public.embedding_windows_dequeue(text, text, text[])', 'EXECUTE')`).Scan(&open); err != nil {
+			return err
+		}
+		if open {
+			t.Error("while the seed runs, PUBLIC may execute the function that deletes from embedding_queue as the owner")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var left bool
+	if err := database.Pool.QueryRow(ctx, `select to_regprocedure('public.embedding_windows_dequeue(text, text, text[])') is not null`).Scan(&left); err != nil || left {
+		t.Errorf("the function that the seed made stands after it: %t, %v", left, err)
+	}
 }

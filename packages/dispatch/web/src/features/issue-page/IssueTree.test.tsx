@@ -1,5 +1,15 @@
 import { afterEach, beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
-import { ID_AMBIGUOUS } from "@legion/contracts";
+import {
+  type Artifact,
+  type Comment,
+  type Decision,
+  type DisplayTree,
+  ID_AMBIGUOUS,
+  type IDCandidate,
+  type IssueDecisions,
+  type IssueDetails,
+  type MessageRead,
+} from "@legion/contracts";
 import { armListTabExit } from "@legion/proof-editor/list-tab-exit";
 import { bindRemoteMarks } from "@legion/proof-editor/roots";
 import {
@@ -17,7 +27,7 @@ import {
   QueryClientProvider,
   type QueryKey,
 } from "@tanstack/react-query";
-import { act, render, renderHook, waitFor } from "@testing-library/react";
+import { act, render, renderHook, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import {
@@ -37,6 +47,7 @@ import { codeHighlightsSettled } from "../../__tests__/code-highlights";
 import { correction } from "../../__tests__/correction-feed";
 import { displayTree } from "../../__tests__/display-trees";
 import { jump, realClock } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { COMPOSING, KEY_CODE_229 } from "../../__tests__/input-method-keys";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerRequests } from "../../__tests__/network";
@@ -52,16 +63,6 @@ import {
   issueStepsQuery,
   referenceTargetsQuery,
 } from "../../api/queries";
-import type {
-  Artifact,
-  Comment,
-  Decision,
-  DisplayTree,
-  IDCandidate,
-  IssueDecisions,
-  IssueDetails,
-  MessageRead,
-} from "../../api/types";
 import { SCROLLER_LABELS } from "../../components/scroller-labels";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { pageFocusedRow } from "../../theme/classes";
@@ -5962,6 +5963,45 @@ test("on a phone a branch's counted line opens its nodes in place", async () => 
   expect(view.container.querySelector("[data-crumb]")).toBeNull();
 });
 
+test.each(["pointer", "key"] as const)(
+  "a branch's counted line opened by %s gives its focus to the first row it opens, not to a control in that row",
+  async (by) => {
+    setViewport(390);
+    const user = userEvent.setup();
+    const turn = (id: string, children: TreeNode[] = []) =>
+      node({
+        children,
+        held: children.reduce((total, child) => total + child.held + 1, 0),
+        id,
+        reference: buildDispatchReference({ id, key: KEY, kind: "comment" }),
+        text: `Turn ${id}.`,
+        type: "comment",
+      });
+    const view = renderTree(
+      node({
+        children: [turn("head", [turn("first", [turn("second", [turn("third")])])])],
+        id: KEY,
+        type: "issue",
+      })
+    );
+    await user.click(
+      within(rowsFor(view.container, "head")[0] as HTMLElement).getByRole("button", {
+        name: "Unfold",
+      })
+    );
+    const open = await waitFor(() => view.getByRole("button", { name: /more rows below$/ }));
+    if (by === "pointer") await user.click(open);
+    else {
+      await act(async () => open.focus());
+      await user.keyboard("{Enter}");
+    }
+    await afterFrameAndTasks();
+    expect(open.isConnected).toBe(false);
+    expect(rowsFor(view.container, "first")).toHaveLength(1);
+    expect(document.activeElement).toBe(rowsFor(view.container, "first")[0] ?? null);
+  }
+);
+
 test("a row keeps its key, and its pin, through a zoom in and back out", async () => {
   setViewport(1440);
   const user = userEvent.setup();
@@ -7808,6 +7848,34 @@ test("a write that lands under a folded branch unfolds it and gives the reader's
   tree.redraw(thread([theirs, mine]));
   await waitFor(() => expect(focusedRow(container)).toBe("comment-3"));
   expect(rowsFor(container, "comment-2")).toHaveLength(1);
+  expect(tree.writer()?.landing).toBeUndefined();
+});
+
+test("a write that lands after a live update drew its row gives that row the focus at once", async () => {
+  setViewport(1440);
+  const comment = (id: string) =>
+    node({ author: { id: "alice", kind: "user" }, id, text: id, type: "comment" });
+  const root = node({
+    children: [comment("comment-1"), comment("comment-2")],
+    id: KEY,
+    type: "issue",
+  });
+  const tree = renderPageTree(root, "alice");
+  const { container } = tree.view;
+  await waitFor(() => expect(focusedRow(container)).toBe("comment-1"));
+
+  tree.redraw({
+    ...root,
+    children: [...root.children, comment("comment-3"), comment("comment-4")],
+  });
+  await act(async () =>
+    tree.writer()?.land({
+      made: "comment-3",
+      to: "newest",
+      under: undefined,
+    })
+  );
+  await waitFor(() => expect(focusedRow(container)).toBe("comment-3"));
   expect(tree.writer()?.landing).toBeUndefined();
 });
 

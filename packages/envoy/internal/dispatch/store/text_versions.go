@@ -10,7 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -25,8 +25,13 @@ func textVersionsTime(t time.Time) string {
 // TextVersions is the keyword table at one time: each item's version of its searchable text that
 // held at Cut (migration 20261120021308, search_text_versions). TextVersionsAt hands it out only
 // for a cut the keyword table's fill has reached, so every version that held then is a row.
+//
+// EndsMissing is whether a row may lack its end (search_text_versions.ended_at, migration
+// 20261230191500): it is set until the fill has written the ends of the versions stored before
+// that migration (search_text_versions_fill.ends_written).
 type TextVersions struct {
-	Cut time.Time
+	Cut         time.Time
+	EndsMissing bool
 }
 
 // TextVersionsRules is the version of the fill's event rules that the relation needs
@@ -42,9 +47,8 @@ const TextVersionsRules = 2
 // vector the row stores, which a narrowed row keeps too; and Spec, the spec version's
 // artifact_versions.search at weight C. The relation answers Whole as such a version's search
 // (TextVersions.SQL); textversions' pass narrows a row only where the vector it stores equals
-// Whole byte for byte, and its restore writes Whole back. All three are made from this one text,
-// so the restore writes back exactly the vector the relation answers and the pass proved equal to
-// the one it replaced.
+// Whole byte for byte. Both are made from this one text, so the relation answers exactly the
+// vector that the pass proved equal to the one it replaced.
 type TextVersionParts struct {
 	Head, Spec string
 }
@@ -112,7 +116,10 @@ func (p TextVersionParts) Whole() string {
 //
 // A version holds at the cut when it started at or before the cut and no later version of the
 // same item, in its owner's seq order, started at or before the cut; so an item has at most one
-// version at any time, and none before its first version started. The cut is written into the
+// version at any time, and none before its first version started. The row's ended_at is the
+// earliest start of its later versions, so the relation reads this from the row, and looks a later
+// version up only while EndsMissing. An issue version that no later one has replaced is never
+// narrowed, so with the ends its mark is not read. The cut is written into the
 // text as a literal, cut to the microsecond in UTC, from the time value alone and never from text
 // a request carried. Its tables are named with their schema, so a common table expression of the
 // statement that joins it cannot stand in for them.
@@ -120,9 +127,15 @@ func (v TextVersions) SQL() string {
 	cut := "'" + textVersionsTime(v.Cut) + "'::timestamptz"
 	whole := TextVersionPartsOf("v.search", `(select `+versions.SearchOf("a")+` from public.artifact_versions a
                                             where a.artifact_id = v.spec_artifact_id and a.number = v.spec_version)`).Whole()
+	replaced, holds := " and v.spec_version is not null and v.ended_at < 'infinity'", "v.ended_at > "+cut
+	if v.EndsMissing {
+		replaced, holds = "", `not exists (select from public.search_text_versions l
+                     where l.kind = v.kind and l.id = v.id and l.event_seq > v.event_seq
+                       and l.started_at <= `+cut+`)`
+	}
 	return `(select v.kind, v.id, v.issue_key, v.project_key, v.event_id, v.event_seq, v.started_at, v.body,
         v.spec_artifact_id, v.spec_version,
-        case when v.kind = 'issue'
+        case when v.kind = 'issue'` + replaced + `
                   and (select s.spec_vector from public.search_text_versions_spec s
                         where s.id = v.id and s.event_seq = v.event_seq
                           and s.fill_token = (select f.token from public.search_text_versions_fill f where f.id = 1)) = 'version'
@@ -138,9 +151,7 @@ func (v TextVersions) SQL() string {
         v.search as match_search
    from public.search_text_versions v
   where v.started_at <= ` + cut + `
-    and not exists (select from public.search_text_versions l
-                     where l.kind = v.kind and l.id = v.id and l.event_seq > v.event_seq
-                       and l.started_at <= ` + cut + `))`
+    and ` + holds + `)`
 }
 
 type TextVersionsNotReachedError struct {
@@ -155,15 +166,24 @@ func (e *TextVersionsNotReachedError) Error() string {
 	return "the keyword table's fill has reached " + textVersionsTime(e.Reach) + ", before the cut " + textVersionsTime(e.Cut)
 }
 
-const textVersionsCursorQuery = `select event_id, reach from public.search_text_versions_fill where id = 1 and rules >= $1`
+const textVersionsCursorQuery = `select event_id, reach, ends_written from public.search_text_versions_fill where id = 1 and rules >= $1`
 
-func scanTextVersionsCursor(row pgx.Row) (cursor int64, reach *time.Time, found bool, err error) {
-	if err := row.Scan(&cursor, &reach); errors.Is(err, pgx.ErrNoRows) {
-		return 0, nil, false, nil
+type textVersionsCursor struct {
+	event       int64
+	reach       *time.Time
+	endsWritten bool
+	found       bool
+}
+
+func scanTextVersionsCursor(row pgx.Row) (textVersionsCursor, error) {
+	var cursor textVersionsCursor
+	if err := row.Scan(&cursor.event, &cursor.reach, &cursor.endsWritten); errors.Is(err, pgx.ErrNoRows) {
+		return textVersionsCursor{}, nil
 	} else if err != nil {
-		return 0, nil, false, fmt.Errorf("read the keyword table's fill cursor: %w", err)
+		return textVersionsCursor{}, fmt.Errorf("read the keyword table's fill cursor: %w", err)
 	}
-	return cursor, reach, true, nil
+	cursor.found = true
+	return cursor, nil
 }
 
 // TextVersionsAt answers the keyword table at cut, or *TextVersionsNotReachedError when the fill
@@ -186,29 +206,29 @@ func scanTextVersionsCursor(row pgx.Row) (cursor int64, reach *time.Time, found 
 func (s *Store) TextVersionsAt(ctx context.Context, cut time.Time, bound time.Duration) (TextVersions, error) {
 	started := time.Now()
 	at := cut.Truncate(time.Microsecond)
-	var stored *time.Time
-	var found bool
+	var cursor textVersionsCursor
 	batch := &pgx.Batch{}
 	QueueBoundedRead(batch, bound)
 	batch.Queue(textVersionsCursorQuery, TextVersionsRules).QueryRow(func(row pgx.Row) (err error) {
-		_, stored, found, err = scanTextVersionsCursor(row)
+		cursor, err = scanTextVersionsCursor(row)
 		return err
 	})
 	if err := s.Pool.SendBatch(ctx, batch).Close(); err != nil {
 		return TextVersions{}, err
 	}
-	if !found {
+	if !cursor.found {
 		return TextVersions{}, &TextVersionsNotReachedError{Cut: cut}
 	}
-	if stored != nil && !at.After(*stored) {
-		return TextVersions{Cut: cut}, nil
+	held := TextVersions{Cut: cut, EndsMissing: !cursor.endsWritten}
+	if cursor.reach != nil && !at.After(*cursor.reach) {
+		return held, nil
 	}
-	reach, reached, err := s.textVersionsReach(ctx, StatementTimeoutSetting(bound-time.Since(started)))
+	reach, reached, err := s.TextVersionsReach(ctx, StatementTimeoutSetting(bound-time.Since(started)))
 	if err != nil {
 		return TextVersions{}, err
 	}
 	if reached && !at.After(reach) {
-		return TextVersions{Cut: cut}, nil
+		return held, nil
 	}
 	return TextVersions{}, &TextVersionsNotReachedError{Cut: cut, Reach: reach, Reached: reached}
 }
@@ -221,12 +241,8 @@ func (s *Store) TextVersionsAt(ctx context.Context, cut time.Time, bound time.Du
 // It reads the cursor row and computes the reach again (ComputeTextVersionsReach), with the
 // store's TextVersionsReachMargin, in one read-only READ COMMITTED transaction, and answers the
 // greater of the stored reach and the computed one, so the reach it answers is never earlier than
-// the one the fill stored.
-func (s *Store) TextVersionsReach(ctx context.Context) (reach time.Time, reached bool, err error) {
-	return s.textVersionsReach(ctx)
-}
-
-func (s *Store) textVersionsReach(ctx context.Context, settings ...string) (reach time.Time, reached bool, err error) {
+// the one the fill stored. The transaction runs each statement of settings first.
+func (s *Store) TextVersionsReach(ctx context.Context, settings ...string) (reach time.Time, reached bool, err error) {
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return time.Time{}, false, fmt.Errorf("begin the keyword table's reach read: %w", err)
@@ -237,11 +253,11 @@ func (s *Store) textVersionsReach(ctx context.Context, settings ...string) (reac
 			return time.Time{}, false, fmt.Errorf("bound the keyword table's reach read: %w", err)
 		}
 	}
-	cursor, stored, found, err := scanTextVersionsCursor(tx.QueryRow(ctx, textVersionsCursorQuery, TextVersionsRules))
-	if err != nil || !found {
+	cursor, err := scanTextVersionsCursor(tx.QueryRow(ctx, textVersionsCursorQuery, TextVersionsRules))
+	if err != nil || !cursor.found {
 		return time.Time{}, false, err
 	}
-	computed, ok, err := ComputeTextVersionsReach(ctx, tx, cursor, s.TextVersionsReachMargin)
+	computed, ok, err := ComputeTextVersionsReach(ctx, tx, cursor.event, s.TextVersionsReachMargin)
 	if err != nil {
 		return time.Time{}, false, err
 	}
@@ -249,8 +265,8 @@ func (s *Store) textVersionsReach(ctx context.Context, settings ...string) (reac
 		return time.Time{}, false, fmt.Errorf("end the keyword table's reach read: %w", err)
 	}
 	switch {
-	case stored != nil && (!ok || !computed.After(*stored)):
-		return *stored, true, nil
+	case cursor.reach != nil && (!ok || !computed.After(*cursor.reach)):
+		return *cursor.reach, true, nil
 	case ok:
 		return computed, true, nil
 	default:
@@ -259,6 +275,40 @@ func (s *Store) textVersionsReach(ctx context.Context, settings ...string) (reac
 }
 
 const ClientBackend = `(a.backend_type = 'client backend' or a.backend_type is null and a.usesysid is not null)`
+
+// WritingClientBackend is the condition, over pg_stat_activity a, of a client backend that may write a
+// row (ClientBackend). Each read that waits for the open transactions of all clients, or counts them,
+// asks for it. It leaves out two sessions of this server, neither of which writes a row of a table:
+//
+//   - A meaning graph build, whose transaction can stay open for hours and outlives the process that
+//     sent it. Once its connection has the name and the key, it sends the build of one index, the drop
+//     of that index's leftover, reads and settings of its own session, and closes (graphPass.launch).
+//   - A step of the search index compaction, open for up to SearchIndexStepTimeout
+//     (CompactSearchIndex).
+//
+// So passing over them misses no event below the keyword table's reach, no event that the recipients'
+// catch-up has to update, and no write that search upkeep has to mark. The keyword fill's load signal
+// needs it for another reason: a pause as long as a build would leave every search at a recent past
+// time refused.
+//
+// A build has IndexBuildApplication, or EarlierGraphBuildApplication where an earlier release sent it,
+// and holds MeaningGraphBuildsKey, and a step has
+// SearchIndexStepApplicationName and holds the lease of the steps. The name alone proves nothing: each
+// background index build has it, and the graph pass's coordinator writes rows (markRepeatRange).
+//
+// The case looks in pg_locks only for a session that has one of these names: PostgreSQL reads that whole
+// list again for each session it looks up.
+var WritingClientBackend = ClientBackend + `
+   and case when a.application_name in ('` + IndexBuildApplication + `', '` + EarlierGraphBuildApplication + `', '` + SearchIndexStepApplicationName + `')
+            then not exists (select from pg_catalog.pg_locks k
+                 where k.pid = a.pid and k.locktype = 'advisory' and k.granted
+                   and (a.application_name in ('` + IndexBuildApplication + `', '` + EarlierGraphBuildApplication + `') and k.objsubid = 1
+                        and k.classid = ` + strconv.FormatInt(MeaningGraphBuildsKey>>32, 10) + `::oid
+                        and k.objid = ` + strconv.FormatInt(MeaningGraphBuildsKey&0xffffffff, 10) + `::oid
+                     or a.application_name = '` + SearchIndexStepApplicationName + `'
+                        and ` + duty.LeaseHeldCondition("k", QuoteLiteral(searchIndexCompactionLease)) + `))
+            else true
+       end`
 
 // textVersionsOpenWritersQuery reads, over the other backends of this database that can write an
 // event, the oldest start of a transaction whose start it can read, and whether one is in a
@@ -270,17 +320,12 @@ const ClientBackend = `(a.backend_type = 'client backend' or a.backend_type is n
 // A backend can write an event when its login is a superuser, or is a member of a role with the
 // privilege on public.events (its login included: SET ROLE works for a member whatever INHERIT
 // says, which has_table_privilege on the login alone misses for a NOINHERIT member), or when its
-// usesysid names a role this query cannot resolve. Only client backends are read: those
-// Postgres shows as such, and, to a role without pg_read_all_stats, another role's backend, which
-// Postgres shows with backend_type, state and xact_start null and usesysid shown. A row with
-// usesysid null too is no client (only client backends, WAL senders and background workers record
-// a user, and a client of another role shows its role), so it counts in neither answer.
-//
-// A step of the search index compaction is no writer, though its login may write an event: its
-// transaction writes no row (CompactSearchIndex). A backend is a step where it has
-// SearchIndexStepApplicationName and also holds the lease of the steps, so a session that only has
-// the name counts, and so does a step until it has the lease. A row whose name this role cannot
-// read counts too.
+// usesysid names a role this query cannot resolve. Only client backends that may write a row are
+// read (WritingClientBackend). A client backend is one that Postgres shows as such, and, to a role
+// without pg_read_all_stats, another role's backend, which Postgres shows with backend_type, state
+// and xact_start null and usesysid shown. A row with usesysid null too is no client (only client
+// backends, WAL senders and background workers record a user, and a client of another role shows its
+// role), so it counts in neither answer.
 //
 // The second answer reads a hidden transaction start: a backend in a
 // transaction locks its virtual transaction id, so one that shows no xact_start yet holds that lock
@@ -290,20 +335,15 @@ const ClientBackend = `(a.backend_type = 'client backend' or a.backend_type is n
 var textVersionsOpenWritersQuery = `
 with writers as materialized (
        select r.oid from pg_roles r where has_table_privilege(r.oid, 'public.events', $1)),
-     held as materialized (
-       select l.pid, bool_or(l.locktype = 'virtualxid') as in_transaction,
-              bool_or(l.locktype = 'advisory' and l.granted and l.objsubid = 2
-                      and l.classid = ` + strconv.Itoa(int(advisorystore.LeaseNamespace)) + `::oid
-                      and l.objid = hashtext('` + searchIndexCompactionLease + `')::oid) as step_lease
-         from pg_locks l where l.locktype in ('virtualxid', 'advisory') group by l.pid)
+     in_transaction as materialized (
+       select distinct l.pid from pg_locks l where l.locktype = 'virtualxid')
 select min(a.xact_start) filter (where a.backend_type = 'client backend'),
-       coalesce(bool_or(a.xact_start is null and a.state is distinct from 'idle' and h.in_transaction), false)
+       coalesce(bool_or(a.xact_start is null and a.state is distinct from 'idle' and t.pid is not null), false)
   from pg_stat_activity a
   left join pg_roles u on u.oid = a.usesysid
-  left join held h on h.pid = a.pid
+  left join in_transaction t on t.pid = a.pid
  where a.datname = current_database() and a.pid <> pg_backend_pid()
-   and ` + ClientBackend + `
-   and (a.application_name is distinct from '` + SearchIndexStepApplicationName + `' or h.step_lease is not true)
+   and ` + WritingClientBackend + `
    and case when u.oid is null then true
             when u.rolsuper then true
             else exists (select from writers r where pg_has_role(a.usesysid, r.oid, 'MEMBER'))

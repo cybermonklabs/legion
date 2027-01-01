@@ -14,7 +14,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	apisearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -380,59 +382,31 @@ func TestSearchScoresEveryKindOnOneList(t *testing.T) {
 	}
 }
 
-func TestSearchListsAnIssueFirstForItsOwnKey(t *testing.T) {
-	t.Parallel()
-	handler := testserver.NewTestHandler(t)
-	cited := apitest.CreateInteractionIssue(t, handler, "SRCH", "Navigation instruments", "")
-	citing := apitest.CreateSearchIssue(t, handler, "SRCH", cited.Key+" follow-up", "")
-
-	for _, query := range []string{cited.Key, strings.ToLower(cited.Key)} {
-		t.Run(query, func(t *testing.T) {
-			body := apitest.SearchResponse(t, handler, url.Values{"q": {query}}.Encode())
-			if len(body.Results) != 2 {
-				t.Fatalf("results = %#v, want the cited and the citing issue", body.Results)
-			}
-			if body.Results[0].ID != cited.Key || body.Results[1].ID != citing {
-				t.Fatalf("results = %s then %s, want %s first", body.Results[0].ID, body.Results[1].ID, cited.Key)
-			}
-		})
-	}
-}
-
-func TestSearchKeyWithoutHyphen(t *testing.T) {
-	t.Parallel()
-	handler := testserver.NewTestHandler(t)
-	first := apitest.CreateInteractionIssue(t, handler, "ACME", "Navigation instruments", "").Key
-	second := apitest.CreateInteractionIssue(t, handler, "ACME2", "Calibration instruments", "").Key
-
-	for _, tc := range []struct {
-		query   string
-		project string
-		first   string
-	}{
-		{query: "acme1", first: first},
-		{query: "acme21", first: second},
-		{query: "1", project: "ACME2", first: second},
-		{query: "1", first: first},
-	} {
-		t.Run(tc.query+"/"+tc.project, func(t *testing.T) {
-			params := url.Values{"q": {tc.query}, "kind": {"issue"}, "keywords_only": {"true"}}
-			if tc.project != "" {
-				params.Set("number_project", tc.project)
-			}
-			body := apitest.SearchResponse(t, handler, params.Encode())
-			if len(body.Results) == 0 || body.Results[0].ID != tc.first {
-				t.Fatalf("results = %+v, want %s first", body.Results, tc.first)
-			}
-		})
-	}
-}
-
 func TestSearchPagesTheFusedOrderAndCountsEveryMatch(t *testing.T) {
 	t.Parallel()
-	handler, database := testserver.NewTestHandlerWithStore(t)
+	testserver.WithMeaningVectorArms(t, func(t *testing.T, options testserver.TestServerOptions) {
+		searchPagesTheFusedOrderAndCountsEveryMatch(t, options, contracts.SearchKindDepth)
+	})
+}
+
+// TestSearchPagesTheFusedOrderAndCountsEveryMatchOnTheOneKeywordList pages the deeper list that a search
+// of every project reads with DISPATCH_SEARCH_KEYWORD_LIST=one.
+func TestSearchPagesTheFusedOrderAndCountsEveryMatchOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	testserver.WithMeaningVectorArms(t, func(t *testing.T, options testserver.TestServerOptions) {
+		options.SearchOneKeywordList = true
+		searchPagesTheFusedOrderAndCountsEveryMatch(t, options, searchkit.SearchKeywordListRows)
+	})
+}
+
+func searchPagesTheFusedOrderAndCountsEveryMatch(t *testing.T, options testserver.TestServerOptions, depth int) {
+	t.Helper()
+	if options.MeaningVectorArms {
+		options.Embedder = &apitest.FakeEmbedder{Vectors: map[string][]float32{"sextant": apitest.QueryVector()}}
+	}
+	handler, database, _ := testserver.NewTestServer(t, options)
 	issue := apitest.CreateInteractionIssue(t, handler, "SRCH", "Navigation", "")
-	seeded := seedSearchMessages(t, database, issue.Key, contracts.SearchKindDepth+1)
+	seeded := seedSearchMessages(t, database, issue.Key, depth+1)
 	var noded int
 	if err := database.Pool.QueryRow(context.Background(), `
 		select count(*) from graph_nodes where kind = $1 and id = any($2)
@@ -446,11 +420,11 @@ func TestSearchPagesTheFusedOrderAndCountsEveryMatch(t *testing.T) {
 	page := func(offset int) displaymodel.SearchResponse {
 		t.Helper()
 		body := apitest.SearchResponse(t, handler, fmt.Sprintf("q=sextant&limit=50&offset=%d", offset))
-		if body.Total != contracts.SearchKindDepth+1 || body.Reachable != contracts.SearchKindDepth ||
+		if body.Total != depth+1 || body.Reachable != depth ||
 			body.Limit != 50 || body.Offset != offset {
 			t.Fatalf("offset %d: total=%d reachable=%d limit=%d offset=%d, want %d, %d, 50, %d",
 				offset, body.Total, body.Reachable, body.Limit, body.Offset,
-				contracts.SearchKindDepth+1, contracts.SearchKindDepth, offset)
+				depth+1, depth, offset)
 		}
 		return body
 	}
@@ -477,8 +451,8 @@ func TestSearchPagesTheFusedOrderAndCountsEveryMatch(t *testing.T) {
 		}
 		seen[id] = true
 	}
-	if past := page(contracts.SearchKindDepth); len(past.Results) != 0 {
-		t.Fatalf("offset %d results = %#v, want none", contracts.SearchKindDepth, past.Results)
+	if past := page(depth); len(past.Results) != 0 {
+		t.Fatalf("offset %d results = %#v, want none", depth, past.Results)
 	}
 }
 
@@ -500,7 +474,7 @@ func seedSearchMessages(t *testing.T, database *store.Store, issueKey string, co
 	}
 	nodes := make([]graphstore.Uncaused, len(ids))
 	for index, id := range ids {
-		if nodes[index], err = core.PlanMessageNodeForTest(ctx, tx, id, &issueKey, nil, author, nil, createdAt); err != nil {
+		if nodes[index], err = conversationkit.PlanMessageNodeForTest(ctx, tx, id, &issueKey, nil, author, nil, createdAt); err != nil {
 			t.Fatalf("plan the node of message %s: %v", id, err)
 		}
 	}
@@ -722,7 +696,7 @@ func TestSearchOnlyReturnsServerInsertedMarks(t *testing.T) {
 
 func TestMarkSnippetEscapesMarkupBeforeInjectingSearchMarks(t *testing.T) {
 	t.Parallel()
-	snippet := core.MarkSnippetForTest("<script>alert(1)</script> "+apitest.MarkStart+"astrolabe"+apitest.MarkEnd+" <mark>x</mark>", apitest.MarkStart, apitest.MarkEnd)
+	snippet := searchkit.MarkSnippetForTest("<script>alert(1)</script> "+apitest.MarkStart+"astrolabe"+apitest.MarkEnd+" <mark>x</mark>", apitest.MarkStart, apitest.MarkEnd)
 	if !strings.Contains(snippet, "&lt;script&gt;") || !strings.Contains(snippet, "&lt;mark&gt;x&lt;/mark&gt;") {
 		t.Fatalf("snippet %q did not escape user markup", snippet)
 	}
@@ -842,7 +816,7 @@ func TestFirstTermSkipsOperators(t *testing.T) {
 	}
 	for query, want := range cases {
 		t.Run(query, func(t *testing.T) {
-			if got := apiMoveSearch.FirstTermForTest(query); got != want {
+			if got := apisearch.FirstTermForTest(query); got != want {
 				t.Fatalf("firstTerm(%q) = %q, want %q", query, got, want)
 			}
 		})

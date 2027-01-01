@@ -456,10 +456,10 @@ func TestABindThatReturnsAfterTheSignalStopsByTheBudgetFromTheSignal(t *testing.
 	stopClock := fakeIntakeClock()
 	intake.clock = stopClock
 	subscribed, bindReturns := make(chan struct{}), make(chan struct{})
-	intake.boundHook = func() {
+	setBoundHook(t, intake, func() {
 		close(subscribed)
 		<-bindReturns
-	}
+	})
 	stop := runIntake(t, intake)
 	letBindReturn := sync.OnceFunc(func() { close(bindReturns) })
 	t.Cleanup(letBindReturn)
@@ -767,6 +767,13 @@ func TestIntakeKeyWantsOnlyTheSubjectOfTheRepositoryThePayloadNames(t *testing.T
 		{name: "a readiness event under another repository's subject", subject: "notifications.github.acme.widgets.readiness", payload: readinessPayload},
 		{name: "a readiness event whose payload names another repository", subject: "notifications.github.cybermonklabs.legion.readiness", payload: `{"kind":"readiness_status","repo":"acme/widgets"}`},
 		{name: "a subject past the readiness kind", subject: "notifications.github.cybermonklabs.legion.readiness.more", payload: readinessPayload},
+		{
+			name:    "an organization's ruleset change that reaches a window repository",
+			subject: "notifications.github.cybermonklabs.~organization.readiness", payload: `{"kind":"ruleset","org":"cybermonklabs","action":"edited"}`,
+			key: "readiness cybermonklabs/~organization", wanted: true, envelope: true,
+		},
+		{name: "an organization's ruleset change with the window off", subject: "notifications.github.cybermonklabs.~organization.readiness", payload: `{"kind":"ruleset","org":"cybermonklabs"}`, windowOff: true},
+		{name: "a ruleset change of an organization with no window repository", subject: "notifications.github.acme.~organization.readiness", payload: `{"kind":"ruleset","org":"acme"}`},
 		{name: "a merge group with the window off", subject: "notifications.github.cybermonklabs.legion.merge_group", payload: mergeGroupPayload, windowOff: true},
 		{
 			name:    "a pull request with the window off",

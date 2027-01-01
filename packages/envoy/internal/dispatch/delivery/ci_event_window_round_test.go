@@ -21,6 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+const insertsView = "insert into pull_request_event_window_checks"
+
 var roundEnded = time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
 
 func seedRound(t *testing.T, ctx context.Context, pool *store.Pool) (CIWindow, []cievents.HeadRef) {
@@ -78,7 +80,7 @@ func TestARoundOfViewsCommitsOnce(t *testing.T) {
 			switch {
 			case statement.SQL == "commit":
 				commits++
-			case strings.HasPrefix(statement.SQL, saveView):
+			case strings.Contains(statement.SQL, insertsView):
 				views++
 			}
 		}
@@ -171,7 +173,7 @@ func TestAHeadThatEachRoundRefusesIsReadAlone(t *testing.T) {
 	}
 	const viewed = `select coalesce(array_agg(number order by number), '{}') from pull_request_event_window_checks
 		where ci_window_evidence_current(repo, head_sha, settlement)`
-	window.ReadClock = func() time.Time {
+	setViewsRead(t, &window, func() {
 		if busyWaits, together := waits(); busyWaits && together > 1 {
 			round := rounds.Add(1)
 			if time.Since(since) > windowViewsAloneAfter {
@@ -188,8 +190,7 @@ func TestAHeadThatEachRoundRefusesIsReadAlone(t *testing.T) {
 				Conclusion: "success", CompletedAt: roundEnded.Add(time.Duration(round) * time.Second)})
 			views.note(others, time.Now())
 		}
-		return time.Now()
-	}
+	})
 	views = newWindowViews(window, pool, slog.New(slog.DiscardHandler), metrics.New())
 	since = time.Now()
 	views.note(heads, since)
@@ -377,7 +378,7 @@ func TestTheWindowsOwnWriteIsNotEndedAsADeadlock(t *testing.T) {
 			for _, trip := range sent.RoundTripsSince(from) {
 				for _, statement := range trip.Statements {
 					switch {
-					case strings.HasPrefix(statement.SQL, saveView):
+					case strings.Contains(statement.SQL, insertsView):
 						views++
 					case statement.SQL == "commit":
 						tried, views = append(tried, views), 0

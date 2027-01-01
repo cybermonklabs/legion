@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 func repairCeiling(Window) int { return 9000 }
@@ -34,7 +36,7 @@ func repairAttempt(t *testing.T, ctx context.Context, counter *Counter, token st
 		t.Fatal(err)
 	}
 	request.Header.Set("Authorization", "Bearer "+token)
-	response, err := counter.CountingTransport("https://api.github.test", nativeTransport(func(*http.Request) (*http.Response, error) {
+	response, err := counter.CountingTransport("https://api.github.test", roundtrip.Func(func(*http.Request) (*http.Response, error) {
 		return answer()
 	})).RoundTrip(request)
 	if response != nil {

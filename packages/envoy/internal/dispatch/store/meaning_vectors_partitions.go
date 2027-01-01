@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -20,18 +21,80 @@ const meaningVectorProjectHasPartition = `exists (
 
 const meaningVectorUncheckedSuffix = "_unchecked"
 
-const meaningVectorPartitionOwed = `(not ` + meaningVectorProjectHasPartition + `
+// MeaningPartitionOwedSQL is the condition under which the project p still waits for its partition of meaning_vectors.
+const MeaningPartitionOwedSQL = `(not ` + meaningVectorProjectHasPartition + `
 	or to_regclass('public.' || public.meaning_vectors_partition_name(p.key) || '` + meaningVectorUncheckedSuffix + `') is not null) and not ` + HiddenProjectSQL
 
-const meaningVectorMoveSlice = 5 * time.Second
+const (
+	meaningVectorMoveSlice = 5 * time.Second
+	meaningVectorGiveWay   = time.Second
+)
 
 // EnsureMeaningVectorPartitions first takes away the partition of each project that is private or whose privacy
 // preparation stands, since every database login can read the names, bounds and constraints of all tables and those of
 // a partition hold its project's key. Then it gives each other project a partition of meaning_vectors. While the vectors
 // of a project move, in either direction, a reader of meaning_vectors finds only those that stand in one of its
 // partitions at that moment.
+//
+// Before all that it closes each partition of every partitioned table that a server of the release before made
+// (protectPartitions), so that a partition is closed when it leaves its table.
+//
+// meaningVectorReturn is the way back of a project's vectors into its partition.
+// On the way back look for the project's vectors in the default partition with a range of
+// project_key, not with project_key = $1, and order by project_key, kind, id, which only the
+// primary key can answer in order. The table's statistics are from before the batches and promise
+// many vectors, so with = the planner can take the index on (kind, id), or no index, and read the
+// vectors of every other project before it finds the few that are left, while writers wait for the
+// step's locks.
+//
+// A batch on the way back runs with PlanByKey. It starts behind the
+// last vector of the batch before, by a row comparison that begins with project_key. The planner
+// estimates that comparison by project_key alone, so its choice hangs on the sizes of the other
+// projects: in a small partition it collected and sorted all vectors of the project for each batch.
 func (s *Store) EnsureMeaningVectorPartitions(ctx context.Context) error {
-	return (&meaningVectorPass{store: s, batch: meaningVectorMoveBatch, slice: meaningVectorMoveSlice}).run(ctx)
+	if err := s.protectPartitions(ctx); err != nil {
+		return err
+	}
+	if err := (&meaningVectorPass{store: s, batch: meaningVectorMoveBatch, slice: meaningVectorMoveSlice}).run(ctx); err != nil {
+		return err
+	}
+	return s.cleanMeaningVectorGraphsInEachVacuum(ctx)
+}
+
+const meaningVectorPartitionsWithoutIndexCleanup = `select c.relname
+	from pg_inherits i join pg_class c on c.oid = i.inhrelid
+	where i.inhparent = 'public.meaning_vectors'::regclass
+	  and not coalesce(c.reloptions, '{}') @> array['vacuum_index_cleanup=on']
+	order by c.relname`
+
+func (s *Store) cleanMeaningVectorGraphsInEachVacuum(ctx context.Context) error {
+	rows, err := s.Pool.Query(ctx, meaningVectorPartitionsWithoutIndexCleanup)
+	if err != nil {
+		return fmt.Errorf("list the meaning vector partitions whose vacuum may skip their graphs: %w", err)
+	}
+	partitions, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("read the meaning vector partitions whose vacuum may skip their graphs: %w", err)
+	}
+	for _, partition := range partitions {
+		err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, meaningVectorLockWait); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `alter table `+pgx.Identifier{"public", partition}.Sanitize()+` set (vacuum_index_cleanup = on)`)
+			return err
+		})
+		switch {
+		case err == nil:
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case ReadSQLState(err).Is(pgerrcode.LockNotAvailable):
+			slog.Info("dispatch: setting a meaning vector partition's vacuum timed out, and the next pass tries again", "partition", partition, "error", err)
+		default:
+			slog.Error("dispatch: setting a meaning vector partition's vacuum failed", "partition", partition, "error", err)
+		}
+	}
+	return nil
 }
 
 type meaningVectorPass struct {
@@ -44,6 +107,7 @@ type meaningVectorPass struct {
 }
 
 func (pass *meaningVectorPass) run(ctx context.Context) error {
+	ctx = WithBackgroundPass(ctx)
 	for {
 		out, err := pass.dropHidden(ctx)
 		if err != nil {
@@ -63,7 +127,7 @@ func (pass *meaningVectorPass) stop(key string) {
 }
 
 func (pass *meaningVectorPass) dropHidden(ctx context.Context) (unfinished bool, err error) {
-	rows, err := pass.store.Pool.Query(ctx, `select p.key from public.projects p where `+meaningVectorPartitionMustGo+` order by p.key`)
+	rows, err := pass.store.Pool.Query(ctx, `select p.key from public.projects p where `+MeaningPartitionMustGoSQL+` order by p.key`)
 	if err != nil {
 		return false, fmt.Errorf("list the meaning vector partitions of hidden projects: %w", err)
 	}
@@ -104,7 +168,7 @@ func (pass *meaningVectorPass) dropHidden(ctx context.Context) (unfinished bool,
 
 func (pass *meaningVectorPass) attachMissing(ctx context.Context) (unfinished bool, err error) {
 	rows, err := pass.store.Pool.Query(ctx, `select p.key, `+meaningVectorPartitionStands+`, `+meaningVectorProjectHasPartition+`
-		from public.projects p where `+meaningVectorPartitionOwed+` order by p.key`)
+		from public.projects p where `+MeaningPartitionOwedSQL+` order by p.key`)
 	if err != nil {
 		return false, fmt.Errorf("list missing meaning vector partitions: %w", err)
 	}
@@ -141,7 +205,7 @@ func (pass *meaningVectorPass) attachMissing(ctx context.Context) (unfinished bo
 		switch {
 		case err == nil:
 			unfinished = unfinished || !done
-		case errors.Is(err, errMeaningVectorPartitionsBusy):
+		case errors.Is(err, errMeaningVectorPartitionsBusy), errors.Is(err, errMeaningVectorProjectBusy):
 			pass.stop(p.Key)
 			slog.Info("dispatch: meaning vector partition attach stopped; a later pass goes on from there", "project", p.Key, "error", err)
 		default:
@@ -171,17 +235,20 @@ type meaningVectorReturn struct {
 
 func (back *meaningVectorReturn) run(ctx context.Context, s *Store, batch int, until time.Time) (done bool, err error) {
 	for {
-		if err := s.meaningVectorStep(ctx, func(tx pgx.Tx) (err error) {
-			switch back.step {
-			case attachMeaningVectors:
-				back.step, err = attachMeaningVectorPartitionInTx(ctx, tx, back.key, batch)
-			case fillMeaningVectors:
-				err = back.fill(ctx, tx, batch)
-			case checkMeaningVectors:
-				back.step, err = checkMeaningVectorPartitionStep(ctx, tx, back.key, batch)
-			}
-			return err
-		}); err != nil {
+		if back.step == attachMeaningVectors {
+			back.step, err = s.attachMeaningVectorPartition(ctx, back.key, batch)
+		} else {
+			err = s.meaningVectorStep(ctx, func(tx pgx.Tx) (err error) {
+				switch back.step {
+				case fillMeaningVectors:
+					err = back.fill(ctx, tx, batch)
+				case checkMeaningVectors:
+					back.step, err = checkMeaningVectorPartitionStep(ctx, tx, back.key, batch)
+				}
+				return err
+			})
+		}
+		if err != nil {
 			return false, err
 		}
 		switch {
@@ -193,22 +260,63 @@ func (back *meaningVectorReturn) run(ctx context.Context, s *Store, batch int, u
 	}
 }
 
-func attachMeaningVectorPartitionInTx(ctx context.Context, tx pgx.Tx, key string, batch int) (next meaningVectorReturnStep, err error) {
+func (s *Store) attachMeaningVectorPartition(ctx context.Context, key string, batch int) (next meaningVectorReturnStep, err error) {
+	var more bool
+	if err := s.meaningVectorStep(ctx, func(tx pgx.Tx) (err error) {
+		next, more, err = prepareMeaningVectorAttach(ctx, tx, key, batch)
+		return err
+	}); err != nil || next != attachMeaningVectors {
+		return next, err
+	}
+	err = s.Pool.InBackground(ctx, BackgroundStep{
+		Name: "meaning-vector-attach", Subject: key, GiveWay: meaningVectorGiveWay, Wait: meaningVectorMoveSlice, Hold: -1,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
+			return LockOwner(ctx, tx, ProjectOwner(key))
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
+			next, err = attachMeaningVectorPartitionInTx(ctx, tx, key, batch, more)
+			return err
+		},
+	})
+	switch {
+	case errors.Is(err, ErrStepWaited):
+		return attachMeaningVectors, errMeaningVectorProjectBusy
+	case ReadSQLState(err).Is(pgerrcode.LockNotAvailable):
+		return attachMeaningVectors, errMeaningVectorPartitionsBusy
+	}
+	return next, err
+}
+
+func prepareMeaningVectorAttach(ctx context.Context, tx pgx.Tx, key string, batch int) (next meaningVectorReturnStep, more bool, err error) {
+	part, err := readMeaningVectorPartition(ctx, tx, key)
+	if err != nil {
+		return attachMeaningVectors, false, err
+	}
+	if part.attached {
+		return listMeaningVectorsAgain, false, nil
+	}
+	if err := endMeaningVectorVacuum(ctx, tx, part); err != nil {
+		return attachMeaningVectors, false, err
+	}
+	more, err = moreMeaningVectorsWait(ctx, tx, key, batch)
+	return attachMeaningVectors, more, err
+}
+
+func attachMeaningVectorPartitionInTx(ctx context.Context, tx pgx.Tx, key string, batch int, more bool) (next meaningVectorReturnStep, err error) {
+	if _, err := tx.Exec(ctx, meaningVectorLockWait); err != nil {
+		return attachMeaningVectors, err
+	}
 	part, err := readMeaningVectorPartition(ctx, tx, key)
 	if err != nil {
 		return attachMeaningVectors, err
 	}
-	if part.attached {
+	if part.hidden || part.attached {
 		return listMeaningVectorsAgain, nil
 	}
-	if err := endMeaningVectorVacuum(ctx, tx, part); err != nil {
+	if err := lockMeaningVectorTables(ctx, tx, part); err != nil {
 		return attachMeaningVectors, err
 	}
-	more, err := moreMeaningVectorsWait(ctx, tx, key, batch)
-	if err != nil {
-		return attachMeaningVectors, err
-	}
-	if part, err = lockMeaningVectorPartition(ctx, tx, key, ProjectOwner(key)); err != nil {
+	if part, err = lockMeaningVectorPartition(ctx, tx, key); err != nil {
 		return attachMeaningVectors, err
 	}
 	if part.hidden || part.attached {
@@ -220,12 +328,15 @@ func attachMeaningVectorPartitionInTx(ctx context.Context, tx pgx.Tx, key string
 	}
 	if !part.stands {
 		constraint := pgx.Identifier{part.table + "_project_check"}.Sanitize()
-		if _, err := tx.Exec(ctx, `create table `+part.sql()+` (like public.meaning_vectors including all)`); err != nil {
+		if _, err := tx.Exec(ctx, `create table `+part.sql()+` (like public.meaning_vectors including all) with (vacuum_index_cleanup = on)`); err != nil {
 			return attachMeaningVectors, err
 		}
 		if _, err := tx.Exec(ctx, `alter table `+part.sql()+` add constraint `+constraint+` check (project_key = `+literal+`)`); err != nil {
 			return attachMeaningVectors, err
 		}
+	}
+	if err := protectPartition(ctx, tx, "meaning_vectors", part.table); err != nil {
+		return attachMeaningVectors, err
 	}
 	if more {
 		return fillMeaningVectors, nil
@@ -238,9 +349,9 @@ func attachMeaningVectorPartitionInTx(ctx context.Context, tx pgx.Tx, key string
 			select ctid as at from public.meaning_vectors_default where project_key >= $1 and project_key <= $1 order by project_key, kind, id limit $2 + 1
 		), moved as (
 			delete from public.meaning_vectors_default where ctid = any(array(select at from waiting where (select count(*) from waiting) <= $2))
-			returning project_key, kind, id, owner_id, author_kind, model, embedding
+			returning project_key, kind, id, owner_id, author_kind, model, embedding, text_repeat
 		), copied as (
-			insert into `+part.sql()+` (project_key, kind, id, owner_id, author_kind, model, embedding)
+			insert into `+part.sql()+` (project_key, kind, id, owner_id, author_kind, model, embedding, text_repeat)
 			select * from moved `+meaningVectorNewerWins+` returning kind, id
 		), queued as (
 			insert into public.meaning_vectors_owner_repairs (kind, owner_id)
@@ -261,6 +372,9 @@ func attachMeaningVectorPartitionInTx(ctx context.Context, tx pgx.Tx, key string
 		if _, err := tx.Exec(ctx, `create table `+part.uncheckedSQL()+` as select ''::text as kind, ''::text as id`); err != nil {
 			return attachMeaningVectors, err
 		}
+		if _, err := tx.Exec(ctx, `alter table `+part.uncheckedSQL()+` enable row level security; `+closedToRequestsPolicy.createSQL(part.uncheckedSQL())); err != nil {
+			return attachMeaningVectors, err
+		}
 	}
 	_, err = tx.Exec(ctx, `alter table public.meaning_vectors attach partition `+part.sql()+` for values in (`+literal+`)`)
 	return next, err
@@ -273,9 +387,8 @@ func moreMeaningVectorsWait(ctx context.Context, tx pgx.Tx, key string, batch in
 }
 
 const meaningVectorNewerWins = `on conflict (project_key, kind, id) do update
-	set owner_id = excluded.owner_id, author_kind = excluded.author_kind, model = excluded.model, embedding = excluded.embedding`
-
-const meaningVectorBatchSettings = `set local enable_seqscan = off; set local enable_bitmapscan = off`
+	set owner_id = excluded.owner_id, author_kind = excluded.author_kind, model = excluded.model, embedding = excluded.embedding,
+		text_repeat = excluded.text_repeat`
 
 func (back *meaningVectorReturn) fill(ctx context.Context, tx pgx.Tx, batch int) error {
 	part, err := heldMeaningVectorPartition(ctx, tx, back.key, func(part meaningVectorPartition) bool { return part.graph })
@@ -292,12 +405,12 @@ func (back *meaningVectorReturn) fill(ctx context.Context, tx pgx.Tx, batch int)
 			return err
 		}
 		if waiting {
-			if _, err := tx.Exec(ctx, `drop index `+pgx.Identifier{"public", part.table + "_hnsw"}.Sanitize()); err != nil {
+			if err := dropMeaningVectorGraphs(ctx, tx, part); err != nil {
 				return err
 			}
 		}
 	}
-	if _, err := tx.Exec(ctx, meaningVectorBatchSettings); err != nil {
+	if _, err := tx.Exec(ctx, PlanByKey); err != nil {
 		return err
 	}
 	var picked int
@@ -306,9 +419,9 @@ func (back *meaningVectorReturn) fill(ctx context.Context, tx pgx.Tx, batch int)
 			order by project_key, kind, id limit $4 for update skip locked
 		), moved as (
 			delete from public.meaning_vectors_default where ctid = any(array(select at from picked))
-			returning project_key, kind, id, owner_id, author_kind, model, embedding
+			returning project_key, kind, id, owner_id, author_kind, model, embedding, text_repeat
 		), copied as (
-			insert into `+part.sql()+` (project_key, kind, id, owner_id, author_kind, model, embedding)
+			insert into `+part.sql()+` (project_key, kind, id, owner_id, author_kind, model, embedding, text_repeat)
 			select * from moved `+meaningVectorNewerWins+`
 		)
 		select count(*), coalesce(max(kind), ''), coalesce(max(id) filter (where kind = (select max(kind) from picked)), '') from picked`,

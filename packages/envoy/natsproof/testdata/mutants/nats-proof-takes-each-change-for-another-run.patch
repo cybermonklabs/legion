@@ -1,0 +1,23 @@
+# nats-proof-takes-each-change-for-another-run: a run knows itself by the version of the ConfigMap, so a change of another key stops its proof.
+# package: ./natsproof/
+# must fail: TestLiveAccountsAreProvedWhereAnotherKeyChanges
+--- a/packages/envoy/natsproof/natsproof.go
++++ b/packages/envoy/natsproof/natsproof.go
+@@ -189,7 +189,7 @@
+ 	if object.Version == "" {
+ 		return "", fmt.Errorf("natsproof: remove the proof: %s has no version, so no write of the proof could be refused", ProofsConfigMap)
+ 	}
+-	return object.Data[LayoutRunKey], nil
++	return object.Version, nil
+ }
+ 
+ // Withdraw takes LayoutKey out of ProofsConfigMap, for a hub whose servers are about to restart: the proof
+@@ -228,7 +228,7 @@
+ 	if err != nil {
+ 		return fmt.Errorf("natsproof: write the proof: read %s: %w", ProofsConfigMap, err)
+ 	}
+-	if run == "" || object.Data[LayoutRunKey] != run {
++	if run == "" || object.Version != run {
+ 		return fmt.Errorf("natsproof: write the proof: the mark of this run is gone from %s, so another run may have begun", ProofsConfigMap)
+ 	}
+ 	data := maps.Clone(object.Data)

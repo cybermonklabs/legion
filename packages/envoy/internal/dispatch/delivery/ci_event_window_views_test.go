@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -102,7 +101,7 @@ func ciOKStatus(t *testing.T, head, state string, n int) contracts.Envelope {
 		t.Fatal(err)
 	}
 	e := contracts.GithubCIEnvelope(contracts.GithubEnvelopeInput{Event: contracts.GithubStatusKind, Delivery: delivery, Body: body}, data)
-	e.Topic = contracts.GithubCICopySubject("acme", "widgets", contracts.GithubStatusKind, state)
+	e.Topic = contracts.GitHubCICopyReferenceStreamSubject(contracts.GithubCICopySubject("acme", "widgets", contracts.GithubStatusKind, state))
 	return e
 }
 
@@ -165,7 +164,7 @@ func TestAHeadIsViewedOnceForManyBatches(t *testing.T) {
 	}
 }
 
-func readByMergeBot(t *testing.T, ctx context.Context, pool *store.Pool, head string) (checksUnread bool, ready mergebot.Readiness) {
+func readChecks(t *testing.T, ctx context.Context, pool *store.Pool, head string) (unread, ciOKPassed bool) {
 	t.Helper()
 	s, err := windowAttributor().LoadWindowSnapshot(ctx, pool, viewsRepo, time.Now())
 	if err != nil {
@@ -176,47 +175,44 @@ func readByMergeBot(t *testing.T, ctx context.Context, pool *store.Pool, head st
 		t.Fatalf("the snapshot holds no #7 at its head: %+v", s.PullRequests)
 	}
 	pr := s.PullRequests[i]
-	pr.Mergeable, pr.Rank = mergewindow.MergeableYes, mergewindow.DeliveryRank{Known: true}
-	pr.Approvals = []mergewindow.Approval{{Reviewer: "alice", Commit: head}}
-	return slices.Contains(pr.Unread, mergewindow.UnreadChecks), mergebot.Ready(pr, mergewindow.Admission{Number: 7, Head: head, Kind: mergewindow.Free},
-		mergebot.IssueResults{Read: true}, s.RequiredChecks, s.Rules.CheckApps, s.DefaultBranch, s.ApprovalCheck)
+	return slices.Contains(pr.Unread, mergewindow.UnreadChecks), slices.Contains(pr.SuccessfulChecks, "ci-ok")
 }
 
-// A head whose view is behind its record permits no merge, whichever way the record moved. A head
-// passed ci-ok and could merge. While the worker cannot write, ci-ok fails, and then passes again:
-// after each of them the snapshot has the checks unread and the merge bot takes nothing. It takes
-// the head again once the worker has written.
-// Mutant: the snapshot takes a view of any age (the merge bot takes the head whose ci-ok failed).
-func TestAHeadWhoseViewIsBehindPermitsNoMerge(t *testing.T) {
+// The checks of a head whose view is behind its record read as unread, whichever way the record moved.
+// A head passed ci-ok. While the worker cannot write, ci-ok fails, and then passes again: after each of
+// them the snapshot has the checks unread and no success of ci-ok. It has the success again once the
+// worker has written.
+// Mutant: the snapshot takes a view of any age (it has the success of the ci-ok that failed).
+func TestAHeadWhoseViewIsBehindHasItsChecksUnread(t *testing.T) {
 	t.Parallel()
 	r := newCIRig(t, cievents.Default(), ciRigOptions{})
 	ctx, head := t.Context(), repairSHA(902)
 	window := seedViewedPull(t, ctx, r.pool, head)
 	startWindowIntake(r, window)
-	takes := func(when string, wantUnread, want bool) {
+	reads := func(when string, wantUnread, wantPassed bool) {
 		t.Helper()
-		if unread, ready := readByMergeBot(t, ctx, r.pool, head); unread != wantUnread || ready.Ready != want {
-			t.Errorf("%s: the checks of #7 are unread: %t, and the merge bot reads %+v; want unread %t and ready %t", when, unread, ready, wantUnread, want)
+		if unread, passed := readChecks(t, ctx, r.pool, head); unread != wantUnread || passed != wantPassed {
+			t.Errorf("%s: the checks of #7 are unread: %t, and ci-ok passed: %t; want unread %t and passed %t", when, unread, passed, wantUnread, wantPassed)
 		}
 	}
 	first := r.publish(ciOKStatus(t, head, "success", 0))
 	awaitCIOK(t, ctx, r.pool, head, first)
-	takes("ci-ok passed and its view is written", false, true)
+	reads("ci-ok passed and its view is written", false, true)
 	_, release := holdViewWrites(t, ctx, r.pool)
 	r.awaitApplied(r.publish(ciOKStatus(t, head, "failure", 1)))
-	takes("ci-ok failed and its view waits", true, false)
+	reads("ci-ok failed and its view waits", true, false)
 	again := r.publish(ciOKStatus(t, head, "success", 2))
 	r.awaitApplied(again)
-	takes("ci-ok passed again and its view waits", true, false)
+	reads("ci-ok passed again and its view waits", true, false)
 	release()
 	awaitCIOK(t, ctx, r.pool, head, again)
-	takes("ci-ok passed again and its view is written", false, true)
+	reads("ci-ok passed again and its view is written", false, true)
 }
 
 // A head that was only noted when its process ended has its view from the next process, with no
 // new event and no pass of the window. The process ends while its worker cannot write. The next
 // one binds one of the three durables, a different one in each row, and that bind alone finds the
-// head. A head permits no merge until then, so the view is current at most a minute after the
+// head. Its checks read as unread until then, so the view is current at most a minute after the
 // take-over. Mutants: the bind looks for no head whose view is behind (the view stays missing), and
 // the bind looks after 61 s (the view comes too late).
 func TestATakeOverFindsTheHeadsThatWereOnlyNoted(t *testing.T) {
@@ -228,10 +224,8 @@ func TestATakeOverFindsTheHeadsThatWereOnlyNoted(t *testing.T) {
 			ctx, head := t.Context(), repairSHA(910+i)
 			window := seedViewedPull(t, ctx, r.pool, head)
 			_, release := holdViewWrites(t, ctx, r.pool)
-			stop := r.startDedicatedWith(window)
-			copied := ciOKStatus(t, head, "success", 0)
-			copied.Topic = contracts.GitHubCICopyReferenceStreamSubject(copied.Topic)
-			seq := r.publish(copied)
+			stop := r.startDedicatedWith(window, shortCIIntakeWaits)
+			seq := r.publish(ciOKStatus(t, head, "success", 0))
 			r.awaitFloor(cievidence.CopiesStream, envoybustest.DispatchCIDurable, seq)
 			stop()
 			release()

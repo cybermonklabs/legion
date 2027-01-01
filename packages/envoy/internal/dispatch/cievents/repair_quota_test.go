@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 func counterGroup(account string, now time.Time, counter *githubrate.Counter, between func(),
@@ -63,10 +64,6 @@ func permitFor(ctx context.Context, r *installationReads, resource string) error
 	return err
 }
 
-type answerTransport func(*http.Request) (*http.Response, error)
-
-func (f answerTransport) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
-
 func answerThrough(t *testing.T, counter *githubrate.Counter, ticket *githubrate.Ticket, used int, reset time.Time) {
 	t.Helper()
 	counter.Register("ghs_101", "101")
@@ -76,7 +73,7 @@ func answerThrough(t *testing.T, counter *githubrate.Counter, ticket *githubrate
 		t.Fatal(err)
 	}
 	request.Header.Set("Authorization", "Bearer ghs_101")
-	response, err := counter.CountingTransport("https://api.github.test", answerTransport(func(*http.Request) (*http.Response, error) {
+	response, err := counter.CountingTransport("https://api.github.test", roundtrip.Func(func(*http.Request) (*http.Response, error) {
 		header := http.Header{}
 		header.Set("X-RateLimit-Resource", githubrate.Core)
 		header.Set("X-RateLimit-Used", strconv.Itoa(used))

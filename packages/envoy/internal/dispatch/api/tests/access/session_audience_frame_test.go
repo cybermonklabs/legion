@@ -226,7 +226,7 @@ func TestTheRelayChecksItsDeadlineAfterReadingTheSessionAudience(t *testing.T) {
 	var query string
 	if err := holder.QueryRow(ctx, `
 		select query from pg_stat_activity where datname = current_database() and pid = $1
-	`, pid).Scan(&query); err != nil {
+	`, pid()).Scan(&query); err != nil {
 		t.Fatalf("read the held relay's statement: %v", err)
 	}
 	if !strings.Contains(query, "from public.session_owners tied") {

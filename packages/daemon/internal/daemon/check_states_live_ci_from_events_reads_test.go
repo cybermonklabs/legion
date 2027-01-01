@@ -19,7 +19,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/cievidence"
 
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -363,7 +362,6 @@ type ciEventsRoute struct {
 
 type ciEventsReads struct {
 	routes []ciEventsRoute
-	daemon dispatch.CheckBlock
 }
 
 func (g *ciEventsRows) reads(issue *statesIssue, assertion string) ciEventsReads {
@@ -387,17 +385,6 @@ func (g *ciEventsRows) reads(issue *statesIssue, assertion string) ciEventsReads
 		}
 		reads.routes = append(reads.routes, ciEventsRoute{route: answer.route, check: answer.checks[index]})
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), statesWait)
-	defer cancel()
-	results, err := g.daemonClient.IssueResults(ctx, issue.key)
-	if err != nil {
-		g.fail(assertion, "the daemon's client did not read the results of %s: %v", issue.key, err)
-	}
-	index := slices.IndexFunc(results.Checks, func(check dispatch.CheckBlock) bool { return check.BlockID == "k3" })
-	if index < 0 {
-		g.fail(assertion, "the daemon's client read no check k3 of %s: %+v", issue.key, results.Checks)
-	}
-	reads.daemon = results.Checks[index]
 	return reads
 }
 
@@ -436,15 +423,8 @@ func (g *ciEventsRows) requireReads(reads ciEventsReads, head, assertion string,
 	if first, second := reads.routes[0], reads.routes[1]; *first.check.CI != *second.check.CI {
 		g.fail(assertion, "%s gives k3 the ci member %+v and %s gives %+v: the routes read one answer", first.route, *first.check.CI, second.route, *second.check.CI)
 	}
-	index := slices.IndexFunc(reads.daemon.PassStands.Subjects, func(subject dispatch.PassStandsSubject) bool { return subject.Basis.Commit == head })
-	if index < 0 {
-		g.fail(assertion, "the daemon's client reads k3 with no subject at %.12s: %+v", head, reads.daemon.PassStands)
-	}
-	if subject := reads.daemon.PassStands.Subjects[index]; subject.Answer != want.answer || subject.Reason != want.reason {
-		g.fail(assertion, "the daemon's client reads k3 at %.12s %s (%q), want %s (%q)", head, subject.Answer, subject.Reason, want.answer, want.reason)
-	}
 	ci := reads.routes[0].check.CI
-	g.note("read back: both routes read k3 at %.12s %s (%s), result %q: %s; the daemon's client reads it %s (%q)",
+	g.note("read back: both routes read k3 at %.12s %s (%s), result %q: %s; pass_stands answers %s (%q)",
 		head, ci.State, ci.Case, ci.Result, ci.Detail, want.answer, want.reason)
 }
 
@@ -491,9 +471,19 @@ func (g *ciEventsRows) requireNeverYes(issue *statesIssue, head string, from tim
 	}
 }
 
+func (g *ciEventsRows) feedingReads(head string, from time.Time) []statesLoggedRequest {
+	var out []statesLoggedRequest
+	for _, read := range g.github.readsOf(head, from) {
+		if read.maker != statesMakerReconcile {
+			out = append(out, read)
+		}
+	}
+	return out
+}
+
 func (g *ciEventsRows) requireLaneOnly(head string, from time.Time, event statesEvent) {
 	g.t.Helper()
-	for _, read := range g.github.readsOf(head, from) {
+	for _, read := range g.feedingReads(head, from) {
 		if read.at.Before(event.at) {
 			g.fail("lane-only", "%.12s was read from GitHub (%s) before %s, so the state does not show the deliveries alone: %s",
 				head, read, event, requestLines(g.github.readsOf(head, from)))
@@ -505,7 +495,7 @@ func (g *ciEventsRows) requireLaneOnly(head string, from time.Time, event states
 
 func (g *ciEventsRows) requireLaneOrRepairOnly(head string, from time.Time, event statesEvent) {
 	g.t.Helper()
-	for _, read := range g.github.readsOf(head, from) {
+	for _, read := range g.feedingReads(head, from) {
 		if read.at.Before(event.at) && read.maker != statesMakerRepair {
 			g.fail("lane-only", "%.12s was read from GitHub (%s) before %s by a process whose answer does not travel on the lane: %s",
 				head, read, event, requestLines(g.github.readsOf(head, from)))

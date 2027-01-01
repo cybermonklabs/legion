@@ -86,10 +86,8 @@ type accountScan struct {
 	walks        [2][2]*lossWalk
 	reached      map[int64]bool
 	scanned      map[int64]int
-	known        map[headKey]*knownHead
+	known        map[lossHead]*knownHead
 	runs         map[runsWindow][]owedRun
-	openInterior func()
-	interior     *interiorScan
 	due          []owed
 	statusesWait bool
 	moved        bool
@@ -112,11 +110,7 @@ func (sc *accountScan) mayReach(id int64) bool {
 
 func (sc *accountScan) take(j *readJob) {
 	sc.reads.seen[receiptObjectKey(j.debt.object)] = true
-	switch {
-	case j.interior:
-		sc.interior.mark(j, insideGoes)
-		sc.interior.given++
-	case j.from != nil:
+	if j.from != nil {
 		j.from.rows = j.from.rows[1:]
 	}
 }
@@ -124,11 +118,7 @@ func (sc *accountScan) take(j *readJob) {
 func (sc *accountScan) putBack(jobs []*readJob) {
 	for _, j := range slices.Backward(jobs) {
 		delete(sc.reads.seen, receiptObjectKey(j.debt.object))
-		switch {
-		case j.interior:
-			sc.interior.mark(j, insideWaits)
-			sc.interior.given--
-		case j.from != nil:
+		if j.from != nil {
 			j.from.rows = slices.Insert(j.from.rows, 0, j.row)
 		}
 	}
@@ -139,8 +129,6 @@ func (sc *accountScan) ended(j *readJob) {
 		delete(sc.reads.seen, receiptObjectKey(j.debt.object))
 	}
 	switch {
-	case j.interior:
-		sc.interior.ended(j)
 	case j.sent:
 		if sc.moved = true; j.from != nil {
 			sc.reached[sc.rangeOf(j.debt.rawSeq)] = true
@@ -176,7 +164,6 @@ func (s *RepairStep) offersOf(ctx context.Context, sc *accountScan) readOffers {
 }
 
 func (s *RepairStep) offerLost(ctx context.Context, sc *accountScan, o *readOffers) error {
-	inside := s.nextInside(ctx, sc)
 	for limit, room := range o.room {
 		if room == 0 || repairLimit(limit) == onGraphQL && sc.statusesWait {
 			continue
@@ -185,9 +172,6 @@ func (s *RepairStep) offerLost(ctx context.Context, sc *accountScan, o *readOffe
 			job, err := s.nextJob(ctx, sc, sc.walks[turn][limit])
 			if err != nil {
 				return err
-			}
-			if job == nil && repairTurn(turn) == forOldest && inside != nil && limitOf(inside.debt.object.Kind) == repairLimit(limit).resource() {
-				job = inside
 			}
 			if job != nil {
 				o.lost[turn][limit], o.takes[turn][limit] = job, 1
@@ -218,9 +202,6 @@ func (o *readOffers) offerNeeds(sc *accountScan) {
 
 func (s *RepairStep) readInTurns(ctx context.Context, p *repairPass, sc *accountScan) {
 	r, owing, read := sc.reads, len(sc.due), 0
-	if sc.openInterior != nil {
-		sc.openInterior()
-	}
 	var turns *installationTurns
 	for ctx.Err() == nil && !r.halted() && time.Now().Before(r.deadline) {
 		if turns == nil && r.installation != 0 {
@@ -267,40 +248,20 @@ func (s *RepairStep) readInTurns(ctx context.Context, p *repairPass, sc *account
 			if err := s.readREST(ctx, sc, job); err != nil {
 				sc.err = errors.Join(sc.err, err)
 				r.lostStopped.Store(true)
-				if job.interior {
-					sc.interior.databaseFailed = true
-				}
 			}
 		}
 		turns.took(next, r.drawnOn(next.limit)-before)
 	}
-	s.endInterior(ctx, p, sc)
 	if owing != 0 {
 		s.log().Info("dispatch ci repair: owed objects", "account", r.account, "installation", r.installation, "due", owing,
 			"read", read, "requests", r.own.needs, "left", owing-read)
 	}
 }
 
-func (s *RepairStep) endInterior(ctx context.Context, p *repairPass, sc *accountScan) {
-	r := sc.reads
-	r.needs, r.silent = false, false
-	for j := s.nextInside(ctx, sc); j != nil; j = s.nextInside(ctx, sc) {
-		if !r.ready(j.debt.object) {
-			if _, deferred := s.readable(ctx, p, r, j.debt.object); !deferred {
-				continue
-			}
-			if ctx.Err() != nil || r.halted() || r.lostStopped.Load() {
-				return
-			}
-		}
-		s.readLost(ctx, sc, j)
-	}
-}
-
 func (s *RepairStep) readLost(ctx context.Context, sc *accountScan, j *readJob) {
 	r := sc.reads
 	sc.take(j)
-	sent, err := s.readExpiredReceipt(r.ctx, r, j.debt, j.interior)
+	sent, err := s.readExpiredReceipt(r.ctx, r, j.debt)
 	if sent {
 		s.setAloneNext(j.debt.object, false)
 		r.sent.Add(1)

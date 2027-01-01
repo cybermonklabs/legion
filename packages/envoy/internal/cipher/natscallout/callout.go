@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslevel"
 )
@@ -34,6 +35,8 @@ const concurrentDecisions = 64
 const maxWaiting = 1024
 
 const maxRefusing = 1024
+
+const maxCommitting = 1024
 
 // maxRequestBytes bounds a request as it arrives, sealed. nats-server writes a client's name into it
 // twice, and JSON takes up to six bytes for one, so a client with no credential could else send about
@@ -70,7 +73,7 @@ type Service struct {
 	stopLogin            context.CancelFunc
 	loginStopped         chan struct{}
 	answer               *answerer
-	slots                chan struct{}
+	slots, commits       chan struct{}
 	clock                clock.Clock
 	wait                 sync.WaitGroup
 	waiting, refusing    atomic.Int64
@@ -83,17 +86,17 @@ type Service struct {
 }
 
 type replicaSettings struct {
-	tick, bound, budget            time.Duration
-	maxWaiting, maxRefusing, slots int
-	holdDelivery                   func()
-	refusalWork                    func()
-	redialWait                     func(pass int, wait time.Duration) time.Duration
+	tick, bound, budget                     time.Duration
+	maxWaiting, maxRefusing, slots, commits int
+	holdDelivery                            func()
+	refusalWork                             func()
+	redialWait                              func(pass int, wait time.Duration) time.Duration
 }
 
 func deployed() replicaSettings {
 	return replicaSettings{
 		tick: livenessTick, bound: livenessBound, budget: decideBudget,
-		maxWaiting: maxWaiting, maxRefusing: maxRefusing, slots: concurrentDecisions,
+		maxWaiting: maxWaiting, maxRefusing: maxRefusing, slots: concurrentDecisions, commits: maxCommitting,
 	}
 }
 
@@ -216,6 +219,7 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 		offered:      offered,
 		loginStopped: make(chan struct{}),
 		slots:        make(chan struct{}, rs.slots),
+		commits:      make(chan struct{}, rs.commits),
 		done:         make(chan struct{}),
 		beaten:       make(chan struct{}),
 		counted:      make(chan struct{}),
@@ -268,20 +272,16 @@ func (s *Service) deliver(msg *nats.Msg) {
 	}
 	received := receipt{at: s.clock.Now(), now: s.answer.deps.now()}
 	if s.waiting.Add(1) <= int64(s.settings.maxWaiting) {
-		deadline := received.at.Add(s.settings.budget)
-		ctx, cancel := s.clock.WithDeadline(context.Background(), deadline)
+		turn := &turn{deciding: s.slots, committing: s.commits, ends: received.at.Add(s.settings.budget)}
+		ctx, cancel := s.clock.WithDeadline(context.Background(), turn.ends)
 		s.wait.Add(1)
 		go func() {
 			defer s.wait.Done()
 			defer cancel()
-			select {
-			case s.slots <- struct{}{}:
-				s.waiting.Add(-1)
-				defer func() { <-s.slots }()
-			case <-ctx.Done():
-				s.waiting.Add(-1)
-			}
-			s.answer.answer(msg, received, s.answer.decideWithin(ctx, deadline))
+			defer turn.leave()
+			_ = turn.take(ctx, turn.deciding)
+			s.waiting.Add(-1)
+			s.answer.answer(msg, received, s.answer.decideWithin(ctx, turn))
 		}()
 		return
 	}
@@ -344,12 +344,12 @@ type answerer struct {
 
 type settle func(req Request) (Decision, *Refusal)
 
-func (a *answerer) decideWithin(ctx context.Context, deadline time.Time) settle {
+func (a *answerer) decideWithin(ctx context.Context, turn *turn) settle {
 	return func(req Request) (Decision, *Refusal) {
-		if deadline.Sub(a.clock.Now()) < minimumDecision {
+		if turn.ends.Sub(a.clock.Now()) < minimumDecision {
 			return Decision{}, budgetRefusal("the wait for a decision slot")
 		}
-		decision, err := a.decide(ctx, a.deps, a.services, req)
+		decision, err := a.decide(context.WithValue(ctx, turnKey{}, turn), a.deps, a.services, req)
 		refused := asRefusal(err)
 		if refused == nil && ctx.Err() != nil {
 			refused = budgetRefusal("the answer")
@@ -399,7 +399,6 @@ func (a *answerer) answer(msg *nats.Msg, received receipt, settle settle) {
 		UserNkey: claims.UserNkey, ServerID: claims.Server.ID,
 		Nonce: claims.ClientInformation.Nonce, Token: claims.ConnectOptions.Token, Sig: claims.ConnectOptions.SignedNonce,
 		User: claims.ConnectOptions.Username, Password: claims.ConnectOptions.Password, Host: claims.ClientInformation.Host,
-		ClientName: claims.ConnectOptions.Name,
 		ServerTags: claims.Server.Tags,
 		Received:   received.now,
 	}
@@ -422,7 +421,7 @@ func (a *answerer) answer(msg *nats.Msg, received receipt, settle settle) {
 		decision, refused = settle(req)
 	}
 	user, refused := admit(a.account, a.protected, a.level, req, decision, refused, a.deps.now(), a.deps.loginDraw())
-	if refused == nil && decision.Drawn && decision.Expires.Sub(req.Received) < 2*time.Minute {
+	if refused == nil && decision.Drawn && decision.Expires.Sub(req.Received) < natscred.ShortestDrawnToken {
 		a.shortTokens.add("short_service_tokens", func() string { return decision.Name })
 	}
 	if refused != nil && a.refusalWork != nil {
@@ -486,21 +485,27 @@ const userLife = natsgrant.CalloutUserLife
 
 const unnamedTimeReserve = 2 * time.Minute
 
+const unreadEndLife = time.Minute
+
 // loginEnd is when a login ends, written on the hub's clock: the hub's own time of its request,
 // plus what the decision leaves it, measured from the moment the service took the request and
 // rounded up to a whole second, and never more than userLife. A request that names no time is
 // given the service's time of the receipt, less a reserve, and is refused where the reserve
-// takes all that is left. draw takes a part of what is left then, and is nil for a login that gets
-// all of it.
-func loginEnd(issued, received, expires time.Time, draw func() float64) (time.Time, bool) {
-	left := min(userLife, expires.Sub(received))
+// takes all that is left. A login admitted while nobody could read whether its pod or account has
+// ended lasts unreadEndLife at most. draw takes a part of what is left then, and is nil for a login
+// that gets all of it.
+func loginEnd(issued, received time.Time, decision Decision, draw func() float64) (time.Time, bool) {
+	left := min(userLife, decision.Expires.Sub(received))
 	if issued.IsZero() {
 		if left <= unnamedTimeReserve {
 			return time.Time{}, false
 		}
 		issued, left = received.Truncate(time.Second), left-unnamedTimeReserve
 	}
-	if shortest := natsgrant.ShortestCalloutLife(left); draw != nil && shortest < left {
+	if decision.EndUnread {
+		left = min(left, unreadEndLife)
+	}
+	if shortest := natscred.ShortestCalloutLife(left); draw != nil && shortest < left {
 		left = shortest + time.Duration(draw()*float64(left-shortest))
 	}
 	return issued.Add((left + time.Second - 1).Truncate(time.Second)), left > 0
@@ -527,7 +532,7 @@ func admit(account string, protected *natsgrant.ProtectedConsumers, level int, r
 	if !decision.Drawn {
 		draw = nil
 	}
-	expires, live := loginEnd(req.IssuedAt, req.Received, decision.Expires, draw)
+	expires, live := loginEnd(req.IssuedAt, req.Received, decision, draw)
 	if !live || (req.IssuedAt.IsZero() && !expires.After(now)) {
 		return nil, refuse(labelTokenNotLive, "the login has no time left")
 	}

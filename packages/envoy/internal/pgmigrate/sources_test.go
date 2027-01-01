@@ -1,6 +1,7 @@
 package pgmigrate
 
 import (
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -11,6 +12,10 @@ func TestColumnSourcesFindEachCallThatWritesAColumn(t *testing.T) {
 	const a = "0001_a.up.sql"
 	file := func(sql string) []Migration { return []Migration{{Version: 1, Name: a, SQL: sql}} }
 	tc := func(table, column string) TableColumn { return TableColumn{Table: table, Column: column} }
+	writes, leaves := Migration{Version: 1, Name: a, SQL: "update t set c = now();\n"}, Migration{Version: 2, Name: "0002_b.up.sql", SQL: "select 1;\n"}
+	baseline := func(version int, sql string) Migration {
+		return Migration{Version: version, Name: fmt.Sprintf("%04d_baseline.up.sql", version), SQL: sql, Baseline: &Baseline{Covers: []Covered{{Version: 1}, {Version: 2}}}}
+	}
 	for _, row := range []struct {
 		name       string
 		migrations []Migration
@@ -257,6 +262,49 @@ func TestColumnSourcesFindEachCallThatWritesAColumn(t *testing.T) {
 			migrations: []Migration{{Version: 1, Name: a, SQL: "update t set c = now();\n", Baseline: &Baseline{}}},
 			columns:    []TableColumn{tc("t", "c")},
 			want:       map[TableColumn][]ColumnSource{},
+		},
+		{
+			name:       "a baseline whose every file the set holds is no source",
+			migrations: []Migration{writes, leaves, baseline(3, "update t set c = clock_timestamp();\n")},
+			columns:    []TableColumn{tc("t", "c")},
+			want: map[TableColumn][]ColumnSource{
+				tc("t", "c"): {{File: a, Line: 1, Text: "update t set c = now();", Calls: []string{"now"}}},
+			},
+		},
+		{
+			name:       "a baseline is a source where the set lacks a file that it covers",
+			migrations: []Migration{leaves, baseline(3, "create table t (a int, c timestamptz);\nupdate t set c = clock_timestamp();\n")},
+			columns:    []TableColumn{tc("t", "c")},
+			want: map[TableColumn][]ColumnSource{
+				tc("t", "c"): {{File: "0003_baseline.up.sql", Line: 2, Text: "update t set c = clock_timestamp();", Calls: []string{"clock_timestamp"}}},
+			},
+		},
+		{
+			name:       "the values that a baseline inserts are frozen and no source",
+			migrations: []Migration{leaves, baseline(3, "insert into t (a, c) values (1, '2000-01-01');\nupdate t set c = clock_timestamp();\n")},
+			columns:    []TableColumn{tc("t", "c")},
+			want: map[TableColumn][]ColumnSource{
+				tc("t", "c"): {{File: "0003_baseline.up.sql", Line: 2, Text: "update t set c = clock_timestamp();", Calls: []string{"clock_timestamp"}}},
+			},
+		},
+		{
+			name: "a default in a baseline, and a newer file inserts a row without the column",
+			migrations: []Migration{
+				baseline(3, "create table t (\n  a int,\n  c timestamptz default now()\n);\n"),
+				{Version: 4, Name: "0004_d.up.sql", SQL: "insert into t (a) values (1);\n"},
+			},
+			columns: []TableColumn{tc("t", "c")},
+			want: map[TableColumn][]ColumnSource{
+				tc("t", "c"): {{File: "0003_baseline.up.sql", Line: 3, Text: "c timestamptz default now()", Calls: []string{"now"}}},
+			},
+		},
+		{
+			name:       "an older baseline is no source",
+			migrations: []Migration{baseline(3, "update t set c = now();\n"), baseline(4, "update t set c = clock_timestamp();\n")},
+			columns:    []TableColumn{tc("t", "c")},
+			want: map[TableColumn][]ColumnSource{
+				tc("t", "c"): {{File: "0004_baseline.up.sql", Line: 1, Text: "update t set c = clock_timestamp();", Calls: []string{"clock_timestamp"}}},
+			},
 		},
 		{
 			name: "a statement the parser refuses on a table no listed column is of is not parsed",

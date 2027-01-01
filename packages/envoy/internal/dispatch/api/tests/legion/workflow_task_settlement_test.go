@@ -18,8 +18,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -28,6 +32,7 @@ import (
 )
 
 func TestGeneratedMergerWaitsForItsOwnChecksNotAnotherPulls(t *testing.T) {
+	t.Parallel()
 	f := testserver.NewTaskSettlementFixture(t,
 		map[string]any{"id": "work", "role": "implementer", "merges": true},
 		map[string]any{"id": "test", "role": "tester", "attests": []string{"work"}})
@@ -63,22 +68,22 @@ func TestGeneratedMergerWaitsForItsOwnChecksNotAnotherPulls(t *testing.T) {
 	}
 	publish := func(checked int, state, reason, ci string, manualFailure ...bool) {
 		t.Helper()
-		proof := *apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{Check: "proof", Version: 1, State: "yes"})
+		proof := *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "proof", Version: 1, State: "yes"})
 		if len(manualFailure) != 0 && manualFailure[0] {
-			(*apiMoveDelivery.CheckStateAtStateForTest(&proof)), (*apiMoveDelivery.CheckStateAtReasonForTest(&proof)) = "no", "fail"
+			(*apidelivery.CheckStateAtStateForTest(&proof)), (*apidelivery.CheckStateAtReasonForTest(&proof)) = "no", "fail"
 		}
-		set := *apiMoveDelivery.NewHeadStatesForTest(apiMoveDelivery.HeadStatesFieldsForTest{Repo: apitest.SettlementRepo, Head: apitest.TaskWorkflowHead, VerificationVersion: 1,
+		set := *apidelivery.NewHeadStatesForTest(apidelivery.HeadStatesFieldsForTest{Repo: apitest.SettlementRepo, Head: apitest.TaskWorkflowHead, VerificationVersion: 1,
 			PullRequests: []int{apitest.SettlementPull, other}, Checks: []string{"build", "proof"},
-			States: []apiMoveDelivery.CheckStateAtForTest{*apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{Check: "build", Version: 1, State: state, Reason: reason, CiCase: ci}), proof}})
-		for _, number := range *apiMoveDelivery.HeadStatesPullRequestsForTest(&set) {
+			States: []apidelivery.CheckStateAtForTest{*apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "build", Version: 1, State: state, Reason: reason, CiCase: ci}), proof}})
+		for _, number := range *apidelivery.HeadStatesPullRequestsForTest(&set) {
 			scope := workflowstore.PullCheckScope{Repository: apitest.SettlementRepo, Number: number, Branch: "plain", Checks: []string{}}
 			if number == checked {
 				scope.Branch, scope.Checks = "checked", []string{"build", "proof"}
 			}
-			(*apiMoveDelivery.HeadStatesPullChecksForTest(&set)) = append((*apiMoveDelivery.HeadStatesPullChecksForTest(&set)), scope)
+			(*apidelivery.HeadStatesPullChecksForTest(&set)) = append((*apidelivery.HeadStatesPullChecksForTest(&set)), scope)
 		}
-		if _, err := apiMoveDelivery.CheckStatesSettlerPublishForTest(f.Settler, t.Context(), f.Issue.Key, nil, 0,
-			*apiMoveDelivery.NewCheckStatesComputedForTest(apiMoveDelivery.CheckStatesComputedFieldsForTest{Artifact: &document.ID, PullScopeOwed: f.ScopeMarks(t), Heads: []apiMoveDelivery.HeadStatesForTest{set}})); err != nil {
+		if _, err := apidelivery.CheckStatesSettlerPublishForTest(f.Settler, t.Context(), f.Issue.Key, nil, 0,
+			*apidelivery.NewCheckStatesComputedForTest(apidelivery.CheckStatesComputedFieldsForTest{Artifact: &document.ID, PullScopeOwed: f.ScopeMarks(t), Heads: []apidelivery.HeadStatesForTest{set}})); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -178,14 +183,14 @@ func TestTaskTesterKeepsOnlyThePassOfItsProtectedDelivery(t *testing.T) {
 			if tc == "exact delivery" || tc == "changed branch" {
 				document := testserver.CreateIssueDocument(t, f.Handler, f.Issue.Key, "verification.md",
 					apitest.CheckStatesBlock("proof", apitest.CiCheckOrdinary+` branches="`+branch+`"`, "Exercise the tested change."))
-				set := *apiMoveDelivery.NewHeadStatesForTest(apiMoveDelivery.HeadStatesFieldsForTest{Repo: apitest.SettlementRepo, Head: apitest.TaskWorkflowHead, VerificationVersion: 1,
+				set := *apidelivery.NewHeadStatesForTest(apidelivery.HeadStatesFieldsForTest{Repo: apitest.SettlementRepo, Head: apitest.TaskWorkflowHead, VerificationVersion: 1,
 					PullRequests: []int{apitest.SettlementPull}, Checks: []string{"proof"},
-					States: []apiMoveDelivery.CheckStateAtForTest{*apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{Check: "proof", Version: 1, State: "yes"})},
+					States: []apidelivery.CheckStateAtForTest{*apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "proof", Version: 1, State: "yes"})},
 					PullChecks: []workflowstore.PullCheckScope{
 						{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull, Branch: branch, Checks: []string{"proof"}},
 					}})
-				if _, err := apiMoveDelivery.CheckStatesSettlerPublishForTest(f.Settler, ctx, f.Issue.Key, nil, 0,
-					*apiMoveDelivery.NewCheckStatesComputedForTest(apiMoveDelivery.CheckStatesComputedFieldsForTest{Artifact: &document.ID, PullScopeOwed: f.ScopeMarks(t), Heads: []apiMoveDelivery.HeadStatesForTest{set}})); err != nil {
+				if _, err := apidelivery.CheckStatesSettlerPublishForTest(f.Settler, ctx, f.Issue.Key, nil, 0,
+					*apidelivery.NewCheckStatesComputedForTest(apidelivery.CheckStatesComputedFieldsForTest{Artifact: &document.ID, PullScopeOwed: f.ScopeMarks(t), Heads: []apidelivery.HeadStatesForTest{set}})); err != nil {
 					t.Fatal(err)
 				}
 			} else {
@@ -233,7 +238,7 @@ func TestTaskTesterKeepsOnlyThePassOfItsProtectedDelivery(t *testing.T) {
 			}
 			replaceChecks := func() {
 				t.Helper()
-				f.PublishAt(t, apitest.TaskWorkflowHead, nil, *apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{Check: "new-check", State: "no", Reason: "no_result", Version: 1}))
+				f.PublishAt(t, apitest.TaskWorkflowHead, nil, *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "new-check", State: "no", Reason: "no_result", Version: 1}))
 			}
 			revokeTester := func() {
 				t.Helper()
@@ -284,13 +289,13 @@ func TestTaskTesterKeepsOnlyThePassOfItsProtectedDelivery(t *testing.T) {
 			if (tc == "exact delivery" || tc == "changed branch") && len(pruneMarks) == 0 {
 				t.Fatal("the finalized pull left no applicability wake to prune")
 			}
-			computed, err := apiMoveDelivery.CheckStatesSettlerComputeForTest(f.Settler, ctx, f.Issue.Key)
-			if err != nil || len(apiMoveDelivery.CheckStatesComputedHeadsForTest(&computed)) != 0 {
-				t.Fatalf("a closed pull is still a live check subject: %d heads, %v", len(apiMoveDelivery.CheckStatesComputedHeadsForTest(&computed)), err)
+			computed, err := apidelivery.CheckStatesSettlerComputeForTest(f.Settler, ctx, f.Issue.Key)
+			if err != nil || len(apidelivery.CheckStatesComputedHeadsForTest(&computed)) != 0 {
+				t.Fatalf("a closed pull is still a live check subject: %d heads, %v", len(apidelivery.CheckStatesComputedHeadsForTest(&computed)), err)
 			}
-			(*apiMoveDelivery.CheckStatesComputedPullScopeOwedForTest(&computed)) = pruneMarks
+			(*apidelivery.CheckStatesComputedPullScopeOwedForTest(&computed)) = pruneMarks
 			for range 2 {
-				if _, err := apiMoveDelivery.CheckStatesSettlerPublishForTest(f.Settler, ctx, f.Issue.Key, nil, 0, computed); err != nil {
+				if _, err := apidelivery.CheckStatesSettlerPublishForTest(f.Settler, ctx, f.Issue.Key, nil, 0, computed); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -325,7 +330,7 @@ func TestTaskTesterKeepsOnlyThePassOfItsProtectedDelivery(t *testing.T) {
 			case "after prune/replaced checks":
 				replaceChecks()
 				requireNoStanding("publishing a replacement check set")
-				if _, err := apiMoveDelivery.CheckStatesSettlerPublishForTest(f.Settler, ctx, f.Issue.Key, nil, 0, computed); err != nil {
+				if _, err := apidelivery.CheckStatesSettlerPublishForTest(f.Settler, ctx, f.Issue.Key, nil, 0, computed); err != nil {
 					t.Fatal(err)
 				}
 				if checks := f.Workflow(t).Checks; len(checks) != 0 {
@@ -354,7 +359,7 @@ func TestTaskTesterKeepsOnlyThePassOfItsProtectedDelivery(t *testing.T) {
 					t.Fatal("the current protected tester pass did not satisfy its dependent task")
 				}
 				if defectCase {
-					f.PublishAt(t, apitest.TaskWorkflowHead, nil, *apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{Check: "replacement", State: "no", Reason: "fail", Version: 1}))
+					f.PublishAt(t, apitest.TaskWorkflowHead, nil, *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "replacement", State: "no", Reason: "fail", Version: 1}))
 					failed := f.Workflow(t)
 					if !slices.ContainsFunc(failed.Defects, func(defect workflowstore.TaskDefect) bool {
 						return defect.Receipt == receipt.ID && defect.Attempt == source
@@ -400,7 +405,7 @@ func TestTaskTesterKeepsOnlyThePassOfItsProtectedDelivery(t *testing.T) {
 					}
 					return
 				}
-				f.PublishAt(t, apitest.TaskWorkflowHead, nil, *apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{Check: "replacement", State: "yes", Version: 1}))
+				f.PublishAt(t, apitest.TaskWorkflowHead, nil, *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "replacement", State: "yes", Version: 1}))
 				checks := f.Workflow(t).Checks
 				if len(checks) != 1 || !checks[0].Current || checks[0].Head != apitest.TaskWorkflowHead || checks[0].Serial <= result.CheckSerial {
 					t.Fatalf("replacement did not publish a newer current check set at the tested head: %+v", checks)
@@ -419,7 +424,7 @@ func TestTaskTesterKeepsOnlyThePassOfItsProtectedDelivery(t *testing.T) {
 					t.Fatalf("the exact tester slot did not reopen: %+v", slot)
 				}
 				if !slot.Ready {
-					raw, err := workflowstore.ReadTaskWorkflow(core.TaskDependencyContextForTest(ctx, reopened.Project), f.Database.Pool, f.Issue.Key)
+					raw, err := workflowstore.ReadTaskWorkflow(legionkit.TaskDependencyContextForTest(ctx, reopened.Project), f.Database.Pool, f.Issue.Key)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -447,6 +452,7 @@ func TestTaskTesterKeepsOnlyThePassOfItsProtectedDelivery(t *testing.T) {
 }
 
 func TestTaskTesterFailureAfterReportOpensOneFailureRound(t *testing.T) {
+	t.Parallel()
 	f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "join", "role": "joiner", "merges": true},
 		map[string]any{"id": "test", "role": "tester", "attests": []string{"join"}},
 		map[string]any{"id": "review", "role": "reviewer", "attests": []string{"join"}})
@@ -463,8 +469,8 @@ func TestTaskTesterFailureAfterReportOpensOneFailureRound(t *testing.T) {
 	reviewer := f.Worker(t, "session-reviewer")
 	reviewBinding := f.ConfirmAt(t, review, reviewer, apitest.TaskWorkflowHead)
 
-	ciPending := *apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{Check: "build", State: "no", Reason: "no_result", CiCase: "not_completed", Version: 1})
-	proof := *apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{Check: "functional-proof", State: "no", Reason: "no_result", Version: 1})
+	ciPending := *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "build", State: "no", Reason: "no_result", CiCase: "not_completed", Version: 1})
+	proof := *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "functional-proof", State: "no", Reason: "no_result", Version: 1})
 	f.PublishAt(t, apitest.TaskWorkflowHead, nil, ciPending, proof)
 	receipt := f.ReportFor(t, test, testBinding, tester, report.Facts{Summary: "Test recorded", Commit: apitest.TaskWorkflowHead, Body: "{}"})
 	f.RequireStoredDecision(t, receipt.ID, "waiting")
@@ -472,7 +478,7 @@ func TestTaskTesterFailureAfterReportOpensOneFailureRound(t *testing.T) {
 		t.Fatalf("a pending test opened failure rounds: %+v", before.FailureRounds)
 	}
 
-	(*apiMoveDelivery.CheckStateAtReasonForTest(&proof)) = "fail"
+	(*apidelivery.CheckStateAtReasonForTest(&proof)) = "fail"
 	f.PublishAt(t, apitest.TaskWorkflowHead, nil, ciPending, proof)
 	f.RequireStoredDecision(t, receipt.ID, "fail")
 	f.PublishAt(t, apitest.TaskWorkflowHead, nil, ciPending, proof)
@@ -493,7 +499,7 @@ func TestTaskTesterSettlesWhenOnlyVerificationBasisClears(t *testing.T) {
 	attempt := f.Take(t, "test", f.Team)
 	worker := f.Worker(t, "session-tester")
 	binding := f.ConfirmAt(t, attempt, worker, apitest.TaskWorkflowHead)
-	pass := *apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{Check: "functional-proof", State: "yes", Version: 1})
+	pass := *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "functional-proof", State: "yes", Version: 1})
 	f.PublishAt(t, apitest.TaskWorkflowHead, nil, pass)
 	var basis string
 	if err := f.Database.Pool.QueryRow(t.Context(), `update check_state_serials set basis_owed = pg_current_xact_id()
@@ -534,7 +540,7 @@ func TestTaskTesterSettlesAsStaleAfterReleaseOfItsExactInput(t *testing.T) {
 	attempt := f.Take(t, "test", f.Team)
 	tester := f.Worker(t, "session-tester")
 	binding := f.ConfirmAt(t, attempt, tester, apitest.TaskWorkflowHead)
-	f.PublishAt(t, apitest.TaskWorkflowHead, nil, *apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{Check: "functional-proof", State: "no", Reason: "no_result", Version: 1}))
+	f.PublishAt(t, apitest.TaskWorkflowHead, nil, *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "functional-proof", State: "no", Reason: "no_result", Version: 1}))
 	receipt := f.ReportFor(t, attempt, binding, tester, report.Facts{Summary: "Tested the original input", Commit: apitest.TaskWorkflowHead, Body: "{}"})
 	f.RequireStoredDecision(t, receipt.ID, "waiting")
 	release := testserver.CloseReportedTask(t, f, "join", joined)
@@ -542,7 +548,7 @@ func TestTaskTesterSettlesAsStaleAfterReleaseOfItsExactInput(t *testing.T) {
 	ended[0].BindingID = joinBinding
 	apitest.WantStatus(t, "release the exact input before the test checks settle", f.Call(t, http.MethodPost, "/tasks/join/release/open", f.Daemon,
 		report.TaskOpenInput{TeamRun: f.Team, ReleaseID: release.ReleaseID, Ended: ended}), http.StatusOK)
-	f.PublishAt(t, apitest.TaskWorkflowHead, nil, *apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{Check: "functional-proof", State: "yes", Version: 1}))
+	f.PublishAt(t, apitest.TaskWorkflowHead, nil, *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "functional-proof", State: "yes", Version: 1}))
 	f.RequireStoredDecision(t, receipt.ID, "pass")
 	workflow := f.Workflow(t)
 	if input := apitest.TaskAttemptIn(t, workflow, joined); !input.PassStands {
@@ -561,7 +567,7 @@ func TestTaskCIFailureOnFixHeadOpensNewRoundAfterPriorRoundCloses(t *testing.T) 
 	worker := f.Worker(t, "session-joiner")
 	f.ReportFor(t, producer, f.ConfirmAt(t, producer, worker, apitest.TaskWorkflowHead), worker,
 		report.Facts{Summary: "Joined work", Verdict: "pass", Commit: apitest.TaskWorkflowHead})
-	failedCI := *apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{Check: "build", State: "no", Reason: "fail", CiCase: "failure", Version: 1})
+	failedCI := *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "build", State: "no", Reason: "fail", CiCase: "failure", Version: 1})
 	f.PublishAt(t, apitest.TaskWorkflowHead, nil, failedCI)
 	first := f.Workflow(t)
 	if len(first.CIFailures) != 1 || len(first.FailureRounds) != 1 || first.CIFailures[0].Source != producer {
@@ -587,11 +593,12 @@ func TestTaskCIFailureOnFixHeadOpensNewRoundAfterPriorRoundCloses(t *testing.T) 
 }
 
 func TestTaskProducerConsumesCIRecordedBeforeItsReport(t *testing.T) {
+	t.Parallel()
 	f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "join", "role": "joiner", "merges": true})
 	producer := f.Take(t, "join", f.Team)
 	worker := f.Worker(t, "session-joiner")
 	binding := f.ConfirmAt(t, producer, worker, apitest.TaskWorkflowHead)
-	failedCI := *apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{Check: "build", State: "no", Reason: "fail", CiCase: "failure", Version: 1})
+	failedCI := *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "build", State: "no", Reason: "fail", CiCase: "failure", Version: 1})
 	events := f.PublishAt(t, apitest.TaskWorkflowHead, nil, failedCI)
 	if len(events) == 0 {
 		t.Fatal("the fixture did not publish the CI failure")
@@ -642,13 +649,13 @@ func TestAnUnchangedCIFixKeepsTheAuthoredTestPass(t *testing.T) {
 	test := f.Take(t, "test", f.Team)
 	tester := f.Worker(t, "session-unchanged-tester")
 	binding := f.ConfirmAt(t, test, tester, apitest.TaskWorkflowHead)
-	f.PublishAt(t, apitest.TaskWorkflowHead, nil, *apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{
+	f.PublishAt(t, apitest.TaskWorkflowHead, nil, *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{
 		Check: "build", State: "no", Reason: "no_result", CiCase: "not_completed", Version: 1,
 	}))
 	pass := f.ReportFor(t, test, binding, tester, report.Facts{
 		Summary: "Observed the expected behavior", Verdict: "pass", Commit: apitest.TaskWorkflowHead, Body: "{}",
 	})
-	failed := *apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{Check: "build", State: "no", Reason: "fail", CiCase: "failure", Version: 1})
+	failed := *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "build", State: "no", Reason: "fail", CiCase: "failure", Version: 1})
 	f.PublishAt(t, apitest.TaskWorkflowHead, nil, failed)
 	view := f.Workflow(t)
 	if len(view.CIFailures) != 1 || view.CIFailures[0].Source != work || view.CIFailures[0].Head != apitest.TaskWorkflowHead {
@@ -661,7 +668,7 @@ func TestAnUnchangedCIFixKeepsTheAuthoredTestPass(t *testing.T) {
 	f.ReportFor(t, fix, f.ConfirmAt(t, fix, implementer, apitest.TaskWorkflowHead), implementer,
 		report.Facts{Summary: "Inspected the failure without changing the work", Verdict: "pass", Commit: apitest.TaskWorkflowHead, Body: "{}"})
 	f.PublishAt(t, apitest.TaskWorkflowHead, nil, failed)
-	f.PublishAt(t, apitest.TaskWorkflowHead, nil, *apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{Check: "build", State: "yes", CiCase: "success", Version: 1}))
+	f.PublishAt(t, apitest.TaskWorkflowHead, nil, *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "build", State: "yes", CiCase: "success", Version: 1}))
 	final := f.Workflow(t)
 	if got := apitest.TaskAttemptIn(t, final, test); !got.Current || !got.PassStands || got.Report == nil || got.Report.ID != pass.ID {
 		t.Fatalf("the passing rerun did not preserve the original test report: %+v", got)
@@ -673,6 +680,7 @@ func TestAnUnchangedCIFixKeepsTheAuthoredTestPass(t *testing.T) {
 }
 
 func TestUnchangedCIFixNotifiesOnlyItsArchitectWhileTheFailureStands(t *testing.T) {
+	t.Parallel()
 	for _, example := range []struct {
 		name                      string
 		passes, fork, leavesScope bool
@@ -683,6 +691,7 @@ func TestUnchangedCIFixNotifiesOnlyItsArchitectWhileTheFailureStands(t *testing.
 		{name: "only the sibling still owes the failure", fork: true, leavesScope: true},
 	} {
 		t.Run(example.name, func(t *testing.T) {
+			t.Parallel()
 			f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "work", "role": "implementer", "merges": true})
 			const forkRepo = "acme-fork/widgets"
 			const sibling = apitest.SettlementPull + 1
@@ -713,9 +722,9 @@ func TestUnchangedCIFixNotifiesOnlyItsArchitectWhileTheFailureStands(t *testing.
 			f.ReportFor(t, work, f.ConfirmAt(t, work, worker, apitest.TaskWorkflowHead), worker,
 				report.Facts{Summary: "Implemented the work", Commit: apitest.TaskWorkflowHead, Body: "{}"})
 			const logURL = "https://github.com/example-org/source/actions/runs/21/job/34"
-			failed := *apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{Check: "build", State: "no", Reason: "fail", CiCase: "failure",
+			failed := *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "build", State: "no", Reason: "fail", CiCase: "failure",
 				Version: 1, CiJobName: "unit", CiLogURL: logURL})
-			publish := func(state apiMoveDelivery.CheckStateAtForTest, originalApplies bool) {
+			publish := func(state apidelivery.CheckStateAtForTest, originalApplies bool) {
 				t.Helper()
 				if !example.fork {
 					f.PublishAt(t, apitest.TaskWorkflowHead, nil, state)
@@ -725,14 +734,14 @@ func TestUnchangedCIFixNotifiesOnlyItsArchitectWhileTheFailureStands(t *testing.
 				if !originalApplies {
 					original.Branch, original.Checks = "plain", []string{}
 				}
-				set := *apiMoveDelivery.NewHeadStatesForTest(apiMoveDelivery.HeadStatesFieldsForTest{Repo: forkRepo, Head: apitest.TaskWorkflowHead, VerificationVersion: 1,
-					PullRequests: []int{apitest.SettlementPull, sibling}, Checks: []string{"build"}, States: []apiMoveDelivery.CheckStateAtForTest{state},
+				set := *apidelivery.NewHeadStatesForTest(apidelivery.HeadStatesFieldsForTest{Repo: forkRepo, Head: apitest.TaskWorkflowHead, VerificationVersion: 1,
+					PullRequests: []int{apitest.SettlementPull, sibling}, Checks: []string{"build"}, States: []apidelivery.CheckStateAtForTest{state},
 					PullChecks: []workflowstore.PullCheckScope{
 						original,
 						{Repository: forkRepo, Number: sibling, Branch: "checked", Checks: []string{"build"}},
 					}})
-				if _, err := apiMoveDelivery.CheckStatesSettlerPublishForTest(f.Settler, t.Context(), f.Issue.Key, nil, 0,
-					*apiMoveDelivery.NewCheckStatesComputedForTest(apiMoveDelivery.CheckStatesComputedFieldsForTest{Artifact: &document, PullScopeOwed: f.ScopeMarks(t), Heads: []apiMoveDelivery.HeadStatesForTest{set}})); err != nil {
+				if _, err := apidelivery.CheckStatesSettlerPublishForTest(f.Settler, t.Context(), f.Issue.Key, nil, 0,
+					*apidelivery.NewCheckStatesComputedForTest(apidelivery.CheckStatesComputedFieldsForTest{Artifact: &document, PullScopeOwed: f.ScopeMarks(t), Heads: []apidelivery.HeadStatesForTest{set}})); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -756,7 +765,7 @@ func TestUnchangedCIFixNotifiesOnlyItsArchitectWhileTheFailureStands(t *testing.
 				t.Fatalf("the repair had not reported but the job already had a notice: %+v", notices)
 			}
 			if example.passes {
-				publish(*apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{Check: "build", State: "yes", CiCase: "success", Version: 1}), true)
+				publish(*apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "build", State: "yes", CiCase: "success", Version: 1}), true)
 			}
 			if example.leavesScope {
 				apitest.SeedExec(t, f.Database, "remove the check from the original pull without changing the head", `
@@ -906,7 +915,7 @@ func TestTaskCIActiveFixReceivesEachManualFinding(t *testing.T) {
 	})
 	testserver.RelaySeededIntents(t, f.Served, f.Database, queued[1].PostID)
 	for _, intent := range queued {
-		delivery, err := core.LoadMessageDeliveryAttemptForTest(t.Context(), f.Database.Pool, intent.PostID, 1)
+		delivery, err := conversationkit.LoadMessageDeliveryAttemptForTest(t.Context(), f.Database.Pool, intent.PostID, 1)
 		if err != nil || delivery.EnvelopeID != nil || delivery.State != model.DeliveryStateFailed {
 			t.Errorf("finding %s reached a repair after the round finished: %+v %v", intent.PostID, delivery, err)
 		}
@@ -930,7 +939,7 @@ func TestTaskCIActiveFixReceivesEachManualFinding(t *testing.T) {
 			t.Errorf("the mounted retry lost the automatic finding's source or identity: original %+v, retry %+v", intent, retried)
 		}
 		testserver.RelaySeededIntents(t, f.Served, f.Database, intent.PostID)
-		delivery, err = core.LoadMessageDeliveryAttemptForTest(t.Context(), f.Database.Pool, intent.PostID, retryAttempt.Attempt)
+		delivery, err = conversationkit.LoadMessageDeliveryAttemptForTest(t.Context(), f.Database.Pool, intent.PostID, retryAttempt.Attempt)
 		if err != nil || delivery.EnvelopeID != nil || delivery.State != model.DeliveryStateFailed {
 			t.Errorf("the mounted retry delivered a stale automatic finding: %+v (%v)", delivery, err)
 		}
@@ -974,8 +983,10 @@ func relayTaskNoticeAtSendTurn(t *testing.T, f testserver.TaskSettlementFixture,
 }
 
 func TestTaskCIFindingMailboxRetryRequiresActiveRepair(t *testing.T) {
+	t.Parallel()
 	for _, control := range []string{"active-repair", "finished-repair"} {
 		t.Run(control, func(t *testing.T) {
+			t.Parallel()
 			f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "work", "role": "implementer"},
 				map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}})
 			work := f.Take(t, "work", f.Team)
@@ -1020,7 +1031,7 @@ func TestTaskCIFindingMailboxRetryRequiresActiveRepair(t *testing.T) {
 			api.ServerDepsForTest(f.Served).AgentPublisher = nil
 			testserver.ExpireFindingTakeover(t, f, original.ID)
 			testserver.RelaySeededIntents(t, f.Served, f.Database, original.PostID)
-			delivery, err := core.LoadMessageDeliveryAttemptForTest(t.Context(), f.Database.Pool, original.PostID, 1)
+			delivery, err := conversationkit.LoadMessageDeliveryAttemptForTest(t.Context(), f.Database.Pool, original.PostID, 1)
 			if err != nil || delivery.State != model.DeliveryStateFailed || delivery.EnvelopeID != nil ||
 				delivery.Error == nil || !strings.HasPrefix(*delivery.Error, contracts.NoLiveSession) {
 				t.Fatalf("UNKNOWN: the original attempt did not fail without a mailbox publisher: %+v (%v)", delivery, err)
@@ -1031,7 +1042,7 @@ func TestTaskCIFindingMailboxRetryRequiresActiveRepair(t *testing.T) {
 					t.Fatalf("UNKNOWN: the repair's active round did not finish: %+v", after.FailureRounds)
 				}
 			}
-			publisher := api.NewAgentPublishRecorder()
+			publisher := conversations.NewAgentPublishRecorder()
 			api.ServerDepsForTest(f.Served).AgentPublisher = publisher
 			retry := apitest.DecodeBody[model.MessageDelivery](t, apitest.WantStatus(t, "retry through the mounted route",
 				apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v2/messages/"+original.PostID+"/deliveries",
@@ -1047,7 +1058,7 @@ func TestTaskCIFindingMailboxRetryRequiresActiveRepair(t *testing.T) {
 			testserver.ExpireFindingTakeover(t, f, retries[0].ID)
 			testserver.RelaySeededIntents(t, f.Served, f.Database, original.PostID)
 			published := publisher.Published()
-			delivery, err = core.LoadMessageDeliveryAttemptForTest(t.Context(), f.Database.Pool, original.PostID, 2)
+			delivery, err = conversationkit.LoadMessageDeliveryAttemptForTest(t.Context(), f.Database.Pool, original.PostID, 2)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1148,11 +1159,11 @@ func TestTaskTesterRejectsReusedSourceSlugAfterProtectedPrune(t *testing.T) {
 	if !apitest.TaskAttemptIn(t, before, source).Delivered || len(before.Checks) != 1 || !before.Checks[0].Current {
 		t.Fatalf("the exact source was not protected and delivered with current checks: %+v", before)
 	}
-	computed, err := apiMoveDelivery.CheckStatesSettlerComputeForTest(f.Settler, ctx, f.Issue.Key)
-	if err != nil || len(apiMoveDelivery.CheckStatesComputedHeadsForTest(&computed)) != 0 {
-		t.Fatalf("a merged pull is still a live check subject: %d heads, %v", len(apiMoveDelivery.CheckStatesComputedHeadsForTest(&computed)), err)
+	computed, err := apidelivery.CheckStatesSettlerComputeForTest(f.Settler, ctx, f.Issue.Key)
+	if err != nil || len(apidelivery.CheckStatesComputedHeadsForTest(&computed)) != 0 {
+		t.Fatalf("a merged pull is still a live check subject: %d heads, %v", len(apidelivery.CheckStatesComputedHeadsForTest(&computed)), err)
 	}
-	if _, err := apiMoveDelivery.CheckStatesSettlerPublishForTest(f.Settler, ctx, f.Issue.Key, nil, 0, computed); err != nil {
+	if _, err := apidelivery.CheckStatesSettlerPublishForTest(f.Settler, ctx, f.Issue.Key, nil, 0, computed); err != nil {
 		t.Fatal(err)
 	}
 	afterPrune := f.Workflow(t)
@@ -1199,5 +1210,280 @@ func TestTaskTesterRejectsReusedSourceSlugAfterProtectedPrune(t *testing.T) {
 	}
 	if got.Decision != "waiting" || got.PassStands || len(got.Independent) != 0 {
 		t.Fatalf("stale tester standing or independence survived reusing source slug build for a different task: %+v", got)
+	}
+}
+
+// A tester, or a reviewer when no tester attests the work, passed check proof at the work's head. A
+// person then approves a changed proof, which reads no result there: the checker's pass stops
+// standing and its task is ready again, so a new attempt of it runs the changed check. The attempt
+// that passed stays the task's current one until then. A rerun that reports with no result of the
+// changed check does not make the task ready again, and a pass of the changed check stands.
+func TestACheckerRunsAChangedCheckAgain(t *testing.T) {
+	t.Parallel()
+	for _, role := range []string{"tester", "reviewer"} {
+		t.Run(role, func(t *testing.T) {
+			t.Parallel()
+			f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask(),
+				map[string]any{"id": "verify", "role": role, "attests": []string{"join"}})
+			source := f.Take(t, "join", f.Team)
+			f.ReportJoin(t, source, apitest.TaskWorkflowHead, apitest.TaskWorkflowHead)
+			attempt := f.Take(t, "verify", f.Team)
+			worker := f.Worker(t, "session-"+role)
+			binding := f.ConfirmAt(t, attempt, worker, apitest.TaskWorkflowHead)
+			f.PublishAt(t, apitest.TaskWorkflowHead, nil, *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "proof", State: "yes", Version: 1}))
+			f.ReportFor(t, attempt, binding, worker, report.Facts{Summary: "Ran proof", Verdict: "pass", Commit: apitest.TaskWorkflowHead, Body: "{}"})
+			before := f.Workflow(t)
+			if a, slot := apitest.TaskAttemptIn(t, before, attempt), apitest.TaskSlotIn(t, before, "verify"); !a.PassStands || slot.Ready {
+				t.Fatalf("the %s's attempt %+v and task %+v after its pass, want the pass standing and the task not ready", role, a, slot)
+			}
+
+			f.PublishAt(t, apitest.TaskWorkflowHead, nil,
+				*apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "no_result", Version: 2}))
+			after := f.Workflow(t)
+			if a := apitest.TaskAttemptIn(t, after, attempt); a.PassStands || !a.Current || a.Decision != "waiting" {
+				t.Fatalf("the %s's attempt after the changed check = %+v, want its current attempt waiting with no standing pass", role, a)
+			}
+			if slot := apitest.TaskSlotIn(t, after, "verify"); !slot.Ready {
+				t.Fatalf("the %s's task after the changed check = %+v, want it ready to run the changed check", role, slot)
+			}
+			again := f.Take(t, "verify", f.Team)
+			if again == attempt {
+				t.Fatalf("taking the ready %s again returned its old attempt %s", role, again)
+			}
+			rerun := f.Worker(t, "session-"+role+"-again")
+			f.ReportFor(t, again, f.ConfirmAt(t, again, rerun, apitest.TaskWorkflowHead), rerun,
+				report.Facts{Summary: "Reported before running proof", Verdict: "pass", Commit: apitest.TaskWorkflowHead, Body: "{}"})
+			if slot := apitest.TaskSlotIn(t, f.Workflow(t), "verify"); slot.Ready {
+				t.Fatalf("a rerun with no result of the changed check made the %s's task ready again: %+v", role, slot)
+			}
+			f.PublishAt(t, apitest.TaskWorkflowHead, nil, *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "proof", State: "yes", Version: 2}))
+			if a := apitest.TaskAttemptIn(t, f.Workflow(t), again); !a.PassStands {
+				t.Fatalf("the %s's rerun after a pass of the changed check = %+v, want its pass standing", role, a)
+			}
+		})
+	}
+}
+
+func TestReviewDecidedDuringPullScopeSettlementRunsALaterCheck(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{"direct report", "settled after CI"} {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+			const head = apitest.TaskWorkflowHead
+			f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask(), apitest.ReviewOfJoin("review"))
+			f.ReportJoin(t, f.Take(t, "join", f.Team), head, head)
+			attempt := f.Take(t, "review", f.Team)
+			worker := f.Worker(t, "session-review")
+			binding := f.ConfirmAt(t, attempt, worker, head)
+			settleTaskPullScope(t, f, nil)
+
+			submit := func() report.Receipt {
+				return f.ReportFor(t, attempt, binding, worker, report.Facts{
+					Summary: "Reviewed the change", Verdict: "pass", Commit: head, Body: "{}",
+				})
+			}
+			var receipt report.Receipt
+			markAnotherTaskPull(t, f, apitest.SettlementPull+1)
+			if path == "settled after CI" {
+				ci := cieventstest.New(t, f.Database.Pool)
+				run := cieventstest.Run{Repo: apitest.SettlementRepo, SHA: head, Name: "build", ID: 21, SuiteID: 20, Status: "in_progress"}
+				ci.Runs(run)
+				receipt = submit()
+				if a := apitest.TaskAttemptIn(t, f.Workflow(t), attempt); a.Decision != report.TaskWaiting {
+					t.Fatalf("review while CI ran = %s, want waiting", a.Decision)
+				}
+				run.Conclusion, run.Status = "success", "completed"
+				ci.Runs(run)
+				settleTaskPullScope(t, f, func() { markAnotherTaskPull(t, f, apitest.SettlementPull+2) })
+				if len(f.ScopeMarks(t)) == 0 {
+					t.Fatal("the later pull update's mark did not survive the first publication")
+				}
+				if a := apitest.TaskAttemptIn(t, f.Workflow(t), attempt); !a.PassStands {
+					t.Fatalf("the review did not settle when CI ended: %s", a.Decision)
+				}
+				settleTaskPullScope(t, f, nil)
+			} else {
+				settleTaskPullScope(t, f, func() { receipt = submit() })
+			}
+			before := apitest.TaskAttemptIn(t, f.Workflow(t), attempt)
+			if before.Report == nil || before.Report.ID != receipt.ID || !before.PassStands {
+				t.Fatalf("review after scope settlement = %+v, want the original receipt standing", before)
+			}
+
+			testserver.CreateIssueDocument(t, f.Handler, f.Issue.Key, "verification.md",
+				apitest.CheckStatesBlock("proof", apitest.CiCheckOrdinary, "Exercise the change."))
+			settleTaskPullScope(t, f, nil)
+			after := f.Workflow(t)
+			slot := apitest.TaskSlotIn(t, after, "review")
+			if a := apitest.TaskAttemptIn(t, after, attempt); a.PassStands || a.Decision != report.TaskWaiting || !slot.Ready {
+				t.Fatalf("after adding a manual check, review decision = %s, serial = %d, pass stands = %t, ready = %t; want the reviewer ready to run it",
+					a.Decision, a.CheckSerial, a.PassStands, slot.Ready)
+			}
+			if next := f.Take(t, "review", f.Team); next == attempt {
+				t.Fatal("taking the owed review reused the finished attempt")
+			}
+		})
+	}
+}
+
+func TestDependentReportDuringPullScopeSettlementKeepsItsPass(t *testing.T) {
+	t.Parallel()
+	const head = apitest.TaskWorkflowHead
+	f := testserver.NewTaskSettlementFixture(t,
+		map[string]any{"id": "work", "role": "implementer", "merges": false},
+		map[string]any{"id": "test", "role": "tester", "attests": []string{"work"}},
+		map[string]any{"id": "consume", "role": "reviewer", "needs": []string{"test"}},
+		map[string]any{"id": "next", "role": "implementer", "merges": false, "needs": []string{"consume"}})
+	work := f.Take(t, "work", f.Team)
+	worker := f.Worker(t, "session-work")
+	f.ReportFor(t, work, f.ConfirmAt(t, work, worker, head), worker,
+		report.Facts{Summary: "Implemented the change", Commit: head, Body: "{}"})
+	settleTaskPullScope(t, f, nil)
+	test := f.Take(t, "test", f.Team)
+	tester := f.Worker(t, "session-test")
+	f.ReportFor(t, test, f.ConfirmAt(t, test, tester, head), tester,
+		report.Facts{Summary: "Tested the change", Commit: head, Body: "{}"})
+	if a := apitest.TaskAttemptIn(t, f.Workflow(t), test); !a.PassStands || a.CheckSerial == 0 {
+		t.Fatalf("tester had no settled standing pass before the pull update: %+v", a)
+	}
+	attempt := f.Take(t, "consume", f.Team)
+	reviewer := f.Worker(t, "session-consume")
+	binding := f.ConfirmAt(t, attempt, reviewer, head)
+
+	var receipt report.Receipt
+	markAnotherTaskPull(t, f, apitest.SettlementPull+1)
+	settleTaskPullScope(t, f, func() {
+		if a := apitest.TaskAttemptIn(t, f.Workflow(t), test); a.PassStands {
+			t.Fatal("test pass still counted while its pull scope was pending")
+		}
+		receipt = f.ReportFor(t, attempt, binding, reviewer,
+			report.Facts{Summary: "Reviewed the tested change", Verdict: "pass", Commit: head, Body: "{}"})
+		view := f.Workflow(t)
+		if apitest.TaskAttemptIn(t, view, attempt).PassStands || apitest.TaskSlotIn(t, view, "next").Ready {
+			t.Fatal("the dependent report released its successor before its input regained standing")
+		}
+	})
+	after := f.Workflow(t)
+	if a := apitest.TaskAttemptIn(t, after, test); !a.PassStands {
+		t.Fatalf("the test did not regain standing after scope settlement: %+v", a)
+	}
+	a := apitest.TaskAttemptIn(t, after, attempt)
+	retry, next := apitest.TaskSlotIn(t, after, "consume").Ready, apitest.TaskSlotIn(t, after, "next").Ready
+	if a.Report == nil || a.Report.ID != receipt.ID || !a.PassStands || retry || !next {
+		t.Fatalf("dependent after scope settlement: decision = %s, standing = %t, ready to rerun = %t, successor ready = %t; want the original pass to release its successor",
+			a.Decision, a.PassStands, retry, next)
+	}
+}
+
+func markAnotherTaskPull(t *testing.T, f testserver.TaskSettlementFixture, number int) {
+	t.Helper()
+	apitest.WriteHead(t, f.Database, apitest.SettlementRepo, number, apitest.NewHeadCommit, "open", f.Issue.Key)
+	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, number)
+}
+
+func settleTaskPullScope(t *testing.T, f testserver.TaskSettlementFixture, during func()) {
+	t.Helper()
+	if len(f.ScopeMarks(t)) == 0 {
+		t.Fatal("expected a pull scope mark before settling")
+	}
+	if during != nil {
+		hook := core.CheckStatesHooksAfterComputeForTest(apidelivery.CheckStatesSettlerHooksForTest(f.Settler))
+		*hook = func(issue string) {
+			if issue != f.Issue.Key || len(f.ScopeMarks(t)) == 0 {
+				t.Fatalf("settlement reached publication without the scope mark on %s", f.Issue.Key)
+			}
+			during()
+			*hook = nil
+		}
+	}
+	if _, err := apidelivery.CheckStatesSettlerSettleRoundForTest(f.Settler, t.Context(), f.Issue.Key); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestARoleEditAfterLaunchCannotReassignTheRetainedReport(t *testing.T) {
+	t.Parallel()
+	t.Run("architect_session", func(t *testing.T) {
+		t.Parallel()
+		checkRetainedReportAfterRoleEdit(t, false)
+	})
+	t.Run("daemon_relay", func(t *testing.T) {
+		t.Parallel()
+		checkRetainedReportAfterRoleEdit(t, true)
+	})
+}
+
+func checkRetainedReportAfterRoleEdit(t *testing.T, relay bool) {
+	t.Helper()
+	const head = apitest.TaskWorkflowHead
+	f := testserver.NewTaskSettlementFixture(t)
+	const text = ":::plan_task{#a}\nWrite the change.\n:::\n\n:::plan_task{#b}\nCheck the change.\n:::\n"
+	artifact := apitest.UploadVersionsTo(t, f.Handler, f.Issue.Key, "plan.md", text, text+"\nCheck it as a tester.\n")
+	testserver.ActivateTaskTeamRun(t, f.TaskWorkflowRig, f.Team)
+	architect := f.Worker(t, "session-architect")
+	custody := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the architect's planning custody",
+		f.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK)).PlanCustody
+	if custody == nil || custody.Attempt == "" || custody.TeamRun != f.Team {
+		t.Fatalf("the architect's team does not hold the plan: %+v", custody)
+	}
+	work := map[string]any{"id": "a", "role": "implementer", "merges": false, "agent": "writer"}
+	check := map[string]any{"id": "b", "role": "reviewer", "agent": "checker", "needs": []string{"a"}, "attests": []string{"a"}}
+	path := "/plans/" + uuid.NewString()
+	selectVersion := func(version int, check map[string]any) {
+		t.Helper()
+		body := map[string]any{"source": "owner", "plan_group": "owner", "generation": 1,
+			"artifact_id": artifact, "version": version, "tasks": []map[string]any{work, check}}
+		caller := architect
+		if relay {
+			body["plan_attempt"], body["architect_session"] = custody.Attempt, architect.Token
+			caller = f.Daemon
+		}
+		apitest.WantStatus(t, "select the plan version", f.Call(t, http.MethodPut, path, caller, body), http.StatusOK)
+	}
+	selectVersion(1, check)
+	apitest.SeedExec(t, f.Database, "attribute the pull request to the issue", `update pull_request_heads set attribution_complete = true
+		where repo = $1 and number = $2`, apitest.SettlementRepo, apitest.SettlementPull)
+	take := func(task string) string {
+		t.Helper()
+		return testserver.TakeDispositionTask(t, f.TaskWorkflowRig, apitest.TaskSlotIn(t, f.Workflow(t), task), f.Team)
+	}
+	a := take("a")
+	writer := f.Worker(t, "session-write-a")
+	f.ReportFor(t, a, f.ConfirmAt(t, a, writer, head), writer, report.Facts{
+		Summary: "Wrote the change", Commit: head, Body: "{}",
+		PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull},
+	})
+	b := take("b")
+	checker := f.Worker(t, "session-check-b")
+	binding := f.ConfirmAt(t, b, checker, head)
+	selectVersion(2, apitest.WithFields(check, map[string]any{"role": "tester", "agent": "replacement"}))
+	stored, err := workflowstore.ReadTaskWorkflow(t.Context(), f.Database.Pool, f.Issue.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edited := *stored
+	if selected := edited.Plan.TaskByKey(apitest.TaskSlotIn(t, edited, "b").Key); selected == nil ||
+		selected.Role != "tester" || selected.Agent != "replacement" || edited.Plan.Document == nil || edited.Plan.Document.Version != 2 {
+		t.Fatalf("premise: version 2 with b as a tester is not selected: %+v", edited.Plan)
+	}
+	retained := apitest.TaskAttemptIn(t, edited, b)
+	launch := retained.LatestLaunch()
+	if !retained.Current || retained.Definition.Role != "reviewer" || retained.Definition.Agent != "checker" ||
+		apitest.TaskSlotIn(t, edited, "b").Attempt != b || len(retained.Launches) != 1 ||
+		launch == nil || launch.Number != 1 || launch.Session != checker.Token {
+		t.Fatalf("the edit replaced b's running attempt or launch: %+v", retained)
+	}
+	receipt := f.ReportReview(t, b, binding, checker, "pass")
+	settled := apitest.TaskAttemptIn(t, f.Workflow(t), b)
+	if settled.Report == nil || settled.Report.ID != receipt.ID || settled.Report.Session != checker.Token ||
+		settled.Report.Run != b || settled.Report.Launch != 1 || settled.Definition.Role != "reviewer" ||
+		settled.Definition.Agent != "checker" || !settled.PassStands ||
+		!slices.Equal(settled.Independent, []string{apitest.TaskSlotIn(t, f.Workflow(t), "a").Key}) {
+		t.Fatalf("the retained attempt's report %s settled as %+v; want its reviewer pass standing as the independent pass on a", receipt.ID, settled)
+	}
+	handoff := apitest.DecodeBody[model.Handoff](t, apitest.WantStatus(t, "read the retained reviewer's handoff",
+		apitest.DispatchRequest(t, f.Handler, http.MethodGet, "/api/v1/issues/"+f.Issue.Key+"/handoffs/review/latest", nil, "alice"), http.StatusOK))
+	if handoff.ID != receipt.HandoffID || handoff.Phase != "review" || handoff.Author.ID != checker.Token {
+		t.Fatalf("the original report %s does not hold its review handoff from %s: %+v", receipt.ID, checker.Token, handoff)
 	}
 }

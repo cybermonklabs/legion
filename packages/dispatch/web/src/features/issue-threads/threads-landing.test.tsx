@@ -4,6 +4,7 @@ import { cleanup, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 
 import { test } from "../../__tests__/unmounting-test";
+import type { ItemLanding } from "../issue/useItemLanding";
 import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
 import { useThreadsLanding } from "./threads-landing";
 
@@ -12,23 +13,27 @@ afterEach(() => {
 });
 
 interface Landing {
+  readonly inDocument?: boolean;
+  readonly landing?: ItemLanding;
   readonly path: string;
-  readonly search: string;
+  readonly search?: string;
   readonly threads: boolean;
 }
 
-function Probe({ path, search, threads }: Landing): ReactNode {
+function Probe({ inDocument = false, landing, path, search = "", threads }: Landing): ReactNode {
   const route = parseIssuePath(path);
   if (route === undefined) throw new Error(`${path} names no route`);
   return (
-    <p data-testid="landing">{useThreadsLanding(route, undefined, threads, search) ?? "stays"}</p>
+    <p data-testid="landing">
+      {useThreadsLanding(route, landing, threads, search, inDocument) ?? "stays"}
+    </p>
   );
 }
 
-function landingOf(path: string, threads: boolean, search: string): string | null {
+function landingOf(landing: Landing): string | null {
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <Probe path={path} search={search} threads={threads} />
+      <Probe {...landing} />
     </QueryClientProvider>
   );
   const shown = screen.getByTestId("landing").textContent;
@@ -37,10 +42,26 @@ function landingOf(path: string, threads: boolean, search: string): string | nul
 }
 
 test("a handoff's address opens that handoff in the Threads tab where the issue has the tab, keeps the switches of its address, and stays where it is otherwise", () => {
-  const handoff = buildIssuePath({ handoffId: "handoff-7", key: "CORE-1", kind: "handoff" });
+  const path = buildIssuePath({ handoffId: "handoff-7", key: "CORE-1", kind: "handoff" });
   const record = buildIssuePath({ key: "CORE-1", kind: "threads", record: "handoff-7" });
-  expect(landingOf(handoff, true, "")).toBe(record);
-  expect(landingOf(handoff, true, "?threads=1")).toBe(`${record}?threads=1`);
-  expect(landingOf(handoff, true, "?conversation=tree&q=x")).toBe(`${record}?conversation=tree`);
-  expect(landingOf(handoff, false, "")).toBe("stays");
+  expect(landingOf({ path, threads: true })).toBe(record);
+  expect(landingOf({ path, search: "?threads=1", threads: true })).toBe(`${record}?threads=1`);
+  expect(landingOf({ path, search: "?conversation=tree&q=x", threads: true })).toBe(
+    `${record}?conversation=tree`
+  );
+  expect(landingOf({ path, threads: false })).toBe("stays");
+});
+
+test("an ask in a document opens its thread in the Threads tab from its own address, and leaves the page to the document when o asked for it; an ask in no document opens its thread either way", () => {
+  const path = buildIssuePath({ id: "ask-1", key: "CORE-1", kind: "ask" });
+  const thread = buildIssuePath({ key: "CORE-1", kind: "threads", record: "ask-1" });
+  const inSpec: ItemLanding = { kind: "redirect", to: "/issues/CORE-1/spec#b-far" };
+  expect(landingOf({ landing: inSpec, path, threads: true })).toBe(thread);
+  expect(landingOf({ inDocument: true, landing: inSpec, path, threads: true })).toBe("stays");
+  expect(landingOf({ inDocument: true, landing: { kind: "turn" }, path, threads: true })).toBe(
+    thread
+  );
+  const moved: ItemLanding = { kind: "redirect", owner: "CORE-2", to: "/issues/CORE-2/ask/ask-1" };
+  expect(landingOf({ landing: moved, path, threads: true })).toBe("stays");
+  expect(landingOf({ inDocument: true, landing: inSpec, path, threads: false })).toBe("stays");
 });

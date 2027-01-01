@@ -1,0 +1,18 @@
+# nats-member-taken-from-a-listener: a listener states the word for itself or for a session that it delegates, and it passes as proven under a context id that does not cover it.
+# package: ./listenerwire/native/
+# must fail: TestAListenersRightsWithTheWordAreRefused/full_ceiling
+# must fail: TestAListenersRightsWithTheWordAreRefused/limited_ceiling
+# must fail: TestAListenersRightsWithTheWordAreRefused/full_delegated
+# must fail: TestAListenersRightsWithTheWordAreRefused/limited_delegated
+--- a/packages/envoy/listenerwire/native/role_service.go
++++ b/packages/envoy/listenerwire/native/role_service.go
+@@ -280,9 +280,6 @@
+ 	if r.has("delegated") {
+ 		authority.Delegated = new(readRoleDelegated(r.object("delegated", r.fields["delegated"])))
+ 	}
+-	if authority.Ceiling.Member != "" || authority.Delegated != nil && authority.Delegated.Scope.Member != "" {
+-		r.fail("a listener's authority states member")
+-	}
+ 	return authority
+ }
+ 

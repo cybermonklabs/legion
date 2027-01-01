@@ -6,13 +6,18 @@ import (
 	"context"
 	"net"
 	"os"
+
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/githubrateevents"
 )
 
 type testHolds struct{}
 
-func (*buildOptions) readTestSettings() error { return nil }
+func (*buildOptions) applyTestSettings() {}
 
 func (testHolds) diagnostics(standard *os.File) *os.File { return standard }
+
+func (testHolds) eventMarks() []eventline.Option { return nil }
 
 func (testHolds) beforeLines() {}
 
@@ -23,3 +28,5 @@ func (testHolds) failServeOnSignal(net.Listener) {}
 func (testHolds) holdForSignal(context.Context) {}
 
 func (testHolds) stopEnded() {}
+
+func (testHolds) beforeRateRun(context.Context, *githubrateevents.Pass) {}

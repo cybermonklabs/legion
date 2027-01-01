@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -18,14 +19,16 @@ import (
 func TestANoticeClaimKeepsItsIdentityUnlessThePublishWasRefused(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name    string
-		failure error
-		refused bool
-		retry   string
+		name     string
+		failure  error
+		refused  bool
+		retry    string
+		conflict bool
 	}{
-		{"unacknowledged", bus.ErrUnacknowledged, false, ""},
-		{"refused", bus.ErrPublishDenied, true, ""},
-		{"unsent retry after an unacknowledged publish", bus.ErrUnacknowledged, false, "unsent"},
+		{"unacknowledged", bus.ErrUnacknowledged, false, "", false},
+		{"refused", bus.ErrPublishDenied, true, "", false},
+		{"unsent retry after an unacknowledged publish", bus.ErrUnacknowledged, false, "unsent", false},
+		{"unacknowledged, for a key that another message of the holder has", bus.ErrUnacknowledged, false, "", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -37,11 +40,19 @@ func TestANoticeClaimKeepsItsIdentityUnlessThePublishWasRefused(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			stored, _, err := readKeptRoleAt(t.Context(), rig.client(), role, kept.sequence)
-			if err != nil {
-				t.Fatal(err)
+			stored := storedKeptCopy(t, rig.client(), role, kept.sequence)
+			holder, age := "", 2*time.Hour
+			if row.conflict {
+				holder, age = "ses_notice_holder", time.Second
+				claimRoleWith(t, rig.listeners[0].harness, holder, role, liveRoleActEntry)
+				other := listenerCopy(role, "ses_notice_other", "another message under the same key")
+				other.DedupeKey = item.DedupeKey
+				subject, handed := contracts.LegacyAgentSubject(holder), roleForward{item: other, sessionID: holder}
+				if _, err := rig.client().PublishStoredAckKeptFor(t.Context(), subject, handed.forwarded(), handed.msgID(subject), bus.ForwardKeep(other.Topic, bus.Keep{})); err != nil {
+					t.Fatal(err)
+				}
 			}
-			rig.holdClock(stored.Time.Add(2 * time.Hour))
+			rig.holdClock(stored.Time.Add(age))
 			var first bus.NoticeIdentity
 			firstPublish := rig.listeners[0].cfg.publishDeadLetter
 			rig.listeners[0].cfg.publishDeadLetter = func(ctx context.Context, subject string, letter contracts.Envelope, msgID string) error {
@@ -60,7 +71,7 @@ func TestANoticeClaimKeepsItsIdentityUnlessThePublishWasRefused(t *testing.T) {
 				}
 				return row.failure
 			}
-			err = walkNoticeRole(t, rig.listeners[0].cfg, role, rig.now)
+			err = walkNoticeRoleFor(t, rig.listeners[0].cfg, role, holder, rig.now)
 			if row.refused != (err == nil) {
 				t.Fatalf("drain refused=%t: %v", row.refused, err)
 			}
@@ -77,6 +88,9 @@ func TestANoticeClaimKeepsItsIdentityUnlessThePublishWasRefused(t *testing.T) {
 			if first.Nonce == "" || record.Cursor.Notice != first || record.Cursor.Claiming != kept.sequence {
 				t.Fatalf("unacknowledged notice lost its identity: %+v", record.Cursor)
 			}
+			if keyConflict := record.Cursor.DeadLetter == string(rolenotice.KeyConflict); keyConflict != row.conflict {
+				t.Fatalf("the notice is owed for %q, want key_conflict %t", record.Cursor.DeadLetter, row.conflict)
+			}
 			rig.holdClock(rig.now().Add(bus.KeptRoleClaimWindow + time.Second))
 			if row.retry != "" {
 				conn := testnats.Connect(t, rig.uri)
@@ -90,7 +104,7 @@ func TestANoticeClaimKeepsItsIdentityUnlessThePublishWasRefused(t *testing.T) {
 					t.Fatalf("fixture returned %v, want a definitely unsent request", unsent)
 				}
 				rig.listeners[1].cfg.publishDeadLetter = func(context.Context, string, contracts.Envelope, string) error { return unsent }
-				if err := walkNoticeRole(t, rig.listeners[1].cfg, role, rig.now); err == nil {
+				if err := walkNoticeRoleFor(t, rig.listeners[1].cfg, role, holder, rig.now); err == nil {
 					t.Fatal("unsent retry unexpectedly succeeded")
 				}
 				record, err := rig.client().ReadKeptRoleCursor(t.Context(), role)
@@ -107,7 +121,7 @@ func TestANoticeClaimKeepsItsIdentityUnlessThePublishWasRefused(t *testing.T) {
 				}
 				return publish(ctx, subject, letter, msgID)
 			}
-			if err := walkNoticeRole(t, rig.listeners[1].cfg, role, rig.now); err != nil {
+			if err := walkNoticeRoleFor(t, rig.listeners[1].cfg, role, holder, rig.now); err != nil {
 				t.Fatal(err)
 			}
 			letter, err := rig.client().LastStoredMessage(t.Context(), "notifications.envoy.notice._."+item.SourceSession)
@@ -129,10 +143,7 @@ func TestARefusedLookAtTheStreamKeepsTheLetterOwed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stored, _, err := readKeptRoleAt(t.Context(), rig.client(), role, kept.sequence)
-	if err != nil {
-		t.Fatal(err)
-	}
+	stored := storedKeptCopy(t, rig.client(), role, kept.sequence)
 	rig.holdClock(stored.Time.Add(2 * time.Hour))
 	head, err := readKeptLaneHead(t.Context(), rig.client(), lane)
 	if err != nil {
@@ -258,10 +269,7 @@ func TestARefusedNoticeRetrySettlesItsCopyAndDeliversTheNext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stored, _, err := readKeptRoleAt(t.Context(), rig.client(), role, kept.sequence)
-	if err != nil {
-		t.Fatal(err)
-	}
+	stored := storedKeptCopy(t, rig.client(), role, kept.sequence)
 	rig.holdClock(stored.Time.Add(2 * time.Hour))
 	publish := first.cfg.publishDeadLetter
 	first.cfg.publishDeadLetter = func(ctx context.Context, subject string, letter contracts.Envelope, msgID string) error {

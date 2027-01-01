@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -203,28 +202,19 @@ func stringOf(value *string) string {
 // the caller appends Blocks under that event, in the same transaction (graphstore.QueueCaused),
 // as every other writer of a version does (VersionResult.Blocks).
 //
-// Node is what CreateDocument's QueueNewArtifact wrote of the new document's node, which its
-// caller appends under the same event as Blocks (graphstore.QueueCaused): the document's
-// creation. WriteDocumentText leaves it zero, since the document it writes has its node already.
-//
-// OwesSettlement is whether the write left the document owing a settlement, which its caller
-// schedules once the transaction has committed (Service.ScheduleSettlement). Every write does but
-// the seed of a document CreateDocument creates whose tree a settlement has nothing to write into
-// (seedOwesSettlement), which records nothing owed (SeedText).
+// The write leaves the document owing a settlement, which its caller schedules once the
+// transaction has committed (Service.ScheduleSettlement).
 //
 // Repaired is whether the write replaced a live tree outside the Proof schema, which has no token
 // to name: a repair, which ReplaceText knows under the write's own locks and records on the ledger
-// (Ledger.wroteWholeText). The upload route counts a repair apart from a replacement that names no
-// token. A seed repairs nothing.
+// (Ledger.wroteWholeText). The upload route counts each repair. A seed repairs nothing.
 type WrittenText struct {
-	Markdown       string
-	Version        model.Version
-	ReadBack       *pmdoc.Node
-	Changes        model.ReferenceChanges
-	Blocks         graphstore.Uncaused
-	Node           graphstore.Uncaused
-	OwesSettlement bool
-	Repaired       bool
+	Markdown string
+	Version  model.Version
+	ReadBack *pmdoc.Node
+	Changes  model.ReferenceChanges
+	Blocks   graphstore.Uncaused
+	Repaired bool
 }
 
 // WriteDocumentText writes markdown as the whole text of the document artifactID and queues it as
@@ -232,17 +222,15 @@ type WrittenText struct {
 // with summary naming the version (nil for an unnamed one). created says the transaction created
 // the document, which holds no text yet, so its text is seeded (SeedText); otherwise the text
 // replaces the document's (ReplaceText), which holds the replacement to precondition, the token
-// of the version the caller believes it replaces: nil for a new document, and for a replacement
-// that names no token, which ReplaceText takes unchecked (the upload route counts those,
-// INFRA-4980). It then records the version over the write (Ledger.WroteVersion), which clears the
-// credit of every edit the write read when it changed the document, queues the count of the
-// document's task items after the version's insert, so the count names that version (LEGION-542),
-// and indexes the version's references. ctx is the context Join returned: every read runs in the
-// transaction it joined, and every write is queued on its ledger. It answers whether the write
-// left the document owing a settlement (WrittenText.OwesSettlement): a replacement does, and so
-// does a seed, unless CreateDocument made it and its tree needs no settlement (SeedText). It
-// answers too whether the replacement repaired a tree outside the Proof schema, as ReplaceText
-// noted on the ledger (WrittenText.Repaired), which the upload route counts apart from those.
+// of the version the caller believes it replaces: nil for a new document and for the repair of a
+// document outside the Proof schema, which has no token. A replacement of any other document that
+// names no token is ErrPreconditionRequired, and nothing is written. It then records the version
+// over the write (Ledger.WroteVersion), which clears the credit of every edit the write read when
+// it changed the document, queues the count of the document's task items after the version's
+// insert, so the count names that version, and indexes the version's references. ctx is the
+// context Join returned: every read runs in the transaction it joined, and every write is queued
+// on its ledger. It answers whether the replacement repaired a tree outside the Proof schema, as
+// ReplaceText noted on the ledger (WrittenText.Repaired), which the upload route counts.
 //
 // It appends no event, so it states none of Blocks: the caller appends them under the event
 // that records the write (graphstore.QueueCaused). An upload appends its event after any
@@ -263,7 +251,7 @@ func WriteDocumentText(ctx context.Context, documents API, artifactID, markdown 
 	if err != nil {
 		return WrittenText{}, err
 	}
-	version, err := ledger.QueueVersion(ctx, artifactID, stored.Markdown, []model.Actor{actor}, summary, ledger.SchemaVersionOf(artifactID, stored.Markdown))
+	version, err := ledger.QueueVersion(ctx, artifactID, stored, []model.Actor{actor}, summary)
 	if err != nil {
 		return WrittenText{}, err
 	}
@@ -275,65 +263,11 @@ func WriteDocumentText(ctx context.Context, documents API, artifactID, markdown 
 	if err != nil {
 		return WrittenText{}, err
 	}
-	owes := !created || ledger.seedOwes(artifactID)
 	return WrittenText{
 		Markdown: stored.Markdown, Version: version, ReadBack: ledger.ReadBackOf(artifactID, stored.Markdown),
-		Changes: changes, Blocks: blocks, OwesSettlement: owes,
+		Changes: changes, Blocks: blocks,
 		Repaired: ledger.repairedOf(artifactID, stored.Markdown),
 	}, nil
-}
-
-// CreateDocument creates a markdown document with no request behind it: it queues row's insert
-// (whose Kind it sets to doc) and writes markdown as the document's first version, as an upload
-// of a new document does (QueueNewArtifact, then WriteDocumentText). ctx is the context Join
-// returned, and the caller queues the document's `artifact.created` event
-// (ArtifactCreatedEventPayload) after them, appends under it what the document's node write and
-// its block index stated (WrittenText.Node and Blocks, graphstore.QueueCaused), commits through
-// the ledger and then schedules the document's settlement where the answer says the document
-// owes one (WrittenText.OwesSettlement).
-//
-// The document's seed owes a settlement only where its tree needs one (withVersionedSeed,
-// seedOwesSettlement). Its first version is the one written here, at the head the seed leaves, so
-// a settlement of a tree it has nothing to write into would store nothing but the delete of the
-// pending-settlement row the seed left, and would load the document's room to do it, a room that
-// then stays resident until the idle sweep removes it. Such a seed records nothing owed
-// (SeedText). No settlement is scheduled, and neither resumption, a room load nor Shutdown
-// finds one owed.
-func CreateDocument(ctx context.Context, documents API, row NewArtifact, markdown string) (model.Artifact, WrittenText, error) {
-	ledger := ledgerFrom(ctx)
-	if _, joined := txFromContext(ctx); !joined {
-		return model.Artifact{}, WrittenText{}, errUnjoined
-	}
-	row.Kind = "doc"
-	artifact, node, err := QueueNewArtifact(ctx, ledger, row)
-	if err != nil {
-		return model.Artifact{}, WrittenText{}, err
-	}
-	written, err := WriteDocumentText(withVersionedSeed(ctx), documents, artifact.ID, markdown, row.CreatedBy, nil, true, nil)
-	if err != nil {
-		return model.Artifact{}, WrittenText{}, err
-	}
-	artifact.Versions = []model.Version{written.Version}
-	written.Node = node
-	return artifact, written, nil
-}
-
-type versionedSeedContextKey struct{}
-
-func withVersionedSeed(ctx context.Context) context.Context {
-	return context.WithValue(ctx, versionedSeedContextKey{}, true)
-}
-
-func isVersionedSeed(ctx context.Context) bool {
-	versioned, _ := ctx.Value(versionedSeedContextKey{}).(bool)
-	return versioned
-}
-
-func seedOwesSettlement(tree *pmdoc.Node) bool {
-	return pmdoc.BlockIDRepairCount(tree) > 0 || pmdoc.HoldsAskBlock(tree) ||
-		slices.ContainsFunc(checkBlockNodes(tree), func(node *pmdoc.Node) bool {
-			return CarriesCICheck(CheckAttributesOf(node))
-		})
 }
 
 // ArtifactCreatedEventPayload is the payload of an artifact.created event for the created artifact

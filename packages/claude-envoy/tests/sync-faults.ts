@@ -9,6 +9,7 @@ export type SyncFault = (typeof SYNC_FAULTS)[number]
 interface BrokenFile {
   readonly path: string
   readonly fault: SyncFault
+  readonly holding: string | undefined
 }
 
 interface Handle {
@@ -23,10 +24,11 @@ async function obeySyncFaults(control: string): Promise<() => void> {
   const { sync } = handles
   const faultOf = async (file: Handle): Promise<SyncFault | undefined> => {
     if (!existsSync(control)) return undefined
-    const { path, fault }: BrokenFile = JSON.parse(readFileSync(control, "utf8"))
+    const { path, fault, holding }: BrokenFile = JSON.parse(readFileSync(control, "utf8"))
     const own = await file.stat()
     const named = statSync(path)
-    return own.dev === named.dev && own.ino === named.ino ? fault : undefined
+    if (own.dev !== named.dev || own.ino !== named.ino) return undefined
+    return holding === undefined || readFileSync(path, "utf8").includes(holding) ? fault : undefined
   }
   handles.sync = async function (this: Handle) {
     const fault = await faultOf(this)
@@ -50,8 +52,9 @@ export function faultyDisk(directory: string) {
       writeFileSync(file, source)
       return file
     },
-    breaks(path: string, fault: SyncFault): void {
-      writeFileSync(`${control}.part`, JSON.stringify({ path, fault } satisfies BrokenFile))
+    breaks(path: string, fault: SyncFault, holding?: string): void {
+      const broken: BrokenFile = { path, fault, holding }
+      writeFileSync(`${control}.part`, JSON.stringify(broken))
       renameSync(`${control}.part`, control)
     },
     reached: () => existsSync(`${control}.reached`),

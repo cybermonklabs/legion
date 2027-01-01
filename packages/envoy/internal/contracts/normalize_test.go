@@ -667,6 +667,7 @@ func TestGithubTopicKindsHoldEveryTokenAfterTheRepository(t *testing.T) {
 		GithubSubject("example-org", "example-repo", "mention"),
 		GithubPushSubject("example-org", "example-repo", "branch", "main"),
 		GithubWorkflowSubject("example-org", "example-repo", "ci.yml", "completed"),
+		GithubPullRequestWorkflowSubject("example-org", "example-repo", "7", "ci.yml", "completed"),
 		GithubDefaultBranchWorkflowSubject("example-org", "example-repo", "ci.yml", "completed", "schedule"),
 		GithubJobSubject("example-org", "example-repo", "500", "completed"),
 		GithubSubject("example-org", "example-repo", "pr.7.checks"),
@@ -1667,7 +1668,8 @@ func TestGithubEnvelopesDefaultBranchWorkflowRunCopyNamesItsEvent(t *testing.T) 
 	}
 }
 
-// An associated pull request does not turn a scheduled default-branch run into PR checks.
+// An associated pull request adds the run's pull request copy and keeps a scheduled default-branch
+// run's own envelopes.
 func TestGithubEnvelopesDefaultBranchWorkflowRunWithAPullRequestIsRelayed(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -1676,12 +1678,13 @@ func TestGithubEnvelopesDefaultBranchWorkflowRunWithAPullRequestIsRelayed(t *tes
 	}{
 		{"schedule", "main", "CYBERMONKLABS/LEGION", []string{
 			"notifications.github.cybermonklabs.legion.default_branch.workflow.e2e_yaml.completed.schedule",
+			"notifications.github.cybermonklabs.legion.pr_workflow.7.e2e_yaml.completed",
 			"notifications.github.cybermonklabs.legion.workflow.e2e_yaml.completed",
 		}},
-		{"pull_request", "main", "cybermonklabs/legion", nil},
-		{"pull_request_target", "main", "cybermonklabs/legion", nil},
-		{"push", "feature", "cybermonklabs/legion", nil},
-		{"push", "main", "acme/fork", nil},
+		{"pull_request", "main", "cybermonklabs/legion", []string{"notifications.github.cybermonklabs.legion.pr_workflow.7.e2e_yaml.completed"}},
+		{"pull_request_target", "main", "cybermonklabs/legion", []string{"notifications.github.cybermonklabs.legion.pr_workflow.7.e2e_yaml.completed"}},
+		{"push", "feature", "cybermonklabs/legion", []string{"notifications.github.cybermonklabs.legion.pr_workflow.7.e2e_yaml.completed"}},
+		{"push", "main", "acme/fork", []string{"notifications.github.cybermonklabs.legion.pr_workflow.7.e2e_yaml.completed"}},
 	} {
 		t.Run(row.event+" "+row.branch+" "+row.head, func(t *testing.T) {
 			body := githubFixture(t, "workflow-run-default-branch-schedule")
@@ -1690,6 +1693,55 @@ func TestGithubEnvelopesDefaultBranchWorkflowRunWithAPullRequestIsRelayed(t *tes
 			run["event"], run["head_branch"], run["head_repository"] = row.event, row.branch, map[string]any{"full_name": row.head}
 			if got := envelopeTopics(workflowRunEnvelopes(body)); !slices.Equal(got, row.want) {
 				t.Fatalf("topics = %q, want %q", got, row.want)
+			}
+		})
+	}
+}
+
+func TestRetiredResultsWorkflowsFollowTheOrdinaryWorkflowRelayRules(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, fixture, path, event, branch string
+		topics                             []string
+	}{
+		{
+			name: "a scheduled run of ci-results.yaml on main", fixture: "workflow-run-default-branch-schedule",
+			path: ".github/workflows/ci-results.yaml", event: "schedule", branch: "main",
+			topics: []string{
+				"notifications.github.cybermonklabs.legion.default_branch.workflow.ci-results_yaml.completed.schedule",
+				"notifications.github.cybermonklabs.legion.pr_workflow.7.ci-results_yaml.completed",
+				"notifications.github.cybermonklabs.legion.pr_workflow.9.ci-results_yaml.completed",
+				"notifications.github.cybermonklabs.legion.workflow.ci-results_yaml.completed",
+			},
+		},
+		{
+			name: "a push run of ci-results-push.yaml on a branch", fixture: "workflow-run-other-branch-dispatch",
+			path: ".github/workflows/ci-results-push.yaml", event: "push", branch: "acme-1-browser-shards",
+			topics: []string{
+				"notifications.github.cybermonklabs.legion.pr_workflow.7.ci-results-push_yaml.completed",
+				"notifications.github.cybermonklabs.legion.pr_workflow.9.ci-results-push_yaml.completed",
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			body := githubFixture(t, tc.fixture)
+			run := mapValue(body["workflow_run"])
+			run["path"], run["event"], run["head_branch"] = tc.path, tc.event, tc.branch
+			run["pull_requests"] = []any{map[string]any{"number": float64(7)}, map[string]any{"number": float64(9)}}
+			items := workflowRunEnvelopes(body)
+			if got := envelopeTopics(items); !slices.Equal(got, tc.topics) {
+				t.Fatalf("topics = %q, want %q", got, tc.topics)
+			}
+			for _, item := range items {
+				if err := item.Validate(); err != nil {
+					t.Fatalf("the envelope on %s does not validate: %v", item.Topic, err)
+				}
+				payload := decodePayload(t, item.Payload)
+				if payload["path"] != tc.path || payload["pr_numbers"] != "7,9" || item.DedupeKey != "github.d-run" {
+					t.Errorf("the envelope on %s has path %q, pr_numbers %q and dedupe key %q; want %s, 7,9 and github.d-run",
+						item.Topic, payload["path"], payload["pr_numbers"], item.DedupeKey, tc.path)
+				}
 			}
 		})
 	}
@@ -2704,6 +2756,7 @@ func TestAWorkflowFileNameIsOneValidSubjectSegment(t *testing.T) {
 	for _, tc := range []struct{ file, want string }{
 		{"my ci.yml", "notifications.github.acme.widgets.workflow.my_ci_yml.completed"},
 		{"a\tb\nc*d>e.yml", "notifications.github.acme.widgets.workflow.a_b_c_d_e_yml.completed"},
+		{"my\u00a0ci\u2028\x01.yml", "notifications.github.acme.widgets.workflow.my_ci___yml.completed"},
 	} {
 		item := GithubEnvelope(GithubEnvelopeInput{Event: "workflow_run", Delivery: "d", EventID: "e", TraceID: "t", Body: map[string]any{
 			"action":     "completed",
@@ -2718,12 +2771,13 @@ func TestAWorkflowFileNameIsOneValidSubjectSegment(t *testing.T) {
 	}
 }
 
-func TestGithubEnvelopesWorkflowRunWithPullRequestsDropsEnvelope(t *testing.T) {
+func TestGithubEnvelopesWorkflowRunWithPullRequestsHasNoWorkflowEnvelope(t *testing.T) {
 	t.Parallel()
 	for _, path := range []string{
 		".github/workflows/checks.yml",
-		".github/workflows/ci-results.yaml",
-		".github/workflows/ci-results-push.yaml",
+		".github/workflows/ci-results.yml",
+		".github/workflows/CI-Results.yaml",
+		"tools/.github/workflows/ci-results-push.yaml",
 	} {
 		items := GithubEnvelopes(GithubEnvelopeInput{
 			Event: "workflow_run", Delivery: "delivery", EventID: "event", TraceID: "trace",
@@ -2737,8 +2791,8 @@ func TestGithubEnvelopesWorkflowRunWithPullRequestsDropsEnvelope(t *testing.T) {
 				},
 			},
 		}, "@envoy")
-		if len(items) != 0 {
-			t.Errorf("%s: got %d envelopes, want none for a pull-request workflow run", path, len(items))
+		if len(items) != 1 || !strings.HasPrefix(items[0].Topic, "notifications.github.example-org.example-repo.pr_workflow.30.") {
+			t.Errorf("%s: published on %q, want the pull request workflow envelope alone", path, envelopeTopics(items))
 		}
 	}
 }
@@ -3885,5 +3939,82 @@ func TestAPullRequestThatLeftTheMergeQueueCarriesGitHubsReason(t *testing.T) {
 		if reason, ok := reasonOf(t, body); ok {
 			t.Errorf("a dequeued with %s carries reason %q, want no key", name, reason)
 		}
+	}
+}
+
+// TestARulesetDeliveryWakesItsRepositoryOrItsOrganization holds GithubReadinessEnvelope's answer to
+// a repository_ruleset delivery: a repository's ruleset wakes that repository's readiness subject,
+// an organization's, which names no repository, wakes the organization's subject, and neither
+// carries the ruleset's rules. A tag or push ruleset applies no rule to a branch, so it wakes
+// nothing; a ruleset whose target the delivery omits wakes as a branch ruleset does. A delivery
+// whose body holds a repository is a repository's ruleset, whatever the repository's name, an
+// organization's login beside it too.
+//
+// Fails where a tag or push ruleset's delivery wakes its repository or its organization, or where
+// the repository named "unknown" is taken for no repository and its delivery wakes the
+// organization.
+func TestARulesetDeliveryWakesItsRepositoryOrItsOrganization(t *testing.T) {
+	t.Parallel()
+	ruleset := map[string]any{"id": float64(71), "target": "branch", "rules": []any{map[string]any{"type": "required_status_checks"}}}
+	targeted := func(target string) map[string]any {
+		out := maps.Clone(ruleset)
+		if target == "" {
+			delete(out, "target")
+		} else {
+			out["target"] = target
+		}
+		return out
+	}
+	widgets := map[string]any{"full_name": "acme/widgets", "name": "widgets", "owner": map[string]any{"login": "acme"}}
+	for _, tc := range []struct {
+		name    string
+		body    map[string]any
+		topic   string
+		payload map[string]string
+	}{
+		{"a repository's ruleset", map[string]any{"action": "edited", "repository_ruleset": ruleset,
+			"repository": map[string]any{"full_name": "acme/widgets", "name": "widgets", "owner": map[string]any{"login": "acme"}}},
+			"notifications.github.acme.widgets.readiness",
+			map[string]string{"kind": "ruleset", "action": "edited", "ruleset_id": "71", "repo": "acme/widgets"}},
+		{"an organization's ruleset", map[string]any{"action": "deleted", "repository_ruleset": ruleset,
+			"organization": map[string]any{"login": "acme"}},
+			"notifications.github.acme." + GithubOrganizationSegment + ".readiness",
+			map[string]string{"kind": "ruleset", "action": "deleted", "ruleset_id": "71", "org": "acme"}},
+		{"no ruleset", map[string]any{"action": "edited", "repository": map[string]any{"full_name": "acme/widgets"}}, "", nil},
+		{"no repository and no organization", map[string]any{"action": "edited", "repository_ruleset": ruleset}, "", nil},
+		{"a repository's tag ruleset", map[string]any{"action": "edited", "repository_ruleset": targeted("tag"), "repository": widgets}, "", nil},
+		{"an organization's push ruleset", map[string]any{"action": "created", "repository_ruleset": targeted("push"),
+			"organization": map[string]any{"login": "acme"}}, "", nil},
+		{"control: a ruleset with no target", map[string]any{"action": "edited", "repository_ruleset": targeted(""), "repository": widgets},
+			"notifications.github.acme.widgets.readiness",
+			map[string]string{"kind": "ruleset", "action": "edited", "ruleset_id": "71", "repo": "acme/widgets"}},
+		{"a repository named unknown, beside its organization", map[string]any{"action": "edited", "repository_ruleset": ruleset,
+			"repository":   map[string]any{"full_name": "acme/unknown", "name": "unknown", "owner": map[string]any{"login": "acme"}},
+			"organization": map[string]any{"login": "acme"}},
+			"notifications.github.acme.unknown.readiness",
+			map[string]string{"kind": "ruleset", "action": "edited", "ruleset_id": "71", "repo": "acme/unknown"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			item, ok := GithubReadinessEnvelope(GithubEnvelopeInput{Event: "repository_ruleset", Delivery: "d-1", EventID: "e-1", TraceID: "t-1", Body: tc.body})
+			if !ok {
+				if tc.topic != "" {
+					t.Fatal("no readiness envelope, want a wake-up")
+				}
+				return
+			}
+			if tc.topic == "" {
+				t.Fatalf("a wake-up on %q, want none", item.Topic)
+			}
+			var payload map[string]string
+			if err := json.Unmarshal([]byte(item.Payload), &payload); err != nil || item.Topic != tc.topic || !maps.Equal(payload, tc.payload) {
+				t.Fatalf("envelope on %q with payload %s (%v), want %q with %v", item.Topic, item.Payload, err, tc.topic, tc.payload)
+			}
+			if item.GithubBody != "" || strings.Contains(item.Payload, "required_status_checks") {
+				t.Fatalf("the wake-up carries the ruleset: %+v", item)
+			}
+			if err := item.Validate(); err != nil {
+				t.Fatalf("the wake-up is not a valid envelope: %v", err)
+			}
+		})
 	}
 }

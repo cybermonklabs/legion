@@ -127,10 +127,12 @@ type composedOutside struct {
 	architectClients map[string]*http.Client
 	streams          map[*personHandoverRig]*built
 	workerRuntimes   map[*personHandoverRig]*composedWorkerRuntime
+	decorateRuntime  func(*personHandoverRig, *composedWorkerRuntime) runtime.Runtime
 	broker           *ciphertest.Rig
 	sourceAccess     *composedSourceApp
 	pullObservations *sync.Map
 	launchFailure    *composedLaunchFailure
+	homePods         func(*composedWorkerRuntime, *store.Store) runtime.Runtime
 	origin           string
 }
 
@@ -146,6 +148,13 @@ func newComposedOutsideWithGitHub(t *testing.T, name string, handle func(http.Re
 
 func newComposedOutsideOn(t *testing.T, name string, handle func(http.ResponseWriter, *http.Request) bool, activate bool, dispatchEnv ...string) *composedOutside {
 	t.Helper()
+	root := liveCLICheckout(t)
+	_, nats := testnats.StartInProcess(t)
+	return newComposedOutsideWithServices(t, name, handle, activate, root, nats, dispatchEnv...)
+}
+
+func newComposedOutsideWithServices(t *testing.T, name string, handle func(http.ResponseWriter, *http.Request) bool, activate bool, root, nats string, dispatchEnv ...string) *composedOutside {
+	t.Helper()
 	if os.Getenv("BROKER_TEST_DATABASE_URL") == "" {
 		dsn := os.Getenv("LEGION_TEST_PG_DSN")
 		if dsn == "" {
@@ -153,8 +162,6 @@ func newComposedOutsideOn(t *testing.T, name string, handle func(http.ResponseWr
 		}
 		t.Setenv("BROKER_TEST_DATABASE_URL", dsn)
 	}
-	root := liveCLICheckout(t)
-	_, nats := testnats.StartInProcess(t)
 	broker := ciphertest.NewRig(t, ciphertest.WithDelegationAccounts())
 	brokerRig := &dispatchBrokerRig{t: t, broker: broker, dir: t.TempDir()}
 	homeGit := githubtest.GitRepository(t, "example-org", "source", "main")
@@ -215,12 +222,44 @@ func newComposedOutsideOn(t *testing.T, name string, handle func(http.ResponseWr
 				"id": 1, "account": map[string]string{"login": "example-org"}, "permissions": readPermissions,
 			})
 		case req.Method == http.MethodPost && req.URL.Path == "/app/installations/1/access_tokens":
+			// As GitHub does, a mint that asks for permissions on named repositories gets exactly
+			// those permissions on exactly those repositories.
+			var asked struct {
+				Permissions   map[string]string `json:"permissions"`
+				Repositories  []string          `json:"repositories"`
+				RepositoryIDs []int64           `json:"repository_ids"`
+			}
+			_ = json.NewDecoder(req.Body).Decode(&asked)
 			w.WriteHeader(http.StatusCreated)
-			mintedToken(w, "composed-workflow-app-token", readPermissions)
+			if len(asked.Permissions) == 0 || !slices.Contains(asked.RepositoryIDs, 81) && !slices.Contains(asked.Repositories, "source") {
+				mintedToken(w, "composed-workflow-app-token", readPermissions)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"token": "composed-workflow-scoped-token", "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339),
+				"repository_selection": "selected", "permissions": asked.Permissions,
+				"repositories": []map[string]any{{"id": 81, "full_name": composedSourceRepo}},
+			})
 		case req.Method == http.MethodGet && (req.URL.Path == "/repos/"+composedSourceRepo+"/actions/workflows" ||
 			req.URL.Path == "/repos/example-org/contributor/actions/workflows"):
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = io.WriteString(w, `{"total_count":0,"workflows":[]}`)
+		case req.Method == http.MethodGet && slices.Contains([]string{
+			"/repos/" + composedSourceRepo + "/actions/workflows/.github/workflows/ci-results.yaml",
+			"/repos/" + composedSourceRepo + "/actions/workflows/.github/workflows/ci-results-push.yaml",
+			"/repos/example-org/contributor/actions/workflows/.github/workflows/ci-results.yaml",
+			"/repos/example-org/contributor/actions/workflows/.github/workflows/ci-results-push.yaml",
+		}, req.URL.Path):
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]string{"path": strings.SplitAfterN(req.URL.Path, "/actions/workflows/", 2)[1], "state": "active"})
+		case req.Method == http.MethodGet && slices.Contains([]string{
+			"/repos/" + composedSourceRepo + "/actions/workflows/.github/workflows/ci-results.yaml/runs",
+			"/repos/" + composedSourceRepo + "/actions/workflows/.github/workflows/ci-results-push.yaml/runs",
+			"/repos/example-org/contributor/actions/workflows/.github/workflows/ci-results.yaml/runs",
+			"/repos/example-org/contributor/actions/workflows/.github/workflows/ci-results-push.yaml/runs",
+		}, req.URL.Path):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"total_count":0,"workflow_runs":[]}`)
 		case reviewWindow && (req.URL.Path == "/graphql" || req.URL.Path == "/repos/"+composedSourceRepo+"/rules/branches/main"):
 			composedReviewGitHub(t, w, req, name, homeGit, pullObservations)
 		case req.Method == http.MethodGet && (strings.Contains(req.URL.Path, "/contents/.legion/roles") || strings.HasSuffix(req.URL.Path, "/protection/required_status_checks")):
@@ -296,6 +335,12 @@ func newComposedOutsideOn(t *testing.T, name string, handle func(http.ResponseWr
 				rt, err := fakeRuntime(workers, f.streams[r]).runtime(ctx, listener, address, apps, roles, repository, st, cached, proactive)
 				if err == nil && r == home && f.launchFailure != nil {
 					return composedFailureRuntime{composedWorkerRuntime: workers, failure: f.launchFailure}, nil
+				}
+				if err == nil && f.decorateRuntime != nil {
+					return f.decorateRuntime(r, workers), nil
+				}
+				if err == nil && r == home && f.homePods != nil {
+					return f.homePods(workers, st), nil
 				}
 				return rt, err
 			}

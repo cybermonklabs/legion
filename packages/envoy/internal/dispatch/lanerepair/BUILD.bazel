@@ -29,6 +29,7 @@ go_test(
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/lanerepair/lanerepair_test.tsv",
     embed = [":lanerepair"],
     deps = [
+        "//packages/envoy/cievidence",
         "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/contracts",
@@ -36,6 +37,7 @@ go_test(
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubapp/githubapptest",
         "//packages/envoy/internal/githubtest",
+        "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testnatsstream",

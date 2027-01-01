@@ -22,6 +22,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func lockReceiptObject(ctx context.Context, tx pgx.Tx, receipt string) error {
+	_, err := advisorystore.LockCILosses([]string{receipt}).Exec(ctx, tx)
+	return err
+}
+
 // TestReceiptsOfABatchAreStoredAsOneByOne applies a batch of receipts in one insert and one by one,
 // each in a database of its own, and wants the same rows and the same results: a receipt that comes
 // twice is stored as its first copy, one whose delivery is applied is not stored and one whose

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -17,18 +19,15 @@ import (
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/contracts"
-	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 
 	dispatchapp "github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -42,8 +41,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -53,6 +54,8 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
+// Include CommitOnBranch when tracing GitHub reads: deploy attribution uses it to compare
+// a deploy commit with a pull request's merge commit.
 func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -228,9 +231,10 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	}
 
 	intakeCtx, stopIntakeCtx := context.WithCancel(t.Context())
+	intakeLog := envoybustest.Logger(t)
 	stopIntakes, err := delivery.StartIntakes(intakeCtx, delivery.IntakeDeps{
 		Connect: func(name string) (*envoybustest.Client, error) {
-			return envoybustest.Connect([]string{natsURL}, envoybustest.WithName(name))
+			return envoybustest.Connect([]string{natsURL}, envoybustest.WithName(name), envoybustest.WithLogger(intakeLog))
 		},
 		Pool:       database.Pool,
 		Leases:     intakeLeasesOf(t, database.Pool),
@@ -238,8 +242,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		Broker:     broker,
 		Pushes:     appCtx.Architecture(),
 		Attributor: attributor,
-	},
-		delivery.WithMergedHeadClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
+	})
 	if err != nil {
 		t.Fatalf("start the intakes: %v", err)
 	}
@@ -279,7 +282,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			loop(ctx, func(context.Context, githubreads.Read, bool, string) error {
+			loop(ctx, func(context.Context, githubreads.Read, bool, githubreads.Failure) error {
 				once.Do(func() { close(ended) })
 				return nil
 			})
@@ -290,7 +293,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	}
 	window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), cievents.StoreReader{Queryer: database.Pool}, []string{"acme/window"}, nil).
 		WithHeads(attributor, broker)
-	bot := newMergeBot(boot, database.Pool, appCtx.GitHub(), appCtx.APIDeps(), nil, mergeBotWriter{grants: censusGrants{}, gitHub: appCtx.GitHub()})
+	bot := newMergeBot(boot, database.Pool, appCtx.GitHub(), appCtx.APIDeps(), nil, mergeBotWriter{grants: censusGrants{}, gitHub: appCtx.GitHub()}, nil)
 	refusingWorker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "the census rig serves no conflict worker", http.StatusServiceUnavailable)
 	}))
@@ -304,7 +307,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		stepBoot := boot
 		stepBoot.MergeBotModes = mergebot.Modes{repo: mode}
 		stepBoot.MergeBotGroupSizes = mergebot.GroupSizes{repo: 4}
-		stepped := newMergeBot(stepBoot, database.Pool, appCtx.GitHub(), appCtx.APIDeps(), conflicts.NewClient(refusingWorker.URL, nil), mergeBotWriter{})
+		stepped := newMergeBot(stepBoot, database.Pool, appCtx.GitHub(), appCtx.APIDeps(), conflicts.NewClient(refusingWorker.URL, nil), mergeBotWriter{}, nil)
 		if stage {
 			stepped.StagingGitHub = censusStagingReads{StagingReads: stepped.StagingGitHub}
 		}
@@ -327,11 +330,12 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			t.Fatalf("record the window pass of %s: %v", repo, err)
 		}
 		pr := mergewindow.PullRequest{Number: 4, Head: botHead, FactsHead: botHead, ChecksHead: botHead, HeadRef: "legion/bot-work", BaseRef: "main",
-			Approvals:        []mergewindow.Approval{{Reviewer: "alice", Commit: botHead}},
-			SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"}, Mergeable: mergewindow.MergeableYes,
-			Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: botIssue.Key}}
-		stepped.OnEvaluation(t.Context(), repo, mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: strings.Repeat("c", 40), EventCIEvidence: true,
-			PullRequests: []mergewindow.PullRequest{pr}}, mergewindow.Evaluation{Judgement: storetest.Judgement(t, database.Pool, passAt), PassAt: passAt,
+			SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title"},
+			Rank:             mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: botIssue.Key}}
+		base := strings.Repeat("c", 40)
+		mergewindowtest.SetGitHubInputs(&pr, base)
+		stepped.OnEvaluation(t.Context(), repo, mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: base, EventCIEvidence: true,
+			GitHubReadinessCompleteAt: &passAt, PullRequests: []mergewindow.PullRequest{pr}}, mergewindow.Evaluation{Judgement: storetest.Judgement(t, database.Pool, passAt), PassAt: passAt,
 			InputFingerprint: fingerprint, Admissions: []mergewindow.Admission{{Number: 4, Head: botHead, Kind: mergewindow.Free}}})
 		stepped.OnPass(t.Context(), repo)
 		stepped.Step(t.Context())
@@ -369,7 +373,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		}},
 		{"api", "the delivery settings save and its GitHub access check and workflow reads", "api", func(t *testing.T) {
 			before := workflowReads.Load()
-			call(t, http.MethodPut, "/api/v1/settings/delivery", `{"deploy_repo":"acme/deploy",
+			call(t, http.MethodPut, "/api/v2/settings/delivery", `{"deploy_repo":"acme/deploy",
 				"deploy_workflow_path":".github/workflows/deploy.yaml","pr_checks_workflow_path":".github/workflows/pr.yaml",
 				"production_job_names":["production"],"population_authors":["octocat"]}`, http.StatusOK)
 			if read := workflowReads.Load() - before; read != 2 {
@@ -396,15 +400,54 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			if err != nil || loop == nil {
 				t.Fatalf("build the merge-state loop: %v, %v", loop, err)
 			}
-			loop.Pass(t.Context())
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			asked := sentTo("/graphql")
+			ended := make(chan struct{})
+			go func() {
+				defer close(ended)
+				loop.Run(ctx)
+			}()
+			testwait.Eventually(t, "the merge-state loop to read the record's pull request", func() bool { return sentTo("/graphql") > asked })
+			settle(t)
+			cancel()
+			testwait.Receive(t, "the merge-state loop to stop", ended)
 		}},
-		{"merge_window_pass", "the merge window reconcile's complete pass (delivery.WindowReconcile.Pass)", "merge_window", func(t *testing.T) {
-			_ = window.Pass(t.Context())
+		{"merge_window_pass", "the merge window reconcile's complete pass (delivery.WindowReconcile.Sweep)", "merge_window", func(t *testing.T) {
+			_, _ = window.Sweep(t.Context())
 		}},
 		{"merge_window_refresh", "the merge window reconcile's refresh (delivery.WindowReconcile.Refresh)", "merge_window", func(t *testing.T) {
+			const url = "https://github.com/acme/window/pull/5"
+			at := time.Now()
+			if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, nil, delivery.PullRequestHead{
+				Repo: "acme/window", Number: 5, HeadSHA: fmt.Sprintf("%040d", 5), HeadRef: "work", BaseRef: "main",
+				State: "open", URL: url, CheckedAt: &at, AttributionComplete: true, AttributionSource: "none",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			ctx := t.Context()
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(ctx)
+			if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+				delivery.NewAttributor().WithMergeWindow([]string{"acme/window"}).QueueLinkedReads(b, []string{url})
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
 			_ = window.Refresh(t.Context())
 		}},
-		{"merge_window_evaluator", "the merge window evaluator's pass (mergewindow.Evaluator.Pass)", "merge_window", func(t *testing.T) {
+		{"merge_window_evaluator", "the merge window evaluator's pass (mergewindow.Evaluator.PassUnder)", "merge_window", func(t *testing.T) {
+			if _, err := database.Pool.Exec(t.Context(), `
+				insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at, github_readiness_complete_at)
+				values ('acme/evaluated', 'main', $1, '{}', now(), now())`, strings.Repeat("c", 40)); err != nil {
+				t.Fatalf("record readiness coverage for the evaluator: %v", err)
+			}
 			evaluator := &mergewindow.Evaluator{
 				Pool:   database.Pool,
 				GitHub: appCtx.GitHub(),
@@ -413,7 +456,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 					return attributor.LoadWindowSnapshot(ctx, database.Pool, repo, now)
 				},
 			}
-			evaluator.Pass(t.Context())
+			evaluator.PassUnder(t.Context(), database.Pool, 2*time.Second)
 		}},
 		{"github_intake", "the GitHub intake's handling of a merged pull request", "webhook_intake", func(t *testing.T) {
 			publishGitHubEvent(t, eventPublisher, contracts.GithubResourceSubject("acme", "deploy", "pr", "77"), map[string]string{
@@ -433,7 +476,8 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			architectureLeases := leases(t, "architecture import")
 			leasedPass(t, "the architecture import", func(ctx context.Context, record githubreads.Recorder) {
 				importer.GitHubReads = record
-				architecture.Run(ctx, importer, architectureLeases, true, 0)
+				architecture.RunFirstPass(ctx, importer, architectureLeases, 0)
+				architecture.Run(ctx, importer, architectureLeases, 0)
 			})
 		}},
 		{"architecture_push", "the architecture import a push of the source's branch starts (architecture.Importer.Pushed)", "architecture_import", func(t *testing.T) {
@@ -449,8 +493,20 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 				return *at
 			}
 			before := synced()
-			if err := importer.Pushed(t.Context(), "acme/arch", "main"); err != nil {
+			tx, err := database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatalf("begin the push's transaction: %v", err)
+			}
+			start, err := importer.Pushed(t.Context(), tx, "acme/arch", "main")
+			if err != nil {
+				_ = tx.Rollback(t.Context())
 				t.Fatalf("hand the push to the importer: %v", err)
+			}
+			if err := tx.Commit(t.Context()); err != nil {
+				t.Fatalf("commit the push's mark: %v", err)
+			}
+			if start != nil {
+				start()
 			}
 			testwait.Eventually(t, "the push's import to record its sync", func() bool { return synced().After(before) })
 			importer.Close()
@@ -460,6 +516,25 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			leasedPass(t, "the delivery reconcile", func(ctx context.Context, record githubreads.Recorder) {
 				delivery.NewReconcile(database.Pool, appCtx.GitHub(), broker, attributor).RecordGitHubReads(record).FirstPassAtStart().
 					Run(ctx, reconcileLeases)
+			})
+		}},
+		{"app_coverage", "the App coverage check of the delivery reconcile's leased pass, with no delivery settings row (delivery.ProjectAppCoverage)", delivery.AppCoverageCaller, func(t *testing.T) {
+			coverageDatabase := storetest.Open(t)
+			if _, err := coverageDatabase.Pool.Exec(t.Context(), `
+				insert into projects (key, name, default_assignee, default_repo) values ('APP', 'APP', 'alice', 'acme/web')`); err != nil {
+				t.Fatalf("seed the project whose default repository the check looks for: %v", err)
+			}
+			coverageCallers, err := coverageDatabase.Pool.Leases()
+			if err != nil {
+				t.Fatalf("open the lease pool of the row's database: %v", err)
+			}
+			coverageLeases, err := coverageCallers.For("delivery reconcile")
+			if err != nil {
+				t.Fatalf("reserve the lease pool for the delivery reconcile: %v", err)
+			}
+			leasedPass(t, "the delivery reconcile with the App coverage check", func(ctx context.Context, record githubreads.Recorder) {
+				delivery.NewReconcile(coverageDatabase.Pool, appCtx.GitHub(), broker, attributor).
+					RecordGitHubReads(record).FirstPassAtStart().Run(ctx, coverageLeases)
 			})
 		}},
 		{"parent_pull_requests", "the delivery reconcile's read of a fork's parent's pull request (delivery.Reconcile.ReadParentPullRequests)", "parent_pull_requests", func(t *testing.T) {
@@ -484,26 +559,6 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			if sentTo("/repos/"+fork+"/installation") == lookups || sentTo("/repos/"+parent+"/pulls/7") == reads {
 				t.Fatalf("the step sent GitHub no installation lookup of %s or no read of %s#7", fork, parent)
 			}
-		}},
-		{"app_coverage", "the App coverage check of the delivery reconcile's leased pass with no delivery settings row (delivery.Reconcile.WithAppCoverage)", delivery.AppCoverageCaller, func(t *testing.T) {
-			coverageDatabase := storetest.Open(t)
-			if _, err := coverageDatabase.Pool.Exec(t.Context(), `
-				insert into projects (key, name, default_assignee, default_repo) values ('APP', 'APP', 'alice', 'acme/web')`); err != nil {
-				t.Fatalf("seed the project whose default repository the check looks for: %v", err)
-			}
-			coverageCallers, err := coverageDatabase.Pool.Leases()
-			if err != nil {
-				t.Fatalf("open the lease pool of the row's database: %v", err)
-			}
-			coverageLeases, err := coverageCallers.For("delivery reconcile")
-			if err != nil {
-				t.Fatalf("reserve the lease pool for the delivery reconcile: %v", err)
-			}
-			leasedPass(t, "the delivery reconcile with the App coverage check", func(ctx context.Context, record githubreads.Recorder) {
-				delivery.NewReconcile(coverageDatabase.Pool, appCtx.GitHub(), broker, attributor).
-					WithAppCoverage(delivery.NewAppCoverage(coverageDatabase.Pool, appCtx.GitHub(), slog.Default())).
-					RecordGitHubReads(record).FirstPassAtStart().Run(ctx, coverageLeases)
-			})
 		}},
 		{"ci_repair", "the CI repair step's pass (cievents.RepairStep.Run), built as startup_delivery.go builds it (ciRepairStep)", cievents.RepairCaller, func(t *testing.T) {
 			repair.drive(t, natsClient, database, app, server.URL, counter)
@@ -561,6 +616,9 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		{"merge_bot_event_runs", "the merge bot's read of a staging commit's push runs (Bot.StagingGitHub.EventRuns)", mergebot.GitHubCaller, func(t *testing.T) {
 			_, _ = bot.StagingGitHub.EventRuns(t.Context(), "acme/bot-event-runs", fmt.Sprintf("%040d", 24), mergebot.StagingRunEvent)
 		}},
+		{"merge_bot_event_run", "the merge bot's read of a staging's bound push run where the CI record lacks it (Bot.StagingGitHub.EventRun)", mergebot.GitHubCaller, func(t *testing.T) {
+			_, _ = bot.StagingGitHub.EventRun(t.Context(), "acme/bot-event-run", fmt.Sprintf("%040d", 26), mergebot.StagingRunEvent, 26)
+		}},
 		{"merge_bot_run_jobs", "the merge bot's read of a run's jobs (Bot.StagingGitHub.RunJobs)", mergebot.GitHubCaller, func(t *testing.T) {
 			_, _ = bot.StagingGitHub.RunJobs(t.Context(), "acme/bot-run-jobs", 25)
 		}},
@@ -574,13 +632,13 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			_, _ = bot.StagingGitHub.(mergebot.LandReads).OpenPullRequests(t.Context(), "acme/bot-open-pull-requests")
 		}},
 		{"merge_bot_post_check", "the merge bot's post of its check run (Bot.Writes.PostCheck)", mergebot.GitHubCaller, func(t *testing.T) {
-			_, _ = bot.Writes.PostCheck(t.Context(), "acme/bot-post-check", githubapp.CheckRunPost{})
+			_, _ = bot.Writes.PostCheck(t.Context(), "acme/bot-post-check", githubapp.CheckRunPost{}, nil)
 		}},
 		{"merge_bot_squash_merge", "the landing's squash merge of a pull request at its tested head (Bot.Writes.SquashMerge)", mergebot.GitHubCaller, func(t *testing.T) {
 			_, _ = bot.Writes.SquashMerge(t.Context(), "acme/bot-squash-merge", 34, fmt.Sprintf("%040d", 34), "", false)
 		}},
 		{"merge_bot_merge_stack", "the landing's merge of a GitHub stack through its top layer (Bot.Writes.MergeStack)", mergebot.GitHubCaller, func(t *testing.T) {
-			_, _ = bot.Writes.MergeStack(t.Context(), "acme/bot-merge-stack", 38, fmt.Sprintf("%040d", 38), false)
+			_, _ = bot.Writes.MergeStack(t.Context(), "acme/bot-merge-stack", 38, fmt.Sprintf("%040d", 38), "", false)
 		}},
 		{"merge_bot_stack_merge", "the landing's read of a stack merge request (Bot.Writes.StackMerge)", mergebot.GitHubCaller, func(t *testing.T) {
 			_, _ = bot.Writes.StackMerge(t.Context(), "acme/bot-stack-merge", 39, "0b3d5f7e-0000-4000-8000-000000000039")
@@ -630,7 +688,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			}
 		}},
 		{"merge_bot_results", func(t *testing.T) {
-			reader := apiMoveDelivery.NewGateReader(appCtx.APIDeps(), nil)
+			reader := apidelivery.NewGateReader(appCtx.APIDeps(), nil)
 			ctx := githubrate.WithCaller(t.Context(), mergebot.GitHubCaller)
 			answer, err := reader.ResultsAt(ctx, botIssue.Key, botHead, "acme/results", "", 4)
 			if err != nil || !answer.Read || len(answer.Failing) != 1 || answer.Failing[0] != "c2" {
@@ -690,12 +748,6 @@ func (k *gitHubCallKinds) total() int64 {
 	return int64(k.recorded)
 }
 
-type censusGrants struct{}
-
-func (censusGrants) Grant(_ context.Context, profile string) (brokertokens.Grant, error) {
-	return brokertokens.Grant{Profile: profile, Placeholder: "census-placeholder-" + profile}, nil
-}
-
 type censusStagingReads struct{ mergebot.StagingReads }
 
 func (censusStagingReads) EventRuns(_ context.Context, repo, sha, event string) ([]mergebot.StagingRun, error) {
@@ -705,6 +757,13 @@ func (censusStagingReads) EventRuns(_ context.Context, repo, sha, event string) 
 	return []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: stagingRun, Completed: true, Conclusion: "failure"}, Branch: stagingRef}}, nil
 }
 
+func (c censusStagingReads) EventRun(ctx context.Context, repo, sha, event string, run int64) ([]mergebot.StagingRun, error) {
+	if run != stagingRun {
+		return nil, fmt.Errorf("unexpected staging run read: run %d", run)
+	}
+	return c.EventRuns(ctx, repo, sha, event)
+}
+
 func (censusStagingReads) RunJobs(_ context.Context, repo string, run int64) ([]mergebot.RunJob, error) {
 	if repo != stagingRepo || run != stagingRun {
 		return nil, fmt.Errorf("unexpected staging jobs read: %s %d", repo, run)
@@ -712,7 +771,6 @@ func (censusStagingReads) RunJobs(_ context.Context, repo string, run int64) ([]
 	return []mergebot.RunJob{
 		{Name: "test-arm64 (1)", HeadSHA: stagingSHA, Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1, FailedInGroupsStep: true},
 		{Name: mergebot.CIOKCheck, HeadSHA: stagingSHA, Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1},
-		{Name: mergebot.PrivateNamesCheck, HeadSHA: stagingSHA, Status: "completed", Conclusion: "success"},
 	}, nil
 }
 

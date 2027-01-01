@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
@@ -170,17 +169,7 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 			h, released := projectReleaseHarness(t)
 			h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
 			h.ready(architectToken, "ses_architect", 1)
-			refused := fake.SpawnResult{Err: errors.New("the runtime refused the relaunch")}
-			h.runtime.ScriptResume(refused, refused)
-			machine, _ := h.supervisor.Machine(architectToken)
-			gone := runtime.Observation{Locator: *machine.Claim().Locator, Kind: runtime.Gone}
-			if err := machine.Handle(h.ctx, supervise.RuntimeObservation{Observation: gone}); err == nil {
-				t.Fatal("the relaunches the runtime refused answered no error")
-			}
-			failed := h.stored(architectToken)
-			if failed.State != supervise.StateFailed {
-				t.Fatalf("the architect is %s, want failed", failed.State)
-			}
+			failed := failedArchitect(t, h, architectToken)
 			released.Store(true)
 			route := "/legion/v1/operator/claims/" + string(architectToken) + "/retry"
 			wantReleaseRefusal(t, h.operator(http.MethodPost, route, nil), "retry")
@@ -322,7 +311,7 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 		"POST /legion/v1/claims/release-records":                 removed,
 		"POST /legion/v1/claims/wait":                            rolesOwn,
 		"POST /legion/v1/claims/wait-news":                       rolesOwn,
-		"POST /legion/v1/repositories/visibility":                reads,
+		"POST /legion/v1/repositories/visibility":                rolesOwn,
 		"POST /legion/v1/reviews/submit":                         "a reviewer posts and records a review. The route starts or prompts no role",
 		"POST /legion/v1/reviews/assign":                         "the architect records a review assignment. The route starts or prompts no role",
 		"POST /legion/v1/grants":                                 hands,
@@ -337,7 +326,7 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 		"POST " + cancelTurnPath:                                 "it ends a turn of an agent, and starts or prompts no role",
 		"POST /legion/v1/agents/suspend":                         removed,
 		"POST /legion/v1/agents/resume":                          removed,
-		"POST /legion/v1/gates/register":                         rolesOwn,
+		"POST /legion/v1/gates/register":                         removed,
 		"POST /legion/v1/plans/register":                         rolesOwn,
 		"POST /legion/v1/tasks/take":                             "the task scheduler checks the project's launch permission before the take and again before a task starts",
 		"POST /legion/v1/tasks/stop":                             removed,
@@ -373,6 +362,7 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 		"POST /legion/v1/operator/project/p0-bound":              fact,
 		"POST /legion/v1/operator/project/p0-bound/clear":        fact,
 		"POST " + OperatorCheckRescheduleRoute:                   fact,
+		"POST " + OperatorActorDeleteRoute:                       "it deletes a rescued issue's actor, and starts or prompts no role",
 		"/":                                                      "the catch-all, which answers no route",
 	}
 

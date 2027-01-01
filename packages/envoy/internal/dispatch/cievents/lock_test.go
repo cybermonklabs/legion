@@ -12,6 +12,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // rawOf is msg as the stream holds it, as ApplyBatch takes it.
@@ -26,9 +28,9 @@ func rawOf(t *testing.T, msg Message) Raw {
 
 // Two batches that apply the same two check runs in opposite orders, in two transactions at once,
 // never deadlock: the check_run handler's Lock takes both runs' rows in check_run_id order before
-// either batch's first savepoint (plan W2-E1 Step 3). Between its two runs each batch has a message
-// whose handler has no Plan, so it stands alone between two groups. That handler waits until the
-// other batch has applied its own first run, or three seconds, so without the lock each transaction
+// either batch's first savepoint. Between its two runs each batch has a message whose handler has no
+// Plan, so it stands alone between two groups. That handler waits until the other batch has applied
+// its own first run, or waits for this one's transaction, so without the lock each transaction
 // holds one run and waits for the other's: the control, with the lock
 // left out, ends one of them with Postgres's deadlock (SQLSTATE 40P01). Mutant: no Lock (the
 // first case deadlocks; fails).
@@ -49,20 +51,22 @@ func TestTwoBatchesSharingRunsInOppositeOrdersNeverDeadlock(t *testing.T) {
 			}
 
 			var arrivals atomic.Int32
-			both := make(chan struct{})
 			handler := CheckRunHandler()
 			if !tc.lock {
 				handler.Lock = nil
 			}
+			otherIsHere := func() bool {
+				if arrivals.Load() == 2 {
+					return true
+				}
+				var waits bool
+				err := pool.QueryRow(ctx, `select exists (select from pg_stat_activity
+					where datname = current_database() and `+lockwaittest.WaitingOn("transactionid")+`)`).Scan(&waits)
+				return err == nil && waits
+			}
 			between := Handler{Kind: contracts.GithubStatusKind, Effect: "ci_between", Version: 1, Apply: func(context.Context, pgx.Tx, Message) (Applied, error) {
-				if arrivals.Add(1) == 2 {
-					close(both)
-				}
-				select {
-				case <-both:
-				case <-time.After(3 * time.Second):
-				}
-				return Applied{}, nil
+				arrivals.Add(1)
+				return Applied{}, testwait.InHelper("between.Apply", "the other batch to apply its first run, or to wait for this one's transaction", otherIsHere)
 			}}
 			registry := NewRegistry(handler, between)
 			wait := func(seq uint64) Raw {

@@ -19,25 +19,24 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const (
 	statesMakerApp        = "dispatch-app"
+	statesMakerReconcile  = "ci-results-repair"
 	statesMakerRepair     = "ci-repair"
 	statesMakerBackfill   = "ci-backfill"
 	statesMakerSettlement = "state-settlement"
 	statesMakerIntake     = "dispatch-api-client"
 	statesMakerDaemon     = "daemon"
 	statesMakerNobody     = "unattributed"
+	statesMakerLegacyCI   = "legacy-ci-reconcile"
 )
 
 const (
 	statesRepairAgent   = "envoy-dispatch-ci-repair"
 	statesBackfillAgent = "envoy-dispatch-ci-backfill"
 )
-
-const statesReconcilePassLine = "dispatch delivery: delivery is not configured"
 
 const statesRateLimit = 5000
 
@@ -49,6 +48,8 @@ var statesInstallationGrant = map[string]string{
 	"actions": "read", "checks": "read", "contents": "read", "issues": "read", "metadata": "read", "pull_requests": "read",
 	"statuses": "read",
 }
+
+var statesCIResultsListing = regexp.MustCompile(`^/repos/[^/]+/[^/]+/actions/workflows/\.github(%2F|/)workflows(%2F|/)ci-results(-push)?\.yaml/runs$`)
 
 var statesCIEvidence = regexp.MustCompile(`^/repos/[^/]+/[^/]+/(commits/[^/]+/(check-runs|check-suites|status|statuses)|statuses/[^/]+|check-runs/[^/]+|check-suites/[^/]+(/check-runs)?)$`)
 
@@ -81,6 +82,7 @@ func (run statesRun) updatedAt() time.Time {
 }
 
 type statesPull struct {
+	id          int64
 	number      int
 	repo        string
 	head        string
@@ -118,14 +120,15 @@ type statesGitHub struct {
 	t   *testing.T
 	url string
 
-	mu       sync.Mutex
-	logged   []statesGitHubRequest
-	minted   int
-	runs     map[string][]statesRun
-	pulls    map[statesPullKey]statesPull
-	branches map[string]string
-	window   *rankWindowGitHub
-	land     *statesLandGitHub
+	mu           sync.Mutex
+	logged       []statesGitHubRequest
+	minted       int
+	runs         map[string][]statesRun
+	pulls        map[statesPullKey]statesPull
+	branches     map[string]string
+	window       *rankWindowGitHub
+	land         *statesLandGitHub
+	legacyCIHead string
 }
 
 func startStatesGitHub(t *testing.T) *statesGitHub {
@@ -142,11 +145,28 @@ func (g *statesGitHub) holds(head string, runs ...statesRun) {
 	g.runs[head] = slices.Clone(runs)
 }
 
+func (g *statesGitHub) allowLegacyCIHead(head string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.legacyCIHead = head
+}
+
 func (g *statesGitHub) pull(pull statesPull) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.pulls[statesPullKey{repo: pull.repository(), number: pull.number}] = pull
 	g.branches[pull.head] = pull.branch
+}
+
+func (g *statesGitHub) pullAt(repo, head string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for at, pull := range g.pulls {
+		if at.repo == repo && pull.head == head {
+			return true
+		}
+	}
+	return false
 }
 
 func (g *statesGitHub) heldAt(head string) ([]statesRun, string) {
@@ -174,7 +194,9 @@ func (g *statesGitHub) serve(w http.ResponseWriter, req *http.Request) {
 	token := statesCredential(req.Header.Get("Authorization"))
 	agent := req.Header.Get("User-Agent")
 	path := req.URL.EscapedPath()
-	maker := statesMakerOf(token, agent, path)
+	g.mu.Lock()
+	maker := g.makerLocked(token, agent, path)
+	g.mu.Unlock()
 	var status int
 	var answer any
 	handled := false
@@ -184,7 +206,7 @@ func (g *statesGitHub) serve(w http.ResponseWriter, req *http.Request) {
 	windowRequest := g.window != nil && maker != statesMakerDaemon &&
 		(path == "/graphql" || strings.HasPrefix(path, "/repos/acme/legion/") ||
 			strings.HasPrefix(path, "/repos/acme/infra/") || path == "/repos/acme/legion" || path == "/repos/acme/infra") &&
-		!strings.HasSuffix(path, "/installation")
+		!strings.HasSuffix(path, "/installation") && !statesCIResultsListing.MatchString(path) && !statesPullCIRead.MatchString(path)
 	if !handled && windowRequest {
 		recorder := httptest.NewRecorder()
 		req.Body = io.NopCloser(bytes.NewReader(body))
@@ -222,7 +244,7 @@ func statesIsJWT(token string) bool {
 	return len(parts) == 3 && parts[0] != "" && parts[1] != "" && parts[2] != ""
 }
 
-func statesMakerOf(token, agent, path string) string {
+func (g *statesGitHub) makerLocked(token, agent, path string) string {
 	switch {
 	case agent == statesRepairAgent:
 		return statesMakerRepair
@@ -236,20 +258,14 @@ func statesMakerOf(token, agent, path string) string {
 		return statesMakerDaemon
 	case !strings.HasPrefix(token, statesMintPrefix):
 		return statesMakerNobody
+	case statesCIResultsListing.MatchString(path):
+		return statesMakerReconcile
+	case g.legacyCIHead != "" && strings.HasPrefix(path, "/repos/"+liveRepo+"/commits/"+g.legacyCIHead+"/"):
+		return statesMakerLegacyCI
 	case statesCIEvidence.MatchString(path):
 		return statesMakerSettlement
 	}
 	return statesMakerIntake
-}
-
-func (r *statesProof) awaitReconcilePass(within time.Duration) {
-	r.t.Helper()
-	if !testwait.Holds(within, 200*time.Millisecond, func() bool {
-		return strings.Contains(r.dispatch.output.String(), statesReconcilePassLine)
-	}) {
-		r.t.Fatalf("Dispatch logged no line %q within %s, so no pass of its delivery reconcile has run: %s",
-			statesReconcilePassLine, within, r.github.summary(time.Time{}))
-	}
 }
 
 func (g *statesGitHub) since(from time.Time) []statesLoggedRequest {
@@ -326,7 +342,7 @@ func (g *statesGitHub) summary(from time.Time) string {
 		return "no request"
 	}
 	var parts []string
-	for _, maker := range []string{statesMakerApp, statesMakerIntake, statesMakerRepair, statesMakerBackfill, statesMakerDaemon, statesMakerSettlement, statesMakerNobody} {
+	for _, maker := range []string{statesMakerApp, statesMakerIntake, statesMakerReconcile, statesMakerRepair, statesMakerBackfill, statesMakerDaemon, statesMakerSettlement, statesMakerNobody} {
 		if counts[maker] > 0 {
 			parts = append(parts, fmt.Sprintf("%s %d", maker, counts[maker]))
 		}
@@ -340,7 +356,7 @@ func (g *statesGitHub) answer(maker, token, method, path string, query url.Value
 		return http.StatusInternalServerError, map[string]any{"message": "the check states proof's stand-in answers every read attributable to state settlement 500"}
 	case statesIsJWT(token):
 		return g.appAnswer(method, path, body)
-	case maker == statesMakerRepair, maker == statesMakerBackfill, maker == statesMakerIntake:
+	case maker == statesMakerReconcile, maker == statesMakerRepair, maker == statesMakerBackfill, maker == statesMakerIntake, maker == statesMakerLegacyCI:
 		return g.installationAnswer(method, path, query)
 	case maker == statesMakerDaemon:
 		return g.daemonAnswer(method, path)
@@ -398,6 +414,8 @@ var statesObjectRead = regexp.MustCompile(`^/repos/[^/]+/[^/]+/(check-runs|check
 
 var statesWorkflowRunRead = regexp.MustCompile(`^/repos/[^/]+/[^/]+/actions/runs/([0-9]+)(/attempts/([0-9]+))?$`)
 
+var statesPullCIRead = regexp.MustCompile(`^/repos/(acme/legion|acme/infra)/actions/(?:workflows/ci\.yaml/runs|runs/([0-9]+)/attempts/1/jobs)$`)
+
 var statesWorkflowRunsListing = regexp.MustCompile(`^/repos/[^/]+/[^/]+/actions/runs$`)
 
 func (g *statesGitHub) installationAnswer(method, path string, query url.Values) (int, any) {
@@ -415,6 +433,15 @@ func (g *statesGitHub) installationAnswer(method, path string, query url.Values)
 		counter := map[string]any{"limit": statesRateLimit, "remaining": statesRateLimit - 1, "used": 1,
 			"reset": time.Now().Add(time.Hour).Unix()}
 		return http.StatusOK, map[string]any{"resources": map[string]any{"core": counter, "graphql": counter}, "rate": counter}
+	}
+	if statesCIResultsListing.MatchString(path) {
+		return http.StatusOK, map[string]any{"total_count": 0, "workflow_runs": []any{}}
+	}
+	if match := statesPullCIRead.FindStringSubmatch(path); match != nil {
+		if match[2] == "" {
+			return g.pullRunsAnswer(match[1], query)
+		}
+		return g.runJobsAnswer(match[1], match[2])
 	}
 	later := query.Get("page") != "" && query.Get("page") != "1"
 	if match := statesCommitRead.FindStringSubmatch(path); match != nil {
@@ -450,7 +477,7 @@ func (g *statesGitHub) installationAnswer(method, path string, query url.Values)
 		}
 		runs := make([]any, 0, len(held))
 		for _, run := range held {
-			runs = append(runs, statesWorkflowRunObject(head, branch, run))
+			runs = append(runs, statesWorkflowRunObject(liveRepo, head, branch, run))
 		}
 		return http.StatusOK, map[string]any{"total_count": len(runs), "workflow_runs": runs}
 	}
@@ -476,7 +503,7 @@ func (g *statesGitHub) installationAnswer(method, path string, query url.Values)
 		id, _ := strconv.ParseInt(match[1], 10, 64)
 		head, run, branch, held := g.heldRun(func(run statesRun) bool { return run.workflowRunID() == id })
 		if held && (match[3] == "" || match[3] == "1") {
-			return http.StatusOK, statesWorkflowRunObject(head, branch, run)
+			return http.StatusOK, statesWorkflowRunObject(liveRepo, head, branch, run)
 		}
 		return http.StatusNotFound, map[string]any{"message": "Not Found"}
 	}
@@ -554,6 +581,34 @@ func (g *statesGitHub) daemonAnswer(method, path string) (int, any) {
 	return http.StatusNotFound, map[string]any{"message": "Not Found"}
 }
 
+func (g *statesGitHub) pullRunsAnswer(repo string, query url.Values) (int, any) {
+	head := query.Get("head_sha")
+	held, branch := g.heldAt(head)
+	if query.Get("event") != "pull_request" || !g.pullAt(repo, head) {
+		held = nil
+	}
+	runs := []any{}
+	for _, run := range held {
+		object := statesWorkflowRunObject(repo, head, branch, run)
+		object["created_at"] = object["run_started_at"]
+		runs = append(runs, object)
+	}
+	return http.StatusOK, map[string]any{"total_count": len(runs), "workflow_runs": runs}
+}
+
+func (g *statesGitHub) runJobsAnswer(repo, runID string) (int, any) {
+	id, _ := strconv.ParseInt(runID, 10, 64)
+	head, run, _, held := g.heldRun(func(run statesRun) bool { return run.workflowRunID() == id })
+	if !held || !g.pullAt(repo, head) {
+		return http.StatusNotFound, map[string]any{"message": "Not Found"}
+	}
+	return http.StatusOK, map[string]any{"total_count": 1, "jobs": []any{map[string]any{
+		"id": run.id, "run_id": id, "run_attempt": 1, "name": run.name, "head_sha": head, "status": run.status, "conclusion": run.conclusion,
+		"check_run_url": fmt.Sprintf("%s/repos/%s/check-runs/%d", g.url, repo, run.id),
+		"steps":         []any{map[string]any{"name": "Build and test", "status": run.status, "conclusion": run.conclusion}},
+	}}}
+}
+
 func (r *statesProof) checkStandInPullLifecycle() {
 	g := startStatesGitHub(r.t)
 	g.pull(statesPull{number: 1})
@@ -574,11 +629,11 @@ func (r *statesProof) checkStandInPullLifecycle() {
 	r.note("GitHub's stand-in lists open #1 alone and reports merged #2 as closed")
 }
 
-const statesRepositoryID = 4242
+var statesRepositoryIDs = map[string]int{liveRepo: 4242, "acme/legion": 1, "acme/infra": 2}
 
 func statesRepository(full string) map[string]any {
 	owner, name, _ := strings.Cut(full, "/")
-	return map[string]any{"id": statesRepositoryID, "full_name": full, "name": name, "owner": map[string]any{"login": owner}, "default_branch": "main"}
+	return map[string]any{"id": statesRepositoryIDs[full], "full_name": full, "name": name, "owner": map[string]any{"login": owner}, "default_branch": "main"}
 }
 
 func statesPullObject(pull statesPull) map[string]any {
@@ -595,6 +650,9 @@ func statesPullObject(pull statesPull) map[string]any {
 		"user": map[string]any{"login": "check-states-author"},
 		"base": map[string]any{"ref": "main", "repo": statesRepository(repo)},
 		"head": map[string]any{"ref": pull.branch, "sha": pull.head, "repo": statesRepository(repo)},
+	}
+	if pull.id != 0 {
+		object["id"] = pull.id
 	}
 	if state == "closed" {
 		object["closed_at"] = pull.updatedAt.UTC().Format(time.RFC3339)
@@ -648,13 +706,13 @@ func statesSuiteObject(head, branch string, run statesRun) map[string]any {
 	return object
 }
 
-func statesWorkflowRunObject(head, branch string, run statesRun) map[string]any {
+func statesWorkflowRunObject(repo, head, branch string, run statesRun) map[string]any {
 	object := map[string]any{
 		"id": run.workflowRunID(), "run_attempt": 1, "check_suite_id": run.suiteID(), "head_sha": head, "head_branch": branch,
 		"path": statesWorkflowPath, "event": "pull_request", "status": run.status, "conclusion": nil,
 		"run_started_at": run.startedAt.UTC().Format(time.RFC3339), "updated_at": run.updatedAt().UTC().Format(time.RFC3339),
-		"html_url":      fmt.Sprintf("https://github.com/%s/actions/runs/%d", liveRepo, run.workflowRunID()),
-		"pull_requests": []any{}, "repository": statesRepository(liveRepo),
+		"html_url":      fmt.Sprintf("https://github.com/%s/actions/runs/%d", repo, run.workflowRunID()),
+		"pull_requests": []any{}, "repository": statesRepository(repo),
 	}
 	if run.conclusion != "" {
 		object["conclusion"] = run.conclusion
@@ -680,7 +738,7 @@ func checkSuiteHook(pull statesPull, head string, run statesRun) map[string]any 
 }
 
 func workflowRunHook(pull statesPull, head string, run statesRun) map[string]any {
-	workflowRun := statesWorkflowRunObject(head, pull.branch, run)
+	workflowRun := statesWorkflowRunObject(liveRepo, head, pull.branch, run)
 	workflowRun["pull_requests"] = statesPullRefs(pull, head)
 	return map[string]any{
 		"action": "completed", "workflow_run": workflowRun, "repository": statesRepositoryHook(),

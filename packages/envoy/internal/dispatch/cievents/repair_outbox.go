@@ -37,7 +37,7 @@ func (s *RepairStep) prepared(answer lanerepair.Read, fields lanerepair.Fields) 
 	}
 	answers := make([]storedAnswer, len(inputs))
 	for i, in := range inputs {
-		bytes, err := lanerepair.StoredBytes(subject, in)
+		bytes, err := s.Publisher.StoredBytes(subject, in)
 		if err != nil {
 			return nil, err
 		}

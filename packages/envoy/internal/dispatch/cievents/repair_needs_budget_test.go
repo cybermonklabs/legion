@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const firstNeed = 90000
@@ -611,10 +612,13 @@ func TestAReceiptThatTheRecoveryNeverReadsHoldsNoNeedBack(t *testing.T) {
 // Waits.W has passed since the read began and the intake has taken every answer of that time. Another run
 // of the head is unresolved. The second pass reads nothing: while the answer is in the table of the stored
 // answers, which that pass publishes itself; while the intake has not fetched it; while a fetched answer
-// is still open; and inside Waits.W. With all answers taken the next pass reads the unresolved run.
-// Mutants: the pass decides after it published the stored answers, or the table does not count (the first
-// row); the intake's place does not count (the second and third); Waits.W does not count (the last); an
-// empty queue does not count as taken (every row, in the third pass).
+// is not acknowledged, delivered twice or not; while the hub has lost the durable that held it; and inside
+// Waits.W. With all answers acknowledged the next pass reads the unresolved run, though the row still names
+// the last answer as open, as the intake leaves it. Mutants: the pass decides after it published the stored
+// answers, or the table does not count (the first row); the intake's place does not count (the second to
+// the fifth); an answer that is delivered and not acknowledged counts as taken (the third and fourth); a
+// durable that is gone counts as empty (the fifth); Waits.W does not count (the last); an open answer in the
+// row holds the needs without a backlog (every row with a third pass).
 func TestANeedWaitsUntilTheIntakeHasTheRecoverysAnswer(t *testing.T) {
 	t.Parallel()
 	const wait = 10
@@ -624,10 +628,14 @@ func TestANeedWaitsUntilTheIntakeHasTheRecoverysAnswer(t *testing.T) {
 		taken         bool
 		second        int
 		fetched, open int
+		delivered     int
+		durableLost   bool
 	}{
 		{name: "in the table of the stored answers", refused: true, second: wait + 5, fetched: wait + 4},
 		{name: "not fetched", second: wait + 5, fetched: -1},
-		{name: "fetched and open", taken: true, second: wait + 5, fetched: wait + 4, open: 1},
+		{name: "fetched and open", second: wait + 5, fetched: wait + 4, open: 1, delivered: 1},
+		{name: "handed back and fetched again", second: wait + 5, fetched: wait + 4, open: 1, delivered: 2},
+		{name: "open in a durable that is gone", second: wait + 5, fetched: wait + 4, open: 1, durableLost: true},
 		{name: "inside the wait", taken: true, second: wait - 5, fetched: wait - 6},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -667,9 +675,23 @@ func TestANeedWaitsUntilTheIntakeHasTheRecoverysAnswer(t *testing.T) {
 				open = new(at(row.open))
 			}
 			loop(row.fetched, open)
+			var delivered []*natsgo.Msg
+			for range row.delivered {
+				settle(t, delivered, (*natsgo.Msg).Nak)
+				delivered = fetchOpen(t, rig.js, testnatsstream.NotificationsStream, cievidence.NotificationsDurable)
+			}
+			if row.durableLost {
+				if err := rig.js.DeleteConsumer(testnatsstream.NotificationsStream, cievidence.NotificationsDurable); err != nil {
+					t.Fatal(err)
+				}
+			}
 			pass("the pass before the intake has the answer", row.second)
+			if row.durableLost {
+				return
+			}
+			settle(t, delivered, (*natsgo.Msg).AckSync)
 			ackAnswers(t, rig.js)
-			loop(row.fetched, nil)
+			loop(row.fetched, new(at(1)))
 			pass("the pass after it", wait+10, runRead(1))
 		})
 	}

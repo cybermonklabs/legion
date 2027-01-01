@@ -86,14 +86,7 @@ type Importer struct {
 
 	build string
 
-	afterFlightTaken func()
-	afterSyncRefusal func()
-	afterCalledAt    func()
-
-	afterFailureSuperseded func()
-	afterPushSync          func()
-
-	afterSourcesLocked func(tx pgx.Tx)
+	importerHooks
 }
 
 func NewImporter(database *store.Store, github *githubapp.Client, broker *events.Broker) *Importer {
@@ -216,34 +209,33 @@ func (i *Importer) syncAfter(ctx context.Context, project, repo string, after ti
 	if calledAt.IsZero() {
 		calledAt = time.Now()
 	}
-	if i.afterCalledAt != nil {
-		i.afterCalledAt()
-	}
+	i.runAfterCalledAt()
 	for {
+		started := false
 		answered := i.syncs.DoChan(key, func() (any, error) {
+			started = true
 			if ended := i.ended.fresh(key, calledAt); ended != nil {
 				return ended, ended.err
 			}
 			flight, err := i.flight(ctx, project, repo)
 			flight.err = err
-			i.ended.record(key, flight)
+			if !refusedAtCommit(err) {
+				i.ended.record(key, flight)
+			}
 			return flight, err
 		})
-		if i.afterFlightTaken != nil {
-			i.afterFlightTaken()
-		}
+		i.runAfterFlightTaken()
 		select {
 		case <-ctx.Done():
 			return model.ArchitectureSource{}, time.Time{}, ctx.Err()
 		case result := <-answered:
 			flight := result.Val.(*syncFlight)
-			if served := flight.servedAt(); !served.Before(calledAt) {
+			ownAnswer := started || !refusedAtCommit(result.Err)
+			if served := flight.servedAt(); ownAnswer && !served.Before(calledAt) {
 				events.ObserveCommittedID(ctx, flight.eventID)
 				return flight.source, served, result.Err
 			}
-			if i.afterSyncRefusal != nil {
-				i.afterSyncRefusal()
-			}
+			i.runAfterSyncRefusal()
 		}
 	}
 }
@@ -484,9 +476,7 @@ func (i *Importer) project(
 	if err != nil {
 		return model.ArchitectureSource{}, err
 	}
-	if i.afterSourcesLocked != nil {
-		i.afterSourcesLocked(tx)
-	}
+	i.runAfterSourcesLocked(tx)
 	if moved {
 		return i.abortMoved(ctx, tx, source.ArchitectureSource)
 	}
@@ -531,8 +521,8 @@ func (i *Importer) project(
 			values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 		`, source.Project, component.ID, component.Title, component.Prose, parent, component.External, paths, snapshotID, source.ID)
 	}
-	if err := execBatch(ctx, tx, components, func(index int) string {
-		return "project component " + parsed.Components[index].ID
+	if err := execBatch(ctx, tx, components, "project component", func(index int) string {
+		return parsed.Components[index].ID
 	}); err != nil {
 		return model.ArchitectureSource{}, err
 	}
@@ -548,8 +538,8 @@ func (i *Importer) project(
 			edges = append(edges, [2]string{component.ID, dependency.ID})
 		}
 	}
-	if err := execBatch(ctx, tx, dependencies, func(index int) string {
-		return "project dependency " + edges[index][0] + " -> " + edges[index][1]
+	if err := execBatch(ctx, tx, dependencies, "project dependency", func(index int) string {
+		return edges[index][0] + " -> " + edges[index][1]
 	}); err != nil {
 		return model.ArchitectureSource{}, err
 	}
@@ -583,9 +573,10 @@ func (i *Importer) project(
 	if err := tx.Commit(ctx); err != nil {
 		return model.ArchitectureSource{}, fmt.Errorf("commit architecture import: %w", err)
 	}
+	committed := i.events.CommitReturned()
 	logStoredCIChecksMap(mapWrite, mapMoved, mapAdded)
 	if changed {
-		i.events.Publish(event)
+		i.events.PublishAt(committed, event)
 		flight.eventID = event.ID
 	}
 	i.storeComponentTrees(ctx, source.Project, parsed)
@@ -632,8 +623,8 @@ func recordComponentFacts(ctx context.Context, tx pgx.Tx, project string, parsed
 			where component_facts.digest is distinct from excluded.digest
 		`, project, component.ID, componentDigest(component))
 	}
-	if err := execBatch(ctx, tx, facts, func(index int) string {
-		return "record the facts of component " + parsed.Components[index].ID
+	if err := execBatch(ctx, tx, facts, "record the facts of component", func(index int) string {
+		return parsed.Components[index].ID
 	}); err != nil {
 		return err
 	}
@@ -676,7 +667,7 @@ func componentDigest(component notes.Component) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func execBatch(ctx context.Context, tx pgx.Tx, batch *pgx.Batch, label func(index int) string) error {
+func execBatch(ctx context.Context, tx pgx.Tx, batch *pgx.Batch, operation string, id func(index int) string) error {
 	if batch.Len() == 0 {
 		return nil
 	}
@@ -684,7 +675,10 @@ func execBatch(ctx context.Context, tx pgx.Tx, batch *pgx.Batch, label func(inde
 	for index := range batch.Len() {
 		if _, err := results.Exec(); err != nil {
 			_ = results.Close()
-			return fmt.Errorf("%s: %w", label(index), err)
+			if refusesNotes(err) {
+				operation += " " + id(index)
+			}
+			return fmt.Errorf("%s: %w", operation, err)
 		}
 	}
 	return results.Close()
@@ -705,9 +699,7 @@ func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failu
 		return i.abortMoved(ctx, tx, source.ArchitectureSource)
 	}
 	if locked.superseded {
-		if i.afterFailureSuperseded != nil {
-			i.afterFailureSuperseded()
-		}
+		i.runAfterFailureSuperseded()
 		return model.ArchitectureSource{}, errSuperseded
 	}
 
@@ -743,9 +735,10 @@ func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failu
 	if err := tx.Commit(ctx); err != nil {
 		return model.ArchitectureSource{}, fmt.Errorf("commit architecture failure record: %w", err)
 	}
+	committed := i.events.CommitReturned()
 	logStoredCIChecksMap(mapWrite, mapMoved, mapAdded)
 	if changed {
-		i.events.Publish(event)
+		i.events.PublishAt(committed, event)
 		flight.eventID = event.ID
 	}
 	return updated, nil

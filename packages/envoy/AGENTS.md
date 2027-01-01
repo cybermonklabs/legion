@@ -13,6 +13,23 @@ Run each command from `packages/envoy`, unless it names another directory.
 - A changed Go package: `go test -tags testhooks -count=1 -run '^TestName$' ./<package>/` for each test the change touches, and `gofmt -l` of each changed Go file.
   Run it again without `-tags testhooks` when the change touches a `//go:build !testhooks` file, the `testhooks` file it stands in for, or a test whose checks differ by build: the tagged run leaves the production side out and still prints `ok`.
 
+- The tests of `packages/envoy/internal/dispatch/api` are in 17 packages, one for each subject, at `packages/envoy/internal/dispatch/api/tests/<subject>`:
+  `access`, `asks`, `checks`, `conversations`, `delivery`, `documents`, `github`, `going`, `graph`, `inbox`, `issues`, `legion`, `plain`, `rest`, `roundtrips`, `routes` and `search`.
+  `go test` panics a package that runs longer than ten minutes (`panic: test timed out after 10m0s`), which reads as a failure of the change under test.
+  The deadline is each package's own, and the time that its test binary waits for slots of the test connection budget counts against it.
+  A pattern that takes several of them (`./...`, `./internal/dispatch/...`) runs them beside each other on one database service, so each takes longer than it does alone.
+  Every command that runs one of these packages whole, by name or in a pattern, passes `-timeout 20m`:
+
+  ```sh
+  cd packages/envoy
+  go test -tags testhooks -timeout 20m ./internal/dispatch/api/...
+  ```
+
+  Every test file of these packages has the `testhooks` build tag.
+  Without `-tags testhooks`, `go test` fails such a package that it is given by name (`build constraints exclude all Go files`), and in a pattern it passes over the package and prints nothing about it.
+  On a small machine, run one whole Postgres-backed package of the module at a time (`-p 1` with a pattern):
+  together they share one database service and the machine's CPU, and there the API's tests and those of `docs` each overran the default.
+
 - An added, moved, deleted or edited Go file: `bazel run //:gazelle` from the repository root, then commit the `BUILD.bazel` files it writes.
 
 - A changed contract source in `packages/contracts`: `bun run gen:go` in `packages/contracts`, then commit the `*generated.go` files it writes.
@@ -64,17 +81,16 @@ Run each command from `packages/envoy`, unless it names another directory.
     Otherwise it takes a block for removed once a later release stores the block's text as a range of its version (`ARCHITECTURE.md`, "Invariants").
 
   - A new comment, document block or block reference, or a change of what the graph says about one: does the same transaction write its node and its links?
-    Compare `QueueCommentRow` and `QueueCommentCreated` (`internal/dispatch/api/core/comment_create.go`), and `storeArtifact` (`internal/dispatch/api/core/artifacts.go`).
     Otherwise links show wrong data.
 
-  - A change of an issue's status or parent, or a new issue under a parent: does it ask the parent's rule first (`ParentStatusConflictOf`, or `createParentConflict` for a new issue, both in `internal/dispatch/api/core/parent_status_rule.go`), as `writeIssueAttempt` does (`internal/dispatch/api/core/issue_patch.go`)?
+  - A change of an issue's status or parent, or a new issue under a parent: does it ask the parent's rule first (`ParentStatusConflictOf`, or `createParentConflict` for a new issue, both in `internal/dispatch/api/issues/issuekit/parent_status_rule.go`), as `writeIssueAttempt` does (`internal/dispatch/api/issues/issuekit/issue_patch.go`)?
     Otherwise a child can break that rule.
 
   - A write that changes a column which a read at a past time takes from the row (`internal/dispatch/asof`): does it append the event that dates the change, or does the same change teach the view to date it?
     For a column of `issues` that `IssueUnchangedAfter` allows (`internal/dispatch/asof/shadows_issues.go`), does it raise `updated_at` too?
     Otherwise past answers change.
 
-  - A write that can take a label off an issue: does it ask `checkLegionLabelRemoval` first (`internal/dispatch/api/core/issue_status_rights.go`)?
+  - A write that can take a label off an issue: does it ask `checkLegionLabelRemoval` first (`internal/dispatch/api/issues/issuekit/issue_status_rights.go`)?
     Otherwise it can take the issue out of Legion.
 
   - A write of `search_items`: does its transaction take `lockSearchItemsQuery` (`internal/dispatch/store/search_items.go`) before it reads the item, and does it run outside a person's or an agent's write?
@@ -92,7 +108,7 @@ Run each command from `packages/envoy`, unless it names another directory.
     Compare `AdmittedCallerOf` (`internal/dispatch/api/core/route_callers.go`).
 
   - A route that stores the text of a comment or a message: can the text hold an ask block, which shows a question that nobody can answer?
-    Compare `BlockBoundError(itemblocks.Check(...))` (`internal/dispatch/api/core/comment_create.go`).
+    Compare `BlockBoundError(itemblocks.Check(...))` (`internal/dispatch/api/core/conversationkit/comment_create.go`).
 
   - A read that takes one review for the newest: can an older one come out?
     Compare `docs.ReviewOrder` (`internal/dispatch/docs/approval_review.go`).
@@ -104,17 +120,17 @@ Run each command from `packages/envoy`, unless it names another directory.
     Otherwise an old listener drops the message.
 
   - A change or a deletion of a comment, a message or an ask: can one of two changes made at once be lost?
-    Compare `lockedComment` (`internal/dispatch/api/comment_actions.go`), which takes the lock of the item's owner and then reads what it changes.
+    Compare `lockedComment` (`internal/dispatch/api/conversations/comment_actions.go`), which takes the lock of the item's owner and then reads what it changes.
 
   - A route that writes and stands outside the API's route table (`internal/dispatch/api/routes_table.go`): can a repeat of its request do harm?
-    Compare `keyedWrites` (`internal/dispatch/api/request_keys.go`).
+    Compare `keyedWrites` (`internal/dispatch/api/usecases/request_keys.go`).
 
   - A write that a route makes: can a repeat of the request make it twice and do harm?
-    Compare `markRequestKeyCommitted` (`internal/dispatch/api/request_keys.go`), which marks the request's `Idempotency-Key` in the transaction that makes the write.
+    Compare `MarkRequestKeyCommitted` (`internal/dispatch/api/core/requestkit/request_keys.go`), which marks the request's `Idempotency-Key` in the transaction that makes the write.
     A statement on the pool itself marks no key.
 
   - Text that is cut and that Dispatch draws with its links: can the cut leave a part of a reference, such as an issue key, which then links to something else?
     Compare `refs.FirstLine` and `refs.BlockExcerpt` (`internal/dispatch/refs/heads.go`).
 
   - A link or a node of the graph that ends: does every row of `graph_nodes` and `graph_tuples` stay, so that a past time still reads as it was?
-    Compare the removal of a document (`internal/dispatch/api/artifact_removal.go`).
+    Compare the removal of a document (`internal/dispatch/api/documents/artifact_removal.go`).

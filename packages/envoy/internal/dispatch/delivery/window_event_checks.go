@@ -61,7 +61,7 @@ func readWindowRecord(ctx context.Context, pool *store.Pool, reader cievents.Rea
 }
 
 func readWindowRecords(ctx context.Context, pool *store.Pool, reader cievents.Reader, refs []cievents.HeadRef, verdictAppID string) ([]windowRead, error) {
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := pool.Snapshot(ctx)
 	if err != nil {
 		return nil, err
 	}

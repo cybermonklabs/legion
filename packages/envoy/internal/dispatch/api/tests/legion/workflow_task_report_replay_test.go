@@ -10,16 +10,18 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 func TestTaskReportRetirementPreservesSubmissionIdentityAndDisposition(t *testing.T) {
+	t.Parallel()
 	for _, disposition := range []string{report.Applied, report.Historical} {
 		t.Run(disposition, func(t *testing.T) {
+			t.Parallel()
 			f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask())
 			attempt := f.Take(t, "join", f.Team)
 			worker := f.Worker(t, "session-joiner")
@@ -104,6 +106,35 @@ func TestTaskReportRetirementPreservesSubmissionIdentityAndDisposition(t *testin
 	}
 }
 
+func TestLosingSameLaunchReportReturnsExactConflict(t *testing.T) {
+	rig := testserver.NewTaskWorkflowRig(t)
+	rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
+	team := uuid.NewString()
+	attempt := rig.Take(t, "work", team)
+	worker := rig.Worker(t, "session-reporting-worker")
+	binding := rig.Confirm(t, attempt, team, worker)
+	facts := report.Facts{Summary: "Implemented the task", Commit: apitest.TaskWorkflowHead, Body: "{}"}
+	first := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "accept the worker's report",
+		rig.Submit(t, attempt, binding, worker, facts), http.StatusOK))
+	if first.Status != report.Accepted || !first.ForLaunch(rig.Issue.Key, attempt, 1, worker.Token) {
+		t.Fatalf("first report = %+v, want an accepted receipt for the bound launch", first)
+	}
+
+	facts.Summary = "Reported different work for the same launch"
+	loser := report.Submission{Launch: 1, BindingID: binding, Session: worker.Token, Facts: facts}
+	request := rig.ReportRequest(t, attempt, rig.Daemon, loser, uuid.NewString())
+	refused := apitest.WantStatus(t, "refuse the daemon forwarding different facts for the same launch",
+		rig.Serve(request), http.StatusConflict)
+
+	// The launcher's runner.forward saves the daemon's reply verbatim, and report senders
+	// match this conflict's code and exact error text to tell a lost correction from a refusal.
+	type problem struct{ Code, Error string }
+	want := problem{Code: "RUN_REPORT_CONFLICT", Error: "this submission already holds different report facts"}
+	if got := apitest.DecodeBody[problem](t, refused); got != want {
+		t.Fatalf("same-launch report conflict = %+v in %s, want %+v", got, refused.Body, want)
+	}
+}
+
 func TestTaskDowngradeCannotReturnAnAcceptedReceipt(t *testing.T) {
 	f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask())
 	attempt := f.Take(t, "join", f.Team)
@@ -170,6 +201,7 @@ func TestLatestTaskReceiptPrefersAcceptedEvidenceToNewerHistory(t *testing.T) {
 }
 
 func TestCurrentTaskCheckingByTypeOrAttestationRefusesWrongCommitAsInput(t *testing.T) {
+	t.Parallel()
 	for _, task := range []map[string]any{
 		{"id": "check", "role": "quality", "type": "reviewing"},
 		{"id": "check", "role": "quality", "attests": []string{"join"}},
@@ -192,7 +224,7 @@ func TestCurrentTaskCheckingByTypeOrAttestationRefusesWrongCommitAsInput(t *test
 func TestCurrentAcceptanceWrongCommitIsInputButLateWrongCommitIsStale(t *testing.T) {
 	f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "accept", "role": "acceptance"})
 	worker := f.Worker(t, "session-architect")
-	publication := testserver.RoleHolderPublication(f.Issue, []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: worker.Token}})
+	publication := testserver.RoleHolderPublication(f.Issue, []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: worker.Token}})
 	apitest.WantStatus(t, "assign the architect as the proven daemon",
 		f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon, publication.Body), http.StatusOK)
 	attempt := f.Take(t, "accept", f.Team)
@@ -206,5 +238,40 @@ func TestCurrentAcceptanceWrongCommitIsInputButLateWrongCommitIsStale(t *testing
 		f.Submit(t, attempt, binding, worker, facts), http.StatusOK))
 	if history.Status != "historical" || history.Commit != apitest.TaskWorkflowHead {
 		t.Fatalf("late acceptance was not retained as exact history: %+v", history)
+	}
+}
+
+// A nested issue Q that runs its own architect holds its acceptance task for that architect alone:
+// the architect of another issue, such as Q's parent, cannot launch Q's acceptance, and Q's own
+// architect then launches it and its pass stands.
+func TestAnAcceptanceTaskLaunchesOnlyUnderItsIssuesOwnArchitect(t *testing.T) {
+	f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "accept", "role": "acceptance"})
+	own := f.Worker(t, "session-child-architect")
+	parent := f.Worker(t, "session-parent-architect")
+	publication := testserver.RoleHolderPublication(f.Issue, []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: own.Token}})
+	apitest.WantStatus(t, "assign the issue's own architect as the proven daemon",
+		f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon, publication.Body), http.StatusOK)
+	attempt := f.Take(t, "accept", f.Team)
+
+	refused, _ := f.LaunchAt(t, attempt, parent, apitest.TaskWorkflowHead)
+	type refusal struct {
+		Code  string `json:"code"`
+		Error string `json:"error"`
+	}
+	if got := apitest.DecodeBody[refusal](t, refused); refused.Code != http.StatusForbidden ||
+		got != (refusal{Code: "RUN_REPORT_FORBIDDEN", Error: "this task belongs to the issue's assigned architect"}) {
+		t.Fatalf("the parent's architect launching the child's acceptance answered HTTP %d %+v, want 403 RUN_REPORT_FORBIDDEN naming the issue's assigned architect",
+			refused.Code, got)
+	}
+	if launched := apitest.TaskAttemptIn(t, f.Workflow(t), attempt); launched.Report != nil || launched.PassStands {
+		t.Fatalf("the refused launch changed the acceptance attempt: %+v", launched)
+	}
+
+	binding := f.ConfirmAt(t, attempt, own, apitest.TaskWorkflowHead)
+	apitest.WantStatus(t, "the issue's own architect reports its acceptance",
+		f.Submit(t, attempt, binding, own, report.Facts{Summary: "Accepted the bound revision", Verdict: "pass", Commit: apitest.TaskWorkflowHead}),
+		http.StatusOK)
+	if accepted := apitest.TaskAttemptIn(t, f.Workflow(t), attempt); !accepted.PassStands || accepted.Report == nil || accepted.Report.Commit != apitest.TaskWorkflowHead {
+		t.Fatalf("the own architect's acceptance does not stand at the bound head: %+v", accepted)
 	}
 }

@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type { PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
 import { Dialog, DialogPopup } from "@legion/design/ui";
 import { type MutationKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the window focus events below have no user-event form - the deployment check runs on the tab regaining focus, not on any element.
@@ -7,27 +8,29 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { realClock, tick } from "../../__tests__/fake-clock";
+import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { frameAndTasks } from "../../__tests__/frames";
 import { heldSession } from "../../__tests__/held-session";
 import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
 import { runningPage } from "../../__tests__/running-page";
-import { api, REQUEST_DEADLINE_MS } from "../../api/client";
+import { ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
 import { requireBuildReload, requireEventReload } from "../../api/event-compatibility";
+import { KeptPanel } from "../../components/KeptPanel";
 import { liveViewsOf, liveViewsSignedIn } from "../agent-view/live-views";
 import { composerNameOf } from "../conversation/composer-names";
 import { MentionComposer } from "../conversation/MentionComposer";
 import { draftStoresSignedIn, unsentDraftsOf } from "../conversation/unsent-drafts";
 import { UnsavedInput } from "../doc/UnsavedInput";
 import { setAnswerDraft } from "../inbox/answer-drafts";
-import { STORE_NAMES, type StoreName } from "../inbox/draft-store";
 import { InboxDrawer } from "../inbox/InboxDrawer";
 import { issueAsk, mockAskReads } from "../inbox/inbox-fixture";
 import { mockIssueReads } from "../inbox/inbox-page-fixture";
 import { setReplyDraft } from "../inbox/reply-drafts";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { STORE_NAMES, type StoreName } from "../writes/draft-store";
 import { entryNames } from "../writes/tab-storage";
 import { type KeptState, type KeptWrite, writeStorage } from "../writes/write-storage";
+import { AppDialog } from "./AppDialog";
 import {
   DeploymentResilience,
   importWhenOnline,
@@ -62,6 +65,15 @@ function navigateEvent(
     destination: { sameDocument, url },
     downloadRequest,
   });
+}
+
+function backgroundReadOf(build?: string): unknown {
+  return {
+    "Dispatch-Web-Browser": expect.any(String),
+    ...(build === undefined ? {} : { "Dispatch-Web-Build": build }),
+    "Dispatch-Web-Read": "background",
+    "Dispatch-Web-Tab": expect.any(String),
+  };
 }
 
 const recoveryUninstalls = new Set<() => void>();
@@ -451,12 +463,17 @@ test("a chunk that fails while online is a real failure, not a network blip", as
   });
 });
 
+function buildsServed(serving: string, ...others: string[]): PageOfDashboardBuildV2 {
+  const items = [serving, ...others].sort().map((entry) => ({ entry, serving: entry === serving }));
+  return { items, limit: 50, offset: 0, total: items.length };
+}
+
 function serverAnswering(
   builds: { status: number; body: unknown } | "network failure",
   pageEntry = "/assets/index-new.js"
 ) {
   function respond(input: RequestInfo | URL): Promise<Response> {
-    if (input === "/api/v1/dashboard/builds") {
+    if (input === "/api/v2/dashboard-builds") {
       if (builds === "network failure") {
         return Promise.reject(new TypeError("Failed to fetch"));
       }
@@ -483,7 +500,7 @@ test("shows a reloadable update notice when one build other than the tab's is li
   const fetch = spyOn(globalThis, "fetch").mockImplementation(
     serverAnswering({
       status: 200,
-      body: { serving: "/assets/index-new.js", live: ["/assets/index-new.js"] },
+      body: buildsServed("/assets/index-new.js"),
     })
   );
   const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
@@ -496,9 +513,9 @@ test("shows a reloadable update notice when one build other than the tab's is li
     const notice = await screen.findByRole("status", { name: "A new version is available" });
     expect(notice).toHaveTextContent("A new version is available - Reload");
     expect(fetch).toHaveBeenCalledTimes(1);
-    expect(fetch).toHaveBeenCalledWith("/api/v1/dashboard/builds", {
+    expect(fetch).toHaveBeenCalledWith("/api/v2/dashboard-builds", {
       cache: "no-store",
-      headers: { "Dispatch-Web-Build": "/assets/index-current.js" },
+      headers: backgroundReadOf("/assets/index-current.js"),
       signal: expect.any(AbortSignal),
     });
 
@@ -775,6 +792,35 @@ for (const { dialog, name, open, reads } of DIALOGS) {
   });
 }
 
+test("Dismiss pressed as Safari presses it, which leaves the focus on the page, gives the focus to the open dialog", async () => {
+  const user = userEvent.setup();
+  const view = render(
+    <>
+      <DeploymentResilience />
+      <Dialog open>
+        <DialogPopup aria-label="Rename">
+          <button type="button">Save</button>
+        </DialogPopup>
+      </Dialog>
+    </>
+  );
+  try {
+    const save = screen.getByRole("button", { name: "Save" });
+    await waitFor(() => expect(save).toHaveFocus());
+    act(() => requireEventReload());
+    const dismiss = screen.getByRole("button", { name: "Dismiss update notice" });
+    dismiss.addEventListener("mousedown", (event) => {
+      event.preventDefault();
+      save.blur();
+    });
+    await user.click(dismiss);
+    expect(screen.queryByRole("status", { name: "A new version is available" })).toBeNull();
+    expect(screen.getByRole("dialog", { name: "Rename" })).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
 test("the notice's Reload keeps a page whose save reports input not saved, and a second press reloads", async () => {
   const user = userEvent.setup();
   const artifactId = "artifact-notice-refused";
@@ -1000,6 +1046,35 @@ test("a retired build offers Reload on a visible page, or on a hidden one holdin
   } finally {
     reload.mockRestore();
     dateNow.mockRestore();
+    window.sessionStorage.clear();
+  }
+});
+
+test("a retired build offers Reload on a hidden page with a dialog open in one of its hidden tabs", async () => {
+  const page = (shown: boolean) => (
+    <KeymapProvider>
+      <DeploymentResilience />
+      <KeptPanel shown={shown}>
+        <AppDialog label="Name this version" onClose={() => undefined}>
+          <input aria-label="What changed?" />
+        </AppDialog>
+      </KeptPanel>
+    </KeymapProvider>
+  );
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  const view = render(page(true));
+  try {
+    view.rerender(page(false));
+    await act(frameAndTasks);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    setPageHidden(true);
+    act(() => requireBuildReload());
+    expect(reload).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Reload" })).toBeInTheDocument();
+  } finally {
+    restorePageVisibility();
+    view.unmount();
+    reload.mockRestore();
     window.sessionStorage.clear();
   }
 });
@@ -1368,17 +1443,36 @@ const noNotice: [string, { status: number; body: unknown } | "network failure"][
     "two builds are live, one newer, while / names the newer one",
     {
       status: 200,
-      body: {
-        serving: "/assets/index-new.js",
-        live: ["/assets/index-current.js", "/assets/index-new.js"],
-      },
+      body: buildsServed("/assets/index-new.js", "/assets/index-current.js"),
     },
+  ],
+  [
+    "two builds are live, the other one first in the list",
+    {
+      status: 200,
+      body: buildsServed("/assets/index-another.js", "/assets/index-current.js"),
+    },
+  ],
+  [
+    "the answer has the form of /api/v1",
+    { status: 200, body: { live: ["/assets/index-new.js"], serving: "/assets/index-new.js" } },
+  ],
+  [
+    "no build is live",
+    {
+      status: 200,
+      body: { items: [], limit: 50, offset: 0, total: 0 } satisfies PageOfDashboardBuildV2,
+    },
+  ],
+  [
+    "the one live build has no name",
+    { status: 200, body: { items: [{ entry: null }], limit: 50, offset: 0, total: 1 } },
   ],
   [
     "the one live build is the tab's own",
     {
       status: 200,
-      body: { serving: "/assets/index-current.js", live: ["/assets/index-current.js"] },
+      body: buildsServed("/assets/index-current.js"),
     },
   ],
   [
@@ -1407,9 +1501,9 @@ for (const [when, builds] of noNotice) {
         screen.queryByRole("status", { name: "A new version is available" })
       ).not.toBeInTheDocument();
       expect(fetch).toHaveBeenCalledTimes(1);
-      expect(fetch).toHaveBeenCalledWith("/api/v1/dashboard/builds", {
+      expect(fetch).toHaveBeenCalledWith("/api/v2/dashboard-builds", {
         cache: "no-store",
-        headers: { "Dispatch-Web-Build": "/assets/index-current.js" },
+        headers: backgroundReadOf("/assets/index-current.js"),
         signal: expect.any(AbortSignal),
       });
     } finally {
@@ -1429,7 +1523,7 @@ test("shows no update notice on a page that names no entry chunk, as Vite's dev 
   const fetch = spyOn(globalThis, "fetch").mockImplementation(
     serverAnswering({
       status: 200,
-      body: { serving: "/assets/index-new.js", live: ["/assets/index-new.js"] },
+      body: buildsServed("/assets/index-new.js"),
     })
   );
   const view = render(<DeploymentResilience />);
@@ -1443,9 +1537,9 @@ test("shows no update notice on a page that names no entry chunk, as Vite's dev 
     expect(
       screen.queryByRole("status", { name: "A new version is available" })
     ).not.toBeInTheDocument();
-    expect(fetch).toHaveBeenCalledWith("/api/v1/dashboard/builds", {
+    expect(fetch).toHaveBeenCalledWith("/api/v2/dashboard-builds", {
       cache: "no-store",
-      headers: { "Dispatch-Web-Build": "dev-build" },
+      headers: backgroundReadOf("dev-build"),
       signal: expect.any(AbortSignal),
     });
   } finally {
@@ -1457,12 +1551,12 @@ test("shows no update notice on a page that names no entry chunk, as Vite's dev 
   }
 });
 
-test("the check of a page with no build names no build and no capability", async () => {
+test("the check of a page with no build names its browser, its tab and its purpose, no build and no capability", async () => {
   jest.useFakeTimers();
   const fetch = spyOn(globalThis, "fetch").mockImplementation(
     serverAnswering({
       status: 200,
-      body: { serving: "/assets/index-new.js", live: ["/assets/index-new.js"] },
+      body: buildsServed("/assets/index-new.js"),
     })
   );
   const view = render(<DeploymentResilience />);
@@ -1473,8 +1567,9 @@ test("the check of a page with no build names no build and no capability", async
     await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
     await settleCheck();
 
-    expect(fetch).toHaveBeenCalledWith("/api/v1/dashboard/builds", {
+    expect(fetch).toHaveBeenCalledWith("/api/v2/dashboard-builds", {
       cache: "no-store",
+      headers: backgroundReadOf(),
       signal: expect.any(AbortSignal),
     });
   } finally {
@@ -1492,7 +1587,7 @@ test("waits one minute before checking for another deployment on focus", async (
     serverAnswering(
       {
         status: 200,
-        body: { serving: "/assets/index-current.js", live: ["/assets/index-current.js"] },
+        body: buildsServed("/assets/index-current.js"),
       },
       "/assets/index-current.js"
     )
@@ -1520,6 +1615,271 @@ test("waits one minute before checking for another deployment on focus", async (
   }
 });
 
+const endedRoute = { code: "API_V1_ENDED", error: "Dispatch was updated." };
+
+function pageRefusedWith(
+  refusal: { status: number; body: unknown },
+  live: readonly (readonly string[] | Promise<string[]> | "fails" | 503)[]
+) {
+  let checks = 0;
+  const respond = (input: RequestInfo | URL): Promise<Response> => {
+    if (input !== "/api/v2/dashboard-builds") {
+      return Promise.resolve(Response.json(refusal.body, { status: refusal.status }));
+    }
+    const answered = live[Math.min(checks, live.length - 1)];
+    checks += 1;
+    if (answered === "fails") return Promise.reject(new TypeError("Failed to fetch"));
+    if (answered === 503) return Promise.resolve(new Response(null, { status: 503 }));
+    return Promise.resolve(answered).then(([serving, ...others]) =>
+      Response.json(
+        serving === undefined
+          ? ({ items: [], limit: 50, offset: 0, total: 0 } satisfies PageOfDashboardBuildV2)
+          : buildsServed(serving, ...others)
+      )
+    );
+  };
+  respond.preconnect = () => {};
+  const page = runningPage("/assets/index-current.js");
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(respond);
+  const view = render(<DeploymentResilience />);
+  return {
+    checks: () => checks,
+    close: () => {
+      view.unmount();
+      fetch.mockRestore();
+      page.remove();
+    },
+  };
+}
+
+async function refusedWrite(): Promise<void> {
+  await act(async () => {
+    await expect(api.handAskTo("ask-1", "bob", { key: "write-1" })).rejects.toBeInstanceOf(
+      ApiError
+    );
+  });
+}
+
+test.each(["API_V1_ENDED", "API_ROUTE_ENDED"])(
+  "a write refused %s brings the update notice with no focus of the tab",
+  async (code) => {
+    const page = pageRefusedWith({ status: 410, body: { ...endedRoute, code } }, [
+      ["/assets/index-new.js"],
+    ]);
+    try {
+      await refusedWrite();
+      expect(
+        await screen.findByRole("status", { name: "A new version is available" })
+      ).toBeVisible();
+    } finally {
+      page.close();
+    }
+  }
+);
+
+test("ten refusals of ended routes in a row check for a new version once", async () => {
+  jest.useFakeTimers();
+  const page = pageRefusedWith({ status: 410, body: endedRoute }, [["/assets/index-current.js"]]);
+  try {
+    for (let refused = 0; refused < 10; refused += 1) await refusedWrite();
+    await settleCheck();
+    expect(page.checks()).toBe(1);
+  } finally {
+    realClock();
+    page.close();
+  }
+});
+
+test("a 410 of another code does not check for a new version", async () => {
+  jest.useFakeTimers();
+  const page = pageRefusedWith({ status: 410, body: { code: "ARTIFACT_DELETED", error: "gone" } }, [
+    ["/assets/index-new.js"],
+  ]);
+  try {
+    await refusedWrite();
+    await settleCheck();
+    expect(page.checks()).toBe(0);
+  } finally {
+    realClock();
+    page.close();
+  }
+});
+
+const rolling = ["/assets/index-current.js", "/assets/index-new.js"];
+
+test("a page refused during an update checks again each minute, and the notice comes when one build is left", async () => {
+  jest.useFakeTimers();
+  const page = pageRefusedWith({ status: 410, body: endedRoute }, [
+    rolling,
+    rolling,
+    ["/assets/index-new.js"],
+  ]);
+  const notice = () => screen.queryByRole("status", { name: "A new version is available" });
+  try {
+    await refusedWrite();
+    await settleCheck();
+    expect(page.checks()).toBe(1);
+    await jump(minute);
+    expect(page.checks()).toBe(2);
+    expect(notice()).not.toBeInTheDocument();
+    await jump(minute);
+    expect(page.checks()).toBe(3);
+    expect(notice()).toBeVisible();
+    await jump(minute);
+    expect(page.checks()).toBe(3);
+  } finally {
+    realClock();
+    page.close();
+  }
+});
+
+test("a check that tells nothing after a refusal is made again each minute, until one tells", async () => {
+  jest.useFakeTimers();
+  const answers = [rolling, 503, "fails", [], ["/assets/index-new.js"]] as const;
+  const page = pageRefusedWith({ status: 410, body: endedRoute }, answers);
+  const notice = () => screen.queryByRole("status", { name: "A new version is available" });
+  try {
+    await refusedWrite();
+    await settleCheck();
+    for (let made = 1; made < answers.length; made += 1) {
+      expect(page.checks()).toBe(made);
+      expect(notice()).not.toBeInTheDocument();
+      await jump(minute);
+    }
+    expect(page.checks()).toBe(answers.length);
+    expect(notice()).toBeVisible();
+  } finally {
+    realClock();
+    page.close();
+  }
+});
+
+test("once the notice came, a refusal starts no check, nor after Dismiss", async () => {
+  jest.useFakeTimers();
+  const user = userEvent.setup({ delay: null });
+  const page = pageRefusedWith({ status: 410, body: endedRoute }, [["/assets/index-new.js"]]);
+  try {
+    await refusedWrite();
+    await settleCheck();
+    const dismiss = screen.getByRole("button", { name: "Dismiss update notice" });
+    await jump(minute);
+    await refusedWrite();
+    await jump(minute);
+    expect(page.checks()).toBe(1);
+    await user.click(dismiss);
+    await refusedWrite();
+    await jump(minute);
+    expect(page.checks()).toBe(1);
+  } finally {
+    realClock();
+    page.close();
+  }
+});
+
+test("a computer's clock that is set back holds up no check, and starts no row of them", async () => {
+  jest.useFakeTimers();
+  const page = pageRefusedWith({ status: 410, body: endedRoute }, [["/assets/index-current.js"]]);
+  try {
+    await refusedWrite();
+    await settleCheck();
+    expect(page.checks()).toBe(1);
+    jest.setSystemTime(Date.now() - 30 * 24 * 60 * minute);
+    await refusedWrite();
+    await settleCheck();
+    expect(page.checks()).toBe(2);
+    await refusedWrite();
+    await settleCheck();
+    expect(page.checks()).toBe(2);
+  } finally {
+    realClock();
+    page.close();
+  }
+});
+
+test("a page refused during an update that does not end stops checking", async () => {
+  jest.useFakeTimers();
+  const page = pageRefusedWith({ status: 410, body: endedRoute }, [rolling]);
+  try {
+    await refusedWrite();
+    for (let waited = 0; waited < 30; waited += 1) await jump(minute);
+    expect(page.checks()).toBe(11);
+  } finally {
+    realClock();
+    page.close();
+  }
+});
+
+test("a refusal within a minute of a check waits for the minute", async () => {
+  jest.useFakeTimers();
+  const page = pageRefusedWith({ status: 410, body: endedRoute }, [
+    ["/assets/index-current.js"],
+    ["/assets/index-new.js"],
+  ]);
+  try {
+    // The tab regaining focus is a window event: user-event has no form for it.
+    fireEvent.focus(window);
+    await settleCheck();
+    await refusedWrite();
+    await settleCheck();
+    expect(page.checks()).toBe(1);
+    await jump(minute);
+    expect(page.checks()).toBe(2);
+    expect(screen.getByRole("status", { name: "A new version is available" })).toBeVisible();
+  } finally {
+    realClock();
+    page.close();
+  }
+});
+
+test("the late answer of a check made before the refusal does not end the checks that the refusal started", async () => {
+  jest.useFakeTimers();
+  const early = Promise.withResolvers<string[]>();
+  const page = pageRefusedWith({ status: 410, body: endedRoute }, [
+    early.promise,
+    rolling,
+    ["/assets/index-new.js"],
+  ]);
+  try {
+    // The tab regaining focus is a window event: user-event has no form for it.
+    fireEvent.focus(window);
+    await refusedWrite();
+    early.resolve(["/assets/index-current.js"]);
+    await settleCheck();
+    expect(page.checks()).toBe(1);
+    await jump(minute);
+    expect(page.checks()).toBe(2);
+    await jump(minute);
+    expect(page.checks()).toBe(3);
+    expect(screen.getByRole("status", { name: "A new version is available" })).toBeVisible();
+  } finally {
+    realClock();
+    page.close();
+  }
+});
+
+test("a check at a focus takes the place of the one that is due", async () => {
+  jest.useFakeTimers();
+  const page = pageRefusedWith({ status: 410, body: endedRoute }, [
+    rolling,
+    ["/assets/index-current.js"],
+  ]);
+  try {
+    await refusedWrite();
+    await settleCheck();
+    expect(page.checks()).toBe(1);
+    jest.setSystemTime(Date.now() + minute);
+    // The tab regaining focus is a window event: user-event has no form for it.
+    fireEvent.focus(window);
+    await settleCheck();
+    expect(page.checks()).toBe(2);
+    for (let waited = 0; waited < 5; waited += 1) await jump(minute);
+    expect(page.checks()).toBe(2);
+  } finally {
+    realClock();
+    page.close();
+  }
+});
+
 test("a deployment check Dispatch does not answer is given up at the read deadline", async () => {
   jest.useFakeTimers();
   const currentScript = runningPage("/assets/index-current.js");
@@ -1543,7 +1903,7 @@ test("a deployment check Dispatch does not answer is given up at the read deadli
             start(body) {
               buildsBody = body;
               body.enqueue(
-                new TextEncoder().encode('{"serving":"/assets/index-new.js","live":["/')
+                new TextEncoder().encode('{"total":1,"items":[{"serving":true,"entry":"/')
               );
               signal?.addEventListener("abort", () => body.error(signal.reason), { once: true });
             },
@@ -1579,7 +1939,7 @@ test("a deployment check Dispatch does not answer is given up at the read deadli
     deadlines[1]?.controller.abort(new DOMException("timed out", "TimeoutError"));
     await settleCheck();
     try {
-      buildsBody?.enqueue(new TextEncoder().encode('assets/index-new.js"]}'));
+      buildsBody?.enqueue(new TextEncoder().encode('assets/index-new.js"}]}'));
       buildsBody?.close();
     } catch {}
     await settleCheck();

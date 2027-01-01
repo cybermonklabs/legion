@@ -67,7 +67,7 @@ func TestAReplayedCIMessageMarksTheIssueAtItsHeadOwed(t *testing.T) {
 		t.Fatalf("parking the check_run marked %s %d times, want none: nothing was applied", issue, got)
 	}
 
-	outcome, err := cievents.NewReplayer(cievents.Default(), nil).Batch(ctx, pool, time.Now())
+	outcome, err := cievents.NewReplayer(cievents.Default()).Batch(ctx, pool, time.Now())
 	if err != nil || outcome.Rows != 1 {
 		t.Fatalf("replay the parked check_run: %+v, %v; want one row replayed", outcome, err)
 	}

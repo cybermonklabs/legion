@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testpool"
 )
@@ -47,7 +48,7 @@ func TestAListEndsWithItsLoginWhateverTheAuthServicesClockSays(t *testing.T) {
 			}
 			t.Cleanup(pool.Close)
 			paths := newSessionPaths(pool, address.Query().Get("search_path"), config.NATSSessionPaths{
-				Rules: sessionpath.Rules{Offer: sessionpath.Offered, NewSessions: sessionpath.Native}, Install: pathInstall}, nil)
+				Rules: sessionpath.Rules{Offer: sessionpath.Offered, NewSessions: sessionpath.Native}, Install: pathInstall}, false, nil)
 
 			keys, seeds := testnats.NewCalloutKeys(t), t.TempDir()
 			if err := keys.WriteSeeds(seeds); err != nil {
@@ -66,9 +67,13 @@ func TestAListEndsWithItsLoginWhateverTheAuthServicesClockSays(t *testing.T) {
 			moved := func() time.Time { return time.Now().Add(ahead) }
 			answers := map[string]oauthwire.Introspection{}
 			for token, key := range map[string]string{"first": project, "other": otherProject} {
+				authority, err := native.EncodeTokenAnswer(native.TokenAnswer{Scope: oauthwire.ProjectScopeNamed, Projects: []string{key}, OnBehalfOf: "person:" + person})
+				if err != nil {
+					t.Fatal(err)
+				}
 				answers[token] = oauthwire.Introspection{Active: true, Session: session, Person: person, ClientID: oauthwire.ExchangeClientID,
 					ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{key}, Thumbprint: thumbprint,
-					ExpiresAt: moved().Add(tokenLasts).Unix(), ValidFor: new(int64(8)),
+					ExpiresAt: moved().Add(tokenLasts).Unix(), ValidFor: new(int64(8)), Authority: authority,
 					Path: oauthwire.SessionPath{Path: "native", Programs: []string{"legacy", "native"}}}
 			}
 			var unread atomic.Int64
@@ -91,7 +96,7 @@ func TestAListEndsWithItsLoginWhateverTheAuthServicesClockSays(t *testing.T) {
 					}
 					return id, differs, err
 				},
-				NativeGrant: natsgrant.Session, Now: moved,
+				NativeGrant: natsgrant.NativeSession, Now: moved,
 			})
 			if err != nil {
 				t.Fatal(err)

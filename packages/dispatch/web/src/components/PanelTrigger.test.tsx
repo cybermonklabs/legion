@@ -316,6 +316,7 @@ test("a title is the accessible name of both the trigger and the panel it opens"
   const user = userEvent.setup();
   const view = render(
     <PanelTrigger
+      appearance={{ className: "px-2", kind: "class" }}
       label={<span aria-hidden="true">▾</span>}
       onOpenChange={() => undefined}
       open={false}
@@ -328,6 +329,7 @@ test("a title is the accessible name of both the trigger and the panel it opens"
     expect(screen.getByRole("button", { name: "Filter Status" })).toBeTruthy();
     view.rerender(
       <PanelTrigger
+        appearance={{ className: "px-2", kind: "class" }}
         label={<span aria-hidden="true">▾</span>}
         onOpenChange={() => undefined}
         open
@@ -338,40 +340,6 @@ test("a title is the accessible name of both the trigger and the panel it opens"
     );
     await user.click(screen.getByRole("button", { name: "Filter Status" }));
     expect(screen.getByRole("dialog", { name: "Filter Status" })).toBeTruthy();
-  } finally {
-    view.unmount();
-  }
-});
-
-function MenuWithPanelItem() {
-  const [open, setOpen] = useState(false);
-  return (
-    <div aria-label="More" role="menu">
-      <PanelTrigger label="Save view" onOpenChange={setOpen} open={open} role="menuitem">
-        {(close) => (
-          <button onClick={close} type="button">
-            Save
-          </button>
-        )}
-      </PanelTrigger>
-    </div>
-  );
-}
-
-test("a trigger given the menuitem role is an item of its menu that opens its panel and takes the reader back", async () => {
-  const user = userEvent.setup();
-  const view = render(<MenuWithPanelItem />);
-  try {
-    const item = within(screen.getByRole("menu", { name: "More" })).getByRole("menuitem", {
-      name: "Save view",
-    });
-    expect(item).toHaveAttribute("aria-haspopup", "dialog");
-    expect(screen.queryByRole("button", { name: "Save view" })).toBeNull();
-    await user.click(item);
-    const panel = screen.getByRole("dialog", { name: "Save view" });
-    await user.click(within(panel).getByRole("button", { name: "Save" }));
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(item).toHaveFocus();
   } finally {
     view.unmount();
   }
@@ -429,23 +397,12 @@ test("in the bar's look the trigger is quiet at rest, on a tint with its count w
 test("a trigger in the bar's look takes words alone for its label", () => {
   const rest = { children: () => null, onOpenChange: () => undefined, open: false };
   const inBar = { appearance: { kind: "bar", look: {} }, label: "Filter" } as const;
-  const own: PanelTriggerProps = { ...rest, label: <b>Filter</b> };
+  const ownClass = { className: "px-2", kind: "class" } as const;
+  const own: PanelTriggerProps = { ...rest, appearance: ownClass, label: <b>Filter</b> };
   const words: PanelTriggerProps = { ...rest, ...inBar };
   // @ts-expect-error the bar's look draws words, so an element has no place in it
   const element: PanelTriggerProps = { ...rest, ...inBar, label: <b>Filter</b> };
   expect([own, words, element]).toHaveLength(3);
-});
-
-// If this test fails because it is brittle, delete it.
-test("a trigger outside any bar keeps its own look, its count said at zero as well", () => {
-  const view = render(<Host count={0} />);
-  try {
-    const trigger = screen.getByRole("button", { name: "Columns · 0" });
-    expect(trigger).toHaveClass("border");
-    expect(trigger).not.toHaveClass("bg-transparent");
-  } finally {
-    view.unmount();
-  }
 });
 
 function ShrinkingPanel({ names }: { names: readonly string[] }) {

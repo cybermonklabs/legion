@@ -43,6 +43,12 @@ func stepReaderGitHub(w http.ResponseWriter, req *http.Request) bool {
 			"total_count": 1, "repositories": []map[string]string{{"full_name": composedSourceRepo}},
 		})
 		return true
+	case "/repos/" + composedSourceRepo + "/actions/workflows/.github/workflows/ci-results.yaml",
+		"/repos/" + composedSourceRepo + "/actions/workflows/.github/workflows/ci-results-push.yaml",
+		"/repos/example-org/contributor/actions/workflows/.github/workflows/ci-results.yaml",
+		"/repos/example-org/contributor/actions/workflows/.github/workflows/ci-results-push.yaml":
+		http.NotFound(w, req)
+		return true
 	}
 	return false
 }

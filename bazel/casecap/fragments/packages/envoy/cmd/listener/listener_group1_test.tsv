@@ -24,13 +24,11 @@
 ["TestADeleteRestoresTheConsumerWithTheTopicItsCacheHasNotHeardOf"]	270
 ["TestADeleteThatRacesARegistrationLeavesTheConsumerWithTheTopicItAnswered"]	270
 ["TestADeletedSessionsConsumerIsNotBroughtBackByTheRelaysRetry"]	270
-["TestADeliveryExceptionIsNeverRefusedAsInProcessAndItsFailureIsLoggedOnce"]	270
 ["TestADeniedPublishIsRefusedPermanentlyAndNotRecordedAsBusUnavailable"]	270
 ["TestADeregistrationAnswersWhileItsConsumerDeleteWaits"]	270
 ["TestADeregistrationOnARoleClaimViewThatCannotBeServedCostsOneScanAndNotAReadPerClaim"]	270
 ["TestADifferentSessionThatTakesARoleReceivesTheUnreadRoleMessages"]	270
 ["TestADirectMessageSentAfterTheClaimsHourIsHandedOver"]	270
-["TestADirectMessagesKeysAreTheOnesDispatchWrites"]	270
 ["TestADispatchRoleRoutedEventToAnUnheldRoleReachesTheNextHolder"]	270
 ["TestADrainStopsWhenTheRoleChangesHolderUnderIt"]	270
 ["TestADrainThatFailedAForwardLeavesThatCopyAndTheRestToTheNextDrain"]	270
@@ -211,7 +209,6 @@
 ["TestASecondRegistrationWithoutATmuxPlaceClearsTheStoredTmuxPlace"]	270
 ["TestASendAnsweredNotFoundAndDispatchsQueuedCopyStoreOneWake"]	270
 ["TestASendAnswersConnectedWhenTheListenerMayNotProbe"]	270
-["TestASendReadsASessionWhoseConnectionClosedAsStopped"]	270
 ["TestASendToAnEntryWithoutConsumerDeliveryIsNotProbed"]	270
 ["TestASendWhileTheDeployedStreamLacksTheAgentSubjectAnswers503AndStoresNothing"]	270
 ["TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored"]	270
@@ -555,6 +552,7 @@
 ["TestThermoOpsListenerConfigAllowsExplicitWidening"]	270
 ["TestThermoOpsListenerConfigDefaultsToLoopback"]	270
 ["TestTopicPrefix"]	270
+["TestTwoDistinctDeliveryExceptionsAreBothStoredAndAnOversizedOneLogsOneError"]	270
 ["TestTwoReMarksOfOneSessionDoNotRunAtOnce"]	270
 ["TestUnplaceableDeferralsStopAtTheirCap"]	270
 ["TestUnplaceableRetryWindowFitsTheBoundsItDependsOn"]	270

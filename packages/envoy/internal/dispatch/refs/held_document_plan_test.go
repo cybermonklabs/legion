@@ -16,31 +16,43 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-const heldDocumentPlanBlocks = 1000
+const (
+	heldDocumentPlanBlocks = 1000
+	heldDocumentPlanOthers = 400
+)
 
+// The read finds a document's blocks by the document's part of their addresses, through graph_nodes_block_owner_key.
+// So it answers each block, also one that states no in_document, and none of a document whose address starts with
+// this one's. One control starts from the in_document tuples and loses the blocks that state none. The other
+// compares the address in the default collation, which no index keys.
 func TestTheHeldDocumentReadProbesEachMembersNodeOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 
-	const refKey, cause = "PLAN-1/spec", int64(9900001)
+	const refKey, longerRefKey, cause = "PLAN-1/spec", "PLAN-1/spec-2", int64(9900001)
 	at := time.Date(2026, 11, 19, 0, 0, 0, 0, time.UTC)
 	who := model.Actor{Kind: "user", ID: "alice"}
 	nodes := make([]graphstore.Node, 0, heldDocumentPlanBlocks)
 	tuples := make([]graphstore.Tuple, 0, 2*heldDocumentPlanBlocks)
-	for index := range heldDocumentPlanBlocks {
-		address := blockNodeAddress(refKey, fmt.Sprintf("b%05d", index))
-		node := blockNode(address, IndexedVersion{RefKey: refKey, Writer: who}, at, graphstore.StateLive, BlockSupertag, false)
+	for index := range heldDocumentPlanBlocks + 2 {
+		document := refKey
+		if index >= heldDocumentPlanBlocks {
+			document = longerRefKey
+		}
+		address := blockNodeAddress(document, fmt.Sprintf("b%05d", index))
+		node := blockNode(address, IndexedVersion{RefKey: document, Writer: who}, at, graphstore.StateLive, BlockSupertag, false)
 		node.SourceEvent = cause
 		nodes = append(nodes, node)
-		tuples = append(tuples,
-			graphstore.Tuple{
-				FromKind: BlockNodeKind, FromID: address, Kind: TupleInDocument, ToKind: "artifact", ToID: refKey,
-				At: at, Who: who, SourceEvent: cause, Asserted: true,
-			},
-			graphstore.Tuple{
-				FromKind: BlockNodeKind, FromID: address, Kind: "mentions", ToKind: "issue", ToID: "PLAN-2",
+		tuples = append(tuples, graphstore.Tuple{
+			FromKind: BlockNodeKind, FromID: address, Kind: "mentions", ToKind: "issue", ToID: "PLAN-2",
+			At: at, Who: who, SourceEvent: cause, Asserted: true,
+		})
+		if index%2 == 0 {
+			tuples = append(tuples, graphstore.Tuple{
+				FromKind: BlockNodeKind, FromID: address, Kind: TupleInDocument, ToKind: "artifact", ToID: document,
 				At: at, Who: who, SourceEvent: cause, Asserted: true,
 			})
+		}
 	}
 	seed := explaintest.BatchedBy(t, func(tx pgx.Tx) error {
 		return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
@@ -48,17 +60,23 @@ func TestTheHeldDocumentReadProbesEachMembersNodeOnce(t *testing.T) {
 			return nil
 		})
 	})
-	keyed := map[string]string{"graph_nodes": "graph_nodes_pkey", "graph_tuples": explaintest.AnyIndex}
+	keyed := map[string]string{"graph_nodes": "graph_nodes_block_owner_key", "graph_tuples": explaintest.AnyIndex}
 
 	open := func(t *testing.T) (*store.Store, *explaintest.IndexKeys) {
 		t.Helper()
 		database := storetest.Open(t)
+		if _, err := database.Pool.Exec(ctx, `
+			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+			select 'block', 'PLAN-3/other-' || document || '#b' || block, 'block', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0
+			from generate_series(1, $1::int) document cross join generate_series(1, 5) block`, heldDocumentPlanOthers); err != nil {
+			t.Fatalf("write the blocks of other documents: %v", err)
+		}
 		analyzeRelations(t, database, "graph_nodes", "graph_tuples")
 		return database, explaintest.NewIndexKeys(database.Pool)
 	}
 	database, keys := open(t)
 	read := heldDocumentStatement(t, ctx, database, seed, refKey)
-	control := explaintest.Statement{SQL: explaintest.Spliced(t, read.SQL, heldDocumentJoinBefore...), Args: read.Args}
+	control := explaintest.Statement{SQL: explaintest.Spliced(t, read.SQL, heldDocumentInDefaultCollation), Args: read.Args}
 
 	for index, mode := range explaintest.PlanCacheModes {
 		t.Run("the read under "+mode, func(t *testing.T) {
@@ -81,10 +99,10 @@ func TestTheHeldDocumentReadProbesEachMembersNodeOnce(t *testing.T) {
 		t.Run("the control under "+mode, func(t *testing.T) {
 			t.Parallel()
 			database, keys := open(t)
-			const name = "the held document read as it stood"
+			const name = "the held document read in the default collation"
 			forbidden, _ := explaintest.UnprobedReads(t, keys, explaintest.ExplainAfter(t, ctx, database.Pool, seed, control, mode, "json"), keyed)
 			if len(forbidden) == 0 {
-				t.Errorf("%s, the control, passes the check under %s, so the check cannot tell a quadratic plan from this one:\n%s",
+				t.Errorf("%s, the control, passes the check under %s, so the check cannot tell a read of every block from this one:\n%s",
 					name, mode, explaintest.ExplainAfter(t, ctx, database.Pool, seed, control, mode, "text"))
 				return
 			}
@@ -113,14 +131,32 @@ func heldDocumentStatement(t *testing.T, ctx context.Context, database *store.St
 	if len(held) != heldDocumentPlanBlocks {
 		t.Fatalf("the read answered %d blocks of %s, want the %d the seed wrote", len(held), refKey, heldDocumentPlanBlocks)
 	}
-	return recorded.Holding(t, "'"+TupleInDocument+"'")
+	read := recorded.Holding(t, "split_part(n.id, '#', 1)")
+	for _, answer := range []struct {
+		name, sql string
+		blocks    int
+	}{
+		{"the read", read.SQL, heldDocumentPlanBlocks},
+		{"the control that starts from the in_document tuples", explaintest.Spliced(t, read.SQL, heldDocumentFromMemberships), heldDocumentPlanBlocks / 2},
+	} {
+		var blocks int
+		if err := tx.QueryRow(ctx, `select count(distinct held.id) from (`+answer.sql+`) held`, read.Args...).Scan(&blocks); err != nil {
+			t.Fatalf("count the blocks that %s answers: %v", answer.name, err)
+		}
+		if blocks != answer.blocks {
+			t.Errorf("%s answers %d blocks for %s, want %d", answer.name, blocks, refKey, answer.blocks)
+		}
+	}
+	return read
 }
 
-var heldDocumentJoinBefore = []explaintest.Part{
-	{
-		Name: "the join to graph_nodes", Opens: "cross join lateral (", Closes: "left join lateral (",
-		Text: "join graph_nodes n on n.kind = '" + BlockNodeKind + "' and n.id = member.id\n\t\t\tand n.state <> '" +
-			graphstore.StateGone + "'\n\t\t",
-	},
-	{Name: "the test of each member's state", Opens: "where node.state <> ", Closes: "order by member.id"},
-}
+var (
+	heldDocumentFromMemberships = explaintest.Part{
+		Name: "the start from the in_document tuples", Opens: "select n.id from graph_nodes n", Closes: ") member",
+		Text: "select distinct t.from_id as id from graph_tuples t\n\t\t\twhere t.to_kind = 'artifact' and t.to_id = $1" +
+			" and t.kind = '" + TupleInDocument + "' and t.from_kind = '" + BlockNodeKind + "'\n\t\t",
+	}
+	heldDocumentInDefaultCollation = explaintest.Part{
+		Name: "the owner's part of an address in the default collation", Opens: ` collate "C" = $1`, Closes: "\n", Text: " = $1",
+	}
+)

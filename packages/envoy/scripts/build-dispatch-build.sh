@@ -148,7 +148,7 @@ done
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd -P)
 readonly root
-readonly release_floor=legion-envoy-v56.2.3
+readonly release_floor=legion-envoy-v65.6.0
 source_repo=${repo:-$root}
 readonly source_repo
 
@@ -184,7 +184,7 @@ if [[ -z "$web_only" && -z "$repo" && -z "$archive" ]]; then
   floor_sha=$(git -C "$root" rev-parse --verify --quiet "$release_floor^{commit}") ||
     fail "this repository has no tag $release_floor, the oldest release a build of this script may be. Fetch the tags, then run this script again."
   git -C "$root" merge-base --is-ancestor "$floor_sha" "$sha" ||
-    fail "$commit ($sha) is older than the release $release_floor. It is the rollback floor, so the two-build tests take no earlier release as the earlier build."
+    fail "$commit ($sha) is older than the release $release_floor. It is the rollback floor, so a build of this script by tag or commit takes no earlier release. Bazel's release builds come from --archive and need only FLOOR_COMMIT of dispatch-build-pins.txt to be older (release-source.sh)."
 fi
 if [[ -n "$resolve" ]]; then
   if [[ "$resolve" == tag ]]; then sha=$commit; fi

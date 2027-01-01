@@ -132,6 +132,23 @@ func dropMember(value any, path string) {
 	delete(object, name)
 }
 
+func fillEmptyTexts(value any) {
+	switch value := value.(type) {
+	case githubObject:
+		for name, member := range value {
+			if member == "" {
+				value[name] = "filled"
+				continue
+			}
+			fillEmptyTexts(member)
+		}
+	case []any:
+		for _, each := range value {
+			fillEmptyTexts(each)
+		}
+	}
+}
+
 func encoded(t *testing.T, value any) json.RawMessage {
 	t.Helper()
 	body, err := json.Marshal(value)
@@ -144,7 +161,8 @@ func encoded(t *testing.T, value any) json.RawMessage {
 // The published answer holds only the members of GitHub's object that a reader takes, and both readers
 // take the same from it as from the whole object: Dispatch's record with its check that the answer is
 // the receipt's, and the listener. The objects are GitHub's recorded ones, in each state that a reader
-// tells apart, and the commit status is one in the form that GitHub documents. A check run's title and
+// tells apart, and the commit status is one in the form that GitHub documents. A text recorded as empty
+// gets a value, because a reader of it takes the same from an answer without it. A check run's title and
 // summary hold 2,000 characters together at most, with a character of three bytes at the cut. No member
 // is kept for nothing: without each one, some object of its kind reads differently. One of them is a
 // suite's empty list of pull requests, which only the listener reads.
@@ -186,6 +204,7 @@ func TestAShortAnswerGivesTheSameRecord(t *testing.T) {
 	}
 	kept, needed := map[string][]string{}, map[string][]string{}
 	for _, row := range rows {
+		fillEmptyTexts(row.object)
 		if row.edit != nil {
 			row.edit(row.object)
 		}

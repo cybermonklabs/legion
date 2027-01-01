@@ -666,8 +666,9 @@ The card lists each document in the request and its version. It shows **Approved
 knows the document's state. With two or more documents, a tab for each picks the one shown, and the
 card opens on the first that awaits approval. **Version N** picks another version of the document
 shown; if Dispatch cannot read a document or a version you open, the card says which it could not
-open, with **Retry**, and keeps the document it showed. A later refresh that fails changes nothing on
-the card. One press of **Approve** answers the whole request
+open, with **Retry**, and keeps the document it showed.
+A later read that fails for a passing reason changes nothing; one that Dispatch refuses says so, with **Retry**, above the document it showed.
+One press of **Approve** answers the whole request
 at the revision shown. It approves each document at its listed version. **Request changes**, beside
 **Approve** in the card's foot, answers the whole request too: it turns the box into **Reason
 (required)**, with **Cancel** and **Send request for changes**. Otherwise the box reads **Note
@@ -677,6 +678,8 @@ request is already approved, the foot offers neither **Approve** nor **Request c
 
 If a document gets a new version after the column shows the request, Dispatch refuses the answer.
 The column says nothing was approved. It offers the request again with the new versions.
+Until the column draws the version the request now names, **Approve** and **Send request for changes** wait, and the foot says which version you are reading and which one the request names.
+If the Inbox cannot read its list again, they take a press again.
 
 For other refusals from Dispatch, you see Dispatch's reason in the card's foot, under
 **Approve**. Where Dispatch refuses **Approve** because of the form of The Spec, **Request
@@ -698,8 +701,8 @@ The card also names each document and the version it asks about as a link (every
 document's own margin, where you're already on it): opening the ask from the Inbox, the drawer, or
 its `dispatch://.../ask/<id>` reference takes you to that document with the approve controls in
 view, instead of the issue's Conversation turn. If the document has moved past the version the
-request named, the link still opens the current document, and the card keeps saying which version
-the request was for.
+request named, the link opens the version the request named (`?v=N`), where the approval buttons
+are unavailable, and the card keeps saying which version the request was for.
 
 When you approved the document before, the card says so under the question:
 `Approved at version N on <date> by <who>.` with a **Show diff** control. Pressing it shows what
@@ -740,13 +743,13 @@ updates as sessions follow and leave.
 ## Opening the Inbox as a drawer
 
 You don't have to leave a page to answer an ask. The `i` key opens the Inbox as a drawer over
-whatever page you're on, and so does a header button, which differs by screen width:
+whatever page you're on, and so does a **Peek** button, whose place differs by screen width:
 
-- **On a phone or a narrow window**, the sidebar collapses into a top header whose **Inbox**
-  badge (or **Inbox N**, once something is waiting) opens the drawer instead of navigating.
-- **On a wide screen**, the sidebar's **Inbox** link still navigates to the Inbox page and keeps
-  its own count; a separate **Peek** button beside it, with no count of its own, opens the drawer
-  instead.
+- **On a phone or a narrow window**, the sidebar collapses into a top header. **Peek** stands there
+  beside the **Inbox** badge (or **Inbox N**, once something is waiting), which opens the Inbox page.
+- **On a wide screen**, the sidebar's **Inbox** link still navigates to the Inbox page and shows
+  its own count. Point at it or focus it, and a **Peek** button takes the count's place; it opens
+  the drawer instead. On a touch screen **Peek** always shows beside the count.
 
 The drawer holds no second column at any width: every row is a card. The actions are the same:
 answer, ask back, snooze, read a thread or open a row
@@ -762,7 +765,9 @@ the page underneath never moves. The **Search asks** box is the drawer's own: th
 you type there, and it narrows the drawer alone. The thread order and the bands you folded are
 shared with the page as well, since they belong to your browser.
 
-`Escape` closes the drawer before it closes anything else behind it, and returns focus to the
+With the focus inside a card, such as in a thread's reply box or on its **Send**, `Escape` goes
+back to the card's row, and the words stay in the box. From the row, `Escape` leaves the row. The
+next `Escape` closes the drawer before it closes anything else behind it, and returns focus to the
 button that opened it. Clicking outside the drawer closes it too. The button isn't offered on the
 Inbox page itself, since the page already shows everything the drawer would.
 

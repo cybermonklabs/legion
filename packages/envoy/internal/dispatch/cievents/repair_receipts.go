@@ -221,14 +221,14 @@ func (e *receiptDatabaseError) Unwrap() error {
 	return e.cause
 }
 
-func (s *RepairStep) readExpiredReceipt(ctx context.Context, r *installationReads, d receiptDebt, interior bool) (bool, error) {
+func (s *RepairStep) readExpiredReceipt(ctx context.Context, r *installationReads, d receiptDebt) (bool, error) {
 	o := d.object
 	var claimedTo int64
 	answer, sent, err := s.Publisher.ReadInEpoch(ctx, o, RepairCaller, d.epoch, func(boundary uint64) (bool, error) {
 		if boundary < uint64(d.rawSeq) || boundary > math.MaxInt64 {
 			return false, fmt.Errorf("CI receipt repair cannot prove the read's boundary")
 		}
-		claimed, err := s.claimExpiredReceipt(ctx, d, int64(boundary), interior)
+		claimed, err := s.claimExpiredReceipt(ctx, d, int64(boundary))
 		if claimed {
 			claimedTo = int64(boundary)
 		}
@@ -419,13 +419,13 @@ func unreadReceiptResult(status int, err error) string {
 	return "unreadable"
 }
 
-func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, through int64, interior bool) (bool, error) {
+func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, through int64) (bool, error) {
 	claimed := false
 	err := pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		if err := s.lockReceiptObjects(ctx, tx, d.epoch, []lanerepair.Object{d.object}); err != nil {
 			return err
 		}
-		places, err := s.claimReceiptsIn(ctx, tx, []receiptDebt{d}, through, interior, 0)
+		places, err := s.claimReceiptsIn(ctx, tx, []receiptDebt{d}, through, 0)
 		claimed = len(places) != 0
 		return err
 	})
@@ -435,7 +435,7 @@ func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, thr
 	return claimed, nil
 }
 
-func (s *RepairStep) claimPage(ctx context.Context, debts []receiptDebt, through int64, interior bool) (claimed, busy []int, err error) {
+func (s *RepairStep) claimPage(ctx context.Context, debts []receiptDebt, through int64) (claimed, busy []int, err error) {
 	epoch, stream := debts[0].epoch, s.Publisher.CopyStream()
 	keys := make([]string, len(debts))
 	for i, d := range debts {
@@ -462,7 +462,7 @@ func (s *RepairStep) claimPage(ctx context.Context, debts []receiptDebt, through
 		if len(free) == 0 {
 			return nil
 		}
-		taken, err := s.claimReceiptsIn(ctx, tx, free, through, interior, CIRepairClaimLease)
+		taken, err := s.claimReceiptsIn(ctx, tx, free, through, CIRepairClaimLease)
 		for _, i := range taken {
 			claimed = append(claimed, places[i])
 		}
@@ -474,40 +474,37 @@ func (s *RepairStep) claimPage(ctx context.Context, debts []receiptDebt, through
 	return claimed, busy, nil
 }
 
-func (s *RepairStep) claimReceiptsIn(ctx context.Context, tx pgx.Tx, debts []receiptDebt, through int64, interior bool,
-	leaseGone time.Duration) ([]int, error) {
+func (s *RepairStep) claimReceiptsIn(ctx context.Context, tx pgx.Tx, debts []receiptDebt, through int64, leaseGone time.Duration) ([]int, error) {
 	objects := make([]lanerepair.Object, len(debts))
-	raws, receipts, deliveries := make([]int64, len(debts)), make([]int64, len(debts)), make([]string, len(debts))
+	raws, deliveries := make([]int64, len(debts)), make([]string, len(debts))
 	for i, d := range debts {
-		objects[i], raws[i], receipts[i], deliveries[i] = d.object, d.rawSeq, d.receiptSeq, d.delivery
+		objects[i], raws[i], deliveries[i] = d.object, d.rawSeq, d.delivery
 	}
 	stream := s.Publisher.CopyStream()
 	places, err := collect(ctx, tx, `with claim_time as materialized (select clock_timestamp() as stamp)
-		update ci_receipt_debts d set claimed_through = $11, claimed_at = claim_time.stamp - $15::bigint * interval '1 microsecond',
-			lease_through = $11, answer_after = claim_time.stamp
-		from claim_time, unnest($1::text[], $2::text[], $3::text[], $4::bigint[], $5::text[], $6::int[], $7::bigint[], $8::bigint[], $9::text[])
-			with ordinality as a(repo, head_sha, kind, object_id, context, attempt, raw_seq, receipt_seq, delivery, n)
+		update ci_receipt_debts d set claimed_through = $10, claimed_at = claim_time.stamp - $13::bigint * interval '1 microsecond',
+			lease_through = $10, answer_after = claim_time.stamp
+		from claim_time, unnest($1::text[], $2::text[], $3::text[], $4::bigint[], $5::text[], $6::int[], $7::bigint[], $8::text[])
+			with ordinality as a(repo, head_sha, kind, object_id, context, attempt, raw_seq, delivery, n)
 		where d.repo = a.repo and d.head_sha = a.head_sha and d.kind = a.kind and d.object_id = a.object_id
-			and d.context = a.context and d.attempt = a.attempt and d.stream_epoch = $10 and d.claimed_through < d.raw_seq and d.raw_seq <= $11
-			and d.raw_stream = $13
-			and exists (select 1 from ci_event_positions p where p.durable = $12 and p.worker = 0 and p.stream_epoch = $10)
-			and ($14 or exists (select 1 from ci_loss_recovery l where l.stream_epoch = $10 and l.phase = 'ready'
-				and a.raw_seq between l.first_seq and l.last_seq))
+			and d.context = a.context and d.attempt = a.attempt and d.stream_epoch = $9 and d.claimed_through < d.raw_seq and d.raw_seq <= $10
+			and d.raw_stream = $12
+			and exists (select 1 from ci_event_positions p where p.durable = $11 and p.worker = 0 and p.stream_epoch = $9)
+			and exists (select 1 from ci_loss_recovery l where l.stream_epoch = $9 and l.phase = 'ready'
+				and a.raw_seq between l.first_seq and l.last_seq)
 			and not exists (select 1 from ci_receipt_debts prior where prior.repo = a.repo
 				and (prior.kind <> 'status' or prior.head_sha = a.head_sha) and prior.kind = a.kind and prior.object_id = a.object_id
-				and prior.context = a.context and prior.attempt = a.attempt and prior.stream_epoch = $10
-				and prior.raw_stream = $13
+				and prior.context = a.context and prior.attempt = a.attempt and prior.stream_epoch = $9
+				and prior.raw_stream = $12
 				and prior.claimed_through > 0 and prior.claimed_through >= a.raw_seq)
 			and not exists (select 1 from ci_event_parked p where p.delivery = a.delivery and p.kind = a.kind and p.reason in ('no_handler', 'lock_conflict'))
 			and exists (select 1 from ci_receipt_uncovered u where
 				(u.repo, u.head_sha, u.kind, u.object_id, u.context, u.attempt, u.stream_epoch) =
-				(a.repo, a.head_sha, a.kind, a.object_id, a.context, a.attempt, $10)
+				(a.repo, a.head_sha, a.kind, a.object_id, a.context, a.attempt, $9)
 				and u.raw_seq = a.raw_seq and u.delivery_guid = a.delivery and u.claimed_through < u.raw_seq
-				and u.raw_stream = $13
-				and (not $14 or (u.receipt_seq = a.receipt_seq and u.receipt_seq > u.raw_seq)))
+				and u.raw_stream = $12)
 		returning a.n::int - 1`, func(place *int) []any { return []any{place} },
-		append(objectColumns(objects), raws, receipts, deliveries, debts[0].epoch, through, copyPositionKey(stream), stream, interior,
-			leaseGone.Microseconds())...)
+		append(objectColumns(objects), raws, deliveries, debts[0].epoch, through, copyPositionKey(stream), stream, leaseGone.Microseconds())...)
 	slices.Sort(places)
 	return slices.Compact(places), err
 }
@@ -518,11 +515,6 @@ func (s *RepairStep) lockReceiptObjects(ctx context.Context, tx pgx.Tx, epoch in
 		keys[i] = receiptLockKey(s.Publisher.CopyStream(), epoch, o)
 	}
 	_, err := advisorystore.LockCILosses(keys).Exec(ctx, tx)
-	return err
-}
-
-func lockReceiptObject(ctx context.Context, tx pgx.Tx, receipt string) error {
-	_, err := advisorystore.LockCILoss(receipt).Exec(ctx, tx)
 	return err
 }
 

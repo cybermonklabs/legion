@@ -9,9 +9,11 @@ import (
 
 const statusBeforeGap = 12
 
-const presentEpoch = `(select p.stream_epoch from ci_event_positions p
+const presentPosition = ` from ci_event_positions p
 	where p.durable in ('dispatch-ci-copies', 'dispatch-ci') and p.worker = 0
-	order by (p.durable = 'dispatch-ci-copies') desc limit 1)`
+	order by (p.durable = 'dispatch-ci-copies') desc limit 1`
+
+const presentEpoch = `(select p.stream_epoch` + presentPosition + `)`
 
 const gapCanGrow = `exists (select 1 from ci_event_gaps g where g.closed_at is null and g.stream_epoch = ` + presentEpoch + `)`
 
@@ -51,11 +53,21 @@ var gapReads = `with newest as materialized (
 select exists (select 1 from started), exists (select 1 from ended),
 	(select count(*) from (select distinct repo, head_sha from held) heads)`
 
+func (s *RepairStep) endGaps(ctx context.Context) error {
+	return s.underNeedsLimit(ctx, readOfGapEnds, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `update ci_event_gaps g set closed_at = $1::timestamptz
+			from (select p.stream_epoch, p.last_applied_published_at`+presentPosition+`) applied
+			where g.closed_at is null and g.stream_epoch = applied.stream_epoch
+				and g.gap_to < applied.last_applied_published_at`, s.now())
+		return err
+	})
+}
+
 func (s *RepairStep) noteGapReads(ctx context.Context, answersThrough, now time.Time) error {
 	var started, ended bool
 	var heads int
 	stream := s.Publisher.CopyStream()
-	if err := s.underNeedsLimit(ctx, readOfGapReads, "begin", func(ctx context.Context, tx pgx.Tx) error {
+	if err := s.underNeedsLimit(ctx, readOfGapReads, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
 		return tx.QueryRow(ctx, gapReads, now, copyPositionKey(stream), stream, s.Waits.W.Microseconds(), answersThrough).
 			Scan(&started, &ended, &heads)
 	}); err != nil {

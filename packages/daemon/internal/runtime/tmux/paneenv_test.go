@@ -24,11 +24,11 @@ func checkWorkerPaneOverlays(t *testing.T, pairs []string, stateDir string, conf
 	t.Helper()
 	raw, found := pairValue(pairs, "PI_CONFIG_FILES")
 	files := filepath.SplitList(raw)
-	if !found || len(files) != len(configured)+1 || !slices.Equal(files[:len(configured)], configured) {
-		t.Fatalf("worker PI_CONFIG_FILES = %q, want %q followed by one staged settings file", raw, configured)
+	if !found || len(files) != len(configured)+1 || !slices.Equal(files[1:], configured) {
+		t.Fatalf("worker PI_CONFIG_FILES = %q, want the staged settings file followed by %q", raw, configured)
 	}
-	if path := files[len(configured)]; filepath.Dir(path) != filepath.Join(stateDir, "secrets") {
-		t.Errorf("worker's last overlay %q is outside the pane's secrets directory", path)
+	if path := files[0]; filepath.Dir(path) != filepath.Join(stateDir, "secrets") {
+		t.Errorf("worker's first overlay %q is outside the pane's secrets directory", path)
 	}
 }
 
@@ -357,6 +357,15 @@ func TestPaneEnvMaySetXDGConfigHome(t *testing.T) {
 	}
 }
 
+func TestAPaneWithNoOverlayNamesTheDaemonsSettingsAlone(t *testing.T) {
+	t.Parallel()
+	f := newFakeServerRuntimeWith(t, nil, nil, func(*Options) {})
+	for _, spec := range []runtime.SpawnSpec{f.spec(t, claim.RoleTester), controllerSpec(t, "omp")} {
+		_, pairs := newWindow(t, f, spec)
+		checkWorkerPaneOverlays(t, pairs, f.stateDir)
+	}
+}
+
 func TestOnlyTheNamedRolesPanesAreToldTheirOwnOverlays(t *testing.T) {
 	t.Parallel()
 	own := map[claim.Role][]string{
@@ -390,9 +399,7 @@ func TestOnlyTheNamedRolesPanesAreToldTheirOwnOverlays(t *testing.T) {
 	_, tester := launch(t, own, claim.RoleTester)
 	checkWorkerPaneOverlays(t, tester, stateDir, "/etc/legion-operator/overlay.yml", "/etc/legion-operator/fallback.yml", "/etc/legion-operator/tester.yml")
 	_, controller := launch(t, own, claim.RoleController)
-	if want := "PI_CONFIG_FILES=/etc/legion-operator/overlay.yml:/etc/legion-operator/fallback.yml"; !slices.Contains(controller, want) {
-		t.Errorf("the controller's pane pairs = %q, want %q", controller, want)
-	}
+	checkWorkerPaneOverlays(t, controller, stateDir, "/etc/legion-operator/overlay.yml", "/etc/legion-operator/fallback.yml")
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleArchitect} {
 		with, pairs := launch(t, own, role)
 		without, _ := launch(t, nil, role)
@@ -569,7 +576,7 @@ func TestAPaneIsToldTheCheckTheDaemonResolvedOnItsOwnMachine(t *testing.T) {
 				Visibility: func(context.Context, string) (leakguard.Visibility, error) { return leakguard.Public, nil },
 				Env:        []string{"PATH=" + t.TempDir(), "HOME=" + t.TempDir(), "XDG_CONFIG_HOME=" + t.TempDir(), "PUBLIC_LEAK_CHECK=" + told},
 			})
-			if err := guard.Text(context.Background(), leakguard.TextRequest{Repo: "invented-org/invented-repo", Text: "a clean title\n"}); err == nil {
+			if err := guard.Text(context.Background(), leakguard.TextRequest{Text: "a clean title\n"}); err == nil {
 				t.Errorf("a pane guard told PUBLIC_LEAK_CHECK=%s and no checker cleared a write; want it refused for the broken setup", told)
 			}
 		})

@@ -74,6 +74,7 @@ function ItemMatch({ candidate }: { candidate: IDCandidate }): ReactNode {
   return (
     <li className="min-w-0">
       <div
+        // biome-ignore lint/plugin/literal-style: a header without a reviewed design keeps its spacing (INFRA-8370 R3)
         className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs ${textMutedOnCanvas}`}
       >
         <span
@@ -103,7 +104,8 @@ function ItemMatch({ candidate }: { candidate: IDCandidate }): ReactNode {
                 textSourceKind(candidate.kind),
                 candidate.id,
                 candidate.issue_key,
-                candidate.question_document
+                candidate.question_document,
+                undefined
               )}
               surface="item-match-first-line"
               tree={candidate.first_line_tree}

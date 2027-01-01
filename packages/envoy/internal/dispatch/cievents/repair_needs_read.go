@@ -21,17 +21,20 @@ import (
 
 const stuckAfter = 2 * time.Minute
 
-// CIRepairNeedsReadLimit is the statement_timeout of each of the three statements of a pass that read
-// ci_repair_needs. The view's cost grows with the record, and after each of these reads the pass has
-// lost objects to read, so at the limit it goes on without the answer.
+// CIRepairNeedsReadLimit is the statement_timeout of each statement of a pass that reads
+// ci_repair_needs or compares the commits with the looks at them, and of the one before them that ends
+// gaps. After each of these statements the pass has lost objects to read, so at the limit it goes on
+// without the answer.
 const CIRepairNeedsReadLimit = 20 * time.Second
 
 const needsReadOverrun = 5 * time.Second
 
 const (
-	readOfDue      = "due"
-	readOfGapReads = "gap_reads"
-	readOfGaveUp   = "gave_up"
+	readOfGapEnds    = "gap_ends"
+	readOfAllCommits = "all_commits"
+	readOfComparison = "comparison"
+	readOfGroup      = "group"
+	readOfGapReads   = "gap_reads"
 )
 
 var errNeedsReadLimit = errors.New("a read of the needs reached its limit")
@@ -43,18 +46,27 @@ type needsReads struct {
 
 func (s *RepairStep) registerNeedsReads(registry *metrics.Registry) {
 	s.needsReads.timeouts = registry.NewCounter("envoy_dispatch_ci_repair_needs_read_timeouts_total",
-		"Reads of the view of the owed CI objects that a pass of the CI repair went on without, as they reached their limit, by read")
-	for _, read := range []string{readOfDue, readOfGapReads, readOfGaveUp} {
+		"Statements on the owed CI objects and on the gaps that a pass of the CI repair went on without, as they reached their limit, by read")
+	for _, read := range []string{readOfGapEnds, readOfAllCommits, readOfComparison, readOfGroup, readOfGapReads} {
 		s.needsReads.timeouts.Declare([2]string{"read", read})
 	}
 }
 
-func (s *RepairStep) underNeedsLimit(ctx context.Context, read, begin string, run func(context.Context, pgx.Tx) error) error {
+func (s *RepairStep) underNeedsLimit(ctx context.Context, read string, options pgx.TxOptions, run func(context.Context, pgx.Tx) error) error {
 	limit := cmp.Or(s.needsReads.limits[read], CIRepairNeedsReadLimit)
 	bounded, cancel := context.WithTimeout(ctx, limit+needsReadOverrun)
 	defer cancel()
-	err := pgx.BeginTxFunc(bounded, s.Pool, pgx.TxOptions{BeginQuery: begin + "; " + store.StatementTimeoutSetting(limit)},
-		func(tx pgx.Tx) error { return run(bounded, tx) })
+	err := func() error {
+		tx, err := s.Pool.BeginSet(bounded, options, store.StatementTimeoutSetting(limit))
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback(bounded)
+		if err := run(bounded, tx); err != nil {
+			return err
+		}
+		return tx.Commit(bounded)
+	}()
 	if err == nil || ctx.Err() != nil || bounded.Err() == nil && store.ReadCancellation(ctx, err) != store.TimedOut {
 		return err
 	}
@@ -66,32 +78,38 @@ func (s *RepairStep) underNeedsLimit(ctx context.Context, read, begin string, ru
 
 var reasons = map[int]string{3: contracts.RepairSuiteShort, 4: contracts.RepairUnresolved, 5: contracts.RepairBodyOmitted}
 
-func (s *RepairStep) listNeeds(ctx context.Context) ([]owed, error) {
-	now := s.now()
-	cutoff, ok, err := s.cutoff(ctx, now)
-	if err != nil {
-		return nil, fmt.Errorf("read the intake's position: %w", err)
+func (s *RepairStep) intakeMoment(ctx context.Context) (m intakeMoment, err error) {
+	m.now = s.now()
+	if m.cutoff, m.known, err = s.cutoff(ctx, m.now); err != nil {
+		return intakeMoment{now: m.now}, fmt.Errorf("read the intake's position: %w", err)
 	}
-	if !ok {
+	if !m.known {
 		s.log().Warn("dispatch ci repair: the intake is stuck or holds no position; no owed object is read this pass")
+		return m, nil
+	}
+	pending, applied, err := s.Publisher.AnswersPending(ctx)
+	if err != nil {
+		return intakeMoment{now: m.now}, err
+	}
+	if applied {
+		m.answersThrough = m.now
+		return m, nil
+	}
+	if m.answersThrough, _, err = s.appliedThrough(ctx, lanerepair.AnswersDurable, pending, m.now); err != nil {
+		return intakeMoment{now: m.now}, fmt.Errorf("read the position of the repair's answers: %w", err)
+	}
+	return m, nil
+}
+
+func (s *RepairStep) listNeeds(ctx context.Context, m intakeMoment, search *needSearch) ([]owed, error) {
+	if !m.known {
 		return nil, nil
 	}
-	pending, err := s.Publisher.AnswersPending(ctx)
-	if err != nil {
-		return nil, err
+	due := search.due(m, s.Waits.W)
+	if !search.wholeRead {
+		return due, nil
 	}
-	answersThrough, _, err := s.appliedThrough(ctx, lanerepair.AnswersDurable, pending, now)
-	if err != nil {
-		return nil, fmt.Errorf("read the position of the repair's answers: %w", err)
-	}
-	var due []owed
-	if err := s.underNeedsLimit(ctx, readOfDue, "begin read only", func(ctx context.Context, tx pgx.Tx) (err error) {
-		due, err = s.dueNeeds(ctx, tx, cutoff, answersThrough, now)
-		return err
-	}); err != nil {
-		return nil, fmt.Errorf("read the needs: %w", err)
-	}
-	if err := s.noteGapReads(ctx, answersThrough, now); err != nil {
+	if err := s.noteGapReads(ctx, m.answersThrough, m.now); err != nil {
 		due = slices.DeleteFunc(due, func(n owed) bool { return n.need == statusBeforeGap })
 		return due, fmt.Errorf("note the reads after a gap: %w", err)
 	}
@@ -124,7 +142,7 @@ func (s *RepairStep) readNeed(r *installationReads, n owed) error {
 			return fmt.Errorf("read the suite's runs before its listing: %w", err)
 		}
 	}
-	read, _, err := s.Publisher.ReadInEpoch(ctx, n.object, RepairCaller, 0, nil)
+	read, err := s.Publisher.Read(ctx, n.object, RepairCaller)
 	if err != nil {
 		return err
 	}
@@ -216,7 +234,7 @@ func isHeld(answer lanerepair.Answer, held map[int64]listedRun) bool {
 func listingResult(answers []lanerepair.Answer, held map[int64]listedRun) string {
 	result := contracts.ListingNothingNew
 	for _, answer := range answers {
-		if answer.Status != http.StatusOK || answer.Phase == contracts.RepairPhaseToken {
+		if answer.Status != http.StatusOK {
 			return contracts.ListingFailed
 		}
 		if answer.Kind != contracts.GithubCheckSuite && !isHeld(answer, held) {

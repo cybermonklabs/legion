@@ -55,8 +55,14 @@ const (
 
 func userEntry(name, password string, grant natsgrant.Permissions) string {
 	list := func(subjects []string) string { return `[ "` + strings.Join(subjects, `", "`) + `" ]` }
-	return fmt.Sprintf("{ user: %q, password: %q, permissions: { publish: { allow: %s }, subscribe: { allow: %s } } }",
-		name, password, list(grant.Publish), list(grant.Subscribe))
+	rules := func(allow, deny []string) string {
+		if len(deny) == 0 {
+			return "{ allow: " + list(allow) + " }"
+		}
+		return "{ allow: " + list(allow) + ", deny: " + list(deny) + " }"
+	}
+	return fmt.Sprintf("{ user: %q, password: %q, permissions: { publish: %s, subscribe: %s } }",
+		name, password, rules(grant.Publish, grant.PublishDeny), rules(grant.Subscribe, grant.SubscribeDeny))
 }
 
 func sessionGrant(t *testing.T, sid sessionID) natsgrant.Permissions {
@@ -68,28 +74,50 @@ func sessionGrant(t *testing.T, sid sessionID) natsgrant.Permissions {
 
 func hubUsers(t *testing.T, answer natsgrant.Permissions) string {
 	t.Helper()
-	users := []string{
+	return usersText(answer, natsgrant.CatchupStore(), userEntry(string(sessionA), "session", sessionGrant(t, sessionA)), userEntry(string(sessionB), "session", sessionGrant(t, sessionB)))
+}
+
+func usersText(answer, store natsgrant.Permissions, others ...string) string {
+	users := append([]string{
 		`{ user: "admin", password: "admin" }`,
 		userEntry(natsgrant.KindCatchupAnswer, serviceToken, answer),
-		userEntry(natsgrant.KindCatchupStore, serviceToken, natsgrant.CatchupStore()),
-		userEntry(string(sessionA), "session", sessionGrant(t, sessionA)),
-		userEntry(string(sessionB), "session", sessionGrant(t, sessionB)),
-	}
+		userEntry(natsgrant.KindCatchupStore, serviceToken, store),
+	}, others...)
 	return "accounts { $SYS: { users: [ { user: system, password: system } ] } }\n" +
 		"authorization { users = [\n" + strings.Join(users, "\n") + "\n] }\nno_auth_user: admin\n"
 }
 
 type hub struct {
-	url   string
-	admin *natsgo.Conn
-	js    jetstream.JetStream
-	kv    jetstream.KeyValue
-	store *testnats.Cluster
+	url    string
+	admin  *natsgo.Conn
+	js     jetstream.JetStream
+	stored natsgo.JetStreamContext
+	kv     jetstream.KeyValue
+	store  *testnats.Cluster
 }
 
 func startHub(t *testing.T) *hub {
 	t.Helper()
-	cluster := testnats.StartClusterConfig(t, 3, hubUsers(t, natsgrant.CatchupAnswer()))
+	return startHubFor(t, hubUsers(t, natsgrant.CatchupAnswer()))
+}
+
+func startHubFor(t *testing.T, users string) *hub {
+	t.Helper()
+	return hubWithPresences(t, testnats.StartClusterConfig(t, 3, users))
+}
+
+func startHubOnDisk(t *testing.T, users string) *hub {
+	t.Helper()
+	cluster := testnats.StartClusterPart(t, 3, 3)
+	for i := range cluster.Servers {
+		cluster.RestartMember(t, i, users)
+	}
+	cluster.AwaitReady(t)
+	return hubWithPresences(t, cluster)
+}
+
+func hubWithPresences(t *testing.T, cluster *testnats.Cluster) *hub {
+	t.Helper()
 	admin := testnats.Connect(t, cluster.URL())
 	cluster.CreateStream(t, bucketStream(3))
 	cluster.AwaitBucket(t, native.PresenceBucket)
@@ -105,18 +133,27 @@ func bucketStream(replicas int) natsgo.StreamConfig {
 
 func hubOf(t *testing.T, cluster *testnats.Cluster, admin *natsgo.Conn) *hub {
 	t.Helper()
+	h := hubWithoutPresences(t, cluster, admin)
+	var err error
+	h.kv, err = h.js.KeyValue(testnats.Context(t), native.PresenceBucket)
+	require.NoError(t, err)
+	return h
+}
+
+func hubWithoutPresences(t *testing.T, cluster *testnats.Cluster, admin *natsgo.Conn) *hub {
+	t.Helper()
 	h := &hub{url: cluster.URL(), admin: admin, store: cluster}
 	var err error
 	h.js, err = jetstream.New(h.admin, testnats.RequestTimeout(t))
 	require.NoError(t, err)
-	h.kv, err = h.js.KeyValue(testnats.Context(t), native.PresenceBucket)
+	h.stored, err = h.admin.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	return h
 }
 
 func (h *hub) record(t *testing.T) presence.ServiceRecord {
 	t.Helper()
-	record, err := presence.ReadServiceRecord(testnats.Context(t), h.js)
+	record, err := presence.ReadServiceRecord(testnats.Context(t), h.js, native.ReadServiceKey)
 	require.NoError(t, err)
 	return record
 }
@@ -146,6 +183,7 @@ type waits struct {
 	waves  atomic.Pointer[chan func()]
 	turn   atomic.Pointer[time.Time]
 	turns  atomic.Int64
+	woken  atomic.Pointer[func(now time.Time) time.Time]
 
 	mu   sync.Mutex
 	open map[*wait]time.Time
@@ -156,6 +194,19 @@ type wait struct {
 	of      *waits
 	lasts   time.Duration
 	forNote bool
+}
+
+func (w *waits) Now() time.Time {
+	now := w.Fake.Now()
+	if woken := w.woken.Load(); woken != nil {
+		return (*woken)(now)
+	}
+	return now
+}
+
+func (w *waits) sleep(t *testing.T, lasts time.Duration) {
+	woken := func(now time.Time) time.Time { return clocktest.AfterSleep(t, now, lasts) }
+	w.woken.Store(&woken)
 }
 
 func (w *waits) NewTimer(d time.Duration) clock.Timer {
@@ -220,6 +271,7 @@ func (w *waits) count(holds func(begun *wait, due time.Time) bool) (waits int) {
 type replica struct {
 	service *catchup.Service
 	clock   *clocktest.Fake
+	list    *clocktest.Fake
 	waits   *waits
 	logs    *logtest.Buffer
 	token   string
@@ -239,9 +291,14 @@ func runReplicaOn(t *testing.T, url string, c *clocktest.Fake) *replica {
 
 func runReplicaWith(t *testing.T, url string, c *clocktest.Fake, token string) *replica {
 	t.Helper()
-	r := &replica{clock: c, waits: &waits{Fake: c, open: map[*wait]time.Time{}}, logs: &logtest.Buffer{}, token: tokenFile(t, token), ended: make(chan error, 1)}
-	settings := catchup.Values{NATSURLs: strings.Split(url, ","), TokenFile: r.token}
+	return runReplicaSet(t, c, catchup.Values{NATSURLs: strings.Split(url, ","), TokenFile: tokenFile(t, token)})
+}
+
+func runReplicaSet(t *testing.T, c *clocktest.Fake, settings catchup.Values) *replica {
+	t.Helper()
+	r := &replica{clock: c, list: clocktest.New(time.Now()), waits: &waits{Fake: c, open: map[*wait]time.Time{}}, logs: &logtest.Buffer{}, token: settings.TokenFile, ended: make(chan error, 1)}
 	r.service = catchup.New(settings, slog.New(slog.NewJSONHandler(r.logs, nil)), r.waits)
+	r.service.ListPrivateBy(r.list)
 	ctx, end := context.WithCancel(context.Background())
 	r.end = end
 	go func() { r.ended <- r.service.Run(ctx) }()

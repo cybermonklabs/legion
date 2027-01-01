@@ -376,6 +376,33 @@ test("inside the answer box the card's keys type text", async ({ browser }) => {
   }
 });
 
+// SLOW(>=2s): a seed and an issue page with its document, then one dialog.
+test("a dialog over a document leaves the card of a decision there as it was drawn", async ({
+  browser,
+}) => {
+  await seedProject();
+  const seeded = await seedSurface("decision block");
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const { card } = await openSurface(page, "decision block", seeded);
+    await card.evaluate((drawn) => drawn.setAttribute("data-drawn-first", ""));
+    await page.getByRole("button", { name: "Name version" }).click();
+    const dialog = page.getByRole("dialog", { name: "Name this version" });
+    await expect(dialog.getByRole("textbox")).toBeFocused();
+    await expect(card.getByRole("radio"), "a screen reader reaches the dialog alone").toHaveCount(
+      0
+    );
+    await expect(card).toHaveAttribute("data-drawn-first", "");
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(card.getByRole("radio")).not.toHaveCount(0);
+    await expect(card).toHaveAttribute("data-drawn-first", "");
+  } finally {
+    await alice.close();
+  }
+});
+
 // SLOW(>=2s): an issue page, and two presses of one key, the second a priority write.
 test("on an issue page 2 picks the card's second option with the card in hand, and sets the priority without it", async ({
   browser,
@@ -492,7 +519,7 @@ test("an approval request's chevron opens Hand this question to and Define, and 
     const page = await alice.newPage();
     const rewrites: string[] = [];
     page.on("request", (request) => {
-      if (request.url().endsWith(`/api/v1/asks/${id}/rewrites`)) rewrites.push(request.url());
+      if (request.url().endsWith(`/api/v2/asks/${id}/rewrites`)) rewrites.push(request.url());
     });
     await page.goto("/agents");
     await peekTrigger(page).click();

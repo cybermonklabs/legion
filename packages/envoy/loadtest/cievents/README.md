@@ -1,8 +1,9 @@
 # The CI webhook rig
 
 `load.sh` drives the webhook listener and Dispatch's CI intake end to end. It sends signed GitHub
-deliveries to the listener, counts the raw CI copies the listener stores on `ENVOY_CI_COPIES`,
-and checks each sent CI delivery against those copies and Dispatch's record. The Go command it
+deliveries to the listener, counts the CI copies the listener stores on `ENVOY_CI_COPIES` (the
+fields of each body that Dispatch reads, `githubbody.ProjectCICopy`), and checks each sent CI
+delivery against those copies and Dispatch's record. The Go command it
 runs is `loadtest/cmd/ci-webhook-replay` (`replay`, `observe`, `verify`, `answers`, `window`, `heads`, `relay`, `trip`, `readings`, `report`).
 
 ## The listener build
@@ -72,7 +73,7 @@ The listener uses no database in this rig, so nothing of it goes through the rel
 Port 19432 of the loopback is the relay's.
 
 Dispatch writes the merge window's view of a head only where the head has an open pull request in one of the window's repositories.
-So the script sets a merge window for the repositories whose check runs it sends, with an approval check, and stores an open pull request for each head (`ci-webhook-replay window`), with its rows in `merge_window_repositories` and `pull_request_window_facts`.
+So the script sets a merge window for the repositories whose check runs it sends, and stores an open pull request for each head (`ci-webhook-replay window`), with its rows in `merge_window_repositories` and `pull_request_window_facts`.
 The recorded body of a waiting job names another repository, which gets nothing else.
 The record does not know a head by its jobs alone, so such a head never has a view, and its repository is left out of the window.
 The intake ends the wait of such a head without a view, so with one in the window the ended waits would be more than the views.
@@ -90,7 +91,8 @@ Every run starts with these.
 
 1. The 1x phase's four CI kinds, scaled to 60 deliveries in 60 seconds by largest remainder, with
    the background beside them. All 60 must be answered 2xx. `verify` of those 60 must pass
-   (`minute-verify.log`): one copy each on the stream, and each applied or parked once.
+   (`minute-verify.log`): one copy each on the stream, holding the fields of the body sent (each
+   sent line's `copy_sha256`), and each applied or parked once.
 2. The control: 60 `check_run` deliveries in a minute, the first signed wrongly
    (`replay -bad-signature-at 1`). The listener must answer that one 401 and the other 59 2xx.
    `verify` of the control's deliveries must exit 1 with exactly one `MISMATCH` line, which names

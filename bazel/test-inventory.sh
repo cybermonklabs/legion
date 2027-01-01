@@ -35,27 +35,15 @@ packages/envoy/alerts/check/*_test.go //packages/envoy/alerts:test_rules runs th
 packages/envoy/internal/dispatch/specgraph/testdata/citations/repo/* the module that the specgraph tests read as testdata, whose files no job runs as tests
 packages/envoy-client/test/fixtures/*_test.go Go sources that the envoy-client ci-report tests read as their fixtures, in no Go module
 packages/envoy/infra/frontdoor-tailscale/servetest/*_test.go a Go module of its own outside go.work, on the Go of Tailscale, that requires tailscale.com, which no Bazel repository holds: the front-door image build runs it (packages/envoy/infra/frontdoor-tailscale/frontdoor-tailscale.Dockerfile, .github/workflows/frontdoor-tailscale-image.yaml)
+packages/envoy/infra/gcp/clusteredhub_file_kind_test.go no Bazel test runs it: .github/workflows/hub-file-restart-kind.yaml runs scripts/e2e/hub-file-restart-kind.sh, which builds it with go test -c -tags gcpautomation,hubkind and runs it on a kind cluster; //packages/envoy/infra/gcp:gcp_hubkind_build_test compiles it
 packages/pi-legion/scripts/skill-scenarios/daemon-pane_test.go //packages/pi-legion:bun_test runs these tests through daemon-pane.test.ts: go test -c -overlay compiles this file as packages/daemon/cmd/daemon-pane/main_test.go, then the Bun row runs that real test binary; no standalone Go package lives at this path
-packages/envoy/internal/dispatch/legion/legionbench/*_farm_test.go no job runs it today: the tests of the benchmark farm behind //go:build farm, which r7.sh and r8.sh build with go test -c -tags farm by hand
-packages/envoy/internal/dispatch/legionfacts/*_farm_test.go no job runs it today: measurements behind //go:build farm, which a developer runs from packages/envoy with go test -tags farm,testhooks -run <test> ./internal/dispatch/legionfacts; the touched_scope files fill a database of their own on the server that DISPATCH_TEST_DATABASE_URL names, and the others read the seeded one that DISPATCH_BENCH_DATABASE_URL names
-packages/envoy/cmd/cipher/secret_moto_test.go no job runs it today: packages/envoy/scripts/aws-moto-check.sh runs it by hand against a moto server
 packages/envoy/agentloop/gateway_live_test.go no job runs it today: packages/envoy/agentloop/prove-live-gateway.sh runs its live calls to the model gateway by hand
-packages/claude-envoy/tests/codex-shared-real.test.ts no job runs it today: packages/claude-envoy/scripts/check-codex-shared.sh runs it by hand against pinned Codex binaries and the Envoy and Dispatch stacks that it builds
-packages/envoy/cmd/dispatch/attribute_removal_test.go no job runs it today: it starts a build of an earlier release, so a developer runs it from packages/envoy with DISPATCH_TEST_DATABASE_URL=<server> go test -tags basebuild,testhooks ./cmd/dispatch -run ^TestAnApprovalCarriesAcross and the server of that release at $TMPDIR/base-dispatch
-packages/envoy/cmd/dispatch/ci_reads_at_boot_e2e_test.go no job runs it today: it waits more than ten minutes on the real clock, so a developer runs it from packages/envoy with DISPATCH_TEST_DATABASE_URL=<server> go test -timeout 30m -tags e2e,testhooks ./cmd/dispatch -run ^TestTheServerAtBootRepairsOnlyWhatItsRecordProvesMissing
-packages/envoy/cmd/dispatch/one_answer_test.go no job runs it today: it starts a build of an earlier release, so a developer runs it from packages/envoy with DISPATCH_TEST_DATABASE_URL=<server> go test -tags basebuild,testhooks ./cmd/dispatch -run ^TestAnAnswerIsHeldOnce and the server of that release at $TMPDIR/base-dispatch
-packages/envoy/cmd/dispatch/restore_approvals_test.go no job runs it today: it starts a build of an earlier release
-packages/envoy/cmd/dispatch/standalone_version_readers_test.go no job runs it today: it builds the commit of a clean checkout with Bun and Go
-packages/envoy/cmd/dispatch/store_census_test.go no job runs it today: it builds and starts the release that BASELINE_SHA names, so a developer runs it from packages/envoy with DISPATCH_TEST_DATABASE_URL=<server> BASELINE_SHA=<commit> go test -tags basebuild,testhooks ./cmd/dispatch -run ^TestTheStoreCensus
-packages/envoy/cmd/dispatch/proof_failover_test.go no CI job runs it: the DPoP proof-store failover drill behind //go:build failover runs with go test -tags failover,multiprocess in an external build Job as a before-merge check
-packages/envoy/cmd/dispatch/version_size_test.go the version-size before-merge measurement runs by name with go test -tags versionmeasure,testhooks ./cmd/dispatch in an external build Job
-packages/envoy/cmd/dispatch/versions_repack_check_test.go the real repack-command before-merge check runs by name with go test -tags versionmeasure,testhooks ./cmd/dispatch in an external build Job with PostgreSQL 18 binaries and extensions
 packages/envoy/internal/dispatch/mdengine/merge2_test.go the external editor-engine proof job runs bundle parity and isolate recovery from packages/envoy with go test -tags dispatch_editor_engine ./internal/dispatch/mdengine
 packages/envoy/internal/dispatch/mdengine/limit_controls_test.go the external editor-engine proof job runs the resource limit controls from packages/envoy with go test -tags dispatch_editor_engine ./internal/dispatch/mdengine
 packages/envoy/internal/dispatch/mdengine/host_lifetime_test.go the external editor-engine proof job runs the isolate lifetime checks from packages/envoy with go test -tags dispatch_editor_engine ./internal/dispatch/mdengine
 packages/envoy/internal/catchup/loadrun/*_test.go no CI job runs it: the catch-up load workloads behind //go:build catchupload run with go test -tags catchupload in builds Jobs as a before-merge check
-packages/envoy/internal/storeaudit/release_test.go no CI job runs it: the release check of the store audit behind //go:build storerelease, whose runs watch each program for longer than the case cap of Bazel, runs with go test -tags storerelease in builds Jobs (docs/testing/the-store-audit.md)
-packages/envoy/internal/cipher/jws/recordproofs_test.go no job runs it today: the program behind //go:build recordproofs that writes synthetic proof serialization fixtures into the directory its -out flag names, which a developer runs by hand with go test -tags recordproofs -args -out <dir> (testdata/provenance.json)
+packages/envoy/internal/storeaudit/release_test.go no CI job runs it: the release check of the store audit behind //go:build storerelease, whose runs watch each program for longer than the case cap of Bazel, runs with go test -tags storerelease,testhooks in builds Jobs (docs/testing/the-store-audit.md)
+packages/envoy/internal/cipher/jws/recordproofs_test.go no job runs it today: the program behind //go:build recordproofs that writes synthetic proof serialization fixtures into the directory its -out flag names, which a developer runs by hand with go test -tags recordproofs,testhooks -args -out <dir> (testdata/provenance.json)
 EXCLUDED
 
 excluded() {
@@ -68,7 +56,21 @@ excluded() {
 }
 
 scratch=$(mktemp -d)
+reading=
 trap 'rm -rf -- "$scratch"' EXIT
+end_by() {
+  trap '' TERM INT HUP
+  if [[ -n $reading && -n ${!:-} ]]; then
+    kill -s TERM "$!" 2> /dev/null || true
+    wait "$!" || true
+  fi
+  rm -rf -- "$scratch" || true
+  trap - EXIT "$1"
+  kill -s "$1" "$$"
+}
+trap 'end_by TERM' TERM
+trap 'end_by INT' INT
+trap 'end_by HUP' HUP
 : > "$scratch/finding-fields"
 
 inventory_error() {
@@ -106,9 +108,11 @@ done <<< "$other_tests" > "$scratch/other"
 WRAPPER_ATTRS=tags,target_compatible_with,env,env_inherit,args,data,size,timeout
 
 read -r -d '' READ_GRAPH <<'PY' || true
+import atexit
 import errno
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -116,9 +120,9 @@ from pathlib import Path
 
 sys.path.insert(0, "bazel")
 from bazel_patterns import QueryFailed, RuleGraph, path_of  # noqa: E402
-from casecap.bun_timeouts import files_run  # noqa: E402
+from casecap.bun_timeouts import _CHECK_PATH as BUN_TIMEOUTS_CHECK, held_files, registration_scope, tracked_files  # noqa: E402
 from casecap.graph import check as check_test_cases  # noqa: E402
-from size_ratchet import check as check_test_sizes, check_deadlines  # noqa: E402
+from size_ratchet import change_base, check as check_test_sizes, check_deadlines  # noqa: E402
 import slow_tests  # noqa: E402
 
 sys.path.insert(0, "bazel/go")
@@ -139,6 +143,169 @@ def report_errors(problems):
             print(f"::error::{message}")
             fields.write(b"\0" + message.encode() + b"\0")
 
+
+# Two parts of the checks below need nothing from this tree's rule graph, so they start beside its
+# query instead of after it. Each only does ahead what its check would do itself; where it fails, the
+# check does that part again, as it would without it, and reports what went wrong.
+# - The change base's rule graph, which the size ratchet compares. Its query runs in a worktree of the
+#   base and changes directory, so it runs in a process of its own.
+# - Beside Build and test, where each Bazel server of the inventory has an output base of its own, so
+#   that it takes no lock from this tree's query: the build of the TypeScript compiler that the Bun
+#   timeout ratchet loads when the change can move the limit of every Bun test source
+#   (registration_scope), so it parses them all.
+early = []
+signalled = set()
+early_base_rules = None
+EARLY_BASE_GRAPH = """
+import ctypes
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+sys.path.insert(0, "bazel")
+from size_ratchet import base_graph, base_tree
+SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+# This process leads a process group of its own, and every process it starts (the Bazel query, and
+# whatever that starts) is in it, also after its parent ends; an unrelated process never is. The
+# inventory passes its signals on here, and where the inventory ends without that, the kernel sends
+# SIGTERM (PR_SET_PDEATHSIG). So it starts no query where that cannot be set, or where the inventory
+# has already ended; the size ratchet then queries the base itself.
+try:
+    death_signal = ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGTERM) == 0
+except (AttributeError, OSError):
+    death_signal = False
+if not death_signal:
+    sys.exit("the kernel does not send this process SIGTERM when the inventory ends (PR_SET_PDEATHSIG)")
+if os.getppid() != int(sys.argv[4]):
+    sys.exit("the inventory has ended")
+os.setpgid(0, 0)
+
+
+def in_group(pid):
+    try:
+        fields = Path(f"/proc/{pid}/stat").read_bytes().rsplit(b")", 1)[1].split()
+    except (OSError, IndexError):
+        return False
+    return fields[0] != b"Z" and fields[2] == str(os.getpgrp()).encode()
+
+
+def members():
+    return [int(entry.name) for entry in Path("/proc").glob("[0-9]*")
+            if int(entry.name) != os.getpid() and in_group(entry.name)]
+
+
+def kill(pid):
+    # The pidfd holds the process, so a PID that a new process took since the scan is left alone.
+    try:
+        handle = os.pidfd_open(pid)
+    except (AttributeError, OSError):
+        return
+    try:
+        if in_group(pid):
+            signal.pidfd_send_signal(handle, signal.SIGKILL)
+    except OSError:
+        pass
+    finally:
+        os.close(handle)
+
+
+def stop(signum, frame):
+    # On the first signal, end the rest of this process group: SIGTERM, then SIGKILL after 5 s to each
+    # that still runs. So the query returns and the worktree is removed below; later signals do not cut
+    # that short.
+    for each in SIGNALS:
+        signal.signal(each, signal.SIG_IGN)
+    os.killpg(0, signal.SIGTERM)
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and members():
+        time.sleep(0.1)
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and members():
+        for pid in members():
+            kill(pid)
+        time.sleep(0.1)
+    raise SystemExit(128 + signum)
+
+
+for each in SIGNALS:
+    signal.signal(each, stop)
+base, scratch, answer = sys.argv[1], Path(sys.argv[2]), sys.argv[3]
+try:
+    graph = base_graph(base, scratch)
+finally:
+    # base_graph removes its worktree, unless a signal came while Git added or removed it.
+    tree = base_tree(scratch)
+    listed = subprocess.run(["git", "worktree", "list", "--porcelain", "-z"], capture_output=True)
+    if b"worktree " + os.fsencode(tree) in listed.stdout.split(b"\\0"):
+        subprocess.run(["git", "worktree", "remove", "--force", str(tree)], capture_output=True)
+with open(answer + ".partial", "w") as out:
+    out.writelines(f"{rule.line}\\n" for rule in graph.rules.values())
+os.replace(answer + ".partial", answer)
+"""
+
+
+def start_early(args, log, stop_signal):
+    with open(scratch / log, "w") as out:
+        child = subprocess.Popen(args, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+    early.append((child, stop_signal))
+    return child
+
+
+def signal_early():
+    # Each process started ahead that still runs gets its stop signal, once. It does not wait, so the
+    # signal handler below calls it too: Popen.send_signal polls without waiting for the lock that an
+    # interrupted wait holds.
+    for child, stop_signal in early:
+        if child not in signalled:
+            signalled.add(child)
+            child.send_signal(stop_signal)
+
+
+def stop_early():
+    # Each process started ahead that still runs is stopped, and waited for: the worker of the base
+    # graph ends its query and removes its worktree first, and a Bazel client cancels its build on SIGINT.
+    signal_early()
+    for child, _ in early:
+        try:
+            child.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            child.kill()
+
+
+def stop_on_signal(signum, frame):
+    # The worker of the base graph leads a process group of its own, so a signal to the inventory's
+    # group (a cancelled job, the checker's timeout) does not reach it: it gets its stop signal here,
+    # before this process waits for anything else (a query of the tree that ignores SIGTERM, for one).
+    # The exit then unwinds what this process was doing, and atexit waits for the processes started ahead.
+    for each in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(each, signal.SIG_IGN)
+    signal_early()
+    raise SystemExit(128 + signum)
+
+
+atexit.register(stop_early)
+for each in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+    signal.signal(each, stop_on_signal)
+early_base = early_compiler = None
+try:
+    early_change_base = change_base()
+    size_lists = all(Path(path).is_file() for path in ("bazel/test-size-exceptions.tsv", "bazel/test-case-exceptions.tsv"))
+    if early_change_base and size_lists and not sys.argv[3]:
+        early_base_rules = scratch / "early" / "base-rules.jsonl"
+        early_base_rules.parent.mkdir()
+        early_base = start_early([sys.executable, "-c", EARLY_BASE_GRAPH, early_change_base,
+                                  str(early_base_rules.parent), str(early_base_rules), str(os.getpid())],
+                                 "early-base-graph.log", signal.SIGTERM)
+    if early_change_base and size_lists and os.environ.get("LEGION_INVENTORY_OWN_OUTPUT_BASES") == "true":
+        changed = set(subprocess.run(["git", "diff", "--name-only", "--no-renames", "-z", early_change_base, "--"],
+                                     capture_output=True, text=True, check=True).stdout.split("\0")) - {""}
+        if registration_scope(changed, introduced=BUN_TIMEOUTS_CHECK in tracked_files(early_change_base)) is None:
+            early_compiler = start_early([os.environ.get("BAZEL", "bazel"), "build", "//bazel/bun:typescript"],
+                                         "early-typescript.log", signal.SIGINT)
+except (OSError, ValueError, subprocess.CalledProcessError) as error:
+    print(f"test inventory: nothing starts ahead of the rule graph query: {error}", file=sys.stderr)
 
 try:
     graph = RuleGraph.load(sys.argv[2])
@@ -185,17 +352,19 @@ def manifest_text(path):
     return manifests.text(path) if path in tracked else None
 
 
-# A Bun runner holds the test files its command runs, read as the Bun timeout ratchet reads a
-# command (casecap.bun_timeouts.files_run); where that reader gives None, the test files of its
-# data count as run.
+# A Bun runner holds the test files its command runs, read as Bun reads the command
+# (casecap.bun_timeouts.files_run); where that gives None, the test files of its data count as
+# run. Where the reader cannot tell which files the command runs, the runner holds none of its
+# data, and the inventory names it (casecap.bun_timeouts.held_files).
 wrappers_of = {}
 for wrapper in service_wrappers:
     for runner in graph.values(wrapper, "test"):
         wrappers_of.setdefault(runner, []).append(wrapper)
 holders = set()
+unjudged = []
 for name in test_file_targets | go_binaries:
     kind = graph.rules[name].kind
-    runs = files_run(graph, name, manifest_text, tracked, wrappers_of.get(name, ()))
+    runs = held_files(graph, name, manifest_text, tracked, wrappers_of.get(name, ()), unjudged)
     data = graph.values(name, "data") if kind in ("sh_test", "sh_binary") and runs is None else ()
     for label in graph.values(name, "srcs") + data:
         path = path_of(label)
@@ -297,6 +466,7 @@ for path in sorted(manifests.rejected - set(workspace_manifest_paths)):
         problems.append(f"Bun manifests: {reason}, so no check reads it, and the other manifests stand")
 if not problems:
     print("every Bun test target that installs holds the lock inputs")
+problems.extend(sorted(unjudged))
 # The test case ratchet (the Go case-cap check among it) reads no package.json and runs whatever
 # the root manifest says; the root's one UNKNOWN comes only from the Bun lock input check above.
 # The ratchet runs while its lists are in the tree; the change that deletes them leaves the limits
@@ -308,10 +478,17 @@ if any(old_lists) and not all(old_lists):
     problems.append("test size ratchet: bazel/test-size-exceptions.tsv and bazel/test-case-exceptions.tsv "
                     "go together; this tree holds only one of them")
 elif all(old_lists):
-    result = check_test_sizes(
-        graph, scratch, check_cases=check_test_cases,
-        base_rules=Path(sys.argv[3]) if sys.argv[3] else None,
-    )
+    saved_base_rules = Path(sys.argv[3]) if sys.argv[3] else None
+    if early_base is not None and early_base.wait() == 0 and early_base_rules.is_file():
+        saved_base_rules = early_base_rules
+    elif early_base is not None:
+        try:
+            early_log = (scratch / "early-base-graph.log").read_text(errors="replace")[-2000:]
+        except OSError as error:
+            early_log = f"unreadable: {error}"
+        print(f"test inventory: the early query of the change base's rule graph failed, so the size ratchet "
+              f"queries it again (log: {early_log})", file=sys.stderr)
+    result = check_test_sizes(graph, scratch, check_cases=check_test_cases, base_rules=saved_base_rules)
     problems.extend(result.errors)
     for warning in result.warnings:
         print(f"::warning::{warning}")
@@ -352,6 +529,14 @@ try:
 except (QueryFailed, AttributeError, KeyError, OSError, TypeError, ValueError,
         subprocess.CalledProcessError) as error:
     problems.append(f"slow tests: comparison UNKNOWN: {error}")
+# A row whose test target is gone shows in the tree alone, with or without a change base. A file that
+# cannot be read or parsed already gave a finding in the block above (slow_tests.check's refusal, or
+# comparison UNKNOWN), so it gives no second one here.
+try:
+    slow_rows = slow_tests.read_rows(slow_tests.Tree().read(slow_tests.EXCEPTIONS) or "", slow_tests.EXCEPTIONS)
+except (OSError, ValueError):
+    slow_rows = {}
+problems.extend(f"slow tests: {problem}" for problem in slow_tests.targetless_rows(graph, slow_rows))
 go_name_status = go_names.wait()
 print(f"test inventory: bazel/go/go_name_lists.py ended {time.monotonic() - names_started:.0f} s after it started")
 go_name_problems, go_name_warnings = name_list_verdict(scratch / "go-name-records", go_name_status)
@@ -375,7 +560,10 @@ if result is not None and result.caps is not None:
 report_errors(problems)
 PY
 
-BAZEL=$bazel PYTHONDONTWRITEBYTECODE=1 python3 -c "$READ_GRAPH" "$scratch" "${rules:-$scratch/rules.jsonl}" "$base_rules" || exit 1
+reading=1
+BAZEL=$bazel PYTHONDONTWRITEBYTECODE=1 python3 -c "$READ_GRAPH" "$scratch" "${rules:-$scratch/rules.jsonl}" "$base_rules" &
+wait "$!" || exit 1
+reading=
 cut -f 1 "$scratch/holders" | LC_ALL=C sort -u > "$scratch/other-held"
 
 LC_ALL=C sort -u -o "$scratch/go" "$scratch/go"

@@ -14,14 +14,19 @@ body: |-
   asked for once more.
   The repair and the backfill no longer fill `ENVOY_NOTIFICATIONS`, the NATS stream that webhooks come in
   on. The repair stops asking for lost objects at 60% of the stream's byte limit and for incomplete ones
-  at 65%. `ci-backfill` stops at 55%, exits with 1 and records no full backfill. For each App
-  installation, a pass also ends at 6 MB of answers for lost objects and at 4 MB for incomplete ones.
+  at 65%. `ci-backfill` stops at 55% and exits with 1. If heads of open pull requests are still unread
+  then, it records no full backfill. For each App installation, a pass also ends at 6 MB of answers for
+  lost objects and at 4 MB for incomplete ones.
   New metrics: `envoy_dispatch_ci_repair_owed_objects{account,installation}` and
   `envoy_dispatch_ci_repair_drain_seconds_estimate{account,installation}` for the lost objects that wait,
   and `envoy_dispatch_ci_repair_stream_stop{reads}`, 1 where the stream stopped the last pass's `lost` or
   `owed` reads.
   A pass ends each of its three reads of the view `ci_repair_needs` after 20 seconds and goes on without
   it. `envoy_dispatch_ci_repair_needs_read_timeouts_total{read}` counts these reads.
+  Until every Dispatch process runs a release whose changelog says that the repair searches its needs by
+  changed commits, turn `ENVOY_GITHUB_CI_COPIES` on at no listener, and run no `ci-lane activate`, no
+  full CI backfill and no `ci-lane serve`. The copies alone fill the CI record, and from about 31,000
+  commits the repair's search ends at its limit and reads no incomplete object.
   New lines that start `dispatch ci repair:`. WARNING: `a read of the owed objects ran out of time, so the
   pass goes on without it`, `the stream of the answers is too full, so these reads stop for this pass` and
   `no recent answer of GitHub names the highest count of this limit; the reads that draw on it wait for the

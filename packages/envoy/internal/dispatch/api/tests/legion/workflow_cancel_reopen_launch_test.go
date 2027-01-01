@@ -5,52 +5,16 @@ package legion_test
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
-
-func cancelThroughParent(t *testing.T, rig testserver.TaskWorkflowRig, status string) (cancel, reopen func()) {
-	t.Helper()
-	person := testserver.TourPerson("alice")
-	parent := rig
-	parent.Issue = apitest.DecodeBody[apitest.TourIssue](t, apitest.WantStatus(t, "create the Legion parent",
-		apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues", map[string]any{
-			"project": core.LegionProjectOfForTest(rig.Issue.Key), "title": "The parent of the work", "labels": []string{"legion"}, "force": true,
-		}, "alice"), http.StatusCreated))
-	apitest.WantStatus(t, "attach the child to its parent", rig.Call(t, http.MethodPatch, "", person,
-		map[string]any{"parent": parent.Issue.Key}), http.StatusOK)
-	architect := rig.Worker(t, "session-cancelling-architect")
-	apitest.WantStatus(t, "the daemon publishes the parent's proven architect",
-		parent.Call(t, http.MethodPut, "/role-holder-session-set", rig.Daemon, map[string]any{
-			"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: architect.Token}},
-		}), http.StatusOK)
-	cancel = func() {
-		t.Helper()
-		apitest.WantStatus(t, "the parent's architect cancels the unfinished child", rig.Call(t, http.MethodPost, "/close", architect, map[string]any{
-			"request_id": uuid.NewString(), "expected_revision": apitest.IssueLastSeq(t, rig.Database, rig.Issue.Key),
-			"reason": "The parent no longer wants the work.",
-		}), http.StatusOK)
-		state := apitest.DecodeBody[issues.IssueCloseStateForTest](t, apitest.WantStatus(t, "read the close", rig.Call(t, http.MethodGet, "/close", person, nil), http.StatusOK))
-		if state.Disposition == nil || *state.Disposition != model.IssueCloseCancelled || state.FoldedInto != "" {
-			t.Fatalf("the close is %+v, want a cancellation that is not a fold", state)
-		}
-	}
-	reopen = func() {
-		t.Helper()
-		apitest.WantStatus(t, "a person reopens the child", rig.Call(t, http.MethodPatch, "", person, map[string]any{"status": status}), http.StatusOK)
-	}
-	return cancel, reopen
-}
 
 func firstLaunch(t *testing.T, rig testserver.TaskWorkflowRig, attempt, team string, daemon, worker testserver.TourCaller) *httptest.ResponseRecorder {
 	t.Helper()
@@ -65,7 +29,7 @@ func TestAReopenAfterACancelLaunchesOnlyAnAttemptGrantedSince(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
 	rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
 	apitest.WantStatus(t, "move the work to testing", rig.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"), map[string]any{"status": "testing"}), http.StatusOK)
-	cancel, reopen := cancelThroughParent(t, rig, "testing")
+	_, cancel, reopen := cancelThroughParent(t, rig, "testing")
 	team := uuid.NewString()
 	before := rig.Take(t, "work", team)
 	cancel()
@@ -89,7 +53,7 @@ func TestARetryGrantedToACancelledTeamDoesNotLaunchAfterTheReopen(t *testing.T) 
 		map[string]any{"id": "work", "role": "implementer"},
 		map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}})
 	taker, team := testserver.ActiveTaskTeam(t, source.RouteTour)
-	cancel, reopen := cancelThroughParent(t, taker, "in_progress")
+	_, cancel, reopen := cancelThroughParent(t, taker, "in_progress")
 	work := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take the work for the outside team", source.Call(t, http.MethodPost, "/tasks/work/take",
 		taker.Daemon, apitest.OutsideTaskTakeBody(taker.Issue.Key, team, source.Revision(t, "work"), apitest.SettlementRepo, "implementer")), http.StatusOK)).Attempt
 	worker := taker.Worker(t, "session-cancelled-team-worker")
@@ -109,4 +73,32 @@ func TestARetryGrantedToACancelledTeamDoesNotLaunchAfterTheReopen(t *testing.T) 
 	}
 	reopen()
 	apitest.RequireRefused(t, firstLaunch(t, source.TaskWorkflowRig, retry.ID, team, taker.Daemon, taker.Worker(t, "session-late-retry")), http.StatusConflict, "RUN_REPORT_CONFLICT")
+}
+
+// TestChildRunWithoutMergeReleasesParentOnVerifiedClose is the verified close that releases the
+// parent; this is the cancelled one beside it.
+func TestACancelledChildCloseCompletesNoParentTask(t *testing.T) {
+	t.Parallel()
+	child := testserver.NewTaskWorkflowRig(t)
+	child.SetPlan(t, apitest.GraphTask("work"))
+	apitest.WantStatus(t, "start the child", child.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
+		map[string]any{"status": "in_progress"}), http.StatusOK)
+	parent, cancel, _ := cancelThroughParent(t, child, "in_progress")
+	delegate := apitest.GraphTask("delegate")
+	delegate["child_issue"] = child.Issue.Key
+	parent.SetPlan(t, delegate, apitest.GraphTask("wait", "delegate"))
+	requireWaiting := func(when string) {
+		t.Helper()
+		slots := testserver.ReadDependencyWorkflow(t, parent).Tasks
+		index := slices.IndexFunc(slots, func(slot workflowstore.TaskSlot) bool { return slot.ID == "wait" })
+		if index < 0 {
+			t.Fatalf("%s the parent's plan has no task wait: %+v", when, slots)
+		}
+		if slot := slots[index]; slot.Ready || len(slot.DependencyInputs) != 0 {
+			t.Fatalf("%s the parent's task wait = %+v, want it waiting with no input from %s", when, slot, child.Issue.Key)
+		}
+	}
+	requireWaiting("before the child's close")
+	cancel()
+	requireWaiting("after the child's cancelled close")
 }

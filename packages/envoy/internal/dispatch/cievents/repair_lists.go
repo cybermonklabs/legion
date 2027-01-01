@@ -24,11 +24,6 @@ const (
 	suitesOnCommitList = 1000
 )
 
-type headKey struct {
-	repo, sha string
-	interior  bool
-}
-
 type knownHead struct {
 	owed   map[string][]receiptDebt
 	checks []int64
@@ -171,14 +166,13 @@ type owedRun struct {
 }
 
 type runsWindow struct {
-	repo     string
-	from     int64
-	interior bool
+	repo string
+	from int64
 }
 
 type objectList struct {
 	request  repairRequest
-	head     headKey
+	head     lossHead
 	run      int64
 	from, to time.Time
 	page     int
@@ -188,17 +182,15 @@ type objectList struct {
 const owedFrom = `from ci_receipt_debts r
 	where r.stream_epoch = $1 and r.raw_stream = $2 and r.repo = $3
 		and r.raw_seq > r.claimed_through and r.raw_seq > r.answered_through and not r.recovery_checked
-		and case when $4::bigint[] is null
-			then exists (select 1 from ci_loss_recovery l where l.id = any($5) and r.raw_seq between l.first_seq and l.last_seq)
-			else r.raw_seq = any($4) end
+		and exists (select 1 from ci_loss_recovery l where l.id = any($4) and r.raw_seq between l.first_seq and l.last_seq)
 		and exists (select 1 from ci_receipt_uncovered u where
 			(u.repo, u.head_sha, u.kind, u.object_id, u.context, u.attempt, u.stream_epoch, u.delivery_guid) =
 			(r.repo, r.head_sha, r.kind, r.object_id, r.context, r.attempt, r.stream_epoch, r.delivery_guid))
 		and not exists (select 1 from ci_event_parked x where x.delivery = r.delivery_guid and x.kind = r.kind and x.reason in ('no_handler', 'lock_conflict'))`
 
-const owedAtHead = `select distinct on (r.kind, r.object_id, r.attempt) r.repo, r.head_sha, r.kind, r.object_id, r.context, r.attempt,
+const owedReceiptsAtHead = `select distinct on (r.kind, r.object_id, r.attempt) r.repo, r.head_sha, r.kind, r.object_id, r.context, r.attempt,
 		r.stream_epoch, r.raw_seq, r.delivery_guid, coalesce(r.receipt_seq, 0)
-	` + owedFrom + ` and r.head_sha = $6 and r.kind <> 'status'
+	` + owedFrom + ` and r.head_sha = $5 and r.kind <> 'status'
 	order by r.kind, r.object_id, r.attempt, r.raw_seq, coalesce(r.receipt_seq, 0)`
 
 const knownAtHead = `select
@@ -228,7 +220,7 @@ const headsOwingNoJob = `select h.repo, h.sha from unnest($1::text[], $2::text[]
 const owedRunsOfRepository = `select distinct on (r.object_id) r.repo, r.head_sha, r.kind, r.object_id, r.context, r.attempt,
 		r.stream_epoch, r.raw_seq, r.delivery_guid, coalesce(r.receipt_seq, 0),
 		least(r.received_at, (select w.run_started_at from ci_workflow_runs w where w.run_id = r.object_id and w.run_attempt = 1))
-	` + owedFrom + ` and r.kind = 'workflow_run' and r.attempt = 1 and r.raw_seq between $6 and $7
+	` + owedFrom + ` and r.kind = 'workflow_run' and r.attempt = 1 and r.raw_seq between $5 and $6
 			and not exists (select 1 from ci_workflow_runs n where n.run_id = r.object_id and n.run_attempt > 1)
 			and not exists (select 1 from ci_receipt_debts n where n.repo = r.repo and n.head_sha = r.head_sha and n.kind = r.kind
 				and n.object_id = r.object_id and n.attempt > 1)
@@ -239,13 +231,13 @@ func (d *receiptDebt) columns() []any {
 		&d.epoch, &d.rawSeq, &d.delivery, &d.receiptSeq}
 }
 
-func (s *RepairStep) knownHead(ctx context.Context, sc *accountScan, d receiptDebt, interior bool) (*knownHead, error) {
-	key := headKey{d.object.Repo, d.object.HeadSHA, interior}
+func (s *RepairStep) knownHead(ctx context.Context, sc *accountScan, d receiptDebt) (*knownHead, error) {
+	key := lossHead{d.object.Repo, d.object.HeadSHA}
 	if known := sc.known[key]; known != nil {
 		return known, nil
 	}
-	owed, err := collect(ctx, s.Pool, owedAtHead, (*receiptDebt).columns, d.epoch, s.Publisher.CopyStream(), key.repo,
-		sc.provedInside(interior), sc.rangeIDs(), key.sha)
+	owed, err := collect(ctx, s.Pool, owedReceiptsAtHead, (*receiptDebt).columns, d.epoch, s.Publisher.CopyStream(), key.repo,
+		sc.rangeIDs(), key.sha)
 	if err != nil {
 		return nil, err
 	}
@@ -270,7 +262,7 @@ func (s *RepairStep) knownHead(ctx context.Context, sc *accountScan, d receiptDe
 	for run, at := range updated {
 		runs.first[run] = runs.first[run].updated(at)
 	}
-	for run, asked := range runs.kept.of(lossHead{key.repo, key.sha}) {
+	for run, asked := range runs.kept.of(key) {
 		runs.first[run] = runs.first[run].listed(asked, runs.behind)
 	}
 	sc.known[key] = known
@@ -298,13 +290,13 @@ func (sc *accountScan) shownBeside(list repairRequest, listed []int64, id int64,
 	return page, sc.unread(owed, func(d receiptDebt) bool { return slices.Contains(on, d.object.ID) && of(d) })
 }
 
-func (s *RepairStep) listFor(ctx context.Context, sc *accountScan, d receiptDebt, interior bool) (objectList, error) {
+func (s *RepairStep) listFor(ctx context.Context, sc *accountScan, d receiptDebt) (objectList, error) {
 	o, reads := d.object, sc.reads
-	known, err := s.knownHead(ctx, sc, d, interior)
+	known, err := s.knownHead(ctx, sc, d)
 	if err != nil {
 		return objectList{}, err
 	}
-	list, beside := objectList{head: headKey{o.Repo, o.HeadSHA, interior}, page: 1}, owedBeside{}
+	list, beside := objectList{head: lossHead{o.Repo, o.HeadSHA}, page: 1}, owedBeside{}
 	switch {
 	case o.Kind == contracts.GithubWorkflowRun:
 		if beside.startedAgain = o.Attempt != 1 || reads.runs.newest[o.ID] > 1; !beside.startedAgain {
@@ -340,13 +332,6 @@ func (s *RepairStep) listFor(ctx context.Context, sc *accountScan, d receiptDebt
 	return list, nil
 }
 
-func (sc *accountScan) provedInside(interior bool) []int64 {
-	if interior {
-		return sc.interior.proved
-	}
-	return nil
-}
-
 func (sc *accountScan) rangeIDs() []int64 {
 	ids := make([]int64, len(sc.ready))
 	for i, c := range sc.ready {
@@ -357,12 +342,12 @@ func (sc *accountScan) rangeIDs() []int64 {
 
 func (s *RepairStep) showRuns(ctx context.Context, sc *accountScan, d receiptDebt, list *objectList) error {
 	const step = runsPerWindow / 2
-	window := runsWindow{d.object.Repo, d.rawSeq / step * step, list.head.interior}
+	window := runsWindow{d.object.Repo, d.rawSeq / step * step}
 	owed, loaded := sc.runs[window]
 	if !loaded {
 		var err error
 		owed, err = collect(ctx, s.Pool, owedRunsOfRepository, func(r *owedRun) []any { return append(r.debt.columns(), &r.created) },
-			d.epoch, s.Publisher.CopyStream(), window.repo, sc.provedInside(window.interior), sc.rangeIDs(), window.from, window.from+runsPerWindow)
+			d.epoch, s.Publisher.CopyStream(), window.repo, sc.rangeIDs(), window.from, window.from+runsPerWindow)
 		if err != nil {
 			return err
 		}
@@ -411,26 +396,17 @@ func (sc *accountScan) mayComeFromTheHead(known *knownHead, job int64) bool {
 	}) != nil
 }
 
-func (sc *accountScan) beside(d receiptDebt, interior bool) *readJob {
-	j := &readJob{debt: d, interior: interior}
-	if interior {
-		key := receiptObjectKey(d.object)
-		j.at = slices.IndexFunc(sc.interior.page, func(r lossReceipt) bool { return receiptObjectKey(r.object) == key })
-	}
-	return j
-}
-
 func (s *RepairStep) readREST(ctx context.Context, sc *accountScan, lead *readJob) error {
 	if sc.reads.alone[receiptObjectKey(lead.debt.object)] {
 		s.readLost(ctx, sc, lead)
 		return nil
 	}
-	list, err := s.listFor(ctx, sc, lead.debt, lead.interior)
+	list, err := s.listFor(ctx, sc, lead.debt)
 	if err != nil {
 		return err
 	}
 	if run := sc.runBefore(list); run != nil {
-		return s.readREST(ctx, sc, sc.beside(*run, lead.interior))
+		return s.readREST(ctx, sc, &readJob{debt: *run})
 	}
 	if list.request == readAlone {
 		s.readLost(ctx, sc, lead)
@@ -444,7 +420,7 @@ func (s *RepairStep) readList(ctx context.Context, sc *accountScan, list objectL
 	jobs := make([]*readJob, len(list.shows))
 	for i, d := range list.shows {
 		if jobs[i] = lead; d.object != lead.debt.object {
-			jobs[i] = sc.beside(d, lead.interior)
+			jobs[i] = &readJob{debt: d}
 		}
 		sc.take(jobs[i])
 	}
@@ -515,7 +491,7 @@ func (r *installationReads) readerOf(list objectList, more *bool) lanerepair.Gro
 				}
 			}
 			if entry != nil && receiptAnswerMatches(o.Kind, o.ID, o.Attempt, o.Name, o.HeadSHA, entry) {
-				answers[i] = []lanerepair.Answer{{Kind: o.Kind, ID: o.ID, Status: http.StatusOK, Phase: contracts.RepairPhaseObject, Body: entry}}
+				answers[i] = []lanerepair.Answer{{Kind: o.Kind, ID: o.ID, Status: http.StatusOK, Body: entry}}
 			}
 		}
 		return answers, nil

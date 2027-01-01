@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -117,15 +116,12 @@ const (
 	// crowdedLine is a message that arrived while its project's runner had stateMaxWaiting messages
 	// waiting, and that joined the whole read it owes (judgeCrowded): the read holds its events.
 	crowdedLine = "legion intake: a state message is dropped while its project's runner has the most messages waiting and a whole read is owed"
-	// earlierBuildLine is a starting point not taken while a Dispatch process of an earlier build
-	// is in the fleet, and a message of such a project, which is dropped.
-	earlierBuildLine = "legion intake: a Dispatch process of an earlier build is in the fleet, so no starting point is taken"
 )
 
 // refusedLine is the log line of a message the database refused for good, at WARN, on the delivery
 // that acknowledges it. A delivery that sends the message back to the stream, because it holds its
 // project's owed read, logs heldLine instead, and the message's next delivery is refused again.
-const refusedLine = "legion intake: the database refuses a state message for good, so it is finished and the project is read whole"
+const refusedLine = "legion intake: the database refuses a state message for good, so it is finished"
 
 // heldLine is the log line of a message that goes back to the stream unacknowledged because it
 // holds its project's owed whole read (cursor.readFor), at INFO, once each time it goes back: once
@@ -206,25 +202,13 @@ type Intake struct {
 	log *slog.Logger
 	// stateOptions are the options of the Client a whole read calls its daemon with (fetchWhole):
 	// none in a program, so every read shares the default transport and its production
-	// RequestTimeout. A test gives its own intake's reads a shorter window with WithTimeout (the
-	// rig's windowed), rather than replace http.DefaultTransport for every test of the process.
+	// RequestTimeout.
 	stateOptions []Option
 	// stateReaders is what a whole read presents to each project's daemon (fetchWhole): the
 	// read-only bearers of DISPATCH_LEGION_STATE_TOKEN_DIR, each only to the daemon URL
 	// DISPATCH_LEGION_STATE_TOKEN_URLS binds it to; the zero value presents none.
 	stateReaders StateReaders
-	// takeOverHook, when set, is handed takenOver's body at each take-over and runs it, at once or
-	// later, so a test can hold the body back until the messages its schedule needs are keyed. Nil
-	// outside tests: takenOver then runs its body itself.
-	takeOverHook func(body func())
-	// callQueued, when set, runs each time callRead has queued a project's starting point on the
-	// project's runner and the durable took it, with the project, so a test counts the calls
-	// queued. Nil outside tests.
-	callQueued func(project string)
-	// wakeHandled, when set, runs each time Run's wake loop has handled a signal of settingsWake,
-	// once SettingsChanged has returned, so each configured project's starting point is queued by
-	// then: a test knows from it that a wake it sent has been handled. Nil outside tests.
-	wakeHandled func()
+	intakeHooks
 
 	mu sync.Mutex
 	// reported is when each line of reportEvery was last logged for each project, for the lines
@@ -262,8 +246,7 @@ func NewIntake(natsClient *bus.Client, pool *store.Pool, leases delivery.Durable
 // newIntake is an intake on pool, reading the settings again on each signal of settingsWake and
 // presenting the read-only bearers readers holds (the zero value for none), with every field
 // NewIntake makes but the durable: the wall clock, the hand-back, the retry waits and every map.
-// NewIntake completes it with the durable, and ReadWhole uses it as it is: its read runs on no
-// runner of a durable.
+// NewIntake completes it with the durable.
 func newIntake(pool *store.Pool, settingsWake <-chan struct{}, readers StateReaders) *Intake {
 	return &Intake{pool: pool, settingsWake: settingsWake, stateReaders: readers, clock: clock.Real(),
 		handBackAfter: delivery.HeldMessage.HandBackAfter, firstRetry: applyFirstRetry, lastRetry: applyLastRetry,
@@ -337,9 +320,7 @@ func (in *Intake) Run(ctx context.Context) {
 					return
 				case <-in.settingsWake:
 					in.SettingsChanged(ctx)
-					if in.wakeHandled != nil {
-						in.wakeHandled()
-					}
+					in.intakeHooks.afterWakeHandled()
 				}
 			}
 		})
@@ -389,15 +370,9 @@ func (in *Intake) subscribing() {
 // takenOver is the durable's take-over callback (delivery.NewHeldDurable): once a take-over has
 // bound the durable, its first creation included, it queues SettingsChanged on settingsKey's
 // runner. The callback runs on the durable's run loop, which waits for it, so it only queues the
-// settings read and does not make it. Where a test set takeOverHook, takenOver hands it that body
-// to run instead of running it.
+// settings read and does not make it.
 func (in *Intake) takenOver() {
-	body := func() { in.durable.Queue(settingsKey, in.SettingsChanged) }
-	if in.takeOverHook != nil {
-		in.takeOverHook(body)
-		return
-	}
-	body()
+	in.intakeHooks.runAfterTakeOver(func() { in.durable.Queue(settingsKey, in.SettingsChanged) })
 }
 
 // startingPoint reads project's daemon whole where its observations have no starting point
@@ -405,9 +380,8 @@ func (in *Intake) takenOver() {
 // is owed for, and reads nothing otherwise (cursor.readFor, called with no message): where a
 // message holds the owed read, the starting read included, the message's redelivery makes it. A
 // settings change and a take-over queue it (SettingsChanged), and so does a message of a store the
-// project's cursor drops (callRead). It takes no starting point while a Dispatch process of an
-// earlier build is in the fleet (startBlocked). It runs on the project's runner; a database step
-// that fails is tried again in place until it succeeds or the handling ends.
+// project's cursor drops (callRead). It runs on the project's runner; a database step that fails is
+// tried again in place until it succeeds or the handling ends.
 //
 // wake is whether a write's wake or a take-over calls it (SettingsChanged). Such a call that finds
 // the starting read not due, since the project's newest whole read began less than ReadRetryAfter
@@ -437,12 +411,6 @@ func (in *Intake) startingPoint(ctx context.Context, project string, wake bool) 
 			}
 			return outcomeDone, nil
 		}
-		if blocked, err := in.startBlocked(ctx, answer.reason); err != nil || blocked {
-			if blocked {
-				in.reportEvery(earlierBuildLine, project)
-			}
-			return outcomeDone, err
-		}
 		recorded, err := in.readWhole(ctx, answer.of(setting), &pending)
 		if err != nil {
 			return outcomeDone, err
@@ -465,13 +433,6 @@ func (in *Intake) startLater(project string, d time.Duration) {
 	in.clock.AfterFunc(d, func() {
 		in.durable.Queue(project, func(ctx context.Context) { in.startingPoint(ctx, project, false) })
 	})
-}
-
-func (in *Intake) startBlocked(ctx context.Context, reason string) (bool, error) {
-	if reason != ReadReasonStart {
-		return false, nil
-	}
-	return processes.EarlierLegionIntake(ctx, in.pool)
 }
 
 // messageKey keys a state message by the project its payload names, so one runner applies a
@@ -529,9 +490,6 @@ const (
 	// outcomeBeyond is a message still past the next sequence after a good whole read it called
 	// for (judge).
 	outcomeBeyond
-	// outcomeEarlierBuild is a message of a project with no starting point while a Dispatch
-	// process of an earlier build is in the fleet (startBlocked).
-	outcomeEarlierBuild
 	// outcomeAgain is an attempt to make again at once: a whole read the project's setting moved
 	// under, or a message whose whole read was just made (applyMessage).
 	outcomeAgain
@@ -625,8 +583,6 @@ func (in *Intake) deliver(m delivery.HeldMessage) {
 			"lastSeq", logValue(attempt.cursor.lastSeq), "reason", attempt.reason)...)
 	case outcomeBeyond:
 		in.reportEvery(beyondLine, message.Project, append(sequences, "stateSeq", logValue(attempt.cursor.lastSeq))...)
-	case outcomeEarlierBuild:
-		in.reportEvery(earlierBuildLine, message.Project, sequences...)
 	}
 }
 

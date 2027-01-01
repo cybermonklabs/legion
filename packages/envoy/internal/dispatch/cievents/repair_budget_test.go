@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -167,6 +168,7 @@ type budgetGitHub struct {
 	mismatched     map[string]bool
 	serverError    map[string]bool
 	stalled        string
+	stallOver      chan struct{}
 	onRedirect     func()
 	limited        map[string]bool
 	altRepo        string
@@ -234,12 +236,12 @@ func (g *budgetGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		g.mu.Lock()
-		stalled := parts[1] == g.stalled || parts[1]+"/"+parts[2] == g.stalled
+		stalled, over := parts[1] == g.stalled || parts[1]+"/"+parts[2] == g.stalled, g.stallOver
 		g.mu.Unlock()
 		if stalled {
 			select {
 			case <-r.Context().Done():
-			case <-time.After(5 * time.Second):
+			case <-over:
 			}
 			http.Error(w, `{"message":"Service Unavailable"}`, http.StatusServiceUnavailable)
 			return
@@ -761,6 +763,39 @@ func ackAnswers(t *testing.T, js natsgo.JetStreamContext) {
 	ackPending(t, js, testnatsstream.NotificationsStream, cievidence.NotificationsDurable)
 }
 
+func fetchOpen(t *testing.T, js natsgo.JetStreamContext, stream, durable string) []*natsgo.Msg {
+	t.Helper()
+	info, err := js.ConsumerInfo(stream, durable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub, err := js.PullSubscribe(info.Config.FilterSubject, "", natsgo.Bind(stream, durable))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var open []*natsgo.Msg
+	for want := int(info.NumPending) + info.NumAckPending; len(open) < want; {
+		more, err := sub.Fetch(want-len(open), natsgo.Context(t.Context()))
+		if err != nil {
+			t.Fatalf("fetch %d messages of %s: %v after %d", want, durable, err, len(open))
+		}
+		open = append(open, more...)
+	}
+	if len(open) == 0 {
+		t.Fatalf("%s holds no open message", durable)
+	}
+	return open
+}
+
+func settle(t *testing.T, open []*natsgo.Msg, answer func(*natsgo.Msg, ...natsgo.AckOpt) error) {
+	t.Helper()
+	for _, msg := range open {
+		if err := answer(msg, natsgo.Context(t.Context())); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func ackPending(t *testing.T, js natsgo.JetStreamContext, stream, durable string) {
 	t.Helper()
 	info, err := js.ConsumerInfo(stream, durable)
@@ -823,7 +858,7 @@ func answersAfter(t *testing.T, js natsgo.JetStreamContext, after uint64) (last 
 			t.Fatalf("read message %d: %v", seq, err)
 		}
 		msg, err := Decode(Raw{Subject: stored.Subject, Data: stored.Data, StreamEpoch: envoybustest.StreamEpoch(info.Created), StreamSeq: seq,
-			PublishedAt: stored.Time, CanHold: func() bool { return true }, Hold: func(string, string, func(HeldMessage)) {}})
+			PublishedAt: stored.Time})
 		if err != nil {
 			t.Fatalf("decode message %d: %v", seq, err)
 		}
@@ -831,6 +866,28 @@ func answersAfter(t *testing.T, js natsgo.JetStreamContext, after uint64) (last 
 		answers = append(answers, msg)
 	}
 	return info.State.LastSeq, answers
+}
+
+func (rig *budgetRig) passBehindAStalledLookup(stalled, account string, answers int) {
+	rig.t.Helper()
+	over := make(chan struct{})
+	defer close(over)
+	rig.github.mu.Lock()
+	rig.github.stalled, rig.github.stallOver = stalled, over
+	rig.github.mu.Unlock()
+	ctx, cancel := context.WithCancel(rig.t.Context())
+	defer cancel()
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		rig.step.Run(ctx, time.Now().Add(time.Minute))
+	}()
+	testwait.Until(rig.t, fmt.Sprintf("%d stored answers of %s", answers, account), func() (int, bool) {
+		stored := rig.storedAnswers(account)
+		return stored, stored == answers
+	})
+	cancel()
+	<-ended
 }
 
 func (rig *budgetRig) startProcess() {
@@ -855,8 +912,8 @@ func (rig *budgetRig) startProcess() {
 		t.Fatal(err)
 	}
 	rig.client, rig.metrics = client, metrics.New()
-	rig.step = NewRepairStep(rig.pool, &lanerepair.Publisher{Bus: rig.bus, GitHub: rig.client, Readers: Readers(),
-		RawStream: cievidence.CopiesStream}, DefaultWaits, slog.New(slog.NewJSONHandler(rig.logs, nil)), rig.metrics)
+	rig.step = NewRepairStep(rig.pool, &lanerepair.Publisher{Bus: rig.bus, GitHub: rig.client, Readers: Readers()},
+		DefaultWaits, slog.New(slog.NewJSONHandler(rig.logs, nil)), rig.metrics)
 }
 
 func (rig *budgetRig) seen(a *budgetAccount) {
@@ -2121,19 +2178,16 @@ func TestAReleasedClaimIsNotKeptByAReceiptArrivingAcrossTheRelease(t *testing.T)
 
 // An installation's reads that are ready go while a later lookup of the same installation waits.
 // acme's 5 receipts of a repository whose installation Dispatch knows come before 5 of a repository
-// whose lookup GitHub holds past the 3 s pass. The pass reads the 5 known objects while the lookup
+// whose lookup GitHub holds until the pass ends. The pass reads the 5 known objects while the lookup
 // waits, and the other 5 receipts stay owed. The control: a pass that looked up every repository of
-// the installation before its first read would spend its 3 s on the lookup and read nothing.
+// the installation before its first read would wait for the lookup and read nothing.
 func TestReadyReadsDoNotWaitForALaterLookup(t *testing.T) {
 	t.Parallel()
 	acme := &budgetAccount{name: "acme", id: 101, objects: 5, late: 5, used: 1, reset: time.Now().Add(30 * time.Minute).Truncate(time.Second)}
 	rig := newBudgetRig(t, budgetSetup{}, acme)
 	rig.seen(acme)
-	rig.github.mu.Lock()
-	rig.github.stalled = acme.name + "/" + lateRepo
-	rig.github.mu.Unlock()
 	rig.step.ReadPace = time.Millisecond
-	rig.step.Run(t.Context(), time.Now().Add(3*time.Second))
+	rig.passBehindAStalledLookup(acme.name+"/"+lateRepo, acme.name, acme.objects)
 	if got := rig.github.taken()[acme.name].reads; got != acme.objects {
 		t.Errorf("with the later lookup stalled the pass read %d of the %d ready objects, want all", got, acme.objects)
 	}
@@ -2715,10 +2769,10 @@ func lockWaitIn(ctx context.Context, pool *store.Pool, bound time.Duration) {
 }
 
 // One installation whose lookup stalls does not hold up another's reads in the same proven range.
-// aardvark's repository is not in the installation cache and GitHub holds its lookup past the
-// pass; widgets' window is seen. The pass, 3 s long, reads widgets' objects while aardvark's
-// lookup waits, and aardvark's receipts stay owed. The control: a pass that named every
-// installation before any read would spend its 3 s on aardvark's lookup and read nothing.
+// aardvark's repository is not in the installation cache and GitHub holds its lookup until the
+// pass ends; widgets' window is seen. The pass reads widgets' objects while aardvark's lookup
+// waits, and aardvark's receipts stay owed. The control: a pass that named every installation
+// before any read would wait for aardvark's lookup and read nothing.
 func TestAStalledLookupDoesNotHoldUpAnotherInstallationsReads(t *testing.T) {
 	t.Parallel()
 	reset := time.Now().Add(30 * time.Minute).Truncate(time.Second)
@@ -2726,11 +2780,8 @@ func TestAStalledLookupDoesNotHoldUpAnotherInstallationsReads(t *testing.T) {
 	widgets := &budgetAccount{name: "widgets", id: 202, objects: 20, used: 1, reset: reset}
 	rig := newBudgetRig(t, budgetSetup{}, aardvark, widgets)
 	rig.seen(widgets)
-	rig.github.mu.Lock()
-	rig.github.stalled = aardvark.name
-	rig.github.mu.Unlock()
 	rig.step.ReadPace = time.Millisecond
-	rig.step.Run(t.Context(), time.Now().Add(3*time.Second))
+	rig.passBehindAStalledLookup(aardvark.name, widgets.name, widgets.objects)
 	if got := rig.github.taken()[widgets.name].reads; got != widgets.objects {
 		t.Errorf("with aardvark's lookup stalled, widgets read %d of its %d objects, want all", got, widgets.objects)
 	}
@@ -2809,4 +2860,39 @@ func TestOwnerGroupsOfOneInstallationShareItsRequestsInFlight(t *testing.T) {
 		t.Errorf("with acme's read of installation 101 in flight at %d of %d, ACME's permit answered %v, want the ceiling",
 			used, gitHubLimit, err)
 	}
+}
+
+func TestAWaitForATurnEndsWithItsContext(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		began := time.Now()
+		r := &installationReads{pass: &repairPass{}, last: began, pace: time.Hour, deadline: began.Add(2 * time.Hour)}
+		ctx, cancel := context.WithTimeoutCause(t.Context(), time.Minute, errors.New("the cause of the end"))
+		defer cancel()
+		err := r.awaitTurn(ctx, func() error { return nil }, false, githubrate.Core)
+		if waited := time.Since(began); !errors.Is(err, context.DeadlineExceeded) || waited != time.Minute {
+			t.Errorf("a turn an hour away answered %v after %v, want the context's end after a minute", err, waited)
+		}
+	})
+}
+
+func TestAWaitToReadTheCountAgainEndsWithItsContextAndGivesTheLastFailure(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		asked := 0
+		unnamedAtFirst := func(int64, string, func(githubrate.Window) int, time.Duration, bool) (*githubrate.Ticket, githubrate.AdmitResult) {
+			if asked++; asked > 1 {
+				return nil, githubrate.AdmitResult{Verdict: githubrate.AtCeiling}
+			}
+			return nil, githubrate.AdmitResult{Verdict: githubrate.NeedProbe}
+		}
+		step := &RepairStep{Publisher: &lanerepair.Publisher{}, CountRetryPace: time.Hour, CountRetryFor: 2 * time.Hour}
+		began := time.Now()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		_, err := step.readCountInTime(ctx, &installationReads{admit: unnamedAtFirst}, 101)
+		if waited := time.Since(began); asked != 1 || !errors.Is(err, githubapp.ErrNoAppKey) || waited != time.Minute {
+			t.Errorf("a count to be read again in an hour answered %v after %v, with its limits looked up %d times, want the first try's failure after a minute and one lookup", err, waited, asked)
+		}
+	})
 }

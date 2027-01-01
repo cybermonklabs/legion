@@ -20,6 +20,7 @@ go_library(
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/cievidence",
+        "//packages/envoy/githubbody",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/loadtest/exactwait",
         "//packages/envoy/testnatsstream",
@@ -58,8 +59,10 @@ go_test(
     embed = [":ci-webhook-replay_lib"],
     deps = [
         "//packages/envoy/envoybus/envoybustest",
+        "//packages/envoy/githubbody",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/loadtest/exactwait",
+        "//packages/envoy/roundtrip",
         "//packages/envoy/testnatsstream",
         "@com_github_google_uuid//:uuid",
     ],

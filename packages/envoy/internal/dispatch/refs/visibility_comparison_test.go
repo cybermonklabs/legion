@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/model/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -347,10 +348,10 @@ func TestRunInteractionVisibilityUsesPersonScopeAndShortAnswersUseTheWholeCreden
 	const short = "66666666-6666-4666-8666-666666666666"
 	at := time.Unix(1700000000, 0)
 	alice := "alice"
-	owner := model.BrowserActor(alice)
+	owner := modeltest.BrowserActor(alice)
 	withScope := model.Actor{Kind: "session", Owner: &alice, Credential: &model.Credential{Scopes: []string{model.ScopePerson}}}
 	withoutScope := owner.Recorded()
-	other := model.BrowserActor("bob")
+	other := modeltest.BrowserActor("bob")
 
 	nodes, tuples := graphstore.AgentInteractionFacts(graphstore.AgentInteraction{
 		ID: run, Conversation: run, Author: graphstore.AgentRunAuthor(alice), At: at,

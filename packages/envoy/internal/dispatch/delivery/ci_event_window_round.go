@@ -27,15 +27,8 @@ const (
 	roundLockWait       = `set local lock_timeout = '10ms'`
 	readDeadlockTimeout = `select current_setting('deadlock_timeout')::interval`
 
-	saveView    = `savepoint window_view`
-	undoView    = `rollback to savepoint window_view`
-	releaseView = `release savepoint window_view`
-
 	checkViewCause = `set constraints pull_request_event_window_checks_cause_insert, pull_request_event_window_checks_cause_update immediate`
 	deferViewCause = `set constraints pull_request_event_window_checks_cause_insert, pull_request_event_window_checks_cause_update deferred`
-
-	saveJournal = `savepoint window_journal`
-	undoJournal = `rollback to savepoint window_journal`
 )
 
 func (w CIWindow) writeViews(ctx context.Context, pool *store.Pool, writes []viewWrite) {
@@ -96,43 +89,45 @@ func (w CIWindow) writeRound(ctx context.Context, pool *store.Pool, writes []vie
 }
 
 func (w CIWindow) writeView(ctx context.Context, pool *store.Pool, tx pgx.Tx, open *pgx.Batch, write *viewWrite, later bool) (locked bool, lost error) {
-	open.Queue(saveView)
-	if err := pool.SendTxBatchInOneTrip(ctx, tx, open).Close(); err != nil {
+	if open.Len() > 0 {
+		if err := pool.SendTxBatchInOneTrip(ctx, tx, open).Close(); err != nil {
+			return false, err
+		}
+	}
+	savepoint, err := tx.Begin(ctx)
+	if err != nil {
 		return false, err
 	}
-	askErr, err := w.recordPull(context.WithValue(ctx, windowRefusedKey{}, &write.refused), tx, write.ref.Repo, write.number, write.ref.SHA, write.read.view)
-	blocked := func(err error) bool { return later && store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) }
-	if err == nil && blocked(askErr) {
-		askErr, err = nil, askErr
+	_, _, err = writeWindowObservation(context.WithValue(ctx, windowRefusedKey{}, &write.refused), tx, write.ref.Repo, write.number, write.ref.SHA, write.read.view, nil)
+	if err == nil {
+		cause := &pgx.Batch{}
+		cause.Queue(checkViewCause)
+		cause.Queue(deferViewCause)
+		err = pool.SendTxBatchInOneTrip(ctx, tx, cause).Close()
 	}
 	if err == nil {
-		keep := &pgx.Batch{}
-		keep.Queue(checkViewCause)
-		keep.Queue(deferViewCause)
-		keep.Queue(releaseView)
-		err = pool.SendTxBatchInOneTrip(ctx, tx, keep).Close()
+		return false, nil
 	}
-	if err != nil {
-		if _, undoErr := tx.Exec(ctx, undoView); undoErr != nil {
-			return false, errors.Join(err, undoErr)
-		}
-		if blocked(err) {
-			write.refused = false
-			return true, nil
-		}
+	if undoErr := savepoint.Rollback(ctx); undoErr != nil {
+		return false, errors.Join(err, undoErr)
 	}
-	if err := errors.Join(askErr, err); err != nil {
-		write.err = fmt.Errorf("record the window's view of %s#%d at %s: %w", write.ref.Repo, write.number, write.ref.SHA, err)
+	if later && store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+		write.refused = false
+		return true, nil
 	}
+	write.err = fmt.Errorf("record the window's view of %s#%d at %s: %w", write.ref.Repo, write.number, write.ref.SHA, err)
 	return false, nil
 }
 
 func journalRound(ctx context.Context, pool *store.Pool, tx pgx.Tx, writes []viewWrite) bool {
+	savepoint, err := tx.Begin(ctx)
+	if err != nil {
+		return false
+	}
 	reads, inserts := &pgx.Batch{}, &pgx.Batch{}
 	reads.Queue(roundLockWait)
-	reads.Queue(saveJournal)
 	for _, write := range writes {
-		reads.Queue(requiredWindowChecks, write.ref.Repo, write.number, write.ref.SHA).QueryRow(func(row pgx.Row) error {
+		reads.Queue(legacyWindowCheckRunQuery, write.ref.Repo, write.number, write.ref.SHA).QueryRow(func(row pgx.Row) error {
 			events, err := windowCheckRunEvents(row, write.number, write.ref.SHA, write.read.head)
 			for _, event := range events {
 				inserts.Queue(insertWindowEvent, windowEventRow(write.ref.Repo, event)...)
@@ -140,13 +135,13 @@ func journalRound(ctx context.Context, pool *store.Pool, tx pgx.Tx, writes []vie
 			return err
 		})
 	}
-	err := pool.SendTxBatchInOneTrip(ctx, tx, reads).Close()
+	err = pool.SendTxBatchInOneTrip(ctx, tx, reads).Close()
 	if err == nil && inserts.Len() > 0 {
 		err = pool.SendTxBatchInOneTrip(ctx, tx, inserts).Close()
 	}
 	if err == nil {
 		return true
 	}
-	_, _ = tx.Exec(ctx, undoJournal)
+	_ = savepoint.Rollback(ctx)
 	return false
 }

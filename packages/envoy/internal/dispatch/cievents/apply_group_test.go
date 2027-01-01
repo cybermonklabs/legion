@@ -614,7 +614,8 @@ func TestABadEventOfABatchIsSetAsideAlone(t *testing.T) {
 // TestABadEventOfALargeBatchSendsOnlyItsPieceOneByOne applies 400 events of which the database
 // refuses one. The batch goes back and is applied in pieces of 100: three of them in groups, and only
 // the piece of the refused event with a savepoint for each message, and one more to park that event.
-// Mutant: the whole batch is applied message by message (401 savepoints).
+// The batch and each of its four pieces also take one savepoint before their first group.
+// Mutant: the whole batch is applied message by message (402 savepoints).
 func TestABadEventOfALargeBatchSendsOnlyItsPieceOneByOne(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -633,11 +634,11 @@ func TestABadEventOfALargeBatchSendsOnlyItsPieceOneByOne(t *testing.T) {
 
 	from := sent.RoundTripCount()
 	results, back := applyAsTheIntake(t, pool, registryOfTheFive(), raws)
-	alone := 0
+	savepoints := 0
 	for _, trip := range sent.RoundTripsSince(from) {
 		for _, statement := range trip.Statements {
 			if strings.HasPrefix(statement.SQL, "savepoint sp_") {
-				alone++
+				savepoints++
 			}
 		}
 	}
@@ -647,8 +648,8 @@ func TestABadEventOfALargeBatchSendsOnlyItsPieceOneByOne(t *testing.T) {
 	if back != BackRefused {
 		t.Errorf("the batch went back for %q, want %q", back, BackRefused)
 	}
-	if alone != 101 {
-		t.Errorf("400 messages took %d savepoints, want one for each of the 100 in the refused event's piece and one to park that event", alone)
+	if want := 1 + 4 + 100 + 1; savepoints != want {
+		t.Errorf("400 messages took %d savepoints, want %d: one for the batch, one for each of its 4 pieces, one for each of the 100 in the refused event's piece and one to park that event", savepoints, want)
 	}
 	for i, result := range results {
 		row, parked := readParked(t, database.Pool, testEpoch, raws[i].StreamSeq)

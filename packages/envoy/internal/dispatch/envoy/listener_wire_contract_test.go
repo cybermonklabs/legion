@@ -117,7 +117,7 @@ func TestDispatchClientSendFrameModeIsGuardedEndToEnd(t *testing.T) {
 	if sendErr == nil {
 		t.Fatalf("Dispatch send through listener = %#v, want a refusal: the fixture's mode is btw and ses_target only advertises aside", result)
 	}
-	if sendErr.Error() != "session ses_target (planner) does not advertise btw" {
+	if sendErr.Error() != "session ses_target does not advertise btw" {
 		t.Fatalf("send error = %q, want the standard does-not-advertise shape", sendErr.Error())
 	}
 }

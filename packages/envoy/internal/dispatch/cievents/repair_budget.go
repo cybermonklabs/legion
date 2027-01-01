@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -581,12 +582,8 @@ func (r *installationReads) awaitTurn(ctx context.Context, held func() error, gu
 			return errPastDeadline
 		}
 		if wait := time.Until(turn); wait > 0 {
-			timer := time.NewTimer(wait)
-			select {
-			case <-timer.C:
-			case <-ctx.Done():
-				timer.Stop()
-				return ctx.Err()
+			if err := clock.Real().Sleep(ctx, wait); err != nil {
+				return err
 			}
 		}
 		if r.turnTaken != nil {
@@ -825,11 +822,7 @@ func (s *RepairStep) readCountInTime(ctx context.Context, r *installationReads, 
 		if err == nil || endsThePass(err) || !again.Before(until) || r.countsKnown(id) {
 			return reading, err
 		}
-		timer := time.NewTimer(time.Until(again))
-		select {
-		case <-timer.C:
-		case <-ctx.Done():
-			timer.Stop()
+		if clock.Real().Sleep(ctx, time.Until(again)) != nil {
 			return reading, err
 		}
 	}
@@ -1051,14 +1044,12 @@ func (s *RepairStep) coveredRepositories(p *repairPass, r *installationReads) (m
 }
 
 type readJob struct {
-	debt     receiptDebt
-	row      lossReceipt
-	from     *lossWalk
-	interior bool
-	at       int
-	retry    bool
-	sent     bool
-	err      error
+	debt  receiptDebt
+	row   lossReceipt
+	from  *lossWalk
+	retry bool
+	sent  bool
+	err   error
 }
 
 func endsThePass(err error) bool {
@@ -1070,7 +1061,7 @@ func endsThePass(err error) bool {
 func (s *RepairStep) noteRead(ctx context.Context, sc *accountScan, j *readJob, sent bool, err error) {
 	j.sent, j.err = sent, err
 	over, full := endsThePass(err), stopsItsLimit(err)
-	j.retry = over || full || !j.interior && errors.Is(err, githubreads.ErrBudgetSpent) || !sent && err != nil && ctx.Err() != nil
+	j.retry = over || full || errors.Is(err, githubreads.ErrBudgetSpent) || !sent && err != nil && ctx.Err() != nil
 	if sent && err == nil && j.debt.object.Kind == contracts.GithubWorkflowRun {
 		sc.reads.noteAttempt(j.debt.object.ID, j.debt.object.Attempt)
 	}

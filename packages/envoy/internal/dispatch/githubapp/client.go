@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubappjwt"
 )
 
@@ -50,24 +51,26 @@ var (
 	// GitHub App private key, so no installation call can be signed.
 	ErrNoAppKey = errors.New("the app has no private key configured")
 	// ErrNoInstallation is GitHub's 404 for a repository's App installation.
-	ErrNoInstallation = errors.New("the GitHub App is not installed")
+	ErrNoInstallation = githubreads.OfKind(githubreads.Refused, errors.New("the GitHub App is not installed"))
 	// ErrInstallationSuspended means GitHub lists the App but will not mint a token for it.
-	ErrInstallationSuspended = errors.New("the GitHub App installation is suspended")
+	ErrInstallationSuspended = githubreads.OfKind(githubreads.Refused, errors.New("the GitHub App installation is suspended"))
 	// ErrInstallationListingTooLarge is a listing past the installation or repository entry cap.
 	ErrInstallationListingTooLarge = errors.New("GitHub App installation listing is too large")
 	// ErrNoContentsRead is an installation whose Contents permission is missing
 	// or "none". Read and write both satisfy read.
-	ErrNoContentsRead = errors.New("the installation lacks Contents: read")
+	ErrNoContentsRead = githubreads.OfKind(githubreads.Refused, errors.New("the installation lacks Contents: read"))
 	// ErrNoActionsRead is an installation whose Actions permission is missing or
 	// "none" (LEGION-567's reconcile needs it to list workflow runs and jobs).
-	ErrNoActionsRead = errors.New("the installation lacks Actions: read")
+	ErrNoActionsRead = githubreads.OfKind(githubreads.Refused, errors.New("the installation lacks Actions: read"))
 	// ErrNoPullRequestsRead is an installation whose Pull requests permission is
 	// missing or "none" (LEGION-567's reconcile needs it to read merged PRs).
-	ErrNoPullRequestsRead = errors.New("the installation lacks Pull requests: read")
+	ErrNoPullRequestsRead = githubreads.OfKind(githubreads.Refused, errors.New("the installation lacks Pull requests: read"))
 	// ErrNoBranch is GitHub's 422 for a configured branch that does not exist,
 	// or its 404 for a repository it cannot find or the installation cannot see;
 	// Branch also answers it for a name that is not exactly a branch's (see Branch).
-	ErrNoBranch = errors.New("the branch does not exist")
+	ErrNoBranch = githubreads.OfKind(githubreads.NotFound, errors.New("the branch does not exist"))
+	// ErrBranchRefNotFound identifies HTTP 404 on an exact branch read.
+	ErrBranchRefNotFound = errors.New("exact branch ref returned HTTP 404")
 	// ErrTreeTruncated is GitHub's truncated=true on a tree read: the
 	// directory exceeds the tree API caps (100k entries / 7 MB), so the
 	// listing is not trustworthy and the sync must fail whole.
@@ -77,7 +80,7 @@ var (
 	// as unknown rather than as a commit it placed elsewhere (CheckRepositoryResponse, which
 	// CommitOnBranch, Repository and delivery's own pull-request reads all classify their
 	// answers by).
-	ErrRepositoryUnreadable = errors.New("the GitHub App cannot read the repository")
+	ErrRepositoryUnreadable = githubreads.OfKind(githubreads.Refused, errors.New("the GitHub App cannot read the repository"))
 )
 
 const (
@@ -132,6 +135,9 @@ func (err *ResponseTooLargeError) Error() string {
 	return err.LimitText()
 }
 
+// FailureKind is what sort of failure of a GitHub read the error is.
+func (err *ResponseTooLargeError) FailureKind() githubreads.Kind { return githubreads.NoAnswer }
+
 // LimitText is the error's text without the endpoint: the words a refusal gives its caller for a
 // body past the limit, since the endpoint names Dispatch's own request to GitHub.
 func (err *ResponseTooLargeError) LimitText() string {
@@ -146,6 +152,8 @@ type mintRefusedError struct {
 func (err *mintRefusedError) Error() string {
 	return err.text
 }
+
+func (err *mintRefusedError) FailureKind() githubreads.Kind { return kindOfStatus(err.status) }
 
 // RefusalLogFields is the status GitHub answered the token mint with, and never GitHub's body.
 func (err *mintRefusedError) RefusalLogFields() []any {
@@ -195,6 +203,11 @@ type cachedToken struct {
 	expires     time.Time
 	permissions auth.AppPerms
 	granted     TokenGrants
+}
+
+type tokenMintResult struct {
+	token      cachedToken
+	needsGrant bool
 }
 
 type mintedToken struct {
@@ -247,9 +260,11 @@ func (c *ttlCache[K, V]) get(ctx context.Context, key K, calls int, fetch func(c
 			return zero, err
 		}
 		led := false
+		attempt := store.RoomAttemptFrom(ctx)
 		source := githubrate.WithCallerSource(ctx)
 		results := c.group.DoChan(fmt.Sprintf("%t:%v", restRequestPermit(ctx) != nil, key), func() (any, error) {
 			led = true
+			defer attempt.StartRead()()
 			if value, ok := c.fresh(key); ok {
 				return value, nil
 			}
@@ -558,6 +573,7 @@ type Client struct {
 
 	mu                sync.Mutex
 	tokens            map[int64]cachedToken
+	tokenMints        singleflight.Group
 	installationOf    map[string]mintedToken
 	holds             map[holdView]*rememberedHold
 	repositories      *ttlCache[string, int64]
@@ -1198,8 +1214,8 @@ func (c *Client) ReadConditionalWithin(ctx context.Context, token, path, etag st
 // is noted once recordGraphQLLimit has recorded it, so the cause carries the wait every process
 // now holds. At 200 the pacing error takes its wording from the provider's error entries or
 // headers, never the query's data. A delivered answer can still ask Dispatch to wait, without being
-// a quota refusal. The data can be a private repository's, and GET /healthz serves
-// the cause to whoever reaches it, with no credential, so neither the note nor the error the
+// a quota refusal. The data can be a private repository's, and the server's log keeps
+// the cause, so neither the note nor the error the
 // caller is given carries it, however a loop wraps and notes that error. The caller is given the
 // answer's body as the first result beside the error, and reads the data there if at all.
 // Without Limits, the client still notes REST-shaped rate limits and records confirmed quota
@@ -1430,14 +1446,76 @@ func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, 
 	if ok && c.now().Before(cached.expires.Add(-tokenExpirySlack)) {
 		return cached, nil
 	}
+	if err := ctx.Err(); err != nil {
+		return cachedToken{}, err
+	}
+	ctx, cancel := c.sharedFetchContext(ctx, 2)
+	defer cancel()
 	jwt, err := c.appJWT()
 	if err != nil {
 		return cachedToken{}, err
 	}
-	installationGranted, err := c.installationGrant(ctx, installationID, jwt)
-	if err != nil {
-		return cachedToken{}, err
+	installationGranted, prepared := c.grants.fresh(installationID)
+	key := strconv.FormatInt(installationID, 10)
+	for {
+		if err := ctx.Err(); err != nil {
+			return cachedToken{}, err
+		}
+		leaderStarted := make(chan struct{})
+		results := c.tokenMints.DoChan(key, func() (any, error) {
+			close(leaderStarted)
+			if cached, ok := c.cachedInstallationToken(installationID); ok {
+				return tokenMintResult{token: cached}, nil
+			}
+			if !prepared {
+				return tokenMintResult{needsGrant: true}, nil
+			}
+			minted, err := c.mintToken(ctx, installationID, jwt, installationGranted)
+			return tokenMintResult{token: minted}, err
+		})
+		var result singleflight.Result
+		select {
+		case result = <-results:
+		case <-ctx.Done():
+			select {
+			case <-leaderStarted:
+				// A GitHub refusal still needs to reach its caller after the ledger records it.
+				result = <-results
+			default:
+				return cachedToken{}, ctx.Err()
+			}
+		}
+		if result.Err == nil {
+			mint := result.Val.(tokenMintResult)
+			if !mint.needsGrant {
+				return mint.token, nil
+			}
+			if !prepared {
+				installationGranted, err = c.installationGrant(ctx, installationID, jwt)
+				if err != nil {
+					return cachedToken{}, err
+				}
+				prepared = true
+			}
+			continue
+		}
+		select {
+		case <-leaderStarted:
+			return cachedToken{}, result.Err
+		default:
+		}
 	}
+}
+
+// cachedInstallationToken answers the token cached for installationID while it is still fresh.
+func (c *Client) cachedInstallationToken(installationID int64) (cachedToken, bool) {
+	c.mu.Lock()
+	cached, ok := c.tokens[installationID]
+	c.mu.Unlock()
+	return cached, ok && c.now().Before(cached.expires.Add(-tokenExpirySlack))
+}
+
+func (c *Client) mintToken(ctx context.Context, installationID int64, jwt string, installationGranted map[string]string) (cachedToken, error) {
 	asked := make(map[string]string, len(readPermissions))
 	for permission := range readPermissions {
 		if access := installationGranted[permission]; access == "read" || access == "write" {
@@ -1572,7 +1650,7 @@ func (c *Client) CheckSource(ctx context.Context, owner, repo string) (Source, e
 		return Source{}, fmt.Errorf("%w: its token cannot read %s/%s", ErrNoInstallation, owner, repo)
 	}
 	if status != http.StatusOK {
-		return Source{}, fmt.Errorf("GET %s: %s", ShownBody(target), StatusText(status, body))
+		return Source{}, &failedAnswer[[]byte]{method: http.MethodGet, target: target, status: status, detail: body}
 	}
 	return Source{InstallationID: installation.ID, AppSlug: installation.AppSlug}, nil
 }
@@ -1794,7 +1872,7 @@ func (c *Client) send(ctx context.Context, scope string, graphQLScopes []string,
 		times.GitHub = c.RateLimitClock.Now().Sub(began)
 		err = fmt.Errorf("%s %s: %w", method, ShownBody(target), ShownErr(err))
 		if times.Sent {
-			noteFailure(ctx, err)
+			noteFailure(ctx, githubreads.OfKind(githubreads.NoAnswer, err))
 		}
 		return nil, 0, nil, err
 	}
@@ -1803,7 +1881,7 @@ func (c *Client) send(ctx context.Context, scope string, graphQLScopes []string,
 	times.GitHub = c.RateLimitClock.Now().Sub(began)
 	if err != nil {
 		err = fmt.Errorf("read %s %s response: %w", method, ShownBody(target), ShownErr(err))
-		noteFailure(ctx, err)
+		noteFailure(ctx, githubreads.OfKind(githubreads.NoAnswer, err))
 		return responseBody, response.StatusCode, response.Header, err
 	}
 	if int64(len(responseBody)) > limit {
@@ -1837,6 +1915,27 @@ func (f *failedAnswer[Detail]) Error() string {
 	return f.method + " " + ShownBody(f.target) + ": " + StatusText(f.status, f.detail)
 }
 
+func (f *failedAnswer[Detail]) FailureKind() githubreads.Kind {
+	if f.limit != nil {
+		return githubreads.RateLimited
+	}
+	return kindOfStatus(f.status)
+}
+
+func kindOfStatus(status int) githubreads.Kind {
+	switch {
+	case status == http.StatusNotFound || status == http.StatusGone:
+		return githubreads.NotFound
+	case status == http.StatusTooManyRequests:
+		return githubreads.RateLimited
+	case httpoutage.Is(status):
+		return githubreads.NoAnswer
+	case status/100 == 4:
+		return githubreads.Refused
+	}
+	return ""
+}
+
 func limitNoted(method, target string, limited *RateLimitError) *failedAnswer[string] {
 	return &failedAnswer[string]{method: method, target: target, limit: limited}
 }
@@ -1867,7 +1966,7 @@ func (c *Client) Ref(ctx context.Context, token, owner, repo, branch string) (st
 		return "", fmt.Errorf("%w: %s on %s/%s", ErrNoBranch, branch, owner, repo)
 	}
 	if status != http.StatusOK {
-		return "", fmt.Errorf("GET %s: %s", ShownBody(target), StatusText(status, body))
+		return "", &failedAnswer[[]byte]{method: http.MethodGet, target: target, status: status, detail: body}
 	}
 	sha := strings.TrimSpace(string(body))
 	if !commitid.Valid(sha) {
@@ -1898,10 +1997,12 @@ func (c *Client) Branch(ctx context.Context, token, owner, repo, branch string) 
 	noBranch := fmt.Errorf("%w: %s on %s/%s", ErrNoBranch, branch, owner, repo)
 	switch status {
 	case http.StatusOK:
-	case http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity:
+	case http.StatusNotFound:
+		return "", fmt.Errorf("%w: %w", noBranch, ErrBranchRefNotFound)
+	case http.StatusConflict, http.StatusUnprocessableEntity:
 		return "", noBranch
 	default:
-		return "", fmt.Errorf("GET %s: %s", ShownBody(target), StatusText(status, body))
+		return "", &failedAnswer[[]byte]{method: http.MethodGet, target: target, status: status, detail: body}
 	}
 	var ref struct {
 		Ref    string `json:"ref"`
@@ -1974,7 +2075,7 @@ func (c *Client) Dir(ctx context.Context, token, owner, repo, sha, dir string, k
 		return Dir{}, nil
 	}
 	if status != http.StatusOK {
-		return Dir{}, fmt.Errorf("GET %s: %s", ShownBody(target), StatusText(status, body))
+		return Dir{}, &failedAnswer[[]byte]{method: http.MethodGet, target: target, status: status, detail: body}
 	}
 	var tree struct {
 		gitTreeResponse
@@ -2149,12 +2250,34 @@ func (c *Client) DirFiles(ctx context.Context, token, owner, repo string, listin
 	for _, file := range listing.Files {
 		content, err := c.blob(ctx, token, repoBase, file.Path, file.SHA)
 		if err != nil {
-			return nil, err
+			return nil, &FileError{path: file.Path, err: err}
 		}
 		files[file.Name] = content
 	}
 	return files, nil
 }
+
+// FileError is why DirFiles could not read one file. Its text can name the file.
+type FileError struct {
+	path string
+	err  error
+}
+
+func (e *FileError) Error() string { return e.err.Error() }
+
+func (e *FileError) Unwrap() error { return e.err }
+
+// Unnamed is e with a text that does not name its file, for a line of the log. The refusal of a file
+// past the size limit still names it, so a caller logs that one by its class.
+func (e *FileError) Unnamed() error { return &unnamedFileError{e} }
+
+type unnamedFileError struct{ *FileError }
+
+func (e *unnamedFileError) Error() string {
+	return strings.ReplaceAll(e.err.Error(), inBrackets(e.path), "")
+}
+
+func inBrackets(path string) string { return " (" + ShownBody(path) + ")" }
 
 func (c *Client) blob(ctx context.Context, token, repoBase, path, sha string) ([]byte, error) {
 	target := repoBase + "/git/blobs/" + url.PathEscape(sha)
@@ -2163,16 +2286,16 @@ func (c *Client) blob(ctx context.Context, token, repoBase, path, sha string) ([
 		return nil, err
 	}
 	if status != http.StatusOK {
-		return nil, fmt.Errorf("GET %s (%s): %s", ShownBody(target), ShownBody(path), StatusText(status, body))
+		return nil, githubreads.OfKind(kindOfStatus(status), fmt.Errorf("GET %s%s: %s", ShownBody(target), inBrackets(path), StatusText(status, body)))
 	}
 	var payload struct {
 		Content  string `json:"content"`
 		Encoding string `json:"encoding"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil {
-		return nil, fmt.Errorf("decode blob %s (%s): %w", ShownBody(sha), ShownBody(path), ShownErr(err))
+		return nil, fmt.Errorf("decode blob %s%s: %w", ShownBody(sha), inBrackets(path), ShownErr(err))
 	}
-	return decodeContent(fmt.Sprintf("blob %s (%s)", ShownBody(sha), ShownBody(path)), path, payload.Encoding, payload.Content)
+	return decodeContent("blob "+ShownBody(sha)+inBrackets(path), path, payload.Encoding, payload.Content)
 }
 
 func decodeContent(what, path, encoding, content string) ([]byte, error) {

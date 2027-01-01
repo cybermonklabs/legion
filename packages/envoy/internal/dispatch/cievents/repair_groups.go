@@ -76,13 +76,10 @@ func (s *RepairStep) gather(ctx context.Context, p *repairPass, sc *accountScan,
 		}
 	}
 	var sources []func() (*readJob, error)
-	switch lead.from {
-	case nil:
-		sources = append(sources, func() (*readJob, error) { return sc.statusInside(), nil })
-	case heads:
+	if lead.from == heads {
 		sources = append(sources, from(heads, func(j *readJob) bool { return lossHead{j.debt.object.Repo, j.debt.object.HeadSHA} == head }),
 			from(ranges, func(*readJob) bool { return true }))
-	default:
+	} else {
 		sources = append(sources, from(ranges, func(j *readJob) bool { return sc.rangeOf(j.debt.rawSeq) == within }))
 	}
 	sc.take(lead)
@@ -113,7 +110,7 @@ func (s *RepairStep) gather(ctx context.Context, p *repairPass, sc *accountScan,
 
 func (s *RepairStep) readTogether(ctx context.Context, sc *accountScan, jobs []*readJob, read lanerepair.GroupReader,
 	leftOutGoesAlone bool) (alone []*readJob, failed bool) {
-	epoch, interior, through := jobs[0].debt.epoch, jobs[0].interior, int64(0)
+	epoch, through := jobs[0].debt.epoch, int64(0)
 	objects, debts := make([]lanerepair.Object, len(jobs)), make([]receiptDebt, len(jobs))
 	for i, j := range jobs {
 		objects[i], debts[i] = j.debt.object, j.debt
@@ -124,7 +121,7 @@ func (s *RepairStep) readTogether(ctx context.Context, sc *accountScan, jobs []*
 			return nil, fmt.Errorf("CI receipt repair cannot prove the read's boundary")
 		}
 		through = int64(boundary)
-		taken, busy, err := s.claimPage(ctx, debts, through, interior)
+		taken, busy, err := s.claimPage(ctx, debts, through)
 		if err != nil {
 			return nil, err
 		}

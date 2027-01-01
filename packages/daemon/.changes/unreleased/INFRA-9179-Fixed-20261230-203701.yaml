@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  When a person or the controller removes the legion label from an issue that is already in Backlog, Icebox or Triage, the daemon now stops the work that ran beneath that issue when the label was removed, and ends its sessions, also when the same change moves the issue to Todo. Work that joins the issue afterwards keeps running. Before, such work kept running when its own stop notification was lost, and a later delivery of that notification did not end it either.
+time: 2026-12-30T20:37:01Z
+custom:
+  Issue: INFRA-9179

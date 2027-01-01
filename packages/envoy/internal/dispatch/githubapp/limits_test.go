@@ -3,6 +3,7 @@ package githubapp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -401,8 +402,8 @@ func TestAGraphQLLimitHoldsTheInstallationScopeOfTheTokenThatMetIt(t *testing.T)
 // query's method and target. That limit is noted once it is recorded, so a secondary limit's
 // cause carries the wait its strike holds every process to, past GitHub's own. A limit read in a
 // 200 holds GitHub's own wording of it in place of the answer's body, which is the query's data
-// (GitHub answers the request that spends the last point with its data), since GET /healthz
-// serves the cause with no credential: the envelope's entries that name the limit, or, where it
+// (GitHub answers the request that spends the last point with its data), since the server's log
+// keeps the cause: the envelope's entries that name the limit, or, where it
 // holds none, the headers that name the limit, and never any of the data or an entry about
 // something else. The note carries that wording, and so does the error its caller is given, which
 // a loop notes wrapped. A query GitHub answers is not noted.
@@ -555,8 +556,8 @@ func TestEveryRateLimitARequestMeetsIsNotedOnItsAttempt(t *testing.T) {
 }
 
 // A limit GitHub answered a query with at 200 is noted with GitHub's wording of the limit alone,
-// whatever builds the note: the body of such an answer is the query's data, which GET /healthz
-// would serve with no credential. GraphQLRateLimit builds such a limit with that wording and no
+// whatever builds the note: the body of such an answer is the query's data, which the server's log
+// would keep. GraphQLRateLimit builds such a limit with that wording and no
 // Body, and limitNoted, the client's note of a limit GitHub answered, which GraphQL
 // notes every limit it reads with (TestEveryRateLimitARequestMeetsIsNotedOnItsAttempt), carries
 // the limit's text; here it is given each limit as GraphQLRateLimit reads it from the header and
@@ -619,7 +620,7 @@ func TestALimitNotedAt200NeverCarriesTheQuerysData(t *testing.T) {
 }
 
 // RateLimitError is an exported struct any package can build, and its
-// text reaches GET /healthz as a cause, served with no credential, however a loop wraps and notes
+// text reaches the server's log as a cause, however a loop wraps and notes
 // it. At a 2xx status a Body is the data the request asked for -- a private repository's, or an
 // installation token the mint answers 201 with -- so neither the error's text nor the client's
 // note of it (limitNoted) carries Body there, whoever filled it. At 403 Body is GitHub's refusal,
@@ -667,7 +668,7 @@ func TestARateLimitErrorAt2xxPrintsNoBodyWhoeverBuildsIt(t *testing.T) {
 
 // A loop notes the error it gave up on in words of its own around it (delivery's recordRead,
 // "<step>: %w"), and where that note is the first on its attempt, before any note the client
-// makes, the error's own text is the cause GET /healthz serves with no credential. A limit GitHub
+// makes, the error's own text is the cause that the server's log keeps. A limit GitHub
 // answered a query with at 200 is such an error, and the body of that answer is the query's data.
 // The error holds GitHub's wording of the limit in place of that body, so neither
 // its text nor the cause carries the data whichever note comes first, and the loop still finds
@@ -924,12 +925,60 @@ func TestATokenMintedBeforeARefreshStaysUnderItsInstallationsLimit(t *testing.T)
 	}
 }
 
-// Two callers that find no token for an installation at once both mint, and each token is under
-// the installation's limit: the second mint to land does not drop the first's scope. GitHub holds
-// the first mint until the second arrives, however late a loaded machine starts the second, so
-// A's calls end at the shared wait's give-up (githubtest.RequestDeadlineAtTheGiveUp), not at
-// RequestTimeout, which would end the held mint as GitHub's failure.
-func TestTwoConcurrentFirstMintsForOneInstallationAreBothUnderItsLimit(t *testing.T) {
+func TestAClientMintsOneTokenForConcurrentColdReadsOfAnInstallation(t *testing.T) {
+	t.Parallel()
+	_, pemText := githubtest.Key(t)
+	synctest.Test(t, func(t *testing.T) {
+		fake, _, client := inMemoryLimitedClient(t, pemText)
+		fake.holdMints(2)
+		type answer struct {
+			token string
+			err   error
+		}
+		answers := make(chan answer, 2)
+		for range 2 {
+			go func() {
+				token, err := client.Token(t.Context(), 7)
+				answers <- answer{token, err}
+			}()
+		}
+		synctest.Wait()
+		ctx, cancel := context.WithCancel(t.Context())
+		canceled := make(chan error, 1)
+		go func() {
+			_, err := client.Token(ctx, 7)
+			canceled <- err
+		}()
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
+		select {
+		case err := <-canceled:
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("a canceled waiter returned %v before the mint answered, want context cancellation", err)
+			}
+		default:
+			t.Error("a canceled waiter did not return while the shared mint was still in flight")
+		}
+		fake.mu.Lock()
+		if fake.mintsArrived != nil {
+			close(fake.mintsArrived)
+			fake.mintsArrived = nil
+		}
+		fake.mu.Unlock()
+		first, second := <-answers, <-answers
+		if first.err != nil || second.err != nil {
+			t.Fatalf("both token reads must succeed: first %v, second %v", first.err, second.err)
+		}
+		if mints := fake.count("POST /app/installations/7/access_tokens"); mints != 1 || first.token == "" || first.token != second.token {
+			t.Fatalf("two concurrent cold reads reached GitHub with %d mints and received the same token: %t; want one mint and one shared token",
+				mints, first.token == second.token)
+		}
+	})
+}
+
+// Two clients mint their own tokens at the same time. Each must obey the shared installation limit.
+func TestTwoClientsThatMintConcurrentlyObeyTheSameInstallationLimit(t *testing.T) {
 	fake := startLimitGitHub(t)
 	_, a, b := twoProcesses(t, fake, WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
 	ctx := context.Background()
@@ -937,36 +986,33 @@ func TestTwoConcurrentFirstMintsForOneInstallationAreBothUnderItsLimit(t *testin
 	tokens := make([]string, 2)
 	errs := make([]error, 2)
 	var minting sync.WaitGroup
-	for i := range tokens {
-		minting.Go(func() { tokens[i], errs[i] = a.Token(ctx, 7) })
+	clients := []*Client{a, b}
+	for i, client := range clients {
+		minting.Go(func() { tokens[i], errs[i] = client.Token(ctx, 7) })
 	}
 	minted := make(chan struct{})
 	go func() {
 		minting.Wait()
 		close(minted)
 	}()
-	testwait.Receive(t, "both of A's concurrent mints to answer, which GitHub holds until two have arrived", minted)
+	testwait.Receive(t, "both clients' concurrent mints to answer, which GitHub holds until two have arrived", minted)
 	for i, err := range errs {
 		if err != nil {
-			t.Fatalf("A's concurrent mint %d: %v", i, err)
+			t.Fatalf("client %d's mint: %v", i, err)
 		}
 	}
 	if got := fake.count("POST /app/installations/7/access_tokens"); got != 2 {
 		t.Fatalf("mints that reached GitHub = %d, want both callers' (tokens %q)", got, tokens)
 	}
-	tokenB, err := b.Token(ctx, 7)
-	if err != nil {
-		t.Fatalf("B's token: %v", err)
-	}
-
 	fake.limit("/repos/acme/web/pulls/1")
-	if _, status, _, err := b.Read(ctx, tokenB, "/repos/acme/web/pulls/1"); err != nil || status != http.StatusForbidden {
+	if _, status, _, err := b.Read(ctx, tokens[1], "/repos/acme/web/pulls/1"); err != nil || status != http.StatusForbidden {
 		t.Fatalf("B's limited read: status %d, %v; want GitHub's 403", status, err)
 	}
-	for _, token := range tokens {
-		_, _, _, err = a.Read(ctx, token, "/repos/acme/web/issues/2")
-		requireHeld(t, err, "A's read under the token "+token)
-		if got := fake.count("Bearer " + token); got != 0 {
+	for i, client := range clients {
+		token := tokens[i]
+		_, _, _, err := client.Read(ctx, token, "/repos/acme/web/issues/2")
+		requireHeld(t, err, fmt.Sprintf("client %d's read under its token", i))
+		if got := fake.count("/repos/acme/web/issues/2", "Bearer "+token); got != 0 {
 			t.Fatalf("GitHub got %d requests under %s inside the installation's limit, want none", got, token)
 		}
 	}

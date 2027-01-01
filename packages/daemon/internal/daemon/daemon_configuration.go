@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"k8s.io/client-go/kubernetes"
 
 	legionclock "github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -48,6 +49,7 @@ type overrides struct {
 	environ                 []string
 	orphanSweep             time.Duration
 	outboxSweep             time.Duration
+	outboxNow               func() time.Time
 	podLoadSettle           time.Duration
 	releaseTiming           projectReleaseTiming
 	controllerRetry         time.Duration
@@ -68,6 +70,8 @@ type overrides struct {
 	appCalls                *appCallBounds
 	refreshClock            legionclock.Clock
 	owedRest                time.Duration
+	retainedRelistAfter     time.Duration
+	readRetry               *bootprobe.Retry
 	owedPasses              func(*owedPassTimer)
 	gate                    func(ctx context.Context) error
 	probe                   func(ctx context.Context, rt runtime.Runtime) (bootprobe.ImageReport, error)
@@ -103,7 +107,8 @@ type overrides struct {
 	beforeStartRecord       func(ctx context.Context, row record.OutboxRow)
 	beforeStartCut          func(ctx context.Context, request supervise.RequestEnd)
 	beforeProcessStart      func(ctx context.Context, c supervise.Claim)
-	gateRegistrationRead    func(ctx context.Context, issue string)
+	beforeTaskSnapshot      func(context.Context, string)
+	taskQueue               func(*taskIssueQueue)
 	beforeOutboxStatusWrite func(record.OutboxRow)
 	dropConsumedEvent       func(intake.Fact) bool
 	failOutboxFinish        func(record.OutboxRow) error
@@ -116,10 +121,12 @@ type overrides struct {
 	beforeDecision          func(claim.Token, supervise.Event)
 	experimentSource        func(uint64) (uint64, error)
 	totalsRead              func(agents []claim.Token, reads workflow.FactReads)
+	modelTotalsJoined       func(claim.Token)
 	totalsClock             supervise.Clock
 	beforeKeepFinal         func(stream.FinalTotals)
 	finalsWaitBegan         func(agents []claim.Token)
 	taskConfirmedApplied    func(token claim.Token, delivery string, err error)
+	beforeAdmissionMove     func(ctx context.Context, issue, operation string) error
 	holdCatchUp             func(ctx context.Context)
 	launchMarkRefused       func(refused func(ctx context.Context, target runtime.GatewayClassTarget))
 	editSandboxOptions      func(*sandbox.Options)
@@ -130,6 +137,7 @@ type plan struct {
 	knownIdentity           func(app appauth.AppRole) (runtime.GitIdentity, bool)
 	repository              func(ctx context.Context, issue string) (ghrepo.Repository, string, error)
 	launchRepository        func(ctx context.Context, issue string) (launchRepository, error)
+	currentRepository       func(ctx context.Context, repo ghrepo.Repository) ghrepo.Repository
 	recordedRepository      func(ctx context.Context, issue string) (string, error)
 	ensureWorkspace         func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
 	provisionTask           func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string, task runtime.TaskWorktree) (string, error)
@@ -143,6 +151,7 @@ type plan struct {
 	repositories            *repositories
 	installed               *appauth.Installed
 	left                    *appauth.LeftOut
+	launchReads             *appauth.LaunchReads
 	stepStands              func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
 	recordStartFailure      func(context.Context, claim.Token, supervise.StartObligation, uint64, string) (bool, error)
 	waitHolds               func(context.Context, supervise.Claim, supervise.Delivery) (bool, error)
@@ -162,9 +171,12 @@ type plan struct {
 	treeClosable            func(ctx context.Context, c supervise.Claim) (bool, error)
 	phaseRole               func(ctx context.Context, issue string) (claim.Role, error)
 	waitsOnChildren         func(ctx context.Context, c supervise.Claim) (bool, error)
+	exitAwaits              func(ctx context.Context, c supervise.Claim) (bool, error)
 	cacheRepositories       func() []ghrepo.Repository
 	memoryGuardKills        *memoryGuardKills
+	podFailures             *podFailures
 	agentRuns               *taskwayRuns
+	taskEnds                *taskEnds
 	agentRegistry           *taskway.Registry
 	setAgentRuns            func(*taskwayRuns)
 	volumeReports           *volumeTrimReports
@@ -181,6 +193,7 @@ type plan struct {
 	sessionLost             func(c supervise.Claim, cause supervise.SessionLoss, detail string)
 	sessionStoreFault       func(c supervise.Claim, detail string)
 	providerErrorRunReached func(c supervise.Claim, reason string)
+	roleFailed              func(supervise.RoleFailure)
 	claimWriteRefused       func(supervise.WriteRefusal)
 	tools                   map[string]string
 	project                 string
@@ -188,8 +201,9 @@ type plan struct {
 	stateToken              string
 	secrets                 map[string]string
 	listener                listenerCredential
-	roleSide                notify.Roles
+	roleService             *notify.RoleServiceClient
 	nats                    natsConnection
+	callerRecords           kubernetes.Interface
 	instructions            string
 	instructionsCopies      *instructionsCopies
 	planGuidance            string
@@ -238,7 +252,6 @@ type plan struct {
 	beforeStartRecord       func(ctx context.Context, row record.OutboxRow)
 	beforeStartCut          func(ctx context.Context, request supervise.RequestEnd)
 	beforeProcessStart      func(ctx context.Context, c supervise.Claim)
-	gateRegistrationRead    func(ctx context.Context, issue string)
 	beforeOutboxStatusWrite func(record.OutboxRow)
 	dropConsumedEvent       func(intake.Fact) bool
 	failOutboxFinish        func(record.OutboxRow) error
@@ -258,9 +271,6 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (*plan, error) {
 	if getenv == nil {
 		getenv = os.Getenv
 	}
-	if cfg.PrivateNameRulesFile == "" {
-		log.Info(privateNameRulesNone)
-	}
 	hostOMP := o.runtime == nil
 	host := thisHost()
 	if o.paneUser != nil {
@@ -269,9 +279,6 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (*plan, error) {
 	reads, err := readBoot(cfg, o.environment(), getenv, hostOMP, host, o.paneLegion, log)
 	if err != nil {
 		return nil, err
-	}
-	if reads.privateNameRules != nil {
-		logPrivateNameRules(log, cfg.PrivateNameRulesFile, reads.privateNameRules)
 	}
 	warnWhatEveryPaneReaches(cfg, reads, log)
 	paneModes := reads.tmux.pane.Modes()
@@ -331,7 +338,8 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (*plan, error) {
 	}
 	p := &plan{
 		repositories: newRepositories(cfg.Project, cfg.RepositoryRenames), installed: appauth.NewInstalled(), left: appauth.NewLeftOut(),
-		project: reads.project, operatorToken: reads.operatorToken, stateToken: reads.stateToken, secrets: reads.secrets, nats: reads.nats, instructions: instructions, instructionsCopies: copies, planGuidance: planGuidance,
+		launchReads: appauth.NewLaunchReads(clock.Now, log),
+		project:     reads.project, operatorToken: reads.operatorToken, stateToken: reads.stateToken, secrets: reads.secrets, nats: reads.nats, callerRecords: reads.callerRecords, instructions: instructions, instructionsCopies: copies, planGuidance: planGuidance,
 		hookPrompts: reads.hookPrompts, prompts: composer, roleReferences: prompts.RoleReferences(),
 		commandPrompts: commandComposer,
 		tools:          reads.tmux.tools, clock: clock, podStartClock: podStartClock, orphanSweep: orphanSweep, podLoadSettle: o.podLoadSettle, controllerRetry: controllerRetry, keeperTicks: o.keeperTicks, claimIndexRetry: claimIndexRetry, stopBudget: stop, stopBegan: o.stopBegan,
@@ -341,7 +349,8 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (*plan, error) {
 		beforeServingLatched: o.beforeServingLatched,
 		pluginRelaunchable:   pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
 		release:    &projectRelease{},
-		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, passedStartStop: o.passedStartStop, gateRegistrationRead: o.gateRegistrationRead, dropConsumedEvent: o.dropConsumedEvent,
+		taskEnds:   &taskEnds{},
+		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, passedStartStop: o.passedStartStop, dropConsumedEvent: o.dropConsumedEvent,
 		beforeStartRecord:       o.beforeStartRecord,
 		beforeStartCut:          o.beforeStartCut,
 		beforeProcessStart:      o.beforeProcessStart,
@@ -365,7 +374,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (*plan, error) {
 
 func warnWhatEveryPaneReaches(cfg config.Config, reads bootReads, log *slog.Logger) {
 	if cfg.Runtime.Name != "kubernetes" && reads.tmux.pane == nil {
-		log.Warn("legion daemon: every pane runs as this daemon's own Unix user, so an agent can read every key the daemon reads: its database URL (postgres_dsn, or LEGION_POSTGRES_DSN), its database password file, its own NATS credential and its operator token. Give the panes a Unix user of their own with runtime.tmux.pane_user (docs/deployment.md, \"The `runtime.tmux` block\")")
+		log.Warn("legion daemon: every pane runs as this daemon's own Unix user, so an agent can read every key the daemon reads: its database URL (postgres_dsn, or LEGION_POSTGRES_DSN), its database password file, its own NATS credential and its operator token. Give the panes a Unix user of their own with runtime.tmux.pane_user")
 	}
 	if reads.nats.credential.Source() == natsauth.SourcePaneSeed {
 		log.Warn("legion daemon: this daemon connects to NATS with the pane seed every agent it launches is handed, so every agent holds the daemon's own NATS identity. Give the daemon a credential of its own with nats_daemon_nkey_seed_file or nats_daemon_service_token_file")
