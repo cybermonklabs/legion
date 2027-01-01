@@ -158,10 +158,15 @@ func restoreSeed(ctx context.Context, dsn string, opts restoreSeedOptions, logge
 		return copySource{}, fmt.Errorf("load the seed's dump: %w", err)
 	}
 	logger.Printf("loaded the seed's dump in %s", time.Since(started).Round(time.Millisecond))
+	rights, err := restoreRights(ctx, conn, logger)
+	if err != nil {
+		return copySource{}, err
+	}
 	if _, err := conn.Exec(ctx, `analyze`); err != nil {
 		return copySource{}, fmt.Errorf("analyze the restored database: %w", err)
 	}
 	src := seedSource(m, raw, filepath.Base(opts.Manifest), opts.Issue, opts.Start, time.Now().UTC())
+	src.Rights = rights
 	if err := writeRestoreSource(ctx, conn, src); err != nil {
 		return copySource{}, err
 	}

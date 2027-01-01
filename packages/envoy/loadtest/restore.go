@@ -661,6 +661,11 @@ func restoreDump(ctx context.Context, dsn string, opts restoreOptions, logger *l
 		}
 		logger.Printf("loaded step %d: %s%s in %s", i, step.Part, sectionSuffix(step.Section), time.Since(started).Round(time.Millisecond))
 	}
+	rights, err := restoreRights(ctx, conn, logger)
+	if err != nil {
+		return copySource{}, err
+	}
+	source.Rights = rights
 	if _, err := conn.Exec(ctx, `analyze`); err != nil {
 		return copySource{}, fmt.Errorf("analyze the restored database: %w", err)
 	}
@@ -675,7 +680,7 @@ func restoreDump(ctx context.Context, dsn string, opts restoreOptions, logger *l
 	src := copySource{
 		Kind: m.Source.copyKind(), SnapshotTime: m.snapshot, BuildStartedAt: opts.Start.UTC(), DumpPrefix: opts.DumpPrefix,
 		ManifestSHA256: hex.EncodeToString(sum[:]), ReleaseLastMigration: m.Release.LastMigration, RestoredAt: &restored,
-		AcceptedDump: source.AcceptedDump,
+		AcceptedDump: source.AcceptedDump, Rights: rights,
 	}
 	if err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
 		if err := writeRestoreSource(ctx, tx, src); err != nil {
@@ -754,7 +759,7 @@ func recordScrubbedDump(ctx context.Context, conn *pgx.Conn, own copySource, dum
 	if src.ScrubbedDump != nil {
 		dump.FirstBuildStartedAt = src.ScrubbedDump.FirstBuildStartedAt
 	}
-	src.BuildStartedAt, src.RestoredAt, src.AcceptedDump, src.ScrubbedDump = own.BuildStartedAt, own.RestoredAt, own.AcceptedDump, &dump
+	src.BuildStartedAt, src.RestoredAt, src.AcceptedDump, src.ScrubbedDump, src.Rights = own.BuildStartedAt, own.RestoredAt, own.AcceptedDump, &dump, own.Rights
 	record, err := json.Marshal(src)
 	if err != nil {
 		return copySource{}, err
