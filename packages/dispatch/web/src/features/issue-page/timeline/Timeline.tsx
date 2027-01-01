@@ -143,6 +143,7 @@ export function Timeline({ issueKey, ...shown }: TimelineProps): ReactNode {
   const place = useRef<ChartPlace | undefined>(undefined);
   const placing = useRef(false);
   const heldFocus = useRef(false);
+  const heldRun = useRef<string | null>(null);
   const sectionBox = useCallback((element: HTMLElement | null) => {
     section.current = element;
     if (element === null) return;
@@ -162,9 +163,16 @@ export function Timeline({ issueKey, ...shown }: TimelineProps): ReactNode {
   const focus = useReadAgainFocus({
     attribute: "data-timeline-task",
     holder: section,
-    land: (row) => {
+    land: (element) => {
+      const held = heldRun.current;
+      const run =
+        held === null
+          ? null
+          : element
+              .closest(TIMELINE_ROW)
+              ?.querySelector<HTMLElement>(`[data-timeline-run="${CSS.escape(held)}"]`);
       placing.current = true;
-      row.focus({ preventScroll: true });
+      (run ?? element).focus({ preventScroll: true });
       placing.current = false;
     },
     places: rowPlaces,
@@ -179,6 +187,12 @@ export function Timeline({ issueKey, ...shown }: TimelineProps): ReactNode {
           ) ?? null);
     },
   });
+  const focusIn = (event: FocusEvent<HTMLElement>) => {
+    focus.onFocus(event);
+    if (event.target !== event.currentTarget) {
+      heldRun.current = event.target.getAttribute("data-timeline-run");
+    }
+  };
   if (read.data !== undefined || readingAgain) {
     const held = place.current?.issueKey === issueKey ? place.current.height : undefined;
     return (
@@ -186,10 +200,11 @@ export function Timeline({ issueKey, ...shown }: TimelineProps): ReactNode {
         aria-label={TIMELINE_WORDS.chart}
         className="min-w-0 text-page-ink outline-none"
         data-timeline=""
+        onBlur={focus.onBlur}
+        onFocus={focusIn}
         ref={sectionBox}
         style={read.data === undefined && held !== undefined ? { minHeight: held } : undefined}
         tabIndex={-1}
-        {...focus}
       >
         {read.data === undefined ? (
           <>

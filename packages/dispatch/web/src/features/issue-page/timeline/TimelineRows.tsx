@@ -607,11 +607,13 @@ export function FoldRow({
 const HOLDS_UP = 3;
 
 function RunMark({
+  id,
   lane,
   look,
   name,
   style,
 }: {
+  id: string;
   lane: Lane;
   look: string;
   name: string;
@@ -643,7 +645,7 @@ function RunMark({
       <span
         aria-label={name}
         className={`block size-full rounded-xs ${look} ${focusVisibleRing}`}
-        data-timeline-run=""
+        data-timeline-run={id}
         onFocus={fit}
         role="img"
         tabIndex={-1}
@@ -908,9 +910,11 @@ export function TaskRow({
         )}
         {runs.map(({ run, span }, index) => {
           const failed = run.result === "failed" && sendsBack(run);
+          const id = `${run.role} ${run.attempt} ${run.session_id} ${span.from}`;
           return (
             <RunMark
-              key={`${run.role} ${run.attempt} ${run.session_id} ${span.from}`}
+              id={id}
+              key={id}
               lane={lanes[index] ?? { lane: 0, lanes: 1 }}
               look={
                 run.result === "stopped"

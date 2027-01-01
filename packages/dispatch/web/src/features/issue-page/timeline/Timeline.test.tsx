@@ -817,6 +817,45 @@ test("a task that joined a shut run of tasks not started while the timeline was 
   }
 });
 
+test("a run that held the focus before the timeline was read again has it back where the answer still draws it, and else its row has it", async () => {
+  const implement = timelineRun("implement", -5, -3);
+  const tested = timelineRun("test", -3, -1);
+  for (const [answer, back] of [
+    [[implement, tested], "the run"],
+    [[implement], "the row"],
+  ] as const) {
+    const client = freshClient();
+    const view = renderTimeline(
+      timelineRead([timelineTask("a", { runs: [implement, tested] })]),
+      {},
+      client
+    );
+    const fetched = spyOn(api, "getIssueTimeline").mockResolvedValue(
+      timelineRead([timelineTask("a", { runs: [...answer] })])
+    );
+    try {
+      const runs = () => [...rowOf(view, "a").querySelectorAll<HTMLElement>("[data-timeline-run]")];
+      expect(runs()).toHaveLength(2);
+      const focused = runs()[1] as HTMLElement;
+      const name = focused.getAttribute("aria-label");
+      act(() => focused.focus());
+      act(() => refreshQueries(client, accessSensitiveReads));
+      await waitFor(() => expect(fetched).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(runs()).toHaveLength(answer.length));
+      await waitFor(() =>
+        expect(
+          document.activeElement?.hasAttribute("data-timeline-run")
+            ? ["the run", document.activeElement.getAttribute("aria-label")]
+            : ["the row", focusedRow()]
+        ).toEqual(back === "the run" ? ["the run", name] : ["the row", "a"])
+      );
+    } finally {
+      view.unmount();
+      fetched.mockRestore();
+    }
+  }
+});
+
 test("a timeline read again does not land again on the row the page asked for", async () => {
   const client = freshClient();
   const landed: string[] = [];
