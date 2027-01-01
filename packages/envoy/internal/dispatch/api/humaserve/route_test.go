@@ -93,20 +93,24 @@ func TestTheHooksARouteReads(t *testing.T) {
 	}
 }
 
-// TestAStampedOperationKeepsWhatTheServerDecided stamps on an operation what the server's other
-// routes decide for its route, and reads the same route back from it.
+// TestAStampedOperationKeepsWhatTheServerDecided stamps on an operation the description that the
+// server gave its route, and reads the same route back from it, with the grants of its policy.
 func TestAStampedOperationKeepsWhatTheServerDecided(t *testing.T) {
 	t.Parallel()
-	facts := declared(routing.Policy{Scope: routing.ScopeNoWrite}, http.MethodPost, "/things/{id}/state")
+	facts := declared(routing.Policy{
+		Scope: routing.ScopeNoWrite, ApproveOnly: true, ApproveStates: []string{"approved"},
+		Delegation: routing.DelegationResolve, DelegationState: "resolved",
+	}, http.MethodPost, "/things/{id}/state")
 	stamped, _ := humaserve.RouteAt(facts, core.ApiV2)
 	stamped.Description += " An approve-only token may approve it."
-	stamped.ApproveOnly, stamped.ApproveApprovalAsks, stamped.ApproveStates = true, true, []string{"approved"}
-	stamped.Delegation, stamped.DelegationState = routing.DelegationResolve, "resolved"
+	if !stamped.ApproveOnly || stamped.Delegation != routing.DelegationResolve {
+		t.Errorf("the route has the grants approve-only %t and delegation %q, want those of its policy", stamped.ApproveOnly, stamped.Delegation)
+	}
 	if read := humaserve.Stamped(facts, stamped).Route(); !reflect.DeepEqual(read, stamped) {
 		t.Errorf("the stamped operation gives the route\n%+v\nwant\n%+v", read, stamped)
 	}
-	if facts.Huma.Description != "A thing." || facts.Policy.ApproveOnly {
-		t.Errorf("stamping changed the operation it was given: %q, approve-only %t", facts.Huma.Description, facts.Policy.ApproveOnly)
+	if facts.Huma.Description != "A thing." {
+		t.Errorf("stamping changed the operation it was given: %q", facts.Huma.Description)
 	}
 }
 

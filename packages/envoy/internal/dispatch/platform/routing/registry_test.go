@@ -220,6 +220,7 @@ type advisedAdvice struct {
 }
 
 func TestTheRegistryKeepsTheDocumentsSchemaRules(t *testing.T) {
+	t.Parallel()
 	t.Run("Names", func(t *testing.T) {
 		registry := NewRegistry(map[reflect.Type]string{reflect.TypeFor[overriddenThing](): "OverriddenName"})
 		Alias(registry, reflect.TypeFor[ProxiedValue](), reflect.TypeFor[proxiedValueProxy](), "ProxiedThing")

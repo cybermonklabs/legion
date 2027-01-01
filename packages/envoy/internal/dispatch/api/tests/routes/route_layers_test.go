@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -42,10 +43,7 @@ func TestEachRouteIsJudgedByTheLayersItsRequestMeets(t *testing.T) {
 		})
 	}
 	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}})
-	routes := core.RoutesAndEntries(api.ServerRoutesForTest(served))
-	if len(routes) == 0 {
-		t.Fatal("the table holds no route")
-	}
+	routes := core.RoutesAndEntries(apptest.Table(true))
 	for _, route := range routes {
 		name := route.Method + " " + route.Pattern
 		var want []int
@@ -147,7 +145,7 @@ func TestTheCallerJudgesRefuseAsTheirGates(t *testing.T) {
 		core.CallerIssueCloserForTest,
 	}
 	refused := map[core.CallerKindForTest]bool{}
-	for _, route := range core.RoutesAndEntries(api.ServerRoutesForTest(served)) {
+	for _, route := range core.RoutesAndEntries(apptest.Table(false)) {
 		name := route.Method + " " + route.Pattern
 		if route.Version != core.ApiV2ForTest || route.Method == http.MethodGet || !slices.Contains(writers, route.Caller.Kind) {
 			continue

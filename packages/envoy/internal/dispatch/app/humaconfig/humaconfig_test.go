@@ -85,6 +85,7 @@ func serve(mux *http.ServeMux, target string, header http.Header) *httptest.Resp
 }
 
 func TestTheHumaConfigurationKeepsTheRules(t *testing.T) {
+	t.Parallel()
 	mux, config := newAPI(t)
 
 	t.Run("one JSON format under application/json", func(t *testing.T) {
@@ -181,6 +182,7 @@ func panicOf(call func()) (said string) {
 }
 
 func TestAnAPIWithNoErrorConstructorIsRefused(t *testing.T) {
+	t.Parallel()
 	held := constructor
 	constructor = nil
 	defer func() { constructor = held }()
@@ -190,6 +192,7 @@ func TestAnAPIWithNoErrorConstructorIsRefused(t *testing.T) {
 }
 
 func TestASecondErrorConstructorIsRefused(t *testing.T) {
+	t.Parallel()
 	another := func(huma.Context, int, string, ...error) huma.StatusError {
 		return routing.NewProblem(http.StatusTeapot, "", "another", nil, nil)
 	}

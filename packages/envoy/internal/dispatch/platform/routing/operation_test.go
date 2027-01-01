@@ -26,6 +26,7 @@ func scratchOperation(method, path string, policy Policy) Operation[scratchInput
 }
 
 func TestTheSetSealsOnItsFirstRead(t *testing.T) {
+	t.Parallel()
 	set := NewSet("scratch", Policy{})
 	first := Declare(set, scratchOperation(http.MethodGet, "/scratch/{id}", Policy{}))
 	read := set.Operations()
@@ -46,6 +47,7 @@ func TestTheSetSealsOnItsFirstRead(t *testing.T) {
 }
 
 func TestAModuleDefaultFillsOnlyWhatAnOperationLeavesOut(t *testing.T) {
+	t.Parallel()
 	defaults := Policy{Caller: Caller{Kind: CallerPerson}, Scope: WriteScope("project"), Freshness: 2}
 	set := NewSet("scratch", defaults)
 	declared := Declare(set, scratchOperation(http.MethodPost, "/scratch", Policy{Scope: WriteScope("issue")}))
@@ -64,6 +66,7 @@ func TestAModuleDefaultFillsOnlyWhatAnOperationLeavesOut(t *testing.T) {
 // The composition refuses a module default that only an operation's own declaration may state, so
 // it reads the defaults apart from the policy they filled.
 func TestAnOperationCarriesItsModulesDefaultsApartFromItsPolicy(t *testing.T) {
+	t.Parallel()
 	defaults := Policy{Caller: Caller{Kind: CallerPerson}, Scope: WriteScope("project")}
 	set := NewSet("scratch", defaults)
 	declared := Declare(set, scratchOperation(http.MethodPost, "/scratch", Policy{Scope: WriteScope("issue")}))
@@ -80,6 +83,7 @@ func TestAnOperationCarriesItsModulesDefaultsApartFromItsPolicy(t *testing.T) {
 }
 
 func TestTheOperationIDIsTodaysRule(t *testing.T) {
+	t.Parallel()
 	set := NewSet("scratch", Policy{})
 	both := Declare(set, scratchOperation(http.MethodGet, "/scratch/{id}/as-of", Policy{}))
 	onlyV2 := Declare(set, scratchOperation(http.MethodPut, "/scratch/{id}", Policy{Versions: OnlyV2}))

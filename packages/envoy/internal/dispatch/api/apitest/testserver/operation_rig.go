@@ -122,6 +122,9 @@ type Paint struct {
 // PaintInput is what the handler of such an operation reads.
 type PaintInput = routing.In[struct{}, Paint]
 
+// UnpaintedInput is what the handler of an operation that PaintReadOperation declares reads.
+type UnpaintedInput = routing.In[struct{}, struct{}]
+
 // PaintOutput is what the handler of such an operation answers.
 type PaintOutput struct {
 	Status int
@@ -134,6 +137,20 @@ type PaintHandler = func(context.Context, *PaintInput) (*PaintOutput, error)
 // Paints is a PaintHandler that answers 200 with no colour.
 func Paints(context.Context, *PaintInput) (*PaintOutput, error) {
 	return &PaintOutput{Status: http.StatusOK}, nil
+}
+
+// Unpainted is the handler of a read that answers 200 with no colour.
+func Unpainted(context.Context, *UnpaintedInput) (*PaintOutput, error) {
+	return &PaintOutput{Status: http.StatusOK}, nil
+}
+
+// PaintReadOperation is an operation of module scratch that takes no body, at path with policy.
+func PaintReadOperation(method, path string, policy routing.Policy) routing.Operation[UnpaintedInput, PaintOutput] {
+	return routing.Declare(routing.NewSet("scratch", routing.Policy{}), routing.Operation[UnpaintedInput, PaintOutput]{
+		Huma:    huma.Operation{Method: method, Path: path, Description: "Answer a colour."},
+		Policy:  policy,
+		Answers: routing.AnswerSet{Status: http.StatusOK, Response: Paint{}},
+	})
 }
 
 // PaintOperation is an operation of module scratch that writes to the project its path names, with

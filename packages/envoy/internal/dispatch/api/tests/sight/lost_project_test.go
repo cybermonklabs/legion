@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -141,7 +142,7 @@ type gateWalk struct {
 
 func newGateWalk(t *testing.T, version core.ApiVersionForTest) *gateWalk {
 	t.Helper()
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	walk := &gateWalk{rig: rig, table: append(api.ServerRoutesForTest(rig.Served), testserver.MadeUpRoutes()...)}
 	for _, route := range core.RoutesAndEntries(walk.table) {
 		switch route.Version {

@@ -404,7 +404,7 @@ func TestEachTextOfAReadHasATreeOrAReason(t *testing.T) {
 		judged[reflect.TypeOf(entry.row).String()+"."+entry.field] = true
 	}
 	unjudged := map[string]string{}
-	for _, route := range core.RoutesAndEntries(api.ServerRoutesForTest(&api.ServerForTest{Server: &core.Server{}})) {
+	for _, route := range core.RoutesAndEntries(apptest.Table(false)) {
 		read := route.Method + " " + route.Pattern
 		if _, posted := storedTextReads[read]; route.Method != http.MethodGet && !posted {
 			continue

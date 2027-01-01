@@ -566,7 +566,7 @@ func TestAPrivateCacheDropsTheCallerOnceTheSameCredentialStopsResolving(t *testi
 		{"lookup failure", `alter table agent_tokens rename column token_hash to unavailable_token_hash`, http.StatusInternalServerError},
 	} {
 		t.Run(transition.name, func(t *testing.T) {
-			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{IdentityCacheOff: true})
+			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{IdentityCacheOff: true, Register: apptest.RegisterModules})
 			token := testserver.PersonalTokenHolding(t, database, model.ScopePerson)
 			hash := sha256.Sum256([]byte(token))
 			type cachedPublicRead struct {

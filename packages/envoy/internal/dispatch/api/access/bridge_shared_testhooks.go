@@ -89,6 +89,8 @@ var BrokerFixedMessagesForTest = BrokerFixedMessages
 
 var BrokerLookupCallForTest = BrokerLookupCall
 
+func NewBrokerLookupErrorForTest(err error) error { return &brokerLookupError{err: err} }
+
 type BrokerRefusalV2ForTest = BrokerRefusalV2
 
 type KnownSessionForTest = KnownSession

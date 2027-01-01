@@ -52,9 +52,10 @@ func (w countingWriter) Write(b []byte) (int, error) {
 }
 
 func TestThePolicyLayerRunsTheChainAroundTheHandler(t *testing.T) {
+	t.Parallel()
 	set := NewSet("scratch", Policy{})
 	typed := Declare(set, boundOperation("/typed"))
-	refused := Declare(set, Operation[boundInput, boundOutput]{Huma: huma.Operation{Method: http.MethodPost, Path: "/refused"}, Policy: Policy{Scope: WriteScope("refused")}, Query: boundQuery{}})
+	refused := Declare(set, Operation[boundInput, boundOutput]{Huma: huma.Operation{Method: http.MethodPost, Path: "/refused"}, Policy: Policy{Scope: WriteScope("refused")}, Query: boundQuery{}, Body: RequestBody{Kind: BodyJSON, Type: boundBody{}}})
 	generated := Declare(set, Generated(Operation[generatedInput, generatedOutput]{Huma: huma.Operation{Method: http.MethodPost, Path: "/generated"}}))
 	reached := map[string]bool{}
 	bindings := []Binding{
@@ -110,10 +111,11 @@ func TestThePolicyLayerRunsTheChainAroundTheHandler(t *testing.T) {
 }
 
 func TestTheCompositionRefusesABindingThatCannotServeItsOperation(t *testing.T) {
+	t.Parallel()
 	set := NewSet("scratch", Policy{})
 	generated := Declare(set, Generated(Operation[boundInput, boundOutput]{Huma: huma.Operation{Method: http.MethodPost, Path: "/generated"}}))
 	typed := Declare(set, Operation[generatedInput, generatedOutput]{Huma: huma.Operation{Method: http.MethodPost, Path: "/typed"}})
-	scoped := Declare(set, Operation[boundInput, boundOutput]{Huma: huma.Operation{Method: http.MethodPost, Path: "/scoped/{key}"}, Query: boundQuery{}})
+	scoped := Declare(set, Operation[boundInput, boundOutput]{Huma: huma.Operation{Method: http.MethodPost, Path: "/scoped/{key}"}, Query: boundQuery{}, Body: RequestBody{Kind: BodyJSON, Type: boundBody{}}})
 	fit := Declare(set, boundOperation("/fit"))
 	handler := func(context.Context, *boundInput) (*boundOutput, error) { return nil, nil }
 	lookup := func(context.Context, PathValues) (string, bool, error) { return "", false, nil }
