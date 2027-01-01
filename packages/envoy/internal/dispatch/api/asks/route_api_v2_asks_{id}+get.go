@@ -2,6 +2,7 @@ package asks
 
 import (
 	"net/http"
+	"net/url"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -17,7 +18,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Sight: core.SightPathForAPI,
 		Read: core.AnswersAtACut(s.DeclaredRead("GET /api/v1/asks/{id}"), "At a cut the route reads the ask at its newest state event at or before the cut, with its newest reply then, "+
 			"and include=thread the replies, the edits, the answers and the followers that it had then. An ask opened after the cut is 404 ASK_NOT_FOUND."),
-		Judge: &core.JudgeAdmission{Queries: []string{""}},
+		Judge: &core.JudgeAdmission{Queries: []url.Values{{}}},
 		Description: "Read one ask, as the lists of asks answer it, with the block position of its anchor. " + conversationkit.AskRowText +
 			" Its thread's claimant is the session holding its issue's claim and route its issue's route, whom a person's " +
 			"answer and replies also reach, and route_holder the session that route reaches now, live or one that has " +

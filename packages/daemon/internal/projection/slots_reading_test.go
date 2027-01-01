@@ -111,7 +111,7 @@ func (f *slotsFixture) claim(t *testing.T, issue, tree string, role claim.Role, 
 		t.Fatal(err)
 	}
 	current := supervise.Claim{Token: token, Project: project, Tree: tree, Issue: issue, Role: role, Generation: 1,
-		TreeEpoch: 1, State: state, Session: "ses_" + string(token)}
+		State: state, Session: "ses_" + string(token)}
 	if shape != nil {
 		shape(&current)
 	}
