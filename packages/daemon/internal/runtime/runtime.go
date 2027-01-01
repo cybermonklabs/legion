@@ -44,6 +44,13 @@ type TaskProcessFinder interface {
 	FindTaskProcess(context.Context, claim.Token, uint64) (Locator, bool, error)
 }
 
+// RepositoryCacheNotifier passes a GitHub push notice to the repository's cache, which
+// then fetches instead of waiting for its backstop. An empty branch means the repository
+// itself changed: a rename, a transfer or a new default branch.
+type RepositoryCacheNotifier interface {
+	NoteRepositoryChange(repo ghrepo.Repository, branch string)
+}
+
 type MissingCheckout interface {
 	error
 	CheckoutMismatchRevision() string

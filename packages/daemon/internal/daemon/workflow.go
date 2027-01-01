@@ -142,6 +142,7 @@ type workflowRuntime struct {
 	githubAPI                                               string
 	defaultBranches                                         *defaultBranches
 	roleFiles                                               *repositoryRoles
+	cacheNotes                                              atomic.Pointer[runtime.RepositoryCacheNotifier]
 	repositories                                            *repositories
 	installs                                                appauth.Installations
 	followMu                                                sync.Mutex
