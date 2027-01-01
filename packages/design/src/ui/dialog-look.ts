@@ -49,6 +49,8 @@ export function dialogBackdropLook(backdrop: DialogBackdrop | undefined): string
   return `fixed inset-0 ${MODAL_LAYER} ${BACKDROPS[backdrop ?? "default"]}`;
 }
 
+export const dialogTitleLook = "text-xl font-semibold [overflow-wrap:anywhere]";
+
 export function dialogLook(
   placement: DialogPlacement = "center",
   width: DialogWidth = "md"

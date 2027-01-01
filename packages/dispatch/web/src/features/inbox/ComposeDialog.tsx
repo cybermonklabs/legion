@@ -73,7 +73,7 @@ import {
 } from "../refs/draft-party-reader";
 import { partyMention } from "../refs/party-mention";
 import { commentQuery } from "../refs/reference-target";
-import { AppDialog, AppDialogTitle } from "../shell/AppDialog";
+import { AppDialog, AppDialogActions, AppDialogTitle } from "../shell/AppDialog";
 import { doubtedNote, retryCanHelp, retryEffect, unseenOf } from "../writes/keyed-write";
 import { LateStatus } from "../writes/LateStatus";
 import { signedInLogin, useWriteSelection, useWrites } from "../writes/write-store";
@@ -729,11 +729,11 @@ export function ComposeDialog({
               }}
             />
           ) : null}
-          <div className="flex justify-end">
+          <AppDialogActions>
             <Button onClick={closeOrAsk} pending={sending}>
               Cancel
             </Button>
-          </div>
+          </AppDialogActions>
         </div>
       )}
     </AppDialog>

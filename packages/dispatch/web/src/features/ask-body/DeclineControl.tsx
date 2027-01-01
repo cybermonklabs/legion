@@ -31,9 +31,16 @@ import { useQuestionLabel } from "../inbox/question-label";
 import { type AskSubmitGuard, useAskSubmitGuard } from "../inbox/second-press";
 import { AppDialog, AppDialogActions, AppDialogTitle } from "../shell/AppDialog";
 import { doubtedNote, type WriteFailure, writeFailure } from "../writes/keyed-write";
+import { LateStatus } from "../writes/LateStatus";
 import { ASK_DECLINE_WORDS } from "./ask-body-words";
 import { type AskPalette, authored, type TextMarks } from "./ask-text";
-import { declineSubject, type HeldDecline, useDeclineOut, useHeldDecline } from "./decline-write";
+import {
+  type DeclineOut,
+  declineSubject,
+  type HeldDecline,
+  useDeclineOut,
+  useHeldDecline,
+} from "./decline-write";
 
 const TONES = {
   main: {
@@ -74,6 +81,7 @@ function DeclineDialog({
   onClose,
   onRetry,
   onSubmit,
+  out,
   palette,
   project,
   refused,
@@ -86,6 +94,7 @@ function DeclineDialog({
   onClose: () => void;
   onRetry: () => void;
   onSubmit: (note: string) => void;
+  out: DeclineOut | undefined;
   palette: AskPalette;
   project?: string;
   saving: boolean;
@@ -120,7 +129,7 @@ function DeclineDialog({
         width="sm"
       >
         <AppDialogTitle {...marks?.pageChrome}>{ASK_DECLINE_WORDS.decline}</AppDialogTitle>
-        <div className="-m-1 min-h-0 scroll-p-1 space-y-3 overflow-y-auto p-1">
+        <div className="-m-1 min-h-24 scroll-p-1 space-y-3 overflow-y-auto p-1">
           <p className={`text-sm ${tones.explained}`} {...marks?.pageChrome}>
             {ASK_DECLINE_WORDS.explained}
           </p>
@@ -147,6 +156,15 @@ function DeclineDialog({
             {` ${ASK_DECLINE_WORDS.left}`}
           </p>
         </div>
+        {out?.late === undefined ? null : (
+          <LateStatus
+            marks={marks?.pageChrome}
+            onStop={out.stop}
+            stopping={out.late.stopping}
+            text={ASK_DECLINE_WORDS.stopped.late}
+            tone={tones.explained}
+          />
+        )}
         {failure === undefined ? null : (
           <QueryError
             message={failure.message}
@@ -175,6 +193,7 @@ function DeclineDialog({
             }}
             pending={held}
             variant="primary"
+            wrap
           >
             {held ? ASK_DECLINE_WORDS.declining : ASK_DECLINE_WORDS.decline}
           </Button>
@@ -313,6 +332,7 @@ function DeclineView({
               });
             })
           }
+          out={out}
           palette={palette}
           project={ask.anchor_artifact?.project}
           refused={refused}

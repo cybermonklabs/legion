@@ -1,4 +1,4 @@
-import { EarlyDialogPopup, type EarlyDialogPopupProps } from "@legion/design/ui";
+import { dialogTitleLook, EarlyDialogPopup, type EarlyDialogPopupProps } from "@legion/design/ui";
 import {
   type ComponentProps,
   type ReactNode,
@@ -87,7 +87,7 @@ export function AppDialog({
 }
 
 export function AppDialogTitle(title: Omit<ComponentProps<"h2">, "className">): ReactNode {
-  return <h2 {...title} className="text-xl font-semibold [overflow-wrap:anywhere]" />;
+  return <h2 {...title} className={dialogTitleLook} />;
 }
 
 export function AppDialogActions({ children }: { children: ReactNode }): ReactNode {

@@ -9,20 +9,21 @@ import { MemoryRouter } from "react-router-dom";
 
 import { pressArms } from "../../__tests__/armed-press";
 import { backdropOf } from "../../__tests__/dialog-backdrop";
-import { realClock, settle } from "../../__tests__/fake-clock";
+import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { heldNotDisabled, pressHeld, tabComesBackTo } from "../../__tests__/held-press";
 import { answerAskDeclines } from "../../__tests__/send-answers";
-import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, type DeclineAskInput, NetworkError } from "../../api/client";
 import { inboxQuery } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import type { Ask, AskRead, DispatchEvent, InboxRow } from "../../api/types";
+import { ASK_DECLINE_WORDS } from "../ask-body/ask-body-words";
 import { DeclineControl } from "../ask-body/DeclineControl";
+import { NoTooltips } from "../issue-page/NoTooltips";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { SEND_DEADLINE_MS, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { AskCard } from "./AskCard";
 import { issueAsk } from "./inbox-fixture";
 
@@ -503,7 +504,7 @@ test("Decline to answer keeps the focus inside its dialog while the decline is o
   }
 });
 
-test("in the new issue page's colours Decline says why it is refused past the bound, and holds with Cancel while the decline is out", async () => {
+test("on the new issue page Decline says why it is refused past the bound to a screen reader alone, and holds with Cancel while the decline is out", async () => {
   const user = userEvent.setup();
   const out = Promise.withResolvers<Ask>();
   const sent: DeclineAskInput[] = [];
@@ -513,12 +514,14 @@ test("in the new issue page's colours Decline says why it is refused past the bo
   });
   const closed: boolean[] = [];
   const { view } = renderCard(
-    <DeclineControl
-      ask={openAsk()}
-      onOpenChange={(open) => closed.push(open)}
-      open
-      palette="page"
-    />
+    <NoTooltips>
+      <DeclineControl
+        ask={openAsk()}
+        onOpenChange={(open) => closed.push(open)}
+        open
+        palette="page"
+      />
+    </NoTooltips>
   );
   try {
     const dialog = screen.getByRole("dialog", { name: "Decline to answer" });
@@ -534,6 +537,7 @@ test("in the new issue page's colours Decline says why it is refused past the bo
     expect(decline).toHaveAccessibleDescription(
       "The note is too long. It can hold at most 32,000 characters."
     );
+    expect(decline).not.toHaveAttribute("title");
 
     fireEvent.change(field, { target: { value: "short" } });
     await pressHeld(user, decline, { name: "Decline to answer", sent: () => sent.length });
@@ -746,7 +750,7 @@ test("an Inbox read held behind a decline goes on the decline's own event, and s
   }
 });
 
-test("a decline the reader stopped says it may have been made, not that it failed", async () => {
+test("a decline on its way past its deadline offers Stop trying in its dialog, and once stopped says it may have been made and lets the reader out", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const open = openAsk();
@@ -761,13 +765,23 @@ test("a decline the reader stopped says it may have been made, not that it faile
     await chooseDecline(user, view.container);
     const dialog = screen.getByRole("dialog", { name: "Decline to answer" });
     await user.click(within(dialog).getByRole("button", { name: "Decline to answer" }));
-    await stopTheLateWrite(queryClient);
+    expect(within(dialog).queryByRole("button", { name: "Stop trying" })).toBeNull();
+    await tick(SEND_DEADLINE_MS + 1_000);
+    expect(within(dialog).getByRole("status").textContent).toBe(ASK_DECLINE_WORDS.stopped.late);
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(screen.getByRole("dialog", { name: "Decline to answer" })).toBe(dialog);
+    await user.click(within(dialog).getByRole("button", { name: "Stop trying" }));
+    await tick(60_000);
+    expect(within(dialog).queryByRole("status")).toBeNull();
+    expect(dialog.contains(document.activeElement)).toBe(true);
     expect(within(dialog).getByRole("alert").querySelector("p")?.textContent).toBe(
       stoppedWriteNote("your decline", "made", {
         method: "POST",
         stopped: new SendStoppedError(),
       })
     );
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
   } finally {
     realClock();
     view.unmount();
