@@ -642,6 +642,9 @@ func runRoleShim(stop context.Context, cfg RoleInitConfig, exits <-chan os.Signa
 		report = os.NewFile(uintptr(cfg.ReportFD), "launch-report")
 		argv, env = withShimFlags(argv, launchReportFlag(shimReportFD)), shimwire.WithoutReserved(env)
 	}
+	if cfg.Preloads {
+		env = shimwire.PreloadedAgentEnv(env, nil, os.Getpid())
+	}
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Env = env
 	cmd.Stdin = os.Stdin

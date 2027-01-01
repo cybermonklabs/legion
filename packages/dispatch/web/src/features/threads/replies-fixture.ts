@@ -1,7 +1,6 @@
+import type { MyReplyAgentRow, MyReplyThreadRow } from "@legion/contracts";
 import type { QueryClient } from "@tanstack/react-query";
-
 import { myRepliesOwnerQuery, whoAmIQuery } from "../../api/queries";
-import type { MyReplyAgentRow, MyReplyThreadRow } from "../../api/types";
 import type { RepliesOwner } from "./useMarkThreadRead";
 
 export function replyRow(

@@ -515,8 +515,8 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 		l.codexArms = rolestart.StartOverlays(spec, r.roleConfigFiles)
 	}
 	if l.runsClaude() {
-		if spec.ResumeSession != "" && spec.AgentProgram == "" {
-			return launch{}, refuse("a Claude Code claim resumes its session from its recorded transcript, never by the session id %s alone", spec.ResumeSession)
+		if spec.ResumeByAgent && spec.AgentProgram == "" {
+			return launch{}, refuse("a Claude Code claim resumes its session from its transcript, whose path the daemon works out, never by the agent's own lookup of the session id %s", spec.ResumeSession)
 		}
 		mcp, err := claudelaunch.MCPConfig(claudeBun, claudePluginDir, rolestart.ClaudeConfigDir(slot))
 		if err != nil {

@@ -90,7 +90,7 @@ func (g *identityGeneration) requireNoReportedBits(why string) {
 func (g *identityGeneration) requireFreshRefusal(pid int) {
 	g.r.t.Helper()
 	active := g.active()
-	fresh, err := sessionPeerForAgent(g.r.m, g.generation, active.agent)
+	fresh, err := sessionPeerForAgent(g.r.m, g.generation, active.agent, false)
 	if err != nil {
 		g.r.t.Fatal(err)
 	}

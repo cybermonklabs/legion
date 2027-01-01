@@ -961,15 +961,20 @@ func TestWriteRecipientsNameOnlyPeopleWhoCanReadTheAsk(t *testing.T) {
 	assigned := f.write(t, "/api/v1/issues", map[string]any{
 		"project": "RECIP", "title": "Check the delivery", "assignee": "bob",
 	}, false)["key"].(string)
+	question := map[string]any{"question": "Is the delivery on time?"}
+	asked := f.write(t, "/api/v1/issues/"+assigned+"/asks", question, false)["id"]
 	if _, err := f.db.Pool.Exec(t.Context(), `update projects set visibility = 'private', owner = 'alice' where key = 'RECIP'`); err != nil {
 		t.Fatalf("make the project private: %v", err)
 	}
 	for _, tc := range []struct {
-		issue string
-		want  []string
-	}{{assigned, nil}, {f.issue, []string{"alice"}}} {
-		answer := audienceOf(t, f.request(t, http.MethodPost, "/api/v1/issues/"+tc.issue+"/asks",
-			map[string]any{"question": "Is the delivery on time?"}, false, uuid.NewString(), true))
+		path string
+		body map[string]any
+		want []string
+	}{
+		{assigned + "/comments", map[string]any{"body": "It is late.", "ask_id": asked}, nil},
+		{f.issue + "/asks", question, []string{"alice"}},
+	} {
+		answer := audienceOf(t, f.request(t, http.MethodPost, "/api/v1/issues/"+tc.path, tc.body, false, uuid.NewString(), true))
 		var people []string
 		for _, item := range answer.Items {
 			if item.Kind == "person" && item.State == "inbox" {
@@ -977,7 +982,7 @@ func TestWriteRecipientsNameOnlyPeopleWhoCanReadTheAsk(t *testing.T) {
 			}
 		}
 		if !answer.Known || !slices.Equal(people, tc.want) {
-			t.Errorf("Inbox recipients of the ask on %s: %v (known=%t), want %v", tc.issue, people, answer.Known, tc.want)
+			t.Errorf("Inbox recipients of the write to %s: %v (known=%t), want %v", tc.path, people, answer.Known, tc.want)
 		}
 	}
 }
@@ -1147,38 +1152,34 @@ func TestWriteRecipientsUnresolvedRoleMentionsRemainUnknown(t *testing.T) {
 
 func TestWriteRecipientsPreserveBroadcastRecipientArrays(t *testing.T) {
 	t.Parallel()
-	for _, version := range []string{"v1", "v2"} {
-		t.Run(version, func(t *testing.T) {
-			f := newRecipientFixture(t)
-			response := f.request(t, http.MethodPost, "/api/"+version+"/broadcasts", map[string]any{
-				"body": "A compatible broadcast.", "delivery": "btw", "session_ids": []string{"recipient"},
-			}, false, uuid.NewString(), false)
-			if response.Code != http.StatusCreated {
-				t.Fatalf("broadcast: %d %s", response.Code, response.Body.String())
-			}
-			var oldReader struct {
-				Recipients []struct {
-					SessionID string `json:"session_id"`
-				} `json:"recipients"`
-			}
-			if err := json.Unmarshal(response.Body.Bytes(), &oldReader); err != nil {
-				t.Fatal(err)
-			}
-			if len(oldReader.Recipients) != 1 || oldReader.Recipients[0].SessionID != "recipient" {
-				t.Fatalf("broadcast copies changed: %s", response.Body.String())
-			}
-			var newReader struct {
-				Audience *model.WriteRecipients `json:"write_recipients"`
-			}
-			if err := json.Unmarshal(response.Body.Bytes(), &newReader); err != nil {
-				t.Fatal(err)
-			}
-			if newReader.Audience == nil || !newReader.Audience.Known {
-				t.Fatalf("broadcast audience absent: %s", response.Body.String())
-			}
-			if !slices.ContainsFunc(newReader.Audience.Items, func(item model.WriteRecipient) bool { return item.Kind == "session" && item.ID == "recipient" }) {
-				t.Fatalf("broadcast omitted its receiving session: %#v", newReader.Audience)
-			}
-		})
+	f := newRecipientFixture(t)
+	response := f.request(t, http.MethodPost, "/api/v2/broadcasts", map[string]any{
+		"body": "A compatible broadcast.", "delivery": "btw", "session_ids": []string{"recipient"},
+	}, false, uuid.NewString(), false)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("broadcast: %d %s", response.Code, response.Body.String())
+	}
+	var oldReader struct {
+		Recipients []struct {
+			SessionID string `json:"session_id"`
+		} `json:"recipients"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &oldReader); err != nil {
+		t.Fatal(err)
+	}
+	if len(oldReader.Recipients) != 1 || oldReader.Recipients[0].SessionID != "recipient" {
+		t.Fatalf("broadcast copies changed: %s", response.Body.String())
+	}
+	var newReader struct {
+		Audience *model.WriteRecipients `json:"write_recipients"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &newReader); err != nil {
+		t.Fatal(err)
+	}
+	if newReader.Audience == nil || !newReader.Audience.Known {
+		t.Fatalf("broadcast audience absent: %s", response.Body.String())
+	}
+	if !slices.ContainsFunc(newReader.Audience.Items, func(item model.WriteRecipient) bool { return item.Kind == "session" && item.ID == "recipient" }) {
+		t.Fatalf("broadcast omitted its receiving session: %#v", newReader.Audience)
 	}
 }

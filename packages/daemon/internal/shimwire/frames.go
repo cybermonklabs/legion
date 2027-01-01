@@ -165,6 +165,10 @@ type LauncherHello struct {
 	// RecordedStarts says the launcher checks LauncherStart.Recorded. The daemon sends Recorded to no
 	// launcher without it, since an older launcher would ignore the field and start unchecked.
 	RecordedStarts bool `json:"recordedStarts,omitempty"`
+	// DispatchTaskStart says that the image of this launcher has the command `dispatch task start`, by which an
+	// agent of a start through ACP gets its task: the daemon tells it no other way. The images of v54.2.0 to
+	// v57.0.0 do not have it, although their launchers say SendsReports. launcherconn.Session.TakesAgentRun reads it.
+	DispatchTaskStart bool `json:"dispatchTaskStart,omitempty"`
 }
 
 // LauncherAdopt binds a warm pod to Issue and hands its launcher what the issue's pod would

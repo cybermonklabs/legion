@@ -340,6 +340,7 @@ go_test(
         "jj",
         "node",
         "omp",
+        "python",
         "uv",
     ],  # keep
     deps = [
