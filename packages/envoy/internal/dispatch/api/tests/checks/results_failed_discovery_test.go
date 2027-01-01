@@ -343,7 +343,7 @@ func TestADiscoveryThatGitHubRefusesLeavesTheCheckNotKnown(t *testing.T) {
 		t.Parallel()
 		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
 			rig, head := newDiscoveryIssue(t, appKey, false)
-			commits := make([]string, checkkit.ResultsReadConcurrencyForTest+1)
+			commits := make([]string, checkkit.CommitPullReadConcurrencyForTest+1)
 			for index := range commits {
 				commits[index] = fmt.Sprintf("%040x", 0xc100+index)
 				rig.Record(t, historicalPass(index), "k1", "pass", commits[index])
@@ -352,8 +352,8 @@ func TestADiscoveryThatGitHubRefusesLeavesTheCheckNotKnown(t *testing.T) {
 			rig.github.Holds(gate.Hold)
 			before := rig.github.Snapshot()
 			response := rig.start(t, t.Context(), caller)
-			started := make([]string, 0, checkkit.ResultsReadConcurrencyForTest)
-			for range checkkit.ResultsReadConcurrencyForTest {
+			started := make([]string, 0, checkkit.CommitPullReadConcurrencyForTest)
+			for range checkkit.CommitPullReadConcurrencyForTest {
 				started = append(started, testwait.Receive(t, "the read's first discoveries to reach GitHub", gate.arrived))
 			}
 			limited := started[0]
