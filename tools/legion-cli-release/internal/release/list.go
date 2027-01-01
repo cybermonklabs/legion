@@ -55,10 +55,6 @@ type releaseList struct {
 
 var safeName = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$`)
 
-// carriers are the plugins that carry the Legion CLI: the names that the planner's plan_plugin
-// calls (dispatch-grant-backfill.yaml), release.yaml's release-carry steps and worker.Dockerfile's
-// carry steps pass. No step carries a plugin outside them, so a list that names one would release
-// nothing that carries its binary. TestCarriersAreTheCallers holds this set equal to each caller.
 var carriers = []string{"claude-envoy", "codex-envoy", "pi-envoy"}
 
 func parseTarget(raw string) (target, bool) {
@@ -153,7 +149,6 @@ func (a *application) loadList() (releaseList, error) {
 
 func (l releaseList) names() []string { return slices.Sorted(maps.Keys(l.binaries)) }
 
-// refuseUnlisted refuses an entry of the bin directory dir that the list does not name.
 func (l releaseList) refuseUnlisted(dir, holder string) error {
 	entries, err := os.ReadDir(dir)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -205,11 +200,6 @@ func readJSON[T any](name string) (T, error) {
 	return value, nil
 }
 
-// decodeJSON is json.Unmarshal that also refuses an object key that names a field only when
-// case is ignored, and an object that holds one key twice: encoding/json takes "Image" for
-// "image", and merges a repeated object into the one it already decoded, and the jq readers of
-// the same JSON do neither (jq keeps the last value of a repeated key), so the two would act on
-// different values.
 func decodeJSON(data []byte, value any) error {
 	if err := json.Unmarshal(data, value); err != nil {
 		return err
@@ -220,8 +210,6 @@ func decodeJSON(data []byte, value any) error {
 	return checkKeyCase(data, reflect.TypeOf(value))
 }
 
-// checkUniqueKeys reads one JSON value from dec and refuses an object, at any depth, that holds
-// one key twice.
 func checkUniqueKeys(dec *json.Decoder) error {
 	token, err := dec.Token()
 	if err != nil {
