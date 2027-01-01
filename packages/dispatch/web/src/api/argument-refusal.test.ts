@@ -49,6 +49,11 @@ const refusals: readonly Refusal[] = [
     method: "getArtifactVersion",
   },
   {
+    call: (api) => api.getArtifactVersionBytes("", 3),
+    message: "/api/v2/artifacts/{id}/versions/{number} has no value for {id}",
+    method: "getArtifactVersionBytes",
+  },
+  {
     call: (api) => api.putIssueState("", { pinned: true }, bounds),
     message: "/api/v1/me/issues/{key}/state has no value for {key}",
     method: "putIssueState",
