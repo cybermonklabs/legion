@@ -5,16 +5,6 @@ import { issueAsksQuery, whoAmIQuery } from "../../api/queries";
 import type { Ask } from "../../api/types";
 import { GLYPH_TOKENS, NODE_STATE_WORDS, sentenceCase } from "../issue-page/page-words";
 import {
-  askedBy,
-  closedOf,
-  isAskedBack,
-  isOpenQuestion,
-  isProposalKind,
-  isRemoved,
-  type TreeRow as Row,
-  type RowKind,
-} from "./assemble";
-import {
   RowLabelBox,
   type RowLabelKind,
   RowLabelLine,
@@ -25,7 +15,17 @@ import {
   type RowLabelState,
   RowLabelStateLine,
   StateWord,
-} from "./RowLabel";
+} from "../issue-page/RowLabel";
+import {
+  askedBy,
+  closedOf,
+  isAskedBack,
+  isOpenQuestion,
+  isProposalKind,
+  isRemoved,
+  type TreeRow as Row,
+  type RowKind,
+} from "./assemble";
 import type { LineKind } from "./tree-lines";
 import { stateWord, TREE_WORDS } from "./tree-words";
 

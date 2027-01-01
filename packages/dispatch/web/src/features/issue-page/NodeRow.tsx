@@ -29,8 +29,6 @@ import {
   pageWordsText,
 } from "../../theme/classes";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
-import { agentRoleWord } from "../conversation-tree/agent-role";
-import { RowLabel, type RowLabelKind, type RowLabelPlace } from "../conversation-tree/RowLabel";
 import { moveTheScroll } from "../doc/readers-place";
 import { useAgentText } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
@@ -43,6 +41,7 @@ import { namesBlockByLine, useKnownReferences } from "../refs/reference-names";
 import { parseNodeReference, referenceHref } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { DIALOG_RETURN_ATTRIBUTE } from "../shell/useDialog";
+import { agentRoleWord } from "./agent-role";
 import { type Clamp, clampRedrawn, sameClamp, watchClamp } from "./clamp-measurer";
 import type { PointMark } from "./current-point";
 import { DecisionActions } from "./DecisionActions";
@@ -73,6 +72,7 @@ import {
   type NodeType,
   nodeStateWord,
 } from "./page-words";
+import { RowLabel, type RowLabelKind, type RowLabelPlace } from "./RowLabel";
 import { RowText, useOutOfTabOrder } from "./RowText";
 import { ROW_STEPS, rowDepthGuides, rowEdges } from "./row-depth-guides";
 import { titleReading } from "./statement-rules";
