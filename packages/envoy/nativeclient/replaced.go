@@ -162,3 +162,12 @@ func (n *replacedNames) leavesOut(l *native.SessionList) *LeftOutSessions {
 	n.leftOut = is
 	return &is
 }
+
+func anyIsTaken(words map[string]native.SessionReplaced) bool {
+	for _, word := range words {
+		if word.Status == native.SessionReplacedStatusTaken {
+			return true
+		}
+	}
+	return false
+}

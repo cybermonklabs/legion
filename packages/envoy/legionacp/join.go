@@ -15,6 +15,12 @@ const SocketVariable = "AGENT_ACP_SOCKET"
 // change it.
 const StateVariable = "AGENT_ACP_STATE_DIR"
 
+// ResumedVariable names the environment variable that is "1" for a program that the launcher starts again
+// beside the same agent after the program gave back what it holds. The launcher asks for that with SIGTERM,
+// before Legion suspends the agent. The program ends with status 0 when it has given everything back, and
+// with another one when it has not.
+const ResumedVariable = "AGENT_ACP_RESUMED"
+
 // Legion's launcher runs an agent program and lets more ACP clients join it on a local socket. The
 // names below are of that connection. Those without Namespace and without "_" are of ACP's draft for
 // joining a session (https://github.com/agentclientprotocol/agent-client-protocol/pull/533).
@@ -130,7 +136,8 @@ const (
 
 // CodeSessionNotFound is of ACP's draft for joining a session. The draft gives CodeNotAuthorized the number
 // -32002, which is "resource not found" in ACP itself, so a client would read it as a session that is gone.
-// ACP and the agents that Legion runs use -32003 and -32004 for other things.
+// ACP and the agents that Legion runs use -32003 and -32004 for other things. CodeAdmissionClosed is the one
+// exception: it is -32003, so a client knows it by its reason.
 const (
 	CodeSessionNotFound = -32001
 	CodeNotAuthorized   = -32005

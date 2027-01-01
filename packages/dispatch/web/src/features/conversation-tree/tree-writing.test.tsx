@@ -1707,3 +1707,81 @@ test("Tab on a new row right below a question that waits for its answer leaves t
     expect(row(written).getAttribute("data-tree-parent")).toBeNull();
   });
 });
+
+const blankLine = () => document.querySelector<HTMLElement>("[data-tree-blank]");
+
+test("a press on the blank line under the tree, while a new post is being written, sends that post at once and puts the caret in a new post at the end of the tree", async () => {
+  const store: Store = { held: undefined, nodes: sampleNodes(), sent: [] };
+  await withTree(store, async ({ row, user }) => {
+    await openLineUnder(row(POST), user);
+    await user.keyboard("A post left for the blank line.");
+    const written = document.querySelector("[data-tree-line]");
+    const blank = blankLine();
+    if (blank === null) throw new Error("the tree draws no blank line under a post with words");
+    await user.click(blank);
+    await waitFor(() =>
+      expect(store.sent.map((sent) => sent.body.body)).toEqual(["A post left for the blank line."])
+    );
+    const lines = [...document.querySelectorAll<HTMLElement>("[data-tree-line]")];
+    const opened = lines.find((line) => line !== written);
+    if (opened === undefined) throw new Error("the blank line opened no row");
+    expect(drawnRows().at(-1)).toBe(opened.getAttribute("data-tree-row") ?? "");
+    expect(levelOf(opened)).toBe(1);
+    expect(document.activeElement).toBe(
+      within(opened).getByRole("textbox", { name: TREE_WORDS.fieldLabel })
+    );
+    expect(blankLine(), "the empty row stands where the blank line stood").toBeNull();
+  });
+});
+
+test("in a zoom the blank line stands at the level of the zoomed row's children and writes a post after the last of them", async () => {
+  const store: Store = { held: undefined, nodes: sampleNodes(), sent: [] };
+  await withTree(store, async ({ row, user }) => {
+    await pressMenu(row(Q1), "zoom", user);
+    await waitFor(() => expect(levelOf(row(Q1))).toBe(1));
+    const holder = levelOf(row(ANSWER));
+    const blank = await waitFor(() => {
+      const found = blankLine();
+      if (found === null) throw new Error("the zoom draws no blank line");
+      return found;
+    });
+    expect(blank.style.paddingLeft, "the blank line stands as deep as the answer's rows").toContain(
+      `min(${holder},`
+    );
+    await user.click(blank);
+    const line = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>("[data-tree-line]");
+      if (found === null) throw new Error("the blank line opened no row");
+      return found;
+    });
+    expect(levelOf(line)).toBe(holder + 1);
+    expect(drawnRows().at(-1)).toBe(line.getAttribute("data-tree-row") ?? "");
+    await user.keyboard("A post at the end of the zoom.{Escape}");
+    await waitFor(() => expect(store.sent).toHaveLength(1));
+    expect(store.sent[0]?.body).toMatchObject({
+      body: "A post at the end of the zoom.",
+      under: Q1_ADDRESS,
+    });
+    await waitFor(() => expect(drawnRows().at(-1)).toBe("comment/c-new-0"));
+  });
+});
+
+test("an empty row opened under the last row of the tree keeps the blank line away, so no two empty lines stand one over the other", async () => {
+  const store: Store = { held: undefined, nodes: sampleNodes(), sent: [] };
+  await withTree(store, async ({ row, user }) => {
+    const last = drawnRows().at(-1) ?? "";
+    expect(blankLine(), "a tree with rows draws the blank line").not.toBeNull();
+    await pressMenu(row(last), "write", user);
+    const line = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>("[data-tree-line]");
+      if (found === null) throw new Error("Write under it opened no row");
+      return found;
+    });
+    expect(line.getAttribute("data-tree-parent")).toBe(last);
+    expect(blankLine(), "an empty row and the blank line stand together").toBeNull();
+    await user.keyboard("W");
+    await waitFor(() =>
+      expect(blankLine(), "a row with words brings the blank line back").not.toBeNull()
+    );
+  });
+});

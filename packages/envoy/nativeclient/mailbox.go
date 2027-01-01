@@ -236,6 +236,13 @@ func (m *mailbox) standsBelow(p native.SessionMailPage) {
 	}
 }
 
+func (m *mailbox) takesStand(place spot) {
+	if m.shown != 0 && m.shown <= place.Seq {
+		place = m.placeBelow(m.shown)
+	}
+	m.stands = place
+}
+
 func (m *mailbox) place() (at spot, moves bool) {
 	at = m.placeWithin(m.number)
 	return at, at.Seq > m.stands.Seq

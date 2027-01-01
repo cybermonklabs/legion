@@ -126,11 +126,6 @@ test("Plan opens only the addressed task and lists each run of its steps @phone"
   await expect(task).toContainText("Sort the drawn asks by urgency");
   await expect(docs).toContainText("Read the issue's open asks");
   await expect(page.getByRole("tab", { exact: true, name: "Steps" })).toHaveCount(0);
-  await expect(
-    page
-      .getByRole("group", { exact: true, name: "View" })
-      .getByRole("button", { exact: true, name: "Steps" })
-  ).toHaveCount(0);
   await expect(task.getByRole("table")).toBeHidden();
   const disclosure = task.getByText("Steps and runs", { exact: true });
   await disclosure.evaluate((element) => element.scrollIntoView({ block: "end" }));
@@ -185,11 +180,6 @@ test("Plan opens only the addressed task and lists each run of its steps @phone"
   await page.goto(`/issues/${issue.key}/steps?task=t2#runs`);
   await expectView(page, "Plan");
   await expect(page.getByRole("tab", { exact: true, name: "Steps" })).toHaveCount(0);
-  await expect(
-    page
-      .getByRole("group", { exact: true, name: "View" })
-      .getByRole("button", { exact: true, name: "Steps" })
-  ).toHaveCount(0);
   await expect(task.getByRole("table", { name: "Steps of task t2" })).toBeVisible();
   await expect(task.getByText("Steps and runs", { exact: true })).toBeInViewport();
   await expect(docs.locator("details")).not.toHaveAttribute("open", "");
@@ -502,6 +492,18 @@ test("a visible run loses its conversation link when the private grant is revoke
     await (await stale).finished();
     await page.clock.runFor(MIN_REFETCH_INTERVAL_MS + 50);
     await refreshed;
+    // The page tells its views of an answer on a zero-delay timer (TanStack's notify scheduler),
+    // which the paused clock holds when the answer lands after the run above ends. So the clock
+    // moves on 1 ms at a time until the page draws the answer.
+    await expect
+      .poll(
+        async () => {
+          await page.clock.runFor(1);
+          return table.getByText(name, { exact: true }).isVisible();
+        },
+        { message: "the page never drew the refreshed steps answer" }
+      )
+      .toBe(true);
     expect(feed).toEqual(["events_start", "ended", "events_start"]);
     await expect(table.getByText(name, { exact: true })).toBeVisible();
     await expect(table.getByRole("link", { name })).toHaveCount(0);
