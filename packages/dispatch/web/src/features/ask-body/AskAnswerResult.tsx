@@ -101,7 +101,7 @@ export function AskAnswerResult({
         </span>
         <div className="min-w-0 grow">
           <div
-            className={`grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3${links === null ? "" : " @min-[36rem]/ask-result:grid-cols-[auto_minmax(0,1fr)_auto]"}`}
+            className={`grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3${links === null ? "" : " @min-[30rem]/ask-result:grid-cols-[auto_minmax(0,1fr)_auto]"}`}
           >
             <p
               className={`col-start-1 row-start-1 min-w-0 text-sm font-semibold wrap-break-word ${band.ink}`}
@@ -122,12 +122,12 @@ export function AskAnswerResult({
               )}
             </p>
             {links === null ? null : (
-              <p className="col-span-full row-start-2 min-w-0 text-sm @min-[36rem]/ask-result:col-span-1 @min-[36rem]/ask-result:col-start-2 @min-[36rem]/ask-result:row-start-1">
+              <p className="col-span-full row-start-2 min-w-0 text-sm @min-[30rem]/ask-result:col-span-1 @min-[30rem]/ask-result:col-start-2 @min-[30rem]/ask-result:row-start-1">
                 {links}
               </p>
             )}
             <p
-              className={`col-start-2 row-start-1 text-xs whitespace-nowrap ${band.quiet}${links === null ? "" : " @min-[36rem]/ask-result:col-start-3"}`}
+              className={`col-start-2 row-start-1 text-xs whitespace-nowrap ${band.quiet}${links === null ? "" : " @min-[30rem]/ask-result:col-start-3"}`}
               data-ask-result-when=""
             >
               <Timestamp at={answer.at} />

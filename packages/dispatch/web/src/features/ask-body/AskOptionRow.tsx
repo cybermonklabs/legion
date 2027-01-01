@@ -300,7 +300,7 @@ export function AskRecordRow({
         </span>
         {described ? (
           <span
-            className={`col-start-2 row-start-2 min-w-0 wrap-break-word ${settled.description} @min-[36rem]/ask-options:col-start-3 @min-[36rem]/ask-options:row-start-1`}
+            className={`col-start-2 row-start-2 min-w-0 wrap-break-word ${settled.description} @min-[30rem]/ask-options:col-start-3 @min-[30rem]/ask-options:row-start-1`}
             data-ask-option-description=""
           >
             {renderText({

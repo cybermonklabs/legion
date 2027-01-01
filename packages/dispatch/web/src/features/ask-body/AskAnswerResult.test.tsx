@@ -221,7 +221,7 @@ test("a label and its instruction are separate cells of one shared grid", async 
     const grid = list[0]?.parentElement as HTMLElement;
     expect(grid.className).toContain("grid-cols-[1rem_minmax(0,1fr)]");
     expect(grid.className).toContain(
-      "@min-[36rem]/ask-options:grid-cols-[1rem_fit-content(40%)_minmax(0,1fr)]"
+      "@min-[30rem]/ask-options:grid-cols-[1rem_fit-content(40%)_minmax(0,1fr)]"
     );
     expect(grid.parentElement?.className).toContain("@container/ask-options");
   } finally {
