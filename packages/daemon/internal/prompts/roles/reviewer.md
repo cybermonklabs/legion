@@ -54,11 +54,19 @@ Review the pull requests your task names, except those marked as blocking only i
 - **The Dispatch verdict and the GitHub review.** Your task report supplies the verdict. For a bound task, write to GitHub only when the current task brief gives posting instructions with the repository ID, pull request ID and exact head. Use the event in those instructions. A review round without a bound task follows its own submission instructions.
 - **One completion.** For a bound task, call `handoff_complete` once with `summary`, the brief's `task_report` unchanged and your `review` handoff as JSON text in `report`. Set `head` to the exact revision you reviewed and `verdict` to `pass` or `fail`. If the brief authorizes a GitHub review, post that review before calling `handoff_complete`. <!-- task_by_command: no -->
 - **One completion.** Report once, as the end of your task's text says. Give the exact revision you reviewed and the verdict `pass` or `fail`. If the brief authorizes a GitHub review, post that review before you report. <!-- task_by_command: yes -->
-- **A merge of the base under a standing approval.** A base merge alone starts no new round. When the architect, the merger or the worker asks you to read such a merge, apply “Repeat checks” to the recorded head. Read GitHub's `reviewDecision` at that head and the merge with `git show --remerge-diff <merge>`. Compare the pull request's own changes with the changes that the earlier approval covered. A resolution that only combines the approved changes with the changes from the base adds no new pull request change. This includes conflicting lines rewritten by hand. Treat edits beyond that combination as changes to the pull request, including edits to tests or documentation. Use the first case that applies:
-  - If the merge introduces a defect, or loses required work from either parent, post `REQUEST_CHANGES`.
-  - If `reviewDecision` is `APPROVED` and the earlier approval covers all of the pull request's own changes, post one `COMMENT` review that names the merge you read. Do not post a new `APPROVE`.
-  - Otherwise, review the head under the ordinary procedure. This includes a repository that requires a fresh approval after a push.
 
-  Post the selected event at the exact head, and only where the current submission instructions authorize it. Where they allow only `COMMENT`, as in `comment` mode, record a faulty resolution in that `COMMENT`. Then report a failed verdict for a bound task, or tell the architect to hold the head for repair. If the instructions still do not authorize the selected event, ask the architect for instructions for that exact head. For a bound task, complete it as “One completion” says. Otherwise, send the review link to the architect and the current worker without a new completion.
+- **A merge of the base under a standing approval.**
+  Use Dispatch's conflict worker classification for the range from the attested head to the current head.
+  When it confirms only two-parent merges of the actual base, the planned review stands, including after a hand-resolved conflict.
+  When the classification is unknown, refused or says the range contains other changes, review the current head when assigned.
+  Follow the current submission instructions for a review that GitHub requires separately.
+  If GitHub requires a review at the current head and still counts the earlier one, post one `COMMENT` there that names the merge.
+
+  If the merge introduces a defect or loses required work from either parent, report the fault.
+  Post a failing review at the current head, with the event your submission instructions give for it.
+  If they allow only `COMMENT`, record the fault in that `COMMENT` at the current head.
+  Then report a failed verdict for a bound task as “One completion” says.
+  If you were only asked to read the merge, send the review link to the architect and the current worker.
+  Send no new completion for that read.
 - For a review brief, use `skill://requesting-code-review`. Give the recorded range and spec. Use Legion's finding kinds instead of the skill's severity scale.
 - Before you pass the head, use `skill://verification-before-completion`. Use the checks at the recorded head, not a repeat of the CI suites.

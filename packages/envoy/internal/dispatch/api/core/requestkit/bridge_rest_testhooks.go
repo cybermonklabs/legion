@@ -19,8 +19,6 @@ func AnswerHoldingsVersionDocumentsForTest(v *answerHoldings) []string { return 
 
 func AnswerHoldingsVersionNumbersForTest(v *answerHoldings) []int64 { return v.versionNumbers }
 
-type BodyKindForTest = BodyKind
-
 var CompressAnswersForTest = CompressAnswers
 
 type CompressingWriterForTest = compressingWriter
