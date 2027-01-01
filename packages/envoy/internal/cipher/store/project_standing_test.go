@@ -251,6 +251,52 @@ func TestTheBrokerKeepsAtMostMaxKeptMissingProjectsNoSuchProjectAnswers(t *testi
 	}
 }
 
+func TestTheCleanUpOfNoSuchProjectAnswersWaitsForNoLock(t *testing.T) {
+	t.Parallel()
+	st := storetest.Open(t)
+	t0 := time.Date(2026, 11, 22, 0, 0, 0, 0, time.UTC)
+	if _, err := st.Pool.Exec(t.Context(), `insert into project_standing (person, project, visibility, visible, asked_at)
+		select '', 'K' || i, null, false, $1::timestamptz + make_interval(secs => i) from generate_series(1, $2::int) i`,
+		t0, store.MaxKeptMissingProjects); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := st.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(t.Context()) }()
+	if _, err := holder.Exec(t.Context(), `select from project_standing where project = 'K1' for update`); err != nil {
+		t.Fatal(err)
+	}
+	kept := make(chan error, 2)
+	for _, project := range []string{"NEWER", "NEWEST"} {
+		go func() {
+			kept <- st.KeepProjectStanding(t.Context(), "", project, store.ProjectStanding{AskedAt: t0.AddDate(0, 0, 1)}, nil)
+		}()
+	}
+	if waited := testwait.Until(t, "both answers to be kept, or one to wait for the oldest row", func() (bool, bool) {
+		waits := len(storetest.LockWaitersBehind(t, st.Pool, holder.Conn().PgConn().PID())) > 0
+		return waits, waits || len(kept) == 2
+	}); waited {
+		t.Error("a new answer waits for the oldest one, which another transaction holds and whose holder can wait for the new one's rows")
+	}
+	if err := holder.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := testwait.Receive(t, "a new answer to be kept", kept); err != nil {
+			t.Errorf("keep that there is no such project: %v", err)
+		}
+	}
+	var left []string
+	if err := st.Pool.QueryRow(t.Context(), `select array_agg(project order by project) from project_standing where project in ('K1', 'K2', 'K3', 'NEWER', 'NEWEST')`).Scan(&left); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"K1", "K3", "NEWER", "NEWEST"}; !slices.Equal(left, want) {
+		t.Errorf("kept after the clean-up: %v, want %v: each answer past the limit but the one that was held", left, want)
+	}
+}
+
 func sameStanding(got, want store.ProjectStanding) bool {
 	return got.Visibility == want.Visibility && got.Visible == want.Visible && got.AskedAt.Equal(want.AskedAt)
 }

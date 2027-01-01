@@ -10,5 +10,5 @@
 -	where person = '' and project = $1 and visibility is null and asked_at <= $2`
 +	where person = '' and project = $1 and visibility is null and asked_at < $2`
  
- // KeepProjectStanding keeps Dispatch's answer for person and project, which was asked for when their
- // counts were counts. An answer that shows the project it keeps only while they still are those: a loss
+ // endOldestMissingSQL ends the oldest answers that there is no such project, past the $1 newest. It skips one
+ // that is locked, which the next such answer ends: whoever holds it can wait for the rows of the project
