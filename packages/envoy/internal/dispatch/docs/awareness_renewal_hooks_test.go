@@ -3,9 +3,13 @@
 package docs
 
 import (
+	"encoding/base64"
+	"encoding/json"
+	"math"
 	"testing"
 	"time"
 
+	"github.com/reearth/ygo/awareness"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus"
@@ -160,4 +164,52 @@ func TestAPlannedRenewalThatDoesNotEndBecomesAnOutage(t *testing.T) {
 	end()
 	rig.alicesCursorCrosses(t, 3, "once the late renewal has ended")
 	rig.bobsCursorCrosses(t, 3, "once the late renewal has ended")
+}
+
+func TestALeaveHeardBesideAnEntryTheRoomDoesNotTakeReachesThePage(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		beside string
+		entry  func(*testing.T, *awareness.Awareness) []byte
+	}{
+		{"an unchanged cursor", func(t *testing.T, heard *awareness.Awareness) []byte {
+			unchanged, err := decodeAwarenessEntries(heard.EncodeUpdate([]uint64{aliceClient}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return unchanged[0].raw
+		}},
+		{"the leave of a page the room does not show", func(*testing.T, *awareness.Awareness) []byte {
+			return awarenessRemoval(carolClient+1_000, 1)
+		}},
+	} {
+		t.Run(test.beside, func(t *testing.T) {
+			t.Parallel()
+			rig := newRenewalRig(t)
+			carol := rig.pair.openReader(t, rig.pair.serverA, "carol")
+			setAwareness(t, carol, carolClient, cursorOf("carol", 1))
+			requireAwareness(t, rig.bob, holdsAwareness(carolClient, cursorOf("carol", 1)), "carol's cursor on task A reaching bob on task B")
+
+			heard, resident := rig.pair.taskB.roomAwareness(rig.pair.artifactID)
+			if !resident {
+				t.Fatal("task B holds no room for the document")
+			}
+			clock, live := awarenessClientStanding(nil, heard, carolClient)
+			if !live {
+				t.Fatal("task B does not hold carol's cursor")
+			}
+			payload, err := json.Marshal(awarenessMessage{
+				Sender: rig.pair.taskA.processID, Room: rig.pair.artifactID, Order: math.MaxUint64,
+				Data: base64.StdEncoding.EncodeToString(encodeAwarenessEntries([][]byte{test.entry(t, heard), awarenessRemoval(carolClient, clock)})),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rig.pair.taskB.awarenessRelay.received(testwait.Context(t), string(payload))
+
+			if err := rig.bob.WaitForAwareness(awarenessExpiry/2, lacksAwareness(carolClient)); err != nil {
+				t.Fatalf("task B heard of carol's leave beside %s, and carol still shows to bob there: %v", test.beside, err)
+			}
+		})
+	}
 }

@@ -681,11 +681,21 @@ func (r *awarenessRelay) apply(ctx context.Context, message awarenessMessage, en
 }
 
 func (r *awarenessRelay) inject(ctx context.Context, room string, entries []awarenessEntry) {
-	states := make([][]byte, len(entries))
-	for i, entry := range entries {
-		states[i] = entry.raw
+	states := make([][]byte, 0, len(entries))
+	for _, entry := range entries {
+		if entry.removed {
+			r.injectUpdate(ctx, room, [][]byte{entry.raw})
+		} else {
+			states = append(states, entry.raw)
+		}
 	}
-	err := r.host.injectAwareness(ctx, room, encodeAwarenessEntries(states))
+	if len(states) > 0 {
+		r.injectUpdate(ctx, room, states)
+	}
+}
+
+func (r *awarenessRelay) injectUpdate(ctx context.Context, room string, entries [][]byte) {
+	err := r.host.injectAwareness(ctx, room, encodeAwarenessEntries(entries))
 	if err != nil && !errors.Is(err, context.Canceled) {
 		r.host.log().Debug("dispatch: apply awareness to a document room", "room", room, "error", err)
 	}
