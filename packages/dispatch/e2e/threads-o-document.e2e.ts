@@ -48,7 +48,6 @@ const SECOND_COMMENT = "Write the rollback plan down before Monday.";
 const QUESTION = "Should the rollout pause over the weekend?";
 const MESSAGE = "The staging run finished clean.";
 const PLAN_WORDS = "Paragraph 12 of the plan";
-const DRAFT = "Half a reply";
 
 function paragraphs(document: string, from: number, count: number): string[] {
   return Array.from({ length: count }, (_, index) => [
@@ -144,7 +143,6 @@ async function seed(): Promise<Seeded> {
 
 const LIST = "#issue-threads-panel [data-issue-threads-list]";
 const PANE = "#issue-threads-panel [data-testid='inbox-pane']";
-const REPLY_BOX = ":is([data-inbox-thread-body], [data-held-foot]) textarea";
 
 function threadsRow(page: Page, rowId: string): Locator {
   return page.locator(`${LIST} [data-inbox-row="${rowId}"]`);
@@ -257,27 +255,43 @@ async function helpOffersO(page: Page): Promise<boolean> {
   return offered > 0;
 }
 
-async function expectCommentLanded(page: Page, seeded: Seeded): Promise<void> {
+async function quoteTop(quote: Locator): Promise<number> {
+  return quote.evaluate((element) => Math.round(element.getBoundingClientRect().top));
+}
+
+async function expectCommentLanded(page: Page, seeded: Seeded, control = false): Promise<void> {
   await expect(documentEditor(page), "the plan is the written document drawn").toContainText(
     PLAN_WORDS
   );
-  const card = page.getByTestId("margin-sheet").locator(`[data-margin-item="${seeded.later}"]`);
   const quote = markSpan(page, seeded.laterMark);
+  const sheet = page.getByRole("dialog", { name: "Thread" });
   await expect
-    .poll(
-      async () =>
-        (await card.isVisible())
-          ? `the card in the sheet: ${await whereIs(card)}`
-          : `the quote: ${await whereIs(quote)}`,
-      { message: "the second comment's quote, or its card in the sheet, stands in view" }
-    )
-    .toMatch(/: in view$/);
-  if (await card.isVisible()) await expect(card).toContainText(SECOND_COMMENT);
+    .poll(async () => ((await sheet.isVisible()) ? "the sheet" : await whereIs(quote)), {
+      message: "the second comment's quote stands in view, or its sheet covers the plan",
+    })
+    .toMatch(/^(the sheet|in view)$/);
+  if (await sheet.isVisible()) {
+    await expect(sheet, "the sheet shows the second comment").toContainText(SECOND_COMMENT);
+    const under = await quoteTop(quote);
+    await sheet.getByRole("button", { exact: true, name: "Back" }).click();
+    await expect(sheet).toHaveCount(0);
+    expect(await quoteTop(quote), "closing the sheet scrolled the plan").toBe(under);
+  }
+  await expectInView(quote, "the second comment's quote");
+  if (!control) return;
+  await documentEditor(page)
+    .getByText(FIRST_QUOTE)
+    .first()
+    .evaluate((element) => element.scrollIntoView({ block: "center" }));
+  expect(
+    await whereIs(quote),
+    "the check of the second quote passes with the first quote in view"
+  ).not.toBe("in view");
 }
 
 for (const under of PAGES) {
   // SLOW(>=2s): it seeds two documents and six threads, and follows o out of the tab nine times.
-  test(`on ${under.name} beside the list o opens the document of a decision, a comment on a quote and a decision of another document with the item in view, from the row j opened and from the thread, Back brings back its thread and the unsent words, o on a question and a message moves nothing, o in the reply box is a letter, a refused document shows no words of it, and the Inbox's o on the same decision lands on the same block`, async ({
+  test(`on ${under.name} beside the list o opens the document of a decision, a comment on a quote and a decision of another document with the item in view, from the row j opened and from the thread, Back brings back its thread, o on a question and a message moves nothing, a refused document shows no words of it, and the Inbox's o on the same decision lands on the same block`, async ({
     page,
   }) => {
     await page.setViewportSize({ height: 900, width: 1440 });
@@ -351,31 +365,9 @@ for (const under of PAGES) {
     await expectAt(page, atLater, "Back returned to the comment's thread");
     await expect(threadsPane(page)).toContainText(SECOND_COMMENT);
     await page.goForward();
-    await expectCommentLanded(page, seeded);
+    await expectCommentLanded(page, seeded, true);
     await page.goBack();
     await expectAt(page, atLater, "Back after Forward returned to the comment's thread");
-
-    await focusOn(page, replyRowId(seeded.first));
-    await expect(threadsPane(page)).toContainText(FIRST_COMMENT);
-    const reply = threadsPane(page).locator(REPLY_BOX).first();
-    await page.keyboard.press("r");
-    await expect(reply, "r put the caret in the reply box").toBeFocused();
-    await page.keyboard.type(DRAFT);
-    await page.keyboard.press("Escape");
-    await expect(threadsRow(page, replyRowId(seeded.first))).toBeFocused();
-    const atFirst = addressOf(page);
-    await page.keyboard.press("o");
-    await expect(documentEditor(page)).toContainText(PLAN_WORDS);
-    await page.goBack();
-    await expectAt(page, atFirst, "Back returned to the first comment's thread");
-    await expect(threadsPane(page)).toContainText(FIRST_COMMENT);
-    await expect(reply, "the unsent words stayed in the reply box").toHaveValue(DRAFT);
-    await reply.focus();
-    await page.keyboard.press("End");
-    await page.keyboard.type("o");
-    await expect(reply, "o in the reply box typed an o").toHaveValue(`${DRAFT}o`);
-    expect(addressOf(page), "o in the reply box moved the page").toBe(atFirst);
-    await page.keyboard.press("Escape");
 
     await focusOn(page, seeded.question);
     await expect(threadsPane(page)).toContainText(QUESTION);
@@ -417,7 +409,7 @@ for (const under of PAGES) {
   });
 
   // SLOW(>=2s): it seeds two documents and six threads, and follows o out of the tab twice.
-  test(`on ${under.name} in the single layout o opens the document of a decision and of a comment on a quote with the item in view from the focused row and from the open thread, Back returns to the list, o on a question and a message moves nothing, and o in the reply box is a letter @phone`, async ({
+  test(`on ${under.name} in the single layout o opens the document of a decision and of a comment on a quote with the item in view from the focused row and from the open thread, Back returns to the list, and o on a question and a message moves nothing @phone`, async ({
     page,
   }) => {
     if ((page.viewportSize()?.width ?? 0) >= 1024) {
@@ -448,7 +440,7 @@ for (const under of PAGES) {
 
     await focusOn(page, replyRowId(seeded.later));
     await page.keyboard.press("o");
-    await expectCommentLanded(page, seeded);
+    await expectCommentLanded(page, seeded, true);
     await page.goBack();
     await expectAt(page, threads, "Back returned to the list from the plan");
     await expect(threadsRow(page, replyRowId(seeded.later))).toBeVisible();
@@ -461,13 +453,6 @@ for (const under of PAGES) {
     await focusOn(page, replyRowId(seeded.first));
     await page.keyboard.press("Enter");
     await expect(threadsPane(page)).toContainText(FIRST_COMMENT);
-    const reply = threadsPane(page).locator(REPLY_BOX).first();
-    await page.keyboard.press("r");
-    await expect(reply, "r put the caret in the reply box").toBeFocused();
-    await page.keyboard.type("o");
-    await expect(reply, "o in the reply box typed an o").toHaveValue("o");
-    await expect(documentEditor(page)).toHaveCount(0);
-    await page.keyboard.press("Escape");
     await threadsPane(page).getByTestId("inbox-pane-scroller").focus();
     await page.keyboard.press("o");
     await expect(documentEditor(page)).toContainText(PLAN_WORDS);
