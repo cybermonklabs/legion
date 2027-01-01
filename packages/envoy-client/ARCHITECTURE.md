@@ -35,7 +35,8 @@ This package has no `AGENTS.md`.
   An append that got no answer is looked for in the store by its record id before it is tried again, since what reads `view.records` in an older build applies the second copy too and could so follow an ended topic again.
   A record that its schema refuses never goes to the store: the call that wanted it fails, and a message that needs it is refused for good, so neither holds back other mail.
   That holds for a result of the harness too.
-  A `hand-over` record without an end marks its message as a possible repeat at the next start, also one that a program saved for a subagent's message.
+
+- On the host's side, a `hand-over` record without an end marks its message as a possible repeat at the next start, also one that a program saved for a subagent's message.
   A card that the host gives has one from before the harness queues it, and it ends with the message, or with a second record once the harness has given the card back unseen (`takenBack`).
   Two cards get theirs later: one that the harness takes over where it already waits, and one of Codex, which saves it only where the card could not be taken back.
   A harness that saves one for each card says which of these messages it knows not to have shown, and those come again without the mark (`knowsHandOver`).
