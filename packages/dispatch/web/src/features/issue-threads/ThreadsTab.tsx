@@ -21,6 +21,8 @@ import { api } from "../../api/client";
 import { issueQuery, userStateQuery, whoAmIQuery } from "../../api/queries";
 import type { MyReplyRow } from "../../api/types";
 import { useReadPress } from "../../components/held-press";
+import { JumpToLatest } from "../../components/JumpToLatest";
+import { LoadingLine } from "../../components/LoadingLine";
 import {
   compactInboxRowAge,
   HostedRowContext,
@@ -1245,7 +1247,7 @@ export default function ThreadsTab({
       {showMore === null ? null : <li className="[overflow-anchor:none]">{showMore}</li>}
     </ul>
   );
-  const loadingLine = <p className={`text-sm ${textMutedOnCanvas}`}>Loading threads…</p>;
+  const loadingLine = <LoadingLine className="text-sm">Loading threads…</LoadingLine>;
   const listRows = (
     <div data-issue-threads-list="" tabIndex={-1}>
       {shown.length === 0 && list.handoffsWaiting ? (
@@ -1302,26 +1304,21 @@ export default function ThreadsTab({
           ref={jumpRef}
           style={jumpShown ? undefined : { visibility: "hidden" }}
         >
-          <div className="pointer-events-auto rounded-md shadow-lg">
-            <Button
-              data-issue-threads-jump=""
-              onClick={() => {
-                const drawn = [
-                  ...(box?.querySelectorAll<HTMLElement>(`${LIST} [data-inbox-row]`) ?? []),
-                ];
-                const newest = drawn.find((row) => row.dataset.inboxRow === newestShownId);
-                if (newest === undefined || newest === drawn[0]) {
-                  box?.querySelector<HTMLElement>(LIST_SCROLLER)?.scrollTo({ top: 0 });
-                  drawn[0]?.focus({ preventScroll: true });
-                  return;
-                }
-                newest.focus();
-              }}
-              variant="primary"
-            >
-              {`Jump to latest${fresh === 0 ? "" : ` · ${fresh} new`}`}
-            </Button>
-          </div>
+          <JumpToLatest
+            fresh={fresh}
+            jump={() => {
+              const drawn = [
+                ...(box?.querySelectorAll<HTMLElement>(`${LIST} [data-inbox-row]`) ?? []),
+              ];
+              const newest = drawn.find((row) => row.dataset.inboxRow === newestShownId);
+              if (newest === undefined || newest === drawn[0]) {
+                box?.querySelector<HTMLElement>(LIST_SCROLLER)?.scrollTo({ top: 0 });
+                return drawn[0] ?? null;
+              }
+              newest.focus();
+              return newest;
+            }}
+          />
         </div>
       ) : null}
     </>

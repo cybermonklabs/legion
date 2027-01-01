@@ -130,7 +130,7 @@ func (s *Service) MarkQuote(ctx context.Context, artifactID string, mark MarkSpe
 			return err
 		}
 		tree := valid.Node()
-		if err := checkReviewedDocument(ctx, cmp.Or(asRead, tree)); err != nil {
+		if err := checkReviewedDocument(ctx, cmp.Or(asRead, tree), ""); err != nil {
 			return err
 		}
 
@@ -177,7 +177,7 @@ func (s *Service) PreviewAskAnchor(ctx context.Context, artifactID string, input
 		_, err := readAnchored(before.Node(), MarkAsk, *input.MarkID)
 		return err
 	}
-	if err := checkReviewedDocument(ctx, before.Node()); err != nil {
+	if err := checkReviewedDocument(ctx, before.Node(), ""); err != nil {
 		return err
 	}
 	mark := MarkSpec{Kind: MarkAsk, ID: uuid.NewString(), By: actor}

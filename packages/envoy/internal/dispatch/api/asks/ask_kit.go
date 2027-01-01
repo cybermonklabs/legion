@@ -39,6 +39,9 @@ func (k AskKit) Refuse(w http.ResponseWriter, r *http.Request, err error) {
 }
 
 func (k AskKit) LogUnread(r *http.Request, what string, code apicode.Code, err error) {
+	if core.BodyRefused(err) {
+		return
+	}
 	k.Log().Warn("dispatch: "+what+" could not be read",
 		append([]any{"operation", core.RouteName(r.Context()), "code", code.Name()}, apirefusal.LogFields(err)...)...)
 }
