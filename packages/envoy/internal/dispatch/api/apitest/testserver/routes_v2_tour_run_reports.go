@@ -17,9 +17,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-func init() { addTourSteps("run-reports", RunReportTourSteps) }
+func init() { addTourSteps("run-reports", runReportTourSteps) }
 
-func RunReportTourSteps() []TourStep {
+func runReportTourSteps() []TourStep {
 	const run = "/issues/{key}/runs/{run}"
 	const launches = run + "/launches/{number}"
 	const submission = apitest.RunReportSubmissionPattern

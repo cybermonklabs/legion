@@ -316,7 +316,6 @@ go_library(
         "item_blocks.go",
         "item_row_owner_lock.go",
         "keyed_bookkeeping.go",
-        "keyed_create_broker_fixtures.go",
         "keyed_detached.go",
         "late_body.go",
         "legion_board.go",

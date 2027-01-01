@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -15,13 +16,32 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// createProofOneIssue is what one create with a key and a spec stores, its near-copy row and its
-// key's row included.
-var createProofOneIssue = map[string]int{
-	"issues": 1, "artifacts": 1, "artifact_versions": 1, "doc_updates": 1, "near_copy_checks": 1, "request_keys": 1,
+func storedRows(t *testing.T, database *store.Store, tables ...string) map[string][]string {
+	t.Helper()
+	stored := make(map[string][]string, len(tables))
+	for _, table := range tables {
+		rows, err := database.Pool.Query(t.Context(), "select to_jsonb(r)::text from "+table+" r order by 1")
+		if err != nil {
+			t.Fatalf("read the rows of %s: %v", table, err)
+		}
+		if stored[table], err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+			t.Fatalf("read the rows of %s: %v", table, err)
+		}
+	}
+	return stored
+}
+
+func requireStored(t *testing.T, what string, before, after map[string][]string, want map[string]int) {
+	t.Helper()
+	for table := range before {
+		if got := len(after[table]) - len(before[table]); got != want[table] {
+			t.Errorf("%s stored %d rows in %s, want %d", what, got, table, want[table])
+		}
+	}
 }
 
 // A create judges near copies under one block schema and seeds its spec under the same one. When an
@@ -32,6 +52,8 @@ var createProofOneIssue = map[string]int{
 //nolint:paralleltest // It installs block schemas for the whole process (pmdoctest.UseBlockSchema).
 func TestAKeyedCreateThatASchemaInstallOvertakesStoresOnceAndKeepsOneAnswer(t *testing.T) {
 	first, moved := pmdoc.BuiltSchemaVersion()+1, 1
+	tables := []string{"issues", "artifacts", "artifact_versions", "doc_updates", "near_copy_checks", "request_keys"}
+	oneIssue := map[string]int{"issues": 1, "artifacts": 1, "artifact_versions": 1, "doc_updates": 1, "near_copy_checks": 1, "request_keys": 1}
 	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, first))
 	for _, row := range []struct {
 		name string
@@ -42,12 +64,12 @@ func TestAKeyedCreateThatASchemaInstallOvertakesStoresOnceAndKeepsOneAnswer(t *t
 		status  int
 		stores  map[string]int
 	}{
-		{name: "one install", installs: 1, status: http.StatusCreated, stores: createProofOneIssue},
+		{name: "one install", installs: 1, status: http.StatusCreated, stores: oneIssue},
 		{
 			name: "one install and a near copy that opens", installs: 1, reopens: true, status: http.StatusConflict,
 			stores: map[string]int{"near_copy_checks": 1, "request_keys": 1},
 		},
-		{name: "two installs", installs: 2, status: http.StatusCreated, stores: createProofOneIssue},
+		{name: "two installs", installs: 2, status: http.StatusCreated, stores: oneIssue},
 	} {
 		for _, target := range []string{"/api/v1/issues", "/api/v2/issues"} {
 			t.Run(row.name+target, func(t *testing.T) {
@@ -91,10 +113,9 @@ func TestAKeyedCreateThatASchemaInstallOvertakesStoresOnceAndKeepsOneAnswer(t *t
 				})
 				testcleanup.Add(t, func() { service.OnWriteSchemaCheckForTest(nil) })
 
-				source := []createProofSource{createProofSourceOf(t, "", database.Pool, createProofOneIssue)}
 				send := apitest.KeyedSend(t, handler, http.MethodPost, target, input)
 				key := uuid.NewString()
-				before := createProofRows(t, source)
+				before := storedRows(t, database, tables...)
 				answer := send(key)
 				if answer.Code != row.status || apitest.Replayed(answer) {
 					t.Fatalf("the overtaken create answered %d %s, replayed=%t; want a first %d", answer.Code, answer.Body.String(), apitest.Replayed(answer), row.status)
@@ -102,10 +123,8 @@ func TestAKeyedCreateThatASchemaInstallOvertakesStoresOnceAndKeepsOneAnswer(t *t
 				if want := row.installs + 1; gates != want {
 					t.Errorf("the overtaken create ran its near-copy gate %d times, want %d", gates, want)
 				}
-				created, problems, _, _ := createProofStored(row.stores, before, createProofRows(t, source))
-				for _, problem := range problems {
-					t.Error(problem)
-				}
+				after := storedRows(t, database, tables...)
+				requireStored(t, "the overtaken create", before, after, row.stores)
 				if row.status == http.StatusConflict {
 					if code, _ := testserver.RefusalOf(t, answer); code != apicode.PossibleDuplicate.Name() {
 						t.Errorf("the second gate run refused with %s, want %s", answer.Body.String(), apicode.PossibleDuplicate.Name())
@@ -115,21 +134,15 @@ func TestAKeyedCreateThatASchemaInstallOvertakesStoresOnceAndKeepsOneAnswer(t *t
 				if row.status == http.StatusCreated {
 					issue = testserver.RequireAnsweredCreate(t, answer).Key
 				}
-				for _, stored := range created {
-					switch stored.Table {
-					case "near_copy_checks":
-						if named, _ := stored.Body["issue_key"].(string); named != issue {
-							t.Errorf("the near-copy row names issue %q, want %q: %v", named, issue, stored.Body)
-						}
-					case "request_keys":
-						if marked := stored.Body["committed_at"] != nil; marked != (issue != "") || createProofText(stored.Body["status"]) != createProofText(float64(row.status)) {
-							t.Errorf("the key keeps status %v, marked committed=%t; want %d, marked only by the run that stored an issue",
-								stored.Body["status"], marked, row.status)
-						}
-					}
+				if named := apitest.CountRows(t, database, `select count(*) from near_copy_checks where issue_key is not distinct from nullif($1, '')`, issue); named != 1 {
+					t.Errorf("%d near-copy rows name issue %q, want 1", named, issue)
+				}
+				if kept := apitest.CountRows(t, database, `select count(*) from request_keys where idempotency_key = $1 and status = $2 and (committed_at is not null) = $3`,
+					key, row.status, issue != ""); kept != 1 {
+					t.Errorf("%d rows keep the key with status %d, marked only by the run that stored an issue; want 1", kept, row.status)
 				}
 
-				before, event := createProofRows(t, source), apitest.LastEventID(t, database)
+				event := apitest.LastEventID(t, database)
 				gates = 0
 				again := send(key)
 				if again.Code != answer.Code || !apitest.Replayed(again) || gates != 0 ||
@@ -137,8 +150,8 @@ func TestAKeyedCreateThatASchemaInstallOvertakesStoresOnceAndKeepsOneAnswer(t *t
 					t.Errorf("the repeat answered %d %s, replayed=%t, after %d gate runs; want the kept %d %s after none",
 						again.Code, again.Body.String(), apitest.Replayed(again), gates, answer.Code, answer.Body.String())
 				}
-				if after := createProofRows(t, source); !reflect.DeepEqual(after, before) {
-					t.Errorf("the repeat changed the stored rows: new=%v gone=%v", createProofNewRows(before, after), createProofNewRows(after, before))
+				if repeated := storedRows(t, database, tables...); !reflect.DeepEqual(repeated, after) {
+					t.Errorf("the repeat changed the stored rows:\n%v\nwant\n%v", repeated, after)
 				}
 				if last := apitest.LastEventID(t, database); last != event {
 					t.Errorf("the repeat stored events after %d, up to %d", event, last)

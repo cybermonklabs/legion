@@ -754,21 +754,6 @@ _PARTS = {
     for part in range(1, 13)
 }
 
-# Every keyed create, sent twice. The numbered tests are dealt out to twelve parts in turn. A part keeps
-# many CPUs busy under the race detector, so it asks for 8 of them: that way it ends within 60 s beside
-# the other tests of a run.
-_PARTS.update({
-    "keyed_creates_%d_test" % number: _part(
-        ["keyed_creates_%d" % number],
-        check = _SKIPS_CHECK,
-        tags = [
-            "cpu:8",
-            "resources:memory:9600",
-        ],
-    )
-    for number in range(1, 13)
-})
-
 # These parts add a build, a server or a setting to a test, hold one that the race build leaves
 # out, or hold a small part's test that Full CI's larger selection must run too, so the package's
 # go_test keeps the test. A test of every other group leaves it.

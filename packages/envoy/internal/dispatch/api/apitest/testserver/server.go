@@ -456,7 +456,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		}
 	}
 	documentClock, _ := options.DocumentClock.(*clocktest.Fake)
-	RegisterQuietServerUntil(atEnd, database, served, documentService, documentClock, mux, relaying)
+	registerQuietServerUntil(atEnd, database, served, documentService, documentClock, mux, relaying)
 	atEnd(func() { WaitBackgroundOf(t, served) })
 	if relaying {
 		notices.RunUntil(test, atEnd)
@@ -699,7 +699,7 @@ var quietServers = struct {
 	byDatabase map[string][]*QuietServer
 }{byDatabase: map[string][]*QuietServer{}}
 
-func RegisterQuietServerUntil(atEnd func(func()), database *store.Store, served *api.ServerForTest, documents *docs.Service, documentClock *clocktest.Fake, handler http.Handler, relaying bool) {
+func registerQuietServerUntil(atEnd func(func()), database *store.Store, served *api.ServerForTest, documents *docs.Service, documentClock *clocktest.Fake, handler http.Handler, relaying bool) {
 	entry := &QuietServer{Served: served, Documents: documents, documentClock: documentClock, handler: handler}
 	entry.Relaying.Store(relaying)
 	AddQuietServer(atEnd, database, entry)

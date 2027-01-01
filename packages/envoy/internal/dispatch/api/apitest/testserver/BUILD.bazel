@@ -242,7 +242,6 @@ go_library(
         "project_default_repository.go",
         "project_privacy_state.go",
         "project_scope.go",
-        "qualified_need_fleet.go",
         "question_map_conditional.go",
         "rank_across_projects_rig.go",
         "read_class_drive.go",
