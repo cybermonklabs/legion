@@ -195,33 +195,27 @@ func writtenByMore(files map[string]string) map[string][]string {
 	return written
 }
 
-// writtenAgainByFile adds to writtenAgainBy the files whose objects have their first form from before firstOfRequestRoles. The
-// newest baseline holds that form, and no server with request roles wrote a row by it.
-func writtenAgainByFile() map[string]string {
-	byFile := maps.Clone(writtenAgainBy)
-	for _, file := range []string{
-		"20261227160230_events_issue_last_event_schema.up.sql",
-		"20261229080513_content_session_access.up.sql",
-		"20261229080701_delivery_relationships.up.sql",
-		"20261230050800_ci_status_gap_proof.up.sql",
-		"20261230123000_ci_repair_gap_reads.up.sql",
-		"20261230225000_embedding_window_restore.up.sql",
-		"20261230232000_search_upkeep_switch_functions.up.sql",
-		"20261230233511_merge_window_current_lists_owed_moves.up.sql",
-		"20261231101500_issues_search_spec_trigger_off.up.sql",
-		"20261231124500_moved_ask_thread_owed.up.sql",
-		"20261231191500_check_states_owed_ci.up.sql",
-		"20261231202300_graph_edges_block_membership.up.sql",
-		"20270101010000_pull_request_heads_owe_no_read.up.sql",
-		"20270101053000_meaning_vectors_item_vector.up.sql",
-		"20270101054037_user_threads_record_no_part.up.sql",
-		"20270101070000_ci_repair_looks.up.sql",
-		"20270101080200_listed_projects_unused.up.sql",
-		"20270101120000_document_version_words.up.sql",
-	} {
-		byFile[file] = "the first form is older than the request roles"
-	}
-	return byFile
+// writesOverOlderForms names each file that writes again what the newest baseline holds in a form from before
+// firstOfRequestRoles. No server with request roles wrote a row by that form. What such a file writes first has no such excuse.
+var writesOverOlderForms = []string{
+	"20261227160230_events_issue_last_event_schema.up.sql",
+	"20261229080513_content_session_access.up.sql",
+	"20261229080701_delivery_relationships.up.sql",
+	"20261230050800_ci_status_gap_proof.up.sql",
+	"20261230123000_ci_repair_gap_reads.up.sql",
+	"20261230225000_embedding_window_restore.up.sql",
+	"20261230232000_search_upkeep_switch_functions.up.sql",
+	"20261230233511_merge_window_current_lists_owed_moves.up.sql",
+	"20261231101500_issues_search_spec_trigger_off.up.sql",
+	"20261231124500_moved_ask_thread_owed.up.sql",
+	"20261231191500_check_states_owed_ci.up.sql",
+	"20261231202300_graph_edges_block_membership.up.sql",
+	"20270101010000_pull_request_heads_owe_no_read.up.sql",
+	"20270101053000_meaning_vectors_item_vector.up.sql",
+	"20270101054037_user_threads_record_no_part.up.sql",
+	"20270101070000_ci_repair_looks.up.sql",
+	"20270101080200_listed_projects_unused.up.sql",
+	"20270101120000_document_version_words.up.sql",
 }
 
 // TestNoMigrationWritesAgainWhatAnotherWrote: a server of the release before writes rows between two files of a release,
@@ -247,7 +241,7 @@ func TestNoMigrationWritesAgainWhatAnotherWrote(t *testing.T) {
 			files[name] = heldMigration(t, at)
 		}
 	}
-	again, reasons, byFile := writtenByMore(files), writtenForDirectPosts(), writtenAgainByFile()
+	again, reasons := writtenByMore(files), writtenForDirectPosts()
 	// Only the newest baseline writes these by now. Their rows stay in writtenAgain, since without the longest key each row
 	// of that map moves, and every open change of it conflicts.
 	for _, object := range []string{
@@ -258,7 +252,10 @@ func TestNoMigrationWritesAgainWhatAnotherWrote(t *testing.T) {
 		delete(reasons, object)
 	}
 	unexplained := func(object string, names []string) bool {
-		return reasons[object] == "" && len(slices.DeleteFunc(slices.Clone(names), func(file string) bool { return byFile[file] != "" })) > 1
+		inBaseline := slices.ContainsFunc(names, func(file string) bool { return strings.HasSuffix(file, "_baseline.up.sql") })
+		return reasons[object] == "" && len(slices.DeleteFunc(slices.Clone(names), func(file string) bool {
+			return writtenAgainBy[file] != "" || inBaseline && slices.Contains(writesOverOlderForms, file)
+		})) > 1
 	}
 	for _, object := range slices.Sorted(maps.Keys(again)) {
 		if unexplained(object, again[object]) {
@@ -270,9 +267,9 @@ func TestNoMigrationWritesAgainWhatAnotherWrote(t *testing.T) {
 			t.Errorf("only one file writes %s by now, and writtenAgain still names it", object)
 		}
 	}
-	for file := range byFile {
+	for _, file := range slices.AppendSeq(slices.Clone(writesOverOlderForms), maps.Keys(writtenAgainBy)) {
 		if files[file] == "" {
-			t.Errorf("no file %s is there by now, and writtenAgainBy still names it", file)
+			t.Errorf("no file %s is there by now, and writtenAgainBy or writesOverOlderForms still names it", file)
 		}
 	}
 
@@ -285,9 +282,11 @@ func TestNoMigrationWritesAgainWhatAnotherWrote(t *testing.T) {
 	if got, want := slices.Sorted(maps.Keys(control)), []string{"function f", "policy p on a", "policy q on b", "trigger g on a"}; !slices.Equal(got, want) {
 		t.Errorf("control: the reader finds %v written twice, want %v", got, want)
 	}
-	const stamp = "function artifacts_row_security_stamp"
-	files["99991231235959_again.up.sql"] = "create or replace " + stamp + "() returns trigger language plpgsql as $$ begin return new; end $$;"
-	if names := writtenByMore(files)[stamp]; !unexplained(stamp, names) {
-		t.Errorf("control: one more file that writes the %s passes beside %v", stamp, names)
+	// The newest baseline writes the one first, and a file of writesOverOlderForms the other.
+	for _, object := range []string{"function artifacts_row_security_stamp", "function ci_status_proved_at"} {
+		files["99991231235959_again.up.sql"] = "create or replace " + object + "() returns trigger language plpgsql as $$ begin return new; end $$;"
+		if names := writtenByMore(files)[object]; !unexplained(object, names) {
+			t.Errorf("control: one more file that writes the %s passes beside %v", object, names)
+		}
 	}
 }
