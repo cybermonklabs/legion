@@ -101,7 +101,7 @@ Part | Content
 - Give a choice its own entry in `## Decisions` only if choosing differently would change what the reader does.
 
 - Put the choice first, then the reason and the options weighed.
-  Use a `:::decision` block if `decision` appears in the server's block types (`dispatch api --path /api/v1/schema/blocks`).
+  Use a `:::decision` block if `decision` appears in the server's block types (`dispatch api --path /api/v2/block-schema`).
 
 - **Keep the answered `:::ask` block where it was asked in the spec.**
 
