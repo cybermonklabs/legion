@@ -103,17 +103,72 @@ function routesAt(server: { readonly url: URL }) {
   };
 }
 
-/** Starts the real service over a saved generation and a store that answers with `fetch`. */
-async function startAsk(fetch: (request: Request) => Response | Promise<Response>) {
+/**
+ * Puts the read workers and the writer that the service starts from `entry` in this process: each
+ * read worker says at once that it has loaded the read model and answers no read, and the writer
+ * waits for its stop. The service then starts no process but its surface children. Returns the
+ * undo, after which every start is a real one again, also through a patch made over this one.
+ */
+function workersInThisProcess(entry: string) {
+  const spawn = Bun.spawn;
+  let active = true;
+  const standIn = new Proxy(spawn, {
+    apply(target, receiver, args) {
+      const options = args[0];
+      const [, path, mode] = Array.isArray(options) ? options : options.cmd;
+      if (!active || path !== entry || (mode !== "--read" && mode !== "--refresh")) {
+        return Reflect.apply(target, receiver, args);
+      }
+      const exited = Promise.withResolvers<number>();
+      const worker = {
+        exited: exited.promise,
+        send() {},
+        kill() {
+          exited.resolve(0);
+        },
+      };
+      if (mode === "--read") {
+        queueMicrotask(() => options.ipc({ type: "ready", operations: [] }, worker));
+      }
+      return worker;
+    },
+  });
+  Bun.spawn = standIn;
+  return () => {
+    active = false;
+    if (Bun.spawn === standIn) Bun.spawn = spawn;
+  };
+}
+
+/**
+ * Starts the real service over a saved generation and a store that answers with `fetch`. With
+ * `workersInProcess`, its read workers and writer are this process's stand-ins
+ * (`workersInThisProcess`), for a row whose fact is the service's Ask children.
+ */
+async function startAsk(
+  fetch: (request: Request) => Response | Promise<Response>,
+  { workersInProcess = false }: { workersInProcess?: boolean } = {}
+) {
   const { settings, selection, stopStore } = await askSettings(fetch);
+  const restoreSpawn = workersInProcess ? workersInThisProcess(askServiceEntry.path) : undefined;
+  async function release() {
+    try {
+      restoreSpawn?.();
+    } finally {
+      await stopStore();
+    }
+  }
   try {
     const service = await start(settings, askServiceEntry);
+    // The service starts its read workers and writer before it is ready, so a row that patches
+    // `Bun.spawn` after that patches the real one.
+    if (restoreSpawn) void service.ready.then(restoreSpawn, restoreSpawn);
     let closing: Promise<void> | undefined;
     async function close() {
       try {
         await service.stop();
       } finally {
-        await stopStore();
+        await release();
       }
     }
     return {
@@ -123,7 +178,7 @@ async function startAsk(fetch: (request: Request) => Response | Promise<Response
       stop: () => (closing ??= close()),
     };
   } catch (cause) {
-    await stopStore();
+    await release();
     throw cause;
   }
 }
@@ -332,8 +387,12 @@ function patchable<T extends { stop: () => Promise<void> }>(fixture: T) {
   return { ...fixture, patchLaunch, dispose: () => (disposing ??= dispose()) };
 }
 
+/**
+ * The real service, whose read workers and writer stand in this process, so that it starts no
+ * process but its Ask children: a row whose fact is how the service stops those children.
+ */
 async function launchFixture() {
-  const fixture = await startAsk(() => storeAnswer(""));
+  const fixture = await startAsk(() => storeAnswer(""), { workersInProcess: true });
   try {
     await settled("the Ask service to start serving", fixture.service.ready);
     return patchable(fixture);
