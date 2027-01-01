@@ -104,6 +104,19 @@ case "$*" in
     *'let held = '*) ./rule-bazel "$@" ;;
     *'attr(size,'*)
         emit results
+        if [ -f biome_tests ]; then
+            case "$*" in
+                *'attr(size, "^small$"'*)
+                    while IFS= read -r label; do
+                        case "$*" in
+                            *'//scripts:*'*|*" $label "*|*" $label)"*|*"set($label "*|*"set($label)"*)
+                                printf '{"type":"RULE","rule":{"name":"%s","ruleClass":"sh_test"}}\n' "$label"
+                                ;;
+                        esac
+                    done < biome_tests
+                    ;;
+            esac
+        fi
         case "$*" in
             *'//bazel/go:check_go_'*)
                 pattern=${*#*'attr(size, "'}
@@ -208,6 +221,119 @@ exit "${STATUS:-0}"
         else:
             self.assertEqual(0, result.returncode, result.stderr)
         return result
+
+
+class BiomeSelectionTest(RequiredFixture):
+    parts = ('daemon', 'dispatch_server', 'dispatch_web', 'envoy', 'rest')
+    label_prefix = '//scripts:check_biome_tree_'
+
+    def test_required_biome_parts_follow_changed_files_and_configuration(self):
+        sources = {
+            'packages/daemon/sub/plant.tsx': 'daemon',
+            'packages/envoy/internal/dispatch/plant.ts': 'dispatch_server',
+            'packages/dispatch/web/plant.css': 'dispatch_web',
+            'packages/envoy/sub/plant.json': 'envoy',
+            'scripts/plant.mjs': 'rest',
+            'scripts/unrelated.json': 'rest',
+        }
+        configs = {
+            'biome.json', 'packages/envoy/sub/biome.jsonc',
+            'config/biome-base.json', 'config/biome-leaf.json',
+            'packages/dispatch/web/tsconfig.base.json',
+        }
+        unrelated = ('scripts/plant.md', 'scripts/check-biome-tree.sh', 'scripts/BUILD.bazel')
+        self.write('.gitignore', '/base/\n/query\n/results\n')
+        (self.root / 'scripts/BUILD').unlink()
+        self.write('scripts/BUILD.bazel')
+        self.write('packages/envoy/internal/dispatch/BUILD.bazel')
+        self.write('packages/dispatch/web/BUILD.bazel')
+        self.write('config/BUILD.bazel')
+        self.write('biome.json', '{"extends": ["./config/biome-base.json"]}\n')
+        self.write('config/biome-base.json', '{"formatter": {"enabled": true}}\n')
+        self.write('packages/envoy/sub/biome.jsonc', '''{
+            // Resolve this relative to the nested configuration.
+            "root": false,
+            "extends": ["../../../config/biome-nested.jsonc",],
+        }\n''')
+        self.write('config/biome-nested.jsonc', '{"extends": ["./biome-leaf.json"]}\n')
+        self.write('config/biome-leaf.json', '{"formatter": {"enabled": true}}\n')
+        self.write('biome_tests', ''.join(f'{self.label_prefix}{part}\n' for part in self.parts))
+        self.results('source file //scripts:BUILD.bazel\nsh_test rule //scripts:broker_role_inputs_test',
+                     path='script_tests')
+        self.base = self.commit()
+        workspace = self.comparison('')
+        cases = {path: (part,) for path, part in sources.items()}
+        cases.update((path, self.parts) for path in sorted(configs))
+        cases.update((path, ()) for path in unrelated)
+        for path, expected in cases.items():
+            with self.subTest(path=path):
+                self.git('checkout', '-q', '--detach', self.base)
+                self.write(path, '{}\n' if path.endswith(('.json', '.jsonc')) else 'changed\n')
+                head = self.commit()
+                package = path.rpartition('/')[0]
+                rows = f'source file //{package}:BUILD.bazel'
+                if path == 'biome.json':
+                    rows += ('\nsh_test rule //scripts:check_biome_design'
+                             '\nsh_test rule //scripts:check_biome_design_test')
+                self.results(rows, path=workspace / 'results')
+                actual = self.select(head, rows).stdout.splitlines()
+                self.assertCountEqual([f'{self.label_prefix}{part}' for part in expected],
+                                      [label for label in actual if label.startswith(self.label_prefix)])
+
+    def scope(self, head):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        output = Path(directory.name)
+        result = subprocess.run([sys.executable, '-I', SCRIPT, 'biome-scope', self.base, head, output],
+                                env=self.env, cwd=self.root, capture_output=True, text=True)
+        self.assertEqual(0, result.returncode, result.stderr)
+        return output
+
+    def assert_changed_scope(self, head, expected_rest_paths):
+        output = self.scope(head)
+        self.assertEqual('changed\n', (output / 'mode').read_text())
+        for part in self.parts:
+            with self.subTest(part=part):
+                paths = (output / f'{part}.paths').read_bytes().split(b'\0')
+                self.assertEqual(b'', paths.pop())
+                self.assertCountEqual(expected_rest_paths if part == 'rest' else (), paths)
+
+    def merge_topic(self, topic):
+        self.git('checkout', '-q', '--detach', self.base)
+        self.git('merge', '-q', '--no-ff', '--no-edit', topic)
+        self.assertEqual([self.base, topic], self.git('rev-parse', 'HEAD^1', 'HEAD^2').splitlines())
+        return self.git('rev-parse', 'HEAD')
+
+    def test_biome_scope_includes_inherited_file_only_when_the_topic_changes_it(self):
+        clean = 'scripts/biome clean.json'
+        inherited = 'scripts/inherited.json'
+        common = self.base
+        self.write(clean, '{\n  "value": 1\n}\n')
+        clean_topic = self.commit()
+        self.git('checkout', '-q', '--detach', common)
+        self.write(inherited, '{ "value"    :    1 }\n')
+        self.base = self.commit()
+        self.write(inherited, '{ "value"    :    2 }\n')
+        touched_topic = self.commit()
+        for topic, expected in ((clean_topic, [clean.encode()]), (touched_topic, [inherited.encode()])):
+            with self.subTest(touched=topic == touched_topic):
+                self.assert_changed_scope(self.merge_topic(topic), expected)
+
+    def test_biome_scope_has_no_path_for_a_deleted_file(self):
+        path = 'scripts/deleted.json'
+        self.write(path, '{}\n')
+        self.base = self.commit()
+        (self.root / path).unlink()
+        self.assert_changed_scope(self.commit(), [])
+
+    def test_biome_scope_is_full_when_configuration_changes(self):
+        self.write('scripts/inherited.json', '{ "value"    :    1 }\n')
+        self.write('biome.json', '{"formatter": {"enabled": true}}\n')
+        self.base = self.commit()
+        self.write('biome.json', '{"formatter": {"enabled": true, "lineWidth": 100}}\n')
+        topic = self.commit()
+        output = self.scope(self.merge_topic(topic))
+        self.assertEqual('full\n', (output / 'mode').read_text())
 
 
 class RequiredTest(RequiredFixture):
