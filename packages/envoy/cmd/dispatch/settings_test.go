@@ -788,7 +788,7 @@ func TestDocumentDepsReadLinksAsTheAPIDoes(t *testing.T) {
 		}
 		docOrigins := documentDeps(boot, serverURL, docs.Deps{}).Origins
 		if !reflect.DeepEqual(docOrigins, apiDeps.Origins) {
-			t.Errorf("server URL %q: the document service reads links at %q and the API at %q, want one list", serverURL, docOrigins.Hosts(), apiDeps.Origins.Hosts())
+			t.Errorf("server URL %q: the document service reads links at %q and the API at %q, want one list", serverURL, docOrigins.Key(), apiDeps.Origins.Key())
 		}
 		for _, page := range []string{"https://dispatch.example/issues/ABC-1", "https://b.example.test/issues/ABC-1", "https://old.example.test/issues/ABC-1"} {
 			apiRead, documentRead := text.Refs(text.ExtractAt(page, apiDeps.Origins)), text.Refs(text.ExtractAt(page, docOrigins))

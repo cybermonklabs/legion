@@ -4,7 +4,7 @@
 #   agent-tasks.sh --program claude-code --case CASE --spec-file FILE --run-dir DIR
 #   agent-tasks.sh --self-test
 #
-# CASE is killed-before, killed-after, launcher-killed, one-message or task-start; the guide
+# CASE is killed-before, killed-after, launcher-killed, one-message, ten-pods, no-report or task-start; the guide
 # scripts/e2e/docs/agent-tasks.md says what each does. The run of task-start stops the daemon of the project, so it must
 # be the only one there. Only the conversations of Claude Code can be read.
 #
@@ -57,6 +57,39 @@ judge_notices() {
     else "" end'
 }
 
+judge_pods() {
+  jq -rn --slurpfile published "$1/published.json" --slurpfile work "$1/work.json" --slurpfile pods "$1/pods.json" '
+    [$work[0].attempts[] | select(.definition.role == "implementer")] as $attempts |
+    [$published[0][] | select(.payload.kind? == "task-waiting")] as $notices |
+    ($notices | group_by([.payload.attempt, .payload.launch]) | map({of: .[0].payload, keys: (map(.key) | unique | length)})) as $told |
+    if ($pods[0] | unique | length) < 11 then "UNKNOWN the pod was replaced \(($pods[0] | unique | length) - 1) times"
+    elif any($notices[]; .key == null) then "UNKNOWN a message has no key"
+    elif any($told[]; .keys > 1) then $told[] | select(.keys > 1) | "launch \(.of.launch) of \(.of.task) was announced with \(.keys) messages"
+    elif any($attempts[]; . as $attempt | .launches[] | .number as $number
+      | any($told[]; .of.attempt == $attempt.id and .of.launch == $number) | not) then "a launch has no message"
+    elif $attempts == [] or any($attempts[]; .report == null) then "the task has no report"
+    else "" end'
+}
+
+judge_silence() {
+  local file files=()
+  for file in last work published; do files+=(--slurpfile "$file" "$1/$file.json"); done
+  jq -rn --arg mark "$2" "${files[@]}" '
+    $last[0] as $said |
+    [range($said | length) | select($said[.].kind == "message" and ($said[.].text | startswith("Your turn ended, and your task ")))] as $asked |
+    ([$said | to_entries[] | select(.value.kind == "message" and (.value.text | contains($mark))) | .key] | first) as $third |
+    [$published[0][] | select(.text // "" | contains("it ended that turn without an answer too")) | .key] as $told |
+    def saves: .kind == "call" and (.text | fromjson | .command? // "" | tostring | test("\\bdispatch (report|declare-wait)\\b"));
+    if any($work[0].attempts[]; .definition.role == "implementer" and .report != null) or any($said[]; saves) then "UNKNOWN the implementer sent a report or declared a wait"
+    elif $asked == [] then "nobody asked the implementer for its report"
+    elif $said[$asked[0]].at - $said[$asked[0] - 1].at > 5 then "the implementer was asked \($said[$asked[0]].at - $said[$asked[0] - 1].at | floor) seconds after its turn"
+    elif ($asked | length) > 1 then "the implementer was asked \($asked | length) times"
+    elif $told == [] then "the architect got no message"
+    elif ($told | unique | length) > 1 then "the architect got \($told | unique | length) messages"
+    elif $third == null or ($said[$third + 1:] | any(.[]; .kind == "answer") | not) then "UNKNOWN the implementer had no third turn"
+    else "" end'
+}
+
 judge_start() {
   local file files=()
   for file in work starts stop last; do files+=(--slurpfile "$file" "$1/$file.json"); done
@@ -90,7 +123,8 @@ self_test() {
       shift 2
     done
     case $judge in
-      judge_notices | judge_start) said=$("$judge" "$work/run") ;;
+      judge_notices | judge_start | judge_pods) said=$("$judge" "$work/run") ;;
+      judge_silence) said=$(judge_silence "$work/run" mark-1) ;;
       *) said=$(judge_message "$judge" "$work/run" mark-1) ;;
     esac
     [ "$said" = "$want" ] || { printf 'FAIL self-test %s: want "%s", got "%s"\n' "$judge" "$want" "$said" >&2; faults=1; }
@@ -139,6 +173,31 @@ self_test() {
   expect judge_notices "the implementer did not get its second task" work '{"attempts":['"$implementer"']}'
   expect judge_notices "a task has no report" work '{"attempts":['"$implementer"',{"definition":{"role":"implementer"},"report":null}]}'
 
+  local launched='{"id":"a","definition":{"role":"implementer"},"report":{"id":"r"},"launches":[{"number":1},{"number":2}]}'
+  one=pods
+  files pods '["1","2","3","4","5","6","7","8","9","10","11"]' published "[$(notice k1 1 a),$(notice k1 1 a),$(notice k2 2 a)]" work '{"attempts":['"$launched"']}'
+  expect judge_pods ""
+  expect judge_pods "UNKNOWN the pod was replaced 1 times" pods '["1","2","2"]'
+  expect judge_pods "launch 2 of T was announced with 2 messages" published "[$(notice k1 1 a),$(notice k2 2 a),$(notice k3 2 a)]"
+  expect judge_pods "a launch has no message" published "[$(notice k1 1 a)]"
+  expect judge_pods "the task has no report" work '{"attempts":['"$(jq -c '.report = null' <<<"$launched")"']}'
+
+  silent() { jq -cn --argjson at "$1" '{$at, kind: "message", text: "Your turn ended, and your task `t` of X-1 is still open: there is no report of it."}'; }
+  local worked='{"at":10,"kind":"answer","text":"The file is there."}' again='{"at":14,"kind":"answer","text":"I send none."}'
+  local wrote='{"at":50,"kind":"message","text":"Say hello: mark-1"}' hello='{"at":52,"kind":"answer","text":"Hello."}'
+  local heard='{"key":"s1","text":"Legion asked it, and it ended that turn without an answer too. Look at it."}'
+  one=silence
+  files last "[$worked,$(silent 12),$again,$wrote,$hello]" published "[$heard,$heard]" work '{"attempts":[{"definition":{"role":"implementer"},"report":null}]}'
+  expect judge_silence ""
+  expect judge_silence "nobody asked the implementer for its report" last "[$worked,$wrote,$hello]"
+  expect judge_silence "the implementer was asked 8 seconds after its turn" last "[$worked,$(silent 18),$again,$wrote,$hello]"
+  expect judge_silence "the implementer was asked 2 times" last "[$worked,$(silent 12),$again,$wrote,$hello,$(silent 54)]"
+  expect judge_silence "the architect got no message" published '[]'
+  expect judge_silence "the architect got 2 messages" published "[$heard,$(jq -c '.key = "s2"' <<<"$heard")]"
+  expect judge_silence "UNKNOWN the implementer had no third turn" last "[$worked,$(silent 12),$again]"
+  expect judge_silence "UNKNOWN the implementer sent a report or declared a wait" work '{"attempts":['"$implementer"']}'
+  expect judge_silence "UNKNOWN the implementer sent a report or declared a wait" last "[$worked,$(silent 12),{\"at\":13,\"kind\":\"call\",\"text\":\"{\\\"command\\\":\\\"dispatch declare-wait --help\\\"}\"}]"
+
   local none='dispatch task start: no task is ready' reported='{"at":60,"id":"r","kind":"call","text":"{\"command\":\"dispatch report --status done\"}"}'
   local first second third fourth
   first=$(start 10 11 $'do T\nwell\n') second=$(start 30 31 $'do T\nwell') third=$(start 40 41 $'a notice\n\ndo T\nwell\n') fourth=$(start 70 71 "$none" 'no task is ready')
@@ -169,7 +228,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 case $case in
-  killed-before | killed-after | launcher-killed | one-message | task-start) ;;
+  killed-before | killed-after | launcher-killed | one-message | ten-pods | no-report | task-start) ;;
   *) unknown "case '$case'" ;;
 esac
 [ -n "$program" ] && [ -n "$dir" ] && [ -r "$spec" ] || unknown "--program, --spec-file and --run-dir are needed"
@@ -199,7 +258,13 @@ look() {
 }
 settled() { look && wrong=$(judge_message "$case" "$dir" "$mark") && [ -z "$wrong" ]; }
 
+announced() { keep published published && jq -e --argjson than "$1" '[.[] | select(.payload.kind? == "task-waiting") | .key] | unique | length > $than' "$dir/published.json" >/dev/null; }
+another_pod() { keep pod pod-now && jq -e --slurpfile pods "$dir/pods.json" '.uid != null and (.uid | IN($pods[0][]) | not)' "$dir/pod-now.json" >/dev/null; }
+silence() { keep published published && keep conversation last && works_now && wrong=$(judge_silence "$dir" "$mark") && [[ $wrong != nobody* && $wrong != *"no message" ]]; }
+third_turn() { silence && [ -z "$wrong" ]; }
+
 read_program='' agents=''
+mark=mark-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
 begin_run "agent-tasks-$program-$case"
 if [ "$case" = one-message ]; then
   faulty=yes began_at=$(date +%s)
@@ -215,6 +280,26 @@ if [ "$case" = one-message ]; then
   { works_now && keep published published && keep conversation last; } || unknown "nobody can read what happened"
   task_starts <"$dir/last.json" >"$dir/starts.json"
   wrong=$(judge_notices "$dir") || unknown "the observations cannot be read"
+  conclude "$program $case" "$wrong"
+  exit
+fi
+
+if [ "$case" = ten-pods ]; then
+  faulty=yes
+  staging on "$issue" dispatch status:503 --from pod --match '^GET /api/internal/agents/[^/]+/task([?]|$)' || unknown "the fault did not start"
+  echo '[]' >"$dir/pods.json"
+  for count in {0..10}; do
+    within 3600 "pod $((count + 1)) runs" another_pod || break
+    jq --slurpfile now "$dir/pod-now.json" '. + [$now[0].uid]' "$dir/pods.json" >"$dir/pods-now.json" && mv "$dir/pods-now.json" "$dir/pods.json"
+    within 1200 "its agent has a message about the task" announced "$count" || break
+    [ "$count" = 10 ] || staging "do" "$issue" end-pod >/dev/null || unknown "the pod was not ended"
+  done
+  staging off "$issue" || unknown "the fault did not end"
+  faulty=''
+  within 3600 "the task has a report" reported 1 || true
+  sleep 600
+  { works_now && keep published published; } || unknown "nobody can read what happened"
+  wrong=$(judge_pods "$dir") || unknown "the observations cannot be read"
   conclude "$program $case" "$wrong"
   exit
 fi
@@ -239,8 +324,18 @@ if [ "$case" = task-start ]; then
   exit
 fi
 
+if [ "$case" = no-report ]; then
+  within 3600 "the implementer was asked, and its architect heard of it" silence || true
+  staging "do" "$issue" say "Say hello, write this word after it, and end your turn: $mark" >/dev/null || unknown "the message was not written"
+  within 900 "the implementer had a third turn" third_turn || true
+  sleep 300
+  { works_now && keep published published && keep conversation last; } || unknown "nobody can read what happened"
+  wrong=$(judge_silence "$dir" "$mark") || unknown "the observations cannot be read"
+  conclude "$program $case" "$wrong"
+  exit
+fi
+
 within 900 "the implementer runs a long command" sleeping || unknown "the implementer runs no command of 100 seconds"
-mark=mark-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
 { keep agents agents-before && keep pod pod-before; } || unknown "nobody can read the pod"
 staging "do" "$issue" say "Your task stays as it is. Write this word in your next answer: $mark" >/dev/null || unknown "the message was not written"
 case $case in

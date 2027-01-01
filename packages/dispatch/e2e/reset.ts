@@ -277,6 +277,7 @@ const tablesIfPresent = [
   // kept for one release: one-source-ref-repair
   "refs_one_source_seed_owed",
   "merge_bot_build_journal",
+  "merge_bot_first_readiness",
   "merge_bot_groups",
   "merge_bot_judgements",
   "merge_bot_marks",
@@ -411,7 +412,7 @@ const kept: Readonly<Record<string, Kept>> = {
   event_delivery_rollout: {
     class: "restored",
     reason:
-      "the live fleet's delivery-state seed cursor and rollout phase: deletion of a scenario's events restarts an unfinished seed's cursor by a trigger (migration 20261229085819) and keeps the phase",
+      "whether every event has its delivery state and whether a write of the events' old delivery columns still changes it: the migrations set both, no scenario may change them, and a trigger on the events' deletes (migration 20261229085819) can write the row",
   },
   server_processes: {
     class: "server",
@@ -658,7 +659,7 @@ const keptIfPresent: Readonly<Record<string, Kept>> = {
   agent_sessions: {
     class: "server",
     reason:
-      "each session's project and users (migration 20261229080001): a live server remembers in memory that it recorded a use, so a session whose row is deleted and that repeats the same use gets no row again (internal/dispatch/api/core/session_use.go)",
+      "each session's project and users (migration 20261229080001): a live server remembers in memory that it recorded a use, so a session whose row is deleted and that repeats the same use gets no row again (internal/dispatch/api/core/sightkit/session_use.go)",
   },
   key_fills: {
     class: "server",
