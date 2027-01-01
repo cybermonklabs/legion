@@ -1034,6 +1034,7 @@ impl World {
     /// A path of the call ([`mem::path`]), once no earlier call of the unit can turn it any more.
     fn path_in_turn(&self, tid: i32, dir: i32, at: u64) -> Result<(Vec<u8>, bool, usize), i32> {
         loop {
+            order::begins();
             let got = mem::path(tid, dir, at)?;
             if got.0.is_empty() || !self.waits_for_earlier(tid, &got.0) {
                 return Ok(got);
@@ -1044,6 +1045,7 @@ impl World {
     /// The same for what the process holds.
     fn held_in_turn(&self, tid: i32, fd: i32) -> Result<Vec<u8>, i32> {
         loop {
+            order::begins();
             let path = mem::fd_path(tid, fd)?;
             if !path.starts_with(b"/") || !self.waits_for_earlier(tid, &path) {
                 return Ok(path);
@@ -1852,9 +1854,13 @@ impl World {
     /// The path that a program names for the kernel, in its first line or its header. The kernel goes there from the directory of
     /// the thread, and as that thread.
     fn named_by(&self, tid: i32, word: &[u8]) -> Option<Vec<u8>> {
-        let path = self.own_view(tid, &mem::absolute(tid, AT_FDCWD, word))?;
-        while self.waits_for_earlier(tid, &path) {}
-        self.followed(tid, &path).map(Cow::into_owned)
+        loop {
+            order::begins();
+            let path = self.own_view(tid, &mem::absolute(tid, AT_FDCWD, word))?;
+            if !self.waits_for_earlier(tid, &path) {
+                return self.followed(tid, &path).map(Cow::into_owned);
+            }
+        }
     }
 
     fn program(&self, tid: i32, path: &[u8], depth: u32) {
@@ -4615,6 +4621,36 @@ mod tests {
         std::fs::remove_dir_all(&at).unwrap();
         assert_eq!(of_what_is_there, [false, false, true], "two that look, and one that takes it away");
         assert!(of_a_new_one, "that one makes the file");
+    }
+
+    /// One call of a unit ends after the recorder read where a path of a later one begins. That can have been the name from before.
+    #[test]
+    fn a_path_is_read_anew_where_an_earlier_call_that_meets_it_ended_since() {
+        let world = World::new(Settings::default(), &[], String::new());
+        let at = std::env::temp_dir().join(format!("observer-since-{}", std::process::id()));
+        std::fs::create_dir(&at).unwrap();
+        let bytes = |name: &str| at.join(name).into_os_string().into_encoded_bytes();
+        // Of threads that are there. Nobody asks here whether they are in these calls.
+        let (one, two) = (std::process::id().cast_signed(), 1);
+        let of = |tid, nr: c_long, args| Call { tid, nr: nr as i32, arch: 0, args };
+        let reads = |later: &str| {
+            world.order.comes(&of(one, SYS_openat, [0, 0, O_CREAT as u64, 0, 0, 0]));
+            world.open(one, &bytes("made"), O_CREAT | O_WRONLY);
+            order::is_read();
+            world.order.comes(&of(two, SYS_stat, [0; 6]));
+            order::begins();
+            std::thread::scope(|threads| {
+                threads.spawn(|| world.order.comes(&of(one, SYS_getpid, [0; 6]))).join().unwrap()
+            });
+            let first = world.waits_for_earlier(one, &bytes(later));
+            order::begins();
+            let then = world.waits_for_earlier(one, &bytes(later));
+            order::is_read();
+            [first, then]
+        };
+        let (meets, does_not) = (reads("made"), reads("other"));
+        std::fs::remove_dir_all(&at).unwrap();
+        assert_eq!([meets, does_not], [[true, false], [false, false]], "at the name that it made, and at another one");
     }
 
     /// One call of a unit is on its way, and the recorder has read no more of it than its path. A later one goes on at once where the two do not

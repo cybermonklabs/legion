@@ -289,11 +289,20 @@ pub fn makes_nothing() {
     });
 }
 
+/// The call that this thread of the recorder reads is about to say where a path of it begins. What is over by now has done all that it does
+/// to that. One that ends only after this can have moved the very directory, so it stays among the [`earlier`] ones.
+pub fn begins() {
+    READS.with_borrow_mut(|reads| {
+        if let Some(reads) = reads {
+            reads.earlier.retain(|one| !one.is_over());
+        }
+    });
+}
+
 /// The calls for which the one that this thread of the recorder reads can have to wait, and whether it changes a name itself.
 pub fn earlier() -> Option<(Vec<Arc<Heard>>, bool)> {
-    READS.with_borrow_mut(|reads| {
-        let reads = reads.as_mut()?;
-        reads.earlier.retain(|one| !one.is_over());
+    READS.with_borrow(|reads| {
+        let reads = reads.as_ref()?;
         (!reads.earlier.is_empty()).then(|| (reads.earlier.clone(), reads.heard.changes()))
     })
 }
