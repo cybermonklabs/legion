@@ -1049,7 +1049,8 @@ copy for the role's first holder. Dispatch chooses no stopped session itself, an
 session the listener returns by its own record of session titles. When the listener's expiry
 notice of a kept copy reaches Dispatch, Dispatch records each attempt the copy carried that no
 session answered as `failed`, with no envelope, so a person can retry it. When the notice says
-`forward_unconfirmed`, the attempt's error says the holder may already have the message, and the
+`forward_unconfirmed`, or an earlier try of the attempt got no answer, the attempt's error says that
+a session may already have the message, and the
 targeted message's card warns beside its Retry that sending it in a different mode delivers it
 again. A notice that reaches Dispatch before it has recorded the attempt settles it all the same:
 Dispatch records the end of the copy (`kept_delivery_expiries`), and records the attempt `failed`
@@ -1064,6 +1065,7 @@ instead. If the third keep also ends with no session taking it, Dispatch stops a
 comment that says so, at once. The comment names the event and the role, says when Dispatch first
 kept the event, when it stopped and why, and what to do. Where Envoy did not confirm whether the
 last copy arrived, the comment says that Dispatch does not know whether the event reached the role.
+With `DISPATCH_ROLE_DELIVERY=service` it says so too where an earlier try of the event failed.
 It is on the event's issue, or on the issue of the document the event is about, or on the project
 document. An event whose project document is deleted gets no comment, only a line in the server's
 log. Dispatch writes the comment itself, so the comment notifies no route and is not sent to the

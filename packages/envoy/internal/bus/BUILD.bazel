@@ -249,6 +249,7 @@ go_test(
         "direct_send_await_test.go",
         "dispatch_ci_durable_test.go",
         "dispatch_requests_hold_test.go",
+        "dispatch_requests_limit_test.go",
         "dispatch_session_access_lifecycle_test.go",
         "dispatch_session_access_test.go",
         "dotted_machine_id_test.go",
