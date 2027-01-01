@@ -25,6 +25,8 @@ interface Read {
 
 const ROW: Row = { id: "item-a" };
 
+const NO_ROWS: readonly Row[] = [];
+
 function keyOf(row: Row): readonly string[] {
   return [row.key === "second" ? ASK_LOOKUP_KEY : ASK_THREAD_KEY, row.id];
 }
@@ -43,7 +45,7 @@ function drawn(rows: readonly Row[], options: { readonly staleTime?: number } = 
       staleTime: options.staleTime ?? 0,
     });
   const view = renderHook(
-    ({ listed = [], rows: held }: { listed?: readonly Row[]; rows: readonly Row[] }) => {
+    ({ listed, rows: held }: { listed: readonly Row[]; rows: readonly Row[] }) => {
       const items = useWithdrawnItems({
         idOf: (row: Row) => row.id,
         itemQuery,
@@ -53,7 +55,7 @@ function drawn(rows: readonly Row[], options: { readonly staleTime?: number } = 
       return items.withdrawn;
     },
     {
-      initialProps: { rows },
+      initialProps: { listed: NO_ROWS, rows },
       wrapper: ({ children }: { children: ReactNode }) => (
         <QueryClientProvider client={client}>{children}</QueryClientProvider>
       ),
@@ -181,7 +183,7 @@ test("a pending read of the item under another query keeps no words once one rea
     await waitFor(() => expect(page.reads.length).toBe(1));
     await page.refuse(404);
     await waitFor(() => expect(page.withdrawn(ROW.id)).toBe(true));
-    page.view.rerender({ rows: [{ ...ROW, key: "second" }] });
+    page.view.rerender({ listed: NO_ROWS, rows: [{ ...ROW, key: "second" }] });
     await waitFor(() => expect(page.reads.length).toBe(2));
     await settle();
     expect(page.withdrawn(ROW.id)).toBe(true);
@@ -219,7 +221,7 @@ test("a row whose read the cache holds fresh is read again once it is held", asy
     act(() => {
       page.client.setQueryData(keyOf(ROW), "Words the list read");
     });
-    page.view.rerender({ rows: [ROW] });
+    page.view.rerender({ listed: NO_ROWS, rows: [ROW] });
     await waitFor(() => expect(page.reads.length).toBe(1));
     await page.refuse(403);
     await waitFor(() => expect(page.withdrawn(ROW.id)).toBe(true));
@@ -285,7 +287,7 @@ test("a refusal the cache holds when the row is held withdraws the item before i
       });
     });
     expect(page.client.getQueryState(keyOf(ROW))?.status).toBe("error");
-    page.view.rerender({ rows: [ROW] });
+    page.view.rerender({ listed: NO_ROWS, rows: [ROW] });
     await waitFor(() => expect(page.reads.length).toBe(1));
     await settle();
     expect(page.withdrawn(ROW.id)).toBe(true);
@@ -350,7 +352,7 @@ test("a read of the item that started before the refusal and succeeds after it k
     });
     await page.refuse(403);
     await waitFor(() => expect(page.withdrawn(ROW.id)).toBe(true));
-    page.view.rerender({ rows: [second] });
+    page.view.rerender({ listed: NO_ROWS, rows: [second] });
     await settle();
     expect(page.reads.length).toBe(1);
     await act(async () => {
