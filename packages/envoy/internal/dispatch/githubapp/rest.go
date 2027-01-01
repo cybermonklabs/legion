@@ -573,10 +573,10 @@ func (c *Client) sendingApp(ctx context.Context, scope string, admitted AppAdmis
 // deadline (appSlotWait). A wait that ends first answers ErrAppCallNotAdmitted: where the
 // admission deadline ended it, the call goes out without the slot, as main's call went at once,
 // so no call that main sent fails for the wait; where the call's caller ended it, readAppHolds
-// answers it as the call's abort, so the call sends nothing and spends nothing, and ends with its
-// caller as main's did. A hold they answer (a *RateLimitError that is Held) it answers as held,
-// and the call sends nothing. Any other failed read is logged, and the call goes out as the shared
-// limits allow.
+// answers it as the call's abort: a call whose caller cancels while it waits for the slot, at most
+// half its deadline, is not sent and spends nothing, and ends with its caller as main's did. A hold
+// they answer (a *RateLimitError that is Held) it answers as held, and the call sends nothing. Any
+// other failed read is logged, and the call goes out as the shared limits allow.
 func (c *Client) readAppHolds(ctx context.Context, scope string, holds AppHolds) (AppAdmission, *RateLimitError, error) {
 	wait, cancel := c.appSlotWait(ctx)
 	defer cancel()
@@ -612,8 +612,10 @@ func (c *Client) readAppHolds(ctx context.Context, scope string, holds AppHolds)
 // deadline (RequestDeadline, callTimeout) and its caller leave it, so a call that waits that long
 // still has the other half to send, as main's call was sent at once; not bounded where neither
 // is. A call that reaches it while the call in flight has no answer goes out beside it
-// (readAppHolds), and GitHub may refuse it too: one more refused App-JWT request for each such
-// call, only where GitHub answers the call in flight slower than that.
+// (readAppHolds), and GitHub may refuse it too: at most 1 refused App-JWT request per early end per
+// process, plus 1 for each queued App-JWT call that reaches half its deadline while the first call
+// has no answer; on Dispatch's App JWT. With default timeouts, that needs GitHub to take more than
+// about 10 s to answer the first call.
 func (c *Client) appSlotWait(ctx context.Context) (context.Context, context.CancelFunc) {
 	span, bounded := c.RequestDeadline.Within(clock.Real(), c.callTimeout())
 	if end, set := ctx.Deadline(); set && (!bounded || time.Until(end) < span) {
