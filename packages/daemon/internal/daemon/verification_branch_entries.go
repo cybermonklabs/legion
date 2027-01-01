@@ -156,7 +156,13 @@ func verificationTaskNonmerging(snapshot dispatch.WorkflowSnapshot, task dispatc
 		return !*task.Merges
 	}
 	return slices.ContainsFunc(snapshot.Plan.Tasks, func(other dispatch.WorkflowTask) bool {
-		return verificationBranchProducer(other) && (slices.Contains(other.Needs, task.ID) ||
+		if other.ChildIssue != "" {
+			return false
+		}
+		if other.Merges != nil && *other.Merges && slices.Contains(other.Attests, task.ID) {
+			return true
+		}
+		return taskbranch.ProducesWork(other) && (slices.Contains(other.Needs, task.ID) ||
 			slices.ContainsFunc(other.QualifiedNeeds, func(need dispatch.WorkflowQualifiedNeed) bool {
 				return need.Issue == snapshot.Issue && need.TaskKey == slotKey
 			}))

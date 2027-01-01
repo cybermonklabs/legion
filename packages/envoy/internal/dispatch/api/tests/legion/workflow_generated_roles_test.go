@@ -275,6 +275,53 @@ func TestGeneratedMergerAndRetroUseOrdinaryTaskCustody(t *testing.T) {
 	}
 }
 
+func TestGeneratedMergerAndRetroKeepTheirReportRulesAcrossLaunchTypes(t *testing.T) {
+	t.Parallel()
+	for _, roleType := range []string{"", "design", "planning", "implementation", "joining", "testing", "review", "reviewing", "security"} {
+		t.Run(fmt.Sprintf("role_type=%q", roleType), func(t *testing.T) {
+			t.Parallel()
+			f := testserver.NewTaskSettlementFixture(t,
+				map[string]any{"id": "work", "role": "implementer", "merges": true},
+				map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}})
+			source := nextChangeWork{head: apitest.TaskWorkflowHead, pull: apitest.SettlementPull, merge: strings.Repeat("a", 40)}
+			openNextChangePulls(t, f, source)
+			work, binding, implementer := source.launch(t, f, "work", "session-generated-type-implementer")
+			f.ReportFor(t, work, binding, implementer, source.published("Work ready"))
+			review, binding, reviewer := source.launch(t, f, "review", "session-generated-type-reviewer")
+			f.ReportReview(t, review, binding, reviewer, "pass")
+			ready := generatedRoleSlots(f.Workflow(t), "work", "review")
+			for _, role := range []string{"retro", "merger"} {
+				t.Run(role, func(t *testing.T) {
+					index := slices.IndexFunc(ready, func(slot workflowstore.TaskSlot) bool { return slot.Role == role })
+					if index < 0 || !ready[index].Ready {
+						t.Fatalf("no ready generated %s: %+v", role, ready)
+					}
+					attempt := testserver.TakeGeneratedRolesTask(t, f, ready[index])
+					worker, binding := f.Worker(t, "session-generated-type-"+role), uuid.NewString()
+					launch := report.Binding{TeamRun: f.Team, Session: worker.Token, AgentKey: worker.Token, BindingID: binding,
+						Repository: apitest.SettlementRepo, Revision: source.head, PullRequest: source.pull,
+						RoleType: roleType, ReadinessRevision: f.LaunchRevision(t, attempt)}
+					apitest.WantStatus(t, "confirm the generated "+role,
+						f.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, f.Daemon, launch), http.StatusOK)
+					facts := report.Facts{Summary: "Completed the retrospective"}
+					if role == "merger" {
+						source.merged(t, f)
+						facts = report.Facts{Summary: "Merged the assigned pull", Commit: source.head,
+							PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: source.pull, MergeCommit: source.merge}}
+					}
+					receipt := f.ReportFor(t, attempt, binding, worker, facts)
+					saved := apitest.TaskAttemptIn(t, f.Workflow(t), attempt)
+					if saved.Report == nil || saved.Report.ID != receipt.ID || saved.Report.Commit != facts.Commit ||
+						saved.LatestLaunch() == nil || saved.LatestLaunch().RoleType != roleType || saved.Decision != report.TaskPass {
+						t.Fatalf("generated %s did not record a passing report at its bound launch: %+v", role, saved)
+					}
+					t.Logf("generated %s: role_type=%q commit=%q decision=%s", role, roleType, receipt.Commit, saved.Decision)
+				})
+			}
+		})
+	}
+}
+
 // R2 and R13: in the default plan, whose tasks are those taskgraph.DefaultGraph makes of an
 // implementer, a reviewer and acceptance, the generated merger and retro wait for the architect's
 // acceptance as well as the independent review. After the review passes neither is ready; the
