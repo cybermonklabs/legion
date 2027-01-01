@@ -102,7 +102,12 @@ import { RepliesHead } from "../threads/RepliesHead";
 import { QuotableText } from "../threads/SelectedWordsBar";
 import { unreadWrites, useSteadyThreadLayout } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
-import { newestAskWrite, type RepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
+import {
+  askRepliesOwner,
+  newestAskWrite,
+  type RepliesOwner,
+  useMarkThreadRead,
+} from "../threads/useMarkThreadRead";
 import { AskCard, type AskCardHead } from "./AskCard";
 import { AskCardHeadFrame } from "./AskCardHeadFrame";
 import { answerDraft } from "./answer-drafts";
@@ -476,7 +481,7 @@ function ThreadTurns({
 }: {
   boxBeforeRead?: boolean;
   composer: ReactNode;
-  marked: { readonly id: string | undefined; readonly ref: DwellRef };
+  marked?: { readonly id: string | undefined; readonly ref: DwellRef };
   opening: FirstRead | undefined;
   stale?: StaleRead | undefined;
   openAtFirstUnread: boolean;
@@ -525,7 +530,7 @@ function ThreadTurns({
       key={turn.id}
       ref={turn.id === firstUnreadId ? firstUnread : undefined}
     >
-      <div ref={turn.id === marked.id ? marked.ref : undefined}>
+      <div ref={marked !== undefined && turn.id === marked.id ? marked.ref : undefined}>
         <ThreadTurnView
           elementTiming={turn === root ? mark : undefined}
           first={turn.id === firstUnreadId}
@@ -624,15 +629,21 @@ export function threadReplyWritten(client: QueryClient, thread: MyReplyRow): boo
   return (unsentDraftsOf(client).read(composerNameOf(sendKey))?.body ?? "") !== "";
 }
 
+function drawsUnread(thread: MyReplyThreadRow, newestDrawnAt: string | undefined): boolean {
+  return (
+    thread.unread &&
+    newestDrawnAt !== undefined &&
+    compareTimestamps(newestDrawnAt, thread.read_through) > 0
+  );
+}
+
 function useThreadRead(
   thread: MyReplyThreadRow,
   owner: RepliesOwner | undefined,
   newestDrawnAt: string | undefined
 ): DwellRef {
-  const drawnUnread =
-    newestDrawnAt !== undefined && compareTimestamps(newestDrawnAt, thread.read_through) > 0;
   return useMarkThreadRead({
-    enabled: thread.unread && drawnUnread,
+    enabled: drawsUnread(thread, newestDrawnAt),
     newestShownAt: newestDrawnAt,
     owner,
     threadId: thread.thread_id,
@@ -968,28 +979,22 @@ export function useReplyAskIssueHead(
 }
 
 function AskThreadBody({
-  artifactId,
   frame,
   head,
   thread,
 }: {
-  artifactId: string | undefined;
   frame: AskFrame | undefined;
   head: AskCardHead | undefined;
   thread: MyReplyThreadRow;
 }): ReactNode {
-  const issueKey = thread.issue?.key;
   const { open, thread: read } = useInboxAskRead(thread.thread_id);
-  const markNewest = useThreadRead(
+  const newestWrite =
+    read.data === undefined ? undefined : newestAskWrite(read.data.ask, read.data.replies ?? []);
+  const newestDrawnAt = newestWrite?.at;
+  const markQuestion = useThreadRead(
     thread,
-    issueKey !== undefined
-      ? { issue: issueKey }
-      : artifactId === undefined
-        ? undefined
-        : { artifact: artifactId },
-    read.data === undefined
-      ? undefined
-      : (newestAskWrite(read.data.ask, read.data.replies ?? [])?.at ?? read.data.ask.created_at)
+    read.data === undefined ? undefined : askRepliesOwner(read.data.ask),
+    read.data === undefined || newestWrite !== undefined ? undefined : read.data.ask.created_at
   );
   const document = threadDocument(thread);
   const issueHead = useReplyAskIssueHead(thread);
@@ -1005,7 +1010,6 @@ function AskThreadBody({
       <ThreadTurns
         composer={null}
         opening={opening}
-        marked={{ id: undefined, ref: markNewest }}
         openAtFirstUnread={false}
         replies={NO_TURNS}
         root={subjectTurn(thread)}
@@ -1027,7 +1031,7 @@ function AskThreadBody({
     <div
       className={pane === null ? "mt-2" : PANE_FILL}
       data-inbox-thread={thread.thread_id}
-      ref={markNewest}
+      ref={markQuestion}
     >
       <HeadedQuestion question={read.data.ask.question} threadId={thread.thread_id}>
         {}
@@ -1043,6 +1047,7 @@ function AskThreadBody({
           head={head ?? issueHead}
           initialThread={read.data}
           key={read.data.ask.id}
+          markRead={drawsUnread(thread, newestDrawnAt)}
           owner={document}
           thread="inline"
           threadOn={threadOwner(thread)}
@@ -1281,7 +1286,7 @@ export function ThreadBody({
       );
     }
     if (row.kind === "ask") {
-      return <AskThreadBody artifactId={artifactId} frame={askFrame} head={askHead} thread={row} />;
+      return <AskThreadBody frame={askFrame} head={askHead} thread={row} />;
     }
     const issueKey = row.issue?.key;
     if (row.kind === "message") {
