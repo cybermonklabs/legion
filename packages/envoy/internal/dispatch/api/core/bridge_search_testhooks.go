@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -659,6 +660,8 @@ const SearchStepAsksAtCutForTest = searchStepAsksAtCut
 
 const SearchStepDisplayForTest = searchStepDisplay
 
+var ServerRunMeaningSearchWithFallbackForTest = (*Server).runMeaningSearchWithFallback
+
 var ServerSearchAsksAtTheCutForTest = (*Server).searchAsksAtTheCut
 
 var SearchTraceEndStatementForTest = (*SearchTrace).endStatement
@@ -747,7 +750,6 @@ var (
 	DuplicateScoreQueryForTest               = duplicateScoreQuery
 	FillRelatedItemsForTest                  = fillRelatedItems
 	NearCopyDecimalForTest                   = nearCopyDecimal
-	PresentSearchTxForTest                   = presentSearchTx
 	RelatedAskStatesForTest                  = relatedAskStates
 	RelatedKeywordMatchesQueryForTest        = relatedKeywordMatchesQuery
 	RelatedMatchArgumentsForTest             = relatedMatchArguments
@@ -759,7 +761,6 @@ var (
 	RelatedPickFoundForTest                  = (*relatedPick).found
 	RelatedRawStatusCommentExclusionForTest  = relatedRawStatusCommentExclusion
 	RelatedTermCountsSQLForTest              = relatedTermCountsSQL
-	RelatedTermReadOptionsForTest            = relatedTermReadOptions
 	RelatedTermSetSQLForTest                 = relatedTermSetSQL
 	SearchAsOfMeaningQueryForTest            = searchAsOfMeaningQuery
 	SearchAsOfMeaningScopedQueryForTest      = searchAsOfMeaningScopedQuery
@@ -937,7 +938,7 @@ var MeaningQueueStopForTest = (*meaningQueue).stop
 
 var MeaningQueueTimingHoldForTest = (*meaningQueue).timingHold
 
-func MeaningQueueWaitForTest(v *meaningQueue) *sync.WaitGroup { return &v.wait }
+func MeaningQueueWaitForTest(v *meaningQueue) *duty.Work { return &v.wait }
 
 var MeaningQueueWalkDepthForTest = (*meaningQueue).walkDepth
 
@@ -1248,10 +1249,6 @@ type MeaningItemForTest = meaningItem
 type MeaningItemKindForTest = meaningItemKind
 
 var MeaningItemMarkerForTest = meaningItemMarker
-
-const MeaningItemReleaseForTest = meaningItemRelease
-
-const MeaningItemSavepointForTest = meaningItemSavepoint
 
 type MeaningItemSeenForTest = meaningItemSeen
 

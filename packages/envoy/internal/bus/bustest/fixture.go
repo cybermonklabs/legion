@@ -2,8 +2,10 @@ package bustest
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -134,6 +136,32 @@ func ProvisionURL(t testing.TB, uri string, replicas int, options ...bus.Connect
 	testnats.AwaitJetStream(t, client.Connection())
 	if err := provision(testwait.Context(t), client.Connection(), replicas, createCopied, testnats.MaxWait(t)); err != nil {
 		t.Fatalf("provision %s with the operator-managed buckets: %v", uri, err)
+	}
+}
+
+// AgeRegistration dates the stored registration of session back by age. A listener judges by that
+// registration alone whether a session is live, unresponsive or gone.
+func AgeRegistration(t testing.TB, js natsgo.JetStreamContext, session string, age time.Duration) {
+	t.Helper()
+	sessions, err := js.KeyValue(bus.SessionBucket)
+	if err != nil {
+		t.Fatalf("open %s: %v", bus.SessionBucket, err)
+	}
+	entry, err := sessions.Get(session)
+	if err != nil {
+		t.Fatalf("read the registration of %s: %v", session, err)
+	}
+	var registration map[string]json.RawMessage
+	if err := json.Unmarshal(entry.Value(), &registration); err != nil {
+		t.Fatalf("read the registration of %s: %v", session, err)
+	}
+	registration["updated_at"] = json.RawMessage(strconv.FormatInt(time.Now().Add(-age).UnixMilli(), 10))
+	aged, err := json.Marshal(registration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sessions.Update(session, aged, entry.Revision()); err != nil {
+		t.Fatalf("date the registration of %s back: %v", session, err)
 	}
 }
 

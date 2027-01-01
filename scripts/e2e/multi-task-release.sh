@@ -57,11 +57,12 @@ drop_role_environment
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 release=${MULTI_TASK_RELEASE_TREE:-$root}
+secrets=$(mktemp -d -p /dev/shm legion-e2emt.$$.XXXXXXXX)
 work=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2emt.$$.XXXXXXXX")
 evidence=${MULTI_TASK_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2emt-evidence.XXXXXXXX")}
 if ! reason=$(bash "$root/scripts/e2e/lib/model-gateway-unserved.sh" --fresh "$evidence"); then
   echo "FAIL setup: $reason" >&2
-  rmdir "$work"
+  rmdir "$work" "$secrets"
   exit 1
 fi
 mkdir -p "$evidence/logs" "$evidence/transcripts" "$evidence/checks"

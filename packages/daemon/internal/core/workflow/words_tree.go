@@ -16,7 +16,6 @@ const (
 		"Before done on a running child, have its worker push the work that the carrier needs. " +
 		"A fold ends the child's remaining work. An ordinary close can keep workers. " +
 		"It keeps the agent and session of a retro it starts or finds open. " +
-		"A merged child's production-check worker is also kept. " +
 		"The pod stays while an agent it keeps still needs it. " +
 		"A move out of the workflow keeps the running turn of any agent it keeps. " +
 		"The daemon tells a kept phase turn that its phase work stops. " +
@@ -27,7 +26,7 @@ const (
 		"Use your managing architect session to move an active child to backlog. " +
 		"To resume a child you parked, move it to todo in Dispatch when it can run. " +
 		"Say why in a dispatch comment. " +
-		"Write no status on a child that is already done, because a move out of done ends an open production check. " +
+		"Write no status on a child that is already done. " +
 		"After each move, read the child back (dispatch read --issue <KEY>)."
 	endChildWords          = endChildRule + " " + statusNotTakenYet
 	StartChildWords        = "For a child you manage in triage or backlog that was never set to todo, register its plan with register_plan, then add its own legion label and set it to todo in Dispatch."
