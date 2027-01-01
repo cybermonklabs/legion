@@ -13,6 +13,14 @@ const asServer = "ONESOURCE_TEST_SERVER"
 
 func TestMain(m *testing.M) {
 	if mode := os.Getenv(asServer); mode != "" {
+		if len(os.Args) == 2 && (os.Args[1] == "migrate" || os.Args[1] == "versions") {
+			if os.Getenv("DISPATCH_SERVER_URL") == "" {
+				fmt.Println("DISPATCH_SERVER_URL: required")
+				os.Exit(1)
+			}
+			fmt.Println("versions: schema_migrations records 3 versions: 3 record what this build records of their file, 0 refuse")
+			os.Exit(0)
+		}
 		if mode == "says" {
 			fmt.Println(`{"message":"dispatch: version pass deferred"}`)
 		}

@@ -179,7 +179,7 @@ func (s *Station) Migrate(ctx context.Context, build Build) error {
 }
 
 func (s *Station) environment() []string {
-	return append(slices.Clone(s.Settings), "DATABASE_URL="+s.dsn())
+	return append(slices.Clone(s.Settings), "DATABASE_URL="+s.dsn(), "DISPATCH_SERVER_URL=http://127.0.0.1")
 }
 
 // Knows asks a build about each migration that the database has seen.
