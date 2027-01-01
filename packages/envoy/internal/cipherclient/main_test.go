@@ -9,7 +9,6 @@ import (
 )
 
 var childTests = map[string]string{
-	"TestDeviceLoginLockChild":        "TEST_DEVICE_LOGIN_LOCK_PATH",
 	"TestDeviceLoginWriterChild":      deviceWriteProcess,
 	"TestSessionCacheReclaimChild":    "SESSION_CACHE_RECLAIM_CHILD",
 	"TestSessionCredentialCacheChild": "SESSION_CACHE_CHILD",

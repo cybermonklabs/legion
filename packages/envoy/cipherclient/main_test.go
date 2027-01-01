@@ -13,7 +13,6 @@ var childTests = map[string]string{
 	"TestCredentialCanaryChild":   "TEST_CREDENTIAL_CANARY_CAPTURE",
 	"TestLiveSendProbeChild":      liveProbeChild,
 	"TestRevokedDeviceCacheChild": "TEST_REVOKED_DEVICE_ORIGIN",
-	"TestSessionCacheRigChild":    "CACHE_RIG_ORIGIN",
 }
 
 func TestMain(m *testing.M) {
