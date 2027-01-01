@@ -55,6 +55,7 @@ export interface DispatchStackOptions {
   readonly buildEnv?: Readonly<Record<string, string>>;
   readonly signal?: AbortSignal;
   readonly env?: Readonly<Record<string, string>> | undefined;
+  readonly natsUrl?: string;
   readonly portChosen?: PortChosen;
   readonly reportStartFailure?: StartFailureReporter;
 }
@@ -172,6 +173,7 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
           port,
           webDist,
           identity: options.identity,
+          natsUrl: options.natsUrl,
         });
         for (const [name, value] of Object.entries(options.env ?? {})) {
           if (name in settings && name !== "DISPATCH_SERVER_URL") {
@@ -199,17 +201,18 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
         return response.ok;
       })
     );
+    const withDatabase = async <T>(use: (connection: SQL) => Promise<T>): Promise<T> => {
+      const connection = new SQL(database.url);
+      try {
+        return await use(connection);
+      } finally {
+        await connection.close();
+      }
+    };
     return {
       url,
       token,
-      async readDatabase<T>(read: (database: SQL) => Promise<T>): Promise<T> {
-        const connection = new SQL(database.url);
-        try {
-          return await read(connection);
-        } finally {
-          await connection.close();
-        }
-      },
+      readDatabase: withDatabase,
       stop,
     };
   } catch (error) {
