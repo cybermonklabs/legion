@@ -1163,6 +1163,11 @@ The steps `direct_posts_broadcasts`, `direct_posts_request_keys` and `direct_pos
 They stamp each row again that took its keys while the post had none, because a walk passes by a row that looks whole.
 The row of `direct_posts` says that every direct post, and every row that takes keys from one, has them.
 
+A row takes no keys from a row that has none yet.
+So the key fill walks over a table after the tables in `takesKeysFrom`, and leaves it out of a round that could not finish one of them.
+When a change gives a table a new source, a fill that is under way can have passed the table already.
+The change's migration then begins that step again unless the step of the source has ended, as `20270101140100_direct_posts_fill` does.
+
 ## Meaning vectors
 
 Deleting, moving or re-embedding a vector can leave dead HNSW entries until vacuum index cleanup; PostgreSQL filters dead rows, but stale candidates can still reduce recall.
