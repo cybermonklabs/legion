@@ -199,6 +199,13 @@ export async function tokenFileClient(
   return new TokenFileClient(path, key, session, read);
 }
 
+/** The key that the launcher made for this process. The launcher's side knows the process by it. */
+export async function processKey(env: BrokerEnvironment): Promise<DpopKey> {
+  const dir = value(env, KEY_DIR_VAR);
+  if (dir === "") throw new SettingError(`${KEY_DIR_VAR} is not set`);
+  return await importDpopKey(await readRequiredRoleKeyPem(dir), ROLE_KEY_NAMED, SettingError);
+}
+
 async function machineKey(env: BrokerEnvironment, boxKey: DpopKey | undefined): Promise<DpopKey> {
   if (boxKey !== undefined) return boxKey;
   const dir = value(env, KEY_DIR_VAR);
