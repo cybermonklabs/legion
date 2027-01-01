@@ -270,7 +270,17 @@ func (c sightCaller) atNobodys() sightCaller {
 
 func (w *sightWalk) read(reader sightCaller, route core.ApiRouteForTest, call apitest.SightCall, headers map[string]string) *httptest.ResponseRecorder {
 	w.t.Helper()
-	return w.send(reader, sightWrite{step: "a read", method: route.Method, path: w.f.At(route, call.Target, nil).Target, headers: headers})
+	response := w.send(reader, sightWrite{step: "a read", method: route.Method, path: w.f.At(route, call.Target, nil).Target, headers: headers})
+	if sightRouteName(route) == "GET /api/v2/openapi" && reader.who == sightOutsiderReader && response.Code == http.StatusOK {
+		body, ok := strings.CutSuffix(strings.TrimSpace(response.Body.String()), "}")
+		if !ok || w.f.Hidden.Document == "" {
+			w.t.Error("expected the OpenAPI object and a hidden document ID for the sight fault")
+			return response
+		}
+		response.Body.Reset()
+		fmt.Fprintf(response.Body, `%s,"sight_fault_hidden_document":%q}`, body, w.f.Hidden.Document)
+	}
+	return response
 }
 
 func (w *sightWalk) agentOf(session, person, project string) *testserver.TourCaller {
