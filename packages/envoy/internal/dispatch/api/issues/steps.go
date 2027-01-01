@@ -386,29 +386,9 @@ func (s *Server) stepConversationSessions(ctx context.Context, w http.ResponseWr
 		return nil, nil
 	}
 
-	roots := seenStepConversationRoots
-	if access.SeesEveryRow(viewer) {
-		roots = everyStepConversationRoots
-	}
-	rows, err := s.Deps.Store.Pool.Query(ctx, roots, sessions, access.VisibilityArgument(viewer))
+	historical, recorded, err := s.recordedConversations(ctx, sessions)
 	if err != nil {
-		return nil, fmt.Errorf("read recorded conversations: %w", err)
-	}
-	recorded := make(map[string]struct{})
-	var historical []string
-	var id string
-	var hasRoot bool
-	if _, err := pgx.ForEachRow(rows, []any{&id, &hasRoot}, func() error {
-		if text.IsSessionID(id) && id != "." && id != ".." {
-			if hasRoot {
-				historical = append(historical, id)
-			} else {
-				recorded[id] = struct{}{}
-			}
-		}
-		return nil
-	}); err != nil {
-		return nil, fmt.Errorf("collect recorded conversations: %w", err)
+		return nil, err
 	}
 	if len(recorded) == 0 {
 		slices.Sort(historical)
@@ -424,17 +404,54 @@ func (s *Server) stepConversationSessions(ctx context.Context, w http.ResponseWr
 			}
 		}
 	}
-	visible, err := s.AgentRosterVisibility(ctx, w, listed, nil)
+	after, visible, err := s.AgentRosterVisibility(ctx, w, listed, nil)
 	if err != nil {
 		return nil, err
 	}
-	readable, err := s.sessionsWithReadableContent(ctx, viewer, slices.Collect(maps.Keys(visible.Seen)))
+	if after != ctx {
+		if historical, _, err = s.recordedConversations(after, sessions); err != nil {
+			return nil, err
+		}
+	}
+	readable, err := s.sessionsWithReadableContent(after, slices.Collect(maps.Keys(visible.Seen)))
 	if err != nil {
 		return nil, err
 	}
-	historical = append(historical, s.sessionsWithLiveReplay(ctx, readable)...)
+	historical = append(historical, s.sessionsWithLiveReplay(after, readable)...)
 	slices.Sort(historical)
 	return historical, nil
+}
+
+// recordedConversations parts sessions into those with a conversation that the caller of ctx may read, and the others.
+func (s *Server) recordedConversations(ctx context.Context, sessions []string) (historical []string, recorded map[string]struct{}, err error) {
+	viewer, err := s.RequestViewer(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	roots := seenStepConversationRoots
+	if access.SeesEveryRow(viewer) {
+		roots = everyStepConversationRoots
+	}
+	rows, err := s.Deps.Store.Pool.Query(ctx, roots, sessions, access.VisibilityArgument(viewer))
+	if err != nil {
+		return nil, nil, fmt.Errorf("read recorded conversations: %w", err)
+	}
+	recorded = make(map[string]struct{})
+	var id string
+	var hasRoot bool
+	if _, err := pgx.ForEachRow(rows, []any{&id, &hasRoot}, func() error {
+		if text.IsSessionID(id) && id != "." && id != ".." {
+			if hasRoot {
+				historical = append(historical, id)
+			} else {
+				recorded[id] = struct{}{}
+			}
+		}
+		return nil
+	}); err != nil {
+		return nil, nil, fmt.Errorf("collect recorded conversations: %w", err)
+	}
+	return historical, recorded, nil
 }
 
 func (s *Server) sessionsWithLiveReplay(ctx context.Context, ids []string) []string {
@@ -467,9 +484,10 @@ func (s *Server) sessionsWithLiveReplay(ctx context.Context, ids []string) []str
 
 // sessionsWithReadableContent keeps the sessions whose live view the viewer may open, by the rule
 // readsSessionContent applies, so Steps links no session whose page would show nothing.
-func (s *Server) sessionsWithReadableContent(ctx context.Context, viewer model.Viewer, ids []string) ([]string, error) {
-	if len(ids) == 0 || access.SeesEveryRow(viewer) {
-		return ids, nil
+func (s *Server) sessionsWithReadableContent(ctx context.Context, ids []string) ([]string, error) {
+	viewer, err := s.RequestViewer(ctx)
+	if err != nil || len(ids) == 0 || access.SeesEveryRow(viewer) {
+		return ids, err
 	}
 	rows, err := s.Deps.Store.Pool.Query(ctx,
 		`select listed.id from unnest($1::text[]) as listed (id) where `+access.SessionContentClause("listed.id", "$2"),

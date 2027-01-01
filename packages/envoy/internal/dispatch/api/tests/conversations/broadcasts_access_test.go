@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -44,8 +45,13 @@ type broadcastAccessRig struct {
 
 func newBroadcastAccessRig(t *testing.T, intercepts ...func(http.ResponseWriter, *http.Request) bool) broadcastAccessRig {
 	t.Helper()
+	return newBroadcastAccessRigOn(t, nil, intercepts...)
+}
+
+func newBroadcastAccessRigOn(t *testing.T, database *store.Store, intercepts ...func(http.ResponseWriter, *http.Request) bool) broadcastAccessRig {
+	t.Helper()
 	listener, _ := apitest.NewBroadcastListener(t, broadcastAccessSessions, intercepts...)
-	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: true})
+	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, EnvoyURL: listener.URL, Relay: true})
 	rig := broadcastAccessRig{handler: handler, database: database, deps: deps}
 	apitest.CreateInteractionIssue(t, handler, "VAULT", "Server review", "Review the server.")
 	apitest.CreateInteractionIssue(t, handler, "YARD", "Yard review", "Review the yard.")
@@ -387,6 +393,46 @@ func TestASendLeavesOutASessionLostDuringItsRead(t *testing.T) {
 	}
 	if broadcasts, messages := broadcastCount(t, rig.handler), apitest.CountMessages(t, rig.database); broadcasts != 0 || messages != 0 {
 		t.Errorf("the sends wrote %d broadcasts and %d messages, want nothing written", broadcasts, messages)
+	}
+}
+
+// Every project is public as each of these sends begins, so its sender saw each session when it asked the first time.
+func TestASendAsksAgainAfterItsReadWhileEveryProjectIsPublic(t *testing.T) {
+	t.Parallel()
+	for name, fails := range map[string]bool{"the session's project becomes private": false, "the sender cannot be read again": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			tracer := &brokenDatabase{}
+			var rig broadcastAccessRig
+			during := sync.OnceFunc(func() {
+				if fails {
+					tracer.broken.Store(true)
+				} else {
+					testserver.MakeMessageProjectPrivate(t, rig.deps)
+				}
+			})
+			rig = newBroadcastAccessRigOn(t, apitest.TracePublicSocketStore(t, storetest.Open(t), tracer), func(_ http.ResponseWriter, r *http.Request) bool {
+				if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/") {
+					during()
+				}
+				return false
+			})
+			key, keyOfMissing := uuid.NewString(), uuid.NewString()
+			answer := rig.send(t, "/api/v2", apitest.UnlistedPerson, key, "Anyone?", "vaulted")
+			tracer.broken.Store(false)
+			if fails && answer.Code < http.StatusInternalServerError {
+				t.Errorf("the send answers %d %s, want an error", answer.Code, answer.Body)
+			}
+			if !fails {
+				missing := rig.send(t, "/api/v2", apitest.UnlistedPerson, keyOfMissing, "Anyone?", "ghost")
+				for _, difference := range apitest.AnswerDifferences(answer, missing, strings.NewReplacer("ghost", "vaulted", keyOfMissing, key)) {
+					t.Errorf("the send %s", difference)
+				}
+			}
+			if broadcasts, messages := broadcastCount(t, rig.handler), apitest.CountMessages(t, rig.database); broadcasts != 0 || messages != 0 {
+				t.Errorf("the send wrote %d broadcasts and %d messages, want nothing written", broadcasts, messages)
+			}
+		})
 	}
 }
 

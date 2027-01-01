@@ -212,9 +212,11 @@ func (s *Server) SubscriptionRemover(w http.ResponseWriter, r *http.Request, nam
 
 func (s *Server) refuseSeenSessionOfAnotherPerson(ctx context.Context, w http.ResponseWriter, acting model.Actor, sessionID string) error {
 	if !core.NamesDaemonSession(sessionID) {
-		if seen, err := s.SeesAgent(ctx, w, sessionID); err != nil || !seen {
+		after, seen, err := s.SeesAgent(ctx, w, sessionID)
+		if err != nil || !seen {
 			return err
 		}
+		ctx = after
 	}
 	return core.PathSessionPersonRefusal(ctx, s.Database(), acting, sessionID)
 }
@@ -260,7 +262,7 @@ func namesNoTopicToRemove(err error) bool {
 }
 
 func (s *Server) refuseUnseenSubscriber(ctx context.Context, w http.ResponseWriter, sessionID string, refusal error) error {
-	seen, err := s.SeesAgent(ctx, w, sessionID)
+	_, seen, err := s.SeesAgent(ctx, w, sessionID)
 	switch {
 	case err != nil || seen:
 		return err
@@ -393,7 +395,7 @@ func (s *Server) unsubscribeRequestOpen(ctx context.Context, own core.Owner, req
 
 func (s *Server) OwnerSubscribersForAPI(w http.ResponseWriter, r *http.Request, own core.Owner, subjects ...EventSubject) ([]Subscriber, bool) {
 	return s.OwnerSubscribers(w, r, own, func(ctx context.Context, ids []string) (map[string]bool, error) {
-		visibility, err := s.AgentRosterVisibility(ctx, w, ids, nil)
+		_, visibility, err := s.AgentRosterVisibility(ctx, w, ids, nil)
 		return visibility.Seen, err
 	}, subjects...)
 }

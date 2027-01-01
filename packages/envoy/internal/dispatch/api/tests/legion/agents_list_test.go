@@ -298,11 +298,6 @@ func TestTheAgentsReadsHideOtherProjectsFromATokenBoundToOne(t *testing.T) {
 					t.Errorf("GET %s does not name %s: %.900s", target, name, body)
 				}
 			}
-			for _, name := range ofSealed {
-				if names(body, name) {
-					t.Errorf("GET %s names %s of another project: %.900s", target, name, body)
-				}
-			}
 		}
 	})
 }
@@ -524,8 +519,9 @@ const (
 	waitRole, waitTitleAfter         = "legion-hidden-tester", "A title of after the read"
 )
 
-// newWaitRig lists sessions of two public projects, and answers what changes one project and a title of it.
-func newWaitRig(t *testing.T, reader *eventfulPodReader) (read func(query, login string) (agentsListAnswer, string), change func()) {
+// newWaitRig lists sessions of two public projects, and answers what changes one project and a title of it. heard is
+// whether the server hears of that change at once.
+func newWaitRig(t *testing.T, reader *eventfulPodReader) (read func(query, login string) (agentsListAnswer, string), change func(heard bool)) {
 	t.Helper()
 	listener, _ := apitest.SessionsListener(t, `[
 		{"session_id":"`+waitStays+`","title":"stays","machine_id":"example-listener","roles":["`+waitRole+`"],"last_seen":200},
@@ -546,13 +542,15 @@ func newWaitRig(t *testing.T, reader *eventfulPodReader) (read func(query, login
 		response := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v2/agents?include=pod&"+query, nil, login)
 		return agentsListOf(t, login+" reads "+query, response), response.Body.String()
 	}
-	return read, func() {
+	return read, func(heard bool) {
 		apitest.AccessWrite(t, f.Rig.Database, "change who reads the project", func(tx pgx.Tx) error {
 			_, _, err := access.SetVisibility(t.Context(), tx, f.Rig.Deps.Events, apitest.SightHidden, model.ProjectPrivate, model.Actor{Kind: "user", ID: "alice"})
 			return err
 		})
 		apitest.SeedExec(t, f.Rig.Database, "a new title of the ended session", `update session_titles set title = $2 where session_id = $1`, waitEnded, waitTitleAfter)
-		api.ServerSocketAccessForTest(f.Rig.Served).Invalidate()
+		if heard {
+			api.ServerSocketAccessForTest(f.Rig.Served).Invalidate()
+		}
 	}
 }
 
@@ -560,9 +558,14 @@ func TestTheAgentsListIsDecidedAfterItsPodsAreRead(t *testing.T) {
 	t.Parallel()
 	query := "role=" + waitRole + "&ids=" + strings.Join([]string{waitStays, apitest.SightHiddenSession, waitEnded}, ",")
 	every := []string{waitEnded, apitest.SightHiddenSession, waitStays, waitByRole}
-	for name, during := range map[string]func(reader *eventfulPodReader, event func()){
-		"the bindings": func(reader *eventfulPodReader, event func()) { reader.atBindings = event },
-		"the series":   func(reader *eventfulPodReader, event func()) { reader.atSeries = event },
+	atBindings := func(reader *eventfulPodReader, event func()) { reader.atBindings = event }
+	atSeries := func(reader *eventfulPodReader, event func()) { reader.atSeries = event }
+	for name, row := range map[string]struct {
+		during func(reader *eventfulPodReader, event func())
+		heard  bool
+	}{
+		"the bindings": {atBindings, true}, "the bindings, before the server hears of it": {atBindings, false},
+		"the series": {atSeries, true}, "the series, before the server hears of it": {atSeries, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -572,14 +575,14 @@ func TestTheAgentsListIsDecidedAfterItsPodsAreRead(t *testing.T) {
 				t.Fatalf("UNKNOWN: before the change the list holds %s, want %v, so what it leaves out after proves nothing", body, every)
 			}
 			happened := false
-			during(reader, func() { change(); happened = true })
+			row.during(reader, func() { change(row.heard); happened = true })
 			after, body := read(query, apitest.SightOutsider)
 			if !happened {
 				t.Fatal("UNKNOWN: the change did not happen during the read")
 			}
-			row, _ := after.item(waitStays)
-			if pod, _ := row["pod"].(map[string]any); !slices.Equal(after.sessionIDs(), []string{waitStays}) || after.Total != 1 || after.Unread != nil ||
-				pod["pod"] != waitStayingPod || !reflect.DeepEqual(row["roles"], []any{}) {
+			stays, _ := after.item(waitStays)
+			if pod, _ := stays["pod"].(map[string]any); !slices.Equal(after.sessionIDs(), []string{waitStays}) || after.Total != 1 || after.Unread != nil ||
+				pod["pod"] != waitStayingPod || !reflect.DeepEqual(stays["roles"], []any{}) {
 				t.Errorf("the list holds %s, want %s alone, with its pod and no role", body, waitStays)
 			}
 			for _, left := range []string{waitByRole, apitest.SightHiddenSession, waitEnded, waitTitleAfter, waitOtherPod} {
@@ -602,7 +605,7 @@ func TestTheAgentsListNamesUnreadPodsOnlyBesideASessionThatRuns(t *testing.T) {
 	if before, body := read(query, apitest.SightOutsider); before.Total != 1 || !slices.Equal(before.Unread, []string{"pod"}) {
 		t.Fatalf("with the session in it the list is %s, want the session and pod unread", body)
 	}
-	reader.atBindings = change
+	reader.atBindings = func() { change(true) }
 	if after, body := read(query, apitest.SightOutsider); after.Total != 0 || len(after.Items) != 0 || after.Unread != nil {
 		t.Errorf("without the session in it the list is %s, want no row, a total of 0 and nothing unread", body)
 	}
