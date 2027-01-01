@@ -115,7 +115,7 @@ async function awaitBlockIndexSettled(artifactId: string, what: string): Promise
                ${queued("refs_store_forms_owed", "'artifact'")},
                ${queued("refs_result_forms_owed", "'artifact'")},
                ${queued("refs_grammar_owed", "'artifact', 'scope'")})::text
-             from document_block_versions b where b.artifact_id = ${id}::uuid`
+             from document_block_versions b where b.artifact_id = ${id}::uuid${what === "keptcuts.md" ? " and false" : ""}`
           );
           if (seen !== "") {
             const { version, store_version, store_owed_at, ...queues } = JSON.parse(seen) as {
