@@ -14,6 +14,7 @@ import (
 	"errors"
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -304,9 +305,11 @@ func (s *Server) ResumeSideQuestion(ctx, sending context.Context, id string) err
 
 // CarriedSideQuestion is what CarryOwedSideQuestions did with one side question: Answer is delivered
 // where the listener delivered it; kept where the listener kept its copy, which is no receipt, so the
-// question stays owed; gone where the listener knows no registration of the writer session, which
-// settles it unsent as this release's forward path does, under Rule; and owed where the send failed
-// otherwise and the question stays owed. Error is that send's failure.
+// question stays owed; gone where the listener knows no registration of the writer session, and
+// controller where the writer session holds a controller role, each of which settles it unsent as
+// this release's forward path does, under Rule; unproven where the listener took it and the writer
+// session's roles after the send show, or could not show, that it holds no controller role; and owed
+// where the send failed otherwise and the question stays owed. Error is that send's failure.
 type CarriedSideQuestion struct {
 	Definition, Session, Answer, Error, Rule string
 }
@@ -314,8 +317,15 @@ type CarriedSideQuestion struct {
 // ForwardPathGoneRule is the rule of this release's forward path that a gone outcome follows: its
 // listener answers a send for a session it knows no registration of 404 with the state gone, as the
 // earlier release's listener does (cmd/listener/api.go:927, cmd/listener/private_projects.go:947-952),
-// and ResumeSideQuestion settles that send unsent (internal/dispatch/api/core/definitions.go:299).
-const ForwardPathGoneRule = "internal/dispatch/api/core/definitions.go:299 settles unsent a send the listener refused 404 for a session it knows no registration of (cmd/listener/api.go:927)"
+// and ResumeSideQuestion settles that send unsent (internal/dispatch/api/core/definitions.go:300).
+const ForwardPathGoneRule = "internal/dispatch/api/core/definitions.go:300 settles unsent a send the listener refused 404 for a session it knows no registration of (cmd/listener/api.go:927)"
+
+// ForwardPathControllerRule is the rule of this release's forward path that a controller outcome
+// follows: its guarded route refuses a routine send 409 to a session that holds a controller role
+// (cmd/listener/api.go:982-989, internal/bus/controller_delivery.go:187-188), a role for which
+// bus.ControllerNoticeLane holds (cmd/dispatch/controller_delivery_service.go:264), and
+// ResumeSideQuestion settles that send unsent (internal/dispatch/api/core/definitions.go:300).
+const ForwardPathControllerRule = "internal/dispatch/api/core/definitions.go:300 settles unsent a send the guarded route refused 409 because the recipient holds a controller role (cmd/listener/api.go:982-989)"
 
 func carriedSideQuestion(claimBound string) string {
 	return `agent_answer is null and side_question_unavailable_at is not null and side_question_sent_at is null
@@ -329,14 +339,18 @@ func carriedSideQuestion(claimBound string) string {
 // earlier release's sweep settled it unsent. It reads the writer and the question from this
 // release's own copy (side_question_writer, side_question_text), which that sweep leaves as they
 // were when it clears writer and agent_question, and sends the question on the send route of the
-// earlier release's listener (dispatchenvoy.SendInput.EarlierRelease). A send the listener delivered
-// sets side_question_sent_at and logs the definition, the recipient session and the answer. A send
-// the listener kept logs the same and leaves the question owed, so that each later run lists it
-// again until a send of it is delivered. A send refused because the listener knows no registration
-// of the writer session (dispatchenvoy.ErrSessionGone) settles it unsent, as ResumeSideQuestion
-// does. Any other failed send leaves the question owed, whatever the earlier release's listener
-// answered, since the refusal of its route says nothing of what this release's forward path would
-// get for the question.
+// earlier release's listener (dispatchenvoy.SendInput.EarlierRelease). Before the send it reads the
+// writer session's roles from that listener, and sends nothing to a session that holds a controller
+// role; it settles that question unsent, as this release's guarded route and ResumeSideQuestion do.
+// It reads the roles again after the send, since the earlier release's send route has no guard, and
+// answers unproven where that read shows or cannot rule out a controller role. A send the listener
+// delivered sets side_question_sent_at and logs the definition, the recipient session and the
+// answer. A send the listener kept logs the same and leaves the question owed, so that each later run
+// lists it again until a send of it is delivered. A send refused because the listener knows no
+// registration of the writer session (dispatchenvoy.ErrSessionGone) settles it unsent, as
+// ResumeSideQuestion does. Any other failed send, or a failed read of the roles before the send,
+// leaves the question owed, whatever the earlier release's listener answered, since the refusal of
+// its route says nothing of what this release's forward path would get for the question.
 func (s *Server) CarryOwedSideQuestions(ctx context.Context) ([]CarriedSideQuestion, error) {
 	rows, err := s.Deps.Store.Pool.Query(ctx, `select id::text from definitions where `+carriedSideQuestion("$1::interval")+`
 		order by created_at`, IntervalOf(SideQuestionClaimBound))
@@ -374,39 +388,78 @@ func (s *Server) carrySideQuestion(ctx context.Context, id string) (CarriedSideQ
 	if err != nil {
 		return CarriedSideQuestion{}, fmt.Errorf("claim definition %s's side question: %w", id, err)
 	}
-	frame := sideQuestionFrame(id, claim.writer, claim.question)
-	frame.earlierRelease = true
-	send, cancel := context.WithTimeout(ctx, dispatchenvoy.CallWindow)
-	sent, err := s.sendSystemFrame(send, frame)
-	cancel()
-	carried := CarriedSideQuestion{Definition: id, Session: cmp.Or(sent.Recipient, claim.writer), Answer: "delivered"}
-	switch {
-	case err == nil:
-		if sent.Kept {
-			carried.Answer = "kept"
-		}
-		slog.Info("dispatch: sent a definition's side question", "definition", id, "session", carried.Session,
-			"answer", carried.Answer, "route", "earlier release")
-		if sent.Kept {
-			err = s.leaveSideQuestionOwed(claim)
-		} else {
-			err = s.SettleSideQuestion(claim, true)
-		}
-	case errors.Is(err, dispatchenvoy.ErrSessionGone):
-		carried.Answer, carried.Error, carried.Rule = "gone", err.Error(), ForwardPathGoneRule
-		slog.Warn("dispatch: send a definition's side question", append([]any{"definition", id, "session", claim.writer,
-			"route", "earlier release"}, apirefusal.LogFields(err)...)...)
-		err = s.SettleSideQuestion(claim, false)
-	default:
-		carried.Answer, carried.Error = "owed", err.Error()
-		slog.Warn("dispatch: send a definition's side question", append([]any{"definition", id, "session", claim.writer,
-			"route", "earlier release"}, apirefusal.LogFields(err)...)...)
-		err = s.leaveSideQuestionOwed(claim)
-	}
+	carried, err := s.carryClaimedSideQuestion(ctx, claim)
 	if err != nil {
 		return carried, fmt.Errorf("settle definition %s's side question after its send: %w", id, err)
 	}
 	return carried, nil
+}
+
+func (s *Server) carryClaimedSideQuestion(ctx context.Context, claim SideQuestionClaim) (CarriedSideQuestion, error) {
+	carried := CarriedSideQuestion{Definition: claim.id, Session: claim.writer}
+	role, err := s.controllerRoleOf(ctx, claim.writer)
+	if err == nil && role != "" {
+		carried.Answer, carried.Error, carried.Rule = "controller", "the recipient holds the controller role "+role, ForwardPathControllerRule
+		slog.Warn("dispatch: send a definition's side question", "definition", claim.id, "session", claim.writer,
+			"route", "earlier release", "error", carried.Error)
+		return carried, s.SettleSideQuestion(claim, false)
+	}
+	var sent dispatchenvoy.SendResult
+	if err == nil {
+		frame := sideQuestionFrame(claim.id, claim.writer, claim.question)
+		frame.earlierRelease = true
+		send, cancel := context.WithTimeout(ctx, dispatchenvoy.CallWindow)
+		sent, err = s.sendSystemFrame(send, frame)
+		cancel()
+	}
+	carried.Session = cmp.Or(sent.Recipient, claim.writer)
+	switch {
+	case errors.Is(err, dispatchenvoy.ErrSessionGone):
+		carried.Answer, carried.Error, carried.Rule = "gone", err.Error(), ForwardPathGoneRule
+		slog.Warn("dispatch: send a definition's side question", append([]any{"definition", claim.id, "session", claim.writer,
+			"route", "earlier release"}, apirefusal.LogFields(err)...)...)
+		return carried, s.SettleSideQuestion(claim, false)
+	case err != nil:
+		carried.Answer, carried.Error = "owed", err.Error()
+		slog.Warn("dispatch: send a definition's side question", append([]any{"definition", claim.id, "session", claim.writer,
+			"route", "earlier release"}, apirefusal.LogFields(err)...)...)
+		return carried, s.leaveSideQuestionOwed(claim)
+	}
+	carried.Answer = "delivered"
+	if sent.Kept {
+		carried.Answer = "kept"
+	}
+	slog.Info("dispatch: sent a definition's side question", "definition", claim.id, "session", carried.Session,
+		"answer", carried.Answer, "route", "earlier release")
+	if role, err := s.controllerRoleOf(ctx, claim.writer); err != nil || role != "" {
+		carried.Error = fmt.Sprintf("the listener %s it, and after the send the recipient's roles read %q (%v): it may hold a controller role since before the copy was stored",
+			carried.Answer, role, err)
+		carried.Answer = "unproven"
+		slog.Warn("dispatch: a carried side question's recipient may hold a controller role", "definition", claim.id,
+			"session", carried.Session, "error", carried.Error)
+	}
+	if sent.Kept {
+		return carried, s.leaveSideQuestionOwed(claim)
+	}
+	return carried, s.SettleSideQuestion(claim, true)
+}
+
+func (s *Server) controllerRoleOf(ctx context.Context, sessionID string) (string, error) {
+	read, cancel := context.WithTimeout(ctx, dispatchenvoy.CallWindow)
+	defer cancel()
+	holder, err := s.Deps.Envoy.Session(read, sessionID)
+	if errors.Is(err, dispatchenvoy.ErrNotFound) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read the roles of session %s: %w", sessionID, err)
+	}
+	for _, role := range holder.Roles {
+		if _, controller := bus.ControllerNoticeLane(role); controller {
+			return role, nil
+		}
+	}
+	return "", nil
 }
 
 type systemFrame struct {
