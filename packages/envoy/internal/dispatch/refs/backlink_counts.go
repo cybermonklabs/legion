@@ -297,8 +297,8 @@ func blockRefCarries(fromKind, alias string) string {
 // would reach writes that arm's kinds as tuples too. A child that moves another relation into the
 // store adds its kinds here, so the arm and the announcement read one list; a relation the view
 // answers from the tuples alone goes into graphstore's pointerRules instead: a pointer there
-// alone, which storeArmPointers (graph.go) reads from graphstore.PointerKinds, and a placement
-// there and then in storeArmPlacements (graph.go). A kind with no pointer
+// alone, which storeArmPointers (edge_statement.go) reads from graphstore.PointerKinds, and a placement
+// there and then in storeArmPlacements (edge_statement.go). A kind with no pointer
 // rule, such as changed_by_run, goes into storeArmPointers itself.
 //
 // The announcement names a kind alone, and part_of in it is no claim about every part_of the store
@@ -794,16 +794,14 @@ func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string 
 		arms = append(arms, askShapedArm(target, excludeKinds))
 	}
 	// One arm per item kind over the links its blocks hold: <kind>_block_refs_to
-	// (to_kind, to_id, (<item>::text)), then the blocks table's primary key for the join. The
-	// join keeps the view's position filter (itemBlockLinks, itemBlockCurrent): a link a block
-	// holds is listed while that block is one of the item's current ones, and the count copies
-	// the view's answer rather than correcting it.
+	// (to_kind, to_id, (<item>::text)).
 	for _, item := range itemKinds {
 		if target.kind == "issue" && target.blocks == "" && item == ItemComment {
 			arms = append(arms, issueCommentBlockArm(target, exclude))
 			continue
 		}
-		arms = append(arms, arm(itemBlockLinks(item), itemBlockCurrent,
+		tables, _ := item.tables()
+		arms = append(arms, arm(tables.refs+` r`, `true`,
 			VisibleKind(item.BlockKind(), `r.from_node`, backlinkSeen)))
 	}
 	return arms

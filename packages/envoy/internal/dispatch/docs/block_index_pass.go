@@ -317,11 +317,9 @@ func (s *Service) commitBlockBatch(ctx context.Context, artifactID string, write
 		return batchResult{outcome: batchGone}, nil
 	}
 	result, err := write(queued, tx, owner)
+	result, err = s.blockIndexSeams.afterWrite(artifactID, result, err)
 	if err != nil || !result.wrote() {
 		return result, err
-	}
-	if err := s.blockIndexSeams.afterWrite(artifactID, result.writes); err != nil {
-		return batchResult{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return batchResult{}, err
@@ -329,7 +327,6 @@ func (s *Service) commitBlockBatch(ctx context.Context, artifactID string, write
 	if result.event.ID != 0 {
 		s.events.Publish(result.event)
 	}
-	last := result.outcome == batchLast
 	if !result.owedSince.IsZero() {
 		s.blockIndexMetered.observeOwed(result.owedSince)
 	}
@@ -338,15 +335,12 @@ func (s *Service) commitBlockBatch(ctx context.Context, artifactID string, write
 			"batches", s.blockPasses.of(artifactID).batches+1, "writes", result.writes,
 			"owed_since", result.owedSince, "owed_seconds", time.Since(result.owedSince).Seconds())
 	}
-	if last {
+	if result.outcome == batchLast {
 		s.blockPasses.forget(artifactID)
 	} else {
 		s.blockPasses.update(artifactID, func(state *blockPassState) { state.batches++ })
 	}
-	if err := s.blockIndexSeams.afterBatch(artifactID, last); err != nil {
-		return batchResult{}, err
-	}
-	return result, nil
+	return s.blockIndexSeams.afterBatch(artifactID, result)
 }
 
 // writeBlockBatch writes the next batch of pass in tx, which holds the owner's lock: at most most

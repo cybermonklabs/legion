@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
+import type { DisplayTree, IssueReferenceSummary, Project } from "@legion/contracts";
 import {
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
@@ -7,7 +8,12 @@ import {
   SEARCH_OPERATOR_EXCLUDE,
   SEARCH_OPERATOR_PHRASE,
 } from "@legion/contracts/dispatch-api-constants";
-import type { SearchOpenedHit, SearchOpenedHitInput } from "@legion/contracts/dispatch-api-v2";
+import type {
+  SearchOpenedHit,
+  SearchOpenedHitInput,
+  SearchResult,
+  SearchResultsV2,
+} from "@legion/contracts/dispatch-api-v2";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import {
   focusManager,
@@ -21,7 +27,6 @@ import type { UserEvent } from "@testing-library/user-event";
 import type { Window as HappyDOMWindow } from "happy-dom";
 import { type ReactNode, useState } from "react";
 import { Link, MemoryRouter, useLocation, useNavigate } from "react-router-dom";
-
 import { appQueryClient } from "../../__tests__/app-query-client";
 import { controlBar } from "../../__tests__/chips-line";
 import { correction, correctionFeed } from "../../__tests__/correction-feed";
@@ -34,13 +39,6 @@ import { useEventFeed } from "../../api/event-feed";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { whoAmIQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
-import type {
-  DisplayTree,
-  IssueReferenceSummary,
-  Project,
-  SearchResult,
-  SearchResultsV2,
-} from "../../api/types";
 import { CONTROL } from "../../components/control-names";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { issue as issueFixture, specArtifact } from "../margin/margin-fixture";

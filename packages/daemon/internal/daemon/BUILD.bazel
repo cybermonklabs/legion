@@ -265,6 +265,7 @@ go_test(
         "//packages/daemon/internal/intake",
         "//packages/daemon/internal/issuelock",
         "//packages/daemon/internal/launcher",
+        "//packages/daemon/internal/launcherconn",
         "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/leakguard/leakguardtest",
         "//packages/daemon/internal/modelfake",
@@ -606,7 +607,7 @@ go_srcs(
     name = "test_go_srcs",
     testonly = True,
     visibility = ["//packages/pi-legion:__pkg__"],
-    deps = [":daemon_test"],
+    deps = [":daemon_test_shard_1"],
 )
 
 # keep

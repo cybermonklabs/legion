@@ -18,6 +18,12 @@ type givenAgain struct {
 	GivenAt   int64  `json:"given_at"`
 }
 
+type lastGivenAgain struct {
+	Result struct {
+		GivenAt int64 `json:"given_at"`
+	} `json:"result"`
+}
+
 type maybeUpTo struct {
 	MailboxID string `json:"mailbox_id"`
 	Seq       uint64 `json:"seq"`
@@ -32,7 +38,7 @@ type unseenCopy struct {
 // Numbers is what record says of the mailbox of session. Each position names its log, also where the stored one leaves
 // it to the record.
 func Numbers(session string, record stores.Session) (mailrules.MailboxNumbers, error) {
-	numbers := mailrules.MailboxNumbers{MailboxID: record.MailboxID, Place: position(record.Place, record.LogID)}
+	numbers := mailrules.MailboxNumbers{MailboxID: record.MailboxID, Place: position(record.Place, record.LogID), MoveLost: record.MoveLost}
 	fail := func(name string, err error) (mailrules.MailboxNumbers, error) {
 		return mailrules.MailboxNumbers{}, unread(name, err)
 	}
@@ -62,6 +68,13 @@ func Numbers(session string, record stores.Session) (mailrules.MailboxNumbers, e
 			return fail("given_again", err)
 		}
 		numbers.GivenAgain = &mailrules.ReplayStretch{Session: session, MailboxID: stored.MailboxID, Next: stored.Next, To: stored.To, Since: stored.Since, GivenAt: stored.GivenAt}
+	}
+	if record.LastGivenAgain != nil {
+		var stored lastGivenAgain
+		if _, err := jsonobject.DecodeInto(record.LastGivenAgain, &stored); err != nil {
+			return fail("last_given_again", err)
+		}
+		numbers.LastEndedGivenAt = stored.Result.GivenAt
 	}
 	gaps, err := stores.DecodeGaps(record.Gaps)
 	if err != nil {
@@ -103,7 +116,7 @@ func Numbers(session string, record stores.Session) (mailrules.MailboxNumbers, e
 // first, or the older numbers would count under it.
 func PutNumbers(record *stores.Session, numbers mailrules.MailboxNumbers) error {
 	out := *record
-	out.MailboxID = numbers.MailboxID
+	out.MailboxID, out.MoveLost = numbers.MailboxID, numbers.MoveLost
 	out.Place = placed(record.Place, numbers.Place, record.LogID)
 	var others *mailrules.Position
 	if numbers.OthersPlace != (mailrules.Position{}) {

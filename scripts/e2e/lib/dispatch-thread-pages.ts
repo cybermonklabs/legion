@@ -345,7 +345,11 @@ function commentOnPersonPage(row: CommentRow): "on" | "off" | "either" {
   ) {
     return "on";
   }
-  return entries.some((entry) => typeof entry.reply_block?.deleted_at === "string")
+  return entries.some(
+    (entry) =>
+      typeof entry.reply_block?.deleted_at === "string" ||
+      (typeof entry.body === "string" && entry.body.includes("dispatch://person/"))
+  )
     ? "either"
     : "off";
 }
@@ -375,21 +379,33 @@ function askActivity(row: IssueAskRow): string {
   return newest(times);
 }
 
-const COMMENTS_PERSON_IN: PageRead = {
-  idOf: (row) => (isObject(row.comment) ? row.comment.id : undefined),
-  list: "comments",
-  page: "comments?order=activity&person=in",
-  rows: (lists) => commentThreads(listOf(lists, "comments")),
-  select: (lists) =>
-    [...commentThreads(listOf(lists, "comments"))]
-      .flatMap(([id, row]): Selected[] => {
-        const on = commentOnPersonPage(row);
-        if (on === "off") return [];
-        const at = newest([row.comment, ...row.replies].map((entry) => entry.created_at));
-        return [{ at, either: on === "either", id }];
-      })
-      .sort(byActivity),
-};
+function commentPage(person: "in" | "none"): PageRead {
+  const off = person === "in" ? "off" : "on";
+  return {
+    idOf: (row) => (isObject(row.comment) ? row.comment.id : undefined),
+    list: "comments",
+    page: `comments?order=activity&person=${person}`,
+    rows: (lists) => commentThreads(listOf(lists, "comments")),
+    select: (lists, issue) => {
+      const daemon = `legion-daemon:${issueProject(issue)}`;
+      return [...commentThreads(listOf(lists, "comments"))]
+        .flatMap(([id, row]): Selected[] => {
+          const root = row.comment;
+          if (root.anchor === null && root.author.kind === "session" && root.author.id === daemon) {
+            return [];
+          }
+          const on = commentOnPersonPage(row);
+          if (on === off) return [];
+          const at = newest([row.comment, ...row.replies].map((entry) => entry.created_at));
+          return [{ at, either: on === "either", id }];
+        })
+        .sort(byActivity);
+    },
+  };
+}
+
+const COMMENTS_PERSON_IN = commentPage("in");
+const COMMENTS_PERSON_NONE = commentPage("none");
 
 function messagePage(person: "in" | "none"): PageRead {
   return {
@@ -425,7 +441,13 @@ const ASKS_THREADS: PageRead = {
       .sort(byActivity),
 };
 
-const WALKED_PAGES = [COMMENTS_PERSON_IN, MESSAGES_PERSON_IN, MESSAGES_PERSON_NONE, ASKS_THREADS];
+const WALKED_PAGES = [
+  COMMENTS_PERSON_IN,
+  COMMENTS_PERSON_NONE,
+  MESSAGES_PERSON_IN,
+  MESSAGES_PERSON_NONE,
+  ASKS_THREADS,
+];
 const ALL_PAGES = [COMMENTS_PERSON_IN, MESSAGES_PERSON_IN, ASKS_THREADS];
 
 function pageOf(answer: Answer, page: PageRead): Page {
@@ -787,12 +809,20 @@ async function time(probe: Probe): Promise<void> {
     const author = encodeURIComponent(await personOf(probe, issue, page.list));
     reads.push({ issue, page, query: `${page.page}&author=${author}`, view: "Mine" });
   }
-  reads.push({
-    issue: timeMessages,
-    page: MESSAGES_PERSON_NONE,
-    query: MESSAGES_PERSON_NONE.page,
-    view: "Agents",
-  });
+  reads.push(
+    {
+      issue: timeComments,
+      page: COMMENTS_PERSON_NONE,
+      query: COMMENTS_PERSON_NONE.page,
+      view: "Agents",
+    },
+    {
+      issue: timeMessages,
+      page: MESSAGES_PERSON_NONE,
+      query: MESSAGES_PERSON_NONE.page,
+      view: "Agents",
+    }
+  );
   let slow: { read: string; p90: number } | undefined;
   for (const { issue, page, query, view } of reads) {
     const path = issuePath(issue, query);
