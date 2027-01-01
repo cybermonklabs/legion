@@ -104,14 +104,19 @@ query)
 cquery) echo '//:sample_test' ;;
 info) exit 1 ;;
 test)
-	bep='' commit='' base=''
+	bep='' commit='' base='' nocache=0
 	for arg; do
 		case $arg in
+			--nocache_test_results) nocache=1 ;;
 			--build_event_json_file=*) bep=${arg#*=} ;;
 			--build_metadata=COMMIT_SHA=*) commit=${arg#--build_metadata=COMMIT_SHA=} ;;
 			--build_metadata=BASE_SHA=*) base=${arg#--build_metadata=BASE_SHA=} ;;
 		esac
 	done
+	if [[ $nocache != "$FAKE_WANT_NOCACHE" ]]; then
+		echo "--nocache_test_results given: $nocache, want $FAKE_WANT_NOCACHE" >&2
+		exit 2
+	fi
 	[[ ${*: -1} == //:sample_test ]]
 	jq -cn --arg commit "$commit" --arg base "$base" '
 		{"id":{"buildMetadata":{}},"buildMetadata":{"metadata":{"COMMIT_SHA":$commit,"BASE_SHA":$base}}},
@@ -124,6 +129,9 @@ test)
 esac
 `
 
+// A build-service run gives a verdict in a repository without the base hook. A part Job of a
+// named-test run tests its targets with --nocache_test_results, so that a cached pass of the first
+// run cannot stand for the second run; a full run keeps the cached test results.
 func TestBuildServiceGivesVerdictWithoutBaseHook(t *testing.T) {
 	t.Parallel()
 	for _, tool := range []string{"bash", "git", "jq", "python3", "sha256sum", "stat"} {
@@ -131,73 +139,89 @@ func TestBuildServiceGivesVerdictWithoutBaseHook(t *testing.T) {
 			t.Skipf("no %s on PATH", tool)
 		}
 	}
-	checkout, bin := t.TempDir(), t.TempDir()
-	partcommandtest.Write(t, checkout, "BUILD.bazel", "sh_test(name = \"sample_test\", srcs = [\"test.sh\"])\n")
-	partcommandtest.Write(t, checkout, "test.sh", "#!/usr/bin/env bash\nexit 0\n")
-	partcommandtest.Run(t, checkout, "git", "init", "-q")
-	partcommandtest.Run(t, checkout, "git", "add", ".")
-	partcommandtest.Run(t, checkout, "git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "sample repository")
-	for name, text := range map[string]string{"bazel": bazelWithoutBaseHook, "curl": partcommandtest.Curl} {
-		if err := os.WriteFile(filepath.Join(bin, name), []byte(text), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	r := newBuildRig(t)
-	r.s.SHA = partcommandtest.Run(t, checkout, "git", "rev-parse", "HEAD")
-	r.targets = []buildTarget{{Label: "//:sample_test", Test: true}}
-	r.baseFiles = nil
-	r.tester.Settings.Parts = 1
-	run := func(job string) jobRun {
-		return jobRun{upload: func(pod BuildPod, workerUID string) []byte {
-			ref, script := BuildPlanCheckoutForTest(t, r.tester, r.jobName(job))
-			if ref != r.s.SHA || script == "" {
-				t.Fatalf("submitted Job %s has ref %q and a command present %t", job, ref, script != "")
-			}
-			uploads := t.TempDir()
-			temp := t.TempDir()
-			cmd := exec.CommandContext(t.Context(), "bash", "-c", strings.ReplaceAll(script, "$$", "$"))
-			cmd.Dir = checkout
-			cmd.Env = append(partcommandtest.GitEnv(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+temp, "FAKE_UPLOADS="+uploads)
-			cmd.Env = append(cmd.Env, rigPodProofEnv(pod, workerUID)...)
-			if out, err := cmd.CombinedOutput(); err != nil {
-				t.Fatalf("Job %s in a repository without the base hook: %v\n%s", job, err, out)
-			}
-			read := func(name string) []byte {
-				data, err := os.ReadFile(filepath.Join(uploads, name))
-				if err != nil {
+	for _, row := range []struct {
+		name    string
+		named   []string
+		nocache string
+	}{
+		{name: "full_run", nocache: "0"},
+		{name: "named_run", named: []string{"//:sample_test"}, nocache: "1"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			checkout, bin := t.TempDir(), t.TempDir()
+			partcommandtest.Write(t, checkout, "BUILD.bazel", "sh_test(name = \"sample_test\", srcs = [\"test.sh\"])\n")
+			partcommandtest.Write(t, checkout, "test.sh", "#!/usr/bin/env bash\nexit 0\n")
+			partcommandtest.Run(t, checkout, "git", "init", "-q")
+			partcommandtest.Run(t, checkout, "git", "add", ".")
+			partcommandtest.Run(t, checkout, "git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "sample repository")
+			for name, text := range map[string]string{"bazel": bazelWithoutBaseHook, "curl": partcommandtest.Curl} {
+				if err := os.WriteFile(filepath.Join(bin, name), []byte(text), 0o755); err != nil {
 					t.Fatal(err)
 				}
-				return data
 			}
-			data := read(BuildManifestObject)
-			var manifest buildManifest
-			if err := json.Unmarshal(data, &manifest); err != nil {
-				t.Fatal(err)
+
+			r := newBuildRig(t)
+			r.s.SHA = partcommandtest.Run(t, checkout, "git", "rev-parse", "HEAD")
+			r.targets = []buildTarget{{Label: "//:sample_test", Test: true}}
+			r.baseFiles = nil
+			r.tester.Settings.Parts = 1
+			if row.named != nil {
+				r.push = namedSecondRun(row.named...)
 			}
-			checkCommandManifest(t, temp, data)
-			for _, obj := range manifest.Objects {
-				r.bkt.writeGeneration(r.tester.Settings.object(job, obj.Name), obj.Generation, read(obj.Name))
+			run := func(job string) jobRun {
+				return jobRun{upload: func(pod BuildPod, workerUID string) []byte {
+					ref, script := BuildPlanCheckoutForTest(t, r.tester, r.jobName(job))
+					if ref != r.s.SHA || script == "" {
+						t.Fatalf("submitted Job %s has ref %q and a command present %t", job, ref, script != "")
+					}
+					uploads := t.TempDir()
+					temp := t.TempDir()
+					cmd := exec.CommandContext(t.Context(), "bash", "-c", strings.ReplaceAll(script, "$$", "$"))
+					cmd.Dir = checkout
+					cmd.Env = append(partcommandtest.GitEnv(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+temp, "FAKE_UPLOADS="+uploads,
+						"FAKE_WANT_NOCACHE="+row.nocache)
+					cmd.Env = append(cmd.Env, rigPodProofEnv(pod, workerUID)...)
+					if out, err := cmd.CombinedOutput(); err != nil {
+						t.Fatalf("Job %s in a repository without the base hook: %v\n%s", job, err, out)
+					}
+					read := func(name string) []byte {
+						data, err := os.ReadFile(filepath.Join(uploads, name))
+						if err != nil {
+							t.Fatal(err)
+						}
+						return data
+					}
+					data := read(BuildManifestObject)
+					var manifest buildManifest
+					if err := json.Unmarshal(data, &manifest); err != nil {
+						t.Fatal(err)
+					}
+					checkCommandManifest(t, temp, data)
+					for _, obj := range manifest.Objects {
+						r.bkt.writeGeneration(r.tester.Settings.object(job, obj.Name), obj.Generation, read(obj.Name))
+					}
+					return data
+				}}
 			}
-			return data
-		}}
-	}
-	if read := r.read(); read.State != BuildPending {
-		t.Fatalf("submitted plan: state %v (%s), want pending", read.State, read.Reason)
-	}
-	plans := r.jobsOf(BuildRolePlan)
-	if len(plans) != 1 {
-		t.Fatalf("submitted %d plan Jobs, want one", len(plans))
-	}
-	r.run(plans[0], run(plans[0]))
-	read := r.read()
-	parts := r.jobsOf(BuildRolePart)
-	if read.State != BuildPending || len(parts) != 1 {
-		t.Fatalf("completed plan: state %v (%s) and %d part Jobs, want pending with one part", read.State, read.Reason, len(parts))
-	}
-	r.run(parts[0], run(parts[0]))
-	if read := r.read(); read.State != BuildPassed {
-		t.Fatalf("completed part: state %v (%s), want passed", read.State, read.Reason)
+			if read := r.read(); read.State != BuildPending {
+				t.Fatalf("submitted plan: state %v (%s), want pending", read.State, read.Reason)
+			}
+			plans := r.jobsOf(BuildRolePlan)
+			if len(plans) != 1 {
+				t.Fatalf("submitted %d plan Jobs, want one", len(plans))
+			}
+			r.run(plans[0], run(plans[0]))
+			read := r.read()
+			parts := r.jobsOf(BuildRolePart)
+			if read.State != BuildPending || len(parts) != 1 {
+				t.Fatalf("completed plan: state %v (%s) and %d part Jobs, want pending with one part", read.State, read.Reason, len(parts))
+			}
+			r.run(parts[0], run(parts[0]))
+			if read := r.read(); read.State != BuildPassed {
+				t.Fatalf("completed part: state %v (%s), want passed", read.State, read.Reason)
+			}
+		})
 	}
 }
 

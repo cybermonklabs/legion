@@ -225,6 +225,38 @@ func TestMergeBotRunsFailedTestsOnceMore(t *testing.T) {
 	})
 }
 
+func TestBuildRecoveryRecordsTheFinalCauseBeforeLanding(t *testing.T) {
+	requireDatabaseInCI(t)
+	r, g, records, finish := testerBuildStaging(t)
+	r.step(t)
+	first := r.first(t)
+	finish(first, testerBuildFailure(testerUnrelatedTarget, "z/z.go"))
+	pending := false
+	records.beforePush = func(push mergebot.StagingPush) error {
+		if push.Reason == mergebot.PushSecondRun {
+			pending = true
+			return fmt.Errorf("the bot stopped before recording the second push")
+		}
+		return nil
+	}
+	r.step(t)
+	if s := r.first(t); !pending || s.Verdict != "" || len(s.Pushes) != 1 {
+		t.Fatalf("staging = %+v; want the first run's interim cause journaled and no second push", s)
+	}
+	records.beforePush = nil
+	r.b.BuildTester = mergebot.RestartBuildTesterForTest(t, r.b.BuildTester)
+	r.b.BuildTester.SecondRuns = false
+	r.landSteps(t, g, 4)
+	requireBuildTesterLanding(t, r, g, mergebot.StagingLands)
+	if err := finishFailureRecords(t, r); err != nil {
+		t.Fatal(err)
+	}
+	if len(records.writes) != 1 || records.writes[0].push != first.Pushes[0].N ||
+		records.writes[0].commit != g.main || records.writes[0].failures[testerUnrelatedTarget] == "" {
+		t.Fatalf("failure records = %+v; want the first run's judged failure on main", records.writes)
+	}
+}
+
 func requireSecondRun(t *testing.T, r *stagingRig, first mergebot.Staging, named ...string) mergebot.Staging {
 	t.Helper()
 	for range 3 {

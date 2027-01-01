@@ -183,9 +183,13 @@ func testWholeTreeBuildBase(t *testing.T) {
 			if tc.name == "main_full_run_used" || tc.notParent {
 				tester.MainRunsAt = r.s.MainBuildRunsAt
 			}
+			var failed []string
+			for _, target := range group.Targets {
+				failed = append(failed, target.Label)
+			}
 			appendWholeTreeBuildEvent(t, r, mergebot.BuildEvent{Staging: staging.ID, Push: 1, Kind: mergebot.BuildResult, Result: "failed", Bound: true,
 				TargetReportsDigest: wholeTreeReportsDigest,
-				FailedParts:         []mergebot.BuildFailedPart{{Job: currentJob, File: group}}})
+				FailedParts:         []mergebot.BuildFailedPart{{Job: currentJob, File: group, Failed: failed}}})
 			r.step(t)
 			pushes := 1
 			if !tc.lands && !tc.incomplete {

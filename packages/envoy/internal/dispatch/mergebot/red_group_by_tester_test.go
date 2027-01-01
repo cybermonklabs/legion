@@ -927,6 +927,7 @@ type testerMainFailureStore struct {
 	refuse        bool
 	realWriter    bool
 	beforeConfirm func([]mergebot.MergeLayer) error
+	beforePush    func(mergebot.StagingPush) error
 	targetReports map[string]json.RawMessage
 }
 
@@ -961,6 +962,15 @@ func (s *testerMainFailureStore) ConfirmMerge(ctx context.Context, id int64, lay
 		}
 	}
 	return s.Store.ConfirmMerge(ctx, id, layers, found)
+}
+
+func (s *testerMainFailureStore) IntendPush(ctx context.Context, repo string, id uuid.UUID, after int, run int64, push mergebot.StagingPush) (bool, error) {
+	if s.beforePush != nil {
+		if err := s.beforePush(push); err != nil {
+			return false, err
+		}
+	}
+	return s.Store.IntendPush(ctx, repo, id, after, run, push)
 }
 
 func testerBuildStaging(t *testing.T) (*stagingRig, *landingGitHub, *testerMainFailureStore, func(mergebot.Staging, *mergebot.FailedTargetsFile)) {

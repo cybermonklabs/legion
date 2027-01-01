@@ -151,6 +151,36 @@ func TestIntendPushRefusesANumberOtherThanTheNext(t *testing.T) {
 		t.Fatalf("push rows = %d, %v; want the first push alone", n, err)
 	}
 }
+
+// The store refuses a named-test push without targets or without an earlier push of the staging
+// before it, and a second run that names no targets. It keeps a second run's targets and first push.
+func TestIntendPushRefusesAMalformedNamedRun(t *testing.T) {
+	t.Parallel()
+	s, p, g := pushStaging(t)
+	push := func(named []string, of int) mergebot.StagingPush {
+		return mergebot.StagingPush{N: 2, Ref: "automation/merge-bot/" + g.ID.String() + "/2", Reason: mergebot.PushSecondRun, Named: named, NamedOf: of}
+	}
+	for _, bad := range []mergebot.StagingPush{
+		push(nil, 0),
+		push(nil, 1),
+		push([]string{"//a:a_test"}, 0),
+		push([]string{"//a:a_test"}, -1),
+		push([]string{"//a:a_test"}, 2),
+	} {
+		if ok, err := s.IntendPush(t.Context(), g.Repo, g.ID, 1, 101, bad); ok || err == nil || !strings.Contains(err.Error(), "a named-test run names its targets") {
+			t.Fatalf("intent of %v after push %d = %t, %v; want the store's refusal", bad.Named, bad.NamedOf, ok, err)
+		}
+	}
+	if ok, err := s.IntendPush(t.Context(), g.Repo, g.ID, 1, 101, push([]string{"//a:a_test"}, 1)); !ok || err != nil {
+		t.Fatalf("second run of //a:a_test after push 1 = %t, %v", ok, err)
+	}
+	var named []string
+	var of int
+	if err := p.QueryRow(t.Context(), `select named,named_of from merge_bot_staging_pushes where repo=$1 and staging=$2 and n=2`, g.Repo, g.ID).Scan(&named, &of); err != nil ||
+		!reflect.DeepEqual(named, []string{"//a:a_test"}) || of != 1 {
+		t.Fatalf("push 2 keeps named %v of push %d (%v); want //a:a_test of push 1", named, of, err)
+	}
+}
 func TestObserveCancelsCountsEachWorkOnce(t *testing.T) {
 	t.Parallel()
 	s, _, g := pushStaging(t)

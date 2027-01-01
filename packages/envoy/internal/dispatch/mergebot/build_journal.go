@@ -104,7 +104,10 @@ const (
 
 // BuildEvent is one event of the build-service tester's journal. Repo, Staging and Push name the
 // run; a refusal can name no run. The plan Job's intent of a named-test run holds the run's named
-// targets and the commit they test (Named, Commit), written before the Job starts.
+// targets and the commit they test (Named, Commit), written before the Job starts, and the base's
+// full build on main that the first run's cause read (Base), or none when it read none; the first
+// run's interim cause names that base build too. FinalizesCause marks a cause calculated from the
+// interim cause's pinned base evidence.
 type BuildEvent struct {
 	Repo                string
 	Staging             uuid.UUID
@@ -137,6 +140,8 @@ type BuildEvent struct {
 	MissingTestOutputs  []string          `json:"missing_test_outputs,omitempty"`
 	Named               []string          `json:"named,omitempty"`
 	Commit              string            `json:"commit,omitempty"`
+	Base                *BuildRunRef      `json:"base,omitempty"`
+	FinalizesCause      bool              `json:"finalizes_cause,omitempty"`
 	At                  time.Time
 	RecordedAt          time.Time `json:"-"`
 

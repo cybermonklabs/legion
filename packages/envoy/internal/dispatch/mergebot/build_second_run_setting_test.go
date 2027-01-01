@@ -89,6 +89,43 @@ func TestBuildSecondRunsOffJudgeEachFailedRun(t *testing.T) {
 	}
 }
 
+func TestBuildKeepsTheFinalCauseAfterSecondRunsAreEnabled(t *testing.T) {
+	t.Parallel()
+	r := newBuildRig(t)
+	r.tester.SecondRuns = false
+	r.failA()
+	b, stagings := r.bot()
+	b.StagingGitHub = memberChanges{changes: map[int]MemberChange{1: {Number: 1, Files: []string{"a/a.go"}}, 2: {Number: 2, Files: []string{"other.txt"}}}}
+	stagings.failEnds = 1
+	if err := r.stepBotErr(b); err == nil || len(stagings.ended) != 0 {
+		t.Fatalf("step: %v, ends %v; want the verdict write to stop after the cause was recorded", err, stagings.ended)
+	}
+	r.tester.SecondRuns = true
+	r.stepBot(b)
+	if len(stagings.pushes) != 0 || !slices.Equal(stagings.ended, []StagingVerdict{StagingLeaves}) ||
+		len(stagings.left[0]) != 1 || stagings.left[0][0].Number != 1 {
+		t.Fatalf("pushes %+v, ends %v, departures %+v; want the recorded cause to remove #1", stagings.pushes, stagings.ended, stagings.left)
+	}
+}
+
+func TestBuildLegacyFailureWithoutCompleteTargetListRunsAgain(t *testing.T) {
+	t.Parallel()
+	r := newBuildRig(t)
+	event := BuildEvent{Repo: r.s.Repo, Staging: r.s.ID, Push: r.push.N, Kind: BuildResult, Result: "failed", Bound: true,
+		At: r.now, TargetReportsDigest: "recorded-digest", FailedParts: []BuildFailedPart{
+			{Job: "part-1", File: r.failureOf("//a:a_test")},
+			{Job: "part-2", DecodeError: "the failed-target file cannot be read"},
+		}}
+	if err := r.jr.AppendBuildEvent(t.Context(), event); err != nil {
+		t.Fatal(err)
+	}
+	b, stagings := r.bot()
+	r.stepBot(b)
+	if !ranAgainInFull(stagings) {
+		t.Fatalf("ends %v %v, pushes %+v; want a full run that covers the second part's unlisted failures", stagings.ended, stagings.unknown, stagings.pushes)
+	}
+}
+
 // A worker of the release before second runs does not read a push's named targets, so on a named
 // push it starts a plan Job for the full list. This release refuses that plan and runs the named
 // targets again: the push stays open to the old worker's own judgment of its full run, where
@@ -137,6 +174,51 @@ func TestBuildOldWorkerPlansOnNamedPushes(t *testing.T) {
 			t.Fatalf("pushes %+v, ends %v; want the first run judged, with no named push for an old worker to run in full", stagings.pushes, stagings.ended)
 		}
 	})
+}
+
+// The second run's plan intent, its journal line before its Job starts, names the base's full
+// build on main that the first run's cause read, also when that build shares no failure with the
+// run, and names none when the bot read none.
+func TestBuildSecondRunIntentNamesTheBaseBuild(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		base  string
+		named []string
+		want  *BuildRunRef
+	}{
+		{name: "base_failure_left_out", base: "//a:a_test", named: []string{"//b:b_test"}, want: &rigBaseBuild},
+		{name: "base_without_these_failures", base: "//c:c_test", named: []string{"//a:a_test", "//b:b_test"}, want: &rigBaseBuild},
+		{name: "no_base_build", named: []string{"//a:a_test", "//b:b_test"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newBuildRig(t)
+			r.tester.Settings.BazelOptions = []string{"--config=ci"}
+			r.tester.MainRunsAt = func(context.Context, string, string) ([]BuildRunRef, error) { return nil, nil }
+			if row.base != "" {
+				r.baseFails(row.base)
+			}
+			r.failWithFiles("//a:a_test", "//b:b_test")
+			b, stagings := r.bot()
+			r.stepBot(b)
+			if len(stagings.pushes) != 1 || stagings.pushes[0].Reason != PushSecondRun || !slices.Equal(stagings.pushes[0].Named, row.named) {
+				t.Fatalf("pushes %+v; want the second run of %v", stagings.pushes, row.named)
+			}
+			r.push = stagings.pushes[0]
+			r.read()
+			var intent *BuildEvent
+			for _, e := range r.jr.kinds(BuildJobIntent) {
+				if e.Staging == r.s.ID && e.Push == r.push.N && e.Role == BuildRolePlan {
+					intent = &e
+				}
+			}
+			if intent == nil || !slices.Equal(intent.Named, row.named) || (intent.Base == nil) != (row.want == nil) ||
+				intent.Base != nil && *intent.Base != *row.want {
+				t.Fatalf("second run's plan intent %+v; want named %v and base build %v", intent, row.named, row.want)
+			}
+		})
+	}
 }
 
 // A placeholder cause that a restart finds with no second run due is completed with the base that

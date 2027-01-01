@@ -825,7 +825,8 @@ func (t *BuildTester) step(ctx context.Context, b *Bot, s Staging, push StagingP
 	return b.endRun(ctx, s, result)
 }
 
-const secondRunCause = "the failed tests run once more at the same commit before a cause is judged"
+// BuildCausePendingSecondRun identifies an interim cause that records the base comparison.
+const BuildCausePendingSecondRun = "the failed tests run once more at the same commit before a cause is judged"
 
 const pinnedBaseStall = "for 30 minutes after the first run's result, the base builds that its cause compared stayed unreadable or no longer gave the failures that it left out, so no cause could keep the failures that the base already has"
 
@@ -851,7 +852,7 @@ func sameOmissions(a, b []OmittedTarget) bool {
 }
 
 func (t *BuildTester) buildFailureCause(ctx context.Context, reads CauseReads, s Staging, push StagingPush, read BuildRead, r GroupResult, dbNow time.Time, cache *causeCache) (Cause, error) {
-	placeholder := read.Cause != nil && read.Cause.Unknown == secondRunCause
+	placeholder := read.Cause != nil && read.Cause.Unknown == BuildCausePendingSecondRun
 	if read.Cause != nil {
 		r.Cause = *read.Cause
 		if !placeholder || secondRunDue(s, r) {
@@ -913,7 +914,7 @@ func (t *BuildTester) buildFailureCause(ctx context.Context, reads CauseReads, s
 	cause := r.Cause
 	switch {
 	case secondRunDue(s, r):
-		cause = Cause{Unknown: secondRunCause, BaseRuns: r.Cause.BaseRuns, BaseBuilds: r.Cause.BaseBuilds, Omitted: r.Cause.Omitted}
+		cause = Cause{Unknown: BuildCausePendingSecondRun, BaseRuns: r.Cause.BaseRuns, BaseBuilds: r.Cause.BaseBuilds, Omitted: r.Cause.Omitted}
 	case !changesRead:
 		if err := readChanges(); err != nil {
 			return Cause{}, err

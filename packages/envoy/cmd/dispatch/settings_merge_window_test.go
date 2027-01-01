@@ -58,7 +58,8 @@ func TestMergeBotSecondRunSetting(t *testing.T) {
 		{label: "unset"},
 		{label: "empty", env: map[string]string{name: ""}},
 		{label: "on", env: map[string]string{name: "on"}, want: true},
-		{label: "off", env: map[string]string{name: "off"}, refused: true},
+		{label: "off", env: map[string]string{name: "off"}},
+		{label: "off_spaced", env: map[string]string{name: " off "}},
 		{label: "true", env: map[string]string{name: "true"}, refused: true},
 		{label: "uppercase", env: map[string]string{name: "ON"}, refused: true},
 	} {

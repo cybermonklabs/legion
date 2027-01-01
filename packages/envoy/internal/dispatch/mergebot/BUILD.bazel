@@ -108,6 +108,7 @@ go_test(
         "build_owned_test.go",
         "build_rig_test.go",
         "build_run_test.go",
+        "build_second_run_setting_test.go",
         "build_target_reports_test.go",
         "build_trust_test.go",
         "build_watch_test.go",

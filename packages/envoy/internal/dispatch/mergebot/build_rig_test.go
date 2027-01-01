@@ -630,10 +630,19 @@ func (j *memJournal) BuildJobEvents(_ context.Context, repo, job string) ([]Buil
 func (j *memJournal) RecordBuildCause(_ context.Context, e BuildEvent) (Cause, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	var interim *Cause
 	for _, recorded := range j.events {
 		if recorded.Repo == e.Repo && recorded.Staging == e.Staging && recorded.Push == e.Push && recorded.Cause != nil {
-			return *recorded.Cause, nil
+			if recorded.Cause.Unknown != BuildCausePendingSecondRun {
+				return *recorded.Cause, nil
+			}
+			if interim == nil {
+				interim = recorded.Cause
+			}
 		}
+	}
+	if interim != nil && !e.FinalizesCause {
+		return *interim, nil
 	}
 	e.Kind = BuildEvidence
 	kept, err := journaled(e)

@@ -1181,7 +1181,7 @@ func TestBuildServiceDoesNotRetryNonSetupFailures(t *testing.T) {
 				}
 			}
 			if tc.otherPartFails {
-				first := r.jr.kinds(BuildResult)[0]
+				first := results[0]
 				if len(first.FailedParts) != 2 ||
 					!slices.ContainsFunc(first.FailedParts, func(part BuildFailedPart) bool {
 						return part.Job == runs[0][1] && part.File != nil && slices.ContainsFunc(part.File.Targets, func(f FailedTarget) bool {
