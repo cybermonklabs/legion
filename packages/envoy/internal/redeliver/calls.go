@@ -39,10 +39,12 @@ const batchIDBytes = 26 + 1 + 20
 // counter, so that Dispatch counts it under the caller kind githubreads.WebhookRedelivery, as main's
 // Dispatch counted the sweep it ran (main's webhookSweeper gave the sweep's App client Dispatch's
 // counter, and its ReportHold the client's ReportCallerHold): each request GitHub answered or the
-// transport failed, with its duration and, for one GitHub did not answer, how it ended
-// (githubapp.RequestAnswer.Unanswered), as the client hands it to the sweep's request report
+// transport failed, with its duration, for one GitHub did not answer how it ended
+// (githubapp.RequestAnswer.Unanswered), and whether it went to another origin than GitHub's API, a
+// redirect's target, or carried no App bearer (RequestAnswer.OtherOrigin, AppBearer), which main's
+// counter counted with no App credential, as the client hands it to the sweep's request report
 // (githubapp.WithRequestReport); each call the client refused under a held limit; and each hold of
-// the sweep's own (reportHold).
+// the sweep's own (reportHold). The report names no URL and no credential.
 //
 // Main's counter counted each call as GitHub answered it. So the report sends Dispatch each batch
 // of calls as it fills, a request of at most bus.DispatchRedeliveryRequestBytes, during the sweep,
@@ -88,6 +90,9 @@ func (c *sweepCalls) observe(answer githubapp.RequestAnswer) {
 	call := bus.RedeliveryCall{Method: answer.Method, Path: answer.PathTemplate, Status: answer.Answer, Refused: answer.Refused}
 	if call.Status == 0 && !call.Refused {
 		call.Unanswered = answer.Unanswered
+	}
+	if !call.Refused {
+		call.OtherOrigin, call.NoAppBearer = answer.OtherOrigin, !answer.AppBearer
 	}
 	if answer.Took > 0 {
 		call.TookMicros = answer.Took.Microseconds()

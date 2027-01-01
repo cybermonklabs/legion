@@ -267,13 +267,19 @@
 //     has counted, it writes "counted" over the claim's revision. An attempt that finds the key
 //     counted counts nothing, so a report the sweep sends again counts once whichever Dispatch
 //     process takes it. An attempt whose create or check fails reads the key back and counts where
-//     it holds its own token; an attempt that finds another's claim counts nothing and answers not
+//     it holds its own token, after a failed check only once it has written the claim's time again
+//     over the revision read; an attempt that finds another's claim counts nothing and answers not
 //     OK, unless the claim is a minute old or more, which it takes over by compare-and-set and
-//     counts. Where Dispatch can neither write nor read the key, it counts nothing and answers the
-//     request not OK, so the listener sends the report again. A report is counted once more, never
-//     lost, for each Dispatch process that stalls past the minute between its check and its count,
-//     and once more after two NATS failures in a row: a "counted" write that does not land, then an
-//     answer that does not reach the listener, which sends the report again (cmd/dispatch's
+//     counts. A Dispatch process answers a report not OK, with no read or write, while an attempt
+//     of its own still counts it; that attempt finishes on a context of its own, also after the
+//     listener's request to it ended. Where Dispatch can neither write nor read the key, it counts
+//     nothing and answers the request not OK, so the listener sends the report again. An attempt
+//     that counts makes 3 writes on the ordinary path, the claim, its check and "counted"; a failed
+//     create or check adds a read and at most one write, so at most 5 writes and 2 reads. A report
+//     is counted once more, never lost, for each Dispatch process that stalls past the minute
+//     between its check and its "counted" write, or dies between its count and that write, and once
+//     more after two NATS failures in a row: a "counted" write that does not land, then an answer
+//     that does not reach the listener, which sends the report again (cmd/dispatch's
 //     redeliveryCallCounter, a named limit). The bucket's TTL removes it 72 hours after its last
 //     write; the listener drops a report it has kept for 71 hours (maxReportAge), as it is about to
 //     send it, so it sends none again once its key may be gone. The listener neither reads nor

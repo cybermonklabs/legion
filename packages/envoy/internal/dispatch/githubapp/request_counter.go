@@ -29,6 +29,14 @@ type RequestAnswer struct {
 	// Refused is a call the client refused under a held limit and never sent (a request report
 	// alone receives these; see WithRequestReport); Rate.Resource names the limit's resource.
 	Refused bool
+	// OtherOrigin is a trip to an origin other than the client's GitHub API origin, a redirect's
+	// target, which carries no bearer: the client strips Authorization off another origin.
+	OtherOrigin bool
+	// AppBearer is a trip to the client's GitHub API origin, of a call in the App's scope, that
+	// carried a bearer, the App's: the trips the client counts under the App on its rate counter
+	// (githubrate.WithApp, rest.go), as main's client counted them. False for a trip to another
+	// origin, for a trip of no REST call (restCall) and for a refused call.
+	AppBearer bool
 }
 
 type RateHeaders struct {
@@ -96,9 +104,13 @@ func (t requestObserverTransport) RoundTrip(req *http.Request) (*http.Response, 
 		minted, _ := t.client.mintedToken(token)
 		installation = minted.installation
 	}
+	call, _ := req.Context().Value(restCallKey{}).(*restCall)
+	otherOrigin := !t.client.isAPIOrigin(req.URL)
+	appBearer := !otherOrigin && call != nil && call.scope == t.client.appScope && req.Header.Get("Authorization") != ""
 	sent := time.Now()
 	response, err := t.base.RoundTrip(req)
-	answer := RequestAnswer{Method: req.Method, PathTemplate: template, Installation: installation, AppID: t.client.app.ID, Took: time.Since(sent)}
+	answer := RequestAnswer{Method: req.Method, PathTemplate: template, Installation: installation, AppID: t.client.app.ID, Took: time.Since(sent),
+		OtherOrigin: otherOrigin, AppBearer: appBearer}
 	if response != nil {
 		answer.Answer = response.StatusCode
 		answer.Rate = rateHeadersOf(response.Header)

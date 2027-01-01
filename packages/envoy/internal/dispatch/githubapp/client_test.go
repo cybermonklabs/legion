@@ -987,7 +987,11 @@ func TestRequestObserverReportsRedirectsAndUnansweredAttempts(t *testing.T) {
 		t.Fatal(err)
 	}
 	var got []RequestAnswer
-	ctx := WithRequestObserver(t.Context(), func(answer RequestAnswer) { got = append(got, answer) })
+	// Took is a measured time, so each answer is kept with it zeroed and compared whole otherwise.
+	ctx := WithRequestObserver(t.Context(), func(answer RequestAnswer) {
+		answer.Took = 0
+		got = append(got, answer)
+	})
 	if _, _, _, err := client.ReadWithin(ctx, "unregistered-token", rules, 4); err == nil {
 		t.Fatal("body past the limit was accepted")
 	}
@@ -1002,7 +1006,7 @@ func TestRequestObserverReportsRedirectsAndUnansweredAttempts(t *testing.T) {
 		}},
 		{Method: "GET", PathTemplate: pullTemplate, Answer: 200, AppID: 42, Rate: RateHeaders{HasRemaining: true}},
 		{Method: "GET", PathTemplate: pullTemplate, Answer: 307, AppID: 42},
-		{Method: "GET", PathTemplate: pullTemplate, Answer: 0, AppID: 42},
+		{Method: "GET", PathTemplate: pullTemplate, Answer: 0, AppID: 42, Unanswered: "transport", OtherOrigin: true},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("observed %+v, want %+v", got, want)
