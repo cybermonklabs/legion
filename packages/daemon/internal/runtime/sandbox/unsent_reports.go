@@ -13,53 +13,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// unknownReports has the time since which nobody knows, and the time since which also no launcher can tell any more.
+const unknownReportsBound = 5 * time.Minute
+
 type unknownReports struct {
-	since, silent, asked time.Time
-	known                int
+	since, asked time.Time
+	known        int
 }
 
 func (r *Runtime) UnsentReports(issue, podUID string) runtime.UnsentReports {
-	return r.unsentReports(issue, podUID, false)
-}
-
-// launcherMayTell reads the container: when a node is silent, Kubernetes marks only the pod as not ready, and the
-// launcher in it may still connect again.
-func (r *Runtime) launcherMayTell(issue, podUID string) bool {
-	name, err := r.issueSandbox(issue)
-	if err != nil {
-		return false
-	}
-	pod := r.podThatStays(name, podUID)
-	if pod == nil {
-		return false
-	}
-	status := containerStatus(pod, runtime.IssuePodContainer)
-	return status != nil && status.State.Running != nil
-}
-
-func (r *Runtime) podThatStays(name, podUID string) *corev1.Pod {
-	pod := r.storedPod(name)
-	if pod == nil || string(pod.UID) != podUID || pod.DeletionTimestamp != nil || terminal(pod) {
-		return nil
-	}
-	return pod
-}
-
-// UnansweredReports knows of none when the pod is gone, because nobody sends what was on its disk. A container
-// that starts again has its launcher back soon, so until then nobody knows.
-func (r *Runtime) UnansweredReports(loc runtime.Locator) (count int, known bool) {
-	if loc.Sandbox == nil {
-		return 0, true
-	}
-	if state, connected := r.launchers.State(loc.Claim, loc.Sandbox.PodUID); connected {
-		return state.UnansweredReports, !state.UnsentReportsUnknown
-	}
-	return 0, r.podThatStays(loc.Sandbox.Name, loc.Sandbox.PodUID) == nil
-}
-
-func (r *Runtime) unsentReports(issue, podUID string, start bool) runtime.UnsentReports {
-	held, mayTell := r.toldReports(issue, podUID), r.launcherMayTell(issue, podUID)
+	held := r.toldReports(issue, podUID)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.reportsUnknown == nil {
@@ -74,19 +36,12 @@ func (r *Runtime) unsentReports(issue, podUID string, start bool) runtime.Unsent
 		return held
 	}
 	now, unknown := r.now(), r.reportsUnknown[podUID]
-	if now.Sub(unknown.asked) > runtime.UnknownReportsBound {
-		unknown.since, unknown.silent = now, now
-	}
-	if mayTell {
-		unknown.silent = now
+	if now.Sub(unknown.asked) > unknownReportsBound {
+		unknown.since = now
 	}
 	unknown.asked = now
 	r.reportsUnknown[podUID] = unknown
-	from := unknown.silent
-	if start {
-		from = unknown.since
-	}
-	if now.Sub(from) >= runtime.UnknownReportsBound {
+	if now.Sub(unknown.since) >= unknownReportsBound {
 		r.log.Warn("sandbox runtime: a pod may be replaced although it is not known if its disk holds unsent reports",
 			"issue", issue, "pod", podUID, "unknown", strings.Join(held.Unknown, "; "), "knownAtTheLastLook", unknown.known)
 		held.Unknown = nil
@@ -157,10 +112,8 @@ func (r *Runtime) volumeStays(s *sandbox) bool {
 	return ownsScopedVolume(s) || ownsKeptVolume(s) && diskShapeChange(s.Spec.VolumeClaimTemplates, next) == ""
 }
 
-// awaitsReports bounds the wait also while a launcher may still tell: a start needs another pod often because the
-// launchers of this one can connect no more, as after a move of the daemon's address, and it would wait for ever.
 func (r *Runtime) awaitsReports(spec runtime.SpawnSpec, pod *corev1.Pod) error {
-	why := r.unsentReports(spec.Issue, string(pod.UID), true).Keeps(string(pod.UID))
+	why := r.UnsentReports(spec.Issue, string(pod.UID)).Keeps(string(pod.UID))
 	if why == "" {
 		return nil
 	}

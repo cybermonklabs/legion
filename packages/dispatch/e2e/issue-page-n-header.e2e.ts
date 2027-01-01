@@ -49,20 +49,18 @@ async function asReader(browser: Browser, login: string): Promise<BrowserContext
 interface HeaderSize {
   readonly height: number;
   readonly lines: readonly string[];
-  readonly stateRow: number;
 }
 
 function headerLimit(
   width: number,
-  longTitle: boolean,
-  stateRow: number
+  longTitle: boolean
 ): { readonly height: number; readonly lines: number } | undefined {
   if (width === 1440) return { height: 130, lines: 3 };
   if (width !== 390) return undefined;
   const touch = test.info().project.name === "iphone";
   return longTitle
-    ? { height: (touch ? 320 : 290) + stateRow, lines: 10 }
-    : { height: (touch ? 188 : 180) + stateRow, lines: 7 };
+    ? { height: touch ? 320 : 290, lines: 9 }
+    : { height: touch ? 188 : 180, lines: 6 };
 }
 
 const HEADER_LABELS_MEASURE = "issue-header-labels";
@@ -141,7 +139,7 @@ test("the header fits its labels within 50 ms of a load @phone", async ({ browse
 });
 
 const NARROWED_ONCE_DRAWN =
-  '[data-testid="issue-state-actions"] [data-testid="issue-header-labels"]:not(.invisible):has(> [data-header-label]:nth-child(13)) { max-width: calc(100% - 120px) !important; }';
+  '[data-testid="issue-state-actions"] [data-testid="issue-header-labels"]:not(.invisible):has(> [data-header-label]:nth-child(13)) { max-width: calc(100% - 170px) !important; }';
 
 interface LabelLine {
   chips: number;
@@ -187,7 +185,7 @@ test("a box the fit moves on to the count's line draws no chip it hides when it 
       });
     }, NARROWED_ONCE_DRAWN);
     await page.context().addInitScript(recordLabelLines);
-    await page.setViewportSize(viewportAt(949));
+    await page.setViewportSize(viewportAt(990));
     const traffic = watchApiRequests(page);
     await gotoIssue(page, `/issues/${seeded.key}`);
     await expectQueriesSettled(page, traffic, () => expectHeaderDrawn(page));
@@ -264,7 +262,7 @@ test("a box the fit moves on to the count's line draws no chip it hides when it 
       page.getByTestId("issue-header-labels"),
       "the labels' box is drawn"
     ).not.toHaveClass(/\binvisible\b/);
-    const where = "at 949 px, the box narrowed in the frame of the reading that drew its fit";
+    const where = "at 990 px, the box narrowed in the frame of the reading that drew its fit";
     const drawn = await settledValue(`the header's labels ${where}`, async () => ({
       ...(await labelsAgainstTheCount(page)),
       held: await propertiesLine(page).evaluate(
@@ -275,17 +273,6 @@ test("a box the fit moves on to the count's line draws no chip it hides when it 
       maxWidth: await propertiesLine(page).evaluate((properties) => {
         const box = properties.querySelector('[data-testid="issue-header-labels"]');
         return box === null ? "no box" : getComputedStyle(box).maxWidth;
-      }),
-      moved: await propertiesLine(page).evaluate((properties) => {
-        const box = properties.querySelector('[data-testid="issue-header-labels"]');
-        const count = properties.querySelector('[data-testid="issue-labels-left"]');
-        const first = properties.firstElementChild;
-        if (box === null || count === null || first === null) return false;
-        const outer = box.getBoundingClientRect();
-        return (
-          outer.top >= first.getBoundingClientRect().bottom &&
-          count.getBoundingClientRect().top < outer.bottom
-        );
       }),
     }));
     const lines = await page.evaluate(() => window.__labelLines ?? []);
@@ -301,10 +288,6 @@ test("a box the fit moves on to the count's line draws no chip it hides when it 
       { chips: 12, hidden: false, maxWidth: expect.not.stringMatching(/^none$/) },
       { chips: 11, hidden: false, maxWidth: "none" },
     ]);
-    expect(
-      drawn.moved,
-      `${where}: the fit did not move the labels' box under the row's first line, with the count beside it`
-    ).toBe(true);
     expect(drawn.held, `${where}: the line holds ${drawn.held} chips, not 11`).toBe(11);
     expect(drawn.maxWidth, `${where}: the narrowing rule still holds the labels' box`).toBe("none");
     expect(drawn.cut, `${where}: the labels' box cuts a chip the line holds`).toEqual([]);
@@ -348,12 +331,7 @@ async function readHeader(page: Page, width: number, where: string): Promise<Hea
   if (width === IPHONE_13.width) {
     await assertWhole(issueHeader(page).getByRole("heading", { level: 1 }));
   }
-  if (width > 760) return { ...reading, stateRow: 0 };
-  const stateRow = issueHeader(page).getByTestId("issue-head-state");
-  await expect(stateRow, `the head draws no state row above the title ${where}`).toBeVisible();
-  const box = await stateRow.boundingBox();
-  if (box === null) throw new Error(`the state row has no box ${where}`);
-  return { ...reading, stateRow: box.height };
+  return reading;
 }
 
 function expectHeaderWithinItsLimit(
@@ -362,7 +340,7 @@ function expectHeaderWithinItsLimit(
   where: string,
   longTitle: boolean
 ): void {
-  const limit = headerLimit(width, longTitle, reading.stateRow);
+  const limit = headerLimit(width, longTitle);
   if (limit === undefined) throw new Error(`no limit on the header at ${width} px`);
   const drawnAs = `${reading.lines.length} lines, ${reading.height.toFixed(1)} px`;
   expect
@@ -427,21 +405,11 @@ test("the header links the issue's pull request @phone", async ({ browser }) => 
         await expect(link(), "the header's link says no number or no state").toHaveText(
           `#101 ${PULL_REQUEST_STATE_WORDS.open}`
         );
-        const stateAbove = width <= 760;
-        expect(
-          await lineParts(),
-          stateAbove
-            ? "the link does not lead the properties row, before the assignee"
-            : "the link is not between the priority and the count, before the assignee"
-        ).toEqual(
-          stateAbove ? ["pull request", "assignee"] : ["pull request", "count", "assignee"]
-        );
-        if (stateAbove) {
-          await expect(
-            issueHeader(page).getByTestId("issue-head-state").getByTestId("issue-whose-turn"),
-            "the count is not in the state row above the title"
-          ).toHaveCount(1);
-        }
+        expect(await lineParts(), "the link is not between the assignee and the count").toEqual([
+          "assignee",
+          "pull request",
+          "count",
+        ]);
         judge(await readHeader(page, width, where), width);
       }
     };

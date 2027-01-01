@@ -1,21 +1,13 @@
 import { type RefObject, useRef } from "react";
 
 import { askMovedTo, changedAskOf } from "../../features/inbox/answer-changes";
+import { type InboxListRow, rowId } from "../../features/inbox/list-row";
 import type { InboxSection } from "../../features/inbox/sections";
-import type { WritePress } from "../focus-place";
+import type { KeepBegun } from "./keep-start";
 
-export interface KeepBegun {
-  readonly askId: string | undefined;
-  readonly press: WritePress;
-}
-
-export interface ListRow {
-  readonly kind: string;
-}
-
-export interface PlacedRow<Row extends ListRow> {
+export interface PlacedRow {
   group: string;
-  row: Row;
+  row: InboxListRow;
   section: InboxSection;
 }
 
@@ -24,20 +16,19 @@ interface Neighbours {
   below: string | undefined;
 }
 
-export interface SelectionPlace<Row extends ListRow> {
+export interface SelectionPlace {
   notePlace: (held: boolean) => void;
-  stoodAt: (visible: readonly PlacedRow<Row>[]) => number;
+  stoodAt: (visible: readonly PlacedRow[]) => number;
   neighbourOfSelected: () => string | undefined;
   movedSelected: () => string | undefined;
   nextAfterSelected: () => string | undefined;
 }
 
-export function useSelectionPlace<Row extends ListRow>(
-  presented: RefObject<readonly PlacedRow<Row>[]>,
+export function useSelectionPlace(
+  presented: RefObject<readonly PlacedRow[]>,
   selectedId: string | undefined,
-  keepBegun: (id: string) => KeepBegun | undefined,
-  idOf: (row: Row) => string
-): SelectionPlace<Row> {
+  keepBegun: (id: string) => KeepBegun | undefined
+): SelectionPlace {
   const stoodBetween = useRef<Neighbours>({ above: undefined, below: undefined });
   const selectedAsk = useRef<string | undefined>(undefined);
   const neighbourOfSelected = (): string | undefined =>
@@ -53,8 +44,8 @@ export function useSelectionPlace<Row extends ListRow>(
   const nextAfterSelected = (): string | undefined => {
     const neighbour = movedSelected() ?? neighbourOfSelected();
     if (neighbour !== undefined) return neighbour;
-    const first = presented.current.find(({ row }) => idOf(row) !== selectedId);
-    return first === undefined ? undefined : idOf(first.row);
+    const first = presented.current.find(({ row }) => rowId(row) !== selectedId);
+    return first === undefined ? undefined : rowId(first.row);
   };
   const notePlace = (held: boolean): void => {
     if (selectedId === undefined) {
@@ -64,19 +55,19 @@ export function useSelectionPlace<Row extends ListRow>(
     }
     if (held) return;
     const visible = presented.current;
-    const at = visible.findIndex(({ row }) => idOf(row) === selectedId);
+    const at = visible.findIndex(({ row }) => rowId(row) === selectedId);
     if (at === -1) return;
     stoodBetween.current = {
-      above: visible[at - 1] === undefined ? undefined : idOf(visible[at - 1].row),
-      below: visible[at + 1] === undefined ? undefined : idOf(visible[at + 1].row),
+      above: visible[at - 1] === undefined ? undefined : rowId(visible[at - 1].row),
+      below: visible[at + 1] === undefined ? undefined : rowId(visible[at + 1].row),
     };
     const placed = visible[at];
     selectedAsk.current = placed === undefined ? undefined : changedAskOf(placed.row);
   };
-  const stoodAt = (visible: readonly PlacedRow<Row>[]): number => {
+  const stoodAt = (visible: readonly PlacedRow[]): number => {
     const { above, below } = stoodBetween.current;
-    const belowAt = visible.findIndex((placed) => idOf(placed.row) === below);
-    const aboveAt = visible.findIndex((placed) => idOf(placed.row) === above);
+    const belowAt = visible.findIndex((placed) => rowId(placed.row) === below);
+    const aboveAt = visible.findIndex((placed) => rowId(placed.row) === above);
     return belowAt !== -1 ? belowAt : aboveAt !== -1 ? aboveAt + 1 : -1;
   };
   return { movedSelected, neighbourOfSelected, nextAfterSelected, notePlace, stoodAt };

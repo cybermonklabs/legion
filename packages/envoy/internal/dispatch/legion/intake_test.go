@@ -1735,8 +1735,9 @@ func TestAGapTheStreamNoLongerHoldsMakesOneWholeRead(t *testing.T) {
 // state all the same, so each row it writes, a `null` for a field it no longer carries included,
 // lands after the field's newest row, and legion_current (what ReadCurrent answers) holds the
 // read's values rather than the older events'. Every row the read writes is at one moment, 1 µs
-// after the project's newest row, though some of its fields have older newest rows than others.
-// The read's own legion_reads row keeps the read's time.
+// after the project's newest row, though some of its fields have older newest rows than others:
+// that one moment is how the metrics tell an issue a read dropped from a slot released (metrics'
+// slotSpans). The read's own legion_reads row keeps the read's time.
 func TestAWholeReadAfterEventsAheadOfDispatchsClockIsTheNewestState(t *testing.T) {
 	t.Parallel()
 	rig := newIntakeRig(t)
@@ -1864,7 +1865,10 @@ func TestAStateEventBehindDispatchsClockChangesItsFieldAtTheMessagesAt(t *testin
 // after the project's newest row, an hour ahead, and they carry the read's own time as the moment
 // Dispatch saw them. INFRA-2's phase took its value, as far as Dispatch saw, at the read's time:
 // that is legion_current's changed_at for its first row and the moment ReadCurrent answers the
-// phase began.
+// phase began, not the hour-ahead moment its order took. Control: leave a field's first row out of
+// the trigger's changed rows (20261222194300's legion_observations_current, its `moved` rows back
+// to `before is not null and before is distinct from value`), and INFRA-2's phase falls back to
+// that ordering moment.
 func TestAWholeReadsFirstSightOfAnIssueAfterAnEventAheadOfDispatchsClockChangesAtTheReadsTime(t *testing.T) {
 	t.Parallel()
 	rig := newIntakeRig(t)

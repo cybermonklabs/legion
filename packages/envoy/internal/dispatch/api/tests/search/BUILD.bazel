@@ -115,6 +115,4 @@ go_test(
     ],
 )
 
-test_parts(
-    long_parts = ["walk_templates_test"],
-)
+test_parts()

@@ -185,10 +185,11 @@ func grantOf(t testing.TB, p process) natsgrant.Permissions {
 	t.Helper()
 	path := grantSource(p)
 	if path == treesGrant {
-		grant, err := natsgrant.ListenerEntry(p.kind, p.machineID, natslayout.StoreAccountWords(), true, nil)
-		if err != nil {
-			t.Fatalf("build the grant of %s: %v", p.name, err)
+		grant, extra := natsgrant.Dispatch(p.machineID, natslayout.StoreAccountWords()), natsgrant.PrivateProjectsWrite()
+		if p.kind == "webhook-listener" {
+			grant, extra = natsgrant.WebhookListener(p.machineID, natslayout.StoreAccountWords()), natsgrant.PrivateProjectsRead()
 		}
+		grant.Publish = slices.Concat(grant.Publish, extra)
 		return grant
 	}
 	raw, err := os.ReadFile(path)
@@ -262,7 +263,7 @@ func TestAReducedGrantLosesOnlyItsStores(t *testing.T) {
 		grant := grantOf(t, p)
 		grant.Publish = slices.Concat(grant.Publish, calls("OBJ_storeaudit"))
 		grant.Subscribe = slices.Concat(grant.Subscribe, calls("OBJ_storeaudit"))
-		reduced := less(grant, reducedGrantStores)
+		reduced := less(grant, startStores)
 		taken := 0
 		for _, store := range lost {
 			for _, subject := range calls(store) {
@@ -277,10 +278,10 @@ func TestAReducedGrantLosesOnlyItsStores(t *testing.T) {
 		if taken == 0 {
 			t.Errorf("%s: the grant admits no call on %v, so the reduced grant takes nothing out", p.name, lost)
 		}
-		for _, store := range reducedGrantStores {
+		for _, store := range startStores {
 			for _, subject := range calls(store) {
 				if admits(grant.Publish, subject) && !admits(reduced.Publish, subject) {
-					t.Errorf("%s: the reduced grant lost %s, on a store that it keeps", p.name, subject)
+					t.Errorf("%s: the reduced grant lost %s, on a store of the start hub", p.name, subject)
 				}
 			}
 		}

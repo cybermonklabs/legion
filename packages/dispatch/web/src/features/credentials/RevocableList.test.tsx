@@ -85,7 +85,7 @@ const sections: Section[] = [
   },
   {
     empty: "No live machine logins.",
-    heading: "Live logins",
+    heading: "Machine logins",
     name: "the machine login for devbox.example.com",
     refusal: "only the person who approved a person's machine login may revoke it",
     rowId: "cred-devbox",

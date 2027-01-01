@@ -82,7 +82,7 @@ func reachedPrivateProjectsSubjects(grant natsgrant.Permissions) []string {
 	return reached
 }
 
-func TestOnlyDispatchTheListenersAndTheSessionWatchReachThePrivateProjectsBucket(t *testing.T) {
+func TestOnlyTheServiceGrantsDispatchAndTheListenersThePrivateProjectsBucket(t *testing.T) {
 	t.Parallel()
 	listenerCalls := slices.Concat(natsgrant.PrivateProjectsRead(), []string{"_INBOX_envoy.role-service.>"}, roleListenerAnswer("m").Publish)
 	for _, row := range []struct {
@@ -134,7 +134,6 @@ func TestOnlyDispatchTheListenersAndTheSessionWatchReachThePrivateProjectsBucket
 			string(config.NATSListener):         listenerReads,
 			string(config.NATSWebhookListener):  listenerReads,
 			string(config.NATSDispatchListener): listenerReads,
-			string(config.NATSSessionWatch):     {"$JS.API.STREAM.INFO.KV_envoy_private_projects", "$JS.API.STREAM.MSG.GET.KV_envoy_private_projects"},
 			string(config.NATSMeasure):          everyStreamsInfo,
 			string(config.NATSJSRead):           everyStreamsInfo,
 			string(config.NATSRoleStorage):      {"$JS.API.STREAM.INFO.KV_envoy_private_projects", "$JS.API.STREAM.MSG.GET.KV_envoy_private_projects"},

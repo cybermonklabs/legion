@@ -29,7 +29,6 @@ import (
 
 type IssueWorkflowRead struct {
 	legionkit.IssueWorkflowSnapshot `dispatch:"private"`
-	Plan                            *PlanRecordRead        `json:"plan"`
 	Attempts                        []workflowAttemptRead  `json:"attempts" nullable:"false"`
 	People                          workflowPeopleRead     `json:"people"`
 	Asks                            []workflowIssueAskRead `json:"asks" nullable:"false"`
@@ -37,8 +36,7 @@ type IssueWorkflowRead struct {
 
 type workflowAttemptRead struct {
 	report.TaskAttempt
-	Definition AttemptPlanTaskRead `json:"definition"`
-	Report     *core.RunReportRead `json:"report,omitempty"`
+	Report *core.RunReportRead `json:"report,omitempty"`
 }
 
 func (s *Server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
@@ -89,19 +87,16 @@ func (s *Server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 		trees := texttrees.Built(true)
 		read := IssueWorkflowRead{
 			IssueWorkflowSnapshot: answer,
-			Plan:                  newPlanRecordRead(answer.Plan, trees),
 			Attempts:              make([]workflowAttemptRead, len(answer.Attempts)),
 			People:                newWorkflowPeopleRead(answer.People, trees),
 			Asks:                  make([]workflowIssueAskRead, len(answer.Asks)),
 		}
 		for index, attempt := range answer.Attempts {
-			line := &read.Attempts[index]
-			line.TaskAttempt = attempt
-			line.Definition.AttemptPlanTask = attempt.Definition
-			line.Definition.read(trees, attempt.Definition.Text, attempt.Definition.RolePrompt)
+			read.Attempts[index].TaskAttempt = attempt
 			if attempt.Report != nil {
-				line.Report = &core.RunReportRead{Receipt: *attempt.Report}
-				documentkit.ShapeHandoffBody(trees, line.Report.Body, &line.Report.FieldTrees)
+				shaped := &core.RunReportRead{Receipt: *attempt.Report}
+				documentkit.ShapeHandoffBody(trees, shaped.Body, &shaped.FieldTrees)
+				read.Attempts[index].Report = shaped
 			}
 		}
 		for index, ask := range answer.Asks {
@@ -117,7 +112,7 @@ func (s *Server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 		for index := range read.Asks {
 			read.Asks[index].workflowAskRead = read.People.Asks[index]
 		}
-		core.WriteTreesJSON(w, r, read)
+		core.WriteJSON(w, http.StatusOK, read)
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, answer)

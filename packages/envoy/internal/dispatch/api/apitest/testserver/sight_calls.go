@@ -44,7 +44,7 @@ func (f *SightFixture) hiddenIDs() (issues, ids []string) {
 
 func SightReadHeaders(route core.ApiRouteForTest) []map[string]string {
 	trees := map[string]string{texttrees.Header: "1"}
-	if !route.VariesOnAsks {
+	if !strings.HasSuffix(route.Pattern, "/text") {
 		return []map[string]string{trees}
 	}
 	return []map[string]string{trees, {texttrees.Header: "1", "Dispatch-Asks": "1"}}

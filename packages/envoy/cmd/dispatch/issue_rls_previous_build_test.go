@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -52,7 +51,6 @@ func TestIssuePolicyKeepsOwnerConnectedPreviousBuildWorking(t *testing.T) {
 
 	ownerDSN, owner := issueRLSOwnerLogin(t, builds.database)
 	issueRLSRequireOwner(t, ownerDSN, owner)
-	storetest.TurnRowSecurityOn(t, builds.database)
 	broker := ciphertokentest.NewStubBroker(t)
 	caller := ciphertokentest.NewCaller(t)
 	env := map[string]string{
@@ -268,7 +266,7 @@ func issueRLSConfinement(t *testing.T, database *store.Store, project, hiddenPro
 		t.Fatalf("closed request role reads %d rows (%v), want none", count, err)
 	}
 	_, err = request.Pool.Exec(closed, `insert into issues (key, project_key, number, title, rank, created_by)
-		values ($1, $2, 999998, 'must not be inserted', 'x', '{"kind":"user","id":"alice"}'::jsonb)`, project+"-999998", project)
+		select $1, key, 999998, 'must not be inserted', 'x', '{"kind":"user","id":"alice"}'::jsonb from public.projects where key = $2`, project+"-999998", project)
 	if !store.ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 		t.Fatalf("closed request INSERT = %v, want row-security 42501", err)
 	}

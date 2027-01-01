@@ -153,16 +153,12 @@ func TestWritersThatWaitForABusyOwnerHoldNoConnection(t *testing.T) {
 				renamed[index] = testserver.CreateProjectDocument(t, process.handler, "TEST", fmt.Sprintf("draft-%d.md", index), "alpha\n").ID
 			}
 			return turnScene{
-				holds: turnReplacement(t, process.handler, project, "handbook.md", "the text that holds the documents\n"),
+				holds: turnUpload(project, "handbook.md", "the text that holds the documents\n"),
 				wait: slices.Concat(
 					turnRequests(12, func(i int) turnRequest {
 						return turnUpload(project, fmt.Sprintf("new-%d.md", i), fmt.Sprintf("text %d\n", i))
 					}),
-					turnRequests(12, func(i int) turnRequest {
-						name := fmt.Sprintf("replaced-%d.md", i)
-						testserver.CreateProjectDocument(t, process.handler, "TEST", name, "alpha\n")
-						return turnReplacement(t, process.handler, project, name, fmt.Sprintf("text %d\n", i))
-					}),
+					turnRequests(12, func(i int) turnRequest { return turnUpload(project, "handbook.md", fmt.Sprintf("text %d\n", i)) }),
 					turnRequests(6, func(i int) turnRequest { return turnRename(renamed[i], fmt.Sprintf("title-%d.md", i)) }),
 				),
 			}
@@ -176,16 +172,12 @@ func TestWritersThatWaitForABusyOwnerHoldNoConnection(t *testing.T) {
 				renamed[index] = turnIssueDocument(t, process.handler, busy.Key, fmt.Sprintf("draft-%d.md", index), "alpha\n")
 			}
 			return turnScene{
-				holds: turnReplacement(t, process.handler, target, "notes.md", "the text that holds the issue\n"),
+				holds: turnUpload(target, "notes.md", "the text that holds the issue\n"),
 				wait: slices.Concat(
 					turnRequests(8, func(i int) turnRequest {
 						return turnUpload(target, fmt.Sprintf("new-%d.md", i), fmt.Sprintf("text %d\n", i))
 					}),
-					turnRequests(8, func(i int) turnRequest {
-						name := fmt.Sprintf("replaced-%d.md", i)
-						turnIssueDocument(t, process.handler, busy.Key, name, "alpha\n")
-						return turnReplacement(t, process.handler, target, name, fmt.Sprintf("text %d\n", i))
-					}),
+					turnRequests(8, func(i int) turnRequest { return turnUpload(target, "notes.md", fmt.Sprintf("text %d\n", i)) }),
 					turnRequests(8, func(i int) turnRequest { return turnVersion(notes, fmt.Sprintf("version %d", i)) }),
 					turnRequests(6, func(i int) turnRequest { return turnRename(renamed[i], fmt.Sprintf("title-%d.md", i)) }),
 				),

@@ -1,14 +1,12 @@
 import type { RefObject } from "react";
 import type { PaneSelection } from "./pane-selection";
 import { useAnswerFocusAcrossInboxSplit, useReadingViewLanding } from "./ReadingView";
-import type { ListRow } from "./selection-place";
 import { type InboxMode, useSearchFocusAcrossLayouts } from "./useInboxLayout";
 
-export function useListOpening<Row extends ListRow>({
+export function useListOpening({
   bulkBarRef,
   bulkBarShown,
   columns,
-  onOpen,
   paneRef,
   paneScroller,
   paneSelection,
@@ -16,18 +14,19 @@ export function useListOpening<Row extends ListRow>({
   phoneSearching,
   searchRef,
   setPhoneSearching,
+  setRowLeft,
 }: {
   bulkBarRef: RefObject<HTMLElement | null>;
   bulkBarShown: boolean;
   columns: boolean;
-  onOpen: () => void;
   paneRef: RefObject<HTMLDivElement | null>;
   paneScroller: () => HTMLElement | null;
-  paneSelection: PaneSelection<Row>;
+  paneSelection: PaneSelection;
   phonePage: boolean;
   phoneSearching: boolean;
   searchRef: RefObject<HTMLInputElement | null>;
   setPhoneSearching: (open: boolean) => void;
+  setRowLeft: (left: boolean) => void;
 }) {
   const mode: InboxMode = columns
     ? "columns"
@@ -51,7 +50,7 @@ export function useListOpening<Row extends ListRow>({
   const landOnRow = useReadingViewLanding({
     columns,
     open: (id) => {
-      onOpen();
+      setRowLeft(false);
       paneSelection.open(id);
     },
     openId: paneSelection.paneId,

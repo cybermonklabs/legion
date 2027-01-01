@@ -22,7 +22,7 @@ This package has no `AGENTS.md`.
   The three take their edge, face, corners and chosen colours from `src/ui/choice-look.ts`, which also makes the browser print a chosen mark, and a switch that is on, in its colours.
   An empty mark stays without that rule, so that the dark theme does not print it as a filled one.
 
-- `@legion/design/dom` builds a button, a menu list and its items, a popup's frame, a field and a file input with plain DOM, for a consumer without React such as the proof editor inside a ProseMirror view.
+- `@legion/design/dom` builds a button, a menu list and its items, a field and a file input with plain DOM, for a consumer without React such as the proof editor inside a ProseMirror view.
   They take their classes from the modules the React controls use (`src/ui/button-look.ts`, `src/ui/field-look.ts` and `src/ui/list-row.ts`) and import neither React nor a component file, and a unit test compares their markup with the React controls'.
   They draw the look alone, in the theme's colours: they have no pending, refused or error state and carry no `PaletteScope` name.
   A button stops a repeated Enter itself, as the React `Button` does, so Enter held down presses it once.

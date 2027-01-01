@@ -31,8 +31,6 @@ const closedCgroup = "LEGION_TEST_NET_CGROUP"
 
 const reachTimeout = 2 * time.Second
 
-const refusalTimeout = time.Second
-
 var jobServers = []string{"127.0.0.1:5432", "127.0.0.1:9092"}
 
 func image(t *testing.T, variable string) string {
@@ -156,8 +154,8 @@ func closed(t *testing.T) bool {
 	return false
 }
 
-func refusal(address string, timeout time.Duration) string {
-	conn, err := net.DialTimeout("tcp", address, timeout)
+func refusal(address string) string {
+	conn, err := net.DialTimeout("tcp", address, reachTimeout)
 	switch {
 	case err == nil:
 		_ = conn.Close()
@@ -177,11 +175,11 @@ func timedOut(err error) bool {
 func TestTheTestReachesNothingButItsContainers(t *testing.T) {
 	t.Parallel()
 	closed(t)
-	if listener := listen(t); refusal(listener, reachTimeout) != "reached "+listener {
-		t.Fatalf("could not reach %s, a listener of this test's own: %s, so the probe below proves nothing", listener, refusal(listener, reachTimeout))
+	if listener := listen(t); refusal(listener) != "reached "+listener {
+		t.Fatalf("could not reach %s, a listener of this test's own: %s, so the probe below proves nothing", listener, refusal(listener))
 	}
 	for _, address := range append([]string{"1.1.1.1:443", "8.8.8.8:53"}, jobServers...) {
-		if failure := refusal(address, refusalTimeout); failure != "" {
+		if failure := refusal(address); failure != "" {
 			t.Errorf("%s: this test must reach nothing in none of its inputs, and be told so at once", failure)
 		}
 	}
@@ -209,7 +207,7 @@ func TestTheTestReachesNothingButItsContainers(t *testing.T) {
 }
 
 func refusedIn(run func(string) (int, string), address string) string {
-	code, output := run(fmt.Sprintf("wget -T %d -q -O /dev/null http://%s/", int(refusalTimeout/time.Second), address))
+	code, output := run(fmt.Sprintf("wget -T 2 -q -O /dev/null http://%s/", address))
 	switch {
 	case code == 0:
 		return "reached " + address

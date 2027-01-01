@@ -15,25 +15,20 @@ export { conversationTreeKey } from "./conversation-tree-key";
 
 export type NodeAnswer = Omit<
   NonNullable<IssueTreeNode["answer"]>,
-  "at" | "by" | "first_at" | "selected" | "selected_trees" | "text_tree"
+  "at" | "by" | "first_at" | "selected" | "text_tree"
 > & {
   readonly at?: string;
   readonly by?: Actor;
   readonly first_at?: string;
   readonly selected: readonly string[];
-  readonly selected_trees?: readonly DisplayTree[];
   readonly text_tree?: DisplayTree;
 };
 
 export type ResolutionKind = "resolved" | "retracted" | "declined";
 
-export type NodeResolution = Omit<
-  NonNullable<IssueTreeNode["resolution"]>,
-  "at" | "by" | "reason_tree"
-> & {
+export type NodeResolution = Omit<NonNullable<IssueTreeNode["resolution"]>, "at" | "by"> & {
   readonly at?: string;
   readonly by?: Actor;
-  readonly reason_tree?: DisplayTree;
 };
 
 export type ConversationNode = Omit<

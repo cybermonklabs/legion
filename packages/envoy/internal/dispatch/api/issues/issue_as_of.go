@@ -62,26 +62,27 @@ func (s *Server) issueAtTheCut(ctx context.Context, read *IssueDetail, trees boo
 	return s.AskReads().LeaveOut(ctx, asks, asof.ElementsOf("/open_asks"), trees)
 }
 
-func (s *Server) issueSummariesAtTheCut(ctx context.Context, issues []*displaymodel.IssueSummary, at func(index int) string) error {
+func (s *Server) issueSummariesAtTheCut(ctx context.Context, issues []displaymodel.IssueSummary, prefix string) error {
 	keys := make([]string, len(issues))
-	for index, issue := range issues {
-		keys[index] = issue.Key
+	for index := range issues {
+		keys[index] = issues[index].Key
 	}
 	tasks, err := s.tasksAtTheCut(ctx, keys)
 	if err != nil {
 		return err
 	}
-	for index, issue := range issues {
-		place := at(index)
-		if counted, ok := tasks[issue.Key]; ok {
-			issue.Progress.Tasks = counted
+	place := asof.ElementsOf(prefix)
+	for index := range issues {
+		at := place(index)
+		if counted, ok := tasks[issues[index].Key]; ok {
+			issues[index].Progress.Tasks = counted
 		}
-		asof.LeaveOutReach(ctx, issue.Route, place)
-		if IssueClaimSession(issue.Claim) != "" {
-			asof.LeaveOut(ctx, place+"/claim_liveness")
+		asof.LeaveOutReach(ctx, issues[index].Route, at)
+		if IssueClaimSession(issues[index].Claim) != "" {
+			asof.LeaveOut(ctx, at+"/claim_liveness")
 		}
-		if issue.Components.Mode == "explicit" {
-			asof.LeaveOut(ctx, place+"/components/ids", place+"/components/unknown")
+		if issues[index].Components.Mode == "explicit" {
+			asof.LeaveOut(ctx, at+"/components/ids", at+"/components/unknown")
 		}
 	}
 	return nil

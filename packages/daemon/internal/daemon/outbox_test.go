@@ -891,7 +891,6 @@ func TestOutboxSettlesACommittedHandoverAtTheFirstIssueEventPastItsReading(t *te
 	t.Parallel()
 	const issueKey = "LEGION-208"
 	const operation = "legion:outbox:1:3"
-	const wireKey = operation + ":v2"
 	written := issueEvent(issueKey, 4, "issue.updated", dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(issueKey)},
 		map[string]any{"key": issueKey, "status": "todo", "changed": []string{"status"}})
 	asker := record.OwnWriteAsker{Issue: issueKey, ReadingSeq: 3, Status: "todo", Operation: operation}
@@ -916,18 +915,18 @@ func TestOutboxSettlesACommittedHandoverAtTheFirstIssueEventPastItsReading(t *te
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				switch {
-				case r.Method == http.MethodPatch && r.URL.Path == "/api/v2/issues/"+issueKey:
+				case r.Method == http.MethodPatch && r.URL.Path == "/api/v1/issues/"+issueKey:
 					var request struct {
 						Reading int64  `json:"expected_sequence"`
 						Status  string `json:"status"`
 					}
 					if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Reading != 3 || request.Status != "todo" ||
-						r.Header.Get(dispatch.IdempotencyKeyHeader) != wireKey {
+						r.Header.Get(dispatch.IdempotencyKeyHeader) != operation {
 						t.Errorf("keyed retry = %+v, key %q, error %v", request, r.Header.Get(dispatch.IdempotencyKeyHeader), err)
 						w.WriteHeader(http.StatusBadRequest)
 						return
 					}
-					w.Header().Set(dispatch.IdempotencyKeyHeader, wireKey)
+					w.Header().Set(dispatch.IdempotencyKeyHeader, operation)
 					w.WriteHeader(http.StatusConflict)
 					_, _ = io.WriteString(w, `{"code":"KEY_COMMITTED","error":"the keyed write landed"}`)
 				case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+issueKey+"/events":
@@ -1102,8 +1101,10 @@ type outboxDispatch struct {
 	events         []json.RawMessage
 	eventsErr      error
 	issueRead      func()
-	issueRow       func(ctx context.Context, key string) (dispatch.Issue, error)
-	statusWritten  func(issue dispatch.Issue, status string) (dispatch.Issue, error)
+	// issueRow and statusWritten, where a test sets them, send this fake's issue reads and status
+	// writes to that test's own Dispatch (the child-architect rig's board). Nil keeps the fake's own.
+	issueRow      func(ctx context.Context, key string) (dispatch.Issue, error)
+	statusWritten func(issue dispatch.Issue, status string) (dispatch.Issue, error)
 }
 
 func (d *outboxDispatch) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
@@ -1214,7 +1215,7 @@ func (noArtifacts) Artifacts(context.Context, string) ([]dispatch.Artifact, erro
 	return nil, nil
 }
 func (noArtifacts) Reviews(context.Context, string) ([]dispatch.Review, error) { return nil, nil }
-func (noArtifacts) UploadArtifact(_ context.Context, _, name, _, _ string) (string, error) {
+func (noArtifacts) UploadArtifact(_ context.Context, _, name, _ string) (string, error) {
 	return name, nil
 }
 func (noArtifacts) PlanDocument(context.Context, string, int) (dispatch.DocumentVersion, error) {
@@ -1812,7 +1813,7 @@ func (d *artifactDispatch) Artifacts(context.Context, string) ([]dispatch.Artifa
 	}
 	return artifacts, nil
 }
-func (d *artifactDispatch) UploadArtifact(_ context.Context, _, name, content, _ string) (string, error) {
+func (d *artifactDispatch) UploadArtifact(_ context.Context, _, name, content string) (string, error) {
 	d.uploads = append(d.uploads, record.MessageArtifact{Name: name, Content: content})
 	if d.uploadErr != nil {
 		return "", d.uploadErr
@@ -1910,10 +1911,6 @@ func TestAMessageWhoseDocumentIsNotOnTheIssueIsLeftToRunAgain(t *testing.T) {
 			uploadErr: &dispatch.TransientError{Err: errors.New("dial tcp: connection refused")}}},
 		{name: "a credential Dispatch did not take", want: "token expired", client: &artifactDispatch{outboxDispatch: &outboxDispatch{},
 			slugsErr: &dispatch.Error{Status: http.StatusUnauthorized, Code: "UNAUTHORIZED", Message: "token expired"}}},
-		{name: "a key that an upload of other content took", want: "another request", client: &artifactDispatch{outboxDispatch: &outboxDispatch{},
-			uploadErr: &dispatch.Error{Status: http.StatusUnprocessableEntity, Code: dispatch.IdempotencyKeyReused, Message: "the key was used for another request", Echoed: true}}},
-		{name: "a key whose upload landed", want: "already committed", client: &artifactDispatch{outboxDispatch: &outboxDispatch{},
-			uploadErr: &dispatch.Error{Status: http.StatusConflict, Code: dispatch.IdempotencyKeyCommitted, Message: "the key's request already committed", Echoed: true}}},
 		{name: "filed under another slug", want: "filed it under rescue-pod-9d3f0c7a-2", client: &artifactDispatch{outboxDispatch: &outboxDispatch{},
 			filedAs: "rescue-pod-9d3f0c7a-2"}},
 	} {

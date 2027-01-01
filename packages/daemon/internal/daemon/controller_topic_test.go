@@ -86,7 +86,6 @@ func TestARunOutWorkerTellsItsArchitectOnceAndAFailingRootArchitectTellsTheContr
 			records := record.NewStore()
 			if _, err := seedIssueAt(ctx, tx, records, record.Issue{
 				Key: issue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: issue, Project: cfg.Project, Title: "held", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U",
-				LastDispatchSeq: 1,
 			}, phase.Planning); err != nil {
 				return err
 			}
@@ -218,10 +217,8 @@ func TestARunOutWorkerTellsItsArchitectOnceAndAFailingRootArchitectTellsTheContr
 
 func runOutDispatch(t *testing.T, project string) string {
 	t.Helper()
-	held, failed := project+"-1", project+"-2"
+	failed := project + "-2"
 	return dispatchBoard(t, func(w http.ResponseWriter, r *http.Request) {
-		issuePath, isIssue := strings.CutPrefix(r.URL.Path, "/api/v2/issues/")
-		issue, isWorkflow := strings.CutSuffix(issuePath, "/workflow")
 		switch {
 		case servedBootCall(t, w, r, project):
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues":
@@ -229,21 +226,13 @@ func runOutDispatch(t *testing.T, project string) string {
 			if err := json.NewEncoder(w).Encode(dispatchtest.Page(r.URL.Query(), []any{})); err != nil {
 				t.Errorf("write Dispatch issues: %v", err)
 			}
-		case r.Method == http.MethodGet && isIssue && isWorkflow && (issue == held || issue == failed):
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+failed && r.URL.RawQuery == "exclude=artifacts":
 			w.Header().Set("Content-Type", "application/json")
 			if err := json.NewEncoder(w).Encode(map[string]any{
-				"issue": issue, "project": project, "revision": 1, "open": true, "labeled": false, "status": "in_progress",
-				"admission": map[string]any{"eligible": false, "rank": "U", "blocked_by": []string{}},
-			}); err != nil {
-				t.Errorf("write Dispatch workflow for %s: %v", issue, err)
-			}
-		case r.Method == http.MethodGet && isIssue && (issuePath == held || issuePath == failed) && r.URL.RawQuery == "exclude=artifacts":
-			w.Header().Set("Content-Type", "application/json")
-			if err := json.NewEncoder(w).Encode(map[string]any{
-				"key": issuePath, "project": project, "title": "held", "status": "in_progress", "rank": "U",
+				"key": failed, "project": project, "title": "held", "status": "in_progress", "rank": "U",
 				"last_seq": 1, "resolved_repo": "acme/widgets", "claim": nil,
 			}); err != nil {
-				t.Errorf("write Dispatch issue %s: %v", issuePath, err)
+				t.Errorf("write Dispatch issue %s: %v", failed, err)
 			}
 		default:
 			t.Errorf("Dispatch request = %s %s", r.Method, r.URL.Path)

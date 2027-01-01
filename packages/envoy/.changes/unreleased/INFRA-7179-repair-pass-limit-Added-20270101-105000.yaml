@@ -1,5 +1,0 @@
-kind: Added
-body: "`DISPATCH_TEST_CI_REPAIR_PASS_LIMIT` sets how long one CI repair pass of a test process may take, in place of the delivery reconcile interval. It is test-only: it needs `DISPATCH_TEST_HOOKS=1`, and a deployment never sets it."
-time: 2027-01-01T10:50:00Z
-custom:
-    Issue: INFRA-7179

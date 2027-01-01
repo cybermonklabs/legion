@@ -154,7 +154,7 @@ interface DueClaim {
   readonly at: number;
   readonly after: number;
   readonly isAfterLoss: boolean;
-  readonly isCounted?: boolean | undefined;
+  readonly isCounted?: boolean;
 }
 
 interface Said {
@@ -187,7 +187,7 @@ export interface Lease extends Knowledge {
   readonly lastRead: SentRead;
   readonly looked: SentRead;
   readonly shown: SentRead;
-  readonly looks: Readonly<Partial<Record<Reason, number | undefined>>>;
+  readonly looks: Readonly<Partial<Record<Reason, number>>>;
   readonly slowLookAfter: number | undefined;
   readonly superseded: { readonly after: number; readonly until: number } | undefined;
   readonly toldLostBy: number | undefined;
@@ -199,7 +199,7 @@ export interface Lease extends Knowledge {
   readonly claimedAt: number;
   readonly rightsAt: number;
   readonly rests: Readonly<Record<LeaseVerb, number>>;
-  readonly waits: Readonly<Partial<Record<LeaseVerb, Wait | undefined>>>;
+  readonly waits: Readonly<Partial<Record<LeaseVerb, Wait>>>;
   readonly said: Said | undefined;
   readonly endedAfter: number | undefined;
 }

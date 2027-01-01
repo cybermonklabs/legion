@@ -924,9 +924,7 @@ func TestAccountGateCompareRefusesAnInputOfAnotherForm(t *testing.T) {
 		"fileConfigMapName": func(r *accountgate.Request) { r.FileConfigMap = "" },
 		"rollPartition":     func(r *accountgate.Request) { r.RollPartition = -1 },
 		"compareJob":        func(r *accountgate.Request) { r.Job.Image = "example.invalid/envoy:example" },
-		"storesJob": func(r *accountgate.Request) {
-			r.Stores = &accountgate.StoresJob{Namespace: "example", Name: "example", Image: accountgatetest.StoresImage}
-		},
+		"storesJob":         func(r *accountgate.Request) { r.Stores = &accountgate.StoresJob{Namespace: "example", Name: "example"} },
 	} {
 		r := right
 		change(&r)

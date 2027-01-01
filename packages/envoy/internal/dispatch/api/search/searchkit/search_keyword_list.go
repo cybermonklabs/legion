@@ -34,13 +34,6 @@ var searchKeywordListProductionDepths = core.SearchKeywordListDepths{
 	KindScan: contracts.SearchKindDepth,
 }
 
-func (p SearchParameters) keywordListDepths() core.SearchKeywordListDepths {
-	if p.listDepths != nil {
-		return *p.listDepths
-	}
-	return searchKeywordListProductionDepths
-}
-
 func searchKeywordListKindIndex(kind string, path searchBM25Path, missing store.SearchIndexSet) (index string, own bool) {
 	own = path != searchBM25Wide && !missing.Has(searchBM25KindIndex(kind))
 	if own {
@@ -52,7 +45,7 @@ func searchKeywordListKindIndex(kind string, path searchBM25Path, missing store.
 func searchKeywordListScoreOf(probe, held, byText string) string {
 	return fmt.Sprintf(`coalesce(case when (select bool_and(probe_known.idf is not null and (probe_known.idf = 0 or probe_known.avgdl is not null) and probe_known.stamp is not null and probe_known.lexeme <> '`+core.SearchBM25ProbePadding+`') from %[1]s probe_known) then
    (select -coalesce(sum(probe_stat.idf * %[2]s * probe_stat.qf), 0)
-      from (with held_row as materialized (%[3]s) select * from held_row) held
+      from (%[3]s) held
      cross join %[1]s probe_stat
      cross join lateral (select held.counts[array_position(held.lexemes, probe_stat.lexeme)] as n offset 0) held_count
      where held_count.n is not null) end, %[4]s)`,
@@ -519,7 +512,7 @@ func (p SearchParameters) keywordListFirstBatch() string {
 
 func readKeywordList(ctx context.Context, tx pgx.Tx, parameters SearchParameters, read searchBM25Read, path searchBM25Path, statement string, names bool, until time.Time) (searchBM25Read, error) {
 	arguments := searchBM25ReadArguments(parameters, read.engine, names)
-	depths := parameters.keywordListDepths()
+	depths := searchKeywordListProductionDepths
 	counts := searchKeywordListCounts(parameters.Kinds.candidateKinds(), parameters.missingIndexes, path)
 	for {
 		rows, err := tx.Query(ctx, statement, arguments...)

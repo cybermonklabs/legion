@@ -11,7 +11,6 @@ import {
   countKey,
   type Form,
   LIST,
-  marginWindow,
   newClient,
   type OpenedList,
   openList,
@@ -107,8 +106,8 @@ class ListDriver implements Driver {
   #adopted(): ReferencedByRead {
     const read = referencedByRead(this.client, REFERENCE, this.#form.surface);
     const made = read.list.bind(read);
-    read.list = (window) => {
-      this.#list = made(window);
+    read.list = (window, keep) => {
+      this.#list = made(window, keep);
       return this.#list;
     };
     return read;
@@ -116,7 +115,8 @@ class ListDriver implements Driver {
 
   #window(): number {
     if (!this.#form.page) return this.#list?.state().window ?? REFERENCED_BY_PAGE_ROWS;
-    return marginWindow() ?? REFERENCED_BY_PAGE_ROWS;
+    const margin = document.querySelector("[data-margin-window]");
+    return Number(margin?.getAttribute("data-margin-window"));
   }
 
   #pages(): InfiniteData<ReferencedByPage> | undefined {
@@ -175,7 +175,6 @@ class ListDriver implements Driver {
       mismatch("the rows", `[${rows.join(",")}]`, `the rows [${expected.join(",")}]`);
     }
     const footer = drawn.footer;
-    const retryAlone = footer?.kind === "retry" && expected.length === 0;
     const retryText = (busy: boolean) => (busy ? "Retrying…" : "Retry");
     const parts = [
       ...(drawn.loading ? ["the loading line"] : []),
@@ -184,16 +183,14 @@ class ListDriver implements Driver {
         : [`the line: ${LINE}${retryText(drawn.unavailable.retrying)}`]),
       ...(drawn.empty ? ["the empty line"] : []),
       ...(expected.length > 0 ? ["the rows"] : []),
-      ...(footer?.kind === "retry"
-        ? [`${retryAlone ? "the line" : "Retry in Show more's place"}: ${LINE}Retry`]
-        : []),
+      ...(footer?.kind === "retry" ? [`Retry in Show more's place: ${LINE}Retry`] : []),
       ...(footer?.kind === "more" ? ["Show more"] : []),
     ];
     const drawnParts = [...list.children].map(partOf);
     if (drawnParts.join(" | ") !== parts.join(" | ")) {
       mismatch("the parts", `[${drawnParts.join(" | ")}]`, `[${parts.join(" | ")}]`);
     }
-    const footerRetry = retryAlone ? retriesOf(list)[0] : footerRetryOf(list);
+    const footerRetry = footerRetryOf(list);
     const lineRetry = retriesOf(list).find((button) => button !== footerRetry);
     if (
       lineRetry !== undefined &&
@@ -223,7 +220,8 @@ class ListDriver implements Driver {
   }
 
   observe(): Observed {
-    if (marginWindow() === undefined) return UNMOUNTED;
+    const margin = document.querySelector("[data-margin-window]");
+    if (margin === null) return UNMOUNTED;
     const named = document.querySelector("[data-listed-count]")?.textContent ?? "";
     const listed = named === "" ? undefined : Number(named);
     const list = section();

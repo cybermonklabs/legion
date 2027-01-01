@@ -146,22 +146,14 @@ The pick can hold a row too many, which the statement's own test of the row at t
 `GET /api/v1/asks/open` picks, of the asks of its project or its session that the caller may see, those that are open now or that closed after the cut by their row's own time (`asof.OpenAskCandidates`).
 With `since` it also asks if any ask of that project or session, closed or not, opened from then to the cut, and builds such asks one by one until one existed at the cut (`asof.AskCandidatesSince`).
 A row's time can be a server's clock, and an event's is the database's, so the pick keeps an ask whose row closed up to an hour before the cut.
-The pick of the documents allows the same hour for another reason.
-A document's first version carries the start of its transaction and its row the time of the insert, so the row is later by the time that the transaction had run.
-A document whose transaction had run for more than an hour is found only from an hour before its row's time on, not from its first version's time.
 `GET /api/v1/agents/{session_id}/answers` picks the comments and messages with an attempt to that session (`asof.PostsAttemptedTo`).
 The text of a document builds only the asks whose row names its issue, since an ask block can move to another document of the issue, or, where the text is on no issue, the asks whose row names the document.
 A block with no ask of its own can be a copy, and the read that looks for its source builds the asks of the same issue, or of the project's documents that are on no issue.
 The state of a delivery attempt is `sent` once a reply answered it at the cut, and else comes from its newest receipt at the cut, which the comment's id finds through `events_comment_receipts` and the message's through `events_message_copy`.
 So the events of other kinds on an issue, and the attempts on other posts, add no work to a read of an issue's comments or of a session's answers.
 A pick that is joined takes a `lateral` lookup with `offset 0`, which PostgreSQL runs once for each row by its key: a plain join or an `in` lets it read the whole table of documents or issues, and write what does not fit in memory to disk.
-The issue lists, `GET /api/v1/issues`, `GET /api/v2/issues` and `GET /api/v2/projects/{key}/issues`, filter and order an issue that nobody touched since the cut by its row as it stands, and build only the others from their events (`asof.IssueRowsAtCut`).
-Each then builds the issues it lists by their keys, so the issues it does not list and that nobody touched add no read of events, with three exceptions.
-A filter of the closing time (`closed_since` and `closed_before`, or `closed_from` and `closed_to`) reads one event of each closed issue.
-`ref` and, without `own=true`, `advances` read the newest state event of every issue, since the links and the parent of an issue at a cut stand in no other record.
-At the present the `/api/v2` lists read tables that are kept up to date with each write and hold no past state, such as `issue_resolved`, `priority_members` and `issue_last_event`, so at a cut they send a statement of their own that names none of them (`issues.answerIssueListV2AtCut`).
-A page of an `/api/v2` list at a cut is found again from its `offset`, and the same `as_of` gives each page the same list, so an issue made, moved or closed after the cut, between two pages, is neither skipped nor shown twice.
-A write that begins before the cut and commits between two pages is the exception, as under "The error of a cut": the later page can then skip an issue or show one twice.
+`GET /api/v1/issues` filters and orders an issue that nobody touched since the cut by its row as it stands (`asof.IssueRowsAtCut`), and builds only the others from their events.
+It then builds each issue it lists by its key, so the issues it does not list and that nobody touched add no read of events, except that `closed_since` and `closed_before` read one event of each closed issue.
 An issue's row can speak for the cut because each write of a column that `asof.IssueRowsAtCut` names raises `updated_at` to at least its event's time: a write that changes one without raising it would show in the past.
 A post kept for a role with no holder has a receipt that names no agent.
 From the reply that answers it on, a read at a cut names the agent that its row names.

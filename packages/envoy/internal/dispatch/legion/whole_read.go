@@ -425,7 +425,7 @@ func recordWhole(ctx context.Context, pool *store.Pool, owed owedRead, read *who
 		return false, 0, fmt.Errorf("set where the Legion events of %s stand: %w", project, err)
 	}
 	if read.failure == nil || !current.follows(stateURL) {
-		if _, err := tx.Exec(ctx, deleteEventPartsQuery, project); err != nil {
+		if _, err := tx.Exec(ctx, `delete from legion_event_parts where project = $1`, project); err != nil {
 			return false, 0, fmt.Errorf("delete the held state events of %s: %w", project, err)
 		}
 	}

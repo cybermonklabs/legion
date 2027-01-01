@@ -3,8 +3,8 @@
 # must fail: TestEachRightOfASessionHasAWayAtNative
 --- a/packages/envoy/natslayout/native.go
 +++ b/packages/envoy/natslayout/native.go
-@@ -116,7 +116,7 @@
- 	for _, call := range sessionCallSubjects() {
+@@ -149,7 +149,7 @@
+ 	for _, call := range SessionCallSubjects() {
  		n.stream(SessionAccount, ClientsAccount, call)
  	}
 -	for _, shown := range []string{bus.SessionReplies("*"), contracts.AgentStreamFramesSubject("*"), acprelay.Subject("*", "up.*")} {

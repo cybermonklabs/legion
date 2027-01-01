@@ -23,7 +23,6 @@ const (
 	sendTaskDependency = "task_dependency"
 	sendRoleForward    = "role_forward"
 	sendRoleKept       = "role_kept"
-	sendIntent         = "delivery_intent"
 	sendOther          = metrics.Other
 )
 

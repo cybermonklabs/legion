@@ -25,6 +25,8 @@ import {
   LauncherTurnBusySchema,
   LauncherTurnRefusedSchema,
   LauncherTurnStartedSchema,
+  type LauncherWaitAnswered,
+  LauncherWaitAnsweredSchema,
   type LauncherWaitSaved,
 } from "@legion/contracts/launcher";
 import { cutText } from "@legion/contracts/text-cut";
@@ -43,6 +45,7 @@ export type {
   LauncherRefusal,
   LauncherStopOutcome,
   LauncherTurnAnswer,
+  LauncherWaitAnswered,
   LauncherWaitSaved,
 };
 export { LAUNCHER_SOCKET_VARIABLE };
@@ -679,7 +682,9 @@ export function requestStartTask(socket: LauncherSocket): Promise<StartTaskAnswe
     });
 }
 
-export type DeclareWaitAnswer = { readonly state: "saved" };
+export type DeclareWaitAnswer =
+  | { readonly state: "answered"; readonly status: number; readonly body: string }
+  | { readonly state: "saved" };
 
 export function requestDeclareWait(
   socket: LauncherSocket,
@@ -690,6 +695,10 @@ export function requestDeclareWait(
     .send({ v: LAUNCHER_VERSION, id, kind: "declare-wait", key })
     .then((line): DeclareWaitAnswer => {
       const s = line.state as string;
+      if (s === "answered") {
+        const parsed = LauncherWaitAnsweredSchema.parse(line);
+        return { state: "answered", status: parsed.status, body: parsed.body };
+      }
       if (s === "saved") {
         return { state: "saved" };
       }

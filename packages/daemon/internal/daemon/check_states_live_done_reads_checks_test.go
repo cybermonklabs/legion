@@ -235,12 +235,8 @@ func (d *statesDoneRun) k2() string {
 }
 
 func (d *statesDoneRun) verification(issue *statesIssue, checks string) {
-	upload := map[string]any{"name": "verification.md", "content": "# Verification\n\n" + checks}
-	document := &personHandoverRig{t: d.t, baseURL: d.dispatch.base}
-	if token := document.documentToken(issue.key, "verification.md"); token != "" {
-		upload["precondition"] = map[string]string{"document": token}
-	}
-	d.dispatch.user(http.MethodPost, "/api/v1/issues/"+issue.key+"/artifacts", upload, http.StatusCreated, nil)
+	d.dispatch.user(http.MethodPost, "/api/v1/issues/"+issue.key+"/artifacts",
+		map[string]string{"name": "verification.md", "content": "# Verification\n\n" + checks}, http.StatusCreated, nil)
 }
 
 type statesDoneIssueStatus struct {

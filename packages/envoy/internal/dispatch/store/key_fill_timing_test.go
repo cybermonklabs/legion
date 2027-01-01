@@ -66,7 +66,6 @@ func TestEveryKeyFillIsTimedByOneRoot(t *testing.T) {
 		TestKeyFillsFinishBlocksAndDearestRowsMessages,
 		TestKeyFillsFinishBlocksAndDearestRowsPost1,
 		TestKeyFillsFinishBlocksAndDearestRowsPost2,
-		TestKeyFillsFinishBlocksAndDearestRowsPost3,
 		TestKeyFillsFinishBlocksAndDearestRowsProject1,
 		TestKeyFillsFinishBlocksAndDearestRowsProject2,
 		TestKeyFillsFinishBlocksAndDearestRowsProject3,
@@ -166,9 +165,6 @@ func TestKeyFillsFinishBlocksAndDearestRowsPost1(t *testing.T) { proveKeyFills(t
 
 //nolint:paralleltest // it measures wall-clock spans against the server's bound.
 func TestKeyFillsFinishBlocksAndDearestRowsPost2(t *testing.T) { proveKeyFills(t) }
-
-//nolint:paralleltest // it measures wall-clock spans against the server's bound.
-func TestKeyFillsFinishBlocksAndDearestRowsPost3(t *testing.T) { proveKeyFills(t) }
 
 //nolint:paralleltest // it measures wall-clock spans against the server's bound.
 func TestKeyFillsFinishBlocksAndDearestRowsProject1(t *testing.T) { proveKeyFills(t) }
@@ -563,9 +559,9 @@ func (p keyFillProof) plant(t *testing.T, fill keyFill, first, last int) (run ke
 		maps.Copy(row, fixture.dearest)
 		clones = slices.Concat(clones, fixture.named)
 	}
-	repairs = fill.over != fill.table || fixture.keyed
+	repairs = fill.over != fill.table
 	var emptied []string
-	if !repairs {
+	if fill.over == fill.table {
 		_, stripped := rowSecurityStoredProtection(t, p.database, fill.table)
 		for _, column := range stripped {
 			row[column] = `null`
@@ -645,8 +641,6 @@ func (p keyFillProof) sourcesOf(t *testing.T, fill keyFill, place string) (named
 		source("events", errorReceipts[fill.table].of("t", "p"))
 	case "comment_deliveries_error_receipts", "message_deliveries_error_receipts":
 		source("events", errorReceipts[fill.over].of("t", "p"))
-	case "definitions_answer_author":
-		source("agent_sessions", `p.id = t.writer and p.placed_by_broker`)
 	case "search_records":
 		source("agent_sessions", `t.caller_kind = 'session' and p.id = t.caller_id`)
 	case "search_opened_hits":
@@ -690,9 +684,6 @@ func unsettledKeyFillRows(t *testing.T, database *Store, fill keyFill) int64 {
 	case "comment_deliveries_error_receipts", "message_deliveries_error_receipts":
 		statement = `select count(*) from public.` + fill.over + ` t join public.events e on ` + errorReceipts[fill.over].of("t", "e") + `
 			where not t.target_project_keys <@ e.target_project_keys`
-	case "definitions_answer_author":
-		statement = `select count(*) from public.definitions t join public.agent_sessions p on p.id = t.writer and p.placed_by_broker
-			where t.agent_answer is not null and p.project_key is not null and not t.copied_project_keys @> array[p.project_key]`
 	default:
 		metadata := rowSecurityMetadataOf(t, fill.table)
 		stored, expected := make([]string, len(metadata.Columns)), make([]string, len(metadata.Columns))

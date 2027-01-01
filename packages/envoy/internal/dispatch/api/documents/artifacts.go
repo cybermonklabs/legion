@@ -381,10 +381,10 @@ func UploadKind(input documentkit.ArtifactUploadInput, target core.ArtifactTarge
 	return kind, storedType, nil
 }
 
-func (s *Server) WriteUploadDocumentError(w http.ResponseWriter, r *http.Request, tx pgx.Tx, err error, name string, artifact model.Artifact, actor model.Actor) {
+func (s *Server) WriteUploadDocumentError(w http.ResponseWriter, r *http.Request, tx pgx.Tx, err error, name, artifactID string) {
 	var stale *docs.ErrPreconditionFailed
 	if errors.As(err, &stale) {
-		version, readErr := documentkit.SettledVersionNumber(r.Context(), tx, artifact.ID)
+		version, readErr := documentkit.SettledVersionNumber(r.Context(), tx, artifactID)
 		if readErr != nil {
 			s.WriteHandlerError(w, r, readErr)
 			return
@@ -394,12 +394,6 @@ func (s *Server) WriteUploadDocumentError(w http.ResponseWriter, r *http.Request
 	}
 	if errors.Is(err, docs.ErrPreconditionUnavailable) {
 		s.WriteUploadNoTokenError(w, r, name)
-		return
-	}
-	if errors.Is(err, docs.ErrPreconditionRequired) {
-		s.noteUnguardedReplacementRefused(artifact, actor)
-		s.WriteHandlerError(w, r, core.Errorf(apicode.PreconditionRequired,
-			"this upload replaces the document %q and names no version of it; %s", name, core.UploadAdvice("document")))
 		return
 	}
 	s.WriteHandlerError(w, r, err)
@@ -622,7 +616,7 @@ func (s *Server) storeArtifact(
 	if kind == "doc" {
 		written, err := docs.WriteDocumentText(documentCtx, s.Deps.Docs, artifact.ID, string(input.Content), actor, documentSummary, created || converted, DocumentPrecondition(input.Precondition, input.DeleteCount))
 		if err != nil {
-			s.WriteUploadDocumentError(w, r, tx, err, input.Name, artifact, actor)
+			s.WriteUploadDocumentError(w, r, tx, err, input.Name, artifact.ID)
 			return
 		}
 		documentMarkdown, version, documentReadBack, documentChanges, indexedBlocks = written.Markdown, written.Version, written.ReadBack, written.Changes, written.Blocks
@@ -743,6 +737,8 @@ func (s *Server) storeArtifact(
 			s.noteUnguardedFileReplacement(artifact)
 		case repaired:
 			s.noteDocumentRepair(artifact)
+		default:
+			s.noteUnguardedReplacement(artifact)
 		}
 	}
 	if kind == "doc" {

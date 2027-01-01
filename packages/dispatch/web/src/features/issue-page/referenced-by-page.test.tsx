@@ -24,10 +24,9 @@ import type { BlockItemKind } from "../refs/block-reference";
 import { IssueReferencedBy } from "../refs/IssueReferencedBy";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { citesFromIssueConversation } from "../refs/referenced-by-keys";
-import { type ReferencedByPage, referencedByWindow } from "../refs/referenced-by-pages";
+import type { ReferencedByPage } from "../refs/referenced-by-pages";
 import { buildDispatchReference } from "../refs/routes";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
-import { LIST_MORE_WORDS } from "./details-leaves";
 import { referencedByControlName } from "./details-names";
 import { emptyDetailsReads } from "./details-reads-fixture";
 import type { IssueField } from "./IssueFieldForms";
@@ -63,10 +62,6 @@ function clientWithSummaries(): QueryClient {
     });
   }
   return client;
-}
-
-function detailsPages() {
-  return { window: referencedByWindow(), words: LIST_MORE_WORDS };
 }
 
 const OWN_COMMENT = "11111111-1111-4111-8111-111111111111";
@@ -170,14 +165,13 @@ function expectExcerpt(
   }
 }
 
-test("with no pages given the list reads the header surface and draws an issue's own comment that references it, and with pages it reads the details surface and draws the one source that answers, another issue's comment", async () => {
+test("with page false the list reads the header surface and draws an issue's own comment that references it, and with page true it reads the details surface and draws the one source that answers, another issue's comment", async () => {
   const reads = answerPages(READ.edges ?? [], 1);
   const client = clientWithSummaries();
-  const details = detailsPages();
   const panel = (page: boolean) => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <IssueReferencedBy pages={page ? details : undefined} reference={REFERENCE} />
+        <IssueReferencedBy page={page} reference={REFERENCE} />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -237,11 +231,10 @@ test("Details' Referenced by Retry pressed by keyboard after the list's first re
   const reads = answerPages(READ.edges ?? [], 1);
   reads.page.mockRejectedValue(new Error("the references are down"));
   const client = clientWithSummaries();
-  const details = detailsPages();
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <IssueReferencedBy pages={details} reference={REFERENCE} retried={{ current: false }} />
+        <IssueReferencedBy page reference={REFERENCE} retried={{ current: false }} />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -339,16 +332,15 @@ function stubDetailsReads(details: IssueDetails): () => void {
   };
 }
 
-test("with pages each excerpt is drawn whole, with no clamp and no Show more, and without pages it is clamped as before", async () => {
+test("with page each excerpt is drawn whole, with no clamp and no Show more, and without page it is clamped as before", async () => {
   const lines = Array.from({ length: 6 }, (_, index) => `Line ${index + 1} of the citing comment.`);
   const excerpt = lines.join("\n");
   const reads = answerPages([itemEdge("CORE-2", "comment", OTHER_COMMENT, excerpt)], 1);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const details = detailsPages();
   const panel = (page: boolean) => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <IssueReferencedBy pages={page ? details : undefined} reference={REFERENCE} />
+        <IssueReferencedBy page={page} reference={REFERENCE} />
       </QueryClientProvider>
     </MemoryRouter>
   );

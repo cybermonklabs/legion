@@ -5,7 +5,6 @@ import type { RequirementCoverage } from "../../api/types";
 import { Pill } from "../../components/Pill";
 import { inlineWarningText } from "../../theme/classes";
 import { BlockReferences } from "../refs/ReferencedBy";
-import type { ItemReference } from "../refs/routes";
 import type { RequirementBlockHost } from "./ask-block";
 
 export function RequirementMarks({
@@ -42,7 +41,7 @@ export function RequirementMarks({
             `${host.key}:marks`
           ),
       createPortal(
-        <BlockReferences reference={row.ref as ItemReference} />,
+        <BlockReferences reference={row.ref} />,
         host.references,
         `${host.key}:references`
       ),

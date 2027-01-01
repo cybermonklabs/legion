@@ -3,8 +3,6 @@ package mailrules
 import (
 	"cmp"
 	"slices"
-
-	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // List is the currently counting list supplied after the caller's recovery checks.
@@ -219,7 +217,7 @@ func ChangeList(f ListFacts, r ListChange, verdicts []TopicVerdict) ListDecision
 	}
 	room := topicListMaxBytes - len("[")
 	full := func(topic string) bool {
-		size := native.ListedTopicSize(topic)
+		size := listedBytes(topic)
 		if size > room {
 			out.Refused = append(out.Refused, TopicRefusal{topic, "list_full", ""})
 			return true

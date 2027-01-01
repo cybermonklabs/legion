@@ -125,9 +125,7 @@ export function useAnsweringSessions() {
       second()
       await settle()
       if (clockMayMove()) continue
-      await turnsUntil("each answer to reach Dispatch, and the store to answer", clockMayMove, {
-        each: stored.passTime(0),
-      })
+      await turnsUntil("each answer to reach Dispatch, and the store to answer", clockMayMove)
       await settle()
     }
   }
@@ -552,7 +550,6 @@ export function useAnsweringSessions() {
     passThrough,
     passUntil,
     start,
-    passStoreTime: stored.passTime,
     storeCallsAreOver: stored.areOver,
   }
 }

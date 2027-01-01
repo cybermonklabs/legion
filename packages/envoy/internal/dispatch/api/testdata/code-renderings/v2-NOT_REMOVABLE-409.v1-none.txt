@@ -1,2 +1,0 @@
-v2 problem v2 NOT_REMOVABLE 409, v1 none	409	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#not_removable","title":"Conflict","status":409,"detail":"m","code":"NOT_REMOVABLE","error":"m"}
-v2 v2 NOT_REMOVABLE 409, v1 none	409	application/json	{}	{"code":"NOT_REMOVABLE","error":"m"}

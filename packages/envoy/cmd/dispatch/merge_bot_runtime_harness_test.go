@@ -557,8 +557,7 @@ func (h *mergeBotRuntime) startServer() {
 		"DISPATCH_TEST_CI_RECONCILE_INTERVAL": "1h",
 		"DISPATCH_BROKER_URL":                 h.broker.BrokerURL, "DISPATCH_BROKER_PROXY_URL": h.broker.ProxyURL, "DISPATCH_BROKER_CA_FILE": h.broker.CAFile,
 		"DISPATCH_BROKER_SERVICE_ACCOUNT": h.broker.Account,
-		"DISPATCH_TEST_BROKER_IAM_URL":    h.broker.IAMURL, "GCE_METADATA_HOST": h.broker.MetadataHost, "DISPATCH_TEST_MERGE_BOT_FAST": "1",
-		"DISPATCH_TEST_OPENAPI_ON_FIRST_REQUEST": "1"}
+		"DISPATCH_TEST_BROKER_IAM_URL":    h.broker.IAMURL, "GCE_METADATA_HOST": h.broker.MetadataHost, "DISPATCH_TEST_MERGE_BOT_FAST": "1"}
 	env["GOMAXPROCS"] = "4"
 	if h.scenario.CreateStaged {
 		env["DISPATCH_TEST_CREATE_STAGED"] = "1"

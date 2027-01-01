@@ -26,13 +26,11 @@ import {
 } from "@legion/contracts/envoy-native";
 import { envelopeText } from "../envelope-text";
 import { Timeline } from "../role-mail-runs/timeline";
-import type { StoredMessage } from "./mailbox";
-import { presenceOf } from "./presence";
 import { SessionService } from "./service";
 import type { Delivery, Frame, Verb } from "./types";
 import { HOUR, SESSION, START } from "./words";
 
-export { at, lost, noList, openLost, sessionNo } from "./words";
+export { at, lost, noList, openLost } from "./words";
 
 export { A, B, bench, C, digest, HOUR, numbers, Program, rightsTo, SESSION, START, TRY_AGAIN };
 
@@ -53,12 +51,6 @@ function rightsTo(...projects: readonly string[]): CanonicalScope {
   };
 }
 
-interface MailFrom {
-  readonly after?: number | Readonly<Record<string, number>>;
-  readonly reach?: number;
-  readonly mailbox_id?: string;
-}
-
 class Program {
   static asked = 0;
   readonly frames: Delivery[] = [];
@@ -71,14 +63,25 @@ class Program {
     readonly service: SessionService,
     readonly clock: Timeline,
     readonly name = "program-1",
-    readonly rights = rightsTo("ACME"),
-    readonly session = SESSION
+    readonly rights = rightsTo("ACME")
   ) {
-    this.context = tokenAnswerContextId(rights, session);
-    this.connection = service.connect({ session, program: name, rights }, (frame) =>
+    this.context = tokenAnswerContextId(rights, SESSION);
+    this.connection = service.connect({ session: SESSION, program: name, rights }, (frame) =>
       this.frames.push(frame)
     );
-    this.presence = presenceOf(session, name);
+    this.presence = {
+      protocol: 1,
+      session_id: SESSION,
+      client_instance_id: name,
+      instance_missing: false,
+      plugin: "test",
+      plugin_version: "1",
+      machine_id: "machine",
+      host: "host",
+      dir: "/work",
+      title: "session",
+      capabilities: [],
+    };
   }
 
   id(): string {
@@ -89,7 +92,7 @@ class Program {
   send(verb: Verb, body: string, change: Partial<Frame> = {}): void {
     const authority = encodeRoleRequestAuthority({ scope: this.rights });
     this.service.send(this.connection, {
-      subject: sessionServiceSubject(verb, this.session, this.context),
+      subject: sessionServiceSubject(verb, SESSION, this.context),
       headers: verb === "heartbeat" ? [] : [[ROLE_AUTHORITY_HEADER, authority]],
       body: new TextEncoder().encode(body),
       ...change,
@@ -112,7 +115,7 @@ class Program {
   live() {
     return this.frames
       .filter(({ kind }) => kind === "live")
-      .map(({ headers, body }) => decodeSessionLiveCopy(this.session, headers, body).copy);
+      .map(({ headers, body }) => decodeSessionLiveCopy(SESSION, headers, body).copy);
   }
 
   listBody(change: Partial<SessionListChange> = {}): string {
@@ -149,15 +152,9 @@ class Program {
     return answer;
   }
 
-  async signIn(topics: readonly string[] = [A], replaces?: readonly string[]) {
-    return (await this.replaces(replaces, topics)).list;
-  }
-
-  /** @internal The first list of a new session that takes the place of others, and the answer to it. */
-  async replaces(names: readonly string[] | undefined, topics: readonly string[] = [A]) {
-    const replaces = names === undefined ? {} : { replaces: names };
-    await this.list({ new_session: true, ...replaces });
-    return this.stored({ whole: true, new_session: true, add: topics, ...replaces });
+  async signIn(topics: readonly string[] = [A]) {
+    await this.list({ new_session: true });
+    return (await this.stored({ whole: true, new_session: true, add: topics })).list;
   }
 
   async end(list_id: string) {
@@ -166,24 +163,22 @@ class Program {
     return "result" in answer ? answer.result : answer.refusal;
   }
 
-  /** @internal A number in `after` is one of the own mailbox. */
-  mailBody(from: MailFrom = {}): string {
-    const { after = {}, reach, mailbox_id = "mailbox-1" } = from;
-    const numbers = Object.entries(typeof after === "number" ? { [this.session]: after } : after);
+  mailBody(from: { after?: number; reach?: number; mailbox_id?: string } = {}): string {
+    const { after, reach, mailbox_id = "mailbox-1" } = from;
     return encodeSessionMailRequest({
       request_id: this.id(),
-      after: new Map(numbers.map(([session, seq]) => [session, BigInt(seq)])),
+      after: new Map(after === undefined ? [] : [[SESSION, BigInt(after)]]),
       ...(reach === undefined ? {} : { reach: BigInt(reach) }),
-      ...(numbers.length === 0 && reach === undefined ? {} : { mailbox_id }),
+      ...(after === undefined && reach === undefined ? {} : { mailbox_id }),
     });
   }
 
-  async mail(from?: MailFrom) {
+  async mail(from?: { after?: number; reach?: number; mailbox_id?: string }) {
     const answer = decodeSessionMailAnswer(await this.ask("mail", this.mailBody(from)));
     return "result" in answer ? answer.result : answer.refusal;
   }
 
-  async page(from?: MailFrom) {
+  async page(from?: { after?: number; reach?: number; mailbox_id?: string }) {
     const answer = await this.mail(from);
     if ("code" in answer) throw new Error(`the page is ${answer.code}`);
     return answer;
@@ -200,7 +195,7 @@ class Program {
       request_id: this.id(),
       mailbox_id: "mailbox-1",
       log_id: "log-1",
-      places: new Map(place === undefined ? [] : [[this.session, place]]),
+      places: new Map(place === undefined ? [] : [[SESSION, place]]),
       handled: null,
       gaps: gaps.map(({ session, gap_id }) => ({ session, gap_id })),
       given_again: [],
@@ -215,29 +210,14 @@ class Program {
     }
   ) {
     const answer = decodeSessionReceiptAnswer(await this.ask("receipt", this.receiptBody(change)));
-    return "result" in answer ? answer.result.places.get(this.session) : answer.refusal;
+    return "result" in answer ? answer.result.places.get(SESSION) : answer.refusal;
   }
 
-  /** @internal The places that the answer names, for each mailbox that the session reads. */
-  async places(
-    places: Readonly<Record<string, SessionPlace>>,
-    gaps: readonly SessionMailPageGap[] = []
-  ) {
-    const body = this.receiptBody({ places: new Map(Object.entries(places)), gaps });
-    const answer = decodeSessionReceiptAnswer(await this.ask("receipt", body));
-    return "result" in answer ? answer.result.places : answer.refusal;
-  }
-
-  refuseBody(
-    seq: number,
-    reason: SessionRefuseReason,
-    mailbox_id = "mailbox-1",
-    session = this.session
-  ): string {
+  refuseBody(seq: number, reason: SessionRefuseReason, mailbox_id = "mailbox-1"): string {
     return encodeSessionRefuseRequest({
       request_id: this.id(),
       mailbox_id,
-      session,
+      session: SESSION,
       seq: BigInt(seq),
       reason,
     });
@@ -246,10 +226,9 @@ class Program {
   async refuse(
     seq: number,
     reason: SessionRefuseReason = { kind: "unreadable" },
-    mailbox_id?: string,
-    session?: string
+    mailbox_id?: string
   ) {
-    const body = this.refuseBody(seq, reason, mailbox_id, session);
+    const body = this.refuseBody(seq, reason, mailbox_id);
     const answer = decodeSessionRefuseAnswer(await this.ask("refuse", body));
     return "result" in answer ? answer.result.status : answer.refusal;
   }
@@ -263,12 +242,6 @@ class Program {
     const answer = decodeHeartbeatAnswer(await this.ask("heartbeat", body));
     if ("refusal" in answer) throw new Error(`the heartbeat is ${answer.refusal.code}`);
     return answer.result;
-  }
-
-  /** @internal The program stops: its presence ends, and its list stands. */
-  async leave() {
-    const body = encodeHeartbeatRequest({ request_id: this.id(), end: this.name });
-    return decodeHeartbeatAnswer(await this.ask("heartbeat", body));
   }
 
   async known() {
@@ -288,15 +261,6 @@ function bench() {
     service,
     store,
     program: new Program(service, clock),
-    /** @internal A program of another session. */
-    another: (session: string, rights = rightsTo("ACME")) =>
-      new Program(service, clock, `program-of-${session.slice(-2)}`, rights, session),
-    /** @internal Mail for a session that the bench does not run, one after another. */
-    storeFor: (
-      session: string,
-      n: number,
-      about: Omit<Partial<StoredMessage>, "id" | "body"> = {}
-    ) => service.store(session, { id: digest(n), body: envelopeText(`m${n}`), ...about }),
     pass: (ms: number) => clock.runUntil(clock.now() + ms),
   };
 }

@@ -416,7 +416,6 @@ export async function docReadCommand(
       ...(trailer.length === 0 ? [] : [trailer.join("\n")]),
       ...(threads.length === 0 ? [] : ["Open anchored threads:", ...threads]),
     ].join("\n\n"),
-    stored: document.markdown,
     details:
       resolved.owner.kind === "project"
         ? {

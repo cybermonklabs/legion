@@ -112,7 +112,7 @@ func (s *Server) issueCollaboratorsOf(ctx context.Context, key string) (issueCol
 	}
 	defer tx.Rollback(ctx)
 	var assignee *string
-	if err := tx.QueryRow(ctx, assigneeQuery, key).Scan(&assignee); err != nil {
+	if err := tx.QueryRow(ctx, `select assignee from issues where key = $1`, key).Scan(&assignee); err != nil {
 		return issueCollaborators{}, err
 	}
 	people := map[string]*collaboratorTally{}

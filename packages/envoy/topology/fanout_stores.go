@@ -11,6 +11,7 @@ import (
 )
 
 const (
+	fanoutOwner  = "dispatch://INFRA-8633"
 	fanoutSource = "dispatch://INFRA-8633/artifact/design-md"
 )
 
@@ -44,6 +45,7 @@ func fanoutStores() []Store {
 		{
 			Stream:    &state,
 			Consumers: rows,
+			Owner:     fanoutOwner,
 			Source:    fanoutSource + `, "Rows, places and behind marks" and "Readers"; the byte limit is twice what its keys take at ten times, each at its largest, by dispatch://INFRA-7052/artifact/fanout-capacity-conditional-20261229-md without the keys of the marks of suspended sessions`,
 		},
 		{
@@ -55,6 +57,7 @@ func fanoutStores() []Store {
 				Storage:  nats.FileStorage,
 				Replicas: 3,
 			},
+			Owner:  fanoutOwner,
 			Source: fanoutSource + `, "Ownership and liveness": a write every 2 seconds and an age of 7`,
 		},
 	}
@@ -120,6 +123,7 @@ func fanoutReader(name string, filters ...string) Consumer {
 			ReplayPolicy:   nats.ReplayInstantPolicy,
 			FilterSubjects: filters,
 		},
+		Owner:  fanoutOwner,
 		Source: fanoutSource + `, "The start of a slice", "The old-log reader" and "Readers"`,
 	}
 }

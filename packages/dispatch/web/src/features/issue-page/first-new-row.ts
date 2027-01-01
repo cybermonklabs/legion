@@ -76,7 +76,6 @@ export function useFirstNewRow<List extends HTMLElement>({
   const drawnSincePress = useRef(new Set(rows));
   const scrolledSincePress = useRef<(() => boolean) | undefined>(undefined);
   const pageMoves = useRef(true);
-  const pressOut = useRef(false);
   const endPress = useCallback(() => {
     const scrolled = scrolledSincePress.current?.();
     scrolledSincePress.current = undefined;
@@ -92,18 +91,8 @@ export function useFirstNewRow<List extends HTMLElement>({
     return landing === row ? stopOf(landing) : landing;
   });
   useLayoutEffect(() => {
-    const seen = drawnSincePress.current;
-    let upTo = rows.length;
-    if (busy && pressOut.current) {
-      upTo = 0;
-      rows.forEach((row, index) => {
-        if (seen.has(row)) upTo = index + 1;
-      });
-    }
-    for (const row of rows.slice(0, upTo)) seen.add(row);
-    if (busy) return;
-    pressOut.current = false;
-    endPress();
+    for (const row of rows) drawnSincePress.current.add(row);
+    if (!busy) endPress();
   });
   const ref = useCallback(
     (button: HTMLElement | null) => {
@@ -123,7 +112,6 @@ export function useFirstNewRow<List extends HTMLElement>({
     endPress();
     scrolledSincePress.current = watchScroll();
     drawnSincePress.current = new Set(rows);
-    pressOut.current = true;
     onShow();
   };
   return { control: { busy, onShow: press, ref }, list };

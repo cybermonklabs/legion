@@ -52,8 +52,6 @@ export const AssistantEntry = z.object({
   message: z.object({ role: z.literal("assistant"), stopReason: z.string().optional() }),
 });
 
-export const ConversationLine = z.object({ type: z.enum(["message", "custom_message"]) });
-
 export const UserEntry = z.object({
   type: z.literal("message"),
   message: z.object({
@@ -61,12 +59,6 @@ export const UserEntry = z.object({
     tag: z.string().optional(),
     content: z.unknown(),
   }),
-});
-
-export const CardEntry = z.object({
-  type: z.literal("custom_message"),
-  content: z.unknown(),
-  details: z.object({ handOver: z.string() }),
 });
 
 export function liveStopFixture(extensionDirectory: TemporaryDirectoryMaker) {
@@ -78,7 +70,8 @@ export function liveStopFixture(extensionDirectory: TemporaryDirectoryMaker) {
     extensionDirectory,
     openSession: <H>(extensions: readonly string[], launch: HostLaunch<H>) =>
       openSession(setup, cleanup, extensions, launch),
-    startSession: (options?: SessionOptions) => startSession(setup, cleanup, options),
+    startSession: (options?: { readonly extensions?: readonly string[] }) =>
+      startSession(setup, cleanup, options),
     close: async () => {
       const failures: unknown[] = [];
       for (const step of cleanup.splice(0).reverse()) {
@@ -141,15 +134,10 @@ interface OmpHostOptions {
   readonly env: Record<string, string>;
 }
 
-interface SessionOptions {
-  readonly extensions?: readonly string[];
-  readonly heartbeatMs?: number;
-}
-
 async function startSession(
   setup: OmpNatsGuard["setup"],
   cleanup: Cleanup,
-  { extensions = [], heartbeatMs }: SessionOptions = {}
+  { extensions = [] }: { readonly extensions?: readonly string[] } = {}
 ) {
   const waiting = new Map<string, (frame: Record<string, unknown>) => void>();
   const events: object[] = [];
@@ -161,10 +149,6 @@ async function startSession(
         binary,
         {
           ...host,
-          env: {
-            ...host.env,
-            ...(heartbeatMs === undefined ? {} : { ENVOY_HEARTBEAT_MS: String(heartbeatMs) }),
-          },
           onFrame: (frame) => {
             if ("type" in frame && frame.type === "response" && "id" in frame) {
               waiting.get(String(frame.id))?.(frame as Record<string, unknown>);
@@ -180,27 +164,24 @@ async function startSession(
     },
   });
   const rpc = session.host;
-  const command = async (type: "abort" | "get_state") => {
+  const state = async () => {
     const id = randomUUID();
     const answer = Promise.withResolvers<Record<string, unknown>>();
     waiting.set(id, answer.resolve);
     try {
-      rpc.send({ id, type });
-      const response = await settled(type, Promise.race([answer.promise, rpc.closed]));
-      if (response.success !== true) throw new Error(`${type} failed: ${JSON.stringify(response)}`);
-      return response.data;
+      rpc.send({ id, type: "get_state" });
+      const response = await settled("get_state", Promise.race([answer.promise, rpc.closed]));
+      if (response.success !== true)
+        throw new Error(`get_state failed: ${JSON.stringify(response)}`);
+      return RpcState.parse(response.data);
     } finally {
       waiting.delete(id);
     }
   };
-  const state = async () => RpcState.parse(await command("get_state"));
   return {
     ...session,
     events,
     state,
-    async escape() {
-      await command("abort");
-    },
     async waitForIdle() {
       return await session.observe("the host to settle", async () => {
         const current = await state();
@@ -534,12 +515,6 @@ async function openSession<H>(
       const turn = await observe(what, () => modelTurns[modelIndex]);
       modelIndex += 1;
       return turn;
-    },
-    async heartbeats(count: number) {
-      const registrations = () =>
-        requests.filter(({ path }) => path === "/v1/interests/subscribe").length;
-      const due = registrations() + count;
-      await observe(`${count} more heartbeats`, () => registrations() >= due);
     },
     async runningAfter(index: number) {
       return await observe("the live view's running turn", () => {

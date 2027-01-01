@@ -27,7 +27,8 @@ func readIssueSessions(t *testing.T, ctx context.Context, db *store.Store) map[i
 	return readPairs(t, ctx, db, `select issue_key, session_id, first_at from issue_sessions`)
 }
 
-// readMainIssueSessions reads from events the pairs and first times that issue_sessions must hold.
+// readMainIssueSessions reads main's group-by answer directly from events under legion's
+// `sessionWrote` predicate (legion.sessionWrote).
 func readMainIssueSessions(t *testing.T, ctx context.Context, db *store.Store) map[issueSessionKey]time.Time {
 	t.Helper()
 	return readPairs(t, ctx, db, `

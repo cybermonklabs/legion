@@ -19,11 +19,11 @@ interface Told {
   readonly routes?: readonly { readonly remote_name?: string }[];
 }
 
-function freeAddresses(hostname: string): string[] {
+function freePorts(hostname: string): number[] {
   const held = SERVERS.map(() => Bun.listen({ hostname, port: 0, socket: { data() {} } }));
-  const addresses = held.map(({ port }) => `${hostname}:${port}`);
+  const ports = held.map(({ port }) => port);
   for (const one of held) one.stop(true);
-  return addresses;
+  return ports;
 }
 
 export class NatsCluster {
@@ -32,7 +32,7 @@ export class NatsCluster {
   readonly #binary: string;
   readonly #hasStore: boolean;
   readonly #host = loopbackHost();
-  readonly #routes = freeAddresses(loopbackHost());
+  readonly #routes = freePorts(this.#host).map((port) => `${this.#host}:${port}`);
   readonly #members = new Map<ServerIndex, Member>();
   readonly #journals: string[] = [];
 

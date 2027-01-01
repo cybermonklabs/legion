@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -17,7 +16,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -42,8 +40,6 @@ type rig struct {
 	host     *host
 	settings agentrun.Settings
 	runs     int
-	saves    atomic.Uint64
-	number   func() uint64 // Of each save. Without it the saves count up.
 	opened   string
 
 	listener *pipes
@@ -302,16 +298,13 @@ func (r *rig) prompts() []string { return r.agent.Prompts() }
 
 func (r *rig) save(request launcherwire.SavedRequest) string {
 	r.t.Helper()
-	key, number := uuid.NewString(), r.saves.Add(1)
-	if r.number != nil {
-		number = r.number()
-	}
+	key := uuid.NewString()
 	switch saved := request.(type) {
 	case launcherwire.SavedReport:
-		saved.Key, saved.Number = key, number
+		saved.Key = key
 		request = saved
 	case launcherwire.SavedWait:
-		saved.Key, saved.Number = key, number
+		saved.Key = key
 		request = saved
 	}
 	data, err := json.Marshal(request)
@@ -336,12 +329,9 @@ func report() launcherwire.SavedReport {
 	}
 }
 
-func wait() launcherwire.SavedWait { return waitFor(7 * 24 * time.Hour) }
-
-func waitFor(d time.Duration) launcherwire.SavedWait {
+func wait() launcherwire.SavedWait {
 	return launcherwire.SavedWait{
-		Body:  fmt.Sprintf(`{"task_wait":{"waiting_on":"CI","wake_at":%q}}`, time.Now().Add(d).UTC().Format(time.RFC3339Nano)),
-		Issue: "LEG-7", Attempt: "a1",
+		Body: `{"waiting_on":"CI","wake_at":"2000-01-01T01:00:00Z","own_job":false}`, Issue: "LEG-7", Attempt: "a1",
 		Launch: 1, BindingID: "b1", Session: "s1", SavedAt: time.Now().UTC().Truncate(time.Millisecond),
 	}
 }
@@ -640,7 +630,9 @@ type daemon struct {
 	reports      []string
 	asked        int
 	down         bool
+	noWaits      bool
 	away         error
+	untaken      bool
 	receipt      string
 	refusal      string
 	answer       agentrun.StartAnswer
@@ -648,10 +640,9 @@ type daemon struct {
 	onReport     func()
 	onChange     func(agentrun.State)
 	answerReport func(launcherwire.SavedReport) (int, string, error)
-	answerWait   func(launcherwire.SavedWait) (int, string, error)
 	takes        agentrun.Orders
 
-	sendTakes, waitTakes, askTakes time.Duration
+	sendTakes, askTakes time.Duration
 }
 
 var (
@@ -750,17 +741,7 @@ func (d *daemon) sent() int {
 	return len(d.reports)
 }
 
-func (d *daemon) Send(ctx context.Context, key string, request launcherwire.SavedRequest) (int, string, error) {
-	if wait, is := request.(launcherwire.SavedWait); is {
-		d.mu.Lock()
-		takes := d.waitTakes
-		d.mu.Unlock()
-		if err := after(ctx, takes); err != nil {
-			return 0, "", err
-		}
-		return d.takeWait(wait)
-	}
-	report := request.(launcherwire.SavedReport)
+func (d *daemon) Send(ctx context.Context, key string, report launcherwire.SavedReport) (int, string, error) {
 	d.mu.Lock()
 	d.reports = append(d.reports, key)
 	takes := d.sendTakes
@@ -785,17 +766,17 @@ func (d *daemon) Send(ctx context.Context, key string, request launcherwire.Save
 	return 200, cmp.Or(d.receipt, receipt), nil
 }
 
-func (d *daemon) takeWait(wait launcherwire.SavedWait) (int, string, error) {
+func (d *daemon) DeclareWait(_ context.Context, wait launcherwire.SavedWait) (int, string, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.untaken {
+		return 0, "", agentrun.ErrWaitNotTaken
+	}
 	d.waits = append(d.waits, wait)
-	if d.away != nil {
-		return 0, "", d.away
+	if d.down || d.noWaits {
+		return 0, "", errDown
 	}
-	if d.answerWait != nil {
-		return d.answerWait(wait)
-	}
-	return 200, `{"task_wait":{}}`, nil
+	return 201, `{"declared":true}`, nil
 }
 
 func (d *daemon) Changed(state agentrun.State) {

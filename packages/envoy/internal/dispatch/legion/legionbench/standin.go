@@ -100,7 +100,7 @@ func StandInState(ctx context.Context, pool *store.Pool, project string, cards i
 				continue
 			}
 			if inTurn, said := observed[legion.InTurnFieldPrefix+role]; said {
-				claim.InTurn = new(string(inTurn) == "true")
+				claim.InTurn = new(legion.InTurnObserved(inTurn))
 			}
 			if role == "architect" {
 				issue.Architect = &claim

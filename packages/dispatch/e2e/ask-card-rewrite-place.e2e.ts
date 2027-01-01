@@ -1820,16 +1820,6 @@ test("a mounted decision draws the later settled Rewrite while its room update i
     await placeBeforePress(secondPage, other, "document page");
     const asksUrl = new RegExp(`/api/v[12]/issues/${seeded.issueKey}/asks(?:\\?|$)`);
     const reads = await holdRequests(page, "GET", asksUrl);
-    const threadPath = `/api/v1/asks/${seeded.askId}`;
-    const threadReads = await holdRequests(
-      page,
-      "GET",
-      /\/api\/v1\/(?:asks\/[^/?]+|reference-reads)(?:\?|$)/,
-      (request) => {
-        const url = new URL(request.url());
-        return url.pathname === threadPath || url.searchParams.getAll("read").includes(threadPath);
-      }
-    );
     let second: string;
     let settledRead: Promise<Response>;
     room.hold();
@@ -1849,7 +1839,7 @@ test("a mounted decision draws the later settled Rewrite while its room update i
           response.ok() && response.request().method() === "GET" && asksUrl.test(response.url())
       );
     } finally {
-      await Promise.all([reads.release(), threadReads.release()]);
+      await reads.release();
     }
 
     const read = (await (await settledRead).json()) as Ask[] | { threads?: Ask[] };

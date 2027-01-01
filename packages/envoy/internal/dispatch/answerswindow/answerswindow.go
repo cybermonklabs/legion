@@ -20,21 +20,16 @@ var DeliveredPersonEvent = personWordsEvent + `
 
 const Length = 72 * time.Hour
 
-func startQuery(deliveries string) string {
-	return `
+var StartQuery = `
 	select max(e.created_at) - ` + fmt.Sprintf("interval '%d seconds'", int64(Length/time.Second)) + `
-	from ` + deliveries + ` e
+	from events e
 	where ` + DeliveredPersonEvent
-}
 
-// SessionsQuery counts each session's deliveries in the window that starts at $1 and before it, from deliveries, which
-// is what store.EventDeliveryRelation names.
-func SessionsQuery(deliveries string) string {
-	return `
+var SessionsQuery = `
 	select reached.session,
 	       count(*) filter (where e.created_at >= $1),
 	       count(*) filter (where e.created_at < $1)
-	from ` + deliveries + ` e
+	from events e
 	cross join lateral (
 	    select distinct ` + subjectnames.AgentSessionSQL("d.topic") + ` as session
 	    from unnest(e.published_destinations) d (topic)
@@ -43,7 +38,6 @@ func SessionsQuery(deliveries string) string {
 	  and reached.session is not null
 	group by 1
 	order by 1`
-}
 
 type Subject struct {
 	Session      string
@@ -65,19 +59,15 @@ type Subjects struct {
 
 func Read(ctx context.Context, q store.Queryer) (Subjects, error) {
 	var subjects Subjects
-	deliveries, err := store.EventDeliveryRelation(ctx, q)
-	if err != nil {
-		return Subjects{}, err
-	}
 	var since *time.Time
-	if err := q.QueryRow(ctx, startQuery(deliveries)).Scan(&since); err != nil {
+	if err := q.QueryRow(ctx, StartQuery).Scan(&since); err != nil {
 		return Subjects{}, fmt.Errorf("read the answers window's start: %w", err)
 	}
 	if since == nil {
 		return subjects, nil
 	}
 	subjects.Since = since.UTC()
-	rows, err := q.Query(ctx, SessionsQuery(deliveries), subjects.Since)
+	rows, err := q.Query(ctx, SessionsQuery, subjects.Since)
 	if err != nil {
 		return Subjects{}, fmt.Errorf("count the deliveries of each session: %w", err)
 	}

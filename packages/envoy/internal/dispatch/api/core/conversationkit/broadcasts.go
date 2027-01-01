@@ -54,7 +54,7 @@ func (s *Server) ResolveBroadcastSessions(
 	}
 	if decided != len(requested) {
 		return nil, fmt.Errorf(
-			"%w: decided %d of %d selected sessions within the %s resolution budget (%w)",
+			"%w: decided %d of %d selected sessions within the %s resolution budget (%v)",
 			dispatchenvoy.ErrUnavailable, decided, len(requested), budget, ctx.Err(),
 		)
 	}

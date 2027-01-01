@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testtmp"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/envoy/listenerservertest"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/stretchr/testify/require"
@@ -47,13 +46,14 @@ const (
 func TestMain(m *testing.M) {
 	firstTurnWait = 10 * time.Second
 	if os.Getenv(socketVar) != "" {
-		os.Exit(Main(context.Background(), Settings{
-			Resumed: os.Getenv(legionacp.ResumedVariable) == "1",
-			Socket:  os.Getenv(socketVar), ListenerURL: os.Getenv(listenerVar), NATSURLs: []string{os.Getenv(natsVar)},
+		err := Run(context.Background(), Settings{
+			Socket: os.Getenv(socketVar), ListenerURL: os.Getenv(listenerVar), NATSURLs: []string{os.Getenv(natsVar)},
 			DispatchURL: os.Getenv(dispatchVar), StateDir: os.Getenv(stateVar), AgentSocket: os.Getenv(agentVar), Title: "INFRA-12 implementer", Dir: "/work", Version: "test", Role: os.Getenv(roleVar),
 			Login: func(string) (http.RoundTripper, []bus.DialOption, error) { return bearer{}, nil, nil },
 			Log:   slog.New(slog.NewTextHandler(os.Stderr, nil)),
-		}))
+		})
+		fmt.Fprintln(os.Stderr, "the program ended:", err)
+		os.Exit(1)
 	}
 	os.Exit(listenerservertest.Main(m))
 }
@@ -69,8 +69,6 @@ func (bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 type pod struct {
 	*hub
 	server      *listenerservertest.Server
-	listener    string
-	resumed     bool
 	wire        *testnats.Proxy
 	dispatch    *httptest.Server
 	socket      string
@@ -95,13 +93,7 @@ func newPod(t *testing.T, dispatch http.Handler, change func(*hub)) *pod {
 
 func newPodAs(t *testing.T, role string, dispatch http.Handler, change func(*hub)) *pod {
 	t.Helper()
-	server := listenerservertest.Start(t)
-	return newPodAt(t, server, server.URL, role, dispatch, change)
-}
-
-func newPodAt(t *testing.T, server *listenerservertest.Server, listener, role string, dispatch http.Handler, change func(*hub)) *pod {
-	t.Helper()
-	p := &pod{hub: startHub(t), role: role, server: server, listener: listener, dispatch: httptest.NewServer(dispatch)}
+	p := &pod{hub: startHub(t), role: role, server: listenerservertest.Start(t), dispatch: httptest.NewServer(dispatch)}
 	t.Cleanup(p.dispatch.Close)
 	p.wire = testnats.StartProxy(t, p.server.NATSURL())
 	change(p.hub)
@@ -144,7 +136,7 @@ func TestTheProgramGoesToAServerOnAnotherMachine(t *testing.T) {
 
 func (p *pod) another(t *testing.T, session string) *pod {
 	t.Helper()
-	q := &pod{hub: startHub(t), server: p.server, listener: p.listener, dispatch: p.dispatch, wire: p.wire, state: t.TempDir()}
+	q := &pod{hub: startHub(t), server: p.server, dispatch: p.dispatch, wire: p.wire, state: t.TempDir()}
 	q.session = session
 	q.socket = q.listen()
 	q.startProgram(t)
@@ -156,10 +148,7 @@ func (p *pod) startProgram(t *testing.T) {
 	self, err := os.Executable()
 	require.NoError(t, err)
 	cmd := exec.Command(self)
-	cmd.Env = append(os.Environ(), socketVar+"="+p.socket, listenerVar+"="+p.listener, natsVar+"="+p.wire.URL(), dispatchVar+"="+p.dispatch.URL, stateVar+"="+p.state, agentVar+"="+p.agentSocket, roleVar+"="+p.role)
-	if p.resumed {
-		cmd.Env = append(cmd.Env, legionacp.ResumedVariable+"=1")
-	}
+	cmd.Env = append(os.Environ(), socketVar+"="+p.socket, listenerVar+"="+p.server.URL, natsVar+"="+p.wire.URL(), dispatchVar+"="+p.dispatch.URL, stateVar+"="+p.state, agentVar+"="+p.agentSocket, roleVar+"="+p.role)
 	p.program = cmdtest.Start(t, "the program", cmd)
 	t.Cleanup(func() {
 		if t.Failed() {

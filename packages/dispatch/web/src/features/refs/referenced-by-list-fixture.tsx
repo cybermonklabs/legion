@@ -2,21 +2,19 @@ import { type Mock, spyOn } from "bun:test";
 import { Dialog, DialogPopup } from "@legion/design/ui";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useRef } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { graphNode, referencedByPageAt } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
 import { trackQueryFetches } from "../../api/query-refresh";
 import type { DispatchEvent, GraphEdge } from "../../api/types";
-import { LIST_MORE_WORDS } from "../issue-page/details-leaves";
+import { useListPages } from "../issue-page/details-leaves";
 import { SHOW_MORE } from "../issue-page/show-more-fixture";
 import { IssueReferencedBy } from "./IssueReferencedBy";
 import {
   type ReferencedByCount as Count,
   type ReferencedByPage as Page,
-  type ReferencedByWindow,
-  referencedByWindow,
   useReferencedByMargin,
 } from "./referenced-by-pages";
 
@@ -239,18 +237,12 @@ export const DETAILS: Form = { name: "the new page's Details", page: true, surfa
 export const HEADER: Form = { name: "today's header", page: false, surface: "header" };
 export const FORMS = [DETAILS, HEADER] as const;
 
-const marginWindows = new WeakMap<Element, ReferencedByWindow>();
-
-export function marginWindow(): number | undefined {
-  const margin = document.querySelector("[data-margin-window]");
-  return margin === null ? undefined : marginWindows.get(margin)?.rows;
-}
-
 function Panel({ form, open }: { form: Form; open: boolean }): ReactNode {
-  const [pages] = useState(() => ({ window: referencedByWindow(), words: LIST_MORE_WORDS }));
+  const pages = useListPages();
   const retried = useRef(false);
   const list = !open ? null : form.page ? (
     <IssueReferencedBy
+      page
       pages={pages}
       reference={REFERENCE}
       retried={retried}
@@ -261,11 +253,7 @@ function Panel({ form, open }: { form: Form; open: boolean }): ReactNode {
   );
   return (
     <>
-      <span
-        data-margin-window=""
-        hidden
-        ref={(span) => void (span !== null && marginWindows.set(span, pages.window))}
-      />
+      <span data-margin-window={pages.drawn} hidden />
       {list}
     </>
   );

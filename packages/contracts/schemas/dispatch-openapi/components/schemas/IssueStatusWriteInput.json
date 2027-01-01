@@ -1,0 +1,35 @@
+{
+  "properties": {
+    "actor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "expected_sequence": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "status": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "write_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "status",
+    "expected_sequence",
+    "write_id"
+  ],
+  "type": "object"
+}

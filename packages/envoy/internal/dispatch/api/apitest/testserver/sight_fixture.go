@@ -72,18 +72,13 @@ func (f *SightFixture) PlantOf(kind, word, what, where string) string {
 	return f.Plant(word, what, where)
 }
 
-// HiddenAgents is each hidden agent of the fixture. OfKind leaves out of its agents those that did nothing on a visible thing.
-func (f *SightFixture) HiddenAgents() []string {
-	return append([]string{f.HiddenSession}, f.PlantedIDs["session"]...)
-}
-
 func (f *SightFixture) OfKind(kind string) []string {
 	values := f.kinds[kind]
 	switch kind {
 	case "agent", "collaborator":
-		values = slices.DeleteFunc(f.HiddenAgents(), func(id string) bool { return slices.Contains(f.PlantedIDs["unmet"], id) })
+		values = append([]string{f.HiddenSession}, f.PlantedIDs["session"]...)
 	case "item":
-		agents := f.HiddenAgents()
+		agents := f.OfKind("agent")
 		_, ids := f.hiddenIDs()
 		for _, marker := range f.WalkMarkers {
 			if uuid.Validate(marker) == nil {

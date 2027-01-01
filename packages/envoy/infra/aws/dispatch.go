@@ -27,7 +27,6 @@ type DispatchArgs struct {
 	ProjectOwnerFallback string `pulumi:"projectOwnerFallback,optional"`
 
 	NatsUrl                pulumi.StringInput `pulumi:"natsUrl"`
-	NativeNatsUrls         []string           `pulumi:"nativeNatsUrls,optional"`
 	NatsSeedSecretArn      pulumi.StringInput `pulumi:"natsSeedSecretArn,optional"`
 	EnvoyUrl               pulumi.StringInput `pulumi:"envoyUrl"`
 	EnvoyApiTokenSecretArn pulumi.StringInput `pulumi:"envoyApiTokenSecretArn"`
@@ -221,7 +220,7 @@ type dispatchSettings struct {
 	scheduleBoundaryDescription            string
 	taskGroupDescription                   string
 	minCapacity, maxCapacity               float64
-	publicURL, nativeNATSURLs              string
+	publicURL                              string
 	signInClientName                       string
 }
 
@@ -281,10 +280,6 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 		return dispatchSettings{}, err
 	}
 	if err := core.RefuseDispatchProjectOwnerFallback(args.ProjectOwnerFallback); err != nil {
-		return dispatchSettings{}, err
-	}
-	nativeNATSURLs, err := core.DispatchNativeNATSURLs(args.NativeNatsUrls)
-	if err != nil {
 		return dispatchSettings{}, err
 	}
 	if args.DatabaseTls != "" && args.DatabaseTls != "verify" && args.DatabaseTls != "require" {
@@ -433,7 +428,6 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 		databaseUser:          cmp.Or(args.DatabaseUser, "dispatch"),
 		schedule:              cmp.Or(args.BackupSchedule, "cron(0 0 * * ? *)"),
 		databaseClientImage:   cmp.Or(args.DatabaseClientImage, postgresImage),
-		nativeNATSURLs:        nativeNATSURLs,
 		protect:               args.DeletionProtection == nil || *args.DeletionProtection,
 		scheduleBoundary:      args.ScheduleRoleBoundary == nil || *args.ScheduleRoleBoundary,
 		disposable:            args.Disposable,

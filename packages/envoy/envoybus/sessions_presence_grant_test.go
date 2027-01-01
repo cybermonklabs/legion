@@ -4,7 +4,6 @@ package envoybus_test
 
 import (
 	"context"
-	"errors"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -54,20 +53,14 @@ func TestACheckOfThePresenceSeesARightThatComesLater(t *testing.T) {
 	require.Empty(t, words)
 	require.False(t, client.PresenceWasConfirmed())
 	granted.Store(true)
+	// The server names a missing right only at the end of the read, so a refused read lasts its whole limit.
+	refusedWithin, cancel := context.WithTimeout(testwait.Context(t), 2*time.Second)
+	err = client.CheckPresence(refusedWithin)
+	cancel()
 	var unavailable *envoybus.ErrUnavailable
 	var refused *presence.Refused
-	// The server names a missing right only at the end of the read, so a refused read lasts its whole limit.
-	untilRefused := func(read func(context.Context) error) {
-		t.Helper()
-		testwait.Eventually(t, "a presence read to end with the server's refusal", func() bool {
-			ctx, cancel := context.WithTimeout(testwait.Context(t), 2*time.Second)
-			defer cancel()
-			err := read(ctx)
-			require.ErrorAs(t, err, &unavailable)
-			return errors.As(err, &refused)
-		})
-	}
-	untilRefused(client.CheckPresence)
+	require.ErrorAs(t, err, &unavailable)
+	require.ErrorAs(t, err, &refused)
 	state, words = client.PresenceState()
 	require.Equal(t, envoybus.RepliesRefused, state)
 	require.NotEmpty(t, words)
@@ -98,10 +91,10 @@ func TestACheckOfThePresenceSeesARightThatComesLater(t *testing.T) {
 	link.Cut()
 	link.Restore()
 	testwait.Eventually(t, "the reconnect to take the withdrawn grant", func() bool { return len(hub.Tokens()) > connections })
-	untilRefused(func(ctx context.Context) error {
-		_, err := client.Present(ctx, []string{"ses_present"})
-		return err
-	})
+	ctx, cancel = context.WithTimeout(testwait.Context(t), 2*time.Second)
+	_, err = client.Present(ctx, []string{"ses_present"})
+	cancel()
+	require.ErrorAs(t, err, &refused)
 	state, words = client.PresenceState()
 	require.Equal(t, envoybus.RepliesRefused, state)
 	require.NotEmpty(t, words)

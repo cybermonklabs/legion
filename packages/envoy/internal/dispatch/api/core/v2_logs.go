@@ -10,7 +10,6 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -97,7 +96,13 @@ func knownPosition(last int64) func() (int64, error) {
 }
 
 func (s *Server) HighestEventID(ctx context.Context) func() (int64, error) {
-	return func() (int64, error) { return events.HighestID(ctx, s.Deps.Store.Pool) }
+	return func() (int64, error) {
+		var highest int64
+		if err := s.Deps.Store.Pool.QueryRow(ctx, `select coalesce(max(id), 0) from events`).Scan(&highest); err != nil {
+			return 0, fmt.Errorf("read the highest event id: %w", err)
+		}
+		return highest, nil
+	}
 }
 
 func LogOrder(r *http.Request, sort QuerySort, field string, positions logPositions) QuerySort {

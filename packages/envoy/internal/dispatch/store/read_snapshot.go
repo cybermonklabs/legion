@@ -43,13 +43,7 @@ func (p *Pool) ReadSnapshot(ctx context.Context, first *pgx.Batch) (*ReadSnapsho
 	if err != nil {
 		return nil, err
 	}
-	return restartingViewer(ctx, source, func(ctx context.Context, source TransactionViewerSource) (*ReadSnapshot, error) {
-		return target.openReadSnapshot(ctx, first, classes, viewer, source)
-	})
-}
-
-func (p *Pool) openReadSnapshot(ctx context.Context, first *pgx.Batch, classes []Class, viewer *viewerSettings, source TransactionViewerSource) (*ReadSnapshot, error) {
-	snapshot, err := p.takeReadSnapshot(ctx, AbortedStatementBound, "ReadSnapshot")
+	snapshot, err := target.takeReadSnapshot(ctx, AbortedStatementBound, "ReadSnapshot")
 	if err != nil {
 		return nil, err
 	}
@@ -60,7 +54,7 @@ func (p *Pool) openReadSnapshot(ctx context.Context, first *pgx.Batch, classes [
 		}
 	}()
 	snapshot.releaseOnEnd = true
-	if err := snapshot.begin(ctx, first, classes, p.request, viewer, source); err != nil {
+	if err := snapshot.begin(ctx, first, classes, viewer, source); err != nil {
 		return nil, err
 	}
 	opened = true
@@ -112,10 +106,10 @@ func (s *ReadSnapshot) Begin(ctx context.Context, first *pgx.Batch) error {
 	if err != nil {
 		return err
 	}
-	return s.begin(ctx, first, classes, nil, nil, nil)
+	return s.begin(ctx, first, classes, nil, nil)
 }
 
-func (s *ReadSnapshot) begin(ctx context.Context, first *pgx.Batch, classes []Class, request *requestPart, viewer *viewerSettings, source TransactionViewerSource) error {
+func (s *ReadSnapshot) begin(ctx context.Context, first *pgx.Batch, classes []Class, viewer *viewerSettings, source TransactionViewerSource) error {
 	opening := &pgx.Batch{}
 	opening.BeginTx(snapshotOptions)
 	if viewer != nil {
@@ -132,11 +126,10 @@ func (s *ReadSnapshot) begin(ctx context.Context, first *pgx.Batch, classes []Cl
 		return err
 	}
 	state := newSnapshotState()
-	state.runUnder(request, viewer)
+	state.runUnder(viewer)
 	s.tx = newClassedTx(nil, state)
 	if source == nil {
 		state.recordBatch(first, classes)
-		s.tx.observer.seeBatch(ctx, first)
 		return s.open(ctx, opening)
 	}
 	if err := s.open(ctx, opening); err != nil {

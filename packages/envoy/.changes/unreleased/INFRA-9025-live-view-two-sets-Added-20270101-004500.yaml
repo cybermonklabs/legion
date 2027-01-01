@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  Dispatch's live view of an agent, its history and the stop of a turn also work for agents that connect to a second set of NATS servers. `DISPATCH_NATIVE_NATS_URLS` names that set, in the form of `NATS_URLS`; Dispatch uses it for the live view alone, with the login and the proxy it uses for `NATS_URLS`. Unset, Dispatch reads one set as before. A list that cannot be read stops Dispatch at startup. A set that is down, or that refuses Dispatch's login, does not: the agents of the other set stay in view, and Dispatch keeps trying. `gcp:Dispatch` and `aws:Dispatch` of envoy-infra set it with `nativeNatsUrls`, and the Compose file passes it on.
-time: 2027-01-01T00:45:00Z
-custom:
-  Issue: INFRA-9025

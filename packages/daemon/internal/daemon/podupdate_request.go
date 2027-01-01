@@ -134,7 +134,7 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 		return refusePodUpdateDisk(issue, pod, step.diskBlocked)
 	}
 	if step.held != "" {
-		return refusePodUpdate(api.PodUpdateLimited, "%s", podUpdateLimitHolds(issue, step))
+		return refusePodUpdate(api.PodUpdateLimited, "%s", podUpdateLimitHolds(issue, step.held, step.heldSet))
 	}
 	if step.opened {
 		s.log.Info("supervise: the project's controller asked for the replacement of this issue's pod; its update round is posted",
@@ -217,13 +217,12 @@ func (s *supervision) podRoundRecorded(ctx context.Context, issue, round string)
 	}), nil
 }
 
-func podUpdateLimitHolds(issue string, step podOpeningStep) string {
-	why := "this daemon opened an update round less than a minute ago"
-	if step.held == limitPodUpdateOpenRounds {
-		why = "that many issues hold an open update round now"
+func podUpdateLimitHolds(issue string, limit podUpdateLimit, number int) string {
+	why := "this daemon opened an update round less than a minute ago. Nothing was opened; ask again in a minute"
+	if limit == limitPodUpdateOpenRounds {
+		why = "that many issues hold an open update round now. Nothing was opened; ask again once one of those rounds ends"
 	}
-	return fmt.Sprintf("the project's %s (%d) holds back the update round of %s: %s. Nothing was opened. None can open before %s",
-		step.held, step.heldSet, issue, why, step.heldNext)
+	return fmt.Sprintf("the project's %s (%d) holds back the update round of %s: %s", limit, number, issue, why)
 }
 
 func refusePodUpdate(refusal api.PodUpdateRefusal, format string, args ...any) (api.PodUpdateResponse, []claim.Token, error) {

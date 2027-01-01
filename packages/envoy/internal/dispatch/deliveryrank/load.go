@@ -286,8 +286,7 @@ func readClosure(ctx context.Context, tx pgx.Tx, candidates []string, readable R
 		), unmet_candidates(key) as (
 			select unnest(issue_unmet_blockers((select jsonb_object_agg(t.key, `+
 		store.IssueBlockerFact("t", "t_delivery", "null::text")+`)
-				from (select distinct unnest($3::text[]) as key) asked join issues t on t.key = asked.key`+
-		store.IssueBlockerDecisionJoin("t", "$3")+`)))
+				from issues t`+store.IssueBlockerDecisionJoin("t", "$3")+` where t.key = any($3))))
 		), closure(key) as (
 			select issue_key from unfinished_links where target_key in (select key from unmet_candidates)
 			union
@@ -317,9 +316,8 @@ var rankInputs = `
 		select i.key, i.project_key, p.private, p.last_seq as project_seq,
 		       ` + store.ProjectRankRevisionOf("p.key") + ` as project_revision,
 		       i.rank, i.created_at, i.status, i.last_seq, ` + store.IssueRankRevisionOf("i.key") + ` as revision
-		from (select distinct unnest($3::text[]) as key) asked
-		join issues i on i.key = asked.key
-		join readable_projects p on p.key = i.project_key
+		from issues i join readable_projects p on p.key = i.project_key
+		where i.key = any($3::text[])
 	),
 	blockers as (
 		select l.issue_key, issue_unmet_blockers(jsonb_object_agg(l.target_key, ` +
@@ -328,13 +326,18 @@ var rankInputs = `
 		join issues t on t.key = l.target_key` + store.IssueBlockerDecisionJoin("t", `array(select asked.target_key from issue_links asked
 			where asked.kind = 'blocked_by' and asked.issue_key in (select key from subjects))`) + `
 		group by l.issue_key
+	),
+	prerequisites as (
+		select b.issue_key, array(select unnest(b.unmet) intersect select key from subjects) as keys
+		from blockers b
 	)
 	select s.key, s.project_key, s.private, s.project_seq, s.project_revision, s.rank, s.created_at,
-	       s.last_seq, s.revision, case when s.status <> 'done' then coalesce(blockers.unmet, '{}') else '{}' end,
-	       s.status <> 'todo' and s.status <> all(` + unorderedStatusesSQL + `),
+	       s.last_seq, s.revision, coalesce(prerequisites.keys, '{}'),
+	       s.status = 'todo', s.status <> 'todo' and s.status <> all(` + unorderedStatusesSQL + `),
 	       coalesce(cardinality(blockers.unmet), 0) = 0
 	from subjects s
-	left join blockers on blockers.issue_key = s.key`
+	left join blockers on blockers.issue_key = s.key
+	left join prerequisites on prerequisites.issue_key = s.key and s.status <> 'done'`
 
 func (data *Loaded) readInputs(ctx context.Context, tx pgx.Tx, keys []string, readable Readable) (map[string]*rankInput, error) {
 	rows, err := tx.Query(ctx, rankInputs, readable.args(keys)...)
@@ -350,7 +353,7 @@ func (data *Loaded) readInputs(ctx context.Context, tx pgx.Tx, keys []string, re
 		var prerequisites []string
 		if err := rows.Scan(&input.base.Issue, &input.base.Project, &input.base.Private, &projectSeq, &projectRevision,
 			&input.base.Board, &input.base.CreatedAt, &issueSeq, &issueRevision, &prerequisites,
-			&input.standing.Active, &input.standing.Eligible); err != nil {
+			&input.standing.Todo, &input.standing.Active, &input.standing.Eligible); err != nil {
 			return nil, readFailure(ctx, "scan delivery rank inputs", err)
 		}
 		inputs[input.base.Issue] = &input
@@ -367,9 +370,7 @@ func (data *Loaded) readInputs(ctx context.Context, tx pgx.Tx, keys []string, re
 	}
 	for dependent, prerequisites := range links {
 		for _, key := range prerequisites {
-			if prerequisite := inputs[key]; prerequisite != nil {
-				prerequisite.lenders = append(prerequisite.lenders, inputs[dependent])
-			}
+			inputs[key].lenders = append(inputs[key].lenders, inputs[dependent])
 		}
 	}
 	return inputs, nil

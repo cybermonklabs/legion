@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -112,7 +113,7 @@ func testControllerClaimWakesPendingFeed(t *testing.T, replacing bool) {
 	event, other := addFeed("TT"), addFeed("OTHER")
 	deps := rig.deps()
 	deps.WatchControllerClaims = func(ctx context.Context, wake func(project string)) error {
-		return roleresolution.WatchControllerClaims(ctx, rig.client, wake)
+		return roles.WatchControllerClaims(ctx, rig.client, wake)
 	}
 	var releaseScan func()
 	if replacing {

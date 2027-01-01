@@ -169,7 +169,8 @@ var projections = []projection{{
 	rows: `
 		select 'person ' || p.login, '` + graphstore.KindPerson + `', p.login, ''
 		from unnest($1::text[]) p (login)`,
-	nodes: nodesOfKind(graphstore.KindPerson),
+	nodes: `
+		select n.id, '' from graph_nodes n where n.kind = '` + graphstore.KindPerson + `'`,
 }, {
 	name:     graphstore.KindSession,
 	nodeKind: graphstore.KindSession,
@@ -185,7 +186,8 @@ var projections = []projection{{
 	rows: `
 		select 'session ' || s.id, '` + graphstore.KindSession + `', s.id, ''
 		from unnest($1::text[]) s (id) where octet_length(s.id) <= ` + addressBound,
-	nodes: nodesOfKind(graphstore.KindSession),
+	nodes: `
+		select n.id, '' from graph_nodes n where n.kind = '` + graphstore.KindSession + `'`,
 	pastBound: `
 		select count(*) from unnest($1::text[]) s (id) where octet_length(s.id) > ` + addressBound,
 }, {
@@ -198,7 +200,8 @@ var projections = []projection{{
 		select 'role ' || r.name, '` + graphstore.KindRole + `', r.name, ''
 		from unnest($1::text[]) r (name) where octet_length(r.name) <= ` + addressBound,
 	names: roleNames,
-	nodes: nodesOfKind(graphstore.KindRole),
+	nodes: `
+		select n.id, '' from graph_nodes n where n.kind = '` + graphstore.KindRole + `'`,
 	pastBound: `
 		select count(*) from unnest($1::text[]) r (name) where octet_length(r.name) > ` + addressBound,
 }, {
@@ -213,7 +216,9 @@ var projections = []projection{{
 		from unnest($1::text[]) r (name)
 		where octet_length('` + graphstore.KindRole + `/' || r.name) <= ` + addressBound,
 	names: roleNames,
-	nodes: nodesOfKind(graphstore.KindPage) + ` and n.id like '` + graphstore.KindRole + `/%'`,
+	nodes: `
+		select n.id, '' from graph_nodes n
+		where n.kind = '` + graphstore.KindPage + `' and n.id like '` + graphstore.KindRole + `/%'`,
 	pastBound: `
 		select count(*) from unnest($1::text[]) r (name)
 		where octet_length('` + graphstore.KindRole + `/' || r.name) > ` + addressBound,
@@ -379,10 +384,6 @@ var (
 
 var blockRefKinds = `select linked.kind from (` + refs.BlockRefKindsSQL + `) linked (kind)
 			where not ` + kindIn("linked.kind", tieKinds)
-
-func nodesOfKind(kind string) string {
-	return `select n.id, '' from graph_nodes n where n.kind = '` + kind + `'`
-}
 
 func kindIn(column string, kinds []string) string {
 	return column + ` in (` + store.QuoteLiterals(kinds) + `)`

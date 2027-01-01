@@ -31,12 +31,10 @@ import {
   type ReferencedByPage,
   type ReferencedByRead,
   type ReferencedBySurface,
-  type ReferencedByWindow,
   referencedByCountQuery,
   referencedByPagesQuery,
   referencedByRead,
   referencedByView,
-  referencedByWindow,
 } from "./referenced-by-pages";
 
 const CHECKED: Readonly<Record<string, readonly string[]>> = {
@@ -65,7 +63,8 @@ function checked(drawing: ReferencedByDrawing): ReferencedByDrawing {
 }
 
 interface Margin {
-  readonly window: ReferencedByWindow;
+  drawn: number;
+  readonly keep: (window: number) => void;
   readonly unmount: () => void;
 }
 
@@ -106,7 +105,7 @@ class OwnerDriver implements Driver {
 
   #window(): number {
     if (this.#open !== undefined) return this.#open.list.state().window;
-    if (this.#form.page) return this.#margin?.window.rows ?? REFERENCED_BY_PAGE_ROWS;
+    if (this.#form.page) return this.#margin?.drawn ?? REFERENCED_BY_PAGE_ROWS;
     return REFERENCED_BY_PAGE_ROWS;
   }
 
@@ -174,7 +173,9 @@ class OwnerDriver implements Driver {
       referencedByPagesQuery(REFERENCE, this.#form.surface)
     );
     const stopPages = pages.subscribe(() => undefined);
-    const list = this.#read.list(this.#form.page ? margin.window : referencedByWindow());
+    const list = this.#form.page
+      ? this.#read.list(margin.drawn, margin.keep)
+      : this.#read.list(REFERENCED_BY_PAGE_ROWS);
     const close = list.open();
     const stopCount = new QueryObserver(
       this.client,
@@ -205,10 +206,14 @@ class OwnerDriver implements Driver {
   mount(): void {
     if (this.#margin !== undefined) return;
     this.#read = referencedByRead(this.client, REFERENCE, this.#form.surface);
-    this.#margin = {
+    const margin: Margin = {
+      drawn: REFERENCED_BY_PAGE_ROWS,
+      keep: (window) => {
+        margin.drawn = Math.max(REFERENCED_BY_PAGE_ROWS, window);
+      },
       unmount: mountReferencedByMargin(this.client, REFERENCE, this.#form.surface),
-      window: referencedByWindow(),
     };
+    this.#margin = margin;
   }
 
   signOut(): void {

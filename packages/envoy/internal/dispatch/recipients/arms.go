@@ -13,17 +13,16 @@ import (
 )
 
 // Rules are the rules of model that the arms and Statement read, since this package imports no
-// package of the server: as SQL text, model.MentionSessionSQL, whether a delivery reads one of
-// model.DeliveryTakenStatesSQL, model.RoleRoutePattern and model.SessionRoutePattern,
-// model.PersonWordsSQL, which Statement writes as person_words, and the rows of asks' followers,
-// which asks/followrows selects.
+// package of the server: as SQL text, model.MentionSessionSQL and model.MentionAbandonedSQL,
+// model.RoleRoutePattern and model.SessionRoutePattern, model.PersonWordsSQL, which Statement
+// writes as person_words, and the rows of asks' followers, which asks/followrows selects.
 // events.StaticRecipientsRules is the one value every caller passes. Arms and Statement refuse
 // Rules that leave any of them out, since a statement built from them would record no row, or the
 // wrong rows, and say nothing.
 type Rules struct {
-	MentionSession, MentionTaken, PersonWords func(row string) string
-	RoleRoutePattern, SessionRoutePattern     string
-	AskFollowers                              string
+	MentionSession, MentionAbandoned, PersonWords func(row string) string
+	RoleRoutePattern, SessionRoutePattern         string
+	AskFollowers                                  string
 }
 
 func (r Rules) complete() error {
@@ -33,7 +32,7 @@ func (r Rules) complete() error {
 		set  bool
 	}{
 		{"MentionSession", r.MentionSession != nil},
-		{"MentionTaken", r.MentionTaken != nil},
+		{"MentionAbandoned", r.MentionAbandoned != nil},
 		{"RoleRoutePattern", r.RoleRoutePattern != ""},
 		{"SessionRoutePattern", r.SessionRoutePattern != ""},
 		{"PersonWords", r.PersonWords != nil},
@@ -75,10 +74,7 @@ type Payload struct {
 	// Mentions is whether mentions names any mention.
 	Mentions       bool
 	Under, AskedOf string
-	// NodeAuthors are the sessions that wrote the nodes a node.changed names, in the order of nodes
-	// and each once: model.Actor.ActingSession of each node's author. The author of a question or a
-	// post that the write moved is none of them (model.ChangedNode.MovesPost).
-	NodeAuthors []string
+	NodeAuthors    []string
 }
 
 // DecodePayload decodes an event's Payload from the JSON its insert writes. A payload that is no
@@ -117,7 +113,7 @@ func DecodePayload(raw []byte) (Payload, error) {
 	}
 	for _, listed := range listOf(fields["nodes"]) {
 		node := objectOf(listed)
-		if movesPost(node) {
+		if kind := stringOf(node["kind"]); (kind == "ask" || kind == "comment") && stringOf(node["act"]) == "moved" {
 			continue
 		}
 		if author := actingSession(objectOf(node["author"])); author != "" && !slices.Contains(payload.NodeAuthors, author) {
@@ -125,12 +121,6 @@ func DecodePayload(raw []byte) (Payload, error) {
 		}
 	}
 	return payload, nil
-}
-
-// movesPost is model.ChangedNode.MovesPost of a node as the payload stores it.
-func movesPost(node map[string]json.RawMessage) bool {
-	kind := stringOf(node["kind"])
-	return (kind == "ask" || kind == "comment") && stringOf(node["act"]) == "moved"
 }
 
 func actingSession(actor map[string]json.RawMessage) string {
@@ -173,14 +163,12 @@ func listOf(raw json.RawMessage) []json.RawMessage {
 // arms, Route its number in the table ("1", "2", "3", "4a" … "4g", "5", "6", "7", "8", "9"), and Select a
 // select of (reason, kind, addressee, rank) that may name the statement's CTEs e and owner. Where
 // Follows is set, Select also answers follows: whether the addressee is of the comment's thread
-// and has not left it. Where Undecided is set, Select answers undecided last: whether nothing but an
-// earlier mention of the edited comment, which no attempt has brought to the addressee yet, makes the
-// edit go there.
+// and has not left it.
 type Arm struct {
-	Order              int
-	Route              string
-	Select             string
-	Follows, Undecided bool
+	Order   int
+	Route   string
+	Select  string
+	Follows bool
 }
 
 // Arms answers the arms of the route table that event's type, notify, target, actor and payload
@@ -243,16 +231,6 @@ type armBuilder struct {
 
 func (a *armBuilder) add(order int, route string, sql string) {
 	a.arms = append(a.arms, Arm{Order: order, Route: route, Select: sql})
-}
-
-func (a *armBuilder) addCredits(order int, route, credit, undecided, from string) {
-	columns := "'credit' as reason, 'session' as kind, " + credit + " as addressee, credited.rank"
-	if undecided != "" {
-		columns += ", " + undecided + " as undecided"
-	}
-	a.arms = append(a.arms, Arm{Order: order, Route: route, Undecided: undecided != "", Select: `
-	select ` + columns + `
-	from ` + from})
 }
 
 func (a *armBuilder) param(value, cast string) string {
@@ -368,9 +346,10 @@ func (a *armBuilder) primaryCredits() {
 		routing = []string{"(select owner.claimant = '' and coalesce(owner.route, '') = '' from owner)"}
 	}
 	conditions := a.stays(a.notActor(routing, credit), credit)
-	a.addCredits(3, "3", credit, a.undecided(credit),
-		numbered(PrimaryDocumentAuthors("array["+a.text(*a.event.IssueKey)+"]"), "key, session_id")+` as credited`+
-			where(conditions))
+	a.add(3, "3", `
+	select 'credit' as reason, 'session' as kind, `+credit+` as addressee, credited.rank
+	from `+numbered(PrimaryDocumentAuthors("array["+a.text(*a.event.IssueKey)+"]"), "key, session_id")+` as credited`+
+		where(conditions))
 }
 
 func (a *armBuilder) authors() {
@@ -406,23 +385,16 @@ func (a *armBuilder) threadMembers() {
 	}
 	const member = "reached.session_id"
 	conditions := a.stays(a.notActor(nil, member), member)
-	var leftOut []string
 	if a.claims() {
 		conditions = append(conditions, "(reached.how <> '"+HowDocument+"' or owner.claimant = ''"+a.orMentioned(member)+")")
-		leftOut = append(leftOut, "(reached.how = '"+HowDocument+"' and owner.claimant <> '')")
 	}
 	follows := "reached.how <> '" + HowDocument + "'"
 	if a.orMentioned(member) != "" {
 		follows += " and not " + a.left(member)
 	}
-	columns := follows + " as follows"
-	undecided := a.undecided(member, leftOut...)
-	if undecided != "" {
-		columns += ", " + undecided + " as undecided"
-	}
-	a.arms = append(a.arms, Arm{Order: 4, Route: "4a", Follows: true, Undecided: undecided != "", Select: `
+	a.arms = append(a.arms, Arm{Order: 4, Route: "4a", Follows: true, Select: `
 	select case when reached.how = '` + HowDocument + `' then 'credit' else 'author' end as reason,
-	       'session' as kind, ` + member + ` as addressee, reached.rank, ` + columns + `
+	       'session' as kind, ` + member + ` as addressee, reached.rank, ` + follows + ` as follows
 	from owner
 	cross join ` + numbered(Recipients("array["+thread+"]"), "key, session_id, how") + ` as reached` +
 		where(conditions)})
@@ -442,12 +414,12 @@ func (a *armBuilder) documentCredits() {
 	}
 	const credit = "credited.session_id"
 	conditions := a.stays(a.notActor(nil, credit), credit)
-	var leftOut []string
 	if a.claims() {
 		conditions = append(conditions, "(owner.claimant = ''"+a.orMentioned(credit)+")")
-		leftOut = append(leftOut, "owner.claimant <> ''")
 	}
-	a.addCredits(5, "4b", credit, a.undecided(credit, leftOut...), `owner
+	a.add(5, "4b", `
+	select 'credit' as reason, 'session' as kind, `+credit+` as addressee, credited.rank
+	from owner
 	cross join `+numbered(DocumentSessionAuthors("array["+artifact+"]"), "key, session_id")+` as credited`+
 		where(conditions))
 }
@@ -636,53 +608,22 @@ func (a *armBuilder) left(column string) string {
 		" where gone.session_id = " + column + ")"
 }
 
-func (a *armBuilder) mentioningComment() (string, bool) {
-	if !a.event.Payload.Mentions || (a.event.Type != "comment.created" && a.event.Type != "comment.edited") {
-		return "", false
-	}
-	return a.uuid(a.event.Payload.ID)
-}
-
 func (a *armBuilder) orMentioned(column string) string {
-	comment, ok := a.mentioningComment()
-	switch {
-	case !ok:
-		return ""
-	case a.event.Type == "comment.created":
-		return " or " + named(comment, column, "")
-	}
-	return " or " + editAdds(comment, column) + " or (" + a.attempted(comment, column, "d.state in ('failed', 'pending')") +
-		" and not " + a.attempted(comment, column, a.rules.MentionTaken("d")) + ")"
-}
-
-func (a *armBuilder) undecided(column string, leftOut ...string) string {
-	if a.event.Type != "comment.edited" {
+	if !a.event.Payload.Mentions || (a.event.Type != "comment.created" && a.event.Type != "comment.edited") {
 		return ""
 	}
-	if left := a.left(column); left != "" {
-		leftOut = append(leftOut, left)
-	}
-	if len(leftOut) == 0 {
-		return ""
-	}
-	comment, ok := a.mentioningComment()
+	comment, ok := a.uuid(a.event.Payload.ID)
 	if !ok {
 		return ""
 	}
-	return "((" + strings.Join(leftOut, " or ") + ") and not " + editAdds(comment, column) + ")"
-}
-
-func editAdds(comment, column string) string {
-	return named(comment, column, " and m.added_at = now()")
-}
-
-func named(comment, column, condition string) string {
-	return "exists (select 1 from comment_mentions m where m.comment_id = " + comment + " and m.target = 'session:' || " + column + condition + ")"
-}
-
-func (a *armBuilder) attempted(comment, column, condition string) string {
-	return "exists (select 1 from comment_deliveries d where d.comment_id = " + comment +
-		" and " + a.rules.MentionSession("d") + " = " + column + " and " + condition + ")"
+	named := "exists (select 1 from comment_mentions m where m.comment_id = " + comment + " and m.target = 'session:' || " + column
+	if a.event.Type == "comment.created" {
+		return " or " + named + ")"
+	}
+	return " or " + named + " and m.added_at = now())" +
+		" or exists (select 1 from comment_deliveries d where d.comment_id = " + comment +
+		" and " + a.rules.MentionSession("d") + " = " + column +
+		" and (d.state = 'failed' or (d.state = 'pending' and " + a.rules.MentionAbandoned("d") + ")))"
 }
 
 // numbered selects read's rows, named columns, with each one's place in read's own order as rank:

@@ -81,7 +81,7 @@ func (s *Server) putIssueDesignGates(w http.ResponseWriter, r *http.Request) {
 
 	var issue string
 	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
-		return lockFoundIssueAndRead(ctx, tx, key, issueKeyQuery, &issue)
+		return lockFoundIssueAndRead(ctx, tx, key, `select key from issues where key = $1`, &issue)
 	})
 	if err != nil {
 		s.WriteHandlerError(w, r, core.IssueNotFoundOf(err, key))

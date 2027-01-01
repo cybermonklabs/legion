@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func TestTheSettingPutsTheProgramOfTheNewWayInTheSpecOfAWorkerItNames(t *testing.T) {
+func TestTheSettingPutsTheProgramOfTheNewWayInTheImplementersSpec(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
 	if err != nil {
@@ -30,14 +30,6 @@ func TestTheSettingPutsTheProgramOfTheNewWayInTheSpecOfAWorkerItNames(t *testing
 		want    string
 	}{
 		{name: "the implementer the setting names", role: claim.RoleImplementer, backend: runtime.BackendClaude, named: true,
-			want: shimwire.AgentProgramClaudeCode},
-		{name: "the planner the setting names", role: claim.RolePlanner, backend: runtime.BackendClaude, named: true,
-			want: shimwire.AgentProgramClaudeCode},
-		{name: "the tester the setting names", role: claim.RoleTester, backend: runtime.BackendClaude, named: true,
-			want: shimwire.AgentProgramClaudeCode},
-		{name: "the reviewer the setting names", role: claim.RoleReviewer, backend: runtime.BackendClaude, named: true,
-			want: shimwire.AgentProgramClaudeCode},
-		{name: "the merger the setting names", role: claim.RoleMerger, backend: runtime.BackendClaude, named: true,
 			want: shimwire.AgentProgramClaudeCode},
 		{name: "control: a role the setting does not name", role: claim.RoleReviewer, backend: runtime.BackendClaude},
 		{name: "control: the setting is empty", role: claim.RoleImplementer, backend: runtime.BackendClaude},

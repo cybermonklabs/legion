@@ -20,12 +20,11 @@ export interface Store {
 export function openMail(
   opening: Omit<SessionMailOpening, "host" | "start">,
   store: Store,
-  show: (text: string) => Promise<void>,
-  handledBefore: readonly string[] | Promise<readonly string[]> = []
+  show: (text: string) => Promise<void>
 ): SessionMail {
   const mail: SessionMail = openSessionMail({
     ...opening,
-    start: { ...store.start(), handledBefore },
+    start: store.start(),
     host: {
       give: async (item) => {
         const { id, text } = read(item);
@@ -48,13 +47,8 @@ export function openMail(
 
 function read(item: RoleGiven | SessionGiven): { readonly id: string; readonly text: string } {
   switch (item.kind) {
-    case "message": {
-      const { message_id: id } = item.mail;
-      return {
-        id: item.givenAgain ? `${id} ${item.givenAt}` : id,
-        text: item.envelope.payload_summary,
-      };
-    }
+    case "message":
+      return { id: item.mail.message_id, text: item.envelope.payload_summary };
     case "copy":
       return { id: item.mail.copy, text: item.envelope.payload_summary };
     case "gap": {

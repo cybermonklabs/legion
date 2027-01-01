@@ -492,7 +492,7 @@ func newFilteredWorld(t *testing.T) *filteredWorld {
 	options := filteredServerOptions(t, database)
 	options.Metrics, options.Clock = w.registry, w.clock
 	w.handler, _, w.deps, w.served = testserver.NewRegisteredTestServer(t, options)
-	const bound = apitest.PastTheRun
+	bound := apitest.SharedWaitBound(t)
 	(*api.ServerSearchBoundForTest(w.served)) = bound
 	w.served.MeaningGraphTuning = func(kind store.MeaningGraphKind) store.MeaningGraphKind {
 		w.mu.Lock()

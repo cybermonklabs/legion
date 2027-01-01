@@ -423,6 +423,7 @@ describe("DispatchClient's writes", () => {
       [
         "PUT /api/v2/projects/{key}/legion/daemon",
         "DELETE /api/v2/projects/{key}/legion/daemon",
+        "PUT /api/v2/settings/delivery",
       ].map((route) => ({ by: "sendRoute", key: null, route }))
     );
   });

@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  In Claude Code, a card whose connection to the program closed while the card was on its way is shown
-  again with the line that it may be a repeat. Before, it came again without that line, although the
-  person could have seen it already.
-time: 2026-12-31T23:30:00Z
-custom:
-  Issue: INFRA-8612

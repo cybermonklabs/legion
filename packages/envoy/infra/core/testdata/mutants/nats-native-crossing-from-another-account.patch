@@ -3,7 +3,7 @@
 # must fail: TestEachProgramReachesItsStoresAtNative/role-storage-role-storage
 --- a/packages/envoy/natslayout/native.go
 +++ b/packages/envoy/natslayout/native.go
-@@ -197,7 +197,11 @@
+@@ -231,7 +231,11 @@
  			if err != nil {
  				n.fail(err)
  			}
@@ -14,5 +14,5 @@
 +			}
 +			n.service(from, to, entry, response)
  			takesInfo = takesInfo || strings.HasPrefix(entry, jsAPI)
- 		case todaysAccount(stream) == "":
+ 		case !standsOnTodaysServers(stream):
  			n.fail(fmt.Errorf("natslayout: %s is to call %s, and no server keeps the store %q", to, entry, stream))

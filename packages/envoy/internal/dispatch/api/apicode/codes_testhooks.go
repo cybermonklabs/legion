@@ -16,7 +16,6 @@ var hookCodes []Code
 func HookCodes() []Code { return slices.Clone(hookCodes) }
 
 func declareHook(code Code) Code {
-	code = numbered(code)
 	hookCodes = append(hookCodes, code)
 	return code
 }
@@ -29,12 +28,14 @@ func hookServer(name string, status int) Code {
 	return declareHook(Code{kind: serverKind, otherName: name, otherStatus: status})
 }
 
-// ByName knows a hook's code as it knows a code of All.
+// ByName and a Set know a hook's code as they know a code of All.
 func init() {
-	for _, code := range hookCodes {
+	declared := ordinals()
+	for index, code := range hookCodes {
 		if code.InV2() {
 			byName[code.Name()] = code
 		}
+		declared[code] = len(all) + index
 	}
 }
 

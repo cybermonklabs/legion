@@ -29,7 +29,6 @@ function quietConnection() {
   });
   return {
     isClosed: () => closed,
-    closed: () => ended.promise,
     close,
     drain: close,
     status: () => endsWith(ended.promise),

@@ -124,17 +124,18 @@ func (s *Server) claimWrite(
 	actor model.Actor,
 	decide func(before model.Issue) (claimChange, error),
 ) (claimApplied, error) {
-	mutation := core.GoingMutation(ctx)
-	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		if err := mutation.PrepareIssueWrite(ctx, tx); err != nil {
-			return err
-		}
-		return store.LockOwner(ctx, tx, store.IssueOwner(key))
-	})
+	tx, err := s.Begin(ctx)
 	if err != nil {
 		return claimApplied{}, err
 	}
 	defer tx.Rollback(ctx)
+	mutation := core.GoingMutation(ctx)
+	if err := mutation.PrepareIssueWrite(ctx, tx); err != nil {
+		return claimApplied{}, err
+	}
+	if err := store.LockOwner(ctx, tx, store.IssueOwner(key)); err != nil {
+		return claimApplied{}, err
+	}
 	before, err := issuekit.Of(s.Server).LoadIssue(ctx, tx, key)
 	if err != nil {
 		return claimApplied{}, err

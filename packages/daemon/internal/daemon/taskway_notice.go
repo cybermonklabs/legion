@@ -50,7 +50,6 @@ type taskwayNotices struct {
 	launches  taskwayLaunchReader
 	authority taskwayLaunchAuthority
 	hold      func(context.Context, string) (taskWorkHold, error)
-	waits     func(context.Context, []store.SavedTaskLaunch) (bool, error)
 	send      func(context.Context, notify.Message) error
 	project   string
 	now       func() time.Time
@@ -64,10 +63,10 @@ type taskwayNotices struct {
 }
 
 func newTaskwayNotices(registry *taskway.Registry, agents *taskway.Agents, launches taskwayLaunchReader, authority taskwayLaunchAuthority,
-	hold func(context.Context, string) (taskWorkHold, error), waits func(context.Context, []store.SavedTaskLaunch) (bool, error),
-	send func(context.Context, notify.Message) error, project string, now func() time.Time, log *slog.Logger,
+	hold func(context.Context, string) (taskWorkHold, error), send func(context.Context, notify.Message) error,
+	project string, now func() time.Time, log *slog.Logger,
 ) *taskwayNotices {
-	return &taskwayNotices{registry: registry, agents: agents, launches: launches, authority: authority, hold: hold, waits: waits, send: send,
+	return &taskwayNotices{registry: registry, agents: agents, launches: launches, authority: authority, hold: hold, send: send,
 		project: project, now: now, log: log, told: map[claim.Token]map[claim.TaskLaunch]*taskNoticeState{},
 		refusals: &taskCustodyRefusals{},
 		pace:     taskNoticePace, taken: make(chan struct{}, 1)}
@@ -132,7 +131,6 @@ func (n *taskwayNotices) tell(ctx context.Context, token claim.Token, run taskwa
 	if len(due) == 0 {
 		return nil
 	}
-	var ready []store.SavedTaskLaunch
 	var sendErrors error
 	for _, row := range due {
 		hold, err := n.hold(ctx, row.Issue)
@@ -160,19 +158,8 @@ func (n *taskwayNotices) tell(ctx context.Context, token claim.Token, run taskwa
 		case !word.Eligible || word.TaskText == nil || word.TaskText.BoundAt == nil:
 			continue
 		}
-		ready = append(ready, row)
-	}
-	if len(ready) == 0 {
-		return sendErrors
-	}
-	// A message would end a wait that the agent declared, so it goes out after the end of that wait.
-	waits, err := n.waits(ctx, open)
-	sendErrors = errors.Join(sendErrors, err)
-	for _, row := range ready {
-		if waits || err != nil {
-			n.askLater(token, row.TaskLaunch)
-		} else {
-			sendErrors = errors.Join(sendErrors, n.sendOne(ctx, token, row))
+		if err := n.sendOne(ctx, token, row); err != nil {
+			sendErrors = errors.Join(sendErrors, err)
 		}
 	}
 	return sendErrors

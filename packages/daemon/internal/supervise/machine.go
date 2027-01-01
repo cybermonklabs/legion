@@ -2921,17 +2921,8 @@ func (m *Machine) failLaunch(ctx context.Context, err error, detail string) erro
 	return errors.Join(err, m.fail(ctx, m.launchFailureCause(err), detail))
 }
 
-// ErrLaunchesRanOut marks the error of a start whose failure spent the claim's last launch.
-var ErrLaunchesRanOut = errors.New("launch failures ran out")
-
-type launchesRanOut struct{ error }
-
-func (e launchesRanOut) Unwrap() error { return e.error }
-
-func (launchesRanOut) Is(target error) bool { return target == ErrLaunchesRanOut }
-
 func (m *Machine) exhaustLaunch(ctx context.Context, err error, detail string) error {
-	return launchesRanOut{errors.Join(err, m.exhaust(ctx, m.launchFailureCause(err), detail))}
+	return errors.Join(err, m.exhaust(ctx, m.launchFailureCause(err), detail))
 }
 
 func (m *Machine) launchFailureCause(err error) FailureCause {

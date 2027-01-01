@@ -6,10 +6,8 @@ sidebar:
 ---
 
 Dispatch records how work reaches production: every merge, deploy and failed run, kept from what
-GitHub reports.
-It keeps this record only in a deployment that has stored delivery settings.
-They name the deploy repository, its workflows, its production jobs, and whose merged pull requests count.
-No page and no `dispatch config` setting shows or changes them.
+GitHub reports. **Settings → Delivery timeline** names the deploy repository, its
+workflows, its production jobs, and whose merged pull requests count.
 Dispatch has no page that shows this record. An old `/delivery` address opens the Inbox, and an old
 `/projects/<KEY>/delivery` or `/projects/<KEY>/pipeline` address opens the project's **Issues** tab.
 
@@ -36,16 +34,16 @@ Dispatch does not count a merge delivery superseded by a reopen with a later Git
 
 Dispatch stores the jobs of a deploy run when the run ends, so a deploy shows then and not when its production job finishes.
 
-A deploy run on `main` that concluded with success and holds no production job of the settings
-never counts as a deploy, and neither does one whose production job lacks the production apply step
-that the settings name. Each reconcile pass logs a warning for such a run of the last 28 days,
+A deploy run on `main` that concluded with success and holds no job named in **Production jobs**
+never counts as a deploy, and neither does one whose production job lists no step named in
+**Production apply step**. Each reconcile pass logs a warning for such a run of the last 28 days,
 once for each run and configuration, from five minutes after the run completed. A renamed production
 job shows there first.
 
-A deploy is a run of the deploy workflow on `main` whose production job succeeded: a job that the
-stored delivery settings name as one (a renamed job has its old and new names there) and, when they
-name a production apply step, one whose step of that name succeeded too, so a run that stood down
-without applying is no deploy.
+A deploy is a run of the deploy workflow on `main` whose production job succeeded: a job named in
+**Production jobs** in **Settings → Delivery timeline** (a renamed job lists its old and new names)
+and, when **Production apply step** names a step, one whose step of that name succeeded too, so a run
+that stood down without applying is no deploy.
 
 A pull request is deployed by the first deploy of its repository, recorded and deployed at or after
 the merge, whose commit holds the merge commit. Dispatch asks GitHub once for each pair of a deploy
