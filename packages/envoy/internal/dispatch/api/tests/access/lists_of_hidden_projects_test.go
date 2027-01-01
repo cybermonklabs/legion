@@ -91,8 +91,6 @@ func plantQuestion(t *testing.T, database *store.Store, person, project, words s
 		graphstore.KindInteraction, id, graphstore.TupleAuthoredBy, graphstore.KindPerson, person)
 }
 
-// plantDeliveryOfAHiddenAgentsMessage gives the person an agent in SEEN that got a direct message from an agent of HIDDEN.
-// That one writes as its person, so the parties of the message don't name it.
 func plantDeliveryOfAHiddenAgentsMessage(t *testing.T, database *store.Store, person string) {
 	t.Helper()
 	agent := "session-of-SEEN-" + uuid.NewString()
@@ -107,8 +105,7 @@ func plantDeliveryOfAHiddenAgentsMessage(t *testing.T, database *store.Store, pe
 }
 
 type listReader struct {
-	name string
-	// session is false for a person at the sign-in and for a personal token.
+	name    string
 	session bool
 	get     func(t *testing.T, target string) *httptest.ResponseRecorder
 	send    func(t *testing.T, method, target string, body any) *httptest.ResponseRecorder
@@ -199,9 +196,8 @@ func TestTheseListsGiveAPrivateProjectToItsMembersAlone(t *testing.T) {
 		target       string
 		seen, hidden []string
 	}{
-		{"/api/v1/settings/project-default-assignees", []string{apitest.SightSeen}, []string{apitest.SightHidden}},
+		{"/api/v2/projects?include=default_assignee", []string{apitest.SightSeen}, []string{apitest.SightHidden}},
 		{"/api/v1/settings/architecture-sources", []string{"acme/seen", "/projects/SEEN/"}, []string{"acme/hidden", "/projects/HIDDEN/", "At work in HIDDEN"}},
-		{"/api/v1/settings/new-issue", []string{"filed-by-hand"}, []string{apitest.SightHiddenSession}},
 		{"/api/v2/settings/new-issue", []string{"filed-by-hand"}, []string{apitest.SightHiddenSession}},
 		{"/api/v1/people/" + apitest.BrokerTestPerson + "/nodes", written(apitest.SightSeen), append(written(apitest.SightHidden), "At work in HIDDEN")},
 		{"/api/v2/nodes?person=" + apitest.BrokerTestPerson, written(apitest.SightSeen), append(written(apitest.SightHidden), "At work in HIDDEN")},
@@ -531,15 +527,11 @@ func TestTheseListsReadAsBeforeWhileNoProjectIsPrivate(t *testing.T) {
 		}
 		return judged, all
 	}
-	// A person's nodes are always held to the project of a check's result, so only the rule for a node tells their hiding
-	// form. Whether the page is shown is a statement of its own. While a project is private, two more statements find the
-	// person's sessions that the reader sees.
 	const ofAProject, ofANode = "->'sees'", access.Marker + "StoreNodeClause"
 	lists := []struct {
 		target, condition string
 		judged, hiding    int
 	}{
-		{"/api/v1/settings/project-default-assignees", ofAProject, 1, 0},
 		{"/api/v1/settings/architecture-sources", ofAProject, 1, 0},
 		{"/api/v2/words?reader=" + url.QueryEscape(apitest.SightOutsider), ofAProject, 1, 0},
 		{"/api/v1/people/" + apitest.BrokerTestPerson + "/nodes", ofANode, 2, 2},

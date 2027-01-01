@@ -82,7 +82,6 @@ go_library(
         "route_api_v1_projects+get.go",
         "route_api_v1_projects+post.go",
         "route_api_v1_projects_{key}_gated-steps+put.go",
-        "route_api_v1_settings_project-default-assignees+get.go",
         "route_api_v1_signins+get.go",
         "route_api_v1_signins_{id}_revoke+post.go",
         "route_api_v1_users+get.go",

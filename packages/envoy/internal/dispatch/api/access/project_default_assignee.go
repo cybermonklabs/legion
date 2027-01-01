@@ -13,38 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-type projectDefaultAssignee struct {
-	Project  string `json:"project"`
-	Assignee string `json:"assignee"`
-}
-
-func (s *Server) listProjectDefaultAssignees(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.ActingPerson(w, r); !ok {
-		return
-	}
-	seen, arguments := core.ProjectRowsSeen(r.Context(), "key")
-	rows, err := s.Deps.Store.Pool.Query(r.Context(), `
-		select key, default_assignee
-		from projects
-		where true`+seen+`
-		order by key
-	`, arguments...)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	defaults, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (projectDefaultAssignee, error) {
-		var entry projectDefaultAssignee
-		err := row.Scan(&entry.Project, &entry.Assignee)
-		return entry, err
-	})
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	core.WriteJSON(w, http.StatusOK, defaults)
-}
-
 func (s *Server) allowedDefaultAssignee(w http.ResponseWriter, r *http.Request, sent string) (string, bool) {
 	if strings.TrimSpace(sent) == "" {
 		core.WriteError(w, r, apicode.InvalidProject,
