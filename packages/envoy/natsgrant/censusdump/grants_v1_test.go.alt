@@ -1,0 +1,11 @@
+package censusdump_test
+
+import "github.com/sjawhar/envoy/natsgrant"
+
+func censusStoreWords() []string {
+	return nil
+}
+
+func censusGrants() (map[string]natsgrant.Permissions, error) {
+	return natsgrant.Grants("ses_census", []string{censusMachine}, []string{censusProject}, "system:serviceaccount:census:daemon", "census")
+}
