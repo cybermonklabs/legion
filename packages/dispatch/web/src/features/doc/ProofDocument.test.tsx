@@ -1,6 +1,6 @@
 import { beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { type EditorView, type ProseMirrorNode, Schema, Y } from "@legion/proof-editor/testing";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 
@@ -26,6 +26,7 @@ import type {
 } from "../../api/types";
 import { heldSends } from "../conversation/held-sends";
 import { marginComposeSendKey } from "../margin/margin-context";
+import { useDocumentOpen, useOpenSentence } from "../margin/open-sentences";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { appKeymap } from "../shell/keymap";
 import { colorForLogin } from "./connection";
@@ -1355,6 +1356,88 @@ test("mark placements are published to the margin after document changes", async
     view.unmount();
   }
 });
+
+test("the sentence of a suggestion is known while its document is shown and connected", async () => {
+  const schema = new Schema({
+    marks: { proofSuggestion: { attrs: { id: {}, kind: {} } } },
+    nodes: {
+      doc: { content: "paragraph+" },
+      paragraph: { content: "inline*", group: "block" },
+      text: { group: "inline" },
+    },
+  });
+  const suggested = (marked: string) =>
+    schema.node("doc", undefined, [
+      schema.node("paragraph", undefined, [
+        schema.text("Bo reads. Ana rests on "),
+        schema.text(marked, [schema.marks.proofSuggestion.create({ id: "s-1", kind: "replace" })]),
+        schema.text("."),
+      ]),
+    ]);
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const created = fake.runtime.createEditor;
+  let state: { doc: ProseMirrorNode } | undefined;
+  fake.runtime.createEditor = async (root, options) => {
+    const handle = await created(root, options);
+    state = handle.view.state as unknown as { doc: ProseMirrorNode };
+    state.doc = suggested("Friday");
+    return handle;
+  };
+  const card = renderHook(() => ({
+    open: useDocumentOpen(artifact.id),
+    sentence: useOpenSentence("s-1"),
+  }));
+  const { connections, editors, status, sync, view } = renderProofDocument({ fake });
+  const shown = { after: ".", before: "Ana rests on ", kind: "replace", marked: "Friday" };
+  const edit = () =>
+    act(() =>
+      connections[0]?.doc.getXmlFragment("prosemirror").insert(0, [new Y.XmlElement("paragraph")])
+    );
+
+  try {
+    expect(card.result.current).toEqual({ open: true, sentence: undefined });
+
+    await sync();
+    await waitFor(() => expect(editors).toHaveLength(1));
+    expect(card.result.current).toEqual({ open: true, sentence: undefined });
+
+    act(() => status("connected"));
+    await waitFor(() => expect(card.result.current.sentence).toMatchObject(shown));
+
+    if (state === undefined) throw new Error("The editor state was not captured.");
+    state.doc = suggested("Monday");
+    edit();
+    await waitFor(() => expect(card.result.current.sentence?.marked).toBe("Monday"));
+
+    act(() => status("offline"));
+    expect(card.result.current).toEqual({ open: true, sentence: undefined });
+
+    act(() => status("connected"));
+    expect(card.result.current.sentence?.marked).toBe("Monday");
+
+    const root = editors[0]?.root;
+    if (root === undefined) throw new Error("The editor has no root.");
+    root.getClientRects = () => [] as unknown as DOMRectList;
+    edit();
+    await waitFor(() => expect(card.result.current).toEqual({ open: false, sentence: undefined }));
+  } finally {
+    view.unmount();
+  }
+});
+
+test.each(["page", "pane"] as const)(
+  "a %s's document that closes takes its sentences back",
+  async (surface) => {
+    const card = renderHook(() => useDocumentOpen(artifact.id));
+    const { sync, view } = renderProofDocument({ surface });
+    await sync();
+    expect(card.result.current).toBe(true);
+
+    view.unmount();
+
+    expect(card.result.current).toBe(false);
+  }
+);
 
 function pressCommentChord(target: Element): boolean {
   const event = new KeyboardEvent("keydown", {

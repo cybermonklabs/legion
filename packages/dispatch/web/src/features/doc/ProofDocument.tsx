@@ -87,6 +87,7 @@ import { DefinePopover } from "../inbox/DefinePopover";
 import { KeptEditsPanel } from "../kept-edits/KeptEdits";
 import { keptInputSettled, recordShownDocument } from "../kept-edits/kept-rows";
 import { useMargin } from "../margin/margin-context";
+import { type MarkedSentence, reportSentences } from "../margin/open-sentences";
 import type { MarginOwner } from "../margin/useMarginItems";
 import { blockFragment } from "../refs/block-reference";
 import { canOpenLink, useLinkOpener } from "../refs/link-open";
@@ -158,6 +159,7 @@ import { RequirementMarks } from "./requirement-marks";
 import { DocumentRuntime } from "./runtime";
 import { compiledBlockSchema, compiledSchemaCreatable } from "./schema";
 import { readLineText, useSpecMarks } from "./spec-marks";
+import { suggestionSentences } from "./suggestion-sentences";
 import { type AskBlockHost, type ServedAsk, servedAskOfBlock } from "./typed-block-drawing";
 import { UnsavedInput } from "./UnsavedInput";
 import { VersionView } from "./VersionView";
@@ -223,6 +225,9 @@ function admissionBlock(error: unknown): AdmissionBlock {
 const NEWER_CONTENT_RELOAD_MS = 60_000;
 
 const FIRST_SYNC_WAIT_MS = 2_500;
+
+const NO_SENTENCES: ReadonlyMap<string, MarkedSentence> = new Map();
+
 function editorAccess(
   page: boolean,
   isClosed: boolean,
@@ -924,6 +929,29 @@ export function ProofDocument({
     [leaveTheCursor]
   );
 
+  const sentenceSource = useRef({}).current;
+  const reportOpenSentencesRef = useRef(() => {});
+  useLayoutEffect(() => {
+    const report = () => {
+      const shown = root.current?.getClientRects().length !== 0 && connection !== "failed";
+      const sentences =
+        connection === "connected" && editorHandle !== undefined
+          ? suggestionSentences(editorHandle.view.state.doc)
+          : NO_SENTENCES;
+      reportSentences(sentenceSource, artifact.id, shown ? sentences : undefined);
+    };
+    reportOpenSentencesRef.current = report;
+    report();
+    if (root.current === null) return;
+    const hidden = new ResizeObserver(report);
+    hidden.observe(root.current);
+    return () => hidden.disconnect();
+  }, [artifact.id, connection, editorHandle, sentenceSource]);
+  useLayoutEffect(
+    () => () => reportSentences(sentenceSource, artifact.id, undefined),
+    [artifact.id, sentenceSource]
+  );
+
   const returnTheCursor = useCallback(() => {
     const construction = constructionRef.current;
     if (construction === undefined) return;
@@ -1050,6 +1078,7 @@ export function ProofDocument({
       const fragment = connection.doc.getXmlFragment(FRAGMENT_NAME);
       let frame = 0;
       const publish = () => {
+        reportOpenSentencesRef.current();
         const report = window.__dispatchPlacementReport;
         const started = report === undefined ? 0 : performance.now();
         const reads = places.reads;
