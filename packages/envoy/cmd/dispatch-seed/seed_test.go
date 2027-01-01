@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -112,9 +113,13 @@ const dropBeforeSearchTable = `
 // database is changed.
 func TestSeedAtASmallScale(t *testing.T) {
 	first, second := storetest.Open(t), storetest.Open(t)
+	facts.DropHandWrittenRows(t, first.Pool)
 	runs := seedAtOnce(t, pairScale, first, second)
 	firstRun := runs[0]
 
+	t.Run("every ask, comment, answer and follower says what the graph says", func(t *testing.T) {
+		storetest.RequireItemsFollowTheGraph(t, first)
+	})
 	t.Run("issue_sessions equals main's group by over the seeded events", func(t *testing.T) {
 		checkSeededPairs(t, first)
 	})
