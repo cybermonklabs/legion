@@ -446,7 +446,7 @@ func (r route) readsLaterPages() bool { return slices.Contains(r.holes, laterPag
 
 func (r route) laterPage(is seedIssue, rng *rand.Rand) (seedIssue, string) {
 	if len(r.laterPages) == 0 {
-		return is, firstPageOffset
+		return is, ""
 	}
 	page := r.laterPages[0]
 	if rng != nil {
@@ -569,7 +569,7 @@ func (r route) renderLoop(ls *loopSeed, at int, rng *rand.Rand, eventHead string
 		case eventHeadHole:
 			b.WriteString(eventHead)
 		case laterPageHole:
-			b.WriteString(firstPageOffset)
+			b.WriteString("{later_page}")
 		default:
 			r.writeIssueList(&b, r.holes[i])
 		}

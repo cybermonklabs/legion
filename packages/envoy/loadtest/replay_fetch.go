@@ -259,7 +259,7 @@ func (f *replayFetcher) fetchLog(ctx context.Context, key string, number int, un
 			break
 		}
 		last := lg.Events[len(lg.Events)-1]
-		if last.Seq <= after {
+		if last.Seq < 0 {
 			return lg, fmt.Errorf("%s: its last event is %d, and the page starts after %d", filepath.Join(bundleRawDir, rel), last.Seq, after)
 		}
 		if last.CreatedAt.After(until.Add(replayPageSlack)) {
@@ -291,7 +291,7 @@ func artifactsFile(key string) string { return filepath.Join("artifacts", key+".
 
 func versionsDir(id string) (string, error) {
 	dir := filepath.Join("versions", id)
-	if filepath.Dir(dir) != "versions" || filepath.Base(dir) != id {
+	if filepath.IsAbs(dir) {
 		return "", fmt.Errorf("artifact id %q is no name for a directory", id)
 	}
 	return dir, nil

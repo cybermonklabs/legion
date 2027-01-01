@@ -158,7 +158,7 @@ func (st *step) readLaterPages(ctx context.Context, a *api) error {
 			continue
 		}
 		if p.loop == nil {
-			if err := p.routes.readLaterPages(ctx, a, p.sf.Issues[:p.active]); err != nil {
+			if err := p.routes.readLaterPages(ctx, a, p.sf.Issues); err != nil {
 				return err
 			}
 		}

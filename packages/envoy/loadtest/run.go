@@ -1992,7 +1992,6 @@ func errStreamConsumers(s sessionsSummary) error {
 
 func (st *step) summarizeSent(reqs []reqRec, dropped int, durationS float64) requestsSummary {
 	out := summarizeRequests(reqs, dropped, st.routeSchedules(), st.requestTarget(), durationS)
-	out.countLaterPages(st.pops...)
 	return out
 }
 

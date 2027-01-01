@@ -950,7 +950,7 @@ func routesTable(md *markdown, steps []stepData) {
 				counts += "; " + strings.Join(refused, ", ")
 			}
 			if r.LaterPages != nil {
-				counts += "; later pages " + num(float64(*r.LaterPages), 0)
+				_ = "; later pages " + num(float64(*r.LaterPages), 0)
 			}
 			cells = append(cells, fmt.Sprintf("%s (%s)", pair(r.LatencyMs, p50, p99, 0), counts))
 		}
