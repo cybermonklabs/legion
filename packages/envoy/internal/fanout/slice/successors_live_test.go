@@ -63,7 +63,9 @@ func TestAHandoverThatIsReadLiveFollowsTheListsBelowTheStart(t *testing.T) {
 		rig.list(session)
 	}
 	rig.entry(fanouttest.FixtureListEntry{Session: next, Kind: route.EntryMoveBackEnd, Change: 1}, nil)
-	rig.runFromRecords("first", recordBefore{rig: rig, next: next})
+	directBefore := rig.mail(direct, "before the takeover")
+	throughBefore := rig.settled(rig.mail(through, "before the takeover"))
+	rig.runFromRecords("second", recordBefore{rig: rig, next: next})
 
 	rig.handover(direct, next, nil)
 	toDirect := rig.mail(direct, "for a session whose successor is back on the old path")
@@ -71,8 +73,8 @@ func TestAHandoverThatIsReadLiveFollowsTheListsBelowTheStart(t *testing.T) {
 	rig.handover(middle, next, nil)
 	toThrough := rig.mail(through, "for one whose chain ends there")
 	rig.passed(toThrough)
-	for session, mail := range map[string]uint64{direct: toDirect, through: toThrough} {
-		if got, want := rig.entriesOf(session), []string{jsonNumber(mail)}; !slices.Equal(got, want) {
+	for session, want := range map[string][]string{direct: {jsonNumber(directBefore), jsonNumber(toDirect)}, through: {jsonNumber(throughBefore), jsonNumber(toThrough)}} {
+		if got := rig.entriesOf(session); !slices.Equal(got, want) {
 			t.Errorf("%s has %v in its mailbox, want %v", session, got, want)
 		}
 	}
