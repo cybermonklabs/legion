@@ -3221,9 +3221,14 @@ func TestEachRuleThatKeepsPlacesOrDropsARunAnswersWhatItChanged(t *testing.T) {
 	}
 }
 
-func suitesReplacedByPairs(suites map[string]actionsSuite, starts map[string]groupStarts) (replaced []string) {
+func suitesReplacedByPairs(suites map[string]actionsSuite, starts map[string]groupStarts) []string {
+	return searchReplacedByPairs(suites, starts, func() {})
+}
+
+func searchReplacedByPairs(suites map[string]actionsSuite, starts map[string]groupStarts, looked func()) (replaced []string) {
 	for oldID, old := range suites {
 		for nextID, next := range suites {
+			looked()
 			if starts[nextID].told && starts[oldID].told && starts[nextID].named && !starts[nextID].skips && starts[nextID].first.After(starts[oldID].last) &&
 				next.whole && (old.whole || old.empty) && !next.lacks && !old.lacks && next.sourced() && next.path == old.path && next.event == old.event &&
 				!old.began.IsZero() && next.began.After(old.began) {
@@ -3276,36 +3281,44 @@ func TestTheRunsThatOthersReplaceAreThoseThatAComparisonOfEachPairFinds(t *testi
 }
 
 // A commit holds hundreds of runs of one workflow, and each write of its record asks which of them
-// others replaced, once for each check name. Eight times the runs may take about eight times as
-// long, not sixty-four times.
+// others replaced, once for each check name. Eight times the runs may take about eight times the
+// looks at a suite, not sixty-four times. The comparison of each pair must break that bound, and
+// the search must count the looks that each suite needs: otherwise the count proves nothing.
 func TestTheSearchForReplacedRunsGrowsWithTheirNumberNotItsSquare(t *testing.T) {
 	t.Parallel()
-	for name, kind := range map[string]actionsSuite{
-		"no suite has ended":                           {},
-		"runs that overlap, so that none replaces one": {whole: true},
+	for _, tc := range []struct {
+		name  string
+		kind  actionsSuite
+		least int
+	}{
+		{name: "no suite has ended", least: 2},
+		{name: "runs that overlap, so that none replaces one", kind: actionsSuite{whole: true}, least: 3},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			fastest := func(runs int) time.Duration {
+			looksOf := func(search func(map[string]actionsSuite, map[string]groupStarts, func()) []string, runs int) (looks int) {
 				suites, starts := map[string]actionsSuite{}, map[string]groupStarts{}
 				for i := range runs {
-					suite := kind
+					suite := tc.kind
 					suite.path, suite.event, suite.began = "ci.yaml", "push", time.Unix(int64(i+1), 0)
 					suites[strconv.Itoa(i)] = suite
 					starts[strconv.Itoa(i)] = groupStarts{told: true, named: true, first: time.Unix(int64(i+1), 0), last: time.Unix(int64(i+1+runs), 0)}
 				}
-				best := time.Hour
-				for range 10 {
-					began := time.Now()
-					if replaced := replacedSuites(suites, starts); len(replaced) != 0 {
-						t.Fatalf("%d of %d suites are replaced, want none", len(replaced), runs)
-					}
-					best = min(best, time.Since(began))
+				if replaced := search(suites, starts, func() { looks++ }); len(replaced) != 0 {
+					t.Fatalf("%d of %d suites are replaced, want none", len(replaced), runs)
 				}
-				return best
+				return looks
 			}
-			if small, large := fastest(250), fastest(2_000); large > 32*small {
-				t.Fatalf("2,000 suites took %s and 250 took %s, %.0f times as long, want about 8 times", large, small, float64(large)/float64(small))
+			const few, many, most = 50, 400, 16
+			small, large := looksOf(searchReplaced, few), looksOf(searchReplaced, many)
+			if small < tc.least*few {
+				t.Fatalf("the search counted %d looks at %d suites, want at least %d for each", small, few, tc.least)
+			}
+			if large > most*small {
+				t.Fatalf("the search took %d looks at %d suites and %d at %d, %d times as many, want about 8 times", large, many, small, few, large/small)
+			}
+			if small, large := looksOf(searchReplacedByPairs, few), looksOf(searchReplacedByPairs, many); large <= most*small {
+				t.Fatalf("the comparison of each pair took %d looks at %d suites and %d at %d, want more than %d times as many", large, many, small, few, most)
 			}
 		})
 	}
