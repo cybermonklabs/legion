@@ -457,6 +457,7 @@ function FirstReadNote({ noun, read }: { noun: string; read: FirstRead }): React
     <ReadNote>
       {read.failed ? (
         <QueryError
+          error={read.error}
           message={`Could not load this ${noun}.`}
           onRetry={read.retry}
           retrying={read.retrying}
@@ -469,6 +470,7 @@ function FirstReadNote({ noun, read }: { noun: string; read: FirstRead }): React
 }
 
 interface StaleRead {
+  readonly error: unknown;
   readonly retry: () => unknown;
   readonly retrying: boolean;
 }
@@ -587,6 +589,7 @@ function ThreadTurns({
         <div ref={readNoteLeft}>
           <ReadNote>
             <QueryError
+              error={stale.error}
               message="Could not refresh this thread. Showing what was last loaded."
               onRetry={stale.retry}
               retryName="Retry loading this thread"
@@ -771,7 +774,7 @@ function CommentThreadBody({
   const gone = failed?.gone === true;
   const refetch = () => comments.refetch();
   const opening = gone
-    ? { failed: true, retry: refetch, retrying: comments.isFetching }
+    ? { error: failed.error, failed: true, retry: refetch, retrying: comments.isFetching }
     : owner === undefined
       ? firstRead(comments, document)
       : firstRead(comments);
@@ -794,7 +797,7 @@ function CommentThreadBody({
       stale={
         failed === undefined || opening !== undefined
           ? undefined
-          : { retry: refetch, retrying: comments.isFetching }
+          : { error: failed.error, retry: refetch, retrying: comments.isFetching }
       }
       thread={thread}
       turnActions={turnActions}

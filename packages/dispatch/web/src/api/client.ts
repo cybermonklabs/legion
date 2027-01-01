@@ -532,6 +532,14 @@ export function isReadRefusal(error: unknown): boolean {
   );
 }
 
+export function canReadAgain(error: unknown): boolean {
+  return !isReadRefusal(error) || isUnauthorized(error) || isNotOfferedYet(error);
+}
+
+export function errorWorthRetry(errors: readonly unknown[]): unknown {
+  return errors.find(canReadAgain) ?? errors[0];
+}
+
 export function isMissingOrForbidden(error: unknown): boolean {
   return error instanceof ApiError && (error.status === 403 || error.status === 404);
 }
@@ -2673,7 +2681,8 @@ export class DispatchApiClient {
     return this.passkeyStep("login/finish", credential);
   }
 
-  logout(): Promise<{ ok: true }> {
+  logout({ sent }: Pick<WriteBounds, "sent"> = {}): Promise<{ ok: true }> {
+    sent?.({ method: "POST", path: "/auth/logout" });
     return this.json<{ ok: true }>("/auth/logout", { method: "POST" });
   }
 

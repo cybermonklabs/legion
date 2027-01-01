@@ -121,6 +121,7 @@ export function MembersSection(): ReactNode {
       </h2>
       {unread === undefined ? null : (
         <QueryError
+          error={members.error}
           message={unread}
           onRetry={() => members.refetch()}
           retrying={members.isFetching}
