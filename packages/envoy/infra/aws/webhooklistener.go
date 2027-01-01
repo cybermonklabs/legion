@@ -28,6 +28,7 @@ type WebhookListenerArgs struct {
 	ApiTokenSecretArn       pulumi.StringInput    `pulumi:"apiTokenSecretArn,optional"`
 	ApiTokenSecretVersionId pulumi.StringInput    `pulumi:"apiTokenSecretVersionId,optional"`
 	SeedSecretArn           pulumi.StringPtrInput `pulumi:"seedSecretArn,optional"`
+	BucketsSeedSecretArn    pulumi.StringPtrInput `pulumi:"bucketsSeedSecretArn,optional"`
 	Webhooks                []string              `pulumi:"webhooks"`
 	GitHubWebhookSecretArn  pulumi.StringPtrInput `pulumi:"githubWebhookSecretArn,optional"`
 	SlackSigningSecretArn   pulumi.StringPtrInput `pulumi:"slackSigningSecretArn,optional"`
@@ -72,9 +73,11 @@ type WebhookListenerArgs struct {
 	AlarmTopicEncryption string             `pulumi:"alarmTopicEncryption,optional"`
 	Administrators       []string           `pulumi:"administrators,optional"`
 	BaseTags             map[string]string  `pulumi:"baseTags,optional"`
-	MetricNamespace      string             `pulumi:"metricNamespace,optional"`
-	NatsServiceArn       pulumi.StringInput `pulumi:"natsServiceArn,optional"`
-	Adopt                bool               `pulumi:"adopt,optional"`
+
+	MetricNamespace       string             `pulumi:"metricNamespace,optional"`
+	NatsServiceArn        pulumi.StringInput `pulumi:"natsServiceArn,optional"`
+	NatsTaskDefinitionArn pulumi.StringInput `pulumi:"natsTaskDefinitionArn,optional"`
+	Adopt                 bool               `pulumi:"adopt,optional"`
 }
 
 type WebhookListener struct {
@@ -106,6 +109,11 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 	}
 	if err := providers.Require(ctx.Context(), webhookListenerType, "aws", opts...); err != nil {
 		return nil, err
+	}
+	if args.BucketsSeedSecretArn != nil {
+		if err := providers.Require(ctx.Context(), webhookListenerType, "command", opts...); err != nil {
+			return nil, err
+		}
 	}
 	if args.ApiTokenSecretArn == nil {
 		if err := providers.Require(ctx.Context(), webhookListenerType, "random", opts...); err != nil {
@@ -217,6 +225,12 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 			return nil, err
 		}
 	}
+	var bucketsSeedArn pulumi.StringOutput
+	if args.BucketsSeedSecretArn != nil {
+		bucketsSeedArn = given("bucketsSeedSecretArn", args.BucketsSeedSecretArn).ApplyT(func(arn string) (string, error) {
+			return arn, checkBucketsSeedARN(arn)
+		}).(pulumi.StringOutput)
+	}
 
 	arns, webhookArns := args.webhookSecretArns(), pulumi.StringMap{}
 	for _, w := range rendering.Webhooks {
@@ -315,7 +329,7 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 		Tags:              tags,
 	}
 	if args.TargetGroupArn != nil {
-		serviceArgs.HealthCheckGracePeriodSeconds = pulumi.Int(120)
+		serviceArgs.HealthCheckGracePeriodSeconds = pulumi.Int(rendering.ListenerStartPeriod)
 		serviceArgs.LoadBalancers = ecs.ServiceLoadBalancerArray{
 			ecs.ServiceLoadBalancerArgs{
 				TargetGroupArn: args.TargetGroupArn,
@@ -333,6 +347,24 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 	}
 	if args.NatsServiceArn != nil {
 		serviceOpts = append(serviceOpts, dependsOnInput(args.NatsServiceArn))
+	}
+	if args.BucketsSeedSecretArn != nil {
+		bucketPolicy, err := newInlinePolicy(ctx, name+"-execution-buckets-seed-read", executionRoleName,
+			bucketsSeedArn.ApplyT(rendering.SecretReadPolicy).(pulumi.StringOutput), child)
+		if err != nil {
+			return nil, err
+		}
+		place := onceTaskPlace{
+			cluster: cluster, securityGroup: taskGroup, region: region,
+			subnets: pulumi.StringArray(network.subnets).ToStringArrayOutput(),
+			waits:   append(slices.Clip(network.egress()), groupRules...),
+		}
+		job, err := newListenerBucketProvisioning(ctx, name, s.family, args, place, logGroup, bucketsSeedArn, executionRole,
+			tags, append(slices.Clip(policies), bucketPolicy), child...)
+		if err != nil {
+			return nil, err
+		}
+		serviceOpts = append(serviceOpts, pulumi.DependsOn([]pulumi.Resource{job}))
 	}
 	service, err := ecs.NewService(ctx, name+"-service", serviceArgs, serviceOpts...)
 	if err != nil {
@@ -428,6 +460,19 @@ func (args *WebhookListenerArgs) resolve(name string) (listenerSettings, error) 
 func (args *WebhookListenerArgs) validate() (bool, error) {
 	if err := seededPlainInput(*args); err != nil {
 		return false, err
+	}
+	if args.BucketsSeedSecretArn != nil {
+		if args.NatsServiceArn == nil {
+			return false, core.InputErrorf("natsServiceArn", "natsServiceArn is required with bucketsSeedSecretArn to locate the ECS service to wait for")
+		}
+		if args.NatsTaskDefinitionArn == nil {
+			return false, core.InputErrorf("natsTaskDefinitionArn", "natsTaskDefinitionArn is required with bucketsSeedSecretArn to wait for the NATS task definition being deployed")
+		}
+	}
+	if arn, ok := args.BucketsSeedSecretArn.(pulumi.String); ok {
+		if err := checkBucketsSeedARN(string(arn)); err != nil {
+			return false, err
+		}
 	}
 	if n := len(args.LogGroupName); n > rendering.MaxListenerLogGroupName {
 		return false, core.InputErrorf("logGroupName", "logGroupName is %d characters, over the %d-character bound: each alarm's description "+

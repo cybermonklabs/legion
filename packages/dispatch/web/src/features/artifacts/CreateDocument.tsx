@@ -11,7 +11,6 @@ import { armHeldClick } from "../../components/held-press";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { refreshOwnerArtifacts } from "./ArtifactUpload";
 import { TitleForm } from "./TitleForm";
@@ -67,14 +66,10 @@ export function DocumentForm({
       {...form}
       busyLabel="Creating…"
       formLabel={NEW_DOCUMENT_LABEL}
-      idle={children}
       submitLabel="Create"
+      unanswered={unanswered === undefined ? undefined : `Document ${unanswered}`}
     >
-      {unanswered === undefined ? null : (
-        <div className="w-full">
-          <LandedWithoutAnswer what={`Document ${unanswered}`} />
-        </div>
-      )}
+      {children}
     </TitleForm>
   );
 }

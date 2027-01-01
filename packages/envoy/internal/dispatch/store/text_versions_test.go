@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
@@ -321,6 +322,7 @@ func TestTheKeywordRelationAnswersEachDeletedPostsDeletedAt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, latestVersion)
+	facts.LoadHandWrittenRows(t, store.Pool)
 	seedCoreWithADefaultAssignee(t, store)
 	deletedAt := time.Date(2026, 11, 1, 10, 30, 0, 123457000, time.UTC)
 	var deletedComment, standingComment, deletedMessage, standingMessage, ask string

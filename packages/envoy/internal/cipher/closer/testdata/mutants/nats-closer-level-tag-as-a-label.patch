@@ -1,0 +1,14 @@
+# nats-closer-level-tag-as-a-label: the tag of the login level counts as a label, so no connection is one without a label.
+# package: ./internal/cipher/closer/
+# must fail: TestALookCutsWhatARowNamesAndNothingElse
+--- a/packages/envoy/internal/cipher/closer/look.go
++++ b/packages/envoy/internal/cipher/closer/look.go
+@@ -293,7 +293,7 @@
+ 		(strings.HasPrefix(each.User, sessionUserPrefix) || slices.Contains(c.o.Services, each.User))
+ }
+ 
+-func isLabel(tag string) bool { return !natslevel.IsTag(tag) }
++func isLabel(tag string) bool { return tag != "" || natslevel.IsTag(tag) }
+ 
+ func (c *Closer) kick(conn *nats.Conn, id connectionID, cut Cut) {
+ 	ctx, cancel := c.o.Clock.WithTimeout(context.Background(), kickWait)

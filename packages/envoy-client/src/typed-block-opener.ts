@@ -1,11 +1,9 @@
-import { directiveNameChar, runOf, TYPED_BLOCK_ID_SHORTCUT_EXCLUDED } from "@legion/contracts";
+import {
+  type DirectiveAttribute,
+  type TypedBlockOpening,
+  typedBlockOpening,
+} from "@legion/contracts";
 import { decodeHTML, replaceCodePoint } from "entities/decode";
-
-export interface DirectiveAttribute {
-  readonly name: string;
-  readonly text: string;
-  readonly quoted: string | undefined;
-}
 
 export function sameAttributeValue(given: DirectiveAttribute, stored: DirectiveAttribute): boolean {
   return (
@@ -16,102 +14,20 @@ export function sameAttributeValue(given: DirectiveAttribute, stored: DirectiveA
   );
 }
 
-interface DirectiveAttributes {
-  readonly attributes: readonly DirectiveAttribute[];
-  readonly gaps: readonly string[];
+export interface TypedOpener extends TypedBlockOpening {
   readonly id: string | undefined;
 }
 
-export interface TypedOpener extends DirectiveAttributes {
-  readonly name: string;
-  readonly colons: number;
-}
-
-export function typedFenceBrace(text: string, at: number): number {
-  const nameStart = at + runOf(text, at, ":");
-  if (nameStart - at < 3) return -1;
-  let brace = nameStart;
-  while (directiveNameChar(text.charAt(brace))) brace++;
-  return brace > nameStart && text.charAt(brace) === "{" ? brace : -1;
-}
-
 export function typedOpenerAt(text: string, at: number): TypedOpener | undefined {
-  const brace = typedFenceBrace(text, at);
-  if (brace === -1) return undefined;
   let end = text.length;
-  while (end > brace + 1 && (text.charAt(end - 1) === " " || text.charAt(end - 1) === "\t")) end--;
-  if (text.charAt(end - 1) !== "}") return undefined;
-  const attributes = directiveAttributes(text.slice(brace + 1, end - 1));
-  if (attributes === undefined) return undefined;
-  const colons = runOf(text, at, ":");
-  return { ...attributes, name: text.slice(at + colons, brace), colons };
-}
-
-function attributeSpace(char: string): boolean {
-  return char === " " || (char >= "\t" && char <= "\r");
-}
-
-const BLOCK_ID_ATTRIBUTE = "blockId";
-
-function directiveAttributes(value: string): DirectiveAttributes | undefined {
-  const attributes: DirectiveAttribute[] = [];
-  const gaps: string[] = [];
-  const named = new Set<string>();
-  let hasId = false;
-  let id: string | undefined;
-  let offset = 0;
-  for (;;) {
-    const gap = offset;
-    while (offset < value.length && attributeSpace(value.charAt(offset))) offset++;
-    gaps.push(value.slice(gap, offset));
-    if (offset === value.length) break;
-    const start = offset;
-    const sigil = value.charAt(start);
-    let name: string;
-    let quoted: string | undefined;
-    if (sigil === "#") {
-      offset = start + 1;
-      while (
-        offset < value.length &&
-        !TYPED_BLOCK_ID_SHORTCUT_EXCLUDED.includes(value.charAt(offset))
-      )
-        offset++;
-      if (offset === start + 1 || hasId) return undefined;
-      hasId = true;
-      id = value.slice(start + 1, offset);
-      name = "id";
-    } else if (sigil === ".") {
-      offset = start + 1;
-      while (offset < value.length && directiveNameChar(value.charAt(offset))) offset++;
-      if (offset === start + 1) return undefined;
-      named.add("class");
-      name = "class";
-    } else {
-      while (offset < value.length && directiveNameChar(value.charAt(offset))) offset++;
-      name = value.slice(start, offset);
-      if (name === "") return undefined;
-      if (name === "id") {
-        const close = value.startsWith('="', offset) ? value.indexOf('"', offset + 2) : -1;
-        if (close === -1 || close === offset + 2 || hasId) return undefined;
-        hasId = true;
-        quoted = value.slice(offset + 2, close);
-        id = decodeDirectiveAttribute(quoted);
-        offset = close + 1;
-      } else {
-        if (name === BLOCK_ID_ATTRIBUTE || named.has(name)) return undefined;
-        named.add(name);
-        if (offset < value.length && value.charAt(offset) !== " ") {
-          const close = value.startsWith('="', offset) ? value.indexOf('"', offset + 2) : -1;
-          if (close === -1) return undefined;
-          quoted = value.slice(offset + 2, close);
-          offset = close + 1;
-        }
-      }
-    }
-    if (offset < value.length && !attributeSpace(value.charAt(offset))) return undefined;
-    attributes.push({ name, text: value.slice(start, offset), quoted });
-  }
-  return { attributes, gaps, id };
+  while (end > at && (text.charAt(end - 1) === " " || text.charAt(end - 1) === "\t")) end--;
+  const opening = typedBlockOpening(text.slice(at, end));
+  if (opening === undefined) return undefined;
+  const id = opening.attributes.find((attribute) => attribute.name === "id");
+  return {
+    ...opening,
+    id: id?.quoted === undefined ? id?.text.slice(1) : decodeDirectiveAttribute(id.quoted),
+  };
 }
 
 function decodeDirectiveAttribute(raw: string): string {

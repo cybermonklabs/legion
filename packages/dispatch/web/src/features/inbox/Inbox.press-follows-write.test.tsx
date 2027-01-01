@@ -502,7 +502,6 @@ test("a Priority pick that may have been made takes its row, so the last row a l
     act(() => priority.focus());
     await user.keyboard("{Enter}");
     await user.keyboard("P2");
-    await user.keyboard("{Enter}");
     await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
     await afterFrameAndTasks();
     await act(() => stopped(save));

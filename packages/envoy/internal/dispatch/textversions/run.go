@@ -29,10 +29,6 @@ const MaxReleaseTimeout = holdRenew
 
 var holdOptions = duty.HoldOptions{TTL: 15 * time.Second, Renew: holdRenew, Margin: 2 * time.Second}
 
-// ShortTestHoldRenewal is the interval used by subprocess failover tests with ShortTestHold.
-// Those tests can observe several renewals without waiting for the deployment's schedule.
-const ShortTestHoldRenewal = 2 * time.Second
-
 const (
 	standbyRetry = 10 * time.Second
 	// failRetryMax bounds the wait after a pass that failed: 1 s after the first failure, doubling
@@ -80,11 +76,10 @@ type Config struct {
 	// processes admitted it (cmd/dispatch). Run takes nothing and writes nothing before, and
 	// nothing at all in a process the registry refuses.
 	Serving <-chan struct{}
-	// Events is signalled after each commit that wrote an event, every 250 ms while an open write
-	// holds the horizon below the newest id, and every 500 ms while the search queue holds a row (the
-	// listener hub's wake on the events channel, events.EventsChannel): the holder's passes run on it,
-	// but while the horizon holds events back only on a signal that finds it moved
-	// (runner.horizonMoved). Nil wakes no pass but the first of each hold and the horizon's own
+	// Events is signalled after each commit that wrote an event, and every 250 ms while an open write
+	// holds the horizon below the newest id (the listener hub's wake on the events channel,
+	// events.EventsChannel): the holder's passes run on it, but while the horizon holds events back
+	// only on a signal that finds it moved (runner.horizonMoved). Nil wakes no pass but the first of each hold and the horizon's own
 	// re-reads.
 	Events <-chan struct{}
 	// Released is signalled after a hold is released (the listener hub's wake on
@@ -94,9 +89,7 @@ type Config struct {
 	// StandbyRetry sets the interval between a standby's tries for the hold, the ticker standBy
 	// runs on the fill's clock. Zero keeps standbyRetry (10 s).
 	StandbyRetry time.Duration
-	// ShortTestHold shortens the test's renewal interval and expiry, not the loss margin or
-	// the SQL that takes, renews, and fences the hold. Deployment callers leave it false.
-	ShortTestHold bool
+	TestHooks    TestHooks
 	// Logger is where the fill logs; nil is slog.Default.
 	Logger *slog.Logger
 	// ReleaseTimeout bounds the holder's release of its hold as Run stops (runner.end): zero, as
@@ -129,14 +122,7 @@ type Config struct {
 	fillHooks
 }
 
-func (c Config) holdOptions() duty.HoldOptions {
-	opts := holdOptions
-	if c.ShortTestHold {
-		opts.Renew = ShortTestHoldRenewal
-		opts.TTL = 3 * ShortTestHoldRenewal
-	}
-	return opts
-}
+func (c Config) holdOptions() duty.HoldOptions { return c.TestHooks.holdOptions(holdOptions) }
 
 // releaseBound is how long the holder's release of its hold may take (runner.end): one renewal
 // interval, or c.ReleaseTimeout where that is set and shorter.
@@ -289,7 +275,7 @@ func (r *runner) tryHold(ctx context.Context) (*duty.Hold, error) {
 	bounded, cancel := r.fill.clock.WithTimeout(ctx, opts.Renew)
 	defer cancel()
 	opts.Clock = r.fill.clock
-	return duty.TryHold(bounded, r.cfg.Leases, fillHoldName, r.fill.holder, opts)
+	return duty.TryHold(bounded, r.cfg.Leases, HoldName, r.fill.holder, opts)
 }
 
 // fillUnder runs the fill's passes under hold until ctx ends or the hold is lost: a pass at once,

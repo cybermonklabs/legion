@@ -529,15 +529,11 @@ func withdrawalEvents(t *testing.T, database *store.Store) []withdrawalEventRow 
 	return recorded
 }
 
-func readWithdrawnMessage(t *testing.T, handler http.Handler, idAndQuery string) model.Message {
+func readWithdrawnMessage(t *testing.T, handler http.Handler, id string) model.Message {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/messages/"+idAndQuery, nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("read message: %d %s", response.Code, response.Body)
-	}
-	read := apitest.DecodeBody[conversations.MessageReadForTest](t, response).Message.Message
+	read := testserver.ReadMessageThread(t, handler, id).Message.Message
 	if len(read.Deliveries) == 0 {
-		t.Fatalf("message %s has no delivery attempts: %s", idAndQuery, response.Body)
+		t.Fatalf("message %s has no delivery attempts: %#v", id, read)
 	}
 	return read
 }
@@ -1046,7 +1042,7 @@ func TestAStopRecordsWhatItWithdrewOnceABusyIssueIsFree(t *testing.T) {
 			limits.Wait, limits.Requests = test.limit, 3
 			database.Pool.SetTurnLimitsForTest(limits)
 			comment := func(body string) *httptest.ResponseRecorder {
-				return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": body}, "alice")
+				return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{"body": body}, "alice")
 			}
 
 			hold := apitest.HoldIssueElsewhere(t, storetest.SecondProcess(t, database), issue)
@@ -1248,7 +1244,8 @@ func TestAReadAtACutCarriesAWithdrawalOnlyFromItsTime(t *testing.T) {
 		cut       time.Time
 		withdrawn bool
 	}{{before, false}, {after, true}} {
-		got := readWithdrawnMessage(t, handler, message.ID+"?as_of="+row.cut.UTC().Format(time.RFC3339Nano)).Deliveries
+		read := apitest.GetRaw(t, handler, "/api/v1/messages/"+message.ID+"?as_of="+row.cut.UTC().Format(time.RFC3339Nano))
+		got := apitest.DecodeAnswer[conversations.MessageReadForTest](t, read).Message.Deliveries
 		if len(got) != 1 || (got[0].WithdrawnAt != nil) != row.withdrawn {
 			t.Fatalf("delivery at %v = %+v, want withdrawal %t", row.cut, got, row.withdrawn)
 		}

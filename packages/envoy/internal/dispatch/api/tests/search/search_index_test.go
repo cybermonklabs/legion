@@ -42,7 +42,7 @@ func TestMeaningScanKeepsCachedStatementsValueAware(t *testing.T) {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	const prepared = "meaning_value_aware_cache"
-	if _, err := tx.Conn().Prepare(ctx, prepared, core.SearchStatementsMeaningScopedForTest(core.SearchKindsStatementsForTest(core.SearchKindsForTest(0)))); err != nil {
+	if _, err := store.ConnForTest(tx).Prepare(ctx, prepared, core.SearchStatementsMeaningScopedForTest(core.SearchKindsStatementsForTest(core.SearchKindsForTest(0)))); err != nil {
 		t.Fatal(err)
 	}
 	vector := embed.Literal(apitest.QueryVector())
@@ -54,7 +54,7 @@ func TestMeaningScanKeepsCachedStatementsValueAware(t *testing.T) {
 		strings.Join(searchSplitValues(literals, vector), ", ") + ")"
 	for execution := 1; execution <= 6; execution++ {
 		var raw []byte
-		if err := tx.QueryRow(ctx, explain).Scan(&raw); err != nil {
+		if err := store.ConnForTest(tx).QueryRow(ctx, explain).Scan(&raw); err != nil {
 			t.Fatalf("execution %d: %v", execution, err)
 		}
 		explaintest.OnePlan(t, raw)
@@ -186,14 +186,14 @@ func withEmbeddingsGraphsBuiltAfter(t *testing.T, ctx context.Context, database 
 	}
 }
 
-func setEmbeddingsTriggers(t testing.TB, ctx context.Context, database *store.Store, action string, triggers ...string) {
+func setTableTriggers(t testing.TB, ctx context.Context, database *store.Store, table, action string, triggers ...string) {
 	t.Helper()
 	actions := make([]string, len(triggers))
 	for at, trigger := range triggers {
 		actions[at] = action + " trigger " + trigger
 	}
-	if _, err := database.Pool.Exec(ctx, "alter table public.embeddings "+strings.Join(actions, ", ")); err != nil {
-		t.Fatalf("%s the triggers %s of embeddings: %v", action, strings.Join(triggers, ", "), err)
+	if _, err := database.Pool.Exec(ctx, "alter table public."+table+" "+strings.Join(actions, ", ")); err != nil {
+		t.Fatalf("%s the triggers %s of %s: %v", action, strings.Join(triggers, ", "), table, err)
 	}
 }
 

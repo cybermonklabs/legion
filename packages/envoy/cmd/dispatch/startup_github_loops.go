@@ -78,10 +78,7 @@ func (startup *startupState) startGitHubLoops() func() {
 			slog.Error("dispatch: open webhook redelivery", "error", err)
 			startup.exitBoot()
 		}
-		redeliveryInterval := redeliver.Interval
-		if boot.RedeliveryInterval > 0 {
-			redeliveryInterval = boot.RedeliveryInterval
-		}
+		redeliveryInterval := cmp.Or(boot.RedeliveryInterval, redeliver.Interval)
 		if sweeper != nil {
 			sweeper.GitHubReads = recordGitHubRead
 			slog.Info("dispatch: redelivering the GitHub App webhook's failed deliveries", "client_id", appCfg.ClientID, "interval", redeliveryInterval, "hook", sweeper.Hook)
@@ -211,10 +208,10 @@ func (startup *startupState) startGitHubLoops() func() {
 	startup.waitMergeReads = func() { waitForJob(mergeReadsStopped) }
 
 	appCtx.Architecture().GitHubReads = recordGitHubRead
-	appCtx.Architecture().ScheduledLog = slog.Default()
 	appCtx.Architecture().PushIntakeHold = delivery.PushIntakeHold()
 	runner.startJob(jobArchitectureImport, func() {
-		architecture.Run(ctx, appCtx.Architecture(), leases.jobs[jobArchitectureImport], boot.ArchitectureImportAtStart || boot.LeaseInterval > 0, cmp.Or(boot.LeaseInterval, architecture.SyncInterval))
+		boot.beforeArchitectureImport(ctx, appCtx.Architecture(), leases.jobs[jobArchitectureImport], boot.LeaseInterval)
+		architecture.Run(ctx, appCtx.Architecture(), leases.jobs[jobArchitectureImport], boot.LeaseInterval)
 	})
 
 	if runner.allows(jobGitHubRateReading) {

@@ -96,6 +96,20 @@ func Provision(t testing.TB, cluster *testnats.Cluster, conn *nats.Conn) {
 	}
 }
 
+// ProvisionMissing makes each of those stores that the servers lack.
+func ProvisionMissing(t testing.TB, cluster *testnats.Cluster, conn *nats.Conn) {
+	t.Helper()
+	js := jetStream(t, conn)
+	for name, config := range Configs() {
+		switch _, err := js.StreamInfo(name); {
+		case errors.Is(err, nats.ErrStreamNotFound):
+			Make(t, cluster, conn, config)
+		case err != nil:
+			t.Fatalf("read the stream %s: %v", name, err)
+		}
+	}
+}
+
 // Lose deletes a stream and makes it again, empty.
 func Lose(t testing.TB, cluster *testnats.Cluster, conn *nats.Conn, stream string) {
 	t.Helper()

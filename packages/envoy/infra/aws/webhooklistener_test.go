@@ -209,7 +209,7 @@ func listenerChildren(t *testing.T, golden string, seed bool) map[string]child {
 			"deploymentMinimumHealthyPercent": float64(100),
 			"deploymentCircuitBreaker":        map[string]any{"enable": true, "rollback": true},
 			"waitForSteadyState":              true,
-			"healthCheckGracePeriodSeconds":   float64(120),
+			"healthCheckGracePeriodSeconds":   float64(300),
 			"enableExecuteCommand":            true,
 			"networkConfiguration": map[string]any{
 				"subnets":        []any{"example-subnet-a", "example-subnet-b"},

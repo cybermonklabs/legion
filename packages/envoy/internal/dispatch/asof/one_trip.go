@@ -82,7 +82,7 @@ func (r *ownReadResults) Close() error {
 	err := r.BatchResults.Close()
 	if !r.ended {
 		r.ended = true
-		endRead(r.ctx, r.tx)
+		store.RollbackDetached(r.ctx, r.tx)
 	}
 	return err
 }

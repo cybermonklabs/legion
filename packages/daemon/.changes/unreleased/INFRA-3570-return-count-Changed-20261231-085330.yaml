@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The pod part of the role prompts (`roles/pod.md`) now counts the returns of a
+  pull request by round: a round that ends with a tester failure, a reviewer
+  request for changes or a CI fix that commits a change is one return, however
+  many of these it holds, and a CI fix that commits no change and whose checks
+  all pass is no return.
+time: 2026-12-31T08:53:30Z
+custom:
+  Issue: INFRA-3570

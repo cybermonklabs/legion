@@ -56,7 +56,7 @@ func TestAStatementPlannedAheadAnswersAsTheStatementPgxSends(t *testing.T) {
 	args := []any{words, []string{words, "", "a,b{}"}, json.RawMessage(`{"q":"it's $1"}`), true, -7, 0.25, &at, (*time.Time)(nil), nil, []byte(`{"b":"\\'"}`), "open's $1", []string{},
 		[]string(nil), json.RawMessage(nil), []byte(nil)}
 	const statement = `select $1::text, $2::text[], $3::jsonb, $4::bool, -$5::int, -$6::float8, $7::timestamptz, $8::timestamptz, $9::text, $10::jsonb, $11::text, $12::text[],
-		$13::text[], $14::jsonb, $15::jsonb, n
+		$13::text[], $14::jsonb, $15::jsonb, '$1', n
 		from generate_series(1, 2) n where $11::text is not null order by n`
 	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -230,6 +230,68 @@ func TestAStatementPlannedAheadEndsAtItsBoundAndFailsAsPgxDoes(t *testing.T) {
 	}
 }
 
+func TestAStatementPlannedAheadIsJudgedBeforeAnythingIsSent(t *testing.T) {
+	t.Parallel()
+	ctx, trace := t.Context(), &tracedStatements{}
+	database := openTestStoreWithPool(t, func(config *pgxpool.Config) { config.ConnConfig.Tracer = trace })
+	readOnly := pgx.TxOptions{AccessMode: pgx.ReadOnly}
+	for name, refused := range map[string]struct {
+		options pgx.TxOptions
+		sql     string
+	}{
+		"a write":                          {readOnly, `delete from projects where $1::bool`},
+		"a lock":                           {readOnly, `select pg_advisory_xact_lock($1::bigint)`},
+		"a read in a writable transaction": {pgx.TxOptions{}, `select 1 where $1::bool`},
+	} {
+		tx, err := database.Pool.BeginTx(ctx, refused.options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		trace.take()
+		var method *RefusedMethodError
+		if _, err := database.Pool.PlanTxStatement(ctx, tx, time.Minute, refused.sql, []any{nil}, 1); !errors.As(err, &method) {
+			t.Errorf("%s planned ahead: %v, want a RefusedMethodError", name, err)
+		}
+		if sent, _ := trace.take(); len(sent) != 0 {
+			t.Errorf("%s planned ahead sent %v before its refusal", name, sent)
+		}
+		if err := tx.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tx, err := database.Pool.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	planned, err := database.Pool.PlanTxStatement(ctx, tx, time.Minute, `select 1 where $1::bool`, []any{nil}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := planned.Query(ctx, time.Minute, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	func() {
+		defer func() {
+			if _, refused := recover().(*RefusedMethodError); !refused {
+				t.Error("the rows of a statement planned ahead give their connection away")
+			}
+		}()
+		_ = rows.Conn()
+	}()
+	rows.Close()
+	if err := errors.Join(rows.Err(), tx.Rollback(ctx)); err != nil {
+		t.Fatal(err)
+	}
+	trace.take()
+	if _, err := planned.Query(ctx, time.Minute, true); !errors.Is(err, pgx.ErrTxClosed) {
+		t.Errorf("a statement planned ahead runs after its transaction: %v, want pgx.ErrTxClosed", err)
+	}
+	if sent, _ := trace.take(); len(sent) != 0 {
+		t.Errorf("a statement planned ahead sent %v after its transaction", sent)
+	}
+}
+
 func TestAReadBesideAnotherReadsItsSnapshotAsItsReader(t *testing.T) {
 	t.Parallel()
 	background := context.Background()
@@ -259,7 +321,7 @@ func TestAReadBesideAnotherReadsItsSnapshotAsItsReader(t *testing.T) {
 		t.Cleanup(cancel)
 		return bound
 	}
-	if tx, err := request.BeginReadBeside(viewed, wait(), snapshot); tx != nil || !errors.Is(err, context.DeadlineExceeded) {
+	if tx, err := request.ImportSnapshotAtOnce(viewed, wait(), snapshot); tx != nil || !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("a read beside another on a full pool answered tx=%v err=%v, want none within its wait", tx, err)
 	}
 	if err := errors.Join(holders[1].Rollback(background), holders[2].Rollback(background)); err != nil {
@@ -274,7 +336,7 @@ func TestAReadBesideAnotherReadsItsSnapshotAsItsReader(t *testing.T) {
 		"a reader who sees no project": {Viewer{}, []int{}},
 	} {
 		ctx := WithViewer(background, reader.viewer)
-		tx, err := request.BeginReadBeside(ctx, background, snapshot)
+		tx, err := request.ImportSnapshotAtOnce(ctx, background, snapshot)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -303,8 +365,14 @@ func TestAReadBesideAnotherReadsItsSnapshotAsItsReader(t *testing.T) {
 	if got := readProbe(t, viewed, begin()); !slices.Equal(got, []int{1, 4}) {
 		t.Errorf("a read of its own reads %v, want the row written after the snapshot too", got)
 	}
-	if tx, err := request.BeginReadBeside(viewed, background, "00000000-00000000-1"); tx != nil || err == nil {
+	if tx, err := request.ImportSnapshotAtOnce(viewed, background, "00000000-00000000-1"); tx != nil || err == nil {
 		t.Errorf("a snapshot nobody exported answered tx=%v err=%v, want it refused", tx, err)
+	}
+	for _, id := range []string{"", "'; select 1", snapshot + "'; select 1", strings.ToLower("0000000A-00000001-1")} {
+		var refused *ImportSnapshotError
+		if tx, err := request.ImportSnapshotAtOnce(viewed, background, id); tx != nil || !errors.As(err, &refused) || refused.ID != id {
+			t.Errorf("%q, no id of a snapshot, answered tx=%v err=%v, want it refused before anything is sent", id, tx, err)
+		}
 	}
 	if err := holders[0].Rollback(background); err != nil {
 		t.Fatal(err)

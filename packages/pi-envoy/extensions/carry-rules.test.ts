@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { HANDLED_ATTEMPT_ENTRY, HOST_RECORD_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { ROLE_ASKED_ENTRY } from "../src/asked-role";
 import { CARD_DELIVERED_ENTRY } from "../src/card-age";
 import { COMMAND_RECEIPT_ENTRY } from "../src/dispatch-command-receipts";
 import { ENDED_SUBAGENT_MAIL_ENTRY } from "../src/ended-subagent-mail";
@@ -49,6 +50,7 @@ const ENVOY_KINDS = [
   REPLAY_DELIVERED_ENTRY,
   REPLAY_NOTICE_ENTRY,
   REPLAY_STATE_ENTRY,
+  ROLE_ASKED_ENTRY,
   RUNTIME_CONTEXT_ENTRY,
   STALE_ASKS_PROMPTED_ENTRY,
   STOP_WITHDRAWN_ENTRY,

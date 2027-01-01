@@ -18,13 +18,7 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/verdict"
 )
 
-func (s *session) typecheck(ctx context.Context, m manifest.Model, depth manifest.Depth) error {
-	tree, err := s.quintTree(ctx, m, treeOptions{})
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(tree)
-	dir := filepath.Join(tree, m.Dir)
+func quintTypecheckFiles(m manifest.Model, depth manifest.Depth) []string {
 	files := []string{filepath.Clean(m.Quint.Main)}
 	add := func(main string) {
 		if file := filepath.Clean(main); main != "" && !slices.Contains(files, file) {
@@ -42,9 +36,19 @@ func (s *session) typecheck(ctx context.Context, m manifest.Model, depth manifes
 	if depth.Faults != nil {
 		add(depth.Faults.Main)
 	}
+	return files
+}
+
+func (s *session) typecheck(ctx context.Context, m manifest.Model, depth manifest.Depth) error {
+	tree, err := s.quintTree(ctx, m, treeOptions{})
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tree)
+	dir := filepath.Join(tree, m.Dir)
 	result := filepath.Join(tree, "typecheck.json")
 	backend := "quint " + s.env["QUINT_VERSION"]
-	for _, file := range files {
+	for _, file := range quintTypecheckFiles(m, depth) {
 		if err := interruptErr(ctx); err != nil {
 			return err
 		}
@@ -134,73 +138,113 @@ func (s *session) quintTest(ctx context.Context, m manifest.Model, depth manifes
 		unique = append(unique, file)
 	}
 	passed := make([]bool, len(unique))
-	runCheckPool(ctx, s.options.Jobs, 1, len(unique), func(ctx context.Context, i int) report.Row {
-		file := unique[i]
-		out, seed := settings.run(ctx, s, m, tree, file, "")
-		bounds := "file=" + file + " samples=" + settings.samples
-		return report.Row{Model: m.ID, Stage: "test", Verdict: verdict.QuintTest(out), Backend: settings.backend, Bounds: bounds, Seed: seed, Elapsed: out.Elapsed}
-	}, func(row report.Row) bool { return unfinishedRows([]report.Row{row}) }, func(i int, row report.Row, used report.Usage) {
-		passed[i] = row.Verdict.Status == verdict.Pass
-		s.time(m.ID, "test", row.Bounds, row.Elapsed, used)
-		s.record(row)
-	})
-	if err := interruptErr(ctx); err != nil {
-		return err
-	}
-	tasks := make(faultTasks)
-	for _, f := range m.TestStageFaults(s.options.Depth) {
-		tasks[f.Name] = func(ctx context.Context) []faultCheck {
-			return oneCheck(ctx, func(ctx context.Context) []report.Row {
-				return []report.Row{s.testFault(ctx, m, f, settings, unique, passed)}
+	formed := make(chan struct{})
+	var formErr error
+	return s.overlap(
+		func(form *session) error {
+			defer close(formed)
+			runCheckPool(ctx, s.options.Jobs, 1, len(unique), func(ctx context.Context, i int) report.Row {
+				file := unique[i]
+				out, seed := settings.run(ctx, form, m, tree, file, "")
+				bounds := "file=" + file + " samples=" + settings.samples
+				return report.Row{Model: m.ID, Stage: "test", Verdict: verdict.QuintTest(out), Backend: settings.backend, Bounds: bounds, Seed: seed, Elapsed: out.Elapsed}
+			}, func(row report.Row) bool { return unfinishedRows([]report.Row{row}) }, func(i int, row report.Row, used report.Usage) {
+				passed[i] = row.Verdict.Status == verdict.Pass
+				form.time(m.ID, "test", row.Bounds, row.Elapsed, used)
+				form.record(row)
 			})
-		}
-	}
-	s.runFaults(ctx, m, tasks, 1, nil)
-	return interruptErr(ctx)
+			formErr = interruptErr(ctx)
+			return formErr
+		},
+		func(copies *session) error {
+			// The fit rule searches the orders in which a deep leg's commands can queue. Copies that queue beside the
+			// other stages give it more orders than it can search.
+			if s.options.Jobs <= 1 || s.options.Depth == "deep" {
+				<-formed
+			}
+			faults := m.TestStageFaults(s.options.Depth)
+			var tested []testedFault
+			runCheckPool(ctx, s.options.Jobs, 1, len(faults), func(ctx context.Context, i int) testedFault {
+				return copies.testFault(ctx, m, faults[i], settings, unique)
+			}, func(t testedFault) bool { return unfinishedChecks(t.checks) }, func(_ int, t testedFault, _ report.Usage) {
+				tested = append(tested, t)
+			})
+			<-formed
+			if formErr != nil {
+				return nil
+			}
+			record := copies.recordFaultChecks(m)
+			for i, t := range tested {
+				record(i, t.settled(unique, passed), report.Usage{})
+			}
+			return interruptErr(ctx)
+		},
+	)
 }
 
-func (s *session) testFault(ctx context.Context, m manifest.Model, f manifest.Fault, settings quintTestRun, files []string, passed []bool) report.Row {
+type testedFault struct {
+	checks  []faultCheck
+	none    report.Row
+	restsOn []int
+}
+
+// A copy can finish before the files that declare its tests have run without the patch. A test that fails there too
+// shows nothing about the fault, so the copy's result counts only once those files have passed.
+func (t testedFault) settled(files []string, passed []bool) []faultCheck {
+	for _, i := range t.restsOn {
+		if !passed[i] {
+			return unmetered(faultError(t.none, "unpatched tests did not pass: "+files[i])...)
+		}
+	}
+	return t.checks
+}
+
+func (s *session) testFault(ctx context.Context, m manifest.Model, f manifest.Fault, settings quintTestRun, files []string) testedFault {
 	match := "^(" + strings.Join(f.Tests, "|") + ")$"
 	bounds := func(file string) string { return "file=" + file + " match=" + match + " samples=" + settings.samples }
 	row := report.Row{Model: m.ID, Property: f.Violates, Fault: f.Name, Stage: "test", Backend: settings.backend, Bounds: bounds("none")}
-	var declaring []string
+	t := testedFault{none: row}
+	undecided := func(rows []report.Row) testedFault {
+		t.checks = unmetered(rows...)
+		return t
+	}
 	for i, file := range files {
 		if !slices.ContainsFunc(m.Quint.Tests, func(t string) bool { return filepath.Join(m.Dir, t) == file }) {
 			continue
 		}
 		source, err := manifest.ReadSource(filepath.Join(s.Root, file))
 		if err != nil {
-			return faultError(row, err.Error())[0]
+			return undecided(faultError(row, err.Error()))
 		}
 		if runs := manifest.QuintRuns(source); slices.ContainsFunc(f.Tests, func(t string) bool { return runs[t] }) {
-			if !passed[i] {
-				return faultError(row, "unpatched tests did not pass: "+file)[0]
-			}
-			declaring = append(declaring, file)
+			t.restsOn = append(t.restsOn, i)
 		}
 	}
-	if len(declaring) == 0 {
-		return faultError(row, "no test file declares "+strings.Join(f.Tests, ", "))[0]
+	if len(t.restsOn) == 0 {
+		return undecided(faultError(row, "no test file declares "+strings.Join(f.Tests, ", ")))
 	}
 	if detail := limitDetail(ctx, ""); detail != "" {
-		return faultError(row, detail)[0]
+		return undecided(faultError(row, detail))
 	}
-	tree, err := s.faultTree(ctx, m, f, treeOptions{})
-	if err != nil {
-		return faultTreeError(ctx, row, err)[0]
-	}
-	defer os.RemoveAll(tree)
-	var outs []checker.Output
-	for _, file := range declaring {
-		out, seed := settings.run(ctx, s, m, tree, file, match)
-		outs = append(outs, out)
-		row.Bounds, row.Seed, row.Verdict = bounds(file), seed, verdict.TestFault(out, f.Tests)
-		if row.Verdict.Status != verdict.Fail {
-			break
+	t.checks = oneCheck(ctx, func(ctx context.Context) []report.Row {
+		tree, err := s.faultTree(ctx, m, f, treeOptions{})
+		if err != nil {
+			return faultTreeError(ctx, row, err)
 		}
-	}
-	row.Elapsed = checker.Elapsed(outs...)
-	return row
+		defer os.RemoveAll(tree)
+		var outs []checker.Output
+		for _, i := range t.restsOn {
+			out, seed := settings.run(ctx, s, m, tree, files[i], match)
+			outs = append(outs, out)
+			row.Bounds, row.Seed, row.Verdict = bounds(files[i]), seed, verdict.TestFault(out, f.Tests)
+			if row.Verdict.Status != verdict.Fail {
+				break
+			}
+		}
+		row.Elapsed = checker.Elapsed(outs...)
+		return []report.Row{row}
+	})
+	return t
 }
 
 func (s *session) rustBackend() string {

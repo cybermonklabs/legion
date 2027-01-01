@@ -93,11 +93,11 @@ func (h *DeliveryHub) Listen(notices *pglisten.Hub) {
 func (h *DeliveryHub) hear(g *hubGeneration, heard hubHeard) {
 	for project := range heard.projects {
 		h.dirtyLegionProject(g, project)
-		h.note(deliveryHubNote{what: "notified", channel: legion.StateChannel, payload: project})
+		h.hooks.note(deliveryHubNote{what: "notified", channel: legion.StateChannel, payload: project})
 	}
 	for issue := range heard.issues {
 		h.dirtyLegionIssue(g, issue)
-		h.note(deliveryHubNote{what: "notified", channel: workflowstore.RunsChannel, payload: issue})
+		h.hooks.note(deliveryHubNote{what: "notified", channel: workflowstore.RunsChannel, payload: issue})
 	}
 	if heard.connected {
 		h.dirtyLegionViews(g)
@@ -115,7 +115,7 @@ func (h *DeliveryHub) hear(g *hubGeneration, heard hubHeard) {
 		h.catchUp(g)
 	}
 	if heard.connected {
-		h.note(deliveryHubNote{what: "connected"})
+		h.hooks.note(deliveryHubNote{what: "connected"})
 	}
 }
 
@@ -135,10 +135,9 @@ func (h *DeliveryHub) intake(g *hubGeneration) {
 		case <-g.ctx.Done():
 			return
 		case <-g.inbox.filled:
+			ended := g.hooks.beforeHear()
 			h.hear(g, g.inbox.take())
-		case done := <-g.barrier:
-			h.catchUp(g)
-			close(done)
+			ended()
 		}
 	}
 }

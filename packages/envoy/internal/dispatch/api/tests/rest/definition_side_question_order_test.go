@@ -188,7 +188,7 @@ func TestAnOwedSideQuestionWhoseWaitEndedBeforeItsSendIsNotSent(t *testing.T) {
 	ctx := context.Background()
 	rig.OweSideQuestion(defined.ID)
 	rig.EndSideQuestionWait(defined.ID)
-	if err := api.ServerResumeSideQuestionForTest(rig.Served, ctx, defined.ID); err != nil {
+	if err := api.ServerResumeSideQuestionForTest(rig.Served, ctx, ctx, defined.ID); err != nil {
 		t.Fatalf("resume definition %s's side question: %v", defined.ID, err)
 	}
 	if frames := rig.DefinitionFrames(defined.ID); len(frames) != 1 {

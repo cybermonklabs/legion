@@ -265,15 +265,20 @@ test("a button draws its icon before its label, hidden from assistive technology
   expect(icon?.getAttribute("aria-hidden")).toBe("true");
 });
 
-test("a button draws a count after its label in parentheses, with the number's text, the unit and the marks it is given", () => {
+test("a button draws a count after its label, with the number's text, the unit and the marks it is given, and its label as a text of its own", () => {
   render(
-    <Button count={{ marks: { "data-history-left": "" }, unit: "left", value: "1234+" }}>
-      Show more
+    <Button count={{ marks: { "data-rows-left": "" }, unit: "left", value: "1234" }}>
+      Show the next five
     </Button>
   );
-  const button = screen.getByRole("button");
-  expect(button.textContent).toBe("Show more (1234+ left)");
-  expect(button.querySelector("[data-history-left]")?.textContent).toBe("1234+");
+  const button = screen.getByRole("button", { name: "Show the next five · 1234 left" });
+  expect(button.querySelector("[data-rows-left]")?.textContent).toBe("1234");
+  expect([...(button.firstElementChild?.childNodes ?? [])].map((one) => one.textContent)).toEqual([
+    "Show the next five",
+    " · ",
+    "1234",
+    " left",
+  ]);
 });
 
 test("a link button takes a second line in a narrow place only where it is told to wrap", () => {
@@ -294,6 +299,21 @@ test("a link button takes a second line in a narrow place only where it is told 
   );
   expect(words()).not.toContain("shrink-0");
   expect(words()).not.toContain("whitespace-nowrap");
+});
+
+test("a small button breaks its words in a narrow place only where it is told to wrap", () => {
+  const { rerender } = render(<Button variant="secondary-small">Show the next 20</Button>);
+  const words = () => [...screen.getByRole("button", { name: "Show the next 20" }).classList];
+  const fits = ["min-w-6", "shrink-0", "whitespace-nowrap"];
+  expect(words()).toEqual(expect.arrayContaining(fits));
+  rerender(
+    <Button variant="secondary-small" wrap>
+      Show the next 20
+    </Button>
+  );
+  expect(words()).toEqual(expect.arrayContaining(["min-w-0", "max-w-full", "wrap-anywhere"]));
+  expect(words().filter((word) => fits.includes(word))).toEqual([]);
+  expect(words()).toContain("any-pointer-coarse:before:min-h-[min(44px,2.75rem)]");
 });
 
 test("a button draws a count before its label where the words start with it", () => {

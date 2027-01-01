@@ -1,0 +1,18 @@
+# nats-cut-new-link-writes-no-row: a new link replaces the old one without a row, so a connection from before it is never cut and a move takes the path before for ended.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestANewLinkLeavesTheOldOneToTheCutAndAMoveWaitsForBoth
+# package: ./cmd/cipherd/
+# must fail: TestTheConnectionsOfAnEndedRightAreCutWithinTenSeconds/a-move-right-after-a-new-link/tcp
+# must fail: TestTheConnectionsOfAnEndedRightAreCutWithinTenSeconds/a-move-right-after-a-new-link/websocket
+--- a/packages/envoy/internal/cipher/sessionpath/change.go
++++ b/packages/envoy/internal/cipher/sessionpath/change.go
+@@ -425,9 +425,6 @@
+ 	if !found {
+ 		return s.setPath(ctx, tx, session, newest.To, link, newest.At)
+ 	}
+-	if _, err := s.endPath(ctx, tx, session, link); err != nil {
+-		return err
+-	}
+ 	if _, err := tx.Exec(ctx, `update `+s.table("session_paths")+` set link = $2 where session = $1`, session, link); err != nil {
+ 		return fmt.Errorf("sessionpath: store the path's new link: %w", err)
+ 	}
