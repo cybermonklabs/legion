@@ -46,6 +46,7 @@ type roomState struct {
 	wordingSearched   sync.Map
 	durableAppends    atomic.Int64
 	settleNext        time.Time
+	unsettledSince    time.Time
 	roomGeneration    uint64
 	editsFrom         uint64
 	editsThrough      uint64
