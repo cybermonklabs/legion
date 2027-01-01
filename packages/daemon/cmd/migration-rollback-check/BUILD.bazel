@@ -10,6 +10,7 @@ go_library(
         "main.go",
         "main_nocgo.go",
         "reads.go",
+        "records.go",
         "replay.go",
         "sql.go",
     ],

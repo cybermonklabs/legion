@@ -137,7 +137,7 @@ func writeBlockRefBatch(ctx context.Context, database *store.Store, batch []bloc
 	addresses := make([]string, 0, len(held))
 	for _, row := range held {
 		tuples = append(tuples, graphstore.Tuple{
-			FromKind: refs.BlockNodeKind, FromID: row.address, Kind: row.kind,
+			FromKind: refs.BlockNodeKind, FromID: row.address, Kind: graphstore.SchemaLink(row.kind),
 			ToKind: row.toKind, ToID: row.toID,
 			At: row.createdAt, Who: backfillActor, SourceEvent: row.event,
 			LegacySourceSeq: row.sourceSeq, Asserted: true,
