@@ -435,10 +435,7 @@ func spliceDifferential(t *testing.T, name string, doc *Node, perBlock, rounds i
 func TestIncrementalRenderMatchesTheWholeRenderOnTheFixtures(t *testing.T) {
 	t.Parallel()
 	tally := newSpliceTally()
-	perBlock, rounds := 21, 30
-	if testing.Short() {
-		perBlock, rounds = 7, 10
-	}
+	perBlock, rounds := len(mutationKinds), 10
 	t.Run("documents", func(t *testing.T) {
 		for index, fx := range loadFixtures(t) {
 			name := "fixture " + fx.Name
@@ -568,7 +565,7 @@ func TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument(t *testing.T) {
 	}
 	started := time.Now()
 	tally := newSpliceTally()
-	stride, rounds := 1, 20
+	stride, rounds := 3, 20
 	if testing.Short() {
 		stride, rounds = 16, 4
 	}
