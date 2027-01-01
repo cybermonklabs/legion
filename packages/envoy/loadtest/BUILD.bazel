@@ -4645,6 +4645,98 @@ go_test(
     ],
 )
 
+# keep
+go_test(
+    name = "loadtest_measure_old_test",
+    size = "small",
+    srcs = [
+        "catalog_fixture_test.go",
+        "neighbour_drive_fixture_test.go",
+        "neighbour_measure_fixture_test.go",
+        "neighbour_measure_old_test.go",
+        "neighbour_profile_fixture_test.go",
+        "neighbour_seed_fixture_test.go",
+        "shape_fixture_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tools = ["git"],
+    deps = [
+        "//packages/envoy/fixtureenv",
+        "//packages/envoy/internal/testpg/testdb",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# keep
+go_test(
+    name = "loadtest_measure_new_test",
+    size = "small",
+    srcs = [
+        "catalog_fixture_test.go",
+        "neighbour_drive_fixture_test.go",
+        "neighbour_measure_fixture_test.go",
+        "neighbour_measure_new_test.go",
+        "neighbour_profile_fixture_test.go",
+        "neighbour_seed_fixture_test.go",
+        "shape_fixture_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tools = ["git"],
+    deps = [
+        "//packages/envoy/fixtureenv",
+        "//packages/envoy/internal/testpg/testdb",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# keep
+go_test(
+    name = "loadtest_drives_old_test",
+    size = "small",
+    srcs = [
+        "catalog_fixture_test.go",
+        "neighbour_drive_fixture_test.go",
+        "neighbour_measure_fixture_test.go",
+        "neighbour_drives_old_test.go",
+        "neighbour_profile_fixture_test.go",
+        "neighbour_seed_fixture_test.go",
+        "shape_fixture_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tools = ["git"],
+    deps = [
+        "//packages/envoy/fixtureenv",
+        "//packages/envoy/internal/testpg/testdb",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+# keep
+go_test(
+    name = "loadtest_drives_new_test",
+    size = "small",
+    srcs = [
+        "catalog_fixture_test.go",
+        "neighbour_drive_fixture_test.go",
+        "neighbour_measure_fixture_test.go",
+        "neighbour_drives_new_test.go",
+        "neighbour_profile_fixture_test.go",
+        "neighbour_seed_fixture_test.go",
+        "shape_fixture_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    tools = ["git"],
+    deps = [
+        "//packages/envoy/fixtureenv",
+        "//packages/envoy/internal/testpg/testdb",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
 # gazelle:exclude neighbour_drive_window_test.go
 # keep
 go_test(

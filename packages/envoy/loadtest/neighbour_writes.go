@@ -469,6 +469,10 @@ func neighbourKeyHalf(cols []string) string {
 // of them. In a table that is filled and emptied most calls start from one of a few rows, since the rows
 // that their keys were read from are gone.
 func neighbourRowsFrom(ident, key, free, lock string) string {
+	if !neighbourHoldsRows {
+		return fmt.Sprintf(`ctid = any(array(select found.ctid from ((select w.ctid from %[1]s as w where w.%[2]s >= $1%[3]s order by w.%[2]s limit $2)
+		union all (select w.ctid from %[1]s as w where w.%[2]s < $1%[3]s order by w.%[2]s limit $2)) as found limit $2))`, ident, key, free)
+	}
 	return fmt.Sprintf(`ctid = any(array(select found.ctid from ((select held.ctid from (select w.ctid from %[1]s as w where w.%[2]s >= $1%[3]s order by w.%[2]s limit $2 for %[4]s of w skip locked) as held)
 		union all (select held.ctid from (select w.ctid from %[1]s as w where w.%[2]s < $1%[3]s order by w.%[2]s limit $2 for %[4]s of w skip locked) as held)) as found limit $2))`, ident, key, free, lock)
 }
@@ -524,3 +528,5 @@ func neighbourWriteByKey(op string, tables []*fillTable, t *fillTable, inserted 
 	}
 	return fmt.Sprintf("delete from %s where %s", t.ident, neighbourRowsFrom(t.ident, k, strings.Join(free, ""), "update")), "", nil
 }
+
+var neighbourHoldsRows = true
