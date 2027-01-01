@@ -4048,3 +4048,51 @@ test("a thread opened in the Threads tab draws its first line while its read is 
     await alice.close();
   }
 });
+
+test("PICTURES New thread on the Threads tab", async ({ browser }, testInfo) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  await createComment(issue.key, { body: "The mirror's clock setting needs a better name." });
+  for (const [width, height] of [
+    [1440, 900],
+    [390, 844],
+  ] as const) {
+    const alice = await asUser(browser, "alice", {
+      hasTouch: width === 390,
+      viewport: { height, width },
+    });
+    try {
+      const page = await alice.newPage();
+      await page.goto(threadsAt(issue.key));
+      await expect(list(page).locator("[data-inbox-row]")).toHaveCount(1);
+      await page
+        .locator("[data-issue-threads-head]")
+        .getByRole("button", { exact: true, name: "New thread" })
+        .click();
+      const composer = page.locator("[data-issue-threads-new]");
+      await expect(composer).toBeVisible();
+      await nextFrames(page);
+      await page.screenshot({ path: testInfo.outputPath(`new-thread-${width}-opened.png`) });
+      const message = composer.getByRole("button", { exact: true, name: "Message" });
+      if ((await message.count()) === 0) continue;
+      await message.click();
+      await composer
+        .getByRole("listbox", { exact: true, name: "Agent" })
+        .locator(`[data-thread-party="session:${THREAD_SESSION.session_id}"]`)
+        .click();
+      await composer
+        .getByRole("textbox", { exact: true, name: "Message" })
+        .fill("Please run the restart test on mirror 3 again.");
+      for (const colorScheme of ["light", "dark"] as const) {
+        await page.emulateMedia({ colorScheme });
+        await nextFrames(page);
+        await page.screenshot({
+          path: testInfo.outputPath(`new-thread-${width}-message-${colorScheme}.png`),
+        });
+      }
+    } finally {
+      await alice.close();
+    }
+  }
+});
