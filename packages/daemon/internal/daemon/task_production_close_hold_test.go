@@ -173,27 +173,6 @@ func TestAnAgentsOrdinaryCloseWithNoMergedHeadAttributedWaitsForTheProductionTas
 	rig.requireProductionHeld(rig.reconcileAfter(before.Revision))
 }
 
-// TestAnAgentsOrdinaryCloseWithNoMergedHeadAttributedOfAnIssueWithNoPostMergeWorkCloses is control (c) with no
-// merged head attributed (detachMergedHead): the Verification configures no work after the merge, so its
-// generated production task holds no close, and an agent's ordinary close passes as on main. The production
-// slot exists and has no report, so a refusal that does not read the Verification fails this control.
-func TestAnAgentsOrdinaryCloseWithNoMergedHeadAttributedOfAnIssueWithNoPostMergeWorkCloses(t *testing.T) {
-	t.Parallel()
-	rig := newHoldRig(t, holdNoPostMergeVerification, false)
-	rig.detachMergedHead()
-	if _, found := holdProductionSlot(rig.snapshot(), rig.taskKey("input")); !found {
-		t.Fatalf("setup: the merged input yielded no production slot:\n%s", holdShow(rig.snapshot()))
-	}
-	status, answer := rig.closeAs(asSession)
-	closed := rig.snapshot()
-	t.Logf("with no merged head attributed, the agent's status write to done of an issue with no post-merge work answered %d %s; "+
-		"Dispatch shows the issue open=%t status %q with the last close %q", status, answer, closed.Open, closed.Status, rig.closeDisposition())
-	if status != http.StatusOK || closed.Open || closed.Status != "done" || rig.closeDisposition() != "ordinary" {
-		t.Errorf("with no merged head attributed, an agent's ordinary close of %s, whose Verification configures no work after the "+
-			"merge, answered %d %s, and Dispatch shows open=%t status %q; want it closed done", rig.issue, status, answer, closed.Open, closed.Status)
-	}
-}
-
 // TestAVerifiedCloseWaitsForTheProductionTasksPass is control (d): the daemon's verified close behaves as on
 // main. It is refused CLOSE_CHECK_PENDING naming the production task while the task has no report, and it closes
 // the issue verified once the task's pass at the merge stands.

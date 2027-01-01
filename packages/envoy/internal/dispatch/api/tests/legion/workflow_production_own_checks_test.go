@@ -404,6 +404,53 @@ func TestAnAgentsCloseIsNotHeldByAProductionTaskWhoseVerificationWaitsForApprova
 	}
 }
 
+// TestAnAgentsCloseWithNoMergedHeadAttributedIsNotHeldByAProductionTaskWhoseVerificationWaitsForApproval
+// is the approval test above with no merged head attributed to the issue (INFRA-10393): the delivered
+// pull request's head row names no issue, while the workflow keeps the merge that the input task
+// reported. The ordinary close then reads no check of the Verification, so the refusal reads it as the
+// production task does (checkkit.RequiredCheckBlocksOf): it waits for approval, the unreported task has
+// no check to run, and an agent's status write to done closes the issue.
+func TestAnAgentsCloseWithNoMergedHeadAttributedIsNotHeldByAProductionTaskWhoseVerificationWaitsForApproval(t *testing.T) {
+	t.Parallel()
+	merge := strings.Repeat("a", 40)
+	f := deliverProductionInput(t, "")
+	apitest.WantStatus(t, "make the project's Verification need approval", apitest.DispatchRequest(t, f.Handler, http.MethodPut,
+		"/api/v1/projects/"+core.LegionProjectOfForTest(f.Issue.Key)+"/gated-steps", map[string]any{"steps": []string{model.GatedStepSpec}}, "alice"), http.StatusOK)
+	apitest.UploadDocument(t, f.Handler, "/api/v1/issues/"+f.Issue.Key, "verification.md", ownCheckAfterMerge)
+	apitest.WriteKnownMergeOnBase(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, f.Issue.Key, "main", merge)
+	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
+	passAfterMerge(t, f, "k1", merge)
+	task := productionTaskOf(t, f)
+	apitest.SeedExec(t, f.Database, "take the issue off the merged head", `update pull_request_heads set issue_key = null
+		where repo = $1 and number = $2`, apitest.SettlementRepo, apitest.SettlementPull)
+	var attributed int
+	if err := f.Database.Pool.QueryRow(t.Context(), `select count(*) from pull_request_heads where issue_key = $1`, f.Issue.Key).Scan(&attributed); err != nil || attributed != 0 {
+		t.Fatalf("setup: %d heads stay attributed to %s (%v), want none", attributed, f.Issue.Key, err)
+	}
+	stored, err := workflowstore.ReadTaskWorkflow(t.Context(), f.Database.Pool, f.Issue.Key)
+	if err != nil || stored.Plan == nil {
+		t.Fatalf("setup: read the stored workflow of %s: %v", f.Issue.Key, err)
+	}
+	input, held := stored.Slot("default/input"), stored.Slot(task.Key)
+	if input == nil || held == nil || held.Cancelled || stored.TaskCloseMerge(input) != merge {
+		t.Fatalf("setup: with no merged head attributed the workflow holds the input %+v and the production task %+v; want the input's "+
+			"delivered merge %s and the task not cancelled", input, held, merge)
+	}
+	closed := apitest.SessionRequest(t, f.Handler, http.MethodPatch, "/api/v1/issues/"+f.Issue.Key, map[string]any{
+		"status": "done", "actor": map[string]any{"kind": "session", "id": "session-0123456789abcdef"},
+	})
+	t.Logf("with no merged head attributed, the agent's write to done with the production task %s unreported and the Verification "+
+		"waiting for approval answered %d %s", task.Key, closed.Code, closed.Body)
+	apitest.RequireTaken(t, "an agent's close with no merged head attributed while the Verification waits for approval", closed, http.StatusOK)
+	var status string
+	if err := f.Database.Pool.QueryRow(t.Context(), `select status from issues where key = $1`, f.Issue.Key).Scan(&status); err != nil {
+		t.Fatalf("read %s's status: %v", f.Issue.Key, err)
+	}
+	if status != "done" {
+		t.Errorf("after the agent's close %s is %q; want done", f.Issue.Key, status)
+	}
+}
+
 func deliverProductionInput(t *testing.T, verification string) testserver.TaskSettlementFixture {
 	t.Helper()
 	rig := testserver.NewTaskWorkflowRig(t)
