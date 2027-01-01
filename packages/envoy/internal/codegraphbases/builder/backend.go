@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -90,6 +91,9 @@ func (b jobStorage) fetch(ctx context.Context) (int64, error) {
 	}
 	targeted := b.job.kind == jobspec.Full || b.job.kind == jobspec.Update
 	if targeted {
+		if !maps.Equal(b.request.Buckets, b.targetPair()) {
+			return 0, &typedReason{reason: "the run's target is read and recorded only with both configured bucket roles verified"}
+		}
 		recorded, err := b.readTarget(ctx)
 		if err != nil {
 			return 0, err
@@ -106,20 +110,23 @@ func (b jobStorage) fetch(ctx context.Context) (int64, error) {
 	}); err != nil {
 		return 0, err
 	}
-	if input.Commit != "" || !targeted {
+	if !targeted {
 		return 0, CheckoutSource(ctx, input)
 	}
 	return 0, b.recordTarget(ctx, input)
 }
 
-func (b jobStorage) readTarget(ctx context.Context) (string, error) {
-	pair := b.request.ProductionBuckets
+func (b jobStorage) targetPair() codegraphbases.BucketPair {
 	if b.request.Test {
-		pair = b.request.TestBuckets
+		return b.request.TestBuckets
 	}
+	return b.request.ProductionBuckets
+}
+
+func (b jobStorage) readTarget(ctx context.Context) (string, error) {
 	readCtx, cancel := context.WithTimeout(ctx, targetReadTimeout)
 	defer cancel()
-	record, found, err := sourcetarget.Read(readCtx, b.store, pair, b.request.Repo, b.request.RepositoryID, b.request.Engine.Hash, b.request.Run)
+	record, found, err := sourcetarget.Read(readCtx, b.store, b.targetPair(), b.request.Repo, b.request.RepositoryID, b.request.Engine.Hash, b.request.Run)
 	if err != nil {
 		return "", &typedReason{reason: "the run's target record could not be read", err: err}
 	}
@@ -137,14 +144,20 @@ func (b jobStorage) readTarget(ctx context.Context) (string, error) {
 }
 
 func (b jobStorage) recordTarget(ctx context.Context, input SourceInputs) error {
-	tip, err := checkoutBranch(ctx, input, b.request.DefaultBranch)
-	if err != nil {
+	candidate, fetched := input.Commit, input.Commit == ""
+	if fetched {
+		tip, err := checkoutBranch(ctx, input, b.request.DefaultBranch)
+		if err != nil {
+			return err
+		}
+		candidate = tip
+	} else if err := CheckoutSource(ctx, input); err != nil {
 		return err
 	}
 	recordCtx, cancel := context.WithTimeout(ctx, targetRecordTimeout)
 	defer cancel()
-	held, err := sourcetarget.Record(recordCtx, b.store, b.request.Buckets, b.request.Repo, b.request.Engine.Hash, sourcetarget.Target{
-		Commit: tip, DefaultBranch: b.request.DefaultBranch, RepositoryID: b.request.RepositoryID, Run: b.request.Run,
+	held, err := sourcetarget.Record(recordCtx, b.store, b.targetPair(), b.request.Repo, b.request.Engine.Hash, sourcetarget.Target{
+		Commit: candidate, DefaultBranch: b.request.DefaultBranch, RepositoryID: b.request.RepositoryID, Run: b.request.Run,
 		Job: b.job.result.Job, PodUID: b.job.result.PodUID, RecordedAt: b.job.now().UTC(),
 	})
 	if err != nil {
@@ -154,10 +167,13 @@ func (b jobStorage) recordTarget(ctx context.Context, input SourceInputs) error 
 		return fmt.Errorf("run %s recorded target %s on branch %q, not on the run's branch %q", b.request.Run, held.Commit, held.DefaultBranch, b.request.DefaultBranch)
 	}
 	b.job.result.TargetCommit = held.Commit
-	if held.Commit == tip {
+	if held.Commit == candidate {
 		return nil
 	}
-	fmt.Fprintf(b.stderr, "run %s already recorded target %s; building it, not the fetched tip %s\n", b.request.Run, held.Commit, tip)
+	if !fetched {
+		return fmt.Errorf("run %s recorded target %s, not commit %s that this attempt checked out", b.request.Run, held.Commit, candidate)
+	}
+	fmt.Fprintf(b.stderr, "run %s already recorded target %s; building it, not the fetched tip %s\n", b.request.Run, held.Commit, candidate)
 	if err := os.RemoveAll(input.Dir); err != nil {
 		return err
 	}
