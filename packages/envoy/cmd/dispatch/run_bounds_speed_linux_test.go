@@ -4,9 +4,11 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net/http"
 	"os"
@@ -19,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/pprof/profile"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -46,6 +49,8 @@ type speedWindow struct {
 type servedLine struct {
 	path                            string
 	elapsed, database, calls, waits int64
+	each                            string
+	elapsedNs, startedNs            int64
 }
 
 func servedLines(output string) []servedLine {
@@ -55,17 +60,326 @@ func servedLines(output string) []servedLine {
 			continue
 		}
 		var fields struct {
-			Path     string `json:"path"`
-			Elapsed  int64  `json:"elapsed_ms"`
-			Database int64  `json:"db_ms"`
-			Calls    int64  `json:"db_calls"`
-			Waits    int64  `json:"db_wait_ms"`
+			Path      string `json:"path"`
+			Elapsed   int64  `json:"elapsed_ms"`
+			Database  int64  `json:"db_ms"`
+			Calls     int64  `json:"db_calls"`
+			Waits     int64  `json:"db_wait_ms"`
+			Each      string `json:"db_each"`
+			ElapsedNs int64  `json:"elapsed_ns"`
+			StartedNs int64  `json:"started_ns"`
 		}
 		if json.Unmarshal([]byte(line), &fields) == nil {
-			lines = append(lines, servedLine{path: fields.Path, elapsed: fields.Elapsed, database: fields.Database, calls: fields.Calls, waits: fields.Waits})
+			lines = append(lines, servedLine{path: fields.Path, elapsed: fields.Elapsed, database: fields.Database, calls: fields.Calls, waits: fields.Waits, each: fields.Each, elapsedNs: fields.ElapsedNs, startedNs: fields.StartedNs})
 		}
 	}
 	return lines
+}
+
+type eachSpan struct {
+	label        string
+	start, spent int64
+}
+
+func spansOf(each string) []eachSpan {
+	var spans []eachSpan
+	if each == "" {
+		return nil
+	}
+	for part := range strings.SplitSeq(each, "|") {
+		at := strings.LastIndexByte(part, '@')
+		if at < 0 {
+			continue
+		}
+		plus := strings.IndexByte(part[at:], '+')
+		if plus < 0 {
+			continue
+		}
+		start, _ := strconv.ParseInt(part[at+1:at+plus], 10, 64)
+		spent, _ := strconv.ParseInt(part[at+plus+1:], 10, 64)
+		spans = append(spans, eachSpan{label: part[:at], start: start, spent: spent})
+	}
+	return spans
+}
+
+func unionOf(spans []eachSpan) (union, extent int64) {
+	if len(spans) == 0 {
+		return 0, 0
+	}
+	sorted := slices.SortedFunc(slices.Values(spans), func(a, b eachSpan) int { return cmp.Compare(a.start, b.start) })
+	from, to := sorted[0].start, sorted[0].start+sorted[0].spent
+	first, last := from, to
+	for _, span := range sorted[1:] {
+		end := span.start + span.spent
+		last = max(last, end)
+		if span.start > to {
+			union += to - from
+			from, to = span.start, end
+			continue
+		}
+		to = max(to, end)
+	}
+	union += to - from
+	return union, last - first
+}
+
+func quantileOf(values []int64, share float64) int64 {
+	if len(values) == 0 {
+		return 0
+	}
+	sorted := slices.Sorted(slices.Values(values))
+	return sorted[min(len(sorted)-1, max(0, int(math.Ceil(share*float64(len(sorted))))-1))]
+}
+
+func markWindows(output string) [][2]int64 {
+	var pauses []int64
+	for line := range strings.Lines(output) {
+		rest, ok := strings.CutPrefix(line, "diag-gc-pause ")
+		if !ok {
+			continue
+		}
+		fields := strings.Fields(rest)
+		if len(fields) != 2 {
+			continue
+		}
+		at, _ := strconv.ParseInt(fields[0], 10, 64)
+		n, _ := strconv.ParseInt(fields[1], 10, 64)
+		for int64(len(pauses)) < n {
+			pauses = append(pauses, at)
+		}
+	}
+	var windows [][2]int64
+	for i := 0; i+1 < len(pauses); i += 2 {
+		windows = append(windows, [2]int64{pauses[i], pauses[i+1]})
+	}
+	return windows
+}
+
+func (w speedWindow) markLines(path string, marks [][2]int64) []string {
+	var fixed []servedLine
+	for _, line := range w.served {
+		if line.path == path {
+			fixed = append(fixed, line)
+		}
+	}
+	if len(fixed) == 0 || len(marks) == 0 {
+		return []string{fmt.Sprintf("marks: UNKNOWN, %d reads and %d mark windows", len(fixed), len(marks))}
+	}
+	from, to := fixed[0].startedNs, fixed[0].startedNs
+	for _, line := range fixed {
+		from, to = min(from, line.startedNs), max(to, line.startedNs+line.elapsedNs)
+	}
+	var marked time.Duration
+	var inWindow, longest int64
+	for _, mark := range marks {
+		if mark[1] > from && mark[0] < to {
+			inWindow++
+			marked += time.Duration(min(mark[1], to) - max(mark[0], from))
+			longest = max(longest, mark[1]-mark[0])
+		}
+	}
+	overlaps := func(line servedLine) bool {
+		for _, mark := range marks {
+			if mark[0] < line.startedNs+line.elapsedNs && mark[1] > line.startedNs {
+				return true
+			}
+		}
+		return false
+	}
+	var over, clear []int64
+	for _, line := range fixed {
+		if overlaps(line) {
+			over = append(over, line.elapsedNs)
+		} else {
+			clear = append(clear, line.elapsedNs)
+		}
+	}
+	slices.SortFunc(fixed, func(a, b servedLine) int { return cmp.Compare(b.elapsedNs, a.elapsedNs) })
+	slowest := fixed[:max(1, len(fixed)/100)]
+	slowOver := 0
+	for _, line := range slowest {
+		if overlaps(line) {
+			slowOver++
+		}
+	}
+	us := func(v int64) float64 { return float64(v) / 1000 }
+	return []string{fmt.Sprintf("marks: %d GC mark phases in the window, %v of its %v marking (%.1f%%), the longest %.0fµs; %d reads overlap a mark phase (p50 %.0fµs, p99 %.0fµs), %d do not (p50 %.0fµs, p99 %.0fµs); of the %d slowest reads %d overlap one",
+		inWindow, marked.Round(time.Millisecond), time.Duration(to-from).Round(time.Millisecond), 100*float64(marked)/float64(max(1, to-from)), us(longest),
+		len(over), us(quantileOf(over, 0.5)), us(quantileOf(over, 0.99)), len(clear), us(quantileOf(clear, 0.5)), us(quantileOf(clear, 0.99)), len(slowest), slowOver)}
+}
+
+func (w speedWindow) eachLines(path string) []string {
+	var fixed []servedLine
+	for _, line := range w.served {
+		if line.path == path {
+			fixed = append(fixed, line)
+		}
+	}
+	if len(fixed) == 0 {
+		return []string{"each: no line of the read"}
+	}
+	slices.SortFunc(fixed, func(a, b servedLine) int { return cmp.Compare(b.elapsedNs, a.elapsedNs) })
+	slowest := fixed[:max(1, len(fixed)/100)]
+	var order []string
+	all, slow := map[string][]int64{}, map[string][]int64{}
+	slowSet := map[int]bool{}
+	for i := range slowest {
+		slowSet[i] = true
+	}
+	var elapsedAll, unionAll, extentAll []int64
+	var elapsedSlow, unionSlow, extentSlow []int64
+	for i, line := range fixed {
+		spans := spansOf(line.each)
+		union, extent := unionOf(spans)
+		elapsedAll, unionAll, extentAll = append(elapsedAll, line.elapsedNs), append(unionAll, union), append(extentAll, extent)
+		if slowSet[i] {
+			elapsedSlow, unionSlow, extentSlow = append(elapsedSlow, line.elapsedNs), append(unionSlow, union), append(extentSlow, extent)
+		}
+		for _, span := range spans {
+			if _, ok := all[span.label]; !ok {
+				order = append(order, span.label)
+			}
+			all[span.label] = append(all[span.label], span.spent)
+			if slowSet[i] {
+				slow[span.label] = append(slow[span.label], span.spent)
+			}
+		}
+	}
+	mean := func(values []int64) float64 {
+		if len(values) == 0 {
+			return 0
+		}
+		var sum int64
+		for _, v := range values {
+			sum += v
+		}
+		return float64(sum) / float64(len(values)) / 1000
+	}
+	us := func(v int64) float64 { return float64(v) / 1000 }
+	lines := []string{fmt.Sprintf("each: %d reads, %d slowest; all: elapsed mean %.0fµs p50 %.0fµs p99 %.0fµs, statements' union mean %.0fµs p99 %.0fµs, first send to last end mean %.0fµs; slowest: elapsed mean %.0fµs, union mean %.0fµs, first send to last end mean %.0fµs",
+		len(fixed), len(slowest), mean(elapsedAll), us(quantileOf(elapsedAll, 0.5)), us(quantileOf(elapsedAll, 0.99)), mean(unionAll), us(quantileOf(unionAll, 0.99)), mean(extentAll),
+		mean(elapsedSlow), mean(unionSlow), mean(extentSlow))}
+	for _, label := range order {
+		values := all[label]
+		lines = append(lines, fmt.Sprintf("each: %.2f a read, p50 %.0fµs p90 %.0fµs p99 %.0fµs max %.0fµs, slowest reads' mean %.0fµs (%d): %s",
+			float64(len(values))/float64(len(fixed)), us(quantileOf(values, 0.5)), us(quantileOf(values, 0.9)), us(quantileOf(values, 0.99)), us(slices.Max(values)),
+			mean(slow[label]), len(slow[label]), label))
+	}
+	for i, line := range fixed[:min(6, len(fixed))] {
+		spans := spansOf(line.each)
+		slices.SortFunc(spans, func(a, b eachSpan) int { return cmp.Compare(a.start, b.start) })
+		var parts []string
+		for _, span := range spans {
+			label := span.label
+			if len(label) > 40 {
+				label = label[:40]
+			}
+			parts = append(parts, fmt.Sprintf("+%.0f %.0fµs %s", us(span.start-spans[0].start), us(span.spent), label))
+		}
+		lines = append(lines, fmt.Sprintf("each, slow read %d: elapsed %.0fµs; %s", i+1, us(line.elapsedNs), strings.Join(parts, "; ")))
+	}
+	return lines
+}
+
+func sortedMicros(reads []time.Duration) string {
+	sorted := slices.Sorted(slices.Values(reads))
+	parts := make([]string, len(sorted))
+	for i, read := range sorted {
+		parts[i] = strconv.FormatInt(read.Microseconds(), 10)
+	}
+	return strings.Join(parts, " ")
+}
+
+func (s *runServer) statementsStart(t *testing.T) bool {
+	t.Helper()
+	pool := s.memory.database.Pool
+	if _, err := pool.Exec(t.Context(), `create extension if not exists pg_stat_statements`); err != nil {
+		t.Logf("c29 statements: UNKNOWN: create extension: %v", err)
+		return false
+	}
+	if _, err := pool.Exec(t.Context(), `select pg_stat_statements_reset()`); err != nil {
+		t.Logf("c29 statements: UNKNOWN: reset: %v", err)
+		return false
+	}
+	return true
+}
+
+var tableUpkeep map[string]int64
+
+func (s *runServer) upkeepNow(t *testing.T) map[string]int64 {
+	t.Helper()
+	counts := map[string]int64{}
+	rows, err := s.memory.database.Pool.Query(t.Context(), `select relname, autovacuum_count, autoanalyze_count from pg_stat_user_tables`)
+	if err != nil {
+		t.Logf("c29 upkeep: %v", err)
+		return counts
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		var vacuums, analyzes int64
+		if err := rows.Scan(&name, &vacuums, &analyzes); err != nil {
+			t.Logf("c29 upkeep: %v", err)
+			return counts
+		}
+		counts[name+" vacuum"], counts[name+" analyze"] = vacuums, analyzes
+	}
+	return counts
+}
+
+func (s *runServer) statementsReset(t *testing.T, on bool) {
+	t.Helper()
+	if !on {
+		return
+	}
+	tableUpkeep = s.upkeepNow(t)
+	if _, err := s.memory.database.Pool.Exec(t.Context(), `select pg_stat_statements_reset()`); err != nil {
+		t.Logf("c29 statements: reset: %v", err)
+	}
+}
+
+func (s *runServer) statementsTop(t *testing.T, on bool, name string, reads int) {
+	t.Helper()
+	if !on {
+		return
+	}
+	now := s.upkeepNow(t)
+	var upkept []string
+	for _, key := range slices.Sorted(maps.Keys(now)) {
+		if now[key] != tableUpkeep[key] {
+			upkept = append(upkept, fmt.Sprintf("%s +%d", key, now[key]-tableUpkeep[key]))
+		}
+	}
+	t.Logf("c29 %s upkeep in the window: %s", name, strings.Join(upkept, ", "))
+	rows, err := s.memory.database.Pool.Query(t.Context(), `select calls, total_exec_time, total_plan_time, mean_exec_time, max_exec_time, stddev_exec_time, rows,
+		shared_blks_hit + shared_blks_read, max_plan_time, left(regexp_replace(query, '\s+', ' ', 'g'), 220)
+		from pg_stat_statements where query not like '%pg_stat_statements%' order by total_exec_time + total_plan_time desc`)
+	if err != nil {
+		t.Logf("c29 %s statements: %v", name, err)
+		return
+	}
+	defer rows.Close()
+	var calls, total, plan float64
+	var n int
+	for rows.Next() {
+		var c, r, blocks int64
+		var exec, planned, mean, most, stddev, mostPlan float64
+		var query string
+		if err := rows.Scan(&c, &exec, &planned, &mean, &most, &stddev, &r, &blocks, &mostPlan, &query); err != nil {
+			t.Logf("c29 %s statements: %v", name, err)
+			return
+		}
+		calls, total, plan = calls+float64(c), total+exec, plan+planned
+		n++
+		line := fmt.Sprintf("%d calls, exec %.1fms (mean %.3fms, max %.3fms, sd %.3fms), plan %.1fms (max %.3fms), %d rows, %d blocks: %s", c, exec, mean, most, stddev, planned, mostPlan, r, blocks, query)
+		if n <= 45 {
+			t.Logf("c29 %s statements: %s", name, line)
+		}
+		if float64(c) >= 0.95*float64(reads) && float64(c) <= 1.3*float64(reads) {
+			t.Logf("c29 %s statements as often as the read: %s", name, line)
+		}
+	}
+	t.Logf("c29 %s statements: all %d statements: %.0f calls, exec %.1fms, plan %.1fms", name, n, calls, total, plan)
 }
 
 func (w speedWindow) servedSplit(path string) string {
@@ -343,10 +657,89 @@ func (s *runServer) timeWindow(t *testing.T, path string) speedWindow {
 type sampled struct {
 	activity       activityCounts
 	postgres, test probeRuns
+	cpu, allocs    []string
 }
 
 func (s sampled) lines() []string {
-	return append(s.activity.lines(), "a statement of fixed work in Postgres: "+s.postgres.String(), "fixed work on a thread of this test: "+s.test.String())
+	return append(append(append(s.activity.lines(), "a statement of fixed work in Postgres: "+s.postgres.String(), "fixed work on a thread of this test: "+s.test.String()), s.cpu...), s.allocs...)
+}
+
+func (s *runServer) profileOf(kind, sampleType string, seconds int, unit time.Duration) ([]string, error) {
+	address := fmt.Sprintf("http://%s/debug/pprof/%s?seconds=%d", s.profiler, kind, seconds)
+	answer, err := http.Get(address)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = answer.Body.Close() }()
+	if answer.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(answer.Body)
+		return nil, fmt.Errorf("GET %s: %d %.300s", address, answer.StatusCode, body)
+	}
+	read, err := profile.Parse(answer.Body)
+	if err != nil {
+		return nil, err
+	}
+	index := len(read.SampleType) - 1
+	for i, one := range read.SampleType {
+		if one.Type == sampleType {
+			index = i
+		}
+	}
+	show := func(v int64) string {
+		if unit == 0 {
+			return fmt.Sprintf("%.1fMiB", float64(v)/(1<<20))
+		}
+		return time.Duration(v).Round(time.Millisecond).String()
+	}
+	flat, cum, site := map[string]int64{}, map[string]int64{}, map[string]int64{}
+	var total int64
+	for _, sample := range read.Sample {
+		value := sample.Value[index]
+		total += value
+		seen := map[string]bool{}
+		nearest := ""
+		for i, location := range sample.Location {
+			for j, line := range location.Line {
+				if line.Function == nil {
+					continue
+				}
+				name := line.Function.Name
+				if i == 0 && j == 0 {
+					flat[name] += value
+				}
+				if !seen[name] {
+					seen[name] = true
+					cum[name] += value
+				}
+				if nearest == "" && strings.HasPrefix(name, "github.com/sjawhar/envoy/") {
+					nearest = name
+				}
+			}
+		}
+		if nearest == "" {
+			nearest = "(outside this repository)"
+		}
+		site[nearest] += value
+	}
+	top := func(label string, values map[string]int64, most int, keep func(string) bool) []string {
+		names := slices.SortedFunc(maps.Keys(values), func(a, b string) int { return cmp.Compare(values[b], values[a]) })
+		var told []string
+		for _, name := range names {
+			if len(told) == most {
+				break
+			}
+			if keep(name) {
+				told = append(told, fmt.Sprintf("%s %s: %s %s", kind, label, show(values[name]), name))
+			}
+		}
+		return told
+	}
+	lines := []string{fmt.Sprintf("%s profile: %s over %ds, %d samples", kind, show(total), seconds, len(read.Sample))}
+	lines = append(lines, top("flat", flat, 30, func(string) bool { return true })...)
+	lines = append(lines, top("nearest", site, 40, func(string) bool { return true })...)
+	lines = append(lines, top("cum", cum, 100, func(name string) bool { return strings.HasPrefix(name, "github.com/sjawhar/envoy/") })...)
+	lines = append(lines, top("cumall", cum, 40, func(name string) bool { return !strings.HasPrefix(name, "github.com/sjawhar/envoy/") })...)
+	return lines, nil
 }
 
 func (s *runServer) sampledWindow(t *testing.T, path string, fixed map[string]bool) (speedWindow, sampled) {
@@ -354,10 +747,12 @@ func (s *runServer) sampledWindow(t *testing.T, path string, fixed map[string]bo
 	stop := make(chan struct{})
 	var sampling sync.WaitGroup
 	var seen sampled
-	var sampleErr, probeErr error
+	var sampleErr, probeErr, cpuErr, allocsErr error
 	sampling.Go(func() { seen.activity, sampleErr = s.sampleActivity(testwait.Context(t), fixed, stop) })
 	sampling.Go(func() { seen.postgres, probeErr = s.probePostgres(testwait.Context(t), stop) })
 	sampling.Go(func() { seen.test = probeGo(stop) })
+	sampling.Go(func() { seen.cpu, cpuErr = s.profileOf("profile", "cpu", 3, time.Nanosecond) })
+	sampling.Go(func() { seen.allocs, allocsErr = s.profileOf("allocs", "alloc_space", 3, 0) })
 	window := s.timeWindow(t, path)
 	close(stop)
 	sampling.Wait()
@@ -366,6 +761,12 @@ func (s *runServer) sampledWindow(t *testing.T, path string, fixed map[string]bo
 	}
 	if probeErr != nil {
 		t.Fatalf("run the fixed statement beside the window: %v", probeErr)
+	}
+	if cpuErr != nil {
+		t.Logf("c29 cpu profile: %v", cpuErr)
+	}
+	if allocsErr != nil {
+		t.Logf("c29 allocs profile: %v", allocsErr)
 	}
 	return window, seen
 }
@@ -415,11 +816,14 @@ func TestRunsLeaveTheServerItsSpeed(t *testing.T) { //nolint:paralleltest // it 
 	s.settle(t)
 	ctx := testwait.Context(t)
 	t.Logf("c29: %s", s.postgresPlaces(ctx))
+	stats := s.statementsStart(t)
+	s.statementsReset(t, stats)
 	before := s.costNow(t)
 	idleFrom := explains.size()
 	idle := s.timeWindow(t, fixed)
 	idleTo := explains.size()
 	idleCost := s.costNow(t).since(before)
+	s.statementsTop(t, stats, "idle", len(idle.reads))
 	t.Logf("c29 idle: %s", idle)
 	t.Logf("c29 idle: %s", idleCost)
 	t.Logf("c29 idle: %s", idleCost.runtimeWords())
@@ -461,20 +865,24 @@ func TestRunsLeaveTheServerItsSpeed(t *testing.T) { //nolint:paralleltest // it 
 	}
 	allWorking()
 	calls, written := s.model.calls.Load(), len(s.words.Requests())
+	s.statementsReset(t, stats)
 	before = s.costNow(t)
 	loadedFrom := explains.size()
 	loaded := s.timeWindow(t, fixed)
 	loadedTo := explains.size()
 	loadedCost := s.costNow(t).since(before)
+	s.statementsTop(t, stats, "loaded", len(loaded.reads))
 	calls, written = s.model.calls.Load()-calls, len(s.words.Requests())-written
 	_, loadedSampled := s.sampledWindow(t, fixed, fixedStatements)
 	s.model.set(0, 0)
 	s.model.setFirst(0)
 	s.writerInstant.Store(true)
 	allWorking()
+	s.statementsReset(t, stats)
 	before = s.costNow(t)
 	instant := s.timeWindow(t, fixed)
 	instantCost := s.costNow(t).since(before)
+	s.statementsTop(t, stats, "instant", len(instant.reads))
 	close(stop)
 	feeding.Wait()
 	if feedErr != nil {
@@ -493,6 +901,15 @@ func TestRunsLeaveTheServerItsSpeed(t *testing.T) { //nolint:paralleltest // it 
 	t.Logf("c29 loaded, the stand-in models answering at once: %s", instantCost)
 	t.Logf("c29 loaded, the stand-in models answering at once: %s", instantCost.runtimeWords())
 	t.Logf("c29 loaded, the stand-in models answering at once: %s", instant.servedSplit(fixed))
+	for _, window := range []struct {
+		name   string
+		window speedWindow
+	}{{"idle", idle}, {"loaded", loaded}, {"instant", instant}} {
+		for _, line := range append(window.window.markLines(fixed, markWindows(s.output.String())), window.window.eachLines(fixed)...) {
+			t.Logf("c29 %s %s", window.name, line)
+		}
+		t.Logf("c29 %s sorted µs: %s", window.name, sortedMicros(window.window.reads))
+	}
 	if explaining {
 		for _, line := range explains.explainWords(idleFrom, idleTo) {
 			t.Logf("c29 idle, explained: %s", line)

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -28,6 +29,7 @@ type timedSpan struct {
 	started    time.Time
 	statements int
 	ended      atomic.Bool
+	label      string
 }
 
 type timedSpanKey struct{}
@@ -40,11 +42,23 @@ func (s *timedSpan) Value(key any) any {
 }
 
 func startTimed(ctx context.Context, statements int) context.Context {
+	return startLabeled(ctx, statements, "")
+}
+
+func startLabeled(ctx context.Context, statements int, sql string) context.Context {
 	timing := accesslog.TimingOf(ctx)
 	if timing == nil {
 		return ctx
 	}
-	return &timedSpan{Context: ctx, timing: timing, started: time.Now(), statements: statements}
+	return &timedSpan{Context: ctx, timing: timing, started: time.Now(), statements: statements, label: labelOf(sql)}
+}
+
+func labelOf(sql string) string {
+	label := strings.Join(strings.Fields(sql), " ")
+	if len(label) > 90 {
+		label = label[:90]
+	}
+	return strings.NewReplacer("|", "/", "@", "a").Replace(label)
 }
 
 func timedSpanOf(ctx context.Context) *timedSpan {
@@ -54,7 +68,9 @@ func timedSpanOf(ctx context.Context) *timedSpan {
 
 func endStatements(ctx context.Context) {
 	if span := timedSpanOf(ctx); span != nil && span.ended.CompareAndSwap(false, true) {
-		span.timing.AddDatabase(time.Since(span.started), span.statements)
+		spent := time.Since(span.started)
+		span.timing.AddDatabase(spent, span.statements)
+		span.timing.AddEach(span.label, span.started, spent)
 	}
 }
 
@@ -62,7 +78,7 @@ func (requestTimer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.T
 	if data.SQL == ClearArguments {
 		return startTimed(ctx, 0)
 	}
-	return startTimed(ctx, 1)
+	return startLabeled(ctx, 1, data.SQL)
 }
 
 func (requestTimer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
@@ -71,14 +87,26 @@ func (requestTimer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQ
 
 func (requestTimer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	statements := 0
+	first := ""
 	if data.Batch != nil {
 		queued, _ := CallersStatements(data.Batch)
 		statements = len(queued)
+		if len(data.Batch.QueuedQueries) > 0 {
+			first = data.Batch.QueuedQueries[0].SQL
+		}
 	}
-	return startTimed(ctx, statements)
+	return startLabeled(ctx, statements, "batch "+first)
 }
 
-func (requestTimer) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+func (requestTimer) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+	if span := timedSpanOf(ctx); span != nil {
+		started := data.ReadStartTime
+		if started.IsZero() {
+			started = time.Now()
+		}
+		span.timing.AddEach("q "+labelOf(data.SQL), started, time.Since(started))
+	}
+}
 
 func (requestTimer) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchEndData) {
 	endStatements(ctx)
@@ -103,6 +131,7 @@ func (t requestTimer) TraceAcquireEnd(ctx context.Context, _ *pgxpool.Pool, _ pg
 	if span := timedSpanOf(ctx); span != nil {
 		waited := time.Since(span.started)
 		span.timing.AddPoolWait(waited)
+		span.timing.AddEach("acquire", span.started, waited)
 		if t.waits != nil {
 			t.waits.Observe(waited.Seconds())
 		}

@@ -4,10 +4,33 @@ import (
 	"context"
 	"log/slog"
 	"os"
+	"runtime/metrics"
+	"strconv"
 	"time"
 
 	"github.com/sjawhar/envoy/eventline"
 )
+
+func init() {
+	go func() {
+		sample := []metrics.Sample{{Name: "/sched/pauses/total/gc:seconds"}}
+		var last uint64
+		for {
+			metrics.Read(sample)
+			var n uint64
+			if sample[0].Value.Kind() == metrics.KindFloat64Histogram {
+				for _, c := range sample[0].Value.Float64Histogram().Counts {
+					n += c
+				}
+			}
+			if n != last {
+				_, _ = os.Stderr.WriteString("diag-gc-pause " + strconv.FormatInt(time.Now().UnixNano(), 10) + " " + strconv.FormatUint(n, 10) + "\n")
+				last = n
+			}
+			time.Sleep(250 * time.Microsecond)
+		}
+	}()
+}
 
 type buildOptions struct {
 	grace time.Duration

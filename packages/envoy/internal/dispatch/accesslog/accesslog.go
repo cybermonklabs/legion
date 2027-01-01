@@ -295,6 +295,17 @@ type Timing struct {
 	horizonWait atomic.Int64
 	githubCalls atomic.Int64
 	accessCheck atomic.Int64
+	eachMu      sync.Mutex
+	each        []string
+}
+
+func (t *Timing) AddEach(label string, started time.Time, spent time.Duration) {
+	if t == nil {
+		return
+	}
+	t.eachMu.Lock()
+	t.each = append(t.each, label+"@"+strconv.FormatInt(started.UnixNano(), 10)+"+"+strconv.FormatInt(int64(spent), 10))
+	t.eachMu.Unlock()
 }
 
 // TimingOf is the Timing of the request whose line ctx carries, or nil for a context that carries
@@ -2072,6 +2083,9 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	if spent := rec.timing.accessCheck.Load(); spent > 0 {
 		attrs = append(attrs, slog.Int64(fieldAccessCheckMS, time.Duration(spent).Milliseconds()), slog.Int64(fieldAccessCheckNS, spent))
 	}
+	rec.timing.eachMu.Lock()
+	attrs = append(attrs, slog.String("db_each", strings.Join(rec.timing.each, "|")), slog.Int64("elapsed_ns", int64(elapsed)), slog.Int64("started_ns", time.Now().UnixNano()-int64(elapsed)))
+	rec.timing.eachMu.Unlock()
 	if readShape != "" {
 		attrs = append(attrs, slog.String(fieldReadShape, readShape))
 	}
