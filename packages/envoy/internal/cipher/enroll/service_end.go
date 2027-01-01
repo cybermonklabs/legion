@@ -209,7 +209,8 @@ func (s *Service) cutOff(ctx context.Context, end serviceends.End, ids []uuid.UU
 		return err
 	}
 	return s.inTx(ctx, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `delete from airlock_placeholders p using grants g where g.id = p.grant_id and g.enrollment_id = any($1)`, ids)
+		_, err := tx.Exec(ctx, `delete from airlock_placeholders p using grants g
+			where g.id = p.grant_id and g.enrollment_id = any($1) and g.revoked_at is null`, ids)
 		return err
 	})
 }
