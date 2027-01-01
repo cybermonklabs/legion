@@ -75,6 +75,37 @@ func TestAQueuedDeliveryIsListedAsASentOneIs(t *testing.T) {
 	}
 }
 
+// A message sent again after this build took over has a receipt of each kind: message.delivery of its first attempt and
+// comment.delivery of its second. The list holds it once.
+func TestAMessageWithAReceiptOfEachKindIsListedOnce(t *testing.T) {
+	t.Parallel()
+	f := newCommandAnswersFixture(t)
+	at, again := f.now.Add(-time.Hour), f.now.Add(-30*time.Minute)
+	target := "session:" + answersReader
+	sent := f.message(fixtureMessage{author: alice, body: "Look at the log.", target: &target, at: at})
+	f.messageCreated(sent)
+	f.messageDelivery(sent, answersReader, "steer", "sent", at)
+	f.exec(`
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, requested_by, created_at)
+		values ($1, $2, 2, 'steer', $3, 'sent', $4, $5)
+	`, sent.ID, target, answersReader, f.encode(alice), again)
+	f.event(sent.owner, "comment.delivery", relay, model.CommentDeliveryEventPayload{
+		CommentID: sent.ID, Target: target, Attempt: 2, Delivery: "steer", SessionID: new(answersReader), State: "sent",
+	}, again)
+	f.send()
+	for name, ctx := range map[string]context.Context{
+		"in the present": t.Context(), "at a cut after both attempts": asof.WithCut(t.Context(), asof.CutAt(f.now)),
+	} {
+		items, err := List(ctx, f.database.Pool, *model.ServerViewer, answersReader, f.now.Add(-2*time.Hour), false, false)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if len(items) != 1 || items[0].ID != sent.ID || items[0].Kind != model.SessionAnswerKindComment {
+			t.Errorf("%s the list holds %+v, want comment %s once", name, items, sent.ID)
+		}
+	}
+}
+
 func TestSessionAnswersAtCutUseProjectOfOwnerMissingFromShadow(t *testing.T) {
 	t.Parallel()
 	f := newCommandAnswersFixture(t)

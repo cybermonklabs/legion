@@ -474,8 +474,7 @@ export function useMarginItems(
       issueKey !== undefined && tab === "pinned" && !(comments.isPending && comments.isFetching)
         ? pinnedMarkers
             .filter(
-              ({ id, kind }) =>
-                (kind === "comment" || kind === "message") && !scopedComments.has(id)
+              ({ id, kind }) => kind === "comment" && !scopedComments.has(id)
             )
             .map(({ id }) => commentQuery(id))
         : [],
@@ -488,7 +487,7 @@ export function useMarginItems(
       ? pinnedMarkers.flatMap<QueryKey>(({ id, kind }) =>
           kind === "ask"
             ? [answeredAsks.allReadKey(id) ?? pinnedAsksKey]
-            : kind === "comment" || kind === "message"
+            : kind === "comment"
               ? [scopedComments.has(id) ? commentsQueryKey : commentQuery(id).queryKey]
               : []
         )
