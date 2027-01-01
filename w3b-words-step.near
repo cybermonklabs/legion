@@ -1,0 +1,18 @@
+file words2.py 340168ee7799fdb75af549f9920f7eec604847ec1d3b484df7d6f1b288266bca
+file docs-8651.sql d6cdb89639146f5a42e8e5beba2c882c59a14d857111767e68a093780190b0c6
+file words-step3.py f42bfabe8de1c6c8ac5b77aee0d5cf97f37ae7c8f193a63fb44072c69f09e5d0
+file words-build.sql 6be2969b05cd4e9f3615567f39d52c1709bf7391c434443871a50edc99cafef6
+file words-unfilled.sql 6bd6ad7203109617b8954c2fdb5c53948b020f9f8282178c090bf338a78f7032
+file server187.py 4c59af6ed90b6a70eb4d2e1b27beba987fa703f564e50266909def06d8f9dac6
+step server full_page_writes=on
+step sql words-build.sql z_own_ends
+step sql words-unfilled.sql z_own_ends
+step server debug_io_direct=data processors=32 track_io_timing=on shared_buffers=196608
+step script server187.py is is=18.7 db=z_own_ends
+step script words2.py memoryb db=z_own_ends places=yes table=z_places.documents rule=three final=b more=VFHGP forms=VFHG skip=lists,made aims=29000 five=3
+step script words-step3.py stepb db=z_own_ends form=b
+step script words2.py memorya db=z_own_ends places=yes table=z_places.documents rule=three final=a more=VFHGP forms=VFHG skip=lists,made aims=29000 five=3
+step script words2.py diska db=z_own_ends places=yes table=z_places.documents rule=three final=a more=VFHGP forms=VFHG skip=lists,made aims=29000 five=2 empty=yes
+step script words-step3.py stepa db=z_own_ends form=a
+step sizes z_own_ends z_places.document_words
+step sizes z_own_ends z_places.documents
