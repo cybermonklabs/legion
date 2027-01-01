@@ -1,4 +1,4 @@
-package api
+package checkins
 
 import (
 	"cmp"
@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -156,7 +157,7 @@ func (input checkInInput) validate() error {
 	return nil
 }
 
-func (s *server) requireKnownSession(ctx context.Context, w http.ResponseWriter, input checkInInput) error {
+func (s *Server) requireKnownSession(ctx context.Context, w http.ResponseWriter, input checkInInput) error {
 	if input.SessionID == nil {
 		return nil
 	}
@@ -187,7 +188,7 @@ func (s *server) requireKnownSession(ctx context.Context, w http.ResponseWriter,
 	return unknown
 }
 
-func (s *server) checkInTx(r *http.Request, issueKey string, actor model.Actor) (pgx.Tx, error) {
+func (s *Server) checkInTx(r *http.Request, issueKey string, actor model.Actor) (pgx.Tx, error) {
 	credential, err := core.CredentialArgumentIn(r.Context())
 	if err != nil {
 		return nil, err
@@ -215,11 +216,11 @@ func findVisibleIssue(ctx context.Context, q core.Queryer, issueKey string, cred
 // answers an issue the caller may not read. It ignores its argument: HidesRow is passed the path's
 // {id}, and these paths name {key}.
 func missingCheckInIssue(string) error {
-	code, message := apiaccess.SightNotFound(core.ProjectPathIssueForAPI, nil)
+	code, message := apiaccess.SightNotFound(routing.ProjectPathIssue, nil)
 	return core.Errorf(code, "%s", message)
 }
 
-func (s *server) checkInThread(ctx context.Context, q core.Queryer, issueKey, commentID string) (string, error) {
+func (s *Server) checkInThread(ctx context.Context, q core.Queryer, issueKey, commentID string) (string, error) {
 	offTheIssue := core.Errorf(apicode.CheckInThreadKind, "thread_id %s names no comment of %s, and a check-in belongs to a comment thread of its issue", commentID, issueKey)
 	canonical, valid := access.CanonicalID(commentID)
 	if !valid {
@@ -251,9 +252,9 @@ func (s *server) checkInThread(ctx context.Context, q core.Queryer, issueKey, co
 	return root, nil
 }
 
-func (s *server) putCheckIn(w http.ResponseWriter, r *http.Request) {
+func (s *Server) putCheckIn(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
-	if !s.RequireCallerReads(w, r, core.IssueNotFoundV2(key), core.ProjectPathIssueForAPI) {
+	if !s.RequireCallerReads(w, r, core.IssueNotFoundV2(key), routing.ProjectPathIssue) {
 		return
 	}
 	actor, ok := s.ActingPerson(w, r)
@@ -304,7 +305,7 @@ func (s *server) putCheckIn(w http.ResponseWriter, r *http.Request) {
 	s.finishCheckInWrite(w, r, tx, actor, row, status, changes)
 }
 
-func (s *server) finishCheckInWrite(w http.ResponseWriter, r *http.Request, tx pgx.Tx, actor model.Actor, row checkins.Row, status int, changes []model.CheckInChangedPayload) {
+func (s *Server) finishCheckInWrite(w http.ResponseWriter, r *http.Request, tx pgx.Tx, actor model.Actor, row checkins.Row, status int, changes []model.CheckInChangedPayload) {
 	ctx := r.Context()
 	events, err := s.AppendCheckInChanges(ctx, tx, actor, row.IssueKey, changes...)
 	var views []checkInView
@@ -322,7 +323,7 @@ func (s *server) finishCheckInWrite(w http.ResponseWriter, r *http.Request, tx p
 		return
 	}
 	s.Publish(ctx, events...)
-	core.WriteJSON(w, status, views[0])
+	routing.WriteJSON(w, status, views[0])
 }
 
 func applyCheckInInput(row *checkins.Row, input checkInInput) {
@@ -424,9 +425,9 @@ func changeCheckIn(ctx context.Context, tx pgx.Tx, row *checkins.Row, input chec
 	return changes, nil
 }
 
-func (s *server) deleteCheckIn(w http.ResponseWriter, r *http.Request) {
+func (s *Server) deleteCheckIn(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
-	if !s.RequireCallerReads(w, r, core.IssueNotFoundV2(key), core.ProjectPathIssueForAPI) {
+	if !s.RequireCallerReads(w, r, core.IssueNotFoundV2(key), routing.ProjectPathIssue) {
 		return
 	}
 	actor, ok := s.ActingPerson(w, r)
@@ -460,7 +461,7 @@ func (s *server) deleteCheckIn(w http.ResponseWriter, r *http.Request) {
 	s.finishCheckInWrite(w, r, tx, actor, row, http.StatusOK, []model.CheckInChangedPayload{core.CheckInChange(row, model.CheckInChangeRemoved, "")})
 }
 
-func (s *server) getIssueCheckIn(w http.ResponseWriter, r *http.Request) {
+func (s *Server) getIssueCheckIn(w http.ResponseWriter, r *http.Request) {
 	var answer issueCheckInView
 	if s.readIssueCheckInSnapshot(w, r, func(ctx context.Context, tx pgx.Tx, key string) error {
 		views, err := s.checkInViews(ctx, tx, `ci.issue_key = $1 and ci.state <> 'removed'`, key)
@@ -478,22 +479,22 @@ func (s *server) getIssueCheckIn(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil
 	}) {
-		core.WriteJSON(w, http.StatusOK, answer)
+		routing.WriteJSON(w, http.StatusOK, answer)
 	}
 }
 
-func (s *server) getIssueCheckInReminders(w http.ResponseWriter, r *http.Request) {
+func (s *Server) getIssueCheckInReminders(w http.ResponseWriter, r *http.Request) {
 	var answer issueCheckInRemindersView
 	if s.readIssueCheckInSnapshot(w, r, func(ctx context.Context, tx pgx.Tx, key string) error {
 		var err error
 		answer.Reminders, err = s.checkInReminders(ctx, tx, key)
 		return err
 	}) {
-		core.WriteJSON(w, http.StatusOK, answer)
+		routing.WriteJSON(w, http.StatusOK, answer)
 	}
 }
 
-func (s *server) readIssueCheckInSnapshot(w http.ResponseWriter, r *http.Request, read func(context.Context, pgx.Tx, string) error) bool {
+func (s *Server) readIssueCheckInSnapshot(w http.ResponseWriter, r *http.Request, read func(context.Context, pgx.Tx, string) error) bool {
 	key := r.PathValue("key")
 	if !s.RequireIssueV2(w, r, key) {
 		return false
@@ -550,7 +551,7 @@ func readCheckIns(ctx context.Context, q core.Queryer, silence bool, where strin
 	return found, nil
 }
 
-func (s *server) checkInViews(ctx context.Context, q core.Queryer, where string, args ...any) ([]checkInView, error) {
+func (s *Server) checkInViews(ctx context.Context, q core.Queryer, where string, args ...any) ([]checkInView, error) {
 	found, err := readCheckIns(ctx, q, true, where, args...)
 	if err != nil {
 		return nil, err
@@ -569,7 +570,7 @@ func (s *server) checkInViews(ctx context.Context, q core.Queryer, where string,
 	return views, nil
 }
 
-func (s *server) checkInReminders(ctx context.Context, q core.Queryer, issueKey string) ([]checkInReminderView, error) {
+func (s *Server) checkInReminders(ctx context.Context, q core.Queryer, issueKey string) ([]checkInReminderView, error) {
 	rows, err := q.Query(ctx, `select r.id::text, ci.thread_id::text, r.payload->>'session_id',
 		(r.payload->>'due_at')::timestamptz, (r.payload->>'recorded_at')::timestamptz, r.payload->>'text'
 		from check_ins ci cross join lateral (
@@ -604,7 +605,7 @@ func (s *server) checkInReminders(ctx context.Context, q core.Queryer, issueKey 
 	return reminders, nil
 }
 
-func (s *server) listSessionCheckIns(w http.ResponseWriter, r *http.Request) {
+func (s *Server) listSessionCheckIns(w http.ResponseWriter, r *http.Request) {
 	caller, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
@@ -617,7 +618,7 @@ func (s *server) listSessionCheckIns(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if hidden {
-			core.WriteJSON(w, http.StatusOK, sessionCheckInsView{Now: s.CheckInClock().Now(), CheckIns: []sessionCheckInView{}})
+			routing.WriteJSON(w, http.StatusOK, sessionCheckInsView{Now: s.CheckInClock().Now(), CheckIns: []sessionCheckInView{}})
 			return
 		}
 	}
@@ -652,10 +653,10 @@ func (s *server) listSessionCheckIns(w http.ResponseWriter, r *http.Request) {
 			State: row.State, IssueOpen: row.IssueOpen, IntervalHours: row.IntervalHours, Prompt: row.Prompt, NextDueAt: next,
 		})
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
-func (s *server) recordCheckInReminder(w http.ResponseWriter, r *http.Request) {
+func (s *Server) recordCheckInReminder(w http.ResponseWriter, r *http.Request) {
 	caller, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
@@ -730,7 +731,7 @@ func (s *server) recordCheckInReminder(w http.ResponseWriter, r *http.Request) {
 		ID: strconv.FormatInt(event.ID, 10), DueAt: due, RecordedAt: now,
 		Message: checkins.Message(checkins.MessageInput{IssueKey: row.IssueKey, ThreadID: row.ThreadID, Prompt: row.Prompt}),
 	}
-	core.WriteJSON(w, http.StatusCreated, recordedCheckInReminder{Reminder: reminder, NextDueAt: checkins.NextDue(now, row.IntervalHours), Now: now})
+	routing.WriteJSON(w, http.StatusCreated, recordedCheckInReminder{Reminder: reminder, NextDueAt: checkins.NextDue(now, row.IntervalHours), Now: now})
 }
 
 func checkInReminderOtherSession(id string) error {
@@ -764,7 +765,7 @@ func reminderTargetMissing(ctx context.Context, q core.Queryer, issueKey, id str
 var visibleCheckInReminder = checkins.RowFrom + ` where ci.issue_key = $3 and ci.id = $1 and ` +
 	access.ProjectClause("i.project_key", access.ResolveArgumentSQL("$2"))
 
-func (s *server) canReplayCheckInReminder(w http.ResponseWriter, r *http.Request) bool {
+func (s *Server) canReplayCheckInReminder(w http.ResponseWriter, r *http.Request) bool {
 	caller, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return false
@@ -802,7 +803,7 @@ func (s *server) canReplayCheckInReminder(w http.ResponseWriter, r *http.Request
 	return true
 }
 
-func (s *server) checkInReminderTx(ctx context.Context, issueKey, id string, session model.Actor, credential []byte) (pgx.Tx, checkins.Row, error) {
+func (s *Server) checkInReminderTx(ctx context.Context, issueKey, id string, session model.Actor, credential []byte) (pgx.Tx, checkins.Row, error) {
 	pool, err := s.ReadyPool()
 	if err != nil {
 		return nil, checkins.Row{}, err

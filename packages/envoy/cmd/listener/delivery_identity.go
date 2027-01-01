@@ -782,6 +782,7 @@ func (m *sessionRelays) messageIdentityLocked(run *relayRun, streamID string, ms
 
 func (m *sessionRelays) forgetFrameLocked(token string, frame *relayFrame) {
 	m.dropTokensLocked(token, frame)
+	m.gaps.topicGapLeaves(frame.run.sessionID, frame, false)
 	if !m.forgetsLocked(frame) {
 		return
 	}

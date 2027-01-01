@@ -515,7 +515,10 @@ bun_script_test(
 bun_script_test(
     name = "typecheck",
     size = "small",
-    data = _TEST_DATA + _TEST_SUPPORT + glob(["**/*.test.ts"]) + [
+    data = _TEST_DATA + _TEST_SUPPORT + glob([
+        "**/*.test.ts",
+        "bin/**/*.ts",
+    ]) + [
         "test/nats-wss.integration.ts",
         "test/session-stall.ts",
         "//packages/contracts:api_documents",
