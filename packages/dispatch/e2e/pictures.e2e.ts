@@ -558,8 +558,9 @@ test("a picture open at full size keeps the page's keys from the page behind it,
       },
     });
     expect(upload.status(), await upload.text()).toBeLessThan(300);
-    const { slug } = ((await upload.json()) as ArtifactUploadResponse).artifact;
-    const src = `/api/v1/issues/${issue.key}/artifacts/${slug}/versions/1`;
+    const { artifact } = (await upload.json()) as ArtifactUploadResponse;
+    const { slug } = artifact;
+    const src = versionPath(artifact);
     const comment = await createComment(issue.key, {
       body: `![shot.png](dispatch://${issue.key}/artifact/${slug}@v1)`,
     });
