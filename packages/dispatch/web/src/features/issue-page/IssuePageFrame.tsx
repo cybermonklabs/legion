@@ -39,7 +39,7 @@ function FrameBars(): ReactNode {
   return (
     <div className="flex min-h-dvh flex-col">
       <div className={`flex flex-col pt-2 ${INSET}`}>
-        <div className="flex h-9 items-center justify-between md:h-6">
+        <div className="flex h-6 items-center justify-between max-md:any-pointer-coarse:h-9">
           <Skeleton className="w-32" />
           <Skeleton className="w-16 max-md:hidden" />
         </div>
