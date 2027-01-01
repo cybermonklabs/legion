@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -330,14 +331,37 @@ func storeCommitHolds(ctx context.Context, pool *store.Pool, repoFull, commit, m
 	}
 }
 
+// storedHoldsBound is how long StoredHolds waits for the merge window's worker before it asks
+// GitHub instead.
+const storedHoldsBound = 5 * time.Second
+
 // StoredHolds answers whether commit's history holds ancestor in repoFull from the merge window's
 // Git store alone (conflicts.Client.Ancestry), where that store holds both commits: no GitHub
 // request and no token. known is false where it cannot answer: no worker, no store of the
 // repository, a commit the store lacks, a worker that fails, refuses or answers late. The caller
 // then asks GitHub as it does with no store; a commit the store lacks waits for the merge window's
-// own fetch, which this read never starts.
+// own fetch, which this read never starts. The worker keeps its stores under the lowercased names
+// the merge window is given, so the repository is sent lowercased.
 func StoredHolds(ctx context.Context, worker *conflicts.Client, repoFull, ancestor, commit string) (holds, known bool) {
-	return false, false
+	if worker == nil {
+		return false, false
+	}
+	ctx, cancel := context.WithTimeout(ctx, storedHoldsBound)
+	defer cancel()
+	status, err := worker.Ancestry(ctx, conflicts.AncestryRequest{Repo: strings.ToLower(repoFull), Ancestor: ancestor, Commit: commit})
+	if err != nil {
+		slog.DebugContext(ctx, "dispatch: the merge window store did not answer a commit's ancestry",
+			append([]any{"repo", repoFull, "ancestor", ancestor, "commit", commit}, apirefusal.LogFields(err)...)...)
+		return false, false
+	}
+	switch status {
+	case conflicts.AncestryHolds:
+		return true, true
+	case conflicts.AncestryDoesNotHold:
+		return false, true
+	default:
+		return false, false
+	}
 }
 
 func holdAnswerOf(holds bool) HoldAnswer {
