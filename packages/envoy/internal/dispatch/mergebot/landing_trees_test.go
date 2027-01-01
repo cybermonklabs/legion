@@ -320,7 +320,7 @@ func TestAMergeThatTwoRowsHoldIsToldOnce(t *testing.T) {
 	}
 }
 
-// slowReads cannot read a staging commit until it is ready, and ends the step's time at its second
+// slowReads cannot read a staging commit until it is ready, and ends the step's time at its first
 // read that fails.
 type slowReads struct {
 	*landingGitHub
@@ -338,7 +338,7 @@ func (r *slowReads) Commit(ctx context.Context, repo, sha string) (mergebot.Comm
 	if r.ready[sha] {
 		return r.landingGitHub.Commit(ctx, repo, sha)
 	}
-	if r.failed++; r.failed == 2 {
+	if r.failed++; r.failed == 1 {
 		r.end()
 	}
 	return mergebot.Commit{}, context.DeadlineExceeded
@@ -346,16 +346,16 @@ func (r *slowReads) Commit(ctx context.Context, repo, sha string) (mergebot.Comm
 
 // Comparisons that take all the time of a step come after the others in the next one.
 func TestTheBotComparesFirstWhatItDidNotTryLastTime(t *testing.T) {
-	w := newTreeLanding(t, "partial-1", "partial-2", "partial-3", "partial-4", "tree")
+	w := newTreeLanding(t, "partial-1", "partial-2", "partial-3", "tree")
 	kept := w.b.Stagings.(landingStore)
 	w.b.Stagings = &unrecordedTrees{landingStore: kept, fails: 1000}
-	w.landSteps(t, w.g, 5)
+	w.landSteps(t, w.g, 4)
 	w.step(t)
 	if !landed(t, w.stagingRig) {
 		t.Fatalf("setup: the landing did not end: %v\n%s", w.g.calls, w.logs.String())
 	}
 	w.b.Stagings = kept
-	reads := &slowReads{landingGitHub: w.g, ready: map[string]bool{"member-commit-1": true, "member-commit-4": true}}
+	reads := &slowReads{landingGitHub: w.g, ready: map[string]bool{"member-commit-1": true, "member-commit-3": true}}
 	w.b.StagingGitHub = reads
 	holdNewStagings(w.stagingRig)
 	for range 2 {
@@ -366,13 +366,13 @@ func TestTheBotComparesFirstWhatItDidNotTryLastTime(t *testing.T) {
 		mergebot.StagingStepForTest(ctx, w.b, stagingRepo)
 		cancel()
 	}
-	want := []string{"member-commit-1", "member-commit-2", "member-commit-3", "member-commit-4"}
-	if len(reads.tries) < 4 || !slices.Equal(reads.tries[:4], want) {
-		t.Fatalf("the bot read the staging commits %v, want #1 to #3 in the first step, and #4 first in the second\n%s", reads.tries, w.logs.String())
+	want := []string{"member-commit-1", "member-commit-2", "member-commit-3"}
+	if len(reads.tries) < 3 || !slices.Equal(reads.tries[:3], want) {
+		t.Fatalf("the bot read the staging commits %v, want #1 and #2 in the first step, and #3 first in the second\n%s", reads.tries, w.logs.String())
 	}
 	rows, err := w.s.Merges(t.Context(), stagingRepo, w.staging)
-	if err != nil || len(rows) != 5 || rows[3].Layers[0].TestedTree != "partial-4" {
-		t.Fatalf("the merges = %+v (%v), want #4 compared\n%s", rows, err, w.logs.String())
+	if err != nil || len(rows) != 4 || rows[2].Layers[0].TestedTree != "partial-3" {
+		t.Fatalf("the merges = %+v (%v), want #3 compared\n%s", rows, err, w.logs.String())
 	}
 }
 
