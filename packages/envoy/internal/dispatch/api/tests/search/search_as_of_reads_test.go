@@ -1451,3 +1451,137 @@ func cutReadsByScan(tree apitest.SearchPlanTree, nodes []int) string {
 	}
 	return lines.String()
 }
+
+func TestHistoricalGrowthScopeBatchKeepsSeededState(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	base := storetest.Filled{Key: "historical growth scope proof", Fill: func(ctx context.Context, database *store.Store) error {
+		for _, sql := range []string{
+			`insert into public.projects (key, name, next_number, created_at) values ('HSPF', 'Scope proof', 3, $1)`,
+			`insert into public.issues (key, project_key, number, title, created_by, rank, created_at, updated_at)
+				values ('HSPF-1', 'HSPF', 1, 'Seeded issue', '{"kind":"user","id":"alice"}', 'A', $1, $1),
+				       ('HSPF-2', 'HSPF', 2, 'Dependent issue', '{"kind":"user","id":"alice"}', 'B', $1, $1)`,
+			`insert into public.comments (id, issue_key, author, body, replies_to_block, created_at)
+				values ('1555ffff-0000-4000-8000-000000000001', 'HSPF-2', '{"kind":"user","id":"alice"}', 'Reads a seeded comment',
+				        'comment/15550002-0000-4000-8000-000000000001#scope-proof', $1)`,
+		} {
+			if _, err := database.Pool.Exec(ctx, sql, at); err != nil {
+				return err
+			}
+		}
+		return nil
+	}}
+	stock, batched := storetest.OpenFilled(t, base), storetest.OpenFilled(t, base)
+	mark := func(database *store.Store) int64 {
+		t.Helper()
+		var seq int64
+		if err := database.Pool.QueryRow(ctx, `select seq from public.comment_list_marks
+			where issue_key = 'HSPF-2' and comment_id = '1555ffff-0000-4000-8000-000000000001'`).Scan(&seq); err != nil {
+			t.Fatal(err)
+		}
+		return seq
+	}
+	before := mark(stock)
+	if got := mark(batched); got != before {
+		t.Fatalf("the copied dependent comment starts at mark %d, want %d", got, before)
+	}
+	const added = 1000
+	for cycle := range 2 {
+		for band, from := range []time.Time{at.Add(-10 * time.Minute), at.Add(time.Millisecond)} {
+			first := 0x15550001 + cycle*6 + band*3
+			asks := fixedHistoricalSeedIDs(apitest.AskedQuestions, first)
+			posts := fixedHistoricalSeedIDs(apitest.DeliveredPosts, first+1, first+2)
+			apitest.SeedExec(t, stock, "asks", asks, "HSPF-1", added, from, "another-agent", false)
+			apitest.SeedExec(t, stock, "messages", posts, "HSPF-1", added, from, "another-agent", true)
+			seedCutScopeBatch(t, batched, "asks", asks, added, added, "HSPF-1", added, from, "another-agent", false)
+			seedCutScopeBatch(t, batched, "messages", posts, 2*added, 4*added, "HSPF-1", added, from, "another-agent", true)
+		}
+		if cycle == 0 {
+			stockMark, batchMark := mark(stock), mark(batched)
+			if stockMark <= before || batchMark != stockMark {
+				t.Fatalf("dependent comment was not marked like the stock seed: before %d, stock %d, batched %d", before, stockMark, batchMark)
+			}
+			t.Logf("dependent comment mark rose from %d to %d in both copies", before, stockMark)
+		}
+		compareHistoricalSeedState(t, stock, batched, cycle+1)
+	}
+}
+
+func fixedHistoricalSeedIDs(sql string, prefixes ...int) string {
+	for _, prefix := range prefixes {
+		id := fmt.Sprintf("('%08x-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid", prefix)
+		sql = strings.Replace(sql, "gen_random_uuid()", id, 1)
+	}
+	return sql
+}
+
+func compareHistoricalSeedState(t *testing.T, stock, batched *store.Store, cycle int) {
+	t.Helper()
+	ctx := t.Context()
+	rows, err := stock.Pool.Query(ctx, `select tablename from pg_catalog.pg_tables where schemaname = 'public' order by tablename`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || len(tables) == 0 {
+		t.Fatalf("read the proof's public tables: %d tables: %v", len(tables), err)
+	}
+	for _, database := range []*store.Store{stock, batched} {
+		var asks, comments, messages, commentDeliveries, messageDeliveries, events int
+		err := database.Pool.QueryRow(ctx, `
+			select (select count(*) from public.asks where issue_key = 'HSPF-1'),
+			       (select count(*) from public.comments where issue_key = 'HSPF-1'),
+			       (select count(*) from public.messages where issue_key = 'HSPF-1'),
+			       (select count(*) from public.comment_deliveries d join public.comments c on c.id = d.comment_id where c.issue_key = 'HSPF-1'),
+			       (select count(*) from public.message_deliveries d join public.messages m on m.id = d.message_id where m.issue_key = 'HSPF-1'),
+			       (select count(*) from public.events where issue_key = 'HSPF-1')`).
+			Scan(&asks, &comments, &messages, &commentDeliveries, &messageDeliveries, &events)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := 2000 * cycle
+		if asks != want || comments != want || messages != want || commentDeliveries != want || messageDeliveries != want || events != 5*want {
+			t.Fatalf("cycle %d: wrong full seed counts: %d asks, %d comments, %d messages, %d comment deliveries, %d message deliveries, %d events",
+				cycle, asks, comments, messages, commentDeliveries, messageDeliveries, events)
+		}
+	}
+	type fingerprint struct {
+		count  int64
+		digest string
+	}
+	read := func(database *store.Store, table string) fingerprint {
+		t.Helper()
+		identifier := pgx.Identifier{"public", table}.Sanitize()
+		var state fingerprint
+		if err := database.Pool.QueryRow(ctx, `select count(*),
+			encode(sha256(convert_to(coalesce(string_agg(to_jsonb(r)::text, chr(10) order by to_jsonb(r)::text), ''), 'UTF8')), 'hex')
+			from only `+identifier+` r`).Scan(&state.count, &state.digest); err != nil {
+			t.Fatalf("read %s state after cycle %d: %v", table, cycle, err)
+		}
+		return state
+	}
+	sequences := func(database *store.Store) string {
+		t.Helper()
+		var state string
+		if err := database.Pool.QueryRow(ctx, `select jsonb_object_agg(sequencename, last_value)::text
+			from pg_catalog.pg_sequences where schemaname = 'public'`).Scan(&state); err != nil {
+			t.Fatal(err)
+		}
+		return state
+	}
+	if want, got := sequences(stock), sequences(batched); got != want {
+		t.Errorf("public sequence values differ in cycle %d: stock %s, batched %s", cycle, want, got)
+	}
+	var rowsCompared int64
+	for _, table := range tables {
+		want, got := read(stock, table), read(batched, table)
+		if got != want {
+			t.Errorf("public.%s differs in cycle %d: stock %+v, batched %+v", table, cycle, want, got)
+		}
+		rowsCompared += want.count
+	}
+	if !t.Failed() {
+		t.Logf("historical growth cycle %d: complete state agrees in %d public tables and %d rows", cycle, len(tables), rowsCompared)
+	}
+}
