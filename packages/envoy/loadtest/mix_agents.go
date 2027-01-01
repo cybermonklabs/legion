@@ -315,6 +315,9 @@ func (d *mixDocument) checkAgents() error {
 		if r.InHour == nil {
 			return fmt.Errorf("%s holds no in_hour", name)
 		}
+		if err := r.ReadForms.check(); err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
 		for h, n := range r.RequestsPerHour {
 			if h != hour.Hour() && n != 0 {
 				return fmt.Errorf("%s holds %g requests in hour %02d; a load by agents holds hour %s alone", name, n, h, hour.Format("15"))
@@ -428,14 +431,15 @@ type mixAgentsInput struct {
 }
 
 type mixDerivation struct {
-	agents  *mixAgents
-	inHour  func(mixWeekRoute) float64
-	once    []string
-	judged  []string
-	week    map[mixKey]mixWeekRoute
-	counted map[mixKey]*mixHourRoute
-	day     map[mixKey]*mixRoute
-	other   map[mixKey]*mixRoute
+	agents   *mixAgents
+	inHour   func(mixWeekRoute) float64
+	once     []string
+	judged   []string
+	week     map[mixKey]mixWeekRoute
+	counted  map[mixKey]*mixHourRoute
+	formsDay map[mixKey][]mixFormLines
+	day      map[mixKey]*mixRoute
+	other    map[mixKey]*mixRoute
 }
 
 const mixUnmatchedRoute = "unmatched"
@@ -485,6 +489,12 @@ func deriveMixAgents(in mixAgentsInput) (mixDocument, error) {
 		r := &in.hour.Routes[i]
 		keys[mixKey{r.Method, r.Route}] = true
 		d.counted[mixKey{r.Method, r.Route}] = r
+	}
+	if in.hour.ReadFormsDay != nil {
+		d.formsDay = map[mixKey][]mixFormLines{}
+		for _, r := range in.hour.ReadFormsDay {
+			d.formsDay[mixKey{r.Method, r.Route}] = r.Clients
+		}
 	}
 	for i, c := range captures {
 		d.agents.CaptureSHA256 = append(d.agents.CaptureSHA256, c.sha256)
@@ -669,8 +679,9 @@ func (d *mixDerivation) route(key mixKey) (mixRoute, error) {
 		out.Keys, out.AnswerBytes = counted.Keys, counted.AnswerBytes
 	}
 	if counted != nil {
-		out.Calls = counted.Calls
+		out.Calls, out.TopCaller = counted.Calls, counted.TopCaller
 	}
+	out.ReadForms = d.readForms(key)
 	out.Basis, out.RequestsPerDay, out.RequestsPerHour, out.InHour = mixBasisCounter, week.MeanDay.Requests, mixHours{}, &mixClientCounts{}
 	out.Forms = slices.Clone(out.Forms)
 	for i := range out.Forms {
@@ -904,7 +915,10 @@ func runMixAgents(args []string) error {
 			"since they go to no address of Dispatch (no_address).\n"+
 			"At the multiple M that the file names, and the replay takes no other, the agents' requests come M times (-target / connected agents), the\n"+
 			"browsers' ten times and those of a -once client once. A route with no line in the hour takes the shares of that day's capture.\n"+
-			"A route judged alone that had no request in the hour takes its mean day / 24. Each route keeps the hour's db_calls and answer bytes for loadgen judge.")
+			"A route judged alone that had no request in the hour takes its mean day / 24. Each route keeps the hour's db_calls and answer bytes for loadgen judge.\n"+
+			fmt.Sprintf("Each read that Dispatch answers in more than one form keeps the shares of its forms (read_forms) in the agents' log lines of the hour, or of its whole\n"+
+				"UTC day where the hour has fewer than %d such lines. A browser's line and a -once client's are not counted, and a line that names no form\n"+
+				"is of the plain form. Each route names the caller that alone sent more than half of its requests in the hour, by its kind and client (top_caller).", mixFormsHourLines))
 	weekPath := fs.String("week", "", "the week's file, mix-week-<first day>-<last day>.json of loadgen mix-week (required)")
 	hourPath := fs.String("hour-count", "", "the hour's count, mix-hour-<day>T<HH>.json of loadgen mix-fetch -whole-hour, of the week's peak_hour, most_writes_hour or most_searches_hour (required)")
 	target := fs.Int("target", 0, "the connected agents of the run (required)")

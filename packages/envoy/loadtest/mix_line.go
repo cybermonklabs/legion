@@ -163,6 +163,7 @@ type requestLine struct {
 	SearchDegraded       string
 	SearchMeaningPartial string
 	SearchDegradedMarked bool
+	ReadShape            string
 }
 
 const (
@@ -320,6 +321,8 @@ func requestLineOf(at time.Time, fields []lineField) (requestLine, error) {
 			line.SearchDegraded, line.SearchDegradedMarked = field.Value, true
 		case searchMeaningPartialField:
 			line.SearchMeaningPartial = field.Value
+		case "read_shape":
+			line.ReadShape = field.Value
 		}
 		if err != nil {
 			return requestLine{}, fmt.Errorf("the line's %s %q: %w", field.Key, field.Value, err)

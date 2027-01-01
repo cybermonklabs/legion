@@ -92,6 +92,8 @@ type mixRoute struct {
 	SearchShapes     map[string]float64 `json:"search_shapes,omitempty"`
 	DBMs             *mixDBMs           `json:"db_ms,omitempty"`
 	Calls            *mixRouteCalls     `json:"calls,omitempty"`
+	ReadForms        *mixReadForms      `json:"read_forms,omitempty"`
+	TopCaller        *mixTopCaller      `json:"top_caller,omitempty"`
 }
 
 type mixDBMs struct {
