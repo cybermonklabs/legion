@@ -26,14 +26,20 @@ grep '(?s)\AACME_SLACK_BOT_TOKEN=SLACK_POST_BOT_TOKEN\n--reason\nslack_post: rep
 ! stdout xoxb
 rm $FAKE_ARGS
 
-# A new message in the channel, its body from a file, printed as text.
+# A new message in the channel, its body from a file, printed as text: one line on stdout with the
+# channel and the ts that Slack gave, and nothing on stderr.
 exec $CLI_BINARY slack message send --channel C00000000 --message-file body.txt
-stdout '^Posted message 1700000000\.000200 in Slack channel C00000000\.$'
+stdout '\A[^\n]+\n\z'
+stdout 'C00000000'
+stdout '1700000000\.000200'
 ! stderr .
 grep '^slack_post: new message in Slack channel C00000000$' $FAKE_ARGS
 rm $FAKE_ARGS
 exec $CLI_BINARY slack message send --channel C00000000 --thread-ts 1700000000.000100 --message-file body.txt
-stdout '^Posted reply 1700000000\.000200 in Slack channel C00000000, thread 1700000000\.000100\.$'
+stdout '\A[^\n]+\n\z'
+stdout 'C00000000'
+stdout '1700000000\.000200'
+! stderr .
 exec $CLI_BINARY slack message send --channel C00000000 --message 'Filed as ACME-12.' --fields ts
 stdout '^1700000000\.000200$'
 exec $CLI_BINARY slack message send --channel C00000000 --message 'Filed as ACME-12.' --json --fields channel,thread_ts

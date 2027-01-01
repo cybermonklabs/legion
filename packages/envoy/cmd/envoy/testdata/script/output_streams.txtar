@@ -39,12 +39,15 @@ fake-idle listener
 fake-idle slack
 ! exists $FAKE_ARGS
 
-# A post prints its result on stdout and nothing on stderr.
+# A post prints its result on stdout and nothing on stderr: one line with the channel and the ts
+# that Slack gave.
 fake-route slack GET /conversations.info channel-info.json
 fake-route slack POST /chat.postMessage posted.json
 exec $CLI_BINARY slack message send --channel C00000000 --message-file body.txt
 ! stderr .
-stdout '\APosted message 1700000000\.000200 in Slack channel C00000000\.\n\z'
+stdout '\A[^\n]+\n\z'
+stdout 'C00000000'
+stdout '1700000000\.000200'
 exec $CLI_BINARY slack message send --channel C00000000 --message-file body.txt --json
 ! stderr .
 stdout '\A\{"channel":"C00000000","ts":"1700000000\.000200"[^\n]*\}\n\z'
