@@ -10,7 +10,6 @@ wait              in ci.yaml's ci job: when the tested merge needs a check, wait
                   daemon-rollback.yaml, the file the run used.
 """
 
-import ast
 import datetime
 import http.client
 import json
@@ -104,15 +103,14 @@ WAIT_SECONDS = 84 * 60
 # replayMigrations), and each template those tests make takes one more migration. A change to any file
 # that build reads can break the next release's replay with no migration of its own (#18075's head
 # e5661271: a second template, stopped at an old version, applied 33 of 1). plan selects the template
-# replay for a change to the Go dependency closure, with tests, of: replayPackages and the module
-# directory, read from the checker's own source; each package under TESTPG, the test-database setup;
-# and each dependency of the checker's go_library and go_binary in its BUILD.bazel, which apply the
-# migrations. `go list -deps -test` closes the set, in each of the base's and the merge's trees, so a
-# file that the merge deletes from the base's closure counts. When the set cannot be computed, plan
-# selects the template replay.
+# replay for a change to the Go dependency closure of: replayPackages with their tests, read from the
+# checker's own source; each package under TESTPG, the test-database setup; and the checker, which
+# applies the migrations and which release-check-daemon-rollback.sh builds with `go build`, not Bazel.
+# `go list -deps` closes the set, in each of the base's and the merge's trees, so a file that the merge
+# deletes from the base's closure counts. When the set cannot be computed, plan selects the template
+# replay.
 TESTPG = "packages/daemon/internal/testpg/"
 REPLAY_SOURCE = CHECKER + "replay.go"
-CHECKER_BUILD = CHECKER + "BUILD.bazel"
 # The declarations of the checker that name what the replay builds, as gofmt writes them. Any other form,
 # or a second assignment of replayPackages in the checker's package, leaves the closure unknown.
 REPLAY_MODULE = re.compile(r'(?m)^const replayModule = "([^"\\\n]*)"$')
@@ -280,33 +278,6 @@ def replay_roots(tree):
     return found["const daemon"][0], ["./" + (pkg[len(module):] if pkg.startswith(module) else pkg) for pkg in packages]
 
 
-def checker_dependencies(text):
-    """Return the repository directories of the deps of the go_library and go_binary rules in the checker's
-    BUILD.bazel. A label of the checker's own package, or of an external repository, names none."""
-    rules = [node for node in ast.walk(ast.parse(text)) if isinstance(node, ast.Call)
-             and isinstance(node.func, ast.Name) and node.func.id in ("go_library", "go_binary")]
-    if not rules:
-        raise ClosureError(f"{CHECKER_BUILD} holds no go_library or go_binary")
-    directories = set()
-    for rule in rules:
-        for argument in rule.keywords:
-            if argument.arg is None:
-                raise ClosureError(f"{CHECKER_BUILD}: a {rule.func.id} takes arguments from **")
-            if argument.arg not in ("deps", "embed"):
-                continue
-            if not (isinstance(argument.value, ast.List)
-                    and all(isinstance(label, ast.Constant) and isinstance(label.value, str) for label in argument.value.elts)):
-                raise ClosureError(f"{CHECKER_BUILD}: the {argument.arg} of a {rule.func.id} is not a list of labels")
-            for element in argument.value.elts:
-                label = element.value
-                if label.startswith(("//", "@//", "@@//")):
-                    directories.add(label.split("//", 1)[1].split(":", 1)[0])
-                elif not label.startswith((":", "@")):
-                    raise ClosureError(f"{CHECKER_BUILD}: {argument.arg} label {label!r} is of no form plan reads")
-    # The checker's own package is in CHECK; its tests are not the replay's.
-    return sorted(directory for directory in directories if directory != CHECKER.rstrip("/"))
-
-
 def go_values(out, what):
     """The JSON values go printed one after another in out; raise ClosureError when out is not such a list."""
     decoder, values, position = json.JSONDecoder(), [], 0
@@ -337,40 +308,43 @@ def replay_closure(tree, deadline):
     closure, and the files it embeds or builds with (go.mod, go.sum, go.work, go.work.sum), as
     repository paths. Raise ClosureError when go cannot list all of them."""
     try:
-        directory, roots = replay_roots(tree)
-        roots += [os.path.join(tree, TESTPG) + "..."]
-        roots += [os.path.join(tree, path) for path in checker_dependencies(read_text(os.path.join(tree, CHECKER_BUILD)))]
-    except (OSError, UnicodeError, SyntaxError, ValueError) as error:
+        directory, packages = replay_roots(tree)
+    except (OSError, UnicodeError) as error:
         raise ClosureError(f"the checker's source cannot be read: {error}") from None
     module = os.path.join(tree, directory)
-    out = go_list(module, deadline, "list", "-e", "-deps", "-test", "-json=" + GO_LIST_FIELDS, *roots)
-    listed = go_values(out, "packages")
     root = os.path.realpath(tree) + os.sep
-    directories, files, matched = set(), set(), set()
+    directories, files = set(), set()
 
     def inside(path):
         path = os.path.realpath(path)
         return path[len(root):].replace(os.sep, "/") if path.startswith(root) else None
 
-    for package in listed:
-        if not isinstance(package, dict) or not package.get("ImportPath") or not package.get("Dir"):
-            raise ClosureError(f"go list printed a package without its import path or directory: {package!r:.200}")
-        if package.get("Incomplete") or package.get("Error") or package.get("DepsErrors"):
-            problems = [package.get("Error")] + (package.get("DepsErrors") or [])
-            raise ClosureError(f"go list cannot load {package['ImportPath']}: {problems!r:.1000}")
-        matched.update(package.get("Match") or [])
-        if package.get("Standard"):
-            continue
-        place = inside(package["Dir"])
-        if place is not None:
-            directories.add(place)
-            for name in (package.get("EmbedFiles") or []) + (package.get("TestEmbedFiles") or []) + (package.get("XTestEmbedFiles") or []):
-                files.add(posixpath.join(place, name))
-        for module_of in (package.get("Module") or {}, (package.get("Module") or {}).get("Replace") or {}):
-            if module_of.get("GoMod") and (go_mod := inside(module_of["GoMod"])) is not None:
-                files.update((go_mod, posixpath.join(posixpath.dirname(go_mod), "go.sum")))
-    if missing := [pattern for pattern in roots if pattern not in matched]:
-        raise ClosureError(f"go list listed no package for {', '.join(missing)}")
+    # The replay builds replayPackages with their tests. The release check builds the checker, as
+    # release-check-daemon-rollback.sh does with `go build`, and the tests build TESTPG's packages: both
+    # without their own tests.
+    listings = ((["-test"], packages), ([], [os.path.join(tree, TESTPG) + "...", os.path.join(tree, CHECKER.rstrip("/"))]))
+    for flags, roots in listings:
+        listed = go_values(go_list(module, deadline, "list", "-e", "-deps", *flags, "-json=" + GO_LIST_FIELDS, *roots), "packages")
+        matched = set()
+        for package in listed:
+            if not isinstance(package, dict) or not package.get("ImportPath") or not package.get("Dir"):
+                raise ClosureError(f"go list printed a package without its import path or directory: {package!r:.200}")
+            if package.get("Incomplete") or package.get("Error") or package.get("DepsErrors"):
+                problems = [package.get("Error")] + (package.get("DepsErrors") or [])
+                raise ClosureError(f"go list cannot load {package['ImportPath']}: {problems!r:.1000}")
+            matched.update(package.get("Match") or [])
+            if package.get("Standard"):
+                continue
+            place = inside(package["Dir"])
+            if place is not None:
+                directories.add(place)
+                for name in (package.get("EmbedFiles") or []) + (package.get("TestEmbedFiles") or []) + (package.get("XTestEmbedFiles") or []):
+                    files.add(posixpath.join(place, name))
+            for module_of in (package.get("Module") or {}, (package.get("Module") or {}).get("Replace") or {}):
+                if module_of.get("GoMod") and (go_mod := inside(module_of["GoMod"])) is not None:
+                    files.update((go_mod, posixpath.join(posixpath.dirname(go_mod), "go.sum")))
+        if missing := [pattern for pattern in roots if pattern not in matched]:
+            raise ClosureError(f"go list listed no package for {', '.join(missing)}")
     workspace = go_list(module, deadline, "env", "GOWORK").strip()
     if workspace not in ("", "off"):
         if (work := inside(workspace)) is None:

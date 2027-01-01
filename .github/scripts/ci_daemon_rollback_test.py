@@ -1277,8 +1277,9 @@ class WrapperTest(InRepository):
 
 
 # A Go workspace in the daemon's layout, whose packages import only the standard library, so go lists
-# and dry-runs its builds without a network. The checker's replayPackages are store and record; its
-# go_library depends on pg and migrations. TESTPG holds only testdb, with no Go file above it.
+# and dry-runs its builds without a network. The checker's replayPackages are store and record; the
+# checker imports pg and migrations, as store does, and pgdump, which nothing else imports. TESTPG holds
+# only testdb, with no Go file above it.
 DAEMON_MODULE = "github.com/sjawhar/legion/daemon"
 CLOSURE_CHECKER = "packages/daemon/cmd/migration-rollback-check/"
 REPLAY_GO = CLOSURE_CHECKER + "replay.go"
@@ -1287,6 +1288,7 @@ CLOSURE_MAIN = CLOSURE_CHECKER + "main.go"
 GO_MOD_PATH = "packages/daemon/go.mod"
 STORE = "packages/daemon/internal/store/"
 PG = "packages/daemon/internal/platform/pg/"
+PGDUMP = "packages/daemon/internal/platform/pgdump/dump.go"
 UNRELATED = "packages/daemon/internal/unrelated/unrelated.go"
 REPLAY_SOURCE = f"""package main
 
@@ -1326,8 +1328,10 @@ GO_TREE = {
     "README.md": "readme\n",
     "go.work": "go 1.24\n\nuse ./packages/daemon\n",
     GO_MOD_PATH: f"module {DAEMON_MODULE}\n\ngo 1.24\n",
-    CLOSURE_MAIN: f'package main\n\nimport (\n\t"{DAEMON_MODULE}/internal/platform/pg"\n\t"{DAEMON_MODULE}/internal/store/migrations"\n)\n\n'
-                  'const daemon = "packages/daemon"\n\nfunc main() { pg.Open(daemon); migrations.All() }\n',
+    CLOSURE_MAIN: f'package main\n\nimport (\n\t"{DAEMON_MODULE}/internal/platform/pg"\n\t"{DAEMON_MODULE}/internal/platform/pgdump"\n'
+                  f'\t"{DAEMON_MODULE}/internal/store/migrations"\n)\n\n'
+                  'const daemon = "packages/daemon"\n\nfunc main() { pg.Open(daemon); pgdump.Dump(); migrations.All() }\n',
+    PGDUMP: "package pgdump\n\nfunc Dump() {}\n",
     REPLAY_GO: REPLAY_SOURCE,
     CHECKER_BUILD: CHECKER_BUILD_SOURCE,
     CLOSURE_CHECKER + "rollback_test.go": f'package main\n\nimport _ "{DAEMON_MODULE}/internal/checkertest"\n',
@@ -1432,12 +1436,14 @@ class ReplayClosureTest(unittest.TestCase):
         self.assertFalse(templates, reasons)
 
     def replay_build(self, commit):
-        """The repository paths that go's dry run of the builds the closure covers compiles or embeds at commit."""
+        """The repository paths that go's dry run of the builds the closure covers compiles or embeds at
+        commit: the replay's `go test -c` of replayPackages, and `go build` of TESTPG's packages and of the
+        checker, as release-check-daemon-rollback.sh builds it."""
         self.repo.git("checkout", "-q", "--detach", commit)
         root = os.path.realpath(self.repo.root)
         module = os.path.join(root, "packages/daemon")
-        built = go_dry_run(module, "test", "-c", "-n", "-o", "{out}", "./internal/store", "./internal/record",
-                           "./internal/platform/pg", "./internal/store/migrations", "./internal/testpg/...")
+        built = go_dry_run(module, "test", "-c", "-n", "-o", "{out}", "./internal/store", "./internal/record")
+        built |= go_dry_run(module, "build", "-n", "./internal/testpg/...")
         built |= go_dry_run(module, "build", "-n", "-o", "{out}/checker", "./cmd/migration-rollback-check")
         return {os.path.relpath(path, root) for path in built if path.startswith(root + os.sep)}
 
@@ -1504,9 +1510,6 @@ class ReplayClosureTest(unittest.TestCase):
         self.assertSelectsNothing(self.base, later)
         broken = {
             "a go.mod go cannot read": {GO_MOD_PATH: f"module {DAEMON_MODULE}\n\ngo 1.24\n\nrequire (\n"},
-            "a BUILD.bazel that is not Starlark": {CHECKER_BUILD: CHECKER_BUILD_SOURCE.replace("go_binary(", "go_binary((", 1)},
-            "deps that are not a list of labels": {CHECKER_BUILD: CHECKER_BUILD_SOURCE.replace(
-                'deps = [\n        "//packages/daemon/internal/platform/pg",', 'deps = DEPS + [\n        "//packages/daemon/internal/platform/pg",', 1)},
             "replayPackages from a function": {REPLAY_GO: f'package main\n\nconst replayModule = "{DAEMON_MODULE}/"\n\n'
                                                           'var replayPackages = packages()\n\nfunc packages() []string { return nil }\n'},
             "replayPackages set again in another file": {CLOSURE_MAIN: GO_TREE[CLOSURE_MAIN] + '\nfunc init() { replayPackages = append(replayPackages, "x") }\n'},
@@ -1599,11 +1602,21 @@ class ReplayClosureTest(unittest.TestCase):
         # Control: tools' own package, which no replayed test imports, is not in the closure.
         self.assertSelectsNothing(replaced, {"tools/tool.go": "package tools\n\nvar _ = 1\n"})
 
+    def test_the_checker_s_roots_are_the_packages_its_go_source_imports(self):
+        # The release check builds the checker with `go build`: a package only the checker imports is in
+        # the closure, and go's dry run of that build compiles it.
+        self.assertIn(PGDUMP, self.replay_build(self.base))
+        reasons = self.assertSelects(self.base, {PGDUMP: "package pgdump\n\nfunc Dump() { _ = 1 }\n"})
+        self.assertIn(f"changes: {PGDUMP}", reasons[-1])
+        # Control: a package that only the checker's BUILD.bazel names is not, as Bazel does not build it.
+        named = self.tree_edit({CHECKER_BUILD: CHECKER_BUILD_SOURCE.replace(
+            '"//packages/daemon/internal/platform/pg",', '"//packages/daemon/internal/platform/pg",\n        "//packages/daemon/internal/unrelated",')})
+        self.assertSelectsNothing(named, {UNRELATED: "package unrelated\n\nfunc Unrelated() { _ = 1 }\n"})
+
     def test_each_go_file_the_replays_build_compiles_selects_and_no_other_does(self):
         """Perturbation: after each earlier tree edit, a later edit of each Go file and each embedded file
-        selects the template replay exactly when go's dry run of the builds the closure covers compiles a
-        file of that file's directory, or embeds the file. The builds: the replay's `go test -c` of
-        replayPackages and of the other roots (TESTPG, the checker's library deps), and the checker's."""
+        selects the template replay exactly when go's dry run of the builds the closure covers
+        (replay_build) compiles a file of that file's directory, or embeds the file."""
         helper = "packages/daemon/internal/storehelp/storehelp.go"
         edits = {
             "none": {},
@@ -1623,16 +1636,10 @@ class ReplayClosureTest(unittest.TestCase):
             "the unrelated package imported by a replayed test": {
                 STORE + "unrelated_test.go": f'package store\n\nimport "{DAEMON_MODULE}/internal/unrelated"\n\nvar _ = unrelated.Unrelated\n'},
         }
-        module = "packages/daemon"
         selected_unrelated = {}
         for edit, files in edits.items():
             base = self.tree_edit(files)
-            self.repo.git("checkout", "-q", "--detach", base)
-            root = os.path.realpath(self.repo.root)
-            built = go_dry_run(os.path.join(root, module), "test", "-c", "-n", "-o", "{out}", "./internal/store", "./internal/record",
-                               "./internal/platform/pg", "./internal/store/migrations", "./internal/testpg/...")
-            built |= go_dry_run(os.path.join(root, module), "build", "-n", "-o", "{out}/checker", "./cmd/migration-rollback-check")
-            built = {os.path.relpath(path, root) for path in built if path.startswith(root + os.sep)}
+            built = self.replay_build(base)
             directories = {posixpath.dirname(path) for path in built if path.endswith(".go")}
             tracked = self.repo.git("ls-files").splitlines()
             self.assertIn(STORE + "store.go", built, "the dry run names no file the replay compiles")
