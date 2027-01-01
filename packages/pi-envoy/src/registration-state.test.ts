@@ -2482,6 +2482,18 @@ describe("the claim that a hand-back names", () => {
     expect(f.named()).toEqual([NAMED, UNNUMBERED]);
   });
 
+  test("is the one of the session that the heartbeat claimed the role for, where an earlier session of the lineage held it", async () => {
+    const f = numberedListener();
+    await f.as("ses_a", (handle) => handle.claimRole("alpha"));
+    f.state.endUnwantedRole("ses_b", undefined, ["ses_b", "ses_a"]);
+    f.listener.granted.clear();
+    await f.as("ses_b", (handle) => handle.reassertRole("alpha", false));
+    expect(f.listener.granted.get("alpha")).toEqual({ sessionID: "ses_b", epoch: 2 });
+    await f.as("ses_b", (handle) => handle.handBackHeldRole(false));
+    expect(f.named()).toEqual([{ sessionID: "ses_b", holderEpochs: { alpha: 2 } }]);
+    expect(f.listener.granted.has("alpha")).toBe(false);
+  });
+
   test("stays the new claim's over a heartbeat that finds the role held", async () => {
     const f = numberedListener();
     await f.as("ses_a", (handle) => handle.claimRole("alpha"));
