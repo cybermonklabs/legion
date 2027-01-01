@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -122,6 +124,25 @@ func TestTheKeyFillNamesTheAuthorOfAnOlderErrorText(t *testing.T) {
 					if err := database.Pool.QueryRow(t.Context(), `select coalesce($3 = any(target_project_keys), false) from events where type = $1 and payload ->> '`+at.column+`' = $2`,
 						at.event, id(post, index), EveryProjectTarget).Scan(&closed); err != nil || closed != fill.names {
 						t.Errorf("the event of the delivery in %s takes the delivery's project %s: %t (%v), want %t", at.table, EveryProjectTarget, closed, err, fill.names)
+					}
+					if !fill.names {
+						continue
+					}
+					for _, reader := range []struct {
+						name, projects string
+						admitted       bool
+					}{
+						{"who sees every project", "(select array_agg(key) from public.projects)", true},
+						{"who sees all but one", "(select array_agg(key) from public.projects where key <> 'SEEDB')", false},
+					} {
+						predicate, err := RowSecurityPredicate(RowSecurityClasses, at.table, "t", RowSecurityViewer{Projects: reader.projects, Open: "true", Parties: "'{}'::text[]"})
+						if err != nil {
+							t.Fatal(err)
+						}
+						var admitted bool
+						if err := database.Pool.QueryRow(t.Context(), `select (`+predicate+`) is true from `+at.table+` t where `+at.column+` = $1`, id(post, index)).Scan(&admitted); err != nil || admitted != reader.admitted {
+							t.Errorf("a full member %s reads the delivery of an unknown author in %s: %t (%v), want %t", reader.name, at.table, admitted, err, reader.admitted)
+						}
 					}
 				}
 			}

@@ -488,7 +488,25 @@ func issueRowSecurityMetadata(classes RowSecurityList) (RowSecurityMetadata, err
 		Complete:     complete,
 		ExpectedKeys: expected,
 		Placement:    classes.placementOfRow("issues"),
-	}, nil
+		Policies: []RowSecurityPolicy{
+			{
+				Name:       "issue_viewer",
+				Command:    "ALL",
+				Permissive: true,
+				Roles:      []string{RequestRole},
+				Using:      requestRowViewer.AllPublic + " or project_key in (select unnest(" + requestRowViewer.Projects + "))",
+				WithCheck:  requestRowViewer.AllPublic + " or project_key in (select unnest(" + requestRowViewer.Projects + "))",
+			},
+			{
+				Name:       "issue_other_logins",
+				Command:    "ALL",
+				Permissive: true,
+				Roles:      []string{"public"},
+				Using:      notARequest,
+				WithCheck:  notARequest,
+			},
+			openRolePolicy,
+		}}, nil
 }
 
 func documentRevisionSourceComplete(name string) string {
@@ -552,8 +570,9 @@ func contentMigrationRegistry() RowSecurityList {
 		table.Parents, table.Owner, table.Unfound = declared.Parents, declared.Owner, declared.Unfound
 		classes[name] = table
 	}
-	classes = beforeLaterStages(classes)
+	classes = beforeLaterStages(beforeIssueNames(classes))
 	classes[documentRoomState] = RowSecurityTable{Class: RowSecurityOpen}
+	classes["check_result_supersessions"] = RowSecurityTable{Class: RowSecurityOpen}
 	classes[roleHolderRevisions] = RowSecurityTable{Class: RowSecurityOpen}
 	return classes
 }
@@ -572,7 +591,7 @@ func beforeLaterStages(source RowSecurityList) RowSecurityList {
 func beforeJoinedStage(source RowSecurityList) RowSecurityList {
 	classes := cloneRowSecurityClasses(source)
 	components, versions, suggestions := classes["components"], classes["artifact_versions"], classes["write_suggestions"]
-	components.FixedKeys, components.StoredAgain, versions.ConversationFileLock, suggestions.OneArtifactSearch = "", false, false, true
+	components.FixedKeys, components.StoredAgain, suggestions.OneArtifactSearch = "", false, true
 	classes["components"], classes["artifact_versions"], classes["write_suggestions"] = components, versions, suggestions
 	for name, table := range classes {
 		for _, edges := range []from{table.Parents, table.Targets} {

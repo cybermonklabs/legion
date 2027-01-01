@@ -342,19 +342,36 @@ func (c baseConn) BeginTx(ctx context.Context, options BeginOptions) (pgx.Tx, er
 }
 
 func (p *Pool) begin(ctx context.Context, options BeginOptions, viewer *viewerSettings, source TransactionViewerSource) (pgx.Tx, error) {
+	var committed func()
+	if options.AccessMode != pgx.ReadOnly {
+		var err error
+		if committed, err = beforeWrite(ctx); err != nil {
+			return nil, err
+		}
+	}
+	attempt := func(ctx context.Context, source TransactionViewerSource) (pgx.Tx, error) {
+		return p.beginAttempt(ctx, options, viewer, source, committed)
+	}
+	if options.Import != "" {
+		tx, err := attempt(ctx, source)
+		var restart *TransactionViewerRestartError
+		if errors.As(err, &restart) {
+			return nil, fmt.Errorf("store: cannot replace a supplied snapshot: %w", err)
+		}
+		return tx, err
+	}
+	return restartingViewer(ctx, source, attempt)
+}
+
+func (p *Pool) beginAttempt(ctx context.Context, options BeginOptions, viewer *viewerSettings, source TransactionViewerSource, committed func()) (pgx.Tx, error) {
 	state := &transactionState{
 		fenceStep: FenceStepOf(ctx), beforeCommit: beforeCommitOf(ctx), turnRequest: turnRequestOf(ctx),
-		readOnly: options.AccessMode == pgx.ReadOnly, snapshot: options.Snapshot,
+		committed: committed, readOnly: options.AccessMode == pgx.ReadOnly, snapshot: options.Snapshot,
 	}
-	state.runUnder(viewer)
+	state.runUnder(p.request, viewer)
 	class, err := state.admittedSettings(options.Settings)
 	if err != nil {
 		return nil, err
-	}
-	if !state.readOnly {
-		if state.committed, err = beforeWrite(ctx); err != nil {
-			return nil, err
-		}
 	}
 	conn, err := p.acquireToBegin(ctx, options)
 	if err != nil {
@@ -487,6 +504,11 @@ func divideShared(set roles.Set, shared int) (request, system int) {
 // it would each take. Open does not divide the shared pool: it gives the owner's pool the whole size.
 func (p *Pool) SharedParts() (request, system int) {
 	return divideShared(p.roles, p.poolSizes[sharedPool])
+}
+
+// SharedPartsFor is SharedParts of a process that runs set with the pool sizes sizes.
+func SharedPartsFor(set roles.Set, sizes PoolSizes) (request, system int) {
+	return divideShared(set, sizes.effective(set)[sharedPool])
 }
 
 // Dispatch's github_rate_reading logs show three active installations of its GitHub App.

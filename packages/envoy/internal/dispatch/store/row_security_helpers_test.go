@@ -86,11 +86,6 @@ func seedContentTable(t *testing.T, ctx context.Context, conn *pgx.Conn, table *
 	})
 }
 
-func requireRecipientMessage(t *testing.T, database *Store, id, want string) {
-	t.Helper()
-	requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from messages t where id = $1::uuid`, id), want)
-}
-
 func (l RowSecurityList) fillStatement(name string) (string, error) {
 	return l.keyStatement(name, l.fillRows(name), false)
 }
@@ -472,27 +467,6 @@ func SessionTuplesMarkedSQL(sessionExpr string) string {
 
 func (s *Store) StepSessionTuples(ctx context.Context, session string) (SessionTuplesState, error) {
 	return s.stepSessionTuples(ctx, session, "")
-}
-
-// LimitedReaderRole identifies the read login without granting it additional privileges.
-const LimitedReaderRole = "dispatch_row_limited"
-
-func seedIssuePolicy(t *testing.T, system *Store) {
-	t.Helper()
-	ctx := context.Background()
-	execFixture(t, ctx, system, "seed policy projects", `insert into projects (key, name, default_assignee, visibility) values ('PUB', 'Public', 'alice@example.com', 'public'), ('PRIV', 'Private', 'alice@example.com', 'private')`)
-	execFixture(t, ctx, system, "seed policy issues", `insert into issues (key, project_key, number, title, parent_key, created_by, rank) values ('PUB-1', 'PUB', 1, 'Visible', null, '{"kind":"user","id":"alice"}', '00000001'), ('PRIV-1', 'PRIV', 1, 'Hidden', 'PUB-1', '{"kind":"user","id":"alice"}', '00000002')`)
-}
-
-func policyIssueKeys(t *testing.T, ctx context.Context, q Queryer, want []string) {
-	t.Helper()
-	var got []string
-	if err := q.QueryRow(ctx, `select coalesce(array_agg(key order by key), '{}') from issues`).Scan(&got); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(got, want) {
-		t.Fatalf("unfiltered issues=%v, want %v", got, want)
-	}
 }
 
 func beginRowSecurityTransaction(t *testing.T, ctx context.Context, database *Store, options pgx.TxOptions) (pgx.Tx, uint32) {

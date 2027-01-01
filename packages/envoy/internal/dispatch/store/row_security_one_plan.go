@@ -174,7 +174,7 @@ var firstOnePlanFunctions = []string{
 //
 // Only a function that writes nothing may stand here. A setting of a function also holds for the triggers that its writes
 // fire, and a trigger of others would keep a plan made under it.
-var onePlanFunctions = slices.Concat(firstOnePlanFunctions, []string{})
+var onePlanFunctions = slices.Concat(firstOnePlanFunctions, []string{"check_result_supersessions_row_security_stamp()"})
 
 func stampTables(functions []string) []string {
 	var tables []string
@@ -194,10 +194,12 @@ func markOnePlan(classes RowSecurityList, marked bool) {
 	}
 }
 
+const olderThanPrimaryKeyRead = "check_result_supersessions"
+
 func markPrimaryKeyRead(classes RowSecurityList) {
 	for _, name := range stampTables(onePlanFunctions) {
 		table := classes[name]
-		table.primaryKeyRead = true
+		table.primaryKeyRead = name != olderThanPrimaryKeyRead
 		classes[name] = table
 	}
 }

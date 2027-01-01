@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/commitid"
 )
 
 var retainedDocumentRevisionTables = []string{
@@ -300,4 +302,57 @@ type stampReader interface {
 	present(edge RowSecurityParent) string
 	exists(edge RowSecurityParent, predicate string) string
 	ownerValue(owner string) string
+}
+
+// RowSecurityPolicy describes one RLS policy installed for a relation using source SQL expressions.
+type RowSecurityPolicy struct {
+	Name       string
+	Command    string
+	Permissive bool
+	Roles      []string
+	Using      string
+	WithCheck  string
+}
+
+// dispatch_request_role is false for OpenRole, since the functions that ask it hide nothing from that role. So the
+// policies of a table that is closed to requests name OpenRole as well.
+const neitherRequestRole = "not (select public.dispatch_request_role() or current_user = '" + OpenRole + "')"
+
+// closedToRequestsPolicy keeps the rows of a closed table for every other login. Without it row security hides them from a
+// dump too, which then ends without an error and without the rows.
+var closedToRequestsPolicy = RowSecurityPolicy{Name: "dispatch_other_roles", Command: "ALL", Permissive: true,
+	Roles: []string{"public"}, Using: neitherRequestRole}
+
+// createSQL renders the policy for one relation, whose name is already quoted.
+func (p RowSecurityPolicy) createSQL(relation string) string {
+	sql := "create policy " + p.Name + " on " + relation
+	if !p.Permissive {
+		sql += " as restrictive"
+	}
+	if p.Command != "ALL" {
+		sql += " for " + p.Command
+	}
+	if !slices.Equal(p.Roles, []string{"public"}) {
+		sql += " to " + strings.Join(p.Roles, ", ")
+	}
+	if p.Using != "" {
+		sql += " using (" + p.Using + ")"
+	}
+	if p.WithCheck != "" {
+		sql += " with check (" + p.WithCheck + ")"
+	}
+	return sql + ";\n"
+}
+
+// CadenceRecordLineForms are the first lines of the comments that record a step of an agent's work and are no word to a
+// person. PostgreSQL and Go read them alike.
+//
+// A database function writes them out and takes none from its caller: PostgreSQL can test a pattern before the policy, so
+// the error of a wrong pattern would tell the words of a hidden comment.
+var CadenceRecordLineForms = []string{
+	`^Accepted for the merge train: [A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+ at ` + commitid.EitherCasePattern() + `$`,
+}
+
+func namesNoIssue(column string) string {
+	return "nullif(t." + column + ", '') is not null and " + noneOf(from{rowOf("issues", "p.key = t."+column)})
 }

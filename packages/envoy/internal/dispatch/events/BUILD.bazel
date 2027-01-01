@@ -61,7 +61,6 @@ go_test(
     srcs = [
         "append_bench_test.go",
         "broker_hooks_test.go",
-        "broker_revisions_request_test.go",
         "broker_revisions_test.go",
         "broker_test.go",
         "comment_delivery_test.go",

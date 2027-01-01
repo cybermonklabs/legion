@@ -1,5 +1,3 @@
-//go:build testhooks
-
 package store
 
 import (
@@ -11,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -20,6 +19,7 @@ import (
 )
 
 const probeRule OwnerRule = "a rule of this test"
+const probeRows = `select coalesce(array_agg(id order by id), '{}') from rls_probe`
 
 func openRequestProbe(t *testing.T) (*Store, *Pool) {
 	t.Helper()
@@ -33,6 +33,7 @@ func openRequestProbe(t *testing.T) (*Store, *Pool) {
 	} {
 		execFixture(t, ctx, system, "seed request probe", statement)
 	}
+	turnRowSecurityOnForTest(t, system)
 	request, err := openRequestPoolAtItsShare(ctx, system.Pool)
 	if err != nil {
 		t.Fatal(err)
@@ -47,6 +48,10 @@ func readProbe(t *testing.T, ctx context.Context, q Queryer) []int {
 		t.Fatal(err)
 	}
 	return ids
+}
+
+func refusedByPolicy(err error) bool {
+	return ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege)
 }
 
 func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
@@ -224,12 +229,26 @@ func TestTheServerRefusesARequestRoleThatRowSecurityDoesNotHold(t *testing.T) {
 			if _, err := tx.Exec(ctx, `set local role `+role); err != nil {
 				t.Fatal(err)
 			}
-			if err := checkRequestRole(ctx, tx); err == nil || !strings.Contains(err.Error(), row.want) {
+			if err := checkRequestRole(ctx, tx, RequestRole); err == nil || !strings.Contains(err.Error(), row.want) {
 				t.Fatalf("startup check: %v, want %s", err, row.want)
 			}
 		})
 	}
 }
+
+type roundTrips struct{ count atomic.Int64 }
+
+func (r *roundTrips) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	r.count.Add(1)
+	return ctx
+}
+func (r *roundTrips) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+func (r *roundTrips) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	r.count.Add(1)
+	return ctx
+}
+func (r *roundTrips) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+func (r *roundTrips) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData)     {}
 
 //nolint:paralleltest // its rollback takes 1.5 s of the 3 s that AbortedStatementBound gives it, a wall-clock bound parallel tests' load could push past.
 func TestAFailedStatementUnderAViewerKeepsItsConnectionWhenItsRollbackTakesLongerThanASecond(t *testing.T) {

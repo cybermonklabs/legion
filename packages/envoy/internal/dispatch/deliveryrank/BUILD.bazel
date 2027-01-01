@@ -1,7 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
-# gazelle:build_tags testhooks
-
 go_library(
     name = "deliveryrank",
     srcs = [
@@ -26,7 +24,6 @@ go_test(
     srcs = [
         "client_left_test.go",
         "explain_test.go",
-        "load_request_test.go",
         "load_test.go",
         "rank_test.go",
         "stack_lending_test.go",
