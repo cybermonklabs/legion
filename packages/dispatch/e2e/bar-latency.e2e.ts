@@ -28,16 +28,11 @@ const PLAN_FIRST_ROW_BAR_MS = 9_000;
 const RUN_EVENTS = /\/api\/v2\/going-runs\/[^/]+\/events/u;
 const CARD_STREAM = /\/api\/v2\/going-requests\/[^/]+\/stream/u;
 
-// The card control's holds: its first word, then its end, each in its own window.
 const CARD_WORD_HOLD_MS = 6_000;
 const CARD_WHOLE_HOLD_MS = 9_000;
-// The run control's holds: its first step, its first word, then its whole answer, each in its own
-// window, so a step timed at the first word, or a word timed at the whole answer, falls outside.
 const RUN_STEP_HOLD_MS = 9_000;
 const RUN_WORD_HOLD_MS = 12_000;
 const RUN_WHOLE_HOLD_MS = 15_000;
-// The plan control's holds: the frames before the plan, then the plan, so a first row timed at an
-// earlier frame falls before the plan's hold.
 const PLAN_BEFORE_HOLD_MS = 3_000;
 const PLAN_ROW_HOLD_MS = 10_000;
 const PANEL = '[data-testid="going-side-panel"]';
@@ -376,13 +371,6 @@ test("the card's first word with the real model, twenty questions", async ({ bro
 
 const KEY_PAINT_BAR_MS = 200;
 
-/**
- * Presses q twenty times in the open bar and gives each press's time from the key event to the
- * animation frame that draws it, sorted. The time ends in that frame's requestAnimationFrame
- * callback, once the box holds the new letter, which runs just before the browser paints the
- * frame: it leaves out the paint itself. holdMs blocks that frame for so long before the time is
- * taken, as a slow render would, so a time taken before the frame would leave the hold out.
- */
 async function keyPaintTimes(page: Page, holdMs: number): Promise<number[]> {
   const bar = await openCardBar(page);
   const box = bar.getByRole("combobox");
@@ -400,9 +388,7 @@ async function keyPaintTimes(page: Page, holdMs: number): Promise<number[]> {
             if (hold > 0) {
               requestAnimationFrame(() => {
                 const until = performance.now() + hold;
-                while (performance.now() < until) {
-                  // A slow render: the frame draws nothing while it runs.
-                }
+                while (performance.now() < until) {}
               });
             }
             const frame = () => {

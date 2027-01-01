@@ -13,8 +13,6 @@ import (
 //go:embed going_agent_call.go
 var goingAgentCallSource string
 
-// Each kind that callWith takes is a decision that its call reads no file and starts no process: a
-// new kind with no decision fails here, and so does a decision with no kind.
 var goingCallKindReaches = map[string]string{
 	"KindDecision":  "the decision model the server is configured with",
 	"KindGrant":     "the store, and one prose call of the model the server is configured with",

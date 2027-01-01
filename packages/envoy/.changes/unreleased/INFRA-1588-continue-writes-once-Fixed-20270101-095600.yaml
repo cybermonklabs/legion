@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A Continue no longer writes a comment, a question or a message a second time when the earlier run sent that change and stopped or ended before it kept the result. The carried change goes under the request key of the earlier call, so the route gives back the earlier result and writes nothing again, and the change says that its outcome is unknown. A change that the person edits, or whose earlier call was never sent, goes under a new key.
-time: 2027-01-01T09:56:00.000000Z
-custom:
-  Issue: INFRA-1588

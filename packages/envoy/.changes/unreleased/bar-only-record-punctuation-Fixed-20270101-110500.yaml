@@ -1,5 +1,0 @@
-kind: Fixed
-body: 'A plan in the command bar takes the only ask, comment, document or message with no question when words after a comma, a colon or a dash only give the text to write after a word of saying ("reply on the ask: we wait"), and no longer where they name the record ("delete the comment, the one about the login timeout")'
-time: 2027-01-01T11:05:00.000000000Z
-custom:
-  Issue: INFRA-1588

@@ -394,15 +394,11 @@ func TestAPanicInTheAgentStopsNoRequestOfTheServer(t *testing.T) { //nolint:para
 }
 
 const (
-	// raceAloneEnv, set to 1, says that this test process is alone in its container, whose memory
-	// limit is at most raceContainerMost, so a kernel kill there ends no other work.
 	raceAloneEnv      = "DISPATCH_TEST_ALONE_IN_CONTAINER"
 	raceContainerMost = 8 << 30
-	// raceServerHeld is what the server holds above its rest while its agent grows: the bound of
-	// TestTheServerHeapWithEveryRunPlaceInUse.
-	raceServerHeld = 1 << 30
-	raceKills      = 2
-	raceSample     = 5 * time.Millisecond
+	raceServerHeld    = 1 << 30
+	raceKills         = 2
+	raceSample        = 5 * time.Millisecond
 
 	agentMemoryKilled = "dispatch: agent killed for memory"
 )
@@ -485,8 +481,6 @@ func TestTheServerKillsItsAgentBeforeTheKernelDoes(t *testing.T) { //nolint:para
 		s.pid, rest>>20, held>>20, pids, kills, race.told(), limit>>20)
 }
 
-// aloneInContainer is the memory limit of this test's container, where raceAloneEnv says that the
-// test process is alone there; elsewhere it skips the test.
 func aloneInContainer(t *testing.T) int64 {
 	t.Helper()
 	if os.Getenv(raceAloneEnv) != "1" {
@@ -500,8 +494,6 @@ func aloneInContainer(t *testing.T) int64 {
 	return limit
 }
 
-// containerValue is the value of key in the file of this process's cgroup, such as oom_kill in
-// memory.events.
 func containerValue(file, key string) (int64, error) {
 	lines, err := os.ReadFile(filepath.Join("/sys/fs/cgroup", file))
 	if err != nil {
@@ -515,7 +507,6 @@ func containerValue(file, key string) (int64, error) {
 	return 0, fmt.Errorf("no %s in the cgroup's %s", key, file)
 }
 
-// memoryKill is one kill of the agent for memory, as the server logs it.
 type memoryKill struct {
 	pid             int
 	memory, ceiling int64
@@ -525,7 +516,6 @@ func (k memoryKill) String() string {
 	return fmt.Sprintf("%d at %d MiB", k.pid, k.memory>>20)
 }
 
-// memoryKills is each kill of its agent for memory that the server logged, in order.
 func (s *runServer) memoryKills() []memoryKill {
 	var kills []memoryKill
 	for _, line := range dispatchlog.ServerLines(s.output.String()) {
@@ -544,8 +534,6 @@ func (s *runServer) memoryKills() []memoryKill {
 	return kills
 }
 
-// raceWatch reads, every raceSample, the resident memory of the agent the server started last and
-// the anonymous memory of the container.
 type raceWatch struct {
 	stop func()
 
@@ -609,8 +597,6 @@ func (s *runServer) watchRace(t *testing.T) *raceWatch {
 	return w
 }
 
-// told says the agent's largest growth in one of the server's memory reads, and the container's
-// highest anonymous memory.
 func (w *raceWatch) told() string {
 	w.mu.Lock()
 	defer w.mu.Unlock()

@@ -355,9 +355,6 @@ type ferryBerth struct {
 	Berth string `json:"berth"`
 }
 
-// withBerthRoute registers a server over the package's route table and one more row, which only this
-// test declares: POST /issues/{key}/berths, the issue comment row with a body of ferryBerth and a
-// handler that hands each body it is sent to berthed.
 func withBerthRoute(t *testing.T, berthed chan<- []byte) testserver.RegisterServer {
 	t.Helper()
 	table := core.ApiRegistryForTest
@@ -400,8 +397,6 @@ func withBerthRoute(t *testing.T, berthed chan<- []byte) testserver.RegisterServ
 	}
 }
 
-// optionalMembers is each member of the body of the operation name of catalogue that a request may
-// leave out, as the decision model is asked of it: touch:<member>.
 func optionalMembers(t *testing.T, catalogue goingapi.Catalogue, name string) []string {
 	t.Helper()
 	operation, held := catalogue.Named(name)

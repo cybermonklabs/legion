@@ -1,4 +1,0 @@
-kind: Fixed
-body: |-
-  The command bar draws a chart for a count per day, per week or per month, such as "issues created
-  per week in OPS over the last 8 weeks", unless the question asks for a table.

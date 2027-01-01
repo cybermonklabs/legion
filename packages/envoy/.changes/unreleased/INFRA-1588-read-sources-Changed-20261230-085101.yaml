@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  Each read the command bar's agent makes says what its answer is made from, and the server takes that from the route's own declaration: an issue, ask, document, comment or run path is made from that item, a project path from that project, a list or a search from the items its answer names, and the person's own reads (the Inbox, `me`, settings) from that person alone. A route whose declaration does not decide it has one written row, and a test fails on a route that has neither. An answer made from what only open members may read is withheld from a restricted member; an answer made from one person's own reads is withheld from everyone else; an answer made from a source the server does not know is withheld.
-time: 2026-12-30T08:51:01Z
-custom:
-  Issue: INFRA-1588

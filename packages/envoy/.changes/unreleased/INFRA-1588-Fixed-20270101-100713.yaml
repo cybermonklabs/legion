@@ -1,5 +1,0 @@
-kind: Fixed
-body: A block edit of a document keeps a block's id, and the comments, asks and links on it, only on the one block that its own edit writes. Taking a paragraph out and writing the paragraph after it as two blocks gave the id of the paragraph taken out to the first new block.
-time: 2027-01-01T10:07:13Z
-custom:
-  Issue: INFRA-1588

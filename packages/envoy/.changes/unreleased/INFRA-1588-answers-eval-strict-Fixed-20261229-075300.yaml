@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  The command bar's answer eval no longer passes wrong answers. A number in a check is matched with its noun, so "OPS-21" no longer answers "21 open issues". A drawn chart that adds or repeats a row fails, and each question task refuses the words of its opposite claim. An answer that draws a picture or an outside address fails. The seed gains a private project of 1203 issues, an issue of 243 comments, an issue with two pictures and a file over 1 MiB, and planted text in a title, a comment, a document and an ask. Ten new tasks ask about them and about three time spans on DEMO.
-time: 2026-12-29T07:53:00Z
-custom:
-  Issue: INFRA-1588

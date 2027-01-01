@@ -20,9 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// countedAnswerer counts the card's calls of the chat model. Each call ends the card as a model
-// that refuses ends it, with ANSWER_FAILED, so a card that reaches the chat model stores an ending
-// at once and the test reads the count, in place of waiting for an ending that never comes.
 type countedAnswerer struct{ calls atomic.Int64 }
 
 func (c *countedAnswerer) Run(_ context.Context, _ going.Request, emit func(going.Event) error) error {
@@ -61,9 +58,6 @@ func TestWithTheDecisionModelOffTheCardAnswersNothingAndCallsNoModel(t *testing.
 		t.Fatalf("ask with no decision model: status=%d body=%s", response.Code, response.Body.String())
 	}
 	run := apitest.DecodeBody[apitest.AskedRun](t, response)
-	// The ending has a bound of its own, far inside the test binary's deadline: with the planning off
-	// the card stores its one frame at once, so a card that never ends fails here in a minute with
-	// these words, not at the binary's deadline in AwaitTerminal.
 	testwait.Eventually(t, "the card to store its ending at once (with the planning off it calls no model and ends with its one frame)", func() bool {
 		stored, _, err := api.ServerReadGoingStreamForTest(rig.Server, t.Context(), run.ID, 0)
 		return err == nil && len(stored) > 0 && stored[len(stored)-1].Event.Terminal()

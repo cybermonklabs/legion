@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A panic while the command bar reads the first line of the typed words no longer ends the Dispatch process. The first line is then Ask.
-time: 2026-12-29T07:27:22Z
-custom:
-  Issue: INFRA-1588

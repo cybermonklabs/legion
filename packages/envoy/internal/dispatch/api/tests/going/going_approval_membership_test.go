@@ -447,8 +447,6 @@ func TestAWorkersApprovedCallWhoseSignInReadFailsCanRunAgain(t *testing.T) {
 	}
 }
 
-// lapsingStatement runs lapse before the at-th statement holding marker, sent in a context within
-// accepts when within is set, once it is armed.
 type lapsingStatement struct {
 	marker string
 	within func(context.Context) bool

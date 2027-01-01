@@ -298,9 +298,6 @@ func (w loggedWrite) score(l *landing) int {
 	return 0
 }
 
-// callEffect is the kind of the effect a call row's landing records: it names the call's path as
-// its item and no event sequence, so an issue event the call caused is matched by the issue key
-// the call's path names.
 const callEffect = "call"
 
 func leaves(raw json.RawMessage) map[string]bool {

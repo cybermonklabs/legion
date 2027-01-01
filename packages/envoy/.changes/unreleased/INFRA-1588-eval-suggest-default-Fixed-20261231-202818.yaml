@@ -1,5 +1,0 @@
-kind: Fixed
-body: 'Six document tasks of going/eval ask for a document change without the word suggest or the words of a direct edit, so the eval tests that a change of a document is a suggestion by default. Their grades are as before.'
-time: 2026-12-31T20:28:18.000000Z
-custom:
-  Issue: INFRA-1588

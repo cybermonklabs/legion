@@ -64,10 +64,8 @@ func (w *planWorld) run() string {
 	return run
 }
 
-// issueUpdate is the arguments of a dispatch tool call that changes the priority of DEMO-3.
 const issueUpdate = `{"method": "PATCH", "path": "/api/v2/issues/DEMO-3", "body": {"priority": 1}}`
 
-// messageSent is the arguments of a dispatch tool call that sends a message on DEMO-3.
 const messageSent = `{"method": "POST", "path": "/api/v2/issues/DEMO-3/messages", "body": {"to": "session:session-architect-01", "body": "Please review the plan."}}`
 
 type plannedRow struct {

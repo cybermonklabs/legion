@@ -74,8 +74,6 @@ export interface LineAsked {
 
 export interface Bar extends StandIn {
   readonly onClose: Mock<() => void>;
-  // The live feed starts again without its whole replay, as when the person loses a project:
-  // the page reads each query again, a query read in the last second once that second is over.
   readonly readAll: () => Promise<void>;
   readonly user: UserEvent;
   readonly reopen: (reopening?: Reopening) => void;
@@ -101,7 +99,6 @@ export function wordsOf(body: unknown): string {
 }
 
 export interface StandInOptions {
-  // The answer of the person's saved approval mode; by default the mode savedMode names.
   readonly approvalMode?: () => Promise<{ readonly mode: ApprovalMode }>;
   readonly asks?: boolean;
   readonly canAnswer?: boolean;
@@ -109,15 +106,11 @@ export interface StandInOptions {
   readonly capabilityAfter?: Promise<void>;
   readonly conversations?: readonly GoingConversationRead[];
   readonly hits?: readonly SearchResult[];
-  // What each run that POST /api/v2/going-runs makes holds beside its level, mode and words.
   readonly made?: Partial<ChangeRun>;
   readonly saved?: readonly ChangeRun[];
-  // The approval mode the person saved: a run whose start names none takes it.
   readonly savedMode?: ApprovalMode;
 }
 
-// The server that the bar's and the panel's tests talk to: it records each write with its send
-// key, makes a run for each start, answers a stop, and reads the runs it holds.
 export interface StandIn {
   readonly answers: Map<string, Answer>;
   readonly lineAnswer: { current: (words: string) => Promise<{ line: string }> };
@@ -385,8 +378,6 @@ export function runOf(bar: StandIn, id: string): ChangeRun {
 
 let eventId = 0;
 
-// Sends the event to each reader of the run's events that is still open, as the server does: a
-// reader that the page closed takes nothing.
 export async function give(bar: StandIn, run: string, name: string, data: unknown): Promise<void> {
   const readers = bar.streams.filter((one) => one.path === `/api/v2/going-runs/${run}/events`);
   if (readers.length === 0) throw new Error(`no stream reads ${run}`);
@@ -398,9 +389,7 @@ export async function give(bar: StandIn, run: string, name: string, data: unknow
       try {
         reader.give(frame);
         given += 1;
-      } catch {
-        // The page closed this reader.
-      }
+      } catch {}
     }
   });
   if (given === 0) throw new Error(`no open stream reads ${run}`);
@@ -510,7 +499,6 @@ export const message = callRow(
   }
 );
 
-// The page the panel's tests open, and another page to move to.
 export const SHELL_PAGE = "/issues/DEMO-1";
 
 export const OTHER_PAGE = "/issues/DEMO-7";
@@ -563,7 +551,6 @@ function ShellView({
   );
 }
 
-// The page with the bar, the side panel and the page's own run parts, on the same stand-in server.
 export function openShell({
   asks = true,
   bar = true,
@@ -667,7 +654,6 @@ export async function typeInBar(shell: Shell, words: string): Promise<void> {
 
 export async function answered(server: StandIn, run: string, text: string): Promise<void> {
   await give(server, run, "reply", { text });
-  // The server keeps the reply with the run, so a later read of the run shows it.
   server.runs.set(run, {
     ...runOf(server, run),
     finished_at: "2026-12-28T20:00:10Z",
@@ -683,12 +669,10 @@ export async function planned(server: StandIn, run: string, plan: ChangePlan): P
   await tick(700, 100);
 }
 
-// The body of each start the server was sent.
 export function startsSent(server: StandIn): readonly unknown[] {
   return writes(server, "POST", "/api/v2/going-runs");
 }
 
-// The send key of each start the server was sent.
 export function startKeys(server: StandIn): readonly (string | undefined)[] {
   return server.sent
     .filter((one) => one.method === "POST" && one.path === "/api/v2/going-runs")

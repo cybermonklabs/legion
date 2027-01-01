@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A command-bar question that asks something of each record, such as "Who are the members of each project?", now reads it for every record it names at every level, at most four reads at a time, and shows and saves each read as its own step in order. Before, the bar read only the first one, four or twelve records by level. When Dispatch's reads hold more records than the question named, the answer gives both numbers.
-time: 2026-12-31T13:04:02Z
-custom:
-  Issue: INFRA-1588

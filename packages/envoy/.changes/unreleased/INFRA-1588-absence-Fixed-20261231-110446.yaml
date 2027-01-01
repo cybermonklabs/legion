@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  The command bar says that a record does not exist, or that an agent session is gone, only when a read that answers that question says so. A session that holds a claim and is not in the agent roster it read is read alone: the bar gives its state from `GET /api/v2/agents/states`, else the state that `GET /api/v2/issues/{key}?include=reach` judges, else it says that it could not confirm whether the session still runs. The issues that an issue blocks come from `include=blocks`, not from the project's pages of issues. "No open issue has a claim or a route" and "there are none" from a list read whole are said only when the server's counts with the same filters agree. An issue holds no document only where the server counts none.
-time: 2026-12-31T11:04:46Z
-custom:
-  Issue: INFRA-1588

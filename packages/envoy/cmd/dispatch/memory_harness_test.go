@@ -604,7 +604,6 @@ func (p *memoryServer) tryResident(field string) (int64, error) {
 	return size, err
 }
 
-// statusBytes is the size in bytes that the field of /proc/<pid>/status holds, such as VmRSS.
 func statusBytes(pid int, field string) (int64, error) {
 	status, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
 	if err != nil {

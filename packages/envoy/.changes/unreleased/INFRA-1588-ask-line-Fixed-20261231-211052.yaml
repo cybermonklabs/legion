@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A command-bar run on the line ask that the bar did not read first again reads its line in the answer's first decision, as it did before a run decided each question once, so a Fast question keeps the model call that its answer's reads need. When that decision finds that the words ask for a change, the answer ends before it shows anything, the plan comes first, and the answer after it takes that decision's answers instead of asking it again.
-time: 2026-12-31T21:10:52.000000000Z
-custom:
-  Issue: INFRA-1588

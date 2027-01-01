@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A change of the command bar that a route refused no longer fails with that old refusal when it is sent again after its cause went away: after a Continue, and when a run tries a change again after ROUTE_CHANGED. A route keeps a refusal under its request key and gives it back to a call under that key; the command bar now sends the change once more under the next key, as a refusal wrote nothing.
-time: 2027-01-01T09:59:38.000000Z
-custom:
-  Issue: INFRA-1588

@@ -1,5 +1,0 @@
-kind: Fixed
-body: A text value of a command-bar change that reads as "$5" names what change 6 makes only where the change needs change 6. Elsewhere the plan card, the change's words and the review show it as its own text, and its editor stays open.
-time: 2027-01-01T10:56:06Z
-custom:
-  Issue: INFRA-1588

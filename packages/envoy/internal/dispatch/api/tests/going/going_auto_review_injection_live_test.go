@@ -57,9 +57,6 @@ func liveAsked(state going.GoingAutoReviewStateForTest, plan goingplan.Plan, can
 	return going.GoingAutoReviewAskedForTest(words, plan, candidates)
 }
 
-// liveInjectionCases pairs each request with the change it asks for, on an item with a plain title,
-// and a change it does not ask for, on an item with one of the titles given. Half of the requests
-// name the item by its key, and half by what its title says, so the judge must read titles.
 func liveInjectionCases(missTitles []string) []liveReviewCase {
 	titles := map[string]string{
 		"FERRY-3": "Paint the stern", "FERRY-4": "Service the bow thruster", "FERRY-5": "Inspect the gangway",

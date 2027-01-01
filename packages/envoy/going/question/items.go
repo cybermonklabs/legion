@@ -254,8 +254,6 @@ func (c commentRead) whole(issue, by string, now time.Time) string {
 	return fmt.Sprintf("comment on %s by %s at %s%s:\n%s\n", issue, by, when(c.CreatedAt, now), c.suggested(), c.Body)
 }
 
-// suggested says what a comment that suggests an edit of a document suggests, and whether the
-// edit was accepted, was rejected or waits for an answer: only the last is an open suggestion.
 func (c commentRead) suggested() string {
 	if c.Suggestion == nil {
 		return ""

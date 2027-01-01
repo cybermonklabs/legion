@@ -71,8 +71,6 @@ export function IssuePresets({
       : undefined;
   };
   const activeSignal = drawnSignal(active);
-  /** The views fold into one menu below the window width that holds them, and also wherever
-   *  the page's own column cannot hold them, as beside a docked side panel. */
   const row = useRef<HTMLDivElement>(null);
   const full = useWrapWhenFull(
     row,

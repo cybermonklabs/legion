@@ -1,5 +1,0 @@
-kind: Fixed
-body: A command-bar Continue after a plan whose row failed carries the approved rows that do not need that row's record. Before, a row that named the failed row's record made the Continue carry nothing; now only that row, and the rows that need it, are left out.
-time: 2027-01-01T11:53:20Z
-custom:
-  Issue: INFRA-1588

@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A read that Dispatch refuses no longer ends a command-bar answer. The answer goes on with its other reads and says which part it could not read. This includes a read the server does not take (`BAD_REQUEST`) and a path the bar cannot send. Only a refusal of the run itself ends the answer: a lost grant, a lost lease or a spent budget. The bar logs each refused read of its own as a warning, since such a read is a fault of the bar.
-time: 2026-12-31T15:32:06Z
-custom:
-  Issue: INFRA-1588

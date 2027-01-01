@@ -29,7 +29,6 @@ var plainWords = func() map[string]bool {
 	return words
 }()
 
-// contentWords are the words of text that name its subject, in lower case and without a plural s.
 func contentWords(text string) map[string]bool {
 	words := map[string]bool{}
 	for _, word := range titleWord.FindAllString(strings.ToLower(text), -1) {
@@ -53,9 +52,6 @@ func singular(word string) string {
 	return word
 }
 
-// searchMatches says whether the first search found, in the question's scope, an item whose title
-// holds most of the question's content words: at least two of them and two thirds. Such a question
-// asks about what Dispatch holds too, however general its words sound.
 func (a *answer) searchMatches() bool {
 	asked := contentWords(a.request.Words)
 	scope := a.pageProject()

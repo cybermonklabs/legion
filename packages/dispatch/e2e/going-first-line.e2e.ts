@@ -22,11 +22,8 @@ function linesAsked(page: Page): string[] {
   return asked;
 }
 
-/** lineFor's bound on each of its waits, well inside the 60 s the target may run, so a page that
- *  never asks and a server that never answers each fail in lineFor, in words of their own. */
 const LINE_WAIT_MS = 15_000;
 
-/** The bound on a poll for the page's line request: the page asks after a short pause in typing. */
 const LINE_ASKED_MS = 5_000;
 
 function inTime<T>(waiting: Promise<T>, failure: string): Promise<T> {
@@ -54,7 +51,6 @@ async function lineFor(page: Page, words: string): Promise<string> {
     ),
     `the server gave no answer to the POST ${LINES} for “${words}”`
   );
-  // When the page sends nothing, the wait for the answer fails too; the failure to report is then the first.
   answered.catch(() => undefined);
   await box(page).fill(words);
   await sent;

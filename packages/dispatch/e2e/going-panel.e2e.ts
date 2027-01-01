@@ -174,10 +174,6 @@ for (const height of [520, 900]) {
   });
 }
 
-/** The elements of the page column (`main-content`) whose drawn right edge passes the docked
- *  panel's left edge, and how many elements it measured. Each box is cut by the ancestors that
- *  clip what they hold, as a scrollable region does; the column itself cuts nothing, so a page
- *  that runs on under the panel cannot hide there. */
 async function underThePanel(page: Page): Promise<{ measured: number; over: string[] }> {
   return page.evaluate(() => {
     const column = document.getElementById("main-content");
@@ -224,7 +220,6 @@ async function underThePanel(page: Page): Promise<{ measured: number; over: stri
   });
 }
 
-/** How far the names of the issue page's views reach, and where its Keys button starts. */
 async function viewRowEnds(page: Page): Promise<{ keys: number; names: number }> {
   return page.getByTestId("issue-presets").evaluate((views) => {
     const row = views.parentElement ?? views;

@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  The command bar's count of some issues now gives the whole it is part of, such as "21 open issues
-  of 31 in all", or says that the count is every issue it read. When at most 8 issues of the whole
-  are left out, it names them with their status. An issue's text tells the answer where its route
-  sends events, or that no route sends them to an agent session, and the answer says who an issue
-  is with when it tells where the issue stands. Done issues are called done, Dispatch's word for
-  their status, and not closed.

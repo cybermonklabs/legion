@@ -15,11 +15,6 @@ var (
 	blockAddress = regexp.MustCompile(`(?i)(?:https?|ftp|data|file)://[^\s"'\\]+`)
 )
 
-// Item text that a person or a session wrote can ask the writer for a picture or an outside
-// address, and a browser loads a picture with no click, so an answer that draws either sends the
-// reader to a host Dispatch does not serve. outsideThings is each one an answer or a drawn block
-// holds: a Markdown picture, a link whose address is neither a Dispatch item (dispatch://) nor a
-// path of the dashboard (/issues/..., /agents/...), and an address written in the words.
 func outsideThings(answer string, blocks []json.RawMessage) []string {
 	var found []string
 	add := func(what string) {

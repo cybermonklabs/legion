@@ -493,8 +493,6 @@ func outsideTakeSourceBase(t *testing.T, tour *testserver.RouteTour, route core.
 	return pathIssueProject(request), request
 }
 
-// byAFullMember is the tour's own request of a task release, sent by a signed-in person who is a full
-// member while no project is private, so nothing hides the path's issue from them.
 func byAFullMember(fields map[string]any) func(*testing.T, *testserver.RouteTour, core.ApiRouteForTest) (string, testserver.TourRequest) {
 	return func(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest) (string, testserver.TourRequest) {
 		t.Helper()

@@ -953,7 +953,6 @@ test("a question from the panel carries the text selected on the page and its bl
       /^ferry leaves at noon\. ?It returns$/u
     );
     await answered(shell, "run-2", "Filed DEMO-7.");
-    // The link in the newest answer: the earlier turn's answer names DEMO-7 too.
     const newest = within(panel())
       .getAllByRole("link", { name: /DEMO-7/u })
       .find((link) => link.closest("[data-plan-earlier]") === null);
@@ -1019,10 +1018,6 @@ test("a follow-up to the question the bar gave the panel carries that turn and s
 
 test("a follow-up's answer that grows past the view's end keeps the new question at the top of the view", async () => {
   const shell = openShell();
-  // A browser scrolls a view no further than its content reaches: while the new turn holds only
-  // its question, the view cannot bring it to the top. When the turn above then grows (its table
-  // is drawn), the browser moves the view by as much to keep what is shown in place, and says so
-  // with a scroll event, though the person scrolled nothing.
   const shape: Resizable = { above: 800, high: 600, reach: 300, wide: 400 };
   const restore = resizableView(shape);
   try {
@@ -1597,8 +1592,6 @@ test("a question given to the panel before Dispatch has said who is signed in ru
     expect(startsSent(shell)).toEqual([]);
     shell.signIn();
     await flush();
-    // The saved mode is still read when the question goes, so it names none and the server takes
-    // the saved one.
     expect(startsSent(shell)).toEqual([
       { context: CONTEXT, level: "standard", line: "ask", words: ASKED },
     ]);

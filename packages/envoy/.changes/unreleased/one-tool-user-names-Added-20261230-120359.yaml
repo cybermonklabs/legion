@@ -1,7 +1,0 @@
-kind: Added
-body: |-
-  The command bar's planner reads the people it may name, with the name each one's sign-in gave,
-  through GET /api/v2/users, every page of it.
-time: 2026-12-30T12:03:59Z
-custom:
-    Issue: INFRA-1588

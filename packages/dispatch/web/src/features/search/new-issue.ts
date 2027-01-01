@@ -37,16 +37,12 @@ export type FileNewIssue = typeof fileNewIssue;
 
 export interface Filing {
   readonly busy: boolean;
-  // Undefined while a filing is on its way: a second press files nothing.
   readonly send: (
     write: Omit<NewIssueWrite, "key">,
     key?: string
   ) => Promise<{ readonly id: string }> | undefined;
 }
 
-// One filing at a time, its send key kept until the server answers it or refuses it outright: a
-// Try again after a lost answer sends the same key, and the server gives back the run that key
-// made instead of filing a second issue.
 export function useFiling(file: FileNewIssue = fileNewIssue): Filing {
   const kept = useRef<{ readonly body: string; readonly key: string } | undefined>(undefined);
   const flying = useRef(false);

@@ -26,11 +26,6 @@ interface PagesOfARow {
 
 const rows = new WeakMap<BrowserContext, PagesOfARow>();
 
-/**
- * Waits, while a stubbed row records, until the page has sent no read for a while and every read it
- * sent has its answer, so the recording holds the reads of a view the row is about to leave. A
- * replay, and a row on the real stack, go on at once.
- */
 export async function settleReads(page: Page): Promise<void> {
   await rows.get(page.context())?.settled();
 }

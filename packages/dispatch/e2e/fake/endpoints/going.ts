@@ -1,13 +1,3 @@
-/** The command bar's routes: what the page asks to name a line, answer a question, plan a change,
- *  run and undo it, and list the conversations in History. Each answer comes from the world's
- *  issues: an answer cites the issues whose titles share its words, and a plan changes the issues
- *  its words name. A run's frames land one step apart, as a run's model and tools write them, and
- *  the state of the run, its plan and its conversation follows the frames that have landed.
- *
- *  Each answer is one body, where Dispatch holds a run's event stream open: a read gives the frames
- *  after its `Last-Event-ID`, and while the run goes on it ends with a keepalive whose id moves,
- *  so the page reads again in half a second rather than say that the stream was lost. */
-
 import { randomUUID } from "node:crypto";
 import type { GoingCapability } from "@legion/contracts";
 import type {
@@ -55,7 +45,6 @@ type Level = GoingRunWithPlan["level"];
 type Mode = GoingRunWithPlan["mode"];
 type RunLine = "ask" | "do";
 
-/** How far apart a run's frames land. */
 const STEP_MS = 250;
 const KEPT_MS = 7 * 24 * 3_600_000;
 const REQUEST_MS = 3_600_000;
@@ -127,8 +116,6 @@ interface Going {
   readonly requests: Map<string, HeldRequest>;
 }
 
-/** A conversation History lists from the start: the question asked `minutesAgo` minutes before the
- *  fake started, answered as the bar answers it. */
 export interface PastQuestion {
   readonly words: string;
   readonly minutesAgo: number;
@@ -169,7 +156,6 @@ function termsOf(words: string): Set<string> {
   );
 }
 
-/** The issues whose titles share a word with `words`, or the first issue where none does. */
 function citedBy(world: World, words: string): Issue[] {
   const all = issuesOf(world);
   const terms = termsOf(words);
@@ -177,7 +163,6 @@ function citedBy(world: World, words: string): Issue[] {
   return sharing.length > 0 ? sharing : all.slice(0, 1);
 }
 
-/** The issues `words` name by key, else those the page named, else the first two. */
 function namedBy(world: World, words: string, context: GoingRunContext | null): Issue[] {
   const all = issuesOf(world);
   const keys = [...words.matchAll(ISSUE_KEY)].map(([key]) => key.toUpperCase());
@@ -453,7 +438,6 @@ function later(run: HeldRun, now: number, given: readonly Written[]): void {
   run.frames.push(...framesOf(after, given, run.frames.length));
 }
 
-/** The data of `frame` as Dispatch sends it: a reply written before its plan says so in `then`. */
 function wireData(frame: Written): unknown {
   if (frame.name !== "reply" || frame.data.beforePlan !== true) return frame.data;
   return JSON.parse(`{"text":${JSON.stringify(frame.data.text)},"then":"plan"}`);
@@ -559,8 +543,6 @@ function turnAt(run: HeldRun, now: number): GoingConversationTurn {
   };
 }
 
-/** The command bar's endpoints over one world, with `history` as the conversations History
- *  lists from the start. Each signed-in person's world holds its own runs and requests. */
 export function goingEndpoints(history: readonly PastQuestion[] = []): Endpoint[] {
   const held = new WeakMap<World, Going>();
   const goingOf = (world: World): Going => {

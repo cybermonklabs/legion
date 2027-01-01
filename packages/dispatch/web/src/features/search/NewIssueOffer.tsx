@@ -35,7 +35,6 @@ type OfferState =
   | UnconfirmedPress;
 
 export interface NewIssueOffer extends Offer<ReactNode> {
-  // Files the words in the approval mode the bar's control shows.
   readonly file: (mode: ApprovalMode | undefined) => void;
 }
 

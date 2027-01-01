@@ -5,7 +5,6 @@ import { commandBarScenario } from "./scenarios/command-bar";
 import { type Fake, startFake } from "./server";
 
 const started: Fake[] = [];
-/** How many requests the test sent to each fake, to hold against the answers it checked. */
 const asked = new Map<Fake, number>();
 
 afterEach(async () => {
@@ -38,11 +37,6 @@ async function write(running: Fake, method: string, path: string, body?: unknown
   return response.json();
 }
 
-/**
- * Moves the clock a minute on, so every frame the run has written has landed,
- * and expects the run to rest in `state`. The fake runs in this process, so the
- * clock it reads is the one `setSystemTime` moves.
- */
 async function until(running: Fake, run: string, state: string): Promise<void> {
   setSystemTime(new Date(Date.now() + 60_000));
   const { state: now } = await read(running, `/api/v2/going-runs/${run}`);
@@ -51,7 +45,6 @@ async function until(running: Fake, run: string, state: string): Promise<void> {
 
 const CONTEXT = { block: "", issue: "", path: "/", project: "CORE" };
 
-/** Each route of the command bar, asked once in the order the page asks them. */
 async function askEveryRoute(running: Fake): Promise<void> {
   await read(running, "/api/v1/going/capability");
   await read(running, "/api/v2/me/approval-mode");

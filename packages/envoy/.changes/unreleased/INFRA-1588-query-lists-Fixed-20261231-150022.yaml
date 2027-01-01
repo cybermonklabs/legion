@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A command-bar call now sends every value of a query key whose route takes a list, such as `GET /api/v2/agents/states?id=a&id=b`. Before, the bar refused such a read with "sends id more than once", and that ended the answer. A stored call writes one value as a string, as before, and several values as a list of strings. A key that takes one value is still refused when a call sends it more than once.
-time: 2026-12-31T15:00:22Z
-custom:
-  Issue: INFRA-1588

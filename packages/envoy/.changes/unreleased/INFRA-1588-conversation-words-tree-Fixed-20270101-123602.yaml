@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  The read of one command-bar conversation answers each turn's words as a display tree too
-  (`words_tree`), for a caller that sends `Dispatch-Trees: 1`, as the read of one run does.
-time: 2027-01-01T12:36:01Z
-custom:
-  Issue: INFRA-1588

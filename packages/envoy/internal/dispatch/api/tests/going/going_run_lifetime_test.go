@@ -39,7 +39,6 @@ func TestStopCancelsAStreamInFlight(t *testing.T) {
 	var asked atomic.Int32
 	held, left := make(chan struct{}), make(chan time.Time, 1)
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// The server cancels r.Context() at the client's close only once the body is read.
 		_, _ = io.Copy(io.Discard, r.Body)
 		if asked.Add(1) == 2 {
 			close(held)
@@ -265,8 +264,6 @@ func TestTheAgentHasNoToolForFilesOrProcesses(t *testing.T) {
 	for _, route := range api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}}))) {
 		served[route.Method+" "+route.Pattern] = true
 	}
-	// These writes have no v2 route yet (goingtools.WritesV2 holds nil for them). A call picks its
-	// route from tool.Routes (going_tools_adapter.go, going_plan_caller.go), so a call of one finds none.
 	noRouteYet := map[string]bool{"dispatch_finding": true, "dispatch_risk": true, "dispatch_constraint": true, "dispatch_pointer": true}
 	named := 0
 	var tools []goingtools.Tool
@@ -350,8 +347,6 @@ func TestEveryCallOfARunIsARouteOfDispatch(t *testing.T) {
 	w.RequireRowsDone(t, w.Reaches(t, changed, "done"), 1)
 }
 
-// requireOnlyDispatchRoutes fails the test for each call that is no request that router serves, and
-// when the calls hold no read and no write that it serves.
 func requireOnlyDispatchRoutes(t *testing.T, router *http.ServeMux, calls []agentwire.CallRequest) {
 	t.Helper()
 	served := map[string]int{}

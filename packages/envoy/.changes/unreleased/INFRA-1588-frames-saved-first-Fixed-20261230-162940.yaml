@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A part of an answer that names a listed project is shown only after its run saved that project as a source, so an agent that stops between the two leaves nothing shown once its person loses the project.
-time: 2026-12-30T16:29:40Z
-custom:
-  Issue: INFRA-1588

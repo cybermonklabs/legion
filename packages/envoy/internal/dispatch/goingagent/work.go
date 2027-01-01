@@ -303,9 +303,6 @@ func passing(refusal *agentwire.Error) bool {
 	return refusal.Code == apicode.AgentCallFailed.FrameName() || refusal.Code == apicode.AgentSignInUnavailable.FrameName()
 }
 
-// runRequest is the run's request: its words, its person, the page with the issues ticked on it,
-// and each earlier turn with what came of it, so that an answered question or a finished change
-// reads as no open request.
 func (w *Work) runRequest() changeplan.Request {
 	request := changeplan.Request{Words: w.run.Words, Person: w.run.Person, Now: w.a.now()}
 	if page := w.run.Page; page != nil {
@@ -319,8 +316,6 @@ func (w *Work) runRequest() changeplan.Request {
 	return request
 }
 
-// asked is the run's request as the planner takes it, with the text the person selected in a
-// document where the person may read it.
 func (w *Work) asked(ctx context.Context) (changeplan.Request, error) {
 	asked := w.runRequest()
 	if page := w.run.Page; page != nil {

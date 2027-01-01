@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  The command bar gives each issue's status and who it is with in one place ("backlog, with
-  femi@example.com", or "with nobody"), so an answer that tells where an issue stands says who has
-  it. An issue's route names the title of the agent session its updates go to, and the bar reads
-  the agent roster for that title when it does not know it. A count that leaves out at most 8
-  issues names them beside the count, and a draft that leaves one of them out is written again
-  once.

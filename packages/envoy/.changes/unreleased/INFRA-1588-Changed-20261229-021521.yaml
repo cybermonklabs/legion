@@ -1,5 +1,0 @@
-kind: Changed
-body: "A person may approve their command-bar plan from another sign-in than the one that started the run, such as after they signed out and in again or revoked the agent token that started it: the approval moves the run to the sign-in that approved, and the approved changes are written as that sign-in. Another person who sends the approval gets 404 and the run does not change. Where the change planner is off, because the decision model (`DISPATCH_DECISION_MODEL`) or the command-bar model is not set, an approval is recorded and answers as any approval does, and the run waits `queued` until the planner is on, when it makes the approved changes with no second approval; `can_change` in `GET /api/v1/going/capability` is false meanwhile."
-time: 2026-12-29T02:15:21Z
-custom:
-  Issue: INFRA-1588

@@ -119,7 +119,6 @@ beforeEach(() => {
     label: "",
     session: "",
   });
-  // Tests whose capability can change things read the person's saved approval mode.
   getApprovalMode = spyOn(api, "getApprovalMode").mockResolvedValue({ mode: "ask" });
 });
 

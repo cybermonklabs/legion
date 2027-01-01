@@ -78,10 +78,6 @@ func (r *answerRun) namedIssues(ctx context.Context, q string, hits []Hit) ([]Hi
 	return r.request.Named(ctx, keys)
 }
 
-// pageLeads puts the issue of the person's page first among the hits when the words say "this
-// issue" or name no issue, so that the model reads "this issue" as the page's issue and not as the
-// search's first hit. The issue is read by key, as the person may see it; one the person may not
-// see, or a page with no issue, leaves the hits as they are.
 func (r *answerRun) pageLeads(ctx context.Context, q string, hits []Hit) ([]Hit, error) {
 	page := r.request.Page
 	if page == "" || issueKeys.FindString(page) != page || (issueKeys.MatchString(q) && !thisIssue.MatchString(q)) {

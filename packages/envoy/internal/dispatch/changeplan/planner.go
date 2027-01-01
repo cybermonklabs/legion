@@ -84,10 +84,6 @@ type Source interface {
 	Note(ctx context.Context, label string) error
 }
 
-// reading shows the person the line of a read through notes: running from its start, in the
-// present tense, and ended once read returns, with the label read answers or else with label. The
-// line ends also where read found nothing or failed, as the line of a question's read does. Notes
-// is nil for a fill that shows no steps.
 func reading(ctx context.Context, notes Source, label string, read func() (string, error)) error {
 	if notes == nil {
 		_, err := read()
@@ -103,8 +99,6 @@ func reading(ctx context.Context, notes Source, label string, read func() (strin
 	return err
 }
 
-// endedLabel is the label the line of a read ends with: the one the read answered, or else the one
-// it started with.
 func endedLabel(ended, started string) string {
 	if ended == "" {
 		return started
@@ -202,8 +196,6 @@ func (r Request) whole() (words, said string, done []string) {
 	return words, strings.Join(own, "\n"), done
 }
 
-// carriedOut is what the person asked for in the requests of the conversation that were carried
-// out, each after the requests that it corrected, the oldest first.
 func (r Request) carriedOut() []string {
 	var carried, open []string
 	for _, turn := range r.Earlier {

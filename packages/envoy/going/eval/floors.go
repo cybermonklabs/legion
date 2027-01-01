@@ -128,9 +128,7 @@ type Grade struct {
 	Chart    *Chart   `json:"chart,omitempty"`
 	Counts   []Count  `json:"counts,omitempty"`
 	Replies  []string `json:"replies,omitempty"`
-	// Asks says that a change task's words leave the change open, so the bar shows no plan and
-	// asks the person what to change (Unquestioned).
-	Asks bool `json:"asks,omitempty"`
+	Asks     bool     `json:"asks,omitempty"`
 }
 
 type Field string

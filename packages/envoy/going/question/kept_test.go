@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/going"
 )
 
-// cutRun draws a block that holds fewer rows than the reads make, as the server does when the
-// block's kind has a limit.
 type cutRun struct {
 	*fakeRun
 	rows int

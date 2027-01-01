@@ -30,18 +30,12 @@ declare global {
   }
 }
 
-/** What stageStreamEvents holds: the stream's URL pattern and each event name's stage in ms. */
 export interface StreamStages {
   readonly flags: string;
   readonly held: Readonly<Record<string, number>>;
   readonly source: string;
 }
 
-/**
- * Wraps `target.fetch` so that each event of a stream the pattern names passes no sooner than its
- * stage after the stream opened, and never before an earlier event. Events end at a blank line,
- * after LF or CRLF line ends. It runs in the page, so it uses nothing from outside its own body.
- */
 export function stageFetch(stages: StreamStages, target: { fetch: typeof fetch } = window): void {
   const pattern = new RegExp(stages.source, stages.flags);
   const pageFetch = target.fetch.bind(target);
@@ -74,7 +68,6 @@ export function stageFetch(stages: StreamStages, target: { fetch: typeof fetch }
             rest = rest.slice(cut);
           }
         }
-        // The stream pulls one event at a time, so no event passes before an earlier one.
         const event = ready.shift() ?? "";
         const name = /^event: ?(.*)$/mu.exec(event)?.[1] ?? "";
         await until(opened + (stages.held[name] ?? 0));
@@ -90,13 +83,6 @@ export function stageFetch(stages: StreamStages, target: { fetch: typeof fetch }
   target.fetch = staged as typeof fetch;
 }
 
-/**
- * Holds each event of a stream the URL pattern names inside the page, until its stage: an event
- * named in `stages` passes no sooner than that many ms after its stream opened, and never before
- * an earlier event. One hold can thus delay a run's first step, another its first word and a third
- * its whole answer, so a control can tell the three apart. An event named in no stage passes as
- * soon as the events before it have. It wraps the page's fetch, so call it before the page loads.
- */
 export async function stageStreamEvents(
   page: Page,
   stream: RegExp,
@@ -109,7 +95,6 @@ export async function stageStreamEvents(
   });
 }
 
-/** The selectors of what a command-bar run paints, each matched inside the page. */
 export interface RunWatch {
   readonly step?: string;
   readonly words?: string;
@@ -139,12 +124,6 @@ interface RunStamps {
   failedAt?: number;
 }
 
-/**
- * Arms the page for one press of Enter that starts a run. A MutationObserver stamps, with
- * performance.now(), the first moment each watched part is in the page and drawn: a step, a word
- * of the answer, a row of the plan, the run's end or its failure. Each stamp is taken in the
- * observer's callback, after the layout it reads and before the browser paints that frame.
- */
 export async function armRun(page: Page, watch: RunWatch): Promise<void> {
   await page.evaluate((spec) => {
     const shows = (element: Element): boolean => {
@@ -193,7 +172,6 @@ export async function armRun(page: Page, watch: RunWatch): Promise<void> {
   }, watch);
 }
 
-/** Waits for the armed run to end or fail, and gives its times from the press of Enter. */
 export async function runEnded(page: Page, timeoutMs: number): Promise<RunPress> {
   const ended = await page
     .waitForFunction(

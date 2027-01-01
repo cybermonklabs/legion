@@ -1299,7 +1299,6 @@ func TestARunPastItsTimeBoundIsAFault(t *testing.T) {
 	}
 }
 
-// pipedReply answers each model call with a stream the test writes one event at a time.
 type pipedReply struct{ opened chan *io.PipeWriter }
 
 func (p pipedReply) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -1425,8 +1424,6 @@ func TestARunWhoseTimeRestartsEndsAReplyThatStops(t *testing.T) {
 	}
 }
 
-// limitedThenPiped answers the first model call with a 429 that names its wait, and each later
-// call with a stream the test writes.
 type limitedThenPiped struct {
 	pipedReply
 	wait  string

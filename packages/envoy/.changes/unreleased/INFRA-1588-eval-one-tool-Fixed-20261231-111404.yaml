@@ -1,5 +1,0 @@
-kind: Fixed
-body: 'going-eval run reads a build whose plan rows call the one dispatch tool: a row class call means the build can plan a message, a comment, a document change and a new issue, so no task of those kinds is counted as not on this build, and the write check matches a write to a call whose path names it and shows each row by its method and path. Each try writes the decision model''s calls (the questions, their options, the state read, and each answer with its probabilities, never the bearer) and its run''s frames beside its record.'
-time: 2026-12-31T11:14:04.000000Z
-custom:
-  Issue: INFRA-1588

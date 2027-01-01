@@ -1,5 +1,0 @@
-kind: Fixed
-body: 'going-eval''s seed gives the 1,200 generated issues of its private project BIG a session of their own (session-platform-01) as their claim holder. Before, session-triage-01 and session-oncall-01 claimed them, so the agent roster, which hides a session that acted in a private project the caller does not hold, hid both from ana, and the status and handoff tasks that ask ana about them could only answer that no such session exists.'
-time: 2026-12-31T17:41:50.000000Z
-custom:
-  Issue: INFRA-1588

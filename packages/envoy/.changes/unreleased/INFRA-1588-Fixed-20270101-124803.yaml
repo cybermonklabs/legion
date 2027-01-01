@@ -1,5 +1,0 @@
-kind: Fixed
-body: The command bar offers the newer writes of a project's spec sources and of an issue's constraints, risks, findings, links and node states in a person's words, with an example of words that ask for each. It leaves out the members no person gives, such as the request an agent's attempt answered, and names the reason.
-time: 2027-01-01T12:48:03Z
-custom:
-  Issue: INFRA-1588

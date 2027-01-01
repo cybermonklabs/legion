@@ -780,13 +780,6 @@ func (f *filler) recordQuestions(s slot, open []string, questions map[string]age
 		s.noun, s.noun, s.noun)
 }
 
-// takesOnly is whether the only record is taken: where the person's words name nothing of it
-// beyond its noun, with no fits question asked, or where the words that call it fit it. A call that
-// removes nothing also takes it where the record question chooses it and the fits question does
-// not clearly say no, as the plan shows the record before anybody approves it, and a needless
-// question costs more there. A read changes nothing, so it takes the record the record question
-// chooses whatever the fits question says. A delete or a withdrawal takes it only by the first
-// two, as a wrong record costs more there.
 func (f *filler) takesOnly(s slot, only string, found answers) bool {
 	fits := found[fitsOf+s.id].Noul
 	switch {
@@ -800,11 +793,6 @@ func (f *filler) takesOnly(s slot, only string, found answers) bool {
 	return chosen && (fits >= perhaps || !f.operation.Writes())
 }
 
-// namesNothingOf is whether the person's words name nothing of the record beyond its noun: "delete
-// it", or "the ask", "this comment" or "that message" with nothing after it, or with the text to
-// write after it behind a colon, a comma, a dash or "that" where a word of saying comes before, as
-// in "reply on the ask: we wait". Words over several turns never name nothing, as a later turn
-// may name the record.
 func (f *filler) namesNothingOf(noun string) bool {
 	if strings.Contains(f.said, "\n") {
 		return false
@@ -970,10 +958,6 @@ func queryText(value any) string {
 	return fmt.Sprint(value)
 }
 
-// readRecords settles each slot the words point at from the records it reads. A record that the
-// words point at and no answer settles, such as the ask a reply is for, is asked for and never
-// left out, since the write without it lands somewhere the person did not mean: a reply to an ask
-// becomes a comment on its issue. Only a slot of no record is left out.
 func (f *filler) readRecords(slots []slot) error {
 	for _, members := range []bool{false, true} {
 		if err := f.listRecords(slots, members); err != nil {

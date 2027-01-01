@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  The command bar's agent now reads Dispatch as the person whose grant its run holds. Before, a
-  read the server made inside a run was resolved as a person acting with an agent, so it saw only
-  public projects: a private issue its person may read answered "not found". Its request line
-  names that person too, where it said the caller was anonymous.
-time: 2026-12-29T15:38:00.000000000Z
-custom:
-  Issue: INFRA-1588

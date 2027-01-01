@@ -1,5 +1,0 @@
-kind: Fixed
-body: 'going-eval run waits, before the person asks, until the try''s server has taken every seeded item into its keyword index (search_items_queue empty, at most 3 minutes), so a search reads the whole seed, not the part indexed so far. A try whose index does not fill, whose server exits first, or whose server the database refused a connection for want of a slot (SQLSTATE 53300) has no result, so a rerun of the same output tries it again.'
-time: 2026-12-31T15:11:22.000000Z
-custom:
-  Issue: INFRA-1588

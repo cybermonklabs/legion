@@ -22,7 +22,6 @@ func TestTheToolRefusesAReadOfVersionOneAsACallAndAsASavedRead(t *testing.T) {
 		refused bool
 	}{
 		{path: "/api/v1/issues", refused: true},
-		// The control: the same read of version 2 is answered, as a call and as a saved read.
 		{path: "/api/v2/issues"},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
@@ -34,8 +33,6 @@ func TestTheToolRefusesAReadOfVersionOneAsACallAndAsASavedRead(t *testing.T) {
 			if refused := err != nil || read.Unread != "" || read.Status != http.StatusOK; refused != tc.refused {
 				t.Errorf("a call of GET %s is refused: %t, want %t (%d %q %v): %s", tc.path, refused, tc.refused, read.Status, read.Unread, err, read.Body)
 			}
-			// A saved read: a run saves an answer of GET /api/v2/issues, and a server before saved it as
-			// a read of the path. A block drawn from the saved read reads it again.
 			saved := w.Claimed(t, w.Bob, "how many issues are open")
 			read, err = saved.Get(t.Context(), "Read the issues", "/api/v2/issues")
 			if err != nil || read.Status != http.StatusOK {

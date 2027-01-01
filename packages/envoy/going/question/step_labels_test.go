@@ -13,16 +13,11 @@ import (
 	"testing"
 )
 
-// stepLabelSources are the packages, and the one file of the API server, whose code sends the
-// label of a step of a run.
 var stepLabelSources = []string{".", "../../internal/dispatch/goingagent", "../../internal/dispatch/changeplan",
 	"../../internal/dispatch/api/going/going_new_issue.go"}
 
-// stepLabelFields are the fields that carry a step's label into a frame, by the name of their type.
 var stepLabelFields = map[string]string{"StepData": "Label", "heldRead": "label", "pageList": "label"}
 
-// coveredLabels are the functions whose labels open with a word this walk cannot read from the
-// code, each with the test that reads it.
 var coveredLabels = map[string]string{
 	"catalogueLabel": "the catalogue's label opens with the past of one of labelVerbs, or with Read (TestTheCatalogueLabelsOpenWithAStepVerb)",
 	"RunningLabel":   "the running form of a label that the walk reads where the label is made",
@@ -104,9 +99,6 @@ type labelFunc struct {
 	pkg  string
 }
 
-// labelWalk reads the Go files of stepLabelSources. It knows a function by its package, its name
-// and its number of parameters, as pkg.name/count; a call takes the function of its own package,
-// or, where its package has none, that of any package.
 type labelWalk struct {
 	t        *testing.T
 	visiting map[string]bool
@@ -192,8 +184,6 @@ func newLabelWalk(t *testing.T, sources []string) *labelWalk {
 
 func funcKey(pkg, name string, params int) string { return fmt.Sprintf("%s.%s/%d", pkg, name, params) }
 
-// callees answers the keys of the functions that a call in pkg of name with params arguments may
-// reach: the one of pkg, or where pkg has none, those of every package.
 func (w *labelWalk) callees(pkg, name string, params int) []string {
 	own := funcKey(pkg, name, params)
 	if _, known := w.funcs[own]; known {
@@ -283,7 +273,6 @@ func typeName(expr ast.Expr) string {
 	return ""
 }
 
-// sent calls each with every expression in body that a step's label is sent as.
 func (w *labelWalk) sent(pkg string, body ast.Node, each func(ast.Expr)) {
 	ast.Inspect(body, func(node ast.Node) bool {
 		switch node := node.(type) {
@@ -316,8 +305,6 @@ func (w *labelWalk) sent(pkg string, body ast.Node, each func(ast.Expr)) {
 	})
 }
 
-// spread makes a sink of each function that hands a parameter of its own to a sink, and says
-// whether it made one.
 func (w *labelWalk) spread() bool {
 	grew := false
 	for key, funcs := range w.funcs {
@@ -338,7 +325,6 @@ func (w *labelWalk) spread() bool {
 	return grew
 }
 
-// roots answers the names that expr takes its first words from, following the assignments in decl.
 func (w *labelWalk) roots(decl *ast.FuncDecl, expr ast.Expr, depth int) []string {
 	if depth > 8 {
 		return nil
@@ -379,15 +365,11 @@ func (w *labelWalk) roots(decl *ast.FuncDecl, expr ast.Expr, depth int) []string
 	return nil
 }
 
-// valueAt is a value a local name is given: an expression, and which result of it where the
-// expression is a call that answers several.
 type valueAt struct {
 	expr   ast.Expr
 	result int
 }
 
-// assigned answers the values that decl gives the local name, in a definition or an assignment;
-// an addition to it keeps its first words.
 func assigned(decl *ast.FuncDecl, name string) []valueAt {
 	var values []valueAt
 	ast.Inspect(decl.Body, func(node ast.Node) bool {
@@ -418,8 +400,6 @@ func assigned(decl *ast.FuncDecl, name string) []valueAt {
 	return values
 }
 
-// heads answers the first words of every label that a sink is sent, and where the walk could not
-// read the first words of one.
 func (w *labelWalk) heads() ([]labelHead, []string) {
 	var heads []labelHead
 	var dynamic []string
@@ -449,9 +429,6 @@ func (w *labelWalk) heads() ([]labelHead, []string) {
 	return heads, dynamic
 }
 
-// words answers the first words expr can open with: a string it starts with, "" where its words
-// come from a parameter that the callers' own labels cover, or NUL and a name where the walk
-// cannot read them. bound gives the words of the parameters of decl where a call binds them.
 func (w *labelWalk) words(f labelFunc, params []string, value valueAt, bound map[string][]string, depth int) []string {
 	at := func(expr ast.Expr) valueAt { return valueAt{expr: expr} }
 	expr, decl := value.expr, f.decl

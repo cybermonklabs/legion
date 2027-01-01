@@ -1,5 +1,0 @@
-kind: Fixed
-body: "An earlier answer of the command bar that names a project is withheld from a person who saw that project when the answer was made and has lost it since, also when Dispatch found the project only in the list of projects: the answer stayed. The same person keeps the answers that do not name it. This is so also for a person who saw each project only because none was private."
-time: 2026-12-30T12:28:10Z
-custom:
-  Issue: INFRA-1588

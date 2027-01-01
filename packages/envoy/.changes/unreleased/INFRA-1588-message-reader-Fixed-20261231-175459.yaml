@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A message the command bar plans on an issue always names the agent session that reads it. The bar chooses the session from the sessions you may see, by their titles, and asks you who when none fits; it never shows a message row with no reader. The bar also fills the message's delivery: steer where your words say nothing of it, or btw or aside where they ask for one. Before, such a row named no reader, or named a reader and no delivery and was refused with 400 MESSAGE_INPUT.
-time: 2026-12-31T17:54:59Z
-custom:
-  Issue: INFRA-1588

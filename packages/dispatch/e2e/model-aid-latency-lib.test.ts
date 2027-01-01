@@ -40,7 +40,6 @@ for (const [name, end] of [
       frame("end", "{}"),
     ];
     const whole = events.join("");
-    // The server's chunks cut an event in two, and hold several events in one.
     const chunks = [whole.slice(0, events[0].length + 9), whole.slice(events[0].length + 9)];
     const target = { fetch: (async () => answerOf(chunks)) as unknown as typeof fetch };
     stageFetch({ flags: "u", held: { call: 40, end: 120, text: 80 }, source: "/events$" }, target);

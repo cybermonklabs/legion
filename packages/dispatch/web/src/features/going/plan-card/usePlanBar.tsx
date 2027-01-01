@@ -108,7 +108,6 @@ export const ASK_OPTION_ID = "search-option-ask";
 
 export type RunLine = "ask" | "do";
 
-// A run's line. A run with none settles Ask or Do itself, as its first judgment.
 type LineOf = RunLine | undefined;
 
 export interface StepRow extends OfferRow {
@@ -164,8 +163,6 @@ export interface BarHint {
   readonly words: string;
 }
 
-// Words asked from outside the bar's box, as the panel's first question: the bar's one start
-// sends them, with their send key kept for a Retry until the server answers or refuses it.
 export interface BarAsk {
   readonly level: RunLevel;
   readonly line: RunLine;
@@ -453,7 +450,6 @@ function notKeptWords(notKept: readonly NotKept[]): string | undefined {
   return `Not kept: ${said.join("; ")}.`;
 }
 
-// Where the newest turn's question stands below the top of the view.
 function newestOffset(view: HTMLElement): number | undefined {
   const turn = view.querySelector<HTMLElement>("[data-plan-turn]");
   if (turn === null) return undefined;
@@ -850,7 +846,6 @@ function lostLine(live: Run): string | undefined {
   return live.lost ?? (live.local.reconnecting ? RECONNECTING_WORDS : undefined);
 }
 
-// A question waits for its answer only while no later turn answered it.
 function footOf(run: ChangeRun | undefined, phase: RunPhase, answered = false): string | undefined {
   if (run?.state !== "done" || (phase !== "question" && phase !== "result")) return undefined;
   return !answered && phase === "question" && asksBack(run.reply ?? "")
@@ -867,7 +862,6 @@ function endedAtOf(run: ChangeRun | undefined): number | undefined {
   return Number.isNaN(at) ? undefined : at;
 }
 
-// answered: a later turn follows this one, so its question is answered.
 export function restingModel(
   live: Run,
   login: string | undefined,
@@ -1104,11 +1098,6 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     placedTop.current = view.scrollTop;
     placedSize.current = viewSize(view);
   }, []);
-  // The person scrolled away when both the view and the newest question moved from where the view
-  // put them. The browser also scrolls the view when the content above the question grows, but it
-  // keeps the question where it was; and the content above can settle by a pixel while the view
-  // stays where it was put. Neither is a move of the person's, and the view still follows. Nor is
-  // a scroll that comes with a new size of the view, when the window or the panel is resized.
   const onViewScroll = useCallback(() => {
     const view = viewRef.current;
     if (view === null || placedAt.current === undefined) return;
@@ -1159,10 +1148,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     setLevelOf(run.id);
     setLevel(run.level);
   }
-  // Only a bar whose agent can change things offers a run, so only it reads the saved mode.
   const savedMode = useQuery(approvalModeQuery(input.canChange ? input.login : undefined));
-  // A run in the conversation, or a start on its way, shows the mode it went with until the person
-  // chooses one.
   const keptSend =
     shown?.error !== undefined && shown.retryKey !== undefined && draft.trim() === ""
       ? shown.ticket
@@ -1504,8 +1490,6 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       }
       const replaced = ending !== undefined && ended.replaced;
       if (replaced) markReplaced(ending);
-      // A discarded plan keeps its turn too: the words that made it stand under the turn they
-      // answered, with "Discarded" in the plan's place, and the next words are a turn of their own.
       const keep =
         ended.undoable || replaced || was === "result" || was === "question" || was === "rejected";
       const choices =
@@ -1547,7 +1531,6 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
           continues: shown.ticket.continues,
           earlier: shown.earlier,
           from: shown.ticket,
-          // Words in place of words that went as Do go on as Do; the run settles the line of others.
           line: shown.ticket.line === "do" ? "do" : undefined,
           typed: shown.ticket.typed,
           words,
@@ -1564,8 +1547,6 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       }));
       return;
     }
-    // Words on a waiting plan, words that correct a change still at work, and the answer to the
-    // planner's own question go on with the change. The run settles the line of other words.
     const wentAsDo = (run?.line ?? shown.ticket.line) === "do";
     const plans =
       phase === "review" || (wentAsDo && (atWork || phase === "working" || phase === "question"));

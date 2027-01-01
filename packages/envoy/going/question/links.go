@@ -172,10 +172,6 @@ type edit struct {
 	drops    string
 }
 
-// clean answers text as the page may draw it: no image and no HTML, and a link or an address
-// only where it is an item of the answer or an address of the items or of the person's words.
-// It answers false when the text cannot be made so, and when a sentence would lose an address
-// that it names, which leaves a hole in it: whole takes such a sentence out.
 func (l *linker) clean(text string) (string, bool) {
 	text = l.marked(text)
 	for range cleanPasses {
@@ -198,9 +194,6 @@ var (
 	markNumber = regexp.MustCompile(`\d+`)
 )
 
-// marked is text with each source mark that stands alone, such as [2], written as the link [2](2),
-// so that the reader gets the item and not its number. A number that no item has stays as it is,
-// and so does a mark in a quote, in code or in a link, or right after a word, such as rows[2].
 func (l *linker) marked(text string) string {
 	found := bareMarks.FindAllStringIndex(text, -1)
 	if len(found) == 0 {
@@ -229,9 +222,6 @@ func (l *linker) marked(text string) string {
 	return applyEdits(text, edits)
 }
 
-// whole is text as clean answers it, with each sentence left out whole that names an address
-// that no item and none of the person's words hold, and the first such address. It answers no
-// text when no such address is in it, or when what is left cannot be drawn.
 func (l *linker) whole(text string) (string, string) {
 	first := ""
 	for range cleanPasses {
@@ -258,7 +248,6 @@ func (l *linker) whole(text string) (string, string) {
 	return kept, first
 }
 
-// withoutSentence is text without the sentence, or the line, that holds text[from:to].
 func withoutSentence(text string, from, to int) string {
 	start, end := 0, len(text)
 	for _, found := range sentenceEnd.FindAllStringIndex(text, -1) {
@@ -418,9 +407,6 @@ var (
 	addressInText = regexp.MustCompile(`(?i)\b(?:https?://|www\.)[^\s"'<>\\]+|[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+`)
 )
 
-// htmlAsText keeps text that a reader wrote as angle brackets, such as --project <key>, and takes
-// away both its meaning as HTML and any address in it that no item and none of the words give,
-// the first of which it names.
 func (l *linker) htmlAsText(text string) (string, string) {
 	drops := ""
 	kept := webInText.ReplaceAllStringFunc(text, func(address string) string {

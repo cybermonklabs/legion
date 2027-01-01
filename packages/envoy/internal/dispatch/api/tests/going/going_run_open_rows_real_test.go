@@ -20,8 +20,7 @@ func TestARealAnswerThatNamesOneHiddenRecordKeepsEveryOtherRowForItsPerson(t *te
 	const vaultWords, ferryWords = "Harbour code " + apitest.HarbourCode + " opens the east gate", "Ferry timetable for the winter"
 	reads := []struct {
 		name, path string
-		// seed makes two rows of the read: one that names VAULT-1 and one that names only FERRY records.
-		seed func(*testing.T, testserver.CommandWitness)
+		seed       func(*testing.T, testserver.CommandWitness)
 	}{
 		{name: "references", path: "/api/v2/references?" + url.Values{"to": {"dispatch://FERRY-1"}}.Encode(), seed: func(t *testing.T, w testserver.CommandWitness) {
 			for _, issue := range []string{"VAULT-1", "FERRY-2"} {
@@ -54,7 +53,6 @@ func TestARealAnswerThatNamesOneHiddenRecordKeepsEveryOtherRowForItsPerson(t *te
 				if asker.set != nil {
 					asker.set(t, w)
 				}
-				// Alice reads every row; bob is to be given her rows less the ones that name VAULT.
 				res := apitest.DispatchRequest(t, w.Alice, http.MethodGet, read.path, nil, "")
 				apitest.RequireCommandStatus(t, "alice reads "+read.path, res, http.StatusOK)
 				wantFerry, wantVault := openRowsByProject(t, res.Body.Bytes())

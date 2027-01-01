@@ -1,5 +1,0 @@
-kind: Added
-body: "A command-bar run takes the text the person selected (`context.selection`, at most 4,000 UTF-16 code units) and every block it touches, in document order (`context.blocks`, at most 20; `context.block` is the first of them). Dispatch reads each block as the person, leaves out a block the person may not read, and keeps the selected text only when the person may read every block and those blocks still hold it. A selection without blocks, a longer list or a longer text is refused. A client that sends `context.block` alone still works. The side panel carries the text selected on the page, and a page opened from the panel replaces it."
-time: 2026-12-30T04:27:53Z
-custom:
-  Issue: INFRA-1588

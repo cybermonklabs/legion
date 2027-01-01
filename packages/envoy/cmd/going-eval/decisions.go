@@ -22,10 +22,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// decisionRecorder stands between each try's server and the decision model. It sends each call
-// on unchanged, and writes the whole call beside the try's record: the questions with their
-// options, the state the model read, and the answers with each option's probability. The bearer
-// the server presents goes on to the model and is never written.
 type decisionRecorder struct {
 	server   *http.Server
 	listener net.Listener
@@ -39,7 +35,6 @@ type decisionRecorder struct {
 	lines    map[string]int
 }
 
-// lineHold says which line calls of a try a late-line control holds back.
 type lineHold int
 
 const (
@@ -48,16 +43,12 @@ const (
 	holdFirstLine
 )
 
-// holdLines makes the recorder hold each decision call that asks for a try's line, every one or
-// only the try's first, for the given time before it sends it on: a decision model that is late.
 func (d *decisionRecorder) holdLines(hold lineHold, by time.Duration) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.hold, d.holdFor, d.lines = hold, by, map[string]int{}
 }
 
-// holdOf is how long the recorder holds this call of a try back, or 0: under a late-line control,
-// a call that asks the line question of words other than the runner's warming words.
 func (d *decisionRecorder) holdOf(task string, try int, body []byte) time.Duration {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -81,7 +72,6 @@ func (d *decisionRecorder) holdOf(task string, try int, body []byte) time.Durati
 	return 0
 }
 
-// lineQuestion is the id of the decision question that chooses the line.
 const lineQuestion = "wants"
 
 var recordedTask = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
@@ -98,9 +88,6 @@ func tablesName(task string, try int) string {
 	return filepath.Join("tries", task, strconv.Itoa(try)+".tables.jsonl")
 }
 
-// startDecisionRecorder serves https on loopback in front of upstream. trusted is the bundle of
-// authorities the upstream's certificate chains to, or "" for the system's. The servers trust the
-// bundle the recorder writes under out.
 func startDecisionRecorder(upstream, trusted, out string) (*decisionRecorder, error) {
 	base, err := url.Parse(upstream)
 	if err != nil || base.Host == "" {
@@ -141,7 +128,6 @@ func startDecisionRecorder(upstream, trusted, out string) (*decisionRecorder, er
 	return d, nil
 }
 
-// endpoint is the base URL a server of the given try calls; "probe" names the probe's server.
 func (d *decisionRecorder) endpoint(task string, try int) string {
 	return "https://" + d.listener.Addr().String() + "/" + task + "/" + strconv.Itoa(try)
 }
@@ -243,7 +229,6 @@ func (d *decisionRecorder) write(task string, try int, started time.Time, status
 	_, _ = file.Write(append(encoded, '\n'))
 }
 
-// writeEvents writes the frames of a try's run, one JSON line each, beside the try's record.
 func writeEvents(out, task string, try int, frames []runFrame) error {
 	path := filepath.Join(out, eventsName(task, try))
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -260,8 +245,6 @@ func writeEvents(out, task string, try int, frames []runFrame) error {
 	return os.WriteFile(path, lines.Bytes(), 0o600)
 }
 
-// writeTables writes every going table of a try's database beside the try's record, one JSON line
-// a table with all its rows, so that what the run planned, read and landed outlives the database.
 func writeTables(ctx context.Context, conn *pgx.Conn, out, task string, try int) error {
 	rows, err := conn.Query(ctx, `select table_name::text from information_schema.tables
 		where table_schema = current_schema() and table_name like 'going\_%' order by table_name`)
@@ -291,8 +274,6 @@ func writeTables(ctx context.Context, conn *pgx.Conn, out, task string, try int)
 	return os.WriteFile(path, lines.Bytes(), 0o600)
 }
 
-// lineModelTimes sets on each answer of the line route how long each decision call took that the
-// route made while the person waited on it, read from the try's recorded decision calls.
 func lineModelTimes(answers []lineAnswer, path string) {
 	data, err := os.ReadFile(path)
 	if err != nil {

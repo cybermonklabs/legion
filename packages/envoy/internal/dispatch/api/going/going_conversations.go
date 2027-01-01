@@ -51,8 +51,7 @@ type goingConversationTurn struct {
 	Plan      *goingplan.Plan          `json:"plan"`
 	Undoable  bool                     `json:"undoable"`
 	NoUndo    string                   `json:"no_undo,omitempty"`
-	// Reversals is what Undo did to each change of the turn, as the read of its run gives it.
-	Reversals []goingplan.UndoLine `json:"reversals,omitempty"`
+	Reversals []goingplan.UndoLine     `json:"reversals,omitempty"`
 }
 
 type goingConversationFrame struct {

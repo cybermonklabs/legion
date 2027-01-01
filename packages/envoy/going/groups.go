@@ -8,8 +8,6 @@ import (
 	"time"
 )
 
-// groupKind is what a group is made of. Where two groups of a table would be shown alike, the one
-// of the lower kind is shown with more words, so a text that the rows hold is always shown as it is.
 type groupKind int
 
 const (
@@ -23,8 +21,6 @@ const (
 	groupText
 )
 
-// groupKey tells a group from every other group of its column. It holds no words that are made to
-// be shown.
 type groupKey struct {
 	kind groupKind
 	id   string
@@ -43,8 +39,6 @@ func groupOf(kind groupKind, text string) groupValue {
 	return groupValue{key: groupKey{kind: kind, id: text}, shown: text}
 }
 
-// claimHolder is who holds a claim: the id tells them. A session shows its title, and a person
-// their id.
 func claimHolder(claim map[string]any) groupValue {
 	read := func(field string) string {
 		value, _ := fieldValue(claim, field)
@@ -64,8 +58,6 @@ func claimHolder(claim map[string]any) groupValue {
 	return groupOf(groupUnknown, unknownHolder)
 }
 
-// holderNames is the newest title that the claims of the rows give each session, whose title can
-// change between two claims.
 func holderNames(rows []map[string]any, field string) map[groupKey]string {
 	if field != FieldClaim {
 		return nil
@@ -97,7 +89,6 @@ func named(value any, names map[groupKey]string) any {
 	return value
 }
 
-// labelGroups writes the label of each group in the rows, in place of the group.
 func labelGroups(rows []map[string]any) {
 	columns := map[string][]groupValue{}
 	for _, row := range rows {
@@ -117,7 +108,6 @@ func labelGroups(rows []map[string]any) {
 	}
 }
 
-// groupLabels is what each group of one column is shown as, and no two are shown alike.
 func groupLabels(groups []groupValue) map[groupKey]any {
 	labels, ids := map[groupKey]any{}, map[string][]string{}
 	var keys []groupKey
@@ -168,14 +158,10 @@ func groupLabels(groups []groupValue) map[groupKey]any {
 
 func byKind(a, b groupKey) int { return cmp.Compare(a.kind, b.kind) }
 
-// readsAsNobody says if a holder has the name that stands for no holder. It gets more words also where
-// the table holds no such group, because its reader cannot know that.
 func (k groupKey) readsAsNobody(name string) bool {
 	return k.kind <= groupTitle && (name == GroupNone || name == unknownHolder)
 }
 
-// longLabel tells a group apart from another that is shown by the same name. The ids are those of
-// the groups with that name.
 func (k groupKey) longLabel(name string, ids []string) string {
 	switch k.kind {
 	case groupSession:
@@ -196,8 +182,6 @@ func (k groupKey) longLabel(name string, ids []string) string {
 	return name
 }
 
-// shortID is the start of an id, as long as it takes to be the start of none of the others: the ids
-// of sessions that began in one minute start alike.
 func shortID(id string, ids []string) string {
 	const shortest = 8
 	for end := shortest; end < len(id); end++ {

@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A message row in the command bar's plan now names its reader by the session's title, not by its id, and says how the message is delivered: now for a steer, BTW or aside for the others, which you can change before you approve it.
-time: 2026-12-31T19:47:50Z
-custom:
-  Issue: INFRA-1588

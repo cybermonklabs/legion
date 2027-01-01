@@ -1,8 +1,0 @@
-kind: Added
-body: |-
-  The command bar can turn on, change, pause, resume or remove an issue's check-in. It asks for a
-  missing comment thread, agent session, reminder, hours between reminders or state in a person's
-  words.
-time: 2027-01-01T14:34:12Z
-custom:
-    Issue: INFRA-1588

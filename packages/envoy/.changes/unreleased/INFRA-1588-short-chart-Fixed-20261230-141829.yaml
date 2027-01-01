@@ -1,5 +1,0 @@
-kind: Fixed
-body: "A question of the command bar that asks for a chart whose items all fall in one week, one month or one group is answered with a table of that one row, and the answer names it. Where no item can be put in a group, the answer draws the number and says so. Where the count is 0, the answer says that there are none, with the period that was asked for. Each of these could end on \"Dispatch holds no answer to this\", because a chart is refused fewer than two points."
-time: 2026-12-30T14:18:29Z
-custom:
-  Issue: INFRA-1588

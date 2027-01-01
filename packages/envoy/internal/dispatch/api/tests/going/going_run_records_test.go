@@ -18,13 +18,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// decisionTokens is what the decision stand-in of these tests reports one call spent.
 const decisionIn, decisionOut = 11, 5
 const decisionTokens = decisionIn + decisionOut
 
-// pacedProse stands in for the command-bar text model. It counts its calls, says what each one
-// spent, and reports a wait for the model pacer that no test has to sit through. A call panics
-// while fault is set, as a model client that dies mid-call does.
 type pacedProse struct {
 	titles string
 	paced  time.Duration
@@ -62,7 +58,6 @@ func TestEachPeriodOfARunSavesWhatItSpent(t *testing.T) {
 	id := apitest.RunIDOf(path)
 	parked := w.Reaches(t, path, "waiting")
 
-	// The period that made the plan is saved where the run waits, before anyone approves it.
 	planning := testserver.RunUsedOf(t, w, id)
 	if planning.WorkingMS <= 0 || planning.Calls <= 0 {
 		t.Fatalf("the period that planned and parked the run saved %+v; want the working time and calls it spent", planning)
@@ -78,7 +73,6 @@ func TestEachPeriodOfARunSavesWhatItSpent(t *testing.T) {
 		t.Fatalf("the page is served %+v, and the run's record holds %+v", parked.Used, planning)
 	}
 
-	// The period that carries out the approved plan adds its own time to the same record.
 	w.Approve(t, path)
 	w.RequireRowsDone(t, w.Reaches(t, path, "done"), 1)
 	whole := testserver.RunUsedOf(t, w, id)
@@ -91,7 +85,6 @@ func TestEachPeriodOfARunSavesWhatItSpent(t *testing.T) {
 		t.Fatalf("carrying out the plan spent %d tokens; a period that calls no model spends none", whole.Tokens-planning.Tokens)
 	}
 
-	// A run that fails saves its period too.
 	first := decisions.Load()
 	prose.fault.Store(true)
 	failing := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "file a second beacon test for " + apitest.CommandWitnessProject, Line: "do"})

@@ -12,40 +12,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
-// The bounds and the seed of c26.
 const (
-	// heapRise is the most the server's live heap outside the document rooms may rise above its
-	// level before the runs, and heapSettleShare the most it may differ from that level once the
-	// rooms have closed.
-	heapRise        = 1 << 30
-	heapSettleShare = 0.05
-	// heapRoster is production's roster: GET /api/v1/people listed 15 people on 2026-12-29.
-	heapRoster = 15
-	// heapIssues is the issues of the project the runs list: production's largest project
-	// numbers its issues past 5,700, and a run lists at most 5,000 (goingagent's issuesMax).
-	heapIssues = 6000
-	// heapComments is the comments of each issue whose spec and comments a run reads. No figure
-	// of production's is recorded; a run reads the newest 50.
-	heapComments = 1000
-	// heapEvents is the events of each issue a run names, a page of which the test reads while
-	// the runs work. No figure of production's is recorded; a read pages at most 200.
-	heapEvents = 1000
-	// heapSpec is the length of each run's spec: its read answers it whole within the 1 MiB a
-	// read of the planner may carry (agentwire.CallBodyLimit).
-	heapSpec = 1_000_000
-	// heapEditPause is the pause between two edits of one spec while the runs work.
-	heapEditPause = 250 * time.Millisecond
-	// heapWatch is how often the load asks the server for a heap profile after a collection.
-	heapWatch = 500 * time.Millisecond
-	// heapDecisionDelay is how long the fake model holds each decision of the measured round
-	// before the barrier: without it the round ends within one pass of the edits.
+	heapRise          = 1 << 30
+	heapSettleShare   = 0.05
+	heapRoster        = 15
+	heapIssues        = 6000
+	heapComments      = 1000
+	heapEvents        = 1000
+	heapSpec          = 1_000_000
+	heapEditPause     = 250 * time.Millisecond
+	heapWatch         = 500 * time.Millisecond
 	heapDecisionDelay = 250 * time.Millisecond
 )
 
-// heapPeak is the most the server's live heap outside the rooms reached while the runs worked,
-// read two ways: each collection the load asked for, whose heap profile parts the rooms from the
-// rest; and each collection the server's trace reports (GODEBUG=gctrace=1), less the smaller of
-// the rooms' parts of the profiles before and after it.
 type heapPeak struct {
 	outside, rooms   int64
 	how, roomsTop    string
@@ -61,7 +40,6 @@ func (p *heapPeak) see(outside, rooms int64, how, roomsTop string) {
 	}
 }
 
-// watchHeap reads the server's heap every heapWatch until stop is closed (heapPeak).
 func (s *runServer) watchHeap(stop <-chan struct{}) (heapPeak, error) {
 	var peak heapPeak
 	ticker := time.NewTicker(heapWatch)
@@ -98,10 +76,6 @@ func (s *runServer) watchHeap(stop <-chan struct{}) (heapPeak, error) {
 	}
 }
 
-// fillReadCache copies the first target's spec until the copies weigh more than the document
-// read cache's budget, the one the server's memory limit gives it, and reads each copy's text,
-// which puts it in the cache, until the cache is within two entries of its budget, as
-// production's is (c26 fills the caches first).
 func (s *runServer) fillReadCache(t *testing.T) docs.ReadCacheFigures {
 	t.Helper()
 	weight, err := docs.DocumentReadWeightForTest(s.spec())

@@ -31,7 +31,6 @@ export function useWordsState<T extends { readonly words: string }>(
 
 export const barNoteClassName = `shrink-0 px-3 py-2 text-xs ${textMutedOnSurface}`;
 
-// A write that did not go through: refused outright, or with no answer, when it may have run.
 export type UnconfirmedWrite =
   | { readonly kind: "refused"; readonly refusal: string }
   | { readonly kind: "unanswered" };

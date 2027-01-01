@@ -1,5 +1,0 @@
-kind: Added
-body: "`POST /api/v2/artifacts/{id}/block-edits` replaces top-level blocks of a document by id. The body gives the version of the document the caller read and, for each block, the markdown that replaces it; empty markdown takes the block out. The route writes one version and answers that version, the markdown of each edited block before and after, and `undo`: the body that puts the blocks back when sent to the same route. A document that stands at another version, or that holds edits that are not yet a version, is refused 409 `DOCUMENT_VERSION_MOVED`. The command bar plans this change as a `dispatch` call, and its Undo sends the answer's `undo` back to the route; when the document changed after the row, Undo keeps the row and writes nothing. The command bar no longer has its own tools to follow an ask, suggest a change or edit a document: it plans those changes as `dispatch` calls."
-time: 2026-12-30T22:46:15Z
-custom:
-  Issue: INFRA-1588

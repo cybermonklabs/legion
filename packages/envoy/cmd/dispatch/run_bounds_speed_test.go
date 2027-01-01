@@ -22,55 +22,32 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The windows of c29.
 const (
-	// speedReads and speedLeast are the fewest reads of the fixed read a window times, and the
-	// least time it takes: enough reads that one slow burst cannot set their p99.
-	speedReads = 500
-	speedLeast = 3 * time.Second
-	// speedLivez is how often a window asks /livez, and speedLivezBound the longest it may take.
-	speedLivez      = 100 * time.Millisecond
-	speedLivezBound = time.Second
-	// speedDecision, speedFirstStep and speedFirstWord are how long the stand-in models take, as
-	// the real models took on the command bar's runs (check c34's records): a decision about
-	// 0.1 s at p50; a run's first step, its first decision, 483 ms; and the writer's first word
-	// 3,199 ms.
-	speedDecision  = 100 * time.Millisecond
-	speedFirstStep = 483 * time.Millisecond
-	speedFirstWord = 3199 * time.Millisecond
-	// speedFullShare is the least share of a loaded window's samples in which every run place
-	// works: otherwise the window measured fewer runs than the check names.
-	speedFullShare = 0.9
-	// speedGCPercent is the server's GOGC: Go's default, which production's server runs at, and
-	// not the memory harness's 25, which collects four times as often to read the heap tightly.
-	speedGCPercent = 100
-	// speedOtherWorkShare is the most of its CPUs' time that work of no process of the test's own
-	// may take in a timed window: past it, the machine was busy with other work and the window
-	// measured that work, not the runs.
+	speedReads          = 500
+	speedLeast          = 3 * time.Second
+	speedLivez          = 100 * time.Millisecond
+	speedLivezBound     = time.Second
+	speedDecision       = 100 * time.Millisecond
+	speedFirstStep      = 483 * time.Millisecond
+	speedFirstWord      = 3199 * time.Millisecond
+	speedFullShare      = 0.9
+	speedGCPercent      = 100
 	speedOtherWorkShare = 0.1
 )
 
-// speedControlEnv, set to 1, runs c29's negative control: the server delays the fixed read by
-// three times its idle p99 once the idle window has ended (runBoundsDelayPathEnv), and the
-// latency assertion is to fail.
 const speedControlEnv = "RUN_BOUNDS_TEST_DELAY_FIXED_READ"
 
-// speedWindow is what one window timed: each fixed read, each /livez, and how many runs worked
-// at each 100 ms sample, and the server's own lines of the requests it served in the window.
 type speedWindow struct {
 	reads, livez []time.Duration
 	working      []int
 	served       []servedLine
 }
 
-// servedLine is the server's line of one request it served: its path, and in whole milliseconds
-// its time in the handler, in the database, and waiting for a pooled connection.
 type servedLine struct {
 	path                            string
 	elapsed, database, calls, waits int64
 }
 
-// servedLines reads the request lines of output.
 func servedLines(output string) []servedLine {
 	var lines []servedLine
 	for line := range strings.Lines(output) {
@@ -91,9 +68,6 @@ func servedLines(output string) []servedLine {
 	return lines
 }
 
-// servedSplit is where the server spent the time of the slowest 1% of its lines of path: in the
-// handler, in the database and waiting for a pooled connection, on average; and how many lines of
-// other paths it wrote, with their database time and waits.
 func (w speedWindow) servedSplit(path string) string {
 	var fixed []servedLine
 	var others, otherDatabase, otherWaits int64
@@ -140,9 +114,6 @@ func (w speedWindow) String() string {
 		len(w.reads), at(0.5), at(0.9), p99(w.reads), sorted[len(sorted)-1], len(w.livez), slices.Max(w.livez), 100*w.full(), len(w.working))
 }
 
-// windowCost is what the server and its agent spent over one window: their CPU time, and the
-// server's collections and their pauses, so a window's latency can be read beside them; and what
-// the kernel counted of the threads of the server, the agent, this test and Postgres's backends.
 type windowCost struct {
 	serverCPU, agentCPU time.Duration
 	collections         uint32
@@ -160,9 +131,6 @@ func (c windowCost) String() string {
 		c.serverCPU.Round(time.Millisecond), c.agentCPU.Round(time.Millisecond), c.collections, c.paused, c.cpus, c.server, c.agent, c.test, c.backends, c.postgresRan)
 }
 
-// runtimeWords words what the server's Go runtime counted over a window (goRuntimeFigures): how
-// long its goroutines waited to run once they could, what its collector took, and what it
-// allocated and kept.
 func (c windowCost) runtimeWords() string {
 	figure := func(name string) float64 { return c.goRuntime[name].Value }
 	seconds := func(name string) time.Duration {
@@ -194,8 +162,6 @@ func (c windowCost) runtimeWords() string {
 		seconds("/sched/pauses/total/gc:seconds"), figure("/gc/heap/allocs:bytes")/(1<<20), figure("/gc/heap/live:bytes")/(1<<20))
 }
 
-// costNow reads the CPU time the server and its agent have spent, and the server's collections
-// and their pauses so far (its profiler's memstats).
 func (s *runServer) costNow(t *testing.T) windowCost {
 	t.Helper()
 	agent, _ := s.agentPID(t)
@@ -225,9 +191,6 @@ func (s *runServer) costNow(t *testing.T) windowCost {
 	return cost
 }
 
-// otherWork is the CPU time that this test's CPUs spent over a window on work of no process of
-// the test's own (what /proc/stat counts as busy beyond the server, its agent, this test and the
-// database's backends), and the time those CPUs had.
 func (c windowCost) otherWork() (other, had time.Duration) {
 	ours := c.serverCPU + c.agentCPU + c.test.cpu + c.postgresRan.cpu
 	return max(0, c.cpus.busy-ours), c.cpus.busy + c.cpus.idle + c.cpus.stolen
@@ -241,8 +204,6 @@ func (c windowCost) since(before windowCost) windowCost {
 		backends: backends, postgresRan: ran, cpus: c.cpus.minus(before.cpus), goRuntime: runtimeSince(c.goRuntime, before.goRuntime)}
 }
 
-// runtimeSince is what the runtime counted from before to now: each count's difference, each
-// histogram's by bucket, and the live heap as now holds it.
 func runtimeSince(now, before map[string]goRuntimeFigure) map[string]goRuntimeFigure {
 	since := make(map[string]goRuntimeFigure, len(now))
 	for name, figure := range now {
@@ -266,7 +227,6 @@ func runtimeSince(now, before map[string]goRuntimeFigure) map[string]goRuntimeFi
 	return since
 }
 
-// processCPU is the user and system CPU time process pid has spent, from /proc/<pid>/stat.
 func processCPU(t *testing.T, pid int) time.Duration {
 	t.Helper()
 	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
@@ -284,9 +244,6 @@ func processCPU(t *testing.T, pid int) time.Duration {
 	return time.Duration(user+system) * 10 * time.Millisecond
 }
 
-// timeWindow times the fixed read at path as alice, one after another over one connection, at
-// least speedReads times and for at least speedLeast, while it asks /livez every speedLivez and
-// samples how many runs work every 100 ms.
 func (s *runServer) timeWindow(t *testing.T, path string) speedWindow {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -383,8 +340,6 @@ func (s *runServer) timeWindow(t *testing.T, path string) speedWindow {
 	return window
 }
 
-// sampled is what a sampled window saw beside the fixed read: pg_stat_activity's samples, and
-// the costs of a fixed statement in Postgres and of fixed work on a thread of this test.
 type sampled struct {
 	activity       activityCounts
 	postgres, test probeRuns
@@ -394,10 +349,6 @@ func (s sampled) lines() []string {
 	return append(s.activity.lines(), "a statement of fixed work in Postgres: "+s.postgres.String(), "fixed work on a thread of this test: "+s.test.String())
 }
 
-// sampledWindow is timeWindow with pg_stat_activity sampled beside it (sampleActivity), each
-// client backend whose statement is one of fixed counted as the fixed read's, and two pieces of
-// fixed work run beside it (probePostgres, probeGo), so that a statement that costs more CPU
-// under load can be told from a CPU that gives less.
 func (s *runServer) sampledWindow(t *testing.T, path string, fixed map[string]bool) (speedWindow, sampled) {
 	t.Helper()
 	stop := make(chan struct{})

@@ -1,9 +1,0 @@
-kind: Added
-body: |-
-  The change planner can choose the write operations of the command bar's catalogue that a person's words ask for, with typed decisions only and no chat model.
-  One call asks which group of records the first write falls in, with an explicit answer that the words ask for no write, beside whether the words tell the assistant to do something, whether they ask for more than one write, and whether they ask for a comment, a suggestion or a message to an agent session, which the bar posts on an issue.
-  A second call asks the route among the writes of the groups that answer weighs, with an explicit answer that none fits, and the group of a next write; a third asks that next route, among the issue group's writes too where the bar posts the write on an issue.
-  For words of one write, a route chosen with a probability under 0.4 chooses nothing.
-time: 2026-12-30T08:25:21Z
-custom:
-  Issue: INFRA-1588

@@ -1,5 +1,0 @@
-kind: Fixed
-body: 'going-eval's seed places each session in the projects it acted in (session_projects: the project of each issue it claims, holds a role on or is routed to, and of each message, comment and ask it wrote) and marks the fill finished (session_projects_filled), as a deployment's backfill leaves them. Before, the seed's private project BIG and no marker made the agent roster show no session in any try, where production lists sessions.'
-time: 2026-12-31T15:39:22.000000Z
-custom:
-  Issue: INFRA-1588

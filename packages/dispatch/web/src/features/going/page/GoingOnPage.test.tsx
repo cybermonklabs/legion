@@ -55,7 +55,6 @@ function showPage({
   run,
 }: {
   readonly barOpen?: boolean;
-  // Whether changes are on: the capability's can_change.
   readonly canChange?: boolean;
   readonly corner?: RefObject<HTMLElement | null>;
   readonly draws?: string;

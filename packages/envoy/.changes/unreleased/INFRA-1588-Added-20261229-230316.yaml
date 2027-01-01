@@ -1,5 +1,0 @@
-kind: Added
-body: "A command-bar run carries the text you selected on the page: the bar sends the reference of the block that holds it (`context.block` of `POST /api/v2/going-runs`), so \"this paragraph\" and \"here\" mean what you selected, in a document you read as well as in one you edit. A document you read at an older version carries no block."
-time: 2026-12-29T23:03:16Z
-custom:
-  Issue: INFRA-1588

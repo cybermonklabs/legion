@@ -158,10 +158,6 @@ func TestARunWorksPastAnyTimeWithItsLeaseKept(t *testing.T) {
 	}
 }
 
-// reclaimedRun is an agent whose first attempt at run-reclaimed, under lease-a, waits in its one
-// call until release closes, ignoring its context; whose renewals report that run lost once that
-// call has started; and which claims the same run again under lease-b, whose call waits until
-// second closes. Each renewal's request goes to renewals.
 type reclaimedRun struct {
 	agent    *Agent
 	clock    *fakeClock
@@ -232,7 +228,6 @@ func startReclaimedRun(t *testing.T) *reclaimedRun {
 	return r
 }
 
-// renewalWhere waits for a renewal that holds.
 func (r *reclaimedRun) renewalWhere(t *testing.T, what string, holds func(agentwire.RenewRequest) bool) {
 	t.Helper()
 	timeout := time.After(10 * time.Second)

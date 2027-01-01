@@ -1,5 +1,0 @@
-kind: Fixed
-body: "The command bar finds the lens a write names among the lenses on its issue: it adds a finding to that lens, records a pre-mortem risk under it, links two lenses, and changes the state of a lens, a finding or a risk it finds by its own words. A spec or architecture source row names its repository as owner/name."
-time: 2027-01-01T14:46:01Z
-custom:
-  Issue: INFRA-1588

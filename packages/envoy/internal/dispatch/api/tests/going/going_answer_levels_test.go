@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// answerProse stands in for the chat model of a panel answer and keeps the bound of each call.
 type answerProse struct {
 	fault  agentloop.Fault
 	bounds chan going.Bound
@@ -83,8 +82,6 @@ func TestEachLevelBoundsTheCallsOfAnAnswer(t *testing.T) {
 	})
 }
 
-// slowProse writes an answer in pieces, apart pieces of time, as a model that keeps writing does.
-// bounded says whether its call's context had a deadline.
 type slowProse struct {
 	answerProse
 	pieces  []string

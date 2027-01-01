@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 )
 
-// heldCalls is an agent with attempts of runs, each of whose model call the model holds until
-// release closes. Its renewals go to renewals, and stopped closes when they stop the agent.
 type heldCalls struct {
 	agent    *Agent
 	clock    *fakeClock
@@ -36,8 +34,6 @@ type heldCalls struct {
 
 func (h *heldCalls) answer() { h.releasing.Do(func() { close(h.release) }) }
 
-// callKind is one kind of the agent's own model call: the deadline it has, and how a run's work
-// makes it.
 type callKind struct {
 	name     string
 	deadline time.Duration
@@ -137,14 +133,11 @@ func holdCalls(t *testing.T, kind callKind, runs int) *heldCalls {
 	return h
 }
 
-// renewal waits for a renewal that holds.
 func (h *heldCalls) renewal(t *testing.T, what string, holds func(agentwire.RenewRequest) bool) agentwire.RenewRequest {
 	t.Helper()
 	return renewalOf(t, h.renewals, what, holds)
 }
 
-// freshRenewal waits for a renewal that holds among those the agent began after this call: the
-// renewals waiting are dropped, and so is the next, which may have read its leases before.
 func (h *heldCalls) freshRenewal(t *testing.T, what string, holds func(agentwire.RenewRequest) bool) agentwire.RenewRequest {
 	t.Helper()
 	return freshRenewalOf(t, h.renewals, what, holds)
@@ -250,8 +243,6 @@ func TestAModelCallThatReturnsInsideItsGraceKeepsItsLease(t *testing.T) {
 	}
 }
 
-// pieceProser writes one piece of an answer, a second once more closes, and then waits until
-// release closes, ignoring its context. first and second close once each piece was taken.
 type pieceProser struct {
 	first, more, second, release chan struct{}
 }

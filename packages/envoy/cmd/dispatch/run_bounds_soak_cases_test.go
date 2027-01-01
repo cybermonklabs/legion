@@ -17,54 +17,33 @@ import (
 	"time"
 )
 
-// soakCase is what one run of c21's soak does on its way to its end (version 85, E7).
 type soakCase string
 
 const (
-	// soakWaits plans, and its plan waits for its person.
-	soakWaits soakCase = "waits"
-	// soakLarge names the issue whose spec is about 1 MiB, so its read of the spec answers about
-	// as much as one read may (agentwire.CallBodyLimit), and its plan waits.
-	soakLarge soakCase = "large"
-	// soakApprove waits, its person approves its plan, and it writes the change and ends done.
+	soakWaits   soakCase = "waits"
+	soakLarge   soakCase = "large"
 	soakApprove soakCase = "approve"
-	// soakFollow follows up a run that soakApprove ended, and its plan waits.
-	soakFollow soakCase = "follow"
-	// soakStop is stopped by its person while the fake model holds its first decision.
-	soakStop soakCase = "stop"
-	// soakBound has spent the model calls of its level once the fake model answers its first
-	// decision, and stops at that bound of R10 (CALL_BUDGET).
-	soakBound soakCase = "bound"
-	// soakLease loses its lease while the fake model holds its first decision, is claimed again,
-	// and its plan waits.
-	soakLease soakCase = "lease"
-	// soakPanic makes the agent panic at its first decision (runBoundsAgentPanicEnv), and fails.
-	soakPanic soakCase = "panic"
+	soakFollow  soakCase = "follow"
+	soakStop    soakCase = "stop"
+	soakBound   soakCase = "bound"
+	soakLease   soakCase = "lease"
+	soakPanic   soakCase = "panic"
 )
 
-// soakSchedule is the round of cases each person's runs go through. Each run soakApprove ended
-// is followed up by a run of soakFollow besides.
 var soakSchedule = []soakCase{soakWaits, soakApprove, soakWaits, soakStop, soakWaits, soakBound, soakWaits, soakLarge,
 	soakWaits, soakLease, soakWaits, soakPanic}
 
-// soakEnds is the state each case ends in, and the code its stop reason starts with where the
-// case names one.
 var soakEnds = map[soakCase]struct{ state, reason string }{
 	soakWaits: {"waiting", ""}, soakLarge: {"waiting", ""}, soakFollow: {"waiting", ""}, soakLease: {"waiting", ""},
 	soakApprove: {"done", ""}, soakStop: {"stopped", "STOPPED"}, soakBound: {"stopped", "CALL_BUDGET"}, soakPanic: {"failed", ""},
 }
 
-// soakPanicWords end the words of each run of soakPanic.
 const soakPanicWords = "(the soak's planned panic)"
 
-// soakLargeSpec is the length of the large issue's spec: under agentwire.CallBodyLimit by room
-// for the JSON that carries it.
 const soakLargeSpec = 1<<20 - 64<<10
 
-// soakCallsSpent is the model calls a run of soakBound is charged with: more than any level allows.
 const soakCallsSpent = 1000
 
-// soakRun is one run the soak queued, until it ends as its case says.
 type soakRun struct {
 	id, login string
 	kind      soakCase
@@ -73,7 +52,6 @@ type soakRun struct {
 	acted     bool
 }
 
-// soakDriver queues the soak's runs and does what each case does with them.
 type soakDriver struct {
 	s         *runServer
 	approvals map[string]createdIssue
@@ -88,7 +66,6 @@ type soakDriver struct {
 	reasons   map[soakCase]map[string]int
 }
 
-// newSoakDriver creates the issue each person's approved runs change and the large issue.
 func newSoakDriver(t *testing.T, s *runServer) *soakDriver {
 	t.Helper()
 	d := &soakDriver{s: s, approvals: map[string]createdIssue{}, runs: map[string]*soakRun{}, next: map[string]int{},
@@ -103,9 +80,6 @@ func newSoakDriver(t *testing.T, s *runServer) *soakDriver {
 	return d
 }
 
-// drive queues runs until plans more of them are of a case whose plan waits, each person holding
-// at most ahead queued or working, and waits for each to end as its case says. It answers the
-// first run that did not.
 func (d *soakDriver) drive(ctx context.Context, ahead, plans int) error {
 	queued := 0
 	ticker := time.NewTicker(50 * time.Millisecond)
@@ -147,9 +121,6 @@ func (d *soakDriver) drive(ctx context.Context, ahead, plans int) error {
 	}
 }
 
-// queue queues login's next run and answers its case: a follow-up the person owes first, else
-// the next case of the person's round, where a run of soakApprove waits while the person's last
-// one has not ended.
 func (d *soakDriver) queue(login string) (soakCase, error) {
 	for index, follow := range d.follows {
 		if follow.login != login {
@@ -198,8 +169,6 @@ func (d *soakDriver) target() string {
 	return d.s.targets[d.targets%len(d.s.targets)].Key
 }
 
-// act does what each case does once its run's first decision came or its plan waits, and
-// counts each run that ended as its case says.
 func (d *soakDriver) act(ctx context.Context) error {
 	if len(d.runs) == 0 {
 		return nil
@@ -282,8 +251,6 @@ func (d *soakDriver) act(ctx context.Context) error {
 	return nil
 }
 
-// held does what run's case does while the fake model holds its first decision: its person
-// stops it, it is charged with every model call of its level, or its lease ends.
 func (d *soakDriver) held(ctx context.Context, run *soakRun) error {
 	pool := d.s.memory.database.Pool
 	switch run.kind {
@@ -310,7 +277,6 @@ func (d *soakDriver) held(ctx context.Context, run *soakRun) error {
 	return nil
 }
 
-// approve approves the first row of run's plan as its person.
 func (d *soakDriver) approve(run *soakRun) error {
 	shown, err := d.s.trySend(http.MethodGet, "/api/v2/going-runs/"+run.id+"/plan", "", nil, asUser(run.login))
 	if err != nil {
@@ -341,8 +307,6 @@ func (d *soakDriver) approve(run *soakRun) error {
 	return nil
 }
 
-// unapprove takes back the priority login's approved run wrote, so the person's next approved
-// run has a change to write.
 func (d *soakDriver) unapprove(login string) error {
 	key := d.approvals[login].Key
 	answer, err := d.s.trySend(http.MethodPatch, "/api/v1/issues/"+key, "application/json",
@@ -356,8 +320,6 @@ func (d *soakDriver) unapprove(login string) error {
 	return nil
 }
 
-// left words the runs that have not ended as their case says: how many of each case, in which
-// state the driver last acted on them.
 func (d *soakDriver) left() string {
 	counts := map[soakCase]int{}
 	for _, run := range d.runs {
@@ -370,7 +332,6 @@ func (d *soakDriver) left() string {
 	return strings.Join(words, ", ")
 }
 
-// total is the runs that ended as their case says.
 func (d *soakDriver) total() int {
 	total := 0
 	for _, count := range d.ended {
@@ -379,7 +340,6 @@ func (d *soakDriver) total() int {
 	return total
 }
 
-// waiting is the runs that ended with a plan that waits.
 func (d *soakDriver) waiting() int {
 	total := 0
 	for kind, count := range d.ended {
@@ -390,7 +350,6 @@ func (d *soakDriver) waiting() int {
 	return total
 }
 
-// words words how many runs of each case ended, and the reasons they named.
 func (d *soakDriver) words() string {
 	var words []string
 	for _, kind := range slices.Sorted(maps.Keys(d.ended)) {

@@ -12,9 +12,6 @@ import { LEVEL_WORDS, type RunLevel } from "./run-states";
 
 export type ApprovalMode = "ask" | "auto_review";
 
-// The approval mode a control shows, and the one each start of its conversation sends: "reading"
-// while the person's saved mode is still read and "unread" when it could not be read. A start then
-// sends no mode, the server takes the saved one, and the control shows the mode of the run.
 export interface ModeNow {
   readonly sent: ApprovalMode | undefined;
   readonly shown: ApprovalMode | "reading" | "unread";

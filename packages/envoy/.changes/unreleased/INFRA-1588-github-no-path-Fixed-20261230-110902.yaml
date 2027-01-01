@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A GitHub read from the command bar's agent that names no path is refused as a bad request, not as a path outside a repository.
-time: 2026-12-30T11:09:02Z
-custom:
-  Issue: INFRA-1588

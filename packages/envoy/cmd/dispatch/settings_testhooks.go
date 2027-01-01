@@ -606,8 +606,6 @@ func testHookDeliveryCommit(env settingValues, target *string) error {
 	return nil
 }
 
-// testHookClockOffset reads DISPATCH_TEST_CLOCK_OFFSET into target: any Go duration, negative
-// included, or unset for none.
 func testHookClockOffset(env settingValues, target *time.Duration) error {
 	raw := strings.TrimSpace(env.get(clockOffsetSetting))
 	if raw == "" {

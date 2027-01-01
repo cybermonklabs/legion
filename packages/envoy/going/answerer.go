@@ -137,11 +137,9 @@ type Look struct {
 }
 
 type Request struct {
-	Words string
-	Page  string
-	Look  func(ctx context.Context) (Look, error)
-	// Held says whether one of the search's hits says something about what a question that general
-	// knowledge alone answers asks about, before the card says that Dispatch holds nothing about it.
+	Words     string
+	Page      string
+	Look      func(ctx context.Context) (Look, error)
 	Held      func(ctx context.Context, hits []Hit) (bool, error)
 	Search    func(ctx context.Context, q string) (Found, error)
 	Bodies    func(ctx context.Context, hits []Hit) (map[string]Body, error)
@@ -585,9 +583,6 @@ func isDeadline(ctx context.Context, err error) bool {
 	return errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded)
 }
 
-// lookBeside starts the request's typed look at the words beside the search, and gives a function
-// that waits for it. With no look, or one that fails, the card reads the question as one about
-// Dispatch alone, and the full answer still answers what general knowledge does.
 func (r *answerRun) lookBeside(ctx context.Context) func() Look {
 	if r.request.Look == nil {
 		return func() Look { return Look{Records: true} }
@@ -632,8 +627,6 @@ func (r *answerRun) hitsFound() []Hit {
 	return hits
 }
 
-// handOn ends the card of a question that general knowledge alone answers with the words that hand
-// it on to the full answer, and calls no model.
 func (r *answerRun) handOn() error {
 	r.ended(endedAnswered, "")
 	return r.end(Outcome{}, func() error {

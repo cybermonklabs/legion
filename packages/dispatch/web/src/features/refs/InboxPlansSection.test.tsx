@@ -159,7 +159,6 @@ function openSection(
   };
   const realGet = api.get.bind(api) as (...args: unknown[]) => Promise<unknown>;
   const spies = [
-    // Changes are on, so an approved plan goes to be made.
     spyOn(api, "getGoingCapability").mockResolvedValue({
       answer: { configured: false, model: "" },
       can_answer: false,

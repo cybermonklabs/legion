@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  Words in the command bar that ask an agent session to review, check or rerun what is on the page, such as "ask the architect to review it", now plan a message to that session. Before, the bar planned your own review of the document and asked what its verdict should say.
-time: 2026-12-31T19:56:06Z
-custom:
-  Issue: INFRA-1588

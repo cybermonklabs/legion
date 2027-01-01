@@ -1,5 +1,0 @@
-kind: Fixed
-body: "A command-bar run that made a change before an update of Dispatch, in a form the update cannot reverse, no longer offers Undo. The run says so in words, and Undo is refused in the same words without reversing any change."
-time: 2027-01-01T13:11:42Z
-custom:
-  Issue: INFRA-1588

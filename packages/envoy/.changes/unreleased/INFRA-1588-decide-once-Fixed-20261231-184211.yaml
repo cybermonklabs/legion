@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A command-bar run decides each question once. The bar's first line is one typed decision, and a run of the same words on the same page takes its answers as its own, so the run, its new-issue check and its planner ask none of those questions again. A run whose words ask and change plans first and answers with the model calls left, so a Fast run no longer spends its calls on the answer and stops before the plan.
-time: 2026-12-31T18:42:11.000000000Z
-custom:
-  Issue: INFRA-1588

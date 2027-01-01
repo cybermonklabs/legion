@@ -1,5 +1,0 @@
-kind: Added
-body: "Before you approve a plan in the command bar, you can edit every value a row proposes: Edit on the row opens a picker for its status, priority and assignee, and a field for each other value, such as the title, parent, due date, labels, blockers, repository and route. The row shows the value you chose, Approve sends it, and Approve waits while a value is one Dispatch would refuse and says what to write. When you correct the plan in words, an edit stays on the same change, or the bar names it as not kept."
-time: 2026-12-30T01:05:21Z
-custom:
-  Issue: INFRA-1588

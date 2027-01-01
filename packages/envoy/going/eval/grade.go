@@ -180,9 +180,6 @@ func (s *Store) readDocuments(ctx context.Context, q Querier) error {
 	return nil
 }
 
-// storedText is a document version's text: the text of a document, else the bytes of an uploaded
-// file when they are text. The bytes of a picture or of any other file are no text, so they are
-// left out instead of being read as UTF-8.
 func storedText(text *string, content []byte) string {
 	switch {
 	case text != nil:

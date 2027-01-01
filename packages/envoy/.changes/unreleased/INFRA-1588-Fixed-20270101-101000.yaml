@@ -1,5 +1,0 @@
-kind: Fixed
-body: A command-bar question that names a day by its day and month, as "since 3 March" or "the 3rd of Dec.", offers that day for a date key of the read it makes, in the last year that holds it on or before the day of the question. Only a day written as 2026-03-03 was offered before.
-time: 2027-01-01T10:10:00Z
-custom:
-  Issue: INFRA-1588

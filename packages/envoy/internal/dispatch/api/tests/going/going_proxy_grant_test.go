@@ -33,9 +33,6 @@ func TestARunAskedLongAgoStillActsBehindTheProxy(t *testing.T) {
 	}
 	facts.Exec(t, pool, `update going_runs set created_at = created_at - interval '1 hour' where id = $1::uuid`, run)
 	testserver.RunPlanner(t, w.Server)
-	// The claim has a bound of its own, far inside the test binary's deadline: a planner claims a
-	// queued run at once, however long ago it was asked, so a claim that passes over an old run
-	// fails here in a minute with these words, not at the binary's deadline in the wait below.
 	testwait.Eventually(t, "the run asked an hour ago to be claimed (a planner claims a queued run at once, however long ago it was asked)", func() bool {
 		return testserver.ReadRunLease(t, w, run).State != "queued"
 	})

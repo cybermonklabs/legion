@@ -1,5 +1,0 @@
-kind: Fixed
-body: "A command-bar answer made from a graph read is kept for each reader who may see what holds every node in that read, and withheld from the others. A person in the read (the author of a lens or a finding, or the decider of a decision) withholds the answer only from a reader to whom the graph would not show that person. A block, a lens, a risk, a constraint, an interaction, a component or a result follows the issue, document or project that the read gives beside it. A lens kind withholds nothing, because every reader reads it. A role, or a node whose holder the read does not give, withholds the answer from every reader."
-time: 2026-12-30T18:59:13Z
-custom:
-  Issue: INFRA-1588

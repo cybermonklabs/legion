@@ -163,13 +163,8 @@ type dispatchServer struct {
 
 const personHeader = "X-Dispatch-User"
 
-// clockOffsetSetting moves the clock of a server built with test hooks, and its command bar
-// agent's, by a duration. Each try's server gets the one that starts it at the seed's now, the
-// moment the seed's records are dated from and the judge reads the answers at.
 const clockOffsetSetting = "DISPATCH_TEST_CLOCK_OFFSET"
 
-// healthTimeout bounds one health read of a starting server, so a server that stops serving
-// before it answers fails its start rather than holding the try.
 const healthTimeout = 10 * time.Second
 
 func startServer(ctx context.Context, settings serverSettings, dir, databaseURL, envoyURL string) (*dispatchServer, error) {
@@ -269,14 +264,8 @@ func startServer(ctx context.Context, settings serverSettings, dir, databaseURL,
 	}
 }
 
-// indexWait bounds how long a try waits for its server's keyword index to take every item the seed
-// queued, before the person asks.
 const indexWait = 3 * time.Minute
 
-// waitIndexed waits until search_items_queue on the try's database holds no row. The server's search
-// items worker deletes each row in the transaction that writes its item to the keyword index, so an
-// empty queue means a search reads the whole seed, not the part indexed so far. It fails when the
-// server exits first, or when items are still queued after within.
 func waitIndexed(ctx context.Context, databaseURL string, exited <-chan struct{}, within time.Duration) error {
 	conn, err := pgx.Connect(ctx, databaseURL)
 	if err != nil {
@@ -305,13 +294,8 @@ func waitIndexed(ctx context.Context, databaseURL string, exited <-chan struct{}
 	}
 }
 
-// tooManyClients is the SQLSTATE of the database server refusing a connection because every
-// connection slot is taken.
 const tooManyClients = "SQLSTATE 53300"
 
-// refusedConnection answers the first line of a server log where the database server refused one of
-// the server's connections for want of a slot, or "" where none did. Such a try measured the shared
-// database server, not the bar, so it has no result.
 func refusedConnection(logPath string) (string, error) {
 	file, err := os.Open(logPath)
 	if err != nil {

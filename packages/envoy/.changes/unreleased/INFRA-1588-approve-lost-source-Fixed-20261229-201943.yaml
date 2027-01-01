@@ -1,5 +1,0 @@
-kind: Fixed
-body: 'Command bar: a plan can be approved only while its person still sees everything it was made from; it can still be rejected. If they lose a source after the approval, the changes written with its words are skipped, and the plan says so.'
-time: 2026-12-29T20:19:43.000000Z
-custom:
-  Issue: INFRA-1588
