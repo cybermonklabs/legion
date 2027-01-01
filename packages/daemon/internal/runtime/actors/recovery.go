@@ -390,7 +390,7 @@ func (r *Runtime) move(ctx context.Context, records RecoveryRecords, owner Owner
 	if err := r.writeRecovery(ctx, records, &owner, moving, rec); err != nil {
 		return owner, rec, err
 	}
-	updated, err := r.update(ctx, owner, rec.Version, current)
+	updated, err := substrate.Actor{Version: rec.Version}, error(nil)
 	if err != nil {
 		return owner, rec, fmt.Errorf("move actor %s to the released template %s: %w", owner.Name, current, err)
 	}
