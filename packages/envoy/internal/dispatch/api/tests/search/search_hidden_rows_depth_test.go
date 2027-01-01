@@ -140,6 +140,7 @@ func (w *depthWorld) postCrowd(t *testing.T, project, name string) []string {
 
 func seedDepthCrowd(t *testing.T, database *store.Store, host, name string) []string {
 	t.Helper()
+	withoutListsAndThreads(t, database)
 	count := depthsOfLists[oneList].crowd
 	rows, err := database.Pool.Query(t.Context(), `
 		insert into comments (issue_key, author, body)

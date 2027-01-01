@@ -91,6 +91,8 @@ func TestTheV1IssueListLeavesOutTheIssuesOfAHiddenProject(t *testing.T) {
 		"order=rank",
 		"project=" + apitest.SightHidden,
 		"order=rank&project=" + apitest.SightHidden,
+		"project=" + apitest.SightSeen + "&project=" + apitest.SightHidden,
+		"order=rank&project=" + apitest.SightSeen + "&project=" + apitest.SightHidden,
 		"pinned=true",
 		"advances=" + hiddenReadsPriority,
 		"advances=" + hiddenReadsPriority + "&own=true",
@@ -99,6 +101,7 @@ func TestTheV1IssueListLeavesOutTheIssuesOfAHiddenProject(t *testing.T) {
 		past,
 		past + "&order=rank",
 		past + "&project=" + apitest.SightHidden,
+		past + "&project=" + apitest.SightSeen + "&project=" + apitest.SightHidden,
 		past + "&parent=" + reads.Seen.Issue,
 	} {
 		target := "/api/v1/issues?" + query

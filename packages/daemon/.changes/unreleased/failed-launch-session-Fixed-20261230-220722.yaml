@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  After an upgrade, a step the release before held because its launch failed at each try goes on under its own claim:
+  the import gives the run it opens for that step the failed claim's kept session, and the daemon resumes that session.
+time: 2026-12-30T22:07:23Z
+custom:
+  Issue: INFRA-9179
