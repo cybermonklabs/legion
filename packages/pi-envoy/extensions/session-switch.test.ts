@@ -22,39 +22,44 @@ useExtensionHarness();
 
 type World = Awaited<ReturnType<typeof switchWorld>>;
 
-const TOLD = "Envoy inbound unavailable";
-const RESTORED = "Envoy inbound restored";
-
 test.each([
-  ["new", "refused", [TOLD], [TOLD, RESTORED]],
-  ["new", "accepted", [], []],
-  ["fork", "refused", [TOLD], [TOLD, RESTORED]],
-  ["fork", "accepted", [TOLD, RESTORED], [TOLD, RESTORED]],
+  ["new", "refused", 1],
+  ["new", "accepted", 0],
+  ["fork", "refused", 1],
+  ["fork", "accepted", 1],
 ] as const)(
-  "after a %s in an outage, the conversation hears of the outage it is in, and of the end of one it heard of: %s",
-  async (how, answer, during, after) => {
-    const first = await switchWorld(entry, `ses_outage_${how}_${answer}`);
-    let isOut = true;
+  "after a %s while the listener withholds GitHub topics, the conversation names that interruption as often as it hit it: %s",
+  async (how, answer, told) => {
+    const first = await switchWorld(entry, `ses_withheld_${how}_${answer}`);
+    let isWithheld = true;
     first.listener.holdEvery(
       ({ op }) => op === "subscribe",
       "before-apply",
-      (hold) => (isOut ? hold.fail(403) : hold.release())
+      (hold) =>
+        isWithheld
+          ? hold.fail(503, {
+              error: "the repositories of PRIV's issues could not be read",
+              reason: "repositories_unknown",
+            })
+          : hold.release()
     );
     const notices = () =>
-      JSON.stringify(first.host.context.sessionManager.getBranch?.()).match(/Envoy inbound \w+/g) ??
-      [];
+      JSON.stringify(first.host.context.sessionManager.getBranch?.()).match(
+        /Envoy GitHub topics \w+/g
+      ) ?? [];
     await first.beat();
     const before = notices();
-    isOut = answer === "refused";
+    isWithheld = answer === "refused";
     await first.move(`${first.A}_x`, how);
     await first.beat();
-    const inOutage = notices();
-    isOut = false;
+    const during = notices();
+    isWithheld = false;
     await first.beat();
-    expect({ before, during: inOutage, after: notices() }).toEqual({
-      before: [TOLD],
-      during: [...during],
-      after: [...after],
+    const WITHHELD = "Envoy GitHub topics withheld";
+    expect({ before, during, after: notices() }).toEqual({
+      before: [WITHHELD],
+      during: Array.from({ length: told }, () => WITHHELD),
+      after: Array.from({ length: told }, () => WITHHELD),
     });
     await first.stop();
   }

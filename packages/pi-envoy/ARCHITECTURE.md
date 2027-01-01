@@ -208,9 +208,10 @@ claude-envoy is the same design for Claude Code.
   A role that the launch names is not Legion's, so the agent can move off it.
   A process in which Legion's plugin has not made its claim yet refuses nothing, since the session file does not say who gave a role.
 
-- A session is told once that its messages do not come, and once that they come again.
-  A move to a session that is no fork of it starts this anew: the session that is opened hears of the outage that it is in, and an end is told only where the outage was told since that move.
-  So a session that heard of an outage and is opened again after the end is not told of the end.
+- A session is told once for each time that the listener withholds its GitHub topics, and is not told when they come again.
+  Every other outage of its messages goes to the log alone.
+  A move to a session that is no fork of it starts this anew, so the session that is opened is told of the interruption that it is in.
+  A fork already has that notice in its conversation and is not told again.
 
 - The session receives only from its durable consumer's relay subject, and answers `done` only once the session's store holds the message's line and its append-only host record (`envoy-host-record`).
   The parent session receives a message only through its own relay.

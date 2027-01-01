@@ -2106,7 +2106,6 @@ function installSessionRestore(
     vars.sessionDirectory = context.cwd;
     vars.sessionID = context.sessionManager.getSessionId();
     if (previousSessionID !== vars.sessionID) {
-      later.inboundOutage.sessionChanged();
       undoPendingFollows();
       const continuing =
         previousSessionID === "" || continues.get(vars.sessionID) === previousSessionID;
