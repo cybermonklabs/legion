@@ -2,6 +2,9 @@ package documents
 
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"net/http"
 )
@@ -12,7 +15,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Sight: core.SightPathForAPI,
 		Description: "Comment on a project document or one of its quotes, " +
 			"a bearer naming its session in actor. " + core.CommentPartiesDescription + " " +
-			core.LimitedCommentMentionDescription + "A reply names the " +
+			issuekit.LimitedCommentMentionDescription + "A reply names the " +
 			"comment it answers in reply_to, and a suggestion replace_with proposes text for its anchored quote. Answers " +
 			"201 the comment with ask_waiting_on beside it (a project document's comment carries no advice); a repeat " +
 			"under its Idempotency-Key answers the comment as it stands, its owed mentions sent again. 400 " +
@@ -22,12 +25,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:  (&Server{Server: s}).createArtifactCommentV2,
 		Resource: "comments", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Body:       core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.CommentInput{}},
-		Shape:      core.RouteShape{Status: http.StatusCreated, Response: core.CommentWriteResponse{}, Advice: displaymodel.WriteAdvice{}, Refusals: core.AnchorRefusalAnswers()},
+		Shape:      core.RouteShape{Status: http.StatusCreated, Response: conversationkit.CommentWriteResponse{}, Advice: displaymodel.WriteAdvice{}, Refusals: core.AnchorRefusalAnswers()},
 		Delegation: core.DelegationDocumentCommentForAPI,
 		Scope:      core.ScopeProjectForAPI, ProjectOf: core.ProjectPathArtifactForAPI,
-		IDs:         core.V2DocumentIDs(),
-		Replay:      core.ReplayRecovered(s, s.ReplayComment),
-		Refusals:    core.CommentWriteRefusals(core.ProjectDocumentRefusals(core.AnchorDocumentMissingRefusal, core.AnchorBlockChangedRefusal)...),
+		IDs:         documentkit.V2DocumentIDs(),
+		Replay:      core.ReplayRecovered(s, conversationkit.Of(s).ReplayComment),
+		Refusals:    conversationkit.CommentWriteRefusals(core.ProjectDocumentRefusals(core.AnchorDocumentMissingRefusal, core.AnchorBlockChangedRefusal)...),
 		RefusalForm: core.RefusalProblem,
 	}
 })
