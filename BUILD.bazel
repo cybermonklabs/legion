@@ -243,11 +243,10 @@ tool_harness_test(
             ".github/scripts/ci-package-parts.py",
             ".github/scripts/ci-package-results.py",
             ".github/scripts/ci-required.py",
-            ".github/scripts/ci-steps/select-affected-targets.sh",
             ".github/scripts/ci_build_and_test_test.py",
             ".github/scripts/testdata/bazel-cold-test-start.jsonl",
             ".github/workflows/ci.yaml",
-        ],
+        ] + glob([".github/scripts/ci-steps/*.sh"]),
         tags = ["block-network"],
         tools = [
             "git",
