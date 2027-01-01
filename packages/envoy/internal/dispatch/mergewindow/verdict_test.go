@@ -442,6 +442,12 @@ func TestPeerReadDoesNotReplacePublishedVerdict(t *testing.T) {
 				r.h.Approve(2, next)
 				r.h.GitHub.Edit(2, func(p *mergewindowtest.Pull) { p.Mergeable = mergewindow.MergeableYes })
 				r.h.AnswerGit(next, conflicts.VerdictClean)
+				if name == "pending_mergeable" {
+					// The git worker gave no verdict for the peer's new head, so the window asks it
+					// again within a minute (TestMergeWindowRetriesAConflictResultTheGitWorkerDidNotGive):
+					// GitHub's new answer brings no pass, since it counts for nothing.
+					r.h.Clock.Advance(time.Minute)
+				}
 				r.pass(true)
 				r.requireHeld(t, "peer recovered as a confirmed holder", 1, 2)
 			}

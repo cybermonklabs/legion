@@ -958,14 +958,21 @@ func TestReadinessFenceKeepsNothingOfGitHubsTestMerge(t *testing.T) {
 				t.Fatal(err)
 			}
 			got := readGitHubReadinessTest(t, r)
+			// The prime keeps ci-ok's run 10 at the head in the fence; the event's own status is a
+			// pending ci-ok status or queued run 20 at tc.sha.
+			kept := slices.ContainsFunc(statuses, func(s windowReadinessStatus) bool {
+				return s.SHA == tc.sha && (s.Run == 20 || strings.EqualFold(s.State, "pending"))
+			})
 			if tc.head {
-				if got["head_checks"] != nil || invalidatedAt() == before || len(statuses) == 0 {
-					t.Fatalf("control: a pending ci-ok at the head left its checks %v, owed no read, or kept no fence %+v", got["head_checks"], statuses)
+				if got["head_checks"] != nil || invalidatedAt() == before || !kept {
+					t.Fatalf("control: a pending ci-ok at the head left its checks %v, owed no read (%t), or kept no fence of it %+v",
+						got["head_checks"], invalidatedAt() == before, statuses)
 				}
 				return
 			}
-			if got["head_checks"] == nil || invalidatedAt() != before || len(statuses) != 0 {
-				t.Fatalf("a %s at GitHub's test merge made the head's checks %v, owed a read, or kept the fence %+v", tc.event, got["head_checks"], statuses)
+			if got["head_checks"] == nil || invalidatedAt() != before || kept {
+				t.Fatalf("a %s at GitHub's test merge made the head's checks %v, owed a read (%t), or kept it in the fence %+v",
+					tc.event, got["head_checks"], invalidatedAt() != before, statuses)
 			}
 			p["baseRef"] = map[string]any{"target": map[string]any{"oid": "base-2"}}
 			p["potentialMergeCommit"] = map[string]any{"oid": "test-merge-2",
@@ -1037,8 +1044,8 @@ func TestReadinessKeepsTheHeadsChecksBesideARunOfDispatchsOwnCheck(t *testing.T)
 				t.Fatal(err)
 			}
 			got := readGitHubReadinessTest(t, r)
-			owed := got["head_checks"] == nil || invalidatedAt() != before || len(statuses) != 0
-			if owed != tc.owes {
+			kept := slices.ContainsFunc(statuses, func(s windowReadinessStatus) bool { return s.Context == tc.check && s.Run == 20 })
+			if (got["head_checks"] == nil) != tc.owes || (invalidatedAt() != before) != tc.owes || kept != tc.owes {
 				t.Fatalf("a queued %s of App %d left the head's checks %v, invalidated at %q (was %q), fence %+v; want a read owed = %t",
 					tc.check, tc.app, got["head_checks"], invalidatedAt(), before, statuses, tc.owes)
 			}

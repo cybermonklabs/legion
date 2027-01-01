@@ -208,8 +208,8 @@ func TestMergeWindowRetriesAConflictResultTheGitWorkerDidNotGive(t *testing.T) {
 	r.h.AnswerGit(head, conflicts.VerdictClean)
 	r.h.Clock.Advance(time.Minute)
 	r.h.Pass()
-	if got := wouldTake(); got.Unread != "" || got.ResultsUnread {
-		t.Fatalf("with GitHub UNKNOWN and git clean, WouldTake = %+v, want every fact of #1 read", got)
+	if got := wouldTake(); !got.Take || got.Unread != "" || got.ResultsUnread {
+		t.Fatalf("with GitHub UNKNOWN and git clean, WouldTake = %+v, want #1 taken with every fact read", got)
 	}
 }
 

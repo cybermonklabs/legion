@@ -474,6 +474,10 @@ func TestMergeBotGroupTakesEachHeadByTheGitWorkersAnswer(t *testing.T) {
 	if !slices.Equal(botMembers(g), []int{1}) {
 		t.Fatalf("the group on main %.12s holds %v and leaves out\n%s\nwant #1 alone", w.main, botMembers(g), leftOutText(g.LeftOut))
 	}
+	if !slices.ContainsFunc(g.LeftOut, func(r mergebot.LeftOut) bool { return r.Number == 2 && r.Reason == mergebot.LeftOutNotMergeable }) {
+		t.Fatalf("the group leaves out\n%s\nwant #2 left out as %s: git answers that it conflicts with main in q.txt",
+			leftOutText(g.LeftOut), mergebot.LeftOutNotMergeable)
+	}
 }
 
 // requireOwnChecks has the rules require merge-bot from the bot's App and Legion merge order from

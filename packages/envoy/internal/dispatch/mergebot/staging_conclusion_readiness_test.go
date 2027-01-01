@@ -307,6 +307,9 @@ func testStagingPeerRead(t *testing.T, expires bool) {
 	if !expires {
 		w.h.GitHub.Edit(3, func(p *mergewindowtest.Pull) { p.Mergeable = mergewindow.MergeableConflicting })
 		w.h.AnswerGit(peer, conflicts.VerdictChangeConflictsBase)
+		// The git worker gave no verdict for #3, so the window asks it again within a minute: GitHub's
+		// new answer brings no pass, since it counts for nothing.
+		w.h.Clock.Advance(time.Minute)
 		w.h.Reconcile()
 		w.h.Pass()
 		w.bot.Step(t.Context())
