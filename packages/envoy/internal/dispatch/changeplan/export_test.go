@@ -105,3 +105,21 @@ func CriteriaForTest(t *testing.T, catalogue goingapi.Catalogue, operation going
 	}
 	return source.asked
 }
+
+func FilledUnsureForTest(t *testing.T, catalogue goingapi.Catalogue, operation goingapi.Operation, request Request, reads, choices map[string]string, unsure map[string]bool) []string {
+	t.Helper()
+	source := scripted{reads: reads, choices: choices, unsure: unsure, issues: map[string]Issue{request.Issue: {Key: request.Issue, Project: request.Project}}}
+	changes, _, err := fillOperations(t.Context(), source, catalogue, operation, request)
+	var asked askError
+	switch {
+	case errors.As(err, &asked):
+		return []string{asked.question}
+	case err != nil:
+		return []string{"error: " + err.Error()}
+	}
+	var rows []string
+	for _, change := range changes {
+		rows = append(rows, shownCall(t, change))
+	}
+	return rows
+}
