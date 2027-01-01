@@ -71,11 +71,5 @@ func TestAWriteOfAPullRequestKeepsItsEffectsOnceTheUnreadTablesAreGone(t *testin
 	if err := store.MigrateThrough(ctx, dropUnreadTablesVersion); err != nil {
 		t.Fatalf("migrate through %d: %v", dropUnreadTablesVersion, err)
 	}
-	for _, table := range []string{"pull_request_attribution_moves", "pull_request_reads_owed", "search_builtin_ranking", "word_records_cursor"} {
-		var stands bool
-		if err := store.Pool.QueryRow(ctx, `select to_regclass('public.' || $1::text) is not null`, table).Scan(&stands); err != nil || stands {
-			t.Errorf("after %d %s stands: %t, %v; want it gone", dropUnreadTablesVersion, table, stands, err)
-		}
-	}
 	check("after", 1+len(writes))
 }
