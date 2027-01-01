@@ -94,6 +94,8 @@ export const TIMELINE_WORDS = {
       ? "A running task with no expected day holds one of them."
       : `${held} running tasks with no expected day hold ${held} of them.`,
   finish_between: (days: string) => `(${days})`,
+  finish_leaves_out: (count: number) =>
+    `, not counting the ${count} ${count === 1 ? "task" : "tasks"} left out`,
   finish_edge: (day: string) => `Finish ${day}`,
   finish_late: (due: string) => `Late: due ${due}.`,
   finish_may_be_late: (due: string) => `It may be late: due ${due}.`,

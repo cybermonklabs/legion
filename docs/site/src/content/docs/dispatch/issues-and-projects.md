@@ -688,6 +688,7 @@ With issues under it, it counts them too:
 **Tasks: 3 finished, 5 started, 15 not started.
 All issues under it: 103 finished, 13 started, 10 not started.**
 The next line says when the issue is expected to finish, such as **Expected to finish about 11 Jan (5 – 28 Jan).**
+When the timeline leaves tasks out, that sentence says it does not count them, such as **Expected to finish about 11 Jan, not counting the 12 tasks left out.**
 If the issue's due date falls inside that range, the line adds **It may be late: due 8 Jan.**
 If the due date comes before the range starts, it adds **Late: due 1 Jan.**
 After it, the line says how many tasks have no estimate, and how many have no date and are not counted,

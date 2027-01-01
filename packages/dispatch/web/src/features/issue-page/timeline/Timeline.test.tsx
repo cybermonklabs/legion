@@ -3500,3 +3500,22 @@ test("a finish at the midnight that ends the due day is late, and one a minute b
   );
   expect(finishLine(minutes - 1)).toBe(`${TIMELINE_WORDS.finish(day(midnight - MINUTE))}.`);
 });
+
+test("when the read leaves tasks out, the finish says in its own sentence that it does not count them", () => {
+  const finishLine = (omitted: number) => {
+    const view = renderTimeline(
+      timelineRead([timelineTask("a", { estimate_minutes: 120 })], { omitted_tasks: omitted })
+    );
+    try {
+      return view.container.querySelector("[data-timeline-finish-button]")?.textContent;
+    } finally {
+      view.unmount();
+    }
+  };
+  const about = TIMELINE_WORDS.finish(day(TIMELINE_NOW + 2 * HOUR));
+  expect([finishLine(0), finishLine(1), finishLine(12)]).toEqual([
+    `${about}.`,
+    `${about}, not counting the 1 task left out.`,
+    `${about}, not counting the 12 tasks left out.`,
+  ]);
+});

@@ -948,7 +948,11 @@ function TimelineChart({
                 open={finishOpen}
               >
                 {TIMELINE_WORDS.finish(day(finish.at))}
-                {between === undefined ? null : ` ${between}`}.
+                {between === undefined ? null : ` ${between}`}
+                {read.omitted_tasks > 0
+                  ? TIMELINE_WORDS.finish_leaves_out(read.omitted_tasks)
+                  : null}
+                .
                 {finish.lateness === "may_be_late"
                   ? ` ${TIMELINE_WORDS.finish_may_be_late(dueDay)}`
                   : null}
