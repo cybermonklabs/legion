@@ -75,10 +75,15 @@ func (s *Store) intendMerge(ctx context.Context, repo string, staging uuid.UUID,
 		and not exists (select 1 from jsonb_array_elements($3::jsonb) l where not exists (
 			select 1 from jsonb_array_elements(s.members) m where (m->>'number')::integer=(l->>'number')::integer and m->>'head'=l->>'head'))
 		for update)
-		insert into merge_bot_merges(repo,staging,action,main_before,layers,refused_kind,refused_reason,refused_at)
-		select $1,$2,'merge',$4,$3::jsonb,$5,$6,case when $6<>'' then clock_timestamp() end from authority
+		insert into merge_bot_merges(repo,staging,action,main_before,layers,refused_kind,refused_reason,refused_at,notice_issues)
+		select $1,$2,'merge',$4,$3::jsonb,$5,$6,case when $6<>'' then clock_timestamp() end,
+			coalesce((select jsonb_object_agg(l->>'number',claim.issue) from jsonb_array_elements($3::jsonb) l
+				cross join lateral (select merge_bot_claimed_issue(h) as issue from pull_request_heads h
+					where lower(h.repo)=lower($1) and h.number=(l->>'number')::integer and h.head_sha=l->>'head') claim
+				where claim.issue is not null),'{}'::jsonb)
+		from authority
 		on conflict (repo,staging,((layers->0->>'number')::integer)) where action in ('merge','success_posted') and confirmed_at is null
-		do update set main_before=excluded.main_before
+		do update set main_before=excluded.main_before,notice_issues=excluded.notice_issues
 		where excluded.refused_kind=''
 		returning id`, repo, staging, string(encoded), main, kind, reason)
 	if err != nil {
