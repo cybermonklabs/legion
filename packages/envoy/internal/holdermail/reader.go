@@ -33,12 +33,6 @@ const (
 // ErrTooLarge is Store's answer for a message that the log can never hold.
 var ErrTooLarge = errors.New("the message is larger than the log takes")
 
-// The reasons for which a message stays in its mailbox while the ones after it are read.
-const (
-	WaitsNewerFormat = "newer_format"
-	WaitsTooLarge    = "too_large"
-)
-
 // Service is the role service. Each call but Holders is made on behalf of a session.
 type Service interface {
 	Holders(ctx context.Context, ask native.RoleHoldersRequest) (native.RoleHoldersAnswer, error)
@@ -111,12 +105,12 @@ func (b *mailbox) held() native.HeldRole {
 	return native.HeldRole{Role: b.role, Project: b.project, HolderEpoch: b.epoch}
 }
 
-// Options holds what a Reader needs besides its service and its host. Waits counts the messages that
-// stay in their mailbox, by the reason.
+// Options holds what a Reader needs besides its service and its host. Waits counts the messages of a
+// newer format, which stay in their mailbox while the ones after them are read.
 type Options struct {
 	Clock  clock.Clock
 	Logger *slog.Logger
-	Waits  func(reason string)
+	Waits  func()
 }
 
 // Reader reads the mailboxes of the roles whose holders take their messages from this listener.
@@ -403,7 +397,11 @@ func (r *Reader) take(b *mailbox, by native.VerifiedDelegatedCaller, copied nati
 	_, err := native.ReadEnvelope([]byte(copied.Body))
 	switch {
 	case errors.As(err, &newer):
-		r.leave(b, copied, WaitsNewerFormat)
+		r.Logger.Error("a role's message has a newer format and stays in the role's mailbox", "role", b.role, "project", b.project, "copy", copied.Copy)
+		if r.Waits != nil {
+			r.Waits()
+		}
+		r.took(b, copied)
 		return nil
 	case err == nil:
 		if m.Item, err = roleframe.DecodeEnvelope([]byte(copied.Body)); err == nil {
@@ -416,36 +414,28 @@ func (r *Reader) take(b *mailbox, by native.VerifiedDelegatedCaller, copied nati
 	} else {
 		refusal = r.host.Refusal(b.session, m.Item)
 	}
-	if refusal != "" {
-		return r.bounded(r.ctx, callWait, func(ctx context.Context) error {
-			answer, err := r.service.Refuse(ctx, by, native.RoleRefuseRequest{
-				RoleReceiptRequest: native.RoleReceiptRequest{HeldRole: m.Held, Copy: copied.Copy, Seq: copied.Seq},
-				Reason:             native.DeadLetterReason{Kind: refusal},
-			})
-			if err == nil && answer.Result == native.RoleEndResultUnavailable {
-				err = errLater
-			}
-			return err
+	if refusal == "" {
+		err := r.bounded(r.ctx, callWait, func(ctx context.Context) error { return r.host.Store(ctx, m) })
+		switch {
+		case err == nil:
+			r.took(b, copied)
+			return nil
+		case !errors.Is(err, ErrTooLarge):
+			return fmt.Errorf("copy %s is not stored: %w", copied.Copy, err)
+		}
+		r.Logger.Error("a role's message is larger than the log takes and is refused", "role", b.role, "project", b.project, "copy", copied.Copy)
+		refusal = native.RefuseKindHostRefused
+	}
+	return r.bounded(r.ctx, callWait, func(ctx context.Context) error {
+		answer, err := r.service.Refuse(ctx, by, native.RoleRefuseRequest{
+			RoleReceiptRequest: native.RoleReceiptRequest{HeldRole: m.Held, Copy: copied.Copy, Seq: copied.Seq},
+			Reason:             native.DeadLetterReason{Kind: refusal},
 		})
-	}
-	switch err := r.bounded(r.ctx, callWait, func(ctx context.Context) error { return r.host.Store(ctx, m) }); {
-	case errors.Is(err, ErrTooLarge):
-		r.leave(b, copied, WaitsTooLarge)
-		return nil
-	case err != nil:
-		return fmt.Errorf("copy %s is not stored: %w", copied.Copy, err)
-	}
-	r.took(b, copied)
-	return nil
-}
-
-func (r *Reader) leave(b *mailbox, copied native.RoleMailCopy, why string) {
-	r.Logger.Error("a role's message stays in the role's mailbox, since this listener cannot give it out",
-		"role", b.role, "project", b.project, "copy", copied.Copy, "reason", why)
-	if r.Waits != nil {
-		r.Waits(why)
-	}
-	r.took(b, copied)
+		if err == nil && answer.Result == native.RoleEndResultUnavailable {
+			err = errLater
+		}
+		return err
+	})
 }
 
 func (r *Reader) took(b *mailbox, copied native.RoleMailCopy) {

@@ -364,33 +364,32 @@ func TestAMessageThatTheHolderCannotTakeEndsAtTheService(t *testing.T) {
 		keep(service, 2, "later", `{"format":99,"what":"nobody knows"}`)
 		keep(service, 3, "mode", bodyOf("mode", `{"delivery":{"mode":"btw"}}`))
 		keep(service, 4, "a", bodyOf("a", ""))
-		r := startReader(t, service, h)
+		waits := 0
+		r := New(service, h, Options{Clock: clock.Real(), Logger: slog.New(slog.DiscardHandler), Waits: func() { waits++ }})
+		defer r.Stop()
 		for range 2 {
 			r.Push(push(7))
 			synctest.Wait()
 		}
 		require.Equal(t, stored(7, "a"), h.heard())
+		require.Equal(t, 1, waits, "the message of a later form is counted once")
 		require.Equal(t, []string{"torn " + native.RefuseKindUnreadable, "mode " + native.RefuseKindHostRefused}, service.Refusals())
 		require.Empty(t, service.Receipts())
 		require.Len(t, service.Copies, 2, "the message of a later form stays")
 	})
 }
 
-func TestAMessageThatFitsNoLogHoldsNoOtherBack(t *testing.T) {
+func TestAMessageThatFitsNoLogIsRefusedAtOnce(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		service, h := newService(), newHost(holder)
 		h.tooLarge = "large"
 		keep(service, 1, "large", bodyOf("large", ""))
 		keep(service, 2, "a", bodyOf("a", ""))
-		var waits []string
-		r := New(service, h, Options{Clock: clock.Real(), Logger: slog.New(slog.DiscardHandler), Waits: func(why string) { waits = append(waits, why) }})
-		defer r.Stop()
-		r.Push(push(7))
-		time.Sleep(time.Minute)
+		startReader(t, service, h).Push(push(7))
 		synctest.Wait()
 		require.Equal(t, stored(7, "a"), h.heard())
-		require.Equal(t, []string{WaitsTooLarge}, waits)
-		require.Empty(t, append(service.Receipts(), service.Refusals()...))
+		require.Equal(t, []string{"large " + native.RefuseKindHostRefused}, service.Refusals())
+		require.Empty(t, service.Receipts())
 	})
 }
 

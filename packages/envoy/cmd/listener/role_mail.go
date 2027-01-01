@@ -108,15 +108,13 @@ func newRoleMail(cfg listenerDeliveryHandlerConfig, projects []string, met *metr
 
 func newRoleMailWith(cfg listenerDeliveryHandlerConfig, service holdermail.Service, projects []string, met *metrics.Registry) *holderMail {
 	waits := met.NewCounter("envoy_listener_role_mail_waits_total",
-		"Messages of a role that the listener left in the role's mailbox, since it can give them to no holder with today's client: newer_format, which a later listener reads, or too_large for the notifications stream. The role service ends such a message after 72 hours and tells its sender.")
-	for _, reason := range []string{holdermail.WaitsNewerFormat, holdermail.WaitsTooLarge} {
-		waits.Declare([2]string{"reason", reason})
-	}
+		"Messages of a role that the listener left in the role's mailbox, since their format is newer than the listener knows. A later listener reads them, and the role service ends such a message after 72 hours and tells its sender.")
+	waits.Declare()
 	return &holderMail{
 		stands: newHandOverGauge(met, "envoy_listener_role_mail_subscribed", "the word of the role service that mail waits for a role"),
 		edge:   len(projects) > 0,
 		reader: holdermail.New(service, roleMailHost{cfg: cfg, projects: projects}, holdermail.Options{
-			Clock: cfg.clk(), Logger: cfg.logger.Slog(), Waits: func(reason string) { waits.Inc([2]string{"reason", reason}) },
+			Clock: cfg.clk(), Logger: cfg.logger.Slog(), Waits: func() { waits.Inc() },
 		}),
 	}
 }

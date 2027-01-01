@@ -5,7 +5,7 @@ body: |-
   ordinary message, and confirms it at the service once the session has it. The listener also tells the
   session, once, that messages to its role may be missing. `envoy_listener_role_mail_subscribed` is 1 on
   a listener that hears when mail waits, and `envoy_listener_role_mail_waits_total` counts the messages
-  that it can give to no session. Only a listener that signs in to NATS with a service credential of its
+  whose format is newer than the listener knows. Only a listener that signs in to NATS with a service credential of its
   own does this.
 time: 2026-12-31T21:45:00Z
 custom:
