@@ -343,7 +343,11 @@ func TestASearchEndsAPodThatNeverAnsweredInTheTimeOfAStart(t *testing.T) {
 				t.Fatalf("the search said %q; want it to end the pod: %t", err, tc.ended)
 			}
 			if tc.ended {
-				g.eventually("the pod to be ended", func() bool { return g.endedAsFrozen(name) })
+				// A search that finds the turn of the pod taken leaves the end to the next one.
+				g.eventually("the pod to be ended", func() bool {
+					_, _, _ = g.r.FindTaskProcess(g.ctx, spec.Claim, spec.Generation)
+					return g.endedAsFrozen(name)
+				})
 			} else if mode := g.sandbox(name).mode(); mode != modeRunning {
 				t.Errorf("the Sandbox is %s, want the pod to stay", mode)
 			}
