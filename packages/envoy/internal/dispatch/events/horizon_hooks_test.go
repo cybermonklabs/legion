@@ -967,8 +967,8 @@ func TestHorizonAwaitWithinAnswersOnlyAfterThePersistWriteItsBoundedWaitStarted(
 	t.Cleanup(endWait)
 	answers := make(chan awaitedHorizon, 1)
 	go func() {
-		safe, err := rig.horizon.AwaitWithin(ctx, wait)
-		answers <- awaitedHorizon{safe: safe, err: err}
+		safe, proven, err := rig.horizon.AwaitWithin(ctx, wait)
+		answers <- awaitedHorizon{safe: safe, proven: proven, err: err}
 	}()
 	testwait.Receive(t, "observation 1's run to reach its persist write", rig.persistEntered)
 	endWait()
@@ -976,8 +976,8 @@ func TestHorizonAwaitWithinAnswersOnlyAfterThePersistWriteItsBoundedWaitStarted(
 		return fmt.Sprintf("H %d (%v)", got.safe, got.err)
 	}, "the call whose bounded wait ended")
 	rig.releasePersist()
-	if got := testwait.Receive(t, "the call to answer once observation 1's run has ended", answers); got.err != nil || got.safe != 9 {
-		t.Fatalf("AwaitWithin = H %d, %v; want H 9, from observation 2", got.safe, got.err)
+	if got := testwait.Receive(t, "the call to answer once observation 1's run has ended", answers); got.err != nil || got.safe != 9 || got.proven {
+		t.Fatalf("AwaitWithin = H %d, proven %t, %v; want H 9 from observation 2, as Safe answers it, not proven within the wait", got.safe, got.proven, got.err)
 	}
 }
 

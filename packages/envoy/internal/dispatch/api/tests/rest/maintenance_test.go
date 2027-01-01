@@ -81,7 +81,7 @@ func TestAMaintenancePassStartsNoSweepStatementAfterItsCutoff(t *testing.T) {
 			var late []string
 			trace := &apitest.SweepQueryTrace{
 				Match: func(_ context.Context, sql string) bool {
-					return strings.HasPrefix(sql, "delete from ") || strings.Contains(sql, "from going_requests r") ||
+					return strings.HasPrefix(sql, "delete from ") || strings.HasPrefix(sql, "with doomed as (") || strings.Contains(sql, "from going_requests r") ||
 						strings.HasPrefix(sql, "insert into going_events")
 				},
 				Start: func(sql string) {
@@ -158,7 +158,8 @@ func TestEachSweepThatTheEndOfItsPassCutsOffIsNamedInTheLogOnce(t *testing.T) {
 		{name: "the end of the pass", want: []string{
 			"idempotency keys", "invocations", "DPoP proofs", "issue continuations", "going requests",
 			"command-bar run recovery", "command-bar run retention", "meaning vector owner repair",
-			"stale meaning vector copies", "search records", "embeddings write counts", "meaning vector repeats",
+			"stale meaning vector copies", "search records", "embeddings write counts", "unlisted recipients",
+			"meaning vector repeats",
 		}},
 		{name: "a shutdown", shutdown: true},
 	} {
@@ -214,6 +215,12 @@ func TestEachSweepDeletesAtMostOneThousandRowsAStatement(t *testing.T) {
 		{"request_keys", apitest.SeedExpiredSweepKeys},
 		{"dpop_proofs", `insert into dpop_proofs
 			select n::text, 'https://dispatch.test/', now() - interval '1 hour' from generate_series(1, $1) n`},
+		{"event_recipients", `with published as (
+				insert into events (type, actor, payload, notify, created_at, published_at, seq)
+				select 'comment.created', '{"kind":"user","id":"alice"}', '{}', false, now() - interval '2 days', now() - interval '2 days', 0
+				from generate_series(1, $1) returning id, created_at
+			) insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
+			select id, 'role', 'reviewer', 'route', 1, true, true, created_at from published`},
 		{"request_invocations", `insert into request_invocations (login, invocation_id, generation, digest, created_at)
 			select 'alice', 'call-' || n, gen_random_uuid(), repeat('a', 64), now() - interval '25 hours' from generate_series(1, $1) n`},
 		{"request_invocation_steps", apitest.SeedExpiredInvocationSteps},
@@ -226,7 +233,7 @@ func TestEachSweepDeletesAtMostOneThousandRowsAStatement(t *testing.T) {
 			ticks := clocktest.New(time.Now())
 			var batches []int64
 			trace := &apitest.SweepQueryTrace{
-				Match: func(_ context.Context, sql string) bool { return strings.HasPrefix(sql, "delete from "+test.table+" ") },
+				Match: func(_ context.Context, sql string) bool { return strings.Contains(sql, "delete from "+test.table+" ") },
 				End: func(_ string, data pgx.TraceQueryEndData) {
 					batches = append(batches, data.CommandTag.RowsAffected())
 					if len(batches) == 1 {

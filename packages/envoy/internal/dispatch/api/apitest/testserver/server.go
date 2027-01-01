@@ -159,16 +159,18 @@ type RegisterServer func(mux api.RouteMux, lifetime context.Context, deps core.D
 type TestServerOptions struct {
 	// Register is nil for a server of package api's table alone. This package imports no module
 	// list, so a test of the composed routes gives the mount of the composition.
-	Register               RegisterServer
-	TestHooks              bool
-	TestHookProcessID      func() string
-	ServedOrigins          []string
-	FormerOrigins          []string
-	PushPublicKey          string
-	PushEndpointOrigins    []string
-	Store                  *store.Store
-	Telemetry              *telemetry.Reader
-	Settle                 time.Duration
+	Register            RegisterServer
+	TestHooks           bool
+	TestHookProcessID   func() string
+	ServedOrigins       []string
+	FormerOrigins       []string
+	PushPublicKey       string
+	PushEndpointOrigins []string
+	Store               *store.Store
+	Telemetry           *telemetry.Reader
+	Settle              time.Duration
+	// recipientsAtCommit is DISPATCH_RECIPIENTS_AT_COMMIT=on.
+	RecipientsAtCommit     bool
 	DocumentClock          clock.Clock
 	Identity               identity.Identity
 	IdentityCache          *identity.Cache
@@ -321,6 +323,9 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		database = traced
 	}
 	broker := events.NewBroker()
+	if options.RecipientsAtCommit {
+		broker.RecordRecipients()
+	}
 	documentPersistence := apitest.DocsTestPersistence(options.DocsTestOptions, database)
 	brokerTokens := identityTestBrokerTokens(options.IdentityTestOptions, database)
 	origins := text.ServerOrigins(apitest.TestServerURL, options.ServedOrigins, options.FormerOrigins)
