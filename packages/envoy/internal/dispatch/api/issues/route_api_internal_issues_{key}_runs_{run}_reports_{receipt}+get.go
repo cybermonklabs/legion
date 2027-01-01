@@ -25,10 +25,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler: (&Server{Server: s}).getNamedOrLatestRunReport, Resource: "reports", Kind: routing.KindItem, Key: "{run}/{receipt}",
 		Shape: core.RouteShape{Status: http.StatusOK, Response: core.RunReportRead{}}, NoCommand: "program-only:run-report",
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, legionkit.RunReportInputRefusal, legionkit.RunReportForbiddenRefusal,
-			runReportNoSessionRefusal, legionkit.RunReportMissingRefusal,
+			core.RunReportNoSessionRefusal, legionkit.RunReportMissingRefusal,
 			{Condition: apicode.RunWithoutReport, Code: apicode.RunHasNoReport},
-			{Condition: apicode.ProjectNotCovered, Code: apicode.ProjectScope}},
-		RefusalForm: routing.RefusalProblem,
+			core.ProjectNotCoveredRefusal},
 	}
 })
 
