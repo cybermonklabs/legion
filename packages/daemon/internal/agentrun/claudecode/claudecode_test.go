@@ -230,7 +230,8 @@ func TestBusyFollowsTheListOfBackgroundTasks(t *testing.T) {
 // background task, in the order in which it sent them: the word of the end, then a list without the task, then its
 // turn for the end. A command ends while Claude Code is idle, so a turn starts (running). A subagent ends while
 // Claude Code still runs, since it does not go idle while a background subagent runs, so the end goes into that
-// run, which is over at the next idle. Between the list and that state the program stays busy.
+// run. Either is over at the next idle, and the program stays busy until then: also right after running, which the
+// runner reads only after this program, so that a read of the gate in between finds the end still owed.
 func TestBusyHoldsTheEndOfATaskUntilClaudeCodeTakesItUp(t *testing.T) {
 	t.Parallel()
 	message := func(body string) string {
@@ -256,7 +257,7 @@ func TestBusyHoldsTheEndOfATaskUntilClaudeCodeTakesItUp(t *testing.T) {
 		{list(command), true},
 		{ended("b1", ""), true},
 		{list(""), true},
-		{state("running"), false},
+		{state("running"), true},
 		{state("idle"), false},
 
 		{state("running"), false},
@@ -269,7 +270,7 @@ func TestBusyHoldsTheEndOfATaskUntilClaudeCodeTakesItUp(t *testing.T) {
 		{ended("b2", `,"reason":"unfinished_at_resume","status":"stopped"`), false},
 		{ended("m1", `,"ambient":true`), false},
 		{ended("b3", `,"reason":""`), true},
-		{state("running"), false},
+		{state("running"), true},
 		{ended("b4", `,"reason":7`), true},
 		{state("idle"), false},
 		{ended("b5", ""), true},

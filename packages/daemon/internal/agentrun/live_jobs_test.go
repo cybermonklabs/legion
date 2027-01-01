@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -101,10 +102,14 @@ func (r *liveRun) holdsTheGate(t *testing.T, said *timeline, kind, ask string) {
 
 // diesWithAJob kills the program while a command of it runs in the background. The command must not outlive the
 // program: the launcher ends every process that a dead program left before the next start (agentProcess.End), and
-// the rig's host does as it does. It also writes what the gate says after the new start.
+// the rig's host does as it does. So the command must run just before the death, and be gone after the kill and
+// before the new start, at a time when it cannot yet have ended by itself. It also writes what the gate says after
+// the new start.
 func (r *liveRun) diesWithAJob(t *testing.T, said *timeline) {
-	command := []string{"sleep", "131"}
+	const lasts = 131 * time.Second
+	command := []string{"sleep", strconv.Itoa(int(lasts.Seconds()))}
 	from := said.len()
+	asked := time.Now() // The command starts after this, so it cannot end by itself before asked+lasts.
 	r.liveTurn(t, inBackground(strings.Join(command, " ")+"; echo background-command-outlived"))
 	r.quiet(t)
 	task := said.backgrounded(from, "local_bash")
@@ -119,19 +124,36 @@ func (r *liveRun) diesWithAJob(t *testing.T, said *timeline) {
 	if got := r.daemon.orders().AdmissionStatus(); !got.JobsRunning {
 		t.Fatalf("the background task %s runs, and the gate says %s", task, says(got))
 	}
-	before := processesOf(command)
+	before := map[int]child{}
+	for _, pid := range processesOf(command) {
+		if c, _, ok := statOf(pid); ok {
+			before[pid] = c
+		}
+	}
 	if len(before) == 0 {
 		t.Fatalf("no process of this user runs %q while the task %s runs, so this case cannot see whether it outlives the program", command, task)
 	}
 	died := said.len()
-	r.dies(t)
+	var outlived []int
+	var dead time.Duration
+	r.dies(t, func() {
+		dead = time.Since(asked)
+		for pid, was := range before {
+			if now, _, ok := statOf(pid); ok && now.start == was.start && now.state != "Z" {
+				outlived = append(outlived, pid)
+			}
+		}
+	})
+	if len(outlived) == 0 && dead >= lasts {
+		t.Fatalf("the look after the kill came %s after the command was asked for, when %q can have ended by itself, so this case cannot tell that the kill ended it", dead, command)
+	}
 	after := processesOf(command)
 	r.quiet(t)
 	got := r.daemon.orders().AdmissionStatus()
-	t.Logf("FINDING (c): before the death of the program, %d processes of this user ran %q (%v); after its new start %d did (%v), and the gate says %s",
-		len(before), command, before, len(after), after, says(got))
-	if len(after) > 0 {
-		t.Errorf("the command %q of the task %s outlived the death of Claude Code (%v): the launcher ends all that a dead program left before the next start, and the rig's host must too", command, task, after)
+	t.Logf("FINDING (c): just before the death of the program, %d processes of this user ran %q (%v); %s after it was asked for, once the host had ended the program, %d of them ran (%v); after the new start %d did (%v), and the gate says %s",
+		len(before), command, slices.Sorted(maps.Keys(before)), dead.Round(time.Second), len(outlived), outlived, len(after), after, says(got))
+	if len(outlived) > 0 || len(after) > 0 {
+		t.Errorf("the command %q of the task %s outlived the death of Claude Code (after the kill: %v; after the new start: %v): the launcher ends all that a dead program left before the next start, and the rig's host must too", command, task, outlived, after)
 	}
 	t.Logf("(c) the messages after the death:\n%s", said.since(died))
 }

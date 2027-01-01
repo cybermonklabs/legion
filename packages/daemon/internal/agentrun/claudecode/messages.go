@@ -123,7 +123,7 @@ func (c *Claude) Nested(update acpclient.Update) bool {
 // place of the one before. Each task in it counts unless it says that it is ambient; a list with
 // no array of tasks changes nothing, so that a broken one can only hold the actor, never free it.
 // The end of a task that is not ambient, and that Claude Code tells with no reason, is owed a turn
-// until Claude Code's next state, running or idle (see Busy).
+// until Claude Code's next idle (see Busy).
 func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signal {
 	if method != rawMessage {
 		return agentrun.Signal{}
@@ -148,7 +148,7 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 		if message.State == "running" {
 			c.turn = turn{}
 		}
-		if message.State == "running" || message.State == "idle" {
+		if message.State == "idle" {
 			c.owed = false
 		}
 		return agentrun.Signal{Running: message.State == "running", Idle: message.State == "idle"}

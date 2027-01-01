@@ -1,9 +1,11 @@
 package agentrun_test
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -475,6 +477,69 @@ func TestTheGateCountsTheBackgroundTasksOfClaudeCode(t *testing.T) {
 		openAdmission(t, r)
 		wantPrompts(t, r)
 	})
+}
+
+// TestTheGateHoldsTheEndOfATaskWhileTheRunnerTakesClaudeCodesTurn reads the gate at the moment after the program has
+// read each state of Claude Code and before the runner has, as a daemon's read can fall there: the runner takes a
+// signal of the program only after the program has read the message. At running the runner has not opened Claude
+// Code's turn for the end of the task yet, so the end itself must still hold the gate; at idle that turn is still
+// open.
+func TestTheGateHoldsTheEndOfATaskWhileTheRunnerTakesClaudeCodesTurn(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		var mu sync.Mutex
+		between := map[string]agentrun.Admission{}
+		r.wrap = func(program agentrun.Program) agentrun.Program {
+			return readsBetween{program, func(state string) {
+				got := r.daemon.orders().AdmissionStatus()
+				mu.Lock()
+				defer mu.Unlock()
+				between[state] = got
+			}}
+		}
+		r.launch()
+		gate := r.daemon.orders()
+		for _, message := range []map[string]any{
+			{"type": "system", "subtype": "background_tasks_changed", "tasks": []map[string]any{{"task_id": "b1", "task_type": "local_bash", "description": "sleep 45"}}, "uuid": "u"},
+			{"type": "system", "subtype": "task_notification", "task_id": "b1", "status": "completed", "output_file": "/tmp/o", "summary": "done", "uuid": "u"},
+			{"type": "system", "subtype": "background_tasks_changed", "tasks": []map[string]any{}, "uuid": "u"},
+		} {
+			r.agent.Raw(message)
+			synctest.Wait()
+		}
+		wantAdmission(t, gate.AdmissionStatus(), agentrun.Admission{JobsRunning: true})
+		r.agent.Work(func(turn *agentruntest.Turn) agentruntest.Outcome { return turn.Reply("The job ended.") })
+		pass(time.Second)
+		mu.Lock()
+		running, idle, read := between["running"], between["idle"], len(between)
+		mu.Unlock()
+		if read != 2 {
+			t.Fatalf("the gate was read between the program and the runner at %d states, want running and idle: %+v", read, between)
+		}
+		wantAdmission(t, running, agentrun.Admission{JobsRunning: true})
+		wantAdmission(t, idle, agentrun.Admission{TurnOpen: true})
+		wantAdmission(t, gate.AdmissionStatus(), agentrun.Admission{})
+		wantPrompts(t, r)
+	})
+}
+
+// readsBetween calls read with each state of Claude Code, running or idle, when the program has read it and the runner
+// has not.
+type readsBetween struct {
+	agentrun.Program
+	read func(state string)
+}
+
+func (p readsBetween) Extension(method string, params json.RawMessage) agentrun.Signal {
+	signal := p.Program.Extension(method, params)
+	switch {
+	case signal.Running:
+		p.read("running")
+	case signal.Idle:
+		p.read("idle")
+	}
+	return signal
 }
 
 // TestAStopEndsTheTurnThatRunsWhileTheGateIsClosed stops the turn that runs at the close, by a client, on the

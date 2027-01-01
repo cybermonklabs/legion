@@ -470,7 +470,9 @@ func (r *liveRun) close(t *testing.T) {
 	}
 }
 
-func (r *liveRun) dies(t *testing.T) {
+// dies kills the program and starts it again, as after a death of the launcher. Each of whileDead runs after the
+// kill, when the host has ended all that the program left, and before the new start.
+func (r *liveRun) dies(t *testing.T, whileDead ...func()) {
 	t.Helper()
 	died := r.settings.Journal + ".died"
 	if err := os.CopyFS(died, os.DirFS(r.settings.Journal)); err != nil {
@@ -478,6 +480,9 @@ func (r *liveRun) dies(t *testing.T) {
 	}
 	told := r.daemon.ends()
 	r.close(t)
+	for _, look := range whileDead {
+		look()
+	}
 	r.daemon.set(func(d *daemon) { d.got = told })
 	if err := errors.Join(os.RemoveAll(r.settings.Journal), os.Rename(died, r.settings.Journal)); err != nil {
 		t.Fatal(err)
@@ -602,7 +607,8 @@ type liveHost struct {
 
 // Start starts the adapter in a group of its own. The test is the child subreaper of what it starts, as the
 // launcher is (launcher.adoptOrphans), so a process that the program leaves, also in a session of its own, comes
-// to the test when its parent dies, and End can end it.
+// to the test when its parent dies, and End can end it. Wait waits at most waitDelay for the adapter's stderr once
+// the adapter has exited, since a process that it left can hold that pipe open.
 func (h *liveHost) Start(_ context.Context, command agentrun.Command) (agentrun.Process, error) {
 	if err := subreaper(); err != nil {
 		return nil, fmt.Errorf("make the test the child subreaper of what it starts: %w", err)
@@ -610,7 +616,7 @@ func (h *liveHost) Start(_ context.Context, command agentrun.Command) (agentrun.
 	cmd := exec.Command(command.Argv[0], command.Argv[1:]...)
 	cmd.Env, cmd.Dir = command.Environment, command.Directory
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Stderr = logWriter{h.errors}
+	cmd.Stderr, cmd.WaitDelay = logWriter{h.errors}, waitDelay
 	inRead, inWrite, err := os.Pipe()
 	if err != nil {
 		return nil, err
@@ -620,7 +626,10 @@ func (h *liveHost) Start(_ context.Context, command agentrun.Command) (agentrun.
 		return nil, err
 	}
 	cmd.Stdin, cmd.Stdout = inRead, outWrite
-	known := children()
+	var known []int
+	for _, c := range children() {
+		known = append(known, c.pid)
+	}
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
@@ -639,26 +648,51 @@ func (h *liveHost) Start(_ context.Context, command agentrun.Command) (agentrun.
 
 var subreaper = sync.OnceValue(func() error { return unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) })
 
+// waitDelay is how long Wait waits for the adapter's stderr after the adapter has exited.
+const waitDelay = 5 * time.Second
+
+// child is a child of the test: its process ID, its process group, its state (Z when it has died and nobody has taken
+// it away yet), and its start in clock ticks since the boot.
+type child struct {
+	pid, group   int
+	state, start string
+}
+
 // children gives the processes whose parent is the test, as the kernel names each one's parent in its stat. The
 // kernel has no other list of them; the launcher reads its own processes in the same way (roleDescendants).
-func children() (pids []int) {
-	self := strconv.Itoa(os.Getpid())
+func children() (found []child) {
+	self := os.Getpid()
 	entries, _ := os.ReadDir("/proc")
 	for _, entry := range entries {
 		pid, err := strconv.Atoi(entry.Name())
 		if err != nil {
 			continue
 		}
-		stat, err := os.ReadFile(filepath.Join("/proc", entry.Name(), "stat"))
-		if err != nil {
-			continue
-		}
-		// The name of the command comes in parentheses and can hold any byte, so the fields begin after the last one.
-		if fields := strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:])); len(fields) > 1 && fields[1] == self {
-			pids = append(pids, pid)
+		if c, parent, ok := statOf(pid); ok && parent == self {
+			found = append(found, c)
 		}
 	}
-	return pids
+	return found
+}
+
+// statOf reads the process group, the state, the start and the parent of a process from its stat.
+func statOf(pid int) (c child, parent int, ok bool) {
+	stat, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
+	if err != nil {
+		return child{}, 0, false
+	}
+	// The name of the command comes in parentheses and can hold any byte, so the fields begin after the last one:
+	// the state, the parent, the group, and the start as the 20th.
+	fields := strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:]))
+	if len(fields) < 20 {
+		return child{}, 0, false
+	}
+	parent, err1 := strconv.Atoi(fields[1])
+	group, err2 := strconv.Atoi(fields[2])
+	if err1 != nil || err2 != nil {
+		return child{}, 0, false
+	}
+	return child{pid: pid, group: group, state: fields[0], start: fields[19]}, parent, true
 }
 
 func (*liveHost) Run(context.Context, agentrun.Command) error { return nil }
@@ -677,6 +711,9 @@ type liveProcess struct {
 	err     error
 	// known are the children that the test had before the program started.
 	known []int
+	// sweep holds one end of what the program left at a time, and swept says that one found nothing left.
+	sweep sync.Mutex
+	swept bool
 }
 
 func (p *liveProcess) Read(b []byte) (int, error)  { return p.out.Read(b) }
@@ -689,31 +726,53 @@ func (p *liveProcess) Wait() error {
 }
 
 // End ends the program's group, and then all that the program left, as the launcher ends every process of a run
-// before the next start (agentProcess.End).
+// before the next start (agentProcess.End). It signals the group only while the program is not yet taken away,
+// since the number of a group whose leader is gone can go to another one. A second End, as the runner and the test
+// can both give, waits for the first, and it looks again only when the first did not finish: after the program has
+// ended, a new child of the test is a new program's, not a leftover of this one.
 func (p *liveProcess) End(ctx context.Context) error {
-	_ = syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL)
+	select {
+	case <-p.exited:
+	default:
+		_ = syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL)
+	}
 	select {
 	case <-p.exited:
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	return p.endLeft(ctx)
+	p.sweep.Lock()
+	defer p.sweep.Unlock()
+	if p.swept {
+		return nil
+	}
+	err := p.endLeft(ctx)
+	p.swept = err == nil
+	return err
 }
 
-// endLeft kills each child of the test that came after the program started and is not the program: what the
-// program left, which the kernel gave to the test as the child subreaper. A process that it kills can leave
-// children of its own, which come to the test too, so it goes on until a look finds none. It takes each one away,
-// so that no number of a child of the test can go to another process meanwhile.
+// endLeft kills what the program left, which the kernel gave to the test as the child subreaper: each child of the
+// test outside the test's own process group, which keeps each command that the test starts itself (the program has
+// a group of its own), that is not the program and that the test did not have before the program started. A process
+// that it kills can leave children of its own, which come to the test too, so it goes on until a look finds none. It
+// reads each process again just before the signal, and signals it and takes it away only when it is the same one.
+// Only the test can take a child of its own away, so no number of one can go to another process meanwhile.
 func (p *liveProcess) endLeft(ctx context.Context) error {
+	own := syscall.Getpgrp()
 	for {
-		left := slices.DeleteFunc(children(), func(pid int) bool { return pid == p.cmd.Process.Pid || slices.Contains(p.known, pid) })
+		left := slices.DeleteFunc(children(), func(c child) bool {
+			return c.pid == p.cmd.Process.Pid || c.group == own || slices.Contains(p.known, c.pid)
+		})
 		if len(left) == 0 {
 			return nil
 		}
-		for _, pid := range left {
-			_ = syscall.Kill(pid, syscall.SIGKILL)
+		for _, c := range left {
+			if now, parent, ok := statOf(c.pid); !ok || parent != os.Getpid() || now.start != c.start {
+				continue
+			}
+			_ = syscall.Kill(c.pid, syscall.SIGKILL)
 			var status unix.WaitStatus
-			_, _ = unix.Wait4(pid, &status, 0, nil)
+			_, _ = unix.Wait4(c.pid, &status, 0, nil)
 		}
 		if err := ctx.Err(); err != nil {
 			return err

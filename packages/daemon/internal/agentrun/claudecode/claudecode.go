@@ -74,8 +74,8 @@ type Claude struct {
 	children map[acp.SessionId]bool
 	// jobs counts the background tasks that Claude Code's last list of them named, without the ambient ones.
 	jobs int
-	// owed says that Claude Code told of the end of a task (task_notification), and has not yet changed its
-	// state since: it owes the turn in which the model reads that end.
+	// owed says that Claude Code told of the end of a task (task_notification), and has not gone idle since: it
+	// owes the turn in which the model reads that end, or has not finished it.
 	owed bool
 
 	reading sync.Mutex
@@ -130,9 +130,12 @@ func (c *Claude) Background() []agentrun.Job { return nil }
 //
 // The end of a task leaves the list before Claude Code's turn for it starts, so the list alone would say for a
 // moment that nothing is to do. Claude Code tells of the end first (task_notification) and then starts its turn
-// for it (session_state_changed running), or, while it still runs, takes the end into that run, which is over at
-// its next idle. So the end counts until Claude Code's next state. An end that Claude Code tells with a reason
-// (a task that a new start found unfinished) gets no turn, so it does not count.
+// for it (session_state_changed running), or, while it still runs, takes the end into that run. Either is over at
+// its next idle, so the end counts until then. It does not stop at running: the runner reads that state, and opens
+// the turn, only after this program has read it, and a read of the gate in between would see neither. At idle
+// Claude Code has taken the end up (it goes idle only when no background work is left for the run), so nothing
+// is owed from then on. An end that Claude Code tells with a reason (a task that a new start found unfinished)
+// gets no turn, so it does not count.
 func (c *Claude) Busy() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
