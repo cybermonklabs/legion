@@ -760,7 +760,7 @@ func listingOfP1(t *testing.T, key string) (*issueReconcileRig, *listingThenHook
 
 type hookedRecords struct {
 	record.Store
-	afterSlots, beforeConfirm func()
+	afterReservations, beforeConfirm func()
 }
 
 func runOnce(hook *func()) {
@@ -770,9 +770,9 @@ func runOnce(hook *func()) {
 	}
 }
 
-func (h *hookedRecords) Slots(ctx context.Context, tx pgx.Tx) ([]record.Slot, error) {
-	defer runOnce(&h.afterSlots)
-	return h.Store.Slots(ctx, tx)
+func (h *hookedRecords) SlotReservations(ctx context.Context, tx pgx.Tx) ([]record.SlotReservation, error) {
+	defer runOnce(&h.afterReservations)
+	return h.Store.SlotReservations(ctx, tx)
 }
 
 func (h *hookedRecords) ConfirmPriority(ctx context.Context, tx pgx.Tx, shown record.Issue) (bool, error) {
@@ -784,7 +784,7 @@ func reconcileWithHooks(t *testing.T, rig *issueReconcileRig, hooks *hookedRecor
 	t.Helper()
 	hooks.Store, rig.w.records = rig.w.records, hooks
 	rig.w.reconcileIssues(t.Context(), issueReconcileOnGap, nil)
-	if hooks.afterSlots != nil || hooks.beforeConfirm != nil {
+	if hooks.afterReservations != nil || hooks.beforeConfirm != nil {
 		t.Fatal("the listing did not reach the place where another writer commits, so this case decides nothing")
 	}
 }
@@ -845,7 +845,7 @@ func TestAListingRecordsThePriorityOfAnIssueThatComesBackWhileItIsRead(t *testin
 	if err != nil {
 		t.Fatalf("open the issue queue for the priority listing: %v", err)
 	}
-	// Let afterSlots deliver the earlier todo while the queued replay waits.
+	// The reservation read follows the replay offer and precedes the priority write.
 	queue.ready = make(chan struct{})
 	rig.w.taskIssues = queue
 	rig.deliver(t, "backlog", rig.client.move(t, reconcileWaiting, "status", func(summary *dispatch.IssueSummary) { summary.Status = "backlog" }))
@@ -856,7 +856,7 @@ func TestAListingRecordsThePriorityOfAnIssueThatComesBackWhileItIsRead(t *testin
 	rig.client.moveBy(t, reconcileWaiting, "status", aSession, func(summary *dispatch.IssueSummary) { summary.Status = "in_progress" })
 	rig.client.showPriority(reconcileWaiting, 0)
 
-	reconcileWithHooks(t, rig, &hookedRecords{afterSlots: func() {
+	reconcileWithHooks(t, rig, &hookedRecords{afterReservations: func() {
 		if err := store.Transact(t.Context(), rig.w.pool, func(ctx context.Context, tx pgx.Tx) error {
 			_, err := record.NewStore().ResumeStopped(ctx, tx, reconcileWaiting)
 			return err
