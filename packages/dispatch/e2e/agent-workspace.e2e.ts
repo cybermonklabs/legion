@@ -258,9 +258,11 @@ test("the buttons of a pane stand on one line in two panes; over one conversatio
   for (const width of [390, 280]) {
     await page.setViewportSize({ height: 900, width });
     await softly(name).toBeInViewport({ ratio: 1 });
-    const sideways = () =>
-      page.locator("html").evaluate((html) => html.scrollWidth - html.clientWidth);
-    await softly.poll(sideways, `what the page scrolls sideways at ${width} px`).toBe(0);
+    const tooWide = () =>
+      pane(page, "left")
+        .getByTestId("agent-view-header")
+        .evaluate((header) => header.scrollWidth - header.clientWidth);
+    await softly.poll(tooWide, `what sticks out of the line at ${width} px`).toBe(0);
   }
 });
 
