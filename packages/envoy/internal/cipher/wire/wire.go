@@ -74,20 +74,22 @@ type PendingResponse struct {
 	// The undecided records the named person decides. With no ?state=, every record still
 	// pending by what is stored, newest first, an overdue one included until the expiry sweep
 	// ends it; with ?state=, the records of the states asked for, the pending ones first and the
-	// expired ones nobody has dismissed after them, each newest first.
+	// expired ones nobody has dismissed after them, each newest first. A page (?limit=) holds the
+	// records of the states asked for in one order, by requested_at and then record_id: newest
+	// first, or oldest first with ?sort=requested_at.
 	Pending []PendingEntry `json:"pending"`
-	// What to send as ?after= for the next page, on a page (?limit=) that is not the last. A page
-	// can hold fewer records than its limit, or none, and still name a next one, since the records
-	// the named person may not see are left out of it.
+	// What to send as ?after= for the next page, beside the same ?state= and ?sort=, on a page that
+	// is not the last. A page can hold fewer records than its limit and still name a next one,
+	// since the records the named person may not see are left out of it; it is empty only where no
+	// record follows.
 	NextAfter string `json:"next_after,omitempty"`
 }
 
 // PendingCountResponse is GET /v1/pending/count's answer.
 type PendingCountResponse struct {
-	// How many records the named person can still decide: those GET /v1/pending?state=pending lists.
+	// How many records GET /v1/pending lists for the named person in the states asked for, or, with
+	// no ?state=, how many they can still decide, which are those of ?state=pending.
 	Pending int `json:"pending"`
-	// When the oldest of them was requested, left out where there is none.
-	OldestRequestedAt *time.Time `json:"oldest_requested_at,omitempty"`
 }
 
 // DismissResponse is what POST /v1/credential-requests/{record}/dismiss answers: the record's one

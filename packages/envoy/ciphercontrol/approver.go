@@ -77,19 +77,27 @@ func (e *RefusedError) RefusalLogFields() []any {
 	return fields
 }
 
-// Page is the part of a list to answer: at most Limit rows, after the page whose NextAfter was After.
-// The zero Page is the whole list, and a broker from before pages answers every Page with it.
-type Page struct {
-	Limit int
-	After string
-}
-
 // Pending lists the requests that wait on approver, and after them those that expired and were not
 // dismissed.
-func (a *Approver) Pending(ctx context.Context, approver string, page Page) (Answer[cipherwire.PendingResponse], error) {
-	query := url.Values{"approver": {approver}, "state": {"pending", "expired"}}
-	if page.Limit > 0 {
-		query.Set("limit", strconv.Itoa(page.Limit))
+func (a *Approver) Pending(ctx context.Context, approver string) (Answer[cipherwire.PendingResponse], error) {
+	return list[cipherwire.PendingResponse](ctx, a, "/v1/pending", url.Values{"approver": {approver}, "state": pendingStates("")})
+}
+
+// PendingPage is the page of approver's requests to answer: at most Limit of them, by the time they
+// were requested, those after the page whose NextAfter was After. State and OldestFirst are the same
+// for each page of one list.
+type PendingPage struct {
+	State       string // "pending", "expired", or "" for both
+	OldestFirst bool
+	Limit       int // 1 to 200
+	After       string
+}
+
+// PendingPage answers one page. A broker from before pages answers the whole list, as Pending does.
+func (a *Approver) PendingPage(ctx context.Context, approver string, page PendingPage) (Answer[cipherwire.PendingResponse], error) {
+	query := url.Values{"approver": {approver}, "state": pendingStates(page.State), "limit": {strconv.Itoa(page.Limit)}}
+	if page.OldestFirst {
+		query.Set("sort", "requested_at")
 	}
 	if page.After != "" {
 		query.Set("after", page.After)
@@ -97,10 +105,17 @@ func (a *Approver) Pending(ctx context.Context, approver string, page Page) (Ans
 	return list[cipherwire.PendingResponse](ctx, a, "/v1/pending", query)
 }
 
-// PendingCount counts the requests that wait on approver, the expired ones left out. The broker reads
-// the whole list for it.
-func (a *Approver) PendingCount(ctx context.Context, approver string) (Answer[cipherwire.PendingCountResponse], error) {
-	return list[cipherwire.PendingCountResponse](ctx, a, "/v1/pending/count", url.Values{"approver": {approver}})
+// PendingCount counts approver's requests in state, or in both states where it is empty. The broker
+// reads the whole list for it.
+func (a *Approver) PendingCount(ctx context.Context, approver, state string) (Answer[cipherwire.PendingCountResponse], error) {
+	return list[cipherwire.PendingCountResponse](ctx, a, "/v1/pending/count", url.Values{"approver": {approver}, "state": pendingStates(state)})
+}
+
+func pendingStates(state string) []string {
+	if state == "" {
+		return []string{"pending", "expired"}
+	}
+	return []string{state}
 }
 
 // Approve decides for a person in a browser when browser is true; the broker refuses some
