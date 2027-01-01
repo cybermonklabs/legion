@@ -1,9 +1,15 @@
 import { spyOn } from "bun:test";
+import type {
+  InboxRow,
+  IssueDetails,
+  MyAnswersResponse,
+  MyRepliesResponse,
+  MyReplyRow,
+} from "@legion/contracts";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { type RenderResult, render } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { api } from "../../api/client";
 import {
   inboxQuery,
@@ -12,13 +18,6 @@ import {
   myInboxCountQuery,
   whoAmIQuery,
 } from "../../api/queries";
-import type {
-  InboxRow,
-  IssueDetails,
-  MyAnswersResponse,
-  MyRepliesResponse,
-  MyReplyRow,
-} from "../../api/types";
 import { credentialPage } from "../credentials/pending-fixture";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { answersPage } from "./done-fixture";

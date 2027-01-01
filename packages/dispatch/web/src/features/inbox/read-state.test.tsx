@@ -1,4 +1,13 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type {
+  Agent,
+  Comment,
+  IssueDetails,
+  Message,
+  MessageRead,
+  MyRepliesResponse,
+  MyReplyRow,
+} from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -27,15 +36,6 @@ import {
   userAgentStateQuery,
   whoAmIQuery,
 } from "../../api/queries";
-import type {
-  Agent,
-  Comment,
-  IssueDetails,
-  Message,
-  MessageRead,
-  MyRepliesResponse,
-  MyReplyRow,
-} from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import { credentialPage } from "../credentials/pending-fixture";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";

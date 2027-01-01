@@ -1,18 +1,17 @@
 import { afterEach, beforeEach, type Mock, spyOn } from "bun:test";
+import type {
+  Comment,
+  CommentRead,
+  InboxRow,
+  MyRepliesResponse,
+  MyReplyRow,
+} from "@legion/contracts";
+import type { CredentialPendingRow } from "@legion/contracts/dispatch-api-v2";
 import { http } from "msw";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
-import type {
-  Comment,
-  CommentRead,
-  CredentialPendingRow,
-  InboxRow,
-  MyRepliesResponse,
-  MyReplyRow,
-} from "../../api/types";
 import { credentialPage, oldestWaitingOf, waitingCountOf } from "../credentials/pending-fixture";
 
 export interface InboxApiMocks {

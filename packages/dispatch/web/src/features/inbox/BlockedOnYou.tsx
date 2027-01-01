@@ -1,5 +1,5 @@
+import type { InboxRow } from "@legion/contracts";
 import { readsOnePerson } from "../../api/inbox-one-read";
-import type { InboxRow } from "../../api/types";
 import { compactAgeWords } from "../../components/list/relative-time";
 import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
 import { isMine } from "./sections";

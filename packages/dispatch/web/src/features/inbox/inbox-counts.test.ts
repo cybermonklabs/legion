@@ -2,7 +2,8 @@ import { expect, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-import type { CredentialPendingRow, InboxRow, SessionAskCount } from "../../api/types";
+import type { InboxRow, SessionAskCount } from "@legion/contracts";
+import type { CredentialPendingRow } from "@legion/contracts/dispatch-api-v2";
 import { sessionIssueKeys } from "../agents/agent-search";
 import { tallyBySession } from "../agents/ask-tally";
 import { oldestWaitingOf, waitingCountOf } from "../credentials/pending-fixture";

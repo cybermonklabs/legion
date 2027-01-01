@@ -34,5 +34,5 @@ exports_files(
         "testdata/dispatch-answers.json",
         "testdata/unlisted-service-answer.json",
     ],
-    visibility = ["//packages/envoy/internal/dispatch/api/tests/rest:__pkg__"],
+    visibility = ["//packages/envoy/internal/dispatch/api/tests/writes:__pkg__"],
 )

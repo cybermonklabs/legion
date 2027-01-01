@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 
-import type { InboxRow } from "../../api/types";
+import type { InboxRow } from "@legion/contracts";
 import { blockedOnYouText, needsYou } from "./BlockedOnYou";
 import { withWaitingOnPerson } from "./inbox-fixture";
 
