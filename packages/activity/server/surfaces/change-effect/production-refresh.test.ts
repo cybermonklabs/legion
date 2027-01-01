@@ -301,29 +301,24 @@ async function rewrittenHistory() {
   return { repo, database, newTip, change, later: 17 * 24 * 3_600_000 };
 }
 
+// Each pair of refreshes below stays in one row: a new row needs a literal timeout no higher than
+// Bun's default (bazel/casecap/bun_timeouts.py), and on a loaded machine one refresh takes longer.
 test(
   "a position stored before a rewrite of the default branch does not place a head after it",
   async () => {
     useRowGuard(gitRowGuardMs);
     const { repo, database, newTip, change, later } = await rewrittenHistory();
-    const model = await productionRefresh(repo, database, refreshAnswers([newTip]), later);
-    const view = mirrorReader(model.db)("example/project", change.revision, [repo.merged, newTip]);
+    let model = await productionRefresh(repo, database, refreshAnswers([newTip]), later);
+    let view = mirrorReader(model.db)("example/project", change.revision, [repo.merged, newTip]);
     // The stored position no longer names the same commits.
     expect(view?.heads.get(repo.merged)).toMatchObject({ contained: 3, current: false });
     expect(place(repo.merged, change, view)).toBe("unknown");
     expect(place(newTip, change, view)).toBe("contains");
     model.close();
-  },
-  gitRowGuardMs
-);
 
-test(
-  "a head asked about again after a rewrite of the default branch is placed against the new history",
-  async () => {
-    useRowGuard(gitRowGuardMs);
-    const { repo, database, change, later } = await rewrittenHistory();
-    const model = await productionRefresh(repo, database, refreshAnswers([repo.merged]), later);
-    const view = mirrorReader(model.db)("example/project", change.revision, [repo.merged]);
+    // Asked about again, the old head is placed against the new history.
+    model = await productionRefresh(repo, database, refreshAnswers([repo.merged]), later);
+    view = mirrorReader(model.db)("example/project", change.revision, [repo.merged]);
     expect(place(repo.merged, change, view)).toBe("lacks");
     model.close();
   },
@@ -358,31 +353,23 @@ async function releaseHistory() {
   return { repo, merge, later, change, heads: [merge, later, repo.merged] };
 }
 
-// Each row runs one refresh: a refresh runs git many times, and on a busy machine each git process
-// costs hundreds of milliseconds, so two refreshes in one row passed its guard under load.
 test(
   "a change merged into a release branch is placed by its own ancestry, not the default branch",
   async () => {
     useRowGuard(gitRowGuardMs);
     const { repo, merge, later, change, heads } = await releaseHistory();
-    const database = join(await temp(), "activity.sqlite");
-    const model = await productionRefresh(repo, database, refreshAnswers(heads, [merge]));
+    const model = await productionRefresh(
+      repo,
+      join(await temp(), "activity.sqlite"),
+      refreshAnswers(heads, [merge])
+    );
     const view = mirrorReader(model.db)("example/project", merge, heads);
     expect(place(merge, change, view)).toBe("contains");
     expect(place(later, change, view)).toBe("contains");
     expect(place(repo.merged, change, view)).toBe("lacks");
     model.close();
-  },
-  gitRowGuardMs
-);
 
-// Control of the row above: without the store naming the merge as a change, only the revision
-// itself places, so the row above places the later commit by the merge's own ancestry.
-test(
-  "without the store naming the release merge as a change, only that revision places",
-  async () => {
-    useRowGuard(gitRowGuardMs);
-    const { repo, merge, later, change, heads } = await releaseHistory();
+    // Control: without the store naming the merge as a change, only the revision itself places.
     const unchecked = await productionRefresh(
       repo,
       join(await temp(), "activity.sqlite"),
