@@ -27,11 +27,12 @@ func Replied(ctx context.Context, q store.Queryer, id string) (bool, error) {
 	return replied, err
 }
 
+const replyWords = `e.name = 'reply' and jsonb_typeof(e.data->'text') = 'string' and e.data->>'text' <> ''`
+
 // Replies answers the words of each reply the run has given, the oldest first. A reply may be a question.
 func Replies(ctx context.Context, q store.Queryer, id string) ([]string, error) {
-	rows, err := q.Query(ctx, `select data->>'text' from going_run_events
-		where run_id = $1::uuid and name = 'reply' and jsonb_typeof(data->'text') = 'string' and data->>'text' <> ''
-		order by sequence`, id)
+	rows, err := q.Query(ctx, `select e.data->>'text' from going_run_events e where e.run_id = $1::uuid and `+replyWords+`
+		order by e.sequence`, id)
 	if err != nil {
 		return nil, err
 	}

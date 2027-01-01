@@ -320,16 +320,11 @@ func (s *Server) replayGoingStop(w http.ResponseWriter, r *http.Request, stored 
 		s.WriteHandlerError(w, r, err)
 		return false
 	}
-	_, hides, err := s.ViewerHidingRows(r, s.RequestReader(r))
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return false
-	}
 	w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 	var held struct {
 		Recipients *model.WriteRecipients `json:"write_recipients"`
 	}
-	if hides || json.Unmarshal(stored, &held) != nil || held.Recipients == nil {
+	if json.Unmarshal(stored, &held) != nil || held.Recipients == nil {
 		core.WriteJSON(w, http.StatusOK, answer)
 		return false
 	}
@@ -387,12 +382,12 @@ func (s *Server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 	pass := func() bool {
 		woken, done := s.GoingRunEvents.Wait(id)
 		defer done()
-		state, frames, err := goingrun.Frames(r.Context(), s.Deps.Store.Pool, id, caller, after)
+		state, frames, everyRow, err := goingrun.Frames(r.Context(), s.Deps.Store.Pool, id, caller, after)
 		if err != nil {
 			return false
 		}
 		if len(frames) > 0 {
-			readable, lost, err := s.readableGoingFrames(r, caller, run, frames)
+			readable, lost, err := s.readableGoingFrames(r, caller, run, frames, !everyRow)
 			if err != nil {
 				return false
 			}
@@ -448,52 +443,57 @@ func (s *Server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) readableGoingFrames(r *http.Request, admitted model.Actor, run goingrun.Run, frames []goingrun.Frame) ([]goingrun.Frame, bool, error) {
+func (s *Server) readableGoingFrames(r *http.Request, admitted model.Actor, run goingrun.Run, frames []goingrun.Frame, hiding bool) ([]goingrun.Frame, bool, error) {
 	caller, err := s.goingStreamCaller(r, admitted)
 	if err != nil {
 		return nil, false, err
 	}
-	return s.goingFramesFor(r.Context(), caller, run, frames)
+	return s.goingFramesFor(r.Context(), caller, run, frames, hiding)
 }
 
-func (s *Server) goingFramesFor(ctx context.Context, caller model.Actor, run goingrun.Run, frames []goingrun.Frame) ([]goingrun.Frame, bool, error) {
-	sights, err := s.ListedRunSights(ctx, caller, []string{run.ID})
-	if err != nil {
-		return nil, false, err
-	}
-	sight := sights[run.ID]
-	reader, err := s.GoingPlanReader(ctx, s.Deps.Store.Pool, caller)
-	if err != nil {
-		return nil, false, err
-	}
-	reader.Run = run.ID
-	unread := false
-	if slices.ContainsFunc(frames, func(frame goingrun.Frame) bool { return goingrun.WorkerFrame(frame.Name) }) {
-		if unread, err = reader.InputsHidden(ctx, run.ID); err != nil {
-			return nil, false, err
-		}
-	}
+func (s *Server) goingFramesFor(ctx context.Context, caller model.Actor, run goingrun.Run, frames []goingrun.Frame, hiding bool) ([]goingrun.Frame, bool, error) {
 	texts := make([]core.GoingSaid, len(frames))
 	for at := range frames {
 		if frames[at].Name == goingEndFrame {
+			var err error
 			if frames[at], err = goingKnownEnd(frames[at]); err != nil {
 				return nil, false, err
 			}
 		}
-		if texts[at], err = core.GoingFrameWords(frames[at].Data); err != nil {
+	}
+	hides := make([]bool, len(frames))
+	hidden, unread := false, false
+	if hiding {
+		sights, err := s.ListedRunSights(ctx, caller, []string{run.ID})
+		if err != nil {
 			return nil, false, err
 		}
-	}
-	hides, err := reader.SaidHidden(ctx, run.Words, texts)
-	if err != nil {
-		return nil, false, err
+		hidden = sights[run.ID].Hidden
+		reader, err := s.GoingPlanReader(ctx, s.Deps.Store.Pool, caller)
+		if err != nil {
+			return nil, false, err
+		}
+		reader.Run = run.ID
+		if slices.ContainsFunc(frames, func(frame goingrun.Frame) bool { return goingrun.WorkerFrame(frame.Name) }) {
+			if unread, err = reader.InputsHidden(ctx, run.ID); err != nil {
+				return nil, false, err
+			}
+		}
+		for at := range frames {
+			if texts[at], err = core.GoingFrameWords(frames[at].Data); err != nil {
+				return nil, false, err
+			}
+		}
+		if hides, err = reader.SaidHidden(ctx, run.Words, texts); err != nil {
+			return nil, false, err
+		}
 	}
 	readable := make([]goingrun.Frame, 0, len(frames))
 	for at, frame := range frames {
 		if !goingrun.KnownFrame(frame.Name) || (unread && goingrun.WorkerFrame(frame.Name)) {
 			continue
 		}
-		if hides[at] || sight.Hidden && frame.WordsThroughout() {
+		if hides[at] || hidden && frame.WordsThroughout() {
 			left, some, err := frame.Withheld()
 			if err != nil {
 				return nil, false, err
@@ -505,7 +505,7 @@ func (s *Server) goingFramesFor(ctx context.Context, caller model.Actor, run goi
 		}
 		readable = append(readable, frame)
 	}
-	return readable, sight.Hidden, nil
+	return readable, hidden, nil
 }
 
 func goingKnownEnd(frame goingrun.Frame) (goingrun.Frame, error) {

@@ -307,6 +307,21 @@ func Read(ctx context.Context, q store.Queryer, id string, caller model.Actor) (
 	return scanRun(q.QueryRow(ctx, `select `+runColumns+` from going_runs r where `+visibleRun, args...))
 }
 
+// ReadReplied is Read with the words of each reply that the run has given, the oldest first (Replies), in the same read.
+func ReadReplied(ctx context.Context, q store.Queryer, id string, caller model.Actor) (Run, []string, error) {
+	args, err := readBy(id, caller)
+	if err != nil {
+		return Run{}, nil, err
+	}
+	var replies []string
+	run, err := scanRun(q.QueryRow(ctx, `select `+runColumns+`, coalesce((select array_agg(e.data->>'text' order by e.sequence)
+		from going_run_events e where e.run_id = r.id and `+replyWords+`), '{}') from going_runs r where `+visibleRun, args...), &replies)
+	if err != nil {
+		return Run{}, nil, err
+	}
+	return run, replies, nil
+}
+
 // ReadLeased returns a run to the worker that holds its lease, never to a caller. The worker goes on with the rights
 // that the run's credential has by then, also after its person has lost a project that the run names.
 func ReadLeased(ctx context.Context, q store.Queryer, id, login string) (Run, error) {

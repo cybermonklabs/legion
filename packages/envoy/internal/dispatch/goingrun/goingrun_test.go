@@ -240,7 +240,7 @@ func TestOnlyTheLiveLeaseCanWriteARun(t *testing.T) {
 	if err := Finish(ctx, pool, run.ID, live.LeaseToken, End{State: "done"}); err != nil {
 		t.Fatal(err)
 	}
-	state, frames, err := Frames(ctx, pool, run.ID, atSignIn("alice"), 1)
+	state, frames, _, err := Frames(ctx, pool, run.ID, atSignIn("alice"), 1)
 	if err != nil || state != "done" || len(frames) != 1 || frames[0].Name != "end" || frames[0].Sequence != 2 {
 		t.Fatalf("state and frames after step: %q %+v %v", state, frames, err)
 	}
@@ -320,7 +320,7 @@ func TestARunWritesOneRunRecord(t *testing.T) {
 				if err := Finish(failCommit, pool, run.ID, claimed.LeaseToken, End{State: "done"}); !errors.Is(err, refused) {
 					t.Fatalf("injected terminal commit failure: %v", err)
 				}
-				state, frames, err := Frames(ctx, pool, run.ID, atSignIn("alice"), 1)
+				state, frames, _, err := Frames(ctx, pool, run.ID, atSignIn("alice"), 1)
 				if err != nil || state != "working" || len(frames) != 0 || records.Len() != 0 {
 					t.Fatalf("failed commit escaped: state=%q frames=%+v err=%v records=%s", state, frames, err, &records)
 				}
@@ -345,7 +345,7 @@ func TestARunWritesOneRunRecord(t *testing.T) {
 				if err := Recover(ctx, pool); err != nil {
 					t.Fatal(err)
 				}
-				_, frames, err := Frames(ctx, pool, run.ID, atSignIn("alice"), 1)
+				_, frames, _, err := Frames(ctx, pool, run.ID, atSignIn("alice"), 1)
 				var end struct{ Offers []string }
 				if err != nil || len(frames) != 1 || json.Unmarshal(frames[0].Data, &end) != nil || !slices.Equal(end.Offers, []string{"continue"}) {
 					t.Fatalf("recovery did not offer continue: %+v %v", frames, err)

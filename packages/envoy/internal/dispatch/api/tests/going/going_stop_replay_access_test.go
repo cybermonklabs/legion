@@ -4,6 +4,7 @@ package going_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -39,8 +40,17 @@ func TestARepeatedStopGivesNoPlanThatItsOwnerNoLongerSees(t *testing.T) {
 	apitest.SeedExec(t, w.Db, "the owner of the run loses the project", `delete from project_access where project_key = $1 and principal = $2`, project, apitest.CommandWitnessAlice)
 	again, replayed := stop()
 	run := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path, nil, "")
-	if !replayed || !apitest.JsonEqual(t, again, run.Body.String()) {
-		t.Errorf("the repeat (replayed %t) answers %s, want what a read of the run answers now: %s", replayed, again, run.Body.String())
+	var read map[string]json.RawMessage
+	if err := json.Unmarshal(again, &read); err != nil {
+		t.Fatalf("read the repeat's answer %s: %v", again, err)
+	}
+	delete(read, "write_recipients")
+	shown, err := json.Marshal(read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !replayed || !apitest.JsonEqual(t, shown, run.Body.String()) {
+		t.Errorf("the repeat (replayed %t) answers %s, want what a read of the run answers now, beside its write recipients: %s", replayed, again, run.Body.String())
 	}
 	for _, name := range []string{issue, before, after} {
 		if bytes.Contains(again, []byte(name)) {

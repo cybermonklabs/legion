@@ -419,14 +419,16 @@ func (b *PlanBackend) mentionsRead(ctx context.Context) ([]string, error) {
 }
 
 func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) error {
-	if hidden, err := b.InputsHidden(ctx, plan.Run); err != nil || hidden {
-		if err == nil {
-			err = PlanTargetRefusal()
+	if !b.HidesNoWords() {
+		if hidden, err := b.InputsHidden(ctx, plan.Run); err != nil || hidden {
+			if err == nil {
+				err = PlanTargetRefusal()
+			}
+			return err
 		}
-		return err
 	}
 	b.Run = plan.Run
-	landings, err := goingplan.Landings(ctx, b.Q, plan.Run)
+	landings, err := b.Landings(ctx, plan.Run)
 	if err != nil {
 		return err
 	}
@@ -491,9 +493,11 @@ func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) erro
 	if err != nil {
 		return err
 	}
-	hides, err := b.PlanSaidHidden(ctx, append(slices.Clone(said), written...))
-	if err != nil {
-		return err
+	hides := make([]bool, len(said)+len(written))
+	if !b.HidesNoWords() {
+		if hides, err = b.PlanSaidHidden(ctx, append(slices.Clone(said), written...)); err != nil {
+			return err
+		}
 	}
 	if slices.Contains(hides[len(said):], true) {
 		return PlanTargetRefusal()

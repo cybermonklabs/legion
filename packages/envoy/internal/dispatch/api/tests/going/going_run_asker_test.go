@@ -536,10 +536,11 @@ func TestReadingARunAddsNoStatementWhileEveryProjectIsPublic(t *testing.T) {
 	for _, reader := range []struct {
 		goingCaller
 		graph, graphStatements int
+		hiding                 map[string]int
 	}{
-		{w.member, http.StatusOK, 2},
-		{w.hidden, http.StatusOK, 2},
-		{restricted, http.StatusForbidden, 1},
+		{w.member, http.StatusOK, 2, nil},
+		{w.hidden, http.StatusOK, 2, nil},
+		{restricted, http.StatusForbidden, 1, restrictedHidingReads},
 	} {
 		caller := reader.goingCaller
 		run := w.start(t, caller, map[string]string{"project": apitest.PrivateTestProject}, "")
@@ -553,7 +554,7 @@ func TestReadingARunAddsNoStatementWhileEveryProjectIsPublic(t *testing.T) {
 		}{
 			{http.MethodGet, runPath(run), nil, http.StatusOK, 4},
 			{http.MethodGet, runPath(run) + "/plan", nil, http.StatusOK, 4},
-			{http.MethodPut, runPath(run) + "/state", stopRun, http.StatusOK, 8},
+			{http.MethodPut, runPath(run) + "/state", stopRun, http.StatusOK, 7},
 			{http.MethodGet, runPath(run) + "/events", nil, http.StatusOK, 2},
 			{http.MethodPost, apitest.CommandBarRuns, runInput(nil, run), http.StatusCreated, 4},
 			{http.MethodGet, questionPath(question) + "/stream", nil, http.StatusOK, 1 + 2*len(answerOfTheVault())},
@@ -568,13 +569,55 @@ func TestReadingARunAddsNoStatementWhileEveryProjectIsPublic(t *testing.T) {
 				return !strings.Contains(statement.Sql, "going_") && !strings.Contains(statement.Sql, "graph_nodes") &&
 					!strings.HasPrefix(strings.TrimSpace(statement.Sql), access.Marker+"VisibleProjectsSQL")
 			})
-			if answer.Code != route.status || len(sent) != route.statements {
-				t.Errorf("%s, %s %s: %d with %d statements, want %d with %d", caller.name, route.method,
-					strings.NewReplacer(run, "{run}", question, "{question}").Replace(route.path), answer.Code, len(sent), route.status, route.statements)
+			shown := route.method + " " + strings.NewReplacer(run, "{run}", question, "{question}").Replace(route.path)
+			if want := route.statements + reader.hiding[shown]; answer.Code != route.status || len(sent) != want {
+				t.Errorf("%s, %s: %d with %d statements, want %d with %d", caller.name, shown, answer.Code, len(sent), route.status, want)
 			}
 			if route.status == http.StatusCreated {
 				w.count(t, `with ended as (update going_runs set state = 'stopped' where state = 'queued' returning 1) select count(*) from ended`)
 			}
 		}
+	}
+}
+
+var restrictedHidingReads = map[string]int{}
+
+func TestARestrictedMemberWhoLostAPublicProjectReadsNoWordsOfItInARun(t *testing.T) {
+	t.Parallel()
+	w := newGoingWorld(t, testserver.TestServerOptions{})
+	const dave = "dave@example.com"
+	restricted := atSignIn("a restricted member", dave)
+	testserver.SeedMember(t, w.rig.Database, w.rig.Deps, dave, "restricted", apitest.BrokerTestProject)
+	said := "The chart " + w.openIssue + " holds the tide table."
+	runs := map[string]string{}
+	read := func(reader goingCaller) string {
+		t.Helper()
+		answer := reader.send(t, w.rig.Handler, http.MethodGet, runPath(runs[reader.name]), nil)
+		apitest.RequireTaken(t, reader.name+" reads the run", answer, http.StatusOK)
+		return answer.Body.String()
+	}
+	for _, reader := range []goingCaller{w.member, restricted} {
+		run := w.start(t, reader, nil, "")
+		claim, err := w.client.Claim(t.Context(), agentwire.ClaimRequest{Instance: "asker"})
+		if err != nil || claim.Run == nil || claim.Run.ID != run {
+			t.Fatalf("claim run %s: %+v, %v", run, claim.Run, err)
+		}
+		if _, err := goingrun.Append(t.Context(), w.rig.Database.Pool, run, claim.Run.LeaseToken,
+			[]goingrun.Frame{{Name: "reply", Data: []byte(`{"text":"` + said + `"}`)}}); err != nil {
+			t.Fatalf("store the reply of run %s: %v", run, err)
+		}
+		apitest.RequireTaken(t, reader.name+" stops the run", reader.send(t, w.rig.Handler, http.MethodPut, runPath(run)+"/state", stopRun), http.StatusOK)
+		runs[reader.name] = run
+		if body := read(reader); !strings.Contains(body, said) {
+			t.Fatalf("control: while %s reads %s, the run reads %s, want %q", reader.name, apitest.BrokerTestProject, body, said)
+		}
+	}
+	apitest.SeedExec(t, w.rig.Database, "take the restricted member off the public project",
+		`delete from project_access where project_key = $1 and principal = $2`, apitest.BrokerTestProject, dave)
+	if body := read(restricted); strings.Contains(body, w.openIssue) || strings.Contains(body, "tide table") {
+		t.Errorf("after %s no longer names the restricted member, its run reads %s, want none of the words from it", apitest.BrokerTestProject, body)
+	}
+	if body := read(w.member); !strings.Contains(body, said) {
+		t.Errorf("a full member who lost nothing reads the run %s, want %q", body, said)
 	}
 }

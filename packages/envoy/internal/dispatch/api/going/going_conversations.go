@@ -144,11 +144,19 @@ func (s *Server) getGoingConversation(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) goingTurnFor(ctx context.Context, caller model.Actor, turn goingrun.Turn) (goingConversationTurn, error) {
-	answer, err := s.goingRunFor(ctx, turn.Run, caller)
+	replies, err := goingrun.Replies(ctx, s.Deps.Store.Pool, turn.ID)
 	if err != nil {
 		return goingConversationTurn{}, err
 	}
-	frames, lost, err := s.goingFramesFor(ctx, caller, turn.Run, turn.Frames)
+	answer, err := s.goingRunFor(ctx, turn.Run, replies, caller)
+	if err != nil {
+		return goingConversationTurn{}, err
+	}
+	reader, err := s.GoingPlanReader(ctx, s.Deps.Store.Pool, caller)
+	if err != nil {
+		return goingConversationTurn{}, err
+	}
+	frames, lost, err := s.goingFramesFor(ctx, caller, turn.Run, turn.Frames, !reader.HidesNoWords())
 	if err != nil {
 		return goingConversationTurn{}, err
 	}
@@ -168,14 +176,12 @@ func (s *Server) goingTurnFor(ctx context.Context, caller model.Actor, turn goin
 	for at, step := range shown.Steps {
 		notes[at] = step.Note
 	}
-	reader, err := s.GoingPlanReader(ctx, s.Deps.Store.Pool, caller)
-	if err != nil {
-		return goingConversationTurn{}, err
-	}
-	reader.Run = turn.ID
-	hides, err := reader.NamesHidden(ctx, turn.Words, notes)
-	if err != nil {
-		return goingConversationTurn{}, err
+	hides := make([]bool, len(notes))
+	if !reader.HidesNoWords() {
+		reader.Run = turn.ID
+		if hides, err = reader.NamesHidden(ctx, turn.Words, notes); err != nil {
+			return goingConversationTurn{}, err
+		}
 	}
 	for at := range shown.Steps {
 		if lost || hides[at] {
