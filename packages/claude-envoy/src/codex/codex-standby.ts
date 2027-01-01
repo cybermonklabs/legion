@@ -125,6 +125,27 @@ export function codexStandbyInstallRoot(
   return configuredValue(env["PLUGIN_ROOT"])
 }
 
+export function codexServerEnv(
+  env: Readonly<Record<string, string | undefined>>,
+): Record<string, string> {
+  const passed: Record<string, string> = {}
+  for (const name of [
+    "HOME",
+    "PATH",
+    "USER",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "LANG",
+    "LC_ALL",
+    ...mcpServers.envoy.env_vars,
+  ]) {
+    const value = env[name]
+    if (value !== undefined) passed[name] = value
+  }
+  return passed
+}
+
 export function spawnCodexEnvoyStandby(
   bundlePath: string,
   codexPid: number,
@@ -136,21 +157,7 @@ export function spawnCodexEnvoyStandby(
   let env: NodeJS.ProcessEnv | undefined
   if (starter?.kind === "hook") {
     args.push("--from-hook")
-    env = { PLUGIN_DATA: starter.stateDirectory }
-    for (const name of [
-      "HOME",
-      "PATH",
-      "USER",
-      "TMPDIR",
-      "TEMP",
-      "TMP",
-      "LANG",
-      "LC_ALL",
-      ...mcpServers.envoy.env_vars,
-    ]) {
-      const value = process.env[name]
-      if (value !== undefined) env[name] = value
-    }
+    env = { PLUGIN_DATA: starter.stateDirectory, ...codexServerEnv(process.env) }
   } else if (starter?.kind === "copy") {
     env = { ...process.env, PLUGIN_DATA: starter.stateDirectory, PLUGIN_ROOT: starter.installRoot }
   }

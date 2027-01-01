@@ -77,10 +77,11 @@ session that the person left keeps the Envoy registration and gets the messages.
 messages come, and the one that they come again, show only at a tool call until then.
 
 The plugin's `PreToolUse` hook is new too, and needs the same approval.
-While the `dispatch` tool has a Dispatch server, it turns down Codex's own question tools (`request_user_input`, `request_user_input_async` and `send_message_to_user_async`) before they run, and tells the model to ask with `dispatch ask`.
-So a question reaches the person in Dispatch and not in the Codex terminal; the refusal tells the model to ask in its reply when `dispatch ask` cannot post the question.
+While the `dispatch` tool has a Dispatch server and a credential that it can read, or trade at the secrets broker, it turns down Codex's own question tools (`request_user_input`, `request_user_input_async` and `send_message_to_user_async`) before they run, and tells the model to ask with `dispatch ask`.
+So the model asks the person in Dispatch and not in the Codex terminal, and asks in its reply only when `dispatch ask` cannot post the question.
 Where the `dispatch` tool says that Dispatch is off, Codex keeps the three tools.
-It also keeps them where a credential file is missing, and where a credential file or sign-in directory is set as a relative path, which only the server can resolve.
+It also keeps them where the `dispatch` tool cannot read its credential or trade it at the secrets broker, and where a credential file or sign-in directory is set as a relative path, which only the server can resolve.
+The hook reads the variables that Codex gives the plugin's server from its own environment, so a Dispatch setting that only the hook's login shell sets can turn the tools down while the `dispatch` tool says that Dispatch is off.
 Until a person approves the hook, and while Codex runs with its hooks off, the tools still work beside Dispatch.
 
 ```bash

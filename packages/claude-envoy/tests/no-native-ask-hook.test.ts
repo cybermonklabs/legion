@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { generateKeyPairSync } from "node:crypto"
 import { mkdir, rm, writeFile } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
@@ -290,7 +291,12 @@ test("Codex's question tool is denied where broker token files beside DISPATCH_U
   const ask = () =>
     runHook(env, { ...askCall, tool_name: "request_user_input_async" }, ["--host", "codex"])
   await writeFile(env.DISPATCH_BROKER_TOKEN_FILE, "token")
-  await writeFile(env.DISPATCH_BROKER_DPOP_KEY_FILE, "key")
+  await writeFile(
+    env.DISPATCH_BROKER_DPOP_KEY_FILE,
+    generateKeyPairSync("ec", { namedCurve: "P-256" })
+      .privateKey.export({ format: "pem", type: "pkcs8" })
+      .toString(),
+  )
   const signedIn = await ask()
   expect(signedIn.exitCode).toBe(0)
   expect(JSON.parse(signedIn.stdout).hookSpecificOutput.permissionDecision).toBe("deny")

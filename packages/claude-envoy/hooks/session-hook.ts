@@ -53,6 +53,7 @@ import { version as packageVersion } from "../package.json" with { type: "json" 
 import { claudeProjectDirectory, configuredValue, pluginDataDirectory } from "../src/claude-session"
 import { claudeSources } from "../src/claude-transcript-sources"
 import { codexHome, commandLine } from "../src/codex/codex-session-record"
+import { codexServerEnv } from "../src/codex/codex-standby"
 import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
 import { findsCredentialPaths, ownDispatchCommand } from "../src/codex/dispatch-command-env"
 import { readRecordedTakes, readRecordedTakesFile } from "../src/recorded-takes"
@@ -359,22 +360,37 @@ async function nativeAskDispatch({
   cwd = process.cwd(),
 }: z.infer<typeof NoNativeAskInput>) {
   if (HOST === "codex") {
-    if (!findsCredentialPaths(process.env)) return undefined
+    const server = codexServerEnv(process.env)
+    if (!findsCredentialPaths(server)) return undefined
     const pluginDirectory = configuredValue(process.env["PLUGIN_ROOT"])
     if (pluginDirectory === undefined) {
       throw new Error("PLUGIN_ROOT is unset; Codex sets it for every plugin hook")
     }
-    const file = sessionConfigFile(HOST, process.env)
+    const file = sessionConfigFile(HOST, server)
     const { env, isPinned } = await ownDispatchCommand(file, {
-      home: codexHome(process.env),
+      baseEnv: server,
+      home: codexHome(server),
       sessionId: session_id ?? "",
       pluginDirectory,
     })
-    return await sessionDispatchSettings(file, env, {
+    const settings = await sessionDispatchSettings(file, env, {
       cwd: isPinned ? cwd : pluginDirectory,
       session: session_id,
       tokenFiles: true,
     })
+    const { dispatch } = settings
+    if (!dispatch.enabled) return settings
+    try {
+      await dispatch.credential.headers(
+        "GET",
+        `${dispatch.url}/api/v1/whoami`,
+        session_id,
+        AbortSignal.timeout(15_000),
+      )
+    } catch {
+      return undefined
+    }
+    return settings
   }
   const shell = { ...process.env, ...agentShellVariables(sessionConfigFile(HOST, process.env)) }
   const file = handedConfigFile(shell) ?? sessionConfigFile(HOST, shell)

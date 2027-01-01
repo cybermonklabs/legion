@@ -1004,6 +1004,7 @@ async function runDispatchTool(
   const own = current?.session_id === sessionId ? current : undefined
   const home = own?.codex_home ?? codexHome(process.env)
   const { env, isPinned } = await ownDispatchCommand(configFile, {
+    baseEnv: process.env,
     home,
     sessionId,
     pluginDirectory: build.directory,
