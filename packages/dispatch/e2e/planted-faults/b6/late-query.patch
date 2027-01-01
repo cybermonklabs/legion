@@ -72,10 +72,10 @@ index 56342ae282c..52e117af2de 100644
    const contentsWidth = useContentsPaneWidth(body);
    // While the page is mounted, the shell's Details drawer draws its head in the page's words and
 @@ -105,6 +140,7 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
-           data-testid="issue-column"
-           {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: "" }}
-         >
-+          {late.data === undefined ? null : <p data-planted-late-query="">The late query answered.</p>}
-           <StageSlot {...props} />
-           <FootSlot {...props} />
-         </div>
+             data-testid="issue-column"
+             {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: "" }}
+           >
++            {late.data === undefined ? null : <p data-planted-late-query="">The late query answered.</p>}
+             <StageSlot {...props} />
+             <FootSlot {...props} />
+           </div>

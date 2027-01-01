@@ -1,4 +1,5 @@
 import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { PAGE_FOOT_ATTRIBUTE } from "../../hooks/useFootInset";
 import { moveTheBox, whereTheReaderIs } from "../doc/readers-place";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
 
@@ -17,6 +18,8 @@ export const FOOT_HEIGHT_PROPERTY = "--issue-composer-height";
 export const FOOT_BOX_ATTRIBUTE = "data-foot-box";
 
 export const FOOT_BOX = `[${FOOT_BOX_ATTRIBUTE}]`;
+
+export const KEEPS_FACTS = `${FOOT_BOX}, [${PAGE_FOOT_ATTRIBUTE}]`;
 
 export const FOOT_BOX_TEST_ID = "issue-composer";
 
