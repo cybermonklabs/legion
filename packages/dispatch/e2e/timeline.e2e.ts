@@ -1059,8 +1059,8 @@ test("on a phone at 390 and 320 px a run's name on focus stays whole inside its 
   }
 });
 
-// SLOW(>=2s): seeds six unsized tasks with runs weeks apart and reads the axis at many phone widths.
-test("on a phone each row of time choices stands on one line after its label, and no date on the axis touches another date or Now @phone", async ({
+// SLOW(>=2s): seeds six unsized tasks with runs weeks apart and a due date, and reads the rows at many phone widths.
+test("on a phone each row of time choices stands on one line after its label, no head of dates is drawn, and each row's due date stands whole inside its track @phone", async ({
   browser,
 }) => {
   await createProject({ key: "TLA", name: "Timeline axis" });
@@ -1068,6 +1068,7 @@ test("on a phone each row of time choices stands on one line after its label, an
   await seedPlan(key, "plan-tasks-six-unsized");
   await run(key, "t1", "implement", -1200, -1190, { session: "a-first" });
   await run(key, "t2", "implement", -400, -390, { session: "a-second" });
+  await patchIssue(key, { due_date: RUN_DAY });
   const { context, page } = await readerOn(browser, "alice", PHONE);
   try {
     await openTimeline(page, key);
@@ -1096,63 +1097,51 @@ test("on a phone each row of time choices stands on one line after its label, an
     await expect
       .poll(async () => (await choiceRows()).map((row) => row.label), { message: "at 320 px" })
       .toEqual(["Time shown", "Changed"]);
+    const rowsAt = () =>
+      taskRows(page).evaluateAll((all) =>
+        all.map((one) => {
+          const [track, label] = [
+            one.querySelector("[data-plan-track]")?.getBoundingClientRect(),
+            one.querySelector("[data-plan-due-label]"),
+          ];
+          const words = label?.getBoundingClientRect();
+          return {
+            key: one.getAttribute("data-timeline-task"),
+            whole:
+              track !== undefined &&
+              words !== undefined &&
+              words.width > 0 &&
+              words.height > 0 &&
+              words.left >= track.left &&
+              words.right <= track.right &&
+              words.top >= track.top &&
+              words.bottom <= track.bottom,
+            words: label?.textContent ?? null,
+          };
+        })
+      );
     const broken: { label: string | null; width: number }[] = [];
-    const found: { ticks: number; touching: string[]; width: number }[] = [];
+    const outside: { key: string | null; width: number; words: string | null }[] = [];
+    const counted = new Set<string>();
     for (let width = 320; width <= 430; width += 2) {
       await page.setViewportSize({ height: PHONE.height, width });
-      await expect
-        .poll(() =>
-          timeline(page)
-            .locator("[data-plan-head]")
-            .evaluate((head) => Math.round(head.getBoundingClientRect().width))
-        )
-        .toBeLessThan(width);
+      await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(width);
       await nextFrames(page);
+      await expect(timeline(page).locator("[data-plan-head]")).toBeHidden();
       for (const row of await choiceRows()) {
         if (!row.oneLine) broken.push({ label: row.label, width });
       }
-      found.push(
-        await timeline(page)
-          .locator("[data-plan-head]")
-          .evaluate((head, at) => {
-            const marks = [
-              ...head.querySelectorAll(
-                "span[data-plan-now], span[data-plan-due], span[data-plan-finish]"
-              ),
-            ];
-            const ticks = [...head.querySelectorAll<HTMLElement>("[data-plan-tick]")].filter(
-              (tick) => getComputedStyle(tick).visibility !== "hidden"
-            );
-            const meet = (one: Element, other: Element) => {
-              const [box, mark] = [one.getBoundingClientRect(), other.getBoundingClientRect()];
-              return (
-                box.left < mark.right &&
-                box.right > mark.left &&
-                box.top < mark.bottom &&
-                box.bottom > mark.top
-              );
-            };
-            return {
-              ticks: ticks.length,
-              touching: ticks
-                .filter((tick) =>
-                  [...marks, ...ticks].some((other) => other !== tick && meet(tick, other))
-                )
-                .map((tick) => tick.textContent ?? ""),
-              width: at,
-            };
-          }, width)
-      );
+      const rows = await rowsAt();
+      counted.add(rows.map((one) => one.key).join(" "));
+      for (const one of rows) {
+        if (!one.whole || one.words !== TIMELINE_WORDS.due(day(11))) {
+          outside.push({ key: one.key, width, words: one.words });
+        }
+      }
     }
+    expect([...counted], "the rows read at each width").toEqual(["t1 t2 t3 t4 t5 t6"]);
     expect(broken, "a row of time choices leaves its label's line").toEqual([]);
-    expect(
-      found.filter(({ touching }) => touching.length > 0),
-      "a date on the axis touches another date or Now"
-    ).toEqual([]);
-    expect(
-      found.filter(({ ticks }) => ticks < 2),
-      "a width drew fewer than two dates, so nothing could touch"
-    ).toEqual([]);
+    expect(outside, "a row's due date is missing or leaves its track").toEqual([]);
   } finally {
     await context.close();
   }
