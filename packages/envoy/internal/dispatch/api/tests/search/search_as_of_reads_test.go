@@ -1174,6 +1174,14 @@ func explainSearchSamplesWithPlannerFence(t *testing.T, database *store.Store, s
 			chosen = raw
 			continue
 		}
+		if answer == explained[1] {
+			rows := regexp.MustCompile(`"Actual Rows": [0-9]+`).FindIndex(raw)
+			if len(rows) != 2 {
+				t.Fatalf("the second counted plan has no actual-row count to change")
+			}
+			raw = slices.Concat(raw[:rows[0]], []byte(`"Actual Rows": 123456789`), raw[rows[1]:])
+			t.Log("changed the second counted plan's root Actual Rows to 123456789")
+		}
 		nodes := explaintest.ExplainedNodes(t, raw)
 		blocks := nodes[0].SharedHitBlocks + nodes[0].SharedReadBlocks
 		compared := slices.Clone(nodes)
