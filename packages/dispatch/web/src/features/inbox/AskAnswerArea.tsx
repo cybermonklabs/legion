@@ -1,5 +1,4 @@
-import { useQueryClient } from "@tanstack/react-query";
-import { type ComponentProps, type ReactNode, useContext, useId, useState } from "react";
+import { type ComponentProps, type ReactNode, useId, useState } from "react";
 
 import type { ArtifactOwner } from "../../api/client";
 import { useTooltips } from "../../components/tooltips";
@@ -9,7 +8,7 @@ import { type DraftUpload, DraftUploadStatus } from "../artifacts/ArtifactUpload
 import { useInHeldFoot } from "../ask-body/held-foot";
 import { THREAD_UNREAD_REFUSAL } from "../conversation/composer-words";
 import type { MentionField } from "../conversation/MentionField";
-import { askReadHeld, HeldAskContext, ReadWaitLine, useReadWaitShown } from "./ask-read-copy";
+import { ReadWaitLine, useCardReadHold, useReadWaitShown } from "../writes/read-hold";
 
 interface Answered<Name extends string> {
   readonly draft: string;
@@ -119,9 +118,8 @@ export function AskAnswerArea<Name extends string, UploadDraft>({
 }): ReactNode {
   const uploading = upload.pending > 0;
   const below = !useInHeldFoot();
-  const client = useQueryClient();
-  const askId = useContext(HeldAskContext);
-  const waitShown = useReadWaitShown(askId);
+  const readHeld = useCardReadHold();
+  const waitShown = useReadWaitShown();
   const reasonBase = useId();
   const waitId = `${reasonBase}-wait`;
   const names = Object.keys(refusals) as Name[];
@@ -141,7 +139,7 @@ export function AskAnswerArea<Name extends string, UploadDraft>({
   const reasonId = {} as Record<Name, string | undefined>;
   const refusedPress = {} as Record<Name, () => void>;
   const press = (name: Name) => {
-    if (refusals[name] === THREAD_UNREAD_REFUSAL) askReadHeld(client, askId);
+    if (refusals[name] === THREAD_UNREAD_REFUSAL) readHeld();
     else answer(name);
   };
   const reasons: { id: string; words: string }[] = [];

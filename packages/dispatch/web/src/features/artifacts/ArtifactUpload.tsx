@@ -41,7 +41,6 @@ import {
   textMutedOnSurface,
   textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
-import { useCardReadHold } from "../inbox/ask-read-copy";
 import { buildDispatchReference, type DispatchReferenceRoute } from "../refs/routes";
 import {
   endedWithoutVerdict,
@@ -50,6 +49,7 @@ import {
   stoppedWriteNote,
 } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
+import { useCardReadHold } from "../writes/read-hold";
 import { useDrawn, useKeyedWrite } from "../writes/useKeyedWrite";
 import { STOPPED_UPLOAD_WORDS, SUMMARY_HELD_TEXT, UPLOAD_FAILED_TEXT } from "./upload-words";
 

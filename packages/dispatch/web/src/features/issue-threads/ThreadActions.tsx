@@ -21,7 +21,6 @@ import { stopUnlessPressed, useFocusHandOff } from "../../hooks/useFocusHandOff"
 import { pageHairBorder, pagePaperBg, textPrimaryOnSurface } from "../../theme/classes";
 import { dangerText } from "../../theme/shell-classes";
 import { MentionComposer } from "../conversation/MentionComposer";
-import { useCardReadHold } from "../inbox/ask-read-copy";
 import { PaneFrame } from "../inbox/PaneDocument";
 import type { ThreadTurn, TurnActions } from "../inbox/ThreadBody";
 import { PaneCard } from "../inbox/ThreadPane";
@@ -39,6 +38,7 @@ import {
   useCommentActionQueue,
 } from "../margin/useCommentActionQueue";
 import { commentQuery } from "../refs/reference-target";
+import { useCardReadHold } from "../writes/read-hold";
 import { DISCARD_LABEL } from "../writes/write-words";
 
 const ACTION_BUTTONS: Record<

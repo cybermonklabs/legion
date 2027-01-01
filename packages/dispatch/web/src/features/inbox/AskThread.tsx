@@ -61,11 +61,11 @@ import { useSteadyThreadLayout } from "../threads/thread-layout";
 import { type ThreadOrder, useThreadOrder } from "../threads/thread-order";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { retryCanHelp, stoppedNote } from "../writes/keyed-write";
+import { useReadWait } from "../writes/read-hold";
 import { keptNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { AskAnswerArea, AskAnswerNotes } from "./AskAnswerArea";
 import { AskReaches } from "./AskRecipients";
 import { askCommentRequest } from "./ask-comment";
-import { useReadWait } from "./ask-read-copy";
 import type { AskPress } from "./ask-writes";
 import { emptyDraftRefusal } from "./draft-store";
 import { settleDraftUpload, startDraftUploads, useDraftUploads } from "./draft-uploads";
@@ -404,7 +404,7 @@ export function AskReplyComposer({
     kind: ask.kind === "approval" ? "request" : "question",
   });
   const unsettled = inInbox ? inboxHold?.unsettled : undefined;
-  const readWait = useReadWait(ask.id);
+  const readWait = useReadWait();
   const refusal = emptyDraftRefusal(draft.text) ?? readWait;
   const replySent = useReplySent(
     draft.text,

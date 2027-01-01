@@ -3,7 +3,6 @@ import {
   createContext,
   type KeyboardEvent,
   type ReactNode,
-  useContext,
   useEffect,
   useId,
   useRef,
@@ -21,13 +20,8 @@ import {
   surfaceMutedBg,
   textMutedOnSurface,
 } from "../../theme/shell-classes";
-import {
-  HeldAskContext,
-  ReadWaitLine,
-  useCardReadHold,
-  useReadWaitShown,
-} from "../inbox/ask-read-copy";
 import { held } from "../shell/typing-hold";
+import { ReadWaitLine, useCardReadHold, useReadWaitShown } from "../writes/read-hold";
 import { ASK_MENU_WORDS, REWRITE_INSTRUCTIONS_WORDS } from "./ask-body-words";
 
 export const INSTRUCTIONS_MAX = 2_000;
@@ -64,7 +58,7 @@ export function RewriteInstructionsBox({
   const id = useId();
   const [refusal, setRefusal] = useState<string | null>(null);
   const readHeld = useCardReadHold();
-  const waitShown = useReadWaitShown(useContext(HeldAskContext));
+  const waitShown = useReadWaitShown();
   const openedSelected = useRef(selectAll);
   useEffect(() => {
     const node = field.current;

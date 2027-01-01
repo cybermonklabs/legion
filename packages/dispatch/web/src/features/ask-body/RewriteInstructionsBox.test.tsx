@@ -1,10 +1,9 @@
 import { expect, mock, test } from "bun:test";
 // biome-ignore lint/style/noRestrictedImports: an input method's key, which user-event cannot mark
-import { act, fireEvent, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
-import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { DOCUMENT_PLACE, holdKeysOfALostText } from "../shell/typing-hold";
 import { ASK_MENU_WORDS, REWRITE_INSTRUCTIONS_WORDS } from "./ask-body-words";

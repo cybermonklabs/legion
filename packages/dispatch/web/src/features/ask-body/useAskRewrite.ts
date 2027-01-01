@@ -7,12 +7,12 @@ import type { Ask, AskRewriteAnswer, TextRewrite, TextWording } from "../../api/
 import { armAcceptedPress, armHeldControl } from "../../components/focus-place";
 import { type ModelAidPress, useModelAidMark } from "../../lib/model-aid-mark";
 import { compareTimestamps } from "../../lib/timestamps";
-import { useCardReadHold } from "../inbox/ask-read-copy";
 import { newerRewrite, originalWording } from "../inbox/ask-rewrite";
 import type { AskPress } from "../inbox/ask-writes";
 import { blockQuestionKey } from "../inbox/block-question";
 import { ownerReadKeys } from "../inbox/owner-reads";
 import type { RewriteBadge } from "../inbox/RewriteBadge";
+import { useCardReadHold } from "../writes/read-hold";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { askRewriteWrite } from "./ask-rewrite-write";
 import { useDraftReveal } from "./useDraftReveal";

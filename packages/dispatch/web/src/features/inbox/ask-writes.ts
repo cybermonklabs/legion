@@ -1,4 +1,3 @@
-import { useQueryClient } from "@tanstack/react-query";
 import {
   type Context,
   createContext,
@@ -31,7 +30,6 @@ import {
   type WriteOutcome,
   type Writes,
 } from "../writes/write-store";
-import { askReadHeld } from "./ask-read-copy";
 
 export interface AskPress {
   readonly ask: Ask;
@@ -85,7 +83,6 @@ export function useAskWrites<TData, P, TContext = unknown>(
 ): AskWrites<P> {
   const [newest, setNewest] = useState<ReadonlyMap<string, AskPressState<P>>>(() => new Map());
   const retries = useAskRetryRefusals();
-  const queryClient = useQueryClient();
   const decide = (press: P, failure: Error | undefined) =>
     setNewest((current) => {
       const askId = askIdOf(press);
@@ -161,7 +158,6 @@ export function useAskWrites<TData, P, TContext = unknown>(
       out,
       owns,
       press: (press: P) => {
-        if (askReadHeld(queryClient, askIdOf(press))) return;
         holdOut(press);
         mutate(press);
       },
@@ -174,7 +170,7 @@ export function useAskWrites<TData, P, TContext = unknown>(
         retryOf(press, failure);
       },
     };
-  }, [askIdOf, forgetLanded, mutate, newest, owns, queryClient, retries, retryOf]);
+  }, [askIdOf, forgetLanded, mutate, newest, owns, retries, retryOf]);
 }
 
 export const InAskRowContext = createContext(false);

@@ -83,6 +83,7 @@ import { isEditableTarget, type KeyBinding, takesText, useKeymap } from "../shel
 import { closestMatching, focusedMatching, roveIndex } from "../shell/roving";
 import { INBOX_PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import type { DwellRef } from "../shell/useDwell";
+import { ListedAskContext } from "../writes/read-hold";
 import { HandoffPane } from "./HandoffPane";
 import { HandoffShortRow } from "./HandoffShortRow";
 import { handoffRowId, handoffTitle, type ThreadsRow, threadsRowId } from "./handoff-rows";
@@ -1299,12 +1300,14 @@ export default function ThreadsTab({
     paneNote(opened, looped)
   ) : (
     <HeadActsContext value={headActs}>
-      <ThreadPane
-        key={openedRow.thread_id}
-        thread={openedRow}
-        turnActions={turnActions}
-        withinIssue={issueKey}
-      />
+      <ListedAskContext value={list.listed.get(openedRow.thread_id)}>
+        <ThreadPane
+          key={openedRow.thread_id}
+          thread={openedRow}
+          turnActions={turnActions}
+          withinIssue={issueKey}
+        />
+      </ListedAskContext>
     </HeadActsContext>
   );
   const readingRow: InboxListRow | ReadingItem | undefined = composing

@@ -1,8 +1,6 @@
-import type { AskThreadRow } from "@legion/contracts";
 import {
   hashKey,
   infiniteQueryOptions,
-  type QueryClient,
   type QueryKey,
   replaceEqualDeep,
   type UseQueryResult,
@@ -35,12 +33,6 @@ import { compareTimestamps } from "../../lib/timestamps";
 import { isClosedComment } from "../conversation/conversation-model";
 import { dashboardRepliesQuery, isDaemon } from "../dashboard/unread-replies";
 import { isDecisionAsk } from "../inbox/ask-decision";
-import {
-  askReadsFrom,
-  askRefusalSince,
-  askRefusedSince,
-  offerAskRead,
-} from "../inbox/ask-read-copy";
 import { type InboxListRow, rowLastActivityAt } from "../inbox/list-row";
 import { stateForIssue } from "../issue/pins";
 import { askQuery, commentQuery, EVENT_FRESH, messageQuery } from "../refs/reference-target";
@@ -109,58 +101,18 @@ export const issueMessageThreadsQuery = (key: string, narrowing: MessageNarrowin
     retry: pageRetry,
   });
 
-function offerListedAsks(
-  client: QueryClient,
-  rows: readonly AskThreadRow[],
-  listedAt: number
-): void {
-  for (const row of rows) {
-    const { last_activity_at: _activity, last_reply: _reply, thread, ...ask } = row;
-    if (
-      thread === undefined ||
-      thread === null ||
-      ask.kind === "approval" ||
-      (ask.approval !== undefined && ask.approval !== null) ||
-      isDecisionAsk(ask)
-    ) {
-      continue;
-    }
-    offerAskRead(client, { ...thread, ask }, listedAt, "list");
-  }
-}
-
-async function askReadUnlessRefused(
-  client: QueryClient,
-  id: string,
-  offer: boolean
-): Promise<AskRead> {
-  const from = askReadsFrom(client);
-  const read = await api.getAsk(id);
-  const refusal = askRefusalSince(client, id, from);
-  if (refusal !== undefined) throw refusal;
-  if (offer) offerAskRead(client, read, from, "lookup");
-  return read;
-}
-
 export const issueAskThreadsQuery = (key: string, author?: string) =>
   infiniteQueryOptions({
     ...EVENT_FRESH,
     initialPageParam: null as string | null,
     queryKey: ["asks", key, "threads", TAB_READ, { author: author ?? null }],
-    queryFn: async ({ client, pageParam }) => {
-      const from = askReadsFrom(client);
-      const page = await api.listAskThreads(key, {
+    queryFn: ({ pageParam }) =>
+      api.listAskThreads(key, {
         author,
         before: pageParam ?? undefined,
         limit: ISSUE_THREADS_PAGE,
         thread: "1",
-      });
-      offerListedAsks(client, page.threads ?? [], from);
-      return {
-        ...page,
-        threads: page.threads?.filter((row) => !askRefusedSince(client, row.id, from)) ?? null,
-      };
-    },
+      }),
     getNextPageParam: (page) => page.before ?? undefined,
     retry: pageRetry,
   });
@@ -201,6 +153,7 @@ export interface IssueThreadList {
   readonly partFailed: boolean;
   readonly error: boolean;
   readonly left: number | undefined;
+  readonly listed: ReadonlyMap<string, AskRead>;
   readonly loadingMore: boolean;
   readonly moreFailed: boolean;
   readonly more: (() => Promise<unknown>) | undefined;
@@ -291,12 +244,7 @@ export function useIssueThreads(
   const askRootReads = useQueries({
     queries: rootThreads
       .filter((thread) => thread.kind === "ask")
-      .map((thread) => ({
-        ...askQuery(thread.thread_id),
-        ...EVENT_FRESH,
-        queryFn: ({ client }: { readonly client: QueryClient }) =>
-          askReadUnlessRefused(client, thread.thread_id, false),
-      })),
+      .map((thread) => ({ ...askQuery(thread.thread_id), ...EVENT_FRESH })),
   });
   const commentRootReads = useQueries({
     queries: rootThreads
@@ -406,6 +354,24 @@ export function useIssueThreads(
               .map((ask) => [ask.id, issueAskRow(issue, ask)] as const)
       ),
     [asks.data, issue, section]
+  );
+  const listed = useMemo(
+    () =>
+      new Map(
+        (asks.data?.pages ?? []).flatMap((page) =>
+          (page.threads ?? []).flatMap((row) => {
+            const { last_activity_at: _activity, last_reply: _reply, thread, ...ask } = row;
+            return thread === undefined ||
+              thread === null ||
+              ask.kind === "approval" ||
+              (ask.approval !== undefined && ask.approval !== null) ||
+              isDecisionAsk(ask)
+              ? []
+              : [[ask.id, { ...thread, ask }] as const];
+          })
+        )
+      ),
+    [asks.data]
   );
   const waiting = useMemo(
     () =>
@@ -545,6 +511,7 @@ export function useIssueThreads(
     detailFailed: rootReads.some((read) => read.isError && read.data === undefined),
     error: failed,
     left: olderUnread ? undefined : drawnLeft,
+    listed,
     loadingMore: loadingMore || (paged.wanting && !moreFailed),
     moreFailed,
     more:
@@ -811,17 +778,9 @@ export function useIssueThread(
   listed: IssueThreadsEntry | undefined
 ): IssueThreadOpening | undefined {
   const look = id !== undefined && listed === undefined;
-  const client = useQueryClient();
-  const askRead = askQuery(id);
   const reads = useQueries({
     queries: [
-      {
-        enabled: look,
-        meta: askRead.meta,
-        queryKey: [...askRead.queryKey],
-        queryFn: () => askReadUnlessRefused(client, id ?? "", true),
-        retry: false,
-      },
+      { ...askQuery(id), enabled: look, retry: false },
       { ...commentQuery(id), enabled: look, retry: false },
       { ...messageQuery(issue.key, id), enabled: look, retry: false },
       { ...handoffQuery(id ?? ""), enabled: look, retry: false },

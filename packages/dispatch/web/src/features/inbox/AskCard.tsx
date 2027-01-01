@@ -41,7 +41,6 @@ import { AskThread, askUploadOwner } from "./AskThread";
 import { AskThreadDisclosure } from "./AskThreadDisclosure";
 import { keepAnswerPlace } from "./answer-place";
 import type { OwnedAsk } from "./ask-name";
-import { HeldAskContext } from "./ask-read-copy";
 import { INBOX_NOT_REFRESHED } from "./inbox-read-back";
 import { PANE_FILL, usePaneScroll } from "./pane-scroll";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
@@ -117,6 +116,7 @@ interface AskCardParts {
   getAskThread?: (id: string) => Promise<AskRead>;
   initialThread?: AskRead;
   initialThreadUpdatedAt?: number;
+  listedThread?: AskRead;
   documentLink?: boolean;
   showHighUrgency?: boolean;
   onAnswered?: AskAnswered;
@@ -136,15 +136,7 @@ export type AskCardProps = AskCardParts &
     | { head: AskCardHead | undefined; headFrame: AskCardHeadFrameComponent }
   );
 
-export const AskCard = memo(function AskCard(props: AskCardProps): ReactNode {
-  return (
-    <HeldAskContext value={props.ask.id}>
-      <AskCardBody {...props} />
-    </HeldAskContext>
-  );
-});
-
-function AskCardBody({
+export const AskCard = memo(function AskCard({
   artifactSlug,
   ask,
   owner,
@@ -163,6 +155,7 @@ function AskCardBody({
   getAskThread: getThread = getAskThread,
   initialThread,
   initialThreadUpdatedAt,
+  listedThread,
   documentLink = true,
   showHighUrgency = false,
   onAnswered,
@@ -184,6 +177,7 @@ function AskCardBody({
     initialThread,
     initialThreadUpdatedAt,
     initiallyChanging: mode === "change",
+    listedThread,
     onAnswered,
     onChangeEnd,
     readThread: nearScreen && !documentLoading,
@@ -478,4 +472,4 @@ function AskCardBody({
       {keepsAnswer ? <div aria-hidden="true" ref={setRoomBelow} /> : null}
     </>
   );
-}
+});

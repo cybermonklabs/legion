@@ -66,6 +66,7 @@ import {
 import { ReferenceReadsHeld } from "../refs/reference-reads-held";
 import { ownWords } from "../threads/quote-reply";
 import type { WriteFailure } from "../writes/keyed-write";
+import { useReadWait } from "../writes/read-hold";
 import { takeAwayRefused } from "../writes/useKeyedWrite";
 import { useWrites } from "../writes/write-store";
 import {
@@ -100,7 +101,6 @@ import {
 } from "./answer-failure";
 import { formPlaceAtPress } from "./answer-form-press";
 import { askCommentRequest } from "./ask-comment";
-import { useReadWait } from "./ask-read-copy";
 import type { AskPress } from "./ask-writes";
 import { clarificationSubject, keptClarificationText } from "./clarification-write";
 import { DRAFT_KEPT_UNITS, emptyDraftRefusal } from "./draft-store";
@@ -129,6 +129,7 @@ interface UseAskAnswerFormOptions {
   getAskThread: (id: string) => Promise<AskRead>;
   initialThread?: AskRead;
   initialThreadUpdatedAt?: number;
+  listedThread?: AskRead;
   onAnswered?: AskAnswered;
   initiallyChanging?: boolean;
   takeInitialChangeFocus?: () => boolean;
@@ -285,6 +286,7 @@ export function useAskAnswerForm({
   initialThread,
   initialThreadUpdatedAt,
   initiallyChanging = false,
+  listedThread,
   onAnswered,
   onChangeEnd,
   readThread = true,
@@ -366,6 +368,7 @@ export function useAskAnswerForm({
     getAskThread,
     initialThread,
     initialThreadUpdatedAt,
+    listedThread,
   });
   const threadAsk = threadQuery.data?.ask;
   const readsThread = askChanged && !drawsRequest;
@@ -651,7 +654,7 @@ export function useAskAnswerForm({
   }, [formRefusal, formRefusalKey, pick, queryClient, setAnswerText, setPick, words]);
   const offeredOptions = displayedAsk.options;
   const takesSeveral = displayedAsk.multiple;
-  const readWait = useReadWait(ask.id);
+  const readWait = useReadWait();
   const emptyRefusal = useWordsFact(words, emptyDraftRefusal);
   const boxHoldsWords = emptyRefusal === null;
   const clarificationRefusal = emptyRefusal ?? readWait;
