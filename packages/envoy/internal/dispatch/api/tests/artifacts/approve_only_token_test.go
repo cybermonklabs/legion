@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/roles/rolestest"
 )
 
 func refusedAsApproveOnly(response *httptest.ResponseRecorder) bool {
@@ -153,7 +154,7 @@ func TestARoomsProcessRefusesALimitedTokenInTheWordsOfTheAPI(t *testing.T) {
 	const readOnly = "a-read-only-token"
 	rig.Broker.Says(readOnly, apitest.ReadOnlyToken(rig.Caller.Jkt))
 	deps := rig.Deps
-	deps.ProcessRoles = roles.Of(roles.Rooms)
+	deps.ProcessRoles = rolestest.Of(roles.Rooms)
 	mux := http.NewServeMux()
 	rooms := dispatchapi.RegisterForTest(mux, t.Context(), deps)
 	for token, code := range map[string]string{rig.ApproveOnly: contracts.DispatchApproveOnlyToken, readOnly: contracts.DispatchReadOnlyToken} {
