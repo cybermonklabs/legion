@@ -109,8 +109,8 @@ func TestTheLiveMeanOrdersTheOneListByTheTextsThatExist(t *testing.T) {
 	const every = `select s.kind, s.kind || ' ' || s.id, s.text from search_items s`
 	indexed := measuredTexts(t, database, every)
 	apitest.SeedExec(t, database, "the departed texts", `delete from search_items where search @@ 'depart'`)
-	if err := database.CountSearchItemLengths(t.Context()); err != nil {
-		t.Fatal(err)
+	if counted, err := database.CountSearchItemLengths(t.Context(), 0); err != nil || !counted {
+		t.Fatalf("counted the lengths: %v, %v", counted, err)
 	}
 
 	texts := measuredTexts(t, database, every, "aurora", "tidewat", "move")

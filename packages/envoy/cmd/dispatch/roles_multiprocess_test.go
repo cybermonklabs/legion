@@ -1371,6 +1371,7 @@ var workerTakeovers = []workerTakeover{
 	{name: "server-processes", doneSQL: `select not exists (select from server_processes where commit = 'takeover-stale')`},
 	{name: "search-items-worker", otherTest: "TestTheSearchQueueDrainsWithinItsBoundAfterTheProcessHoldingItsBatchStops"},
 	{name: "search-index-compaction", otherTest: "TestAStepFrozenBeforeItsCommitLosesItsSessionAndTheLease"},
+	{name: "search-item-lengths", otherTest: "TestOneSessionAtATimeCountsTheLengthsAndNoneSoonAfterAnother"},
 	{name: "parent-status-repair-once-ready", otherTest: bootRepairTakeoverTest},
 	{name: "retire-plain-refresh-tokens", otherTest: bootRepairTakeoverTest},
 	{name: "fill-review-content-hashes", otherTest: bootRepairTakeoverTest},
@@ -1596,7 +1597,6 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	}
 	options.Env["DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()
 	options.Env["DISPATCH_MEANING_FILL_DUTY"] = "1"
-	options.Env["DISPATCH_SEARCH_KEYWORD_MEAN"] = "live"
 	options.Env["DISPATCH_TEXT_FILL_PAUSE_BACKENDS"] = "100"
 	options.SettleDelay = resumingSettleDelay
 	options.OwnProcessGroup = true
@@ -2622,6 +2622,7 @@ func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
 	}
 	env["DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()
 	env["DISPATCH_MEANING_FILL_DUTY"] = "1"
+	env["DISPATCH_SEARCH_KEYWORD_MEAN"] = "live"
 	env["DISPATCH_TEXT_FILL_PAUSE_BACKENDS"] = "100"
 	for _, name := range []string{"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START", "DISPATCH_TEST_RECONCILE_AT_START", "DISPATCH_TEST_CI_RECONCILE_AT_START"} {
 		env[name] = "1"

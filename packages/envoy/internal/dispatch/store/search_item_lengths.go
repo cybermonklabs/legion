@@ -4,6 +4,9 @@ import (
 	"context"
 	"fmt"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 const (
@@ -12,6 +15,7 @@ const (
 	// searchItemLengthsSample is the least number of texts of a kind that a count reads, of those without
 	// a stored length, where the kind has as many. It reads fewer than twice as many.
 	searchItemLengthsSample = 4000
+	searchItemLengthsLease  = "search-item-lengths"
 )
 
 // SearchItemMeanLength is SQL for the mean length of the texts of a kind, in words, or of all kinds
@@ -53,13 +57,34 @@ on conflict (kind) do update set items = excluded.items, words = excluded.words,
 
 // CountSearchItemLengths writes to search_item_lengths how many items of each kind search_items holds
 // and how many words their texts have together, within a few per cent. It locks no row of search_items.
-func (s *Store) CountSearchItemLengths(ctx context.Context) error {
-	return s.countSearchItemLengths(ctx, searchItemLengthsSample)
+// It counts nothing, and answers false, while another session counts, under the lease
+// search-item-lengths (duty.TryTransactionLease), and where the last count began less than age ago.
+func (s *Store) CountSearchItemLengths(ctx context.Context, age time.Duration) (counted bool, err error) {
+	return s.countSearchItemLengths(ctx, age, searchItemLengthsSample)
 }
 
-func (s *Store) countSearchItemLengths(ctx context.Context, sample int) error {
-	if _, err := s.Pool.Exec(ctx, searchItemLengthsCount, sample); err != nil {
-		return fmt.Errorf("count the lengths of the search items: %w", err)
+func (s *Store) countSearchItemLengths(ctx context.Context, age time.Duration, sample int) (counted bool, err error) {
+	ctx = poolguard.WithTransactionTracking(ctx)
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		return false, fmt.Errorf("begin the count of the lengths of the search items: %w", err)
 	}
-	return nil
+	defer tx.Rollback(ctx)
+	if held, err := duty.TryTransactionLease(ctx, tx, searchItemLengthsLease); err != nil || !held {
+		return false, err
+	}
+	var fresh bool
+	if err := tx.QueryRow(ctx, `select exists (select from search_item_lengths where counted_at > now() - make_interval(secs => $1))`, age.Seconds()).Scan(&fresh); err != nil {
+		return false, fmt.Errorf("read when the lengths of the search items were counted: %w", err)
+	}
+	if fresh {
+		return false, nil
+	}
+	if _, err := tx.Exec(ctx, searchItemLengthsCount, sample); err != nil {
+		return false, fmt.Errorf("count the lengths of the search items: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, fmt.Errorf("commit the count of the lengths of the search items: %w", err)
+	}
+	return true, nil
 }

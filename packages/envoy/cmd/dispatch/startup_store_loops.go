@@ -122,7 +122,7 @@ func (startup *startupState) startStoreLoops() {
 		search.RunSearchTermStatsRefresh(ctx, database.Pool, cmp.Or(boot.LeaseInterval, search.SearchTermStatsInterval), leases.jobs[jobTermStatisticsRefresh])
 	})
 	runner.startJob(jobSearchItemLengths, func() {
-		search.RunSearchItemLengths(ctx, database, cmp.Or(boot.LeaseInterval, search.SearchItemLengthsInterval), leases.jobs[jobSearchItemLengths], boot.SearchLiveMean)
+		search.RunSearchItemLengths(ctx, database, cmp.Or(boot.LeaseInterval, search.SearchItemLengthsInterval), boot.SearchLiveMean)
 	})
 	runner.startJob(jobTaskProgressReconciliation, func() {
 		documentService.RunTaskProgressReconciliation(ctx, wakes.taskProgressOwed, wakes.taskProgressMembership)
