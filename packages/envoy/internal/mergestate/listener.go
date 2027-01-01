@@ -162,7 +162,7 @@ func (l *Listener) basePushed(ctx context.Context, owner, repo, branch string) e
 	filter := RepositoryKeys(owner, repo)
 	index := l.pushes.Load()
 	if pulls, caughtUp := index.pulls(ctx, filter, branch); caughtUp && l.pushes.Load() == index {
-		return l.oweEach(pulls)
+		return l.oweEach(pulls, true)
 	}
 	recs, err := records(ctx, l.Bucket, filter, l.log())
 	if err != nil {
@@ -174,7 +174,7 @@ func (l *Listener) basePushed(ctx context.Context, owner, repo, branch string) e
 			pulls = append(pulls, r.PullRequest)
 		}
 	}
-	return l.oweEach(pulls)
+	return l.oweEach(pulls, true)
 }
 
 func (l *Listener) RefreshSubscribed(ctx context.Context) error {
@@ -188,13 +188,17 @@ func (l *Listener) RefreshSubscribed(ctx context.Context) error {
 			pulls = append(pulls, r.PullRequest)
 		}
 	}
-	return l.oweEach(pulls)
+	return l.oweEach(pulls, false)
 }
 
-func (l *Listener) oweEach(pulls []PullRequest) error {
+func (l *Listener) oweEach(pulls []PullRequest, basePushed bool) error {
 	return onEachKey(pulls, func(p PullRequest) error {
 		_, _, err := update(l.Bucket, p, false, func(r *Record) error {
-			r.oweAt("", l.now())
+			if basePushed {
+				r.owePushedBase(l.now())
+			} else {
+				r.oweAt("", l.now())
+			}
 			r.InterestUntil = l.leaseEnd(p)
 			return nil
 		})

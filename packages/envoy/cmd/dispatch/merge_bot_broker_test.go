@@ -749,6 +749,7 @@ func TestMergeBotHourlyProbesEndAfterTwentyFourHours(t *testing.T) {
 			_, _ = tokens.StagingAccess(ctx, brokerBotRepo, false)
 			time.Sleep(5 * time.Second)
 		}
+		synctest.Wait()
 		if stand.grants != 35 {
 			t.Fatalf("broker took %d requests after renewed demand, want a single new request", stand.grants)
 		}

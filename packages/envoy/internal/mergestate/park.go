@@ -8,8 +8,8 @@ import (
 
 const (
 	parkedTriggers   = "an event of the pull request, a new subscriber, an answer after failed queries on its installation, or a reader start"
-	unsettledTrigger = "an event of the pull request or its base, a new subscriber, or a reader start"
-	topicTriggers    = "a new subscriber, an answer after failed resolutions or queries, or a reader start"
+	unsettledTrigger = "a new head, a push to its base, another event of the pull request, a new subscriber, or a reader start"
+	topicTriggers    = "an event of its pull request, a new subscriber, an answer after failed resolutions or queries, or a reader start"
 )
 
 func (r *Reader) logPark(rec Record, now time.Time, cause error) {

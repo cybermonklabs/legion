@@ -80,11 +80,11 @@ phase's owner. Neither model's notice credits the other's.
   and `fairReads` states that a due record is read at last. The Go tests of
   `internal/mergestate/paced_reader_test.go` and `load_test.go` check both.
 - An `UNKNOWN` answer is read again after 4, 8, 16 and then 30 seconds, for six answers in a row at
-  one head, then every 10 minutes, or sooner on a trigger or a new subscriber. The model has one
-  tick for each of the first six waits and no 10-minute wait: its conformance traces take no tick
-  after a seventh `UNKNOWN` answer in a row, and the Go tests of `internal/mergestate/caps_test.go`
-  and `read_counts_test.go` check the 10-minute wait. The earlier reads add no state: such an
-  answer changes only the wait.
+  one head and base (a new head or a push to the base starts six more), then every 10 minutes, or
+  sooner on another trigger or a new subscriber. The model has one tick for each of the first six
+  waits and no 10-minute wait: its conformance traces take no tick after a seventh `UNKNOWN` answer
+  in a row, and the Go tests of `internal/mergestate/caps_test.go` and `read_counts_test.go` check
+  the 10-minute wait. The earlier reads add no state: such an answer changes only the wait.
 - Repository moves keep the model's pull-request identity; the move regressions check that
   boundary.
 
@@ -245,12 +245,13 @@ counterexample. The model adds no periodic GitHub polling to repair a lost base 
 - An answer from an older owed generation cannot close the record, replace its current head,
   or discharge a reopened pull request's read.
 - An `UNKNOWN` answer is read again after 4, 8, 16 and then 30 seconds while interest remains, for
-  six answers in a row at one head, then every 10 minutes. A pull request that GitHub leaves out of
-  its answer is read again after 30 seconds. One whose query fails while it is alone waits 30
-  seconds to 8 minutes, longer after each failure. After six such failures or omissions in a row
-  it is tried every hour, and sooner on an event of the pull request, a new subscriber, the first
-  answer after queries of its installation failed in a row, or a reader start. There is no finite
-  give-up counter that abandons a subscribed pull request.
+  six answers in a row at one head and base (a new head or a push to the base starts six more),
+  then every 10 minutes. A pull request that GitHub leaves out of its answer is read again after 30
+  seconds. One whose query fails while it is alone waits 30 seconds to 8 minutes, longer after each
+  failure. After six such failures or omissions in a row it is tried every hour, and sooner on an
+  event of the pull request, a new subscriber, the first answer after queries of its installation
+  failed in a row, or a reader start. There is no finite give-up counter that abandons a subscribed
+  pull request.
 - Head and base triggers and subscription scans renew a 90-second interest lease. Retries stop
   after the lease expires, including a session that leaves before the first scan.
 - A fresh session and a listener's first scan refresh an existing clean record. Confirmation

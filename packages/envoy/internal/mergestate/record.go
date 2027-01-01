@@ -16,11 +16,12 @@ const (
 	// SettleWait is the wait after a first UNKNOWN answer, while GitHub computes the merge state. It
 	// doubles with each further one, up to LadderWait, for UnknownRereads reads.
 	SettleWait = 4 * time.Second
-	// UnknownRereads is how many reads follow an UNKNOWN answer for one head at the waits of
-	// SettleWait. After them a record that GitHub still answers UNKNOWN for at that head is read once
-	// every UnknownWait while a session's interest lasts, and once more on an event of its pull
-	// request or base, a new subscriber or a start of the reader, at the time the waits of
-	// SettleWait would have read it.
+	// UnknownRereads is how many reads follow an UNKNOWN answer for one head and base at the waits
+	// of SettleWait: a new head, a push to the base or a new base starts a new count, since GitHub
+	// computes the merge state again for each. After them a record that GitHub still answers
+	// UNKNOWN for is read once every UnknownWait while a session's interest lasts, and once more on
+	// another event of its pull request, a new subscriber or a start of the reader, at the time the
+	// waits of SettleWait would have read it.
 	UnknownRereads = 6
 	UnknownWait    = 10 * time.Minute
 	// FailedMost is how many reads of a pull request, or resolutions of a topic, that fail in a row
@@ -252,7 +253,15 @@ func (r *Record) Owe(base string) {
 
 func (r *Record) oweAt(base string, now time.Time) {
 	r.wake(now)
+	if base != "" && base != r.Base {
+		r.Unsettled = 0
+	}
 	r.Owe(base)
+}
+
+func (r *Record) owePushedBase(now time.Time) {
+	r.oweAt("", now)
+	r.Unsettled = 0
 }
 
 func (r *Record) Take(now time.Time) Claim {

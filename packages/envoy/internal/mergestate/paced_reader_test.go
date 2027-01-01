@@ -103,7 +103,7 @@ func (r *pacedRig) at() time.Duration { return r.now.Sub(r.began) }
 func (r *pacedRig) owe(pulls ...PullRequest) {
 	r.t.Helper()
 	for _, p := range pulls {
-		if _, _, err := update(r.bucket, p, true, func(rec *Record) error { rec.Owe("main"); return nil }); err != nil {
+		if _, _, err := update(r.bucket, p, true, func(rec *Record) error { rec.oweAt("main", r.now); return nil }); err != nil {
 			r.t.Fatal(err)
 		}
 	}

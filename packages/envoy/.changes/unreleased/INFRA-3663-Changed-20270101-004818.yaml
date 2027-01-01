@@ -8,11 +8,13 @@ body: |-
   restart. A refused profile still stops the start. The merge-state reader parks a pull request
   after 6 failed reads, and a topic after 6 failed resolutions. It then tries once an hour while a
   session subscribes, and once more on an event of the pull request, a new subscriber, an answer
-  after 3 or more failed queries in a row on its installation, or a reader start. After 6 fast
-  re-reads of an UNKNOWN merge state, the reader reads it again every 10 minutes while a session
-  subscribes, and at once on an event, a new subscriber or a reader start. Deploy the listener and
-  Dispatch together: until both run this version, a listener of an older version drops the new
-  record fields when it writes a record, and the reader then retries as before.
+  after 3 or more failed or unsent queries in a row on its installation, or a reader start. After
+  6 fast re-reads of an UNKNOWN merge state at one head and base (a new head or a push to the base
+  starts 6 more), the reader reads it again every 10 minutes while a session subscribes, and once
+  more on another event, a new subscriber or a reader start, when the reader before would have
+  read it. Deploy the listener and Dispatch together: until both run this version, a listener of an
+  older version drops the new record fields when it writes a record, and the reader then retries
+  as before.
 time: 2027-01-01T00:48:18Z
 custom:
     Issue: INFRA-3663
