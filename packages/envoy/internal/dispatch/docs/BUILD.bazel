@@ -555,6 +555,7 @@ go_test(
         "commit_classification_hooks_test.go",
         "commit_classification_test.go",
         "commit_failure_test.go",
+        "commit_time_test.go",
         "compaction_backoff_test.go",
         "compaction_large_test.go",
         "compaction_owner_return_test.go",
