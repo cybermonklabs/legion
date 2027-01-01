@@ -276,7 +276,11 @@ func (s *SessionConsumers) readDelivered(ctx context.Context) error {
 	}
 }
 
-// Flush waits for the connection's server to process the messages sent before it.
+// Flush waits for the connection's server to process the messages sent before it. It returns ctx's
+// error once ctx ends, also while nats.go holds its connection lock through a reconnect's dial and
+// handshake, since the flush runs on a goroutine of its own and is waited for within ctx (Bounded).
+// ctx must carry a deadline: nats.go refuses a flush under a ctx with none
+// (nats.ErrNoDeadlineContext), and Flush then answers that error.
 func (s *SessionConsumers) Flush(ctx context.Context) error {
 	_, _, err := Bounded(ctx, nil, func() (struct{}, error) { return struct{}{}, s.client.Connection().FlushWithContext(ctx) })
 	return err

@@ -93,7 +93,8 @@ const (
 	// list: its grant is narrower than KVWrite (natsgrant.ListenerState). The topology table owns
 	// its name and declares the same retention policy. Each pod of a machine also keeps there the
 	// failed renewals of role claims it recorded (ListenerRenewalFailurePrefix), which every pod of
-	// the machine reads.
+	// the machine reads. Its keys also name the standby marks of pods that deliver without the lease
+	// (ListenerStandbyPrefix), which no listener of this build writes yet.
 	ListenerStateBucket = topology.ListenerStateBucket
 	// LastSeenBucket is for each session's last-seen record (LastSeenPrefix). No listener of this
 	// build opens it yet; the listener of dispatch://INFRA-557 and dispatch://INFRA-6344 will, so
