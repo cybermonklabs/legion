@@ -138,10 +138,10 @@ func (w *workflowRuntime) listingProof(ctx context.Context, recorded *record.Iss
 func (w *workflowRuntime) listedTodoAfterParentStop(ctx context.Context, recorded record.Issue, listed intake.DispatchIssue, change *intake.StatusChange, events []json.RawMessage) (todoProof, error) {
 	if recorded.Phase != phase.Done || recorded.Status != record.DoneStatus ||
 		!claim.IsTreeRoot(recorded.Key, recorded.Tree) || !claim.KeyOfProject(recorded.Project, listed.Parent) ||
-		intake.ParentKey(recorded.Parent) != listed.Parent || change == nil || change.Seq != listed.Seq || change.Person() == "" {
+		intake.ParentKey(recorded.Parent) != listed.Parent || listed.Status != "todo" || change == nil || change.Person() == "" {
 		return todoProof{}, nil
 	}
-	passes, err := intake.ListedTodoPassesParentStop(events, recorded.Key, listed.Parent, recorded.LastDispatchSeq, change.Seq)
+	passes, err := intake.ListedTodoPassesParentStop(events, recorded.Key, listed.Parent, recorded.LastDispatchSeq, change.Seq, listed.Seq)
 	if err != nil || !passes {
 		return todoProof{}, err
 	}
