@@ -22,6 +22,10 @@ Two other claims are still a Sandbox's and are untouched by this release:
 the project controller's, `issue-legion-<project>-controller` (`IssueClaimName`, from its Sandbox's one `issue` template, [Daemon-launched controller](daemon-launched-controller.md#daemon-launched-controller)), and each repository cache's, `cache-<cache sandbox>` ([The repository cache](the-repository-cache.md#the-repository-cache)).
 Neither holds an issue's clone or workspace.
 
+A saved report of an agent (`acp_roles`) that has no final answer of Dispatch yet would be lost with the disk.
+So the update round and a launch keep a live pod for as long as its launchers tell of such a report, and for five minutes when it is not known if the disk holds one.
+The same holds for a kept volume that the next pod does not keep, or keeps in another class or size.
+
 Every end of an issue pod is therefore the end of that pod's disk, and the ends are these:
 
 - **a launch replaces the pod**, because it cannot run the launching role as a pod created now would and no worker in it can be asked to push first:
@@ -48,7 +52,7 @@ Every end of an issue pod is therefore the end of that pod's disk, and the ends 
   No pod that a live claim of an issue in the workflow holds is released for idle time, and the next start of a claim of the issue brings a new pod, whose workspace provisioning makes from the issue's pushed branch;
 
 - **the tree's root leaves the workflow**: the tree lingers, and every issue of it gets the same durable suspend effect, a child still in progress included (`beginLinger`, `internal/workflow/linger.go`).
-  An issue whose retro or open production check keeps an agent is the exception, and its pod stays for that agent.
+  An issue whose retro keeps an agent is the exception, and its pod stays for that agent.
   Where the operator runs a tree under the root's key, the root leaves that tree alone and no pod goes (`leaveUnderOperator`);
 
 - **the project is released**: the release asks the roles of each issue pod whose work needs it to push, stops the pod's claims and deletes its Sandbox by the same suspension (`stopAndDelete`, `internal/daemon/projectrelease_pod.go`; [Releasing a project's pods](releasing-a-projects-pods.md)).
@@ -198,14 +202,13 @@ If the new pod can reuse a complete checkout for the same repository on its kept
 The daemon still checks the cache resources that provisioning needs.
 A repository correction needs a new checkout and can still wait for the cache pod.
 A cache pod that needs to restart does not count as ready for the replacement, even if it can still serve requests.
-If an unready cache or an unreadable replacement repository keeps a round over breaking drift from opening for `pod_update_grace_minutes`, the daemon sends a `pod-wait-held` notice to the controller.
-The notice names the pod, the drift kinds, and what held the opening.
-It is sent once for each distinct failure while the hold lasts.
-A sweep that skips the check because of a project limit does not restart the wait.
+While an unready cache or an unreadable replacement repository keeps a round over breaking drift from opening, each sweep writes one line that names the issue, the round, the pod and what holds the opening:
+`supervise: the pod update round waits for the replacement repository cache before opening`, or `supervise: no update round opens while the replacement's repository is unread`.
+Nobody is told: the controller's only automatic notices are of an issue's creation, its close and its priority change.
 No round is open yet.
 The round and its opening log name every kind of drift, including kinds that drain.
 A round found open at a boot whose first reading holds a kind that breaks, or that a start waits on, goes on, its reasons written again.
-A round that only a claim's wait opened can end at that first reading as one over drift that drains: the claim keeps the pod it waits on in memory only, so the restarted daemon reads no wait until the claim's next try is refused; the sweep after that try opens the round again.
+A round that only a claim's wait opened can end at that first reading as one over drift that drains: the claim keeps the pod it waits on in memory only, so the restarted daemon reads no wait until the claim's next try is refused; the walk of the pod updates that the refused try asks for, or else the next sweep, opens the round again.
 
 What the sweep then opens is one round per issue, since every role of an issue shares its one pod (`reconcilePodUpdates`, `packages/daemon/internal/daemon/podupdate.go`).
 The round is recorded on every claim of the issue that has a session and is not over (queued with its issue out of the workflow for good), since its agent has run and may hold unpushed work, and on a claim whose launch waits on the round's pod, with a session or with none (`postedClaims`).
@@ -256,7 +259,7 @@ The id is what makes the answer that round's:
 the daemon takes an answer only for the round the claim is in now and refuses any other, naming both ids, so an answer given to a message the role read before the round changed counts for nothing.
 
 The round stops waiting for its roles at its bound, `pod_update_grace_minutes` after it opened (a `legion.yaml` key, a decimal number of minutes, 30 by default), whatever its roles answered (`roundBound`).
-An answer only brings that moment forward: once every claim the round asks has answered (`waitingClaims`), no claim of the issue is in a turn and no claim holds the round by its activity report, the next sweep can end the round before its bound (`roundEnd.holding` in `packages/daemon/internal/daemon/podupdate.go`).
+An answer only brings that moment forward: once every claim the round asks has answered (`waitingClaims`), no claim of the issue is in a turn and no claim holds the round by its activity report, the walk of the pod updates that each answer asks for, or else the next sweep, can end the round before its bound (`roundEnd.holding` in `packages/daemon/internal/daemon/podupdate.go`, `podRoundPass`).
 A claim holds the round by its report while it runs a process — its state is neither `failed` nor `queued`, the state of a claim whose session ended, with no launch since — it records a process in the round's pod, and its last activity report names a subagent or a background job that runs, or it has sent no report since its last turn started; a claim the round has not asked is weighed too, such as a role launched into the pod after the round opened.
 That report is the one the close of a left pod reads ([Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)): what the role's plugin last sent to `POST /legion/v1/claims/activity` about its session's own subagents and background jobs.
 This applies even to claims the round has not asked, such as a role launched after the round opened.
@@ -367,7 +370,7 @@ A round open longer than `pod_update_grace_minutes` would also be past its bound
 So each role of such a round that has not answered is asked by this release at the first sweep that finds it ready, and again at a later sweep while no ask has reached its session, and the round ends `pod_update_grace_minutes` after the deploy at the latest.
 The reset keeps each answer (`update_signalled_at`), the answers that the earlier release took from the end of a turn included, and this release asks no role whose claim holds an answer (`unaskedClaims`).
 The notice mark goes too, because the earlier release set it for another notice under the old clock.
-If the mark stayed, it would stop the one `update-stalled` notice that this release gives past the new bound.
+If the mark stayed, it would stop the one notice of the stalled round that the daemon gives past the new bound.
 The earlier release's `update:` task can still wait on the claim.
 This release drops that task and never sends it, whichever round the task names (`sendPending` in `supervise/delivery.go`).
 The text of that task can tell the role that the end of its turn is its answer, and this release reads no end of a turn as an answer.
@@ -393,10 +396,13 @@ The sweep opens every round of its tick before it makes any pod replacement, and
 a replacement waits its pod out, its call up to a sweep interval, so one made where it is decided would hold every issue behind it in the walk until it finished.
 What the last sweep decided under the two limits is one line of `legion claims list` ([Contract discipline](contract-discipline.md#contract-discipline)).
 
-A round that outlives its bound is told to the project's controller once, as an `update-stalled` notice, when the bound has passed and something still holds the round (`tellLateRound`, `tellUpdateStalled`).
+A round that outlives its bound is told to the issue's architect once, as a `message-refused` notice, when the bound has passed and something still holds the round (`tellLateRound`, `tellUpdateStalled`).
+The controller gets no notice of it: its only automatic notices are of an issue's creation, its close and its priority change.
 What holds it is a pod replacement the cluster refuses (`ReplacePod`, or `ReplaceIssuePod` below), a role's machine that is deciding something when the replacement tries to hold its process a sweep interval or more after the bound (`holdRoundMembers`, `busyMemberReason`; at the bound itself the replacement waits one sweep for such a machine), a pod the runtime cannot read (`tellUnreadPod`), no claim recording a process in the round's pod or in any pod (`roundWithNoProcessInItsPod`, `tellPodlessRound`), or claims recording two pods at once.
 A repository cache that is not ready is named when it holds back a replacement.
-Its `reason` names that hold, and the notice names the issue, the round, the pod, the drift and every claim of the issue with a session that has not failed, a claim the round passed over included, with that claim's state and whether it answered (`noticeClaims`).
+The notice's text names the round, the issue, the pod, what holds the round, the round's reasons, and every claim of the issue with a session that has not failed, a claim the round passed over included, with that claim's role, state and whether it answered (`noticeClaims`, `updateStalledWords`).
+It ends by telling the architect that only the controller can stop or retry a role or replace the pod, and that it asks the controller with `escalate` where the round needs that.
+The daemon also logs the round as `supervise: an update round is held past its bound; the issue's architect is told`.
 No process in the round's pod holds a round past its bound only where the runtime cannot say which pod the issue's Sandbox holds, or where the replacement by issue below is refused or not offered.
 A pod the runtime cannot read decides nothing, so the round waits for a read that succeeds.
 One round is told once, however many sweeps find it open.

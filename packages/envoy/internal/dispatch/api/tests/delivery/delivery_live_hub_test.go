@@ -16,14 +16,12 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -445,9 +443,7 @@ func TestAReconnectCatchesUpWhatTheListenerMissed(t *testing.T) {
 
 func patchHubIssue(t *testing.T, handler http.Handler, key string, patch map[string]any) {
 	t.Helper()
-	if response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, patch, "alice"); response.Code != http.StatusOK {
-		t.Fatalf("patch %s %v: status = %d, body = %s", key, patch, response.Code, response.Body.String())
-	}
+	apitest.ChangeIssue(t, handler, key, patch, "alice")
 }
 
 func prNaming(n int, merged time.Time, issue string) delivery.DeliveryPullRequest {
@@ -619,7 +615,7 @@ func TestASessionWriteDuringAViewsReadThatItsAnswerDoesNotShowRecomputesNothing(
 	testwait.Receive(t, "the timeline view's first recompute, held between its read and its answer", reading)
 
 	start := rig.Mark()
-	written := testserver.AppendHubEvent(t, rig, core.OwnerEventForTest(core.ProjectOwnerForTest("HUB"), "user_state.updated",
+	written := testserver.AppendHubEvent(t, rig, core.OwnerEventForTest(issuekit.ProjectOwnerForTest("HUB"), "user_state.updated",
 		model.Actor{Kind: "session", ID: "session-not-shown"}, model.UserStateEventPayload{}))
 	rig.WaitForEvent(t, start, "the session's event on the hub's feed", func(note core.DeliveryHubNoteForTest) bool {
 		return core.DeliveryHubNoteWhatForTest(&note) == "event" && core.DeliveryHubNoteEventIDForTest(&note) == written.ID
@@ -708,14 +704,10 @@ func TestAnUnownedP0ChangeReachesEveryTimelineAndMeasuresView(t *testing.T) {
 			created = testserver.CreateHubIssue(t, rig.Handler, map[string]any{"title": "Production is down", "priority": 0})
 		}},
 		{"a P0 claimed", func() {
-			if response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+created+"/claim", map[string]any{}, "alice"); response.Code != http.StatusOK {
-				t.Fatalf("claim: status = %d, body = %s", response.Code, response.Body.String())
-			}
+			apitest.ClaimIssue(t, rig.Handler, created, map[string]any{}, "alice")
 		}},
 		{"a claimed P0 released", func() {
-			if response := apitest.DispatchRequest(t, rig.Handler, http.MethodDelete, "/api/v1/issues/"+created+"/claim", nil, "alice"); response.Code != http.StatusOK {
-				t.Fatalf("release: status = %d, body = %s", response.Code, response.Body.String())
-			}
+			apitest.ReleaseIssueClaim(t, rig.Handler, created, nil, "alice")
 		}},
 		{"a P0 closed", func() { patchHubIssue(t, rig.Handler, created, map[string]any{"status": "done"}) }},
 		{"a P1 raised to P0", func() { patchHubIssue(t, rig.Handler, seed, map[string]any{"priority": 0}) }},
@@ -765,7 +757,7 @@ func TestAnArchitectureSyncReachesEveryView(t *testing.T) {
 	conn.FirstSnapshots(t, "t", "m", "p")
 	rig.SettlePastQuiet(t)
 	start := rig.Mark()
-	testserver.AppendHubEvent(t, rig, core.OwnerEventForTest(core.ProjectOwnerForTest("HUB"), "architecture.synced", model.Actor{Kind: "system", ID: "architecture-importer"}, model.ArchitectureSyncedEventPayload{Commit: "c2"}))
+	testserver.AppendHubEvent(t, rig, core.OwnerEventForTest(issuekit.ProjectOwnerForTest("HUB"), "architecture.synced", model.Actor{Kind: "system", ID: "architecture-importer"}, model.ArchitectureSyncedEventPayload{Commit: "c2"}))
 	rig.PassQuiet(t)
 	for _, kind := range []string{core.DeliveryLiveTimelineForTest, core.DeliveryLiveMeasuresForTest, core.DeliveryLivePipelineForTest} {
 		rig.WaitFor(t, start, "the "+kind+" view's recompute", func(note core.DeliveryHubNoteForTest) bool {
@@ -783,7 +775,7 @@ func TestAResetEventLogIsCaughtAndEveryViewRecomputed(t *testing.T) {
 	rig := testserver.NewStillHubRig(t, nil)
 	apitest.SeedHubSettings(t, rig.Database)
 	key := testserver.CreateHubIssue(t, rig.Handler, map[string]any{"title": "Ship widgets"})
-	testserver.AppendHubEvents(t, rig, 299, core.OwnerEventForTest(core.ProjectOwnerForTest("HUB"), "user_state.updated", model.Actor{Kind: "user", ID: "alice"}, model.UserStateEventPayload{}))
+	testserver.AppendHubEvents(t, rig, 299, core.OwnerEventForTest(issuekit.ProjectOwnerForTest("HUB"), "user_state.updated", model.Actor{Kind: "user", ID: "alice"}, model.UserStateEventPayload{}))
 	apitest.UpsertPR(t, rig.Database, prNaming(1, rig.Clock.Now().Add(-3*time.Hour), key))
 	conn := testserver.NewFakeLiveConn()
 	rig.Hub.Subscribe(conn, testserver.SubscribeFrame("t", testserver.PresetView(core.DeliveryLiveTimelineForTest, 7, "")))
@@ -1067,15 +1059,15 @@ func subscribeOnItsOwn(t *testing.T, hub *core.DeliveryHubForTest, conn core.Del
 	return id, testwait.Receive(t, "the subscribe's answer", subscribed)
 }
 
-// A hub whose wait has begun answers a subscribe that would start a generation with nothing, though
-// the server's lifetime has not ended, and starts no goroutine for it: shutdown waits for the hub's
-// goroutines before the pool closes (server.waitBackground), and a generation started once that
-// wait has returned would read the database while the pool closes.
+// A hub whose server stopped admission answers a subscribe that would start a generation with
+// nothing, though the server's lifetime has not ended, and starts no goroutine for it: shutdown
+// waits for the hub's goroutines before the pool closes (server.waitBackground), and a generation
+// started once that wait has returned would read the database while the pool closes.
 // If this test fails because it is brittle, delete it.
 func TestASubscribeAfterTheHubClosedStartsNoGeneration(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewStillHubRig(t, nil)
-	testwait.Returns(t, "the hub's wait, with no generation running", core.DeliveryHubWaitFuncForTest(rig.Hub))
+	testwait.Returns(t, "the server's stop and join, with no generation running", rig.Join)
 
 	conn := testserver.NewFakeLiveConn()
 	subscriber, subscribed := subscribeOnItsOwn(t, rig.Hub, conn, testserver.SubscribeFrame("t", testserver.PresetView(core.DeliveryLiveTimelineForTest, 7, "")))
@@ -1088,7 +1080,7 @@ func TestASubscribeAfterTheHubClosedStartsNoGeneration(t *testing.T) {
 	if started {
 		t.Fatal("the refused subscribe started a generation of the hub; want none")
 	}
-	if workers := goroutinesStartedBy(subscriber); len(workers) != 0 {
+	if workers := apitest.GoroutinesStartedBy(subscriber); len(workers) != 0 {
 		t.Fatalf("the refused subscribe started %d goroutines; want none:\n%s", len(workers), strings.Join(workers, "\n\n"))
 	}
 	if sent := len(conn.Frames); sent != 0 {
@@ -1096,9 +1088,9 @@ func TestASubscribeAfterTheHubClosedStartsNoGeneration(t *testing.T) {
 	}
 }
 
-// The hub's wait holds for a view's read that still runs after its generation has ended: shutdown
+// The server's join holds for a view's read that still runs after its generation has ended: shutdown
 // waits for the hub before the pool closes (server.waitBackground), and that read uses the pool. The
-// test holds a view's first read, closes the view, and lets the read go once the wait is parked.
+// test holds a view's first read, closes the view, and lets the read go once the join is parked.
 // If this test fails because it is brittle, delete it.
 func TestTheHubsCloseWaitsForARunningViewRead(t *testing.T) {
 	t.Parallel()
@@ -1113,9 +1105,44 @@ func TestTheHubsCloseWaitsForARunningViewRead(t *testing.T) {
 	}
 	point.Wait(t, "recompute position")
 	rig.Hub.Close(conn)
-	waited := apitest.WaitParkedIn(t, "the hub's wait", core.DeliveryHubWaitFuncForTest(rig.Hub), "core.(*DeliveryHub).Wait", "a view's read was still held")
+	waited := apitest.WaitParkedIn(t, "the server's join", rig.Join, "api.(*server).waitBackground", "a view's read was still held")
 	point.proceed()
-	testwait.Receive(t, "the hub's wait to return once the view's read ended", waited)
+	testwait.Receive(t, "the server's join to return once the view's read ended", waited)
+}
+
+// The server's join holds for the change mover's own move, and its stop refuses the mover another
+// one: a move uses the pool, which closes once the join has returned (server.waitBackground). The
+// test holds the change log's lock, so the mover's move waits for it, first when the join begins and
+// then again once it has returned.
+// If this test fails because it is brittle, delete it.
+func TestTheServersJoinHoldsForTheChangeMoversMoveAndItsStopRefusesTheNext(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewStillHubRig(t, nil)
+	mover := rig.Hub.Server.DeliveryChanges
+	requireRefused := func() {
+		t.Helper()
+		if _, err := rig.Database.Pool.Exec(t.Context(), `insert into delivery_changes_pending (kind, repo, ref) values ('issue_facts', 'HUB', 'HUB-1')`); err != nil {
+			t.Fatalf("leave a change waiting for its move: %v", err)
+		}
+		if moved, refused, err := mover.Move(t.Context()); err != nil || !refused || moved != 0 {
+			t.Fatalf("a move with the change log's lock held: moved %d, refused %t, %v; want it refused", moved, refused, err)
+		}
+	}
+
+	lock := deliverytest.HoldChangeLog(t, rig.Database)
+	requireRefused()
+	deliverytest.AwaitChangeLogTurn(t, rig.Database)
+	waited := apitest.WaitParkedIn(t, "the server's join", rig.Join, "api.(*server).waitBackground", "the mover's move still waited for the change log's lock")
+	if err := lock.Commit(t.Context()); err != nil {
+		t.Fatalf("give the change log's lock back: %v", err)
+	}
+	testwait.Receive(t, "the server's join to return once the mover's move ended", waited)
+
+	deliverytest.HoldChangeLog(t, rig.Database)
+	requireRefused()
+	if running := mover.Work().Running(); running != 0 {
+		t.Fatalf("a move refused once the server had stopped started %d moves of the mover's own, want none", running)
+	}
 }
 
 func TestAnEventAnotherTaskCommittedReachesThisHub(t *testing.T) {
@@ -1360,6 +1387,63 @@ func TestFreshnessIsSentOnlyWhenItsVerdictChanges(t *testing.T) {
 	}
 	rig.WaitFreshnessHeard(t, "the hub to hear the pass that cleared the stale sources", reconciledAt(passed))
 	conn.Empty(t, "the frame clearing the stale sources")
+}
+
+// TestAStaleLimitThatPassesWhileTheWorkerReadsTheClockIsStillSent moves the clock past the limit of the last
+// reconcile right after one of the worker's readings that follow the hub's first read. Until that read ends the hub
+// knows no reconcile, so no timer for the limit stands: where the worker judged just before the limit, only a timer
+// for a moment that has passed since makes it judge again.
+func TestAStaleLimitThatPassesWhileTheWorkerReadsTheClockIsStillSent(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		reading int32
+	}{{"after the look for a view that is due", 1}, {"after the judgement", 2}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			clock := testserver.NewStillHubClock()
+			limit := clock.Now().Add(time.Second)
+			var left atomic.Int32
+			clock.On = clocktest.WithNow(clock.Fake, func() time.Time {
+				at := clock.Fake.Now()
+				if left.Load() > 0 && left.Add(-1) == 0 {
+					clock.Fake.Set(limit.Add(time.Second))
+				}
+				return at
+			})
+			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+			apitest.SeedHubSettings(t, database)
+			if err := delivery.RecordReconcileSuccess(t.Context(), database.Pool, limit.Add(-core.DeliveryStaleAfterForTest)); err != nil {
+				t.Fatalf("record a reconcile: %v", err)
+			}
+			var pause *notePause
+			var ended sync.Once
+			rig := testserver.HubOn(t, handler, database, deps, clock, func(hub *core.DeliveryHubForTest) {
+				pause = pauseNotes(hub)
+				observe := *core.DeliveryHubObserveForTest(hub)
+				*core.DeliveryHubObserveForTest(hub) = func(note core.DeliveryHubNoteForTest) {
+					observe(note)
+					if core.DeliveryHubNoteWhatForTest(&note) == "recompute end" {
+						ended.Do(func() { left.Store(row.reading) })
+					}
+				}
+			})
+			read := pause.At(testserver.NoteIs("recompute read"))
+			conn := testserver.NewFakeLiveConn()
+			rig.Hub.Subscribe(conn, testserver.SubscribeFrame("p", testserver.PresetView(core.DeliveryLiveTimelineForTest, 7, "")))
+			read.Wait(t, "of the hub's first read")
+			testwait.Until(t, "the intake to owe nothing while the first read is held", func() (string, bool) {
+				owes := rig.IntakeOwes()
+				return owes, owes == ""
+			})
+			read.proceed()
+			conn.Snapshot(t, "p")
+			stale := conn.Freshness(t, "the freshness frame naming the stale sources")
+			if !slices.Equal(stale.Stale, []string{"prs", "runs", "ci"}) {
+				t.Fatalf("the stale freshness frame names %v, want [prs runs ci]", stale.Stale)
+			}
+		})
+	}
 }
 
 func TestAnUnfetchablePullRequestSendsAFreshnessFrame(t *testing.T) {
@@ -1717,38 +1801,16 @@ func TestALongReconcileErrorReachesThePageWhole(t *testing.T) {
 	})
 }
 
-func listenWithNoRights(t *testing.T, database *store.Store, channel string) *pgx.Conn {
-	t.Helper()
-	ctx := testwait.Context(t)
-	role, password := "listener_"+strings.ReplaceAll(uuid.NewString(), "-", ""), uuid.NewString()
-	if _, err := database.Pool.Exec(ctx, "create role "+role+" login password '"+password+"'"); err != nil {
-		t.Fatalf("create the listening login (this test needs a role that may create roles): %v", err)
-	}
-	testcleanup.Add(t, func() {
-		if _, err := database.Pool.Exec(context.Background(), "drop role "+role); err != nil {
-			t.Errorf("drop the listening login: %v", err)
-		}
-	})
-	config := database.Pool.Config().ConnConfig.Copy()
-	config.User, config.Password = role, password
-	conn, err := pgx.ConnectConfig(ctx, config)
-	if err != nil {
-		t.Fatalf("connect the listening login: %v", err)
-	}
-	testcleanup.Add(t, func() { _ = conn.Close(context.Background()) })
-	if _, err := conn.Exec(ctx, "listen "+channel); err != nil {
-		t.Fatalf("listen on %s: %v", channel, err)
-	}
-	return conn
-}
-
 func TestALoginThatListensHearsNoReconcileErrorAndThePageShowsItWhole(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	rig := testserver.NewHubRig(t, nil)
 	apitest.SeedHubSettings(t, rig.Database)
 	pool := rig.Database.Pool
-	login := listenWithNoRights(t, rig.Database, "delivery_freshness")
+	login := storetest.LoginWithNoRights(t, rig.Database)
+	if _, err := login.Exec(ctx, "listen delivery_freshness"); err != nil {
+		t.Fatalf("listen on delivery_freshness: %v", err)
+	}
 	conn := testserver.NewFakeLiveConn()
 	rig.Hub.Subscribe(conn, testserver.SubscribeFrame("m", freshnessRange()))
 	conn.Snapshot(t, "m")
@@ -2155,6 +2217,28 @@ func TestAChangeOutsideAWindowRecomputesNothing(t *testing.T) {
 	}
 }
 
+// TestAReaderWhoWaitsForAReadIsToldNothingOfTheReadBefore: a read finds no settings, and they are
+// written before the hub answers it. A reader who misses a project joins meanwhile. The page that asked
+// is told that delivery is not configured. The one that joined gets the timeline.
+func TestAReaderWhoWaitsForAReadIsToldNothingOfTheReadBefore(t *testing.T) {
+	t.Parallel()
+	var pause *notePause
+	rig := testserver.NewStillHubRig(t, func(hub *core.DeliveryHubForTest) { pause = pauseNotes(hub) })
+	refused := pause.At(testserver.NoteIs("recompute read"))
+	view := testserver.PresetView(core.DeliveryLiveTimelineForTest, 7, "")
+	asked, joined := testserver.NewFakeLiveConn(), testserver.NewFakeLiveConn()
+	rig.Hub.Subscribe(asked, testserver.SubscribeFrame("p", view))
+	refused.Wait(t, "of the read without settings")
+	apitest.SeedHubSettings(t, rig.Database)
+	joining := testserver.SubscribeFrame("p", view)
+	joining.MissesProject = true
+	rig.Hub.Subscribe(joined, joining)
+	refused.proceed()
+
+	asked.Refusal(t, "p", "DELIVERY_NOT_CONFIGURED")
+	joined.Snapshot(t, "p")
+}
+
 func TestNotConfiguredIsAnErrorFrameThenASnapshotOnceConfigured(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewStillHubRig(t, nil)
@@ -2179,7 +2263,8 @@ func TestNotConfiguredIsAnErrorFrameThenASnapshotOnceConfigured(t *testing.T) {
 // TestALegionBoardsSnapshotAndDeltasLandOnItsGET: the fourth view kind holds the hub's own rule —
 // the snapshot plus every delta a page applies is the GET route's body — through a record of the
 // daemon the Legion intake announces (legion.StateChannel) and through a write of one of the
-// board's issues, the two things that move it.
+// board's issues, the two things that move it. A reader who does not see every project resumes the
+// board with a delta, as each other reader does.
 func TestALegionBoardsSnapshotAndDeltasLandOnItsGET(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewStillHubRig(t, nil)
@@ -2204,16 +2289,17 @@ func TestALegionBoardsSnapshotAndDeltasLandOnItsGET(t *testing.T) {
 	rig.Clock.Advance(core.ViewQuietForTest)
 	held = testserver.RequireLandsOnRead(t, rig.Handler, rig.Database, core.LegionBoardViewForTest, held, conn.Delta(t, "b"), "")
 
-	patched := apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v1/issues/INFRA-4",
-		map[string]any{"title": "The reviewer's child"}, "alice")
-	if patched.Code != http.StatusOK {
-		t.Fatalf("retitle the card's issue: status=%d body=%s", patched.Code, patched.Body.String())
-	}
+	apitest.ChangeIssue(t, rig.Handler, "INFRA-4", map[string]any{"title": "The reviewer's child"}, "alice")
 	rig.PassQuiet(t)
 	held = testserver.RequireLandsOnRead(t, rig.Handler, rig.Database, core.LegionBoardViewForTest, held, conn.EventDelta(t, rig.Database, "b"), "")
 	if !strings.Contains(string(held), "The reviewer's child") {
 		t.Fatalf("the board a page holds after the deltas does not carry the new title: %s", held)
 	}
+
+	resumed, frame := testserver.NewFakeLiveConn(), testserver.SubscribeFrame("b", testserver.LegionView("INFRA"))
+	frame.MissesProject, frame.Resume = true, &core.DeliveryLiveResume{Seq: snapshot.Seq, Revs: snapshot.Revs}
+	rig.Hub.Subscribe(resumed, frame)
+	testserver.RequireLandsOnRead(t, rig.Handler, rig.Database, core.LegionBoardViewForTest, snapshot.Body, resumed.Delta(t, "b"), "")
 }
 
 // TestALegionBoardOfAProjectWithNoDaemonIsRefusedOnce: a view of a project that names no daemon is

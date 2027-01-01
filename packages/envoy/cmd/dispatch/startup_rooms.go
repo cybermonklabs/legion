@@ -10,13 +10,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 )
 
-const roomKeysInfo = "dispatch document rooms v1"
-
 func (state *startupState) connectRooms(keys auth.SigningKeys) roombus.Transport {
 	if state.boot.NATSDisabled {
 		return roombus.None()
 	}
-	rooms, err := envoybus.ConnectRooms("dispatch-rooms", state.envoyConfig.Envoy.NatsURLs, state.env.lookup, state.boot.NATSCredential, keys.Derive(roomKeysInfo), state.natsTries.After(state.natsClient))
+	rooms, err := envoybus.ConnectRooms("dispatch-rooms", state.envoyConfig.Envoy.NatsURLs, state.env.lookup, state.boot.NATSCredential, keys.Derive(roombus.KeysInfo), state.natsTries.After(state.natsClient))
 	if err != nil {
 		slog.Error("dispatch: connect the room bus", "error", err)
 		state.exitBoot()
@@ -29,11 +27,11 @@ func (state *startupState) closeRooms() {
 	if state.rooms == nil {
 		return
 	}
-	closeNATSOnExit(clock.Real(), "rooms", func() {
+	closeNATSOnExit(clock.Real(), natsExitClient{"rooms", func() {
 		if err := state.rooms.Close(); err != nil {
 			slog.Warn("dispatch: close the room bus", "error", err)
 		}
-	})
+	}})
 }
 
 func closeTogether(closes ...func()) {

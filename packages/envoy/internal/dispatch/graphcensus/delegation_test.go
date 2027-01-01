@@ -7,12 +7,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestDelegatedCommentOwnerCensusAndSizing(t *testing.T) {
 	writes := newAddressingWrites(t)
 	writes.createIssue(t, "CENS-1", 1, "U", model.Actor{Kind: "user", ID: "alice"})
 	owner := "Carol"
+	facts.LetRowsDiffer(t, writes.database.Pool)
 	for _, test := range []struct {
 		name    string
 		actor   model.Actor

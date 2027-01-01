@@ -36,10 +36,10 @@ import type { GanttArrow, GanttBars, GanttCycle, GanttLayout, GanttRow } from ".
  * The Gantt chart draws rows of its own type (`GanttRow`) on one time axis, as `planChart`
  * (`plan-order.ts`) lays them out.
  * The Plan view draws the plan's tasks with it (`PlanFilterBody.tsx`). Its caller hands it
- * the words of each row (`renderLabel`, `renderFacts`, `renderCycle` and `third`), the handlers
- * of a row's focus and Enter (`onFocusRow`, `onEnterRow`), the landing on the row the address
- * names (`land`, `onLand`). Its keys are `useGanttKeys` (`gantt-keys.ts`), and its axis's words
- * and time marks are drawn by `GanttTimeMarks.tsx`.
+ * the words of each row (`children`, by the part of the row), the handlers of a row's focus and
+ * Enter (`onFocusRow`, `onEnterRow`), the landing on the row the address names (`land`,
+ * `onLand`). Its keys are `useGanttKeys` (`gantt-keys.ts`), and its axis's words and time marks
+ * are drawn by `GanttTimeMarks.tsx`.
  *
  * The chart draws its head row, then its rows in the layout's order, with the arrows over them.
  * The head row's groups are, in this order: the heading over the rows' labels; the axis, with
@@ -76,7 +76,7 @@ import type { GanttArrow, GanttBars, GanttCycle, GanttLayout, GanttRow } from ".
  * `Date.prototype.toISOString` writes it.
  *
  * The chart measures its head row's axis column, and tells its caller how many ticks that column
- * allows (`onAxisTicks`, `axisTicksFor`): one for each 48 px of it and never more than 12, and
+ * allows (`onAxisTicks`, `axisTicksFor`): one for each 3 rem of it and never more than 12, and
  * none to tell where no column is drawn, at 760 px and below.
  *
  * It is a tree, named as the outline is, and its rows are its items: the outline's own keys work
@@ -104,14 +104,19 @@ import type { GanttArrow, GanttBars, GanttCycle, GanttLayout, GanttRow } from ".
  * must. Due words have their own band in the track so neither bar can cover them.
  */
 
-/** The most ticks the axis allows on a column `width` px wide: one for each 48 px of it, and
- *  never more than 12 (R4). */
-export function axisTicksFor(width: number): number {
-  return Math.min(12, Math.floor(width / 48));
+/** The most ticks the axis allows on a column `width` px wide in a font of `rem` px: one for each
+ *  3 rem of it, as the ticks' words grow with the font, and never more than 12 (R4). */
+export function axisTicksFor(width: number, rem: number): number {
+  return Math.min(12, Math.floor(width / (3 * rem)));
 }
+
+export type GanttPart =
+  | { readonly kind: "cycle"; readonly rows: readonly GanttRow[] }
+  | { readonly kind: "facts" | "label" | "third"; readonly row: GanttRow };
 
 /** What the chart is drawn from: its layout, the words of its rows, and its caller's handlers. */
 export interface GanttChartProps {
+  readonly children: (part: GanttPart) => ReactNode;
   /** Whether the chart draws the row of `key`: every row unless the caller says otherwise. A
    *  cycle is drawn where any of its rows is. A row not drawn is still a row of the layout, so
    *  a row that waits on it names it. */
@@ -133,21 +138,11 @@ export interface GanttChartProps {
   readonly onFocusRow: (key: string) => void;
   /** Lands on `row`, the element of the row the address names (`land`), by that row's key. */
   readonly onLand: (row: HTMLElement, key: string) => void;
-  /** A cycle's line, which its row draws in place of a label, facts and a track. */
-  readonly renderCycle: (rows: readonly GanttRow[]) => ReactNode;
-  /** A row's line of facts. */
-  readonly renderFacts: (row: GanttRow) => ReactNode;
-  /** A row's label, also drawn after "Waits on" in the track of a row that waits on it. */
-  readonly renderLabel: (row: GanttRow) => ReactNode;
   /** The row the address names: the row a cycle's row stands for where it is one of its own. */
   readonly reveal: string | undefined;
   /** The marks a row's element spreads, by the key of the row it stands for. */
   readonly rowMarks: (key: string) => Readonly<Record<string, string>>;
-  /** A third column, with its heading. */
-  readonly third?: {
-    readonly heading: string;
-    readonly render: (row: GanttRow) => ReactNode;
-  };
+  readonly thirdHeading?: string;
   /** The reader's time zone, which the ticks and the due mark name their times in. */
   readonly timeZone: string;
 }
@@ -166,7 +161,7 @@ const CHART_COLUMNS =
 const CHART_COLUMNS_TWO =
   "grid min-w-0 grid-cols-[330px_minmax(0,1fr)] max-[1241px]:grid-cols-[260px_minmax(0,1fr)]";
 
-const CAP = `text-xs leading-4 font-semibold tracking-[0.08em] uppercase ${pageQuietText}`;
+const CAP = `text-xs font-semibold ${pageQuietText}`;
 
 const FOCUSED =
   "bg-page-step-tint shadow-[inset_3px_0_0_var(--color-page-step)] max-[761px]:bg-page-paper max-[761px]:shadow-[0_0_0_2px_var(--color-page-paper),0_0_0_4px_var(--color-page-ink)]";
@@ -223,6 +218,7 @@ function sameArrow(one: GanttArrow, other: GanttArrow): boolean {
 }
 
 export function GanttChart({
+  children: draw,
   draws,
   heading,
   holdsEscape,
@@ -232,17 +228,14 @@ export function GanttChart({
   onEnterRow,
   onFocusRow,
   onLand,
-  renderCycle,
-  renderFacts,
-  renderLabel,
   reveal,
   rowMarks,
-  third,
+  thirdHeading,
   timeZone,
 }: GanttChartProps): ReactNode {
   const chart = useRef<HTMLDivElement | null>(null);
   const axisColumn = useRef<HTMLDivElement | null>(null);
-  const columns = third === undefined ? CHART_COLUMNS_TWO : CHART_COLUMNS;
+  const columns = thirdHeading === undefined ? CHART_COLUMNS_TWO : CHART_COLUMNS;
   // The places the chart draws, in the layout's order.
   const places = useMemo(
     () =>
@@ -311,7 +304,8 @@ export function GanttChart({
     if (element === null) return;
     const measure = () => {
       const width = axisColumn.current?.getBoundingClientRect().width ?? 0;
-      const allowed = width > 0 ? axisTicksFor(width) : undefined;
+      const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+      const allowed = width > 0 ? axisTicksFor(width, rem) : undefined;
       if (allowed !== told.current) {
         told.current = allowed;
         tellTicks.current(allowed);
@@ -394,7 +388,7 @@ export function GanttChart({
   }, [layout.arrows, rowOf]);
   return (
     <div
-      className={`relative min-w-0 rounded-[10px] border pb-2 max-[761px]:rounded-none max-[761px]:border-0 max-[761px]:pb-0 ${pageLineBorder} ${pagePaperBg}`}
+      className={`relative min-w-0 rounded-lg border pb-2 max-[761px]:rounded-none max-[761px]:border-0 max-[761px]:pb-0 ${pageLineBorder} ${pagePaperBg}`}
       data-plan-chart=""
       ref={chart}
     >
@@ -403,15 +397,15 @@ export function GanttChart({
           track holds its own, so the third heading stands over its column and every line of the
           axis inside the time's column. */}
       <div className={`${columns} min-h-14 items-center max-[761px]:hidden`} data-plan-head="">
-        <span className={`px-3.5 ${CAP}`} {...pageChrome}>
+        <span className={`px-3 ${CAP}`} {...pageChrome}>
           {heading}
         </span>
         <div className="relative min-w-0 self-stretch" ref={axisColumn}>
           <AxisHead axis={axis} due={due} dueDate={dueDate} now={now} timeZone={timeZone} />
         </div>
-        {third === undefined ? null : (
-          <span className={`px-3.5 ${CAP}`} {...pageChrome}>
-            {third.heading}
+        {thirdHeading === undefined ? null : (
+          <span className={`px-3 ${CAP}`} {...pageChrome}>
+            {thirdHeading}
           </span>
         )}
       </div>
@@ -425,9 +419,10 @@ export function GanttChart({
               key={place.key}
               marks={rowMarks(place.stands)}
               onFocus={() => takeFocus(place)}
-              renderCycle={renderCycle}
               tabStop={tabStop === place.key}
-            />
+            >
+              {draw}
+            </CycleRow>
           ) : (
             <BarRow
               axis={axis}
@@ -440,16 +435,16 @@ export function GanttChart({
               marks={rowMarks(place.stands)}
               now={now}
               onFocus={() => takeFocus(place)}
-              renderFacts={renderFacts}
-              renderLabel={renderLabel}
               startedEarly={startedEarly.get(place.key) ?? NO_ROWS}
               tabStop={tabStop === place.key}
-              third={third}
+              third={thirdHeading !== undefined}
               waitsOn={
                 place.line.reason?.kind === "waits" ? rowOf.get(place.line.reason.key) : undefined
               }
               when={when}
-            />
+            >
+              {draw}
+            </BarRow>
           )
         )}
       </div>
@@ -498,20 +493,20 @@ export function GanttChart({
  * row's is, not by colour alone.
  */
 function CycleRow({
+  children: draw,
   cycle,
   cycleKey,
   focused,
   marks,
   onFocus,
-  renderCycle,
   tabStop,
 }: {
+  children: GanttChartProps["children"];
   cycle: GanttCycle;
   cycleKey: string;
   focused: boolean;
   marks: Readonly<Record<string, string>>;
   onFocus: () => void;
-  renderCycle: GanttChartProps["renderCycle"];
   tabStop: boolean;
 }): ReactNode {
   const ref = useRef<HTMLDivElement | null>(null);
@@ -519,7 +514,7 @@ function CycleRow({
   return (
     <div
       aria-level={1}
-      className={`border-t px-3.5 pt-2 outline-none max-[761px]:border-0 max-[761px]:px-0 ${pageLineBorder} ${
+      className={`border-t px-3 pt-2 outline-none max-[761px]:border-0 max-[761px]:px-0 ${pageLineBorder} ${
         focused ? FOCUSED : ""
       }`}
       {...marks}
@@ -530,7 +525,7 @@ function CycleRow({
       role="treeitem"
       tabIndex={tabStop ? 0 : -1}
     >
-      {renderCycle(cycle.rows)}
+      {draw({ kind: "cycle", rows: cycle.rows })}
     </div>
   );
 }
@@ -540,12 +535,12 @@ function CycleRow({
  *  issue closed; that no time is recorded for it; or "No estimate". */
 function Reason({
   bars,
-  renderLabel,
+  children: draw,
   waitsOn,
   when,
 }: {
   bars: GanttBars;
-  renderLabel: GanttChartProps["renderLabel"];
+  children: GanttChartProps["children"];
   waitsOn: GanttRow | undefined;
   when: (at: number) => string;
 }): ReactNode {
@@ -573,7 +568,7 @@ function Reason({
   return (
     <>
       <span {...pageChrome}>{PLAN_WORDS.waits_on}</span>{" "}
-      {waitsOn === undefined ? reason.key : renderLabel(waitsOn)}
+      {waitsOn === undefined ? reason.key : draw({ kind: "label", row: waitsOn })}
     </>
   );
 }
@@ -586,12 +581,12 @@ function Reason({
  *  name reads them apart; the line's flex box draws no space of its own there. */
 function RowTimes({
   bars,
-  renderLabel,
+  children: draw,
   startedEarly,
   when,
 }: {
   bars: GanttBars;
-  renderLabel: GanttChartProps["renderLabel"];
+  children: GanttChartProps["children"];
   startedEarly: readonly GanttRow[];
   when: (at: number) => string;
 }): ReactNode {
@@ -623,14 +618,15 @@ function RowTimes({
         ]),
     ...startedEarly.map((before) => (
       <span key={`early ${before.key}`}>
-        <span {...pageChrome}>{PLAN_WORDS.started_before_end_of}</span> {renderLabel(before)}
+        <span {...pageChrome}>{PLAN_WORDS.started_before_end_of}</span>{" "}
+        {draw({ kind: "label", row: before })}
       </span>
     )),
   ];
   if (parts.length === 0) return null;
   return (
     <p
-      className={`mt-px flex min-w-0 flex-wrap gap-x-1.5 text-xs leading-[18px] ${pageQuietText} max-[761px]:contents`}
+      className={`mt-px flex min-w-0 flex-wrap gap-x-2 text-xs ${pageQuietText} max-[761px]:contents`}
       data-plan-times=""
     >
       {parts.flatMap((part, index) => (index === 0 ? [part] : [" ", part]))}
@@ -651,7 +647,7 @@ function RowTimes({
  * is a wrapping flex box, the columns' own boxes give their parts to it (`display: contents`),
  * and the label and the track each take a line of their own ahead of the rest (`order`), so the
  * track is the one part drawn out of the document's order. It stands 8 px under the label and over
- * the line under it: 3 px of its own margin and the card's 5 px between two lines, which also
+ * the line under it: 4 px of its own margin and the card's 4 px between two lines, which also
  * separates the facts' lines where they wrap.
  *
  * A focus inside the row, on one of its links as well as on the row, takes the focus for it
@@ -662,6 +658,7 @@ function RowTimes({
 function BarRow({
   axis,
   bars,
+  children: draw,
   columns,
   due,
   dueDate,
@@ -669,8 +666,6 @@ function BarRow({
   marks,
   now,
   onFocus,
-  renderFacts,
-  renderLabel,
   startedEarly,
   tabStop,
   third,
@@ -679,6 +674,7 @@ function BarRow({
 }: {
   axis: GanttAxis;
   bars: GanttBars;
+  children: GanttChartProps["children"];
   columns: string;
   due: number | undefined;
   dueDate: string | undefined;
@@ -686,12 +682,10 @@ function BarRow({
   marks: Readonly<Record<string, string>>;
   now: number;
   onFocus: () => void;
-  renderFacts: GanttChartProps["renderFacts"];
-  renderLabel: GanttChartProps["renderLabel"];
   /** The rows it started before the end of: the rows of its arrows in the warning colour. */
   startedEarly: readonly GanttRow[];
   tabStop: boolean;
-  third: GanttChartProps["third"];
+  third: boolean;
   /** The row it waits on, where it draws no planned bar for want of that row's end. */
   waitsOn: GanttRow | undefined;
   /** An instant in the words of the reader's zone. */
@@ -703,7 +697,7 @@ function BarRow({
   return (
     <div
       aria-level={1}
-      className={`${columns} min-h-[54px] items-center border-t outline-none max-[761px]:my-2 max-[761px]:flex max-[761px]:flex-wrap max-[761px]:gap-x-1.5 max-[761px]:gap-y-[5px] max-[761px]:rounded-lg max-[761px]:border max-[761px]:border-l-4 max-[761px]:border-l-page-step max-[761px]:px-3 max-[761px]:py-2.5 ${pageLineBorder} ${
+      className={`${columns} min-h-[54px] items-center border-t outline-none max-[761px]:my-2 max-[761px]:flex max-[761px]:flex-wrap max-[761px]:gap-x-2 max-[761px]:gap-y-1 max-[761px]:rounded-lg max-[761px]:border max-[761px]:border-l-4 max-[761px]:border-l-page-step max-[761px]:px-3 max-[761px]:py-2 ${pageLineBorder} ${
         focused ? FOCUSED : ""
       }`}
       {...marks}
@@ -717,23 +711,25 @@ function BarRow({
       role="treeitem"
       tabIndex={tabStop ? 0 : -1}
     >
-      <div className="min-w-0 px-3.5 py-2 max-[761px]:contents">
+      <div className="min-w-0 px-3 py-2 max-[761px]:contents">
         <p
-          className={`text-[15px] leading-[22px] break-words ${pageInkText} max-[761px]:-order-2 max-[761px]:min-w-0 max-[761px]:basis-full`}
+          className={`text-sm leading-prose break-words ${pageInkText} max-[761px]:-order-2 max-[761px]:min-w-0 max-[761px]:basis-full`}
           data-node-words=""
         >
-          {renderLabel(row)}
+          {draw({ kind: "label", row })}
         </p>
         <p
-          className={`mt-px flex min-w-0 flex-wrap gap-x-1.5 text-xs leading-[18px] ${pageQuietText} max-[761px]:contents`}
+          className={`mt-px flex min-w-0 flex-wrap gap-x-2 text-xs ${pageQuietText} max-[761px]:contents`}
           data-plan-facts=""
         >
-          {renderFacts(row)}
+          {draw({ kind: "facts", row })}
         </p>
-        <RowTimes bars={bars} renderLabel={renderLabel} startedEarly={startedEarly} when={when} />
+        <RowTimes bars={bars} startedEarly={startedEarly} when={when}>
+          {draw}
+        </RowTimes>
       </div>
       <div
-        className="relative h-[54px] min-w-0 max-[761px]:-order-1 max-[761px]:my-[3px] max-[761px]:h-auto max-[761px]:min-h-7 max-[761px]:basis-full max-[761px]:rounded-[5px] max-[761px]:bg-page-mark"
+        className="relative h-[54px] min-w-0 max-[761px]:-order-1 max-[761px]:my-1 max-[761px]:h-auto max-[761px]:min-h-7 max-[761px]:basis-full max-[761px]:rounded-md max-[761px]:bg-page-mark"
         data-plan-track=""
       >
         <AxisGrid axis={axis} />
@@ -750,7 +746,7 @@ function BarRow({
         {planned === undefined ? null : (
           <span
             aria-hidden="true"
-            className={`absolute top-3 block h-4 rounded-[4px] border-[1.5px] border-solid ${pageGanttPlanned} max-[761px]:top-0.5 max-[761px]:h-3`}
+            className={`absolute top-3 block h-4 rounded-xs border-[1.5px] border-solid ${pageGanttPlanned} max-[761px]:top-0.5 max-[761px]:h-3`}
             data-from={iso(planned.from)}
             data-plan-bar={row.key}
             data-to={iso(planned.to)}
@@ -760,7 +756,7 @@ function BarRow({
         {actual === undefined ? null : (
           <span
             aria-hidden="true"
-            className={`absolute top-8 block h-2 rounded-[3px] ${pageGanttActual} max-[761px]:top-[18px]`}
+            className={`absolute top-8 block h-2 rounded-xs ${pageGanttActual} max-[761px]:top-[18px]`}
             data-from={iso(actual.from)}
             data-plan-actual={row.key}
             data-to={iso(actual.to)}
@@ -769,26 +765,28 @@ function BarRow({
         )}
         {reason === undefined ? null : (
           <span
-            className={`absolute top-3 right-0 left-0 block truncate px-1.5 text-xs leading-4 ${pageMutedText} max-[761px]:top-0`}
+            className={`absolute top-3 right-0 left-0 block truncate px-1 text-xs ${pageMutedText} max-[761px]:top-0`}
             data-plan-track-reason=""
           >
             <span
-              className={`relative z-10 ${focused ? "bg-page-step-tint" : pagePaperBg} max-[761px]:bg-page-mark`}
+              className={`relative z-(--layer-rail-overlap) ${focused ? "bg-page-step-tint" : pagePaperBg} max-[761px]:bg-page-mark`}
             >
-              <Reason bars={bars} renderLabel={renderLabel} waitsOn={waitsOn} when={when} />
+              <Reason bars={bars} waitsOn={waitsOn} when={when}>
+                {draw}
+              </Reason>
             </span>
           </span>
         )}
         <TimeMarks axis={axis} due={due} dueDate={dueDate} now={now} />
       </div>
-      {third === undefined ? null : (
+      {third ? (
         <div
-          className="flex min-w-0 flex-wrap items-start gap-[5px] px-3.5 py-2 max-[761px]:contents"
+          className="flex min-w-0 flex-wrap items-start gap-1 px-3 py-2 max-[761px]:contents"
           data-plan-serves=""
         >
-          {third.render(row)}
+          {draw({ kind: "third", row })}
         </div>
-      )}
+      ) : null}
     </div>
   );
 }

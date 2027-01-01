@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  After `/new` or `/resume` in an Envoy outage, a Legion role claim that finds
+  its role still with the session the process left hands that role back and
+  takes it in the same try. While the role cannot be handed back, each failed
+  try names the session that holds it.
+time: 2026-12-31T12:00:00Z
+custom:
+    Issue: INFRA-8612

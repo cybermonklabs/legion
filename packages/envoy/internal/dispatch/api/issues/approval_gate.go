@@ -3,11 +3,10 @@ package issues
 import (
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 const issueGatedStepsStatement = `
@@ -24,18 +23,19 @@ func scanIssueGatedSteps(rows pgx.Rows) ([]string, error) {
 	return steps, rows.Err()
 }
 
-func issueApprovalGate(issue model.Issue, steps []string, artifacts []model.Artifact) []displaymodel.ApprovalGateLine {
+// ApprovalGate returns the approval gate of an issue read with IssueReadParts.ApprovalGate.
+func (read IssueRead) ApprovalGate() []displaymodel.ApprovalGateLine {
 	line := func(id string) displaymodel.ApprovalGateLine {
-		for index := range artifacts {
-			if artifacts[index].ID == id {
-				return displaymodel.ApprovalGateLine{ArtifactID: &artifacts[index].ID, Approval: core.ArtifactApprovalWithTree(artifacts[index].Approval)}
+		for index := range read.Artifacts {
+			if artifact := &read.Artifacts[index]; artifact.ID == id {
+				return displaymodel.ApprovalGateLine{ArtifactID: &artifact.ID, Approval: documentkit.ArtifactApprovalWithTree(artifact.Approval)}
 			}
 		}
 		return displaymodel.ApprovalGateLine{}
 	}
-	documents := core.ApprovalGateDocuments{Primary: line(issue.PrimaryArtifactID)}
-	if len(steps) != 0 {
-		documents.Verification = line(issue.VerificationArtifactID)
+	documents := documentkit.ApprovalGateDocuments{Primary: line(read.Issue.PrimaryArtifactID)}
+	if len(read.gatedSteps) != 0 {
+		documents.Verification = line(read.Issue.VerificationArtifactID)
 	}
-	return core.ApprovalGate(steps, documents)
+	return documentkit.ApprovalGate(read.gatedSteps, documents)
 }

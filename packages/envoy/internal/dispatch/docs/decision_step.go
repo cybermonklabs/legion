@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -116,6 +117,7 @@ type DecisionStep struct {
 	recount          bool
 	countedThrough   int64
 	countedIndexOwed bool
+	countedSchema    pmdoc.Schema
 	owed             atomic.Pointer[DecisionStepOwed]
 }
 
@@ -240,12 +242,12 @@ func (c *stepConn) lock(ctx context.Context, lock *stepLock, wait bool) (bool, e
 }
 
 // kept for one release: decisions-step
-func (c *stepConn) release(logger *slog.Logger) {
+func (c *stepConn) release(ctx context.Context, logger *slog.Logger) {
 	if c.held == nil {
-		c.conn.Release()
+		store.ReleaseAsNew(ctx, c.conn)
 		return
 	}
-	err := duty.FreeSessionUnlock(c.conn, c.held.take(advisorystore.Exclusive).Unlock())
+	err := store.FreeUnlockAsNew(ctx, c.conn, c.held.take(advisorystore.Exclusive).Unlock())
 	switch {
 	case err == nil:
 	case errors.Is(err, duty.ErrSessionClosed):
@@ -282,7 +284,7 @@ func (s *DecisionStep) Boot(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	defer conn.release(s.logger)
+	defer conn.release(ctx, s.logger)
 	if _, err := conn.lock(ctx, &stepPhasesLock, true); err != nil {
 		return fmt.Errorf("take the decision step's lock: %w", err)
 	}
@@ -320,7 +322,7 @@ func (s *DecisionStep) Tick(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	defer conn.release(s.logger)
+	defer conn.release(ctx, s.logger)
 	locked, err := conn.lock(ctx, &stepPhasesLock, false)
 	if err != nil {
 		return fmt.Errorf("take the decision step's lock: %w", err)
@@ -495,7 +497,8 @@ func (s *DecisionStep) recountOwed(ctx context.Context, other bool) error {
 		return fmt.Errorf("read whether the decisions step's count can have moved: %w", err)
 	}
 	last := s.owed.Load()
-	standing := last != nil && last.Total == 0 && !s.recount && !indexOwed && !s.countedIndexOwed
+	standing := last != nil && last.Total == 0 && !s.recount && !indexOwed && !s.countedIndexOwed &&
+		s.countedSchema == pmdoc.ServedSchema()
 	if standing {
 		var retiredOwed bool
 		if err := s.database.Pool.QueryRow(ctx, retiredDecisionsOwed).Scan(&retiredOwed); err != nil {
@@ -520,11 +523,21 @@ func (s *DecisionStep) recountOwed(ctx context.Context, other bool) error {
 			return nil
 		}
 	}
-	owed, err := countDecisionStepOwed(ctx, s.database.Pool)
+	type counted struct {
+		owed   DecisionStepOwed
+		schema pmdoc.Schema
+	}
+	made, err := UnderTransactionSchema(ctx, func(ctx context.Context) (counted, error) {
+		schema := pmdoc.ServedSchema()
+		owed, err := countDecisionStepOwed(ctx, s.database.Pool)
+		return counted{owed: owed, schema: schema}, err
+	})
 	if err != nil {
 		return err
 	}
+	owed := made.owed
 	s.owed.Store(&owed)
+	s.countedSchema = made.schema
 	s.log().Info("dispatch: decisions step counted what it owes",
 		"owed", owed.Total, "decisions_documents", owed.DecisionsDocuments,
 		"answers_left_spec", owed.AnswersLeftSpec, "gated_steps_lists", owed.GatedStepsLists,

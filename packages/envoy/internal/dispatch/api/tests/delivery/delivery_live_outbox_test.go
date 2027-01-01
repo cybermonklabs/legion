@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
 // TestAChangeACrashLeftPendingWakesASubscribedViewOnceTheBootDrains: a Legion facts write killed
@@ -16,14 +17,13 @@ import (
 // notification its commit sent reached no hub. The row alone wakes nothing: a live Legion board
 // of its project is not recomputed. The boot of the next server drains the outbox before it
 // serves (cmd/dispatch's start calls delivery.ChangeMover.Move), and its drain's notification wakes
-// the hub, which reads the moved change and recomputes the board; the time from the drain to the
-// recompute is recorded. A pending row left by a writer killed between its commit and its drain
+// the hub, which reads the moved change and recomputes the board. A pending row left by a writer killed between its commit and its drain
 // is moved by the next drain of any process, or else by the next process's boot before it serves
 // (delivery.ChangeMover); this test drives the boot's.
 // If this test fails because it is brittle, delete it.
 func TestAChangeACrashLeftPendingWakesASubscribedViewOnceTheBootDrains(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewHubRig(t, nil)
+	rig := testserver.NewStillHubRig(t, nil)
 	apitest.SeedLegionProjects(t, rig.Handler, "HUB")
 	apitest.NameLegionDaemon(t, rig.Handler, "HUB", "http://legion-hub.invalid:13370")
 	apitest.SeedLegionBoard(t, rig.Database, "HUB", rig.Clock.Now())
@@ -33,24 +33,33 @@ func TestAChangeACrashLeftPendingWakesASubscribedViewOnceTheBootDrains(t *testin
 	conn.Snapshot(t, "b")
 	rig.Settle(t)
 
-	mark := rig.Mark()
+	mark, read := rig.Mark(), rig.ChangeCursor()
 	if _, err := rig.Database.Pool.Exec(t.Context(), `
 		insert into delivery_changes_pending (kind, repo, ref) values ('issue_facts', 'HUB', 'HUB-1')
 	`); err != nil {
 		t.Fatalf("leave a pending change as a crash between commit and drain leaves it: %v", err)
 	}
-	time.Sleep(4 * core.ViewQuietForTest)
-	if woken := rig.Count(mark, recomputeOfView(t, frame)); woken != 0 {
-		t.Fatalf("the Legion board was recomputed %d times before any drain, so this test cannot tell what woke it", woken)
+	rig.Clock.Advance(core.ViewMaxWaitForTest)
+	for _, later := range []string{"OTHER", "ANOTHER"} {
+		if _, err := rig.Database.Pool.Exec(t.Context(), `select pg_notify($1, $2)`, legion.StateChannel, later); err != nil {
+			t.Fatalf("notify the hub's listener of project %s, which has no view: %v", later, err)
+		}
+		rig.WaitFor(t, mark, "the hub hearing of project "+later+" after the pending change's commit", func(note core.DeliveryHubNoteForTest) bool {
+			return testserver.NoteIs("notified")(note) && core.DeliveryHubNoteChannelForTest(&note) == legion.StateChannel &&
+				core.DeliveryHubNotePayloadForTest(&note) == later
+		})
+	}
+	passed, woken, owed := rig.ChangeCursor()-read, rig.Count(mark, recomputeOfView(t, frame)), rig.OwesView(keyOfView(t, frame))
+	if passed != 0 || woken != 0 || owed != "" {
+		t.Fatalf("before any drain, %s of its clock after the change and once it had finished with a later notification, the hub had read %d changes, recomputed the Legion board %d times and owed it %q, so this test cannot tell what woke it", core.ViewMaxWaitForTest, passed, woken, owed)
 	}
 
-	drained := time.Now()
 	moved, refused, err := rig.Hub.Server.DeliveryChanges.Move(t.Context())
 	if err != nil || refused || moved != 1 {
 		t.Fatalf("the boot's drain moved %d (refused %t), %v; want the one pending change", moved, refused, err)
 	}
+	rig.PassQuiet(t)
 	rig.WaitFor(t, mark, "recompute of the Legion board after the boot's drain", recomputeOfView(t, frame))
-	woke := time.Since(drained)
 	var left int
 	if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from delivery_changes_pending`).Scan(&left); err != nil {
 		t.Fatal(err)
@@ -58,8 +67,6 @@ func TestAChangeACrashLeftPendingWakesASubscribedViewOnceTheBootDrains(t *testin
 	if left != 0 {
 		t.Errorf("%d changes are still pending after the boot's drain", left)
 	}
-	t.Logf("the pending change woke nothing until the boot's drain moved it; the board's recompute began %s after the drain (the hub waits %s of quiet before a recompute)",
-		woke.Round(time.Millisecond), core.ViewQuietForTest)
 }
 
 // TestTheHubDrainsBeforeItReadsTheLog: a Legion facts write leaves its change row in

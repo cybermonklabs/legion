@@ -114,8 +114,12 @@ function validateValue(
         );
       }
       const problem =
-        blockPointersProblem(value as readonly string[]) ??
-        parentProblem(name, value as readonly string[]);
+        blockPointersProblem(value as readonly string[], {
+          type: typeName,
+          attribute: name,
+          attrs: undefined,
+          issueTreeCreatableSince: attribute.issue_tree_creatable_since,
+        }) ?? parentProblem(name, value as readonly string[]);
       if (problem !== undefined)
         throw new Error(
           `typed block ${JSON.stringify(typeName)} attribute ${JSON.stringify(name)}: ${problem}`

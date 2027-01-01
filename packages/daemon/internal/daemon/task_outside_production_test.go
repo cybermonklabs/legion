@@ -593,6 +593,15 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor, slotID string) 
 	if closed.Load() != 0 || opened.Load() != 0 || len(rig.rt.CallsOf("Stop")) != 0 {
 		t.Fatal("source backlog released the executing team's process")
 	}
+	var sourceSlots, sourceReservations, sourceStatusWrites int
+	if err := st.Pool().QueryRow(ctx, `select (select count(*) from slots where issue = $1),
+		(select count(*) from admission_slot_reservations where issue = $1),
+		(select count(*) from outbox where issue = $1 and kind = $2)`, sourceIssue, record.OutboxKindDispatchStatus).
+		Scan(&sourceSlots, &sourceReservations, &sourceStatusWrites); err != nil ||
+		sourceSlots != 0 || sourceReservations != 0 || sourceStatusWrites != 0 {
+		t.Fatalf("the outside take admitted its backlogged source: %d slots, %d reservations, %d status writes, error %v",
+			sourceSlots, sourceReservations, sourceStatusWrites, err)
+	}
 	boot := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: rig.project,
 		outbox:     &outbox{supervisor: rig.sup, project: rig.project, trees: st, log: quietLogger()},
 		taskIssues: &taskIssueQueue{client: client}, log: quietLogger()}

@@ -1,6 +1,10 @@
 export { Badge } from "./Badge";
 export { Button, type ButtonProps, type ButtonVariant, type InlineButtonProps } from "./Button";
+export { LINK_ROW_LOOK } from "./button-look";
 export { Checkbox, type CheckboxProps } from "./Checkbox";
+export type { StatedTone } from "./Chip";
+export { Chip, type ChipProps, type ChipTone } from "./Chip";
+export { ChipText, type ChipTextProps } from "./Chip";
 export { CHOICE, CHOICE_ROW } from "./control-size";
 export { Collapsible, type CollapsibleProps } from "./Collapsible";
 export {
@@ -35,7 +39,13 @@ export {
 export { CopyButton, type CopyButtonProps } from "./CopyButton";
 export { CopyWordsButton, type CopyWordsButtonProps } from "./CopyWordsButton";
 export { Count } from "./Count";
-export { CONTROL_CLEARANCE, CONTROL_GAP, CONTROL_ROW, CONTROL_WRAP } from "./control-size";
+export {
+  type BarSize,
+  CONTROL_CLEARANCE,
+  CONTROL_GAP,
+  CONTROL_ROW,
+  CONTROL_WRAP,
+} from "./control-size";
 export {
   AlertDialog,
   AlertDialogPopup,
@@ -48,7 +58,6 @@ export {
   type DialogCloseProps,
   DialogDescription,
   type DialogDescriptionProps,
-  type DialogPlacement,
   DialogPopup,
   type DialogPopupProps,
   type DialogProps,
@@ -58,6 +67,8 @@ export {
   type DialogTriggerProps,
 } from "./Dialog";
 export { DisclosureButton, type DisclosureButtonProps } from "./DisclosureButton";
+export type { DialogPlacement } from "./dialog-look";
+export { EarlyDialogPopup, type EarlyDialogPopupProps } from "./EarlyDialogPopup";
 export {
   Description,
   ErrorText,
@@ -88,7 +99,13 @@ export {
   ListboxSearch,
   type ListboxSearchProps,
 } from "./Listbox";
-export { isPopupStop, NOTICE_LAYER, POPUP_IN_MODAL, usePopupLayer } from "./layers";
+export {
+  isPopupStop,
+  NOTICE_LAYER,
+  POPUP_IN_MODAL,
+  type RestoreFocus,
+  usePopupLayer,
+} from "./layers";
 export { POPUP_SURFACE } from "./list-row";
 export {
   Menu,
@@ -140,6 +157,8 @@ export {
 export { useAnchorWatch, useFocusShown } from "./popup-rules";
 export { hearPresses } from "./presses";
 export { Radio, RadioGroup, type RadioGroupProps, type RadioProps } from "./Radio";
+export { SearchField, type SearchFieldProps } from "./SearchField";
+export { type Segment, SegmentedControl, type SegmentedControlProps } from "./SegmentedControl";
 export {
   Select,
   SelectGroup,
@@ -156,6 +175,7 @@ export {
   SelectValue,
   type SelectValueProps,
 } from "./Select";
+export { CLEARANCE_FOR_28, CLEARANCE_FOR_32 } from "./control-size";
 export { CONTROL_TARGET } from "./control-size";
 export { SortButton, type SortButtonProps, type SortDirection } from "./SortButton";
 export { Switch, type SwitchProps } from "./Switch";
@@ -170,10 +190,10 @@ export {
   type TabsProps,
 } from "./Tabs";
 export { TextButton, type TextButtonProps } from "./TextButton";
+export { ToggleIconButton, type ToggleIconButtonProps } from "./ToggleIconButton";
 export {
   ToolbarButton,
   type ToolbarButtonProps,
-  type ToolbarButtonSize,
   type ToolbarButtonTone,
   ToolbarGlyph,
   type ToolbarGlyphValue,

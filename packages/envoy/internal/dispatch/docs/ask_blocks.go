@@ -11,7 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -30,6 +29,7 @@ type askBlock struct {
 }
 
 type settlementReconciliation struct {
+	wordings         []wordingRepair
 	repairs          []blockRepair
 	events           []settlementEvent
 	retracted        []asks.Ask
@@ -245,6 +245,14 @@ type copiedBlock struct {
 	source  copiedSource
 }
 
+func (r *settlementReconciliation) logWritten(s *Service, artifactID string) {
+	for _, wording := range r.wordings {
+		s.log().Info("dispatch: wrote a decided ask's wording back into its block",
+			"ask", wording.ask.ID, "artifact", artifactID, "block", wording.blockID, "state", wording.ask.State)
+	}
+	r.logCopiedBlocks(s.logger, artifactID)
+}
+
 func (r *settlementReconciliation) logCopiedBlocks(logger *slog.Logger, artifactID string) {
 	for _, block := range r.copied {
 		logTo(logger).Info("dispatch: settled an ask block as a copy of another document's ask",
@@ -272,7 +280,18 @@ func (r *settlementReconciliation) repairAsk(node *pmdoc.Node, blockID string, s
 }
 
 func (r *settlementReconciliation) changedTree() bool {
-	return len(r.repairs) > 0
+	return len(r.wordings) > 0 || len(r.repairs) > 0
+}
+
+func (r *settlementReconciliation) writeLive(live *pmdoc.Node) (bool, error) {
+	for _, wording := range r.wordings {
+		if written, err := wording.writeUnder(live, live); err != nil {
+			return false, err
+		} else if !written {
+			return false, errPlanOvertaken
+		}
+	}
+	return r.repairLive(live) || len(r.wordings) > 0, nil
 }
 
 func (r *settlementReconciliation) repairLive(live *pmdoc.Node) bool {
@@ -367,22 +386,32 @@ func (s *Service) reconcileAskBlocks(
 	artifactID string,
 	owner artifactOwner,
 	tree *pmdoc.Node,
+	latest latestVersionRow,
 	credit settlementVersionCredit,
 	issueClosed bool,
 ) (settlementReconciliation, error) {
-	return s.reconcileAskBlocksWith(ctx, tx, artifactID, owner, tree, credit, issueClosed, copiedAskSources, owedCopiesOf)
+	return s.reconcileAskBlocksWith(ctx, tx, artifactID, owner, tree, latest, credit, issueClosed, copiedAskSources, owedCopiesOf)
 }
 
-func (s *Service) reconcileIssueCloseBlocks(ctx context.Context, tx pgx.Tx, artifactID string, owner artifactOwner, tree *pmdoc.Node, credit settlementVersionCredit) (settlementReconciliation, error) {
+func (s *Service) reconcileIssueCloseBlocks(ctx context.Context, tx pgx.Tx, artifactID string, owner artifactOwner, tree *pmdoc.Node, latest latestVersionRow, credit settlementVersionCredit) (settlementReconciliation, error) {
 	if owner.IssueKey == nil {
 		return settlementReconciliation{}, fmt.Errorf("prepare close blocks of %s: the document has no issue owner", artifactID)
 	}
-	return s.reconcileAskBlocksWith(ctx, tx, artifactID, owner, tree, credit, false, readCopiedAskSources, oweIssueCopies)
+	return s.reconcileAskBlocksWith(ctx, tx, artifactID, owner, tree, latest, credit, false, readCopiedAskSources, oweIssueCopies)
 }
 
 type oweCopySources func(context.Context, pgx.Tx, ...documentAsks) ([]string, error)
 
-func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifactID string, owner artifactOwner, tree *pmdoc.Node, credit settlementVersionCredit, issueClosed bool, readCopies copySourcesRead, oweCopies oweCopySources) (settlementReconciliation, error) {
+func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifactID string, owner artifactOwner, tree *pmdoc.Node, latest latestVersionRow, credit settlementVersionCredit, issueClosed bool, readCopies copySourcesRead, oweCopies oweCopySources) (settlementReconciliation, error) {
+	unsent := unsentAsks(ctx, tx)
+	rows, err := asks.OfBlocks(ctx, unsent, owner.lock, artifactID)
+	if err != nil {
+		return settlementReconciliation{}, err
+	}
+	wordings, err := s.putDecidedWordingsBack(ctx, tx, artifactID, tree, rows, latest, credit, issueClosed)
+	if err != nil {
+		return settlementReconciliation{}, err
+	}
 	blocks, invalidBlocks, err := collectAskBlocksForSettlement(tree)
 	if err != nil {
 		return settlementReconciliation{}, err
@@ -396,11 +425,6 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 		readable = append(readable, block)
 	}
 	blocks = readable
-	unsent := unsentAsks(ctx, tx)
-	rows, err := asks.OfBlocks(ctx, unsent, owner.lock, artifactID)
-	if err != nil {
-		return settlementReconciliation{}, err
-	}
 	read, err := blockAsksOf(ctx, tx, artifactID, rows, &owner, blocks, readCopies)
 	if err != nil {
 		return settlementReconciliation{}, err
@@ -429,7 +453,7 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 	if err != nil {
 		return settlementReconciliation{}, err
 	}
-	reconciled := settlementReconciliation{sources: credit.askSources, askAuthors: map[string]model.Actor{}}
+	reconciled := settlementReconciliation{wordings: wordings, sources: credit.askSources, askAuthors: map[string]model.Actor{}}
 	for _, invalid := range invalidBlocks {
 		reason := invalid.reason.Error()
 		ask, indexed := rows[invalid.id]
@@ -526,21 +550,9 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 			reconciled.events = append(reconciled.events, settlementEvent{ask: restored})
 		}
 
-		reworded := false
-		decided := ask.State != "open" && !(issueClosed && closeWithdrawn(ask))
-		if previous := ask.Previous(); !block.asks(previous) && decided {
-			changed, err := writeDecidedWording(block.node, ask)
-			switch {
-			case err != nil:
-				s.log().Error("dispatch: cannot write a decided ask's wording back into its block",
-					"ask", ask.ID, "artifact", artifactID, "block", block.id, "error", LoggedError(err))
-			case changed:
-				reconciled.repairs = append(reconciled.repairs, askRepair(block.id, decidedWording(ask)))
-				reworded = true
-				s.log().Info("dispatch: wrote a decided ask's wording back into its block",
-					"ask", ask.ID, "artifact", artifactID, "block", block.id, "state", ask.State)
-			}
-		} else if !block.asks(previous) && !issueClosed {
+		if block.asks(ask.Previous()) {
+			credit.state.wordingSearched.Delete(ask.ID)
+		} else if !issueClosed && ask.State == "open" {
 			var edited *asks.Event
 			if ask, edited, err = asks.Reword(ctx, unsent, owner.lock, ask.ID, asks.Wording{
 				Question: block.question, Options: block.options, Multiple: block.multiple, Urgency: block.urgency, Settled: true,
@@ -555,7 +567,7 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 		if !stated {
 			kept = shown(ask)
 		}
-		if reworded {
+		if slices.ContainsFunc(wordings, func(wording wordingRepair) bool { return wording.blockID == block.id }) {
 			reconciled.events = append(reconciled.events, settlementEvent{event: repaired})
 			reconciled.repairAsk(block.node, block.id, askReadableWrite(kept, ""), nil)
 		} else {
@@ -736,6 +748,25 @@ func addedAskBlocks(before, after *pmdoc.Node) []AddedAskBlock {
 	return added
 }
 
+func rewordedAskBlocks(before, after *pmdoc.Node) []askBlock {
+	held := map[string]*model.AskEditPrevious{}
+	pmdoc.Walk(before, func(node *pmdoc.Node) bool {
+		if pmdoc.TypeWaitsOnPerson(node.Type) {
+			held[node.ID()] = nil
+			if block, err := parseAskBlock(node); err == nil {
+				held[block.id] = &model.AskEditPrevious{
+					Question: block.question, Options: block.options, Multiple: block.multiple, Urgency: block.urgency,
+				}
+			}
+		}
+		return true
+	})
+	return slices.DeleteFunc(readableAskBlocks(after), func(block askBlock) bool {
+		asked, stood := held[block.id]
+		return !stood || asked != nil && block.asks(*asked)
+	})
+}
+
 func newAskMarkdown() func(ask *pmdoc.Node) (string, error) {
 	budget := pmdoc.NewSpanBudget()
 	return func(ask *pmdoc.Node) (string, error) {
@@ -837,7 +868,7 @@ func parseAskBlockLeniently(node *pmdoc.Node) (askBlock, error) {
 	for _, child := range content {
 		switch child.Type {
 		case "paragraph":
-			questionParts = append(questionParts, strings.TrimSpace(lineending.ToLF(pmdoc.TextContent(child))))
+			questionParts = append(questionParts, questionWords(child))
 		case "bullet_list":
 			for _, item := range child.Children {
 				if len(item.Children) == 0 {

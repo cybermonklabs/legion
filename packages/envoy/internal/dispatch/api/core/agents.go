@@ -20,16 +20,18 @@ type AgentResponse struct {
 	LastActivity *string `json:"last_activity"`
 }
 
-func (s *Server) RosterSessions(w http.ResponseWriter, r *http.Request) ([]envoy.Session, bool) {
+// AnsweredRoster returns the listener's answer with every session, whoever asks, or answers the request
+// with why there is none. Its callers leave out the sessions that the caller of r may not see.
+func (s *Server) AnsweredRoster(w http.ResponseWriter, r *http.Request) (RouteRoster, bool) {
 	if s.Deps.Envoy == nil {
 		WriteError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
-		return nil, false
+		return RouteRoster{}, false
 	}
 
-	roster, err := s.ReadRouteRoster(r.Context())
+	roster, err := s.sendRouteRoster(r.Context()).whole(r.Context(), s, true)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return nil, false
+		return RouteRoster{}, false
 	}
 	if !roster.Answered && s.Lifetime.Err() != nil {
 		roster = s.ListRouteRoster(r.Context())
@@ -37,12 +39,12 @@ func (s *Server) RosterSessions(w http.ResponseWriter, r *http.Request) ([]envoy
 	if !roster.Answered {
 		if roster.Reason == model.RouteReasonRefilling {
 			WriteEnvoyRefilling(w, r, roster.RetryAfter)
-			return nil, false
+			return RouteRoster{}, false
 		}
 		s.WriteEnvoyError(w, r, roster.Err)
-		return nil, false
+		return RouteRoster{}, false
 	}
-	return roster.Sessions, true
+	return roster, true
 }
 
 const AgentRosterScope = "Project-based visibility fails closed while private projects exist and the session-project " +
@@ -61,12 +63,14 @@ func (s *Server) AgentRosterVisibility(ctx context.Context, ids []string, withPo
 	if err != nil {
 		return rosterVisibility{}, err
 	}
-	seen, err := s.projectVisibleSessions(ctx, ids, viewer)
+	seen, err := s.ProjectVisibleSessions(ctx, s.Database(), ids, viewer)
 	if err != nil {
 		return rosterVisibility{}, err
 	}
 	result := rosterVisibility{Seen: seen}
-	canOwn := viewer.Person != "" && CallerAtOwnSignIn(ctx) && !access.SeesEveryRow(viewer) && len(seen) < len(ids)
+	canOwn := viewer.Person != "" && viewer.Session == "" &&
+		(CallerAtOwnSignIn(ctx) || viewer.Restricted && !viewer.AnyPrivate) &&
+		!access.SeesEveryRow(viewer) && len(seen) < len(ids)
 	answersWithPods := withPods && len(seen) > 0
 	if s.Deps.PodView == nil || !canOwn && !answersWithPods {
 		return result, nil
@@ -93,31 +97,11 @@ func (s *Server) AgentRosterVisibility(ctx context.Context, ids []string, withPo
 	return result, nil
 }
 
-func (s *Server) projectVisibleSessions(ctx context.Context, ids []string, viewer model.Viewer) (map[string]bool, error) {
-	seen := make(map[string]bool, len(ids))
-	if access.SeesEveryRow(viewer) || len(ids) == 0 {
-		for _, id := range ids {
-			seen[id] = true
-		}
-		return seen, nil
-	}
-	defer AuthTimeOf(ctx).Span()()
-	rows, err := s.Deps.Store.Pool.Query(ctx, access.RosterSessionsSQL, ids, access.VisibilityArgument(viewer))
-	if err != nil {
-		return nil, fmt.Errorf("query the sessions the caller sees: %w", err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, fmt.Errorf("scan a session the caller sees: %w", err)
-		}
-		seen[id] = true
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate the sessions the caller sees: %w", err)
-	}
-	return seen, nil
+// SeesAgent is whether the caller of ctx sees session, by the rule of the list of agents
+// (AgentRosterVisibility).
+func (s *Server) SeesAgent(ctx context.Context, session string) (bool, error) {
+	visibility, err := s.AgentRosterVisibility(ctx, []string{session}, false)
+	return visibility.Seen[session], err
 }
 
 const ownedPodSessionsStatement = `select listed.id
@@ -125,7 +109,10 @@ const ownedPodSessionsStatement = `select listed.id
 	where not exists (select from session_projects where session_id = listed.id)
 		and not exists (select from session_reached_projects where session_id = listed.id)
 		and coalesce((select projects->listed.id from route_roster_session_projects where id = true), '[]'::jsonb) = '[]'::jsonb
-		and coalesce((select bool_and(login = $3) from session_owners where session_id = listed.id), listed.pod_owner = $3)`
+		and coalesce((select bool_and(login = $3) from session_owners where session_id = listed.id), listed.pod_owner = $3)
+		and not (coalesce(($4::jsonb->>'open')::boolean, false) and exists (
+			select from agent_sessions used
+			where used.id = listed.id and not (($4::jsonb->'sees') ?& (used.target_project_keys || used.project_key))))`
 
 func (s *Server) addOwnedPodSessions(ctx context.Context, viewer model.Viewer, ids []string, visibility rosterVisibility) error {
 	defer AuthTimeOf(ctx).Span()()
@@ -139,7 +126,7 @@ func (s *Server) addOwnedPodSessions(ctx context.Context, viewer model.Viewer, i
 	if len(candidates) == 0 {
 		return nil
 	}
-	rows, err := s.Deps.Store.Pool.Query(ctx, ownedPodSessionsStatement, candidates, owners, viewer.Person)
+	rows, err := s.Deps.Store.Pool.Query(ctx, ownedPodSessionsStatement, candidates, owners, viewer.Person, access.VisibilityArgument(viewer))
 	if err != nil {
 		return fmt.Errorf("query the caller's unprojected pod sessions: %w", err)
 	}

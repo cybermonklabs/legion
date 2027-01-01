@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "asof",
     srcs = [
@@ -43,6 +45,7 @@ go_test(
         "cut_test.go",
         "decorator_test.go",
         "events_shadow_test.go",
+        "export_test.go",
         "import_test.go",
         "indexes_test.go",
         "issue_needs_test.go",

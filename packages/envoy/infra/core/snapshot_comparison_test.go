@@ -15,7 +15,7 @@ import (
 // allowed every subject and denying the other three, and each is refused naming the subject it
 // admits, the one missing only the flow-control form with the domain token _ among them; a user
 // allowed every subject with all four denies passes. unknown-nkey-refused: an auth.conf entry whose
-// nkey no input names is refused by its index, and an entry with no nkey is not.
+// nkey no input names is refused by its index.
 // built-user-judged-at-head: a dispatchMachineId user whose deployed entry lacks the barrier deny is
 // not refused, since it is judged as this tree renders it, while a hand-written user with
 // the same deployed entry is. hand-written-judged-as-deployed: a hand-written user whose input holds

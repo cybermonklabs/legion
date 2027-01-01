@@ -49,18 +49,18 @@ func (s *pendingPatchStore) AppendRoomFlush(ctx context.Context, room string, fl
 	return s.PgVersioned.AppendRoomFlush(ctx, room, flush, through, credit)
 }
 
-func (s *pendingPatchStore) AppendRoomUpdatesTx(ctx context.Context, tx pgx.Tx, room string, flush *docs.RoomFlush, updates []docs.BrowserUpdate) (persistence.Version, int, error) {
+func (s *pendingPatchStore) AppendRoomUpdatesTx(ctx context.Context, tx pgx.Tx, room string, flush *docs.RoomFlush, updates []docs.BrowserUpdate) (persistence.Version, []docs.BrowserUpdate, error) {
 	if s.refuse && s.appended == nil && len(updates) > 0 {
 		s.refusedInTx.Store(true)
-		return 0, 0, docs.ErrIssueClosed
+		return 0, nil, docs.ErrIssueClosed
 	}
-	first, count, err := s.PgVersioned.AppendRoomUpdatesTx(ctx, tx, room, flush, updates)
+	first, stored, err := s.PgVersioned.AppendRoomUpdatesTx(ctx, tx, room, flush, updates)
 	if err == nil && s.appended != nil && len(updates) > 0 {
 		s.refusedInTx.Store(true)
-		s.appended <- count
-		return first, count, docs.ErrIssueClosed
+		s.appended <- len(stored)
+		return first, stored, docs.ErrIssueClosed
 	}
-	return first, count, err
+	return first, stored, err
 }
 
 func TestAPatchMatchingAPendingBrowserEditWaitsForStorage(t *testing.T) {
@@ -167,7 +167,7 @@ func TestAPatchMatchingAPendingBrowserEditWaitsForStorage(t *testing.T) {
 				t.Fatalf("the stored ask before PATCH has %q, want %q", initialQuestion, original)
 			}
 			priorUpdates := apitest.StoredUpdateCount(t, database, artifact)
-			response := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+id, input)
+			response := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v2/asks/"+id, input)
 			beforeRelease, version := stored()
 			updates := apitest.StoredUpdateCount(t, database, artifact)
 			if response.Code != row.status {
@@ -230,7 +230,7 @@ func TestAPatchMatchingAPendingBrowserEditWaitsForStorage(t *testing.T) {
 				t.Errorf("stored ask after release = %q at %q, want %q at %q", after, afterEdit, row.stored, savedEdit)
 			}
 			if !row.refuse {
-				repeated := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+id, input)
+				repeated := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v2/asks/"+id, input)
 				if repeated.Code != http.StatusOK {
 					t.Fatalf("an edit of the already saved wording: %d %s", repeated.Code, repeated.Body.String())
 				}

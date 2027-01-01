@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  Dispatch's edits of a long document with many references no longer take seconds longer from the
+  sixth write of a database connection on. From then on PostgreSQL used one plan for lists of every
+  length, and that plan compared each stored reference with each new one: 3,900 references took 5
+  seconds in one statement, while the write held its issue's lock. The index of a comment, a
+  message or an ask had the same statement. A write now names only the references that it drops, and
+  PostgreSQL finds each by its key.
+time: 2026-12-31T00:05:00Z
+custom:
+    Issue: INFRA-7364

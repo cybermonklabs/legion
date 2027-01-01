@@ -71,6 +71,10 @@ export function filterRow(page: Page): Locator {
   return page.locator("[data-filter-row]");
 }
 
+export function detailsControl(page: Page): Locator {
+  return issuePage(page).getByTestId("issue-details-control");
+}
+
 export function presetRow(page: Page): Locator {
   return page.getByTestId("issue-presets");
 }
