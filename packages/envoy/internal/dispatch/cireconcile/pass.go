@@ -435,7 +435,7 @@ const headWriteTimeout = time.Minute
 
 const headCheckTimeout = 10 * time.Second
 
-func (r *Reconciler) writeUnderHeadLock(ctx context.Context, repo string, number int, sha string, check func(pgx.Tx) (bool, error), write func(context.Context)) (wrote bool, err error) {
+func (r *Reconciler) writeUnderHeadLock(ctx context.Context, repo string, number int, sha string, check func(context.Context, pgx.Tx) (bool, error), write func(context.Context)) (wrote bool, err error) {
 	limit := cmp.Or(r.headWriteLimit, headWriteTimeout)
 	err = r.Pool.InBackground(ctx, store.BackgroundStep{
 		Name: "ci-head-records", Subject: store.PullRequestHeadLockArg(repo, number), Hold: headCheckTimeout + limit,
@@ -447,7 +447,10 @@ func (r *Reconciler) writeUnderHeadLock(ctx context.Context, repo string, number
 			if err := store.AllowIdle(ctx, tx, limit); err != nil {
 				return err
 			}
-			if current, err := check(tx); err != nil || !current {
+			checking, stop := context.WithTimeout(ctx, headCheckTimeout)
+			current, err := check(checking, tx)
+			stop()
+			if err != nil || !current {
 				return err
 			}
 			r.hooks.runAfterHeadLocked(repo, number, sha)
@@ -554,7 +557,7 @@ func (r *Reconciler) Pass(ctx context.Context) {
 	r.recordAge = recordAge{}
 	r.serve(r.clock())
 	caller := ctx
-	ctx, attempt := githubreads.Begin(ctx, githubreads.CIReconcile)
+	ctx, attempt := githubreads.Begin(store.WithBackgroundPass(ctx), githubreads.CIReconcile)
 	defer githubreads.Finish(caller, attempt, r.GitHubReads, r.Logger)
 	if r.PassTimeout > 0 || !r.PassDeadline.IsZero() {
 		bounded, done := r.PassDeadline.WithTimeout(r.deadlineClock(), ctx, r.PassTimeout)
@@ -883,7 +886,7 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 	c.heads++
 	c.mark(pull)
 	var changed, landed bool
-	wrote, err := r.writeUnderHeadLock(ctx, head.repo, head.number, head.sha, func(tx pgx.Tx) (bool, error) {
+	wrote, err := r.writeUnderHeadLock(ctx, head.repo, head.number, head.sha, func(ctx context.Context, tx pgx.Tx) (bool, error) {
 		return r.stillCurrent(ctx, tx, head)
 	}, func(ctx context.Context) {
 		changed, landed = r.record(ctx, writer, pull, answer)
@@ -1069,7 +1072,7 @@ func (r *Reconciler) takeUpWholeReadVia(ctx context.Context, writer Writer, head
 	c.heads++
 	c.mark(pull)
 	var changed, landed bool
-	wrote, err := r.writeUnderHeadLock(ctx, head.repo, head.number, head.sha, func(tx pgx.Tx) (bool, error) {
+	wrote, err := r.writeUnderHeadLock(ctx, head.repo, head.number, head.sha, func(ctx context.Context, tx pgx.Tx) (bool, error) {
 		return r.stillCurrent(ctx, tx, head)
 	}, func(ctx context.Context) {
 		changed, landed = r.record(ctx, writer, pull, answer)

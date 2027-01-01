@@ -50,7 +50,7 @@ func TestTheRecordsOfAHeadWaitForItWithNoConnection(t *testing.T) {
 				for index := range writes {
 					head := deliverytest.OpenHead(gitHubRepository, from+index, "")
 					writes[index] = func(ctx context.Context) error {
-						wrote, err := r.writeUnderHeadLock(ctx, head.Repo, head.Number, head.HeadSHA, func(tx pgx.Tx) (bool, error) {
+						wrote, err := r.writeUnderHeadLock(ctx, head.Repo, head.Number, head.HeadSHA, func(ctx context.Context, tx pgx.Tx) (bool, error) {
 							return r.stillCurrent(ctx, tx, unreadHead{repo: head.Repo, number: head.Number, sha: head.HeadSHA})
 						}, func(context.Context) { written.Add(1) })
 						if err == nil && !wrote {
