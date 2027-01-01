@@ -67,7 +67,8 @@ begin
   end if;
   if newest.id is not null and not exists (
     select from (select asserted, at, who from graph_tuples where from_kind = 'block' and from_id = address and kind = 'kept_by' and to_kind = 'person' and to_id = newest.login order by seq desc limit 1) link
-    where link.asserted and link.at = newest.agreed_at) then
+    where link.asserted and link.at = newest.agreed_at
+      and (link.who -> 'act' ->> 'token_id', link.who -> 'act' ->> 'session') is not distinct from (newest.token_id, newest.session)) then
     insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
     values ('block', address, 'kept_by', 'person', newest.login, newest.agreed_at, agreement_actor(newest), 0, true);
   end if;
