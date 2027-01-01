@@ -973,7 +973,8 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	refuse := func(cause error) shimwire.LauncherStartResult {
 		result := shimwire.LauncherStartResult{ID: command.ID, Error: cause.Error()}
 		if ended, ok := commandEnded(cause); ok && shimwire.EnvValue(command.Env, workspace.TaskWorktreeNameVariable) != "" {
-			result.CheckoutUnavailable = ended.Code == shimwire.LauncherExitMissingCheckout
+			exitStatus := ended.Code
+			result.CheckoutUnavailable = exitStatus == shimwire.LauncherExitMissingCheckout
 		}
 		for _, kind := range []shimwire.SessionRefusal{shimwire.SessionGone, shimwire.SessionStoreUnreachable} {
 			if errors.Is(cause, kind) {
