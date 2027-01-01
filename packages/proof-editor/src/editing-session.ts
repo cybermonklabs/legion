@@ -158,6 +158,10 @@ export function createEditingSession(artifactId: string): EditingSession {
   };
   const session: EditingSession = {
     open(next) {
+      if (waiting) {
+        holds.clear();
+        session.close();
+      }
       stopReading?.();
       connectionsOpened += 1;
       const current = { id: connectionsOpened, open: next };
