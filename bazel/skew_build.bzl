@@ -8,11 +8,29 @@ bazel/go/module-proxy.sh downloads the modules those files pin, and go checks ea
 them. bazel/change-base-archive.sh packs that tree as files.tar, with sorted names, time 0, owner 0
 and mode 0644.
 
-The outputs are the output groups pack, archive (files.tar) and commit ("<commit> <tree>").
+The outputs are the output groups pack, archive (files.tar) and commit ("<commit> <tree>"), and SkewPackInfo.
 The action reads GitHub and the Go module proxy (requires-network), so it runs on the machine that
 runs Bazel (no-remote-exec), as GoModuleProxy and DispatchReleaseSource do. A fetch or a download that
 fails makes every target that takes the outputs fail to build, with the script's message in the log.
+
+skew_go_build: one binary of a skew_pack's commit, built offline by scripts/e2e/daemon-dispatch-skew-build.sh.
+The daemon kind is go test -c -race ./internal/daemon in packages/daemon; the dispatch kind is
+go build -tags testhooks ./cmd/dispatch in packages/envoy. GOPROXY is the pack's own files.tar alone,
+unpacked, and cgo compiles with the Zig cc of //bazel/tools. The outputs are the output groups binary
+and record; the record names the commit, the go version, the environment, the command and the
+binary's sha256. The action may run remotely: its inputs are all declared and it reads no network.
 """
+
+SkewPackInfo = provider(
+    doc = "A pinned commit's pack, its module archive and the file that names the commit and tree.",
+    fields = {
+        "archive": "files.tar: the Go modules that the commit pins.",
+        "commit": "The pinned commit, 40 hex digits.",
+        "made": "The file that holds \"<commit> <tree>\" of the module archive.",
+        "pack": "The pack of the commit's objects.",
+        "tree": "The commit's pinned root tree, 40 hex digits.",
+    },
+)
 
 def _is_sha1(text):
     return len(text) == 40 and all([c in "0123456789abcdef" for c in text.elems()])
@@ -62,6 +80,7 @@ def _skew_pack_impl(ctx):
     return [
         DefaultInfo(files = depset([pack, archive, commit])),
         OutputGroupInfo(archive = depset([archive]), commit = depset([commit]), pack = depset([pack])),
+        SkewPackInfo(archive = archive, commit = ctx.attr.commit, made = commit, pack = pack, tree = ctx.attr.tree),
     ]
 
 skew_pack = rule(
@@ -82,4 +101,70 @@ skew_pack = rule(
     },
     toolchains = ["@rules_go//go:toolchain"],
     doc = "A pinned commit as a pack of its objects, with the Go modules its own module files pin as files.tar.",
+)
+
+def _daemon_build_resources(_os, _inputs_size):
+    return {"cpu": 4, "memory": 10240}
+
+def _dispatch_build_resources(_os, _inputs_size):
+    return {"cpu": 4, "memory": 7200}
+
+_BINARIES = {"daemon": "daemon.test", "dispatch": "dispatch"}
+
+def _skew_go_build_impl(ctx):
+    info = ctx.attr.pack[SkewPackInfo]
+    sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
+    binary = ctx.actions.declare_file("%s/%s" % (ctx.label.name, _BINARIES[ctx.attr.kind]))
+    record = ctx.actions.declare_file(ctx.label.name + "/record")
+    tools = [ctx.file._git, ctx.file._tar, ctx.file._import, ctx.file._cc, ctx.file._zig, ctx.file._zig_cache]
+    ctx.actions.run_shell(
+        command = "exec /bin/bash \"$@\"",
+        arguments = [
+            ctx.file._script.path,
+            ctx.attr.kind,
+            info.commit,
+            info.tree,
+            info.pack.path,
+            info.archive.path,
+            info.made.path,
+            sdk.go.path,
+        ] + [file.path for file in tools] + [binary.path, record.path],
+        inputs = depset(
+            [ctx.file._script, info.pack, info.archive, info.made, sdk.go, sdk.root_file, sdk.package_list] + tools + ctx.files._zig_lib,
+            transitive = [
+                ctx.attr._git[DefaultInfo].default_runfiles.files,
+                ctx.attr._tar[DefaultInfo].default_runfiles.files,
+                sdk.tools,
+                sdk.srcs,
+                sdk.libs,
+                sdk.headers,
+            ],
+        ),
+        outputs = [binary, record],
+        env = {"PATH": "/usr/bin:/bin"},
+        mnemonic = "SkewGoBuild",
+        resource_set = _daemon_build_resources if ctx.attr.kind == "daemon" else _dispatch_build_resources,
+        progress_message = "Building the %s binary of commit %s for %%{label}" % (ctx.attr.kind, info.commit),
+    )
+    return [
+        DefaultInfo(files = depset([binary, record])),
+        OutputGroupInfo(binary = depset([binary]), record = depset([record])),
+    ]
+
+skew_go_build = rule(
+    implementation = _skew_go_build_impl,
+    attrs = {
+        "kind": attr.string(mandatory = True, values = ["daemon", "dispatch"], doc = "daemon: the daemon's test binary; dispatch: Dispatch built with testhooks."),
+        "pack": attr.label(mandatory = True, providers = [SkewPackInfo], doc = "The skew_pack of the commit to build."),
+        "_cc": attr.label(default = "//bazel/tools:zig-cc.sh", allow_single_file = True, cfg = "exec"),
+        "_git": attr.label(default = "//bazel/tools:git", allow_single_file = True, cfg = "exec"),
+        "_import": attr.label(default = "//scripts:e2e/import-daemon-dispatch-skew-pack.sh", allow_single_file = True),
+        "_script": attr.label(default = "//scripts:e2e/daemon-dispatch-skew-build.sh", allow_single_file = True),
+        "_tar": attr.label(default = "@tar//:tar", allow_single_file = True, cfg = "exec"),
+        "_zig": attr.label(default = "//bazel/tools:zig", allow_single_file = True, cfg = "exec"),
+        "_zig_cache": attr.label(default = "//bazel/tools:go_cgo_stdlib_zig_cache", allow_single_file = True),
+        "_zig_lib": attr.label(default = "//bazel/tools:zig_lib", cfg = "exec"),
+    },
+    toolchains = ["@rules_go//go:toolchain"],
+    doc = "One binary of a pinned commit, built offline from the pack's own modules, and its record.",
 )

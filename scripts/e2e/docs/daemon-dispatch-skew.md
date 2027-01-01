@@ -16,7 +16,7 @@ Use `--run <regex>` for those commits, including current main.
 `--run <regex>` gives a `go test -run` pattern instead.
 Give exactly one of the two.
 `--count <n>` runs each test `n` times; the default is 1.
-`--out <dir>` keeps the logs in a new or empty directory: `go-test.json`, `go-test.stderr.log`, `go-test.exit` and `verdict.tsv` for a local run, and the files of `daemon-go-job.sh` for a Job.
+`--out <dir>` keeps the logs in a new or empty directory: `go-test.json`, `go-test.stderr.log`, `go-test.exit` and `verdict.tsv` for a local run (`test-binary.json`, `test-binary.stderr.log`, `test-binary.exit` and `verdict.tsv` in [the prebuilt form](#the-prebuilt-form)), and the files of `daemon-go-job.sh` for a Job.
 
 ## A local run
 
@@ -82,6 +82,19 @@ The script refuses, with exit status 3, a `zig-cc.sh` without `LEGION_ZIG`, a pa
 It also refuses, with exit status 3, a scratch directory whose path holds whitespace, a quote or a backslash, since Go splits and unquotes `CC`:
 set `TMPDIR` to a plain path.
 
+## The prebuilt form
+
+`--test-binary <file>` and `--prebuilt-envoy <directory>` go together, in a local run only; `--job` refuses them.
+`<file>` is the daemon's test binary, as `go test -c -race ./internal/daemon` builds it, and `<directory>` holds an executable `dispatch`, as the pinned `testbuild` package takes it from `LEGION_E2E_PREBUILT_ENVOY`.
+The script makes the same worktrees, the same Postgres and the same WAL readings as above, and compiles nothing.
+In the daemon worktree's `packages/daemon/internal/daemon`, with `LEGION_TEST_BUILD_BAZEL` unset, it runs `go tool test2json -t -p github.com/sjawhar/legion/daemon/internal/daemon` in command mode over a `bash -c` wrapper that runs the binary with `-test.v=test2json -test.paniconexit0 -test.timeout=<60 × count>m -test.count=<count> -test.run <pattern>` and writes the binary's exact exit status to a file.
+The binary's environment is that of go test above, with `GOROOT/bin` first on `PATH`, `PWD` the package directory, `LEGION_E2E_PREBUILT_ENVOY=<directory>`, `GOPROXY=off`, `GOTOOLCHAIN=local` and `GOFLAGS=-mod=readonly`.
+In command mode the converter marks the package `fail` when the process fails, also after a framed `PASS`, as `go test -json` does.
+The script writes the wrapper's status to `test-binary.exit`, or `UNKNOWN` when the wrapper wrote none, and prints `test binary exited <status>; go tool test2json exited <n>`.
+The converter exits 1 for any failed child, so the script requires it to exit 0 exactly when the status is 0, and exits 3 otherwise.
+The verdict takes the status from `test-binary.exit`, never from the converter.
+This is the test binary's result under test2json, not a go test verdict.
+
 ## A run in a build Job
 
 `--job` requires `--out` and `TMPDIR`.
@@ -107,7 +120,7 @@ The two commits are the build targets `//scripts/skew-live:daemon-pack` and `//s
 The launcher refuses to run unless the memory limit of its container's cgroup is 32 GiB.
 These pages describe the parts of the test:
 
-- [`daemon-dispatch-skew-live.sh`](daemon-dispatch-skew-live.md), the target's launcher, which guards the container's memory, runs both arms, checks what each arm leaves behind and keeps the evidence.
+- [`daemon-dispatch-skew-live.sh`](daemon-dispatch-skew-live.md), the target's launcher, which checks the two prebuilt binaries against their build records, runs both arms, checks what each arm leaves behind and keeps the evidence.
 
 - [`skew-postgres`](skew-postgres.md), the Go program that starts the script's Postgres through Testcontainers, checks its limits, reads the server without `docker exec`, and takes the final evidence before it removes the container.
 
@@ -131,6 +144,7 @@ A failed or skipped test prevents a passing run.
 So do a test that ran fewer times than `--count`, a nonzero go test exit, and a run in which no test reported a result (`SUMMARY UNKNOWN`).
 In a local run, once go test has ended, the script writes go test's own exit status, a whole number and a newline, to `go-test.exit` in `--out`, before its verdict, and prints `go test exited <n>` for people;
 a program that judges the run reads the file, since the log also holds whatever the tests printed.
+In the prebuilt form the file is `test-binary.exit`, with the test binary's own exit status or `UNKNOWN`, and the line is `test binary exited <status>; go tool test2json exited <n>`.
 In a local run, after go test, the script lists each `.sum` file that go test changed or added in either worktree, with `git status --untracked-files=all --ignored=matching`, so neither the repository's settings nor a `.gitignore` hides one.
 In a workspace, go adds the sum of a module that no `go.sum` or `go.work.sum` of the build pins to `go.work.sum`, even with `-mod=readonly`, so such a file means a build read a module that its own commit does not pin, and no verdict on the tests holds.
 The script then prints `daemon-dispatch-skew: go test changed these sums files, so a build read a module that its own commit does not pin:` and each file as `<daemon|dispatch>: <status> <path>`, and exits 3 with `SKEW FAIL (exit 3)`, not the exit 1 of a run whose tests failed.
@@ -162,6 +176,12 @@ It controls Go, service, Oh My Pi and Job execution boundaries without building 
 It checks exact group selection, current-ref refusals, a remote `DOCKER_HOST`, explicit regex selection and missing, skipped, failed and incomplete results.
 It checks that `go-test.exit` holds go test's exit status: 0 for a passing run and for a run with no test, 1 for a go that exits 1 after passing test events, and 1 for a go that prints the text line `go test exited 0` and then exits 1 with no event.
 It runs `failure_arm_rejected` of [`daemon-dispatch-skew-live-go.sh`](daemon-dispatch-skew-live.md#the-pass-decision) on the files of three runs whose selector matches no test: it accepts the run in which go reported no test and exited 0, and refuses the go that printed `go test exited 0` and exited 1, and a go whose one test skipped, whose package output printed `SUMMARY UNKNOWN: no test reported a result` and `SKEW FAIL`, and which exited 0.
+It runs the prebuilt form with a stand-in test binary that writes test2json's framing and its own environment, under the real `go tool test2json`.
+For a binary whose named test passes, it checks `SKEW PASS`, a `test-binary.exit` of 0, the line `test binary exited 0; go tool test2json exited 0`, the verdict row, the daemon package directory, the prebuilt Dispatch, no `LEGION_TEST_BUILD_BAZEL`, `GOPROXY=off`, and the `-test.` flags with the selector.
+For a binary that matches no test, it checks `SUMMARY UNKNOWN`, `SKEW FAIL`, a `test-binary.exit` of 0, and that `failure_arm_rejected` with the name `test-binary` accepts the run.
+For a binary that prints a passing test and `PASS` and then exits 7, it checks a `test-binary.exit` of 7, the line `test binary exited 7; go tool test2json exited 1`, `SKEW FAIL`, a package `fail` event, a `FAILED package` line from the failure recorder, and a refusal that names `the test binary exited 7, not 0`.
+As a control, a copy of the script that takes the status from the converter writes 1 for that binary, not 7.
+It also checks that `--job` refuses the prebuilt form and that `--test-binary` needs `--prebuilt-envoy`.
 A stand-in `skew-postgres` records its arguments and environment.
 The test requires the pinned image by its digest, or the local tag of `SKEW_PG_TAG` with the digest as `--pin`, a container name under the prefix, exactly the six server settings with `max_connections=1039`, the env file `postgres.env` with mode 0600 and the one key `POSTGRES_PASSWORD`, the evidence and private directories, and `TESTCONTAINERS_RYUK_DISABLED=true` for the start and the removal although the caller set `false`.
 A copy of the script that starts its Postgres with `max_connections=100` fails the check of the server settings.
