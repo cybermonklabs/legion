@@ -266,7 +266,7 @@ func TestABlockedTaskWorkerIsNotReadByAFactAndItsModelCountsOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, _, err := createPinnedForTest(t, m.r.sup, ctx, supervise.Claim{Token: planner, Project: m.r.project,
-		Issue: custodyTestIssue, Tree: custodyTestIssue, TreeEpoch: m.epoch, Role: claim.RolePlanner, State: supervise.StateQueued}); err != nil {
+		Issue: custodyTestIssue, Tree: custodyTestIssue, Role: claim.RolePlanner, State: supervise.StateQueued}); err != nil {
 		t.Fatal(err)
 	}
 	// A worker that holds a task launch and still holds an open step run keeps its fact-time read:

@@ -471,9 +471,10 @@ While you hold an issue's claim, a person's answers, comments and messages on th
 directly too: their answer, hand-back or resolution of an ask, their new, edited, resolved or
 reopened comment, and their message. A new comment that mentions you arrives once, as the mention,
 when the mention reached you; when the mention's send fails, the comment still reaches you
-directly. A message a person sends to one session reaches only that session. Dispatch reads the
-claim when it sends the event, so whoever holds the claim then receives it. An event that also
-reaches you as a follower, an author or the issue's route arrives once.
+directly. A message a person sends to one session reaches only that session. By default Dispatch
+reads the claim when it sends the event, so whoever holds the claim then receives it. On a server
+with `DISPATCH_RECIPIENTS_AT_COMMIT` on, it is whoever held the claim when the event was written.
+An event that also reaches you as a follower, an author or the issue's route arrives once.
 
 When an issue has no route and no session holds its claim, a person's comment on it, and its edit,
 reach every session that wrote the issue's spec, by the same mention rule.
@@ -661,6 +662,22 @@ goes to the message route, which refuses a deleted message, or one of another is
 words. Against a Dispatch server older than `under`, the command reports that the item was written
 at the top of the issue instead.
 
+## Live issue lists in documents
+
+Put a query URL in a paragraph of its own to show a live issue table in a document.
+
+```text
+dispatch://issues?project=CORE&project=OTHER&status=todo&status=in_progress&label=verified&priority=P2
+```
+
+Repeat `project`, `status`, or `priority` to match any of those values in that field.
+Repeat `label` to require every listed label. Priority takes `P0`, `P1`, `P2`, `P3`, or `none`.
+Percent-encode spaces and other reserved characters in values. A query with no status
+shows matches across all statuses.
+
+Each reader sees only the issues they can access. The query line remains in the Markdown,
+and it creates no reference graph edges.
+
 ## The HTTP API
 
 The `dispatch` commands cover everyday work. For anything else, the [HTTP API reference](/legion/dispatch/reference/api/)
@@ -690,7 +707,8 @@ tag `testhooks`, serves, keep their `/api/v1` rules the same way.
 carries a `Link` header (`rel="successor-version"`) naming the `/api/v2` route that
 answers for it (or `GET /api/v2`). Its routes go one by one, and a request under `/api/v1` that no
 route serves answers `410 API_V1_ENDED`, which says how to update the `dispatch` command
-([HTTP API v1](/legion/dispatch/reference/api-v1/)). The `dispatch` command still calls `/api/v1`
+([HTTP API v1](/legion/dispatch/reference/api-v1/)). A request at a route that `/api/v2` has no longer
+answers `410 API_ROUTE_ENDED`, which names the route to use in its place. The `dispatch` command still calls `/api/v1`
 at that release, and names itself and its release in its `User-Agent`
 (`dispatch/<version> (<plugin>)`), which Dispatch's access log records.
 
