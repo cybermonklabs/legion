@@ -411,12 +411,6 @@ func (b *Bot) Step(ctx context.Context) {
 	}
 }
 
-// keepStagingClaim keeps the claim of repo's staging step that the bot made, and answers whether it
-// took the step. Where the claim that stood before it is not the one the bot wrote last, another
-// process held the staging step since, and may have stepped the landing: the bot then drops its
-// landing clock of repo, which holds only what this process saw, and its next landing step goes on
-// from the wait that the staging stored (landing.newClock). A claim that the bot's own last claim
-// refuses keeps the clock.
 func (b *Bot) keepStagingClaim(repo string, claim StagingClaim) bool {
 	if !claim.Prior.Equal(b.stagingClaims[repo]) {
 		delete(b.landingClocks, repo)

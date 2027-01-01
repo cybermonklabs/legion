@@ -173,8 +173,6 @@ func stackPartial(r *writerRecord) {
 	r.OpenPulls = append(r.OpenPulls, openPull(103, sha("a103")))
 }
 
-// mergedWhileTheBotPostedFailure gives #104's merge two journal rows: the row of the bot's call,
-// whose failure the bot posted while GitHub merged, and the row that then counted that merge.
 func mergedWhileTheBotPostedFailure(r *writerRecord) {
 	call := &r.Journal[1]
 	call.Action, call.ConfirmedAt, call.FailurePostedAt = "failure_posted", nil, atp("2026-12-22T03:00:05Z")

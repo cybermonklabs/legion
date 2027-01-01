@@ -87,7 +87,6 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64, pa
 		case passed && deferConflict && r.Reason == LeftOutFactNotRead && r.Fact == mergewindow.UnreadChecks &&
 			o != nil && o.MergeCommit != "" && o.HeadChecks != nil && o.HeadChecks.Commit == pr.Head &&
 			(o.MergeChecks == nil || o.MergeChecks.Commit == ""):
-			// The landing can wait for the test merge's checks before using this result.
 		case !r.Ready:
 			fact, named := readinessFact(r)
 			leaves(fact, named)

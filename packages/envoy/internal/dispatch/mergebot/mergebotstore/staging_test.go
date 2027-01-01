@@ -807,8 +807,6 @@ func TestRecordLandingDepartureKeepsItsLogLine(t *testing.T) {
 	}
 }
 
-// landingDepartureState reads which members left staging g's landing, and whether the landing still
-// holds a wait.
 func landingDepartureState(t *testing.T, s *mergebotstore.Store, p *store.Pool, g mergebot.Staging) (map[int]string, bool) {
 	t.Helper()
 	departed, err := s.LandingDepartures(t.Context(), g.Repo, g.ID)

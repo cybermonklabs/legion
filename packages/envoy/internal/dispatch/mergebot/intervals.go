@@ -33,11 +33,6 @@ func (b *Bot) stagingPace(repo string) time.Duration {
 	return b.intervals().Staging
 }
 
-// stepPace is the landing's pace while a repository whose mode stages or lands holds a landing clock,
-// or while the start sweep of a repository in land or drain found the window's lease held
-// (noteSweepLease). Step takes no staging step of a repository whose mode is off or print, so no
-// step would end its clock: stepPace drops it, and drops a sweep's miss where the mode no longer
-// sweeps.
 func (b *Bot) stepPace() time.Duration {
 	b.step.Lock()
 	defer b.step.Unlock()

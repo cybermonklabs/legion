@@ -1183,8 +1183,6 @@ func TestGroupMainFailureRecordsRequireSuccessfulLanding(t *testing.T) {
 	}
 }
 
-// requireMainBuildIntent: the landing of staging g owes the main build of the squash want, at the
-// push after its last one, and NextMainBuild gives it; where want names no commit, it owes none.
 func requireMainBuildIntent(t *testing.T, s *mergebotstore.Store, g mergebot.Staging, want mergebot.MergeLayer) {
 	t.Helper()
 	ctx := t.Context()
@@ -1219,11 +1217,7 @@ func TestADiscardedLandingOwesTheMainBuildOfItsLastMerge(t *testing.T) {
 	const reason = "a later member failed"
 	landed := mergebot.MergeLayer{Commit: "landed", Parent: "original-base", Tree: "landed-tree"}
 	for _, tc := range []struct {
-		name string
-		// merge is how #1 merged before the landing ended: "confirmed"; "unanswered", a squash sent
-		// whose answer the bot confirms after the end; "in part", the lower layer of the stack of
-		// #1 and #2, whose failure the bot posts after the end; or "outside", confirmed, and then
-		// #2 merged outside the landing. stacked puts #2 on #1.
+		name    string
 		merge   string
 		stacked bool
 		drain   bool

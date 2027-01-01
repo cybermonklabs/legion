@@ -229,8 +229,6 @@ type LandStore interface {
 	// RecordLandingDeparture records each departure from a landing in one transaction, so a
 	// member and the stack layers above it leave together or not at all.
 	RecordLandingDeparture(context.Context, ...StagingLeft) error
-	// LandingDepartures is, by number, the head of each member that left staging's landing, also
-	// after the landing fails.
 	LandingDepartures(ctx context.Context, repo string, staging uuid.UUID) (map[int]string, error)
 	BindLandingTargetChecks(ctx context.Context, staging Staging, push int, checks map[int][]GroupTargetCheck, first bool) (bound bool, changed []int, err error)
 }

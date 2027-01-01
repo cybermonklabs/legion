@@ -112,7 +112,6 @@ func (w *waitingLanding) open(t *testing.T) bool {
 	return open && s.ID == w.staging
 }
 
-// nextGroup records the group that the bot chooses while the landing is open.
 func (w *waitingLanding) nextGroup(t *testing.T, numbers ...int) {
 	t.Helper()
 	w.group.Members = slices.DeleteFunc(slices.Clone(w.first(t).Members), func(m mergebot.Member) bool { return !slices.Contains(numbers, m.Number) })
@@ -123,7 +122,6 @@ func (w *waitingLanding) warnings(reason string) int {
 	return len(logLines(w.logs.String(), "level=WARN", "landing stands still", reason))
 }
 
-// requireOpen fails unless the passed staging is in flight, with no failure and no departure.
 func (w *waitingLanding) requireOpen(t *testing.T, when string) {
 	t.Helper()
 	failure, left := landingFailureOf(t, w.stagingRig, w.staging), departures(t, w.stagingRig, w.staging)
@@ -132,8 +130,6 @@ func (w *waitingLanding) requireOpen(t *testing.T, when string) {
 	}
 }
 
-// requireLeft fails unless member number alone left the landing, as not ready with a reason that
-// starts with want, and every other member then merges from the same staging.
 func (w *waitingLanding) requireLeft(t *testing.T, number int, want string) {
 	t.Helper()
 	left := departures(t, w.stagingRig, w.staging)
@@ -368,8 +364,6 @@ func TestALandingsWaitGoesOnAcrossARestart(t *testing.T) {
 	}
 }
 
-// stagingClaimAt is the time of the claim of the repository's staging step that stands, the epoch where
-// none does.
 func stagingClaimAt(t *testing.T, w *waitingLanding) time.Time {
 	t.Helper()
 	var at time.Time
@@ -380,7 +374,6 @@ func stagingClaimAt(t *testing.T, w *waitingLanding) time.Time {
 	return at
 }
 
-// claimedStep is one step of the bot's loop (Bot.Step), and whether it took the staging step.
 func claimedStep(t *testing.T, w *waitingLanding) bool {
 	t.Helper()
 	before := stagingClaimAt(t, w)
@@ -388,8 +381,6 @@ func claimedStep(t *testing.T, w *waitingLanding) bool {
 	return !stagingClaimAt(t, w).Equal(before)
 }
 
-// anotherProcessClaims writes a claim of the staging step that the bot did not write, at the database's
-// time moved by shift.
 func anotherProcessClaims(t *testing.T, w *waitingLanding, shift time.Duration) {
 	t.Helper()
 	if _, err := w.p.Exec(t.Context(), `update merge_bot_staging_claims set claimed_at=now()+$1::bigint*interval '1 microsecond' where repo=$2`,
@@ -398,9 +389,6 @@ func anotherProcessClaims(t *testing.T, w *waitingLanding, shift time.Duration) 
 	}
 }
 
-// landingInClaimedSteps is a landing of three members whose #1 GitHub does not answer for, which the bot
-// takes through the steps of its loop, with a claim interval short enough that each step it takes alone
-// claims the staging step. The bot's next group goes without #1.
 func landingInClaimedSteps(t *testing.T) *waitingLanding {
 	t.Helper()
 	w := newWaitingLanding(t, 3)
@@ -418,7 +406,7 @@ func landingInClaimedSteps(t *testing.T) *waitingLanding {
 // them keeps in memory of a landing's wait then misses what the other saw in its steps, such as GitHub's
 // answer for a member. So after another process held the staging step, a process goes on from the wait
 // that the staging stored, and a member leaves only after a silence of the whole limit that this
-// process saw (round 3 finding F4 on #19887).
+// process saw.
 func TestAProcessGoesOnFromTheStoredWaitAfterAnotherProcessHeldTheStagingStep(t *testing.T) {
 	w := landingInClaimedSteps(t)
 	since := w.now
@@ -1204,8 +1192,6 @@ func TestAMemberWhoseMergeTheJournalHoldsDoesNotLeave(t *testing.T) {
 	}
 }
 
-// stackCallsThatFail gives no stack merge: the first call does not reach GitHub, and GitHub fails each
-// later one after it took the request.
 type stackCallsThatFail struct {
 	*landingGitHub
 	sent *int
@@ -1240,7 +1226,6 @@ func TestARefusedStackWaitsItsMinuteAfterACallThatWasNotSent(t *testing.T) {
 	}
 }
 
-// hangingRead gives no answer to a read of one pull request until another one is read, or its time ends.
 type hangingRead struct {
 	*landingGitHub
 	hangs, frees int

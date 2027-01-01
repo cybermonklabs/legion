@@ -75,8 +75,6 @@ func RefuseMergeNoticeTx(ctx context.Context, tx pgx.Tx, n mergebot.MergeNotice,
 	return tag.RowsAffected() == 1, err
 }
 
-// untoldMergesQuery tells each notice to the issue that the layer's pull request claimed at the merge's
-// intent, else to its staged claim.
 const untoldMergesQuery = `select a.id,a.repo,a.staging,(l->>'number')::integer,l->>'head',coalesce(a.notice_issues->>(l->>'number'),m->'rank'->>'issue_key',''),
 	l->>'commit',coalesce(l->>'tree',''),coalesce(l->>'tested_tree','')
 	from merge_bot_merges a

@@ -689,8 +689,6 @@ const everyStagingMemberMerged = `not exists (select 1 from jsonb_array_elements
 		where a.repo=s.repo and a.staging=s.id and a.confirmed_at is not null and l->>'commit'<>''
 		and (l->>'number')::integer=(m->>'number')::integer and l->>'head'=m->>'head'))`
 
-// stagingMemberLeft holds where member m of staging s left it at the head that s holds, at the
-// staging's end or from its landing.
 const stagingMemberLeft = `exists (select 1 from merge_bot_staging_left d
 		where (d.repo,d.staging)=(s.repo,s.id) and d.number=(m->>'number')::integer and d.head=m->>'head')`
 

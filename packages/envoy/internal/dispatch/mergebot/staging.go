@@ -22,10 +22,6 @@ const (
 	StagingTransitionsPerStep = 8
 )
 
-// noticeBudget is the time that the notice work of one stage step can take, in both of its
-// finishStagings calls together: comparing merges with the trees that their stagings tested, and
-// telling departures and merges. A notice that does not fit waits for the next step, so a slow
-// GitHub or git worker delays no landing.
 const noticeBudget = landUnitBudget
 
 // CancelledInFailedTargetsWork is the lost work of a run that runs again because its failed
@@ -808,11 +804,6 @@ func (b *Bot) stackMergeInDoubt(ctx context.Context, repo string) (bool, error) 
 	return true, nil
 }
 
-// mergedPastGroupBase is whether a merge of the bot's journal moved main past the base of group. The
-// merge window then judged the group before that merge, so it can hold a member that the merge
-// landed, and the bot waits for the window's judgment of the main it finds (spec R6: no group is
-// tested again because main moved). Where the default branch is at that base again, as after a
-// reset, the group is judged on the main there is.
 func (b *Bot) mergedPastGroupBase(ctx context.Context, repo string, seen evaluated, group Group) (bool, error) {
 	records, ok := b.Stagings.(LandStore)
 	if !ok || group.BaseSHA == "" {
@@ -832,9 +823,6 @@ func (b *Bot) mergedPastGroupBase(ctx context.Context, repo string, seen evaluat
 	return head != group.BaseSHA, nil
 }
 
-// finishStagings compares merges with the trees that their stagings tested, tells the owed notices
-// of repo, and deletes the refs of ended stagings. Its notice work, the comparison and the notices,
-// ends at noticesBy; what does not fit waits for the next call.
 func (b *Bot) finishStagings(ctx context.Context, repo string, noticesBy time.Time) error {
 	notices, cancel := context.WithDeadline(ctx, noticesBy)
 	defer cancel()

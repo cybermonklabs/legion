@@ -9,13 +9,11 @@ import (
 )
 
 type MetricFilter struct {
-	LogicalName     string `json:"logicalName"`
-	Pattern         string `json:"pattern"`
-	MetricName      string `json:"metricName"`
-	MetricNamespace string `json:"metricNamespace"`
-	// Dimensions names each dimension that the filter counts its line under, with the token of the
-	// line's field that gives its value. A filter with dimensions has no default value.
-	Dimensions map[string]string `json:"dimensions,omitempty"`
+	LogicalName     string            `json:"logicalName"`
+	Pattern         string            `json:"pattern"`
+	MetricName      string            `json:"metricName"`
+	MetricNamespace string            `json:"metricNamespace"`
+	Dimensions      map[string]string `json:"dimensions,omitempty"`
 }
 
 var natsMetricFilters = []struct{ name, pattern, metric string }{
@@ -229,11 +227,6 @@ func ListenerMetricFilters(name, namespace string) []MetricFilter {
 	return filters
 }
 
-// byRepository counts a line of the merge bot under the dimension Repository, from the line's repo:
-// the whole field repo=<owner>/<name> of the text form, whose space-delimited fields cannot be split
-// further, and the value of the JSON form. The text form's pattern finds that field with the wildcard
-// repo*, not a regular expression: CloudWatch Logs refuses a pattern with more than two, and its level
-// and message take two.
 var (
 	byRepositoryText = map[string]string{"Repository": "$repo"}
 	byRepositoryJSON = map[string]string{"Repository": "$.repo"}

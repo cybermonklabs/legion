@@ -7,8 +7,6 @@ import (
 	"github.com/sjawhar/envoy/infra/aws/rendering"
 )
 
-// newMetricFilter registers f. A filter with dimensions takes no default value, which CloudWatch Logs
-// refuses beside dimensions.
 func newMetricFilter(ctx *pulumi.Context, f rendering.MetricFilter, logGroup pulumi.StringInput, opts []pulumi.ResourceOption) error {
 	transformation := cloudwatch.LogMetricFilterMetricTransformationArgs{
 		Name:      pulumi.String(f.MetricName),

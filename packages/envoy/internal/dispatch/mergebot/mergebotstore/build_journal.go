@@ -69,9 +69,6 @@ const confirmedLandingMerge = `select 1 from merge_bot_merges a where (a.repo,a.
 const laterMemberFirst = `order by (select e.o from jsonb_array_elements(s.members) with ordinality e(m,o)
 	where e.m->>'number'=a.layers->(-1)->>'number' and e.m->>'head'=a.layers->(-1)->>'head') desc nulls last, a.id desc`
 
-// confirmedLastLayer is the last layer that the staging's landing merged, of the member latest in the
-// staging: the top layer of a confirmed merge, or the top merged layer of a stack that GitHub merged
-// only in part, whose row holds the stack's failure.
 const confirmedLastLayer = `lateral (
 	select l->>'commit' as commit, l->>'parent' as parent, l->>'tree' as tree
 	from merge_bot_merges a cross join lateral jsonb_array_elements(a.layers) l
@@ -100,25 +97,14 @@ func appendFinishedMainIntent(ctx context.Context, tx pgx.Tx, repo string, stagi
 		and landed.commit<>'' and landed.parent<>'' and landed.tree<>'' and landed.commit<>landed.parent`, repo, staging)
 }
 
-// noUnsettledLandingMerge: no merge of the staging waits for GitHub's answer, so none of its
-// landing moves main past the landing's last merge any more.
 const noUnsettledLandingMerge = `not exists (select 1 from merge_bot_merges u where (u.repo,u.staging)=(s.repo,s.id)
 	and u.confirmed_at is null and u.action in ('merge','success_posted'))`
 
 const settledMergeStaging = `from merge_bot_merges settled join merge_bot_stagings s on (s.repo,s.id)=(settled.repo,settled.staging)`
 
-// noLandingMergeOutside: GitHub made no merge of the staging's landing outside it (merged_outside_landing:
-// a commit that is no squash on the merge before, or a squash without the landing's trailers). The
-// landing fails at such a merge, so it is the landing's last, and no squash the landing tested is
-// the main after it.
 const noLandingMergeOutside = `not exists (select 1 from merge_bot_merges o where (o.repo,o.staging)=(s.repo,s.id)
 	and o.refused_kind='merged_outside_landing')`
 
-// appendDiscardedMainIntent writes the main build intent of the last merge of a landing that failed
-// or drained after some of its members merged, once no merge of it waits for GitHub's answer (spec
-// R6: the deployment's full run tests the new main after the last merge). The staging is the one
-// that where names in from, with args. A landing that merged nothing, whose last merge names no
-// parent or tree, or that GitHub merged outside the landing, owes none.
 func appendDiscardedMainIntent(ctx context.Context, tx pgx.Tx, from, where string, args ...any) error {
 	var at time.Time
 	if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&at); err != nil {
@@ -128,9 +114,6 @@ func appendDiscardedMainIntent(ctx context.Context, tx pgx.Tx, from, where strin
 		and landed.commit<>'' and landed.parent<>'' and landed.tree<>'' and landed.commit<>landed.parent`, args...)
 }
 
-// appendFailedMainIntent writes the main build intent of the last merge of a failed landing whose
-// members each merged or left, where one left. A landing where none left wrote it at its last
-// member's confirmation (appendConfirmedMainIntent).
 func appendFailedMainIntent(ctx context.Context, tx pgx.Tx, repo string, staging uuid.UUID) error {
 	var at time.Time
 	if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&at); err != nil {

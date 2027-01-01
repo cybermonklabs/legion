@@ -28,25 +28,17 @@ func (s *Store) RecordMainFailures(ctx context.Context, staging mergebot.Staging
 
 const outsideFailureAction = `a.confirmed_at is null and a.action='failure_posted' and a.refused_kind='merged_outside_landing'`
 
-// noLaterMemberStayed holds where each member of staging s after the one whose merge last_layer
-// holds left it (stagingMemberLeft): last_layer is then the last merge of the landing.
 const noLaterMemberStayed = `not exists (select 1 from jsonb_array_elements(s.members) with ordinality later(m,o)
 	where later.o > (select e.o from jsonb_array_elements(s.members) with ordinality e(m,o)
 		where e.m->>'number'=last_layer->>'number' and e.m->>'head'=last_layer->>'head')
 	and not ` + stagingMemberLeft + `)`
 
-// allFailureLayersObserved holds where each member of staging s that did not leave it
-// (stagingMemberLeft) has a merge, confirmed or made outside the landing.
 const allFailureLayersObserved = `not exists (select 1 from jsonb_array_elements(s.members) m
 	where not ` + stagingMemberLeft + ` and not exists (select 1 from merge_bot_merges a cross join lateral jsonb_array_elements(a.layers) l
 		where (a.repo,a.staging)=(s.repo,s.id) and l->>'commit'<>''
 		and l->>'number'=m->>'number' and l->>'head'=m->>'head'
 		and (a.confirmed_at is not null or (` + outsideFailureAction + ` and l->>'parent'<>'' and l->>'tree'<>''))))`
 
-// groupMainFailureFrom finds, for each failed group run, the last squash of its landing, of the
-// member latest in the staging (laterMemberFirst). groupMainFailureScope takes it only where it holds
-// the tested tree: a landing that a member left may hold another tree, and there only the full run on
-// main records main's failures.
 const groupMainFailureFrom = `from merge_bot_build_journal j
 	join merge_bot_stagings s on (s.repo,s.id)=(j.repo,j.staging)
 	join lateral (

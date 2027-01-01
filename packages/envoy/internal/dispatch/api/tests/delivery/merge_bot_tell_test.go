@@ -183,8 +183,6 @@ func TestMergeBotTellerExplainsEachDepartureWithoutPrivateRankText(t *testing.T)
 			if strings.Contains(body, "The merge bot is in stage mode:") != (tc.mode == mergebot.ModeStage) {
 				t.Errorf("wrong stage notice: %s", body)
 			}
-			// The repository may have no merge queue, so the notice says nothing of who lands pull
-			// requests in stage mode.
 			if tc.mode == mergebot.ModeStage && (strings.Contains(body, "merge queue") || !strings.Contains(body, "The merge bot is in stage mode: it merges nothing")) {
 				t.Errorf("stage notice names who lands pull requests, or not that the bot merges nothing: %s", body)
 			}
@@ -497,10 +495,6 @@ func TestMergeBotTellPrintsTheBuildFailuresLogLine(t *testing.T) {
 	}
 }
 
-// pullRequestComments is GitHub's side of the comments that the teller writes on pull requests. It
-// keeps each comment that it takes, as the App's. err refuses each comment; lose takes that many
-// comments and then loses GitHub's answer to each, as a broken connection does. calls counts the
-// comments asked for, and asked each other call.
 type pullRequestComments struct {
 	err          error
 	lose         int
