@@ -351,7 +351,8 @@ func TestAnIndexInASchemaOtherThanPublicRefusesBeforeTheReplay(t *testing.T) {
 // public, and a dropped type or domain. A DROP of a type or domain in another schema keeps the one in
 // public. An index goes with its table, as in PostgreSQL: its name refuses after a rename of the table
 // or a move of the table into public, and passes after a DROP of the table, a rename and a DROP, a move
-// out of public, or a DROP of the index.
+// out of public, or a DROP of the index. A name that a statement gives as public.name counts as one with
+// no schema, in a create and in a DROP.
 func TestAnUnqualifiedCreateOfANameThePreviousReleaseHasRefuses(t *testing.T) {
 	const previous = "create table claims (token text primary key);\n" +
 		"create type claim_state as enum ('open');\n" +
@@ -420,7 +421,10 @@ func TestAnUnqualifiedCreateOfANameThePreviousReleaseHasRefuses(t *testing.T) {
 		"create index visitor_by_id on side.visitor (id);\n" +
 		"alter table side.visitor set schema public;\n" +
 		"create index gone_by_token on claims (token);\n" +
-		"drop index gone_by_token;\n"
+		"drop index gone_by_token;\n" +
+		"create table public.named_public (id integer);\n" +
+		"create table dropped_by_name (id integer);\n" +
+		"drop table public.dropped_by_name;\n"
 	const view = "create view claims as select token from public.claims where false;"
 	const table = "create table if not exists claims (token text);"
 	const plain = "create table claims (token text);"
@@ -490,6 +494,8 @@ func TestAnUnqualifiedCreateOfANameThePreviousReleaseHasRefuses(t *testing.T) {
 		{"control: a table of the name of an index whose table was moved out of public", "create table roamer_by_id (id integer);", nil, nil},
 		refuses("a table that takes the name of an index whose table was moved into public", "CREATE", "visitor_by_id", "create table visitor_by_id (id integer);"),
 		{"control: a table of the name of a dropped index", "create table gone_by_token (id integer);", nil, nil},
+		refuses("a table that takes the name of a table created as public.name", "CREATE", "named_public", "create table named_public (id integer);"),
+		{"control: a table of the name of a table dropped as public.name", "create table dropped_by_name (id integer);", nil, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := maps.Clone(claimsReader)
@@ -519,6 +525,33 @@ func TestAnUnqualifiedCreateOfANameThePreviousReleaseHasRefuses(t *testing.T) {
 				return
 			}
 			assertRefusals(t, out.String(), err, tc.refused)
+		})
+	}
+}
+
+// TestAPreviousMigrationThatDoesNotParseFailsTheCheck runs check where a store migration of the previous
+// release does not parse. previousNames cannot read the names that it leaves in public, so check fails
+// and names the migration, and does not pass an unqualified create that it cannot judge. In the control
+// the same migration parses, and check passes.
+func TestAPreviousMigrationThatDoesNotParseFailsTheCheck(t *testing.T) {
+	const previous = daemon + "/internal/store/migrations/20260101000000_previous.up.sql"
+	for _, tc := range []struct{ name, sql, want string }{
+		{"a previous migration that does not parse", "create table oops (;\n", "cannot parse previous migration " + previous},
+		{"control: a previous migration that parses", "create table oops (id integer);\n", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := maps.Clone(claimsReader)
+			before[previous] = tc.sql
+			gitRepository(t, before, map[string]string{recordedProbe: "create table probe_rows (id integer);\n"})
+			useRecords(t)
+			var out strings.Builder
+			err := check(&out, "HEAD~1", "HEAD", false)
+			switch {
+			case tc.want == "" && err != nil:
+				t.Errorf("check = %v with output %q, want no refusal", err, out.String())
+			case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
+				t.Errorf("check = %v with output %q, want an error that holds %q", err, out.String(), tc.want)
+			}
 		})
 	}
 }
