@@ -242,7 +242,8 @@ packages/envoy/loadtest/cluster/cluster.sh all \
   --dispatch-commit "$dispatch_commit" --pg-major "$pg_major" \
   --production-repo "$deployment_repo" --file-store-no-record "$file_store_why" \
   --chat-no-record "$chat_why" --gateway-no-record "$gateway_why" \
-  --broker-no-record "$broker_why" --identity-no-record "$identity_why" --profile quick
+  --broker-no-record "$broker_why" --identity-no-record "$identity_why" \
+  --production-env DISPATCH_VERSION_PASS=off --profile quick
 ```
 
 `all` brings up and seeds the copy, runs the series, the soak and, given usable inputs, the replay phases, collects the results and tears the copy down.
@@ -805,7 +806,7 @@ The result counts the uploads to an issue as one route, whatever their form (a f
      --instance "$instance" --instance-prefix "$scratch_prefix" --prod-address "$production_address" --reuse-copy "$copy_json" --private-projects none --public-projects public-projects.json \
      --tool-configmap "$tool_configmap" --tool-key "$tool_key" --earlier-part "$part" --delete-after "$delete_after" --keep-earlier \
      --sql-proxy-image "$proxy_image" --sql-proxy-service-account "$proxy_account" --sql-proxy-admin-address "$admin_address" \
-     --dispatch-commit "$dispatch_commit" --layout split --api-replicas 3 --worker-replicas 2 \
+     --dispatch-commit "$dispatch_commit" --production-env DISPATCH_VERSION_PASS=off --layout split --api-replicas 3 --worker-replicas 2 \
      --mix "$mix_file" --mix-hour peak --rate-multiple "$rate" --session-multiple "$sessions" --duration 25m \
      --harness-commit "$harness_commit" --intake-merge "$intake_merge" --intake-requirement "$intake_requirement" "${up_flags[@]}" "${replay_flags[@]}"
    ```
