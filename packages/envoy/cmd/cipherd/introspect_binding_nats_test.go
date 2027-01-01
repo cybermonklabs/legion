@@ -39,7 +39,8 @@ func TestTheNATSAuthServiceAdmitsABoundTokenOnlyWhenItsBindingNamesIt(t *testing
 			github.PublishKey(t, "github-key")
 			keys := testnats.NewCalloutKeys(t)
 			hub := testnats.StartWithCallout(t, keys)
-			env := append(exchangeEnv(t, storetest.URL(t), cluster, github, longAccessSeconds), calloutSeedEnv(t, keys)...)
+			database := storetest.URL(t)
+			env := append(exchangeEnv(t, database, cluster, github, longAccessSeconds), calloutSeedEnv(t, keys)...)
 			env = append(env, "BROKER_NATS_URLS="+hub)
 			if row.binding != "" {
 				env = append(env, "BROKER_EXCHANGE_INTROSPECTORS="+row.binding)
@@ -64,6 +65,13 @@ func TestTheNATSAuthServiceAdmitsABoundTokenOnlyWhenItsBindingNamesIt(t *testing
 			status, answer := live.post(t, live.plain, "/v1/oauth/introspect", word, accountToken(t, cluster, clusterKey, listenerAccount))
 			if status != http.StatusOK || answer["envoy_stored_path"] != "legacy" || answer["envoy_path_problem"] != nil {
 				t.Fatalf("the listener that the binding names and that would serve the session is told %d %v, want the path legacy, whether the hub takes the token or not", status, answer)
+			}
+
+			if _, err := connectToBroker(t, database).Exec(t.Context(), `alter table oauth_session_bindings rename to oauth_session_bindings_away`); err != nil {
+				t.Fatal(err)
+			}
+			if status, answer := live.introspect(t, token, accountToken(t, cluster, clusterKey, listenerAccount)); status < http.StatusInternalServerError {
+				t.Fatalf("the listener's introspection without the table of the holders = %d %v, want it to fail, or the sign-in below shows nothing about that read", status, answer)
 			}
 
 			sign := func(nonce []byte) ([]byte, error) {
