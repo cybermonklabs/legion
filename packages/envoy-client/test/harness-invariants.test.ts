@@ -77,6 +77,7 @@ function act(
     readonly session?: string;
     readonly saves?: number;
     readonly named?: readonly string[];
+    readonly entriesAtEnd?: number;
   } = {}
 ): ScheduleEntry {
   return {
@@ -85,6 +86,7 @@ function act(
     ...(options.session === undefined ? {} : { session: options.session }),
     ...(options.saves === undefined ? {} : { saves: options.saves }),
     ...(options.named === undefined ? {} : { named: options.named }),
+    ...(options.entriesAtEnd === undefined ? {} : { entriesAtEnd: options.entriesAtEnd }),
     topics,
     at: options.at ?? 0,
     calls,
@@ -214,7 +216,12 @@ describe("a topic followed after the last accepted removal stays followed across
   test("a second live process that removes the topic undoes the follow, which is allowed", () => {
     expect(
       found({
-        schedule: [start("p1"), start("p2"), act("follow", "p1", 0, [T])],
+        schedule: [
+          start("p1"),
+          start("p2"),
+          act("follow", "p1", 0, [T]),
+          act("unfollow", "p2", 1, [T]),
+        ],
         log: [call(0, "p1", "subscribe", [T]), call(1, "p2", "unsubscribe", [T])],
         row: { topics: [AGENT] },
       })
@@ -241,6 +248,87 @@ describe("a topic followed after the last accepted removal stays followed across
       stopped: [],
       crashed: [],
     });
+  });
+});
+
+describe("an unfollow in another live process excuses a lost follow only where it was not answered before the follow was asked for", () => {
+  const ENTRIES_BEFORE_THE_FOLLOW = 3;
+  const twoLive = [start("p1"), start("p2")];
+  const unfollowThenFollow = (entriesAtEnd: number) => [
+    ...twoLive,
+    act("unfollow", "p1", 1, [T], { entriesAtEnd }),
+    act("follow", "p2", 2, [T]),
+  ];
+
+  test("a follow asked for after the answer is lost when a third process takes the topic off", () => {
+    const read = (entriesAtEnd: number) =>
+      judge(
+        observed({
+          schedule: [...unfollowThenFollow(entriesAtEnd), stop("p1"), start("p3"), crash("p2")],
+          log: [
+            call(0, "p1", "subscribe", [T]),
+            call(1, "p1", "unsubscribe", [T]),
+            call(2, "p2", "subscribe", [T]),
+            call(3, "p3", "unsubscribe", [T]),
+          ],
+          row: { topics: [AGENT] },
+        })
+      );
+    expect({
+      answeredBefore: read(ENTRIES_BEFORE_THE_FOLLOW),
+      openAtTheSameTime: read(ENTRIES_BEFORE_THE_FOLLOW + 1),
+    }).toEqual({
+      answeredBefore: [
+        {
+          invariant: "followed-survives",
+          topic: T,
+          read: "p3's unsubscribe removed it after p2's follow",
+        },
+      ],
+      openAtTheSameTime: [],
+    });
+  });
+
+  test("an unfollow asked for after the follow excuses it, also where its process was told that it failed", () => {
+    const lost = (later: readonly ScheduleEntry[]) =>
+      found({
+        schedule: [...twoLive, act("follow", "p2", 1, [T]), ...later],
+        log: [
+          call(0, "p1", "subscribe", [T]),
+          call(1, "p2", "subscribe", [T]),
+          call(2, "p1", "unsubscribe", [T], { status: 503, appliedAt: 3 }),
+        ],
+        row: { topics: [AGENT] },
+      });
+    const failedIn = (process: string) =>
+      act("unfollow", process, 2, [T], { outcome: "failed", entriesAtEnd: 4 });
+    expect({
+      inTheOther: lost([failedIn("p1")]),
+      inItsOwn: lost([failedIn("p2")]),
+      inNone: lost([]),
+    }).toEqual({
+      inTheOther: [],
+      inItsOwn: [["followed-survives", T]],
+      inNone: [["followed-survives", T]],
+    });
+  });
+
+  test("a restarted host that does not follow the topic has lost it, though the listener's row still holds it", () => {
+    const restarted = (entriesAtEnd: number) =>
+      found({
+        schedule: [...unfollowThenFollow(entriesAtEnd), stop("p1"), stop("p2"), start("p3")],
+        log: [
+          call(0, "p1", "subscribe", [T]),
+          call(1, "p1", "unsubscribe", [T]),
+          call(2, "p2", "subscribe", [T]),
+        ],
+        row: { topics: [AGENT, T] },
+        hosts: [{ process: "p3", followed: [AGENT] }],
+      });
+    expect({
+      answeredBefore: restarted(ENTRIES_BEFORE_THE_FOLLOW),
+      openAtTheSameTime: restarted(ENTRIES_BEFORE_THE_FOLLOW + 1),
+    }).toEqual({ answeredBefore: [["restart-follows-user", T]], openAtTheSameTime: [] });
   });
 });
 
