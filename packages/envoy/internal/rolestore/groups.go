@@ -42,7 +42,7 @@ type storedGroup struct {
 	roles.GroupAnswer
 	why     error
 	silent  bool
-	covered bool
+	covered error
 	text    []byte
 	number  uint64
 	newest  uint64
@@ -60,7 +60,6 @@ var sides = map[roles.GroupSide]roleservice.Side{
 var (
 	errNewestFailed = errors.New("the store that gave the newest record failed then")
 	errUnfit        = errors.New("the settings of the bucket are wrong")
-	errHigherNumber = errors.New("the same read gave a record with a higher number before this one")
 )
 
 func looksAt(conn *nats.Conn, seen *Seen, unfit func(bucket string, config jetstream.StreamConfig) error, signals *roleservice.Signals, logger *slog.Logger) groups {
@@ -199,15 +198,26 @@ func (g groups) both(ctx context.Context, keys []string) (read [len(groupBuckets
 
 func (s *groupStore) read(ctx context.Context, keys []string) groupsRead {
 	read := groupsRead{records: map[string]storedGroup{}}
+	found := false
+	finds := func() {
+		if !found {
+			found = true
+			s.seen.unjudged.Add(1)
+		}
+	}
+	defer func() {
+		if found {
+			s.seen.unjudged.Add(-1)
+		}
+	}()
 	bucket, err := s.opened(ctx)
 	for _, key := range keys {
 		if err != nil {
 			break
 		}
-		read.records[key], err = s.record(ctx, bucket, key)
+		read.records[key], err = s.record(ctx, bucket, key, finds)
 		if read.records[key].found() {
-			s.seen.unjudged.Add(1)
-			defer s.seen.unjudged.Add(-1)
+			finds()
 		}
 	}
 	if err == nil {
@@ -226,7 +236,7 @@ func (s *groupStore) read(ctx context.Context, keys []string) groupsRead {
 			s.seen.groupsWritten.Store(true)
 		}
 		if err != nil && stored.Said != roles.GroupNewer {
-			stored.Said, stored.why = roles.GroupUnread, err
+			stored = storedGroup{GroupAnswer: roles.GroupAnswer{Said: roles.GroupUnread, Read: stored.Read}, why: err, silent: true, newest: stored.newest}
 		}
 		read.records[key] = stored
 	}
@@ -244,38 +254,54 @@ func (s *groupStore) clock(ctx context.Context, bucket *Bucket) (time.Time, erro
 	return info.TimeStamp, nil
 }
 
-func (s *groupStore) record(ctx context.Context, bucket *Bucket, key string) (storedGroup, error) {
-	var newest uint64
+// record calls finds at the first value of key that a client wrote, before the store has said whether its records count.
+func (s *groupStore) record(ctx context.Context, bucket *Bucket, key string, finds func()) (storedGroup, error) {
+	var newest, readAt, refusedAt uint64
 	var read roles.Group
+	var refused error
 	var newer bool
 	last, err := atLeader(ctx, func(ctx context.Context) (last bus.LeaderEntry, err error) {
-		last, newest, err = bucket.kv.LastGood(ctx, key, func(value []byte) bool {
-			group, err := roles.DecodeGroup(key, value)
-			if group.Number > 0 && group.Number >= read.Number {
-				read = group
-			}
+		last, newest, err = bucket.kv.LastGood(ctx, key, func(e bus.LeaderEntry) bool {
+			finds()
+			group, err := roles.DecodeGroup(key, e.Value)
 			later := errors.Is(err, roles.ErrNewerGroup)
-			newer = newer || later
+			switch {
+			case later:
+				newer = true
+			case err != nil && e.Revision > refusedAt:
+				refused, refusedAt = err, e.Revision
+			case group.Number > read.Number || group.Number > 0 && group.Number == read.Number && e.Revision > readAt:
+				read, readAt = group, e.Revision
+			}
 			return err == nil || later
 		})
 		return last, err
 	})
-	stored := storedGroup{GroupAnswer: roles.GroupAnswer{Group: read}, newest: newest, silent: err != nil && !errors.Is(err, bus.ErrNoGoodValue)}
+	spoiled := func(why error) error {
+		if refused == nil {
+			return why
+		}
+		return fmt.Errorf("%w: %w", why, refused)
+	}
+	stored := storedGroup{GroupAnswer: roles.GroupAnswer{Read: read}, newest: newest, silent: err != nil && !errors.Is(err, bus.ErrNoGoodValue)}
 	group, undecoded := roles.DecodeGroup(key, last.Value)
 	switch {
 	case err != nil && newer || err == nil && errors.Is(undecoded, roles.ErrNewerGroup):
 		stored.Said, stored.why = roles.GroupNewer, roles.ErrNewerGroup
-	case errors.Is(err, bus.ErrNoGoodValue) || err == nil && read.Number == 0 && newest > 0:
-		stored.Said, stored.why = roles.GroupSpoiled, cmp.Or(err, bus.ErrNoGoodValue)
+	case errors.Is(err, bus.ErrNoGoodValue) || err == nil && last.Kind != bus.LeaderPut && newest > 0:
+		stored.Said, stored.why = roles.GroupSpoiled, spoiled(cmp.Or(err, bus.ErrNoGoodValue))
 	case err != nil:
 		stored.Said, stored.why = roles.GroupUnread, err
 	case group.Number < read.Number:
-		stored.Said, stored.why = roles.GroupUnread, errHigherNumber
+		stored.Said, stored.Group, stored.number = roles.GroupOlder, group, group.Number
 	case last.Kind == bus.LeaderPut:
 		stored.Said, stored.Group, stored.number = roles.GroupGood, group, group.Number
 	}
 	if last.Kind == bus.LeaderPut && !stored.silent {
-		stored.text, stored.covered = last.Value, newest != last.Revision
+		stored.text = last.Value
+		if newest != last.Revision {
+			stored.covered = spoiled(ErrGroupCovered)
+		}
 	}
 	if err != nil && !errors.Is(err, bus.ErrUnreadableSubject) && !errors.Is(err, bus.ErrNoGoodValue) {
 		return stored, fmt.Errorf("read %s of bucket %s: %w", key, s.name, err)
@@ -287,11 +313,11 @@ func (s *groupStore) record(ctx context.Context, bucket *Bucket, key string) (st
 }
 
 func (s storedGroup) found() bool {
-	return s.Group.Number > 0 || s.Said != roles.GroupAbsent && s.Said != roles.GroupUnread
+	return s.Read.Number > 0 || s.Said != roles.GroupAbsent && s.Said != roles.GroupUnread
 }
 
 func (s storedGroup) given() bool {
-	return s.Group.Number > 0 || s.Said == roles.GroupGood || s.Said == roles.GroupNewer
+	return s.Read.Number > 0 || s.Said == roles.GroupGood || s.Said == roles.GroupNewer
 }
 
 func (g groups) compare(ctx context.Context, read [len(groupBuckets)]groupsRead, joined map[string]roles.JoinedGroup) {
@@ -325,8 +351,8 @@ func (s storedGroup) differs(counts roles.JoinedGroup) string {
 		return "its record does not count now"
 	case !s.Group.Equal(counts.Group):
 		return "its record is not the one that counts"
-	case s.covered:
-		return "a spoiled value lies over its record"
+	case s.covered != nil:
+		return s.covered.Error()
 	}
 	return ""
 }
@@ -389,9 +415,9 @@ func textToCopy(stored [len(groupBuckets)]storedGroup, counts roles.JoinedGroup)
 
 func (s storedGroup) better(copied *storedGroup, remembered uint64) []byte {
 	switch {
-	case copied != nil && (s.covered || s.number != copied.number):
+	case copied != nil && (s.covered != nil || s.number != copied.number):
 		return copied.text
-	case s.covered && (s.Said == roles.GroupNewer || s.Said == roles.GroupGood && s.number >= remembered):
+	case s.covered != nil && (s.Said == roles.GroupNewer || s.Said == roles.GroupGood && s.number >= remembered):
 		return s.text
 	}
 	return nil
@@ -403,7 +429,7 @@ func (s *groupStore) write(ctx context.Context, key string, text []byte, over st
 	if err != nil {
 		return fmt.Errorf("write %s in bucket %s: %w", key, s.name, err)
 	}
-	if landed && (over.covered || over.Said == roles.GroupSpoiled) {
+	if landed && (over.covered != nil || over.Said == roles.GroupSpoiled) {
 		bucket.logger.ErrorContext(ctx, "a stored value was spoiled, and a good record lies over it", "bucket", s.name, "key", key)
 		bucket.signals.Foreign()
 	}
