@@ -475,9 +475,9 @@ func TestCampaignNamesEachInstanceItLeavesWithItsEndAndItsDeleteCommand(t *testi
 		start    func([]string) []string
 		roles    []string
 	}{
-		"a dry run":                             {start: testDryRunStart, roles: []string{campaignRoleDerive}},
+		"a dry run":                             {start: testDryRunStart},
 		"a dry run whose prepared copy failed":  {outcomes: map[string][]string{tableCopyPrepared: {"job-fails"}}, start: testDryRunStart, roles: []string{campaignRolePrepare, campaignRolePrepare}},
-		"a run's clone kept for a check's fix":  {outcomes: map[string][]string{"recall/aprime": {"recall-invalid"}}, start: slices.Clone[[]string], roles: []string{campaignRoleDerive, campaignRoleShape}},
+		"a run's clone kept for a check's fix":  {outcomes: map[string][]string{"recall/aprime": {"recall-invalid"}}, start: slices.Clone[[]string], roles: []string{campaignRoleShape}},
 		"the dry run's recall part on one copy": {start: func(start []string) []string { return append(testDryRunStart(start), "-recall-only") }},
 	} {
 		t.Run(name, func(t *testing.T) {
