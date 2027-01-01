@@ -12,18 +12,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/dispatchwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
@@ -33,7 +30,7 @@ import (
 const (
 	deploysRouteRefusal = "this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (" +
 		"GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me) and the caller-introspection routes (" +
-		"POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran"
+		"GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran"
 )
 
 func requireDeploysTokenRefusal(t *testing.T, method, path string, response *httptest.ResponseRecorder, message string) {
@@ -75,7 +72,7 @@ func TestDeploysOnlyWriteWithoutLimitedTokenGate(t *testing.T) {
 	} {
 		req := httptest.NewRequest(route.Method, "/api/v2/probe", nil)
 		req = core.AdmitCallerForTest(req, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{
-			Actor: model.Actor{Credential: &model.Credential{DeploysOnly: true, ProjectScope: ciphertoken.ProjectScopeDeploys}},
+			Actor: model.Actor{Credential: &model.Credential{DeploysOnly: true, ProjectScope: cipheroauth.ProjectScopeDeploys}},
 		}))
 		res := httptest.NewRecorder()
 		api.ServerWriteNeedsASignedInPersonForTest(s, route, func(w http.ResponseWriter, _ *http.Request) {
@@ -112,7 +109,6 @@ func deploysLimitedToken() testserver.LimitedToken {
 			whoami:                          {Status: http.StatusOK, Code: ""},
 			me:                              {Status: http.StatusOK, Code: ""},
 			apitest.IntrospectionDocument:   {Status: http.StatusOK, Code: ""},
-			apitest.IntrospectionCheck:      {Status: http.StatusOK, Code: ""},
 			apitest.IntrospectionInvocation: {Status: http.StatusOK, Code: ""},
 		},
 	}
@@ -235,7 +231,7 @@ func TestDeployRecorderOwnsOnlyItsConfiguredRows(t *testing.T) {
 	}
 }
 
-func TestDeployJudgeSharesRecorderGrantWithTheMountedWrite(t *testing.T) {
+func TestADeployIsHeldToItsRecordersGrantBeforeItsInputs(t *testing.T) {
 	t.Parallel()
 	const (
 		repo         = "acme/widgets"
@@ -270,7 +266,7 @@ func TestDeployJudgeSharesRecorderGrantWithTheMountedWrite(t *testing.T) {
 	if route == nil {
 		t.Fatal("POST /api/v2/deploys is not mounted")
 	}
-	contract, checksRoute := testserver.NewTourContract(t), testserver.TableRoute(t, "POST /api/v2/me/capability-checks")
+	contract := testserver.NewTourContract(t)
 	countRows := func() int {
 		t.Helper()
 		var count int
@@ -284,10 +280,9 @@ func TestDeployJudgeSharesRecorderGrantWithTheMountedWrite(t *testing.T) {
 		fields                        map[string]any
 		status                        int
 		code, message                 string
-		mountedAdvice                 bool
 	}{
 		{name: "ungranted-program", fields: map[string]any{"program": "scheduler"}, status: http.StatusForbidden,
-			code: "DEPLOYS_ONLY_TOKEN", message: grantMessage, mountedAdvice: true},
+			code: "DEPLOYS_ONLY_TOKEN", message: grantMessage},
 		{name: "ungranted-repository", fields: map[string]any{"repo": "acme/other"}, status: http.StatusForbidden,
 			code: "DEPLOYS_ONLY_TOKEN", message: grantMessage},
 		{name: "wrong-service", token: "wrong-service", service: wrongService, status: http.StatusForbidden,
@@ -311,7 +306,7 @@ func TestDeployJudgeSharesRecorderGrantWithTheMountedWrite(t *testing.T) {
 			status: http.StatusBadRequest, code: "DEPLOY_INPUT", message: "config_fingerprint must be 1 to 128 characters"},
 		{name: "future-time-before-github", fields: map[string]any{"deployed_at": clock.Now().Add(5*time.Minute + time.Microsecond)},
 			status: http.StatusBadRequest, code: "DEPLOY_INPUT", message: "deployed_at must not be more than five minutes in the future"},
-		{name: "granted-normalized-repository", fields: map[string]any{"repo": "Acme/Widgets"}, status: http.StatusCreated, mountedAdvice: true},
+		{name: "granted-normalized-repository", fields: map[string]any{"repo": "Acme/Widgets"}, status: http.StatusCreated},
 	} {
 		t.Run(each.name, func(t *testing.T) {
 			token, service, session := each.token, each.service, each.session
@@ -329,75 +324,6 @@ func TestDeployJudgeSharesRecorderGrantWithTheMountedWrite(t *testing.T) {
 				body[key] = value
 			}
 			beforeRows, beforeGitHub := countRows(), len(github.Requests())
-			var mounted *core.CapabilityStepAnswerForTest
-			if each.mountedAdvice {
-				response := rig.Serve(presenter.Presenting(t, http.MethodPost, apitest.CapabilityChecksPath, token,
-					requestkit.CapabilityCheckRequestForTest{Command: "dispatch_deploy", Policy: apitest.GoingArguments(t, body)}))
-				if response.Code != http.StatusOK {
-					t.Fatalf("mounted capability advice = %d %s, want 200", response.Code, response.Body)
-				}
-				contract.Hold(t, checksRoute, response)
-				answer := apitest.DecodeBody[requestkit.CapabilityCheckAnswerForTest](t, response)
-				if len(answer.Steps) != 1 {
-					t.Fatalf("%s: %d steps, want one: %+v", each.name, len(answer.Steps), answer)
-				}
-				step := answer.Steps[0]
-				wantDecision := "denied"
-				if each.status == http.StatusCreated {
-					wantDecision = "at-call"
-				}
-				if answer.Decision != wantDecision || len(answer.Gaps) != 0 ||
-					step.Method != http.MethodPost || step.Route != "/api/v2/deploys" || step.Path != "/api/v2/deploys" {
-					t.Errorf("mounted capability advice = %+v, want %s on POST /api/v2/deploys with no gap", answer, wantDecision)
-				}
-				mounted = &step
-			}
-			request := presenter.Presenting(t, http.MethodPost, apitest.CapabilityChecksPath, token, nil)
-			api.WithAPIVersionForTest(core.ApiV2ForTest, func(_ http.ResponseWriter, versioned *http.Request) { request = versioned })(httptest.NewRecorder(), request)
-			advice := func() core.CapabilityStepAnswerForTest {
-				tx, err := rig.Database.Pool.BeginTx(t.Context(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer func() { _ = tx.Rollback(t.Context()) }()
-				caller, err := testserver.CheckCaller(rig.Served, request)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if !core.RuleCallerBrokerForTest(&caller) || !core.RuleCallerActorForTest(&caller).Proven || core.RuleCallerActorForTest(&caller).Kind != "session" || core.RuleCallerActorForTest(&caller).ID != session ||
-					core.RuleCallerActorForTest(&caller).Service == nil || *core.RuleCallerActorForTest(&caller).Service != service || core.RuleCallerCredentialForTest(&caller) == nil || !core.RuleCallerCredentialForTest(&caller).DeploysOnly {
-					t.Fatalf("resolved caller = %+v, want verified deploy recorder %s for %s", caller, session, service)
-				}
-				caller, err = core.RuleCallerWithViewerForTest(caller, t.Context(), tx)
-				if err != nil {
-					t.Fatal(err)
-				}
-				encoded, err := json.Marshal(body)
-				if err != nil {
-					t.Fatal(err)
-				}
-				judged, err := api.ServerJudgeStepForTest(rig.Served, t.Context(), tx, request, caller,
-					*requestkit.NewPlannedStepForTest(requestkit.PlannedStepFieldsForTest{Route: route, Path: route.Pattern, Values: core.StepPathForTest{}, Body: encoded}), core.JudgedRouteJudgeOfForTest(core.JudgedRoutesForTest[route.Method+" "+route.Pattern]))
-				if err != nil {
-					t.Fatal(err)
-				}
-				return judged
-			}()
-			if mounted != nil && (mounted.Verdict != advice.Verdict || mounted.Reason != advice.Reason ||
-				mounted.Code != advice.Code || mounted.Message != advice.Message) {
-				t.Errorf("mounted advice %+v differs from the shared-predicate judgment %+v", *mounted, advice)
-			}
-			if countRows() != beforeRows || len(github.Requests()) != beforeGitHub {
-				t.Fatal("step advice wrote a deploy or looked up GitHub")
-			}
-			if each.status == http.StatusCreated {
-				if advice.Verdict != "at-call" || advice.Reason != "RULE_AT_CALL" || advice.Code != "DEPLOY_COMMIT_UNKNOWN" ||
-					advice.Message != "GitHub answers whether the repository holds the commit, which only the call asks" {
-					t.Errorf("step advice = %+v, want GitHub-only at-call DEPLOY_COMMIT_UNKNOWN", advice)
-				}
-			} else if advice.Verdict != "denied" || advice.Reason != "" || advice.Code != each.code || advice.Message != each.message {
-				t.Errorf("step advice = %+v, want denied %s %q before GitHub", advice, each.code, each.message)
-			}
 			response := rig.Serve(presenter.Presenting(t, http.MethodPost, "/api/v2/deploys", token, body))
 			if response.Code != each.status {
 				t.Fatalf("mounted deploy write = %d %s, want %d", response.Code, response.Body, each.status)
@@ -407,11 +333,6 @@ func TestDeployJudgeSharesRecorderGrantWithTheMountedWrite(t *testing.T) {
 				refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response)
 				if refusal.Code != each.code || refusal.Error != each.message {
 					t.Errorf("mounted deploy refusal = %+v, want %s %q", refusal, each.code, each.message)
-				}
-				if mounted != nil {
-					if mounted.Code != refusal.Code || mounted.Message != refusal.Error || mounted.Message == *api.ServerDeploysRefusalForTest(rig.Served) {
-						t.Errorf("mounted advice %+v, twin write %s; want the distinct recorder refusal", *mounted, response.Body)
-					}
 				}
 				if countRows() != beforeRows || len(github.Requests()) != beforeGitHub {
 					t.Fatal("refused deploy wrote a row or looked up GitHub")
@@ -447,7 +368,7 @@ func TestADeploysTokenRecordsADeployAndWritesNothingElse(t *testing.T) {
 	const token, public = "the-deploy-records-token", "the-job-token-it-replaces"
 	rig.Broker.Says(token, apitest.DeploysOnlyToken(caller.Jkt))
 	publicAnswer := apitest.DeploysOnlyToken(caller.Jkt)
-	publicAnswer.ProjectScope, publicAnswer.Scope = ciphertoken.ProjectScopePublic, ""
+	publicAnswer.ProjectScope, publicAnswer.Scope = cipheroauth.ProjectScopePublic, ""
 	rig.Broker.Says(public, publicAnswer)
 
 	issue := apitest.CreateInteractionIssue(t, rig.Handler, "DEPL", "A public project's issue", "A document to approve.\n")

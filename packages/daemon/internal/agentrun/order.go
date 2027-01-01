@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 	"github.com/sjawhar/legion/daemon/internal/backoff"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 const unsavedTurns = 100
@@ -357,6 +358,7 @@ func (r *runner) saveNext() (more bool, err error) {
 	if over && !t.told {
 		t.told = true
 		r.hub.TurnEnded(t.id, t.messageID(), t.stopReason())
+		r.worksNoMore(t.stopReason())
 	}
 	r.mu.Unlock()
 	if !over {
@@ -383,6 +385,7 @@ func (r *runner) saveStart(t *turn) error {
 		r.came()
 	}
 	r.hub.TurnStarted(t.id, t.messageID())
+	r.works(shimwire.TypeAgentStart)
 	r.announce()
 	return nil
 }
@@ -397,6 +400,10 @@ func (r *runner) saveEnd(t *turn) error {
 	ending.Command = r.commands[commandIn(t.blocks)]
 	if ending.Reason == launcherwire.EndReasonFailed && t.kind != journal.KindCompact && !ending.Command {
 		ending.NextTry, ending.LastTry = r.nextTry(ending.Error)
+	}
+	question, waiting, err := r.judge(t, &ending)
+	if err != nil {
+		return err
 	}
 	r.saveRunning()
 	owed := t.message != "" && r.journal.Message(t.message).State != journal.MessageStarted
@@ -418,7 +425,10 @@ func (r *runner) saveEnd(t *turn) error {
 		}
 	}
 	r.ended = append(r.ended, end)
-	r.turn = nil
+	r.turn, r.waiting = nil, waiting
+	if ending.Silent != nil && r.left.Attempt == "" {
+		r.anew = false // The question about some task that waits was this one.
+	}
 	r.steps++
 	if debt, _ := r.journal.Owed(); debt.End.Turn == t.id {
 		r.failed = t
@@ -432,6 +442,12 @@ func (r *runner) saveEnd(t *turn) error {
 	close(t.done)
 	if !t.sent {
 		r.forgetMessage(t, t.message, true)
+	}
+	if question != nil || ending.Question == "" {
+		r.items = slices.DeleteFunc(r.items, r.asksLater)
+	}
+	if question != nil && !r.closing {
+		r.askQuestion(question)
 	}
 	r.announce()
 	r.poke()

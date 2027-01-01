@@ -916,7 +916,9 @@ def check_job_guard(path: Path, name: str, job: Mapping, line: int, required: tu
 
 
 CREDENTIAL_FREE_BUILDS = {
-    "legion_build", "pi_envoy_build", "pi_legion_build", "pi_dispatch_build", "claude_envoy_build",
+    "legion_build", "pi_envoy_build", "pi_legion_build", "pi_dispatch_build", "claude_envoy_build", "codex_envoy_build",
+    "pi_cipher_build", "claude_code_cipher_build", "codex_cipher_build",
+    "claude_code_dispatch_build", "codex_dispatch_build",
     "worker_image", "worker_image_test", "dist_build", "envoy_image_build", "envoy_image_test",
     "merge_window_docker", "intake_receiver_docker", "envoy_archive_build",
     "infra_check", "infra_build", "nats_hub_build", "postgres_fixture_build", "postgres_fixture_test", "loadtest_image_build",
@@ -1277,7 +1279,9 @@ def check_postgres_signer() -> None:
 
 
 SIGNER_PREFIXES = {
-    WORKER: ("pi-envoy-v", "pi-legion-v", "pi-dispatch-v", "claude-envoy-v", "legion-v"),
+    WORKER: ("pi-envoy-v", "pi-legion-v", "pi-dispatch-v", "claude-envoy-v", "codex-envoy-v",
+             "pi-cipher-v", "claude-code-cipher-v", "codex-cipher-v",
+             "claude-code-dispatch-v", "codex-dispatch-v", "legion-v"),
     LISTENER: ("legion-envoy-v",), INFRA: ("envoy-infra-v", "envoy-infra-aws-v"),
 }
 LEGION_QUEUE = "release-publish-legion"
@@ -1412,7 +1416,13 @@ def check_guarded_writes(path: Path, name: str, job: Mapping, line: int, prefixe
                 (("@sjawhar/pi-envoy", "pi-envoy-v"), "pi_envoy"),
                 (("@sjawhar/pi-legion", "pi-legion-v"), "pi_legion"),
                 (("@sjawhar/pi-dispatch", "pi-dispatch-v"), "pi_dispatch"),
-                (("@sjawhar/claude-envoy", "@sjawhar/codex-envoy", "claude-envoy-v"), "claude"),
+                (("@sjawhar/claude-envoy", "claude-envoy-v"), "claude"),
+                (("@sjawhar/codex-envoy", "codex-envoy-v"), "codex"),
+                (("@sjawhar/pi-cipher", "pi-cipher-v"), "pi_cipher"),
+                (("@sjawhar/claude-code-cipher", "claude-code-cipher-v"), "claude_code_cipher"),
+                (("@sjawhar/codex-cipher", "codex-cipher-v"), "codex_cipher"),
+                (("@sjawhar/claude-code-dispatch", "claude-code-dispatch-v"), "claude_code_dispatch"),
+                (("@sjawhar/codex-dispatch", "codex-dispatch-v"), "codex_dispatch"),
             ):
                 if any(marker in run for marker in markers):
                     output = family
@@ -1431,7 +1441,7 @@ def check_guarded_writes(path: Path, name: str, job: Mapping, line: int, prefixe
 
 def check_release_calls() -> None:
     shapes = {
-        "publish": (WORKER, ["legion_build", "pi_envoy_build", "pi_legion_build", "pi_dispatch_build", "claude_envoy_build", "worker_image"]),
+        "publish": (WORKER, ["legion_build", "pi_envoy_build", "pi_legion_build", "pi_dispatch_build", "claude_envoy_build", "codex_envoy_build", "pi_cipher_build", "claude_code_cipher_build", "codex_cipher_build", "claude_code_dispatch_build", "codex_dispatch_build", "worker_image"]),
         "envoy_publish": (LISTENER, ["envoy_image_build", "merge_window_docker", "intake_receiver_docker", "envoy_archive_build"]),
         "infra_publish": (INFRA, ["infra_check", "infra_build", "nats_hub_build", "postgres_fixture_build"]),
     }

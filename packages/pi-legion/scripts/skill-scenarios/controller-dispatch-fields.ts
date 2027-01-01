@@ -416,10 +416,7 @@ const SCOPED_BODY = [
     fields: exclusions(["prevented_by.[].checks.[]", "references to other records"]),
   },
   {
-    match: routes([
-      ["POST", "/api/v1/issues/{key}/lenses"],
-      ["POST", "/api/v2/issues/{key}/lenses"],
-    ]),
+    match: routes([["POST", "/api/v2/issues/{key}/lenses"]]),
     fields: exclusions(["on triggered_by", "references to other records"]),
   },
   {
@@ -503,14 +500,6 @@ const SCOPED_BODY = [
       ["POST", "/api/v2/delivery-rank"],
     ]),
     fields: exclusions(["issues.[]", "issue keys of a read-only rank request"]),
-  },
-  {
-    match: routes([["POST", "/api/v2/me/capability-checks"]]),
-    fields: exclusions(["command", "the command a read-only capability check judges"]),
-    maps: exclusions([
-      "targets policy",
-      "the targets and arguments of the call a read-only capability check judges; it stores and shows nothing",
-    ]),
   },
   {
     match: routes([
@@ -662,6 +651,10 @@ const SCOPED_BODY = [
     ),
   },
   {
+    match: routes([["PATCH", "/api/v2/agents/{session_id}"]]),
+    fields: exclusions(["held_messages.reason", "state or routing tags (record_unsaved)"]),
+  },
+  {
     match: routes([["PUT", "/api/v2/going-requests/{id}/cancellation"]]),
     fields: exclusions(["reason", "state or routing tags (empty, stopped or superseded)"]),
   },
@@ -793,9 +786,8 @@ export function dispatchTextExclusion(
     }
   }
   const mapValue = field.replace(/\.[^.]+$/, ".*");
-  for (const { match, fields, maps } of SCOPED_BODY) {
-    const reason =
-      fields.get(field) ?? fields.get(mapValue) ?? maps?.get(field.split(".", 1)[0] ?? field);
+  for (const { match, fields } of SCOPED_BODY) {
+    const reason = fields.get(field) ?? fields.get(mapValue);
     if (reason !== undefined && match(method, segments) !== undefined) return reason;
   }
 }

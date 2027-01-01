@@ -5,15 +5,15 @@
 # must fail: TestALateCopyThatNoServerHasLeavesWithoutAWord/the_mailboxes_are_empty
 --- a/packages/envoy/internal/catchup/calls/page.go
 +++ b/packages/envoy/internal/catchup/calls/page.go
-@@ -36,6 +36,7 @@
- 	seen    []uint64
+@@ -37,6 +37,7 @@
  	replay  *mailrules.ReplayStretch
  	nowhere []uint64
+ 	old     fromOld
 +	store   bus.StreamInfo
  	expired int
  }
  
-@@ -129,7 +130,7 @@
+@@ -130,7 +131,7 @@
  			b.losses[len(b.losses)-1].Unseen = true
  		}
  	}
@@ -22,7 +22,7 @@
  	b.losses = append(b.losses, b.verdict.Losses...)
  	for _, number := range b.verdict.Expired {
  		if number > b.place().Seq && !b.numbers.Noted(number) {
-@@ -280,7 +281,10 @@
+@@ -272,7 +273,10 @@
  	if b.replay != next.GivenAgain {
  		next.GivenAgain, changed = b.replay, true
  	}
@@ -33,4 +33,4 @@
 +	}); len(late) != len(next.Late) {
  		next.Late, changed = late, true
  	}
- 	return next, changed, false
+ 	if came, gone := b.old.late(b.numbers.MayComeLate(!b.own, now)); len(came)+len(gone) != 0 {

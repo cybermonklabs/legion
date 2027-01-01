@@ -74,7 +74,7 @@ func TestARefusedReportIsNotToldWhileTheFilesOfItsCorrectedOneGo(t *testing.T) {
 			r.mu.Unlock()
 		}
 	}})
-	if request, found := r.untold(); found {
+	if request, found, _ := r.untold(); found {
 		t.Errorf("the agent gets a turn about the refusal of %q, and the corrected report counts", request.key)
 	}
 

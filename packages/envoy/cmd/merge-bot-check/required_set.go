@@ -17,7 +17,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path"
 	"reflect"
 	"slices"
 	"strconv"
@@ -27,27 +26,25 @@ import (
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cmd/merge-bot-check/internal/evidence"
 	"github.com/sjawhar/envoy/commitid"
-
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
 func requiredSetCommand() subcommand {
 	command := newSubcommand("required-set", `Checks which rules GitHub applies to the selected branch against one --profile and compares the selected ruleset with its --before record. Also checks classic branch protection and the jobs and triggers of the selected workflow.
-The profile names the write's one change and the workflow's staging push trigger. cutover: the write replaced ci from --ci-app-id with merge-bot from --merge-bot-app-id, and the push trigger for automation/merge-bot/** stays. trigger-removed: the same change, with no push trigger. cutover-rollback: the write replaced merge-bot with ci, with the trigger. cutover-rollback-unwritten: no write; ci with the trigger, and the ruleset equals the --before record. Every profile may also require Dispatch verification from the App that DISPATCH_APP_ID names. The record keeps that App, and a read that requires the check while DISPATCH_APP_ID is unset is UNKNOWN. Any other check or a check with a wrong or missing App fails in the ruleset, the branch's rules and the --before record.
-The --before record is GitHub's ruleset JSON (gh api repos/OWNER/REPO/rulesets/RULESET_ID). Its required checks must be the profile's starting set (ci, or merge-bot under cutover-rollback, with Dispatch verification allowed), and the ruleset's must be exactly that set with the profile's one change. Both snapshots must target branches and agree on the name, enforcement, conditions, bypass_actors and all rules and parameters outside the intended check change. Under cutover-rollback-unwritten GitHub's updated_at for the ruleset must be no later than the record's, and the record must have been taken (--before-taken) no later than the rollback started (--rollback-started).
+The profile names the write's one change and the workflow's staging push trigger. cutover: replace --ci-check from --ci-app-id with --merge-bot-check from --merge-bot-app-id, and keep the push trigger for --ref-prefix. trigger-removed: the same check replacement, with no push trigger. cutover-rollback: reverse the check replacement and keep the trigger. cutover-rollback-unwritten: leave the CI check and trigger in place, with the ruleset equal to the --before record. Every profile may also require Dispatch verification from the App that DISPATCH_APP_ID names. The record keeps that App. A read that requires the check while DISPATCH_APP_ID is unset is UNKNOWN. An extra check or a wrong or missing App fails.
+The --before record is GitHub's ruleset JSON (gh api repos/OWNER/REPO/rulesets/RULESET_ID). It must require the profile's starting check and may include Dispatch verification. The ruleset must agree with it outside the profile's one change. Both snapshots must target branches. Under cutover-rollback-unwritten GitHub's updated_at for the ruleset must be no later than the record's, and --before-taken must be no later than --rollback-started.
 The ruleset must require one approving review with or without Dispatch verification, or zero approving reviews with Dispatch verification. With zero approving reviews, both the ruleset and the rules GitHub applies to the branch must require Dispatch verification from the App that DISPATCH_APP_ID names.
 The ruleset has no merge_queue rule, a strict_required_status_checks_policy of false, deletion, non_fast_forward and required_linear_history rules, and a pull_request rule whose allowed_merge_methods is squash alone. The pull_request rule must set require_code_owner_review to true even when it requires zero approving reviews, and require_last_push_approval to false. A missing pull_request rule or an explicit false code-owner review fails. A record without the policy, the merge methods, the review count, the code-owner review setting or the last-push setting is UNKNOWN.
 The bypass list passes only with exactly one entry, RepositoryRole 5 (actor_type RepositoryRole, actor_id 5) in bypass_mode always. A second entry, a different actor type, ID or mode fails. An unread or empty list is UNKNOWN.
 Every rule GitHub applies to the branch must come from the selected ruleset. The rules and all their parameters must match that ruleset. A rule from any other ruleset fails, as do merge_queue and workflows rules.
 Classic branch protection must require no status check. A 404 "Branch not protected" states that there is no protection unless it also contains enabled: true or a check object, which is UNKNOWN. An HTTP 200 protection object with enabled: false disables any checks still listed there. An HTTP 200 with active or unspecified protection must record required_status_checks explicitly. A null value records that it has no classic checks. An active check object must contain both contexts and checks and enumerate a check name. An unreadable protection response does not hide the results of the other checks.
-The pull-request workflow must trigger on pull_request. Under cutover, cutover-rollback and cutover-rollback-unwritten it also triggers on pushes to automation/merge-bot/**, with branches: ['automation/merge-bot/**'] as the push trigger's whole filter. The merge bot judges the run of each group it pushes there, so a missing staging trigger fails, as does a push trigger for any other branch, tag or path. Under trigger-removed any push trigger fails.
-ci must run on every staging push and every ready pull request. The pull_request types must include opened, synchronize and reopened (GitHub's default). To skip drafts, ci must use the name `+ciReadyName+` and the types must also include ready_for_review. GitHub reports a skipped job as a passing check, so a job named ci must not skip drafts.
-The workflow may contain ci alone, with no needs. Under the name ci, or with no name, it has no if. With the draft name above, it must use if: `+ciReadyCondition+`.
-The only other layout has three jobs with runners and steps. None may set continue-on-error. Neither helper may set a name. Only package-part may set a strategy:
-  prepare-packages has no needs and uses if: `+ciPrepareCondition+`
-  package-part has needs: prepare-packages, only the matrix dimension part, and if: `+ciPartCondition+`
-  ci uses the draft name, needs: [prepare-packages, package-part] and if: `+ciJoinCondition+`
-The always() condition lets ci run even when the helpers fail or skip. A pull_request filter applies to the whole workflow, so any branches, branches-ignore, paths or paths-ignore filter fails. The check does not read filter patterns. A pull_request trigger or types the check cannot read is UNKNOWN, as is any other key under the trigger.
+The workflow must trigger on pull_request. Under cutover, cutover-rollback and cutover-rollback-unwritten it also triggers on pushes to branches under --ref-prefix, with that prefix followed by ** as the push trigger's only branch filter. The merge bot judges the run of each group it pushes there, so a missing staging trigger fails, as does a push trigger for any other branch, tag or path. Under trigger-removed it has no push trigger.
+--ci-job identifies the job that emits --ci-check. It must run on every staging push and every ready pull request. The pull_request types must include opened, synchronize and reopened (GitHub's default). To skip drafts, the job must use the name ${{ (`+ciReadyCondition+`) && '<--ci-check>' || '<--ci-check> (not run)' }} and the types must also include ready_for_review. GitHub reports a skipped job as a passing check, so a job named --ci-check must not skip drafts.
+The workflow may contain the --ci-job job alone, with no needs. Under the name --ci-check, or with no name, it has no if. With the draft name above, it must use if: `+ciReadyCondition+`.
+The only other layout has three jobs with runners and steps. None may set continue-on-error. Neither helper may set a name. Only `+ciPartJob+` may set a strategy:
+  `+ciPrepareJob+` has no needs and uses if: `+ciPrepareCondition+`
+  `+ciPartJob+` has needs: `+ciPrepareJob+`, only the matrix dimension part, and if: `+ciPartCondition+`
+  the --ci-job job uses the draft name, needs: [`+ciPrepareJob+`, `+ciPartJob+`] and if: `+ciJoinCondition+`
+The always() condition lets the --ci-job job run even when the helpers fail or skip. A pull_request filter applies to the whole workflow, so any branches, branches-ignore, paths or paths-ignore filter fails. The check does not read filter patterns. A pull_request trigger or types the check cannot read is UNKNOWN, as is any other key under the trigger.
 The checker resolves YAML aliases. The saved workflow must match the selected repository, branch and path, and its text must match its Git blob hash.
 Each saved branch response records the repository and branch from its GitHub request. A repository-owned ruleset observation must corroborate the exact repository. Organization sources corroborate the owner alone. Enterprise sources cannot corroborate the repository. A check whose required evidence is absent or empty returns UNKNOWN and names the unread evidence. Replay refuses ambiguous keys, unknown fields in the recording envelope, target, branch response scopes or workflow descriptor, and conflicting target flags. GitHub responses may contain additional fields. Use --record to capture complete evidence for the current GitHub state.`,
 		collectRequiredSet, func(run *requiredSetRun, _ options) result {
@@ -61,8 +58,12 @@ Each saved branch response records the repository and branch from its GitHub req
 		fs.Int64Var(&o.requiredSet.RulesetID, "ruleset-id", 0, "GitHub ruleset ID (defaults to the before record's ID)")
 		fs.StringVar(&o.requiredSet.Branch, "branch", "", "branch to audit (defaults to the GitHub repository's default branch for a live read)")
 		fs.StringVar(&o.requiredSet.Workflow, "workflow", "", "a .yml or .yaml file directly under .github/workflows/")
-		fs.Int64Var(&o.requiredSet.CIAppID, "ci-app-id", 0, "GitHub App ID that writes the ci check")
-		fs.Int64Var(&o.requiredSet.MergeBotAppID, "merge-bot-app-id", 0, "GitHub App ID that writes the merge-bot check")
+		fs.Int64Var(&o.requiredSet.CIAppID, "ci-app-id", 0, "GitHub App ID that writes the CI check")
+		fs.Int64Var(&o.requiredSet.MergeBotAppID, "merge-bot-app-id", 0, "GitHub App ID that writes the merge bot check")
+		fs.StringVar(&o.requiredSet.CIJob, "ci-job", "", "workflow job key (jobs.<key>)")
+		fs.StringVar(&o.requiredSet.CICheck, "ci-check", "", "required GitHub check emitted by the workflow job")
+		fs.StringVar(&o.requiredSet.MergeBotCheck, "merge-bot-check", "", "required GitHub check emitted by the bot")
+		fs.StringVar(&o.requiredSet.RefPrefix, "ref-prefix", "", "staging branch prefix ending in /, without refs/heads/")
 	}
 	command.args = func(o *options) error {
 		if o.fromFile != "" && (o.profile != "" || o.before != "" || o.beforeTaken != "" || o.rollbackStarted != "") {
@@ -99,19 +100,32 @@ type requiredSetTarget struct {
 	Workflow      string `json:"workflow"`
 	CIAppID       int64  `json:"ci_app_id"`
 	MergeBotAppID int64  `json:"merge_bot_app_id"`
+	CIJob         string `json:"ci_job,omitempty"`
+	CICheck       string `json:"ci_check,omitempty"`
+	MergeBotCheck string `json:"merge_bot_check,omitempty"`
+	RefPrefix     string `json:"ref_prefix,omitempty"`
 }
 
 func (target requiredSetTarget) checkInputs() error {
-	extension := path.Ext(target.Workflow)
 	switch {
 	case target.RulesetID < 0:
 		return errors.New("--ruleset-id must be a positive GitHub ruleset ID")
-	case path.Clean(target.Workflow) != target.Workflow || path.Dir(target.Workflow) != ".github/workflows" || (extension != ".yml" && extension != ".yaml"):
+	case !validWorkflowPath(target.Workflow):
 		return errors.New("--workflow must name a .yml or .yaml file directly under .github/workflows/")
 	case target.CIAppID <= 0:
 		return errors.New("--ci-app-id must be a positive GitHub App ID")
 	case target.MergeBotAppID <= 0:
 		return errors.New("--merge-bot-app-id must be a positive GitHub App ID")
+	case !workflowJobKey.MatchString(target.CIJob):
+		return errors.New("--ci-job must name a GitHub Actions job key")
+	case strings.TrimSpace(target.CICheck) == "":
+		return errors.New("--ci-check must name the CI check")
+	case strings.TrimSpace(target.MergeBotCheck) == "":
+		return errors.New("--merge-bot-check must name the bot check")
+	case target.CICheck == target.MergeBotCheck || target.CICheck == checknames.DispatchVerificationCheck || target.MergeBotCheck == checknames.DispatchVerificationCheck:
+		return errors.New("--ci-check and --merge-bot-check must name distinct checks other than Dispatch verification")
+	case !validStagingPrefix(target.RefPrefix):
+		return errors.New("--ref-prefix must name a literal staging branch prefix ending in /, without refs/heads/")
 	}
 	return nil
 }
@@ -237,7 +251,7 @@ func prepareRequiredSet(data any, o options, fs *flag.FlagSet) error {
 	if err != nil {
 		return err
 	}
-	audit, err := bindRequiredSet(root)
+	audit, err := bindRequiredSet(root, o.requiredSet)
 	if err != nil {
 		return err
 	}
@@ -360,7 +374,7 @@ func (s rulesetSource) check(repo, kindField, nameField string) error {
 }
 
 func (target requiredSetTarget) checkApp(check string) int64 {
-	if check == mergebot.CICheck {
+	if check == target.CICheck {
 		return target.CIAppID
 	}
 	return target.MergeBotAppID
@@ -372,16 +386,17 @@ type cutoverCheck struct {
 }
 
 type requiredSetProfile struct {
-	from, to  string
-	trigger   bool
-	unwritten bool
+	from, to       string
+	fromBot, toBot bool
+	trigger        bool
+	unwritten      bool
 }
 
 var requiredSetProfiles = map[string]requiredSetProfile{
-	"cutover":                    {from: mergebot.CICheck, to: checknames.MergeBotCheck, trigger: true},
-	"trigger-removed":            {from: mergebot.CICheck, to: checknames.MergeBotCheck},
-	"cutover-rollback":           {from: checknames.MergeBotCheck, to: mergebot.CICheck, trigger: true},
-	"cutover-rollback-unwritten": {from: mergebot.CICheck, to: mergebot.CICheck, trigger: true, unwritten: true},
+	"cutover":                    {toBot: true, trigger: true},
+	"trigger-removed":            {toBot: true},
+	"cutover-rollback":           {fromBot: true, trigger: true},
+	"cutover-rollback-unwritten": {trigger: true, unwritten: true},
 }
 
 func (target requiredSetTarget) wants(check string, dispatchApp int64) map[string]cutoverCheck {

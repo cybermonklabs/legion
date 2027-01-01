@@ -84,6 +84,11 @@ type Claude struct {
 	worked    bool
 	subagents bool
 
+	// tasks and taskEnded are for Busy: the tasks that are not ambient in the last list, and the end of a task
+	// that Claude Code told with no reason and has not taken up (until its next idle).
+	tasks     int
+	taskEnded bool
+
 	reading sync.Mutex
 	kept    conversation
 	disk    rows.Disk
@@ -136,6 +141,25 @@ func (c *Claude) Background() []agentrun.Job {
 	return slices.Concat(c.unread, c.jobs)
 }
 
+// Busy says that a background task of Claude Code runs, as its last list of them since this start of the program
+// says (background_tasks_changed), or that a task ended and Claude Code has not yet taken up its end. An ambient
+// task, such as a watcher that Claude Code started by itself, does not count: Claude Code says that such a task
+// is no activity.
+//
+// The end of a task leaves the list before Claude Code's turn for it starts, so the list alone would say for a
+// moment that nothing is to do. Claude Code tells of the end first (task_notification) and then starts its turn
+// for it (session_state_changed running), or, while it still runs, takes the end into that run. Either is over at
+// its next idle, so the end counts until then. It does not stop at running: the runner reads that state, and opens
+// the turn, only after this program has read it, and a read of the gate in between would see neither. At idle
+// Claude Code has taken the end up (it goes idle only when no background work is left for the run), so nothing
+// is owed from then on. An end that Claude Code tells with a reason (a task that a new start found unfinished)
+// gets no turn, so it does not count.
+func (c *Claude) Busy() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.tasks > 0 || c.taskEnded
+}
+
 // Command starts the adapter, which starts Claude Code when the conversation opens.
 func (c *Claude) Command() agentrun.Command {
 	env := slices.DeleteFunc(slices.Clone(c.settings.Environment), func(entry string) bool {
@@ -157,6 +181,9 @@ func (c *Claude) Command() agentrun.Command {
 
 // Open opens the conversation, and lets Claude Code use each tool without a question.
 func (c *Claude) Open(ctx context.Context, conn *acpclient.Conn, id string) (*acpclient.Session, error) {
+	c.mu.Lock()
+	c.tasks, c.taskEnded = 0, false
+	c.mu.Unlock()
 	meta, err := acp.NewMeta(c.meta())
 	if err != nil {
 		return nil, err
@@ -220,8 +247,9 @@ func (c *Claude) meta() map[string]any {
 				{"type": "command_lifecycle"},
 				{"type": "result"},
 				{"type": "system", "subtype": "session_state_changed"},
-				{"type": "system", "subtype": "api_retry"},
 				{"type": "system", "subtype": "background_tasks_changed"},
+				{"type": "system", "subtype": "task_notification"},
+				{"type": "system", "subtype": "api_retry"},
 				{"type": "system", "subtype": "status"},
 			},
 		},

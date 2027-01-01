@@ -117,6 +117,10 @@ func (c *Claude) Nested(update acpclient.Update) bool {
 // Extension reads Claude Code's own messages, which the adapter passes on. A result that names a
 // prompt answers it, and so does one whose work Claude Code did not start itself: the adapter tells
 // them apart in the same way. Claude Code asks the model when it says that it requests, retries a request or compacts.
+// A list of the background tasks names all that run, so it takes the place of the one before. Each task in it
+// counts for Busy unless it says that it is ambient; a list with no array of tasks changes nothing there, so that a
+// broken one can only hold the actor, never free it. The end of a task that is not ambient, and that Claude Code
+// tells with no reason, is owed a turn until Claude Code's next idle (see Busy).
 func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signal {
 	if method != rawMessage {
 		return agentrun.Signal{}
@@ -153,6 +157,9 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 		}
 		idle := message.State == "idle" && !(c.owed && c.worked)
 		c.owed = false
+		if message.State == "idle" {
+			c.taskEnded = false
+		}
 		if idle {
 			c.unread, c.missed = c.unread[c.missed:], 0
 		}
@@ -169,6 +176,20 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 		c.turn.status = message.Status
 		return agentrun.Signal{Asked: true}
 	case message.Subtype == "background_tasks_changed":
+		var list struct {
+			Tasks *[]json.RawMessage `json:"tasks"`
+		}
+		if json.Unmarshal(raw.Message, &list) == nil && list.Tasks != nil {
+			c.tasks = 0
+			for _, entry := range *list.Tasks {
+				var task struct {
+					Ambient any `json:"ambient"`
+				}
+				if json.Unmarshal(entry, &task) != nil || task.Ambient != true {
+					c.tasks++
+				}
+			}
+		}
 		before := c.jobs
 		c.jobs, c.subagents = nil, false
 		for _, task := range message.Tasks {
@@ -190,6 +211,16 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 			if !slices.ContainsFunc(message.Tasks, func(runs listed) bool { return strings.HasPrefix(job.ID, "job:"+runs.ID+"#") }) {
 				c.unread = append(c.unread, job)
 			}
+		}
+	case message.Subtype == "task_notification":
+		var ended struct {
+			Reason  any `json:"reason"`
+			Ambient any `json:"ambient"`
+		}
+		err := json.Unmarshal(raw.Message, &ended)
+		reason, _ := ended.Reason.(string)
+		if err != nil || ended.Ambient != true && reason == "" {
+			c.taskEnded = true
 		}
 	case message.Type == "result":
 		var ended result
