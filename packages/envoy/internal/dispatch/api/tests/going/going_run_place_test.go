@@ -77,13 +77,17 @@ func TestAPlaceItsPersonLostIsGivenToNoRunAndNamedByNoRoute(t *testing.T) {
 	c.Script.Store(&apitest.ScriptedDecisions{})
 	c.Writer.Say("Ask the owner of the project.")
 	asked := c.Writer.Count()
-	fresh := testserver.AskAndWait(t, w.Alice, apiMoveGoing.GoingRunInputForTest{Words: "And what should I do about that?", Line: "ask", Context: place})
-	var stored *string
-	if err := w.Db.Pool.QueryRow(t.Context(), `select context::text from going_runs where id = $1::uuid`, fresh).Scan(&stored); err != nil {
-		t.Fatal(err)
+	fresh := apitest.DispatchRequest(t, w.Alice, http.MethodPost, apitest.CommandBarRuns,
+		apiMoveGoing.GoingRunInputForTest{Words: "And what should I do about that?", Line: "ask", Context: place}, "")
+	nobodys := apitest.DispatchRequest(t, w.Alice, http.MethodPost, apitest.CommandBarRuns,
+		apiMoveGoing.GoingRunInputForTest{Words: "And what should I do about that?", Line: "ask",
+			Context: &apiMoveGoing.GoingContextInputForTest{Path: "/issues/NOWHERE-1", Project: "NOWHERE", Issue: "NOWHERE-1"}}, "")
+	if fresh.Code != http.StatusNotFound || !strings.Contains(fresh.Body.String(), "PROJECT_NOT_FOUND") || fresh.Body.String() != strings.ReplaceAll(nobodys.Body.String(), "NOWHERE", "VAULT") {
+		t.Errorf("after alice lost VAULT, a new run on its page answers %d %s; want 404 PROJECT_NOT_FOUND, as on the page of a project that nobody made: %d %s",
+			fresh.Code, fresh.Body, nobodys.Code, nobodys.Body)
 	}
-	if stored != nil {
-		t.Errorf("a new run on the page of %s is stored with the place %s, which alice can no longer read", private, *stored)
+	if after := apitest.CountRows(t, w.Db, `select count(*) from going_runs`); after != before {
+		t.Errorf("%d runs began on the page of a project that alice may no longer read", after-before)
 	}
 	if given := c.Writer.Since(asked); strings.Contains(given, "VAULT") {
 		t.Errorf("after alice lost VAULT, the model of a new run on its page is given it:\n%s", given)
@@ -110,21 +114,31 @@ func TestAPlaceNamingAnIssueNotYetCreatedIsJudgedByItsProject(t *testing.T) {
 	c := w.Converse(t, w.Alice)
 	for _, place := range []struct {
 		name, issue string
-		kept        bool
+		kept, found bool
 	}{
-		{"an issue of a project alice reads", ferry, true},
-		{"a key of that project that no issue holds yet", apitest.CommandWitnessProject + "-9000", true},
-		{"a key of a project that does not exist", "NOWHERE-1", false},
-		{"an issue of a project alice lost", private, false},
-		{"a key of that project that no issue holds", "VAULT-9000", false},
-		{"a key whose issue moved to a project alice cannot see", moved, false},
+		{"an issue of a project alice reads", ferry, true, true},
+		{"a key of that project that no issue holds yet", apitest.CommandWitnessProject + "-9000", true, false},
+		{"a key of a project that does not exist", "NOWHERE-1", false, false},
+		{"an issue of a project alice lost", private, false, false},
+		{"a key of that project that no issue holds", "VAULT-9000", false, false},
+		{"a key whose issue moved to a project alice cannot see", moved, false, false},
 	} {
 		const answered = "Nothing waits here."
+		if !place.found {
+			before := apitest.CountRows(t, w.Db, `select count(*) from going_runs`)
+			about := apitest.DispatchRequest(t, w.Alice, http.MethodPost, apitest.CommandBarRuns, apiMoveGoing.GoingRunInputForTest{Words: "What is open here?", Line: "ask",
+				Context: &apiMoveGoing.GoingContextInputForTest{Path: "/issues/" + place.issue, Issue: place.issue}}, "")
+			if about.Code != http.StatusNotFound || !strings.Contains(about.Body.String(), "ISSUE_NOT_FOUND") ||
+				apitest.CountRows(t, w.Db, `select count(*) from going_runs`) != before {
+				t.Errorf("a run about %s (%s) answers %d %s; want 404 ISSUE_NOT_FOUND and no run, as about an issue that nobody made",
+					place.name, place.issue, about.Code, about.Body)
+			}
+		}
 		c.Script.Store(&apitest.ScriptedDecisions{})
 		c.Writer.Say(answered)
 		asked := c.Writer.Count()
 		run := testserver.AskAndWait(t, w.Alice, apiMoveGoing.GoingRunInputForTest{Words: "What is open here?", Line: "ask",
-			Context: &apiMoveGoing.GoingContextInputForTest{Path: "/issues/" + place.issue, Issue: place.issue}})
+			Context: &apiMoveGoing.GoingContextInputForTest{Path: "/issues/" + place.issue}})
 		given := c.Writer.Since(asked)
 		var stored *string
 		if err := w.Db.Pool.QueryRow(t.Context(), `select context::text from going_runs where id = $1::uuid`, run).Scan(&stored); err != nil {

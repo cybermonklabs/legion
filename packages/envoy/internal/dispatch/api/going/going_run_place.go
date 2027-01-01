@@ -72,6 +72,37 @@ func (s *Server) HideLostPlacesSeenBy(ctx context.Context, reader model.Actor, v
 	})
 }
 
+func (s *Server) hideLostStartPlace(ctx context.Context, reader model.Actor, place **goingrun.Context) error {
+	if *place == nil {
+		return nil
+	}
+	named := goingPlaceSources(*place)
+	delete(named, goingSource{sourceProject, (*place).Project})
+	delete(named, goingSource{sourcePlace, (*place).Issue})
+	if len(named) == 0 {
+		return nil
+	}
+	hidden, err := s.HiddenSources(ctx, reader, named)
+	if err != nil {
+		return err
+	}
+	absent, err := absentPlaceProjects(ctx, s.Deps.Store.Pool, named)
+	if err != nil {
+		return err
+	}
+	for source := range named {
+		if hidden[source] || absent[placeProjectOf(source)] {
+			if about := *place; about.Project != "" || about.Issue != "" {
+				*place = &goingrun.Context{Project: about.Project, Issue: about.Issue}
+			} else {
+				*place = nil
+			}
+			return nil
+		}
+	}
+	return nil
+}
+
 func hideLostPlaces(ctx context.Context, q core.Queryer, places []**goingrun.Context, hiddenOf func(goingSources) (goingSources, error)) error {
 	wanted := make(goingSources)
 	for _, place := range places {
