@@ -137,3 +137,4 @@ packages/envoy/infra/frontdoor-tailscale/servetest/** quality-class=image-go-mod
 **/__fixtures__/**               quality-class=test-data
 **/__recordings__/**             quality-class=test-data
 **/__snapshots__/**              quality-class=test-data
+zz-tester19718-none.txt text
