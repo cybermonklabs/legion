@@ -41,6 +41,7 @@ import {
 } from "@legion/pi-shared/stop-told"
 import type { ModContentBlock } from "../hooks/mod-protocol"
 import { ChangedWordsError, type ClaudeRecordRuntime } from "./claude-record-delivery"
+import { hostRecordsProof } from "./host-records-proof"
 import type { ModHolder } from "./mod-holder"
 import { ModRequestGoneError, ModRequestUnansweredError } from "./mod-link"
 import {
@@ -275,6 +276,7 @@ export function createRecordedUserTurns<Effort>(
     }
     const give = async (): Promise<GivenWord> => {
       try {
+        await hostRecordsProof("hand-over", { binding: runtime.binding, identity, recordIds: ["a-turn"] })
         const { end, isStepOpen } = await mod.deliver({
           text: body,
           messageId: delivery.id,
@@ -643,6 +645,7 @@ export function createRecordedUserTurns<Effort>(
               else inTime()
               if (options.inbox !== undefined) {
                 start()
+                await hostRecordsProof("hand-over", { binding: runtime.binding, identity, recordIds: ["a-turn"] })
                 const sending = options.inbox({
                   content: said,
                   eventId: rendered.envelope?.event_id ?? delivery.id,

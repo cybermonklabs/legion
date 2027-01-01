@@ -107,6 +107,7 @@ import type {
 } from "./envoy-channel-server"
 import { passedOver } from "./held-elsewhere"
 import { type HostFileSteps, hostFileSteps } from "./host-file-records"
+import { hostRecordsProof } from "./host-records-proof"
 import { ModRequestUnansweredError } from "./mod-link"
 import { type MessageEnd, SHOW_TIMEOUT_MS } from "./mod-session"
 import { createOpenCards } from "./open-cards"
@@ -1405,6 +1406,7 @@ export function createClaudeRecordDelivery(
           start()
           if (isHeld) return undefined
           if (entry !== undefined) entry.isHandedCard = !isBridged
+          await hostRecordsProof("hand-over", { binding: runtime.binding, identity, recordIds: ["a-card"] })
           input.deliveryWritten?.(deliveryKey)
           if (input.notifier.card === undefined) {
             return await input.notifier.notification(notification, deliveryKey)
