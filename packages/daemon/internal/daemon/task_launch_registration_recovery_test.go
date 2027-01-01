@@ -302,9 +302,31 @@ func TestASelectedTaskWhoseRoleCannotResolveFailsItsLaunchAndTellsTheArchitectWh
 	const task, listed, unlisted = "build", "test-provider/listed", "test-provider/unlisted"
 	for _, tc := range []struct {
 		name, role, reason string
+		inputs             []dispatch.WorkflowAttempt
+		remedies           []string
 	}{
-		{"a role with no role block", "auditor", `task role "auditor" is undefined for ` + custodyTestIssue},
-		{"a role whose model the deployment does not list", "checker", `task role "checker" uses unavailable model "` + unlisted + `"`},
+		{name: "a role with no role block", role: "auditor", reason: `task role "auditor" is undefined for ` + custodyTestIssue},
+		{name: "a role whose model the deployment does not list", role: "checker", reason: `task role "checker" uses unavailable model "` + unlisted + `"`},
+		{
+			name: "a check of separate revisions", role: "reviewer",
+			reason:   `task "build" attests inputs a, b at different revisions`,
+			remedies: []string{"task that joins", "pull_request"},
+			inputs: []dispatch.WorkflowAttempt{
+				{ID: "a-attempt", Task: "a", Report: &report.Receipt{Facts: report.Facts{Commit: "aaaa7ea4919b09d87d4eded8c9fd40ff2636f666"}}},
+				{ID: "b-attempt", Task: "b", Report: &report.Receipt{Facts: report.Facts{Commit: "baaa7ea4919b09d87d4eded8c9fd40ff2636f666"}}},
+			},
+		},
+		{
+			name: "a check across repositories", role: "reviewer",
+			reason:   `task "build" attests inputs a, b in different repositories`,
+			remedies: []string{"Give each repository its own check"},
+			inputs: []dispatch.WorkflowAttempt{
+				{ID: "a-attempt", Task: "a", Definition: dispatch.WorkflowTask{Repository: "acme/widgets"},
+					Report: &report.Receipt{Facts: report.Facts{Commit: "aaaa7ea4919b09d87d4eded8c9fd40ff2636f666"}}},
+				{ID: "b-attempt", Task: "b", Definition: dispatch.WorkflowTask{Repository: "acme/gadgets"},
+					Report: &report.Receipt{Facts: report.Facts{Commit: "baaa7ea4919b09d87d4eded8c9fd40ff2636f666"}}},
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -314,10 +336,12 @@ func TestASelectedTaskWhoseRoleCannotResolveFailsItsLaunchAndTellsTheArchitectWh
 			rig.sup.store, rig.sup.deps.Store = st, st
 			rig.sup.deps.TaskClaim, rig.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
 			rig.sup.deps.Limits.LaunchFailures = 1
-			rig.sup.deps.Specs = specs{stateDir: t.TempDir(), project: "legion", models: []string{listed},
-				repositoryRoles: func(context.Context, ghrepo.Repository, string) ([]stepplan.PlanRole, error) {
-					return []stepplan.PlanRole{{Name: "checker", Type: stepplan.TypeTesting, Model: unlisted, Prompt: "# Checker"}}, nil
-				}}
+			if len(tc.inputs) == 0 {
+				rig.sup.deps.Specs = specs{stateDir: t.TempDir(), project: "legion", models: []string{listed},
+					repositoryRoles: func(context.Context, ghrepo.Repository, string) ([]stepplan.PlanRole, error) {
+						return []stepplan.PlanRole{{Name: "checker", Type: stepplan.TypeTesting, Model: unlisted, Prompt: "# Checker"}}, nil
+					}}
+			}
 			take, err := st.ReserveTaskTake(ctx, custodyTestIssue, task, 5)
 			if err != nil {
 				t.Fatal(err)
@@ -333,32 +357,51 @@ func TestASelectedTaskWhoseRoleCannotResolveFailsItsLaunchAndTellsTheArchitectWh
 			snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
 				Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: task, TeamRun: take.TeamRun,
 					Definition: dispatch.WorkflowTask{ID: task, Role: tc.role}, Current: true}}}
+			for _, input := range tc.inputs {
+				snapshot.Attempts[0].Inputs = append(snapshot.Attempts[0].Inputs, dispatch.WorkflowInput{Attempt: input.ID, Attests: true})
+				snapshot.Attempts = append(snapshot.Attempts, input)
+			}
 			slot := dispatch.WorkflowTaskSlot{Key: task, TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
+			snapshot.Tasks = []dispatch.WorkflowTaskSlot{slot}
+			client.snapshot = &snapshot
 			launched := w.launchSelectedTask(ctx, snapshot, slot)
 			launch, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, task, custodyTestAttempt)
 			if err != nil || !found {
 				t.Fatalf("the selected task has no launch (launch error %v): found %t, %v", launched, found, err)
 			}
 			failed, found, err := st.ReadClaim(ctx, launch.Claim)
-			if err != nil || !found || failed.State != supervise.StateExhausted || !strings.Contains(failed.LastStartFailure, tc.reason) ||
-				len(rig.rt.CallsOf("Spawn")) != 0 {
-				t.Fatalf("the launch of the %s task = %+v with %d spawns (launch error %v, found %t, %v); want it exhausted before any process with %q",
-					tc.role, failed, len(rig.rt.CallsOf("Spawn")), launched, found, err, tc.reason)
+			if err != nil || !found || len(rig.rt.CallsOf("Spawn")) != 0 {
+				t.Fatalf("the refused %s claim has state %s, found %t (%v), and %d process starts",
+					tc.role, failed.State, found, err, len(rig.rt.CallsOf("Spawn")))
+			}
+			if len(tc.inputs) != 0 {
+				if failed.State != supervise.StateQueued || failed.Budgets.LaunchFailures != 0 || failed.LastStartFailure != "" {
+					t.Fatalf("the unjoined check claim is %s with %d launch failures and start failure %q, want it queued and uncharged",
+						failed.State, failed.Budgets.LaunchFailures, failed.LastStartFailure)
+				}
+			} else if failed.State != supervise.StateExhausted || !strings.Contains(failed.LastStartFailure, tc.reason) {
+				t.Fatalf("the unavailable %s claim is %s with start failure %q, want it exhausted with %q",
+					tc.role, failed.State, failed.LastStartFailure, tc.reason)
 			}
 			if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
 				t.Fatalf("observe the failed task launch: %v", err)
 			}
 			var payload []byte
-			if err := st.Pool().QueryRow(ctx, `select payload from outbox
-				where issue = $1 and kind = 'notice' and payload->>'kind' = 'worker-died'`, custodyTestIssue).Scan(&payload); err != nil {
+			var notices int
+			if err := st.Pool().QueryRow(ctx, `select count(*), (array_agg(payload))[1] from outbox
+				where issue = $1 and kind = 'notice' and payload->>'kind' = 'worker-died'`, custodyTestIssue).Scan(&notices, &payload); err != nil {
 				t.Fatalf("read the architect's failed-launch notice: %v", err)
+			}
+			if notices != 1 {
+				t.Fatalf("the architect has %d failed-launch notices, want one", notices)
 			}
 			var notice record.Notice
 			if err := json.Unmarshal(payload, &notice); err != nil {
 				t.Fatal(err)
 			}
 			if notice.Role != claim.Role(tc.role) || notice.Failure == nil || notice.Failure.Cause != string(supervise.CauseLaunchRefused) ||
-				!strings.Contains(notice.Failure.StartFailure, tc.reason) || !strings.Contains(notice.Failure.Detail, tc.reason) {
+				!strings.Contains(notice.Failure.StartFailure, tc.reason) || !strings.Contains(notice.Failure.Detail, tc.reason) ||
+				slices.ContainsFunc(tc.remedies, func(remedy string) bool { return !strings.Contains(notice.Failure.Detail, remedy) }) {
 				t.Fatalf("the architect's notice = %+v with failure %+v, want the %s launch refused with %q", notice, notice.Failure, tc.role, tc.reason)
 			}
 		})
@@ -374,9 +417,13 @@ type registrationRecoveryDispatch struct {
 	denied            []uint64
 	acceptReplacement bool
 	retiredFirst      bool
+	snapshot          *dispatch.WorkflowSnapshot
 }
 
-func (*registrationRecoveryDispatch) WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error) {
+func (d *registrationRecoveryDispatch) WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error) {
+	if d.snapshot != nil {
+		return *d.snapshot, nil
+	}
 	return dispatch.WorkflowSnapshot{}, &dispatch.Error{Status: http.StatusNotFound}
 }
 
