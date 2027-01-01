@@ -614,8 +614,9 @@ func recordAttestationPull(r *tasksRig, db *pgx.Conn, number int, id int64, titl
 	_, err := db.Exec(t.Context(), `insert into pull_request_heads
 		(repo, number, head_sha, head_ref, base_ref, base_sha, state, issue_key, title, url,
 		 attribution_source, attribution_complete, event_at, checked_at,
-		 verified_head_repository, verified_repository_head_sha, verified_repository_event_at, pull_repository_id, pull_request_id)
-		values ($1, $2, $3, $4, 'main', $5, 'open', $6, $7, $8, 'title_body', true, now(), now(), $1, $3, now(), $9, $10)`,
+		 verified_head_repository, verified_repository_head_sha, verified_repository_event_at, pull_repository_id, pull_request_id,
+		 verified_repository_pull_repository_id, verified_repository_pull_request_id)
+		values ($1, $2, $3, $4, 'main', $5, 'open', $6, $7, $8, 'title_body', true, now(), now(), $1, $3, now(), $9, $10, $9, $10)`,
 		liveRepo, number, head, branch, base, r.key, title, fmt.Sprintf("https://github.com/%s/pull/%d", liveRepo, number),
 		attestationRepositoryID, id)
 	if err != nil {
