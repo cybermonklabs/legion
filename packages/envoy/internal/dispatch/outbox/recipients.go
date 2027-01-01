@@ -232,6 +232,7 @@ var recipientLabels = map[string]string{
 	model.RecipientReasonAnswerParty:      "publish answer party route to",
 	model.RecipientReasonPreviousClaimant: "publish claim change to",
 	model.RecipientReasonController:       "controller feed",
+	model.RecipientReasonCheckInChange:    "publish check-in change to",
 }
 
 type recipientFilter struct {
