@@ -5,7 +5,8 @@ body: |-
   uncompressed segment of an index holds. The keyword half of a search of the present now ranks by
   at most 150 different words, counted as the index splits the text: words with a digit first, then
   longer words, then those written first. A search of up to 150 words is ranked as before. The
-  question of an answer run, which may hold 2,000 characters, is cut the same way. The answers of
+  question of an answer run, which may hold 2,000 characters, is cut the same way, and the model is
+  then told that the search can have missed items. The answers of
   `GET /api/v1/search`, `GET /api/v1/search/results` and `GET /api/v2/search-results` carry
   `query.words_left_out`, how many words the keyword half did not use, absent for none. The
   keyword matches in `total` are then those of the words used, and the palette and `dispatch search`

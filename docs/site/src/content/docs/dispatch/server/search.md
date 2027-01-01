@@ -243,7 +243,8 @@ With the setting off, 1.5.1 reads a block in place and keeps its page lock until
 So the keyword half of a search ranks by at most 150 different words (`searchkit.SearchRankedWordsMax`), counted as the index splits the text: words with a digit first, then longer words, then those written first.
 It chooses them by the search's own text alone, and cuts every longer search rather than only one that failed: both the stored word counts and the failure depend on rows that the reader may not read.
 The conditions of a phrase or an excluded word stay whole, because a scan tests them on each row and looks none of them up in the index; the meaning half still embeds the whole text.
-A search that leaves words out, or whose paths and names split into more than 150 words, reads no list of titles: a title is found there only where it holds every word.
+A search that leaves words out reads no list of titles, because a title is found there only where it holds every word.
+A search of at most 150 words whose paths and names split into more reads none either, because that read would need a lock for each of them.
 Turning the setting off does not mend an index that already holds compressed segments: `REINDEX` it with the setting off and `statement_timeout` at 0, or move to 1.6.0, which reads them.
 Below 1.7.0 a `REINDEX` by hand can leave `search_items` in need of a repack, and no log line says so.
 Cloud SQL's extension list gives no version of pg_textsearch, so read the one that the server has loaded with `SHOW pg_textsearch.library_version`; before the boot creates the extension, read `default_version` from `pg_available_extensions`.

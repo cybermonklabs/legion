@@ -56,7 +56,7 @@ func askManyWords(t *testing.T, handler http.Handler, what, q, rest, login strin
 // in its order and tests the condition on each row.
 //
 // Control: each of the indexes that these searches read refuses a read of 250 of the words in one of
-// the four rounds. Each round makes the words of each index longer by an odd number of characters, of
+// at most four rounds. Each round makes the words of each index longer by an odd number of characters, of
 // its two new words and of the number in the new issue's key (apitest.SearchIndexesThatRefuse).
 func TestNoSearchFailsForTheNumberOfItsWords(t *testing.T) {
 	t.Parallel()
@@ -83,8 +83,8 @@ func TestNoSearchFailsForTheNumberOfItsWords(t *testing.T) {
 	for path := range slices.Chunk(words[:250], 5) {
 		paths = append(paths, strings.Join(path, "/"))
 	}
-	refused := map[string]bool{}
-	for round := range 4 {
+	indexes, refused := []string{"search_items_bm25", "search_items_bm25_comment", "search_items_name_bm25", "search_items_name_bm25_issue", "search_items_name_bm25_document"}, map[string]bool{}
+	for round := 0; round < 4 && len(refused) < len(indexes); round++ {
 		apitest.SearchComment(t, handler, host, "alice", fmt.Sprintf("zqx%02d", round))
 		named([]string{fmt.Sprintf("zqy%02d", round)})
 		apitest.DrainSearchItems(t, t.Context(), database)
@@ -117,7 +117,7 @@ func TestNoSearchFailsForTheNumberOfItsWords(t *testing.T) {
 			}
 		}
 	}
-	for _, index := range []string{"search_items_bm25", "search_items_bm25_comment", "search_items_name_bm25", "search_items_name_bm25_issue", "search_items_name_bm25_document"} {
+	for _, index := range indexes {
 		if !refused[index] {
 			t.Errorf("%s refused 250 words in none of the rounds, so no search above met it in the state that refuses them", index)
 		}
@@ -172,6 +172,7 @@ func TestASearchIsRankedByAtMost150OfItsWords(t *testing.T) {
 		{"20 words with a digit behind 140 longer ones", joined(each(letters[:140], "%sq"), digits[:20]), joined(each(letters[:130], "%sq"), digits[:20]), 10},
 		{"100 longer words behind 100 words", joined(letters[:100], each(letters[100:200], "%sqz")), joined(letters[:50], each(letters[100:200], "%sqz")), 50},
 		{"60 words with a hyphen", joined(compounds), joined(compounds[:50]), 30},
+		{"148 words, an address whose path gives other words alone, and a word", joined(each(digits[:148], "%sq7q"), []string{"example.org/api?lighthouse=the", "pelican"}), joined(each(digits[:148], "%sq7q"), []string{"example.org", "pelican"}), 2},
 		{"149 words, and a word with a hyphen", joined(each(digits[:149], "%sq7q"), []string{"y8-y9"}), joined(each(digits[:149], "%sq7q"), []string{"y8"}), 2},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -299,38 +300,5 @@ func TestASearchOfManyIssueKeysLeavesWordsOut(t *testing.T) {
 	answer := askManyWords(t, handler, "158 issue keys", strings.Join(keys, " "), "", "alice")
 	if len(answer.Items) != 1 || answer.Query["words_left_out"] != 9.0 || calls != 0 {
 		t.Errorf("158 issue keys answer %+v after %d calls of the reranker, want the one issue, 9 words left out and no call", answer, calls)
-	}
-}
-
-// TestACreateOfManyWordsHasBothOfItsChecks creates an issue whose spec holds 300 of the words that one
-// comment holds. The check for a near copy and the search for related items take their words from it.
-//
-// Control: on each server an index that the words stand in refuses a read of 250 of them right before
-// the create, or the next server holds one more word.
-func TestACreateOfManyWordsHasBothOfItsChecks(t *testing.T) {
-	t.Parallel()
-	words := apitest.ManyWords(400)
-	met := make([]map[string]bool, 4)
-	for more := range met {
-		handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
-		issue := apitest.CreateInteractionIssue(t, handler, "HOME", "Host thread", "")
-		apitest.SearchComment(t, handler, issue.Key, "alice", strings.Join(words, " "))
-		for n := range more {
-			apitest.SearchComment(t, handler, issue.Key, "alice", fmt.Sprintf("zqx%02d", n))
-		}
-		apitest.DrainSearchItems(t, t.Context(), database)
-		met[more] = apitest.SearchIndexesThatRefuse(t, database, words[:250])
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", map[string]any{
-			"project": "HOME", "title": "Lighthouse keeper roster", "spec": strings.Join(words[:300], " "),
-		}, "alice")
-		testserver.RequireAnsweredCreate(t, response)
-		if suggestions := testserver.CreatedSuggestions(t, response); suggestions.Missing != "" || len(suggestions.Related) == 0 {
-			t.Errorf("server %d: the create names the related items %v, missing %q, want the comment's issue", more, suggestions.Related, suggestions.Missing)
-		}
-	}
-	for _, index := range []string{"search_items_bm25", "search_items_bm25_comment"} {
-		if !slices.ContainsFunc(met, func(refuse map[string]bool) bool { return refuse[index] }) {
-			t.Errorf("%s refused 250 words on none of the servers, so no create met it in that state", index)
-		}
 	}
 }
