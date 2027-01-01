@@ -179,30 +179,53 @@ func (z *zTrace) explainedTimes(ctx context.Context, database *store.Store, kept
 	return plans, nil
 }
 
-// holdPage keeps the last search by meaning under a name of its own.
-func (z *zTrace) holdPage(name string) bool {
-	z.mu.Lock()
-	defer z.mu.Unlock()
-	kept := z.page
-	z.page = zKept{}
-	if z.pages == nil {
-		z.pages = map[string]zKept{}
+// keepPage keeps a statement of a search by meaning. A search sends one for the texts that its first connection ranks,
+// and one for those of its second. The caller holds the lock.
+func (z *zTrace) keepPage(kept zKept) {
+	z.page = kept
+	if strings.HasPrefix(kept.sql, "/* planned before its last arguments are known */") {
+		return
 	}
-	if kept.sql != "" {
-		z.pages[name] = kept
+	for at, one := range z.halves {
+		if one.sql == kept.sql {
+			z.halves[at] = kept
+			return
+		}
 	}
-	return kept.sql != ""
+	if z.halves = append(z.halves, kept); len(z.halves) > 8 {
+		z.halves = z.halves[1:]
+	}
 }
 
-// explainPage explains a held search by meaning two times on one connection, each step timed by itself.
-func (z *zTrace) explainPage(ctx context.Context, database *store.Store, name string) ([]json.RawMessage, error) {
+// holdPage keeps the statements by meaning since the last call under a name of their own, and says how many they are.
+func (z *zTrace) holdPage(name string) int {
 	z.mu.Lock()
-	kept, ok := z.pages[name]
+	defer z.mu.Unlock()
+	if z.pages == nil {
+		z.pages = map[string][]zKept{}
+	}
+	z.pages[name] = z.halves
+	z.page, z.halves = zKept{}, nil
+	return len(z.pages[name])
+}
+
+// explainPage explains each statement of a held search by meaning two times on one connection, each step timed by itself.
+func (z *zTrace) explainPage(ctx context.Context, database *store.Store, name string) ([][]json.RawMessage, error) {
+	z.mu.Lock()
+	halves := z.pages[name]
 	z.mu.Unlock()
-	if !ok {
+	if len(halves) == 0 {
 		return nil, fmt.Errorf("no search by meaning is held as %q", name)
 	}
-	return z.explainedTimes(ctx, database, kept, "explain (analyze, buffers, verbose, format json) ", 2)
+	found := [][]json.RawMessage{}
+	for _, kept := range halves {
+		plans, err := z.explainedTimes(ctx, database, kept, "explain (analyze, buffers, verbose, format json) ", 2)
+		if err != nil {
+			return nil, err
+		}
+		found = append(found, plans)
+	}
+	return found, nil
 }
 
 var zNumber = regexp.MustCompile(`\$[0-9]+`)
@@ -254,26 +277,28 @@ var (
 
 // explainNearest explains the last search by meaning two times: as it is, and with the exact comparison of all the
 // nearest copies, 6,000 texts or 1,500 issues, and no read of every full vector after them.
-func (z *zTrace) explainNearest(ctx context.Context, database *store.Store) (map[string]json.RawMessage, error) {
+func (z *zTrace) explainNearest(ctx context.Context, database *store.Store) (map[string][]json.RawMessage, error) {
 	z.mu.Lock()
-	kept := z.page
-	z.page = zKept{}
+	halves := z.halves
+	z.page, z.halves = zKept{}, nil
 	z.mu.Unlock()
-	if kept.sql == "" {
+	if len(halves) == 0 {
 		return nil, fmt.Errorf("no search by meaning is held")
 	}
-	kinds := strings.Count(kept.sql, zBeyond)
-	if kinds == 0 || len(zReach.FindAllString(kept.sql, -1)) != kinds {
-		return nil, fmt.Errorf("the statement has %d reads of every vector and %d reaches", kinds, len(zReach.FindAllString(kept.sql, -1)))
-	}
-	whole := strings.ReplaceAll(zReach.ReplaceAllString(kept.sql, "f.place = ${1}::bigint * 5 / 4 + 1000000000"), zBeyond, "where false and (select reach.half < 'infinity' from reach)")
-	found := map[string]json.RawMessage{}
-	for name, sql := range map[string]string{"as it is": kept.sql, "all the copies": whole} {
-		plan, err := z.explained(ctx, database, zKept{sql, kept.args, kept.before}, "explain (analyze, buffers, verbose, format json) ")
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", name, err)
+	found := map[string][]json.RawMessage{}
+	for _, kept := range halves {
+		kinds := strings.Count(kept.sql, zBeyond)
+		if kinds == 0 || len(zReach.FindAllString(kept.sql, -1)) != kinds {
+			return nil, fmt.Errorf("the statement has %d reads of every vector and %d reaches", kinds, len(zReach.FindAllString(kept.sql, -1)))
 		}
-		found[name] = plan
+		whole := strings.ReplaceAll(zReach.ReplaceAllString(kept.sql, "f.place = ${1}::bigint * 5 / 4 + 1000000000"), zBeyond, "where false and (select reach.half < 'infinity' from reach)")
+		for name, sql := range map[string]string{"as it is": kept.sql, "all the copies": whole} {
+			plan, err := z.explained(ctx, database, zKept{sql, kept.args, kept.before}, "explain (analyze, buffers, verbose, format json) ")
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", name, err)
+			}
+			found[name] = append(found[name], plan)
+		}
 	}
 	return found, nil
 }
@@ -396,6 +421,11 @@ func (z *zTrace) argued(sql string, args []any) {
 			kept.args = args
 		}
 	}
+	for at, kept := range z.halves {
+		if kept.sql == sql && len(kept.args) == 0 {
+			z.halves[at].args = args
+		}
+	}
 	for kind, kept := range z.ranked {
 		if kept.sql == sql && len(kept.args) == 0 {
 			kept.args = args
@@ -495,7 +525,8 @@ type zTrace struct {
 
 	words, page, alone zKept
 	ranked             map[string]zKept
-	pages              map[string]zKept
+	pages              map[string][]zKept
+	halves             []zKept
 	named              map[string]zKept
 	held               map[string]zKept
 	scan               []string
@@ -607,7 +638,7 @@ func (z *zTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.T
 	} else if zMeaningStatement.MatchString(data.SQL) {
 		z.mu.Lock()
 		z.sql, z.args = data.SQL, data.Args
-		z.page = zKept{data.SQL, data.Args, before}
+		z.keepPage(zKept{data.SQL, data.Args, before})
 		z.mu.Unlock()
 		if wait, _ := strconv.Atoi(os.Getenv("Z_SLOW_MEANING")); wait > 0 {
 			time.Sleep(time.Duration(wait) * time.Millisecond)
@@ -773,7 +804,7 @@ func (z *zTrace) take() (map[string]zKept, []string) {
 	if z.page.sql == "" {
 		statements, settings = map[string]zKept{"alone": z.alone}, zKeywordScan
 	}
-	z.words, z.page, z.alone = zKept{}, zKept{}, zKept{}
+	z.words, z.page, z.alone, z.halves = zKept{}, zKept{}, zKept{}, nil
 	for name, kept := range statements {
 		if kept.sql == "" {
 			delete(statements, name)
