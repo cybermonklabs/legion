@@ -63,7 +63,7 @@ export function PickerTrigger({
       <span
         className={
           own === undefined
-            ? `min-w-0 grow ${whole ? "wrap-anywhere" : "truncate"}`
+            ? `relative min-w-0 grow ${whole ? "wrap-anywhere" : "truncate"}`
             : "flex min-w-0 items-center"
         }
         id={wordsId}
