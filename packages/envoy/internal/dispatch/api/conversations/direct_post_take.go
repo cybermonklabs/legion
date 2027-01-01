@@ -80,7 +80,7 @@ const acceptDirectComment = `coalesce((
 	select c.issue_key is null and c.artifact_id is null and c.broadcast_id is null and head.broadcast_id is null
 	       and (select array_agg(m.target) from comment_mentions m where m.comment_id = c.id) = array['session:' || $3::text]
 	       and (select array_agg(m.target) from comment_mentions m where m.comment_id = head.id) = array['session:' || $3::text]
-	from comments c join comments head on head.id = coalesce(c.reply_to, c.id)
+	from comments c join comments head on head.id = case when c.reply_to is null then c.id else c.reply_to end
 	where c.id = $1
 ), false)`
 
