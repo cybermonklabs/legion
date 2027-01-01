@@ -165,6 +165,56 @@ func TestOneSourceFactsAskFollowsFollowTheGraphWhereTheTableDiffers(t *testing.T
 	}
 }
 
+func TestOneSourceFactsAskFollowsReadEachFollowOfASessionAlone(t *testing.T) {
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seedIssues(t, database)
+	const follows, pagesForEach = 400, 20
+	for _, statement := range []string{
+		`alter table asks disable trigger user`,
+		`with asked as materialized (select gen_random_uuid() as id, n from generate_series(1, 2000) n),
+		 made as (insert into graph_nodes (kind, id, supertag, visibility, state, project_key, made_at, made_by, source_event)
+			select 'ask', id::text, 'ask', 'project', 'live', 'FLOCK', now(), '{"kind":"user","id":"alice"}', 0 from asked)
+		 insert into asks (id, issue_key, author, created_at, question, node_kind, node_address)
+		 select id, 'FLOCK-1', '{"kind":"user","id":"alice"}', now(), 'question ' || n, 'ask', id::text from asked`,
+		`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+		 select 'ask', k.id::text, said.kind, said.to_kind, said.to_kind || ' ' || k.n, now(), '{"kind":"user","id":"alice"}', 0
+		 from (select id, row_number() over (order by question) as n from asks) k,
+		      (values ('followed_by', 'session'), ('answered_by', 'person')) said (kind, to_kind)`,
+		`analyze asks, graph_tuples`,
+		fmt.Sprintf(`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+		 select 'ask', id::text, 'followed_by', 'session', 'reader', now(), '{"kind":"user","id":"alice"}', 0
+		 from (select id from asks order by question limit %d) k`, follows),
+	} {
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	pages := func(relation string) float64 {
+		t.Helper()
+		plan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, `select ask_id from `+relation+` where session_id = 'reader'`, nil)
+		explaintest.LogPlan(t, relation, plan)
+		top := explaintest.Nodes(t, plan)[0]
+		if top.Rows != follows {
+			t.Fatalf("%s lists %v follows of the session, want %d", relation, top.Rows, follows)
+		}
+		return (top.SharedHitBlocks + top.SharedReadBlocks) / follows
+	}
+	if read := pages("ask_follows"); read > pagesForEach {
+		t.Errorf("ask_follows reads %v pages for each follow of a session, want at most %d", read, pagesForEach)
+	}
+	if read := pages(`(
+		select asked.id as ask_id, fact.to_id as session_id
+		from asks asked join graph_tuples fact on fact.from_id = asked.id::text and asked.id = fact.from_id::uuid
+		where fact.from_kind = 'ask' and fact.kind = 'followed_by' and fact.to_kind = 'session' and fact.asserted
+		  and not exists (select from graph_tuples newer
+		    where newer.from_kind = 'ask' and newer.from_id = fact.from_id and newer.kind = 'followed_by'
+		      and newer.to_kind = 'session' and newer.to_id = fact.to_id and newer.seq > fact.seq)
+	) follows`); read <= pagesForEach {
+		t.Errorf("a lookup of the newest fact by the session reads %v pages for each follow, so %d pages do not tell it from ask_follows", read, pagesForEach)
+	}
+}
+
 func letPoliciesHoldAsksAndFacts(t *testing.T, database *store.Store) {
 	t.Helper()
 	for _, table := range []string{"asks", "graph_tuples"} {

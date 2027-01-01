@@ -69,6 +69,7 @@ _ONE_SOURCE = [
     "TestOneSourceFactsAskAnswersReadTheGraphByTheQuestion",
     "TestOneSourceFactsAskFollowsFollowTheGraphWhereTheTableDiffers",
     "TestOneSourceFactsAskFollowsListWhoTheTableLists",
+    "TestOneSourceFactsAskFollowsReadEachFollowOfASessionAlone",
     "TestOneSourceFactsAskFollowsReadTheirQuestionOrTheirSessionAlone",
 ]
 

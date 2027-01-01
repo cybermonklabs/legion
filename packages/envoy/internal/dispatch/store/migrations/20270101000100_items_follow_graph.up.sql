@@ -380,7 +380,7 @@ where fact.from_kind = 'ask' and fact.kind = 'followed_by' and fact.to_kind = 's
     select newest.seq
     from public.graph_tuples newest
     where newest.from_kind = 'ask' and newest.from_id = fact.from_id and newest.kind = 'followed_by'
-      and newest.to_kind = 'session' and newest.to_id = fact.to_id
+      and newest.to_kind = 'session' and newest.to_id || '' = fact.to_id
     order by newest.seq desc
     limit 1
   );

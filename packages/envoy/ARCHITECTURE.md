@@ -676,6 +676,13 @@ The four share one module, which pins their dependency versions, and one image; 
   A writer of a part locks the run's node first, because the newest part of the graph decides the next number and whether the answer has ended.
   `internal/dispatch/store/README.md`, "Columns that repeat a fact of the graph", holds the rules and says how to add such a column.
 
+- The view `ask_follows` lists who follows each question, from the graph alone: the newest `followed_by` fact of a question and a session counts, unless it ends the follow.
+  It is read from both sides, by question and by session, and two parts of its SQL keep each read to its own rows.
+  It looks the newest fact up by the question and never by the session, because PostgreSQL expects one row for a session and would read all its follows again for each question.
+  The expression `newest.to_id || ''` does that, because no index holds it.
+  Its joins start from conditions that cast no column of the table they look in, each behind an `offset 0`.
+  Under a row policy PostgreSQL takes no condition that casts a column of the protected table as an index condition, so a cast there would read every follow for one question.
+
 - Keep an index through the release that stops reading it, since a process of the build before may still serve beside it and read it.
   Retire it in a later release only after the deployment proves every build that needs it has stopped (`internal/dispatch/store/README.md`, "Retired indexes"); the retirement worker does not check process builds.
   Run retirement outside migrations, since a concurrent drop can wait for transactions and maintenance on the table; it cannot retire an index that backs a constraint or is on a partitioned table, which PostgreSQL does not drop concurrently.
