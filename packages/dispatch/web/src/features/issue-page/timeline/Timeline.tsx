@@ -22,9 +22,11 @@ import {
   share,
   TaskRow,
 } from "./TimelineRows";
+import { useTaskNames } from "./task-names";
 import {
   agentsAtOnce,
   changedAfter,
+  finishOf,
   firstZoom,
   forecasts,
   instant,
@@ -156,9 +158,7 @@ function TimelineChart({
   const closed = instant(read.closed_at);
   const dispatchMinute = useDispatchMinute(closed === undefined);
   const now = closed ?? dispatchMinute ?? instant(read.as_of) ?? 0;
-  const [zoom, setZoom] = useState<Zoom>(() =>
-    firstZoom([...read.tasks.flatMap(taskTimes), ...read.outputs.flatMap(outputTimes)], now)
-  );
+  const [zoom, setZoom] = useState<Zoom>(() => firstZoom(read.tasks, read.outputs, now));
   const [since, setSince] = useState<Since>("off");
   const [room, setRoom] = useState(12 * TICK_ROOM);
   const timeZone = useMemo(() => new Intl.DateTimeFormat().resolvedOptions().timeZone, []);
@@ -186,6 +186,7 @@ function TimelineChart({
     [closed, read.tasks]
   );
   const waits = useMemo(() => waitsFor(read.tasks, planned), [planned, read.tasks]);
+  const { names, reads: nameReads } = useTaskNames(read.tasks, read.issue_key);
   const tasks = useMemo(
     () =>
       only === undefined
@@ -212,9 +213,11 @@ function TimelineChart({
     cut: reach === undefined ? undefined : now - reach,
     day,
     due,
+    names,
     now,
     when: (at) => `${day(at)} ${hours.format(at)}`,
   };
+  const finish = closed === undefined ? finishOf(read.tasks, planned, due) : undefined;
   const agents = agentsAtOnce(tasks, axis.from, Math.min(now, axis.to), now);
   const arrows = needArrows(tasks, planned);
   const box = useRef<HTMLDivElement | null>(null);
@@ -250,7 +253,6 @@ function TimelineChart({
         ?.querySelector(`[data-timeline-task="${CSS.escape(key)}"] [data-timeline-track]`)
         ?.getBoundingClientRect();
     const place = (at: number) => Math.min(100, Math.max(0, share(axis, at))) / 100;
-    const tips = new Set<string>();
     const drawn = arrows.flatMap(({ at, from, start, to }) => {
       const one = trackOf(from);
       const other = trackOf(to);
@@ -261,10 +263,9 @@ function TimelineChart({
       const down = other.top > one.top;
       const end = Math.round(other.top - frameBox.top + (down ? 12 : 24));
       const head = down ? end - 4 : end + 4;
-      tips.add(`M${toX - 3} ${head}L${toX} ${end}L${toX + 3} ${head}`);
-      return [`M${x} ${y}H${toX}V${end}`];
+      return [`M${x} ${y}H${toX}V${end}M${toX - 3} ${head}L${toX} ${end}L${toX + 3} ${head}`];
     });
-    const next = [...drawn, ...tips].join("");
+    const next = drawn.join("");
     setPaths((held) => (held === next ? held : next));
   });
   useLayoutEffect(() => {
@@ -318,6 +319,21 @@ function TimelineChart({
           />
         </span>
       </div>
+      {finish === undefined ? null : (
+        <p className="mb-2 text-sm" data-timeline-finish="" {...pageChrome}>
+          {TIMELINE_WORDS.finish(day(finish.at))}
+          {finish.late === undefined ? null : ", "}
+          {finish.late === undefined ? null : finish.late === 0 ? (
+            TIMELINE_WORDS.finish_in_time
+          ) : (
+            <span className="text-page-failed">{TIMELINE_WORDS.finish_late(finish.late)}</span>
+          )}
+          .
+          {finish.unestimated === 0
+            ? null
+            : ` ${TIMELINE_WORDS.finish_unestimated(finish.unestimated)}`}
+        </p>
+      )}
       <ul
         aria-label={TIMELINE_WORDS.key}
         className="m-0 mb-1 flex list-none flex-wrap gap-x-3.5 gap-y-1 p-0 text-xs text-page-quiet"
@@ -410,6 +426,7 @@ function TimelineChart({
           <path className={pageGanttLink} d={paths} fill="none" />
         </svg>
       </div>
+      {nameReads}
     </section>
   );
 }

@@ -154,13 +154,13 @@ test("a task waits on the nearest task without an estimate or outside the plan t
   ];
   const undated = undatedTasks(tasks);
   expect([...undated.keys()].sort().map((key) => [key, undated.get(key)])).toEqual([
-    ["t10", { cause: "Task x", kind: "outside" }],
-    ["t11", { cause: "Task y", kind: "estimate" }],
-    ["t2", { cause: "Task t1", kind: "estimate" }],
-    ["t3", { cause: "Task t1", kind: "estimate" }],
-    ["t7", { cause: "Task x", kind: "outside" }],
-    ["t8", { kind: "circle", next: "Task t9" }],
-    ["t9", { kind: "circle", next: "Task t8" }],
+    ["t10", { cause: "x", kind: "outside" }],
+    ["t11", { cause: "y", kind: "estimate" }],
+    ["t2", { cause: "t1", kind: "estimate" }],
+    ["t3", { cause: "t1", kind: "estimate" }],
+    ["t7", { cause: "x", kind: "outside" }],
+    ["t8", { kind: "circle", next: "t9" }],
+    ["t9", { kind: "circle", next: "t8" }],
   ]);
 });
 
@@ -176,10 +176,10 @@ test("a task that needs itself has no forecast and waits for itself, with no est
   ];
   expect([...forecasts(tasks, NOW).keys()]).toEqual(["free"]);
   expect(Object.fromEntries(undatedTasks(tasks))).toEqual({
-    a: { kind: "circle", next: "Ship" },
-    after: { cause: "Build", kind: "date" },
-    b: { kind: "circle", next: "Build" },
-    c: { kind: "circle", next: "Check" },
+    a: { kind: "circle", next: "c" },
+    after: { cause: "a", kind: "date" },
+    b: { kind: "circle", next: "a" },
+    c: { kind: "circle", next: "b" },
     future: { kind: "itself" },
     lone: { kind: "itself" },
   });
@@ -196,7 +196,7 @@ test("a done task ends at its done time, and tasks not in the plan or in a cycle
   expect(Object.fromEntries(forecasts(tasks, NOW))).toEqual({ t2: { from: NOW, to: at(1) } });
 });
 
-test("an arrow goes from the forecast end of each unfinished need to the start of the bar of each task that waits for it", () => {
+test("one arrow goes to the start of the bar of each task that waits, from the forecast end of the unfinished need that ends last", () => {
   const tasks = [
     timelineTask("late", { estimate_minutes: 60, needs: ["first", "second"] }),
     timelineTask("first", { estimate_minutes: 45 }),
@@ -205,7 +205,6 @@ test("an arrow goes from the forecast end of each unfinished need to the start o
     timelineTask("x", { estimate_minutes: null, needs: ["second", "second"] }),
   ];
   expect(needArrows(tasks, forecasts(tasks, NOW))).toEqual([
-    { at: at(0.75), from: "first", start: at(1), to: "late" },
     { at: at(1), from: "second", start: at(1), to: "late" },
     { at: at(0.75), from: "first", start: at(0.75), to: "started" },
   ]);
@@ -472,12 +471,32 @@ test("a task changed within the window when any of its times is at or after the 
   ]);
 });
 
-test("the first zoom is 4 days where the work spans more than four days, else All", () => {
+test("the first zoom is 4 days where the work spans more than four days and a run was open in the last four, else 2 weeks by the same rule, else All", () => {
+  const ran = (...spans: readonly (readonly [number, number | null])[]) =>
+    spans.map(([from, to], index) =>
+      timelineTask(`t${index}`, { runs: [timelineRun("implement", from, to)] })
+    );
   expect([
-    firstZoom([], NOW),
-    firstZoom([NOW - 4 * DAY], NOW),
-    firstZoom([NOW - 4 * DAY - 1, at(-1)], NOW),
-  ]).toEqual(["all", "all", "four_days"]);
+    firstZoom([], [], NOW),
+    firstZoom(ran([-96, -95]), [], NOW),
+    firstZoom(ran([-97, -1]), [], NOW),
+    firstZoom(ran([-240, -120]), [], NOW),
+    firstZoom(ran([-480, -456], [-144, -120]), [], NOW),
+    firstZoom(ran([-720, -480]), [], NOW),
+    firstZoom(ran([-120, null]), [], NOW),
+    firstZoom(ran([-2, -1]), [timelineDocument("old.md", -480)], NOW),
+    firstZoom([], [timelineDocument("old.md", -480)], NOW),
+  ]).toEqual([
+    "all",
+    "all",
+    "four_days",
+    "all",
+    "two_weeks",
+    "all",
+    "four_days",
+    "four_days",
+    "all",
+  ]);
 });
 
 test("All spans from a third of a day before the first time to the last end, and 4 days from four days back", () => {

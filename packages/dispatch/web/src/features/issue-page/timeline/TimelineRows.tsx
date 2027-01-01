@@ -15,6 +15,7 @@ import { focusVisibleRing } from "../../../theme/shell-classes";
 import { parseDispatchReference, referenceHref } from "../../refs/routes";
 import { authorText, pageChrome } from "../page-structure";
 import type { GanttAxis } from "../plan-filter/gantt-time";
+import type { TaskName } from "./task-names";
 import {
   type AgentsAtOnce,
   agentCount,
@@ -44,6 +45,7 @@ export interface Frame {
   readonly cut: number | undefined;
   readonly day: (at: number) => string;
   readonly due: number | undefined;
+  readonly names: ReadonlyMap<string, TaskName>;
   readonly now: number;
   readonly when: (at: number) => string;
 }
@@ -373,18 +375,19 @@ function Hours({
   );
 }
 
-function undatedWords(undated: Undated): string {
+function undatedWords(undated: Undated, names: ReadonlyMap<string, TaskName>): string | undefined {
+  if (undated.kind === "itself") return TIMELINE_WORDS.no_date_itself;
+  const name = names.get(undated.kind === "circle" ? undated.next : undated.cause)?.name;
+  if (name === undefined) return undefined;
   switch (undated.kind) {
-    case "itself":
-      return TIMELINE_WORDS.no_date_itself;
     case "circle":
-      return TIMELINE_WORDS.no_date_circle(undated.next);
+      return TIMELINE_WORDS.no_date_circle(name);
     case "estimate":
-      return TIMELINE_WORDS.no_date_estimate(undated.cause);
+      return TIMELINE_WORDS.no_date_estimate(name);
     case "outside":
-      return TIMELINE_WORDS.no_date_outside(undated.cause);
+      return TIMELINE_WORDS.no_date_outside(name);
     case "date":
-      return TIMELINE_WORDS.no_date_date(undated.cause);
+      return TIMELINE_WORDS.no_date_date(name);
   }
 }
 
@@ -479,7 +482,9 @@ export function TaskRow({
         ? TIMELINE_WORDS.by(frame.day(planned.to))
         : undated === undefined
           ? undefined
-          : undatedWords(undated);
+          : undatedWords(undated, frame.names);
+  const name = frame.names.get(task.key);
+  const waitsName = waits === undefined ? undefined : frame.names.get(waits.need)?.name;
   const runs = task.runs.flatMap((run) => {
     const span = runSpan(run, now);
     return span === undefined ? [] : [{ run, span }];
@@ -530,9 +535,10 @@ export function TaskRow({
           className={`line-clamp-2 font-semibold ${
             quiet ? "text-page-quiet" : frame.cut !== undefined && changed ? "text-page-step" : ""
           }`}
+          title={name?.line}
           {...authorText}
         >
-          {task.label}
+          {name?.name}
         </span>
         {date === undefined && agents === 0 ? null : (
           <span className={quiet ? QUIET_FACTS : FACTS} {...pageChrome}>
@@ -543,9 +549,9 @@ export function TaskRow({
             {agents === 0 ? null : TIMELINE_WORDS.agent_count(agents)}
           </span>
         )}
-        {waits === undefined ? null : (
+        {waits === undefined || waitsName === undefined ? null : (
           <span className={quiet ? QUIET_FACTS : FACTS} data-timeline-waits="" {...pageChrome}>
-            {TIMELINE_WORDS.waits_for(waits.title, waits.more)}
+            {TIMELINE_WORDS.waits_for(waitsName, waits.more)}
           </span>
         )}
         <Hours quiet={quiet} task={task} used={used} />

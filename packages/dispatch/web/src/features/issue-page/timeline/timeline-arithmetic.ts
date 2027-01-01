@@ -150,7 +150,7 @@ function circles(tasks: readonly TimelineTask[]): ReadonlyMap<string, Undated> {
       continue;
     }
     const next = needsOf(task).find((need) => reaches(need, task.key));
-    if (next !== undefined) found.set(task.key, { kind: "circle", next: next.label });
+    if (next !== undefined) found.set(task.key, { kind: "circle", next: next.key });
   }
   return found;
 }
@@ -166,9 +166,9 @@ export function undatedTasks(tasks: readonly TimelineTask[]): ReadonlyMap<string
       const need = byKey.get(key);
       if (need === undefined || seen.has(key) || need.done_at !== null) continue;
       seen.add(key);
-      if (!need.in_plan) return { cause: need.label, kind: "outside" };
-      if (need.estimate_minutes === null) return { cause: need.label, kind: "estimate" };
-      if (circled.has(key)) dateless ??= need.label;
+      if (!need.in_plan) return { cause: key, kind: "outside" };
+      if (need.estimate_minutes === null) return { cause: key, kind: "estimate" };
+      if (circled.has(key)) dateless ??= key;
       next.push(...need.needs);
     }
     return dateless === undefined ? undefined : { cause: dateless, kind: "date" };
@@ -198,19 +198,23 @@ export function needArrows(
   return tasks.flatMap((task): Arrow[] => {
     const bar = planned.get(task.key);
     if (task.done_at !== null || bar === undefined || bar.to <= bar.from) return [];
-    return [...new Set(task.needs)].flatMap((key) => {
+    const last = task.needs.reduce<Arrow | undefined>((held, key) => {
       const need = byKey.get(key);
       const end = planned.get(key)?.to;
-      return need === undefined || key === task.key || need.done_at !== null || end === undefined
-        ? []
-        : [{ at: end, from: key, start: bar.from, to: task.key }];
-    });
+      if (need === undefined || key === task.key || need.done_at !== null || end === undefined) {
+        return held;
+      }
+      return held === undefined || end > held.at
+        ? { at: end, from: key, start: bar.from, to: task.key }
+        : held;
+    }, undefined);
+    return last === undefined ? [] : [last];
   });
 }
 
 export interface Waits {
   readonly more: number;
-  readonly title: string;
+  readonly need: string;
 }
 
 export function waitsFor(
@@ -235,9 +239,32 @@ export function waitsFor(
           : held,
       undefined
     );
-    if (last !== undefined) waits.set(task.key, { more: open.length - 1, title: last.label });
+    if (last !== undefined) waits.set(task.key, { more: open.length - 1, need: last.key });
   }
   return waits;
+}
+
+export interface Finish {
+  readonly at: number;
+  readonly late: number | undefined;
+  readonly unestimated: number;
+}
+
+export function finishOf(
+  tasks: readonly TimelineTask[],
+  planned: ReadonlyMap<string, Span>,
+  due: number | undefined
+): Finish | undefined {
+  const ends = tasks.flatMap((task) =>
+    task.done_at === null ? (planned.get(task.key)?.to ?? []) : []
+  );
+  if (ends.length === 0) return undefined;
+  const at = Math.max(...ends);
+  const unestimated = tasks.filter(
+    (task) => task.in_plan && task.done_at === null && task.estimate_minutes === null
+  ).length;
+  const late = due === undefined ? undefined : Math.max(0, Math.ceil((at - due) / DAY));
+  return { at, late, unestimated };
 }
 
 export function pastDue(planned: Span | undefined, due: number | undefined): Span | undefined {
@@ -414,8 +441,23 @@ export function changedAfter(times: readonly number[], cut: number): boolean {
   return times.some((at) => at >= cut);
 }
 
-export function firstZoom(times: readonly number[], now: number): Zoom {
-  return times.length > 0 && now - Math.min(...times) > ZOOM_SPANS.four_days ? "four_days" : "all";
+export function firstZoom(
+  tasks: readonly TimelineTask[],
+  outputs: readonly TimelineOutput[],
+  now: number
+): Zoom {
+  const times = [...tasks.flatMap(taskTimes), ...outputs.flatMap(outputTimes)];
+  if (times.length === 0) return "all";
+  const began = Math.min(...times);
+  const ran = Math.max(
+    Number.NEGATIVE_INFINITY,
+    ...tasks.flatMap((task) => task.runs.flatMap((run) => runSpan(run, now)?.to ?? []))
+  );
+  for (const zoom of ["four_days", "two_weeks"] as const) {
+    const reach = ZOOM_SPANS[zoom];
+    if (now - began > reach && ran >= now - reach) return zoom;
+  }
+  return "all";
 }
 
 export function timeWindow(

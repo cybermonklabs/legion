@@ -25,6 +25,11 @@ export const TIMELINE_WORDS = {
   document_key: "Document",
   due: (day: string) => `Due ${day}`,
   expected: (hours: string) => `${hours} expected`,
+  finish: (day: string) => `Expected to finish ${day}`,
+  finish_in_time: "in time",
+  finish_late: (days: number) => `${days} day${days === 1 ? "" : "s"} late`,
+  finish_unestimated: (count: number) =>
+    `${count} ${count === 1 ? "task has" : "tasks have"} no estimate.`,
   key: "Key",
   merged_key: "Merged",
   no_date_circle: (next: string) => `no date: waits in a circle with ${cut(next)}`,
@@ -84,6 +89,7 @@ export const TIMELINE_WORDS = {
   still_expected: (hours: string) => `Still expected, ${hours}`,
   still_expected_key: "Still expected",
   stopped_key: "Stopped",
+  task: "Task",
   tasks: "Tasks",
   unreadable: "Could not load the timeline.",
   waits_for: (title: string, more: number) =>

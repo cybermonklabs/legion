@@ -1,4 +1,13 @@
-import { afterEach, beforeEach, expect, mock, setSystemTime, spyOn, test } from "bun:test";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  expect,
+  mock,
+  setSystemTime,
+  spyOn,
+  test,
+} from "bun:test";
 import { contrastRatio } from "@legion/design/checks/contrast";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
@@ -12,6 +21,7 @@ import { noteDispatchTime } from "../../../api/dispatch-clock";
 import { issueTimelineQuery } from "../../../api/queries";
 import type { IssueTimeline } from "../../../api/types";
 import { PAGE_COLORS } from "../../../theme/classes";
+import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { KeymapProvider } from "../../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../../shell/keymap";
 import { treeEnterKey } from "../useTreeKeymap";
@@ -30,6 +40,10 @@ import { TIMELINE_WORDS } from "./timeline-words";
 
 const HOUR = 3_600_000;
 const MINUTE = 60_000;
+
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 beforeEach(() => {
   setSystemTime(TIMELINE_NOW);
@@ -913,7 +927,7 @@ test("the agents strip says in one sentence the most agents at once, the number 
   }
 });
 
-test("an arrow goes from each unfinished need to each task that waits for it, upward as well as downward", () => {
+test("an arrow goes to each task that waits, upward as well as downward", () => {
   const keys = ["a", "b", "c"];
   const rects = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
@@ -943,7 +957,7 @@ test("an arrow goes from each unfinished need to each task that waits for it, up
   }
 });
 
-test("each arrow leaves its own need's bar and runs into the start of the waiting task's bar, arrows into one task share one tip, and a task with no bar gets none", () => {
+test("one arrow runs from the bar of the need that ends last into the start of the waiting task's bar, with one tip, and a task with no bar gets none", () => {
   const keys = ["a", "b", "c", "d"];
   const rects = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
@@ -957,7 +971,7 @@ test("each arrow leaves its own need's bar and runs into the start of the waitin
   const view = renderTimeline(
     timelineRead([
       timelineTask("a", { estimate_minutes: 60 }),
-      timelineTask("b", { estimate_minutes: 60 }),
+      timelineTask("b", { estimate_minutes: 120 }),
       timelineTask("c", { needs: ["a", "b"] }),
       timelineTask("d", { estimate_minutes: null, needs: ["a"] }),
     ])
@@ -980,10 +994,7 @@ test("each arrow leaves its own need's bar and runs into the start of the waitin
       const width = Number.parseFloat(need?.style.width || need?.parentElement?.style.width || "");
       return Math.round(300 + (1000 * (from + width)) / 100);
     });
-    expect(lines).toEqual([
-      [ends[0], 118, start, 212],
-      [ends[1], 168, start, 212],
-    ]);
+    expect(lines).toEqual([[ends[1], 168, start, 212]]);
     expect(tips).toEqual([[start, 212]]);
   } finally {
     view.unmount();
@@ -1123,6 +1134,92 @@ test("a pull request with no dates to draw keeps its link in the row's words", (
   } finally {
     view.unmount();
   }
+});
+
+test("a task's name is the first sentence of its line as plain words, in its row and the words of the tasks that wait for it, with the whole line as its title", () => {
+  const view = renderTimeline(
+    timelineRead([
+      timelineTask("a", {
+        estimate_minutes: 60,
+        label: "Wire **the** [harness](https://example.com/harness) up with `make`",
+      }),
+      timelineTask("b", { label: "Read the rows", needs: ["a"] }),
+      timelineTask("c", { estimate_minutes: null, label: "_Sketch_ the notes" }),
+      timelineTask("d", { label: "Send the notes", needs: ["c"] }),
+      timelineTask("e", {
+        label:
+          'Task 3. Build the **seL4** image, e.g. for QEMU. Read "Rules for every part" first.',
+      }),
+      timelineTask("f", { label: "Fix v1.2 parsing! Then ship" }),
+    ])
+  );
+  try {
+    const name = (key: string) => rowOf(view, key).querySelector<HTMLElement>("[data-author-text]");
+    expect(["a", "b", "c", "d", "e", "f"].map((key) => name(key)?.textContent)).toEqual([
+      "Wire the harness up with make",
+      "Read the rows",
+      "Sketch the notes",
+      "Send the notes",
+      "Task 3. Build the seL4 image, e.g. for QEMU.",
+      "Fix v1.2 parsing!",
+    ]);
+    expect(name("e")?.title).toBe(
+      'Task 3. Build the seL4 image, e.g. for QEMU. Read "Rules for every part" first.'
+    );
+    expect(name("a")?.title).toBe("Wire the harness up with make");
+    expect(rowOf(view, "b").querySelector("[data-timeline-waits]")?.textContent).toBe(
+      TIMELINE_WORDS.waits_for("Wire the harness up with make", 0)
+    );
+    expect(rowOf(view, "d").textContent).toContain(
+      TIMELINE_WORDS.no_date_estimate("Sketch the notes")
+    );
+    expect(view.container.querySelector("[data-timeline]")?.textContent).not.toMatch(
+      /[*_`[\]]|https:/
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+test("one line under the switches says when the issue is expected to finish, late or in time against its due date, and how many tasks have no estimate", () => {
+  const tasks = [
+    timelineTask("a", { estimate_minutes: 30 * 60 }),
+    timelineTask("b", { estimate_minutes: 24 * 60, needs: ["a"] }),
+    timelineTask("c", { estimate_minutes: null }),
+    timelineTask("d", { done_at: hoursFromNow(-1), estimate_minutes: null }),
+    timelineTask("x", { estimate_minutes: null, in_plan: false }),
+  ];
+  const end = TIMELINE_NOW + 54 * HOUR;
+  const lineOf = (read: IssueTimeline) => {
+    const view = renderTimeline(read);
+    try {
+      const line = view.container.querySelector("[data-timeline-finish]");
+      const next = line?.nextElementSibling;
+      return {
+        late: line?.querySelector(".text-page-failed")?.textContent ?? null,
+        place: [
+          line?.previousElementSibling?.querySelector('[role="group"], button') !== null,
+          next?.hasAttribute("data-timeline-key") ?? null,
+        ],
+        words: line?.textContent ?? null,
+      };
+    } finally {
+      view.unmount();
+    }
+  };
+  const dueDay = (at: number) => new Date(at).toLocaleDateString("en-CA");
+  expect(lineOf(timelineRead(tasks, { due_date: dueDay(end - 2 * 24 * HOUR) }))).toEqual({
+    late: TIMELINE_WORDS.finish_late(2),
+    place: [true, true],
+    words: `${TIMELINE_WORDS.finish(day(end))}, ${TIMELINE_WORDS.finish_late(2)}. ${TIMELINE_WORDS.finish_unestimated(1)}`,
+  });
+  expect(lineOf(timelineRead(tasks, { due_date: dueDay(end) })).words).toBe(
+    `${TIMELINE_WORDS.finish(day(end))}, ${TIMELINE_WORDS.finish_in_time}. ${TIMELINE_WORDS.finish_unestimated(1)}`
+  );
+  expect(lineOf(timelineRead(tasks.slice(0, 2))).words).toBe(`${TIMELINE_WORDS.finish(day(end))}.`);
+  expect(lineOf(timelineRead([tasks[2] ?? timelineTask("c")])).words).toBeNull();
+  expect(lineOf(timelineRead(tasks, { closed_at: hoursFromNow(0) })).words).toBeNull();
+  expect(TIMELINE_WORDS.finish_unestimated(2)).toBe("2 tasks have no estimate.");
 });
 
 test("arrows drawn on Dispatch's clock settle in one drawing while the clock runs between renders", () => {
