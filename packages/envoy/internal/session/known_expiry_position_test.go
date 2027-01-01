@@ -1,6 +1,7 @@
 package session
 
 import (
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"slices"
@@ -771,6 +772,174 @@ func TestAFrontReportThatIsWrittenAfterTheFrontMovedStandsForNoLoss(t *testing.T
 				}
 			})
 		}
+	}
+}
+
+func markedMail(sequence uint64) ExpiryCandidate {
+	mail := positionMail(sequence, positionAge)
+	mail.Shown = &ExpiryDelivery{Created: positionNow, Number: sequence}
+	return mail
+}
+
+func walkedRead(first, walked uint64) ExpiryRead {
+	read := positionRead(first, ExpiryProof{})
+	read.NotedFrom, read.NotedThrough = 1, walked
+	return read
+}
+
+func TestAFrontReportThatIsWrittenAfterTheFrontMovedStandsForALossThatEndsInItsGap(t *testing.T) {
+	t.Parallel()
+	passed := func(messages ...ExpiryCandidate) func(e *KnownExpiry) {
+		return func(e *KnownExpiry) {
+			for _, message := range messages {
+				e.Pass(message)
+			}
+		}
+	}
+	ofOtherRights := notedMail(5, positionAge)
+	ofOtherRights.AccessFacts.Projects = []string{"B"}
+	for _, row := range []struct {
+		name     string
+		first    uint64
+		record   func(e *KnownExpiry)
+		hidden   bool
+		reported []uint64
+		later    []uint64
+	}{
+		{"before the front moves", 5, passed(notedMail(4, positionAge)), false, []uint64{4}, nil},
+		{"a message that the walk named", 6, passed(notedMail(4, positionAge)), false, []uint64{4}, nil},
+		{"a message that was shown again", 6, func(e *KnownExpiry) {
+			e.Pass(notedMail(4, positionAge))
+			e.Show(markedMail(4))
+		}, false, []uint64{4}, nil},
+		{"a message behind an open set of its rights", 6, func(e *KnownExpiry) {
+			e.Open = openAfter(2, positionAge)
+			e.Pass(notedMail(4, positionAge))
+		}, false, []uint64{4}, nil},
+		{"a message with another behind it that is still stored", 6, passed(notedMail(4, positionAge), notedMail(6, positionAge)), false, []uint64{4}, nil},
+		{"a message and one after the gap of other rights", 6, passed(notedMail(4, positionAge), ofOtherRights), false, []uint64{4}, []uint64{5}},
+		{"a message after the gap alone", 6, passed(notedMail(5, positionAge)), false, nil, []uint64{5}},
+		{"a message that the session may not read", 6, passed(notedMail(4, positionAge)), true, nil, []uint64{4}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			gone := positionFront(4)
+			e := &KnownExpiry{StreamID: positionStream}
+			row.record(e)
+			e.Reconcile(walkedRead(row.first, row.first-1))
+			e.ReportFront(func(ExpiryAccessFacts) bool { return !row.hidden }, gone, false, time.Time{})
+			if reported := reportedBy(t, e, gone); !slices.Equal(reported, row.reported) {
+				t.Errorf("the gap through 4, with the front at %d at its write, stands for the losses at %v, want %v", row.first, reported, row.reported)
+			}
+			var later []uint64
+			if report := toldAnHourAfterConfirming(e, gone, row.first); report != nil {
+				later = sequencesOf(report.Losses)
+			}
+			if !slices.Equal(later, row.later) {
+				t.Errorf("after the confirmation of the gap through 4 the session is told of %v, want %v", later, row.later)
+			}
+		})
+	}
+}
+
+func sequencesOf(losses []ExpiryKey) []uint64 {
+	var sequences []uint64
+	for _, loss := range losses {
+		sequences = append(sequences, loss.Sequence)
+	}
+	return sequences
+}
+
+func reportedBy(t *testing.T, e *KnownExpiry, front ExpiryKey) []uint64 {
+	t.Helper()
+	report := reportUnder(e, front)
+	if report == nil {
+		t.Fatalf("UNKNOWN: the record holds the reports %+v, want one under %+v", e.Reports, front)
+	}
+	return sequencesOf(report.Losses)
+}
+
+func TestAFrontReportLeavesALossToBeToldThatCanStandForMailAfterItsGap(t *testing.T) {
+	t.Parallel()
+	named, unnamed := notedMail(4, positionAge), positionMail(4, positionAge)
+	caughtUp := walkedRead(6, 7)
+	caughtUp.Proof = ExpiryProof{From: 10, Through: 12, At: positionNow, CaughtUp: true}
+	stored := func(t *testing.T, e *KnownExpiry) {
+		t.Helper()
+		record, err := json.Marshal(e)
+		if err != nil {
+			t.Fatalf("UNKNOWN: encode the record: %v", err)
+		}
+		*e = KnownExpiry{}
+		if err := json.Unmarshal(record, e); err != nil {
+			t.Fatalf("UNKNOWN: decode the record: %v", err)
+		}
+	}
+	for _, row := range []struct {
+		name   string
+		lost   uint64
+		record func(e *KnownExpiry)
+		read   ExpiryRead
+		then   func(t *testing.T, e *KnownExpiry)
+	}{
+		{"a later message that is named behind it has left too", 4, func(e *KnownExpiry) {
+			e.Pass(named)
+			e.Pass(notedMail(5, positionAge))
+		}, walkedRead(6, 5), nil},
+		{"it takes in a later loss", 4, func(e *KnownExpiry) {
+			e.Pass(named)
+			e.Show(markedMail(4))
+			e.Pass(notedMail(5, positionAge))
+		}, walkedRead(6, 5), nil},
+		{"it takes in a later loss of which the last message is not known", 4, func(e *KnownExpiry) {
+			e.Pass(named)
+			e.Show(markedMail(4))
+			e.Pass(positionMail(5, positionAge))
+		}, walkedRead(6, 5), nil},
+		{"it takes in a later loss, and its own last message is not known", 3, func(e *KnownExpiry) {
+			e.Pass(positionMail(3, positionAge))
+			e.Show(markedMail(3))
+			e.Pass(named)
+		}, walkedRead(6, 5), nil},
+		{"it is lost once more, and the last message is not known", 4, func(e *KnownExpiry) { e.Pass(named) }, walkedRead(6, 5), func(_ *testing.T, e *KnownExpiry) { e.Lose(unnamed) }},
+		{"it takes in mail from before the start of the session's consumer", 4, func(e *KnownExpiry) {
+			e.Pass(named)
+			e.Pass(notedMail(7, positionAge))
+		}, caughtUp, nil},
+		{"the walk stands behind a message that has left", 4, func(e *KnownExpiry) { e.Pass(named) }, walkedRead(6, 4), nil},
+		{"nothing says how far the walk has noted", 4, func(e *KnownExpiry) { e.Pass(named) }, positionRead(6, ExpiryProof{}), nil},
+		{"the walk has not noted what waits behind it", 4, func(e *KnownExpiry) { e.Pass(unnamed) }, walkedRead(6, 5), nil},
+		{"more messages wait behind it than the record names", 4, func(e *KnownExpiry) {
+			e.Pass(named)
+			for behind := range uint64(ExpiryBehindMost + 1) {
+				e.Pass(notedMail(7+behind, positionAge))
+			}
+		}, walkedRead(6, 40), nil},
+		{"a shown message with an open set beside it", 4, func(e *KnownExpiry) {
+			e.Pass(unnamed)
+			e.Show(markedMail(4))
+		}, walkedRead(6, 5), nil},
+		{"another write found it", 4, func(e *KnownExpiry) { e.Pass(named) }, walkedRead(6, 5), stored},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			gone := positionFront(4)
+			e := &KnownExpiry{StreamID: positionStream}
+			row.record(e)
+			e.Reconcile(row.read)
+			if row.then != nil {
+				row.then(t, e)
+			}
+			if !slices.Equal(lossesOf(e), []uint64{row.lost}) {
+				t.Fatalf("UNKNOWN: the record holds the losses at %v, want the one at %d", lossesOf(e), row.lost)
+			}
+			e.ReportFront(anyExpiryAccess, gone, false, time.Time{})
+			if reported := reportedBy(t, e, gone); len(reported) > 0 {
+				t.Errorf("the gap through 4 stands for the losses at %v, want none: the one at %d can stand for mail that left after the frame", reported, row.lost)
+			}
+			if report := toldAnHourAfterConfirming(e, gone, row.read.First); report == nil || !slices.Equal(sequencesOf(report.Losses), []uint64{row.lost}) {
+				t.Errorf("after the confirmation of the gap through 4 the session is told %+v, want the loss that stands for the mail after it", report)
+			}
+		})
 	}
 }
 

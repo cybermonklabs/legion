@@ -109,7 +109,9 @@ func (a *ExpiryAsks) equal(other *ExpiryAsks) bool {
 // ExpiryCandidate is a message whose loss the session is told of. Shown is the delivery at which a relay was about to
 // show the session a message that can have been handed out before. Such a message stands for itself alone. Behind are
 // later messages of the same access facts that are owed too, in the stream's order. Noted says that the record names
-// each such message that the expiry walk has passed since. Where it is not set, more can wait behind the last.
+// each such message that the expiry walk has passed since. Where it is not set, more can wait behind the last. Through is
+// for a loss, and only within the write that finds it: the last message that it stands for, and 0 where it can stand for
+// one that the record does not name.
 type ExpiryCandidate struct {
 	StreamID    string            `json:"stream_id"`
 	Sequence    uint64            `json:"sequence"`
@@ -119,6 +121,7 @@ type ExpiryCandidate struct {
 	Shown       *ExpiryDelivery   `json:"shown,omitempty"`
 	Noted       bool              `json:"noted,omitempty"`
 	Behind      []ExpiryBehind    `json:"behind,omitempty"`
+	Through     uint64            `json:"-"`
 }
 
 // ExpiryBehind is a message that is owed behind another one of its access facts.

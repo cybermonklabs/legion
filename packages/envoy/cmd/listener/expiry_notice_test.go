@@ -1868,6 +1868,45 @@ func TestAnAnswerThatSaysAFrontGapHasTheKeyUnderWhichItsRelayReportedIt(t *testi
 	}
 }
 
+func TestAFrontGapStandsForALossThatEndsInItWhereMoreHasLeftSinceItsFrame(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		store    func(rig *expiryRig, t *testing.T) uint64
+		endsInIt bool
+	}{
+		{"the later mail is another session's", (*expiryRig).storeBeside, true},
+		{"the later mail is the session's own", func(rig *expiryRig, t *testing.T) uint64 { return rig.store(t, rig.inbox()) }, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newExpiryRig(t)
+			lost := session.ExpiryKey{StreamID: rig.streamID(t), Sequence: rig.store(t, rig.inbox())}
+			last := row.store(rig, t)
+			rig.pass(t, walkedAge)
+			rig.ageOut(t, last)
+			gone := rig.frontKey(t, lost.Sequence)
+			ask := expiryAsk{gone: &gone, start: &session.ExpiryAnswer{}, run: &relayRun{}}
+			if _, err := rig.relays.judgeExpiryNotice(testwait.Context(t), rig.sessionID, lost.StreamID, ask); err != nil {
+				t.Fatalf("judge the record beside the relay's first frame: %v", err)
+			}
+			expiry := rig.readExpiry(t, rig.sessionID)
+			if expiry.Judged.Sequence != last {
+				t.Fatalf("UNKNOWN: the record was judged with the mail through %d gone, want through %d", expiry.Judged.Sequence, last)
+			}
+			var under []session.ExpiryKey
+			for _, report := range expiry.Reports {
+				if slices.Contains(report.Losses, lost) {
+					under = append(under, report.Key)
+				}
+			}
+			if len(under) != 1 || (under[0] == gone) != row.endsInIt {
+				t.Errorf("the loss at %d is told under %+v, want it under one key, the gap's own %+v: %t", lost.Sequence, under, gone, row.endsInIt)
+			}
+		})
+	}
+}
+
 func awayWithItsConsumer(t *testing.T) (rig *expiryRig, standIn *sessionStandIn, back expiryReturn) {
 	t.Helper()
 	away := newFrontGapTwiceRig(t)

@@ -559,7 +559,7 @@ func (m *sessionRelays) expiryReadOf(sessionID string, look expiryLook) relayRea
 		StreamID: stream.StreamID, First: max(stream.First, 1), FirstAt: stream.FirstTime.UnixMilli(), MaxAge: stream.MaxAge, Now: now,
 	}}
 	if walk, placed := m.expiryWalkOf(stream.StreamID); placed && !walk.EarlyDrop {
-		read.NotedFrom = walk.NotedFrom
+		read.NotedFrom, read.NotedThrough = walk.NotedFrom, walk.Through
 	}
 	young := m.expiryYoung(stream.StreamID, old)
 	m.framesMu.Lock()
