@@ -287,7 +287,6 @@ var contentOldAssignments = map[string]string{
 	"user_agent_read":                     "read_through = read_through + interval '1 microsecond'",
 	"user_agent_reply_read":               "reply_id = '55000000-0000-4000-8000-000000000001'",
 	"user_agent_state":                    "cleared_before = cleared_before + interval '1 microsecond'",
-	"user_agent_comment_thread_dismissed": "dismissed_at = dismissed_at + interval '1 microsecond'",
 	"user_ask_snooze":                     "snoozed_until = snoozed_until + interval '1 microsecond'",
 	"user_document_reads":                 "version = version + 1",
 	"user_issue_state":                    "pinned = not pinned",

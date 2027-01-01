@@ -206,7 +206,7 @@ func TestADirectPostReachesTheAgentThatItsWriterMayNotSee(t *testing.T) {
 	t.Parallel()
 	_, request := openDirectPostStore(t)
 	writer := Viewer{Person: "carol", Sees: publicProjectAlone}
-	post := agentPost{author: carolWrites, session: agentOfPrivate, body: "Can you see this?"}.storeAs(t, request, &writer, "comments")
+	post := agentPost{author: carolWrites, session: agentOfPrivate, body: "Can you see this?"}.store(t, request, &writer)
 	for _, reader := range []struct {
 		name   string
 		viewer Viewer

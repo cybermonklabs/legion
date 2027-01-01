@@ -1257,7 +1257,6 @@ var RowSecurityClasses = RowSecurityList{
 	"issue_continuation_keys":                {Class: RowSecurityOpen},
 	"issue_continuations":                    {Class: RowSecurityOpen},
 	"issue_list_times":                       {Class: RowSecurityOpen},
-	"moved_posts_copy":                       {Class: RowSecurityOpen},
 	"person_answers":                         {Class: RowSecurityOpen},
 	"project_repository_ids":                 {Class: RowSecurityOpen},
 	"repository_default_branch_read_retries": {Class: RowSecurityOpen},
