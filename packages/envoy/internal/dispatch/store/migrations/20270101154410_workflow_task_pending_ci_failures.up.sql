@@ -16,13 +16,3 @@ create table workflow_task_pending_ci_failures (
     foreign key (issue_key, source) references workflow_task_attempts(issue_key, id) on delete cascade,
     foreign key (issue_key, round) references workflow_task_failure_rounds(issue_key, id) on delete cascade
 );
-
-do $$
-begin
-    if exists (select 1 from pg_roles where rolname = 'dispatch_reader') then
-        grant select (issue_key, source, round, repo, head, check_id, serial, ci_result_id,
-            log_url, job_name, event_cursor) on public.workflow_task_pending_ci_failures to dispatch_reader;
-        grant select (event_cursor) on public.workflow_task_ci_failures to dispatch_reader;
-    end if;
-end;
-$$;

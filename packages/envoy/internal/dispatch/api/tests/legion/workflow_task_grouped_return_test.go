@@ -3,18 +3,22 @@
 package legion_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -27,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/webhooktest"
 )
 
 // Two independent checks pinned to one implementation attempt at one head each fail it without
@@ -706,6 +711,200 @@ func TestOnlyTheOutsideHolderReturnsItsFailedSourceTask(t *testing.T) {
 	if replay := source.Call(t, http.MethodPost, path, taker.Daemon, take); replay.Code != granted.Code || replay.Body.String() != granted.Body.String() {
 		t.Fatalf("the holder's return did not replay its saved answer: %d %s", replay.Code, replay.Body)
 	}
+}
+
+func TestOnlyTheOutsideHolderReturnsItsFailedSourceTaskCI(t *testing.T) {
+	t.Parallel()
+	const (
+		repo, number, head = apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead
+		check, job         = "build", apitest.CiCheckRun
+		runID              = int64(901)
+	)
+	source := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "work", "role": "implementer", "merges": true})
+	taker, team := testserver.ActiveTaskTeam(t, source.RouteTour)
+	sourceProject, takerProject := core.LegionProjectOfForTest(source.Issue.Key), core.LegionProjectOfForTest(taker.Issue.Key)
+	if sourceProject == takerProject {
+		t.Fatal("the source and taking team must be in different projects")
+	}
+	apitest.SeedExec(t, source.Database, "complete the source pull's attribution", `
+		update pull_request_heads set attribution_complete = true
+		where repo = $1 and number = $2 and issue_key = $3`, repo, number, source.Issue.Key)
+	verification := testserver.CreateIssueDocument(t, source.Handler, source.Issue.Key, "verification.md",
+		apitest.CheckStatesBlock(check, apitest.CiCheckKept, "Build the source change."))
+	testserver.AwaitSettled(t, source.Database, verification.ID)
+	apitest.ApproveVersion(t, source.Handler, verification.ID, "alice", 1)
+
+	takeBody := apitest.OutsideTaskTakeBody(taker.Issue.Key, team, source.Revision(t, "work"), repo, "implementer")
+	original := apitest.DecodeBody[report.TaskGrant](t, apitest.WantStatus(t, "take the source task with the outside daemon",
+		source.Call(t, http.MethodPost, "/tasks/work/take", taker.Daemon, takeBody), http.StatusOK))
+	if original.Attempt == "" || original.Task == "" || original.TeamRun != team {
+		t.Fatalf("the outside daemon received the wrong source task grant: %+v", original)
+	}
+	worker := taker.Worker(t, "session-outside-ci-worker")
+	binding := uuid.NewString()
+	apitest.WantStatus(t, "bind the outside launch to the source pull", source.Call(t, http.MethodPut,
+		"/runs/"+original.Attempt+"/launches/1"+apitest.DurableReportBind, taker.Daemon, report.Binding{
+			TeamRun: team, Session: worker.Token, AgentKey: worker.Token, BindingID: binding,
+			Repository: repo, PullRequest: number, Revision: head, ReadinessRevision: source.LaunchRevision(t, original.Attempt),
+		}), http.StatusOK)
+	repositoryID, pullID := apitest.TestPullIDs(repo, number)
+	produced := source.ReportFor(t, original.Attempt, binding, worker, report.Facts{
+		Summary: "Implemented the source task", Commit: head, Body: "{}",
+		PullRequest: &report.ResultPullRequest{Repository: repo, Number: number, RepositoryID: repositoryID, PullID: pullID},
+	})
+
+	requireCounts := func(stage string, wantPending, wantAssigned, wantAttempts int) {
+		t.Helper()
+		var pending, assigned, attempts int
+		err := source.Database.Pool.QueryRow(t.Context(), `select
+			(select count(*) from workflow_task_pending_ci_failures where issue_key in ($1, $2)),
+			(select count(*) from workflow_task_ci_failures where issue_key in ($1, $2)),
+			(select count(*) from workflow_task_attempts where issue_key in ($1, $2) and task_key = $3)`,
+			source.Issue.Key, taker.Issue.Key, original.Task).Scan(&pending, &assigned, &attempts)
+		if err != nil || pending != wantPending || assigned != wantAssigned || attempts != wantAttempts {
+			t.Fatalf("%s across %s and %s: pending=%d assigned=%d attempts=%d (%v), want %d/%d/%d",
+				stage, source.Issue.Key, taker.Issue.Key, pending, assigned, attempts, err, wantPending, wantAssigned, wantAttempts)
+		}
+	}
+	requireCounts("before CI publishes", 0, 0, 1)
+	after := apitest.LastEventID(t, source.Database)
+	deliverOutsideTaskCIFailure(t, source.TaskWorkflowRig, repo, number, head, job, runID)
+	settleRounds(t, source.Settler, source.Issue.Key)
+	events := apitest.EventsOfCheck(apitest.CheckStateEventsAfter(t, source.Database, after), check, head)
+	resultID := core.CiResultIDPrefix + strconv.FormatInt(runID, 10)
+	if len(events) != 1 || events[0].Issue != source.Issue.Key || events[0].Actor.ID != model.CheckStatesActor.ID ||
+		events[0].Payload.Repo != repo || !slices.Equal(events[0].Payload.PullRequests, []int{number}) ||
+		events[0].State() != "no" || events[0].Payload.Reason != "fail" || events[0].Payload.CICase != "failure" ||
+		!slices.Contains(events[0].Payload.Results, resultID) {
+		t.Fatalf("the background settler published %v, want one failure of %s at %s#%d on %s from %s",
+			events, check, repo, number, head, resultID)
+	}
+	requireCounts("after the background publication and before the workflow read", 1, 0, 1)
+	wantCI := report.TaskCIResult{Repository: repo, Number: number, RepositoryID: repositoryID, PullID: pullID, Head: head, Check: check}
+	var round string
+	if err := source.Database.Pool.QueryRow(t.Context(), `select round::text, serial, event_cursor, coalesce(ci_result_id, '')
+		from workflow_task_pending_ci_failures where issue_key = $1 and source = $2 and repo = $3 and head = $4 and check_id = $5`,
+		source.Issue.Key, original.Attempt, repo, head, check).Scan(&round, &wantCI.Serial, &wantCI.Cursor, &wantCI.Result); err != nil ||
+		round == "" || wantCI.Serial <= 0 || wantCI.Cursor != events[0].Seq || wantCI.Result != resultID {
+		t.Fatalf("the source did not store the published pending failure: round=%s evidence=%+v (%v)", round, wantCI, err)
+	}
+
+	const restricted = "outside-ci-reader@example.com"
+	testserver.SeedMember(t, source.Database, *api.ServerDepsForTest(source.Served), restricted, "restricted", takerProject)
+	reader := testserver.TourPerson(restricted)
+	apitest.WantStatus(t, "the restricted person can read the executing team's issue",
+		taker.Call(t, http.MethodGet, "/workflow", reader, nil), http.StatusOK)
+	apitest.WantStatus(t, "the restricted person cannot read the source issue",
+		source.Call(t, http.MethodGet, "/workflow", reader, nil), http.StatusNotFound)
+
+	asHolder := source.TaskWorkflowRig
+	asHolder.Daemon = taker.Daemon
+	architect, _ := takeBody["architect_session"].(string)
+	key, take := readTaskRetry(t, asHolder, "work", architect, produced, nil, check)
+	if key != original.Task || take.TeamIssue != taker.Issue.Key || take.TeamRun != team ||
+		take.Retry.Round.ID != round || !slices.Equal(take.Retry.CI, []report.TaskCIResult{wantCI}) {
+		t.Fatalf("the outside holder did not read the exact pending failure and custody: key=%s take=%+v retry=%+v", key, take, take.Retry)
+	}
+	path := "/tasks/" + url.PathEscape(key) + "/take?return=true"
+	foreign := take
+	foreign.RequestID = uuid.NewString()
+	apitest.RequireRefused(t, source.Call(t, http.MethodPost, path, source.Daemon, foreign), http.StatusForbidden, "RUN_REPORT_FORBIDDEN")
+	wrongCI := *take.Retry
+	wrongCI.CI = slices.Clone(wrongCI.CI)
+	wrongCI.CI[0].Cursor++
+	wrong := take
+	wrong.RequestID, wrong.Retry = uuid.NewString(), &wrongCI
+	refused := source.Call(t, http.MethodPost, path, taker.Daemon, wrong)
+	apitest.RequireRefused(t, refused, http.StatusConflict, "RUN_REPORT_CONFLICT")
+	if _, reason := testserver.RefusalOf(t, refused); !strings.Contains(reason, "the applicable CI result changed") {
+		t.Fatalf("the wrong CI cursor was refused for a different reason: %s", refused.Body)
+	}
+	requireCounts("after the two refused Returns", 1, 0, 1)
+
+	granted := apitest.WantStatus(t, "return the exact pending failure as the outside holder",
+		source.Call(t, http.MethodPost, path, taker.Daemon, take), http.StatusOK)
+	grant := apitest.DecodeBody[report.TaskGrant](t, granted)
+	if grant.Task != key || grant.TeamRun != team || grant.Attempt == "" || grant.Attempt == original.Attempt {
+		t.Fatalf("the holder did not receive a new attempt for the failed source task: %+v", grant)
+	}
+	if replay := source.Call(t, http.MethodPost, path, taker.Daemon, take); replay.Code != granted.Code || replay.Body.String() != granted.Body.String() {
+		t.Fatalf("the holder did not get the saved CI fix on replay: %d %s", replay.Code, replay.Body)
+	}
+	requireCounts("after the valid Return and its replay", 0, 1, 2)
+	if count := apitest.CountRows(t, source.Database, `select count(*) from workflow_task_ci_failures
+		where issue_key = $1 and source = $2 and fix = $3 and round = $4 and repo = $5 and head = $6 and check_id = $7
+		and serial = $8 and event_cursor = $9 and ci_result_id = $10`,
+		source.Issue.Key, original.Attempt, grant.Attempt, round, repo, head, check, wantCI.Serial, wantCI.Cursor, wantCI.Result); count != 1 {
+		t.Fatalf("found %d stored associations of the original CI failure to fix %s on %s, want one", count, grant.Attempt, source.Issue.Key)
+	}
+	view := daemonTaskWorkflow(t, asHolder)
+	fix := apitest.TaskAttemptIn(t, view, grant.Attempt)
+	if slot := apitest.TaskSlotIn(t, view, "work"); slot.Attempt != fix.ID || slot.TeamRun != team ||
+		!fix.Current || fix.Previous != original.Attempt || fix.FailureRound != round || fix.FixCheck != check ||
+		fix.TeamProject != takerProject || fix.TeamIssue != taker.Issue.Key || fix.TeamRun != team ||
+		len(view.CIFailures) != 1 || view.CIFailures[0].Source != original.Attempt || view.CIFailures[0].Fix != fix.ID ||
+		view.CIFailures[0].Current != nil {
+		t.Fatalf("the outside holder's workflow did not show the assigned CI fix: slot=%+v fix=%+v failures=%+v", slot, fix, view.CIFailures)
+	}
+}
+
+type outsideTaskCICopies struct {
+	sameUpdatePullEnvelopes
+}
+
+func (p *outsideTaskCICopies) PublishStoredEachWithin(_ context.Context, item contracts.Envelope, _, _ string, published func(string, bool, bool, int)) (uint64, error) {
+	p.published = append(p.published, item)
+	if published != nil {
+		published(item.Topic, false, false, 0)
+	}
+	return uint64(len(p.published)), nil
+}
+
+func deliverOutsideTaskCIFailure(t *testing.T, source testserver.TaskWorkflowRig, repo string, number int, head, job string, runID int64) {
+	t.Helper()
+	const secret, epoch, suiteID = "outside-task-ci-webhook-fixture", int64(1), int64(9001)
+	owner, name, _ := strings.Cut(repo, "/")
+	repository := map[string]any{"id": apitest.TestRepositoryIDOf(repo), "full_name": repo, "name": name,
+		"owner": map[string]any{"login": owner}, "default_branch": "main"}
+	pulls := []any{map[string]any{"number": number, "head": map[string]any{"ref": "legion/work", "sha": head},
+		"base": map[string]any{"ref": "main"}}}
+	run := apitest.CompletedRun(runID, job, "failure")
+	run["head_sha"], run["started_at"], run["pull_requests"] = head, apitest.CiRunStartedAt, pulls
+	run["check_suite"] = map[string]any{"id": suiteID, "head_branch": "legion/work", "created_at": apitest.CiAttemptStartedAt}
+	workflow := map[string]any{"id": suiteID + 1, "run_attempt": 1, "check_suite_id": suiteID, "head_sha": head, "head_branch": "legion/work",
+		"path": apitest.CiWorkflowPath, "event": "pull_request", "status": "completed", "conclusion": "failure",
+		"run_started_at": apitest.CiAttemptStartedAt, "updated_at": apitest.CiRunCompletedAt, "pull_requests": pulls}
+	suite := map[string]any{"id": suiteID, "head_sha": head, "head_branch": "legion/work", "status": "completed", "conclusion": "failure",
+		"latest_check_runs_count": 1, "app": run["app"], "created_at": apitest.CiAttemptStartedAt,
+		"updated_at": apitest.CiRunCompletedAt, "pull_requests": pulls}
+	publisher := &outsideTaskCICopies{}
+	listener := apitest.NewListenerCIRig(t)
+	route := webhooktest.GitHubHandler(secret, "@legion", "", publisher, listener.Store,
+		webhooktest.WithCICopies(true, func() int64 { return epoch }, func(context.Context) (int64, error) { return epoch, nil }))
+	var copies []contracts.Envelope
+	for _, delivery := range []struct {
+		event string
+		body  map[string]any
+	}{{"check_run", run}, {"workflow_run", workflow}, {"check_suite", suite}} {
+		raw, err := json.Marshal(map[string]any{"action": "completed", "repository": repository, delivery.event: delivery.body})
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := uuid.NewString()
+		apitest.PostSignedDelivery(t, route, secret, delivery.event, id, raw, nil)
+		var matched []contracts.Envelope
+		for _, envelope := range publisher.published {
+			if envelope.DedupeKey == contracts.GithubCICopyDedupeKey(id) {
+				matched = append(matched, envelope)
+			}
+		}
+		if len(matched) != 1 {
+			t.Fatalf("signed %s produced %d CI copies, want one", delivery.event, len(matched))
+		}
+		copies = append(copies, matched[0])
+	}
+	var seq atomic.Uint64
+	apitest.ApplyCIEnvelopes(t, source.Database.Pool, epoch, &seq, copies...)
 }
 
 func previousTaskDaemonRequest(t *testing.T, rig testserver.TaskWorkflowRig, release, mode, method, path string, caller testserver.TourCaller, body any) *httptest.ResponseRecorder {

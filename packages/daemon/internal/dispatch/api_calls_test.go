@@ -628,7 +628,7 @@ var documentedCalls = map[string]documentedCall{
 		routes:  []string{"POST /api/v2/issues/{key}/tasks/{task}/take"},
 		headers: map[string]string{"Legion-Task-Return": "grouped"},
 	},
-	"ReturnTask": {
+	"TakeTask returning held work": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
 			take := sampled[dispatch.TaskTake](d, "TaskTake")
 			take.TeamRun, take.RequestID, take.HeldAttempt = callUUID, callUUID, ""
@@ -636,9 +636,10 @@ var documentedCalls = map[string]documentedCall{
 			take.Retry = &report.TaskRetry{Attempt: callUUID, Receipt: callUUID, Inputs: []report.AttemptInput{}, Findings: []string{}}
 			return errorOf(c.TakeTask(ctx, callIssue, "build", take))
 		},
-		answer:  map[string]any{"task": "build", "team_run": callUUID},
-		routes:  []string{"POST /api/v2/issues/{key}/tasks/{task}/take"},
-		headers: map[string]string{"Legion-Task-Return": "grouped"},
+		answer:   map[string]any{"task": "build", "team_run": callUUID},
+		refusals: []string{"QUERY_KEY_UNKNOWN"},
+		routes:   []string{"POST /api/v2/issues/{key}/tasks/{task}/take"},
+		headers:  map[string]string{"Legion-Task-Return": "grouped"},
 	},
 	"PutTaskLaunchExecution": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
