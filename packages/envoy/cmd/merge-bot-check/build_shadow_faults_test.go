@@ -922,6 +922,25 @@ func TestBuildShadowUnreadEvidenceIsUnknown(t *testing.T) {
 			"UNKNOWN: Dispatch's stagings of 2026-12-24 were not read: Dispatch staging for 2026-12-24: stagings[0].pushes[0].build.jobs[0].end is not one of running, complete, lost"},
 		{"staging-base-not-a-full-commit", nil, func(w *shadowWorld) { w.staging(shadowGroupStaging).BaseSHA = "b0b0" },
 			"UNKNOWN: staging " + shadowGroupStaging + " names base \"b0b0\", not a full commit"},
+		// A bep.json of 0 bytes is whole evidence of nothing only for a part that the bot gave no
+		// target and that exited 4: one that names a target, a part.json with no share (as an
+		// older bot's), or another exit leaves the part's BEP unread.
+		{"a-part-with-a-share-and-an-empty-bep", nil, func(w *shadowWorld) {
+			part := w.parts["mbb-0002-2-p1"]
+			part.share = []string{shadowA}
+			w.parts["mbb-0002-2-p1"] = part
+		}, "UNKNOWN: run " + shadowPlantedStaging + "/2: part mbb-0002-2-p1's BEP was not read whole"},
+		{"a-part-json-with-no-share-and-an-empty-bep", nil, func(w *shadowWorld) {
+			part := w.parts["mbb-0002-2-p1"]
+			part.share = nil
+			w.parts["mbb-0002-2-p1"] = part
+		}, "UNKNOWN: run " + shadowPlantedStaging + "/2: part mbb-0002-2-p1's BEP was not read whole"},
+		{"an-empty-part-that-exits-0", nil, func(w *shadowWorld) {
+			part := w.parts["mbb-0002-2-p1"]
+			part.read.Exit = new(0)
+			w.parts["mbb-0002-2-p1"] = part
+			w.staging(shadowPlantedStaging).Pushes[1].Build.Jobs[1].GroupExit = "0"
+		}, "UNKNOWN: run " + shadowPlantedStaging + "/2: part mbb-0002-2-p1's BEP was not read whole"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

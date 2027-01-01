@@ -121,6 +121,19 @@ func TestBuildShadowPasses(t *testing.T) {
 			w.comments[0].Body = "Planted break for the rehearsal: #104 makes `//c:c_test` fail."
 			return w
 		}, []string{"comment c-1 on INFRA-7964, written at 2026-12-24T10:30:00Z before the planted group 01a2a77e-4600-7000-8000-000000000002 started at 2026-12-24T11:00:00Z, names #104 and //c:c_test"}},
+		// The planted group's second run names one test and the bot starts its 4 native parts, so
+		// three of them test nothing: each exits 4 with a bep.json of 0 bytes and names no cache.
+		{"a-second-run-with-fewer-tests-than-native-parts", newShadowWorld, []string{
+			"staging 01a2a77e-4600-7000-8000-000000000002: the second run runs exactly its target set //c:c_test",
+			"staging 01a2a77e-4600-7000-8000-000000000002: the bot gave failed (outcome failed, verdict leaves)",
+			shadowCommentLine,
+		}},
+		{"a-run-of-main-with-a-part-that-tested-nothing", func(t *testing.T) *shadowWorld {
+			w := newShadowWorldB(t)
+			run := &w.staging(shadowLandStaging).MainRuns[0]
+			run.Build.Jobs = append(run.Build.Jobs, w.idlePart("mbm-0000-1", 3))
+			return w
+		}, []string{"//b:b_test: first run failed, second run not run, train failed, base match yes"}},
 		{"a-base-run-whose-landing-staging-is-15-days-before-the-read", func(t *testing.T) *shadowWorld {
 			w := newShadowWorldB(t)
 			land := w.staging(shadowLandStaging)
@@ -359,6 +372,9 @@ func TestBuildShadowLiveReadsItsDays(t *testing.T) {
 	for _, call := range []string{
 		"gcloud storage cat gs://build-objects/out/legion/rk-mbb-0001-1-p1/bep.json#" + generation("mbb-0001-1-p1", "bep.json"),
 		"gcloud storage cat gs://build-objects/out/legion/rk-mbb-0002-1-p2/failed-targets.json#" + generation("mbb-0002-1-p2", "failed-targets.json"),
+		// The planted group's second run tests //c:c_test alone, so its part 1 tested nothing and
+		// stored a bep.json of 0 bytes, which is read at its generation like any other object.
+		"gcloud storage cat gs://build-objects/out/legion/rk-mbb-0002-2-p1/bep.json#" + generation("mbb-0002-2-p1", "bep.json"),
 	} {
 		if !slices.Contains(served.stub.calls, call) {
 			t.Errorf("no storage read %q: %q", call, served.stub.calls)

@@ -287,6 +287,25 @@ func TestBuildRunFromFile(t *testing.T) {
 		recordAppend(r, job, "push", "build", "jobs")
 		recordAppend(r, audit, "group", "audit")
 	}
+	// idlePart adds part 3 to a run (the push's, or with "main_runs", 0 the run of main's), with
+	// what the reader records of a part the bot gave no target: part.json's share, exit 4 and a
+	// bep.json of 0 bytes.
+	idlePart := func(r map[string]any, name string, share []any, run ...any) {
+		at := func(path ...any) []any { return append(slices.Clone(run), path...) }
+		jobs, audit, parts := at("build", "jobs"), at("audit"), at("parts")
+		if len(run) == 0 {
+			jobs, audit, parts = []any{"push", "build", "jobs"}, []any{"group", "audit"}, []any{"group", "parts"}
+		}
+		job, row, read := recordCopy(r, append(jobs, 2)...), recordCopy(r, append(audit, 2)...), recordCopy(r, append(parts, 0)...)
+		job["name"], job["run"], job["part"], job["manager_uid"], job["group_exit"] = name, name, 3, "uid-"+name, "4"
+		row["job"], row["uid"] = name, "uid-"+name
+		delete(read, "test_xml")
+		read["job"], read["exit"], read["share"] = name, 4, share
+		read["bep"] = map[string]any{"complete": false, "empty": true, "command": "", "commit": "", "base": "", "options": map[string]any{}, "built": []any{}, "tests": map[string]any{}}
+		recordAppend(r, job, jobs...)
+		recordAppend(r, row, audit...)
+		recordAppend(r, read, parts...)
+	}
 	unread := " was not read"
 	several := severalLines{
 		"staged-base-bytes-differ":          {2, "both parts staged go.mod, so each differs from the base"},
@@ -426,6 +445,10 @@ func TestBuildRunFromFile(t *testing.T) {
 		{"audit-row-truncated-without-labels", func(r map[string]any) {
 			stackSetAll(r, map[string]any{"truncated": true, "job": "", "uid": ""}, "group", "audit", 1)
 		}, 3, "the run: a truncated audit row of a Job create carries no build-jobs/job-name and build-jobs/job-uid labels, so it names no Job"},
+		{"part-that-tested-nothing", func(r map[string]any) { idlePart(r, "mbb-01a2a77e-1-k3x9q2-p3", []any{}) }, 0, "PASS: build-run"},
+		{"main-run-part-that-tested-nothing", func(r map[string]any) { idlePart(r, "mbb-01a2a77e-m-p7w2r5-p3", []any{}, "main_runs", 0) }, 0, "PASS: build-run"},
+		{"part-with-a-share-and-an-empty-bep", func(r map[string]any) { idlePart(r, "mbb-01a2a77e-1-k3x9q2-p3", []any{"//a:a_test"}) }, 3,
+			"part mbb-01a2a77e-1-k3x9q2-p3's BEP was not read whole"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

@@ -66,6 +66,8 @@ func withLiveStandIns(ctx context.Context, client *apiClient, command commandRun
 	return context.WithValue(ctx, liveStandInsKey{}, liveStandIns{client: client, command: command})
 }
 
+// shadowWorldPart is one part's objects. share is the share its part.json names (nil names none,
+// as an older part.json); an empty part ran no Bazel and stores a bep.json of 0 bytes.
 type shadowWorldPart struct {
 	read    buildPartRead
 	targets []shadowFailedTarget
@@ -74,6 +76,8 @@ type shadowWorldPart struct {
 	extra   []string
 	spec    map[string]any
 	file    func(*mergebot.FailedTargetsFile)
+	share   []string
+	empty   bool
 }
 
 type shadowWorldTrain struct {
@@ -292,13 +296,31 @@ func shadowBaseFiles() map[string]string {
 	return files
 }
 
-func (w *shadowWorld) runParts(prefix, commit, base string, labels []string, results map[string]string, records map[string][]string) (jobs []buildJob, outcome string, reports []targetReport) {
+// shadowNativeParts is the number of native parts the bot starts for each push, a second run too,
+// whatever the number of targets: a part whose share holds no target runs no Bazel.
+const shadowNativeParts = 4
+
+// runParts gives each part the tests of its package (//a and //b in part 1, //c in part 2). With
+// every, the run holds each of the bot's native parts, and a part with no test is empty; without
+// it, the run holds only the parts that test something.
+func (w *shadowWorld) runParts(prefix, commit, base string, labels []string, results map[string]string, records map[string][]string, every bool) (jobs []buildJob, outcome string, reports []targetReport) {
 	byPart := map[int][]string{}
 	for _, label := range labels {
 		byPart[shadowPartOf(label)] = append(byPart[shadowPartOf(label)], label)
 	}
+	numbers := slices.Sorted(maps.Keys(byPart))
+	if every {
+		numbers = nil
+		for part := range shadowNativeParts {
+			numbers = append(numbers, part+1)
+		}
+	}
 	outcome = "passed"
-	for _, part := range slices.Sorted(maps.Keys(byPart)) {
+	for _, part := range numbers {
+		if len(byPart[part]) == 0 {
+			jobs = append(jobs, w.idlePart(prefix, part))
+			continue
+		}
 		name := fmt.Sprintf("%s-p%d", prefix, part)
 		read := buildPartRead{Job: name, BaseFiles: shadowBaseFiles(), TestXML: map[string][]testCase{}, BEP: &bepRead{
 			Complete: true, Command: "test", Commit: commit, Base: base, Options: map[string]string{"remote_cache": shadowCache, "remote_upload_local_results": "true"},
@@ -318,15 +340,26 @@ func (w *shadowWorld) runParts(prefix, commit, base string, labels []string, res
 				failed = append(failed, shadowFailedTarget{Label: label, Status: status, Records: records[label]})
 			}
 		}
+		share := slices.Clone(byPart[part])
 		if part == 1 && len(labels) == len(shadowTests) {
 			read.BEP.Built = append(read.BEP.Built, "//a:lib")
+			share = append(share, "//a:lib")
 		}
 		slices.Sort(read.BEP.Built)
+		slices.Sort(share)
 		read.Exit = &exit
-		w.parts[name] = shadowWorldPart{read: read, targets: failed}
+		w.parts[name] = shadowWorldPart{read: read, targets: failed, share: share}
 		jobs = append(jobs, buildJob{Name: name, Run: "rk-" + name, Role: "part", Part: part, ManagerUID: "uid-" + name, End: "complete", GroupExit: strconv.Itoa(exit), Objects: []buildObject{}})
 	}
 	return jobs, outcome, reports
+}
+
+// idlePart is a part whose share holds no target, as part.sh runs it: no Bazel, exit 4 and a
+// bep.json of 0 bytes.
+func (w *shadowWorld) idlePart(prefix string, part int) buildJob {
+	name := fmt.Sprintf("%s-p%d", prefix, part)
+	w.parts[name] = shadowWorldPart{read: buildPartRead{Job: name, Exit: new(4), BaseFiles: shadowBaseFiles(), BEP: &bepRead{}}, share: []string{}, empty: true}
+	return buildJob{Name: name, Run: "rk-" + name, Role: "part", Part: part, ManagerUID: "uid-" + name, End: "complete", GroupExit: "4", Objects: []buildObject{}}
 }
 
 func (w *shadowWorld) push(id string, n int, reason string, named []string, namedOf int, results map[string]string, records map[string][]string) {
@@ -337,7 +370,7 @@ func (w *shadowWorld) push(id string, n int, reason string, named []string, name
 	}
 	prefix := fmt.Sprintf("mbb-%s-%d", id[len(id)-4:], n)
 	plan := buildJob{Name: prefix + "-plan", Run: "rk-" + prefix + "-plan", Role: "plan", ManagerUID: "uid-" + prefix + "-plan", End: "complete", Objects: []buildObject{}}
-	parts, outcome, reports := w.runParts(prefix, s.SHA, s.BaseSHA, labels, results, records)
+	parts, outcome, reports := w.runParts(prefix, s.SHA, s.BaseSHA, labels, results, records, true)
 	intended := s.StartedAt.Add(time.Duration(n) * time.Minute)
 	recorded := intended.Add(10 * time.Minute)
 	s.Pushes = append(s.Pushes, buildPush{N: n, Ref: fmt.Sprintf("checks/staged-build/%s/%d", id, n), Reason: reason, IntendedAt: intended, SentAt: &intended,
@@ -361,21 +394,21 @@ func pushNamedOf(n int) *int {
 	return &n
 }
 
+// buildOnlyPart moves //a:lib out of part 1 into part 3, which then builds it and tests nothing.
 func (w *shadowWorld) buildOnlyPart(id string, n int) {
 	s := w.staging(id)
-	i := slices.IndexFunc(s.Pushes, func(p buildPush) bool { return p.N == n })
 	prefix := fmt.Sprintf("mbb-%s-%d", id[len(id)-4:], n)
 	first := w.parts[prefix+"-p1"]
 	bep := *first.read.BEP
 	bep.Built = slices.DeleteFunc(slices.Clone(bep.Built), func(label string) bool { return label == "//a:lib" })
 	first.read.BEP = &bep
+	first.share = slices.DeleteFunc(slices.Clone(first.share), func(label string) bool { return label == "//a:lib" })
 	w.parts[prefix+"-p1"] = first
 	name, exit := prefix+"-p3", 4
 	w.parts[name] = shadowWorldPart{read: buildPartRead{Job: name, Exit: &exit, BaseFiles: shadowBaseFiles(), TestXML: map[string][]testCase{}, BEP: &bepRead{
 		Complete: true, Command: "test", Commit: s.SHA, Base: s.BaseSHA, Options: maps.Clone(bep.Options),
 		Built: []string{"//a:lib"}, Failed: map[string]string{}, Tests: map[string]bepTest{},
-	}}}
-	s.Pushes[i].Build.Jobs = append(s.Pushes[i].Build.Jobs, buildJob{Name: name, Run: "rk-" + name, Role: "part", Part: 3, ManagerUID: "uid-" + name, End: "complete", GroupExit: "4", Objects: []buildObject{}})
+	}}, share: []string{"//a:lib"}}
 }
 
 func (w *shadowWorld) noResult(id string, n int, reason string, named []string, namedOf int) {
@@ -390,7 +423,7 @@ func (w *shadowWorld) noResult(id string, n int, reason string, named []string, 
 
 func (w *shadowWorld) mainRun(k int, results map[string]string, records map[string][]string) {
 	s := w.staging(shadowLandStaging)
-	jobs, outcome, _ := w.runParts(fmt.Sprintf("mbm-0000-%d", k), shadowBaseCommit, sha("9f9f"), shadowTests, results, records)
+	jobs, outcome, _ := w.runParts(fmt.Sprintf("mbm-0000-%d", k), shadowBaseCommit, sha("9f9f"), shadowTests, results, records, false)
 	intended := shadowTime("2026-12-23T09:40:00Z").Add(time.Duration(k) * time.Minute)
 	recorded := intended.Add(10 * time.Minute)
 	s.MainRuns = append(s.MainRuns, buildMainRead{Commit: shadowBaseCommit, IntendedAt: &intended, Build: &buildService{Jobs: jobs, Result: &buildResult{Outcome: outcome, RecordedAt: &recorded}}})
@@ -438,11 +471,17 @@ func shadowObjects(t *testing.T, part shadowWorldPart, commit, base string) map[
 	if part.bepExit != nil {
 		exit = *part.bepExit
 	}
-	files := map[string][]byte{"bep.json": bepLinesWith(t, part.read.BEP, bepShape{exit: exit, runs: part.runs, partial: !part.read.BEP.Complete, extra: part.extra})}
+	files := map[string][]byte{"bep.json": {}}
+	if !part.empty {
+		files["bep.json"] = bepLinesWith(t, part.read.BEP, bepShape{exit: exit, runs: part.runs, partial: !part.read.BEP.Complete, extra: part.extra})
+	}
 	if part.read.Exit != nil {
 		files["group.exit"] = fmt.Appendf(nil, "%d 0\n", *part.read.Exit)
 	}
 	spec := map[string]any{"commit": commit, "base": base, "base_files": part.read.BaseFiles}
+	if part.share != nil {
+		spec["share"] = part.share
+	}
 	maps.Copy(spec, part.spec)
 	files["part.json"] = mustJSON(t, spec)
 	for label, cases := range part.read.TestXML {
