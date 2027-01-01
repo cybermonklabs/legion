@@ -520,6 +520,13 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 		}
 		if reopened[key] || old[key] != string(body) {
 			changed = append(changed, task.ID)
+			before := previous.TaskByKey(key)
+			if before != nil && len(task.Attests) != 0 && !task.ProducesWork() &&
+				(before.PullRequest != task.PullRequest || !strings.EqualFold(before.Repository, task.Repository)) {
+				if err := updateUnstartedCheckPull(ctx, tx, issue, task); err != nil {
+					return err
+				}
+			}
 		}
 		delete(old, key)
 	}
@@ -566,6 +573,22 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 		}
 	}
 	return TaskReadinessChanged(ctx, tx, selected, changed)
+}
+
+func updateUnstartedCheckPull(ctx context.Context, tx pgx.Tx, issue string, task PlanTask) error {
+	_, err := tx.Exec(ctx, `
+		update workflow_task_attempts a
+		set task = a.task || jsonb_build_object('repository', $3::text, 'pull_request', $4::int)
+		from workflow_task_slots s
+		where s.issue_key = $1 and s.task_key = $2 and not s.cancelled and s.closed_at is null
+		  and a.issue_key = s.issue_key and a.id = s.attempt and a.task->>'role' = $5
+		  and coalesce(a.task->>'type', '') = $6 and a.task->'attests'->>0 is not null
+		  and not exists (select 1 from workflow_run_launches l
+		      where l.issue_key = a.issue_key and l.run_id = a.id)
+		  and not exists (select 1 from workflow_run_reports r
+		      where r.issue_key = a.issue_key and r.run_id = a.id)`,
+		issue, task.TaskKey(), task.Repository, task.PullRequest, task.Role, task.Type)
+	return err
 }
 
 // A plan edit is not proof that a worker has stopped. An exact launch end (or
