@@ -161,7 +161,7 @@ func newReplayRig(t *testing.T) *replayRig {
 func dialReplayAgentStream(t *testing.T, url string) *natsgo.Conn {
 	t.Helper()
 	emptyEnv := func(string) (string, bool) { return "", false }
-	conn, err := envoybustest.Dial("dispatch-agent-stream", []string{url}, emptyEnv, envoybustest.WithConnectInBackground())
+	conn, err := envoybustest.Dial("dispatch-agent-stream", []string{url}, emptyEnv, envoybustest.WithConnectInBackground(), envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("dial Dispatch's agent-stream connection: %v", err)
 	}

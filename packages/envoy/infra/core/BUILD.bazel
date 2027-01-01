@@ -381,6 +381,7 @@ go_test(
     shared_inner = True,
     tags = ["cpu:2"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
@@ -400,6 +401,7 @@ go_test(
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/natscensus",
+        "//packages/envoy/natsconn",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",

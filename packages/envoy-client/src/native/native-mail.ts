@@ -194,6 +194,17 @@ export class NativeMail {
     this.#tellAll({ kind: "no-rights" }, { kind }, true);
   }
 
+  /** @internal `differs` has the service's words for the parts in which the other connection's list is another one. */
+  signInRefused(differs: string): void {
+    if (this.#ended) return;
+    const words = differs.split(" ");
+    const first = (["projects", "access", "identity"] as const).find((one) => words.includes(one));
+    this.#session?.on({
+      kind: "sign-in-refused",
+      ...(first === undefined ? {} : { differs: first }),
+    });
+  }
+
   #connected(kind: "up" | "rights", under: SessionUnder | undefined): void {
     this.#roles.up = true;
     this.#roles.hasRights = true;
