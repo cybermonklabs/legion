@@ -365,16 +365,16 @@ func textsOwed(ctx context.Context, tx pgx.Tx, id string) (bool, error) {
 // cannot hold it now, where the text changed or got another owner while it waited, and where no index has
 // read the present words of a comment: the next index of it lets a later call build them. A step that finds
 // the owner busy calls Again once more with the owner held, so c keeps the comment that it built until
-// then. Again fails before it has held the owner for three seconds, since no save may wait longer.
-func (c *TextEditions) Again(ctx context.Context, tx pgx.Tx, item store.OpenTableCopyItem) error {
+// then. Again fails before it has held the owner for three seconds, since no save may wait longer. It
+// copies a text as a whole, so more is always false.
+func (c *TextEditions) Again(ctx context.Context, tx pgx.Tx, item store.OpenTableCopyItem) (more bool, err error) {
 	var built *builtComment
 	if item.Kind == string(ItemComment) {
-		var err error
 		if built, err = c.commentAhead(ctx, tx, item.ID); err != nil || built == nil {
-			return err
+			return false, err
 		}
 	}
-	return c.againHeld(ctx, tx, item, built)
+	return false, c.againHeld(ctx, tx, item, built)
 }
 
 func (c *TextEditions) againHeld(ctx context.Context, tx pgx.Tx, item store.OpenTableCopyItem, built *builtComment) error {

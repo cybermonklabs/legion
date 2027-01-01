@@ -191,7 +191,7 @@ func TestTextEditionsOfALongComment(t *testing.T) {
 
 	item := store.OpenTableCopyItem{Kind: "comment", ID: id, Why: store.TableCopyToBuild, Detail: "revision"}
 	hasty := &TextEditions{hold: time.Millisecond}
-	if err := w.step(func(tx pgx.Tx) error { return hasty.Again(t.Context(), tx, item) }); err == nil {
+	if err := w.step(func(tx pgx.Tx) error { _, err := hasty.Again(t.Context(), tx, item); return err }); err == nil {
 		t.Error("a comment that takes longer than its owner may be held is written")
 	}
 	w.expect("after a write that took too long", "comment", id, "to_build revision")
@@ -218,7 +218,7 @@ func TestTextEditionsOfALongComment(t *testing.T) {
 					Name: "table-copies", Hold: -1,
 					Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
 						calls, ahead = calls+1, append(ahead, copied.ahead)
-						err := copied.Again(ctx, tx, item)
+						_, err := copied.Again(ctx, tx, item)
 						if calls == 1 {
 							close(asked)
 						}
@@ -271,7 +271,8 @@ func TestTheJobOfTextEditionsHoldsAnOwnerUntilOneDeadline(t *testing.T) {
 	} {
 		w.exec(`insert into table_copy_open (copy, kind, id, why, detail) values ('text_editions', $1, $2, 'to_build', '')`, string(kind), of.id)
 		if err := w.step(func(tx pgx.Tx) error {
-			return (&TextEditions{hold: hold}).Again(t.Context(), tx, store.OpenTableCopyItem{Kind: string(kind), ID: of.id, Why: store.TableCopyToBuild})
+			_, err := (&TextEditions{hold: hold}).Again(t.Context(), tx, store.OpenTableCopyItem{Kind: string(kind), ID: of.id, Why: store.TableCopyToBuild})
+			return err
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -375,9 +376,10 @@ func TestTextEditionsOfACommentThatChangesWhileItIsRead(t *testing.T) {
 		item := store.OpenTableCopyItem{Kind: "comment", ID: id, Why: store.TableCopyToBuild, Detail: "revision"}
 		w.exec(`insert into table_copy_open (copy, kind, id, why, detail) values ('text_editions', $1, $2, $3, $4)`, item.Kind, item.ID, item.Why, item.Detail)
 		if err := w.step(func(tx pgx.Tx) error {
-			return (&TextEditions{}).Again(t.Context(), &txWithAPause{Tx: tx, after: after, then: func() {
+			_, err := (&TextEditions{}).Again(t.Context(), &txWithAPause{Tx: tx, after: after, then: func() {
 				w.save(func(s *editionsSave) { s.reword(id, "B\n\nnew"); s.index(id) })
 			}}, item)
+			return err
 		}); err != nil {
 			t.Errorf("an edit after statement %d: %v", after, err)
 		}

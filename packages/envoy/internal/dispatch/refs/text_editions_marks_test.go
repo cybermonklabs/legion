@@ -279,7 +279,8 @@ func TestTextEditionsOfATextWithoutAnOwner(t *testing.T) {
 			return err
 		},
 		"a second build": func(copied *TextEditions, tx pgx.Tx) error {
-			return copied.Again(t.Context(), tx, store.OpenTableCopyItem{Kind: "comment", ID: free, Why: store.TableCopyToBuild})
+			_, err := copied.Again(t.Context(), tx, store.OpenTableCopyItem{Kind: "comment", ID: free, Why: store.TableCopyToBuild})
+			return err
 		},
 	} {
 		w.exec(`delete from text_editions where comment_id = $1`, free)
@@ -450,7 +451,7 @@ func (c triedEditions) Fill(ctx context.Context, tx pgx.Tx, place json.RawMessag
 	return next, texts, done, err
 }
 
-func (c triedEditions) Again(ctx context.Context, tx pgx.Tx, item store.OpenTableCopyItem) error {
+func (c triedEditions) Again(ctx context.Context, tx pgx.Tx, item store.OpenTableCopyItem) (bool, error) {
 	defer c.try()
 	return c.TextEditions.Again(ctx, tx, item)
 }

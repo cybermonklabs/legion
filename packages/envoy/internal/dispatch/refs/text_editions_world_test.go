@@ -339,7 +339,9 @@ func (w *editionsWorld) run(copied store.TableCopier) error {
 
 type withoutAgain struct{ *TextEditions }
 
-func (withoutAgain) Again(context.Context, pgx.Tx, store.OpenTableCopyItem) error { return nil }
+func (withoutAgain) Again(context.Context, pgx.Tx, store.OpenTableCopyItem) (bool, error) {
+	return false, nil
+}
 
 func (w *editionsWorld) fill() (counts map[string]int, err error) {
 	if _, err := w.database.Pool.Exec(w.t.Context(), `update table_copies set place = '{}', copied_at = null where copy = $1`, TextEditionsCopy); err != nil {
