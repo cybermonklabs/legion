@@ -2202,7 +2202,7 @@ func gitBlobID(text string) string {
 // taskwayFixtureFixes says which literal to restore or set when sql (taskwaySQL) or recordSHA256
 // (taskwayRecord's) does not agree with blob 70cf357e, and returns "" when both do. It takes the copy
 // to be the blob only when the copy's blob ID is the blob's, which it holds in its own constant blob.
-// A copy that is not the blob is to be restored from it, and the advice names nothing else: the
+// A copy that is not the blob is to be restored from it, and the advice sets no other literal: the
 // function holds no SHA-256 of its own, so it checks the record against the copy only once the copy
 // is the blob, on the next run. When the copy is the blob and the record differs from it, the record
 // is to be set to the copy's SHA-256. So, while blob holds the ID of blob 70cf357e, for an edit of the
