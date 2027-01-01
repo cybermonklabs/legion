@@ -41,8 +41,9 @@ var (
 	declaredTypes = map[NodeType]bool{}
 )
 
-// The links that the graph holds. The fields of the block schema that make links are among them
-// (pmdoc.LinkKinds).
+// The links that the graph holds. The fields of the block schema that make links are among them: those
+// that name blocks (pmdoc.LinkKinds), and those of a decision that name an ask or a person
+// (refs.TieFields).
 var (
 	LinkAliasOf       = declareLink(TupleAliasOf)
 	LinkAnchoredTo    = declareLink(TupleAnchoredTo)
@@ -132,6 +133,10 @@ func DeclaredType(kind, supertag string) (NodeType, bool) {
 		return NodeType{}, false
 	}
 	return named, true
+}
+
+func storedType(kind, supertag string) NodeType {
+	return NodeType{kind: kind, supertag: supertag}
 }
 
 // SchemaLink is the link that a field of the installed block schema makes. The store can hold the

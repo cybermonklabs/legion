@@ -84,8 +84,9 @@ type decisionFact struct {
 }
 
 type tieKey struct {
-	block, kind string
-	target      Target
+	block  string
+	kind   graphstore.LinkKind
+	target Target
 }
 
 type heldTie struct {
@@ -144,7 +145,7 @@ func DecisionFacts(ctx context.Context, q store.Queryer, artifactID string, reco
 		return true
 	})
 	for _, pointer := range pointers {
-		if pointer.Kind != graphstore.TupleShaped || (pointer.BlockType != decisionType && !pmdoc.TypeWaitsOnPerson(pointer.BlockType)) {
+		if pointer.Kind != graphstore.LinkShaped || (pointer.BlockType != decisionType && !pmdoc.TypeWaitsOnPerson(pointer.BlockType)) {
 			continue
 		}
 		facts.shaped = append(facts.shaped, pointer)
@@ -243,11 +244,21 @@ func decisionOf(id string, node *pmdoc.Node) decisionFact {
 	return fact
 }
 
+var tieTargets = map[pmdoc.BlockAttributeKind]func(written string) (text.Ref, bool){
+	pmdoc.BlockAttributeAsk: func(written string) (text.Ref, bool) {
+		ref, ok := text.ParseRef(written, text.Origins{})
+		return ref, ok && ref.Kind == askRefKind
+	},
+	pmdoc.BlockAttributeActor: func(written string) (text.Ref, bool) {
+		return text.Ref{Kind: graphstore.KindPerson, ID: model.CanonicalLogin(written)}, true
+	},
+}
+
 // TieFields are the fields of a decision, whose attributes these are, that name an ask or a person
 // and that its writer fills. Each makes a link of the decision's node, whose kind is the field's name.
 func TieFields(attributes pmdoc.BlockAttributes) pmdoc.BlockAttributes {
 	return slices.DeleteFunc(slices.Clone(attributes), func(attribute pmdoc.BlockAttribute) bool {
-		return attribute.Server || attribute.Kind != pmdoc.BlockAttributeAsk && attribute.Kind != pmdoc.BlockAttributeActor
+		return attribute.Server || tieTargets[attribute.Kind] == nil
 	})
 }
 
@@ -258,14 +269,8 @@ func writtenTies(id string, node *pmdoc.Node, attributes pmdoc.BlockAttributes) 
 		if written == "" {
 			continue
 		}
-		switch attribute.Kind {
-		case pmdoc.BlockAttributeAsk:
-			if ref, ok := text.ParseRef(written, text.Origins{}); ok && ref.Kind == askRefKind {
-				ties = append(ties, Pointer{Block: id, BlockType: decisionType, Kind: attribute.Name, Target: ref})
-			}
-		case pmdoc.BlockAttributeActor:
-			ties = append(ties, Pointer{Block: id, BlockType: decisionType, Kind: attribute.Name,
-				Target: text.Ref{Kind: graphstore.KindPerson, ID: model.CanonicalLogin(written)}})
+		if target, ok := tieTargets[attribute.Kind](written); ok {
+			ties = append(ties, Pointer{Block: id, BlockType: decisionType, Kind: graphstore.SchemaLink(attribute.Name), Target: target})
 		}
 	}
 	return ties

@@ -27,12 +27,13 @@ import (
 )
 
 // Pointer is one reference a typed block's `block[]` attribute holds (pmdoc.BlockPointer): the
-// typed block's id and type, the link's kind (the attribute's name), the block reference it names,
+// typed block's id and type, the link that the attribute makes, the block reference it names,
 // and the block types the attribute points at (none: any block).
 type Pointer struct {
-	Block, BlockType, Kind string
-	Target                 text.Ref
-	Targets                []string
+	Block, BlockType string
+	Kind             graphstore.LinkKind
+	Target           text.Ref
+	Targets          []string
 }
 
 // BlockNodeKind is what the node and tuple store calls one block of a document, and
@@ -2047,7 +2048,7 @@ func pointerPairs(nodes versionNodes, pointers []Pointer) ([]blockPair, map[held
 	}
 	type pointerKey struct {
 		held heldTarget
-		kind string
+		kind graphstore.LinkKind
 	}
 	written := make(map[pointerKey]struct{}, len(pointers))
 	holders := make(map[string]int, len(pointers))
@@ -2073,7 +2074,7 @@ func pointerPairs(nodes versionNodes, pointers []Pointer) ([]blockPair, map[held
 			continue
 		}
 		written[key] = struct{}{}
-		pairs = append(pairs, blockPair{blockID: pointer.Block, kind: graphstore.SchemaLink(pointer.Kind), target: target, toTypes: pointer.Targets})
+		pairs = append(pairs, blockPair{blockID: pointer.Block, kind: pointer.Kind, target: target, toTypes: pointer.Targets})
 	}
 	return pairs, pointed
 }

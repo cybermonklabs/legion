@@ -152,12 +152,11 @@ func StoredTypes(ctx context.Context, q store.Queryer, kind string, addresses []
 	defer rows.Close()
 	types := make(map[string]NodeType, len(addresses))
 	for rows.Next() {
-		var address string
-		stored := NodeType{kind: kind}
-		if err := rows.Scan(&address, &stored.supertag); err != nil {
+		var address, supertag string
+		if err := rows.Scan(&address, &supertag); err != nil {
 			return nil, fmt.Errorf("scan the type of a node of kind %s: %w", kind, err)
 		}
-		types[address] = stored
+		types[address] = storedType(kind, supertag)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read the types of nodes of kind %s: %w", kind, err)
@@ -318,12 +317,14 @@ func ScanAnyNode(row pgx.Row, more ...any) (Node, error) {
 
 func scanNode(row pgx.Row, pick shapePick, allowUnknown bool, more ...any) (Node, error) {
 	var node Node
+	var kind, supertag string
 	var attributes, madeBy []byte
 	var project *string
-	if err := row.Scan(append([]any{&node.Type.kind, &node.ID, &node.Type.supertag, &node.Visibility, &node.State,
+	if err := row.Scan(append([]any{&kind, &node.ID, &supertag, &node.Visibility, &node.State,
 		&attributes, &node.MadeAt, &madeBy, &node.SourceEvent, &project, &node.Parties}, more...)...); err != nil {
 		return Node{}, err
 	}
+	node.Type = storedType(kind, supertag)
 	if project != nil {
 		node.Project = *project
 	}

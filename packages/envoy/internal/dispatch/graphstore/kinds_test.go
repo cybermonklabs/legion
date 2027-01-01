@@ -39,6 +39,9 @@ func TestAWriteNamesWhatItAssertsByADeclaration(t *testing.T) {
 			t.Errorf("the withdrawal of %s is refused: %v", what, err)
 		}
 	}
+	if err := armsError(nil, nil, []Claim{{FromKind: KindAsk, FromID: "ask", Kind: WithdrawnLink("old"), ToKind: KindPerson}}); err != nil {
+		t.Errorf("the claim that only withdraws the stored links of an undeclared kind is refused: %v", err)
+	}
 	if err := armsError(nil, link(SchemaLink("newer"), true), nil); err != nil {
 		t.Errorf("the link of a field that only a newer block schema has is refused: %v", err)
 	}

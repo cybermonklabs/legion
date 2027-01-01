@@ -691,7 +691,7 @@ func TestBatchesLeaveUnchangedLinksUnlocked(t *testing.T) {
 	dropped := citingPart("dropped", "paragraph", "CORE-4")
 	one := document.writeBatched(t, 1, kept, retyped, target, dropped)
 	one.pointers = []Pointer{{
-		Block: "retyped", BlockType: "decision", Kind: "shaped",
+		Block: "retyped", BlockType: "decision", Kind: graphstore.LinkShaped,
 		Target:  text.Ref{Kind: "block", IssueKey: document.issue, ID: "spec", Block: "target"},
 		Targets: []string{"check"},
 	}}

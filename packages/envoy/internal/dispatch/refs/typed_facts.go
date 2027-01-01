@@ -139,7 +139,7 @@ func (f TypedFacts) pairs(pairs []blockPair) []blockPair {
 	}
 	kept := make([]blockPair, 0, len(pairs)+len(f.decidedBy))
 	for _, pair := range pairs {
-		if _, foreign := f.foreign[tieKey{block: pair.blockID, kind: pair.kind.String(), target: pair.target}]; foreign {
+		if _, foreign := f.foreign[tieKey{block: pair.blockID, kind: pair.kind, target: pair.target}]; foreign {
 			continue
 		}
 		if pair.kind == graphstore.LinkShaped {
