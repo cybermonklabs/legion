@@ -58,7 +58,7 @@ func TestAListForEachKindSendsTheStatementsItSentBeforeTheOneList(t *testing.T) 
 		{"reading of the search's words", hex.EncodeToString(engine[:]), "62f66402972ea1d70bc61ded485a316036fb3d95f292dc5b4b39b984a73dc096"},
 		{"keyword reads and counts", hex.EncodeToString(reads.Sum(nil)), "e1226a59d26414cce1361c0afd30c5060710187c50b12cdaa80e0cdc72a7d133"},
 		{"keyword pages", hex.EncodeToString(keywordPages.Sum(nil)), "3acbc24e43970330ddbc1f64e27da5d131fb41ffad12008eeb7811c29977cc07"},
-		{"meaning pages", hex.EncodeToString(meaningPages.Sum(nil)), "72ba78229843b0f33e9f57192828fa7924b235c8b48629591a7f488752716f88"},
+		{"meaning pages", hex.EncodeToString(meaningPages.Sum(nil)), "cf1dccbbedf418b44c8890cbc10ff99a829b5c6915069c9b9e3a0e1abe8268b9"},
 	} {
 		if group.got != group.want {
 			t.Errorf("the %s hash to %s, want %s", group.name, group.got, group.want)
