@@ -185,7 +185,7 @@ func (d *DeviceLoginIdentity) Spend(ctx context.Context, leastLife time.Duration
 	if err != nil {
 		return err
 	}
-	stale := deviceLoginAttempt / 2
+	stale := deviceLoginLockStale
 	waits, stop := lockWaitContext(ctx)
 	defer stop()
 	return withDeviceLoginLock(waits, d.path, stale, func(held func() (bool, error)) error {
@@ -293,7 +293,7 @@ func (d *DeviceLoginIdentity) refreshDeviceLogin(ctx context.Context, login devi
 		if ok, err := held(); err != nil {
 			return deviceLoginRecord{}, err
 		} else if !ok {
-			return deviceLoginRecord{}, deviceLoginLockLost(deviceLoginAttempt / 2)
+			return deviceLoginRecord{}, deviceLoginLockLost(deviceLoginLockStale)
 		}
 		attempt, cancel := context.WithTimeout(ctx, deviceLoginAttempt/2)
 		request, err := http.NewRequestWithContext(attempt, http.MethodPost, endpoint, strings.NewReader(form.Encode()))

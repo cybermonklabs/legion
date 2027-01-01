@@ -688,7 +688,7 @@ func saveDeviceLogin(path string, login deviceLoginRecord, held func() (bool, er
 		return err
 	}
 	dir := deviceLoginParent(path)
-	deviceLoginRemoveLeftovers(dir, filepath.Base(path), deviceLoginAttempt/2)
+	deviceLoginRemoveLeftovers(dir, filepath.Base(path), deviceLoginLockStale)
 	temp := dir + string(filepath.Separator) + ".device-login-" + uuid.NewString() + ".json.tmp"
 	file, err := os.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
@@ -706,7 +706,7 @@ func saveDeviceLogin(path string, login deviceLoginRecord, held func() (bool, er
 	if ok, err := held(); err != nil {
 		return err
 	} else if !ok {
-		return deviceLoginLockLost(deviceLoginAttempt / 2)
+		return deviceLoginLockLost(deviceLoginLockStale)
 	}
 	if err := os.Rename(temp, path); err != nil {
 		return fmt.Errorf("save %s: %s", deviceLoginFileNamed, deviceLoginErrno(err))
