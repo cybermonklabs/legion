@@ -453,6 +453,36 @@ test("the issue's comments read back a posted reply with its ask's other replies
   expect(await report(running)).toMatchObject({ checked: 6, offContract: [], unanswered: [] });
 });
 
+test("a comment read by id answers a posted reply in the contract's form, and an ask's id is not found", async () => {
+  const running = fake();
+  const posted = await reply(running, { ask_id: LEASE_ASK, body: "Read **by id**." });
+  const { id } = (await posted.json()) as { id: string };
+
+  const shown = await read<{ comment: Record<string, unknown>; replies: unknown[] }>(
+    running,
+    `/api/v1/comments/${id}`
+  );
+  const seeded = await read<{ replies: { id: string }[] }>(running, `/api/v1/asks/${LEASE_ASK}`);
+  const first = await read<{ comment: { id: string } }>(
+    running,
+    `/api/v1/comments/${seeded.replies[0]?.id}`
+  );
+  const missing = await fetch(`${running.url}/api/v1/comments/${LEASE_ASK}`);
+
+  expect(shown.comment).toMatchObject({
+    ask_id: LEASE_ASK,
+    body: "Read **by id**.",
+    id,
+    issue_key: "CORE-12",
+  });
+  expect(shown.comment).not.toHaveProperty("body_tree");
+  expect(shown.replies).toEqual([]);
+  expect(first.comment.id).toBe(seeded.replies[0]?.id ?? "");
+  expect(missing.status).toBe(404);
+  expect(await missing.json()).toEqual({ code: "NOT_FOUND", error: "not found" });
+  expect(await report(running)).toMatchObject({ checked: 5, offContract: [], unanswered: [] });
+});
+
 test("a repeat under the same key replays the first reply, and a changed body under it is refused", async () => {
   const running = fake();
   const body = { ask_id: LEASE_ASK, body: "Once only." };

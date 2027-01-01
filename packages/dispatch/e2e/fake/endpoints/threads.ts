@@ -305,6 +305,27 @@ const askDetail: Endpoint = {
   path: "/api/v1/asks/{id}",
 };
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+
+const commentDetail: Endpoint = {
+  answer: (world, ask) => {
+    const { id } = named(commentDetail, ask);
+    if (!UUID.test(id)) throw new UnmodelledRequest("comment id is not a whole UUID");
+    for (const thread of world.threads) {
+      const given = repliesOf(world, thread).find((held) => held.id === id);
+      if (given === undefined) continue;
+      const read: Result<"/api/v1/comments/{id}", "get"> = {
+        comment: reply(thread, given),
+        replies: [],
+      };
+      return answers(read);
+    }
+    return answers({ code: "NOT_FOUND", error: "not found" }, 404);
+  },
+  method: "GET",
+  path: "/api/v1/comments/{id}",
+};
+
 const issueSubscribers: Endpoint = getEndpoint("/api/v1/issues/{key}/subscribers", (world, ask) => {
   const { key } = named(issueSubscribers, ask);
   if (!world.threads.some((thread) => thread.issue.key === key)) {
@@ -424,6 +445,7 @@ const issueDetail: Endpoint = getEndpoint(
 export const threadEndpoints: readonly Endpoint[] = [
   askDetail,
   agentStates,
+  commentDetail,
   issueComments,
   issueDetail,
   issueSubscribers,
