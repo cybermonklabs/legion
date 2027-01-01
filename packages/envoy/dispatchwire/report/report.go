@@ -1,9 +1,13 @@
 package report
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -420,6 +424,54 @@ func IsReviewTaskRole(role, roleType string) bool {
 // IsProducerTask reports whether a task is assigned to produce work.
 func IsProducerTask(role, roleType string, attests []string) bool {
 	return len(attests) == 0 && (role == "implementer" || role == "joiner" || roleType == "implementation" || roleType == "joining")
+}
+
+var (
+	taskBranchSlug = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
+	laterTaskGive  = regexp.MustCompile(`^([2-9]|[1-9][0-9]+)$`)
+)
+
+// isTaskSlug reports whether a task's id stands in its branch as it is: 1 to 40 lowercase letters,
+// digits and hyphens that start with a letter or a digit, and none of "lock", "removing" and
+// "join", which the daemon's other branches take.
+func isTaskSlug(id string) bool {
+	return taskBranchSlug.MatchString(id) && !slices.Contains([]string{"lock", "removing", "join"}, id)
+}
+
+// TaskBranch is the branch that the daemon gives the task id of issue in the plan of generation
+// (packages/daemon/internal/taskbranch.Of, whose test pins the two as one): legion/<issue>.<slug>,
+// with ".<generation>" after it from generation 2 on. The slug is id where id is a task slug
+// (isTaskSlug) that is not "t-" and 12 hex digits; else it is "t-" and the first 6 bytes of the
+// SHA-256 of id in hex.
+func TaskBranch(issue, id string, generation int64) string {
+	slug := id
+	digits, hashed := strings.CutPrefix(id, "t-")
+	if !isTaskSlug(id) || hashed && len(digits) == 12 && strings.Trim(digits, "0123456789abcdef") == "" {
+		sum := sha256.Sum256([]byte(id))
+		slug = "t-" + hex.EncodeToString(sum[:6])
+	}
+	branch := "legion/" + issue + "." + slug
+	if generation > 1 {
+		branch += "." + strconv.FormatInt(generation, 10)
+	}
+	return branch
+}
+
+// IsIssueBranch reports whether branch is a branch of issue as the daemon reads one
+// (packages/daemon/internal/claim.BranchTask, whose test in taskbranch pins the two as one):
+// legion/<issue>, or legion/<issue>.<slug> where the slug is a task slug, with a later give
+// (".2" on) or none.
+func IsIssueBranch(issue, branch string) bool {
+	name, ok := strings.CutPrefix(branch, "legion/"+issue)
+	if !ok || name == "" {
+		return ok
+	}
+	part, ok := strings.CutPrefix(name, ".")
+	if !ok {
+		return false
+	}
+	slug, give, given := strings.Cut(part, ".")
+	return isTaskSlug(slug) && (!given || laterTaskGive.MatchString(give))
 }
 
 // IsLegacyProducerLaunch reports whether an older daemon launched a built-in producer without a role type.

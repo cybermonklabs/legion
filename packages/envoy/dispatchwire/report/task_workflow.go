@@ -319,6 +319,11 @@ type TaskAttempt struct {
 	Findings          []string               `json:"findings" nullable:"false"`
 	ReviewChecks      []ReviewCheckReadiness `json:"review_checks,omitempty"`
 	Step              *StepRecord            `json:"step,omitempty"`
+
+	// BranchPull is Dispatch's own reading, not a reported fact: for a producing task's report that
+	// names no pull request, from a launch that names none, the pull request of the issue that the
+	// task's own branch holds at the reported commit. The workflow reader sets it; it is not sent.
+	BranchPull *ResultPullRequest `json:"-"`
 }
 
 // ReviewCheckReadiness is the readiness of the checks at one pull request head that a review covers.

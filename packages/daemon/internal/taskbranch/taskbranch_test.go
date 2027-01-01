@@ -170,3 +170,31 @@ func TestALaterGenerationGivesTheTaskANewBranch(t *testing.T) {
 		t.Errorf("task a at generation 2 got %+v, want legion/LEGION-208.a.2", got)
 	}
 }
+
+// Dispatch binds the pull request of a task's branch to a report that names none
+// (report.TaskBranch), so it names the branch that the task's id gives as the daemon does.
+func TestDispatchNamesTheBranchThatTheDaemonGivesATask(t *testing.T) {
+	t.Parallel()
+	for _, id := range []string{"checks", "fix-2", "a", strings.Repeat("a", 40), strings.Repeat("a", 41), "Checks", "fix_tests",
+		"-lead", "lock", "removing", "join", "t-0123456789ab", "t-0123456789abc", "t-0123456789aB", "b-3f2a", ""} {
+		for generation := int64(0); generation <= 3; generation++ {
+			if given, named := Of(issue, id, generation), report.TaskBranch(issue, id, generation); given != named {
+				t.Errorf("task %q of generation %d: the daemon gives branch %q, Dispatch names %q", id, generation, given, named)
+			}
+		}
+	}
+}
+
+// Dispatch takes a launch's place as the task's branch where it is a branch of the issue
+// (report.IsIssueBranch), as the daemon does (issueBranch).
+func TestDispatchReadsABranchOfTheIssueAsTheDaemonDoes(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"legion/" + issue, "legion/" + issue + ".checks", "legion/" + issue + ".checks.2",
+		"legion/" + issue + ".checks.10", "legion/" + issue + ".checks.1", "legion/" + issue + ".checks.02", "legion/" + issue + ".join",
+		"legion/" + issue + ".lock", "legion/" + issue + ".", "legion/" + issue + "0", "legion/" + issue + ".Checks",
+		"legion/" + issue + ".checks.x", "legion/" + issue + ".t-0123456789ab", "legion/OTHER-1.checks", issue, ""} {
+		if read, named := issueBranch(issue, name), report.IsIssueBranch(issue, name); read != named {
+			t.Errorf("%q: the daemon reads it as a branch of %s: %v, Dispatch: %v", name, issue, read, named)
+		}
+	}
+}
