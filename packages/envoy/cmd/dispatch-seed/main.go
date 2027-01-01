@@ -243,6 +243,12 @@ func Seed(ctx context.Context, options Options) error {
 			return fmt.Errorf("retire the retired indexes: %w", err)
 		}
 	}
+	if held, err := schemaCarriesTable(ctx, database, "embedding_queue"); err != nil {
+		return err
+	} else if !held {
+		return errors.New("the database has no table embedding_queue, in which the seed writes each text that waits for its vector; " +
+			"migrate it to legion-envoy-v65.6.0 or later, or seed it without --no-migrate")
+	}
 	return withLaterObjects(ctx, database, func() error {
 		_, err := seed(ctx, database, options.Sizes, out)
 		return err
