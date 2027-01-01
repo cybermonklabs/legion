@@ -52,8 +52,7 @@ func (d *listenerDeps) claimAtService(ctx context.Context, caller roleCaller, cl
 	isOutright := !claim.soft && !claim.conditional
 	for tested, unnamed := false, false; ; {
 		read, err := d.leaseAtService(ctx, &caller, claim.role)
-		unknown := read.Result == native.LeaseResultUnavailable
-		if err != nil && !(unknown && isOutright) {
+		if err != nil && !(isOutright && read.HolderEpoch > 0) {
 			return serviceGrant{}, err
 		}
 		former := ""
@@ -73,11 +72,8 @@ func (d *listenerDeps) claimAtService(ctx context.Context, caller roleCaller, cl
 				ask.IfEpoch = new(max(read.HolderEpoch, epochOfNoHolder))
 			}
 		}
-		if former == "" && (unknown || unnamed) {
+		if former == "" && (err != nil || unnamed) {
 			former = d.lists.holderOf(ctx, contracts.RoleClaimKey(name.Project, name.Role))
-		}
-		if unknown && read.HolderEpoch == 0 && former == "" {
-			return serviceGrant{}, err
 		}
 		answer, err := d.sides.service.claim(ctx, caller, ask)
 		switch {

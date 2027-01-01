@@ -3490,14 +3490,14 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Each claim goes under the holder that the listener has just read, with that holder's epoch.
   Where the answer names nobody, a soft claim and one with a condition go as a soft one, and a hard one goes under an epoch that no holder has, so it gets the role only if nobody holds it.
   So a claim that is long on its way takes the role from nobody who came later.
-  Where nobody knows now whether the holder runs, the service names nobody and still gives that holder's epoch: a hard claim without a condition goes on with it, and a soft one or one with a condition hears "try again".
+  Where nobody knows now whether the holder runs, or whether the caller may see it, the service names nobody and still gives that holder's epoch: a hard claim without a condition goes on with it, and a soft one or one with a condition hears "try again".
+  Where the service says "try again" without an epoch, it can say nothing of a holder, and no claim goes out: the caller hears that nothing was stored, so its client sends a hard claim again as it is.
   So an agent that comes back in a new process gets its own role at once, also right after a stop of every listener.
   A hard claim takes the role also from a holder whom its caller may not see.
   The answers say nothing of such a holder, and no epoch: the claim under the epoch that no holder has is refused, and the refusal names nobody.
   The listener asks once more then, since somebody of whom nobody knows whether they run can have come in between.
   If that answer gives no epoch either, the claim goes without one, and that one late claim can take the role from a later holder.
-  The same happens where the question hears "try again" because nobody can say whether the caller may see the holder.
-  If that answer gives no epoch and the list of holders names nobody for the role either, no claim goes out: the caller hears that nothing was stored, so its client sends the hard claim again as it is.
+  The list of holders decides none of this: it names the former holder for the clean-up after the claim.
   A claim that itself hears "try again" is not sent again, since the service can have stored it.
   A release of several roles asks for every one of them before it changes anything, so one that hears that nothing was changed has left all of them as they were.
   Where another process of a session unsubscribes from everything, the holder's own later unsubscribe from everything does not find its role at the service, and the lease ends with the session's presence.
@@ -4042,7 +4042,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A call that could not be sent is not among the calls, and holds back only the next try of sending.
 
 - Only a definite answer for the present rights, or a page that ends the epoch it was asked under, changes what a session of `nativeclient` knows of a role: no answer, `unavailable` and an answer that cannot be read change nothing.
-  One thing an `unavailable` can say: the epoch of a holder of whom nobody knows if it still runs (`findsEpoch`), and a claim by force goes at once and names it.
+  One thing an `unavailable` can say: the epoch of a holder of whom nobody knows if it still runs or if the session may see it (`findsEpoch`), and a claim by force goes at once and names it.
   A claim by force names the epoch that the look before it gave, also that of a free role, since the service refuses a claim that comes after somebody else has taken the role.
   Where that look finds nobody, the claim goes softly first, since one that names no epoch and is held up on its way would take the role from a session that has got it meanwhile.
   Only the refusal of that soft claim without a name shows that a session which the caller may not see has the role, and then one claim by force goes without an epoch, in that moment or not at all.

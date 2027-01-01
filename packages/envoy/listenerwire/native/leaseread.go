@@ -84,8 +84,8 @@ func (h RoleLeaseHolder) equal(o RoleLeaseHolder) bool {
 // RoleLeaseRead is a lease read's answer. A LeaseResultLease read sets HolderEpoch, and Holder for
 // a held lease: a release leaves the lease with no holder and with its epoch as it is, and the next
 // holder gets a higher epoch. A LeaseResultUnavailable read sets RetryAfterMs. It sets HolderEpoch too
-// where the role has a holder that the calling session sees and only that holder's state is unknown. A
-// LeaseResultNoLease or LeaseResultNotAllowed read sets none of them.
+// where somebody holds the role, and it is unknown whether that holder runs or whether the calling session
+// sees it. A LeaseResultNoLease or LeaseResultNotAllowed read sets none of them.
 type RoleLeaseRead struct {
 	Result       LeaseResult
 	Holder       *RoleLeaseHolder
