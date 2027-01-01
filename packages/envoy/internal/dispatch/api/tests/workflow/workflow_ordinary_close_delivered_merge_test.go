@@ -1,0 +1,143 @@
+//go:build testhooks
+
+package workflow_test
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+)
+
+// deliveredMergeChecks are the two timings of a Verification check that a task's delivered merge must
+// pass on a build that contains it before the issue closes (#19888).
+var deliveredMergeChecks = []struct{ phase, check, verification string }{
+	{"after_merge", "k1", ownCheckAfterMerge},
+	{"default_branch", "d1", apitest.CloseDocumentCheck},
+}
+
+// TestAnOrdinaryCloseWithNoMergedHeadAttributedRunsTheChecksOfTheDeliveredMerge holds an ordinary close,
+// a status write to done with no close request, to the Verification checks of the merge that the
+// workflow's task delivered, also when no merged head is attributed to the issue (INFRA-10393). A head
+// row can lose its issue while the task still reports its pull (delivery RecordObservedTaskPullHead).
+// The control closes a second issue with the same delivery and its head attributed: the close is refused
+// with a 409 that names the check. With the head taken off the issue, the close must answer the same
+// refusal and leave the issue open.
+func TestAnOrdinaryCloseWithNoMergedHeadAttributedRunsTheChecksOfTheDeliveredMerge(t *testing.T) {
+	t.Parallel()
+	for _, tc := range deliveredMergeChecks {
+		t.Run(tc.phase, func(t *testing.T) {
+			t.Parallel()
+			attributedFixture, _ := deliverMergeUnderCheck(t, tc.verification)
+			attributed := agentOrdinaryClose(t, attributedFixture)
+			t.Logf("with the merged head attributed, the agent's write to done with no pass of %s answered %d %s", tc.check, attributed.Code, attributed.Body)
+			if attributed.Code != http.StatusConflict || !strings.Contains(attributed.Body.String(), tc.check) {
+				t.Fatalf("control: with the merged head attributed, the agent's close answered %d %s; want a 409 that names %s",
+					attributed.Code, attributed.Body, tc.check)
+			}
+
+			f, merge := deliverMergeUnderCheck(t, tc.verification)
+			detachMergedHeadOf(t, f, merge)
+			detached := agentOrdinaryClose(t, f)
+			t.Logf("with no merged head attributed, the agent's write to done with no pass of %s answered %d %s", tc.check, detached.Code, detached.Body)
+			if detached.Code != attributed.Code || refusalCodeOf(t, detached) != refusalCodeOf(t, attributed) || !strings.Contains(detached.Body.String(), tc.check) {
+				t.Errorf("with no merged head attributed, the agent's close answered %d %s; want the refusal of the attributed close, %d %s",
+					detached.Code, detached.Body, attributed.Code, refusalCodeOf(t, attributed))
+			}
+			requireIssueStillOpen(t, f)
+		})
+	}
+}
+
+// TestAnOrdinaryCloseWithNoMergedHeadAttributedClosesOnAPassProvedToContainTheDeliveredMerge is the
+// control of the test above: with no merged head attributed, a pass of the check on a build proved to
+// contain the delivered merge lets the agent's status write to done close the issue.
+func TestAnOrdinaryCloseWithNoMergedHeadAttributedClosesOnAPassProvedToContainTheDeliveredMerge(t *testing.T) {
+	t.Parallel()
+	for _, tc := range deliveredMergeChecks {
+		t.Run(tc.phase, func(t *testing.T) {
+			t.Parallel()
+			f, merge := deliverMergeUnderCheck(t, tc.verification)
+			detachMergedHeadOf(t, f, merge)
+			later := strings.Repeat("c", 40)
+			apitest.SeedExec(t, f.Database, "record that the later build contains the delivered merge", `insert into commit_holds
+				(repo, commit_sha, merge_sha, holds, checked_at) values ($1, $2, $3, true, now())`, apitest.SettlementRepo, later, merge)
+			passAfterMerge(t, f, tc.check, later)
+			closed := agentOrdinaryClose(t, f)
+			t.Logf("with no merged head attributed and a pass of %s at %s, which contains the merge, the agent's write to done answered %d %s",
+				tc.check, later, closed.Code, closed.Body)
+			apitest.RequireTaken(t, "an agent's close with a pass proved to contain the delivered merge", closed, http.StatusOK)
+			var status string
+			if err := f.Database.Pool.QueryRow(t.Context(), `select status from issues where key = $1`, f.Issue.Key).Scan(&status); err != nil || status != "done" {
+				t.Errorf("after the agent's close %s is %q (%v); want done", f.Issue.Key, status, err)
+			}
+		})
+	}
+}
+
+// deliverMergeUnderCheck delivers the input task's merge into the default branch under an approved
+// Verification that holds the check, with the merged head attributed to the issue.
+func deliverMergeUnderCheck(t *testing.T, verification string) (testserver.TaskSettlementFixture, string) {
+	t.Helper()
+	f := deliverProductionInput(t, "")
+	close := testserver.CloseRig{RouteTour: f.RouteTour, Project: core.LegionProjectOfForTest(f.Issue.Key), Issue: f.Issue.Key, Daemon: f.Daemon}
+	apitest.PublishGatedSteps(t, f.Handler, close.Project, []string{model.GatedStepCriteria})
+	close.ApproveVerification(t, verification)
+	merge := strings.Repeat("a", 40)
+	apitest.WriteKnownMergeOnBase(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, f.Issue.Key, "main", merge)
+	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
+	return f, merge
+}
+
+// detachMergedHeadOf takes the issue off the delivered pull request's head row and checks that no head
+// stays attributed to the issue while the workflow keeps the input task's delivered merge.
+func detachMergedHeadOf(t *testing.T, f testserver.TaskSettlementFixture, merge string) {
+	t.Helper()
+	apitest.SeedExec(t, f.Database, "take the issue off the merged head", `update pull_request_heads set issue_key = null
+		where repo = $1 and number = $2`, apitest.SettlementRepo, apitest.SettlementPull)
+	var attributed int
+	if err := f.Database.Pool.QueryRow(t.Context(), `select count(*) from pull_request_heads where issue_key = $1`, f.Issue.Key).Scan(&attributed); err != nil || attributed != 0 {
+		t.Fatalf("setup: %d heads stay attributed to %s (%v), want none", attributed, f.Issue.Key, err)
+	}
+	stored, err := workflowstore.ReadTaskWorkflow(t.Context(), f.Database.Pool, f.Issue.Key)
+	if err != nil || stored.Plan == nil {
+		t.Fatalf("setup: read the stored workflow of %s: %v", f.Issue.Key, err)
+	}
+	if input := stored.Slot("default/input"); input == nil || stored.TaskCloseMerge(input) != merge {
+		t.Fatalf("setup: with no merged head attributed the workflow holds the input %+v; want its delivered merge %s", input, merge)
+	}
+}
+
+func agentOrdinaryClose(t *testing.T, f testserver.TaskSettlementFixture) *httptest.ResponseRecorder {
+	t.Helper()
+	return apitest.SessionRequest(t, f.Handler, http.MethodPatch, "/api/v1/issues/"+f.Issue.Key, map[string]any{
+		"status": "done", "actor": map[string]any{"kind": "session", "id": "session-0123456789abcdef"},
+	})
+}
+
+func refusalCodeOf(t *testing.T, response *httptest.ResponseRecorder) string {
+	t.Helper()
+	var body struct {
+		Code string `json:"code"`
+	}
+	_ = json.Unmarshal(response.Body.Bytes(), &body)
+	return body.Code
+}
+
+func requireIssueStillOpen(t *testing.T, f testserver.TaskSettlementFixture) {
+	t.Helper()
+	var status string
+	if err := f.Database.Pool.QueryRow(t.Context(), `select status from issues where key = $1`, f.Issue.Key).Scan(&status); err != nil {
+		t.Fatalf("read %s's status: %v", f.Issue.Key, err)
+	}
+	if status == "done" {
+		t.Errorf("after the refused close %s is done; want it open", f.Issue.Key)
+	}
+}
