@@ -49,6 +49,9 @@ func init() {
 	copyRead("/dashboard-builds", "/dashboard/builds", "/dashboard-builds")
 	copyRead("/events", "/events/log", "/events?after=0")
 	copyRead("/issues/{key}", "/issues/{key}", "/issues/$issue?include=design_gates,reach,legion")
+	issueRead := ReadRowDrives["GET /api/v2/issues/{key}"]
+	issueRead.AlsoStatement = apitest.StatementOf(`\bfrom\s+workflow_tuples\s+part,\s*lateral\b`)
+	ReadRowDrives["GET /api/v2/issues/{key}"] = issueRead
 	copyRead("/issues/{key}/asks", "/issues/{key}/asks", "/issues/$issue/asks?include=thread&limit=10")
 	copyRead("/issues/{key}/events", "/issues/{key}/events", "")
 	copyRead("/issues/{key}/nodes", "/issues/{key}/proposed", "/issues/$issue/nodes?state=proposed")
@@ -186,16 +189,12 @@ func init() {
 	ReadRowDrives["GET /api/internal/openapi"] = apitest.RowDrive{
 		Target: "/api/internal/openapi", FromMemory: "the OpenAPI document is rendered from the mounted route table and held in memory",
 	}
+	read("/issues/{key}/attestations", "/issues/$issue/attestations",
+		`\bt\.from_kind\s+in\s+\('attestation',\s*'pull_request_attestation',\s*'attestation_run'\)`)
 	referencedBy := "?to=$issueRef&surface=header&kind=mentions,child_of,attached_to&node_kind=artifact,block,issue,comment&session=$session"
 	read("/reference-rows", "/reference-rows"+referencedBy, `\)\s+as\s+c\s+\(kind,\s*from_kind,\s*from_id,\s*created_at,\s*ref_key\)`)
 	read("/reference-row-count", "/reference-row-count"+referencedBy,
 		`\bselect\s+count\(\*\)\s+from\s+\(.*\bfrom\s+graph_edges\s+g\b.*\)\s+as\s+e\s+where\b`)
-	for _, both := range []struct{ pattern, target, sql string }{
-		{"/issues/{key}/attestations", "/issues/$issue/attestations", `\bt\.from_kind\s+in\s+\('attestation',\s*'pull_request_attestation',\s*'attestation_run'\)`},
-	} {
-		read(both.pattern, both.target, both.sql)
-		ReadRowDrives["GET /api/v1"+both.pattern] = apitest.RowDrive{Target: "/api/v1" + both.target, Statement: apitest.StatementOf(both.sql)}
-	}
 
 	pods := apitest.GetWriteDrives["GET /api/v1/agents/pods"]
 	pods.Target = strings.Replace(pods.Target, "/api/v1", "/api/v2", 1)
