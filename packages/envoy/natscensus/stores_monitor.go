@@ -19,8 +19,10 @@ const (
 //
 // It refuses a server that has no address, does not answer, answers with an error or with more than 64 MiB, or
 // is not ready before the answer and after it. A server is ready once it has the JetStream leader's newest
-// list of streams and consumers: until then, and while it ends, it lists only some of them. Beside a refusal
-// it gives the answers of the other servers.
+// list of streams and consumers: until then, and while it ends, it lists only some of them. One moment is not
+// seen: a server that comes back with an empty disk is ready as soon as it has the list, a little before it has
+// made what the list names, so its answer can lack a consumer that it alone keeps. Beside a refusal
+// ReadMonitoredStores gives the answers of the other servers.
 func ReadMonitoredStores(ctx context.Context, servers []MonitoredServer, wait time.Duration) ([]JSZ, error) {
 	if len(servers) == 0 {
 		return nil, ErrNoServer
@@ -53,5 +55,5 @@ func (m monitor) jetStream(ctx context.Context) ([]byte, error) {
 }
 
 func (m monitor) current(ctx context.Context) error {
-	return m.healthy(ctx, "js-meta-only", "its JetStream is off or has no leader")
+	return m.healthy(ctx, "js-meta-only", "its JetStream is off, has no leader or is behind its leader")
 }

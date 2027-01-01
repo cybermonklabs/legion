@@ -73,7 +73,9 @@ func (h *Hub) AwaitLeader() {
 }
 
 func (h *Hub) answers(server int, path string) bool {
-	answer, err := http.Get(h.MonitorURL(server) + path)
+	request, err := http.NewRequestWithContext(testwait.ReadingContext(h.t), http.MethodGet, h.MonitorURL(server)+path, nil)
+	require.NoError(h.t, err)
+	answer, err := http.DefaultClient.Do(request)
 	if err != nil {
 		return false
 	}

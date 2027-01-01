@@ -246,7 +246,7 @@ It exits 1 when the reading is not complete, names the reason and says nothing o
 Then correct the cause and run it again:
 
 - A server did not answer within 30 seconds, or answered with an error or with more than 64 MiB.
-- A server was not ready: it still starts, it ends, or JetStream has no leader.
+- A server was not ready: it still starts, it ends, JetStream has no leader, or the server is behind its leader.
 - The cluster has more JetStream servers than `--server` names.
   JetStream counts a server that has gone for good until `nats server cluster peer-remove <server>` takes it out.
 - Two names lead to one server.
