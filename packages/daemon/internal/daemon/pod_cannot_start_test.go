@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -23,16 +22,18 @@ import (
 )
 
 type failedPodRig struct {
-	t    *testing.T
-	w    *workflowRuntime
-	pool *store.Pool
-	now  time.Time
+	t        *testing.T
+	w        *workflowRuntime
+	failures *podFailures
+	pool     *store.Pool
+	now      time.Time
 }
 
 func newFailedPodRig(t *testing.T) *failedPodRig {
 	t.Helper()
-	r := &failedPodRig{t: t, pool: isolatedOutboxPool(t), now: time.Now().UTC().Truncate(time.Microsecond)}
-	r.w = &workflowRuntime{log: quietLogger(), pool: r.pool, records: record.NewStore(), limits: supervise.Limits{LaunchFailures: 3}}
+	r := &failedPodRig{t: t, failures: &podFailures{}, pool: isolatedOutboxPool(t), now: time.Now().UTC().Truncate(time.Microsecond)}
+	r.w = &workflowRuntime{log: quietLogger(), life: t.Context(), pool: r.pool, records: record.NewStore(), limits: supervise.Limits{LaunchFailures: 3}}
+	r.failures.workflow.Store(r.w)
 	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer, claim.RoleTester} {
 		if _, err := r.pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 			serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak, last_ready)
@@ -104,7 +105,38 @@ func (r *failedPodRig) failedAnHourAgo() runtime.PodFailure {
 	return runtime.PodFailure{Issue: "LEGION-1", Claim: mustClaimToken(r.t, "LEGION-1", claim.RoleTester), WaitedIn: "uid-stuck", At: at}
 }
 
-func (r *failedPodRig) overlap(first, second func(context.Context, pgx.Tx) error) {
+func (r *failedPodRig) starts(role claim.Role) {
+	r.t.Helper()
+	c := supervise.Claim{Issue: "LEGION-1", Role: role, Token: mustClaimToken(r.t, "LEGION-1", role)}
+	if err := r.w.podTriesStopped(r.t.Context(), c); err != nil {
+		r.t.Fatalf("a start of the %s of LEGION-1 is held: %v", role, err)
+	}
+}
+
+func (r *failedPodRig) countRow() (version string) {
+	r.t.Helper()
+	if err := r.pool.QueryRow(r.t.Context(), `select coalesce(max(xmin::text), '') from processed_events where source = $1 and event_id = 'LEGION-1'`,
+		record.PodCountSinceSource).Scan(&version); err != nil {
+		r.t.Fatal(err)
+	}
+	return version
+}
+
+func (r *failedPodRig) failsBeforeItsRecord(f runtime.PodFailure) (recordIt func()) {
+	r.t.Helper()
+	r.failures.recording.Lock()
+	if err := r.failures.failed(r.t.Context(), f); err != nil {
+		r.t.Fatal(err)
+	}
+	return func() {
+		r.t.Helper()
+		before := r.countRow()
+		r.failures.recording.Unlock()
+		testwait.Eventually(r.t, "the record of the failed start", func() bool { return r.countRow() != before })
+	}
+}
+
+func (r *failedPodRig) overlap(first func(context.Context, pgx.Tx) error, second func() error) {
 	r.t.Helper()
 	over := make(chan error, 1)
 	r.change(func(ctx context.Context, tx pgx.Tx) error {
@@ -115,17 +147,19 @@ func (r *failedPodRig) overlap(first, second func(context.Context, pgx.Tx) error
 		if err := tx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&holder); err != nil {
 			return err
 		}
-		go func() { over <- store.Transact(r.t.Context(), r.pool, second) }()
-		testwait.Eventually(r.t, "the second transaction to end or to wait for the first", func() bool {
+		go func() { over <- second() }()
+		testwait.Eventually(r.t, "the second transaction to wait for the first", func() bool {
 			var waits bool
 			err := r.pool.QueryRow(r.t.Context(), `select exists (select 1 from pg_stat_activity where $1 = any(pg_blocking_pids(pid)))`, holder).Scan(&waits)
-			return len(over) > 0 || err == nil && waits
+			return err == nil && waits
 		})
 		return nil
 	})
 	if err := <-over; err != nil {
 		r.t.Fatal(err)
 	}
+	r.failures.recording.Lock()
+	defer r.failures.recording.Unlock()
 }
 
 func (r *failedPodRig) startFails(role claim.Role) runtime.PodFailure {
@@ -308,38 +342,40 @@ func TestTheNoticeOfAStoppedPodNamesWhatFailedAndTheCommandThatLetsItGoOn(t *tes
 	r.want(1, true, "after eight more failures of the stopped issue")
 }
 
+type startsTheCountOver func(context.Context, pgx.Tx, *failedPodRig) error
+
+func somebodyRetries(ctx context.Context, tx pgx.Tx, _ *failedPodRig) error {
+	_, err := record.LetPodTriesGoOn(ctx, tx, "LEGION", "LEGION-1")
+	return err
+}
+
+func aPersonStops(ctx context.Context, tx pgx.Tx, r *failedPodRig) error {
+	_, err := r.w.records.MarkStoppedBy(ctx, tx, []string{"LEGION-1"}, "LEGION-1", "")
+	return err
+}
+
+func leavesTheWorkflow(ctx context.Context, tx pgx.Tx, _ *failedPodRig) error {
+	return record.ForgetPodFailures(ctx, tx, "LEGION-1")
+}
+
+var waysTheCountStartsOver = map[string]startsTheCountOver{
+	"somebody retries the issue":    somebodyRetries,
+	"a person stops the issue":      aPersonStops,
+	"the issue leaves the workflow": leavesTheWorkflow,
+}
+
+func (r *failedPodRig) startsOver(startOver startsTheCountOver) {
+	r.t.Helper()
+	r.change(func(ctx context.Context, tx pgx.Tx) error { return startOver(ctx, tx, r) })
+}
+
 var waysAStoppedPodGoesOn = []struct {
 	name string
 	ends func(*failedPodRig)
 }{
-	{"the controller or a person names the issue", func(r *failedPodRig) {
-		r.change(func(ctx context.Context, tx pgx.Tx) error {
-			if issues, err := record.LetPodTriesGoOn(ctx, tx, "another", ""); err != nil || len(issues) != 0 {
-				return fmt.Errorf("another project let %v go on (%w), want nothing", issues, err)
-			}
-			issues, err := record.LetPodTriesGoOn(ctx, tx, "LEGION", "LEGION-1")
-			if !slices.Equal(issues, []string{"LEGION-1"}) {
-				return fmt.Errorf("let %v go on (%w), want LEGION-1", issues, err)
-			}
-			return err
-		})
-	}},
-	{"the controller names all issues", func(r *failedPodRig) {
-		r.change(func(ctx context.Context, tx pgx.Tx) error {
-			issues, err := record.LetPodTriesGoOn(ctx, tx, "LEGION", "")
-			if !slices.Equal(issues, []string{"LEGION-1"}) {
-				return fmt.Errorf("let %v go on (%w), want LEGION-1 alone", issues, err)
-			}
-			return err
-		})
-	}},
+	{"somebody retries the issue", func(r *failedPodRig) { r.startsOver(somebodyRetries) }},
 	{"an agent of the issue was ready", func(r *failedPodRig) { r.ready(claim.RoleArchitect) }},
-	{"a person stops the issue", func(r *failedPodRig) {
-		r.change(func(ctx context.Context, tx pgx.Tx) error {
-			_, err := r.w.records.MarkStoppedBy(ctx, tx, []string{"LEGION-1"}, "LEGION-1", "")
-			return err
-		})
-	}},
+	{"a person stops the issue", func(r *failedPodRig) { r.startsOver(aPersonStops) }},
 }
 
 func TestAStoppedPodGoesOnWhenSomebodyLetsItOrAnAgentIsReady(t *testing.T) {
@@ -381,17 +417,19 @@ func TestAFailureFromBeforeTheIssueWentOnIsNotInTheNewCountHoweverLateItsRecordC
 			r.seedIssues()
 			r.now = r.now.Add(-time.Hour)
 			r.exec(`update claims set last_ready = $1`, r.now)
+			r.starts(claim.RoleTester)
 			for range 3 {
 				r.startFails(claim.RoleTester)
 			}
 			r.want(1, true, "after three failed starts")
-			late := runtime.PodFailure{Issue: "LEGION-1", Claim: mustClaimToken(t, "LEGION-1", claim.RoleTester), WaitedIn: "uid-stuck", At: r.now.Add(time.Second)}
+			recordLate := r.failsBeforeItsRecord(runtime.PodFailure{Issue: "LEGION-1", Claim: mustClaimToken(t, "LEGION-1", claim.RoleTester),
+				WaitedIn: "uid-stuck", At: r.now.Add(time.Second)})
 
 			tc.ends(r)
 
 			r.now = time.Now().UTC().Truncate(time.Microsecond)
 			r.startFails(claim.RoleTester)
-			r.record(late)
+			recordLate()
 			r.startFails(claim.RoleTester)
 			r.want(1, false, "after two new failed starts, and between them the record of one from before")
 			r.startFails(claim.RoleTester)
@@ -402,23 +440,19 @@ func TestAFailureFromBeforeTheIssueWentOnIsNotInTheNewCountHoweverLateItsRecordC
 
 func TestAFailureFromBeforeTheIssueStoppedDoesNotCountAlsoWhenNoOtherWasRecorded(t *testing.T) {
 	t.Parallel()
-	for name, leaves := range map[string]func(context.Context, pgx.Tx, *failedPodRig) error{
-		"a person stops the issue": func(ctx context.Context, tx pgx.Tx, r *failedPodRig) error {
-			_, err := r.w.records.MarkStoppedBy(ctx, tx, []string{"LEGION-1"}, "LEGION-1", "")
-			return err
-		},
-		"the issue leaves the workflow": func(ctx context.Context, tx pgx.Tx, _ *failedPodRig) error {
-			return record.ForgetPodFailures(ctx, tx, "LEGION-1")
-		},
+	for name, leaves := range map[string]startsTheCountOver{
+		"a person stops the issue":      aPersonStops,
+		"the issue leaves the workflow": leavesTheWorkflow,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			r := newFailedPodRig(t)
 			r.seedIssues()
-			late := r.failedAnHourAgo()
-			r.change(func(ctx context.Context, tx pgx.Tx) error { return leaves(ctx, tx, r) })
+			r.starts(claim.RoleTester)
+			recordLate := r.failsBeforeItsRecord(r.failedAnHourAgo())
+			r.startsOver(leaves)
 			r.startFails(claim.RoleTester)
-			r.record(late)
+			recordLate()
 			r.startFails(claim.RoleTester)
 			r.want(0, false, "after two new failed starts, and between them the record of one from before")
 			r.startFails(claim.RoleTester)
@@ -436,19 +470,18 @@ func TestAFailureWhoseRecordOverlapsARetryIsNotInTheNewCount(t *testing.T) {
 			r.seedIssues()
 			late := r.failedAnHourAgo()
 			r.now = late.At.Add(-10 * time.Minute)
+			r.starts(claim.RoleTester)
 			for range 3 {
 				r.startFails(claim.RoleTester)
 			}
 			r.want(1, true, "after three failed starts")
-			first := func(ctx context.Context, tx pgx.Tx) error { return r.w.recordPodFailure(ctx, tx, late) }
-			second := func(ctx context.Context, tx pgx.Tx) error {
-				_, err := record.LetPodTriesGoOn(ctx, tx, "LEGION", "LEGION-1")
-				return err
+			retry := func(ctx context.Context, tx pgx.Tx) error { return somebodyRetries(ctx, tx, r) }
+			if recordFirst {
+				r.overlap(func(ctx context.Context, tx pgx.Tx) error { return r.w.recordPodFailure(ctx, tx, late) },
+					func() error { return store.Transact(t.Context(), r.pool, retry) })
+			} else {
+				r.overlap(retry, func() error { return r.failures.failed(t.Context(), late) })
 			}
-			if !recordFirst {
-				first, second = second, first
-			}
-			r.overlap(first, second)
 			r.want(1, false, "after the retry")
 			r.now = time.Now().UTC().Truncate(time.Microsecond)
 			r.startFails(claim.RoleTester)
@@ -457,6 +490,110 @@ func TestAFailureWhoseRecordOverlapsARetryIsNotInTheNewCount(t *testing.T) {
 			r.startFails(claim.RoleTester)
 			r.want(2, true, "after a third new failed start")
 		})
+	}
+}
+
+func (r *failedPodRig) stopsAndStartsOver(startOver startsTheCountOver, beside func(ctx context.Context, tx pgx.Tx) error) {
+	r.t.Helper()
+	r.seedIssues()
+	r.starts(claim.RoleImplementer)
+	for range 3 {
+		r.startFails(claim.RoleTester)
+	}
+	r.want(1, true, "after three failed starts")
+	r.change(func(ctx context.Context, tx pgx.Tx) error {
+		if err := beside(ctx, tx); err != nil {
+			return err
+		}
+		return startOver(ctx, tx, r)
+	})
+}
+
+func (r *failedPodRig) wantOnlyThreeNewFailuresToStop(role claim.Role) {
+	r.t.Helper()
+	r.startFails(role)
+	r.startFails(role)
+	r.want(1, false, "after one failed start from before the count started over, and two new ones")
+	r.startFails(role)
+	r.want(2, true, "after a third new failed start")
+}
+
+func TestAStartThatFailsWhileTheCountStartsOverIsNotInTheNewCountThoughItsAgentStartsAgainBeforeItsRecord(t *testing.T) {
+	t.Parallel()
+	for name, startOver := range waysTheCountStartsOver {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newFailedPodRig(t)
+			late := runtime.PodFailure{Issue: "LEGION-1", Claim: mustClaimToken(t, "LEGION-1", claim.RoleImplementer), WaitedIn: "uid-stuck"}
+			var recordLate func()
+			r.stopsAndStartsOver(startOver, func(ctx context.Context, tx pgx.Tx) error {
+				if err := tx.QueryRow(ctx, `select now() + interval '1 millisecond'`).Scan(&late.At); err != nil {
+					return err
+				}
+				recordLate = r.failsBeforeItsRecord(late)
+				return nil
+			})
+			r.starts(claim.RoleImplementer)
+			recordLate()
+			r.wantOnlyThreeNewFailuresToStop(claim.RoleImplementer)
+		})
+	}
+}
+
+func TestAStartFromBeforeTheCountStartedOverIsNotInTheNewCountThoughItFailsLater(t *testing.T) {
+	t.Parallel()
+	for name, startOver := range waysTheCountStartsOver {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newFailedPodRig(t)
+			late := runtime.PodFailure{Issue: "LEGION-1", Claim: mustClaimToken(t, "LEGION-1", claim.RoleImplementer), WaitedIn: "uid-stuck"}
+			r.stopsAndStartsOver(startOver, func(ctx context.Context, tx pgx.Tx) error {
+				return tx.QueryRow(ctx, `select now() + interval '1 hour'`).Scan(&late.At)
+			})
+			r.failsBeforeItsRecord(late)()
+			r.wantOnlyThreeNewFailuresToStop(claim.RoleImplementer)
+		})
+	}
+}
+
+func TestThreeFailuresFromAfterTheCountStartedOverStopTheIssueWhateverTheClockOfPostgreSQLSays(t *testing.T) {
+	t.Parallel()
+	for name, startOver := range waysTheCountStartsOver {
+		for what, freezes := range map[string]int{"three failed starts": 0, "a pod from before that freezes now, and two failed starts": 1} {
+			t.Run(name+", and then "+what, func(t *testing.T) {
+				t.Parallel()
+				r := newFailedPodRig(t)
+				made := r.now
+				r.exec(`create schema ahead`)
+				r.exec(`create function ahead.now() returns timestamptz language sql stable as $$ select pg_catalog.now() + interval '1 hour' $$`)
+				r.stopsAndStartsOver(startOver, func(ctx context.Context, tx pgx.Tx) error {
+					if _, err := tx.Exec(ctx, `select set_config('search_path', 'ahead, pg_catalog, ' || current_setting('search_path'), true)`); err != nil {
+						return err
+					}
+					var ahead bool
+					if err := tx.QueryRow(ctx, `select now() > clock_timestamp() + interval '50 minutes'`).Scan(&ahead); err != nil {
+						return err
+					}
+					if !ahead {
+						return errors.New("the clock of the transaction that starts the count over is not ahead")
+					}
+					return nil
+				})
+				r.now = time.Now().UTC().Truncate(time.Microsecond)
+				for range freezes {
+					if err := r.failures.failed(t.Context(), runtime.PodFailure{Issue: "LEGION-1", PodUID: "uid-old", Frozen: true, Created: made, At: r.now}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for range 3 - freezes {
+					r.want(1, false, "before the third new failure")
+					r.starts(claim.RoleTester)
+					r.now = r.now.Add(time.Second)
+					r.failsBeforeItsRecord(runtime.PodFailure{Issue: "LEGION-1", Claim: mustClaimToken(t, "LEGION-1", claim.RoleTester), WaitedIn: "uid-new", At: r.now})()
+				}
+				r.want(2, true, "after three new failures")
+			})
+		}
 	}
 }
 

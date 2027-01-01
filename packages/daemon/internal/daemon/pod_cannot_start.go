@@ -40,6 +40,9 @@ func (p *podFailures) failed(ctx context.Context, f runtime.PodFailure) error {
 	if w == nil {
 		return errors.New("the daemon has not read its issues yet")
 	}
+	if round, begun := w.podRounds.Load(f.Claim); begun {
+		f.Round = round.(int64)
+	}
 	recorded := func(ctx context.Context) error {
 		p.recording.Lock()
 		defer p.recording.Unlock()
@@ -65,9 +68,12 @@ func (w *workflowRuntime) recordPodFailure(ctx context.Context, tx pgx.Tx, f run
 	if f.Issue == "" || limit <= 0 {
 		return nil
 	}
-	since, err := record.PodCountSince(ctx, tx, f.Issue)
+	round, since, err := record.PodCount(ctx, tx, f.Issue)
 	if err != nil {
 		return err
+	}
+	if f.Round != 0 && f.Round != round {
+		return nil
 	}
 	var ready, turn, stopped, told time.Time
 	if err := tx.QueryRow(ctx, `select coalesce(max(last_ready), 'epoch'),
@@ -202,8 +208,13 @@ func (w *workflowRuntime) podTriesStopped(ctx context.Context, c supervise.Claim
 	if c.Issue == "" {
 		return nil
 	}
-	stopped, err := store.ReadOnly(ctx, w.pool, "read whether the tries to start an issue's pod stopped", func(ctx context.Context, tx pgx.Tx) (bool, error) {
-		return record.PodTriesStopped(ctx, tx, c.Issue)
+	var round int64
+	stopped, err := store.ReadOnly(ctx, w.pool, "read whether the tries to start an issue's pod stopped", func(ctx context.Context, tx pgx.Tx) (stopped bool, err error) {
+		if stopped, err = record.PodTriesStopped(ctx, tx, c.Issue); err != nil || stopped {
+			return stopped, err
+		}
+		round, err = record.PodRound(ctx, tx, c.Issue)
+		return false, err
 	})
 	switch {
 	case err != nil:
@@ -212,5 +223,6 @@ func (w *workflowRuntime) podTriesStopped(ctx context.Context, c supervise.Claim
 		return wait.Routine(fmt.Errorf("nothing of %s starts, because %w, until the controller or a person lets the tries go on: %w",
 			c.Issue, errPodTriesStopped, supervise.ErrLaunchWaits))
 	}
+	w.podRounds.Store(c.Token, round)
 	return nil
 }

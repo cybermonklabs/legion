@@ -62,6 +62,8 @@ The issue goes on when one of these happens:
 - The controller or a person retries one agent of the issue.
 
 - The controller asks for the issue, or for each stopped issue of the project (`POST /legion/v1/issues/retry`, with `issue` or `all`).
+  With `all`, the issues go on one after the other.
+  When the request fails at one of them, the issues before that one go on, and the same request again lets the rest go on.
 
 - An agent of the issue was ready after all.
 
@@ -69,6 +71,8 @@ The issue goes on when one of these happens:
 
 The architect and each worker then go on with the tasks and conversations that they had, and the count starts at zero.
 A failure from before then does not count, however late the daemon records it.
+A start that began before a retry, a stop or a leave does not count either, however late it fails.
+When a pod from before then stops answering later, that counts.
 
 The notice names the issue, the pod with its UID, the node, the number of failures, the last error and, for a stopped issue, the command that lets it go on.
 The daemon keeps the notice until a controller is there.

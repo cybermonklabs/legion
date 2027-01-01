@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func stoppedPodsHarness(t *testing.T) (*harness, *[]string) {
@@ -104,6 +105,78 @@ func TestTheControllerLetsTheTriesOfOneIssueOrOfAllItsIssuesGoOn(t *testing.T) {
 				t.Errorf("the tasks of %v were read again, want those of %v", *woken, tc.goOn)
 			}
 		})
+	}
+}
+
+func TestARetryOfAllIssuesEndsWellBesideATransactionThatLetsThemGoOnInTheOtherOrder(t *testing.T) {
+	t.Parallel()
+	h, _ := stoppedPodsHarness(t)
+	retryAll := IssueRetryRequest{GrantID: controllerGrant(t, h).GrantID, All: true}
+	answer := make(chan *httptest.ResponseRecorder, 1)
+	if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := record.ForgetPodFailures(ctx, tx, "LEGION-210"); err != nil {
+			return err
+		}
+		var holder int32
+		if err := tx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&holder); err != nil {
+			return err
+		}
+		go func() { answer <- h.requestUnsettled(http.MethodPost, issueRetryPath, retryAll, nil) }()
+		testwait.Eventually(t, "the retry of all issues to wait for LEGION-210", func() bool {
+			var waits bool
+			err := h.store.Pool().QueryRow(h.ctx, `select exists (select 1 from pg_stat_activity where $1 = any(pg_blocking_pids(pid)))`, holder).Scan(&waits)
+			return err == nil && waits
+		})
+		return record.ForgetPodFailures(ctx, tx, "LEGION-209")
+	}); err != nil {
+		t.Errorf("the transaction that lets LEGION-210 and then LEGION-209 go on failed beside a retry of all: %v", err)
+	}
+
+	recorder := testwait.Receive(t, "the answer of the retry of all issues", answer)
+
+	if recorder.Code != http.StatusOK {
+		t.Errorf("the retry of all beside that transaction = %d, want 200; body %s", recorder.Code, recorder.Body)
+	}
+	if stopped := podsStopped(t, h); !slices.Equal(stopped, []string{"OTHER-7"}) {
+		t.Errorf("%v stay stopped, want OTHER-7 alone", stopped)
+	}
+}
+
+func TestARetryOfAllIssuesThatFailsInTheMiddleKeepsTheIssuesBeforeItAndTheNextRetryDoesTheRest(t *testing.T) {
+	t.Parallel()
+	h, woken := stoppedPodsHarness(t)
+	exec := func(sql string) {
+		t.Helper()
+		if _, err := h.store.Pool().Exec(h.ctx, sql); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	exec(`create function refuse_pod_count() returns trigger language plpgsql as $$ begin raise exception 'the count of % is refused', new.event_id; end $$`)
+	exec(`create trigger refuse_pod_count before insert on processed_events for each row
+		when (new.source = 'pod-count-since' and new.event_id = 'LEGION-210') execute function refuse_pod_count()`)
+
+	refused(t, askIssueRetry(h, IssueRetryRequest{GrantID: controllerGrant(t, h).GrantID, All: true}), http.StatusInternalServerError, "RETRY_FAILED")
+
+	if stopped := podsStopped(t, h); !slices.Equal(stopped, []string{"LEGION-210", "OTHER-7"}) {
+		t.Errorf("after the retry that failed at LEGION-210 %v are stopped, want LEGION-210 and OTHER-7", stopped)
+	}
+	if !slices.Equal(*woken, []string{"LEGION-209"}) {
+		t.Errorf("the tasks of %v were read again, want those of LEGION-209", *woken)
+	}
+
+	exec(`drop trigger refuse_pod_count on processed_events`)
+	recorder := askIssueRetry(h, IssueRetryRequest{GrantID: controllerGrant(t, h).GrantID, All: true})
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("the second retry = %d, want 200; body %s", recorder.Code, recorder.Body)
+	}
+	var got IssueRetryResponse
+	decodeInto(t, recorder, &got)
+	if !slices.Equal(got.Issues, []string{"LEGION-210"}) || !slices.Equal(*woken, []string{"LEGION-209", "LEGION-210"}) {
+		t.Errorf("the second retry names %v and the tasks of %v were read again, want LEGION-210 and then those of both", got.Issues, *woken)
+	}
+	if stopped := podsStopped(t, h); !slices.Equal(stopped, []string{"OTHER-7"}) {
+		t.Errorf("%v stay stopped, want OTHER-7 alone", stopped)
 	}
 }
 
