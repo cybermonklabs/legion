@@ -831,11 +831,10 @@ func rawHealthConn(conn net.Conn) net.Conn {
 	return nil
 }
 
-// listenerPoolSize bounds the pool Listener and Dedicated take their connections from. Three
-// connections dial through it - the event stream relay's listener, held only while something
-// subscribes to it, the events outbox's listener, and the process's shared listener hub
+// listenerPoolSize bounds the pool Listener and Dedicated take their connections from. Two
+// connections dial through it - the events outbox's listener and the process's shared listener hub
 // (pglisten.Hub, on which the document rooms' room sync, the delivery hub and cmd/dispatch's woken
-// background loops are registered, one connection for all of their channels) - and a fourth, the
+// background loops are registered, one connection for all of their channels) - and a third, the
 // test hooks' (api/test_hooks_fanout.go), in dispatchd-test alone, the build with -tags testhooks
 // that production never runs. Each connection is hijacked as soon as it is opened, so it leaves
 // with its caller and the pool holds none between dials: what one bounds is dials in flight, not
@@ -907,7 +906,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // Exclusive takes its connection before it learns whether the lease is held, so a pass that skips
 // because the other process holds the lease holds a connection for that round trip too.
-// Thirty-three names are leased. The sixteen timer loops also record each pass in duty_passes
+// Thirty-four names are leased. The sixteen timer loops also record each pass in duty_passes
 // (migration 0115), in a row per lease and period:
 //   - delivery-reconcile: the delivery reconcile.
 //   - architecture-import: the architecture import.
@@ -949,9 +948,9 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //     goes before the BM25 counts fill in one job on one caller.
 //   - anchor-artifact-spelling-fill: the anchor artifact spelling fill
 //     (documents.RunAnchorArtifactSpellingFill).
-//   - parent-status-repair-once-ready, retire-plain-refresh-tokens and
-//     fill-review-content-hashes: the three sequential boot repairs (bootRepairJobs in
-//     cmd/dispatch), which share one caller.
+//   - parent-status-repair-once-ready, retire-plain-refresh-tokens, fill-review-content-hashes and
+//     fill-task-run-starts: the four sequential boot repairs (bootRepairJobs in cmd/dispatch),
+//     which share one caller.
 //   - merge-window-reconcile: the merge window reconcile (delivery.WindowReconcile).
 //   - merge-window-github-readiness-repair: event-driven reads that can run while a census holds its lease.
 //   - merge-window-github-readiness-sweep: the independent completeness census and check reads.
@@ -1013,7 +1012,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // reconcile one more, the merge window's evaluator one more, the BM25 counts fill and the search
 // word counts' walk one more, the anchor artifact spelling fill one more, the meaning vector fill
 // one more, the key fill one more, the check states settler one more, the HNSW freeze one more, the
-// delivery resume one more, the three sequential boot repairs one more, the three CI intake holds
+// delivery resume one more, the four sequential boot repairs one more, the three CI intake holds
 // and renewals six more, the push sender's hold and renewal two more, and the search coverage
 // report one more. The search upkeep (upkeep.LeaseCallers) and the embedding queue
 // (embedqueue.LeaseCallers) hold one hold each and renew it: four more, all of the worker role.
@@ -1324,7 +1323,7 @@ const outboxPoolSize = 2
 const registryPoolSize = 1
 
 // ListenerConnections counts the production listener rows for all roles: the shared hub, event
-// relay and outbox LISTEN. The event relay holds its listener only while subscribed.
+// relay and outbox LISTEN. The event relay opens none (RelayListenerApplicationName).
 // The test hooks' fan-out is not included because only dispatchd-test holds one.
 const ListenerConnections = int(poolKindCount - hubListener)
 

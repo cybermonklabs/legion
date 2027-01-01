@@ -227,6 +227,7 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 		kinds []string
 	}{
 		{"meaning naming the project", url.Values{"project": {project}}, []string{"issue", "ask", "message"}},
+		{"meaning naming the project and messages alone", url.Values{"project": {project}, "kind": {"message"}}, []string{"message"}},
 		{"meaning naming no project", url.Values{}, []string{"issue", "ask", "message"}},
 		{"keywords naming the project", url.Values{"q": {"charted"}, "keywords_only": {"true"}, "kind": {"document", "comment"}, "project": {project}},
 			[]string{"document", "comment"}},

@@ -58,35 +58,6 @@ func projectShares(t *testing.T, database *store.Store) map[string]float64 {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestASearchReadsWideOverProjectsOfTheWideShareAndNarrowOverSmallerOnes(t *testing.T) {
-	t.Parallel()
-	database := pathWorld(t)
-	if _, err := database.Pool.Exec(context.Background(), "analyze search_items"); err != nil {
-		t.Fatal(err)
-	}
-	shares := projectShares(t, database)
-	if shares["BIG"] < searchkit.SearchBM25WideShareForTest || shares["MID"] < searchkit.SearchBM25WideShareForTest || shares["SMALL"] <= 0 || shares["SMALL"] >= searchkit.SearchBM25WideShareForTest {
-		t.Fatalf("the fixture's shares are %v, want BIG and MID at %v or more and SMALL under it", shares, searchkit.SearchBM25WideShareForTest)
-	}
-	for _, row := range []struct {
-		name       string
-		parameters searchkit.SearchParametersForTest
-		want       searchkit.SearchBM25PathForTest
-	}{
-		{"every project", pathSearch(""), searchkit.SearchBM25WideForTest},
-		{"BIG", pathSearch("BIG"), searchkit.SearchBM25WideForTest},
-		{"MID", pathSearch("MID"), searchkit.SearchBM25WideForTest},
-		{"SMALL", pathSearch("SMALL"), searchkit.SearchBM25NarrowForTest},
-		{"SMALL and BIG", pathSearch("", "SMALL", "BIG"), searchkit.SearchBM25WideForTest},
-		{"SMALL and a project with no items", pathSearch("", "SMALL", "NONE"), searchkit.SearchBM25NarrowForTest},
-	} {
-		if got := testserver.SearchPathOf(t, database, row.parameters); got != row.want {
-			t.Errorf("a search of %s reads on path %s, want %s (shares %v)", row.name, got, row.want, shares)
-		}
-	}
-}
-
-// If this test fails because it is brittle, delete it.
 func TestASearchOfAProjectReadsNarrowWhileSearchItemsHasNoStatistics(t *testing.T) {
 	t.Parallel()
 	database := pathWorld(t)
@@ -130,6 +101,7 @@ func TestASearchNarrowedByMoreThanItsProjectsReadsNarrow(t *testing.T) {
 		{"every project, for a full member", with(pathSearch(""), func(p *searchkit.SearchParametersForTest) { (*searchkit.SearchParametersViewerForTest(p)) = full }), searchkit.SearchBM25WideForTest},
 		{"every project, of issues alone", with(pathSearch(""), func(p *searchkit.SearchParametersForTest) { (*searchkit.SearchParametersKindsForTest(p)) = issues }), searchkit.SearchBM25WideForTest},
 		{"BIG", pathSearch("BIG"), searchkit.SearchBM25WideForTest},
+		{"MID", pathSearch("MID"), searchkit.SearchBM25WideForTest},
 		{"BIG, for a restricted member who sees it", with(pathSearch("BIG"), func(p *searchkit.SearchParametersForTest) { (*searchkit.SearchParametersViewerForTest(p)) = seesBig }), searchkit.SearchBM25WideForTest},
 		{"every project, by an author", with(pathSearch(""), func(p *searchkit.SearchParametersForTest) { (*searchkit.SearchParametersAuthorForTest(p)) = "alice" }), searchkit.SearchBM25AuthorForTest},
 		{"every project, of an issue status", with(pathSearch(""), func(p *searchkit.SearchParametersForTest) { (*searchkit.SearchParametersStatusForTest(p)) = "triage" }), searchkit.SearchBM25NarrowForTest},
@@ -147,13 +119,17 @@ func TestASearchNarrowedByMoreThanItsProjectsReadsNarrow(t *testing.T) {
 		{"BIG and MID, for a restricted member who sees only SMALL", with(pathSearch("", "BIG", "MID"), func(p *searchkit.SearchParametersForTest) { (*searchkit.SearchParametersViewerForTest(p)) = restricted }), searchkit.SearchBM25NarrowForTest},
 		{"BIG and SMALL, for a restricted member who sees only BIG", with(pathSearch("", "BIG", "SMALL"), func(p *searchkit.SearchParametersForTest) { (*searchkit.SearchParametersViewerForTest(p)) = seesBig }), searchkit.SearchBM25WideForTest},
 	} {
-		for _, lists := range []core.SearchKeywordListsForTest{kindLists, oneList} {
+		for _, lists := range []searchkit.SearchKeywordListsForTest{kindLists, oneList} {
 			parameters := row.parameters
 			*searchkit.SearchParametersListsForTest(&parameters), *searchkit.SearchParametersWideRowsForTest(&parameters) = lists, 1
 			if got := testserver.SearchPathOf(t, database, parameters); got != row.want {
 				t.Errorf("a search of %s, on one list: %t, reads on path %d, want %d (shares %v)", row.name, lists == oneList, got, row.want, shares)
 			}
 		}
+	}
+	// Only the lists of each kind go by the share: the one list goes by a number of rows, and one row is enough above.
+	if got := testserver.SearchPathOf(t, database, pathSearch("SMALL")); got != searchkit.SearchBM25NarrowForTest {
+		t.Errorf("a search of SMALL reads on path %d, want %d (shares %v)", got, searchkit.SearchBM25NarrowForTest, shares)
 	}
 }
 

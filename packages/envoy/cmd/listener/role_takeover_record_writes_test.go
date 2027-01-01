@@ -93,7 +93,7 @@ func TestEveryRoleTakeoverReconcilesTheFormerHoldersKnownTopics(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newPrivateRig(t)
-			rig.relays.setOwned(false)
+			rig.relays.clearOwned(nil)
 			token := rig.namedToken(holder, "INFRA")
 			requireStatus(t, rig.subscribe(t, token, holder, kept), http.StatusOK, "the former holder's registration")
 			requireStatus(t, rig.claimAs(t, token, holder, row.role), http.StatusOK, "the original role claim")
@@ -160,7 +160,7 @@ func TestARoleClaimCompletesTheClaimantsKnownTopicReconciliation(t *testing.T) {
 	t.Parallel()
 	const target, kept, removed, role = "ses_claimant_reconcile", "notifications.team.claimant-kept", "notifications.team.claimant-removed", "reviewer"
 	rig := newPrivateRig(t)
-	rig.relays.setOwned(false)
+	rig.relays.clearOwned(nil)
 	token := rig.namedToken(target, "INFRA")
 	requireStatus(t, rig.subscribe(t, token, target, kept, removed), http.StatusOK, "the claimant's full registration")
 	before, found, err := rig.deps.known.Read(testwait.Context(t), target)

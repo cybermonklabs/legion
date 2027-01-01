@@ -98,6 +98,7 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		return boot
 	}
 	boot = collectBootAPIFeatures(env, boot, problems)
+	boot = collectBootSearchReranker(env, boot, problems)
 	signInHasNoReader(env, boot.Embedder.Place, problems)
 	collectBootEmbedqueueDevEmbedder(boot, devSignIn, problems)
 	boot = collectBootIdentityDevSignIn(env, boot, devSignIn, problems)
@@ -120,17 +121,6 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	}
 	boot = collectBootTelemetryFeatures(env, boot, problems)
 	return collectBootAgentsFeatures(env, boot, problems)
-}
-
-func strictOnOffSetting(env settingValues, name string) (bool, error) {
-	switch value := env.get(name); value {
-	case "", "off":
-		return false, nil
-	case "on":
-		return true, nil
-	default:
-		return false, fmt.Errorf("%s=%q (expected on, off or unset)", name, value)
-	}
 }
 
 func collectRoleDelivery(env settingValues, boot *bootConfig, problems *settingProblems) {

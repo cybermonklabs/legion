@@ -10,7 +10,7 @@ body: |-
   for a block whose text only another renderer version's respelling moved, which answers the owed
   version while the index is owed; a process parses each owed version once, on its first such
   read, and keeps the 32 it read last. Every other block of the document, an earlier version's row
-  standing for it or not, answers `409 BLOCK_INDEX_OWED` with `Retry-After: 30`, naming the
+  standing for it or not, answers `409 BLOCK_INDEX_OWED` with `Retry-After`, naming the
   document and the owed version. The routes are `POST /api/v1/issues/{key}/nodes/{id}/state`,
   `/settle`, `/findings` and `/pointers` (the node and its `to` and `from`),
   `POST /api/v1/issues/{key}/lenses` (`on`, `triggered_by`),

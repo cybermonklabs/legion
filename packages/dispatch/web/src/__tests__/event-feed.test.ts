@@ -1977,6 +1977,7 @@ test("a recorded result refreshes the results of the check's issue and of the re
     ["issue", "CORE-1", "full"],
     ["events", "CORE-1"],
     ["issues", "project", "CORE"],
+    ["issues", "query"],
     ["issue", "CORE-1", "results"],
     ["issues", "board", "CORE"],
   ]);
@@ -1993,6 +1994,7 @@ test("a recorded result refreshes the results of the check's issue and of the re
     ["issue", "CORE-1", "full"],
     ["events", "CORE-1"],
     ["issues", "project", "CORE"],
+    ["issues", "query"],
     ["issue", "CORE-1", "results"],
     ["issue", "CORE-9", "results"],
     ["issues", "board", "CORE"],
@@ -2012,6 +2014,7 @@ test("a recorded deploy refreshes the receiving issue's verification results", (
     ["issue", "CORE-1", "full"],
     ["events", "CORE-1"],
     ["issues", "project", "CORE"],
+    ["issues", "query"],
     ["issue", "CORE-1", "results"],
     ["issues", "board", "CORE"],
   ]);
@@ -2024,6 +2027,7 @@ test("closing a pull request does not refresh verification results", () => {
     { exact: true, queryKey: ["issue", "CORE-1", "full"] },
     { queryKey: ["events", "CORE-1"] },
     { queryKey: ["issues", "project", "CORE"] },
+    { queryKey: ["issues", "query"], when: expect.any(Function) },
     { queryKey: ["issues", "board", "CORE"], when: expect.any(Function) },
   ]);
 });
@@ -2041,6 +2045,7 @@ test("a retracted result refreshes the results of the check's issue and of the r
     ["issue", "CORE-1", "full"],
     ["events", "CORE-1"],
     ["issues", "project", "CORE"],
+    ["issues", "query"],
     ["issue", "CORE-1", "results"],
     ["issue", "CORE-9", "results"],
     ["issues", "board", "CORE"],
@@ -2055,6 +2060,7 @@ test("a result without a visible recording issue refreshes only the check's resu
       ["issue", "CORE-1", "full"],
       ["events", "CORE-1"],
       ["issues", "project", "CORE"],
+      ["issues", "query"],
       ["issue", "CORE-1", "results"],
       ["issues", "board", "CORE"],
     ]);
@@ -2344,10 +2350,38 @@ function reloadsOnLive(incoming: DispatchEvent): string[] {
   }
 }
 
-test("references.published refreshes nothing and requests no reload", () => {
+test("references.published refreshes each read that its document's index can change, and requests no reload", () => {
   const incoming = eventsByType["references.published"];
-  expect(eventRefreshTargets(incoming, "alice")).toEqual([]);
   expect(reloadsOnLive(incoming)).toEqual([]);
+
+  const behindOn = (id: string) => ({
+    index_owed: { documents: [{ artifact_id: id, issue: "CORE-9", slug: "plan-md" }] },
+  });
+  const queryClient = new QueryClient();
+  queryClient.setQueryData(["artifacts", "HOLDS-1"], [{ id: "artifact-3" }]);
+  queryClient.setQueryData(["artifacts", "OTHER-1"], [{ id: "artifact-4" }]);
+  const reads: [QueryKey, unknown][] = [
+    [["issue", "HOLDS-1", "coverage"], {}],
+    [["issue", "HOLDS-1", "references", "out"], {}],
+    [["issue", "HOLDS-1", "results", "standing", true], {}],
+    [["decisions", "HOLDS-1"], {}],
+    [["issue", "BEHIND-1", "coverage"], behindOn("artifact-3")],
+    [["issue", "BEHIND-2", "coverage"], { index_owed: { documents: [], more: 2 } }],
+    [["reference-targets", ["owed"]], { targets: [{ index_owed: true, ref: "owed" }] }],
+    [
+      ["priorities", "owed"],
+      { items: [{ description_references: [{ index_owed: true, ref: "owed" }] }] },
+    ],
+    [["reference-targets", ["whole"]], { targets: [{ ref: "whole" }] }],
+    [["priorities", "whole"], { items: [{ description_references: [{ ref: "whole" }] }] }],
+    [["issue", "HOLDS-1", "steps"], {}],
+    [["issue", "OTHER-1", "coverage"], behindOn("artifact-4")],
+    [["decisions", "OTHER-1"], {}],
+  ];
+  for (const [queryKey, answer] of reads) queryClient.setQueryData(queryKey, answer);
+  refreshQueries(queryClient, eventRefreshTargets(incoming, "alice"));
+  const refreshed = reads.filter(([key]) => queryClient.getQueryState(key)?.isInvalidated === true);
+  expect(refreshed.map(([key]) => key)).toEqual(reads.slice(0, 8).map(([key]) => key));
 });
 
 test("a controller feed copy refreshes no reads and requests no reload", () => {

@@ -167,7 +167,7 @@ func endRelayFirst(t *testing.T, rig *expiryRig, _ relayRead) {
 
 func (r *expiryRig) endRelay(t *testing.T) {
 	t.Helper()
-	r.relays.setOwned(false)
+	r.relays.clearOwned(nil)
 	testwait.Eventually(t, "the session's relay and its judgements to end", func() bool {
 		r.relays.framesMu.Lock()
 		records := len(r.relays.records)
@@ -593,6 +593,8 @@ func TestAMessageThatAnotherListenerShowedAfterItWasWithheldIsTold(t *testing.T)
 			if row.ended {
 				frame = rig.nextShown(t, standIn, frame)
 				rig.removeConsumer(t)
+				awaitLines(t, rig.relayRig, relayFoundNoConsumer, rig.sessionID, 1)
+				rig.setClock(rig.now().Add(relayMissingBound))
 				testwait.Eventually(t, "the run of the session's relay to end", func() bool {
 					rig.relays.runs.mu.Lock()
 					defer rig.relays.runs.mu.Unlock()

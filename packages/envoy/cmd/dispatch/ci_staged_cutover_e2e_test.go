@@ -40,7 +40,7 @@ func TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback(t *testing.T)
 	s.env["DISPATCH_PPROF_PORT"] = "0"
 	legacy := makeCIStateBucket(t, s.natsURL)
 	t.Cleanup(legacy.StopWatch)
-	if err := recordLegacyActionsRun(t.Context(), legacy, strconv.Itoa(bootReadsPulls[0].number), bootReadsH1, "success", s.base); err != nil {
+	if err := recordLegacyActionsRun(t.Context(), legacy, strconv.Itoa(bootReadsPulls[0].number), bootReadsH1, s.base); err != nil {
 		t.Fatalf("record a successful check in the listener's legacy CI store: %v", err)
 	}
 	legacyRun := bootReadsRunObject(bootReadsH1, bootReadsRunR2, bootReadsSuiteU, bootReadsWorkflowU, bootReadsNameR2,
@@ -230,7 +230,7 @@ func TestKeylessLoginSettlesCurrentHeadsWhenTheirLegacyCIExpires(t *testing.T) {
 	record := func(t *testing.T, conclusion string) {
 		t.Helper()
 		written = time.Now()
-		if err := recordLegacyActionsRun(ctx, legacy, number, pull.head, conclusion, s.base); err != nil {
+		if err := recordCutoverLegacyActionsRun(ctx, legacy, number, pull.head, conclusion, s.base); err != nil {
 			t.Fatalf("write the sole legacy CI record: %v", err)
 		}
 	}
@@ -339,7 +339,7 @@ func TestKeylessLoginSettlesCurrentHeadsWhenTheirLegacyCIExpires(t *testing.T) {
 	}
 }
 
-func recordLegacyActionsRun(ctx context.Context, legacy *cirecordtest.Store, number, head, conclusion string, started time.Time) error {
+func recordCutoverLegacyActionsRun(ctx context.Context, legacy *cirecordtest.Store, number, head, conclusion string, started time.Time) error {
 	suite := strconv.FormatInt(bootReadsSuiteU, 10)
 	observed := time.Now().UTC().Format(time.RFC3339Nano)
 	if _, err := legacy.RecordSuiteEvent(ctx, contracts.SuiteEventObservation{

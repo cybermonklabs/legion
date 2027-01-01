@@ -44,6 +44,7 @@ export interface Heartbeat {
   readonly unpushedReadAt: number;
   readonly refused: boolean;
   readonly unfit: string | undefined;
+  readonly refusedBeat: number;
 }
 
 export interface HeartbeatStep {
@@ -72,6 +73,7 @@ export function newHeartbeat(): Heartbeat {
     unpushedReadAt: 0,
     refused: false,
     unfit: undefined,
+    refusedBeat: 0,
   };
 }
 
@@ -116,7 +118,7 @@ export function heartbeatStep(
     tell.push({ kind: "presence-silent", since: silentAt - SILENT_MS });
     state = { ...state, silent: true };
   }
-  const isUnpushed = standsNone(state);
+  const isUnpushed = state.up && standsNone(state);
   const readRoleMail = isUnpushed && now >= state.unpushedReadAt;
   if (readRoleMail) state = { ...state, unpushedReadAt: now + SESSION_HEARTBEAT_MS };
   const due = [
@@ -171,11 +173,14 @@ function taken(
         return { ...state, againAt: undefined, ending: isLastWord ? "done" : state.ending };
       }
       const { open, since } = state;
+      const isRefused = answer.result === "refused" || answer.result === "unfit";
+      const refusedBeat = Math.max(state.refusedBeat, isRefused ? beat : 0);
       if (beat !== open?.beat) {
         const sent = state.presences.find((one) => one.beat === beat);
         const isInTime = sent !== undefined && now < sent.at + ANSWER_MAX_MS;
-        const stands = isInTime && since !== undefined && answer.result === "stands";
-        if (!stands || !standsNone(state)) return { ...state, presences };
+        const isNewest = since !== undefined && beat > refusedBeat;
+        const stands = isInTime && isNewest && answer.result === "stands";
+        if (!stands) return { ...state, presences, refusedBeat };
         if (state.silent) tell.push({ kind: "presence-answers" });
         return { ...state, presences, since: open?.at, ...STANDS };
       }
@@ -199,6 +204,7 @@ function taken(
         tries: 0,
         since: undefined,
         unfit: undefined,
+        refusedBeat,
       };
       if (answer.result === "unfit") {
         const { field } = answer;
