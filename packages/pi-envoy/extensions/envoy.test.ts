@@ -4136,6 +4136,113 @@ describe("envoy OMP extension", () => {
     }
   });
 
+  test.each([
+    {
+      name: "a session that the host leaves while Dispatch stores its 1 and then resumes stores 0 while the last 0 of its earlier run is not answered",
+      shutsDown: false,
+    },
+    {
+      name: "a session that the host leaves while Dispatch stores its 1, then resumes and at once shuts down while the last 0 of its earlier run waits for a 503 at 250 ms, stores 0 when the shutdown returns",
+      shutsDown: true,
+    },
+  ])("$name", async ({ shutsDown }) => {
+    const slug = shutsDown ? "held-resume-shutdown" : "held-resume-view";
+    const stored = new Map<string, unknown>();
+    const departing = Promise.withResolvers<Response>();
+    const last = { asked: false, count: undefined as unknown, answered: false };
+    let hasLeft = false;
+    let host = "ses_delivery";
+    const { agent, context, fixture } = await bootDirectSession(slug, {
+      accept: () => ({ accepted: true, body: DIRECT_MESSAGE_BODY }),
+      idle: () => true,
+      hostSessionID: () => host,
+      dispatch: async (url, init) => {
+        const session = init?.method === "PATCH" ? HELD_REPORT.exec(url.pathname)?.[1] : undefined;
+        if (session === undefined) return undefined;
+        const { held_messages: held } = JSON.parse(init?.body?.toString() ?? "{}");
+        let answer = Response.json({ outcome: "changed" });
+        if (session === "ses_delivery" && hasLeft && !last.asked) {
+          last.asked = true;
+          last.count = held?.count;
+          answer = await departing.promise;
+          last.answered = true;
+        }
+        if (answer.ok) stored.set(session, held?.count);
+        return answer;
+      },
+    });
+    const push = fixture.entries.push;
+    const unsaved = Promise.withResolvers<void>();
+    const append = spyOn(fixture.entries, "push").mockImplementation((...entries) => {
+      if (
+        entries.some(
+          (entry) =>
+            entry.customType === HOST_RECORD_ENTRY &&
+            JSON.stringify(entry.data).includes(DIRECT_MESSAGE_ID)
+        )
+      ) {
+        unsaved.resolve();
+        throw new Error("the Send's attempt could not be written");
+      }
+      return push.apply(fixture.entries, entries);
+    });
+    const switchTo = (session: string, reason: "new" | "resume") => {
+      host = session;
+      return fixture.handlers.get("session_switch")?.({ reason }, context);
+    };
+    try {
+      await until("the start's report", () => stored.has("ses_delivery"));
+      await onPassClock(async (clock) => {
+        agent.push(
+          directDispatchEnvelope("steer", slug, { messageID: DIRECT_MESSAGE_ID }),
+          `_INBOX.${slug}.0`
+        );
+        await clock.waitOn("the Send's attempt to fail its save", unsaved.promise);
+        await clock.steppingUntil(
+          "Dispatch to store the held Send",
+          () => stored.get("ses_delivery") === 1,
+          30_000,
+          250
+        );
+        hasLeft = true;
+        await clock.stepping(
+          "the host to leave",
+          switchTo("ses_held_elsewhere", "new"),
+          60_000,
+          10
+        );
+        await clock.steppingUntil("the last 0 of the earlier run", () => last.asked, 30_000, 10);
+        append.mockRestore();
+        await clock.stepping("the host to resume", switchTo("ses_delivery", "resume"), 60_000, 10);
+        if (!shutsDown) {
+          await clock.steps(5_000, 250);
+          expect({ stored: stored.get("ses_delivery"), isLastAnswered: last.answered }).toEqual({
+            stored: 0,
+            isLastAnswered: false,
+          });
+        }
+      });
+      if (shutsDown) {
+        await shutdownOnFakeClock(() => {
+          setTimeout(() => {
+            departing.resolve(
+              Response.json({ code: "UNAVAILABLE", error: "starting" }, { status: 503 })
+            );
+          }, 250);
+          return fixture.handlers.get("session_shutdown")?.({}, context);
+        });
+      }
+      expect(last).toMatchObject({ asked: true, count: 0 });
+      expect(stored.get("ses_delivery")).toBe(0);
+    } finally {
+      append.mockRestore();
+      departing.resolve(Response.json({ outcome: "changed" }));
+    }
+    if (!shutsDown) {
+      await shutdownOnFakeClock(() => fixture.handlers.get("session_shutdown")?.({}, context));
+    }
+  });
+
   test("a start's report that Dispatch does not answer takes nothing of the shutdown's time", async () => {
     let asked = 0;
     const { context, fixture } = await bootDirectSession("held-report-shutdown", {
