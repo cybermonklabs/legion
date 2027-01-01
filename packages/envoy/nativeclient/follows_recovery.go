@@ -161,6 +161,9 @@ func (f *follows) hasDueChange(now time.Time) bool {
 }
 
 func (f *follows) goes(now time.Time) bool {
+	if f.awaitsIDs {
+		return false
+	}
 	switch f.state() {
 	case listEnds:
 		return !f.ended
