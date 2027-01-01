@@ -202,7 +202,7 @@ func TestTheItemVectorMigrationChangesEachTableOfAProject(t *testing.T) {
 	execFixture(t, ctx, db, "leave the check of its vectors open", `create table public.`+attached.partition+meaningVectorUncheckedSuffix+` as select ''::text as kind, ''::text as id`)
 	apart := seedPartitionedProject(t, db, "MVAPART", 3)
 	if err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
-		next, err := attachMeaningVectorPartitionInTx(ctx, tx, apart.key, 1)
+		next, err := attachMeaningVectorPartitionAtOnce(ctx, tx, apart.key, 1)
 		if err == nil && next != fillMeaningVectors {
 			t.Errorf("with more vectors than a batch the next step is %d, want %d, and the table apart", next, fillMeaningVectors)
 		}
