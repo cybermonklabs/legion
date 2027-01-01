@@ -7,6 +7,8 @@ body: |-
   refusal made the session forget when the agent had subscribed, so the older request ended the
   topic. The same holds after a move back to the listener's relay, and for a session on the relay
   where Envoy refuses the other spelling to another process of the same session.
+  A subscription that Envoy refuses still counts as the agent's newer request for the topic: a
+  person's request from before it does not end the spelling that the session still follows.
 time: 2027-01-01T21:50:00Z
 custom:
   Issue: INFRA-9352
