@@ -58,10 +58,10 @@ func TestACloseOfAnIssueNestedPastTheDepthLimitIsRefusedForTheLimit(t *testing.T
 }
 
 // TestAV2WriteToAnIssueNestedPastTheDepthLimitIsRefusedForTheLimit holds each v2 write that loads the
-// issue before it writes it to the same refusal, which v2 answers as 409 PARENT_TOO_DEEP. The test
-// server fails a v2 write that answers a code its route does not declare, so each of these routes must
-// declare the code. Each refusal writes one server log line that names the issue and the cause, and the
-// issue stays open.
+// issue before it writes it, and the v2 close, which reads the issue's close checks before that, to the
+// same refusal, which v2 answers as 409 PARENT_TOO_DEEP. The test server fails a v2 write that answers a
+// code its route does not declare, so each of these routes must declare the code. Each refusal writes
+// one server log line that names the issue and the cause, and the issue stays open.
 func TestAV2WriteToAnIssueNestedPastTheDepthLimitIsRefusedForTheLimit(t *testing.T) {
 	t.Parallel()
 	logged, logger := apitest.ServerLog()
@@ -77,6 +77,9 @@ func TestAV2WriteToAnIssueNestedPastTheDepthLimitIsRefusedForTheLimit(t *testing
 			return map[string]any{"status": "done", "expected_sequence": apitest.ReadMarkedIssueState(t, database, past).LastSeq, "write_id": uuid.NewString()}
 		}},
 		{"claim", http.MethodPut, "/api/v2/issues/" + past + "/claim", func() any { return map[string]any{} }},
+		{"close", http.MethodPost, "/api/v2/issues/" + past + "/close", func() any {
+			return map[string]any{"request_id": uuid.NewString(), "expected_revision": apitest.IssueLastSeq(t, database, past)}
+		}},
 	} {
 		before := chainPastLimitLines(logged, past)
 		refused := apitest.DispatchRequest(t, handler, write.method, write.path, write.body(), "alice")
