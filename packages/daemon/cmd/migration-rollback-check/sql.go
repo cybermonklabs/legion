@@ -923,25 +923,16 @@ func publicNames(stmt *pgquery.Node, names map[string]bool) {
 	case *pgquery.Node_CreateStmt:
 		relation(typed.CreateStmt.GetRelation())
 	case *pgquery.Node_CreateForeignTableStmt:
-		relation(typed.CreateForeignTableStmt.GetBaseStmt().GetRelation())
 	case *pgquery.Node_CreateTableAsStmt:
-		relation(typed.CreateTableAsStmt.GetInto().GetRel())
 	case *pgquery.Node_ViewStmt:
-		relation(typed.ViewStmt.GetView())
 	case *pgquery.Node_CreateSeqStmt:
-		relation(typed.CreateSeqStmt.GetSequence())
 	case *pgquery.Node_IndexStmt:
-		if table := typed.IndexStmt.GetRelation(); table.GetRelpersistence() != "t" {
-			add(table.GetSchemaname(), typed.IndexStmt.GetIdxname())
-		}
 	case *pgquery.Node_CompositeTypeStmt:
 		relation(typed.CompositeTypeStmt.GetTypevar())
 	case *pgquery.Node_CreateEnumStmt:
 		add(split(typed.CreateEnumStmt.GetTypeName()))
 	case *pgquery.Node_CreateDomainStmt:
-		add(split(typed.CreateDomainStmt.GetDomainname()))
 	case *pgquery.Node_CreateRangeStmt:
-		add(split(typed.CreateRangeStmt.GetTypeName()))
 	case *pgquery.Node_DefineStmt:
 		if typed.DefineStmt.GetKind() == pgquery.ObjectType_OBJECT_TYPE {
 			add(split(typed.DefineStmt.GetDefnames()))
@@ -953,21 +944,8 @@ func publicNames(stmt *pgquery.Node, names map[string]bool) {
 			remove(rename.GetRelation().GetSchemaname(), rename.GetRelation().GetRelname())
 			add(rename.GetRelation().GetSchemaname(), rename.GetNewname())
 		case types[rename.GetRenameType()]:
-			schema, name := split(rename.GetObject().GetList().GetItems())
-			remove(schema, name)
-			add(schema, rename.GetNewname())
 		}
 	case *pgquery.Node_AlterObjectSchemaStmt:
-		move := typed.AlterObjectSchemaStmt
-		switch {
-		case relations[move.GetObjectType()]:
-			remove(move.GetRelation().GetSchemaname(), move.GetRelation().GetRelname())
-			add(move.GetNewschema(), move.GetRelation().GetRelname())
-		case types[move.GetObjectType()]:
-			schema, name := split(move.GetObject().GetList().GetItems())
-			remove(schema, name)
-			add(move.GetNewschema(), name)
-		}
 	case *pgquery.Node_DropStmt:
 		drop := typed.DropStmt
 		if !relations[drop.GetRemoveType()] && !types[drop.GetRemoveType()] {
@@ -975,9 +953,6 @@ func publicNames(stmt *pgquery.Node, names map[string]bool) {
 		}
 		for _, object := range drop.GetObjects() {
 			items := object.GetList().GetItems()
-			if typeName := object.GetTypeName(); typeName != nil {
-				items = typeName.GetNames()
-			}
 			remove(split(items))
 		}
 	}
