@@ -59,6 +59,17 @@ type stackStandIn struct {
 	bypassStatus        int
 	protection          *standProtection
 
+	// requiredLag is the number of reads of a head's check runs that show neither ci nor the
+	// window's check there, as when GitHub's CI and the window post them some time after the
+	// head; with a lag, GitHub refuses to merge a head until a read has shown them. ciMissing
+	// keeps ci off every head, and windowApp names the App whose window's check shows (the
+	// target's window App when 0). wait bounds the run's waits (30 seconds when 0).
+	requiredLag int
+	ciMissing   bool
+	windowApp   int64
+	wait        time.Duration
+	checkReads  map[string]int
+
 	commits   map[string]standCommit
 	trees     map[string][]string
 	branches  map[string]string
@@ -115,7 +126,7 @@ func newStackStandIn(t *testing.T) *stackStandIn {
 		t: t, commits: map[string]standCommit{"base": {tree: "tree()"}}, trees: map[string][]string{"tree()": nil},
 		branches: map[string]string{}, prs: map[int]*standPR{}, stacks: map[int][]int{}, checks: map[string][]standCheck{},
 		checkApps: map[int]int64{}, asyncs: map[string]*standAsync{}, reviews: map[int][]standReview{}, main: "base",
-		reviewToken: standReviewToken, authorToken: standAuthorToken, target: standTarget, productionID: standProductionID,
+		reviewToken: standReviewToken, authorToken: standAuthorToken, target: standTarget, productionID: standProductionID, checkReads: map[string]int{},
 	}
 }
 
@@ -158,6 +169,38 @@ func (s *stackStandIn) appPassed(head string) bool {
 	return last == "success"
 }
 
+// besideShown reports whether GitHub shows ci and the window's check at head yet.
+func (s *stackStandIn) besideShown(head string) bool {
+	return s.requiredLag == 0 || s.checkReads[head] > s.requiredLag
+}
+
+// besideRuns are the runs of ci and the window's check that GitHub shows at head.
+func (s *stackStandIn) besideRuns(head string) []any {
+	if !s.besideShown(head) {
+		return nil
+	}
+	run := func(id int, name string, app int64) map[string]any {
+		return map[string]any{"id": id, "name": name, "head_sha": head, "status": "completed", "conclusion": "success", "completed_at": time.Now().UTC().Truncate(time.Second), "app": map[string]any{"id": app}}
+	}
+	var runs []any
+	if !s.ciMissing {
+		runs = append(runs, run(800000+2*len(s.checkReads), stackCICheck, s.target.CIAppID))
+	}
+	return append(runs, run(800001+2*len(s.checkReads), s.target.WindowCheck, cmp.Or(s.windowApp, s.target.WindowAppID)))
+}
+
+// besideRefusal is GitHub's refusal to merge head while ci or the window's check has not passed
+// there from its App, or "".
+func (s *stackStandIn) besideRefusal(head string) string {
+	switch {
+	case !s.besideShown(head) || s.ciMissing:
+		return `Required status check "` + stackCICheck + `" is expected.`
+	case cmp.Or(s.windowApp, s.target.WindowAppID) != s.target.WindowAppID:
+		return `Required status check "` + s.target.WindowCheck + `" was not set by the expected GitHub app.`
+	}
+	return ""
+}
+
 func (s *stackStandIn) approved(n int) bool {
 	return !s.ignoreReviews && slices.ContainsFunc(s.reviews[n], func(r standReview) bool {
 		return r.state == "APPROVED" && r.login != s.prs[n].author
@@ -194,6 +237,10 @@ func (s *stackStandIn) resolve(a *standAsync) {
 			a.status, a.message = "failed", approvalRefusal
 			return
 		}
+		if refusal := s.besideRefusal(s.prs[n].head); refusal != "" {
+			a.status, a.message = "failed", refusal
+			return
+		}
 	}
 	for _, n := range a.layers {
 		s.land(n, a.squash)
@@ -220,13 +267,16 @@ func (s *stackStandIn) probeRefusal() string {
 	return strings.Replace(probeRefusal, `"merge-bot"`, strconv.Quote(s.target.CheckName), 1)
 }
 
-// renamed rewrites legion's recorded rules for the stand-in's operator: its check, App and branch.
+// renamed rewrites legion's recorded rules for the stand-in's operator: its checks, their Apps and
+// its branch.
 func (s *stackStandIn) renamed(rules any) any {
 	b, err := json.Marshal(rules)
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	text := strings.NewReplacer(`"merge-bot"`, strconv.Quote(s.target.CheckName), "5341240", strconv.FormatInt(s.target.AppID, 10)).Replace(string(b))
+	text := strings.NewReplacer(`"merge-bot"`, strconv.Quote(s.target.CheckName), "5341240", strconv.FormatInt(s.target.AppID, 10),
+		`"merge-window"`, strconv.Quote(s.target.WindowCheck), "5341305", strconv.FormatInt(s.target.WindowAppID, 10),
+		"15368", strconv.FormatInt(s.target.CIAppID, 10)).Replace(string(b))
 	var out any
 	if err := json.Unmarshal([]byte(text), &out); err != nil {
 		s.t.Fatal(err)
@@ -451,6 +501,14 @@ func (s *stackStandIn) handler() http.HandlerFunc {
 				return
 			}
 			answer(http.StatusOK, map[string]any{"id": number(), "name": s.target.CheckName, "app": map[string]any{"id": app, "slug": "legion-implementer"}})
+		case len(parts) == 3 && parts[0] == "commits" && parts[2] == "check-runs" && r.Method == http.MethodGet:
+			head := parts[1]
+			s.checkReads[head]++
+			runs := s.besideRuns(head)
+			for i, check := range s.checks[head] {
+				runs = append(runs, map[string]any{"id": 700000 + i, "name": s.target.CheckName, "head_sha": head, "status": "completed", "conclusion": check.conclusion, "app": map[string]any{"id": check.app, "slug": "legion-implementer"}})
+			}
+			answer(http.StatusOK, map[string]any{"total_count": len(runs), "check_runs": append([]any{}, runs...)})
 		case len(parts) == 3 && parts[0] == "pulls" && parts[2] == "merge-async" && r.Method == http.MethodPut:
 			n := number()
 			body["number"] = n
@@ -500,6 +558,8 @@ func (s *stackStandIn) handler() http.HandlerFunc {
 				answer(http.StatusMethodNotAllowed, map[string]string{"message": "Repository rule violations found\n\n" + s.probeRefusal() + "\n\n", "status": "405"})
 			case !s.approved(n):
 				answer(http.StatusMethodNotAllowed, map[string]string{"message": "Repository rule violations found\n\n" + approvalRefusal + "\n\n", "status": "405"})
+			case s.besideRefusal(pr.head) != "":
+				answer(http.StatusMethodNotAllowed, map[string]string{"message": "Repository rule violations found\n\n" + s.besideRefusal(pr.head) + "\n\n", "status": "405"})
 			default:
 				s.land(n, true)
 				answer(http.StatusOK, map[string]any{"sha": s.main, "merged": true, "message": "Pull Request successfully merged"})
@@ -534,7 +594,7 @@ type stackRunOutput struct {
 
 func runStackAndReplay(t *testing.T, s *stackStandIn) (stackRunOutput, stackRunOutput) {
 	t.Helper()
-	fastStackBounds(t, 30*time.Second)
+	fastStackBounds(t, cmp.Or(s.wait, 30*time.Second))
 	server := httptest.NewServer(s.handler())
 	defer server.Close()
 	t.Setenv("GH_TOKEN", standToken)
@@ -779,6 +839,9 @@ func TestGithubStackStandIn(t *testing.T) {
 		s := newStackStandIn(t)
 		s.moveMainAfterPlain = true
 		code, out, _ := runStackAgainst(t, s)
+		if len(s.prs) < 4 {
+			t.Fatalf("live exit %d with %d pull requests, want the group's 4: %s", code, len(s.prs), out)
+		}
 		layerPosts := 0
 		for n := 2; n <= 4; n++ {
 			layerPosts += len(s.checks[s.prs[n].head])
@@ -791,6 +854,9 @@ func TestGithubStackStandIn(t *testing.T) {
 		s := newStackStandIn(t)
 		s.refusePlain = true
 		code, out, replay := runStackAgainst(t, s)
+		if len(s.prs) == 0 {
+			t.Fatalf("live exit %d, replay exit %d, and no pull request: %s", code, replay, out)
+		}
 		checks := s.checks[s.prs[1].head]
 		if code != 1 || replay != 1 || len(checks) < 2 || checks[len(checks)-1].conclusion != "failure" || !strings.Contains(out, "GitHub refused the plain merge of #1") {
 			t.Fatalf("live exit %d, replay exit %d, checks on #1's head %v: %s", code, replay, checks, out)
@@ -821,6 +887,68 @@ func TestGithubStackStandIn(t *testing.T) {
 			t.Fatalf("live exit %d, replay exit %d, writes %v: %s", code, replay, writes, out)
 		}
 	})
+	t.Run("main's rules that require merge-bot alone refuse the run before any write", func(t *testing.T) {
+		s := newStackStandIn(t)
+		rules := readFixture[map[string]any](t, "github-stack", "pass")["main_rules"].([]any)
+		stackValue(rules, 1, "parameters").(map[string]any)["required_status_checks"] = []any{map[string]any{"context": "merge-bot", "integration_id": 5341240}}
+		s.rules = rules
+		code, out, replay := runStackAgainst(t, s)
+		writes := slices.DeleteFunc(slices.Clone(s.requests), func(r string) bool { return strings.HasPrefix(r, "GET ") })
+		if code != 3 || replay != 3 || len(writes) != 0 || !strings.Contains(out, "main's rules do not require ci from App 15368") || !strings.Contains(out, "main's rules do not require merge-window from App 5341305") {
+			t.Fatalf("live exit %d, replay exit %d, writes %v: %s", code, replay, writes, out)
+		}
+	})
+	t.Run("ci and the window's check that GitHub shows late: the run reads each head until both pass, before its merge call", func(t *testing.T) {
+		s := newStackStandIn(t)
+		s.requiredLag = 2
+		code, out, replay := runStackAgainst(t, s)
+		if code != 0 || replay != 0 || len(s.merged()) != 4 {
+			t.Fatalf("live exit %d, replay exit %d, merged %v: %s", code, replay, s.merged(), out)
+		}
+		// The plain pull request's merge and the group's one call come after the third read of each
+		// head they need, the first that shows both checks.
+		for _, call := range []struct {
+			merge string
+			pulls []int
+		}{{"PUT /repos/acme/spike/pulls/1/merge", []int{1}}, {"PUT /repos/acme/spike/pulls/4/merge-async", []int{2, 3, 4}}} {
+			at := slices.Index(s.requests, call.merge)
+			for _, n := range call.pulls {
+				read := s.nthRequest("GET /repos/acme/spike/commits/"+s.prs[n].head+"/check-runs", s.requiredLag+1)
+				if at < 0 || read < 0 || read > at {
+					t.Errorf("%s at request %d, and the read of #%d's head %s that shows ci and merge-window at request %d", call.merge, at, n, s.prs[n].head, read)
+				}
+			}
+		}
+		for n := 5; n <= 10; n++ {
+			if head := s.prs[n].head; s.checkReads[head] <= s.requiredLag {
+				t.Errorf("negative case #%d's head %s read %d times, so its call came before ci and merge-window showed", n, head, s.checkReads[head])
+			}
+		}
+	})
+	for _, tc := range []struct {
+		name, want string
+		knob       func(*stackStandIn)
+	}{
+		{"a window's check that the bot's App posts, not the window's App,", "#1: merge-window from App 5341305 has not passed at head ", func(s *stackStandIn) { s.windowApp = s.target.AppID }},
+		{"a head where ci never shows", "#1: ci from App 15368 has not passed at head ", func(s *stackStandIn) { s.ciMissing = true }},
+	} {
+		t.Run(tc.name+" stops the run before its first merge call, and leaves merge-bot failure on the plain head", func(t *testing.T) {
+			s := newStackStandIn(t)
+			s.wait = 200 * time.Millisecond
+			tc.knob(s)
+			code, out, _ := runStackAgainst(t, s)
+			if len(s.prs) == 0 {
+				t.Fatalf("live exit %d, and no pull request: %s", code, out)
+			}
+			calls := slices.DeleteFunc(slices.Clone(s.requests), func(r string) bool {
+				return !strings.HasSuffix(r, "/merge") && !strings.HasSuffix(r, "/merge-async")
+			})
+			checks := s.checks[s.prs[1].head]
+			if code != 3 || len(calls) != 0 || len(checks) < 2 || checks[len(checks)-1].conclusion != "failure" || !strings.Contains(out, tc.want+s.prs[1].head) {
+				t.Fatalf("live exit %d, merge calls %v, checks on #1's head %v: %s", code, calls, checks, out)
+			}
+		})
+	}
 	for _, tc := range []struct {
 		name, fault string
 		edit        func(*stackStandIn)
@@ -917,6 +1045,18 @@ func TestGithubStackStandInFaults(t *testing.T) {
 			}
 		})
 	}
+}
+
+// nthRequest is the index of the nth request (from 1) that equals request, or -1.
+func (s *stackStandIn) nthRequest(request string, nth int) int {
+	for i, r := range s.requests {
+		if r == request {
+			if nth--; nth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
 }
 
 func (s *stackStandIn) readsOf(prefix string) ([]string, bool) {

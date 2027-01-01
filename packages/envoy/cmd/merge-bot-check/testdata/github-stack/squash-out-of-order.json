@@ -25,7 +25,11 @@
       "parameters": {
         "strict_required_status_checks_policy": false,
         "do_not_enforce_on_create": false,
-        "required_status_checks": [{ "context": "merge-bot", "integration_id": 5341240 }]
+        "required_status_checks": [
+          { "context": "merge-bot", "integration_id": 5341240 },
+          { "context": "ci", "integration_id": 15368 },
+          { "context": "merge-window", "integration_id": 5341305 }
+        ]
       },
       "ruleset_source_type": "Repository",
       "ruleset_source": "cybermonklabs/merge-queue-spike",
@@ -326,7 +330,57 @@
         }
       ],
       "failure_posts": [],
-      "merge_commits": []
+      "merge_commits": [],
+      "required_reads": [
+        {
+          "head": "25e034ca814a0f9f84d72d70508ef23b580f3e33",
+          "at": "2026-12-18T03:43:44.500Z",
+          "runs": [
+            {
+              "id": 8100000169,
+              "name": "ci",
+              "status": "completed",
+              "conclusion": "success",
+              "completed_at": "2026-12-18T03:43:39.900Z",
+              "head_sha": "25e034ca814a0f9f84d72d70508ef23b580f3e33",
+              "app": { "id": 15368 }
+            },
+            {
+              "id": 8100000170,
+              "name": "merge-window",
+              "status": "completed",
+              "conclusion": "success",
+              "completed_at": "2026-12-18T03:43:39.900Z",
+              "head_sha": "25e034ca814a0f9f84d72d70508ef23b580f3e33",
+              "app": { "id": 5341305 }
+            }
+          ]
+        },
+        {
+          "head": "1a0fef4375e5e72acb4845bb799ed6c5853e2605",
+          "at": "2026-12-18T03:43:44.500Z",
+          "runs": [
+            {
+              "id": 8100000171,
+              "name": "ci",
+              "status": "completed",
+              "conclusion": "success",
+              "completed_at": "2026-12-18T03:43:39.900Z",
+              "head_sha": "1a0fef4375e5e72acb4845bb799ed6c5853e2605",
+              "app": { "id": 15368 }
+            },
+            {
+              "id": 8100000172,
+              "name": "merge-window",
+              "status": "completed",
+              "conclusion": "success",
+              "completed_at": "2026-12-18T03:43:39.900Z",
+              "head_sha": "1a0fef4375e5e72acb4845bb799ed6c5853e2605",
+              "app": { "id": 5341305 }
+            }
+          ]
+        }
+      ]
     },
     {
       "name": "lower-layer-unchecked",
@@ -409,7 +463,57 @@
         }
       ],
       "failure_posts": [],
-      "merge_commits": []
+      "merge_commits": [],
+      "required_reads": [
+        {
+          "head": "7fed8b6ea2479290fb43ad90b8d1e425b39bfdec",
+          "at": "2026-12-18T03:49:24.500Z",
+          "runs": [
+            {
+              "id": 8100000173,
+              "name": "ci",
+              "status": "completed",
+              "conclusion": "success",
+              "completed_at": "2026-12-18T03:49:19.900Z",
+              "head_sha": "7fed8b6ea2479290fb43ad90b8d1e425b39bfdec",
+              "app": { "id": 15368 }
+            },
+            {
+              "id": 8100000174,
+              "name": "merge-window",
+              "status": "completed",
+              "conclusion": "success",
+              "completed_at": "2026-12-18T03:49:19.900Z",
+              "head_sha": "7fed8b6ea2479290fb43ad90b8d1e425b39bfdec",
+              "app": { "id": 5341305 }
+            }
+          ]
+        },
+        {
+          "head": "7b1943c28b86fc1880afacebd1ba6191af4312b6",
+          "at": "2026-12-18T03:49:24.500Z",
+          "runs": [
+            {
+              "id": 8100000175,
+              "name": "ci",
+              "status": "completed",
+              "conclusion": "success",
+              "completed_at": "2026-12-18T03:49:19.900Z",
+              "head_sha": "7b1943c28b86fc1880afacebd1ba6191af4312b6",
+              "app": { "id": 15368 }
+            },
+            {
+              "id": 8100000176,
+              "name": "merge-window",
+              "status": "completed",
+              "conclusion": "success",
+              "completed_at": "2026-12-18T03:49:19.900Z",
+              "head_sha": "7b1943c28b86fc1880afacebd1ba6191af4312b6",
+              "app": { "id": 5341305 }
+            }
+          ]
+        }
+      ]
     },
     {
       "name": "moved-head",
@@ -514,7 +618,57 @@
         }
       ],
       "failure_posts": [],
-      "merge_commits": []
+      "merge_commits": [],
+      "required_reads": [
+        {
+          "head": "b50301d83cac588615991275d00195f0c819a5f9",
+          "at": "2026-12-18T03:46:09.500Z",
+          "runs": [
+            {
+              "id": 8100000177,
+              "name": "ci",
+              "status": "completed",
+              "conclusion": "success",
+              "completed_at": "2026-12-18T03:46:04.900Z",
+              "head_sha": "b50301d83cac588615991275d00195f0c819a5f9",
+              "app": { "id": 15368 }
+            },
+            {
+              "id": 8100000178,
+              "name": "merge-window",
+              "status": "completed",
+              "conclusion": "success",
+              "completed_at": "2026-12-18T03:46:04.900Z",
+              "head_sha": "b50301d83cac588615991275d00195f0c819a5f9",
+              "app": { "id": 5341305 }
+            }
+          ]
+        },
+        {
+          "head": "moved-head-of-41",
+          "at": "2026-12-18T03:46:09.500Z",
+          "runs": [
+            {
+              "id": 8100000179,
+              "name": "ci",
+              "status": "completed",
+              "conclusion": "success",
+              "completed_at": "2026-12-18T03:46:04.900Z",
+              "head_sha": "moved-head-of-41",
+              "app": { "id": 15368 }
+            },
+            {
+              "id": 8100000180,
+              "name": "merge-window",
+              "status": "completed",
+              "conclusion": "success",
+              "completed_at": "2026-12-18T03:46:04.900Z",
+              "head_sha": "moved-head-of-41",
+              "app": { "id": 5341305 }
+            }
+          ]
+        }
+      ]
     }
   ],
   "writes": [

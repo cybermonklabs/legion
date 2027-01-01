@@ -72,10 +72,14 @@ func checkStackReplay(t *testing.T, path string, flags []string, code int, names
 // request's merge_commit_sha is the commit main's log shows for it. The rules add squash-only,
 // legion's required_linear_history, and ruleset 12331919's one approving review with a code owner's
 // review beside the probe's rules, which held none of them, and each record holds the read of
-// CODEOWNERS such rules need: none in any of GitHub's three places. rules-probe-spike keeps the
-// rules as the probe read them. The writes keep the run's reviews, posts and merge calls, and
-// leave out its tree, commit, ref, pull request and stack writes. failure_posts stay empty: the
-// probe posted no failure, and the check does not judge them. The probe's repository required no
+// CODEOWNERS such rules need: none in any of GitHub's three places. The rules also require ci from
+// GitHub Actions (App 15368) and merge-window from the window's App (5341305) beside the probe's
+// merge-bot, as main's rules from the cutover do, and each negative case holds a made-up read of
+// each head its call needs (the lower layer's head and the top layer's current head), 400 ms before
+// its call, that found both passed there. rules-probe-spike keeps the rules as the probe read them.
+// The writes keep the run's reviews, posts and merge calls, and leave out its tree, commit, ref,
+// pull request and stack writes. failure_posts stay empty: the probe posted no failure, and the
+// check does not judge them. The probe's repository required no
 // approval, so the probe posted no review: each review here holds the fields the run keeps from
 // GitHub's answer to POST .../pulls/{n}/reviews, with a made-up id and time, legion-implementer[bot]
 // (App 5341240, approving through its GITHUB_LEGION_REVIEWER profile) as its login and the pull
@@ -285,24 +289,52 @@ func TestGithubStackFromChangedPass(t *testing.T) {
 			stackSet(r, 15368, "main_rules", 1, "parameters", "required_status_checks", 0, "integration_id")
 		}, nil, 3, []string{"merge-bot from App 15368, not App 5341240"}},
 		{"rules without merge-bot", func(r map[string]any) {
-			stackSet(r, []any{}, "main_rules", 1, "parameters", "required_status_checks")
-		}, nil, 3, []string{"do not require merge-bot"}},
+			stackDrop(r, 0, "main_rules", 1, "parameters", "required_status_checks")
+		}, nil, 3, []string{"main's rules do not require merge-bot from App 5341240"}},
+		{"the cutover's three checks, each from its App", func(map[string]any) {}, nil, 0, []string{"main took the plain pull request #43 first"}},
+		{"rules that require merge-bot alone", func(r map[string]any) {
+			stackSet(r, []any{map[string]any{"context": "merge-bot", "integration_id": 5341240}}, "main_rules", 1, "parameters", "required_status_checks")
+		}, nil, 3, []string{"main's rules do not require ci from App 15368", "main's rules do not require merge-window from App 5341305"}},
+		{"rules without merge-window", func(r map[string]any) {
+			stackDrop(r, 2, "main_rules", 1, "parameters", "required_status_checks")
+		}, nil, 3, []string{"main's rules do not require merge-window from App 5341305"}},
+		{"rules without ci", func(r map[string]any) {
+			stackDrop(r, 1, "main_rules", 1, "parameters", "required_status_checks")
+		}, nil, 3, []string{"main's rules do not require ci from App 15368"}},
+		{"merge-window pinned to the merge-bot's App", func(r map[string]any) {
+			stackSet(r, 5341240, "main_rules", 1, "parameters", "required_status_checks", 2, "integration_id")
+		}, nil, 3, []string{"main's rules require merge-window from App 5341240, not App 5341305"}},
+		{"merge-window from any App", func(r map[string]any) {
+			delete(stackValue(r, "main_rules", 1, "parameters", "required_status_checks", 2).(map[string]any), "integration_id")
+		}, nil, 3, []string{"main's rules require merge-window from any App, not App 5341305"}},
+		{"ci pinned to the merge-bot's App", func(r map[string]any) {
+			stackSet(r, 5341240, "main_rules", 1, "parameters", "required_status_checks", 1, "integration_id")
+		}, nil, 3, []string{"main's rules require ci from App 5341240, not App 15368"}},
+		{"rules judged under another window check", func(map[string]any) {}, append(slices.Clone(stackReplayFlags), "--window-check", "window gate"), 3, []string{
+			"main's rules require merge-window from App 5341305 (ruleset 28951581): the profile cutover requires ci from App 15368, merge-bot from App 5341240 and window gate from App 5341305, and no other check",
+			"main's rules do not require window gate from App 5341305",
+		}},
 		{"rules unread", func(r map[string]any) { stackSet(r, nil, "main_rules") }, nil, 3, []string{"no rules for main"}},
 		{"rules that also require pr-title, which the profile cutover does not hold", func(r map[string]any) {
 			checks := stackValue(r, "main_rules", 1, "parameters", "required_status_checks").([]any)
 			stackSet(r, append(checks, map[string]any{"context": "pr-title", "integration_id": 15368}), "main_rules", 1, "parameters", "required_status_checks")
-		}, nil, 3, []string{"main's rules require pr-title from App 15368", "the profile cutover requires merge-bot from App 5341240 alone"}},
+		}, nil, 3, []string{"main's rules require pr-title from App 15368 (ruleset 28951581): the profile cutover requires ci from App 15368, merge-bot from App 5341240 and merge-window from App 5341305, and no other check"}},
 		{"rules that also require ci from any App", func(r map[string]any) {
 			checks := stackValue(r, "main_rules", 1, "parameters", "required_status_checks").([]any)
 			stackSet(r, append(checks, map[string]any{"context": "ci"}), "main_rules", 1, "parameters", "required_status_checks")
-		}, nil, 3, []string{"main's rules require ci from any App", "the profile cutover requires merge-bot from App 5341240 alone"}},
-		{"rules that also require ci from a second ruleset", func(r map[string]any) {
+		}, nil, 3, []string{"main's rules require ci from any App, not App 15368"}},
+		{"ci required from a second ruleset", func(r map[string]any) {
+			stackDrop(r, 1, "main_rules", 1, "parameters", "required_status_checks")
 			stackSet(r, append(stackValue(r, "main_rules").([]any), map[string]any{"type": "required_status_checks", "ruleset_id": 31000003, "parameters": map[string]any{"strict_required_status_checks_policy": false, "required_status_checks": []any{map[string]any{"context": "ci", "integration_id": 15368}}}}), "main_rules")
 			stackSet(r, append(stackValue(r, "ruleset_bypass").([]any), map[string]any{"ruleset_id": 31000003, "current_user_can_bypass": "never"}), "ruleset_bypass")
-		}, nil, 3, []string{"main's rules require ci from App 15368 (ruleset 31000003)"}},
+		}, nil, 0, []string{"main took the plain pull request #43 first"}},
+		{"a second ruleset that requires another check", func(r map[string]any) {
+			stackSet(r, append(stackValue(r, "main_rules").([]any), map[string]any{"type": "required_status_checks", "ruleset_id": 31000003, "parameters": map[string]any{"strict_required_status_checks_policy": false, "required_status_checks": []any{map[string]any{"context": "ci-ok", "integration_id": 15368}}}}), "main_rules")
+			stackSet(r, append(stackValue(r, "ruleset_bypass").([]any), map[string]any{"ruleset_id": 31000003, "current_user_can_bypass": "never"}), "ruleset_bypass")
+		}, nil, 3, []string{"main's rules require ci-ok from App 15368 (ruleset 31000003)"}},
 		{"classic protection that requires ci", func(r map[string]any) {
 			stackSet(r, map[string]any{"http_status": 200, "required_status_checks": map[string]any{"contexts": []any{"ci"}, "checks": []any{map[string]any{"context": "ci", "app_id": 15368}}}}, "main_protection")
-		}, nil, 3, []string{"main's classic branch protection requires status checks ci", "the profile cutover requires merge-bot from App 5341240 alone"}},
+		}, nil, 3, []string{"main's classic branch protection requires status checks ci", "the profile cutover requires ci from App 15368, merge-bot from App 5341240 and merge-window from App 5341305 from rulesets, and no other check"}},
 		{"classic protection the token cannot read", func(r map[string]any) {
 			stackSet(r, map[string]any{"http_status": 403, "message": "Resource not accessible by integration"}, "main_protection")
 		}, nil, 3, []string{"main's classic branch protection is unreadable: HTTP 403"}},
@@ -644,6 +676,38 @@ func TestGithubStackFromChangedPass(t *testing.T) {
 			stackSet(r, "merge-bot-stack-0123456789abcdef/group/staging-only.txt", "group", "staging_only")
 			stackSet(r, "1111111111111111111111111111111111111111", "group", "staging", "tree")
 		}, nil, 1, []string{"not the staging tree 1111111111111111111111111111111111111111"}},
+		{"no-merge-method with no read of ci and the window's check", func(r map[string]any) {
+			delete(stackValue(r, "negatives", 0).(map[string]any), "required_reads")
+		}, nil, 3, []string{"no-merge-method did not test what it names", "no read of the lower layer #37's head 25e034ca814a0f9f84d72d70508ef23b580f3e33 by its call at 2026-12-18T03:43:44Z shows ci from App 15368 passed"}},
+		{"lower-layer-unchecked whose window's check failed on its lower layer", func(r map[string]any) {
+			stackSet(r, "failure", "negatives", 1, "required_reads", 0, "runs", 1, "conclusion")
+		}, nil, 3, []string{"lower-layer-unchecked did not test what it names", "no read of the lower layer #47's head 7fed8b6ea2479290fb43ad90b8d1e425b39bfdec by its call at 2026-12-18T03:49:24Z shows merge-window from App 5341305 passed"}},
+		{"moved-head whose read is of its tested head, not its moved head", func(r map[string]any) {
+			const tested = "87d286cd5aed59fbfb922922e1625f04cf186743"
+			stackSet(r, tested, "negatives", 2, "required_reads", 1, "head")
+			for i := range 2 {
+				stackSet(r, tested, "negatives", 2, "required_reads", 1, "runs", i, "head_sha")
+			}
+		}, nil, 3, []string{"moved-head did not test what it names", "no read of the top layer #41's head moved-head-of-41"}},
+		{"a negative read after its call", func(r map[string]any) {
+			stackSet(r, "2026-12-18T03:43:45.000Z", "negatives", 0, "required_reads", 1, "at")
+		}, nil, 3, []string{"no-merge-method did not test what it names", "no read of the top layer #38's head 1a0fef4375e5e72acb4845bb799ed6c5853e2605 by its call at 2026-12-18T03:43:44Z shows ci from App 15368 passed"}},
+		{"a negative read whose window's check came from the merge-bot's App", func(r map[string]any) {
+			stackSet(r, map[string]any{"id": 5341240}, "negatives", 0, "required_reads", 0, "runs", 1, "app")
+		}, nil, 3, []string{"no-merge-method did not test what it names", "#37's head 25e034ca814a0f9f84d72d70508ef23b580f3e33 by its call at 2026-12-18T03:43:44Z shows merge-window from App 5341305 passed"}},
+		{"a negative read with a newer failing run of ci", func(r map[string]any) {
+			runs := stackValue(r, "negatives", 0, "required_reads", 0, "runs").([]any)
+			failed := map[string]any{"id": 8100009999, "name": "ci", "status": "completed", "conclusion": "failure", "head_sha": "25e034ca814a0f9f84d72d70508ef23b580f3e33", "app": map[string]any{"id": 15368}}
+			stackSet(r, append(runs, failed), "negatives", 0, "required_reads", 0, "runs")
+		}, nil, 3, []string{"no-merge-method did not test what it names", "#37's head 25e034ca814a0f9f84d72d70508ef23b580f3e33 by its call at 2026-12-18T03:43:44Z shows ci from App 15368 passed"}},
+		{"a negative read with an older failing run of ci", func(r map[string]any) {
+			runs := stackValue(r, "negatives", 0, "required_reads", 0, "runs").([]any)
+			failed := map[string]any{"id": 8100000001, "name": "ci", "status": "completed", "conclusion": "failure", "head_sha": "25e034ca814a0f9f84d72d70508ef23b580f3e33", "app": map[string]any{"id": 15368}}
+			stackSet(r, append(runs, failed), "negatives", 0, "required_reads", 0, "runs")
+		}, nil, 0, []string{"no-merge-method: GitHub refused it: " + mergeCommitRefusal}},
+		{"a negative read of ci still running", func(r map[string]any) {
+			stackSetAll(r, map[string]any{"status": "in_progress", "conclusion": ""}, "negatives", 1, "required_reads", 1, "runs", 0)
+		}, nil, 3, []string{"lower-layer-unchecked did not test what it names", "no read of the top layer #48's head 7b1943c28b86fc1880afacebd1ba6191af4312b6 by its call at 2026-12-18T03:49:24Z shows ci from App 15368 passed"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -678,7 +742,7 @@ func TestGithubStackRecordedInputCanBeRecordedAgain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{`"main_rules"`, `"allowed_merge_methods"`, `"ruleset_bypass"`, `"current_user_can_bypass": "never"`, `"app"`, `"group"`, `"author"`, `"staging"`, `"stack_open"`, `"negatives"`, `"failure_posts"`, `"reviews"`, `"moved_head_read"`, `"writes"`} {
+	for _, key := range []string{`"main_rules"`, `"allowed_merge_methods"`, `"ruleset_bypass"`, `"current_user_can_bypass": "never"`, `"app"`, `"group"`, `"author"`, `"staging"`, `"stack_open"`, `"negatives"`, `"failure_posts"`, `"reviews"`, `"moved_head_read"`, `"required_reads"`, `"writes"`} {
 		if !bytes.Contains(b, []byte(key)) {
 			t.Errorf("recording lacks %s", key)
 		}
@@ -760,9 +824,16 @@ func TestGithubStackHelpNamesTheCheckFlags(t *testing.T) {
 		t.Fatalf("help exit = %d: %s%s", code, &stdout, &stderr)
 	}
 	help := stdout.String() + stderr.String()
-	for _, want := range []string{"-ci-app-id int", "-window-app-id int", "-window-check string", `(default "merge-window")`, "-merge-bot-app-id int", "-merge-bot-check string"} {
+	for _, want := range []string{
+		"-ci-app-id int", "-window-app-id int", "-window-check string", `(default "merge-window")`, "-merge-bot-app-id int", "-merge-bot-check string",
+		"the required checks of the profile cutover: ci from --ci-app-id, the configured check from the configured App and the window's check from --window-app-id, and no other check",
+		"The run posts only the configured check.",
+	} {
 		if !strings.Contains(help, want) {
 			t.Errorf("github-stack help does not name %q:\n%s", want, help)
 		}
+	}
+	if strings.Contains(help, "the configured check from the configured App alone") {
+		t.Errorf("github-stack help still says the configured check is the only required check:\n%s", help)
 	}
 }
