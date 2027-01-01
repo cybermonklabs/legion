@@ -334,10 +334,11 @@ step_admission() {
         "$text" != *"label: ${dq}Decisions view${dq}, tab: ${quoted_word} }"* &&
         "$text" != *"treeView(${quoted_word})"* ]] || printf 'the Decisions view' ;;
     packages/dispatch/web/src/features/conversation-tree/views/TreeView.tsx)
-      [[ "$bare" != "export type TreeViewName = ${dq}spec${dq} | ${dq}verification${dq} | ${quoted_word};" ]] ||
+      [[ "$bare" != "export type TreeViewName = ${dq}spec${dq} | ${dq}verification${dq} | ${dq}plan${dq} | ${quoted_word};" ]] ||
         printf 'the Decisions view of the conversation tree (TreeViewName)' ;;
     packages/dispatch/web/src/features/conversation-tree/TreeViewTab.test.tsx | packages/dispatch/web/src/features/conversation-tree/tree-margin.test.tsx | packages/dispatch/e2e/conversation-tree-acts.e2e.ts)
-      ! word_only_in "$text" "[${dq}spec${dq}, ${dq}verification${dq}, ${quoted_word}]" ||
+      ! word_only_in "$text" "[${dq}spec${dq}, ${dq}verification${dq}, ${quoted_word}]" \
+        "[${dq}spec${dq}, ${dq}verification${dq}, ${dq}plan${dq}, ${quoted_word}]" ||
         printf 'test material: the Decisions view of the conversation tree' ;;
     packages/dispatch/e2e/conversation-tree-views.e2e.ts)
       ! word_only_in "$text" "[${dq}spec${dq}, ${dq}verification${dq}, ${quoted_word}]" "tab === ${quoted_word}" ||
