@@ -1614,7 +1614,9 @@ among them.
 An edge listener's earlier `403` can refuse it first.
 Neither refusal stores a message or raises a wake.
 
-The daemon uses these fixed consumer names and the hand-off consumer's `legion-go-<token>-answers`.
+The daemon uses these fixed consumer names.
+The hand-off consumer uses `legion-go-<token>-answers`, where `<token>` is the project's letters and digits in lower case.
+No daemon release opens `legion-go-<token>-answers` yet.
 In `legion.yaml`, `consumer_names` accepts only `fixed`; an absent key or one with no value (null) uses that default.
 The loader refuses `fresh`: the daemon's database pool refuses the statements outside a transaction that fresh names need.
 Write `consumer_names: fixed`, or remove the key.
