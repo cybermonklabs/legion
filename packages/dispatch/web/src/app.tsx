@@ -853,9 +853,9 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
       : {
           effect: "moves the reader",
           id: "toggle-details",
-          keys: "Shift+M",
-          label: "Open or close Details",
-          run: () => detailsDrawer.setOpen(!detailsDrawer.open, "reader"),
+          keys: "Shift+F12",
+          label: "Unused",
+          run: () => {},
         },
   ]);
   const login = user.login;
