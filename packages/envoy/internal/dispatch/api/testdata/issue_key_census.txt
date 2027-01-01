@@ -753,6 +753,7 @@ delivery.DeployInput image_digest none
 delivery.DeployInput program none
 delivery.DeployInput repo none
 delivery.DeployInput url none
+api.documentDeleteFlagInput value none
 inbox.documentMarkV2Input read_version none
 inbox.documentReadInput version none
 documentkit.EditArtifactInput actor.act.agent none
@@ -1759,6 +1760,7 @@ issues.roleFailureInput task none
 documents.roomLimitInput full none
 issues.runReportReturnInput reason none
 documents.safeDeleteSwitchesInput capability_check_off none
+documents.safeDeleteSwitchesInput count_check_open_flag_only none
 documents.safeDeleteSwitchesInput delete_count_fence_off none
 documents.safeDeleteSwitchesInput earlier_page_close_4410 none
 documents.safeDeleteSwitchesInput fail_next_append none
