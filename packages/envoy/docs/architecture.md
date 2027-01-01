@@ -772,8 +772,8 @@ Its agents lists and its states read answer the field under the same name, and i
 The list, registry read and send authorize the same known-session record snapshot that supplies
 their answer's metadata, delivery capabilities and `last_seen`: the `UpdatedAt` of an entry past
 the gone horizon read with the record, else the record's own `last_seen`, never a heartbeat the
-registry remembers, which can be a later registration's. They read the record once
-(`listenerDeps.recordOf`) and judge that read (`privateHold.shownRecord`), and show that snapshot only to a caller the
+registry remembers, which can be a later registration's.
+They read the record once (`listenerDeps.recordOf`) and judge that read (`privateHold.shownRecord`), and show that snapshot only to a caller the
 record's own scope shows it to: where an entry newer than the record decides that the session is
 shown, a record whose scope the caller may not see is answered as no record, so a newer public
 entry shows nothing of an older private registration's record. The list's `dir` and `title`
