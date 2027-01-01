@@ -512,7 +512,7 @@ function oweWhereDue(
   notifyManager.batch(() => {
     for (const query of queryClient.getQueryCache().getAll()) {
       if (query.state.fetchStatus !== "idle" || !query.observers.some(due)) {
-        goOn(query);
+        readingAs(backgroundRead(), () => goOn(query));
         continue;
       }
       owe(state, query, now);

@@ -286,6 +286,27 @@ test("reads that wait for the network start within the budget once it is back", 
   expect(new Set(sent.map(({ path }) => path)).size).toBe(60);
 });
 
+test("the window's focus and the network's return end no wait of a background read", async () => {
+  const client = page();
+  const query = { ...issueQuery("CORE-1"), retry: 1, retryDelay: 100, staleTime: 0 };
+  stops.push(new QueryObserver(client, query).subscribe(() => undefined));
+  await advance(3_000);
+  sent = [];
+  grantOnly(1);
+  network.mockImplementationOnce((async () => {
+    sent.push({ at: Date.now(), path: "refused", read: "background" });
+    return Response.json({ error: "busy" }, { status: 503 });
+  }) as unknown as typeof fetch);
+  refreshQueries(client);
+  await advance(500);
+  expect(sent).toHaveLength(1);
+  for (const event of ["visibilitychange", "offline", "online"]) {
+    window.dispatchEvent(new Event(event));
+    await advance(100);
+    expect({ event, sent: sent.length }).toEqual({ event, sent: 1 });
+  }
+});
+
 test("each further request of a background read claims a start of its own, and its wait is no silence of Dispatch", async () => {
   let claims = 0;
   const { promise: granted, resolve: grant } = Promise.withResolvers<number>();
