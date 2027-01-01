@@ -19,7 +19,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-const longDocumentVersions = 2000
+const (
+	longDocumentVersions = 2000
+	commentOnCharter     = "/api/v2/artifacts/{charter}/comments"
+)
 
 type versionRowsDocuments struct {
 	issue, charter string
@@ -89,6 +92,16 @@ func versionRowsOf(t *testing.T, statements []apitest.ReportedStatement) map[str
 	return rows
 }
 
+func takeRecordingRows(rows map[string]float64) (recording float64) {
+	for statement, count := range rows {
+		if strings.Contains(statement, "insert into event_recipients (") {
+			recording += count
+			delete(rows, statement)
+		}
+	}
+	return recording
+}
+
 func sumOf(rows map[string]float64) (sum float64) {
 	for _, count := range rows {
 		sum += count
@@ -98,7 +111,8 @@ func sumOf(rows map[string]float64) (sum float64) {
 
 // TestARequestForOneDocumentReadsNoMoreVersionsOfALongHistory counts the rows of artifact_versions
 // that Postgres reads for a request, up to the end of the work that the request leaves behind, for
-// a document of 1 version and for one of 2,000.
+// a document of 1 version and for one of 2,000. A comment on a document reaches the authors of each
+// version, so the statement that records its recipients reads each version once, and no other does.
 func TestARequestForOneDocumentReadsNoMoreVersionsOfALongHistory(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -138,7 +152,7 @@ func TestARequestForOneDocumentReadsNoMoreVersionsOfALongHistory(t *testing.T) {
 		{http.MethodPost, "/api/v1/artifacts/{id}/versions", http.StatusCreated, map[string]string{"summary": "Named at v1"}},
 		{http.MethodPost, "/api/v2/artifacts/{id}/versions", http.StatusCreated, map[string]string{"summary": "Named at v2"}},
 		{http.MethodPost, "/api/v2/issues/{key}/artifacts", http.StatusCreated, uploadedNotes("# Notes\n\nUploaded at v2.\n")},
-		{http.MethodPost, "/api/v2/artifacts/{charter}/comments", http.StatusCreated, map[string]string{"body": "A comment on the charter."}},
+		{http.MethodPost, commentOnCharter, http.StatusCreated, map[string]string{"body": "A comment on the charter."}},
 		{http.MethodPost, "/api/v2/artifacts/{charter}/asks", http.StatusCreated, map[string]string{"question": "Which way does the charter go?"}},
 		{http.MethodPost, "/api/v2/artifacts/{id}/approval-requests", http.StatusCreated, map[string]string{"summary": "Approve the notes."}},
 		{http.MethodPost, "/api/v1/artifacts/{id}/reviews", http.StatusCreated, map[string]string{"state": "approved"}},
@@ -164,6 +178,13 @@ func TestARequestForOneDocumentReadsNoMoreVersionsOfALongHistory(t *testing.T) {
 	} {
 		ofShort, _ := read(short, request.status, request.method, request.target, request.body)
 		ofLong, _ := read(long, request.status, request.method, request.target, request.body)
+		if request.method == http.MethodPost && request.target == commentOnCharter {
+			takeRecordingRows(ofShort)
+			if recording := takeRecordingRows(ofLong); recording != longDocumentVersions {
+				t.Errorf("%s %s: the recording of the recipients reads %g rows of artifact_versions for a document of %d versions, want each version once",
+					request.method, request.target, recording, longDocumentVersions)
+			}
+		}
 		t.Logf("%s %s: %d statements read %g rows of the short history, %d read %g of the long one",
 			request.method, request.target, len(ofShort), sumOf(ofShort), len(ofLong), sumOf(ofLong))
 		if sumOf(ofLong) <= sumOf(ofShort) {
