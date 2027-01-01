@@ -98,6 +98,9 @@ func (msg *mail) copyFor(id string, judge *ListEntry, text []byte) (Copy, bool) 
 	if text == nil {
 		if msg.whole == nil {
 			whole := msg.shown(msg.Data)
+	if whole.kind == KindTooLarge {
+		return Copy{}, false
+	}
 			msg.whole = &whole
 		}
 		b = *msg.whole
