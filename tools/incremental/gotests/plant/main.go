@@ -76,12 +76,14 @@ type process struct {
 }
 
 type bench struct {
-	trees       []string
-	pkg, work   string
-	race        bool
-	tags        []string
-	limit       time.Duration
-	beside      int
+	trees     []string
+	pkg, work string
+	race      bool
+	tags      []string
+	limit     time.Duration
+	beside    int
+	// wanted are tests whose processes are recorded before others, where not all are.
+	wanted      []string
 	most, other int
 	options     analysis.Options
 	was         *analysis.Binary
@@ -102,7 +104,7 @@ func run() error {
 	b := &bench{}
 	var trees, tags, out, maker, only, chosen string
 	var seed uint64
-	var n, size, many, skip, each int
+	var n, size, many, skip, each, order, bare int
 	flag.StringVar(&trees, "trees", "", "checkouts of one commit, with commas between them; the program changes them and puts them back")
 	flag.StringVar(&b.pkg, "package", "", "the package under test")
 	flag.StringVar(&b.work, "work", "", "a directory for what the program builds")
@@ -118,6 +120,8 @@ func run() error {
 	flag.IntVar(&many, "groups", 0, "how many processes to record, spread over the files; 0 for all")
 	flag.IntVar(&skip, "skip", 0, "start that many groups later, so that another run records other ones")
 	flag.IntVar(&each, "start", 4, "how many changes to make of each kind that changes what runs before the first test")
+	flag.IntVar(&order, "order", 0, "how many start-up variables to write in a way in which their value depends on the order, before anything is recorded, with one change of the order for each")
+	flag.IntVar(&bare, "bare", 0, "how many changes to make of the order of the code as it stands; n counts neither these nor those of -order")
 	flag.IntVar(&b.most, "most", 60, "how many kept processes to run after a change at most")
 	flag.IntVar(&b.other, "other", 6, "how many of the processes that the rule would run again to run after a change")
 	flag.IntVar(&b.beside, "beside", 4, "how many processes of tests each checkout runs at once")
@@ -139,6 +143,27 @@ func run() error {
 	var err error
 	if b.was, err = analysis.Load(ctx, b.trees[0], b.pkg, b.options); err != nil {
 		return err
+	}
+	var ordered []change
+	if order > 0 {
+		p, err := prepare(b.was, rand.New(rand.NewPCG(seed, 97)), order)
+		if err != nil {
+			return err
+		}
+		restore, err := p.lay(b.trees[0], b.trees)
+		defer func() {
+			if err := restore(); err != nil {
+				fmt.Fprintln(os.Stderr, "plant: the checkouts are not what they were:", err)
+			}
+		}()
+		if err != nil {
+			return err
+		}
+		if b.was, err = analysis.Load(ctx, b.trees[0], b.pkg, b.options); err != nil {
+			return err
+		}
+		ordered, b.wanted = p.changes, p.tests
+		fmt.Printf("prepared %d start-up variables, which %d tests use\n", len(ordered), len(b.wanted))
 	}
 	if b.program, err = groups.Of(b.was); err != nil {
 		return err
@@ -182,14 +207,27 @@ func run() error {
 			fmt.Printf("chosen: %s, %s: something that depends on %s ran in %d of %d processes\n", c.kind, c.decl, c.reads, c.groups, len(b.processes))
 		}
 	}
+	chosenOnes := len(picked)
+	if bare > 0 {
+		others, err := orders(b.was, rand.New(rand.NewPCG(seed, 98)), bare)
+		if err != nil {
+			return err
+		}
+		ordered = append(ordered, others...)
+	}
+	for i := range ordered {
+		ordered[i].groups = len(b.users.of(cmp.Or(ordered[i].reads, ordered[i].decl), false))
+	}
+	picked = append(picked, ordered...)
 	if n > 0 {
 		others, err := b.choose(rand.New(rand.NewPCG(seed, 9656)), n, each, only)
 		if err != nil {
 			return err
 		}
-		n, picked = n+len(picked), append(picked, others...)
+		picked = append(picked, others...)
+		n += chosenOnes + order + bare
 	} else {
-		n = len(picked)
+		n = chosenOnes + order + bare
 	}
 	if n == 0 {
 		return errors.New("no change is to be made, so nothing can be compared")
@@ -201,15 +239,22 @@ func run() error {
 	defer log.Close()
 	// Each checkout takes the next change. The list holds more than n, because some do not build.
 	var mu sync.Mutex
-	next, made := 0, 0
+	next, made, bares := 0, 0, 0
 	take := func() (change, bool) {
 		mu.Lock()
 		defer mu.Unlock()
-		if next >= len(picked) || made >= n {
-			return change{}, false
+		for next < len(picked) && made < n {
+			c := picked[next]
+			next++
+			if c.bare {
+				if bares == bare {
+					continue
+				}
+				bares++
+			}
+			return c, true
 		}
-		next++
-		return picked[next-1], true
+		return change{}, false
 	}
 	var failed error
 	var wg sync.WaitGroup
@@ -229,6 +274,8 @@ func run() error {
 				} else {
 					if r.Skipped == "" {
 						made++
+					} else if c.bare {
+						bares--
 					}
 					data, _ := json.Marshal(r)
 					fmt.Fprintln(log, string(data))
@@ -394,8 +441,17 @@ func (b *bench) recordAll(ctx context.Context, tables *flags.Tables, size, many,
 	picked := all
 	if many > 0 && many < len(all) {
 		picked = nil
+		taken := map[int]bool{}
+		take := func(i int) {
+			if i >= 0 && !taken[i] && len(picked) < many {
+				taken[i], picked = true, append(picked, all[i])
+			}
+		}
+		for _, test := range b.wanted {
+			take(slices.IndexFunc(all, func(tests []string) bool { return slices.Contains(tests, test) }))
+		}
 		for i := range many {
-			picked = append(picked, all[(i*len(all)/many+skip)%len(all)])
+			take((i*len(all)/many + skip) % len(all))
 		}
 	}
 	found := make([]*process, len(picked))
@@ -701,6 +757,10 @@ func (b *bench) try(ctx context.Context, tree, work string, c change, random *ra
 	local := map[string]string{}
 	for _, u := range now.Uses {
 		local[u.ID] = u.Local
+	}
+	if strings.HasPrefix(c.kind, orderKind) && program.Start == b.program.Start {
+		r.Skipped = "it leaves everything that starts in its order"
+		return r, nil
 	}
 	kept := b.keeps(program, now.Uses, local)
 	r.Kept = map[string]int{}

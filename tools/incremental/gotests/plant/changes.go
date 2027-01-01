@@ -8,6 +8,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"maps"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -52,12 +53,15 @@ const (
 var startKinds = []string{effect, initNew, initCut, blank, mainNew, loud}
 
 // change is one edit. decl is the declaration that it changes, or the one whose value the new start-up code takes away. Text goes
-// into file between at and until, add goes to the end of the file, and more are new files beside it.
+// into file between at and until, add goes to the end of the file, more are other files by their whole text, and gone are files that it takes away.
 type change struct {
 	kind, decl, file string
 	at, until        int
 	text, add        string
 	more             map[string]string
+	gone             []string
+	// bare says that only the order of the code as it stands changes.
+	bare bool
 	// groups is in how many of the recorded processes something ran that depends on decl, and reads the declaration whose users
 	// run first, where that is another one.
 	groups int
@@ -244,7 +248,7 @@ func (c change) write() (restore func() error, err error) {
 		return nil, err
 	}
 	held := map[string][]byte{c.file: before}
-	for name := range c.more {
+	for _, name := range append(slices.Collect(maps.Keys(c.more)), c.gone...) {
 		if data, err := os.ReadFile(name); err == nil {
 			held[name] = data
 		}
@@ -271,6 +275,11 @@ func (c change) write() (restore func() error, err error) {
 	for name, text := range c.more {
 		if err == nil {
 			err = os.WriteFile(name, []byte(text), 0o644)
+		}
+	}
+	for _, name := range c.gone {
+		if err == nil {
+			err = os.Remove(name)
 		}
 	}
 	if err != nil {
@@ -317,7 +326,10 @@ func changes(b *analysis.Binary) ([]change, error) {
 			out = append(out, f.find(file)...)
 		}
 	}
-	return slices.DeleteFunc(out, func(c change) bool { _, known := uses[c.decl]; return !known }), nil
+	return slices.DeleteFunc(out, func(c change) bool {
+		_, known := uses[c.decl]
+		return !known || strings.Contains(c.decl, "planted") || strings.Contains(filepath.Base(c.file), "planted")
+	}), nil
 }
 
 func (f finder) find(file *ast.File) (out []change) {
@@ -538,7 +550,7 @@ func start(b *analysis.Binary, groups func(id string) int, random *rand.Rand, ea
 					s := spec.(*ast.ValueSpec)
 					for i, n := range s.Names {
 						id := p.Path + "." + n.Name
-						if n.Name == "_" || i >= len(s.Values) {
+						if n.Name == "_" || i >= len(s.Values) || strings.Contains(id, "planted") {
 							continue
 						}
 						if groups(id) > 0 {

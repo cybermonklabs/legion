@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "changes.go",
         "main.go",
+        "order.go",
     ],
     importpath = "github.com/sjawhar/legion/tools/incremental/gotests/plant",
     visibility = ["//visibility:private"],
