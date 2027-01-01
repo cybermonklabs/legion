@@ -20,6 +20,7 @@ import (
 // limited member, at their own sign-in and with their personal token, at a project that they see, at one that they don't and
 // at one that doesn't exist. Each route gives one answer for all three, 403 RESTRICTED_MEMBER unless its caller rule refuses
 // the caller before. Such a rule can name the key that was sent, which is no difference. A full member is never refused so.
+// A route that has an address under /api/internal beside its public one is asked at both.
 func TestARouteForFullMembersAloneGivesALimitedMemberOneAnswer(t *testing.T) {
 	t.Parallel()
 	fixture := testserver.NewSightFixtureServing(t, apptest.RegisterModules)
@@ -27,12 +28,15 @@ func TestARouteForFullMembersAloneGivesALimitedMemberOneAnswer(t *testing.T) {
 	token := apitest.DecodeBody[apitest.AgentTokenResponse](t, apitest.WantStatus(t, "a limited member's token", apitest.DispatchRequest(t, handler, http.MethodPost,
 		"/api/v2/me/agent-tokens", map[string]any{"name": "an agent", "scopes": []string{model.ScopePerson}, "projects": []string{apitest.SightSeen}}, apitest.SightRestricted), http.StatusCreated)).Token
 	restricted := apicode.RestrictedMember.Name()
-	marked, refused := 0, map[string]int{}
+	marked, secondAddresses, refused := 0, 0, map[string]int{}
 	for _, route := range testserver.ServedRoutes(fixture.Rig.Served) {
 		if !route.FullMembersOnly {
 			continue
 		}
 		marked++
+		if route.AtSecondAddress() {
+			secondAddresses++
+		}
 		name := route.Method + " " + route.Pattern
 		seen, key := fixture.Path(route, fixture.Seen, false), "NOSUCH"
 		if !strings.Contains(route.Pattern, "/projects/{key}") {
@@ -85,7 +89,8 @@ func TestARouteForFullMembersAloneGivesALimitedMemberOneAnswer(t *testing.T) {
 			t.Errorf("%s, a full member: %d %.300s", name, control.Code, control.Body)
 		}
 	}
-	if marked == 0 || refused["at their sign-in"] == 0 || refused["with their token"] == 0 {
-		t.Fatalf("%d routes are for full members alone, and %v of them refused a limited member by that", marked, refused)
+	t.Logf("%d addresses are for full members alone, %d of them under /api/internal beside a public one: %v refused a limited member by that", marked, secondAddresses, refused)
+	if secondAddresses == 0 || refused["at their sign-in"] == 0 || refused["with their token"] == 0 {
+		t.Fatal("want each kind of address and each way to sign in")
 	}
 }
