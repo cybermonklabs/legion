@@ -508,8 +508,8 @@ func TestARecordThatFailsLeavesItsWholeGroupToBeSentAgainUnderTheSameIDs(t *test
 	}
 	group.requireRecords(t, ids, ids)
 	group.requirePublished(t, true, written...)
-	if again := publisher.all()[len(first):]; len(first) != 4 || !slices.Equal(sentKeys(again), sentKeys(first)) {
-		t.Fatalf("the next batch sent %v, want again the first one's four copies %v", sentKeys(again), sentKeys(first))
+	if again := publisher.all()[len(first):]; len(first) != len(written) || !slices.Equal(sentKeys(again), sentKeys(first)) {
+		t.Fatalf("the next batch sent %v, want again the first one's two copies %v", sentKeys(again), sentKeys(first))
 	}
 	if counted := publishedTotal(t, registry); counted != 2 {
 		t.Fatalf("the two records counted %v events published, want 2", counted)
@@ -760,7 +760,7 @@ func TestAHoldLostAtTheRecordOfFastBatchesLeavesEachEventToGoAloneUnderItsID(t *
 	publisher, taker := &wholeBatches{}, uuid.New()
 	group := newOwnerGroup(t, 2, publisher)
 	group.deps.prior = &priorSends{unmarked: map[int64]struct{}{}}
-	written := group.messages(t, 1, 1, 2, 2)
+	written := group.messages(t, 1, 1, 1, 2, 2, 2)
 	publisher.stored = func(batches int) {
 		if batches != 2 {
 			return
@@ -805,7 +805,7 @@ func TestAHoldLostBetweenTheRecordsOfSingleOwnersKeepsThoseBeforeItAndLeavesTheO
 	publisher := &wholeBatches{}
 	group := newOwnerGroup(t, 4, publisher)
 	group.deps.prior = &priorSends{unmarked: map[int64]struct{}{}}
-	written := group.messages(t, 1, 1, 2, 2, 3, 3, 4, 4)
+	written := group.messages(t, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4)
 	group.refuseRecords(t, 2, pgerrcode.RaiseException)
 	group.trace.recording = func(record int) {
 		if record != 4 {
@@ -824,12 +824,12 @@ func TestAHoldLostBetweenTheRecordsOfSingleOwnersKeepsThoseBeforeItAndLeavesTheO
 		t.Fatalf("setup: the owners' events went in the fast batches %v and alone as %v, want one fast batch for each owner", publisher.batches, publisher.singles)
 	}
 	ids := eventNumbers(written)
-	group.requireRecords(t, ids, ids[:2], ids[2:4], ids[4:6])
+	group.requireRecords(t, ids, ids[:3], ids[3:6], ids[6:9])
 	group.requireWakes(t)
-	group.requirePublished(t, true, written[:2]...)
-	group.requirePublished(t, false, written[2:]...)
-	group.requireMayBeSent(t, false, written[:2]...)
-	group.requireMayBeSent(t, true, written[2:]...)
+	group.requirePublished(t, true, written[:3]...)
+	group.requirePublished(t, false, written[3:]...)
+	group.requireMayBeSent(t, false, written[:3]...)
+	group.requireMayBeSent(t, true, written[3:]...)
 	if left := len(group.deps.lanes.inFlight); left != 0 {
 		t.Fatalf("%d lanes are in flight after the batch, want none", left)
 	}
