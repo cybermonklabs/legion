@@ -66,8 +66,6 @@
     "$JS.API.CONSUMER.CREATE.KV_envoy_dpop_proofs.>",
     "$JS.API.CONSUMER.DELETE.KV_envoy_dpop_proofs.>",
     "$JS.FC.KV_envoy_dpop_proofs.>",
-    "$JS.API.STREAM.INFO.KV_envoy_privacy_answer",
-    "$JS.API.STREAM.MSG.GET.KV_envoy_privacy_answer",
     "$JS.API.STREAM.PURGE.KV_envoy_interests",
     "$JS.API.STREAM.PURGE.KV_envoy_known_sessions",
     "$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES",
@@ -83,7 +81,6 @@
     "$JS.ACK.ENVOY_NOTIFICATIONS.*.>",
     "$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers",
     "$KV.envoy_session_consumers.*",
-    "dispatch.session-access.edge.m.v1",
     "$JS.API.STREAM.INFO.KV_envoy_consumer_repairs",
     "$JS.API.STREAM.MSG.GET.KV_envoy_consumer_repairs",
     "$KV.envoy_consumer_repairs.>",
@@ -99,8 +96,7 @@
   "subscribe": [
     "_INBOX_envoy_edge_m.>",
     "notifications.envoy.deliver.*",
-    "notifications.envoy.relayreply.m.>",
-    "_INBOX_envoy._session_access_edge.m.>"
+    "notifications.envoy.relayreply.m.>"
   ],
   "publish_deny": [
     "notifications.dispatch.>",

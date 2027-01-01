@@ -167,6 +167,8 @@ func RegisterForTest(mux RouteMux, lifetime context.Context, deps core.Deps) *Se
 
 var RegisterWithForTest = registerWith
 
+var RegistryRoutesForTest = registryRoutes
+
 var RouteContextForTest = routeContext
 
 var RouteFactsOfForTest = routeFactsOf
@@ -174,6 +176,8 @@ var RouteFactsOfForTest = routeFactsOf
 func RouteLayerAppliesForTest(v *routeLayer) func(core.ApiRoute) bool { return v.applies }
 
 var RouteLayerTableForTest = routeLayerTable
+
+var RouteMountedAtForTest = routeMountedAt
 
 var RoutePolicyReportForTest = &routePolicyReport
 
@@ -241,7 +245,7 @@ var ServerCallerOfForTest = func(s *server, r *apihttp.Request) (apicore.RuleCal
 
 var ServerCallerStillResolvesForTest = (*server).CallerStillResolves
 
-func ServerCapabilityRoutesForTest(v *server) []core.ApiRoute { return v.CapabilityRoutes }
+func ServerV2RoutesForTest(v *server) []core.ApiRoute { return v.V2Routes }
 
 func ServerCiReadHoldForTest(v *server) *func(ctx context.Context) (context.Context, context.CancelFunc) {
 	return &v.CiReadHold
@@ -257,13 +261,13 @@ func ServerCommentListsForTest(v *server) **core.CommentListCache { return &v.Co
 
 func ServerCommitPullsForTest(v *server) *delivery.CommitPullReads { return &v.CommitPulls }
 
+func ServerConflictHookForTest(v *server) **core.WriteConflictHook { return &v.Hooks.ConflictHook }
+
 func ServerCrossProjectWaitForTest(v *server) *time.Duration { return &v.CrossProjectWait }
 
 func ServerCutStatementBoundForTest(v *server) *time.Duration { return &v.CutStatementBound }
 
 func ServerDecodedWriteSteppedForTest(v *server) *func() { return &v.DecodedWriteStepped }
-
-func ServerDeliveryChangesForTest(v *server) **delivery.ChangeMover { return &v.DeliveryChanges }
 
 func ServerDeliveryHubForTest(v *server) *core.DeliveryHub { return v.DeliveryHub }
 
@@ -339,10 +343,12 @@ var ServerJudgeLimitedTokenForTest = func(s *server, arg0 apicontext.Context, ar
 	return apirequestkit.Of(s.Server).JudgeLimitedToken(arg0, arg1, caller, step, arg4)
 }
 
-var ServerJudgeStepForTest = (*server).judgeStep
-
 var ServerKeepGoingReviewForTest = func(s *server, arg0 apicontext.Context, arg1 time.Duration, arg2 string, arg3 apimodel.Actor, arg4 apicore.GoingGrant, arg5 apigoing.GoingReviewInput) (*goingplan.Plan, error) {
 	return (&apigoing.Server{Server: s.Server}).KeepGoingReview(arg0, arg1, arg2, arg3, arg4, arg5)
+}
+
+func ServerKeptSuccessWithheldForTest(v *server) *func(*http.Request) {
+	return &v.Hooks.KeptSuccessWithheld
 }
 
 var ServerKeyedWritesForTest = func(s *server, mounted apicore.ApiRoute, handler apihttp.HandlerFunc) apihttp.HandlerFunc {
@@ -535,6 +541,8 @@ var ServerSettleRequestKeyForTest = func(s *server, ctx apicontext.Context, r *a
 	apirequestkit.Of(s.Server).SettleRequestKey(ctx, r, claim, answer, settlement)
 }
 
+func ServerLargeBodiesForTest(v *server) *core.LargeBodies { return &v.LargeBodies }
+
 var ServerSinceHorizonForTest = (*server).SinceHorizon
 
 func ServerSlotWaitForTest(v *server) *time.Duration { return &v.SlotWait }
@@ -577,8 +585,16 @@ var ServerWaitBackgroundForTest = (*server).waitBackground
 
 func ServerWaitBackgroundFuncForTest(v *server) func() { return v.waitBackground }
 
-var ServerWriteBroadcastForTest = func(s *server, arg0 apicontext.Context, arg1 apimodel.Actor, arg2 string, arg3 string, arg4 []conversations.BroadcastTarget, arg5 []apicore.BroadcastExclusion) (conversations.BroadcastRead, []apimodel.Event, error) {
-	return (&conversations.Server{Server: s.Server}).WriteBroadcast(arg0, arg1, arg2, arg3, arg4, arg5)
+func ServerWriteAttemptWaitForTest(v *server) *func() time.Duration { return &v.Hooks.WriteAttemptWait }
+
+var ServerWriteAttemptsForTest = (*server).writeAttempts
+
+var ServerWriteBroadcastForTest = func(s *server, arg0 apicontext.Context, arg1 apimodel.Actor, arg2 string, arg3 string, arg4 []conversations.BroadcastTarget, arg5 []apicore.BroadcastExclusion, arg6 apicore.RecoveryHandle[apicore.BroadcastRecovery]) (conversations.BroadcastRead, []apimodel.Event, time.Time, error) {
+	return (&conversations.Server{Server: s.Server}).WriteBroadcast(arg0, arg1, arg2, arg3, arg4, arg5, arg6)
+}
+
+func ServerWriteConflictedForTest(v *server) *func(route string, err error) {
+	return &v.Hooks.WriteConflicted
 }
 
 var ServerWriteHandlerErrorForTest = (*server).WriteHandlerError
@@ -601,3 +617,5 @@ var V1RouteForTest = func(s *server, arg0 apicore.RouteDecl) apicore.ApiRoute {
 var WithAPIVersionForTest = withAPIVersion
 
 var WithMountedRouteForTest = withMountedRoute
+
+type WriteAttemptsAnswerForTest = writeAttemptsAnswer

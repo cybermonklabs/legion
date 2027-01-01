@@ -498,19 +498,6 @@ export const statusPill = {
 
 registerText("issue-status pill", STATUS_PILL_TEXT, STATUS_PILL_BG);
 
-export const approvalPill = {
-  approved: "border-success text-success",
-  awaiting: "border-warning-line text-warning-ink",
-  changes_requested: "border-danger text-danger",
-  draft: "border-dashed border-line-strong text-ink-secondary",
-  stale: "border-warning-line text-warning-ink",
-} as const;
-
-registerText("approved approval pill", SUCCESS_TEXT, SURFACE);
-registerText("awaiting approval pill", BADGE_HIGH_TEXT, SURFACE);
-registerText("changes-requested approval pill", DANGER_TEXT, SURFACE);
-registerText("stale approval pill", BADGE_HIGH_TEXT, SURFACE);
-
 registerText("urgency:blocking badge", BADGE_BLOCKING_TEXT, BADGE_BLOCKING_BG);
 registerText("urgency:high badge", BADGE_HIGH_TEXT, BADGE_HIGH_BG);
 registerText("urgency:med badge", BADGE_MED_TEXT, BADGE_MED_BG);
@@ -679,7 +666,6 @@ export const pageStatusDoneText = "text-page-passed";
 export const pageStatusIdleText = "text-page-not-run";
 export const pageWaitingChip = "border-page-waiting bg-page-waiting-tint text-page-waiting-text";
 export const pageLabelChip = "border-page-hair bg-page-pane text-page-muted";
-export const pageAvatar = "bg-page-ink text-page-paper";
 export const pageSegmentProgressBg = "bg-page-in-progress";
 export const pageSegmentBg = "bg-page-hair";
 export const pageRowBorder = "border-page-line";
@@ -742,22 +728,14 @@ export const pageStateText = {
 export const lineBoxLimit = "[--growing-limit:150px]";
 export const lineBoxFlush = `[--growing-pad:0px] [--growing-focus-offset:-1px] ${lineBoxLimit}`;
 export const overPageBoxLimit = "[--growing-limit:20dvh]";
-export const pageLineField = `min-w-0 flex-1 pb-px text-sm leading-prose text-page-ink ${lineBoxLimit}`;
+export const pageLineField = `min-w-0 flex-1 pb-0.5 text-sm leading-prose text-page-ink ${lineBoxLimit}`;
 
 export const pageComposer = {
   answering:
     "border-page-waiting shadow-[0_0_0_1px_var(--color-page-waiting),0_2px_12px_var(--color-composer-shadow)] focus-within:border-page-waiting",
-  box: "group flex min-w-0 flex-col gap-[3px] rounded-[10px] border border-page-hair bg-page-paper py-[5px] pr-1.5 pl-3 shadow-[0_2px_12px_var(--color-composer-shadow)] focus-within:border-page-ink",
-  chip: "inline-flex items-center gap-1 rounded-full border px-2 text-xs leading-5 font-semibold max-[761px]:hidden max-[761px]:group-focus-within:inline-flex",
-  chipOff: {
-    ask: "border-page-question bg-page-paper text-page-question",
-    comment: "border-page-ink bg-page-paper text-page-ink",
-  },
-  chipOn: {
-    ask: "border-page-question bg-page-question text-page-paper",
-    comment: "border-page-ink bg-page-ink text-page-paper",
-  },
-  controls: "flex flex-none flex-wrap items-center gap-[5px] pb-px",
+  box: "group flex min-w-0 flex-col gap-[3px] rounded-[10px] border border-page-hair bg-page-paper py-[5px] pr-1.5 pl-3 shadow-[0_2px_12px_var(--color-composer-shadow)] focus-within:border-page-ink any-pointer-coarse:gap-2",
+  controls:
+    "flex min-h-7 max-w-full flex-none flex-wrap items-center gap-[5px] any-pointer-coarse:gap-y-2",
   field: `${pageLineField} max-[761px]:group-focus-within:basis-full`,
   foot: "bg-[linear-gradient(transparent,var(--color-page-paper)_8px)] pt-2 pb-2 max-[761px]:pt-2.5",
   line: "flex min-w-0 items-end gap-2 max-[761px]:group-focus-within:flex-wrap",
@@ -921,7 +899,6 @@ registerText("icon rail current entry", THEME_COLORS["on-accent"], pageColor("ic
 registerText("icon rail text on hover", pageColor("icon-rail-text"), pageColor("icon-rail-active"));
 registerText("icon rail accent", pageColor("icon-rail-accent"), pageColor("icon-rail"), 3);
 
-export const backdrop40 = "bg-backdrop/40";
 export const backdrop80 = "bg-backdrop/80";
 export const detailsBackdrop25 = "bg-details-scrim";
 

@@ -237,6 +237,11 @@ const ProjectKeyPattern = "^[A-Z][A-Z0-9]{1,9}$"
 // offset returns it. Generated from SEARCH_KIND_DEPTH in packages/contracts.
 const SearchKindDepth = 100
 
+// SearchRankedWordsMax is the most different words that the keyword half of a search of the present
+// ranks by. Generated from SEARCH_RANKED_WORDS_MAX in packages/contracts so the server's limit and the
+// one that the `dispatch search` command's help names are one number.
+const SearchRankedWordsMax = 150
+
 // SearchTotalCap is how many items a search of the present (GET /api/v1/search) counts at most:
 // the items that match the query under every narrowing of the search and the reader's visibility,
 // those that hold a word the query ranks by and meet the conditions it writes, or, where it ranks by
@@ -326,18 +331,21 @@ const GoingEventEnd = "end"
 const GoingEventError = "error"
 
 // The codes an error frame carries: the run's window ended while a model call waited on its reply,
-// the deployment has no text model configured, the model service refused or failed, a post the
-// run was given was deleted after it, and the run ended with no model call waiting on its reply,
-// Dispatch too busy to finish its answer: its window ended so, or the quota's pacer, or a 429 the
-// model service answered that agentloop did not or could not wait out, left the call no time.
+// the deployment has no text model configured, the model service refused or failed, the run's own
+// search or a read of the items it found failed, a post the run was given was deleted after it, and
+// the run ended with no model call waiting on its reply, Dispatch too busy to finish its answer: its
+// window ended so, or the quota's pacer, or a 429 the model service answered that agentloop did not
+// or could not wait out, left the call no time.
 // Generated from GOING_ERROR_ANSWER_DID_NOT_ARRIVE, GOING_ERROR_NO_MODEL_CONFIGURED,
-// GOING_ERROR_ANSWER_FAILED, GOING_ERROR_ANSWER_WITHDRAWN, GOING_ERROR_SERVER_BUSY and GOING_ERROR_SERVER_RESTARTED in
+// GOING_ERROR_ANSWER_FAILED, GOING_ERROR_ANSWER_WITHDRAWN, GOING_ERROR_SEARCH_FAILED,
+// GOING_ERROR_SERVER_BUSY and GOING_ERROR_SERVER_RESTARTED in
 // packages/contracts so the code the server writes and the wording the page keys on it cannot
 // drift apart.
 const GoingErrorAnswerDidNotArrive = "ANSWER_DID_NOT_ARRIVE"
 const GoingErrorNoModelConfigured = "NO_MODEL_CONFIGURED"
 const GoingErrorAnswerFailed = "ANSWER_FAILED"
 const GoingErrorAnswerWithdrawn = "ANSWER_WITHDRAWN"
+const GoingErrorSearchFailed = "SEARCH_FAILED"
 const GoingErrorServerBusy = "SERVER_BUSY"
 const GoingErrorServerRestarted = "SERVER_RESTARTED"
 
@@ -469,7 +477,7 @@ const IssueTitleMax = 1000
 // ResultCarryReasonMax is the maximum number of Unicode characters in the reason for carrying a pass.
 const ResultCarryReasonMax = 300
 
-// PriorityIDMax is the longest priority id, in characters, that POST /api/v1/priorities writes:
+// PriorityIDMax is the longest priority id, in characters, that POST /api/v2/priorities writes:
 // the bound of an id the caller names and the length the id it derives from a title is cut to.
 // Generated from PRIORITY_ID_MAX in packages/contracts so the server's refusal and the server's
 // cut cannot drift apart.
@@ -521,6 +529,8 @@ var DispatchEventTypes = []string{
 	"block.invalid",
 	"block.repaired",
 	"check.state_changed",
+	"check_in.changed",
+	"check_in.reminded",
 	"child.added",
 	"child.removed",
 	"child.status",
@@ -1331,10 +1341,9 @@ func LegionWorkerSubject(token string) string {
 
 // MergeBotRunSubject is an event of a merge bot runner's run for the Legion deployment whose
 // project token is token: started, finished or unavailable, as
-// notifications.legion.<token>.mergebot.run.<event>. The runner publishes the family, and
-// the merge bot reads it on its durable of the notification stream; "*" in both places names the
-// whole family, as a grant writes it. Generated from mergeBotRunSubject in packages/contracts, so
-// the runner's publish and the bot's filter name one family.
+// notifications.legion.<token>.mergebot.run.<event>. The family is the runner's to publish, and
+// this build reads it nowhere; "*" in both places names the whole family, as a grant writes it.
+// Generated from mergeBotRunSubject in packages/contracts, so a publish and a filter name one family.
 func MergeBotRunSubject(token, event string) string {
 	return "notifications.legion." + token + ".mergebot.run." + event
 }

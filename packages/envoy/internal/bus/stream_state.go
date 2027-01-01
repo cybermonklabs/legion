@@ -168,6 +168,7 @@ func decodeStreamState(data []byte) (sessionStreamState, error) {
 		Created time.Time `json:"created"`
 		At      time.Time `json:"ts"`
 		Config  struct {
+			Name     string            `json:"name"`
 			Metadata map[string]string `json:"metadata"`
 			Copies   int               `json:"num_replicas"`
 		} `json:"config"`
@@ -183,6 +184,9 @@ func decodeStreamState(data []byte) (sessionStreamState, error) {
 	}
 	if response.Error != nil {
 		return sessionStreamState{}, fmt.Errorf("bus: read the info of %s: %w", Stream, response.Error)
+	}
+	if err := RefuseOtherStream(Stream, response.Config.Name); err != nil {
+		return sessionStreamState{}, fmt.Errorf("bus: read the info of %s: %w", Stream, err)
 	}
 	return sessionStreamState{
 		id:         response.Config.Metadata[StreamIDMetadataKey],

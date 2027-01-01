@@ -282,7 +282,7 @@ func TestMergeBotBrokerProbeRequestsOnTheWire(t *testing.T) {
 								t.Fatalf("the writer ended before the outage window: %v", r.err)
 							}
 							openedAt = time.Since(began).String()
-							bot = newMergeBot(boot, nil, nil, core.Deps{}, nil, r.writer)
+							bot = newMergeBot(boot, nil, nil, core.Deps{}, nil, r.writer, nil)
 							opened = nil
 						default:
 						}

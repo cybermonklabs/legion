@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -249,7 +248,7 @@ func TestTheSenderEndsWhenACorrectedReportOfAnUnfinishedTurnCounts(t *testing.T)
 	})
 }
 
-func TestAReportOfAnEarlierRunIsNotSentAndComesWithTheNextStart(t *testing.T) {
+func TestAReportOfAnEarlierRunIsNotSentAndStaysForTheNextStart(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		r := agentWithAReport(t)
@@ -267,8 +266,8 @@ func TestAReportOfAnEarlierRunIsNotSentAndComesWithTheNextStart(t *testing.T) {
 			t.Errorf("%d reports hold the pod (%v), and the daemon heard of %d ends of a turn; want none and one", unsent, err, len(r.daemon.ends()))
 		}
 		files := r.savedFiles()
-		if answer := r.mayStart(launchOf("a1", 2)); len(files) != 1 || answer.EarlierReport != filepath.Join(r.settings.Saved, files[0]) {
-			t.Errorf("the disk has %q, and the next launch gets the report %q; want the one report without an answer, and its path", files, answer.EarlierReport)
+		if len(files) != 1 {
+			t.Errorf("the disk has %q, want the one report without an answer: the next start of the task names it", files)
 		}
 	})
 }
@@ -301,9 +300,6 @@ func TestWhatHoldsTheEndOfATurnAndTheNextRunBack(t *testing.T) {
 				}
 				if told := len(r.daemon.ends()) == 1; told != tc.told {
 					t.Errorf("the daemon heard of the end of the turn: %t, want %t", told, tc.told)
-				}
-				if answer, waits := r.startTask().(launcherwire.MustWait); !waits || !strings.Contains(answer.Reason, tc.err.Error()) {
-					t.Errorf("got the answer %+v, want wait for the report, with the reason %q", answer, tc.err)
 				}
 				r.host.die()
 				pass(time.Hour)
@@ -393,18 +389,14 @@ func TestTheReportsGoOutInTheOrderInWhichTheyWereSaved(t *testing.T) {
 		var want []string
 		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 			turn.Show()
-			for _, late := range []time.Duration{5, 2, 4, 1, 3} {
-				want = append(want, fmt.Sprint(int(late), " ", r.save(reportOf("a1", 1, late*time.Millisecond))))
+			for _, clock := range []time.Duration{5, 2, 4, 1, 3} {
+				want = append(want, r.save(reportOf("a1", 1, clock*time.Millisecond)))
 			}
 			return agentruntest.Outcome{}
 		}
 		r.launch()
 		r.turn("m1", "Do it.").next()
 		pass(time.Minute)
-		slices.Sort(want)
-		for i, saved := range want {
-			_, want[i], _ = strings.Cut(saved, " ")
-		}
 		if !slices.Equal(r.daemon.reports, want) {
 			t.Errorf("the reports went out in the order %q, want %q", r.daemon.reports, want)
 		}

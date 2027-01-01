@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -74,6 +73,7 @@ func bootReadsTestSettings() map[string]string {
 	settings := map[string]string{}
 	settings["DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL"] = bootReadsDeliveryInterval.String()
 	settings["DISPATCH_TEST_CI_OVERDUE_AFTER"] = "4s"
+	settings["DISPATCH_TEST_CI_REPAIR_PASS_LIMIT"] = "1m"
 	settings["DISPATCH_TEST_LEASE_INTERVAL"] = "2s"
 	settings["DISPATCH_TEST_REDELIVERY_INTERVAL"] = "2s"
 	settings["DISPATCH_TEST_RECONCILE_AT_START"] = "1"
@@ -95,13 +95,7 @@ func bootReadsTestSettings() map[string]string {
 func TestTheServerAtBootRepairsOnlyWhatItsRecordProvesMissing(t *testing.T) {
 	bootReadsNeedsPostgres(t)
 	t.Parallel()
-	bootReadsMainStep(t, false, []string{productionGitHubLoopsFile})
-}
-
-func TestTheServerAtBootWithTheApprovalCheckRepairsOnlyWhatItsRecordProvesMissing(t *testing.T) {
-	bootReadsNeedsPostgres(t)
-	t.Parallel()
-	bootReadsMainStep(t, true, []string{productionGitHubLoopsFile, approvalCheckFile})
+	bootReadsMainStep(t)
 }
 
 func TestTheServersLoopsReadNoCIBesideTheBackfill(t *testing.T) {
@@ -117,8 +111,8 @@ func bootReadsNeedsPostgres(t *testing.T) {
 	}
 }
 
-func bootReadsMainStep(t *testing.T, approvalCheck bool, files []string) {
-	s := newBootReadsServer(t, files)
+func bootReadsMainStep(t *testing.T) {
+	s := newBootReadsServer(t, []string{productionGitHubLoopsFile})
 	first := s.start("the first boot")
 	s.bound = bootReadsAwaitBound(t, s.lane.js, s.database.Pool)
 	s.activatedAt = bootReadsLaneControl(t, s.binary, s.database.Pool, s.databaseURL, s.natsURL, contracts.LaneActivate, 1, "boot-reads-main")
@@ -135,7 +129,7 @@ func bootReadsMainStep(t *testing.T, approvalCheck bool, files []string) {
 	s.completeCIResultsRun()
 	s.markedFlow()
 	s.readResultsAndWindow()
-	s.assert(approvalCheck)
+	s.assert()
 }
 
 type bootReadsServer struct {
@@ -285,7 +279,6 @@ func (s *bootReadsServer) gap(first *dispatchProcess) {
 	s.lane.status(bootReadsStatusBody(bootReadsH3, bootReadsRequired, "success", 9301, s.base, bootReadsTrustedSender()))
 	s.lane.status(bootReadsStatusBody(bootReadsH1, bootReadsGapped, "success", 9001, s.base, bootReadsTrustedSender()))
 	s.lane.awaitApplied(s.lane.status(bootReadsStatusBody(bootReadsMergeGroupHead, bootReadsMergeGrouped, "success", 9101, s.base, bootReadsTrustedSender())))
-	s.awaitWindowReady("before the gap")
 	var checkpoint, epoch int64
 	if err := s.database.Pool.QueryRow(t.Context(), `select last_applied_seq, stream_epoch from ci_event_positions
 		where durable = $1 and worker = 0`, envoybustest.DispatchCICopiesPosition).Scan(&checkpoint, &epoch); err != nil {
@@ -349,7 +342,6 @@ func (s *bootReadsServer) gap(first *dispatchProcess) {
 	}
 	s.restartSeq, s.lostRun, s.lostRunEpoch = raw, receipt, epoch
 	s.requireHeldByGap("after the purge", bootReadsGappedAtH1, bootReadsRequiredAtH3, bootReadsMergeGroupedAtM)
-	s.requireWindowWaits("after the purge")
 	older := s.lane.status(bootReadsStatusBody(bootReadsH1, bootReadsGapped, "success", 9000, s.base.Add(-time.Minute), bootReadsTrustedSender()))
 	s.secondBootFrom = len(s.github.counter.Requests())
 	s.github.answerStatus(bootReadsGappedAtH1, http.StatusBadGateway, map[string]any{"message": "Server Error"})
@@ -398,7 +390,6 @@ func (s *bootReadsServer) readsAfterGap(older uint64) {
 	gapped := s.awaitStatusRead("the server error for ci/gapped", bootReadsGappedAtH1, time.Time{})
 	required := s.awaitStatusRead("the server error for ci/required", bootReadsRequiredAtH3, time.Time{})
 	s.requireHeldByGap("after an older status and a server error for each", bootReadsGappedAtH1, bootReadsRequiredAtH3)
-	s.requireWindowWaits("after a server error")
 	s.github.answerStatus(bootReadsRequiredAtH3, http.StatusOK, bootReadsStatusContextAnswer(bootReadsRequired, "success", s.base, creator))
 	s.github.answerStatus(bootReadsGappedAtH1, http.StatusOK, bootReadsStatusContextAnswer(bootReadsGapped, "", time.Time{}, nil))
 	s.askStatusAgain(bootReadsRequiredAtH3, required)
@@ -407,7 +398,6 @@ func (s *bootReadsServer) readsAfterGap(older uint64) {
 	s.requireHeldByGap("after an answer that names no such context", bootReadsGappedAtH1)
 	s.github.answerStatus(bootReadsGappedAtH1, http.StatusOK, bootReadsStatusContextAnswer(bootReadsGapped, "failure", s.base.Add(time.Minute), creator))
 	s.askStatusAgain(bootReadsGappedAtH1, gapped)
-	s.awaitWindowReady("after GitHub answered ci/required")
 	s.awaitHead("ci/gapped with the failure that GitHub answered at last", func(head cievents.Head) (string, bool) {
 		held := slices.ContainsFunc(head.Missing, func(gap cievents.Gap) bool { return gap.Name == bootReadsGapped })
 		i := slices.IndexFunc(head.Statuses, func(status cievidence.Status) bool { return status.Context == bootReadsGapped })
@@ -444,37 +434,6 @@ func (s *bootReadsServer) requireHeldByGap(when string, contexts ...bootReadsCon
 		}
 		s.t.Logf("%s the record holds %s at %s as an incomplete read, by the reason %s", when, at.name, at.head, cievents.GapStatusBeforeLaneGap)
 	}
-}
-
-func (s *bootReadsServer) windowOfH3() (mergewindow.Readiness, error) {
-	snapshot, err := delivery.NewAttributor().WithMergeWindow([]string{bootReadsRepo}).LoadWindowSnapshot(context.Background(), s.database.Pool,
-		bootReadsRepo, time.Now())
-	if err != nil {
-		return mergewindow.Readiness{}, err
-	}
-	i := slices.IndexFunc(snapshot.PullRequests, func(pull mergewindow.PullRequest) bool { return pull.Head == bootReadsH3 })
-	if i < 0 || !slices.Contains(snapshot.RequiredChecks, bootReadsRequired) {
-		return mergewindow.Readiness{}, fmt.Errorf("the window holds %d pull requests, H3's at %d, and requires %v", len(snapshot.PullRequests), i, snapshot.RequiredChecks)
-	}
-	return mergewindow.Ready(snapshot.PullRequests[i], snapshot.RequiredChecks, snapshot.ApprovalCheck), nil
-}
-
-func (s *bootReadsServer) awaitWindowReady(when string) {
-	s.t.Helper()
-	testwait.Until(s.t, "the merge window to read H3's pull request as ready "+when, func() (string, bool) {
-		readiness, err := s.windowOfH3()
-		return fmt.Sprintf("%+v (%v)", readiness, err), err == nil && readiness.Ready
-	})
-	s.t.Logf("the merge window reads H3's pull request as ready %s", when)
-}
-
-func (s *bootReadsServer) requireWindowWaits(when string) {
-	s.t.Helper()
-	readiness, err := s.windowOfH3()
-	if err != nil || readiness.Ready || readiness.Fact != mergewindow.UnreadChecks && readiness.Failed != bootReadsRequired {
-		s.t.Fatalf("%s the merge window reads H3's pull request as %+v (%v), want its checks unread", when, readiness, err)
-	}
-	s.t.Logf("%s the merge window reads H3's pull request as not ready: %+v", when, readiness)
 }
 
 type bootReadsGapRow struct {
@@ -765,18 +724,22 @@ func (s *bootReadsServer) pauseDeliveryPasses() (resume func()) {
 	}
 }
 
-func (s *bootReadsServer) assert(approvalCheck bool) {
+func (s *bootReadsServer) assert() {
 	t := s.t
 	requests := s.github.counter.Requests()
 	t.Logf("the fake's requests by kind and caller: %s", s.github.counter.Summary())
 
-	t.Run("the server runs the seven test settings, and no other", func(t *testing.T) {
+	t.Run("the server runs the eight test settings, and no other", func(t *testing.T) {
 		bootReadsOnlyTestSettings(t, s.process, bootReadsTestSettings())
 	})
 
-	t.Run("the server that serves CI from events runs no CI verify, which starts and stops with the CI reconcile", func(t *testing.T) {
-		if lines := s.process.linesMatching(bootReadsVerifyPassLine); len(lines) != 0 {
-			t.Errorf("CI verify ended %d passes, want none:\n%s", len(lines), rawLines(lines))
+	t.Run("the server that serves CI from events runs the CI verify and no CI reconcile", func(t *testing.T) {
+		if !s.process.loggedLine(bootReadsVerifyPassLine) {
+			t.Errorf("CI verify ended no pass: no line %s", bootReadsVerifyPassLine)
+		}
+		var passes int
+		if err := s.database.Pool.QueryRow(t.Context(), `select count(*) from ci_reconcile_passes`).Scan(&passes); err != nil || passes != 0 {
+			t.Errorf("the CI reconcile recorded %d passes (%v), want none", passes, err)
 		}
 	})
 
@@ -785,8 +748,6 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 		var unnamed []string
 		for _, r := range requests {
 			switch {
-			case r.Kind == githubtest.GraphQLCheckSuites:
-				counts["the merge window's reads of Dispatch's own approval check"]++
 			case !bootReadsCIKind(r.Kind) && r.Kind != githubtest.WorkflowRuns:
 				continue
 			case s.github.ownCheckWrite(r):
@@ -1009,19 +970,9 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 		}
 	})
 
-	if approvalCheck {
-		t.Run("the merge window reads Dispatch's own approval check in its open-list queries alone", func(t *testing.T) {
-			lists, suites := s.github.approvalQueries()
-			if n := s.github.counter.Count(githubtest.GraphQLCheckSuites); n < 1 || n != lists || suites != lists {
-				t.Errorf("the fake took %d GraphQL reads of check suites, %d queries asking checkSuites, want at least one and exactly the %d open-list queries holding approvalCheck:",
-					n, suites, lists)
-			}
-		})
-		return
-	}
 	t.Run("production's merge window reads no approval check", func(t *testing.T) {
 		if n := s.github.counter.Count(githubtest.GraphQLCheckSuites); n != 0 {
-			t.Errorf("the fake took %d GraphQL reads of check suites with no approval check set", n)
+			t.Errorf("the fake took %d GraphQL reads of obsolete approval check suites", n)
 		}
 	})
 }

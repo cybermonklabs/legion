@@ -6,8 +6,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 func RequireCarries(t *testing.T, what string, err error, canary string) {
@@ -17,9 +15,8 @@ func RequireCarries(t *testing.T, what string, err error, canary string) {
 	}
 }
 
-func RequireConversionLog(t *testing.T, logs *logtest.Buffer, canary, message, code string, operations []string, fields ...string) {
+func RequireConversionLog(t *testing.T, logged, canary, message, code string, operations []string, fields ...string) {
 	t.Helper()
-	logged := logs.String()
 	if canary != "" && strings.Contains(logged, canary) {
 		t.Errorf("the API's log holds the upstream's text:\n%s", logged)
 	}

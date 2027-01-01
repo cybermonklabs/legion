@@ -140,7 +140,7 @@ func TestAConsumerMadeAfterAFailedRecordReadBeginsAtTheSavedStart(t *testing.T) 
 		t.Fatalf("the plant did not take: RestartAtFloor = %+v, %v; want one read of the session's record with no answer", start, err)
 	}
 	read.Drop()
-	if err := consumers.UpdateFilter(ctx, session, filters); !errors.Is(err, ErrSessionConsumerNotFound) {
+	if _, err := consumers.UpdateFilter(ctx, session, filters); !errors.Is(err, ErrSessionConsumerNotFound) {
 		t.Errorf("the correction after the failed restart = %v, want %v", err, ErrSessionConsumerNotFound)
 	}
 	if record := selectionRecord(t, store, session); record.Op != nil || record.Start != first {
@@ -461,7 +461,7 @@ func TestARestartThatReplacesAConsumerMadeAgainStartsAfterTheFloorItReadFirst(t 
 			if end.err != nil || !end.start.Created || end.start.StartSeq != confirmed+1 {
 				t.Fatalf("RestartAtFloor = %+v, %v; want a consumer created at %d", end.start, end.err, confirmed+1)
 			}
-			if err := consumers.UpdateFilter(ctx, session, append(filters, added)); err != nil {
+			if _, err := consumers.UpdateFilter(ctx, session, append(filters, added)); err != nil {
 				t.Fatalf("put the newest filter on the consumer: %v", err)
 			}
 			again := pullSessionNamed(t, consumers, session, end.start.Name)
@@ -587,7 +587,7 @@ func TestARestartThatOutlivesItsRelayKeepsATopicAnotherListenerAdded(t *testing.
 			defer end()
 			var added error
 			consumers.SetRequeueHold(func(relay context.Context) error {
-				added = other.UpdateFilter(ctx, session, wider)
+				_, added = other.UpdateFilter(ctx, session, wider)
 				end()
 				return context.Cause(relay)
 			})
@@ -880,7 +880,7 @@ func TestACreateThatFailedBeforeItsPublishLeavesNoneUnderWay(t *testing.T) {
 			relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), consumerAPI("CREATE", fixedName(t, row.session)))
 			client := relayedClient(t, relay)
 			consumers, conn := sessionConsumersOn(client, 0, nil), client.Connection()
-			_, create, err := consumers.PrepareAt(testwait.Context(t), row.session, []string{contracts.LegacyAgentSubject(row.session)}, 0, 0, false, AtOwnStart)
+			_, create, err := consumers.PrepareAt(testwait.Context(t), row.session, []string{contracts.LegacyAgentSubject(row.session)}, 0, false, AtOwnStart)
 			if err != nil || create == nil {
 				t.Fatalf("plan the consumer = %+v, %v; want a create to send", create, err)
 			}
@@ -944,7 +944,7 @@ func TestACreateThatWasSentStaysUnderWayWhenItsWindowEndsBeforeItsFlush(t *testi
 			t.Cleanup(proxy.Restore)
 			consumers := sessionConsumersOn(client, 0, nil)
 			filters := []string{contracts.LegacyAgentSubject(row.session), "notifications.team." + strings.Repeat("t", pastEveryBuffer)}
-			_, create, err := consumers.PrepareAt(testwait.Context(t), row.session, filters, 0, 0, false, AtOwnStart)
+			_, create, err := consumers.PrepareAt(testwait.Context(t), row.session, filters, 0, false, AtOwnStart)
 			if err != nil || create == nil {
 				t.Fatalf("plan the consumer = %+v, %v; want a create to send", create, err)
 			}
@@ -1373,7 +1373,10 @@ func TestAPlanTheConsumerStillShowsIsSentWhileAnEarlierUpdateIsUnanswered(t *tes
 			sent := relay.Sent()
 			return sent, sent == 1
 		})
-	}, func(call context.Context) error { return consumers.UpdateFilter(call, session, twoFollows[1:]) })
+	}, func(call context.Context) error {
+		_, err := consumers.UpdateFilter(call, session, twoFollows[1:])
+		return err
+	})
 
 	land := sync.OnceFunc(func() {
 		unhold()
@@ -1980,7 +1983,7 @@ func TestARestartAnswersOnlyTheStreamItsConsumerStandsOn(t *testing.T) {
 					want = ErrStreamUnconfirmed
 					r.consumers.SetCreateFault(func(name string) error {
 						r.consumers.SetCreateFault(nil)
-						if _, err := r.consumers.upsert(ctx, name, r.consumers.freshConfig(name, session, held, SessionConsumerFilters(SessionOwnSubjects(session), filters)), "create"); err != nil {
+						if _, err := r.consumers.upsert(ctx, name, r.consumers.freshConfig(name, session, held, SessionConsumerFilters(SessionOwnSubjects(session), filters), 0), "create"); err != nil {
 							t.Errorf("create the candidate %s: %v", name, err)
 						}
 						return errors.New("the create's answer was lost")

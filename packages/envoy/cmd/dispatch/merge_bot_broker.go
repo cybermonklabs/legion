@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -32,6 +33,52 @@ func mergeBotModeProfiles(mode string) []string {
 		return mergeBotLandProfiles
 	}
 	return nil
+}
+
+const mergeBotProfilesSetting = "DISPATCH_MERGE_BOT_PROFILES"
+
+var mergeBotProfilePrefix = regexp.MustCompile(`^[A-Z][A-Z0-9]*(_[A-Z0-9]+)*$`)
+
+func mergeBotProfiles(env settingValues, repos []string) (brokertokens.MergeBotProfiles, error) {
+	profiles, err := parseMergeBotProfiles(env.get(mergeBotProfilesSetting), repos, true)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", mergeBotProfilesSetting, err)
+	}
+	return profiles, nil
+}
+
+func mergeBotProfilesWithoutRepos(env settingValues) error {
+	if _, err := parseMergeBotProfiles(env.get(mergeBotProfilesSetting), nil, false); err != nil {
+		return fmt.Errorf("%s: %w", mergeBotProfilesSetting, err)
+	}
+	return nil
+}
+
+func parseMergeBotProfiles(raw string, repos []string, listed bool) (brokertokens.MergeBotProfiles, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	profiles := brokertokens.MergeBotProfiles{}
+	for _, entry := range strings.Split(raw, ",") {
+		entry = strings.TrimSpace(entry)
+		name, prefix, found := strings.Cut(entry, "=")
+		repo, prefix := strings.ToLower(strings.TrimSpace(name)), strings.TrimSpace(prefix)
+		_, named := profiles[repo]
+		switch {
+		case !found || repo == "":
+			return nil, fmt.Errorf("entry %q: want owner/name=<prefix>", entry)
+		case !listed && conflicts.CheckRepo(repo) != nil:
+			return nil, fmt.Errorf("entry %q: %s is not a GitHub owner/name", entry, repo)
+		case listed && !slices.Contains(repos, repo):
+			return nil, fmt.Errorf("entry %q: %s is not one of the merge window's repositories", entry, repo)
+		case named:
+			return nil, fmt.Errorf("entry %q: %s is named twice", entry, repo)
+		case !mergeBotProfilePrefix.MatchString(prefix):
+			return nil, fmt.Errorf("entry %q: the prefix %q is not capital letters and digits in words joined by single underscores, from a letter", entry, prefix)
+		}
+		profiles[repo] = prefix
+	}
+	return profiles, nil
 }
 
 type mergeBotWriter struct {
@@ -157,8 +204,9 @@ func openMergeBotWriterWith(ctx context.Context, probes *mergeBrokerProbes, boot
 	var refusals []string
 	for _, repo := range writing {
 		mode := boot.MergeBotModes.Of(repo)
-		for _, profile := range brokertokens.Profiles {
-			needed := slices.Contains(mergeBotModeProfiles(mode), profile)
+		for _, named := range brokertokens.Profiles {
+			needed := slices.Contains(mergeBotModeProfiles(mode), named)
+			profile := boot.MergeBotProfiles.Of(repo, named)
 			err := probes.askProfile(ctx, []string{repo}, profile, needed && len(refusals) == 0)
 			if errors.Is(err, errStartStopped) {
 				return mergeBotWriter{}, err
@@ -192,7 +240,10 @@ func openMergeBotWriterWith(ctx context.Context, probes *mergeBrokerProbes, boot
 	return mergeBotWriter{grants: broker, gitHub: gitHub, probes: probes}, nil
 }
 
-type mergeBotTokens struct{ writer mergeBotWriter }
+type mergeBotTokens struct {
+	writer   mergeBotWriter
+	profiles brokertokens.MergeBotProfiles
+}
 
 func (t mergeBotTokens) StagingAccess(ctx context.Context, repo string, workflows bool) (mergebot.StagingAccess, error) {
 	if err := t.writer.BeforeRepositoryWrite(ctx, repo); err != nil {
@@ -202,7 +253,7 @@ func (t mergeBotTokens) StagingAccess(ctx context.Context, repo string, workflow
 	if workflows {
 		profile = brokertokens.GITHUB_MERGE_BOT_STAGE_WORKFLOWS
 	}
-	grant, err := t.writer.Grant(ctx, profile)
+	grant, err := t.writer.Grant(ctx, t.profiles.Of(repo, profile))
 	if err != nil {
 		return mergebot.StagingAccess{}, err
 	}

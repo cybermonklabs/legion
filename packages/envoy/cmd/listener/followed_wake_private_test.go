@@ -159,6 +159,31 @@ func TestAFollowedWakeAsksWhichProjectTheWholeMessageIsOf(t *testing.T) {
 	rig.handEvent(t, followedTeamTopic, wakeMember, wakeOutsider)
 }
 
+func TestAFollowedWakeAsksTheLoginOfTheStoppedSession(t *testing.T) {
+	t.Parallel()
+	for name, private := range map[string]func(listenerDeliveryHarness) *privateProjects{
+		"no private list is read": func(listenerDeliveryHarness) *privateProjects { return nil },
+		"no project is private":   func(harness listenerDeliveryHarness) *privateProjects { return privateList(harness) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			harness := newListenerDeliveryHarness(t)
+			rig := startFollowedWakeRig(t, harness, stoppedMemberAndOutsider(t, harness), private(harness))
+			for _, row := range []struct {
+				topic, list string
+				woken       []string
+			}{
+				{"notifications.team.asks-one-login", `["login:PRIV"]`, []string{wakeMember}},
+				{"notifications.team.asks-either-login", `["login:INFRA,PRIV"]`, []string{wakeMember, wakeOutsider}},
+				{"notifications.team.asks-another-login", `["login:CORE"]`, nil},
+				{"notifications.team.asks-no-login", `["login:"]`, nil},
+			} {
+				rig.hand(t, row.topic, protectedBy(t, dispatchComment(t, "PUB", "public", row.topic, row.topic), row.list), row.woken...)
+			}
+		})
+	}
+}
+
 func TestAnOldProjectCheckKeepsNoMembersWakeBack(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)

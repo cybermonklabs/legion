@@ -202,7 +202,7 @@ func seedApprovedThreeAndEleven(t *testing.T, ctx context.Context, pool *store.P
 		}
 		recordWindowPayload(t, ctx, pool, map[string]any{"kind": "pr", "action": "opened", "number": fmt.Sprint(head.Number),
 			"head_sha": head.HeadSHA, "head_ref": head.HeadRef, "base_ref": head.BaseRef, "draft": "false"})
-		seedWriterApproval(t, ctx, pool, head.Number, "alice", head.HeadSHA)
+		seedWindowObservation(t, ctx, pool, head.Number, head.HeadSHA)
 	}
 }
 
@@ -686,6 +686,10 @@ func TestEventWindowRefusesSuccessWhileAReceiptIsUncovered(t *testing.T) {
 	w.requireDecision("covered receipt with a current projection", true, false)
 }
 
+func hasReceiptGap(h cievents.Head, name string) bool {
+	return slices.ContainsFunc(h.Missing, func(g cievents.Gap) bool { return g.Reason == cievents.GapCICopyNotApplied && g.Name == name })
+}
+
 const windowStatusName = "ci/required"
 
 type eventWindowTest struct {
@@ -849,11 +853,10 @@ func (w *eventWindowTest) requireDecision(stage string, wantPass, wantUnread boo
 			continue
 		}
 		f := p.Facts
-		_, unsuccessful := mergewindow.FirstUnsuccessfulCheck(mergewindow.PullRequest{
-			SuccessfulChecks: f.SuccessfulChecks, CheckRuns: f.CheckRuns}, []string{windowStatusName}, nil)
-		if unread := slices.Contains(f.Unread, mergewindow.UnreadChecks); !unsuccessful != wantPass || unread != wantUnread {
+		success := slices.Contains(f.SuccessfulChecks, windowStatusName)
+		if unread := slices.Contains(f.Unread, mergewindow.UnreadChecks); success != wantPass || unread != wantUnread {
 			w.t.Errorf("%s: merge reads successful=%t unread=%t (successful checks %v), want %t/%t",
-				stage, !unsuccessful, unread, f.SuccessfulChecks, wantPass, wantUnread)
+				stage, success, unread, f.SuccessfulChecks, wantPass, wantUnread)
 		}
 		return
 	}

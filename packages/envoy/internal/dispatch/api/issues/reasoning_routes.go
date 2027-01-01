@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -69,6 +70,12 @@ func (finding *lensFinding) shape(reader *texttrees.Reader) {
 	finding.texts(reader.Text)
 }
 
+func (finding *lensFinding) nodes() (live, gone []string) {
+	return []string{finding.Address, finding.Lens}, nil
+}
+
+var withholdsStoredFinding = graphkit.WithholdsStoredGraphNodes((*lensFinding).nodes)
+
 type lensInvoked struct {
 	Address     string                    `json:"address"`
 	ID          string                    `json:"id"`
@@ -95,13 +102,27 @@ func (lens *lensInvoked) shape(reader *texttrees.Reader) {
 	lens.texts(reader.Text)
 }
 
+func (lens *lensInvoked) nodes() (live, gone []string) {
+	nodes := make([]string, 0, 4+2*len(lens.Findings))
+	nodes = append(nodes, lens.Address, lens.On, refs.StoreRef(graphstore.KindLensKind, lens.Kind))
+	if lens.TriggeredBy != nil {
+		nodes = append(nodes, *lens.TriggeredBy)
+	}
+	for index := range lens.Findings {
+		nodes = append(nodes, lens.Findings[index].Address, lens.Findings[index].Lens)
+	}
+	return nodes, nil
+}
+
+var withholdsStoredLensInvocation = graphkit.WithholdsStoredGraphNodes((*lensInvoked).nodes)
+
 func newFinding(lens, visibility, text string) issuekit.ReasoningNode {
 	id := graphstore.FindingID(lens, uuid.NewString())
 	return issuekit.ReasoningNode{
-		Kind: refs.BlockNodeKind, Id: id, Visibility: visibility,
+		Type: graphstore.TypeBlock, Id: id, Visibility: visibility,
 		ParentKind: graphstore.KindLens, ParentID: lens,
 		Tuples: []graphstore.Tuple{{
-			FromKind: refs.BlockNodeKind, FromID: id, Kind: graphstore.AttributeText,
+			FromKind: refs.BlockNodeKind, FromID: id, Attribute: graphstore.AttributeText,
 			ToKind: graphstore.KindValue, ToID: text,
 		}},
 	}
@@ -116,16 +137,12 @@ func findingWritten(node graphstore.Node, text string) lensFinding {
 	}
 }
 
-func (s *Server) invokeLens(w http.ResponseWriter, r *http.Request) {
-	var input LensInvocationInput
-	if err := core.DecodeJSON(r, &input); err != nil {
-		s.WriteHandlerError(w, r, err)
+func (s *Server) invokeLensV2(w http.ResponseWriter, r *http.Request) {
+	key := r.PathValue("key")
+	if !s.RequireIssueV2(w, r, key) {
 		return
 	}
-	s.invokeLensFrom(w, r, input)
-}
-
-func (s *Server) invokeLensFrom(w http.ResponseWriter, r *http.Request, input LensInvocationInput) {
+	input := core.V2Body[LensInvocationInput](r)
 	caller, ok := issuekit.Of(s.Server).ReasoningCallerOf(w, r, input.Actor)
 	if !ok {
 		return
@@ -145,7 +162,7 @@ func (s *Server) invokeLensFrom(w http.ResponseWriter, r *http.Request, input Le
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	ctx, key, reader := r.Context(), r.PathValue("key"), caller.Reader
+	ctx, reader := r.Context(), caller.Reader
 	pool, err := s.ReadyPool()
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -191,7 +208,7 @@ func (s *Server) invokeLensFrom(w http.ResponseWriter, r *http.Request, input Le
 	}
 	texttrees.ShapeBuilt(texttrees.Wanted(r), answer.shape)
 	graphkit.Of(s.Server).StoreDisplayTrees(ctx, invocation.id, graphkit.WalkedTexts(answer.texts)...)
-	core.WriteJSON(w, http.StatusCreated, answer)
+	routing.WriteJSON(w, http.StatusCreated, answer)
 }
 
 func LensInvocationRefusal(kind, on string, findings []string) error {
@@ -244,7 +261,7 @@ func ReadLensInvocation(ctx context.Context, q store.Queryer, reader model.Actor
 			return lensInvocation{}, err
 		}
 		lens.Tuples = append(lens.Tuples, graphstore.Tuple{
-			FromKind: graphstore.KindLens, FromID: id, Kind: graphstore.TupleTriggeredBy,
+			FromKind: graphstore.KindLens, FromID: id, Kind: graphstore.LinkTriggeredBy,
 			ToKind: triggerEnd.Kind, ToID: triggerEnd.Id,
 		})
 		invocation.triggeredBy = &trigger.Ref
@@ -326,7 +343,7 @@ func (s *Server) addLensFindingFrom(w http.ResponseWriter, r *http.Request, inpu
 	answer := findingWritten(written[0], input.Text)
 	texttrees.ShapeBuilt(texttrees.Wanted(r), answer.shape)
 	graphkit.Of(s.Server).StoreDisplayTrees(ctx, answer.ID, graphkit.WalkedTexts(answer.texts)...)
-	core.WriteJSON(w, http.StatusCreated, answer)
+	routing.WriteJSON(w, http.StatusCreated, answer)
 }
 
 type riskInput struct {
@@ -350,6 +367,13 @@ type riskWritten struct {
 	State              string                    `json:"state" enum:"live,gone,proposed,settled,overtaken"`
 	Visibility         string                    `json:"visibility" enum:"project,author"`
 }
+
+func (risk *riskWritten) nodes() (live, gone []string) {
+	nodes := make([]string, 0, 2+len(risk.PreventedBy))
+	return append(append(nodes, risk.Address, risk.Lens), risk.PreventedBy...), nil
+}
+
+var withholdsStoredRisk = graphkit.WithholdsStoredGraphNodes((*riskWritten).nodes)
 
 func (s *Server) writeRisk(w http.ResponseWriter, r *http.Request) {
 	var input riskInput
@@ -442,5 +466,5 @@ func (s *Server) writeRiskFrom(w http.ResponseWriter, r *http.Request, input ris
 	}
 	texttrees.ShapeBuilt(texttrees.Wanted(r), answer.Shape)
 	graphkit.Of(s.Server).StoreDisplayTrees(ctx, id, graphkit.WalkedTexts(answer.Texts)...)
-	core.WriteJSON(w, http.StatusCreated, answer)
+	routing.WriteJSON(w, http.StatusCreated, answer)
 }

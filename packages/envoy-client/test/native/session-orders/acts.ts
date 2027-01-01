@@ -13,13 +13,10 @@ import { sendCall } from "./world-wire";
 
 /** @internal Does what the library has decided, and gives the word that comes back. The host answers what comes in one step only after
  * all of it, and a call that the same step has given up again never goes out. */
-export function carriesOut(
-  world: World,
-  act: SessionAct,
-  step: readonly SessionAct[]
-): (() => SessionEvent) | undefined {
+export function carriesOut(world: World, act: SessionAct): (() => SessionEvent) | undefined {
   switch (act.kind) {
     case "call":
+      if (act.request.verb === "read") throw new Error("no order brings a CI event");
       if (openCalls(world.state).has(act.call)) sendCall(world, act.call, act.request);
       return undefined;
     case "give": {
@@ -40,11 +37,7 @@ export function carriesOut(
       world.late = { ...world.late, next: onTimeWith(world, "whole"), isAsked: true };
       return undefined;
     case "tell":
-      tells(
-        world,
-        act.notice,
-        step.some(({ kind }) => kind === "save" || kind === "whole")
-      );
+      tells(world, act.notice);
       return undefined;
     case "sign-in-again":
       return () => ({ kind: "signed-in-again" });
@@ -67,7 +60,7 @@ export function carriesOut(
   }
 }
 
-const reachesOf = (state: Session): number => status(state).reads.reach ?? 0;
+const reachesOf = (state: Session): number => status(state).reads["reach"] ?? 0;
 
 /** @internal The library counts why each read goes. One that names no number goes for the connection, for a copy that was dropped or for
  * a mailbox that is in doubt, and never for a higher number. */

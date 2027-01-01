@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
@@ -21,10 +22,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func (s *Server) authorizeGoingReversal(w http.ResponseWriter, r *http.Request) bool {
-	if _, ok := s.SignedRunGrant(w, r, core.CallerRule{Kind: core.CallerSignInPersonForAPI}); !ok {
+	if _, ok := s.SignedRunGrant(w, r, routing.Caller{Kind: routing.CallerSignInPerson}); !ok {
 		return false
 	}
 	if _, ok := parseGoingRunID(w, r); !ok {
@@ -33,10 +36,11 @@ func (s *Server) authorizeGoingReversal(w http.ResponseWriter, r *http.Request) 
 	return requireAbsentReversalBody(w, r)
 }
 
-func (s *Server) authorizeStoredGoingReversal(w http.ResponseWriter, r *http.Request, body []byte) bool {
-	id, reader, ok := s.goingReplayReader(w, r)
-	if !ok {
-		return false
+func (s *Server) authorizeStoredGoingReversal(w http.ResponseWriter, r *http.Request, body []byte) ([]byte, bool) {
+	id, reader, err := s.goingReplayReader(r)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return nil, false
 	}
 	var held map[string]json.RawMessage
 	var heldRun string
@@ -44,18 +48,18 @@ func (s *Server) authorizeStoredGoingReversal(w http.ResponseWriter, r *http.Req
 	if json.Unmarshal(body, &held) != nil || json.Unmarshal(held["run"], &heldRun) != nil || heldRun != id ||
 		json.Unmarshal(held["lines"], &lines) != nil || lines == nil {
 		writeGoingRunNotFound(w, r)
-		return false
+		return nil, false
 	}
 	for key := range held {
 		switch key {
 		case "run", "lines", "write_recipients":
 		default:
 			writeGoingRunNotFound(w, r)
-			return false
+			return nil, false
 		}
 	}
 	if len(lines) == 0 {
-		return true
+		return body, true
 	}
 	plans, rowNumbers := make([]int32, len(lines)), make([]int32, len(lines))
 	for i, line := range lines {
@@ -64,13 +68,13 @@ func (s *Server) authorizeStoredGoingReversal(w http.ResponseWriter, r *http.Req
 	visible, err := storedGoingReversalVisible(r.Context(), reader, id, held["lines"], plans, rowNumbers)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return false
+		return nil, false
 	}
 	if !visible {
 		writeGoingRunNotFound(w, r)
-		return false
+		return nil, false
 	}
-	return true
+	return body, true
 }
 
 func storedGoingReversalVisible(ctx context.Context, reader *PlanBackend, run string, held json.RawMessage, plans, rowNumbers []int32) (bool, error) {
@@ -139,7 +143,7 @@ func appendGoingReversalTargets(keys []string, l goingplan.Landing, receipt *goi
 		if receipt.Fields[i].Field != field {
 			return nil, false
 		}
-		switch field {
+		switch goingplan.IssueField(field) {
 		case "parent":
 			for _, value := range [...]json.RawMessage{effect.Before[field], effect.After[field]} {
 				var parent string
@@ -179,6 +183,25 @@ func requireAbsentReversalBody(w http.ResponseWriter, r *http.Request) bool {
 	return false
 }
 
+const reversalMetAnother = "another write was in the way of this reversal; the same request goes on with the rest"
+
+type reversalConflict struct {
+	refusal *apicode.Refused
+	ended   error
+}
+
+func (e *reversalConflict) Error() string { return e.refusal.Error() }
+
+func (e *reversalConflict) Unwrap() error { return e.refusal }
+
+func conflictAfterARow(ctx context.Context, err error) error {
+	attempt := store.AttemptFrom(ctx)
+	if !attempt.RefusedWith(err) || len(attempt.Durable()) == 0 {
+		return err
+	}
+	return &reversalConflict{refusal: core.WriteConflictRefusal(reversalMetAnother), ended: err}
+}
+
 func (s *Server) reverseGoingRun(w http.ResponseWriter, r *http.Request) {
 	id, person, signIn, ok := s.signedGoingPerson(w, r)
 	if !ok {
@@ -188,13 +211,23 @@ func (s *Server) reverseGoingRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	undone, err := s.undoGoingEffects(r.Context(), id, person, signIn)
+	var conflict *reversalConflict
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		writeGoingRunNotFound(w, r)
+	case errors.As(err, &conflict):
+		if conflict.ended != nil {
+			s.LogHandlerError(r, slog.LevelError, "dispatch: a reversal's row ended in a conflict", conflict.ended, "code", apicode.WriteConflict.Name(), "cause", core.ConflictCause(conflict.ended))
+		}
+		if route, ok := core.MountedRoute(r.Context()); ok {
+			s.WriteConflicts.Inc([2]string{"route", route.Method + " " + route.Pattern})
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		s.WriteHandlerError(w, r, conflict.refusal)
 	case err != nil:
 		s.WriteHandlerError(w, r, err)
 	default:
-		core.WriteJSON(w, http.StatusOK, undone)
+		routing.WriteJSON(w, http.StatusOK, undone)
 	}
 }
 
@@ -256,7 +289,7 @@ func (s *Server) nameReversedIssues(ctx context.Context, err error, person model
 			reversed = append(reversed, reversal.effect.Item)
 		}
 	}
-	refused.Message = "another write was in the way of this reversal; the same request goes on with the rest"
+	refused.Message = reversalMetAnother
 	if len(reversed) != 0 {
 		refused.Message = fmt.Sprintf("another write was in the way of this reversal; what it reversed before on %s stays reversed, and the same request goes on with the rest",
 			strings.Join(reversed, ", "))
@@ -286,7 +319,7 @@ func (s *Server) undoGoingEffects(ctx context.Context, id string, person model.A
 		}
 		line, visible, err := s.undoGoingEffect(ctx, id, person, signIn, l)
 		if err != nil {
-			return out, s.nameReversedIssues(ctx, err, person, signIn, landed)
+			return out, s.nameReversedIssues(ctx, conflictAfterARow(ctx, err), person, signIn, landed)
 		}
 		if visible {
 			if keys, ok := appendGoingReversalTargets(nil, l, &line); ok {
@@ -296,7 +329,7 @@ func (s *Server) undoGoingEffects(ctx context.Context, id string, person model.A
 	}
 	seen, err := s.visibleGoingReversals(ctx, person, signIn, landed)
 	if err != nil {
-		return out, err
+		return out, conflictAfterARow(ctx, err)
 	}
 	for _, reversal := range seen {
 		out.Lines = append(out.Lines, reversal.line)
@@ -348,7 +381,7 @@ func (s *Server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 			return line, false, err
 		}
 		mutation.BeforeIssue = prepare
-		mutation.Keep = func(ctx context.Context, tx pgx.Tx, _ *goingplan.Effect, _ int) error {
+		mutation.Keep = func(ctx context.Context, tx pgx.Tx, kept core.GoingKept) error {
 			state, _, err := goingrun.LockOwned(ctx, tx, id, person)
 			if err != nil {
 				return err
@@ -356,7 +389,11 @@ func (s *Server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 			if !goingrun.Ended(state) {
 				return core.Errorf(apicode.GoingRunNotEnded, "the run has not ended")
 			}
-			if err := goingplan.KeepReversal(ctx, tx, id, l, line); err != nil {
+			reversal := line
+			if kept.SuggestionKept {
+				reversal.Fields = []goingplan.UndoField{keptGoingField("suggestion", nil)}
+			}
+			if err := goingplan.KeepReversal(ctx, tx, id, l, reversal); err != nil {
 				return err
 			}
 			if err := s.ConfirmGoingSignInOn(ctx, tx, signIn); err != nil {
@@ -405,7 +442,7 @@ func (s *Server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 			case code == apicode.DocServiceUnavailable:
 				refused = core.Errorf(apicode.DocServiceUnavailable, "%s", GoingAnswerMessage(code, answer))
 			case code == apicode.WriteConflict:
-				refused = core.WriteConflictRefusal()
+				refused = &reversalConflict{refusal: core.WriteConflictRefusal(reversalMetAnother)}
 			case code == apicode.IssueChecksChanged:
 				refused = s.WriteConflict(ctx, "the checks of an issue that it reverses changed at each attempt", "row", l.Row)
 			case answer.Status < http.StatusBadRequest || httpoutage.Is(answer.Status) || answer.Cut:
@@ -441,17 +478,16 @@ func (s *Server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 }
 
 func (s *Server) keepUnchangedGoingUndo(ctx context.Context, mutation *core.GoingRouteMutation) error {
-	tx, err := s.Begin(ctx)
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if err := mutation.PrepareIssueWrite(ctx, tx); err != nil {
+			return err
+		}
+		return issuekit.LockPatchOwners(ctx, tx, mutation.Item)
+	})
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if err := mutation.PrepareIssueWrite(ctx, tx); err != nil {
-		return err
-	}
-	if err := issuekit.LockPatchOwners(ctx, tx, mutation.Item); err != nil {
-		return err
-	}
 	issue, err := issuekit.Of(s.Server).LoadIssue(ctx, tx, mutation.Item)
 	if err != nil {
 		return err
@@ -459,7 +495,7 @@ func (s *Server) keepUnchangedGoingUndo(ctx context.Context, mutation *core.Goin
 	if err := mutation.CheckIssue(issue); err != nil {
 		return err
 	}
-	if err := mutation.Keep(ctx, tx, nil, 0); err != nil {
+	if err := mutation.Keep(ctx, tx, core.GoingKept{}); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -509,14 +545,7 @@ func (s *Server) prepareGoingUndo(ctx context.Context, reader *PlanBackend, run 
 				return goingplan.Call{}, nil, core.ErrGoingMutation
 			}
 			m.Reject = effect
-			m.MarkRejection = func(kept bool) {
-				field := undoneGoingField("suggestion")
-				if kept {
-					field = keptGoingField("suggestion", nil)
-				}
-				line.Fields = []goingplan.UndoField{field}
-			}
-			m.MarkRejection(false)
+			line.Fields = append(line.Fields, undoneGoingField("suggestion"))
 			return goingplan.Call{Method: method, Path: strings.ReplaceAll(path, "{id}", url.PathEscape(effect.Comment)),
 				Body: json.RawMessage(`{"state":"rejected"}`)}, m, nil
 		}
@@ -534,7 +563,11 @@ func (s *Server) prepareGoingUndo(ctx context.Context, reader *PlanBackend, run 
 	}
 	body := map[string]json.RawMessage{}
 	for _, field := range effect.Fields {
-		writer, newer, err := goingLaterWriter(ctx, reader.Q, issue.Key, run, field, effect.Sequence, effect.Kind == "create")
+		if field == "advances" && !reader.viewer.Open {
+			line.Fields = append(line.Fields, keptGoingField(field, nil))
+			continue
+		}
+		writer, newer, err := goingLaterWriter(ctx, reader.Q, issue.Key, run, goingplan.IssueField(field), effect.Sequence, effect.Kind == "create")
 		if err != nil {
 			return goingplan.Call{}, nil, err
 		}
@@ -561,7 +594,7 @@ func (s *Server) prepareGoingUndo(ctx context.Context, reader *PlanBackend, run 
 			}
 			line.Fields = append(line.Fields, undoneGoingField(field))
 			return goingplan.Call{Method: method, Path: path + "/claim", Body: json.RawMessage(`{}`)}, m, nil
-		case field == "blocked_by":
+		case goingplan.IssueField(field) == "blocked_by":
 			var before, after []string
 			if err := json.Unmarshal(value, &before); err != nil {
 				return goingplan.Call{}, nil, err

@@ -126,16 +126,12 @@ func SweepEmbeddingsWriteCounts(ctx context.Context, pool *Pool, limit int) (rol
 	return rolled, expired, nil
 }
 
-// foldWriteCountsSettings keeps the fold's prefix on the index on at, whatever the statistics say:
-// with no statistics yet, or ones taken before a backlog, the planner would read every eligible row
-// and sort them for the prefix instead (a bitmap or sequential scan and a top-N sort), and a pass
-// would then grow with the backlog. Each is set local, so it ends with the fold's transaction.
-const foldWriteCountsSettings = `set local enable_seqscan = off; set local enable_bitmapscan = off`
-
-// foldWriteCounts runs rollUpWriteCounts for a pass that consumes at most limit rows in tx, under
-// foldWriteCountsSettings, and answers how many rows it consumed.
+// foldWriteCounts runs rollUpWriteCounts for a pass that consumes at most limit rows in tx, and
+// answers how many rows it consumed. PlanByKey keeps the fold's prefix on the index on at: with no
+// statistics yet, or ones taken before a backlog, the planner would read every eligible row and
+// sort them for the prefix instead, and a pass would then grow with the backlog.
 func foldWriteCounts(ctx context.Context, tx pgx.Tx, limit int) (int64, error) {
-	if _, err := tx.Exec(ctx, foldWriteCountsSettings); err != nil {
+	if _, err := tx.Exec(ctx, PlanByKey); err != nil {
 		return 0, fmt.Errorf("set the fold's planner settings: %w", err)
 	}
 	var rolled int64

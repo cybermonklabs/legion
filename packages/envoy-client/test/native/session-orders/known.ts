@@ -1,7 +1,7 @@
 import { SESSION_HEARTBEAT_MS } from "@legion/contracts";
-import type { SessionRequest } from "../../../src/native/session";
 import { SESSION } from "../session-judge/context";
 import { gapName } from "../session-judge/host";
+import type { SessionRequest } from "../session-judge/types";
 import type {
   Delivery,
   Entry as ServiceEntry,
@@ -9,7 +9,7 @@ import type {
   StoredList,
 } from "../session-mail/types";
 import { ranked } from "./ranked";
-import { attemptOf, isAfterWaits, notOver, pastOf, sessionOf, toldSince } from "./step-known";
+import { attemptOf, isAfterWaits, pastOf, sessionOf, toldSince } from "./step-known";
 import type { World } from "./world";
 
 const UNANSWERED_MS = 5_000;
@@ -79,7 +79,6 @@ export function known(world: World, isHealing: boolean): string {
         isGone: host.isGone,
       },
       [world.late.next, world.late.save?.news, world.late.save?.asked, world.late.isAsked],
-      notOver(world.late.againAt, world.now),
       host.changes.map(({ id }) => world.askedAt.get(id)),
       heardRefusal(world, calls),
       [host.modes, world.copies.flatMap(({ id, mode }) => (mode && matters(id) ? [id] : []))],

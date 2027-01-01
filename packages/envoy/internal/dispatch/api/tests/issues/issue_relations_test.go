@@ -423,7 +423,7 @@ func TestPredecessorShapedDependencySQLStaysConsistentWithStaleTuple(t *testing.
 			},
 			[]graphstore.Tuple{{
 				FromKind: graphstore.KindIssue, FromID: subject,
-				Kind:   staleNeedsKind,
+				Kind:   graphstore.LinkNeeds,
 				ToKind: graphstore.KindIssue, ToID: targets[0],
 				At: now, Who: alice, SourceEvent: graphstore.NoEvent, Asserted: true,
 			}},
@@ -540,7 +540,8 @@ func TestARecoveryPointAnEarlierBuildWroteAnswersNeedsBesideBlockedBy(t *testing
 	s := &api.ServerForTest{Server: &core.Server{}}
 	response := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/issues/OLD-1/status-change", nil)
-	api.ReplayRecoveredForTest(s, api.ServerReplayStatusChangeFuncForTest(s))(response, request, *core.NewHeldRequestKeyForTest(core.HeldRequestKeyFieldsForTest{Recovery: point}), nil)
+	route := core.NewRecoverableWriteForTest(core.RecoverableWriteFieldsForTest{Replay: api.ServerReplayStatusChangeFuncForTest(s)}).On(s.Server)
+	core.KeyedRouteReplayForTest(core.RecoveryRouteKeyedForTest(&route))(response, request, *core.NewHeldRequestKeyForTest(core.HeldRequestKeyFieldsForTest{Recovery: point}), nil)
 	if response.Code != http.StatusOK {
 		t.Fatalf("replay = %d %s, want 200", response.Code, response.Body.String())
 	}
@@ -643,9 +644,9 @@ func TestRecoveryDependencyCopiesFollowStoredBlockedBy(t *testing.T) {
 		{`{"blocked_by":[],"needs":["IGNORED-1"]}`, []string{}},
 		{`{"blocked_by":["STORED-1"],"needs":["IGNORED-1"]}`, []string{"STORED-1"}},
 	} {
-		var point core.StatusChangeRecoveryForTest
 		body := `{"issue":` + row.issue + `,"changed":[{"issue":` + row.issue + `}]}`
-		if err := json.Unmarshal([]byte(body), &point); err != nil {
+		point, err := core.RecoveryHandleDecodeForTest(core.RecoveryHandle[core.StatusChangeRecoveryForTest]{}, json.RawMessage(body))
+		if err != nil {
 			t.Fatal(err)
 		}
 		if point.Issue == nil || len(point.Changed) != 1 || point.Changed[0].Issue == nil {
