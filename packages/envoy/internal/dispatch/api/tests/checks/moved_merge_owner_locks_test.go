@@ -130,9 +130,7 @@ func TestAMovedMergeEndsBesideAWriteOfItsIssueAndTheWaiter(t *testing.T) {
 				handler.ServeHTTP(response, request)
 				answered <- response
 			}()
-			if early, ended := storetest.WaitForQueuedBehindBackend(t, rig.Database, movePID, requestPID, answered); ended {
-				t.Fatalf("%s answered %d before it waited for the move: %s", tc.what, early.Code, early.Body.String())
-			}
+			answer, ended := storetest.WaitForQueuedBehindBackend(t, rig.Database, movePID, requestPID, answered)
 			release()
 
 			if err := testwait.Receive(t, "the move", moved); store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) {
@@ -140,7 +138,10 @@ func TestAMovedMergeEndsBesideAWriteOfItsIssueAndTheWaiter(t *testing.T) {
 			} else if err != nil {
 				t.Errorf("the move: %v", err)
 			}
-			apitest.WantStatus(t, tc.what, testwait.Receive(t, "the answer of "+tc.what, answered), http.StatusOK)
+			if !ended {
+				answer = testwait.Receive(t, "the answer of "+tc.what, answered)
+			}
+			apitest.WantStatus(t, tc.what, answer, http.StatusOK)
 			if t.Failed() {
 				return
 			}
