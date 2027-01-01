@@ -150,7 +150,7 @@ func TestLauncherReadsOhMyPisDatabase(t *testing.T) {
 	}
 	const conversation = "01a2c60b-8715-702f-93ab-4bafffc372fb"
 	content := `{"type":"session","version":3,"id":"` + conversation + `","timestamp":"2026-12-30T05:36:54.907Z","cwd":"/work"}` + "\n" +
-		`{"type":"message","id":"205cda59","message":{"role":"user","content":[{"type":"text","text":"What is the role word?"}],"attribution":"user"}}` + "\n"
+		`{"type":"message","id":"205cda59","message":{"role":"user","content":[{"type":"text","text":"What is the role word?"}],"tag":"m-1","attribution":"user"}}` + "\n"
 	if err := ompsessions.Replace(ctx, conn, "/home/legion/.omp/agent/sessions/--work--/2026-12-30T05-36-54-907Z_"+conversation+".jsonl", ompsessions.Absent, []byte(content), time.Now()); err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +167,7 @@ func TestLauncherReadsOhMyPisDatabase(t *testing.T) {
 			env = append(env, "HOME="+t.TempDir(), ompsessions.StorageVariable+"="+ompsessions.SQLStorage, ompsessions.DSNFileVariable+"="+role)
 			active.sessions = sessions
 			programs := make(chan agentrun.Program, 1)
-			m.runAgent = func(_ context.Context, _ agentrun.Settings, program agentrun.Program, _ agentrun.Host, _ agentrun.Daemon) error {
+			m.cfg.runAgent = func(_ context.Context, _ agentrun.Settings, program agentrun.Program, _ agentrun.Host, _ agentrun.Daemon) error {
 				programs <- program
 				return nil
 			}
@@ -178,12 +178,12 @@ func TestLauncherReadsOhMyPisDatabase(t *testing.T) {
 			default:
 				t.Fatalf("the run gave the runner no program: %v", err)
 			}
-			shown, err := program.Shows(conversation, agentrun.Sought{ID: "205cda59"})
-			if sessions != "" && (!shown || err != nil) {
-				t.Errorf("the message is shown: %t (%v), want true", shown, err)
+			shown, err := program.Shows(conversation, []string{"m-1"})
+			if sessions != "" && (shown.ID != "m-1" || err != nil) {
+				t.Errorf("the conversation shows %+v (%v), want m-1", shown, err)
 			}
 			if sessions == "" && err == nil {
-				t.Errorf("the launcher read the database by the URL that only the role can use: shown %t", shown)
+				t.Errorf("the launcher read the database by the URL that only the role can use, and it shows %+v", shown)
 			}
 		})
 	}
