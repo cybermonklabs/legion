@@ -73,6 +73,9 @@ func TestTitleLexemesFillEveryStoredTitleAndFollowEveryRetitle(t *testing.T) {
 	if _, err := store.Pool.Exec(ctx, `update issues set title = 'Recalibrated windows' where key = 'CORE-1'`); err != nil {
 		t.Fatalf("retitle: %v", err)
 	}
+	if tag, err := store.Pool.Exec(ctx, `update issues set title_lexemes = '{}'::text[] where key = 'CORE-1'`); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("empty CORE-1's lexemes after retitle: rows=%d err=%v", tag.RowsAffected(), err)
+	}
 	var stale []string
 	rows, err := store.Pool.Query(ctx, `
 		select key from issues
@@ -115,15 +118,20 @@ func TestMigrate0089WaitsForAReparentWithoutDeadlockingIt(t *testing.T) {
 	}
 	defer reparent.Rollback(ctx)
 	lock := func(key string) error {
-		_, err := reparent.Exec(ctx, `select project_key from issues where key = $1 for no key update`, key)
+		_, err := reparent.Exec(ctx, `select project_key from issues where key = $1 for no key update nowait`, key)
 		return err
 	}
 	if err := lock("CORE-10"); err != nil {
 		t.Fatalf("lock CORE-10: %v", err)
 	}
 
+	set := migrationsThrough(t, latestVersion)
+	const backfill = "migrations/0089_issues_title_lexemes_backfill.up.sql"
+	set[backfill].Data = append([]byte("select key from issues where key = 'CORE-9' for no key update;\n"), set[backfill].Data...)
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	migrated := make(chan error, 1)
-	go func() { migrated <- store.Migrate(ctx) }()
+	go func() { migrated <- store.MigrateSet(runCtx, set) }()
 	waitForQueuedLock(t, store, migrationLockKey, "issues", "ExclusiveLock")
 	if err := lock("CORE-9"); err != nil {
 		t.Fatalf("lock CORE-9 while 0089 waited for the reparent: %v", err)
