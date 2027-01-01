@@ -297,15 +297,12 @@ describe("every text-on-background composition with a statically resolvable back
 
 test("a template-literal export of the theme's modules of classes is classified and its pairs are checked", () => {
   expect(shellClasses.kbdHint).toBe("bg-surface-muted text-ink-muted-strong");
-  expect(classes.pageHeaderControl).toContain("border-page-line bg-page-paper text-page-muted");
-  expect(classes.pageHeaderControl).toEndWith(shellClasses.focusVisibleRing);
+  expect(classes.primaryButton).toContain(" bg-primary text-on-accent ");
+  expect(classes.primaryButton).toEndWith(classes.primaryButtonDisabled);
   expect(bgComposites.get("kbdHint")).toEqual({ dark: "slate-800", light: "slate-100" });
   expect(textComposites.get("kbdHint")).toEqual({ dark: "slate-400", light: "slate-600" });
-  expect(bgComposites.get("pageHeaderControl")).toEqual({ dark: "slate-950", light: "page-paper" });
-  expect(textComposites.get("pageHeaderControl")).toEqual({
-    dark: "slate-300",
-    light: "page-muted",
-  });
+  expect(bgComposites.get("primaryButton")).toEqual({ dark: "sky-700", light: "sky-700" });
+  expect(textComposites.get("primaryButton")).toEqual({ dark: "white", light: "white" });
 
   const file = "controls.tsx";
   const findings = scanTextOnBackground(
@@ -313,7 +310,7 @@ test("a template-literal export of the theme's modules of classes is classified 
     [
       "<>",
       "  <kbd className={kbdHint}><span className={textMutedOnSurface} /></kbd>",
-      "  <button className={pageHeaderControl}><span className={textMutedOnSurface} /></button>",
+      "  <button className={primaryButton}><span className={textMutedOnSurface} /></button>",
       "  <div className={surfaceMutedBg}><span className={textMutedOnSurface} /></div>",
       "</>",
     ].join("\n"),
@@ -326,13 +323,13 @@ test("a template-literal export of the theme's modules of classes is classified 
     textIdentifier: "kbdHint",
   });
   expect(findings).toContainEqual({
-    bgIdentifiers: ["pageHeaderControl"],
+    bgIdentifiers: ["primaryButton"],
     line: 3,
-    textIdentifier: "pageHeaderControl",
+    textIdentifier: "primaryButton",
   });
   expect(unregisteredTextOnBackground(file, findings, pairs)).toEqual([
     { bgIdentifier: "kbdHint", file, line: 2, textIdentifier: "textMutedOnSurface" },
-    { bgIdentifier: "pageHeaderControl", file, line: 3, textIdentifier: "textMutedOnSurface" },
+    { bgIdentifier: "primaryButton", file, line: 3, textIdentifier: "textMutedOnSurface" },
     { bgIdentifier: "surfaceMutedBg", file, line: 4, textIdentifier: "textMutedOnSurface" },
   ]);
 });
