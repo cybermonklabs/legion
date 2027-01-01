@@ -1123,6 +1123,9 @@ func TestADatabaseSilentAfterTheDrainDoesNotHoldTheExitPastItsDeadline(t *testin
 	})
 	reached := time.Now()
 	fake.Set(exitDeadline)
+	if closeBy := exitDeadline.Add(poolClosePastExit); !awaitArmedUnlessReturned(t, fake, done, "the pool's close to take its own bound past the exit deadline", closeBy) {
+		fake.Set(closeBy)
+	}
 	testwait.Receive(t, "the shutdown to return at its exit deadline", done)
 	testwait.OnTimeWithin(t, meter, "the shutdown whose exit deadline had come", reached, 0, pgxClosesACutOffConnectionIn/2)
 	for _, line := range []string{"dispatch: stopped with commit times unsent", "dispatch: deregister this server process"} {
