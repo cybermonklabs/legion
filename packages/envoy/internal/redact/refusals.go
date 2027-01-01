@@ -147,7 +147,7 @@ var refusalTemplates = []refusalTemplate{
 	{text: "too many token requests; try again later", code: "RATE_LIMITED"},
 	{text: "Token is not valid or has expired."},
 	{text: "No live pane session registration admits this trade's session for this machine and the key this trade proved: a pane trades only under the session its box's daemon registered for its key."},
-	{text: "{person} revoked this machine's sign-in, so the key this proof was signed with trades nothing. Sign in again with `agent-secrets login`."},
+	{text: "{person}'s sign-in on this machine was revoked, so the key this proof was signed with trades nothing. Sign in again with `agent-secrets login`."},
 	{text: "{person}'s sign-in on this box key was made on another machine, and a sign-in belongs to the machine it was made on. Sign in again with `agent-secrets login`."},
 	{text: "{person}'s sign-in on this box key was made by another Google account, and a sign-in belongs to the account that made it. Sign in again with `agent-secrets login`."},
 	{text: "The machine login the subject token belongs to has ended."},
