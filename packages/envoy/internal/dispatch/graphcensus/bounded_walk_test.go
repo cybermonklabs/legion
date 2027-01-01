@@ -134,7 +134,7 @@ func TestTheWalkForOrphanedDocumentNodesPassesABoundedNumberInEachStatement(t *t
 		if want := orphaned[:min(read.limit, len(orphaned))]; err != nil || !slices.Equal(got, want) {
 			t.Errorf("the first %d orphaned nodes are %v (%v), want %v", read.limit, got, err, want)
 		}
-		if reads := statementsWith(statements, "not exists (select 1 from artifacts a"); reads != read.statements {
+		if reads := statementsWith(statements, orphanedDocumentStep); reads != read.statements {
 			t.Errorf("the walk over %d nodes for the first %d orphaned ones read them in %d statements, want %d of %d nodes each",
 				rows, read.limit, reads, read.statements, walkRows)
 		}

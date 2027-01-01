@@ -163,18 +163,7 @@ func TestTheWalkOfTheDocumentsReadsTheNodesOfItsStepAlone(t *testing.T) {
 	pool := database.Pool
 	const documents, step = 3000, 1000
 	seedWalkedIssues(t, database, 1, nil)
-	for _, sql := range []string{`
-		insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
-		select 'WALK-10001', 'WALK', n::text, n::text, 'file', '{"kind":"user","id":"alice"}'
-		from generate_series(10001, 10000 + $1::int) n`, `
-		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key)
-		select 'artifact', 'WALK-10001/' || n, 'artifact', 'project', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0, 'WALK'
-		from generate_series(10001, 10000 + $1::int) n`,
-	} {
-		if _, err := pool.Exec(ctx, sql, documents); err != nil {
-			t.Fatalf("seed the documents and their nodes: %v", err)
-		}
-	}
+	seedWalkedDocuments(t, database, documents, nil, nil)
 	if err := testdb.ExecSetupMaintenance(ctx, pool, `analyze artifacts, graph_nodes`); err != nil {
 		t.Fatalf("analyze the walked tables: %v", err)
 	}
@@ -197,6 +186,48 @@ func TestTheWalkOfTheDocumentsReadsTheNodesOfItsStepAlone(t *testing.T) {
 	}
 	if reads, plan := nodesRead(unbounded, byIndex, joinedWhole); reads.rows < documents {
 		t.Errorf("without its bounds, the control, a step of %d documents reads %.0f nodes, want all %d, so this test cannot tell the two apart:\n%s", step, reads.rows, documents, plan)
+	}
+}
+
+const orphanedDocumentNodeAsJoins = `n.state <> 'gone'
+		and not exists (select 1 from artifacts a where a.ref_key = n.id)
+		and exists (select 1 from issues i where i.key = split_part(n.id, '/', 1))`
+
+func TestAStepOfTheOrphanWalkProbesTheRowOfEachOfItsNodes(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := storetest.Open(t)
+	pool := database.Pool
+	const documents, step, orphans = 3000, 1000, 2
+	seedWalkedIssues(t, database, 1, []int{})
+	seedWalkedDocuments(t, database, documents, nil, []int{documents - step + 1, documents})
+	if err := testdb.ExecSetupMaintenance(ctx, pool, `analyze artifacts, graph_nodes, issues`); err != nil {
+		t.Fatalf("analyze the walked tables: %v", err)
+	}
+	asJoins := strings.Replace(orphanedDocumentStep, orphanedDocumentNode("n"), orphanedDocumentNodeAsJoins, 1)
+	if asJoins == orphanedDocumentStep {
+		t.Fatal("the control is the statement itself: its condition was not found in it")
+	}
+	keys := explaintest.NewIndexKeys(pool)
+	byIndex, joinedWhole := "set local enable_seqscan = off", "set local enable_nestloop = off"
+	stepRead := func(sql string, settings ...string) (nodes, rows, issues planReads, plan string) {
+		read := explaintest.AnalyzedPlanUnder(t, ctx, pool, sql, settings,
+			fmt.Sprintf("WALK-10001/%d", 10000+documents-step), fmt.Sprintf("WALK-10001/%d", 10000+documents))
+		return relationReads(t, keys, read, "graph_nodes", "graph_nodes_pkey"), relationReads(t, keys, read, "artifacts", "artifacts_ref_key_key"),
+			relationReads(t, keys, read, "issues", "issues_pkey"), explaintest.Outline(t, read)
+	}
+	for _, settings := range [][]string{{byIndex}, {byIndex, joinedWhole}} {
+		nodes, rows, issues, plan := stepRead(orphanedDocumentStep, settings...)
+		if unprobed := slices.Concat(nodes.unprobed, rows.unprobed, issues.unprobed); len(unprobed) > 0 {
+			t.Errorf("under %q a step reads %q by no key:\n%s", settings, unprobed, plan)
+		}
+		if nodes.rows > step || rows.probeLoops != step || issues.probeLoops != orphans {
+			t.Errorf("under %q a step of %d nodes, %d of them orphaned, reads %.0f nodes, probes artifacts %.0f times and issues %.0f times, want each node once, its row once and the issue of the orphaned ones alone:\n%s",
+				settings, step, orphans, nodes.rows, rows.probeLoops, issues.probeLoops, plan)
+		}
+	}
+	if _, rows, _, plan := stepRead(asJoins, byIndex, joinedWhole); rows.rows < documents-orphans {
+		t.Errorf("as joins, the control, a step of %d nodes reads %.0f rows of artifacts, want all %d, so this test cannot tell the two apart:\n%s", step, rows.rows, documents-orphans, plan)
 	}
 }
 
