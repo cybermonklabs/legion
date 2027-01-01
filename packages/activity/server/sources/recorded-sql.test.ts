@@ -96,7 +96,7 @@ test("a refresh with legacy trial settings publishes legacy and late members, ap
 test("an issue's Timeline, summary and role sessions count the sessions observed at the cut, and a role outside the selected issue answers 404", () =>
   through("issue-pages"));
 
-test("recovery in a new model gives old work its time and coverage", () =>
+test("recovery in a new model gives old work its time and coverage, and counts each session that only its transcript span puts in the window", () =>
   through("recovered-work"));
 
 test("an issue transcript's markers and entries page through in order, one entry at a time", () =>

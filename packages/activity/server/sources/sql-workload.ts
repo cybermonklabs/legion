@@ -555,6 +555,32 @@ export async function* sqlWorkload(read: ReadSql, fixtureRequestDeadlineMs?: num
             .get(h, "old-comment"),
           { complete_through: 1_900_000_145_000 }
         );
+        const recoveredTotals = async (scope: Record<string, string>) => {
+          const range = { from: new Date(from).toISOString(), to: new Date(to).toISOString() };
+          const response = await recoveredApp(
+            new Request(
+              `http://localhost${apiRoutes.timelineSummary}?${new URLSearchParams({ ...scope, ...range })}`,
+              { headers }
+            )
+          );
+          assert.equal(response.status, 200);
+          return summarySchema.parse(await response.json()).totals;
+        };
+        // Only its transcript span puts each of these sessions in the window: the DEMO-6 link
+        // ends before the window, and the late experiment run has no activity in it.
+        const spanOnly = {
+          sessions: 1,
+          timeByState: null,
+          timeByPart: null,
+          partialWorkSessions: 1,
+          activityThrough: new Date(at + 125_000).toISOString(),
+        };
+        assert.deepEqual(await recoveredTotals({ root: "DEMO-6" }), { issues: 1, ...spanOnly });
+        assert.deepEqual(await recoveredTotals({ experiment: "fixture-late" }), {
+          issues: 0,
+          experiments: 1,
+          ...spanOnly,
+        });
       } finally {
         recoveredModel.close();
       }
