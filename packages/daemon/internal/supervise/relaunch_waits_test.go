@@ -419,7 +419,7 @@ func TestADroppedDeathRelaunchClearsOnlyTheCauseItsDeathLeftPending(t *testing.T
 	pending(t, r.harness, "after the report", 1, CauseDied)
 }
 
-func TestADroppedDeathRelaunchResetsTheLaunchFailuresAsItsReadyWould(t *testing.T) {
+func TestADroppedDeathRelaunchTakesBackOnlyItsDeathsLaunchFailureAndKeepsTheCountAsReadyDoes(t *testing.T) {
 	t.Parallel()
 	counts := func(t *testing.T, h *harness, when string, stored bool, failures int, cause FailureCause) {
 		t.Helper()
@@ -504,11 +504,13 @@ func TestADroppedDeathRelaunchResetsTheLaunchFailuresAsItsReadyWould(t *testing.
 		h.observe(runtime.Gone)
 		counts(t, h, "after the death", false, 1, CauseDied)
 		h.ready()
-		counts(t, h, "after the ready", true, 0, "")
+		// Ready keeps the count, and takes the death's pending cause, so the report finds no launch failure of the
+		// death's still pending to take back.
+		counts(t, h, "after the ready", true, 1, "")
 		marked(t, h)
 		overruled(t, h)
 		h.wantState(StateReady)
-		counts(t, h, "after the report", true, 0, "")
+		counts(t, h, "after the report", true, 1, "")
 	})
 	t.Run("a launch failure left over from an earlier death a running read ended, then a false death", func(t *testing.T) {
 		h := pacedHarness(t, wakeRate)
@@ -532,7 +534,8 @@ func TestADroppedDeathRelaunchResetsTheLaunchFailuresAsItsReadyWould(t *testing.
 		marked(t, h)
 		overruled(t, h)
 		h.wantState(StateIdle)
-		counts(t, h, "after the report", true, 0, "")
+		// The report takes back the false death's launch failure alone: the one left over from before it stays.
+		counts(t, h, "after the report", true, 1, "")
 	})
 	t.Run("the roll edge: an earlier release's process the fence refuses, its uncharged false death, a restart and the boot's replay, twice",
 		func(t *testing.T) {
