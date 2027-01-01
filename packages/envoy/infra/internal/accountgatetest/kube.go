@@ -25,6 +25,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 
+	"github.com/sjawhar/envoy/infra/accountgate"
 	"github.com/sjawhar/envoy/infra/internal/censusfixturetest"
 	"github.com/sjawhar/envoy/natsproof"
 )
@@ -59,6 +60,7 @@ type Kube struct {
 	byJob    []string
 	refused  map[string]int
 	early    int
+	stuck    *corev1.ContainerStatus
 	raced    int
 	readings int
 	end      func()
@@ -176,6 +178,15 @@ func (k *Kube) EndJobsLate(reads int) {
 	k.early = reads
 }
 
+// StopJobsAt has Kubernetes not start the init container of each Job's pod from now on, and shows status as the
+// state of that container. Where the container waits, the Job runs until its deadline, and its pod is gone then.
+// Nil ends this.
+func (k *Kube) StopJobsAt(status *corev1.ContainerStatus) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.stuck = status
+}
+
 func read[T any, P interface {
 	*T
 	object
@@ -275,7 +286,13 @@ func roleGives(r *http.Request) bool {
 
 func (k *Kube) shown(held object) object {
 	job, ok := held.(*batchv1.Job)
-	if !ok || k.early == 0 || k.logs[job.UID] == "" {
+	if !ok || job.Name != accountgate.JobName || len(job.Status.Conditions) == 0 {
+		return held
+	}
+	if k.early == 0 {
+		if k.stuck != nil && k.stuck.State.Waiting != nil {
+			k.take(job)
+		}
 		return held
 	}
 	k.early--
@@ -307,6 +324,17 @@ func (k *Kube) create(out http.ResponseWriter, r *http.Request) {
 	pod.Spec.Containers = append(slices.Clone(pod.Spec.Containers), corev1.Container{Name: "example-of-the-cluster"})
 	k.put(pod)
 	started := job.DeepCopy()
+	if k.stuck != nil {
+		pod.Status.InitContainerStatuses = []corev1.ContainerStatus{*k.stuck}
+		pod.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: pod.Spec.Containers[0].Name, State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "PodInitializing"}}}}
+		reason := batchv1.JobReasonBackoffLimitExceeded
+		if k.stuck.State.Waiting != nil {
+			k.early, reason = 2, batchv1.JobReasonDeadlineExceeded
+		}
+		job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Reason: reason}}
+		k.answer(out, http.StatusCreated, started)
+		return
+	}
 	var output strings.Builder
 	code := func() int {
 		k.mu.Unlock()
@@ -347,6 +375,10 @@ func (k *Kube) log(out http.ResponseWriter, at, container string) {
 		k.fail(out, http.StatusBadRequest, "the pod has more than one container, and the request names none that ran")
 		return
 	}
+	if len(pod.Status.ContainerStatuses) > 0 {
+		k.fail(out, http.StatusBadRequest, "the container "+container+" waits to start")
+		return
+	}
 	_, _ = io.WriteString(out, k.logs[pod.OwnerReferences[0].UID])
 }
 
@@ -382,12 +414,16 @@ func (k *Kube) remove(out http.ResponseWriter, r *http.Request, held object) {
 		return
 	}
 	delete(k.objects, r.URL.Path)
+	k.take(held)
+	k.answer(out, http.StatusOK, held)
+}
+
+func (k *Kube) take(owner metav1.Object) {
 	for at, object := range k.objects {
-		if metav1.IsControlledBy(object, held) {
+		if metav1.IsControlledBy(object, owner) {
 			delete(k.objects, at)
 		}
 	}
-	k.answer(out, http.StatusOK, held)
 }
 
 func (k *Kube) decode(out http.ResponseWriter, r *http.Request, into runtime.Object) bool {

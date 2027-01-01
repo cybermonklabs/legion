@@ -914,6 +914,30 @@ func TestAccountGateCompareRunsOneJobOfItsOwn(t *testing.T) {
 	require.ErrorContains(t, s.gate(text, 0), natsproof.ProofsConfigMap)
 }
 
+// Where Kubernetes does not start the container that lists the stores, the refusal names the container and
+// Kubernetes' reason. It leaves out Kubernetes' message, which holds the name of the image. An image that
+// cannot be had keeps the pod waiting until the Job's deadline, and the pod is gone then.
+func TestAccountGateCompareNamesTheContainerThatDoesNotStart(t *testing.T) {
+	t.Parallel()
+	s := newStack(t)
+	text := s.File(accountgatetest.Accounts)
+	s.stores = accountgatetest.StoresJob("first")
+	message := "example-message of " + accountgatetest.StoresImage
+	for reason, state := range map[string]corev1.ContainerState{
+		"ImagePullBackOff": {Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff", Message: message}},
+		"StartError":       {Terminated: &corev1.ContainerStateTerminated{ExitCode: 128, Reason: "StartError", Message: message}},
+	} {
+		s.StopJobsAt(&corev1.ContainerStatus{Name: "stores", State: state})
+		err := s.gate(text, 0)
+		require.ErrorContains(t, err, "container stores")
+		require.ErrorContains(t, err, reason)
+		require.NotContains(t, err.Error(), "example-message")
+		require.NotContains(t, s.Proofs(accountgatetest.Namespace), natsproof.LayoutKey)
+	}
+	s.StopJobsAt(nil)
+	s.requireCompared(text)
+}
+
 // What the stack gives is checked before anything is read, and each input that is wrong is named.
 func TestAccountGateCompareRefusesAnInputOfAnotherForm(t *testing.T) {
 	t.Parallel()
