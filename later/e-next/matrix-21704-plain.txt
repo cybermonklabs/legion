@@ -1,0 +1,4 @@
+pi-takes-file|pi|||HOST_RECORDS_PI_STORAGE=file|stop/takes-a-card-back|
+pi-takes-sql|pi|||HOST_RECORDS_PI_STORAGE=sql|stop/takes-a-card-back|
+pi-refused-sql|pi|||HOST_RECORDS_PI_STORAGE=sql|stop/refused-stop-answer|
+cc-in-envoy|claude||2.1.355||stop/still-in-envoy|

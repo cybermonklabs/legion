@@ -1,0 +1,7 @@
+pi-role-there-and-back|pi|||HOST_RECORDS_REAL_SERVICES=yes HOST_RECORDS_NATIVE_SERVERS=real HOST_RECORDS_SESSION_DELIVERY=envoy HOST_RECORDS_PI_STORAGE=sql HOST_RECORDS_SERVER_SETS=one|follows/native-there-and-back|
+claude-role-there-and-back|claude||2.1.355|HOST_RECORDS_REAL_SERVICES=yes HOST_RECORDS_NATIVE_SERVERS=real HOST_RECORDS_SESSION_DELIVERY=envoy HOST_RECORDS_SERVER_SETS=one|follows/native-there-and-back|
+claude-two-sets-there-and-back|claude||2.1.355|HOST_RECORDS_REAL_SERVICES=yes HOST_RECORDS_NATIVE_SERVERS=real HOST_RECORDS_SESSION_DELIVERY=envoy|follows/native-there-and-back|
+claude-loses-a-project|claude||2.1.355|HOST_RECORDS_REAL_SERVICES=yes HOST_RECORDS_NATIVE_SERVERS=real HOST_RECORDS_SESSION_DELIVERY=envoy HOST_RECORDS_AGENT_PROJECTS=NAT,PRIV|follows/native-loses-a-project|
+codex-role-there-and-back|codex|||HOST_RECORDS_REAL_SERVICES=yes HOST_RECORDS_NATIVE_SERVERS=real HOST_RECORDS_SESSION_DELIVERY=envoy HOST_RECORDS_SERVER_SETS=one|follows/native-there-and-back|
+codex-two-sets-there-and-back|codex|||HOST_RECORDS_REAL_SERVICES=yes HOST_RECORDS_NATIVE_SERVERS=real HOST_RECORDS_SESSION_DELIVERY=envoy|follows/native-there-and-back|
+codex-loses-a-project|codex|||HOST_RECORDS_REAL_SERVICES=yes HOST_RECORDS_NATIVE_SERVERS=real HOST_RECORDS_SESSION_DELIVERY=envoy HOST_RECORDS_AGENT_PROJECTS=NAT,PRIV|follows/native-loses-a-project|
