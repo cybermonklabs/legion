@@ -13,8 +13,8 @@ func beginFillsOf(t *testing.T, database *Store, tables ...string) {
 	changeRow(t, database, `insert into key_fills (table_name, started_at) select unnest($1::text[]), now()`, tables)
 }
 
-// What a run stores says nothing of where it comes from until the server notes that on the run.
-func TestWhatARunStoresWaitsUntilItsSourcesAreNoted(t *testing.T) {
+// What a run stores says nothing of where it comes from until the server notes that on the run, so it is closed till then.
+func TestWhatARunStoresIsClosedUnlessItsSourcesAreNoted(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	for _, project := range []string{"HOME", "READ"} {
@@ -63,11 +63,5 @@ func TestWhatARunStoresWaitsUntilItsSourcesAreNoted(t *testing.T) {
 		}
 	}
 	require("a run that notes its sources", store(GoingRunShapeWithSources), []string{"HOME", "READ"})
-	earlier := store(GoingRunShapeWithSources - 1)
-	require("an earlier run", earlier, nil)
-	beginFillsOf(t, database, "going_plan_rows", "going_plan_landings")
-	for _, table := range goingRunRecords {
-		changeRow(t, database, `update `+table+` set copied_project_keys = array[$2::text] where run_id = $1`, earlier, NobodyTarget)
-	}
-	require("an earlier run that is closed", earlier, []string{NobodyTarget, "HOME", "READ"})
+	require("an earlier run", store(GoingRunShapeWithSources-1), []string{NobodyTarget, "HOME", "READ"})
 }

@@ -379,6 +379,7 @@ func TestASubscriptionNamesAPullRequestByItsNumber(t *testing.T) {
 		"notifications.github.>":                                        false,
 		"notifications.github.cybermonklabs.legion.pr.06058.>":          false,
 		"notifications.github.*.legion.pr.6058.>":                       false,
+		"notifications.github.cybermonklabs.legion\x01.pr.6058.>":       false,
 	} {
 		p, ok := NamesPullRequest(pattern)
 		if ok != want || (ok && p != testPR) {

@@ -16,8 +16,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -43,6 +45,7 @@ type AsOfWorld struct {
 	openQuestion, handbookAsk, deletedComment, deletedMessage string
 	resolved                                                  string
 	Hidden                                                    string
+	startedStep                                               string
 	parentOwner                                               model.SearchOwner
 }
 
@@ -56,8 +59,8 @@ func SeedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *A
 	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v2/projects/"+apitest.AsOfProject, map[string]any{"default_assignee": "alice"}, "alice")
 	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v2/projects/"+apitest.AsOfOtherProject, map[string]any{"default_assignee": "bob"}, "alice")
 	apitest.PublishGatedSteps(t, handler, apitest.AsOfProject, []string{model.GatedStepCriteria, model.GatedStepSpec})
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/priorities", map[string]any{"id": apitest.AsOfKeptPriority, "title": "Keep the record"}, "alice")
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/priorities", map[string]any{"id": apitest.AsOfAddedPriority, "title": "Answer the past"}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/priorities", map[string]any{"id": apitest.AsOfKeptPriority, "title": "Keep the record"}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/priorities", map[string]any{"id": apitest.AsOfAddedPriority, "title": "Answer the past"}, "alice")
 
 	w.other = apitest.AsOfIssue(t, handler, map[string]any{
 		"project": apitest.AsOfOtherProject, "title": "The other project's blocker", "spec": "The blocker's spec.\n",
@@ -165,6 +168,8 @@ func SeedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *A
 		t.Fatalf("upload the agent's brief: status=%d body=%s", upload.Code, upload.Body.String())
 	}
 	w.uploadSlug = apitest.DecodeBody[apitest.UploadedArtifact](t, upload).Artifact.Slug
+	w.startedStep = uuid.NewString()
+	apitest.PutStepOK(t, handler, w.Parent, w.startedStep, apitest.ImplementerStart(apitest.DaemonSessionOf(apitest.AsOfProject)))
 	return w
 }
 
@@ -263,6 +268,9 @@ func (w *AsOfWorld) WriteAfterTheCut(t *testing.T, database *store.Store, handle
 	if recorded := RecordResult(t, handler, w.Parent, apitest.ResultBody("k1", "fail", apitest.NewHeadCommit, map[string]any{"failed": 1})); recorded.Code != http.StatusCreated {
 		t.Fatalf("record a result after the cut: status=%d body=%s", recorded.Code, recorded.Body.String())
 	}
+	daemon := apitest.DaemonSessionOf(apitest.AsOfProject)
+	apitest.PutStepOK(t, handler, w.Parent, w.startedStep, apitest.ImplementerEnd(daemon, "passed", apitest.StepEnd))
+	apitest.PutStepOK(t, handler, w.Parent, uuid.NewString(), apitest.ImplementerStart(daemon))
 	apitest.UnmarkDeleted(t, database, w.withdrawn)
 	for _, document := range [apitest.AsOfDocumentsRemoved]string{w.Removed} {
 		if removed := apitest.RemoveDocument(t, handler, document); removed.Code != http.StatusNoContent {

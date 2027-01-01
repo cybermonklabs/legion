@@ -59,5 +59,25 @@ func AllowedProjectLogin(ctx context.Context, q core.Queryer, login string, targ
 			return canonical, nil
 		}
 	}
-	return "", core.Errorf(apicode.AssigneeNotAllowed, "%q is not an available assignee on this project", strings.TrimSpace(login))
+	return "", notAvailable(login)
+}
+
+func notAvailable(login string) error {
+	return core.Errorf(apicode.AssigneeNotAllowed, "%q is not an available assignee on this project", strings.TrimSpace(login))
+}
+
+// MayNotBeAsked is the refusal of an ask that would wait on a person who does not read its project. named is what the
+// request names in asked_of, or nil where it names nobody. A limited member reads
+// what AllowedProjectLogin says of any email it refuses them, and no name that they did not give.
+func MayNotBeAsked(ctx context.Context, named *string, person string) error {
+	_, restricted := core.RestrictedPersonViewer(ctx)
+	switch {
+	case named != nil && restricted:
+		return notAvailable(*named)
+	case named != nil:
+		return core.Errorf(apicode.AssigneeNotAllowed, "%q can't read this project, so the question would never reach them: name somebody who can", strings.TrimSpace(*named))
+	case restricted:
+		return core.Errorf(apicode.AssigneeNotAllowed, "the question names nobody, and the person it would wait on can't read this project: name somebody who can in asked_of")
+	}
+	return core.Errorf(apicode.AssigneeNotAllowed, "the question names nobody, and %q, whom it would wait on, can't read this project: name somebody who can in asked_of", person)
 }

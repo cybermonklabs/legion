@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -52,6 +53,8 @@ const (
 	rollWriteWithin = 3 * time.Second
 	rollWaitWithin  = 20 * time.Second
 )
+
+const rollCommentIDFillMigration = 20270101061119
 
 const rollAboutAComment = `(type like 'comment.%' and type <> 'comment.delivery')`
 
@@ -234,7 +237,7 @@ func (r *deliveryRoll) seedSentEvents(t *testing.T) {
 				return fmt.Errorf("%d recipients written, want %d", written.RowsAffected(), seed.rows)
 			}
 		}
-		return nil
+		return fillSeededCommentIDs(ctx, tx)
 	}); err != nil {
 		t.Fatalf("write the recipients of events that are sent already: %v", err)
 	}
@@ -242,6 +245,19 @@ func (r *deliveryRoll) seedSentEvents(t *testing.T) {
 		t.Fatalf("analyze the seeded tables: %v", err)
 	}
 	r.counted(t, "seeded_recipients", rollPersonRecipients+rollAgentRecipients)
+}
+
+func fillSeededCommentIDs(ctx context.Context, tx pgx.Tx) error {
+	var ranBeforeTheSeed bool
+	if err := tx.QueryRow(ctx, `select exists (select from schema_migrations where version = $1)`, rollCommentIDFillMigration).Scan(&ranBeforeTheSeed); err != nil || !ranBeforeTheSeed {
+		return err
+	}
+	fill, err := store.MigrationText(rollCommentIDFillMigration)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, fill)
+	return err
 }
 
 func (r *deliveryRoll) tellTroublesOnFailure(t *testing.T, process *dispatchProcess) {

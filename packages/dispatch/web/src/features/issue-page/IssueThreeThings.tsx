@@ -166,7 +166,7 @@ function BriefRow({
       onClick={() => navigate(presetPath(issueKey, filter))}
     >
       <span
-        className={`block text-sm font-semibold underline decoration-page-hair underline-offset-[3px] group-hover:decoration-page-ink group-has-focus-visible:decoration-page-ink ${pageInkText}`}
+        className={`block text-sm font-semibold underline decoration-page-hair underline-offset-[3px] group-hover:decoration-page-ink [[data-brief-row]:focus-visible_&]:decoration-page-ink ${pageInkText}`}
         id={`${id}-label`}
         {...pageChrome}
       >

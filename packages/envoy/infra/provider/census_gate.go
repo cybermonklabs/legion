@@ -56,7 +56,7 @@ func (*Gate) Annotate(annotation infer.Annotator) {
 func (*Gate) Check(ctx context.Context, request infer.CheckRequest) (infer.CheckResponse[GateInputs], error) {
 	inputs, failures, err := infer.DefaultCheck[GateInputs](ctx, request.NewInputs)
 	if err != nil || len(failures) != 0 {
-		return infer.CheckResponse[GateInputs]{Inputs: inputs, Failures: failures}, err
+		return infer.CheckResponse[GateInputs]{Inputs: inputs, Failures: unechoed(failures)}, err
 	}
 	return infer.CheckResponse[GateInputs]{Inputs: inputs, Failures: gateCheckFailures(request.NewInputs)}, nil
 }
@@ -127,7 +127,7 @@ func gateCheckFailures(inputs property.Map) []p.CheckFailure {
 		fields.Live.ReaderServiceAccount, fields.Live.BrokerAudience = value(object.Get("readerServiceAccount")), value(object.Get("brokerAudience"))
 	}
 	if refusal := census.GateInputRefusal(fields, false); refusal != nil {
-		return []p.CheckFailure{{Property: refusal.Field, Reason: refusal.Message}}
+		return []p.CheckFailure{{Reason: refusal.Message}}
 	}
 	return nil
 }

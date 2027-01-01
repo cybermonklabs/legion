@@ -1,0 +1,23 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "attempt": {
+      "type": "string"
+    },
+    "task": {
+      "type": "string"
+    },
+    "team_run": {
+      "type": "string"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "task",
+    "attempt",
+    "team_run"
+  ],
+  "type": "object"
+}
