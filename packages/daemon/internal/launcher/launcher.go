@@ -833,6 +833,7 @@ type child struct {
 	endRun       context.CancelFunc
 	runOrdered   <-chan struct{}
 	forcedExit   *int
+	beside       *besidePrograms
 	waited       func() error
 	cmd          *exec.Cmd
 	process      *os.Process
