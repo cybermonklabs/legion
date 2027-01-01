@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -42,8 +43,10 @@ func (p *answerProse) Prose(_ context.Context, bound going.Bound, _, _ string, o
 var _ goingagent.Proser = (*answerProse)(nil)
 
 // TestEachLevelBoundsTheCallsOfAnAnswer reads the prose call of a panel answer at each level: it
-// takes the output tokens and effort of the run's level, it is one of the run's model calls, and
-// an answer that the model cut at those tokens stops the run at that bound, with Continue.
+// takes the output tokens and effort of the run's level, it is one of the run's model calls, an
+// answer that the model cut at those tokens stops the run at that bound, with Continue, and an
+// answer whose model sends nothing more for its time (going.ProseTime) stops the run at
+// MODEL_CALL_TIME, with Continue.
 func TestEachLevelBoundsTheCallsOfAnAnswer(t *testing.T) {
 	t.Parallel()
 	for level, want := range map[string]going.Bound{
@@ -80,6 +83,20 @@ func TestEachLevelBoundsTheCallsOfAnAnswer(t *testing.T) {
 		testserver.RunPlanner(t, w.Server)
 		run := w.Settled(t, w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "when does the winter ferry leave", Line: "ask", Level: "fast"}))
 		testserver.RequireStoppedAtBound(t, w, run, "OUTPUT_TOKEN_BUDGET")
+	})
+	t.Run("quiet past its time", func(t *testing.T) {
+		t.Parallel()
+		w := testserver.NewCommandWitness(t)
+		testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable for the winter")
+		testserver.ScriptDecisions(t, w.Server, &apitest.ScriptedDecisions{})
+		api.ServerDepsForTest(w.Server).Answerer = &answerProse{fault: agentloop.FaultTime, bounds: make(chan going.Bound, 8)}
+		api.ServerDepsForTest(w.Server).ChangeWriter = apitest.ScriptedTitles("")
+		testserver.RunPlanner(t, w.Server)
+		run := w.Settled(t, w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "when does the winter ferry leave", Line: "ask", Level: "fast"}))
+		testserver.RequireStoppedAtBound(t, w, run, "MODEL_CALL_TIME")
+		if !strings.HasSuffix(testserver.StopReason(run), core.GoingBoundContinueForTest) {
+			t.Errorf("the quiet answer's run says %q; want it to say %q", testserver.StopReason(run), core.GoingBoundContinueForTest)
+		}
 	})
 }
 
