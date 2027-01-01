@@ -2469,7 +2469,8 @@ func (w *TaskWorkflow) classifyAttempt(attempt *TaskAttempt) (PlanTask, bool) {
 	return PlanTask(attempt.Definition).withRoleTypeFrom(attempt), false
 }
 
-// TaskForLaunch classifies a launch from its saved assignment, treating ambiguous history as a check that releases dependents without a merger duty and bars its possible author from passing or carrying a pass over that work.
+// TaskForLaunch classifies a launch from its saved assignment. Ambiguous history counts as a check
+// and bars its possible author from passing or carrying a pass over that work.
 func TaskForLaunch(attempt *TaskAttempt, roleType string) (task PlanTask, ambiguous bool) {
 	task = PlanTask(attempt.Definition)
 	task.Type = cmp.Or(task.Type, roleType)

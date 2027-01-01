@@ -268,11 +268,6 @@ func settleImportedRunReports(ctx context.Context, tx pgx.Tx, broker *events.Bro
 		if err := workflow.RecordTaskDecision(ctx, tx, attempt, receipt, result.Decision, result.Serial, result.Failed, result.Tested); err != nil {
 			return nil, err
 		}
-		if result.Decision == report.TaskPass {
-			if err := workflow.SyncProducerSlots(ctx, tx, attempt); err != nil {
-				return nil, err
-			}
-		}
 		failed = failed || result.Decision == report.TaskFail
 		waiting = waiting || result.Decision == report.TaskWaiting
 	}

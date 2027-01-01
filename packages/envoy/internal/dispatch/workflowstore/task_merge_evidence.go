@@ -450,8 +450,7 @@ func (w *TaskWorkflow) MergeProducer(repo string, number int) *TaskAttempt {
 }
 
 func (w *TaskWorkflow) resultBindsPull(a *TaskAttempt, repo string, number int) bool {
-	pull := ResultPullRequest(a)
-	if pull == nil || pull.Number != number || !strings.EqualFold(pull.Repository, repo) {
+	if !resultNamesPull(a, repo, number) {
 		return false
 	}
 	slot, selected := w.Slot(a.TaskKey), w.Plan.TaskByKey(a.TaskKey)
@@ -465,11 +464,24 @@ func (w *TaskWorkflow) resultBindsPull(a *TaskAttempt, repo string, number int) 
 	return w.SeparatelyMerges(definition) || a.Report.PullRequest != nil
 }
 
+func resultNamesPull(a *TaskAttempt, repo string, number int) bool {
+	if a == nil {
+		return false
+	}
+	pull := ResultPullRequest(a)
+	return pull != nil && pull.Number == number && strings.EqualFold(pull.Repository, repo)
+}
+
 func (w *TaskWorkflow) resultMergeTask(a *TaskAttempt, selected *PlanTask) PlanTask {
 	definition := w.TaskForAttempt(a)
 	definition.Merges = selected.Merges
-	if len(definition.Attests) != 0 {
-		definition.Merges = nil
+	if len(definition.Attests) != 0 && definition.Merges != nil && *definition.Merges {
+		pull := ResultPullRequest(a)
+		if pull == nil || !slices.ContainsFunc(a.Inputs, func(input AttemptInput) bool {
+			return input.Attests && resultNamesPull(w.Attempt(input.Attempt), pull.Repository, pull.Number)
+		}) {
+			definition.Merges = nil
+		}
 	}
 	return definition
 }

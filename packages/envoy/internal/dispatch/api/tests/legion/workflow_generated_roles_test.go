@@ -29,6 +29,86 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
+func TestAnExplicitlyMergingAttesterGetsDutiesForItsInputPull(t *testing.T) {
+	t.Parallel()
+	const head = apitest.TaskWorkflowHead
+	for _, role := range []struct {
+		name, kind string
+	}{
+		{name: "tester", kind: "testing"},
+		{name: "repo-checker", kind: "implementation"},
+	} {
+		for _, namesPull := range []bool{true, false} {
+			name := role.name + "/launch_pull"
+			if namesPull {
+				name = role.name + "/reported_pull"
+			}
+			waitForScope := role.kind == "testing" && !namesPull
+			if waitForScope {
+				name += "_after_checks"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				f := testserver.NewTaskSettlementFixture(t,
+					map[string]any{"id": "work", "role": "implementer", "merges": false},
+					map[string]any{"id": "check", "role": role.name, "type": role.kind, "attests": []string{"work"}, "merges": true})
+				apitest.SeedExec(t, f.Database, "record the protected branch", `
+					insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+					values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40))
+				apitest.SeedExec(t, f.Database, "attribute the input pull request", `
+					update pull_request_heads set attribution_complete = true where repo = $1 and number = $2`,
+					apitest.SettlementRepo, apitest.SettlementPull)
+				pull := &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull}
+				work, writer := f.Take(t, "work", f.Team), f.Worker(t, "session-write-the-change")
+				f.ReportFor(t, work, f.ConfirmAt(t, work, writer, head), writer,
+					report.Facts{Summary: "Built the change", Commit: head, Body: "{}", PullRequest: pull})
+
+				check, tester := f.Take(t, "check", f.Team), f.Worker(t, "session-check-the-change")
+				binding := report.Binding{TeamRun: f.Team, BindingID: uuid.NewString(), Session: tester.Token, AgentKey: tester.Token,
+					Repository: pull.Repository, PullRequest: pull.Number, Revision: head, RoleType: role.kind, ReadinessRevision: f.LaunchRevision(t, check)}
+				apitest.WantStatus(t, "bind the attester to the work's pull request",
+					f.Call(t, http.MethodPut, "/runs/"+check+"/launches/1"+apitest.DurableReportBind, f.Daemon, binding), http.StatusOK)
+				if !waitForScope {
+					f.PublishAt(t, head, nil)
+				}
+				facts := report.Facts{Summary: "The implementation passes", Commit: head, Verdict: "pass"}
+				if role.name == "tester" {
+					facts.Body = "{}"
+				}
+				if namesPull {
+					facts.PullRequest = pull
+				}
+				f.ReportFor(t, check, binding.BindingID, tester, facts)
+				if waitForScope {
+					if pending := apitest.TaskAttemptIn(t, f.Workflow(t), check); pending.Decision != report.TaskWaiting {
+						t.Fatalf("the tester must wait for its assigned check scope, got %q", pending.Decision)
+					}
+					f.PublishAt(t, head, nil)
+				}
+
+				w, err := workflowstore.ReadTaskWorkflow(t.Context(), f.Database.Pool, f.Issue.Key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				checked, input := w.Attempt(check), w.Attempt(work)
+				if !checked.PassStands || !slices.Contains(checked.Independent, input.TaskKey) {
+					t.Fatalf("the attester must have passed its input independently: %+v", checked)
+				}
+				var duties []string
+				for _, slot := range w.Tasks {
+					if slot.Ready && slot.Serves != nil && *slot.Serves == checked.TaskKey {
+						duties = append(duties, slot.Role)
+					}
+				}
+				slices.Sort(duties)
+				if !slices.Equal(duties, []string{"merger", "retro"}) {
+					t.Errorf("the attester of the same pull must get a ready merger and retrospective, got %v", duties)
+				}
+			})
+		}
+	}
+}
+
 func TestGeneratedMergerTakeUsesRecordedIssueRepositoryWithoutPull(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewTaskSettlementFixture(t,

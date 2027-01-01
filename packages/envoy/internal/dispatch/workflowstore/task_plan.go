@@ -588,8 +588,7 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 	return TaskReadinessChanged(ctx, tx, selected, changed)
 }
 
-// SyncProducerSlots adds missing merge duties when a retained producer's report is accepted.
-func (w *TaskWorkflow) SyncProducerSlots(ctx context.Context, tx pgx.Tx, attempt *TaskAttempt) error {
+func (w *TaskWorkflow) syncMergeDutySlots(ctx context.Context, tx pgx.Tx, attempt *TaskAttempt) error {
 	task := w.Plan.TaskByKey(attempt.TaskKey)
 	if task == nil || len(task.Attests) == 0 || w.TaskResultAttempt(w.Slot(attempt.TaskKey)) != attempt ||
 		!w.sourceSeparatelyMerges(*task) {

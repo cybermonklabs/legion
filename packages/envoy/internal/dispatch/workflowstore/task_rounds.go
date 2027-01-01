@@ -200,7 +200,13 @@ func (w *TaskWorkflow) RecordTaskDecision(ctx context.Context, tx pgx.Tx, a *Tas
 	if err := w.FinishFailureRounds(ctx, tx); err != nil {
 		return err
 	}
-	return TaskReadinessChanged(ctx, tx, w.Plan, []string{w.Slot(a.TaskKey).ID})
+	if err := TaskReadinessChanged(ctx, tx, w.Plan, []string{w.Slot(a.TaskKey).ID}); err != nil {
+		return err
+	}
+	if decision == report.TaskPass {
+		return w.syncMergeDutySlots(ctx, tx, a)
+	}
+	return nil
 }
 
 func (w *TaskWorkflow) recordDeliveredDefect(ctx context.Context, tx pgx.Tx, attempt *TaskAttempt, receipt string) (bool, error) {
