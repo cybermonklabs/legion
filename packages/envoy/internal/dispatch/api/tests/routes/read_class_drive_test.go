@@ -24,6 +24,15 @@ import (
 
 const driveRowsVariable = "DISPATCH_READ_DRIVE_ROWS"
 
+func driveOf(name string) (apitest.RowDrive, bool) {
+	for _, drives := range []map[string]apitest.RowDrive{testserver.ReadRowDrives, apitest.GetWriteDrives, testserver.MadeUpDrives} {
+		if drive, ok := drives[name]; ok {
+			return drive, true
+		}
+	}
+	return apitest.RowDrive{}, false
+}
+
 func drivenRows(t *testing.T, class api.ReadWritesForTest) ([]string, map[string]apitest.RowDrive) {
 	t.Helper()
 	only := map[string]bool{}
@@ -45,13 +54,7 @@ func drivenRows(t *testing.T, class api.ReadWritesForTest) ([]string, map[string
 		if len(only) > 0 && !only[name] {
 			continue
 		}
-		drive, ok := testserver.ReadRowDrives[name]
-		if !ok {
-			drive, ok = apitest.GetWriteDrives[name]
-		}
-		if !ok {
-			drive, ok = testserver.MadeUpDrives[name]
-		}
+		drive, ok := driveOf(name)
 		if !ok {
 			missing = append(missing, name)
 			continue
