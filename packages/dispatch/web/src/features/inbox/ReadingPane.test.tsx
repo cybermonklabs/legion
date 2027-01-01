@@ -1318,7 +1318,7 @@ test("on a phone the card holds its Approve, and its item draws no approval stat
 });
 
 test("an approval's document keeps the floor of its tallest draw while it is read, and another request starts the floor afresh", async () => {
-  getArtifact.mockReturnValue(new Promise<never>(() => {}));
+  getArtifactWithVersions.mockReturnValue(new Promise<never>(() => {}));
   const sizes = installResizeObserver();
   const { rerender, view } = renderPane({ ask: approvalAsk(undefined, { id: "ask-floor-1" }) });
   const drawnAt = (height: number): string => {
@@ -1329,7 +1329,7 @@ test("an approval's document keeps the floor of its tallest draw while it is rea
     return approvalItem().style.minHeight;
   };
   try {
-    await waitFor(() => expect(getArtifact).toHaveBeenCalledWith("artifact-1"));
+    await waitFor(() => expect(getArtifactWithVersions).toHaveBeenCalledWith("artifact-1"));
     expect(drawnAt(480)).toBe("480px");
     expect(drawnAt(300)).toBe("480px");
     rerender(approvalAsk(undefined, { id: "ask-floor-1" }));
@@ -1344,10 +1344,10 @@ test("an approval's document keeps the floor of its tallest draw while it is rea
 
 test("an approval's column opens another request at its top once its document is read, and a move of the reader first keeps the column where it is", async () => {
   const reads = {
-    "artifact-1": Promise.withResolvers<ArtifactV2>(),
-    "artifact-2": Promise.withResolvers<ArtifactV2>(),
+    "artifact-1": Promise.withResolvers<Artifact>(),
+    "artifact-2": Promise.withResolvers<Artifact>(),
   };
-  getArtifact.mockImplementation((id) => reads[id as keyof typeof reads].promise);
+  getArtifactWithVersions.mockImplementation((id) => reads[id as keyof typeof reads].promise);
   const scrolls: WatchedScroll[] = [];
   const stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
   const seed = (client: QueryClient) => {
@@ -1373,19 +1373,19 @@ test("an approval's column opens another request at its top once its document is
     scrolls.filter(({ element }) => element === column).map(({ how, with: args }) => [how, args]);
   const { rerender, view } = renderPane({ ask: ask("ask-top-1", "artifact-1"), seed });
   try {
-    await waitFor(() => expect(getArtifact).toHaveBeenCalledWith("artifact-1"));
+    await waitFor(() => expect(getArtifactWithVersions).toHaveBeenCalledWith("artifact-1"));
     const first = scrolledColumn();
     fireEvent.wheel(first);
     rerender(ask("ask-top-1", "artifact-1"));
-    await act(async () => reads["artifact-1"].resolve(documentRow(phoneSpec("awaiting"))));
+    await act(async () => reads["artifact-1"].resolve(phoneSpec("awaiting")));
     await within(approvalItem()).findByLabelText("Document version 4");
     expect(scrollsOf(first)).toEqual([]);
 
     rerender(ask("ask-top-2", "artifact-2"));
-    await waitFor(() => expect(getArtifact).toHaveBeenCalledWith("artifact-2"));
+    await waitFor(() => expect(getArtifactWithVersions).toHaveBeenCalledWith("artifact-2"));
     const second = scrolledColumn();
     await act(async () =>
-      reads["artifact-2"].resolve(documentRow({ ...phoneSpec("awaiting"), id: "artifact-2" }))
+      reads["artifact-2"].resolve({ ...phoneSpec("awaiting"), id: "artifact-2" })
     );
     await within(approvalItem()).findByLabelText("Document version 4");
     expect(scrollsOf(second)).toEqual([["scrollTo", [{ top: 0 }]]]);
