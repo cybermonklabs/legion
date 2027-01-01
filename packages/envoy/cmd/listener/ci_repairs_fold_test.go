@@ -216,10 +216,14 @@ func TestAPullFoldsOneCommitAfterAnotherAndTheAnswersForOneObjectInOrder(t *test
 				`"completed_at":"2026-12-20T01:04:00Z","app":{"id":15368},"check_suite":{"id":900}}`, id, sha, conclusion))
 		})}
 	}
+	payloadInAnotherCase := func(msg bus.CIMessage) bus.CIMessage {
+		msg.Data = append(bytes.TrimSuffix(msg.Data, []byte("}")), `,"Payload":"{}"}`...)
+		return msg
+	}
 	pull := onePull{messages: []bus.CIMessage{
 		answer(11, "build", repairHeldCommit, "failure"),
 		answer(21, "build", repairUnheldCommit, "success"),
-		answer(12, "build", repairHeldCommit, "success"),
+		payloadInAnotherCase(answer(12, "build", repairHeldCommit, "success")),
 		answer(11, "", repairHeldCommit, "success"),
 	}}
 	store := &heldFolds{started: make(chan string, len(pull.messages)), release: make(chan string)}
