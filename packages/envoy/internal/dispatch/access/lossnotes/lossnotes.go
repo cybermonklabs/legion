@@ -127,7 +127,7 @@ func (s *sender) read(ctx context.Context) (losses []cipherwire.AccessLoss, read
 	reading, end := s.clock.WithTimeout(ctx, statementTimeout)
 	defer end()
 	rows, err := s.pool.Query(reading, `
-		select id::text, person, project, limited, recorded_at from access_losses order by recorded_at, id limit $1
+		select id::text, person, project, limited, false, recorded_at from access_losses order by recorded_at, id limit $1
 	`, cipherwire.MaxAccessLosses)
 	if err == nil {
 		losses, err = pgx.CollectRows(rows, pgx.RowToStructByPos[cipherwire.AccessLoss])
