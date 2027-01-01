@@ -1,0 +1,1 @@
+real-relay-file|pi|||HOST_RECORDS_REAL_SERVICES=yes HOST_RECORDS_PI_STORAGE=file|handled/message-kinds handled/after-answer follows/role-message|
