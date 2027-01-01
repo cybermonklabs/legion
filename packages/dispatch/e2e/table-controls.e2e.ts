@@ -712,7 +712,7 @@ const INBOX_FIELD_OPTIONS = {
   assignee: ["unassigned", "alice", "bob", "carol"],
   priority: ["P0", "P1", "P2", "P3", "none"],
   project: ["CORE", "MIRROR", "none"],
-  type: ["question", "decision", "approval", "reply"],
+  type: ["question", "decision", "approval", "reply", "check-in"],
   urgency: ["blocking", "high", "med", "low", "none"],
 } as const;
 
@@ -730,13 +730,21 @@ async function expectInboxFacetCounts(
     const label = field[0]?.toUpperCase() + field.slice(1);
     const options = page.getByRole("listbox", { name: `${label} options` }).getByRole("option");
     const counts = countsOf(narrowed, field);
-    for (const value of INBOX_FIELD_OPTIONS[field]) {
-      const name = value === "unassigned" ? "Unassigned" : valueLabel(field, value);
+    for (const [index, value] of INBOX_FIELD_OPTIONS[field].entries()) {
+      const name =
+        value === "unassigned"
+          ? "Unassigned"
+          : value === "check-in"
+            ? "Check-ins"
+            : valueLabel(field, value);
       const detail = field === "assignee" && value === "alice" ? "you, " : "";
+      const choice = field === "type" ? options.nth(index) : options;
       await expect(
-        options.filter({ has: page.getByText(name, { exact: true }) }),
-        `with ${applied} narrowed: ${label} option ${name} has the wrong row count`
-      ).toHaveAccessibleName(`${name}, ${detail}${counts.get(value) ?? 0} rows`);
+        choice.filter({ has: page.getByText(name, { exact: true }) }),
+        `with ${applied} narrowed: ${label} option ${name}`
+      ).toHaveAccessibleName(
+        value === "check-in" ? name : `${name}, ${detail}${counts.get(value) ?? 0} rows`
+      );
     }
     if (field === "assignee") {
       await expect(
@@ -3526,7 +3534,7 @@ test("the Inbox's Type list draws no count for any type while the thread read is
     await openFilterPanel(page, main);
     await page.getByRole("button", { name: "Filter by type" }).click();
     const options = page.getByRole("listbox", { name: "Type options" }).getByRole("option");
-    await expect(options).toHaveCount(4);
+    await expect(options).toHaveCount(5);
     const names = await options.evaluateAll((elements) =>
       elements.map(
         (element) => element.getAttribute("aria-label") ?? element.textContent?.trim() ?? ""
@@ -3536,7 +3544,6 @@ test("the Inbox's Type list draws no count for any type while the thread read is
     await closeControlPanel(main);
     return names;
   };
-  const wrong: string[] = [];
   try {
     for (const how of ["held", "refused"] as const) {
       const asksRead = page.waitForResponse(
@@ -3555,23 +3562,27 @@ test("the Inbox's Type list draws no count for any type while the thread read is
       });
       await navigateInApp(page, "/");
       await expect(rows).toHaveCount(2);
-      const names = await typeOptions();
-      wrong.push(
-        ...names
-          .filter((name) => /, \d+ rows?$/u.test(name))
-          .map((name) => `thread read ${how}: the Type list offers "${name}"`)
-      );
+      expect(await typeOptions(), `thread read ${how}`).toEqual([
+        "Question",
+        "Decision",
+        "Approval",
+        "Threads",
+        "Check-ins",
+      ]);
       await page.unrouteAll({ behavior: "ignoreErrors" });
     }
     await page.goto("/");
     await expect(rows).toHaveCount(4);
-    expect(await typeOptions()).toEqual(
-      expect.arrayContaining(["Question, 2 rows", "Threads, 2 rows"])
-    );
+    expect(await typeOptions()).toEqual([
+      "Question, 2 rows",
+      "Decision, 0 rows",
+      "Approval, 0 rows",
+      "Threads, 2 rows",
+      "Check-ins",
+    ]);
   } finally {
     await page.unrouteAll({ behavior: "ignoreErrors" });
   }
-  expect(wrong, wrong.join("; ")).toEqual([]);
 });
 
 // SLOW(>=2s): twenty labelled issues seeded, and the Labels filter opened at each of two widths.
