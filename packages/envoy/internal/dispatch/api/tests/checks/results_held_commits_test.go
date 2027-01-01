@@ -199,19 +199,23 @@ func TestOnlyAnAnswerOfMergedPullRequestsIsHeldForWeeks(t *testing.T) {
 	for _, row := range []struct {
 		name, project                     string
 		none, closedBeside, commitsUnread bool
+		noIssue                           bool
 		asksAfterSeventyThreeHours        int
 	}{
 		{name: "merged pull requests", project: "MRGD"},
 		{name: "a merged pull request whose commits were not read", project: "MRGU", commitsUnread: true, asksAfterSeventyThreeHours: 1},
 		{name: "a merged pull request beside a closed one", project: "MRGC", closedBeside: true, asksAfterSeventyThreeHours: 1},
+		{name: "a merged pull request of no issue", project: "MRGN", noIssue: true, asksAfterSeventyThreeHours: 1},
 		{name: "no pull request", project: "NONE", none: true, asksAfterSeventyThreeHours: 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newHeldRig(t, row.project, true)
 			named := rig.issue.Key
-			if row.commitsUnread {
+			if row.noIssue || row.commitsUnread {
 				named = "Undecided"
+			}
+			if row.commitsUnread {
 				rig.standIn.Fake.ListsCommits(func(string, string) string { return "{" })
 			}
 			merged := strings.Replace(behindPullAt(97, named, apitest.NewHeadCommit, "")("acme/widgets", ""),

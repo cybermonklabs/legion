@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -73,6 +74,65 @@ func TestParallelResultsFetchesKeepReadOnlyParity(t *testing.T) {
 				for _, result := range apitest.CheckOf(t, read.writer, checks[0]).Results {
 					apitest.StandsAt(t, read.writer, checks[0], result.ID, "the historical result", model.CommitOtherCommit, false)
 				}
+			}
+		})
+	}
+}
+
+func TestBranchComparisonsOfARenamedRepositoryRunTogether(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, mergedUnder string
+		renamed           bool
+	}{
+		{name: "the repository has one name", mergedUnder: "acme/widgets"},
+		{name: "the issue has the old name and its merge the new one", mergedUnder: crossedRenamed, renamed: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewAfterMergeRig(t)
+			if row.renamed {
+				rig.Github.Rename("acme/widgets", crossedRenamed)
+			}
+			issue := crossedIssue(t, rig, "acme/widgets", "Results at many commits")
+			merge := strings.Repeat("c1", 20)
+			commits := []string{merge}
+			for index := range 6 {
+				commits = append(commits, strings.Repeat(fmt.Sprintf("d%d", index), 20))
+			}
+			rig.Github.Carry("main", commits...)
+			rig.Github.Hold(merge, commits...)
+			for index, commit := range commits[1:] {
+				rig.Record(t, issue, []string{"k5", "k6"}[index%2], "tester", "pass", commit)
+			}
+			apitest.WriteKnownMergeOnBase(t, rig.Database, "acme/widgets", 70, afterMergeH1, issue, "main", merge)
+			apitest.SeedExec(t, rig.Database, "store the merge under the name of its row",
+				`update pull_request_heads set repo = $2 where number = $1`, 70, row.mergedUnder)
+
+			var asked, open atomic.Int32
+			together := make(chan struct{})
+			meet := sync.OnceFunc(func() { close(together) })
+			rig.Github.BeforeCompare = func() {
+				asked.Add(1)
+				defer open.Add(-1)
+				if open.Add(1) > 1 {
+					meet()
+				}
+				select {
+				case <-together:
+				case <-time.After(2 * time.Second):
+				}
+			}
+			read := rig.Read(t, issue)
+			for _, id := range []string{"k5", "k6"} {
+				if stands := read[id].PassStands; stands.Answer != "yes" {
+					t.Errorf("%s answers %+v, want yes", id, stands)
+				}
+			}
+			select {
+			case <-together:
+			default:
+				t.Errorf("GitHub was asked for %d branch comparisons one after another, want them side by side", asked.Load())
 			}
 		})
 	}
