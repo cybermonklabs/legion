@@ -940,7 +940,11 @@ deployment's instructions say. An `eval` cell of the controller that answered
 
 When an agent's budget runs out (launches that failed, deaths with work outstanding, prompts it
 never took a turn on, a provider error that cannot clear) the supervisor stops relaunching it on its
-own and fails its claim. A phase worker's failed claim holds nothing: the workflow owes the step's
+own and fails its claim. The project's controller under `controller: daemon` is the exception:
+where its launch failures, its deaths with work outstanding or its prompt retirements run out, its
+claim does not fail, and its next launch is held for up to an hour instead (the ERROR line
+`supervise: the controller's failure budget ran out; …`, below). A phase worker's failed claim
+holds nothing: the workflow owes the step's
 entry again, so the claim is started again with that entry, and its architect is told one
 `worker-died` for each attempt that failed. The workflow counts those failures itself, for each run
 of a step, with no time window: once `launch_failure_limit` of them have fallen at that run,
@@ -1766,6 +1770,17 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   workflow's own retries start the launch budget over but do not clear the hour; the agent's
   ready, a retry by a person or the controller, or a person's re-admission of the issue (a move
   `legion claims retry --claim <token>` launches the claim at once.
+- **`supervise: the controller's failure budget ran out; the controller never ends on a failure
+  budget, so its launch is held and it is launched again at until`** (ERROR) means the project's
+  controller, under `controller: daemon`, ran out its launch failures, its deaths with work
+  outstanding or its prompt retirements, where any other claim would fail. The controller's claim
+  does not fail. The line carries `reason`, the budget that ran out, and `until`, the moment the
+  daemon launches the controller again: when the oldest of its failed launches within the hour is
+  an hour old where they fill `launch_failure_limit`, and otherwise an hour after the failure. The
+  claim keeps its budgets, so the line comes again after each failed run until a run stays up for an
+  hour or a turn starts or ends. `legion claims retry --claim <token>` launches the controller at
+  once on fresh budgets. The hold's end is kept in memory only: a daemon restart launches the
+  controller at once unless its failed launches fill the hour.
 - **`supervise: the lifecycle check of the retired process's relaunch failed; trying it again at
   the probe interval`** means the daemon's Postgres did not answer the relaunch's lifecycle check
   after a retirement stopped the process. The claim waits `launching` with no process and keeps

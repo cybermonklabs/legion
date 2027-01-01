@@ -1,0 +1,14 @@
+kind: Changed
+body: >-
+  Under `controller: daemon`, the project's controller no longer fails when its
+  launch failures, its deaths with work outstanding or its prompt retirements
+  run out. Its next launch is held until the oldest of its failed launches
+  within the hour is an hour old, or for an hour where they do not fill
+  `launch_failure_limit`, and then the controller is launched again. The daemon
+  logs each hold at ERROR as `supervise: the controller's failure budget ran
+  out; …`, with the budget that ran out and the time of the next launch.
+  `legion claims retry` of the held controller launches it at once. A
+  controller that fails for another cause is still retried by the keeper.
+time: 2027-01-01T10:34:35Z
+custom:
+    Issue: INFRA-9487

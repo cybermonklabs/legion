@@ -907,10 +907,8 @@ func TestTheOperatorsRetryOfTheControllerIsRefused(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarnessOf(t, tc.claim)
-			h.reach(StateReady)
-			for range 3 {
-				h.observe(runtime.Gone)
-			}
+			h.reach(StateWorking)
+			h.errorTurn(StreamPromptResult{Error: "invalid_request_error", HTTPStatus: 400})
 			h.wantState(StateFailed)
 			h.advance(time.Hour)
 			before, calls, puts := h.claim(), len(h.rt.Calls()), len(h.store.history())

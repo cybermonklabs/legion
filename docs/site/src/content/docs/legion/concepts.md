@@ -1057,10 +1057,13 @@ again. A re-admission clears each claim's count once, at the first of its starts
 claim, whatever the claim is doing then: a claim still running when the person moves the issue
 back takes it there. The daemon's next attempt of the same start, every later phase's start, and
 the daemon's own restart of a failed architect later in the same run leave the failures counted
-since. The project controller's own claim is held the same way: its keeper's retry launches
-nothing inside the hour, and the operator's `legion claims retry` of the controller, which the
-daemon otherwise leaves to the keeper, is taken while the controller is held and launches it at
-once.
+since. The project controller's own claim is held the same way, and under `controller: daemon` it
+never fails on a budget: where its launch failures, its deaths with work outstanding or its prompt
+retirements run out, its next launch waits until the oldest of its failed launches within the hour
+is an hour old, or an hour where they do not fill the limit, and then it is launched again. The
+keeper's retry of a controller that failed for another cause launches nothing inside the hour, and
+the operator's `legion claims retry` of the controller, which the daemon otherwise leaves to the
+keeper, is taken while the controller is held and launches it at once.
 
 The daemon says why the claim failed rather than leaving that in its log alone. It keeps one word
 for it — the runtime refused the launch, the process died, the agent never registered, its plugin
